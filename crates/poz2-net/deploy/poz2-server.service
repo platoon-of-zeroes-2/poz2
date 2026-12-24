@@ -1,0 +1,35 @@
+# systemd unit for the headless POZ2 session server.
+# Install: see crates/poz2-net/README.md ("Dedicated Linux server (systemd)").
+[Unit]
+Description=POZ2 dedicated session server
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=poz2
+Group=poz2
+ExecStart=/usr/local/bin/poz2-server --bind 0.0.0.0:7777 --data-dir /var/lib/poz2 --mode 2v2 --save-replays
+Restart=on-failure
+RestartSec=2
+StateDirectory=poz2
+StateDirectoryMode=0750
+
+# Hardening: the server needs one TCP port and its state directory, nothing else.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+ReadWritePaths=/var/lib/poz2
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

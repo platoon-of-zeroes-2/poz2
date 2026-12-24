@@ -1,0 +1,16 @@
+[package]
+name = "poz2-art"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+byteorder.workspace = true
+poz2-chunky.workspace = true
+poz2-rgd.workspace = true
+poz2-vfs.workspace = true
+flate2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+poz2-map.workspace = true

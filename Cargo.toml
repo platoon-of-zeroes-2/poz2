@@ -1,0 +1,67 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/poz2-vfs",
+    "crates/poz2-chunky",
+    "crates/poz2-rgd",
+    "crates/poz2-art",
+    "crates/poz2-map",
+    "crates/poz2-replay",
+    "crates/poz2-sim",
+    "crates/poz2-net",
+    "crates/poz2-cli",
+    "crates/poz2-render",
+    "crates/poz2-web",
+    "crates/poz2-version",
+]
+
+[workspace.package]
+version = "0.85.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/platoon-of-zeroes-2/poz2"
+description = "Platoon of Zeroes 2: clean-room open-source engine compatible with Company of Heroes 2 (no game assets included)"
+
+[workspace.dependencies]
+anyhow = "1.0"
+bevy = { version = "0.15", default-features = false, features = [
+    "bevy_asset",
+    "bevy_audio",
+    "bevy_color",
+    "bevy_core_pipeline",
+    "bevy_gizmos",
+    "bevy_pbr",
+    "bevy_render",
+    "bevy_state",
+    "bevy_text",
+    "bevy_ui",
+    "bevy_winit",
+    "default_font",
+    "multi_threaded",
+    "tonemapping_luts",
+    "vorbis",
+    "wav",
+    "wayland",
+    "x11",
+] }
+byteorder = "1.5"
+clap = { version = "4.5", features = ["derive"] }
+crc32fast = "1.4"
+flate2 = "1.1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+
+poz2-vfs = { path = "crates/poz2-vfs" }
+poz2-chunky = { path = "crates/poz2-chunky" }
+poz2-rgd = { path = "crates/poz2-rgd" }
+poz2-art = { path = "crates/poz2-art" }
+poz2-map = { path = "crates/poz2-map" }
+poz2-replay = { path = "crates/poz2-replay" }
+poz2-sim = { path = "crates/poz2-sim" }
+poz2-net = { path = "crates/poz2-net" }
+poz2-version = { path = "crates/poz2-version" }
+
+# Keep Bevy dependencies snappy even in debug builds
+[profile.dev.package."*"]
+opt-level = 2

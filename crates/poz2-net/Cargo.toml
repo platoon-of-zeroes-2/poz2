@@ -1,0 +1,29 @@
+[package]
+name = "poz2-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "poz2-server"
+path = "src/bin/poz2-server.rs"
+
+[dependencies]
+poz2-sim = { path = "../poz2-sim" }
+poz2-map = { workspace = true }
+poz2-vfs = { workspace = true }
+poz2-version = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+clap = { workspace = true }
+# Milestone 78: zero-port-forward P2P room codes (feature `p2p`). iroh is pure-Rust QUIC
+# with UDP hole punching and public relay fallback; tokio runs on one background thread per
+# endpoint. Its QUIC crypto is ring, which needs a C compiler, so the dedicated server
+# (`-p poz2-net --bin poz2-server`, also for musl) builds without it.
+iroh = { version = "1.7", default-features = false, features = ["tls-ring"], optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "io-util"], optional = true }
+
+[features]
+default = []
+p2p = ["dep:iroh", "dep:tokio"]

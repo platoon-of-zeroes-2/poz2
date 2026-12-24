@@ -1,0 +1,510 @@
+//! Milestone 40 session protocol: dedicated or client-hosted lockstep relay with reconnect
+//! tokens, AI takeover, snapshot handback, self-healing desync recovery, host failover and the
+//! ranked draft / match-flow messages.
+//!
+//! Every frame is a [`crate::NetMessage::Session`] wrapping one [`NetMsg`], on the same
+//! length-prefixed JSON codec as the original lobby protocol. Messages are one bidirectional
+//! enum; each variant's doc says who sends it. The server ignores server-only variants that a
+//! client sends (it answers [`NetMsg::Error`]).
+//!
+//! # Tick and hash semantics
+//!
+//! Tick `0` is the freshly built world. The server seals bundle `t` (`t >= 1`); a peer applies
+//! bundle `t` and steps once, after which its world is "at tick `t`". A [`NetMsg::StateHash`],
+//! a [`NetMsg::SnapshotOffer`] and a [`NetMsg::ResyncSnapshot`] for tick `t` all describe the
+//! world at tick `t` in that sense, so `catch_up` after a snapshot holds the bundles `> t`.
+
+use poz2_sim::{PlayerId, SimCommand};
+use serde::{Deserialize, Serialize};
+
+use crate::draft::{DraftAction, DraftMode, DraftState, TeamSize};
+use crate::protocol::TickBundle;
+
+/// How a lobby seat is currently driven.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SeatStatus {
+    /// Nobody holds the seat.
+    Open,
+    /// A human is connected and in sync.
+    Connected,
+    /// The human's stream dropped; the grace window is running.
+    Disconnected,
+    /// The grace window ran out; the lockstep AI drives this army until the human returns.
+    AiTakeover,
+    /// The human is loading an authoritative snapshot (reconnect or desync recovery).
+    Resyncing,
+}
+
+/// One seat of a session lobby.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionSeat {
+    pub player_id: PlayerId,
+    pub name: String,
+    /// `0` or `1`.
+    pub team: u8,
+    /// Spawn position index; flips with [`SessionLobby::sides_swapped`].
+    pub start_position: u8,
+    pub faction_code: String,
+    #[serde(default)]
+    pub commanders: Vec<String>,
+    #[serde(default)]
+    pub bulletins: Vec<String>,
+    pub status: SeatStatus,
+    /// Whether the lockstep stream has switched this army to the AI
+    /// (`SimCommand::SetAiTakeover { enabled: true }` was sealed and not yet undone).
+    #[serde(default)]
+    pub ai_takeover: bool,
+    #[serde(default)]
+    pub ready: bool,
+    /// Milestone 65: the build this seat's human runs (`0.65.0+abc1234`, see
+    /// [`poz2_version::wire_version`]), as their [`NetMsg::Hello`] announced it. Empty for
+    /// an open seat or a client from before Milestone 65 (older servers never send it).
+    #[serde(default)]
+    pub client_version: String,
+}
+
+/// Where the session is in its life.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SessionPhase {
+    Lobby,
+    Drafting,
+    InMatch,
+    Finished,
+}
+
+/// Authoritative lobby view the server shares with every connection.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionLobby {
+    pub session_id: u64,
+    pub team_size: TeamSize,
+    pub phase: SessionPhase,
+    /// Ranked scenario stem, such as `"4p_semois"`.
+    #[serde(default)]
+    pub map: Option<String>,
+    pub seats: Vec<SessionSeat>,
+    /// The seat that may force-start, swap players and pause without a vote.
+    #[serde(default)]
+    pub lobby_host: Option<PlayerId>,
+    #[serde(default)]
+    pub spectators: Vec<String>,
+    #[serde(default)]
+    pub draft: Option<DraftState>,
+    /// Teams spawn at each other's start positions (set by `Rematch { swap_sides: true }`).
+    #[serde(default)]
+    pub sides_swapped: bool,
+    pub match_id: u64,
+    pub seed: u64,
+    #[serde(default)]
+    pub paused: bool,
+    /// Lockstep tick rate the server seals at (`0` = sealed by hand, as in tests).
+    pub tick_hz: u32,
+    /// Peers send [`NetMsg::StateHash`] for every tick that is a multiple of this.
+    pub hash_interval: u64,
+    /// Milestone 41b: the match rules every peer builds its world with (set by the lobby
+    /// host with [`NetMsg::SetMatchRules`]; carried by [`NetMsg::MatchStart`]).
+    #[serde(default)]
+    pub rules: poz2_sim::MatchRules,
+}
+
+impl SessionLobby {
+    pub fn seat(&self, player_id: PlayerId) -> Option<&SessionSeat> {
+        self.seats.iter().find(|seat| seat.player_id == player_id)
+    }
+
+    /// The peer that runs the AI for dropped and AFK seats ([`NetMsg::AiCommands`]): the
+    /// lowest seat whose human is connected and in sync.
+    pub fn ai_driver(&self) -> Option<PlayerId> {
+        self.seats
+            .iter()
+            .filter(|seat| seat.status == SeatStatus::Connected)
+            .map(|seat| seat.player_id)
+            .min()
+    }
+
+    /// Seats a human holds (anything but [`SeatStatus::Open`]).
+    pub fn occupied(&self) -> impl Iterator<Item = &SessionSeat> {
+        self.seats
+            .iter()
+            .filter(|seat| seat.status != SeatStatus::Open)
+    }
+
+    /// Milestone 65: compare every occupied seat's build with `local_wire`, the local
+    /// client's [`poz2_version::wire_version`]; `me` is the local seat (`None` for a
+    /// spectator). A server from before Milestone 65 echoes no build for the local seat,
+    /// which reads as [`poz2_version::LobbyBuildCheck::Unchecked`].
+    pub fn build_check(&self, me: Option<PlayerId>, local_wire: &str) -> poz2_version::LobbyBuildCheck {
+        poz2_version::check_lobby_builds(
+            local_wire,
+            self.occupied().map(|seat| poz2_version::SeatBuild {
+                name: &seat.name,
+                client_version: &seat.client_version,
+                is_local: Some(seat.player_id) == me,
+            }),
+        )
+    }
+
+    /// Milestone 65, server side: why the occupied seats may not start a match together
+    /// (two of them announced different builds), or `None`.
+    pub fn build_conflict(&self) -> Option<String> {
+        poz2_version::first_build_conflict(self.occupied().map(|seat| poz2_version::SeatBuild {
+            name: &seat.name,
+            client_version: &seat.client_version,
+            is_local: false,
+        }))
+    }
+}
+
+/// Where a reconnecting peer's world stands, so the server can skip or shorten its resync.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResumePoint {
+    pub tick: u64,
+    pub state_hash: u64,
+}
+
+/// Why the server asked for or sent a snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ResyncReason {
+    Reconnect,
+    Desync,
+    Spectator,
+    Failover,
+}
+
+/// What a [`NetMsg::ResyncSnapshot`] asks the peer to start from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ResyncBase {
+    /// Load `snapshot_bytes` (world at `tick`), then apply `catch_up`.
+    #[default]
+    Snapshot,
+    /// The peer's own world at `tick` is already correct; apply `catch_up` only.
+    KeepWorld,
+    /// No snapshot exists: rebuild from the match setup and replay `catch_up` from tick 1.
+    FromStart,
+}
+
+/// Progress of a tactical pause vote (Milestone 41b). Enabling or disabling the pause
+/// needs at least half of each team's connected players (`ceil(n / 2)`, so 1 of 1, 1 of 2,
+/// 2 of 3, 2 of 4); a team with nobody connected needs none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PauseVoteTally {
+    pub team0_yes: u8,
+    pub team0_needed: u8,
+    pub team1_yes: u8,
+    pub team1_needed: u8,
+    /// Seats that voted for the change.
+    #[serde(default)]
+    pub voters: Vec<PlayerId>,
+}
+
+impl PauseVoteTally {
+    /// Both teams reached their half.
+    pub fn passes(&self) -> bool {
+        !self.voters.is_empty()
+            && self.team0_yes >= self.team0_needed
+            && self.team1_yes >= self.team1_needed
+    }
+
+    /// `"Allies 1/2 | Axis 0/1"`.
+    pub fn label(&self) -> String {
+        format!(
+            "Allies {}/{} | Axis {}/{}",
+            self.team0_yes, self.team0_needed, self.team1_yes, self.team1_needed
+        )
+    }
+}
+
+/// Points of one shared telestrator stroke are capped at this.
+pub const TELESTRATOR_MAX_POINTS: usize = 256;
+
+/// One session frame. Direction is noted per variant (C = client/peer, S = server).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum NetMsg {
+    /// C→S. First frame on every connection. `reconnect_token` reclaims a seat (mid-match
+    /// reconnect or failover); `failover_addr` opts this peer into hosting if the host dies;
+    /// `resume` lets the server skip the snapshot when the peer's world already matches.
+    Hello {
+        name: String,
+        #[serde(default)]
+        reconnect_token: Option<u64>,
+        #[serde(default)]
+        failover_addr: Option<String>,
+        #[serde(default)]
+        resume: Option<ResumePoint>,
+        #[serde(default)]
+        spectator: bool,
+        /// Milestone 65: this client's build ([`poz2_version::wire_version`]). The server
+        /// relays it in [`SessionSeat::client_version`] and refuses to start a draft or
+        /// match while the seats' builds differ. Older clients send none (`""`); older
+        /// servers ignore it.
+        #[serde(default)]
+        client_version: String,
+    },
+    /// C→S. Faction, commanders and bulletins; kept across rematches.
+    SetLoadout {
+        #[serde(default)]
+        faction_code: Option<String>,
+        #[serde(default)]
+        commanders: Option<Vec<String>>,
+        #[serde(default)]
+        bulletins: Option<Vec<String>>,
+    },
+    /// C→S. Ready toggle for the ready check (routed into the draft while one runs).
+    SetReady { ready: bool },
+    /// C→S. Lobby host opens a team/map draft once every seat is taken.
+    StartDraft { mode: DraftMode },
+    /// C→S. One draft step (veto, re-roll, captain pick, host swap, ready).
+    Draft(DraftAction),
+    /// C→S. Lobby host launches with the current teams.
+    ForceStart,
+    /// C→S. Orders for the next sealed tick; the player id comes from the connection.
+    Commands { commands: Vec<SimCommand> },
+    /// C→S. World hash at `tick` (every `hash_interval` ticks).
+    StateHash { tick: u64, hash: u64 },
+    /// C→S. Answer to [`NetMsg::SnapshotRequest`]: this peer's world at `tick`.
+    SnapshotOffer {
+        tick: u64,
+        state_hash: u64,
+        #[serde(with = "b64")]
+        snapshot_bytes: Vec<u8>,
+    },
+    /// C→S. The peer loaded a [`NetMsg::ResyncSnapshot`] and its world now hashes to
+    /// `state_hash` at `tick`; `ok` is whether the snapshot's own hash checked out.
+    ResyncAck {
+        tick: u64,
+        state_hash: u64,
+        ok: bool,
+    },
+    /// C→S request (a vote; immediate from the lobby host only when the server allows the
+    /// host override) and S→C broadcast once applied. A request for the state the match is
+    /// already in withdraws the sender's vote.
+    TacticalPause { paused: bool, by: PlayerId },
+    /// S→C. A tactical pause vote changed: switching the pause to `target_paused` has
+    /// `tally` so far (Milestone 41b). An empty tally means no vote is open.
+    TacticalPauseVote {
+        target_paused: bool,
+        tally: PauseVoteTally,
+    },
+    /// C→S. Lobby host sets the match rules (lobby phase only); the lobby broadcast and
+    /// [`NetMsg::MatchStart`] carry them to every peer.
+    SetMatchRules { rules: poz2_sim::MatchRules },
+    /// C→S. Milestone 47 Team Pick starts ([`poz2_sim::MatchRules::team_start_pick`]):
+    /// claim start `spot_index` (`0..per_team`) of your team's side of the map, in the
+    /// lobby or draft. The server tells only your own team ([`NetMsg::TeamStartPicks`]).
+    ClaimStartSpot { spot_index: usize },
+    /// S→C, sent only to the seats of `team` (never the enemy team or spectators): that
+    /// team's current start picks, `(seat player id, spot index)`. The finished picks reach
+    /// everyone only inside [`NetMsg::MatchStart`] (as sim player ids in
+    /// `rules.team_start_assignments`), once the match is under way.
+    TeamStartPicks { team: u8, picks: Vec<(PlayerId, usize)> },
+    /// C→S. Orders the AI gave a dropped or AFK seat's army (`player_id`, whose
+    /// [`SessionSeat::ai_takeover`] is on and whose human is away). Only the
+    /// [`SessionLobby::ai_driver`] may send them; they are sealed under `player_id`.
+    AiCommands {
+        player_id: PlayerId,
+        commands: Vec<SimCommand>,
+    },
+    /// C→S and S→C. A telestrator arrow drawn on the tactical map, in world `(x, z)`
+    /// metres. The server stamps the sender's `team` and seat (`from`) and relays it to
+    /// that team's other players only.
+    TelestratorStroke {
+        team: u8,
+        color_idx: u8,
+        points: Vec<(f32, f32)>,
+        #[serde(default)]
+        from: Option<PlayerId>,
+    },
+    /// C→S. Vote (or lobby-host order) to replay the same teams and loadouts.
+    RequestRematch { swap_sides: bool },
+    /// C→S. The winning team as this peer's sim saw it; a majority finishes the match.
+    ReportResult { winning_team: u8 },
+    /// C→S. Show (or hide) this player's rating on the public board.
+    SetEloVisibility { public: bool },
+    /// C→S chat line.
+    Chat { text: String },
+    /// C→S.
+    Ping { seq: u32 },
+
+    /// S→C. Seat assignment (`player_id: None` for spectators) and the persistent token.
+    Welcome {
+        session_id: u64,
+        player_id: Option<PlayerId>,
+        reconnect_token: u64,
+        lobby: SessionLobby,
+    },
+    /// S→C. Lobby changed.
+    Lobby(SessionLobby),
+    /// S→C. Ready check state.
+    ReadyCheck {
+        ready: Vec<PlayerId>,
+        waiting: Vec<PlayerId>,
+    },
+    /// S→C. Match launched with this lobby (map, seats, seed, tick rate).
+    MatchStart { lobby: SessionLobby },
+    /// S→C. One sealed lockstep tick.
+    Tick(TickBundle),
+    /// S→C. Send a [`NetMsg::SnapshotOffer`] of your current world.
+    SnapshotRequest { reason: ResyncReason },
+    /// S→C. Load this world, then apply `catch_up` (bundles after `tick`).
+    ResyncSnapshot {
+        tick: u64,
+        state_hash: u64,
+        #[serde(with = "b64")]
+        snapshot_bytes: Vec<u8>,
+        #[serde(default)]
+        catch_up: Vec<TickBundle>,
+        #[serde(default)]
+        base: ResyncBase,
+        reason: ResyncReason,
+    },
+    /// S→C. `player_id`'s hash at `tick` was `got`, the agreed one `expected`; a resync follows.
+    DesyncDetected {
+        tick: u64,
+        player_id: PlayerId,
+        expected: u64,
+        got: u64,
+    },
+    /// S→C. Seat connection state changed.
+    SeatStatus {
+        player_id: PlayerId,
+        status: SeatStatus,
+        ai_takeover: bool,
+    },
+    /// S→C. Ordered failover candidates (lowest `PlayerId` first) and seat token digests, so a
+    /// promoted peer can check returning players' tokens.
+    FailoverRoster {
+        session_id: u64,
+        peers: Vec<(PlayerId, String)>,
+        seat_digests: Vec<(PlayerId, u64)>,
+    },
+    /// S→C. A spectator arrived.
+    SpectatorJoin { name: String, spectators: u32 },
+    /// S→C. Same seats, teams, factions, commanders and bulletins; ready check follows.
+    Rematch {
+        swap_sides: bool,
+        lobby: SessionLobby,
+    },
+    /// S→C, private to one player: their own rating after a finished match. `public_board`
+    /// lists only players who opted in with [`NetMsg::SetEloVisibility`].
+    PrivateEloStore {
+        rating: f64,
+        delta: f64,
+        games: u32,
+        public_board: Vec<(String, f64)>,
+    },
+    /// S→C. The majority agreed on the result.
+    MatchFinished { winning_team: u8 },
+    /// S→C chat line.
+    ChatFrom { sender: String, text: String },
+    /// S→C.
+    Pong { seq: u32 },
+    /// S→C.
+    Error { message: String },
+}
+
+/// Token check value a failover host can verify without ever seeing the token.
+pub fn token_digest(token: u64, session_id: u64) -> u64 {
+    let mut input = b"poz2-seat-token-v1".to_vec();
+    input.extend_from_slice(&token.to_be_bytes());
+    input.extend_from_slice(&session_id.to_be_bytes());
+    let digest = poz2_version::release::sha256(&input);
+    digest.iter().take(8).fold(0, |acc, byte| (acc << 8) | u64::from(*byte))
+}
+
+/// Base64 (standard alphabet, padded) for snapshot bytes, so a binary snapshot costs 4/3 of
+/// its size in a JSON frame instead of ~3.5x as a number array.
+pub(crate) mod b64 {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    pub fn encode(bytes: &[u8]) -> String {
+        let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+        for chunk in bytes.chunks(3) {
+            let b = [
+                chunk[0],
+                chunk.get(1).copied().unwrap_or(0),
+                chunk.get(2).copied().unwrap_or(0),
+            ];
+            let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+            out.push(ALPHABET[(n >> 18) as usize & 63] as char);
+            out.push(ALPHABET[(n >> 12) as usize & 63] as char);
+            out.push(if chunk.len() > 1 {
+                ALPHABET[(n >> 6) as usize & 63] as char
+            } else {
+                '='
+            });
+            out.push(if chunk.len() > 2 {
+                ALPHABET[n as usize & 63] as char
+            } else {
+                '='
+            });
+        }
+        out
+    }
+
+    pub fn decode(text: &str) -> Result<Vec<u8>, String> {
+        let bytes = text.as_bytes();
+        if !bytes.len().is_multiple_of(4) {
+            return Err("base64 length is not a multiple of 4".to_string());
+        }
+        let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+        for quad in bytes.chunks(4) {
+            let mut n = 0u32;
+            let mut pad = 0;
+            for (i, &c) in quad.iter().enumerate() {
+                let v = match c {
+                    b'A'..=b'Z' => c - b'A',
+                    b'a'..=b'z' => c - b'a' + 26,
+                    b'0'..=b'9' => c - b'0' + 52,
+                    b'+' => 62,
+                    b'/' => 63,
+                    b'=' if i >= 2 => {
+                        pad += 1;
+                        0
+                    }
+                    _ => return Err(format!("invalid base64 byte {c:#04x}")),
+                };
+                if pad > 0 && c != b'=' {
+                    return Err("base64 data after padding".to_string());
+                }
+                n = (n << 6) | u32::from(v);
+            }
+            out.push((n >> 16) as u8);
+            if pad < 2 {
+                out.push((n >> 8) as u8);
+            }
+            if pad < 1 {
+                out.push(n as u8);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&encode(bytes))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        let text = String::deserialize(d)?;
+        decode(&text).map_err(serde::de::Error::custom)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::b64;
+
+    #[test]
+    fn base64_roundtrips_every_tail_length() {
+        for len in 0..40usize {
+            let data: Vec<u8> = (0..len).map(|i| (i * 37 + 11) as u8).collect();
+            let text = b64::encode(&data);
+            assert_eq!(text.len() % 4, 0);
+            assert_eq!(b64::decode(&text).unwrap(), data);
+        }
+        assert_eq!(b64::encode(b"Man"), "TWFu");
+        assert_eq!(b64::encode(b"Ma"), "TWE=");
+        assert!(b64::decode("TW=u").is_err());
+        assert!(b64::decode("abc").is_err());
+    }
+}

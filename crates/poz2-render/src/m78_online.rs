@@ -1,0 +1,1829 @@
+//! Milestone 78: online play in the Custom Match lobby.
+//!
+//! - **P2P room codes (BUG-440).** *Host Online (P2P)* hosts the ordinary LAN match and opens
+//!   an `iroh` endpoint in front of it ([`poz2_net::P2pTunnelHost`]); the lobby shows the
+//!   room code with a *Copy* button. *Join Room Code* takes a code from the address field
+//!   (or the clipboard), dials the host through NAT with no port forwarding
+//!   ([`poz2_net::P2pTunnelGuest`]) and joins over the tunnel as if on the LAN.
+//! - **Browse Matches (BUG-441).** A modal that asks every server of the optional community
+//!   directory, plus the server in the address box, for its match list
+//!   ([`poz2_net::query_matches`]) and filters it by mode, text and open seats, with ping
+//!   and build checks and a one-click Join.
+//! - **Automatch (BUG-442).** A panel to pick a queue, an army and up to three map vetoes,
+//!   then *Find Match*; the matchmaker's `MatchFound` joins its session through the
+//!   lobby's dedicated-server path. The panel shows the ladder's Rank 1-20 leaderboard, and
+//!   the lobby sidebar and the post-match screens show the player's rank badge.
+//!
+//! Slow network work (relay handshakes, hole punching, server queries) runs on background
+//! threads; the frame loop only polls channels.
+
+use std::sync::Mutex;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::Duration;
+
+use bevy::input::keyboard::{Key, KeyboardInput};
+use bevy::prelude::*;
+use bevy::text::LineBreak;
+use bevy::ui::FocusPolicy;
+use poz2_net::{
+    AutomatchRequest, BrowserFilter, CommunityDirectory, DirectoryClient, DirectoryMsg, LADDER_FACTIONS, LadderChange,
+    LadderStanding, MatchListing, MatchStatus, P2P_CONNECT_TIMEOUT, P2pNetwork, P2pTunnelGuest, P2pTunnelHost,
+    QueueStatus, RoomCode, TeamSize, faction_label, matchmaker_addr_for, normalize_matchmaker_addr, rank_title,
+    ranked_map_pool, session_addr_on,
+};
+
+use super::{
+    BRASS, BRASS_DIM, BUTTON_TEXT, FIELD_BG, GO, GO_EDGE, INK, LobbyLabelFit, LobbyState, MODAL_SCRIM, MUTED,
+    NetMode, PANEL_BG, PAPER, PARCHMENT, PLATE_BG, ROW_BG, STEEL_EDGE, button_hover_style, host_match, join_match,
+    map_stem_title, set_display, spawn_paper_header,
+};
+
+/// Rows the Browse Matches list shows.
+pub const BROWSER_ROWS: usize = 10;
+/// Rows of the automatch leaderboard.
+pub const LEADER_ROWS: usize = 10;
+/// Map veto buttons (the largest ranked pool has 16 maps).
+pub const VETO_BUTTONS: usize = 16;
+/// How long one server may take to answer the browser.
+const QUERY_TIMEOUT: Duration = Duration::from_secs(3);
+/// Environment variable naming a community directory (a URL or a local JSON file).
+pub const DIRECTORY_ENV: &str = "POZ2_SERVER_DIRECTORY";
+
+const ALLIED_TINT: Color = Color::srgb(0.16, 0.25, 0.36);
+const AXIS_TINT: Color = Color::srgb(0.33, 0.15, 0.13);
+const GOOD: Color = Color::srgb(0.45, 0.86, 0.40);
+const BAD: Color = Color::srgb(0.97, 0.34, 0.27);
+
+// ---------------------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------------------
+
+/// A background job's answer channel (a `Mutex` so the resource stays `Sync`).
+pub struct Pending<T>(Mutex<Receiver<T>>);
+
+impl<T> Pending<T> {
+    fn new(rx: Receiver<T>) -> Self {
+        Self(Mutex::new(rx))
+    }
+
+    fn try_recv(&self) -> Result<T, TryRecvError> {
+        match self.0.lock() {
+            Ok(rx) => rx.try_recv(),
+            Err(_) => Err(TryRecvError::Disconnected),
+        }
+    }
+}
+
+/// One row of the match browser: a listing and the server that gave it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BrowserRow {
+    pub server_name: String,
+    /// The matchmaker the listing came from.
+    pub matchmaker: String,
+    pub ping_ms: u32,
+    pub listing: MatchListing,
+}
+
+impl BrowserRow {
+    pub fn compatible(&self) -> bool {
+        self.listing.compatible_with(&poz2_version::wire_version())
+    }
+}
+
+/// What one browser refresh found.
+#[derive(Debug, Default)]
+pub struct BrowseResult {
+    pub rows: Vec<BrowserRow>,
+    /// `(server, error)` for servers that did not answer.
+    pub failed: Vec<(String, String)>,
+    pub asked: usize,
+}
+
+/// Milestone 78's online state (P2P room, browser, automatch).
+#[derive(Resource)]
+pub struct OnlineState {
+    /// Public relays (the game) or loopback only (tests).
+    pub p2p_network: P2pNetwork,
+    pub p2p_host: Option<P2pTunnelHost>,
+    pub p2p_guest: Option<P2pTunnelGuest>,
+    /// The open room's code.
+    pub room_code: Option<String>,
+    /// Scroll the lobby sidebar down to the room code on the next frame.
+    pub reveal_room: bool,
+    pub p2p_status: String,
+    pending_host: Option<Pending<Result<P2pTunnelHost, String>>>,
+    pending_guest: Option<Pending<Result<P2pTunnelGuest, String>>>,
+
+    pub browser_open: bool,
+    pub filter: BrowserFilter,
+    pub editing_search: bool,
+    pub rows: Vec<BrowserRow>,
+    pub browser_status: String,
+    /// A URL or local file of a community directory (`POZ2_SERVER_DIRECTORY` or
+    /// `"directory"` in `server.json`). Empty by default.
+    pub directory_source: Option<String>,
+    pending_browse: Option<Pending<BrowseResult>>,
+
+    pub automatch_open: bool,
+    pub am_mode: TeamSize,
+    /// Index into [`LADDER_FACTIONS`].
+    pub am_faction: usize,
+    pub am_vetoes: Vec<String>,
+    pub am_client: Option<DirectoryClient>,
+    pending_mm: Option<Pending<Result<DirectoryClient, String>>>,
+    /// Sent once the matchmaker connection is up.
+    outbox: Vec<DirectoryMsg>,
+    pub queue: Option<QueueStatus>,
+    pub am_status: String,
+    pub leaderboard: Vec<LadderStanding>,
+    /// Every ladder row of the local player.
+    pub standings: Vec<LadderStanding>,
+    /// The local player's row from the last finished automatch.
+    pub last_change: Option<LadderChange>,
+    /// The matchmaker the automatch panel talks to.
+    pub matchmaker: String,
+}
+
+impl Default for OnlineState {
+    fn default() -> Self {
+        Self {
+            p2p_network: P2pNetwork::Internet,
+            p2p_host: None,
+            p2p_guest: None,
+            room_code: None,
+            reveal_room: false,
+            p2p_status: String::new(),
+            pending_host: None,
+            pending_guest: None,
+            browser_open: false,
+            filter: BrowserFilter::default(),
+            editing_search: false,
+            rows: Vec::new(),
+            browser_status: String::new(),
+            directory_source: None,
+            pending_browse: None,
+            automatch_open: false,
+            am_mode: TeamSize::OneVOne,
+            am_faction: 0,
+            am_vetoes: Vec::new(),
+            am_client: None,
+            pending_mm: None,
+            outbox: Vec::new(),
+            queue: None,
+            am_status: "Pick a queue, an army and up to three maps to veto.".into(),
+            leaderboard: Vec::new(),
+            standings: Vec::new(),
+            last_change: None,
+            matchmaker: String::new(),
+        }
+    }
+}
+
+impl OnlineState {
+    pub fn faction(&self) -> &'static str {
+        LADDER_FACTIONS[self.am_faction.min(LADDER_FACTIONS.len() - 1)]
+    }
+
+    pub fn p2p_busy(&self) -> bool {
+        self.pending_host.is_some() || self.pending_guest.is_some()
+    }
+
+    pub fn searching(&self) -> bool {
+        self.queue.is_some()
+    }
+
+    /// The browser rows that pass the filters: open and compatible first, then by ping.
+    pub fn visible_rows(&self) -> Vec<&BrowserRow> {
+        let mut rows: Vec<&BrowserRow> = self.rows.iter().filter(|r| self.filter.accepts(&r.listing)).collect();
+        rows.sort_by_key(|r| (r.listing.status != MatchStatus::Open, !r.compatible(), r.ping_ms));
+        rows
+    }
+
+    /// The local player's ladder row for the panel's queue and army.
+    pub fn my_standing(&self) -> Option<&LadderStanding> {
+        self.standings
+            .iter()
+            .find(|s| s.mode == self.am_mode && s.faction == self.faction())
+    }
+
+    /// The best of the local player's ladder rows.
+    pub fn best_standing(&self) -> Option<&LadderStanding> {
+        self.standings.iter().max_by(|a, b| a.elo.total_cmp(&b.elo))
+    }
+}
+
+/// `RANK 7 | Private | 1,183 Elo | 5W 3L` for a ladder row.
+pub fn rank_badge_text(row: &LadderStanding) -> String {
+    format!(
+        "RANK {} | {} | {:.0} Elo | {}W {}L ({} {})",
+        row.rank,
+        rank_title(row.rank),
+        row.elo,
+        row.wins,
+        row.losses,
+        row.mode.label(),
+        faction_label(&row.faction)
+    )
+}
+
+/// The post-match line for a ladder change: `RANK 6 ▲ (was 5) | +12 Elo | 1v1 USF`.
+pub fn ladder_change_text(change: &LadderChange) -> String {
+    let arrow = match change.new_rank.cmp(&change.old_rank) {
+        std::cmp::Ordering::Greater => format!(" (up from {})", change.old_rank),
+        std::cmp::Ordering::Less => format!(" (down from {})", change.old_rank),
+        std::cmp::Ordering::Equal => String::new(),
+    };
+    format!(
+        "RANK {}{arrow} | {} | {:+.0} Elo ({:.0}) | {}W {}L | {} {}",
+        change.new_rank,
+        rank_title(change.new_rank),
+        change.delta(),
+        change.new_elo,
+        change.wins,
+        change.losses,
+        change.mode.label(),
+        faction_label(&change.faction)
+    )
+}
+
+/// `POZ2-ABCDEFGH…WXYZ` for status lines (a full code is long).
+pub fn short_code(code: &str) -> String {
+    let code = code.trim();
+    if code.chars().count() <= 22 {
+        return code.to_string();
+    }
+    let head: String = code.chars().take(14).collect();
+    let tail: String = code.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
+    format!("{head}...{tail}")
+}
+
+// ---------------------------------------------------------------------------------------
+// P2P
+// ---------------------------------------------------------------------------------------
+
+/// *Host Online (P2P)*: host the LAN match (if not already) and open a room in front of it.
+/// A second click closes the room.
+pub fn host_p2p(online: &mut OnlineState, lobby: &mut LobbyState) {
+    if online.p2p_busy() {
+        return;
+    }
+    if online.p2p_host.is_some() {
+        online.p2p_host = None;
+        online.room_code = None;
+        online.p2p_status = "Online room closed. LAN players can still join.".into();
+        return;
+    }
+    if matches!(lobby.net, NetMode::Client { .. }) {
+        online.p2p_status = "You joined someone else's match; leave it before hosting.".into();
+        return;
+    }
+    if !matches!(lobby.net, NetMode::Host(_)) {
+        host_match(lobby);
+    }
+    let NetMode::Host(host) = &lobby.net else {
+        online.p2p_status = format!("Could not host: {}", lobby.status_text);
+        return;
+    };
+    let Ok(mut target) = host.local_addr() else {
+        online.p2p_status = "Could not read the host port.".into();
+        return;
+    };
+    if target.ip().is_unspecified() {
+        target.set_ip(std::net::Ipv4Addr::LOCALHOST.into());
+    }
+    let network = online.p2p_network;
+    let (tx, rx) = mpsc::channel();
+    let spawned = std::thread::Builder::new().name("poz2-p2p-open".into()).spawn(move || {
+        let _ = tx.send(P2pTunnelHost::start(target, network).map_err(|e| format!("{e:#}")));
+    });
+    match spawned {
+        Ok(_) => {
+            online.pending_host = Some(Pending::new(rx));
+            online.p2p_status = "Opening an online room (finding a relay)...".into();
+        }
+        Err(err) => online.p2p_status = format!("Could not open a room: {err}"),
+    }
+}
+
+/// *Join Room Code*: dial the room in the address field (or on the clipboard).
+pub fn join_p2p(online: &mut OnlineState, lobby: &mut LobbyState, clipboard: impl FnOnce() -> Option<String>) {
+    if online.p2p_busy() {
+        return;
+    }
+    if matches!(lobby.net, NetMode::Host(_)) || online.p2p_host.is_some() {
+        online.p2p_status = "You are hosting; close the room before joining another.".into();
+        return;
+    }
+    let field = lobby.join_addr.trim().to_string();
+    let code = if RoomCode::looks_like_code(&field) {
+        field
+    } else {
+        match clipboard().filter(|c| RoomCode::looks_like_code(c)) {
+            Some(code) => {
+                lobby.join_addr = code.trim().to_string();
+                code.trim().to_string()
+            }
+            None => {
+                online.p2p_status =
+                    "Copy the host's room code (POZ2-...) or paste it into the address field (Ctrl+V), then Join Room Code."
+                        .into();
+                return;
+            }
+        }
+    };
+    lobby.editing_join_addr = false;
+    let network = online.p2p_network;
+    let (tx, rx) = mpsc::channel();
+    let dial = code.clone();
+    let spawned = std::thread::Builder::new().name("poz2-p2p-dial".into()).spawn(move || {
+        let _ = tx.send(P2pTunnelGuest::connect(&dial, network, P2P_CONNECT_TIMEOUT).map_err(|e| format!("{e:#}")));
+    });
+    match spawned {
+        Ok(_) => {
+            online.pending_guest = Some(Pending::new(rx));
+            online.p2p_status = format!("Reaching room {} (no port forwarding needed)...", short_code(&code));
+        }
+        Err(err) => online.p2p_status = format!("Could not dial: {err}"),
+    }
+}
+
+/// Finish background room work.
+pub fn poll_p2p(online: &mut OnlineState, lobby: &mut LobbyState) {
+    if let Some(rx) = &online.pending_host {
+        match rx.try_recv() {
+            Ok(Ok(tunnel)) => {
+                let code = tunnel.room_code();
+                online.p2p_status = if tunnel.has_relay() {
+                    "Online room open. Share the room code: friends join with no port forwarding.".into()
+                } else {
+                    "Room open without a relay (offline?): the code works on this network only.".into()
+                };
+                lobby.status_text = format!("Hosting online room {}.", short_code(&code));
+                online.room_code = Some(code);
+                online.reveal_room = true;
+                online.p2p_host = Some(tunnel);
+                online.pending_host = None;
+            }
+            Ok(Err(err)) => {
+                online.p2p_status = format!("Could not open the online room: {err}");
+                online.pending_host = None;
+            }
+            Err(TryRecvError::Disconnected) => online.pending_host = None,
+            Err(TryRecvError::Empty) => {}
+        }
+    }
+    if let Some(rx) = &online.pending_guest {
+        match rx.try_recv() {
+            Ok(Ok(tunnel)) => {
+                online.pending_guest = None;
+                let code = lobby.join_addr.clone();
+                lobby.join_addr = tunnel.local_addr().to_string();
+                join_match(lobby, None);
+                lobby.join_addr = code;
+                online.p2p_status = if matches!(lobby.net, NetMode::Client { .. }) {
+                    "Connected to the room through the P2P tunnel.".into()
+                } else {
+                    format!("The room answered but the lobby did not: {}", lobby.status_text)
+                };
+                online.p2p_guest = Some(tunnel);
+            }
+            Ok(Err(err)) => {
+                online.p2p_status = format!("Could not reach the room: {err}");
+                online.pending_guest = None;
+            }
+            Err(TryRecvError::Disconnected) => online.pending_guest = None,
+            Err(TryRecvError::Empty) => {}
+        }
+    }
+    if let Some(host) = &online.p2p_host
+        && online.room_code.is_some()
+        && online.p2p_status.starts_with("Online room open")
+    {
+        let n = host.stats().connections;
+        if n > 0 {
+            online.p2p_status = format!("Online room open: {n} player(s) joined through the tunnel.");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Browser
+// ---------------------------------------------------------------------------------------
+
+/// The community directory source: `POZ2_SERVER_DIRECTORY`, else `server.json`'s
+/// `"directory"`. Nothing by default.
+pub fn default_directory_source() -> Option<String> {
+    std::env::var(DIRECTORY_ENV)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let dir = poz2_vfs::paths::exe_dir()?;
+            let (_, cfg) = crate::startup::load_server_json(&dir)?;
+            cfg.ok()?.directory.filter(|s| !s.trim().is_empty())
+        })
+}
+
+/// Read a directory from a URL or a local file.
+pub fn load_directory(source: &str) -> Result<CommunityDirectory, String> {
+    let text = if source.starts_with("https://") || source.starts_with("http://") {
+        crate::updater::fetch_text(source, 512 * 1024)?
+    } else {
+        std::fs::read_to_string(source).map_err(|e| format!("{source}: {e}"))?
+    };
+    CommunityDirectory::parse(&text).map_err(|e| format!("{source}: {e:#}"))
+}
+
+/// The servers a refresh asks: the directory's, then the one in the address box.
+pub fn browse_targets(directory: &CommunityDirectory, current_server: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = directory
+        .servers
+        .iter()
+        .map(|s| (s.name.clone(), s.matchmaker_addr()))
+        .collect();
+    let current = current_server.trim();
+    if !current.is_empty() {
+        let mm = matchmaker_addr_for(current);
+        if !out.iter().any(|(_, a)| a.eq_ignore_ascii_case(&mm)) {
+            out.push(("Current server".into(), mm));
+        }
+    }
+    out
+}
+
+/// Ask every target for its matches (blocking; run it on a thread).
+pub fn run_browse(targets: Vec<(String, String)>, directory_error: Option<String>) -> BrowseResult {
+    let mut result = BrowseResult { asked: targets.len(), ..BrowseResult::default() };
+    if let Some(err) = directory_error {
+        result.failed.push(("Community directory".into(), err));
+    }
+    let handles: Vec<_> = targets
+        .into_iter()
+        .map(|(name, addr)| {
+            std::thread::spawn(move || {
+                let answer = poz2_net::query_matches(&addr, QUERY_TIMEOUT);
+                (name, addr, answer)
+            })
+        })
+        .collect();
+    for handle in handles {
+        let Ok((name, addr, answer)) = handle.join() else { continue };
+        match answer {
+            Ok((info, matches, ping_ms)) => {
+                let server_name = if info.name.trim().is_empty() { name.clone() } else { info.name.clone() };
+                result.rows.extend(matches.into_iter().map(|listing| BrowserRow {
+                    server_name: server_name.clone(),
+                    matchmaker: addr.clone(),
+                    ping_ms,
+                    listing,
+                }));
+            }
+            Err(err) => result.failed.push((name, format!("{err:#}"))),
+        }
+    }
+    result
+}
+
+/// Start a refresh in the background.
+pub fn refresh_browser(online: &mut OnlineState, lobby: &LobbyState) {
+    if online.pending_browse.is_some() {
+        return;
+    }
+    if online.directory_source.is_none() {
+        online.directory_source = default_directory_source();
+    }
+    let source = online.directory_source.clone();
+    let current = lobby.ranked.server_addr.clone();
+    let (tx, rx) = mpsc::channel();
+    let spawned = std::thread::Builder::new().name("poz2-browse".into()).spawn(move || {
+        let (directory, error) = match source.as_deref() {
+            Some(src) => match load_directory(src) {
+                Ok(dir) => (dir, None),
+                Err(err) => (CommunityDirectory::default(), Some(err)),
+            },
+            None => (CommunityDirectory::default(), None),
+        };
+        let _ = tx.send(run_browse(browse_targets(&directory, &current), error));
+    });
+    if spawned.is_ok() {
+        online.pending_browse = Some(Pending::new(rx));
+        online.browser_status = "Asking servers for their matches...".into();
+    }
+}
+
+fn poll_browser(online: &mut OnlineState) {
+    let Some(rx) = &online.pending_browse else { return };
+    match rx.try_recv() {
+        Ok(result) => {
+            online.pending_browse = None;
+            online.rows = result.rows;
+            let answered = result.asked.saturating_sub(result.failed.iter().filter(|(n, _)| n != "Community directory").count());
+            online.browser_status = if result.asked == 0 {
+                "No servers to ask: set a server address, or a community directory (POZ2_SERVER_DIRECTORY).".into()
+            } else {
+                let mut line = format!("{} match(es) from {answered} of {} server(s).", online.rows.len(), result.asked);
+                if let Some((name, err)) = result.failed.first() {
+                    line.push_str(&format!(" {name}: {err}"));
+                }
+                line
+            };
+        }
+        Err(TryRecvError::Disconnected) => online.pending_browse = None,
+        Err(TryRecvError::Empty) => {}
+    }
+}
+
+/// Join the `index`th visible browser row through the lobby's dedicated-server path.
+pub fn join_listing(online: &mut OnlineState, lobby: &mut LobbyState, index: usize) -> bool {
+    let Some(row) = online.visible_rows().get(index).map(|r| (*r).clone()) else {
+        return false;
+    };
+    if !row.compatible() {
+        online.browser_status = format!(
+            "{} runs {}; you run {}. Update first.",
+            row.server_name,
+            poz2_version::display_wire(&row.listing.version),
+            poz2_version::display_wire(&poz2_version::wire_version())
+        );
+        return false;
+    }
+    if !row.listing.joinable() {
+        online.browser_status = format!("That match is {}.", row.listing.status.label());
+        return false;
+    }
+    lobby.ranked.server_addr = session_addr_on(&row.matchmaker, row.listing.port);
+    if let Some(size) = row.listing.team_size()
+        && TeamSize::ALL.contains(&size)
+    {
+        lobby.ranked.size = size;
+    }
+    let ok = lobby.request_server_connect();
+    if ok {
+        online.browser_open = false;
+        online.browser_status = format!("Joining {} on {}...", row.listing.title, row.server_name);
+    }
+    ok
+}
+
+// ---------------------------------------------------------------------------------------
+// Automatch
+// ---------------------------------------------------------------------------------------
+
+/// Connect the automatch panel to the matchmaker beside the address box's server.
+pub fn ensure_matchmaker(online: &mut OnlineState, lobby: &LobbyState) {
+    let wanted = matchmaker_addr_for(&lobby.ranked.server_addr);
+    if online.am_client.as_ref().is_some_and(|c| c.is_connected() && c.addr() == wanted) {
+        return;
+    }
+    if online.pending_mm.is_some() && online.matchmaker == wanted {
+        return;
+    }
+    online.am_client = None;
+    online.matchmaker = wanted.clone();
+    let (tx, rx) = mpsc::channel();
+    let spawned = std::thread::Builder::new().name("poz2-mm-dial".into()).spawn(move || {
+        let _ = tx.send(DirectoryClient::connect(&normalize_matchmaker_addr(&wanted), QUERY_TIMEOUT).map_err(|e| format!("{e:#}")));
+    });
+    if spawned.is_ok() {
+        online.pending_mm = Some(Pending::new(rx));
+    }
+}
+
+fn send_mm(online: &mut OnlineState, msg: DirectoryMsg) {
+    match &online.am_client {
+        Some(client) if client.is_connected() => {
+            if let Err(err) = client.send(msg) {
+                online.am_status = format!("Matchmaker: {err:#}");
+            }
+        }
+        _ => online.outbox.push(msg),
+    }
+}
+
+/// Ask for the board of the panel's queue and army, and the player's own rows.
+pub fn request_ladder(online: &mut OnlineState, lobby: &LobbyState) {
+    ensure_matchmaker(online, lobby);
+    let mode = online.am_mode;
+    let faction = Some(online.faction().to_string());
+    send_mm(online, DirectoryMsg::Leaderboard { mode, faction, limit: LEADER_ROWS as u32 });
+    send_mm(online, DirectoryMsg::Standings { name: lobby.player_name.clone() });
+}
+
+/// *Find Match*.
+pub fn find_match(online: &mut OnlineState, lobby: &LobbyState) {
+    ensure_matchmaker(online, lobby);
+    let req = AutomatchRequest {
+        name: lobby.player_name.clone(),
+        mode: online.am_mode,
+        faction: online.faction().to_string(),
+        vetoes: online.am_vetoes.clone(),
+        client_version: poz2_version::wire_version(),
+    };
+    send_mm(online, DirectoryMsg::QueueAutomatch(req));
+    online.am_status = format!(
+        "Searching for a {} match as {}...",
+        online.am_mode.label(),
+        faction_label(online.faction())
+    );
+}
+
+/// *Cancel Search*.
+pub fn cancel_match(online: &mut OnlineState) {
+    online.outbox.retain(|m| !matches!(m, DirectoryMsg::QueueAutomatch(_)));
+    if online.queue.is_some() {
+        send_mm(online, DirectoryMsg::CancelAutomatch);
+    }
+    online.queue = None;
+    online.am_status = "Search cancelled.".into();
+}
+
+/// Toggle a map veto (at most three, all from the queue's pool).
+pub fn toggle_veto(online: &mut OnlineState, map: &str) {
+    if let Some(i) = online.am_vetoes.iter().position(|v| v == map) {
+        online.am_vetoes.remove(i);
+    } else if online.am_vetoes.len() < poz2_net::MAX_VETOES_PER_PLAYER {
+        online.am_vetoes.push(map.to_string());
+    } else {
+        online.am_status = format!("At most {} vetoes: clear one first.", poz2_net::MAX_VETOES_PER_PLAYER);
+    }
+}
+
+/// Handle one matchmaker message.
+pub fn apply_mm_message(online: &mut OnlineState, lobby: &mut LobbyState, msg: DirectoryMsg) {
+    match msg {
+        DirectoryMsg::Queued(status) => {
+            online.am_status = format!(
+                "Searching {} | {}:{:02} | {} in queue | +/-{:.0} Elo",
+                status.mode.label(),
+                status.waited_ms / 60_000,
+                status.waited_ms / 1000 % 60,
+                status.queued,
+                status.search_range
+            );
+            online.queue = Some(status);
+        }
+        DirectoryMsg::QueueLeft => online.queue = None,
+        DirectoryMsg::MatchFound { mode, map, port, team, roster, .. } => {
+            online.queue = None;
+            let foes: Vec<String> = roster[usize::from(1 - team.min(1))]
+                .iter()
+                .map(|(n, f)| format!("{n} ({})", faction_label(f)))
+                .collect();
+            lobby.ranked.server_addr = session_addr_on(&online.matchmaker, port);
+            lobby.request_server_connect();
+            online.am_status = format!(
+                "Match found! {} on {} against {}. Joining...",
+                mode.label(),
+                map_stem_title(&map),
+                foes.join(", ")
+            );
+            lobby.status_text.clone_from(&online.am_status);
+        }
+        DirectoryMsg::LeaderboardRows { mode, faction, rows } => {
+            if mode == online.am_mode && faction.as_deref().is_none_or(|f| f == online.faction()) {
+                online.leaderboard = rows;
+            }
+        }
+        DirectoryMsg::StandingsRows { name, rows } => {
+            if name.eq_ignore_ascii_case(&lobby.player_name) {
+                online.standings = rows;
+            }
+        }
+        DirectoryMsg::LadderUpdate(changes) => {
+            if let Some(mine) = changes.into_iter().find(|c| c.name.eq_ignore_ascii_case(&lobby.player_name)) {
+                online.am_status = ladder_change_text(&mine);
+                online.last_change = Some(mine);
+            }
+            let name = lobby.player_name.clone();
+            send_mm(online, DirectoryMsg::Standings { name });
+            let (mode, faction) = (online.am_mode, Some(online.faction().to_string()));
+            send_mm(online, DirectoryMsg::Leaderboard { mode, faction, limit: LEADER_ROWS as u32 });
+        }
+        DirectoryMsg::Error { message } => {
+            online.queue = None;
+            online.am_status = format!("Matchmaker: {message}");
+        }
+        _ => {}
+    }
+}
+
+fn poll_automatch(online: &mut OnlineState, lobby: &mut LobbyState) {
+    if let Some(rx) = &online.pending_mm {
+        match rx.try_recv() {
+            Ok(Ok(client)) => {
+                online.pending_mm = None;
+                for msg in std::mem::take(&mut online.outbox) {
+                    let _ = client.send(msg);
+                }
+                online.am_client = Some(client);
+            }
+            Ok(Err(err)) => {
+                online.pending_mm = None;
+                online.outbox.clear();
+                online.queue = None;
+                online.am_status = format!(
+                    "No matchmaker at {} ({err}). Set the server address (Ranked panel) to a poz2-server.",
+                    online.matchmaker
+                );
+            }
+            Err(TryRecvError::Disconnected) => online.pending_mm = None,
+            Err(TryRecvError::Empty) => {}
+        }
+    }
+    let messages = online.am_client.as_ref().map(|c| c.poll()).unwrap_or_default();
+    for msg in messages {
+        apply_mm_message(online, lobby, msg);
+    }
+    if online.am_client.as_ref().is_some_and(|c| !c.is_connected()) {
+        online.am_client = None;
+        if online.queue.take().is_some() {
+            online.am_status = "Lost the matchmaker; search stopped.".into();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// UI
+// ---------------------------------------------------------------------------------------
+
+/// Buttons of the M78 controls.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum M78Button {
+    HostP2p,
+    JoinP2p,
+    CopyCode,
+    OpenBrowser,
+    OpenAutomatch,
+    CloseBrowser,
+    CloseAutomatch,
+    /// `0` All, `1..=4` 1v1..4v4.
+    BrowserMode(u8),
+    BrowserOpenOnly,
+    BrowserSearch,
+    BrowserRefresh,
+    BrowserJoin(u8),
+    AmMode(u8),
+    AmFaction(u8),
+    AmVeto(u8),
+    AmFind,
+    AmCancel,
+    AmRefresh,
+}
+
+/// Texts the M78 sync writes.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum M78Text {
+    RoomCode,
+    P2pStatus,
+    LobbyRank,
+    HostP2pLabel,
+    BrowserStatus,
+    BrowserSearch,
+    BrowserOpenOnly,
+    BrowserCell { row: u8, col: u8 },
+    AmStatus,
+    AmVetoTitle,
+    AmVeto(u8),
+    AmRank,
+    AmLeader(u8),
+    PostgameRank,
+}
+
+/// The two modals.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum M78Layer {
+    Browser,
+    Automatch,
+}
+
+/// The browser's row (hidden when empty).
+#[derive(Component, Clone, Copy)]
+pub struct M78BrowserRow(pub u8);
+
+/// The post-match rank badge (hidden without a ladder result).
+#[derive(Component)]
+pub struct M78PostgameBadge;
+
+const BROWSER_COLS: [(&str, f32); 9] = [
+    ("Server", 120.0),
+    ("Match", 150.0),
+    ("Host", 100.0),
+    ("Map", 150.0),
+    ("Mode", 44.0),
+    ("Players", 60.0),
+    ("Ping", 52.0),
+    ("Build", 104.0),
+    ("Status", 72.0),
+];
+
+fn text_node(parent: &mut ChildBuilder<'_>, text: &str, size: f32, color: Color, role: Option<M78Text>, width: Option<f32>) {
+    let mut node = Node { flex_shrink: 0.0, overflow: Overflow::clip(), ..default() };
+    if let Some(w) = width {
+        node.width = Val::Px(w);
+    }
+    let mut e = parent.spawn((
+        Text::new(text),
+        TextFont { font_size: size, ..default() },
+        TextColor(color),
+        TextLayout::new_with_linebreak(if width.is_some() { LineBreak::NoWrap } else { LineBreak::WordBoundary }),
+        node,
+        FocusPolicy::Pass,
+        PickingBehavior::IGNORE,
+    ));
+    if let Some(role) = role {
+        e.insert(role);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn button(
+    parent: &mut ChildBuilder<'_>,
+    kind: M78Button,
+    label: &str,
+    role: Option<M78Text>,
+    width: Val,
+    height: f32,
+    size: f32,
+    bg: Color,
+    edge: Color,
+) {
+    parent
+        .spawn((
+            Button,
+            kind,
+            Node {
+                width,
+                height: Val::Px(height),
+                flex_shrink: 0.0,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                border: UiRect::all(Val::Px(1.5)),
+                padding: UiRect::axes(Val::Px(6.0), Val::Px(0.0)),
+                overflow: Overflow::clip(),
+                ..default()
+            },
+            BackgroundColor(bg),
+            BorderColor(edge),
+            FocusPolicy::Block,
+        ))
+        .with_children(|inner| {
+            let mut text = inner.spawn((
+                Text::new(label),
+                TextFont { font_size: size, ..default() },
+                TextColor(BUTTON_TEXT),
+                TextLayout::new_with_linebreak(LineBreak::NoWrap),
+                LobbyLabelFit { base: size },
+                FocusPolicy::Pass,
+                PickingBehavior::IGNORE,
+            ));
+            if let Some(role) = role {
+                text.insert(role);
+            }
+        });
+}
+
+fn row(gap: f32) -> Node {
+    Node {
+        width: Val::Percent(100.0),
+        flex_direction: FlexDirection::Row,
+        align_items: AlignItems::Center,
+        column_gap: Val::Px(gap),
+        flex_shrink: 0.0,
+        ..default()
+    }
+}
+
+/// The sidebar's online block: the P2P room and the rank badge.
+pub fn spawn_online_controls(col: &mut ChildBuilder<'_>) {
+    col.spawn(row(4.0)).with_children(|r| {
+        button(r, M78Button::HostP2p, "Host Online (P2P)", Some(M78Text::HostP2pLabel), Val::Percent(49.0), 32.0, 12.0, Color::srgb(0.14, 0.27, 0.34), STEEL_EDGE);
+        button(r, M78Button::JoinP2p, "Join Room Code", None, Val::Percent(49.0), 32.0, 12.0, Color::srgb(0.15, 0.25, 0.19), STEEL_EDGE);
+    });
+    col.spawn(row(4.0)).with_children(|r| {
+        r.spawn((
+            Node {
+                flex_grow: 1.0,
+                height: Val::Px(26.0),
+                align_items: AlignItems::Center,
+                padding: UiRect::horizontal(Val::Px(6.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                overflow: Overflow::clip(),
+                ..default()
+            },
+            BackgroundColor(FIELD_BG),
+            BorderColor(STEEL_EDGE),
+        ))
+        .with_children(|field| text_node(field, "No online room", 12.0, MUTED, Some(M78Text::RoomCode), None));
+        button(r, M78Button::CopyCode, "Copy", None, Val::Px(58.0), 26.0, 12.0, ROW_BG, BRASS);
+    });
+    text_node(col, "", 11.0, MUTED, Some(M78Text::P2pStatus), None);
+    text_node(col, "UNRANKED", 12.0, BRASS, Some(M78Text::LobbyRank), None);
+}
+
+/// Browse Matches and Automatch, pinned in the sidebar footer above Resume Match so they
+/// show without scrolling.
+pub fn spawn_online_footer(col: &mut ChildBuilder<'_>) {
+    col.spawn(row(4.0)).with_children(|r| {
+        button(r, M78Button::OpenBrowser, "Browse Matches", None, Val::Percent(49.0), 32.0, 12.0, ROW_BG, BRASS);
+        button(r, M78Button::OpenAutomatch, "Automatch", None, Val::Percent(49.0), 32.0, 12.0, BRASS_DIM, GO_EDGE);
+    });
+}
+
+fn modal_scrim(root: &mut ChildBuilder<'_>, layer: M78Layer, width: f32, body: impl FnOnce(&mut ChildBuilder<'_>)) {
+    root.spawn((
+        layer,
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(0.0),
+            top: Val::Px(0.0),
+            width: Val::Percent(100.0),
+            height: Val::Percent(100.0),
+            display: Display::None,
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            ..default()
+        },
+        BackgroundColor(MODAL_SCRIM),
+        ZIndex(209),
+        GlobalZIndex(209),
+        FocusPolicy::Block,
+    ))
+    .with_children(|scrim| {
+        scrim
+            .spawn((
+                Node {
+                    width: Val::Px(width),
+                    max_width: Val::Percent(96.0),
+                    max_height: Val::Percent(92.0),
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Stretch,
+                    padding: UiRect::all(Val::Px(14.0)),
+                    border: UiRect::all(Val::Px(2.0)),
+                    row_gap: Val::Px(6.0),
+                    overflow: Overflow::clip(),
+                    ..default()
+                },
+                BackgroundColor(PANEL_BG),
+                BorderColor(STEEL_EDGE),
+            ))
+            .with_children(body);
+    });
+}
+
+/// The Browse Matches and Automatch modals, children of the lobby root.
+pub fn spawn_online_modals(root: &mut ChildBuilder<'_>) {
+    modal_scrim(root, M78Layer::Browser, 1120.0, |m| {
+        spawn_paper_header(m, "BROWSE MATCHES");
+        m.spawn(row(6.0)).with_children(|r| {
+            for (i, label) in ["All", "1v1", "2v2", "3v3", "4v4"].into_iter().enumerate() {
+                button(r, M78Button::BrowserMode(i as u8), label, None, Val::Px(58.0), 30.0, 13.0, ROW_BG, STEEL_EDGE);
+            }
+            button(r, M78Button::BrowserOpenOnly, "Open only: Off", Some(M78Text::BrowserOpenOnly), Val::Px(130.0), 30.0, 12.0, ROW_BG, STEEL_EDGE);
+            r.spawn((
+                Button,
+                M78Button::BrowserSearch,
+                Node {
+                    flex_grow: 1.0,
+                    height: Val::Px(30.0),
+                    align_items: AlignItems::Center,
+                    padding: UiRect::horizontal(Val::Px(8.0)),
+                    border: UiRect::all(Val::Px(1.5)),
+                    overflow: Overflow::clip(),
+                    ..default()
+                },
+                BackgroundColor(FIELD_BG),
+                BorderColor(STEEL_EDGE),
+                FocusPolicy::Block,
+            ))
+            .with_children(|f| text_node(f, "Search map or room...", 13.0, MUTED, Some(M78Text::BrowserSearch), None));
+            button(r, M78Button::BrowserRefresh, "Refresh", None, Val::Px(96.0), 30.0, 13.0, ROW_BG, BRASS);
+        });
+        m.spawn((row(6.0), BackgroundColor(Color::srgba(0.55, 0.42, 0.24, 0.30))))
+            .with_children(|head| {
+                for (label, w) in BROWSER_COLS {
+                    text_node(head, label, 12.0, PARCHMENT, None, Some(w));
+                }
+            });
+        for i in 0..BROWSER_ROWS as u8 {
+            m.spawn((
+                M78BrowserRow(i),
+                Node {
+                    width: Val::Percent(100.0),
+                    height: Val::Px(30.0),
+                    flex_shrink: 0.0,
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    column_gap: Val::Px(6.0),
+                    padding: UiRect::horizontal(Val::Px(4.0)),
+                    border: UiRect::all(Val::Px(1.0)),
+                    ..default()
+                },
+                BackgroundColor(ROW_BG),
+                BorderColor(STEEL_EDGE),
+            ))
+            .with_children(|line| {
+                for (col, (_, w)) in BROWSER_COLS.into_iter().enumerate() {
+                    text_node(line, "", 12.0, PAPER, Some(M78Text::BrowserCell { row: i, col: col as u8 }), Some(w));
+                }
+                line.spawn(Node { flex_grow: 1.0, ..default() });
+                button(line, M78Button::BrowserJoin(i), "Join", None, Val::Px(64.0), 24.0, 12.0, GO, GO_EDGE);
+            });
+        }
+        text_node(m, "", 12.0, MUTED, Some(M78Text::BrowserStatus), None);
+        m.spawn(row(6.0)).with_children(|r| {
+            text_node(
+                r,
+                "Servers come from the address in the Ranked panel and an optional community directory (POZ2_SERVER_DIRECTORY or \"directory\" in server.json).",
+                11.0,
+                MUTED,
+                None,
+                Some(880.0),
+            );
+            r.spawn(Node { flex_grow: 1.0, ..default() });
+            button(r, M78Button::CloseBrowser, "Close", None, Val::Px(140.0), 36.0, 14.0, PLATE_BG, STEEL_EDGE);
+        });
+    });
+
+    modal_scrim(root, M78Layer::Automatch, 1060.0, |m| {
+        spawn_paper_header(m, "AUTOMATCH");
+        m.spawn(Node {
+            width: Val::Percent(100.0),
+            flex_direction: FlexDirection::Row,
+            column_gap: Val::Px(14.0),
+            align_items: AlignItems::FlexStart,
+            ..default()
+        })
+        .with_children(|cols| {
+            cols.spawn(Node {
+                width: Val::Px(560.0),
+                flex_shrink: 0.0,
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(6.0),
+                ..default()
+            })
+            .with_children(|left| {
+                text_node(left, "Queue", 13.0, BRASS, None, None);
+                left.spawn(row(6.0)).with_children(|r| {
+                    for (i, mode) in TeamSize::AUTOMATCH.into_iter().enumerate() {
+                        button(r, M78Button::AmMode(i as u8), mode.label(), None, Val::Px(80.0), 32.0, 14.0, ROW_BG, STEEL_EDGE);
+                    }
+                });
+                text_node(left, "Army", 13.0, BRASS, None, None);
+                left.spawn(row(6.0)).with_children(|r| {
+                    for (i, code) in LADDER_FACTIONS.into_iter().enumerate() {
+                        let tint = if poz2_net::ladder::faction_is_allied(code) == Some(true) { ALLIED_TINT } else { AXIS_TINT };
+                        button(r, M78Button::AmFaction(i as u8), faction_label(code), None, Val::Px(104.0), 32.0, 13.0, tint, STEEL_EDGE);
+                    }
+                });
+                text_node(left, "Map vetoes", 13.0, BRASS, Some(M78Text::AmVetoTitle), None);
+                left.spawn(Node {
+                    width: Val::Percent(100.0),
+                    flex_direction: FlexDirection::Row,
+                    flex_wrap: FlexWrap::Wrap,
+                    column_gap: Val::Px(4.0),
+                    row_gap: Val::Px(4.0),
+                    ..default()
+                })
+                .with_children(|grid| {
+                    for i in 0..VETO_BUTTONS as u8 {
+                        button(grid, M78Button::AmVeto(i), "", Some(M78Text::AmVeto(i)), Val::Px(136.0), 28.0, 11.0, ROW_BG, STEEL_EDGE);
+                    }
+                });
+                text_node(left, "", 13.0, PAPER, Some(M78Text::AmStatus), None);
+                left.spawn(row(8.0)).with_children(|r| {
+                    button(r, M78Button::AmFind, "FIND MATCH", None, Val::Px(220.0), 44.0, 17.0, GO, GO_EDGE);
+                    button(r, M78Button::AmCancel, "Cancel Search", None, Val::Px(150.0), 36.0, 13.0, ROW_BG, STEEL_EDGE);
+                });
+            });
+            cols.spawn((
+                Node {
+                    flex_grow: 1.0,
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(3.0),
+                    padding: UiRect::all(Val::Px(10.0)),
+                    border: UiRect::all(Val::Px(1.5)),
+                    ..default()
+                },
+                BackgroundColor(ROW_BG),
+                BorderColor(BRASS),
+            ))
+            .with_children(|right| {
+                text_node(right, "YOUR RANK", 12.0, MUTED, None, None);
+                text_node(right, "UNRANKED", 15.0, BRASS, Some(M78Text::AmRank), None);
+                right.spawn(Node { height: Val::Px(6.0), ..default() });
+                text_node(right, "LEADERBOARD", 12.0, MUTED, None, None);
+                for i in 0..LEADER_ROWS as u8 {
+                    text_node(right, "", 12.0, PAPER, Some(M78Text::AmLeader(i)), None);
+                }
+                right.spawn(Node { height: Val::Px(6.0), ..default() });
+                button(right, M78Button::AmRefresh, "Refresh Ladder", None, Val::Px(160.0), 28.0, 12.0, ROW_BG, BRASS);
+            });
+        });
+        m.spawn(row(6.0)).with_children(|r| {
+            text_node(
+                r,
+                "Allies meet Axis. The server pairs you by Elo on a map nobody vetoed; Rank 1-20 follows your Elo for each army and queue.",
+                11.0,
+                MUTED,
+                None,
+                Some(800.0),
+            );
+            r.spawn(Node { flex_grow: 1.0, ..default() });
+            button(r, M78Button::CloseAutomatch, "Close", None, Val::Px(140.0), 36.0, 14.0, PLATE_BG, STEEL_EDGE);
+        });
+    });
+}
+
+/// The post-match rank badge (a child of the victory banner and the stats dossier).
+pub fn spawn_postgame_rank_badge(parent: &mut ChildBuilder<'_>) {
+    parent
+        .spawn((
+            M78PostgameBadge,
+            Node {
+                display: Display::None,
+                padding: UiRect::axes(Val::Px(14.0), Val::Px(4.0)),
+                border: UiRect::all(Val::Px(1.5)),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                flex_shrink: 0.0,
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.10, 0.08, 0.05, 0.92)),
+            BorderColor(GO_EDGE),
+        ))
+        .with_children(|badge| text_node(badge, "", 15.0, GO_EDGE, Some(M78Text::PostgameRank), None));
+}
+
+/// Apply one click.
+pub fn apply_online_button(online: &mut OnlineState, lobby: &mut LobbyState, button: M78Button) {
+    match button {
+        M78Button::HostP2p => host_p2p(online, lobby),
+        M78Button::JoinP2p => join_p2p(online, lobby, crate::startup::read_clipboard),
+        M78Button::CopyCode => {
+            online.p2p_status = match &online.room_code {
+                Some(code) if crate::startup::write_clipboard(code) => "Room code copied. Paste it to your friends.".into(),
+                Some(code) => format!("No clipboard tool found; the code is {code}"),
+                None => "Host Online (P2P) first: it makes a room code.".into(),
+            };
+        }
+        M78Button::OpenBrowser => {
+            online.browser_open = true;
+            online.automatch_open = false;
+            lobby.editing_join_addr = false;
+            refresh_browser(online, lobby);
+        }
+        M78Button::OpenAutomatch => {
+            online.automatch_open = true;
+            online.browser_open = false;
+            lobby.editing_join_addr = false;
+            request_ladder(online, lobby);
+        }
+        M78Button::CloseBrowser => {
+            online.browser_open = false;
+            online.editing_search = false;
+        }
+        M78Button::CloseAutomatch => online.automatch_open = false,
+        M78Button::BrowserMode(i) => {
+            online.filter.mode = i.checked_sub(1).and_then(|m| TeamSize::AUTOMATCH.get(usize::from(m)).copied());
+        }
+        M78Button::BrowserOpenOnly => online.filter.open_only = !online.filter.open_only,
+        M78Button::BrowserSearch => online.editing_search = !online.editing_search,
+        M78Button::BrowserRefresh => refresh_browser(online, lobby),
+        M78Button::BrowserJoin(i) => {
+            join_listing(online, lobby, usize::from(i));
+        }
+        M78Button::AmMode(i) => {
+            if !online.searching()
+                && let Some(mode) = TeamSize::AUTOMATCH.get(usize::from(i)).copied()
+                && mode != online.am_mode
+            {
+                online.am_mode = mode;
+                online.am_vetoes.clear();
+                online.leaderboard.clear();
+                request_ladder(online, lobby);
+            }
+        }
+        M78Button::AmFaction(i) => {
+            if !online.searching() && usize::from(i) < LADDER_FACTIONS.len() && usize::from(i) != online.am_faction {
+                online.am_faction = usize::from(i);
+                online.leaderboard.clear();
+                request_ladder(online, lobby);
+            }
+        }
+        M78Button::AmVeto(i) => {
+            if !online.searching()
+                && let Some(map) = ranked_map_pool(online.am_mode).get(usize::from(i)).cloned()
+            {
+                toggle_veto(online, &map);
+            }
+        }
+        M78Button::AmFind => {
+            if !online.searching() {
+                find_match(online, lobby);
+            }
+        }
+        M78Button::AmCancel => cancel_match(online),
+        M78Button::AmRefresh => request_ladder(online, lobby),
+    }
+}
+
+/// Clicks on the M78 controls.
+pub fn handle_online_buttons(
+    mut online: ResMut<OnlineState>,
+    mut lobby: ResMut<LobbyState>,
+    clicks: Query<(&M78Button, &Interaction), Changed<Interaction>>,
+) {
+    if !lobby.open {
+        return;
+    }
+    let pressed: Vec<M78Button> = clicks
+        .iter()
+        .filter_map(|(b, i)| (*i == Interaction::Pressed).then_some(*b))
+        .collect();
+    for b in pressed {
+        apply_online_button(&mut online, &mut lobby, b);
+    }
+}
+
+/// Background results, matchmaker messages, typing in the search box, Escape and paste.
+pub fn poll_online(
+    mut online: ResMut<OnlineState>,
+    mut lobby: ResMut<LobbyState>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut typed: EventReader<KeyboardInput>,
+) {
+    let (online, lobby) = (&mut *online, &mut *lobby);
+    poll_p2p(online, lobby);
+    poll_browser(online);
+    poll_automatch(online, lobby);
+    if !lobby.open {
+        typed.clear();
+        return;
+    }
+    let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::SuperLeft, KeyCode::SuperRight]);
+    // Ctrl+V pastes a room code (or an address) into the lobby's address field.
+    if lobby.editing_join_addr
+        && ctrl
+        && keys.just_pressed(KeyCode::KeyV)
+        && let Some(text) = crate::startup::read_clipboard()
+    {
+        lobby.join_addr = text.trim().chars().filter(|c| !c.is_whitespace()).take(240).collect();
+    }
+    if keys.just_pressed(KeyCode::Escape) {
+        online.browser_open = false;
+        online.automatch_open = false;
+        online.editing_search = false;
+    }
+    if online.browser_open && online.editing_search {
+        for ev in typed.read() {
+            if !ev.state.is_pressed() {
+                continue;
+            }
+            match &ev.logical_key {
+                Key::Enter | Key::Escape => online.editing_search = false,
+                Key::Backspace => {
+                    online.filter.search.pop();
+                }
+                Key::Character(t) if !ctrl && online.filter.search.chars().count() < 40 => {
+                    online.filter.search.push_str(t.as_str());
+                }
+                Key::Space if online.filter.search.chars().count() < 40 => online.filter.search.push(' '),
+                _ => {}
+            }
+        }
+    } else {
+        typed.clear();
+    }
+}
+
+/// Bring the room code into view when a room opens (the sidebar's middle scrolls; Bevy
+/// clamps the offset to the bottom).
+pub fn reveal_online_room(mut online: ResMut<OnlineState>, mut lists: Query<(&super::ListScroll, &mut ScrollPosition)>) {
+    if !online.reveal_room {
+        return;
+    }
+    online.reveal_room = false;
+    for (kind, mut scroll) in &mut lists {
+        if *kind == super::ListScroll::Sidebar {
+            scroll.offset_y = 100_000.0;
+        }
+    }
+}
+
+fn browser_cell(row: &BrowserRow, col: u8) -> (String, Color) {
+    let l = &row.listing;
+    match col {
+        0 => (row.server_name.clone(), PAPER),
+        1 => (l.title.clone(), PAPER),
+        2 => (l.host_name.clone(), PAPER),
+        3 => (if l.map.is_empty() { "To be drafted".into() } else { map_stem_title(&l.map) }, PAPER),
+        4 => (l.mode.clone(), BRASS),
+        5 => (format!("{}/{}", l.filled, l.max), PAPER),
+        6 => (
+            format!("{} ms", row.ping_ms),
+            crate::m72_net_status::LinkHealth::of_ping(row.ping_ms).color(),
+        ),
+        7 => {
+            let label = poz2_version::display_wire(&l.version);
+            (label, if row.compatible() { GOOD } else { BAD })
+        }
+        _ => (
+            l.status.label().to_string(),
+            if l.status == MatchStatus::Open { GOOD } else { MUTED },
+        ),
+    }
+}
+
+fn veto_label(online: &OnlineState, i: usize) -> Option<(String, bool)> {
+    let pool = ranked_map_pool(online.am_mode);
+    let map = pool.get(i)?;
+    let vetoed = online.am_vetoes.contains(map);
+    let title = map_stem_title(map);
+    Some((if vetoed { format!("VETO  {title}") } else { title }, vetoed))
+}
+
+/// Everything the M78 controls show.
+#[allow(clippy::type_complexity)]
+pub fn sync_online_ui(
+    online: Res<OnlineState>,
+    lobby: Res<LobbyState>,
+    mut texts: Query<(&M78Text, &mut Text, &mut TextColor)>,
+    mut layers: Query<(&M78Layer, &mut Node), (Without<M78BrowserRow>, Without<M78Button>, Without<M78PostgameBadge>)>,
+    mut rows: Query<(&M78BrowserRow, &mut Node), (Without<M78Layer>, Without<M78Button>, Without<M78PostgameBadge>)>,
+    mut buttons: Query<
+        (&M78Button, &mut BackgroundColor, &mut BorderColor, &mut Node, Option<&Interaction>),
+        (Without<M78Layer>, Without<M78BrowserRow>, Without<M78PostgameBadge>),
+    >,
+    mut badges: Query<&mut Node, (With<M78PostgameBadge>, Without<M78Layer>, Without<M78BrowserRow>, Without<M78Button>)>,
+) {
+    for (layer, mut node) in &mut layers {
+        let shown = lobby.open
+            && match layer {
+                M78Layer::Browser => online.browser_open,
+                M78Layer::Automatch => online.automatch_open,
+            };
+        set_display(&mut node, shown);
+    }
+    let visible = online.visible_rows();
+    for (r, mut node) in &mut rows {
+        set_display(&mut node, usize::from(r.0) < visible.len());
+    }
+    for mut node in &mut badges {
+        set_display(&mut node, online.last_change.is_some());
+    }
+    let pool = ranked_map_pool(online.am_mode);
+    for (b, mut bg, mut edge, mut node, interaction) in &mut buttons {
+        let (fill, border, shown) = online_button_style(&online, &lobby, *b, &visible, pool.len());
+        let (fill, border) = button_hover_style(fill, border, interaction.copied().unwrap_or(Interaction::None));
+        bg.set_if_neq(BackgroundColor(fill));
+        edge.set_if_neq(BorderColor(border));
+        set_display(&mut node, shown);
+    }
+    for (role, mut text, mut color) in &mut texts {
+        let (value, tint) = online_text(&online, &lobby, *role, &visible);
+        if text.0 != value {
+            text.0 = value;
+        }
+        if color.0 != tint {
+            color.0 = tint;
+        }
+    }
+}
+
+fn online_button_style(
+    online: &OnlineState,
+    lobby: &LobbyState,
+    b: M78Button,
+    visible: &[&BrowserRow],
+    pool: usize,
+) -> (Color, Color, bool) {
+    let selected = |on: bool, base: Color| if on { (GO, GO_EDGE, true) } else { (base, STEEL_EDGE, true) };
+    match b {
+        M78Button::HostP2p => {
+            if online.p2p_host.is_some() {
+                (Color::srgb(0.34, 0.16, 0.12), GO_EDGE, true)
+            } else {
+                (Color::srgb(0.14, 0.27, 0.34), STEEL_EDGE, true)
+            }
+        }
+        M78Button::JoinP2p => {
+            let busy = online.pending_guest.is_some();
+            (if busy { BRASS_DIM } else { Color::srgb(0.15, 0.25, 0.19) }, STEEL_EDGE, true)
+        }
+        M78Button::CopyCode => (ROW_BG, BRASS, online.room_code.is_some()),
+        M78Button::BrowserMode(i) => {
+            let current = online.filter.mode.map_or(0, |m| TeamSize::AUTOMATCH.iter().position(|x| *x == m).unwrap_or(0) + 1);
+            selected(usize::from(i) == current, ROW_BG)
+        }
+        M78Button::BrowserOpenOnly => selected(online.filter.open_only, ROW_BG),
+        M78Button::BrowserSearch => (FIELD_BG, if online.editing_search { BRASS } else { STEEL_EDGE }, true),
+        M78Button::BrowserJoin(i) => {
+            let row = visible.get(usize::from(i));
+            let can = row.is_some_and(|r| r.compatible() && r.listing.joinable());
+            (if can { GO } else { Color::srgb(0.10, 0.10, 0.10) }, if can { GO_EDGE } else { STEEL_EDGE }, row.is_some())
+        }
+        M78Button::AmMode(i) => selected(TeamSize::AUTOMATCH.get(usize::from(i)) == Some(&online.am_mode), ROW_BG),
+        M78Button::AmFaction(i) => {
+            let code = LADDER_FACTIONS[usize::from(i).min(LADDER_FACTIONS.len() - 1)];
+            let tint = if poz2_net::ladder::faction_is_allied(code) == Some(true) { ALLIED_TINT } else { AXIS_TINT };
+            if usize::from(i) == online.am_faction { (tint, GO_EDGE, true) } else { (tint, STEEL_EDGE, true) }
+        }
+        M78Button::AmVeto(i) => {
+            let shown = usize::from(i) < pool;
+            let vetoed = veto_label(online, usize::from(i)).is_some_and(|(_, v)| v);
+            if vetoed { (Color::srgb(0.36, 0.12, 0.10), BAD, shown) } else { (ROW_BG, STEEL_EDGE, shown) }
+        }
+        M78Button::AmFind => {
+            let searching = online.searching();
+            (if searching { BRASS_DIM } else { GO }, GO_EDGE, !lobby.player_name.trim().is_empty())
+        }
+        M78Button::AmCancel => (ROW_BG, STEEL_EDGE, online.searching()),
+        M78Button::OpenAutomatch => (BRASS_DIM, GO_EDGE, true),
+        M78Button::OpenBrowser | M78Button::BrowserRefresh | M78Button::AmRefresh => (ROW_BG, BRASS, true),
+        M78Button::CloseBrowser | M78Button::CloseAutomatch => (PLATE_BG, STEEL_EDGE, true),
+    }
+}
+
+fn online_text(online: &OnlineState, lobby: &LobbyState, role: M78Text, visible: &[&BrowserRow]) -> (String, Color) {
+    match role {
+        M78Text::RoomCode => match &online.room_code {
+            Some(code) => (short_code(code), BRASS),
+            None if online.pending_host.is_some() => ("Opening room...".into(), MUTED),
+            None => ("No online room".into(), MUTED),
+        },
+        M78Text::HostP2pLabel => (
+            if online.p2p_host.is_some() { "Close Online Room" } else { "Host Online (P2P)" }.into(),
+            BUTTON_TEXT,
+        ),
+        M78Text::P2pStatus => (online.p2p_status.clone(), MUTED),
+        M78Text::LobbyRank => match online.best_standing() {
+            Some(row) => (rank_badge_text(row), BRASS),
+            None => ("UNRANKED | play Automatch to earn a Rank 1-20".into(), MUTED),
+        },
+        M78Text::BrowserStatus => (online.browser_status.clone(), MUTED),
+        M78Text::BrowserSearch => {
+            if online.editing_search {
+                (format!("{}_", online.filter.search), BRASS)
+            } else if online.filter.search.is_empty() {
+                ("Search map or room...".into(), MUTED)
+            } else {
+                (online.filter.search.clone(), PAPER)
+            }
+        }
+        M78Text::BrowserOpenOnly => (
+            format!("Open only: {}", if online.filter.open_only { "On" } else { "Off" }),
+            BUTTON_TEXT,
+        ),
+        M78Text::BrowserCell { row, col } => match visible.get(usize::from(row)) {
+            Some(r) => browser_cell(r, col),
+            None => (String::new(), PAPER),
+        },
+        M78Text::AmStatus => (online.am_status.clone(), if online.searching() { BRASS } else { PAPER }),
+        M78Text::AmVetoTitle => (
+            format!(
+                "Map vetoes ({}/{}) from the {} pool",
+                online.am_vetoes.len(),
+                poz2_net::MAX_VETOES_PER_PLAYER,
+                online.am_mode.label()
+            ),
+            BRASS,
+        ),
+        M78Text::AmVeto(i) => match veto_label(online, usize::from(i)) {
+            Some((label, vetoed)) => (label, if vetoed { BAD } else { BUTTON_TEXT }),
+            None => (String::new(), BUTTON_TEXT),
+        },
+        M78Text::AmRank => match online.my_standing() {
+            Some(row) => (rank_badge_text(row), BRASS),
+            None => (
+                format!("UNRANKED in {} {}", online.am_mode.label(), faction_label(online.faction())),
+                MUTED,
+            ),
+        },
+        M78Text::AmLeader(i) => match online.leaderboard.get(usize::from(i)) {
+            Some(r) => {
+                let me = r.name.eq_ignore_ascii_case(&lobby.player_name);
+                (
+                    format!(
+                        "{:>2}. {}  |  Rank {}  |  {:.0}  |  {}W {}L",
+                        r.position, r.name, r.rank, r.elo, r.wins, r.losses
+                    ),
+                    if me { BRASS } else { PAPER },
+                )
+            }
+            None if i == 0 && online.leaderboard.is_empty() => ("Nobody on this board yet.".into(), MUTED),
+            None => (String::new(), PAPER),
+        },
+        M78Text::PostgameRank => match &online.last_change {
+            Some(change) => (ladder_change_text(change), if change.won { GO_EDGE } else { PARCHMENT }),
+            None => (String::new(), INK),
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Capture staging
+// ---------------------------------------------------------------------------------------
+
+/// Sample browser rows for the `--capture-ui` tour (no network).
+pub fn stage_browser_demo(online: &mut OnlineState) {
+    let wire = poz2_version::wire_version();
+    let row = |server: &str, title: &str, host: &str, map: &str, mode: &str, filled, max, ping, status, version: &str| BrowserRow {
+        server_name: server.into(),
+        matchmaker: "203.0.113.20:7778".into(),
+        ping_ms: ping,
+        listing: MatchListing {
+            room_id: format!("{:016x}", u64::from(ping) * 7919),
+            title: title.into(),
+            host_name: host.into(),
+            map: map.into(),
+            mode: mode.into(),
+            filled,
+            max,
+            spectators: 0,
+            version: version.into(),
+            status,
+            kind: poz2_net::MatchKind::Custom,
+            port: 7777,
+        },
+    };
+    online.rows = vec![
+        row("Community EU", "Friday night 1v1", "Kowalski", "4p_semois", "1v1", 1, 2, 38, MatchStatus::Open, &wire),
+        row("Community EU", "Casual 2v2", "Baker", "4p_rails_and_metal", "2v2", 3, 4, 41, MatchStatus::Open, &wire),
+        row("Community US", "Tank fest", "Ivanova", "8p_la_gleize", "4v4", 8, 8, 112, MatchStatus::InGame, &wire),
+        row("Community US", "Old build lobby", "Reyes", "6p_angermuende", "3v3", 2, 6, 120, MatchStatus::Open, "0.70.0+0ddba11"),
+        row("Current server", "Custom match", "Hartmann", "", "2v2", 1, 4, 9, MatchStatus::Open, &wire),
+    ];
+    online.browser_status = "5 match(es) from 3 of 3 server(s).".into();
+    online.browser_open = true;
+}
+
+/// Sample automatch panel for the tour.
+pub fn stage_automatch_demo(online: &mut OnlineState) {
+    online.automatch_open = true;
+    online.am_mode = TeamSize::OneVOne;
+    online.am_faction = 2;
+    let pool = ranked_map_pool(TeamSize::OneVOne);
+    online.am_vetoes = pool.iter().take(2).cloned().collect();
+    let standing = |position, name: &str, elo: f64, wins, losses| LadderStanding {
+        position,
+        name: name.into(),
+        faction: "aef".into(),
+        mode: TeamSize::OneVOne,
+        elo,
+        rank: poz2_net::rank_from_elo(elo),
+        wins,
+        losses,
+        streak: 0,
+    };
+    online.leaderboard = vec![
+        standing(1, "Ivanova", 1712.0, 41, 12),
+        standing(2, "Kowalski", 1544.0, 30, 15),
+        standing(3, "Player", 1183.0, 9, 5),
+        standing(4, "Baker", 1090.0, 6, 6),
+        standing(5, "Reyes", 962.0, 3, 7),
+    ];
+    online.standings = vec![standing(3, "Player", 1183.0, 9, 5)];
+    online.queue = Some(QueueStatus {
+        mode: TeamSize::OneVOne,
+        faction: "aef".into(),
+        position: 1,
+        queued: 3,
+        waited_ms: 14_000,
+        search_range: 290.0,
+    });
+    online.am_status = "Searching 1v1 | 0:14 | 3 in queue | +/-290 Elo".into();
+}
+
+/// A sample open room for the lobby shot.
+pub fn stage_room_demo(online: &mut OnlineState) {
+    let code = RoomCode {
+        endpoint_id: std::array::from_fn(|i| (i as u8).wrapping_mul(29) ^ 0x3C),
+        relay_url: Some("https://relay.example.invalid./".into()),
+        addrs: vec!["203.0.113.20:51820".parse().expect("addr")],
+    };
+    online.room_code = Some(code.encode());
+    online.reveal_room = true;
+    online.p2p_status = "Online room open. Share the room code: friends join with no port forwarding.".into();
+}
+
+/// A sample ladder result for the post-match shots.
+pub fn stage_ladder_result_demo(online: &mut OnlineState) {
+    online.last_change = Some(LadderChange {
+        name: "Player".into(),
+        faction: "aef".into(),
+        mode: TeamSize::OneVOne,
+        old_elo: 1171.0,
+        new_elo: 1183.0,
+        old_rank: 7,
+        new_rank: 8,
+        won: true,
+        wins: 9,
+        losses: 5,
+    });
+}
+
+/// Put every M78 sheet away (between capture shots).
+pub fn close_online_sheets(online: &mut OnlineState) {
+    online.browser_open = false;
+    online.automatch_open = false;
+    online.editing_search = false;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use poz2_net::{GameServer, MatchmakerConfig, MatchmakerServer, PrivateEloStore, SessionConfig};
+
+    fn lobby() -> LobbyState {
+        let mut state = LobbyState::new(Vec::new(), "data/scenarios/mp/2p_langres/langres.sgb", true);
+        state.host_bind_addr = "127.0.0.1:0".into();
+        state.player_name = "Tester".into();
+        state
+    }
+
+    #[track_caller]
+    fn wait(mut done: impl FnMut() -> bool) {
+        let start = std::time::Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(20), "timed out");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// BUG-440: Host Online (P2P) hosts the lobby and shows a room code; Join Room Code on
+    /// another client takes the code from the clipboard and joins through the tunnel.
+    #[test]
+    fn m78_lobby_hosts_a_room_and_a_guest_joins_by_code() {
+        let mut host_online = OnlineState { p2p_network: P2pNetwork::Loopback, ..OnlineState::default() };
+        let mut host_lobby = lobby();
+        if host_lobby.lobby.slots.is_empty() {
+            super::super::resize_slots(&mut host_lobby.lobby, 2, "Tester");
+        }
+        // Open the second seat to human players (it starts as a CPU).
+        host_lobby.lobby.slots[1].controller = poz2_net::SlotController::Empty;
+        host_p2p(&mut host_online, &mut host_lobby);
+        assert!(matches!(host_lobby.net, NetMode::Host(_)), "{}", host_lobby.status_text);
+        wait(|| {
+            poll_p2p(&mut host_online, &mut host_lobby);
+            host_online.room_code.is_some() || host_online.p2p_status.contains("Could not")
+        });
+        let code = host_online.room_code.clone().expect(&host_online.p2p_status);
+        assert!(RoomCode::looks_like_code(&code));
+        assert!(online_text(&host_online, &host_lobby, M78Text::RoomCode, &[]).0.starts_with("POZ2-"));
+
+        let mut guest_online = OnlineState { p2p_network: P2pNetwork::Loopback, ..OnlineState::default() };
+        let mut guest_lobby = lobby();
+        guest_lobby.player_name = "Guest".into();
+        guest_lobby.join_addr = "127.0.0.1:17777".into();
+        let pasted = code.clone();
+        join_p2p(&mut guest_online, &mut guest_lobby, move || Some(pasted));
+        assert_eq!(guest_lobby.join_addr, code, "the clipboard code lands in the field");
+        wait(|| {
+            poll_p2p(&mut guest_online, &mut guest_lobby);
+            guest_online.p2p_guest.is_some() || guest_online.p2p_status.contains("Could not")
+        });
+        assert!(matches!(guest_lobby.net, NetMode::Client { .. }), "{}", guest_online.p2p_status);
+        let NetMode::Host(host) = &host_lobby.net else { unreachable!() };
+        let start = std::time::Instant::now();
+        while !host
+            .lobby()
+            .slots
+            .iter()
+            .any(|s| matches!(&s.controller, poz2_net::SlotController::Human { connected: true, name } if name == "Guest"))
+        {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "guest never seated: {:?} / {}",
+                host.lobby().slots.iter().map(|s| &s.controller).collect::<Vec<_>>(),
+                guest_lobby.status_text
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // A second click closes the room.
+        host_p2p(&mut host_online, &mut host_lobby);
+        assert!(host_online.room_code.is_none() && host_online.p2p_host.is_none());
+    }
+
+    #[test]
+    fn m78_join_room_code_without_a_code_explains() {
+        let mut online = OnlineState::default();
+        let mut state = lobby();
+        state.join_addr = "127.0.0.1:17777".into();
+        join_p2p(&mut online, &mut state, || Some("not a code".into()));
+        assert!(online.p2p_status.contains("room code"), "{}", online.p2p_status);
+        assert!(!online.p2p_busy());
+        assert_eq!(short_code("POZ2-ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"), "POZ2-ABCDEFGHI...4567");
+    }
+
+    /// BUG-441: the browser asks the current server, filters the list, and one click on Join
+    /// asks the lobby to connect to that session.
+    #[test]
+    fn m78_browser_lists_filters_and_joins() {
+        let mm = MatchmakerServer::bind(
+            "127.0.0.1:0",
+            MatchmakerConfig { session_host: "127.0.0.1".into(), custom_title: "Test lobby".into(), ..MatchmakerConfig::default() },
+        )
+        .unwrap();
+        let session = GameServer::bind(
+            "127.0.0.1:0",
+            SessionConfig { tick_hz: 0, ..SessionConfig::default() },
+            PrivateEloStore::in_memory(),
+        )
+        .unwrap();
+        mm.set_custom_sessions(vec![session.watch()]);
+        let session_port = mm.local_addr().port() - 1;
+        let targets = browse_targets(&CommunityDirectory::default(), &format!("127.0.0.1:{session_port}"));
+        assert_eq!(targets, vec![("Current server".to_string(), mm.local_addr().to_string())]);
+        let result = run_browse(targets, None);
+        assert_eq!(result.rows.len(), 1, "{:?}", result.failed);
+
+        let mut online = OnlineState { rows: result.rows, ..OnlineState::default() };
+        let mut state = lobby();
+        assert_eq!(online.visible_rows().len(), 1);
+        online.filter.mode = Some(TeamSize::FourVFour);
+        assert!(online.visible_rows().is_empty());
+        online.filter.mode = Some(TeamSize::TwoVTwo);
+        online.filter.search = "test".into();
+        assert_eq!(online.visible_rows().len(), 1);
+        online.filter.open_only = true;
+        assert_eq!(online.visible_rows().len(), 1);
+        let (cell, _) = browser_cell(online.visible_rows()[0], 1);
+        assert_eq!(cell, "Test lobby");
+
+        online.browser_open = true;
+        assert!(join_listing(&mut online, &mut state, 0));
+        let req = state.take_server_session_request().expect("connect request");
+        assert_eq!(req.addr, format!("127.0.0.1:{}", session.local_addr().port()));
+        assert!(!online.browser_open);
+
+        // An incompatible build is refused with a reason.
+        online.rows[0].listing.version = "0.1.0+0ddba11".into();
+        assert!(!join_listing(&mut online, &mut state, 0));
+        assert!(online.browser_status.contains("Update"), "{}", online.browser_status);
+    }
+
+    #[test]
+    fn m78_vetoes_cap_at_three_and_ladder_text() {
+        let mut online = OnlineState::default();
+        let pool = ranked_map_pool(TeamSize::OneVOne);
+        for map in pool.iter().take(4) {
+            toggle_veto(&mut online, map);
+        }
+        assert_eq!(online.am_vetoes.len(), 3);
+        toggle_veto(&mut online, &pool[0]);
+        assert_eq!(online.am_vetoes.len(), 2);
+        stage_ladder_result_demo(&mut online);
+        let line = ladder_change_text(online.last_change.as_ref().unwrap());
+        assert!(line.starts_with("RANK 8 (up from 7)"), "{line}");
+        assert!(line.contains("+12 Elo"), "{line}");
+        stage_automatch_demo(&mut online);
+        assert!(online.my_standing().is_some());
+        assert!(rank_badge_text(online.my_standing().unwrap()).starts_with("RANK "));
+    }
+
+    /// BUG-442: the panel's Find Match queues on the server's matchmaker, a second player
+    /// makes the match, and MatchFound asks the lobby to join the session.
+    #[test]
+    fn m78_automatch_panel_finds_a_match_and_joins_its_session() {
+        let mm = MatchmakerServer::bind(
+            "127.0.0.1:0",
+            MatchmakerConfig {
+                session_host: "127.0.0.1".into(),
+                session_template: SessionConfig { tick_hz: 0, ..SessionConfig::default() },
+                ..MatchmakerConfig::default()
+            },
+        )
+        .unwrap();
+        let mut online = OnlineState::default();
+        let mut state = lobby();
+        state.ranked.server_addr = format!("127.0.0.1:{}", mm.local_addr().port() - 1);
+        online.am_faction = 0; // Soviet
+        find_match(&mut online, &state);
+        wait(|| {
+            poll_automatch(&mut online, &mut state);
+            online.queue.is_some() || online.am_status.starts_with("No matchmaker")
+        });
+        assert!(online.searching(), "{}", online.am_status);
+
+        let rival = DirectoryClient::connect(&mm.local_addr().to_string(), Duration::from_secs(5)).unwrap();
+        rival
+            .send(DirectoryMsg::QueueAutomatch(AutomatchRequest {
+                name: "Rival".into(),
+                mode: TeamSize::OneVOne,
+                faction: "german".into(),
+                vetoes: Vec::new(),
+                client_version: poz2_version::wire_version(),
+            }))
+            .unwrap();
+        wait(|| {
+            poll_automatch(&mut online, &mut state);
+            state.pending_server_session.is_some()
+        });
+        let req = state.take_server_session_request().unwrap();
+        assert_eq!(req.player_name, "Tester");
+        assert!(req.addr.starts_with("127.0.0.1:"));
+        assert!(!online.searching());
+        assert!(online.am_status.starts_with("Match found!"), "{}", online.am_status);
+    }
+}

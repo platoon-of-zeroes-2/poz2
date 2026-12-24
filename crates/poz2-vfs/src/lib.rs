@@ -1,0 +1,71 @@
+pub mod mods;
+pub mod module;
+pub mod paths;
+pub mod sga;
+pub mod steam;
+pub mod vfs;
+
+pub use mods::{
+    ModKind, ModManifest, ModOrigin, ModRecord, ModRegistry, ModTuningPatch, UnitOverride,
+    native_mods_dir,
+};
+pub use module::{ModuleFile, MountSection};
+pub use sga::{SgaArchive, SgaFileEntry, StorageType};
+pub use paths::{
+    DATA_DIR_ENV, HostOs, legacy_data_dir, migrate_legacy_data, poz2_data_dir, poz2_data_file,
+    poz2_data_file_for_read,
+};
+pub use steam::{
+    COH2_STEAM_APP_ID, DiscoveredInstall, InstallSource, discover_coh2_install,
+    discover_coh2_install_detailed, is_valid_coh2_dir, normalize_coh2_dir,
+};
+pub use vfs::{Vfs, VfsEntry, VfsSource};
+
+#[derive(Debug, thiserror::Error)]
+pub enum VfsError {
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("invalid SGA archive: {0}")]
+    InvalidSga(String),
+    #[error("CRC32 mismatch for {path}: expected {expected:#010x}, got {actual:#010x}")]
+    CrcMismatch {
+        path: String,
+        expected: u32,
+        actual: u32,
+    },
+    #[error("decompression size mismatch for {path}: expected {expected}, got {actual}")]
+    DecompressSizeMismatch {
+        path: String,
+        expected: usize,
+        actual: usize,
+    },
+    #[error("file not found in VFS: {0}")]
+    NotFound(String),
+    #[error("Company of Heroes 2 installation not found (set COH2_DIR or pass --coh2-dir)")]
+    InstallNotFound,
+}
+
+pub type Result<T> = std::result::Result<T, VfsError>;
+
+/// Normalize any CoH2 / OS path into canonical lowercase forward-slash VFS form.
+pub fn normalize_vfs_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    let mut prev_slash = false;
+    for ch in path.chars() {
+        let c = if ch == '\\' { '/' } else { ch.to_ascii_lowercase() };
+        if c == '/' {
+            if out.is_empty() || prev_slash {
+                continue;
+            }
+            prev_slash = true;
+            out.push('/');
+        } else {
+            prev_slash = false;
+            out.push(c);
+        }
+    }
+    while out.ends_with('/') {
+        out.pop();
+    }
+    out
+}

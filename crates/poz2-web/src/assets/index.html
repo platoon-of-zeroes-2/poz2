@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="referrer" content="no-referrer">
+<title>POZ2 Field Reports</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header class="hq">
+  <div class="hq-inner">
+    <div class="brand">
+      <span class="brand-star" aria-hidden="true">&#9733;</span>
+      <div>
+        <h1>POZ2</h1>
+        <p class="brand-sub">Field Reports &middot; Bug Desk</p>
+      </div>
+    </div>
+    <nav class="tabs" role="tablist" aria-label="Sections">
+      <!-- Add a tab: one button with data-tab="name" and one section id="tab-name". -->
+      <button class="tab" role="tab" type="button" data-tab="report" aria-selected="true">Report a Bug</button>
+      <button class="tab" role="tab" type="button" data-tab="board" aria-selected="false">Recent Reports <span id="badge" class="badge" aria-label="reports">&ndash;</span></button>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <section id="tab-report" class="panel" role="tabpanel">
+    <div class="plate">
+      <h2 class="plate-title"><span>Submit a field report</span></h2>
+      <p class="lede">Found something broken in POZ2? Tell us what happened. Screenshots help a lot: paste one straight from the clipboard with <kbd>Ctrl</kbd>+<kbd>V</kbd>.</p>
+
+      <form id="report-form" novalidate autocomplete="on">
+        <div class="grid">
+          <label class="field">
+            <span class="label">Your name <em>optional</em></span>
+            <input name="reporter" id="reporter" maxlength="40" placeholder="Anonymous" autocomplete="nickname">
+          </label>
+          <label class="field">
+            <span class="label">Category</span>
+            <select name="category" required>
+              <option>Gameplay / Combat</option>
+              <option>AI Behavior</option>
+              <option>Visuals / Models / Map</option>
+              <option>Audio / Voice</option>
+              <option>UI / Controls</option>
+              <option>Multiplayer / Lobby</option>
+              <option>Crash / Freeze</option>
+              <option>Other</option>
+            </select>
+          </label>
+          <fieldset class="field severity">
+            <legend class="label">Severity</legend>
+            <div class="sev-row">
+              <label class="sev sev-minor"><input type="radio" name="severity" value="Minor / Polish"><span>Minor / Polish</span></label>
+              <label class="sev sev-annoying"><input type="radio" name="severity" value="Annoying" checked><span>Annoying</span></label>
+              <label class="sev sev-major"><input type="radio" name="severity" value="Major"><span>Major</span></label>
+              <label class="sev sev-blocker"><input type="radio" name="severity" value="Blocker / Crash"><span>Blocker / Crash</span></label>
+            </div>
+          </fieldset>
+          <label class="field">
+            <span class="label">Army <em>optional</em></span>
+            <select name="army">
+              <option value="">&mdash;</option>
+              <option>Soviet</option>
+              <option>Wehrmacht</option>
+              <option>USF</option>
+              <option>OKW</option>
+              <option>British</option>
+              <option>Any / Menu</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="label">Map <em>optional</em></span>
+            <input name="map" list="maps" maxlength="80" placeholder="Pick or type a map">
+            <datalist id="maps">
+              <option value="Menu / Lobby"></option>
+              <option value="Langres"></option>
+              <option value="Kholodny Ferma"></option>
+              <option value="Semoisky"></option>
+              <option value="Crossing in the Woods"></option>
+              <option value="Angoville"></option>
+              <option value="Minsk Pocket"></option>
+              <option value="Lienne Forest"></option>
+              <option value="Moscow Outskirts"></option>
+              <option value="Road to Kharkov"></option>
+              <option value="Rails and Metal"></option>
+              <option value="Vielsalm"></option>
+              <option value="Hill 331"></option>
+              <option value="Red Ball Express"></option>
+              <option value="Westwall"></option>
+              <option value="Lazur Factory"></option>
+            </datalist>
+          </label>
+          <label class="field wide">
+            <span class="label">Short title</span>
+            <input name="title" required maxlength="140" placeholder="e.g. Sniper fires through the church wall on Langres">
+            <span class="counter" data-for="title"></span>
+          </label>
+          <label class="field wide">
+            <span class="label">What happened?</span>
+            <textarea name="description" required maxlength="6000" rows="6" placeholder="What were you doing, what went wrong, and can you make it happen again?"></textarea>
+            <span class="counter" data-for="description"></span>
+          </label>
+          <label class="field wide">
+            <span class="label">What did you expect? <em>optional</em></span>
+            <textarea name="expected" maxlength="2000" rows="3" placeholder="What should have happened instead?"></textarea>
+            <span class="counter" data-for="expected"></span>
+          </label>
+          <details class="field wide build-box" id="build-box">
+            <summary>Game build <em>optional</em></summary>
+            <input name="build" id="build" maxlength="64" placeholder="filled in automatically when you come from the game">
+          </details>
+        </div>
+
+        <div class="drop" id="drop" tabindex="0" role="button" aria-describedby="drop-help">
+          <p class="drop-title">Screenshots &amp; logs</p>
+          <p id="drop-help" class="drop-help">Paste with <kbd>Ctrl</kbd>+<kbd>V</kbd>, drag files here, or <span class="link">browse</span>. Up to 4 files: PNG, JPEG or WebP up to 8 MB; <code>.log</code>, <code>.txt</code> or <code>.coh2rep</code> up to 4 MB.</p>
+          <input type="file" id="file-input" multiple accept="image/png,image/jpeg,image/webp,.log,.txt,.coh2rep" hidden>
+        </div>
+        <ul class="previews" id="previews" aria-live="polite"></ul>
+
+        <div class="hp" aria-hidden="true">
+          <label>Website <input name="website" tabindex="-1" autocomplete="off"></label>
+        </div>
+
+        <p class="form-error" id="form-error" role="alert" hidden></p>
+        <div class="actions">
+          <button type="submit" class="btn btn-brass" id="submit-btn">Send report</button>
+          <span class="hint">No sign-in. Reports are public on the board, so leave out anything private.</span>
+        </div>
+      </form>
+
+      <div class="success" id="success" hidden>
+        <p class="success-stamp">Report received</p>
+        <p class="success-id" id="success-id"></p>
+        <p>Thanks, soldier. The team will triage it and post the outcome on the board.</p>
+        <div class="actions">
+          <button type="button" class="btn btn-brass" id="view-board">View on the board</button>
+          <button type="button" class="btn btn-steel" id="another">Report another bug</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-board" class="panel" role="tabpanel" hidden>
+    <div class="plate">
+      <h2 class="plate-title"><span>Recent reports</span></h2>
+      <div class="board-tools">
+        <div class="pills" role="group" aria-label="Filter by status">
+          <button type="button" class="pill" data-filter="all" aria-pressed="true">All</button>
+          <button type="button" class="pill" data-filter="new" aria-pressed="false">New</button>
+          <button type="button" class="pill" data-filter="progress" aria-pressed="false">In Progress</button>
+          <button type="button" class="pill" data-filter="fixed" aria-pressed="false">Fixed</button>
+        </div>
+        <input type="search" id="search" placeholder="Search reports" aria-label="Search reports">
+      </div>
+      <p class="board-status" id="board-status">Loading&hellip;</p>
+      <ol class="cards" id="cards"></ol>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">POZ2 &middot; a fan-made open engine for Company of Heroes 2 &middot; reports go to the dev team</footer>
+
+<div class="lightbox" id="lightbox" hidden>
+  <figure>
+    <img id="lightbox-img" alt="">
+    <figcaption id="lightbox-cap"></figcaption>
+  </figure>
+  <button type="button" class="btn btn-steel lightbox-close" id="lightbox-close">Close</button>
+</div>
+</body>
+</html>

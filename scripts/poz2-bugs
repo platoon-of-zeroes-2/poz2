@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+# Triage Platoon of Zeroes 2 bug reports from the desktop (Milestone 61).
+#
+# Friends file reports on the private bug-report site; they land on the game-server
+# container as /var/lib/opencoh2/bugs/RPT-NNNN/. This wraps `poz2-web` there over SSH
+# (run as the service user, so files keep their owner). A server deployed before the
+# Milestone 76 rebrand runs it as `opencoh2-web` under the `opencoh2` user; both are found.
+#
+#   scripts/poz2-bugs list [new|triaged|in_progress|fixed|wontfix|all]   (default: all)
+#   scripts/poz2-bugs pull [status|all]        (default: new) copy reports + attachments
+#                                                  into the inbox and print a markdown summary
+#   scripts/poz2-bugs show RPT-0001            one report as JSON
+#   scripts/poz2-bugs mark-triaged RPT-0001 BUG-179 ["note"]
+#   scripts/poz2-bugs mark-progress RPT-0001 [BUG-179] ["note"]
+#   scripts/poz2-bugs mark-fixed RPT-0001 BUG-179 <commit> ["note"]
+#   scripts/poz2-bugs mark-wontfix RPT-0001 ["note"]
+#   scripts/poz2-bugs delete RPT-0001          spam or synthetic test reports
+#
+# Environment / local config (never in git; ~/.config/poz2/<name>, else the pre-rebrand
+# ~/.config/opencoh2/<name>):
+#   POZ2_BUGS_SSH    SSH target (or one line in bugs-ssh)
+#   POZ2_BUG_SITE    the bug-report site, for the summary's board link (or update-url)
+#   POZ2_BUG_INBOX   where `pull` writes (default /tmp/poz2-bug-inbox)
+#   POZ2_BUGS_DIR    data folder on the server (default /var/lib/opencoh2/bugs)
+set -euo pipefail
+
+CONFIG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
+config_file() {
+  if [[ -e "$CONFIG_BASE/poz2/$1" ]]; then echo "$CONFIG_BASE/poz2/$1"; else echo "$CONFIG_BASE/opencoh2/$1"; fi
+}
+SSH_CONFIG_FILE="$(config_file bugs-ssh)"
+SSH_TARGET="${POZ2_BUGS_SSH:-${OPENCOH2_BUGS_SSH:-}}"
+if [[ -z "$SSH_TARGET" && -r "$SSH_CONFIG_FILE" ]]; then
+  IFS= read -r SSH_TARGET < "$SSH_CONFIG_FILE" || true
+fi
+INBOX="${POZ2_BUG_INBOX:-/tmp/poz2-bug-inbox}"
+DATA_DIR="${POZ2_BUGS_DIR:-/var/lib/opencoh2/bugs}"
+SITE="${POZ2_BUG_SITE:-}"
+if [[ -z "$SITE" && -r "$(config_file update-url)" ]]; then
+  IFS= read -r SITE < "$(config_file update-url)" || true
+fi
+SITE="${SITE%/}"
+
+die() { printf 'poz2-bugs: %s\n' "$*" >&2; exit 1; }
+usage() { sed -n '4,26p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+
+check_id() { [[ "$1" =~ ^RPT-[0-9]{4,6}$ ]] || die "not a report id: $1 (expected RPT-0001)"; }
+check_status() {
+  case "$1" in new|triaged|in_progress|fixed|wontfix) ;; *) die "unknown status: $1" ;; esac
+}
+
+# Run poz2-web on the server as the service user; every argument is shell-quoted.
+remote_web() {
+  [[ -n "$SSH_TARGET" ]] || die "set POZ2_BUGS_SSH or write user@host to $SSH_CONFIG_FILE"
+  local cmd
+  # The service user and binary: poz2 / poz2-web, else the pre-rebrand opencoh2 names.
+  local pick='u=poz2; id -u poz2 >/dev/null 2>&1 || u=opencoh2; b=/usr/local/bin/poz2-web; [ -x "$b" ] || b=/usr/local/bin/opencoh2-web;'
+  cmd="$pick runuser -u \"\$u\" -- \"\$b\" $(printf '%q ' "$@" --data-dir "$DATA_DIR")"
+  ssh -o BatchMode=yes -o ConnectTimeout=10 "$SSH_TARGET" "$cmd"
+}
+
+cmd="${1:-}"
+[[ -n "$cmd" ]] || usage 64
+shift
+
+case "$cmd" in
+  -h|--help|help) usage 0 ;;
+
+  list)
+    status="${1:-all}"
+    if [[ "$status" == all ]]; then
+      remote_web list
+    else
+      check_status "$status"
+      remote_web list --status "$status"
+    fi
+    ;;
+
+  show)
+    [[ $# -eq 1 ]] || die "usage: show RPT-0001"
+    check_id "$1"
+    remote_web show "$1"
+    ;;
+
+  pull)
+    status="${1:-new}"
+    if [[ "$status" == all ]]; then
+      json=$(remote_web list --json)
+    else
+      check_status "$status"
+      json=$(remote_web list --status "$status" --json)
+    fi
+    mapfile -t ids < <(jq -r '.[].id' <<<"$json")
+    for id in "${ids[@]}"; do check_id "$id"; done
+    mkdir -p "$INBOX"
+    printf '%s\n' "$json" > "$INBOX/reports.json"
+    if ((${#ids[@]})); then
+      # Copy each report folder (report.json + attachments/) as one tar stream.
+      remote=$(printf '%q ' tar -C "$DATA_DIR" -cf - "${ids[@]}")
+      ssh -o BatchMode=yes -o ConnectTimeout=10 "$SSH_TARGET" "$remote" \
+        | tar -C "$INBOX" --no-same-owner --no-same-permissions -xf -
+    fi
+    count=${#ids[@]}
+    printf '# POZ2 bug inbox: %s report(s), status %s\n\n' "$count" "$status"
+    printf 'Pulled %s into `%s` (one folder per report, plus `reports.json`).%s\n' \
+      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$INBOX" "${SITE:+ Board: $SITE/#board}"
+    ((count)) || { printf '\nNothing to triage.\n'; exit 0; }
+    for id in "${ids[@]}"; do
+      r=$(jq --arg id "$id" '.[] | select(.id == $id)' <<<"$json")
+      jq -r '
+        "\n## \(.id): \(.title)\n",
+        "- **Status:** \(.status)\(if .bug_id then " (\(.bug_id))" else "" end) | **Severity:** \(.severity) | **Category:** \(.category)",
+        "- **Reporter:** \(.reporter) | **Filed:** \(.created_at)",
+        "- **Army:** \(if .army == "" then "-" else .army end) | **Map:** \(if .map == "" then "-" else .map end) | **Build:** \(if .build == "" then "-" else .build end)",
+        (if .triage_note then "- **Triage note:** \(.triage_note)" else empty end),
+        (if .fixed_in then "- **Fixed in:** \(.fixed_in)" else empty end),
+        "\n**What happened:**\n",
+        (.description | split("\n") | map("> " + .) | join("\n")),
+        (if .expected != "" then "\n**Expected:**\n\n" + (.expected | split("\n") | map("> " + .) | join("\n")) else empty end)
+      ' <<<"$r"
+      n=$(jq '.attachments | length' <<<"$r")
+      if ((n)); then
+        printf '\n**Attachments:**\n\n'
+        jq -r --arg dir "$INBOX/$id/attachments" \
+          '.attachments[] | "- `\($dir)/\(.filename)` (\(.content_type | split(";")[0]), \(.size_bytes) bytes)"' <<<"$r"
+      fi
+    done
+    printf '\nTriage: `scripts/poz2-bugs mark-triaged RPT-NNNN BUG-NNN "note"`, then `mark-fixed RPT-NNNN BUG-NNN <commit> "note"` once fixed.\n'
+    ;;
+
+  mark-triaged)
+    [[ $# -ge 2 && $# -le 3 ]] || die "usage: mark-triaged RPT-0001 BUG-179 [\"note\"]"
+    check_id "$1"
+    args=(update "$1" --status triaged --bug-id "$2")
+    [[ $# -eq 3 ]] && args+=(--note "$3")
+    remote_web "${args[@]}"
+    ;;
+
+  mark-progress)
+    [[ $# -ge 1 && $# -le 3 ]] || die "usage: mark-progress RPT-0001 [BUG-179] [\"note\"]"
+    check_id "$1"
+    args=(update "$1" --status in_progress)
+    [[ $# -ge 2 ]] && args+=(--bug-id "$2")
+    [[ $# -eq 3 ]] && args+=(--note "$3")
+    remote_web "${args[@]}"
+    ;;
+
+  mark-fixed)
+    [[ $# -ge 3 && $# -le 4 ]] || die "usage: mark-fixed RPT-0001 BUG-179 <commit> [\"note\"]"
+    check_id "$1"
+    args=(update "$1" --status fixed --bug-id "$2" --fixed-in "$3")
+    [[ $# -eq 4 ]] && args+=(--note "$4")
+    remote_web "${args[@]}"
+    ;;
+
+  mark-wontfix)
+    [[ $# -ge 1 && $# -le 2 ]] || die "usage: mark-wontfix RPT-0001 [\"note\"]"
+    check_id "$1"
+    args=(update "$1" --status wontfix)
+    [[ $# -eq 2 ]] && args+=(--note "$2")
+    remote_web "${args[@]}"
+    ;;
+
+  delete)
+    [[ $# -eq 1 ]] || die "usage: delete RPT-0001"
+    check_id "$1"
+    remote_web delete "$1"
+    rm -rf -- "${INBOX:?}/$1"
+    ;;
+
+  *) die "unknown command: $cmd (try --help)" ;;
+esac

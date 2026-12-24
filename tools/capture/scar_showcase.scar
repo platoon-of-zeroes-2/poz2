@@ -1,0 +1,600 @@
+-- POZ2 visual-reference showcase for a Company of Heroes 2 skirmish.
+--
+-- What it does
+--   Gives every player manpower, munitions, fuel, and population.
+--   Spawns a still lineup beside each player's start: HQ and T1-T4, then the
+--   squads used by the 15-shot capture sheet.
+--   Leaves the fog alone. Call Showcase_Reveal() after shot 15.
+--   Showcase_ToggleFow() tries to put the fog back with FOW_UnRevealArea.
+--
+-- It does not click, move the camera unless you call Showcase_Look, or change
+-- your faction. The HUD shots for USF, OKW, and British still need a skirmish
+-- played as that faction. Start Soviet versus Wehrmacht on Langreskaya for the
+-- main pass.
+--
+-- Console (Steam launch option -dev). On Linux/Proton the game is Windows,
+-- so the path uses the Z: drive. Ctrl+Shift+~ or Alt+Shift+~ opens the console.
+--
+--   dofile("Z:/<checkout>/tools/capture/scar_showcase.scar")
+--
+-- The file runs Showcase_Setup() itself when a match is already going. Loaded
+-- before the world exists (pasted at the bottom of a win-condition script), it
+-- queues Showcase_Setup for match start. Do not use this file as the only win
+-- condition: the match would have no victory rule.
+--
+-- CheatCommands Mod II is optional. Its Ctrl+F1 fog toggle is the fallback when
+-- FOW_UnRevealArea cannot darken the map again. Ctrl+F3 (infinite resources)
+-- is unnecessary once Showcase_Resources() has run.
+--
+-- Blueprint stems are the retail multiplayer filenames (the file stem, no path).
+-- OKW truck filenames do not match their UI names; the comments say which is which.
+-- Squad_CreateAndSpawnToward's third argument is the member count. 0 is what
+-- Relic's own Util_CreateSquads passes when the caller omits a count. If that
+-- spawns nobody, the script retries once with the fallback count.
+
+g_poz2_showcase_done = false
+g_poz2_fow_revealed = false
+g_poz2_look = {}
+g_poz2_squad_group = nil
+g_poz2_building_group = nil
+
+local FOW_RADIUS = 2000
+local BUILDING_SPACING = 26
+local SQUAD_SPACING = 14
+local ROW_SHIFT_X = 36
+local BUILDING_Z = 20
+local SQUAD_Z = -6
+
+local function say(message)
+    print("[poz2 showcase] " .. tostring(message))
+end
+
+local function scar_pos(x, z)
+    local y = 0
+    if type(World_GetHeightAt) == "function" then
+        local ok, height = pcall(World_GetHeightAt, x, z)
+        if ok and type(height) == "number" then
+            y = height
+        end
+    end
+    if type(Util_ScarPos) == "function" then
+        local ok, pos = pcall(Util_ScarPos, x, z, y)
+        if ok and pos ~= nil then
+            return pos
+        end
+    end
+    return World_Pos(x, y, z)
+end
+
+local function pos_xz(origin)
+    if origin == nil then
+        return nil, nil
+    end
+    local ok_x, x = pcall(function() return origin.x end)
+    local ok_z, z = pcall(function() return origin.z end)
+    if ok_x and ok_z and type(x) == "number" and type(z) == "number" then
+        return x, z
+    end
+    return nil, nil
+end
+
+local function moved(origin, dx, dz)
+    local x, z = pos_xz(origin)
+    if x == nil then
+        return origin
+    end
+    return scar_pos(x + dx, z + dz)
+end
+
+local function call_if_function(fn, a, b)
+    if type(fn) ~= "function" then
+        return false
+    end
+    local ok = pcall(fn, a, b)
+    return ok
+end
+
+local function anchor_for(player)
+    if type(Player_GetSquads) == "function" then
+        local ok, owned = pcall(Player_GetSquads, player)
+        if ok and owned ~= nil and type(SGroup_GetPosition) == "function" then
+            local have = true
+            if type(SGroup_CountSpawned) == "function" then
+                local ok_n, n = pcall(SGroup_CountSpawned, owned)
+                have = ok_n and type(n) == "number" and n > 0
+            end
+            if have then
+                local ok_p, pos = pcall(SGroup_GetPosition, owned)
+                if ok_p and pos ~= nil then
+                    return pos
+                end
+            end
+        end
+    end
+    local human = true
+    if type(Player_IsHuman) == "function" then
+        local ok_h, is_human = pcall(Player_IsHuman, player)
+        human = ok_h and is_human == true
+    end
+    if human and type(Camera_GetTargetPos) == "function" then
+        local ok_c, pos = pcall(Camera_GetTargetPos)
+        if ok_c and pos ~= nil then
+            return pos
+        end
+    end
+    return nil
+end
+
+local function race_kit(player)
+    local name = nil
+    if type(Player_GetRaceName) == "function" then
+        local ok, value = pcall(Player_GetRaceName, player)
+        if ok and type(value) == "string" then
+            name = value
+        end
+    end
+    if name == nil and type(Player_GetRace) == "function" and type(BP_GetName) == "function" then
+        local ok, value = pcall(function()
+            return BP_GetName(Player_GetRace(player))
+        end)
+        if ok and type(value) == "string" then
+            name = value
+        end
+    end
+    if name == nil then
+        return nil
+    end
+    name = string.lower(name)
+    if string.find(name, "west_german", 1, true) or string.find(name, "okw", 1, true) then
+        return "okw"
+    end
+    if string.find(name, "german", 1, true) or string.find(name, "ostheer", 1, true) then
+        return "german"
+    end
+    if string.find(name, "soviet", 1, true) then
+        return "soviet"
+    end
+    if string.find(name, "aef", 1, true) or string.find(name, "usf", 1, true) or string.find(name, "american", 1, true) then
+        return "usf"
+    end
+    if string.find(name, "brit", 1, true) then
+        return "british"
+    end
+    return nil
+end
+
+local function quiet_ai(player)
+    local human = false
+    if type(Player_IsHuman) == "function" then
+        local ok, is_human = pcall(Player_IsHuman, player)
+        human = ok and is_human == true
+    end
+    if human then
+        return
+    end
+    call_if_function(Player_EnableAI, player, false)
+    call_if_function(CPU_EnableAI, player, false)
+    call_if_function(AI_Enable, player, false)
+end
+
+local function remember(key, target, pos)
+    g_poz2_look[key] = { target = target, pos = pos }
+    say("  " .. key)
+end
+
+local function group_member_count(group)
+    if type(SGroup_TotalMembersCount) ~= "function" then
+        return nil
+    end
+    local ok, n = pcall(SGroup_TotalMembersCount, group)
+    if ok and type(n) == "number" then
+        return n
+    end
+    return nil
+end
+
+local function spawn_squad(player, group_name, blueprint, pos, fallback_count)
+    local ok_bp, sbp = pcall(BP_GetSquadBlueprint, blueprint)
+    if not ok_bp or sbp == nil then
+        say("  missing squad blueprint " .. blueprint)
+        return nil
+    end
+    local group = SGroup_CreateIfNotFound(group_name)
+    SGroup_Clear(group)
+    local ok_sq, squad = pcall(Squad_CreateAndSpawnToward, sbp, player, 0, pos, pos)
+    if not ok_sq or squad == nil then
+        say("  spawn failed for " .. blueprint)
+        return nil
+    end
+    pcall(SGroup_Add, group, squad)
+    local members = group_member_count(group)
+    if members ~= nil and members < 1 and fallback_count ~= nil and fallback_count > 0 then
+        pcall(Squad_Destroy, squad)
+        SGroup_Clear(group)
+        local ok_retry, squad_retry = pcall(Squad_CreateAndSpawnToward, sbp, player, fallback_count, pos, pos)
+        if ok_retry and squad_retry ~= nil then
+            pcall(SGroup_Add, group, squad_retry)
+            say("  " .. blueprint .. " used fallback size " .. tostring(fallback_count))
+        end
+    end
+    pcall(SGroup_SetInvulnerable, group, true)
+    if type(Ceasefire_AddSGroup) == "function" then
+        pcall(Ceasefire_AddSGroup, group)
+    end
+    if g_poz2_squad_group ~= nil then
+        pcall(SGroup_AddGroup, g_poz2_squad_group, group)
+    end
+    return group
+end
+
+local function spawn_building(player, group_name, blueprint, pos)
+    local ok_bp, ebp = pcall(BP_GetEntityBlueprint, blueprint)
+    if not ok_bp or ebp == nil then
+        say("  missing building blueprint " .. blueprint)
+        return nil
+    end
+    local group = EGroup_CreateIfNotFound(group_name)
+    local ok_en, entity = pcall(Entity_Create, ebp, player, pos, pos)
+    if not ok_en or entity == nil then
+        say("  Entity_Create failed for " .. blueprint)
+        return nil
+    end
+    pcall(Entity_Spawn, entity)
+    pcall(Entity_ForceConstruct, entity)
+    pcall(EGroup_Add, group, entity)
+    pcall(EGroup_SetInvulnerable, group, true)
+    if g_poz2_building_group ~= nil then
+        pcall(EGroup_AddGroup, g_poz2_building_group, group)
+    end
+    return group
+end
+
+-- Buildings: { look key, entity blueprint stem }
+-- Squads:    { look key, squad blueprint stem, fallback member count }
+local KITS = {
+    soviet = {
+        label = "Soviet",
+        buildings = {
+            { "hq", "hq_mp" },
+            { "t1", "barracks_mp" },
+            { "t2", "weapon_support_center_mp" },
+            { "t3", "motorpool_mp" },
+            { "t4", "tank_depot_mp" },
+        },
+        squads = {
+            { "engineers", "combat_engineer_squad_mp", 4 },
+            { "conscripts", "conscript_squad_mp", 6 },
+            { "penals", "penal_battalion_mp", 6 },
+            { "guards", "guards_troops_mp", 6 },
+            { "sniper", "sniper_team_mp", 2 },
+            { "m3a1", "m3a1_scout_car_squad_mp", 1 },
+            { "m5", "m5_halftrack_squad_mp", 1 },
+            { "t70", "t-70m_mp", 1 },
+            { "t34", "t_34_76_squad_mp", 1 },
+            { "katyusha", "katyusha_bm-13n_squad_mp", 1 },
+        },
+    },
+    german = {
+        label = "Wehrmacht",
+        buildings = {
+            { "hq_ger", "german_hq_mp" },
+            { "t1_ger", "bereich_festung_mp" },
+            { "t2_ger", "dolch_aktionen_mp" },
+            { "t3_ger", "hintere_panzerwerk_mp" },
+            { "t4_ger", "schweres_kriegswerk_mp" },
+        },
+        squads = {
+            { "pioneers", "pioneer_squad_mp", 4 },
+            { "grenadiers", "grenadier_squad_mp", 4 },
+            { "mg42", "mg42_heavy_machine_gun_squad_mp", 4 },
+        },
+    },
+    usf = {
+        label = "US Forces",
+        buildings = {
+            { "usf_t1", "rifle_command_mp" },
+            { "usf_t2", "company_weapons_pool_mp" },
+            { "usf_t3", "armored_rifle_command_mp" },
+            { "usf_t4", "armor_command_mp" },
+        },
+        squads = {
+            { "rear_echelon", "rear_echelon_squad_mp", 4 },
+            { "riflemen", "riflemen_squad_mp", 5 },
+        },
+    },
+    -- OKW ebp filenames are not the UI names.
+    -- heavy_armor_support_mp is the Battlegroup Headquarters truck.
+    -- infantry_support_mp is Schwerer Panzer Headquarters.
+    -- light_armor_support_mp is Mechanized Regiment Headquarters.
+    okw = {
+        label = "OKW",
+        buildings = {
+            { "okw_hq", "west_german_hq_mp" },
+            { "okw_battlegroup", "heavy_armor_support_mp" },
+            { "okw_schwerer", "infantry_support_mp" },
+            { "okw_mechanized", "light_armor_support_mp" },
+        },
+        squads = {
+            { "sturmpioneers", "assault_pioneer_squad_mp", 4 },
+            { "volks", "volksgrenadier_squad_mp", 5 },
+        },
+    },
+    british = {
+        label = "British",
+        buildings = {
+            { "ukf_hq", "british_hq_truck_mp" },
+            { "ukf_t1", "british_building_1_mp" },
+            { "ukf_t2", "british_building_2_mp" },
+        },
+        squads = {
+            { "sappers", "sapper_squad_mp", 3 },
+            { "tommies", "tommy_squad_mp", 4 },
+        },
+    },
+}
+
+local function spawn_kit(player, player_index, kit_name, extra_z)
+    local kit = KITS[kit_name]
+    if kit == nil then
+        say("unknown kit " .. tostring(kit_name))
+        return
+    end
+    local origin = anchor_for(player)
+    if origin == nil then
+        say("no anchor for player " .. tostring(player_index) .. "; skipped " .. kit.label)
+        return
+    end
+    local x0, z0 = pos_xz(origin)
+    if x0 == nil then
+        say("anchor has no .x/.z; spawning " .. kit.label .. " on the anchor point")
+    end
+    say(kit.label .. " lineup for player " .. tostring(player_index))
+    local b = 1
+    while kit.buildings[b] ~= nil do
+        local entry = kit.buildings[b]
+        local pos = moved(origin, ROW_SHIFT_X + (b - 1) * BUILDING_SPACING, BUILDING_Z + extra_z)
+        local group_name = "poz2_p" .. tostring(player_index) .. "_" .. entry[1]
+        local group = spawn_building(player, group_name, entry[2], pos)
+        if group ~= nil then
+            remember(entry[1], group, pos)
+        end
+        b = b + 1
+    end
+    local s = 1
+    while kit.squads[s] ~= nil do
+        local entry = kit.squads[s]
+        local pos = moved(origin, ROW_SHIFT_X + (s - 1) * SQUAD_SPACING, SQUAD_Z + extra_z)
+        local group_name = "poz2_p" .. tostring(player_index) .. "_" .. entry[1]
+        local group = spawn_squad(player, group_name, entry[2], pos, entry[3])
+        if group ~= nil then
+            remember(entry[1], group, pos)
+        end
+        s = s + 1
+    end
+end
+
+local function each_player(fn)
+    local count = World_GetPlayerCount()
+    local i = 1
+    while i <= count do
+        fn(World_GetPlayerAt(i), i)
+        i = i + 1
+    end
+end
+
+function Showcase_Resources()
+    each_player(function(player, index)
+        if RT_Manpower ~= nil then
+            Player_SetResource(player, RT_Manpower, 50000)
+        end
+        if RT_Munition ~= nil then
+            Player_SetResource(player, RT_Munition, 50000)
+        end
+        if RT_Fuel ~= nil then
+            Player_SetResource(player, RT_Fuel, 50000)
+        end
+        if RT_Command ~= nil then
+            Player_SetResource(player, RT_Command, 100)
+        elseif RT_Action ~= nil then
+            Player_SetResource(player, RT_Action, 100)
+        end
+        if type(Player_SetPopCapOverride) == "function" then
+            Player_SetPopCapOverride(player, 500)
+        end
+        say("resources set for player " .. tostring(index))
+    end)
+end
+
+function Showcase_Reveal()
+    local pos = scar_pos(0, 0)
+    local revealed = false
+    if type(FOW_RevealArea) == "function" then
+        local ok = pcall(FOW_RevealArea, pos, FOW_RADIUS, -1)
+        revealed = ok
+    end
+    if not revealed and type(FOW_RevealAll) == "function" then
+        pcall(FOW_RevealAll)
+        revealed = true
+        say("FOW_RevealAll ran. This build may not be able to hide the fog again.")
+    end
+    g_poz2_fow_revealed = revealed
+    if revealed then
+        say("Fog revealed. Take the model and house shots. Shot 15 had to be taken before this.")
+    else
+        say("Could not reveal fog. CheatCommands Mod II: Ctrl+F1.")
+    end
+end
+
+function Showcase_HideFow()
+    local pos = scar_pos(0, 0)
+    if type(FOW_UnRevealArea) == "function" then
+        local ok = pcall(FOW_UnRevealArea, pos, FOW_RADIUS)
+        if ok then
+            g_poz2_fow_revealed = false
+            say("Called FOW_UnRevealArea. If the map stays lit, use CheatCommands Ctrl+F1 or reload the skirmish.")
+            return
+        end
+    end
+    say("Could not hide fog from SCAR. CheatCommands Mod II Ctrl+F1 toggles it, or reload the skirmish.")
+end
+
+function Showcase_ToggleFow()
+    if g_poz2_fow_revealed then
+        Showcase_HideFow()
+    else
+        Showcase_Reveal()
+    end
+end
+
+function Showcase_Look(key)
+    if type(key) ~= "string" then
+        say("Showcase_Look needs a name, for example Showcase_Look(\"penals\")")
+        Showcase_Help()
+        return
+    end
+    local entry = g_poz2_look[string.lower(key)]
+    if entry == nil then
+        say("nothing named " .. key .. " yet. Run Showcase_Setup() first.")
+        Showcase_Help()
+        return
+    end
+    local target = entry.target
+    if target == nil then
+        target = entry.pos
+    end
+    if type(Camera_MoveTo) == "function" then
+        pcall(Camera_MoveTo, target, false)
+    end
+    if type(Camera_SetZoomDist) == "function" then
+        pcall(Camera_SetZoomDist, 32)
+    end
+    if type(Camera_SetDeclination) == "function" then
+        pcall(Camera_SetDeclination, 52)
+    end
+    say("camera on " .. string.lower(key))
+end
+
+function Showcase_Help()
+    say("Showcase_Setup()       resources, pop cap, and the lineup. Does not reveal fog.")
+    say("Showcase_Reveal()      light the map (after shot 15).")
+    say("Showcase_HideFow()     try to restore fog.")
+    say("Showcase_ToggleFow()   reveal, or try to hide.")
+    say("Showcase_Look(\"name\")  jump the camera. Names printed during setup.")
+    say("Showcase_SpawnExtras() also drop USF, OKW, and British rows on the human.")
+    say("Showcase_Reset()       allow Setup to run again and despawn scripted squads.")
+    say("Soviet look names: hq t1 t2 t3 t4 engineers conscripts penals guards sniper m3a1 m5 t70 t34 katyusha")
+    say("German look names: hq_ger t1_ger t2_ger t3_ger t4_ger pioneers grenadiers mg42")
+end
+
+function Showcase_Reset()
+    g_poz2_showcase_done = false
+    g_poz2_look = {}
+    if g_poz2_squad_group ~= nil and type(SGroup_DeSpawn) == "function" then
+        pcall(SGroup_DeSpawn, g_poz2_squad_group)
+    end
+    g_poz2_squad_group = nil
+    say("Reset. Scripted squads were despawned if the engine allowed it.")
+    say("Scripted buildings stay until you restart the skirmish. Then call Showcase_Setup().")
+end
+
+local function setup_body(extra_factions)
+    Showcase_Resources()
+    g_poz2_squad_group = SGroup_CreateIfNotFound("poz2_all_squads")
+    SGroup_Clear(g_poz2_squad_group)
+    g_poz2_building_group = EGroup_CreateIfNotFound("poz2_all_buildings")
+    local saw_german = false
+    each_player(function(player, index)
+        quiet_ai(player)
+        local kit = race_kit(player)
+        if kit == nil then
+            if index == 1 then
+                kit = "soviet"
+            elseif index == 2 then
+                kit = "german"
+            end
+        end
+        if kit == "german" then
+            saw_german = true
+        end
+        if kit ~= nil then
+            spawn_kit(player, index, kit, 0)
+        else
+            say("player " .. tostring(index) .. " has no kit; skipped")
+        end
+    end)
+    if not saw_german then
+        local human = World_GetPlayerAt(1)
+        say("No Wehrmacht player. Parking an MG42 on player 1 so the lineup still has one.")
+        local origin = anchor_for(human)
+        if origin ~= nil then
+            local pos = moved(origin, ROW_SHIFT_X + 10 * SQUAD_SPACING, SQUAD_Z)
+            local group = spawn_squad(human, "poz2_p1_mg42", "mg42_heavy_machine_gun_squad_mp", pos, 4)
+            if group ~= nil then
+                remember("mg42", group, pos)
+            end
+        end
+    end
+    if extra_factions then
+        local human = World_GetPlayerAt(1)
+        spawn_kit(human, 1, "usf", 70)
+        spawn_kit(human, 1, "okw", 110)
+        spawn_kit(human, 1, "british", 150)
+    end
+end
+
+function Showcase_Setup()
+    if g_poz2_showcase_done then
+        say("Already set up. Showcase_Reset() then Showcase_Setup() to rebuild.")
+        Showcase_Help()
+        return
+    end
+    local ok, err = pcall(setup_body, false)
+    if not ok then
+        say("Setup stopped: " .. tostring(err))
+        return
+    end
+    g_poz2_showcase_done = true
+    say("Lineup is beside each start, invulnerable, and on ceasefire.")
+    say("Fog is unchanged. Take 15_fog_foliage.png now, then Showcase_Reveal().")
+    say("Your own squads stay put. An AI opponent may still order its row around.")
+    Showcase_Help()
+end
+
+function Showcase_SpawnExtras()
+    if g_poz2_squad_group == nil and type(SGroup_CreateIfNotFound) == "function" then
+        g_poz2_squad_group = SGroup_CreateIfNotFound("poz2_all_squads")
+    end
+    if g_poz2_building_group == nil and type(EGroup_CreateIfNotFound) == "function" then
+        g_poz2_building_group = EGroup_CreateIfNotFound("poz2_all_buildings")
+    end
+    local human = World_GetPlayerAt(1)
+    local ok, err = pcall(function()
+        spawn_kit(human, 1, "usf", 70)
+        spawn_kit(human, 1, "okw", 110)
+        spawn_kit(human, 1, "british", 150)
+    end)
+    if not ok then
+        say("Extras stopped: " .. tostring(err))
+        return
+    end
+    say("USF, OKW, and British rows added on player 1. Their cards are a fair HUD shot only when you are that faction.")
+end
+
+local function world_is_ready()
+    if type(World_GetPlayerCount) ~= "function" then
+        return false
+    end
+    local ok, n = pcall(World_GetPlayerCount)
+    return ok and type(n) == "number" and n > 0
+end
+
+if world_is_ready() then
+    Showcase_Setup()
+else
+    if type(Scar_AddInit) == "function" then
+        Scar_AddInit(Showcase_Setup)
+        say("Queued Showcase_Setup for match start.")
+    else
+        say("Match is not running. Call Showcase_Setup() once it has started.")
+    end
+end

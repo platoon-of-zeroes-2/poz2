@@ -1,0 +1,266 @@
+{
+  "version": 1,
+  "map": "Langreskaya (langres.sgb)",
+  "capture_root": "~/data-home/ai-data/opencoh2-captures",
+  "reference_size": [3840, 2160],
+  "notes": "capture_order is the 5-minute shooting order. Gallery order is filename order, 01 through 15. Take 15_fog_foliage before Showcase_Reveal(); the other faction HUDs are short extra skirmishes.",
+  "shots": [
+    {
+      "id": "01",
+      "filename": "01_lobby.png",
+      "title": "Skirmish lobby",
+      "capture_order": 10,
+      "description": "Custom-match lobby on Langreskaya with Soviet versus Wehrmacht, before the match starts. Player cards, map name, and loadout chips are all readable.",
+      "features": [
+        "Langreskaya selected",
+        "Soviet versus Wehrmacht slots",
+        "player-card text not cut off",
+        "loadout chips visible"
+      ],
+      "camera": "Not in a match. The lobby fills the screen.",
+      "selection": "No unit selected. Stay on the custom-match screen and do not press Start.",
+      "retail_hint": "Launch Company of Heroes 2. Open a custom skirmish. Map: Langreskaya. You: Soviet. Opponent: Wehrmacht, Easy. Leave the lobby up.",
+      "poz2_hint": "Launch ./target/release/poz2-client --menu (or cargo run --release -p poz2-render -- --menu). The window starts at 1440x900: resize it to the 4K monitor before this shot."
+    },
+    {
+      "id": "02",
+      "filename": "02_commander_bulletin.png",
+      "title": "Commander and bulletin picker",
+      "capture_order": 20,
+      "description": "The commander and bulletin picker is open on the Soviet slot. One commander and the bulletin row are on screen, with full names rather than cut-off chips.",
+      "features": [
+        "commander picker open",
+        "bulletin row open",
+        "full chip names or the hover that shows them",
+        "no clipped loadout text"
+      ],
+      "camera": "Not in a match. The picker covers the lobby.",
+      "selection": "Soviet slot. Picker open. No battlefield selection.",
+      "retail_hint": "From the lobby, open the Soviet commander and intel-bulletin picker. Keep one commander and the bulletin chips fully readable.",
+      "poz2_hint": "Open the commander and bulletin picker from the lobby player card. Whatever chips this build shows is the comparison, including legacy bulletin names."
+    },
+    {
+      "id": "03",
+      "filename": "03_soviet_hud.png",
+      "title": "Soviet HUD and command card",
+      "capture_order": 40,
+      "description": "In the match, the Soviet HQ is selected. The whole bottom command card, resources, and minimap are visible, with no pause menu on top.",
+      "features": [
+        "Soviet HQ command card",
+        "manpower, munitions, and fuel",
+        "minimap",
+        "bottom-bar scale on a 4K frame",
+        "no pause menu"
+      ],
+      "camera": "Pulled back enough to see the HQ and a little of Langres. The HUD is screen-space, so the bar must not be covered.",
+      "selection": "Soviet Regimental Field Headquarters only.",
+      "retail_hint": "Start the skirmish, dofile scar_showcase.scar, then select your HQ. Skip this if you are saving shot 15 for first: fog must be captured before Showcase_Reveal().",
+      "poz2_hint": "Start Soviet versus German on Langres. Press F1 to select the HQ. F10 closes a menu. F7 cycles fog; Team 0 is the right POV here."
+    },
+    {
+      "id": "04",
+      "filename": "04_wehrmacht_hud.png",
+      "title": "Wehrmacht HUD and command card",
+      "capture_order": 200,
+      "description": "Same frame as the Soviet HUD, played as Ostheer (Wehrmacht). The Kampfgruppe Headquarters card is up.",
+      "features": [
+        "Ostheer HQ command card",
+        "resources and minimap",
+        "bottom-bar scale",
+        "German production icons"
+      ],
+      "camera": "Pulled back on the German HQ. No pause menu.",
+      "selection": "Wehrmacht Kampfgruppe Headquarters only.",
+      "retail_hint": "This is a separate skirmish: you play Wehrmacht, opponent Soviet, map Langreskaya. Press s to skip and come back with --only 04, or start that match now and dofile the showcase again.",
+      "poz2_hint": "Relaunch with --team0-faction german --team1-faction soviet --map langres.sgb. Press F1. Or press s and use --only 04."
+    },
+    {
+      "id": "05",
+      "filename": "05_usf_hud.png",
+      "title": "US Forces HUD and command card",
+      "capture_order": 210,
+      "description": "Played as US Forces. The Barracks (Rifle Command) or the starting base building is selected so the USF command card is up.",
+      "features": [
+        "USF command card",
+        "resources and minimap",
+        "bottom-bar scale",
+        "Riflemen / Rear Echelon production"
+      ],
+      "camera": "Pulled back on the USF base. No pause menu.",
+      "selection": "USF Barracks (rifle_command) or the base building that owns the main card.",
+      "retail_hint": "Separate skirmish as US Forces on Langreskaya. Press s to skip, or start it and dofile the showcase. Select the Barracks.",
+      "poz2_hint": "Relaunch with --team0-faction aef --team1-faction german. Select the USF barracks. Or press s and use --only 05."
+    },
+    {
+      "id": "06",
+      "filename": "06_okw_hud.png",
+      "title": "OKW HUD and command card",
+      "capture_order": 220,
+      "description": "Played as Oberkommando West. The OKW headquarters truck or Command Headquarters is selected.",
+      "features": [
+        "OKW command card",
+        "resources and minimap",
+        "bottom-bar scale",
+        "Sturmpioneer / Volksgrenadier production"
+      ],
+      "camera": "Pulled back on the OKW headquarters. No pause menu.",
+      "selection": "OKW Command Headquarters (the truck or the deployed HQ).",
+      "retail_hint": "Separate skirmish as Oberkommando West on Langreskaya. Press s to skip, or start it and dofile the showcase.",
+      "poz2_hint": "Relaunch with --team0-faction west_german --team1-faction soviet. Select the OKW HQ. Or press s and use --only 06."
+    },
+    {
+      "id": "07",
+      "filename": "07_british_hud.png",
+      "title": "British HUD and command card",
+      "capture_order": 230,
+      "description": "Played as British Forces. The Field Headquarters truck or the deployed HQ is selected.",
+      "features": [
+        "British command card",
+        "resources and minimap",
+        "bottom-bar scale",
+        "Sapper / Infantry Section production"
+      ],
+      "camera": "Pulled back on the British HQ. No pause menu.",
+      "selection": "British Field Headquarters.",
+      "retail_hint": "Separate skirmish as British Forces on Langreskaya. Press s to skip, or start it and dofile the showcase.",
+      "poz2_hint": "Relaunch with --team0-faction british --team1-faction german. Select the British HQ. Or press s and use --only 07."
+    },
+    {
+      "id": "08",
+      "filename": "08_engineer_build.png",
+      "title": "Engineer build menu",
+      "capture_order": 50,
+      "description": "Soviet Combat Engineers are selected and the build menu is open on the base-building page: HQ, Special Rifle Command, Support Weapon, Tankoviy, and Mechanized Armor.",
+      "features": [
+        "Combat Engineers selected",
+        "build menu open",
+        "base buildings on the grid",
+        "costs readable",
+        "left special slot is not a duplicate reinforce button"
+      ],
+      "camera": "Engineers in frame, zoomed in enough to read the card. Menu must not be paused.",
+      "selection": "Soviet Combat Engineers only. Build menu open (retail card, or V in POZ2). Use the advanced / base page if there are two.",
+      "retail_hint": "Click the Combat Engineers in your showcase row (Showcase_Look('engineers')). Open their build menu and switch to the base-building page.",
+      "poz2_hint": "Select the Combat Engineers and press V (primary build menu). B is the other build page. The advanced page should show barracks, support, motor pool, and tank depot."
+    },
+    {
+      "id": "09",
+      "filename": "09_penal_upgrade.png",
+      "title": "Penal Battalion left upgrade slot",
+      "capture_order": 60,
+      "description": "A Penal Battalion is the only selection. The slot left of the 4x3 command grid shows the PTRS special upgrade, not a reinforce or medic button.",
+      "features": [
+        "Penal Battalion card",
+        "left-of-grid slot is the PTRS upgrade",
+        "reinforce stays inside the grid",
+        "no medic-cross duplicate in the left slot"
+      ],
+      "camera": "Penals in frame. The whole command card is visible, especially the slot left of the grid.",
+      "selection": "One Penal Battalion. Nothing else.",
+      "retail_hint": "Showcase_Look('penals'), then click that squad. Do not select the HQ with them.",
+      "poz2_hint": "Select only the Penal Battalion. The left slot should be the PTRS upgrade fed by the squad, not the reinforce button."
+    },
+    {
+      "id": "10",
+      "filename": "10_guards_upgrade.png",
+      "title": "Guards left upgrade slot",
+      "capture_order": 70,
+      "description": "Guards Rifle Infantry are the only selection. The slot left of the grid shows the DP-28 LMG upgrade. The default PTRS, if shown, is not sitting in the reinforce slot.",
+      "features": [
+        "Guards card and portrait",
+        "left-of-grid slot is the DP-28",
+        "reinforce is only in the grid",
+        "Guards model, not the Conscript model"
+      ],
+      "camera": "Guards in frame, card fully visible.",
+      "selection": "One Guards Rifle squad. Nothing else.",
+      "retail_hint": "Showcase_Look('guards'). Guards spawn from the script even without the commander. Click that squad only.",
+      "poz2_hint": "Select only the Guards squad. The left slot should be the DP-28. The model should be Guards, not Conscripts."
+    },
+    {
+      "id": "11",
+      "filename": "11_t70_card.png",
+      "title": "T-70M unit card",
+      "capture_order": 80,
+      "description": "The T-70M is selected. The card names a T-70, and the model in the world is the light tank, not a T-34.",
+      "features": [
+        "card title says T-70",
+        "T-70 mesh, not the T-34 mesh",
+        "unit portrait matches",
+        "command card for the vehicle"
+      ],
+      "camera": "Close enough that the hull and turret read as a T-70. Card unobstructed.",
+      "selection": "One T-70M. Nothing else.",
+      "retail_hint": "Showcase_Look('t70') and select that tank.",
+      "poz2_hint": "Select the T-70M. Confirm the mesh is not a T-34 and the announcer name on the card is T-70."
+    },
+    {
+      "id": "12",
+      "filename": "12_m3a1_card.png",
+      "title": "M3A1 Scout Car unit card",
+      "capture_order": 90,
+      "description": "The M3A1 Scout Car is selected. The card matches the scout car, and the model shows its guns.",
+      "features": [
+        "card title says M3A1 or Scout Car",
+        "scout-car mesh, not a tank",
+        "guns visible on the model",
+        "vehicle command card"
+      ],
+      "camera": "Side or three-quarter view so the hull and guns are visible. Card unobstructed.",
+      "selection": "One M3A1 Scout Car. Nothing else.",
+      "retail_hint": "Showcase_Look('m3a1') and select that car.",
+      "poz2_hint": "Select the M3A1. The mesh should show its guns, and the card should not use a T-34 portrait."
+    },
+    {
+      "id": "13",
+      "filename": "13_katyusha_card.png",
+      "title": "Katyusha unit card",
+      "capture_order": 100,
+      "description": "The BM-13 Katyusha is selected. The barrage ability is visible on the card, and the model is the rocket truck.",
+      "features": [
+        "card title says Katyusha or BM-13",
+        "rocket-truck mesh",
+        "barrage ability on the card",
+        "cooldown presentation if the ability was just used"
+      ],
+      "camera": "Three-quarter view so the rocket rack is obvious. Card unobstructed.",
+      "selection": "One Katyusha. Nothing else. Do not fire the barrage unless you want the cooldown on the button.",
+      "retail_hint": "Showcase_Look('katyusha') and select that truck. Leave the barrage ready so the button is visible.",
+      "poz2_hint": "Select the Katyusha. The rack should be the BM-13, and the barrage button should be on the card."
+    },
+    {
+      "id": "14",
+      "filename": "14_langres_houses.png",
+      "title": "Langres houses",
+      "capture_order": 110,
+      "description": "A Langres cottage row fills the frame. Walls, roofs, and trims are readable. Fog is not covering the houses. No pause menu, and the command card may sit at the bottom but must not cover the buildings.",
+      "features": [
+        "cottage walls and roofs",
+        "trim and window detail",
+        "no fog on the houses",
+        "not a flat or missing mesh"
+      ],
+      "camera": "Low and close on a village row. Daylight, fog revealed.",
+      "selection": "Nothing selected, so no selection ring covers a wall. Escape clears the selection.",
+      "retail_hint": "After Showcase_Reveal(), pan to a cottage row (not the spawned HQ). Press Escape so nothing is selected. Showcase_Look('houses') only works if you set it; otherwise pan by hand.",
+      "poz2_hint": "Press Escape to clear selection. F7 until fog is not hiding the cottages (Observer, or a revealed area). Frame a house row the same way as retail."
+    },
+    {
+      "id": "15",
+      "filename": "15_fog_foliage.png",
+      "title": "Langres fog, foliage, and a house",
+      "capture_order": 30,
+      "description": "The edge of vision on Langres. Explored ground, the darker shroud, a tree line or tall bushes, and a house share the frame. Take this before Showcase_Reveal().",
+      "features": [
+        "fog edge in frame",
+        "shroud darker than explored ground",
+        "tree or bush alpha, not a solid blob",
+        "a house near the foliage"
+      ],
+      "camera": "Looking at the edge of the starting vision. Do not clear the fog first.",
+      "selection": "Nothing selected. No pause menu.",
+      "retail_hint": "Shoot this as soon as the match starts, before Showcase_Reveal(). Pan until trees meet the fog and a house is still in frame. After the shot, run Showcase_Reveal() for the model shots.",
+      "poz2_hint": "Press F7 until the POV is Team 0 fog, not Observer (all visible). Frame the fog edge with foliage and a house. F7 again later if you need the map lit for the house shot."
+    }
+  ]
+}

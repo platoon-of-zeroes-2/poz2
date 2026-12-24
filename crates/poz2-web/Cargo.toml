@@ -1,0 +1,30 @@
+[package]
+name = "poz2-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "POZ2 bug-report website (poz2-web): open form, report board, CLI triage"
+
+[[bin]]
+name = "poz2-web"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+poz2-version = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+axum = { version = "0.8", default-features = false, features = [
+    "http1",
+    "json",
+    "multipart",
+    "query",
+    "tokio",
+] }
+http-body = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "signal", "sync", "time"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"

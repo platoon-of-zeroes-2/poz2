@@ -1,0 +1,13 @@
+[package]
+name = "poz2-rgd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+byteorder.workspace = true
+poz2-chunky.workspace = true
+crc32fast.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

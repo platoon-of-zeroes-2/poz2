@@ -1,0 +1,2647 @@
+{
+  "game": "Company of Heroes 2",
+  "verified_from": "live VFS via target/release/poz2 ls and rgd",
+  "install_dir": "/mnt/games/SteamLibrary/steamapps/common/Company of Heroes 2",
+  "vfs_file_count": 138070,
+  "locale": "english",
+  "ucs": "CoH2/Locale/English/RelicCoH2.English.ucs",
+  "verified_on": "2026-11-30",
+  "rgm_files_verified": 62,
+  "shared_weapon_smf_directories": [
+    {
+      "path": "data/sound/wav/weapons/cannon",
+      "smf_count": 431,
+      "sample": "data/sound/wav/weapons/cannon/aef/57mm_ap_round_fire_01.smf"
+    },
+    {
+      "path": "data/sound/wav/weapons/mortars",
+      "smf_count": 27,
+      "sample": "data/sound/wav/weapons/mortars/granatwerfer_34/granatwerfer_34_mortar_v2_01.smf"
+    },
+    {
+      "path": "data/sound/wav/weapons/artillery",
+      "smf_count": 25,
+      "sample": "data/sound/wav/weapons/artillery/artilery_railway_shell_incoming/railway_artillery_dist_air.smf"
+    }
+  ],
+  "factions": {
+    "soviet": {
+      "id": "soviet",
+      "display_name": "Soviet",
+      "display_name_id": 2099401,
+      "abbreviation_id": 2099402,
+      "abbreviation": "USSR",
+      "battlefront": "Eastern",
+      "race_type": "allies",
+      "units": {
+        "builder": {
+          "sbps": "attrib/sbps/races/soviet/soldiers/combat_engineer_squad/combat_engineer_squad_mp.rgd",
+          "pbgid": 104,
+          "screen_name_id": 11006670,
+          "display_name": "Combat Engineer Squad",
+          "icon_name": "Icons_units_unit_soviet_engineer",
+          "portrait_name_summer": "Icons_portraits_unit_soviet_combat_engineer_s_portrait",
+          "symbol_icon_name": "Icons_symbols_unit_soviet_engineer_symbol",
+          "animator": "armies/soviet/soldiers/engineer/engineer",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/soviet/soldiers/engineer/engineer.rgm",
+          "rgm_bytes": 161507,
+          "loadout": [
+            {
+              "entity": "combat_engineer_mp",
+              "count": 4,
+              "ebps": "attrib/ebps/races/soviet/soldiers/combat_engineer/combat_engineer_mp.rgd",
+              "animator": "armies/soviet/soldiers/engineer/engineer",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/soviet/soldiers/engineer/engineer.rgm",
+              "rgm_bytes": 161507
+            }
+          ]
+        },
+        "line_infantry": {
+          "sbps": "attrib/sbps/races/soviet/soldiers/conscript_squad/conscript_squad_mp.rgd",
+          "pbgid": 108,
+          "screen_name_id": 11006679,
+          "display_name": "Conscript Infantry Squad",
+          "icon_name": "Icons_units_unit_soviet_conscript_03",
+          "portrait_name_summer": "Icons_portraits_unit_soviet_conscript_s_portrait",
+          "symbol_icon_name": "Icons_symbols_unit_soviet_conscript_03_symbol",
+          "animator": "armies/soviet/soldiers/conscript/conscript_newrifle",
+          "animator_blueprint": "data/art/armies/soviet/soldiers/conscript/conscript_newrifle.abp",
+          "rgm": "data/art/armies/soviet/soldiers/conscript/conscript.rgm",
+          "rgm_bytes": 234736,
+          "loadout": [
+            {
+              "entity": "conscript_soldier_mp",
+              "count": 6,
+              "ebps": "attrib/ebps/races/soviet/soldiers/conscript_soldier/conscript_soldier_mp.rgd",
+              "animator": "armies/soviet/soldiers/conscript/conscript_newrifle",
+              "animator_blueprint": "data/art/armies/soviet/soldiers/conscript/conscript_newrifle.abp",
+              "rgm": "data/art/armies/soviet/soldiers/conscript/conscript.rgm",
+              "rgm_bytes": 234736
+            }
+          ]
+        },
+        "heavy_machine_gun": {
+          "sbps": "attrib/sbps/races/soviet/soldiers/m1910_maxim_hmg_squad/m1910_maxim_heavy_machine_gun_squad_mp.rgd",
+          "pbgid": 112,
+          "screen_name_id": 11048771,
+          "display_name": "M1910 Maxim Heavy Machine Gun",
+          "icon_name": "Icons_units_unit_soviet_mg",
+          "portrait_name_summer": "Icons_portraits_unit_soviet_maxim_hmg_s_portrait",
+          "symbol_icon_name": "Icons_symbols_unit_soviet_mg_symbol",
+          "animator": "armies/soviet/weapons/hmg_maxim/hmg_maxim",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/soviet/weapons/hmg_maxim/hmg_maxim.rgm",
+          "rgm_bytes": 305342,
+          "loadout": [
+            {
+              "entity": "m1910_maxim_heavy_machine_gun_mp",
+              "count": 1,
+              "ebps": "attrib/ebps/races/soviet/team_weapons/m1910_maxim_heavy_machine_gun_mp.rgd",
+              "animator": "armies/soviet/weapons/hmg_maxim/hmg_maxim",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/soviet/weapons/hmg_maxim/hmg_maxim.rgm",
+              "rgm_bytes": 305342
+            },
+            {
+              "entity": "maxim_weapon_crew_mp",
+              "count": 6,
+              "ebps": "attrib/ebps/races/soviet/soldiers/weapon_crew/maxim_weapon_crew_mp.rgd",
+              "animator": "armies/soviet/soldiers/maxim_mg/maxim_mg",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/soviet/soldiers/maxim_mg/maxim_mg.rgm",
+              "rgm_bytes": 218467
+            }
+          ]
+        },
+        "anti_tank_gun": {
+          "sbps": "attrib/sbps/races/soviet/vehicles/soviet_at_gun_squads/m1942_zis-3_76mm_at_gun_squad_mp.rgd",
+          "pbgid": 176,
+          "screen_name_id": 11006973,
+          "display_name": "ZiS-3 76mm Divisional Field Gun",
+          "icon_name": "Icons_vehicles_vehicle_soviet_m1942_76mm_at_gun",
+          "portrait_name_summer": "Icons_portraits_vehicle_soviet_m1942_76mm_at_gun_s_portrait",
+          "symbol_icon_name": "Icons_symbols_vehicle_soviet_m1942_76mm_at_gun_symbol",
+          "animator": "armies/soviet/weapons/artillery_76mm_zis3/artillery_76mm_zis3",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/soviet/weapons/artillery_76mm_zis3/artillery_76mm_zis3.rgm",
+          "rgm_bytes": 337174,
+          "loadout": [
+            {
+              "entity": "m1942_76mm_divisional_gun_zis-3_mp",
+              "count": 1,
+              "ebps": "attrib/ebps/races/soviet/team_weapons/soviet_at_guns/m1942_76mm_divisional_gun_zis-3_mp.rgd",
+              "animator": "armies/soviet/weapons/artillery_76mm_zis3/artillery_76mm_zis3",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/soviet/weapons/artillery_76mm_zis3/artillery_76mm_zis3.rgm",
+              "rgm_bytes": 337174
+            },
+            {
+              "entity": "atgunzis_crew_mp",
+              "count": 6,
+              "ebps": "attrib/ebps/races/soviet/soldiers/weapon_crew/atgunzis_crew_mp.rgd",
+              "animator": "armies/soviet/soldiers/at_gun/at_gun",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/soviet/soldiers/at_gun/at_gun.rgm",
+              "rgm_bytes": 248389
+            }
+          ]
+        },
+        "medium_tank": {
+          "sbps": "attrib/sbps/races/soviet/vehicles/t_34_squad/t_34_76_squad_mp.rgd",
+          "pbgid": 184,
+          "screen_name_id": 11006678,
+          "display_name": "T-34/76 Medium Tank",
+          "icon_name": "Icons_vehicles_vehicle_soviet_t34_76_heavy_tank",
+          "portrait_name_summer": "Icons_portraits_vehicle_soviet_t34_76_s_portrait",
+          "symbol_icon_name": "Icons_symbols_vehicle_soviet_t34_76_heavy_tank_symbol",
+          "animator": "armies/soviet/vehicles/t34_76/t34_76",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/soviet/vehicles/t34_76/t34_76.rgm",
+          "rgm_bytes": 797594,
+          "loadout": [
+            {
+              "entity": "t_34_76_mp",
+              "count": 1,
+              "ebps": "attrib/ebps/races/soviet/vehicles/t_34/t_34_76_mp.rgd",
+              "animator": "armies/soviet/vehicles/t34_76/t34_76",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/soviet/vehicles/t34_76/t34_76.rgm",
+              "rgm_bytes": 797594
+            }
+          ]
+        },
+        "heavy_elite": {
+          "sbps": "attrib/sbps/races/soviet/vehicles/is-2/is-2_mp.rgd",
+          "pbgid": 155,
+          "screen_name_id": 11006769,
+          "display_name": "IS-2 Heavy Tank",
+          "icon_name": "Icons_vehicles_vehicle_soviet_is2",
+          "portrait_name_summer": "Icons_portraits_vehicle_soviet_is2_heavy_tank_s_portrait",
+          "symbol_icon_name": "Icons_symbols_vehicle_soviet_is2_symbol",
+          "animator": "armies/soviet/vehicles/is2m_heavy_tank/is2m_heavy_tank",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/soviet/vehicles/is2m_heavy_tank/is2m_heavy_tank.rgm",
+          "rgm_bytes": 874546,
+          "loadout": [
+            {
+              "entity": "is-2_heavy_tank_mp",
+              "count": 1,
+              "ebps": "attrib/ebps/races/soviet/vehicles/is-2_heavy_tank/is-2_heavy_tank_mp.rgd",
+              "animator": "armies/soviet/vehicles/is2m_heavy_tank/is2m_heavy_tank",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/soviet/vehicles/is2m_heavy_tank/is2m_heavy_tank.rgm",
+              "rgm_bytes": 874546
+            }
+          ]
+        }
+      },
+      "buildings": {
+        "hq": {
+          "tier": "hq",
+          "entity": "hq_mp",
+          "ebps": "attrib/ebps/races/soviet/buildings/base_building/hq/hq_mp.rgd",
+          "pbgid": 1613,
+          "screen_name_id": 2100451,
+          "display_name": "Regimental Field Headquarters",
+          "icon_name": "Icons_buildings_building_soviet_headquarters",
+          "symbol_icon_name": "Icons_symbols_building_soviet_headquarters_symbol",
+          "taskbar_icon_name": "Icons_tooltips_tab_01_hq",
+          "taskbar_symbol_icon_name": "Icons_taskbar_coh_taskbar_01_sc_icon_01",
+          "production_unit_type": "hq",
+          "tab_screen_name_id": 2100451,
+          "tab_match": "screen_name_id",
+          "animator": "armies/soviet/structures/command_post/command_post",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/soviet/structures/command_post/command_post.rgm",
+          "rgm_bytes": 4222096,
+          "spawn_squads": [
+            "combat_engineer_squad_mp",
+            "conscript_squad_mp",
+            "us6_truck_squad"
+          ]
+        },
+        "t1": {
+          "tier": "t1",
+          "entity": "barracks_mp",
+          "ebps": "attrib/ebps/races/soviet/buildings/base_building/barracks_mp.rgd",
+          "pbgid": 1610,
+          "screen_name_id": 2095001,
+          "display_name": "Special Rifle Command",
+          "icon_name": "Icons_buildings_building_soviet_force_recon",
+          "symbol_icon_name": "Icons_symbols_building_soviet_force_recon_symbol",
+          "taskbar_icon_name": "Icons_tooltips_tab_02_barracks",
+          "taskbar_symbol_icon_name": "Icons_taskbar_coh_taskbar_01_sc_icon_02",
+          "production_unit_type": "barracks",
+          "tab_screen_name_id": 2095001,
+          "tab_match": "screen_name_id",
+          "animator": "armies/soviet/structures/base_building_1/base_building_1",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/soviet/structures/base_building_1/base_building_1.rgm",
+          "rgm_bytes": 786486,
+          "spawn_squads": [
+            "sniper_team_mp",
+            "m3a1_scout_car_squad_mp",
+            "penal_battalion_mp"
+          ]
+        },
+        "t2": {
+          "tier": "t2",
+          "entity": "weapon_support_center_mp",
+          "ebps": "attrib/ebps/races/soviet/buildings/base_building/weapon_support_center_mp.rgd",
+          "pbgid": 1622,
+          "screen_name_id": 2101901,
+          "display_name": "Support Weapon Kampaneya",
+          "icon_name": "Icons_buildings_building_soviet_shooting_range",
+          "symbol_icon_name": "Icons_symbols_building_soviet_shooting_range_symbol",
+          "taskbar_icon_name": "Icons_tooltips_tab_03_armory",
+          "taskbar_symbol_icon_name": "Icons_taskbar_coh_taskbar_01_sc_icon_03",
+          "production_unit_type": "armory",
+          "tab_screen_name_id": 2101901,
+          "tab_match": "screen_name_id",
+          "animator": "armies/soviet/structures/base_building_2/base_building_2",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/soviet/structures/base_building_2/base_building_2.rgm",
+          "rgm_bytes": 430126,
+          "spawn_squads": [
+            "m1910_maxim_heavy_machine_gun_squad_mp",
+            "pm-82_41_mortar_squad_mp",
+            "m1942_zis-3_76mm_at_gun_squad_mp"
+          ]
+        },
+        "t3": {
+          "tier": "t3",
+          "entity": "motorpool_mp",
+          "ebps": "attrib/ebps/races/soviet/buildings/base_building/motorpool_mp.rgd",
+          "pbgid": 1618,
+          "screen_name_id": 2100651,
+          "display_name": "Tankoviy Battalion Command",
+          "icon_name": "Icons_buildings_building_soviet_light_factory",
+          "symbol_icon_name": "Icons_symbols_building_soviet_light_factory_symbol",
+          "taskbar_icon_name": "Icons_tooltips_tab_04_light_factory",
+          "taskbar_symbol_icon_name": "Icons_taskbar_coh_taskbar_01_sc_icon_04",
+          "production_unit_type": "motor_pool_light",
+          "tab_screen_name_id": 2100651,
+          "tab_match": "screen_name_id",
+          "animator": "armies/soviet/structures/base_building_3/base_building_3",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/soviet/structures/base_building_3/base_building_3.rgm",
+          "rgm_bytes": 1671873,
+          "spawn_squads": [
+            "m5_halftrack_squad_mp",
+            "zis_6_transport_truck_mp",
+            "t-70m_mp",
+            "su-76m_mp",
+            "kv-1_mp"
+          ]
+        },
+        "t4": {
+          "tier": "t4",
+          "entity": "tank_depot_mp",
+          "ebps": "attrib/ebps/races/soviet/buildings/base_building/tank_depot_mp.rgd",
+          "pbgid": 1620,
+          "screen_name_id": 2102051,
+          "display_name": "Mechanized Armor Kampaneya",
+          "icon_name": "Icons_buildings_building_soviet_heavy_factory",
+          "symbol_icon_name": "Icons_symbols_building_soviet_heavy_factory_symbol",
+          "taskbar_icon_name": "Icons_tooltips_tab_05_heavy_factory",
+          "taskbar_symbol_icon_name": "Icons_taskbar_coh_taskbar_01_sc_icon_05",
+          "production_unit_type": "motor_pool_heavy",
+          "tab_screen_name_id": 2102051,
+          "tab_match": "screen_name_id",
+          "animator": "armies/soviet/structures/base_building_4/base_building_4",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/soviet/structures/base_building_4/base_building_4.rgm",
+          "rgm_bytes": 1633131,
+          "spawn_squads": [
+            "katyusha_bm-13n_squad_mp",
+            "t_34_76_squad_mp",
+            "su-85_mp",
+            "t_34_85_squad_mp",
+            "soviet_76mm_sherman_mp",
+            "kv-1_commander_mp",
+            "kv-8_mp"
+          ]
+        }
+      },
+      "commanders": [
+        {
+          "path": "attrib/commander/soviet/guard_motor_coordination_tactics.rgd",
+          "pbgid": 18,
+          "name_id": 11011325,
+          "name": "Guard Motor Coordination Tactics",
+          "icon": "Icons_commander_portrait_soviets_commander_03_small",
+          "icon_secondary": "Icons_commander_portrait_soviets_commander_03",
+          "ui_position": 0,
+          "store_item": "gamepassdefaultcommanders",
+          "abilities": [
+            {
+              "name": "guard_troops",
+              "path": "attrib/commander_ability/soviet/commander/passive/guard_troops.rgd"
+            },
+            {
+              "name": "hm120_mortar_unlock",
+              "path": "attrib/commander_ability/soviet/commander/passive/hm120_mortar_unlock.rgd"
+            },
+            {
+              "name": "mark_vehicle",
+              "path": "attrib/commander_ability/soviet/commander/ability/mark_vehicle.rgd"
+            },
+            {
+              "name": "t34_85_unlock",
+              "path": "attrib/commander_ability/soviet/commander/passive/t34_85_unlock.rgd"
+            },
+            {
+              "name": "vehicle_self_repair_training",
+              "path": "attrib/commander_ability/soviet/commander/passive/vehicle_self_repair_training.rgd"
+            }
+          ]
+        },
+        {
+          "path": "attrib/commander/soviet/guard_rifle_anti_tank_tactics.rgd",
+          "pbgid": 19,
+          "name_id": 11007677,
+          "name": "Guard Rifle Combined Arms Tactics",
+          "icon": "Icons_commander_portrait_soviets_commander_04_small",
+          "icon_secondary": "Icons_commander_portrait_soviets_commander_04",
+          "ui_position": 0,
+          "store_item": "gamepassdefaultcommanders",
+          "abilities": [
+            {
+              "name": "guard_troops",
+              "path": "attrib/commander_ability/soviet/commander/passive/guard_troops.rgd"
+            },
+            {
+              "name": "kv1_unlock",
+              "path": "attrib/commander_ability/soviet/commander/passive/kv1_unlock.rgd"
+            },
+            {
+              "name": "tank_traps",
+              "path": "attrib/commander_ability/soviet/commander/passive/tank_traps.rgd"
+            },
+            {
+              "name": "il-2_sturmovik_attack_advanced",
+              "path": "attrib/commander_ability/soviet/commander/ability/il-2_sturmovik_attack_advanced.rgd"
+            },
+            {
+              "name": "ml_20_howitzer_unlock",
+              "path": "attrib/commander_ability/soviet/commander/passive/ml_20_howitzer_unlock.rgd"
+            }
+          ]
+        },
+        {
+          "path": "attrib/commander/soviet/shock_rifle_frontline_tactics.rgd",
+          "pbgid": 23,
+          "name_id": 11011321,
+          "name": "Shock Rifle Frontline Tactics",
+          "icon": "Icons_commander_portrait_soviets_commander_08_small",
+          "icon_secondary": "Icons_commander_portrait_soviets_commander_08",
+          "ui_position": 0,
+          "store_item": "gamepassdefaultcommanders",
+          "abilities": [
+            {
+              "name": "shock_troops",
+              "path": "attrib/commander_ability/soviet/commander/passive/shock_troops.rgd"
+            },
+            {
+              "name": "kv-8_unlock",
+              "path": "attrib/commander_ability/soviet/commander/passive/kv-8_unlock.rgd"
+            },
+            {
+              "name": "anti_tank_gun_ambush_tactics",
+              "path": "attrib/commander_ability/soviet/commander/passive/anti_tank_gun_ambush_tactics.rgd"
+            },
+            {
+              "name": "fire_artillery",
+              "path": "attrib/commander_ability/soviet/commander/ability/fire_artillery.rgd"
+            },
+            {
+              "name": "is-2_support",
+              "path": "attrib/commander_ability/soviet/commander/passive/is-2_support.rgd"
+            }
+          ]
+        }
+      ],
+      "audio": {
+        "weapon_smf_directories": [
+          {
+            "path": "data/sound/wav/weapons/maxim_1910",
+            "smf_count": 32,
+            "sample": "data/sound/wav/weapons/maxim_1910/maxim_1910_fire/maxim_1910_v1_01.smf"
+          },
+          {
+            "path": "data/sound/wav/weapons/m9130",
+            "smf_count": 27,
+            "sample": "data/sound/wav/weapons/m9130/fire/m9130_rifle_01.smf"
+          },
+          {
+            "path": "data/sound/wav/weapons/ppsh_41",
+            "smf_count": 9,
+            "sample": "data/sound/wav/weapons/ppsh_41/ppsh_41_fire/ppsh_41_lp.smf"
+          },
+          {
+            "path": "data/sound/wav/weapons/dp-28_lmg",
+            "smf_count": 7,
+            "sample": "data/sound/wav/weapons/dp-28_lmg/dp_28_shots/dp_28_ringout_01.smf"
+          },
+          {
+            "path": "data/sound/wav/weapons/ptrs_at_rifle",
+            "smf_count": 10,
+            "sample": "data/sound/wav/weapons/ptrs_at_rifle/ptrs_41_at_fire_v2_01.smf"
+          },
+          {
+            "path": "data/sound/wav/weapons/dshk_38_50_cal",
+            "smf_count": 16,
+            "sample": "data/sound/wav/weapons/dshk_38_50_cal/dshk38_50cal_shots/dshk_28_50_cal_shot_100ms_lp_1.smf"
+          },
+          {
+            "path": "data/sound/wav/weapons/tokarev_svt_40",
+            "smf_count": 11,
+            "sample": "data/sound/wav/weapons/tokarev_svt_40/svt_40_placeholder/tok_svt_40_mech_01.smf"
+          },
+          {
+            "path": "data/sound/wav/weapons/nagant_pistol",
+            "smf_count": 10,
+            "sample": "data/sound/wav/weapons/nagant_pistol/nagant_1895_pistol_dryfires_01.smf"
+          },
+          {
+            "path": "data/sound/wav/weapons/rok-2_flamethrower",
+            "smf_count": 14,
+            "sample": "data/sound/wav/weapons/rok-2_flamethrower/flm_thrwr_lp_1_v1.smf"
+          }
+        ],
+        "speech": {
+          "order_confirmation": {
+            "path": "data/sound/wav/speech/gameplay/soviet/order_confirmation",
+            "directory_name": "order_confirmation",
+            "smf_count": 6867,
+            "sample": "data/sound/wav/speech/gameplay/soviet/order_confirmation/ania/sb_ani_abc_hfrgen_nt_s_11040350.smf",
+            "speakers": [
+              {
+                "directory_name": "ania",
+                "smf_count": 187,
+                "sample": "data/sound/wav/speech/gameplay/soviet/order_confirmation/ania/sb_ani_abc_hfrgen_nt_s_11040350.smf"
+              },
+              {
+                "directory_name": "armored_car",
+                "smf_count": 184,
+                "sample": "data/sound/wav/speech/gameplay/soviet/order_confirmation/armored_car/lvh_round2/sb_lvh_abt_drvgen_lt_s_11043201.smf"
+              },
+              {
+                "directory_name": "combat_engineers",
+                "smf_count": 517,
+                "sample": "data/sound/wav/speech/gameplay/soviet/order_confirmation/combat_engineers/eng_round2/sb_eng_abc_cuwgen_lt_s_11042422.smf"
+              },
+              {
+                "directory_name": "commissar_squad",
+                "smf_count": 84,
+                "sample": "data/sound/wav/speech/gameplay/soviet/order_confirmation/commissar_squad/sb_com_akn_gengen_lt_s_11055530.smf"
+              },
+              {
+                "directory_name": "conscript_squad",
+                "smf_count": 655,
+                "sample": "data/sound/wav/speech/gameplay/soviet/order_confirmation/conscript_squad/sb_cns_abt_gengen_lt_m_11008285.smf"
+              },
+              {
+                "directory_name": "conscript_squad_2",
+                "smf_count": 659,
+                "sample": "data/sound/wav/speech/gameplay/soviet/order_confirmation/conscript_squad_2/pickup/sb_cn2_upc_ppsgen_lt_s_11047419.smf"
+              },
+              {
+                "directory_name": "guard_troops",
+                "smf_count": 444,
+                "sample": "data/sound/wav/speech/gameplay/soviet/order_confirmation/guard_troops/grd_round2/sb_grd_abt_btngen_lt_s_11045134.smf"
+              },
+              {
+                "directory_name": "il2_pilot",
+                "smf_count": 47,
+                "sample": "data/sound/wav/speech/gameplay/soviet/order_confirmation/il2_pilot/sb_il2_atk_gear00_nt_s_11024511.smf"
+              },
+              {
+                "directory_name": "partisans",
+                "smf_count": 166,
+                "sample": "data/sound/wav/speech/gameplay/soviet/order_confirmation/partisans/sb_par_abc_hfrgen_nt_s_11019535.smf"
+              },
+              {
+                "directory_name": "penal_battalion",
+                "smf_count": 458,
+                "sample": "data/sound/wav/speech/gameplay/soviet/order_confirmation/penal_battalion/pen_round2/sb_pen_abt_ispgen_lt_s_11042152.smf"
+              },
+              {
+                "directory_name": "shock_troops",
+                "smf_count": 431,
+                "sample": "data/sound/wav/speech/gameplay/soviet/order_confirmation/shock_troops/sb_shk_abt_gengen_nt_s_11019901.smf"
+              },
+              {
+                "directory_name": "sniper_female",
+                "smf_count": 332,
+                "sample": "data/sound/wav/speech/gameplay/soviet/order_confirmation/sniper_female/sb_sfm_akn_gengen_nt_m_11023563.smf"
+              },
+              {
+                "directory_name": "sniper_male",
+                "smf_count": 335,
+                "sample": "data/sound/wav/speech/gameplay/soviet/order_confirmation/sniper_male/pickup/sb_sni_abt_flrgen_lt_s_11047447.smf"
+              },
+              {
+                "directory_name": "soviet_intelligence_officer",
+                "smf_count": 359,
+                "sample": "data/sound/wav/speech/gameplay/soviet/order_confirmation/soviet_intelligence_officer/dlc1/sb_int_apl_comgen_nt_s_11053420.smf"
+              },
+              {
+                "directory_name": "tank_female",
+                "smf_count": 428,
+                "sample": "data/sound/wav/speech/gameplay/soviet/order_confirmation/tank_female/ftk_round2/sb_ftk_abt_atbgen_lt_s_11022940.smf"
+              },
+              {
+                "directory_name": "tank_heavy",
+                "smf_count": 523,
+                "sample": "data/sound/wav/speech/gameplay/soviet/order_confirmation/tank_heavy/htk_round2/sb_htk_abt_cmdgen_lt_s_11011334.smf"
+              },
+              {
+                "directory_name": "tank_medium",
+                "smf_count": 444,
+                "sample": "data/sound/wav/speech/gameplay/soviet/order_confirmation/tank_medium/mtk_round2/sb_mtk_abt_cmdgen_lt_s_11009950.smf"
+              },
+              {
+                "directory_name": "truck",
+                "smf_count": 262,
+                "sample": "data/sound/wav/speech/gameplay/soviet/order_confirmation/truck/sb_veh_abt_krbgen_lt_m_11011846.smf"
+              },
+              {
+                "directory_name": "weapon_crew",
+                "smf_count": 352,
+                "sample": "data/sound/wav/speech/gameplay/soviet/order_confirmation/weapon_crew/sb_wpc_akn_gengen_lt_s_11014153.smf"
+              }
+            ]
+          },
+          "announcer": {
+            "path": "data/sound/wav/speech/gameplay/soviet/order_confirmation/soviet_intelligence_officer",
+            "directory_name": "soviet_intelligence_officer",
+            "speaker_code": "int",
+            "smf_count": 359,
+            "sample": "data/sound/wav/speech/gameplay/soviet/order_confirmation/soviet_intelligence_officer/dlc1/sb_int_apl_comgen_nt_s_11053420.smf"
+          }
+        }
+      }
+    },
+    "german": {
+      "id": "german",
+      "display_name": "Wehrmacht",
+      "display_name_id": 2099451,
+      "abbreviation_id": 2099452,
+      "abbreviation": "Wehr",
+      "battlefront": "Eastern",
+      "race_type": "axis",
+      "units": {
+        "builder": {
+          "sbps": "attrib/sbps/races/german/soldiers/pioneer_squad/pioneer_squad_mp.rgd",
+          "pbgid": 28,
+          "screen_name_id": 11006988,
+          "display_name": "Pioneer Squad",
+          "icon_name": "Icons_units_unit_german_pioneer",
+          "portrait_name_summer": "Icons_portraits_unit_german_pioneer_s_portrait",
+          "symbol_icon_name": "Icons_symbols_unit_german_pioneer_symbol",
+          "animator": "armies/german/soldiers/pioneer/pioneer",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/german/soldiers/pioneer/pioneer.rgm",
+          "rgm_bytes": 110373,
+          "loadout": [
+            {
+              "entity": "pioneer_mp",
+              "count": 4,
+              "ebps": "attrib/ebps/races/german/soldiers/pioneer/pioneer_mp.rgd",
+              "animator": "armies/german/soldiers/pioneer/pioneer",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/german/soldiers/pioneer/pioneer.rgm",
+              "rgm_bytes": 110373
+            }
+          ]
+        },
+        "line_infantry": {
+          "sbps": "attrib/sbps/races/german/soldiers/grenadier_squad/grenadier_squad_mp.rgd",
+          "pbgid": 12,
+          "screen_name_id": 11006996,
+          "display_name": "Grenadiers",
+          "icon_name": "Icons_units_unit_german_grenadier",
+          "portrait_name_summer": "Icons_portraits_unit_german_grenadiers_s_portrait",
+          "symbol_icon_name": "Icons_symbols_unit_german_grenadier_symbol",
+          "animator": "armies/german/soldiers/grenadier/grenadier",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/german/soldiers/grenadier/grenadier.rgm",
+          "rgm_bytes": 305398,
+          "loadout": [
+            {
+              "entity": "grenadiers_mp",
+              "count": 4,
+              "ebps": "attrib/ebps/races/german/soldiers/grenadiers/grenadiers_mp.rgd",
+              "animator": "armies/german/soldiers/grenadier/grenadier",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/german/soldiers/grenadier/grenadier.rgm",
+              "rgm_bytes": 305398
+            }
+          ]
+        },
+        "heavy_machine_gun": {
+          "sbps": "attrib/sbps/races/german/soldiers/mg42_heavy_machine_gun_squad/mg42_heavy_machine_gun_squad_mp.rgd",
+          "pbgid": 15,
+          "screen_name_id": 11007136,
+          "display_name": "MG42 Heavy Machine Gun Team",
+          "icon_name": "Icons_units_unit_german_m1910_hmg",
+          "portrait_name_summer": "Icons_portraits_unit_german_mg42_crew_s_portrait",
+          "symbol_icon_name": "Icons_symbols_unit_german_m1910_hmg_symbol",
+          "animator": "armies/german/weapons/mg42_heavy_tripod/mg42_heavy_tripod",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/german/weapons/mg42_heavy_tripod/mg42_heavy_tripod.rgm",
+          "rgm_bytes": 236614,
+          "loadout": [
+            {
+              "entity": "mg42_hmg_mp",
+              "count": 1,
+              "ebps": "attrib/ebps/races/german/team_weapons/mg42_hmg_mp.rgd",
+              "animator": "armies/german/weapons/mg42_heavy_tripod/mg42_heavy_tripod",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/german/weapons/mg42_heavy_tripod/mg42_heavy_tripod.rgm",
+              "rgm_bytes": 236614
+            },
+            {
+              "entity": "mg42_crew_mp",
+              "count": 4,
+              "ebps": "attrib/ebps/races/german/soldiers/weapon_crew/mg42_crew_mp.rgd",
+              "animator": "armies/german/soldiers/hmg/hmg",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/german/soldiers/hmg/hmg.rgm",
+              "rgm_bytes": 83270
+            }
+          ]
+        },
+        "anti_tank_gun": {
+          "sbps": "attrib/sbps/races/german/vehicles/at_gun_squad/pak40_75mm_at_gun_squad_mp.rgd",
+          "pbgid": 32,
+          "screen_name_id": 11007004,
+          "display_name": "Pak 40 7.5cm Anti-tank Gun",
+          "icon_name": "Icons_vehicles_vehicle_german_pak_40_75mm_at_gun",
+          "portrait_name_summer": "Icons_portraits_vehicle_german_pak_40_s_portrait",
+          "symbol_icon_name": "Icons_symbols_vehicle_german_pak_40_75mm_at_gun_symbol",
+          "animator": "armies/german/weapons/antitank_75mm_pak40/antitank_75mm_pak40",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/german/weapons/antitank_75mm_pak40/antitank_75mm_pak40.rgm",
+          "rgm_bytes": 274101,
+          "loadout": [
+            {
+              "entity": "pak40_75mm_at_gun_mp",
+              "count": 1,
+              "ebps": "attrib/ebps/races/german/team_weapons/at_gun/pak40_75mm_at_gun_mp.rgd",
+              "animator": "armies/german/weapons/antitank_75mm_pak40/antitank_75mm_pak40",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/german/weapons/antitank_75mm_pak40/antitank_75mm_pak40.rgm",
+              "rgm_bytes": 274101
+            },
+            {
+              "entity": "atgun_crew_mp",
+              "count": 4,
+              "ebps": "attrib/ebps/races/german/soldiers/weapon_crew/atgun_crew_mp.rgd",
+              "animator": "armies/german/soldiers/at_gun/at_gun",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/german/soldiers/at_gun/at_gun.rgm",
+              "rgm_bytes": 69389
+            }
+          ]
+        },
+        "medium_tank": {
+          "sbps": "attrib/sbps/races/german/vehicles/panzer_iv_squad/panzer_iv_squad_mp.rgd",
+          "pbgid": 53,
+          "screen_name_id": 11007029,
+          "display_name": "Panzer IV Medium Tank",
+          "icon_name": "Icons_vehicles_vehicle_german_panzer_iv",
+          "portrait_name_summer": "Icons_portraits_vehicle_german_panzer_iv_s_portrait",
+          "symbol_icon_name": "Icons_symbols_vehicle_german_panzer_iv_symbol",
+          "animator": "armies/west_german/vehicles/panzer_iv_sdkfz_ausf_i/panzer_iv_sdkfz_ausf_i",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/west_german/vehicles/panzer_iv_sdkfz_ausf_i/panzer_iv_sdkfz_ausf_i.rgm",
+          "rgm_bytes": 995233,
+          "loadout": [
+            {
+              "entity": "panzer_iv_sdkfz_161_mp",
+              "count": 1,
+              "ebps": "attrib/ebps/races/german/vehicles/panzer_iv_sdkfz_161/panzer_iv_sdkfz_161_mp.rgd",
+              "animator": "armies/west_german/vehicles/panzer_iv_sdkfz_ausf_i/panzer_iv_sdkfz_ausf_i",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/west_german/vehicles/panzer_iv_sdkfz_ausf_i/panzer_iv_sdkfz_ausf_i.rgm",
+              "rgm_bytes": 995233
+            }
+          ]
+        },
+        "heavy_elite": {
+          "sbps": "attrib/sbps/races/german/vehicles/tiger_squad/tiger_squad_mp.rgd",
+          "pbgid": 77,
+          "screen_name_id": 2092402,
+          "display_name": "Tiger PzKpfw VI",
+          "icon_name": "Icons_vehicles_vehicle_german_tiger",
+          "portrait_name_summer": "Icons_portraits_vehicle_german_tiger_s_portrait",
+          "symbol_icon_name": "Icons_symbols_vehicle_german_tiger_symbol",
+          "animator": "armies/german/vehicles/tiger/tiger",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/german/vehicles/tiger/tiger.rgm",
+          "rgm_bytes": 518804,
+          "loadout": [
+            {
+              "entity": "tiger_sdkfz_181_mp",
+              "count": 1,
+              "ebps": "attrib/ebps/races/german/vehicles/tiger_sdkfz_181/tiger_sdkfz_181_mp.rgd",
+              "animator": "armies/german/vehicles/tiger/tiger",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/german/vehicles/tiger/tiger.rgm",
+              "rgm_bytes": 518804
+            }
+          ]
+        }
+      },
+      "buildings": {
+        "hq": {
+          "tier": "hq",
+          "entity": "german_hq_mp",
+          "ebps": "attrib/ebps/races/german/buildings/base_building/hq/german_hq_mp.rgd",
+          "pbgid": 1479,
+          "screen_name_id": 2099301,
+          "display_name": "Kampfgruppe Headquarters",
+          "icon_name": "Icons_buildings_building_german_hq",
+          "symbol_icon_name": "Icons_symbols_building_german_hq_symbol",
+          "taskbar_icon_name": "Icons_tooltips_tab_01_hq",
+          "taskbar_symbol_icon_name": "Icons_taskbar_coh_taskbar_01_sc_icon_01",
+          "production_unit_type": "hq",
+          "tab_screen_name_id": 2099301,
+          "tab_match": "screen_name_id",
+          "animator": "armies/german/structures/command_post/command_post",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/german/structures/command_post/command_post.rgm",
+          "rgm_bytes": 1374877,
+          "spawn_squads": [
+            "pioneer_squad_mp",
+            "mg42_heavy_machine_gun_squad_mp",
+            "infantry_250_halftrack_mp",
+            "panzer_grenadier_squad_mp",
+            "panzer_iv_ausf_j_ostheer_mp",
+            "puma_east_german_mp",
+            "panzer_iv_command_squad_mp"
+          ]
+        },
+        "t1": {
+          "tier": "t1",
+          "entity": "bereich_festung_mp",
+          "ebps": "attrib/ebps/races/german/buildings/base_building/bereich_festung_mp.rgd",
+          "pbgid": 1473,
+          "screen_name_id": 11007133,
+          "display_name": "Infanterie Kompanie",
+          "icon_name": "Icons_buildings_building_german_bereich_festung",
+          "symbol_icon_name": "Icons_symbols_building_german_bereich_festung_symbol",
+          "taskbar_icon_name": "Icons_tooltips_tab_02_barracks",
+          "taskbar_symbol_icon_name": "Icons_taskbar_coh_taskbar_01_sc_icon_02",
+          "production_unit_type": "barracks",
+          "tab_screen_name_id": 11007133,
+          "tab_match": "screen_name_id",
+          "animator": "armies/german/structures/base_building_1/base_building_1",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/german/structures/base_building_1/base_building_1.rgm",
+          "rgm_bytes": 435409,
+          "spawn_squads": [
+            "grenadier_squad_mp",
+            "mortar_team_81mm_mp",
+            "sniper_squad_mp",
+            "ostruppen_squad_mp"
+          ]
+        },
+        "t2": {
+          "tier": "t2",
+          "entity": "dolch_aktionen_mp",
+          "ebps": "attrib/ebps/races/german/buildings/base_building/dolch_aktionen_mp.rgd",
+          "pbgid": 1475,
+          "screen_name_id": 11007427,
+          "display_name": "Leichte Mechanized Kompanie",
+          "icon_name": "Icons_buildings_building_german_dolch_aktionen",
+          "symbol_icon_name": "Icons_symbols_building_german_dolch_aktionen_symbol",
+          "taskbar_icon_name": "Icons_tooltips_tab_03_armory",
+          "taskbar_symbol_icon_name": "Icons_taskbar_coh_taskbar_01_sc_icon_03",
+          "production_unit_type": "armory",
+          "tab_screen_name_id": 11007427,
+          "tab_match": "screen_name_id",
+          "animator": "armies/german/structures/base_building_2/base_building_2",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/german/structures/base_building_2/base_building_2.rgm",
+          "rgm_bytes": 600313,
+          "spawn_squads": [
+            "scoutcar_sdkfz222_mp",
+            "sdkfz_251_halftrack_squad_mp",
+            "pak40_75mm_at_gun_squad_mp"
+          ]
+        },
+        "t3": {
+          "tier": "t3",
+          "entity": "hintere_panzerwerk_mp",
+          "ebps": "attrib/ebps/races/german/buildings/base_building/hintere_panzerwerk_mp.rgd",
+          "pbgid": 1477,
+          "screen_name_id": 11007126,
+          "display_name": "Support Armor Korps",
+          "icon_name": "Icons_buildings_building_german_hintere_panzerwerk",
+          "symbol_icon_name": "Icons_symbols_building_german_hintere_panzerwerk_symbol",
+          "taskbar_icon_name": "Icons_tooltips_tab_04_light_factory",
+          "taskbar_symbol_icon_name": "Icons_taskbar_coh_taskbar_01_sc_icon_04",
+          "production_unit_type": "motor_pool_light",
+          "tab_screen_name_id": 11007126,
+          "tab_match": "screen_name_id",
+          "animator": "armies/german/structures/base_building_3/base_building_3",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/german/structures/base_building_3/base_building_3.rgm",
+          "rgm_bytes": 1163225,
+          "spawn_squads": [
+            "stug_iii_e_squad_mp",
+            "ostwind_squad_mp",
+            "stug_iii_squad_mp",
+            "panzer_iv_squad_mp",
+            "panzer_iv_stubby_squad_mp"
+          ]
+        },
+        "t4": {
+          "tier": "t4",
+          "entity": "schweres_kriegswerk_mp",
+          "ebps": "attrib/ebps/races/german/buildings/base_building/schweres_kriegswerk_mp.rgd",
+          "pbgid": 1483,
+          "screen_name_id": 11007128,
+          "display_name": "Heavy Panzer Korps",
+          "icon_name": "Icons_buildings_building_german_schweres_kriegswerk",
+          "symbol_icon_name": "Icons_symbols_building_german_schweres_kriegswerk_symbol",
+          "taskbar_icon_name": "Icons_tooltips_tab_05_heavy_factory",
+          "taskbar_symbol_icon_name": "Icons_taskbar_coh_taskbar_01_sc_icon_05",
+          "production_unit_type": "motor_pool_heavy",
+          "tab_screen_name_id": 11007128,
+          "tab_match": "screen_name_id",
+          "animator": "armies/german/structures/base_building_4/base_building_4",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/german/structures/base_building_4/base_building_4.rgm",
+          "rgm_bytes": 1064276,
+          "spawn_squads": [
+            "panther_squad_mp",
+            "brummbar_squad_mp",
+            "panzerwerfer_squad_mp"
+          ]
+        }
+      },
+      "commanders": [
+        {
+          "path": "attrib/commander/german/festung_armor_doctrine.rgd",
+          "pbgid": 4,
+          "name_id": 11024621,
+          "name": "Festung Armor Doctrine",
+          "icon": "Icons_commander_portrait_ostheer_commander_03_small",
+          "icon_secondary": "Icons_commander_portrait_ostheer_commander_03",
+          "ui_position": 0,
+          "store_item": "gamepassdefaultcommanders",
+          "abilities": [
+            {
+              "name": "panzer_tactician",
+              "path": "attrib/commander_ability/german/commander/passive/panzer_tactician.rgd"
+            },
+            {
+              "name": "pak_43_emplacement",
+              "path": "attrib/commander_ability/german/commander/passive/pak_43_emplacement.rgd"
+            },
+            {
+              "name": "hull_down",
+              "path": "attrib/commander_ability/german/commander/passive/hull_down.rgd"
+            },
+            {
+              "name": "panzer_iv_j",
+              "path": "attrib/commander_ability/german/commander/passive/panzer_iv_j.rgd"
+            },
+            {
+              "name": "railway_artillery_support",
+              "path": "attrib/commander_ability/german/commander/ability/railway_artillery_support.rgd"
+            }
+          ]
+        },
+        {
+          "path": "attrib/commander/german/festung_support_doctrine.rgd",
+          "pbgid": 5,
+          "name_id": 11024623,
+          "name": "Festung Support Doctrine",
+          "icon": "Icons_commander_portrait_ostheer_commander_04_small",
+          "icon_secondary": "Icons_commander_portrait_ostheer_commander_04",
+          "ui_position": 0,
+          "store_item": "gamepassdefaultcommanders",
+          "abilities": [
+            {
+              "name": "forward_repair_station",
+              "path": "attrib/commander_ability/german/commander/ability/forward_repair_station.rgd"
+            },
+            {
+              "name": "mortar_halftrack",
+              "path": "attrib/commander_ability/german/commander/passive/mortar_halftrack.rgd"
+            },
+            {
+              "name": "relief_infantry",
+              "path": "attrib/commander_ability/german/commander/ability/relief_infantry.rgd"
+            },
+            {
+              "name": "sector_artillery",
+              "path": "attrib/commander_ability/german/commander/ability/sector_artillery.rgd"
+            },
+            {
+              "name": "armor_commander",
+              "path": "attrib/commander_ability/german/commander/ability/armor_commander.rgd"
+            }
+          ]
+        },
+        {
+          "path": "attrib/commander/german/jaeger_armor_doctrine.rgd",
+          "pbgid": 7,
+          "name_id": 11024624,
+          "name": "Jaeger Armor Doctrine",
+          "icon": "Icons_commander_portrait_ostheer_commander_05_small",
+          "icon_secondary": "Icons_commander_portrait_ostheer_commander_05",
+          "ui_position": 0,
+          "store_item": "gamepassdefaultcommanders",
+          "abilities": [
+            {
+              "name": "mobile_observation_251",
+              "path": "attrib/commander_ability/german/commander/passive/mobile_observation_251.rgd"
+            },
+            {
+              "name": "recon_plane",
+              "path": "attrib/commander_ability/german/commander/ability/recon_plane.rgd"
+            },
+            {
+              "name": "stationary_los_gain",
+              "path": "attrib/commander_ability/german/commander/passive/stationary_los_gain.rgd"
+            },
+            {
+              "name": "breakthrough_equipment",
+              "path": "attrib/commander_ability/german/commander/passive/breakthrough_equipment.rgd"
+            },
+            {
+              "name": "elefant_unlock",
+              "path": "attrib/commander_ability/german/commander/passive/elefant_unlock.rgd"
+            }
+          ]
+        }
+      ],
+      "audio": {
+        "weapon_smf_directories": [
+          {
+            "path": "data/sound/wav/weapons/mg42",
+            "smf_count": 21,
+            "sample": "data/sound/wav/weapons/mg42/mg_42_distant_fire_lp_1.smf"
+          },
+          {
+            "path": "data/sound/wav/weapons/kar_98",
+            "smf_count": 9,
+            "sample": "data/sound/wav/weapons/kar_98/kar_98_shot_01.smf"
+          },
+          {
+            "path": "data/sound/wav/weapons/mp40",
+            "smf_count": 15,
+            "sample": "data/sound/wav/weapons/mp40/mp40_shots/mp_40_shot_01.smf"
+          },
+          {
+            "path": "data/sound/wav/weapons/mp_44",
+            "smf_count": 5,
+            "sample": "data/sound/wav/weapons/mp_44/mp_44_shots/mp_44_fire_01_ringout.smf"
+          },
+          {
+            "path": "data/sound/wav/weapons/panzerfaust",
+            "smf_count": 6,
+            "sample": "data/sound/wav/weapons/panzerfaust/panzerfaust_01.smf"
+          },
+          {
+            "path": "data/sound/wav/weapons/panzerschreck",
+            "smf_count": 6,
+            "sample": "data/sound/wav/weapons/panzerschreck/panzerschreck_01.smf"
+          },
+          {
+            "path": "data/sound/wav/weapons/g43_sniper_rifle",
+            "smf_count": 10,
+            "sample": "data/sound/wav/weapons/g43_sniper_rifle/g43_sniper_fire_01.smf"
+          },
+          {
+            "path": "data/sound/wav/weapons/luger_pistol",
+            "smf_count": 8,
+            "sample": "data/sound/wav/weapons/luger_pistol/luger_pistol_shot_01.smf"
+          },
+          {
+            "path": "data/sound/wav/weapons/flammenwerfer_flamethrower",
+            "smf_count": 18,
+            "sample": "data/sound/wav/weapons/flammenwerfer_flamethrower/croc_flmthwr_hi_pressure_lp_1.smf"
+          },
+          {
+            "path": "data/sound/wav/weapons/nebelwerfer",
+            "smf_count": 9,
+            "sample": "data/sound/wav/weapons/nebelwerfer/nebelwerfer_02.smf"
+          }
+        ],
+        "speech": {
+          "order_confirmation": {
+            "path": "data/sound/wav/speech/gameplay/german/event_confirmation",
+            "directory_name": "event_confirmation",
+            "smf_count": 6094,
+            "sample": "data/sound/wav/speech/gameplay/german/event_confirmation/german_armored_car/arc_round2/xb_arc_abt_inagen_nt_s_11043808.smf",
+            "speakers": [
+              {
+                "directory_name": "german_armored_car",
+                "smf_count": 252,
+                "sample": "data/sound/wav/speech/gameplay/german/event_confirmation/german_armored_car/arc_round2/xb_arc_abt_inagen_nt_s_11043808.smf"
+              },
+              {
+                "directory_name": "german_at_gun_crew",
+                "smf_count": 334,
+                "sample": "data/sound/wav/speech/gameplay/german/event_confirmation/german_at_gun_crew/xb_ant_akn_gengen_lt_m_11026352.smf"
+              },
+              {
+                "directory_name": "german_field_gun",
+                "smf_count": 176,
+                "sample": "data/sound/wav/speech/gameplay/german/event_confirmation/german_field_gun/fdg_round2/xb_fdg_abt_atbgen_lt_s_11043816.smf"
+              },
+              {
+                "directory_name": "german_grenadiers",
+                "smf_count": 756,
+                "sample": "data/sound/wav/speech/gameplay/german/event_confirmation/german_grenadiers/gre_round2/xb_gre_abc_cmogen_nt_s_11044895.smf"
+              },
+              {
+                "directory_name": "german_halftrack",
+                "smf_count": 366,
+                "sample": "data/sound/wav/speech/gameplay/german/event_confirmation/german_halftrack/hft_round2/xb_hft_abt_atmgen_lt_s_11044856.smf"
+              },
+              {
+                "directory_name": "german_heavy_tank",
+                "smf_count": 581,
+                "sample": "data/sound/wav/speech/gameplay/german/event_confirmation/german_heavy_tank/htk_round2/xb_htk_abt_btzgen_lt_s_11019335.smf"
+              },
+              {
+                "directory_name": "german_intel",
+                "smf_count": 430,
+                "sample": "data/sound/wav/speech/gameplay/german/event_confirmation/german_intel/dlc1/xb_gan_apl_afcgen_nt_s_11053353.smf"
+              },
+              {
+                "directory_name": "german_jaeger_light_infantry",
+                "smf_count": 80,
+                "sample": "data/sound/wav/speech/gameplay/german/event_confirmation/german_jaeger_light_infantry/xb_jgr_abt_gndgen_lt_s_11055343.smf"
+              },
+              {
+                "directory_name": "german_medium_tank",
+                "smf_count": 542,
+                "sample": "data/sound/wav/speech/gameplay/german/event_confirmation/german_medium_tank/mtk_round2/xb_mtk_abt_btzgen_lt_s_11043745.smf"
+              },
+              {
+                "directory_name": "german_mg42_team",
+                "smf_count": 334,
+                "sample": "data/sound/wav/speech/gameplay/german/event_confirmation/german_mg42_team/xb_m42_abt_phogen_lt_m_11031843.smf"
+              },
+              {
+                "directory_name": "german_mortar_team",
+                "smf_count": 378,
+                "sample": "data/sound/wav/speech/gameplay/german/event_confirmation/german_mortar_team/mrt_round2/xb_mrt_abc_hfrgen_nt_s_11043718.smf"
+              },
+              {
+                "directory_name": "german_officer",
+                "smf_count": 193,
+                "sample": "data/sound/wav/speech/gameplay/german/event_confirmation/german_officer/xb_ofc_abt_coogen_lt_s_11044549.smf"
+              },
+              {
+                "directory_name": "german_osttruppen",
+                "smf_count": 247,
+                "sample": "data/sound/wav/speech/gameplay/german/event_confirmation/german_osttruppen/xb_otr_akn_gengen_lt_m_11031338.smf"
+              },
+              {
+                "directory_name": "german_panzer_grenadier",
+                "smf_count": 502,
+                "sample": "data/sound/wav/speech/gameplay/german/event_confirmation/german_panzer_grenadier/hpg_round2/xb_hpg_abc_cmogen_nt_s_11044898.smf"
+              },
+              {
+                "directory_name": "german_pioneer_squad",
+                "smf_count": 547,
+                "sample": "data/sound/wav/speech/gameplay/german/event_confirmation/german_pioneer_squad/pio_round2/xb_pio_abc_cmogen_nt_s_11044901.smf"
+              },
+              {
+                "directory_name": "german_sniper",
+                "smf_count": 326,
+                "sample": "data/sound/wav/speech/gameplay/german/event_confirmation/german_sniper/xb_snx_abc_hfrgen_nt_s_11043630.smf"
+              },
+              {
+                "directory_name": "german_stuka",
+                "smf_count": 50,
+                "sample": "data/sound/wav/speech/gameplay/german/event_confirmation/german_stuka/xb_stk_bat_gear00_nt_s_11045146.smf"
+              }
+            ],
+            "note": "Ostheer gameplay order lines live in event_confirmation. No order_confirmation directory exists for this faction."
+          },
+          "announcer": {
+            "path": "data/sound/wav/speech/gameplay/german/event_confirmation/german_intel",
+            "directory_name": "german_intel",
+            "speaker_code": "gan",
+            "smf_count": 430,
+            "sample": "data/sound/wav/speech/gameplay/german/event_confirmation/german_intel/dlc1/xb_gan_apl_afcgen_nt_s_11053353.smf"
+          }
+        }
+      }
+    },
+    "aef": {
+      "id": "aef",
+      "display_name": "US Forces",
+      "display_name_id": 11073202,
+      "abbreviation_id": 11073201,
+      "abbreviation": "US",
+      "battlefront": "Western",
+      "race_type": "allies",
+      "units": {
+        "builder": {
+          "sbps": "attrib/sbps/races/aef/soldiers/rear_echelon_squad/rear_echelon_squad_mp.rgd",
+          "pbgid": 2630,
+          "screen_name_id": 11051148,
+          "display_name": "Rear Echelon Troops",
+          "icon_name": "Icons_units_unit_aef_rear_echelon_troops",
+          "portrait_name_summer": "Icons_portraits_unit_aef_rear_echelon_s_portrait",
+          "symbol_icon_name": "Icons_symbols_unit_aef_rear_echelon_troops_symbol",
+          "animator": "armies/aef/soldiers/rear_echelon_troop/rear_echelon_troop",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/aef/soldiers/rear_echelon_troop/rear_echelon_troop.rgm",
+          "rgm_bytes": 190601,
+          "loadout": [
+            {
+              "entity": "rear_echelon_troop_mp",
+              "count": 4,
+              "ebps": "attrib/ebps/races/aef/soldiers/rear_echelon_troop/rear_echelon_troop_mp.rgd",
+              "animator": "armies/aef/soldiers/rear_echelon_troop/rear_echelon_troop",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/aef/soldiers/rear_echelon_troop/rear_echelon_troop.rgm",
+              "rgm_bytes": 190601
+            }
+          ]
+        },
+        "line_infantry": {
+          "sbps": "attrib/sbps/races/aef/soldiers/riflemen_squad/riflemen_squad_mp.rgd",
+          "pbgid": 2631,
+          "screen_name_id": 11075429,
+          "display_name": "Riflemen",
+          "icon_name": "Icons_units_unit_aef_riflemen",
+          "portrait_name_summer": "Icons_portraits_unit_aef_rifleman_s_portrait",
+          "symbol_icon_name": "Icons_symbols_unit_aef_riflemen_symbol",
+          "animator": "armies/aef/soldiers/rifleman/rifleman",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/aef/soldiers/rifleman/rifleman.rgm",
+          "rgm_bytes": 125133,
+          "loadout": [
+            {
+              "entity": "rifleman_soldier_mp",
+              "count": 5,
+              "ebps": "attrib/ebps/races/aef/soldiers/rifleman_soldier/rifleman_soldier_mp.rgd",
+              "animator": "armies/aef/soldiers/rifleman/rifleman",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/aef/soldiers/rifleman/rifleman.rgm",
+              "rgm_bytes": 125133
+            }
+          ]
+        },
+        "heavy_machine_gun": {
+          "sbps": "attrib/sbps/races/aef/team_weapons/m2hb_50cal_hmg_squad/m2hb_50cal_hmg_squad_mp.rgd",
+          "pbgid": 2625,
+          "screen_name_id": 11051145,
+          "display_name": "M2HB .50 cal Machine Gun Team",
+          "icon_name": "Icons_units_unit_aef_hmg_m2hb",
+          "portrait_name_summer": "Icons_portraits_unit_aef_mg_crew_s_portrait",
+          "symbol_icon_name": "Icons_symbols_vehicle_soviet_dshk_38_50_cal_hmg_symbol",
+          "animator": "armies/aef/weapons/m2hb_50cal_machine_gun/m2hb_50cal_machine_gun",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/aef/weapons/m2hb_50cal_machine_gun/m2hb_50cal_machine_gun.rgm",
+          "rgm_bytes": 284691,
+          "loadout": [
+            {
+              "entity": "m2hb_50cal_machine_gun_mp",
+              "count": 1,
+              "ebps": "attrib/ebps/races/aef/team_weapons/m2hb_50cal_machine_gun_mp.rgd",
+              "animator": "armies/aef/weapons/m2hb_50cal_machine_gun/m2hb_50cal_machine_gun",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/aef/weapons/m2hb_50cal_machine_gun/m2hb_50cal_machine_gun.rgm",
+              "rgm_bytes": 284691
+            },
+            {
+              "entity": "hmg_team_weapon_crew_mp",
+              "count": 4,
+              "ebps": "attrib/ebps/races/aef/soldiers/weapon_crew/hmg_team_weapon_crew_mp.rgd",
+              "animator": "armies/aef/soldiers/mg_crew/mg_crew",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/aef/soldiers/mg_crew/mg_crew.rgm",
+              "rgm_bytes": 146579
+            }
+          ]
+        },
+        "anti_tank_gun": {
+          "sbps": "attrib/sbps/races/aef/team_weapons/m1_57mm_at_gun_squad/m1_57mm_at_gun_squad_mp.rgd",
+          "pbgid": 2637,
+          "screen_name_id": 11051149,
+          "display_name": "M1 57mm Anti-Tank Gun",
+          "icon_name": "Icons_vehicles_vehicle_aef_57mm_at_gun",
+          "portrait_name_summer": "Icons_portraits_vehicle_aef_m1_57mm_at_gun_s_portrait",
+          "symbol_icon_name": "Icons_symbols_vehicle_british_6_pounder_at_gun_symbol",
+          "animator": "armies/aef/weapons/m1_57mm_antitank_gun/m1_57mm_antitank_gun",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/aef/weapons/m1_57mm_antitank_gun/m1_57mm_antitank_gun.rgm",
+          "rgm_bytes": 627730,
+          "loadout": [
+            {
+              "entity": "m1_57mm_antitank_gun_mp",
+              "count": 1,
+              "ebps": "attrib/ebps/races/aef/team_weapons/at_guns/m1_57mm_antitank_gun_mp.rgd",
+              "animator": "armies/aef/weapons/m1_57mm_antitank_gun/m1_57mm_antitank_gun",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/aef/weapons/m1_57mm_antitank_gun/m1_57mm_antitank_gun.rgm",
+              "rgm_bytes": 627730
+            },
+            {
+              "entity": "at_team_weapon_crew_mp",
+              "count": 4,
+              "ebps": "attrib/ebps/races/aef/soldiers/weapon_crew/at_team_weapon_crew_mp.rgd",
+              "animator": "armies/aef/soldiers/rifleman/rifleman",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/aef/soldiers/rifleman/rifleman.rgm",
+              "rgm_bytes": 125133
+            }
+          ]
+        },
+        "medium_tank": {
+          "sbps": "attrib/sbps/races/aef/vehicles/m4a3_sherman_squad/m4a3_sherman_squad_mp.rgd",
+          "pbgid": 2644,
+          "screen_name_id": 11051040,
+          "display_name": "M4A3 Sherman Medium Tank",
+          "icon_name": "Icons_vehicles_vehicle_aef_m4a3_sherman",
+          "portrait_name_summer": "Icons_portraits_vehicle_aef_m4a3_sherman_s_portrait",
+          "symbol_icon_name": "Icons_symbols_vehicle_aef_m4a3_sherman_symbol",
+          "animator": "armies/aef/vehicles/sherman_m4a3/sherman_m4a3",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/aef/vehicles/sherman_m4a3/sherman_m4a3.rgm",
+          "rgm_bytes": 1674167,
+          "loadout": [
+            {
+              "entity": "m4a3_sherman_mp",
+              "count": 1,
+              "ebps": "attrib/ebps/races/aef/vehicles/m4a3_sherman/m4a3_sherman_mp.rgd",
+              "animator": "armies/aef/vehicles/sherman_m4a3/sherman_m4a3",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/aef/vehicles/sherman_m4a3/sherman_m4a3.rgm",
+              "rgm_bytes": 1674167
+            }
+          ]
+        },
+        "heavy_elite": {
+          "sbps": "attrib/sbps/races/aef/vehicles/m26_pershing/m26_pershing_mp.rgd",
+          "pbgid": 89406,
+          "screen_name_id": 11084323,
+          "display_name": "M26 Pershing Heavy Tank",
+          "icon_name": "Icons_vehicles_vehicle_aef_m26_pershing",
+          "portrait_name_summer": "Icons_portraits_vehicle_aef_m26_pershing_s_portrait",
+          "symbol_icon_name": "Icons_symbols_vehicle_aef_m26_pershing_symbol",
+          "animator": "armies/aef/vehicles/m26_pershing/m26_pershing",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/aef/vehicles/m26_pershing/m26_pershing.rgm",
+          "rgm_bytes": 1052029,
+          "loadout": [
+            {
+              "entity": "m26_pershing_mp",
+              "count": 1,
+              "ebps": "attrib/ebps/races/aef/vehicles/m26_pershing/m26_pershing_mp.rgd",
+              "animator": "armies/aef/vehicles/m26_pershing/m26_pershing",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/aef/vehicles/m26_pershing/m26_pershing.rgm",
+              "rgm_bytes": 1052029
+            }
+          ]
+        }
+      },
+      "buildings": {
+        "hq": {
+          "tier": "hq",
+          "entity": "rifle_command_mp",
+          "ebps": "attrib/ebps/races/aef/buildings/base_building/rifle_command_mp.rgd",
+          "pbgid": 2502,
+          "screen_name_id": 11051139,
+          "display_name": "Barracks",
+          "icon_name": "Icons_buildings_building_aef_rifle_company_and_support_platoon",
+          "symbol_icon_name": "Icons_symbols_building_aef_rifle_company_and_support_platoon_symbol",
+          "taskbar_icon_name": "Icons_tooltips_tab_01_aef_barrack",
+          "taskbar_symbol_icon_name": "Icons_taskbar_coh_taskbar_aef_rifle_company_and_support_platoon",
+          "production_unit_type": "hq",
+          "tab_screen_name_id": 11051139,
+          "tab_match": "screen_name_id",
+          "animator": "armies/aef/structures/aef_base_building_1/aef_base_building_1",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/aef/structures/aef_base_building_1/aef_base_building_1.rgm",
+          "rgm_bytes": 930623,
+          "spawn_squads": [
+            "riflemen_squad_mp",
+            "rear_echelon_squad_mp",
+            "m1_81mm_mortar_squad_mp",
+            "dodge_wc51_ambulance_squad_mp",
+            "m3_halftrack_squad_mp",
+            "dodge_wc51_50cal_squad_mp",
+            "m3_halftrack_assault_mp"
+          ]
+        },
+        "t1": {
+          "tier": "t1",
+          "entity": "armored_rifle_command_mp",
+          "ebps": "attrib/ebps/races/aef/buildings/base_building/armored_rifle_command_mp.rgd",
+          "pbgid": 2499,
+          "screen_name_id": 11158634,
+          "display_name": "Platoon Command Post",
+          "icon_name": "",
+          "symbol_icon_name": "Icons_symbols_building_aef_lieutenant_building_symbol",
+          "taskbar_icon_name": "Icons_tooltips_tab_02_aef_platoon_command_post",
+          "taskbar_symbol_icon_name": "Icons_taskbar_coh_taskbar_aef_lieutenant_building",
+          "production_unit_type": "barracks",
+          "tab_screen_name_id": 11051208,
+          "tab_match": "display_name",
+          "animator": "armies/aef/structures/aef_base_building_3/aef_base_building_3",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/aef/structures/aef_base_building_3/aef_base_building_3.rgm",
+          "rgm_bytes": 1227861,
+          "spawn_squads": [
+            "lieutenant_squad_mp",
+            "m2hb_50cal_hmg_squad_mp",
+            "m20_utility_car_squad_mp",
+            "m5a1_stuart_squad_mp"
+          ]
+        },
+        "t2": {
+          "tier": "t2",
+          "entity": "company_weapons_pool_mp",
+          "ebps": "attrib/ebps/races/aef/buildings/base_building/company_weapons_pool_mp.rgd",
+          "pbgid": 2501,
+          "screen_name_id": 11051213,
+          "display_name": "Company Command Post",
+          "icon_name": "Icons_buildings_building_aef_captain_building",
+          "symbol_icon_name": "Icons_symbols_building_aef_captain_building_symbol",
+          "taskbar_icon_name": "Icons_tooltips_tab_03_aef_company_command_post",
+          "taskbar_symbol_icon_name": "Icons_taskbar_coh_taskbar_aef_captain_building",
+          "production_unit_type": "armory",
+          "tab_screen_name_id": 11051213,
+          "tab_match": "screen_name_id",
+          "animator": "armies/aef/structures/aef_base_building_2/aef_base_building_2",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/aef/structures/aef_base_building_2/aef_base_building_2.rgm",
+          "rgm_bytes": 1172449,
+          "spawn_squads": [
+            "captain_squad_mp",
+            "m1_57mm_at_gun_squad_mp",
+            "m1_75mm_pack_howitzer_squad_mp",
+            "m15a1_aa_halftrack_squad_mp",
+            "m8_greyhound_squad_mp",
+            "m2_60mm_mortar_squad_mp",
+            "assault_engineer_squad_mp"
+          ]
+        },
+        "t3": {
+          "tier": "t3",
+          "entity": "armor_command_mp",
+          "ebps": "attrib/ebps/races/aef/buildings/base_building/armor_command_mp.rgd",
+          "pbgid": 2500,
+          "screen_name_id": 11051205,
+          "display_name": "Battalion Command Post",
+          "icon_name": "Icons_buildings_building_aef_major_building",
+          "symbol_icon_name": "Icons_symbols_building_aef_major_building_symbol",
+          "taskbar_icon_name": "Icons_tooltips_tab_04_aef_battallion_command_post",
+          "taskbar_symbol_icon_name": "Icons_taskbar_coh_taskbar_aef_major_building",
+          "production_unit_type": "motor_pool_light",
+          "tab_screen_name_id": 11051205,
+          "tab_match": "screen_name_id",
+          "animator": "armies/aef/structures/aef_base_building_4/aef_base_building_4",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/aef/structures/aef_base_building_4/aef_base_building_4.rgm",
+          "rgm_bytes": 1192315,
+          "spawn_squads": [
+            "major_squad_mp",
+            "m4a3_sherman_squad_mp",
+            "m36_tank_destroyer_squad_mp",
+            "m8a1_hmc_squad_mp",
+            "m10_tank_destroyer_squad_mp",
+            "m7b1_priest_squad_mp",
+            "m4a3_76mm_sherman_bulldozer_squad_mp",
+            "m4a3e8_sherman_easy_8_squad_mp",
+            "m4a3_76mm_sherman_squad_commander_mp"
+          ]
+        },
+        "t4": null
+      },
+      "commanders": [
+        {
+          "path": "attrib/commander/aef/usf_airborne_company.rgd",
+          "pbgid": 14934,
+          "name_id": 11063826,
+          "name": "Airborne Company",
+          "icon": "Icons_commander_portrait_aef_commander_01_small",
+          "icon_secondary": "Icons_commander_portrait_aef_commander_01",
+          "ui_position": 0,
+          "store_item": "gamepassdefaultcommanders",
+          "abilities": [
+            {
+              "name": "paratroopers_mp",
+              "path": "attrib/commander_ability/aef/commander/ability/paratroopers_mp.rgd"
+            },
+            {
+              "name": "paradrop_anti_tank_gun",
+              "path": "attrib/commander_ability/aef/commander/ability/paradrop_anti_tank_gun.rgd"
+            },
+            {
+              "name": "paradrop_machine_gun",
+              "path": "attrib/commander_ability/aef/commander/ability/paradrop_machine_gun.rgd"
+            },
+            {
+              "name": "p47_rocket_attack",
+              "path": "attrib/commander_ability/aef/commander/ability/p47_rocket_attack.rgd"
+            },
+            {
+              "name": "pathfinders",
+              "path": "attrib/commander_ability/aef/commander/ability/pathfinders.rgd"
+            }
+          ]
+        },
+        {
+          "path": "attrib/commander/aef/usf_armor_company.rgd",
+          "pbgid": 14936,
+          "name_id": 11063828,
+          "name": "Armor Company",
+          "icon": "Icons_commander_portrait_aef_commander_03_small",
+          "icon_secondary": "Icons_commander_portrait_aef_commander_03",
+          "ui_position": 0,
+          "store_item": "gamepassdefaultcommanders",
+          "abilities": [
+            {
+              "name": "m10_deploy_clone",
+              "path": "attrib/commander_ability/aef/commander/ability/m10_deploy_clone.rgd"
+            },
+            {
+              "name": "sherman_bulldozer_dispatch",
+              "path": "attrib/commander_ability/aef/commander/ability/sherman_bulldozer_dispatch.rgd"
+            },
+            {
+              "name": "assault_engineer_dispatch",
+              "path": "attrib/commander_ability/aef/commander/ability/assault_engineer_dispatch.rgd"
+            },
+            {
+              "name": "siege_240mm_artillery",
+              "path": "attrib/commander_ability/aef/commander/ability/siege_240mm_artillery.rgd"
+            },
+            {
+              "name": "elite_vehicle_crews",
+              "path": "attrib/commander_ability/aef/commander/passive/elite_vehicle_crews.rgd"
+            }
+          ]
+        },
+        {
+          "path": "attrib/commander/aef/usf_infantry_company.rgd",
+          "pbgid": 14935,
+          "name_id": 11063827,
+          "name": "Infantry Company",
+          "icon": "Icons_commander_portrait_aef_commander_09_small",
+          "icon_secondary": "Icons_commander_portrait_aef_commander_09",
+          "ui_position": 0,
+          "store_item": "gamepassdefaultcommanders",
+          "abilities": [
+            {
+              "name": "priest_dispatch",
+              "path": "attrib/commander_ability/aef/commander/ability/priest_dispatch.rgd"
+            },
+            {
+              "name": "time_on_target_artillery",
+              "path": "attrib/commander_ability/aef/commander/ability/time_on_target_artillery.rgd"
+            },
+            {
+              "name": "m21_mortar_halftrack_dispatch",
+              "path": "attrib/commander_ability/aef/commander/ability/m21_mortar_halftrack_dispatch.rgd"
+            },
+            {
+              "name": "riflemen_30_caliber_lmg",
+              "path": "attrib/commander_ability/aef/commander/passive/riflemen_30_caliber_lmg.rgd"
+            },
+            {
+              "name": "riflemen_defensive_buildings",
+              "path": "attrib/commander_ability/aef/commander/passive/riflemen_defensive_buildings.rgd"
+            }
+          ]
+        }
+      ],
+      "audio": {
+        "weapon_smf_directories": [
+          {
+            "path": "data/sound/wav/weapons/aef/1911_45_colt_pistol",
+            "smf_count": 4,
+            "sample": "data/sound/wav/weapons/aef/1911_45_colt_pistol/1911_colt_45_pistol_01.smf"
+          },
+          {
+            "path": "data/sound/wav/weapons/aef/hmg_50cal_alt",
+            "smf_count": 7,
+            "sample": "data/sound/wav/weapons/aef/hmg_50cal_alt/mg_50cal_fire_v2_01_ringout.smf"
+          },
+          {
+            "path": "data/sound/wav/weapons/aef/m1918a2_browning",
+            "smf_count": 8,
+            "sample": "data/sound/wav/weapons/aef/m1918a2_browning/m1918a2_browning_mech_160ms_lp_1.smf"
+          },
+          {
+            "path": "data/sound/wav/weapons/aef/m1_carbine",
+            "smf_count": 6,
+            "sample": "data/sound/wav/weapons/aef/m1_carbine/m1_carbine_shots_01.smf"
+          },
+          {
+            "path": "data/sound/wav/weapons/aef/m1_garand",
+            "smf_count": 15,
+            "sample": "data/sound/wav/weapons/aef/m1_garand/m1_garand_ping_v6_01.smf"
+          },
+          {
+            "path": "data/sound/wav/weapons/aef/m1_thompson_smg",
+            "smf_count": 5,
+            "sample": "data/sound/wav/weapons/aef/m1_thompson_smg/m1_thompson_fire_01_ringout.smf"
+          },
+          {
+            "path": "data/sound/wav/weapons/aef/m3_grease_gun",
+            "smf_count": 5,
+            "sample": "data/sound/wav/weapons/aef/m3_grease_gun/m3_grease_gun_fire_01_ringout.smf"
+          }
+        ],
+        "speech": {
+          "order_confirmation": {
+            "path": "data/sound/wav/speech/xp1/gameplay/aef/event_confirmation",
+            "directory_name": "event_confirmation",
+            "smf_count": 6177,
+            "sample": "data/sound/wav/speech/xp1/gameplay/aef/event_confirmation/captain/session_1/alt/ab_cpt_akn_gengen_lt_s_11059670_a.smf",
+            "speakers": [
+              {
+                "directory_name": "captain",
+                "smf_count": 408,
+                "sample": "data/sound/wav/speech/xp1/gameplay/aef/event_confirmation/captain/session_1/alt/ab_cpt_akn_gengen_lt_s_11059670_a.smf"
+              },
+              {
+                "directory_name": "combat_engineer",
+                "smf_count": 422,
+                "sample": "data/sound/wav/speech/xp1/gameplay/aef/event_confirmation/combat_engineer/session_1/alt/ab_eng_atk_gege00_lt_s_11057976_a.smf"
+              },
+              {
+                "directory_name": "intel",
+                "smf_count": 310,
+                "sample": "data/sound/wav/speech/xp1/gameplay/aef/event_confirmation/intel/dlc1/ab_int_apl_155gen_nt_s_11075251.smf"
+              },
+              {
+                "directory_name": "lieutenant_1",
+                "smf_count": 334,
+                "sample": "data/sound/wav/speech/xp1/gameplay/aef/event_confirmation/lieutenant_1/session_1/alt/ab_l1s_akn_gengen_nt_s_11059369_a.smf"
+              },
+              {
+                "directory_name": "lieutenant_2",
+                "smf_count": 362,
+                "sample": "data/sound/wav/speech/xp1/gameplay/aef/event_confirmation/lieutenant_2/session_1/alt/ab_l2s_atk_gege00_nt_s_11059483_a.smf"
+              },
+              {
+                "directory_name": "light_vehicle",
+                "smf_count": 403,
+                "sample": "data/sound/wav/speech/xp1/gameplay/aef/event_confirmation/light_vehicle/session_1/alt/ab_lvh_hal_gengen_nt_s_11059991_a.smf"
+              },
+              {
+                "directory_name": "major",
+                "smf_count": 328,
+                "sample": "data/sound/wav/speech/xp1/gameplay/aef/event_confirmation/major/session_1/alt/ab_maj_akn_gengen_lt_s_11059795_a.smf"
+              },
+              {
+                "directory_name": "paratrooper",
+                "smf_count": 423,
+                "sample": "data/sound/wav/speech/xp1/gameplay/aef/event_confirmation/paratrooper/session_1/alt/ab_par_akn_gengen_lt_s_11059161_a.smf"
+              },
+              {
+                "directory_name": "pathfinders",
+                "smf_count": 395,
+                "sample": "data/sound/wav/speech/xp1/gameplay/aef/event_confirmation/pathfinders/session_1/alt/ab_pth_akn_gengen_lt_s_11056677_a.smf"
+              },
+              {
+                "directory_name": "ranger",
+                "smf_count": 300,
+                "sample": "data/sound/wav/speech/xp1/gameplay/aef/event_confirmation/ranger/session_1/ab_rng_abt_bnggen_lt_s_11083014.smf"
+              },
+              {
+                "directory_name": "rear_echelon",
+                "smf_count": 425,
+                "sample": "data/sound/wav/speech/xp1/gameplay/aef/event_confirmation/rear_echelon/session_1/alt/ab_ret_akn_gengen_nt_s_11058157_a.smf"
+              },
+              {
+                "directory_name": "rifleman_1",
+                "smf_count": 507,
+                "sample": "data/sound/wav/speech/xp1/gameplay/aef/event_confirmation/rifleman_1/dlc1/ab_rs1_abc_cuwgen_lt_s_11075148.smf"
+              },
+              {
+                "directory_name": "rifleman_2",
+                "smf_count": 435,
+                "sample": "data/sound/wav/speech/xp1/gameplay/aef/event_confirmation/rifleman_2/session_1/alt/ab_r2s_atk_gege00_nt_s_11056511_a.smf"
+              },
+              {
+                "directory_name": "spg",
+                "smf_count": 258,
+                "sample": "data/sound/wav/speech/xp1/gameplay/aef/event_confirmation/spg/session_1/alt/ab_spg_abt_b75gen_lt_s_11062353_a.smf"
+              },
+              {
+                "directory_name": "tank_medium",
+                "smf_count": 402,
+                "sample": "data/sound/wav/speech/xp1/gameplay/aef/event_confirmation/tank_medium/session_1/alt/ab_mtk_akn_gengen_lt_s_11061729_a.smf"
+              },
+              {
+                "directory_name": "weapon_crew_direct",
+                "smf_count": 215,
+                "sample": "data/sound/wav/speech/xp1/gameplay/aef/event_confirmation/weapon_crew_direct/session_1/alt/ab_wdc_akn_gengen_nt_s_11060956_a.smf"
+              },
+              {
+                "directory_name": "weapon_crew_indirect",
+                "smf_count": 250,
+                "sample": "data/sound/wav/speech/xp1/gameplay/aef/event_confirmation/weapon_crew_indirect/session_1/alt/ab_wic_akn_gengen_nt_s_11062436_a.smf"
+              }
+            ],
+            "note": "US Forces gameplay order lines live in event_confirmation under the Western Front speech tree. No order_confirmation directory exists for this faction."
+          },
+          "announcer": {
+            "path": "data/sound/wav/speech/xp1/gameplay/aef/event_confirmation/intel",
+            "directory_name": "intel",
+            "speaker_code": "int",
+            "smf_count": 310,
+            "sample": "data/sound/wav/speech/xp1/gameplay/aef/event_confirmation/intel/dlc1/ab_int_apl_155gen_nt_s_11075251.smf"
+          }
+        }
+      }
+    },
+    "west_german": {
+      "id": "west_german",
+      "display_name": "Oberkommando West",
+      "display_name_id": 11073205,
+      "abbreviation_id": 11073204,
+      "abbreviation": "OKW",
+      "battlefront": "Western",
+      "race_type": "axis",
+      "units": {
+        "builder": {
+          "sbps": "attrib/sbps/races/west_german/soldiers/assault_pioneer_squad/assault_pioneer_squad_mp.rgd",
+          "pbgid": 2656,
+          "screen_name_id": 11051162,
+          "display_name": "Sturmpioneer Squad",
+          "icon_name": "Icons_units_unit_west_german_sturmpioneers",
+          "portrait_name_summer": "Icons_portraits_unit_west_german_assault_pioneer_s_portrait",
+          "symbol_icon_name": "Icons_symbols_unit_west_german_sturmpioneers_symbol",
+          "animator": "armies/west_german/soldiers/assault_pioneer/assault_pioneer",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/west_german/soldiers/assault_pioneer/assault_pioneer.rgm",
+          "rgm_bytes": 266336,
+          "loadout": [
+            {
+              "entity": "assault_pioneer_mp",
+              "count": 4,
+              "ebps": "attrib/ebps/races/west_german/soldiers/assault_pioneer/assault_pioneer_mp.rgd",
+              "animator": "armies/west_german/soldiers/assault_pioneer/assault_pioneer",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/west_german/soldiers/assault_pioneer/assault_pioneer.rgm",
+              "rgm_bytes": 266336
+            }
+          ]
+        },
+        "line_infantry": {
+          "sbps": "attrib/sbps/races/west_german/soldiers/volksgrenadier_squad/volksgrenadier_squad_mp.rgd",
+          "pbgid": 2664,
+          "screen_name_id": 11051170,
+          "display_name": "Volksgrenadiers",
+          "icon_name": "Icons_units_unit_west_german_volksgrenadiers",
+          "portrait_name_summer": "Icons_portraits_unit_west_german_volksgrenadier_s_portrait",
+          "symbol_icon_name": "Icons_symbols_unit_west_german_volksgrenadiers_symbol",
+          "animator": "armies/west_german/soldiers/volksgrenadier/volksgrenadier",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/west_german/soldiers/volksgrenadier/volksgrenadier.rgm",
+          "rgm_bytes": 143284,
+          "loadout": [
+            {
+              "entity": "volksgrenadier_mp",
+              "count": 5,
+              "ebps": "attrib/ebps/races/west_german/soldiers/volksgrenadier/volksgrenadier_mp.rgd",
+              "animator": "armies/west_german/soldiers/volksgrenadier/volksgrenadier",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/west_german/soldiers/volksgrenadier/volksgrenadier.rgm",
+              "rgm_bytes": 143284
+            }
+          ]
+        },
+        "heavy_machine_gun": {
+          "sbps": "attrib/sbps/races/west_german/team_weapons/mg34_heavy_machine_gun_squad/mg34_heavy_machine_gun_squad_mp.rgd",
+          "pbgid": 15617,
+          "screen_name_id": 11066582,
+          "display_name": "MG34 Heavy Machine Gun Team",
+          "icon_name": "Icons_units_unit_west_german_hmg_crew",
+          "portrait_name_summer": "Icons_portraits_unit_west_german_hmg_crew_s",
+          "symbol_icon_name": "Icons_symbols_unit_german_m1910_hmg_symbol",
+          "animator": "armies/west_german/weapons/mg34_heavy_tripod/mg34_heavy_tripod",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/west_german/weapons/mg34_heavy_tripod/mg34_heavy_tripod.rgm",
+          "rgm_bytes": 276690,
+          "loadout": [
+            {
+              "entity": "mg34_hmg_mp",
+              "count": 1,
+              "ebps": "attrib/ebps/races/west_german/team_weapons/mg34_hmg_mp.rgd",
+              "animator": "armies/west_german/weapons/mg34_heavy_tripod/mg34_heavy_tripod",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/west_german/weapons/mg34_heavy_tripod/mg34_heavy_tripod.rgm",
+              "rgm_bytes": 276690
+            },
+            {
+              "entity": "mg34_hmg_crew",
+              "count": 4,
+              "ebps": "attrib/ebps/races/west_german/soldiers/weapon_crew/mg34_hmg_crew.rgd",
+              "animator": "armies/german/soldiers/hmg/hmg",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/german/soldiers/hmg/hmg.rgm",
+              "rgm_bytes": 83270
+            }
+          ]
+        },
+        "anti_tank_gun": {
+          "sbps": "attrib/sbps/races/west_german/team_weapons/at_gun_squad/raketenwerfer43_88mm_puppchen_antitank_gun_squad_mp.rgd",
+          "pbgid": 2669,
+          "screen_name_id": 11052792,
+          "display_name": "Raketenwerfer 43 Anti-Tank Rocket Launcher",
+          "icon_name": "Icons_vehicles_vehicle_west_german_raketenwerfer_43_at_gun",
+          "portrait_name_summer": "Icons_portraits_vehicle_west_german_raketenwerfer_43_at_gun_s_portrait",
+          "symbol_icon_name": "Icons_symbols_vehicle_west_german_raketenwerfer_43_at_gun_symbol",
+          "animator": "armies/west_german/weapons/raketenwerfer/raketenwerfer",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/west_german/weapons/raketenwerfer/raketenwerfer.rgm",
+          "rgm_bytes": 837914,
+          "loadout": [
+            {
+              "entity": "raketenwerfer43_88mm_puppchen_antitank_gun_mp",
+              "count": 1,
+              "ebps": "attrib/ebps/races/west_german/team_weapons/at_gun/raketenwerfer43_88mm_puppchen_antitank_gun_mp.rgd",
+              "animator": "armies/west_german/weapons/raketenwerfer/raketenwerfer",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/west_german/weapons/raketenwerfer/raketenwerfer.rgm",
+              "rgm_bytes": 837914
+            },
+            {
+              "entity": "anti_tank_gun_crew_mp",
+              "count": 5,
+              "ebps": "attrib/ebps/races/west_german/soldiers/weapon_crew/anti_tank_gun_crew_mp.rgd",
+              "animator": "armies/west_german/soldiers/volksgrenadier/volksgrenadier",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/west_german/soldiers/volksgrenadier/volksgrenadier.rgm",
+              "rgm_bytes": 143284
+            }
+          ]
+        },
+        "medium_tank": {
+          "sbps": "attrib/sbps/races/west_german/vehicles/panzer_iv_squad/panzer_iv_ausf_j_battle_group_mp.rgd",
+          "pbgid": 17079,
+          "screen_name_id": 11051188,
+          "display_name": "Panzer IV Ausf. J Medium Tank",
+          "icon_name": "Icons_vehicles_vehicle_west_german_panzer_iv",
+          "portrait_name_summer": "Icons_portraits_vehicle_west_german_panzer_iv_s_portrait",
+          "symbol_icon_name": "Icons_symbols_vehicle_west_german_panzer_iv_j",
+          "animator": "armies/west_german/vehicles/panzer_iv_sdkfz_ausf_i/panzer_iv_sdkfz_ausf_i",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/west_german/vehicles/panzer_iv_sdkfz_ausf_i/panzer_iv_sdkfz_ausf_i.rgm",
+          "rgm_bytes": 995233,
+          "loadout": [
+            {
+              "entity": "panzer_iv_sdkfz_ausf_j_mp",
+              "count": 1,
+              "ebps": "attrib/ebps/races/west_german/vehicles/panzer_iv_sdkfz_161/panzer_iv_sdkfz_ausf_j_mp.rgd",
+              "animator": "armies/west_german/vehicles/panzer_iv_sdkfz_ausf_i/panzer_iv_sdkfz_ausf_i",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/west_german/vehicles/panzer_iv_sdkfz_ausf_i/panzer_iv_sdkfz_ausf_i.rgm",
+              "rgm_bytes": 995233
+            }
+          ]
+        },
+        "heavy_elite": {
+          "sbps": "attrib/sbps/races/west_german/vehicles/king_tiger_squad/king_tiger_squad_mp.rgd",
+          "pbgid": 2679,
+          "screen_name_id": 11051183,
+          "display_name": "Tiger B 'Königstiger'",
+          "icon_name": "Icons_vehicles_vehicle_west_german_king_tiger",
+          "portrait_name_summer": "Icons_portraits_vehicle_west_german_king_tiger_s_portrait",
+          "symbol_icon_name": "Icons_symbols_vehicle_west_german_king_tiger_symbol",
+          "animator": "armies/west_german/vehicles/king_tiger_sdkfz_182/king_tiger_sdkfz_182",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/west_german/vehicles/king_tiger_sdkfz_182/king_tiger_sdkfz_182.rgm",
+          "rgm_bytes": 889218,
+          "loadout": [
+            {
+              "entity": "king_tiger_sdkfz_182_mp",
+              "count": 1,
+              "ebps": "attrib/ebps/races/west_german/vehicles/king_tiger_sdkfz_182/king_tiger_sdkfz_182_mp.rgd",
+              "animator": "armies/west_german/vehicles/king_tiger_sdkfz_182/king_tiger_sdkfz_182",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/west_german/vehicles/king_tiger_sdkfz_182/king_tiger_sdkfz_182.rgm",
+              "rgm_bytes": 889218
+            }
+          ]
+        }
+      },
+      "buildings": {
+        "hq": {
+          "tier": "hq",
+          "entity": "west_german_hq_mp",
+          "ebps": "attrib/ebps/races/west_german/buildings/base_building/hq/west_german_hq_mp.rgd",
+          "pbgid": 2571,
+          "screen_name_id": 11051192,
+          "display_name": "Command Headquarters",
+          "icon_name": "Icons_buildings_building_west_german_hq",
+          "symbol_icon_name": "Icons_symbols_building_west_german_hq_symbol",
+          "taskbar_icon_name": "Icons_tooltips_building_west_german_hq_symbol",
+          "taskbar_symbol_icon_name": "Icons_taskbar_coh_taskbar_west_german_hq",
+          "production_unit_type": "hq",
+          "tab_screen_name_id": 11051192,
+          "tab_match": "screen_name_id",
+          "animator": "armies/west_german/structures/west_german_command_post/west_german_command_post",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/west_german/structures/west_german_command_post/west_german_command_post.rgm",
+          "rgm_bytes": 2620298,
+          "spawn_squads": [
+            "assault_pioneer_squad_mp",
+            "volksgrenadier_squad_mp",
+            "kubelwagen_squad_mp",
+            "raketenwerfer43_88mm_puppchen_antitank_gun_squad_mp",
+            "mg34_heavy_machine_gun_squad_mp",
+            "goliath_mp",
+            "sws_halftrack_squad_mp",
+            "scout_car_sdkfz221_mp",
+            "panzerfusilier_squad_mp"
+          ]
+        },
+        "t1": {
+          "tier": "t1",
+          "entity": "heavy_armor_support_mp",
+          "ebps": "attrib/ebps/races/west_german/buildings/base_building/heavy_armor_support_mp.rgd",
+          "pbgid": 2568,
+          "screen_name_id": 11051193,
+          "display_name": "Battlegroup Headquarters",
+          "icon_name": "Icons_buildings_building_west_german_mechanized_regiment_hq",
+          "symbol_icon_name": "Icons_symbols_building_west_german_mechanized_regiment_hq_symbol",
+          "taskbar_icon_name": "Icons_tooltips_building_west_german_mechanized_regiment_hq_symbol",
+          "taskbar_symbol_icon_name": "Icons_taskbar_coh_taskbar_west_german_mechanized_regiment_hq",
+          "production_unit_type": "barracks",
+          "tab_screen_name_id": 11051193,
+          "tab_match": "screen_name_id",
+          "animator": "armies/west_german/structures/base_building_01/base_building_01",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/west_german/structures/base_building_01/base_building_01.rgm",
+          "rgm_bytes": 2429098,
+          "spawn_squads": [
+            "le_ig_18_inf_support_gun_squad_mp",
+            "sdkfz_251_20_ir_searchlight_halftrack_squad_mp",
+            "sdkfz_251_17_flak_halftrack_squad_mp",
+            "goliath_mp"
+          ]
+        },
+        "t2": {
+          "tier": "t2",
+          "entity": "light_armor_support_mp",
+          "ebps": "attrib/ebps/races/west_german/buildings/base_building/light_armor_support_mp.rgd",
+          "pbgid": 2570,
+          "screen_name_id": 11051194,
+          "display_name": "Mechanized Regiment Headquarters",
+          "icon_name": "Icons_buildings_building_west_german_schwerwer_panzer_hq",
+          "symbol_icon_name": "Icons_symbols_building_west_german_schwerwer_panzer_hq_symbol",
+          "taskbar_icon_name": "Icons_tooltips_building_west_german_schwerwer_panzer_hq_symbol",
+          "taskbar_symbol_icon_name": "Icons_taskbar_coh_taskbar_west_german_schwerwer_panzer_hq",
+          "production_unit_type": "armory",
+          "tab_screen_name_id": 11051194,
+          "tab_match": "screen_name_id",
+          "animator": "armies/west_german/structures/base_building_03/base_building_03",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/west_german/structures/base_building_03/base_building_03.rgm",
+          "rgm_bytes": 2663066,
+          "spawn_squads": [
+            "panzer_ii_luchs_squad_mp",
+            "armored_car_sdkfz_234_squad_mp",
+            "sdkfz_251_wurfrahmen_40_halftrack_squad_mp",
+            "goliath_mp"
+          ]
+        },
+        "t3": {
+          "tier": "t3",
+          "entity": "infantry_support_mp",
+          "ebps": "attrib/ebps/races/west_german/buildings/base_building/infantry_support_mp.rgd",
+          "pbgid": 2569,
+          "screen_name_id": 11051195,
+          "display_name": "Schwerer Panzer Headquarters",
+          "icon_name": "Icons_buildings_building_west_german_battle_group_hq",
+          "symbol_icon_name": "Icons_symbols_building_west_german_battle_group_hq_symbol",
+          "taskbar_icon_name": "Icons_tooltips_building_west_german_battle_group_hq_symbol",
+          "taskbar_symbol_icon_name": "Icons_taskbar_coh_taskbar_west_german_battle_group_hq",
+          "production_unit_type": "motor_pool_light",
+          "tab_screen_name_id": 11051195,
+          "tab_match": "screen_name_id",
+          "animator": "armies/west_german/structures/base_building_02/base_building_02",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/west_german/structures/base_building_02/base_building_02.rgm",
+          "rgm_bytes": 3096580,
+          "spawn_squads": [
+            "obersoldaten_squad_mp",
+            "jagdpanzer_tank_destroyer_squad_mp",
+            "panzer_iv_ausf_j_battle_group_mp",
+            "panther_ausf_g_squad_mp",
+            "goliath_mp",
+            "hetzer_squad_mp",
+            "ostwind_squad_westgerman_mp"
+          ]
+        },
+        "t4": null
+      },
+      "commanders": [
+        {
+          "path": "attrib/commander/west_german/okw_breakthrough_doctrine.rgd",
+          "pbgid": 14939,
+          "name_id": 11063831,
+          "name": "Breakthrough Doctrine",
+          "icon": "Icons_commander_portrait_west_german_commander_03_small",
+          "icon_secondary": "Icons_commander_portrait_west_german_commander_03",
+          "ui_position": 0,
+          "store_item": "gamepassdefaultcommanders",
+          "abilities": [
+            {
+              "name": "assault_artillery",
+              "path": "attrib/commander_ability/west_german/commander/ability/assault_artillery.rgd"
+            },
+            {
+              "name": "breakthrough_tactics",
+              "path": "attrib/commander_ability/west_german/commander/passive/breakthrough_tactics.rgd"
+            },
+            {
+              "name": "panzerfusiler_dispatch",
+              "path": "attrib/commander_ability/west_german/commander/ability/panzerfusiler_dispatch.rgd"
+            },
+            {
+              "name": "jagdtiger",
+              "path": "attrib/commander_ability/west_german/commander/ability/jagdtiger.rgd"
+            },
+            {
+              "name": "terror_officer",
+              "path": "attrib/commander_ability/west_german/commander/ability/terror_officer.rgd"
+            }
+          ]
+        },
+        {
+          "path": "attrib/commander/west_german/okw_luftwaffe_ground_forces_doctrine.rgd",
+          "pbgid": 14938,
+          "name_id": 11063830,
+          "name": "Luftwaffe Ground Forces Doctrine",
+          "icon": "Icons_commander_portrait_west_german_commander_02_small",
+          "icon_secondary": "Icons_commander_portrait_west_german_commander_02",
+          "ui_position": 0,
+          "store_item": "gamepassdefaultcommanders",
+          "abilities": [
+            {
+              "name": "fallschrimjager_dispatch",
+              "path": "attrib/commander_ability/west_german/commander/ability/fallschrimjager_dispatch.rgd"
+            },
+            {
+              "name": "stuka_smoke_bomb_okw",
+              "path": "attrib/commander_ability/west_german/commander/ability/stuka_smoke_bomb_okw.rgd"
+            },
+            {
+              "name": "valiant_assault",
+              "path": "attrib/commander_ability/west_german/commander/ability/valiant_assault.rgd"
+            },
+            {
+              "name": "heavy_fortifications",
+              "path": "attrib/commander_ability/west_german/commander/passive/heavy_fortifications.rgd"
+            },
+            {
+              "name": "airborne_assault",
+              "path": "attrib/commander_ability/west_german/commander/ability/airborne_assault.rgd"
+            }
+          ]
+        },
+        {
+          "path": "attrib/commander/west_german/okw_special_operations_doctrine.rgd",
+          "pbgid": 14937,
+          "name_id": 11063829,
+          "name": "Special Operations Doctrine",
+          "icon": "Icons_commander_portrait_west_german_commander_01_small",
+          "icon_secondary": "Icons_commander_portrait_west_german_commander_01",
+          "ui_position": 0,
+          "store_item": "gamepassdefaultcommanders",
+          "abilities": [
+            {
+              "name": "terror_officer",
+              "path": "attrib/commander_ability/west_german/commander/ability/terror_officer.rgd"
+            },
+            {
+              "name": "infiltration_tactics",
+              "path": "attrib/commander_ability/west_german/commander/passive/infiltration_tactics.rgd"
+            },
+            {
+              "name": "radio_silence",
+              "path": "attrib/commander_ability/west_german/commander/passive/radio_silence.rgd"
+            },
+            {
+              "name": "command_panther",
+              "path": "attrib/commander_ability/west_german/commander/ability/command_panther.rgd"
+            },
+            {
+              "name": "infrared_stg44",
+              "path": "attrib/commander_ability/west_german/commander/passive/infrared_stg44.rgd"
+            }
+          ]
+        }
+      ],
+      "audio": {
+        "weapon_smf_directories": [
+          {
+            "path": "data/sound/wav/weapons/west_german/fg_42",
+            "smf_count": 5,
+            "sample": "data/sound/wav/weapons/west_german/fg_42/fg_42_fire_01_ringout.smf"
+          },
+          {
+            "path": "data/sound/wav/weapons/west_german/mg34",
+            "smf_count": 10,
+            "sample": "data/sound/wav/weapons/west_german/mg34/mg34_mech_01.smf"
+          },
+          {
+            "path": "data/sound/wav/weapons/west_german/walking_stuka",
+            "smf_count": 17,
+            "sample": "data/sound/wav/weapons/west_german/walking_stuka/walking_stuka_fire_01.smf"
+          }
+        ],
+        "speech": {
+          "order_confirmation": {
+            "path": "data/sound/wav/speech/xp1/gameplay/west_german/event_confirmation",
+            "directory_name": "event_confirmation",
+            "smf_count": 4054,
+            "sample": "data/sound/wav/speech/xp1/gameplay/west_german/event_confirmation/fallschirmjaeger/session_1/alt/wb_fal_akn_gengen_lt_s_11057229_a.smf",
+            "speakers": [
+              {
+                "directory_name": "fallschirmjaeger",
+                "smf_count": 408,
+                "sample": "data/sound/wav/speech/xp1/gameplay/west_german/event_confirmation/fallschirmjaeger/session_1/alt/wb_fal_akn_gengen_lt_s_11057229_a.smf"
+              },
+              {
+                "directory_name": "honor_guard",
+                "smf_count": 427,
+                "sample": "data/sound/wav/speech/xp1/gameplay/west_german/event_confirmation/honor_guard/session_1/alt/wb_hgd_akn_gengen_lt_s_11057600_a.smf"
+              },
+              {
+                "directory_name": "light_vehicle",
+                "smf_count": 394,
+                "sample": "data/sound/wav/speech/xp1/gameplay/west_german/event_confirmation/light_vehicle/session_1/alt/wb_lvh_akn_gengen_lt_s_11061156_a.smf"
+              },
+              {
+                "directory_name": "officer",
+                "smf_count": 288,
+                "sample": "data/sound/wav/speech/xp1/gameplay/west_german/event_confirmation/officer/session_1/alt/wb_ofc_akn_gengen_lt_s_11059923_a.smf"
+              },
+              {
+                "directory_name": "panzerfusilier",
+                "smf_count": 393,
+                "sample": "data/sound/wav/speech/xp1/gameplay/west_german/event_confirmation/panzerfusilier/session_1/alt/wb_pfu_akn_gengen_lt_s_11057784_a.smf"
+              },
+              {
+                "directory_name": "pioneer",
+                "smf_count": 428,
+                "sample": "data/sound/wav/speech/xp1/gameplay/west_german/event_confirmation/pioneer/alt/wb_pio_atk_gege00_lt_s_11058349_a.smf"
+              },
+              {
+                "directory_name": "sws",
+                "smf_count": 8,
+                "sample": "data/sound/wav/speech/xp1/gameplay/west_german/event_confirmation/sws/session_3/wb_wbl_abt_bgcgen_lt_s_11069735.smf"
+              },
+              {
+                "directory_name": "tank_heavy",
+                "smf_count": 377,
+                "sample": "data/sound/wav/speech/xp1/gameplay/west_german/event_confirmation/tank_heavy/session_1/alt/wb_htk_akn_gengen_lt_s_11062038_a.smf"
+              },
+              {
+                "directory_name": "tank_medium",
+                "smf_count": 357,
+                "sample": "data/sound/wav/speech/xp1/gameplay/west_german/event_confirmation/tank_medium/session_1/alt/wb_mtk_akn_gengen_nt_s_11061885_a.smf"
+              },
+              {
+                "directory_name": "volksgrenadier",
+                "smf_count": 416,
+                "sample": "data/sound/wav/speech/xp1/gameplay/west_german/event_confirmation/volksgrenadier/session_1/alt/wb_vlk_akn_gengen_nt_s_11057418_a.smf"
+              },
+              {
+                "directory_name": "weapon_crew",
+                "smf_count": 240,
+                "sample": "data/sound/wav/speech/xp1/gameplay/west_german/event_confirmation/weapon_crew/session_1/alt/wb_wpc_akn_gengen_lt_s_11062632_a.smf"
+              },
+              {
+                "directory_name": "wgerman_intel",
+                "smf_count": 318,
+                "sample": "data/sound/wav/speech/xp1/gameplay/west_german/event_confirmation/wgerman_intel/dlc1/wb_int_apl_105gen_nt_s_11075283.smf"
+              }
+            ],
+            "note": "OKW gameplay order lines live in event_confirmation under the Western Front speech tree. No order_confirmation directory exists for this faction."
+          },
+          "announcer": {
+            "path": "data/sound/wav/speech/xp1/gameplay/west_german/event_confirmation/wgerman_intel",
+            "directory_name": "wgerman_intel",
+            "speaker_code": "win",
+            "smf_count": 318,
+            "sample": "data/sound/wav/speech/xp1/gameplay/west_german/event_confirmation/wgerman_intel/dlc1/wb_int_apl_105gen_nt_s_11075283.smf"
+          }
+        }
+      }
+    },
+    "british": {
+      "id": "british",
+      "display_name": "British Forces",
+      "display_name_id": 11078364,
+      "abbreviation_id": 11078363,
+      "abbreviation": "British",
+      "battlefront": "Western",
+      "race_type": "allies",
+      "units": {
+        "builder": {
+          "sbps": "attrib/sbps/races/british/soldiers/sapper_squad/sapper_squad_mp.rgd",
+          "pbgid": 17779,
+          "screen_name_id": 11077201,
+          "display_name": "Royal Engineers",
+          "icon_name": "Icons_units_unit_british_engineer",
+          "portrait_name_summer": "Icons_portraits_unit_british_engineer_s_portrait",
+          "symbol_icon_name": "Icons_symbols_unit_british_sappers_symbol",
+          "animator": "armies/british/soldiers/engineer/engineer",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/british/soldiers/engineer/engineer.rgm",
+          "rgm_bytes": 176989,
+          "loadout": [
+            {
+              "entity": "sapper_mp",
+              "count": 4,
+              "ebps": "attrib/ebps/races/british/soldiers/sapper/sapper_mp.rgd",
+              "animator": "armies/british/soldiers/engineer/engineer",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/british/soldiers/engineer/engineer.rgm",
+              "rgm_bytes": 176989
+            }
+          ]
+        },
+        "line_infantry": {
+          "sbps": "attrib/sbps/races/british/soldiers/tommy_squad/tommy_squad_mp.rgd",
+          "pbgid": 17793,
+          "screen_name_id": 11190919,
+          "display_name": "Infantry Section",
+          "icon_name": "Icons_units_unit_british_tommy_with_tommy",
+          "portrait_name_summer": "Icons_portraits_unit_british_tommy_s_portrait",
+          "symbol_icon_name": "Icons_symbols_unit_british_tommy_with_tommy_symbol",
+          "animator": "armies/british/soldiers/tommy/tommy",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/british/soldiers/tommy/tommy.rgm",
+          "rgm_bytes": 114701,
+          "loadout": [
+            {
+              "entity": "tommy_mp",
+              "count": 4,
+              "ebps": "attrib/ebps/races/british/soldiers/tommy/tommy_mp.rgd",
+              "animator": "armies/british/soldiers/tommy/tommy",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/british/soldiers/tommy/tommy.rgm",
+              "rgm_bytes": 114701
+            }
+          ]
+        },
+        "heavy_machine_gun": {
+          "sbps": "attrib/sbps/races/british/team_weapons/british_machine_gun_squad/british_machine_gun_squad_mp.rgd",
+          "pbgid": 18929,
+          "screen_name_id": 11077887,
+          "display_name": "Vickers Heavy Machine Gun Team",
+          "icon_name": "Icons_units_unit_british_vickers_hmg",
+          "portrait_name_summer": "Icons_portraits_unit_british_tommy_s_portrait",
+          "symbol_icon_name": "Icons_symbols_unit_british_hmg_symbol",
+          "animator": "armies/british/weapons/vickers_hmg/vickers_hmg",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/british/weapons/vickers_hmg/vickers_hmg.rgm",
+          "rgm_bytes": 293518,
+          "loadout": [
+            {
+              "entity": "british_machine_gun_mp",
+              "count": 1,
+              "ebps": "attrib/ebps/races/british/team_weapons/machine_gun/british_machine_gun_mp.rgd",
+              "animator": "armies/british/weapons/vickers_hmg/vickers_hmg",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/british/weapons/vickers_hmg/vickers_hmg.rgm",
+              "rgm_bytes": 293518
+            },
+            {
+              "entity": "british_hmg_team_crew_mp",
+              "count": 4,
+              "ebps": "attrib/ebps/races/british/soldiers/weapon_crew_troop/british_hmg_team_crew_mp.rgd",
+              "animator": "armies/british/soldiers/tommy/tommy",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/british/soldiers/tommy/tommy.rgm",
+              "rgm_bytes": 114701
+            }
+          ]
+        },
+        "anti_tank_gun": {
+          "sbps": "attrib/sbps/races/british/team_weapons/at_gun_6_pounder/brit_6_pounder_at_gun_squad_mp.rgd",
+          "pbgid": 18924,
+          "screen_name_id": 11077879,
+          "display_name": "Ordnance QF 6-Pounder Anti-Tank Gun",
+          "icon_name": "Icons_vehicles_vehicle_british_6_pounder_at_gun",
+          "portrait_name_summer": "Icons_portraits_vehicle_british_6_pounder_at_gun_s_portrait",
+          "symbol_icon_name": "Icons_symbols_vehicle_british_6_pounder_at_gun_symbol",
+          "animator": "armies/aef/weapons/m1_57mm_antitank_gun/m1_57mm_antitank_gun",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/aef/weapons/m1_57mm_antitank_gun/m1_57mm_antitank_gun.rgm",
+          "rgm_bytes": 627730,
+          "loadout": [
+            {
+              "entity": "british_6lb_at_gun_crew_mp",
+              "count": 4,
+              "ebps": "attrib/ebps/races/british/soldiers/weapon_crew_troop/british_6lb_at_gun_crew_mp.rgd",
+              "animator": "armies/british/soldiers/tommy/tommy",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/british/soldiers/tommy/tommy.rgm",
+              "rgm_bytes": 114701
+            },
+            {
+              "entity": "brit_6_pounder_at_gun_mp",
+              "count": 1,
+              "ebps": "attrib/ebps/races/british/team_weapons/at_gun_6_pounder/brit_6_pounder_at_gun_mp.rgd",
+              "animator": "armies/aef/weapons/m1_57mm_antitank_gun/m1_57mm_antitank_gun",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/aef/weapons/m1_57mm_antitank_gun/m1_57mm_antitank_gun.rgm",
+              "rgm_bytes": 627730
+            }
+          ]
+        },
+        "medium_tank": {
+          "sbps": "attrib/sbps/races/british/vehicles/cromwell_squad_mp/cromwell_mk4_75mm_squad_mp.rgd",
+          "pbgid": 18981,
+          "screen_name_id": 11078316,
+          "display_name": "Cromwell Mk. IV Cruiser Tank",
+          "icon_name": "Icons_vehicles_vehicle_british_cromwell",
+          "portrait_name_summer": "Icons_portraits_vehicle_british_cromwell_s_portrait",
+          "symbol_icon_name": "Icons_symbols_vehicle_british_cromwell_symbol",
+          "animator": "armies/british/vehicles/cromwell/cromwell",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/british/vehicles/cromwell/cromwell.rgm",
+          "rgm_bytes": 944508,
+          "loadout": [
+            {
+              "entity": "cromwell_mk4_75mm_mp",
+              "count": 1,
+              "ebps": "attrib/ebps/races/british/vehicles/cromwell/cromwell_mk4_75mm_mp.rgd",
+              "animator": "armies/british/vehicles/cromwell/cromwell",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/british/vehicles/cromwell/cromwell.rgm",
+              "rgm_bytes": 944508
+            }
+          ]
+        },
+        "heavy_elite": {
+          "sbps": "attrib/sbps/races/british/vehicles/churchill_squad/churchill_default_squad_mp.rgd",
+          "pbgid": 17783,
+          "screen_name_id": 11077206,
+          "display_name": "Churchill Mk. VII Infantry Tank",
+          "icon_name": "Icons_vehicles_vehicle_british_churchill",
+          "portrait_name_summer": "Icons_portraits_vehicle_british_churchill_s_portrait",
+          "symbol_icon_name": "Icons_symbols_vehicle_british_churchill_symbol",
+          "animator": "armies/british/vehicles/churchill/churchill",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/british/vehicles/churchill/churchill.rgm",
+          "rgm_bytes": 1215192,
+          "loadout": [
+            {
+              "entity": "churchill_default_mp",
+              "count": 1,
+              "ebps": "attrib/ebps/races/british/vehicles/churchill/churchill_default_mp.rgd",
+              "animator": "armies/british/vehicles/churchill/churchill",
+              "animator_blueprint": null,
+              "rgm": "data/art/armies/british/vehicles/churchill/churchill.rgm",
+              "rgm_bytes": 1215192
+            }
+          ]
+        }
+      },
+      "buildings": {
+        "hq": {
+          "tier": "hq",
+          "entity": "british_hq_truck_mp",
+          "ebps": "attrib/ebps/races/british/buildings/base_building/british_hq/british_hq_truck_mp.rgd",
+          "pbgid": 90726,
+          "screen_name_id": 11085915,
+          "display_name": "Field Headquarters",
+          "icon_name": "Icons_buildings_building_soviet_headquarters",
+          "symbol_icon_name": "Icons_symbols_building_british_field_headquarters_symbol",
+          "taskbar_icon_name": "Icons_tooltips_tab_01_british_field_headquarters",
+          "taskbar_symbol_icon_name": "Icons_taskbar_coh_taskbar_british_field_headquarters",
+          "production_unit_type": "hq",
+          "tab_screen_name_id": 11077209,
+          "tab_match": "display_name",
+          "animator": "armies/british/structures/base_hq/base_hq",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/british/structures/base_hq/base_hq.rgm",
+          "rgm_bytes": 2755780,
+          "spawn_squads": [
+            "tommy_squad_mp",
+            "british_machine_gun_squad_mp",
+            "universal_carrier_squad_mp",
+            "sapper_squad_mp",
+            "valentine_observation_mp"
+          ]
+        },
+        "t1": {
+          "tier": "t1",
+          "entity": "british_building_1_mp",
+          "ebps": "attrib/ebps/races/british/buildings/base_building/british_building_1_mp.rgd",
+          "pbgid": 18776,
+          "screen_name_id": 11077676,
+          "display_name": "Platoon Command Post",
+          "icon_name": "Icons_buildings_building_british_building_1",
+          "symbol_icon_name": "Icons_symbols_building_british_platoon_command_post_symbol",
+          "taskbar_icon_name": "Icons_tooltips_tab_02_british_platoon_command_post",
+          "taskbar_symbol_icon_name": "Icons_taskbar_coh_taskbar_british_platoon_command_post",
+          "production_unit_type": "barracks",
+          "tab_screen_name_id": 11077676,
+          "tab_match": "screen_name_id",
+          "animator": "armies/british/structures/base_01/base_01",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/british/structures/base_01/base_01.rgm",
+          "rgm_bytes": 2124342,
+          "spawn_squads": [
+            "brit_medic_squad_mp",
+            "sniper_british_squad_mp",
+            "brit_6_pounder_at_gun_squad_mp",
+            "air_support_officer_squad_mp",
+            "aec_armoured_car_squad_mp"
+          ]
+        },
+        "t2": {
+          "tier": "t2",
+          "entity": "british_building_2_mp",
+          "ebps": "attrib/ebps/races/british/buildings/base_building/british_building_2_mp.rgd",
+          "pbgid": 18779,
+          "screen_name_id": 11077677,
+          "display_name": "Company Command Post",
+          "icon_name": "Icons_buildings_building_british_building_2",
+          "symbol_icon_name": "Icons_symbols_building_british_company_command_post_symbol",
+          "taskbar_icon_name": "Icons_tooltips_tab_03_british_company_command_post",
+          "taskbar_symbol_icon_name": "Icons_taskbar_coh_taskbar_british_company_command_post",
+          "production_unit_type": "armory",
+          "tab_screen_name_id": 11077677,
+          "tab_match": "screen_name_id",
+          "animator": "armies/british/structures/base_02/base_02",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/british/structures/base_02/base_02.rgm",
+          "rgm_bytes": 2283873,
+          "spawn_squads": [
+            "centaur_aa_mk2_squad_mp",
+            "cromwell_mk4_75mm_squad_mp",
+            "sherman_firefly_squad_mp",
+            "comet_tank_squad_mp",
+            "churchill_default_squad_mp",
+            "m10_tank_destroyer_squad_british_mp"
+          ]
+        },
+        "t3": {
+          "tier": "t3",
+          "entity": "brit_forward_hq_mp",
+          "ebps": "attrib/ebps/races/british/buildings/defensive_structures/brit_forward_hq_mp.rgd",
+          "pbgid": 90699,
+          "screen_name_id": 11084844,
+          "display_name": "Forward Assembly",
+          "icon_name": "Icons_buildings_building_british_forward_assembly",
+          "symbol_icon_name": "Icons_symbols_building_british_forward_assembly_symbol",
+          "taskbar_icon_name": "Icons_tooltips_tab_04_british_forward_assembly",
+          "taskbar_symbol_icon_name": "Icons_taskbar_coh_taskbar_british_forward_assembly",
+          "production_unit_type": "motor_pool_light",
+          "tab_screen_name_id": 11084844,
+          "tab_match": "screen_name_id",
+          "animator": "armies/british/structures/base_fwd_hq/base_fwd_hq",
+          "animator_blueprint": null,
+          "rgm": "data/art/armies/british/structures/base_fwd_hq/base_fwd_hq.rgm",
+          "rgm_bytes": 1536802,
+          "spawn_squads": []
+        },
+        "t4": null
+      },
+      "commanders": [
+        {
+          "path": "attrib/commander/british/british_artillery_company.rgd",
+          "pbgid": 91186,
+          "name_id": 11085018,
+          "name": "Royal Artillery Regiment",
+          "icon": "Icons_commander_portrait_british_commander_05",
+          "icon_secondary": "Icons_commander_portrait_british_commander_05_large",
+          "ui_position": 0,
+          "store_item": "british_artillery_company",
+          "abilities": [
+            {
+              "name": "early_warning",
+              "path": "attrib/commander_ability/british/commander/ability/early_warning.rgd"
+            },
+            {
+              "name": "direct_barrage",
+              "path": "attrib/commander_ability/british/commander/ability/direct_barrage.rgd"
+            },
+            {
+              "name": "observation_valentine",
+              "path": "attrib/commander_ability/british/commander/ability/observation_valentine.rgd"
+            },
+            {
+              "name": "sexton_dispatch",
+              "path": "attrib/commander_ability/british/commander/ability/sexton_dispatch.rgd"
+            },
+            {
+              "name": "overwatch",
+              "path": "attrib/commander_ability/british/commander/ability/overwatch.rgd"
+            }
+          ]
+        },
+        {
+          "path": "attrib/commander/british/british_commando_company.rgd",
+          "pbgid": 91185,
+          "name_id": 11085017,
+          "name": "Commando Regiment",
+          "icon": "Icons_commander_portrait_british_commander_01",
+          "icon_secondary": "Icons_commander_portrait_british_commander_01_large",
+          "ui_position": 0,
+          "store_item": "british_commando_company",
+          "abilities": [
+            {
+              "name": "mortar_artillery",
+              "path": "attrib/commander_ability/british/commander/ability/mortar_artillery.rgd"
+            },
+            {
+              "name": "glider_commandos_only",
+              "path": "attrib/commander_ability/british/commander/ability/glider_commandos_only.rgd"
+            },
+            {
+              "name": "smoke_assault",
+              "path": "attrib/commander_ability/british/commander/ability/smoke_assault.rgd"
+            },
+            {
+              "name": "assault",
+              "path": "attrib/commander_ability/british/commander/ability/assault.rgd"
+            },
+            {
+              "name": "allied_strategic_bombing",
+              "path": "attrib/commander_ability/british/commander/ability/allied_strategic_bombing.rgd"
+            }
+          ]
+        },
+        {
+          "path": "attrib/commander/british/british_engineer_company.rgd",
+          "pbgid": 91187,
+          "name_id": 11085019,
+          "name": "Royal Engineer Regiment",
+          "icon": "Icons_commander_portrait_british_commander_04",
+          "icon_secondary": "Icons_commander_portrait_british_commander_04_large",
+          "ui_position": 0,
+          "store_item": "british_engineer_company",
+          "abilities": [
+            {
+              "name": "churchill_avre",
+              "path": "attrib/commander_ability/british/commander/ability/churchill_avre.rgd"
+            },
+            {
+              "name": "field_recovery",
+              "path": "attrib/commander_ability/british/commander/ability/field_recovery.rgd"
+            },
+            {
+              "name": "mortar_fire_artillery",
+              "path": "attrib/commander_ability/british/commander/ability/mortar_fire_artillery.rgd"
+            },
+            {
+              "name": "command_vehicle",
+              "path": "attrib/commander_ability/british/commander/passive/command_vehicle.rgd"
+            },
+            {
+              "name": "crew_repair",
+              "path": "attrib/commander_ability/british/commander/ability/crew_repair.rgd"
+            }
+          ]
+        }
+      ],
+      "audio": {
+        "weapon_smf_directories": [
+          {
+            "path": "data/sound/wav/weapons/british/boys_at_rifle",
+            "smf_count": 5,
+            "sample": "data/sound/wav/weapons/british/boys_at_rifle/boys_at_rifle_mech_01.smf"
+          },
+          {
+            "path": "data/sound/wav/weapons/british/bren_mg",
+            "smf_count": 6,
+            "sample": "data/sound/wav/weapons/british/bren_mg/uk_bren_120ms_lp_1.smf"
+          },
+          {
+            "path": "data/sound/wav/weapons/british/enfield_rifle",
+            "smf_count": 5,
+            "sample": "data/sound/wav/weapons/british/enfield_rifle/lee_enfield_rifle_fire_01.smf"
+          },
+          {
+            "path": "data/sound/wav/weapons/british/enfield_sniper_rifle",
+            "smf_count": 3,
+            "sample": "data/sound/wav/weapons/british/enfield_sniper_rifle/lee_enfield_sniper_rifle_fire_01.smf"
+          },
+          {
+            "path": "data/sound/wav/weapons/british/piat_at_gun",
+            "smf_count": 8,
+            "sample": "data/sound/wav/weapons/british/piat_at_gun/piat_fire_01.smf"
+          },
+          {
+            "path": "data/sound/wav/weapons/british/sten_gun",
+            "smf_count": 17,
+            "sample": "data/sound/wav/weapons/british/sten_gun/sten_fire_01.smf"
+          },
+          {
+            "path": "data/sound/wav/weapons/british/vickers_mg",
+            "smf_count": 28,
+            "sample": "data/sound/wav/weapons/british/vickers_mg/uk_vickers_120ms_lp_1.smf"
+          }
+        ],
+        "speech": {
+          "order_confirmation": {
+            "path": "data/sound/wav/speech/xp2/gameplay",
+            "directory_name": "gameplay",
+            "smf_count": 3802,
+            "sample": "data/sound/wav/speech/xp2/gameplay/commando/cb_com_akn_cplgen_lt_s_11086621.smf",
+            "speakers": [
+              {
+                "directory_name": "commando",
+                "smf_count": 363,
+                "sample": "data/sound/wav/speech/xp2/gameplay/commando/cb_com_akn_cplgen_lt_s_11086621.smf"
+              },
+              {
+                "directory_name": "direct_weapon_crew",
+                "smf_count": 276,
+                "sample": "data/sound/wav/speech/xp2/gameplay/direct_weapon_crew/cb_wdc_akn_cplgen_lt_s_11089354.smf"
+              },
+              {
+                "directory_name": "heavy_tank",
+                "smf_count": 226,
+                "sample": "data/sound/wav/speech/xp2/gameplay/heavy_tank/cb_htk_akn_cplgen_lt_s_11088825.smf"
+              },
+              {
+                "directory_name": "indirect_weapon_crew",
+                "smf_count": 232,
+                "sample": "data/sound/wav/speech/xp2/gameplay/indirect_weapon_crew/cb_wic_akn_cplgen_lt_s_11089077.smf"
+              },
+              {
+                "directory_name": "intel",
+                "smf_count": 168,
+                "sample": "data/sound/wav/speech/xp2/gameplay/intel/cb_int_akn_cplgen_nt_s_11088147.smf"
+              },
+              {
+                "directory_name": "light_vehicle",
+                "smf_count": 233,
+                "sample": "data/sound/wav/speech/xp2/gameplay/light_vehicle/cb_lvh_akn_cplgen_lt_s_11088353.smf"
+              },
+              {
+                "directory_name": "medic",
+                "smf_count": 417,
+                "sample": "data/sound/wav/speech/xp2/gameplay/medic/cb_med_akn_cplgen_lt_s_11087016.smf"
+              },
+              {
+                "directory_name": "medium_tank",
+                "smf_count": 226,
+                "sample": "data/sound/wav/speech/xp2/gameplay/medium_tank/cb_mtk_akn_cplgen_lt_s_11088599.smf"
+              },
+              {
+                "directory_name": "officer",
+                "smf_count": 417,
+                "sample": "data/sound/wav/speech/xp2/gameplay/officer/cb_ofc_akn_cplgen_lt_s_11087465.smf"
+              },
+              {
+                "directory_name": "sapper",
+                "smf_count": 471,
+                "sample": "data/sound/wav/speech/xp2/gameplay/sapper/cb_eng_abt_cuwgen_lt_s_11086050.smf"
+              },
+              {
+                "directory_name": "sniper",
+                "smf_count": 312,
+                "sample": "data/sound/wav/speech/xp2/gameplay/sniper/cb_sni_abt_hfigen_nt_s_11087772.smf"
+              },
+              {
+                "directory_name": "tommy",
+                "smf_count": 461,
+                "sample": "data/sound/wav/speech/xp2/gameplay/tommy/cb_tom_abt_mlsgen_lt_s_11089476.smf"
+              }
+            ],
+            "note": "UK Forces gameplay order lines are per-speaker SMF folders directly under xp2/gameplay. No order_confirmation or event_confirmation directory exists for this faction."
+          },
+          "announcer": {
+            "path": "data/sound/wav/speech/xp2/gameplay/intel",
+            "directory_name": "intel",
+            "speaker_code": "int",
+            "smf_count": 168,
+            "sample": "data/sound/wav/speech/xp2/gameplay/intel/cb_int_akn_cplgen_nt_s_11088147.smf",
+            "additional": {
+              "path": "data/sound/wav/speech/xp2/gameplay_session_2/intel",
+              "smf_count": 244,
+              "sample": "data/sound/wav/speech/xp2/gameplay_session_2/intel/cb_int_apl_aacgen_nt_s_11094021.smf"
+            }
+          }
+        }
+      }
+    }
+  }
+}

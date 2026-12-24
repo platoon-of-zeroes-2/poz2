@@ -1,0 +1,2283 @@
+-- SCAR audit for a Company of Heroes 2 -dev skirmish.
+--
+-- Paste this into the console (Ctrl+Shift+~ or Alt+Shift+~). On Linux the
+-- game sees the disk through Proton's Z: drive:
+--
+--   g_poz2_capture_root = "Z:/<capture root>/retail"
+--   dofile("Z:/<checkout>/tools/retail-runner/scar_auto_audit.scar")
+--
+-- run_retail_audit.sh prints that line with the real paths filled in. Without
+-- g_poz2_capture_root the shot handshake and audit requests stay off.
+--
+-- The file runs Audit_RunAll() when a match is already going. It logs
+-- POZ2_AUDIT_JSON:{...} lines, which CoH2 writes to warnings.log, and
+-- POZ2_SHOT_READY:<filename> when the camera is sitting on a labeled pose.
+-- Audit_NextShot() skips the current wait. Audit_RunAll() starts the pass.
+--
+-- Blueprint stems are the retail multiplayer filenames (no path). A missing
+-- blueprint is logged and skipped. The script does not replace the win condition.
+
+g_poz2_audit = g_poz2_audit or {}
+
+local A = g_poz2_audit
+local NULL = {}
+local ARRAY = {}
+local SHOT_HOLD = 8
+local HEIGHT_SAMPLES = { -140, -70, 0, 70, 140 }
+local ACK_PATHS = {}
+local REQUEST_PATHS = {}
+do
+    local capture_root = g_poz2_capture_root
+    if type(capture_root) == "string" and capture_root ~= "" then
+        local roots = { capture_root }
+        if string.sub(capture_root, 1, 2) == "Z:" then
+            roots[2] = string.sub(capture_root, 3)
+        end
+        for i = 1, #roots do
+            ACK_PATHS[i] = roots[i] .. "/shot_ack.txt"
+            REQUEST_PATHS[i] = roots[i] .. "/audit_request.lua"
+        end
+    end
+end
+
+local function say(message)
+    print("[poz2 audit] " .. tostring(message))
+end
+
+local function escape_json(text)
+    local out = {}
+    local i = 1
+    local n = string.len(text)
+    while i <= n do
+        local ch = string.sub(text, i, i)
+        local byte = string.byte(ch)
+        if ch == '"' then
+            out[#out + 1] = '\\"'
+        elseif ch == "\\" then
+            out[#out + 1] = "\\\\"
+        elseif ch == "\n" then
+            out[#out + 1] = "\\n"
+        elseif ch == "\r" then
+            out[#out + 1] = "\\r"
+        elseif ch == "\t" then
+            out[#out + 1] = "\\t"
+        elseif byte < 32 then
+            out[#out + 1] = string.format("\\u%04x", byte)
+        else
+            out[#out + 1] = ch
+        end
+        i = i + 1
+    end
+    return table.concat(out)
+end
+
+local function is_array(value)
+    if getmetatable(value) == ARRAY then
+        return true
+    end
+    local count = 0
+    local max_index = 0
+    for key, _ in pairs(value) do
+        if type(key) ~= "number" or key < 1 or key ~= math.floor(key) then
+            return false
+        end
+        if key > max_index then
+            max_index = key
+        end
+        count = count + 1
+    end
+    if count == 0 then
+        return false
+    end
+    return count == max_index
+end
+
+local function round4(n)
+    if n >= 0 then
+        return math.floor(n * 10000 + 0.5) / 10000
+    end
+    return -math.floor(-n * 10000 + 0.5) / 10000
+end
+
+local encode
+encode = function(value)
+    if value == NULL then
+        return "null"
+    end
+    local kind = type(value)
+    if kind == "nil" then
+        return "null"
+    end
+    if kind == "boolean" then
+        if value then
+            return "true"
+        end
+        return "false"
+    end
+    if kind == "number" then
+        if value ~= value or value == math.huge or value == -math.huge then
+            return "null"
+        end
+        if value == math.floor(value) and math.abs(value) < 1e14 then
+            return string.format("%.0f", value)
+        end
+        return string.format("%.4f", value)
+    end
+    if kind == "string" then
+        return '"' .. escape_json(value) .. '"'
+    end
+    if kind == "table" then
+        if is_array(value) then
+            local parts = {}
+            local i = 1
+            while value[i] ~= nil do
+                parts[i] = encode(value[i])
+                i = i + 1
+            end
+            return "[" .. table.concat(parts, ",") .. "]"
+        end
+        local parts = {}
+        for key, item in pairs(value) do
+            if type(key) == "string" then
+                parts[#parts + 1] = '"' .. escape_json(key) .. '":' .. encode(item)
+            end
+        end
+        return "{" .. table.concat(parts, ",") .. "}"
+    end
+    return '"' .. escape_json(tostring(value)) .. '"'
+end
+
+local function as_array(list)
+    return setmetatable(list, ARRAY)
+end
+
+local function jnum(value)
+    if type(value) ~= "number" then
+        return NULL
+    end
+    return round4(value)
+end
+
+local function audit_log(record)
+    if type(record) ~= "table" then
+        return
+    end
+    print("POZ2_AUDIT_JSON:" .. encode(record))
+end
+
+local function read_clock()
+    if type(World_GetGameTime) == "function" then
+        local ok, value = pcall(World_GetGameTime)
+        if ok and type(value) == "number" then
+            A.used_game_time = true
+            return value
+        end
+    end
+    A.clock = (A.clock or 0) + 0.5
+    return A.clock
+end
+
+local function pos_xyz(pos)
+    if pos == nil then
+        return nil, nil, nil
+    end
+    local function field(name)
+        local ok, value = pcall(function()
+            return pos[name]
+        end)
+        if ok and type(value) == "number" then
+            return value
+        end
+        return nil
+    end
+    return field("x"), field("y"), field("z")
+end
+
+local function scar_pos(x, z)
+    local y = 0
+    if type(World_GetHeightAt) == "function" then
+        local ok, height = pcall(World_GetHeightAt, x, z)
+        if ok and type(height) == "number" then
+            y = height
+        end
+    end
+    if type(Util_ScarPos) == "function" then
+        local ok, pos = pcall(Util_ScarPos, x, z, y)
+        if ok and pos ~= nil then
+            return pos
+        end
+    end
+    if type(World_Pos) == "function" then
+        local ok, pos = pcall(World_Pos, x, y, z)
+        if ok and pos ~= nil then
+            return pos
+        end
+    end
+    return nil
+end
+
+local function moved(origin, dx, dz)
+    local x, _, z = pos_xyz(origin)
+    if x == nil or z == nil then
+        return origin
+    end
+    return scar_pos(x + dx, z + dz)
+end
+
+local function dist_xz(a, b)
+    local ax, _, az = pos_xyz(a)
+    local bx, _, bz = pos_xyz(b)
+    if ax == nil or az == nil or bx == nil or bz == nil then
+        return nil
+    end
+    local dx = ax - bx
+    local dz = az - bz
+    return math.sqrt(dx * dx + dz * dz)
+end
+
+local function call_ok(fn, ...)
+    if type(fn) ~= "function" then
+        return false
+    end
+    return pcall(fn, ...)
+end
+
+local function each_player(fn)
+    if type(World_GetPlayerCount) ~= "function" or type(World_GetPlayerAt) ~= "function" then
+        return
+    end
+    local ok, count = pcall(World_GetPlayerCount)
+    if not ok or type(count) ~= "number" then
+        return
+    end
+    local i = 1
+    while i <= count do
+        local ok_player, player = pcall(World_GetPlayerAt, i)
+        if ok_player and player ~= nil then
+            fn(player, i)
+        end
+        i = i + 1
+    end
+end
+
+local function player_is_human(player)
+    if type(Player_IsHuman) ~= "function" then
+        return false
+    end
+    local ok, value = pcall(Player_IsHuman, player)
+    return ok and value == true
+end
+
+local function race_name_of(player)
+    if type(Player_GetRaceName) == "function" then
+        local ok, value = pcall(Player_GetRaceName, player)
+        if ok and type(value) == "string" and value ~= "" then
+            return value
+        end
+    end
+    if type(Player_GetRace) == "function" and type(BP_GetName) == "function" then
+        local ok, value = pcall(function()
+            return BP_GetName(Player_GetRace(player))
+        end)
+        if ok and type(value) == "string" and value ~= "" then
+            return value
+        end
+    end
+    return nil
+end
+
+local function kit_from_race(name)
+    if type(name) ~= "string" then
+        return nil
+    end
+    local lower = string.lower(name)
+    if string.find(lower, "west_german", 1, true) or string.find(lower, "okw", 1, true) then
+        return "okw"
+    end
+    if string.find(lower, "german", 1, true) or string.find(lower, "ostheer", 1, true) then
+        return "german"
+    end
+    if string.find(lower, "soviet", 1, true) then
+        return "soviet"
+    end
+    if string.find(lower, "aef", 1, true) or string.find(lower, "usf", 1, true) or string.find(lower, "american", 1, true) then
+        return "usf"
+    end
+    if string.find(lower, "brit", 1, true) then
+        return "british"
+    end
+    return nil
+end
+
+local KIT_CODE = {
+    soviet = "soviet",
+    german = "german",
+    usf = "aef",
+    okw = "west_german",
+    british = "british",
+}
+
+local REQUEST_KIT = {
+    soviet = "soviet",
+    german = "german",
+    aef = "usf",
+    usf = "usf",
+    west_german = "okw",
+    okw = "okw",
+    british = "british",
+    all = "all",
+}
+
+local function load_request()
+    local i = 1
+    while REQUEST_PATHS[i] ~= nil do
+        if type(dofile) == "function" then
+            local ok = pcall(dofile, REQUEST_PATHS[i])
+            if ok and type(g_poz2_audit_faction_request) == "string" then
+                return string.lower(g_poz2_audit_faction_request)
+            end
+        end
+        i = i + 1
+    end
+    return nil
+end
+
+local function fresh_group(kind, prefix)
+    A.group_seq = (A.group_seq or 0) + 1
+    local name = "poz2_audit_" .. prefix .. "_" .. tostring(A.group_seq)
+    local group = nil
+    if kind == "entity" and type(EGroup_CreateIfNotFound) == "function" then
+        local ok, value = pcall(EGroup_CreateIfNotFound, name)
+        if ok then
+            group = value
+        end
+        if group ~= nil and type(EGroup_Clear) == "function" then
+            pcall(EGroup_Clear, group)
+        end
+    elseif type(SGroup_CreateIfNotFound) == "function" then
+        local ok, value = pcall(SGroup_CreateIfNotFound, name)
+        if ok then
+            group = value
+        end
+        if group ~= nil and type(SGroup_Clear) == "function" then
+            pcall(SGroup_Clear, group)
+        end
+    end
+    return group, name
+end
+
+local function remember_squad(group)
+    if group == nil then
+        return
+    end
+    if A.squad_master == nil and type(SGroup_CreateIfNotFound) == "function" then
+        local ok, value = pcall(SGroup_CreateIfNotFound, "poz2_audit_all_squads")
+        if ok then
+            A.squad_master = value
+        end
+    end
+    if A.squad_master ~= nil and type(SGroup_AddGroup) == "function" then
+        pcall(SGroup_AddGroup, A.squad_master, group)
+    end
+end
+
+local function weapon_names(squad)
+    local names = {}
+    if squad ~= nil and type(Squad_GetSlotItemsTable) == "function" then
+        pcall(function()
+            local items = Squad_GetSlotItemsTable(squad)
+            if type(items) ~= "table" then
+                return
+            end
+            for _, item in pairs(items) do
+                local name = nil
+                if type(item) == "string" then
+                    name = item
+                elseif type(item) == "table" and type(item.name) == "string" then
+                    name = item.name
+                elseif type(BP_GetName) == "function" then
+                    local ok_name, value = pcall(BP_GetName, item)
+                    if ok_name and type(value) == "string" then
+                        name = value
+                    end
+                end
+                if name ~= nil and name ~= "" then
+                    names[#names + 1] = name
+                end
+            end
+        end)
+    end
+    return as_array(names)
+end
+
+local function member_count(group, squad)
+    if group ~= nil and type(SGroup_TotalMembersCount) == "function" then
+        local ok, value = pcall(SGroup_TotalMembersCount, group)
+        if ok and type(value) == "number" then
+            return value
+        end
+    end
+    if squad ~= nil and type(Squad_Count) == "function" then
+        local ok, value = pcall(Squad_Count, squad)
+        if ok and type(value) == "number" then
+            return value
+        end
+    end
+    return nil
+end
+
+local function squad_numbers(squad)
+    local hp, hp_max = nil, nil
+    if squad ~= nil and type(Squad_GetHealth) == "function" then
+        local ok, value = pcall(Squad_GetHealth, squad)
+        if ok and type(value) == "number" then
+            hp = value
+        end
+    end
+    if squad ~= nil and type(Squad_GetHealthMax) == "function" then
+        local ok, value = pcall(Squad_GetHealthMax, squad)
+        if ok and type(value) == "number" then
+            hp_max = value
+        end
+    end
+    return hp, hp_max
+end
+
+local function live_squad_name(squad, fallback)
+    if squad ~= nil and type(Squad_GetBlueprint) == "function" and type(BP_GetName) == "function" then
+        local ok, bp = pcall(Squad_GetBlueprint, squad)
+        if ok and bp ~= nil then
+            local ok_name, name = pcall(BP_GetName, bp)
+            if ok_name and type(name) == "string" and name ~= "" then
+                return name
+            end
+        end
+    end
+    return fallback
+end
+
+local function squad_position(squad, group)
+    if squad ~= nil and type(Squad_GetPosition) == "function" then
+        local ok, pos = pcall(Squad_GetPosition, squad)
+        if ok and pos ~= nil then
+            return pos
+        end
+    end
+    if group ~= nil and type(SGroup_GetPosition) == "function" then
+        local ok, pos = pcall(SGroup_GetPosition, group)
+        if ok and pos ~= nil then
+            return pos
+        end
+    end
+    return nil
+end
+
+local function first_squad(group)
+    if group == nil or type(SGroup_GetSpawnedSquadAt) ~= "function" then
+        return nil
+    end
+    local ok, squad = pcall(SGroup_GetSpawnedSquadAt, group, 1)
+    if ok then
+        return squad
+    end
+    return nil
+end
+
+local function describe_squad(group, squad, key, blueprint, faction)
+    if squad == nil then
+        squad = first_squad(group)
+    end
+    local hp, hp_max = squad_numbers(squad)
+    local pos = squad_position(squad, group)
+    local x, y, z = pos_xyz(pos)
+    return {
+        phase = "spawn",
+        kind = "squad",
+        key = key,
+        faction = faction,
+        blueprint = blueprint,
+        live_blueprint = live_squad_name(squad, blueprint),
+        models = jnum(member_count(group, squad)),
+        hp = jnum(hp),
+        hp_max = jnum(hp_max),
+        weapons = weapon_names(squad),
+        x = jnum(x),
+        y = jnum(y),
+        z = jnum(z),
+    }
+end
+
+local function protect_group(group, combat)
+    if group == nil or combat then
+        return
+    end
+    if type(SGroup_SetInvulnerable) == "function" then
+        pcall(SGroup_SetInvulnerable, group, true)
+    end
+    if type(Ceasefire_AddSGroup) == "function" then
+        pcall(Ceasefire_AddSGroup, group)
+    end
+end
+
+-- Live probes must still be shot at. Invulnerability stops the squad from dying
+-- before a pin or a capture; ceasefire would stop the MG42 from firing.
+local function keep_alive(group)
+    if group ~= nil and type(SGroup_SetInvulnerable) == "function" then
+        local ok = pcall(SGroup_SetInvulnerable, group, true)
+        return ok == true
+    end
+    return false
+end
+
+local function spawn_squad(player, key, blueprint, pos, toward, fallback_count, faction, combat)
+    if pos == nil or type(BP_GetSquadBlueprint) ~= "function" or type(Squad_CreateAndSpawnToward) ~= "function" then
+        audit_log({
+            phase = "spawn",
+            status = "no_api",
+            kind = "squad",
+            key = key,
+            faction = faction,
+            blueprint = blueprint,
+        })
+        return nil, nil
+    end
+    local ok_bp, sbp = pcall(BP_GetSquadBlueprint, blueprint)
+    if not ok_bp or sbp == nil then
+        audit_log({
+            phase = "spawn",
+            status = "missing_blueprint",
+            kind = "squad",
+            key = key,
+            faction = faction,
+            blueprint = blueprint,
+        })
+        return nil, nil
+    end
+    local group = fresh_group("squad", key or blueprint)
+    local face = toward or pos
+    local ok_sq, squad = pcall(Squad_CreateAndSpawnToward, sbp, player, 0, pos, face)
+    local used_fallback = false
+    if (not ok_sq or squad == nil) and type(fallback_count) == "number" and fallback_count > 0 then
+        ok_sq, squad = pcall(Squad_CreateAndSpawnToward, sbp, player, fallback_count, pos, face)
+        used_fallback = ok_sq and squad ~= nil
+    end
+    if not ok_sq or squad == nil then
+        audit_log({
+            phase = "spawn",
+            status = "spawn_failed",
+            kind = "squad",
+            key = key,
+            faction = faction,
+            blueprint = blueprint,
+        })
+        return nil, nil
+    end
+    if group ~= nil and type(SGroup_Add) == "function" then
+        pcall(SGroup_Add, group, squad)
+    end
+    local models = member_count(group, squad)
+    if (models == nil or models < 1) and type(fallback_count) == "number" and fallback_count > 0 and not used_fallback then
+        if type(Squad_Destroy) == "function" then
+            pcall(Squad_Destroy, squad)
+        end
+        if group ~= nil and type(SGroup_Clear) == "function" then
+            pcall(SGroup_Clear, group)
+        end
+        local ok_retry, squad_retry = pcall(Squad_CreateAndSpawnToward, sbp, player, fallback_count, pos, face)
+        if ok_retry and squad_retry ~= nil then
+            squad = squad_retry
+            used_fallback = true
+            if group ~= nil and type(SGroup_Add) == "function" then
+                pcall(SGroup_Add, group, squad)
+            end
+        end
+    end
+    protect_group(group, combat)
+    remember_squad(group)
+    local record = describe_squad(group, squad, key, blueprint, faction)
+    record.status = "ok"
+    if used_fallback then
+        record.used_fallback_count = fallback_count
+    end
+    audit_log(record)
+    A.look = A.look or {}
+    A.look[key] = { group = group, pos = pos, kind = "squad" }
+    return group, squad
+end
+
+local function spawn_entity(player, key, blueprint, pos, faction)
+    if pos == nil or type(BP_GetEntityBlueprint) ~= "function" or type(Entity_Create) ~= "function" then
+        audit_log({
+            phase = "spawn",
+            status = "no_api",
+            kind = "entity",
+            key = key,
+            faction = faction,
+            blueprint = blueprint,
+        })
+        return nil
+    end
+    local ok_bp, ebp = pcall(BP_GetEntityBlueprint, blueprint)
+    if not ok_bp or ebp == nil then
+        audit_log({
+            phase = "spawn",
+            status = "missing_blueprint",
+            kind = "entity",
+            key = key,
+            faction = faction,
+            blueprint = blueprint,
+        })
+        return nil
+    end
+    local ok_en, entity = pcall(Entity_Create, ebp, player, pos, pos)
+    if not ok_en or entity == nil then
+        audit_log({
+            phase = "spawn",
+            status = "spawn_failed",
+            kind = "entity",
+            key = key,
+            faction = faction,
+            blueprint = blueprint,
+        })
+        return nil
+    end
+    if type(Entity_Spawn) == "function" then
+        pcall(Entity_Spawn, entity)
+    end
+    if type(Entity_ForceConstruct) == "function" then
+        pcall(Entity_ForceConstruct, entity)
+    end
+    local group = fresh_group("entity", key or blueprint)
+    if group ~= nil and type(EGroup_Add) == "function" then
+        pcall(EGroup_Add, group, entity)
+    end
+    if group ~= nil and type(EGroup_SetInvulnerable) == "function" then
+        pcall(EGroup_SetInvulnerable, group, true)
+    end
+    local live = blueprint
+    if type(Entity_GetBlueprint) == "function" and type(BP_GetName) == "function" then
+        local ok_live, bp = pcall(Entity_GetBlueprint, entity)
+        if ok_live and bp ~= nil then
+            local ok_name, name = pcall(BP_GetName, bp)
+            if ok_name and type(name) == "string" and name ~= "" then
+                live = name
+            end
+        end
+    end
+    local hp, hp_max = nil, nil
+    if type(Entity_GetHealth) == "function" then
+        local ok, value = pcall(Entity_GetHealth, entity)
+        if ok and type(value) == "number" then
+            hp = value
+        end
+    end
+    if type(Entity_GetHealthMax) == "function" then
+        local ok, value = pcall(Entity_GetHealthMax, entity)
+        if ok and type(value) == "number" then
+            hp_max = value
+        end
+    end
+    local epos = pos
+    if type(Entity_GetPosition) == "function" then
+        local ok, value = pcall(Entity_GetPosition, entity)
+        if ok and value ~= nil then
+            epos = value
+        end
+    end
+    local x, y, z = pos_xyz(epos)
+    audit_log({
+        phase = "spawn",
+        status = "ok",
+        kind = "entity",
+        key = key,
+        faction = faction,
+        blueprint = blueprint,
+        live_blueprint = live,
+        hp = jnum(hp),
+        hp_max = jnum(hp_max),
+        x = jnum(x),
+        y = jnum(y),
+        z = jnum(z),
+    })
+    A.look = A.look or {}
+    A.look[key] = { group = group, pos = epos, kind = "entity" }
+    return entity
+end
+
+local function apply_upgrade(entity, blueprint, faction, label)
+    local record = {
+        phase = "upgrade",
+        faction = faction,
+        blueprint = blueprint,
+        label = label,
+    }
+    if type(BP_GetUpgradeBlueprint) ~= "function" then
+        record.status = "no_api"
+        audit_log(record)
+        return
+    end
+    local ok_bp, ubp = pcall(BP_GetUpgradeBlueprint, blueprint)
+    if not ok_bp or ubp == nil then
+        record.status = "missing_blueprint"
+        audit_log(record)
+        return
+    end
+    local applied = false
+    local how = nil
+    if entity ~= nil and type(Entity_ApplyUpgrade) == "function" then
+        local ok = pcall(Entity_ApplyUpgrade, entity, ubp)
+        applied = ok
+        how = "Entity_ApplyUpgrade"
+    end
+    if not applied and entity ~= nil and type(Entity_InstantUpgrade) == "function" then
+        local ok = pcall(Entity_InstantUpgrade, entity, ubp)
+        applied = ok
+        how = "Entity_InstantUpgrade"
+    end
+    record.status = applied and "applied" or "not_applied"
+    record.how = how
+    audit_log(record)
+end
+
+-- Buildings and squads are the retail multiplayer stems.
+-- OKW truck filenames are not the UI names: heavy_armor_support_mp is the
+-- Battlegroup Headquarters, infantry_support_mp is Schwerer Panzer Headquarters,
+-- and light_armor_support_mp is the Mechanized Regiment Headquarters.
+local KITS = {
+    soviet = {
+        label = "Soviet",
+        buildings = {
+            { "hq", "hq_mp" },
+            { "t1", "barracks_mp" },
+            { "t2", "weapon_support_center_mp" },
+            { "t3", "motorpool_mp" },
+            { "t4", "tank_depot_mp" },
+        },
+        squads = {
+            { "engineers", "combat_engineer_squad_mp", 4 },
+            { "conscripts", "conscript_squad_mp", 6 },
+            { "penals", "penal_battalion_mp", 6 },
+            { "guards", "guards_troops_mp", 6 },
+            { "m3a1", "m3a1_scout_car_squad_mp", 1 },
+            { "t70", "t-70m_mp", 1 },
+            { "katyusha", "katyusha_bm-13n_squad_mp", 1 },
+        },
+        entities = {},
+        upgrades = {},
+    },
+    german = {
+        label = "Wehrmacht",
+        buildings = {
+            { "hq", "german_hq_mp" },
+            { "t1", "bereich_festung_mp" },
+            { "t2", "dolch_aktionen_mp" },
+            { "t3", "hintere_panzerwerk_mp" },
+            { "t4", "schweres_kriegswerk_mp" },
+        },
+        squads = {
+            { "pioneers", "pioneer_squad_mp", 4 },
+            { "grenadiers", "grenadier_squad_mp", 4 },
+            { "mg42", "mg42_heavy_machine_gun_squad_mp", 4 },
+            { "pak40", "pak40_75mm_at_gun_squad_mp", 4 },
+        },
+        entities = {
+            { "slit_trench", "slit_trench_german_mp" },
+        },
+        upgrades = {},
+    },
+    usf = {
+        label = "US Forces",
+        buildings = {
+            { "hq", "rifle_command_mp" },
+            { "platoon", "armored_rifle_command_mp" },
+            { "company", "company_weapons_pool_mp" },
+            { "battalion", "armor_command_mp" },
+        },
+        squads = {
+            { "riflemen", "riflemen_squad_mp", 5 },
+            { "ambulance", "dodge_wc51_ambulance_squad_mp", 1 },
+            { "stuart", "m5a1_stuart_squad_mp", 1 },
+            { "sherman", "m4a3_sherman_squad_mp", 1 },
+        },
+        entities = {},
+        upgrades = {
+            { "weapon_rack_upgrade_mp", "Weapon Rack Unlock" },
+        },
+    },
+    okw = {
+        label = "OKW",
+        buildings = {
+            { "hq", "west_german_hq_mp" },
+            { "battlegroup", "heavy_armor_support_mp" },
+            { "mechanized", "light_armor_support_mp" },
+            { "schwerer", "infantry_support_mp" },
+        },
+        squads = {
+            { "sturmpioneers", "assault_pioneer_squad_mp", 4 },
+            { "volks", "volksgrenadier_squad_mp", 5 },
+            { "sws", "sws_halftrack_squad_mp", 1 },
+        },
+        entities = {
+            { "slit_trench", "slit_trench_german_mp" },
+        },
+        upgrades = {},
+    },
+    british = {
+        label = "British",
+        buildings = {
+            { "hq", "british_hq_truck_mp" },
+            { "platoon", "british_building_1_mp" },
+            { "company", "british_building_2_mp" },
+        },
+        squads = {
+            { "sappers", "sapper_squad_mp", 3 },
+            { "tommies", "tommy_squad_mp", 4 },
+            { "bofors", "brit_bofors_40mm_autocannon_squad_mp", 4 },
+            { "seventeen", "brit_17_pounder_at_gun_squad_mp", 4 },
+            { "bren_rack", "brit_bren_lmg_weapon_rack_ui_fake_mp", 1 },
+            { "piat_rack", "brit_piat_launcher_weapon_rack_ui_fake_mp", 1 },
+        },
+        entities = {
+            { "bofors_emplacement", "brit_bofors_40mm_autocannon_mp" },
+            { "slit_trench", "slit_trench_sapper_mp" },
+        },
+        upgrades = {
+            { "weapon_rack_unlock_mp", "Research Weapon Racks" },
+        },
+    },
+}
+
+local RIFLE = {
+    soviet = { "probe_rifles", "conscript_squad_mp", 6 },
+    german = { "probe_rifles", "grenadier_squad_mp", 4 },
+    usf = { "probe_rifles", "riflemen_squad_mp", 5 },
+    okw = { "probe_rifles", "volksgrenadier_squad_mp", 5 },
+    british = { "probe_rifles", "tommy_squad_mp", 4 },
+}
+
+local function anchor_for(player)
+    if type(Player_GetStartingPosition) == "function" then
+        local ok, pos = pcall(Player_GetStartingPosition, player)
+        if ok and pos ~= nil then
+            return pos
+        end
+    end
+    if type(Player_GetSquads) == "function" and type(SGroup_GetPosition) == "function" then
+        local ok, owned = pcall(Player_GetSquads, player)
+        if ok and owned ~= nil then
+            local ok_pos, pos = pcall(SGroup_GetPosition, owned)
+            if ok_pos and pos ~= nil then
+                return pos
+            end
+        end
+    end
+    if player_is_human(player) and type(Camera_GetTargetPos) == "function" then
+        local ok, pos = pcall(Camera_GetTargetPos)
+        if ok and pos ~= nil then
+            return pos
+        end
+    end
+    return scar_pos(0, 0)
+end
+
+local function quiet_ai(player)
+    if player_is_human(player) then
+        return
+    end
+    call_ok(Player_EnableAI, player, false)
+    call_ok(CPU_EnableAI, player, false)
+    call_ok(AI_Enable, player, false)
+end
+
+local function grant_resources(player, index)
+    if RT_Manpower ~= nil then
+        call_ok(Player_SetResource, player, RT_Manpower, 50000)
+    end
+    if RT_Munition ~= nil then
+        call_ok(Player_SetResource, player, RT_Munition, 50000)
+    end
+    if RT_Fuel ~= nil then
+        call_ok(Player_SetResource, player, RT_Fuel, 50000)
+    end
+    if RT_Command ~= nil then
+        call_ok(Player_SetResource, player, RT_Command, 100)
+    elseif RT_Action ~= nil then
+        call_ok(Player_SetResource, player, RT_Action, 100)
+    end
+    call_ok(Player_SetPopCapOverride, player, 500)
+    say("Resources set for player " .. tostring(index))
+end
+
+local function squad_rows(player, group)
+    local rows = {}
+    if group == nil or type(SGroup_Count) ~= "function" or type(SGroup_GetSpawnedSquadAt) ~= "function" then
+        return as_array(rows)
+    end
+    local ok_n, count = pcall(SGroup_Count, group)
+    if not ok_n or type(count) ~= "number" then
+        return as_array(rows)
+    end
+    local i = 1
+    while i <= count do
+        local ok_sq, squad = pcall(SGroup_GetSpawnedSquadAt, group, i)
+        if ok_sq and squad ~= nil then
+            local one = fresh_group("squad", "start")
+            if one ~= nil and type(SGroup_Add) == "function" then
+                pcall(SGroup_Add, one, squad)
+            end
+            local described = describe_squad(one, squad, "starting", nil, A.player_code)
+            described.phase = "start_squad"
+            described.player = A.human_index
+            rows[#rows + 1] = described
+            audit_log(described)
+        end
+        i = i + 1
+    end
+    return as_array(rows)
+end
+
+local function starting_buildings(player)
+    local rows = {}
+    local group = fresh_group("entity", "start_buildings")
+    local how = nil
+    if group ~= nil and type(Player_GetBuildings) == "function" then
+        if pcall(Player_GetBuildings, player, group) then
+            how = "Player_GetBuildings"
+        end
+    end
+    if how == nil and type(Util_CollectPlayerBase) == "function" then
+        pcall(Util_CollectPlayerBase)
+        how = "Util_CollectPlayerBase"
+    end
+    if group ~= nil and type(EGroup_Count) == "function" and type(EGroup_GetSpawnedEntityAt) == "function" then
+        local ok_n, count = pcall(EGroup_Count, group)
+        if ok_n and type(count) == "number" then
+            local i = 1
+            while i <= count do
+                local ok_en, entity = pcall(EGroup_GetSpawnedEntityAt, group, i)
+                if ok_en and entity ~= nil then
+                    local name = nil
+                    if type(Entity_GetBlueprint) == "function" and type(BP_GetName) == "function" then
+                        local ok_bp, bp = pcall(Entity_GetBlueprint, entity)
+                        if ok_bp and bp ~= nil then
+                            local ok_name, value = pcall(BP_GetName, bp)
+                            if ok_name and type(value) == "string" then
+                                name = value
+                            end
+                        end
+                    end
+                    local hp = nil
+                    if type(Entity_GetHealth) == "function" then
+                        local ok, value = pcall(Entity_GetHealth, entity)
+                        if ok and type(value) == "number" then
+                            hp = value
+                        end
+                    end
+                    local record = {
+                        phase = "start_building",
+                        player = A.human_index,
+                        blueprint = name or NULL,
+                        hp = jnum(hp),
+                        how = how,
+                    }
+                    rows[#rows + 1] = record
+                    audit_log(record)
+                end
+                i = i + 1
+            end
+        end
+    end
+    return as_array(rows), how
+end
+
+local function probe_heights()
+    local logged = 0
+    local i = 1
+    while HEIGHT_SAMPLES[i] ~= nil do
+        local j = 1
+        while HEIGHT_SAMPLES[j] ~= nil do
+            local x = HEIGHT_SAMPLES[i]
+            local z = HEIGHT_SAMPLES[j]
+            local y = NULL
+            local err = nil
+            if type(World_GetHeightAt) ~= "function" then
+                err = "World_GetHeightAt missing"
+            else
+                local ok, height = pcall(World_GetHeightAt, x, z)
+                if ok and type(height) == "number" then
+                    y = round4(height)
+                else
+                    err = tostring(height)
+                end
+            end
+            local record = { phase = "height", x = x, z = z, y = y }
+            if err ~= nil then
+                record.error = err
+            end
+            audit_log(record)
+            logged = logged + 1
+            j = j + 1
+        end
+        i = i + 1
+    end
+    return logged
+end
+
+local function phase_start()
+    local player = A.human
+    local race = nil
+    if player ~= nil then
+        race = race_name_of(player)
+    end
+    A.player_kit = kit_from_race(race) or "soviet"
+    A.player_code = KIT_CODE[A.player_kit] or A.player_kit
+    local request = A.faction_request
+    if request == "all" or request == nil then
+        A.kit = A.player_kit
+    else
+        A.kit = REQUEST_KIT[request] or A.player_kit
+    end
+    if A.kit == "all" then
+        A.kit = A.player_kit
+    end
+    A.faction_code = KIT_CODE[A.kit] or A.player_code
+    local owned = nil
+    if player ~= nil and type(Player_GetSquads) == "function" then
+        local ok, value = pcall(Player_GetSquads, player)
+        if ok then
+            owned = value
+        end
+    end
+    local squads = squad_rows(player, owned)
+    local buildings, building_how = starting_buildings(player)
+    local heights = probe_heights()
+    audit_log({
+        phase = "start",
+        player = A.human_index,
+        race_name = race or NULL,
+        player_faction = A.player_code,
+        showcase_faction = A.faction_code,
+        faction_request = request or NULL,
+        opponent = A.enemy_index or NULL,
+        squad_count = #squads,
+        building_count = #buildings,
+        building_query = building_how or NULL,
+        height_samples = heights,
+        clock = jnum(A.now),
+    })
+    say("Phase 1 logged " .. tostring(heights) .. " height samples for " .. tostring(A.player_code) .. ".")
+end
+
+local function spawn_kit(player, kit_name, extra_z)
+    local kit = KITS[kit_name]
+    if kit == nil then
+        say("Unknown kit " .. tostring(kit_name))
+        return nil
+    end
+    local origin = A.origin or anchor_for(player)
+    local code = KIT_CODE[kit_name] or kit_name
+    say(kit.label .. " lineup")
+    local hq = nil
+    local b = 1
+    while kit.buildings[b] ~= nil do
+        local entry = kit.buildings[b]
+        local pos = moved(origin, 36 + (b - 1) * 26, 20 + extra_z)
+        local key = kit_name .. "_" .. entry[1]
+        local entity = spawn_entity(player, key, entry[2], pos, code)
+        if b == 1 then
+            hq = entity
+        end
+        b = b + 1
+    end
+    local s = 1
+    while kit.squads[s] ~= nil do
+        local entry = kit.squads[s]
+        local pos = moved(origin, 36 + (s - 1) * 14, -6 + extra_z)
+        local key = kit_name .. "_" .. entry[1]
+        spawn_squad(player, key, entry[2], pos, pos, entry[3], code, false)
+        s = s + 1
+    end
+    local e = 1
+    while kit.entities[e] ~= nil do
+        local entry = kit.entities[e]
+        local pos = moved(origin, 36 + (e - 1) * 18, 48 + extra_z)
+        local key = kit_name .. "_" .. entry[1]
+        spawn_entity(player, key, entry[2], pos, code)
+        e = e + 1
+    end
+    local u = 1
+    while kit.upgrades[u] ~= nil do
+        local entry = kit.upgrades[u]
+        apply_upgrade(hq, entry[1], code, entry[2])
+        u = u + 1
+    end
+    return moved(origin, 70, extra_z)
+end
+
+local function phase_showcase()
+    each_player(function(player, index)
+        quiet_ai(player)
+        grant_resources(player, index)
+    end)
+    local kits = { A.kit }
+    if A.faction_request == "all" then
+        kits = { "soviet", "german", "usf", "okw", "british" }
+    end
+    local i = 1
+    local look_pos = A.origin
+    while kits[i] ~= nil do
+        local pos = spawn_kit(A.human, kits[i], (i - 1) * 50)
+        if i == 1 and pos ~= nil then
+            look_pos = pos
+        end
+        i = i + 1
+    end
+    A.lineup_pos = look_pos or A.origin
+end
+
+local function look_at(pos, zoom, declination)
+    if pos ~= nil and type(Camera_MoveTo) == "function" then
+        pcall(Camera_MoveTo, pos, false)
+    end
+    if type(Camera_SetZoomDist) == "function" then
+        pcall(Camera_SetZoomDist, zoom or 36)
+    end
+    if type(Camera_SetDeclination) == "function" then
+        pcall(Camera_SetDeclination, declination or 52)
+    end
+end
+
+local function cue(title, detail)
+    say(title .. " " .. detail)
+    if type(UI_CreateEventCue) ~= "function" then
+        return
+    end
+    local ok = pcall(UI_CreateEventCue, "", "", title, detail, 8, false)
+    if not ok then
+        pcall(UI_CreateEventCue, title)
+    end
+end
+
+local function present(filename, pos, title, zoom)
+    look_at(pos, zoom, 52)
+    if A.shot_list == nil then
+        A.shot_list = {}
+    end
+    A.shot_list[#A.shot_list + 1] = filename
+    A.waiting_for = filename
+    A.hold_start = A.now or 0
+    cue(title, filename)
+    print("POZ2_SHOT_READY:" .. filename)
+end
+
+local function enter_hold(next_state)
+    A.next_state = next_state
+    A.state = "hold"
+end
+
+local function ack_matches(filename)
+    if filename == nil or type(io) ~= "table" or type(io.open) ~= "function" then
+        return false
+    end
+    local i = 1
+    while ACK_PATHS[i] ~= nil do
+        local ok, handle = pcall(io.open, ACK_PATHS[i], "r")
+        if ok and handle ~= nil then
+            local body = nil
+            pcall(function()
+                body = handle:read("*a")
+                handle:close()
+            end)
+            if type(body) == "string" then
+                body = string.gsub(body, "%s+", "")
+                if body == filename then
+                    return true
+                end
+            end
+        end
+        i = i + 1
+    end
+    return false
+end
+
+local function hold_done()
+    if A.waiting_for ~= nil and ack_matches(A.waiting_for) then
+        return true
+    end
+    local start = A.hold_start or 0
+    return (A.now or 0) - start >= SHOT_HOLD
+end
+
+local function clear_ack()
+    if type(io) ~= "table" or type(io.open) ~= "function" then
+        return
+    end
+    local i = 1
+    while ACK_PATHS[i] ~= nil do
+        local ok, handle = pcall(io.open, ACK_PATHS[i], "w")
+        if ok and handle ~= nil then
+            pcall(function()
+                handle:write("\n")
+                handle:close()
+            end)
+        end
+        i = i + 1
+    end
+end
+
+function Audit_Reveal()
+    local pos = scar_pos(0, 0)
+    local revealed = false
+    if pos ~= nil and type(FOW_RevealArea) == "function" then
+        revealed = pcall(FOW_RevealArea, pos, 2000, -1)
+    end
+    if not revealed and type(FOW_RevealAll) == "function" then
+        pcall(FOW_RevealAll)
+        revealed = true
+    end
+    A.fow_revealed = revealed
+    audit_log({ phase = "fow", action = "reveal", ok = revealed })
+    if revealed then
+        say("Fog revealed.")
+    else
+        say("Could not reveal fog from SCAR.")
+    end
+end
+
+function Audit_HideFow()
+    local pos = scar_pos(0, 0)
+    local hid = false
+    if pos ~= nil and type(FOW_UnRevealArea) == "function" then
+        hid = pcall(FOW_UnRevealArea, pos, 2000)
+    end
+    if hid then
+        A.fow_revealed = false
+    end
+    audit_log({ phase = "fow", action = "hide", ok = hid })
+    say(hid and "Called FOW_UnRevealArea." or "Could not hide fog from SCAR.")
+end
+
+function Audit_ToggleFow()
+    if A.fow_revealed then
+        Audit_HideFow()
+    else
+        Audit_Reveal()
+    end
+end
+
+local function order_attack(player, group, target_group)
+    if type(Cmd_Attack) == "function" then
+        local ok = pcall(Cmd_Attack, group, target_group, false)
+        if ok then
+            return "Cmd_Attack"
+        end
+    end
+    if type(Command_SquadEntityAttack) == "function" then
+        local ok = pcall(Command_SquadEntityAttack, player, group, target_group, false, false, "", false)
+        if ok then
+            return "Command_SquadEntityAttack"
+        end
+    end
+    return nil
+end
+
+local function order_move(player, group, pos)
+    if type(Cmd_Move) == "function" then
+        local ok = pcall(Cmd_Move, group, pos, false)
+        if ok then
+            return "Cmd_Move"
+        end
+    end
+    if type(Command_SquadPos) == "function" and SCMD_Move ~= nil then
+        local ok = pcall(Command_SquadPos, player, group, SCMD_Move, pos, false)
+        if ok then
+            return "Command_SquadPos"
+        end
+    end
+    return nil
+end
+
+local function order_ability(player, group, ability_name, pos)
+    if type(BP_GetAbilityBlueprint) ~= "function" then
+        return nil, "no_api"
+    end
+    local ok_bp, abp = pcall(BP_GetAbilityBlueprint, ability_name)
+    if not ok_bp or abp == nil then
+        return nil, "missing_blueprint"
+    end
+    if type(Cmd_Ability) == "function" then
+        local ok = pcall(Cmd_Ability, group, abp, pos, nil, true, false)
+        if ok then
+            return "Cmd_Ability", "ok"
+        end
+    end
+    if type(Command_SquadPosAbility) == "function" then
+        local ok = pcall(Command_SquadPosAbility, player, group, pos, abp, true, false)
+        if ok then
+            return "Command_SquadPosAbility", "ok"
+        end
+    end
+    return nil, "order_failed"
+end
+
+local function suppression_of(group, squad)
+    if group ~= nil and type(SGroup_GetSuppression) == "function" then
+        local ok, value = pcall(SGroup_GetSuppression, group)
+        if ok and type(value) == "number" then
+            return value
+        end
+    end
+    if squad ~= nil and type(Squad_GetSuppression) == "function" then
+        local ok, value = pcall(Squad_GetSuppression, squad)
+        if ok and type(value) == "number" then
+            return value
+        end
+    end
+    return nil
+end
+
+local function bool_call(fn, group)
+    if type(fn) ~= "function" or group == nil then
+        return nil
+    end
+    local ok, value = pcall(fn, group, false)
+    if ok and type(value) == "boolean" then
+        return value
+    end
+    ok, value = pcall(fn, group)
+    if ok and type(value) == "boolean" then
+        return value
+    end
+    return nil
+end
+
+local function phase_suppression_setup()
+    local rifle = RIFLE[A.kit] or RIFLE.soviet
+    local rifle_pos = moved(A.origin, -55, 0)
+    local mg_pos = moved(A.origin, -55, 24)
+    local rifle_group, rifle_squad = spawn_squad(
+        A.human,
+        rifle[1],
+        rifle[2],
+        rifle_pos,
+        mg_pos,
+        rifle[3],
+        A.faction_code,
+        true
+    )
+    local mg_owner = A.enemy or A.human
+    local mg_group, mg_squad = spawn_squad(
+        mg_owner,
+        "probe_mg42",
+        "mg42_heavy_machine_gun_squad_mp",
+        mg_pos,
+        rifle_pos,
+        4,
+        "german",
+        true
+    )
+    local how = order_attack(mg_owner, mg_group, rifle_group)
+    local rifle_invulnerable = keep_alive(rifle_group)
+    local mg_invulnerable = keep_alive(mg_group)
+    A.sup = {
+        started = A.now or 0,
+        yellow = nil,
+        pinned = nil,
+        shot = true,
+        last_sample = nil,
+        rifle_group = rifle_group,
+        rifle_squad = rifle_squad,
+        mg_group = mg_group,
+        mg_squad = mg_squad,
+        distance_m = dist_xz(rifle_pos, mg_pos),
+        attack_order = how,
+        same_owner = A.enemy == nil,
+        rifle_invulnerable = rifle_invulnerable,
+        mg_invulnerable = mg_invulnerable,
+    }
+    audit_log({
+        phase = "suppression_setup",
+        rifle = rifle[2],
+        mg = "mg42_heavy_machine_gun_squad_mp",
+        distance_m = jnum(A.sup.distance_m),
+        attack_order = how or NULL,
+        same_owner = A.enemy == nil,
+        rifle_invulnerable = rifle_invulnerable,
+        mg_invulnerable = mg_invulnerable,
+        clock = jnum(A.now),
+    })
+    present("audit_04_suppression.png", rifle_pos, "Suppression", 32)
+    enter_hold("suppression_watch")
+end
+
+local function phase_suppression_watch(forced)
+    local sup = A.sup
+    if sup == nil then
+        A.state = "suppression_move"
+        return
+    end
+    local elapsed = (A.now or 0) - (sup.started or 0)
+    local value = suppression_of(sup.rifle_group, sup.rifle_squad)
+    local yellow = bool_call(SGroup_IsSuppressed, sup.rifle_group)
+    local pinned = bool_call(SGroup_IsPinned, sup.rifle_group)
+    if yellow == nil and type(value) == "number" and value >= 0.5 then
+        yellow = true
+    end
+    if pinned == nil and type(value) == "number" and value >= 1 then
+        pinned = true
+    end
+    if yellow == true and sup.yellow == nil then
+        sup.yellow = elapsed
+    end
+    if pinned == true and sup.pinned == nil then
+        sup.pinned = elapsed
+    end
+    if sup.last_sample == nil or (A.now - sup.last_sample) >= 1 then
+        sup.last_sample = A.now
+        audit_log({
+            phase = "suppression_sample",
+            t = jnum(elapsed),
+            suppression = jnum(value),
+            yellow = yellow == true,
+            pinned = pinned == true,
+        })
+    end
+    if yellow == true and not sup.shot then
+        sup.shot = true
+        present("audit_04_suppression.png", squad_position(sup.rifle_squad, sup.rifle_group), "Suppression", 32)
+        enter_hold("suppression_watch")
+        return
+    end
+    if forced or pinned == true or elapsed >= 40 then
+        A.state = "suppression_move"
+    end
+end
+
+local function phase_suppression_move()
+    local sup = A.sup or {}
+    local pos = squad_position(sup.rifle_squad, sup.rifle_group)
+    sup.move_from = pos
+    sup.move_started = A.now or 0
+    local dest = moved(pos or A.origin, 12, 0)
+    sup.move_order = order_move(A.human, sup.rifle_group, dest)
+    sup.move_dest = dest
+    A.sup = sup
+    A.state = "suppression_move_watch"
+end
+
+local function phase_suppression_move_watch(forced)
+    local sup = A.sup or {}
+    local elapsed = (A.now or 0) - (sup.move_started or 0)
+    if not forced and elapsed < 4 then
+        return
+    end
+    local pos = squad_position(sup.rifle_squad, sup.rifle_group)
+    local travelled = dist_xz(sup.move_from, pos)
+    local speed = nil
+    if travelled ~= nil and elapsed > 0 then
+        speed = travelled / elapsed
+    end
+    audit_log({
+        phase = "suppression",
+        rifle_blueprint = (RIFLE[A.kit] or RIFLE.soviet)[2],
+        mg_blueprint = "mg42_heavy_machine_gun_squad_mp",
+        distance_m = jnum(sup.distance_m),
+        time_to_yellow_s = jnum(sup.yellow),
+        time_to_pinned_s = jnum(sup.pinned),
+        move_order = sup.move_order or NULL,
+        move_elapsed_s = jnum(elapsed),
+        move_distance_m = jnum(travelled),
+        move_speed_m_s = jnum(speed),
+        attack_order = sup.attack_order or NULL,
+        same_owner = sup.same_owner == true,
+        rifle_invulnerable = sup.rifle_invulnerable == true,
+        mg_invulnerable = sup.mg_invulnerable == true,
+        clock = jnum(A.now),
+    })
+    say("Suppression probe logged.")
+    A.state = "smoke_setup"
+end
+
+local function scan_smoke(pos, radius)
+    local found = {}
+    local how = nil
+    if type(EGroup_CreateIfNotFound) ~= "function" then
+        return as_array(found), nil
+    end
+    local group = EGroup_CreateIfNotFound("poz2_audit_smoke_scan")
+    if type(EGroup_Clear) == "function" then
+        pcall(EGroup_Clear, group)
+    end
+    if type(EGroup_AddEntitiesInRange) == "function" and pcall(EGroup_AddEntitiesInRange, group, pos, radius) then
+        how = "EGroup_AddEntitiesInRange"
+    elseif type(EGroup_AddAllEntitiesInRange) == "function" and pcall(EGroup_AddAllEntitiesInRange, group, pos, radius) then
+        how = "EGroup_AddAllEntitiesInRange"
+    elseif type(EGroup_AddEntitiesInSphere) == "function" and pcall(EGroup_AddEntitiesInSphere, group, pos, radius) then
+        how = "EGroup_AddEntitiesInSphere"
+    end
+    if how == nil or type(EGroup_Count) ~= "function" or type(EGroup_GetSpawnedEntityAt) ~= "function" then
+        return as_array(found), how
+    end
+    local ok_n, count = pcall(EGroup_Count, group)
+    if not ok_n or type(count) ~= "number" then
+        return as_array(found), how
+    end
+    local i = 1
+    while i <= count do
+        local ok_en, entity = pcall(EGroup_GetSpawnedEntityAt, group, i)
+        if ok_en and entity ~= nil and type(Entity_GetBlueprint) == "function" and type(BP_GetName) == "function" then
+            local ok_bp, bp = pcall(Entity_GetBlueprint, entity)
+            local name = nil
+            if ok_bp and bp ~= nil then
+                local ok_name, value = pcall(BP_GetName, bp)
+                if ok_name and type(value) == "string" then
+                    name = value
+                end
+            end
+            if name ~= nil and string.find(string.lower(name), "smoke", 1, true) then
+                local epos = nil
+                if type(Entity_GetPosition) == "function" then
+                    local ok_pos, value = pcall(Entity_GetPosition, entity)
+                    if ok_pos then
+                        epos = value
+                    end
+                end
+                found[#found + 1] = {
+                    blueprint = name,
+                    distance_m = dist_xz(pos, epos),
+                }
+            end
+        end
+        i = i + 1
+    end
+    return as_array(found), how
+end
+
+local function phase_smoke_setup()
+    local origin = moved(A.origin, 0, -45)
+    local target = moved(origin, 16, 0)
+    local commando_group = spawn_squad(
+        A.human,
+        "smoke_commandos",
+        "commando_squad_mp",
+        origin,
+        target,
+        nil,
+        "british",
+        false
+    )
+    local mortar_pos = moved(origin, -8, 8)
+    local mortar_group = spawn_squad(
+        A.human,
+        "smoke_mortar",
+        "mortar_team_81mm_mp",
+        mortar_pos,
+        target,
+        3,
+        "german",
+        false
+    )
+    local orders = {}
+    local attempts = {
+        { commando_group, "cover_smoke_grenades" },
+        { mortar_group, "mortar_team_smoke_barrage_mp" },
+        { mortar_group, "grw34_81mm_mortar_team_smoke_mp" },
+    }
+    local i = 1
+    while attempts[i] ~= nil do
+        local group = attempts[i][1]
+        local name = attempts[i][2]
+        local how, status = nil, "no_group"
+        if group ~= nil then
+            how, status = order_ability(A.human, group, name, target)
+        end
+        orders[#orders + 1] = {
+            ability = name,
+            order = how or NULL,
+            status = status,
+        }
+        i = i + 1
+    end
+    A.smoke = {
+        target = target,
+        look = origin,
+        orders = orders,
+        started = nil,
+        first_seen = nil,
+        last_seen = nil,
+        max_radius = nil,
+        scan_how = nil,
+        seen = false,
+    }
+    audit_log({
+        phase = "smoke_setup",
+        orders = as_array(orders),
+        clock = jnum(A.now),
+    })
+    present("audit_05_smoke.png", target, "Smoke", 34)
+    enter_hold("smoke_watch")
+end
+
+local function phase_smoke_watch(forced)
+    local smoke = A.smoke
+    if smoke == nil then
+        A.state = "commando"
+        return
+    end
+    if smoke.started == nil then
+        smoke.started = A.now or 0
+    end
+    local elapsed = (A.now or 0) - smoke.started
+    local found, how = scan_smoke(smoke.target, 40)
+    if how ~= nil then
+        smoke.scan_how = how
+    end
+    local i = 1
+    while found[i] ~= nil do
+        smoke.seen = true
+        if smoke.first_seen == nil then
+            smoke.first_seen = elapsed
+        end
+        smoke.last_seen = elapsed
+        local distance = found[i].distance_m
+        if type(distance) == "number" and (smoke.max_radius == nil or distance > smoke.max_radius) then
+            smoke.max_radius = distance
+        end
+        i = i + 1
+    end
+    if not forced and elapsed < 25 then
+        return
+    end
+    local duration = nil
+    if smoke.first_seen ~= nil and smoke.last_seen ~= nil then
+        duration = smoke.last_seen - smoke.first_seen
+    end
+    audit_log({
+        phase = "smoke",
+        measured = smoke.scan_how ~= nil,
+        scan = smoke.scan_how or NULL,
+        seen = smoke.seen == true,
+        duration_s = jnum(duration),
+        radius_m = jnum(smoke.max_radius),
+        still_present = smoke.seen == true and smoke.last_seen ~= nil and elapsed - smoke.last_seen < 1,
+        orders = as_array(smoke.orders or {}),
+        clock = jnum(A.now),
+    })
+    say("Smoke probe logged.")
+    A.state = "commando"
+end
+
+local function squad_in_building(squad)
+    if squad == nil or type(Squad_IsInHoldEntity) ~= "function" then
+        return nil
+    end
+    local ok, value = pcall(Squad_IsInHoldEntity, squad)
+    if ok and type(value) == "boolean" then
+        return value
+    end
+    return nil
+end
+
+local function hold_entity_name(squad)
+    if squad == nil or type(Squad_GetHoldEntity) ~= "function" then
+        return nil
+    end
+    local ok, entity = pcall(Squad_GetHoldEntity, squad)
+    if not ok or entity == nil or type(Entity_GetBlueprint) ~= "function" or type(BP_GetName) ~= "function" then
+        return nil
+    end
+    local ok_bp, bp = pcall(Entity_GetBlueprint, entity)
+    if not ok_bp or bp == nil then
+        return nil
+    end
+    local ok_name, name = pcall(BP_GetName, bp)
+    if ok_name and type(name) == "string" then
+        return name
+    end
+    return nil
+end
+
+local function phase_commando()
+    local pos = moved(A.origin, 24, -40)
+    local field_group, field_squad = spawn_squad(
+        A.human,
+        "commando_field",
+        "commando_squad_mp",
+        pos,
+        pos,
+        nil,
+        "british",
+        false
+    )
+    local house_pos = moved(pos, 18, 0)
+    local building_group, building_squad = spawn_squad(
+        A.human,
+        "commando_building",
+        "infiltration_commando_squad_mp",
+        house_pos,
+        house_pos,
+        nil,
+        "british",
+        false
+    )
+    local garrison_entity = nil
+    local garrison_how = nil
+    if building_group ~= nil and type(Util_GarrisonNearbyBuilding) == "function" then
+        local ok, entity = pcall(Util_GarrisonNearbyBuilding, building_group, house_pos, 120)
+        if ok then
+            garrison_entity = entity
+            garrison_how = "Util_GarrisonNearbyBuilding"
+        end
+    end
+    if garrison_how == nil and building_group ~= nil and type(Cmd_Garrison) == "function" then
+        if pcall(Cmd_Garrison, building_group, house_pos, false) then
+            garrison_how = "Cmd_Garrison"
+        end
+    end
+    local field_models = member_count(field_group, field_squad)
+    local building_models = member_count(building_group, building_squad)
+    local in_building = squad_in_building(building_squad)
+    local house_name = hold_entity_name(building_squad)
+    if house_name == nil and garrison_entity ~= nil and type(BP_GetName) == "function" then
+        local ok_name, name = pcall(BP_GetName, garrison_entity)
+        if ok_name and type(name) == "string" then
+            house_name = name
+        end
+    end
+    audit_log({
+        phase = "commando",
+        field_blueprint = "commando_squad_mp",
+        field_models = jnum(field_models),
+        building_blueprint = "infiltration_commando_squad_mp",
+        building_models = jnum(building_models),
+        garrisoned = in_building == true,
+        garrison_order = garrison_how or NULL,
+        building = house_name or NULL,
+        note = "Field commandos and the ambient-building infiltration squad are logged separately so a 5-model section can be compared with a 3-model building spawn.",
+    })
+    say(
+        "Commandos: field "
+            .. tostring(field_models)
+            .. " models, building spawn "
+            .. tostring(building_models)
+            .. " models."
+    )
+    present("audit_06_commando.png", house_pos or pos, "Commandos", 30)
+    enter_hold("capture_setup")
+end
+
+local function find_strategic_point(origin)
+    if type(World_GetClosestStrategicPoint) == "function" then
+        local ok, entity = pcall(World_GetClosestStrategicPoint, origin)
+        if ok and entity ~= nil then
+            return entity, "World_GetClosestStrategicPoint"
+        end
+    end
+    if type(Util_GetClosestStrategicPoint) == "function" then
+        local ok, entity = pcall(Util_GetClosestStrategicPoint, origin)
+        if ok and entity ~= nil then
+            return entity, "Util_GetClosestStrategicPoint"
+        end
+    end
+    if type(EGroup_CreateIfNotFound) ~= "function" then
+        return nil, nil
+    end
+    local group = EGroup_CreateIfNotFound("poz2_audit_points")
+    if type(EGroup_Clear) == "function" then
+        pcall(EGroup_Clear, group)
+    end
+    local how = nil
+    if type(EGroup_AddAllStrategicPoints) == "function" and pcall(EGroup_AddAllStrategicPoints, group) then
+        how = "EGroup_AddAllStrategicPoints"
+    elseif type(Modify_EGroupAddStrategicPoints) == "function" and pcall(Modify_EGroupAddStrategicPoints, group) then
+        how = "Modify_EGroupAddStrategicPoints"
+    end
+    if how == nil or type(EGroup_Count) ~= "function" or type(EGroup_GetSpawnedEntityAt) ~= "function" then
+        return nil, how
+    end
+    local ok_n, count = pcall(EGroup_Count, group)
+    if not ok_n or type(count) ~= "number" or count < 1 then
+        return nil, how
+    end
+    local best, best_d = nil, nil
+    local i = 1
+    while i <= count do
+        local ok_en, entity = pcall(EGroup_GetSpawnedEntityAt, group, i)
+        if ok_en and entity ~= nil then
+            local d = 0
+            if type(Entity_GetPosition) == "function" then
+                local ok_pos, epos = pcall(Entity_GetPosition, entity)
+                if ok_pos then
+                    d = dist_xz(origin, epos) or 0
+                end
+            end
+            if best == nil or d < best_d then
+                best = entity
+                best_d = d
+            end
+        end
+        i = i + 1
+    end
+    return best, how
+end
+
+local function capture_progress(player, point)
+    if player == nil or point == nil or type(Player_GetStrategicPointCaptureProgress) ~= "function" then
+        return nil
+    end
+    local ok, value = pcall(Player_GetStrategicPointCaptureProgress, player, point)
+    if ok and type(value) == "number" then
+        return value
+    end
+    return nil
+end
+
+local function point_position(point, fallback)
+    if point ~= nil and type(Entity_GetPosition) == "function" then
+        local ok, pos = pcall(Entity_GetPosition, point)
+        if ok and pos ~= nil then
+            return pos
+        end
+    end
+    return fallback
+end
+
+local function in_vehicle(squad)
+    if squad == nil or type(Squad_IsInHoldSquad) ~= "function" then
+        return nil
+    end
+    local ok, value = pcall(Squad_IsInHoldSquad, squad)
+    if ok and type(value) == "boolean" then
+        return value
+    end
+    return nil
+end
+
+local function phase_capture_setup()
+    local point, how = find_strategic_point(A.origin)
+    local pos = point_position(point, moved(A.origin, 0, 60))
+    local rifle = RIFLE[A.kit] or RIFLE.soviet
+    local inf_pos = moved(pos, -12, 0)
+    local car_pos = moved(pos, -16, 6)
+    local inf_group, inf_squad = spawn_squad(
+        A.human,
+        "capture_infantry",
+        rifle[2],
+        inf_pos,
+        pos,
+        rifle[3],
+        A.faction_code,
+        true
+    )
+    local car_group, car_squad = spawn_squad(
+        A.human,
+        "capture_m3a1",
+        "m3a1_scout_car_squad_mp",
+        car_pos,
+        pos,
+        1,
+        "soviet",
+        true
+    )
+    keep_alive(inf_group)
+    keep_alive(car_group)
+    local move_how = order_move(A.human, car_group, pos)
+    A.cap = {
+        point = point,
+        point_how = how,
+        pos = pos,
+        started = A.now or 0,
+        baseline = capture_progress(A.human, point),
+        infantry_group = inf_group,
+        infantry_squad = inf_squad,
+        infantry_blueprint = rifle[2],
+        car_group = car_group,
+        car_squad = car_squad,
+        car_move = move_how,
+    }
+    audit_log({
+        phase = "capture_setup",
+        point_query = how or NULL,
+        point_found = point ~= nil,
+        baseline = jnum(A.cap.baseline),
+        vehicle_move = move_how or NULL,
+        clock = jnum(A.now),
+    })
+    A.state = "capture_vehicle"
+end
+
+local function phase_capture_vehicle(forced)
+    local cap = A.cap
+    if cap == nil then
+        A.state = "done"
+        return
+    end
+    local elapsed = (A.now or 0) - (cap.started or 0)
+    if not forced and elapsed < 8 then
+        return
+    end
+    cap.vehicle_progress = capture_progress(A.human, cap.point)
+    local loaded_how = nil
+    if type(Cmd_Load) == "function" then
+        if pcall(Cmd_Load, cap.infantry_group, cap.car_group, false) then
+            loaded_how = "Cmd_Load"
+        end
+    end
+    if loaded_how == nil and type(Cmd_Garrison) == "function" then
+        if pcall(Cmd_Garrison, cap.infantry_group, cap.car_group, false) then
+            loaded_how = "Cmd_Garrison"
+        end
+    end
+    cap.load_order = loaded_how
+    cap.load_checked_at = A.now
+    A.state = "capture_load"
+end
+
+local function phase_capture_load()
+    local cap = A.cap or {}
+    cap.loaded = in_vehicle(cap.infantry_squad)
+    cap.loaded_progress = capture_progress(A.human, cap.point)
+    if cap.loaded == true and type(Cmd_Unload) == "function" then
+        pcall(Cmd_Unload, cap.car_group, false)
+        cap.unload_order = "Cmd_Unload"
+    end
+    order_move(A.human, cap.infantry_group, cap.pos)
+    if type(Cmd_MoveToThenCapture) == "function" and cap.point ~= nil then
+        local point_group = fresh_group("entity", "capture_point")
+        if point_group ~= nil and type(EGroup_Add) == "function" then
+            pcall(EGroup_Add, point_group, cap.point)
+        end
+        if pcall(Cmd_MoveToThenCapture, cap.infantry_group, point_group, false) then
+            cap.capture_order = "Cmd_MoveToThenCapture"
+        end
+    end
+    cap.infantry_started = A.now or 0
+    A.cap = cap
+    A.state = "capture_infantry"
+end
+
+local function phase_capture_infantry(forced)
+    local cap = A.cap or {}
+    local elapsed = (A.now or 0) - (cap.infantry_started or A.now or 0)
+    local progress = capture_progress(A.human, cap.point)
+    local changed = false
+    if progress ~= nil and cap.baseline ~= nil and math.abs(progress - cap.baseline) > 0.01 then
+        changed = true
+    end
+    if not cap.shot then
+        cap.shot = true
+        present("audit_07_capture.png", cap.pos, "Capture", 34)
+        enter_hold("capture_infantry")
+        return
+    end
+    if not forced and not changed and elapsed < 25 then
+        return
+    end
+    audit_log({
+        phase = "capture",
+        point_found = cap.point ~= nil,
+        point_query = cap.point_how or NULL,
+        infantry_blueprint = cap.infantry_blueprint,
+        vehicle_blueprint = "m3a1_scout_car_squad_mp",
+        baseline = jnum(cap.baseline),
+        vehicle_progress = jnum(cap.vehicle_progress),
+        loaded = cap.loaded == true,
+        load_order = cap.load_order or NULL,
+        loaded_progress = jnum(cap.loaded_progress),
+        capture_order = cap.capture_order or NULL,
+        infantry_progress = jnum(progress),
+        progress_changed = changed,
+        clock = jnum(A.now),
+    })
+    say("Capture probe logged.")
+    A.state = "done"
+end
+
+local function stop_rule()
+    if A.rule ~= nil and A.rule ~= true and type(Rule_Remove) == "function" then
+        pcall(Rule_Remove, A.rule)
+    end
+    A.rule = nil
+end
+
+local function finish()
+    if A.finished then
+        return
+    end
+    A.finished = true
+    A.running = false
+    A.state = "done"
+    stop_rule()
+    audit_log({
+        phase = "done",
+        showcase_faction = A.faction_code or NULL,
+        player_faction = A.player_code or NULL,
+        shots = as_array(A.shot_list or {}),
+        clock = jnum(A.now),
+    })
+    print("POZ2_AUDIT_DONE")
+    say("Audit finished.")
+end
+
+local function guard(name, fn)
+    local ok, err = pcall(fn)
+    if not ok then
+        say(name .. " failed: " .. tostring(err))
+        audit_log({ phase = name, status = "error", error = tostring(err) })
+    end
+end
+
+local function dispatch(forced)
+    local state = A.state
+    if state == "start" then
+        guard("start", phase_start)
+        present("audit_01_start_state.png", A.origin, "Starting state", 38)
+        enter_hold("heights_shot")
+    elseif state == "heights_shot" then
+        present("audit_02_height_origin.png", scar_pos(0, 0), "Map origin", 90)
+        enter_hold("showcase")
+    elseif state == "showcase" then
+        guard("showcase", phase_showcase)
+        guard("reveal", Audit_Reveal)
+        present("audit_03_lineup.png", A.lineup_pos or A.origin, "Lineup", 48)
+        enter_hold("suppression_setup")
+    elseif state == "suppression_setup" then
+        guard("suppression_setup", phase_suppression_setup)
+        if A.state == "suppression_setup" then
+            A.state = "suppression_watch"
+        end
+    elseif state == "suppression_watch" then
+        guard("suppression_watch", function()
+            phase_suppression_watch(forced)
+        end)
+    elseif state == "suppression_move" then
+        guard("suppression_move", phase_suppression_move)
+    elseif state == "suppression_move_watch" then
+        guard("suppression_move_watch", function()
+            phase_suppression_move_watch(forced)
+        end)
+    elseif state == "smoke_setup" then
+        guard("smoke_setup", phase_smoke_setup)
+        if A.state == "smoke_setup" then
+            A.state = "smoke_watch"
+        end
+    elseif state == "smoke_watch" then
+        guard("smoke_watch", function()
+            phase_smoke_watch(forced)
+        end)
+    elseif state == "commando" then
+        guard("commando", phase_commando)
+        if A.state == "commando" then
+            A.state = "capture_setup"
+        end
+    elseif state == "capture_setup" then
+        guard("capture_setup", phase_capture_setup)
+    elseif state == "capture_vehicle" then
+        guard("capture_vehicle", function()
+            phase_capture_vehicle(forced)
+        end)
+    elseif state == "capture_load" then
+        guard("capture_load", phase_capture_load)
+    elseif state == "capture_infantry" then
+        guard("capture_infantry", function()
+            phase_capture_infantry(forced)
+        end)
+    elseif state == "done" then
+        finish()
+    else
+        say("Unknown audit state " .. tostring(state))
+        finish()
+    end
+end
+
+local function start_rule()
+    if A.rule ~= nil then
+        return true
+    end
+    if type(Rule_AddInterval) ~= "function" then
+        say("No Rule_AddInterval. Call Audit_NextShot() for each step.")
+        return false
+    end
+    local ok, rule = pcall(Rule_AddInterval, Audit_OnTick, 0.5)
+    if ok then
+        A.rule = rule or true
+        say("Timer is running.")
+        return true
+    end
+    say("Rule_AddInterval failed: " .. tostring(rule))
+    say("Call Audit_NextShot() for each step.")
+    return false
+end
+
+function Audit_OnTick()
+    if A.ticking then
+        return true
+    end
+    A.ticking = true
+    local ok, err = pcall(function()
+        if A.finished then
+            return
+        end
+        A.now = read_clock()
+        if A.state == "hold" then
+            if not (A.force_advance or hold_done()) then
+                return
+            end
+            A.force_advance = false
+            A.state = A.next_state or "done"
+        end
+        local forced = A.force_advance == true
+        A.force_advance = false
+        dispatch(forced)
+    end)
+    A.ticking = false
+    if not ok then
+        say("Tick stopped: " .. tostring(err))
+        audit_log({ phase = "error", error = tostring(err) })
+        finish()
+    end
+    return true
+end
+
+function Audit_NextShot()
+    if not A.running then
+        Audit_RunAll()
+        return
+    end
+    A.force_advance = true
+    Audit_OnTick()
+end
+
+function Audit_Look(key)
+    if type(key) ~= "string" then
+        say('Audit_Look needs a name, for example Audit_Look("british_tommies")')
+        return
+    end
+    local entry = A.look and A.look[key]
+    if entry == nil then
+        say("Nothing named " .. key .. " yet.")
+        return
+    end
+    look_at(entry.pos, 32, 52)
+    say("Camera on " .. key)
+end
+
+function Audit_Reset()
+    stop_rule()
+    if A.squad_master ~= nil and type(SGroup_DeSpawn) == "function" then
+        pcall(SGroup_DeSpawn, A.squad_master)
+    end
+    A.running = false
+    A.finished = false
+    A.state = "idle"
+    A.look = {}
+    A.shot_list = {}
+    A.squad_master = nil
+    A.sup = nil
+    A.smoke = nil
+    A.cap = nil
+    say("Reset. Scripted squads were despawned when the engine allowed it. Buildings stay until the skirmish restarts.")
+end
+
+function Audit_Help()
+    say("Audit_RunAll()     run the height, lineup, suppression, smoke, commando, and capture probes.")
+    say("Audit_NextShot()   skip the current wait and run the next step.")
+    say("Audit_Reveal()     reveal fog. Audit_HideFow() / Audit_ToggleFow() put it back when the engine allows.")
+    say('Audit_Look("name") jump the camera to a spawned key.')
+    say("Audit_Reset()      stop the timer and despawn scripted squads.")
+end
+
+local function find_sides()
+    local human, human_index, enemy, enemy_index = nil, nil, nil, nil
+    each_player(function(player, index)
+        if human == nil and player_is_human(player) then
+            human = player
+            human_index = index
+        end
+    end)
+    if human == nil and type(World_GetPlayerAt) == "function" then
+        local ok, player = pcall(World_GetPlayerAt, 1)
+        if ok then
+            human = player
+            human_index = 1
+        end
+    end
+    each_player(function(player, index)
+        if enemy ~= nil or index == human_index then
+            return
+        end
+        local allied = false
+        if human ~= nil and type(Player_IsAllied) == "function" then
+            local ok, value = pcall(Player_IsAllied, human, player)
+            allied = ok and value == true
+        elseif human ~= nil and type(Player_IsEnemy) == "function" then
+            local ok, value = pcall(Player_IsEnemy, human, player)
+            allied = ok and value == false
+        end
+        if not allied then
+            enemy = player
+            enemy_index = index
+        end
+    end)
+    if enemy == nil then
+        each_player(function(player, index)
+            if enemy == nil and index ~= human_index then
+                enemy = player
+                enemy_index = index
+            end
+        end)
+    end
+    return human, human_index, enemy, enemy_index
+end
+
+function Audit_RunAll()
+    if A.running then
+        say("Already running. Audit_Reset() then Audit_RunAll() to start over.")
+        Audit_Help()
+        return
+    end
+    A.running = true
+    A.finished = false
+    A.force_advance = false
+    A.look = {}
+    A.shot_list = {}
+    A.shot_hold = SHOT_HOLD
+    A.faction_request = load_request()
+    if A.faction_request ~= nil then
+        A.faction_request = REQUEST_KIT[A.faction_request] and A.faction_request or A.faction_request
+        if REQUEST_KIT[A.faction_request] == nil and A.faction_request ~= "all" then
+            say("Unknown faction request " .. tostring(A.faction_request) .. ". Using the player race.")
+            A.faction_request = nil
+        end
+    end
+    A.human, A.human_index, A.enemy, A.enemy_index = find_sides()
+    A.origin = anchor_for(A.human)
+    clear_ack()
+    A.state = "start"
+    say("Audit started.")
+    Audit_OnTick()
+    start_rule()
+    Audit_Help()
+end
+
+local function world_is_ready()
+    if type(World_GetPlayerCount) ~= "function" then
+        return false
+    end
+    local ok, count = pcall(World_GetPlayerCount)
+    return ok and type(count) == "number" and count > 0
+end
+
+if world_is_ready() then
+    local ok, err = pcall(Audit_RunAll)
+    if not ok then
+        say("Audit_RunAll stopped: " .. tostring(err))
+    end
+else
+    if type(Scar_AddInit) == "function" then
+        Scar_AddInit(Audit_RunAll)
+        say("Queued Audit_RunAll for match start.")
+    else
+        say("Match is not running. Call Audit_RunAll() once it has started.")
+    end
+end

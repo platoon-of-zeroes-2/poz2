@@ -1,0 +1,41 @@
+# systemd unit for the POZ2 bug-report website (poz2-web).
+# Install: see crates/poz2-web/README.md ("Deploy"). Runs beside poz2-server as the
+# same user; place a reverse proxy with HTTPS in front of port 8080.
+[Unit]
+Description=POZ2 bug-report website
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=poz2
+Group=poz2
+# Milestone 67: token-gated client releases. Setup (once, as root):
+#   install -d -m 0755 -o poz2 -g poz2 /var/lib/poz2/releases
+#   install -d -m 0750 -o root -g poz2 /etc/poz2
+#   install -m 0640 -o root -g poz2 <token file> /etc/poz2/update.token
+# Without the token file the site still runs and every /api/update path answers 404.
+ExecStart=/usr/local/bin/poz2-web serve --bind 0.0.0.0:8080 --data-dir /var/lib/poz2/bugs --releases-dir /var/lib/poz2/releases --update-token-file /etc/poz2/update.token
+Restart=on-failure
+RestartSec=5
+UMask=0027
+
+# Hardening: one TCP port and the reports folder writable, releases and token read-only.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/poz2/bugs
+# "-": a missing path is skipped instead of failing the unit.
+ReadOnlyPaths=-/var/lib/poz2/releases -/etc/poz2/update.token
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+MemoryMax=192M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

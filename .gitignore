@@ -1,0 +1,33 @@
+# Build artifacts
+/target
+Cargo.lock
+
+# Never commit extracted game assets, archives, or local configs
+*.sga
+*.rgd
+*.sgb
+*.rgt
+*.rgm
+*.rec
+*.dds
+*.tga
+*.wav
+*.ogg
+*.mp3
+*.wem
+/extracted/
+/assets-local/
+/dumps/
+.env
+.env.*
+*.ppm
+*.png
+
+# Friend bundles built by scripts/package-friends.sh (Milestone 54)
+/dist/
+# A real server.json (the shipped template is server.example.json)
+/server.json
+
+# Python bytecode
+__pycache__/
+*.pyc

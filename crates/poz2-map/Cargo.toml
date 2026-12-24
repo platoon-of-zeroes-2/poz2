@@ -1,0 +1,12 @@
+[package]
+name = "poz2-map"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+byteorder.workspace = true
+poz2-chunky.workspace = true
+poz2-vfs.workspace = true
+serde.workspace = true
+thiserror.workspace = true

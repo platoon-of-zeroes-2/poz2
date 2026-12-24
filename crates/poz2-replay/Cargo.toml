@@ -1,0 +1,16 @@
+[package]
+name = "poz2-replay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+poz2-chunky.workspace = true
+poz2-map.workspace = true
+poz2-rgd.workspace = true
+poz2-sim.workspace = true
+poz2-vfs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+

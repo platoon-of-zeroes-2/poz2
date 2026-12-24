@@ -1,0 +1,42 @@
+[package]
+name = "poz2-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "poz2-client"
+path = "src/main.rs"
+
+[features]
+# Milestone 83: `--fps-bench` also prints the most expensive Bevy systems per frame
+# (`src/perf_trace.rs`). Off in release bundles: every system run would carry a span.
+trace = ["bevy/trace"]
+
+[dependencies]
+anyhow.workspace = true
+bevy.workspace = true
+clap.workspace = true
+flate2.workspace = true
+poz2-art.workspace = true
+poz2-map.workspace = true
+poz2-net = { workspace = true, features = ["p2p"] }
+poz2-replay.workspace = true
+poz2-rgd.workspace = true
+poz2-sim.workspace = true
+poz2-vfs.workspace = true
+poz2-version.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Milestone 67: launch auto-updater. Pure-Rust HTTPS (ureq + rustls with the graviola
+# crypto provider: no OpenSSL, no C compiler for Linux or Windows) and SHA-256.
+ureq = { version = "3.5", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "logging"] }
+rustls-graviola = "0.4"
+sha2 = "0.10"
+
+[dev-dependencies]
+# Milestone 54: the terrain / water WGSL is translated to HLSL (DirectX 12 on Windows)
+# and SPIR-V (Vulkan) in a unit test. Same naga as Bevy 0.15's wgpu 23, so only the
+# backend features are added, for test builds only.
+naga = { version = "23.1", features = ["wgsl-in", "hlsl-out", "spv-out"] }

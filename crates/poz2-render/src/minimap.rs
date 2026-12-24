@@ -1,0 +1,4998 @@
+use std::collections::{HashMap, HashSet};
+
+use bevy::prelude::*;
+use bevy::render::camera::RenderTarget;
+use bevy::render::render_asset::RenderAssetUsages;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::ui::RelativeCursorPosition;
+use bevy::window::{PrimaryWindow, WindowRef, WindowResolution};
+use poz2_map::{RgbaImage, ScenarioMap, TerritoryGrid};
+use poz2_sim::{BuildingKind, PointId, PointKind, SimCommand, SimWorld, SquadId, SquadRole};
+
+use crate::audio::GameSfx;
+use crate::camera::RtsCamera;
+use crate::input::PlayerControlState;
+use crate::{FogPov, SimResource, set_neq};
+
+/// Bezel minimap texture. It is shown at 184 logical pixels, so 256 texels stay sharp.
+const MINIMAP_TEX_SIZE: usize = 256;
+/// `[TAB]` and second-monitor tactical map texture. Shown at 564 px in the overlay and
+/// up to ~800 px on a second monitor, so borders, hatching and icons are drawn at 1024.
+const TACTICAL_TEX_SIZE: usize = 1024;
+/// Inscribed bezel circle. Corners of the steel minimap are punched out; the TAB map keeps the full square.
+const MINIMAP_CIRCLE_R: f32 = 123.0;
+const MINIMAP_CIRCLE_FEATHER: f32 = 2.0;
+/// Room kept between a start / flag position and the bezel circle so its whole icon shows.
+/// City 17's south-west base sat 123.1 texels from the centre, just outside the 123 circle.
+const MINIMAP_ICON_MARGIN: f32 = 11.0;
+/// Combat pings linger 16 sim ticks (~2s at 8 Hz), matching CoH2's minimap contact flash.
+const COMBAT_FLASH_TICKS: u64 = 16;
+/// ~7 Hz redraw: smooth capture blinking and cutoff pulsing without costing frame rate.
+const REDRAW_SECS: f32 = 0.14;
+
+/// Outside the playable rect (letterbox of a non-square map).
+const LETTERBOX_RGB: [u8; 3] = [16, 19, 24];
+/// Friendly, supply-connected territory (M31): the retail `#508CC8` steel blue as a
+/// translucent wash with a solid border of the same colour. The 3D battlefield draws
+/// only the borders (`fog.rs`); the shaded sectors live here and on the tactical map.
+const FRIENDLY_TINT: [u8; 3] = [0x50, 0x8C, 0xC8];
+const FRIENDLY_TINT_ALPHA: f32 = 0.30;
+const FRIENDLY_BORDER: [u8; 3] = [0x50, 0x8C, 0xC8];
+/// Enemy territory: the retail `#FF0000` red wash with a solid red border.
+const ENEMY_TINT: [u8; 3] = [0xFF, 0x00, 0x00];
+const ENEMY_TINT_ALPHA: f32 = 0.26;
+const ENEMY_BORDER: [u8; 3] = [0xFF, 0x00, 0x00];
+/// Unowned sectors: a barely-there light lift so they read as territory, and crisp
+/// light boundary lines.
+const NEUTRAL_TINT: [u8; 3] = [208, 212, 218];
+const NEUTRAL_TINT_ALPHA: f32 = 0.06;
+const NEUTRAL_BORDER: [u8; 3] = [222, 226, 232];
+/// Owned but cut off from the HQ: a faint owner wash under amber warning stripes, and a
+/// dashed border that pulses amber to red.
+const CUTOFF_TINT_ALPHA: f32 = 0.14;
+const CUTOFF_HATCH: [u8; 3] = [255, 168, 28];
+const CUTOFF_HATCH_ALPHA: f32 = 0.50;
+const CUTOFF_DASH_AMBER: [u8; 3] = [255, 190, 40];
+const CUTOFF_DASH_RED: [u8; 3] = [255, 52, 36];
+/// Dark halo either side of a sector line so borders read on light and dark terrain.
+const BORDER_HALO_RGB: [u8; 3] = [12, 14, 18];
+const BORDER_HALO_ALPHA: f32 = 0.50;
+
+/// "Squad under attack!" minimap ping (M31): how long a ping stays after the last hit
+/// that fed it, the radius inside which hits on nearby squads merge into one ping, how
+/// recent the squad's `last_combat_tick` must be, and the pulse period of its rings.
+const SQUAD_ALERT_SECS: f32 = 3.0;
+const SQUAD_ALERT_MERGE_M: f32 = 15.0;
+const SQUAD_ALERT_COMBAT_TICKS: u64 = 3 * poz2_sim::SIM_TICK_HZ as u64;
+const SQUAD_ALERT_PULSE_SECS: f32 = 0.8;
+const SQUAD_ALERT_MAX: usize = 16;
+const SQUAD_ALERT_RGB: [u8; 3] = [255, 36, 24];
+#[derive(Resource)]
+pub struct MinimapState {
+    pub image_handle: Handle<Image>,
+    /// 1024² tactical map texture, shared by the `[TAB]` overlay and the second-monitor window.
+    tactical_handle: Handle<Image>,
+    minimap: MapCanvas,
+    tactical: MapCanvas,
+    /// Retail minimap TGA (or a heightfield plate), kept to rebuild the canvases when the
+    /// sim's playable size differs from the map the state was built for.
+    source: PlateSource,
+    redraw_timer: f32,
+    combat_flashes: Vec<CombatFlash>,
+    /// Pulsing red "squad under attack" pings over friendly squads taking fire.
+    squad_alerts: Vec<SquadAlert>,
+    /// Each friendly squad's health, models and suppression at the last look.
+    squad_vitals: HashMap<SquadId, SquadVitals>,
+    /// Whether the tactical map was on screen at the last redraw. Hidden, it is not drawn.
+    tactical_live: bool,
+    /// M86: the sim tick whose shots and hits are in the lists above.
+    recorded_tick: Option<u64>,
+}
+
+/// One drawable map texture: its world-to-pixel layout, terrain plate, territory
+/// lookup and the last uploaded frame (identical redraws skip the upload).
+struct MapCanvas {
+    handle: Handle<Image>,
+    layout: MapLayout,
+    base: Vec<u8>,
+    territory: TerritoryLayer,
+    /// Terrain plate with the territory wash, halos and solid borders, keyed by the
+    /// sector styles it was painted for. Rebuilt only when ownership or supply changes.
+    plate_key: Vec<u8>,
+    plate: Vec<u8>,
+    last_frame: Vec<u8>,
+    circular: bool,
+}
+
+/// Pixels of the plate source. The retail `_mm_high.tga` covers the playable rect
+/// stretched to a square.
+#[derive(Clone)]
+struct PlateSource {
+    width: usize,
+    height: usize,
+    rgba: Vec<u8>,
+}
+
+/// World-to-texture mapping. The playable rect keeps its aspect ratio and is centred;
+/// world `(0, 0)` is the texture centre and `+z` runs down the texture (screen-up is `-z`).
+///
+/// The map loads as `z_engine = -z_relic` (`poz2_map::relic_rows_to_engine`), so engine
+/// `-Z` is relic `+Z`, retail's "up": the retail `_mm.tga` top row (`v = 0`) is the top
+/// of this plate 1:1, and the plate reads like retail's minimap, not its mirror image.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MapLayout {
+    size: usize,
+    x0: f32,
+    y0: f32,
+    /// Texels per metre.
+    scale: f32,
+    pw: f32,
+    ph: f32,
+}
+
+impl MapLayout {
+    fn fit(size: usize, pw: f32, ph: f32) -> Self {
+        let pw = pw.max(1.0);
+        let ph = ph.max(1.0);
+        Self::centered(size, pw, ph, size as f32 / pw.max(ph))
+    }
+
+    fn centered(size: usize, pw: f32, ph: f32, scale: f32) -> Self {
+        let c = size as f32 * 0.5;
+        Self {
+            size,
+            x0: c - pw * scale * 0.5,
+            y0: c - ph * scale * 0.5,
+            scale,
+            pw,
+            ph,
+        }
+    }
+
+    /// Full rect, aspect-correct, letterboxed into the 1024² tactical texture.
+    fn tactical(pw: f32, ph: f32) -> Self {
+        Self::fit(TACTICAL_TEX_SIZE, pw, ph)
+    }
+
+    /// Aspect-correct fit into the bezel texture, shrunk just enough that every start
+    /// position and capture point (`markers`, world x/z) sits inside the bezel circle
+    /// with room for its icon. Terrain in the far corners may fall under the steel ring;
+    /// bases and flags never do.
+    fn minimap(pw: f32, ph: f32, markers: &[(f32, f32)]) -> Self {
+        let fit = Self::fit(MINIMAP_TEX_SIZE, pw, ph);
+        let safe = MINIMAP_CIRCLE_R - MINIMAP_ICON_MARGIN;
+        let reach = markers
+            .iter()
+            .filter(|(x, z)| x.abs() <= fit.pw * 0.5 + 1.0 && z.abs() <= fit.ph * 0.5 + 1.0)
+            .map(|&(x, z)| (x * x + z * z).sqrt())
+            .fold(0.0f32, f32::max)
+            * fit.scale;
+        if reach <= safe {
+            return fit;
+        }
+        Self::centered(MINIMAP_TEX_SIZE, fit.pw, fit.ph, fit.scale * safe / reach)
+    }
+
+    /// Continuous texture pixel of a world point.
+    fn world_to_px(&self, wx: f32, wz: f32) -> (f32, f32) {
+        (
+            self.x0 + (wx + self.pw * 0.5) * self.scale,
+            self.y0 + (wz + self.ph * 0.5) * self.scale,
+        )
+    }
+
+    /// Inverse of [`MapLayout::world_to_px`]. `px` / `py` are continuous, not rounded indices.
+    fn px_to_world(&self, px: f32, py: f32) -> (f32, f32) {
+        (
+            -self.pw * 0.5 + (px - self.x0) / self.scale,
+            -self.ph * 0.5 + (py - self.y0) / self.scale,
+        )
+    }
+
+    fn in_playable(&self, wx: f32, wz: f32) -> bool {
+        wx.abs() <= self.pw * 0.5 && wz.abs() <= self.ph * 0.5
+    }
+
+    /// World point under a click at texture UV `(u, v)`, clamped to the playable rect
+    /// so a click on the letterbox or the bezel ring aims at the nearest edge.
+    fn uv_to_world(&self, u: f32, v: f32) -> (f32, f32) {
+        let (wx, wz) = self.px_to_world(u * self.size as f32, v * self.size as f32);
+        (
+            wx.clamp(-self.pw * 0.5, self.pw * 0.5),
+            wz.clamp(-self.ph * 0.5, self.ph * 0.5),
+        )
+    }
+
+    /// Icon, line and ring size multiplier. 1 on the bezel; 2.5 on the 1024 tactical map,
+    /// whose icons then read a little larger on screen than the bezel's.
+    fn icon_scale(&self) -> f32 {
+        (self.size as f32 / MINIMAP_TEX_SIZE as f32 * 0.625).max(1.0)
+    }
+}
+
+/// A friendly squad's health, model count and suppression, compared frame to frame to
+/// tell when it starts taking fire. Shared with the audio director's under-fire calls.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SquadVitals {
+    pub hp: f32,
+    pub models: u32,
+    pub suppression: f32,
+}
+
+impl SquadVitals {
+    pub(crate) fn of(sq: &poz2_sim::Squad) -> Self {
+        Self {
+            hp: sq.total_hp(),
+            models: sq.models,
+            suppression: sq.suppression,
+        }
+    }
+
+    /// The squad lost health or a model, or gained suppression, since `prev`.
+    pub(crate) fn took_fire_since(self, prev: SquadVitals) -> bool {
+        self.models < prev.models
+            || self.hp < prev.hp - 0.5
+            || self.suppression > prev.suppression + 0.01
+    }
+}
+
+/// True when `sq` fought within `window` sim ticks of `now`.
+pub(crate) fn in_recent_combat(sq: &poz2_sim::Squad, now: u64, window: u64) -> bool {
+    sq.last_combat_tick
+        .is_some_and(|t| now.saturating_sub(t) <= window)
+}
+
+/// One pulsing "under attack" ping on the minimap.
+#[derive(Clone, Copy, Debug)]
+struct SquadAlert {
+    x: f32,
+    z: f32,
+    /// Seconds (render clock) the ping appeared, and the last hit that kept it alive.
+    born: f32,
+    last_hit: f32,
+}
+
+/// Compare every friendly squad with its last look and ping the minimap where one is
+/// taking fire: lost health or models, or gained suppression, while its
+/// `last_combat_tick` is recent. Pings within [`SQUAD_ALERT_MERGE_M`] of a live one feed
+/// it instead of stacking, so a big firefight reads as a few clean rings.
+fn record_squad_alerts(
+    alerts: &mut Vec<SquadAlert>,
+    vitals: &mut HashMap<SquadId, SquadVitals>,
+    world: &SimWorld,
+    friendly_team: u8,
+    now: f32,
+) {
+    alerts.retain(|a| now - a.last_hit <= SQUAD_ALERT_SECS && now >= a.born);
+    vitals.retain(|id, _| {
+        world
+            .squads
+            .get(id)
+            .is_some_and(|sq| sq.team == friendly_team && sq.models > 0)
+    });
+    for sq in world.squads.values() {
+        if sq.team != friendly_team || sq.models == 0 {
+            continue;
+        }
+        let cur = SquadVitals::of(sq);
+        let Some(prev) = vitals.insert(sq.id, cur) else {
+            continue;
+        };
+        if !cur.took_fire_since(prev) || !in_recent_combat(sq, world.tick, SQUAD_ALERT_COMBAT_TICKS)
+        {
+            continue;
+        }
+        let merge = SQUAD_ALERT_MERGE_M * SQUAD_ALERT_MERGE_M;
+        if let Some(a) = alerts
+            .iter_mut()
+            .find(|a| (a.x - sq.x).powi(2) + (a.z - sq.z).powi(2) <= merge)
+        {
+            a.last_hit = now;
+        } else if alerts.len() < SQUAD_ALERT_MAX {
+            alerts.push(SquadAlert {
+                x: sq.x,
+                z: sq.z,
+                born: now,
+                last_hit: now,
+            });
+        }
+    }
+}
+
+/// Expanding red rings for one ping, `age` seconds after it appeared and `left`
+/// seconds before it expires. Two rings half a period apart keep it pulsing.
+fn draw_squad_alert(c: &mut Canvas, cx: i32, cy: i32, age: f32, left: f32, k: f32) {
+    let fade = (left / 0.6).clamp(0.0, 1.0);
+    if fade <= 0.0 {
+        return;
+    }
+    let ring_w = 1.3 * k;
+    let r_lo = 3.5 * k;
+    let r_hi = 13.0 * k;
+    let r_max = (r_hi + 2.0 * k).ceil() as i32;
+    let phases = [
+        (age / SQUAD_ALERT_PULSE_SECS).fract(),
+        (age / SQUAD_ALERT_PULSE_SECS + 0.5).fract(),
+    ];
+    for dy in -r_max..=r_max {
+        for dx in -r_max..=r_max {
+            let dist = ((dx * dx + dy * dy) as f32).sqrt();
+            let mut a = 0.0f32;
+            for t in phases {
+                let radius = r_lo + (r_hi - r_lo) * t;
+                let ring = (1.0 - (dist - radius).abs() / ring_w).clamp(0.0, 1.0);
+                a = a.max(ring * (1.0 - t * 0.85));
+            }
+            if a > 0.0 {
+                c.blend(cx + dx, cy + dy, SQUAD_ALERT_RGB, a * 0.95 * fade);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CombatFlash {
+    x: f32,
+    z: f32,
+    tick: u64,
+    /// `0` = small-arms / tracer burst, `1` = explosion.
+    kind: u8,
+    team: Option<u8>,
+}
+
+#[derive(Component)]
+pub struct MinimapInteractive;
+
+/// The `[TAB]` overlay's map surface. Clicks on it use the tactical layout.
+#[derive(Component)]
+pub struct TacticalMapSurface;
+
+#[derive(Component)]
+pub struct TacticalMapOverlay;
+
+#[derive(Component)]
+pub struct TacticalMapToggleBtn;
+
+#[derive(Component)]
+pub struct SecondMonitorTacMapBtn;
+
+#[derive(Component)]
+pub struct SecondMonitorTacMapWindow;
+
+#[derive(Component)]
+pub struct SecondMonitorTacMapCamera;
+
+#[derive(Component)]
+pub struct SecondMonitorTacMapRoot;
+
+#[derive(Component)]
+pub struct SecondMonitorTacMapImage;
+
+#[derive(Component)]
+pub struct SecondMonitorTacMapHeader;
+
+/// World markers the bezel must keep inside its circle: starts and capture points.
+fn map_markers(map: &ScenarioMap) -> Vec<(f32, f32)> {
+    map.info.points.iter().map(|p| (p.x, p.y)).collect()
+}
+
+/// Heightfield plate for maps without a retail minimap TGA.
+fn heightfield_plate(map: &ScenarioMap, pw: f32, ph: f32) -> PlateSource {
+    let n = MINIMAP_TEX_SIZE;
+    let mut rgba = vec![0u8; n * n * 4];
+    for py in 0..n {
+        for px in 0..n {
+            let wx = -pw * 0.5 + (px as f32 + 0.5) / n as f32 * pw;
+            let wz = -ph * 0.5 + (py as f32 + 0.5) / n as f32 * ph;
+            let h = map.heightfield.sample_world(wx, wz);
+            let v = ((h + 12.0) * 5.2).clamp(48.0, 215.0) as u8;
+            let i = (py * n + px) * 4;
+            rgba[i] = (v as f32 * 0.88) as u8;
+            rgba[i + 1] = v;
+            rgba[i + 2] = (v as f32 * 0.80) as u8;
+            rgba[i + 3] = 255;
+        }
+    }
+    PlateSource {
+        width: n,
+        height: n,
+        rgba,
+    }
+}
+
+fn plate_source(map: &ScenarioMap, minimap_rgba: Option<&RgbaImage>) -> PlateSource {
+    let pw = map.info.playable_width.max(32.0);
+    let ph = map.info.playable_height.max(32.0);
+    match minimap_rgba {
+        Some(img)
+            if img.width > 0
+                && img.height > 0
+                && img.rgba.len() >= img.width as usize * img.height as usize * 4 =>
+        {
+            PlateSource {
+                width: img.width as usize,
+                height: img.height as usize,
+                rgba: img.rgba.clone(),
+            }
+        }
+        _ => heightfield_plate(map, pw, ph),
+    }
+}
+
+/// Bilinear sample of the plate at continuous source texel `(fx, fy)` (texel centres at +0.5).
+fn sample_bilinear(src: &PlateSource, fx: f32, fy: f32) -> [f32; 3] {
+    let w = src.width;
+    let h = src.height;
+    let x = (fx - 0.5).clamp(0.0, (w - 1) as f32);
+    let y = (fy - 0.5).clamp(0.0, (h - 1) as f32);
+    let x0 = x.floor() as usize;
+    let y0 = y.floor() as usize;
+    let x1 = (x0 + 1).min(w - 1);
+    let y1 = (y0 + 1).min(h - 1);
+    let tx = x - x0 as f32;
+    let ty = y - y0 as f32;
+    let at = |xx: usize, yy: usize, c: usize| src.rgba[(yy * w + xx) * 4 + c] as f32;
+    let mut out = [0.0f32; 3];
+    for (c, o) in out.iter_mut().enumerate() {
+        let top = at(x0, y0, c) * (1.0 - tx) + at(x1, y0, c) * tx;
+        let bot = at(x0, y1, c) * (1.0 - tx) + at(x1, y1, c) * tx;
+        *o = top * (1.0 - ty) + bot * ty;
+    }
+    out
+}
+
+/// Terrain plate for a layout: the source resampled bilinearly into the playable rect,
+/// dark letterbox around it.
+fn build_base(layout: &MapLayout, src: &PlateSource) -> Vec<u8> {
+    let n = layout.size;
+    let mut buf = vec![0u8; n * n * 4];
+    for py in 0..n {
+        for px in 0..n {
+            let i = (py * n + px) * 4;
+            let (wx, wz) = layout.px_to_world(px as f32 + 0.5, py as f32 + 0.5);
+            if !layout.in_playable(wx, wz) {
+                buf[i..i + 3].copy_from_slice(&LETTERBOX_RGB);
+                buf[i + 3] = 255;
+                continue;
+            }
+            let u = (wx + layout.pw * 0.5) / layout.pw;
+            let v = (wz + layout.ph * 0.5) / layout.ph;
+            let rgb = sample_bilinear(src, u * src.width as f32, v * src.height as f32);
+            // Keep the official tactical map crisp and well-lit so roads, buildings and rivers read.
+            for c in 0..3 {
+                buf[i + c] = (rgb[c] * 0.98).round().clamp(0.0, 255.0) as u8;
+            }
+            buf[i + 3] = 255;
+        }
+    }
+    buf
+}
+
+impl MapCanvas {
+    fn new(
+        layout: MapLayout,
+        src: &PlateSource,
+        grid: Option<&TerritoryGrid>,
+        circular: bool,
+        images: &mut Assets<Image>,
+    ) -> Self {
+        let base = build_base(&layout, src);
+        let mut first = base.clone();
+        if circular {
+            apply_circular_mask(&mut first, layout.size);
+        }
+        let handle = images.add(map_image(first, layout.size));
+        Self {
+            handle,
+            layout,
+            base,
+            territory: build_territory_layer(grid, &layout),
+            plate_key: Vec::new(),
+            plate: Vec::new(),
+            last_frame: Vec::new(),
+            circular,
+        }
+    }
+
+    /// Same canvas for a new layout, drawing into the existing texture.
+    fn rebuild(&mut self, layout: MapLayout, src: &PlateSource, grid: Option<&TerritoryGrid>) {
+        self.layout = layout;
+        self.base = build_base(&layout, src);
+        self.territory = build_territory_layer(grid, &layout);
+        self.plate_key.clear();
+        self.plate.clear();
+        self.last_frame.clear();
+    }
+
+    /// Draws one frame: cached territory plate, pulsing cutoff dashes, then icons.
+    fn render(&mut self, scene: &Scene, styles: &[SectorStyle; 256]) -> Vec<u8> {
+        let n = self.layout.size;
+        let any_capturing = self
+            .territory
+            .present
+            .iter()
+            .any(|&s| styles[s as usize].capturing());
+        let blink = scene.blink_on && any_capturing;
+        let key = plate_key(styles, &self.territory.present, scene.friendly_team, blink);
+        if self.plate.is_empty() || self.plate_key != key {
+            self.plate.clone_from(&self.base);
+            paint_territory_plate(
+                &mut self.plate,
+                n,
+                &self.territory,
+                styles,
+                scene.friendly_team,
+                blink,
+            );
+            self.plate_key = key;
+        }
+        let mut buf = self.plate.clone();
+        let phase = scene.dash_phase * n / MINIMAP_TEX_SIZE;
+        paint_cutoff_dashes(
+            &mut buf,
+            n,
+            &self.territory,
+            styles,
+            scene.friendly_team,
+            scene.pulse,
+            phase,
+        );
+        let mut canvas = Canvas {
+            buf: &mut buf,
+            size: n,
+        };
+        draw_scene(&mut canvas, &self.layout, scene);
+        buf
+    }
+
+    /// Uploads `frame` unless it matches the last one.
+    fn upload(&mut self, frame: Vec<u8>, images: &mut Assets<Image>) {
+        if frame == self.last_frame {
+            return;
+        }
+        self.last_frame.clone_from(&frame);
+        let mut frame = frame;
+        if self.circular {
+            apply_circular_mask(&mut frame, self.layout.size);
+        }
+        if let Some(img) = images.get_mut(&self.handle) {
+            img.data = frame;
+        }
+    }
+}
+
+pub fn init_minimap_state(
+    map: &ScenarioMap,
+    minimap_rgba: Option<&RgbaImage>,
+    images: &mut Assets<Image>,
+) -> MinimapState {
+    let pw = map.info.playable_width.max(32.0);
+    let ph = map.info.playable_height.max(32.0);
+    let source = plate_source(map, minimap_rgba);
+    let markers = map_markers(map);
+    let grid = map.territory.as_ref();
+    let minimap = MapCanvas::new(
+        MapLayout::minimap(pw, ph, &markers),
+        &source,
+        grid,
+        true,
+        images,
+    );
+    let tactical = MapCanvas::new(MapLayout::tactical(pw, ph), &source, grid, false, images);
+    MinimapState {
+        image_handle: minimap.handle.clone(),
+        tactical_handle: tactical.handle.clone(),
+        minimap,
+        tactical,
+        source,
+        redraw_timer: 0.0,
+        combat_flashes: Vec::new(),
+        squad_alerts: Vec::new(),
+        squad_vitals: HashMap::new(),
+        tactical_live: false,
+        recorded_tick: None,
+    }
+}
+
+impl MinimapState {
+    pub fn reload_for_map(
+        &mut self,
+        map: &ScenarioMap,
+        minimap_rgba: Option<&RgbaImage>,
+        images: &mut Assets<Image>,
+    ) {
+        let mut fresh = init_minimap_state(map, minimap_rgba, images);
+        // Keep the texture handles the UI already shows; copy the fresh first frames in.
+        for (from, to) in [
+            (&fresh.image_handle, &self.image_handle),
+            (&fresh.tactical_handle, &self.tactical_handle),
+        ] {
+            if let Some(src) = images.get(from).cloned()
+                && let Some(dst) = images.get_mut(to)
+            {
+                *dst = src;
+            }
+        }
+        fresh.image_handle = self.image_handle.clone();
+        fresh.tactical_handle = self.tactical_handle.clone();
+        fresh.minimap.handle = self.image_handle.clone();
+        fresh.tactical.handle = self.tactical_handle.clone();
+        *self = fresh;
+    }
+
+    /// The sim runs a different playable size than the map this state was built for
+    /// (a map switch the reload has not reached yet): lay both canvases out again.
+    fn relayout(&mut self, pw: f32, ph: f32, markers: &[(f32, f32)], grid: Option<&TerritoryGrid>) {
+        self.minimap
+            .rebuild(MapLayout::minimap(pw, ph, markers), &self.source, grid);
+        self.tactical
+            .rebuild(MapLayout::tactical(pw, ph), &self.source, grid);
+    }
+}
+
+fn map_image(bytes: Vec<u8>, size: usize) -> Image {
+    Image::new(
+        Extent3d {
+            width: size as u32,
+            height: size as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        bytes,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    )
+}
+
+pub fn spawn_minimap_and_tacmap(
+    commands: &mut Commands,
+    mm: &MinimapState,
+    bezel_icon: Option<Handle<Image>>,
+    frame_overlay: Option<Handle<Image>>,
+) {
+    // 1. Flush Bottom-Left Authentic CoH2 Circular Steel Minimap Bezel (232x220px)
+    commands
+        .spawn(Node {
+            position_type: PositionType::Absolute,
+            bottom: Val::Px(0.0),
+            left: Val::Px(0.0),
+            width: Val::Px(232.0),
+            height: Val::Px(220.0),
+            ..default()
+        })
+        .with_children(|root| {
+            // Original CoH2 circular steel bezel backing underneath the live minimap
+            // (`MiniMap_Minimap_Background` is an opaque plate in coh2ui.gfx, so drawing it
+            // BEFORE `MinimapInteractive` frames the circular map cleanly without covering it!)
+            if let Some(bezel) = bezel_icon {
+                root.spawn((
+                    ImageNode::new(bezel),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(0.0),
+                        top: Val::Px(0.0),
+                        width: Val::Px(232.0),
+                        height: Val::Px(220.0),
+                        ..default()
+                    },
+                    PickingBehavior::IGNORE,
+                ));
+            } else {
+                root.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(14.0),
+                        top: Val::Px(14.0),
+                        width: Val::Px(198.0),
+                        height: Val::Px(194.0),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(0.08, 0.10, 0.12, 0.96)),
+                    BorderRadius::all(Val::Percent(50.0)),
+                ));
+            }
+
+            // Interactive live territory/cutoff/unit minimap on top of the circular steel bezel
+            root.spawn((
+                Button,
+                BackgroundColor(Color::NONE),
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(20.0),
+                    top: Val::Px(18.0),
+                    width: Val::Px(184.0),
+                    height: Val::Px(184.0),
+                    ..default()
+                },
+                MinimapInteractive,
+                RelativeCursorPosition::default(),
+            ))
+            .with_child((
+                ImageNode::new(mm.image_handle.clone()),
+                Node {
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
+                    ..default()
+                },
+                PickingBehavior::IGNORE,
+            ));
+
+            // Retail CoH2 transparent-center riveted steel bezel overlay (`COH2SeasonalStyles_HUD_Summer_MinimapOnly_Frame`)
+            if let Some(frame_h) = frame_overlay {
+                root.spawn((
+                    ImageNode::new(frame_h),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(0.0),
+                        top: Val::Px(0.0),
+                        width: Val::Px(232.0),
+                        height: Val::Px(220.0),
+                        ..default()
+                    },
+                    PickingBehavior::IGNORE,
+                ));
+            }
+
+            // Corner Tactical Map toggle button [TAB] (matching CoH2's top-left bezel button!)
+            root.spawn((
+                Button,
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(4.0),
+                    top: Val::Px(4.0),
+                    width: Val::Px(32.0),
+                    height: Val::Px(24.0),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    border: UiRect::all(Val::Px(1.5)),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.10, 0.13, 0.16, 0.95)),
+                BorderColor(Color::srgba(0.55, 0.62, 0.68, 0.90)),
+                TacticalMapToggleBtn,
+            ))
+            .with_child((
+                Text::new("MAP"),
+                TextFont {
+                    font_size: 10.0,
+                    ..default()
+                },
+                TextColor(Color::srgb(0.92, 0.94, 0.96)),
+            ));
+
+            // Second-Monitor Tactical Map Window toggle button [F9] (top-right corner of bezel!)
+            root.spawn((
+                Button,
+                Node {
+                    position_type: PositionType::Absolute,
+                    right: Val::Px(6.0),
+                    top: Val::Px(4.0),
+                    width: Val::Px(34.0),
+                    height: Val::Px(24.0),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    border: UiRect::all(Val::Px(1.5)),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.10, 0.15, 0.22, 0.95)),
+                BorderColor(Color::srgba(0.45, 0.72, 0.92, 0.90)),
+                SecondMonitorTacMapBtn,
+            ))
+            .with_child((
+                Text::new("2ND"),
+                TextFont {
+                    font_size: 10.0,
+                    ..default()
+                },
+                TextColor(Color::srgb(0.85, 0.95, 1.0)),
+            ));
+        });
+
+    // 2. Centered Full Tactical Map Overlay (TAB key): the unmasked 1024² tactical texture.
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                top: Val::Px(54.0),
+                left: Val::Percent(50.0),
+                margin: UiRect::left(Val::Px(-300.0)),
+                width: Val::Px(600.0),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                row_gap: Val::Px(6.0),
+                padding: UiRect::all(Val::Px(16.0)),
+                border: UiRect::all(Val::Px(2.0)),
+                display: Display::None,
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.04, 0.06, 0.08, 0.96)),
+            BorderColor(Color::srgba(0.58, 0.66, 0.74, 0.94)),
+            ZIndex(150),
+            TacticalMapOverlay,
+        ))
+        .with_children(|ov| {
+            ov.spawn((
+                Text::new(
+                    "TACTICAL MAP  —  LMB: Pan | RMB: Order | F9: 2nd Monitor | TAB/ESC: Close",
+                ),
+                TextFont {
+                    font_size: 12.0,
+                    ..default()
+                },
+                TextColor(Color::srgb(0.95, 0.88, 0.52)),
+            ));
+            ov.spawn((
+                Button,
+                Node {
+                    width: Val::Px(564.0),
+                    height: Val::Px(564.0),
+                    ..default()
+                },
+                BackgroundColor(Color::srgb(0.05, 0.06, 0.08)),
+                MinimapInteractive,
+                TacticalMapSurface,
+                crate::m71_ui_chrome::NoChrome,
+                RelativeCursorPosition::default(),
+            ))
+            .with_child((
+                ImageNode::new(mm.tactical_handle.clone()),
+                Node {
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
+                    ..default()
+                },
+                PickingBehavior::IGNORE,
+            ));
+        });
+}
+
+/// What a redraw shows, shared by the bezel minimap and the tactical map.
+struct Scene<'a> {
+    world: &'a SimWorld,
+    visible_ids: &'a HashSet<u32>,
+    viewer: Option<u8>,
+    flashes: &'a [CombatFlash],
+    /// "Squad under attack" pings and the render clock they are timed on.
+    squad_alerts: &'a [SquadAlert],
+    now_secs: f32,
+    pings: Option<&'a crate::chat_ping::TacticalPingState>,
+    /// Milestone 41: typed lockstep pings this viewer may see, and telestrator strokes.
+    typed_pings: &'a [TypedPingBeacon],
+    telestrator: Option<&'a TelestratorState>,
+    selected: &'a HashSet<SquadId>,
+    local_pid: u8,
+    local_team: u8,
+    /// Team whose territory reads as friendly (steel blue); everyone else's is enemy.
+    friendly_team: u8,
+    blink_on: bool,
+    /// Selection ring pulse, 0..1.
+    select_pulse: f32,
+    /// Cutoff border pulse, 0 = amber, 1 = red.
+    pulse: f32,
+    /// Marching offset of the cutoff dashes, in bezel texels.
+    dash_phase: usize,
+    camera: Option<[(f32, f32); 4]>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn update_minimap_texture(
+    time: Res<Time>,
+    sim: Res<SimResource>,
+    ctrl: Res<PlayerControlState>,
+    pings: Option<Res<crate::chat_ping::TacticalPingState>>,
+    overlays: (Option<Res<TypedPingBeacons>>, Option<Res<TelestratorState>>),
+    fog: Option<Res<crate::fog::FogShroudState>>,
+    cam_q: Query<(&RtsCamera, Option<&Camera>)>,
+    sec_win_q: Query<(), With<SecondMonitorTacMapWindow>>,
+    mut mm: ResMut<MinimapState>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    // Sample every sim tick: `last_shots` is replaced on each, and this system redraws at 7 Hz.
+    // Between two ticks nothing in the world has changed, so the frames there skip the walk.
+    if mm.recorded_tick != Some(sim.world.tick) {
+        let alert_team = sim
+            .world
+            .players
+            .get(sim.local_player_id as usize)
+            .map(|p| p.team)
+            .unwrap_or(0);
+        let mm = &mut *mm;
+        mm.recorded_tick = Some(sim.world.tick);
+        record_combat_flashes(&mut mm.combat_flashes, &sim.world);
+        record_squad_alerts(
+            &mut mm.squad_alerts,
+            &mut mm.squad_vitals,
+            &sim.world,
+            alert_team,
+            time.elapsed_secs(),
+        );
+    }
+
+    // The 1024 tactical map is drawn only while it is on screen.
+    let tactical_live = ctrl.show_tactical_map || !sec_win_q.is_empty();
+    if tactical_live && !mm.tactical_live {
+        mm.tactical.last_frame.clear();
+        mm.redraw_timer = 0.0;
+    }
+    mm.tactical_live = tactical_live;
+
+    mm.redraw_timer -= time.delta_secs();
+    if mm.redraw_timer > 0.0 {
+        return;
+    }
+    mm.redraw_timer = REDRAW_SECS;
+
+    if images.get(&mm.image_handle).is_none() {
+        return;
+    }
+
+    let pw = sim.world.playable_width.max(32.0);
+    let ph = sim.world.playable_height.max(32.0);
+    if (mm.tactical.layout.pw - pw).abs() > 0.5 || (mm.tactical.layout.ph - ph).abs() > 0.5 {
+        let markers: Vec<(f32, f32)> = sim.world.points.iter().map(|p| (p.x, p.z)).collect();
+        mm.relayout(pw, ph, &markers, sim.world.territory_grid());
+    }
+
+    let obs_pid = |team: u8| -> u8 {
+        if sim
+            .world
+            .players
+            .get(sim.local_player_id as usize)
+            .is_some_and(|p| p.team == team)
+        {
+            return sim.local_player_id;
+        }
+        sim.world
+            .players
+            .iter()
+            .find(|p| p.team == team)
+            .map(|p| p.id)
+            .unwrap_or(sim.local_player_id)
+    };
+    let team_view = |team: u8| -> HashSet<u32> {
+        let obs = sim.world.observe(obs_pid(team));
+        obs.own_squads
+            .iter()
+            .map(|s| s.id)
+            .chain(
+                obs.enemies
+                    .iter()
+                    .filter(|e| e.ticks_since_seen == 0)
+                    .map(|e| e.squad_id),
+            )
+            .collect()
+    };
+    let mut visible_ids: HashSet<u32> = match sim.fog_pov {
+        FogPov::ObserverAll => sim.world.squads.keys().copied().collect(),
+        FogPov::Team0Blue => team_view(0),
+        FogPov::Team1Red => team_view(1),
+    };
+    let viewer = match sim.fog_pov {
+        FogPov::ObserverAll => None,
+        FogPov::Team0Blue => Some(0u8),
+        FogPov::Team1Red => Some(1u8),
+    };
+    // Enemies in a line-of-sight shadow on the world are hidden here too.
+    if let (Some(fog), Some(team)) = (fog.as_deref(), viewer) {
+        visible_ids.retain(|id| {
+            sim.world
+                .squads
+                .get(id)
+                .is_none_or(|sq| sq.team == team || !fog.in_sight_shadow(sq.x, sq.z))
+        });
+    }
+
+    let local_pid = sim.local_player_id;
+    let local_team = sim
+        .world
+        .players
+        .get(local_pid as usize)
+        .map(|p| p.team)
+        .unwrap_or(0);
+    let elapsed = time.elapsed_secs();
+    let flashes = mm.combat_flashes.clone();
+    let squad_alerts = mm.squad_alerts.clone();
+    let (typed, tele) = overlays;
+    let ping_viewer = typed_ping_viewer_team(&sim);
+    let typed_pings: Vec<TypedPingBeacon> = typed
+        .as_deref()
+        .map(|b| b.visible_to(ping_viewer).copied().collect())
+        .unwrap_or_default();
+    let scene = Scene {
+        world: &sim.world,
+        visible_ids: &visible_ids,
+        viewer,
+        flashes: &flashes,
+        squad_alerts: &squad_alerts,
+        now_secs: elapsed,
+        pings: pings.as_deref(),
+        typed_pings: &typed_pings,
+        telestrator: tele.as_deref(),
+        selected: &ctrl.selected,
+        local_pid,
+        local_team,
+        friendly_team: local_team,
+        blink_on: ((elapsed * 5.0) as u32).is_multiple_of(2),
+        select_pulse: (elapsed * 4.2).sin() * 0.5 + 0.5,
+        pulse: (elapsed * 3.6).sin() * 0.5 + 0.5,
+        dash_phase: (elapsed * 6.0) as usize,
+        camera: cam_q.get_single().ok().map(|(rts, cam)| {
+            let size = cam.and_then(Camera::logical_viewport_size);
+            let aspect = size.filter(|s| s.y > 0.0).map_or(16.0 / 9.0, |s| s.x / s.y);
+            camera_view_trapezoid(rts, aspect)
+        }),
+    };
+
+    let mm = &mut *mm;
+    let mut present = mm.minimap.territory.present.clone();
+    present.extend_from_slice(&mm.tactical.territory.present);
+    let styles = sector_styles(&sim.world, &present);
+
+    let frame = mm.minimap.render(&scene, &styles);
+    mm.minimap.upload(frame, &mut images);
+    if tactical_live {
+        let frame = mm.tactical.render(&scene, &styles);
+        mm.tactical.upload(frame, &mut images);
+    }
+}
+
+/// Combat flashes, capture points, crates, buildings, squads, pings and the camera
+/// frustum, sized for the canvas (`layout.icon_scale`).
+fn draw_scene(c: &mut Canvas, layout: &MapLayout, scene: &Scene) {
+    let k = layout.icon_scale();
+    let s = |v: f32| ((v * k).round() as i32).max(1);
+    let line = s(1.0);
+    let to_px = |wx: f32, wz: f32| -> (i32, i32) {
+        let (x, y) = layout.world_to_px(wx, wz);
+        (x.round() as i32, y.round() as i32)
+    };
+    let world = scene.world;
+    let now_tick = world.tick;
+
+    // 1. Combat flashes from recent tracers (`last_shots`) and explosions.
+    for flash in scene.flashes {
+        if !combat_flash_visible(scene.viewer, flash, world, scene.visible_ids) {
+            continue;
+        }
+        let (cx, cy) = to_px(flash.x, flash.z);
+        let age = now_tick.saturating_sub(flash.tick) as f32;
+        draw_combat_flash(c, cx, cy, age, flash.kind == 1, k);
+    }
+
+    // 2. Capture-point icons.
+    for pt in &world.points {
+        let (cx, cy) = to_px(pt.x, pt.z);
+        // The capture circle is always drawn at its true 9.6 m radius (never smaller
+        // than the icon), dark-edged so it reads over any wash or cut-off hatch.
+        let icon_r = match pt.kind {
+            PointKind::Victory => 10.0,
+            PointKind::Strategic => 3.5,
+            _ => 6.5,
+        };
+        let ring_r = (CAPTURE_RADIUS_M * layout.scale)
+            .max((icon_r + 2.5) * k)
+            .round() as i32;
+        draw_capture_circle(
+            c,
+            cx,
+            cy,
+            ring_r,
+            line,
+            CaptureLook {
+                owner: pt.owner_team,
+                cap_team: pt.capturing_team,
+                contested: pt.contested,
+                progress: pt.capture_progress,
+                blink_on: scene.blink_on,
+            },
+        );
+        match pt.kind {
+            PointKind::Victory => {
+                let col = match pt.owner_team {
+                    Some(0) => [52, 148, 255],
+                    Some(1) => [232, 54, 48],
+                    _ => [248, 248, 252],
+                };
+                draw_star(c, cx, cy, 9.6 * k, [12, 14, 18]);
+                draw_star(c, cx, cy, 8.2 * k, [245, 216, 40]);
+                draw_star(c, cx, cy, 6.4 * k, col);
+            }
+            PointKind::Fuel => {
+                let col = match pt.owner_team {
+                    Some(0) => [36, 148, 214],
+                    Some(1) => [196, 64, 52],
+                    _ => [32, 164, 72],
+                };
+                draw_disc(c, cx, cy, s(6.0), [10, 12, 16]);
+                draw_disc(c, cx, cy, s(5.0), col);
+                blit(c, cx, cy, &FUEL_GLYPH, line, [255, 255, 255]);
+            }
+            PointKind::Munition => {
+                let col = match pt.owner_team {
+                    Some(0) => [48, 132, 230],
+                    Some(1) => [214, 56, 48],
+                    _ => [214, 146, 36],
+                };
+                draw_diamond(c, cx, cy, s(6.0), [10, 12, 16]);
+                draw_diamond(c, cx, cy, s(5.0), col);
+                blit(c, cx, cy, &MUNITION_GLYPH, line, [255, 255, 255]);
+            }
+            PointKind::Strategic => {
+                let col = match pt.owner_team {
+                    Some(0) => [72, 164, 255],
+                    Some(1) => [255, 92, 82],
+                    _ => [236, 240, 244],
+                };
+                draw_diamond(c, cx, cy, s(3.0), [10, 12, 16]);
+                draw_diamond(c, cx, cy, s(2.0), col);
+            }
+        }
+    }
+
+    // 3. Parachuting / landed supply-drop crates, as far as the viewer sees them.
+    for crate_ in crate::m85_drops::crates_seen(world, scene.viewer) {
+        let (cx, cy) = to_px(crate_.x, crate_.z);
+        draw_rect(
+            c,
+            cx - s(3.0),
+            cy - s(3.0),
+            cx + s(3.0),
+            cy + s(3.0),
+            [20, 16, 8],
+        );
+        draw_rect(
+            c,
+            cx - s(2.0),
+            cy - s(2.0),
+            cx + s(2.0),
+            cy + s(2.0),
+            [255, 214, 48],
+        );
+    }
+
+    // 4. Base buildings, HQ and rear MG bunkers.
+    for b in &world.buildings {
+        let (cx, cy) = to_px(b.x, b.z);
+        let col = crate::player_color_rgb8(b.owner, b.team, scene.local_pid, scene.local_team);
+        let r = s(match b.kind {
+            BuildingKind::Hq => 4.0,
+            BuildingKind::BaseBunker => 2.0,
+            _ => 3.0,
+        });
+        draw_rect(
+            c,
+            cx - r - line,
+            cy - r - line,
+            cx + r + line,
+            cy + r + line,
+            [10, 12, 16],
+        );
+        draw_rect(c, cx - r, cy - r, cx + r, cy + r, col);
+    }
+
+    // 5. Fog-filtered squads. Infantry dots, armor diamonds, selection rings.
+    for sq in world.squads.values() {
+        if !scene.visible_ids.contains(&sq.id) {
+            continue;
+        }
+        let (cx, cy) = to_px(sq.x, sq.z);
+        let col = crate::player_color_rgb8(sq.owner, sq.team, scene.local_pid, scene.local_team);
+        let armor = sq.role == SquadRole::LightTank;
+        if armor {
+            let edge = [
+                col[0].saturating_add(95),
+                col[1].saturating_add(95),
+                col[2].saturating_add(95),
+            ];
+            draw_diamond(c, cx, cy, s(5.0), [8, 10, 16]);
+            draw_diamond(c, cx, cy, s(4.0), col);
+            draw_diamond_outline(c, cx, cy, s(4.0), line, edge);
+        } else {
+            draw_disc(c, cx, cy, s(3.0), [8, 10, 16]);
+            draw_disc(c, cx, cy, s(2.0), col);
+        }
+        if scene.selected.contains(&sq.id) {
+            let grow = if scene.select_pulse > 0.55 { 1.0 } else { 0.0 };
+            let ring_r = s(if armor { 7.0 } else { 5.0 } + grow);
+            let ring_col = if scene.select_pulse > 0.5 {
+                [255, 236, 168]
+            } else {
+                [255, 255, 255]
+            };
+            draw_ring(c, cx, cy, ring_r, line, ring_col);
+        }
+    }
+
+    // 5b. Pulsing red "squad under attack" rings over friendly squads taking fire.
+    for a in scene.squad_alerts {
+        let left = SQUAD_ALERT_SECS - (scene.now_secs - a.last_hit);
+        if left <= 0.0 {
+            continue;
+        }
+        let (cx, cy) = to_px(a.x, a.z);
+        draw_squad_alert(c, cx, cy, scene.now_secs - a.born, left, k);
+    }
+
+    // 6. Pulsing tactical pings (minimap, [TAB] tactical map and 2nd-monitor tacmap).
+    if let Some(ping_state) = scene.pings {
+        for ping in &ping_state.pings {
+            let (cx, cy) = to_px(ping.x, ping.z);
+            let elapsed = (ping.max_secs - ping.remaining_secs).max(0.0);
+            let wave = (elapsed * 2.2).fract();
+            let r1 = s(4.0 + wave * 14.0);
+            let r2 = s(3.0 + ((elapsed * 2.2 + 0.5).fract()) * 14.0);
+            let col = if ping.team_only {
+                [80u8, 224, 255]
+            } else {
+                [255u8, 214, 72]
+            };
+            draw_ring(c, cx, cy, r1, line, col);
+            draw_ring(c, cx, cy, r2, line, [255, 228, 96]);
+            draw_diamond(c, cx, cy, s(4.0), [255, 240, 120]);
+        }
+    }
+
+    // 6b. Milestone 41 typed tactical pings (attack, defend, need help, danger).
+    for b in scene.typed_pings {
+        let (cx, cy) = layout.world_to_px(b.x, b.z);
+        draw_typed_ping(c, cx, cy, b, k);
+    }
+
+    // 6c. Telestrator strokes, faded over their last 1.5 s.
+    if let Some(tele) = scene.telestrator {
+        for stroke in &tele.strokes {
+            draw_telestrator_stroke(c, layout, stroke);
+        }
+    }
+
+    // 7. White camera-view trapezoid: narrow near the camera, wide at the horizon, yaw-aligned.
+    if let Some(corners) = scene.camera {
+        let mut px_pts = [(0.0f32, 0.0f32); 4];
+        for (i, (wx, wz)) in corners.into_iter().enumerate() {
+            px_pts[i] = layout.world_to_px(wx, wz);
+        }
+        draw_trapezoid(c, px_pts, k);
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn handle_minimap_interactions(
+    mouse: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    ui_scale: Res<UiScale>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut sim: ResMut<SimResource>,
+    mut ctrl: ResMut<PlayerControlState>,
+    mut cam_q: Query<&mut RtsCamera>,
+    toggle_q: Query<&Interaction, (Changed<Interaction>, With<TacticalMapToggleBtn>)>,
+    mut overlay_q: Query<&mut Node, With<TacticalMapOverlay>>,
+    mm: Res<MinimapState>,
+    mm_q: Query<
+        (
+            &Interaction,
+            &ComputedNode,
+            &GlobalTransform,
+            Option<&RelativeCursorPosition>,
+            Has<TacticalMapSurface>,
+        ),
+        With<MinimapInteractive>,
+    >,
+    mut sfx: EventWriter<GameSfx>,
+    mut tele: Option<ResMut<TelestratorState>>,
+    pause: Option<Res<crate::gui::PauseMenuState>>,
+) {
+    if mouse.just_released(MouseButton::Left)
+        && let Some(tele) = tele.as_deref_mut()
+    {
+        tele.finish();
+    }
+    for inter in &toggle_q {
+        if *inter == Interaction::Pressed {
+            ctrl.show_tactical_map = !ctrl.show_tactical_map;
+        }
+    }
+
+    if let Ok(mut node) = overlay_q.get_single_mut() {
+        set_neq!(node.display, if ctrl.show_tactical_map {
+            Display::Flex
+        } else {
+            Display::None
+        });
+    }
+
+    // BUG-225: a paused match (pause lock on) or the pause menu: no minimap camera jumps
+    // or minimap orders.
+    if pause.as_deref().is_some_and(|p| p.input_frozen) {
+        return;
+    }
+
+    let Ok(window) = windows.get_single() else {
+        return;
+    };
+    let Some(cursor) = window.cursor_position() else {
+        return;
+    };
+
+    let scale = window.scale_factor();
+    let physical_cursor = window.physical_cursor_position();
+
+    for (inter, computed, gtf, relative, tactical) in &mm_q {
+        if *inter != Interaction::None {
+            ctrl.ui_pointer_busy = true;
+        }
+        let over = *inter == Interaction::Pressed || *inter == Interaction::Hovered;
+        if !over {
+            continue;
+        }
+        let want_pan = mouse.pressed(MouseButton::Left);
+        let want_order = mouse.just_pressed(MouseButton::Right);
+        if !want_pan && !want_order {
+            continue;
+        }
+        let Some((u, v)) = minimap_cursor_uv(
+            cursor,
+            scale,
+            ui_scale.0,
+            physical_cursor,
+            computed,
+            gtf,
+            relative,
+        ) else {
+            continue;
+        };
+        // Same continuous mapping the texture uses, so a click on a drawn VP/HQ
+        // is that point and not a neighbor texel.
+        let layout = if tactical {
+            &mm.tactical.layout
+        } else {
+            &mm.minimap.layout
+        };
+        let (wx, wz) = layout.uv_to_world(u, v);
+        // Milestone 41: Alt + left-drag sketches a telestrator arrow instead of panning.
+        let color = telestrator_color(sim.local_player_id);
+        if let Some(tele) = tele.as_deref_mut()
+            && telestrator_drag(tele, &mouse, &keys, color, wx, wz)
+        {
+            ctrl.ui_pointer_busy = true;
+            continue;
+        }
+        if want_pan
+            && let Ok(mut cam) = cam_q.get_single_mut() {
+                aim_camera_at_ground(&mut cam, &sim.world, wx, wz);
+            }
+        if want_order {
+            // The cursor is on this plate. Mark it busy before the order so
+            // `handle_player_rts_input` (later in the same chain) does not also
+            // turn the click into a world move.
+            ctrl.ui_pointer_busy = true;
+            let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+            if let Some(cue) = issue_minimap_right_click(&mut sim, &mut ctrl, wx, wz, shift) {
+                sfx.send(cue);
+            }
+        }
+    }
+}
+
+/// Manages a dedicated OS window for the live interactive Tactical Map so players can drag
+/// it onto a second monitor (`[F9]` or clicking `2ND` on the minimap bezel).
+/// Left-click pans the main 3D camera; Right-click issues move/capture orders to selected squads!
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn handle_second_monitor_tacmap(
+    mut commands: Commands,
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    ui_scale: Res<UiScale>,
+    mm: Res<MinimapState>,
+    mut sim: ResMut<SimResource>,
+    mut ctrl: ResMut<PlayerControlState>,
+    mut cam_q: Query<&mut RtsCamera>,
+    btn_q: Query<&Interaction, (Changed<Interaction>, With<SecondMonitorTacMapBtn>)>,
+    sec_win_q: Query<(Entity, &Window), With<SecondMonitorTacMapWindow>>,
+    sec_cam_q: Query<Entity, With<SecondMonitorTacMapCamera>>,
+    sec_root_q: Query<Entity, With<SecondMonitorTacMapRoot>>,
+    mut sec_hdr_q: Query<&mut Text, With<SecondMonitorTacMapHeader>>,
+    sec_img_q: Query<(&ComputedNode, &GlobalTransform), With<SecondMonitorTacMapImage>>,
+    mut sfx: EventWriter<GameSfx>,
+    mut tele: Option<ResMut<TelestratorState>>,
+) {
+    let mut toggle = keys.just_pressed(KeyCode::F9);
+    for inter in &btn_q {
+        if *inter == Interaction::Pressed {
+            toggle = true;
+        }
+    }
+
+    let existing_win = sec_win_q.get_single().ok();
+    if toggle {
+        if let Some((win_ent, _)) = existing_win {
+            commands.entity(win_ent).despawn_recursive();
+            for c in &sec_cam_q {
+                commands.entity(c).despawn_recursive();
+            }
+            for r in &sec_root_q {
+                commands.entity(r).despawn_recursive();
+            }
+        } else {
+            let win_ent = commands
+                .spawn((
+                    Window {
+                        title: "POZ2 — Tactical Map (Move to 2nd Monitor | LMB Pan | RMB Order | Alt+Drag Draw | F9 Close)"
+                            .to_string(),
+                        resolution: WindowResolution::new(820.0, 860.0),
+                        resizable: true,
+                        ..default()
+                    },
+                    SecondMonitorTacMapWindow,
+                ))
+                .id();
+
+            let cam_ent = commands
+                .spawn((
+                    Camera2d,
+                    Camera {
+                        target: RenderTarget::Window(WindowRef::Entity(win_ent)),
+                        order: 1,
+                        clear_color: ClearColorConfig::Custom(Color::srgb(0.04, 0.05, 0.07)),
+                        ..default()
+                    },
+                    SecondMonitorTacMapCamera,
+                ))
+                .id();
+
+            commands
+                .spawn((
+                    Node {
+                        width: Val::Percent(100.0),
+                        height: Val::Percent(100.0),
+                        flex_direction: FlexDirection::Column,
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::Center,
+                        row_gap: Val::Px(6.0),
+                        padding: UiRect::all(Val::Px(8.0)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgb(0.04, 0.05, 0.07)),
+                    TargetCamera(cam_ent),
+                    SecondMonitorTacMapRoot,
+                ))
+                .with_children(|root| {
+                    root.spawn((
+                        Text::new("TACTICAL MAP (2ND MONITOR) — LMB: Pan Camera | RMB: Move/Capture Selected | Alt+Drag: Draw | F9: Close"),
+                        TextFont {
+                            font_size: 13.0,
+                            ..default()
+                        },
+                        TextColor(Color::srgb(0.95, 0.88, 0.52)),
+                        SecondMonitorTacMapHeader,
+                    ));
+                    root.spawn((
+                        ImageNode::new(mm.tactical_handle.clone()),
+                        Node {
+                            width: Val::Percent(96.0),
+                            height: Val::Percent(92.0),
+                            border: UiRect::all(Val::Px(2.0)),
+                            ..default()
+                        },
+                        BorderColor(Color::srgba(0.55, 0.64, 0.72, 0.90)),
+                        SecondMonitorTacMapImage,
+                    ));
+                });
+        }
+        return;
+    }
+
+    // A window closed with its title-bar button is cleaned up by
+    // `cleanup_closed_second_monitor_tacmap` (Milestone 41).
+    if existing_win.is_none() {
+        return;
+    }
+
+    // Update live VP / resource header on the 2nd monitor (the local player's stock).
+    if let Ok(mut hdr) = sec_hdr_q.get_single_mut()
+        && let Some(me) = sim
+            .world
+            .players
+            .get(sim.local_player_id as usize)
+            .or_else(|| sim.world.players.first())
+    {
+        let pings = sim.world.last_tactical_pings.len();
+        set_neq!(hdr.0, format!(
+            "POZ2 TACTICAL MAP  |  VP Allies {} : {} Axis  |  MP {:.0}  Mun {:.0}  Fuel {:.0}  Pop {}/{}  |  LMB Pan / RMB Order / Alt+Drag Draw{}",
+            sim.world.team_vp[0],
+            sim.world.team_vp[1],
+            me.resources.manpower,
+            me.resources.munitions,
+            me.resources.fuel,
+            me.popcap_used,
+            me.popcap_max,
+            if pings > 0 { "  |  PING!" } else { "" },
+        ));
+    }
+    if mouse.just_released(MouseButton::Left)
+        && let Some(tele) = tele.as_deref_mut()
+    {
+        tele.finish();
+    }
+
+    // Handle direct LMB camera-pan and RMB move/capture orders on the 2nd monitor window!
+    if let Some((_, win)) = existing_win
+        && let Some(cursor) = win.cursor_position() {
+            let laid_out = sec_img_q
+                .get_single()
+                .ok()
+                .filter(|(computed, _)| computed.size().x > 1.0 && computed.size().y > 1.0);
+            let uv = if let Some((computed, gtf)) = laid_out {
+                // Physical center/size of the image node. Reject hits on the header.
+                node_cursor_uv(
+                    cursor,
+                    win.scale_factor(),
+                    ui_scale.0,
+                    win.physical_cursor_position(),
+                    computed,
+                    gtf,
+                    None,
+                )
+                .filter(|(u, v)| (0.0..=1.0).contains(u) && (0.0..=1.0).contains(v))
+            } else {
+                // Layout for a window opened this frame is not ready yet. The plate sits
+                // under the header: about [2%..98%] across and [6%..98%] down, in logical pixels.
+                let w = win.width().max(1.0);
+                let h = win.height().max(1.0);
+                let left = w * 0.02;
+                let top = h * 0.06;
+                let mw = (w * 0.96).max(1.0);
+                let mh = (h * 0.92).max(1.0);
+                if cursor.x < left || cursor.y < top || cursor.x > left + mw || cursor.y > top + mh
+                {
+                    None
+                } else {
+                    Some((
+                        ((cursor.x - left) / mw).clamp(0.0, 1.0),
+                        ((cursor.y - top) / mh).clamp(0.0, 1.0),
+                    ))
+                }
+            };
+            if let Some((u, v)) = uv {
+                let (wx, wz) = mm.tactical.layout.uv_to_world(u, v);
+                let color = telestrator_color(sim.local_player_id);
+                let drawing = tele
+                    .as_deref_mut()
+                    .is_some_and(|tele| telestrator_drag(tele, &mouse, &keys, color, wx, wz));
+                if drawing {
+                    // The stroke owns the left button: no camera pan while sketching.
+                } else if mouse.pressed(MouseButton::Left) {
+                    if let Ok(mut cam) = cam_q.get_single_mut() {
+                        aim_camera_at_ground(&mut cam, &sim.world, wx, wz);
+                    }
+                } else if mouse.just_pressed(MouseButton::Right) {
+                    let shift =
+                        keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+                    if let Some(cue) = issue_minimap_right_click(&mut sim, &mut ctrl, wx, wz, shift)
+                    {
+                        sfx.send(cue);
+                    }
+                }
+            }
+        }
+}
+
+fn record_combat_flashes(flashes: &mut Vec<CombatFlash>, world: &SimWorld) {
+    let now = world.tick;
+    flashes.retain(|f| now.saturating_sub(f.tick) <= COMBAT_FLASH_TICKS);
+    for shot in &world.last_shots {
+        let x = (shot.from.0 + shot.to.0) * 0.5;
+        let z = (shot.from.1 + shot.to.1) * 0.5;
+        upsert_flash(flashes, now, x, z, 0, Some(shot.team));
+    }
+    for ex in &world.explosions {
+        upsert_flash(flashes, now, ex.x, ex.z, 1, None);
+    }
+    if flashes.len() > 80 {
+        let drop = flashes.len() - 80;
+        flashes.drain(0..drop);
+    }
+}
+
+fn upsert_flash(
+    flashes: &mut Vec<CombatFlash>,
+    now: u64,
+    x: f32,
+    z: f32,
+    kind: u8,
+    team: Option<u8>,
+) {
+    if let Some(prev) = flashes.iter_mut().find(|f| {
+        f.kind == kind
+            && (f.x - x).hypot(f.z - z) < 8.0
+            && now.saturating_sub(f.tick) <= COMBAT_FLASH_TICKS
+    }) {
+        prev.x = prev.x * 0.7 + x * 0.3;
+        prev.z = prev.z * 0.7 + z * 0.3;
+        if now.saturating_sub(prev.tick) >= 8 {
+            prev.tick = now;
+        }
+        if team.is_some() {
+            prev.team = team;
+        }
+    } else if flashes.len() < 80 {
+        flashes.push(CombatFlash {
+            x,
+            z,
+            tick: now,
+            kind,
+            team,
+        });
+    }
+}
+
+fn combat_flash_visible(
+    viewer: Option<u8>,
+    flash: &CombatFlash,
+    world: &SimWorld,
+    visible: &HashSet<u32>,
+) -> bool {
+    let Some(team) = viewer else {
+        return true;
+    };
+    if flash.team == Some(team) {
+        return true;
+    }
+    let reach = if flash.kind == 1 { 26.0 } else { 18.0 };
+    let reach2 = reach * reach;
+    world.squads.values().any(|sq| {
+        visible.contains(&sq.id)
+            && (sq.x - flash.x) * (sq.x - flash.x) + (sq.z - flash.z) * (sq.z - flash.z) <= reach2
+    })
+}
+
+/// Farthest the camera frame reaches, in camera distances: near the horizon a corner of the
+/// view would lie kilometres off the map.
+const CAMERA_FRAME_REACH: f32 = 4.0;
+
+/// The ground the camera sees, as retail outlines it on the minimap: the four corners of the
+/// view (near left, near right, far right, far left) cast onto the ground at the focus.
+/// `aspect` is the window's width over its height. M86: this was a rule of thumb that
+/// outlined about a third of the ground on screen.
+fn camera_view_trapezoid(cam: &RtsCamera, aspect: f32) -> [(f32, f32); 4] {
+    let (sin_yaw, cos_yaw) = cam.yaw.sin_cos();
+    let (sin_pitch, cos_pitch) = cam.pitch.sin_cos();
+    let d = cam.distance.max(1.0);
+    let half_v = (crate::camera::CAMERA_VFOV_DEG.to_radians() * 0.5).tan();
+    let half_h = half_v * aspect;
+    // Distances on the ground along the view, from the point under the eye.
+    let height = d * sin_pitch;
+    let back = d * cos_pitch;
+    let corner = |sx: f32, sy: f32| {
+        let along = cos_pitch + sin_pitch * sy * half_v;
+        let down = sin_pitch - cos_pitch * sy * half_v;
+        // Rays at or above the horizon meet no ground: cut them at the reach.
+        let reach = d * CAMERA_FRAME_REACH;
+        let t = if down > 1.0e-3 { (height / down).min(reach) } else { reach };
+        let forward = (along * t).min(reach) - back;
+        let side = sx * half_h * t;
+        (
+            cam.focus.x - sin_yaw * forward + cos_yaw * side,
+            cam.focus.z - cos_yaw * forward - sin_yaw * side,
+        )
+    };
+    [corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)]
+}
+
+/// An RGBA8 square texture being drawn.
+struct Canvas<'a> {
+    buf: &'a mut [u8],
+    size: usize,
+}
+
+impl Canvas<'_> {
+    fn index(&self, x: i32, y: i32) -> Option<usize> {
+        (x >= 0 && y >= 0 && (x as usize) < self.size && (y as usize) < self.size)
+            .then(|| (y as usize * self.size + x as usize) * 4)
+    }
+
+    fn put(&mut self, x: i32, y: i32, rgb: [u8; 3]) {
+        if let Some(i) = self.index(x, y) {
+            self.buf[i..i + 3].copy_from_slice(&rgb);
+        }
+    }
+
+    fn shade(&mut self, x: i32, y: i32) {
+        if let Some(i) = self.index(x, y) {
+            for c in 0..3 {
+                self.buf[i + c] = (self.buf[i + c] as f32 * 0.38) as u8;
+            }
+        }
+    }
+
+    fn blend(&mut self, x: i32, y: i32, rgb: [u8; 3], alpha: f32) {
+        if let Some(i) = self.index(x, y) {
+            blend_at(self.buf, i, rgb, alpha);
+        }
+    }
+}
+
+fn blend_at(buf: &mut [u8], i: usize, rgb: [u8; 3], alpha: f32) {
+    let a = alpha.clamp(0.0, 1.0);
+    if a <= 0.0 {
+        return;
+    }
+    for c in 0..3 {
+        let mixed = buf[i + c] as f32 * (1.0 - a) + rgb[c] as f32 * a;
+        buf[i + c] = mixed.round().clamp(0.0, 255.0) as u8;
+    }
+}
+
+fn draw_trapezoid(c: &mut Canvas, pts: [(f32, f32); 4], k: f32) {
+    let cx = (pts[0].0 + pts[1].0 + pts[2].0 + pts[3].0) * 0.25;
+    let cy = (pts[0].1 + pts[1].1 + pts[2].1 + pts[3].1) * 0.25;
+    let width = (2.0 * k).round().max(2.0) as i32;
+    let mut shadow = [(0.0f32, 0.0f32); 4];
+    for i in 0..4 {
+        let dx = cx - pts[i].0;
+        let dy = cy - pts[i].1;
+        let len = (dx * dx + dy * dy).sqrt().max(1.0);
+        shadow[i] = (
+            pts[i].0 + dx / len * (width as f32 - 0.2),
+            pts[i].1 + dy / len * (width as f32 - 0.2),
+        );
+    }
+    for i in 0..4 {
+        stroke_line(c, shadow[i], shadow[(i + 1) % 4], None);
+    }
+    let white = [248u8, 250, 255];
+    for i in 0..4 {
+        let a = pts[i];
+        let b = pts[(i + 1) % 4];
+        let dx = b.0 - a.0;
+        let dy = b.1 - a.1;
+        let len = (dx * dx + dy * dy).sqrt().max(1.0);
+        let ox = -dy / len;
+        let oy = dx / len;
+        for w in 0..width {
+            let o = w as f32;
+            stroke_line(
+                c,
+                (a.0 + ox * o, a.1 + oy * o),
+                (b.0 + ox * o, b.1 + oy * o),
+                Some(white),
+            );
+        }
+    }
+}
+
+fn stroke_line(c: &mut Canvas, a: (f32, f32), b: (f32, f32), rgb: Option<[u8; 3]>) {
+    let mut x0 = a.0.round() as i32;
+    let mut y0 = a.1.round() as i32;
+    let x1 = b.0.round() as i32;
+    let y1 = b.1.round() as i32;
+    let dx = (x1 - x0).abs();
+    let sx = if x0 < x1 { 1 } else { -1 };
+    let dy = -(y1 - y0).abs();
+    let sy = if y0 < y1 { 1 } else { -1 };
+    let mut err = dx + dy;
+    loop {
+        match rgb {
+            Some(col) => c.put(x0, y0, col),
+            None => c.shade(x0, y0),
+        }
+        if x0 == x1 && y0 == y1 {
+            break;
+        }
+        let e2 = err * 2;
+        if e2 >= dy {
+            err += dy;
+            x0 += sx;
+        }
+        if e2 <= dx {
+            err += dx;
+            y0 += sy;
+        }
+    }
+}
+
+fn draw_combat_flash(c: &mut Canvas, cx: i32, cy: i32, age: f32, explosion: bool, k: f32) {
+    let t = (age / COMBAT_FLASH_TICKS as f32).clamp(0.0, 1.0);
+    let radius = k * if explosion {
+        3.4 + t * 8.5
+    } else {
+        2.3 + t * 6.4
+    };
+    let ring_w = 1.2 * k;
+    let alpha = (1.0 - t) * if explosion { 0.95 } else { 0.82 };
+    let hot = (1.0 - t * 1.35).clamp(0.0, 1.0);
+    let r_max = (radius + 1.8 * k).ceil() as i32;
+    let core_r = (1.5 + hot * 1.6) * k;
+    for dy in -r_max..=r_max {
+        for dx in -r_max..=r_max {
+            let dist = ((dx * dx + dy * dy) as f32).sqrt();
+            let ring = (1.0 - (dist - radius).abs() / ring_w).clamp(0.0, 1.0);
+            if ring > 0.0 {
+                let col = if hot > 0.55 {
+                    [255, 236, 214]
+                } else {
+                    [255, 146, 32]
+                };
+                c.blend(cx + dx, cy + dy, col, alpha * ring);
+            }
+            if hot > 0.0 && dist <= core_r {
+                let core = (1.0 - dist / core_r).clamp(0.0, 1.0);
+                c.blend(cx + dx, cy + dy, [255, 250, 242], alpha * hot * core);
+            }
+        }
+    }
+}
+
+fn apply_circular_mask(buf: &mut [u8], size: usize) {
+    let scale = size as f32 / MINIMAP_TEX_SIZE as f32;
+    let center = size as f32 * 0.5;
+    let radius = MINIMAP_CIRCLE_R * scale;
+    let feather = MINIMAP_CIRCLE_FEATHER * scale;
+    for py in 0..size {
+        for px in 0..size {
+            let dx = px as f32 + 0.5 - center;
+            let dy = py as f32 + 0.5 - center;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let dst = (py * size + px) * 4;
+            if dist >= radius {
+                buf[dst..dst + 4].copy_from_slice(&[0, 0, 0, 0]);
+            } else if dist > radius - feather {
+                let coverage = ((radius - dist) / feather).clamp(0.0, 1.0);
+                buf[dst + 3] = (coverage * 255.0) as u8;
+            } else {
+                buf[dst + 3] = 255;
+            }
+        }
+    }
+}
+
+/// Glyph pixels as `block`×`block` squares, so the 1024 map keeps the bezel's silhouettes.
+fn blit(c: &mut Canvas, cx: i32, cy: i32, pixels: &[(i32, i32)], block: i32, rgb: [u8; 3]) {
+    let block = block.max(1);
+    let off = block / 2;
+    for &(dx, dy) in pixels {
+        for by in 0..block {
+            for bx in 0..block {
+                c.put(cx + dx * block + bx - off, cy + dy * block + by - off, rgb);
+            }
+        }
+    }
+}
+
+fn draw_disc(c: &mut Canvas, cx: i32, cy: i32, r: i32, rgb: [u8; 3]) {
+    let r2 = r * r;
+    for dy in -r..=r {
+        for dx in -r..=r {
+            if dx * dx + dy * dy <= r2 {
+                c.put(cx + dx, cy + dy, rgb);
+            }
+        }
+    }
+}
+
+/// Retail strategic-point capture radius in metres.
+const CAPTURE_RADIUS_M: f32 = 9.6;
+/// Dark edge under the capture circle.
+const CAPTURE_EDGE_RGB: [u8; 3] = [8, 8, 10];
+const CONTESTED_RGB: [u8; 3] = [255, 214, 40];
+
+/// What the capture circle of one point shows.
+#[derive(Clone, Copy, Debug, Default)]
+struct CaptureLook {
+    owner: Option<u8>,
+    cap_team: Option<u8>,
+    contested: bool,
+    progress: f32,
+    blink_on: bool,
+}
+
+/// Near-white dash colour, lightly tinted with the owner's colour.
+fn capture_dash_rgb(owner: Option<u8>) -> [u8; 3] {
+    match owner {
+        Some(0) => [168, 214, 255],
+        Some(1) => [255, 178, 168],
+        _ => [246, 246, 250],
+    }
+}
+
+fn capture_team_rgb(team: Option<u8>) -> [u8; 3] {
+    match team {
+        Some(0) => [70, 170, 255],
+        Some(1) => [255, 80, 70],
+        _ => CONTESTED_RGB,
+    }
+}
+
+/// Capture circle: a dark edge band, a bright dashed ring on it, and while the point
+/// is being taken a solid arc in the capturing team's colour for the progress made
+/// (yellow when contested, blinking).
+fn draw_capture_circle(c: &mut Canvas, cx: i32, cy: i32, r: i32, line: i32, look: CaptureLook) {
+    if r <= 1 {
+        return;
+    }
+    let line = line.max(1);
+    let edge_out = (r + line + 1) as f32;
+    let edge_in = (r - 2 * line - 1).max(0) as f32;
+    let ring_out = (r as f32) + 0.5;
+    let ring_in = (r - line) as f32 - 0.5;
+    let dash = capture_dash_rgb(look.owner);
+    let capping = look.cap_team.is_some() || look.contested;
+    // M35: the arc is the owner's hold while the point is owned (a decap drains the
+    // owner's colour toward neutral); only a neutral point's arc takes the capper's colour.
+    let arc_rgb = if look.contested {
+        CONTESTED_RGB
+    } else {
+        capture_team_rgb(look.owner.or(look.cap_team))
+    };
+    let sweep = look.progress.clamp(0.0, 1.0) * std::f32::consts::TAU;
+    let span = edge_out.ceil() as i32;
+    for dy in -span..=span {
+        for dx in -span..=span {
+            let d = ((dx * dx + dy * dy) as f32).sqrt();
+            if d > edge_out || d < edge_in {
+                continue;
+            }
+            let (x, y) = (cx + dx, cy + dy);
+            if d > ring_out || d < ring_in {
+                c.blend(x, y, CAPTURE_EDGE_RGB, 0.78);
+                continue;
+            }
+            // Clockwise from north.
+            let mut ang = (dx as f32).atan2(-(dy as f32));
+            if ang < 0.0 {
+                ang += std::f32::consts::TAU;
+            }
+            if capping && ang <= sweep && (look.blink_on || !look.contested) {
+                c.put(x, y, arc_rgb);
+            } else if ((ang / std::f32::consts::TAU * 24.0) as i32) % 2 == 0 {
+                c.put(x, y, dash);
+            } else {
+                c.blend(x, y, CAPTURE_EDGE_RGB, 0.78);
+            }
+        }
+    }
+}
+
+fn draw_ring(c: &mut Canvas, cx: i32, cy: i32, r: i32, thickness: i32, rgb: [u8; 3]) {
+    if r <= 0 {
+        return;
+    }
+    let outer = r * r;
+    let inner_r = (r - thickness.max(1)).max(0);
+    let inner = inner_r * inner_r;
+    for dy in -r..=r {
+        for dx in -r..=r {
+            let d2 = dx * dx + dy * dy;
+            if d2 <= outer && d2 > inner {
+                c.put(cx + dx, cy + dy, rgb);
+            }
+        }
+    }
+}
+
+fn draw_rect(c: &mut Canvas, x0: i32, y0: i32, x1: i32, y1: i32, rgb: [u8; 3]) {
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            c.put(x, y, rgb);
+        }
+    }
+}
+
+fn draw_diamond(c: &mut Canvas, cx: i32, cy: i32, r: i32, rgb: [u8; 3]) {
+    for dy in -r..=r {
+        let span = r - dy.abs();
+        for dx in -span..=span {
+            c.put(cx + dx, cy + dy, rgb);
+        }
+    }
+}
+
+fn draw_diamond_outline(c: &mut Canvas, cx: i32, cy: i32, r: i32, thickness: i32, rgb: [u8; 3]) {
+    for t in 0..thickness.max(1) {
+        let rr = r - t;
+        if rr < 0 {
+            break;
+        }
+        for dy in -rr..=rr {
+            let dx = rr - dy.abs();
+            c.put(cx + dx, cy + dy, rgb);
+            c.put(cx - dx, cy + dy, rgb);
+        }
+    }
+}
+
+fn draw_star(c: &mut Canvas, cx: i32, cy: i32, outer: f32, rgb: [u8; 3]) {
+    let inner = outer * 0.40;
+    let mut poly = [(0.0f32, 0.0f32); 10];
+    for (i, p) in poly.iter_mut().enumerate() {
+        let ang = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+        let rad = if i % 2 == 0 { outer } else { inner };
+        *p = (ang.cos() * rad, ang.sin() * rad);
+    }
+    let extent = outer.ceil() as i32 + 1;
+    for dy in -extent..=extent {
+        for dx in -extent..=extent {
+            if point_in_poly(dx as f32, dy as f32, &poly) {
+                c.put(cx + dx, cy + dy, rgb);
+            }
+        }
+    }
+}
+
+fn point_in_poly(x: f32, y: f32, poly: &[(f32, f32)]) -> bool {
+    let mut inside = false;
+    let mut j = poly.len() - 1;
+    for i in 0..poly.len() {
+        let (xi, yi) = poly[i];
+        let (xj, yj) = poly[j];
+        if (yi > y) != (yj > y) {
+            let x_at = (xj - xi) * (y - yi) / (yj - yi) + xi;
+            if x < x_at {
+                inside = !inside;
+            }
+        }
+        j = i;
+    }
+    inside
+}
+
+/// Jerry-can silhouette, centered on the fuel point.
+const FUEL_GLYPH: [(i32, i32); 16] = [
+    (-1, -3),
+    (0, -3),
+    (-1, -2),
+    (0, -2),
+    (-2, -1),
+    (-1, -1),
+    (0, -1),
+    (1, -1),
+    (-2, 0),
+    (-1, 0),
+    (0, 0),
+    (1, 0),
+    (-2, 1),
+    (-1, 1),
+    (0, 1),
+    (1, 1),
+];
+
+/// Shell / cartridge silhouette, centered on the munition point.
+const MUNITION_GLYPH: [(i32, i32); 9] = [
+    (0, -2),
+    (0, -1),
+    (-1, 0),
+    (0, 0),
+    (1, 0),
+    (-1, 1),
+    (0, 1),
+    (1, 1),
+    (0, 2),
+];
+
+/// World-space snap from a minimap click onto a capture point. The plate is small
+/// and the VP / fuel / munitions icons sit wider than a 20 m disc, so 26 m is what
+/// still lands on the flag the cursor was aimed at.
+const MINIMAP_POINT_SNAP_M: f32 = 26.0;
+/// Same spacing `input.rs` uses when several squads share one move click.
+const MINIMAP_FORMATION_SPACING_M: f32 = 5.0;
+
+struct MinimapPoint {
+    id: PointId,
+    x: f32,
+    z: f32,
+    owner_team: Option<u8>,
+}
+
+struct MinimapClickOrders {
+    commands: Vec<SimCommand>,
+    anchor_x: f32,
+    anchor_z: f32,
+    captures: bool,
+}
+
+fn local_player_team(sim: &SimResource) -> u8 {
+    sim.world
+        .players
+        .get(sim.local_player_id as usize)
+        .map(|p| p.team)
+        .unwrap_or(0)
+}
+
+fn nearest_minimap_point(points: &[MinimapPoint], wx: f32, wz: f32) -> Option<&MinimapPoint> {
+    let snap2 = MINIMAP_POINT_SNAP_M * MINIMAP_POINT_SNAP_M;
+    let mut best: Option<(f32, PointId, usize)> = None;
+    for (i, pt) in points.iter().enumerate() {
+        let dx = pt.x - wx;
+        let dz = pt.z - wz;
+        let d2 = dx * dx + dz * dz;
+        if d2 > snap2 {
+            continue;
+        }
+        let key = (d2, pt.id);
+        if best.map(|(bd, bid, _)| key < (bd, bid)).unwrap_or(true) {
+            best = Some((d2, pt.id, i));
+        }
+    }
+    best.map(|(_, _, i)| &points[i])
+}
+
+/// Foot squads capture. Vehicles cannot, matching the sim's capture step.
+fn can_capture_from_minimap(role: SquadRole) -> bool {
+    !role.is_vehicle()
+}
+
+fn formation_move(
+    squad_id: SquadId,
+    anchor_x: f32,
+    anchor_z: f32,
+    index: usize,
+    count: usize,
+) -> SimCommand {
+    let offset = (index as f32 - (count as f32 - 1.0) * 0.5) * MINIMAP_FORMATION_SPACING_M;
+    SimCommand::Move {
+        squad_id,
+        x: anchor_x + offset,
+        z: anchor_z,
+        facing: None,
+    }
+}
+
+/// Right-click on the minimap or tacmap.
+///
+/// A click within [`MINIMAP_POINT_SNAP_M`] of a neutral or enemy point captures with
+/// every selected squad that can cap, and moves vehicles onto the flag. An owned
+/// point, or open ground, is a formation move with the same 5 m spread as a world click.
+/// `shift` wraps each order in [`SimCommand::Queued`], matching a world Shift+click.
+fn minimap_right_click_orders(
+    squads: &[(SquadId, SquadRole)],
+    points: &[MinimapPoint],
+    player_team: u8,
+    wx: f32,
+    wz: f32,
+    shift: bool,
+) -> MinimapClickOrders {
+    let mut squads = squads.to_vec();
+    squads.sort_by_key(|s| s.0);
+    squads.dedup_by_key(|s| s.0);
+
+    let near = nearest_minimap_point(points, wx, wz);
+    let owned_by_us = near.is_some_and(|pt| pt.owner_team == Some(player_team));
+    let (anchor_x, anchor_z) = near.map(|pt| (pt.x, pt.z)).unwrap_or((wx, wz));
+    let capture_here = near.is_some() && !owned_by_us;
+
+    let mut commands = Vec::with_capacity(squads.len());
+    let movers: Vec<SquadId> = if capture_here {
+        let point_id = near.expect("capture_here implies a point").id;
+        let mut move_ids = Vec::new();
+        for &(sid, role) in &squads {
+            if can_capture_from_minimap(role) {
+                commands.push(SimCommand::Capture {
+                    squad_id: sid,
+                    point_id,
+                });
+            } else {
+                move_ids.push(sid);
+            }
+        }
+        move_ids
+    } else {
+        squads.iter().map(|squad| squad.0).collect()
+    };
+    let count = movers.len();
+    for (i, sid) in movers.into_iter().enumerate() {
+        commands.push(formation_move(sid, anchor_x, anchor_z, i, count));
+    }
+    let captures = commands
+        .iter()
+        .any(|cmd| matches!(cmd, SimCommand::Capture { .. }));
+    if shift {
+        commands = commands
+            .into_iter()
+            .map(|cmd| crate::input::queue_shift_order(true, cmd))
+            .collect();
+    }
+    MinimapClickOrders {
+        commands,
+        anchor_x,
+        anchor_z,
+        captures,
+    }
+}
+
+/// BUG-166: pull every move target (plain or Shift-queued) through `clamp`, so no
+/// minimap order lands outside the playable map.
+fn clamp_move_targets(
+    cmds: Vec<SimCommand>,
+    clamp: impl Fn(f32, f32) -> (f32, f32) + Copy,
+) -> Vec<SimCommand> {
+    fn one(cmd: SimCommand, clamp: impl Fn(f32, f32) -> (f32, f32) + Copy) -> SimCommand {
+        match cmd {
+            SimCommand::Move { squad_id, x, z, facing } => {
+                let (x, z) = clamp(x, z);
+                SimCommand::Move { squad_id, x, z, facing }
+            }
+            SimCommand::QueueOrder {
+                squad_id,
+                order: poz2_sim::protocol::QueuedOrder::Move { x, z, facing },
+            } => {
+                let (x, z) = clamp(x, z);
+                SimCommand::QueueOrder {
+                    squad_id,
+                    order: poz2_sim::protocol::QueuedOrder::Move { x, z, facing },
+                }
+            }
+            SimCommand::Queued(inner) => SimCommand::Queued(Box::new(one(*inner, clamp))),
+            other => other,
+        }
+    }
+    cmds.into_iter().map(|c| one(c, clamp)).collect()
+}
+
+/// The rally order a minimap right click at world `(wx, wz)` sends: only a friendly
+/// production building is selected (Milestone 35). The point is pulled inside the map.
+fn minimap_rally_order(
+    world: &SimWorld,
+    pid: poz2_sim::PlayerId,
+    ctrl: &PlayerControlState,
+    wx: f32,
+    wz: f32,
+) -> Option<SimCommand> {
+    let (x, z) = crate::input::clamp_order_target(world, wx, wz);
+    crate::input::building_rally_command(
+        world,
+        pid,
+        ctrl.selected_building,
+        !ctrl.selected.is_empty(),
+        x,
+        z,
+    )
+}
+
+/// A minimap or tactical-map right click: orders for the selected squads, or with only a
+/// friendly production building selected (M35, JD: "base structures should allow for a
+/// rally point"), that building's rally point. Returns the feedback sound to play.
+fn issue_minimap_right_click(
+    sim: &mut SimResource,
+    ctrl: &mut PlayerControlState,
+    wx: f32,
+    wz: f32,
+    shift: bool,
+) -> Option<GameSfx> {
+    if ctrl.selected.is_empty() {
+        let cmd = minimap_rally_order(&sim.world, sim.local_player_id, ctrl, wx, wz)?;
+        ctrl.human_playing_team0 = true;
+        ctrl.order_ping = crate::input::building_rally_target(&cmd).map(|(x, z)| (x, z, 1.0, true));
+        sim.issue_player_commands(&[cmd]);
+        return Some(GameSfx::MapPing);
+    }
+    let squads: Vec<(SquadId, SquadRole)> = ctrl
+        .selected
+        .iter()
+        .filter_map(|id| sim.world.squads.get(id).map(|sq| (sq.id, sq.role)))
+        .collect();
+    if squads.is_empty() {
+        return None;
+    }
+    let points: Vec<MinimapPoint> = sim
+        .world
+        .points
+        .iter()
+        .map(|pt| MinimapPoint {
+            id: pt.id,
+            x: pt.x,
+            z: pt.z,
+            owner_team: pt.owner_team,
+        })
+        .collect();
+    let mut orders =
+        minimap_right_click_orders(&squads, &points, local_player_team(sim), wx, wz, shift);
+    // BUG-166: the 5 m formation spread of a click at the map edge never sends a squad off
+    // the playable map.
+    orders.commands = clamp_move_targets(orders.commands, |x, z| {
+        crate::input::clamp_order_target(&sim.world, x, z)
+    });
+    if orders.commands.is_empty() {
+        return None;
+    }
+    ctrl.human_playing_team0 = true;
+    ctrl.order_ping = Some((orders.anchor_x, orders.anchor_z, 0.9, orders.captures));
+    sim.issue_player_commands(&orders.commands);
+    None
+}
+
+/// Where the view ray through `focus` meets the ground plane `y = ground_y`.
+/// The eye sits along `dir = (sin(yaw) cos(pitch), sin(pitch), cos(yaw) cos(pitch))` from focus.
+/// A focus left up in the air misses the clicked ground point by several meters.
+#[cfg(test)]
+fn screen_center_ground_xz(
+    focus_x: f32,
+    focus_y: f32,
+    focus_z: f32,
+    yaw: f32,
+    pitch: f32,
+    ground_y: f32,
+) -> (f32, f32) {
+    let dir_y = pitch.sin();
+    if dir_y.abs() < 1.0e-4 {
+        return (focus_x, focus_z);
+    }
+    let k = (ground_y - focus_y) / dir_y;
+    (
+        focus_x + k * yaw.sin() * pitch.cos(),
+        focus_z + k * yaw.cos() * pitch.cos(),
+    )
+}
+
+fn aim_camera_at_ground(cam: &mut RtsCamera, world: &SimWorld, wx: f32, wz: f32) {
+    cam.focus.x = wx;
+    cam.focus.z = wz;
+    cam.focus.y = world.height_at(wx, wz);
+}
+
+/// Cursor position inside a rect whose origin is the top-left. Unclamped.
+fn cursor_uv_in_node(cursor: Vec2, center: Vec2, size: Vec2) -> Option<(f32, f32)> {
+    if size.x <= 1.0 || size.y <= 1.0 {
+        return None;
+    }
+    let top_left = center - size * 0.5;
+    Some((
+        (cursor.x - top_left.x) / size.x,
+        (cursor.y - top_left.y) / size.y,
+    ))
+}
+
+/// Cursor UV across the node's content box (inside border and padding), where the minimap
+/// texture is actually drawn. `(0, 0)` is the top-left of that box.
+///
+/// Bevy 0.15 puts a UI node's `GlobalTransform` translation at its center and reports
+/// `ComputedNode::size` in physical pixels. Layout scale is `window.scale_factor * UiScale`,
+/// so a raised HUD scale is already inside that rect. `Window::cursor_position` is logical
+/// (physical / window scale only). Multiplying the cursor by `UiScale` again misses.
+/// `RelativeCursorPosition` is already in that physical center/size space.
+fn node_cursor_uv(
+    logical_cursor: Vec2,
+    scale_factor: f32,
+    ui_scale: f32,
+    physical_cursor: Option<Vec2>,
+    computed: &ComputedNode,
+    global: &GlobalTransform,
+    relative: Option<&RelativeCursorPosition>,
+) -> Option<(f32, f32)> {
+    let size = computed.size();
+    if size.x <= 1.0 || size.y <= 1.0 || !ui_scale.is_finite() || ui_scale <= 0.0 {
+        return None;
+    }
+    let (u, v) = if let Some(norm) = relative.and_then(|rel| rel.normalized) {
+        (norm.x, norm.y)
+    } else {
+        cursor_uv_in_physical_node(
+            logical_cursor,
+            scale_factor,
+            physical_cursor,
+            global.translation().truncate(),
+            size,
+        )?
+    };
+    let inset = computed.content_inset();
+    let content_w = (size.x - inset.left - inset.right).max(1.0);
+    let content_h = (size.y - inset.top - inset.bottom).max(1.0);
+    Some((
+        (u * size.x - inset.left) / content_w,
+        (v * size.y - inset.top) / content_h,
+    ))
+}
+
+/// Cursor UV in a node whose center and size are physical pixels.
+/// `physical_cursor`, when absent, is `logical_cursor * window_scale` — not times `UiScale`.
+fn cursor_uv_in_physical_node(
+    logical_cursor: Vec2,
+    window_scale: f32,
+    physical_cursor: Option<Vec2>,
+    node_center: Vec2,
+    node_size: Vec2,
+) -> Option<(f32, f32)> {
+    if node_size.x <= 1.0 || node_size.y <= 1.0 {
+        return None;
+    }
+    let cursor = physical_cursor.unwrap_or(logical_cursor * window_scale.max(f32::EPSILON));
+    cursor_uv_in_node(cursor, node_center, node_size)
+}
+
+fn minimap_cursor_uv(
+    logical_cursor: Vec2,
+    scale_factor: f32,
+    ui_scale: f32,
+    physical_cursor: Option<Vec2>,
+    computed: &ComputedNode,
+    global: &GlobalTransform,
+    relative: Option<&RelativeCursorPosition>,
+) -> Option<(f32, f32)> {
+    let (u, v) = node_cursor_uv(
+        logical_cursor,
+        scale_factor,
+        ui_scale,
+        physical_cursor,
+        computed,
+        global,
+        relative,
+    )?;
+    Some((u.clamp(0.0, 1.0), v.clamp(0.0, 1.0)))
+}
+
+/// Rounded sector shapes for one canvas, built once per map and layout.
+#[derive(Default)]
+struct TerritoryLayer {
+    /// Dominant sector per texel after smoothing: the rounded partition. `0` = no
+    /// territory cell or outside the playable rect.
+    sectors: Vec<u8>,
+    /// Runner-up sector across the nearest border; equal to `sectors` inside a sector.
+    far: Vec<u8>,
+    /// Texels from the texel centre to the rounded border contour (`INFINITY` inside).
+    edge_px: Vec<f32>,
+    /// Distinct sector ids on this canvas, ascending.
+    present: Vec<u8>,
+    /// Texels under a border line or its halo. Each side of a boundary is coloured by
+    /// its own sector, so a front line reads two-tone (blue on our side, red on theirs).
+    edges: Vec<BorderTexel>,
+}
+
+/// One texel of a border line, with its anti-aliased coverage.
+#[derive(Clone, Copy, Debug)]
+struct BorderTexel {
+    i: u32,
+    near: u8,
+    far: u8,
+    /// Share of the texel on the `near` side, `0.5..=1`.
+    share: f32,
+    /// Coverage of the solid line.
+    line: f32,
+    /// Coverage of the line plus its one-texel dark halo.
+    halo: f32,
+}
+
+/// Half-width of the border line in texels: 1 on the bezel, 2 on the 1024 map.
+fn border_band(size: usize) -> i32 {
+    (size / 512).max(1) as i32
+}
+
+/// Smooth the 2 m `TRTY` grid onto this canvas ([`crate::fog::smooth_sectors`]) and
+/// list the texels its anti-aliased border lines and halos cover.
+fn build_territory_layer(grid: Option<&TerritoryGrid>, layout: &MapLayout) -> TerritoryLayer {
+    let Some(grid) = grid else {
+        return TerritoryLayer::default();
+    };
+    let n = layout.size;
+    let band = border_band(n) as f32;
+    // Line, halo and the anti-aliasing ramp must all sit inside the kernel's reach.
+    let box_m = crate::fog::sector_box_for(band + 2.0, layout.scale);
+    let smooth = crate::fog::smooth_sectors(grid, layout.pw, layout.ph, n, n, box_m, |px, py| {
+        let (wx, wz) = layout.px_to_world(px as f32 + 0.5, py as f32 + 0.5);
+        layout.in_playable(wx, wz).then_some((wx, wz))
+    });
+    if smooth.near.len() != n * n {
+        return TerritoryLayer::default();
+    }
+    let present = smooth.present();
+    let edge_px: Vec<f32> = smooth.edge_m.iter().map(|e| e * layout.scale).collect();
+    let mut edges = Vec::new();
+    for (i, &e) in edge_px.iter().enumerate() {
+        let (near, far) = (smooth.near[i], smooth.far[i]);
+        if near == far {
+            continue;
+        }
+        let halo = crate::fog::line_cover(e, band + 1.0);
+        if halo <= 0.0 {
+            continue;
+        }
+        edges.push(BorderTexel {
+            i: i as u32,
+            near,
+            far,
+            share: crate::fog::near_share(e),
+            line: crate::fog::line_cover(e, band),
+            halo,
+        });
+    }
+    TerritoryLayer {
+        sectors: smooth.near,
+        far: smooth.far,
+        edge_px,
+        present,
+        edges,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SectorStyle {
+    owner: Option<u8>,
+    /// Connected to its owner's HQ through owned sectors. Meaningless when unowned.
+    supplied: bool,
+    cap_team: Option<u8>,
+    contested: bool,
+}
+
+impl SectorStyle {
+    fn capturing(&self) -> bool {
+        self.contested || self.cap_team.is_some()
+    }
+}
+
+/// How a sector reads to the local player.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SectorTone {
+    Neutral,
+    Friendly,
+    Enemy,
+    /// Owned by us but not connected to our HQ.
+    FriendlyCutoff,
+    /// Owned by them but not connected to their HQ.
+    EnemyCutoff,
+}
+
+impl SectorTone {
+    fn of(style: SectorStyle, friendly_team: u8) -> Self {
+        match style.owner {
+            None => Self::Neutral,
+            Some(t) if t == friendly_team => {
+                if style.supplied {
+                    Self::Friendly
+                } else {
+                    Self::FriendlyCutoff
+                }
+            }
+            Some(_) => {
+                if style.supplied {
+                    Self::Enemy
+                } else {
+                    Self::EnemyCutoff
+                }
+            }
+        }
+    }
+
+    fn is_cutoff(self) -> bool {
+        matches!(self, Self::FriendlyCutoff | Self::EnemyCutoff)
+    }
+}
+
+/// Owner, supply and capture state of every sector on the canvases, from the sim.
+fn sector_styles(world: &SimWorld, present: &[u8]) -> [SectorStyle; 256] {
+    let mut style = [SectorStyle::default(); 256];
+    for pt in &world.points {
+        let id = pt.sector_id as usize;
+        if id == 0 {
+            continue;
+        }
+        if pt.contested {
+            style[id].contested = true;
+        }
+        if pt.capturing_team.is_some() {
+            // M35: the sector blinks in the colour of the meter that moves, the owner's
+            // while it is decapped, the capper's only once the point is neutral.
+            style[id].cap_team = pt.owner_team.or(pt.capturing_team);
+        }
+    }
+    let mut done = [false; 256];
+    for &sec in present {
+        if sec == 0 || done[sec as usize] {
+            continue;
+        }
+        done[sec as usize] = true;
+        let owner = world.sector_owner(sec);
+        style[sec as usize].owner = owner;
+        style[sec as usize].supplied =
+            owner.is_some_and(|team| world.is_sector_supplied(team, sec));
+    }
+    style
+}
+
+/// Everything the cached territory plate depends on.
+fn plate_key(
+    styles: &[SectorStyle; 256],
+    present: &[u8],
+    friendly_team: u8,
+    blink: bool,
+) -> Vec<u8> {
+    let mut key = Vec::with_capacity(2 + present.len() * 5);
+    key.push(friendly_team);
+    key.push(blink as u8);
+    for &s in present {
+        let st = styles[s as usize];
+        key.push(s);
+        key.push(st.owner.unwrap_or(255));
+        key.push(st.supplied as u8);
+        key.push(st.cap_team.unwrap_or(255));
+        key.push(st.contested as u8);
+    }
+    key
+}
+
+fn mix_rgb(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    std::array::from_fn(|c| a[c] * (1.0 - t) + b[c] * t)
+}
+
+fn rgb_f(rgb: [u8; 3]) -> [f32; 3] {
+    rgb.map(f32::from)
+}
+
+/// `base` under one sector's wash: owner tint, cut-off tint with its warning stripes
+/// (`hatch` is the anti-aliased stripe coverage), or the capture blink.
+fn sector_fill_rgb(
+    base: [f32; 3],
+    st: SectorStyle,
+    friendly_team: u8,
+    blink_on: bool,
+    hatch: f32,
+) -> [f32; 3] {
+    if blink_on && st.capturing() {
+        let rgb = if st.contested {
+            [255, 220, 64]
+        } else if st.cap_team == Some(friendly_team) {
+            [70, 170, 255]
+        } else {
+            [255, 80, 70]
+        };
+        return mix_rgb(base, rgb_f(rgb), 0.30);
+    }
+    match SectorTone::of(st, friendly_team) {
+        SectorTone::Neutral => mix_rgb(base, rgb_f(NEUTRAL_TINT), NEUTRAL_TINT_ALPHA),
+        SectorTone::Friendly => mix_rgb(base, rgb_f(FRIENDLY_TINT), FRIENDLY_TINT_ALPHA),
+        SectorTone::Enemy => mix_rgb(base, rgb_f(ENEMY_TINT), ENEMY_TINT_ALPHA),
+        tone => {
+            let owner_tint = if tone == SectorTone::FriendlyCutoff {
+                FRIENDLY_TINT
+            } else {
+                ENEMY_TINT
+            };
+            let wash = mix_rgb(base, rgb_f(owner_tint), CUTOFF_TINT_ALPHA);
+            mix_rgb(wash, rgb_f(CUTOFF_HATCH), CUTOFF_HATCH_ALPHA * hatch)
+        }
+    }
+}
+
+/// Solid border colour of one side of a line. Cut-off borders are left dark here;
+/// [`paint_cutoff_dashes`] pulses them per frame.
+fn border_rgb(st: SectorStyle, friendly_team: u8) -> [u8; 3] {
+    match SectorTone::of(st, friendly_team) {
+        SectorTone::Neutral => NEUTRAL_BORDER,
+        SectorTone::Friendly => FRIENDLY_BORDER,
+        SectorTone::Enemy => ENEMY_BORDER,
+        SectorTone::FriendlyCutoff | SectorTone::EnemyCutoff => BORDER_HALO_RGB,
+    }
+}
+
+/// Territory wash, warning hatch, halos and solid borders on the terrain plate, on the
+/// rounded sector shapes: washes cross-fade over one texel at a border, stripes and
+/// lines have anti-aliased edges, and a two-tone line splits smoothly on the contour.
+fn paint_territory_plate(
+    buf: &mut [u8],
+    size: usize,
+    layer: &TerritoryLayer,
+    styles: &[SectorStyle; 256],
+    friendly_team: u8,
+    blink_on: bool,
+) {
+    if layer.sectors.len() != size * size || buf.len() < size * size * 4 {
+        return;
+    }
+    let stripe = (size / 128).max(2) as f32;
+    for (i, (&near, &far)) in layer.sectors.iter().zip(layer.far.iter()).enumerate() {
+        if near == 0 && far == 0 {
+            continue;
+        }
+        let px = i * 4;
+        let base = [buf[px] as f32, buf[px + 1] as f32, buf[px + 2] as f32];
+        let (x, y) = (i % size, i / size);
+        let hatch = crate::fog::stripe_cover((x + y) as f32 + 1.0, stripe * 3.0, stripe);
+        // Ground outside every sector (id 0) is never washed.
+        let fill = |s: u8| {
+            if s == 0 {
+                base
+            } else {
+                sector_fill_rgb(base, styles[s as usize], friendly_team, blink_on, hatch)
+            }
+        };
+        let mut rgb = fill(near);
+        if far != near {
+            rgb = mix_rgb(fill(far), rgb, crate::fog::near_share(layer.edge_px[i]));
+        }
+        for c in 0..3 {
+            buf[px + c] = rgb[c].round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    for e in &layer.edges {
+        let px = e.i as usize * 4;
+        blend_at(buf, px, BORDER_HALO_RGB, BORDER_HALO_ALPHA * e.halo);
+        if e.line <= 0.0 {
+            continue;
+        }
+        // A side with no territory takes the other side's colour.
+        let side = |s: u8, other: u8| {
+            let s = if s == 0 { other } else { s };
+            rgb_f(border_rgb(styles[s as usize], friendly_team))
+        };
+        let rgb = mix_rgb(side(e.far, e.near), side(e.near, e.far), e.share);
+        let rgb = rgb.map(|v| v.round().clamp(0.0, 255.0) as u8);
+        blend_at(buf, px, rgb, e.line);
+    }
+}
+
+fn cutoff_dash_color(pulse: f32) -> [u8; 3] {
+    let t = pulse.clamp(0.0, 1.0);
+    let mut out = [0u8; 3];
+    for c in 0..3 {
+        out[c] =
+            (CUTOFF_DASH_AMBER[c] as f32 * (1.0 - t) + CUTOFF_DASH_RED[c] as f32 * t).round() as u8;
+    }
+    out
+}
+
+/// Dashed amber/red border around every cutoff sector. Dashes follow a checkerboard
+/// of `dash`-sized cells, so a border in any direction alternates on and off;
+/// `phase` marches them along x. Each dash texel is blended by how much of the line
+/// covers it and how much of it lies on the cut-off side.
+fn paint_cutoff_dashes(
+    buf: &mut [u8],
+    size: usize,
+    layer: &TerritoryLayer,
+    styles: &[SectorStyle; 256],
+    friendly_team: u8,
+    pulse: f32,
+    phase: usize,
+) {
+    if layer.sectors.len() != size * size {
+        return;
+    }
+    let dash = (size / 64).max(4);
+    let col = cutoff_dash_color(pulse);
+    let cut = |s: u8| s != 0 && SectorTone::of(styles[s as usize], friendly_team).is_cutoff();
+    for e in &layer.edges {
+        let side = match (cut(e.near), cut(e.far)) {
+            (false, false) => continue,
+            (true, true) => 1.0,
+            (true, false) => e.share,
+            (false, true) => 1.0 - e.share,
+        };
+        let amount = e.line * side;
+        if amount <= 0.0 {
+            continue;
+        }
+        let i = e.i as usize;
+        let (x, y) = (i % size, i / size);
+        if ((x + phase) / dash + y / dash).is_multiple_of(2) {
+            blend_at(buf, i * 4, col, amount);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Milestone 41 Lane B: telestrator drawing and typed tactical pings on the map canvases.
+// ---------------------------------------------------------------------------------------
+
+/// How long a finished telestrator stroke stays on the maps.
+pub const TELESTRATOR_STROKE_SECS: f32 = 8.0;
+/// The last part of a stroke's life, over which it fades out.
+const TELESTRATOR_FADE_SECS: f32 = 1.5;
+/// A drag adds a point once the cursor has moved this far (metres), so a stroke stays light.
+const TELESTRATOR_MIN_STEP_M: f32 = 1.5;
+const TELESTRATOR_MAX_POINTS: usize = 256;
+const TELESTRATOR_MAX_STROKES: usize = 24;
+/// Stroke colours, picked by the drawing player's id.
+pub const TELESTRATOR_PALETTE: [[u8; 3]; 6] = [
+    [255, 214, 64],
+    [96, 232, 255],
+    [255, 96, 200],
+    [140, 255, 110],
+    [255, 150, 60],
+    [190, 150, 255],
+];
+
+/// One sketched arrow: world-space points, a colour and its time left.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TelestratorStroke {
+    pub color: [u8; 3],
+    /// World `(x, z)`, in drawing order; the arrowhead sits on the last point.
+    pub points: Vec<(f32, f32)>,
+    pub remaining_secs: f32,
+    /// Still under the cursor: it does not age until the button comes up.
+    pub drawing: bool,
+}
+
+impl TelestratorStroke {
+    /// Opacity: full until the last [`TELESTRATOR_FADE_SECS`], then down to zero.
+    pub fn alpha(&self) -> f32 {
+        (self.remaining_secs / TELESTRATOR_FADE_SECS).clamp(0.0, 1.0)
+    }
+}
+
+/// Finished local strokes waiting to go to teammates are capped at this.
+pub const TELESTRATOR_OUTBOX_MAX: usize = 8;
+
+/// A finished local stroke for teammates: palette index and world points.
+pub type SharedTelestratorStroke = (u8, Vec<(f32, f32)>);
+
+/// Telestrator strokes over the minimap, the `[TAB]` map and the second-monitor map
+/// (Alt + left-drag on any of them). Milestone 41b: in a session, every finished local
+/// stroke also goes to teammates ([`Self::take_outbox`]) and theirs arrive through
+/// [`Self::add_remote`].
+#[derive(Resource, Debug, Default, Clone)]
+pub struct TelestratorState {
+    pub strokes: Vec<TelestratorStroke>,
+    /// Finished local strokes not yet sent (newest last, capped).
+    pub outbox: Vec<SharedTelestratorStroke>,
+}
+
+impl TelestratorState {
+    /// Start a stroke at world `(x, z)`, ending any stroke still being drawn.
+    pub fn begin(&mut self, color: [u8; 3], x: f32, z: f32) {
+        self.finish();
+        self.strokes.push(TelestratorStroke {
+            color,
+            points: vec![(x, z)],
+            remaining_secs: TELESTRATOR_STROKE_SECS,
+            drawing: true,
+        });
+        while self.strokes.len() > TELESTRATOR_MAX_STROKES {
+            self.strokes.remove(0);
+        }
+    }
+
+    /// Add `(x, z)` to the stroke being drawn when the cursor moved far enough. Returns
+    /// whether a point was added.
+    pub fn extend(&mut self, x: f32, z: f32) -> bool {
+        let Some(stroke) = self.strokes.iter_mut().rev().find(|s| s.drawing) else {
+            return false;
+        };
+        let far_enough = stroke
+            .points
+            .last()
+            .is_none_or(|&(lx, lz)| (x - lx).hypot(z - lz) >= TELESTRATOR_MIN_STEP_M);
+        if !far_enough || stroke.points.len() >= TELESTRATOR_MAX_POINTS {
+            return false;
+        }
+        stroke.points.push((x, z));
+        true
+    }
+
+    /// Release the stroke being drawn; a click without a drag leaves nothing behind.
+    pub fn finish(&mut self) {
+        for stroke in &mut self.strokes {
+            if stroke.drawing && stroke.points.len() >= 2 {
+                self.outbox.push((telestrator_color_index(stroke.color), stroke.points.clone()));
+            }
+            stroke.drawing = false;
+        }
+        if self.outbox.len() > TELESTRATOR_OUTBOX_MAX {
+            let drop = self.outbox.len() - TELESTRATOR_OUTBOX_MAX;
+            self.outbox.drain(..drop);
+        }
+        self.strokes.retain(|s| s.points.len() >= 2);
+    }
+
+    /// Finished local strokes to send to teammates (emptied).
+    pub fn take_outbox(&mut self) -> Vec<SharedTelestratorStroke> {
+        std::mem::take(&mut self.outbox)
+    }
+
+    /// Show a teammate's stroke: palette colour `color_idx`, finished, full time to live.
+    /// Points past [`TELESTRATOR_MAX_POINTS`] and non-finite points are dropped.
+    pub fn add_remote(&mut self, color_idx: u8, points: &[(f32, f32)]) -> bool {
+        let points: Vec<(f32, f32)> = points
+            .iter()
+            .copied()
+            .filter(|(x, z)| x.is_finite() && z.is_finite())
+            .take(TELESTRATOR_MAX_POINTS)
+            .collect();
+        if points.len() < 2 {
+            return false;
+        }
+        self.strokes.push(TelestratorStroke {
+            color: TELESTRATOR_PALETTE[usize::from(color_idx) % TELESTRATOR_PALETTE.len()],
+            points,
+            remaining_secs: TELESTRATOR_STROKE_SECS,
+            drawing: false,
+        });
+        // Keep any stroke still under the local cursor.
+        while self.strokes.len() > TELESTRATOR_MAX_STROKES {
+            match self.strokes.iter().position(|s| !s.drawing) {
+                Some(i) => {
+                    self.strokes.remove(i);
+                }
+                None => break,
+            }
+        }
+        true
+    }
+
+    pub fn is_drawing(&self) -> bool {
+        self.strokes.iter().any(|s| s.drawing)
+    }
+
+    /// Age finished strokes by `dt` seconds and drop the expired ones.
+    pub fn tick(&mut self, dt: f32) {
+        for stroke in &mut self.strokes {
+            if !stroke.drawing {
+                stroke.remaining_secs -= dt.max(0.0);
+            }
+        }
+        self.strokes.retain(|s| s.drawing || s.remaining_secs > 0.0);
+    }
+}
+
+/// The local player's stroke colour.
+pub fn telestrator_color(local_pid: u8) -> [u8; 3] {
+    TELESTRATOR_PALETTE[local_pid as usize % TELESTRATOR_PALETTE.len()]
+}
+
+/// Palette index of a stroke colour (0 for a colour outside the palette).
+pub fn telestrator_color_index(color: [u8; 3]) -> u8 {
+    TELESTRATOR_PALETTE.iter().position(|c| *c == color).unwrap_or(0) as u8
+}
+
+/// Chaikin corner cutting, `iterations` times; the end points stay put, so the
+/// arrowhead lands where the drag ended.
+fn chaikin_smooth(points: &[(f32, f32)], iterations: usize) -> Vec<(f32, f32)> {
+    let mut pts = points.to_vec();
+    for _ in 0..iterations {
+        if pts.len() < 3 {
+            return pts;
+        }
+        let mut out = Vec::with_capacity(pts.len() * 2);
+        out.push(pts[0]);
+        for w in pts.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            out.push((a.0 * 0.75 + b.0 * 0.25, a.1 * 0.75 + b.1 * 0.25));
+            out.push((a.0 * 0.25 + b.0 * 0.75, a.1 * 0.25 + b.1 * 0.75));
+        }
+        out.push(pts[pts.len() - 1]);
+        pts = out;
+    }
+    pts
+}
+
+/// Distance from `p` to segment `a`-`b`.
+fn dist_to_segment(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
+    let (abx, aby) = (b.0 - a.0, b.1 - a.1);
+    let len2 = abx * abx + aby * aby;
+    let t = if len2 <= f32::EPSILON {
+        0.0
+    } else {
+        (((p.0 - a.0) * abx + (p.1 - a.1) * aby) / len2).clamp(0.0, 1.0)
+    };
+    (p.0 - (a.0 + abx * t)).hypot(p.1 - (a.1 + aby * t))
+}
+
+/// Anti-aliased coverage of a polyline plus an optional filled triangle, over a
+/// bounding box, so overlapping segments blend once (no beads at the joints).
+struct CoverageMask {
+    x0: i32,
+    y0: i32,
+    w: i32,
+    h: i32,
+    cov: Vec<f32>,
+}
+
+impl CoverageMask {
+    fn around(pts: &[(f32, f32)], pad: f32, size: usize) -> Option<Self> {
+        let (mut lx, mut ly, mut hx, mut hy) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for &(x, y) in pts {
+            lx = lx.min(x);
+            ly = ly.min(y);
+            hx = hx.max(x);
+            hy = hy.max(y);
+        }
+        let x0 = ((lx - pad).floor() as i32).max(0);
+        let y0 = ((ly - pad).floor() as i32).max(0);
+        let x1 = ((hx + pad).ceil() as i32).min(size as i32 - 1);
+        let y1 = ((hy + pad).ceil() as i32).min(size as i32 - 1);
+        if x1 < x0 || y1 < y0 {
+            return None;
+        }
+        let (w, h) = (x1 - x0 + 1, y1 - y0 + 1);
+        Some(Self {
+            x0,
+            y0,
+            w,
+            h,
+            cov: vec![0.0; (w * h) as usize],
+        })
+    }
+
+    fn add_segment(&mut self, a: (f32, f32), b: (f32, f32), half_w: f32) {
+        let pad = half_w + 1.0;
+        let bx0 = ((a.0.min(b.0) - pad).floor() as i32).max(self.x0);
+        let by0 = ((a.1.min(b.1) - pad).floor() as i32).max(self.y0);
+        let bx1 = ((a.0.max(b.0) + pad).ceil() as i32).min(self.x0 + self.w - 1);
+        let by1 = ((a.1.max(b.1) + pad).ceil() as i32).min(self.y0 + self.h - 1);
+        for y in by0..=by1 {
+            for x in bx0..=bx1 {
+                let d = dist_to_segment((x as f32, y as f32), a, b);
+                let c = (half_w + 0.5 - d).clamp(0.0, 1.0);
+                if c > 0.0 {
+                    let i = ((y - self.y0) * self.w + (x - self.x0)) as usize;
+                    self.cov[i] = self.cov[i].max(c);
+                }
+            }
+        }
+    }
+
+    fn add_triangle(&mut self, tri: [(f32, f32); 3], grow: f32) {
+        let lx = tri.iter().map(|p| p.0).fold(f32::MAX, f32::min) - grow - 1.0;
+        let hx = tri.iter().map(|p| p.0).fold(f32::MIN, f32::max) + grow + 1.0;
+        let ly = tri.iter().map(|p| p.1).fold(f32::MAX, f32::min) - grow - 1.0;
+        let hy = tri.iter().map(|p| p.1).fold(f32::MIN, f32::max) + grow + 1.0;
+        for y in (ly.floor() as i32).max(self.y0)..=(hy.ceil() as i32).min(self.y0 + self.h - 1) {
+            for x in (lx.floor() as i32).max(self.x0)..=(hx.ceil() as i32).min(self.x0 + self.w - 1)
+            {
+                let p = (x as f32, y as f32);
+                let edge = (0..3)
+                    .map(|i| dist_to_segment(p, tri[i], tri[(i + 1) % 3]))
+                    .fold(f32::MAX, f32::min);
+                let c = if point_in_poly(p.0, p.1, &tri) {
+                    1.0
+                } else {
+                    (grow + 0.5 - edge).clamp(0.0, 1.0)
+                };
+                if c > 0.0 {
+                    let i = ((y - self.y0) * self.w + (x - self.x0)) as usize;
+                    self.cov[i] = self.cov[i].max(c);
+                }
+            }
+        }
+    }
+
+    fn blend_into(&self, c: &mut Canvas, rgb: [u8; 3], alpha: f32) {
+        for y in 0..self.h {
+            for x in 0..self.w {
+                let v = self.cov[(y * self.w + x) as usize];
+                if v > 0.0 {
+                    c.blend(self.x0 + x, self.y0 + y, rgb, v * alpha);
+                }
+            }
+        }
+    }
+}
+
+/// Arrowhead triangle at the end of a pixel-space polyline: tip on the last point,
+/// pointing along the last few pixels of travel.
+fn arrowhead(px: &[(f32, f32)], size: f32) -> Option<[(f32, f32); 3]> {
+    let tip = *px.last()?;
+    let back = px
+        .iter()
+        .rev()
+        .find(|p| (p.0 - tip.0).hypot(p.1 - tip.1) >= size * 0.6)
+        .or_else(|| px.first())?;
+    let (dx, dy) = (tip.0 - back.0, tip.1 - back.1);
+    let len = dx.hypot(dy);
+    if len < 0.5 {
+        return None;
+    }
+    let (ux, uy) = (dx / len, dy / len);
+    let base = (tip.0 - ux * size, tip.1 - uy * size);
+    let half = size * 0.55;
+    Some([
+        tip,
+        (base.0 - uy * half, base.1 + ux * half),
+        (base.0 + uy * half, base.1 - ux * half),
+    ])
+}
+
+/// One stroke on a canvas: a dark halo, then the smooth coloured line and arrowhead,
+/// both faded by the stroke's alpha.
+fn draw_telestrator_stroke(c: &mut Canvas, layout: &MapLayout, stroke: &TelestratorStroke) {
+    let alpha = stroke.alpha();
+    if alpha <= 0.0 || stroke.points.len() < 2 {
+        return;
+    }
+    let k = layout.icon_scale();
+    let px: Vec<(f32, f32)> = chaikin_smooth(&stroke.points, 2)
+        .into_iter()
+        .map(|(x, z)| layout.world_to_px(x, z))
+        .collect();
+    let half_w = 1.1 * k;
+    let head = arrowhead(&px, 6.5 * k);
+    let mut all = px.clone();
+    if let Some(tri) = head {
+        all.extend_from_slice(&tri);
+    }
+    let halo_w = half_w + 1.2 * k;
+    let Some(mut halo) = CoverageMask::around(&all, halo_w + 2.0, layout.size) else {
+        return;
+    };
+    let Some(mut line) = CoverageMask::around(&all, half_w + 2.0, layout.size) else {
+        return;
+    };
+    for w in px.windows(2) {
+        halo.add_segment(w[0], w[1], halo_w);
+        line.add_segment(w[0], w[1], half_w);
+    }
+    if let Some(tri) = head {
+        halo.add_triangle(tri, 1.2 * k);
+        line.add_triangle(tri, 0.0);
+    }
+    halo.blend_into(c, [10, 12, 16], 0.55 * alpha);
+    line.blend_into(c, stroke.color, alpha);
+}
+
+/// How long a typed tactical ping shows on the maps and in the world.
+pub const TYPED_PING_SECS: f32 = 6.0;
+const TYPED_PING_FADE_SECS: f32 = 1.0;
+const TYPED_PING_MAX: usize = 32;
+
+/// One typed ping from the lockstep stream ([`SimWorld::last_tactical_pings`]), aged on
+/// the render clock.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TypedPingBeacon {
+    /// Render-side id, unique for the session; 3D beacon entities key on it.
+    pub id: u64,
+    pub tick: u64,
+    pub player: u8,
+    pub team: u8,
+    pub kind: poz2_sim::TacticalPingKind,
+    pub x: f32,
+    pub z: f32,
+    pub age_secs: f32,
+}
+
+impl TypedPingBeacon {
+    /// Opacity: full until the last second of its life.
+    pub fn alpha(&self) -> f32 {
+        ((TYPED_PING_SECS - self.age_secs) / TYPED_PING_FADE_SECS).clamp(0.0, 1.0)
+    }
+}
+
+/// Live typed pings, fed from the sim every frame (and after every lockstep step).
+#[derive(Resource, Debug, Default, Clone)]
+pub struct TypedPingBeacons {
+    pub beacons: Vec<TypedPingBeacon>,
+    next_id: u64,
+    /// Highest sim tick ingested; a world that goes back in time (replay seek, resync,
+    /// a new match) clears the board.
+    last_tick: Option<u64>,
+}
+
+impl TypedPingBeacons {
+    /// Take this tick's pings from `world`. Each ping is kept once however many frames
+    /// show it. Returns how many were new.
+    pub fn ingest(&mut self, world: &SimWorld) -> usize {
+        if self.last_tick.is_some_and(|t| world.tick < t) {
+            self.beacons.clear();
+        }
+        self.last_tick = Some(world.tick);
+        let mut added = 0;
+        for p in &world.last_tactical_pings {
+            let dup = self.beacons.iter().any(|b| {
+                b.tick == p.tick
+                    && b.player == p.player
+                    && b.kind == p.kind
+                    && b.x.to_bits() == p.x.to_bits()
+                    && b.z.to_bits() == p.z.to_bits()
+            });
+            if dup {
+                continue;
+            }
+            self.next_id += 1;
+            self.beacons.push(TypedPingBeacon {
+                id: self.next_id,
+                tick: p.tick,
+                player: p.player,
+                team: p.team,
+                kind: p.kind,
+                x: p.x,
+                z: p.z,
+                age_secs: 0.0,
+            });
+            added += 1;
+        }
+        while self.beacons.len() > TYPED_PING_MAX {
+            self.beacons.remove(0);
+        }
+        added
+    }
+
+    /// Age every ping by `dt` seconds and drop the expired ones.
+    pub fn tick(&mut self, dt: f32) {
+        for b in &mut self.beacons {
+            b.age_secs += dt.max(0.0);
+        }
+        self.beacons.retain(|b| b.age_secs < TYPED_PING_SECS);
+    }
+
+    pub fn clear(&mut self) {
+        self.beacons.clear();
+        self.last_tick = None;
+    }
+
+    /// The pings `viewer` may see: its own team's, or all of them for an observer (`None`).
+    pub fn visible_to(&self, viewer: Option<u8>) -> impl Iterator<Item = &TypedPingBeacon> + '_ {
+        self.beacons
+            .iter()
+            .filter(move |b| viewer.is_none_or(|team| b.team == team))
+    }
+}
+
+/// The shape drawn in a typed ping's centre.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypedPingGlyph {
+    Diamond,
+    Crosshair,
+    Shield,
+    DoubleRing,
+    Triangle,
+}
+
+/// Colours and shape of one ping kind, shared by the maps and the 3D beacons.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TypedPingStyle {
+    pub rgb: [u8; 3],
+    /// Second ring / outline colour.
+    pub accent: [u8; 3],
+    pub glyph: TypedPingGlyph,
+    /// Expanding rings per second.
+    pub pulse_hz: f32,
+}
+
+/// Retail-style look per kind: cyan/gold default pulse, red attack crosshair, blue
+/// defend shield, amber need-help double ring, crimson danger triangle.
+pub fn typed_ping_style(kind: poz2_sim::TacticalPingKind) -> TypedPingStyle {
+    use poz2_sim::TacticalPingKind as K;
+    match kind {
+        K::Default => TypedPingStyle {
+            rgb: [80, 224, 255],
+            accent: [255, 214, 72],
+            glyph: TypedPingGlyph::Diamond,
+            pulse_hz: 2.2,
+        },
+        K::Attack => TypedPingStyle {
+            rgb: [255, 52, 40],
+            accent: [255, 170, 150],
+            glyph: TypedPingGlyph::Crosshair,
+            pulse_hz: 2.6,
+        },
+        K::Defend => TypedPingStyle {
+            rgb: [64, 140, 255],
+            accent: [200, 226, 255],
+            glyph: TypedPingGlyph::Shield,
+            pulse_hz: 1.8,
+        },
+        K::NeedHelp => TypedPingStyle {
+            rgb: [255, 176, 32],
+            accent: [255, 236, 150],
+            glyph: TypedPingGlyph::DoubleRing,
+            pulse_hz: 3.0,
+        },
+        K::Danger => TypedPingStyle {
+            rgb: [220, 20, 48],
+            accent: [255, 220, 90],
+            glyph: TypedPingGlyph::Triangle,
+            pulse_hz: 3.4,
+        },
+    }
+}
+
+/// Team whose typed pings this client shows: the local player's team in a live match,
+/// the replay's fog choice (or everyone, as an observer) while watching a replay.
+pub(crate) fn typed_ping_viewer_team(sim: &SimResource) -> Option<u8> {
+    if crate::replay_playback_active() {
+        return crate::pov_team(sim.fog_pov);
+    }
+    sim.world
+        .players
+        .get(sim.local_player_id as usize)
+        .map(|p| p.team)
+        .or_else(|| crate::pov_team(sim.fog_pov))
+}
+
+/// Anti-aliased ring of radius `r` and width `w` (pixels).
+fn blend_ring(c: &mut Canvas, cx: f32, cy: f32, r: f32, w: f32, rgb: [u8; 3], alpha: f32) {
+    if r <= 0.0 || alpha <= 0.0 {
+        return;
+    }
+    let reach = (r + w + 1.0).ceil() as i32;
+    let (ix, iy) = (cx.round() as i32, cy.round() as i32);
+    for dy in -reach..=reach {
+        for dx in -reach..=reach {
+            let d = ((ix + dx) as f32 - cx).hypot((iy + dy) as f32 - cy);
+            let a = (1.0 - (d - r).abs() / w.max(0.5)).clamp(0.0, 1.0);
+            if a > 0.0 {
+                c.blend(ix + dx, iy + dy, rgb, a * alpha);
+            }
+        }
+    }
+}
+
+/// One typed ping on a canvas at pixel `(cx, cy)`: expanding rings in the kind's colour
+/// and its glyph, `k` the canvas icon scale.
+fn draw_typed_ping(c: &mut Canvas, cx: f32, cy: f32, b: &TypedPingBeacon, k: f32) {
+    let style = typed_ping_style(b.kind);
+    let alpha = b.alpha();
+    if alpha <= 0.0 {
+        return;
+    }
+    let phase = b.age_secs * style.pulse_hz;
+    let ring_w = 1.3 * k;
+    for off in [0.0f32, 0.5] {
+        let t = (phase + off).fract();
+        let r = (4.0 + t * 14.0) * k;
+        blend_ring(c, cx, cy, r, ring_w, style.rgb, alpha * (1.0 - t * 0.85));
+    }
+    let (ix, iy) = (cx.round() as i32, cy.round() as i32);
+    let s = |v: f32| ((v * k).round() as i32).max(1);
+    match style.glyph {
+        TypedPingGlyph::Diamond => {
+            draw_diamond(c, ix, iy, s(5.0), [10, 12, 16]);
+            draw_diamond(c, ix, iy, s(4.0), style.accent);
+            draw_diamond(c, ix, iy, s(2.0), style.rgb);
+        }
+        TypedPingGlyph::Crosshair => {
+            blend_ring(c, cx, cy, 5.0 * k, 1.1 * k, style.rgb, alpha);
+            let (inner, outer) = (2.0 * k, 9.0 * k);
+            let mut mask = match CoverageMask::around(
+                &[(cx - outer, cy - outer), (cx + outer, cy + outer)],
+                2.0,
+                c.size,
+            ) {
+                Some(m) => m,
+                None => return,
+            };
+            for (ux, uy) in [(1.0f32, 0.0f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                mask.add_segment(
+                    (cx + ux * inner, cy + uy * inner),
+                    (cx + ux * outer, cy + uy * outer),
+                    0.8 * k,
+                );
+            }
+            mask.blend_into(c, style.rgb, alpha);
+        }
+        TypedPingGlyph::Shield => {
+            let (w, h) = (5.0 * k, 6.5 * k);
+            let shield = [
+                (cx - w, cy - h * 0.7),
+                (cx + w, cy - h * 0.7),
+                (cx + w, cy + h * 0.05),
+                (cx, cy + h),
+                (cx - w, cy + h * 0.05),
+            ];
+            let (lx, ly) = (cx - w - 2.0 * k, cy - h - 2.0 * k);
+            let (hx, hy) = (cx + w + 2.0 * k, cy + h + 2.0 * k);
+            for y in ly.floor() as i32..=hy.ceil() as i32 {
+                for x in lx.floor() as i32..=hx.ceil() as i32 {
+                    let p = (x as f32, y as f32);
+                    let edge = (0..shield.len())
+                        .map(|i| dist_to_segment(p, shield[i], shield[(i + 1) % shield.len()]))
+                        .fold(f32::MAX, f32::min);
+                    if point_in_poly(p.0, p.1, &shield) {
+                        let rim = (1.4 * k - edge).clamp(0.0, 1.0);
+                        c.blend(x, y, style.rgb, alpha * (1.0 - rim));
+                        c.blend(x, y, style.accent, alpha * rim);
+                    } else if edge <= 1.2 * k {
+                        c.blend(x, y, [10, 12, 16], alpha * 0.8);
+                    }
+                }
+            }
+        }
+        TypedPingGlyph::DoubleRing => {
+            blend_ring(c, cx, cy, 6.0 * k, 1.3 * k, style.rgb, alpha);
+            blend_ring(c, cx, cy, 3.4 * k, 1.1 * k, style.accent, alpha);
+            draw_disc(c, ix, iy, s(1.5), style.rgb);
+        }
+        TypedPingGlyph::Triangle => {
+            let r = 7.0 * k;
+            let tri = [
+                (cx, cy - r),
+                (cx + r * 0.87, cy + r * 0.5),
+                (cx - r * 0.87, cy + r * 0.5),
+            ];
+            if let Some(mut halo) = CoverageMask::around(&tri, 3.0 * k, c.size) {
+                halo.add_triangle(tri, 1.2 * k);
+                halo.blend_into(c, [10, 12, 16], alpha * 0.8);
+            }
+            if let Some(mut fill) = CoverageMask::around(&tri, 2.0, c.size) {
+                fill.add_triangle(tri, 0.0);
+                fill.blend_into(c, style.rgb, alpha);
+            }
+            // The "!" inside.
+            let bar = [(cx, cy - r * 0.45), (cx, cy + r * 0.05)];
+            if let Some(mut mark) = CoverageMask::around(&bar, 3.0 * k, c.size) {
+                mark.add_segment(bar[0], bar[1], 0.7 * k);
+                mark.add_segment((cx, cy + r * 0.25), (cx, cy + r * 0.27), 0.8 * k);
+                mark.blend_into(c, style.accent, alpha);
+            }
+        }
+    }
+}
+
+/// Feed typed pings from the sim and age them and the telestrator strokes, every frame.
+///
+/// Milestone 41b: [`TypedPingBeacons`] is the one beacon path for every ping the
+/// lockstep carried (3D pillars and gizmos in `main.rs`, the map canvases here). The chat
+/// module's instant local beacon ([`crate::chat_ping::TacticalPingState`]) only bridges the
+/// tick before the sim echoes the ping, and is retired as soon as a beacon stands on it,
+/// so no ping is ever drawn twice.
+pub fn update_m41_tactical_overlays(
+    time: Res<Time>,
+    sim: Res<SimResource>,
+    mut beacons: ResMut<TypedPingBeacons>,
+    mut tele: ResMut<TelestratorState>,
+    chat_pings: Option<ResMut<crate::chat_ping::TacticalPingState>>,
+) {
+    let dt = time.delta_secs();
+    beacons.ingest(&sim.world);
+    beacons.tick(dt);
+    tele.tick(dt);
+    if let Some(mut chat_pings) = chat_pings
+        && !chat_pings.pings.is_empty()
+        && !beacons.beacons.is_empty()
+    {
+        let shown: Vec<(f32, f32)> = beacons.beacons.iter().map(|b| (b.x, b.z)).collect();
+        chat_pings.retire_mirrored(&shown);
+    }
+}
+
+/// Alt + left-drag sketching on a map surface: start on press, extend while held.
+/// Returns whether the stroke owns the pointer this frame (so the press does not pan).
+fn telestrator_drag(
+    tele: &mut TelestratorState,
+    mouse: &ButtonInput<MouseButton>,
+    keys: &ButtonInput<KeyCode>,
+    color: [u8; 3],
+    wx: f32,
+    wz: f32,
+) -> bool {
+    let alt = keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight);
+    if alt && mouse.just_pressed(MouseButton::Left) {
+        tele.begin(color, wx, wz);
+        return true;
+    }
+    if tele.is_drawing() && mouse.pressed(MouseButton::Left) {
+        tele.extend(wx, wz);
+        return true;
+    }
+    false
+}
+
+/// Despawn the second-monitor tactical map's camera and UI root once its OS window is
+/// gone (closed with the title-bar button, or by the OS), so nothing renders to a
+/// missing window.
+pub fn cleanup_closed_second_monitor_tacmap(
+    mut commands: Commands,
+    sec_win_q: Query<(), With<SecondMonitorTacMapWindow>>,
+    sec_cam_q: Query<Entity, With<SecondMonitorTacMapCamera>>,
+    sec_root_q: Query<Entity, With<SecondMonitorTacMapRoot>>,
+) {
+    if !sec_win_q.is_empty() {
+        return;
+    }
+    for c in &sec_cam_q {
+        commands.entity(c).despawn_recursive();
+    }
+    for r in &sec_root_q {
+        commands.entity(r).despawn_recursive();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidpi_node_center_is_physical_not_logical() {
+        let scale = 2.0;
+        let logical_size = Vec2::new(184.0, 184.0);
+        let physical_size = logical_size * scale;
+        let logical_top_left = Vec2::new(20.0, 18.0);
+        let physical_center = logical_top_left * scale + physical_size * 0.5;
+        let logical_center = logical_top_left + logical_size * 0.5;
+
+        let (u, v) = cursor_uv_in_node(physical_center, physical_center, physical_size).unwrap();
+        assert!((u - 0.5).abs() < 1.0e-4 && (v - 0.5).abs() < 1.0e-4);
+
+        // Old bug: logical cursor against the physical center and size.
+        let (bad_u, bad_v) =
+            cursor_uv_in_node(logical_center, physical_center, physical_size).unwrap();
+        assert!(bad_u < 0.35 && bad_v < 0.35);
+    }
+
+    /// M86: the frame on the minimap is the ground on screen: each corner projects back
+    /// onto its corner of the window.
+    #[test]
+    fn m86_the_camera_frame_is_the_ground_on_screen() {
+        for (yaw, aspect, distance) in [(0.0, 16.0 / 9.0, 38.94), (1.1, 21.0 / 9.0, 38.94), (-2.4, 1.6, 20.0)] {
+            let cam = RtsCamera {
+                focus: Vec3::new(30.0, 0.0, -12.0),
+                distance,
+                yaw,
+                pitch: crate::camera::DEFAULT_CAMERA_PITCH,
+                bounds_half_x: 400.0,
+                bounds_half_z: 400.0,
+                base_elevation: 0.0,
+            };
+            let view = cam.compute_transform().compute_matrix().inverse();
+            let lens = Mat4::perspective_rh(
+                crate::camera::CAMERA_VFOV_DEG.to_radians(),
+                aspect,
+                0.1,
+                1000.0,
+            );
+            let frame = camera_view_trapezoid(&cam, aspect);
+            for ((x, z), want) in frame.into_iter().zip([(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]) {
+                let ndc = (lens * view).project_point3(Vec3::new(x, 0.0, z));
+                assert!(
+                    (ndc.x - want.0).abs() < 1.0e-2 && (ndc.y - want.1).abs() < 1.0e-2,
+                    "yaw {yaw}: ({x}, {z}) lands on {ndc}, not {want:?}"
+                );
+            }
+            let width = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).hypot(a.1 - b.1);
+            assert!(width(frame[0], frame[1]) < width(frame[2], frame[3]), "wider at the far edge");
+        }
+        // Looking at the horizon, the frame stays within reach.
+        let flat = RtsCamera {
+            focus: Vec3::ZERO,
+            distance: 40.0,
+            yaw: 0.0,
+            pitch: 0.2,
+            bounds_half_x: 400.0,
+            bounds_half_z: 400.0,
+            base_elevation: 0.0,
+        };
+        let far = camera_view_trapezoid(&flat, 1.6)[2];
+        assert!(far.0.is_finite() && far.1.abs() <= 40.0 * CAMERA_FRAME_REACH);
+    }
+
+    fn sample_points() -> Vec<MinimapPoint> {
+        vec![
+            MinimapPoint {
+                id: 7,
+                x: 40.0,
+                z: -10.0,
+                owner_team: None,
+            },
+            MinimapPoint {
+                id: 8,
+                x: 120.0,
+                z: 80.0,
+                owner_team: Some(1),
+            },
+            MinimapPoint {
+                id: 9,
+                x: -30.0,
+                z: 20.0,
+                owner_team: Some(0),
+            },
+        ]
+    }
+
+    fn capture_ids(cmds: &[SimCommand]) -> Vec<(SquadId, PointId)> {
+        cmds.iter()
+            .filter_map(|cmd| match cmd {
+                SimCommand::Capture { squad_id, point_id } => Some((*squad_id, *point_id)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn move_targets(cmds: &[SimCommand]) -> Vec<(SquadId, f32, f32)> {
+        cmds.iter()
+            .filter_map(|cmd| match cmd {
+                SimCommand::Move {
+                    squad_id,
+                    x,
+                    z,
+                    facing: None,
+                } => Some((*squad_id, *x, *z)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn right_click_near_neutral_or_enemy_point_captures_infantry_and_moves_the_rest() {
+        let points = sample_points();
+        // 15 m east of the neutral flag, inside the 20 m snap.
+        let neutral = minimap_right_click_orders(
+            &[(5, SquadRole::LineInfantry), (2, SquadRole::Pioneer)],
+            &points,
+            0,
+            55.0,
+            -10.0,
+            false,
+        );
+        assert!(neutral.captures);
+        assert_eq!(capture_ids(&neutral.commands), vec![(2, 7), (5, 7)]);
+        assert!(move_targets(&neutral.commands).is_empty());
+        assert!((neutral.anchor_x - 40.0).abs() < 1.0e-3);
+        assert!((neutral.anchor_z + 10.0).abs() < 1.0e-3);
+
+        // 19 m south of the enemy flag still snaps to that point, not the nearer-looking plate pixel.
+        let enemy = minimap_right_click_orders(
+            &[(3, SquadRole::LineInfantry)],
+            &points,
+            0,
+            120.0,
+            99.0,
+            false,
+        );
+        assert_eq!(capture_ids(&enemy.commands), vec![(3, 8)]);
+
+        let vehicles = minimap_right_click_orders(
+            &[(4, SquadRole::LightTank), (6, SquadRole::ScoutVehicle)],
+            &points,
+            0,
+            40.0,
+            -10.0,
+            false,
+        );
+        assert!(!vehicles.captures);
+        assert!(capture_ids(&vehicles.commands).is_empty());
+        let moved = move_targets(&vehicles.commands);
+        assert_eq!(moved.len(), 2);
+        assert_eq!(moved[0].0, 4);
+        assert_eq!(moved[1].0, 6);
+        assert!((moved[0].1 - (40.0 - 2.5)).abs() < 1.0e-3);
+        assert!((moved[1].1 - (40.0 + 2.5)).abs() < 1.0e-3);
+        assert!((moved[0].2 + 10.0).abs() < 1.0e-3);
+
+        // Mixed selection: infantry cap, the tank drives onto the flag.
+        let mixed = minimap_right_click_orders(
+            &[(4, SquadRole::LightTank), (1, SquadRole::LineInfantry)],
+            &points,
+            0,
+            40.0,
+            -10.0,
+            false,
+        );
+        assert_eq!(capture_ids(&mixed.commands), vec![(1, 7)]);
+        let tank = move_targets(&mixed.commands);
+        assert_eq!(tank.len(), 1);
+        assert!((tank[0].1 - 40.0).abs() < 1.0e-3 && (tank[0].2 + 10.0).abs() < 1.0e-3);
+    }
+
+    #[test]
+    fn right_click_on_an_owned_point_or_open_ground_is_a_formation_move() {
+        let points = sample_points();
+        let owned = minimap_right_click_orders(
+            &[(1, SquadRole::LineInfantry), (2, SquadRole::Pioneer)],
+            &points,
+            0,
+            -30.0,
+            20.0,
+            false,
+        );
+        assert!(!owned.captures);
+        assert!(capture_ids(&owned.commands).is_empty());
+        let moved = move_targets(&owned.commands);
+        assert_eq!(moved.len(), 2);
+        assert!((moved[0].1 - (-30.0 - 2.5)).abs() < 1.0e-3);
+        assert!((moved[1].1 - (-30.0 + 2.5)).abs() < 1.0e-3);
+        assert!((moved[0].2 - 20.0).abs() < 1.0e-3);
+
+        // Well outside the 26 m snap is open ground: move to the click, not the flag.
+        let open = minimap_right_click_orders(
+            &[(1, SquadRole::LineInfantry), (2, SquadRole::Pioneer)],
+            &points,
+            0,
+            0.0,
+            0.0,
+            false,
+        );
+        assert!(!open.captures);
+        let moved = move_targets(&open.commands);
+        assert!((moved[0].1 - (-2.5)).abs() < 1.0e-3);
+        assert!((moved[1].1 - 2.5).abs() < 1.0e-3);
+        assert!(moved.iter().all(|(_, _, z)| z.abs() < 1.0e-3));
+        assert!((open.anchor_x).abs() < 1.0e-3 && open.anchor_z.abs() < 1.0e-3);
+    }
+
+    #[test]
+    fn twenty_six_metre_snap_and_shift_queue_capture_and_move() {
+        let points = sample_points();
+        // 25 m east of the neutral flag. The old 20 m snap missed this.
+        let near = minimap_right_click_orders(
+            &[(3, SquadRole::LineInfantry)],
+            &points,
+            0,
+            65.0,
+            -10.0,
+            false,
+        );
+        assert!(near.captures);
+        assert_eq!(capture_ids(&near.commands), vec![(3, 7)]);
+
+        // 27 m is past the snap: move to the click.
+        let past = minimap_right_click_orders(
+            &[(3, SquadRole::LineInfantry)],
+            &points,
+            0,
+            67.0,
+            -10.0,
+            false,
+        );
+        assert!(!past.captures);
+        let moved = move_targets(&past.commands);
+        assert!((moved[0].1 - 67.0).abs() < 1.0e-3);
+        assert!((moved[0].2 + 10.0).abs() < 1.0e-3);
+
+        let queued_cap = minimap_right_click_orders(
+            &[(3, SquadRole::LineInfantry), (4, SquadRole::LightTank)],
+            &points,
+            0,
+            40.0,
+            -10.0,
+            true,
+        );
+        assert!(queued_cap.captures);
+        assert!(
+            queued_cap
+                .commands
+                .iter()
+                .all(|cmd| matches!(cmd, SimCommand::Queued(_)))
+        );
+        assert!(queued_cap.commands.iter().any(|cmd| matches!(
+            cmd,
+            SimCommand::Queued(inner) if matches!(inner.as_ref(), SimCommand::Capture { squad_id: 3, point_id: 7 })
+        )));
+        assert!(queued_cap.commands.iter().any(|cmd| matches!(
+            cmd,
+            SimCommand::Queued(inner) if matches!(inner.as_ref(), SimCommand::Move { squad_id: 4, .. })
+        )));
+
+        // Shift+click on open ground queues the move too.
+        let queued_move =
+            minimap_right_click_orders(&[(1, SquadRole::LineInfantry)], &points, 0, 0.0, 0.0, true);
+        assert!(!queued_move.captures);
+        assert!(matches!(
+            queued_move.commands.as_slice(),
+            [SimCommand::Queued(inner)] if matches!(inner.as_ref(), SimCommand::Move { squad_id: 1, .. })
+        ));
+    }
+
+    #[test]
+    fn ui_scale_and_hidpi_keep_minimap_clicks_on_the_world_point() {
+        let window_scale = 2.0;
+        let ui_scale = 1.75;
+        let logical_size = Vec2::new(184.0, 184.0);
+        let logical_top_left = Vec2::new(20.0, 18.0);
+        // Bevy lays `Val::Px` out at window_scale * UiScale. The cursor does not.
+        let combined = window_scale * ui_scale;
+        let physical_size = logical_size * combined;
+        let physical_center = logical_top_left * combined + physical_size * 0.5;
+
+        let layout = MapLayout::minimap(480.0, 320.0, &[]);
+        let wx = 96.0;
+        let wz = -40.0;
+        let (px, py) = layout.world_to_px(wx, wz);
+        let u = px / layout.size as f32;
+        let v = py / layout.size as f32;
+        let physical_cursor =
+            physical_center - physical_size * 0.5 + physical_size * Vec2::new(u, v);
+        let logical_cursor = physical_cursor / window_scale;
+
+        let (got_u, got_v) = cursor_uv_in_physical_node(
+            logical_cursor,
+            window_scale,
+            Some(physical_cursor),
+            physical_center,
+            physical_size,
+        )
+        .unwrap();
+        let (bx, bz) = layout.uv_to_world(got_u, got_v);
+        assert!((bx - wx).abs() < 0.5 && (bz - wz).abs() < 0.5);
+
+        // No physical cursor: logical * window scale still hits. Times UiScale, it misses.
+        let (got_u, got_v) = cursor_uv_in_physical_node(
+            logical_cursor,
+            window_scale,
+            None,
+            physical_center,
+            physical_size,
+        )
+        .unwrap();
+        let (bx, bz) = layout.uv_to_world(got_u, got_v);
+        assert!(
+            (bx - wx).abs() < 0.5 && (bz - wz).abs() < 0.5,
+            "logical cursor * window scale stays accurate at UiScale {ui_scale}"
+        );
+
+        let doubled = logical_cursor * window_scale * ui_scale;
+        let (bad_u, bad_v) = cursor_uv_in_node(doubled, physical_center, physical_size).unwrap();
+        assert!(
+            (bad_u - u).abs() > 0.05 || (bad_v - v).abs() > 0.05,
+            "multiplying the cursor by UiScale leaves the clicked world point"
+        );
+        assert!(ui_scale > 1.0 && window_scale > 1.0);
+    }
+
+    #[test]
+    fn raised_focus_misses_the_ground_point_level_focus_does_not() {
+        let pitch = 0.85;
+        let (x, z) = screen_center_ground_xz(40.0, 8.0, -20.0, 0.0, pitch, 0.0);
+        assert!((x - 40.0).abs() < 1.0e-3);
+        assert!(
+            (z + 20.0).abs() > 0.5,
+            "ground hit z={z} should leave the focus"
+        );
+        let (lx, lz) = screen_center_ground_xz(40.0, 0.0, -20.0, 0.0, pitch, 0.0);
+        assert!((lx - 40.0).abs() < 1.0e-3 && (lz + 20.0).abs() < 1.0e-3);
+    }
+
+    // ---- layouts -------------------------------------------------------------------
+
+    fn assert_roundtrip(layout: &MapLayout, wx: f32, wz: f32) {
+        let (px, py) = layout.world_to_px(wx, wz);
+        let (bx, bz) = layout.px_to_world(px, py);
+        assert!(
+            (bx - wx).abs() < 0.05 && (bz - wz).abs() < 0.05,
+            "({wx}, {wz}) on {}x{} -> pixel ({px}, {py}) -> ({bx}, {bz})",
+            layout.pw,
+            layout.ph
+        );
+        // A click on the drawn texel aims at the same world point.
+        let (cx, cz) = layout.uv_to_world(px / layout.size as f32, py / layout.size as f32);
+        assert!((cx - wx).abs() < 0.05 && (cz - wz).abs() < 0.05);
+    }
+
+    #[test]
+    fn layouts_roundtrip_centre_corners_and_asymmetric_maps() {
+        let cases = [
+            (256.0_f32, 256.0_f32),
+            (480.0, 320.0),
+            (512.0, 384.0),
+            (360.0, 510.0),
+            (544.0, 608.0),
+        ];
+        for (pw, ph) in cases {
+            for layout in [MapLayout::tactical(pw, ph), MapLayout::minimap(pw, ph, &[])] {
+                assert_roundtrip(&layout, 0.0, 0.0);
+                assert_roundtrip(&layout, -pw * 0.5, -ph * 0.5);
+                assert_roundtrip(&layout, pw * 0.5, -ph * 0.5);
+                assert_roundtrip(&layout, -pw * 0.5, ph * 0.5);
+                assert_roundtrip(&layout, pw * 0.5, ph * 0.5);
+                assert_roundtrip(&layout, pw * 0.25, -ph * 0.37);
+                assert_roundtrip(&layout, -18.5, 40.25);
+                // Aspect ratio is kept: one metre is the same number of texels both ways.
+                let (ax, ay) = layout.world_to_px(0.0, 0.0);
+                let (bx, _) = layout.world_to_px(10.0, 0.0);
+                let (_, by) = layout.world_to_px(0.0, 10.0);
+                assert!(((bx - ax) - (by - ay)).abs() < 1.0e-3);
+                // World centre is the texture centre.
+                assert!((ax - layout.size as f32 * 0.5).abs() < 1.0e-3);
+                assert!((ay - layout.size as f32 * 0.5).abs() < 1.0e-3);
+            }
+        }
+    }
+
+    /// A retail `_mm.tga` decodes with its top row first and is drawn without any row
+    /// flip: its top row (relic `+Z`) lands on the plate's top edge, world `-Z` (engine),
+    /// and its bottom row on `+Z`, like retail.
+    #[test]
+    fn retail_tga_top_row_is_the_plate_top_and_engine_minus_z() {
+        let (w, h) = (8usize, 8usize);
+        let mut rgba = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 4;
+                // Red on the TGA's top rows, blue on its bottom rows.
+                let rgb = if y < h / 2 { [220, 0, 0] } else { [0, 0, 220] };
+                rgba[i..i + 3].copy_from_slice(&rgb);
+                rgba[i + 3] = 255;
+            }
+        }
+        let src = PlateSource {
+            width: w,
+            height: h,
+            rgba,
+        };
+        let layout = MapLayout::fit(64, 256.0, 256.0);
+        let base = build_base(&layout, &src);
+        let (tx, ty) = layout.world_to_px(0.0, -120.0);
+        let (bx, by) = layout.world_to_px(0.0, 120.0);
+        assert!(ty < 8.0 && by > 56.0, "engine -Z is the top of the plate");
+        assert!(
+            rgb_at(&base, 64, tx as usize, ty as usize)[0] > 150,
+            "TGA top row at -Z"
+        );
+        assert!(
+            rgb_at(&base, 64, bx as usize, by as usize)[2] > 150,
+            "TGA bottom row at +Z"
+        );
+    }
+
+    #[test]
+    fn top_of_the_plate_is_minus_z_and_letterbox_clicks_clamp_to_the_map() {
+        let layout = MapLayout::tactical(544.0, 608.0);
+        let (_, top_z) = layout.px_to_world(512.0, 0.0);
+        assert!(top_z < 0.0);
+        // 544 wide on 608 tall: side bars. A click on the left bar aims at the west edge.
+        let (wx, wz) = layout.uv_to_world(0.0, 0.5);
+        assert!((wx + 272.0).abs() < 1.0e-3, "{wx}");
+        assert!(wz.abs() < 1.0);
+    }
+
+    #[test]
+    fn bezel_keeps_city_17_corner_bases_inside_the_circle() {
+        // City 17 (544 x 608): the south-west start fell 123.1 texels from the centre on
+        // the old stretched plate, just outside the 123-texel bezel circle.
+        let (pw, ph) = (544.0, 608.0);
+        let markers = [
+            (-165.0, -227.0),
+            (165.0, 227.0),
+            (-200.0, 240.0),
+            (210.0, -250.0),
+            (0.0, 0.0),
+        ];
+        let layout = MapLayout::minimap(pw, ph, &markers);
+        let c = MINIMAP_TEX_SIZE as f32 * 0.5;
+        for (x, z) in markers {
+            let (px, py) = layout.world_to_px(x, z);
+            let r = (px - c).hypot(py - c);
+            assert!(
+                r <= MINIMAP_CIRCLE_R - MINIMAP_ICON_MARGIN + 1.0e-3,
+                "({x}, {z}) drawn {r} texels out"
+            );
+        }
+        // A small central map is not shrunk.
+        let small = MapLayout::minimap(256.0, 256.0, &[(-60.0, -60.0), (60.0, 60.0)]);
+        assert_eq!(small, MapLayout::fit(MINIMAP_TEX_SIZE, 256.0, 256.0));
+    }
+
+    #[test]
+    fn tactical_map_is_1024_and_upscales_the_retail_plate_bilinearly() {
+        const { assert!(TACTICAL_TEX_SIZE >= 1024) };
+        let layout = MapLayout::tactical(544.0, 608.0);
+        assert_eq!(layout.size, TACTICAL_TEX_SIZE);
+        // 2x2 source: black left column, white right column.
+        let src = PlateSource {
+            width: 2,
+            height: 2,
+            rgba: vec![
+                0, 0, 0, 255, 255, 255, 255, 255, //
+                0, 0, 0, 255, 255, 255, 255, 255,
+            ],
+        };
+        let base = build_base(&layout, &src);
+        assert_eq!(base.len(), TACTICAL_TEX_SIZE * TACTICAL_TEX_SIZE * 4);
+        let image = map_image(base.clone(), layout.size);
+        assert_eq!(
+            image.texture_descriptor.size.width as usize,
+            TACTICAL_TEX_SIZE
+        );
+        assert_eq!(
+            image.texture_descriptor.size.height as usize,
+            TACTICAL_TEX_SIZE
+        );
+        let row = 512;
+        // Side bars are letterbox.
+        assert_eq!(rgb_at(&base, TACTICAL_TEX_SIZE, 2, row), LETTERBOX_RGB);
+        // Across the rect the plate ramps smoothly (bilinear), not in two flat blocks.
+        let (x0, _) = layout.world_to_px(-272.0, 0.0);
+        let (x1, _) = layout.world_to_px(272.0, 0.0);
+        let mut prev = 0u8;
+        let mut levels = HashSet::new();
+        for x in (x0.ceil() as usize)..(x1.floor() as usize) {
+            let v = rgb_at(&base, TACTICAL_TEX_SIZE, x, row)[0];
+            assert!(v >= prev, "monotonic ramp at x={x}");
+            prev = v;
+            levels.insert(v);
+        }
+        assert!(levels.len() > 100, "{} grey levels", levels.len());
+    }
+
+    // ---- territory -----------------------------------------------------------------
+
+    /// Three vertical sectors over a square map: 1 | 2 | 3.
+    fn three_sector_layer() -> (MapLayout, TerritoryLayer) {
+        let layout = MapLayout::tactical(300.0, 300.0);
+        let grid = TerritoryGrid {
+            width: 3,
+            height: 1,
+            sectors: vec![1, 2, 3],
+        };
+        let layer = build_territory_layer(Some(&grid), &layout);
+        (layout, layer)
+    }
+
+    fn first_x_of(layer: &TerritoryLayer, size: usize, row: usize, sector: u8) -> usize {
+        (0..size)
+            .find(|&x| layer.sectors[row * size + x] == sector)
+            .expect("sector on the row")
+    }
+
+    fn owned(team: u8, supplied: bool) -> SectorStyle {
+        SectorStyle {
+            owner: Some(team),
+            supplied,
+            ..SectorStyle::default()
+        }
+    }
+
+    #[test]
+    fn sector_lut_follows_the_territory_grid_on_both_canvases() {
+        let grid = TerritoryGrid {
+            width: 2,
+            height: 1,
+            sectors: vec![1, 2],
+        };
+        for layout in [
+            MapLayout::minimap(200.0, 100.0, &[]),
+            MapLayout::tactical(200.0, 100.0),
+        ] {
+            let n = layout.size;
+            let layer = build_territory_layer(Some(&grid), &layout);
+            assert_eq!(layer.sectors.len(), n * n);
+            assert_eq!(layer.present, vec![1, 2]);
+            let mid = n / 2;
+            assert_eq!(layer.sectors[mid * n + 1], 1);
+            assert_eq!(layer.sectors[mid * n + n / 2 - 2], 1);
+            assert_eq!(layer.sectors[mid * n + n / 2 + 2], 2);
+            assert_eq!(layer.sectors[mid * n + n - 2], 2);
+            // 200 x 100 letterboxes top and bottom: no territory there.
+            assert_eq!(layer.sectors[n / 2], 0);
+            assert_eq!(layer.sectors[(n - 1) * n + n / 2], 0);
+        }
+    }
+
+    /// Signed texels from the vertical contour at world `x` to texel column `px`'s centre.
+    fn texels_from(layout: &MapLayout, wx: f32, px: usize) -> f32 {
+        px as f32 + 0.5 - layout.world_to_px(wx, 0.0).0
+    }
+
+    fn close(a: [u8; 3], b: [u8; 3]) -> bool {
+        a.iter()
+            .zip(b)
+            .all(|(x, y)| (*x as i32 - y as i32).abs() <= 2)
+    }
+
+    #[test]
+    fn friendly_and_enemy_sectors_get_their_tint_and_solid_borders() {
+        let (layout, layer) = three_sector_layer();
+        let n = layout.size;
+        let mut styles = [SectorStyle::default(); 256];
+        styles[1] = owned(0, true);
+        styles[2] = owned(1, true);
+        let base = vec![100u8; n * n * 4];
+        let mut buf = base.clone();
+        paint_territory_plate(&mut buf, n, &layer, &styles, 0, false);
+
+        let row = n / 2;
+        let x2 = first_x_of(&layer, n, row, 2);
+        let x3 = first_x_of(&layer, n, row, 3);
+        // Interiors: retail #508CC8 wash for ours, #FF0000 for theirs, a barely-there
+        // light lift on neutral ground.
+        let ours = blend_rgb([100; 3], FRIENDLY_TINT, FRIENDLY_TINT_ALPHA);
+        assert_eq!(rgb_at(&buf, n, x2 / 2, row), ours);
+        assert_eq!(
+            rgb_at(&buf, n, (x2 + x3) / 2, row),
+            blend_rgb([100; 3], ENEMY_TINT, ENEMY_TINT_ALPHA)
+        );
+        let neutral = blend_rgb([100; 3], NEUTRAL_TINT, NEUTRAL_TINT_ALPHA);
+        assert_eq!(rgb_at(&buf, n, (x3 + n) / 2, row), neutral);
+        assert!(
+            neutral.iter().all(|&v| (100..=110).contains(&v)),
+            "subtle: {neutral:?}"
+        );
+        // The front line is two-tone: solid blue on our side, solid red on theirs. Texels
+        // within `band - 0.5` of the contour are solid; past that the line fades out
+        // over one texel, and the texel straddling the contour mixes the two.
+        let band = border_band(n) as f32;
+        assert!(band >= 2.0, "the 1024 map draws a thick band");
+        let (mut blue, mut red, mut rim) = (0, 0, 0);
+        for x in x2 - 6..x2 + 6 {
+            let d = texels_from(&layout, -50.0, x);
+            let p = rgb_at(&buf, n, x, row);
+            if (-(band - 0.5)..=-0.5).contains(&d) {
+                assert!(close(p, FRIENDLY_BORDER), "x={x} d={d} {p:?}");
+                blue += 1;
+            } else if (0.5..=band - 0.5).contains(&d) {
+                assert!(close(p, ENEMY_BORDER), "x={x} d={d} {p:?}");
+                red += 1;
+            } else if d.abs() < 0.5 {
+                assert!(p[0] > 60 && p[2] > 60, "x={x}: blue and red mix {p:?}");
+            } else if d.abs() < band + 0.5 {
+                rim += 1;
+            }
+        }
+        assert!(
+            blue >= 1 && red >= 1 && rim >= 1,
+            "{blue} blue, {red} red, {rim} rim"
+        );
+        // Enemy | neutral: red on theirs, crisp light line on the neutral side.
+        for x in x3 - 4..x3 + 4 {
+            let d = texels_from(&layout, 50.0, x);
+            let p = rgb_at(&buf, n, x, row);
+            if (-(band - 0.5)..=-0.5).contains(&d) {
+                assert!(close(p, ENEMY_BORDER), "x={x} {p:?}");
+            } else if (0.5..=band - 0.5).contains(&d) {
+                assert!(close(p, NEUTRAL_BORDER), "x={x} {p:?}");
+            }
+        }
+        // A dark halo just outside the line: darker than the wash, not a line colour.
+        let halo_x = (0..x2)
+            .rev()
+            .find(|&x| texels_from(&layout, -50.0, x) <= -(band + 0.5))
+            .unwrap();
+        let h = rgb_at(&buf, n, halo_x, row);
+        assert!(
+            h.iter().zip(ours).all(|(a, b)| *a < b),
+            "halo {h:?} vs wash {ours:?}"
+        );
+        // Every row of the boundary is drawn the same way, not just one.
+        let profile = |y: usize| -> Vec<[u8; 3]> {
+            (x2 - 5..x2 + 5).map(|x| rgb_at(&buf, n, x, y)).collect()
+        };
+        for y in (0..n).step_by(37) {
+            assert_eq!(profile(y), profile(row), "y={y}");
+        }
+    }
+
+    /// A 2 m staircase in the `TRTY` grid draws as a smooth rounded border on the
+    /// tactical map: the contour slides about a texel per row instead of jumping a
+    /// whole cell every cell, and every row's line has anti-aliased rims.
+    #[test]
+    fn staircase_sector_borders_are_smooth_on_the_tactical_map() {
+        let cells = 64usize;
+        let sectors: Vec<u8> = (0..cells * cells)
+            .map(|i| if i % cells >= i / cells { 1 } else { 2 })
+            .collect();
+        let grid = TerritoryGrid {
+            width: cells,
+            height: cells,
+            sectors,
+        };
+        let layout = MapLayout::tactical(128.0, 128.0);
+        let n = layout.size;
+        let layer = build_territory_layer(Some(&grid), &layout);
+        let contour = |at: &dyn Fn(usize) -> u8| (0..n).find(|&x| at(x) == 1).unwrap();
+        let smooth_x: Vec<usize> = (100..900)
+            .map(|y| contour(&|x| layer.sectors[y * n + x]))
+            .collect();
+        let raw_x: Vec<usize> = (100..900)
+            .map(|y| {
+                contour(&|x| {
+                    let (wx, wz) = layout.px_to_world(x as f32 + 0.5, y as f32 + 0.5);
+                    grid.sector_at_world(wx, wz, 128.0, 128.0)
+                })
+            })
+            .collect();
+        let jump = |xs: &[usize]| {
+            xs.windows(2)
+                .map(|p| (p[1] as i32 - p[0] as i32).abs())
+                .max()
+                .unwrap()
+        };
+        assert!(jump(&raw_x) >= 10, "the raw grid steps a whole 2 m cell");
+        assert!(jump(&smooth_x) <= 2, "the rounded border slides smoothly");
+
+        let mut styles = [SectorStyle::default(); 256];
+        styles[1] = owned(0, true);
+        styles[2] = owned(1, true);
+        let mut buf = vec![100u8; n * n * 4];
+        paint_territory_plate(&mut buf, n, &layer, &styles, 0, false);
+        let solid = [
+            FRIENDLY_BORDER,
+            ENEMY_BORDER,
+            blend_rgb([100; 3], FRIENDLY_TINT, FRIENDLY_TINT_ALPHA),
+            blend_rgb([100; 3], ENEMY_TINT, ENEMY_TINT_ALPHA),
+        ];
+        for (k, y) in (100..900).step_by(53).enumerate() {
+            let cx = smooth_x[y - 100];
+            let partial = (cx - 8..cx + 8)
+                .filter(|&x| !solid.contains(&rgb_at(&buf, n, x, y)))
+                .count();
+            assert!(partial >= 3, "row {y} ({k}): anti-aliased texels {partial}");
+        }
+    }
+
+    #[test]
+    fn swapping_the_local_team_swaps_friendly_and_enemy_colours() {
+        let (layout, layer) = three_sector_layer();
+        let n = layout.size;
+        let mut styles = [SectorStyle::default(); 256];
+        styles[1] = owned(0, true);
+        let mut buf = vec![100u8; n * n * 4];
+        paint_territory_plate(&mut buf, n, &layer, &styles, 1, false);
+        let row = n / 2;
+        let x2 = first_x_of(&layer, n, row, 2);
+        assert_eq!(
+            rgb_at(&buf, n, x2 / 2, row),
+            blend_rgb([100; 3], ENEMY_TINT, ENEMY_TINT_ALPHA)
+        );
+        assert_eq!(rgb_at(&buf, n, x2 - 1, row), ENEMY_BORDER);
+    }
+
+    #[test]
+    fn owned_but_unsupplied_sectors_read_as_cutoff() {
+        assert_eq!(SectorTone::of(owned(0, true), 0), SectorTone::Friendly);
+        assert_eq!(
+            SectorTone::of(owned(0, false), 0),
+            SectorTone::FriendlyCutoff
+        );
+        assert_eq!(SectorTone::of(owned(1, true), 0), SectorTone::Enemy);
+        assert_eq!(SectorTone::of(owned(1, false), 0), SectorTone::EnemyCutoff);
+        assert_eq!(
+            SectorTone::of(SectorStyle::default(), 0),
+            SectorTone::Neutral
+        );
+        assert!(SectorTone::FriendlyCutoff.is_cutoff() && SectorTone::EnemyCutoff.is_cutoff());
+        assert!(!SectorTone::Friendly.is_cutoff() && !SectorTone::Neutral.is_cutoff());
+        // A supply change repaints the cached plate.
+        let mut styles = [SectorStyle::default(); 256];
+        styles[1] = owned(0, true);
+        let supplied = plate_key(&styles, &[1], 0, false);
+        styles[1].supplied = false;
+        assert_ne!(supplied, plate_key(&styles, &[1], 0, false));
+    }
+
+    #[test]
+    fn cutoff_sectors_get_a_warning_hatch_and_a_pulsing_dashed_border() {
+        let (layout, layer) = three_sector_layer();
+        let n = layout.size;
+        let mut styles = [SectorStyle::default(); 256];
+        styles[1] = owned(0, true);
+        styles[2] = owned(0, false);
+        let mut plate = vec![100u8; n * n * 4];
+        paint_territory_plate(&mut plate, n, &layer, &styles, 0, false);
+        let row = n / 2;
+        let x2 = first_x_of(&layer, n, row, 2);
+        let x3 = first_x_of(&layer, n, row, 3);
+
+        // Hatch: interior texels split into amber stripes and a faint owner wash, with
+        // anti-aliased stripe edges in between.
+        let wash_f = mix_rgb([100.0; 3], rgb_f(FRIENDLY_TINT), CUTOFF_TINT_ALPHA);
+        let round = |c: [f32; 3]| c.map(|v| v.round() as u8);
+        let wash = round(wash_f);
+        let stripe = round(mix_rgb(wash_f, rgb_f(CUTOFF_HATCH), CUTOFF_HATCH_ALPHA));
+        let (mut seen_wash, mut seen_stripe, mut seen_edge) = (0, 0, 0);
+        for x in x2 + 8..x3 - 8 {
+            let p = rgb_at(&plate, n, x, row);
+            if p == wash {
+                seen_wash += 1;
+            } else if p == stripe {
+                seen_stripe += 1;
+            } else {
+                for c in 0..3 {
+                    let (lo, hi) = (wash[c].min(stripe[c]), wash[c].max(stripe[c]));
+                    assert!(
+                        (lo..=hi).contains(&p[c]),
+                        "cutoff texel {p:?} at x={x} outside wash..stripe"
+                    );
+                }
+                seen_edge += 1;
+            }
+        }
+        assert!(
+            seen_stripe > 20 && seen_wash > 40 && seen_edge > 10,
+            "{seen_stripe} stripe / {seen_wash} wash / {seen_edge} edge"
+        );
+
+        // Dashes: along the vertical boundary, on and off in turn; amber at pulse 0,
+        // red at pulse 1. The supplied neighbour keeps its solid blue.
+        let band = border_band(n) as f32;
+        let solid_cut = (x2..x2 + 4)
+            .find(|&x| (0.5..=band - 0.5).contains(&texels_from(&layout, -50.0, x)))
+            .unwrap();
+        let solid_ours = (x2 - 4..x2)
+            .find(|&x| (-(band - 0.5)..=-0.5).contains(&texels_from(&layout, -50.0, x)))
+            .unwrap();
+        for (pulse, want) in [(0.0, CUTOFF_DASH_AMBER), (1.0, CUTOFF_DASH_RED)] {
+            let mut buf = plate.clone();
+            paint_cutoff_dashes(&mut buf, n, &layer, &styles, 0, pulse, 0);
+            let mut on = 0;
+            let mut off = 0;
+            for y in 0..n {
+                match rgb_at(&buf, n, solid_cut, y) {
+                    c if c == want => on += 1,
+                    c if c == BORDER_HALO_RGB => off += 1,
+                    c => panic!("cutoff border texel {c:?} at y={y}"),
+                }
+                assert!(close(rgb_at(&buf, n, solid_ours, y), FRIENDLY_BORDER));
+            }
+            assert!(on > n / 3 && off > n / 3, "dashed: {on} on, {off} off");
+        }
+        // Marching: a different phase moves the dashes.
+        let mut a = plate.clone();
+        let mut b = plate.clone();
+        paint_cutoff_dashes(&mut a, n, &layer, &styles, 0, 0.0, 0);
+        paint_cutoff_dashes(&mut b, n, &layer, &styles, 0, 0.0, 16);
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn capture_blink_washes_the_sector() {
+        let (layout, layer) = three_sector_layer();
+        let n = layout.size;
+        let mut styles = [SectorStyle::default(); 256];
+        styles[3].contested = true;
+        let mut buf = vec![100u8; n * n * 4];
+        paint_territory_plate(&mut buf, n, &layer, &styles, 0, true);
+        let row = n / 2;
+        let x3 = first_x_of(&layer, n, row, 3);
+        assert_eq!(
+            rgb_at(&buf, n, (x3 + n) / 2, row),
+            blend_rgb([100; 3], [255, 220, 64], 0.30)
+        );
+    }
+
+    #[test]
+    fn bezel_mask_scales_with_the_texture() {
+        let mut buf = vec![255u8; MINIMAP_TEX_SIZE * MINIMAP_TEX_SIZE * 4];
+        apply_circular_mask(&mut buf, MINIMAP_TEX_SIZE);
+        assert_eq!(buf[3], 0, "corner punched out");
+        let c = (128 * MINIMAP_TEX_SIZE + 128) * 4;
+        assert_eq!(buf[c + 3], 255);
+    }
+
+    fn rgb_at(buf: &[u8], size: usize, x: usize, y: usize) -> [u8; 3] {
+        let i = (y * size + x) * 4;
+        [buf[i], buf[i + 1], buf[i + 2]]
+    }
+
+    fn blend_rgb(base: [u8; 3], tint: [u8; 3], alpha: f32) -> [u8; 3] {
+        let mut out = [0u8; 3];
+        for c in 0..3 {
+            let mixed = base[c] as f32 * (1.0 - alpha) + tint[c] as f32 * alpha;
+            out[c] = mixed.round().clamp(0.0, 255.0) as u8;
+        }
+        out
+    }
+
+    /// Over the amber cut-off hatch the capture circle keeps a dark edge and a bright
+    /// dash, and an idle point still shows its circle (no blink needed).
+    #[test]
+    fn capture_circle_stays_crisp_over_a_cut_off_hatch() {
+        let size = 64usize;
+        let mut buf = vec![0u8; size * size * 4];
+        // Fill with the two hatch stripe colours the plate paints in a cut-off sector.
+        let wash = blend_rgb([60, 70, 52], FRIENDLY_TINT, CUTOFF_TINT_ALPHA);
+        let stripe = blend_rgb(wash, CUTOFF_HATCH, CUTOFF_HATCH_ALPHA);
+        for y in 0..size {
+            for x in 0..size {
+                let rgb = if ((x + y) / 2).is_multiple_of(3) {
+                    stripe
+                } else {
+                    wash
+                };
+                let i = (y * size + x) * 4;
+                buf[i..i + 3].copy_from_slice(&rgb);
+                buf[i + 3] = 255;
+            }
+        }
+        let before = buf.clone();
+        let (cx, cy, r) = (32i32, 32i32, 14i32);
+        {
+            let mut c = Canvas {
+                buf: &mut buf,
+                size,
+            };
+            draw_capture_circle(
+                &mut c,
+                cx,
+                cy,
+                r,
+                1,
+                CaptureLook {
+                    owner: Some(0),
+                    blink_on: false,
+                    ..CaptureLook::default()
+                },
+            );
+        }
+        let lum = |p: [u8; 3]| p[0] as u32 + p[1] as u32 + p[2] as u32;
+        let hatch_max = lum(stripe).max(lum(wash));
+        let hatch_min = lum(stripe).min(lum(wash));
+        // Walk the ring: bright dashes exist and are brighter than any hatch texel;
+        // the dark edge just outside is darker than any hatch texel.
+        let mut bright = 0;
+        let mut dark_edge = 0;
+        for step in 0..96 {
+            let a = step as f32 / 96.0 * std::f32::consts::TAU;
+            let on = |rr: f32| {
+                let x = (cx as f32 + a.sin() * rr).round() as usize;
+                let y = (cy as f32 - a.cos() * rr).round() as usize;
+                rgb_at(&buf, size, x, y)
+            };
+            if lum(on(r as f32 - 0.4)) > hatch_max + 120 {
+                bright += 1;
+            }
+            if lum(on(r as f32 + 1.6)) + 60 < hatch_min {
+                dark_edge += 1;
+            }
+        }
+        assert!(bright >= 30, "bright dashes on the ring: {bright}/96");
+        assert!(dark_edge >= 80, "dark edge around the ring: {dark_edge}/96");
+        // The centre and far texels are untouched.
+        assert_eq!(rgb_at(&buf, size, 32, 32), rgb_at(&before, size, 32, 32));
+        assert_eq!(rgb_at(&buf, size, 2, 2), rgb_at(&before, size, 2, 2));
+    }
+
+    #[test]
+    fn capture_progress_arc_uses_the_capturing_team_colour() {
+        let size = 48usize;
+        let mut buf = vec![0u8; size * size * 4];
+        {
+            let mut c = Canvas {
+                buf: &mut buf,
+                size,
+            };
+            draw_capture_circle(
+                &mut c,
+                24,
+                24,
+                12,
+                1,
+                CaptureLook {
+                    owner: None,
+                    cap_team: Some(1),
+                    progress: 0.5,
+                    blink_on: false,
+                    ..CaptureLook::default()
+                },
+            );
+        }
+        // East (a quarter turn clockwise from north) is inside the half sweep: red.
+        assert_eq!(rgb_at(&buf, size, 24 + 12, 24), capture_team_rgb(Some(1)));
+        // West (three quarters) is past the sweep: dash or dark gap, never red.
+        assert_ne!(rgb_at(&buf, size, 24 - 12, 24), capture_team_rgb(Some(1)));
+    }
+
+    /// M35 (JD's playtest): decapping an enemy point drains the arc in the owner's red;
+    /// once neutral, the capper's blue arc fills.
+    #[test]
+    fn m35_decap_arc_keeps_the_owner_colour_until_neutral() {
+        let size = 48usize;
+        let draw = |owner: Option<u8>, cap: Option<u8>, progress: f32| {
+            let mut buf = vec![0u8; size * size * 4];
+            {
+                let mut c = Canvas {
+                    buf: &mut buf,
+                    size,
+                };
+                draw_capture_circle(
+                    &mut c,
+                    24,
+                    24,
+                    12,
+                    1,
+                    CaptureLook {
+                        owner,
+                        cap_team: cap,
+                        progress,
+                        blink_on: false,
+                        ..CaptureLook::default()
+                    },
+                );
+            }
+            buf
+        };
+        // Red-owned, team 0 decapping, half drained: the arc that is left is red.
+        let buf = draw(Some(1), Some(0), 0.5);
+        assert_eq!(rgb_at(&buf, size, 24 + 12, 24), capture_team_rgb(Some(1)));
+        assert_ne!(rgb_at(&buf, size, 24 + 12, 24), capture_team_rgb(Some(0)));
+        // Past the remaining hold: no arc colour at all.
+        assert_ne!(rgb_at(&buf, size, 24 - 12, 24), capture_team_rgb(Some(1)));
+        // Neutral, team 0 capping: blue fills.
+        let buf = draw(None, Some(0), 0.5);
+        assert_eq!(rgb_at(&buf, size, 24 + 12, 24), capture_team_rgb(Some(0)));
+    }
+
+    /// M35 (JD: "base structures should allow for a rally point"): with only a friendly
+    /// production building selected, a minimap right click sets its rally point.
+    #[test]
+    fn m35_minimap_right_click_sets_the_selected_buildings_rally_point() {
+        let mut world = SimWorld::from_map(crate::fog::tests::flat_map(), 7);
+        let hq = world
+            .buildings
+            .iter()
+            .find(|b| b.owner == 0 && b.hp > 0.0)
+            .map(|b| b.id)
+            .expect("own HQ");
+        let mut ctrl = PlayerControlState::default();
+        assert_eq!(minimap_rally_order(&world, 0, &ctrl, 5.0, -6.0), None, "nothing selected");
+        ctrl.selected_building = Some(hq);
+        let cmd = minimap_rally_order(&world, 0, &ctrl, 5.0, -6.0).expect("rally order");
+        assert_eq!(
+            cmd,
+            SimCommand::SetBuildingRallyPoint {
+                building_id: hq,
+                x: 5.0,
+                z: -6.0
+            }
+        );
+        world.apply_commands(0, &[cmd]);
+        let b = world.buildings.iter().find(|b| b.id == hq).unwrap();
+        assert_eq!(b.rally_point, Some((5.0, -6.0)));
+        // A point off the map is pulled inside it.
+        let far = minimap_rally_order(&world, 0, &ctrl, 1.0e4, 0.0).unwrap();
+        let (x, _) = crate::input::building_rally_target(&far).unwrap();
+        assert!(x < world.playable_width * 0.5);
+        // Squads selected: the right click stays a squad order.
+        ctrl.selected.insert(1);
+        assert_eq!(minimap_rally_order(&world, 0, &ctrl, 5.0, -6.0), None);
+    }
+
+    /// M35: the sector blinks red while its red owner's point is decapped.
+    #[test]
+    fn m35_sector_blink_follows_the_owner_while_decapping() {
+        let mut world = SimWorld::from_map(crate::fog::tests::flat_map(), 7);
+        world.points.clear();
+        world.points.push(poz2_sim::CapturePoint {
+            id: 9,
+            kind: PointKind::Fuel,
+            x: 0.0,
+            z: 0.0,
+            sector_id: 3,
+            owner_team: Some(1),
+            capture_progress: 0.4,
+            capturing_team: Some(0),
+            contested: false,
+        });
+        let styles = sector_styles(&world, &[]);
+        assert_eq!(styles[3].cap_team, Some(1));
+        world.points[0].owner_team = None;
+        let styles = sector_styles(&world, &[]);
+        assert_eq!(styles[3].cap_team, Some(0));
+    }
+
+    /// M31: the minimap and tactical map shade owned sectors in the retail colours
+    /// (`#508CC8` ours, `#FF0000` theirs), translucent over the terrain, with crisp
+    /// solid borders of the same colour; the 3D battlefield draws only the borders.
+    #[test]
+    fn minimap_shades_owned_sectors_in_retail_team_colours() {
+        assert_eq!(FRIENDLY_TINT, [0x50, 0x8C, 0xC8]);
+        assert_eq!(ENEMY_TINT, [0xFF, 0x00, 0x00]);
+        assert_eq!(FRIENDLY_BORDER, FRIENDLY_TINT);
+        assert_eq!(ENEMY_BORDER, ENEMY_TINT);
+        assert!((0.2..0.4).contains(&FRIENDLY_TINT_ALPHA));
+        assert!((0.2..0.4).contains(&ENEMY_TINT_ALPHA));
+        const { assert!(NEUTRAL_TINT_ALPHA < 0.1, "neutral stays subtle") };
+        let (layout, layer) = three_sector_layer();
+        let n = layout.size;
+        let mut styles = [SectorStyle::default(); 256];
+        styles[1] = owned(0, true);
+        styles[2] = owned(1, true);
+        let mut buf = vec![100u8; n * n * 4];
+        paint_territory_plate(&mut buf, n, &layer, &styles, 0, false);
+        let row = n / 2;
+        let x2 = first_x_of(&layer, n, row, 2);
+        let x3 = first_x_of(&layer, n, row, 3);
+        let ours = rgb_at(&buf, n, x2 / 2, row);
+        let theirs = rgb_at(&buf, n, (x2 + x3) / 2, row);
+        // Translucent: the terrain still shows, but the hue is the team's.
+        assert!(ours[2] > ours[0] + 20 && ours[2] < 200, "{ours:?}");
+        assert!(theirs[0] > theirs[1] + 50 && theirs[0] < 255, "{theirs:?}");
+    }
+
+    fn alert_world() -> (SimWorld, SquadId, SquadId, SquadId, SquadId) {
+        let mut w = SimWorld::from_map(crate::fog::tests::flat_map(), 7);
+        for p in &mut w.players {
+            p.resources.manpower = 9000.0;
+            p.popcap_max = 500;
+        }
+        let a = w.spawn_squad(0, SquadRole::LineInfantry).unwrap();
+        let b = w.spawn_squad(0, SquadRole::LineInfantry).unwrap();
+        let far = w.spawn_squad(0, SquadRole::LineInfantry).unwrap();
+        let foe = w.spawn_squad(1, SquadRole::LineInfantry).unwrap();
+        for (id, x, z) in [
+            (a, 0.0, 0.0),
+            (b, 10.0, 0.0),
+            (far, 60.0, 0.0),
+            (foe, 0.0, 40.0),
+        ] {
+            let sq = w.squads.get_mut(&id).unwrap();
+            sq.x = x;
+            sq.z = z;
+        }
+        (w, a, b, far, foe)
+    }
+
+    fn hurt(w: &mut SimWorld, id: SquadId) {
+        let tick = w.tick;
+        let sq = w.squads.get_mut(&id).unwrap();
+        sq.current_model_hp = (sq.current_model_hp - 20.0).max(1.0);
+        if let Some(hp) = sq.model_hps.first_mut() {
+            *hp = (*hp - 20.0).max(1.0);
+        }
+        sq.last_combat_tick = Some(tick);
+    }
+
+    /// A friendly squad that loses health while in combat pings the minimap; a second
+    /// squad hit 10 m away feeds the same ping, one 60 m away gets its own, an enemy
+    /// taking damage never pings, and pings expire ~3 s after the last hit.
+    #[test]
+    fn squad_under_attack_pings_trigger_on_damage_and_merge_nearby_hits() {
+        let (mut w, a, b, far, foe) = alert_world();
+        let (mut alerts, mut vitals) = (Vec::new(), HashMap::new());
+        // The first look only records the squads.
+        record_squad_alerts(&mut alerts, &mut vitals, &w, 0, 0.0);
+        assert!(alerts.is_empty());
+        let friendly = w.squads.values().filter(|sq| sq.team == 0).count();
+        assert!(friendly >= 3);
+        assert_eq!(vitals.len(), friendly, "friendly squads only");
+        assert!(!vitals.contains_key(&foe));
+        // Nothing changed: no ping.
+        record_squad_alerts(&mut alerts, &mut vitals, &w, 0, 0.1);
+        assert!(alerts.is_empty());
+        hurt(&mut w, a);
+        assert!(
+            w.squads[&a].total_hp() < vitals[&a].hp,
+            "the hit lowered total hp"
+        );
+        record_squad_alerts(&mut alerts, &mut vitals, &w, 0, 0.2);
+        assert_eq!(alerts.len(), 1);
+        // A second friendly squad hit 10 m away: still one ping, kept alive.
+        hurt(&mut w, b);
+        record_squad_alerts(&mut alerts, &mut vitals, &w, 0, 1.0);
+        assert_eq!(alerts.len(), 1, "hits within 15 m merge");
+        assert!((alerts[0].last_hit - 1.0).abs() < 1e-6);
+        // A squad 60 m away is a separate flank.
+        hurt(&mut w, far);
+        record_squad_alerts(&mut alerts, &mut vitals, &w, 0, 1.1);
+        assert_eq!(alerts.len(), 2);
+        // Suppression alone (an MG pinning a squad) counts as taking fire.
+        let tick = w.tick;
+        {
+            let sq = w.squads.get_mut(&far).unwrap();
+            sq.suppression += 0.2;
+            sq.last_combat_tick = Some(tick);
+        }
+        record_squad_alerts(&mut alerts, &mut vitals, &w, 0, 2.0);
+        assert!(
+            alerts
+                .iter()
+                .any(|al| al.x > 50.0 && (al.last_hit - 2.0).abs() < 1e-6)
+        );
+        // Enemy damage never pings our minimap.
+        hurt(&mut w, foe);
+        record_squad_alerts(&mut alerts, &mut vitals, &w, 0, 2.1);
+        assert_eq!(alerts.len(), 2);
+        // A model lost to an old fight (no recent combat) does not ping.
+        {
+            let sq = w.squads.get_mut(&a).unwrap();
+            sq.last_combat_tick = None;
+            sq.models -= 1;
+        }
+        record_squad_alerts(&mut alerts, &mut vitals, &w, 0, 2.2);
+        assert!((alerts.iter().find(|al| al.x < 20.0).unwrap().last_hit - 1.0).abs() < 1e-6);
+        // ~3 s after their last hit the pings are gone.
+        record_squad_alerts(&mut alerts, &mut vitals, &w, 0, 5.5);
+        assert!(alerts.is_empty(), "{alerts:?}");
+    }
+
+    /// The ping draws crisp red rings that expand and pulse around the squad.
+    #[test]
+    fn squad_under_attack_ping_draws_pulsing_red_rings() {
+        let n = 64usize;
+        let red_count = |age: f32, left: f32| -> (usize, i32) {
+            let mut buf = vec![40u8; n * n * 4];
+            let mut c = Canvas {
+                buf: &mut buf,
+                size: n,
+            };
+            draw_squad_alert(&mut c, 32, 32, age, left, 1.0);
+            let mut count = 0;
+            let mut far = 0;
+            for y in 0..n {
+                for x in 0..n {
+                    let p = rgb_at(&buf, n, x, y);
+                    if p[0] > 120 && p[1] < 80 {
+                        count += 1;
+                        let d = (x as i32 - 32).abs().max((y as i32 - 32).abs());
+                        far = far.max(d);
+                    }
+                }
+            }
+            (count, far)
+        };
+        let (a, ra) = red_count(0.0, 3.0);
+        let (b, rb) = red_count(SQUAD_ALERT_PULSE_SECS * 0.4, 3.0);
+        assert!(a > 10 && b > 10, "{a} {b}");
+        assert_ne!(ra, rb, "the rings expand over time ({ra} vs {rb})");
+        assert!(ra <= 16 && rb <= 16, "rings stay compact");
+        // An expired ping draws nothing.
+        assert_eq!(red_count(1.0, 0.0).0, 0);
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Milestone 41 Lane B: telestrator, typed pings, second-monitor window cleanup.
+    // -----------------------------------------------------------------------------------
+
+    use poz2_sim::TacticalPingKind;
+
+    /// A stroke grows only past the 1.5 m step, a click without a drag leaves nothing,
+    /// the stroke under the cursor never ages, and a released one holds full colour,
+    /// fades over its last 1.5 s and is gone after 8 s.
+    #[test]
+    fn m41b_telestrator_strokes_go_out_once_and_teammates_strokes_come_in() {
+        let mut t = TelestratorState::default();
+        let mine = telestrator_color(2);
+        t.begin(mine, 0.0, 0.0);
+        t.extend(10.0, 0.0);
+        t.extend(20.0, 4.0);
+        assert!(t.outbox.is_empty(), "nothing goes out while drawing");
+        t.finish();
+        t.finish();
+        let out = t.take_outbox();
+        assert_eq!(out, vec![(2, vec![(0.0, 0.0), (10.0, 0.0), (20.0, 4.0)])]);
+        assert!(t.take_outbox().is_empty());
+        // A click without a drag sends nothing.
+        t.begin(mine, 5.0, 5.0);
+        t.finish();
+        assert!(t.outbox.is_empty());
+        // A teammate's stroke shows in their palette colour and is never re-sent.
+        assert!(t.add_remote(4, &[(1.0, 1.0), (2.0, 2.0), (f32::NAN, 0.0)]));
+        assert!(!t.add_remote(1, &[(1.0, 1.0)]), "one point is no arrow");
+        let remote = t.strokes.last().unwrap();
+        assert_eq!(remote.color, TELESTRATOR_PALETTE[4]);
+        assert_eq!(remote.points.len(), 2);
+        t.finish();
+        assert!(t.outbox.is_empty());
+        assert_eq!(telestrator_color_index(TELESTRATOR_PALETTE[5]), 5);
+        // The outbox is capped while no session drains it.
+        for i in 0..20 {
+            t.begin(mine, 0.0, i as f32 * 10.0);
+            t.extend(5.0, i as f32 * 10.0);
+            t.finish();
+        }
+        assert_eq!(t.outbox.len(), TELESTRATOR_OUTBOX_MAX);
+    }
+
+    #[test]
+    fn m41_telestrator_stroke_lifecycle_and_expiry() {
+        let mut t = TelestratorState::default();
+        t.begin([255, 0, 0], 0.0, 0.0);
+        assert!(t.is_drawing());
+        assert!(!t.extend(0.5, 0.0), "too close to the last point");
+        assert!(t.extend(2.0, 0.0));
+        assert!(t.extend(4.0, 1.0));
+        t.tick(30.0);
+        assert_eq!(t.strokes.len(), 1, "a stroke being drawn does not age");
+        assert_eq!(t.strokes[0].remaining_secs, TELESTRATOR_STROKE_SECS);
+        t.finish();
+        assert!(!t.is_drawing());
+        assert_eq!(t.strokes[0].points, vec![(0.0, 0.0), (2.0, 0.0), (4.0, 1.0)]);
+
+        t.tick(5.0);
+        assert_eq!(t.strokes[0].alpha(), 1.0, "full colour with 3 s left");
+        t.tick(2.25);
+        let a = t.strokes[0].alpha();
+        assert!(a > 0.0 && a < 1.0, "fading in its last 1.5 s: {a}");
+        t.tick(0.8);
+        assert!(t.strokes.is_empty(), "expired after 8 s");
+
+        // A click without a drag is dropped on release.
+        t.begin([0, 255, 0], 10.0, 10.0);
+        t.finish();
+        assert!(t.strokes.is_empty());
+
+        // Starting a new stroke releases the old one, and the board keeps at most 24.
+        for i in 0..30 {
+            t.begin(telestrator_color(i as u8), 0.0, i as f32);
+            t.extend(5.0, i as f32);
+        }
+        t.finish();
+        assert_eq!(t.strokes.len(), TELESTRATOR_MAX_STROKES);
+        assert_eq!(t.strokes.iter().filter(|s| s.drawing).count(), 0);
+    }
+
+    /// Chaikin smoothing keeps the stroke's ends and rounds its corner.
+    #[test]
+    fn m41_telestrator_smoothing_keeps_endpoints() {
+        let pts = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)];
+        let sm = chaikin_smooth(&pts, 2);
+        assert_eq!(sm.first(), Some(&(0.0, 0.0)));
+        assert_eq!(sm.last(), Some(&(10.0, 10.0)));
+        assert!(sm.len() > pts.len());
+        assert!(!sm.contains(&(10.0, 0.0)), "the corner is cut");
+    }
+
+    /// A stroke paints its colour along the line with an arrowhead at the end, under a
+    /// dark halo, and an expired stroke paints nothing.
+    #[test]
+    fn m41_telestrator_draws_a_fading_arrow_on_the_canvas() {
+        let n = 256usize;
+        let layout = MapLayout::fit(n, 256.0, 256.0);
+        let color = [250u8, 30, 220];
+        let paint = |remaining: f32| -> Vec<u8> {
+            let mut buf = vec![60u8; n * n * 4];
+            let stroke = TelestratorStroke {
+                color,
+                points: vec![(-80.0, 0.0), (-20.0, 0.0), (40.0, 0.0)],
+                remaining_secs: remaining,
+                drawing: false,
+            };
+            let mut c = Canvas { buf: &mut buf, size: n };
+            draw_telestrator_stroke(&mut c, &layout, &stroke);
+            buf
+        };
+        let buf = paint(TELESTRATOR_STROKE_SECS);
+        let (mx, my) = layout.world_to_px(-20.0, 0.0);
+        assert!(close(rgb_at(&buf, n, mx as usize, my as usize), color), "line colour mid-stroke");
+        // The arrowhead is wider than the line just behind the tip.
+        let (tx, ty) = layout.world_to_px(40.0, 0.0);
+        let coloured_rows = |x: usize| {
+            (0..n)
+                .filter(|&y| close(rgb_at(&buf, n, x, y), color))
+                .count()
+        };
+        let line_rows = coloured_rows(mx as usize);
+        let head_rows = coloured_rows(tx as usize - 5);
+        assert!(head_rows > line_rows + 2, "arrowhead {head_rows} vs line {line_rows}");
+        // A halo darkens the plate just outside the line.
+        let halo = rgb_at(&buf, n, mx as usize, my.round() as usize + 2);
+        assert!(halo[0] < 60 && halo[1] < 60, "dark halo: {halo:?}");
+        assert!(ty > 0.0);
+
+        let faded = paint(TELESTRATOR_FADE_SECS * 0.5);
+        let half = rgb_at(&faded, n, mx as usize, my as usize);
+        assert!(!close(half, color) && half != [60, 60, 60], "half faded: {half:?}");
+        let gone = paint(0.0);
+        assert!(gone.iter().all(|&b| b == 60), "an expired stroke paints nothing");
+    }
+
+    fn pinged_world() -> SimWorld {
+        let mut w = SimWorld::from_map(crate::fog::tests::flat_map(), 7);
+        w.apply_commands(
+            0,
+            &[
+                SimCommand::TacticalPing { kind: TacticalPingKind::Attack, x: 10.0, z: 5.0 },
+                SimCommand::TacticalPing { kind: TacticalPingKind::Danger, x: -20.0, z: 0.0 },
+            ],
+        );
+        w.apply_commands(1, &[SimCommand::TacticalPing { kind: TacticalPingKind::Defend, x: 30.0, z: 0.0 }]);
+        w.step();
+        w
+    }
+
+    /// Typed pings come in once however many frames show them, each team sees only its
+    /// own (an observer sees all), they expire after 6 s, and a world that steps back in
+    /// time clears the board.
+    #[test]
+    fn m41_typed_pings_ingest_once_filter_by_team_and_expire() {
+        let w = pinged_world();
+        let t0 = w.players[0].team;
+        let t1 = w.players[1].team;
+        assert_ne!(t0, t1);
+        let mut b = TypedPingBeacons::default();
+        assert_eq!(b.ingest(&w), 3);
+        assert_eq!(b.ingest(&w), 0, "same tick, same pings: no duplicates");
+        let kinds = |viewer| -> Vec<TacticalPingKind> { b.visible_to(viewer).map(|p| p.kind).collect() };
+        assert_eq!(kinds(Some(t0)), [TacticalPingKind::Attack, TacticalPingKind::Danger]);
+        assert_eq!(kinds(Some(t1)), [TacticalPingKind::Defend]);
+        assert_eq!(kinds(None).len(), 3, "an observer sees every team's pings");
+        let ids: HashSet<u64> = b.beacons.iter().map(|p| p.id).collect();
+        assert_eq!(ids.len(), 3, "unique ids for the 3D beacons");
+
+        b.tick(TYPED_PING_SECS - 0.5);
+        assert_eq!(b.beacons.len(), 3);
+        assert!(b.beacons[0].alpha() < 1.0 && b.beacons[0].alpha() > 0.0, "fading out");
+        b.tick(1.0);
+        assert!(b.beacons.is_empty(), "expired");
+
+        let mut b = TypedPingBeacons::default();
+        b.ingest(&w);
+        let fresh = SimWorld::from_map(crate::fog::tests::flat_map(), 7);
+        b.ingest(&fresh);
+        assert!(b.beacons.is_empty(), "rewound world clears the board");
+    }
+
+    /// Each kind has its own colour and glyph, and draws its colour on the map.
+    #[test]
+    fn m41_typed_ping_kinds_draw_their_own_colours_and_glyphs() {
+        let kinds = [
+            TacticalPingKind::Default,
+            TacticalPingKind::Attack,
+            TacticalPingKind::Defend,
+            TacticalPingKind::NeedHelp,
+            TacticalPingKind::Danger,
+        ];
+        let styles: Vec<TypedPingStyle> = kinds.iter().map(|&k| typed_ping_style(k)).collect();
+        for i in 0..styles.len() {
+            for j in i + 1..styles.len() {
+                assert_ne!(styles[i].rgb, styles[j].rgb);
+                assert_ne!(styles[i].glyph, styles[j].glyph);
+            }
+        }
+        assert!(styles[1].rgb[0] > 200 && styles[1].rgb[2] < 80, "attack is red");
+        assert!(styles[2].rgb[2] > 200 && styles[2].rgb[0] < 100, "defend is blue");
+        for (kind, style) in kinds.iter().zip(&styles) {
+            let n = 96usize;
+            let mut buf = vec![40u8; n * n * 4];
+            let mut c = Canvas { buf: &mut buf, size: n };
+            let beacon = TypedPingBeacon {
+                id: 1,
+                tick: 1,
+                player: 0,
+                team: 0,
+                kind: *kind,
+                x: 0.0,
+                z: 0.0,
+                age_secs: 0.2,
+            };
+            draw_typed_ping(&mut c, 48.0, 48.0, &beacon, 2.5);
+            let hits = (0..n * n)
+                .filter(|i| close(rgb_at(&buf, n, i % n, i / n), style.rgb))
+                .count();
+            assert!(hits > 12, "{kind:?} paints its colour ({hits} px)");
+            let mut faded = vec![40u8; n * n * 4];
+            let mut c = Canvas { buf: &mut faded, size: n };
+            draw_typed_ping(
+                &mut c,
+                48.0,
+                48.0,
+                &TypedPingBeacon { age_secs: TYPED_PING_SECS, ..beacon },
+                2.5,
+            );
+            assert!(faded.iter().all(|&b| b == 40), "{kind:?} expired draws nothing");
+        }
+    }
+
+    /// Closing the second-monitor window with its title-bar button despawns its camera
+    /// and UI root; while the window is open they stay.
+    #[test]
+    fn m41_closing_the_second_monitor_window_cleans_up_its_views() {
+        let mut world = World::new();
+        let win = world.spawn(SecondMonitorTacMapWindow).id();
+        let cam = world.spawn(SecondMonitorTacMapCamera).id();
+        let root = world.spawn(SecondMonitorTacMapRoot).id();
+        let child = world.spawn_empty().id();
+        world.entity_mut(root).add_child(child);
+        let mut schedule = Schedule::default();
+        schedule.add_systems(cleanup_closed_second_monitor_tacmap);
+        schedule.run(&mut world);
+        assert!(world.get_entity(cam).is_ok() && world.get_entity(root).is_ok());
+        world.despawn(win);
+        schedule.run(&mut world);
+        assert!(world.get_entity(cam).is_err(), "camera gone");
+        assert!(world.get_entity(root).is_err(), "root gone");
+        assert!(world.get_entity(child).is_err(), "and its children");
+    }
+
+    /// The new map systems build with disjoint queries.
+    #[test]
+    fn m41_minimap_systems_initialize_without_query_conflicts() {
+        let mut world = World::new();
+        let mut schedule = Schedule::default();
+        schedule.add_systems((
+            update_minimap_texture,
+            handle_minimap_interactions,
+            handle_second_monitor_tacmap,
+            cleanup_closed_second_monitor_tacmap,
+            update_m41_tactical_overlays,
+        ));
+        schedule
+            .initialize(&mut world)
+            .expect("systems must have disjoint queries");
+    }
+}
+
+/// Milestone 60 Lane C (BUG-166): minimap move orders never land off the map.
+#[cfg(test)]
+mod m60_lane_c_minimap_tests {
+    use super::*;
+
+    #[test]
+    fn bug166_minimap_moves_are_pulled_inside_the_map() {
+        let clamp = |x: f32, z: f32| (x.clamp(-100.0, 100.0), z.clamp(-100.0, 100.0));
+        let cmds = vec![
+            SimCommand::Move { squad_id: 1, x: 130.0, z: -5.0, facing: None },
+            SimCommand::Queued(Box::new(SimCommand::Move { squad_id: 2, x: -20.0, z: -140.0, facing: Some(1.0) })),
+            SimCommand::QueueOrder {
+                squad_id: 3,
+                order: poz2_sim::protocol::QueuedOrder::Move { x: 300.0, z: 300.0, facing: None },
+            },
+            SimCommand::Capture { squad_id: 4, point_id: 9 },
+        ];
+        let out = clamp_move_targets(cmds, clamp);
+        assert_eq!(out[0], SimCommand::Move { squad_id: 1, x: 100.0, z: -5.0, facing: None });
+        assert_eq!(
+            out[1],
+            SimCommand::Queued(Box::new(SimCommand::Move { squad_id: 2, x: -20.0, z: -100.0, facing: Some(1.0) }))
+        );
+        assert_eq!(
+            out[2],
+            SimCommand::QueueOrder {
+                squad_id: 3,
+                order: poz2_sim::protocol::QueuedOrder::Move { x: 100.0, z: 100.0, facing: None },
+            }
+        );
+        assert_eq!(out[3], SimCommand::Capture { squad_id: 4, point_id: 9 });
+    }
+}

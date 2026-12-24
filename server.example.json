@@ -1,0 +1,5 @@
+{
+  "_comment": "Rename this file to server.json, keep it next to poz2-client(.exe), and put the host:port of the poz2-server you play on in \"server\". open_menu: true opens the main menu on a double-click. Optional: \"directory\" names a community server list (an https:// URL or a local poz2.directory.v1 JSON file) for Browse Matches.",
+  "server": "your-poz2-host.example:7777",
+  "open_menu": true
+}

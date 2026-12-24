@@ -1,0 +1,2996 @@
+//! IO-free session core shared by the dedicated `poz2-server` and the client-hosted
+//! fallback ([`crate::GameServer`] wraps it in threads and sockets).
+//!
+//! The core never touches a socket or a clock: callers pass `now_ms` and connection ids in,
+//! and drain [`Outbound`] frames and [`ServerEvent`]s out. That keeps reconnect, AI takeover,
+//! desync recovery and failover seeding testable without timing races.
+//!
+//! The core is sim-agnostic. It relays commands and compares the hashes peers report; when a
+//! peer needs a world it asks a healthy peer for a snapshot ([`NetMsg::SnapshotRequest`]) and
+//! forwards it with the buffered bundles since that tick. So a headless server needs no game
+//! data, no GPU and very little memory.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{BuildHasher, Hasher};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use poz2_sim::{PlayerId, SIM_TICK_HZ, SimCommand};
+use serde::{Deserialize, Serialize};
+
+use crate::draft::{DraftAction, DraftMode, DraftPlayer, DraftState, TeamSize, splitmix64};
+use crate::elo::{EloChange, PrivateEloStore};
+use crate::protocol::{MAX_FRAME_BYTES, MAX_PLAYER_TICK_BYTES, TickBundle, json_len, wire_size};
+use crate::session_proto::{
+    NetMsg, PauseVoteTally, ResumePoint, ResyncBase, ResyncReason, SeatStatus, SessionLobby,
+    SessionPhase, SessionSeat, TELESTRATOR_MAX_POINTS, token_digest,
+};
+
+/// Connection handle the IO layer assigns.
+pub type ConnId = u64;
+
+/// Server knobs. [`Default`] is the production dedicated-server setup.
+#[derive(Debug, Clone)]
+pub struct SessionConfig {
+    pub team_size: TeamSize,
+    /// How long a dropped player keeps their army before the AI takes it (default 5 s).
+    pub grace_ms: u64,
+    /// Peers report a state hash every this many ticks (default 8, one second at 8 Hz).
+    pub hash_interval: u64,
+    /// Ticks the core seals per second inside [`SessionCore::update`]; `0` = only
+    /// [`SessionCore::seal_tick`] seals (tests and embedders that drive their own clock).
+    pub tick_hz: u32,
+    pub max_spectators: usize,
+    /// A snapshot provider that does not answer within this is skipped.
+    pub snapshot_timeout_ms: u64,
+    /// Client-host mode: this seat is the hosting player. It is lobby host and never a
+    /// failover candidate (it dies with the host).
+    pub host_player: Option<PlayerId>,
+    /// Where `replays/` go.
+    pub data_dir: Option<PathBuf>,
+    pub save_replays: bool,
+    /// Match rules the lobby opens with (the lobby host may change them before the start).
+    pub rules: poz2_sim::MatchRules,
+    /// Let the lobby host switch the tactical pause without a vote. Off by default: the
+    /// pause then needs half of each team ([`PauseVoteTally`]).
+    pub host_pause_override: bool,
+    /// Milestone 78: an automatch session. The map is preset, every seat is reserved for
+    /// one queued player and army, and the match starts by itself once all have joined.
+    pub automatch: Option<AutomatchPlan>,
+    /// Milestone 86: mid-match, a peer that has pinged before and then sends nothing for this
+    /// long counts as dropped, so a half-open connection cannot hold its army (and the hash
+    /// rounds) until TCP gives up. `0` turns the check off.
+    pub silence_ms: u64,
+}
+
+/// Milestone 78: who an automatch session waits for, and on which map.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutomatchPlan {
+    /// Scenario stem the automatcher picked.
+    pub map: String,
+    pub seats: Vec<ReservedSeat>,
+}
+
+/// One reserved automatch seat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReservedSeat {
+    pub name: String,
+    /// `0` or `1`.
+    pub team: u8,
+    pub faction_code: String,
+}
+
+/// An open tactical pause vote lapses after this long without passing.
+pub const PAUSE_VOTE_TIMEOUT_MS: u64 = 30_000;
+
+/// Connected players of one team who must agree to switch the tactical pause: half,
+/// rounded up (`0` for a team with nobody connected).
+pub fn pause_votes_needed(connected: usize) -> usize {
+    connected.div_ceil(2)
+}
+
+impl Default for SessionConfig {
+    fn default() -> Self {
+        Self {
+            team_size: TeamSize::TwoVTwo,
+            grace_ms: 5_000,
+            hash_interval: 8,
+            tick_hz: SIM_TICK_HZ,
+            max_spectators: 8,
+            snapshot_timeout_ms: 2_000,
+            host_player: None,
+            data_dir: None,
+            save_replays: false,
+            rules: poz2_sim::MatchRules::default(),
+            host_pause_override: false,
+            automatch: None,
+            silence_ms: 20_000,
+        }
+    }
+}
+
+/// A frame for the IO layer to write, or a connection to close.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant, reason = "Send is the common case; boxing its message would add an allocation per frame")]
+pub enum Outbound {
+    Send { to: Vec<ConnId>, msg: NetMsg },
+    Close(ConnId),
+}
+
+/// Things worth logging or showing; drained with [`SessionCore::drain_events`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum ServerEvent {
+    PlayerJoined {
+        player_id: PlayerId,
+        name: String,
+    },
+    PlayerLeft {
+        player_id: PlayerId,
+        name: String,
+    },
+    PlayerReconnected {
+        player_id: PlayerId,
+        name: String,
+    },
+    SpectatorJoined {
+        name: String,
+    },
+    AiTakeover {
+        player_id: PlayerId,
+        enabled: bool,
+    },
+    DesyncDetected {
+        tick: u64,
+        player_id: PlayerId,
+        expected: u64,
+        got: u64,
+    },
+    Resynced {
+        player_id: Option<PlayerId>,
+        tick: u64,
+        reason: ResyncReason,
+    },
+    DraftStarted {
+        mode: DraftMode,
+    },
+    MatchStarted {
+        match_id: u64,
+        map: Option<String>,
+    },
+    Paused {
+        paused: bool,
+        by: PlayerId,
+    },
+    MatchFinished {
+        winning_team: u8,
+    },
+    EloUpdated(Vec<EloChange>),
+    ReplaySaved(PathBuf),
+    Rematch {
+        swap_sides: bool,
+    },
+    Log(String),
+}
+
+/// What a promoted failover host starts from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ServerSeed {
+    /// The last lobby the old host broadcast (seats, map, seed, tick rate).
+    pub lobby: SessionLobby,
+    /// From the old host's [`NetMsg::FailoverRoster`]; checks returning players' tokens.
+    pub seat_digests: Vec<(PlayerId, u64)>,
+    /// The promoted peer's world: tick, hash and serialized snapshot.
+    pub tick: u64,
+    pub state_hash: u64,
+    pub snapshot_bytes: Vec<u8>,
+    /// Bundles the promoted peer applied (for catch-up and replay archival).
+    pub history: Vec<TickBundle>,
+}
+
+/// A finished (or running) match as written to `replays/`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReplayArchive {
+    pub lobby: SessionLobby,
+    pub winning_team: Option<u8>,
+    pub ticks: Vec<TickBundle>,
+}
+
+#[derive(Debug, Clone)]
+struct Seat {
+    view: SessionSeat,
+    token: Option<u64>,
+    digest: Option<u64>,
+    conn: Option<ConnId>,
+    failover_addr: Option<String>,
+    /// When the seat last fell out of sync (dropped, desynced): the grace window's start.
+    since_ms: u64,
+    /// The tick this seat's world was last resynced to. It reports no hashes at or before it.
+    synced_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Role {
+    Pending,
+    Player(PlayerId),
+    Spectator(String),
+}
+
+/// The fields of one [`NetMsg::Hello`], handed to `SessionCore::handle_hello`.
+struct HelloArgs {
+    name: String,
+    token: Option<u64>,
+    failover_addr: Option<String>,
+    resume: Option<ResumePoint>,
+    spectator: bool,
+    client_version: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JobState {
+    Waiting { provider: ConnId, since_ms: u64 },
+    /// `cached`: the core's own cached snapshot was sent, not a peer's fresh one.
+    Sent { provider: Option<ConnId>, cached: bool },
+}
+
+#[derive(Debug, Clone)]
+struct ResyncJob {
+    target: ConnId,
+    reason: ResyncReason,
+    state: JobState,
+    attempts: u32,
+    tried: Vec<ConnId>,
+    /// The cached snapshot already failed this target.
+    skip_cached: bool,
+}
+
+#[derive(Debug, Clone)]
+struct Snapshot {
+    tick: u64,
+    state_hash: u64,
+    bytes: Vec<u8>,
+}
+
+const HASH_LOG_KEEP: usize = 4096;
+const MAX_RESYNC_ATTEMPTS: u32 = 3;
+const MAX_CATCHUP_TICKS_PER_UPDATE: u64 = 8;
+/// Largest catch-up put into one [`NetMsg::ResyncSnapshot`]; later ticks follow as ordinary
+/// [`NetMsg::Tick`] frames, so a long match never outgrows the frame limit.
+const CATCH_UP_FRAME_BYTES: usize = 8 * 1024 * 1024;
+/// A hash round older than this many report intervals settles without the missing reports, if
+/// more than half of the in-sync players reported.
+const STALE_ROUND_INTERVALS: u64 = 4;
+/// A hash round older than this many report intervals is given up.
+const DEAD_ROUND_INTERVALS: u64 = 64;
+/// Two [`SessionCore::update`] calls further apart than this mean the host itself slept.
+const HOST_STALL_MS: u64 = 2_000;
+const MAX_LOADOUT_ENTRIES: usize = 16;
+const MAX_LOADOUT_CHARS: usize = 96;
+const MAX_ADDR_CHARS: usize = 256;
+
+/// Deterministic session state machine.
+pub struct SessionCore {
+    cfg: SessionConfig,
+    session_id: u64,
+    phase: SessionPhase,
+    map: Option<String>,
+    seats: Vec<Seat>,
+    conns: BTreeMap<ConnId, Role>,
+    draft: Option<DraftState>,
+    match_id: u64,
+    seed: u64,
+    sides_swapped: bool,
+    paused: bool,
+    pause_votes: BTreeSet<PlayerId>,
+    /// When the open pause vote got its first vote.
+    pause_vote_since_ms: u64,
+    rules: poz2_sim::MatchRules,
+    /// Milestone 47 Team Pick: each seat's claimed start on its team's side (secret from
+    /// the other team until the match starts).
+    start_picks: BTreeMap<PlayerId, usize>,
+    rematch_votes: BTreeMap<PlayerId, bool>,
+    result_votes: BTreeMap<PlayerId, u8>,
+    winning_team: Option<u8>,
+    current_tick: u64,
+    clock_base_ms: u64,
+    clock_ticks: u64,
+    pending: BTreeMap<PlayerId, Vec<SimCommand>>,
+    /// Encoded size of what each player queued for the next tick.
+    pending_bytes: BTreeMap<PlayerId, usize>,
+    /// When each connection that pings was last heard from this match (see
+    /// [`SessionConfig::silence_ms`]).
+    heard: BTreeMap<ConnId, u64>,
+    last_update_ms: u64,
+    history: Vec<TickBundle>,
+    reports: BTreeMap<u64, BTreeMap<PlayerId, u64>>,
+    hash_log: BTreeMap<u64, u64>,
+    snapshot: Option<Snapshot>,
+    jobs: Vec<ResyncJob>,
+    #[allow(clippy::type_complexity, reason = "private scratch state, read in one place")]
+    last_roster: Option<(Vec<(PlayerId, String)>, Vec<(PlayerId, u64)>)>,
+    elo: PrivateEloStore,
+    rng: u64,
+    now_ms: u64,
+    out: Vec<Outbound>,
+    events: Vec<ServerEvent>,
+}
+
+/// 64 random bits from the OS-seeded std hasher (no `rand` dependency needed).
+pub(crate) fn entropy() -> u64 {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
+    if let Ok(elapsed) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        hasher.write_u128(elapsed.as_nanos());
+    }
+    splitmix64(hasher.finish())
+}
+
+/// Milestone 72: why a player whose seat started the match on build `seat` may not come back
+/// to it on build `now`, or `None` when the builds agree.
+pub(crate) fn rejoin_conflict(seat: &str, now: &str) -> Option<String> {
+    (!poz2_version::builds_match(seat, now)).then(|| {
+        format!(
+            "version mismatch: this match runs {} and you are on {}; start the same POZ2 build to rejoin",
+            poz2_version::display_wire(seat),
+            poz2_version::display_wire(now)
+        )
+    })
+}
+
+/// A client-sent label: printable, trimmed and short.
+fn clean_label(text: &str, max: usize) -> String {
+    text.trim().chars().filter(|c| !c.is_control()).take(max).collect()
+}
+
+fn clean_labels(list: Vec<String>) -> Vec<String> {
+    list.iter().take(MAX_LOADOUT_ENTRIES).map(|entry| clean_label(entry, MAX_LOADOUT_CHARS)).collect()
+}
+
+fn default_faction(team: u8) -> &'static str {
+    if team == 0 { "soviet" } else { "german" }
+}
+
+impl SessionCore {
+    /// Fresh lobby with `team_size.seats()` open seats (player ids `1..=seats`).
+    pub fn new(cfg: SessionConfig, elo: PrivateEloStore) -> Self {
+        let seats = (0..cfg.team_size.seats())
+            .map(|index| {
+                let team = (index % 2) as u8;
+                Seat {
+                    view: SessionSeat {
+                        player_id: index as PlayerId + 1,
+                        name: String::new(),
+                        team,
+                        start_position: 0,
+                        faction_code: default_faction(team).to_string(),
+                        commanders: Vec::new(),
+                        bulletins: Vec::new(),
+                        status: SeatStatus::Open,
+                        ai_takeover: false,
+                        ready: false,
+                        client_version: String::new(),
+                    },
+                    token: None,
+                    digest: None,
+                    conn: None,
+                    failover_addr: None,
+                    since_ms: 0,
+                    synced_at: 0,
+                }
+            })
+            .collect();
+        let mut seats: Vec<Seat> = seats;
+        if let Some(plan) = &cfg.automatch {
+            // Team 0 holds the even seats and team 1 the odd ones, as in a fresh lobby.
+            let mut next = [0usize, 1usize];
+            for reserved in &plan.seats {
+                let team = usize::from(reserved.team.min(1));
+                if let Some(seat) = seats.get_mut(next[team]) {
+                    seat.view.name = reserved.name.clone();
+                    seat.view.faction_code = reserved.faction_code.clone();
+                    next[team] += 2;
+                }
+            }
+        }
+        let preset_map = cfg.automatch.as_ref().map(|plan| plan.map.clone());
+        let rng = entropy();
+        let mut rules = cfg.rules.sanitized();
+        // Start picks travel only through `ClaimStartSpot`: the lobby is public to both teams.
+        rules.team_start_assignments.clear();
+        let mut core = Self {
+            cfg,
+            // Public, so it must not reveal the generator behind the draft's coin flips.
+            session_id: entropy(),
+            phase: SessionPhase::Lobby,
+            map: preset_map,
+            seats,
+            conns: BTreeMap::new(),
+            draft: None,
+            match_id: 0,
+            seed: 0,
+            sides_swapped: false,
+            paused: false,
+            pause_votes: BTreeSet::new(),
+            pause_vote_since_ms: 0,
+            rules,
+            start_picks: BTreeMap::new(),
+            rematch_votes: BTreeMap::new(),
+            result_votes: BTreeMap::new(),
+            winning_team: None,
+            current_tick: 0,
+            clock_base_ms: 0,
+            clock_ticks: 0,
+            pending: BTreeMap::new(),
+            pending_bytes: BTreeMap::new(),
+            heard: BTreeMap::new(),
+            last_update_ms: 0,
+            history: Vec::new(),
+            reports: BTreeMap::new(),
+            hash_log: BTreeMap::new(),
+            snapshot: None,
+            jobs: Vec::new(),
+            last_roster: None,
+            elo,
+            rng,
+            now_ms: 0,
+            out: Vec::new(),
+            events: Vec::new(),
+        };
+        core.recompute_positions();
+        core
+    }
+
+    /// A failover host: the match carries on at `seed.tick` with every seat waiting for its
+    /// player to come back (grace window running from `now_ms`).
+    pub fn from_seed(
+        mut cfg: SessionConfig,
+        elo: PrivateEloStore,
+        seed: ServerSeed,
+        now_ms: u64,
+    ) -> Self {
+        let lobby = seed.lobby;
+        cfg.team_size = lobby.team_size;
+        cfg.tick_hz = lobby.tick_hz;
+        cfg.hash_interval = lobby.hash_interval.max(1);
+        let mut core = Self::new(cfg, elo);
+        core.now_ms = now_ms;
+        core.last_update_ms = now_ms;
+        core.session_id = lobby.session_id;
+        core.phase = SessionPhase::InMatch;
+        core.map = lobby.map.clone();
+        core.match_id = lobby.match_id;
+        core.seed = lobby.seed;
+        core.sides_swapped = lobby.sides_swapped;
+        core.rules = lobby.rules.clone();
+        let digests: BTreeMap<PlayerId, u64> = seed.seat_digests.into_iter().collect();
+        core.seats = lobby
+            .seats
+            .into_iter()
+            .map(|mut view| {
+                if view.status != SeatStatus::Open {
+                    view.status = SeatStatus::Disconnected;
+                }
+                view.ready = false;
+                Seat {
+                    digest: digests.get(&view.player_id).copied(),
+                    view,
+                    token: None,
+                    conn: None,
+                    failover_addr: None,
+                    since_ms: now_ms,
+                    synced_at: 0,
+                }
+            })
+            .collect();
+        core.current_tick = seed.tick;
+        core.history = seed
+            .history
+            .into_iter()
+            .filter(|bundle| bundle.tick <= seed.tick)
+            .collect();
+        core.history.sort_by_key(|bundle| bundle.tick);
+        core.history.dedup_by_key(|bundle| bundle.tick);
+        // The old host may have announced a takeover it never sealed into a tick. What counts
+        // is what the worlds applied, or the army would stay without anybody driving it.
+        let whole = core.history_covers(0);
+        for seat in &mut core.seats {
+            let applied = core.history.iter().rev().find_map(|bundle| {
+                let (_, commands) = bundle.player_commands.iter().find(|(p, _)| *p == seat.view.player_id)?;
+                commands.iter().rev().find_map(|command| match command {
+                    SimCommand::SetAiTakeover { enabled } => Some(*enabled),
+                    _ => None,
+                })
+            });
+            match applied {
+                Some(enabled) => seat.view.ai_takeover = enabled,
+                None if whole => seat.view.ai_takeover = false,
+                None => {}
+            }
+        }
+        core.hash_log.insert(seed.tick, seed.state_hash);
+        core.snapshot = Some(Snapshot {
+            tick: seed.tick,
+            state_hash: seed.state_hash,
+            bytes: seed.snapshot_bytes,
+        });
+        core.reset_clock();
+        core.events.push(ServerEvent::Log(format!(
+            "failover host seeded at tick {} for session {:016x}",
+            core.current_tick, core.session_id
+        )));
+        core
+    }
+
+    pub fn session_id(&self) -> u64 {
+        self.session_id
+    }
+
+    pub fn phase(&self) -> SessionPhase {
+        self.phase
+    }
+
+    pub fn current_tick(&self) -> u64 {
+        self.current_tick
+    }
+
+    pub fn history(&self) -> &[TickBundle] {
+        &self.history
+    }
+
+    pub fn config(&self) -> &SessionConfig {
+        &self.cfg
+    }
+
+    pub fn elo(&self) -> &PrivateEloStore {
+        &self.elo
+    }
+
+    /// Agreed hash for `tick`, if verification (or a seed) fixed one.
+    pub fn verified_hash(&self, tick: u64) -> Option<u64> {
+        self.hash_log.get(&tick).copied()
+    }
+
+    pub fn drain_outbound(&mut self) -> Vec<Outbound> {
+        std::mem::take(&mut self.out)
+    }
+
+    pub fn drain_events(&mut self) -> Vec<ServerEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// Authoritative lobby view.
+    pub fn lobby(&self) -> SessionLobby {
+        SessionLobby {
+            session_id: self.session_id,
+            team_size: self.cfg.team_size,
+            phase: self.phase,
+            map: self.map.clone(),
+            seats: self.seats.iter().map(|seat| seat.view.clone()).collect(),
+            lobby_host: self.lobby_host(),
+            spectators: self
+                .conns
+                .values()
+                .filter_map(|role| match role {
+                    Role::Spectator(name) => Some(name.clone()),
+                    _ => None,
+                })
+                .collect(),
+            draft: self.draft.clone(),
+            sides_swapped: self.sides_swapped,
+            match_id: self.match_id,
+            seed: self.seed,
+            paused: self.paused,
+            tick_hz: self.cfg.tick_hz,
+            hash_interval: self.cfg.hash_interval,
+            rules: self.rules.clone(),
+        }
+    }
+
+    /// The match rules the next (or running) match uses.
+    pub fn rules(&self) -> &poz2_sim::MatchRules {
+        &self.rules
+    }
+
+    /// The open tactical pause vote: the state it would switch to and its tally per team.
+    pub fn pause_vote(&self) -> (bool, PauseVoteTally) {
+        (!self.paused, self.pause_tally())
+    }
+
+    /// Snapshot of the match so far, for `replays/` or a spectator archive.
+    pub fn replay_archive(&self) -> ReplayArchive {
+        ReplayArchive {
+            lobby: self.lobby(),
+            winning_team: self.winning_team,
+            ticks: self.history.clone(),
+        }
+    }
+
+    pub fn on_connect(&mut self, conn: ConnId, now_ms: u64) {
+        self.now_ms = now_ms;
+        self.conns.insert(conn, Role::Pending);
+    }
+
+    /// Whether `conn` got past its Hello (as a player or spectator).
+    pub fn has_joined(&self, conn: ConnId) -> bool {
+        self.conns.get(&conn).is_some_and(|role| *role != Role::Pending)
+    }
+
+    pub fn on_message(&mut self, conn: ConnId, msg: NetMsg, now_ms: u64) {
+        self.now_ms = now_ms;
+        let Some(role) = self.conns.get(&conn).cloned() else {
+            return;
+        };
+        if self.phase == SessionPhase::InMatch
+            && (matches!(msg, NetMsg::Ping { .. }) || self.heard.contains_key(&conn))
+        {
+            self.heard.insert(conn, now_ms);
+        }
+        if let NetMsg::Hello {
+            name,
+            reconnect_token,
+            failover_addr,
+            resume,
+            spectator,
+            client_version,
+        } = msg
+        {
+            if role == Role::Pending {
+                self.handle_hello(
+                    conn,
+                    HelloArgs {
+                        name,
+                        token: reconnect_token,
+                        failover_addr,
+                        resume,
+                        spectator,
+                        client_version,
+                    },
+                );
+            } else {
+                self.error(conn, "already joined");
+            }
+            return;
+        }
+        match role {
+            Role::Pending => self.error(conn, "send Hello first"),
+            Role::Spectator(name) => match msg {
+                NetMsg::Chat { text } => self.chat(name, text),
+                NetMsg::Ping { seq } => self.send(vec![conn], NetMsg::Pong { seq }),
+                NetMsg::ResyncAck {
+                    tick,
+                    state_hash,
+                    ok,
+                } => self.resync_ack(conn, None, tick, state_hash, ok),
+                _ => self.error(conn, "spectators may only chat"),
+            },
+            Role::Player(pid) => self.player_msg(conn, pid, msg),
+        }
+    }
+
+    pub fn on_disconnect(&mut self, conn: ConnId, now_ms: u64) {
+        self.now_ms = now_ms;
+        let Some(role) = self.conns.remove(&conn) else {
+            return;
+        };
+        self.heard.remove(&conn);
+        self.jobs.retain(|job| job.target != conn);
+        match role {
+            Role::Pending => {}
+            Role::Spectator(name) => {
+                self.events
+                    .push(ServerEvent::Log(format!("spectator {name} left")));
+                self.broadcast_lobby();
+            }
+            Role::Player(pid) => {
+                let Some(index) = self.seat_index(pid) else {
+                    return;
+                };
+                self.seats[index].conn = None;
+                let name = self.seats[index].view.name.clone();
+                let had_pause_vote = self.pause_votes.remove(&pid);
+                self.rematch_votes.remove(&pid);
+                self.result_votes.remove(&pid);
+                if self.phase == SessionPhase::InMatch {
+                    let seat = &mut self.seats[index];
+                    // A seat that never got back in sync keeps its old grace window, so a
+                    // peer that reconnects and fails over and over does not idle its army.
+                    if seat.view.status == SeatStatus::Connected {
+                        seat.since_ms = now_ms;
+                    }
+                    seat.view.status = if seat.view.ai_takeover {
+                        SeatStatus::AiTakeover
+                    } else {
+                        SeatStatus::Disconnected
+                    };
+                    self.drop_reports_of(pid);
+                    self.broadcast_seat(index);
+                } else {
+                    self.free_seat(index);
+                    if self.phase == SessionPhase::Drafting {
+                        self.draft = None;
+                        self.phase = SessionPhase::Lobby;
+                        self.events.push(ServerEvent::Log(
+                            "draft cancelled: a player left".to_string(),
+                        ));
+                    }
+                }
+                self.events.push(ServerEvent::PlayerLeft {
+                    player_id: pid,
+                    name,
+                });
+                self.broadcast_lobby();
+                self.broadcast_roster(None);
+                // A smaller team needs fewer votes: the open vote may pass now.
+                if self.phase == SessionPhase::InMatch && (had_pause_vote || !self.pause_votes.is_empty()) {
+                    self.settle_pause_vote(None);
+                }
+            }
+        }
+        self.reroute_from(conn);
+    }
+
+    /// Jobs that were waiting on this connection's snapshot go elsewhere.
+    fn reroute_from(&mut self, conn: ConnId) {
+        let stranded: Vec<usize> = (0..self.jobs.len())
+            .filter(|&i| matches!(self.jobs[i].state, JobState::Waiting { provider, .. } if provider == conn))
+            .collect();
+        for i in stranded {
+            self.jobs[i].tried.push(conn);
+            self.route_job(i);
+        }
+    }
+
+    /// Close a joined connection from this side: say why, then handle it as a disconnect, so
+    /// the seat waits for its player (or the AI) like any other dropped seat.
+    fn drop_conn(&mut self, conn: ConnId, message: &str) {
+        self.error(conn, message);
+        self.out.push(Outbound::Close(conn));
+        self.on_disconnect(conn, self.now_ms);
+    }
+
+    /// Drop peers that went quiet mid-match (see [`SessionConfig::silence_ms`]).
+    fn drop_silent_peers(&mut self) {
+        let gap = self.now_ms.saturating_sub(self.last_update_ms);
+        self.last_update_ms = self.now_ms;
+        if gap >= HOST_STALL_MS {
+            // This host slept, not its peers: everybody gets a fresh window.
+            for heard in self.heard.values_mut() {
+                *heard = self.now_ms;
+            }
+        }
+        if self.cfg.silence_ms == 0 || self.paused {
+            return;
+        }
+        let silent: Vec<ConnId> = self
+            .heard
+            .iter()
+            .filter(|&(_, &heard)| {
+                self.now_ms.saturating_sub(heard.max(self.clock_base_ms)) >= self.cfg.silence_ms
+            })
+            .map(|(&conn, _)| conn)
+            .collect();
+        for conn in silent {
+            self.events.push(ServerEvent::Log(format!(
+                "conn {conn} sent nothing for {} ms; dropping it",
+                self.cfg.silence_ms
+            )));
+            self.drop_conn(conn, "connection timed out: the host heard nothing from you");
+        }
+    }
+
+    /// Timers: AI takeover after the grace window, snapshot-provider timeouts, stale hash
+    /// rounds, and automatic tick sealing when `tick_hz > 0`.
+    pub fn update(&mut self, now_ms: u64) {
+        self.now_ms = now_ms;
+        if self.phase != SessionPhase::InMatch {
+            self.last_update_ms = now_ms;
+            return;
+        }
+        self.drop_silent_peers();
+        if !self.pause_votes.is_empty()
+            && now_ms.saturating_sub(self.pause_vote_since_ms) >= PAUSE_VOTE_TIMEOUT_MS
+        {
+            self.pause_votes.clear();
+            self.broadcast_pause_vote();
+        }
+        for index in 0..self.seats.len() {
+            let seat = &self.seats[index];
+            if seat.view.status == SeatStatus::Disconnected
+                && !seat.view.ai_takeover
+                && now_ms.saturating_sub(seat.since_ms) >= self.cfg.grace_ms
+            {
+                self.set_ai_takeover(index, true);
+            }
+        }
+        let timed_out: Vec<usize> = (0..self.jobs.len())
+            .filter(|&i| {
+                matches!(self.jobs[i].state, JobState::Waiting { since_ms, .. }
+                    if now_ms.saturating_sub(since_ms) >= self.cfg.snapshot_timeout_ms)
+            })
+            .collect();
+        for i in timed_out {
+            if let JobState::Waiting { provider, .. } = self.jobs[i].state {
+                self.events.push(ServerEvent::Log(format!(
+                    "snapshot provider conn {provider} timed out"
+                )));
+                self.jobs[i].tried.push(provider);
+            }
+            self.route_job(i);
+        }
+        let interval = self.cfg.hash_interval.max(1);
+        let stale_before = self.current_tick.saturating_sub(STALE_ROUND_INTERVALS * interval);
+        let stale: Vec<u64> = self.reports.range(..stale_before).map(|(t, _)| *t).collect();
+        for tick in stale {
+            self.finalize(tick, true);
+        }
+        let dead_before = self.current_tick.saturating_sub(DEAD_ROUND_INTERVALS * interval);
+        self.reports.retain(|tick, _| *tick >= dead_before);
+        if self.cfg.tick_hz > 0 && !self.paused {
+            let due =
+                now_ms.saturating_sub(self.clock_base_ms) * u64::from(self.cfg.tick_hz) / 1000;
+            if due > self.clock_ticks + MAX_CATCHUP_TICKS_PER_UPDATE {
+                self.clock_ticks = due - MAX_CATCHUP_TICKS_PER_UPDATE;
+            }
+            while self.clock_ticks < due {
+                self.clock_ticks += 1;
+                self.seal_tick();
+            }
+        }
+    }
+
+    /// Seal the next tick from queued commands and send it. `None` outside a running,
+    /// unpaused match.
+    pub fn seal_tick(&mut self) -> Option<TickBundle> {
+        if self.phase != SessionPhase::InMatch || self.paused {
+            return None;
+        }
+        let tick = self.current_tick + 1;
+        self.pending_bytes.clear();
+        let player_commands: Vec<(u8, Vec<SimCommand>)> = std::mem::take(&mut self.pending)
+            .into_iter()
+            .filter(|(_, cmds)| !cmds.is_empty())
+            .collect();
+        let bundle = TickBundle {
+            tick,
+            player_commands,
+            host_state_hash: None,
+        };
+        self.history.push(bundle.clone());
+        self.current_tick = tick;
+        let targets = self.tick_targets();
+        self.send(targets, NetMsg::Tick(bundle.clone()));
+        Some(bundle)
+    }
+
+    // ---- hello / seats -------------------------------------------------------------------
+
+    fn handle_hello(&mut self, conn: ConnId, hello: HelloArgs) {
+        let HelloArgs {
+            name,
+            token,
+            failover_addr,
+            resume,
+            spectator,
+            client_version,
+        } = hello;
+        let name = clean_label(&name, 32);
+        let failover_addr = failover_addr
+            .filter(|addr| addr.len() <= MAX_ADDR_CHARS && addr.chars().all(|c| c.is_ascii_graphic()));
+        // Milestone 65: kept short and printable; it is only ever compared and shown.
+        let client_version: String = client_version
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii_graphic())
+            .take(48)
+            .collect();
+        if spectator {
+            let count = self.spectator_count();
+            if count >= self.cfg.max_spectators {
+                self.reject(conn, "spectator seats are full");
+                return;
+            }
+            let name = if name.is_empty() {
+                format!("spectator{conn}")
+            } else {
+                name
+            };
+            self.conns.insert(conn, Role::Spectator(name.clone()));
+            self.send(
+                vec![conn],
+                NetMsg::Welcome {
+                    session_id: self.session_id,
+                    player_id: None,
+                    reconnect_token: 0,
+                    lobby: self.lobby(),
+                },
+            );
+            let all = self.all_conns();
+            self.send(
+                all,
+                NetMsg::SpectatorJoin {
+                    name: name.clone(),
+                    spectators: (count + 1) as u32,
+                },
+            );
+            self.events.push(ServerEvent::SpectatorJoined { name });
+            self.broadcast_lobby();
+            if self.phase == SessionPhase::InMatch {
+                self.start_job(conn, ResyncReason::Spectator);
+            }
+            return;
+        }
+
+        if let Some(token) = token {
+            let digest = token_digest(token, self.session_id);
+            let found = self.seats.iter().position(|seat| {
+                seat.view.status != SeatStatus::Open
+                    && (seat.token == Some(token)
+                        || (seat.token.is_none() && seat.digest == Some(digest)))
+            });
+            let Some(index) = found else {
+                self.reject(conn, "unknown reconnect token");
+                return;
+            };
+            // Milestone 72: a match in progress cannot take a world from another build back in.
+            if self.phase == SessionPhase::InMatch
+                && let Some(why) = rejoin_conflict(&self.seats[index].view.client_version, &client_version)
+            {
+                self.events.push(ServerEvent::Log(format!("seat {}: {why}", self.seats[index].view.player_id)));
+                self.reject(conn, &why);
+                return;
+            }
+            let pid = self.seats[index].view.player_id;
+            let replaced = self.seats[index].conn.take();
+            if let Some(old) = replaced {
+                self.conns.remove(&old);
+                self.heard.remove(&old);
+                self.jobs.retain(|job| job.target != old);
+                self.out.push(Outbound::Close(old));
+            }
+            {
+                let seat = &mut self.seats[index];
+                seat.token = Some(token);
+                seat.digest = Some(digest);
+                seat.conn = Some(conn);
+                seat.failover_addr = failover_addr;
+                seat.view.client_version = client_version;
+                if seat.view.name.is_empty() {
+                    seat.view.name = if name.is_empty() {
+                        format!("player{pid}")
+                    } else {
+                        name
+                    };
+                }
+            }
+            self.conns.insert(conn, Role::Player(pid));
+            self.events.push(ServerEvent::PlayerReconnected {
+                player_id: pid,
+                name: self.seats[index].view.name.clone(),
+            });
+            if self.phase == SessionPhase::InMatch {
+                if self.seats[index].view.status == SeatStatus::Connected {
+                    self.seats[index].since_ms = self.now_ms;
+                }
+                self.seats[index].view.status = SeatStatus::Resyncing;
+                self.welcome(conn, pid, token);
+                if let Some(old) = replaced {
+                    // The old connection's reports and promised snapshot died with it.
+                    self.drop_reports_of(pid);
+                    self.reroute_from(old);
+                }
+                let current = self.current_tick;
+                match resume {
+                    Some(point)
+                        if point.tick == current
+                            && self.known_hash(point.tick) == Some(point.state_hash) =>
+                    {
+                        self.seats[index].synced_at = point.tick;
+                        self.set_connected(index);
+                        self.events.push(ServerEvent::Resynced {
+                            player_id: Some(pid),
+                            tick: point.tick,
+                            reason: ResyncReason::Reconnect,
+                        });
+                    }
+                    Some(point)
+                        if point.tick < current
+                            && self.known_hash(point.tick) == Some(point.state_hash)
+                            && self.history_covers(point.tick) =>
+                    {
+                        self.send_resync(
+                            conn,
+                            point.tick,
+                            point.state_hash,
+                            Vec::new(),
+                            ResyncBase::KeepWorld,
+                            ResyncReason::Reconnect,
+                        );
+                        self.jobs.push(ResyncJob {
+                            target: conn,
+                            reason: ResyncReason::Reconnect,
+                            state: JobState::Sent { provider: None, cached: false },
+                            attempts: 0,
+                            tried: Vec::new(),
+                            skip_cached: false,
+                        });
+                    }
+                    _ => self.start_job(conn, ResyncReason::Reconnect),
+                }
+                self.broadcast_seat(index);
+            } else {
+                self.seats[index].view.status = SeatStatus::Connected;
+                self.welcome(conn, pid, token);
+                self.send_own_start_picks(conn, index);
+            }
+            self.broadcast_lobby();
+            self.broadcast_roster(Some(conn));
+            return;
+        }
+
+        if self.phase != SessionPhase::Lobby {
+            self.reject(
+                conn,
+                "match in progress: reconnect with your token or join as a spectator",
+            );
+            return;
+        }
+        let index = if self.cfg.automatch.is_some() {
+            // Milestone 78: an automatch seat belongs to the queued player of that name.
+            let Some(index) = self.seats.iter().position(|seat| {
+                seat.view.status == SeatStatus::Open && seat.view.name.eq_ignore_ascii_case(&name)
+            }) else {
+                self.reject(conn, "this automatch is reserved for the matched players");
+                return;
+            };
+            index
+        } else {
+            let Some(index) = self
+                .seats
+                .iter()
+                .position(|seat| seat.view.status == SeatStatus::Open)
+            else {
+                self.reject(conn, "lobby is full");
+                return;
+            };
+            index
+        };
+        let token = entropy();
+        let pid = self.seats[index].view.player_id;
+        {
+            let seat = &mut self.seats[index];
+            seat.view.name = if name.is_empty() {
+                format!("player{pid}")
+            } else {
+                name
+            };
+            seat.view.status = SeatStatus::Connected;
+            seat.view.ready = false;
+            seat.view.ai_takeover = false;
+            seat.view.client_version = client_version;
+            seat.token = Some(token);
+            seat.digest = Some(token_digest(token, self.session_id));
+            seat.conn = Some(conn);
+            seat.failover_addr = failover_addr;
+        }
+        self.conns.insert(conn, Role::Player(pid));
+        self.events.push(ServerEvent::PlayerJoined {
+            player_id: pid,
+            name: self.seats[index].view.name.clone(),
+        });
+        self.welcome(conn, pid, token);
+        self.send_own_start_picks(conn, index);
+        self.broadcast_lobby();
+        self.broadcast_roster(Some(conn));
+        self.maybe_start_automatch();
+    }
+
+    /// Milestone 78: an automatch starts on its own once every reserved seat is taken.
+    fn maybe_start_automatch(&mut self) {
+        if self.cfg.automatch.is_none() || self.phase != SessionPhase::Lobby {
+            return;
+        }
+        if self.seats.iter().any(|seat| seat.view.status != SeatStatus::Connected) {
+            return;
+        }
+        if let Some(why) = self.build_conflict() {
+            self.error_all(why);
+            return;
+        }
+        self.start_match();
+    }
+
+    /// Milestone 78: whether this session was made by the automatcher.
+    pub fn is_automatch(&self) -> bool {
+        self.cfg.automatch.is_some()
+    }
+
+    fn welcome(&mut self, conn: ConnId, pid: PlayerId, token: u64) {
+        self.send(
+            vec![conn],
+            NetMsg::Welcome {
+                session_id: self.session_id,
+                player_id: Some(pid),
+                reconnect_token: token,
+                lobby: self.lobby(),
+            },
+        );
+    }
+
+    fn free_seat(&mut self, index: usize) {
+        let team = self.seats[index].view.team;
+        // Milestone 78: an automatch seat stays reserved for its queued player and army.
+        let reserved = self.cfg.automatch.is_some();
+        let seat = &mut self.seats[index];
+        if !reserved {
+            seat.view.name.clear();
+            seat.view.faction_code = default_faction(team).to_string();
+        }
+        seat.view.status = SeatStatus::Open;
+        seat.view.ready = false;
+        seat.view.ai_takeover = false;
+        seat.view.commanders.clear();
+        seat.view.bulletins.clear();
+        seat.view.client_version.clear();
+        seat.token = None;
+        seat.digest = None;
+        seat.conn = None;
+        seat.failover_addr = None;
+        // The next player in this seat must not inherit (or hold) the leaver's start.
+        let pid = seat.view.player_id;
+        if self.start_picks.remove(&pid).is_some() {
+            self.send_team_start_picks(team);
+        }
+    }
+
+    // ---- player messages -----------------------------------------------------------------
+
+    fn player_msg(&mut self, conn: ConnId, pid: PlayerId, msg: NetMsg) {
+        let Some(index) = self.seat_index(pid) else {
+            return;
+        };
+        let is_host = self.lobby_host() == Some(pid);
+        match msg {
+            NetMsg::SetLoadout {
+                faction_code,
+                commanders,
+                bulletins,
+            } => {
+                if self.phase == SessionPhase::InMatch {
+                    self.error(conn, "loadouts are locked once the match starts");
+                    return;
+                }
+                let automatch = self.cfg.automatch.is_some();
+                let seat = &mut self.seats[index].view;
+                // Milestone 78: an automatch army is the one the player queued with.
+                if let Some(faction) = faction_code.filter(|_| !automatch) {
+                    seat.faction_code = clean_label(&faction, 32);
+                }
+                if let Some(commanders) = commanders {
+                    seat.commanders = clean_labels(commanders);
+                }
+                if let Some(bulletins) = bulletins {
+                    seat.bulletins = clean_labels(bulletins);
+                }
+                seat.ready = false;
+                self.broadcast_lobby();
+            }
+            NetMsg::SetReady { ready } => match self.phase {
+                SessionPhase::Drafting => {
+                    self.draft_action(conn, pid, is_host, DraftAction::Ready { ready });
+                }
+                SessionPhase::Lobby => {
+                    self.seats[index].view.ready = ready;
+                    self.broadcast_ready_check();
+                    self.broadcast_lobby();
+                    let full = self
+                        .seats
+                        .iter()
+                        .all(|seat| seat.view.status == SeatStatus::Connected);
+                    if full && self.seats.iter().all(|seat| seat.view.ready) {
+                        if let Some(why) = self.build_conflict() {
+                            self.error_all(why);
+                        } else {
+                            self.start_match();
+                        }
+                    }
+                }
+                _ => self.error(conn, "no ready check is running"),
+            },
+            NetMsg::StartDraft { mode } => {
+                if !is_host {
+                    self.error(conn, "only the lobby host may start the draft");
+                } else if self.phase != SessionPhase::Lobby {
+                    self.error(conn, "a draft or match is already running");
+                } else if let Some(why) = self.build_conflict() {
+                    self.error_all(why);
+                } else {
+                    let players: Vec<DraftPlayer> = self
+                        .seats
+                        .iter()
+                        .filter(|seat| seat.view.status != SeatStatus::Open)
+                        .map(|seat| DraftPlayer {
+                            player_id: seat.view.player_id,
+                            name: seat.view.name.clone(),
+                            elo: self.elo.rating(&seat.view.name),
+                        })
+                        .collect();
+                    let seed = self.roll();
+                    match DraftState::new(mode, self.cfg.team_size, players, seed) {
+                        Ok(draft) => {
+                            self.draft = Some(draft);
+                            self.phase = SessionPhase::Drafting;
+                            for seat in &mut self.seats {
+                                seat.view.ready = false;
+                            }
+                            self.sync_draft_to_seats();
+                            self.events.push(ServerEvent::DraftStarted { mode });
+                            self.broadcast_lobby();
+                        }
+                        Err(err) => self.error(conn, err.to_string()),
+                    }
+                }
+            }
+            NetMsg::Draft(action) => {
+                if self.phase == SessionPhase::Drafting {
+                    self.draft_action(conn, pid, is_host, action);
+                } else {
+                    self.error(conn, "no draft is running");
+                }
+            }
+            NetMsg::ForceStart => {
+                let occupied: Vec<u8> = self
+                    .seats
+                    .iter()
+                    .filter(|seat| seat.view.status != SeatStatus::Open)
+                    .map(|seat| seat.view.team)
+                    .collect();
+                if !is_host {
+                    self.error(conn, "only the lobby host may force-start");
+                } else if !matches!(self.phase, SessionPhase::Lobby | SessionPhase::Drafting) {
+                    self.error(conn, "nothing to start");
+                } else if !(occupied.contains(&0) && occupied.contains(&1)) {
+                    self.error(conn, "both teams need a player");
+                } else if let Some(why) = self.build_conflict() {
+                    self.error_all(why);
+                } else {
+                    if self.map.is_none() {
+                        let pool = crate::draft::ranked_map_pool(self.cfg.team_size);
+                        let pick = (self.roll() % pool.len().max(1) as u64) as usize;
+                        self.map = pool.get(pick).cloned();
+                    }
+                    self.start_match();
+                }
+            }
+            NetMsg::Commands { commands } => {
+                if self.phase != SessionPhase::InMatch {
+                    self.error(conn, "commands rejected: match has not started");
+                } else if self.seats[index].view.status == SeatStatus::Connected
+                    && !commands.is_empty()
+                {
+                    self.queue_commands(conn, pid, commands);
+                }
+            }
+            NetMsg::StateHash { tick, hash } => {
+                if self.phase == SessionPhase::InMatch {
+                    self.record_hash(pid, tick, hash);
+                }
+            }
+            NetMsg::SnapshotOffer {
+                tick,
+                state_hash,
+                snapshot_bytes,
+            } => self.snapshot_offer(conn, pid, tick, state_hash, snapshot_bytes),
+            NetMsg::ResyncAck {
+                tick,
+                state_hash,
+                ok,
+            } => self.resync_ack(conn, Some(index), tick, state_hash, ok),
+            NetMsg::TacticalPause { paused, .. } => {
+                if self.phase != SessionPhase::InMatch {
+                    self.error(conn, "no match to pause");
+                } else if paused == self.paused {
+                    // Asking for the current state withdraws the vote for a change.
+                    if self.pause_votes.remove(&pid) {
+                        self.broadcast_pause_vote();
+                    }
+                } else if is_host && self.cfg.host_pause_override {
+                    self.set_pause(paused, pid);
+                } else {
+                    if self.pause_votes.is_empty() {
+                        self.pause_vote_since_ms = self.now_ms;
+                    }
+                    self.pause_votes.insert(pid);
+                    self.settle_pause_vote(Some(pid));
+                }
+            }
+            NetMsg::SetMatchRules { rules } => {
+                if !is_host {
+                    self.error(conn, "only the lobby host sets the match rules");
+                } else if self.phase != SessionPhase::Lobby {
+                    self.error(conn, "match rules are locked once the draft or match starts");
+                } else {
+                    self.rules = rules.sanitized();
+                    // Start picks travel only through `ClaimStartSpot`, never the host's rules.
+                    self.rules.team_start_assignments.clear();
+                    if !self.rules.is_team_pick() {
+                        self.start_picks.clear();
+                    }
+                    self.broadcast_lobby();
+                }
+            }
+            NetMsg::ClaimStartSpot { spot_index } => self.claim_start_spot(conn, pid, index, spot_index),
+            NetMsg::AiCommands { player_id, commands } => {
+                let driver = self.lobby().ai_driver();
+                let target_ok = self.seat_index(player_id).is_some_and(|i| {
+                    let t = &self.seats[i].view;
+                    t.ai_takeover && t.status != SeatStatus::Connected
+                });
+                if self.phase != SessionPhase::InMatch {
+                    self.error(conn, "AI orders rejected: match has not started");
+                } else if driver != Some(pid) {
+                    self.error(conn, "only the AI driver seat relays AI orders");
+                } else if !target_ok {
+                    self.error(conn, "that seat is not under AI takeover");
+                } else if !commands.is_empty() {
+                    self.queue_commands(conn, player_id, commands);
+                }
+            }
+            NetMsg::TelestratorStroke { color_idx, mut points, .. } => {
+                // A non-finite number has no JSON form: relayed, it would cut off every teammate.
+                points.retain(|point| point.0.is_finite() && point.1.is_finite());
+                if points.len() >= 2 {
+                    points.truncate(TELESTRATOR_MAX_POINTS);
+                    let team = self.seats[index].view.team;
+                    let to: Vec<ConnId> = self
+                        .seats
+                        .iter()
+                        .filter(|seat| seat.view.team == team && seat.view.player_id != pid)
+                        .filter_map(|seat| seat.conn)
+                        .collect();
+                    self.send(
+                        to,
+                        NetMsg::TelestratorStroke {
+                            team,
+                            color_idx,
+                            points,
+                            from: Some(pid),
+                        },
+                    );
+                }
+            }
+            NetMsg::RequestRematch { swap_sides } => {
+                if self.phase != SessionPhase::Finished {
+                    self.error(conn, "rematch needs a finished match");
+                } else if is_host {
+                    self.rematch(swap_sides);
+                } else {
+                    self.rematch_votes.insert(pid, swap_sides);
+                    if self.rematch_votes.len() * 2 > self.connected_players() {
+                        self.rematch(swap_sides);
+                    }
+                }
+            }
+            NetMsg::ReportResult { winning_team } => {
+                if self.phase == SessionPhase::InMatch && winning_team < 2 {
+                    self.result_votes.insert(pid, winning_team);
+                    let agree = self
+                        .result_votes
+                        .values()
+                        .filter(|team| **team == winning_team)
+                        .count();
+                    if agree * 2 > self.connected_players() {
+                        self.finish(winning_team);
+                    }
+                }
+            }
+            NetMsg::SetEloVisibility { public } => {
+                let name = self.seats[index].view.name.clone();
+                if let Err(err) = self.elo.set_public(&name, public) {
+                    self.events
+                        .push(ServerEvent::Log(format!("elo store write failed: {err:#}")));
+                }
+            }
+            NetMsg::Chat { text } => {
+                let name = self.seats[index].view.name.clone();
+                self.chat(name, text);
+            }
+            NetMsg::Ping { seq } => self.send(vec![conn], NetMsg::Pong { seq }),
+            NetMsg::Hello { .. } => self.error(conn, "already joined"),
+            _ => self.error(conn, "that message is server-only"),
+        }
+    }
+
+    fn draft_action(&mut self, conn: ConnId, pid: PlayerId, is_host: bool, action: DraftAction) {
+        let ready_action = matches!(action, DraftAction::Ready { .. });
+        let Some(draft) = self.draft.as_mut() else {
+            return;
+        };
+        if let Err(err) = draft.apply(pid, is_host, action) {
+            self.error(conn, format!("draft: {err}"));
+            return;
+        }
+        self.sync_draft_to_seats();
+        if ready_action {
+            self.broadcast_ready_check();
+        }
+        if self.draft.as_ref().is_some_and(DraftState::is_complete) {
+            if let Some(why) = self.build_conflict() {
+                // Milestone 65: someone rejoined mid-draft on another build. Back to the
+                // lobby rather than launching a match that would desync.
+                self.draft = None;
+                self.phase = SessionPhase::Lobby;
+                for seat in &mut self.seats {
+                    seat.view.ready = false;
+                }
+                self.error_all(why);
+                self.broadcast_lobby();
+            } else {
+                self.start_match();
+            }
+        } else {
+            self.broadcast_lobby();
+        }
+    }
+
+    /// Milestone 65: two occupied seats announced different builds (see
+    /// [`SessionLobby::build_conflict`]); no draft or match may start.
+    fn build_conflict(&self) -> Option<String> {
+        self.lobby().build_conflict()
+    }
+
+    /// Tell every connection (and the server log) why something was refused.
+    fn error_all(&mut self, message: String) {
+        self.events.push(ServerEvent::Log(message.clone()));
+        let all = self.all_conns();
+        self.send(all, NetMsg::Error { message });
+    }
+
+    fn sync_draft_to_seats(&mut self) {
+        let Some(draft) = &self.draft else {
+            return;
+        };
+        let teams = draft.teams.clone();
+        let ready = draft.ready.clone();
+        self.map.clone_from(&draft.map);
+        let mut left: Vec<u8> = Vec::new();
+        for seat in &mut self.seats {
+            let pid = seat.view.player_id;
+            if let Some(team) = teams.iter().position(|t| t.contains(&pid)) {
+                let team = team as u8;
+                if seat.view.team != team {
+                    left.push(seat.view.team);
+                    seat.view.team = team;
+                    seat.view.faction_code = default_faction(team).to_string();
+                    self.start_picks.remove(&pid);
+                }
+            }
+            seat.view.ready = ready.contains(&pid);
+        }
+        if !left.is_empty() {
+            // Whoever changed sides saw the old team's secret starts: that team picks again.
+            // Both teams then get their own current picks (the newcomer has none yet).
+            let seats = &self.seats;
+            self.start_picks.retain(|pid, _| {
+                seats.iter().any(|seat| seat.view.player_id == *pid && !left.contains(&seat.view.team))
+            });
+            if self.rules.is_team_pick() {
+                self.send_team_start_picks(0);
+                self.send_team_start_picks(1);
+            }
+        }
+        self.recompute_positions();
+    }
+
+    fn start_match(&mut self) {
+        self.phase = SessionPhase::InMatch;
+        self.match_id = self.roll();
+        self.seed = self.roll();
+        self.current_tick = 0;
+        self.history.clear();
+        self.pending.clear();
+        self.pending_bytes.clear();
+        self.heard.clear();
+        self.reports.clear();
+        self.hash_log.clear();
+        self.snapshot = None;
+        self.jobs.clear();
+        self.paused = false;
+        self.pause_votes.clear();
+        self.result_votes.clear();
+        self.rematch_votes.clear();
+        self.winning_team = None;
+        self.draft = None;
+        for seat in &mut self.seats {
+            seat.view.ready = false;
+            seat.view.ai_takeover = false;
+            seat.synced_at = 0;
+            if seat.view.status != SeatStatus::Open {
+                seat.view.status = if seat.conn.is_some() {
+                    SeatStatus::Connected
+                } else {
+                    SeatStatus::Disconnected
+                };
+                seat.since_ms = self.now_ms;
+            }
+        }
+        self.recompute_positions();
+        self.reset_clock();
+        // Milestone 47: the teams' secret start picks go out only now, in the match rules.
+        if self.rules.is_team_pick() {
+            self.rules.team_start_assignments = self.team_start_assignments();
+        }
+        let all = self.all_conns();
+        self.send(
+            all,
+            NetMsg::MatchStart {
+                lobby: self.lobby(),
+            },
+        );
+        self.events.push(ServerEvent::MatchStarted {
+            match_id: self.match_id,
+            map: self.map.clone(),
+        });
+        self.broadcast_roster(None);
+    }
+
+    /// Tally of the open pause vote: each team's voters against half of its connected
+    /// players ([`pause_votes_needed`]).
+    fn pause_tally(&self) -> PauseVoteTally {
+        let mut connected = [0usize; 2];
+        let mut yes = [0usize; 2];
+        for seat in &self.seats {
+            let team = usize::from(seat.view.team.min(1));
+            if seat.conn.is_some() {
+                connected[team] += 1;
+                if self.pause_votes.contains(&seat.view.player_id) {
+                    yes[team] += 1;
+                }
+            }
+        }
+        let clamp = |n: usize| n.min(usize::from(u8::MAX)) as u8;
+        PauseVoteTally {
+            team0_yes: clamp(yes[0]),
+            team0_needed: clamp(pause_votes_needed(connected[0])),
+            team1_yes: clamp(yes[1]),
+            team1_needed: clamp(pause_votes_needed(connected[1])),
+            voters: self.pause_votes.iter().copied().collect(),
+        }
+    }
+
+    fn broadcast_pause_vote(&mut self) {
+        let all = self.all_conns();
+        let msg = NetMsg::TacticalPauseVote {
+            target_paused: !self.paused,
+            tally: self.pause_tally(),
+        };
+        self.send(all, msg);
+    }
+
+    /// Switch the pause when half of each team voted for it; otherwise share the tally.
+    fn settle_pause_vote(&mut self, by: Option<PlayerId>) {
+        let tally = self.pause_tally();
+        if tally.passes() {
+            let by = by.or_else(|| tally.voters.first().copied()).unwrap_or(0);
+            self.set_pause(!self.paused, by);
+        } else {
+            self.broadcast_pause_vote();
+        }
+    }
+
+    fn set_pause(&mut self, paused: bool, by: PlayerId) {
+        self.paused = paused;
+        self.pause_votes.clear();
+        self.reset_clock();
+        let all = self.all_conns();
+        self.send(all, NetMsg::TacticalPause { paused, by });
+        self.events.push(ServerEvent::Paused { paused, by });
+    }
+
+    fn finish(&mut self, winning_team: u8) {
+        self.phase = SessionPhase::Finished;
+        self.winning_team = Some(winning_team);
+        self.result_votes.clear();
+        let team_names = |team: u8| -> Vec<String> {
+            self.seats
+                .iter()
+                .filter(|seat| seat.view.status != SeatStatus::Open && seat.view.team == team)
+                .map(|seat| seat.view.name.clone())
+                .collect()
+        };
+        let teams = [team_names(0), team_names(1)];
+        // Result first, then each player's private rating.
+        let all = self.all_conns();
+        self.send(all, NetMsg::MatchFinished { winning_team });
+        match self.elo.apply_match([&teams[0], &teams[1]], winning_team) {
+            Ok(changes) => {
+                let board = self.elo.public_board();
+                for seat in &self.seats {
+                    let (Some(conn), Some(change)) = (
+                        seat.conn,
+                        changes.iter().find(|change| change.name == seat.view.name),
+                    ) else {
+                        continue;
+                    };
+                    self.out.push(Outbound::Send {
+                        to: vec![conn],
+                        msg: NetMsg::PrivateEloStore {
+                            rating: change.new,
+                            delta: change.delta(),
+                            games: change.games,
+                            public_board: board.clone(),
+                        },
+                    });
+                }
+                self.events.push(ServerEvent::EloUpdated(changes));
+            }
+            Err(err) => self
+                .events
+                .push(ServerEvent::Log(format!("elo update failed: {err:#}"))),
+        }
+        self.events
+            .push(ServerEvent::MatchFinished { winning_team });
+        if self.cfg.save_replays
+            && let Some(dir) = self.cfg.data_dir.clone()
+        {
+            match self.save_replay(&dir) {
+                Ok(path) => self.events.push(ServerEvent::ReplaySaved(path)),
+                Err(err) => self
+                    .events
+                    .push(ServerEvent::Log(format!("replay archive failed: {err:#}"))),
+            }
+        }
+        self.broadcast_lobby();
+    }
+
+    /// Write [`Self::replay_archive`] to `<dir>/replays/<session>-<match>.json`.
+    pub fn save_replay(&self, dir: &std::path::Path) -> anyhow::Result<PathBuf> {
+        let folder = dir.join("replays");
+        std::fs::create_dir_all(&folder)?;
+        let path = folder.join(format!(
+            "{:016x}-{:016x}.json",
+            self.session_id, self.match_id
+        ));
+        std::fs::write(&path, serde_json::to_vec(&self.replay_archive())?)?;
+        Ok(path)
+    }
+
+    /// Milestone 47: a seat claims a start on its team's side (Team Pick).
+    fn claim_start_spot(&mut self, conn: ConnId, pid: PlayerId, index: usize, spot_index: usize) {
+        if !matches!(self.phase, SessionPhase::Lobby | SessionPhase::Drafting) {
+            self.error(conn, "start spots are locked once the match starts");
+            return;
+        }
+        if !self.rules.is_team_pick() {
+            self.error(conn, "this lobby does not use Team Pick starts");
+            return;
+        }
+        if spot_index >= self.cfg.team_size.per_team() {
+            self.error(conn, "no such start on your side");
+            return;
+        }
+        let team = self.seats[index].view.team;
+        let clash = self.start_picks.iter().any(|(&other, &spot)| {
+            other != pid
+                && spot == spot_index
+                && self.seat_index(other).is_some_and(|i| self.seats[i].view.team == team)
+        });
+        if clash {
+            self.error(conn, "a teammate already claimed that start");
+            return;
+        }
+        self.start_picks.insert(pid, spot_index);
+        self.send_team_start_picks(team);
+    }
+
+    /// Tell the seats of `team` (and only them) their team's start picks.
+    fn send_team_start_picks(&mut self, team: u8) {
+        let members: Vec<PlayerId> =
+            self.seats.iter().filter(|s| s.view.team == team).map(|s| s.view.player_id).collect();
+        let picks: Vec<(PlayerId, usize)> = self
+            .start_picks
+            .iter()
+            .filter(|(p, _)| members.contains(p))
+            .map(|(&p, &k)| (p, k))
+            .collect();
+        let to: Vec<ConnId> = self
+            .conns
+            .iter()
+            .filter(|(_, role)| matches!(role, Role::Player(p) if members.contains(p)))
+            .map(|(&c, _)| c)
+            .collect();
+        self.send(to, NetMsg::TeamStartPicks { team, picks });
+    }
+
+    /// A (re)joining player learns their own team's picks so far, never the other team's.
+    fn send_own_start_picks(&mut self, conn: ConnId, index: usize) {
+        if !self.rules.is_team_pick()
+            || self.start_picks.is_empty()
+            || !matches!(self.phase, SessionPhase::Lobby | SessionPhase::Drafting)
+        {
+            return;
+        }
+        let team = self.seats[index].view.team;
+        let picks: Vec<(PlayerId, usize)> = self
+            .start_picks
+            .iter()
+            .filter(|(pid, _)| self.seat_index(**pid).is_some_and(|i| self.seats[i].view.team == team))
+            .map(|(&pid, &spot)| (pid, spot))
+            .collect();
+        if !picks.is_empty() {
+            self.send(vec![conn], NetMsg::TeamStartPicks { team, picks });
+        }
+    }
+
+    /// The finished Team Pick assignments for the sim: `(sim player, spot)`, where sim
+    /// players are the seats in ascending id order. Picks of seats that changed team or
+    /// clash with a teammate's are dropped (the sim gives them a free start).
+    fn team_start_assignments(&self) -> Vec<(poz2_sim::PlayerId, usize)> {
+        let mut ids: Vec<PlayerId> = self.seats.iter().map(|s| s.view.player_id).collect();
+        ids.sort_unstable();
+        let mut used: BTreeSet<(u8, usize)> = BTreeSet::new();
+        let mut out = Vec::new();
+        for (sim, pid) in ids.iter().enumerate() {
+            let Some(&spot) = self.start_picks.get(pid) else {
+                continue;
+            };
+            let Some(i) = self.seat_index(*pid) else {
+                continue;
+            };
+            if used.insert((self.seats[i].view.team, spot)) {
+                out.push((sim as poz2_sim::PlayerId, spot));
+            }
+        }
+        out
+    }
+
+    fn rematch(&mut self, swap_sides: bool) {
+        self.start_picks.clear();
+        self.rules.team_start_assignments.clear();
+        self.sides_swapped ^= swap_sides;
+        self.phase = SessionPhase::Lobby;
+        self.rematch_votes.clear();
+        self.winning_team = None;
+        for seat in &mut self.seats {
+            seat.view.ready = false;
+        }
+        // Players who dropped in the last match and never came back open their seats again;
+        // otherwise the next match would start with a seat nobody (not even the AI) plays.
+        for index in 0..self.seats.len() {
+            if self.seats[index].conn.is_none() && self.seats[index].view.status != SeatStatus::Open {
+                self.free_seat(index);
+            }
+            self.seats[index].view.ai_takeover = false;
+        }
+        self.recompute_positions();
+        let all = self.all_conns();
+        self.send(
+            all,
+            NetMsg::Rematch {
+                swap_sides,
+                lobby: self.lobby(),
+            },
+        );
+        self.events.push(ServerEvent::Rematch { swap_sides });
+    }
+
+    fn chat(&mut self, sender: String, text: String) {
+        let text: String = text.chars().take(500).collect();
+        let all = self.all_conns();
+        self.send(all, NetMsg::ChatFrom { sender, text });
+    }
+
+    // ---- lockstep verification and resync ------------------------------------------------
+
+    /// Queue a player's orders for the next tick. Orders with no JSON form (an infinite
+    /// coordinate) or beyond the per-tick budget are refused: sealed, they would make the
+    /// tick unreadable for every other peer.
+    fn queue_commands(&mut self, conn: ConnId, pid: PlayerId, commands: Vec<SimCommand>) {
+        let Some(size) = wire_size(&commands) else {
+            self.error(conn, "orders refused: they hold a value that cannot be sent");
+            return;
+        };
+        let queued = self.pending_bytes.entry(pid).or_default();
+        if *queued + size > MAX_PLAYER_TICK_BYTES {
+            self.error(conn, "orders refused: too many for one tick");
+            return;
+        }
+        *queued += size;
+        self.pending.entry(pid).or_default().extend(commands);
+    }
+
+    fn record_hash(&mut self, pid: PlayerId, tick: u64, hash: u64) {
+        let Some(index) = self.seat_index(pid) else {
+            return;
+        };
+        if self.seats[index].view.status != SeatStatus::Connected
+            || tick == 0
+            || tick > self.current_tick
+            || !tick.is_multiple_of(self.cfg.hash_interval.max(1))
+        {
+            return;
+        }
+        if let Some(&expected) = self.hash_log.get(&tick) {
+            if expected != hash {
+                self.desync(tick, expected, vec![(pid, hash)]);
+            }
+            return;
+        }
+        // The first report of a tick stands.
+        self.reports.entry(tick).or_default().entry(pid).or_insert(hash);
+        self.finalize(tick, false);
+    }
+
+    /// Settle `tick` once every in-sync player reported (or, with `force` for stale rounds,
+    /// once more than half of them did): the majority hash wins, ties go to the group holding
+    /// the lowest player id, and everyone else is resynced.
+    fn finalize(&mut self, tick: u64, force: bool) {
+        let Some(round) = self.reports.get(&tick) else {
+            return;
+        };
+        // A seat resynced to a later tick never reports this one.
+        let expected: Vec<PlayerId> = self
+            .in_sync_players()
+            .into_iter()
+            .filter(|pid| self.seat_index(*pid).is_some_and(|i| self.seats[i].synced_at < tick))
+            .collect();
+        let reported = expected.iter().filter(|pid| round.contains_key(pid)).count();
+        let settled = if force { reported * 2 > expected.len() } else { reported == expected.len() };
+        if !settled {
+            return;
+        }
+        let Some(round) = self.reports.remove(&tick) else {
+            return;
+        };
+        let mut groups: BTreeMap<u64, (usize, PlayerId)> = BTreeMap::new();
+        for (pid, hash) in &round {
+            let group = groups.entry(*hash).or_insert((0, *pid));
+            group.0 += 1;
+            group.1 = group.1.min(*pid);
+        }
+        let Some((&agreed, _)) = groups
+            .iter()
+            .max_by(|a, b| a.1.0.cmp(&b.1.0).then(b.1.1.cmp(&a.1.1)))
+        else {
+            return;
+        };
+        self.hash_log.insert(tick, agreed);
+        while self.hash_log.len() > HASH_LOG_KEEP {
+            self.hash_log.pop_first();
+        }
+        let diverged: Vec<(PlayerId, u64)> = round.into_iter().filter(|(_, hash)| *hash != agreed).collect();
+        self.desync(tick, agreed, diverged);
+    }
+
+    fn recheck_rounds(&mut self) {
+        let ticks: Vec<u64> = self.reports.keys().copied().collect();
+        for tick in ticks {
+            self.finalize(tick, false);
+        }
+    }
+
+    fn drop_reports_of(&mut self, pid: PlayerId) {
+        self.forget_reports(&[pid]);
+        self.recheck_rounds();
+    }
+
+    fn forget_reports(&mut self, pids: &[PlayerId]) {
+        for round in self.reports.values_mut() {
+            round.retain(|pid, _| !pids.contains(pid));
+        }
+        self.reports.retain(|_, round| !round.is_empty());
+    }
+
+    /// Report and resync every player whose hash of `tick` differs from the agreed one. All
+    /// of them are marked before any later round is looked at, so each is reported at the
+    /// first compared tick it diverged on and none is asked for a healthy snapshot.
+    fn desync(&mut self, tick: u64, expected: u64, diverged: Vec<(PlayerId, u64)>) {
+        let last_good = self.hash_log.range(..tick).next_back().map_or(0, |(t, _)| *t);
+        let mut marked: Vec<PlayerId> = Vec::new();
+        for (pid, got) in diverged {
+            let Some(index) = self.seat_index(pid) else {
+                continue;
+            };
+            if self.seats[index].view.status != SeatStatus::Connected {
+                continue;
+            }
+            self.seats[index].view.status = SeatStatus::Resyncing;
+            self.seats[index].since_ms = self.now_ms;
+            marked.push(pid);
+            self.events.push(ServerEvent::DesyncDetected {
+                tick,
+                player_id: pid,
+                expected,
+                got,
+            });
+            self.events.push(ServerEvent::Log(format!(
+                "desync: player {pid} ({}) at tick {tick} hashed {got:016x}, agreed {expected:016x} \
+                 (last agreed tick before it: {last_good}; server is at tick {}, {} ticks later); resyncing",
+                self.seats[index].view.name,
+                self.current_tick,
+                self.current_tick.saturating_sub(tick)
+            )));
+            let all = self.all_conns();
+            self.send(
+                all,
+                NetMsg::DesyncDetected {
+                    tick,
+                    player_id: pid,
+                    expected,
+                    got,
+                },
+            );
+            self.broadcast_seat(index);
+        }
+        if marked.is_empty() {
+            return;
+        }
+        self.forget_reports(&marked);
+        for pid in marked {
+            if let Some(conn) = self.seat_index(pid).and_then(|i| self.seats[i].conn) {
+                // A snapshot this peer promised would carry its diverged world.
+                self.reroute_from(conn);
+                self.start_job(conn, ResyncReason::Desync);
+            }
+        }
+        self.recheck_rounds();
+    }
+
+    fn start_job(&mut self, target: ConnId, reason: ResyncReason) {
+        self.jobs.retain(|job| job.target != target);
+        self.jobs.push(ResyncJob {
+            target,
+            reason,
+            state: JobState::Sent { provider: None, cached: false },
+            attempts: 0,
+            tried: Vec::new(),
+            skip_cached: false,
+        });
+        let index = self.jobs.len() - 1;
+        self.route_job(index);
+    }
+
+    /// Ask a healthy peer for a snapshot, or fall back to the cached snapshot / full replay.
+    fn route_job(&mut self, index: usize) {
+        let target = self.jobs[index].target;
+        let reason = self.jobs[index].reason;
+        let mut exclude = self.jobs[index].tried.clone();
+        exclude.push(target);
+        if let Some(provider) = self.healthy_provider(&exclude) {
+            let already_asked = self.jobs.iter().enumerate().any(|(i, job)| {
+                i != index
+                    && matches!(job.state, JobState::Waiting { provider: p, .. } if p == provider)
+            });
+            self.jobs[index].state = JobState::Waiting {
+                provider,
+                since_ms: self.now_ms,
+            };
+            if !already_asked {
+                self.send(vec![provider], NetMsg::SnapshotRequest { reason });
+            }
+            return;
+        }
+        let from_start = self.history_covers(0);
+        // A cached snapshot is no use once the agreed hashes disprove it, when ticks after it
+        // are missing, or when this very target already failed on it.
+        let snapshot = self.snapshot.clone().filter(|snap| {
+            let disproved = self.hash_log.get(&snap.tick).is_some_and(|agreed| *agreed != snap.state_hash);
+            !from_start || (!disproved && self.history_covers(snap.tick) && !self.jobs[index].skip_cached)
+        });
+        self.jobs[index].state = JobState::Sent { provider: None, cached: snapshot.is_some() };
+        match snapshot {
+            Some(snap) => {
+                self.send_resync(target, snap.tick, snap.state_hash, snap.bytes, ResyncBase::Snapshot, reason);
+            }
+            None => {
+                let start_hash = self.hash_log.get(&0).copied().unwrap_or(0);
+                self.send_resync(target, 0, start_hash, Vec::new(), ResyncBase::FromStart, reason);
+            }
+        }
+    }
+
+    /// Send a world to resync from and every tick after it. What does not fit into the
+    /// [`NetMsg::ResyncSnapshot`] frame follows as ordinary ticks, in order.
+    fn send_resync(
+        &mut self,
+        to: ConnId,
+        tick: u64,
+        state_hash: u64,
+        snapshot_bytes: Vec<u8>,
+        base: ResyncBase,
+        reason: ResyncReason,
+    ) {
+        let encoded = snapshot_bytes.len().div_ceil(3) * 4 + 1024;
+        let budget = MAX_FRAME_BYTES.saturating_sub(encoded).min(CATCH_UP_FRAME_BYTES);
+        let mut catch_up = self.catch_up_after(tick);
+        let mut used = 0usize;
+        let fits = catch_up
+            .iter()
+            .take_while(|bundle| {
+                used += json_len(bundle) + 1;
+                used <= budget
+            })
+            .count();
+        let rest = catch_up.split_off(fits);
+        self.send(
+            vec![to],
+            NetMsg::ResyncSnapshot {
+                tick,
+                state_hash,
+                snapshot_bytes,
+                catch_up,
+                base,
+                reason,
+            },
+        );
+        for bundle in rest {
+            self.send(vec![to], NetMsg::Tick(bundle));
+        }
+    }
+
+    fn snapshot_offer(
+        &mut self,
+        conn: ConnId,
+        pid: PlayerId,
+        tick: u64,
+        state_hash: u64,
+        bytes: Vec<u8>,
+    ) {
+        let waiting: Vec<usize> = (0..self.jobs.len())
+            .filter(|&i| matches!(self.jobs[i].state, JobState::Waiting { provider, .. } if provider == conn))
+            .collect();
+        if waiting.is_empty() {
+            return;
+        }
+        let bad = !self.history_covers(tick)
+            || self
+                .hash_log
+                .get(&tick)
+                .is_some_and(|expected| *expected != state_hash);
+        if bad {
+            let expected = self.hash_log.get(&tick).copied();
+            for &i in &waiting {
+                self.jobs[i].tried.push(conn);
+            }
+            for &i in &waiting {
+                self.route_job(i);
+            }
+            if let Some(expected) = expected {
+                self.desync(tick, expected, vec![(pid, state_hash)]);
+            }
+            return;
+        }
+        if self.snapshot.as_ref().is_none_or(|snap| snap.tick <= tick) {
+            self.snapshot = Some(Snapshot {
+                tick,
+                state_hash,
+                bytes: bytes.clone(),
+            });
+        }
+        for i in waiting {
+            let job = &mut self.jobs[i];
+            job.state = JobState::Sent {
+                provider: Some(conn),
+                cached: false,
+            };
+            let (target, reason) = (job.target, job.reason);
+            self.send_resync(target, tick, state_hash, bytes.clone(), ResyncBase::Snapshot, reason);
+        }
+    }
+
+    fn resync_ack(
+        &mut self,
+        conn: ConnId,
+        seat: Option<usize>,
+        tick: u64,
+        state_hash: u64,
+        ok: bool,
+    ) {
+        let Some(job_index) = self
+            .jobs
+            .iter()
+            .position(|job| job.target == conn && matches!(job.state, JobState::Sent { .. }))
+        else {
+            return;
+        };
+        let consistent = tick <= self.current_tick
+            && self
+                .known_hash(tick)
+                .is_none_or(|expected| expected == state_hash);
+        if !ok || !consistent {
+            let job = &mut self.jobs[job_index];
+            job.attempts += 1;
+            if let JobState::Sent { provider, cached } = job.state {
+                job.tried.extend(provider);
+                job.skip_cached |= cached;
+            }
+            if job.attempts >= MAX_RESYNC_ATTEMPTS {
+                self.jobs.remove(job_index);
+                self.drop_conn(conn, "resync failed three times");
+                return;
+            }
+            self.route_job(job_index);
+            return;
+        }
+        let job = self.jobs.remove(job_index);
+        if let Some(index) = seat {
+            self.seats[index].synced_at = tick;
+            self.set_connected(index);
+        }
+        self.events.push(ServerEvent::Resynced {
+            player_id: seat.map(|index| self.seats[index].view.player_id),
+            tick,
+            reason: job.reason,
+        });
+    }
+
+    /// Mark a seat in sync and, if the AI held it, hand the army back through the lockstep.
+    fn set_connected(&mut self, index: usize) {
+        self.seats[index].view.status = SeatStatus::Connected;
+        if self.seats[index].view.ai_takeover {
+            self.set_ai_takeover(index, false);
+        } else {
+            self.broadcast_seat(index);
+        }
+    }
+
+    fn set_ai_takeover(&mut self, index: usize, enabled: bool) {
+        let pid = self.seats[index].view.player_id;
+        self.seats[index].view.ai_takeover = enabled;
+        if enabled {
+            self.seats[index].view.status = SeatStatus::AiTakeover;
+        }
+        self.pending
+            .entry(pid)
+            .or_default()
+            .push(SimCommand::SetAiTakeover { enabled });
+        self.events.push(ServerEvent::AiTakeover {
+            player_id: pid,
+            enabled,
+        });
+        self.broadcast_seat(index);
+    }
+
+    // ---- helpers -------------------------------------------------------------------------
+
+    fn roll(&mut self) -> u64 {
+        self.rng = self.rng.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        splitmix64(self.rng)
+    }
+
+    fn reset_clock(&mut self) {
+        self.clock_base_ms = self.now_ms;
+        self.clock_ticks = 0;
+    }
+
+    fn seat_index(&self, pid: PlayerId) -> Option<usize> {
+        self.seats
+            .iter()
+            .position(|seat| seat.view.player_id == pid)
+    }
+
+    fn lobby_host(&self) -> Option<PlayerId> {
+        if let Some(host) = self.cfg.host_player
+            && self
+                .seats
+                .iter()
+                .any(|seat| seat.view.player_id == host && seat.view.status != SeatStatus::Open)
+        {
+            return Some(host);
+        }
+        self.seats
+            .iter()
+            .filter(|seat| seat.conn.is_some())
+            .map(|seat| seat.view.player_id)
+            .min()
+    }
+
+    fn spectator_count(&self) -> usize {
+        self.conns
+            .values()
+            .filter(|role| matches!(role, Role::Spectator(_)))
+            .count()
+    }
+
+    fn connected_players(&self) -> usize {
+        self.seats.iter().filter(|seat| seat.conn.is_some()).count()
+    }
+
+    fn in_sync_players(&self) -> Vec<PlayerId> {
+        self.seats
+            .iter()
+            .filter(|seat| seat.conn.is_some() && seat.view.status == SeatStatus::Connected)
+            .map(|seat| seat.view.player_id)
+            .collect()
+    }
+
+    fn healthy_provider(&self, exclude: &[ConnId]) -> Option<ConnId> {
+        self.seats
+            .iter()
+            .filter(|seat| seat.view.status == SeatStatus::Connected)
+            .filter_map(|seat| seat.conn)
+            .find(|conn| !exclude.contains(conn))
+    }
+
+    fn known_hash(&self, tick: u64) -> Option<u64> {
+        self.hash_log.get(&tick).copied().or_else(|| {
+            self.snapshot
+                .as_ref()
+                .filter(|snap| snap.tick == tick)
+                .map(|snap| snap.state_hash)
+        })
+    }
+
+    fn history_covers(&self, after: u64) -> bool {
+        let start = self.history.partition_point(|bundle| bundle.tick <= after);
+        let tail = &self.history[start..];
+        self.current_tick.checked_sub(after) == Some(tail.len() as u64)
+    }
+
+    fn catch_up_after(&self, tick: u64) -> Vec<TickBundle> {
+        let start = self.history.partition_point(|bundle| bundle.tick <= tick);
+        self.history[start..].to_vec()
+    }
+
+    fn all_conns(&self) -> Vec<ConnId> {
+        self.conns
+            .iter()
+            .filter(|(_, role)| !matches!(role, Role::Pending))
+            .map(|(conn, _)| *conn)
+            .collect()
+    }
+
+    /// Everyone except connections still waiting for their snapshot: their catch-up will
+    /// carry these ticks.
+    fn tick_targets(&self) -> Vec<ConnId> {
+        self.all_conns()
+            .into_iter()
+            .filter(|conn| {
+                !self
+                    .jobs
+                    .iter()
+                    .any(|job| job.target == *conn && matches!(job.state, JobState::Waiting { .. }))
+            })
+            .collect()
+    }
+
+    fn recompute_positions(&mut self) {
+        let per_team = self.cfg.team_size.per_team() as u8;
+        let swapped = u8::from(self.sides_swapped);
+        for team in 0..2u8 {
+            let mut ids: Vec<PlayerId> = self
+                .seats
+                .iter()
+                .filter(|seat| seat.view.team == team)
+                .map(|seat| seat.view.player_id)
+                .collect();
+            ids.sort_unstable();
+            for (k, pid) in ids.into_iter().enumerate() {
+                if let Some(index) = self.seat_index(pid) {
+                    self.seats[index].view.start_position = (team ^ swapped) * per_team + k as u8;
+                }
+            }
+        }
+    }
+
+    fn send(&mut self, to: Vec<ConnId>, msg: NetMsg) {
+        if !to.is_empty() {
+            self.out.push(Outbound::Send { to, msg });
+        }
+    }
+
+    fn error(&mut self, conn: ConnId, message: impl Into<String>) {
+        self.send(
+            vec![conn],
+            NetMsg::Error {
+                message: message.into(),
+            },
+        );
+    }
+
+    fn reject(&mut self, conn: ConnId, message: &str) {
+        self.error(conn, message);
+        self.conns.remove(&conn);
+        self.out.push(Outbound::Close(conn));
+    }
+
+    fn broadcast_lobby(&mut self) {
+        let all = self.all_conns();
+        self.send(all, NetMsg::Lobby(self.lobby()));
+    }
+
+    fn broadcast_seat(&mut self, index: usize) {
+        let view = &self.seats[index].view;
+        let msg = NetMsg::SeatStatus {
+            player_id: view.player_id,
+            status: view.status,
+            ai_takeover: view.ai_takeover,
+        };
+        let all = self.all_conns();
+        self.send(all, msg);
+        self.broadcast_roster(None);
+    }
+
+    fn broadcast_ready_check(&mut self) {
+        let mut ready = Vec::new();
+        let mut waiting = Vec::new();
+        for seat in self
+            .seats
+            .iter()
+            .filter(|s| s.view.status != SeatStatus::Open)
+        {
+            if seat.view.ready {
+                ready.push(seat.view.player_id);
+            } else {
+                waiting.push(seat.view.player_id);
+            }
+        }
+        let all = self.all_conns();
+        self.send(all, NetMsg::ReadyCheck { ready, waiting });
+    }
+
+    /// Send the failover roster when it changed (and always to `also`, a new connection).
+    fn broadcast_roster(&mut self, also: Option<ConnId>) {
+        let mut peers: Vec<(PlayerId, String)> = self
+            .seats
+            .iter()
+            .filter(|seat| {
+                seat.conn.is_some()
+                    && matches!(
+                        seat.view.status,
+                        SeatStatus::Connected | SeatStatus::Resyncing
+                    )
+                    && Some(seat.view.player_id) != self.cfg.host_player
+            })
+            .filter_map(|seat| {
+                seat.failover_addr
+                    .clone()
+                    .map(|addr| (seat.view.player_id, addr))
+            })
+            .collect();
+        peers.sort_by_key(|(pid, _)| *pid);
+        let digests: Vec<(PlayerId, u64)> = self
+            .seats
+            .iter()
+            .filter_map(|seat| seat.digest.map(|digest| (seat.view.player_id, digest)))
+            .collect();
+        let changed = self.last_roster.as_ref() != Some(&(peers.clone(), digests.clone()));
+        let to = if changed {
+            self.seats.iter().filter_map(|seat| seat.conn).collect()
+        } else {
+            also.into_iter().collect()
+        };
+        self.last_roster = Some((peers.clone(), digests.clone()));
+        self.send(
+            to,
+            NetMsg::FailoverRoster {
+                session_id: self.session_id,
+                peers,
+                seat_digests: digests,
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg() -> SessionConfig {
+        SessionConfig {
+            tick_hz: 0,
+            grace_ms: 100,
+            hash_interval: 4,
+            ..SessionConfig::default()
+        }
+    }
+
+    fn sent_to(out: &[Outbound], conn: ConnId) -> Vec<NetMsg> {
+        out.iter()
+            .filter_map(|o| match o {
+                Outbound::Send { to, msg } if to.contains(&conn) => Some(msg.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn join(core: &mut SessionCore, conn: ConnId, name: &str) -> (PlayerId, u64) {
+        core.on_connect(conn, 0);
+        core.on_message(
+            conn,
+            NetMsg::Hello {
+                name: name.into(),
+                reconnect_token: None,
+                failover_addr: Some(format!("10.0.0.{conn}:7777")),
+                resume: None,
+                spectator: false,
+                client_version: String::new(),
+            },
+            0,
+        );
+        let out = core.drain_outbound();
+        sent_to(&out, conn)
+            .into_iter()
+            .find_map(|m| match m {
+                NetMsg::Welcome {
+                    player_id: Some(pid),
+                    reconnect_token,
+                    ..
+                } => Some((pid, reconnect_token)),
+                _ => None,
+            })
+            .expect("welcome")
+    }
+
+    fn join_on_build(core: &mut SessionCore, conn: ConnId, name: &str, build: &str) -> PlayerId {
+        core.on_connect(conn, 0);
+        core.on_message(
+            conn,
+            NetMsg::Hello {
+                name: name.into(),
+                reconnect_token: None,
+                failover_addr: None,
+                resume: None,
+                spectator: false,
+                client_version: build.into(),
+            },
+            0,
+        );
+        sent_to(&core.drain_outbound(), conn)
+            .into_iter()
+            .find_map(|m| match m {
+                NetMsg::Welcome { player_id: Some(pid), .. } => Some(pid),
+                _ => None,
+            })
+            .expect("welcome")
+    }
+
+    fn errors(out: &[Outbound], conn: ConnId) -> Vec<String> {
+        sent_to(out, conn)
+            .into_iter()
+            .filter_map(|m| match m {
+                NetMsg::Error { message } => Some(message),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn m65_lobby_relays_each_seats_build() {
+        let mut core = SessionCore::new(cfg(), PrivateEloStore::in_memory());
+        let a = join_on_build(&mut core, 1, "Ann", "0.65.0+aaaaaaa");
+        let b = join_on_build(&mut core, 2, "Bob", "0.64.0+bbbbbbb");
+        let lobby = core.lobby();
+        assert_eq!(lobby.seat(a).unwrap().client_version, "0.65.0+aaaaaaa");
+        assert_eq!(lobby.seat(b).unwrap().client_version, "0.64.0+bbbbbbb");
+        // Ann's client sees Bob's build as a mismatch; the banner names him.
+        let check = lobby.build_check(Some(a), "0.65.0+aaaaaaa");
+        let banner = check.banner("0.65.0+aaaaaaa").expect("mismatch banner");
+        assert!(banner.starts_with("VERSION MISMATCH: Bob is on v0.64.0 (bbbbbbb)"), "{banner}");
+        // A leaving seat forgets its build.
+        core.on_disconnect(2, 1);
+        assert_eq!(core.lobby().seat(b).unwrap().client_version, "");
+        assert!(!core.lobby().build_check(Some(a), "0.65.0+aaaaaaa").is_mismatch());
+    }
+
+    #[test]
+    fn m65_server_refuses_to_start_while_builds_differ() {
+        let mut core = SessionCore::new(cfg(), PrivateEloStore::in_memory());
+        join_on_build(&mut core, 1, "Ann", "0.65.0+aaaaaaa");
+        join_on_build(&mut core, 2, "Bob", "0.65.0+aaaaaaa");
+        join_on_build(&mut core, 3, "Cid", "0.65.0+aaaaaaa");
+        join_on_build(&mut core, 4, "Old", "");
+        core.drain_outbound();
+        let host_conn = core.lobby().lobby_host.map(ConnId::from).expect("host");
+        core.on_message(host_conn, NetMsg::ForceStart, 1);
+        assert_eq!(core.phase(), SessionPhase::Lobby, "force start refused");
+        let out = core.drain_outbound();
+        for conn in 1..=4 {
+            let errs = errors(&out, conn);
+            assert!(
+                errs.iter().any(|e| e.starts_with("version mismatch:") && e.contains("Old is on an older build")),
+                "conn {conn}: {errs:?}"
+            );
+        }
+        core.on_message(host_conn, NetMsg::StartDraft { mode: DraftMode::RollUntilReady }, 2);
+        assert_eq!(core.phase(), SessionPhase::Lobby, "draft refused");
+        // Everyone ready does not launch either.
+        for conn in 1..=4 {
+            core.on_message(conn, NetMsg::SetReady { ready: true }, 3);
+        }
+        assert_eq!(core.phase(), SessionPhase::Lobby, "ready check refused");
+        // The old client leaves and an up-to-date one takes the seat: the match starts.
+        core.on_disconnect(4, 4);
+        join_on_build(&mut core, 5, "New", "0.65.0+aaaaaaa");
+        core.on_message(host_conn, NetMsg::ForceStart, 5);
+        assert_eq!(core.phase(), SessionPhase::InMatch);
+    }
+
+    #[test]
+    fn m65_all_old_clients_still_play_on_a_new_server() {
+        let mut core = SessionCore::new(cfg(), PrivateEloStore::in_memory());
+        for conn in 1..=4 {
+            join_on_build(&mut core, conn, &format!("p{conn}"), "");
+        }
+        let host_conn = core.lobby().lobby_host.map(ConnId::from).expect("host");
+        core.on_message(host_conn, NetMsg::ForceStart, 1);
+        assert_eq!(core.phase(), SessionPhase::InMatch);
+    }
+
+    #[test]
+    fn m65_hello_without_a_build_still_parses() {
+        // A pre-Milestone-65 client's Hello has no `client_version`.
+        let json = r#"{"Hello":{"name":"Old","reconnect_token":null,"failover_addr":null,"resume":null,"spectator":false}}"#;
+        let msg: NetMsg = serde_json::from_str(json).unwrap();
+        assert!(matches!(msg, NetMsg::Hello { ref client_version, .. } if client_version.is_empty()));
+        // And a pre-Milestone-65 server's seat has none either.
+        let seat = r#"{"player_id":1,"name":"A","team":0,"start_position":0,"faction_code":"soviet","status":"Connected"}"#;
+        let seat: SessionSeat = serde_json::from_str(seat).unwrap();
+        assert_eq!(seat.client_version, "");
+    }
+
+    #[test]
+    fn grace_window_then_ai_takeover_then_handback_through_lockstep() {
+        let mut core = SessionCore::new(cfg(), PrivateEloStore::in_memory());
+        let mut tokens = Vec::new();
+        for conn in 1..=4 {
+            tokens.push(join(&mut core, conn, &format!("p{conn}")));
+        }
+        core.on_message(1, NetMsg::ForceStart, 0);
+        assert_eq!(core.phase(), SessionPhase::InMatch);
+        for _ in 0..8 {
+            core.seal_tick();
+        }
+        core.on_disconnect(3, 10);
+        core.update(50);
+        assert!(
+            core.seal_tick().unwrap().player_commands.is_empty(),
+            "no takeover inside grace"
+        );
+        core.update(110);
+        let bundle = core.seal_tick().unwrap();
+        assert_eq!(
+            bundle.player_commands,
+            vec![(3, vec![SimCommand::SetAiTakeover { enabled: true }])]
+        );
+        // Ticks keep flowing for everyone else.
+        assert!(core.seal_tick().is_some());
+
+        // Reconnect: snapshot comes from the lowest in-sync peer (conn 1).
+        core.drain_outbound();
+        core.on_connect(9, 200);
+        core.on_message(
+            9,
+            NetMsg::Hello {
+                name: "p3".into(),
+                reconnect_token: Some(tokens[2].1),
+                failover_addr: None,
+                resume: None,
+                spectator: false,
+                client_version: String::new(),
+            },
+            200,
+        );
+        let out = core.drain_outbound();
+        assert!(sent_to(&out, 1).contains(&NetMsg::SnapshotRequest {
+            reason: ResyncReason::Reconnect
+        }));
+        // While waiting, conn 9 gets no ticks.
+        core.seal_tick();
+        assert!(
+            sent_to(&core.drain_outbound(), 9)
+                .iter()
+                .all(|m| !matches!(m, NetMsg::Tick(_)))
+        );
+        core.on_message(
+            1,
+            NetMsg::SnapshotOffer {
+                tick: 11,
+                state_hash: 77,
+                snapshot_bytes: vec![1, 2, 3],
+            },
+            210,
+        );
+        let out = core.drain_outbound();
+        let resync = sent_to(&out, 9)
+            .into_iter()
+            .find(|m| matches!(m, NetMsg::ResyncSnapshot { .. }))
+            .unwrap();
+        let NetMsg::ResyncSnapshot { tick, catch_up, .. } = resync else {
+            unreachable!()
+        };
+        assert_eq!(tick, 11);
+        assert_eq!(
+            catch_up.iter().map(|b| b.tick).collect::<Vec<_>>(),
+            vec![12]
+        );
+        core.on_message(
+            9,
+            NetMsg::ResyncAck {
+                tick: 12,
+                state_hash: 5,
+                ok: true,
+            },
+            220,
+        );
+        let bundle = core.seal_tick().unwrap();
+        assert_eq!(
+            bundle.player_commands,
+            vec![(3, vec![SimCommand::SetAiTakeover { enabled: false }])]
+        );
+        assert_eq!(core.lobby().seat(3).unwrap().status, SeatStatus::Connected);
+    }
+
+    #[test]
+    fn majority_hash_wins_and_minority_is_resynced() {
+        let mut core = SessionCore::new(cfg(), PrivateEloStore::in_memory());
+        for conn in 1..=4 {
+            join(&mut core, conn, &format!("p{conn}"));
+        }
+        core.on_message(1, NetMsg::ForceStart, 0);
+        for _ in 0..4 {
+            core.seal_tick();
+        }
+        core.drain_outbound();
+        for (conn, hash) in [(1, 10), (2, 10), (3, 99), (4, 10)] {
+            core.on_message(conn, NetMsg::StateHash { tick: 4, hash }, 5);
+        }
+        assert_eq!(core.verified_hash(4), Some(10));
+        let events = core.drain_events();
+        assert!(events.contains(&ServerEvent::DesyncDetected {
+            tick: 4,
+            player_id: 3,
+            expected: 10,
+            got: 99
+        }));
+        assert_eq!(core.lobby().seat(3).unwrap().status, SeatStatus::Resyncing);
+        let out = core.drain_outbound();
+        assert!(sent_to(&out, 1).contains(&NetMsg::SnapshotRequest {
+            reason: ResyncReason::Desync
+        }));
+    }
+
+    fn errors_to(out: &[Outbound], conn: ConnId) -> Vec<String> {
+        sent_to(out, conn)
+            .into_iter()
+            .filter_map(|m| match m {
+                NetMsg::Error { message } => Some(message),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn started_2v2(cfg: SessionConfig) -> SessionCore {
+        let mut core = SessionCore::new(cfg, PrivateEloStore::in_memory());
+        for conn in 1..=4 {
+            join(&mut core, conn, &format!("p{conn}"));
+        }
+        core.on_message(1, NetMsg::ForceStart, 0);
+        core.drain_outbound();
+        core
+    }
+
+    /// BUG-016: a client-hosted session rating from a data directory writes every rated
+    /// match to its `elo.json`, so the ratings are there at the next game night.
+    #[test]
+    fn rated_matches_persist_to_the_self_hosts_elo_file() {
+        let dir = std::env::temp_dir().join(format!("poz2-net-selfhost-elo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut core = SessionCore::new(cfg(), PrivateEloStore::load_in(&dir).unwrap());
+        for conn in 1..=4 {
+            join(&mut core, conn, &format!("p{conn}"));
+        }
+        core.on_message(1, NetMsg::ForceStart, 0);
+        core.drain_outbound();
+        for conn in 1..=3 {
+            core.on_message(conn, NetMsg::ReportResult { winning_team: 0 }, 10);
+        }
+        assert_eq!(core.phase(), SessionPhase::Finished);
+        let saved = PrivateEloStore::load_in(&dir).unwrap();
+        for name in ["p1", "p2", "p3", "p4"] {
+            assert_eq!(saved.entry(name).map(|e| e.games), Some(1), "{name}");
+            assert_eq!(saved.rating(name), core.elo().rating(name), "{name}");
+        }
+        let winners = core.lobby().seats.iter().filter(|s| s.team == 0).map(|s| s.name.clone()).collect::<Vec<_>>();
+        assert!(winners.iter().all(|n| saved.rating(n).unwrap() > crate::elo::ELO_START), "{winners:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn pause(core: &mut SessionCore, conn: ConnId, paused: bool) {
+        core.on_message(conn, NetMsg::TacticalPause { paused, by: conn as PlayerId }, 10);
+    }
+
+    #[test]
+    fn pause_votes_need_half_of_each_team_rounded_up() {
+        assert_eq!(pause_votes_needed(0), 0);
+        assert_eq!(pause_votes_needed(1), 1);
+        assert_eq!(pause_votes_needed(2), 1);
+        assert_eq!(pause_votes_needed(3), 2);
+        assert_eq!(pause_votes_needed(4), 2);
+
+        // Seats 1 and 3 are team 0, 2 and 4 team 1.
+        let mut core = started_2v2(cfg());
+        pause(&mut core, 1, true);
+        assert!(!core.lobby().paused, "team 1 has not agreed");
+        let out = core.drain_outbound();
+        let tally = sent_to(&out, 4).into_iter().find_map(|m| match m {
+            NetMsg::TacticalPauseVote { target_paused: true, tally } => Some(tally),
+            _ => None,
+        });
+        assert_eq!(
+            tally,
+            Some(PauseVoteTally { team0_yes: 1, team0_needed: 1, team1_yes: 0, team1_needed: 1, voters: vec![1] })
+        );
+        // A second vote from the same team changes nothing.
+        pause(&mut core, 3, true);
+        assert!(!core.lobby().paused);
+        // Withdraw and re-vote are tracked.
+        pause(&mut core, 3, false);
+        assert_eq!(core.pause_vote().1.team0_yes, 1);
+        pause(&mut core, 4, true);
+        assert!(core.lobby().paused, "half of each team agreed");
+        assert!(core.seal_tick().is_none(), "no ticks while paused");
+        assert_eq!(core.pause_vote().1.voters, Vec::<PlayerId>::new(), "votes reset");
+        // Disabling needs both teams too.
+        pause(&mut core, 2, false);
+        assert!(core.lobby().paused);
+        pause(&mut core, 1, false);
+        assert!(!core.lobby().paused);
+        assert!(core.seal_tick().is_some());
+    }
+
+    #[test]
+    fn pause_vote_passes_when_a_team_empties_and_lapses_after_30_s_and_host_override_is_opt_in() {
+        let mut core = started_2v2(cfg());
+        pause(&mut core, 1, true);
+        core.on_disconnect(2, 20);
+        assert!(!core.lobby().paused, "seat 4 still needs to agree");
+        core.on_disconnect(4, 30);
+        assert!(core.lobby().paused, "team 1 has nobody left to ask");
+
+        let mut core = started_2v2(cfg());
+        pause(&mut core, 2, true);
+        core.update(10 + PAUSE_VOTE_TIMEOUT_MS);
+        assert!(core.pause_vote().1.voters.is_empty(), "the vote lapsed");
+        pause(&mut core, 1, true);
+        assert!(!core.lobby().paused);
+
+        let mut core = started_2v2(SessionConfig { host_pause_override: true, ..cfg() });
+        pause(&mut core, 1, true);
+        assert!(core.lobby().paused, "the lobby host switches the pause alone");
+    }
+
+    #[test]
+    fn match_rules_are_host_only_lobby_only_and_ride_match_start() {
+        let mut core = SessionCore::new(cfg(), PrivateEloStore::in_memory());
+        for conn in 1..=4 {
+            join(&mut core, conn, &format!("p{conn}"));
+        }
+        core.drain_outbound();
+        let rules = poz2_sim::MatchRules {
+            victory_mode: poz2_sim::VictoryMode::VictoryPoints(250),
+            resource_transfer_tax_pct: 99,
+            ..poz2_sim::MatchRules::allied_logistics()
+        };
+        core.on_message(2, NetMsg::SetMatchRules { rules: rules.clone() }, 1);
+        assert!(!errors_to(&core.drain_outbound(), 2).is_empty());
+        assert_eq!(core.rules(), &poz2_sim::MatchRules::default());
+        core.on_message(1, NetMsg::SetMatchRules { rules: rules.clone() }, 1);
+        assert_eq!(core.rules(), &rules.sanitized(), "sanitized: tax capped");
+        assert_eq!(core.lobby().rules.resource_transfer_tax_pct, 50);
+        core.drain_outbound();
+        core.on_message(1, NetMsg::ForceStart, 2);
+        let out = core.drain_outbound();
+        let start = sent_to(&out, 3).into_iter().find_map(|m| match m {
+            NetMsg::MatchStart { lobby } => Some(lobby),
+            _ => None,
+        });
+        assert_eq!(start.map(|l| l.rules), Some(rules.sanitized()));
+        core.on_message(1, NetMsg::SetMatchRules { rules: poz2_sim::MatchRules::default() }, 3);
+        assert!(!errors_to(&core.drain_outbound(), 1).is_empty(), "locked in a match");
+        // A failover host keeps the rules.
+        let seed = ServerSeed {
+            lobby: core.lobby(),
+            seat_digests: Vec::new(),
+            tick: 0,
+            state_hash: 0,
+            snapshot_bytes: Vec::new(),
+            history: Vec::new(),
+        };
+        let promoted = SessionCore::from_seed(cfg(), PrivateEloStore::in_memory(), seed, 5);
+        assert_eq!(promoted.rules(), &rules.sanitized());
+    }
+
+    #[test]
+    fn ai_driver_relays_orders_for_a_dropped_seat_only() {
+        let mut core = started_2v2(cfg());
+        core.on_disconnect(4, 0);
+        core.update(core.config().grace_ms + 1);
+        assert!(core.lobby().seat(4).unwrap().ai_takeover);
+        assert_eq!(core.lobby().ai_driver(), Some(1));
+        core.drain_outbound();
+        let order = SimCommand::Stop { squad_id: 7 };
+        let relay = |player_id| NetMsg::AiCommands { player_id, commands: vec![order.clone()] };
+        core.on_message(2, relay(4), 200);
+        assert!(!errors_to(&core.drain_outbound(), 2).is_empty(), "seat 2 is not the driver");
+        core.on_message(1, relay(3), 200);
+        assert!(!errors_to(&core.drain_outbound(), 1).is_empty(), "seat 3 is still human");
+        core.on_message(1, relay(4), 200);
+        assert!(errors_to(&core.drain_outbound(), 1).is_empty());
+        let bundle = core.seal_tick().expect("tick");
+        let seat4 = bundle.player_commands.iter().find(|(p, _)| *p == 4).expect("seat 4 orders");
+        assert!(seat4.1.contains(&order));
+        // The driver moves on when seat 1 drops.
+        core.on_disconnect(1, 300);
+        assert_eq!(core.lobby().ai_driver(), Some(2));
+    }
+}
+
+#[cfg(test)]
+mod m47_tests {
+    //! Milestone 47: secret Team Pick start positions.
+    use super::*;
+
+    fn cfg() -> SessionConfig {
+        SessionConfig { tick_hz: 0, grace_ms: 100, hash_interval: 4, ..SessionConfig::default() }
+    }
+
+    fn sent_to(out: &[Outbound], conn: ConnId) -> Vec<NetMsg> {
+        out.iter()
+            .filter_map(|o| match o {
+                Outbound::Send { to, msg } if to.contains(&conn) => Some(msg.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn join(core: &mut SessionCore, conn: ConnId) -> PlayerId {
+        core.on_connect(conn, 0);
+        core.on_message(
+            conn,
+            NetMsg::Hello {
+                name: format!("p{conn}"),
+                reconnect_token: None,
+                failover_addr: None,
+                resume: None,
+                spectator: false,
+                client_version: String::new(),
+            },
+            0,
+        );
+        let out = core.drain_outbound();
+        sent_to(&out, conn)
+            .into_iter()
+            .find_map(|m| match m {
+                NetMsg::Welcome { player_id: Some(pid), .. } => Some(pid),
+                _ => None,
+            })
+            .expect("welcome")
+    }
+
+    fn team_picks(out: &[Outbound], conn: ConnId) -> Vec<(u8, Vec<(PlayerId, usize)>)> {
+        sent_to(out, conn)
+            .into_iter()
+            .filter_map(|m| match m {
+                NetMsg::TeamStartPicks { team, picks } => Some((team, picks)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Four seats with Team Pick on: `(conn, seat id, team)` for each.
+    fn lobby() -> (SessionCore, Vec<(ConnId, PlayerId, u8)>) {
+        let mut core = SessionCore::new(cfg(), PrivateEloStore::in_memory());
+        let mut seats = Vec::new();
+        for conn in 1..=4 {
+            let pid = join(&mut core, conn);
+            seats.push((conn, pid, 0));
+        }
+        for s in &mut seats {
+            s.2 = core.lobby().seat(s.1).expect("seat").team;
+        }
+        let rules = poz2_sim::MatchRules::default().with_team_pick();
+        let host = core.lobby().lobby_host.expect("host");
+        let host_conn = seats.iter().find(|s| s.1 == host).expect("host seat").0;
+        core.on_message(host_conn, NetMsg::SetMatchRules { rules }, 1);
+        core.drain_outbound();
+        assert!(core.rules().is_team_pick());
+        (core, seats)
+    }
+
+    #[test]
+    fn start_picks_reach_only_the_pickers_team() {
+        let (mut core, seats) = lobby();
+        let (picker, pid, team) = seats[0];
+        core.on_message(picker, NetMsg::ClaimStartSpot { spot_index: 1 }, 2);
+        let out = core.drain_outbound();
+        for &(conn, _, t) in &seats {
+            let got = team_picks(&out, conn);
+            if t == team {
+                assert_eq!(got, vec![(team, vec![(pid, 1)])], "teammate {conn} sees the pick");
+            } else {
+                assert!(got.is_empty(), "enemy {conn} must never see the pick");
+                assert!(
+                    sent_to(&out, conn).iter().all(|m| !matches!(m, NetMsg::Lobby(l) if !l.rules.team_start_assignments.is_empty())),
+                    "nor through a lobby broadcast"
+                );
+            }
+        }
+        // The lobby the enemy can read carries no picks.
+        assert!(core.lobby().rules.team_start_assignments.is_empty());
+    }
+
+    #[test]
+    fn a_teammate_cannot_take_a_claimed_start_but_the_enemy_can() {
+        let (mut core, seats) = lobby();
+        let (a, _, team) = seats[0];
+        let mate = seats.iter().find(|s| s.2 == team && s.0 != a).expect("teammate").0;
+        let enemy = seats.iter().find(|s| s.2 != team).expect("enemy").0;
+        core.on_message(a, NetMsg::ClaimStartSpot { spot_index: 0 }, 2);
+        core.drain_outbound();
+        core.on_message(mate, NetMsg::ClaimStartSpot { spot_index: 0 }, 3);
+        let out = core.drain_outbound();
+        assert!(sent_to(&out, mate).iter().any(|m| matches!(m, NetMsg::Error { .. })), "clash refused");
+        core.on_message(enemy, NetMsg::ClaimStartSpot { spot_index: 0 }, 4);
+        let out = core.drain_outbound();
+        assert!(sent_to(&out, enemy).iter().all(|m| !matches!(m, NetMsg::Error { .. })), "own side, own picks");
+        core.on_message(enemy, NetMsg::ClaimStartSpot { spot_index: 7 }, 5);
+        let out = core.drain_outbound();
+        assert!(sent_to(&out, enemy).iter().any(|m| matches!(m, NetMsg::Error { .. })), "out of range");
+    }
+
+    #[test]
+    fn match_start_carries_the_finished_picks_as_sim_players() {
+        let (mut core, seats) = lobby();
+        // Each team's second seat (by id) takes start 0, the first takes start 1.
+        for team in 0..2u8 {
+            let mut mine: Vec<_> = seats.iter().filter(|s| s.2 == team).copied().collect();
+            mine.sort_by_key(|s| s.1);
+            core.on_message(mine[0].0, NetMsg::ClaimStartSpot { spot_index: 1 }, 2);
+            core.on_message(mine[1].0, NetMsg::ClaimStartSpot { spot_index: 0 }, 2);
+        }
+        core.drain_outbound();
+        let host = core.lobby().lobby_host.expect("host");
+        let host_conn = seats.iter().find(|s| s.1 == host).expect("host").0;
+        core.on_message(host_conn, NetMsg::ForceStart, 3);
+        let out = core.drain_outbound();
+        let lobby = sent_to(&out, seats[3].0)
+            .into_iter()
+            .find_map(|m| match m {
+                NetMsg::MatchStart { lobby } => Some(lobby),
+                _ => None,
+            })
+            .expect("match start");
+        let mut ids: Vec<PlayerId> = seats.iter().map(|s| s.1).collect();
+        ids.sort_unstable();
+        let a = &lobby.rules.team_start_assignments;
+        assert_eq!(a.len(), 4);
+        for team in 0..2u8 {
+            let mut mine: Vec<_> = seats.iter().filter(|s| s.2 == team).copied().collect();
+            mine.sort_by_key(|s| s.1);
+            let sim = |pid: PlayerId| ids.iter().position(|&p| p == pid).unwrap() as poz2_sim::PlayerId;
+            assert!(a.contains(&(sim(mine[0].1), 1)));
+            assert!(a.contains(&(sim(mine[1].1), 0)));
+        }
+        // Locked once the match runs.
+        core.on_message(seats[0].0, NetMsg::ClaimStartSpot { spot_index: 0 }, 4);
+        assert!(sent_to(&core.drain_outbound(), seats[0].0).iter().any(|m| matches!(m, NetMsg::Error { .. })));
+    }
+
+    #[test]
+    fn picks_are_refused_without_team_pick_and_the_host_cannot_inject_them() {
+        let mut core = SessionCore::new(cfg(), PrivateEloStore::in_memory());
+        let p1 = join(&mut core, 1);
+        join(&mut core, 2);
+        core.drain_outbound();
+        core.on_message(1, NetMsg::ClaimStartSpot { spot_index: 0 }, 1);
+        assert!(sent_to(&core.drain_outbound(), 1).iter().any(|m| matches!(m, NetMsg::Error { .. })));
+        let host = core.lobby().lobby_host.expect("host");
+        let rules = poz2_sim::MatchRules {
+            team_start_assignments: vec![(0, 1)],
+            ..poz2_sim::MatchRules::default().with_team_pick()
+        };
+        let host_conn: ConnId = if host == p1 { 1 } else { 2 };
+        core.on_message(host_conn, NetMsg::SetMatchRules { rules }, 2);
+        assert!(core.rules().team_start_assignments.is_empty(), "host rules carry no picks");
+    }
+}

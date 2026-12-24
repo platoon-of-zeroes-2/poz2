@@ -1,0 +1,17 @@
+[package]
+name = "poz2-version"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Platoon of Zeroes 2 build stamp, lobby build comparison and Ed25519 release signing"
+build = "build.rs"
+
+# Few, pure-Rust dependencies on purpose: a new commit re-runs only this crate's build
+# script, so only the crates that show the version (net, render, cli, web) recompile,
+# never the sim. The signing stack (ed25519-dalek, sha2, getrandom) builds for Linux and
+# for Windows MSVC (`cargo xwin`) without a C compiler.
+[dependencies]
+ed25519-dalek = { version = "3.0", default-features = false, features = ["fast", "zeroize"] }
+getrandom = "0.2"
+sha2 = "0.10"
+zeroize = "1.8"

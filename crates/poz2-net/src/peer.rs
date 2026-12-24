@@ -1,0 +1,810 @@
+//! Session peer: what a game client (or the hosting player) runs against a [`GameServer`].
+//!
+//! [`GamePeer::poll`] never blocks for long: it drains frames the reader thread queued and
+//! advances the reconnect / failover state machine. The game owns the simulation, so the peer
+//! hands it everything sim-shaped as [`PeerEvent`]s and takes back hashes, snapshots and
+//! resync acknowledgements through plain method calls.
+//!
+//! # Failover
+//!
+//! When the host connection drops mid-match the peer tries, in order: the old host once (a
+//! blip on our side reconnects there), then each candidate of the last
+//! [`NetMsg::FailoverRoster`] (lowest `PlayerId` first), giving each
+//! [`PeerConfig::target_timeout`]. When the next candidate is this peer, [`PeerEvent::PromoteRequired`]
+//! asks the game for its world, and [`GamePeer::promote_to_host`] starts a [`GameServer`] on
+//! the listener reserved at join time, seeded with that world, then rejoins it over loopback.
+//! Every surviving peer computes the same order, so they converge on the same host.
+
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use anyhow::Context;
+use poz2_sim::{PlayerId, SimCommand};
+
+use crate::elo::PrivateEloStore;
+use crate::ping::PingMeter;
+use crate::protocol::{
+    FrameBuf, NetMessage, TickBundle, from_payload, pump, to_payload, write_frame,
+};
+use crate::server::GameServer;
+use crate::session::{ServerSeed, SessionConfig};
+use crate::session_proto::{NetMsg, ResumePoint, SessionLobby, SessionPhase};
+
+/// How a peer joins and how it behaves if the host dies.
+#[derive(Debug, Clone)]
+pub struct PeerConfig {
+    pub name: String,
+    pub spectator: bool,
+    /// Token from an earlier [`NetMsg::Welcome`], to reclaim a seat.
+    pub reconnect_token: Option<u64>,
+    /// Where this peer's world stands, so a reconnect can skip the snapshot.
+    pub resume: Option<ResumePoint>,
+    /// Reserve a listener here (e.g. `"0.0.0.0:0"`) and offer to host if the host dies.
+    pub failover_listen: Option<String>,
+    /// Address other peers should dial for that listener (defaults to its local address).
+    pub failover_advertise: Option<String>,
+    /// Server settings used if this peer is promoted (tick rate and hash interval come from
+    /// the running match).
+    pub failover_template: SessionConfig,
+    /// How long to keep trying one failover candidate before moving to the next.
+    pub target_timeout: Duration,
+    /// Milestone 65: the build announced in [`NetMsg::Hello`]; defaults to this binary's
+    /// [`poz2_version::wire_version`].
+    pub client_version: String,
+}
+
+impl Default for PeerConfig {
+    fn default() -> Self {
+        Self {
+            name: "player".to_string(),
+            spectator: false,
+            reconnect_token: None,
+            resume: None,
+            failover_listen: None,
+            failover_advertise: None,
+            failover_template: SessionConfig::default(),
+            target_timeout: Duration::from_secs(3),
+            client_version: poz2_version::wire_version(),
+        }
+    }
+}
+
+/// What [`GamePeer::poll`] reports.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant, reason = "Net carries every server frame; boxing it would add an allocation per frame")]
+pub enum PeerEvent {
+    /// A server frame, passed through unchanged.
+    Net(NetMsg),
+    /// The host connection dropped mid-match; failover started. `elected` is the first
+    /// roster candidate (`None` when nobody offered to host).
+    HostLost { elected: Option<PlayerId> },
+    /// This peer is the next failover host: call [`GamePeer::promote_to_host`] with the
+    /// world at `tick` (the last tick this peer applied).
+    PromoteRequired { tick: u64 },
+    /// Hosting now on `addr`.
+    Promoted { addr: SocketAddr },
+    /// Connected to a host again (old host or failover host); a Welcome follows.
+    Reconnected { addr: String },
+    /// Gone for good (not in a match, or no candidate answered).
+    Disconnected { reason: String },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Target {
+    OldHost(String),
+    Peer(PlayerId, String),
+    Me,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum FoPhase {
+    Dialing,
+    /// Connected; waiting this long for a Welcome before trying the next candidate.
+    AwaitWelcome(Instant, Duration),
+    AwaitPromotion,
+}
+
+#[derive(Debug, Clone)]
+struct Failover {
+    targets: Vec<Target>,
+    index: usize,
+    started: Instant,
+    next_attempt: Instant,
+    phase: FoPhase,
+}
+
+struct Link {
+    writer: TcpStream,
+    rx: Receiver<NetMsg>,
+    alive: std::sync::Arc<AtomicBool>,
+    stop: std::sync::Arc<AtomicBool>,
+    ping: std::sync::Arc<PingMeter>,
+    reader: Option<JoinHandle<()>>,
+}
+
+impl Link {
+    fn open(addr: &str, timeout: Duration) -> anyhow::Result<Self> {
+        let mut last = None;
+        let mut stream = None;
+        for sockaddr in addr
+            .to_socket_addrs()
+            .with_context(|| format!("resolve {addr}"))?
+        {
+            match TcpStream::connect_timeout(&sockaddr, timeout) {
+                Ok(s) => {
+                    stream = Some(s);
+                    break;
+                }
+                Err(err) => last = Some(err),
+            }
+        }
+        let stream = match (stream, last) {
+            (Some(stream), _) => stream,
+            (None, Some(err)) => return Err(err).with_context(|| format!("connect {addr}")),
+            (None, None) => anyhow::bail!("no address resolved for {addr}"),
+        };
+        stream.set_nodelay(true).context("tcp nodelay")?;
+        stream
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .context("write timeout")?;
+        let mut reader = stream.try_clone().context("clone socket")?;
+        reader
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .context("read timeout")?;
+        let (tx, rx) = mpsc::channel();
+        let alive = std::sync::Arc::new(AtomicBool::new(true));
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let ping = std::sync::Arc::new(PingMeter::default());
+        let (thread_alive, thread_stop, thread_ping) = (alive.clone(), stop.clone(), ping.clone());
+        let handle = thread::Builder::new()
+            .name("coh2-peer-read".to_string())
+            .spawn(move || {
+                let mut dec = FrameBuf::new();
+                'read: while !thread_stop.load(Ordering::SeqCst) {
+                    match pump(&mut reader, &mut dec) {
+                        Ok(None) | Err(_) => break,
+                        Ok(Some(frames)) => {
+                            for frame in frames {
+                                match from_payload(&frame) {
+                                    Ok(NetMessage::Session(NetMsg::Pong { seq }))
+                                        if thread_ping.pong(seq, Instant::now()) => {}
+                                    Ok(NetMessage::Session(msg)) => {
+                                        if tx.send(msg).is_err() {
+                                            break 'read;
+                                        }
+                                    }
+                                    Ok(_) => {}
+                                    Err(_) => break 'read,
+                                }
+                            }
+                        }
+                    }
+                }
+                thread_alive.store(false, Ordering::SeqCst);
+            })
+            .context("spawn peer reader")?;
+        Ok(Self {
+            writer: stream,
+            rx,
+            alive,
+            stop,
+            ping,
+            reader: Some(handle),
+        })
+    }
+
+    fn send(&mut self, msg: NetMsg) -> anyhow::Result<()> {
+        let payload = to_payload(&NetMessage::Session(msg))?;
+        if let Err(err) = write_frame(&mut self.writer, &payload) {
+            self.alive.store(false, Ordering::SeqCst);
+            return Err(err).context("send to host");
+        }
+        Ok(())
+    }
+
+    fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = self.writer.shutdown(Shutdown::Both);
+        if let Some(handle) = self.reader.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// `0.0.0.0:p` → `127.0.0.1:p` (and `[::]` → `[::1]`) so a host can dial its own listener.
+fn dialable(addr: SocketAddr) -> String {
+    if addr.ip().is_unspecified() {
+        let ip: std::net::IpAddr = if addr.is_ipv4() {
+            std::net::Ipv4Addr::LOCALHOST.into()
+        } else {
+            std::net::Ipv6Addr::LOCALHOST.into()
+        };
+        SocketAddr::new(ip, addr.port()).to_string()
+    } else {
+        addr.to_string()
+    }
+}
+
+const DIAL_TIMEOUT: Duration = Duration::from_millis(250);
+const RETRY_EVERY: Duration = Duration::from_millis(100);
+const OLD_HOST_WELCOME: Duration = Duration::from_millis(400);
+
+/// One player's (or spectator's) connection to the session host.
+///
+/// Dropping a peer that hosts (see [`GamePeer::host`] and [`GamePeer::promote_to_host`]) also
+/// stops its server.
+pub struct GamePeer {
+    cfg: PeerConfig,
+    link: Option<Link>,
+    host_addr: String,
+    session_id: Option<u64>,
+    player_id: Option<PlayerId>,
+    token: Option<u64>,
+    lobby: Option<SessionLobby>,
+    roster: Vec<(PlayerId, String)>,
+    digests: Vec<(PlayerId, u64)>,
+    history: Vec<TickBundle>,
+    last_applied: Option<ResumePoint>,
+    listener: Option<TcpListener>,
+    advertise: Option<String>,
+    failover: Option<Failover>,
+    closed: bool,
+    queued: Vec<PeerEvent>,
+    hosted: Option<GameServer>,
+}
+
+impl GamePeer {
+    /// Dial `addr` and send [`NetMsg::Hello`].
+    pub fn connect(addr: &str, cfg: PeerConfig) -> anyhow::Result<Self> {
+        let (listener, advertise) = match &cfg.failover_listen {
+            Some(bind) => {
+                let listener = TcpListener::bind(bind)
+                    .with_context(|| format!("reserve failover listener {bind}"))?;
+                let local = listener.local_addr().context("failover listener address")?;
+                let advertise = cfg
+                    .failover_advertise
+                    .clone()
+                    .unwrap_or_else(|| local.to_string());
+                (Some(listener), Some(advertise))
+            }
+            None => (None, None),
+        };
+        let mut peer = Self {
+            token: cfg.reconnect_token,
+            last_applied: cfg.resume,
+            cfg,
+            link: None,
+            host_addr: addr.to_string(),
+            session_id: None,
+            player_id: None,
+            lobby: None,
+            roster: Vec::new(),
+            digests: Vec::new(),
+            history: Vec::new(),
+            listener,
+            advertise,
+            failover: None,
+            closed: false,
+            queued: Vec::new(),
+            hosted: None,
+        };
+        peer.link = Some(Link::open(addr, Duration::from_secs(5))?);
+        peer.hello()?;
+        Ok(peer)
+    }
+
+    /// Client-host fallback: start a [`GameServer`] on `bind` and join it as its first
+    /// player (seat 1, lobby host, never a failover candidate).
+    ///
+    /// BUG-016: with `session.data_dir` set and an in-memory `elo`, the server rates from
+    /// that directory's `elo.json` (loaded now, saved after every rated match), so a
+    /// friend group's ratings outlive the game night.
+    pub fn host(
+        bind: &str,
+        mut session: SessionConfig,
+        elo: PrivateEloStore,
+        cfg: PeerConfig,
+    ) -> anyhow::Result<Self> {
+        session.host_player = Some(1);
+        let elo = match (&session.data_dir, elo.path()) {
+            (Some(dir), None) => PrivateEloStore::load_in(dir)?,
+            _ => elo,
+        };
+        let server = GameServer::bind(bind, session, elo)?;
+        let addr = dialable(server.local_addr());
+        let mut peer = Self::connect(&addr, cfg)?;
+        peer.hosted = Some(server);
+        Ok(peer)
+    }
+
+    /// Drain server frames and advance reconnect / failover. Never blocks for long.
+    pub fn poll(&mut self) -> Vec<PeerEvent> {
+        let mut events = std::mem::take(&mut self.queued);
+        self.drain(&mut events);
+        let dead = self.link.as_ref().is_some_and(|link| !link.is_alive());
+        if dead {
+            self.drain(&mut events);
+            self.link = None;
+            if let Some(fo) = self.failover.as_mut() {
+                // The candidate we were waiting on hung up: try the next one.
+                fo.index += 1;
+                fo.phase = FoPhase::Dialing;
+                fo.started = Instant::now();
+                fo.next_attempt = fo.started;
+            } else if !self.closed {
+                if self.in_match() && self.player_id.is_some() {
+                    let elected = self.start_failover();
+                    events.push(PeerEvent::HostLost { elected });
+                } else {
+                    events.push(PeerEvent::Disconnected {
+                        reason: "host connection closed".to_string(),
+                    });
+                }
+            }
+        }
+        self.drive_failover(&mut events);
+        if let Some(link) = self.link.as_mut().filter(|link| link.is_alive())
+            && let Some(seq) = link.ping.due(Instant::now())
+        {
+            let _ = link.send(NetMsg::Ping { seq });
+        }
+        events
+    }
+
+    /// Round trip to the current host in milliseconds. `None` while disconnected and until
+    /// the first answer.
+    pub fn ping_ms(&self) -> Option<u32> {
+        self.link.as_ref().filter(|link| link.is_alive())?.ping.ms(Instant::now())
+    }
+
+    pub fn send(&mut self, msg: NetMsg) -> anyhow::Result<()> {
+        match self.link.as_mut() {
+            Some(link) => link.send(msg),
+            None => anyhow::bail!("not connected to a host"),
+        }
+    }
+
+    pub fn send_commands(&mut self, commands: Vec<SimCommand>) -> anyhow::Result<()> {
+        self.send(NetMsg::Commands { commands })
+    }
+
+    /// Record the world hash after applying `tick`; sent to the host every
+    /// `hash_interval` ticks.
+    pub fn report_hash(&mut self, tick: u64, hash: u64) {
+        self.last_applied = Some(ResumePoint {
+            tick,
+            state_hash: hash,
+        });
+        let interval = self
+            .lobby
+            .as_ref()
+            .map_or(8, |lobby| lobby.hash_interval.max(1));
+        if self.player_id.is_some() && tick > 0 && tick.is_multiple_of(interval) {
+            let _ = self.send(NetMsg::StateHash { tick, hash });
+        }
+    }
+
+    /// Answer a [`NetMsg::SnapshotRequest`] with the world at `tick`.
+    pub fn provide_snapshot(&mut self, tick: u64, state_hash: u64, snapshot_bytes: Vec<u8>) {
+        let _ = self.send(NetMsg::SnapshotOffer {
+            tick,
+            state_hash,
+            snapshot_bytes,
+        });
+    }
+
+    /// After loading a [`NetMsg::ResyncSnapshot`] and its catch-up: the world is at `tick`
+    /// with `state_hash`; `ok` says whether the snapshot's own hash checked out.
+    pub fn ack_resync(&mut self, tick: u64, state_hash: u64, ok: bool) {
+        self.last_applied = Some(ResumePoint { tick, state_hash });
+        let _ = self.send(NetMsg::ResyncAck {
+            tick,
+            state_hash,
+            ok,
+        });
+    }
+
+    /// Become the failover host with this peer's world (answer to
+    /// [`PeerEvent::PromoteRequired`]). Returns the address the new server listens on.
+    pub fn promote_to_host(
+        &mut self,
+        tick: u64,
+        state_hash: u64,
+        snapshot_bytes: Vec<u8>,
+    ) -> anyhow::Result<SocketAddr> {
+        let awaiting = self
+            .failover
+            .as_ref()
+            .is_some_and(|fo| fo.phase == FoPhase::AwaitPromotion);
+        if !awaiting {
+            anyhow::bail!("no promotion was requested");
+        }
+        let result = self.try_promote(tick, state_hash, snapshot_bytes);
+        if result.is_err()
+            && let Some(fo) = self.failover.as_mut()
+        {
+            fo.index += 1;
+            fo.phase = FoPhase::Dialing;
+            fo.started = Instant::now();
+            fo.next_attempt = fo.started;
+        }
+        result
+    }
+
+    fn try_promote(
+        &mut self,
+        tick: u64,
+        state_hash: u64,
+        snapshot_bytes: Vec<u8>,
+    ) -> anyhow::Result<SocketAddr> {
+        let lobby = self.lobby.clone().context("no lobby to carry on")?;
+        let listener = self
+            .listener
+            .take()
+            .context("no failover listener reserved")?;
+        let mut session = self.cfg.failover_template.clone();
+        session.host_player = self.player_id;
+        let elo = match &session.data_dir {
+            Some(dir) => PrivateEloStore::load_in(dir)?,
+            None => PrivateEloStore::in_memory(),
+        };
+        let seed = ServerSeed {
+            lobby,
+            seat_digests: self.digests.clone(),
+            tick,
+            state_hash,
+            snapshot_bytes,
+            history: self
+                .history
+                .iter()
+                .filter(|bundle| bundle.tick <= tick)
+                .cloned()
+                .collect(),
+        };
+        let server = GameServer::from_listener(listener, session, elo, Some(seed))?;
+        let addr = server.local_addr();
+        let dial = dialable(addr);
+        self.hosted = Some(server);
+        self.advertise = None;
+        self.last_applied = Some(ResumePoint { tick, state_hash });
+        self.link = Some(Link::open(&dial, Duration::from_secs(2))?);
+        self.host_addr = dial;
+        self.failover = None;
+        self.hello()?;
+        self.queued.push(PeerEvent::Promoted { addr });
+        Ok(addr)
+    }
+
+    /// Leave on purpose (no failover).
+    pub fn close(&mut self) {
+        self.closed = true;
+        self.failover = None;
+        self.link = None;
+    }
+
+    pub fn player_id(&self) -> Option<PlayerId> {
+        self.player_id
+    }
+
+    pub fn session_id(&self) -> Option<u64> {
+        self.session_id
+    }
+
+    pub fn reconnect_token(&self) -> Option<u64> {
+        self.token
+    }
+
+    pub fn lobby(&self) -> Option<&SessionLobby> {
+        self.lobby.as_ref()
+    }
+
+    pub fn roster(&self) -> &[(PlayerId, String)] {
+        &self.roster
+    }
+
+    pub fn host_addr(&self) -> &str {
+        &self.host_addr
+    }
+
+    /// Address offered to the roster, while this peer can still be promoted.
+    pub fn failover_addr(&self) -> Option<&str> {
+        self.advertise.as_deref()
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.link.as_ref().is_some_and(Link::is_alive)
+    }
+
+    pub fn is_failing_over(&self) -> bool {
+        self.failover.is_some()
+    }
+
+    /// The server this peer runs (client-host fallback or after promotion).
+    pub fn hosted(&self) -> Option<&GameServer> {
+        self.hosted.as_ref()
+    }
+
+    /// Bundles received this match.
+    pub fn history(&self) -> &[TickBundle] {
+        &self.history
+    }
+
+    pub fn last_applied(&self) -> Option<ResumePoint> {
+        self.last_applied
+    }
+
+    fn in_match(&self) -> bool {
+        self.lobby
+            .as_ref()
+            .is_some_and(|lobby| lobby.phase == SessionPhase::InMatch)
+    }
+
+    fn hello(&mut self) -> anyhow::Result<()> {
+        let msg = NetMsg::Hello {
+            name: self.cfg.name.clone(),
+            reconnect_token: self.token,
+            failover_addr: if self.listener.is_some() {
+                self.advertise.clone()
+            } else {
+                None
+            },
+            // Before the first Welcome this is the caller's own resume point.
+            resume: if self.in_match() || self.lobby.is_none() {
+                self.last_applied
+            } else {
+                None
+            },
+            spectator: self.cfg.spectator,
+            client_version: self.cfg.client_version.clone(),
+        };
+        self.send(msg)
+    }
+
+    fn drain(&mut self, events: &mut Vec<PeerEvent>) {
+        while let Some(msg) = self.link.as_ref().and_then(|link| link.rx.try_recv().ok()) {
+            if self.is_foreign_welcome(&msg) {
+                // Some other session answered on that address: not our host.
+                self.link = None;
+                if let Some(fo) = self.failover.as_mut() {
+                    fo.index += 1;
+                    fo.phase = FoPhase::Dialing;
+                    fo.started = Instant::now();
+                    fo.next_attempt = fo.started;
+                }
+                break;
+            }
+            self.observe(&msg);
+            events.push(PeerEvent::Net(msg));
+        }
+    }
+
+    fn is_foreign_welcome(&self, msg: &NetMsg) -> bool {
+        match (msg, self.session_id) {
+            (NetMsg::Welcome { session_id, .. }, Some(ours)) => {
+                self.failover.is_some() && *session_id != ours
+            }
+            _ => false,
+        }
+    }
+
+    fn observe(&mut self, msg: &NetMsg) {
+        match msg {
+            NetMsg::Welcome {
+                session_id,
+                player_id,
+                reconnect_token,
+                lobby,
+            } => {
+                self.session_id = Some(*session_id);
+                self.player_id = *player_id;
+                if player_id.is_some() {
+                    self.token = Some(*reconnect_token);
+                }
+                self.lobby = Some(lobby.clone());
+                self.failover = None;
+            }
+            NetMsg::Lobby(lobby) => self.lobby = Some(lobby.clone()),
+            NetMsg::MatchStart { lobby } => {
+                self.lobby = Some(lobby.clone());
+                self.history.clear();
+                self.last_applied = None;
+            }
+            NetMsg::Rematch { lobby, .. } => self.lobby = Some(lobby.clone()),
+            NetMsg::FailoverRoster {
+                peers,
+                seat_digests,
+                ..
+            } => {
+                self.roster.clone_from(peers);
+                self.digests.clone_from(seat_digests);
+            }
+            NetMsg::Tick(bundle) => self.remember(bundle),
+            NetMsg::ResyncSnapshot { catch_up, .. } => {
+                for bundle in catch_up {
+                    self.remember(bundle);
+                }
+            }
+            NetMsg::SeatStatus {
+                player_id,
+                status,
+                ai_takeover,
+            } => {
+                if let Some(seat) = self
+                    .lobby
+                    .as_mut()
+                    .and_then(|lobby| lobby.seats.iter_mut().find(|s| s.player_id == *player_id))
+                {
+                    seat.status = *status;
+                    seat.ai_takeover = *ai_takeover;
+                }
+            }
+            NetMsg::TacticalPause { paused, .. } => {
+                if let Some(lobby) = self.lobby.as_mut() {
+                    lobby.paused = *paused;
+                }
+            }
+            NetMsg::MatchFinished { .. } => {
+                if let Some(lobby) = self.lobby.as_mut() {
+                    lobby.phase = SessionPhase::Finished;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn remember(&mut self, bundle: &TickBundle) {
+        if self
+            .history
+            .last()
+            .is_none_or(|last| bundle.tick > last.tick)
+        {
+            self.history.push(bundle.clone());
+        }
+    }
+
+    fn start_failover(&mut self) -> Option<PlayerId> {
+        let mut targets = vec![Target::OldHost(self.host_addr.clone())];
+        for (pid, addr) in &self.roster {
+            if Some(*pid) == self.player_id {
+                if self.listener.is_some() {
+                    targets.push(Target::Me);
+                }
+            } else {
+                targets.push(Target::Peer(*pid, addr.clone()));
+            }
+        }
+        let now = Instant::now();
+        self.failover = Some(Failover {
+            targets,
+            index: 0,
+            started: now,
+            next_attempt: now,
+            phase: FoPhase::Dialing,
+        });
+        self.roster.first().map(|(pid, _)| *pid)
+    }
+
+    fn drive_failover(&mut self, events: &mut Vec<PeerEvent>) {
+        loop {
+            let now = Instant::now();
+            let target_timeout = self.cfg.target_timeout;
+            let Some(fo) = self.failover.as_mut() else {
+                return;
+            };
+            match fo.phase {
+                FoPhase::AwaitPromotion => return,
+                FoPhase::AwaitWelcome(since, budget) => {
+                    if now.duration_since(since) < budget {
+                        return;
+                    }
+                    // Connected but nobody answered (a candidate that never promoted).
+                    fo.index += 1;
+                    fo.phase = FoPhase::Dialing;
+                    fo.started = now;
+                    fo.next_attempt = now;
+                    self.link = None;
+                    continue;
+                }
+                FoPhase::Dialing => {}
+            }
+            let Some(target) = fo.targets.get(fo.index).cloned() else {
+                self.failover = None;
+                events.push(PeerEvent::Disconnected {
+                    reason: "no failover host answered".to_string(),
+                });
+                return;
+            };
+            let (addr, budget, welcome_budget) = match target {
+                Target::Me => {
+                    fo.phase = FoPhase::AwaitPromotion;
+                    let tick = self.last_applied.map_or(0, |point| point.tick);
+                    events.push(PeerEvent::PromoteRequired { tick });
+                    return;
+                }
+                // One quick try: a live old host welcomes at once, and anything slower (a
+                // half-dead host, or a stranger that reused its port) must not delay the
+                // elected candidate past everyone else's patience.
+                Target::OldHost(addr) => {
+                    (addr, Duration::ZERO, OLD_HOST_WELCOME.min(target_timeout))
+                }
+                Target::Peer(_, addr) => (addr, target_timeout, target_timeout),
+            };
+            if now < fo.next_attempt {
+                return;
+            }
+            match Link::open(&addr, DIAL_TIMEOUT) {
+                Ok(link) => {
+                    fo.phase = FoPhase::AwaitWelcome(now, welcome_budget);
+                    self.link = Some(link);
+                    self.host_addr.clone_from(&addr);
+                    if self.hello().is_err() {
+                        self.link = None;
+                        if let Some(fo) = self.failover.as_mut() {
+                            fo.index += 1;
+                            fo.phase = FoPhase::Dialing;
+                            fo.started = now;
+                            fo.next_attempt = now;
+                        }
+                        continue;
+                    }
+                    events.push(PeerEvent::Reconnected { addr });
+                    return;
+                }
+                Err(_) => {
+                    if now.duration_since(fo.started) >= budget {
+                        fo.index += 1;
+                        fo.started = now;
+                        fo.next_attempt = now;
+                        continue;
+                    }
+                    fo.next_attempt = now + RETRY_EVERY;
+                    return;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// BUG-016: `GamePeer::host` with a data directory rates from its `elo.json`.
+    #[test]
+    fn self_host_loads_its_elo_from_the_data_dir() {
+        let dir = std::env::temp_dir().join(format!("poz2-net-peer-elo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        PrivateEloStore::load_in(&dir).unwrap().set_rating("JD", 1234.0).unwrap();
+        let session = SessionConfig {
+            tick_hz: 0,
+            data_dir: Some(dir.clone()),
+            ..SessionConfig::default()
+        };
+        let cfg = PeerConfig {
+            name: "JD".to_string(),
+            ..PeerConfig::default()
+        };
+        let mut peer = GamePeer::host("127.0.0.1:0", session, PrivateEloStore::in_memory(), cfg).unwrap();
+        let elo = peer.hosted().expect("hosting").elo();
+        assert_eq!(elo.path(), Some(dir.join("elo.json").as_path()));
+        assert_eq!(elo.rating("JD"), Some(1234.0));
+        peer.close();
+        drop(peer);
+        // Without a data directory the self-host stays in memory, as before.
+        let cfg = PeerConfig::default();
+        let session = SessionConfig { tick_hz: 0, ..SessionConfig::default() };
+        let peer = GamePeer::host("127.0.0.1:0", session, PrivateEloStore::in_memory(), cfg).unwrap();
+        assert!(peer.hosted().unwrap().elo().path().is_none());
+        drop(peer);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -1,0 +1,389 @@
+//! Milestone 78 (BUG-441 and BUG-442): the match directory and matchmaker wire protocol.
+//!
+//! A `poz2-server` runs a small matchmaker beside its session port (by default the session
+//! port plus one, see [`matchmaker_addr_for`]). Clients speak [`DirectoryMsg`] to it inside
+//! the usual length-prefixed JSON frames ([`crate::NetMessage::Directory`]) to:
+//!
+//! - list the server's matches ([`MatchListing`]: room, title, host, map, mode, seats,
+//!   build, Open / In-Game), which the **Browse Matches** modal filters with
+//!   [`BrowserFilter`];
+//! - wait in the automatch queues and receive [`DirectoryMsg::MatchFound`];
+//! - read the Rank 1-20 leaderboards and their own standings.
+//!
+//! A **community directory** ([`CommunityDirectory`]) is an optional JSON file or URL that
+//! lists servers to query. The default is empty: no server, domain or address is built in.
+
+use serde::{Deserialize, Serialize};
+
+use crate::automatch::{AutomatchRequest, QueueStatus};
+use crate::draft::TeamSize;
+use crate::ladder::{LadderChange, LadderStanding};
+use crate::session_proto::{SessionLobby, SessionPhase};
+
+/// Schema id of a community directory file.
+pub const DIRECTORY_SCHEMA: &str = "poz2.directory.v1";
+
+/// Default session port of `poz2-server`.
+pub const DEFAULT_SESSION_PORT: u16 = 7777;
+
+/// Whether a listed match can be joined.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MatchStatus {
+    /// In its lobby with a free seat.
+    Open,
+    /// In its lobby, every seat taken.
+    Full,
+    /// Drafting or playing.
+    InGame,
+    Finished,
+}
+
+impl MatchStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Open => "Open",
+            Self::Full => "Full",
+            Self::InGame => "In-Game",
+            Self::Finished => "Finished",
+        }
+    }
+}
+
+/// Custom lobby or a match the automatcher made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MatchKind {
+    Custom,
+    Automatch,
+}
+
+/// One match a server lists.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MatchListing {
+    /// Session id in hex.
+    pub room_id: String,
+    pub title: String,
+    /// The lobby host's name (or the server's name when nobody hosts yet).
+    pub host_name: String,
+    /// Scenario stem, empty while the map is still to be drafted.
+    pub map: String,
+    /// `"1v1"` to `"4v4"`.
+    pub mode: String,
+    pub filled: u32,
+    pub max: u32,
+    #[serde(default)]
+    pub spectators: u32,
+    /// The server build ([`poz2_version::wire_version`]).
+    pub version: String,
+    pub status: MatchStatus,
+    pub kind: MatchKind,
+    /// The session port to join on the same host.
+    pub port: u16,
+}
+
+impl MatchListing {
+    /// The listing for a session lobby.
+    pub fn from_lobby(lobby: &SessionLobby, title: &str, server_name: &str, port: u16, kind: MatchKind) -> Self {
+        let filled = lobby.occupied().count() as u32;
+        let max = lobby.seats.len() as u32;
+        let status = match lobby.phase {
+            SessionPhase::Lobby if filled < max => MatchStatus::Open,
+            SessionPhase::Lobby => MatchStatus::Full,
+            SessionPhase::Drafting | SessionPhase::InMatch => MatchStatus::InGame,
+            SessionPhase::Finished => MatchStatus::Finished,
+        };
+        let host_name = lobby
+            .lobby_host
+            .and_then(|id| lobby.seat(id))
+            .map(|seat| seat.name.clone())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| server_name.to_string());
+        Self {
+            room_id: format!("{:016x}", lobby.session_id),
+            title: title.to_string(),
+            host_name,
+            map: lobby.map.clone().unwrap_or_default(),
+            mode: lobby.team_size.label().to_string(),
+            filled,
+            max,
+            spectators: lobby.spectators.len() as u32,
+            version: poz2_version::wire_version(),
+            status,
+            kind,
+            port,
+        }
+    }
+
+    pub fn team_size(&self) -> Option<TeamSize> {
+        TeamSize::parse(&self.mode)
+    }
+
+    /// Whether a client on `local_wire` can play in it.
+    pub fn compatible_with(&self, local_wire: &str) -> bool {
+        poz2_version::builds_match(&self.version, local_wire)
+    }
+
+    /// Whether the Join button applies (open custom lobby).
+    pub fn joinable(&self) -> bool {
+        self.kind == MatchKind::Custom && self.status == MatchStatus::Open
+    }
+}
+
+/// What a server says about itself with its list.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ServerInfo {
+    pub name: String,
+    pub version: String,
+    /// Players waiting per automatch queue (`"1v1"` to `"4v4"`).
+    #[serde(default)]
+    pub queued: Vec<(String, u32)>,
+}
+
+/// Matchmaker messages (both directions).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[allow(clippy::large_enum_variant, reason = "wire envelope, built once per frame")]
+pub enum DirectoryMsg {
+    /// C→S. List the server's matches.
+    ListMatches,
+    /// C→S. Join (or re-join with new choices) an automatch queue.
+    QueueAutomatch(AutomatchRequest),
+    /// C→S. Leave the queue.
+    CancelAutomatch,
+    /// C→S. Top of a board; `faction` `None` is every army.
+    Leaderboard {
+        mode: TeamSize,
+        #[serde(default)]
+        faction: Option<String>,
+        limit: u32,
+    },
+    /// C→S. Every ladder row of `name`.
+    Standings { name: String },
+    /// C→S / S→C. Round trip for the ping column.
+    Ping { seq: u32 },
+    Pong { seq: u32 },
+    /// S→C.
+    MatchList { server: ServerInfo, matches: Vec<MatchListing> },
+    /// S→C. Where the player stands in the queue (sent on join and every second).
+    Queued(QueueStatus),
+    /// S→C. The player left the queue.
+    QueueLeft,
+    /// S→C. The automatcher made a match: join session `port` on this host.
+    MatchFound {
+        room_id: String,
+        mode: TeamSize,
+        map: String,
+        port: u16,
+        team: u8,
+        /// `(name, faction)` per team.
+        roster: [Vec<(String, String)>; 2],
+        /// Each team's mean ladder Elo when matched.
+        team_elo: [f64; 2],
+    },
+    /// S→C.
+    LeaderboardRows {
+        mode: TeamSize,
+        #[serde(default)]
+        faction: Option<String>,
+        rows: Vec<LadderStanding>,
+    },
+    /// S→C.
+    StandingsRows { name: String, rows: Vec<LadderStanding> },
+    /// S→C. A finished automatch moved these ladder rows (each player gets their own).
+    LadderUpdate(Vec<LadderChange>),
+    /// S→C.
+    Error { message: String },
+}
+
+/// One server in a community directory.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CommunityServer {
+    pub name: String,
+    /// The matchmaker `host:port` (`host` alone means the session port plus one, 7778).
+    pub address: String,
+    #[serde(default)]
+    pub region: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+impl CommunityServer {
+    /// The matchmaker address to dial.
+    pub fn matchmaker_addr(&self) -> String {
+        normalize_matchmaker_addr(&self.address)
+    }
+}
+
+/// An optional list of community servers (a local file or a URL the player configures).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct CommunityDirectory {
+    #[serde(default)]
+    pub schema: String,
+    #[serde(default)]
+    pub servers: Vec<CommunityServer>,
+}
+
+impl CommunityDirectory {
+    /// Parse a directory file. Entries with no address are dropped; duplicates collapse.
+    pub fn parse(text: &str) -> anyhow::Result<Self> {
+        let mut dir: CommunityDirectory = serde_json::from_str(text)?;
+        if !dir.schema.is_empty() && dir.schema != DIRECTORY_SCHEMA {
+            anyhow::bail!("directory schema {} is not {DIRECTORY_SCHEMA}", dir.schema);
+        }
+        dir.schema = DIRECTORY_SCHEMA.to_string();
+        let mut seen = std::collections::BTreeSet::new();
+        dir.servers.retain(|s| {
+            let addr = s.address.trim().to_ascii_lowercase();
+            !addr.is_empty() && seen.insert(addr)
+        });
+        for s in &mut dir.servers {
+            s.name = s.name.trim().chars().take(48).collect();
+            if s.name.is_empty() {
+                s.name = s.address.clone();
+            }
+        }
+        Ok(dir)
+    }
+}
+
+/// The matchmaker for a session server at `session_addr` (`host:port` or `host`): the
+/// same host, port plus one.
+pub fn matchmaker_addr_for(session_addr: &str) -> String {
+    let (host, port) = split_host_port(session_addr, DEFAULT_SESSION_PORT);
+    join_host_port(&host, port.saturating_add(1))
+}
+
+/// A matchmaker address as typed: `host` alone gets port 7778.
+pub fn normalize_matchmaker_addr(addr: &str) -> String {
+    let (host, port) = split_host_port(addr, DEFAULT_SESSION_PORT + 1);
+    join_host_port(&host, port)
+}
+
+/// `host:port` of a session `port` on the host of `matchmaker_addr`.
+pub fn session_addr_on(matchmaker_addr: &str, port: u16) -> String {
+    let (host, _) = split_host_port(matchmaker_addr, DEFAULT_SESSION_PORT + 1);
+    join_host_port(&host, port)
+}
+
+/// Split `host:port`, `[v6]:port`, `host` or `v6` (no port), with `default` when absent.
+pub fn split_host_port(addr: &str, default: u16) -> (String, u16) {
+    let addr = addr.trim();
+    if let Some(rest) = addr.strip_prefix('[')
+        && let Some((host, tail)) = rest.split_once(']')
+    {
+        let port = tail.strip_prefix(':').and_then(|p| p.parse().ok()).unwrap_or(default);
+        return (host.to_string(), port);
+    }
+    match addr.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') => (host.to_string(), port.parse().unwrap_or(default)),
+        _ => (addr.to_string(), default),
+    }
+}
+
+fn join_host_port(host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+/// The Browse Matches filters.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct BrowserFilter {
+    /// `None` is All.
+    pub mode: Option<TeamSize>,
+    /// Matched against the title, map, host name and room id, without case.
+    pub search: String,
+    pub open_only: bool,
+}
+
+impl BrowserFilter {
+    pub fn accepts(&self, listing: &MatchListing) -> bool {
+        if let Some(mode) = self.mode
+            && listing.mode != mode.label()
+        {
+            return false;
+        }
+        if self.open_only && listing.status != MatchStatus::Open {
+            return false;
+        }
+        let needle = self.search.trim().to_lowercase();
+        needle.is_empty()
+            || [&listing.title, &listing.map, &listing.host_name, &listing.room_id]
+                .iter()
+                .any(|field| field.to_lowercase().contains(&needle))
+            || listing.map.replace('_', " ").to_lowercase().contains(&needle)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn listing(title: &str, map: &str, mode: &str, status: MatchStatus) -> MatchListing {
+        MatchListing {
+            room_id: "00000000000000aa".into(),
+            title: title.into(),
+            host_name: "Host".into(),
+            map: map.into(),
+            mode: mode.into(),
+            filled: 1,
+            max: 2,
+            spectators: 0,
+            version: poz2_version::wire_version(),
+            status,
+            kind: MatchKind::Custom,
+            port: 7777,
+        }
+    }
+
+    #[test]
+    fn m78_browser_filters_by_mode_search_and_open_only() {
+        let rows = [
+            listing("Friday night", "4p_semois", "1v1", MatchStatus::Open),
+            listing("Tank fest", "8p_la_gleize", "4v4", MatchStatus::InGame),
+            listing("Casual", "4p_rails_and_metal", "2v2", MatchStatus::Open),
+        ];
+        let count = |f: &BrowserFilter| rows.iter().filter(|r| f.accepts(r)).count();
+        assert_eq!(count(&BrowserFilter::default()), 3);
+        assert_eq!(count(&BrowserFilter { mode: Some(TeamSize::FourVFour), ..Default::default() }), 1);
+        assert_eq!(count(&BrowserFilter { open_only: true, ..Default::default() }), 2);
+        assert_eq!(count(&BrowserFilter { search: "SEMOIS".into(), ..Default::default() }), 1);
+        assert_eq!(count(&BrowserFilter { search: "tank".into(), ..Default::default() }), 1);
+        assert_eq!(
+            count(&BrowserFilter { search: "tank".into(), open_only: true, ..Default::default() }),
+            0
+        );
+        assert!(rows[0].joinable() && !rows[1].joinable());
+        assert!(rows[0].compatible_with(&poz2_version::wire_version()));
+        assert!(!rows[0].compatible_with("0.1.0+deadbee"));
+    }
+
+    #[test]
+    fn m78_community_directory_parses_and_defaults_are_empty() {
+        assert!(CommunityDirectory::default().servers.is_empty(), "no built-in servers");
+        let dir = CommunityDirectory::parse(
+            r#"{"schema":"poz2.directory.v1","servers":[
+                {"name":"EU community","address":"play.example.invalid","region":"EU"},
+                {"name":"dup","address":"PLAY.example.invalid"},
+                {"name":"","address":"10.0.0.5:9000"},
+                {"name":"blank","address":"  "}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(dir.servers.len(), 2);
+        assert_eq!(dir.servers[0].matchmaker_addr(), "play.example.invalid:7778");
+        assert_eq!(dir.servers[1].name, "10.0.0.5:9000");
+        assert_eq!(dir.servers[1].matchmaker_addr(), "10.0.0.5:9000");
+        assert!(CommunityDirectory::parse(r#"{"schema":"other.v9","servers":[]}"#).is_err());
+        assert!(CommunityDirectory::parse("not json").is_err());
+    }
+
+    #[test]
+    fn m78_matchmaker_addresses() {
+        assert_eq!(matchmaker_addr_for("10.0.0.9:7777"), "10.0.0.9:7778");
+        assert_eq!(matchmaker_addr_for("10.0.0.9"), "10.0.0.9:7778");
+        assert_eq!(matchmaker_addr_for("[::1]:9000"), "[::1]:9001");
+        assert_eq!(session_addr_on("10.0.0.9:7778", 41000), "10.0.0.9:41000");
+        assert_eq!(split_host_port("::1", 5), ("::1".to_string(), 5));
+    }
+}

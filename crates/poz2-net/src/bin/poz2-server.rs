@@ -1,0 +1,304 @@
+//! Headless dedicated POZ2 session server.
+//!
+//! No GPU, no game data: it relays lockstep ticks, checks the hashes peers report, hands out
+//! reconnect tokens, buffers ticks for catch-up, keeps the private Elo table and (optionally)
+//! archives replays. Friends dial out to it, so only this box needs to be reachable.
+//!
+//! ```text
+//! poz2-server --bind 0.0.0.0:7777 --data-dir /var/lib/poz2 --mode 4v4 --save-replays
+//! ```
+//!
+//! Milestone 78: beside the session port it runs the matchmaker (by default on the session
+//! port plus one): the match browser's list, the 1v1 to 4v4 automatch queues, and the Rank
+//! 1-20 ladder in `<data-dir>/ladder.json`. Automatch sessions get their own ports
+//! (`--session-ports`, any free port by default).
+
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
+
+use anyhow::Context;
+use clap::Parser;
+use poz2_net::{
+    AutomatchConfig, GameServer, MatchmakerConfig, MatchmakerServer, PrivateEloStore, ServerEvent, SessionConfig,
+    SessionPhase, TeamSize, matchmaker_addr_for,
+};
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "poz2-server",
+    version = poz2_version::VERSION_WITH_SHA,
+    about = "Headless POZ2 dedicated session server"
+)]
+struct Args {
+    /// Address to listen on.
+    #[arg(long, default_value = "0.0.0.0:7777")]
+    bind: String,
+    /// Where elo.json and replays/ live (default: /var/lib/poz2 on Linux, or an existing /var/lib/opencoh2;
+    /// %APPDATA%\poz2\server on Windows).
+    #[arg(long)]
+    data_dir: Option<PathBuf>,
+    /// Lobby size: 1v1, 2v2, 3v3 or 4v4.
+    #[arg(long, default_value = "2v2", value_parser = parse_size)]
+    mode: TeamSize,
+    /// Archive every finished match to <data-dir>/replays/.
+    #[arg(long)]
+    save_replays: bool,
+    /// Seconds a dropped player keeps their army before the AI takes over.
+    #[arg(long, default_value_t = 5)]
+    grace_secs: u64,
+    /// Lockstep ticks per second (the sim runs at 8).
+    #[arg(long, default_value_t = poz2_sim::SIM_TICK_HZ)]
+    tick_hz: u32,
+    /// Peers report a state hash every this many ticks.
+    #[arg(long, default_value_t = 8)]
+    hash_interval: u64,
+    /// Spectator seats.
+    #[arg(long, default_value_t = 8)]
+    max_spectators: usize,
+    /// Let the lobby host switch the tactical pause alone. Without it the pause (on or
+    /// off) needs half of each team to agree.
+    #[arg(long)]
+    host_pause_override: bool,
+    /// Milestone 78: the server's name in the match browser.
+    #[arg(long, default_value = "POZ2 server")]
+    name: String,
+    /// Milestone 78: the custom lobby's title in the match browser.
+    #[arg(long, default_value = "Custom match")]
+    title: String,
+    /// Milestone 78: where the matchmaker (browser, automatch, ladder) listens; default the
+    /// session port plus one. `off` runs no matchmaker.
+    #[arg(long)]
+    matchmaker_bind: Option<String>,
+    /// Milestone 78: ports automatch sessions may use, such as `7800-7899` (default: any free).
+    #[arg(long, value_parser = parse_ports)]
+    session_ports: Option<(u16, u16)>,
+    /// Milestone 78: let players who waited this many seconds be matched against their own
+    /// side (Allies vs Allies). Without it automatch is always Allies vs Axis.
+    #[arg(long)]
+    mirror_after_secs: Option<u64>,
+}
+
+fn parse_ports(text: &str) -> Result<(u16, u16), String> {
+    let (lo, hi) = text.split_once('-').ok_or("expected LOW-HIGH, such as 7800-7899")?;
+    let lo: u16 = lo.trim().parse().map_err(|_| "bad low port")?;
+    let hi: u16 = hi.trim().parse().map_err(|_| "bad high port")?;
+    if lo == 0 || hi < lo {
+        return Err("expected 1 <= LOW <= HIGH".into());
+    }
+    Ok((lo, hi))
+}
+
+fn parse_size(text: &str) -> Result<TeamSize, String> {
+    TeamSize::parse(text).ok_or_else(|| format!("{text}: expected 1v1, 2v2, 3v3 or 4v4"))
+}
+
+/// The server's data folder when `--data-dir` is not given: `/var/lib/poz2` on Linux
+/// (falling back to an existing legacy `/var/lib/opencoh2` while no `/var/lib/poz2`
+/// exists), `<POZ2 data folder>\server` on Windows.
+fn default_server_data_dir() -> PathBuf {
+    if cfg!(windows) {
+        if let Some(line) = poz2_vfs::migrate_legacy_data() {
+            println!("poz2-server: {line}");
+        }
+        poz2_vfs::poz2_data_dir()
+            .map(|dir| dir.join("server"))
+            .unwrap_or_else(|| PathBuf::from("poz2-server-data"))
+    } else {
+        pick_server_data_dir(Path::new("/var/lib/poz2"), Path::new("/var/lib/opencoh2"))
+    }
+}
+
+/// `new` unless only the legacy folder exists.
+fn pick_server_data_dir(new: &Path, legacy: &Path) -> PathBuf {
+    if !new.exists() && legacy.is_dir() { legacy.to_path_buf() } else { new.to_path_buf() }
+}
+
+fn main() -> anyhow::Result<()> {
+    let args = Args::parse();
+    let data_dir = args.data_dir.clone().unwrap_or_else(default_server_data_dir);
+    std::fs::create_dir_all(&data_dir)
+        .with_context(|| format!("create {}", data_dir.display()))?;
+    let elo = PrivateEloStore::load(data_dir.join("elo.json"))?;
+    let cfg = SessionConfig {
+        team_size: args.mode,
+        grace_ms: args.grace_secs * 1000,
+        hash_interval: args.hash_interval.max(1),
+        tick_hz: args.tick_hz.max(1),
+        max_spectators: args.max_spectators,
+        data_dir: Some(data_dir.clone()),
+        save_replays: args.save_replays,
+        host_pause_override: args.host_pause_override,
+        ..SessionConfig::default()
+    };
+    let mut server = GameServer::bind(&args.bind, cfg.clone(), elo)?;
+    let matchmaker = start_matchmaker(&args, &cfg, &data_dir)?;
+    if let Some(mm) = &matchmaker {
+        mm.set_custom_sessions(vec![server.watch()]);
+    }
+    println!(
+        "poz2-server {} listening on {} ({} lobby, {} Hz, data in {})",
+        poz2_version::build_version_label(),
+        server.local_addr(),
+        args.mode.label(),
+        cfg.tick_hz,
+        data_dir.display()
+    );
+    loop {
+        thread::sleep(Duration::from_millis(250));
+        let mut finished_and_empty = false;
+        for event in server.poll_events() {
+            log(&event);
+        }
+        if let Some(mm) = &matchmaker {
+            for line in mm.poll_log() {
+                println!("matchmaker: {line}");
+            }
+        }
+        let lobby = server.lobby();
+        if lobby.phase != SessionPhase::Lobby
+            && lobby.occupied().all(|seat| {
+                !matches!(
+                    seat.status,
+                    poz2_net::SeatStatus::Connected | poz2_net::SeatStatus::Resyncing
+                )
+            })
+            && lobby.spectators.is_empty()
+        {
+            finished_and_empty = true;
+        }
+        if finished_and_empty {
+            // Everyone left a running or finished match: archive it and open a fresh lobby
+            // after the grace window so dropped players still had their chance to return.
+            thread::sleep(Duration::from_millis(cfg.grace_ms));
+            let lobby = server.lobby();
+            let still_empty = lobby.occupied().all(|seat| {
+                !matches!(
+                    seat.status,
+                    poz2_net::SeatStatus::Connected | poz2_net::SeatStatus::Resyncing
+                )
+            }) && lobby.spectators.is_empty();
+            if still_empty && lobby.phase != SessionPhase::Lobby {
+                if args.save_replays && server.current_tick() > 0 {
+                    match server.save_replay(&data_dir) {
+                        Ok(path) => println!("replay archived: {}", path.display()),
+                        Err(err) => eprintln!("replay archive failed: {err:#}"),
+                    }
+                }
+                println!(
+                    "session {:016x} empty; opening a new lobby",
+                    lobby.session_id
+                );
+                drop(server);
+                let elo = PrivateEloStore::load(data_dir.join("elo.json"))?;
+                server = GameServer::bind(&args.bind, cfg.clone(), elo)?;
+                if let Some(mm) = &matchmaker {
+                    mm.set_custom_sessions(vec![server.watch()]);
+                }
+            }
+        }
+    }
+}
+
+/// The matchmaker beside the session port, unless `--matchmaker-bind off`.
+fn start_matchmaker(args: &Args, cfg: &SessionConfig, data_dir: &Path) -> anyhow::Result<Option<MatchmakerServer>> {
+    let bind = match args.matchmaker_bind.as_deref() {
+        Some(off) if off.eq_ignore_ascii_case("off") => return Ok(None),
+        Some(bind) => bind.to_string(),
+        None => matchmaker_addr_for(&args.bind),
+    };
+    let session_host = poz2_net::directory::split_host_port(&args.bind, 7777).0;
+    let mm = MatchmakerServer::bind(
+        &bind,
+        MatchmakerConfig {
+            server_name: args.name.clone(),
+            custom_title: args.title.clone(),
+            data_dir: Some(data_dir.to_path_buf()),
+            session_host,
+            session_ports: args.session_ports,
+            session_template: SessionConfig { automatch: None, ..cfg.clone() },
+            automatch: AutomatchConfig {
+                mirror_after_ms: args.mirror_after_secs.map(|s| s * 1000),
+                ..AutomatchConfig::default()
+            },
+            ..MatchmakerConfig::default()
+        },
+    )?;
+    println!(
+        "matchmaker on {} (match browser, automatch 1v1-4v4, ladder in {})",
+        mm.local_addr(),
+        data_dir.join(poz2_net::ladder::LADDER_FILE).display()
+    );
+    Ok(Some(mm))
+}
+
+fn log(event: &ServerEvent) {
+    match event {
+        ServerEvent::PlayerJoined { player_id, name } => {
+            println!("join: {name} (seat {player_id})")
+        }
+        ServerEvent::PlayerLeft { player_id, name } => println!("left: {name} (seat {player_id})"),
+        ServerEvent::PlayerReconnected { player_id, name } => {
+            println!("reconnect: {name} (seat {player_id})");
+        }
+        ServerEvent::SpectatorJoined { name } => println!("spectator: {name}"),
+        ServerEvent::AiTakeover { player_id, enabled } => {
+            let word = if *enabled { "takes over" } else { "hands back" };
+            println!("ai {word} seat {player_id}");
+        }
+        ServerEvent::DesyncDetected {
+            tick,
+            player_id,
+            expected,
+            got,
+        } => {
+            println!("desync: seat {player_id} tick {tick} got {got:016x} expected {expected:016x}")
+        }
+        ServerEvent::Resynced {
+            player_id,
+            tick,
+            reason,
+        } => println!("resynced: {player_id:?} at tick {tick} ({reason:?})"),
+        ServerEvent::DraftStarted { mode } => println!("draft started: {mode:?}"),
+        ServerEvent::MatchStarted { match_id, map } => {
+            println!(
+                "match {match_id:016x} started on {}",
+                map.as_deref().unwrap_or("?")
+            );
+        }
+        ServerEvent::Paused { paused, by } => println!("pause={paused} by seat {by}"),
+        ServerEvent::MatchFinished { winning_team } => {
+            println!("match finished: team {winning_team} won")
+        }
+        ServerEvent::EloUpdated(changes) => println!("elo updated for {} players", changes.len()),
+        ServerEvent::ReplaySaved(path) => println!("replay archived: {}", path.display()),
+        ServerEvent::Rematch { swap_sides } => println!("rematch (swap sides: {swap_sides})"),
+        ServerEvent::Log(line) => println!("{line}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn m78_server_port_ranges_parse() {
+        assert_eq!(parse_ports("7800-7899"), Ok((7800, 7899)));
+        assert!(parse_ports("7899-7800").is_err());
+        assert!(parse_ports("7800").is_err());
+        assert_eq!(parse_size("1v1"), Ok(TeamSize::OneVOne));
+    }
+
+    #[test]
+    fn m76_server_keeps_a_legacy_data_folder_until_a_new_one_exists() {
+        let root = std::env::temp_dir().join(format!("poz2-server-dirs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (new, old) = (root.join("poz2"), root.join("opencoh2"));
+        assert_eq!(pick_server_data_dir(&new, &old), new);
+        std::fs::create_dir_all(&old).unwrap();
+        assert_eq!(pick_server_data_dir(&new, &old), old);
+        std::fs::create_dir_all(&new).unwrap();
+        assert_eq!(pick_server_data_dir(&new, &old), new);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

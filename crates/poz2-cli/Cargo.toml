@@ -1,0 +1,23 @@
+[package]
+name = "poz2-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "poz2"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+poz2-art.workspace = true
+poz2-chunky.workspace = true
+poz2-map.workspace = true
+poz2-replay.workspace = true
+poz2-rgd.workspace = true
+poz2-sim.workspace = true
+poz2-vfs.workspace = true
+poz2-version.workspace = true
+serde.workspace = true
+serde_json.workspace = true
