@@ -1,0 +1,21 @@
+name: Feature / Balance Suggestion
+description: Suggest an improvement, quality-of-life feature, or AI/gameplay parity fix
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check [ROADMAP.md](https://github.com/platoon-of-zeroes-2/poz2/blob/main/ROADMAP.md) first to see if it's already in progress!
+  - type: textarea
+    id: summary
+    attributes:
+      label: What would you like to see?
+      description: Describe the feature, parity fix, or AI improvement clearly.
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Retail comparison / extra context (optional)
+      description: If this is a CoH2 mechanics or UI parity item, note how retail behaves.

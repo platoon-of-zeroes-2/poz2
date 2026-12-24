@@ -1,0 +1,62 @@
+name: Bug Report
+description: Report a crash, visual issue, gameplay bug, or multiplayer desync in POZ2
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing **Platoon of Zeroes 2**! Please fill out the details below so we can reproduce and fix the issue quickly.
+  - type: input
+    id: version
+    attributes:
+      label: POZ2 Version
+      description: Shown in the bottom-right corner of the main menu/lobby or via `poz2-client --version`.
+      placeholder: "v0.85.0 (b6add8e)"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows 11
+        - Windows 10
+        - Linux (Wayland)
+        - Linux (X11)
+        - Steam Deck / SteamOS
+    validations:
+      required: true
+  - type: input
+    id: specs
+    attributes:
+      label: GPU & System RAM (helpful for crashes/FPS issues)
+      placeholder: "e.g. RTX 3070 8 GB, 16 GB RAM"
+  - type: input
+    id: context
+    attributes:
+      label: Map, Mode & Factions
+      placeholder: "e.g. Langreskaya, 2v2 P2P, USF + UKF vs OST + OKW"
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected to happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Launch POZ2 and open a 1v1 skirmish on...
+        2. Order unit X to...
+        3. Observe...
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Screenshots
+      description: |
+        If it crashed or desynced, drag-and-drop `crash.log` and `poz2.log` here:
+        - **Windows:** `%APPDATA%\poz2\`
+        - **Linux:** `~/.local/share/poz2/`

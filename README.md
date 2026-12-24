@@ -10,7 +10,19 @@ installation of *Company of Heroes 2*; nothing from the game is stored in this r
 or in any release package.
 
 > **Open Beta (`v0.85.0`) — Playtesters & Contributors Wanted!**
-> Grab the latest Linux or Windows bundle from [GitHub Releases](https://github.com/platoon-of-zeroes-2/poz2/releases), unzip, and play using your existing Steam copy of Company of Heroes 2. Bug reports, balance feedback, and PRs are very welcome!
+> Grab the latest Linux or Windows bundle from [GitHub Releases](https://github.com/platoon-of-zeroes-2/poz2/releases/latest), unzip, and play using your existing Steam copy of Company of Heroes 2. See **[ROADMAP.md](ROADMAP.md)** for what's currently in progress and planned next — bug reports and PRs are very welcome!
+
+## Screenshots (`v0.85.0` Open Beta)
+
+| Live Skirmish & HUD | Custom Match Lobby |
+| --- | --- |
+| ![Live Skirmish & HUD](docs/screenshots/gameplay-hud.jpg) | ![Custom Match Lobby](docs/screenshots/lobby.jpg) |
+
+| Battlefield, Buildings & Terrain | Unit Models Close-Up |
+| --- | --- |
+| ![Battlefield, Buildings & Terrain](docs/screenshots/battlefield-houses.jpg) | ![Unit Models Close-Up](docs/screenshots/units-closeup.jpg) |
+
+*(Captured live in `poz2-client` on Linux using assets loaded from a local Steam copy of Company of Heroes 2.)*
 
 ## What's New & Standout Features
 

@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Project Roadmap
+    url: https://github.com/platoon-of-zeroes-2/poz2/blob/main/ROADMAP.md
+    about: See what is currently in progress and planned for upcoming milestones.
