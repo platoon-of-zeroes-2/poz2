@@ -1,0 +1,469 @@
+//! Attack Ground: who may, how far, and what the shot does.
+//!
+//! * **Attack Ground (BUG-631).** A shell strikes the hedgerow it flies into.
+//!
+//! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
+
+use crate::{*, SimWorld, Squad};
+use crate::vehicles::vehicle_facing::aim_vehicle_gun;
+
+/// ZiS-3 HE barrage (`zis3_at_gun_he_shots_mp`): `distance_scatter_ratio` 0.167,
+/// `distance_scatter_max` 10 m, `scatter_angle` 8°.
+pub const BARRAGE_DISTANCE_SCATTER_RATIO: f32 = 0.167;
+pub const BARRAGE_DISTANCE_SCATTER_MAX_M: f32 = 10.0;
+
+/// Attack Ground on a vehicle standing at the aim point: direct-hit chance band.
+pub const ATTACK_GROUND_VEHICLE_HIT_MIN: f32 = 0.65;
+pub const ATTACK_GROUND_VEHICLE_HIT_MAX: f32 = 0.80;
+/// A vehicle within its hull radius plus this margin (m) of the aim point can take the hit.
+pub const ATTACK_GROUND_VEHICLE_REACH_M: f32 = 1.2;
+
+/// Whether `sq` may Attack Ground: cannons (tanks, assault guns, tank destroyers, AT guns),
+/// mortars and rocket artillery, flamethrowers, and infantry carrying hand-held AT (PTRS,
+/// Bazooka, Panzerschreck, PIAT). Small arms, machine guns and snipers may not.
+pub fn squad_can_attack_ground(sq: &Squad) -> bool {
+    if sq.models == 0 {
+        return false;
+    }
+    if sq.role == SquadRole::Sniper || sq.role == SquadRole::MachineGun {
+        return false;
+    }
+    if sq.role.is_vehicle() {
+        // Scout cars and half-tracks carry only machine guns unless they mount a cannon,
+        // a mortar or a flamethrower.
+        return !matches!(sq.role, SquadRole::ScoutVehicle | SquadRole::Halftrack)
+            || sq.weapon.is_cannon
+            || sq.weapon.is_mortar
+            || squad_fires_flame(sq);
+    }
+    if matches!(sq.role, SquadRole::AtGun | SquadRole::Mortar)
+        || sq.weapon.is_mortar
+        || sq.weapon.is_cannon
+    {
+        return true;
+    }
+    if squad_fires_flame(sq) || sq.has_flamethrower {
+        return true;
+    }
+    squad_has_hand_held_at(sq)
+}
+
+/// Infantry carrying a hand-held AT weapon (PTRS, Bazooka, Panzerschreck, PIAT, Raketen).
+pub fn squad_has_hand_held_at(sq: &Squad) -> bool {
+    if sq.role.is_vehicle() {
+        return false;
+    }
+    if sq.weapon.pen_near >= 60.0 {
+        return true;
+    }
+    let at_upgrade = |u: &SquadUpgrade| {
+        let n = format!("{u:?}").to_ascii_lowercase();
+        [
+            "ptrs",
+            "bazooka",
+            "schreck",
+            "piat",
+            "panzerfaust_launcher",
+            "raketen",
+        ]
+        .iter()
+        .any(|k| n.contains(k))
+    };
+    sq.squad_upgrades.iter().any(at_upgrade)
+        || sq
+            .commander_upgrades
+            .iter()
+            .any(|u| format!("{u:?}").to_ascii_lowercase().contains("ptrs"))
+        || sq.slot_weapons.iter().any(|w| {
+            let n = format!("{w:?}").to_ascii_lowercase();
+            ["ptrs", "bazooka", "schreck", "piat"]
+                .iter()
+                .any(|k| n.contains(k))
+        })
+}
+
+/// Whether an attack-ground shot of `sq` explodes (cannon, mortar, rocket, HE, satchel).
+pub fn attack_ground_is_explosive(sq: &Squad) -> bool {
+    sq.weapon.is_cannon
+        || sq.weapon.is_mortar
+        || sq.weapon.aoe_radius >= 1.0
+        || matches!(
+            sq.role,
+            SquadRole::Mortar | SquadRole::RocketArtillery | SquadRole::AtGun
+        )
+        || (sq.role.is_vehicle()
+            && !matches!(sq.role, SquadRole::ScoutVehicle | SquadRole::Halftrack))
+        || squad_has_hand_held_at(sq)
+}
+
+/// Distance-scaled barrage scatter (m): the retail `distance_scatter_ratio` of the shot
+/// distance, capped at `distance_scatter_max`, never below the weapon's base scatter.
+pub fn barrage_scatter_at(base_scatter: f32, distance: f32, ratio: f32, max: f32) -> f32 {
+    (distance.max(0.0) * ratio)
+        .min(max)
+        .max(base_scatter.min(max))
+}
+
+// ------------------------------------------------------------------ attack ground
+
+/// How far beyond its range a squad still fires at the ground (m): it stops at the edge.
+pub(crate) const ATTACK_GROUND_RANGE_SLACK_M: f32 = 1.0;
+
+/// How near the aim point a squad must be for Attack Ground (m): the range of the weapon it
+/// fires with, veterancy included for its own gun.
+pub fn attack_ground_range(sq: &Squad) -> f32 {
+    let far = attack_ground_weapon(sq).range_far;
+    if far == sq.weapon.range_far {
+        sq.vet_weapon_range_far()
+    } else {
+        far
+    }
+}
+
+/// Weapon an attack-ground shot uses: a hand-held AT slot weapon when the squad carries
+/// one (its rifles do not shoot the ground), else the primary weapon.
+pub(crate) fn attack_ground_weapon(sq: &Squad) -> WeaponStats {
+    if !sq.role.is_vehicle()
+        && sq.weapon.pen_near < 60.0
+        && let Some(sw) = sq
+            .slot_weapons
+            .iter()
+            .find(|w| w.weapon.pen_near >= 60.0 && w.carriers > 0)
+    {
+        return sw.weapon.clone();
+    }
+    sq.weapon.clone()
+}
+
+impl SimWorld {
+    /// One Attack Ground shot of `attacker` at `(x, z)` (Milestone 26). Only squads that
+    /// pass [`squad_can_attack_ground`] fire. A vehicle on the aim point takes a direct hit
+    /// on a 65-80 % roll with the normal penetration roll (smoke and fog do not matter: the
+    /// gun fires at the ground). Base buildings, field defenses and houses on the aim point
+    /// take the full shell. Only explosive weapons blast, crater and flash; flamethrowers
+    /// leave a short fire patch.
+    pub(crate) fn m26_fire_attack_ground(&mut self, attacker: &Squad, x: f32, z: f32) {
+        let aid = attacker.id;
+        if !squad_can_attack_ground(attacker) {
+            if let Some(sq) = self.squads.get_mut(&aid) {
+                sq.order = OrderKind::None;
+                sq.desired_facing = None;
+            }
+            return;
+        }
+        // BUG-631 (M86): the gun reaches no farther here than anywhere else. The squad walks
+        // into range first (`prepare_special_orders`).
+        if dist_sq(attacker.x, attacker.z, x, z).sqrt()
+            > attack_ground_weapon(attacker).range_far + ATTACK_GROUND_RANGE_SLACK_M
+        {
+            return;
+        }
+        // BUG-631 (M86): and its shell bursts on the first hedgerow in its way, which opens it
+        // after a few, instead of flying through it.
+        let (x, z) = if !squad_fires_flame(attacker) && attack_ground_is_explosive(attacker) {
+            let (x, z) = self.hedgerow_burst(attacker, x, z).unwrap_or((x, z));
+            // BUG-676: ... or on the first standing house.
+            self.house_wall_on_line(attacker, (x, z), None)
+                .unwrap_or((x, z))
+        } else {
+            (x, z)
+        };
+        let yaw = (x - attacker.x).atan2(z - attacker.z);
+        // Vehicles lay the gun first (turret traverse, casemate pivot); nothing snaps.
+        if attacker.role.is_vehicle() {
+            let aimed = self
+                .squads
+                .get_mut(&aid)
+                .is_some_and(|sq| aim_vehicle_gun(sq, yaw));
+            if !aimed {
+                return;
+            }
+        } else if let Some(sq) = self.squads.get_mut(&aid) {
+            sq.facing_yaw = yaw;
+            sq.turret_yaw = yaw;
+        }
+        let weapon = attack_ground_weapon(attacker);
+        let flame = squad_fires_flame(attacker);
+        let explosive = !flame && attack_ground_is_explosive(attacker);
+        let shot_dist = dist_sq(attacker.x, attacker.z, x, z).sqrt();
+        // Milestone 47: a mortar's ground barrage keeps the full retail shell cycle.
+        let reload = if weapon.is_mortar {
+            let v = attacker.vet_mods();
+            weapon
+                .mortar_shot_cycle_secs(shot_dist, v.cooldown_mult, v.reload_mult)
+                .max(2.5)
+        } else {
+            weapon
+                .effective_shot_cycle_secs(shot_dist, false, 1.0)
+                .max(weapon.effective_reload_secs(shot_dist, 1.0))
+                .max(0.8)
+        };
+        let team = attacker.team;
+        let source = DamageSource::from_squad(attacker);
+        if let Some(sq) = self.squads.get_mut(&aid) {
+            sq.shot_cooldown = reload;
+            sq.last_combat_tick = Some(self.tick);
+            sq.firing_reveal_ticks = FIRING_REVEAL_TICKS;
+        }
+        let dmg = if weapon.is_cannon || weapon.is_mortar || weapon.pen_near >= 60.0 {
+            weapon.damage
+        } else {
+            weapon.damage * attacker.models.max(1) as f32 * 0.65
+        };
+        let radius = if flame {
+            3.0
+        } else if weapon.aoe_radius > 0.0 {
+            weapon
+                .aoe_radius
+                .max(if weapon.is_mortar || weapon.aoe_radius >= 1.0 {
+                    4.5
+                } else {
+                    2.0
+                })
+        } else {
+            2.0
+        };
+
+        // A vehicle on the aim point: a direct hit with the normal penetration roll.
+        let pen = weapon.interp_penetration(shot_dist.min(weapon.range_far.max(1.0)));
+        let direct = self
+            .squads
+            .values()
+            .filter(|s| {
+                s.team != team && s.models > 0 && s.role.is_vehicle() && s.boarded_in.is_none()
+            })
+            .map(|s| (s.id, dist_sq(s.x, s.z, x, z)))
+            .filter(|&(id, d2)| {
+                let reach =
+                    self.squads[&id].target_size.sqrt().max(1.5) + ATTACK_GROUND_VEHICLE_REACH_M;
+                d2 <= reach * reach
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
+            .map(|(id, _)| id);
+        let mut hit_vehicle = None;
+        if let Some(vid) = direct.filter(|_| !flame) {
+            let range = weapon.range_far.max(1.0);
+            let chance = (ATTACK_GROUND_VEHICLE_HIT_MAX
+                - (shot_dist / range).clamp(0.0, 1.0)
+                    * (ATTACK_GROUND_VEHICLE_HIT_MAX - ATTACK_GROUND_VEHICLE_HIT_MIN))
+                .clamp(ATTACK_GROUND_VEHICLE_HIT_MIN, ATTACK_GROUND_VEHICLE_HIT_MAX);
+            if self.next_rand_f32() <= chance {
+                let v = &self.squads[&vid];
+                let rear = is_rear_armor_hit(attacker.x, attacker.z, v.x, v.z, v.facing_yaw);
+                let armor = if rear { v.armor_rear } else { v.armor_front };
+                let (vx, vz) = (v.x, v.z);
+                let ratio = penetration_ratio(pen, armor);
+                let penetrated = shot_penetrates(self.next_rand_f32(), ratio);
+                let applied = if penetrated {
+                    weapon.damage
+                } else {
+                    deflection_chip_damage(weapon.damage, weapon.deflection_damage_multiplier)
+                };
+                if applied > 0.0 && self.hurt_and_record(vid, applied, &source) {
+                    self.cleanup_dead_squads(vec![vid]);
+                }
+                self.note_under_attack(vid);
+                self.push_ticker(
+                    vx,
+                    vz,
+                    if penetrated {
+                        "DIRECT HIT!"
+                    } else {
+                        "DEFLECTED!"
+                    },
+                    if penetrated {
+                        TickerKind::Penetration
+                    } else {
+                        TickerKind::Bounce
+                    },
+                );
+                self.last_shots.push(ShotEvent {
+                    from: (attacker.x, attacker.z),
+                    to: (vx, vz),
+                    team,
+                    is_cannon: weapon.is_cannon,
+                    hit: true,
+                    penetrated,
+                    is_sniper: false,
+                    sniper_kill: false,
+                    weapon_stem: crate::combat::weapon_stem::WeaponStem::EMPTY,
+                });
+                hit_vehicle = Some(vid);
+            }
+        }
+        if hit_vehicle.is_none() {
+            self.last_shots.push(ShotEvent {
+                from: (attacker.x, attacker.z),
+                to: (x, z),
+                team,
+                is_cannon: weapon.is_cannon && explosive,
+                hit: false,
+                penetrated: false,
+                is_sniper: false,
+                sniper_kill: false,
+                weapon_stem: crate::combat::weapon_stem::WeaponStem::EMPTY,
+            });
+        }
+
+        // A mine on the aim point goes whatever hits it.
+        let mines: Vec<u32> = self
+            .field_defenses
+            .iter()
+            .filter(|d| {
+                !d.destroyed
+                    && d.team != team
+                    && d.kind.is_mine()
+                    && dist_sq(d.x, d.z, x, z) <= (radius.min(2.0) + 1.5).powi(2)
+            })
+            .map(|d| d.id)
+            .collect();
+        for id in mines {
+            self.damage_field_defense(id, dmg);
+        }
+        // Structures at the aim point take the shell's blast against their own armor, or the
+        // flamethrower's and machine gun's burst (Milestone 70, BUG-288).
+        if explosive {
+            self.note_blast_shell(&weapon);
+            self.blast_structures(
+                x,
+                z,
+                weapon.aoe_radius.max(0.5),
+                weapon.damage,
+                &weapon.aoe,
+                Some(&source),
+            );
+        } else {
+            let mut gunner = attacker.clone();
+            gunner.weapon = weapon.clone();
+            let at = |tx: f32, tz: f32, r: f32| dist_sq(tx, tz, x, z) <= (r + 2.0).powi(2);
+            let buildings: Vec<BuildingId> = self
+                .buildings
+                .iter()
+                .filter(|b| {
+                    b.team != team && b.hp > 0.0 && at(b.x, b.z, building_obstacle_radius(b.kind))
+                })
+                .map(|b| b.id)
+                .collect();
+            for id in buildings {
+                if let Some(t) = self.building_target(id) {
+                    let dealt = self.structure_volley(&gunner, false, &t, shot_dist).damage;
+                    self.apply_building_damage(&[(id, dealt)]);
+                }
+            }
+            let defenses: Vec<u32> = self
+                .field_defenses
+                .iter()
+                .filter(|d| {
+                    !d.destroyed && d.team != team && !d.kind.is_mine() && at(d.x, d.z, 1.5)
+                })
+                .map(|d| d.id)
+                .collect();
+            for id in defenses {
+                if let Some(t) = self.defense_target(id) {
+                    let dealt = self.structure_volley(&gunner, false, &t, shot_dist).damage;
+                    self.damage_field_defense(id, dealt);
+                }
+            }
+        }
+        // Map houses: the shell on their panels, or the flame on the wall (BUG-301).
+        if explosive {
+            self.note_blast_shell(&weapon);
+            let shell = self.m70.blast_shell.take();
+            self.blast_houses(
+                x,
+                z,
+                weapon.aoe_radius,
+                weapon.damage,
+                &weapon.aoe,
+                shell,
+                Some(&source),
+            );
+        } else if flame
+            && let Some(hid) = self
+                .world_buildings
+                .iter()
+                .find(|b| !b.destroyed && b.footprint_contains(x, z, 1.0))
+                .map(|b| b.id)
+        {
+            let burnt = self.flame_on_house(hid, dmg);
+            self.note_house_breach(hid, attacker.x, attacker.z, burnt, Some(&source));
+            self.apply_world_structure_damage(hid, burnt, Some(&source));
+        }
+
+        if flame {
+            let ttl = (MOLOTOV_FIRE_TICKS / 2).max(8);
+            self.spawn_fire_zone(x, z, radius, team, ttl, MOLOTOV_FIRE_DPS, &source);
+            return;
+        }
+        if !explosive {
+            return;
+        }
+        // Splash on everything else near the impact (the hit vehicle already took its shell).
+        let ids: Vec<(SquadId, f32)> = self
+            .squads
+            .values()
+            .filter(|s| {
+                s.team != team
+                    && s.models > 0
+                    && Some(s.id) != hit_vehicle
+                    && s.boarded_in.is_none()
+            })
+            .filter(|s| dist_sq(s.x, s.z, x, z) <= radius * radius)
+            .map(|s| {
+                let scale = if s.role.is_vehicle() {
+                    0.25
+                } else {
+                    1.0
+                };
+                (s.id, dmg * scale)
+            })
+            .collect();
+        let mut dead = Vec::new();
+        for (id, applied) in ids {
+            if self.hurt_and_record(id, applied, &source) {
+                dead.push(id);
+            }
+        }
+        self.cleanup_dead_squads(dead);
+        self.blast_attendants(x, z, radius, dmg, Some(team));
+        // Shells chip hedgerows and walls open and crack winter ice; big ones crater.
+        self.terrain_blast(
+            x,
+            z,
+            radius,
+            dmg,
+            TerrainBlastKind::Explosive,
+            Some(&source),
+        );
+        if radius >= 2.2 {
+            self.spawn_crater(x, z, radius);
+        }
+        let boom = ExplosionEvent {
+            x,
+            z,
+            radius,
+            remaining_secs: 0.5,
+        };
+        self.explosions.push(boom);
+        self.last_explosions.push(boom);
+    }
+}
+
+impl SimWorld {
+    /// BUG-631: where a direct-fire shell of `gun` aimed at the ground at `(x, z)` bursts when
+    /// a standing hedgerow is in its way: on the first one it meets (`is_shot_blocking`, and
+    /// `hit_object_ext` lets no shell through). `None`: nothing in the way, or a gun that
+    /// lobs its shells over or (the PaK 43) shoots through.
+    pub fn hedgerow_burst(&self, gun: &Squad, x: f32, z: f32) -> Option<(f32, f32)> {
+        if gun.weapon.is_mortar
+            || matches!(
+                gun.role,
+                crate::SquadRole::Mortar | crate::SquadRole::RocketArtillery
+            )
+            || crate::combat::shot_blockers::ignores_shot_blocking(gun)
+        {
+            return None;
+        }
+        self.first_hedgerow_crossed(gun.x, gun.z, x, z)
+    }
+}

@@ -25,7 +25,7 @@ use bevy::ui::FocusPolicy;
 use serde::{Deserialize, Serialize};
 
 use crate::input::PlayerControlState;
-use crate::m71_ui_chrome::{Chrome, Plate};
+use crate::ui_chrome::{Chrome, Plate};
 
 /// Second tap within this window counts as a double-tap.
 pub const DOUBLE_TAP_SECS: f64 = 0.4;

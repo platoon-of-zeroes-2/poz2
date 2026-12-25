@@ -10,7 +10,7 @@ use poz2_sim::{
 use poz2_vfs::Vfs;
 
 use crate::SimResource;
-use crate::m72_net_status::LobbyChime;
+use crate::net_status::LobbyChime;
 use crate::camera::{
     DEFAULT_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE, MIN_CAMERA_DISTANCE, RtsCamera,
 };
@@ -357,7 +357,7 @@ struct RawAudioPools {
     /// Retail cannon body layers, mine blasts and the 25-pounder's layers (M66).
     m66: RawM66Pools,
     /// The bursts and incoming shells of every retail munition (M85).
-    ordnance: m85::RawOrdnancePools,
+    ordnance: ordnance::RawOrdnancePools,
 }
 
 #[derive(Resource, Default)]
@@ -811,7 +811,7 @@ impl PreloadedAudioBank {
         pools.m31 = RawM31Pools::load(vfs, &all_smf);
         pools.m38 = RawM38Pools::load(vfs, &all_smf);
         pools.m66 = RawM66Pools::load(vfs);
-        pools.ordnance = m85::RawOrdnancePools::load(vfs);
+        pools.ordnance = ordnance::RawOrdnancePools::load(vfs);
 
         let clip_count = count_raw_clips(&pools);
         Self { pools, clip_count }
@@ -1320,7 +1320,7 @@ pub struct AudioBank {
     m31: M31Bank,
     m38: M38Bank,
     m66: M66Bank,
-    ordnance: m85::OrdnanceBank,
+    ordnance: ordnance::OrdnanceBank,
 }
 
 /// The bytes of clips, each held once however many pools play it.
@@ -1518,7 +1518,7 @@ pub struct AudioDirector {
     flame_bottles: HashMap<u32, (f32, f32)>,
     seen_fire_ids: HashSet<u32>,
     /// Rounds, blasts and strike planes already heard (M85).
-    ordnance: m85::OrdnanceEar,
+    ordnance: ordnance::OrdnanceEar,
     last_point_owners: Vec<Option<TeamId>>,
     voice_cd: f32,
     rifle_cd: f32,
@@ -1590,7 +1590,7 @@ impl Default for AudioDirector {
             whistled_grenade_ids: HashSet::new(),
             flame_bottles: HashMap::new(),
             seen_fire_ids: HashSet::new(),
-            ordnance: m85::OrdnanceEar::default(),
+            ordnance: ordnance::OrdnanceEar::default(),
             last_point_owners: Vec::new(),
             voice_cd: 0.0,
             rifle_cd: 0.0,
@@ -2140,7 +2140,7 @@ pub(crate) fn incoming_whistle_kind(g: &poz2_sim::ActiveGrenade) -> Option<Incom
         return None;
     }
     // BUG-248b: a tube howitzer's shell shrieks in as artillery whatever role its crew has.
-    use crate::m85_rounds::ShellTrailKind as K;
+    use crate::rounds_in_flight::ShellTrailKind as K;
     match audio_shell_kind(g)? {
         K::Mortar => Some(IncomingWhistle::Mortar),
         K::Offmap | K::Howitzer => Some(IncomingWhistle::Artillery),
@@ -2434,7 +2434,7 @@ pub(crate) fn unit_ready_code(
     // Milestone 28: every playable squad's audited retail line (its own `speech_code_3`
     // line, the one whose subtitle names it, else `gen`), never another unit's.
     if let Some(code) =
-        crate::gui::m28_asset_audit::retail_announcer_code(faction, retail_squad, display_name)
+        crate::gui::squad_asset_audit::retail_announcer_code(faction, retail_squad, display_name)
     {
         return code;
     }
@@ -2471,7 +2471,7 @@ pub(crate) fn unit_ready_codes(faction: Faction) -> Vec<&'static str> {
             .map(|role| unit_ready_role_code(faction, role, false)),
         )
         .chain(["gen"])
-        .chain(crate::gui::m28_asset_audit::retail_announcer_codes(faction))
+        .chain(crate::gui::squad_asset_audit::retail_announcer_codes(faction))
         .collect();
     codes.sort_unstable();
     codes.dedup();
@@ -4016,7 +4016,7 @@ pub fn update_game_audio(
                 (None, None) => (None, "", None, None),
             };
             // M85: a barrage's rounds are each heard as they leave, not all at the order.
-            if m85::is_barrage_order(&sim.world, &director.seen_grenade_ids, shot, shooter_id) {
+            if ordnance::is_barrage_order(&sim.world, &director.seen_grenade_ids, shot, shooter_id) {
                 continue;
             }
             let faction = faction_for_shot(&sim, shot.team, owner);
@@ -4353,11 +4353,11 @@ pub fn update_game_audio(
 
     // 3. Newly launched mortar shells / grenades
     track_m38_grenades(&mut director, &sim);
-    m85::voice_launches(&mut commands, &mut director, &bank, &sim, ear);
+    ordnance::voice_launches(&mut commands, &mut director, &bank, &sim, ear);
     // M27: each round is heard coming down before it lands, and its whistle cuts as it
     // bursts. M85: a bomb, a railway shell and a dive each have their own.
-    m85::voice_incoming(&mut commands, &mut director, &bank, &sim, ear);
-    m85::voice_aircraft(&mut commands, &mut director, &bank, &sim, ear);
+    ordnance::voice_incoming(&mut commands, &mut director, &bank, &sim, ear);
+    ordnance::voice_aircraft(&mut commands, &mut director, &bank, &sim, ear);
     let live = &director.seen_grenade_ids;
     let keep: HashSet<u32> = director
         .whistled_grenade_ids
@@ -4378,7 +4378,7 @@ pub fn update_game_audio(
         play_at(&mut commands, b, at.gain * 0.6, at.pan);
         director.molotov_cd = 0.15;
     }
-    m85::voice_field_guns(&mut commands, &mut director, &bank, &sim, ear);
+    ordnance::voice_field_guns(&mut commands, &mut director, &bank, &sim, ear);
 
     // 4. Explosions (grenades, mortar impacts, tank blasts, building destruction!)
     // BUG-248a: a mine plays its own retail blast (`mine_at.bsc` / `mine_ap.bsc`) where
@@ -4395,7 +4395,7 @@ pub fn update_game_audio(
     if !voiced_mines.is_empty() {
         director.explosion_cd = director.explosion_cd.max(0.12);
     }
-    m85::voice_blasts(&mut commands, &mut director, &bank, &sim, ear, mines.len(), &voiced_mines);
+    ordnance::voice_blasts(&mut commands, &mut director, &bank, &sim, ear, mines.len(), &voiced_mines);
 
     // 4b. Demolition charges: a new heavy-cover crater is the biggest blast in the game.
     for c in sim.world.craters.iter().filter(|c| c.heavy_cover) {
@@ -4464,7 +4464,7 @@ pub fn update_game_audio(
                     play_one_shot(&mut commands, h, MIX_UNIT_SHOUT_GAIN);
                 }
                 // M85: a strike's plane is heard when it gets there, not at the call.
-                if !m85::flies_in_later(&sim.world, (t.x, t.z)) {
+                if !ordnance::flies_in_later(&sim.world, (t.x, t.z)) {
                     layer_il2_flyby(&mut commands, &mut director, &bank);
                 }
             } else if t.text.contains("VETERANCY")
@@ -5179,7 +5179,7 @@ pub(crate) fn is_at_gun_barrage_shell(g: &poz2_sim::ActiveGrenade) -> bool {
 
 /// `(launch_at, flight)` of an AT-gun barrage shell: a shell on its `ShellArc` left the
 /// barrel when it appeared; one queued by a `Barrage` order waits in the barrel until its
-/// own flight is due (`m85_flight::RoundPlan`).
+/// own flight is due (`ordnance_flight::RoundPlan`).
 pub(crate) fn at_gun_barrage_shell_timing(
     world: &SimWorld,
     g: &poz2_sim::ActiveGrenade,
@@ -5191,7 +5191,7 @@ pub(crate) fn at_gun_barrage_shell_timing(
     Some(match world.shell_arc(g.id) {
         Some(arc) => (0.0, arc.flight_secs.clamp(0.05, total)),
         None => {
-            let plan = crate::m85_flight::RoundPlan::of(g)?;
+            let plan = crate::ordnance_flight::RoundPlan::of(g)?;
             (plan.launch_after_secs()?, plan.flight.air_secs)
         }
     })
@@ -9322,7 +9322,7 @@ pub(crate) fn incoming_fire_routes(world: &SimWorld, local: u8) -> Vec<TriggerRo
         .loiters
         .iter()
         .filter(|l| l.team != team && l.elapsed_secs <= INCOMING_FRESH_SECS)
-        .map(|l| (l.x, l.z, poz2_sim::m57::ability_loiter_radius(&l.ability).unwrap_or(0.0)));
+        .map(|l| (l.x, l.z, poz2_sim::commanders::loiter_strikes::ability_loiter_radius(&l.ability).unwrap_or(0.0)));
     let plane = strikes.chain(loiters).find_map(|(x, z, reach)| {
         warn(
             TriggerKind::AirStrikeIncoming,
@@ -11861,7 +11861,7 @@ fn play_scape_launch(
     bank: &AudioBank,
     ear: CameraEar,
     g: &poz2_sim::ActiveGrenade,
-    munition: Option<crate::m85_munitions::Munition>,
+    munition: Option<crate::munitions::Munition>,
 ) -> bool {
     let clock = director.clock;
     let pool = |s: Scape| bank.m38.pool(M38Key::Scape(s));
@@ -11888,17 +11888,17 @@ fn play_scape_launch(
         }
         return false;
     }
-    // What a plane drops or fires is heard as the plane (`m85::voice_aircraft`).
-    if munition.is_some_and(crate::m85_munitions::Munition::is_aircraft_ordnance) {
+    // What a plane drops or fires is heard as the plane (`ordnance::voice_aircraft`).
+    if munition.is_some_and(crate::munitions::Munition::is_aircraft_ordnance) {
         return true;
     }
     match audio_shell_kind(g) {
-        Some(crate::m85_rounds::ShellTrailKind::Offmap) => {
-            let railway = munition == Some(crate::m85_munitions::Munition::Railway);
-            m85::offmap_report(commands, director, bank, ear, railway, (g.target_x, g.target_z));
+        Some(crate::rounds_in_flight::ShellTrailKind::Offmap) => {
+            let railway = munition == Some(crate::munitions::Munition::Railway);
+            ordnance::offmap_report(commands, director, bank, ear, railway, (g.target_x, g.target_z));
             true
         }
-        Some(crate::m85_rounds::ShellTrailKind::Howitzer) => {
+        Some(crate::rounds_in_flight::ShellTrailKind::Howitzer) => {
             let Some(sound) = howitzer_sound(&g.source_name)
                 .filter(|s| !bank.m38.pool(M38Key::Weapon(*s)).is_empty())
             else {
@@ -12040,8 +12040,7 @@ fn silence_ambience_bed(loops: &mut Query<(Entity, &mut AmbienceBedLoop, Option<
 }
 
 /// M85: launches, incoming rounds, bursts and strike planes.
-#[path = "m85_ordnance_audio.rs"]
-pub(crate) mod m85;
+pub(crate) mod ordnance;
 
 // ---------------------------------------------------------------------------
 // M66 (BUG-231, BUG-242, BUG-248): the layers retail stacks under a few reports that we
@@ -12327,11 +12326,11 @@ pub(crate) fn is_rocket_salvo(g: &poz2_sim::ActiveGrenade) -> bool {
 
 /// The shell kind audio hears: a tube howitzer is a howitzer whatever role the sim gave
 /// its crew.
-pub(crate) fn audio_shell_kind(g: &poz2_sim::ActiveGrenade) -> Option<crate::m85_rounds::ShellTrailKind> {
+pub(crate) fn audio_shell_kind(g: &poz2_sim::ActiveGrenade) -> Option<crate::rounds_in_flight::ShellTrailKind> {
     if tube_artillery_sound(g).is_some() {
-        return Some(crate::m85_rounds::ShellTrailKind::Howitzer);
+        return Some(crate::rounds_in_flight::ShellTrailKind::Howitzer);
     }
-    crate::m85_rounds::shell_trail_kind(g)
+    crate::rounds_in_flight::shell_trail_kind(g)
 }
 
 /// BUG-248b: the report of a shot fired by a `SquadRole::RocketArtillery` squad that is
@@ -13689,7 +13688,7 @@ mod tests {
         };
         assert_eq!(incoming_whistle_kind(&g), Some(IncomingWhistle::Mortar));
         let sim = crate::m21_render_clarity_tests::sim_with(crate::m20_replay_tests::flat_world(7), crate::FogPov::ObserverAll);
-        let cue = m85::incoming_cue(&sim, &g).expect("a mortar bomb whines in");
+        let cue = ordnance::incoming_cue(&sim, &g).expect("a mortar bomb whines in");
         assert!((cue.at - (2.1 - INCOMING_WHISTLE_LEAD_SECS)).abs() < 1.0e-4, "{cue:?}");
         assert!((cue.lands - 2.1).abs() < 1.0e-4);
         g.fuse_remaining = 1.05;
@@ -14625,7 +14624,7 @@ mod tests {
             penetrated: false,
             is_sniper: false,
             sniper_kill: false,
-            weapon_stem: poz2_sim::m36::WeaponStem::EMPTY,
+            weapon_stem: poz2_sim::combat::weapon_stem::WeaponStem::EMPTY,
         };
         assert_eq!(shot_shooter(&w, &shot(10.45)).map(|s| s.id), Some(b));
         assert_eq!(shot_shooter(&w, &shot(10.05)).map(|s| s.id), Some(a));
@@ -18480,11 +18479,11 @@ mod tests {
             (R::Halftrack, "m15a1_aagun_halftrack_squad_mp", "M15A1 AA Halftrack", false),
             (R::LineInfantry, "vehicle_crew_squad_mp", "Vehicle Crew", false),
         ];
-        for row in crate::gui::m28_asset_audit::RETAIL_SQUAD_ASSETS
+        for row in crate::gui::squad_asset_audit::RETAIL_SQUAD_ASSETS
             .iter()
             .filter(|r| r.faction == Faction::UsForces)
         {
-            for role in crate::gui::m28_asset_audit::ALL_SQUAD_ROLES {
+            for role in crate::gui::squad_asset_audit::ALL_SQUAD_ROLES {
                 v.push((role, row.sbps, row.screen_name, role == R::Mortar));
             }
         }
@@ -18498,17 +18497,17 @@ mod tests {
         let b = &live.bank;
         let mut n = 0;
         let mut squads: Vec<(SquadRole, &str, &str, bool)> = Vec::new();
-        for row in crate::gui::m28_asset_audit::RETAIL_SQUAD_ASSETS
+        for row in crate::gui::squad_asset_audit::RETAIL_SQUAD_ASSETS
             .iter()
             .filter(|r| r.faction == faction)
         {
-            for role in crate::gui::m28_asset_audit::ALL_SQUAD_ROLES {
+            for role in crate::gui::squad_asset_audit::ALL_SQUAD_ROLES {
                 squads.push((role, row.sbps, row.screen_name, role == SquadRole::Mortar));
             }
         }
         // A squad of another army fielded under this player (captured, or a stem the
         // table lacks) still speaks this player's army.
-        for row in crate::gui::m28_asset_audit::RETAIL_SQUAD_ASSETS
+        for row in crate::gui::squad_asset_audit::RETAIL_SQUAD_ASSETS
             .iter()
             .filter(|r| r.faction != faction)
             .step_by(7)
@@ -19478,7 +19477,7 @@ mod tests {
             penetrated: false,
             is_sniper: false,
             sniper_kill: false,
-            weapon_stem: poz2_sim::m36::WeaponStem::new(stem),
+            weapon_stem: poz2_sim::combat::weapon_stem::WeaponStem::new(stem),
         }
     }
 
@@ -19695,7 +19694,7 @@ mod tests {
             let g = m66_shell(name, role, mortar, squad);
             assert_eq!(tube_artillery_sound(&g), Some(want), "{name}");
             assert!(!is_rocket_salvo(&g), "{name} is no rocket");
-            assert_eq!(audio_shell_kind(&g), Some(crate::m85_rounds::ShellTrailKind::Howitzer), "{name}");
+            assert_eq!(audio_shell_kind(&g), Some(crate::rounds_in_flight::ShellTrailKind::Howitzer), "{name}");
             assert_eq!(incoming_whistle_kind(&g), Some(IncomingWhistle::Artillery), "{name}");
             assert!(is_howitzer_sound(want));
         }

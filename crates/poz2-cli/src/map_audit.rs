@@ -542,7 +542,7 @@ pub fn audit_map(
             continue;
         }
         // Footbridges and the single-track rail bridge (3 m wide) carry no vehicles.
-        let foot_bridge = poz2_sim::m44::is_foot_bridge(&b.ebp) || b.half_width < 1.6;
+        let foot_bridge = poz2_sim::construction::bridges::is_foot_bridge(&b.ebp) || b.half_width < 1.6;
         for (agent, name) in AGENTS {
             // The deck centre line, end to end.
             let n = (b.half_len * 2.0).ceil() as i32;
@@ -1329,10 +1329,10 @@ pub fn bridge_axes(vfs: &Vfs) -> anyhow::Result<()> {
 }
 
 /// Print the source rows of [`poz2_map::RETAIL_SOLID_PROPS`] as the installed game has
-/// them ([`poz2_sim::m64c::retail_solid_verdict`]), sorted by stem; what was left out and
+/// them ([`poz2_sim::movement::solid_props::retail_solid_verdict`]), sorted by stem; what was left out and
 /// why goes to stderr.
 fn solid_table(vfs: &Vfs) {
-    use poz2_sim::m64c::{SolidVerdict, retail_solid_verdict, solid_row_source};
+    use poz2_sim::movement::solid_props::{retail_solid_verdict, solid_row_source, SolidVerdict};
     let folders = poz2_map::EbpFolderIndex::build(vfs);
     let mut rows: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut skipped: BTreeMap<&str, usize> = BTreeMap::new();

@@ -1812,7 +1812,7 @@ pub enum CommanderSquadUpgrade {
     /// Soviet "Conscript PTRS Package" (`conscript_ptrs_package`, 75 mun, 35 s): PTRS-41 AT
     /// rifles. Excludes PPSh and the 7-man upgrade.
     ConscriptPtrs,
-    /// Wehrmacht "Jaeger Light Infantry" (Milestone 64, [`crate::m64`]): Grenadiers'
+    /// Wehrmacht "Jaeger Light Infantry" (Milestone 64, [`crate::commanders::commander_weapon_packages`]): Grenadiers'
     /// `light_infantry_package` (60 mun, 30 s, supply): two `jaeger_g43_rifle_mp` in one
     /// slot, received accuracy x0.9, excludes the LMG 42; Panzergrenadiers'
     /// `light_infantry_panzergren_package` (50 mun, two free slots, supply): three
@@ -1842,7 +1842,7 @@ pub enum CommanderSquadUpgrade {
     /// 20 s): Rear Echelon rifle grenade launchers.
     RearEchelonRifleGrenade,
     /// British Anvil "Heavy Engineers" (`sappers_heavy_squad_mp`, 60 mun, 30 s, supply;
-    /// Milestone 64, [`crate::m64`]): one soldier carries the Vickers K
+    /// Milestone 64, [`crate::commanders::commander_weapon_packages`]): one soldier carries the Vickers K
     /// (`infantry_vickers_k_machine_gun_mp`), +0.25 armour, `construction_rate` x2. The
     /// Vickers K fills one weapon slot: a JD-approved fix of the retail item's missing
     /// `slot_size` (BUG-218).
@@ -2178,6 +2178,8 @@ pub fn building_required_tech(faction: Faction, kind: BuildingKind) -> Option<Fa
 pub fn building_display_name(faction: Faction, kind: BuildingKind) -> &'static str {
     use BuildingKind as B;
     match (faction, kind) {
+        // BUG-679: `flak_emplacement_base`, a 20 mm Flak 38 that turns all the way round.
+        (Faction::Okw, B::BaseBunker) => "Flak 38 Emplacement",
         (_, B::BaseBunker) => "Base Bunker",
         (Faction::Soviet, B::Hq) => "Regimental Field Headquarters",
         (Faction::Soviet, B::Barracks) => "Special Rifle Command",
@@ -2974,9 +2976,9 @@ pub fn roster_unit(sbps: &str) -> Option<&'static RetailRosterUnit> {
     RETAIL_ROSTER
         .iter()
         .find(|u| u.sbps == sbps)
-        .or_else(|| crate::m21::commander_t4_unit(sbps))
-        .or_else(|| crate::m69_roster::commander_build(sbps).map(|b| &b.unit))
-        .or_else(|| crate::m66::british_spec_unit(sbps))
+        .or_else(|| crate::squads::soviet_army_rules::commander_t4_unit(sbps))
+        .or_else(|| crate::base::commander_roster::commander_build(sbps).map(|b| &b.unit))
+        .or_else(|| crate::base::british_company_tanks::british_spec_unit(sbps))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3195,14 +3197,14 @@ impl FieldDefenseKind {
 
     pub fn build_secs(self) -> f32 {
         match self {
-            // BUG-472 (M84): builder-seconds, worked per man (`m58::retail_builder_rate`):
+            // BUG-472 (M84): builder-seconds, worked per man (`construction::construction_rates::retail_builder_rate`):
             // the Pioneers' retail `german_sandbag_fence` 45, 11.7 s for four men. An order
             // takes its builder's own menu row (`SimWorld::m84_sandbag_builder_secs`).
-            Self::Sandbags => crate::m84::SANDBAG_FALLBACK_BUILDER_SECS,
+            Self::Sandbags => crate::construction::sandbag_lines::SANDBAG_FALLBACK_BUILDER_SECS,
             Self::BarbedWire | Self::LandMine => 5.0,
             Self::TankTrap => 6.0,
             // The live seconds of the army's blueprint, worked by a four-man engineer squad
-            // (`m58::retail_builder_rate`, x3.85): `bunker_mp` 60, the pits 90 to 192.
+            // (`construction::construction_rates::retail_builder_rate`, x3.85): `bunker_mp` 60, the pits 90 to 192.
             Self::Bunker => 15.6,
             Self::MortarPit => 23.4,
             Self::Pak43 => 49.9,
@@ -3446,7 +3448,7 @@ impl FieldDefenseKind {
 }
 
 /// Munitions upgrade on a player-built field bunker (base bunkers always have their MG).
-/// A bunker takes one; which ones it offers is [`crate::m69::bunker_upgrade_choices`].
+/// A bunker takes one; which ones it offers is [`crate::base::bunker_upgrades::bunker_upgrade_choices`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum BunkerUpgrade {
     #[default]
@@ -4649,7 +4651,7 @@ impl RetailUnitIdentity {
                 Applied
             }
             (BulletinApply::Weapon(hp), S::Suppression)
-                if crate::m70::SECONDARY_GUN_BULLETINS.contains(&(self.sbps, hp)) =>
+                if crate::abilities::bulletin_effects::SECONDARY_GUN_BULLETINS.contains(&(self.sbps, hp)) =>
             {
                 Applied
             }
@@ -4681,7 +4683,7 @@ impl RetailUnitIdentity {
             (
                 BulletinApply::WeaponType,
                 S::Range | S::Penetration | S::Accuracy | S::Reload | S::Cooldown,
-            ) if crate::stats::retail_slot_weapon(crate::m70::fielded_slot_weapon(m.target))
+            ) if crate::stats::retail_slot_weapon(crate::abilities::bulletin_effects::fielded_slot_weapon(m.target))
                 .is_some() =>
             {
                 Applied
@@ -4868,14 +4870,14 @@ impl BulletinModifier {
     pub fn reach(&self, faction: Faction) -> ModifierReach {
         use BulletinStat as S;
         if self.stat == S::Aura {
-            // Milestone 70 (BUG-290): the two officer auras (`crate::m70::OFFICER_AURAS`).
-            return if crate::m70::officer_aura(faction).is_some() {
+            // Milestone 70 (BUG-290): the two officer auras (`crate::abilities::bulletin_effects::OFFICER_AURAS`).
+            return if crate::abilities::bulletin_effects::officer_aura(faction).is_some() {
                 ModifierReach::Applied
             } else {
                 ModifierReach::Unrepresented
             };
         }
-        if crate::m70::emplacement_modifier(faction, self) {
+        if crate::abilities::bulletin_effects::emplacement_modifier(faction, self) {
             return ModifierReach::Applied;
         }
         if self.filter == BulletinFilter::Unsupported
@@ -4933,7 +4935,7 @@ impl BulletinModifier {
                     let kit = BULLETIN_KIT_ABILITIES
                         .iter()
                         .any(|(name, f)| *name == self.target && *f == faction)
-                        || crate::m70::fielded_kit_ability(faction, self.target);
+                        || crate::abilities::bulletin_effects::fielded_kit_ability(faction, self.target);
                     if kit && !grenade {
                         // Every cast path reads `SimWorld::effective_ability` (Milestone 70).
                         return match self.stat {
@@ -4966,7 +4968,7 @@ impl BulletinModifier {
                     let fitted = BULLETIN_SQUAD_UPGRADES
                         .iter()
                         .any(|(_, name, f)| *name == self.target && *f == faction)
-                        || crate::m70::fielded_kit_upgrade(faction, self.target);
+                        || crate::abilities::bulletin_effects::fielded_kit_upgrade(faction, self.target);
                     // HQ research (`SimWorld::faction_tech_cost`) pays with the cost modifiers.
                     let researched = FactionTech::for_faction(faction)
                         .iter()
@@ -5450,7 +5452,7 @@ impl WeaponTypeBulletinMods {
                     && m.reach(faction) == ModifierReach::Applied
             })
         {
-            let target = crate::m70::fielded_slot_weapon(m.target);
+            let target = crate::abilities::bulletin_effects::fielded_slot_weapon(m.target);
             let i = match out.iter().position(|w| w.weapon == target) {
                 Some(i) => i,
                 None => {
@@ -6230,7 +6232,7 @@ pub struct PlayerObservation {
     pub active_retail_commander: Option<u32>,
     /// Milestone 53 (BUG-083): the commander pick is held back. An army the AI took over
     /// from a player picks no commander until the takeover has run longer than
-    /// [`crate::m53::AI_TAKEOVER_COMMANDER_DELAY_TICKS`]; the sim refuses the pick until then.
+    /// [`crate::match_play::ai_takeover::AI_TAKEOVER_COMMANDER_DELAY_TICKS`]; the sim refuses the pick until then.
     #[serde(default)]
     pub commander_pick_locked: bool,
     /// Friendly strategic points a resource cache may go on right now
@@ -6275,23 +6277,23 @@ pub struct PlayerObservation {
     pub role_costs: Vec<(SquadRole, f32, f32, f32)>,
     /// Milestone 60: remembered enemy mines, own sandbags and wire, and ready AT snares.
     #[serde(default)]
-    pub m60: crate::m60::M60Observation,
+    pub m60: crate::ai_observed_field::M60Observation,
     /// Milestone 66: own squads that can hurt armour, and enemy artillery zones in sight.
     #[serde(default)]
-    pub m66: crate::m66::M66Observation,
+    pub m66: crate::ai_observed_dangers::M66Observation,
     /// Milestone 68b: what the rank 16-20 micro reads off the screen (enemies in sight,
     /// known retreat points, enemy air, the AI's own kit and recon / strafe slots).
     #[serde(default)]
-    pub m68b: crate::m68b::M68bObservation,
+    pub m68b: crate::ai_observed_enemies::M68bObservation,
     /// Milestone 71: the team's start positions and squads, and what the mine rules read.
     #[serde(default)]
-    pub m71: crate::m71::M71Observation,
+    pub m71: crate::ai_observed_team::M71Observation,
     /// Milestone 80: whose army the AI holds, and who is taking a point right now.
     #[serde(default)]
-    pub m80: crate::m80::M80Observation,
+    pub m80: crate::ai_observed_captures::M80Observation,
     /// Milestone 85: how the player's own guns stand, and which enemies in sight run home.
     #[serde(default)]
-    pub m85: crate::ai_m85::M85Observation,
+    pub m85: crate::ai_observed_match::M85Observation,
 }
 
 /// Minimum centre-to-centre distance between two base buildings (m).
@@ -6641,7 +6643,7 @@ pub enum SimCommand {
         z: f32,
     },
     /// Milestone 68 (BUG-259 / BUG-264): start scuttling one of the player's own Pathfinder
-    /// beacons. It is destroyed after [`crate::m68::BEACON_SCUTTLE_SECS`] unless cancelled
+    /// beacons. It is destroyed after [`crate::abilities::radio_beacons::BEACON_SCUTTLE_SECS`] unless cancelled
     /// ([`SimCommand::CancelScuttleBeacon`]); its slot under the three-beacon cap frees then.
     ScuttleBeacon {
         beacon_id: u32,
@@ -6828,7 +6830,7 @@ pub enum SimCommand {
     /// Ping `(x, z)` for the sender's team: the classic ping or a typed tactical call
     /// (Milestone 40, [`crate::SimWorld::place_tactical_ping`]).
     TacticalPing {
-        kind: crate::m40::TacticalPingKind,
+        kind: crate::match_play::tactical_pings::TacticalPingKind,
         x: f32,
         z: f32,
     },
@@ -6850,13 +6852,13 @@ pub enum SimCommand {
     /// the two are exclusive (BUG-228, Milestone 66).
     UpgradeForwardAssembly {
         defense_id: u32,
-        upgrade: crate::m66::ForwardAssemblyUpgrade,
+        upgrade: crate::base::forward_assembly::ForwardAssemblyUpgrade,
     },
     /// British emplacement ability (mortar pit barrages, Bofors suppression barrage,
     /// 17-pounder piercing shot) at a ground point (BUG-239/248, Milestone 66).
     EmplacementAbility {
         defense_id: u32,
-        ability: crate::m66::EmplacementAbility,
+        ability: crate::construction::emplacement_abilities::EmplacementAbility,
         x: f32,
         z: f32,
     },
@@ -6942,7 +6944,7 @@ pub enum SimCommand {
         prop_id: u32,
     },
     /// Milestone 70 (BUG-290): this player's lobby loadout, by retail `server_id`. Accepted
-    /// once, in the first three seconds ([`crate::m70::LOADOUT_WINDOW_TICKS`]); this is how a
+    /// once, in the first three seconds ([`crate::abilities::bulletin_effects::LOADOUT_WINDOW_TICKS`]); this is how a
     /// session's seats equip the same commanders and bulletins on every peer.
     SetRetailLoadout {
         commanders: [Option<u32>; 3],
@@ -6957,12 +6959,12 @@ pub enum SimCommand {
     /// player's ([`SimCommand::SetAttackStance`]).
     SetSquadAttackStance {
         squad_id: SquadId,
-        stance: Option<crate::m75::AttackStance>,
+        stance: Option<crate::combat::attack_stance::AttackStance>,
     },
     /// Milestone 75 (BUG-414): set the attack stance this player's squads follow unless a
     /// squad has its own.
     SetAttackStance {
-        stance: crate::m75::AttackStance,
+        stance: crate::combat::attack_stance::AttackStance,
     },
     /// Turn Auto-Reinforce on or off for one squad, whatever its player's default
     /// ([`crate::qol`]). Refused when the host forbids the helpers.

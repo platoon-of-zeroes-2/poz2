@@ -3,7 +3,7 @@
 //!
 //! `gameplay-bench` plays every army against every army at one AI level (or two) on one or
 //! more maps and seeds, and prints win records, the 5×5 matrix of victory-point leads and
-//! the tables of [`poz2_sim::m85_metrics`]. With `--level-b` every pairing is played with
+//! the tables of [`poz2_sim::match_play::match_metrics`]. With `--level-b` every pairing is played with
 //! either side on either level, and the figures are given per level.
 //!
 //! `movement-bench` marches squads over the four audit maps with nobody to fight, then
@@ -14,10 +14,10 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 use poz2_map::ScenarioMap;
-use poz2_sim::m85_metrics::{
-    BattleCounts, BattleProbe, FlowCase, FlowCounts, FlowProbe, HomecomingReport, MarchReport,
+use poz2_sim::match_play::match_metrics::{
     ai_with_terrain, homecoming_audit, march_audit_with, raise_whole_base, trace_line, watch_lines,
-    way_out_audit,
+    way_out_audit, BattleCounts, BattleProbe, FlowCase, FlowCounts, FlowProbe, HomecomingReport,
+    MarchReport,
 };
 use poz2_sim::{
     ArmyStatsDb, Faction, MatchSetup, PlayerController, SIM_TICK_HZ, SimWorld, TacticalAiController,

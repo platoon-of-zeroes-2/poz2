@@ -210,8 +210,8 @@ mod tests {
     use poz2_map::PlacedEntity;
 
     use super::*;
-    use crate::m85_building_textures::{building_maps, modded_vfs};
-    use crate::m85_pictures::Stage;
+    use crate::building_texture_audit::{building_maps, modded_vfs};
+    use crate::test_pictures::Stage;
     use crate::props::{MapPropVisual, PreloadedMapProps, PropArt};
     use crate::terrain::m43_tests::{gpu, preprocess};
 

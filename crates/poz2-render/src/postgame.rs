@@ -15,7 +15,8 @@
 //! - Overview: K/D, damage dealt and taken, wipes, vehicles by class, veterancy,
 //!   gathered against spent, Float Score and territory for every seat.
 //! - Graphs: a large anti-aliased chart with axis labels, a player legend and a
-//!   Float Score view.
+//!   Float Score view. The Victory Point, damage, efficiency and income charts come from
+//!   [`crate::scorecard_graphs`]; the legend reads the values under the mouse.
 //! - Units: inside the paper's torn edge at every resolution, with Damage Taken,
 //!   Kills and Efficiency.
 //! - Construction: the full build order from `00:00`, one player or two side by side.
@@ -41,7 +42,8 @@ use poz2_sim::{
 use crate::SimResource;
 use crate::gui::UiIconBank;
 use crate::input::PlayerControlState;
-use crate::m71_ui_chrome::NoChrome;
+use crate::ui_chrome::NoChrome;
+use crate::scorecard_graphs::{Curve, GraphHover, GraphHoverArea, MatchGraphHistory, Timeline};
 
 /// The graph raster: about twice the size it is drawn at 1080p, so 4K shows it near 1:1
 /// and smaller windows filter it down smoothly (BUG-436).
@@ -63,15 +65,34 @@ const BUILD_ROWS: usize = 14;
 const PERSONAL_ROWS: usize = 8;
 const LEGEND_SLOTS: usize = 8;
 const TAB_COUNT: u8 = 5;
-const METRIC_COUNT: u8 = 4;
+/// The Graphs tab's place in [`TAB_NAMES`].
+pub(crate) const GRAPHS_TAB: u8 = 2;
+/// Metrics the sim samples itself; [`Curve::ALL`] follows them.
+const SIM_METRICS: u8 = 4;
+const METRIC_COUNT: u8 = SIM_METRICS + Curve::ALL.len() as u8;
 
 const TAB_NAMES: [&str; 5] = ["Personal", "Overview", "Graphs", "Units", "Construction"];
-const METRIC_NAMES: [&str; 4] = ["ARMY VALUE", "RESOURCE FLOAT", "POINTS HELD", "FLOAT SCORE"];
-const METRIC_AXES: [&str; 4] = [
+const METRIC_NAMES: [&str; METRIC_COUNT as usize] = [
+    "ARMY VALUE",
+    "RESOURCE FLOAT",
+    "POINTS HELD",
+    "FLOAT SCORE",
+    "VICTORY POINTS",
+    "DAMAGE DEALT",
+    "EFFICIENCY",
+    "MP INCOME",
+    "FUEL INCOME",
+];
+const METRIC_AXES: [&str; METRIC_COUNT as usize] = [
     "Y: army value (MP + 2.5 x FU of the units on the field)    X: match time",
     "Y: unspent MP + MU + FU in the bank    X: match time",
     "Y: points the team holds    X: match time",
     "Y: Float Score, 0-100 (100 = nothing left idle)    X: match time",
+    "Y: Victory Points each team has left    X: match time",
+    "Y: damage dealt since the start    X: match time",
+    "Y: damage dealt per 100 damage taken    X: match time",
+    "Y: manpower income a minute    X: match time",
+    "Y: fuel income a minute    X: match time",
 ];
 const SECTION_TITLES: [&str; 3] = ["Combat & Efficiency", "Macro & Economy", "Match Highlights"];
 const MVP_STATS: [&str; 8] = [
@@ -156,7 +177,8 @@ pub struct PostgameState {
     pub stats_open: bool,
     /// `0` Personal, `1` Overview, `2` Graphs, `3` Units, `4` Construction.
     pub active_tab: u8,
-    /// `0` Army Value, `1` Resource Float, `2` Points Held, `3` Float Score.
+    /// `0` Army Value, `1` Resource Float, `2` Points Held, `3` Float Score, then
+    /// [`Curve::ALL`].
     pub graph_metric: u8,
     /// Parent should leave the match and return to the lobby.
     pub quit_to_lobby: bool,
@@ -205,6 +227,10 @@ struct PgVictoryMedal;
 
 #[derive(Component)]
 struct PgGraph;
+
+/// The vertical line under the mouse on the chart.
+#[derive(Component)]
+struct PgGraphCursor;
 
 /// A Construction column; the mouse wheel scrolls the one under the cursor.
 #[derive(Component, Clone, Copy)]
@@ -255,6 +281,7 @@ enum PgText {
     FolderTab(u8),
     Metric(u8),
     GraphCaption,
+    GraphReadout,
     GraphY(u8),
     GraphX(u8),
     LegendName(u8),
@@ -382,11 +409,33 @@ pub struct PostgameUi<'w, 's> {
             Without<PgRow>,
         ),
     >,
+    graph_cursor_q: Query<
+        'w,
+        's,
+        &'static mut Node,
+        (
+            With<PgGraphCursor>,
+            Without<PgVictoryMedal>,
+            Without<PgBannerRoot>,
+            Without<PgStatsRoot>,
+            Without<PgTabPanel>,
+            Without<PgRow>,
+        ),
+    >,
 }
 
 struct GraphSeries {
     color: [u8; 3],
     values: Vec<f32>,
+}
+
+/// The chart on show: its samples, and the evenly spaced lines the raster draws.
+struct GraphView {
+    timeline: Timeline,
+    series: Vec<GraphSeries>,
+    ymax: f32,
+    /// The two lines are your team and the enemy's, not players.
+    per_team: bool,
 }
 
 struct LocalCtx {
@@ -489,6 +538,7 @@ struct Dossier {
     inf_totals: [String; UNIT_COLS],
     veh_totals: [String; UNIT_COLS],
     graph_caption: String,
+    graph_readout: String,
     graph_y: [String; GRID_DIV + 1],
     graph_x: [String; GRID_DIV + 1],
     legend: [LegendView; LEGEND_SLOTS],
@@ -532,6 +582,8 @@ pub fn handle_postgame_ui(
     mut images: ResMut<Assets<Image>>,
     mut ctrl: ResMut<PlayerControlState>,
     lobby: Option<Res<crate::lobby::LobbyState>>,
+    history: Option<Res<MatchGraphHistory>>,
+    hover: Option<Res<GraphHover>>,
     wheel: Option<Res<Events<MouseWheel>>>,
     mut wheel_cursor: Local<EventCursor<MouseWheel>>,
     mut ui: PostgameUi,
@@ -596,7 +648,9 @@ pub fn handle_postgame_ui(
         return;
     }
 
-    let snap = build_dossier(&sim, &state);
+    let graph = graph_view(&sim, history.as_deref(), state.graph_metric);
+    let hover = hover.and_then(|h| plot_fraction(h.0?));
+    let snap = build_dossier(&sim, &state, &graph, hover);
     if state.build_scroll != snap.build_scroll {
         state.build_scroll = snap.build_scroll;
     }
@@ -650,7 +704,14 @@ pub fn handle_postgame_ui(
             apply_icon(&mut image, icons, portrait_symbol(*portrait, &snap));
         }
     }
-    sync_graph(&mut state, &sim, &mut images, &mut ui.graph_q);
+    for mut node in &mut ui.graph_cursor_q {
+        set_display(&mut node, hover.is_some());
+        let left = Val::Percent(plot_pct_x(hover.unwrap_or(0.0)));
+        if node.left != left {
+            node.left = left;
+        }
+    }
+    sync_graph(&mut state, &graph, &mut images, &mut ui.graph_q);
 }
 
 /// `(banner, dossier)` visibility for this frame.
@@ -749,7 +810,7 @@ fn format_hms_from_tick(tick: u64) -> String {
     format_hms(tick / u64::from(SIM_TICK_HZ))
 }
 
-fn mmss_from_tick(tick: u64) -> String {
+pub(crate) fn mmss_from_tick(tick: u64) -> String {
     format_mmss(tick / u64::from(SIM_TICK_HZ))
 }
 
@@ -774,7 +835,7 @@ fn pretty_map_name(raw: &str) -> String {
     name
 }
 
-fn clip_chars(text: &str, max: usize) -> String {
+pub(crate) fn clip_chars(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_string();
     }
@@ -789,7 +850,7 @@ fn n0(value: f32) -> String {
     format!("{:.0}", value.round() + 0.0)
 }
 
-fn efficiency_pct(dealt: f32, taken: f32) -> u32 {
+pub(crate) fn efficiency_pct(dealt: f32, taken: f32) -> u32 {
     let denom = taken.max(100.0);
     ((dealt / denom) * 100.0).round() as u32
 }
@@ -904,7 +965,7 @@ fn local_ctx(sim: &SimResource) -> LocalCtx {
     }
 }
 
-fn seat_name(sim: &SimResource, index: usize, faction: Faction) -> String {
+pub(crate) fn seat_name(sim: &SimResource, index: usize, faction: Faction) -> String {
     match sim.slot_controllers.get(index) {
         Some(SlotController::Human { name, .. }) => {
             let name = name.trim();
@@ -931,14 +992,14 @@ fn seat_name(sim: &SimResource, index: usize, faction: Faction) -> String {
     }
 }
 
-fn seat_is_ai(sim: &SimResource, index: usize) -> bool {
+pub(crate) fn seat_is_ai(sim: &SimResource, index: usize) -> bool {
     matches!(
         sim.slot_controllers.get(index),
         Some(SlotController::TacticalAi | SlotController::LlmAi { .. })
     )
 }
 
-fn faction_crest_symbol(faction: Faction, ai: bool) -> &'static str {
+pub(crate) fn faction_crest_symbol(faction: Faction, ai: bool) -> &'static str {
     match (faction, ai) {
         (Faction::Soviet, false) => "Icons_factions_faction_soviet_128",
         (Faction::Wehrmacht, false) => "Icons_factions_faction_german_128",
@@ -987,7 +1048,7 @@ fn ink_tone(color: Color) -> Color {
     Color::srgb(srgba.red * k, srgba.green * k, srgba.blue * k)
 }
 
-fn build_dossier(sim: &SimResource, state: &PostgameState) -> Dossier {
+fn build_dossier(sim: &SimResource, state: &PostgameState, graph: &GraphView, hover: Option<f32>) -> Dossier {
     let ctx = local_ctx(sim);
     let empty = PlayerMatchStats::default();
     let local_player = sim.world.players.get(ctx.pid);
@@ -1045,20 +1106,24 @@ fn build_dossier(sim: &SimResource, state: &PostgameState) -> Dossier {
     fill_unit_rows(local_faction, &veh_units, &mut vehicles);
 
     let metric = state.graph_metric.min(METRIC_COUNT - 1);
-    let colors = player_line_colors(sim);
-    let series = graph_series_for_metric(&sim.world.match_stats, metric, &colors);
-    let ymax = series_max_for_metric(&series, metric);
-    let legend = std::array::from_fn(|slot| match sim.world.players.get(slot) {
-        Some(player) => LegendView {
-            shown: true,
-            name: clip_chars(&seat_name(sim, slot, player.faction), 14),
-            color: player_color(sim, slot, &ctx),
-        },
-        None => LegendView {
-            shown: false,
-            name: String::new(),
-            color: PARCHMENT_DEEP,
-        },
+    let read_at = graph.timeline.tick_at(hover.unwrap_or(1.0));
+    let legend = std::array::from_fn(|slot| {
+        let line = if graph.per_team {
+            ["Your Team", "Enemy Team"].get(slot).map(|name| (name.to_string(), team_color(sim, slot, &ctx)))
+        } else {
+            let player = sim.world.players.get(slot);
+            player.map(|p| (clip_chars(&seat_name(sim, slot, p.faction), 14), player_color(sim, slot, &ctx)))
+        };
+        let (name, color) = line.unwrap_or((String::new(), PARCHMENT_DEEP));
+        let index = if graph.per_team { team_line(slot, &ctx) } else { slot };
+        LegendView {
+            shown: !name.is_empty(),
+            name: match graph.timeline.value_at(index, read_at) {
+                Some(value) => format!("{name}  {}", metric_text(metric, value)),
+                None => name,
+            },
+            color,
+        }
     });
 
     let defaults = default_build_players(sim);
@@ -1144,8 +1209,12 @@ fn build_dossier(sim: &SimResource, state: &PostgameState) -> Dossier {
         inf_totals: unit_totals(&inf_units),
         veh_totals: unit_totals(&veh_units),
         graph_caption: METRIC_AXES[usize::from(metric)].to_string(),
-        graph_y: std::array::from_fn(|i| fmt_axis(ymax * i as f32 / GRID_DIV as f32)),
-        graph_x: graph_x_labels(&sim.world.match_stats),
+        graph_readout: match hover {
+            Some(_) => format!("Values at {}", mmss_from_tick(read_at)),
+            None => "Final values (point at the chart for any moment)".to_string(),
+        },
+        graph_y: std::array::from_fn(|i| fmt_axis(graph.ymax * i as f32 / GRID_DIV as f32)),
+        graph_x: graph_x_labels(&graph.timeline),
         legend,
         build_compare: state.build_compare,
         build,
@@ -1540,37 +1609,82 @@ fn metric_value(sample: &GraphSample, metric: u8, player: usize) -> f32 {
     }
 }
 
-/// Match time at each labelled division of the X axis.
-fn graph_x_labels(stats: &MatchStats) -> [String; GRID_DIV + 1] {
-    let (first, last) = match (stats.graph_samples.first(), stats.graph_samples.last()) {
-        (Some(first), Some(last)) => (first.tick, last.tick.max(first.tick)),
-        _ => (0, 0),
-    };
-    std::array::from_fn(|i| {
-        let tick = first + (last - first) * i as u64 / GRID_DIV as u64;
-        mmss_from_tick(tick)
-    })
+/// The [`Curve`] of a metric the sim does not sample.
+fn curve_of(metric: u8) -> Option<Curve> {
+    Curve::ALL.get(usize::from(metric.checked_sub(SIM_METRICS)?)).copied()
 }
 
-fn graph_cache_key(stats: &MatchStats, metric: u8, colors: &[[u8; 3]]) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    let mix = |hash: u64, value: u64| hash.wrapping_mul(0x100_0000_01b3).wrapping_add(value);
-    hash = mix(hash, metric as u64);
-    hash = mix(hash, stats.graph_samples.len() as u64);
-    hash = mix(hash, stats.players.len() as u64);
-    if let Some(sample) = stats.graph_samples.last() {
-        hash = mix(hash, sample.tick);
-        for value in sample.army_value.iter().chain(&sample.resource_float).chain(&sample.float_score) {
-            hash = mix(hash, value.to_bits() as u64);
-        }
-        for value in &sample.points_held {
-            hash = mix(hash, *value as u64);
-        }
+/// One value of `metric` as the legend shows it.
+fn metric_text(metric: u8, value: f32) -> String {
+    curve_of(metric).map_or_else(|| n0(value), |curve| curve.format(value))
+}
+
+/// The world team drawn as legend entry `slot`: yours first.
+fn team_line(slot: usize, ctx: &LocalCtx) -> usize {
+    if slot == 0 { ctx.team } else { ctx.enemy }
+}
+
+/// A team's colour is its first player's, or yours for your own team.
+fn team_color(sim: &SimResource, slot: usize, ctx: &LocalCtx) -> Color {
+    let index = if slot == 0 { Some(ctx.pid) } else { opponent_index(sim, ctx) };
+    index.map_or(MUTED, |index| player_color(sim, index, ctx))
+}
+
+fn graph_view(sim: &SimResource, history: Option<&MatchGraphHistory>, metric: u8) -> GraphView {
+    let curve = curve_of(metric);
+    let mut colors = player_line_colors(sim);
+    let Some(curve) = curve else {
+        let stats = &sim.world.match_stats;
+        let series = graph_series_for_metric(stats, metric, &colors);
+        let timeline = Timeline {
+            ticks: stats.graph_samples.iter().map(|s| s.tick).collect(),
+            lines: series.iter().map(|line| line.values.clone()).collect(),
+        };
+        let ymax = series_max_for_metric(&series, metric);
+        return GraphView { timeline, series, ymax, per_team: false };
+    };
+    let timeline = match history {
+        Some(history) => curve.timeline(&sim.world, history),
+        None => curve.timeline(&sim.world, &MatchGraphHistory::default()),
+    };
+    if curve.per_team() {
+        let ctx = local_ctx(sim);
+        colors = [0, 1]
+            .map(|team| {
+                let c = team_color(sim, usize::from(team != ctx.team), &ctx).to_srgba();
+                [c.red, c.green, c.blue].map(|v| (v * 255.0).round() as u8)
+            })
+            .to_vec();
     }
-    for color in colors.iter().take(8) {
-        hash = mix(hash, color[0] as u64);
-        hash = mix(hash, color[1] as u64);
-        hash = mix(hash, color[2] as u64);
+    let highest = timeline.lines.iter().flatten().copied().filter(|v| v.is_finite()).fold(0.0, f32::max);
+    let series = timeline
+        .on_even_grid()
+        .into_iter()
+        .enumerate()
+        .map(|(line, values)| GraphSeries { color: colors.get(line).copied().unwrap_or([180, 180, 180]), values })
+        .collect();
+    GraphView { timeline, series, ymax: curve.axis_max(highest), per_team: curve.per_team() }
+}
+
+/// Match time at each labelled division of the X axis.
+fn graph_x_labels(timeline: &Timeline) -> [String; GRID_DIV + 1] {
+    std::array::from_fn(|i| mmss_from_tick(timeline.tick_at(i as f32 / GRID_DIV as f32)))
+}
+
+/// Changes whenever the raster would.
+fn graph_cache_key(graph: &GraphView, metric: u8) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut mix = |value: u64| hash = hash.wrapping_mul(0x100_0000_01b3).wrapping_add(value);
+    mix(u64::from(metric));
+    mix(u64::from(graph.ymax.to_bits()));
+    mix(graph.timeline.ticks.len() as u64);
+    let (first, last) = graph.timeline.span();
+    mix(first);
+    mix(last);
+    for line in &graph.series {
+        line.color.iter().for_each(|c| mix(u64::from(*c)));
+        mix(line.values.len() as u64);
+        line.values.iter().for_each(|v| mix(u64::from(v.to_bits())));
     }
     hash.wrapping_add(1)
 }
@@ -1621,6 +1735,14 @@ fn fmt_axis(value: f32) -> String {
 fn plot_pct_x(fraction: f32) -> f32 {
     let pad = PLOT_PAD_X / GRAPH_W as f32;
     (pad + fraction * (1.0 - 2.0 * pad)) * 100.0
+}
+
+/// The other way round: how far along the X axis a fraction of the graph's width lies.
+/// `None` well outside the plot.
+fn plot_fraction(width_fraction: f32) -> Option<f32> {
+    let pad = PLOT_PAD_X / GRAPH_W as f32;
+    let at = (width_fraction - pad) / (1.0 - 2.0 * pad);
+    (-0.02..=1.02).contains(&at).then(|| at.clamp(0.0, 1.0))
 }
 
 /// Where a fraction `0..=1` of the Y axis (from the bottom) lies, as a percentage of the
@@ -1882,7 +2004,7 @@ fn blend(dst: &mut [u8], color: [u8; 3], alpha: f32) {
 
 fn sync_graph(
     state: &mut PostgameState,
-    sim: &SimResource,
+    graph: &GraphView,
     images: &mut Assets<Image>,
     graph_q: &mut Query<&mut ImageNode, (With<PgGraph>, Without<PgCrest>, Without<PgPortrait>)>,
 ) {
@@ -1902,13 +2024,11 @@ fn sync_graph(
             image.image = handle.clone();
         }
     }
-    let colors = player_line_colors(sim);
-    let key = graph_cache_key(&sim.world.match_stats, state.graph_metric, &colors);
+    let key = graph_cache_key(graph, state.graph_metric);
     if state.graph_key == Some(key) {
         return;
     }
-    let series = graph_series_for_metric(&sim.world.match_stats, state.graph_metric, &colors);
-    let bytes = raster_match_graph(&series, series_max_for_metric(&series, state.graph_metric));
+    let bytes = raster_match_graph(&graph.series, graph.ymax);
     if let Some(image) = images.get_mut(&handle) {
         write_graph_bytes(image, bytes);
         state.graph_key = Some(key);
@@ -2041,6 +2161,7 @@ fn text_for(role: PgText, snap: &Dossier, state: &PostgameState) -> (String, Col
             (name.to_string(), color)
         }
         PgText::GraphCaption => (snap.graph_caption.clone(), INK),
+        PgText::GraphReadout => (snap.graph_readout.clone(), LABEL_INK),
         PgText::GraphY(index) => (snap.graph_y.get(usize::from(index)).cloned().unwrap_or_default(), INK),
         PgText::GraphX(index) => (snap.graph_x.get(usize::from(index)).cloned().unwrap_or_default(), INK),
         PgText::LegendName(slot) => snap
@@ -2153,7 +2274,7 @@ fn spawn_bg_chrome(parent: &mut ChildBuilder<'_>, icons: &UiIconBank, symbol: &s
                 // The dossier card is far wider than its frame: keep the stamped edge in
                 // proportion.
                 image_mode: if symbol == DOSSIER_FRAME {
-                    crate::m71_ui_chrome::nine_slice([40.0, 36.0, 40.0, 40.0])
+                    crate::ui_chrome::nine_slice([40.0, 36.0, 40.0, 40.0])
                 } else {
                     NodeImageMode::Auto
                 },
@@ -2303,7 +2424,7 @@ fn spawn_banner(commands: &mut Commands, icons: &UiIconBank) {
                 BackgroundColor(GOLD),
             ));
             // M78 (BUG-442): the automatch ladder's Rank 1-20 result on the scorecard.
-            crate::lobby::m78_online::spawn_postgame_rank_badge(root);
+            crate::lobby::online::spawn_postgame_rank_badge(root);
             root.spawn(Node {
                 width: Val::Percent(92.0),
                 max_width: Val::Px(1080.0),
@@ -2600,7 +2721,7 @@ fn spawn_dossier(commands: &mut Commands, graph: Handle<Image>, icons: &UiIconBa
                     .with_children(|title| {
                         spawn_text(title, "Match Stats", 22.0, GOLD, None, None);
                         // M78 (BUG-442): the automatch ladder's Rank 1-20 result.
-                        crate::lobby::m78_online::spawn_postgame_rank_badge(title);
+                        crate::lobby::online::spawn_postgame_rank_badge(title);
                     });
                 spawn_tab_row(frame);
                 frame
@@ -3002,21 +3123,31 @@ fn spawn_graphs(parent: &mut ChildBuilder<'_>, graph: Handle<Image>, icons: &UiI
         panel
             .spawn(Node {
                 flex_direction: FlexDirection::Row,
-                column_gap: Val::Px(8.0),
+                flex_wrap: FlexWrap::Wrap,
+                column_gap: Val::Px(6.0),
+                row_gap: Val::Px(4.0),
                 flex_shrink: 0.0,
                 ..default()
             })
             .with_children(|metrics| {
                 for (index, name) in METRIC_NAMES.iter().enumerate() {
                     let index = index as u8;
-                    spawn_button(
-                        metrics,
-                        PgButton::Metric(index),
-                        name,
-                        156.0,
-                        Some(PgText::Metric(index)),
-                    );
+                    let role = Some(PgText::Metric(index));
+                    spawn_small_button(metrics, PgButton::Metric(index), name, 132.0, 28.0, role);
                 }
+            });
+        panel
+            .spawn(Node {
+                width: Val::Percent(100.0),
+                flex_direction: FlexDirection::Row,
+                column_gap: Val::Px(24.0),
+                margin: UiRect::top(Val::Px(6.0)),
+                flex_shrink: 0.0,
+                ..default()
+            })
+            .with_children(|head| {
+                spawn_text(head, "", 13.0, INK, Some(PgText::GraphCaption), None);
+                spawn_text(head, "", 13.0, LABEL_INK, Some(PgText::GraphReadout), None);
             });
         panel
             .spawn(Node {
@@ -3026,12 +3157,11 @@ fn spawn_graphs(parent: &mut ChildBuilder<'_>, graph: Handle<Image>, icons: &UiI
                 align_items: AlignItems::Center,
                 column_gap: Val::Px(14.0),
                 row_gap: Val::Px(2.0),
-                margin: UiRect::vertical(Val::Px(6.0)),
+                margin: UiRect::vertical(Val::Px(4.0)),
                 flex_shrink: 0.0,
                 ..default()
             })
             .with_children(|head| {
-                spawn_text(head, "", 13.0, INK, Some(PgText::GraphCaption), None);
                 for slot in 0..LEGEND_SLOTS as u8 {
                     head.spawn((
                         PgRow::Legend(slot),
@@ -3039,6 +3169,8 @@ fn spawn_graphs(parent: &mut ChildBuilder<'_>, graph: Handle<Image>, icons: &UiI
                             flex_direction: FlexDirection::Row,
                             align_items: AlignItems::Center,
                             column_gap: Val::Px(4.0),
+                            // Wide enough that the values can change without a reflow.
+                            min_width: Val::Px(168.0),
                             ..default()
                         },
                     ))
@@ -3111,6 +3243,7 @@ fn spawn_graphs(parent: &mut ChildBuilder<'_>, graph: Handle<Image>, icons: &UiI
                     .with_children(|frame| {
                         frame.spawn((
                             PgGraph,
+                            GraphHoverArea,
                             ImageNode {
                                 image: graph,
                                 image_mode: NodeImageMode::Stretch,
@@ -3121,6 +3254,20 @@ fn spawn_graphs(parent: &mut ChildBuilder<'_>, graph: Handle<Image>, icons: &UiI
                                 height: Val::Percent(100.0),
                                 ..default()
                             },
+                            FocusPolicy::Pass,
+                        ));
+                        frame.spawn((
+                            PgGraphCursor,
+                            Node {
+                                position_type: PositionType::Absolute,
+                                top: Val::Px(0.0),
+                                width: Val::Px(2.0),
+                                height: Val::Percent(100.0),
+                                margin: UiRect::left(Val::Px(-1.0)),
+                                display: Display::None,
+                                ..default()
+                            },
+                            BackgroundColor(CRIMSON_INK),
                             FocusPolicy::Pass,
                         ));
                     });
@@ -3840,8 +3987,20 @@ mod tests {
         assert_eq!(points[1].values, vec![5.0, 4.0]);
         let score = graph_series_for_metric(&stats, 3, &colors);
         assert_eq!(score[1].values, vec![90.0, 40.0]);
-        assert_eq!(graph_x_labels(&stats), ["00:00", "00:15", "00:30", "00:45", "01:00"].map(String::from));
-        assert_ne!(graph_cache_key(&stats, 3, &colors), graph_cache_key(&stats, 0, &colors));
+        let view = |values: Vec<f32>| GraphView {
+            timeline: Timeline { ticks: stats.graph_samples.iter().map(|s| s.tick).collect(), lines: Vec::new() },
+            series: vec![GraphSeries { color: colors[0], values }],
+            ymax: 100.0,
+            per_team: false,
+        };
+        let shown = view(vec![1.0, 2.0]);
+        assert_eq!(
+            graph_x_labels(&shown.timeline),
+            ["00:00", "00:15", "00:30", "00:45", "01:00"].map(String::from)
+        );
+        assert_ne!(graph_cache_key(&shown, 3), graph_cache_key(&shown, 0));
+        assert_ne!(graph_cache_key(&shown, 3), graph_cache_key(&view(vec![1.0, 3.0]), 3), "new values redraw");
+        assert_eq!(graph_cache_key(&shown, 3), graph_cache_key(&view(vec![1.0, 2.0]), 3));
     }
 
     #[test]
@@ -4045,8 +4204,8 @@ mod tests {
         assert_eq!(state.graph_metric, 1);
         press(&mut state, PgButton::Metric(3));
         assert_eq!(state.graph_metric, 3);
-        press(&mut state, PgButton::Metric(9));
-        assert_eq!(state.graph_metric, 3);
+        press(&mut state, PgButton::Metric(METRIC_COUNT + 5));
+        assert_eq!(state.graph_metric, METRIC_COUNT - 1);
         press(&mut state, PgButton::BuildMode);
         assert!(state.build_compare);
         state.build_player = [Some(0), Some(1)];
@@ -4179,13 +4338,13 @@ mod tests {
     /// page, which used to be laid on top, has one across its middle.
     #[test]
     fn bug443_construction_and_units_backing_has_no_mid_table_seam() {
-        let Some(vfs) = crate::m66_model_tests::live_vfs() else { return };
+        let Some(vfs) = crate::british_model_tests::live_vfs() else { return };
         let atlas = poz2_art::GfxIconAtlas::parse_from_vfs(&vfs).expect("coh2ui.gfx");
         let icons = atlas.load_icons(&vfs, &[PAGE_SEAMLESS, PAGE_SPLIT]);
         let seamless = icons.get(PAGE_SEAMLESS).expect("seamless page decodes");
         assert_eq!(horizontal_seam_rows(seamless, 0.05), Vec::<u32>::new(), "{PAGE_SEAMLESS}");
-        let plates = crate::m71_ui_chrome::load_plates(Some(&vfs));
-        let paper = &plates[&crate::m71_ui_chrome::Plate::Paper];
+        let plates = crate::ui_chrome::load_plates(Some(&vfs));
+        let paper = &plates[&crate::ui_chrome::Plate::Paper];
         assert!(paper.retail);
         assert_eq!(horizontal_seam_rows(&paper.full, 0.1), Vec::<u32>::new(), "Dialogs_Paper_1 plate");
         // Control: the old backing has its crease right through the middle of the table.

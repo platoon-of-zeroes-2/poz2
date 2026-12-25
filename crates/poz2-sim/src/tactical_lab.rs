@@ -29,7 +29,7 @@ use poz2_map::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::m85_metrics::{BattleCounts, BattleProbe, ai_with_terrain};
+use crate::match_play::match_metrics::{ai_with_terrain, BattleCounts, BattleProbe};
 use crate::{
     ArmyStatsDb, BuildingKind, BuildingTech, Faction, FactionTech, MatchRules, MatchSetup,
     OrderKind, PlacedBuilding, PlayerController, PlayerId, PointKind, Resources, SIM_TICK_HZ,
@@ -1566,7 +1566,7 @@ impl LabProbe {
                         && hunts_armor(s)
                         && (s.x, s.z) == shot.from
                         && s.weapon.is_cannon == shot.is_cannon
-                        && crate::m36::shot_stem(&s.weapon) == shot.weapon_stem
+                        && crate::combat::weapon_stem::shot_stem(&s.weapon) == shot.weapon_stem
                 }) else {
                     continue;
                 };

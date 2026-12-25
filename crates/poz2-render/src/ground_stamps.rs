@@ -547,7 +547,7 @@ fn spread_sheets(
                 MeshMaterial3d(materials.add(material)),
                 Transform::IDENTITY,
                 NotShadowCaster,
-                crate::m87_sheets::LiesOnGround,
+                crate::ground_sheets::LiesOnGround,
                 MapScopedEntity,
                 lies,
                 FadesIn(0.0),
@@ -827,7 +827,7 @@ mod tests {
     use poz2_sim::{ArmyStatsDb, MatchSetup};
 
     use super::*;
-    use crate::m85_pictures::{Picture, Stage};
+    use crate::test_pictures::{Picture, Stage};
     use crate::seated::tests::{bare_earth, real_ground, stand, upload};
 
     fn retail() -> Option<Arc<Vfs>> {

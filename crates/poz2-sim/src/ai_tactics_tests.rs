@@ -4,8 +4,10 @@ use crate::ai_ladder::{
     AiM86, Card, Posture, RULES, Rule, RuleSet, SEC, SeenWork, gun_too_many, slips_of,
 };
 use crate::ai_ladder_tactics::Desk;
-use crate::ai_m85::{AiM85, Battery, Clock, GunPose, Refill};
-use crate::m68b::{OwnKit, SeenEnemy, UnitTag};
+use crate::ai_objectives::{AiM85, Clock};
+use crate::ai_observed_match::{Battery, GunPose};
+use crate::ai_spending::Refill;
+use crate::ai_observed_enemies::{OwnKit, SeenEnemy, UnitTag};
 use crate::squad_kits::{AbilityArchetype as A, AbilityTargetMode as Aim};
 use crate::{
     ArmyStatsDb, CoverLevel, Faction, FieldDefenseKind, MatchSetup, ObservedEnemy, ObservedPoint,
@@ -529,7 +531,7 @@ fn a_later_order_leaves_hold_fire_and_the_nets_alone() {
         press(A::Camouflage, None),
         press(A::Ram, Some(90)),
     ];
-    crate::ai_m60::clear_orders(&mut cmds, 1);
+    crate::ai_snares_and_mines::clear_orders(&mut cmds, 1);
     assert_eq!(cmds, [hold, press(A::Camouflage, None)]);
 }
 
@@ -1088,7 +1090,7 @@ fn the_strafe_comes_from_the_side_and_the_plane_looks_from_beside() {
         (100.0, 40.0),
         (0.0, 0.0),
     );
-    let (beside, heading) = crate::ai_m68b::cas_lines(&obs, &obs.m68b.enemies[0]);
+    let (beside, heading) = crate::ai_elite_micro::cas_lines(&obs, &obs.m68b.enemies[0]);
     let off = gap(beside, (100.0, 40.0));
     assert!(
         (15.0..=30.0).contains(&off),
@@ -1125,6 +1127,15 @@ fn an_ai_brings_its_own_commanders_and_a_player_keeps_his() {
     let mut w = world(vec![(0, Faction::Soviet), (1, Faction::Wehrmacht)]);
     let own = Faction::Soviet.commander_roster()[5].server_id;
     w.set_player_retail_commanders(0, [Some(own), None, None]);
+    let mut ai = TacticalAiController::new_with_level(0, 20);
+    // It adds bulletins to the commander it was given, and keeps bulletins it was given.
+    let cmds = ai.decide(&w.observe(0));
+    w.apply_commands(0, &cmds);
+    assert_eq!(w.players[0].retail_commanders, [Some(own), None, None]);
+    assert!(w.players[0].retail_bulletins.iter().all(Option::is_some));
+    let mut w = world(vec![(0, Faction::Soviet), (1, Faction::Wehrmacht)]);
+    w.set_player_retail_commanders(0, [Some(own), None, None]);
+    w.set_player_retail_bulletins(0, [Some(5829), None, None]);
     let mut ai = TacticalAiController::new_with_level(0, 20);
     let cmds = ai.decide(&w.observe(0));
     let brings = |c: &SimCommand| matches!(c, SimCommand::SetRetailLoadout { .. });
@@ -1166,9 +1177,15 @@ fn every_ai_gets_the_commander_it_asks_for() {
                 }
                 for p in &w.players {
                     let who = format!("level {level}, {side} a side, {:?} {}", p.faction, p.id);
-                    let brought = p.retail_commanders[0];
-                    assert!(brought.is_some(), "{who}");
-                    assert_eq!(p.active_retail_commander, brought, "{who}");
+                    let brought = p.retail_commanders;
+                    assert!(brought[0].is_some(), "{who}");
+                    let plays = p.active_retail_commander;
+                    if RuleSet::for_level(level).has(Rule::CounterCommander) {
+                        // The one that answers what the enemy brought.
+                        assert!(plays.is_some() && brought.contains(&plays), "{who}");
+                    } else {
+                        assert_eq!(plays, brought[0], "{who}");
+                    }
                 }
             }
         }

@@ -35,7 +35,7 @@ pub const COVER_SECOND_RANK_M: f32 = 1.1;
 /// Half thickness of a sandbag fence piece (m): the retail German, OKW and British fence
 /// simbox `z 0.72243` (Milestone 52, BUG-079; was 0.45). Each wall takes its own
 /// blueprint's depth ([`SimWorld::sandbag_half_depth`]); the Soviet and US wall is 0.9.
-pub const FIELD_SANDBAG_HALF_DEPTH_M: f32 = crate::m52::FENCE_SANDBAG_HALF_DEPTH_M;
+pub const FIELD_SANDBAG_HALF_DEPTH_M: f32 = crate::construction::sandbag_lines::FENCE_SANDBAG_HALF_DEPTH_M;
 /// Largest squad a formation is solved for.
 pub const MAX_FORMATION_MODELS: usize = 8;
 /// Sampling step along a cover face; [`COVER_LINE_SPACING_M`] is a whole multiple of it.
@@ -47,7 +47,7 @@ const RAY_MARGIN_M: f32 = 0.35;
 /// A man this near (m) to his place who can get no nearer stays where he is.
 const IN_PLACE_M: f32 = 0.1;
 /// BUG-222 (Milestone 66): a man this far from his slot is a straggler (m). He walks his
-/// own way to it, faster than his squad ([`crate::m85_gait::RUN_STRIDES`]), round whatever
+/// own way to it, faster than his squad ([`crate::movement::infantry_gait::RUN_STRIDES`]), round whatever
 /// fence or wall stands between (it was 6 m, and at the squad's own pace: a man
 /// a fence snagged trailed a walking squad by up to 20 m for 10 s or more).
 pub const STRAGGLER_LAG_M: f32 = 3.5;
@@ -240,7 +240,7 @@ impl SimWorld {
     /// A soldier cannot stand at `(x, z)`: off the map, a building, cliff, water hole or
     /// hedgerow cell, or inside a base structure footprint.
     pub(crate) fn soldier_spot_blocked(&self, x: f32, z: f32, discs: &[(f32, f32, f32)]) -> bool {
-        crate::m85_gait::off_the_map(self.playable_width, self.playable_height, x, z)
+        crate::movement::infantry_gait::off_the_map(self.playable_width, self.playable_height, x, z)
             || soldier_motion_blocked(&self.nav, discs, x, z)
     }
 
@@ -434,7 +434,7 @@ impl SimWorld {
                 }
                 if wires
                     .iter()
-                    .any(|&(wx, wz, wyaw)| crate::m66::wire_denies_cover(wx, wz, wyaw, px, pz))
+                    .any(|&(wx, wz, wyaw)| crate::construction::wire_placement::wire_denies_cover(wx, wz, wyaw, px, pz))
                 {
                     continue;
                 }
@@ -591,7 +591,7 @@ pub(crate) fn soldier_step(
 /// The next point of a route from the first spot to the second for a man whose last step was
 /// the third, over the wrecks in between when the flag is set.
 pub(crate) type AskDetour<'a> =
-    &'a dyn Fn((f32, f32), (f32, f32), (f32, f32), bool) -> crate::m85_gait::Detour;
+    &'a dyn Fn((f32, f32), (f32, f32), (f32, f32), bool) -> crate::movement::infantry_gait::Detour;
 
 /// What a soldier on foot has to ask of the ground under him, for one squad and tick.
 pub(crate) struct Footing<'a> {
@@ -607,7 +607,7 @@ pub(crate) struct Footing<'a> {
     /// A fence, a wall or a house lies between two spots, however far apart (BUG-578).
     pub wall_between: &'a dyn Fn((f32, f32), (f32, f32)) -> bool,
     /// The step a man makes to keep clear of a vehicle, if it changes what he does (BUG-586).
-    pub make_way: &'a dyn Fn(&crate::m85_lanes::Man) -> Option<(f32, f32)>,
+    pub make_way: &'a dyn Fn(&crate::movement::giving_way::Man) -> Option<(f32, f32)>,
     /// The straight leg is open to a man on foot, as the route planner sees it.
     pub lane_open: &'a dyn Fn((f32, f32), (f32, f32)) -> bool,
     /// The way round what lies between two spots.
@@ -629,10 +629,10 @@ pub(crate) struct Footing<'a> {
 /// Walk every soldier toward his place as a collision-aware agent.
 ///
 /// Milestone 85 (BUG-484, BUG-486): each soldier walks by a gait of his own
-/// ([`crate::m85_gait::step`]): he gathers pace and stops like a man on foot. While the
+/// ([`crate::movement::infantry_gait::step`]): he gathers pace and stops like a man on foot. While the
 /// squad marches (its centre just stepped from `prev_centre`) he keeps up with his place in
 /// the wedge, which narrows to a file on the squad's own track where the way ahead asks for
-/// it ([`crate::m85_gait::march_places`]); over the last metres he walks straight to where
+/// it ([`crate::movement::infantry_gait::march_places`]); over the last metres he walks straight to where
 /// he will stand; and when the squad stands he walks to his slot round its centre.
 ///
 /// Slots are first pulled back onto ground he can reach ([`clamp_ray`]). The step itself
@@ -656,8 +656,8 @@ pub(crate) fn ease_slots_collision_aware(
     prev_centre: (f32, f32),
     ground: &Footing<'_>,
 ) {
-    use crate::m80_flow::Drill;
-    use crate::m85_gait as gait;
+    use crate::movement::infantry_flow::Drill;
+    use crate::movement::infantry_gait as gait;
 
     let blocked = ground.blocked;
     let crosses_wall = ground.crosses_wall;
@@ -670,7 +670,7 @@ pub(crate) fn ease_slots_collision_aware(
             sq.slot_goal_offsets.push(gait::vacant_place(i, None));
         }
     }
-    let drill = crate::m80_flow::drill(sq);
+    let drill = crate::movement::infantry_flow::drill(sq);
     if sq.slot_goal_offsets.is_empty() {
         return;
     }
@@ -691,8 +691,12 @@ pub(crate) fn ease_slots_collision_aware(
             .map(|g| (ground.stand)(reach((at.0 + g.0, at.1 + g.1))))
             .map(|p| gait::open_ground(p, at, blocked, ground.wall_between))
             .collect();
-        gait::elbow_room(&mut places, sq.models as usize, &|p| {
-            !blocked(p.0, p.1) && reach(p) == p && (ground.stand)(p) == p
+        gait::elbow_room(&mut places, sq.models as usize, &|mate, p| {
+            // BUG-677: the squad's middle came to stand in a gap between two props where no
+            // man fits, and all of them were put on one spot behind it. Where the middle
+            // does not reach the mate either, the ground beside him will do.
+            let on_his_ground = || reach(mate) != mate && !(ground.wall_between)(mate, p);
+            !blocked(p.0, p.1) && (ground.stand)(p) == p && (reach(p) == p || on_his_ground())
         });
         places
     };
@@ -850,7 +854,7 @@ pub(crate) fn ease_slots_collision_aware(
             // Milestone 85 (BUG-586): he keeps clear of the vehicles that drive about, while
             // his patience lasts.
             let (want, rest) = means.get();
-            let man = crate::m85_lanes::Man {
+            let man = crate::movement::giving_way::Man {
                 at: old_w,
                 want,
                 rest,

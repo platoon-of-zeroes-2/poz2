@@ -10,4 +10,7 @@ crc32fast.workspace = true
 flate2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Native mod packs (`mod_manifest`): the content hash and the TOML manifest format.
+sha2 = "0.10"
 thiserror.workspace = true
+toml = { version = "0.8", default-features = false, features = ["parse"] }

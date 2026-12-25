@@ -289,7 +289,7 @@ pub enum UnitArtKind {
     /// US cargo parachute canopy (`aef/props/parachute`).
     UsfParachute,
     /// M85: what supplies are dropped in (`supply_drop_munitions`, `_fuel`, `_medical`), and the
-    /// closed crate everything else comes in (`univ_paradrop_crate`): `m85_drops::CRATES`.
+    /// closed crate everything else comes in (`univ_paradrop_crate`): `air_drops::CRATES`.
     SupplyMunitions,
     SupplyFuel,
     SupplyMedical,
@@ -578,7 +578,7 @@ pub(crate) const M57_RETAIL_KINDS: [UnitArtKind; 11] = [
 pub(crate) fn m57_retail_rgm(kind: UnitArtKind) -> Option<&'static str> {
     use UnitArtKind as K;
     Some(match kind {
-        K::UsfHedgehogTankTrap => poz2_sim::m57::HEDGEHOG_TANK_TRAP_RGM,
+        K::UsfHedgehogTankTrap => poz2_sim::construction::field_defense_art::HEDGEHOG_TANK_TRAP_RGM,
         K::PickupMg42 => "data/art/gameplay/props/axis_mg42/axis_mg42.rgm",
         K::PickupPanzerschreck => "data/art/gameplay/props/axis_panzerschrek/axis_panzerschrek.rgm",
         K::PickupBar => "data/art/gameplay/props/rifle_m1918a2_browning/rifle_m1918a2_browning.rgm",
@@ -1186,7 +1186,7 @@ pub(crate) fn is_tripod_hmg(sq: &poz2_sim::Squad) -> bool {
 
 /// Translucency of a camouflaged unit the local player can see (Milestone 35: "need
 /// partial transparency when in camo").
-pub(crate) const STEALTH_ALPHA: f32 = crate::m68_lane_c::RETAIL_CAMO_ALPHA;
+pub(crate) const STEALTH_ALPHA: f32 = crate::radio_beacons::RETAIL_CAMO_ALPHA;
 
 /// The see-through variant of a unit material shown while its squad is camouflaged: alpha
 /// blended at [`STEALTH_ALPHA`] with a cool, desaturated tint, and no shadow of its own
@@ -1338,10 +1338,10 @@ pub(crate) fn retail_vehicle_kind(name: &str) -> Option<UnitArtKind> {
 }
 
 /// Whether the retail `sbps` (lowercased) is a crew-served weapon squad: the audited
-/// [`RETAIL_SQUAD_ASSETS`](crate::gui::m28_asset_audit::RETAIL_SQUAD_ASSETS) class, else
+/// [`RETAIL_SQUAD_ASSETS`](crate::gui::squad_asset_audit::RETAIL_SQUAD_ASSETS) class, else
 /// a gun name that is no vehicle.
 fn retail_team_weapon(sbps: &str) -> bool {
-    use crate::gui::m28_asset_audit::{RetailMeshClass, retail_mesh_class};
+    use crate::gui::squad_asset_audit::{RetailMeshClass, retail_mesh_class};
     match retail_mesh_class(sbps) {
         Some(class) => class == RetailMeshClass::TeamWeapon,
         None => retail_vehicle_kind(sbps).is_none() && retail_crew_weapon_kind(sbps).is_some(),
@@ -1511,7 +1511,7 @@ pub(crate) const M55_PROJECTILE_KINDS: [UnitArtKind; 5] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetailAircraftArt {
     /// Sim airframe, `None` for the C-47 paradrop plane (not a strike).
-    pub kind: Option<poz2_sim::m55::AircraftKind>,
+    pub kind: Option<poz2_sim::commanders::directional_air_strikes::AircraftKind>,
     pub art: UnitArtKind,
     pub rgm: &'static str,
     pub diffuse: &'static str,
@@ -1546,7 +1546,7 @@ impl RetailAircraftArt {
     ];
 
     pub const IL2: Self = Self {
-        kind: Some(poz2_sim::m55::AircraftKind::Il2),
+        kind: Some(poz2_sim::commanders::directional_air_strikes::AircraftKind::Il2),
         art: UnitArtKind::SovietIl2Plane,
         rgm: "data/art/armies/soviet/vehicles/il2m_sturmovik_aircraft/il2m_sturmovik_aircraft.rgm",
         diffuse: "data/art/armies/soviet/vehicles/il2m_sturmovik_aircraft/il2m_sturmovik_aircraft_dif.rgt",
@@ -1556,7 +1556,7 @@ impl RetailAircraftArt {
         visible: true,
     };
     pub const STUKA: Self = Self {
-        kind: Some(poz2_sim::m55::AircraftKind::Stuka),
+        kind: Some(poz2_sim::commanders::directional_air_strikes::AircraftKind::Stuka),
         art: UnitArtKind::GermanStukaPlane,
         rgm: "data/art/armies/german/vehicles/stuka_aircraft/stuka_aircraft.rgm",
         diffuse: "data/art/armies/german/vehicles/stuka_aircraft/stuka_aircraft_dif.rgt",
@@ -1566,7 +1566,7 @@ impl RetailAircraftArt {
         visible: true,
     };
     pub const P47: Self = Self {
-        kind: Some(poz2_sim::m55::AircraftKind::P47),
+        kind: Some(poz2_sim::commanders::directional_air_strikes::AircraftKind::P47),
         art: UnitArtKind::UsfP47Plane,
         rgm: "data/art/armies/aef/vehicles/p47_thunderbolt/p47_thunderbolt.rgm",
         diffuse: "data/art/armies/aef/vehicles/p47_thunderbolt/p47_thunderbolt_dif.rgt",
@@ -1576,7 +1576,7 @@ impl RetailAircraftArt {
         visible: true,
     };
     pub const TYPHOON: Self = Self {
-        kind: Some(poz2_sim::m55::AircraftKind::Typhoon),
+        kind: Some(poz2_sim::commanders::directional_air_strikes::AircraftKind::Typhoon),
         art: UnitArtKind::BritishTyphoonPlane,
         rgm: "data/art/armies/british/vehicles/hawker_typhoon/hawker_typhoon.rgm",
         diffuse: "data/art/armies/british/vehicles/hawker_typhoon/hawker_typhoon_dif.rgt",
@@ -1588,7 +1588,7 @@ impl RetailAircraftArt {
     /// The He 111 strike: retail `tactical_bomber_heinkel_mp` animates the Ju 52, out of
     /// sight ([`RetailAircraftArt::visible`]).
     pub const JU52: Self = Self {
-        kind: Some(poz2_sim::m55::AircraftKind::Heinkel),
+        kind: Some(poz2_sim::commanders::directional_air_strikes::AircraftKind::Heinkel),
         art: UnitArtKind::GermanJu52Plane,
         rgm: "data/art/armies/german/vehicles/ju_52_cargo_aircraft/ju_52_cargo_aircraft.rgm",
         diffuse: "data/art/armies/german/vehicles/ju_52_cargo_aircraft/ju_52_cargo_aircraft_dif.rgt",
@@ -1610,8 +1610,8 @@ impl RetailAircraftArt {
     };
 
     /// The airframe that flies a directional strike (`ActiveDirectionalStrike::aircraft_kind`).
-    pub fn for_kind(kind: poz2_sim::m55::AircraftKind) -> Self {
-        use poz2_sim::m55::AircraftKind as A;
+    pub fn for_kind(kind: poz2_sim::commanders::directional_air_strikes::AircraftKind) -> Self {
+        use poz2_sim::commanders::directional_air_strikes::AircraftKind as A;
         match kind {
             A::Il2 => Self::IL2,
             A::Stuka => Self::STUKA,
@@ -3275,6 +3275,8 @@ pub struct PreloadedUnitArt {
     pub(crate) looks: HashMap<UnitArtKind, crate::structure_looks::Looks>,
     /// How each machine gun of a nest is worked.
     pub(crate) drills: HashMap<UnitArtKind, crate::gunners::Drill>,
+    /// The folded copy of each gun that is carried on the shoulder.
+    pub(crate) folded: HashMap<UnitArtKind, Vec<RgmSubmesh>>,
 }
 
 impl PreloadedUnitArt {
@@ -3958,7 +3960,7 @@ impl PreloadedUnitArt {
             .chain(m62_targets)
             .chain(m66_targets)
             .chain(crate::gunners::targets())
-            .chain(crate::m85_drops::CRATES);
+            .chain(crate::air_drops::CRATES);
         targets.collect()
     }
 
@@ -3970,6 +3972,7 @@ impl PreloadedUnitArt {
     ) -> Self {
         let mut models = HashMap::new();
         let mut stock_models = HashMap::new();
+        let mut folded = HashMap::new();
         let mut textures = HashMap::new();
         let mut mesh_sets = HashMap::new();
         let mut looks = HashMap::new();
@@ -4001,7 +4004,7 @@ impl PreloadedUnitArt {
                 };
                 drills.insert(kind, drill);
                 Ok(model)
-            } else if crate::m85_drops::CRATES.iter().any(|c| c.0 == kind) {
+            } else if crate::air_drops::CRATES.iter().any(|c| c.0 == kind) {
                 let Some(model) = crate::props::parse_intact(vfs, path, &bytes) else {
                     continue;
                 };
@@ -4025,9 +4028,12 @@ impl PreloadedUnitArt {
             };
             // M68 BUG-260: the barrel, cradle and shield ride their own traverse part.
             if towed {
-                crate::m68_lane_c::split_towed_gun_traverse(&mut model);
+                crate::at_gun::split_towed_gun_traverse(&mut model);
             }
             repair_texture_refs(vfs, &mut model);
+            if let Some(subs) = crate::team_weapon_rig::read_folded(kind, &bytes) {
+                folded.insert(kind, subs);
+            }
             if bakes_abp_pintle {
                 attach_abp_pintle_guns(vfs, path, &mut model);
             }
@@ -4094,6 +4100,7 @@ impl PreloadedUnitArt {
             mesh_sets,
             looks,
             drills,
+            folded,
         }
     }
 }
@@ -4200,6 +4207,7 @@ pub(crate) fn is_carried_duplicate_strip(name: &str, all: &[String]) -> bool {
 ///
 /// - carried poses: `Carried_<part>` twins (MG42, MG34) and `GEO_81mm_Carried01..07`
 ///   (M1 81mm, also on the M21) or `GEO_vickers_carried` (Vickers);
+/// - the mortar its crew dropped: `*_abandonDrop` (GrW 34), `*_abandon_dropped` (PM-41);
 /// - destruction debris: `CRS_*` (Sherman, Easy 8, Stuart, M8A1, Churchill, Jagdtiger),
 ///   `WRK_*` (57mm / 6-pounder), `DST_*_orphan` (M2HB) and the Tiger's `orphans_wheel_*`
 ///   / `orphan_Hatch_*`;
@@ -4209,7 +4217,7 @@ pub(crate) fn is_carried_duplicate_strip(name: &str, all: &[String]) -> bool {
 /// Lone parts with no deployed counterpart stay.
 /// Retail `.rgm` the Milestone 28 table records for a vehicle squad's hull.
 fn m28_retail_vehicle_mesh(sbps: &str) -> Option<&'static str> {
-    use crate::gui::m28_asset_audit::{RetailMeshClass, retail_squad_assets};
+    use crate::gui::squad_asset_audit::{RetailMeshClass, retail_squad_assets};
     retail_squad_assets(sbps)
         .filter(|row| row.mesh_class == RetailMeshClass::Vehicle && !row.mesh.is_empty())
         .map(|row| row.mesh)
@@ -4247,6 +4255,10 @@ pub(crate) fn is_hidden_state_strip(name: &str, all: &[String]) -> bool {
         return all
             .iter()
             .any(|other| !other.to_ascii_lowercase().contains("carried"));
+    }
+    // A mortar's copy that its crew left lying (GrW 34, PM-41): one lay in every set-up mortar.
+    if crate::team_weapon_rig::is_dropped_strip(&lower) {
+        return all.iter().any(|other| !crate::team_weapon_rig::is_dropped_strip(other));
     }
     if ["crs_", "wrk_", "dst_"].iter().any(|p| lower.starts_with(p)) || lower.contains("orphan") {
         return true;
@@ -4493,6 +4505,8 @@ pub struct UnitRenderLibrary {
     pub(crate) soles: HashMap<UnitArtKind, crate::footing::Sole>,
     /// How each machine gun of a nest is worked (`gunners.rs`).
     pub(crate) drills: HashMap<UnitArtKind, crate::gunners::Drill>,
+    /// The folded copy of each gun that is carried on the shoulder ([`crate::team_weapon_rig`]).
+    pub(crate) folded: HashMap<UnitArtKind, Vec<crate::team_weapon_rig::FoldedPart>>,
 }
 
 impl UnitRenderLibrary {
@@ -4518,6 +4532,7 @@ impl UnitRenderLibrary {
         let mut skirts = HashMap::new();
         let mut looks = HashMap::new();
         let mut soles = HashMap::new();
+        let mut folded = HashMap::new();
         let no_sets: Vec<poz2_art::RgoMeshSet> = Vec::new();
         let stock: Vec<(UnitArtKind, RgmModel, bool)> = preloaded
             .stock_models
@@ -4817,6 +4832,13 @@ impl UnitRenderLibrary {
             if !uploaded_rifles.is_empty() {
                 rifle_parts.insert(kind, uploaded_rifles);
             }
+            if let Some(subs) = preloaded.folded.remove(&kind) {
+                let gun = crate::team_weapon_rig::upload_folded(subs, meshes, |name| {
+                    let key = name.to_ascii_lowercase();
+                    (mat_handles.get(&key).unwrap_or(&fallback).clone(), normal_mapped.contains(&key))
+                });
+                folded.insert(kind, gun);
+            }
             if !look_parts.parts.is_empty() {
                 looks.insert(kind, look_parts);
             }
@@ -4847,6 +4869,7 @@ impl UnitRenderLibrary {
             looks,
             soles,
             drills: std::mem::take(&mut preloaded.drills),
+            folded,
         }
     }
 }
@@ -8346,6 +8369,34 @@ mod m22_art_tests {
         }
     }
 
+    #[test]
+    fn okw_truck_footprints_match_the_retail_models() {
+        use UnitArtKind as K;
+        let Some(vfs) = retail_vfs() else {
+            eprintln!("skipping: CoH2 install not found");
+            return;
+        };
+        let cases = [
+            (K::OkwHq, crate::OKW_HQ_FOOTPRINT, 4.6),
+            (K::OkwBuilding1, crate::OKW_BATTLEGROUP_FOOTPRINT, 3.4),
+            (K::OkwBuilding2, crate::OKW_MECHANIZED_FOOTPRINT, 3.4),
+            (K::OkwTankDepot, crate::OKW_SCHWERER_FOOTPRINT, 6.2),
+        ];
+        let targets = cases.iter().filter_map(|c| retail_rgm_of(c.0).map(|p| (c.0, p)));
+        let mut art = PreloadedUnitArt::load_targets(&vfs, targets);
+        let mut meshes = Assets::<Mesh>::default();
+        let mut materials = Assets::<StandardMaterial>::default();
+        let mut images = Assets::<Image>::default();
+        let mut ibp = Assets::<SkinnedMeshInverseBindposes>::default();
+        let lib = UnitRenderLibrary::upload(&mut art, &mut meshes, &mut materials, &mut images, &mut ibp);
+        for (kind, (lo, hi), height) in cases {
+            let (mn, mx) = lib.bounds.get(&kind).copied().unwrap_or_else(|| panic!("{kind:?} has bounds"));
+            let (a, b) = (Vec2::new(mn.x, mn.z), Vec2::new(mx.x, mx.z));
+            assert!(a.distance(lo) < 0.12 && b.distance(hi) < 0.12, "{kind:?}: {a} .. {b}, laid out as {lo} .. {hi}");
+            assert!((mx.y - height).abs() < 0.3, "{kind:?} is {} m high", mx.y);
+        }
+    }
+
     /// Fuel and munitions caches, Teller and S-mine fields, the minefield sign, the USF
     /// and British weapon racks and the British 25-pounder: each retail blueprint names
     /// the animator loaded here, and each mesh uploads with geometry and PBR maps.
@@ -9144,7 +9195,7 @@ fn is_upgrade_condition(c: &poz2_art::RgoCondition) -> bool {
         || is_pintle_machine(m)
         || m.contains("upgrade")
         || is_flamer_variant_condition(c)
-        || (c.state.is_some() && crate::m70_vehicles::is_variant_machine(m))
+        || (c.state.is_some() && crate::vehicle_meshes::is_variant_machine(m))
 }
 
 /// BUG-115: a weapon-variant flamer set (`bren_carrier.rgo` `healthy_wasp`:
@@ -9170,17 +9221,17 @@ pub fn render_visual_states(sq: &poz2_sim::Squad) -> poz2_sim::SquadVisualStates
     let mut vs = sq.visual_states();
     // BUG-299: which vehicle a shared hull is drawn as, and the pintle guns the sim's
     // weapon-stem table does not name.
-    crate::m70_vehicles::add_spawn_variant_states(&sq.retail_squad, &mut vs.animator_states);
+    crate::vehicle_meshes::add_spawn_variant_states(&sq.retail_squad, &mut vs.animator_states);
     if vs.pintle_weapon.is_none() && has_top_gunner_fifty(sq) {
         vs.pintle_weapon = Some(poz2_sim::PintleVisualKind::Cal50);
     }
-    if crate::m70_vehicles::front_mg_removed(&vs.animator_states) {
+    if crate::vehicle_meshes::front_mg_removed(&vs.animator_states) {
         vs.pintle_weapon = None;
     }
-    if poz2_sim::m56::is_universal_carrier(sq) {
+    if poz2_sim::vehicles::universal_carrier::is_universal_carrier(sq) {
         let fitted = |stem: &str| sq.installed_upgrades.iter().any(|u| u == stem);
-        vs.pintle_weapon = fitted(poz2_sim::m56::UC_VICKERS_STEM).then_some(poz2_sim::PintleVisualKind::VickersK);
-        let wasp = fitted(poz2_sim::m56::UC_WASP_STEM);
+        vs.pintle_weapon = fitted(poz2_sim::vehicles::universal_carrier::UC_VICKERS_STEM).then_some(poz2_sim::PintleVisualKind::VickersK);
+        let wasp = fitted(poz2_sim::vehicles::universal_carrier::UC_WASP_STEM);
         vs.animator_states.retain(|a| !is_variety_machine(&a.machine));
         vs.animator_states.push(poz2_sim::AnimatorState {
             machine: "variety_name".to_string(),
@@ -9230,7 +9281,7 @@ pub(crate) fn toggle_tag(conditions: &[poz2_art::RgoCondition]) -> VisualToggleT
         VisualToggleTag::RocketRack
     } else if has(&|c| is_pintle_machine(&c.machine)) {
         VisualToggleTag::PintleMount
-    } else if has(&|c| c.machine.contains("20mm") || crate::m70_vehicles::is_variant_machine(&c.machine)) {
+    } else if has(&|c| c.machine.contains("20mm") || crate::vehicle_meshes::is_variant_machine(&c.machine)) {
         VisualToggleTag::WeaponVariant
     } else {
         VisualToggleTag::Other
@@ -9447,7 +9498,7 @@ pub(crate) fn read_mesh_sets(vfs: &Vfs, rgm_path: &str) -> Vec<poz2_art::RgoMesh
     };
     let mut sets = poz2_art::parse_rgo_mesh_sets(&bytes).unwrap_or_default();
     if !sets.is_empty() {
-        sets.extend(crate::m70_vehicles::default_states_set(&bytes));
+        sets.extend(crate::vehicle_meshes::default_states_set(&bytes));
     }
     sets
 }
@@ -9573,7 +9624,7 @@ pub(crate) fn parse_healthy_structure_rgm(
 /// the animator state [`TULIP_UPGRADE_MACHINE`] `on`. [`tulip_installed`] reads the sim's
 /// own flag; the stem stays here for the model tests that fit it.
 #[cfg(test)]
-pub const FIREFLY_TULIP_UPGRADE: &str = poz2_sim::m66::FIREFLY_TULIP_UPGRADE;
+pub const FIREFLY_TULIP_UPGRADE: &str = poz2_sim::abilities::firefly_tulips::FIREFLY_TULIP_UPGRADE;
 /// The animator machine `sherman_firefly.rgo` reads for its `tulip_rack`,
 /// `tulip_rocket_left` and `tulip_rocket_right` mesh sets.
 pub const TULIP_UPGRADE_MACHINE: &str = "tulip_upgrade";
@@ -9624,7 +9675,7 @@ pub(crate) fn parse_vehicle_rgm(
         |n| keys.get(&n.to_ascii_lowercase()).cloned(),
     )?;
     model.submeshes.retain(|s| !is_wreck_material(&s.material_name));
-    crate::m70_vehicles::name_unmerged_toggle_parts(&mut model, &keys);
+    crate::vehicle_meshes::name_unmerged_toggle_parts(&mut model, &keys);
     Ok(model)
 }
 
@@ -9844,7 +9895,7 @@ pub struct VehiclePartMeta {
     pub tread: Option<TreadScroll>,
     pub wheel: Option<WheelSpin>,
     /// M68 BUG-260: a towed gun's traversing barrel / cradle / shield part
-    /// ([`crate::m68_lane_c::split_towed_gun_traverse`]) and its traverse axis in model
+    /// ([`crate::at_gun::split_towed_gun_traverse`]) and its traverse axis in model
     /// space; the carriage stays put while this part swings inside the firing cone.
     pub traverse_pivot: Option<[f32; 3]>,
 }
@@ -9994,7 +10045,7 @@ pub(crate) fn vehicle_part_meta(
             .collect();
         if !chosen.is_empty() {
             let tag = toggle_tag(&chosen.concat());
-            let defaults = crate::m70_vehicles::defaults_for(sets, &chosen);
+            let defaults = crate::vehicle_meshes::defaults_for(sets, &chosen);
             meta.toggle = Some(std::sync::Arc::new(VisualToggle::Sets { tag, sets: chosen, defaults }));
         }
     } else if let Some(model) = sub.name.strip_prefix("pintle:") {
@@ -10011,7 +10062,7 @@ pub(crate) fn vehicle_part_meta(
     if sub.part_kind == MeshPartKind::Body && is_tread_material(&sub.material_name) {
         meta.tread = tread_scroll_of(sub);
     }
-    if sub.name.starts_with(crate::m68_lane_c::AT_GUN_TRAVERSE_PART_PREFIX) {
+    if sub.name.starts_with(crate::at_gun::AT_GUN_TRAVERSE_PART_PREFIX) {
         meta.traverse_pivot = Some(sub.pivot);
     }
     meta
@@ -11832,7 +11883,7 @@ mod m52_retail_prop_tests {
 #[cfg(test)]
 mod m55_units_tests {
     use super::*;
-    use poz2_sim::m55::AircraftKind;
+    use poz2_sim::commanders::directional_air_strikes::AircraftKind;
 
     fn live_vfs() -> Option<Vfs> {
         let dir = poz2_vfs::discover_coh2_install(None).ok()?;
@@ -12199,7 +12250,7 @@ mod m56_lane_c_units_tests {
     /// pit and sandbag textures, ~10 m across), anchored on the ground.
     #[test]
     fn bug109_live_british_mortar_pit_mesh_loads_and_stands_on_the_ground() {
-        assert_eq!(m28_retail_rgm(UnitArtKind::BritishMortarPit), Some(poz2_sim::m56::BRITISH_MORTAR_PIT_RGM));
+        assert_eq!(m28_retail_rgm(UnitArtKind::BritishMortarPit), Some(poz2_sim::construction::emplacement_rows::BRITISH_MORTAR_PIT_RGM));
         assert!(UnitArtKind::BritishMortarPit.anchors_to_ground());
         let Some(vfs) = live_vfs() else {
             eprintln!("skipping: CoH2 install not found");
@@ -12207,7 +12258,7 @@ mod m56_lane_c_units_tests {
         };
         let mut art = PreloadedUnitArt::load_targets(
             &vfs,
-            [(UnitArtKind::BritishMortarPit, poz2_sim::m56::BRITISH_MORTAR_PIT_RGM)],
+            [(UnitArtKind::BritishMortarPit, poz2_sim::construction::emplacement_rows::BRITISH_MORTAR_PIT_RGM)],
         );
         let model = art.models.get(&UnitArtKind::BritishMortarPit).expect("pit_mortar.rgm loads");
         let mats: Vec<String> = model.materials.values().map(|m| format!("{m:?}").to_ascii_lowercase()).collect();
@@ -12298,10 +12349,10 @@ mod m56_lane_c_units_tests {
         let sq = w.squads.get_mut(&id).unwrap();
         sq.retail_squad = "universal_carrier_squad_mp".into();
         if vickers {
-            sq.installed_upgrades.push(poz2_sim::m56::UC_VICKERS_STEM.into());
+            sq.installed_upgrades.push(poz2_sim::vehicles::universal_carrier::UC_VICKERS_STEM.into());
         }
         if wasp {
-            sq.installed_upgrades.push(poz2_sim::m56::UC_WASP_STEM.into());
+            sq.installed_upgrades.push(poz2_sim::vehicles::universal_carrier::UC_WASP_STEM.into());
         }
         render_visual_states(&w.squads[&id])
     }
@@ -12442,8 +12493,8 @@ mod m57_lane_c_units_tests {
     /// is the west-German fence, both loaded as their own kinds.
     #[test]
     fn bug122_hedgehog_and_riflemen_fence_are_retail_kinds() {
-        assert_eq!(retail_path(UnitArtKind::UsfHedgehogTankTrap), poz2_sim::m57::HEDGEHOG_TANK_TRAP_RGM);
-        assert_eq!(retail_path(UnitArtKind::OkwHqSandbagFence), poz2_sim::m57::RIFLEMEN_SANDBAG_RGM);
+        assert_eq!(retail_path(UnitArtKind::UsfHedgehogTankTrap), poz2_sim::construction::field_defense_art::HEDGEHOG_TANK_TRAP_RGM);
+        assert_eq!(retail_path(UnitArtKind::OkwHqSandbagFence), poz2_sim::construction::field_defense_art::RIFLEMEN_SANDBAG_RGM);
         assert!(UnitArtKind::UsfHedgehogTankTrap.anchors_to_ground());
         let Some(vfs) = live_vfs() else {
             eprintln!("skipping: CoH2 install not found");
@@ -12451,7 +12502,7 @@ mod m57_lane_c_units_tests {
         };
         let mut art = PreloadedUnitArt::load_targets(
             &vfs,
-            [(UnitArtKind::UsfHedgehogTankTrap, poz2_sim::m57::HEDGEHOG_TANK_TRAP_RGM)],
+            [(UnitArtKind::UsfHedgehogTankTrap, poz2_sim::construction::field_defense_art::HEDGEHOG_TANK_TRAP_RGM)],
         );
         let shift = upload_ground_shift(
             UnitArtKind::UsfHedgehogTankTrap,
@@ -12547,7 +12598,7 @@ mod m57_lane_c_units_tests {
     /// skinned retail `medic.rgm`.
     #[test]
     fn bug130_dismounted_crews_and_every_armys_medic_wear_retail_bodies() {
-        use poz2_sim::m57::DismountedCrewKind as D;
+        use poz2_sim::squads::dismounted_crews::DismountedCrewKind as D;
         for (stem, role, crew) in [
             (poz2_sim::US_VEHICLE_CREW_SQUAD, SquadRole::LineInfantry, D::VehicleCrew),
             (poz2_sim::US_MEDIC_SQUAD, SquadRole::Pioneer, D::Medics),

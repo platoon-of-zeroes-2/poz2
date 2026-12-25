@@ -50,7 +50,7 @@ impl Squad {
     pub fn vehicle_captures_alone(&self) -> bool {
         self.role.is_vehicle()
             && self.models > 0
-            && (self.is_kubelwagen() || crate::m86::captures_alone(self))
+            && (self.is_kubelwagen() || crate::combat::situational_modifiers::captures_alone(self))
     }
 
     /// Speed multiplier from an OKW toggle that slows the vehicle (Luchs camouflage or

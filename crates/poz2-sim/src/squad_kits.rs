@@ -16,7 +16,7 @@
 //! [`crate::ArmyStatsDb::load_from_vfs`] reads the kits live from the archive; without a game
 //! install the sim falls back to the compact table in `retail_squad_kits.json` (mechanical
 //! numbers, identifiers and button labels only), generated from the same archive by the
-//! ignored test `m23_kit_tests::regenerate_offline_kit_table`.
+//! ignored test `abilities::squad_kit_tests::regenerate_offline_kit_table`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
@@ -141,6 +141,11 @@ impl AbilityArchetype {
     /// folded into the sim's archetypes.
     pub fn from_audit(key: &str, stem: &str) -> Self {
         let s = stem.to_ascii_lowercase();
+        // BUG-673: the Riflemen's and Panzerfusiliers' AT rifle grenades are filed with the
+        // rifle grenades, but retail aims them at a vehicle like every other snare.
+        if crate::stats::retail_at_snare(&s).is_some() {
+            return Self::AtGrenade;
+        }
         match key {
             "hold_fire" => Self::HoldFire,
             "stance_toggle" => Self::StanceToggle,
@@ -459,8 +464,8 @@ pub struct RetailSquadUpgradeSpec {
     pub display_gates: Vec<String>,
     /// What it does besides handing out slot items (Milestone 72, BUG-341): modifiers,
     /// soldiers and the squad's own weapon, from the upgrade and the blueprints' reactions.
-    #[serde(default, skip_serializing_if = "crate::m72::UpgradeEffects::is_empty")]
-    pub effects: crate::m72::UpgradeEffects,
+    #[serde(default, skip_serializing_if = "crate::abilities::upgrade_effects::UpgradeEffects::is_empty")]
+    pub effects: crate::abilities::upgrade_effects::UpgradeEffects,
 }
 
 /// The retail command card of one squad blueprint.
@@ -570,7 +575,7 @@ fn offline_table_static() -> &'static SquadKitTable {
         Arc::new(
             kits.into_iter()
                 .map(|mut k| {
-                    crate::m66::patch_retail_kit(&mut k);
+                    crate::abilities::firefly_tulips::patch_retail_kit(&mut k);
                     (k.sbps.clone(), k)
                 })
                 .collect(),
@@ -708,7 +713,7 @@ pub fn extract_squad_kits(
     }
     for target in &targets {
         if let Some(mut kit) = extract_kit(&mut ctx, target) {
-            crate::m66::patch_retail_kit(&mut kit);
+            crate::abilities::firefly_tulips::patch_retail_kit(&mut kit);
             out.insert(kit.sbps.clone(), kit);
         }
     }
@@ -767,9 +772,9 @@ fn kit_targets(stats: &ArmyStatsDb) -> Vec<Target> {
     for unit in crate::protocol::RETAIL_ROSTER {
         add(unit.faction, unit.sbps, Some(unit.sbps_path));
     }
-    for unit in crate::m21::COMMANDER_T4_ROSTER
+    for unit in crate::squads::soviet_army_rules::COMMANDER_T4_ROSTER
         .iter()
-        .chain(crate::m66::BRITISH_SPEC_ROSTER)
+        .chain(crate::base::british_company_tanks::BRITISH_SPEC_ROSTER)
     {
         add(unit.faction, unit.sbps, Some(unit.sbps_path));
     }
@@ -805,7 +810,7 @@ fn kit_targets(stats: &ArmyStatsDb) -> Vec<Target> {
         for path in ability
             .fielded_squads()
             .iter()
-            .filter(|p| stem_of(p) != crate::m72_commander::CARGO_TRUCK)
+            .filter(|p| stem_of(p) != crate::commanders::commander_cards::CARGO_TRUCK)
         {
             add(faction, stem_of(path), Some(path));
         }
@@ -1042,7 +1047,7 @@ fn extract_kit(ctx: &mut Ctx<'_>, target: &Target) -> Option<RetailSquadKit> {
         // Milestone 72 (BUG-340): retail files a vehicle's pintle gunners, side skirts, dozer
         // blade and tank commander under `standard_upgrades`.
         for stem in list_strings(at(edoc, "upgrade_ext/standard_upgrades")) {
-            if !upgrade_sources.contains(&stem) && crate::m72::entity_upgrade_is_kit_button(&stem) {
+            if !upgrade_sources.contains(&stem) && crate::abilities::upgrade_effects::entity_upgrade_is_kit_button(&stem) {
                 upgrade_sources.push(stem);
             }
         }
@@ -1053,7 +1058,7 @@ fn extract_kit(ctx: &mut Ctx<'_>, target: &Target) -> Option<RetailSquadKit> {
             if let Some((_, udoc)) = ctx.doc_for("upgrade", &stem, Some(fcode)) {
                 let edocs: Vec<Rc<Value>> = entities.iter().map(|e| e.3.clone()).collect();
                 let weapons_removed = std::mem::take(&mut spec.effects.weapons_removed);
-                spec.effects = crate::m72::read_effects(&stem, &udoc, &doc, &edocs, |unit| {
+                spec.effects = crate::abilities::upgrade_effects::read_effects(&stem, &udoc, &doc, &edocs, |unit| {
                     ctx.doc_for("ebps", unit, Some(fcode)).map(|(_, d)| d)
                 });
                 spec.effects.weapons_removed = weapons_removed;
@@ -1209,12 +1214,12 @@ fn ability_spec(
         // Milestone 85 (BUG-505, BUG-506): a creeping box and every tube and step of the
         // action list count, as a fresh squad fires them; an `off_map_artillery` salvo is one
         // shell whatever burst its weapon file kept (BUG-513).
-        let read = crate::m48::read_barrage_actions(ctx.vfs, &path, true);
+        let read = crate::indirect::retail_barrages::read_barrage_actions(ctx.vfs, &path, true);
         let groups = read.as_ref().map_or(&[][..], |b| &b.groups);
         let all: u32 = groups
             .iter()
             .filter(|g| g.gate.is_none_or(|gate| gate.open_at_order(0)))
-            .map(crate::m48::RetailSalvoGroup::shells)
+            .map(crate::indirect::retail_barrages::RetailSalvoGroup::shells)
             .sum();
         off_map = !groups.is_empty() && groups.iter().all(|g| g.action == "off_map_artillery");
         let fired = if off_map {
@@ -1412,7 +1417,7 @@ fn target_mode_for(activation: &str, archetype: AbilityArchetype, key: &str) -> 
     use AbilityArchetype as A;
     use AbilityTargetMode as M;
     let stem = key.split(' ').next().unwrap_or(key);
-    if let Some(mode) = crate::m72_orders::target_mode(stem) {
+    if let Some(mode) = crate::abilities::ability_orders::target_mode(stem) {
         return mode;
     }
     match activation {
@@ -1425,6 +1430,8 @@ fn target_mode_for(activation: &str, archetype: AbilityArchetype, key: &str) -> 
         A::SpottingMarkTarget if key.contains("vehicle") || key.contains("tank") => M::EnemyVehicle,
         A::SpottingMarkTarget => M::EnemyUnit,
         A::Heal | A::Repair => M::FriendlyUnit,
+        // BUG-684: `has_unit_type "vehicle"`.
+        A::Satchel if crate::homing_satchels::is_homing_satchel(stem) => M::EnemyVehicle,
         A::DemolitionCharge | A::FieldDemolition | A::Satchel => M::BuildingOrGround,
         A::BarrageCreeping => M::DirectionalLine,
         A::OfficerAura if key.contains("retreat") => M::EnemyUnit,
@@ -1470,7 +1477,7 @@ fn upgrade_spec(ctx: &mut Ctx<'_>, stem: &str, fcode: &str) -> Option<RetailSqua
                 )
             })
     };
-    let real = |w: &str| !w.is_empty() && !crate::m36::is_dummy_weapon_stem(w);
+    let real = |w: &str| !w.is_empty() && !crate::vehicles::vehicle_secondary_weapons::is_dummy_weapon_stem(w);
     let mut taken_back: Vec<String> = Vec::new();
     let added_info: Vec<(f64, String)> = added.iter().map(&mut item_info).collect();
     let removed_info: Vec<(f64, String)> = removed.iter().map(&mut item_info).collect();
@@ -1556,7 +1563,7 @@ fn upgrade_spec(ctx: &mut Ctx<'_>, stem: &str, fcode: &str) -> Option<RetailSqua
             }
             out
         },
-        effects: crate::m72::UpgradeEffects {
+        effects: crate::abilities::upgrade_effects::UpgradeEffects {
             weapons_removed: taken_back,
             ..Default::default()
         },

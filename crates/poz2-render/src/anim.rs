@@ -39,7 +39,7 @@ pub enum SoldierClipId {
     DeathForward2,
     DeathBack1,
     /// M85: retail's falls to a man's right and left (`death/death_right_side01`,
-    /// `death_left_side01`), for a blow from that side's opposite (`m85_fallen::fall_for`).
+    /// `death_left_side01`), for a blow from that side's opposite (`fallen_soldiers::fall_for`).
     DeathRight1,
     DeathLeft1,
     DeathSnipe,
@@ -122,7 +122,7 @@ pub enum SoldierClipId {
     /// Mortar loader dropping a round (`mortar.rga` `aim/fire/fire01_loader`).
     MortarLoaderFire,
     /// M85: a paratrooper on his lines, alive and shot, his three landings and the one he does
-    /// not get up from. The clips move his canopy with him (`m85_drops::CLIPS`).
+    /// not get up from. The clips move his canopy with him (`air_drops::CLIPS`).
     ParaHang,
     ParaHangDead,
     ParaLand1,
@@ -611,7 +611,7 @@ impl SoldierAnimBank {
         load_action_clips(vfs, &mut clips);
 
         // 5. M85: paratroopers and what else comes down under a canopy.
-        crate::m85_drops::load_clips(vfs, &mut clips);
+        crate::air_drops::load_clips(vfs, &mut clips);
 
         Self { clips }
     }
@@ -676,8 +676,8 @@ pub struct SoldierSkeletonRoot {
     pub since_throw: f32,
     /// M85: on his feet, on the ground or between the two, and his limbs on the way from
     /// one thing he does to the next.
-    pub stance: crate::m85_pose::Stance,
-    pub ease: crate::m85_pose::BodyEase,
+    pub stance: crate::soldier_pose::Stance,
+    pub ease: crate::soldier_pose::BodyEase,
 }
 
 /// One-shot action timers of one soldier, advanced once per frame. Kept apart from the
@@ -760,10 +760,10 @@ pub const WINDUP_FOLLOW_THROUGH_SECS: f32 = 0.35;
 /// grenade kneels and holds its aim for the whole wind-up (retail `panzerfaust_atw_mp`
 /// 1.655 s), then fires.
 pub fn windup_clip(
-    windup: &poz2_sim::m66::ThrowWindup,
+    windup: &poz2_sim::abilities::at_snares::ThrowWindup,
     payload: Option<poz2_sim::GrenadePayload>,
 ) -> (SoldierClipId, f32) {
-    use poz2_sim::m66::ThrowWindupKind as K;
+    use poz2_sim::abilities::at_snares::ThrowWindupKind as K;
     let left = windup.total_secs.unwrap_or(windup.remaining_secs).max(windup.remaining_secs);
     let clip = match windup.kind {
         K::AtSnare => SoldierClipId::PanzerfaustFire,
@@ -843,9 +843,9 @@ pub const HMG_PLANTED_PROGRESS: f32 = 0.5;
 /// BUG-296: whether a machine gun stands on its mount: set up, or far enough into its setup.
 /// False while it is torn down, walked or still being unfolded.
 pub fn hmg_planted(sq: &poz2_sim::Squad) -> bool {
-    use crate::m70::TeamWeaponPhase as P;
+    use crate::team_weapon_phase::TeamWeaponPhase as P;
     sq.role == poz2_sim::SquadRole::MachineGun
-        && match crate::m70::team_weapon_phase(sq) {
+        && match crate::team_weapon_phase::team_weapon_phase(sq) {
             P::SetUp => true,
             P::SettingUp => sq.setup_progress >= HMG_PLANTED_PROGRESS,
             P::TearingDown | P::Mobile => false,
@@ -858,7 +858,7 @@ pub fn hmg_planted(sq: &poz2_sim::Squad) -> bool {
 pub fn crew_sidearm_engaged(sq: &poz2_sim::Squad, slot: usize) -> bool {
     sq.role.is_team_weapon()
         && sq.crew_aim_yaw.is_some()
-        && slot as u32 >= poz2_sim::m35::team_weapon_gun_servers(sq.role)
+        && slot as u32 >= poz2_sim::combat::team_weapon_crews::team_weapon_gun_servers(sq.role)
 }
 
 /// The team weapon and seat of `slot` in `sq`, while the gun is set up.
@@ -1177,12 +1177,12 @@ pub struct DyingCorpseSkeleton {
     pub elapsed: f32,
     pub finished: bool,
     /// M85: his limbs on the way from what he was doing into the fall.
-    pub ease: crate::m85_pose::BodyEase,
+    pub ease: crate::soldier_pose::BodyEase,
     /// M85: how his body stood when he was hit, and how it comes to lie.
     pub from: Transform,
     pub lies: Quat,
     /// M85: he was shot on the lines of his canopy: his way down, and how long (s) it was then.
-    pub hangs: Option<(crate::m85_drops::Jump, f32)>,
+    pub hangs: Option<(crate::air_drops::Jump, f32)>,
 }
 
 /// M85: time (s) a man's body takes from the way he stood to the way he lies.
@@ -1198,10 +1198,10 @@ pub fn spawn_dying_soldier_corpse(
     body_node: Entity,
     art_kind: UnitArtKind,
     clip_id: SoldierClipId,
-    (pose, ease): (&[Transform], crate::m85_pose::BodyEase),
+    (pose, ease): (&[Transform], crate::soldier_pose::BodyEase),
     from: Transform,
     lies: Quat,
-    jump: Option<crate::m85_drops::Jump>,
+    jump: Option<crate::air_drops::Jump>,
     unit_lib: &UnitRenderLibrary,
 ) -> bool {
     let bones = unit_lib.skeletons.get(&art_kind).map_or(0, |skel| skel.bones.len());
@@ -1247,7 +1247,7 @@ pub fn cover_protects(cover: CoverLevel) -> bool {
 /// Suppressed (yellow) and pinned (red) soldiers hit the dirt and lie prone (retail
 /// `ready/prone`): JD's Milestone 35 playtest, "squads receiving yellow suppression should
 /// lay down and crawl". The sim slows them and the enemy's weapons hit them less
-/// (`poz2_sim::m35::target_suppression_mods`).
+/// (`poz2_sim::combat::pinned_infantry::target_suppression_mods`).
 pub fn soldier_is_prone(state: SuppressionState) -> bool {
     matches!(state, SuppressionState::Suppressed | SuppressionState::Pinned)
 }
@@ -1584,7 +1584,7 @@ fn apply_death_pose(
     skel: &crate::units::UnitSkeleton,
     clip: &RgaClip,
     pose: &SampledPose,
-    mut ease: Option<(&mut crate::m85_pose::BodyEase, f32)>,
+    mut ease: Option<(&mut crate::soldier_pose::BodyEase, f32)>,
 ) {
     // Only a death fall may drive the clamped prone pose. A living stance sampled here
     // would freeze the soldier mid-stride on its last frame.
@@ -1660,14 +1660,14 @@ pub(crate) fn squad_wide_shooter_slots(sq: &poz2_sim::Squad) -> Vec<usize> {
     let mut any_per_soldier = false;
     for (i, sw) in sq.slot_weapons.iter().enumerate() {
         let n = (sw.carriers as usize).min(models.saturating_sub(first));
-        if poz2_sim::m52::per_soldier_shooters(sq, Some(i)).is_some() {
+        if poz2_sim::combat::soldier_fire_cycles::per_soldier_shooters(sq, Some(i)).is_some() {
             any_per_soldier = true;
         } else {
             out.extend(first..first + n);
         }
         first += n;
     }
-    if poz2_sim::m52::per_soldier_shooters(sq, None).is_some() {
+    if poz2_sim::combat::soldier_fire_cycles::per_soldier_shooters(sq, None).is_some() {
         any_per_soldier = true;
     } else {
         out.extend(first.min(models)..models);
@@ -2017,7 +2017,7 @@ pub fn animate_soldier_skeletons(
         // M85: and gets down on the ground and up again as retail's soldiers do.
         let change = if jump.is_some() {
             // His landing lays him down, and he gets up from there.
-            root.stance = crate::m85_pose::Stance::held(gait.as_deref().is_some_and(|g| g.lying));
+            root.stance = crate::soldier_pose::Stance::held(gait.as_deref().is_some_and(|g| g.lying));
             None
         } else {
             root.stance.go(want_id, moving, dt, |id| anim_bank.clips.get(&id).map(|c| c.duration.max(0.05)))
@@ -2214,7 +2214,7 @@ pub fn animate_soldier_skeletons(
             }
             (target_rot.normalize(), target_pos)
         };
-        let doing = crate::m85_pose::Doing {
+        let doing = crate::soldier_pose::Doing {
             base: Some(base_id),
             arms: loco_rifle_overlay.map(|(id, ..)| id),
             kick: overlay.map(|(id, ..)| (id, root.last_shot_tick)),
@@ -2249,7 +2249,7 @@ pub fn animate_soldier_skeletons(
             if jump.hangs() {
                 *body = corpse.from.with_translation(corpse.from.translation * (jump.left / *from));
                 if let Some((skel, (id, u))) = skel.zip(jump.clip(&anim_bank, true)) {
-                    let hangs = crate::m85_pose::Doing { base: Some(id), ..Default::default() };
+                    let hangs = crate::soldier_pose::Doing { base: Some(id), ..Default::default() };
                     let pose = SampledPose { clip: id, u, crawl_offset: 0.0 };
                     corpse.ease.frame(hangs, false, skel.bones.len(), dt);
                     let ease = Some((&mut corpse.ease, dt));
@@ -2296,7 +2296,7 @@ pub fn animate_soldier_skeletons(
             corpse.elapsed,
             dur,
         );
-        let falls = crate::m85_pose::Doing { base: Some(corpse.clip_id), ..Default::default() };
+        let falls = crate::soldier_pose::Doing { base: Some(corpse.clip_id), ..Default::default() };
         corpse.ease.frame(falls, false, skel.bones.len(), dt);
         apply_death_pose(&mut joints, &corpse.joint_entities, skel, clip, &pose, Some((&mut corpse.ease, dt)));
         corpse.ease.framed(dt);
@@ -2471,15 +2471,15 @@ mod stance_tests {
     /// M85: the installed clips take a man from standing to lying and back, rifle in hand.
     #[test]
     fn m85_retail_clips_take_him_down_and_up() {
-        let Some(vfs) = crate::m85_building_textures::modded_vfs() else { return };
+        let Some(vfs) = crate::building_texture_audit::modded_vfs() else { return };
         let bank = SoldierAnimBank::load_from_vfs(&vfs);
-        let bones = crate::m85_walk_tests::soldier_bones(&vfs);
+        let bones = crate::soldier_film_tests::soldier_bones(&vfs);
         let hips = bones.iter().position(|b| b.name.to_ascii_lowercase().ends_with("pelvis")).expect("he has hips");
         for (name, id) in RIFLE_STANCE_CLIPS {
             let c = bank.clips.get(&id).unwrap_or_else(|| panic!("{name} is in the install"));
             assert!(c.channels.contains_key("rifle_bone"), "{name} drops the rifle");
             assert!((0.4..0.9).contains(&c.duration), "{name} takes {} s", c.duration);
-            let h = |u: f32| crate::m85_walk_tests::posed(&bones, c, u)[hips].y;
+            let h = |u: f32| crate::soldier_film_tests::posed(&bones, c, u)[hips].y;
             let (from, to) = (h(0.0), h(1.0));
             let down = matches!(id, SoldierClipId::RunToProne | SoldierClipId::StopToProne);
             let (high, low) = if down { (from, to) } else { (to, from) };
@@ -3188,7 +3188,7 @@ pub struct MemberGait {
     /// He lies on the ground: suppressed, or firing from it.
     pub lying: bool,
     /// He is under his canopy, or landing.
-    pub jump: Option<crate::m85_drops::Jump>,
+    pub jump: Option<crate::air_drops::Jump>,
 }
 
 impl MemberGait {
@@ -3245,7 +3245,7 @@ const SPRINT_FROM_MPS: f32 = 4.7;
 
 /// Ground (m) a man covers in one loop of a walk or run clip: the speed at which its planted
 /// foot travels back under the body, times its length. Measured on the installed clips
-/// (`m85_walk_tests`, which also checks these).
+/// (`soldier_film_tests`, which also checks these).
 pub fn loop_ground_m(clip: SoldierClipId) -> Option<f32> {
     Some(match clip {
         SoldierClipId::Walk => 4.77,

@@ -24,7 +24,7 @@ pub const OKW_REPAIR_PIONEERS_HP_PER_SEC: f32 = crate::PIONEER_REPAIR_HP_PER_SEC
 /// Anvil Heavy Engineers `construction_rate` multiplier (repairs too).
 pub const HEAVY_ENGINEER_REPAIR_MULT: f32 = 2.0;
 /// Anvil Heavy Engineers `armor_modifier` `addition` on the squad (Milestone 64).
-pub const HEAVY_ENGINEER_ARMOR_ADD: f32 = crate::m64::HEAVY_ENGINEER_ARMOR_ADD;
+pub const HEAVY_ENGINEER_ARMOR_ADD: f32 = crate::commanders::commander_weapon_packages::HEAVY_ENGINEER_ARMOR_ADD;
 /// British Improved Fortification `health_maximum_modifier`.
 pub const IMPROVED_FORTIFICATION_HP_MULT: f32 = 1.2;
 /// British Improved Fortification price (`improved_fortifcation_squad`): 100 MP / 10 F.
@@ -116,7 +116,7 @@ fn apply_commander_upgrade(sq: &mut Squad, upgrade: CommanderSquadUpgrade) -> &'
         }
         // Milestone 64 (BUG-217): the retail G43s in two or three soldiers' hands and the
         // package's own squad modifier, not a multiplier on every rifle.
-        CommanderSquadUpgrade::JaegerG43 => crate::m64::fit_jaeger_package(sq),
+        CommanderSquadUpgrade::JaegerG43 => crate::commanders::commander_weapon_packages::fit_jaeger_package(sq),
         CommanderSquadUpgrade::InfraredStg44 => {
             w.name = "Infrared StG 44".to_string();
             w.damage *= 1.2;
@@ -153,7 +153,7 @@ fn apply_commander_upgrade(sq: &mut Squad, upgrade: CommanderSquadUpgrade) -> &'
             crate::retail_mechanics::apply_field_upgrade(sq, upgrade)
         }
         // Milestone 64 (BUG-218): one retail Vickers K and +0.25 armour (JD-approved slot fix).
-        CommanderSquadUpgrade::HeavyEngineers => crate::m64::fit_heavy_engineers(sq),
+        CommanderSquadUpgrade::HeavyEngineers => crate::commanders::commander_weapon_packages::fit_heavy_engineers(sq),
     }
 }
 
@@ -463,8 +463,8 @@ impl SimWorld {
         // retail items fill, supplied territory where retail asks it, and their exclusions.
         if m64_upgrade
             && (sq.free_weapon_slots()
-                < crate::m64::commander_upgrade_free_slots_needed(sq, upgrade)
-                || !crate::m64::commander_upgrade_retail_gate(
+                < crate::commanders::commander_weapon_packages::commander_upgrade_free_slots_needed(sq, upgrade)
+                || !crate::commanders::commander_weapon_packages::commander_upgrade_retail_gate(
                     sq,
                     upgrade,
                     self.squad_in_supply(sq),
@@ -619,9 +619,9 @@ impl SimWorld {
                 upgrade.cost_for_free_slots(s.free_weapon_slots())
             } else {
                 (
-                    crate::m64::commander_upgrade_cost(s, upgrade),
+                    crate::commanders::commander_weapon_packages::commander_upgrade_cost(s, upgrade),
                     upgrade.install_secs(),
-                    crate::m64::commander_upgrade_slots(s, upgrade),
+                    crate::commanders::commander_weapon_packages::commander_upgrade_slots(s, upgrade),
                 )
             }
         }) else {
@@ -731,9 +731,9 @@ impl SimWorld {
                     && !matches!(
                         self.ability_lock(sq, a),
                         Some(
-                            crate::m23::AbilityLockReason::Tech
-                                | crate::m23::AbilityLockReason::Commander
-                                | crate::m23::AbilityLockReason::Vet(_)
+                            crate::abilities::squad_kit_card::AbilityLockReason::Tech
+                                | crate::abilities::squad_kit_card::AbilityLockReason::Commander
+                                | crate::abilities::squad_kit_card::AbilityLockReason::Vet(_)
                         )
                     )
             })

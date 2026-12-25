@@ -2781,7 +2781,7 @@ fn diff_kits(retail: &RetailKit, sim: &SimKit) -> SquadDiff {
             retail
                 .entity_standard_upgrades
                 .iter()
-                .filter(|u| poz2_sim::m72::entity_upgrade_is_kit_button(&u.stem)),
+                .filter(|u| poz2_sim::abilities::upgrade_effects::entity_upgrade_is_kit_button(&u.stem)),
         )
         .filter(|u| retail_mp_upgrade(u))
         .collect();
@@ -2824,7 +2824,7 @@ fn diff_kits(retail: &RetailKit, sim: &SimKit) -> SquadDiff {
     // BUG-247 (M66): upgrades the hub added by JD's call count as retail.
     let is_retail_up = |stem: &str| {
         visible_up.iter().any(|u| u.stem == stem)
-            || poz2_sim::m66::SIM_ADDED_UPGRADES.contains(&stem)
+            || poz2_sim::abilities::firefly_tulips::SIM_ADDED_UPGRADES.contains(&stem)
     };
     let mut extra_up_seen = BTreeSet::new();
     for k in &sim.kit_upgrades {
@@ -3231,12 +3231,12 @@ fn engineer_menu_is_field_construction(menu: &str) -> bool {
 }
 
 /// The construction table as the archive lists it: the rows the hub moved to another
-/// builder by JD's call (BUG-232, `poz2_sim::m66::MOVED_CONSTRUCTIONS`: the British caches
+/// builder by JD's call (BUG-232, `poz2_sim::construction::resource_caches::MOVED_CONSTRUCTIONS`: the British caches
 /// on the Infantry Section) are checked against their retail builder's menu.
 fn audited_constructions() -> Vec<poz2_sim::RetailConstructionRow> {
     let mut table = poz2_sim::offline_retail_constructions().as_ref().clone();
     for row in &mut table {
-        if let Some(&(_, retail, _)) = poz2_sim::m66::MOVED_CONSTRUCTIONS
+        if let Some(&(_, retail, _)) = poz2_sim::construction::resource_caches::MOVED_CONSTRUCTIONS
             .iter()
             .find(|&&(ebp, _, sim)| row.spec.ebp == ebp && row.builder_sbps == sim)
         {
@@ -3247,7 +3247,7 @@ fn audited_constructions() -> Vec<poz2_sim::RetailConstructionRow> {
 }
 
 /// Milestone 25 gate, one check per builder squad: the engineer constructions POZ2
-/// builds (`poz2_sim::m25_constructions`, `table`) against the builder's live
+/// builds (`poz2_sim::construction::retail_constructions`, `table`) against the builder's live
 /// `squad_engineer_ext` menu as this audit read it from `AttribArchive.sga`. A retail item
 /// the table lacks, a table item retail no longer lists, or a price, build time, icon or
 /// menu slot that drifted fails the check, so a missing engineer buildable cannot slip
@@ -3281,7 +3281,7 @@ fn engineer_construction_checks(
 /// The Infantry Section's own two retail caches have no table row: they are the same
 /// buildings as the Sappers' two, which the sim already puts on its menu (BUG-232).
 fn section_cache(builder: &str, ebp: &str) -> bool {
-    builder == "tommy_squad_mp" && poz2_sim::m66::SECTION_CACHES.contains(&ebp)
+    builder == "tommy_squad_mp" && poz2_sim::construction::resource_caches::SECTION_CACHES.contains(&ebp)
 }
 
 /// Every drift between `builder`'s retail construction menus (`retail`, base-building

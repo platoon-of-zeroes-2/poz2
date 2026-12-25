@@ -1,0 +1,543 @@
+//! Starting, assisting and cancelling construction.
+//!
+//! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
+
+use crate::*;
+use crate::combat::attack_ground::squad_can_attack_ground;
+use crate::commanders::super_heavy_cap::{commander_ability_super_heavy, is_super_heavy_sbps};
+
+// ------------------------------------------------------------------ constants
+
+/// Retail `construction_ext/max_engineers` (8): squads that can work one build site at once.
+pub const MAX_BUILDERS_PER_SITE: usize = 8;
+
+/// Retail normal AP shot of every AT gun (`zis3_76mm_m1942__at_gun_mp`, `75mm_pak_40_mp`,
+/// `m1_57mm_at_gun__mp`, `brit_6_pounder_at_gun_mp`, `53k_45mm_m1937_at_gun_mp`, ...):
+/// `area_effect/area_info/radius` 0.5 m.
+pub const AT_GUN_AP_AOE_RADIUS_M: f32 = 0.5;
+
+// ------------------------------------------------------------------ state
+
+/// Milestone 26 bookkeeping kept beside the world.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct M26State {
+    /// Cover-grid cells a finished defense stamped Heavy, with their previous value, so a
+    /// cancelled, scuttled, crushed or destroyed defense gives the ground back.
+    pub(crate) defense_cover: BTreeMap<u32, Vec<(usize, u8)>>,
+    /// What each base building cost when placed `(manpower, munitions, fuel)`.
+    pub(crate) building_paid: BTreeMap<BuildingId, (f32, f32, f32)>,
+    /// KV-8: the weapon not in use (the flamethrower while the 45 mm gun is up, and back).
+    pub(crate) kv8_stash: BTreeMap<SquadId, WeaponStats>,
+    /// KV-8s that have the 45 mm gun up.
+    pub kv8_gun_up: BTreeSet<SquadId>,
+    /// Squads with Focused Sight on (SU-85).
+    pub focused_sight: BTreeSet<SquadId>,
+    /// Friendly-fire multiplier forced by the blast being resolved.
+    pub(crate) ff_override: Option<f32>,
+    /// Range bonus (m) from running abilities, by squad (Take Aim!).
+    pub(crate) range_bonus: BTreeMap<SquadId, f32>,
+}
+
+/// Squads that build and repair base buildings: every army's engineers (Combat Engineers,
+/// Pioneers, Rear Echelon, Sturmpioneers, Royal Engineers).
+pub fn squad_can_build_building(sq: &Squad) -> bool {
+    if sq.models == 0 || sq.role.is_vehicle() {
+        return false;
+    }
+    sq.role == SquadRole::Pioneer
+        || sq
+            .retail_squad
+            .eq_ignore_ascii_case(construction::retail_constructions::retail_builder_sbps(sq.origin_faction))
+}
+
+/// Squads that can build (or help build) a `kind` field defense: engineers build all of
+/// them; line infantry (Conscripts, Grenadiers, Volksgrenadiers, Riflemen, Tommies,
+/// Panzerfusiliers) the sandbags, trenches and the faction-legal items their menu has.
+pub fn squad_can_build_defense(sq: &Squad, kind: FieldDefenseKind) -> bool {
+    if sq.models == 0 || sq.role.is_vehicle() {
+        return false;
+    }
+    if squad_can_build_building(sq) {
+        return true;
+    }
+    if FieldDefenseKind::can_build(sq.origin_faction, sq.role, None, kind) {
+        return true;
+    }
+    if sq.role == SquadRole::LineInfantry
+        && matches!(
+            kind,
+            FieldDefenseKind::Sandbags | FieldDefenseKind::SlitTrench
+        )
+    {
+        return true;
+    }
+    // BUG-276 (M69): whatever the squad's own retail menu lists (the Grenadiers' bunker).
+    construction::retail_constructions::offline_retail_constructions()
+        .iter()
+        .any(|r| {
+            r.builder_sbps == sq.retail_squad
+                && construction::retail_constructions::construction_runtime(&r.spec.ebp).field_kind() == Some(kind)
+        })
+}
+
+// ------------------------------------------------------------------ world
+
+impl SimWorld {
+    // ---------------------------------------------------------------- commands
+
+    /// Milestone 26 command gate: Attack Ground needs a weapon that can, super-heavy call-ins
+    /// and production stop at one per player. `None` drops the command.
+    pub(crate) fn m26_gate_command(
+        &mut self,
+        player_id: PlayerId,
+        cmd: &SimCommand,
+    ) -> Option<SimCommand> {
+        match cmd {
+            SimCommand::Queued(inner) => {
+                return self
+                    .m26_gate_command(player_id, inner)
+                    .map(|c| SimCommand::Queued(Box::new(c)));
+            }
+            SimCommand::AttackGround { squad_id, x, z } => {
+                let sq = self.squads.get(squad_id)?;
+                if sq.owner == player_id && !squad_can_attack_ground(sq) {
+                    self.push_ticker(*x, *z, "CANNOT ATTACK GROUND", TickerKind::Bounce);
+                    return None;
+                }
+            }
+            // BUG-278 (M69): a retail commander's base-building unit is trained, never called in
+            // through the legacy ability of the same slot.
+            SimCommand::UseCommanderAbility { ability, .. }
+                if self.legacy_ability_unlocks_base_unit(player_id, *ability) =>
+            {
+                return None;
+            }
+            SimCommand::UseCommanderAbility { ability, x, z }
+                if commander_ability_super_heavy(*ability) =>
+            {
+                if self.player_at_super_heavy_cap(player_id) {
+                    self.push_ticker(*x, *z, "ONLY ONE SUPER-HEAVY TANK!", TickerKind::Bounce);
+                    return None;
+                }
+            }
+            SimCommand::UseRetailCommanderAbility { slot, x, z } => {
+                if self.retail_slot_calls_super_heavy(player_id, *slot)
+                    && self.player_at_super_heavy_cap(player_id)
+                {
+                    self.push_ticker(*x, *z, "ONLY ONE SUPER-HEAVY TANK!", TickerKind::Bounce);
+                    return None;
+                }
+            }
+            SimCommand::ProduceRetail { sbps }
+                if is_super_heavy_sbps(sbps) && self.player_at_super_heavy_cap(player_id) =>
+            {
+                let (x, z) = self
+                    .players
+                    .get(player_id as usize)
+                    .map(|p| (p.hq_x, p.hq_z))
+                    .unwrap_or_default();
+                self.push_ticker(x, z, "ONLY ONE SUPER-HEAVY TANK!", TickerKind::Bounce);
+                return None;
+            }
+            _ => {}
+        }
+        Some(cmd.clone())
+    }
+
+    /// The Milestone 26 commands.
+    pub(crate) fn m26_apply_command(&mut self, player_id: PlayerId, cmd: &SimCommand) {
+        match *cmd {
+            SimCommand::CancelBuilding { building_id } => {
+                self.cancel_building(player_id, building_id);
+            }
+            SimCommand::ConstructDefense {
+                squad_id,
+                defense_id,
+            } => {
+                self.order_construct_defense(player_id, squad_id, defense_id);
+            }
+            SimCommand::AttackAbandonedWeapon {
+                squad_id,
+                weapon_id,
+            } => {
+                self.order_attack_abandoned_weapon(player_id, squad_id, weapon_id);
+            }
+            SimCommand::CallInEmergencyEngineers => {
+                self.call_in_emergency_engineers(player_id);
+            }
+            _ => {}
+        }
+    }
+
+    /// Point `(x, z)` pulled 2 m inside the playable rect.
+    pub fn clamp_to_playable(&self, x: f32, z: f32) -> (f32, f32) {
+        let hw = (self.playable_width * 0.5 - match_play::order_rules::COMMAND_CLAMP_INSET_M).max(0.0);
+        let hh = (self.playable_height * 0.5 - match_play::order_rules::COMMAND_CLAMP_INSET_M).max(0.0);
+        let cx = if x.is_finite() { x.clamp(-hw, hw) } else { x };
+        let cz = if z.is_finite() { z.clamp(-hh, hh) } else { z };
+        (cx, cz)
+    }
+
+    // ---------------------------------------------------------------- 1. cancel
+
+    /// Note what a base building cost when it was placed (for a full cancel refund).
+    pub(crate) fn note_building_paid(&mut self, building_id: BuildingId, paid: (f32, f32, f32)) {
+        self.m26.building_paid.insert(building_id, paid);
+    }
+
+    /// Whether `player_id` may cancel `building_id` now: their own base building, still
+    /// under construction and standing (not an HQ ruin, not an sWS truck setting up).
+    pub fn can_cancel_building(&self, player_id: PlayerId, building_id: BuildingId) -> bool {
+        self.buildings.iter().any(|b| {
+            b.id == building_id
+                && b.owner == player_id
+                && b.kind != BuildingKind::Hq
+                && !b.is_complete()
+                && b.hp > 0.0
+                && !self.m22.wrecked.contains(&b.id)
+                && !self.sws_setups.contains(&b.id)
+        })
+    }
+
+    /// [`SimCommand::CancelBuilding`]: refund the full price, remove the site, free its
+    /// footprint and stop its builders.
+    pub fn cancel_building(&mut self, player_id: PlayerId, building_id: BuildingId) {
+        if !self.can_cancel_building(player_id, building_id) {
+            return;
+        }
+        let Some(idx) = self.buildings.iter().position(|b| b.id == building_id) else {
+            return;
+        };
+        let b = self.buildings.remove(idx);
+        let faction = self
+            .players
+            .get(player_id as usize)
+            .map(|p| p.faction)
+            .unwrap_or(Faction::Soviet);
+        let (mp, mun, fuel) = self
+            .m26
+            .building_paid
+            .remove(&building_id)
+            .unwrap_or_else(|| {
+                let (mp, fuel) = building_cost_for_faction(faction, b.kind);
+                (mp, 0.0, fuel)
+            });
+        if let Some(p) = self.players.get_mut(player_id as usize) {
+            p.resources.manpower += mp;
+            p.resources.munitions += mun;
+            p.resources.fuel += fuel;
+        }
+        self.nav
+            .set_obstacle_disc(b.x, b.z, building_obstacle_radius(b.kind), false);
+        for sq in self.squads.values_mut() {
+            if sq.order == OrderKind::ConstructBuilding(building_id) {
+                sq.order = OrderKind::None;
+                sq.waypoints.clear();
+                sq.target_pos = None;
+                sq.cur_speed = 0.0;
+            }
+        }
+        self.push_ticker(b.x, b.z, refund_label(mp, mun, fuel), TickerKind::Bounce);
+    }
+
+    /// Cancel (or scuttle) an owned field defense. Unfinished: the full price comes back
+    /// (a retail construction its exact retail terms). Finished sandbags or wire: scuttled
+    /// for nothing. Either way the placement goes and its cover with it.
+    pub(crate) fn m26_cancel_field_defense(&mut self, player_id: PlayerId, defense_id: u32) {
+        let Some(d) = self
+            .field_defenses
+            .iter()
+            .find(|d| d.id == defense_id && d.owner == player_id && !d.destroyed)
+        else {
+            return;
+        };
+        let finished = d.build_progress >= 0.999;
+        let (kind, x, z) = (d.kind, d.x, d.z);
+        if finished
+            && !matches!(
+                kind,
+                FieldDefenseKind::Sandbags | FieldDefenseKind::BarbedWire
+            )
+        {
+            return;
+        }
+        let refund = if finished {
+            (0.0, 0.0, 0.0)
+        } else if let Some(p) = self.retail_placed.get(&defense_id) {
+            p.paid
+        } else {
+            self.field_defense_terms(player_id, kind).0
+        };
+        if let Some(d) = self.field_defenses.iter_mut().find(|d| d.id == defense_id) {
+            d.destroyed = true;
+            d.hp = 0.0;
+        }
+        self.retail_placed.remove(&defense_id);
+        self.restore_defense_cover(defense_id);
+        let (mp, mun, fuel) = refund;
+        if let Some(p) = self.players.get_mut(player_id as usize) {
+            p.resources.manpower += mp;
+            p.resources.munitions += mun;
+            p.resources.fuel += fuel;
+        }
+        for sq in self.squads.values_mut() {
+            if sq.owner == player_id && sq.order == OrderKind::ConstructDefense(defense_id) {
+                sq.order = OrderKind::None;
+                sq.waypoints.clear();
+                sq.target_pos = None;
+                sq.cur_speed = 0.0;
+            }
+        }
+        let label = if finished {
+            "SCUTTLED".to_string()
+        } else {
+            refund_label(mp, mun, fuel)
+        };
+        self.push_ticker(x, z, label, TickerKind::Bounce);
+    }
+
+    /// Record the cover cells a finished defense stamped Heavy (`cells` with old values).
+    pub(crate) fn note_defense_cover(&mut self, defense_id: u32, cells: Vec<(usize, u8)>) {
+        if !cells.is_empty() {
+            self.m26
+                .defense_cover
+                .entry(defense_id)
+                .or_default()
+                .extend(cells);
+        }
+    }
+
+    /// Give back the ground a defense's cover stamp took.
+    pub(crate) fn restore_defense_cover(&mut self, defense_id: u32) {
+        let Some(cells) = self.m26.defense_cover.remove(&defense_id) else {
+            return;
+        };
+        // Another standing defense may share a cell: leave those Heavy.
+        let shared: BTreeSet<usize> = self
+            .m26
+            .defense_cover
+            .values()
+            .flatten()
+            .map(|(i, _)| *i)
+            .collect();
+        let map = self.map_mut();
+        for (idx, old) in cells.into_iter().rev() {
+            if !shared.contains(&idx) && idx < map.cover.cells.len() {
+                map.cover.cells[idx] = old;
+            }
+        }
+    }
+
+    /// Defenses that are gone (destroyed, crushed, removed) give their cover back.
+    fn restore_dead_defense_cover(&mut self) {
+        if self.m26.defense_cover.is_empty() {
+            return;
+        }
+        let gone: Vec<u32> = self
+            .m26
+            .defense_cover
+            .keys()
+            .copied()
+            .filter(|id| {
+                !self
+                    .field_defenses
+                    .iter()
+                    .any(|d| d.id == *id && !d.destroyed)
+            })
+            .collect();
+        for id in gone {
+            self.restore_defense_cover(id);
+        }
+    }
+
+    // ---------------------------------------------------------------- 2. assist
+
+    /// [`SimCommand::ConstructDefense`]: send a squad to build, help build or repair one of
+    /// its side's field defenses.
+    pub fn order_construct_defense(
+        &mut self,
+        player_id: PlayerId,
+        squad_id: SquadId,
+        defense_id: u32,
+    ) {
+        let Some(sq) = self.squads.get(&squad_id) else {
+            return;
+        };
+        if sq.owner != player_id || sq.models == 0 || sq.retreating {
+            return;
+        }
+        let team = sq.team;
+        let Some(d) = self
+            .field_defenses
+            .iter()
+            .find(|d| d.id == defense_id && !d.destroyed)
+        else {
+            return;
+        };
+        if d.team != team {
+            return;
+        }
+        let unfinished = d.build_progress < 0.999;
+        let damaged = !unfinished && d.hp < d.max_hp - 0.5;
+        if !unfinished && !damaged {
+            return;
+        }
+        let allowed = if unfinished {
+            squad_can_build_defense(sq, d.kind)
+        } else {
+            // Repairs are engineers' work.
+            squad_can_build_building(sq)
+        };
+        if !allowed {
+            return;
+        }
+        self.release_garrison_for_order(player_id, squad_id);
+        if let Some(sq) = self.squads.get_mut(&squad_id) {
+            sq.order = OrderKind::ConstructDefense(defense_id);
+            sq.capturing_point = None;
+            sq.desired_facing = None;
+        }
+        self.approach_marker_site(squad_id, crate::construction::construction_markers::WorkSite::Defense(defense_id));
+    }
+
+    /// The first [`MAX_BUILDERS_PER_SITE`] squads (by id) working each site may add work.
+    pub(crate) fn builder_allowed(order_counts: &mut BTreeMap<u32, usize>, site: u32) -> bool {
+        let n = order_counts.entry(site).or_insert(0);
+        *n += 1;
+        *n <= MAX_BUILDERS_PER_SITE
+    }
+
+    // ---------------------------------------------------------------- 10. emergency engineers
+
+    /// Whether `player_id` may call in emergency engineers: their HQ is a ruin and no
+    /// engineer squad of theirs lives (nor walks on, nor trains).
+    pub fn can_call_emergency_engineers(&self, player_id: PlayerId) -> bool {
+        let hq_ruined = self.buildings.iter().any(|b| {
+            b.owner == player_id && b.kind == BuildingKind::Hq && (b.hp <= 0.0 || !b.is_complete())
+        });
+        if !hq_ruined {
+            return false;
+        }
+        let has_engineers = self
+            .squads
+            .values()
+            .any(|s| s.owner == player_id && s.models > 0 && squad_can_build_building(s));
+        let training = self.buildings.iter().any(|b| {
+            b.owner == player_id
+                && b.production_queue
+                    .iter()
+                    .any(|p| p.role == SquadRole::Pioneer)
+        });
+        !has_engineers && !training
+    }
+
+    /// Manpower the emergency engineers cost: the faction's normal engineer price.
+    pub fn emergency_engineers_cost(&self, player_id: PlayerId) -> f32 {
+        let Some(p) = self.players.get(player_id as usize) else {
+            return 0.0;
+        };
+        self.stats
+            .get_for_faction(p.faction, SquadRole::Pioneer)
+            .cost_mp
+    }
+
+    /// [`SimCommand::CallInEmergencyEngineers`]: one engineer squad walks on from the map
+    /// edge and heads for the HQ ruin to rebuild it.
+    pub fn call_in_emergency_engineers(&mut self, player_id: PlayerId) -> Option<SquadId> {
+        if !self.can_call_emergency_engineers(player_id) {
+            return None;
+        }
+        let faction = self.players.get(player_id as usize)?.faction;
+        let cost = self.emergency_engineers_cost(player_id);
+        if self.players[player_id as usize].resources.manpower < cost {
+            let (x, z) = (
+                self.players[player_id as usize].hq_x,
+                self.players[player_id as usize].hq_z,
+            );
+            self.push_ticker(x, z, "NOT ENOUGH MANPOWER", TickerKind::Bounce);
+            return None;
+        }
+        self.players[player_id as usize].resources.manpower -= cost;
+        let bp = self
+            .stats
+            .get_for_faction(faction, SquadRole::Pioneer)
+            .clone();
+        let hq = self
+            .buildings
+            .iter()
+            .find(|b| b.owner == player_id && b.kind == BuildingKind::Hq)
+            .map(|b| (b.id, b.x, b.z));
+        let dest = hq
+            .map(|(_, x, z)| (x, z))
+            .unwrap_or_else(|| self.default_call_in_rally(player_id, false));
+        let sid = self.deploy_call_in(player_id, bp, "EMERGENCY ENGINEERS ARRIVING", dest)?;
+        if let Some((hq_id, _, _)) = hq {
+            // Rebuilding starts once the squad is on the map; the order rides the queue.
+            if let Some(sq) = self.squads.get_mut(&sid) {
+                sq.order_queue.push_back(SimCommand::ConstructBuilding {
+                    squad_id: sid,
+                    building_id: hq_id,
+                });
+            }
+        }
+        Some(sid)
+    }
+
+    // ---------------------------------------------------------------- per tick
+
+    /// Milestone 26 per-tick work before movement: Focused Sight upkeep, emergency
+    /// engineer AI.
+    pub(crate) fn step_m26_before_movement(&mut self) {
+        self.arm_new_kv8s();
+        self.m26
+            .focused_sight
+            .retain(|id| self.squads.get(id).is_some_and(|s| s.models > 0));
+        self.m26
+            .kv8_gun_up
+            .retain(|id| self.squads.contains_key(id));
+        self.m26
+            .kv8_stash
+            .retain(|id, _| self.squads.contains_key(id));
+        self.m26
+            .range_bonus
+            .retain(|id, _| self.squads.contains_key(id));
+    }
+
+    /// Milestone 26 per-tick work after movement: crushing sandbags and wire, settling team
+    /// weapons, cover of dead defenses.
+    pub(crate) fn step_m26_after_movement(&mut self) {
+        self.crush_built_defenses();
+        self.settle_team_weapons();
+        self.restore_dead_defense_cover();
+    }
+}
+
+fn refund_label(mp: f32, mun: f32, fuel: f32) -> String {
+    let mut parts = Vec::new();
+    if mp > 0.0 {
+        parts.push(format!("+{mp:.0} MP"));
+    }
+    if mun > 0.0 {
+        parts.push(format!("+{mun:.0} MUN"));
+    }
+    if fuel > 0.0 {
+        parts.push(format!("+{fuel:.0} F"));
+    }
+    if parts.is_empty() {
+        "CONSTRUCTION CANCELLED".to_string()
+    } else {
+        format!("CANCELLED {}", parts.join(" "))
+    }
+}
+
+/// Group per-round damage into one packet per firing soldier: rounds `i` belong to
+/// shooter `i / rounds_per_burst`, so one soldier's burst lands on one enemy soldier and
+/// damage past that soldier's health is lost.
+pub(crate) fn group_hits_per_shooter(hits: &[(u32, f32)], rounds_per_burst: u32) -> Vec<f32> {
+    let per = rounds_per_burst.max(1);
+    let mut out: BTreeMap<u32, f32> = BTreeMap::new();
+    for &(shot, d) in hits {
+        *out.entry(shot / per).or_insert(0.0) += d;
+    }
+    out.into_values().filter(|d| *d > 0.0).collect()
+}

@@ -32,7 +32,7 @@ POZ2 is a Rust workspace (`Cargo.toml`) split into focused crates:
 
 ## Code Organization Convention
 
-- **Organize by domain, not by milestone.** Older parts of the repository still contain milestone-named files (`m21.rs`, `m70_*.rs`, `ai_m85.rs`, etc.) from early rapid iteration, which we are actively refactoring into domain-named modules (`combat`, `garrison`, `cover`, `ai/tactics`, `vfx`, etc.).
+- **Organize by domain, not by milestone.** The cleanup of milestone-named files (`m21.rs`, `m70_*.rs`, `ai_m85.rs`, etc.) from early rapid iteration is complete: no such file remains under `crates/`. `poz2-sim` is split into domain folders (`combat`, `garrison`, `cover`, `vehicles`, `indirect`, `base`, `abilities`, `construction`, `commanders`, `movement`, `squads`, `visibility`, `match_play`, `snapshot`) and `ai_*` modules.
 - **Do not add new `m<N>*` milestone-named source or test files.** Place new logic and tests in the appropriate domain module.
 
 ## Running Checks Locally
@@ -54,4 +54,4 @@ cargo run --release -p poz2-cli -- soak-test --verify-determinism --verify-repla
 
 ## Where to Start
 
-Check [ROADMAP.md](ROADMAP.md), [docs/unit-stats.md](docs/unit-stats.md) (for how live unit stats and combat formulas work), and the [Issues tab](https://github.com/platoon-of-zeroes-2/poz2/issues) for open bugs, rendering/VFX polish, AI improvements, and domain-refactor tasks.
+Check [ROADMAP.md](ROADMAP.md), [docs/unit-stats.md](docs/unit-stats.md) (for how live unit stats and combat formulas work), [docs/modding.md](docs/modding.md) (for native mod packs and custom factions), and the [Issues tab](https://github.com/platoon-of-zeroes-2/poz2/issues) for open bugs, rendering/VFX polish, AI improvements, and domain-refactor tasks.

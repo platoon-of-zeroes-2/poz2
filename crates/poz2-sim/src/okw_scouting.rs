@@ -10,8 +10,8 @@
 //!   infantry within 80 m. A dot on the owner's minimap, not a view of the ground: nobody can
 //!   shoot at it for that, and his team mates do not see it.
 
-use crate::m50::CamoProfile;
-use crate::m75::is_raketenwerfer;
+use crate::visibility::camouflage::CamoProfile;
+use crate::combat::captured_weapons::is_raketenwerfer;
 use crate::{PlayerId, SIM_TICK_HZ, SimWorld, Squad, SquadId, dist_sq};
 
 /// `rakten_camouflage_mp`.

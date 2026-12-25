@@ -1,4 +1,5 @@
 pub mod byte_cache;
+pub mod mod_manifest;
 pub mod mods;
 pub mod module;
 pub mod paths;
@@ -7,6 +8,10 @@ pub mod steam;
 pub mod vfs;
 
 pub use byte_cache::ByteCache;
+pub use mod_manifest::{
+    AppliedMod, ModDependency, ModManifestError, ModOverrideFile, ModPackDiscovery, ModPackKind,
+    ModPackManifest, ModVersion, NativeModPack, mod_set_hash,
+};
 pub use mods::{
     ModKind, ModManifest, ModOrigin, ModRecord, ModRegistry, ModTuningPatch, UnitOverride,
     native_mods_dir,

@@ -164,6 +164,11 @@ them.*
 double-click (no arguments, no terminal) opens the main menu; `poz2-client` run
 from a terminal without flags still starts the quick skirmish.
 
+**Mods.** Native mod packs are folders of TOML or JSON: balance changes, new squads and
+custom factions, without touching the engine or the game's files. The engine layer is in;
+switching packs on from the menu comes later. Guide: [docs/modding.md](docs/modding.md),
+example: [mods/examples/sample-balance-mod](mods/examples/sample-balance-mod).
+
 ## Versions (Milestone 65)
 
 The workspace version in `Cargo.toml` follows `0.<milestone>.<patch>`: Milestone 65 is
@@ -208,4 +213,4 @@ compatible with.
 
 Platoon of Zeroes 2 is free software licensed under the **GNU General Public License v3.0 or later (GPL-3.0-or-later)**. See [LICENSE](LICENSE) for the full text.
 
-Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md), [docs/unit-stats.md](docs/unit-stats.md), and [ROADMAP.md](ROADMAP.md) to get started.
+Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md), [docs/unit-stats.md](docs/unit-stats.md), [docs/modding.md](docs/modding.md), and [ROADMAP.md](ROADMAP.md) to get started.

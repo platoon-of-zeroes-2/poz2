@@ -33,7 +33,8 @@ use super::{
     TacticalAiController, TechStep, count_with_queue, fallback_toward_hq, is_anti_tank, pop_ok,
     role_unlocked_by_buildings, unit_cost,
 };
-use crate::ai_m85::{LightPlan, own_path};
+use crate::ai_objectives::LightPlan;
+use crate::ai_spending::own_path;
 use crate::ai_tactics::{ThreatKind, angle_diff, best_dodge, kite_point};
 use crate::{
     BuildingKind, BuildingTech, Faction, FactionTech, ObservedEnemy, ObservedHazard, ObservedSquad,
@@ -185,7 +186,7 @@ impl Unit {
         }
     }
 
-    fn command(self) -> SimCommand {
+    pub(super) fn command(self) -> SimCommand {
         match self {
             Self::Role(role) => SimCommand::Produce { role },
             Self::Variant(variant) => SimCommand::ProduceVariant { variant },
@@ -1455,6 +1456,8 @@ impl TacticalAiController {
         let strategy = self.strategy()?;
         let e = self.elite.as_ref()?;
         let line = self.elite_line(obs);
+        let no_carrier = self.m86.has(crate::ai_ladder::Rule::EarlyCarrier)
+            && crate::ai_meta::no_carrier(obs, strategy.faction);
         let mut fielded = 0usize;
         let mut seen: Vec<SquadRole> = Vec::new();
         for step in strategy.opening {
@@ -1478,6 +1481,7 @@ impl TacticalAiController {
             }
             if ARMOR.contains(&role)
                 || role == R::AtGun
+                || role == R::ScoutVehicle && no_carrier
                 || unit.cost(obs).2 >= LIGHT_FUEL
                 || !unit.unlocked(obs)
                 || !pop_ok(obs, role)
@@ -1819,7 +1823,7 @@ impl TacticalAiController {
                 continue;
             }
             let vehicle = sq.role.is_vehicle();
-            let set_up = crate::ai_m85::set_up(obs, sq.id);
+            let set_up = crate::ai_infantry_contact::set_up(obs, sq.id);
             let inside_blast: Vec<(i32, i32)> = due
                 .iter()
                 .filter(|h| !(vehicle || set_up) || h.satchel)
@@ -1837,7 +1841,7 @@ impl TacticalAiController {
                 best_dodge(sq.x, sq.z, &obs.incoming_hazards)
             };
             // BUG-610: not out of the blast into the flames, which do nothing to a tank.
-            let cool = |p: &(f32, f32)| vehicle || !crate::ai_m85::in_a_fire(obs, *p);
+            let cool = |p: &(f32, f32)| vehicle || !crate::ai_infantry_contact::in_a_fire(obs, *p);
             let exit = exit
                 .filter(cool)
                 .or_else(|| dodge_exit(obs, sq, dirs).filter(cool))

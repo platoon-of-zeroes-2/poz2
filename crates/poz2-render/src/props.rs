@@ -15,9 +15,8 @@ use crate::map_skins;
 use crate::texture_upload::{TextureStore, make_each};
 
 /// M86: the props that never change are drawn together.
-#[path = "m86_prop_batches.rs"]
-pub(crate) mod m86_prop_batches;
-use m86_prop_batches::PlacedPart;
+pub(crate) mod static_batches;
+use static_batches::PlacedPart;
 
 /// Unique environment blueprints kept on a large 4v4 / 8-player map.
 pub(crate) const MAX_UNIQUE_BLUEPRINTS: usize = 384;
@@ -594,7 +593,7 @@ pub fn spawn_map_props(
     commands.insert_resource(bounds);
     // M86: once the match itself is there (a relaunch sets it after this) it says which of
     // them may still change; the rest are joined before anything is drawn.
-    commands.queue(move |world: &mut World| m86_prop_batches::join_placed(world, &placed_parts));
+    commands.queue(move |world: &mut World| static_batches::join_placed(world, &placed_parts));
 
     (bp_gpu.len(), spawned)
 }
@@ -3903,8 +3902,7 @@ fn expand_scatter_leaf_cards(rgm_bytes: &[u8], model: &mut RgmModel) -> usize {
 }
 
 #[cfg(test)]
-#[path = "m80_prop_shots.rs"]
-pub(crate) mod m80_prop_shots;
+pub(crate) mod prop_shots;
 
 #[cfg(test)]
 mod tests {

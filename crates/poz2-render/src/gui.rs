@@ -14,9 +14,10 @@ use poz2_sim::{
 };
 use poz2_vfs::Vfs;
 
+use crate::hud_scale::FollowsMinimap;
 use crate::set_neq;
-use crate::m70_hud::HudTitle;
-use crate::m71_ui_chrome::{nine_slice, Chrome, NoChrome, Plate, PortraitCrop};
+use crate::hud_panels::HudTitle;
+use crate::ui_chrome::{nine_slice, Chrome, NoChrome, Plate, PortraitCrop};
 use crate::SimResource;
 use crate::audio::GameSfx;
 use crate::camera::RtsCamera;
@@ -79,8 +80,7 @@ const GLOBAL_TRAINING_SLOTS: usize = 10;
 pub mod cursor;
 
 /// Milestone 28: the all-163-squad retail insignia, portrait, mesh and voice audit.
-#[path = "m28_asset_audit.rs"]
-pub mod m28_asset_audit;
+pub mod squad_asset_audit;
 
 pub const ICON_SYMBOLS: &[&str] = &[
     // Milestone 26 Pass 2B: overhead HP / setup bar skins and the house garrison icon.
@@ -828,7 +828,7 @@ pub const SOVIET_T4_DOCTRINE_TANKS: [CommanderAbilityKind; 3] = [
 ];
 
 /// Retail five-pointed veterancy star (filled) of the taskbar portrait and roster cards.
-const VET_STAR_ICON: &str = "TaskbarBridge_Veterancy_Star_24x24";
+pub(crate) const VET_STAR_ICON: &str = "TaskbarBridge_Veterancy_Star_24x24";
 /// Retail five-pointed star with a drop shadow: victory points and captured-point events.
 pub const VP_STAR_ICON: &str = "COH2HUDStyles_Star_Small_32x32_dropshadow";
 /// Retail padlock drawn over a locked command card (`AbilityCard_Lock_32x40_NoKey`).
@@ -897,7 +897,7 @@ const BUNKER_MEDIC_ICON: &str = "Icons_upgrades_icon_upgrade_german_bunker_medic
 const BUNKER_COMMAND_ICON: &str = "Icons_upgrades_icon_upgrade_german_bunker_command";
 const FIGHTING_POSITION_MG_ICON: &str = "Icons_upgrades_icon_upgrade_aef_50_cal_machine_gun_fighting_position";
 
-/// Price badge of every bunker upgrade (`poz2_sim::m69::BUNKER_UPGRADE_COST_MUN`).
+/// Price badge of every bunker upgrade (`poz2_sim::base::bunker_upgrades::BUNKER_UPGRADE_COST_MUN`).
 const BUNKER_UPGRADE_BADGE: &str = "60M";
 /// The bunker card's upgrade tiles in retail order, with their keys.
 const BUNKER_UPGRADE_TILES: [(&str, BunkerUpgrade); 3] =
@@ -959,8 +959,8 @@ const FORWARD_ASSEMBLY_MEDIC_ICON: &str = "Icons_upgrades_icon_upgrade_pm_add_me
 const ASSEMBLY_REPAIR_ICON: &str = "Icons_commander_cmdr_british_advanced_assembly";
 
 /// Retail icon of British emplacement ability `a` (BUG-239, BUG-248).
-fn emplacement_ability_icon(a: poz2_sim::m66::EmplacementAbility) -> &'static str {
-    use poz2_sim::m66::EmplacementAbility as A;
+fn emplacement_ability_icon(a: poz2_sim::construction::emplacement_abilities::EmplacementAbility) -> &'static str {
+    use poz2_sim::construction::emplacement_abilities::EmplacementAbility as A;
     match a {
         A::MortarBarrage => "Icons_abilities_ability_british_mortar_barrage",
         A::MortarHeavyBarrage => "Icons_abilities_ability_british_super_charge_mortar",
@@ -971,8 +971,8 @@ fn emplacement_ability_icon(a: poz2_sim::m66::EmplacementAbility) -> &'static st
 }
 
 /// Card name of British emplacement ability `a`.
-fn emplacement_ability_name(a: poz2_sim::m66::EmplacementAbility) -> &'static str {
-    use poz2_sim::m66::EmplacementAbility as A;
+fn emplacement_ability_name(a: poz2_sim::construction::emplacement_abilities::EmplacementAbility) -> &'static str {
+    use poz2_sim::construction::emplacement_abilities::EmplacementAbility as A;
     match a {
         A::MortarBarrage => "Targeted Barrage",
         A::MortarHeavyBarrage => "Heavy Barrage",
@@ -983,8 +983,8 @@ fn emplacement_ability_name(a: poz2_sim::m66::EmplacementAbility) -> &'static st
 }
 
 /// Tooltip line of British emplacement ability `a` (retail abilities, patch 4.0.24336.0).
-fn emplacement_ability_desc(a: poz2_sim::m66::EmplacementAbility) -> &'static str {
-    use poz2_sim::m66::EmplacementAbility as A;
+fn emplacement_ability_desc(a: poz2_sim::construction::emplacement_abilities::EmplacementAbility) -> &'static str {
+    use poz2_sim::construction::emplacement_abilities::EmplacementAbility as A;
     match a {
         A::MortarBarrage => "Both tubes fire three salvos of 3-inch HE on the target point.",
         A::MortarHeavyBarrage => "Both tubes fire four supercharged salvos of 3-inch HE out to 150 m.",
@@ -998,22 +998,22 @@ fn emplacement_ability_desc(a: poz2_sim::m66::EmplacementAbility) -> &'static st
 const ASSEMBLY_REPAIR_NAME: &str = "Repair Station";
 
 /// Card name and retail terms of a Forward Assembly upgrade.
-fn forward_assembly_upgrade_name(u: poz2_sim::m66::ForwardAssemblyUpgrade) -> &'static str {
+fn forward_assembly_upgrade_name(u: poz2_sim::base::forward_assembly::ForwardAssemblyUpgrade) -> &'static str {
     match u {
-        poz2_sim::m66::ForwardAssemblyUpgrade::RetreatPoint => "Forward Retreat Point",
-        poz2_sim::m66::ForwardAssemblyUpgrade::MedicStation => "Medical Station",
+        poz2_sim::base::forward_assembly::ForwardAssemblyUpgrade::RetreatPoint => "Forward Retreat Point",
+        poz2_sim::base::forward_assembly::ForwardAssemblyUpgrade::MedicStation => "Medical Station",
     }
 }
 
 /// Price badge of a Forward Assembly upgrade (`200MP`, `60M`).
-fn forward_assembly_price_label(u: poz2_sim::m66::ForwardAssemblyUpgrade) -> String {
+fn forward_assembly_price_label(u: poz2_sim::base::forward_assembly::ForwardAssemblyUpgrade) -> String {
     let (mp, mun, _) = u.terms();
     if mp > 0.0 { format!("{mp:.0}MP") } else { format!("{mun:.0}M") }
 }
 
 /// M73: price badge of Advanced Assembly's repair station (`45M`).
 fn assembly_repair_price_label() -> String {
-    let (mp, mun, _) = poz2_sim::m72_commander::ADVANCED_ASSEMBLY;
+    let (mp, mun, _) = poz2_sim::commanders::commander_cards::ADVANCED_ASSEMBLY;
     short_cost_label(mp, mun, 0.0)
 }
 
@@ -1029,7 +1029,7 @@ const SECOND_MORTAR_FILLER: usize = 100;
 
 /// M74: price badge of the second mortar (`100`).
 fn second_mortar_price_label() -> String {
-    short_cost_label(poz2_sim::m74::SECOND_TUBE_COST_MP, 0.0, 0.0)
+    short_cost_label(poz2_sim::indirect::mortar_pit::SECOND_TUBE_COST_MP, 0.0, 0.0)
 }
 
 /// M66b: the progress wipe of an emplacement ability (recharge left) or a Forward Assembly
@@ -1155,7 +1155,7 @@ impl PreloadedUiIcons {
         kit.extend(vehicle_upgrade_icon_symbols());
         // Milestone 28: every card icon, portrait and overhead symbol of all 163 squads.
         kit.extend(
-            m28_asset_audit::retail_squad_icon_symbols()
+            squad_asset_audit::retail_squad_icon_symbols()
                 .into_iter()
                 .map(str::to_string),
         );
@@ -1231,7 +1231,7 @@ pub fn preload_icon_symbols() -> Vec<&'static str> {
         // BUG-278 (M69): the commander units' production cards.
         .chain(poz2_sim::COMMANDER_BUILDS.iter().map(|b| retail_card_icon(&b.unit)))
         // M68 BUG-258: the white retail weapon silhouettes on the squad banners.
-        .chain(crate::m68_lane_c::RETAIL_WEAPON_SILHOUETTES)
+        .chain(crate::weapon_silhouettes::RETAIL_WEAPON_SILHOUETTES)
         // BUG-298: the retail loading screen.
         .chain(crate::lobby::LOADING_ICONS);
     for icon in retail {
@@ -1254,19 +1254,19 @@ impl UiIconBank {
         let crisp: Vec<(String, RgbaIcon)> = pre
             .icons
             .iter()
-            .filter(|(name, _)| crate::m70::is_weapon_silhouette(name))
+            .filter(|(name, _)| crate::weapon_silhouettes::is_weapon_silhouette(name))
             .map(|(name, i)| {
-                let rgba = crate::m70::crisp_silhouette(&i.rgba, i.width, i.height);
-                (crate::m70::banner_icon_key(name), RgbaIcon { rgba, ..i.clone() })
+                let rgba = crate::weapon_silhouettes::crisp_silhouette(&i.rgba, i.width, i.height);
+                (crate::weapon_silhouettes::banner_icon_key(name), RgbaIcon { rgba, ..i.clone() })
             })
             .collect();
         pre.icons.extend(crisp);
         // M71: the capture meter's ring, cut from retail's half-ring sprite.
-        let rings = crate::m71_points::meter_rings(pre.icons.get(CAPTURE_METER_BAR_ICON));
+        let rings = crate::capture_points::meter_rings(pre.icons.get(CAPTURE_METER_BAR_ICON));
         pre.icons.extend(rings);
         for (name, rgba) in pre.icons.drain() {
             // M71: mip chain and bled cut-outs, so retail art stays sharp below native size.
-            let img = crate::m71_ui_chrome::ui_texture(rgba.width, rgba.height, rgba.rgba, true);
+            let img = crate::ui_chrome::ui_texture(rgba.width, rgba.height, rgba.rgba, true);
             handles.insert(name, images.add(img));
         }
         // Authentic CoH2 Swiss-Cross Reinforce emblem (+ white cross on dark olive/crimson badge)
@@ -1471,7 +1471,7 @@ pub enum GuiAction {
     ToggleEmplacementHoldFire,
     /// Milestone 66b (BUG-228): a British Forward Assembly's timed upgrade, the Retreat
     /// Point or the Medical Station (`SimCommand::UpgradeForwardAssembly`).
-    UpgradeForwardAssembly(poz2_sim::m66::ForwardAssemblyUpgrade),
+    UpgradeForwardAssembly(poz2_sim::base::forward_assembly::ForwardAssemblyUpgrade),
     /// M73: the Forward Assembly's third exclusive upgrade, the Royal Engineer repair
     /// station the Advanced Assembly card opens (`SimCommand::UpgradeBunker` Command).
     UpgradeAssemblyRepair,
@@ -1629,9 +1629,9 @@ pub struct VetXpBarView {
     pub is_max: bool,
 }
 
-/// The bar for a squad's [`poz2_sim::m55::VetProgress`]; `None` (hidden) for a squad that
+/// The bar for a squad's [`poz2_sim::combat::veterancy_progress::VetProgress`]; `None` (hidden) for a squad that
 /// earns no veterancy.
-pub fn vet_xp_bar_view(p: Option<poz2_sim::m55::VetProgress>) -> Option<VetXpBarView> {
+pub fn vet_xp_bar_view(p: Option<poz2_sim::combat::veterancy_progress::VetProgress>) -> Option<VetXpBarView> {
     let p = p?;
     if p.max_vet == 0 {
         return None;
@@ -2288,7 +2288,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
             Node {
                 position_type: PositionType::Absolute,
                 // M68 BUG-255: clear above the F1-F5 tier tab strip, never over it.
-                bottom: Val::Px(crate::m68_lane_c::command_tooltip_bottom_px()),
+                bottom: Val::Px(crate::command_tooltip::command_tooltip_bottom_px()),
                 right: Val::Px(12.0),
                 width: Val::Px(410.0),
                 flex_direction: FlexDirection::Column,
@@ -2343,6 +2343,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                 flex_direction: FlexDirection::Column,
                 ..default()
             },
+            FollowsMinimap::StartsAt,
             FactionHudRoot,
         ))
         .with_children(|deck| {
@@ -3100,6 +3101,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                         ));
                                     });
                                 spawn_reinforce_progress_row(txt_col);
+                                crate::buff_indicators::spawn_card_buffs(txt_col);
                                 txt_col.spawn((
                                     Text::new(hq_default_card_lines(player_faction).1),
                                     TextFont {
@@ -3528,6 +3530,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
             row_gap: Val::Px(4.0),
             ..default()
         },
+        FollowsMinimap::StandsOn,
         EventFeedContainer,
         FactionHudRoot,
     ));
@@ -3733,7 +3736,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                     // the Comet (Hammer) and the Churchill (Anvil), after the post's own role
                     // tiles; sync shows the one the player's specialization unlocks.
                     if player_faction == Faction::British {
-                        for unit in poz2_sim::m66::BRITISH_SPEC_ROSTER {
+                        for unit in poz2_sim::base::british_company_tanks::BRITISH_SPEC_ROSTER {
                             grid_tile!(
                                 row,
                                 icons.get(retail_card_icon(unit)),
@@ -4668,9 +4671,9 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                         // bottom row (mortar pit Z X C; Bofors and 17-pounder Z).
                         if r == 2 {
                             for (i, (hk, ability)) in [
-                                ("Z", poz2_sim::m66::EmplacementAbility::MortarBarrage),
-                                ("X", poz2_sim::m66::EmplacementAbility::MortarHeavyBarrage),
-                                ("C", poz2_sim::m66::EmplacementAbility::MortarSmokeBarrage),
+                                ("Z", poz2_sim::construction::emplacement_abilities::EmplacementAbility::MortarBarrage),
+                                ("X", poz2_sim::construction::emplacement_abilities::EmplacementAbility::MortarHeavyBarrage),
+                                ("C", poz2_sim::construction::emplacement_abilities::EmplacementAbility::MortarSmokeBarrage),
                             ]
                             .into_iter()
                             .enumerate()
@@ -4711,8 +4714,8 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                     // M66b (BUG-228): a British Forward Assembly researches its Retreat
                     // Point or Medical Station instead of the bunker MG / medic tiles.
                     for (hk, up, icon) in [
-                        ("Q", poz2_sim::m66::ForwardAssemblyUpgrade::RetreatPoint, FORWARD_ASSEMBLY_RETREAT_ICON),
-                        ("W", poz2_sim::m66::ForwardAssemblyUpgrade::MedicStation, FORWARD_ASSEMBLY_MEDIC_ICON),
+                        ("Q", poz2_sim::base::forward_assembly::ForwardAssemblyUpgrade::RetreatPoint, FORWARD_ASSEMBLY_RETREAT_ICON),
+                        ("W", poz2_sim::base::forward_assembly::ForwardAssemblyUpgrade::MedicStation, FORWARD_ASSEMBLY_MEDIC_ICON),
                     ] {
                         grid_tile!(
                             row,
@@ -5267,7 +5270,7 @@ pub fn squad_upgrade_short_tag(upgrade: SquadUpgrade) -> &'static str {
 }
 
 /// Authentic retail icon for HQ technology research upgrades across all 5 factions.
-fn tech_upgrade_icon(faction: Faction, upgrade: TechUpgrade) -> &'static str {
+pub(crate) fn tech_upgrade_icon(faction: Faction, upgrade: TechUpgrade) -> &'static str {
     match upgrade {
         TechUpgrade::FieldMedics => match faction {
             Faction::Soviet => "Icons_upgrades_icon_upgrade_soviet_hq_medic",
@@ -10429,7 +10432,7 @@ pub(crate) fn building_tech_lock(
         // BUG-256 (M68b): the retail `major_dispatched_upgrade_mp` paths (Lieutenant +
         // Captain, Lieutenant + Mechanized Platoon, Captain + Mechanized Company).
         BuildingTech::UsfActivateBattalion
-            if !poz2_sim::m57::usf_major_requirement_met(|t| world.has_building_tech(pid, t)) =>
+            if !poz2_sim::base::usf_base::usf_major_requirement_met(|t| world.has_building_tech(pid, t)) =>
         {
             Some(
                 "Requires the Platoon and Company Command Posts, or one post and its Mechanized research."
@@ -10651,7 +10654,7 @@ fn tech_upgrade_cost_badge(faction: Faction, upgrade: TechUpgrade) -> String {
 }
 
 /// `(unlocked, remaining_research_secs)` for an HQ technology upgrade.
-fn tech_upgrade_state(player: &poz2_sim::PlayerState, upgrade: TechUpgrade) -> (bool, f32) {
+pub(crate) fn tech_upgrade_state(player: &poz2_sim::PlayerState, upgrade: TechUpgrade) -> (bool, f32) {
     match upgrade {
         TechUpgrade::FieldMedics => (player.unlocked_medics, player.medics_research_secs),
         TechUpgrade::Molotov => (player.unlocked_molotov, player.molotov_research_secs),
@@ -10823,7 +10826,7 @@ fn upgrade_panel_battle_phase(
 /// `..._battle_phase_01`, `..._building_aef_weapon_rack` and `..._ability_aef_grenade`, which
 /// `coh2ui.gfx` does not carry; these are the icons the retail ebps use (`battle_phase_2_mp`
 /// is Battle Phase 1, so its art is `_02`).
-fn faction_tech_icon(tech: FactionTech) -> &'static str {
+pub(crate) fn faction_tech_icon(tech: FactionTech) -> &'static str {
     match tech {
         FactionTech::BattlePhase1 => "Icons_research_german_battle_phase_02",
         FactionTech::BattlePhase2 => "Icons_research_german_battle_phase_03",
@@ -11209,7 +11212,7 @@ const RETAIL_UNIT_ICONS: [(&str, &str, &str, &str); 46] = [
 /// `(card icon, portrait, overhead symbol)` of retail roster unit `sbps`.
 fn retail_unit_icons(sbps: &str) -> Option<(&'static str, &'static str, &'static str)> {
     // Milestone 28: the live-audited `squad_ui_ext` art of all 163 squads wins.
-    if let Some(row) = m28_asset_audit::retail_squad_assets(sbps) {
+    if let Some(row) = squad_asset_audit::retail_squad_assets(sbps) {
         return Some((row.icon, row.portrait, row.symbol));
     }
     RETAIL_UNIT_ICONS
@@ -11240,7 +11243,7 @@ pub(crate) fn squad_retail_icons(
 ) -> Option<(&'static str, &'static str, &'static str)> {
     // Milestone 28: the squad's own retail `squad_ui_ext` art (all 163 playable squads),
     // by its recorded sbps first, else its unique retail screen name in this army.
-    if let Some(row) = m28_asset_audit::retail_squad_for(faction, retail_squad, name) {
+    if let Some(row) = squad_asset_audit::retail_squad_for(faction, retail_squad, name) {
         return Some((row.icon, row.portrait, row.symbol));
     }
     let stem = retail_squad
@@ -11439,7 +11442,7 @@ fn retail_tile_shown(
 /// shows only once the locked-in commander unlocked it. Every other tile passes.
 fn spec_tank_tile_unlocked(world: &poz2_sim::SimWorld, pid: poz2_sim::PlayerId, action: GuiAction) -> bool {
     match action {
-        GuiAction::ProduceRetail(sbps) if poz2_sim::m66::british_spec_unit(sbps).is_some() => world
+        GuiAction::ProduceRetail(sbps) if poz2_sim::base::british_company_tanks::british_spec_unit(sbps).is_some() => world
             .british_company_post_spec_units(pid)
             .iter()
             .any(|u| u.sbps == sbps),
@@ -11832,7 +11835,7 @@ pub fn is_british_he_order_stem(stem: &str) -> bool {
 /// commander 25-pounder fitted with `qf_25lb_fire_support_mp` (250 m).
 fn non_kit_he_spotter(world: &poz2_sim::SimWorld, sq: &poz2_sim::Squad) -> bool {
     let spotter = sq.retail_squad.starts_with("air_support_officer")
-        || (poz2_sim::m56::is_commander_25_pounder(sq)
+        || (poz2_sim::indirect::base_artillery::is_commander_25_pounder(sq)
             && sq.installed_upgrades.iter().any(|u| u == "qf_25lb_fire_support_mp"));
     spotter
         && !world.squad_kit(sq).is_some_and(|k| {
@@ -11858,14 +11861,14 @@ pub fn british_he_unit_tile_shown(
 }
 
 /// BUG-109: why `pid` cannot call the 25-pounders' high explosive now, or `None`: a
-/// living spotter must stand ([`poz2_sim::m56::british_he_spotters`]: not pinned, not
+/// living spotter must stand ([`poz2_sim::indirect::base_artillery::british_he_spotters`]: not pinned, not
 /// retreating, not garrisoned), a post or commander 25-pounder must answer
-/// ([`poz2_sim::m56::british_he_mission`]) and the call must be off recharge.
+/// ([`poz2_sim::indirect::base_artillery::british_he_mission`]) and the call must be off recharge.
 pub fn british_he_lock(world: &poz2_sim::SimWorld, pid: poz2_sim::PlayerId) -> Option<String> {
-    if poz2_sim::m56::british_he_spotters(world, pid).is_empty() {
+    if poz2_sim::indirect::base_artillery::british_he_spotters(world, pid).is_empty() {
         return Some(BRITISH_HE_NO_SPOTTER_LINE.to_string());
     }
-    if poz2_sim::m56::british_he_mission(world, pid).is_none() {
+    if poz2_sim::indirect::base_artillery::british_he_mission(world, pid).is_none() {
         return Some(BRITISH_HE_NO_GUNS_LINE.to_string());
     }
     let cd = world.base_artillery_cooldown(pid, BaseArtilleryMode::HighExplosive);
@@ -11893,11 +11896,11 @@ fn british_he_kit_view(world: &poz2_sim::SimWorld, squad_id: SquadId, view: &mut
     }
     let spotter_ready = sq.models > 0 && !sq.retreating && sq.garrisoned_in.is_none() && !sq.is_pinned();
     let mun = world.players.get(pid as usize).map_or(0.0, |p| p.resources.munitions);
-    view.locked_reason = if !spotter_ready || poz2_sim::m56::british_he_mission(world, pid).is_none() {
+    view.locked_reason = if !spotter_ready || poz2_sim::indirect::base_artillery::british_he_mission(world, pid).is_none() {
         Some(R::Tech)
     } else if view.cooldown_remaining_secs > 0.0 {
         Some(R::Cooldown)
-    } else if mun < poz2_sim::m56::BRITISH_HE_MUNITIONS {
+    } else if mun < poz2_sim::indirect::base_artillery::BRITISH_HE_MUNITIONS {
         Some(R::Resources)
     } else {
         None
@@ -11961,7 +11964,7 @@ fn base_artillery_tile_shown(faction: Faction, base_card: bool, focus: BuildingK
 
 /// M58 R1 (BUG-109): a post-card 25-pounder tile shows only when the sim would take its
 /// mission. Counter-battery needs the commander passive
-/// [`poz2_sim::m58::BRITISH_COUNTER_BATTERY_PASSIVE`], which no retail commander of
+/// [`poz2_sim::squads::retail_roster_tables::BRITISH_COUNTER_BATTERY_PASSIVE`], which no retail commander of
 /// 4.0.24336.0 lists, so a British player never sees a button that is always refused.
 fn base_artillery_mode_shown(
     world: &poz2_sim::SimWorld,
@@ -12062,12 +12065,12 @@ fn base_artillery_tooltip(
 ) -> (String, String) {
     let (mun, mut recharge, salvos, _, radius, damage) = poz2_sim::base_artillery_mission(mode);
     if mode == BaseArtilleryMode::HighExplosive {
-        recharge = poz2_sim::m56::british_he_mission(world, pid)
-            .map_or(poz2_sim::m56::BRITISH_HE_UNIT_RECHARGE_SECS, |m| m.recharge_secs);
+        recharge = poz2_sim::indirect::base_artillery::british_he_mission(world, pid)
+            .map_or(poz2_sim::indirect::base_artillery::BRITISH_HE_UNIT_RECHARGE_SECS, |m| m.recharge_secs);
     }
     let what = match mode {
         BaseArtilleryMode::HighExplosive => {
-            let guns = poz2_sim::m56::british_he_mission(world, pid)
+            let guns = poz2_sim::indirect::base_artillery::british_he_mission(world, pid)
                 .map(|m| {
                     format!(
                         " Now answering: {} 25-pounder shells{}.",
@@ -12184,7 +12187,7 @@ fn doctrine_row_train_line(row: &poz2_sim::DoctrineAbility) -> String {
     }
     let home = roster_unit_home(unit);
     let mut line = format!("Trainable at {home}");
-    if let Some(poz2_sim::m69_roster::CommanderBuildGate::AnyBuilding(kinds)) =
+    if let Some(poz2_sim::base::commander_roster::CommanderBuildGate::AnyBuilding(kinds)) =
         poz2_sim::commander_build(unit.sbps).map(|b| b.gate)
     {
         let names: Vec<&str> =
@@ -12858,7 +12861,7 @@ fn gui_action_affordability(
             let Some((_, st)) = crate::input::second_mortar_view(world, local_pid, ctrl.selected_defense) else {
                 return ActionAffordability::LockedOrCooldown;
             };
-            if st.ordered || mp >= poz2_sim::m74::SECOND_TUBE_COST_MP {
+            if st.ordered || mp >= poz2_sim::indirect::mortar_pit::SECOND_TUBE_COST_MP {
                 ActionAffordability::Ready
             } else {
                 ActionAffordability::Unaffordable
@@ -12874,7 +12877,7 @@ fn gui_action_affordability(
             if world.forward_assembly_status(d.id).upgrade.is_some() {
                 return ActionAffordability::LockedOrCooldown;
             }
-            let (cmp, cmun, _) = poz2_sim::m72_commander::ADVANCED_ASSEMBLY;
+            let (cmp, cmun, _) = poz2_sim::commanders::commander_cards::ADVANCED_ASSEMBLY;
             if mp < cmp || mun < cmun { ActionAffordability::Unaffordable } else { ActionAffordability::Ready }
         }
         GuiAction::BraceEmplacement => {
@@ -12985,7 +12988,7 @@ fn gui_action_affordability(
             if !world.bunker_upgrade_available(local_pid, d.id, up) {
                 return ActionAffordability::LockedOrCooldown;
             }
-            if mun < poz2_sim::m69::BUNKER_UPGRADE_COST_MUN {
+            if mun < poz2_sim::base::bunker_upgrades::BUNKER_UPGRADE_COST_MUN {
                 ActionAffordability::Unaffordable
             } else {
                 ActionAffordability::Ready
@@ -13887,12 +13890,12 @@ pub fn kit_icon_symbols() -> Vec<String> {
 }
 
 /// M75 (BUG-424): icons of the vehicle upgrades the sim builds outside the squad kits
-/// (`poz2_sim::m56::uc_upgrade_spec`): `Icons_upgrades_icon_upgrade_british_vickers` and
+/// (`poz2_sim::vehicles::universal_carrier::uc_upgrade_spec`): `Icons_upgrades_icon_upgrade_british_vickers` and
 /// `_wasp`, both real `coh2ui.gfx` symbols.
 pub fn vehicle_upgrade_icon_symbols() -> Vec<String> {
-    [poz2_sim::m56::UC_VICKERS_STEM, poz2_sim::m56::UC_WASP_STEM]
+    [poz2_sim::vehicles::universal_carrier::UC_VICKERS_STEM, poz2_sim::vehicles::universal_carrier::UC_WASP_STEM]
         .into_iter()
-        .filter_map(poz2_sim::m56::uc_upgrade_spec)
+        .filter_map(poz2_sim::vehicles::universal_carrier::uc_upgrade_spec)
         .map(|spec| spec.icon_name)
         .filter(|icon| !icon.is_empty())
         .collect()
@@ -14045,9 +14048,9 @@ pub const UC_WASP_TOOLTIP_LINE: &str = "Replaces the Bren with a Wasp flamethrow
 
 /// The tooltip line of an entity upgrade button.
 pub fn entity_upgrade_tooltip_line(stem: &str) -> &'static str {
-    if stem == poz2_sim::m56::UC_VICKERS_STEM {
+    if stem == poz2_sim::vehicles::universal_carrier::UC_VICKERS_STEM {
         UC_VICKERS_TOOLTIP_LINE
-    } else if stem == poz2_sim::m56::UC_WASP_STEM {
+    } else if stem == poz2_sim::vehicles::universal_carrier::UC_WASP_STEM {
         UC_WASP_TOOLTIP_LINE
     } else {
         M5_QUAD_TOOLTIP_LINE
@@ -14059,11 +14062,11 @@ pub fn entity_upgrade_tooltip_line(stem: &str) -> &'static str {
 /// BUG-115 (live `upgrade/british/items`): the Universal Carrier's Vickers K package is
 /// `C`, its Wasp package `V`.
 pub fn entity_upgrade_retail_hotkey(stem: &str) -> Option<&'static str> {
-    if poz2_sim::m53::is_m5_quad_stem(stem) {
+    if poz2_sim::vehicles::quad_halftrack::is_m5_quad_stem(stem) {
         Some("F")
-    } else if stem == poz2_sim::m56::UC_VICKERS_STEM {
+    } else if stem == poz2_sim::vehicles::universal_carrier::UC_VICKERS_STEM {
         Some("C")
-    } else if stem == poz2_sim::m56::UC_WASP_STEM {
+    } else if stem == poz2_sim::vehicles::universal_carrier::UC_WASP_STEM {
         Some("V")
     } else {
         None
@@ -14115,7 +14118,7 @@ pub fn kit_card_entity_upgrades(
         .into_iter()
         .filter(|v| !v.installed)
         .filter(|v| {
-            !(poz2_sim::m56::is_uc_upgrade_stem(&v.spec.stem)
+            !(poz2_sim::vehicles::universal_carrier::is_uc_upgrade_stem(&v.spec.stem)
                 && v.locked_reason == Some(poz2_sim::UpgradeLockReason::MutuallyExclusive))
         })
         .collect();
@@ -14167,7 +14170,7 @@ pub const OUT_OF_SUPPLY_LINE: &str = "Needs supplied territory.";
 pub const OUT_OF_SUPPLY_BADGE: &str = "SUPPLY";
 
 /// M58 R3: stems of `upgrades` that `squad_id` cannot buy where it stands because the
-/// upgrade needs supplied territory ([`poz2_sim::m58::RETAIL_SUPPLY_UPGRADES`]).
+/// upgrade needs supplied territory ([`poz2_sim::squads::retail_roster_tables::RETAIL_SUPPLY_UPGRADES`]).
 pub fn kit_card_out_of_supply(
     world: &poz2_sim::SimWorld,
     squad_id: SquadId,
@@ -14209,7 +14212,7 @@ fn retail_construction_field_kind(ebp: &str) -> Option<FieldDefenseKind> {
     // Milestone 54b (BUG-095): a howitzer emplacement is placed as a `Bunker` site but is
     // its own construction (it becomes the crewed gun), never the card's Bunker tile. The
     // Wehrmacht leFH 18 was hidden behind the Pioneers' bunker tile.
-    if poz2_sim::m42::howitzer_emplacement_squad(ebp).is_some() {
+    if poz2_sim::construction::engineer_constructions::howitzer_emplacement_squad(ebp).is_some() {
         return None;
     }
     match poz2_sim::construction_runtime(ebp) {
@@ -14408,7 +14411,7 @@ fn retail_build_tooltip(card: &RetailBuildCard, slot: usize) -> Option<(String, 
             }
             lines.push(format!(
                 "Arms {:.1}s after it is laid.",
-                poz2_sim::m25_constructions::RETAIL_MINE_ARM_SECS
+                poz2_sim::construction::retail_constructions::RETAIL_MINE_ARM_SECS
             ));
         }
         R::Bunker { mg, reinforce_m } => {
@@ -14422,7 +14425,7 @@ fn retail_build_tooltip(card: &RetailBuildCard, slot: usize) -> Option<(String, 
         R::Repair => lines.push("Repair crews mend nearby friendly vehicles.".to_string()),
         R::Flak => lines.push(format!(
             "20mm flak: shoots infantry and light vehicles within {:.0} m.",
-            poz2_sim::m25_constructions::FLAK_EMPLACEMENT_RANGE_M
+            poz2_sim::construction::retail_constructions::FLAK_EMPLACEMENT_RANGE_M
         )),
         R::ForwardHq { reinforce_m } => lines.push(format!(
             "Reinforces within {reinforce_m:.0} m; medics heal nearby infantry."
@@ -14649,7 +14652,7 @@ impl KitAbilityTile {
     /// M73: a tile that only tells the player something (the retail file authors no action):
     /// it takes no click, key or hover light ([`Chrome::Info`]).
     pub fn is_info(&self) -> bool {
-        poz2_sim::m72_orders::is_info_icon(&self.view.spec.stem)
+        poz2_sim::abilities::ability_orders::is_info_icon(&self.view.spec.stem)
     }
 }
 
@@ -14794,6 +14797,7 @@ fn kit_ability_active(
             };
             on.unwrap_or(false)
         }
+        Some(GuiAction::DeploySwsHq(kind)) => ctrl.mode == PlacementMode::DeploySws(kind),
         Some(GuiAction::ArmRadioBeacon) => ctrl.arm_radio_beacon,
         Some(GuiAction::TripwireFlare) => ctrl.arm_tripwire_flare,
         Some(GuiAction::TargetWeakPoint) => ctrl.arm_target_weak_point,
@@ -14869,14 +14873,14 @@ fn kit_ability_enabled(card: &KitCard, index: usize) -> bool {
 fn toggle_switch_off_locked(view: &poz2_sim::RetailAbilityView) -> bool {
     view.active_toggle
         && view.cooldown_remaining_secs > 0.05
-        && poz2_sim::m53::toggled_recharge(&view.spec.stem).is_some()
+        && poz2_sim::abilities::squad_kit_actions::toggled_recharge(&view.spec.stem).is_some()
 }
 
 /// BUG-088: the full length of the recharge a kit tile is wiping through. A toggle with
 /// retail `toggled_recharge_time_on/off` (Guards Firing Positions: 1.5 s after switching
 /// on, 10 s after switching off) runs those, not its base `recharge_time` (15 s).
 fn kit_ability_recharge_total(view: &poz2_sim::RetailAbilityView) -> f32 {
-    match poz2_sim::m53::toggled_recharge(&view.spec.stem) {
+    match poz2_sim::abilities::squad_kit_actions::toggled_recharge(&view.spec.stem) {
         Some((on, _)) if view.active_toggle => on,
         Some((_, off)) => off,
         None => view.spec.recharge_secs,
@@ -15453,11 +15457,7 @@ fn tile_lock_reason(
         GuiAction::SquadUpgrade(upgrade) => weapon_rack_locked_for_selection(world, ctrl, upgrade)
             .then(|| WEAPON_RACK_LOCK.to_string()),
         GuiAction::DeploySwsHq(kind) => match sws_deploy_state(world, pid, ctrl, kind).1 {
-            Some(
-                block @ (SwsDeployBlock::Locked
-                | SwsDeployBlock::OutsideSupply
-                | SwsDeployBlock::NoRoom),
-            ) => Some(block.line(kind)),
+            Some(block @ SwsDeployBlock::Locked) => Some(block.line(kind)),
             _ => None,
         },
         GuiAction::ToggleLuchsCamo => luchs_camo_vet_locked(world, pid, ctrl)
@@ -15583,7 +15583,7 @@ fn variant_icon_symbol(variant: UnitVariant) -> &'static str {
 }
 
 /// Queue-slot icon of a production entry: its variant's icon, else the role's.
-fn queue_item_icon_symbol(faction: Faction, item: &poz2_sim::ProductionItem) -> &'static str {
+pub(crate) fn queue_item_icon_symbol(faction: Faction, item: &poz2_sim::ProductionItem) -> &'static str {
     if let Some(icons) = item.retail_sbps.as_deref().and_then(retail_unit_icons) {
         return icons.0;
     }
@@ -15594,7 +15594,7 @@ fn queue_item_icon_symbol(faction: Faction, item: &poz2_sim::ProductionItem) -> 
 }
 
 /// Live display name of a queued entry.
-fn queue_item_name(
+pub(crate) fn queue_item_name(
     world: &poz2_sim::SimWorld,
     faction: Faction,
     item: &poz2_sim::ProductionItem,
@@ -15819,6 +15819,10 @@ fn field_defense_info_lines(d: &poz2_sim::FieldDefense) -> (String, String, Stri
 }
 
 fn building_title(faction: Faction, kind: BuildingKind) -> String {
+    // The OKW's base is held by guns, not by a bunker.
+    if (faction, kind) == (Faction::Okw, BuildingKind::BaseBunker) {
+        return "Flak 38 Emplacement".to_string();
+    }
     if uses_retail_roster(faction) {
         return poz2_sim::building_display_name(faction, kind).to_string();
     }
@@ -16071,14 +16075,14 @@ fn field_toggle_tooltip(
             } else {
                 "Click, then left-click the ground to plant it.".to_string()
             };
-            let (count, _) = crate::m68b::beacon_tile_count(world, local_pid);
+            let (count, _) = crate::radio_beacons::beacon_tile_count(world, local_pid);
             Some((
                 format!("Radio Beacon ({count})"),
                 format!(
                     "Free\nThe Pathfinders walk to the spot and plant a camouflaged radio beacon that reinforces airborne squads within {:.0} m.\nRecharge {:.0}s. {}\n{status}",
                     poz2_sim::RADIO_BEACON_REINFORCE_RADIUS_M,
                     poz2_sim::RADIO_BEACON_RECHARGE_SECS,
-                    crate::m68b::beacon_tile_tooltip_line(world, local_pid),
+                    crate::radio_beacons::beacon_tile_tooltip_line(world, local_pid),
                 ),
             ))
         }
@@ -16366,10 +16370,10 @@ fn better_info_tooltip_body(
             let (mp, mun, secs) = up.terms();
             let cost = if mp > 0.0 { format!("{mp:.0} Manpower") } else { format!("{mun:.0} Munitions") };
             let desc = match up {
-                poz2_sim::m66::ForwardAssemblyUpgrade::RetreatPoint => {
+                poz2_sim::base::forward_assembly::ForwardAssemblyUpgrade::RetreatPoint => {
                     "Infantry retreat to this Forward Assembly when it is nearer than the Headquarters."
                 }
-                poz2_sim::m66::ForwardAssemblyUpgrade::MedicStation => {
+                poz2_sim::base::forward_assembly::ForwardAssemblyUpgrade::MedicStation => {
                     "Two medics station here and heal nearby wounded infantry."
                 }
             };
@@ -16384,8 +16388,8 @@ fn better_info_tooltip_body(
                 None => "Click to research. An assembly takes one upgrade.".to_string(),
             };
             let hk = match up {
-                poz2_sim::m66::ForwardAssemblyUpgrade::RetreatPoint => "Q",
-                poz2_sim::m66::ForwardAssemblyUpgrade::MedicStation => "W",
+                poz2_sim::base::forward_assembly::ForwardAssemblyUpgrade::RetreatPoint => "Q",
+                poz2_sim::base::forward_assembly::ForwardAssemblyUpgrade::MedicStation => "W",
             };
             Some((
                 format!("{} [{hk}]", forward_assembly_upgrade_name(up)),
@@ -16394,7 +16398,7 @@ fn better_info_tooltip_body(
         }
         GuiAction::UpgradeMortarPit => {
             let (_, st) = crate::input::second_mortar_view(world, local_pid, ctrl.selected_defense)?;
-            let cost = poz2_sim::m74::SECOND_TUBE_COST_MP;
+            let cost = poz2_sim::indirect::mortar_pit::SECOND_TUBE_COST_MP;
             let status = if st.done {
                 "Both mortars are manned.".to_string()
             } else if st.ordered {
@@ -16408,13 +16412,13 @@ fn better_info_tooltip_body(
                 format!("{SECOND_MORTAR_NAME} [{SECOND_MORTAR_HOTKEY}]"),
                 format!(
                     "{cost:.0} Manpower  |  {:.0}s\nAdds an additional 3-Inch mortar to the emplacement, increasing its firepower: its automatic fire and both high-explosive barrages shoot from two mortars.\n{status}",
-                    poz2_sim::m74::SECOND_TUBE_SECS
+                    poz2_sim::indirect::mortar_pit::SECOND_TUBE_SECS
                 ),
             ))
         }
         GuiAction::UpgradeAssemblyRepair => {
             let d = crate::input::assembly_repair_target(world, local_pid, ctrl.selected_defense)?;
-            let (mp, mun, secs) = poz2_sim::m72_commander::ADVANCED_ASSEMBLY;
+            let (mp, mun, secs) = poz2_sim::commanders::commander_cards::ADVANCED_ASSEMBLY;
             let status = match (
                 crate::input::assembly_repair_progress(world, d.id),
                 world.forward_assembly_status(d.id).upgrade,
@@ -16564,8 +16568,8 @@ fn better_info_tooltip_body(
                 format!("{} [{hk}]", bunker_upgrade_name(d.faction, up)),
                 format!(
                     "{:.0} Munitions  |  {:.0}s\n{}\n{status}",
-                    poz2_sim::m69::BUNKER_UPGRADE_COST_MUN,
-                    poz2_sim::m69::BUNKER_UPGRADE_SECS,
+                    poz2_sim::base::bunker_upgrades::BUNKER_UPGRADE_COST_MUN,
+                    poz2_sim::base::bunker_upgrades::BUNKER_UPGRADE_SECS,
                     bunker_upgrade_desc(up)
                 ),
             ))
@@ -17572,7 +17576,7 @@ pub fn handle_command_gui_clicks(
                 match bunker_upgrade_tile(&sim.world, local_pid, &ctrl, up) {
                     Some((d, st)) => (
                         sim.world.bunker_upgrade_available(local_pid, d.id, up)
-                            && mun >= poz2_sim::m69::BUNKER_UPGRADE_COST_MUN,
+                            && mun >= poz2_sim::base::bunker_upgrades::BUNKER_UPGRADE_COST_MUN,
                         st.upgrade == up && !st.done,
                         st.upgrade == up && st.done,
                     ),
@@ -17967,7 +17971,7 @@ pub fn handle_command_gui_clicks(
                 let block = sws_deploy_state(&sim.world, local_pid, &ctrl, kind).1;
                 (
                     block.is_none(),
-                    false,
+                    ctrl.mode == PlacementMode::DeploySws(kind),
                     block == Some(SwsDeployBlock::AlreadyBuilt),
                 )
             }
@@ -18397,7 +18401,7 @@ pub fn handle_command_gui_clicks(
                         // M68b (BUG-259): the retail refusal, no fourth beacon armed.
                         ctrl.arm_radio_beacon = false;
                         ctrl.refusal_flash = Some((
-                            poz2_sim::m68::BEACON_LIMIT_MESSAGE,
+                            poz2_sim::abilities::radio_beacons::BEACON_LIMIT_MESSAGE,
                             crate::input::TARGET_BLOCK_FLASH_SECS,
                         ));
                     } else {
@@ -18407,9 +18411,10 @@ pub fn handle_command_gui_clicks(
                     }
                 }
                 GuiAction::DeploySwsHq(kind) => {
-                    if let Some(cmd) = sws_deploy_command(&sim.world, local_pid, &ctrl, kind) {
-                        sfx.send(GameSfx::EventCue);
-                        sim.issue_player_commands(&[cmd]);
+                    // The player picks the site and heading; the truck drives there first.
+                    if sws_deploy_state(&sim.world, local_pid, &ctrl, kind).1.is_none() {
+                        sfx.send(GameSfx::UiClick);
+                        ctrl.mode = PlacementMode::DeploySws(kind);
                     }
                 }
                 GuiAction::ToggleKubelwagenCamo
@@ -20107,7 +20112,7 @@ pub fn sync_command_card_context(
             }
             GuiAction::ArmRadioBeacon => {
                 // M68b (BUG-259): the badge counts the army's beacons (`2/3`), red at the cap.
-                let (count, full) = crate::m68b::beacon_tile_count(&sim.world, local_pid);
+                let (count, full) = crate::radio_beacons::beacon_tile_count(&sim.world, local_pid);
                 if full {
                     custom_color = Some(HUD_CRIMSON);
                     count
@@ -22441,6 +22446,9 @@ pub fn options_value_width(row: crate::lobby::OptionsRow) -> f32 {
         crate::lobby::OptionsRow::DisplayMode => 168.0,
         // M75b: "Smart close-in" / "Stand ground".
         crate::lobby::OptionsRow::DefaultAttackStance => 120.0,
+        // "Low / Performance"; "Unlimited" and "Standard".
+        crate::lobby::OptionsRow::GraphicsQuality => 136.0,
+        crate::lobby::OptionsRow::FpsCap | crate::lobby::OptionsRow::MinimapSize => 76.0,
         _ => 54.0,
     }
 }
@@ -22490,7 +22498,7 @@ pub fn spawn_options_modal(commands: &mut Commands, options: &crate::lobby::Game
             // as silver pillars behind the text.
             frame.spawn((
                 OptionsSlate,
-                crate::m71_ui_chrome::NoChrome,
+                crate::ui_chrome::NoChrome,
                 Node {
                     flex_direction: FlexDirection::Column,
                     align_items: AlignItems::Stretch,
@@ -23223,9 +23231,9 @@ impl ShermanAmmoTile {
     /// Share of the wait left, for the tile's cooldown wipe.
     pub fn busy_frac(self) -> f32 {
         if self.switch_secs > 0.0 {
-            (self.switch_secs / poz2_sim::m44::SHERMAN_AMMO_SWITCH_SECS).clamp(0.0, 1.0)
+            (self.switch_secs / poz2_sim::vehicles::sherman_ammo::SHERMAN_AMMO_SWITCH_SECS).clamp(0.0, 1.0)
         } else {
-            (self.recharge_secs / poz2_sim::m44::SHERMAN_AMMO_RECHARGE_SECS).clamp(0.0, 1.0)
+            (self.recharge_secs / poz2_sim::vehicles::sherman_ammo::SHERMAN_AMMO_RECHARGE_SECS).clamp(0.0, 1.0)
         }
     }
 
@@ -23279,8 +23287,8 @@ fn sherman_ammo_tooltip(
         format!("Main Gun: {loaded} loaded"),
         format!(
             "Free\nAP (M3 75mm): armour-piercing shells for tanks.\nHE (M3 75mm HE): blast shells for infantry, guns and garrisons; poor penetration.\nThe gun is silent for {:.0}s while the crew swaps shells, then the switch recharges for {:.0}s.\n{status}",
-            poz2_sim::m44::SHERMAN_AMMO_SWITCH_SECS,
-            poz2_sim::m44::SHERMAN_AMMO_RECHARGE_SECS,
+            poz2_sim::vehicles::sherman_ammo::SHERMAN_AMMO_SWITCH_SECS,
+            poz2_sim::vehicles::sherman_ammo::SHERMAN_AMMO_RECHARGE_SECS,
         ),
     ))
 }
@@ -23453,8 +23461,8 @@ fn selected_luchs<'a>(
         .collect()
 }
 
-/// Why the selected sWS Supply Half-Track may not convert now. The order mirrors
-/// `SimWorld::deploy_sws_truck`, so the tile refuses exactly what the sim refuses.
+/// Why the selected sWS Supply Half-Track may not become a headquarters now, in the order of
+/// `SimWorld::deploy_sws_truck`. Ground and supply are the placement ghost's to judge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SwsDeployBlock {
     /// No live sWS Supply Half-Track in the selection.
@@ -23463,10 +23471,6 @@ enum SwsDeployBlock {
     AlreadyBuilt,
     /// The Schwerer Panzer Headquarters needs one of the other two first.
     Locked,
-    /// The truck stands outside friendly supplied territory.
-    OutsideSupply,
-    /// The ground under the truck does not fit the building.
-    NoRoom,
     /// Not enough manpower or fuel.
     Unaffordable,
 }
@@ -23482,24 +23486,9 @@ impl SwsDeployBlock {
             Self::Locked => {
                 "Requires the Battlegroup or Mechanized Regiment Headquarters.".to_string()
             }
-            Self::OutsideSupply => "Must be in friendly supplied territory.".to_string(),
-            Self::NoRoom => "Cannot set up here: move the half-track to open ground.".to_string(),
             Self::Unaffordable => "Not enough resources.".to_string(),
         }
     }
-}
-
-/// Whether `(x, z)` lies in territory `team` owns and supplies (the public half of
-/// `SimWorld::point_in_team_supply`). Maps without territory allow it.
-fn point_in_team_supply(world: &poz2_sim::SimWorld, team: poz2_sim::TeamId, x: f32, z: f32) -> bool {
-    let Some(terr) = world.territory_grid() else {
-        return true;
-    };
-    let sec = terr.sector_at_world(x, z, world.playable_width, world.playable_height);
-    if sec == 0 {
-        return true;
-    }
-    world.sector_owner(sec) == Some(team) && world.is_sector_supplied(team, sec)
 }
 
 /// The truck that converts and why it may not, for the `kind` tile.
@@ -23524,29 +23513,12 @@ fn sws_deploy_state(
         Some(SwsDeployBlock::AlreadyBuilt)
     } else if !world.building_unlocked(pid, kind) {
         Some(SwsDeployBlock::Locked)
-    } else if !point_in_team_supply(world, truck.team, truck.x, truck.z) {
-        Some(SwsDeployBlock::OutsideSupply)
-    } else if !world.can_place_building(truck.x, truck.z, kind) {
-        Some(SwsDeployBlock::NoRoom)
     } else {
         let (mp, fuel) = building_cost_for_faction(Faction::Okw, kind);
         (player.resources.manpower < mp || player.resources.fuel < fuel)
             .then_some(SwsDeployBlock::Unaffordable)
     };
     (Some(truck.id), block)
-}
-
-/// The conversion order a click on the `kind` tile sends, when the sim would take it.
-fn sws_deploy_command(
-    world: &poz2_sim::SimWorld,
-    pid: poz2_sim::PlayerId,
-    ctrl: &PlayerControlState,
-    kind: BuildingKind,
-) -> Option<SimCommand> {
-    match sws_deploy_state(world, pid, ctrl, kind) {
-        (Some(squad_id), None) => Some(SimCommand::DeploySwsTruck { squad_id, kind }),
-        _ => None,
-    }
 }
 
 /// Tooltip of an sWS conversion tile: retail name, price, help text and what blocks it.
@@ -23560,12 +23532,12 @@ fn sws_deploy_tooltip(
     let secs = poz2_sim::building_build_secs_for_faction(Faction::Okw, kind);
     let status = match sws_deploy_state(world, pid, ctrl, kind).1 {
         Some(block) => block.line(kind),
-        None => "Click to set up here.".to_string(),
+        None => "Click, then pick the site.".to_string(),
     };
     (
         sws_hq_title(kind).to_string(),
         format!(
-            "{mp:.0} MP / {fuel:.0} Fuel\n{}\nThe half-track sets up where it stands over {secs:.0}s; it must stand in friendly supplied territory.\n{status}",
+            "{mp:.0} MP / {fuel:.0} Fuel\n{}\nPick a site in friendly supplied territory and drag to face it: the half-track drives there and sets up over {secs:.0}s.\n{status}",
             sws_hq_help(kind)
         ),
     )
@@ -23580,9 +23552,7 @@ fn sws_deploy_badge(
 ) -> (String, Option<Color>) {
     match sws_deploy_state(world, pid, ctrl, kind).1 {
         Some(SwsDeployBlock::AlreadyBuilt) => ("Built".to_string(), Some(HUD_GREEN)),
-        Some(SwsDeployBlock::Locked | SwsDeployBlock::OutsideSupply | SwsDeployBlock::NoRoom) => {
-            (building_cost_badge(Faction::Okw, kind), Some(HUD_CRIMSON))
-        }
+        Some(SwsDeployBlock::Locked) => (building_cost_badge(Faction::Okw, kind), Some(HUD_CRIMSON)),
         _ => (building_cost_badge(Faction::Okw, kind), None),
     }
 }
@@ -23994,7 +23964,7 @@ pub fn action_is_super_heavy(
     match action {
         GuiAction::ProduceRetail(sbps) => poz2_sim::is_super_heavy_sbps(sbps),
         GuiAction::TrainDoctrineTank(ability) => {
-            poz2_sim::m26::commander_ability_super_heavy(ability)
+            poz2_sim::commanders::super_heavy_cap::commander_ability_super_heavy(ability)
                 || poz2_sim::is_super_heavy_sbps(doctrine_tank_sbps(ability))
         }
         GuiAction::CommanderSlot(idx) => {
@@ -24015,7 +23985,7 @@ pub fn action_is_super_heavy(
                 .get(pid as usize)
                 .and_then(|p| p.commander)
                 .and_then(|cid| cid.abilities().get(slot).copied())
-                .is_some_and(poz2_sim::m26::commander_ability_super_heavy)
+                .is_some_and(poz2_sim::commanders::super_heavy_cap::commander_ability_super_heavy)
         }
         _ => false,
     }
@@ -28050,6 +28020,11 @@ mod m12_w3_lane_a_british_hud_tests {
             }
         }
         assert_eq!(
+            building_title(Faction::Okw, BuildingKind::BaseBunker),
+            "Flak 38 Emplacement"
+        );
+        assert!(!building_title(Faction::Soviet, BuildingKind::BaseBunker).contains("Flak"));
+        assert_eq!(
             building_title(Faction::British, BuildingKind::Barracks),
             "Platoon Command Post"
         );
@@ -30975,19 +30950,12 @@ pub(crate) mod milestone20_lane_b_hud_tests {
             );
         }
 
-        // Battlegroup HQ is open: a click converts the truck.
+        // Battlegroup HQ is open: a click arms its placement.
         let action = GuiAction::DeploySwsHq(BuildingKind::Barracks);
         assert_eq!(gui_action_affordability(&world, 0, &ctrl, action), ActionAffordability::Ready);
         assert_eq!(tile_lock_reason(&world, 0, &ctrl, action), None);
-        let cmd = sws_deploy_command(&world, 0, &ctrl, BuildingKind::Barracks).unwrap();
-        assert_eq!(
-            cmd,
-            SimCommand::DeploySwsTruck {
-                squad_id: truck,
-                kind: BuildingKind::Barracks
-            }
-        );
-        world.apply_commands(0, &[cmd]);
+        assert_eq!(sws_deploy_state(&world, 0, &ctrl, BuildingKind::Barracks), (Some(truck), None));
+        world.apply_commands(0, &[SimCommand::DeploySwsTruck { squad_id: truck, kind: BuildingKind::Barracks }]);
         assert!(!world.squads.contains_key(&truck), "the truck became the HQ");
         assert!(world.buildings.iter().any(|b| b.owner == 0 && b.kind == BuildingKind::Barracks));
 
@@ -31001,11 +30969,10 @@ pub(crate) mod milestone20_lane_b_hud_tests {
         );
         assert!(tile_done(&world, 0, &ctrl2, action));
         assert_eq!(sws_deploy_badge(&world, 0, &ctrl2, BuildingKind::Barracks).0, "Built");
-        assert!(sws_deploy_command(&world, 0, &ctrl2, BuildingKind::Barracks).is_none());
         let (_, body) = build_better_info_tooltip(&world, 0, &ctrl2, action).unwrap();
         assert!(body.contains("Already built"), "{body}");
         // The other two stay open.
-        assert!(sws_deploy_command(&world, 0, &ctrl2, BuildingKind::SupportDepot).is_some());
+        assert_eq!(sws_deploy_state(&world, 0, &ctrl2, BuildingKind::SupportDepot).1, None);
     }
 
     #[test]
@@ -31013,16 +30980,10 @@ pub(crate) mod milestone20_lane_b_hud_tests {
         let mut world = world_with_faction(Faction::Okw);
         let truck = roster(&mut world, "sws_halftrack_squad_mp");
         let ctrl = select(&[truck]);
-        // Beside the HQ the half-track has no room to set up.
+        // Beside the HQ the half-track could not set up, but its site is picked elsewhere.
         rich(&mut world);
-        assert_eq!(
-            sws_deploy_state(&world, 0, &ctrl, BuildingKind::Barracks).1,
-            Some(SwsDeployBlock::NoRoom)
-        );
-        assert!(
-            tile_lock_reason(&world, 0, &ctrl, GuiAction::DeploySwsHq(BuildingKind::Barracks))
-                .is_some_and(|r| r.contains("Cannot set up here"))
-        );
+        assert_eq!(sws_deploy_state(&world, 0, &ctrl, BuildingKind::Barracks).1, None);
+        assert_eq!(tile_lock_reason(&world, 0, &ctrl, GuiAction::DeploySwsHq(BuildingKind::Barracks)), None);
         park(&mut world, truck, 0.0, 40.0);
         // Broke: the tile is unaffordable (red price), not padlocked.
         world.players[0].resources.manpower = 0.0;
@@ -31051,12 +31012,6 @@ pub(crate) mod milestone20_lane_b_hud_tests {
                 assert!(tile_lock_reason(&world, 0, &ctrl, GuiAction::DeploySwsHq(kind)).is_some());
             }
         }
-        // No territory on this map: everywhere counts as supplied.
-        assert!(point_in_team_supply(&world, 0, 0.0, 0.0));
-        assert_eq!(
-            SwsDeployBlock::OutsideSupply.line(kind),
-            "Must be in friendly supplied territory."
-        );
         // No truck selected: nothing to convert.
         assert_eq!(
             sws_deploy_state(&world, 0, &PlayerControlState::default(), kind).1,
@@ -32886,7 +32841,7 @@ mod m23_kit_card_tests {
                 card.abilities[i].view.clone(),
             )
         };
-        assert_eq!(poz2_sim::m53::toggled_recharge("guard_hit_the_dirt_mp"), Some((1.5, 10.0)));
+        assert_eq!(poz2_sim::abilities::squad_kit_actions::toggled_recharge("guard_hit_the_dirt_mp"), Some((1.5, 10.0)));
         fire(&mut w);
         assert!(w.squads[&id].is_prone_firing_positions());
         let (enabled, active, wipe, tip, view) = tile(&w);
@@ -33466,7 +33421,7 @@ mod m25_hud_tests {
         apply_options_button(&mut o, OptionsModalBtn::Toggle(OptionsRow::CameraFacing));
         assert!(!o.face_battlefield_camera);
         apply_options_button(&mut o, OptionsModalBtn::Inc(OptionsRow::HudScale));
-        assert!((o.hud_scale - 1.05).abs() < 1e-6);
+        assert_eq!(o.hud_scale, crate::hud_scale::HudScale::P75);
         apply_options_button(&mut o, OptionsModalBtn::Dec(OptionsRow::MasterVolume));
         assert!((o.master_volume - 0.9).abs() < 1e-6);
         apply_options_button(&mut o, OptionsModalBtn::ResetDefaults);
@@ -33759,7 +33714,7 @@ mod m25_retail_build_tests {
         let Ok(vfs) = Vfs::mount(&dir, "english") else {
             return;
         };
-        let unlocks = poz2_sim::m54b::live_commander_construction_unlocks(&vfs);
+        let unlocks = poz2_sim::commanders::commander_constructions::live_commander_construction_unlocks(&vfs);
         for (id, ebp) in [
             (5576, "m1937_152mm_ml_20_artillery_mp"),
             (7246, "m1931_203mm_b-4_howitzer_artillery_commander_mp"),
@@ -33826,7 +33781,7 @@ mod m25_retail_build_tests {
                     // A howitzer emplacement is placed as a `Bunker` site but is its own
                     // construction: the Bunker field tile never stands in for it.
                     assert!(
-                        poz2_sim::m42::howitzer_emplacement_squad(&u.ebp).is_none(),
+                        poz2_sim::construction::engineer_constructions::howitzer_emplacement_squad(&u.ebp).is_none(),
                         "{what}: the howitzer has no tile of its own"
                     );
                     let kind = match poz2_sim::construction_runtime(&u.ebp) {
@@ -34042,22 +33997,29 @@ impl MinimapAction {
 /// `2ND` button, so it docks just left of it; the vehicle button drops a little to
 /// clear the infantry button.
 pub fn minimap_button_rect(action: MinimapAction) -> (f32, f32, f32, f32) {
-    let s = minimap_chrome_scale();
+    minimap_button_rect_sized(action, 1.0)
+}
+
+/// [`minimap_button_rect`] on a minimap `size` times as big (Options → Minimap Size): the
+/// buttons keep their size and move with the rim.
+pub fn minimap_button_rect_sized(action: MinimapAction, size: f32) -> (f32, f32, f32, f32) {
+    let s = minimap_chrome_scale() * size;
+    let (box_w, box_h) = (MINIMAP_BOX_PX.0 * size, MINIMAP_BOX_PX.1 * size);
     let (x, y, sw, sh) = action.retail_slot();
     let (w, h) = action.retail_size();
-    let k = s.max(MINIMAP_BUTTON_MIN_SCALE);
+    let k = minimap_chrome_scale().max(MINIMAP_BUTTON_MIN_SCALE);
     let (bw, bh) = (w * k, h * k);
     let (cx, cy) = ((x + sw * 0.5) * s, (y + sh * 0.5) * s);
     let (left, top) = match action {
         MinimapAction::PlayerList => {
             let (l, t, _, h2) = MINIMAP_SECOND_MONITOR_BUTTON_RECT;
-            (l - MINIMAP_BUTTON_GAP_PX - bw, t + (h2 - bh) * 0.5)
+            (l + box_w - MINIMAP_BOX_PX.0 - MINIMAP_BUTTON_GAP_PX - bw, t + (h2 - bh) * 0.5)
         }
         MinimapAction::NextVehicle => (cx - bw * 0.5, cy - bh * 0.5 + MINIMAP_VEHICLE_DROP_PX),
         _ => (cx - bw * 0.5, cy - bh * 0.5),
     };
-    let left = left.round().clamp(0.0, MINIMAP_BOX_PX.0 - bw);
-    let top = top.round().clamp(0.0, MINIMAP_BOX_PX.1 - bh);
+    let left = left.round().clamp(0.0, box_w - bw);
+    let top = top.round().clamp(0.0, box_h - bh);
     (left, top, bw, bh)
 }
 
@@ -34290,6 +34252,7 @@ fn spawn_minimap_chrome_and_buttons(commands: &mut Commands, icons: &UiIconBank)
                 height: Val::Px(h),
                 ..default()
             },
+            FollowsMinimap::Grows,
             GlobalZIndex(-1),
             PickingBehavior::IGNORE,
             FactionHudRoot,
@@ -34307,6 +34270,7 @@ fn spawn_minimap_chrome_and_buttons(commands: &mut Commands, icons: &UiIconBank)
                 ..default()
             },
             GlobalZIndex(MINIMAP_GLASS_Z),
+            FollowsMinimap::Grows,
             PickingBehavior::IGNORE,
             FactionHudRoot,
         ));
@@ -34324,6 +34288,7 @@ fn spawn_minimap_chrome_and_buttons(commands: &mut Commands, icons: &UiIconBank)
                 ..default()
             },
             GlobalZIndex(MINIMAP_BUTTONS_Z),
+            FollowsMinimap::Grows,
             Visibility::Inherited,
             PickingBehavior::IGNORE,
             MinimapButtonsRoot,
@@ -34428,6 +34393,7 @@ fn spawn_minimap_chrome_and_buttons(commands: &mut Commands, icons: &UiIconBank)
             BorderColor(Color::srgba(0.55, 0.58, 0.50, 0.90)),
             GlobalZIndex(MINIMAP_PLAYER_LIST_Z),
             PickingBehavior::IGNORE,
+            FollowsMinimap::StandsOn,
             PlayerListOverlay,
             FactionHudRoot,
         ))
@@ -35921,7 +35887,7 @@ pub fn house_condition_label(world: &poz2_sim::SimWorld, wb: &poz2_sim::WorldBui
     if world.building_fire_stage(wb.id) == poz2_sim::BuildingFireStage::Burning {
         return "On Fire".to_string();
     }
-    if wb.breached_faces & poz2_sim::m26::BREACH_ROOF != 0 {
+    if wb.breached_faces & poz2_sim::garrison::house_breaches::BREACH_ROOF != 0 {
         return "Roof Breached".to_string();
     }
     let faces = (wb.breached_faces & 0x0f).count_ones();
@@ -36636,9 +36602,9 @@ pub fn sync_soldier_hp_breakdown(
 // BUG-089: the transport panel (one clickable slot per passenger seat)
 // ---------------------------------------------------------------------------------------
 
-/// Seats the panel draws: the M5's two squads ([`poz2_sim::m53::M5_SQUAD_SLOTS`]), the
+/// Seats the panel draws: the M5's two squads ([`poz2_sim::vehicles::transports::M5_SQUAD_SLOTS`]), the
 /// most any transport carries.
-pub const TRANSPORT_PANEL_MAX_SEATS: usize = poz2_sim::m53::M5_SQUAD_SLOTS;
+pub const TRANSPORT_PANEL_MAX_SEATS: usize = poz2_sim::vehicles::transports::M5_SQUAD_SLOTS;
 
 /// One seat of the transport panel.
 #[derive(Debug, Clone, PartialEq)]
@@ -36942,7 +36908,7 @@ const OVERHEAD_SYMBOL_PX: f32 = 20.0;
 /// Milestone 28: `main.rs` spawns each squad's overhead decorator with the symbol its
 /// display name and role suggest. Once per decorator this puts the squad's own retail
 /// `symbol_icon_name` there instead, read from its recorded `sbps`
-/// ([`m28_asset_audit::retail_squad_for`]): a Guards squad stops wearing the Penal
+/// ([`squad_asset_audit::retail_squad_for`]): a Guards squad stops wearing the Penal
 /// insignia, a Priest the Calliope one. A decorator drawn without any symbol gets one.
 #[allow(clippy::type_complexity)]
 pub fn sync_m28_overhead_symbols(
@@ -36974,7 +36940,7 @@ pub fn sync_m28_overhead_symbols(
                 Faction::Wehrmacht
             });
         let Some(row) =
-            m28_asset_audit::retail_squad_for(faction, &sq.retail_squad, &sq.display_name)
+            squad_asset_audit::retail_squad_for(faction, &sq.retail_squad, &sq.display_name)
         else {
             continue;
         };
@@ -37742,6 +37708,7 @@ pub fn sync_under_attack_cues(
                     ..default()
                 },
                 PickingBehavior::IGNORE,
+                FollowsMinimap::StandsOn,
                 UnderAttackCueContainer,
                 FactionHudRoot,
             ))
@@ -38237,7 +38204,7 @@ pub struct CapturePointArt {
     pub frame: Option<Handle<Image>>,
     pub cap: Option<Handle<Image>>,
     pub arrow: Option<Handle<Image>>,
-    /// The closed ring (`m71_points::meter_rings`).
+    /// The closed ring (`capture_points::meter_rings`).
     pub ring_full: Option<Handle<Image>>,
 }
 
@@ -38247,7 +38214,7 @@ impl CapturePointArt {
             frame: bank.get(CAPTURE_METER_FRAME_ICON),
             cap: bank.get(CAPTURE_METER_CAP_ICON),
             arrow: bank.get(CAPTURE_METER_ARROW_ICON),
-            ring_full: bank.get(&crate::m71_points::meter_ring_key(crate::m71_points::METER_STEPS)),
+            ring_full: bank.get(&crate::capture_points::meter_ring_key(crate::capture_points::METER_STEPS)),
         }
     }
 }
@@ -38276,7 +38243,7 @@ pub fn spawn_capture_point_meter(
     kind: poz2_sim::PointKind,
     icon: impl FnOnce(&mut ChildBuilder),
 ) {
-    use crate::m71_points::{METER_BOX, METER_CAP_BOX};
+    use crate::capture_points::{METER_BOX, METER_CAP_BOX};
     let s = capture_meter_px(kind);
     let k = s / METER_BOX;
     let layer = |[x, y, w, h]: [f32; 4]| Node {
@@ -38370,8 +38337,8 @@ pub fn sync_capture_point_meters(
     };
     for (ring, mut img) in &mut rings {
         let Some(v) = view_of(ring.0) else { continue };
-        let step = crate::m71_points::meter_step(v.progress);
-        if let Some(image) = icons.as_deref().and_then(|b| b.get(&crate::m71_points::meter_ring_key(step)))
+        let step = crate::capture_points::meter_step(v.progress);
+        if let Some(image) = icons.as_deref().and_then(|b| b.get(&crate::capture_points::meter_ring_key(step)))
             && img.image != image
         {
             img.image = image;
@@ -38694,7 +38661,7 @@ pub fn transfer_tooltip(rules: &poz2_sim::MatchRules, res: TransferResource) -> 
         res.short(),
         transfer_net_amount(rules, res).floor(),
         res.short(),
-        rules.resource_transfer_tax_pct.min(poz2_sim::m40::MAX_TRANSFER_TAX_PCT)
+        rules.resource_transfer_tax_pct.min(poz2_sim::match_play::allied_logistics::MAX_TRANSFER_TAX_PCT)
     )
 }
 
@@ -39415,7 +39382,7 @@ impl Plugin for M26HudPlugin {
                     handle_detonate_demo_charge_clicks,
                     handle_m26_action_bar,
                     // M68b (BUG-259): the selected radio beacon's scuttle card.
-                    crate::m68b::handle_beacon_card,
+                    crate::radio_beacons::handle_beacon_card,
                     handle_under_attack_cue_clicks,
                     // BUG-089: the transport panel's seat buttons.
                     handle_transport_panel_clicks,
@@ -40435,7 +40402,7 @@ mod m26_pass_2b_hud_tests {
         assert_eq!(house_condition_label(&w, &wb(&w)), "2 Breached Faces");
         w.world_buildings[0].breached_faces = 0b0001;
         assert_eq!(house_condition_label(&w, &wb(&w)), "1 Breached Face");
-        w.world_buildings[0].breached_faces |= poz2_sim::m26::BREACH_ROOF;
+        w.world_buildings[0].breached_faces |= poz2_sim::garrison::house_breaches::BREACH_ROOF;
         assert_eq!(house_condition_label(&w, &wb(&w)), "Roof Breached");
         let card = house_card(&w, 0, &wb(&w));
         assert!(card.stats.contains("HP 900 / 1200"), "{}", card.stats);
@@ -41270,7 +41237,7 @@ pub(crate) mod m31_lane_c_hud_tests {
     /// M71: the dial's ring follows the capture in the holder's colour, as retail's does.
     #[test]
     fn capture_dial_ring_fills_and_its_arrow_stops_with_the_capture() {
-        use crate::m71_points::{METER_STEPS, meter_ring_key};
+        use crate::capture_points::{METER_STEPS, meter_ring_key};
         let mut w = world();
         let mut pt = point(poz2_sim::PointKind::Munition);
         pt.capturing_team = Some(0);
@@ -41883,15 +41850,15 @@ pub const FIXED_CARD_PITCH_X: f32 = retail_card_gfx::PITCH_X * FIXED_CARD_SCALE;
 pub const FIXED_CARD_PITCH_Y: f32 = retail_card_gfx::PITCH_Y * FIXED_CARD_SCALE;
 /// Size of the 4x3 grid.
 pub const FIXED_CARD_GRID_W: f32 =
-    (poz2_sim::m39::COMMAND_CARD_COLUMNS as f32 - 1.0) * FIXED_CARD_PITCH_X + FIXED_CARD_TILE_PX;
+    (poz2_sim::abilities::command_card::COMMAND_CARD_COLUMNS as f32 - 1.0) * FIXED_CARD_PITCH_X + FIXED_CARD_TILE_PX;
 pub const FIXED_CARD_GRID_H: f32 =
-    (poz2_sim::m39::COMMAND_CARD_ROWS as f32 - 1.0) * FIXED_CARD_PITCH_Y + FIXED_CARD_TILE_PX;
+    (poz2_sim::abilities::command_card::COMMAND_CARD_ROWS as f32 - 1.0) * FIXED_CARD_PITCH_Y + FIXED_CARD_TILE_PX;
 
 /// Top-left of grid slot `slot` (`0..12`, row-major `Q W E R / A S D F / Z X C V`),
 /// relative to the grid origin.
 pub fn fixed_card_slot_origin(slot: usize) -> (f32, f32) {
-    let cols = poz2_sim::m39::COMMAND_CARD_COLUMNS;
-    let slot = slot.min(poz2_sim::m39::COMMAND_CARD_SLOTS - 1);
+    let cols = poz2_sim::abilities::command_card::COMMAND_CARD_COLUMNS;
+    let slot = slot.min(poz2_sim::abilities::command_card::COMMAND_CARD_SLOTS - 1);
     (
         (slot % cols) as f32 * FIXED_CARD_PITCH_X,
         (slot / cols) as f32 * FIXED_CARD_PITCH_Y,
@@ -42170,11 +42137,11 @@ pub const FIXED_CARD_FALLBACK_SLOTS: [usize; 12] = [4, 7, 5, 6, 8, 11, 9, 10, 0,
 /// The HUD tile that carries an audited command-card action. `engineer` sends the build
 /// menu to Production Buildings (`[V]`) instead of Field Defenses (`[B]`).
 pub fn fixed_card_gui_action(
-    kind: &poz2_sim::m39::CommandCardActionKind,
+    kind: &poz2_sim::abilities::command_card::CommandCardActionKind,
     engineer: bool,
     kit: &KitCard,
 ) -> Option<GuiAction> {
-    use poz2_sim::m39::CommandCardActionKind as K;
+    use poz2_sim::abilities::command_card::CommandCardActionKind as K;
     Some(match kind {
         K::AttackMove => GuiAction::AttackMove,
         K::Stop => GuiAction::Stop,
@@ -42243,8 +42210,8 @@ pub fn fixed_card_plan(
     pid: poz2_sim::PlayerId,
     ctrl: &PlayerControlState,
     kit: &KitCard,
-) -> [Option<FixedCardSlot>; poz2_sim::m39::COMMAND_CARD_SLOTS] {
-    let mut out: [Option<FixedCardSlot>; poz2_sim::m39::COMMAND_CARD_SLOTS] = Default::default();
+) -> [Option<FixedCardSlot>; poz2_sim::abilities::command_card::COMMAND_CARD_SLOTS] {
+    let mut out: [Option<FixedCardSlot>; poz2_sim::abilities::command_card::COMMAND_CARD_SLOTS] = Default::default();
     let Some(focus) = fixed_card_focus_squad(world, pid, ctrl, kit) else {
         return out;
     };
@@ -42260,7 +42227,7 @@ pub fn fixed_card_plan(
     for (n, id) in ids.iter().enumerate() {
         for a in world.audit_command_card_slots(*id).into_iter().flatten() {
             // Kit buttons belong to the focus squad's card only.
-            if n > 0 && matches!(a.kind, poz2_sim::m39::CommandCardActionKind::Ability { .. }) {
+            if n > 0 && matches!(a.kind, poz2_sim::abilities::command_card::CommandCardActionKind::Ability { .. }) {
                 continue;
             }
             let Some(action) = fixed_card_gui_action(&a.kind, engineer, kit) else {
@@ -42293,10 +42260,10 @@ pub fn fixed_card_plan(
 /// Place the HUD-only tiles (`extras`, in spawn order) into the free slots of `plan`.
 /// Returns each extra's slot, `None` when the card is full.
 pub fn fixed_card_place_extras(
-    plan: &[Option<FixedCardSlot>; poz2_sim::m39::COMMAND_CARD_SLOTS],
+    plan: &[Option<FixedCardSlot>; poz2_sim::abilities::command_card::COMMAND_CARD_SLOTS],
     extras: &[GuiAction],
 ) -> Vec<Option<usize>> {
-    let mut taken: [bool; poz2_sim::m39::COMMAND_CARD_SLOTS] = std::array::from_fn(|i| plan[i].is_some());
+    let mut taken: [bool; poz2_sim::abilities::command_card::COMMAND_CARD_SLOTS] = std::array::from_fn(|i| plan[i].is_some());
     extras
         .iter()
         .map(|_| {
@@ -42345,7 +42312,7 @@ fn spawn_fixed_card_cells(card: &mut ChildBuilder, veils: bool) {
         PickingBehavior::IGNORE,
     ))
     .with_children(|grid| {
-        for slot in 0..poz2_sim::m39::COMMAND_CARD_SLOTS {
+        for slot in 0..poz2_sim::abilities::command_card::COMMAND_CARD_SLOTS {
             let (x, y) = fixed_card_slot_origin(slot);
             let node = Node {
                 position_type: PositionType::Absolute,
@@ -42497,7 +42464,7 @@ pub fn sync_fixed_command_card(
                 .is_some_and(|c| c.is_bound())
         })
     };
-    let grid_keys = (0..poz2_sim::m39::COMMAND_CARD_SLOTS).all(grid_bound);
+    let grid_keys = (0..poz2_sim::abilities::command_card::COMMAND_CARD_SLOTS).all(grid_bound);
     for (e, slot, audited) in assign {
         let Ok((&action, mut node, kids)) = tiles.get_mut(e) else {
             continue;
@@ -42665,7 +42632,7 @@ fn spawn_ai_copilot_banner(commands: &mut Commands, line: &str) {
 mod m39_lane_b1_card_tests {
     use super::m31_lane_c_hud_tests::{sim_resource, squad_at, world};
     use super::*;
-    use poz2_sim::m39::{COMMAND_CARD_HOTKEYS, COMMAND_CARD_SLOTS};
+    use poz2_sim::abilities::command_card::{COMMAND_CARD_HOTKEYS, COMMAND_CARD_SLOTS};
 
     #[test]
     fn retail_gfx_geometry_scales_to_a_57px_tile_grid_inside_a_fixed_card() {
@@ -42874,7 +42841,7 @@ mod m39_lane_b1_card_tests {
         let full: [Option<FixedCardSlot>; COMMAND_CARD_SLOTS] =
             std::array::from_fn(|_| Some(FixedCardSlot { action: GuiAction::Stop, enabled: true, disabled_reason: None }));
         assert_eq!(fixed_card_place_extras(&full, &[GuiAction::Smoke]), vec![None]);
-        use poz2_sim::m39::CommandCardActionKind as K;
+        use poz2_sim::abilities::command_card::CommandCardActionKind as K;
         let kit = KitCard::default();
         assert_eq!(fixed_card_gui_action(&K::BuildMenu, true, &kit), Some(GuiAction::OpenPrimaryBuild));
         assert_eq!(fixed_card_gui_action(&K::BuildMenu, false, &kit), Some(GuiAction::OpenSecondaryBuild));
@@ -43521,7 +43488,7 @@ mod bug010_build_menu_paging_tests {
     #[test]
     fn eleven_constructions_fit_one_page_and_more_page_ten_at_a_time() {
         assert_eq!(crate::keybinds::GRID_RETAIL_LETTERS[BUILD_MENU_PAGE_SLOT], BUILD_MENU_PAGE_HOTKEY);
-        assert_eq!(BUILD_MENU_BACK_SLOT, poz2_sim::m39::COMMAND_CARD_SLOTS - 1);
+        assert_eq!(BUILD_MENU_BACK_SLOT, poz2_sim::abilities::command_card::COMMAND_CARD_SLOTS - 1);
         for n in 0..=11 {
             let one = build_menu_layout(n, 3);
             assert_eq!((one.page, one.pages, one.paged()), (0, 1, false), "{n}");
@@ -43592,7 +43559,7 @@ mod bug010_build_menu_paging_tests {
         if node.display == Display::None || node.width == Val::Px(0.0) {
             return None;
         }
-        (0..poz2_sim::m39::COMMAND_CARD_SLOTS).find(|s| {
+        (0..poz2_sim::abilities::command_card::COMMAND_CARD_SLOTS).find(|s| {
             let (x, y) = fixed_card_slot_origin(*s);
             node.left == Val::Px(x) && node.top == Val::Px(y)
         })
@@ -43669,7 +43636,9 @@ mod bug010_build_menu_paging_tests {
 mod m53_lane_c_hud_tests {
     use super::m31_lane_c_hud_tests::{squad_at, world};
     use super::*;
-    use poz2_sim::m53::{M5_QUAD_DISPLAY_NAME, M5_QUAD_ICON, M5_QUAD_STEM_SOVIET};
+    use poz2_sim::vehicles::quad_halftrack::{
+        M5_QUAD_DISPLAY_NAME, M5_QUAD_ICON, M5_QUAD_STEM_SOVIET,
+    };
 
     fn rich(mut w: poz2_sim::SimWorld) -> poz2_sim::SimWorld {
         for p in &mut w.players {
@@ -43752,7 +43721,7 @@ mod m53_lane_c_hud_tests {
         assert!(done.upgrades.iter().all(|u| u.spec.stem != M5_QUAD_STEM_SOVIET), "the button is gone");
         let slots = w.audit_command_card_slots(m5);
         assert!(
-            !slots.iter().flatten().any(|a| matches!(a.kind, poz2_sim::m39::CommandCardActionKind::Unload)),
+            !slots.iter().flatten().any(|a| matches!(a.kind, poz2_sim::abilities::command_card::CommandCardActionKind::Unload)),
             "a Quad .50 M5 unloads no one"
         );
         assert!(transport_panel_view(&w, 0, &select(&[m5]).selected).is_none(), "no passenger slots");
@@ -43813,7 +43782,7 @@ mod m53_lane_c_hud_tests {
         assert_eq!(crate::input::transport_tab_next(&w, 0, &select(&[lone]).selected), None);
         // The Unload button on the half-track's card ejects them.
         let slots = w.audit_command_card_slots(m5);
-        assert!(slots.iter().flatten().any(|a| matches!(a.kind, poz2_sim::m39::CommandCardActionKind::Unload) && a.enabled));
+        assert!(slots.iter().flatten().any(|a| matches!(a.kind, poz2_sim::abilities::command_card::CommandCardActionKind::Unload) && a.enabled));
         w.apply_commands(0, &[SimCommand::UnloadTransport { transport_id: m5 }]);
         w.step();
         assert!(w.transport_passengers(m5).is_empty());
@@ -43827,7 +43796,7 @@ mod m55_lane_b2_gui_tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
     use poz2_sim::SquadRole;
-    use poz2_sim::m55::VetProgress;
+    use poz2_sim::combat::veterancy_progress::VetProgress;
 
     fn progress(level: u8, cur: f32, start: f32, end: f32, max: u8) -> VetProgress {
         let is_max = level >= max;
@@ -43925,7 +43894,7 @@ mod m56_lane_c_gui_tests {
     //! Milestone 56 Lane C: JD's M56 playtest on the command card (BUG-109, 110, 115).
     use super::m31_lane_c_hud_tests::squad_at;
     use super::*;
-    use poz2_sim::m56::{UC_VICKERS_STEM, UC_WASP_STEM};
+    use poz2_sim::vehicles::universal_carrier::{UC_VICKERS_STEM, UC_WASP_STEM};
     use poz2_sim::{BaseArtilleryMode, SquadRole};
 
     fn rich(mut w: poz2_sim::SimWorld) -> poz2_sim::SimWorld {
@@ -43994,7 +43963,7 @@ mod m56_lane_c_gui_tests {
         // With a Platoon Command Post standing the call is open.
         w.apply_commands(0, &[SimCommand::ResearchUpgrade { upgrade: poz2_sim::TechUpgrade::BritishPlatoonPost }]);
         steps(&mut w, 20.0);
-        assert!(poz2_sim::m56::british_post_standing(&w, 0, poz2_sim::BaseModuleKind::BritishPlatoonPost));
+        assert!(poz2_sim::indirect::base_artillery::british_post_standing(&w, 0, poz2_sim::BaseModuleKind::BritishPlatoonPost));
         assert_eq!(british_he_lock(&w, 0), None);
         assert_eq!(base_artillery_badge(&w, 0, he), "45M");
         w.squads.get_mut(&officer).unwrap().retreating = true;
@@ -44020,7 +43989,7 @@ mod m56_lane_c_gui_tests {
         // Only the British pit waits on a post; the Bofors also needs its own research.
         assert_eq!(defense_required_tech(Faction::Soviet, FieldDefenseKind::MortarPit), None);
         assert_eq!(FieldDefenseKind::Bofors.required_building_tech(), Some(BuildingTech::BritishBoforsRequisition));
-        let req = |ebp: &str| poz2_sim::m56::british_emplacement_row(ebp).map(|r| r.spec.req_upgrades);
+        let req = |ebp: &str| poz2_sim::construction::emplacement_rows::british_emplacement_row(ebp).map(|r| r.spec.req_upgrades);
         assert_eq!(req("brit_3_inch_mortar_emplacement"), Some(vec!["structure:british_building_1_mp".to_string()]));
         assert_eq!(req("brit_17_pounder_pit_mp"), Some(vec!["structure:british_building_2_mp".to_string()]));
         w.apply_commands(0, &[SimCommand::ResearchUpgrade { upgrade: T::BritishPlatoonPost }]);
@@ -44099,7 +44068,7 @@ mod m56_lane_c_gui_tests {
         let fitting = kit_card_entity_upgrades(&w, uc);
         assert_eq!(fitting.len(), 1, "the Vickers tile leaves once the Wasp is chosen: {fitting:?}");
         assert!(fitting[0].spec.stem == UC_WASP_STEM && fitting[0].in_progress, "progress shows");
-        steps(&mut w, poz2_sim::m56::UC_UPGRADE_SECS + 0.5);
+        steps(&mut w, poz2_sim::vehicles::universal_carrier::UC_UPGRADE_SECS + 0.5);
         assert!(kit_card_entity_upgrades(&w, uc).is_empty(), "both tiles gone once fitted");
         assert!(transport_panel_view(&w, 0, &ctrl.selected).is_none(), "a Wasp carries no one");
         let vs = crate::units::render_visual_states(&w.squads[&uc]);
@@ -44161,7 +44130,7 @@ mod m57_lane_d_hud_tests {
             .get_mut(&tank)
             .unwrap()
             .installed_upgrades
-            .push(poz2_sim::m57::DOZER_BLADE_UPGRADE.into());
+            .push(poz2_sim::construction::field_defense_art::DOZER_BLADE_UPGRADE.into());
         let card = kit_card_of_squad(&w, tank);
         assert!(stems(&card).iter().any(|s| s.starts_with("sherman_bulldozer")), "{:?}", stems(&card));
         // Every tile still shown is a displayed variant.
@@ -44448,8 +44417,7 @@ mod m57_lane_d_hud_tests {
 }
 
 #[cfg(test)]
-#[path = "m58_followup_gui_tests.rs"]
-mod m58_followup_gui_tests;
+mod command_card_tests;
 
 #[cfg(test)]
 mod m60_lane_c_gui_tests {
@@ -44877,7 +44845,8 @@ mod m66_lane_c_ui_tests {
 #[cfg(test)]
 mod m66b_gui_tests {
     use super::*;
-    use poz2_sim::m66::{EmplacementAbility, ForwardAssemblyUpgrade};
+    use poz2_sim::base::forward_assembly::ForwardAssemblyUpgrade;
+    use poz2_sim::construction::emplacement_abilities::EmplacementAbility;
     use poz2_sim::{BuildingTech, FieldDefenseKind, SIM_TICK_HZ, SimWorld, SquadRole};
 
     const CHURCHILL: &str = "churchill_default_squad_mp";
@@ -45178,13 +45147,13 @@ mod m66b_gui_tests {
         let ui = card
             .upgrades
             .iter()
-            .position(|u| u.spec.stem == poz2_sim::m66::FIREFLY_TULIP_UPGRADE)
+            .position(|u| u.spec.stem == poz2_sim::abilities::firefly_tulips::FIREFLY_TULIP_UPGRADE)
             .expect("the Tulip upgrade is on the card");
         assert_eq!((card.upgrades[ui].spec.cost_mun, card.upgrades[ui].spec.time_secs), (30.0, 10.0));
         let ai = card
             .abilities
             .iter()
-            .position(|t| t.view.spec.stem == poz2_sim::m66::FIREFLY_TULIP_ABILITY)
+            .position(|t| t.view.spec.stem == poz2_sim::abilities::firefly_tulips::FIREFLY_TULIP_ABILITY)
             .expect("the Tulip strike is on the card");
         assert_eq!(kit_ability_click(&w, 0, &ctrl, &card, ai), KitAbilityClick::Refused, "locked");
         assert!(!crate::units::tulip_installed(&w.squads[&ff]), "no racks drawn");
@@ -45199,7 +45168,7 @@ mod m66b_gui_tests {
         let ai = card
             .abilities
             .iter()
-            .position(|t| t.view.spec.stem == poz2_sim::m66::FIREFLY_TULIP_ABILITY)
+            .position(|t| t.view.spec.stem == poz2_sim::abilities::firefly_tulips::FIREFLY_TULIP_ABILITY)
             .unwrap();
         assert!(matches!(kit_ability_click(&w, 0, &ctrl, &card, ai), KitAbilityClick::Arm { .. }), "the strike aims");
     }
@@ -45401,13 +45370,10 @@ mod m86_hud_tests {
 }
 
 #[cfg(test)]
-#[path = "m69_gui_tests.rs"]
-mod m69_gui_tests;
+mod bunker_card_tests;
 
 #[cfg(test)]
-#[path = "m73_gui_tests.rs"]
-mod m73_gui_tests;
+mod production_card_tests;
 
 #[cfg(test)]
-#[path = "m74_gui_tests.rs"]
-mod m74_gui_tests;
+mod mortar_pit_card_tests;

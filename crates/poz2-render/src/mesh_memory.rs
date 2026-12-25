@@ -45,7 +45,7 @@ mod tests {
     use bevy::render::RenderApp;
 
     use super::*;
-    use crate::m85_pictures::Stage;
+    use crate::test_pictures::Stage;
 
     /// A mesh that changes in every frame stays in the memory it had. Bevy alone takes more and
     /// more for it.

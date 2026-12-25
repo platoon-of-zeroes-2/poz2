@@ -5,11 +5,11 @@
 
 use crate::ai_ladder::{AiM86, Rule, SEC};
 use crate::ai_ladder_tactics::{Desk, dist, enemy_near, press_stem, toward};
-use crate::ai_m60::retreats;
-use crate::ai_m80::{fights_on_foot, own};
+use crate::ai_snares_and_mines::retreats;
+use crate::ai_capture_discipline::{fights_on_foot, own};
 use crate::ai_meta::Size;
-use crate::m68b::RetreatPointKind;
-use crate::m75::is_raketenwerfer;
+use crate::ai_observed_enemies::RetreatPointKind;
+use crate::combat::captured_weapons::is_raketenwerfer;
 use crate::okw_scouting::{KUBELWAGEN_DETECTION_VET, MinimapContact, RAK_NET_STEM};
 use crate::{
     BuildingKind, Faction, NavAgent, ObservedSquad, PlayerId, PlayerObservation, SimCommand,
@@ -591,14 +591,14 @@ impl AiM86 {
             let foot = enemy_near(obs, here, 28.0, 2);
             if hidden && !foot {
                 cmds.retain(|c| {
-                    !matches!(crate::ai_m60::inner(c),
+                    !matches!(crate::ai_snares_and_mines::inner(c),
                         SimCommand::Move { squad_id, x, z, facing }
                             if *squad_id == *id
                                 && dist((*x, *z), here) < RAK_SHIFT_M
                                 && facing.is_none_or(|f| self.covers(obs, *id, f)))
                 });
             }
-            let sent = cmds.iter().map(crate::ai_m60::inner).any(|c| {
+            let sent = cmds.iter().map(crate::ai_snares_and_mines::inner).any(|c| {
                 c.squad_id() == Some(*id)
                     && c.replaces_squad_order()
                     && !matches!(c, SimCommand::Stop { .. } | SimCommand::AttackGround { .. })

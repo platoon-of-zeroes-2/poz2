@@ -1,0 +1,35 @@
+//! What engineers build, repair, lay and clear.
+
+pub mod bridges;
+pub mod build_sites;
+#[cfg(test)]
+pub(crate) mod caches_mines_and_modules_tests;
+#[cfg(test)]
+pub(crate) mod construction_and_breach_tests;
+pub mod construction_markers;
+#[cfg(test)]
+pub(crate) mod construction_markers_tests;
+pub mod construction_orders;
+pub mod construction_rates;
+pub mod defense_blueprints;
+#[cfg(test)]
+pub(crate) mod defense_blueprints_tests;
+pub mod emplacement_abilities;
+pub mod emplacement_brace;
+pub mod emplacement_rows;
+#[cfg(test)]
+pub(crate) mod emplacements_and_repair_tests;
+pub mod engineer_constructions;
+#[cfg(test)]
+pub(crate) mod engineer_constructions_tests;
+pub mod engineer_repair;
+pub mod field_defense_art;
+pub mod mine_sweeping;
+pub(crate) mod minefields;
+pub mod okw_supply_trucks;
+pub mod remembered_mines;
+pub mod resource_caches;
+pub mod retail_constructions;
+pub mod right_click_targets;
+pub mod sandbag_lines;
+pub mod wire_placement;

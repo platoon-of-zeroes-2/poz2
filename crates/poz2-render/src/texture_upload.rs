@@ -202,7 +202,7 @@ mod tests {
     use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
     use super::*;
-    use crate::m85_pictures::Stage;
+    use crate::test_pictures::Stage;
 
     /// A card-only picture of 4 × 4 texels, no two of them the same.
     fn chequers() -> Image {

@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use crate::ai::ai_elite::strategies_for;
-use crate::ai_m85::Clock;
+use crate::ai_objectives::Clock;
 use crate::squad_kits::{AbilityArchetype, AbilityTargetMode};
 use crate::{
     Faction, FieldDefenseKind, PlayerId, PlayerObservation, PointId, PointKind, SIM_TICK_HZ,
@@ -54,6 +54,25 @@ pub enum Rule {
     MapContacts,
     RakRaids,
     GunDepth,
+    TankReserve,
+    ArmorFirst,
+    LightHunt,
+    SmokeOut,
+    ForwardRepair,
+    MendFirst,
+    TouchRepair,
+    ReserveShells,
+    EarlyCarrier,
+    CommandEscort,
+    HullDown,
+    AtOverwatch,
+    LeaveOverwatch,
+    BatteryGuard,
+    IdleRecap,
+    FinishDecap,
+    LastStand,
+    Bulletins,
+    CounterCommander,
 }
 
 /// What a rule is called, the levels that play it, and what it does. A rule no level plays
@@ -87,7 +106,7 @@ const fn rule(rule: Rule, key: &'static str, from: u8, to: u8, about: &'static s
 }
 
 /// Every rule, in [`Rule`] order.
-pub static RULES: [RuleInfo; 31] = [
+pub static RULES: [RuleInfo; 50] = [
     rule(
         Rule::MetaCommander,
         "meta-commander",
@@ -307,11 +326,144 @@ pub static RULES: [RuleInfo; 31] = [
         20,
         "infantry guns and pack howitzers, which cannot run, stand further back and leave earlier",
     ),
+    rule(
+        Rule::TankReserve,
+        "tank-reserve",
+        10,
+        20,
+        "tank destroyers wait behind the infantry at the reach of their guns",
+    ),
+    rule(
+        Rule::ArmorFirst,
+        "armor-first",
+        10,
+        20,
+        "guns that go through armor shoot at vehicles while one is near",
+    ),
+    rule(
+        Rule::LightHunt,
+        "light-hunt",
+        10,
+        20,
+        "light vehicles with a gun hunt the light armor they beat",
+    ),
+    rule(
+        Rule::SmokeOut,
+        "smoke-out",
+        10,
+        20,
+        "a hurt vehicle covers its way out with smoke at once",
+    ),
+    rule(
+        Rule::ForwardRepair,
+        "forward-repair",
+        10,
+        20,
+        "a hurt vehicle is mended behind the line, not in the yard",
+    ),
+    rule(
+        Rule::MendFirst,
+        "mend-first",
+        10,
+        20,
+        "engineers leave their errands for a vehicle that waits for them, two at a time",
+    ),
+    rule(
+        Rule::TouchRepair,
+        "touch-repair",
+        10,
+        20,
+        "a few hit points for a tank that they save from the last shot",
+    ),
+    rule(
+        Rule::ReserveShells,
+        "reserve-shells",
+        10,
+        20,
+        "a tank destroyer in reserve shells the guns that stand still",
+    ),
+    rule(
+        Rule::EarlyCarrier,
+        "early-carrier",
+        10,
+        20,
+        "Universal Carriers are bought in the first minutes, before guns and armor are out",
+    ),
+    rule(
+        Rule::CommandEscort,
+        "command-escort",
+        10,
+        20,
+        "command tanks and commissars stay behind the units their aura helps",
+    ),
+    rule(
+        Rule::HullDown,
+        "hull-down",
+        10,
+        20,
+        "a tank that waits for tanks digs in, and gets out when infantry or shells come",
+    ),
+    rule(
+        Rule::AtOverwatch,
+        "at-overwatch",
+        10,
+        20,
+        "Anti-Tank Overwatch on slow, lame or massed armor, and a squad that keeps it in sight",
+    ),
+    rule(
+        Rule::LeaveOverwatch,
+        "leave-overwatch",
+        10,
+        20,
+        "out of the circles the enemy's off-map guns watch",
+    ),
+    rule(
+        Rule::BatteryGuard,
+        "battery-guard",
+        10,
+        20,
+        "rocket trucks and self-propelled guns drive off before somebody is on top of them",
+    ),
+    rule(
+        Rule::IdleRecap,
+        "idle-recap",
+        10,
+        20,
+        "idle crews take the empty points behind the front",
+    ),
+    rule(
+        Rule::FinishDecap,
+        "finish-decap",
+        10,
+        20,
+        "the last three seconds of a capture are stood through",
+    ),
+    rule(
+        Rule::LastStand,
+        "last-stand",
+        10,
+        20,
+        "with the tickets running out nothing is saved for later",
+    ),
+    rule(
+        Rule::Bulletins,
+        "bulletins",
+        5,
+        20,
+        "three intel bulletins that go with the army and its build order",
+    ),
+    rule(
+        Rule::CounterCommander,
+        "counter-commander",
+        10,
+        20,
+        "the commander, the flak and the guns that answer the commanders of the enemy",
+    ),
 ];
 
 /// A set of [`Rule`]s.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct RuleSet(pub u32);
+pub struct RuleSet(pub u64);
 
 impl RuleSet {
     /// What level `level` plays.
@@ -323,17 +475,17 @@ impl RuleSet {
     }
 
     pub fn has(self, rule: Rule) -> bool {
-        self.0 & (1 << rule as u8) != 0
+        self.0 & (1 << rule as u64) != 0
     }
 
     #[must_use]
     pub fn with(self, rule: Rule) -> Self {
-        Self(self.0 | 1 << rule as u8)
+        Self(self.0 | 1 << rule as u64)
     }
 
     #[must_use]
     pub fn without(self, rule: Rule) -> Self {
-        Self(self.0 & !(1 << rule as u8))
+        Self(self.0 & !(1 << rule as u64))
     }
 
     /// The rule called `key`.
@@ -363,6 +515,15 @@ pub struct M86Observation {
     /// What only the Oberkommando West has.
     #[serde(default)]
     pub okw: crate::ai_okw::OkwView,
+    /// Armor in sight, and what it can do.
+    #[serde(default)]
+    pub armor: crate::ai_armor::ArmorView,
+    /// Overwatch circles, tanks that can dig in, lame enemy vehicles.
+    #[serde(default)]
+    pub late: crate::ai_late_game::LateView,
+    /// The commanders on the other side, once the loadouts are locked.
+    #[serde(default)]
+    pub counter: crate::ai_counter::CounterView,
 }
 
 /// One of the five cards of the commander that is locked in.
@@ -453,6 +614,9 @@ impl SimWorld {
         };
         M86Observation {
             okw: self.okw_view(player),
+            armor: self.armor_view(player),
+            late: self.late_view(player),
+            counter: self.counter_view(player),
             roster: self
                 .players
                 .iter()
@@ -585,6 +749,8 @@ pub struct AiM86 {
     /// Since when a squad had reason to run ([`Rule::Slips`]).
     pub(crate) alarmed: BTreeMap<SquadId, u64>,
     pub(crate) okw: crate::ai_okw::AiOkw,
+    pub(crate) armor: crate::ai_armor::AiArmor,
+    pub(crate) late: crate::ai_late_game::AiLate,
 }
 
 /// An enemy vehicle as it was seen last.
@@ -681,24 +847,35 @@ impl AiM86 {
     /// The first order of a match: which three commanders the army brings. An AI seat has
     /// the three every player starts with; a player's own choice is left alone, and so is
     /// that of an army somebody handed over.
-    pub(crate) fn loadout(&mut self, obs: &PlayerObservation, army: Faction) -> Option<SimCommand> {
+    pub(crate) fn loadout(
+        &mut self,
+        obs: &PlayerObservation,
+        army: Faction,
+        build: Option<&str>,
+    ) -> Option<SimCommand> {
         let view = &obs.m85.m86;
         let standard = army.default_retail_commanders();
+        // What the host gave it, it keeps.
+        let picks_men = view.loadout == standard
+            && (self.has(Rule::MetaCommander) || self.has(Rule::Slips) || self.commander.is_some());
+        let picks_bulletins = view.bulletins == [None; 3] && self.has(Rule::Bulletins);
         if std::mem::replace(&mut self.packed, true)
-            || !(self.has(Rule::MetaCommander) || self.has(Rule::Slips) || self.commander.is_some())
+            || !(picks_men || picks_bulletins)
             || obs.m80.ai_takeover
-            || obs.tick > crate::m70::LOADOUT_WINDOW_TICKS
-            || view.loadout != standard
+            || obs.tick > crate::abilities::bulletin_effects::LOADOUT_WINDOW_TICKS
         {
             return None;
         }
-        let mut picks: Vec<u32> = self.commander.into_iter().collect();
-        if self.has(Rule::MetaCommander) {
-            picks.extend(crate::ai_meta::commanders(obs, army));
-        } else if self.has(Rule::Slips) {
-            picks.extend(crate::ai_meta::beginners_commanders(obs, army));
+        let mut picks: Vec<u32> = Vec::new();
+        if picks_men {
+            picks.extend(self.commander);
+            if self.has(Rule::MetaCommander) {
+                picks.extend(crate::ai_meta::commanders(obs, army));
+            } else if self.has(Rule::Slips) {
+                picks.extend(crate::ai_meta::beginners_commanders(obs, army));
+            }
         }
-        picks.extend(standard);
+        picks.extend(&view.loadout);
         let mut commanders = [None; 3];
         for id in picks {
             if let Some(slot) = commanders.iter().position(Option::is_none)
@@ -709,8 +886,20 @@ impl AiM86 {
         }
         Some(SimCommand::SetRetailLoadout {
             commanders,
-            bulletins: view.bulletins,
+            bulletins: if picks_bulletins {
+                crate::ai_bulletins::picks(army, build)
+            } else {
+                view.bulletins
+            },
         })
+    }
+
+    /// Whether the choice of a commander waits for the loadouts of the enemy to be locked.
+    pub(crate) fn waits_for_rivals(&self, obs: &PlayerObservation) -> bool {
+        self.has(Rule::CounterCommander)
+            && self.commander.is_none()
+            && obs.active_retail_commander.is_none()
+            && obs.tick <= crate::abilities::bulletin_effects::LOADOUT_WINDOW_TICKS
     }
 
     /// The commander for this match among the three the army brought.
@@ -725,15 +914,21 @@ impl AiM86 {
         } else {
             return None;
         };
-        let brought = &obs.m85.m86.loadout;
-        ranked
+        let view = &obs.m85.m86;
+        let brought: Vec<u32> = ranked
             .into_iter()
-            .find(|id| brought.is_empty() || brought.contains(id))
+            .filter(|id| view.loadout.is_empty() || view.loadout.contains(id))
+            .collect();
+        if self.has(Rule::CounterCommander) {
+            crate::ai_counter::choose(&brought, &view.counter.rivals)
+        } else {
+            brought.first().copied()
+        }
     }
 
     /// Tanks that are ramming: until they hit, the target is gone or ten seconds are over.
     pub(crate) fn ramming(&mut self, obs: &PlayerObservation) -> Vec<SquadId> {
-        const RAM_SECS: u64 = crate::m23::KIT_RAM_TIMEOUT_SECS as u64;
+        const RAM_SECS: u64 = crate::abilities::squad_kit_actions::KIT_RAM_TIMEOUT_SECS as u64;
         self.rams.retain(|id, (since, target)| {
             let ago = obs.tick.saturating_sub(*since);
             let stands = obs.own_squads.iter().any(|s| s.id == *id && s.idle);
@@ -956,6 +1151,9 @@ impl AiM86 {
     }
 }
 
+#[cfg(test)]
+#[path = "ai_armor_tests.rs"]
+mod ai_armor_tests;
 #[cfg(test)]
 #[path = "ai_okw_tests.rs"]
 mod ai_okw_tests;

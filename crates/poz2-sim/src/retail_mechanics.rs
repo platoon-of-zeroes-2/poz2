@@ -544,7 +544,7 @@ impl SimWorld {
     /// Extra rules for a US Forces activation: the post is not standing yet, and the
     /// Battalion Command (`major_dispatched_upgrade_mp`) needs the Lieutenant or the Captain
     /// with that post's mechanized unlock, or both posts (Milestone 57, BUG-126:
-    /// [`crate::m57::usf_major_requirement_met`]).
+    /// [`crate::base::usf_base::usf_major_requirement_met`]).
     pub(crate) fn usf_activation_allowed(&self, player_id: PlayerId, tech: BuildingTech) -> bool {
         let Some((kind, _)) = tech.usf_activated_post() else {
             return true;
@@ -553,7 +553,7 @@ impl SimWorld {
             return false;
         }
         if tech == BuildingTech::UsfActivateBattalion {
-            return crate::m57::usf_major_requirement_met(|t| self.has_building_tech(player_id, t));
+            return crate::base::usf_base::usf_major_requirement_met(|t| self.has_building_tech(player_id, t));
         }
         true
     }
@@ -747,7 +747,7 @@ impl SimWorld {
                 .take()
                 .unwrap_or_else(|| up.cost())
         } else if let Some((up, _)) = sq.pending_commander_upgrade.take() {
-            if up.is_field_upgrade() || crate::m64::commander_upgrade_slots(sq, up) > 0 {
+            if up.is_field_upgrade() || crate::commanders::commander_weapon_packages::commander_upgrade_slots(sq, up) > 0 {
                 // Milestone 64: the Jaeger packages and Heavy Engineers hold slots too.
                 let finished: u8 = sq
                     .commander_upgrades
@@ -756,7 +756,7 @@ impl SimWorld {
                         if u.is_field_upgrade() {
                             u.weapon_slots()
                         } else {
-                            crate::m64::commander_upgrade_slots(sq, u)
+                            crate::commanders::commander_weapon_packages::commander_upgrade_slots(sq, u)
                         }
                     })
                     .sum();
@@ -1095,8 +1095,8 @@ impl SimWorld {
     }
 
     /// Pathfinders walk to `(x, z)` and plant a radio beacon there (6 s). An army holds at
-    /// most [`crate::m68::MAX_BEACONS_PER_PLAYER`] beacons; a fourth order is refused with
-    /// [`crate::m68::BEACON_LIMIT_MESSAGE`] (BUG-259, retail: no replacement).
+    /// most [`crate::abilities::radio_beacons::MAX_BEACONS_PER_PLAYER`] beacons; a fourth order is refused with
+    /// [`crate::abilities::radio_beacons::BEACON_LIMIT_MESSAGE`] (BUG-259, retail: no replacement).
     pub(crate) fn place_radio_beacon(
         &mut self,
         player_id: PlayerId,

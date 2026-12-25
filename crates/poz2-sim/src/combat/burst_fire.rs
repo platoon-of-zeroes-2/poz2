@@ -1,0 +1,278 @@
+//! Bursts spread over their rounds, and kills credited once per squad wiped out.
+//!
+//! * **"Enemy killed" only for a real kill (BUG-084).** The voice event
+//!   [`crate::match_play::voice_triggers::VoiceTriggerEvent::EnemyKilled`] fired whenever a squad's kill count rose,
+//!   so one soldier falling spoke it. It now fires once per enemy squad wiped out (every
+//!   soldier dead) or vehicle destroyed (not abandoned), credited to the squad that dealt
+//!   the final blow ([`SquadWipe`]).
+//! * **Burst weapons sound like bursts (BUG-087).** A soldier's whole SMG or rifle burst was
+//!   one [`crate::ShotEvent`], so a Pioneer's 2 s MP40 burst cracked once every 3.4 s. The
+//!   squad's fire rate already matched retail; now each burst is spread over its retail
+//!   duration, one shot event per tick ([`BurstStream`]), and
+//!   [`SimWorld::last_burst_rounds`] says how many rounds each event stands for. Damage is
+//!   still rolled once, on the burst's first event; the follow-ups never hit.
+//! * **Centaur (BUG-412).** A vehicle autocannon's burst streams its rounds.
+//!
+//! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use crate::{PlayerId, SIM_DT, ShotEvent, SimWorld, Squad, SquadId, SquadRole, TeamId};
+use crate::combat::weapon_stem::WeaponStem;
+use crate::indirect::shell_arcs::ShellArc;
+
+/// Milestone 53 lockstep state.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct M53State {
+    /// Tick each seat's current AI takeover began (BUG-083). Gone when takeover is off.
+    #[serde(default)]
+    pub ai_takeover_since: BTreeMap<PlayerId, u64>,
+    /// Soldier bursts still firing their rounds (BUG-087).
+    #[serde(default)]
+    pub bursts: Vec<BurstStream>,
+    /// Passengers past the first of a transport that holds more than one squad (the M5),
+    /// by transport. The first stays in [`Squad::transport_occupant`].
+    #[serde(default)]
+    pub transport_extra: BTreeMap<SquadId, Vec<SquadId>>,
+    /// Flight shape of each gun-barrage HE shell in the air, by grenade id (BUG-093).
+    #[serde(default)]
+    pub shell_arcs: BTreeMap<u32, ShellArc>,
+    /// Squads wiped out and vehicles destroyed this tick, with the squad that killed them.
+    /// Cleared at the start of each tick.
+    #[serde(skip)]
+    pub wipes: Vec<SquadWipe>,
+}
+
+/// One squad wiped out (or vehicle destroyed) this tick, and who did it (BUG-084).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SquadWipe {
+    pub killer_id: SquadId,
+    pub victim_id: SquadId,
+    pub victim_team: TeamId,
+    pub victim_role: SquadRole,
+    pub victim_is_vehicle: bool,
+    pub x: f32,
+    pub z: f32,
+}
+
+impl SquadWipe {
+    pub fn of(killer_id: SquadId, victim: &Squad) -> Self {
+        Self {
+            killer_id,
+            victim_id: victim.id,
+            victim_team: victim.team,
+            victim_role: victim.role,
+            victim_is_vehicle: victim.role.is_vehicle(),
+            x: victim.x,
+            z: victim.z,
+        }
+    }
+}
+
+/// The rounds one squad-weapon shot of [`SimWorld::last_shots`] stands for (BUG-087).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BurstRound {
+    /// Index of the shot in [`SimWorld::last_shots`].
+    pub shot_index: usize,
+    pub squad_id: SquadId,
+    pub model_index: u32,
+    /// Rounds this event fires (at least one on the burst's first event).
+    pub rounds: u32,
+    /// Rounds in the whole burst.
+    pub rounds_in_burst: u32,
+    /// A later tick of a burst already running: sound and tracer only, never a hit.
+    pub follow_up: bool,
+}
+
+/// One soldier's burst still firing, one shot event per tick over its retail duration.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BurstStream {
+    pub squad_id: SquadId,
+    pub model_index: u32,
+    pub slot: Option<u8>,
+    pub target_id: SquadId,
+    pub team: TeamId,
+    pub weapon_stem: WeaponStem,
+    pub rounds_in_burst: u32,
+    /// Ticks the burst lasts (`round(burst duration / SIM_DT)`).
+    pub ticks: u32,
+    /// The next tick of the burst to fire (1 after the opening shot).
+    pub next_tick: u32,
+}
+
+/// Rounds a `rounds`-round burst over `ticks` ticks fires on tick `k` (the first tick fires
+/// at least one; the shares add up to `rounds`).
+pub fn burst_share(rounds: u32, ticks: u32, k: u32) -> u32 {
+    let t = ticks.max(1) as u64;
+    let r = rounds as u64;
+    let cum = |n: u64| (n * r).div_ceil(t);
+    (cum(k as u64 + 1) - cum(k as u64)) as u32
+}
+
+/// Ticks a burst of `burst_secs` lasts.
+pub fn burst_ticks(burst_secs: f32) -> u32 {
+    (burst_secs.max(0.0) / SIM_DT).round().max(1.0) as u32
+}
+
+impl BurstStream {
+    /// A soldier opens a burst: the rounds of its first event, and the stream for the rest
+    /// (`None` for a single shot or a burst shorter than two ticks).
+    #[allow(clippy::too_many_arguments)]
+    pub fn open(
+        squad_id: SquadId,
+        model_index: u32,
+        slot: Option<u8>,
+        target_id: SquadId,
+        team: TeamId,
+        weapon_stem: WeaponStem,
+        rounds_in_burst: u32,
+        burst_secs: f32,
+    ) -> (u32, Option<Self>) {
+        let rounds = rounds_in_burst.max(1);
+        let ticks = burst_ticks(burst_secs);
+        if rounds <= 1 || ticks <= 1 {
+            return (rounds, None);
+        }
+        let first = burst_share(rounds, ticks, 0);
+        let stream = (first < rounds).then_some(Self {
+            squad_id,
+            model_index,
+            slot,
+            target_id,
+            team,
+            weapon_stem,
+            rounds_in_burst: rounds,
+            ticks,
+            next_tick: 1,
+        });
+        (first, stream)
+    }
+}
+
+impl SimWorld {
+    // -----------------------------------------------------------------------------------
+    // BUG-087: burst streams
+    // -----------------------------------------------------------------------------------
+
+    /// Fire the next tick of every burst still running: one follow-up shot event each.
+    pub(crate) fn m53_step_bursts(&mut self) {
+        let mut bursts = std::mem::take(&mut self.m53.bursts);
+        for b in &mut bursts {
+            let k = b.next_tick;
+            b.next_tick += 1;
+            let Some(sq) = self.squads.get(&b.squad_id) else {
+                b.next_tick = b.ticks;
+                continue;
+            };
+            let target = self.squads.get(&b.target_id).filter(|t| t.models > 0);
+            let firing = sq.models > 0
+                && !sq.retreating
+                && !sq.hold_fire
+                && b.model_index < sq.models
+                && sq.boarded_in.is_none_or(|_| !sq.role.is_team_weapon());
+            let Some(target) = target.filter(|_| firing) else {
+                b.next_tick = b.ticks;
+                continue;
+            };
+            let rounds = burst_share(b.rounds_in_burst, b.ticks, k);
+            if rounds == 0 {
+                continue;
+            }
+            let from = match sq.garrisoned_in {
+                Some(_) => (sq.x, sq.z),
+                None => sq
+                    .slot_offsets
+                    .get(b.model_index as usize)
+                    .map_or((sq.x, sq.z), |o| (sq.x + o.0, sq.z + o.1)),
+            };
+            let to = (target.x, target.z);
+            let shot_index = self.last_shots.len();
+            self.last_shots.push(ShotEvent {
+                from,
+                to,
+                team: b.team,
+                is_cannon: false,
+                hit: false,
+                penetrated: false,
+                is_sniper: false,
+                sniper_kill: false,
+                weapon_stem: b.weapon_stem,
+            });
+            self.last_shot_shooters.push(crate::combat::soldier_fire_cycles::ShotShooter {
+                shot_index,
+                squad_id: b.squad_id,
+                model_index: b.model_index,
+                slot: b.slot,
+            });
+            self.last_burst_rounds.push(BurstRound {
+                shot_index,
+                squad_id: b.squad_id,
+                model_index: b.model_index,
+                rounds,
+                rounds_in_burst: b.rounds_in_burst,
+                follow_up: true,
+            });
+        }
+        bursts.retain(|b| b.next_tick < b.ticks);
+        self.m53.bursts = bursts;
+        // Housekeeping: arcs of shells that landed, takeover clocks of seats handed back.
+        let grenades = &self.grenades;
+        self.m53
+            .shell_arcs
+            .retain(|id, _| grenades.iter().any(|g| g.id == *id));
+        let players = &self.players;
+        self.m53
+            .ai_takeover_since
+            .retain(|pid, _| players.get(*pid as usize).is_some_and(|p| p.ai_takeover));
+    }
+
+    /// Start this tick's new bursts (a soldier's new burst replaces his old one).
+    pub(crate) fn m53_open_bursts(&mut self, new: Vec<BurstStream>) {
+        for b in new {
+            self.m53.bursts.retain(|o| {
+                !(o.squad_id == b.squad_id && o.model_index == b.model_index && o.slot == b.slot)
+            });
+            self.m53.bursts.push(b);
+        }
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Hash
+    // -----------------------------------------------------------------------------------
+
+    pub(crate) fn m53_hash_words(&self) -> Vec<u64> {
+        let mut out = Vec::new();
+        for (&pid, &since) in &self.m53.ai_takeover_since {
+            out.push(0x5300_0000 | u64::from(pid));
+            out.push(since);
+        }
+        for b in &self.m53.bursts {
+            out.push(u64::from(b.squad_id) << 32 | u64::from(b.model_index));
+            out.push(
+                u64::from(b.target_id) << 32 | u64::from(b.next_tick) << 16 | u64::from(b.ticks),
+            );
+            out.push(u64::from(b.rounds_in_burst) | u64::from(b.slot.unwrap_or(255)) << 32);
+        }
+        for (&tid, extra) in &self.m53.transport_extra {
+            out.push(0x5301_0000_0000 | u64::from(tid));
+            out.extend(extra.iter().map(|&p| u64::from(p)));
+        }
+        for (&id, arc) in &self.m53.shell_arcs {
+            out.push(u64::from(id) << 32 | u64::from(arc.flight_secs.to_bits()));
+        }
+        out
+    }
+}
+
+/// BUG-412: rounds a vehicle cannon's burst streams over its retail burst duration, or
+/// `None` for a single-shot gun (or an MG, whose shot event already stands for a burst).
+pub fn vehicle_burst(attacker: &Squad, rounds: u32) -> Option<u32> {
+    (attacker.role.is_vehicle()
+        && attacker.weapon.is_cannon
+        && !attacker.weapon.is_mortar
+        && attacker.weapon.rounds_per_burst > 1
+        && attacker.weapon.burst_duration_secs > SIM_DT
+        && rounds > 1)
+        .then_some(rounds)
+}

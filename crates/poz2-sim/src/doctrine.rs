@@ -335,7 +335,7 @@ impl DoctrineAbility {
                 _ => None,
             })
             .chain(
-                crate::m72_commander::card_ability(self.key())
+                crate::commanders::commander_cards::card_ability(self.key())
                     .map(|c| c.ability)
                     .filter(|a| !a.starts_with("partisans_")),
             )
@@ -343,19 +343,19 @@ impl DoctrineAbility {
 
     /// The retail ability the card casts: its own, or the one its upgrade opens.
     pub fn cast_ability(&self) -> Option<&'static str> {
-        crate::m72_commander::card_ability(self.key())
+        crate::commanders::commander_cards::card_ability(self.key())
             .map(|c| c.ability)
             .or_else(|| self.abilities.first().copied())
     }
 
     /// The squads it fields (the table lists none for some cards).
     pub fn fielded_squads(&self) -> &'static [&'static str] {
-        crate::m72_commander::card_squads(self.key()).unwrap_or(self.squads)
+        crate::commanders::commander_cards::card_squads(self.key()).unwrap_or(self.squads)
     }
 
     /// What kind of card it plays as ([`Self::kind`] is how the catalog files it).
     pub fn play_kind(&self) -> DoctrineKind {
-        crate::m72_commander::kind_override(self.key()).unwrap_or(self.kind)
+        crate::commanders::commander_cards::kind_override(self.key()).unwrap_or(self.kind)
     }
 
     /// Search text for the keyword rules: the key, the ability stems and the weapons.
@@ -419,7 +419,7 @@ impl DoctrineAbility {
     /// Fallback recharge when neither the archive nor the table gives one: a call-in waits
     /// as long as its squad takes to arrive, a strike a minute.
     pub fn fallback_recharge(&self) -> f32 {
-        if let Some(c) = crate::m72_commander::card_ability(self.key()) {
+        if let Some(c) = crate::commanders::commander_cards::card_ability(self.key()) {
             return c.recharge;
         }
         if self.recharge > 0.0 {
@@ -442,9 +442,9 @@ impl DoctrineAbility {
     }
 
     /// Whether this card only unlocks units a base building trains
-    /// ([`crate::m69_roster::COMMANDER_BUILDS`], the Soviet Tank Depot heavies).
+    /// ([`crate::base::commander_roster::COMMANDER_BUILDS`], the Soviet Tank Depot heavies).
     pub fn is_base_unit_unlock(&self) -> bool {
-        crate::m69_roster::is_base_unit_unlock(self.key())
+        crate::base::commander_roster::is_base_unit_unlock(self.key())
     }
 
     /// The sim primitive this ability runs.
@@ -456,7 +456,7 @@ impl DoctrineAbility {
         {
             return DoctrineEffect::Passive(PassiveProfile::NEUTRAL);
         }
-        if let Some(effect) = crate::m72_commander::effect_override(self) {
+        if let Some(effect) = crate::commanders::commander_cards::effect_override(self) {
             return effect;
         }
         let w = self.words();
@@ -695,7 +695,7 @@ impl DoctrineAbility {
             p.fortifications = true;
         }
         // Milestone 72 (BUG-364): the rest only opens something, or is an effect of
-        // [`crate::m72_commander`]. No doctrine upgrade makes the whole army shoot better.
+        // [`crate::commanders::commander_cards`]. No doctrine upgrade makes the whole army shoot better.
         p
     }
 

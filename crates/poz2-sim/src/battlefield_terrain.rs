@@ -6,7 +6,7 @@
 //! (`wild_hedge_*`, 350 HP) only give way to `crush_heavy` tanks, satchel charges, or
 //! enough cannon fire.
 
-use crate::m56::HouseBox;
+use crate::garrison::house_footprints::HouseBox;
 use crate::*;
 use poz2_map::CrushTier;
 
@@ -300,7 +300,7 @@ impl SimWorld {
     /// vehicles off the house counted as its wall, metres away from its long sides; and a tank
     /// that had it before its nose was slid along it, 0.3 m a tick, driving or not. One that
     /// turned on the spot glided off sideways at 2.4 m/s: an SU-85 a metre from its goal went
-    /// 28 m round two houses. Hulls find their own way along a wall now ([`m85_drive`]).
+    /// 28 m round two houses. Hulls find their own way along a wall now ([`vehicle_drive`]).
     pub(crate) fn step_building_scrapes(&mut self) {
         let houses: Vec<HouseBox> = self
             .world_buildings
@@ -328,7 +328,7 @@ impl SimWorld {
             let hull = self.m85_hull_of(sq);
             let (half_width, half_len) = self.vehicle_hull_half(sq);
             let reach = half_width.hypot(half_len) + BUILDING_SCRAPE_MARGIN_M;
-            let way = if m49::drives_reversed(sq) { -1.0 } else { 1.0 };
+            let way = if vehicles::vehicle_facing::drives_reversed(sq) { -1.0 } else { 1.0 };
             let (fx, fz) = (sq.facing_yaw.sin() * way, sq.facing_yaw.cos() * way);
             let touched = houses.iter().filter(|h| h.near(at, reach)).find(|h| {
                 let into = h.away(at);
@@ -513,7 +513,7 @@ impl SimWorld {
     /// lob over), and never the PaK 43, whose retail weapon ignores shot blocking.
     pub fn hedgerow_blocks_direct_fire(&self, shooter: &Squad, x1: f32, z1: f32) -> bool {
         !shooter.weapon.is_mortar
-            && !crate::m68::ignores_shot_blocking(shooter)
+            && !crate::combat::shot_blockers::ignores_shot_blocking(shooter)
             && (self.hedgerow_blocks_los(shooter.x, shooter.z, x1, z1)
                 || self.rubble_blocks_direct_fire(shooter.x, shooter.z, x1, z1)
                 || self.shot_blocker_between(shooter.x, shooter.z, x1, z1))

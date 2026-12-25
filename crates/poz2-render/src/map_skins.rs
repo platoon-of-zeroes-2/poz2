@@ -97,7 +97,7 @@ mod tests {
     use poz2_map::catalog::RETAIL_AUTOMATCH_LINEUP;
 
     use super::*;
-    use crate::m85_building_textures::modded_vfs;
+    use crate::building_texture_audit::modded_vfs;
     use crate::props::PropArt;
 
     /// A scene whose first chunk ends with `tail`.

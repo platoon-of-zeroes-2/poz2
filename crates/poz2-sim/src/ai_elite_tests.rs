@@ -7,8 +7,9 @@ use std::collections::BTreeSet;
 
 use super::ai_elite::*;
 use crate::ai::TechStep;
-use crate::ai_m71::LanePlan;
-use crate::ai_m85::{AiM85, Refill, Wishes};
+use crate::ai_team_lanes::LanePlan;
+use crate::ai_objectives::{AiM85, Wishes};
+use crate::ai_spending::Refill;
 use crate::ai_tactics::*;
 use crate::*;
 
@@ -548,7 +549,7 @@ fn every_rank_from_sixteen_to_twenty_is_a_distinct_step_up() {
         assert!(hi.vp_race_m >= lo.vp_race_m);
         assert!(hi.vp_race_share >= lo.vp_race_share);
         // It meets an enemy a little further out (BUG-552).
-        let contact = crate::ai_m85::contact_distance;
+        let contact = crate::ai_infantry_contact::contact_distance;
         assert!(contact(hi.level) > contact(lo.level));
     }
     // Rank 16 plays no race; rank 20 runs it with every squad.
@@ -1441,6 +1442,8 @@ fn a_strategys_own_units_come_between_the_riflemen_in_their_order() {
             let mut ai = playing(20, faction, index);
             // Every building and tech, and a bank that pays for anything.
             let mut obs = bare_obs(faction);
+            // Universal Carriers are bought in the first five minutes only (v0.88.0).
+            obs.tick = 280 * u64::from(SIM_TICK_HZ);
             obs.built_structures = vec![
                 BuildingKind::Hq,
                 BuildingKind::Barracks,
@@ -1493,7 +1496,11 @@ fn a_strategys_own_units_come_between_the_riflemen_in_their_order() {
                 ai.elite_census(&with_mortar);
                 let howitzer = Unit::Retail("m1_75mm_pack_howitzer_squad_mp");
                 let mut due = Vec::new();
-                for role in [None, Some(SquadRole::Halftrack), Some(SquadRole::ScoutVehicle)] {
+                for role in [
+                    None,
+                    Some(SquadRole::Halftrack),
+                    Some(SquadRole::ScoutVehicle),
+                ] {
                     with_mortar.queued_roles.extend(role);
                     ai.elite_census(&with_mortar);
                     due.extend(ai.elite_due(&with_mortar));
@@ -1548,7 +1555,7 @@ fn a_barracks_only_the_strategy_needs_waits_for_four_rifle_squads() {
     // stood there without riflemen. Every other step of a path is the army's own.
     let mut late = 0;
     for faction in FACTIONS {
-        let army = crate::ai_m85::own_path(faction);
+        let army = crate::ai_spending::own_path(faction);
         for index in 0..4 {
             let mut ai = playing(20, faction, index);
             let mut obs = bare_obs(faction);
@@ -1685,7 +1692,7 @@ fn live_strategy_table() {
     use std::collections::BTreeMap;
     use std::sync::{Mutex, atomic::AtomicUsize, atomic::Ordering};
     const SEEDS: u64 = 3;
-    let Some(lv) = crate::m32_sim_tests::live() else {
+    let Some(lv) = crate::combat::veterancy_and_ballistics_tests::live() else {
         return;
     };
     let mut matches = Vec::new();
@@ -1715,7 +1722,7 @@ fn live_strategy_table() {
                     let armies = |i: usize| if i == side { faction } else { foe };
                     let match_seed = 4200 + seed * 97 + k as u64;
                     let mut w =
-                        crate::m85_sim_tests::live_world(&lv, "langres", match_seed, armies);
+                        crate::movement::infantry_gait_tests::live_world(&lv, "langres", match_seed, armies);
                     let mut ais: Vec<TacticalAiController> = (0..2usize)
                         .map(|i| {
                             let pid = i as PlayerId;
@@ -1727,7 +1734,7 @@ fn live_strategy_table() {
                             };
                             let ai = TacticalAiController::new_with_level(pid, level)
                                 .with_strategy_seed(seed);
-                            crate::m85_metrics::ai_with_terrain(ai, &w)
+                            crate::match_play::match_metrics::ai_with_terrain(ai, &w)
                         })
                         .collect();
                     let mut seen: BTreeSet<SquadId> = BTreeSet::new();

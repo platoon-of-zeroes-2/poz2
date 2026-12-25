@@ -298,7 +298,7 @@ pub fn squad_fires_flame(sq: &Squad) -> bool {
         .any(|k| w.contains(k))
         // A KV-8 with its 45 mm gun up (`kv-8_flame_45mm_toggle_mp`) fires shells, not flame.
         || (["kv-8", "kv_8", "crocodile", "flamm", "flame"].iter().any(|k| n.contains(k))
-            && w != crate::m26::KV8_GUN_WEAPON_NAME.to_ascii_lowercase())
+            && w != crate::vehicles::kv8_weapons::KV8_GUN_WEAPON_NAME.to_ascii_lowercase())
 }
 
 impl SimWorld {

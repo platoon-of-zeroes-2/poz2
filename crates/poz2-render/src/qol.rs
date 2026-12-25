@@ -14,7 +14,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bevy::prelude::*;
-use poz2_sim::m48::{fielded_band_distance, fielded_cyclic_dps};
+use poz2_sim::combat::weapon_cycle::{fielded_band_distance, fielded_cyclic_dps};
 use poz2_sim::stats::{UnitBlueprintStats, WeaponStats};
 use poz2_sim::{PlayerId, SimCommand, SimWorld, Squad, SquadId};
 use serde::{Deserialize, Serialize};

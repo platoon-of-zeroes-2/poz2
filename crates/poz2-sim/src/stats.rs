@@ -100,7 +100,7 @@ pub struct VetRankModifiers {
     /// Retail modifiers aimed at one ability of the squad (`apply_to_ability`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ability_mods: Vec<VetAbilityMod>,
-    /// What only running abilities change (Milestone 72, [`crate::m72_abilities`]).
+    /// What only running abilities change (Milestone 72, [`crate::abilities::ability_effects`]).
     #[serde(default)]
     pub live: LiveModifiers,
 }
@@ -676,9 +676,9 @@ pub struct WeaponStats {
     /// `building_damage` bands and the `target_type_table` rows naming a structure type.
     #[serde(
         default,
-        skip_serializing_if = "crate::m70_structures::StructureProfile::is_default"
+        skip_serializing_if = "crate::combat::structure_armor::StructureProfile::is_default"
     )]
-    pub structure: crate::m70_structures::StructureProfile,
+    pub structure: crate::combat::structure_armor::StructureProfile,
     /// Milestone 52: half the retail `aim.fire_aim_time` `max - min` (s). Each soldier
     /// draws his own aim time inside `aim_time_secs ± this` ([`Self::cycle_jitter_secs`]).
     #[serde(default, skip_serializing_if = "is_zero_f32")]
@@ -1615,11 +1615,11 @@ pub struct UnitBlueprintStats {
     /// Live vehicle secondary weapons (Milestone 36): every `combat_ext.hardpoints` weapon
     /// beside the modeled one, and the pintles squad upgrades fit (silent until bought).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub secondary_weapons: Vec<crate::m36::VehicleSecondaryWeapon>,
+    pub secondary_weapons: Vec<crate::vehicles::vehicle_secondary_weapons::VehicleSecondaryWeapon>,
     /// Retail visual-state triggers: vet-rank, spawn and upgrade `animator_set_state`
     /// actions and pintle models (Milestone 36, read by [`crate::Squad::visual_states`]).
     #[serde(default)]
-    pub retail_visuals: crate::m36::RetailVisualProfile,
+    pub retail_visuals: crate::squads::squad_visual_states::RetailVisualProfile,
     /// Weapons some of the squad's soldiers hold from the moment it is fielded, beside
     /// [`Self::weapon`] (Milestone 63): the slot items its spawn upgrades and spawn actions
     /// add (Guards' two PTRS-41, Fallschirmjäger's two FG 42) and the own weapon of a
@@ -1826,22 +1826,22 @@ pub struct ArmyStatsDb {
     pub dismount_squads: HashMap<String, UnitBlueprintStats>,
     /// Retail command cards (abilities and upgrades) by squad stem: read live from the
     /// archive by [`ArmyStatsDb::load_from_vfs`], the embedded offline table otherwise.
-    #[serde(with = "crate::m40::serde_arc")]
+    #[serde(with = "crate::snapshot::serde_shared::serde_arc")]
     pub squad_kits: crate::squad_kits::SquadKitTable,
     /// Retail engineer-menu constructions of the five builder squads: read live by
     /// [`ArmyStatsDb::load_from_vfs`], the embedded table otherwise.
-    #[serde(with = "crate::m40::serde_arc")]
-    pub retail_constructions: crate::m25_constructions::RetailConstructionTable,
+    #[serde(with = "crate::snapshot::serde_shared::serde_arc")]
+    pub retail_constructions: crate::construction::retail_constructions::RetailConstructionTable,
     /// Retail `build_sync` construction markers by entity blueprint stem (Milestone 27):
     /// read live by [`ArmyStatsDb::load_from_vfs`], the embedded table otherwise.
-    #[serde(with = "crate::m40::serde_arc")]
-    pub build_markers: crate::m27_markers::BuildMarkerTable,
+    #[serde(with = "crate::snapshot::serde_shared::serde_arc")]
+    pub build_markers: crate::construction::construction_markers::BuildMarkerTable,
     /// Retail vehicle simbox half extents by squad blueprint stem (Milestone 27).
-    #[serde(with = "crate::m40::serde_arc")]
-    pub vehicle_hulls: crate::m27_markers::VehicleHullTable,
+    #[serde(with = "crate::snapshot::serde_shared::serde_arc")]
+    pub vehicle_hulls: crate::construction::construction_markers::VehicleHullTable,
     /// Every retail handheld slot weapon read live (Milestone 36), by weapon stem. `None`
     /// offline: [`retail_slot_weapon`] then answers from its embedded table.
-    #[serde(with = "crate::m40::serde_arc_opt")]
+    #[serde(with = "crate::snapshot::serde_shared::serde_arc_opt")]
     pub live_slot_weapons: Option<std::sync::Arc<HashMap<String, WeaponStats>>>,
     /// Retail slot item stem -> the weapon stem it puts in a soldier's hands (live only).
     pub slot_item_weapons: std::collections::BTreeMap<String, String>,
@@ -1852,21 +1852,21 @@ pub struct ArmyStatsDb {
     /// delay, shell interval, scatter, blast), read by [`ArmyStatsDb::load_from_vfs`].
     /// Empty offline, where the keyword profiles stand in.
     #[serde(default)]
-    pub retail_barrages: std::collections::BTreeMap<String, crate::m48::RetailBarrage>,
+    pub retail_barrages: std::collections::BTreeMap<String, crate::indirect::retail_barrages::RetailBarrage>,
     /// Milestone 48: off-map kit barrages by ability stem (read live; empty offline).
     #[serde(default)]
-    pub retail_kit_barrages: std::collections::BTreeMap<String, crate::m48::RetailBarrage>,
+    pub retail_kit_barrages: std::collections::BTreeMap<String, crate::indirect::retail_barrages::RetailBarrage>,
     /// Milestone 49: every retail artillery projectile's arc by projectile stem
-    /// ([`crate::m49::ArtilleryArc`]), read live; empty offline.
+    /// ([`crate::indirect::shell_flight::ArtilleryArc`]), read live; empty offline.
     #[serde(default)]
-    pub retail_projectile_arcs: std::collections::BTreeMap<String, crate::m49::ArtilleryArc>,
+    pub retail_projectile_arcs: std::collections::BTreeMap<String, crate::indirect::shell_flight::ArtilleryArc>,
     /// Milestone 85: every fielded barrage and the shells it fires, read live, else the
     /// embedded book.
     #[serde(
-        default = "crate::m85_indirect::offline_book",
-        with = "crate::m40::serde_arc"
+        default = "crate::indirect::indirect_fire::offline_book",
+        with = "crate::snapshot::serde_shared::serde_arc"
     )]
-    pub indirect: std::sync::Arc<crate::m85_indirect::IndirectBook>,
+    pub indirect: std::sync::Arc<crate::indirect::indirect_fire::IndirectBook>,
     /// The T-70M production variant read live from `t-70m_mp` (Milestone 36); `None`
     /// offline, where [`crate::variant_blueprint`] builds it on top of the T-34/76.
     pub live_t70: Option<UnitBlueprintStats>,
@@ -1881,6 +1881,9 @@ pub struct ArmyStatsDb {
     pub popcap_override: Option<u32>,
     pub vp_start_override: Option<u32>,
     pub damage_mult: f32,
+    /// Native mod packs in play and what they added (`apply_mod_packs`).
+    #[serde(default)]
+    pub mods: crate::mod_overrides::ModState,
 }
 
 impl Default for ArmyStatsDb {
@@ -2314,14 +2317,14 @@ impl ArmyStatsDb {
         }
         // 10. Retail engineer constructions.
         db.retail_constructions =
-            crate::m25_constructions::load_retail_constructions_from_vfs(vfs, &ucs);
+            crate::construction::retail_constructions::load_retail_constructions_from_vfs(vfs, &ucs);
         // 11. Retail construction touch markers and vehicle hulls (Milestone 27).
         let markers =
-            crate::m27_markers::load_build_markers_from_vfs(vfs, &db.retail_constructions);
+            crate::construction::construction_markers::load_build_markers_from_vfs(vfs, &db.retail_constructions);
         if !markers.is_empty() {
             db.build_markers = markers;
         }
-        let hulls = crate::m27_markers::load_vehicle_hulls_from_vfs(vfs);
+        let hulls = crate::construction::construction_markers::load_vehicle_hulls_from_vfs(vfs);
         if !hulls.is_empty() {
             db.vehicle_hulls = hulls;
         }
@@ -2341,8 +2344,8 @@ impl ArmyStatsDb {
         }
         db.rgds_loaded += db.attach_m36_from_vfs(vfs, &idx);
         db.rgds_loaded += db.attach_m48_barrages_from_vfs(vfs, &idx);
-        db.retail_projectile_arcs = crate::m49::read_retail_projectile_arcs(vfs);
-        let mut book = crate::m85_indirect::live_book(vfs, &idx, &db.squad_kits);
+        db.retail_projectile_arcs = crate::indirect::shell_flight::read_retail_projectile_arcs(vfs);
+        let mut book = crate::indirect::indirect_fire::live_book(vfs, &idx, &db.squad_kits);
         if !book.is_empty() {
             book.learn_strikes(&db.retail_barrages);
             db.indirect = std::sync::Arc::new(book);
@@ -2351,7 +2354,7 @@ impl ArmyStatsDb {
     }
 
     /// Milestone 48: the live off-map barrage of every commander strike whose ability fires
-    /// an artillery action ([`crate::m48::decode_retail_barrage`]).
+    /// an artillery action ([`crate::indirect::retail_barrages::decode_retail_barrage`]).
     fn attach_m48_barrages_from_vfs(&mut self, vfs: &Vfs, idx: &RgdPathIndex) -> usize {
         let mut out = std::collections::BTreeMap::new();
         for row in crate::doctrine_table::RETAIL_DOCTRINE_ABILITIES {
@@ -2367,7 +2370,7 @@ impl ArmyStatsDb {
                     continue;
                 };
                 let weapon_path = |w: &str| idx.weapons.get(&w.to_ascii_lowercase()).cloned();
-                if let Some(b) = crate::m48::decode_retail_barrage(vfs, path, weapon_path) {
+                if let Some(b) = crate::indirect::retail_barrages::decode_retail_barrage(vfs, path, weapon_path) {
                     out.insert(row.rgd_path.to_string(), b);
                     break;
                 }
@@ -2384,8 +2387,8 @@ impl ArmyStatsDb {
                     continue;
                 };
                 let weapon_path = |w: &str| idx.weapons.get(&w.to_ascii_lowercase()).cloned();
-                if let Some(b) = crate::m48::decode_retail_barrage(vfs, path, weapon_path)
-                    .filter(crate::m48::is_offmap_kit_barrage)
+                if let Some(b) = crate::indirect::retail_barrages::decode_retail_barrage(vfs, path, weapon_path)
+                    .filter(crate::indirect::retail_barrages::is_offmap_kit_barrage)
                 {
                     kits.insert(a.stem.clone(), b);
                 }
@@ -2402,11 +2405,11 @@ impl ArmyStatsDb {
         &self,
         row: &crate::doctrine::DoctrineAbility,
     ) -> crate::doctrine::DoctrineEffect {
-        crate::m48::live_barrage_effect(row.effect(), self.retail_barrages.get(row.rgd_path))
+        crate::indirect::retail_barrages::live_barrage_effect(row.effect(), self.retail_barrages.get(row.rgd_path))
     }
 
     /// Every blueprint the db holds, for passes that touch them all.
-    fn blueprints_mut(&mut self) -> Vec<&mut UnitBlueprintStats> {
+    pub(crate) fn blueprints_mut(&mut self) -> Vec<&mut UnitBlueprintStats> {
         let mut v: Vec<&mut UnitBlueprintStats> = vec![
             &mut self.soviet_engineer,
             &mut self.soviet_conscript,
@@ -2466,7 +2469,7 @@ impl ArmyStatsDb {
                     .flat_map(|u| u.effects.guns.iter().cloned())
             })
             .collect();
-        let (weapons, items) = crate::m36::load_live_slot_weapons(vfs, idx, &swapped_guns);
+        let (weapons, items) = crate::combat::live_slot_weapons::load_live_slot_weapons(vfs, idx, &swapped_guns);
         let mut loaded = 0usize;
         if !weapons.is_empty() {
             loaded += weapons.len();
@@ -2517,7 +2520,7 @@ impl ArmyStatsDb {
                 bp.weapon = w;
             } else if vehicle
                 && (u.primary_stem.is_empty()
-                    || transport && crate::m36::is_dummy_weapon_stem(&u.primary_stem))
+                    || transport && crate::vehicles::vehicle_secondary_weapons::is_dummy_weapon_stem(&u.primary_stem))
             {
                 // Retail mounts nothing that fires on its own (a truck, the glider, the
                 // Goliath, the WC51 before its .50 cal is bought): the stand-in gun goes.
@@ -2533,11 +2536,11 @@ impl ArmyStatsDb {
                 && bp.weapon.pen_near < 10.0
                 && !bp.weapon.weapon_stem.contains("hull")
                 && (transport
-                    || crate::m36::SecondaryMount::classify(&bp.weapon.weapon_stem, -1, 1, false)
-                        == crate::m36::SecondaryMount::Pintle)
+                    || crate::vehicles::vehicle_secondary_weapons::SecondaryMount::classify(&bp.weapon.weapon_stem, -1, 1, false)
+                        == crate::vehicles::vehicle_secondary_weapons::SecondaryMount::Pintle)
             {
                 bp.retail_visuals.stock_pintle =
-                    crate::m36::PintleVisualKind::from_weapon_stem(&bp.weapon.weapon_stem);
+                    crate::squads::squad_visual_states::PintleVisualKind::from_weapon_stem(&bp.weapon.weapon_stem);
             }
         }
         loaded += live.len();
@@ -2685,9 +2688,12 @@ impl ArmyStatsDb {
     /// squad, else its own roster row ([`Self::roster_units`]), else the role blueprint with
     /// the roster's name, price, popcap and build time.
     pub fn roster_blueprint(&self, unit: &crate::protocol::RetailRosterUnit) -> UnitBlueprintStats {
+        if let Some(bp) = self.mods.trained.get(unit.sbps) {
+            return bp.clone();
+        }
         // BUG-278 (M69): a commander unit is the squad its doctrine row names, at the price,
         // population and build time of the building that trains it.
-        if crate::m69_roster::commander_build(unit.sbps).is_some()
+        if crate::base::commander_roster::commander_build(unit.sbps).is_some()
             && let Some(bp) = self.doctrine_units.get(unit.sbps_path)
         {
             let mut bp = bp.clone();
@@ -2699,7 +2705,7 @@ impl ArmyStatsDb {
         if let Some(bp) = self.blueprint_for_retail_squad(unit.sbps) {
             let mut bp = bp.clone();
             // BUG-236 (M66): the Company Post's Churchill trains at its retail spawner price.
-            if crate::m66::british_spec_unit(unit.sbps).is_some() {
+            if crate::base::british_company_tanks::british_spec_unit(unit.sbps).is_some() {
                 reprice_to_roster(&mut bp, unit);
                 bp.popcap = unit.popcap;
                 bp.build_time_secs = unit.build_secs;
@@ -2717,7 +2723,7 @@ impl ArmyStatsDb {
         let mut units = HashMap::new();
         for unit in crate::protocol::RETAIL_ROSTER
             .iter()
-            .chain(crate::m66::BRITISH_SPEC_ROSTER)
+            .chain(crate::base::british_company_tanks::BRITISH_SPEC_ROSTER)
         {
             if self.blueprint_for_retail_squad(unit.sbps).is_some() {
                 continue;
@@ -2796,7 +2802,7 @@ impl ArmyStatsDb {
         // Cromwell's 640 HP, 160 armor and 75 mm gun.
         for unit in crate::protocol::RETAIL_ROSTER
             .iter()
-            .chain(crate::m66::BRITISH_SPEC_ROSTER)
+            .chain(crate::base::british_company_tanks::BRITISH_SPEC_ROSTER)
         {
             let Some(mut bp) = self.roster_units.get(unit.sbps).cloned() else {
                 continue;
@@ -3003,12 +3009,12 @@ impl ArmyStatsDb {
     }
 
     /// BUG-145 (M58): give every offline blueprint bound to a retail squad that squad's
-    /// retail population and build time ([`crate::m58::RETAIL_SQUAD_POP_BUILD`]), so the
+    /// retail population and build time ([`crate::squads::retail_roster_tables::RETAIL_SQUAD_POP_BUILD`]), so the
     /// tables match the archive when it is not mounted. Build times follow the live
     /// loader's clamp (emplaced guns author their construction time there).
     fn apply_retail_pop_and_build_times(&mut self) {
         for bp in self.blueprints_mut() {
-            let Some((pop, secs)) = crate::m58::retail_pop_build(&bp.retail_squad) else {
+            let Some((pop, secs)) = crate::squads::retail_roster_tables::retail_pop_build(&bp.retail_squad) else {
                 continue;
             };
             bp.popcap = pop;
@@ -3051,7 +3057,7 @@ impl ArmyStatsDb {
                         bp
                     }
                 };
-                if let Some(build) = crate::m69_roster::commander_build(stem) {
+                if let Some(build) = crate::base::commander_roster::commander_build(stem) {
                     bp.display_name = build.unit.name.to_string();
                 }
                 bp.role = role;
@@ -3086,7 +3092,7 @@ impl ArmyStatsDb {
                     && row.abilities.is_empty(),
             };
             // Milestone 72 (BUG-362): the price and recharge of the ability the card opens.
-            if let Some(c) = crate::m72_commander::card_ability(row.key()) {
+            if let Some(c) = crate::commanders::commander_cards::card_ability(row.key()) {
                 [spec.cost_mp, spec.cost_mun, spec.cost_fuel] = c.cost;
                 spec.priced_by_squads = false;
             }
@@ -4556,17 +4562,18 @@ impl ArmyStatsDb {
             roster_units: HashMap::new(),
             dismount_squads: HashMap::new(),
             squad_kits: crate::squad_kits::offline_squad_kits(),
-            retail_constructions: crate::m25_constructions::offline_retail_constructions(),
-            build_markers: crate::m27_markers::offline_build_markers(),
-            vehicle_hulls: crate::m27_markers::offline_vehicle_hulls(),
+            retail_constructions: crate::construction::retail_constructions::offline_retail_constructions(),
+            build_markers: crate::construction::construction_markers::offline_build_markers(),
+            vehicle_hulls: crate::construction::construction_markers::offline_vehicle_hulls(),
             live_slot_weapons: None,
             slot_item_weapons: Default::default(),
             live_squads: Default::default(),
-            retail_barrages: crate::m85_indirect::offline_book().offmap_strikes(),
-            retail_kit_barrages: crate::m85_indirect::offline_book().offmap_calls(),
+            retail_barrages: crate::indirect::indirect_fire::offline_book().offmap_strikes(),
+            retail_kit_barrages: crate::indirect::indirect_fire::offline_book().offmap_calls(),
             retail_projectile_arcs: Default::default(),
-            indirect: crate::m85_indirect::offline_book(),
+            indirect: crate::indirect::indirect_fire::offline_book(),
             live_t70: None,
+            mods: Default::default(),
         };
         apply_authentic_motion(&mut db);
         db.assign_retail_squads();
@@ -4575,11 +4582,11 @@ impl ArmyStatsDb {
         db.build_roster_units();
         db.apply_retail_pop_and_build_times();
         for bp in db.blueprints_mut() {
-            crate::m86::apply_retail_range(bp);
+            crate::combat::situational_modifiers::apply_retail_range(bp);
         }
         db.dismount_squads = build_dismount_squads(&db);
         for bp in db.dismount_squads.values_mut() {
-            crate::m86::apply_retail_range(bp);
+            crate::combat::situational_modifiers::apply_retail_range(bp);
         }
         db
     }
@@ -4680,7 +4687,7 @@ impl ArmyStatsDb {
         ]
     }
 
-    fn unit_blueprint_by_mod_key_mut(&mut self, key: &str) -> Option<&mut UnitBlueprintStats> {
+    pub(crate) fn unit_blueprint_by_mod_key_mut(&mut self, key: &str) -> Option<&mut UnitBlueprintStats> {
         match key {
             "soviet_engineer" | "combat_engineer" | "combat_engineer_squad" => {
                 Some(&mut self.soviet_engineer)
@@ -5302,7 +5309,7 @@ const RETAIL_SLOT_WEAPONS_JSON: &str = r#"{"53k_45mm_m1937_at_gun_canister_mp":{
 /// One retail handheld slot weapon by weapon stem (offline table, see
 /// [`RETAIL_SLOT_WEAPON_STEMS`]).
 pub fn retail_slot_weapon(stem: &str) -> Option<WeaponStats> {
-    if let Some(w) = crate::m36::scoped_live_slot_weapon(stem) {
+    if let Some(w) = crate::combat::live_slot_weapons::scoped_live_slot_weapon(stem) {
         return Some(w);
     }
     static TABLE: std::sync::OnceLock<HashMap<String, WeaponStats>> = std::sync::OnceLock::new();
@@ -6685,7 +6692,7 @@ fn at_gun_fallback(
             moving_cooldown_mult: 1.0,
             disable_moving_firing: true,
             suppression_per_shot: 0.0,
-            aoe_radius: crate::m26::AT_GUN_AP_AOE_RADIUS_M,
+            aoe_radius: crate::construction::construction_orders::AT_GUN_AP_AOE_RADIUS_M,
             is_cannon: true,
             is_mortar: false,
             deflection_damage_multiplier: 0.0,
@@ -6739,7 +6746,7 @@ fn seal_at_gun(unit: &mut UnitBlueprintStats, reload_secs: f32, pen: (f32, f32, 
     // Retail AP round of every AT gun: `area_effect/area_info/radius` 0.5 m (Milestone 26;
     // the old 3.2 m blast made AT guns anti-infantry weapons).
     if unit.weapon.aoe_radius <= 0.0 || unit.weapon.aoe_radius >= 1.5 {
-        unit.weapon.aoe_radius = crate::m26::AT_GUN_AP_AOE_RADIUS_M;
+        unit.weapon.aoe_radius = crate::construction::construction_orders::AT_GUN_AP_AOE_RADIUS_M;
     }
     if unit.models < 2 {
         unit.models = 4;
@@ -6770,8 +6777,8 @@ fn seal_at_gun(unit: &mut UnitBlueprintStats, reload_secs: f32, pen: (f32, f32, 
 /// What the Milestone 36 pass reads for one retail squad.
 #[derive(Debug, Clone)]
 struct M36Unit {
-    secondaries: Vec<crate::m36::VehicleSecondaryWeapon>,
-    visuals: crate::m36::RetailVisualProfile,
+    secondaries: Vec<crate::vehicles::vehicle_secondary_weapons::VehicleSecondaryWeapon>,
+    visuals: crate::squads::squad_visual_states::RetailVisualProfile,
     /// Index in `secondaries` of a transport's first real hardpoint weapon when its
     /// modeled one is a dummy: it becomes the primary.
     promoted_primary: Option<usize>,
@@ -6871,11 +6878,11 @@ fn decode_m36_unit(
     }
     let mut secondaries = match (&ebps, is_vehicle) {
         (Some(e), true) => {
-            crate::m36::decode_hardpoint_secondaries(vfs, idx, &e.root, primary_hp, race)
+            crate::vehicles::vehicle_secondary_weapons::decode_hardpoint_secondaries(vfs, idx, &e.root, primary_hp, race)
         }
         _ => Vec::new(),
     };
-    let (mut visuals, gated) = crate::m36::decode_visual_profile(
+    let (mut visuals, gated) = crate::squads::squad_visual_states::decode_visual_profile(
         vfs,
         idx,
         &sbps.root,
@@ -6895,7 +6902,7 @@ fn decode_m36_unit(
                 secondaries.push(g);
             }
         }
-        if crate::m36::is_dummy_weapon_stem(&primary_stem) {
+        if crate::vehicles::vehicle_secondary_weapons::is_dummy_weapon_stem(&primary_stem) {
             promoted_primary = secondaries.iter().position(|s| s.is_stock());
         }
     }
@@ -7133,7 +7140,7 @@ fn patch_unit_from_sbps(
             }
             let race = sbps_path.split('/').nth(3).unwrap_or("");
             let mut items: Vec<(String, u32, u8, f32)> = Vec::new();
-            for (stem, size, drop) in crate::m36::spawn_slot_items(vfs, idx, &sbps.root, race) {
+            for (stem, size, drop) in crate::vehicles::vehicle_secondary_weapons::spawn_slot_items(vfs, idx, &sbps.root, race) {
                 match items.iter_mut().find(|t| t.0 == stem) {
                     Some(t) => {
                         t.1 += 1;
@@ -7401,7 +7408,7 @@ fn spawn_primary_weapon(
     race: &str,
 ) -> Option<(String, u8)> {
     let own = extract_primary_weapon(root);
-    let fitted = crate::m36::spawn_upgrade_weapons(vfs, idx, root, race).fitted;
+    let fitted = crate::vehicles::vehicle_secondary_weapons::spawn_upgrade_weapons(vfs, idx, root, race).fitted;
     match own {
         Some((w, hp)) => Some((
             fitted.into_iter().find(|f| f.0 == hp).map_or(w, |f| f.1),
@@ -7447,7 +7454,7 @@ fn read_cover_table_over(wb: &RgdTable, base: WeaponCoverTable) -> WeaponCoverTa
 }
 
 /// Every `weapon_bag.target_type_table` row: what the weapon does to one unit type.
-pub(crate) fn read_target_rows(wb: &RgdTable) -> Vec<crate::m70_structures::StructureRow> {
+pub(crate) fn read_target_rows(wb: &RgdTable) -> Vec<crate::combat::structure_armor::StructureRow> {
     let Some(table) = wb.get("target_type_table").and_then(RgdValue::as_table) else {
         return Vec::new();
     };
@@ -7466,7 +7473,7 @@ pub(crate) fn read_target_rows(wb: &RgdTable) -> Vec<crate::m70_structures::Stru
                     .filter(|v| *v >= 0.0 && v.is_finite())
                     .unwrap_or(1.0)
             };
-            Some(crate::m70_structures::StructureRow {
+            Some(crate::combat::structure_armor::StructureRow {
                 accuracy: m("accuracy_multiplier"),
                 damage: m("damage_multiplier"),
                 penetration: m("penetration_multiplier"),
@@ -7972,7 +7979,7 @@ pub(crate) fn patch_weapon_from_rgd(
     }
     dst.structure.rows = read_target_rows(wb)
         .into_iter()
-        .filter(|r| crate::m70_structures::STRUCTURE_TYPES.contains(&r.unit_type.as_str()))
+        .filter(|r| crate::combat::structure_armor::STRUCTURE_TYPES.contains(&r.unit_type.as_str()))
         .collect();
     if let Some(trav) = wb
         .get_path(&["tracking", "normal", "speed_horizontal"])
@@ -10274,7 +10281,7 @@ mod retail_bulletin_effect_tests {
             // The rest of the retail roster and the British Company Post tanks.
             for unit in crate::protocol::RETAIL_ROSTER
                 .iter()
-                .chain(crate::m66::BRITISH_SPEC_ROSTER)
+                .chain(crate::base::british_company_tanks::BRITISH_SPEC_ROSTER)
             {
                 fielded.push((unit.faction, db.roster_blueprint(unit).retail_squad));
             }

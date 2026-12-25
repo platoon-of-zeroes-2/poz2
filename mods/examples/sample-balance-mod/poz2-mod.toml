@@ -1,0 +1,11 @@
+# The manifest: who this mod is and which files it is made of. See docs/modding.md.
+format = 1
+id = "sample-balance-mod"
+name = "Sample Balance Mod"
+version = "1.0.0"
+author = "The POZ2 contributors"
+description = "A small balance change, one new squad and a stub of a custom Italian army."
+kind = "faction"
+dependencies = []
+# The order of this list does not matter.
+overrides = ["balance.toml", "italy.toml", "commanders.json"]

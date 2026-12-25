@@ -10,127 +10,157 @@
 
 #[macro_use]
 mod startup;
-#[cfg(feature = "trace")]
-mod perf_trace;
-mod anim;
-mod audio;
+
+// App: input, camera, settings, diagnostics
 mod bug_report;
 mod camera;
-mod chat_ping;
-mod fog;
-mod gui;
+mod graphics_presets;
 mod input;
 mod keybinds;
-mod lobby;
-mod m55_fx;
-mod m68_lane_c;
-mod m70;
-#[cfg(test)]
-mod m70_tests;
-#[cfg(test)]
-mod m70_vehicle_audit;
-mod m70_hud;
-mod m70_reticle;
-mod m70_vehicles;
-mod m71_points;
-mod m71_typography;
-mod m71_ui_capture;
-mod m71_ui_chrome;
-mod m72_net_status;
-#[cfg(test)]
-mod m72_ui_tests;
-#[cfg(test)]
-mod m71_ui_tests;
-mod m68b;
-mod m70b;
-#[cfg(test)]
-mod m70b_integration_tests;
-#[cfg(test)]
-mod m73_map_audit;
-#[cfg(test)]
-mod m74_prop_audit;
-mod m75_ordnance;
-#[cfg(test)]
-mod m85_air_tests;
-#[cfg(test)]
-mod m85_base_tests;
-#[cfg(test)]
-mod m85_building_textures;
-#[cfg(test)]
-mod m85_motion_tests;
-#[cfg(test)]
-mod m85_pictures;
-#[cfg(test)]
-mod m85_walk_tests;
-mod m85_callins;
-mod m85_drops;
-mod m85_fallen;
-mod m85_flight;
-mod m85_leaflets;
-mod m85_munitions;
-mod m85_planes;
-mod m85_playout;
-mod m85_pose;
-mod m85_recon;
-mod m85_rounds;
-mod m85_walk;
-mod m75b;
+mod memory_budget;
+mod mesh_memory;
+#[cfg(feature = "trace")]
+mod perf_trace;
 mod qol;
-#[cfg(test)]
-mod qol_tests;
-mod m87_fx;
-mod m87_points;
-mod m87_rubble;
-mod m87_sheets;
-mod m87_treads;
-#[cfg(test)]
-mod m75_house_audit;
-#[cfg(test)]
-mod m75_lane_b_tests;
-#[cfg(test)]
-mod m70b_garrison_tests;
-#[cfg(test)]
-mod m68b_integration_tests;
-#[cfg(test)]
-mod m58_render_audit;
-#[cfg(test)]
-mod m58_render_followup_tests;
-#[cfg(test)]
-mod m62_model_audit;
-#[cfg(test)]
-mod m66_model_tests;
-#[cfg(test)]
-mod m66_world_tests;
-#[cfg(test)]
-mod m66b_integration_tests;
-#[cfg(test)]
-mod m69_integration_tests;
-#[cfg(test)]
-mod m85_ordnance_audit;
-#[cfg(test)]
-mod m86_handoff_tests;
+mod setup_screen;
+mod texture_upload;
+mod updater;
+
+// Lobby, network play and replays
+mod lobby;
+mod net_status;
+mod player_loadouts_tab;
+mod session_loadout;
+mod tick_playout;
+
+// HUD and menus
+mod attack_stance;
+mod battle_ticker;
+mod buff_indicators;
+mod chat_ping;
+mod command_tooltip;
+mod gui;
+mod hud_panels;
+mod hud_scale;
 mod minimap;
+mod observer_hud;
 mod postgame;
-mod construction;
-mod footing;
+mod radio_beacons;
+mod reticle;
+mod scorecard_graphs;
+mod typography;
+mod ui_capture;
+mod ui_chrome;
+mod ui_font;
+mod ui_park;
+mod weapon_silhouettes;
+
+// Units: soldiers, crews and vehicles
+mod anim;
+mod at_gun;
+mod building_exits;
+mod fallen_soldiers;
 mod gunners;
+mod seated;
+mod soldier_pose;
+mod tank_recoil;
+mod team_weapon_phase;
+mod team_weapon_rig;
+mod units;
+mod vehicle_meshes;
+mod walk_motion;
+
+// Ordnance, aircraft, effects and sound
+mod air_drops;
+mod aircraft_flight;
+mod audio;
+mod battle_fx;
+mod call_in_smoke;
+mod crush_debris;
+mod debris_fx;
+mod leaflets;
+mod munition_meshes;
+mod munitions;
+mod ordnance_flight;
+mod ordnance_models;
+mod recon_planes;
+mod rounds_in_flight;
+mod smoke_canisters;
+mod wall_rubble;
+
+// The battlefield: terrain, fog, buildings, props and capture points
+mod capture_points;
+mod capture_visibility;
+mod construction;
+mod fog;
+mod footing;
+mod ground_paint;
+mod ground_sheets;
+mod ground_stamps;
+mod ground_tiles;
 mod house_walls;
 mod map_skins;
 mod props;
-mod seated;
-mod ground_paint;
-mod ground_stamps;
-mod ground_tiles;
-mod memory_budget;
-mod mesh_memory;
-mod setup_screen;
 mod sky_ibl;
 mod structure_looks;
 mod terrain;
-mod texture_upload;
-mod ui_park;
-mod units;
-mod updater;
+mod tread_marks;
+
+// Tests that cross modules, and audits of the installed game's art
+#[cfg(test)]
+mod aircraft_tests;
+#[cfg(test)]
+mod barrage_and_placement_tests;
+#[cfg(test)]
+mod base_layout_tests;
+#[cfg(test)]
+mod battlefield_damage_tests;
+#[cfg(test)]
+mod british_emplacement_tests;
+#[cfg(test)]
+mod british_model_tests;
+#[cfg(test)]
+mod building_texture_audit;
+#[cfg(test)]
+mod faction_art_tests;
+#[cfg(test)]
+mod garrison_floor_tests;
+#[cfg(test)]
+mod garrison_render_tests;
+#[cfg(test)]
+mod house_mesh_audit;
+#[cfg(test)]
+mod infantry_model_audit;
+#[cfg(test)]
+mod map_audit;
+#[cfg(test)]
+mod match_screens_tests;
+#[cfg(test)]
+mod ordnance_audit;
+#[cfg(test)]
+mod placement_ghost_tests;
+#[cfg(test)]
+mod prop_mesh_audit;
+#[cfg(test)]
+mod qol_tests;
+#[cfg(test)]
+mod radio_beacon_tests;
+#[cfg(test)]
+mod render_invariant_audit;
+#[cfg(test)]
+mod soldier_film_tests;
+#[cfg(test)]
+mod soldier_motion_tests;
+#[cfg(test)]
+mod team_weapon_tests;
+#[cfg(test)]
+mod test_pictures;
+#[cfg(test)]
+mod ui_chrome_tests;
+#[cfg(test)]
+mod vehicle_mesh_audit;
+#[cfg(test)]
+mod weapon_visuals_tests;
 
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
@@ -184,11 +214,12 @@ use anim::{
     spawn_dying_soldier_corpse, spawn_skinned_soldier_parts,
 };
 use audio::{AudioBank, AudioDirector, GameSfx, PreloadedAudioBank, update_game_audio};
-use m85_rounds::sync_shell_trails;
+use rounds_in_flight::sync_shell_trails;
 use camera::{RtsCamera, update_rts_camera};
-use m70_reticle::{ReticleCanvas, ReticleSprite, ReticleTone};
+use reticle::{ReticleCanvas, ReticleSprite, ReticleTone};
 use chat_ping::{ChatState, draw_tactical_pings, handle_chat_and_pings, spawn_chat_ui};
 use fog::{FogShroudMesh, FogShroudState, update_fog_shroud};
+use graphics_presets::CappedTextures;
 use gui::{
     HudSeason, OptionsModalState, handle_options_modal, spawn_options_modal,
     sync_seasonal_hud_chrome,
@@ -205,6 +236,7 @@ use input::{
     BuildSubmenu, HudSelectionText, PlacementMode, PlayerControlState, SelectionBoxUi,
     handle_player_rts_input, update_ai_copilot_clock, update_selection_box_ui,
 };
+use hud_scale::{sync_minimap_size, sync_responsive_ui_scale};
 use keybinds::{KeyAction, KeybindConfig, handle_keybind_modal, spawn_keybind_modal};
 use lobby::{
     GameOptions, LobbyState, NetMode, handle_lobby_ui_and_network, show_loading_screen,
@@ -215,7 +247,7 @@ use minimap::{
     spawn_minimap_and_tacmap, update_minimap_texture,
 };
 use postgame::{PostgameState, handle_postgame_ui, spawn_postgame_ui};
-use m87_treads::TreadKind;
+use tread_marks::TreadKind;
 use props::{MapPropVisual, PreloadedMapProps, spawn_map_props};
 use terrain::{
     Coh2TerrainMaterial, Coh2TerrainPlugin, PreloadedTerrainOverlays, PreloadedTerrainPbr,
@@ -426,10 +458,10 @@ pub struct SimPoseInterpolation {
     /// Sim tick at which `prev_poses` was taken (`None` after a reset).
     pub prev_tick: Option<u64>,
     /// M75 (BUG-415): seconds flying ordnance is drawn ahead of the last tick
-    /// ([`m75_ordnance::ordnance_lead_secs`]), so every round flies at the frame rate.
+    /// ([`ordnance_models::ordnance_lead_secs`]), so every round flies at the frame rate.
     pub ordnance_lead: f32,
     /// M85: every soldier's own way through the last ticks.
-    pub steps: m85_walk::Footsteps,
+    pub steps: walk_motion::Footsteps,
     /// M85: seconds of the match that pass in a second on the wall: 1, a replay's speed, 0
     /// while it is paused. `None` before the first step.
     pub pace: Option<f32>,
@@ -499,11 +531,11 @@ impl SimPoseInterpolation {
     pub fn soldier(&self, sq: &poz2_sim::Squad, slot: usize) -> (Vec2, Vec2) {
         self.prev_tick
             .and_then(|_| self.steps.walk(sq.id, slot, self.alpha))
-            .unwrap_or_else(|| (m85_walk::feet(sq, slot), Vec2::ZERO))
+            .unwrap_or_else(|| (walk_motion::feet(sq, slot), Vec2::ZERO))
     }
 
     /// M87: how far soldier `slot` of `sq` is over a wall at this frame's moment
-    /// ([`m85_walk::Footsteps::climb`]), `None` before the first step.
+    /// ([`walk_motion::Footsteps::climb`]), `None` before the first step.
     pub fn climb(&self, sq: &poz2_sim::Squad, slot: usize) -> Option<f32> {
         self.prev_tick.and_then(|_| self.steps.climb(sq.id, slot, self.alpha))
     }
@@ -526,7 +558,7 @@ impl SimPoseInterpolation {
 }
 
 /// Interpolation alpha for a frame: the accumulator's share of one tick. M85: a match over
-/// the network has one too ([`m85_playout::Playout`]).
+/// the network has one too ([`tick_playout::Playout`]).
 pub fn sim_pose_alpha(accumulator: f32) -> f32 {
     (accumulator / SIM_DT).clamp(0.0, 1.0)
 }
@@ -538,7 +570,7 @@ fn update_sim_pose_alpha(
     sim: Res<SimResource>,
     mut interp: ResMut<SimPoseInterpolation>,
 ) {
-    interp.ordnance_lead = m75_ordnance::ordnance_lead_secs(sim.accumulator);
+    interp.ordnance_lead = ordnance_models::ordnance_lead_secs(sim.accumulator);
     if !interp.valid_for(sim.world.tick) {
         if interp.prev_tick.is_some() {
             interp.reset();
@@ -586,7 +618,7 @@ struct SharedAssets {
     infantry_fallback_mesh: Handle<Mesh>,
     tank_fallback_mesh: Handle<Mesh>,
     /// M71: the retail point models and flags; `None` without an install.
-    point_art: Option<m71_points::PointArt>,
+    point_art: Option<capture_points::PointArt>,
     point_pole_mesh: Handle<Mesh>,
     point_cap_mesh: Handle<Mesh>,
     point_finial_mesh: Handle<Mesh>,
@@ -599,8 +631,8 @@ struct SharedAssets {
     unit_box_mesh: Handle<Mesh>,
     debris_mesh: Handle<Mesh>,
     /// M87: lumps of earth and of broken stone, about 1 m across, to be scaled.
-    clod_meshes: [Handle<Mesh>; m87_fx::LUMPS],
-    stone_meshes: [Handle<Mesh>; m87_fx::LUMPS],
+    clod_meshes: [Handle<Mesh>; debris_fx::LUMPS],
+    stone_meshes: [Handle<Mesh>; debris_fx::LUMPS],
     mat_wall_stone: Handle<StandardMaterial>,
     mat_wall_brick: Handle<StandardMaterial>,
     decal_disc_mesh: Handle<Mesh>,
@@ -644,7 +676,7 @@ struct SharedAssets {
     mat_dirt_clod: Handle<StandardMaterial>,
     /// Thin glowing streak for vehicle MG tracer rounds.
     tracer_mesh: Handle<Mesh>,
-    /// M82: flat-card small-arms effects ([`m55_fx::muzzle_flash_geometry`] and friends):
+    /// M82: flat-card small-arms effects ([`battle_fx::muzzle_flash_geometry`] and friends):
     /// the star muzzle flash, the hair-thin bullet tracer and the spark / dust dart.
     muzzle_star_mesh: Handle<Mesh>,
     bullet_streak_mesh: Handle<Mesh>,
@@ -731,10 +763,10 @@ struct SharedAssets {
 }
 
 impl SharedAssets {
-    fn wall_stone_mat(&self, stone: m87_rubble::WallStone) -> Handle<StandardMaterial> {
+    fn wall_stone_mat(&self, stone: wall_rubble::WallStone) -> Handle<StandardMaterial> {
         match stone {
-            m87_rubble::WallStone::Stone => self.mat_wall_stone.clone(),
-            m87_rubble::WallStone::Brick => self.mat_wall_brick.clone(),
+            wall_rubble::WallStone::Stone => self.mat_wall_stone.clone(),
+            wall_rubble::WallStone::Brick => self.mat_wall_brick.clone(),
         }
     }
 }
@@ -792,9 +824,9 @@ struct CombatVfxState {
     round_launches: HashMap<u32, Option<f32>>,
     /// M85: what every round in the air is, kept a moment after it lands, so its blast is
     /// drawn as that munition.
-    rounds: m85_munitions::RoundMemory,
+    rounds: munitions::RoundMemory,
     /// M85: which blasts are new since the last frame.
-    blasts: m85_munitions::BlastWatch,
+    blasts: munitions::BlastWatch,
     /// Burn decals of incendiary shells, oldest first.
     burn_marks: std::collections::VecDeque<Entity>,
     /// Non-explosive throwables in flight (`GrenadePayload::is_explosive` is false: a
@@ -827,38 +859,6 @@ impl CombatVfxState {
             .wrapping_add(1442695040888963407);
         ((self.rng >> 16) & 0xFFFF) as f32 / 65535.0
     }
-}
-
-/// HUD scale from the window's logical height. 1080p is 1. 4K at 1x is 2.
-/// 4K at 2x OS scaling is already logical 1080, so it stays 1 and is not scaled twice.
-fn compute_responsive_ui_scale(logical_height: f32) -> f32 {
-    (logical_height / 1080.0).clamp(0.85, 2.0)
-}
-
-fn sync_responsive_ui_scale(
-    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
-    options: Option<Res<GameOptions>>,
-    mut ui_scale: ResMut<UiScale>,
-) {
-    let Ok(win) = windows.get_single() else {
-        return;
-    };
-    // Retail "HUD Scale" multiplies the resolution-responsive scale.
-    let hud_scale = options.as_deref().map_or(1.0, |o| o.hud_scale);
-    let target = hud_scaled_ui_scale(compute_responsive_ui_scale(win.height()), hud_scale);
-    if (ui_scale.0 - target).abs() > 0.01 {
-        ui_scale.0 = target;
-    }
-}
-
-/// The responsive UI scale times the retail "HUD Scale" option (`0.85..=1.15`).
-pub fn hud_scaled_ui_scale(responsive: f32, hud_scale: f32) -> f32 {
-    let hud = if hud_scale.is_finite() {
-        hud_scale.clamp(GameOptions::HUD_SCALE_MIN, GameOptions::HUD_SCALE_MAX)
-    } else {
-        1.0
-    };
-    responsive * hud
 }
 
 /// Push changed options into the engine: the "Show Player Color" palette every colour
@@ -1595,7 +1595,7 @@ struct Casualty {
     art_kind: UnitArtKind,
     explosive: bool,
     /// M85: how he was last drawn, when he was.
-    man: Option<m85_fallen::FallenMan>,
+    man: Option<fallen_soldiers::FallenMan>,
 }
 
 /// A body and its blood lie this far (m) over the ground.
@@ -1608,7 +1608,7 @@ struct PrevSquadSnapshot {
     yaw: f32,
     role: SquadRole,
     art_kind: UnitArtKind,
-    /// Where each soldier stood, from the middle of the squad ([`m85_fallen::places`]).
+    /// Where each soldier stood, from the middle of the squad ([`fallen_soldiers::places`]).
     places: Vec<Vec2>,
     /// The body of each ([`member_art_kind`]).
     bodies: Vec<UnitArtKind>,
@@ -1679,7 +1679,7 @@ struct GrenadeVisual {
     /// man's), fixed when it first appears: all of a volley's grenades appear together.
     volley_rank: Option<usize>,
     /// M85: the flight of a mortar bomb, shell or rocket; `None` for a thrown thing.
-    plan: Option<m85_flight::RoundPlan>,
+    plan: Option<ordnance_flight::RoundPlan>,
 }
 
 /// M58 R8 (BUG-154): whether `payload` is a hand-thrown grenade a volley may carry.
@@ -1692,7 +1692,7 @@ fn is_hand_volley_payload(payload: poz2_sim::GrenadePayload) -> bool {
 /// A retail `squad_caster all_entities` assault (Assault Guards, Assault Grenadiers, OKW
 /// Infiltration, the Conscript AT-grenade assault) throws one grenade per man: the sim
 /// clones the first man's grenade for every other man, same squad and release point,
-/// [`poz2_sim::m58::VOLLEY_STAGGER_SECS`] apart, so they rank by id. `None` for a lone throw.
+/// [`poz2_sim::abilities::grenade_volleys::VOLLEY_STAGGER_SECS`] apart, so they rank by id. `None` for a lone throw.
 pub(crate) fn grenade_volley_rank(grenades: &[poz2_sim::ActiveGrenade], g: &poz2_sim::ActiveGrenade) -> Option<(usize, usize)> {
     let squad = g.source_squad?;
     if g.source_mortar || !is_hand_volley_payload(g.payload) {
@@ -1725,7 +1725,7 @@ pub(crate) fn volley_thrower_slot(sq: &poz2_sim::Squad, rank: usize) -> Option<u
 
 /// M58 R8: volley grenade `g` as the `rank`-th man throws it: out of his own hand (his
 /// formation slot off the squad centre the sim releases every grenade from) and
-/// `rank` x [`poz2_sim::m58::VOLLEY_STAGGER_SECS`] after the first man's. The sim's extra
+/// `rank` x [`poz2_sim::abilities::grenade_volleys::VOLLEY_STAGGER_SECS`] after the first man's. The sim's extra
 /// fuse is that stagger, so taking it back restores the hand grenade's retail timing.
 /// The flag is true while the man still holds it (draw nothing in the air yet).
 pub(crate) fn volley_grenade_in_hand(
@@ -1741,7 +1741,7 @@ pub(crate) fn volley_grenade_in_hand(
         out.start_x += ox;
         out.start_z += oz;
     }
-    let delay = poz2_sim::m58::VOLLEY_STAGGER_SECS * rank as f32;
+    let delay = poz2_sim::abilities::grenade_volleys::VOLLEY_STAGGER_SECS * rank as f32;
     out.fuse_total = (g.fuse_total - delay).max(0.05);
     let waiting = g.fuse_remaining > out.fuse_total + 1.0e-4;
     out.fuse_remaining = g.fuse_remaining.min(out.fuse_total);
@@ -1862,6 +1862,8 @@ struct SquadVisual {
     pitch_offset: f32,
     pitch_vel: f32,
     last_cannon_tick: u64,
+    /// What struck or fired from the hull still rocks it.
+    rock: tank_recoil::HullRock,
 }
 
 #[derive(Component)]
@@ -2004,7 +2006,7 @@ fn wreck_shows_part(lib: &UnitRenderLibrary, kind: UnitArtKind, retail_squad: &s
         return true;
     };
     let mut stock = poz2_sim::SquadVisualStates::default();
-    m70_vehicles::add_spawn_variant_states(retail_squad, &mut stock.animator_states);
+    vehicle_meshes::add_spawn_variant_states(retail_squad, &mut stock.animator_states);
     toggle.visible(&units::ToggleCtx {
         vs: &stock,
         profile: None,
@@ -2166,7 +2168,7 @@ fn squad_art_kind(world: &SimWorld, sq: &poz2_sim::Squad) -> UnitArtKind {
 
 /// Whether a shot's weapon stem (cut at `WEAPON_STEM_MAX` bytes) names `full`.
 fn shot_stem_names(full: &str, shot: &str) -> bool {
-    !shot.is_empty() && (full == shot || (shot.len() >= poz2_sim::m36::WEAPON_STEM_MAX && full.starts_with(shot)))
+    !shot.is_empty() && (full == shot || (shot.len() >= poz2_sim::combat::weapon_stem::WEAPON_STEM_MAX && full.starts_with(shot)))
 }
 
 /// Mount of the vehicle MG that fired `shot`: a secondary weapon by its stem, or the
@@ -2194,7 +2196,7 @@ fn vehicle_pintle_muzzle(
     ground_y: f32,
     lib: Option<&UnitRenderLibrary>,
 ) -> Vec3 {
-    let rel = casemate_relative_yaw(sq.facing_yaw, sq.turret_yaw, poz2_sim::m26::vehicle_casemate_half_arc_rad(sq));
+    let rel = casemate_relative_yaw(sq.facing_yaw, sq.turret_yaw, poz2_sim::vehicles::vehicle_facing::vehicle_casemate_half_arc_rad(sq));
     let want = poz2_sim::PintleVisualKind::from_weapon_stem(stem);
     let muzzles = lib.and_then(|l| l.pintle_muzzles.get(&squad_art_kind(world, sq)));
     if let Some(m) = muzzles.and_then(|ms| ms.iter().find(|m| Some(m.kind) == want).or_else(|| ms.first())) {
@@ -2344,7 +2346,7 @@ struct HmgGunVisual {
 }
 
 /// M68 BUG-260: an AT gun drawn as a carriage plus a traversing barrel and shield
-/// ([`m68_lane_c::split_towed_gun_traverse`]): its [`HmgGunVisual`] node turns with the
+/// ([`at_gun::split_towed_gun_traverse`]): its [`HmgGunVisual`] node turns with the
 /// carriage only, and [`AtGunRigPivot`]s swing the barrel and lift the trails.
 #[derive(Component)]
 struct AtGunSplitRig;
@@ -2951,15 +2953,15 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     // M68 BUG-252: a full Latin-1 font replaces Bevy's FiraMono subset, which drew
     // `K\u{fc}belwagen` with a tofu box. M71: the faces embedded in the retail UI movie
     // (PT Sans, PT Serif Bold, Special Elite), then the loose Trebuchet MS, then a system font.
-    let faces = m71_typography::RetailFaces::from_vfs(&vfs);
-    let hud_style = m70_hud::HudStylePlugin::with_faces(&faces, &vfs);
+    let faces = typography::RetailFaces::from_vfs(&vfs);
+    let hud_style = hud_panels::HudStylePlugin::with_faces(&faces, &vfs);
     memory_budget::note("the match and its icons were read");
-    let typography = m71_typography::TypographyPlugin { typewriter: faces.typewriter };
+    let typography = typography::TypographyPlugin { typewriter: faces.typewriter };
     let ui_font = match faces.body {
-        Some(bytes) => m68_lane_c::UiFontChoice { bytes: Some(bytes), source: m68_lane_c::UiFontSource::Retail },
-        None => m68_lane_c::load_ui_font(Some(&vfs)),
+        Some(bytes) => ui_font::UiFontChoice { bytes: Some(bytes), source: ui_font::UiFontSource::Retail },
+        None => ui_font::load_ui_font(Some(&vfs)),
     };
-    let chrome = m71_ui_chrome::UiChromePlugin::new(Some(&vfs));
+    let chrome = ui_chrome::UiChromePlugin::new(Some(&vfs));
     slog!("UI font: {:?}", ui_font.source);
     let mut app = App::new();
     app.add_plugins(
@@ -3001,7 +3003,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     .add_plugins(seated::SeatedPlugin)
     // M85: the worn ground retail lays under every base and emplacement.
     .add_plugins(ground_stamps::GroundStampsPlugin)
-    .add_plugins(m87_sheets::GroundSheetsPlugin)
+    .add_plugins(ground_sheets::GroundSheetsPlugin)
     .add_plugins(structure_looks::StructureLooksPlugin)
     // M85: structures are built stage by stage, as retail builds them.
     .add_plugins(construction::ConstructionPlugin)
@@ -3009,7 +3011,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     // M85: the machine-gun nests are manned.
     .add_plugins(gunners::GunnersPlugin)
     // M85: what comes down by parachute hangs on it.
-    .add_plugins(m85_drops::DropsPlugin)
+    .add_plugins(air_drops::DropsPlugin)
     // Milestone 27 Lane B: retail sky dome, environment-cubemap ambient, soldier fill
     // light and post-processing (`sky_ibl.rs`).
     .add_plugins(sky_ibl::SkyIblPlugin)
@@ -3017,12 +3019,13 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     // Milestone 26 Lane B HUD (minimap actions, Detonate buttons, VP polish) and the
     // retail cursors.
     .add_plugins((gui::M26HudPlugin, gui::cursor::RetailCursorPlugin))
-    .add_plugins(m68_lane_c::UiFontPlugin { choice: ui_font })
+    .add_plugins(ui_font::UiFontPlugin { choice: ui_font })
     .add_plugins((hud_style, typography, chrome))
     // M83: hidden UI screens (lobby, post-game, option sheets) leave the per-frame UI passes.
     .add_plugins(ui_park::UiParkPlugin)
     .init_resource::<TerrainCraterDeform>()
     .insert_resource(DirectionalLightShadowMap { size: 2048 })
+    .add_plugins(graphics_presets::GraphicsPresetsPlugin { limit_frames: !capture_mode && args.fps_bench.is_none() })
     .insert_resource(ClearColor(Color::srgb(0.24, 0.28, 0.34)))
     .insert_resource(AmbientLight {
         color: Color::srgb(0.72, 0.76, 0.84),
@@ -3039,7 +3042,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     .insert_resource(KeybindConfig::load_or_default())
     .insert_resource(CorpseTracker::default())
     .insert_resource(CombatVfxState::default())
-    .init_resource::<m85_callins::CallSignals>()
+    .init_resource::<call_in_smoke::CallSignals>()
     .init_resource::<BuildingFireVfx>()
     .init_resource::<lobby::ReplayPlaybackState>()
     .init_resource::<ReplaySnapshotCache>()
@@ -3077,7 +3080,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     .init_resource::<MapAtmosphere>()
     .init_resource::<SimPoseInterpolation>()
     .init_resource::<DrawnSoldierSpots>()
-    .init_resource::<m85_fallen::Fallen>()
+    .init_resource::<fallen_soldiers::Fallen>()
     .insert_resource(AudioDirector::default())
     .insert_resource(preloaded_props)
     .insert_resource(preloaded_units)
@@ -3104,9 +3107,9 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
         (
             setup_scene,
             setup_retail_set_piece_assets,
-            m55_fx::setup_explosion_fx_assets,
-            m55_fx::setup_building_fire_fx_assets,
-            m70_reticle::setup_reticle_assets,
+            battle_fx::setup_explosion_fx_assets,
+            battle_fx::setup_building_fire_fx_assets,
+            reticle::setup_reticle_assets,
         )
             .chain(),
     )
@@ -3114,7 +3117,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     // moves them, before transforms propagate.
     .init_resource::<ReticleCanvas>()
     // M70: upload the targeting sprites every aim system of this frame drew.
-    .add_systems(PostUpdate, m70_reticle::flush_reticle_canvas)
+    .add_systems(PostUpdate, reticle::flush_reticle_canvas)
     .add_systems(
         PostUpdate,
         face_billboards_to_camera.before(bevy::transform::TransformSystem::TransformPropagate),
@@ -3123,7 +3126,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
         Update,
         (
             (
-                sync_responsive_ui_scale,
+                (sync_responsive_ui_scale, sync_minimap_size),
                 handle_lobby_ui_and_network,
                 sync_lobby_launch_and_chat,
                 handle_sim_controls,
@@ -3173,7 +3176,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
             )
                 .chain(),
             (
-                (m85_walk::keep_bodies_with_their_men, sync_squad_visuals).chain(),
+                (walk_motion::keep_bodies_with_their_men, tank_recoil::rock_struck_hulls, sync_squad_visuals).chain(),
                 sync_buildings_and_destruction,
                 sync_hq_husks,
                 sync_field_defenses,
@@ -3182,9 +3185,9 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
                 sync_corpses_and_gore,
                 animate_soldier_skeletons,
                 sync_combat_vfx,
-                (sync_sim_wrecks_and_craters, m70b::sync_crush_bursts, m87_rubble::crumble_walls).chain(),
+                (sync_sim_wrecks_and_craters, crush_debris::sync_crush_bursts, wall_rubble::crumble_walls).chain(),
                 dig_shell_craters_into_terrain,
-                m85_drops::sync_crates,
+                air_drops::sync_crates,
                 sync_building_attendants,
                 animate_attendant_skeletons,
                 sync_building_rubble,
@@ -3196,10 +3199,10 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
             )
                 .chain(),
             (
-                (sync_point_beacons, m71_points::sync_retail_flags),
+                (sync_point_beacons, capture_points::sync_retail_flags),
                 retire_map_props_on_capture_points,
                 sync_point_capture_badges,
-                sync_placement_ghost,
+                (input::set_up_arrived_sws_trucks, sync_placement_ghost).chain(),
                 draw_tactical_gizmos,
                 draw_tactical_pings,
                 minimap::update_m41_tactical_overlays,
@@ -3210,6 +3213,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
                     sync_overhead_health_bars,
                     sync_overhead_selection_frames,
                     sync_overhead_capture_badges,
+                    buff_indicators::sync_buff_indicators,
                 )
                     .chain(),
                 sync_grenade_fuse_decorators,
@@ -3220,13 +3224,13 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
                 update_hud,
                 update_game_audio,
                 run_capture_suite,
-                m71_ui_capture::run_ui_capture,
+                ui_capture::run_ui_capture,
             )
                 .chain(),
             (
-                m85_callins::sync_call_signals,
+                call_in_smoke::sync_call_signals,
                 sync_building_fire_progression,
-                m55_fx::animate_building_fire_sprites,
+                battle_fx::animate_building_fire_sprites,
                 sync_ice_sheet_mesh,
                 animate_volumetric_puffs,
                 sync_base_perimeters,
@@ -3270,23 +3274,23 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
             .after(handle_lobby_ui_and_network),
     );
     // Milestone 72: the lobby's ping chip and its join / Ready / match-start chimes.
-    app.init_resource::<m72_net_status::NetStatus>();
+    app.init_resource::<net_status::NetStatus>();
     app.add_systems(
         Update,
-        (m72_net_status::track_net_status, m72_net_status::sync_ping_chip)
+        (net_status::track_net_status, net_status::sync_ping_chip)
             .chain()
             .after(handle_lobby_ui_and_network)
             .before(sync_lobby_launch_and_chat),
     );
     // Milestone 78: P2P room codes, Browse Matches, Automatch and rank badges.
-    app.init_resource::<lobby::m78_online::OnlineState>();
+    app.init_resource::<lobby::online::OnlineState>();
     app.add_systems(
         Update,
         (
-            lobby::m78_online::handle_online_buttons,
-            lobby::m78_online::poll_online,
-            lobby::m78_online::sync_online_ui,
-            lobby::m78_online::reveal_online_room,
+            lobby::online::handle_online_buttons,
+            lobby::online::poll_online,
+            lobby::online::sync_online_ui,
+            lobby::online::reveal_online_room,
         )
             .chain()
             .after(handle_lobby_ui_and_network)
@@ -3316,6 +3320,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     app.add_systems(Update, gui::sync_commander_preview_card.after(update_commander_hud));
     // M68 BUG-260: split AT guns traverse only their barrel and lift their trails.
     app.add_systems(Update, sync_at_gun_rig.after(sync_squad_visuals));
+    app.add_systems(Update, team_weapon_rig::sync_shouldered_guns.after(sync_squad_visuals));
     // Milestone 47d: merged Conscripts keep the Conscript body until their slot is reinforced.
     app.add_systems(
         Update,
@@ -3325,18 +3330,18 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     );
     // Milestone 55 Lane B2: retail explosion and munition sprites, rocket smoke trails,
     // directional air strikes, and the camera shake of the heaviest blasts.
-    app.init_resource::<m55_fx::CameraShake>();
+    app.init_resource::<battle_fx::CameraShake>();
     // M85: what the planes of a call have to clear.
-    app.init_resource::<m85_planes::Skyline>();
-    app.add_systems(Update, m85_planes::raise_skyline.before(m55_fx::sync_directional_strikes));
+    app.init_resource::<aircraft_flight::Skyline>();
+    app.add_systems(Update, aircraft_flight::raise_skyline.before(battle_fx::sync_directional_strikes));
     app.add_systems(
         Update,
         (
-            m55_fx::sync_directional_strikes,
-            m55_fx::sync_loiter_strikes,
-            m55_fx::animate_tank_destruction,
-            m55_fx::emit_rocket_trails,
-            m55_fx::animate_explosion_fx_sprites,
+            battle_fx::sync_directional_strikes,
+            battle_fx::sync_loiter_strikes,
+            battle_fx::animate_tank_destruction,
+            battle_fx::emit_rocket_trails,
+            battle_fx::animate_explosion_fx_sprites,
         )
             .chain()
             .after(sync_combat_vfx)
@@ -3356,10 +3361,10 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
             .after(sync_squad_visuals)
             .after(sync_radio_beacons),
     );
-    app.add_systems(First, m55_fx::undo_camera_shake);
+    app.add_systems(First, battle_fx::undo_camera_shake);
     app.add_systems(
         PostUpdate,
-        m55_fx::apply_camera_shake.before(bevy::transform::TransformSystem::TransformPropagate),
+        battle_fx::apply_camera_shake.before(bevy::transform::TransformSystem::TransformPropagate),
     );
     // Milestone 27 Lane B combat VFX: shell trails and damaged-vehicle engine smoke.
     app.add_systems(
@@ -3372,7 +3377,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     // M85: propaganda shells, their leaflets and called-in screens.
     app.add_systems(
         Update,
-        (m85_leaflets::sync_loose_shells, m85_leaflets::flutter_leaflets, m85_recon::sync_recon_calls)
+        (leaflets::sync_loose_shells, leaflets::flutter_leaflets, recon_planes::sync_recon_calls)
             .chain()
             .after(sync_fire_grenades_and_drops)
             .before(animate_volumetric_puffs),
@@ -3410,16 +3415,22 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     // M75b: Lane A's M75 hooks on the client: the attack-stance chip (after the command card
     // resets `ui_pointer_busy`, before world input), the default stance from Options, and
     // the smoke canisters in flight.
-    app.add_systems(Startup, m75b::spawn_attack_stance_chip).add_systems(
+    app.add_systems(Startup, attack_stance::spawn_attack_stance_chip).add_systems(
         Update,
         (
-            m75b::handle_attack_stance_chip
+            attack_stance::handle_attack_stance_chip
                 .after(gui::handle_command_gui_clicks)
                 .before(handle_player_rts_input),
-            m75b::sync_attack_stance_option.after(sync_auto_vault_option),
-            m75b::sync_smoke_throw_visuals.after(sync_fire_grenades_and_drops),
+            attack_stance::sync_attack_stance_option.after(sync_auto_vault_option),
+            smoke_canisters::sync_smoke_throw_visuals.after(sync_fire_grenades_and_drops),
         ),
     );
+    // The caster overlay, the Players tab and the scorecard's timelines.
+    app.add_plugins((
+        observer_hud::ObserverHudPlugin,
+        player_loadouts_tab::PlayerLoadoutsPlugin,
+        scorecard_graphs::ScorecardGraphsPlugin,
+    ));
     // Modern QoL: the helper defaults and client options, the tags of the helpers on the
     // command card and roster, and the unit bar's place.
     app.add_systems(
@@ -3483,7 +3494,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     app.insert_resource(updater);
     updater::add_updater_systems(&mut app);
     if let Some(out_dir) = args.capture_ui {
-        app.insert_resource(m71_ui_capture::UiCapture::new(out_dir));
+        app.insert_resource(ui_capture::UiCapture::new(out_dir));
     }
     if let Some(out_dir) = capture_out_dir {
         slog!(
@@ -3899,8 +3910,10 @@ fn setup_scene(
     (mut terrain_mats, mut wall_mats): (ResMut<Assets<Coh2TerrainMaterial>>, ResMut<Assets<house_walls::HouseWallMaterial>>),
     (mut images, upload): (ResMut<Assets<Image>>, texture_upload::TextureUpload),
     mut inv_bindposes: ResMut<Assets<SkinnedMeshInverseBindposes>>,
-    mut audio_sources: ResMut<Assets<AudioSource>>,
+    (mut audio_sources, options): (ResMut<Assets<AudioSource>>, Option<Res<GameOptions>>),
 ) {
+    // The ground keeps its full sheets: one picture covers the whole map.
+    let max_px = graphics_presets::profile_of(options.as_deref()).texture_px;
     let map = sim.world.map();
 
     // 1. Real .sgb 3D terrain mesh with GPU 512² multi-layer PBR shader + road splines & ground decals
@@ -4009,7 +4022,7 @@ fn setup_scene(
         &mut meshes,
         &mut materials,
         &mut wall_mats,
-        &mut upload.to_card(&mut images),
+        &mut CappedTextures { inner: upload.to_card(&mut images), max_px },
     );
     memory_budget::note("the map's props");
     println!("Spawned {spawned_count} real CoH2 3D world objects across {bp_count} blueprints.");
@@ -4019,7 +4032,7 @@ fn setup_scene(
         &mut preloaded_units,
         &mut meshes,
         &mut materials,
-        &mut upload.to_card(&mut images),
+        &mut CappedTextures { inner: upload.to_card(&mut images), max_px },
         &mut inv_bindposes,
     );
     memory_budget::note("the armies");
@@ -4098,17 +4111,17 @@ fn setup_scene(
         fx_assets.sprite_sources[3]
     );
     // M68 BUG-266: smooth retail munition meshes instead of boxes and cylinders.
-    let munitions = m68_lane_c::build_munition_meshes(Some(&vfs_res.vfs));
+    let munitions = munition_meshes::build_munition_meshes(Some(&vfs_res.vfs));
     info!("M68 munition meshes: {} of 2 shells retail", munitions.retail);
     // M75 (BUG-415): retail textured grenade, mortar-bomb and rocket bodies at true size.
-    let ordnance_art = m75_ordnance::OrdnanceArt::load(&vfs_res.vfs, &mut meshes, &mut materials, &mut images);
+    let ordnance_art = ordnance_models::OrdnanceArt::load(&vfs_res.vfs, &mut meshes, &mut materials, &mut images);
     info!(
         "M75 ordnance bodies: {} of {} retail",
         ordnance_art.parts.len(),
-        m75_ordnance::OrdnanceModel::ALL.len()
+        ordnance_models::OrdnanceModel::ALL.len()
     );
     commands.insert_resource(ordnance_art);
-    let point_art = m71_points::PointArt::load(&vfs_res.vfs, &mut meshes, &mut materials, &mut images);
+    let point_art = capture_points::PointArt::load(&vfs_res.vfs, &mut meshes, &mut materials, &mut images);
     info!("M71 capture points: retail models {}", if point_art.is_some() { "loaded" } else { "missing, procedural flags" });
     let shared = SharedAssets {
         point_art,
@@ -4116,7 +4129,7 @@ fn setup_scene(
         munition_heavy_shell_mesh: meshes.add(munitions.heavy_shell),
         munition_mortar_mesh: meshes.add(munitions.mortar_shell),
         munition_rocket_mesh: meshes.add(munitions.rocket),
-        munition_bomb_mesh: meshes.add(m85_rounds::aircraft_bomb_mesh(m85_rounds::DRAWN_BOMB_LEN_M)),
+        munition_bomb_mesh: meshes.add(rounds_in_flight::aircraft_bomb_mesh(rounds_in_flight::DRAWN_BOMB_LEN_M)),
         mat_round_glow: materials.add(StandardMaterial {
             base_color: Color::srgb(1.0, 0.78, 0.42),
             emissive: LinearRgba::rgb(7.5, 3.9, 1.1),
@@ -4124,8 +4137,8 @@ fn setup_scene(
             alpha_mode: AlphaMode::Add,
             ..default()
         }),
-        mat_munition_steel: materials.add(m68_lane_c::munition_steel_material()),
-        mat_artillery_shell: materials.add(m68_lane_c::artillery_shell_material()),
+        mat_munition_steel: materials.add(munition_meshes::munition_steel_material()),
+        mat_artillery_shell: materials.add(munition_meshes::artillery_shell_material()),
         infantry_fallback_mesh: meshes.add(Capsule3d::new(0.65, 1.5)),
         tank_fallback_mesh: meshes.add(Cuboid::new(3.8, 2.0, 5.8)),
         point_pole_mesh: meshes.add(ConicalFrustum {
@@ -4151,10 +4164,10 @@ fn setup_scene(
         crate_mesh: meshes.add(Cuboid::new(1.5, 1.1, 1.2)),
         unit_box_mesh: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
         debris_mesh: meshes.add(Cuboid::new(0.45, 0.18, 0.22)),
-        clod_meshes: std::array::from_fn(|k| meshes.add(m87_fx::clod_mesh(k))),
-        stone_meshes: std::array::from_fn(|k| meshes.add(m87_fx::stone_mesh(k))),
-        mat_wall_stone: materials.add(m87_fx::grained_material(images.add(m87_fx::grain_image(7)), [0.44, 0.42, 0.38], 0.92)),
-        mat_wall_brick: materials.add(m87_fx::grained_material(images.add(m87_fx::grain_image(9)), [0.42, 0.27, 0.20], 0.92)),
+        clod_meshes: std::array::from_fn(|k| meshes.add(debris_fx::clod_mesh(k))),
+        stone_meshes: std::array::from_fn(|k| meshes.add(debris_fx::stone_mesh(k))),
+        mat_wall_stone: materials.add(debris_fx::grained_material(images.add(debris_fx::grain_image(7)), [0.44, 0.42, 0.38], 0.92)),
+        mat_wall_brick: materials.add(debris_fx::grained_material(images.add(debris_fx::grain_image(9)), [0.42, 0.27, 0.20], 0.92)),
         decal_disc_mesh: meshes.add(Plane3d::default().mesh().size(2.4, 2.4)),
         mat_blue: materials.add(StandardMaterial {
             base_color: Color::srgb(0.18, 0.44, 0.76),
@@ -4310,15 +4323,15 @@ fn setup_scene(
             0.22,
             fx_assets.texture_for(SmokeSprite::Dust),
         )),
-        mat_dirt_clod: materials.add(m87_fx::grained_material(
-            images.add(m87_fx::grain_image(3)),
+        mat_dirt_clod: materials.add(debris_fx::grained_material(
+            images.add(debris_fx::grain_image(3)),
             [0.24, 0.19, 0.13],
             1.0,
         )),
         tracer_mesh: meshes.add(Cuboid::new(0.07, 0.07, 1.0)),
-        muzzle_star_mesh: meshes.add(m55_fx::muzzle_flash_geometry().into_mesh()),
-        bullet_streak_mesh: meshes.add(m55_fx::bullet_streak_geometry().into_mesh()),
-        spark_streak_mesh: meshes.add(m55_fx::spark_streak_geometry().into_mesh()),
+        muzzle_star_mesh: meshes.add(battle_fx::muzzle_flash_geometry().into_mesh()),
+        bullet_streak_mesh: meshes.add(battle_fx::bullet_streak_geometry().into_mesh()),
+        spark_streak_mesh: meshes.add(battle_fx::spark_streak_geometry().into_mesh()),
         // Unlit and brighter than white, so the cards bloom; the mesh's vertex colours
         // shade them from the white-hot root to a rim that fades out.
         mat_muzzle_star: materials.add(fx_card_material(LinearRgba::rgb(3.4, 2.9, 1.9), AlphaMode::Blend)),
@@ -4397,7 +4410,7 @@ fn setup_scene(
         smoke_palette: SmokePalette::build_billboards(&mut materials, &fx_assets),
         smoke_palette_flat: SmokePalette::build(&mut materials),
         fx: fx_assets.clone(),
-        leaflet_mesh: meshes.add(m85_leaflets::leaflet_mesh()),
+        leaflet_mesh: meshes.add(leaflets::leaflet_mesh()),
         mat_leaflet: materials.add(StandardMaterial {
             base_color: Color::srgb(0.90, 0.87, 0.77),
             perceptual_roughness: 0.94,
@@ -4406,8 +4419,8 @@ fn setup_scene(
             double_sided: true,
             ..default()
         }),
-        signal_canister_meshes: [m85_callins::SignalTone::Red, m85_callins::SignalTone::Green]
-            .map(|tone| meshes.add(m85_callins::signal_canister_mesh(tone))),
+        signal_canister_meshes: [call_in_smoke::SignalTone::Red, call_in_smoke::SignalTone::Green]
+            .map(|tone| meshes.add(call_in_smoke::signal_canister_mesh(tone))),
         mat_flare_core: materials.add(StandardMaterial {
             base_color: Color::srgba(1.0, 0.30, 0.22, 0.95),
             emissive: LinearRgba::rgb(9.0, 0.9, 0.5),
@@ -4767,13 +4780,15 @@ pub(crate) struct DrawnSoldierSpots(pub HashMap<(SquadId, usize), (Vec3, f32)>);
 /// Per-soldier walk state and each squad's remembered combat aim point.
 #[derive(Default)]
 struct SoldierWalkState {
-    walkers: HashMap<Entity, m85_walk::Walker>,
+    walkers: HashMap<Entity, walk_motion::Walker>,
     /// `squad -> (what it aims at, seconds the memory still lasts)`.
     aim: HashMap<SquadId, (CombatAim, f32)>,
     /// Cover seats of each squad settled in cover, latched in world space (BUG-077).
     cover: HashMap<SquadId, CoverLatch>,
     /// M85: each crew's gun on its way with it.
-    guns: HashMap<SquadId, m85_walk::GunGlide>,
+    guns: HashMap<SquadId, walk_motion::GunGlide>,
+    /// How each crew's gun stands on the slope under it.
+    stances: HashMap<SquadId, team_weapon_rig::GunStance>,
     /// M85: where the men of a squad in cover find some ([`member_cover_snap`]).
     solves: HashMap<SquadId, CoverSolve>,
 }
@@ -4867,7 +4882,7 @@ fn latched_cover_seat(
     latch.seats.iter().find(|s| s.0 == *name).map(|&(_, at, face)| (at, face))
 }
 
-/// The names of `sq`'s men (M85, [`m85_walk::Footsteps`]), or their places in the list while
+/// The names of `sq`'s men (M85, [`walk_motion::Footsteps`]), or their places in the list while
 /// nobody has been named.
 fn men_named(interp: &SimPoseInterpolation, sq: &poz2_sim::Squad) -> Vec<u32> {
     let names: Vec<u32> = interp.steps.names(sq.id).collect();
@@ -5097,10 +5112,10 @@ fn squad_combat_aim(world: &SimWorld, sq: &poz2_sim::Squad) -> Option<CombatAim>
 /// or 57mm (table ±40°, sim ±30°) swung its barrel past the edge of its own `V`, and a
 /// PaK 43 (table ±20°) stopped short of the target the sim was hitting at ±30°.
 /// M58 R7 (BUG-149): radius (m) of a crew weapon's inner dead-zone ring: its primary
-/// weapon's retail `weapon_bag/range/min` (`poz2_sim::m58::primary_min_range`: 25 m
+/// weapon's retail `weapon_bag/range/min` (`poz2_sim::squads::retail_roster_tables::primary_min_range`: 25 m
 /// mortars, 40 m pack howitzers and the leIG 18), or `None` when it has none worth a ring.
 pub(crate) fn crew_min_range_ring(sq: &poz2_sim::Squad) -> Option<f32> {
-    let min = poz2_sim::m58::primary_min_range(poz2_sim::m58::fire_rule(&sq.retail_squad, &sq.weapon), &sq.weapon);
+    let min = poz2_sim::squads::retail_roster_tables::primary_min_range(poz2_sim::squads::retail_roster_tables::fire_rule(&sq.retail_squad, &sq.weapon), &sq.weapon);
     (min > 1.0).then_some(min)
 }
 
@@ -5109,7 +5124,7 @@ pub(crate) fn crew_min_range_ring(sq: &poz2_sim::Squad) -> Option<f32> {
 /// Katyusha, Panzerwerfer, Wurfrahmen, Calliope, Land Mattress, Sturmtiger and the AVRE's
 /// petard). Such a gun shoots only its ordered barrage.
 pub(crate) fn primary_holds_fire(sq: &poz2_sim::Squad) -> bool {
-    poz2_sim::m58::primary_holds_auto_fire(sq.role, poz2_sim::m58::fire_rule(&sq.retail_squad, &sq.weapon))
+    poz2_sim::squads::retail_roster_tables::primary_holds_auto_fire(sq.role, poz2_sim::squads::retail_roster_tables::fire_rule(&sq.retail_squad, &sq.weapon))
 }
 
 /// M58 R6: a hold-fire gun with no barrage under way rests at its idle pose: no barrel
@@ -5159,6 +5174,40 @@ fn team_weapon_gun_forward(sq: &poz2_sim::Squad, carrying: bool) -> f32 {
     }
 }
 
+/// How big `sq`'s crew weapon `kind` is drawn. A machine gun is drawn at its retail size, so
+/// that the kneeling or prone gunner's hands meet its grips (BUG-296).
+fn crew_gun_scale(sq: &poz2_sim::Squad, kind: UnitArtKind) -> f32 {
+    if sq.role == SquadRole::AtGun {
+        1.05
+    } else if sq.weapon.is_mortar {
+        1.15
+    } else if units::hmg_barrel(kind).is_some() {
+        1.0
+    } else {
+        1.20
+    }
+}
+
+/// What a base defence covers.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum BaseDefenseField {
+    /// Everything within this range (m): the OKW's 20 mm Flak 38 turns all the way round.
+    AllRound(f32),
+    /// Range (m) and half the arc (rad) of a gun in a loophole.
+    Arc(f32, f32),
+}
+
+/// The field of fire of the base defences of `faction`.
+fn base_defense_field(faction: Faction) -> BaseDefenseField {
+    use poz2_sim::BaseDefenseKind as D;
+    let defense = D::for_faction(faction);
+    match defense {
+        D::OkwFlakEmplacement => BaseDefenseField::AllRound(defense.range_m()),
+        D::MgBunker => BaseDefenseField::Arc(defense.range_m(), poz2_sim::BASE_BUNKER_HALF_ARC_RAD),
+        D::UsM2hbNest => BaseDefenseField::Arc(defense.range_m(), poz2_sim::US_BASE_MG_HALF_ARC_RAD),
+    }
+}
+
 /// Whether a crew weapon is being carried (packed, moving or retreating) rather than set up.
 ///
 /// BUG-296: a machine gun stands on its mount from the second half of its setup, when its
@@ -5180,12 +5229,12 @@ fn at_gun_being_pushed(sq: &poz2_sim::Squad) -> bool {
 /// carriage on the (interpolated) carriage heading, only the barrel traversed inside the
 /// firing cone, trails lifted 14 deg while tearing down or pushed and dropped while setting
 /// up. An idle hold-fire gun keeps its barrel centred (M58 R6).
-fn at_gun_pose(world: &SimWorld, sq: &poz2_sim::Squad, iyaw: f32, iturret: f32) -> m68_lane_c::AtGunVisualPose {
-    let hint = m68_lane_c::at_gun_motion_hint(world, sq).map(|h| {
+fn at_gun_pose(world: &SimWorld, sq: &poz2_sim::Squad, iyaw: f32, iturret: f32) -> at_gun::AtGunVisualPose {
+    let hint = at_gun::at_gun_motion_hint(world, sq).map(|h| {
         let h = h.rebased(iyaw);
-        if holds_fire_idle(world, sq) { m68_lane_c::AtGunMotionHint { barrel_yaw: h.carriage_yaw, ..h } } else { h }
+        if holds_fire_idle(world, sq) { at_gun::AtGunMotionHint { barrel_yaw: h.carriage_yaw, ..h } } else { h }
     });
-    m68_lane_c::at_gun_visual_pose(
+    at_gun::at_gun_visual_pose(
         iyaw,
         crew_gun_traverse(world, sq, iyaw, iturret),
         at_gun_being_pushed(sq),
@@ -5250,7 +5299,7 @@ fn sync_at_gun_rig(
         let (_, _, iyaw, iturret) = interp.squad_pose(sq);
         let pose = at_gun_pose(&sim.world, sq, iyaw, iturret);
         let (target, rate) = match joint.joint {
-            AtGunRigJoint::TrailLift => (m68_lane_c::trail_lift_rotation(pose.trail_lift), 0.12),
+            AtGunRigJoint::TrailLift => (at_gun::trail_lift_rotation(pose.trail_lift), 0.12),
             AtGunRigJoint::Traverse => (Quat::from_rotation_y(pose.barrel_rel_yaw), 0.30),
         };
         tf.rotation = tf.rotation.slerp(target, frame_rate_blend(rate, dt));
@@ -5272,7 +5321,7 @@ pub(crate) fn crew_gun_local_offset(sq: &poz2_sim::Squad, yaw: f32, carrying: bo
 fn crew_gun_offset_from(sq: &poz2_sim::Squad, gunner: Vec2, yaw: f32, carrying: bool) -> Vec2 {
     // BUG-296: a machine gun stands where its retail clip puts it round the gunner.
     if !carrying && let Some(station) = anim::hmg_gunner_station(sq) {
-        return gunner - m70::body_to_world(station, yaw);
+        return gunner - team_weapon_phase::body_to_world(station, yaw);
     }
     gunner + Vec2::new(yaw.sin(), yaw.cos()) * team_weapon_gun_forward(sq, carrying)
 }
@@ -5314,7 +5363,7 @@ const RECREW_SEED_MAX_FRAMES: u8 = 30;
 /// Start points of the soldiers in `transfers`: the donor's highest `models` slots (the
 /// soldiers who left it) go to the crew's highest slots (the ones they took), in order.
 pub(crate) fn recrew_seed_points(
-    transfers: &[poz2_sim::m35::RecrewTransfer],
+    transfers: &[poz2_sim::combat::team_weapon_crews::RecrewTransfer],
     donor_slots: &HashMap<SquadId, Vec<(usize, Vec2)>>,
     crew_models: impl Fn(SquadId) -> u32,
 ) -> Vec<((SquadId, usize), Vec2)> {
@@ -5901,7 +5950,7 @@ fn spawn_vp_counter(row: &mut ChildBuilder, color: Color, tag: impl Component) {
         Text::new("500"),
         TextFont { font_size: 20.0, ..default() },
         TextColor(color),
-        m70_hud::HudTitle,
+        hud_panels::HudTitle,
         tag,
     ));
 }
@@ -5946,7 +5995,7 @@ fn spawn_hud(commands: &mut Commands, icons: &UiIconBank) {
                         ..default()
                     },
                     BackgroundColor(Color::srgba(0.05, 0.06, 0.08, 0.85)),
-                    m71_ui_chrome::Chrome::Plate(m71_ui_chrome::Plate::Ticker),
+                    ui_chrome::Chrome::Plate(ui_chrome::Plate::Ticker),
                 ))
                 .with_children(|bar| {
                     if let Some(fill) = vp_allies.clone() {
@@ -6031,7 +6080,7 @@ fn spawn_hud(commands: &mut Commands, icons: &UiIconBank) {
                         ..default()
                     },
                     BackgroundColor(Color::srgba(0.05, 0.06, 0.08, 0.85)),
-                    m71_ui_chrome::Chrome::Plate(m71_ui_chrome::Plate::Ticker),
+                    ui_chrome::Chrome::Plate(ui_chrome::Plate::Ticker),
                 ))
                 .with_children(|bar| {
                     if let Some(fill) = vp_enemies.clone() {
@@ -6070,7 +6119,7 @@ fn spawn_hud(commands: &mut Commands, icons: &UiIconBank) {
                 TextColor(Color::srgb(0.95, 0.95, 0.92)),
                 BackgroundColor(VP_BACKING),
                 Outline::new(Val::Px(2.0), Val::ZERO, VP_BACKING),
-                m70_hud::HudTitle,
+                hud_panels::HudTitle,
                 HudTopText,
             ));
         });
@@ -6109,7 +6158,7 @@ fn spawn_hud(commands: &mut Commands, icons: &UiIconBank) {
         Visibility::Hidden,
         SelectionBoxUi,
         // A selection marquee, not a panel.
-        m71_ui_chrome::NoChrome,
+        ui_chrome::NoChrome,
     ));
 }
 
@@ -6125,6 +6174,7 @@ struct MapReloadAssets<'w> {
     tmats: ResMut<'w, TerrainMaterials>,
     mm: ResMut<'w, MinimapState>,
     shared: Res<'w, SharedAssets>,
+    options: Option<Res<'w, GameOptions>>,
 }
 
 /// Gives the local player the lobby loadout: legacy commanders and bulletins first, then
@@ -6396,7 +6446,10 @@ fn sync_lobby_launch_and_chat(
         &mut reload.meshes,
         &mut reload.materials,
         &mut reload.wall_mats,
-        &mut reload.upload.to_card(&mut reload.images),
+        &mut CappedTextures {
+            inner: reload.upload.to_card(&mut reload.images),
+            max_px: graphics_presets::profile_of(reload.options.as_deref()).texture_px,
+        },
     );
 
     reload.borders.segments = new_map
@@ -6544,7 +6597,7 @@ fn sync_lobby_launch_and_chat(
     }
     // BUG-290: in a networked match every peer equips a seat's loadout from the lockstep
     // stream (`SetRetailLoadout`); one peer's direct change would desync the rest. A session
-    // sent its order when `MatchStart` came in (`m70b::send_session_loadout`).
+    // sent its order when `MatchStart` came in (`session_loadout::send_session_loadout`).
     let retail_bulletins = if networked && watching.is_none() {
         req.local_retail_bulletins
     } else {
@@ -6576,7 +6629,7 @@ fn sync_lobby_launch_and_chat(
         replay.recorder.player_names = seat_names(&controllers);
         // Offline the order goes on the tape at tick 0, so a replay carries the loadout too.
         if !networked {
-            apply_and_record(&mut world, local_pid, &[m70b::retail_loadout_command(&req)]);
+            apply_and_record(&mut world, local_pid, &[session_loadout::retail_loadout_command(&req)]);
         }
     }
 
@@ -6584,7 +6637,7 @@ fn sync_lobby_launch_and_chat(
     if !req.rejoin_history.is_empty() {
         let mut in_step = true;
         for bundle in &req.rejoin_history {
-            in_step &= m72_net_status::apply_lan_bundle(&mut world, bundle, |_| {});
+            in_step &= net_status::apply_lan_bundle(&mut world, bundle, |_| {});
         }
         // Ticks the host sealed while a fresh match was still being armed are no rejoin.
         if req.rejoined || !in_step {
@@ -6632,7 +6685,7 @@ fn sync_lobby_launch_and_chat(
     // A LAN host sends its loadout as its first order. A guest sent theirs the moment the
     // match started (`lobby::poll_client`): the host's clock does not wait for a slow map load.
     if matches!(sim.active_net, NetMode::Host(_)) {
-        sim.pending_net_cmds.push(m70b::retail_loadout_command(&req));
+        sim.pending_net_cmds.push(session_loadout::retail_loadout_command(&req));
     }
     sim.world = world;
     sim.ais = ais;
@@ -6817,8 +6870,8 @@ fn step_simulation(
     mut replay: ResMut<lobby::ReplayPlaybackState>,
     mut snapshots: ResMut<ReplaySnapshotCache>,
     mut interp: ResMut<SimPoseInterpolation>,
-    mut health: Local<m72_net_status::LanClientHealth>,
-    mut lan: Local<m85_playout::LanTicks>,
+    mut health: Local<net_status::LanClientHealth>,
+    mut lan: Local<tick_playout::LanTicks>,
 ) {
     // Replay playback: no AI, no network, only the taped commands.
     if replay.active {
@@ -6888,7 +6941,7 @@ fn step_simulation(
             }
         }
         while let Some(bundle) = lan.ticks.due(&mut sim.accumulator) {
-            let in_step = m72_net_status::apply_lan_bundle(&mut sim.world, &bundle, |w| interp.capture(w));
+            let in_step = net_status::apply_lan_bundle(&mut sim.world, &bundle, |w| interp.capture(w));
             if let Some(note) = health.note_bundle(bundle.tick, in_step) {
                 chat.push_incoming("SYSTEM".to_string(), note, false);
             }
@@ -7266,7 +7319,7 @@ fn passenger_shown(
 /// small rear well seats four (two rows of two); half-tracks and trucks six. Riders beyond
 /// these stay aboard, unseen, instead of standing inside one another.
 fn open_top_visual_seats(transport: &poz2_sim::Squad) -> usize {
-    if poz2_sim::m56::is_universal_carrier(transport) {
+    if poz2_sim::vehicles::universal_carrier::is_universal_carrier(transport) {
         UC_VISUAL_SEATS
     } else {
         6
@@ -7738,13 +7791,14 @@ fn sync_squad_visuals(
             root_pos.insert(vis.squad_id, tf.translation);
             if sq.role.is_vehicle() {
                 // VehiclePhysics-inspired damped chassis spring suspension:
-                // acceleration squat, braking nose-dive, and cannon firing recoil rock!
+                // acceleration squat and braking nose-dive (`tank_recoil` rocks it on hits).
                 let accel = ((sq.cur_speed - vis.prev_speed) / dt).clamp(-12.0, 12.0);
                 vis.prev_speed = sq.cur_speed;
                 if vis.last_cannon_tick != sim_tick && tank_fired_this_tick(sq) {
                     vis.last_cannon_tick = sim_tick;
-                    // Recoil torque rocks the nose up cleanly on main gun discharge
-                    vis.pitch_vel += 0.62;
+                    // The gun's recoil tips the hull away from where the turret points.
+                    let (dir, speed) = tank_recoil::firing_kick(sq);
+                    vis.rock.kick(iyaw, dir, speed);
                 }
                 let accel_target = (accel * 0.014).clamp(-0.075, 0.065);
                 let spring_k = 34.0;
@@ -7773,7 +7827,9 @@ fn sync_squad_visuals(
                 let roll = ((h_right - h_left) / 4.8).atan().clamp(-0.32, 0.32);
                 // Yaw is the interpolated heading exactly; only the suspension (pitch and
                 // roll) keeps its damped ease, so turning never lags or ticks.
-                tf.rotation = vehicle_hull_rotation(tf.rotation, iyaw, pitch, roll, dt);
+                let rest = vehicle_hull_rotation(vis.rock.without(tf.rotation), iyaw, pitch, roll, dt);
+                vis.rock.step(dt);
+                tf.rotation = vis.rock.onto(rest);
             } else if ride.is_some() {
                 tf.rotation = Quat::from_rotation_y(ride_yaw);
             } else {
@@ -7807,7 +7863,7 @@ fn sync_squad_visuals(
             let rel = if holds_fire_idle(&sim.world, sq) {
                 0.0
             } else {
-                casemate_relative_yaw(iyaw, iturret, poz2_sim::m26::vehicle_casemate_half_arc_rad(sq))
+                casemate_relative_yaw(iyaw, iturret, poz2_sim::vehicles::vehicle_facing::vehicle_casemate_half_arc_rad(sq))
             };
             tf.rotation = Quat::from_rotation_y(rel);
         }
@@ -7833,7 +7889,9 @@ fn sync_squad_visuals(
     let walk_secs = dt * pace;
     // Sync crew weapon (HMG / Mortar / AT Gun) directly onto gunner slot 0 in lockstep while moving,
     // and planted slightly ahead of the gunner when deployed!
+    let walk = &mut *walk;
     walk.guns.retain(|id, _| sim.world.squads.contains_key(id));
+    walk.stances.retain(|id, _| sim.world.squads.contains_key(id));
     for (gun, mut tf, mut recoil, split_rig) in &mut guns {
         if let Some(sq) = sim.world.squads.get(&gun.squad_id) {
             // Take last frame's recoil kick back out before easing toward the slot, so the
@@ -7842,10 +7900,9 @@ fn sync_squad_visuals(
                 tf.translation -= r.applied;
                 r.applied = Vec3::ZERO;
             }
+            let stance = walk.stances.entry(gun.squad_id).or_default();
+            tf.translation -= stance.applied;
             let carrying = crew_weapon_carried(sq);
-            // BUG-296: every machine gun model stands on the ground at its retail height and
-            // size; a low Maxim, DShK or M2HB used to hover 0.28 m up and 1.2 times too big.
-            let hmg = units::is_hmg(sq);
             // BUG-117: the gun is placed along the interpolated facing (the sim turns an AT
             // carriage at its retail 75 deg/s), never the raw tick yaw, so it does not hop
             // sideways each tick while it wheels round.
@@ -7856,21 +7913,14 @@ fn sync_squad_visuals(
             let ahead = glide.face(iyaw, walk_secs);
             let Vec2 { x: gx, y: gz } = crew_gun_offset_from(sq, gunner, ahead, carrying);
             let base_y = sim.world.height_at(ix, iz);
-            // The gun sits on the dug crater floor, like its crew.
-            let gun_y = sim.world.height_at(ix + gx, iz + gz)
-                + crater_offset_at(craters.as_deref(), ix + gx, iz + gz);
-            let lift = if carrying {
-                if sq.role == SquadRole::AtGun {
-                    0.06
-                } else {
-                    0.78
-                }
-            } else if sq.role == SquadRole::AtGun || sq.weapon.is_mortar || hmg {
-                0.0
-            } else {
-                0.28
-            };
-            let target_t = Vec3::new(gx, (gun_y - base_y) + lift, gz);
+            // Every gun stands on the drawn ground, dug craters and all, on its own feet: a gun
+            // on the move used to hang 0.78 m up in the air.
+            let kind = units::squad_crew_weapon_kind(sq);
+            let scale = tf.scale.x;
+            let footing = team_weapon_rig::footing(kind, Vec2::new(ix + gx, iz + gz), ahead, scale, |p| {
+                sim.world.height_at(p.x, p.y) + crater_offset_at(craters.as_deref(), p.x, p.y)
+            });
+            let target_t = Vec3::new(gx, footing.y - base_y, gz);
             tf.translation = glide.at(tf.translation, target_t, carrying, walk_secs);
             // Milestone 47: a set-up MG or AT gun swings its barrel onto the enemy it is
             // shooting (`turret_yaw`, inside its arc) instead of staring down its facing.
@@ -7881,7 +7931,16 @@ fn sync_squad_visuals(
             } else {
                 iyaw + crew_gun_traverse(&sim.world, sq, iyaw, iturret)
             };
-            tf.rotation = tf.rotation.slerp(Quat::from_rotation_y(gun_yaw), frame_rate_blend(0.30, dt));
+            // Pushed, a gun on wheels tips its trails off the ground. A split AT gun does so on
+            // its own joint.
+            let (lift, axle) = match kind.and_then(team_weapon_rig::haul_of) {
+                Some(team_weapon_rig::Haul::Wheels(c)) if !split_rig => {
+                    (if team_weapon_rig::wheeled_gun_pushed(sq) { c.lift } else { 0.0 }, c.axle * scale)
+                }
+                _ => (0.0, Vec2::ZERO),
+            };
+            tf.rotation = stance.turn(tf.rotation, gun_yaw, footing, lift, axle, dt);
+            tf.translation += stance.applied;
             // A deployed AT gun jumps back along its own -Z on each shot.
             if let Some(r) = recoil.as_deref_mut() {
                 if sq.role == SquadRole::AtGun
@@ -7935,7 +7994,7 @@ fn sync_squad_visuals(
             .map(|(&e, w)| (e, w.pos)),
     );
     let prone_clips = anim_bank.has_prone_clips();
-    let mut next_walkers: HashMap<Entity, m85_walk::Walker> = HashMap::with_capacity(walk.walkers.len());
+    let mut next_walkers: HashMap<Entity, walk_motion::Walker> = HashMap::with_capacity(walk.walkers.len());
     // Soldiers handed to a new crew this tick start where they stood in the donor squad.
     if !sim.world.last_recrew_transfers.is_empty() && recrew.seeded_tick != Some(sim_tick) {
         recrew.seeded_tick = Some(sim_tick);
@@ -7948,7 +8007,7 @@ fn sync_squad_visuals(
     }
     // M75b (BUG-406): commandos still inside a building hold slots past `models` (hidden);
     // each one the sim lets out starts at the door and walks to his place.
-    for (key, door) in m75b::building_exit_seeds(&sim.world, &mut recrew.exit_doors) {
+    for (key, door) in building_exits::building_exit_seeds(&sim.world, &mut recrew.exit_doors) {
         recrew.seeds.insert(key, (door, 0));
     }
     let mut next_slots: HashMap<SquadId, Vec<(usize, Vec2)>> = HashMap::new();
@@ -7995,15 +8054,15 @@ fn sync_squad_visuals(
                         (g.moving, g.speed, g.lying, g.jump) = (false, 0.0, false, None);
                     }
                     // Dismounting starts from the truck bed, not from where he boarded.
-                    next_walkers.insert(ent, m85_walk::Walker::at(Vec2::new(rx, rz), false));
+                    next_walkers.insert(ent, walk_motion::Walker::at(Vec2::new(rx, rz), false));
                     continue;
                 }
                 // M85: a paratrooper hangs on the lines of his canopy and lands, and is out of
                 // his squad's hands until he is on his feet, or it cannot wait for him.
                 let slot = mem.slot_index;
                 let was = gait.as_deref().and_then(|g| g.jump);
-                let jump = m85_drops::Jump::next(was, &sim.world, sq.id, slot, interp.ordnance_lead, walk_secs)
-                    .filter(|j| j.goes_on(&anim_bank, || m85_drops::needed(&sim.world, sq, slot)));
+                let jump = air_drops::Jump::next(was, &sim.world, sq.id, slot, interp.ordnance_lead, walk_secs)
+                    .filter(|j| j.goes_on(&anim_bank, || air_drops::needed(&sim.world, sq, slot)));
                 if let Some(jump) = jump {
                     let Vec2 { x, y: z } = jump.spot;
                     let ground = soldier_ground_height(
@@ -8027,7 +8086,7 @@ fn sync_squad_visuals(
                         }
                     }
                     next_slots.entry(sq.id).or_default().push((slot, jump.spot));
-                    next_walkers.insert(ent, m85_walk::Walker::at(jump.spot, !jump.hangs()));
+                    next_walkers.insert(ent, walk_motion::Walker::at(jump.spot, !jump.hangs()));
                     continue;
                 }
                 // In cover and standing still, each soldier hugs his own spot on the cover
@@ -8066,7 +8125,7 @@ fn sync_squad_visuals(
                 let seeded = recrew
                     .seeds
                     .remove(&(mem.squad_id, mem.slot_index))
-                    .map(|(p, _)| m85_walk::Walker::at(p, true));
+                    .map(|(p, _)| walk_motion::Walker::at(p, true));
                 let prev = seeded.or_else(|| walk.walkers.get(&ent).copied());
                 let moving_now = sq.cur_speed > anim::CRAWL_MIN_SPEED;
                 // Milestone 47: a set-up MG / AT gun's gunner and loader swing round the gun
@@ -8077,7 +8136,7 @@ fn sync_squad_visuals(
                 let (gunner, gunner_way) = interp.soldier(sq, 0);
                 if seat && slot == 1 && sq.garrisoned_in.is_none() && units::is_hmg(sq) {
                     desired = crew_gun_offset_from(sq, gunner, iyaw, false)
-                        + m70::body_to_world(anim::HMG_LOADER_STATION, iyaw);
+                        + team_weapon_phase::body_to_world(anim::HMG_LOADER_STATION, iyaw);
                     on_the_way = Vec2::ZERO;
                 }
                 if seat && traverse != 0.0 {
@@ -8087,13 +8146,18 @@ fn sync_squad_visuals(
                 // M68 BUG-260: the gunner and loader push a moving AT gun from the ends of
                 // its lifted trails, leaning into it.
                 let push_yaw = iyaw;
-                let pusher = at_gun_being_pushed(sq)
-                    && slot < 2;
-                if pusher {
-                    let gun = crew_gun_offset_from(sq, gunner, iyaw, true);
-                    if let Some(spot) = m68_lane_c::at_gun_pusher_spot(gun, iyaw, slot) {
-                        (desired, on_the_way) = (spot, gunner_way);
-                    }
+                // Every gun on wheels is pushed so, and the rest of its crew go behind and beside
+                // it instead of through it.
+                let at_the_gun = team_weapon_rig::wheeled_gun_pushed(sq)
+                    .then(|| units::squad_crew_weapon_kind(sq))
+                    .flatten()
+                    .and_then(|kind| {
+                        let gun = crew_gun_offset_from(sq, gunner, iyaw, true);
+                        team_weapon_rig::push_spot(kind, gun, iyaw, crew_gun_scale(sq, kind), slot)
+                    });
+                let pusher = at_the_gun.is_some() && slot < 2;
+                if let Some(spot) = at_the_gun {
+                    (desired, on_the_way) = (spot, gunner_way);
                 }
                 // Riflemen on foot outside cover move as individuals: loose skirmish spread
                 // on the march, and each holds his own spot once the squad stops to fight.
@@ -8104,16 +8168,16 @@ fn sync_squad_visuals(
                 let sway = match (free, moving_now) {
                     (true, true) => {
                         let stray = member_skirmish_offset(sq.id, slot, iyaw, elapsed);
-                        m85_walk::sway_toward(strayed, stray, walk_secs)
+                        walk_motion::sway_toward(strayed, stray, walk_secs)
                     }
                     (true, false) => strayed,
-                    (false, _) => m85_walk::sway_toward(strayed, Vec2::ZERO, walk_secs),
+                    (false, _) => walk_motion::sway_toward(strayed, Vec2::ZERO, walk_secs),
                 };
                 if free {
                     desired += sway;
                 }
                 let stationary = free && !moving_now;
-                let held = m85_walk::hold_spot(prev.as_ref(), stationary, desired, on_the_way, centre);
+                let held = walk_motion::hold_spot(prev.as_ref(), stationary, desired, on_the_way, centre);
                 if let Some(h) = held {
                     (desired, on_the_way) = (h.spot, Vec2::ZERO);
                 }
@@ -8122,7 +8186,7 @@ fn sync_squad_visuals(
                 let mut walker = match prev {
                     // A garrisoned squad stands inside its building: follow the sim exactly.
                     Some(w) if sq.garrisoned_in.is_none() => w,
-                    _ => m85_walk::Walker { vel: on_the_way, ..m85_walk::Walker::at(desired, true) },
+                    _ => walk_motion::Walker { vel: on_the_way, ..walk_motion::Walker::at(desired, true) },
                 };
                 if prev.is_some() {
                     let near = neighbours.near(walker.pos, MEMBER_PERSONAL_SPACE_M, ent);
@@ -8133,7 +8197,7 @@ fn sync_squad_visuals(
                     } else {
                         member_max_step(sq.speed, 1.0) * stride
                     };
-                    let errand = m85_walk::Errand {
+                    let errand = walk_motion::Errand {
                         place: desired,
                         pace: on_the_way,
                         top: own_pace.max(on_the_way.length() * 1.25 + 0.4),
@@ -8231,14 +8295,14 @@ fn sync_squad_visuals(
                     } else {
                         dirt_pitch
                     };
-                    let pitch = if pusher { pitch + m68_lane_c::AT_GUN_PUSH_LEAN_RAD } else { pitch };
+                    let pitch = if pusher { pitch + at_gun::AT_GUN_PUSH_LEAN_RAD } else { pitch };
                     tf.scale = Vec3::ONE;
                     // M80: the body turns at a man's pace, never a fifth of the way round in
-                    // one frame. M85: and with some weight (`m85_walk::turn_body`). A soldier
+                    // one frame. M85: and with some weight (`walk_motion::turn_body`). A soldier
                     // drawn for the first time simply stands the way he faces.
                     let (cur_yaw, cur_pitch, _) = tf.rotation.to_euler(EulerRot::YXZ);
                     let yaw = if prev.is_some() {
-                        let (yaw, turn) = m85_walk::turn_body(cur_yaw, walker.turn, iyaw, walk_secs);
+                        let (yaw, turn) = walk_motion::turn_body(cur_yaw, walker.turn, iyaw, walk_secs);
                         walker.turn = turn;
                         yaw
                     } else {
@@ -8343,6 +8407,7 @@ fn sync_squad_visuals(
                     pitch_offset: 0.0,
                     pitch_vel: 0.0,
                     last_cannon_tick: 0,
+                    rock: Default::default(),
                 },
             ))
             .id();
@@ -8363,7 +8428,7 @@ fn sync_squad_visuals(
             for mi in 0..max_slots {
                 // M85: a paratrooper is in the air from the first.
                 let jump = (ride.is_none() && !sq.role.is_vehicle())
-                    .then(|| m85_drops::Jump::next(None, &sim.world, id, mi, interp.ordnance_lead, 0.0))
+                    .then(|| air_drops::Jump::next(None, &sim.world, id, mi, interp.ordnance_lead, 0.0))
                     .flatten();
                 let member_tf = if let Some(jump) = jump {
                     let Vec2 { x, y: z } = jump.spot;
@@ -8520,23 +8585,21 @@ fn sync_squad_visuals(
                 sq.weapon.is_mortar,
             )
                 && let Some(gun_parts) = unit_lib.parts.get(&gun_kind) {
-                    let (gy, gz, gscale) = if sq.role == SquadRole::AtGun {
-                        (0.0, 1.35, 1.05)
+                    let gz = if sq.role == SquadRole::AtGun {
+                        1.35
                     } else if sq.weapon.is_mortar {
-                        (0.0, 0.85, 1.15)
+                        0.85
                     } else if units::is_tripod_hmg_kind(gun_kind) {
-                        // Retail 1:1, so the Lafette's grips sit at the kneeling gunner's
-                        // hands (`anim::MgTripodOperate`).
-                        (0.0, -anim::TRIPOD_HMG_GUNNER_STATION.y, 1.0)
+                        -anim::TRIPOD_HMG_GUNNER_STATION.y
                     } else if units::hmg_barrel(gun_kind).is_some() {
-                        // BUG-296: retail 1:1 too, or the prone gunner's hands miss the grips.
-                        (0.0, -anim::LOW_HMG_GUNNER_STATION.y, 1.0)
+                        -anim::LOW_HMG_GUNNER_STATION.y
                     } else {
-                        (0.0, 1.1, 1.20)
+                        1.1
                     };
+                    let gscale = crew_gun_scale(sq, gun_kind);
                     let gun_node = commands
                         .spawn((
-                            Transform::from_xyz(0.0, gy, gz).with_scale(Vec3::splat(gscale)),
+                            Transform::from_xyz(0.0, 0.0, gz).with_scale(Vec3::splat(gscale)),
                             Visibility::Inherited,
                             HmgGunVisual { squad_id: id },
                             BarrelRecoil::default(),
@@ -8567,6 +8630,7 @@ fn sync_squad_visuals(
                         spawn_vehicle_part(&mut commands, parent, (mesh_h, mat_h), meta, id, None);
                     }
                     commands.entity(root).add_child(gun_node);
+                    team_weapon_rig::spawn_folded(&mut commands, &unit_lib, root, id, (gun_kind, gscale));
                 }
         } else {
             let mesh_h = if sq.role.is_vehicle() {
@@ -8631,15 +8695,15 @@ fn sync_buildings_and_destruction(
             .filter(|wb| wb.destroyed)
             .map(|wb| wb.entity_id)
             .collect();
-        // BUG-291: what a hull drove over bursts and is gone (`m70b::sync_crush_bursts`
+        // BUG-291: what a hull drove over bursts and is gone (`crush_debris::sync_crush_bursts`
         // throws the pieces); only trees, and props a blast took, tip over.
-        let shattered = m70b::shattered_props(&sim.world);
+        let shattered = crush_debris::shattered_props(&sim.world);
         for (ent, prop, tf) in &map_props {
             // M87: a stone wall crumbles where it stands, whatever broke it
-            // (`m87_rubble::crumble_walls`).
+            // (`wall_rubble::crumble_walls`).
             if shattered.contains(&prop.entity_id)
                 || (sim.world.destroyed_props.contains(&prop.entity_id)
-                    && m87_rubble::wall_of(&sim.world, None, prop.entity_id).is_some())
+                    && wall_rubble::wall_of(&sim.world, None, prop.entity_id).is_some())
             {
                 commands.entity(ent).despawn_recursive();
                 continue;
@@ -9634,7 +9698,7 @@ fn sandbag_art_kind(faction: Faction, unit_lib: &UnitRenderLibrary) -> UnitArtKi
 
 /// BUG-109: the mortar pit a faction digs. The British 3-inch Mortar Pit
 /// (`brit_3_inch_mortar_emplacement`) is retail `british/structures/pit_mortar/pit_mortar.rgm`
-/// (`poz2_sim::m56::BRITISH_MORTAR_PIT_RGM`, its own `pit_dif` / `pit_sandbags_dif`
+/// (`poz2_sim::construction::emplacement_rows::BRITISH_MORTAR_PIT_RGM`, its own `pit_dif` / `pit_sandbags_dif`
 /// textures); every other army keeps the Soviet `mortar_emplacement`. The Soviet pit
 /// stands in only while the British mesh is missing.
 fn mortar_pit_art_kind(faction: Faction, unit_lib: &UnitRenderLibrary) -> UnitArtKind {
@@ -9647,7 +9711,7 @@ fn mortar_pit_art_kind(faction: Faction, unit_lib: &UnitRenderLibrary) -> UnitAr
 
 /// Art for a field defense. Soviet sandbags are retail's single long bag; a sandbag piece
 /// with a known retail construction draws that construction's own model (BUG-122: USF
-/// Riflemen lay the west-German `sandbag_fence`, `poz2_sim::m57::RIFLEMEN_SANDBAG_RGM`).
+/// Riflemen lay the west-German `sandbag_fence`, `poz2_sim::construction::field_defense_art::RIFLEMEN_SANDBAG_RGM`).
 fn field_defense_art(
     d: &poz2_sim::FieldDefense,
     world: &SimWorld,
@@ -9723,8 +9787,8 @@ fn defense_art_kind(
         FieldDefenseKind::LandMine => UnitArtKind::LandMine,
         // BUG-122: US Forces tank traps are retail Czech hedgehogs.
         FieldDefenseKind::TankTrap
-            if poz2_sim::m57::field_defense_art_rgm(faction, kind)
-                == Some(poz2_sim::m57::HEDGEHOG_TANK_TRAP_RGM)
+            if poz2_sim::construction::field_defense_art::field_defense_art_rgm(faction, kind)
+                == Some(poz2_sim::construction::field_defense_art::HEDGEHOG_TANK_TRAP_RGM)
                 && unit_lib.parts.contains_key(&UnitArtKind::UsfHedgehogTankTrap) =>
         {
             UnitArtKind::UsfHedgehogTankTrap
@@ -9762,7 +9826,7 @@ fn defense_fill_length(kind: FieldDefenseKind) -> Option<f32> {
     match kind {
         // An earthwork wall's full retail length (`sand_bag_soviet__construction__mp`).
         FieldDefenseKind::Sandbags => {
-            Some(2.0 * poz2_sim::m52::WALL_SANDBAG_HALF_LEN_M + SANDBAG_JOIN_OVERLAP_M)
+            Some(2.0 * poz2_sim::construction::sandbag_lines::WALL_SANDBAG_HALF_LEN_M + SANDBAG_JOIN_OVERLAP_M)
         }
         FieldDefenseKind::BarbedWire => Some(4.6),
         _ => None,
@@ -9876,7 +9940,7 @@ fn defense_visual_fit_len(
         // The retail earthwork is authored 14 m long and 4 m wide; one segment keeps
         // its single long bag, narrowed to the retail simbox depth (1.8 m) and lowered.
         scale.y = 0.75;
-        let depth = 2.0 * poz2_sim::m52::WALL_SANDBAG_HALF_DEPTH_M;
+        let depth = 2.0 * poz2_sim::construction::sandbag_lines::WALL_SANDBAG_HALF_DEPTH_M;
         if long_x {
             scale.z = depth / ext.z;
         } else {
@@ -9937,6 +10001,8 @@ fn ghost_placement_mode(mode: PlacementMode) -> PlacementMode {
         PlacementMode::BuildRetail(index) => input::retail_construction_ebp(index)
             .and_then(|ebp| poz2_sim::construction_runtime(&ebp).field_kind())
             .map_or(PlacementMode::Normal, PlacementMode::BuildDefense),
+        // A supply truck's headquarters is placed like any other building.
+        PlacementMode::DeploySws(kind) => PlacementMode::Build(kind),
         other => other,
     }
 }
@@ -10044,6 +10110,14 @@ fn placement_ghost_fit(
 
 fn placement_anchors(ctrl: &PlayerControlState) -> Vec<GhostAnchor> {
     match ctrl.mode {
+        // Before the drag it already shows the heading a plain click gives.
+        PlacementMode::DeploySws(_) => {
+            let (x, z, yaw) = ctrl.building_drag_preview.unwrap_or_else(|| {
+                let h = ctrl.hover_world.unwrap_or(Vec3::ZERO);
+                (h.x, h.z, input::building_drag_yaw(h.x, h.z, h.x, h.z))
+            });
+            vec![GhostAnchor { x, z, yaw }]
+        }
         PlacementMode::Build(_) => {
             let (x, z, yaw) = ctrl.building_drag_preview.unwrap_or_else(|| {
                 let h = ctrl.hover_world.unwrap_or(Vec3::ZERO);
@@ -10127,7 +10201,7 @@ fn placement_ghost_sites(
                 scale: fit.scale,
                 offset: fit.offset,
                 valid: match ctrl.mode {
-                    PlacementMode::Build(kind) => {
+                    PlacementMode::Build(kind) | PlacementMode::DeploySws(kind) => {
                         world.base_building_placement_ok(pid, kind, anchor.x, anchor.z)
                     }
                     // BUG-245 (M66b): a British emplacement, Forward Assembly or slit
@@ -10233,6 +10307,14 @@ fn sync_placement_ghost(
         .get(sim.local_player_id as usize)
         .map(|p| p.faction)
         .unwrap_or(Faction::Soviet);
+    // Where a supply truck is driving to set up, and which way it will face.
+    for site in &ctrl.sws_sites {
+        let ground = |x: f32, z: f32| sim.world.height_at(x, z);
+        let at = Vec2::new(site.x, site.z);
+        let dir = Vec2::new(site.yaw.sin(), site.yaw.cos());
+        ink.rim(ReticleSprite::RingGreen, &ground, at, 4.6, 5.2, 0.7);
+        ink.chevrons(&ground, at + dir * 3.0, at + dir * 9.0, 1.4, ReticleTone::Support);
+    }
     let sites = placement_ghost_sites(&sim.world, sim.local_player_id, &ctrl, faction, &unit_lib);
     if sites.is_empty() {
         for (ent, _, _) in &ghosts {
@@ -10324,10 +10406,10 @@ fn sync_fire_grenades_and_drops(
     >,
     drop_q: Query<(Entity, &DroppedWeaponVisual), Without<SatchelFuseRing>>,
     slot_q: Query<(Entity, &DroppedSlotItemVisual), Without<DroppedWeaponVisual>>,
-    m55fx: Option<Res<m55_fx::ExplosionFxAssets>>,
+    m55fx: Option<Res<battle_fx::ExplosionFxAssets>>,
     (interp, ordnance, mut flash_pool): (
         Res<SimPoseInterpolation>,
-        Option<Res<m75_ordnance::OrdnanceArt>>,
+        Option<Res<ordnance_models::OrdnanceArt>>,
         Option<ResMut<MuzzleLightPool>>,
     ),
 ) {
@@ -10459,7 +10541,7 @@ fn sync_fire_grenades_and_drops(
     for (ent, gv, mut tf, mut vis, mut mesh, mut material) in &mut grenade_q {
         if let Some(g) = sim.world.grenades.iter().find(|g| g.id == gv.grenade_id) {
             seen_grens.insert(gv.grenade_id);
-            let led = m75_ordnance::lead_grenade(g, lead);
+            let led = ordnance_models::lead_grenade(g, lead);
             let g = &led;
             // M58 R8: a volley grenade leaves its own thrower's hand on its stagger.
             let volley = gv.volley_rank.map(|rank| {
@@ -10510,7 +10592,7 @@ fn sync_fire_grenades_and_drops(
             fit_satchel_body(&mut tf, &shared, body);
             // BUG-096: strike rounds are drawn by the aircraft; BUG-100: fogged ones hide.
             let shown = pose.visible
-                && !m55_fx::is_air_strike_round(&sim.world, g)
+                && !battle_fx::is_air_strike_round(&sim.world, g)
                 && projectile_seen(&sim.world, viewer, g.owner_team, pose.x, pose.z);
             let want = if shown {
                 Visibility::Inherited
@@ -10529,7 +10611,7 @@ fn sync_fire_grenades_and_drops(
             continue;
         }
         let volley_rank = grenade_volley_rank(&sim.world.grenades, g).map(|(rank, _)| rank);
-        let led = m75_ordnance::lead_grenade(g, lead);
+        let led = ordnance_models::lead_grenade(g, lead);
         let g = &led;
         let volley = volley_rank.map(|rank| {
             let thrower = g.source_squad.and_then(|id| sim.world.squads.get(&id));
@@ -10537,7 +10619,7 @@ fn sync_fire_grenades_and_drops(
         });
         let in_hand = volley.as_ref().is_some_and(|v| v.1);
         let g = volley.as_ref().map_or(g, |v| &v.0);
-        let plan = m85_flight::RoundPlan::in_world(&sim.world, g);
+        let plan = ordnance_flight::RoundPlan::in_world(&sim.world, g);
         let (mut pose, body, prog) = grenade_flight_with(g, sim.world.shell_arc(g.id), plan.as_ref());
         if in_hand {
             pose.visible = false;
@@ -10565,7 +10647,7 @@ fn sync_fire_grenades_and_drops(
         }
         fit_satchel_body(&mut root_tf, &shared, body);
         let shown = pose.visible
-            && !m55_fx::is_air_strike_round(&sim.world, g)
+            && !battle_fx::is_air_strike_round(&sim.world, g)
             && projectile_seen(&sim.world, viewer, g.owner_team, pose.x, pose.z);
         let root = commands
             .spawn((
@@ -10604,14 +10686,14 @@ fn sync_fire_grenades_and_drops(
             commands.entity(root).insert(bevy::pbr::NotShadowCaster);
             // Exhaust sits on local +Z. `look_to` aims local -Z along the flight, so +Z is the tail.
             // BUG-103: the retail exhaust flame sprite and smoke trail when they are loaded.
-            let tail = part.map_or_else(m68_lane_c::rocket_tail_local, m75_ordnance::OrdnancePart::tail_local);
+            let tail = part.map_or_else(munition_meshes::rocket_tail_local, ordnance_models::OrdnancePart::tail_local);
             if let Some(fx) = m55fx.as_deref() {
                 let flame_m = match plan.map(|p| p.munition) {
-                    Some(m85_munitions::Munition::Rocket380) => 2.6,
-                    Some(m85_munitions::Munition::Rocket280) => 1.9,
+                    Some(munitions::Munition::Rocket380) => 2.6,
+                    Some(munitions::Munition::Rocket280) => 1.9,
                     _ => 1.3,
                 };
-                m55_fx::attach_rocket_flame(&mut commands, fx, root, tail, Vec3::splat(body_scale), flame_m);
+                battle_fx::attach_rocket_flame(&mut commands, fx, root, tail, Vec3::splat(body_scale), flame_m);
                 continue;
             }
             let flame = commands
@@ -10626,7 +10708,7 @@ fn sync_fire_grenades_and_drops(
         } else if matches!(g.payload, poz2_sim::GrenadePayload::Molotov) {
             // Molotov cocktail flaming rag: crossed retail flame cards trailing the bottle!
             // M75: on the retail bottle the rag burns at its neck, behind it on +Z.
-            let rag = part.map_or(Vec3::new(0.0, 0.35, 0.0), m75_ordnance::OrdnancePart::tail_local);
+            let rag = part.map_or(Vec3::new(0.0, 0.35, 0.0), ordnance_models::OrdnancePart::tail_local);
             for rot in [0.0f32, std::f32::consts::FRAC_PI_2] {
                 let flame = commands
                     .spawn((
@@ -10654,7 +10736,7 @@ fn sync_fire_grenades_and_drops(
         }
     }
 
-    m85_rounds::tick_round_launches(
+    rounds_in_flight::tick_round_launches(
         &mut commands,
         &sim.world,
         viewer,
@@ -11499,13 +11581,13 @@ struct HouseBreachVisual {
 
 /// Where a breach shows for `face` (a `poz2_sim::BREACH_*` bit) of `wb`: the ground
 /// just outside the middle of that wall (world-axis faces, as the sim assigns them),
-/// or the roof's centre for [`poz2_sim::m26::BREACH_ROOF`].
+/// or the roof's centre for [`poz2_sim::garrison::house_breaches::BREACH_ROOF`].
 pub(crate) fn house_breach_anchor(wb: &poz2_sim::WorldBuilding, face: u8) -> (f32, f32, bool) {
     let (hw, hd) = wb.footprint_half_extents();
     let (c, s) = (wb.footprint_yaw.cos().abs(), wb.footprint_yaw.sin().abs());
     // Half extents of the turned rectangle along world x and z.
     let (ex, ez) = (hw * c + hd * s, hw * s + hd * c);
-    use poz2_sim::m26::{BREACH_EAST, BREACH_NORTH, BREACH_SOUTH, BREACH_WEST};
+    use poz2_sim::garrison::house_breaches::{BREACH_EAST, BREACH_NORTH, BREACH_SOUTH, BREACH_WEST};
     match face {
         BREACH_NORTH => (wb.x, wb.z + ez + 0.5, false),
         BREACH_EAST => (wb.x + ex + 0.5, wb.z, false),
@@ -11898,7 +11980,7 @@ struct ParadropPlaneVisual {
     drop_id: u32,
 }
 
-/// The gun swinging under its parachute after release (`m85_drops::hang_canopies`).
+/// The gun swinging under its parachute after release (`air_drops::hang_canopies`).
 #[derive(Component)]
 struct ParadropCargoVisual {
     drop_id: u32,
@@ -12145,12 +12227,12 @@ fn sync_paradrop_weapons(
     // steps: each drop is carried `lead` seconds into the next sim tick.
     let lead = interp.as_ref().map_or(0.0, |i| i.ordnance_lead);
     let sim_drop = |id: u32| sim.world.paradrop_weapons.iter().find(|p| p.id == id);
-    let drop_of = |id: u32| sim_drop(id).map(|p| m68_lane_c::paradrop_render_state(p, lead / SIM_DT));
+    let drop_of = |id: u32| sim_drop(id).map(|p| air_drops::paradrop_render_state(p, lead / SIM_DT));
     let falls = |pw: &poz2_sim::ParadropWeapon| pw.released() && pw.fall_remaining > 0.0;
-    let rig = unit_lib.as_deref().zip(anim_bank.as_deref()).and_then(|(lib, bank)| m85_drops::Rig::of(lib, bank));
+    let rig = unit_lib.as_deref().zip(anim_bank.as_deref()).and_then(|(lib, bank)| air_drops::Rig::of(lib, bank));
     // Where it hangs, and whether the viewer sees it there.
     let hangs = |pw: &poz2_sim::ParadropWeapon| {
-        m85_drops::gun_stands(&sim.world, pw, lead, rig.as_ref(), |x, z| {
+        air_drops::gun_stands(&sim.world, pw, lead, rig.as_ref(), |x, z| {
             soldier_ground_height(sim.world.height_at(x, z), crater_offset_at(craters.as_deref(), x, z), false)
         })
     };
@@ -12222,7 +12304,7 @@ fn radio_beacon_scale(built_progress: f32) -> f32 {
 /// beacons only while the sim has them revealed.
 fn radio_beacon_shown(world: &SimWorld, b: &poz2_sim::RadioBeacon, viewer: Option<u8>) -> bool {
     // M68b (BUG-264): enemies see it only once uncovered (`is_beacon_visible_to_team`).
-    m68b::beacon_render_alpha(world, b, viewer).is_some()
+    radio_beacons::beacon_render_alpha(world, b, viewer).is_some()
 }
 
 /// Pathfinder camouflaged radio beacons: the retail `usf_pathfinder_beacon` mesh grows in
@@ -12270,7 +12352,7 @@ fn sync_radio_beacons(
         // retail camo alpha; it turns solid the moment it is revealed.
         live.insert(ent);
         // M68b: the sim's live camouflage (`is_beacon_camouflaged`), not last tick's flag.
-        let want = m68b::beacon_render_alpha(&sim.world, b, viewer)
+        let want = radio_beacons::beacon_render_alpha(&sim.world, b, viewer)
             .is_some_and(|a| a < 1.0);
         if let Some(assets) = assets.as_deref_mut()
             && camo.applied.get(&ent) != Some(&want)
@@ -13357,12 +13439,21 @@ fn draw_tactical_gizmos(
         let friendly = b.team == local_team;
         let selected = building_ring_color(&ctrl, b.id).is_some();
         if firing_overlay_shown(selected, false) {
+            let faction = sim.world.players.get(b.owner as usize).map_or(Faction::Soviet, |p| p.faction);
+            let (range, half_arc) = match base_defense_field(faction) {
+                BaseDefenseField::AllRound(range) => {
+                    let ground = |x: f32, z: f32| sim.world.height_at(x, z);
+                    ink.range_ring(&ground, Vec2::new(b.x, b.z), range, ReticleSprite::TickRed, 0.9);
+                    continue;
+                }
+                BaseDefenseField::Arc(range, half_arc) => (range, half_arc),
+            };
             let spec = WedgeSpec {
                 x: b.x,
                 z: b.z,
                 yaw: b.yaw,
-                range: 42.0,
-                half_arc: 1.25,
+                range,
+                half_arc,
             };
             let rim = srgba4(if friendly {
                 CONE_RIM_FRIENDLY
@@ -13461,8 +13552,8 @@ fn draw_tactical_gizmos(
             FieldDefenseKind::MortarPit => {
                 let ground = |x: f32, z: f32| sim.world.height_at(x, z);
                 let at = Vec2::new(d.x, d.z);
-                ink.range_ring(&ground, at, poz2_sim::m74::PIT_RANGE_MAX_M, ReticleSprite::TickRed, 0.9);
-                ink.dead_zone(&ground, at, poz2_sim::m74::PIT_RANGE_MIN_M);
+                ink.range_ring(&ground, at, poz2_sim::indirect::mortar_pit::PIT_RANGE_MAX_M, ReticleSprite::TickRed, 0.9);
+                ink.dead_zone(&ground, at, poz2_sim::indirect::mortar_pit::PIT_RANGE_MIN_M);
             }
             _ => {}
         }
@@ -13638,10 +13729,10 @@ fn draw_tactical_gizmos(
         let (bx, bz, _) = building_draw_pose(&sim.world, b);
         let by = sim.world.height_at(bx, bz) + 0.38;
         if !b.is_complete() {
-            let r = 6.2;
-            gizmos.circle(
-                Isometry3d::new(Vec3::new(bx, by, bz), flat_rot),
-                r,
+            let (rx, rz, ryaw, half) = building_ring(&sim.world, b, 6.2);
+            gizmos.ellipse(
+                Isometry3d::new(Vec3::new(rx, by, rz), Quat::from_rotation_y(ryaw) * flat_rot),
+                half,
                 Color::srgba(0.96, 0.80, 0.24, 0.85),
             );
             // Rising progress fill bar beside foundation
@@ -13660,7 +13751,9 @@ fn draw_tactical_gizmos(
             );
         }
         if let Some(color) = building_ring_color(&ctrl, b.id) {
-            gizmos.circle(Isometry3d::new(Vec3::new(bx, by, bz), flat_rot), 7.2, color);
+            let (rx, rz, ryaw, half) = building_ring(&sim.world, b, 7.2);
+            let ring = Isometry3d::new(Vec3::new(rx, by, rz), Quat::from_rotation_y(ryaw) * flat_rot);
+            gizmos.ellipse(ring, half, color);
             // The rally point is drawn by `sync_rally_flag`: a 3D flag and a dashed line.
         }
     }
@@ -13862,7 +13955,7 @@ fn draw_tactical_gizmos(
                     // M68 BUG-260: an AT gun's `V` is locked to its carriage; only the
                     // barrel swings inside it.
                     let cone_yaw = if sq.role == SquadRole::AtGun {
-                        m68_lane_c::at_gun_cone_yaw(&at_gun_pose(&sim.world, sq, pyaw, sq.turret_yaw))
+                        at_gun::at_gun_cone_yaw(&at_gun_pose(&sim.world, sq, pyaw, sq.turret_yaw))
                     } else {
                         pyaw
                     };
@@ -14087,8 +14180,8 @@ fn draw_tactical_gizmos(
                             );
                         }
                         if kind == FieldDefenseKind::MortarPit {
-                            ink.range_ring(&ground, at, poz2_sim::m74::PIT_RANGE_MAX_M, ReticleSprite::TickRed, 0.9);
-                            ink.dead_zone(&ground, at, poz2_sim::m74::PIT_RANGE_MIN_M);
+                            ink.range_ring(&ground, at, poz2_sim::indirect::mortar_pit::PIT_RANGE_MAX_M, ReticleSprite::TickRed, 0.9);
+                            ink.dead_zone(&ground, at, poz2_sim::indirect::mortar_pit::PIT_RANGE_MIN_M);
                         }
                     }
                 }
@@ -14300,7 +14393,7 @@ fn draw_tactical_gizmos(
                     }
                 }
                 // `ghost_placement_mode` already turned a retail construction into its field kind.
-                PlacementMode::Normal | PlacementMode::BuildRetail(_) => {}
+                PlacementMode::Normal | PlacementMode::BuildRetail(_) | PlacementMode::DeploySws(_) => {}
             }
             // BUG-108: every aimed barrage, kit barrage and rifle grenade shows its retail
             // reach: the outer max ring and a red inner dead-zone ring; inside it the
@@ -14335,7 +14428,7 @@ fn draw_tactical_gizmos(
     );
 
     // Live flying grenades, supply crate beacons & explosion shockwaves
-    for c in m85_drops::crates_seen(&sim.world, pov_team(sim.fog_pov)) {
+    for c in air_drops::crates_seen(&sim.world, pov_team(sim.fog_pov)) {
         let col = if c.fall_remaining > 0.0 {
             Color::srgba(1.0, 0.88, 0.25, 0.85)
         } else {
@@ -14525,7 +14618,7 @@ fn sync_corpses_and_gore(
     shared: Res<SharedAssets>,
     unit_lib: Res<UnitRenderLibrary>,
     mut tracker: ResMut<CorpseTracker>,
-    mut fallen: Option<ResMut<m85_fallen::Fallen>>,
+    mut fallen: Option<ResMut<fallen_soldiers::Fallen>>,
     craters: Option<Res<TerrainCraterDeform>>,
     mut corpse_q: Query<(Entity, &mut BattlefieldCorpse, &mut Transform)>,
 ) {
@@ -14541,7 +14634,7 @@ fn sync_corpses_and_gore(
             let (x, z) = (tf.translation.x, tf.translation.z);
             c.base_y = ground(x, z) + CORPSE_LIFT_M;
             tf.translation.y = c.base_y;
-            tf.rotation = m85_fallen::along_the_ground(ground, x, z);
+            tf.rotation = fallen_soldiers::along_the_ground(ground, x, z);
         }
         let sink_start = (c.max_life_secs - 8.0).max(1.0);
         if c.age_secs >= c.max_life_secs {
@@ -14605,9 +14698,9 @@ fn sync_corpses_and_gore(
             }
             // M86: and one who was not, where the simulation had him: the man who was killed, not
             // the last of the squad.
-            let now = sim.world.squads.get(&sid).map_or_else(Vec::new, m85_fallen::places);
+            let now = sim.world.squads.get(&sid).map_or_else(Vec::new, fallen_soldiers::places);
             let unseen = lost.saturating_sub(laid.len());
-            for slot in m85_fallen::places_of_the_unseen(&prev.places, &now, unseen, recrewed as usize, &laid) {
+            for slot in fallen_soldiers::places_of_the_unseen(&prev.places, &now, unseen, recrewed as usize, &laid) {
                 let (x, z) = (prev.x + prev.places[slot].x, prev.z + prev.places[slot].y);
                 spawn_list.push(Casualty {
                     x,
@@ -14654,7 +14747,7 @@ fn sync_corpses_and_gore(
                 yaw: sq.facing_yaw,
                 role: sq.role,
                 art_kind,
-                places: if on_foot { m85_fallen::places(sq) } else { Vec::new() },
+                places: if on_foot { fallen_soldiers::places(sq) } else { Vec::new() },
                 bodies,
             },
         );
@@ -14675,7 +14768,7 @@ fn sync_corpses_and_gore(
 
         let base_y = gy + CORPSE_LIFT_M;
         let rest = Transform::from_xyz(cx, base_y, cz)
-            .with_rotation(m85_fallen::along_the_ground(ground, cx, cz));
+            .with_rotation(fallen_soldiers::along_the_ground(ground, cx, cz));
         let root = commands
             .spawn((
                 rest,
@@ -14764,7 +14857,7 @@ fn sync_corpses_and_gore(
         } else if man.as_ref().is_some_and(|m| m.lying) {
             anim::SoldierClipId::DeathProne
         } else {
-            m85_fallen::fall_for(yaw, m85_fallen::blow(&sim.world, Vec2::new(cx, cz)), variant)
+            fallen_soldiers::fall_for(yaw, fallen_soldiers::blow(&sim.world, Vec2::new(cx, cz)), variant)
         };
         let body_node = commands.spawn((from, Visibility::Inherited)).id();
         let limbs = man.as_ref().map_or((&[][..], Default::default()), |m| (m.pose.as_slice(), m.ease.clone()));
@@ -14809,9 +14902,9 @@ fn sync_sim_wrecks_and_craters(
     crater_q: Query<(Entity, &ShellCraterVisual)>,
     mut last_crush_tick: Local<Option<u64>>,
     craters: Option<Res<TerrainCraterDeform>>,
-    fx: Option<Res<m55_fx::ExplosionFxAssets>>,
+    fx: Option<Res<battle_fx::ExplosionFxAssets>>,
     mut vfx: ResMut<CombatVfxState>,
-    mut shake: Option<ResMut<m55_fx::CameraShake>>,
+    mut shake: Option<ResMut<battle_fx::CameraShake>>,
     mut started: Local<bool>,
 ) {
     // Wrecks already standing when the map first draws (a load, a replay seek) do not
@@ -14872,10 +14965,10 @@ fn sync_sim_wrecks_and_craters(
         let turret_node = commands.spawn((Transform::IDENTITY, Visibility::Inherited)).id();
         commands.entity(hull_node).add_child(turret_node);
         if fresh_kills {
-            commands.entity(hull_node).insert(m55_fx::HullSettle { age: 0.0, rest: hull_rest });
-            commands.entity(turret_node).insert(m55_fx::TurretBlowOff {
+            commands.entity(hull_node).insert(battle_fx::HullSettle { age: 0.0, rest: hull_rest });
+            commands.entity(turret_node).insert(battle_fx::TurretBlowOff {
                 age: 0.0,
-                delay: m55_fx::TANK_COOKOFF_AMMO_DELAY_SECS,
+                delay: battle_fx::TANK_COOKOFF_AMMO_DELAY_SECS,
                 flight: 1.1,
                 peak_m: 2.6,
                 rest: Transform::IDENTITY,
@@ -14936,7 +15029,7 @@ fn sync_sim_wrecks_and_craters(
         // replaces the old five orange spheres.
         if fresh_kills && let Some(fx) = fx.as_deref() {
             let heavy = matches!(w.role, SquadRole::TankDestroyer) || w.display_name.to_ascii_lowercase().contains("heavy");
-            m55_fx::spawn_tank_cookoff(
+            battle_fx::spawn_tank_cookoff(
                 &mut commands,
                 fx,
                 &shared,
@@ -14955,7 +15048,7 @@ fn sync_sim_wrecks_and_craters(
         &[]
     };
     // BUG-291: a hull that went under tracks bursts from its crush event instead.
-    for w in crushed_now.iter().filter(|w| !m70b::wreck_was_crushed(&sim.world, w.id)) {
+    for w in crushed_now.iter().filter(|w| !crush_debris::wreck_was_crushed(&sim.world, w.id)) {
         let gy = sim.world.height_at(w.x, w.z);
         // Milestone 44: the armour plates fly on ahead of the tank that rolled over it.
         let dir = crush_impact_dir(&sim.world, w.x, w.z).unwrap_or(Vec2::new(w.yaw.sin(), w.yaw.cos()));
@@ -15318,11 +15411,11 @@ fn sync_combat_vfx(
     (m43, drawn, m55fx, mut shake, house_mesh, nests, fires): (
         Option<Res<M43VfxAssets>>,
         Option<Res<DrawnSoldierSpots>>,
-        Option<Res<m55_fx::ExplosionFxAssets>>,
-        Option<ResMut<m55_fx::CameraShake>>,
+        Option<Res<battle_fx::ExplosionFxAssets>>,
+        Option<ResMut<battle_fx::CameraShake>>,
         Option<Res<props::PropMeshBounds>>,
         Option<Res<gunners::Muzzles>>,
-        Option<Res<m55_fx::BuildingFireFxAssets>>,
+        Option<Res<battle_fx::BuildingFireFxAssets>>,
     ),
 ) {
     let dt = time.delta_secs().clamp(0.001, 0.06);
@@ -15345,7 +15438,7 @@ fn sync_combat_vfx(
                 tf.translation = pos;
                 tf.look_to(dir, Vec3::Y);
                 tf.scale = if slug.is_some() {
-                    m68_lane_c::AT_ROUND_SLUG_SCALE
+                    at_gun::AT_ROUND_SLUG_SCALE
                 } else {
                     Vec3::new(1.0, 1.0, TRACER_LENGTH_M)
                 };
@@ -15388,11 +15481,11 @@ fn sync_combat_vfx(
         {
             fire.flame_timer -= dt;
             if fire.flame_timer <= 0.0 {
-                fire.flame_timer = m87_fx::VEHICLE_FIRE_BEAT_SECS;
+                fire.flame_timer = debris_fx::VEHICLE_FIRE_BEAT_SECS;
                 fire.beat = fire.beat.wrapping_add(1);
                 let size = 1.35 - 0.8 * fire.age / flames_secs;
                 let at = gtf.translation() + Vec3::Y * 1.2;
-                m87_fx::vehicle_fire_beat(&mut commands, fx, at, Vec3::ZERO, size, fire.beat, &mut || vfx_state.next_f32());
+                debris_fx::vehicle_fire_beat(&mut commands, fx, at, Vec3::ZERO, size, fire.beat, &mut || vfx_state.next_f32());
             }
         }
         fire.smoke_timer -= dt;
@@ -15524,7 +15617,7 @@ fn sync_combat_vfx(
                     spawn_at_gun_round_slug(&mut commands, &shared, muzzle, target, Some((*shot, dir_x, dir_z)));
                     if let Some(fx) = m55fx.as_deref() {
                         let seed = vfx_state.next_f32();
-                        m55_fx::spawn_at_gun_round_fx(&mut commands, fx, muzzle, target, k, seed);
+                        battle_fx::spawn_at_gun_round_fx(&mut commands, fx, muzzle, target, k, seed);
                     }
                     continue;
                 }
@@ -15553,7 +15646,7 @@ fn sync_combat_vfx(
                 spawn_ap_shell_streak(&mut commands, &shared, muzzle_pos, shell_to);
                 if let Some(fx) = m55fx.as_deref() {
                     let seed = vfx_state.next_f32();
-                    m55_fx::spawn_cannon_round_fx(&mut commands, fx, muzzle_pos, shell_to, shot_class, seed);
+                    battle_fx::spawn_cannon_round_fx(&mut commands, fx, muzzle_pos, shell_to, shot_class, seed);
                 }
 
                 // Muzzle flash and propellant smoke sized to the gun (Milestone 35, JD: "smoke
@@ -15814,7 +15907,7 @@ fn sync_combat_vfx(
                 );
                 continue;
             }
-            let rad = munition.map_or_else(|| exp.radius.clamp(2.5, 9.0), m85_munitions::munition_plume_radius);
+            let rad = munition.map_or_else(|| exp.radius.clamp(2.5, 9.0), munitions::munition_plume_radius);
             // Milestone 55 (BUG-097): layered retail sprites (flash, fireball, dirt or snow,
             // smoke, sparks, shockwave, debris), sized by the round's retail munition (M85),
             // else by the sim's ordnance class.
@@ -15822,40 +15915,40 @@ fn sync_combat_vfx(
                 let (plume, foot) = blast_plume_at(&sim.world, surface.as_deref(), exp.x, exp.z);
                 let snow = plume.surface == SurfaceMaterialKind::Snow;
                 let mut recipe = match munition {
-                    Some(m) => m85_munitions::munition_fx_recipe(m, snow),
+                    Some(m) => munitions::munition_fx_recipe(m, snow),
                     None => {
                         let classes = sim.world.last_explosion_classes();
-                        let class = m55_fx::explosion_class_at(classes, exp.x, exp.z, exp.radius);
-                        m55_fx::explosion_fx_recipe(class, exp.radius, snow)
+                        let class = battle_fx::explosion_class_at(classes, exp.x, exp.z, exp.radius);
+                        battle_fx::explosion_fx_recipe(class, exp.radius, snow)
                     }
                 };
                 let water = plume.surface == SurfaceMaterialKind::Water;
                 if water {
                     recipe.drown();
                 }
-                m55_fx::spawn_explosion_fx(&mut commands, fx, &shared, &mut vfx_state, foot, &recipe);
+                battle_fx::spawn_explosion_fx(&mut commands, fx, &shared, &mut vfx_state, foot, &recipe);
                 if let Some(shake) = shake.as_deref_mut() {
                     shake.push(foot, recipe.shake);
                 }
                 // A heavy shell or bomb also heaves up the ground: clods, an earth column, a
                 // rolling dust skirt and dark smoke, sized to its calibre whoever fired it.
-                if let Some(s) = munition.and_then(m85_munitions::Munition::upheaval).filter(|_| !water) {
+                if let Some(s) = munition.and_then(munitions::Munition::upheaval).filter(|_| !water) {
                     spawn_he_burst(&mut commands, &shared, &mut vfx_state, foot, s, false, true);
                 }
                 match munition {
-                    Some(m @ m85_munitions::Munition::WhitePhosphorus) => {
+                    Some(m @ munitions::Munition::WhitePhosphorus) => {
                         let salvo = vfx_state.rounds.salvo_at(m, exp.x, exp.z, 30.0).max(1);
                         let share = (2.0 / salvo as f32).clamp(0.34, 1.0);
                         spawn_white_phosphorus_burst(&mut commands, &shared, &mut vfx_state, &sim.world, exp.x, exp.z, share);
                     }
-                    Some(m85_munitions::Munition::Incendiary) if !water => {
+                    Some(munitions::Munition::Incendiary) if !water => {
                         spawn_burn_mark(&mut commands, &shared, &mut vfx_state, foot, 1.9);
                     }
                     _ => {}
                 }
                 // A strafing round only flicks up its own dirt.
                 if let Some(m43) = m43.as_deref()
-                    && munition.is_none_or(m85_munitions::Munition::throws_plume)
+                    && munition.is_none_or(munitions::Munition::throws_plume)
                 {
                     spawn_surface_blast_plume(&mut commands, &shared, m43, &mut vfx_state, foot, rad, plume);
                 }
@@ -15933,7 +16026,7 @@ fn sync_combat_vfx(
 /// Stuka zu Fuss, Calliope, Land Mattress) rather than a mortar bomb, a howitzer shell or
 /// something from beyond the map.
 pub(crate) fn is_rocket_artillery_grenade(g: &poz2_sim::ActiveGrenade) -> bool {
-    m85_flight::RoundPlan::of(g).is_some_and(|p| p.body == m85_flight::RoundBody::Rocket && !p.flight.offmap)
+    ordnance_flight::RoundPlan::of(g).is_some_and(|p| p.body == ordnance_flight::RoundBody::Rocket && !p.flight.offmap)
 }
 
 /// `(launch_at, flight)` of a field-gun barrage shell, in seconds since the barrage
@@ -15947,16 +16040,16 @@ pub(crate) fn field_gun_shell_timing(g: &poz2_sim::ActiveGrenade) -> Option<(f32
     if !gun || g.source_mortar || g.source_squad.is_none() || !matches!(g.payload, poz2_sim::GrenadePayload::Shell { .. }) {
         return None;
     }
-    let plan = m85_flight::RoundPlan::of(g)?;
+    let plan = ordnance_flight::RoundPlan::of(g)?;
     Some((plan.launch_after_secs()?, plan.flight.air_secs))
 }
 
 /// M58 R5 (BUG-150): a direct-fire howitzer tank's lobbed HE round. The Brummbär, the
 /// Sherman bulldozer 105 mm, the StuG III E and the M8A1 fire their HE at infantry, team
-/// weapons and buildings as an `ActiveGrenade` on a [`poz2_sim::m53::ShellArc`] (the sim
+/// weapons and buildings as an `ActiveGrenade` on a [`poz2_sim::indirect::shell_arcs::ShellArc`] (the sim
 /// tags it `source_mortar`, so the field-gun and mortar paths must not claim it). It leaves
 /// the main gun the moment it appears and flies the arc for `flight_secs`.
-pub(crate) fn is_tank_lob_shell(g: &poz2_sim::ActiveGrenade, arc: Option<&poz2_sim::m53::ShellArc>) -> bool {
+pub(crate) fn is_tank_lob_shell(g: &poz2_sim::ActiveGrenade, arc: Option<&poz2_sim::indirect::shell_arcs::ShellArc>) -> bool {
     arc.is_some()
         && g.source_squad.is_some()
         && g.source_role.is_vehicle()
@@ -16001,15 +16094,15 @@ pub(crate) fn gun_shell_dir(start: (f32, f32), target: (f32, f32), apex_m: f32, 
     Vec3::new(target.0 - start.0, dy, target.1 - start.1).normalize_or(Vec3::NEG_Z)
 }
 
-/// BUG-093: where a gun-barrage round is along its [`poz2_sim::m53::ShellArc`], and its
+/// BUG-093: where a gun-barrage round is along its [`poz2_sim::indirect::shell_arcs::ShellArc`], and its
 /// flight progress. The round leaves the muzzle `flight_secs` before it lands (a
 /// delayed-fuse round's extra time is spent on the ground) and is hidden once down.
-pub(crate) fn gun_shell_pose(g: &poz2_sim::ActiveGrenade, arc: &poz2_sim::m53::ShellArc) -> (ShellPose, f32) {
+pub(crate) fn gun_shell_pose(g: &poz2_sim::ActiveGrenade, arc: &poz2_sim::indirect::shell_arcs::ShellArc) -> (ShellPose, f32) {
     gun_shell_pose_at(g.fuse_total - g.fuse_remaining, arc)
 }
 
 /// [`gun_shell_pose`] `elapsed` seconds after the shot.
-pub(crate) fn gun_shell_pose_at(elapsed: f32, arc: &poz2_sim::m53::ShellArc) -> (ShellPose, f32) {
+pub(crate) fn gun_shell_pose_at(elapsed: f32, arc: &poz2_sim::indirect::shell_arcs::ShellArc) -> (ShellPose, f32) {
     let prog = (elapsed.max(0.0) / arc.flight_secs.max(0.05)).clamp(0.0, 1.0);
     let pose = ShellPose {
         x: arc.from.0 + (arc.to.0 - arc.from.0) * prog,
@@ -16071,7 +16164,7 @@ pub(crate) fn spawn_rocket_launch_flare(
     vfx: &mut CombatVfxState,
     world: &SimWorld,
     g: &poz2_sim::ActiveGrenade,
-    fx: Option<&m55_fx::ExplosionFxAssets>,
+    fx: Option<&battle_fx::ExplosionFxAssets>,
 ) {
     let flat = Vec3::new(g.target_x - g.start_x, 0.0, g.target_z - g.start_z).normalize_or(Vec3::Z);
     // Rails sit over the rear deck; the rocket's tail flare is at the back of the rails.
@@ -16084,10 +16177,10 @@ pub(crate) fn spawn_rocket_launch_flare(
         // The retail exhaust sprite, licking back off the rails.
         for (size, life, speed) in [(1.9, 0.14, 2.0), (1.2, 0.2, 7.0)] {
             let mut flame =
-                m55_fx::ExplosionFxSprite::puff(units::ExplosionFxLayer::RocketFlame, life, size, 1.5);
+                battle_fx::ExplosionFxSprite::puff(units::ExplosionFxLayer::RocketFlame, life, size, 1.5);
             flame.vel = -flat * speed;
             let seed = vfx.next_f32();
-            m55_fx::spawn_fx_sprite(commands, fx, rail, flame, seed);
+            battle_fx::spawn_fx_sprite(commands, fx, rail, flame, seed);
         }
     } else {
         commands.spawn((
@@ -16544,6 +16637,17 @@ pub(crate) fn spawn_tripwire_stake(
         ))
         .id();
     commands.entity(root).add_child(wire);
+    // The flare itself: a pale canister strapped to the first stake, tall enough to find
+    // again from the command camera.
+    let flare = commands
+        .spawn((
+            Mesh3d(shared.unit_box_mesh.clone()),
+            MeshMaterial3d(shared.mat_flare_magnesium.clone()),
+            Transform::from_xyz(a.x, 0.52, a.y).with_scale(Vec3::new(0.09, 0.22, 0.09)),
+            bevy::pbr::NotShadowCaster,
+        ))
+        .id();
+    commands.entity(root).add_child(flare);
     root
 }
 
@@ -16628,9 +16732,41 @@ fn tripwire_yaw(flare_id: u32) -> f32 {
 }
 
 /// Whether the viewer may see a tripwire: the observer and the planter's team always;
-/// the enemy once it is tripped and burning (detected).
-pub(crate) fn tripwire_shown(f: &poz2_sim::TripwireFlare, viewer: Option<u8>) -> bool {
-    viewer.is_none_or(|team| team == f.team) || f.burning_secs.is_some()
+/// the enemy once it is tripped and burning, or while his mine sweeper is on it
+/// (`swept(team)`), as with a mine.
+pub(crate) fn tripwire_shown(f: &poz2_sim::TripwireFlare, viewer: Option<u8>, swept: impl Fn(u8) -> bool) -> bool {
+    viewer.is_none_or(|team| team == f.team || swept(team)) || f.burning_secs.is_some()
+}
+
+/// How near its centre a wire is tripped (`TRIPWIRE_FLARE_TRIGGER_M` of the sim's `m21`).
+const TRIPWIRE_TRIGGER_M: f32 = 2.5;
+
+/// Seconds a squad takes to plant a trip flare (`fieldcraft_trip_flare*`).
+const TRIP_FLARE_PLANT_SECS: f32 = 7.5;
+
+/// Trip flares the viewer's side is planting now: where, and how far along (0 to 1).
+fn trip_flares_going_in(world: &SimWorld, viewer: Option<u8>) -> Vec<(f32, f32, f32)> {
+    world
+        .m72
+        .acts
+        .iter()
+        .filter(|a| matches!(a.act, poz2_sim::abilities::ability_orders::Act::TripFlare))
+        .filter(|a| viewer.is_none_or(|team| team == a.team))
+        .map(|a| (a.x, a.z, (1.0 - a.secs / TRIP_FLARE_PLANT_SECS).clamp(0.0, 1.0)))
+        .collect()
+}
+
+/// Part of a circle on the ground from north clockwise, `frac` of the way round.
+fn draw_terrain_progress_arc(gizmos: &mut Gizmos, world: &SimWorld, x: f32, z: f32, radius: f32, frac: f32, color: Color) {
+    let n = (40.0 * frac).ceil() as usize;
+    gizmos.linestrip(
+        (0..=n).map(|i| {
+            let a = std::f32::consts::TAU * frac * i as f32 / n.max(1) as f32;
+            let (px, pz) = (x + a.sin() * radius, z + a.cos() * radius);
+            Vec3::new(px, world.height_at(px, pz) + 0.3, pz)
+        }),
+        color,
+    );
 }
 
 /// Conscript tripwire flares: a stake-and-wire for every planted flare (friendly or
@@ -16657,7 +16793,7 @@ fn sync_tripwire_flares(
             continue;
         };
         have.insert(f.id);
-        vis.set_if_neq(if tripwire_shown(f, viewer) {
+        vis.set_if_neq(if tripwire_shown(f, viewer, |t| sim.world.is_mine_sweeper_revealed([f.x, f.z], t)) {
             Visibility::Visible
         } else {
             Visibility::Hidden
@@ -16710,13 +16846,36 @@ fn sync_tripwire_flares(
                     flare_id: f.id,
                     popped: false,
                 },
-                if tripwire_shown(f, viewer) {
+                if tripwire_shown(f, viewer, |t| sim.world.is_mine_sweeper_revealed([f.x, f.z], t)) {
                     Visibility::Visible
                 } else {
                     Visibility::Hidden
                 },
             ));
         }
+    }
+    // A wire being set: how far along, and the ground it will watch.
+    for (x, z, done) in trip_flares_going_in(&sim.world, viewer) {
+        draw_dashed_terrain_ring(
+            &mut gizmos, &sim.world, x, z, TRIPWIRE_TRIGGER_M, 0.25, 16, 0.45,
+            Color::srgba(1.0, 0.92, 0.55, 0.35),
+        );
+        draw_terrain_progress_arc(&mut gizmos, &sim.world, x, z, 1.4, 1.0, Color::srgba(0.1, 0.1, 0.08, 0.7));
+        draw_terrain_progress_arc(&mut gizmos, &sim.world, x, z, 1.4, done, Color::srgb(1.0, 0.85, 0.3));
+    }
+    // A set wire: the ground a passing squad trips it on, faint so it does not clutter.
+    for f in flares.iter().filter(|f| f.burning_secs.is_none()) {
+        if !tripwire_shown(f, viewer, |t| sim.world.is_mine_sweeper_revealed([f.x, f.z], t)) {
+            continue;
+        }
+        let color = if viewer.is_none_or(|team| team == f.team) {
+            Color::srgba(1.0, 0.92, 0.55, 0.45)
+        } else {
+            Color::srgba(1.0, 0.3, 0.2, 0.7)
+        };
+        draw_dashed_terrain_ring(
+            &mut gizmos, &sim.world, f.x, f.z, TRIPWIRE_TRIGGER_M, 0.25, 16, 0.45, color,
+        );
     }
     // The lit ground: the planter's team (or the observer) sees the reveal ring.
     for f in flares {
@@ -16911,7 +17070,7 @@ pub(crate) fn emplacement_aim_preview(
     ctrl: &PlayerControlState,
     hover: Option<(f32, f32)>,
 ) -> Option<EmplacementAimPreview> {
-    use poz2_sim::m66::EmplacementAbility as A;
+    use poz2_sim::construction::emplacement_abilities::EmplacementAbility as A;
     let (defense_id, ability) = ctrl.arm_emplacement_ability?;
     let d = input::british_gun_emplacement(world, pid, Some(defense_id))?;
     let at = hover?;
@@ -17139,7 +17298,7 @@ fn spawn_demo_charge_blast(
         0.5,
     );
     // Stage 3: a rolling fireball that climbs into a mushroom head (retail fireball
-    // sprites from `m55_fx` when they are loaded, BUG-097).
+    // sprites from `battle_fx` when they are loaded, BUG-097).
     for k in 0..if layered { 0 } else { 9usize } {
         let a = k as f32 / 9.0 * std::f32::consts::TAU + vfx.next_f32() * 0.5;
         let out = 1.5 + 2.5 * vfx.next_f32();
@@ -17210,8 +17369,8 @@ fn spawn_demo_charge_blast(
         ));
     }
     // Stage 6: big flying dirt clods and turf chunks.
-    let clods = m87_fx::Clods { count: 60, out: (4.0, 10.0), up: (10.0, 10.0), life: (1.8, 0.7), big: 3.0 };
-    m87_fx::throw_clods(commands, &shared.clod_meshes, &shared.mat_dirt_clod, vfx, origin, clods);
+    let clods = debris_fx::Clods { count: 60, out: (4.0, 10.0), up: (10.0, 10.0), life: (1.8, 0.7), big: 3.0 };
+    debris_fx::throw_clods(commands, &shared.clod_meshes, &shared.mat_dirt_clod, vfx, origin, clods);
 }
 
 /// A press on a planted charge's overhead "Detonate!" button (`gui::M26HudPlugin`)
@@ -17237,7 +17396,7 @@ fn forward_detonate_demo_charge_requests(
 fn sync_demo_charges(
     mut commands: Commands,
     sim: Res<SimResource>,
-    (shared, m55fx): (Option<Res<SharedAssets>>, Option<Res<m55_fx::ExplosionFxAssets>>),
+    (shared, m55fx): (Option<Res<SharedAssets>>, Option<Res<battle_fx::ExplosionFxAssets>>),
     mut vfx: ResMut<CombatVfxState>,
     time: Res<Time>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -18000,7 +18159,7 @@ struct KitShellTrack {
     arch: poz2_sim::AbilityArchetype,
     team: u8,
     /// M85: the smoke or flare shell itself, flown like every other round.
-    shell: Option<m85_rounds::KitShell>,
+    shell: Option<rounds_in_flight::KitShell>,
 }
 
 /// A smoke or flare mortar shell this system flies.
@@ -18353,7 +18512,7 @@ fn sheltered_spot(
     let inside: Vec<_> = others.iter().filter(|o| window_sheltered(pb, o)).copied().collect();
     let mut floors: Vec<f32> = inside.iter().map(|o| o.y_offset).chain([w.y_offset]).collect();
     floors.retain(|y| *y <= w.y_offset + 0.1);
-    floors.push(poz2_sim::m31_garrison::FALLBACK_GROUND_Y_M);
+    floors.push(poz2_sim::garrison::garrison_windows::FALLBACK_GROUND_Y_M);
     floors.sort_by(|a, b| b.total_cmp(a));
     floors.dedup_by(|a, b| (*a - *b).abs() < 0.5);
 
@@ -19223,8 +19382,8 @@ fn sync_kit_barrage_vfx(
     mut flare_lights: Query<(&mut KitFlareLight, &mut PointLight), Without<KitShellVisual>>,
     (interp, ordnance, m55fx, mut flash_pool): (
         Option<Res<SimPoseInterpolation>>,
-        Option<Res<m75_ordnance::OrdnanceArt>>,
-        Option<Res<m55_fx::ExplosionFxAssets>>,
+        Option<Res<ordnance_models::OrdnanceArt>>,
+        Option<Res<battle_fx::ExplosionFxAssets>>,
         Option<ResMut<MuzzleLightPool>>,
     ),
 ) {
@@ -19253,7 +19412,7 @@ fn sync_kit_barrage_vfx(
         };
         let shell = track.shell.get_or_insert_with(|| {
             let art = (ordnance.as_deref(), m55fx.as_deref());
-            let shell = m85_rounds::KitShell::fire(&mut commands, world, shared, art, imp);
+            let shell = rounds_in_flight::KitShell::fire(&mut commands, world, shared, art, imp);
             commands.entity(shell.entity).insert((KitShellVisual, MapScopedEntity));
             shell.report(&mut commands, world, viewer, shared, &mut vfx, m55fx.as_deref(), flash_pool.as_deref_mut());
             shell
@@ -19371,7 +19530,7 @@ fn soldier_shot_muzzle(
     drawn: Option<&DrawnSoldierSpots>,
     world: &SimWorld,
     shot: &poz2_sim::ShotEvent,
-    who: &poz2_sim::m52::ShotShooter,
+    who: &poz2_sim::combat::soldier_fire_cycles::ShotShooter,
 ) -> Vec3 {
     let feet = drawn
         .and_then(|d| d.0.get(&(who.squad_id, who.model_index as usize)))
@@ -19394,7 +19553,7 @@ fn spawn_soldier_shot(
     world: &SimWorld,
     shot: &poz2_sim::ShotEvent,
     sq: &poz2_sim::Squad,
-    who: &poz2_sim::m52::ShotShooter,
+    who: &poz2_sim::combat::soldier_fire_cycles::ShotShooter,
     muzzle: Vec3,
 ) {
     let weapon = who
@@ -19462,7 +19621,7 @@ fn spawn_soldier_shot(
 fn soldier_shot_tracer_delays(
     world: &SimWorld,
     sq: &poz2_sim::Squad,
-    who: &poz2_sim::m52::ShotShooter,
+    who: &poz2_sim::combat::soldier_fire_cycles::ShotShooter,
     weapon: &poz2_sim::WeaponStats,
     dist: f32,
 ) -> Vec<f32> {
@@ -19483,7 +19642,7 @@ fn soldier_shot_tracer_delays(
 const SOLDIER_STREAM_MAX_TRACERS: usize = 3;
 
 /// BUG-087: the `last_burst_rounds` row of shot `shot_idx`, if the sim streams its burst.
-fn shot_burst_round(world: &SimWorld, shot_idx: usize) -> Option<&poz2_sim::m53::BurstRound> {
+fn shot_burst_round(world: &SimWorld, shot_idx: usize) -> Option<&poz2_sim::combat::burst_fire::BurstRound> {
     world.last_burst_rounds.iter().find(|b| b.shot_index == shot_idx)
 }
 
@@ -19602,7 +19761,7 @@ pub(crate) fn infantry_flame_shooter<'a>(
     world: &'a SimWorld,
     shot: &poz2_sim::ShotEvent,
     shot_idx: usize,
-) -> Option<&'a poz2_sim::m52::ShotShooter> {
+) -> Option<&'a poz2_sim::combat::soldier_fire_cycles::ShotShooter> {
     if shot.is_cannon {
         return None;
     }
@@ -19638,7 +19797,7 @@ pub(crate) fn vehicle_flame_nozzle(
             && sq.team == shot.team
             && (sq.x - fx).powi(2) + (sq.z - fz).powi(2) < 2.25
     })?;
-    let kv8 = poz2_sim::m26::is_kv8(sq);
+    let kv8 = poz2_sim::vehicles::kv8_weapons::is_kv8(sq);
     if kv8 && world.kv8_gun_active(sq.id) {
         return None;
     }
@@ -19661,7 +19820,7 @@ pub(crate) fn vehicle_flame_nozzle(
     };
     let (up, fwd) = if turret {
         (KV8_NOZZLE_HEIGHT_M, KV8_NOZZLE_FORWARD_M)
-    } else if poz2_sim::m56::is_universal_carrier(sq) {
+    } else if poz2_sim::vehicles::universal_carrier::is_universal_carrier(sq) {
         (WASP_NOZZLE_HEIGHT_M, WASP_NOZZLE_FORWARD_M)
     } else {
         (CROC_NOZZLE_HEIGHT_M, CROC_NOZZLE_FORWARD_M)
@@ -19859,13 +20018,13 @@ fn vehicle_mg_muzzle(
 /// the hull MG when the hull is, alternating when both bear. Never the gun that would
 /// have to shoot sideways.
 fn vehicle_mg_fires_coax(sq: &poz2_sim::Squad, yaw_to: f32, shot_idx: usize) -> bool {
-    if poz2_sim::m26::vehicle_mg_is_hull(sq) {
+    if poz2_sim::vehicles::vehicle_facing::vehicle_mg_is_hull(sq) {
         return false;
     }
     let coax_err = wrap_pi(yaw_to - rendered_turret_yaw(sq)).abs();
     let hull_err = wrap_pi(yaw_to - sq.facing_yaw).abs();
-    let coax_ok = coax_err <= poz2_sim::m26::COAX_MG_HALF_ARC_RAD + 0.05;
-    let hull_ok = hull_err <= poz2_sim::m26::HULL_MG_HALF_ARC_RAD + 0.05;
+    let coax_ok = coax_err <= poz2_sim::vehicles::vehicle_facing::COAX_MG_HALF_ARC_RAD + 0.05;
+    let hull_ok = hull_err <= poz2_sim::vehicles::vehicle_facing::HULL_MG_HALF_ARC_RAD + 0.05;
     match (coax_ok, hull_ok) {
         (true, true) => shot_idx.is_multiple_of(2),
         (true, false) => true,
@@ -19882,7 +20041,7 @@ fn wrap_pi(a: f32) -> f32 {
 /// Turret yaw as drawn: a casemate vehicle's gun stays inside its narrow traverse
 /// around the hull (`vehicle_casemate_half_arc_rad`), never spinning 360°.
 pub(crate) fn rendered_turret_yaw(sq: &poz2_sim::Squad) -> f32 {
-    casemate_clamped_yaw(sq.facing_yaw, sq.turret_yaw, poz2_sim::m26::vehicle_casemate_half_arc_rad(sq))
+    casemate_clamped_yaw(sq.facing_yaw, sq.turret_yaw, poz2_sim::vehicles::vehicle_facing::vehicle_casemate_half_arc_rad(sq))
 }
 
 /// Turret yaw relative to the hull, shortest arc, clamped to a casemate's half arc.
@@ -19951,13 +20110,13 @@ const HMG_TRACER_GAP_SECS: f32 = 0.045;
 /// The HMG squad that fired `shot` and its muzzle, or `None` for any other shooter.
 /// The team-weapon crewman's sidearm shot at `shot_index` of `world.last_shots`, if it is
 /// one ([`SimWorld::last_crew_shots`]).
-pub(crate) fn crew_sidearm_shot(world: &SimWorld, shot_index: usize) -> Option<poz2_sim::m35::CrewShotEvent> {
+pub(crate) fn crew_sidearm_shot(world: &SimWorld, shot_index: usize) -> Option<poz2_sim::combat::team_weapon_crews::CrewShotEvent> {
     world.last_crew_shots.iter().find(|c| c.shot_index == shot_index).copied()
 }
 
 /// Muzzle of a spare crewman's sidearm: just ahead of him along his aim, at a kneeling
 /// shooter's shoulder.
-pub(crate) fn crew_sidearm_muzzle(world: &SimWorld, crew: &poz2_sim::m35::CrewShotEvent) -> Vec3 {
+pub(crate) fn crew_sidearm_muzzle(world: &SimWorld, crew: &poz2_sim::combat::team_weapon_crews::CrewShotEvent) -> Vec3 {
     let (s, c) = crew.yaw.sin_cos();
     let (x, z) = (crew.from.0 + s * 0.62, crew.from.1 + c * 0.62);
     Vec3::new(x, world.height_at(x, z) + 1.25, z)
@@ -19970,7 +20129,7 @@ fn spawn_crew_sidearm_shot(
     vfx_state: &mut CombatVfxState,
     world: &SimWorld,
     shot: &poz2_sim::ShotEvent,
-    crew: poz2_sim::m35::CrewShotEvent,
+    crew: poz2_sim::combat::team_weapon_crews::CrewShotEvent,
 ) {
     let muzzle = crew_sidearm_muzzle(world, &crew);
     let (tx, tz) = shot.to;
@@ -20472,8 +20631,8 @@ struct AtRoundSlug {
 }
 
 /// M68 BUG-257: an AT gun's AP round: a short, thick glowing steel-orange slug flying at
-/// [`m68_lane_c::AT_ROUND_DRAWN_MPS`] from the barrel to the target, with the retail
-/// tracer streak and shell trail of [`m55_fx::spawn_at_gun_round_fx`] beside it.
+/// [`at_gun::AT_ROUND_DRAWN_MPS`] from the barrel to the target, with the retail
+/// tracer streak and shell trail of [`battle_fx::spawn_at_gun_round_fx`] beside it.
 fn spawn_at_gun_round_slug(
     commands: &mut Commands,
     shared: &SharedAssets,
@@ -20490,7 +20649,7 @@ fn spawn_at_gun_round_slug(
             from,
             to,
             age: 0.0,
-            max_age: m68_lane_c::at_round_flight_secs(from.distance(to)),
+            max_age: at_gun::at_round_flight_secs(from.distance(to)),
             impact: BulletImpact::None,
         },
         AtRoundSlug { impact },
@@ -20532,7 +20691,7 @@ const MUZZLE_FLASH_CANNON_M: f32 = 2.2;
 const HMG_FLASH_PULSES: usize = 2;
 const HMG_FLASH_PULSE_GAP_SECS: f32 = 0.03;
 
-/// Unlit material for the flat effect cards of [`m55_fx`] (flash, tracer, spark): the
+/// Unlit material for the flat effect cards of [`battle_fx`] (flash, tracer, spark): the
 /// mesh's vertex colours shade it, `glow` lifts it past white so it blooms. Drawn from
 /// both sides; blended, not added, so it still shows against snow.
 fn fx_card_material(glow: LinearRgba, alpha_mode: AlphaMode) -> StandardMaterial {
@@ -20554,9 +20713,9 @@ type MuzzleFlashBundle = (
     CombatVfxParticle,
 );
 
-/// M82: one muzzle flash: the star card of [`m55_fx::muzzle_flash_geometry`] at
+/// M82: one muzzle flash: the star card of [`battle_fx::muzzle_flash_geometry`] at
 /// `muzzle`, its tongue `size` metres along `dir` (the barrel), rolled by `roll01`
-/// (0..1) so no two shots match. It shows for [`m55_fx::MUZZLE_FLASH_SECS`] and shrinks.
+/// (0..1) so no two shots match. It shows for [`battle_fx::MUZZLE_FLASH_SECS`] and shrinks.
 fn muzzle_flash_bundle(shared: &SharedAssets, muzzle: Vec3, dir: Vec3, size: f32, roll01: f32) -> MuzzleFlashBundle {
     muzzle_flash_bundle_after(shared, muzzle, dir, size, roll01, 0.0)
 }
@@ -20575,13 +20734,13 @@ fn muzzle_flash_bundle_after(
         Mesh3d(shared.muzzle_star_mesh.clone()),
         MeshMaterial3d(shared.mat_muzzle_star.clone()),
         Transform::from_translation(muzzle)
-            .with_rotation(m55_fx::bore_rotation(dir, roll01 * std::f32::consts::TAU))
+            .with_rotation(battle_fx::bore_rotation(dir, roll01 * std::f32::consts::TAU))
             .with_scale(if delay > 0.0 { Vec3::ZERO } else { Vec3::splat(start) }),
         bevy::pbr::NotShadowCaster,
         CombatVfxParticle {
             vel: Vec3::ZERO,
             age: -delay.max(0.0),
-            max_age: m55_fx::MUZZLE_FLASH_SECS,
+            max_age: battle_fx::MUZZLE_FLASH_SECS,
             start_scale: start,
             end_scale: start * 0.55,
             gravity: 0.0,
@@ -20613,7 +20772,7 @@ fn streak_particle_bundle(
         Mesh3d(mesh.clone()),
         MeshMaterial3d(mat.clone()),
         Transform::from_translation(at)
-            .with_rotation(m55_fx::bore_rotation(vel, 0.0))
+            .with_rotation(battle_fx::bore_rotation(vel, 0.0))
             .with_scale(Vec3::splat(len)),
         bevy::pbr::NotShadowCaster,
         CombatVfxParticle {
@@ -20760,18 +20919,18 @@ fn spawn_ground_dust(
             vfx.next_f32(),
         );
     }
-    let clods = m87_fx::Clods {
+    let clods = debris_fx::Clods {
         count: (15.0 * strength).round().clamp(10.0, 26.0) as usize,
         out: (2.0, 4.0),
         up: (5.0, 5.0 * strength),
         life: (0.85, 0.3),
         big: strength.clamp(0.8, 1.6),
     };
-    m87_fx::throw_clods(commands, &shared.clod_meshes, &shared.mat_dirt_clod, vfx, ground + Vec3::Y * 0.3, clods);
+    debris_fx::throw_clods(commands, &shared.clod_meshes, &shared.mat_dirt_clod, vfx, ground + Vec3::Y * 0.3, clods);
 }
 
 /// Where a projectile is drawn. Mortar bombs, shells and rockets come from
-/// [`m85_flight::round_pose`]; thrown things from the lobs below.
+/// [`ordnance_flight::round_pose`]; thrown things from the lobs below.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ShellPose {
     pub(crate) x: f32,
@@ -20809,7 +20968,7 @@ fn rifle_grenade_pose(start: (f32, f32), target: (f32, f32), prog: f32) -> Shell
 #[derive(Clone, Copy)]
 enum GrenadeBody {
     Rocket,
-    /// BUG-093: a gun-barrage HE round the sim gave a [`poz2_sim::m53::ShellArc`] (SU-76,
+    /// BUG-093: a gun-barrage HE round the sim gave a [`poz2_sim::indirect::shell_arcs::ShellArc`] (SU-76,
     /// ZiS-3): a crisp glowing streak along its retail low arc, peaking `apex_cm` above
     /// the line of fire, nose on the flight tangent.
     GunShell { apex_cm: u16 },
@@ -20851,9 +21010,9 @@ fn grenade_flight(g: &poz2_sim::ActiveGrenade) -> (ShellPose, GrenadeBody, f32) 
 /// `SimWorld::shell_arc`): such a round flies exactly that arc.
 fn grenade_flight_in(
     g: &poz2_sim::ActiveGrenade,
-    arc: Option<&poz2_sim::m53::ShellArc>,
+    arc: Option<&poz2_sim::indirect::shell_arcs::ShellArc>,
 ) -> (ShellPose, GrenadeBody, f32) {
-    grenade_flight_with(g, arc, m85_flight::RoundPlan::of(g).as_ref())
+    grenade_flight_with(g, arc, ordnance_flight::RoundPlan::of(g).as_ref())
 }
 
 /// Height (m) a projectile is drawn at: its lift over the straight line from the ground it
@@ -20868,7 +21027,7 @@ pub(crate) fn flight_height(world: &SimWorld, from: (f32, f32), to: (f32, f32), 
 fn projectile_world_pos(
     world: &SimWorld,
     g: &poz2_sim::ActiveGrenade,
-    plan: Option<&m85_flight::RoundPlan>,
+    plan: Option<&ordnance_flight::RoundPlan>,
     pose: &ShellPose,
     prog: f32,
 ) -> Vec3 {
@@ -20881,8 +21040,8 @@ fn projectile_world_pos(
 /// [`grenade_flight_in`] with the round's flight already worked out ([`GrenadeVisual::plan`]).
 fn grenade_flight_with(
     g: &poz2_sim::ActiveGrenade,
-    arc: Option<&poz2_sim::m53::ShellArc>,
-    plan: Option<&m85_flight::RoundPlan>,
+    arc: Option<&poz2_sim::indirect::shell_arcs::ShellArc>,
+    plan: Option<&ordnance_flight::RoundPlan>,
 ) -> (ShellPose, GrenadeBody, f32) {
     if let Some(arc) = arc {
         let (pose, prog) = gun_shell_pose(g, arc);
@@ -20893,7 +21052,7 @@ fn grenade_flight_with(
     if let Some(plan) = plan {
         let (pose, prog) = plan.pose(g.fuse_remaining);
         let body = match plan.body {
-            m85_flight::RoundBody::Rocket => GrenadeBody::Rocket,
+            ordnance_flight::RoundBody::Rocket => GrenadeBody::Rocket,
             _ => GrenadeBody::Shell,
         };
         return (pose, body, prog);
@@ -21073,16 +21232,16 @@ fn apply_grenade_body(
 /// hand and rifle grenades and Molotovs by payload and army, rockets by launcher.
 fn ordnance_part_for<'a>(
     world: &SimWorld,
-    art: Option<&'a m75_ordnance::OrdnanceArt>,
+    art: Option<&'a ordnance_models::OrdnanceArt>,
     g: &poz2_sim::ActiveGrenade,
     body: GrenadeBody,
-) -> Option<&'a m75_ordnance::OrdnancePart> {
+) -> Option<&'a ordnance_models::OrdnancePart> {
     let art = art?;
     let faction = world.players.get(usize::from(g.source_player)).map(|p| p.faction);
     let model = match body {
-        GrenadeBody::Rocket => m75_ordnance::rocket_model_for(&g.source_name, faction),
+        GrenadeBody::Rocket => ordnance_models::rocket_model_for(&g.source_name, faction),
         GrenadeBody::Frag | GrenadeBody::Molotov | GrenadeBody::Rifle | GrenadeBody::Landed => {
-            m75_ordnance::thrown_model_for(g, faction)?
+            ordnance_models::thrown_model_for(g, faction)?
         }
         _ => return None,
     };
@@ -21094,13 +21253,13 @@ fn ordnance_part_for<'a>(
 fn ordnance_flight_dir(
     world: &SimWorld,
     g: &poz2_sim::ActiveGrenade,
-    plan: Option<&m85_flight::RoundPlan>,
+    plan: Option<&ordnance_flight::RoundPlan>,
 ) -> Vec3 {
     let dir = match plan {
         Some(plan) => {
-            m85_rounds::path_dir(|f| m85_rounds::round_world_pos(world, g, plan, f).0, g.fuse_remaining, g.fuse_total)
+            rounds_in_flight::path_dir(|f| rounds_in_flight::round_world_pos(world, g, plan, f).0, g.fuse_remaining, g.fuse_total)
         }
-        None => m85_rounds::path_dir(
+        None => rounds_in_flight::path_dir(
             |f| {
                 let mut h = g.clone();
                 h.fuse_remaining = f;
@@ -21121,7 +21280,7 @@ fn apply_ordnance_body(
     tf: &mut Transform,
     mesh: &mut Mesh3d,
     material: &mut MeshMaterial3d<StandardMaterial>,
-    part: &m75_ordnance::OrdnancePart,
+    part: &ordnance_models::OrdnancePart,
     body: GrenadeBody,
     dir: Vec3,
     t: f32,
@@ -21149,7 +21308,7 @@ fn apply_ordnance_body(
 }
 
 // ---------------------------------------------------------------------------------------
-// Milestone 27 Lane B: damaged-vehicle smoke (the flying shells are in `m85_rounds`).
+// Milestone 27 Lane B: damaged-vehicle smoke (the flying shells are in `rounds_in_flight`).
 // ---------------------------------------------------------------------------------------
 
 /// How hard a vehicle's engine deck burns.
@@ -21178,7 +21337,7 @@ pub(crate) const ENGINE_DECK_BACK_M: f32 = 1.5;
 /// Seconds between light smoke wisps / heavy oil-smoke puffs / flame licks.
 const LIGHT_SMOKE_SECS: f32 = 0.38;
 const HEAVY_SMOKE_SECS: f32 = 0.17;
-const ENGINE_FLAME_SECS: f32 = m87_fx::VEHICLE_FIRE_BEAT_SECS;
+const ENGINE_FLAME_SECS: f32 = debris_fx::VEHICLE_FIRE_BEAT_SECS;
 
 /// World position of `sq`'s rear engine deck at its drawn (interpolated) pose.
 pub(crate) fn engine_deck_pos(world: &SimWorld, x: f32, z: f32, yaw: f32, role: SquadRole) -> Vec3 {
@@ -21241,7 +21400,7 @@ fn emit_damaged_vehicle_smoke(
     shared: Res<SharedAssets>,
     interp: Res<SimPoseInterpolation>,
     fog: Option<Res<FogShroudState>>,
-    fires: Option<Res<m55_fx::BuildingFireFxAssets>>,
+    fires: Option<Res<battle_fx::BuildingFireFxAssets>>,
     mut clocks: Local<DamageSmokeClocks>,
 ) {
     let dt = time.delta_secs().clamp(0.0, 0.06);
@@ -21331,7 +21490,7 @@ fn emit_damaged_vehicle_smoke(
                     let beat = *beat;
                     let size = if sq.role.is_heavy_armor() { 1.15 } else { 0.9 };
                     let drift = went.clamp_length_max(12.0) * 0.6;
-                    m87_fx::vehicle_fire_beat(&mut commands, fx, deck, drift, size, beat, &mut || clocks.next());
+                    debris_fx::vehicle_fire_beat(&mut commands, fx, deck, drift, size, beat, &mut || clocks.next());
                     continue;
                 }
                 // M79: realistic flickering crossed flame ribbons rising off the engine
@@ -21714,7 +21873,7 @@ fn sync_point_capture_badges(
     for (pb, mut node, mut vis) in &mut roots {
         existing.insert(pb.point_id);
         let Some(pt) = point(pb.point_id) else { continue };
-        let top = sim.world.height_at(pt.x, pt.z) + m71_points::point_top_m(pt.kind);
+        let top = sim.world.height_at(pt.x, pt.z) + capture_points::point_top_m(pt.kind);
         let Ok(screen) = camera.world_to_viewport(cam_tf, Vec3::new(pt.x, top, pt.z)) else {
             vis.set_if_neq(Visibility::Hidden);
             continue;
@@ -22562,7 +22721,7 @@ fn order_lines_shown(selected: bool) -> bool {
 /// A crew weapon's (MG, AT gun, mortar) cone or range ring draws this frame: only while the
 /// squad is selected, and not while the player drags a new MG / AT facing for it. BUG-296:
 /// an MG or AT gun shows its arc only while it is set up or being set up, never in teardown
-/// or on the move ([`m70::team_weapon_arc_live`]).
+/// or on the move ([`team_weapon_phase::team_weapon_arc_live`]).
 fn squad_firing_cone_shown(
     sq: &poz2_sim::Squad,
     selected: &HashSet<SquadId>,
@@ -22571,7 +22730,7 @@ fn squad_firing_cone_shown(
     let dragged_away =
         dragging_crew_facing && matches!(sq.role, SquadRole::MachineGun | SquadRole::AtGun);
     squad_shows_crew_overlay(sq.role)
-        && m70::team_weapon_arc_live(sq)
+        && team_weapon_phase::team_weapon_arc_live(sq)
         && firing_overlay_shown(selected.contains(&sq.id), dragged_away)
 }
 
@@ -22955,10 +23114,10 @@ pub(crate) struct VehicleMovePreview {
 const MOVE_PREVIEW_REVERSE: Color = Color::srgba(1.0, 0.62, 0.12, 0.95);
 const MOVE_PREVIEW_TURN: Color = Color::srgba(0.30, 0.92, 0.95, 0.95);
 
-/// The sim's own auto-reverse rule (`poz2_sim::m26::vehicle_will_auto_reverse`) for a
+/// The sim's own auto-reverse rule (`poz2_sim::vehicles::vehicle_facing::vehicle_will_auto_reverse`) for a
 /// move of `lead` to `(gx, gz)`, as a ground indicator.
 pub(crate) fn vehicle_move_preview(lead: &poz2_sim::Squad, gx: f32, gz: f32) -> VehicleMovePreview {
-    let reverse = poz2_sim::m26::vehicle_will_auto_reverse(lead, gx, gz);
+    let reverse = poz2_sim::vehicles::vehicle_facing::vehicle_will_auto_reverse(lead, gx, gz);
     VehicleMovePreview {
         reverse,
         travel_yaw: (gx - lead.x).atan2(gz - lead.z),
@@ -24289,7 +24448,7 @@ fn sync_grenade_fuse_decorators(
         };
         seen.insert(g.id);
         // M75 (BUG-415): the countdown rides the grenade as it is drawn this frame.
-        let led = m75_ordnance::lead_grenade(g, lead);
+        let led = ordnance_models::lead_grenade(g, lead);
         let g = &led;
         let (pose, body, _) = grenade_flight(g);
         let Some((camera, cam_tf)) = cam else {
@@ -24556,7 +24715,7 @@ fn sync_overhead_health_bars(
             if let Ok(screen) = camera.world_to_viewport(cam_tf, anchor) {
                 let screen = viewport_to_ui(screen, scale);
                 set_neq!(node.left, Val::Px(screen.x - 24.0));
-                let tray = m70::weapon_tray_lift_px(m68_lane_c::squad_weapon_silhouettes(sq, owner_faction(&sim.world, sq)).len());
+                let tray = weapon_silhouettes::weapon_tray_lift_px(weapon_silhouettes::squad_weapon_silhouettes(sq, owner_faction(&sim.world, sq)).len());
                 set_neq!(node.top, Val::Px(screen.y - 46.0 - tray));
                 vis.set_if_neq(Visibility::Visible);
                 let state = if sq.retreating {
@@ -24805,12 +24964,12 @@ fn sync_overhead_health_bars(
                     sh.spawn((
                         Node {
                             position_type: PositionType::Absolute,
-                            left: Val::Px(m70::weapon_tray_rect(1).map_or(0.0, |(at, _)| at.x)),
-                            top: Val::Px(m70::TRAY_TOP_PX),
+                            left: Val::Px(weapon_silhouettes::weapon_tray_rect(1).map_or(0.0, |(at, _)| at.x)),
+                            top: Val::Px(weapon_silhouettes::TRAY_TOP_PX),
                             flex_direction: FlexDirection::Column,
-                            row_gap: Val::Px(m70::TRAY_ROW_GAP_PX),
-                            padding: UiRect::all(Val::Px(m70::TRAY_PAD_PX)),
-                            border: UiRect::all(Val::Px(m70::TRAY_BORDER_PX)),
+                            row_gap: Val::Px(weapon_silhouettes::TRAY_ROW_GAP_PX),
+                            padding: UiRect::all(Val::Px(weapon_silhouettes::TRAY_PAD_PX)),
+                            border: UiRect::all(Val::Px(weapon_silhouettes::TRAY_BORDER_PX)),
                             display: Display::None,
                             ..default()
                         },
@@ -24821,8 +24980,8 @@ fn sync_overhead_health_bars(
                         OverheadWeaponTray { squad_id: id },
                     ))
                     .with_children(|ucol| {
-                        let (icon_w, icon_h) = m68_lane_c::OVERHEAD_WEAPON_ICON_PX;
-                        for slot in 0..m68_lane_c::OVERHEAD_WEAPON_SLOTS {
+                        let (icon_w, icon_h) = weapon_silhouettes::OVERHEAD_WEAPON_ICON_PX;
+                        for slot in 0..weapon_silhouettes::OVERHEAD_WEAPON_SLOTS {
                             ucol.spawn((
                                 Node {
                                     width: Val::Px(icon_w),
@@ -24913,7 +25072,7 @@ fn sync_overhead_health_bars(
     for (bt, mut txt, mut col) in &mut badges {
         if let Some(sq) = sim.world.squads.get(&bt.squad_id) {
             let mut badge = overhead_badge_text_with(sq, vet_icons, warn_icons);
-            if let Some(cut) = m70b::wire_cut_badge(&sim.world, sq.id) {
+            if let Some(cut) = crush_debris::wire_cut_badge(&sim.world, sq.id) {
                 badge = if badge.is_empty() { cut } else { format!("{badge} {cut}") };
             }
             set_neq!(txt.0, badge);
@@ -25024,7 +25183,7 @@ fn sync_overhead_health_bars(
                 sim.world
                     .squads
                     .get(&id)
-                    .map(|sq| m68_lane_c::squad_weapon_silhouettes(sq, owner_faction(&sim.world, sq)))
+                    .map(|sq| weapon_silhouettes::squad_weapon_silhouettes(sq, owner_faction(&sim.world, sq)))
                     .unwrap_or_default()
             })
             .clone()
@@ -25059,7 +25218,7 @@ fn sync_overhead_health_bars(
         let list = silhouettes_of(tg.squad_id);
         match list.get(tg.slot) {
             Some(name) if banner_weapon_icon(&icons, name).is_none() => {
-                set_neq!(txt.0, m68_lane_c::silhouette_short_tag(name));
+                set_neq!(txt.0, weapon_silhouettes::silhouette_short_tag(name));
                 set_neq!(node.display, Display::Flex);
             }
             _ => set_neq!(node.display, Display::None),
@@ -25081,7 +25240,7 @@ fn owner_faction(world: &SimWorld, sq: &poz2_sim::Squad) -> Faction {
 
 /// The crisp banner copy of weapon silhouette `name`, or the retail icon itself.
 fn banner_weapon_icon(icons: &UiIconBank, name: &str) -> Option<Handle<Image>> {
-    icons.get(&m70::banner_icon_key(name)).or_else(|| icons.get(name))
+    icons.get(&weapon_silhouettes::banner_icon_key(name)).or_else(|| icons.get(name))
 }
 
 /// Half the width and height of a base structure's overhead bar (UI px, before `UiScale`).
@@ -25538,7 +25697,7 @@ fn sync_battle_tickers(
     };
     let live_ids: HashSet<u32> = sim.world.tickers.iter().map(|t| t.id).collect();
     let shown = |t: &poz2_sim::BattleTicker| {
-        battle_ticker_shown(t.kind, xp_kickers) && m70b::ticker_readable(&sim.world, t, sim.fog_pov, sim.local_player_id)
+        battle_ticker_shown(t.kind, xp_kickers) && battle_ticker::ticker_readable(&sim.world, t, sim.fog_pov, sim.local_player_id)
     };
     let mut seen = HashSet::new();
 
@@ -25644,7 +25803,7 @@ fn update_hud(
     time: Res<Time>,
     diagnostics: Option<Res<DiagnosticsStore>>,
     mut fps_readout: Local<FpsReadout>,
-    net: Option<Res<m72_net_status::NetStatus>>,
+    net: Option<Res<net_status::NetStatus>>,
     sim: Res<SimResource>,
     ctrl: Res<PlayerControlState>,
     mut vp_pips_q: Query<(&VpPipUi, Option<&mut TextColor>, Option<&mut ImageNode>)>,
@@ -28240,7 +28399,7 @@ pub(crate) fn house_fire_vents(wb: &poz2_sim::WorldBuilding, ground: f32) -> Vec
     for w in windows.iter().step_by(step).take(8) {
         let (nx, nz) = w.normal();
         let n = Vec3::new(nx, 0.0, nz);
-        let breach = w.slot as usize >= poz2_sim::m31_garrison::BREACH_WINDOW_FIRST_SLOT;
+        let breach = w.slot as usize >= poz2_sim::garrison::garrison_windows::BREACH_WINDOW_FIRST_SLOT;
         out.push(HouseVent {
             pos: Vec3::new(w.x, ground + w.y_offset + poz2_sim::GARRISON_WINDOW_PANE_HEIGHT_M + 0.15, w.z) + n * 0.2,
             out: n,
@@ -28362,7 +28521,7 @@ fn sync_building_fire_progression(
     house_mesh: Option<Res<props::PropMeshBounds>>,
     shared: Res<SharedAssets>,
     atmo: Option<Res<MapAtmosphere>>,
-    fire_fx: Option<Res<m55_fx::BuildingFireFxAssets>>,
+    fire_fx: Option<Res<battle_fx::BuildingFireFxAssets>>,
     mut vfx: ResMut<CombatVfxState>,
     mut fires: ResMut<BuildingFireVfx>,
 ) {
@@ -28419,7 +28578,7 @@ fn sync_building_fire_progression(
                 // smoke column; a thin charcoal stream still curls out of some windows.
                 *timer = 0.16 + 0.08 * vfx.next_f32();
                 let fx = fire_fx.as_deref().expect("checked");
-                let recipe = m55_fx::building_fire_recipe(2.0 * half.max_element(), intensity);
+                let recipe = battle_fx::building_fire_recipe(2.0 * half.max_element(), intensity);
                 let picked: Vec<HouseVent> = (0..2)
                     .map(|_| {
                         let v = vents[*cursor % vents.len()];
@@ -28429,7 +28588,7 @@ fn sync_building_fire_progression(
                     .collect();
                 let smoke = vfx.next_f32() < 0.5;
                 let mut rand = || vfx.next_f32();
-                m55_fx::spawn_building_fire_beat(&mut commands, fx, &recipe, &picked, roof, half, wind, smoke, &mut rand);
+                battle_fx::spawn_building_fire_beat(&mut commands, fx, &recipe, &picked, roof, half, wind, smoke, &mut rand);
                 if vfx.next_f32() < 0.3 {
                     spawn_vent_smoke(&mut commands, &shared, &mut vfx, &picked[0], wind, intensity, true);
                 }
@@ -28525,7 +28684,7 @@ fn sync_burning_house_lights(
                 MapScopedEntity,
             ))
             .id();
-        for w in b.window_slots().iter().filter(|w| (w.slot as usize) < poz2_sim::m31_garrison::BREACH_WINDOW_FIRST_SLOT) {
+        for w in b.window_slots().iter().filter(|w| (w.slot as usize) < poz2_sim::garrison::garrison_windows::BREACH_WINDOW_FIRST_SLOT) {
             let (nx, nz) = w.normal();
             let pane = Vec3::new(w.x + nx * 0.06, ground + w.y_offset + poz2_sim::GARRISON_WINDOW_PANE_HEIGHT_M - 0.1, w.z + nz * 0.06);
             let glow = commands
@@ -28658,7 +28817,7 @@ fn spawn_burn_mark(commands: &mut Commands, shared: &SharedAssets, vfx: &mut Com
 
 /// Flash, fireball, shockwave, dirt geyser, dust skirt and smoke column of one HE
 /// blast at `ground` (`strength` 0.6-2.0). `layered`: the blast's retail flash and
-/// fireball sprites come from `m55_fx` (BUG-097), so the sphere stand-ins stay out.
+/// fireball sprites come from `battle_fx` (BUG-097), so the sphere stand-ins stay out.
 #[allow(clippy::too_many_arguments)]
 fn spawn_he_burst(
     commands: &mut Commands,
@@ -28721,14 +28880,14 @@ fn spawn_he_burst(
         0.25,
     );
     // 3. Dirt and debris geyser: clods thrown high plus a dark earth column.
-    let clods = m87_fx::Clods {
+    let clods = debris_fx::Clods {
         count: (26.0 * s).round() as usize,
         out: (1.5, 4.5 * s),
         up: (8.0, 8.0 * s),
         life: (1.3, 0.5),
         big: s.clamp(0.9, 2.0),
     };
-    m87_fx::throw_clods(commands, &shared.clod_meshes, &shared.mat_dirt_clod, vfx, ground + Vec3::Y * 0.4, clods);
+    debris_fx::throw_clods(commands, &shared.clod_meshes, &shared.mat_dirt_clod, vfx, ground + Vec3::Y * 0.4, clods);
     for i in 0..5usize {
         let a = vfx.next_f32() * std::f32::consts::TAU;
         let spec = PuffSpec::new(
@@ -28816,13 +28975,23 @@ const USF_BASE_WALL_RADIUS_M: f32 = 17.0;
 const USF_BASE_WALL_SLOTS: usize = 14;
 /// Clearance a USF ring piece keeps from a base nest or module pad it would cut through.
 const USF_RING_STRUCTURE_CLEARANCE_M: f32 = 2.4;
-/// Local centre of the OKW command-post truck mesh (`west_german_command_post` bounds
-/// x -1.60..4.95, z -5.16..4.06).
-const OKW_HQ_MESH_CENTRE: Vec2 = Vec2::new(1.67, -0.55);
+/// Ground footprints `(min, max)` of the OKW trucks once they are set up, tents and camouflage
+/// included, in their own frame: the command post, the Battlegroup, the Mechanized and the
+/// Schwerer Panzer Headquarters. Checked against the live archive by
+/// `okw_truck_footprints_match_the_retail_models`.
+pub(crate) const OKW_HQ_FOOTPRINT: (Vec2, Vec2) = (Vec2::new(-4.95, -5.16), Vec2::new(1.51, 4.06));
+pub(crate) const OKW_BATTLEGROUP_FOOTPRINT: (Vec2, Vec2) = (Vec2::new(-3.92, -5.25), Vec2::new(4.17, 7.04));
+pub(crate) const OKW_MECHANIZED_FOOTPRINT: (Vec2, Vec2) = (Vec2::new(-3.98, -6.26), Vec2::new(4.06, 6.01));
+pub(crate) const OKW_SCHWERER_FOOTPRINT: (Vec2, Vec2) = (Vec2::new(-3.33, -5.29), Vec2::new(3.62, 5.91));
+/// Local centre of the OKW command-post truck mesh. The tent stands to one side of the truck;
+/// the parapet used to be laid round the mirror image of it, one wall through the tent.
+const OKW_HQ_MESH_CENTRE: Vec2 =
+    Vec2::new((OKW_HQ_FOOTPRINT.0.x + OKW_HQ_FOOTPRINT.1.x) * 0.5, (OKW_HQ_FOOTPRINT.0.y + OKW_HQ_FOOTPRINT.1.y) * 0.5);
 /// Half extents of the OKW sWS command-post truck's silhouette (same bounds).
-const OKW_HQ_TRUCK_HALF: Vec2 = Vec2::new(3.27, 4.61);
-/// Gap between the truck's hull and its sandbag parapet (retail hugs the truck at ~3 m).
-const OKW_HQ_PARAPET_GAP_M: f32 = 3.0;
+const OKW_HQ_TRUCK_HALF: Vec2 =
+    Vec2::new((OKW_HQ_FOOTPRINT.1.x - OKW_HQ_FOOTPRINT.0.x) * 0.5, (OKW_HQ_FOOTPRINT.1.y - OKW_HQ_FOOTPRINT.0.y) * 0.5);
+/// Gap between the truck's hull and its sandbag parapet: on its flanks, and at its ends.
+const OKW_HQ_PARAPET_GAP_M: Vec2 = Vec2::new(2.2, 2.7);
 /// Radius of the sandbag base ring around every capture flagpole (M19's 1 m no-cover base).
 const FLAG_SANDBAG_RING_RADIUS_M: f32 = 0.95;
 
@@ -28867,15 +29036,15 @@ fn perimeter_piece_height_scale(art: UnitArtKind) -> f32 {
 }
 
 /// The OKW HQ's sandbag parapet hugging the sWS truck: along each flank a retail
-/// `sandbag_fence` run, a `command_post_sandbag_02` and a second run, ~3 m off the hull,
+/// `sandbag_fence` run, a `command_post_sandbag_02` and a second run, a good 2 m off the hull,
 /// and a `command_post_sandbag_01` corner cap turned in at each of the four corners. The
 /// front and rear stay open as the truck's entrances.
 fn okw_hq_sandbag_layout() -> Vec<PerimeterPiece> {
     use std::f32::consts::FRAC_PI_2;
-    let flank = OKW_HQ_TRUCK_HALF.x + OKW_HQ_PARAPET_GAP_M;
-    let end = OKW_HQ_TRUCK_HALF.y + OKW_HQ_PARAPET_GAP_M;
-    // `sandbag_fence` is 5.7 m long in X: two runs centred 4.05 m fore and aft of the
-    // middle reach the corner caps, the 3.75 m `sandbag_02` (long in Z) fills between.
+    let flank = OKW_HQ_TRUCK_HALF.x + OKW_HQ_PARAPET_GAP_M.x;
+    let end = OKW_HQ_TRUCK_HALF.y + OKW_HQ_PARAPET_GAP_M.y;
+    // `sandbag_fence` is 5.7 m long in X: two runs, one fore and one aft, reach the corner
+    // caps. The 3.75 m `sandbag_02` (long in Z) stands before the gap between them.
     let run_z = end - 0.7 - 2.85;
     let mut out: Vec<PerimeterPiece> = Vec::with_capacity(10);
     for side in [-1.0f32, 1.0] {
@@ -28889,7 +29058,7 @@ fn okw_hq_sandbag_layout() -> Vec<PerimeterPiece> {
         }
         out.push((
             UnitArtKind::OkwHqSandbag02,
-            OKW_HQ_MESH_CENTRE + Vec2::new(x, 0.0),
+            OKW_HQ_MESH_CENTRE + Vec2::new(x + side * 0.55, 0.0),
             0.0,
         ));
         // Corner caps (2.7 m long in X) turn the parapet in across the truck's ends.
@@ -29042,7 +29211,7 @@ fn module_look(m: &poz2_sim::BaseModule) -> ModuleLook {
     use poz2_sim::BaseModuleKind as K;
     use poz2_sim::BaseModuleState as S;
     // BUG-124: the three US Forces command posts stand from the start (retail
-    // `physical_state` `inactive`, `poz2_sim::m57::USF_BASE_STRUCTURES`) and only turn
+    // `physical_state` `inactive`, `poz2_sim::base::usf_base::USF_BASE_STRUCTURES`) and only turn
     // active when their officer is dispatched. They used to draw as a bare earth pad until
     // then, so a USF base showed nothing but its HQ sandbags. M85: so do the weapon racks of
     // both armies, empty until their weapons are researched.
@@ -29176,7 +29345,36 @@ pub(crate) fn long_footprint(world: &SimWorld, b: &PlacedBuilding) -> Option<(Ve
         (Faction::British, BuildingKind::Hq) => Some(BRITISH_HQ_FOOTPRINT),
         (Faction::British, BuildingKind::Barracks) => Some(BRITISH_PLATOON_POST_FOOTPRINT),
         (Faction::British, BuildingKind::MotorPool) => Some(BRITISH_COMPANY_POST_FOOTPRINT),
+        (Faction::Okw, BuildingKind::Hq) => Some(OKW_HQ_FOOTPRINT),
+        (Faction::Okw, BuildingKind::Barracks) => Some(OKW_BATTLEGROUP_FOOTPRINT),
+        (Faction::Okw, BuildingKind::MotorPool | BuildingKind::TankDepot) => Some(OKW_MECHANIZED_FOOTPRINT),
+        (Faction::Okw, BuildingKind::SupportDepot) => Some(OKW_SCHWERER_FOOTPRINT),
         _ => None,
+    }
+}
+
+/// How high the building `b` of a [`long_footprint`] stands (m), where that is known: an OKW
+/// truck is less than half as high as the other armies' headquarters.
+pub(crate) fn footprint_height(world: &SimWorld, b: &PlacedBuilding) -> Option<f32> {
+    let faction = world.players.get(b.owner as usize)?.faction;
+    match (faction, b.kind) {
+        (Faction::Okw, BuildingKind::SupportDepot) => Some(6.2),
+        (Faction::Okw, BuildingKind::BaseBunker) => None,
+        (Faction::Okw, _) => Some(4.6),
+        _ => None,
+    }
+}
+
+/// The ring round a selected (or rising) base building: its middle, its heading and its half
+/// axes, just outside the walls of a building with a [`long_footprint`].
+pub(crate) fn building_ring(world: &SimWorld, b: &PlacedBuilding, plain_radius: f32) -> (f32, f32, f32, Vec2) {
+    let pose = building_draw_pose(world, b);
+    match long_footprint(world, b) {
+        Some((lo, hi)) => {
+            let (x, z) = building_frame_to_world(pose, (lo + hi) * 0.5);
+            (x, z, pose.2, (hi - lo) * 0.5 * 1.22)
+        }
+        None => (pose.0, pose.1, pose.2, Vec2::splat(plain_radius)),
     }
 }
 
@@ -29195,7 +29393,6 @@ pub(crate) fn building_frame_to_world((bx, bz, yaw): (f32, f32, f32), local: Vec
 
 /// `(x, z)` in the frame of a building at `(x, z, yaw)`: the inverse of
 /// [`building_frame_to_world`].
-#[cfg(test)]
 pub(crate) fn world_to_building_frame((bx, bz, yaw): (f32, f32, f32), x: f32, z: f32) -> Vec2 {
     let (fx, fz) = (yaw.sin(), yaw.cos());
     let (rx, rz) = (fz, -fx);
@@ -29560,7 +29757,7 @@ struct AircraftVisual {
     /// drops it fifteen metres behind its line, where it vanished in plain sight.
     last: poz2_sim::ActiveAircraft,
     on: f32,
-    trim: m85_planes::Trim,
+    trim: aircraft_flight::Trim,
 }
 
 impl AircraftVisual {
@@ -29570,17 +29767,17 @@ impl AircraftVisual {
     }
 
     /// Fly on, `on` seconds after the sim had it at `last`: climbing away once that is done with it.
-    fn fly(&mut self, world: &SimWorld, sky: Option<&m85_planes::Skyline>, last: &poz2_sim::ActiveAircraft, on: f32, roll: f32) -> (Vec3, Quat) {
+    fn fly(&mut self, world: &SimWorld, sky: Option<&aircraft_flight::Skyline>, last: &poz2_sim::ActiveAircraft, on: f32, roll: f32) -> (Vec3, Quat) {
         let was = self.last.flown_m + self.last.speed_mps * self.on;
         if self.last.flown_m != last.flown_m {
             self.last.clone_from(last);
         }
         self.on = on;
-        let (going, on_line) = (m85_planes::dir(last.yaw) * last.speed_mps, on.min(SIM_DT));
-        let away = m85_planes::smooth((on - SIM_DT) / 4.0) * (AIRCRAFT_EXIT_ALT_M - AIRCRAFT_CRUISE_ALT_M);
+        let (going, on_line) = (aircraft_flight::dir(last.yaw) * last.speed_mps, on.min(SIM_DT));
+        let away = aircraft_flight::smooth((on - SIM_DT) / 4.0) * (AIRCRAFT_EXIT_ALT_M - AIRCRAFT_CRUISE_ALT_M);
         let alt = aircraft_render_pos(last, on_line, 0.0).y + away;
         let at = Vec2::new(last.x, last.z) + going * on;
-        let y = m85_planes::told_height(world, sky, at, going, alt);
+        let y = aircraft_flight::told_height(world, sky, at, going, alt);
         let flown = last.flown_m + last.speed_mps * on;
         self.trim.follow(y, roll, (flown - was) / last.speed_mps.max(1.0));
         (Vec3::new(at.x, self.trim.y, at.y), self.trim.rotation(last.yaw, last.speed_mps))
@@ -29663,7 +29860,7 @@ fn sync_active_aircraft(
     shared: Res<SharedAssets>,
     unit_lib: Res<UnitRenderLibrary>,
     interp: Option<Res<SimPoseInterpolation>>,
-    sky: Option<Res<m85_planes::Skyline>>,
+    sky: Option<Res<aircraft_flight::Skyline>>,
     mut vfx: ResMut<CombatVfxState>,
     mut planes: Query<(Entity, &mut AircraftVisual, &mut Transform)>,
 ) {
@@ -29681,7 +29878,7 @@ fn sync_active_aircraft(
         let id = v.aircraft_id;
         let Some(a) = world.active_aircraft.iter().find(|a| a.id == id) else {
             let on = v.on + dt;
-            if v.was_shot_down() || on > m55_fx::STRIKE_EXIT_SECS {
+            if v.was_shot_down() || on > battle_fx::STRIKE_EXIT_SECS {
                 commands.entity(ent).despawn_recursive();
                 continue;
             }
@@ -29852,7 +30049,7 @@ fn draw_smoke_run_arrow(ink: &mut ReticleCanvas, world: &SimWorld, start: (f32, 
         let f = if n <= 1 { 0.5 } else { i as f32 / (n - 1) as f32 };
         let p = a.lerp(b, f);
         ink.fill(&ground, p, r, [0.0, 0.87, 0.0], 0.3);
-        ink.rim(ReticleSprite::RingGreen, &ground, p, r * m70_reticle::GRENADE_RIM_INNER, r, 0.6);
+        ink.rim(ReticleSprite::RingGreen, &ground, p, r * reticle::GRENADE_RIM_INNER, r, 0.6);
     }
     ink.chevrons(&ground, a, b, 2.6, ReticleTone::Support);
 }
@@ -30640,7 +30837,7 @@ type ReplaySeekStaleFilter = Or<(
     With<BuildingVisual>,
     With<FieldDefenseVisual>,
     With<SmokeVisual>,
-    Or<(With<m85_drops::CrateVisual>, With<m85_drops::Canopy>)>,
+    Or<(With<air_drops::CrateVisual>, With<air_drops::Canopy>)>,
     With<OverheadHealthBarUi>,
     With<TickerUi>,
     With<PointBadgeUi>,
@@ -31125,7 +31322,7 @@ pub(crate) struct SessionPeerBridge {
     /// Ticks that arrived before the world was built.
     pending_ticks: Vec<poz2_net::TickBundle>,
     /// M85: ticks that wait for their moment, so the match runs evenly on screen.
-    playout: m85_playout::Playout<poz2_net::TickBundle>,
+    playout: tick_playout::Playout<poz2_net::TickBundle>,
     /// The world as the match started, for `ResyncBase::FromStart`.
     initial_world: Option<SimWorld>,
     /// Pause state the host last broadcast.
@@ -31903,7 +32100,7 @@ fn drive_session_peer(
 
     if let Some(session) = fx.launch.take() {
         let req = session_launch_request(&session, peer.player_id(), &lobby);
-        m70b::send_session_loadout(peer, &req);
+        session_loadout::send_session_loadout(peer, &req);
         lobby.net = NetMode::Offline;
         lobby.pending_launch = Some(req);
         sim.pending_net_cmds.clear();
@@ -32903,7 +33100,7 @@ mod m20_vfx_base_tests {
         let upheaval = |name: &str| {
             let mut g = shell.clone();
             g.source_name = name.into();
-            m85_munitions::munition_of_round(&g).and_then(m85_munitions::Munition::upheaval).unwrap_or(0.0)
+            munitions::munition_of_round(&g).and_then(munitions::Munition::upheaval).unwrap_or(0.0)
         };
         assert!(upheaval("Assault Artillery") >= 1.0);
         assert!(upheaval("240mm Howitzer Barrage") > upheaval("Assault Artillery"));
@@ -33161,7 +33358,7 @@ mod render_clarity_tests {
         }
         // The earthwork ghost and a lone placed wall are both the 9.6 m wall.
         let earth = Some((Vec3::new(-7.13, -1.6, -2.17), Vec3::new(6.96, 1.2, 2.18)));
-        let wall = 2.0 * poz2_sim::m52::WALL_SANDBAG_HALF_LEN_M + SANDBAG_JOIN_OVERLAP_M;
+        let wall = 2.0 * poz2_sim::construction::sandbag_lines::WALL_SANDBAG_HALF_LEN_M + SANDBAG_JOIN_OVERLAP_M;
         let ghost = placement_ghost_fit(
             PlacementMode::BuildDefense(FieldDefenseKind::Sandbags),
             UnitArtKind::SovietSandbagWall,
@@ -33204,7 +33401,7 @@ mod render_clarity_tests {
             yaw,
         );
         // BUG-079: a lone earthwork is the retail 9.6 m x 1.8 m wall.
-        let wall = 2.0 * poz2_sim::m52::WALL_SANDBAG_HALF_LEN_M + SANDBAG_JOIN_OVERLAP_M;
+        let wall = 2.0 * poz2_sim::construction::sandbag_lines::WALL_SANDBAG_HALF_LEN_M + SANDBAG_JOIN_OVERLAP_M;
         assert!(((7.13 + 6.96) * bag.scale.x - wall).abs() < 0.01);
         assert!(((2.17 + 2.18) * bag.scale.z - 1.8).abs() < 0.01);
         assert!(bag.scale.y < 1.0);
@@ -33223,7 +33420,7 @@ mod render_clarity_tests {
     /// down steeply. It used to hide for three quarters of its flight.
     #[test]
     fn mortar_shells_fly_a_high_arc_in_sight_all_the_way() {
-        let g = m85_ordnance_audit::squad_round("PM-41 82mm Mortar Squad", SquadRole::Mortar, true, (60.0, 0.0), 2.6);
+        let g = ordnance_audit::squad_round("PM-41 82mm Mortar Squad", SquadRole::Mortar, true, (60.0, 0.0), 2.6);
         let at = |p: f32| {
             let mut g = g.clone();
             g.fuse_remaining = g.fuse_total * (1.0 - p);
@@ -33295,15 +33492,13 @@ mod render_clarity_tests {
 
     #[test]
     fn responsive_ui_scale_tracks_logical_height() {
-        assert!((compute_responsive_ui_scale(1080.0) - 1.0).abs() < 1.0e-4);
-        let p1440 = compute_responsive_ui_scale(1440.0);
-        assert!((p1440 - 1440.0 / 1080.0).abs() < 1.0e-4);
-        assert!((p1440 - 1.333).abs() < 0.01);
-        assert!((compute_responsive_ui_scale(2160.0) - 2.0).abs() < 1.0e-4);
+        use hud_scale::resolution_scale;
+        assert!((resolution_scale(1440.0) - 1440.0 / 1080.0).abs() < 1.0e-4);
+        assert!((resolution_scale(2160.0) - 2.0).abs() < 1.0e-4);
         // 4K with 2x OS scaling is already logical 1080, so the HUD is not scaled twice.
-        assert!((compute_responsive_ui_scale(1080.0) - 1.0).abs() < 1.0e-4);
-        assert!((compute_responsive_ui_scale(100.0) - 0.85).abs() < 1.0e-4);
-        assert!((compute_responsive_ui_scale(8000.0) - 2.0).abs() < 1.0e-4);
+        assert!((resolution_scale(1080.0) - 1.0).abs() < 1.0e-4);
+        assert!((resolution_scale(100.0) - 0.85).abs() < 1.0e-4);
+        assert!((resolution_scale(8000.0) - 4.0).abs() < 1.0e-4);
         // Milestone 35: a sniper kill is a small brief dark spray, not a red cloud.
         assert!((2..=4).contains(&BLOOD_MIST_PUFFS));
         // Milestone 46: a satchel casualty's blood is smaller and darker than a rifle kill's,
@@ -33362,9 +33557,9 @@ mod render_clarity_tests {
     #[test]
     fn rocket_salvo_arcs_above_a_grenade_and_points_along_the_climb() {
         let name = "BM-13 Katyusha Rocket Truck";
-        let g = m85_ordnance_audit::squad_round(name, SquadRole::RocketArtillery, false, (80.0, 0.0), 1.6);
-        let plan = m85_flight::RoundPlan::of(&g).expect("a rocket's flight");
-        assert_eq!(plan.body, m85_flight::RoundBody::Rocket);
+        let g = ordnance_audit::squad_round(name, SquadRole::RocketArtillery, false, (80.0, 0.0), 1.6);
+        let plan = ordnance_flight::RoundPlan::of(&g).expect("a rocket's flight");
+        assert_eq!(plan.body, ordnance_flight::RoundBody::Rocket);
         let (mid, prog) = plan.pose(0.8);
         assert!(mid.visible && (prog - 0.5).abs() < 0.01);
         let lob = hand_grenade_pose((0.0, 0.0), (80.0, 0.0), 0.5);
@@ -33374,7 +33569,7 @@ mod render_clarity_tests {
                 let p = plan.pose(f).0;
                 Vec3::new(p.x, p.lift, p.z)
             };
-            m85_rounds::path_dir(at, left, 1.6).expect("moving")
+            rounds_in_flight::path_dir(at, left, 1.6).expect("moving")
         };
         let (climb, dive) = (dir(1.3), dir(0.25));
         assert!(climb.y > 0.2, "climbing: {climb}");
@@ -33564,7 +33759,7 @@ mod render_clarity_tests {
     /// with its ticks inside, hugging the ground; the bright arc covers the captured share.
     #[test]
     fn capture_circle_is_the_retail_line_on_the_ground_with_a_progress_arc() {
-        use m70_reticle::{CAPTURE_LINE_V, CAPTURE_LINE_WIDTH_M, RETICLE_LIFT};
+        use reticle::{CAPTURE_LINE_V, CAPTURE_LINE_WIDTH_M, RETICLE_LIFT};
         let world = super::m20_replay_tests::flat_world(5);
         let style = capture_ring_style(None, Some(0), 0);
         let draw = |progress: f32| {
@@ -34315,7 +34510,7 @@ mod launch_loadout_tests {
 
     #[test]
     fn soldier_models_walk_toward_their_slot_instead_of_warping() {
-        use crate::m85_walk_tests::{errand_to, walk_path};
+        use crate::soldier_film_tests::{errand_to, walk_path};
         let dt = 1.0 / 60.0;
         let max_step = member_max_step(3.0, dt);
         assert!((max_step - 3.5 * 1.45 * dt).abs() < 1.0e-6, "floors at 3.5 m/s");
@@ -34333,22 +34528,22 @@ mod launch_loadout_tests {
 
         // Hopelessly desynced (garrison exit, replay seek): snap.
         let far = Vec2::new(20.0, 0.0);
-        let mut lost = m85_walk::Walker::at(prev, true);
+        let mut lost = walk_motion::Walker::at(prev, true);
         lost.go(&errand_to(far), &[], &[], 1.0, dt);
         assert_eq!(lost.pos, far);
-        let mut nowhere = m85_walk::Walker::at(Vec2::NAN, true);
+        let mut nowhere = walk_motion::Walker::at(Vec2::NAN, true);
         nowhere.go(&errand_to(desired), &[], &[], 1.0, dt);
         assert_eq!(nowhere.pos, desired);
     }
 
     #[test]
     fn soldier_models_keep_personal_space() {
-        use crate::m85_walk_tests::errand_to;
+        use crate::soldier_film_tests::errand_to;
         let dt = 1.0 / 60.0;
         // Two models told to stand on the same spot spread apart instead of merging.
         let target = Vec2::new(0.0, 0.0);
-        let mut a = m85_walk::Walker::at(Vec2::new(-0.02, 0.0), true);
-        let mut b = m85_walk::Walker::at(Vec2::new(0.02, 0.0), true);
+        let mut a = walk_motion::Walker::at(Vec2::new(-0.02, 0.0), true);
+        let mut b = walk_motion::Walker::at(Vec2::new(0.02, 0.0), true);
         for _ in 0..240 {
             let (pa, pb) = (a.pos, b.pos);
             a.go(&errand_to(target), &[pb], &[], 1.0, dt);
@@ -34362,14 +34557,14 @@ mod launch_loadout_tests {
         assert!(a.speed() < 1.0e-3 && b.speed() < 1.0e-3, "{} {}", a.speed(), b.speed());
 
         // Exactly stacked: the tiebreak steps them to opposite sides.
-        let mut a1 = m85_walk::Walker::at(target, true);
+        let mut a1 = walk_motion::Walker::at(target, true);
         let mut b1 = a1;
         a1.go(&errand_to(target), &[target], &[], 1.0, dt);
         b1.go(&errand_to(target), &[target], &[], -1.0, dt);
         assert!(a1.pos.distance(b1.pos) > 0.0);
 
         // A neighbour outside personal space changes nothing.
-        let (mut alone, mut passed) = (m85_walk::Walker::at(Vec2::ZERO, true), m85_walk::Walker::at(Vec2::ZERO, true));
+        let (mut alone, mut passed) = (walk_motion::Walker::at(Vec2::ZERO, true), walk_motion::Walker::at(Vec2::ZERO, true));
         alone.go(&errand_to(Vec2::new(3.0, 0.0)), &[], &[], 1.0, dt);
         passed.go(&errand_to(Vec2::new(3.0, 0.0)), &[Vec2::new(0.0, 2.0)], &[], 1.0, dt);
         assert_eq!(alone, passed);
@@ -34378,7 +34573,7 @@ mod launch_loadout_tests {
 
     #[test]
     fn soldier_models_walk_around_buildings_instead_of_through_them() {
-        use crate::m85_walk_tests::walk_path;
+        use crate::soldier_film_tests::walk_path;
         let wall = VisualObstacle {
             x: 0.0,
             z: 0.0,
@@ -35842,7 +36037,7 @@ mod m21_render_clarity_tests {
     }
 
     /// Each rocket leaves the rear of the rails with a flare, a white exhaust cloud blown
-    /// back over the launcher and sparks. (Its smoke trail: `m55_fx`, BUG-103.)
+    /// back over the launcher and sparks. (Its smoke trail: `battle_fx`, BUG-103.)
     #[test]
     fn katyusha_launch_flares_at_the_rear_rails() {
         let mut simw = m20_replay_tests::flat_world(3);
@@ -35904,7 +36099,7 @@ mod m21_render_clarity_tests {
                      shared: Res<SharedAssets>,
                      mut vfx: ResMut<CombatVfxState>,
                      sim: Res<SimResource>| {
-                        m85_rounds::tick_round_launches(
+                        rounds_in_flight::tick_round_launches(
                             &mut commands, &sim.world, None, &shared, &mut vfx, None, None, 0.0,
                         );
                     },
@@ -36101,7 +36296,7 @@ mod m21_render_clarity_tests {
         for (sprite, b) in &ink.batches {
             for p in &b.positions {
                 assert!(p[0].abs() <= 4.01 && (-0.3..=30.3).contains(&p[2]), "{sprite:?} at {p:?}");
-                assert!((p[1] - w.height_at(p[0], p[2]) - m70_reticle::RETICLE_LIFT).abs() < 1e-3);
+                assert!((p[1] - w.height_at(p[0], p[2]) - reticle::RETICLE_LIFT).abs() < 1e-3);
             }
         }
     }
@@ -36245,10 +36440,13 @@ mod m21_render_clarity_tests {
             z: -6.0,
             burning_secs,
         };
-        assert!(tripwire_shown(&flare(0, None), Some(0)));
-        assert!(!tripwire_shown(&flare(1, None), Some(0)));
-        assert!(tripwire_shown(&flare(1, Some(3.0)), Some(0)), "tripped: detected");
-        assert!(tripwire_shown(&flare(1, None), None), "observer sees all");
+        let unswept = |_: u8| false;
+        assert!(tripwire_shown(&flare(0, None), Some(0), unswept));
+        assert!(!tripwire_shown(&flare(1, None), Some(0), unswept));
+        assert!(tripwire_shown(&flare(1, None), Some(0), |t| t == 0), "his sweeper is on it");
+        assert!(!tripwire_shown(&flare(1, None), Some(0), |t| t == 1), "only his own sweeper tells him");
+        assert!(tripwire_shown(&flare(1, Some(3.0)), Some(0), unswept), "tripped: detected");
+        assert!(tripwire_shown(&flare(1, None), None, unswept), "observer sees all");
 
         let mut simw = m20_replay_tests::flat_world(3);
         simw.tripwire_flares.push(flare(1, None));
@@ -36280,6 +36478,26 @@ mod m21_render_clarity_tests {
         world.run_system_once(sync_tripwire_flares).unwrap();
         assert_eq!(world.query::<&TripwireVisual>().iter(&world).count(), 0);
         assert_eq!(lights(&mut world), 0);
+    }
+
+    /// A trip flare being planted shows its progress to the planter's side alone.
+    #[test]
+    fn planting_a_trip_flare_shows_progress_to_friends() {
+        let mut w = m20_replay_tests::flat_world(3);
+        w.m72.acts.push(poz2_sim::abilities::ability_orders::DelayedAct {
+            act: poz2_sim::abilities::ability_orders::Act::TripFlare,
+            owner: 0,
+            team: 0,
+            x: 4.0,
+            z: 9.0,
+            secs: TRIP_FLARE_PLANT_SECS * 0.25,
+            by: None,
+        });
+        let mine = trip_flares_going_in(&w, Some(0));
+        assert_eq!(mine.len(), 1);
+        assert!((mine[0].2 - 0.75).abs() < 1e-4, "{mine:?}");
+        assert_eq!(trip_flares_going_in(&w, None).len(), 1, "an observer sees it");
+        assert!(trip_flares_going_in(&w, Some(1)).is_empty(), "the enemy does not");
     }
 
     /// While the Katyusha button is held the preview corridor starts at the drag start and
@@ -36491,7 +36709,7 @@ mod m22_render_tests {
             // Distance from the truck's rectangle.
             let out = Vec2::new((rel.x.abs() - half.x).max(0.0), (rel.y.abs() - half.y).max(0.0));
             let gap = out.length();
-            assert!((2.0..=3.8).contains(&gap), "{art:?} at {rel:?}: {gap} m off the hull");
+            assert!((2.0..=3.2).contains(&gap), "{art:?} at {rel:?}: {gap} m off the hull");
             // The entrance lanes in front of and behind the truck stay clear.
             assert!(rel.x.abs() > half.x + 0.5, "{art:?} at {rel:?} blocks the entrance");
         }
@@ -36505,7 +36723,23 @@ mod m22_render_tests {
             .iter()
             .map(|p| (p.1 - OKW_HQ_MESH_CENTRE).x.abs())
             .fold(0.0f32, f32::max);
-        assert!(widest < 7.0, "flanks {widest} m out, much tighter than the old 8 m ring");
+        assert!(widest < 6.1, "flanks {widest} m out, much tighter than the old 8 m ring");
+        // Both flanks are the same way off: no wall runs through the tent beside the truck.
+        for (_, pos, _) in &pieces {
+            let (lo, hi) = OKW_HQ_FOOTPRINT;
+            assert!(pos.x < lo.x - 0.8 || pos.x > hi.x + 0.8, "{pos} stands in the tent");
+        }
+    }
+
+    /// The OKW's base Flak 38 turns all the way round, so its field is a circle and it is
+    /// called what it is; the others' loopholes keep their arcs.
+    #[test]
+    fn the_okw_base_flak_covers_a_full_circle() {
+        let flak = base_defense_field(Faction::Okw);
+        assert_eq!(flak, BaseDefenseField::AllRound(poz2_sim::BaseDefenseKind::OkwFlakEmplacement.range_m()));
+        for faction in [Faction::Soviet, Faction::Wehrmacht, Faction::UsForces, Faction::British] {
+            assert!(matches!(base_defense_field(faction), BaseDefenseField::Arc(_, arc) if arc < FRAC_PI_2), "{faction:?}");
+        }
     }
 
     /// USF ring pieces leave a gap where a base nest or a module pad stands on the ring.
@@ -37047,7 +37281,7 @@ mod m23_render_tests {
                 source_squad: Some(1),
             });
             let mut world = ecs(sim_res(w, FogPov::Team0Blue));
-            let fx = m55_fx::m55_lane_b2_fx_tests::plain_fx(&mut Assets::default(), &mut Assets::default());
+            let fx = battle_fx::m55_lane_b2_fx_tests::plain_fx(&mut Assets::default(), &mut Assets::default());
             world.insert_resource(fx);
             let mut schedule = Schedule::default();
             schedule.add_systems(sync_combat_vfx);
@@ -37091,7 +37325,7 @@ mod m23_render_tests {
                     if seen_impacts.insert(kit_impact_key(imp)) && needs_kit_shell {
                         fresh += 1;
                         assert!(kit_impact_needs_shell(imp.archetype));
-                        let (_, plan) = m85_rounds::kit_round(&w, imp);
+                        let (_, plan) = rounds_in_flight::kit_round(&w, imp);
                         assert_eq!(plan.pose(imp.secs).1, 0.0, "it starts in the tube");
                     }
                 }
@@ -37275,11 +37509,7 @@ mod m25_render_tests {
     }
 
     #[test]
-    fn hud_scale_and_xp_kicker_options_apply() {
-        assert!(close(hud_scaled_ui_scale(1.2, 1.0), 1.2));
-        assert!(close(hud_scaled_ui_scale(1.0, 1.15), 1.15));
-        assert!(close(hud_scaled_ui_scale(1.0, 9.0), 1.15), "clamped to the retail range");
-        assert!(close(hud_scaled_ui_scale(1.0, f32::NAN), 1.0));
+    fn xp_kicker_and_scroll_options_apply() {
         assert!(battle_ticker_shown(TickerKind::Xp, true));
         assert!(!battle_ticker_shown(TickerKind::Xp, false));
         assert!(battle_ticker_shown(TickerKind::Critical, false), "callouts always show");
@@ -37712,7 +37942,7 @@ mod m26_pass2a_tests {
             let sq = world.squads.get_mut(&id).unwrap();
             sq.retail_squad = "kv-8_mp".into();
             sq.display_name = "KV-8".into();
-            sq.weapon.name = poz2_sim::m26::KV8_FLAME_WEAPON_NAME.into();
+            sq.weapon.name = poz2_sim::vehicles::kv8_weapons::KV8_FLAME_WEAPON_NAME.into();
             sq.facing_yaw = 0.0;
             sq.turret_yaw = 0.0;
         }
@@ -37726,7 +37956,7 @@ mod m26_pass2a_tests {
             penetrated: false,
             is_sniper: false,
             sniper_kill: false,
-            weapon_stem: poz2_sim::m36::WeaponStem::EMPTY,
+            weapon_stem: poz2_sim::combat::weapon_stem::WeaponStem::EMPTY,
         };
         let (nozzle, yaw) = vehicle_flame_nozzle(&world, &shot).expect("flame up");
         assert!(yaw.abs() < 1e-5);
@@ -37743,7 +37973,7 @@ mod m26_pass2a_tests {
         let ok = world.activate_squad_ability(
             0,
             id,
-            poz2_sim::m26::KV8_TOGGLE_STEM,
+            poz2_sim::vehicles::kv8_weapons::KV8_TOGGLE_STEM,
             (x, z),
             None,
             None,
@@ -37935,7 +38165,7 @@ mod m27_lane_b_tests {
 
     #[test]
     fn mortar_and_artillery_rounds_get_shell_trails_and_rockets_do_not() {
-        use crate::m85_rounds::{ShellTrailKind, shell_trail_kind};
+        use crate::rounds_in_flight::{ShellTrailKind, shell_trail_kind};
         let mortar = grenade(SquadRole::Mortar, true, "mortar", GrenadePayload::Blast);
         assert_eq!(shell_trail_kind(&mortar), Some(ShellTrailKind::Mortar));
         let rocket = grenade(SquadRole::RocketArtillery, false, "katyusha", GrenadePayload::Blast);
@@ -38495,7 +38725,7 @@ mod m35_lane_c_tests {
     #[test]
     fn crew_sidearm_shots_are_found_by_their_shot_index() {
         let mut w = world();
-        w.last_crew_shots.push(poz2_sim::m35::CrewShotEvent {
+        w.last_crew_shots.push(poz2_sim::combat::team_weapon_crews::CrewShotEvent {
             squad_id: 4,
             shot_index: 2,
             crew_model_index: 1,
@@ -38513,7 +38743,7 @@ mod m35_lane_c_tests {
     #[test]
     fn recrewed_soldiers_leave_no_corpse_and_walk_over_from_the_donor() {
         let mut w = world();
-        w.last_recrew_transfers.push(poz2_sim::m35::RecrewTransfer {
+        w.last_recrew_transfers.push(poz2_sim::combat::team_weapon_crews::RecrewTransfer {
             donor: 7,
             crew: 9,
             models: 2,
@@ -38662,6 +38892,7 @@ mod m35_lane_c_tests {
                     pitch_offset: 0.0,
                     pitch_vel: 0.0,
                     last_cannon_tick: 0,
+                    rock: Default::default(),
                 })
                 .with_children(|p| {
                     p.spawn(Transform::default()).with_children(|m| {
@@ -39183,7 +39414,7 @@ mod m39_lane_b2_tests {
         w.field_defenses.push(unknown.clone());
         w.m60.remembered_enemy_mines.entry(1).or_default().insert(
             41,
-            poz2_sim::m60::RememberedMine {
+            poz2_sim::construction::remembered_mines::RememberedMine {
                 defense_id: 41,
                 x: 0.0,
                 z: 0.0,
@@ -39293,7 +39524,7 @@ mod m39_lane_b2_tests {
         const TICKS: u64 = 240;
         for level in [1, 10, 13, 18, 20] {
             let every = AiLevel(level).skill().think_every_ticks;
-            // `m74_tournament::Session::think`.
+            // As `Session::think` of the headless tournament does it (`poz2-cli/src/tournament.rs`).
             let mut headless = world();
             headless.squads.clear();
             let mut ai = TacticalAiController::new_with_level(0, AiLevel(level));
@@ -39407,7 +39638,7 @@ mod m39_lane_b2_tests {
     #[test]
     fn walk_on_steps_interpolate_and_a_fresh_squad_appears_where_it_stands() {
         for speed in [1.0f32, 3.5, 6.0, 12.0, 20.0] {
-            let outside = poz2_sim::m39::walk_on_outside_m(speed);
+            let outside = poz2_sim::movement::battlefield_arrivals::walk_on_outside_m(speed);
             assert!(outside.is_finite() && outside > 0.0);
             assert!(speed * SIM_DT < POSE_TELEPORT_M, "one step at {speed} m/s blends");
         }
@@ -40862,7 +41093,7 @@ struct TankTrackTrail {
     /// Where each hull last stamped.
     last_stamp: HashMap<SquadId, Vec2>,
     /// M87: where each hull's two wheel lines ended there.
-    treads: HashMap<SquadId, m87_treads::HullTreads>,
+    treads: HashMap<SquadId, tread_marks::HullTreads>,
     /// Sim tick seen last frame: a smaller one means a new match or map, so start clean.
     last_tick: u64,
 }
@@ -40876,6 +41107,12 @@ impl TankTrackTrail {
         } else {
             None
         }
+    }
+
+    /// The oldest marks over `cap` (Graphics Quality), taken out of the buffer.
+    fn trim(&mut self, cap: usize) -> Vec<TrackSegment> {
+        let extra = self.segments.len().saturating_sub(cap);
+        self.segments.drain(..extra).collect()
     }
 
     /// Age every mark; returns the ones that faded out completely.
@@ -41220,8 +41457,8 @@ struct WeatherPoolState {
 /// Lazily built meshes and materials of the Milestone 42b / 43b visuals.
 #[derive(Resource, Default, Clone)]
 struct M43VfxAssets {
-    clods: [Handle<Mesh>; m87_fx::LUMPS],
-    stones: [Handle<Mesh>; m87_fx::LUMPS],
+    clods: [Handle<Mesh>; debris_fx::LUMPS],
+    stones: [Handle<Mesh>; debris_fx::LUMPS],
     unit_box: Handle<Mesh>,
     sphere: Handle<Mesh>,
     casing: Handle<Mesh>,
@@ -41249,8 +41486,8 @@ struct M43VfxAssets {
 
 impl M43VfxAssets {
     fn build(meshes: &mut Assets<Mesh>, mats: &mut Assets<StandardMaterial>, images: &mut Assets<Image>) -> Self {
-        let grain = images.add(m87_fx::grain_image(5));
-        let mut flat = |rgb: [f32; 3], rough: f32| mats.add(m87_fx::grained_material(grain.clone(), rgb, rough));
+        let grain = images.add(debris_fx::grain_image(5));
+        let mut flat = |rgb: [f32; 3], rough: f32| mats.add(debris_fx::grained_material(grain.clone(), rgb, rough));
         let mat_snow_clump = flat([0.93, 0.95, 0.98], 0.9);
         let mat_mud_clod = flat([0.17, 0.11, 0.06], 0.95);
         let mat_dirt_clod = flat([0.30, 0.22, 0.14], 0.95);
@@ -41274,11 +41511,11 @@ impl M43VfxAssets {
         let mat_reinforce_ring = blend([0.85, 0.12, 0.10, 0.35], [0.6, 0.06, 0.04], true);
         let mut track_mats = Vec::with_capacity(TreadKind::ALL.len() * TrackTone::ALL.len() * TRACK_FADE_RUNGS);
         for kind in TreadKind::ALL {
-            let print = images.add(m87_treads::tread_image(kind));
+            let print = images.add(tread_marks::tread_image(kind));
             for tone in TrackTone::ALL {
                 for rung in 0..TRACK_FADE_RUNGS {
                     let a = TRACK_PEAK_ALPHA * (1.0 - rung as f32 / TRACK_FADE_RUNGS as f32);
-                    track_mats.push(mats.add(m87_treads::tread_material(print.clone(), tone.rgb(), a)));
+                    track_mats.push(mats.add(tread_marks::tread_material(print.clone(), tone.rgb(), a)));
                 }
             }
         }
@@ -41308,8 +41545,8 @@ impl M43VfxAssets {
             ..default()
         });
         Self {
-            clods: std::array::from_fn(|k| meshes.add(m87_fx::clod_mesh(k))),
-            stones: std::array::from_fn(|k| meshes.add(m87_fx::stone_mesh(k))),
+            clods: std::array::from_fn(|k| meshes.add(debris_fx::clod_mesh(k))),
+            stones: std::array::from_fn(|k| meshes.add(debris_fx::stone_mesh(k))),
             unit_box: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
             sphere: meshes.add(Sphere::new(0.5).mesh().uv(12, 8)),
             casing: meshes.add(Cylinder::new(0.5, 1.0)),
@@ -41417,14 +41654,14 @@ fn spawn_surface_blast_plume(
         BlastDebris::SnowClump | BlastDebris::WaterDrop => None,
     };
     if let Some(shapes) = lumps {
-        let clods = m87_fx::Clods {
+        let clods = debris_fx::Clods {
             count: n * 5 / 2,
             out: (2.0 * plume.debris_speed, 3.5 * plume.debris_speed),
             up: (5.0 * plume.debris_speed, 5.5 * plume.debris_speed),
             life: (1.0, 0.5),
             big: (rad / 4.0).clamp(0.8, 1.8),
         };
-        m87_fx::throw_clods(commands, shapes, &mat, vfx, ground + Vec3::Y * 0.3, clods);
+        debris_fx::throw_clods(commands, shapes, &mat, vfx, ground + Vec3::Y * 0.3, clods);
     }
     for i in 0..if lumps.is_some() { 0 } else { n } {
         let a = i as f32 / n as f32 * TAU + vfx.next_f32() * 0.7;
@@ -41433,7 +41670,7 @@ fn spawn_surface_blast_plume(
         let water = plume.debris == BlastDebris::WaterDrop;
         let size = if water { 0.10 + vfx.next_f32() * 0.10 } else { 0.05 + vfx.next_f32().powi(2) * 0.17 };
         commands.spawn((
-            Mesh3d(if water { m43.sphere.clone() } else { m43.clods[i % m87_fx::LUMPS].clone() }),
+            Mesh3d(if water { m43.sphere.clone() } else { m43.clods[i % debris_fx::LUMPS].clone() }),
             MeshMaterial3d(mat.clone()),
             Transform::from_translation(ground + Vec3::Y * 0.3).with_scale(Vec3::splat(size)),
             bevy::pbr::NotShadowCaster,
@@ -41679,7 +41916,7 @@ fn emit_m43_shot_fx(
             // M85: an indirect round lights the ground as its retail munition: a mortar bomb
             // a flicker, a railway shell the whole street. A machine-gun bullet none.
             let munition = vfx_state.rounds.munition_at(world, x, z);
-            if munition == Some(m85_munitions::Munition::StrafeGun)
+            if munition == Some(munitions::Munition::StrafeGun)
                 || (munition.is_none() && explosion_is_incendiary_splash(world, x, z))
             {
                 continue;
@@ -41690,8 +41927,8 @@ fn emit_m43_shot_fx(
             let (k, tier) = match munition {
                 Some(m) => (m.spec().scale.powf(1.3), m.spec().scale),
                 None => {
-                    let class = m55_fx::explosion_class_at(world.last_explosion_classes(), x, z, r);
-                    let tier = m55_fx::explosion_fx_recipe(class, r, false).flash_scale;
+                    let class = battle_fx::explosion_class_at(world.last_explosion_classes(), x, z, r);
+                    let tier = battle_fx::explosion_fx_recipe(class, r, false).flash_scale;
                     ((r / 4.0).clamp(0.6, 2.0) * tier, tier)
                 }
             };
@@ -41733,7 +41970,7 @@ fn animate_shell_casings(
 
 // ---- Tank tracks and wade splashes -----------------------------------------------------
 
-/// Marker of one track mark ([`m87_treads::TreadStrip`]).
+/// Marker of one track mark ([`tread_marks::TreadStrip`]).
 #[derive(Component)]
 struct TrackMarkVisual;
 
@@ -41750,6 +41987,7 @@ fn stamp_vehicle_tracks(
     mut meshes: ResMut<Assets<Mesh>>,
     mut trail: ResMut<TankTrackTrail>,
     mut marks: Query<&mut MeshMaterial3d<StandardMaterial>, With<TrackMarkVisual>>,
+    options: Option<Res<GameOptions>>,
 ) {
     let world = &sim.world;
     if world.tick < trail.last_tick {
@@ -41764,7 +42002,9 @@ fn stamp_vehicle_tracks(
     }
     trail.last_tick = world.tick;
     let dt = time.delta_secs().clamp(0.0, 0.1);
-    for s in trail.tick(dt) {
+    let faded = trail.tick(dt);
+    let cap = graphics_presets::profile_of(options.as_deref()).tread_marks;
+    for s in faded.into_iter().chain(trail.trim(cap)) {
         if let Some(e) = s.entity.filter(|e| marks.contains(*e)) {
             commands.entity(e).despawn();
         }
@@ -41815,16 +42055,16 @@ fn stamp_vehicle_tracks(
                 *line = None;
                 continue;
             };
-            let (end, from) = m87_treads::roll_on(line.take(), p, dir);
+            let (end, from) = tread_marks::roll_on(line.take(), p, dir);
             *line = Some(end);
-            let strip = m87_treads::tread_strip(from, end, kind.width_m(), TRACK_STAMP_SPACING_M, ground);
+            let strip = tread_marks::tread_strip(from, end, kind.width_m(), TRACK_STAMP_SPACING_M, ground);
             let ent = commands
                 .spawn((
                     Mesh3d(meshes.add(strip.mesh())),
                     MeshMaterial3d(m43.track_mat(kind, tone, 0)),
                     Transform::IDENTITY,
                     bevy::pbr::NotShadowCaster,
-                    m87_sheets::LiesOnGround,
+                    ground_sheets::LiesOnGround,
                     TrackMarkVisual,
                     MapScopedEntity,
                 ))
@@ -42258,7 +42498,7 @@ struct WalkingMedicVisual {
 
 /// Runners the renderer draws itself. Attendant medics already walk as their skinned
 /// attendant bodies (`sync_building_attendants`). BUG-125: retail WC54 heal areas heal in
-/// place (`poz2_sim::m57::AMBULANCE_SENDS_RUNNERS` is `false`), so no medic jogs out of an
+/// place (`poz2_sim::squads::dismounted_crews::AMBULANCE_SENDS_RUNNERS` is `false`), so no medic jogs out of an
 /// ambulance; its medics appear only when the crew dismounts as a Medic squad.
 fn medic_runners_to_draw(world: &SimWorld) -> Vec<&poz2_sim::MedicRunner> {
     let attendant_ids: HashSet<u32> = world.attendants.iter().map(|a| a.id).collect();
@@ -42266,7 +42506,7 @@ fn medic_runners_to_draw(world: &SimWorld) -> Vec<&poz2_sim::MedicRunner> {
         .active_medics
         .iter()
         .filter(|m| match m.source {
-            poz2_sim::MedicRunnerSource::Ambulance { .. } => poz2_sim::m57::AMBULANCE_SENDS_RUNNERS,
+            poz2_sim::MedicRunnerSource::Ambulance { .. } => poz2_sim::squads::dismounted_crews::AMBULANCE_SENDS_RUNNERS,
             poz2_sim::MedicRunnerSource::Attendant { attendant_id } => !attendant_ids.contains(&attendant_id),
         })
         .collect()
@@ -42390,7 +42630,7 @@ fn crash_smoke_interval(remaining: f32) -> Option<f32> {
     if remaining <= 0.0 {
         return None;
     }
-    let u = (remaining / poz2_sim::m42::PLANE_CRASH_SMOKE_SECS).clamp(0.0, 1.0);
+    let u = (remaining / poz2_sim::commanders::anti_aircraft::PLANE_CRASH_SMOKE_SECS).clamp(0.0, 1.0);
     Some(0.75 - 0.5 * u)
 }
 
@@ -42481,7 +42721,7 @@ fn sync_plane_crash_sites(
             continue;
         }
         v.smoke_timer = interval * (0.8 + 0.4 * vfx_state.next_f32());
-        let strength = (site.remaining_smoke_secs / poz2_sim::m42::PLANE_CRASH_SMOKE_SECS).clamp(0.25, 1.0);
+        let strength = (site.remaining_smoke_secs / poz2_sim::commanders::anti_aircraft::PLANE_CRASH_SMOKE_SECS).clamp(0.25, 1.0);
         let jitter = Vec3::new(vfx_state.next_f32() - 0.5, 0.0, vfx_state.next_f32() - 0.5) * 2.0;
         let spec = PuffSpec::new(SmokeTone::DarkSoot, 5.5 + 2.0 * vfx_state.next_f32(), 1.6, 6.5 * strength.max(0.6))
             .vel(Vec3::new(0.6 + jitter.x * 0.3, 2.8 + 1.2 * vfx_state.next_f32(), 0.3 + jitter.z * 0.3))
@@ -42610,7 +42850,7 @@ fn sync_brace_and_rally_markers(
         if let Ok((mut vis, mut tf)) = rings.get_mut(r.ring) {
             // The reinforce ring shows on a finished point; bright when it is selected.
             *vis = if done { Visibility::Inherited } else { Visibility::Hidden };
-            let s = poz2_sim::m42::RALLY_POINT_REINFORCE_M / 0.42 * if selected == Some(r.defense_id) { pulse } else { 1.0 };
+            let s = poz2_sim::construction::engineer_constructions::RALLY_POINT_REINFORCE_M / 0.42 * if selected == Some(r.defense_id) { pulse } else { 1.0 };
             tf.scale = Vec3::new(s, 1.0, s);
         }
     }
@@ -42637,7 +42877,7 @@ fn sync_brace_and_rally_markers(
             ))
             .id();
         // The shockwave ring peaks at radius 0.42: scale it out to the 20 m reinforce radius.
-        let s = poz2_sim::m42::RALLY_POINT_REINFORCE_M / 0.42;
+        let s = poz2_sim::construction::engineer_constructions::RALLY_POINT_REINFORCE_M / 0.42;
         let ring = commands
             .spawn((
                 Mesh3d(m43.ring.clone()),
@@ -42919,7 +43159,7 @@ mod m42b_m43b_vfx_tests {
     /// railway shell the whole street, a machine-gun bullet not at all.
     #[test]
     fn m85_a_blast_lights_the_ground_by_its_munition() {
-        use m85_munitions::Munition as M;
+        use munitions::Munition as M;
         let flash = |name: &str, want: M| -> Option<FlashLight> {
             let mut w = super::m20_replay_tests::flat_world(45);
             let round = poz2_sim::ActiveGrenade {
@@ -43008,12 +43248,12 @@ mod m42b_m43b_vfx_tests {
             x: -20.0,
             z: 12.0,
             yaw: 1.0,
-            remaining_smoke_secs: poz2_sim::m42::PLANE_CRASH_SMOKE_SECS,
+            remaining_smoke_secs: poz2_sim::commanders::anti_aircraft::PLANE_CRASH_SMOKE_SECS,
             name: "Stuka".into(),
             crater_id: None,
         });
         // BUG-125: ambulances heal in place; their runners are never drawn.
-        assert!(!poz2_sim::m57::AMBULANCE_SENDS_RUNNERS);
+        assert!(!poz2_sim::squads::dismounted_crews::AMBULANCE_SENDS_RUNNERS);
         assert_eq!(medic_runners_to_draw(&w).len(), 0);
         // A runner whose attendant has no skinned body of its own is drawn here.
         w.active_medics.push(runner(77, MedicRunnerSource::Attendant { attendant_id: 77 }));
@@ -43046,7 +43286,7 @@ mod m42b_m43b_vfx_tests {
         assert_eq!(count::<PlaneCrashVisual>(&mut world), 0);
 
         assert_eq!(crash_smoke_interval(0.0), None);
-        let thick = crash_smoke_interval(poz2_sim::m42::PLANE_CRASH_SMOKE_SECS).unwrap();
+        let thick = crash_smoke_interval(poz2_sim::commanders::anti_aircraft::PLANE_CRASH_SMOKE_SECS).unwrap();
         let thin = crash_smoke_interval(2.0).unwrap();
         assert!(thick < thin, "thick at first, thinning out");
         let (lift, _, squat) = medic_body_pose(MedicRunnerState::Healing, 0.0);
@@ -43885,12 +44125,12 @@ mod m47_lane_c_tests {
     /// at 144 fps, as standing still, so the man trailed a metre behind his slot.
     #[test]
     fn m80_soldiers_follow_their_slot_alike_at_any_frame_rate() {
-        use crate::m85_walk_tests::errand;
+        use crate::soldier_film_tests::errand;
         // Steady march: how far behind his slot he settles, per frame rate and march speed.
         let lag_after_march = |fps: f32, march: f32| {
             let dt = 1.0 / fps;
             let pace = Vec2::new(march, 0.0);
-            let (mut slot, mut man) = (Vec2::ZERO, m85_walk::Walker::at(Vec2::ZERO, true));
+            let (mut slot, mut man) = (Vec2::ZERO, walk_motion::Walker::at(Vec2::ZERO, true));
             for _ in 0..(fps * 6.0) as usize {
                 slot += pace * dt;
                 man.go(&errand(slot, pace), &[], &[], 1.0, dt);
@@ -43907,13 +44147,13 @@ mod m47_lane_c_tests {
 
         // A standing squad's slot wobble is not a march: he stays on his spot.
         let centre = Vec2::new(1.0, 0.0);
-        let mut man = m85_walk::Walker::at(Vec2::ZERO, true);
-        man.hold = m85_walk::hold_spot(Some(&man), true, Vec2::ZERO, Vec2::ZERO, centre);
+        let mut man = walk_motion::Walker::at(Vec2::ZERO, true);
+        man.hold = walk_motion::hold_spot(Some(&man), true, Vec2::ZERO, Vec2::ZERO, centre);
         assert_eq!(man.hold.map(|h| h.spot), Some(Vec2::ZERO));
-        let wobble = m85_walk::hold_spot(Some(&man), true, Vec2::new(0.05, 0.0), Vec2::new(3.0, 0.0), centre);
+        let wobble = walk_motion::hold_spot(Some(&man), true, Vec2::new(0.05, 0.0), Vec2::new(3.0, 0.0), centre);
         assert_eq!(wobble, man.hold, "no micro-sprint after a wobble of his slot");
         // One odd frame of a moving squad barely moves him: a hop of 20 cm is walked off.
-        let mut man = m85_walk::Walker { vel: Vec2::new(3.0, 0.0), ..m85_walk::Walker::at(Vec2::ZERO, true) };
+        let mut man = walk_motion::Walker { vel: Vec2::new(3.0, 0.0), ..walk_motion::Walker::at(Vec2::ZERO, true) };
         man.go(&errand(Vec2::new(0.05 + 0.20, 0.0), Vec2::new(3.0, 0.0)), &[], &[], 1.0, 1.0 / 60.0);
         assert!(man.speed() > 3.0 && man.speed() < 3.2, "{}", man.speed());
         // A place that is no place moves nobody.
@@ -43926,7 +44166,7 @@ mod m47_lane_c_tests {
     /// changes clip exactly once.
     #[test]
     fn m80_soldiers_run_until_they_arrive_and_never_flicker() {
-        use crate::m85_walk_tests::errand_to;
+        use crate::soldier_film_tests::errand_to;
         assert!(!member_gait_moving(false, 0.3), "a shuffle does not start a run");
         assert!(member_gait_moving(false, 0.5));
         assert!(member_gait_moving(true, 0.3), "a run holds through the slow-down");
@@ -43937,7 +44177,7 @@ mod m47_lane_c_tests {
         // The squad stops 2.5 m short of his seat; he eases in.
         let dt = 1.0 / 60.0;
         let seat = Vec2::new(2.5, 0.0);
-        let mut man = m85_walk::Walker { vel: Vec2::new(3.0, 0.0), ..m85_walk::Walker::at(Vec2::ZERO, true) };
+        let mut man = walk_motion::Walker { vel: Vec2::new(3.0, 0.0), ..walk_motion::Walker::at(Vec2::ZERO, true) };
         let (mut moving, mut changes, mut speeds, mut stopped_at) = (true, 0, Vec::new(), None);
         for frame in 0..600 {
             man.go(&errand_to(seat), &[], &[], 1.0, dt);
@@ -43966,7 +44206,7 @@ mod m47_lane_c_tests {
     /// short way round, and a marching soldier faces the way he actually runs.
     #[test]
     fn m80_soldiers_turn_at_a_bounded_rate_and_face_where_they_run() {
-        use crate::m85_walk::turn_body;
+        use crate::walk_motion::turn_body;
         for fps in [30.0f32, 60.0, 144.0] {
             let dt = 1.0 / fps;
             let (mut yaw, mut turn, mut worst, mut jerk, mut secs) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
@@ -44050,8 +44290,8 @@ mod m47_lane_c_tests {
         let gather: Vec<f32> = (0..6).map(|s| member_gather_rate(42, s)).collect();
         assert!(gather.iter().all(|a| (5.0..=MEMBER_MAX_ACCEL_MPS2).contains(a)), "{gather:?}");
         assert!(gather.iter().any(|a| (a - gather[0]).abs() > 0.3), "some step off a beat before the others");
-        let mut man = m85_walk::Walker::at(Vec2::ZERO, true);
-        man.go(&crate::m85_walk_tests::errand(Vec2::new(0.5, 0.0), Vec2::new(3.0, 0.0)), &[], &[], 1.0, 1.0 / 60.0);
+        let mut man = walk_motion::Walker::at(Vec2::ZERO, true);
+        man.go(&crate::soldier_film_tests::errand(Vec2::new(0.5, 0.0), Vec2::new(3.0, 0.0)), &[], &[], 1.0, 1.0 / 60.0);
         assert!(man.speed() > 0.0 && man.speed() < 0.5, "eases into a walk, no instant start: {}", man.speed());
 
         // The whole system: a squad marching north keeps every soldier near his slot, but
@@ -44268,7 +44508,7 @@ mod m52_lane_c_fire_tests {
             penetrated: false,
             is_sniper: false,
             sniper_kill: false,
-            weapon_stem: poz2_sim::m36::WeaponStem::EMPTY,
+            weapon_stem: poz2_sim::combat::weapon_stem::WeaponStem::EMPTY,
         }
     }
 
@@ -44282,7 +44522,7 @@ mod m52_lane_c_fire_tests {
         assert!(models >= 3);
         let fire_slot = 2usize;
         world.last_shots.push(shot((0.5, 0.4), (0.0, 30.0)));
-        world.last_shot_shooters.push(poz2_sim::m52::ShotShooter {
+        world.last_shot_shooters.push(poz2_sim::combat::soldier_fire_cycles::ShotShooter {
             shot_index: 0,
             squad_id: id,
             model_index: fire_slot as u32,
@@ -44300,7 +44540,7 @@ mod m52_lane_c_fire_tests {
         // them; it belongs to a squad-wide gun.
         world.last_shot_shooters.clear();
         let wide = anim::squad_wide_shooter_slots(&sq);
-        if poz2_sim::m52::per_soldier_shooters(&sq, None).is_some() {
+        if poz2_sim::combat::soldier_fire_cycles::per_soldier_shooters(&sq, None).is_some() {
             for slot in 0..models {
                 assert_eq!(anim::soldier_fired_small_arms(&world, &sq, slot), wide.contains(&slot));
             }
@@ -44336,7 +44576,7 @@ mod m52_lane_c_fire_tests {
         }
         world.squads.get_mut(&id).unwrap().focus_target = None;
         world.last_shots.push(shot((0.0, 0.0), (1.0, 28.0)));
-        world.last_shot_shooters.push(poz2_sim::m52::ShotShooter {
+        world.last_shot_shooters.push(poz2_sim::combat::soldier_fire_cycles::ShotShooter {
             shot_index: 0,
             squad_id: id,
             model_index: 0,
@@ -44415,7 +44655,7 @@ mod m52_lane_c_fire_tests {
         let id = rifle_squad(&mut simw);
         simw.tick = 11;
         simw.last_shots.push(shot((1.0, 0.5), (0.0, 30.0)));
-        simw.last_shot_shooters.push(poz2_sim::m52::ShotShooter {
+        simw.last_shot_shooters.push(poz2_sim::combat::soldier_fire_cycles::ShotShooter {
             shot_index: 0,
             squad_id: id,
             model_index: 1,
@@ -44546,7 +44786,7 @@ mod m52_lane_c_garrison_tests {
             penetrated: false,
             is_sniper: false,
             sniper_kill: false,
-            weapon_stem: poz2_sim::m36::WeaponStem::EMPTY,
+            weapon_stem: poz2_sim::combat::weapon_stem::WeaponStem::EMPTY,
         });
         let mut world = World::new();
         world.insert_resource(super::m21_render_clarity_tests::sim_with(simw, FogPov::ObserverAll));
@@ -44729,8 +44969,8 @@ mod m53_lane_c_render_tests {
         assert!(fire_ticks as f32 >= 20.0 * SIM_TICK_HZ as f32 * 0.3, "fire on most ticks, not once every 3 s: {fire_ticks}");
     }
 
-    fn zis3_shell(dist: f32) -> (poz2_sim::ActiveGrenade, poz2_sim::m53::ShellArc) {
-        use poz2_sim::m53::{LOW_ARC_76MM_HE, arc_apex_m};
+    fn zis3_shell(dist: f32) -> (poz2_sim::ActiveGrenade, poz2_sim::indirect::shell_arcs::ShellArc) {
+        use poz2_sim::indirect::shell_arcs::{arc_apex_m, LOW_ARC_76MM_HE};
         let flight = LOW_ARC_76MM_HE.flight_secs(dist);
         let g = poz2_sim::ActiveGrenade {
             id: 77,
@@ -44749,7 +44989,7 @@ mod m53_lane_c_render_tests {
             source_mortar: true,
             source_squad: Some(5),
         };
-        let arc = poz2_sim::m53::ShellArc {
+        let arc = poz2_sim::indirect::shell_arcs::ShellArc {
             grenade_id: 77,
             projectile_stem: "zis3_he_76mm_shell_mp".to_string(),
             from: (0.0, 0.0),
@@ -44771,7 +45011,7 @@ mod m53_lane_c_render_tests {
         assert!(arc.apex_m > 1.5 && arc.apex_m < 3.5, "retail low arc over 60 m: {}", arc.apex_m);
         let (_, old_body, _) = grenade_flight(&g);
         assert!(matches!(old_body, GrenadeBody::Shell), "without the arc it flies as a howitzer lobs");
-        let lob = m85_flight::RoundPlan::of(&g).unwrap().flight.apex_m;
+        let lob = ordnance_flight::RoundPlan::of(&g).unwrap().flight.apex_m;
         let mut peak = 0.0f32;
         for k in 0..=40 {
             g.fuse_remaining = g.fuse_total * (1.0 - k as f32 / 40.0);
@@ -44800,7 +45040,7 @@ mod m53_lane_c_render_tests {
         // The flight time is the retail one (speed 29 + 0.05/m): about 2 s over 60 m.
         assert!((1.5..2.6).contains(&arc.flight_secs), "{}", arc.flight_secs);
         // The trail draws it as a gun round, however the sim tagged its source.
-        assert_eq!(m85_rounds::shell_trail_kind(&g), Some(m85_rounds::ShellTrailKind::FieldGun));
+        assert_eq!(rounds_in_flight::shell_trail_kind(&g), Some(rounds_in_flight::ShellTrailKind::FieldGun));
         // A crisp, slim streak (not the old fat field-gun tracer).
         assert!(GUN_SHELL_STREAK_SCALE.x < 1.6 && GUN_SHELL_STREAK_SCALE.z < 2.6);
     }
@@ -44810,12 +45050,12 @@ mod m53_lane_c_render_tests {
         let mut w = SimWorld::from_map(crate::fog::tests::flat_map(), 7);
         let (mut g, arc) = zis3_shell(40.0);
         g.fuse_remaining = g.fuse_total * 0.5;
-        let plan = m85_flight::RoundPlan::of(&g).unwrap();
+        let plan = ordnance_flight::RoundPlan::of(&g).unwrap();
         // No arc in the world: the round lobs.
-        let (lob, _) = m85_rounds::round_world_pos(&w, &g, &plan, g.fuse_remaining);
+        let (lob, _) = rounds_in_flight::round_world_pos(&w, &g, &plan, g.fuse_remaining);
         let (pose, _, _) = grenade_flight_in(&g, Some(&arc));
         w.m53.shell_arcs.insert(77, arc);
-        let (flat, in_air) = m85_rounds::round_world_pos(&w, &g, &plan, g.fuse_remaining);
+        let (flat, in_air) = rounds_in_flight::round_world_pos(&w, &g, &plan, g.fuse_remaining);
         assert!(in_air && (flat.y - pose.lift - w.height_at(pose.x, pose.z)).abs() < 0.01);
         assert!(flat.y < lob.y - 3.0, "the arc flies far below the lob: {} and {}", flat.y, lob.y);
     }
@@ -44865,7 +45105,7 @@ mod m55_lane_b2_render_tests {
 
     #[test]
     fn bug096_corridor_preview_is_the_sims_corridor_along_the_heading() {
-        let spec = poz2_sim::m55::DIRECTIONAL_AIR_STRIKES.first().expect("a directional strike");
+        let spec = poz2_sim::commanders::directional_air_strikes::DIRECTIONAL_AIR_STRIKES.first().expect("a directional strike");
         let c = AirStrikeCorridor {
             target: (10.0, -4.0),
             heading: FRAC_PI_2,
@@ -44896,12 +45136,12 @@ mod m55_lane_b2_render_tests {
     #[test]
     fn bug096_strike_planes_fly_and_their_rounds_replace_the_shell_stand_ins() {
         let mut w = super::m20_replay_tests::flat_world(5);
-        let spec = poz2_sim::m55::DIRECTIONAL_AIR_STRIKES
+        let spec = poz2_sim::commanders::directional_air_strikes::DIRECTIONAL_AIR_STRIKES
             .iter()
             .find(|s| RetailAircraftArtVisible::visible(s.aircraft_kind))
             .expect("a drawn strike aircraft");
         w.launch_directional_strike(0, spec, "strike", (0.0, 0.0), 0.0);
-        let rounds: Vec<u32> = w.grenades.iter().filter(|g| m55_fx::is_air_strike_round(&w, g)).map(|g| g.id).collect();
+        let rounds: Vec<u32> = w.grenades.iter().filter(|g| battle_fx::is_air_strike_round(&w, g)).map(|g| g.id).collect();
         assert!(!rounds.is_empty(), "the sim's impacts are strike rounds");
         // They are not off-map artillery: no flare triangle, no howitzer trail.
         let mut world = World::new();
@@ -44921,11 +45161,11 @@ mod m55_lane_b2_render_tests {
             .all(|(_, v)| *v == Visibility::Hidden);
         assert!(hidden, "the stand-in shells stay hidden");
         world.run_system_once(sync_shell_trails).unwrap();
-        let trails = world.query::<&m85_rounds::ShellTrailVisual>().iter(&world).filter(|t| rounds.contains(&t.grenade_id)).count();
+        let trails = world.query::<&rounds_in_flight::ShellTrailVisual>().iter(&world).filter(|t| rounds.contains(&t.grenade_id)).count();
         assert_eq!(trails, 0, "no mortar trail on a strike round");
-        world.run_system_once(m55_fx::sync_directional_strikes).unwrap();
+        world.run_system_once(battle_fx::sync_directional_strikes).unwrap();
         let planes: Vec<Vec3> = world
-            .query::<(&m55_fx::StrikeAircraftVisual, &Transform)>()
+            .query::<(&battle_fx::StrikeAircraftVisual, &Transform)>()
             .iter(&world)
             .map(|(_, t)| t.translation)
             .collect();
@@ -44934,19 +45174,19 @@ mod m55_lane_b2_render_tests {
         // Fly the strike until rounds are due: each is released once as ordnance or tracers.
         for _ in 0..(SIM_TICK_HZ * 30) {
             world.resource_mut::<SimResource>().world.step();
-            world.run_system_once(m55_fx::sync_directional_strikes).unwrap();
-            if world.query::<&m55_fx::StrikeAircraftVisual>().iter(&world).any(|v| !v.fired.is_empty()) {
+            world.run_system_once(battle_fx::sync_directional_strikes).unwrap();
+            if world.query::<&battle_fx::StrikeAircraftVisual>().iter(&world).any(|v| !v.fired.is_empty()) {
                 break;
             }
         }
-        let fired = world.query::<&m55_fx::StrikeAircraftVisual>().iter(&world).map(|v| v.fired.len()).sum::<usize>();
+        let fired = world.query::<&battle_fx::StrikeAircraftVisual>().iter(&world).map(|v| v.fired.len()).sum::<usize>();
         assert!(fired > 0, "rounds were released along the run");
     }
 
     /// Which airframes the client draws (the He 111 flies out of sight).
     struct RetailAircraftArtVisible;
     impl RetailAircraftArtVisible {
-        fn visible(kind: poz2_sim::m55::AircraftKind) -> bool {
+        fn visible(kind: poz2_sim::commanders::directional_air_strikes::AircraftKind) -> bool {
             units::RetailAircraftArt::for_kind(kind).visible
         }
     }
@@ -44980,7 +45220,7 @@ mod m55_lane_b2_render_tests {
             penetrated: false,
             is_sniper: false,
             sniper_kill: false,
-            weapon_stem: poz2_sim::m36::WeaponStem::EMPTY,
+            weapon_stem: poz2_sim::combat::weapon_stem::WeaponStem::EMPTY,
         };
         assert!(shot_fx_seen(&w, Some(0), &shot(fogged, seen)), "a shot landing in sight");
         assert!(shot_fx_seen(&w, Some(0), &shot(seen, fogged)), "a shot fired from sight");
@@ -45164,7 +45404,7 @@ mod m55_lane_b2_render_tests {
             sync_combat_vfx,
             sync_fire_grenades_and_drops,
             sync_shell_trails,
-            m85_callins::sync_call_signals,
+            call_in_smoke::sync_call_signals,
             sync_demo_charges,
             sync_garrison_window_shooters,
             dig_shell_craters_into_terrain,
@@ -45206,7 +45446,7 @@ mod m56_lane_c_render_tests {
             penetrated: false,
             is_sniper: false,
             sniper_kill: false,
-            weapon_stem: poz2_sim::m36::WeaponStem::new(stem),
+            weapon_stem: poz2_sim::combat::weapon_stem::WeaponStem::new(stem),
         }
     }
 
@@ -45268,8 +45508,8 @@ mod m56_lane_c_render_tests {
         let eng = put(&mut w, 0, SquadRole::Pioneer, -40.0, 0.0);
         w.last_shots = vec![shot(&w, eng, "flamethrower_roks3_mp", false), shot(&w, eng, "ppsh_41_mp", false)];
         w.last_shot_shooters = vec![
-            poz2_sim::m52::ShotShooter { shot_index: 0, squad_id: eng, model_index: 1, slot: None },
-            poz2_sim::m52::ShotShooter { shot_index: 1, squad_id: eng, model_index: 2, slot: None },
+            poz2_sim::combat::soldier_fire_cycles::ShotShooter { shot_index: 0, squad_id: eng, model_index: 1, slot: None },
+            poz2_sim::combat::soldier_fire_cycles::ShotShooter { shot_index: 1, squad_id: eng, model_index: 2, slot: None },
         ];
         let who = infantry_flame_shooter(&w, &w.last_shots[0], 0).expect("flame shooter");
         assert_eq!((who.squad_id, who.model_index), (eng, 1));
@@ -45340,7 +45580,7 @@ mod m56_lane_c_render_tests {
         let gunner = |t: f32| Vec3::new(0.8 * t, 0.0, 0.3 * t);
         let down = Vec3::new(0.6, -0.78, 0.2);
         let set_down = |fps: f32| {
-            let mut gun = m85_walk::GunGlide::default();
+            let mut gun = walk_motion::GunGlide::default();
             let mut at = gun.at(Vec3::ZERO, gunner(0.0), true, 1.0 / fps);
             assert_eq!(at, gunner(0.0), "it is in the gunner's hands from the start");
             let mut path = Vec::new();
@@ -45367,7 +45607,7 @@ mod m56_lane_c_render_tests {
             assert!(film.last().unwrap().distance(down) < 0.01, "{film:?}");
         }
         // A paused match holds it still.
-        let mut gun = m85_walk::GunGlide::default();
+        let mut gun = walk_motion::GunGlide::default();
         gun.at(Vec3::ZERO, Vec3::X, true, 0.016);
         assert_eq!(gun.at(Vec3::X, Vec3::ZERO, false, 0.0), Vec3::X);
     }
@@ -45446,7 +45686,7 @@ mod m57_lane_c_render_tests {
     /// BUG-122: a US Forces tank trap draws the retail Czech hedgehog (the other armies keep
     /// the concrete teeth), and a sandbag piece draws the model of the retail construction
     /// that laid it: the Riflemen's `wg_sandbag_fence__construction__mp` is the
-    /// west-German `sandbag_fence` (`poz2_sim::m57::RIFLEMEN_SANDBAG_RGM`), not the
+    /// west-German `sandbag_fence` (`poz2_sim::construction::field_defense_art::RIFLEMEN_SANDBAG_RGM`), not the
     /// earthwork wall every US sandbag used to draw.
     #[test]
     fn bug122_usf_hedgehogs_and_riflemen_fences_use_their_retail_models() {
@@ -45694,13 +45934,13 @@ mod m57_lane_c_render_tests {
     /// retail medic, never the primitive white-helmet figure.
     #[test]
     fn bug138_walking_medics_are_retail_medics() {
-        assert!(!poz2_sim::m57::AMBULANCE_SENDS_RUNNERS);
+        assert!(!poz2_sim::squads::dismounted_crews::AMBULANCE_SENDS_RUNNERS);
         for f in [Faction::Soviet, Faction::Wehrmacht, Faction::UsForces, Faction::Okw, Faction::British] {
             let art = walking_medic_art(f);
             assert!(art.is_medic(), "{f:?}");
             assert!(retail_path(art).ends_with("/medic/medic.rgm"), "{f:?}");
         }
-        assert_eq!(retail_path(walking_medic_art(Faction::UsForces)), poz2_sim::m57::USF_MEDIC_RGM);
+        assert_eq!(retail_path(walking_medic_art(Faction::UsForces)), poz2_sim::squads::dismounted_crews::USF_MEDIC_RGM);
     }
 
     /// BUG-138: the healing `+` shows while a squad's health rises with no new model, and
@@ -45740,7 +45980,7 @@ mod m57_lane_c_render_tests {
     /// (`aef/props/parachute`). M85: it blows over once he is down, and then it is gone.
     #[test]
     fn bug127_paratroopers_hang_under_canopies_until_they_land() {
-        use poz2_sim::m57::{ParachuteModel, ParatrooperDrop};
+        use poz2_sim::commanders::paradrops::{ParachuteModel, ParatrooperDrop};
         assert_eq!(retail_path(UnitArtKind::UsfParachute), "data/art/armies/aef/props/parachute/parachute.rgm");
         let mut w = super::m20_replay_tests::flat_world(127);
         let id = w.spawn_squad(0, SquadRole::LineInfantry).expect("squad");
@@ -45765,24 +46005,24 @@ mod m57_lane_c_render_tests {
                 })
                 .collect(),
         });
-        let jump = |slot| m85_drops::Jump::next(None, &w, id, slot, 0.0, 0.0);
+        let jump = |slot| air_drops::Jump::next(None, &w, id, slot, 0.0, 0.0);
         let first = jump(0).expect("he is in the air");
         assert!((first.height() - 40.0 * (1.0 - 1.0 / 6.0)).abs() < 1e-3, "{first:?}");
         assert_eq!((first.spot, first.heading), (Vec2::new(0.0, 1.0), 0.3));
         assert_eq!(jump(1), None, "already down");
 
-        let (lib, bank) = m85_drops::tests::paper_canopy();
+        let (lib, bank) = air_drops::tests::paper_canopy();
         let mut world = World::new();
         world.insert_resource(sim(w));
         world.insert_resource(Time::<()>::default());
         world.insert_resource(lib);
         world.insert_resource(bank);
         let mut schedule = Schedule::default();
-        schedule.add_systems(m85_drops::hang_canopies);
+        schedule.add_systems(air_drops::hang_canopies);
         let canopies = |world: &mut World, secs: f32| {
             world.resource_mut::<SimResource>().world.m57.drops[0].elapsed_secs = secs;
             schedule.run(world);
-            world.query::<&m85_drops::Canopy>().iter(world).count()
+            world.query::<&air_drops::Canopy>().iter(world).count()
         };
         let mut canopies = canopies;
         assert_eq!(canopies(&mut world, 1.0), 1, "one man is still in the air");
@@ -45865,7 +46105,7 @@ mod m57_lane_c_render_tests {
         let bp = w.stats.retail_unit_blueprint("m8a1_hmc_squad_mp").expect("M8 fielded").clone();
         let m8 = w.spawn_blueprint(0, bp).expect("M8");
         w.squads.get_mut(&m8).unwrap().retail_squad = "m8a1_hmc_squad_mp".to_string();
-        assert!(poz2_sim::m57::is_m8_howitzer_weapon(&w.squads[&m8].weapon));
+        assert!(poz2_sim::vehicles::howitzer_motor_carriage::is_m8_howitzer_weapon(&w.squads[&m8].weapon));
         let target = w.spawn_squad(1, SquadRole::LineInfantry).expect("target");
         for (id, x) in [(m8, -15.0f32), (target, 15.0)] {
             let s = w.squads.get_mut(&id).unwrap();
@@ -45884,8 +46124,8 @@ mod m57_lane_c_render_tests {
             let Some(g) = w.grenades.iter().find(|g| g.source_squad == Some(m8)) else { continue };
             let arc = w.shell_arc(g.id).expect("tagged arc").clone();
             assert!(!arc.low_angle, "retail firing_angle_type 2: the high solution");
-            assert!(!m55_fx::is_air_strike_round(&w, g), "drawn as a shell, not hidden");
-            assert!(m85_rounds::shell_trail_kind(g).is_some(), "with its shell trail");
+            assert!(!battle_fx::is_air_strike_round(&w, g), "drawn as a shell, not hidden");
+            assert!(rounds_in_flight::shell_trail_kind(g).is_some(), "with its shell trail");
             let mut g2 = g.clone();
             let mut peak = 0.0f32;
             for k in 0..=20 {
@@ -46053,15 +46293,15 @@ mod m60_lane_c_render_tests {
         assert!(jet <= 0.35);
         // M68 BUG-257: the retail streak flies with the glowing AP slug, at the slug's
         // readable speed (a little thicker than BUG-172's hairline, still no blob).
-        assert_eq!(m55_fx::AT_GUN_ROUND_MPS, m68_lane_c::AT_ROUND_DRAWN_MPS, "one speed for both");
+        assert_eq!(battle_fx::AT_GUN_ROUND_MPS, at_gun::AT_ROUND_DRAWN_MPS, "one speed for both");
         for dist in [20.0, 60.0, 120.0] {
-            let (_, tracer, _, _, flight) = m55_fx::at_gun_round_sizes(1.0, dist);
+            let (_, tracer, _, _, flight) = battle_fx::at_gun_round_sizes(1.0, dist);
             assert!(tracer.x <= 0.22 && tracer.y <= 2.7, "crisp tracer {tracer}");
             // The slug's own lifetime, so the two land together at every range.
-            let slug = m68_lane_c::at_round_flight_secs(dist);
+            let slug = at_gun::at_round_flight_secs(dist);
             assert!((flight - slug).abs() < 1e-5, "{dist} m");
         }
-        let (_, short, _, _, _) = m55_fx::at_gun_round_sizes(1.0, 1.0);
+        let (_, short, _, _, _) = battle_fx::at_gun_round_sizes(1.0, 1.0);
         assert!(short.y <= 1.0, "never longer than the shot");
         assert!(GUN_SHELL_STREAK_SCALE.x < 1.0 && GUN_SHELL_STREAK_SCALE.z > 2.0);
     }
@@ -46431,24 +46671,24 @@ mod m82_lane_b_render_tests {
         app.insert_resource(Time::<()>::default());
         app.insert_resource(fx_shared());
         app.insert_resource(CombatVfxState::default());
-        app.insert_resource(m85_callins::CallSignals::default());
+        app.insert_resource(call_in_smoke::CallSignals::default());
         app.insert_resource(crate::m21_render_clarity_tests::sim_with(w, FogPov::ObserverAll));
-        app.add_systems(Update, m85_callins::sync_call_signals);
+        app.add_systems(Update, call_in_smoke::sync_call_signals);
         for _ in 0..3 {
             app.update();
         }
         let world = app.world_mut();
-        let flares: Vec<(Vec3, m85_callins::SignalTone)> = world
-            .query::<(&Transform, &m85_callins::SignalCanister)>()
+        let flares: Vec<(Vec3, call_in_smoke::SignalTone)> = world
+            .query::<(&Transform, &call_in_smoke::SignalCanister)>()
             .iter(world)
             .map(|(tf, c)| (tf.translation, c.tone))
             .collect();
         assert_eq!(flares.len(), 3, "one triangle of flares, lit once");
         for (at, tone) in &flares {
             assert!(at.x.hypot(at.z) < 3.0, "flare on the target: {at}");
-            assert_eq!(*tone, m85_callins::SignalTone::Red);
+            assert_eq!(*tone, call_in_smoke::SignalTone::Red);
         }
-        let signals = world.resource::<m85_callins::CallSignals>();
+        let signals = world.resource::<call_in_smoke::CallSignals>();
         assert_eq!(signals.burning.len(), 1);
         assert!((signals.burning[0].secs_left - burn).abs() < 0.01 && burn > 20.0, "burns until the last shell");
     }
@@ -46606,7 +46846,7 @@ mod m82_lane_b_render_tests {
     /// Walk a soldier from `from` toward `desired`; returns his path.
     fn walk(from: Vec2, desired: Vec2, obstacles: &[VisualObstacle], frames: usize) -> Vec<Vec2> {
         let step = member_max_step(3.5, 1.0 / 60.0);
-        let path = crate::m85_walk_tests::walk_path(from, desired, obstacles, frames);
+        let path = crate::soldier_film_tests::walk_path(from, desired, obstacles, frames);
         for p in path.windows(2) {
             assert!(p[1].distance(p[0]) <= step * 1.05, "a walking pace, never a warp: {} -> {}", p[0], p[1]);
         }
@@ -46670,11 +46910,11 @@ mod m82_lane_b_render_tests {
     fn m82_stragglers_pick_up_speed_smoothly_and_face_the_way_they_run() {
         for fps in [30.0f32, 60.0, 144.0] {
             let dt = 1.0 / fps;
-            let mut man = m85_walk::Walker::at(Vec2::ZERO, true);
+            let mut man = walk_motion::Walker::at(Vec2::ZERO, true);
             let (mut speed, mut top_gain, mut t_full) = (0.0f32, 0.0f32, None);
             for frame in 0..(fps as usize * 2) {
                 // Far behind, at the snappiest response a soldier has.
-                man.go(&crate::m85_walk_tests::errand_to(man.pos + Vec2::new(8.0, 0.0)), &[], &[], 1.0, dt);
+                man.go(&crate::soldier_film_tests::errand_to(man.pos + Vec2::new(8.0, 0.0)), &[], &[], 1.0, dt);
                 let next = man.speed();
                 top_gain = top_gain.max((next - speed) / dt);
                 speed = next;
@@ -46688,7 +46928,7 @@ mod m82_lane_b_render_tests {
             // He brakes into his place in time (no sliding past it).
             let place = man.pos + Vec2::new(6.0, 0.0);
             for _ in 0..(fps as usize * 4) {
-                man.go(&crate::m85_walk_tests::errand_to(place), &[], &[], 1.0, dt);
+                man.go(&crate::soldier_film_tests::errand_to(place), &[], &[], 1.0, dt);
                 assert!(man.pos.x <= place.x + 0.01, "{fps} fps: {} m past it", man.pos.x - place.x);
             }
             assert_eq!(man.pos, place, "{fps} fps");

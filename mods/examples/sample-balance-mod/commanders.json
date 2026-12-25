@@ -1,0 +1,5 @@
+{
+  "commander_abilities": {
+    "SectorArtillery": { "cp_required": 10, "cost_mun": "+10%", "recharge_secs": "+25%" }
+  }
+}

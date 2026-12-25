@@ -15,7 +15,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use poz2_map::ScenarioMap;
 use poz2_sim::ai_ladder::{RULES, RuleSet};
-use poz2_sim::m85_metrics::{BattleCounts, BattleProbe, ai_with_terrain};
+use poz2_sim::match_play::match_metrics::{ai_with_terrain, BattleCounts, BattleProbe};
 use poz2_sim::{
     ArmyStatsDb, Faction, MatchSetup, PlayerController, SIM_TICK_HZ, SimCommand, SimWorld,
     SquadRole, TacticalAiController, role_cost,

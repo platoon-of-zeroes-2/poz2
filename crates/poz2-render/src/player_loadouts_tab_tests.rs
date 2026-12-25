@@ -1,0 +1,125 @@
+//! The Players tab: what it says, what it cannot say, and how it fits.
+
+use poz2_sim::{Faction, SimCommand};
+
+use super::*;
+use crate::ui_chrome_tests::{cut_texts, flat_boxes, rect_of, spawn_screen, ui_app};
+use crate::observer_hud::tests::{four_v_four, press};
+
+#[test]
+fn a_card_shows_the_equipped_loadout_and_the_pick() {
+    let mut sim = four_v_four();
+    let cards = loadout_cards(&sim, None);
+    assert_eq!(cards.each_ref().map(Vec::len), [4, 4]);
+    // Seat 1, the enemy's first player, brings the Wehrmacht's three.
+    let enemy = &cards[1][0];
+    let ids = Faction::Wehrmacht.default_retail_commanders();
+    let names = ids.map(|id| RetailCommander::by_server_id(id).unwrap().name);
+    assert_eq!(enemy.commanders.map(|c| c.unwrap().name), names);
+    assert_eq!((enemy.active, enemy.commander_line().as_str()), (None, "Commander not picked yet"));
+    assert!((0..3).all(|slot| !enemy.is_active(slot)));
+    assert_eq!(enemy.bulletins, [None; 3]);
+
+    sim.world.apply_commands(1, &[SimCommand::SelectRetailCommander { server_id: ids[2] }]);
+    let enemy = loadout_cards(&sim, None)[1][0].clone();
+    assert_eq!([0, 1, 2].map(|slot| enemy.is_active(slot)), [false, false, true]);
+    assert_eq!(enemy.commander_line(), format!("Commander: {}", names[2]));
+}
+
+#[test]
+fn bulletins_carry_their_name_and_effect() {
+    let mut sim = four_v_four();
+    let picks: Vec<_> =
+        poz2_sim::protocol::RETAIL_BULLETINS.iter().filter(|b| b.factions.contains(&Faction::Soviet)).take(2).collect();
+    sim.world.players[0].retail_bulletins = [Some(picks[0].server_id), None, Some(picks[1].server_id)];
+    let card = loadout_cards(&sim, None)[0][0].clone();
+    let shown = card.bulletins.map(|b| b.map(|b| (b.name, b.effect)));
+    assert_eq!(shown, [Some((picks[0].name, picks[0].effect)), None, Some((picks[1].name, picks[1].effect))]);
+    let cards = [vec![card], Vec::new()];
+    let text = |i| card_text(&cards, CardText::Bulletin(0, 0, i), ViewerMode::Player).0;
+    assert_eq!(text(1), "No bulletin");
+    assert_eq!(text(0), clip_chars(picks[0].name, 26));
+}
+
+fn loadouts_app(w: f32, h: f32, sim: SimResource) -> App {
+    let mut app = ui_app(w, h);
+    app.init_resource::<PlayerControlState>().init_resource::<ObserverHud>().init_resource::<ReplayNames>();
+    app.init_resource::<LoadoutsTab>();
+    app.insert_resource(sim);
+    app.add_systems(Update, (control_loadouts_tab, paint_loadouts_tab).chain());
+    spawn_screen(&mut app, |commands, _| {
+        commands.queue(|world: &mut World| world.run_system_cached(spawn_loadouts_tab).unwrap());
+    });
+    app
+}
+
+fn press_key(app: &mut App) {
+    press(app, &[LOADOUTS_KEY]);
+    for _ in 0..4 {
+        app.update();
+    }
+}
+
+fn all_texts(app: &mut App) -> Vec<String> {
+    app.world_mut().query::<&Text>().iter(app.world()).map(|t| t.0.clone()).collect()
+}
+
+/// Nothing an enemy does in secret changes a single word of the tab in a live match.
+#[test]
+fn a_live_match_leaks_no_bank_army_or_production() {
+    let mut app = loadouts_app(1920.0, 1080.0, four_v_four());
+    press_key(&mut app);
+    let before = all_texts(&mut app);
+    assert!(before.iter().any(|t| t == "ENEMY TEAM") && before.iter().any(|t| t == "YOUR TEAM"));
+    let mut sim = app.world_mut().resource_mut::<SimResource>();
+    sim.fog_pov = crate::FogPov::ObserverAll;
+    let enemy = &mut sim.world.players[1];
+    (enemy.resources.manpower, enemy.resources.munitions, enemy.resources.fuel) = (7_771.0, 7_772.0, 7_773.0);
+    (enemy.popcap_used, enemy.command_points) = (77, 9);
+    enemy.faction_tech_research.insert(poz2_sim::FactionTech::BattlePhase1, 9.0);
+    sim.world.squads.retain(|_, s| s.owner != 1);
+    app.update();
+    assert_eq!(all_texts(&mut app), before);
+}
+
+#[test]
+fn the_tab_fits_and_highlights_the_pick_at_every_size() {
+    for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0), (3840.0, 2160.0)] {
+        let mut sim = four_v_four();
+        for pid in 0..8u8 {
+            let player = &mut sim.world.players[usize::from(pid)];
+            // The wordiest bulletins there are.
+            let mut rows: Vec<_> =
+                poz2_sim::protocol::RETAIL_BULLETINS.iter().filter(|b| b.factions.contains(&player.faction)).collect();
+            rows.sort_by_key(|b| std::cmp::Reverse(b.name.len() + b.effect.len()));
+            player.retail_bulletins = [0, 1, 2].map(|i| Some(rows[i].server_id));
+            let pick = player.faction.default_retail_commanders()[0];
+            sim.world.apply_commands(pid, &[SimCommand::SelectRetailCommander { server_id: pick }]);
+        }
+        let mut app = loadouts_app(w, h, sim);
+        press_key(&mut app);
+        let what = format!("{w}x{h}");
+        assert_eq!(cut_texts(&mut app), Vec::<String>::new(), "{what}");
+        assert_eq!(flat_boxes(&mut app), Vec::<String>::new(), "{what}");
+        let k = app.world().resource::<UiScale>().0;
+        let window = app.world_mut().query_filtered::<Entity, With<LoadoutsWindow>>().single(app.world());
+        let window = rect_of(app.world(), window).expect("open");
+        assert!(window.min.x >= 0.0 && window.min.y >= 0.0, "{what}: {window:?}");
+        assert!(window.max.x <= w / k && window.max.y <= h / k, "{what}: {window:?}");
+        let mut cells = app.world_mut().query::<(&CommanderCell, &BackgroundColor)>();
+        assert_eq!(cells.iter(app.world()).filter(|(_, fill)| fill.0 == ACTIVE_BG).count(), 8, "{what}: one pick a player");
+    }
+}
+
+#[test]
+fn the_key_opens_and_closes_it_in_any_match() {
+    let mut app = loadouts_app(1920.0, 1080.0, four_v_four());
+    press_key(&mut app);
+    assert!(app.world().resource::<LoadoutsTab>().open);
+    press_key(&mut app);
+    assert!(!app.world().resource::<LoadoutsTab>().open);
+    press_key(&mut app);
+    app.insert_resource(PauseMenuState { open: true, ..default() });
+    app.update();
+    assert!(!app.world().resource::<LoadoutsTab>().open, "the pause menu takes over");
+}

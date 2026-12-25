@@ -613,7 +613,7 @@ impl SimWorld {
         // to each segment's own stand spot first.
         let in_reach = if self.m52_line_site(site) {
             dist_sq(x, z, stand.0, stand.1)
-                <= crate::m52::LINE_STAND_REACH_M * crate::m52::LINE_STAND_REACH_M
+                <= crate::construction::sandbag_lines::LINE_STAND_REACH_M * crate::construction::sandbag_lines::LINE_STAND_REACH_M
         } else {
             in_reach
         };

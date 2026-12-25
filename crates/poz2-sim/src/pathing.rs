@@ -3,7 +3,7 @@ use std::collections::{BTreeSet, BinaryHeap};
 
 use poz2_map::{CoverObject, CrushTier, ScenarioMap};
 
-use crate::m85_drive::{HULL_SQUEEZE_M, Solid};
+use crate::vehicles::vehicle_drive::{HULL_SQUEEZE_M, Solid};
 
 const CELL_OPEN: u8 = 0;
 /// Light fence, hedge, or sandbag. Passable. Not a vault: retail CoH2 has no vault hop.
@@ -336,6 +336,10 @@ pub struct NavGrid {
     /// `foot_walls`, which is what holds a soldier out of its exact box.
     #[serde(default)]
     solids: Vec<NavSolid>,
+    /// BUG-677: the solids that are cover props too ([`poz2_map::large_cover_prop`]). Their
+    /// hitpoints are the cover object's: the box goes when that breaks.
+    #[serde(default)]
+    cover_solids: std::collections::BTreeSet<u32>,
     /// Per cell, `CrushTier::rank() + 1` of the heaviest standing solid prop that closes a
     /// retail passability cell under this one's centre, or whose box centre lies in it; 0 =
     /// none. A vehicle whose crush class is below it cannot enter. Empty while the map has no solid prop.
@@ -529,6 +533,7 @@ impl NavGrid {
             foot_only: Vec::new(),
             house_rubble: Vec::new(),
             solids: Vec::new(),
+            cover_solids: std::collections::BTreeSet::new(),
             solid_tier: Vec::new(),
             solid_core: Vec::new(),
             veh_bar: Vec::new(),
@@ -537,14 +542,14 @@ impl NavGrid {
 
         // Milestone 62 (BUG-180): a bridge that joins two walkable banks carries its deck
         // over the water the scenario's own passability map leaves blocked under it.
-        for b in crate::m44::gather_map_bridges(&map.placed_entities) {
+        for b in crate::construction::bridges::gather_map_bridges(&map.placed_entities) {
             nav.lay_bridge_deck(
                 b.x,
                 b.z,
                 b.yaw,
                 b.half_len,
                 b.half_width,
-                crate::m44::is_foot_bridge(&b.ebp),
+                crate::construction::bridges::is_foot_bridge(&b.ebp),
             );
         }
 
@@ -597,16 +602,20 @@ impl NavGrid {
         let bridge_ids: std::collections::BTreeSet<u32> = map
             .placed_entities
             .iter()
-            .filter(|e| crate::m44::retail_bridge(&e.ebp_name).is_some())
+            .filter(|e| crate::construction::bridges::retail_bridge(&e.ebp_name).is_some())
             .map(|e| e.id)
             .collect();
         for ent in &map.placed_entities {
-            if (cover_ids.contains(&ent.id) && !clump_ids.contains(&ent.id))
-                || bridge_ids.contains(&ent.id)
-            {
+            if bridge_ids.contains(&ent.id) || poz2_map::retail_wall_prop(&ent.ebp_name).is_some() {
                 continue;
             }
-            let Some(prop) = poz2_map::standing_solid_prop(&ent.ebp_name) else {
+            let is_cover = cover_ids.contains(&ent.id) && !clump_ids.contains(&ent.id);
+            let prop = if is_cover {
+                poz2_map::large_cover_prop(&ent.ebp_name)
+            } else {
+                poz2_map::standing_solid_prop(&ent.ebp_name)
+            };
+            let Some(prop) = prop else {
                 continue;
             };
             let f = prop.footprint(ent);
@@ -627,6 +636,9 @@ impl NavGrid {
             };
             nav.foot_walls.push(solid.wall());
             nav.solids.push(solid);
+            if is_cover {
+                nav.cover_solids.insert(ent.id);
+            }
         }
         nav.rebuild_foot_index();
         nav.rebuild_solid_cells();
@@ -637,6 +649,11 @@ impl NavGrid {
     /// The standing retail solid props (Milestone 64c).
     pub fn solids(&self) -> &[NavSolid] {
         &self.solids
+    }
+
+    /// Whether the placed entity `id` is a standing solid prop that is cover too (BUG-677).
+    pub fn is_cover_solid(&self, id: u32) -> bool {
+        self.cover_solids.contains(&id)
     }
 
     /// Stand a solid prop on the grid (tests and scenario fixtures).
@@ -1789,7 +1806,7 @@ impl NavGrid {
 
     /// Stamp the wrecks and built defenses that stop some vehicles (Milestone 70), replacing
     /// the previous ones.
-    pub fn set_vehicle_bars(&mut self, bars: &[crate::m70_crush::VehicleBar]) {
+    pub fn set_vehicle_bars(&mut self, bars: &[crate::vehicles::vehicle_crush::VehicleBar]) {
         if bars.is_empty() {
             self.veh_bar.clear();
             self.veh_bar_ring.clear();
@@ -2151,6 +2168,16 @@ impl NavGrid {
                 <= (reach + obj.half_len + obj.half_depth).powi(2);
             if near && obj.destructible {
                 self.stamp_object(obj, Some((wx, wz, reach)));
+            }
+        }
+        // BUG-677: a railway car shot to pieces opens the ground it stood on.
+        if !self.cover_solids.is_empty() {
+            let standing: std::collections::BTreeSet<u32> =
+                objects.iter().map(|o| o.entity_id).collect();
+            let gone: Vec<u32> = self.cover_solids.difference(&standing).copied().collect();
+            if !gone.is_empty() {
+                self.cover_solids.retain(|id| standing.contains(id));
+                self.remove_solids(&gone);
             }
         }
         // Milestone 60: a wall piece whose cover prop is gone no longer stops anyone.

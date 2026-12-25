@@ -3,7 +3,7 @@
 use super::*;
 
 /// What the sim keeps between a hull and a soldier's centre
-/// (`poz2_sim::m84::SOLDIER_HULL_CLEARANCE_M`).
+/// (`poz2_sim::vehicles::tank_hulls::SOLDIER_HULL_CLEARANCE_M`).
 const SOLDIER_CLEARANCE_M: f32 = 0.45;
 const SIDE_M: f32 = 128.0;
 

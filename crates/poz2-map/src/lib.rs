@@ -29,6 +29,7 @@ pub mod clumps;
 pub mod cover_table;
 pub mod crush;
 pub mod sight;
+pub mod large_props;
 pub mod solids;
 pub mod vehicle_props;
 pub mod walls;
@@ -54,6 +55,7 @@ pub use crush::{
 pub use sight::{
     RETAIL_HOUSES_SEEN_THROUGH, RETAIL_SIGHT_BLOCKERS, house_blocks_sight, retail_sight_blocker,
 };
+pub use large_props::{RETAIL_LARGE_COVER_PROPS, large_cover_footprint, large_cover_prop};
 pub use solids::{RETAIL_SOLID_PROPS, RetailSolidProp, SolidFootprint, retail_solid_prop};
 pub use vehicle_props::{
     RETAIL_VEHICLE_PROPS, RetailVehicleProp, VehiclePropGroup, retail_vehicle_prop,
@@ -2826,9 +2828,10 @@ pub fn seed_retail_tcvr_cover(data: &[u8], cells: &mut [u8], gw: usize, gh: usiz
     seeded
 }
 
-/// Cover of a dense tree clump: the cells its box holds and [`CLUMP_COVER_SKIRT_M`] round it.
+/// Cover of a dense tree clump or large prop: the cells its box holds and `skirt` (m) round it.
 fn stamp_clump_cover(
     clump: &CoverObject,
+    skirt: f32,
     cells: &mut [u8],
     gw: usize,
     gh: usize,
@@ -2837,8 +2840,8 @@ fn stamp_clump_cover(
 ) {
     let (cw, ch) = (playable_w / gw as f32, playable_h / gh as f32);
     let (hl, hd) = (
-        clump.half_len + CLUMP_COVER_SKIRT_M,
-        clump.half_depth + CLUMP_COVER_SKIRT_M,
+        clump.half_len + skirt,
+        clump.half_depth + skirt,
     );
     let reach = hl.hypot(hd);
     let span = |c: f32, size: f32, cell: f32, n: usize| {
@@ -2947,7 +2950,47 @@ fn build_cover_grid(
                 // The nav grid's solid box stops soldiers; this flag means a hedgerow.
                 blocks_infantry: false,
             };
-            stamp_clump_cover(&object, &mut cells, gw, gh, playable_w, playable_h);
+            stamp_clump_cover(
+                &object,
+                CLUMP_COVER_SKIRT_M,
+                &mut cells,
+                gw,
+                gh,
+                playable_w,
+                playable_h,
+            );
+            objects.push(object);
+            continue;
+        }
+        // BUG-677: a railway car or fallen hall is cover along its own walls, not a crate's
+        // box in its middle. Vehicle props already have their hull.
+        if let Some(f) = large_props::large_cover_footprint(ent).filter(|_| hull.is_none()) {
+            let object = CoverObject {
+                entity_id: ent.id,
+                destructible: true,
+                x: f.x,
+                z: f.z,
+                tangent_x: f.tangent_x,
+                tangent_z: f.tangent_z,
+                normal_x: -f.tangent_z,
+                normal_z: f.tangent_x,
+                half_len: f.half_len,
+                half_depth: f.half_depth,
+                level: cover_val,
+                crush_tier: CrushTier::Uncrushable,
+                hp: max_hp,
+                max_hp,
+                blocks_infantry: false,
+            };
+            stamp_clump_cover(
+                &object,
+                large_props::LARGE_PROP_COVER_SKIRT_M,
+                &mut cells,
+                gw,
+                gh,
+                playable_w,
+                playable_h,
+            );
             objects.push(object);
             continue;
         }

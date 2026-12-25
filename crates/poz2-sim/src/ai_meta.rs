@@ -316,6 +316,19 @@ fn early(obs: &PlayerObservation, army: Faction) -> &'static [Wish] {
     }
 }
 
+/// A Universal Carrier is bought no later than this (s).
+const CARRIER_SECS: u64 = 300;
+
+/// [`crate::ai_ladder::Rule::EarlyCarrier`]: whether it is too late for a Universal Carrier. It
+/// is there to get behind a machine gun before anybody has an answer; a minute after the first
+/// anti-tank gun or armored car it is 200 manpower for nothing.
+pub(crate) fn no_carrier(obs: &PlayerObservation, army: Faction) -> bool {
+    let answered = |e: &crate::ObservedEnemy| {
+        e.role == SquadRole::AtGun || e.role.is_vehicle() && e.role != SquadRole::ScoutVehicle
+    };
+    army == Faction::British && (obs.tick >= CARRIER_SECS * SEC || obs.enemies.iter().any(answered))
+}
+
 /// Units the matchup or the size of the game asks for on top of the army's ladder: `(role,
 /// whether it may delay the next tier)`. A bench can ask for another early unit (`wish`).
 pub(crate) fn matchup(

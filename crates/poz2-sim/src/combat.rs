@@ -1,0 +1,60 @@
+//! Shooting: weapon files, fire cycles, suppression, damage modifiers and team weapons.
+
+pub mod abandoned_weapons;
+pub mod aim_and_sight_buffs;
+pub mod at_gun_handling;
+#[cfg(test)]
+pub(crate) mod at_guns_and_beacons_tests;
+pub mod attack_ground;
+pub mod attack_stance;
+pub mod burst_fire;
+#[cfg(test)]
+pub(crate) mod burst_fire_and_transport_tests;
+pub mod captured_weapons;
+pub mod close_quarters;
+#[cfg(test)]
+pub(crate) mod combat_audit_tests;
+#[cfg(test)]
+pub(crate) mod combat_matrix_tests;
+#[cfg(test)]
+pub(crate) mod contact_fire_tests;
+pub mod defense_targeting;
+pub mod flamethrowers;
+#[cfg(test)]
+pub(crate) mod focus_fire_and_recrew_tests;
+pub mod friendly_fire;
+pub mod gun_footprints;
+pub mod hmg_traverse;
+#[cfg(test)]
+pub(crate) mod light_armor_and_mortar_pit_tests;
+pub mod live_slot_weapons;
+pub mod minimum_range;
+pub mod model_reach;
+pub mod ordnance_classes;
+pub mod pinned_infantry;
+pub mod shot_blockers;
+pub mod situational_modifiers;
+#[cfg(test)]
+pub(crate) mod situational_modifiers_tests;
+pub mod soldier_fire_cycles;
+#[cfg(test)]
+pub(crate) mod soldier_fire_cycle_tests;
+pub mod structure_armor;
+#[cfg(test)]
+pub(crate) mod structure_armor_tests;
+pub mod structure_guns;
+pub mod suppression;
+#[cfg(test)]
+pub(crate) mod suppression_and_grenade_tests;
+pub mod team_weapon_crews;
+pub mod team_weapon_pack_up;
+#[cfg(test)]
+pub(crate) mod veterancy_and_ballistics_tests;
+pub mod veterancy_progress;
+pub mod weapon_cycle;
+#[cfg(test)]
+pub(crate) mod weapon_cycle_and_barrage_tests;
+#[cfg(test)]
+pub(crate) mod weapon_file_combat_tests;
+pub mod weapon_pickups;
+pub mod weapon_stem;

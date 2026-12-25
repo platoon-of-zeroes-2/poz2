@@ -4095,7 +4095,7 @@ pub fn spawn_terrain_overlays(
                 Transform::IDENTITY,
                 // Flat sheets on the ground: they receive shadows, casting one is waste.
                 bevy::pbr::NotShadowCaster,
-                crate::m87_sheets::LiesOnGround,
+                crate::ground_sheets::LiesOnGround,
             ))
             .id();
         commands.queue(move |world: &mut World| {
@@ -4206,7 +4206,7 @@ fn spawn_overlay_batch(
             Transform::IDENTITY,
             // Roads and decals lie on the terrain: they receive shadows but never cast one.
             bevy::pbr::NotShadowCaster,
-            crate::m87_sheets::LiesOnGround,
+            crate::ground_sheets::LiesOnGround,
         ))
         .id()
 }
@@ -7177,7 +7177,7 @@ mod crater_tests {
     #[ignore]
     fn m85_print_what_a_shell_costs() {
         use std::time::Instant;
-        let Some(vfs) = crate::m85_building_textures::modded_vfs() else { return };
+        let Some(vfs) = crate::building_texture_audit::modded_vfs() else { return };
         let maps = std::env::var("POZ2_M85_MAP").map(|m| vec![m]).unwrap_or_else(|_| {
             ["railsandmetal", "langres", "8p_coh2_city_17_spring_frontline", "4_6_rostov", "6p_general_mud"].map(String::from).into()
         });
@@ -7320,8 +7320,7 @@ mod crater_tests {
 
 /// M86: what water, wet ground and shadows look like, measured in drawn pictures.
 #[cfg(test)]
-#[path = "m86_light_tests.rs"]
-mod m86_light_tests;
+mod light_tests;
 
 #[cfg(test)]
 pub(crate) mod m43_tests {

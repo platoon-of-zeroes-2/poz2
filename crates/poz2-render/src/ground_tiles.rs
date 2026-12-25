@@ -265,7 +265,7 @@ mod tests {
 
         // No ground: a mesh that someone drew.
         assert!(Tile::cut(&Cuboid::default().mesh().build()).is_none());
-        let Some(vfs) = crate::m85_building_textures::modded_vfs() else { return };
+        let Some(vfs) = crate::building_texture_audit::modded_vfs() else { return };
         for name in ["railsandmetal", "langres", "2p_la_gleize_breakout"] {
             let map = ScenarioMap::load_from_vfs(&vfs, name).unwrap_or_else(|e| panic!("{name}: {e}"));
             let ground = terrain::build_terrain_mesh(&map, true);
@@ -394,7 +394,7 @@ mod tests {
     #[test]
     fn m85_the_ground_in_tiles_looks_the_same() {
         const PX: u32 = 512;
-        let Some(vfs) = crate::m85_building_textures::modded_vfs() else { return };
+        let Some(vfs) = crate::building_texture_audit::modded_vfs() else { return };
         let mut pictures = Vec::new();
         for tiled in [false, true] {
             let more = |app: &mut App| {
@@ -430,7 +430,7 @@ mod tests {
             pictures.push((whole, dug, map));
         }
         let [(whole, dug, _), (tiles, dug_tiles, _)] = &pictures[..] else { unreachable!() };
-        let apart = |a: &crate::m85_pictures::Picture, b: &crate::m85_pictures::Picture| {
+        let apart = |a: &crate::test_pictures::Picture, b: &crate::test_pictures::Picture| {
             let at = (0..PX * PX).map(|i| (i % PX, i / PX));
             let off = at.map(|(x, y)| (0..3).map(|c| (a.at(x, y)[c] - b.at(x, y)[c]).abs()).max().unwrap());
             off.fold((0, 0), |(most, changed), off| (most.max(off), changed + u32::from(off > 8)))

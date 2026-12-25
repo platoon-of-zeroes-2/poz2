@@ -33,9 +33,11 @@ use poz2_sim::{
     SimCommand, TeamId,
 };
 
+use crate::graphics_presets::{FpsCap, GraphicsQuality};
 use crate::gui::UiIconBank;
-use crate::m71_typography::{BodyText, PaperText};
-use crate::m71_ui_chrome::{Chrome, Plate, Vignette};
+use crate::hud_scale::{HudScale, MinimapSize, step_choice};
+use crate::typography::{BodyText, PaperText};
+use crate::ui_chrome::{Chrome, Plate, Vignette};
 use poz2_replay::oc2rec;
 use poz2_replay::scrub::Scrubber;
 use poz2_vfs::{ModKind, ModOrigin, ModRecord};
@@ -44,22 +46,21 @@ use serde::{Deserialize, Serialize};
 use crate::input::PlayerControlState;
 use crate::keybinds::KeybindOpenButton;
 
-#[path = "m70_lobby.rs"]
-mod m70_lobby;
-#[path = "m75_lobby_panels.rs"]
-pub(crate) mod m75_lobby_panels;
-#[path = "m78_online.rs"]
-pub(crate) mod m78_online;
-#[path = "m81_last_lobby.rs"]
-pub(crate) mod m81_last_lobby;
-pub use m75_lobby_panels::sync_team_panel_look;
-pub use m81_last_lobby::{SavedLobbySetup, default_last_lobby_path, persist_last_lobby_setup};
+mod commander_card;
+mod loading_screen;
+mod team_sides;
+pub(crate) mod team_panels;
+pub(crate) mod online;
+pub(crate) mod last_setup;
+pub use team_panels::sync_team_panel_look;
+pub use last_setup::{SavedLobbySetup, default_last_lobby_path, persist_last_lobby_setup};
 #[cfg(test)]
-#[path = "m70_lobby_tests.rs"]
-mod m70_lobby_tests;
-use m70_lobby::TeamSide;
-pub(crate) use m70_lobby::LOADING_ICONS;
-pub use m70_lobby::{LoadingMatch, sync_loading_screen, sync_lobby_commander_card, sync_team_header_colors};
+mod team_sides_tests;
+use team_sides::TeamSide;
+pub(crate) use loading_screen::LOADING_ICONS;
+pub use commander_card::sync_lobby_commander_card;
+pub use loading_screen::{LoadingMatch, sync_loading_screen};
+pub use team_sides::sync_team_header_colors;
 
 /// Map rows in the scrolling map browser. Every official map fits on one list; the
 /// Prev / Next pager only appears if a catalog ever outgrows it.
@@ -966,8 +967,14 @@ pub const OPTIONS_PATH_ENV: &str = "POZ2_OPTIONS_PATH";
 pub struct GameOptions {
     /// Retail "Show Player Color" (`playerColour`, "Show all players as unique colors").
     pub unique_player_colors: bool,
-    /// Retail "HUD Scale" (`hudScale`), a multiplier on the responsive UI scale.
-    pub hud_scale: f32,
+    /// Retail "HUD Scale" (`hudScale`): automatic, or a percentage of the automatic size.
+    pub hud_scale: HudScale,
+    /// How big the minimap is drawn, on top of the HUD scale.
+    pub minimap_size: MinimapSize,
+    /// How much a slow computer leaves out ([`crate::graphics_presets`]).
+    pub graphics_quality: GraphicsQuality,
+    /// The most frames drawn in a second.
+    pub fps_cap: FpsCap,
     /// Retail "Mouse Scroll Speed" (`mouseScrollSpeed`): screen-edge panning.
     pub mouse_scroll_speed: f32,
     /// Retail "Key Scroll Speed" (`keyScrollSpeed`): arrow and WASD panning.
@@ -1001,7 +1008,7 @@ pub struct GameOptions {
     /// M75b (BUG-414): the attack stance this player's squads follow unless a squad has
     /// its own (Classic by default, as in retail). Sent to the sim as
     /// `SimCommand::SetAttackStance` at match start and on every change.
-    pub attack_stance: poz2_sim::m75::AttackStance,
+    pub attack_stance: poz2_sim::combat::attack_stance::AttackStance,
     /// Squads reinforce by themselves at a reinforcement point unless a squad is set
     /// otherwise. Sent to the sim as `SimCommand::SetAutoReinforceDefault`; a host can
     /// forbid it for a match (`MatchRules::qol_helpers_allowed`).
@@ -1023,7 +1030,10 @@ impl Default for GameOptions {
     fn default() -> Self {
         Self {
             unique_player_colors: true,
-            hud_scale: 1.0,
+            hud_scale: HudScale::Auto,
+            minimap_size: MinimapSize::Standard,
+            graphics_quality: GraphicsQuality::High,
+            fps_cap: FpsCap::Unlimited,
             mouse_scroll_speed: 1.0,
             key_scroll_speed: 1.0,
             xp_kickers: true,
@@ -1035,7 +1045,7 @@ impl Default for GameOptions {
             distinct_tactical_pings: false,
             auto_vault: false,
             display_mode: DisplayMode::Windowed,
-            attack_stance: poz2_sim::m75::AttackStance::Classic,
+            attack_stance: poz2_sim::combat::attack_stance::AttackStance::Classic,
             auto_reinforce_default: true,
             auto_repair_default: true,
             smart_short_reverse: true,
@@ -1093,7 +1103,14 @@ impl DisplayMode {
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OptionsRow {
     UniquePlayerColors,
+    /// Auto, or 75% to 175% of the automatic HUD size.
     HudScale,
+    /// Compact / Standard / Large.
+    MinimapSize,
+    /// Low / Performance, Medium or High.
+    GraphicsQuality,
+    /// 30 / 60 / 120 / Unlimited frames a second.
+    FpsCap,
     MouseScrollSpeed,
     KeyScrollSpeed,
     XpKickers,
@@ -1131,7 +1148,7 @@ pub enum OptionsRow {
 impl OptionsRow {
     /// Every row in retail tab order (Gameplay, Graphics, Sound): the modal's left column
     /// top to bottom, then its right one.
-    pub const ALL: [OptionsRow; 20] = [
+    pub const ALL: [OptionsRow; 23] = [
         OptionsRow::MouseScrollSpeed,
         OptionsRow::KeyScrollSpeed,
         OptionsRow::CameraFacing,
@@ -1150,7 +1167,10 @@ impl OptionsRow {
         OptionsRow::XpKickers,
         OptionsRow::UniquePlayerColors,
         OptionsRow::DisplayMode,
+        OptionsRow::GraphicsQuality,
+        OptionsRow::FpsCap,
         OptionsRow::HudScale,
+        OptionsRow::MinimapSize,
         OptionsRow::MasterVolume,
     ];
 
@@ -1159,6 +1179,9 @@ impl OptionsRow {
         match self {
             OptionsRow::UniquePlayerColors => "Show Player Color",
             OptionsRow::HudScale => "HUD Scale",
+            OptionsRow::MinimapSize => "Minimap Size",
+            OptionsRow::GraphicsQuality => "Graphics Quality",
+            OptionsRow::FpsCap => "FPS Cap",
             OptionsRow::MouseScrollSpeed => "Mouse Scroll Speed",
             OptionsRow::KeyScrollSpeed => "Key Scroll Speed",
             OptionsRow::XpKickers => "Show XP Kickers",
@@ -1202,8 +1225,6 @@ impl OptionsRow {
 }
 
 impl GameOptions {
-    pub const HUD_SCALE_MIN: f32 = 0.85;
-    pub const HUD_SCALE_MAX: f32 = 1.15;
     pub const SCROLL_SPEED_MIN: f32 = 0.5;
     pub const SCROLL_SPEED_MAX: f32 = 2.0;
     pub const VOLUME_MIN: f32 = 0.0;
@@ -1242,7 +1263,6 @@ impl GameOptions {
         let fix = |v: f32, lo: f32, hi: f32, default: f32| {
             if v.is_finite() { v.clamp(lo, hi) } else { default }
         };
-        self.hud_scale = fix(self.hud_scale, Self::HUD_SCALE_MIN, Self::HUD_SCALE_MAX, 1.0);
         self.mouse_scroll_speed = fix(
             self.mouse_scroll_speed,
             Self::SCROLL_SPEED_MIN,
@@ -1328,6 +1348,13 @@ impl GameOptions {
             OptionsRow::AfkAiTakeover => self.step_afk(1, true),
             // ...and on Display Mode cycles Windowed -> Borderless -> Fullscreen -> Windowed.
             OptionsRow::DisplayMode => self.display_mode = self.display_mode.step(1, true),
+            // ...as do the HUD, minimap and graphics choices.
+            OptionsRow::HudScale => self.hud_scale = step_choice(&HudScale::ALL, self.hud_scale, 1, true),
+            OptionsRow::MinimapSize => self.minimap_size = step_choice(&MinimapSize::ALL, self.minimap_size, 1, true),
+            OptionsRow::GraphicsQuality => {
+                self.graphics_quality = step_choice(&GraphicsQuality::ALL, self.graphics_quality, 1, true);
+            }
+            OptionsRow::FpsCap => self.fps_cap = step_choice(&FpsCap::ALL, self.fps_cap, 1, true),
             // ...and on Default Attack Stance cycles all four and wraps.
             OptionsRow::DefaultAttackStance => self.attack_stance = step_attack_stance(self.attack_stance, 1, true),
             _ => {}
@@ -1350,7 +1377,14 @@ impl GameOptions {
     pub fn nudge(&mut self, row: OptionsRow, steps: i32) {
         let s = steps as f32;
         match row {
-            OptionsRow::HudScale => self.hud_scale += 0.05 * s,
+            OptionsRow::HudScale => self.hud_scale = step_choice(&HudScale::ALL, self.hud_scale, steps, false),
+            OptionsRow::MinimapSize => {
+                self.minimap_size = step_choice(&MinimapSize::ALL, self.minimap_size, steps, false);
+            }
+            OptionsRow::GraphicsQuality => {
+                self.graphics_quality = step_choice(&GraphicsQuality::ALL, self.graphics_quality, steps, false);
+            }
+            OptionsRow::FpsCap => self.fps_cap = step_choice(&FpsCap::ALL, self.fps_cap, steps, false),
             OptionsRow::MouseScrollSpeed => self.mouse_scroll_speed += 0.1 * s,
             OptionsRow::KeyScrollSpeed => self.key_scroll_speed += 0.1 * s,
             OptionsRow::MasterVolume => self.master_volume += 0.1 * s,
@@ -1367,7 +1401,6 @@ impl GameOptions {
         }
         // Notches land on clean decimals, not on 0.30000001.
         let round = |v: f32| (v * 100.0).round() / 100.0;
-        self.hud_scale = round(self.hud_scale);
         self.mouse_scroll_speed = round(self.mouse_scroll_speed);
         self.key_scroll_speed = round(self.key_scroll_speed);
         self.master_volume = round(self.master_volume);
@@ -1381,7 +1414,10 @@ impl GameOptions {
             OptionsRow::UniquePlayerColors => on_off(self.unique_player_colors),
             OptionsRow::XpKickers => on_off(self.xp_kickers),
             OptionsRow::ResourceWarnings => on_off(self.resource_warnings),
-            OptionsRow::HudScale => format!("{:.0}%", self.hud_scale * 100.0),
+            OptionsRow::HudScale => self.hud_scale.label().to_string(),
+            OptionsRow::MinimapSize => self.minimap_size.label().to_string(),
+            OptionsRow::GraphicsQuality => self.graphics_quality.label().to_string(),
+            OptionsRow::FpsCap => self.fps_cap.label().to_string(),
             OptionsRow::MouseScrollSpeed => format!("{:.1}x", self.mouse_scroll_speed),
             OptionsRow::KeyScrollSpeed => format!("{:.1}x", self.key_scroll_speed),
             OptionsRow::MasterVolume => format!("{:.0}%", self.master_volume * 100.0),
@@ -1423,14 +1459,14 @@ impl GameOptions {
     }
 }
 
-/// M75b (BUG-414): the attack stance `steps` away in [`poz2_sim::m75::AttackStance::ALL`];
+/// M75b (BUG-414): the attack stance `steps` away in [`poz2_sim::combat::attack_stance::AttackStance::ALL`];
 /// `wrap` cycles past either end.
 pub fn step_attack_stance(
-    stance: poz2_sim::m75::AttackStance,
+    stance: poz2_sim::combat::attack_stance::AttackStance,
     steps: i32,
     wrap: bool,
-) -> poz2_sim::m75::AttackStance {
-    use poz2_sim::m75::AttackStance;
+) -> poz2_sim::combat::attack_stance::AttackStance {
+    use poz2_sim::combat::attack_stance::AttackStance;
     let n = AttackStance::ALL.len() as i32;
     let cur = AttackStance::ALL.iter().position(|s| *s == stance).unwrap_or(0) as i32;
     let next = if wrap { (cur + steps).rem_euclid(n) } else { (cur + steps).clamp(0, n - 1) };
@@ -2366,7 +2402,7 @@ pub struct LobbyState {
     /// checked from [`Self::lobby`]'s seats instead).
     pub session_build_check: Option<poz2_version::LobbyBuildCheck>,
     /// Milestone 81: where the lobby keeps its last setup (`last_lobby.json`, see
-    /// [`m81_last_lobby`]). `None` keeps it in memory only (unit tests, capture runs).
+    /// [`last_setup`]). `None` keeps it in memory only (unit tests, capture runs).
     pub last_lobby_path: Option<PathBuf>,
     /// Milestone 81: the setup last read from or written to [`Self::last_lobby_path`];
     /// the file is rewritten when the lobby stops matching it.
@@ -3335,9 +3371,9 @@ pub fn spawn_lobby_overlay(commands: &mut Commands, state: &LobbyState, icons: &
                         // commander on the left and the CPU on the right; a 4v4 fills four rows.
                         body.spawn((LobbyRosterArea, roster_area_node()))
                             .with_children(|rosters| {
-                                spawn_team_column(rosters, 0, m70_lobby::team_side(&state.lobby, 0));
+                                spawn_team_column(rosters, 0, team_sides::team_side(&state.lobby, 0));
                                 spawn_versus_divider(rosters);
-                                spawn_team_column(rosters, 1, m70_lobby::team_side(&state.lobby, 1));
+                                spawn_team_column(rosters, 1, team_sides::team_side(&state.lobby, 1));
                             });
                         spawn_center_column(body);
                     });
@@ -3347,15 +3383,15 @@ pub fn spawn_lobby_overlay(commands: &mut Commands, state: &LobbyState, icons: &
             spawn_map_modal(root);
             spawn_mods_modal(root);
             spawn_replays_modal(root);
-            m78_online::spawn_online_modals(root);
+            online::spawn_online_modals(root);
             spawn_loadout_modal(root);
             spawn_loadout_context_menu(root);
             spawn_faction_modal(root, icons);
             spawn_archetype_menu(root);
             spawn_m41_draft_modal(root);
         });
-    m70_lobby::spawn_lobby_commander_card(commands);
-    m70_lobby::spawn_loading_overlay(commands, state, icons);
+    commander_card::spawn_lobby_commander_card(commands);
+    loading_screen::spawn_loading_overlay(commands, state, icons);
 }
 
 /// Milestone 65: the version-mismatch banner, pinned across the top of the lobby and hidden
@@ -3697,7 +3733,7 @@ pub fn handle_lobby_ui_and_network(
         background.set_if_neq(BackgroundColor(mod_badge_color(&lobby, badge.0)));
     }
     for (cartridge, mut background) in &mut ui.cartridge_q {
-        let lit = lobby.loading_visible && usize::from(cartridge.index) < m70_lobby::bullet_rounds(progress);
+        let lit = lobby.loading_visible && usize::from(cartridge.index) < loading_screen::bullet_rounds(progress);
         background.set_if_neq(BackgroundColor(if lit { CARTRIDGE_LIT } else { CARTRIDGE_OFF }));
     }
     for (marker, mut image) in &mut ui.minimap_q {
@@ -3823,7 +3859,7 @@ fn spawn_title_banner(root: &mut ChildBuilder<'_>) {
                 label(title, poz2_version::PRODUCT_BANNER, 22.0, MILITARY_BRASS);
                 label(title, "CUSTOM GAME  \u{2022}  ONLINE & SKIRMISH", 12.0, MUTED);
             });
-        crate::m72_net_status::spawn_ping_chip(banner);
+        crate::net_status::spawn_ping_chip(banner);
     });
 }
 
@@ -3866,7 +3902,7 @@ fn spawn_versus_divider(parent: &mut ChildBuilder<'_>) {
 
 /// BUG-144: a roster's header bar in its side's colour (steel-blue Allies, crimson-rust
 /// Axis). BUG-298: title and colour follow the armies seated there
-/// ([`m70_lobby::sync_team_header_colors`]).
+/// ([`team_sides::sync_team_header_colors`]).
 fn spawn_team_header(parent: &mut ChildBuilder<'_>, team: u8, side: TeamSide) {
     parent
         .spawn((
@@ -3887,7 +3923,7 @@ fn spawn_team_header(parent: &mut ChildBuilder<'_>, team: u8, side: TeamSide) {
             BorderColor(MILITARY_BRASS),
         ))
         .with_children(|bar| {
-            plain_text(bar, &m70_lobby::team_title(team, side), 16.0, PAPER, LobbyTextRole::TeamTitle(team));
+            plain_text(bar, &team_sides::team_title(team, side), 16.0, PAPER, LobbyTextRole::TeamTitle(team));
             plain_text(bar, "", 12.0, PAPER, LobbyTextRole::TeamRelation(team));
         });
 }
@@ -3897,10 +3933,10 @@ fn spawn_team_column(root: &mut ChildBuilder<'_>, team: u8, side: TeamSide) {
         LobbyRosterColumn(team),
         ListScroll::Roster(team),
         team_column_node(),
-        // M75 (BUG-420): flat steel with a sharp tiled grain (`m75_lobby_panels`), not a
+        // M75 (BUG-420): flat steel with a sharp tiled grain (`team_panels`), not a
         // retail frame sprite stretched over the whole column.
-        crate::m71_ui_chrome::NoChrome,
-        BackgroundColor(m75_lobby_panels::team_panel_base(side)),
+        crate::ui_chrome::NoChrome,
+        BackgroundColor(team_panels::team_panel_base(side)),
         BorderColor(STEEL_EDGE),
     ))
     .with_children(|col| {
@@ -3921,9 +3957,9 @@ fn spawn_team_column(root: &mut ChildBuilder<'_>, team: u8, side: TeamSide) {
         );
         // M81: a soft radial shade under the rows (last child, drawn first).
         col.spawn((
-            m75_lobby_panels::LobbyPanelVignette,
-            m75_lobby_panels::panel_vignette_node(),
-            crate::m71_ui_chrome::NoChrome,
+            team_panels::LobbyPanelVignette,
+            team_panels::panel_vignette_node(),
+            crate::ui_chrome::NoChrome,
             ZIndex(-1),
             FocusPolicy::Pass,
             PickingBehavior::IGNORE,
@@ -4317,11 +4353,11 @@ fn spawn_center_column(root: &mut ChildBuilder<'_>) {
             plain_text(col, "", 12.0, MUTED, LobbyTextRole::HostLine);
             plain_text(col, "", 13.0, PAPER, LobbyTextRole::Status);
             // M78: P2P room codes, Browse Matches, Automatch and the rank badge.
-            m78_online::spawn_online_controls(col);
+            online::spawn_online_controls(col);
         });
         // BUG-225 / BUG-269: Resume Match sits just above Start, both pinned to the bottom.
         col.spawn((LobbySidebarFooter, sidebar_footer_node())).with_children(|col| {
-            m78_online::spawn_online_footer(col);
+            online::spawn_online_footer(col);
             spawn_button(
                 col,
                 LobbyButton::Resume,
@@ -6104,7 +6140,7 @@ fn spawn_fill_image(parent: &mut ChildBuilder<'_>, image: Handle<Image>) {
 /// [`spawn_fill_image`] for a framed picture whose box has another aspect.
 fn spawn_sliced_image(parent: &mut ChildBuilder<'_>, image: Handle<Image>, insets: [f32; 4]) {
     parent.spawn((
-        ImageNode { image, image_mode: crate::m71_ui_chrome::nine_slice(insets), ..default() },
+        ImageNode { image, image_mode: crate::ui_chrome::nine_slice(insets), ..default() },
         fill_image_node(),
         PickingBehavior::IGNORE,
     ));
@@ -6214,7 +6250,7 @@ fn apply_button(state: &mut LobbyState, button: LobbyButton) {
             }
         }
         LobbyButton::Team(slot) => edit_slot(state, slot as usize, SlotEdit::Team),
-        LobbyButton::SwapSides => m70_lobby::swap_sides(state),
+        LobbyButton::SwapSides => team_sides::swap_sides(state),
         LobbyButton::Faction(slot) => open_faction_picker(state, slot),
         LobbyButton::FactionPick(index) => pick_faction(state, index),
         LobbyButton::CloseFactionPicker => state.faction_picker_slot = None,
@@ -6975,7 +7011,7 @@ fn poll_client(state: &mut LobbyState) {
 /// sends none: the first one is in the history.
 fn send_guest_loadout(state: &LobbyState, seat: u8) {
     if let (NetMode::Client { client, .. }, Some(launch)) = (&state.net, state.pending_launch.as_ref()) {
-        let _ = client.send_commands(seat, vec![crate::m70b::retail_loadout_command(launch)]);
+        let _ = client.send_commands(seat, vec![crate::session_loadout::retail_loadout_command(launch)]);
     }
 }
 
@@ -7346,7 +7382,7 @@ pub const VICTORY_MODE_STEPS: [poz2_sim::VictoryMode; 4] = [
 ];
 
 /// The lobby's resource-transfer tax choices (%), in click order. Any whole percent up to
-/// [`poz2_sim::m40::MAX_TRANSFER_TAX_PCT`] can also be typed.
+/// [`poz2_sim::match_play::allied_logistics::MAX_TRANSFER_TAX_PCT`] can also be typed.
 pub const TRANSFER_TAX_STEPS: [u8; 7] = [0, 10, 15, 20, 30, 40, 50];
 
 /// Digits a typed transfer tax may have.
@@ -8014,7 +8050,7 @@ impl LobbyState {
     }
 
     /// Seat `outcome`'s teams (team 0 on even seats, team 1 on odd ones, armies kept when
-    /// they fit the side their captain plays, [`m70_lobby::draft_sides`]) and select its map when the catalog has it.
+    /// they fit the side their captain plays, [`team_sides::draft_sides`]) and select its map when the catalog has it.
     pub fn apply_draft_outcome(&mut self, outcome: &poz2_net::DraftOutcome) {
         if matches!(self.net, NetMode::Client { .. }) {
             return;
@@ -8029,7 +8065,7 @@ impl LobbyState {
             select_map(self, entry.scenario_path.clone(), entry.max_players as usize, &entry.display_name);
         }
         let old = self.lobby.slots.clone();
-        let sides = m70_lobby::draft_sides(&old, &outcome.teams[0]);
+        let sides = team_sides::draft_sides(&old, &outcome.teams[0]);
         let mut seated: Vec<LobbySlot> = Vec::new();
         let rows = outcome.teams[0].len().max(outcome.teams[1].len());
         for row in 0..rows {
@@ -8046,7 +8082,7 @@ impl LobbyState {
                     ai_level: poz2_net::default_ai_level(),
                     client_version: String::new(),
                 });
-                slot.faction_code = m70_lobby::fit_side(&slot.faction_code, sides[usize::from(team)], team);
+                slot.faction_code = team_sides::fit_side(&slot.faction_code, sides[usize::from(team)], team);
                 slot.team = team;
                 seated.push(slot);
             }
@@ -8069,7 +8105,7 @@ impl LobbyState {
                 open.controller = SlotController::Empty;
             }
             open.team = team;
-            open.faction_code = m70_lobby::fit_side(&open.faction_code, sides[usize::from(team)], team);
+            open.faction_code = team_sides::fit_side(&open.faction_code, sides[usize::from(team)], team);
             seated.push(open);
         }
         self.lobby.slots = seated;
@@ -8436,10 +8472,10 @@ impl LobbyState {
                 let elo = draft.map(|d| d.team_elo(usize::from(team & 1))).unwrap_or(0.0);
                 // The drafted players' armies name the side once the draft has seated them.
                 let side = match draft.and_then(|d| d.teams.get(usize::from(team & 1))) {
-                    Some(ids) if self.ranked.outcome_applied => m70_lobby::draft_side(&self.lobby, ids),
+                    Some(ids) if self.ranked.outcome_applied => team_sides::draft_side(&self.lobby, ids),
                     _ => TeamSide::Mixed,
                 };
-                let name = m70_lobby::team_title(team & 1, side);
+                let name = team_sides::team_title(team & 1, side);
                 if elo > 0.0 { format!("{name}  {elo:.0}") } else { name }
             }
             M41LobbyText::DraftSeat { team, row } => draft
@@ -9392,7 +9428,7 @@ fn resize_slots(lobby: &mut MatchLobbyConfig, max_players: usize, player_name: &
         lobby.slots.push(LobbySlot {
             player_id: fresh_player_id(&lobby.slots),
             team,
-            faction_code: m70_lobby::new_seat_faction(lobby, team).to_string(),
+            faction_code: team_sides::new_seat_faction(lobby, team).to_string(),
             controller: default_controller(index, player_name),
             ready: false,
             ai_level: poz2_net::default_ai_level(),
@@ -10101,7 +10137,7 @@ fn button_style(
         }
         LobbyButton::Team(slot) => {
             let team = state.lobby.slots.get(slot as usize).map(|seat| seat.team);
-            let bg = m70_lobby::team_side(&state.lobby, team.unwrap_or(0)).color();
+            let bg = team_sides::team_side(&state.lobby, team.unwrap_or(0)).color();
             (bg, STEEL_EDGE, true)
         }
         LobbyButton::Faction(slot) => {
@@ -10449,7 +10485,7 @@ fn role_text(
             Some(slot) => (format!("SLOT {slot}"), GOLD),
             None => (String::new(), MUTED),
         },
-        LobbyTextRole::TeamTitle(team) => (m70_lobby::team_title(team, m70_lobby::team_side(&state.lobby, team)), PAPER),
+        LobbyTextRole::TeamTitle(team) => (team_sides::team_title(team, team_sides::team_side(&state.lobby, team)), PAPER),
         LobbyTextRole::TeamRelation(team) => {
             let own = state.lobby.slots.get(local_slot_index(state)).is_some_and(|s| s.team == team);
             ((if own { "YOUR TEAM" } else { "OPPONENTS" }).to_string(), PAPER.with_alpha(0.85))
@@ -10907,8 +10943,8 @@ fn add_cpu(state: &mut LobbyState, team: u8) {
     // BUG-298: the CPU joins its teammates' side, whichever that is.
     let idx = idx as usize;
     if !matches!(state.net, NetMode::Client { .. }) {
-        let side = m70_lobby::team_side(&state.lobby, team);
-        let code = m70_lobby::fit_side(&state.lobby.slots[idx].faction_code, side, team);
+        let side = team_sides::team_side(&state.lobby, team);
+        let code = team_sides::fit_side(&state.lobby.slots[idx].faction_code, side, team);
         state.lobby.slots[idx].faction_code = code;
     }
     if assign_controller(state, idx, SlotController::TacticalAi) {
@@ -15615,7 +15651,7 @@ mod m25_options_tests {
         assert!(o.unique_player_colors, "Show Player Color starts On");
         assert!(o.face_battlefield_camera, "the camera starts facing the battlefield");
         assert_eq!(o.value_text(OptionsRow::CameraFacing), "Face Battlefield");
-        assert_eq!(o.hud_scale, 1.0);
+        assert_eq!(o.hud_scale, HudScale::Auto);
         assert_eq!(o.mouse_scroll_speed, 1.0);
         assert_eq!(o.key_scroll_speed, 1.0);
         assert!(o.xp_kickers);
@@ -15628,7 +15664,10 @@ mod m25_options_tests {
         let path = temp_options("roundtrip");
         let saved = GameOptions {
             unique_player_colors: true,
-            hud_scale: 1.1,
+            hud_scale: HudScale::P150,
+            minimap_size: MinimapSize::Large,
+            graphics_quality: GraphicsQuality::Low,
+            fps_cap: FpsCap::Fps60,
             mouse_scroll_speed: 1.7,
             key_scroll_speed: 0.6,
             xp_kickers: false,
@@ -15640,7 +15679,7 @@ mod m25_options_tests {
             distinct_tactical_pings: true,
             auto_vault: true,
             display_mode: DisplayMode::BorderlessFullscreen,
-            attack_stance: poz2_sim::m75::AttackStance::StandGround,
+            attack_stance: poz2_sim::combat::attack_stance::AttackStance::StandGround,
             ..GameOptions::default()
         };
         saved.save_to(&path).expect("save");
@@ -15660,7 +15699,9 @@ mod m25_options_tests {
         std::fs::write(&path, r#"{"unique_player_colors": true, "hud_scale": 9.0}"#).unwrap();
         let partial = GameOptions::load_from(&path);
         assert!(partial.unique_player_colors);
-        assert_eq!(partial.hud_scale, GameOptions::HUD_SCALE_MAX, "clamped into range");
+        assert_eq!(partial.hud_scale, HudScale::P175, "an old number becomes the nearest choice");
+        assert_eq!(partial.minimap_size, MinimapSize::Standard);
+        assert_eq!((partial.graphics_quality, partial.fps_cap), (GraphicsQuality::High, FpsCap::Unlimited));
         assert!(partial.xp_kickers);
         assert!(partial.face_battlefield_camera, "older files face the battlefield");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
@@ -15675,16 +15716,16 @@ mod m25_options_tests {
             o.nudge(OptionsRow::MasterVolume, 1);
             o.nudge(OptionsRow::KeyScrollSpeed, -1);
         }
-        assert_eq!(o.hud_scale, 1.15);
+        assert_eq!(o.hud_scale, HudScale::P175);
         assert_eq!(o.mouse_scroll_speed, 2.0);
         assert_eq!(o.master_volume, 1.0);
         assert_eq!(o.key_scroll_speed, 0.5);
         o.nudge(OptionsRow::HudScale, -1);
-        assert_eq!(o.hud_scale, 1.1);
+        assert_eq!(o.hud_scale, HudScale::P150);
         o.nudge(OptionsRow::UniquePlayerColors, 1);
         assert!(!o.unique_player_colors, "a toggle row flips on a step");
         assert_eq!(o.value_text(OptionsRow::UniquePlayerColors), "Off");
-        assert_eq!(o.value_text(OptionsRow::HudScale), "110%");
+        assert_eq!(o.value_text(OptionsRow::HudScale), "150%");
         assert_eq!(o.value_text(OptionsRow::KeyScrollSpeed), "0.5x");
     }
 
@@ -15850,7 +15891,8 @@ mod m39_lane_b1_options_tests {
         ] {
             assert!(OptionsRow::ALL.contains(&row), "{row:?} is on the modal");
         }
-        assert_eq!(OptionsRow::ALL.len(), 20);
+        // With v0.88's Minimap Size, Graphics Quality and FPS Cap.
+        assert_eq!(OptionsRow::ALL.len(), 23);
         assert_eq!(OptionsRow::ExtendedCameraZoom.label(), "Extended Camera Zoom");
         assert_eq!(OptionsRow::AfkAiTakeover.label(), "AFK AI Auto-Takeover");
         assert_eq!(OptionsRow::DistinctTacticalPings.label(), "Distinct Tactical Pings");
@@ -16084,7 +16126,7 @@ mod m41_lobby_tests {
         assert!(state.ranked.outcome_applied);
         let outcome = done.outcome().unwrap();
         assert_eq!(scenario_stem(&state.selected_map_path), outcome.map, "the drafted map is selected");
-        let sides = [m70_lobby::team_side(&state.lobby, 0), m70_lobby::team_side(&state.lobby, 1)];
+        let sides = [team_sides::team_side(&state.lobby, 0), team_sides::team_side(&state.lobby, 1)];
         assert!(sides[0] != sides[1] && !sides.contains(&TeamSide::Mixed), "{sides:?}");
         for (i, slot) in state.lobby.slots.iter().enumerate() {
             let team = (i % 2) as u8;
@@ -16607,7 +16649,7 @@ mod m47d_lobby_tests {
             assert!(state.cycle_match_rule(MatchRuleField::TransferTax));
             assert_eq!(text(&state), want);
         }
-        assert_eq!(TRANSFER_TAX_STEPS.last().copied(), Some(poz2_sim::m40::MAX_TRANSFER_TAX_PCT));
+        assert_eq!(TRANSFER_TAX_STEPS.last().copied(), Some(poz2_sim::match_play::allied_logistics::MAX_TRANSFER_TAX_PCT));
 
         // Click the field, type 37, Enter.
         state.apply_m41_button(M41LobbyButton::TransferTaxEdit);
@@ -16948,7 +16990,7 @@ mod m51_net_lobby_tests {
         assert!(host_state.pending_launch.is_some(), "{}", host_state.status_text);
         poll_until(&mut guest, "the match", |s| s.pending_launch.is_some());
         assert!(!guest.pending_launch.as_ref().unwrap().rejoined);
-        let want = crate::m70b::retail_loadout_command(guest.pending_launch.as_ref().unwrap());
+        let want = crate::session_loadout::retail_loadout_command(guest.pending_launch.as_ref().unwrap());
         // The host seals the order for sim player 1, though the guest sits in seat 5.
         let NetMode::Host(host) = &host_state.net else { unreachable!() };
         let start = Instant::now();
@@ -17140,20 +17182,20 @@ mod bug144_lobby_layout_tests {
     use std::collections::HashMap;
 
     /// Logical UI width of a `w`x`h` window at `hud` HUD Scale, by `main.rs`'s formula.
-    fn ui_width(w: f32, h: f32, hud: f32) -> f32 {
-        w / crate::hud_scaled_ui_scale(crate::compute_responsive_ui_scale(h), hud)
+    fn ui_width(w: f32, h: f32, hud: HudScale) -> f32 {
+        w / crate::hud_scale::ui_scale_for(Vec2::new(w, h), hud, false)
     }
 
     /// 1080p, 1440p and 4K at every HUD Scale, plus 720p and 4:3 at the smallest UI scale.
     fn window_widths() -> Vec<(String, f32)> {
         let mut out = Vec::new();
         for (w, h) in [(1920.0, 1080.0), (2560.0, 1440.0), (3840.0, 2160.0)] {
-            for hud in [GameOptions::HUD_SCALE_MIN, 1.0, GameOptions::HUD_SCALE_MAX] {
-                out.push((format!("{w}x{h} hud {hud}"), ui_width(w, h, hud)));
+            for hud in [HudScale::P75, HudScale::Auto, HudScale::P175] {
+                out.push((format!("{w}x{h} hud {}", hud.label()), ui_width(w, h, hud)));
             }
         }
-        out.push(("1280x720".into(), ui_width(1280.0, 720.0, 1.0)));
-        out.push(("1024x768".into(), ui_width(1024.0, 768.0, 1.0)));
+        out.push(("1280x720".into(), ui_width(1280.0, 720.0, HudScale::Auto)));
+        out.push(("1024x768".into(), ui_width(1024.0, 768.0, HudScale::Auto)));
         out
     }
 
@@ -17548,11 +17590,11 @@ mod bug144_lobby_layout_tests {
             vec![None, Some(&LobbyButton::Resume), Some(&LobbyButton::Start)],
             "M78's Browse Matches / Automatch row, then Resume Match right above Start, the last control (BUG-225)"
         );
-        let online: Vec<m78_online::M78Button> = children_of(&world, foot[0])
+        let online: Vec<online::M78Button> = children_of(&world, foot[0])
             .iter()
-            .filter_map(|e| world.get::<m78_online::M78Button>(*e).copied())
+            .filter_map(|e| world.get::<online::M78Button>(*e).copied())
             .collect();
-        assert_eq!(online, vec![m78_online::M78Button::OpenBrowser, m78_online::M78Button::OpenAutomatch]);
+        assert_eq!(online, vec![online::M78Button::OpenBrowser, online::M78Button::OpenAutomatch]);
         let start_node = world.get::<Node>(foot[2]).unwrap();
         assert_eq!(start_node.width, Val::Percent(100.0));
         assert!(px(start_node.height) >= 50.0, "Start is the bold primary button");
@@ -18153,7 +18195,7 @@ mod bug269_sidebar_layout_tests {
             },
         ));
         app.init_asset::<TextureAtlasLayout>();
-        let scale = crate::hud_scaled_ui_scale(crate::compute_responsive_ui_scale(h), 1.0);
+        let scale = crate::hud_scale::ui_scale_for(Vec2::new(w, h), HudScale::Auto, false);
         app.insert_resource(UiScale(scale));
         app.world_mut().spawn(Camera2d);
         let state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
@@ -18236,7 +18278,7 @@ mod bug269_sidebar_layout_tests {
             for _ in 0..3 {
                 app.update();
             }
-            let ui = crate::hud_scaled_ui_scale(crate::compute_responsive_ui_scale(h), 1.0);
+            let ui = crate::hud_scale::ui_scale_for(Vec2::new(w, h), HudScale::Auto, false);
             let sidebar = marked::<LobbySidebar>(&mut app);
             let side = rect(&app, sidebar);
             let want = if wide { LOBBY_SIDEBAR_W } else { LOBBY_SIDEBAR_NARROW_W };
@@ -18329,7 +18371,7 @@ mod bug269_sidebar_layout_tests {
             let status = role_entity(&mut app, LobbyTextRole::Status);
             let side = rect(&app, sidebar);
             let window = Rect::new(0.0, 0.0, w, h);
-            let ui = crate::hud_scaled_ui_scale(crate::compute_responsive_ui_scale(h), 1.0);
+            let ui = crate::hud_scale::ui_scale_for(Vec2::new(w, h), HudScale::Auto, false);
             // The status really is four lines or more (13 px text, 1.2 line height).
             let line = 13.0 * 1.2 * ui;
             assert!(

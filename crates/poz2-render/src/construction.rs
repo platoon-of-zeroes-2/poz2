@@ -475,8 +475,8 @@ mod tests {
     use poz2_sim::{ArmyStatsDb, BaseModuleState, BunkerUpgrade, Faction, FieldDefense, FieldDefenseKind, MatchSetup, SimWorld};
 
     use super::*;
-    use crate::m85_base_tests::{client_with, raise, show};
-    use crate::m85_pictures::{Picture, Stage as Scene};
+    use crate::base_layout_tests::{client_with, raise, show};
+    use crate::test_pictures::{Picture, Stage as Scene};
     use crate::structure_looks::{Dressed, Fit, Looks, Rises, Wear};
     use crate::units::PreloadedUnitArt;
     use crate::{FogPov, m21_render_clarity_tests};

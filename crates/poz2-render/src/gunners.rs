@@ -460,7 +460,7 @@ fn lay_guns(
         });
         let (fastest, eager) = if target.is_some() { SWINGS } else { SWINGS_BACK };
         let (left, swings) =
-            crate::m85_pose::damp((gunner.laid - want).extend(0.0), gunner.swings.extend(0.0), eager, secs);
+            crate::soldier_pose::damp((gunner.laid - want).extend(0.0), gunner.swings.extend(0.0), eager, secs);
         let step = (want + left.xy() - gunner.laid).clamp_length_max(fastest * secs);
         gunner.swings = if secs > 0.0 { swings.xy().clamp_length_max(fastest) } else { gunner.swings };
         gunner.laid += step;
@@ -647,13 +647,13 @@ mod tests {
     /// bases have such guns on level ground.
     fn bases(vfs: &Vfs) -> App {
         let kinds: Vec<UnitArtKind> = POSTS.iter().flat_map(|p| [p.crew, p.structure]).collect();
-        let mut app = crate::m85_base_tests::client_with(vfs, &kinds);
+        let mut app = crate::base_layout_tests::client_with(vfs, &kinds);
         let step = std::time::Duration::from_secs_f32(FRAME_SECS);
         app.add_plugins(GunnersPlugin).insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(step));
         let players = vec![(0, Faction::UsForces), (1, Faction::British), (0, Faction::UsForces), (1, Faction::Wehrmacht)];
         let setup = MatchSetup { seed: 7, players };
         let sim = SimWorld::from_map_with_setup(crate::fog::tests::flat_map(), ArmyStatsDb::defaults(), &setup);
-        crate::m85_base_tests::show(&mut app, sim);
+        crate::base_layout_tests::show(&mut app, sim);
         app
     }
 
@@ -693,7 +693,7 @@ mod tests {
             penetrated: true,
             is_sniper: false,
             sniper_kill: false,
-            weapon_stem: poz2_sim::m36::WeaponStem::EMPTY,
+            weapon_stem: poz2_sim::combat::weapon_stem::WeaponStem::EMPTY,
         }
     }
 

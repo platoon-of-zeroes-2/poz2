@@ -566,7 +566,7 @@ impl SimWorld {
                 penetrated: true,
                 is_sniper: sh.role == SquadRole::Sniper,
                 sniper_kill: false,
-                weapon_stem: crate::m36::WeaponStem::EMPTY,
+                weapon_stem: crate::combat::weapon_stem::WeaponStem::EMPTY,
             });
             hits.push((idx, dps * SIM_DT, shot));
         }

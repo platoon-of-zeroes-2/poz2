@@ -1,9 +1,10 @@
 //! What the AI does with trucks, Kubelwagens and Raketenwerfers ([`crate::ai_okw`]).
 use super::ai_tactics_tests::{at_gun, bare, field, foe, gap, playing, point, squad, think, world};
 use crate::ai_ladder::{Posture, Rule, SEC};
-use crate::ai_m85::{AiM85, Battery, GunPose};
+use crate::ai_objectives::AiM85;
+use crate::ai_observed_match::{Battery, GunPose};
 use crate::ai_okw::ScoutCar;
-use crate::m68b::{KnownRetreatPoint, RetreatPointKind};
+use crate::ai_observed_enemies::{KnownRetreatPoint, RetreatPointKind};
 use crate::{
     BuildingKind, Faction, MinimapContact, ObservedGarrisonSpot, OrderKind, PlayerController,
     PlayerObservation, PointKind, SimCommand, SquadRole,

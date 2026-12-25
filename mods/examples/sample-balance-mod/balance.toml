@@ -1,0 +1,14 @@
+# Changes to squads the game has. A number replaces the value; "+10%", "-10%" and "x1.5"
+# scale whatever the player's own installation says.
+
+[squads.usf_riflemen]
+cost_mp = "-5%"
+sight = "+10%"
+
+[squads.usf_riflemen.weapon]     # this squad's main weapon only
+accuracy_near = "+5%"
+cooldown_secs = "x0.95"
+
+[squads.german_panzer4]
+armor_front = "+5%"
+speed = "-3%"

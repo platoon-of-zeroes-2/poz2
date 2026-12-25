@@ -111,9 +111,9 @@ pub fn run_locate_screen(reason: &str) -> LocateOutcome {
             }),
     )
     // M68 BUG-252: a full Latin-1 system font (no install is mounted yet).
-    .add_plugins(crate::m68_lane_c::UiFontPlugin { choice: crate::m68_lane_c::load_ui_font(None) })
+    .add_plugins(crate::ui_font::UiFontPlugin { choice: crate::ui_font::load_ui_font(None) })
     // M71: the same plates as the game, drawn procedurally for the same reason.
-    .add_plugins((crate::m71_ui_chrome::UiChromePlugin::new(None), crate::m71_typography::TextShadowPlugin))
+    .add_plugins((crate::ui_chrome::UiChromePlugin::new(None), crate::typography::TextShadowPlugin))
     .insert_resource(ClearColor(BG))
     .insert_resource(state)
     .add_systems(Startup, spawn_locate_ui)

@@ -54,15 +54,15 @@ use bevy::render::mesh::{Indices, PrimitiveTopology};
 use bevy::render::render_asset::RenderAssetUsages;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use poz2_map::{ScenarioMap, TerritoryGrid};
-use poz2_sim::m55::{SightCircle, SightSource};
-use poz2_sim::m70_sight::SightBlocker;
+use poz2_sim::visibility::fog_of_war::{SightCircle, SightSource};
+use poz2_sim::visibility::true_sight::SightBlocker;
 use poz2_sim::{SimWorld, SquadId};
 // Every sight circle comes from the sim (BUG-100, `SimWorld::team_sight_circles`): the
 // shroud clears exactly what `SimWorld::is_point_revealed_to_team` reveals, so an enemy
 // standing in visually clear fog is always one the sim sees. Test-only helpers below still
 // name the Milestone 35 radii to check that agreement.
 #[cfg(test)]
-use poz2_sim::m35::{POINT_VISION_M, building_vision_m};
+use poz2_sim::visibility::static_vision::{building_vision_m, POINT_VISION_M};
 
 use crate::lobby::ReplayPlaybackState;
 use crate::{FogPov, SimResource};
@@ -520,7 +520,7 @@ pub fn spawn_fog_shroud_over_ice(
         // The mesh is swapped in later; its first bounds are the placeholder's.
         bevy::render::view::NoFrustumCulling,
         TerritoryLineMesh,
-        crate::m87_sheets::LiesOnGround,
+        crate::ground_sheets::LiesOnGround,
         // Leaves with the map, like the fog sheet.
         crate::MapScopedEntity,
         // Shell craters re-seat the lines on the dug ground, like the decals.
@@ -1351,7 +1351,7 @@ fn occluder_hash(buildings: &[Disc], smoke: &[Disc], hedges: u64) -> u64 {
 #[cfg(test)]
 /// `team`'s static ground sight sources as `(x, z, radius)`: its living base buildings,
 /// the points it owns and its finished caches and emplacements, with the retail radii of
-/// `poz2_sim::m35` (`HQ_VISION_M`, `BUILDING_VISION_M`, `POINT_VISION_M`,
+/// `poz2_sim::combat::team_weapon_crews` (`HQ_VISION_M`, `BUILDING_VISION_M`, `POINT_VISION_M`,
 /// `CACHE_VISION_M`, `EMPLACEMENT_VISION_M`, `MORTAR_EMPLACEMENT_VISION_M`). These are
 /// exactly the ground circles `SimWorld::static_vision_reaches` tests (Milestone 35).
 pub(crate) fn static_ground_sight_sources(world: &SimWorld, team: u8) -> Vec<(f32, f32, f32)> {
@@ -1369,7 +1369,7 @@ pub(crate) fn static_ground_sight_sources(world: &SimWorld, team: u8) -> Vec<(f3
         .field_defenses
         .iter()
         .filter(|d| d.team == team && !d.destroyed && d.build_progress >= 0.999)
-        .filter_map(|d| poz2_sim::m69::defense_vision_m(d).map(|r| (d.x, d.z, r)));
+        .filter_map(|d| poz2_sim::base::bunker_upgrades::defense_vision_m(d).map(|r| (d.x, d.z, r)));
     buildings.chain(points).chain(defenses).collect()
 }
 
@@ -4916,7 +4916,7 @@ pub(crate) mod tests {
     }
 
     /// M35 (JD: "with fog of war revealed, I should be able to see any enemy unit there"):
-    /// the shroud's static circles are the sim's own `poz2_sim::m35` radii, and every
+    /// the shroud's static circles are the sim's own `poz2_sim::combat::team_weapon_crews` radii, and every
     /// point the shroud opens around a base building the sim sees too.
     #[test]
     fn m35_static_sight_uses_the_sims_radii_and_agrees_with_it() {
@@ -4930,7 +4930,7 @@ pub(crate) mod tests {
             .expect("team 0 HQ");
         let sources = static_ground_sight_sources(&world, 0);
         assert!(sources.contains(&(hq.x, hq.z, poz2_sim::HQ_VISION_M)), "{sources:?}");
-        assert_eq!(poz2_sim::m35::building_vision_m(poz2_sim::BuildingKind::Barracks), poz2_sim::BUILDING_VISION_M);
+        assert_eq!(poz2_sim::visibility::static_vision::building_vision_m(poz2_sim::BuildingKind::Barracks), poz2_sim::BUILDING_VISION_M);
         // An owned point opens exactly the sim's 5 m.
         world.points.push(poz2_sim::CapturePoint {
             id: 900,
@@ -5259,8 +5259,8 @@ pub(crate) mod tests {
         world.m26.focused_sight.insert(id);
         let sq = world.squads[&id].clone();
         let cone = squad_sight_cone(&world, &sq, squad_sight_origin(&world, &sq).2).expect("cone");
-        assert!((cone.half - poz2_sim::m26::FOCUSED_SIGHT_HALF_ANGLE_RAD).abs() < 1e-6);
-        assert!((cone.inner - poz2_sim::m26::FOCUSED_SIGHT_INNER_RADIUS_M).abs() < 1e-6);
+        assert!((cone.half - poz2_sim::combat::aim_and_sight_buffs::FOCUSED_SIGHT_HALF_ANGLE_RAD).abs() < 1e-6);
+        assert!((cone.inner - poz2_sim::combat::aim_and_sight_buffs::FOCUSED_SIGHT_INNER_RADIUS_M).abs() < 1e-6);
 
         let mut fog = blank_fog(256.0, 256.0, 256, 256);
         rebuild_targets(&mut fog, &world, 0);

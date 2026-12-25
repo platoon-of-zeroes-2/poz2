@@ -1,0 +1,221 @@
+//! Turning hulls and guns, automatic reverse and the arcs weapons bear in.
+//!
+//! * **Casemates (BUG-449).** A turretless gun fires only once its barrel lies inside the
+//!   retail `fire_cone_angle` (5°) of the target, and the barrel never leaves the hull's
+//!   `tracking/normal` arc.
+//!
+//! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
+
+use crate::{dist_sq, *, OrderKind, Squad};
+
+/// Infantry walking under an order fire only inside a forward ±45° cone (never to the
+/// sides or behind); standing still they keep the ±43° aim arc and turn to face targets.
+pub const MOVING_FIRE_HALF_ARC_RAD: f32 = std::f32::consts::FRAC_PI_4;
+pub const STANDING_FIRE_HALF_ARC_RAD: f32 = 0.75;
+/// A tank's coaxial MG fires only within ±6° of the turret, a hull MG within ±18° of the hull.
+pub const COAX_MG_HALF_ARC_RAD: f32 = 0.105;
+pub const HULL_MG_HALF_ARC_RAD: f32 = 0.314;
+
+/// The yaw step a vehicle hull may turn this tick toward `target` (never a snap).
+pub fn turn_toward(current: f32, target: f32, rate_rad_per_sec: f32) -> f32 {
+    let max_step = rate_rad_per_sec.max(0.05) * SIM_DT;
+    let delta = wrap_angle(target - current);
+    wrap_angle(current + delta.clamp(-max_step, max_step))
+}
+
+/// Exact auto-reverse rule of [`SimWorld::step_vehicle_travel`]: a tracked vehicle given a
+/// plain move to a point within 22 m that lies within 65° of straight behind it backs up
+/// instead of turning around. Wheeled vehicles turn for anything but a couple of metres.
+pub fn vehicle_will_auto_reverse(sq: &Squad, dest_x: f32, dest_z: f32) -> bool {
+    sq.role.is_vehicle() && auto_reverse_rule(sq, dest_x, dest_z)
+}
+
+/// The rule itself, shared with the movement code: final point within
+/// [`AUTO_REVERSE_MAX_DIST_M`] ([`CAR_BACKS_UP_M`] for a car) and within
+/// [`AUTO_REVERSE_REAR_HALF_ARC_RAD`] of dead astern.
+pub(crate) fn auto_reverse_rule(sq: &Squad, fx: f32, fz: f32) -> bool {
+    let (fdx, fdz) = (fx - sq.x, fz - sq.z);
+    let final_dist = (fdx * fdx + fdz * fdz).sqrt();
+    let rear_delta = wrap_angle(fdx.atan2(fdz) - wrap_angle(sq.facing_yaw + std::f32::consts::PI));
+    final_dist <= backs_up_m(sq) && rear_delta.abs() < AUTO_REVERSE_REAR_HALF_ARC_RAD
+}
+
+/// Auto-reverse: how far behind it (m) `sq` backs up to a place instead of turning round.
+pub(crate) fn backs_up_m(sq: &Squad) -> f32 {
+    if sq.uses_wheeled_drive() {
+        CAR_BACKS_UP_M
+    } else {
+        AUTO_REVERSE_MAX_DIST_M
+    }
+}
+
+/// Auto-reverse: the farthest order (m) a tracked vehicle backs up to.
+pub const AUTO_REVERSE_MAX_DIST_M: f32 = 22.0;
+/// ... and a car, which has no room to turn round there (BUG-585, M85: it was put there).
+pub const CAR_BACKS_UP_M: f32 = 2.5;
+/// Auto-reverse: half arc (rad, 65°) behind the hull an order must fall inside.
+pub const AUTO_REVERSE_REAR_HALF_ARC_RAD: f32 = 65.0 * std::f32::consts::PI / 180.0;
+
+/// Casemate vehicles: the half arc (rad) their main gun traverses either side of the hull.
+/// Retail `weapon_bag/tracking/normal/max_left`/`max_right` of each main gun
+/// ([`crate::vehicle_arcs`]): the casemates, and every car and half-track whose gun looks
+/// over the bonnet (Kubelwagen 30°, M3A1, M5 and Sd.Kfz. 250/251 35°).
+pub fn vehicle_casemate_half_arc_rad(sq: &Squad) -> Option<f32> {
+    if !sq.role.is_vehicle() {
+        return None;
+    }
+    crate::vehicle_arcs::main_gun_half_arc_deg(sq).map(f32::to_radians)
+}
+
+/// Whether the squad has a coaxial machine gun on its turret (tanks) as opposed to a bow
+/// (hull) machine gun only (casemate vehicles with an MG).
+pub fn vehicle_mg_is_hull(sq: &Squad) -> bool {
+    vehicle_casemate_half_arc_rad(sq).is_some()
+}
+
+/// Whether the target bearing `yaw_to_target` is inside a tank MG's arc: coaxial ±6° of
+/// the turret, hull ±18° of the hull.
+pub fn tank_mg_can_bear(sq: &Squad, yaw_to_target: f32) -> bool {
+    let coax_ok = wrap_angle(yaw_to_target - sq.turret_yaw).abs() <= COAX_MG_HALF_ARC_RAD;
+    let hull_ok = wrap_angle(yaw_to_target - sq.facing_yaw).abs() <= HULL_MG_HALF_ARC_RAD;
+    if vehicle_mg_is_hull(sq) {
+        hull_ok
+    } else {
+        coax_ok || hull_ok
+    }
+}
+
+/// Aim half arc (rad) an infantry squad fires inside: wider while walking under an order.
+pub fn infantry_fire_half_arc(sq: &Squad) -> f32 {
+    let moving = sq.target_pos.is_some() || !sq.waypoints.is_empty();
+    if moving && !sq.retreating && !sq.weapon.disable_moving_firing {
+        MOVING_FIRE_HALF_ARC_RAD
+    } else {
+        STANDING_FIRE_HALF_ARC_RAD
+    }
+}
+
+// ------------------------------------------------------------------ aiming
+
+/// Turn `sq` toward bearing `yaw`: a vehicle hull at its retail rotation rate (never a
+/// snap), anything else at once.
+pub(crate) fn face_or_turn(sq: &mut Squad, yaw: f32) {
+    if sq.role.is_vehicle() {
+        sq.facing_yaw = turn_toward(sq.facing_yaw, yaw, sq.rotation_rate_rad);
+        if let Some(half) = vehicle_casemate_half_arc_rad(sq) {
+            let rel = wrap_angle(sq.turret_yaw - sq.facing_yaw).clamp(-half, half);
+            sq.turret_yaw = wrap_angle(sq.facing_yaw + rel);
+        }
+    } else {
+        sq.facing_yaw = yaw;
+    }
+}
+
+/// Lay a vehicle's main gun on bearing `yaw`; returns whether it is on target (±12.5°).
+/// Turreted vehicles traverse the turret. Casemate vehicles traverse the gun only inside
+/// [`vehicle_casemate_half_arc_rad`] and, standing still, pivot the hull at its rotation
+/// rate until the target is inside that arc.
+pub(crate) fn aim_vehicle_gun(sq: &mut Squad, yaw: f32) -> bool {
+    let traverse = sq.turret_traverse_rad_per_sec();
+    if let Some(half) = vehicle_casemate_half_arc_rad(sq) {
+        let rel = wrap_angle(yaw - sq.facing_yaw);
+        if rel.abs() > half && sq.target_pos.is_none() && sq.waypoints.is_empty() {
+            sq.facing_yaw = turn_toward(sq.facing_yaw, yaw, sq.rotation_rate_rad);
+        }
+        let want_rel = wrap_angle(yaw - sq.facing_yaw).clamp(-half, half);
+        let want = wrap_angle(sq.facing_yaw + want_rel);
+        let turret = turn_toward(sq.turret_yaw, want, traverse);
+        let tr = wrap_angle(turret - sq.facing_yaw).clamp(-half, half);
+        sq.turret_yaw = wrap_angle(sq.facing_yaw + tr);
+        // BUG-449 (M79): a casemate fires only with the target inside its gun's retail
+        // `fire_cone_angle` (5°), never sideways out of the hull: the old 12.6° tolerance let
+        // a 15° casemate shoot 27° off its nose.
+        wrap_angle(yaw - sq.turret_yaw).abs() <= crate::vehicles::vehicle_facing::casemate_fire_cone_rad()
+    } else {
+        let delta = wrap_angle(yaw - sq.turret_yaw);
+        let max_trav = traverse * SIM_DT;
+        sq.turret_yaw = wrap_angle(sq.turret_yaw + delta.clamp(-max_trav, max_trav));
+        delta.abs() <= 0.22
+    }
+}
+
+impl SimWorld {
+    /// Free Fire AT gun: an enemy base building, finished field defense (mines excluded) or
+    /// base module it can see and reach.
+    pub(crate) fn at_gun_structure_in_reach(&self, sq: &Squad, range: f32) -> bool {
+        let r2 = range * range;
+        let ok = |x: f32, z: f32| {
+            dist_sq(sq.x, sq.z, x, z) <= r2
+                && !self.line_blocked_by_smoke(sq.x, sq.z, x, z)
+                && !self.hedgerow_blocks_direct_fire(sq, x, z)
+                && self.is_point_visible_to_team(sq.team, x, z)
+        };
+        self.buildings
+            .iter()
+            .any(|b| b.team != sq.team && b.hp > 0.0 && ok(b.x, b.z))
+            || self.field_defenses.iter().any(|d| {
+                !d.destroyed
+                    && d.team != sq.team
+                    && d.build_progress >= 0.999
+                    && !d.kind.is_mine()
+                    // Milestone 47: neutral sandbags, wire and tank traps are no target.
+                    && !crate::combat::defense_targeting::is_neutral_defense(d, d.kind == FieldDefenseKind::SlitTrench)
+                    && ok(d.x, d.z)
+            })
+            || self
+                .nearest_enemy_base_module(sq.team, sq.x, sq.z, range)
+                .is_some_and(|(_, _, mx, mz)| ok(mx, mz))
+    }
+}
+
+/// Whether a tracked vehicle on a plain move drives this leg in reverse. Milestone 49: the
+/// auto-reverse rule ([`crate::vehicles::vehicle_facing::auto_reverse_rule`]) is decided once per goal and then
+/// held, so a short move behind the hull stays in reverse gear all the way. Re-testing it
+/// every tick flipped it off whenever the goal drifted out of the 65 deg rear arc (a detour
+/// waypoint, or the last metre beside the goal) and the hull spun 180 deg on the spot.
+///
+/// Milestone 85 (BUG-597): forward gear is held as well. A tank that had turned round to take
+/// its way past a house found its goal within 22 m behind it half-way, went into reverse and
+/// turned back to where it had come from, and so on. And only a way that begins behind it
+/// (`to`, its next point) is driven backwards.
+pub(crate) fn latched_auto_reverse(sq: &mut Squad, to: (f32, f32), goal: (f32, f32)) -> bool {
+    const SAME_GOAL_M: f32 = 2.0;
+    let (fx, fz) = goal;
+    let same = |held: Option<(f32, f32)>| {
+        held.is_some_and(|(x, z)| dist_sq(x, z, fx, fz) <= SAME_GOAL_M * SAME_GOAL_M)
+    };
+    if same(sq.reverse_latch)
+        && dist_sq(sq.x, sq.z, fx, fz) <= (crate::vehicles::vehicle_facing::AUTO_REVERSE_MAX_DIST_M + 4.0).powi(2)
+    {
+        return true;
+    }
+    sq.reverse_latch = None;
+    if same(sq.nav_progress.forward) {
+        return false;
+    }
+    let (s, c) = sq.facing_yaw.sin_cos();
+    let begins_behind = (to.0 - sq.x) * s + (to.1 - sq.z) * c < 0.0;
+    if begins_behind && crate::vehicles::vehicle_facing::auto_reverse_rule(sq, fx, fz) {
+        sq.nav_progress.forward = None;
+        sq.reverse_latch = Some(goal);
+        return true;
+    }
+    sq.nav_progress.forward = Some(goal);
+    false
+}
+
+/// Whether a vehicle drives backwards right now: an explicit reverse order, or a plain move
+/// it latched into reverse ([`latched_auto_reverse`]). Its lane (crush, sidestep, yielding)
+/// is then behind the hull.
+pub(crate) fn drives_reversed(s: &Squad) -> bool {
+    matches!(s.order, OrderKind::ReverseMove { .. })
+        || (s.role.is_vehicle() && s.reverse_latch.is_some())
+}
+
+/// BUG-449: retail `weapon_bag/fire_cone_angle` (deg) of every casemate main gun.
+pub const CASEMATE_FIRE_CONE_DEG: f32 = 5.0;
+
+/// BUG-449: half the fire cone (rad) inside which a casemate gun may fire.
+pub fn casemate_fire_cone_rad() -> f32 {
+    CASEMATE_FIRE_CONE_DEG.to_radians()
+}

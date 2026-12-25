@@ -93,7 +93,7 @@ impl SimWorld {
     /// whichever single step is open.
     ///
     /// Milestone 85 (BUG-586): men on foot were moved like this too, the whole squad as one
-    /// block. They make way themselves now (`m85_lanes`).
+    /// block. They make way themselves now (`giving_way`).
     pub(crate) fn step_light_vehicle_sidestep(&mut self) {
         // (vehicle id, team, crusher, x, z, drive dir x, drive dir z, speed)
         #[allow(
@@ -112,7 +112,7 @@ impl SimWorld {
                     && !s.wheels_spinning()
             })
             .map(|s| {
-                let yaw = if crate::m49::drives_reversed(s) {
+                let yaw = if crate::vehicles::vehicle_facing::drives_reversed(s) {
                     wrap_angle(s.facing_yaw + std::f32::consts::PI)
                 } else {
                     s.facing_yaw

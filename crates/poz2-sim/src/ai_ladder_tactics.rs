@@ -3,10 +3,10 @@
 //! come after it.
 
 use crate::ai_ladder::{AiM86, Card, Hold, Rule, SEC, SeenWork};
-use crate::ai_m60::{clear_orders, retreats};
-use crate::ai_m80::{fights_on_foot, own};
-use crate::ai_m85::{AiM85, foe_strength, strength};
-use crate::m68b::SeenEnemy;
+use crate::ai_snares_and_mines::{clear_orders, retreats};
+use crate::ai_capture_discipline::{fights_on_foot, own};
+use crate::ai_objectives::{foe_strength, strength, AiM85};
+use crate::ai_observed_enemies::SeenEnemy;
 use crate::squad_kits::{AbilityArchetype as A, AbilityTargetMode as Aim};
 use crate::{
     FieldDefenseKind, ObservedEnemy, ObservedSquad, OrderKind, PlayerObservation, PointKind,
@@ -228,7 +228,7 @@ impl AiM86 {
             // the squad now.
             let shoots = matches!(sq.order, OrderKind::AttackGround { .. });
             let ordered = (d.cmds.iter())
-                .map(crate::ai_m60::inner)
+                .map(crate::ai_snares_and_mines::inner)
                 .any(|c| c.squad_id() == Some(id) && c.replaces_squad_order());
             if sq.retreating || !shoots {
                 over.push(id);
@@ -1047,13 +1047,17 @@ impl AiM86 {
             } else {
                 25.0
             };
+            // The shot that stops what a light gun hunts comes before a rack.
+            let stops = c.kind == A::SpecialRoundsAntiTank
+                && self.armor.is_hunting(sq.id)
+                && c.munitions <= obs.resources.munitions;
             if !self.has(rule)
                 || sq.retreating
                 || retreats(d.cmds, sq.id)
                 // A full reload in the middle of a fight silences the gun: ten a match cost
                 // level 20 two points of the rubric.
                 || c.stem.starts_with("force_reload")
-                || c.munitions + spare > d.munitions && c.munitions > 0.0
+                || c.munitions + spare > d.munitions && c.munitions > 0.0 && !stops
                 || !self.ready(rule, sq.id, obs.tick, 6)
             {
                 continue;
@@ -1110,6 +1114,10 @@ impl AiM86 {
                             })
                             .count()
                     };
+                    // A light gun shoots the tracks of what it hunts, guns behind it or not.
+                    let hunts = |e: &SeenEnemy| {
+                        c.kind == A::SpecialRoundsAntiTank && self.armor.hunts(sq.id, e.squad_id)
+                    };
                     near(c.reach, true)
                         .filter(|e| {
                             armoured(e.role)
@@ -1119,6 +1127,7 @@ impl AiM86 {
                                     } else {
                                         1
                                     }
+                                || hunts(e)
                         })
                         .map(|e| press(&c, (e.x, e.z), Some(e.squad_id), None))
                 }

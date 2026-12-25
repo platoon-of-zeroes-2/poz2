@@ -454,7 +454,7 @@ pub(crate) mod tests {
     use poz2_vfs::Vfs;
 
     use super::*;
-    use crate::m85_pictures::Stage;
+    use crate::test_pictures::Stage;
     use crate::units::{PreloadedUnitArt, UnitArtKind, UnitRenderLibrary};
 
     /// Four steps of a bank, one metre wide each: all ground, half, and twice the structure.

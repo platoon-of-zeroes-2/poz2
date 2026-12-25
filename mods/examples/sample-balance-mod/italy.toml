@@ -1,0 +1,47 @@
+# A new squad: `base` makes it a copy of an existing one, the rest of the entry changes the
+# copy. It starts from the base as this mod leaves it.
+[squads.italy_bersaglieri_mp]
+base = "german_grenadier"
+display_name = "Bersaglieri"
+help_text = "Fast light infantry. Strong on the move, weak in a long firefight."
+brief_text = "Light infantry"
+cost_mp = 230
+models = 5
+hp_per_model = "-10%"
+speed = "+8%"
+
+[squads.italy_bersaglieri_mp.weapon]
+moving_accuracy = "+20%"
+range = "-5%"
+
+[squads.italy_guastatori_mp]
+base = "german_pioneer"
+display_name = "Guastatori"
+brief_text = "Engineers"
+build_time_secs = "-10%"
+
+# A custom faction. `base_faction` lends it the tech tree, buildings and art.
+[factions.italy]
+display_name = "Regio Esercito"
+description = "Example army: light infantry with borrowed support weapons."
+side = "axis"
+base_faction = "german"
+starting_engineer = "italy_guastatori_mp"
+
+[[factions.italy.roster]]
+squad = "italy_guastatori_mp"
+building = "hq"
+
+[[factions.italy.roster]]
+squad = "italy_bersaglieri_mp"
+building = "barracks"
+
+[[factions.italy.roster]]
+squad = "german_mg42"
+building = "barracks"
+
+[[factions.italy.commanders]]
+id = "italy_artillery_corps"
+display_name = "Corps Artillery"
+description = "Guns first."
+abilities = ["SectorArtillery", "ReconPlane"]

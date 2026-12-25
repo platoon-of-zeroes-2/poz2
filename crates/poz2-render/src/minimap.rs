@@ -11,6 +11,7 @@ use poz2_sim::{BuildingKind, PointId, PointKind, SimCommand, SimWorld, SquadId, 
 
 use crate::audio::GameSfx;
 use crate::camera::RtsCamera;
+use crate::hud_scale::FollowsMinimap;
 use crate::input::PlayerControlState;
 use crate::{FogPov, SimResource, set_neq};
 
@@ -652,14 +653,17 @@ pub fn spawn_minimap_and_tacmap(
 ) {
     // 1. Flush Bottom-Left Authentic CoH2 Circular Steel Minimap Bezel (232x220px)
     commands
-        .spawn(Node {
-            position_type: PositionType::Absolute,
-            bottom: Val::Px(0.0),
-            left: Val::Px(0.0),
-            width: Val::Px(232.0),
-            height: Val::Px(220.0),
-            ..default()
-        })
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                bottom: Val::Px(0.0),
+                left: Val::Px(0.0),
+                width: Val::Px(232.0),
+                height: Val::Px(220.0),
+                ..default()
+            },
+            FollowsMinimap::Grows,
+        ))
         .with_children(|root| {
             // Original CoH2 circular steel bezel backing underneath the live minimap
             // (`MiniMap_Minimap_Background` is an opaque plate in coh2ui.gfx, so drawing it
@@ -675,6 +679,7 @@ pub fn spawn_minimap_and_tacmap(
                         height: Val::Px(220.0),
                         ..default()
                     },
+                    FollowsMinimap::Grows,
                     PickingBehavior::IGNORE,
                 ));
             } else {
@@ -689,6 +694,7 @@ pub fn spawn_minimap_and_tacmap(
                     },
                     BackgroundColor(Color::srgba(0.08, 0.10, 0.12, 0.96)),
                     BorderRadius::all(Val::Percent(50.0)),
+                    FollowsMinimap::Grows,
                 ));
             }
 
@@ -705,6 +711,7 @@ pub fn spawn_minimap_and_tacmap(
                     ..default()
                 },
                 MinimapInteractive,
+                FollowsMinimap::Grows,
                 RelativeCursorPosition::default(),
             ))
             .with_child((
@@ -729,6 +736,7 @@ pub fn spawn_minimap_and_tacmap(
                         height: Val::Px(220.0),
                         ..default()
                     },
+                    FollowsMinimap::Grows,
                     PickingBehavior::IGNORE,
                 ));
             }
@@ -831,7 +839,7 @@ pub fn spawn_minimap_and_tacmap(
                 BackgroundColor(Color::srgb(0.05, 0.06, 0.08)),
                 MinimapInteractive,
                 TacticalMapSurface,
-                crate::m71_ui_chrome::NoChrome,
+                crate::ui_chrome::NoChrome,
                 RelativeCursorPosition::default(),
             ))
             .with_child((
@@ -872,6 +880,46 @@ struct Scene<'a> {
     /// Marching offset of the cutoff dashes, in bezel texels.
     dash_phase: usize,
     camera: Option<[(f32, f32); 4]>,
+    /// Unseen enemy infantry a Kubelwagen in Detection Mode hears ([`radar_blips`]).
+    blips: &'a [(f32, f32)],
+    /// Pulse of those blips, 0..1 from one sweep to the next.
+    sweep: f32,
+}
+
+/// Seconds between two pulses of a radar blip.
+const BLIP_SWEEP_SECS: f32 = 1.1;
+/// Radar amber-red: neither the red of an enemy in sight nor the orange of a fire fight.
+const BLIP_RGB: [u8; 3] = [255, 84, 40];
+
+/// Where the Vet 1 Kubelwagens of `player` in Detection Mode report enemy infantry that he
+/// cannot see. Those in sight have their own dot already. Only he gets the reports, not his
+/// allies, as in the simulation.
+fn radar_blips(world: &SimWorld, player: poz2_sim::PlayerId, visible_ids: &HashSet<u32>) -> Vec<(f32, f32)> {
+    let contacts = world.minimap_contacts(player);
+    if contacts.is_empty() {
+        return Vec::new();
+    }
+    let seen: HashSet<(u32, u32)> =
+        visible_ids.iter().filter_map(|id| world.squads.get(id)).map(|s| (s.x.to_bits(), s.z.to_bits())).collect();
+    contacts.iter().filter(|c| !seen.contains(&(c.x.to_bits(), c.z.to_bits()))).map(|c| (c.x, c.z)).collect()
+}
+
+/// A dot with a ring running out from it, once a sweep.
+fn draw_radar_blip(c: &mut Canvas, cx: f32, cy: f32, sweep: f32, k: f32) {
+    let t = sweep.clamp(0.0, 1.0);
+    blend_ring(c, cx, cy, (2.5 + 6.5 * t) * k, 1.3 * k, BLIP_RGB, 0.95 * (1.0 - t));
+    // The dot flares as the ring leaves it and never goes out.
+    let glow = 0.55 + 0.45 * (1.0 - t);
+    let reach = (2.6 * k).ceil() as i32;
+    let (ix, iy) = (cx.round() as i32, cy.round() as i32);
+    for dy in -reach..=reach {
+        for dx in -reach..=reach {
+            let a = (2.6 * k - ((dx * dx + dy * dy) as f32).sqrt()).clamp(0.0, 1.0);
+            if a > 0.0 {
+                c.blend(ix + dx, iy + dy, BLIP_RGB, a * glow);
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -998,6 +1046,7 @@ pub fn update_minimap_texture(
         .as_deref()
         .map(|b| b.visible_to(ping_viewer).copied().collect())
         .unwrap_or_default();
+    let blips = viewer.map_or_else(Vec::new, |team| radar_blips(&sim.world, obs_pid(team), &visible_ids));
     let scene = Scene {
         world: &sim.world,
         visible_ids: &visible_ids,
@@ -1021,6 +1070,8 @@ pub fn update_minimap_texture(
             let aspect = size.filter(|s| s.y > 0.0).map_or(16.0 / 9.0, |s| s.x / s.y);
             camera_view_trapezoid(rts, aspect)
         }),
+        blips: &blips,
+        sweep: (elapsed / BLIP_SWEEP_SECS).fract(),
     };
 
     let mm = &mut *mm;
@@ -1061,7 +1112,7 @@ fn draw_scene(c: &mut Canvas, layout: &MapLayout, scene: &Scene) {
 
     // 2. Capture-point icons.
     for pt in &world.points {
-        let pt = &crate::m87_points::point_as_seen(world, pt, scene.viewer);
+        let pt = &crate::capture_visibility::point_as_seen(world, pt, scene.viewer);
         let (cx, cy) = to_px(pt.x, pt.z);
         // The capture circle is always drawn at its true 9.6 m radius (never smaller
         // than the icon), dark-edged so it reads over any wash or cut-off hatch.
@@ -1131,7 +1182,7 @@ fn draw_scene(c: &mut Canvas, layout: &MapLayout, scene: &Scene) {
     }
 
     // 3. Parachuting / landed supply-drop crates, as far as the viewer sees them.
-    for crate_ in crate::m85_drops::crates_seen(world, scene.viewer) {
+    for crate_ in crate::air_drops::crates_seen(world, scene.viewer) {
         let (cx, cy) = to_px(crate_.x, crate_.z);
         draw_rect(
             c,
@@ -1202,6 +1253,12 @@ fn draw_scene(c: &mut Canvas, layout: &MapLayout, scene: &Scene) {
             };
             draw_ring(c, cx, cy, ring_r, line, ring_col);
         }
+    }
+
+    // 5a. Enemy infantry a Kubelwagen hears but nobody sees.
+    for &(x, z) in scene.blips {
+        let (cx, cy) = layout.world_to_px(x, z);
+        draw_radar_blip(c, cx, cy, scene.sweep, k);
     }
 
     // 5b. Pulsing red "squad under attack" rings over friendly squads taking fire.
@@ -2560,7 +2617,7 @@ impl SectorTone {
 fn sector_styles(world: &SimWorld, present: &[u8], viewer: Option<u8>) -> [SectorStyle; 256] {
     let mut style = [SectorStyle::default(); 256];
     for pt in &world.points {
-        let pt = &crate::m87_points::point_as_seen(world, pt, viewer);
+        let pt = &crate::capture_visibility::point_as_seen(world, pt, viewer);
         let id = pt.sector_id as usize;
         if id == 0 {
             continue;
@@ -5002,5 +5059,46 @@ mod m60_lane_c_minimap_tests {
             }
         );
         assert_eq!(out[3], SimCommand::Capture { squad_id: 4, point_id: 9 });
+    }
+}
+
+#[cfg(test)]
+mod radar_blip_tests {
+    use super::*;
+    use poz2_sim::Faction;
+
+    /// A Vet 1 Kubelwagen in Detection Mode puts unseen enemy infantry within 80 m on its
+    /// owner's minimap, and nobody else's; a squad in sight keeps its ordinary dot.
+    #[test]
+    fn a_detecting_kubelwagen_draws_blips_for_its_owner_only() {
+        let mut w = crate::input::milestone22_lane_a_input_tests::flat_world(Faction::Okw, Faction::UsForces);
+        w.squads.clear();
+        let bp = w.stats.roster_blueprint(poz2_sim::roster_unit("kubelwagen_squad_mp").unwrap());
+        let car = w.spawn_blueprint(0, bp).expect("kubelwagen");
+        let mut foe = |x: f32| {
+            let id = w.spawn_squad(1, poz2_sim::SquadRole::LineInfantry).expect("infantry");
+            let s = w.squads.get_mut(&id).unwrap();
+            (s.x, s.z) = (x, 0.0);
+            id
+        };
+        let (near, far) = (foe(60.0), foe(95.0));
+        {
+            let k = w.squads.get_mut(&car).unwrap();
+            (k.x, k.z, k.vet_level) = (0.0, 0.0, 1);
+        }
+        let nobody = HashSet::new();
+        assert!(radar_blips(&w, 0, &nobody).is_empty(), "the mode is off");
+        w.apply_commands(0, &[SimCommand::ToggleVehicleDetection { squad_id: car }]);
+        assert_eq!(radar_blips(&w, 0, &nobody), [(60.0, 0.0)], "80 m, not {far}'s 95");
+        assert!(radar_blips(&w, 0, &HashSet::from([near])).is_empty(), "in sight: its own dot");
+        assert!(radar_blips(&w, 1, &nobody).is_empty());
+        // The ring runs out from the dot over a sweep.
+        let lit = |sweep: f32| {
+            let mut buf = vec![0u8; 64 * 64 * 4];
+            draw_radar_blip(&mut Canvas { buf: &mut buf, size: 64 }, 32.0, 32.0, sweep, 1.0);
+            buf
+        };
+        let (early, late) = (lit(0.1), lit(0.7));
+        assert!(early != late && early.iter().any(|v| *v > 100) && late.iter().any(|v| *v > 100));
     }
 }

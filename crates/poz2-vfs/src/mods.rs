@@ -307,6 +307,18 @@ impl ModRegistry {
         Self { mods }
     }
 
+    /// Discover native mod packs (`poz2-mod.toml` / `poz2-mod.json`) in
+    /// [`native_mods_dir`] and, when given, a workspace `mods/` folder.
+    ///
+    /// Packs are separate from [`ModRegistry::mods`]: they change the simulation, so nothing
+    /// is active until a load order names it
+    /// ([`ModPackDiscovery::load_order`](crate::ModPackDiscovery::load_order)).
+    pub fn discover_native_packs(workspace_mods: Option<&Path>) -> crate::ModPackDiscovery {
+        let native = native_mods_dir();
+        let roots = std::iter::once(native.as_path()).chain(workspace_mods);
+        crate::ModPackDiscovery::scan(roots)
+    }
+
     /// Enabled mods, highest priority first (registry order, filtered).
     pub fn enabled(&self) -> impl Iterator<Item = &ModRecord> {
         self.mods.iter().filter(|record| record.manifest.enabled)

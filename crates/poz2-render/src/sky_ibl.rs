@@ -132,7 +132,7 @@ pub const SKY_DOME_WARTIME_TINT: [f32; 3] = [0.88, 0.90, 0.94];
 pub const SHADE_LUX_PER_NIT: f32 = std::f32::consts::PI;
 /// Sun shadow depth bias (world units) under a sun overhead...
 ///
-/// M86: measured on drawn pictures (`m86_light_tests.rs`). It moves the test toward the sun,
+/// M86: measured on drawn pictures (`light_tests.rs`). It moves the test toward the sun,
 /// along the shadow's own ray, so unlike the normal bias it takes nothing off a shadow's
 /// length; at these few centimetres it opens no gap at the foot of things either. Twice what
 /// it was, so that the normal bias could come down.
