@@ -31,7 +31,7 @@
 //! is 15 m long and was one disc of 4 m, and through the US Forces posts until their officer
 //! was called, though those stand from the start.
 
-use crate::m22::BaseModuleKind;
+use crate::m22::{BaseModule, BaseModuleKind, BaseModuleState};
 use crate::{
     BuildingKind, Faction, PlacedBuilding, PlayerId, SimWorld, building_obstacle_radius,
     formation::rotate_local, m85_base::DOOR_PLAY_M, wrap_angle,
@@ -126,11 +126,74 @@ impl SimWorld {
 
     /// BUG-524: the US Forces posts whose officer has not been called yet. They stand from the
     /// start (retail `physical_state` `inactive`), so nobody walks through them.
+    ///
+    /// BUG-632 (M86): nor through a British post that raises itself, or a weapon rack of either
+    /// army from the moment it is bought.
     pub(crate) fn m85_standing_posts(&self) -> impl Iterator<Item = (f32, f32, f32)> + '_ {
-        self.base_modules
+        let posts = self
+            .base_modules
             .iter()
             .filter(|m| m.building_id.is_none() && m.kind.faction() == Faction::UsForces)
-            .filter_map(|m| Some((m.x, m.z, building_obstacle_radius(m.kind.building()?))))
+            .filter_map(|m| Some((m.x, m.z, building_obstacle_radius(m.kind.building()?))));
+        let raised = self
+            .base_modules
+            .iter()
+            .filter(|m| Self::m86_module_raised(m))
+            .flat_map(|m| self.m86_module_discs(m));
+        posts.chain(raised)
+    }
+
+    /// BUG-632: whether `m` is under way or stands as nothing but a base module: a post that
+    /// is a building of its own is solid as that, a US Forces post from the start.
+    fn m86_module_raised(m: &BaseModule) -> bool {
+        m.state != BaseModuleState::Pad
+            && m.building_id.is_none()
+            && (m.kind.building().is_none() || m.kind.faction() == Faction::British)
+    }
+
+    /// The ground module `m` covers.
+    fn m86_module_discs(&self, m: &BaseModule) -> Vec<(f32, f32, f32)> {
+        match m.kind.faction() {
+            Faction::British => {
+                Self::m85_post_discs(m.kind, (m.x, m.z), self.base_front(m.owner))
+            }
+            _ => vec![(m.x, m.z, crate::m68::usf_module_radius(m.kind))],
+        }
+    }
+
+    /// BUG-632: the base modules that are solid now, for [`Self::m86_stamp_modules`].
+    pub(crate) fn m86_solid_modules(&self) -> Vec<u32> {
+        self.base_modules
+            .iter()
+            .filter(|m| Self::m86_module_raised(m))
+            .map(|m| m.id)
+            .collect()
+    }
+
+    /// BUG-632: close the ground of the modules that went up since `was`, and open that of
+    /// those cancelled or raised somewhere else.
+    pub(crate) fn m86_stamp_modules(&mut self, was: &[u32]) {
+        let now = self.m86_solid_modules();
+        if now == was {
+            return;
+        }
+        let mut stamps: Vec<((f32, f32, f32), bool)> = Vec::new();
+        for m in &self.base_modules {
+            let (before, after) = (was.contains(&m.id), now.contains(&m.id));
+            let moved = m.building_id.is_some_and(|id| {
+                self.buildings
+                    .iter()
+                    .any(|b| b.id == id && crate::dist_sq(b.x, b.z, m.x, m.z) > 0.25)
+            });
+            if after && !before {
+                stamps.extend(self.m86_module_discs(m).into_iter().map(|d| (d, true)));
+            } else if before && !after && (m.building_id.is_none() || moved) {
+                stamps.extend(self.m86_module_discs(m).into_iter().map(|d| (d, false)));
+            }
+        }
+        for ((x, z, r), shut) in stamps {
+            self.nav.set_obstacle_disc(x, z, r, shut);
+        }
     }
 
     /// The way out of `b` and how far to either side of it a squad may come out: ahead of the

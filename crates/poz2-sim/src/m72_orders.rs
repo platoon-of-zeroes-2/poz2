@@ -841,6 +841,11 @@ impl SimWorld {
         let mut done = Vec::new();
         let mut acts = std::mem::take(&mut self.m72.acts);
         let mut lost = Vec::new();
+        for a in &acts {
+            if let (Act::Trap(..), Some(by)) = (&a.act, a.by) {
+                self.m86_note_work(by, crate::m86::Work::Trap);
+            }
+        }
         acts.retain_mut(|a| {
             if let Some(by) = a.by {
                 let there = self.squads.get(&by).is_some_and(|s| {

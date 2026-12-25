@@ -43,8 +43,9 @@
 // - Slope dirt: steep banks show bare, darker earth instead of lawn.
 // - Contact grounding: terrain.rs bakes prop contact occlusion (walls, hedges,
 //   buildings, trees, road verges) into the vertex shade, and the trampled share into
-//   the blue channel's drop below the peak; the ground at a prop's foot turns to dark,
-//   churned earth.
+//   the blue channel's drop below the peak; the ground at the foot of hedges and trees
+//   and along roads turns to dark, churned earth. M87: at walls and buildings it keeps
+//   its colour, for there the change showed as a grey halo.
 //
 // Milestone 86 (surface response):
 // - The specular map's range is spread: matte texels stay matte, bright ones gloss sooner.
@@ -749,7 +750,7 @@ fn fragment(
     let slope_dirt = smoothstep(SLOPE_DIRT_START, SLOPE_DIRT_FULL, 1.0 - geo.y) * (1.0 - 0.5 * snow);
 #endif
     albedo = mix(albedo, worn_earth(albedo) * 0.82, SLOPE_DIRT_MIX * slope_dirt);
-    // Trampled ground at the foot of walls, hedges, buildings and trees: churned dark
+    // Trampled ground at the foot of hedges and trees and along roads: churned dark
     // earth (grey slush on snow), a little damper.
     if (trample > 0.001) {
         let l = luma(albedo);

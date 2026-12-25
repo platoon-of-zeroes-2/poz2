@@ -156,6 +156,67 @@ fn m85_a_man_falls_where_he_stood() {
     });
 }
 
+/// M86: a man nobody drew (his squad was out of sight, or its bodies were not built yet) falls
+/// where the simulation had him, whichever place on the list was his. The body used to be laid
+/// where the last man of the squad stood.
+#[test]
+fn m86_the_man_who_is_killed_drops_in_his_own_place_unseen_too() {
+    let jobs: Vec<Vec<usize>> = (0..6).map(|a| vec![a]).chain([vec![0, 3], vec![5, 1], vec![4, 3, 0]]).collect();
+    all_at_once(&jobs, |dead| {
+        let mut s = alone(SquadRole::LineInfantry, -10.0, 0.0);
+        s.world.remove_resource::<m85_fallen::Fallen>();
+        s.walk_to(30.0, 6.0);
+        s.roll(3.0, 60.0);
+        let id = s.id;
+        let stood: Vec<Vec2> = {
+            let sq = &s.sim().world.squads[&id];
+            assert_eq!(sq.models, 6);
+            (0..6).map(|slot| m85_walk::feet(sq, slot)).collect()
+        };
+        // From the back of the list on, so that the places of the others still hold.
+        let mut order = dead.clone();
+        order.sort_unstable_by(|a, b| b.cmp(a));
+        for &slot in &order {
+            s.kill(slot);
+        }
+        s.frame(1.0 / 60.0);
+        let mut left: Vec<Vec2> = s.bodies().iter().map(|b| b.0).collect();
+        assert_eq!(left.len(), dead.len(), "{dead:?}");
+        for &slot in dead {
+            let near = left.iter().position(|at| at.distance(stood[slot]) < 0.05);
+            let near = near.unwrap_or_else(|| panic!("nobody lies where man {slot} of {dead:?} stood: {left:?}, {stood:?}"));
+            left.swap_remove(near);
+        }
+    });
+}
+
+/// M86: and he falls as himself, seen or not: the Captain as the Captain, his men as his men.
+#[test]
+fn m86_the_body_is_that_of_the_man_who_was_killed() {
+    let Some(vfs) = crate::m85_building_textures::modded_vfs() else { return };
+    for (seen, slot) in [(true, 0), (true, 1), (false, 0), (false, 1), (false, 3)] {
+        let setup = poz2_sim::MatchSetup { seed: 86, players: vec![(0, Faction::UsForces), (1, Faction::Wehrmacht)] };
+        let mut w = SimWorld::from_map_with_setup(crate::fog::tests::flat_map(), poz2_sim::ArmyStatsDb::defaults(), &setup);
+        w.squads.clear();
+        let id = w.spawn_squad(0, SquadRole::EliteInfantry).unwrap();
+        let sq = w.squads.get_mut(&id).unwrap();
+        sq.retail_squad = "captain_squad_mp".into();
+        let own = UnitArtKind::for_squad_unit(Faction::UsForces.code(), sq);
+        let men: Vec<UnitArtKind> = (0..sq.models as usize).map(|i| member_art_kind(sq, i, own)).collect();
+        assert!(men.len() > 3 && men[0] != men[1] && men[1] != men[3], "{men:?}");
+        let mut s = Stage::live(&vfs, w, id);
+        if !seen {
+            s.world.remove_resource::<m85_fallen::Fallen>();
+        }
+        s.roll(0.5, 60.0);
+        s.kill(slot);
+        s.frame(1.0 / 60.0);
+        let dead: Vec<UnitArtKind> =
+            s.world.query::<&anim::DyingCorpseSkeleton>().iter(&s.world).map(|c| c.art_kind).collect();
+        assert_eq!(dead, [men[slot]], "man {slot} of {men:?}, seen: {seen}");
+    }
+}
+
 /// While the match is paused nobody moves, and it takes up again without a jolt. A replay at
 /// four times the speed is as smooth as one at normal speed.
 #[test]

@@ -39,6 +39,8 @@ pub struct TacticalAiController {
     /// `(squad id, ability kind, sim tick)` so grenades are not re-issued every decision.
     ability_used: Vec<(u32, u8, u64)>,
     commander_selected: bool,
+    /// Tick it last asked for a commander.
+    commander_asked: u64,
     /// The AI has set its options: its squads close in on attack targets
     /// ([`crate::m75::AttackStance::SmartCloseIn`], BUG-414; players keep the retail Classic)
     /// and climb low walls on their own (BUG-560).
@@ -112,6 +114,8 @@ pub struct TacticalAiController {
     m80: crate::ai_m80::AiM80,
     /// Milestone 85 (BUG-527 ..): errands, and the ground as this think sees it.
     pub(crate) m85: crate::ai_m85::AiM85,
+    /// Milestone 86: the rule book of the level, and what its rules remember.
+    pub m86: crate::ai_ladder::AiM86,
 }
 
 /// The Milestone 45 name for the tactical AI: one controller, levels 1 to 20.
@@ -160,6 +164,7 @@ impl TacticalAiController {
             cover_cache: None,
             ability_used: Vec::new(),
             commander_selected: false,
+            commander_asked: 0,
             options_set: false,
             last_elite_try: 0,
             last_strike_try: 0,
@@ -200,6 +205,7 @@ impl TacticalAiController {
             elite: None,
             strategy_seed: None,
             m85: crate::ai_m85::AiM85::default(),
+            m86: crate::ai_ladder::AiM86::default(),
         }
     }
 
@@ -231,6 +237,8 @@ impl TacticalAiController {
             InfluenceMap::new(self.skill.threat_memory_ticks, self.skill.full_influence);
         self.elite = ai_elite::EliteTuning::for_level(self.level.get())
             .map(|tuning| ai_elite::EliteBrain::new(tuning, self.strategy_seed));
+        self.m86.rules = crate::ai_ladder::RuleSet::for_level(self.level.get());
+        self.m86.level = self.level.get();
     }
 
     pub fn level(&self) -> AiLevel {
@@ -562,6 +570,10 @@ impl PlayerController for TacticalAiController {
             None
         };
         self.own_cutoff = own_cutoff_target(obs, &self.lanes);
+        self.m86.survey(obs);
+        self.m85.gone = self.m86.gone_home();
+        self.m85.clock = self.m86.clock(obs);
+        self.m85.officers = self.m86.has(crate::ai_ladder::Rule::Officers);
         self.m85.survey(obs);
         self.base_heal_watch.retain(|w| {
             obs.own_squads.iter().any(|s| {
@@ -580,6 +592,14 @@ impl PlayerController for TacticalAiController {
             cmds.push(SimCommand::SetAutoVault { enabled: true });
             self.options_set = true;
         }
+        // BUG-631: what it brings is on the card from the next think on. A commander picked in
+        // this one came from the loadout before, and the sim refused it.
+        let mut packing = false;
+        if self.archetype.is_none() {
+            let loadout = self.m86.loadout(obs, self.obs_faction(obs));
+            packing = loadout.is_some();
+            cmds.extend(loadout);
+        }
         let mut handled: Vec<u32> = Vec::new();
         // Who walks to a weapon rack has his errand.
         let mut reserved: Vec<u32> = obs.m85.fetching.iter().map(|f| f.0).collect();
@@ -588,7 +608,9 @@ impl PlayerController for TacticalAiController {
 
         // BUG-304 (M71): an engineer seen or shot at drops the mine it is laying.
         let runs_home = |s: &crate::ObservedSquad| should_retreat(s, obs, skill.preserves_squads);
-        self.m71.abort_seen(obs, runs_home, &mut cmds, &mut handled);
+        if !self.m86.overlooks(obs) {
+            self.m71.abort_seen(obs, runs_home, &mut cmds, &mut handled);
+        }
 
         // 0. Level 10+ (BUG-543, M85): sprint out of a visible grenade, satchel or shell, and
         // off burning ground, before anything else.
@@ -611,6 +633,8 @@ impl PlayerController for TacticalAiController {
         if elite {
             self.elite_snipers(obs, &mut cmds, &mut handled);
         }
+        // A tank that is ramming drives on; the rule below would call it back.
+        handled.extend(self.m86.ramming(obs));
         // 1b. BUG-546 (M85), level 10+: a hurt vehicle goes home, keeps off riflemen and guns,
         // and never drives out alone.
         if skill.counter_picks {
@@ -652,10 +676,13 @@ impl PlayerController for TacticalAiController {
                 handled.push(sq.id);
                 continue;
             }
-            if should_retreat(sq, obs, skill.preserves_squads)
+            let runs = should_retreat(sq, obs, skill.preserves_squads)
                 || self.elite_overrun(sq, obs)
-                || (skill.preserves_squads && self.m85.breaks_off(obs, sq))
-            {
+                || (skill.preserves_squads && self.m85.breaks_off(obs, sq));
+            if self.m86.sees_too_late(obs, sq.id, runs) {
+                continue;
+            }
+            if runs {
                 cmds.push(SimCommand::Retreat { squad_id: sq.id });
                 handled.push(sq.id);
                 continue;
@@ -677,12 +704,15 @@ impl PlayerController for TacticalAiController {
         // One structure or one unit per decision, same as the unscripted AI.
         // Engineers stay on the new site this tick so a move order cannot cancel it.
         let scripted = self.script_opening(obs, &mut cmds, &mut reserved);
-        if !scripted {
+        // Milestone 86: a beginner forgets the base for a while, and the money piles up.
+        if !scripted && !self.m86.forgets_base(obs) {
             // BUG-545 (M85): a light vehicle comes before the next tier.
             if elite {
                 self.elite_census(obs);
                 self.m85.path = self.elite_path(obs, army);
                 self.m85.light = self.elite_light(obs);
+            } else {
+                self.m85.path = self.okw_guns_first(army);
             }
             let light = if skill.counter_picks {
                 self.m85.light_vehicle(purse.after(&cmds), army)
@@ -705,6 +735,11 @@ impl PlayerController for TacticalAiController {
                 },
                 smart_macro: skill.counter_picks,
                 extra_infantry: usize::from(skill.combined_arms),
+                matchup: if self.m86.has(crate::ai_ladder::Rule::ModeStrategy) {
+                    crate::ai_meta::matchup(bank, army, self.m86.wish)
+                } else {
+                    Vec::new()
+                },
                 hold_mp: self.mp_held_for_goal(bank).is_some()
                     && obs
                         .own_squads
@@ -725,10 +760,11 @@ impl PlayerController for TacticalAiController {
             }
             if aid.is_none() && matches!(light, None | Some(crate::ai_m85::Light::SaveFuel)) {
                 let bank = purse.after(&cmds);
+                let (goal, hold_mp) = (plan.goal, plan.hold_mp);
                 let pick = choose_production_with(bank, &self.directive, plan);
                 // Rank 16+ (BUG-552, M85): with the units of its strategy in between.
                 cmds.extend(if elite {
-                    self.elite_pick(bank, pick, plan.goal, plan.hold_mp)
+                    self.elite_pick(bank, pick, goal, hold_mp)
                 } else {
                     pick.map(|role| SimCommand::Produce { role })
                 });
@@ -766,10 +802,27 @@ impl PlayerController for TacticalAiController {
         self.issue_cache(purse.after(&cmds), &mut cmds, &mut reserved);
         // BUG-263 (M68): a half-built cache is finished, or cancelled after 120 s alone.
         crate::m68::ai_finish_or_cancel_caches(&mut self.m68, obs, &mut cmds, &mut reserved);
+        // 5b''. The named rules of Milestone 86.
+        {
+            let left = purse.after(&cmds);
+            let mut desk = crate::ai_ladder_tactics::Desk {
+                munitions: (left.resources.munitions - self.m85.saving()).max(0.0),
+                manpower: left.resources.manpower,
+                cmds: &mut cmds,
+                handled: &mut handled,
+                reserved: &mut reserved,
+            };
+            let before = (desk.manpower, desk.munitions);
+            self.m86.tactics(obs, &mut self.m85, &mut desk);
+            let spent = (before.0 - desk.manpower, before.1 - desk.munitions);
+            purse.settle(spent.0, spent.1, &cmds);
+        }
         // 5b'. Rank 16+ (M68b): finish retreating wipes (focus fire, lead grenades), crush
         // runs, shoot-and-scoot and priority barrages, and the recon + strafe combo.
         if let Some(level) = self.elite_tuning().map(|t| t.level) {
             let left = purse.after(&cmds).clone();
+            self.m68b.cas_beside = self.m86.has(crate::ai_ladder::Rule::CasOffset);
+            let last_cas = self.m68b.last_cas;
             crate::ai_m68b::micro(
                 &mut self.m68b,
                 &left,
@@ -778,6 +831,9 @@ impl PlayerController for TacticalAiController {
                 &mut handled,
                 &mut reserved,
             );
+            if self.m68b.cas_beside && self.m68b.last_cas != last_cas {
+                self.m86.count(crate::ai_ladder::Rule::CasOffset);
+            }
         }
         // 5c. Mortars and rocket artillery shell MGs, garrisons and AT guns.
         self.issue_barrages(obs, &order, &mut cmds, &handled, &mut reserved);
@@ -829,6 +885,9 @@ impl PlayerController for TacticalAiController {
         for &idx in &order {
             let sq = &obs.own_squads[idx];
             if sq.retreating || handled.contains(&sq.id) || reserved.contains(&sq.id) {
+                continue;
+            }
+            if self.m86.forgets_squad(obs, sq.id) {
                 continue;
             }
             // BUG-534 (M85): and one that stands there fights on from there.
@@ -911,7 +970,9 @@ impl PlayerController for TacticalAiController {
             ));
         }
 
-        self.issue_commander(purse.after(&cmds), &mut cmds);
+        if !packing {
+            self.issue_commander(purse.after(&cmds), &mut cmds);
+        }
         self.note_site_probe(obs, &cmds);
         if self.paced {
             cmds = self.cap_unit_orders(cmds);
@@ -1730,10 +1791,18 @@ impl TacticalAiController {
         // the most call-ins and strikes) and spends command points through its doctrine.
         // Before, an AI whose label named no army (the headless `AI-0`) never picked one.
         let faction = obs.faction.or_else(|| self.faction_hint());
-        let pick = obs
-            .active_retail_commander
-            .or_else(|| faction.and_then(|f| self.elite_commander(f)))
-            .or_else(|| faction.and_then(pick_retail_commander));
+        // BUG-631: the sim takes none but the three the army brought.
+        let brought = &obs.m85.m86.loadout;
+        let may = |id: &u32| brought.is_empty() || brought.contains(id);
+        let pick = obs.active_retail_commander.or_else(|| {
+            let f = faction?;
+            self.m86
+                .pick_commander(obs, f)
+                .or_else(|| self.elite_commander(f))
+                .filter(may)
+                .or_else(|| pick_retail_commander(f).filter(may))
+                .or_else(|| brought.first().copied())
+        });
         if let Some(server_id) = pick {
             self.issue_retail_commander(server_id, obs, cmds);
             return;
@@ -1811,13 +1880,17 @@ impl TacticalAiController {
         let Some(row) = crate::RetailCommander::by_server_id(server_id) else {
             return;
         };
-        if !self.commander_selected {
-            cmds.push(SimCommand::SelectRetailCommander { server_id });
-            self.commander_selected = true;
-            return;
-        }
         let gap = u64::from(crate::SIM_TICK_HZ);
         let tick = obs.tick;
+        // BUG-631: one that was refused is asked for again; an army used to play on without.
+        let refused = obs.active_retail_commander.is_none()
+            && tick.saturating_sub(self.commander_asked) >= gap * 10;
+        if !self.commander_selected || refused {
+            cmds.push(SimCommand::SelectRetailCommander { server_id });
+            self.commander_selected = true;
+            self.commander_asked = tick;
+            return;
+        }
         let enemies = obs.enemies.iter().any(|e| e.ticks_since_seen <= 40);
         let front = strike_xy(obs);
         let r = &obs.resources;
@@ -1875,6 +1948,13 @@ impl TacticalAiController {
                 }
                 continue;
             }
+            // Milestone 86: the Airborne Company dropped a machine gun every half minute, for
+            // as long as it had the munitions, and had no riflemen left to stand before them.
+            if self.m86.has(crate::ai_ladder::Rule::ReadyCards)
+                && crate::ai_ladder::gun_too_many(obs, ability.squads)
+            {
+                continue;
+            }
             let pays_now = pays(ability.mp, ability.fuel);
             let (wait_secs, aim, wanted) = match ability.play_kind() {
                 K::Passive => (10, obs.hq, true),
@@ -1913,7 +1993,27 @@ impl TacticalAiController {
                 }
                 _ => (aim, wanted),
             };
-            if wanted && tick.saturating_sub(self.doctrine_tries[slot]) >= gap * wait_secs {
+            // Milestone 86: the card itself says when it can be played. One tried too early
+            // used to wait half a minute for its next turn, ready or not.
+            let ready = if self.m86.has(crate::ai_ladder::Rule::ReadyCards) {
+                obs.m85
+                    .m86
+                    .slots
+                    .iter()
+                    .find(|s| usize::from(s.slot) == slot)
+                    .map(|s| s.ready)
+            } else {
+                None
+            };
+            let since = tick.saturating_sub(self.doctrine_tries[slot]);
+            let due = match ready {
+                Some(ready) => ready && since >= gap * 4,
+                None => since >= gap * wait_secs,
+            };
+            if wanted && due {
+                if ready.is_some() {
+                    self.m86.count(crate::ai_ladder::Rule::ReadyCards);
+                }
                 cmds.push(SimCommand::UseRetailCommanderAbility {
                     slot: slot as u8,
                     x: aim.0,
@@ -2153,6 +2253,11 @@ impl TacticalAiController {
         reserved: &mut Vec<u32>,
     ) {
         let pinned = pinning_mg(obs).map(|p| (p.mx, p.mz));
+        // Milestone 86: guns that fire in the same moment shell the same spot. Whoever steps
+        // out of the first shells is hit by those of the second gun, and nobody waits there
+        // for a third.
+        let together = self.m86.has(crate::ai_ladder::Rule::TimeOnTarget);
+        let mut fell: Vec<(f32, f32)> = Vec::new();
         for &idx in order {
             let sq = &obs.own_squads[idx];
             let Some(b) = obs.m85.batteries.iter().find(|b| b.squad == sq.id) else {
@@ -2182,14 +2287,27 @@ impl TacticalAiController {
             if sum < if paid { 1.9 } else { 1.0 } {
                 continue;
             }
+            if together && sum < 3.0 && self.m86.waits_for_partner(obs, sq, (x, z)) {
+                continue;
+            }
             self.mark_ability(sq.id, ABILITY_BARRAGE, obs.tick);
-            self.m85.note_shelled(obs.tick, x, z);
+            if together {
+                fell.push((x, z));
+            } else {
+                self.m85.note_shelled(obs.tick, x, z);
+            }
             reserved.push(sq.id);
             cmds.push(SimCommand::Barrage {
                 squad_id: sq.id,
                 x,
                 z,
             });
+        }
+        if fell.len() > 1 {
+            self.m86.count(crate::ai_ladder::Rule::TimeOnTarget);
+        }
+        for (x, z) in fell {
+            self.m85.note_shelled(obs.tick, x, z);
         }
         cmds.extend(self.m85.base_barrage(obs));
     }
@@ -2728,6 +2846,8 @@ impl TacticalAiController {
                         | SimCommand::ThrowSmoke { .. }
                         | SimCommand::ActivateOorah { .. }
                         | SimCommand::PopVehicleSmoke { .. }
+                        | SimCommand::ActivateSquadAbility { .. }
+                        | SimCommand::ToggleHoldFire { .. }
                 )
         };
         let total = cmds.iter().filter(|c| micro(c)).count();
@@ -3734,7 +3854,7 @@ fn choose_production(obs: &PlayerObservation, directive: &CommanderDirective) ->
 }
 
 /// How the AI buys units this think (Milestone 45).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct ProductionPlan {
     /// Scouted counters to add (level 10+).
     counters: Option<CounterNeeds>,
@@ -3745,6 +3865,8 @@ struct ProductionPlan {
     smart_macro: bool,
     /// Line squads beyond the smart cap (level 15+: one more).
     extra_infantry: usize,
+    /// Milestone 86, level 10+: units for this matchup and this size of game.
+    matchup: Vec<(SquadRole, bool)>,
     /// Level 10+: the goal's fuel is in and only its manpower is missing; core units wait
     /// too (the army already has five squads), and only armor may still be bought.
     hold_mp: bool,
@@ -3758,6 +3880,7 @@ impl ProductionPlan {
             goal: savings_goal(obs),
             smart_macro: false,
             extra_infantry: 0,
+            matchup: Vec::new(),
             hold_mp: false,
         }
     }
@@ -3823,6 +3946,7 @@ fn choose_production_with(
     if line_ready && infantry < 3 {
         ladder.push((SquadRole::LineInfantry, false));
     }
+    ladder.extend(&plan.matchup);
     let second_engineer = !plan.smart_macro
         || infantry >= crate::ai_m85::LINE_BEFORE_ENGINEERS
         || tanks + destroyers > 0;
@@ -3918,7 +4042,9 @@ fn choose_production_with(
             continue;
         }
         if afford(obs, role) {
-            if ARMOR_ROLES.contains(&role) || ((core || role.is_vehicle()) && !plan.hold_mp) {
+            // Rocket artillery that is not core does not take the fuel of the second tank.
+            let at_once = core || (role.is_vehicle() && role != SquadRole::RocketArtillery);
+            if ARMOR_ROLES.contains(&role) || (at_once && !plan.hold_mp) {
                 return Some(role);
             }
             // A non-core unit must leave the tech step or tank being saved for affordable.
@@ -4235,14 +4361,19 @@ fn afford(obs: &PlayerObservation, role: SquadRole) -> bool {
 
 fn pop_ok(obs: &PlayerObservation, role: SquadRole) -> bool {
     let need = match role {
-        SquadRole::Pioneer | SquadRole::ScoutVehicle | SquadRole::Mortar => 6,
+        SquadRole::Pioneer | SquadRole::ScoutVehicle => 6,
+        // The infantry gun of the Oberkommando West.
+        SquadRole::Mortar => 7,
         SquadRole::LineInfantry
         | SquadRole::EliteInfantry
-        | SquadRole::Sniper
         | SquadRole::MachineGun
         | SquadRole::AtGun
         | SquadRole::Halftrack => 8,
-        SquadRole::AssaultGun | SquadRole::RocketArtillery => 11,
+        SquadRole::Sniper => 9,
+        SquadRole::AssaultGun => 11,
+        // One the sim refuses for want of room is asked for again and again, and nothing
+        // below it is trained meanwhile.
+        SquadRole::RocketArtillery => 12,
         SquadRole::LightTank | SquadRole::TankDestroyer => 16,
     };
     obs.popcap_used.saturating_add(need) <= obs.popcap_max

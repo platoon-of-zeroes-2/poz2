@@ -120,6 +120,8 @@ pub struct AiM68b {
     pub fired: Vec<(u32, u64)>,
     /// Tick of the last recon + strafe combo.
     pub last_cas: Option<u64>,
+    /// Milestone 86: recon beside the target, the strafe along its hull ([`cas_lines`]).
+    pub cas_beside: bool,
     /// Squads leaving a strafe lane: `(squad, exit, until tick)`.
     pub escapes: Vec<(u32, (f32, f32), u64)>,
     /// BUG-327: when each squad last left one, kept for [`STRAFE_DODGED_SECS`].
@@ -841,6 +843,54 @@ pub fn cas_target(obs: &PlayerObservation) -> Option<&SeenEnemy> {
         })
 }
 
+/// How far beside its target the recon plane is sent (Milestone 86, `cas-offset`).
+pub const RECON_BESIDE_M: f32 = 22.0;
+
+/// Milestone 86: the recon beside `target` instead of over it, and the heading of the strafe.
+///
+/// A recon plane straight over a Katyusha tells its owner what comes next, and he drives out
+/// of the lane from the nearest enemy base over the plane. Beside him, on the far side of that
+/// lane, it still sees him. The strafe runs along the hull (a tank driving or standing across
+/// the lane is hit by one burst, along it by all of them), coming in from the map edge that is
+/// nearer.
+pub fn cas_lines(obs: &PlayerObservation, target: &SeenEnemy) -> ((f32, f32), f32) {
+    let from_base = unit(target.x - obs.hq.0, target.z - obs.hq.1).unwrap_or((0.0, 1.0));
+    let side = if target.x * from_base.1 - target.z * from_base.0 > 0.0 {
+        -1.0
+    } else {
+        1.0
+    };
+    let recon = on_map(
+        obs,
+        target.x + from_base.1 * side * RECON_BESIDE_M,
+        target.z - from_base.0 * side * RECON_BESIDE_M,
+    );
+    let (hw, hh) = obs.map_half_extent;
+    let room = |heading: f32| {
+        // How far back along the heading the map ends.
+        let (dx, dz) = (-heading.sin(), -heading.cos());
+        let x = if dx.abs() > 0.01 {
+            (hw * dx.signum() - target.x) / dx
+        } else {
+            f32::MAX
+        };
+        let z = if dz.abs() > 0.01 {
+            (hh * dz.signum() - target.z) / dz
+        } else {
+            f32::MAX
+        };
+        x.min(z)
+    };
+    let along = target.heading;
+    let back = crate::wrap_angle(along + std::f32::consts::PI);
+    let heading = if room(back) < room(along) {
+        back
+    } else {
+        along
+    };
+    (recon, heading)
+}
+
 pub(crate) fn cas_combo(st: &mut AiM68b, obs: &PlayerObservation, cmds: &mut Vec<SimCommand>) {
     if st
         .last_cas
@@ -857,10 +907,30 @@ pub(crate) fn cas_combo(st: &mut AiM68b, obs: &PlayerObservation, cmds: &mut Vec
     let (Some(recon), Some(strafe)) = (recon, strafe) else {
         return;
     };
+    // Each is ready by itself; the bank has to pay for both.
+    if recon.munitions + strafe.munitions > obs.resources.munitions {
+        return;
+    }
     let Some(target) = cas_target(obs) else {
         return;
     };
     if friendly_near(obs, target.x, target.z, 15.0) {
+        return;
+    }
+    if st.cas_beside {
+        let ((x, z), heading_rad) = cas_lines(obs, target);
+        cmds.push(SimCommand::UseRetailCommanderAbility {
+            slot: recon.slot,
+            x,
+            z,
+        });
+        cmds.push(SimCommand::CallOffMapDirectional {
+            slot: strafe.slot,
+            x: target.x,
+            z: target.z,
+            heading_rad,
+        });
+        st.last_cas = Some(obs.tick);
         return;
     }
     cmds.push(SimCommand::UseRetailCommanderAbility {

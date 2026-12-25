@@ -279,6 +279,12 @@ impl SimWorld {
         at: (f32, f32),
         hull: Option<&Hull>,
     ) {
+        // BUG-629 (M86): in the doorway of a house shoulder to shoulder.
+        let apart = if hull.is_some() {
+            OUT_SPACING_M
+        } else {
+            crate::m86::DOOR_SPACING_M
+        };
         let spots: Vec<(f32, f32)> = {
             let stands = self.m85_ground_round(at, OUT_REACH_M, hull);
             let out = (at.0 - from.0).atan2(at.1 - from.1);
@@ -288,7 +294,7 @@ impl SimWorld {
                 (0..6 * n).map(move |k| {
                     let side = if k % 2 == 0 { -(k / 2) } else { k / 2 + 1 };
                     let (s, c) = (out + side as f32 * sixth).sin_cos();
-                    let r = n as f32 * OUT_SPACING_M;
+                    let r = n as f32 * apart;
                     (at.0 + s * r, at.1 + c * r)
                 })
             };

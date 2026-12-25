@@ -48,9 +48,9 @@ pub const HOLD_UNLOAD_SECS: f32 = 0.125;
 pub const INFILTRATION_COMMANDO_MODELS: u32 = 3;
 /// The squad it may reinforce to (`add_to_squad_loadout_action count` 2 on top).
 pub const INFILTRATION_COMMANDO_MAX_MODELS: u32 = 5;
-/// Seconds between two commandos stepping out of the building (a garrison unload: the
-/// house door lets one man through at a time).
-pub const BUILDING_EXIT_INTERVAL_SECS: f32 = 0.5;
+/// Seconds between two commandos stepping out of the building: the `unload_seconds` of the
+/// houses, one man through the door at a time.
+pub const BUILDING_EXIT_INTERVAL_SECS: f32 = crate::m86::DOOR_UNLOAD_SECS;
 
 /// BUG-414: how a squad given an attack order (or an attack-move target) closes on it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -209,9 +209,8 @@ impl SimWorld {
                 sq.model_hps.push(sq.hp_per_model);
                 sq.models = sq.model_hps.len() as u32;
                 while sq.slot_offsets.len() < sq.models as usize {
-                    let k = sq.slot_offsets.len() as f32;
-                    sq.slot_offsets
-                        .push(((k * 1.3).sin() * 1.6, (k * 1.3).cos() * 1.6));
+                    let k = sq.slot_offsets.len();
+                    sq.slot_offsets.push(crate::m86::door_spot(k));
                 }
                 sq.sync_model_origins();
             }

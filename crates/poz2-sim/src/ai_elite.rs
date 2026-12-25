@@ -1279,6 +1279,7 @@ impl TacticalAiController {
     pub(super) fn elite_begin(&mut self, obs: &PlayerObservation) {
         let faction = self.obs_faction(obs);
         let label = self.label.clone();
+        let asked = self.m86.strategy;
         let Some(e) = self.elite.as_mut() else {
             return;
         };
@@ -1320,7 +1321,15 @@ impl TacticalAiController {
                 play_seed(obs)
             }
         };
-        let strategy = pick_strategy(seed, obs.player_id, faction);
+        let strategy = asked
+            .and_then(|key| strategies_for(faction).iter().find(|s| s.key == key))
+            .or_else(|| {
+                let by_mode = self.m86.has(crate::ai_ladder::Rule::ModeStrategy);
+                by_mode
+                    .then(|| crate::ai_meta::strategy(obs, faction, seed))
+                    .flatten()
+            })
+            .unwrap_or_else(|| pick_strategy(seed, obs.player_id, faction));
         e.strategy = Some(strategy);
         if std::env::var_os("POZ2_AI_LOG").is_some() {
             eprintln!(
@@ -1362,6 +1371,9 @@ impl TacticalAiController {
         faction: Faction,
     ) -> Option<Vec<TechStep>> {
         let strategy = self.strategy()?;
+        if let Some(path) = self.okw_guns_first(faction) {
+            return Some(path);
+        }
         let path = own_path(faction);
         let own_order = match faction {
             Faction::Wehrmacht | Faction::British => true,
@@ -1388,6 +1400,14 @@ impl TacticalAiController {
             own.splice(1..1, extra);
         }
         Some(own)
+    }
+
+    /// BUG-625 (M86): the first truck of the Oberkommando West goes for the Battlegroup
+    /// headquarters after all, for the infantry guns, not only for the medics BUG-609 weighed
+    /// it by.
+    pub(super) fn okw_guns_first(&self, faction: Faction) -> Option<Vec<TechStep>> {
+        let rule = self.m86.has(crate::ai_ladder::Rule::ModeStrategy);
+        (faction == Faction::Okw && rule).then(|| crate::ai::tech_path(faction))
     }
 
     /// The light vehicle the strategy goes for in place of the army's usual one.
@@ -1419,7 +1439,9 @@ impl TacticalAiController {
     /// "elite infantry" are its officers.)
     fn elite_line(&self, obs: &PlayerObservation) -> usize {
         let elite = match self.obs_faction(obs) {
-            Faction::UsForces => 0,
+            // Milestone 86: they fight like riflemen and come with the tiers. Not counted, the
+            // army never had the squads its mortars and machine guns waited for.
+            Faction::UsForces if !self.m86.has(crate::ai_ladder::Rule::Officers) => 0,
             _ => count_with_queue(obs, R::EliteInfantry),
         };
         count_with_queue(obs, R::LineInfantry) + elite
@@ -1442,7 +1464,13 @@ impl TacticalAiController {
                 continue;
             }
             seen.push(role);
-            let n = seen.iter().filter(|r| **r == role).count();
+            let mut n = seen.iter().filter(|r| **r == role).count();
+            // The early 81 mm mortar of BUG-624 is not the Captain's pack howitzer.
+            if self.m86.has(crate::ai_ladder::Rule::ModeStrategy)
+                && matches!(unit, Unit::Retail(s) if s == "m1_75mm_pack_howitzer_squad_mp")
+            {
+                n += 1;
+            }
             if e.high(role).saturating_sub(e.base(role)) >= n {
                 // Every army has a machine gun early.
                 fielded += usize::from(!matches!(role, R::MachineGun | R::EliteInfantry));

@@ -140,6 +140,17 @@ libraries on Linux; every `libraryfolders.vdf` (old and new format). If all of t
 fails, a **Locate Company of Heroes 2** window lets the player paste, browse to or
 click the folder, and remembers it.
 
+**Compact Local Asset Folder.** `poz2 pack-assets <out-dir>` copies only the files POZ2
+reads out of your install into a folder a third of its size (34.3 GB to 9.5 GB; no
+campaign movies, single-player missions, low-detail archives, other languages or numbered
+vehicle skins), checks every file and writes a small `RelicCoH2.module` to mount them.
+`--dry-run` shows the sizes first. Point `--coh2-dir`, `COH2_DIR` or `coh2_path.txt` at
+the folder, try it with `poz2 --coh2-dir <out-dir> info`, and Steam's copy can go.
+Workshop maps are not copied; put their `.sga` files in the folder's `mods/`. *For
+personal local use only, from a copy of the game you legally own: the packed files remain
+their owners' property and must never be shared, uploaded or committed. POZ2 ships none of
+them.*
+
 **Data folder.** `profiles.json`, `options.json`, `keybinds.json`, `replays/`,
 `elo.json`, `last_rejoin.json`, `mods/`, `poz2.log` and `crash.log` live in
 `%APPDATA%\poz2` on Windows and `$XDG_DATA_HOME/poz2` (default

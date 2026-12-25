@@ -1026,7 +1026,7 @@ pub fn update_minimap_texture(
     let mm = &mut *mm;
     let mut present = mm.minimap.territory.present.clone();
     present.extend_from_slice(&mm.tactical.territory.present);
-    let styles = sector_styles(&sim.world, &present);
+    let styles = sector_styles(&sim.world, &present, viewer);
 
     let frame = mm.minimap.render(&scene, &styles);
     mm.minimap.upload(frame, &mut images);
@@ -1061,6 +1061,7 @@ fn draw_scene(c: &mut Canvas, layout: &MapLayout, scene: &Scene) {
 
     // 2. Capture-point icons.
     for pt in &world.points {
+        let pt = &crate::m87_points::point_as_seen(world, pt, scene.viewer);
         let (cx, cy) = to_px(pt.x, pt.z);
         // The capture circle is always drawn at its true 9.6 m radius (never smaller
         // than the icon), dark-edged so it reads over any wash or cut-off hatch.
@@ -2554,10 +2555,12 @@ impl SectorTone {
     }
 }
 
-/// Owner, supply and capture state of every sector on the canvases, from the sim.
-fn sector_styles(world: &SimWorld, present: &[u8]) -> [SectorStyle; 256] {
+/// Owner, supply and capture state of every sector on the canvases, from the sim, as
+/// `viewer` knows it (M87: a capture under the fog of war does not make its sector blink).
+fn sector_styles(world: &SimWorld, present: &[u8], viewer: Option<u8>) -> [SectorStyle; 256] {
     let mut style = [SectorStyle::default(); 256];
     for pt in &world.points {
+        let pt = &crate::m87_points::point_as_seen(world, pt, viewer);
         let id = pt.sector_id as usize;
         if id == 0 {
             continue;
@@ -4524,11 +4527,16 @@ mod tests {
             capturing_team: Some(0),
             contested: false,
         });
-        let styles = sector_styles(&world, &[]);
+        let styles = sector_styles(&world, &[], None);
         assert_eq!(styles[3].cap_team, Some(1));
         world.points[0].owner_team = None;
-        let styles = sector_styles(&world, &[]);
+        let styles = sector_styles(&world, &[], None);
         assert_eq!(styles[3].cap_team, Some(0));
+        // M87: team 1 cannot see the point, so its map does not blink; team 0's does.
+        world.squads.clear();
+        assert!(!world.is_point_visible_to_team(1, 0.0, 0.0));
+        assert!(!sector_styles(&world, &[], Some(1))[3].capturing());
+        assert!(sector_styles(&world, &[], Some(0))[3].capturing());
     }
 
     /// M31: the minimap and tactical map shade owned sectors in the retail colours

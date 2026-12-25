@@ -996,6 +996,7 @@ pub(crate) fn sync_retail_flags(
     let unique = crate::UNIQUE_PLAYER_COLORS.load(std::sync::atomic::Ordering::Relaxed);
     for (mut flag, mut mesh, mut material, mut at) in &mut flags {
         let Some(pt) = sim.world.points.iter().find(|p| p.id == flag.point_id) else { continue };
+        let pt = &sim.point_as_seen(pt);
         let side = FlagSide::of(pt, local_team);
         let cloth = &art.cloths[&(side, flag.kind == PointKind::Victory)];
         // Each point starts its wave 0.19 of a turn after the one before it.

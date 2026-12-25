@@ -5,8 +5,14 @@ use poz2_sim::{ArmyStatsDb, BuildingKind, FieldDefenseKind, MatchSetup, SquadRol
 /// `faction` (player 0, west) against Soviets or Wehrmacht on the flat 256 m map, split
 /// into four sectors: each base and the owned ground in front of it.
 fn split_world(faction: Faction) -> SimWorld {
+    split_world_with(faction, Vec::new())
+}
+
+/// The same with `props` standing on the map.
+pub(crate) fn split_world_with(faction: Faction, props: Vec<poz2_map::PlacedEntity>) -> SimWorld {
     let foe = if matches!(faction, Faction::Wehrmacht | Faction::Okw) { Faction::Soviet } else { Faction::Wehrmacht };
     let mut map = crate::fog::tests::flat_map();
+    map.placed_entities = props;
     map.territory = Some(poz2_map::TerritoryGrid { width: 4, height: 1, sectors: vec![1, 3, 4, 2] });
     let setup = MatchSetup { seed: 6969, players: vec![(0, faction), (1, foe)] };
     let mut w = SimWorld::from_map_with_setup(map, ArmyStatsDb::defaults(), &setup);

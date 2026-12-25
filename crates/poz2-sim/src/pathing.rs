@@ -327,6 +327,11 @@ pub struct NavGrid {
     /// Empty until a map has one; a short vec reads as open to everyone.
     #[serde(default)]
     foot_only: Vec<bool>,
+    /// Milestone 87 (BUG-643): blocked cells under the rubble of a collapsed map house.
+    /// Medium and heavy tanks drive over them ([`Self::lay_house_rubble`]); nobody else
+    /// does. Empty until a house falls; a short vec reads as no rubble.
+    #[serde(default)]
+    house_rubble: Vec<bool>,
     /// Milestone 64c (BUG-219): the standing retail solid props. Each also has a piece in
     /// `foot_walls`, which is what holds a soldier out of its exact box.
     #[serde(default)]
@@ -522,6 +527,7 @@ impl NavGrid {
             foot_pocket: Vec::new(),
             pocket_exits: Vec::new(),
             foot_only: Vec::new(),
+            house_rubble: Vec::new(),
             solids: Vec::new(),
             solid_tier: Vec::new(),
             solid_core: Vec::new(),
@@ -2105,8 +2111,11 @@ impl NavGrid {
     }
 
     fn blocked_idx_terrain(&self, idx: usize, agent: NavAgent) -> bool {
-        if self.cells[idx] == CELL_BLOCKED || self.holes[idx] || self.solid_blocks(idx, agent) {
+        if self.holes[idx] || self.solid_blocks(idx, agent) {
             return true;
+        }
+        if self.cells[idx] == CELL_BLOCKED {
+            return !self.drives_over_rubble(idx, agent);
         }
         // Milestone 62: a footbridge deck carries soldiers only.
         if !agent.is_infantry() && self.foot_only.get(idx).copied().unwrap_or(false) {
@@ -2200,6 +2209,10 @@ impl NavGrid {
                 nav.cells[idx] = CELL_BLOCKED;
                 nav.crush[idx] = CRUSH_NONE;
                 nav.hedge[idx] = false;
+                // A base structure raised on rubble is no rubble (BUG-643).
+                if let Some(r) = nav.house_rubble.get_mut(idx) {
+                    *r = false;
+                }
             } else if nav.cells[idx] == CELL_BLOCKED {
                 nav.cells[idx] = CELL_OPEN;
             }
@@ -2248,6 +2261,40 @@ impl NavGrid {
                 }
             }
         }
+    }
+
+    /// Milestone 87 (BUG-643): a map house with half extents `half_w`, `half_d` has fallen
+    /// in at `(wx, wz)`. Its cells stay blocked, but a tank of medium or heavy crush class
+    /// drives over them. The rows of cells its walls only reach into are rubble too: the
+    /// compiled grid blocks those with the house, and they would fence the pile in.
+    pub fn lay_house_rubble(&mut self, wx: f32, wz: f32, half_w: f32, half_d: f32, yaw: f32) {
+        let (w, h) = (self.width, self.height);
+        let half_cell = 0.5 * (self.playable_w / w as f32).max(0.25);
+        let (hw, hd) = (half_w + half_cell, half_d + half_cell);
+        let reach = hw.hypot(hd);
+        let (c, s) = (yaw.cos(), yaw.sin());
+        let (c0, r0) = self.world_to_cell(wx - reach, wz - reach);
+        let (c1, r1) = self.world_to_cell(wx + reach, wz + reach);
+        self.house_rubble.resize(w * h, false);
+        for cz in r0..=r1 {
+            for cx in c0..=c1 {
+                let (px, pz) = self.cell_center(cx, cz);
+                let (ox, oz) = (px - wx, pz - wz);
+                let (lx, lz) = (ox * c + oz * s, oz * c - ox * s);
+                let idx = cz * w + cx;
+                if lx.abs() <= hw && lz.abs() <= hd && self.cells[idx] == CELL_BLOCKED {
+                    self.house_rubble[idx] = true;
+                }
+            }
+        }
+    }
+
+    /// `agent` drives over the house rubble on cell `idx`.
+    fn drives_over_rubble(&self, idx: usize, agent: NavAgent) -> bool {
+        self.house_rubble.get(idx).copied().unwrap_or(false)
+            && agent
+                .crush_tier()
+                .is_some_and(|class| class.rank() >= CrushTier::Medium.rank())
     }
 
     /// Milestone 62 (BUG-180): open the deck of a bridge over ground the terrain blocks.
@@ -2896,7 +2943,7 @@ impl NavGrid {
                 continue;
             }
             let idx = nz as usize * self.width + nx as usize;
-            if self.cells[idx] == CELL_BLOCKED
+            if (self.cells[idx] == CELL_BLOCKED && !self.drives_over_rubble(idx, agent))
                 || self.holes[idx]
                 || self.house_at(idx)
                 || self.solid_blocks(idx, agent)

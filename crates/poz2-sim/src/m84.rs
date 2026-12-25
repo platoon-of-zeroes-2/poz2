@@ -92,7 +92,8 @@ const HULL_PUSH_STEP_M: f32 = 0.15;
 /// The hull of a vehicle wreck a soldier must stay out of.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Hull {
-    /// A battle wreck: an oriented box, `half_len` along `yaw`'s forward.
+    /// A battle wreck, or a wreck the map places (BUG-640, M87): an oriented box,
+    /// `half_len` along `yaw`'s forward.
     Box {
         x: f32,
         z: f32,
@@ -100,8 +101,9 @@ pub enum Hull {
         half_len: f32,
         half_width: f32,
     },
-    /// A wreck the map places: the centres of its blocked grid cells, each `half` (m)
-    /// from its edge.
+    /// The blocked grid cells at a wreck the map places: their centres, each `half` (m)
+    /// from its edge. Two in three map wrecks block no cell at all, so the box above is
+    /// what keeps soldiers out of the hull; these cells are kept clear of besides.
     Cells {
         x: f32,
         z: f32,
@@ -236,7 +238,9 @@ pub(crate) fn clear_of_where(
             && !nav.is_blocked_world_for(x, z, NavAgent::Infantry)
             && stand((x, z))
     };
-    nearest_free(hit, (px, pz), free).unwrap_or((px, pz))
+    nearest_free(hit, (px, pz), free)
+        .or_else(|| crate::m87::out_of_hulls(nav, hulls, (px, pz)))
+        .unwrap_or((px, pz))
 }
 
 /// The nearest spot to `(px, pz)` that is `free`: straight away from the middle of `hull`
@@ -285,6 +289,8 @@ pub struct MapHullProp {
     pub entity_id: u32,
     pub x: f32,
     pub z: f32,
+    /// Heading of the hull (BUG-640): `half_len` lies along it.
+    pub yaw: f32,
     pub half_len: f32,
     pub half_width: f32,
 }
@@ -299,6 +305,7 @@ impl SimWorld {
                 entity_id: p.entity_id,
                 x: p.x,
                 z: p.z,
+                yaw: p.yaw,
                 half_len: p.half_len,
                 half_width: p.half_width,
             })
@@ -306,7 +313,7 @@ impl SimWorld {
     }
 
     /// The map's cover-giving vehicle props (scanned once, then kept).
-    fn m84_map_hull_props(&self) -> std::sync::Arc<Vec<MapHullProp>> {
+    pub(crate) fn m84_map_hull_props(&self) -> std::sync::Arc<Vec<MapHullProp>> {
         match &self.m84.map_hull_props {
             Some(p) => p.clone(),
             None => std::sync::Arc::new(self.m84_scan_map_hull_props()),
@@ -321,12 +328,24 @@ impl SimWorld {
             .map(wreck_hull_half_extents)
     }
 
-    /// The hulls of the battle wrecks within `reach` (m) of `(x, z)`. The nav grid knows
-    /// nothing of them; a wreck the map places blocks its cells.
+    /// The hulls of the wrecks within `reach` (m) of `(x, z)`: battle wrecks, which the nav
+    /// grid knows nothing of, and the ones the map places, most of which block no cell of
+    /// it either (BUG-640, M87).
     pub(crate) fn m84_wreck_hulls_near(&self, x: f32, z: f32, reach: f32) -> Vec<Hull> {
+        let mut out = self.m87_map_wreck_boxes_near(x, z, reach);
+        out.extend(self.battle_wreck_boxes_near(x, z, reach));
+        out
+    }
+
+    fn battle_wreck_boxes_near(
+        &self,
+        x: f32,
+        z: f32,
+        reach: f32,
+    ) -> impl Iterator<Item = Hull> + '_ {
         self.wrecks
             .iter()
-            .filter_map(|w| {
+            .filter_map(move |w| {
                 let (half_len, half_width) = wreck_hull_half_extents(w);
                 let r = reach + half_len.hypot(half_width);
                 (dist_sq(x, z, w.x, w.z) <= r * r).then_some(Hull::Box {
@@ -337,7 +356,6 @@ impl SimWorld {
                     half_width,
                 })
             })
-            .collect()
     }
 
     /// BUG-473: every vehicle hull within `reach` (m) of `(x, z)`.
@@ -407,10 +425,10 @@ impl SimWorld {
         if hulls.is_empty() {
             return slots;
         }
-        for s in &mut slots {
-            let (nx, nz) = self.m84_clear_of(&hulls, s.x, s.z);
-            s.x = nx;
-            s.z = nz;
+        let mut spots: Vec<_> = slots.iter().map(|s| (s.x, s.z)).collect();
+        crate::m87::spots_clear_of_hulls(&self.nav, &hulls, &mut spots);
+        for (s, at) in slots.iter_mut().zip(spots) {
+            (s.x, s.z) = at;
         }
         slots
     }

@@ -37,7 +37,7 @@ pub(crate) fn received_fire_mods(target: &Squad, weapon: &stats::WeaponStats) ->
         };
     let mut dmg = vet.received_damage_mult;
     if target.retreating {
-        acc *= RETREAT_RECEIVED_ACCURACY_MULT;
+        acc *= crate::m86::retreat_received_accuracy(target);
     }
     if target.role.is_infantry() {
         acc *= weapon.infantry_acc_mult;
@@ -222,7 +222,7 @@ impl SimWorld {
             let direct = gun.damage * cov_dmg * recv_dmg;
             if hit && (!soft || garrisoned) {
                 // Armour and walls: the shell's own damage, no splash.
-                if penetrated && self.hurt_and_record(tid, direct, source) {
+                if penetrated && self.hurt_and_record(tid, direct / target.m86.work_damage, source) {
                     self.cleanup_dead_squads(vec![tid]);
                 }
                 continue;
@@ -1047,7 +1047,11 @@ impl SimWorld {
                 continue;
             }
             penetrated = true;
-            wiped |= self.hurt_and_record(tid, gun.damage * cov_dmg * recv_dmg, &source);
+            wiped |= self.hurt_and_record(
+                tid,
+                gun.damage * cov_dmg * recv_dmg / target.m86.work_damage,
+                &source,
+            );
         }
         if wiped {
             self.cleanup_dead_squads(vec![tid]);

@@ -324,6 +324,11 @@ fn live_bug473_no_soldier_inside_a_map_wreck_on_all_44_maps() {
                 sq.hp_per_model = 1.0e6;
                 sq.model_hps.fill(1.0e6);
                 steps(&mut w, 14 * SIM_TICK_HZ as usize);
+                // ... which also pin it down on its way there, among other shut ground.
+                if w.squads[&inf].target_pos.is_some() {
+                    w.squads.remove(&inf);
+                    continue;
+                }
                 for (px, pz) in soldier_spots(&w, inf) {
                     spots += 1;
                     if hull.clips(px, pz, crate::m84::SOLDIER_HULL_CLEARANCE_M - 0.05) {

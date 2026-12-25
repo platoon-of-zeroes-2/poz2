@@ -263,7 +263,7 @@ fn optics_damaged_cuts_sight_to_twelve_metres_until_fully_repaired() {
 
     // BUG-450 (M79): a routine penetration never damages the optics, whatever it rolls.
     let other = w.spawn_squad(1, SquadRole::LightTank).unwrap();
-    w.roll_vehicle_criticals(other, 0.3, false, [0.17, 0.9, 0.9]);
+    w.roll_vehicle_criticals(other, 0.3, false, [0.9, 0.9]);
     assert!(!w.squads[&other].optics_damaged);
     assert_eq!(w.squads[&other].crew_shocked_ticks, 0);
 
@@ -280,14 +280,14 @@ fn optics_damaged_cuts_sight_to_twelve_metres_until_fully_repaired() {
 fn retail_main_gun_band_is_twenty_percent_at_ten_in_a_hundred() {
     let mut w = world();
     let tank = w.spawn_squad(1, SquadRole::LightTank).unwrap();
-    w.roll_vehicle_criticals(tank, 0.21, false, [0.9, 0.0, 0.9]);
+    w.roll_vehicle_criticals(tank, 0.21, false, [0.0, 0.9]);
     assert!(!w.squads[&tank].main_gun_destroyed, "above the 0.2 band");
-    w.roll_vehicle_criticals(tank, 0.20, false, [0.9, 0.11, 0.9]);
+    w.roll_vehicle_criticals(tank, 0.20, false, [0.11, 0.9]);
     assert!(
         !w.squads[&tank].main_gun_destroyed,
         "weight 10 of 100 misses at 0.11"
     );
-    w.roll_vehicle_criticals(tank, 0.20, false, [0.9, 0.09, 0.9]);
+    w.roll_vehicle_criticals(tank, 0.20, false, [0.09, 0.9]);
     assert!(w.squads[&tank].main_gun_destroyed);
 }
 

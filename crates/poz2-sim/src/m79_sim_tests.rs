@@ -472,9 +472,9 @@ fn m79_optics_damage_is_temporary_and_only_from_special_hits() {
     let tank = w.spawn_squad(1, SquadRole::LightTank).unwrap();
     place(&mut w, tank, 60.0, 40.0);
     for roll in [0.0, 0.16, 0.18, 0.5] {
-        w.roll_vehicle_criticals(tank, 0.1, false, [roll, 0.9, 0.9]);
+        w.roll_vehicle_criticals(tank, 0.1, false, [0.9, roll]);
         assert!(!w.squads[&tank].optics_damaged, "a routine penetration roll {roll}");
-        w.squads.get_mut(&tank).unwrap().crew_shocked_ticks = 0;
+        assert_eq!(w.squads[&tank].crew_shocked_ticks, 0, "nor shocks the crew");
     }
     assert!(w.apply_vehicle_critical(tank, crate::m33::VehicleCritical::OpticsDamaged));
     steps(&mut w, secs(OPTICS_DAMAGED_SECS - 1.0));

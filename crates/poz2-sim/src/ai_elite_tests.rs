@@ -278,6 +278,12 @@ fn seeds_spread_over_all_four_strategies_of_every_army() {
     assert!(differ.count() >= 20);
 }
 
+/// The strategy the armies and the size of the game ask for (Milestone 86).
+fn by_the_game(obs: &PlayerObservation, faction: Faction, seed: u64) -> &'static str {
+    let s = crate::ai_meta::strategy(obs, faction, seed).expect("a strategy");
+    s.key
+}
+
 #[test]
 fn a_rank_sixteen_plus_ai_names_its_strategy_after_its_first_think() {
     for faction in FACTIONS {
@@ -292,7 +298,7 @@ fn a_rank_sixteen_plus_ai_names_its_strategy_after_its_first_think() {
             ai.decide(&obs);
             let s = ai.strategy().expect("a strategy");
             assert_eq!(s.faction, faction);
-            assert_eq!(s.key, pick_strategy(w.seed, 0, faction).key);
+            assert_eq!(s.key, by_the_game(&obs, faction, w.seed));
             assert_eq!(ai.strategy_name(), Some(s.name));
         }
         // Different match seeds, different openings; one seed, one opening.
@@ -303,9 +309,12 @@ fn a_rank_sixteen_plus_ai_names_its_strategy_after_its_first_think() {
                 ai.strategy_name().unwrap()
             })
             .collect();
+        // (All four but for the Soviets and the US Forces, who leave one at home one against
+        // one.)
+        let at_home = matches!(faction, Faction::Soviet | Faction::UsForces);
         assert_eq!(
             names.len(),
-            4,
+            4 - usize::from(at_home),
             "{faction:?} showed only {names:?} over 40 seeds"
         );
     }
@@ -370,7 +379,7 @@ fn without_a_host_seed_the_ai_opens_with_rifles_and_commits_after_the_first_shot
         let picked = ai
             .strategy()
             .unwrap_or_else(|| panic!("{faction:?} did not commit after contact"));
-        assert_eq!(picked.key, pick_strategy(play_seed(&obs), 0, faction).key);
+        assert_eq!(picked.key, by_the_game(&obs, faction, play_seed(&obs)));
         // It never changes its mind afterwards.
         obs.tick += 400;
         obs.enemies[0].x = -40.0;
@@ -450,7 +459,7 @@ fn without_contact_the_ai_commits_at_the_deadline_and_a_host_seed_commits_at_onc
     seeded.decide(&first);
     assert_eq!(
         seeded.strategy().map(|s| s.key),
-        Some(pick_strategy(77, 0, Faction::UsForces).key)
+        Some(by_the_game(&first, Faction::UsForces, 77))
     );
 }
 
@@ -1414,12 +1423,11 @@ fn an_own_at_gun_turns_onto_the_vehicle_it_is_not_shooting() {
 
 // ---- 9. build orders ----------------------------------------------------------------
 
-/// A seed that makes player 0 of `faction` play strategy `index`.
-fn seed_for(faction: Faction, index: usize) -> u64 {
-    let key = strategies_for(faction)[index].key;
-    (0..2000u64)
-        .find(|&s| pick_strategy(s, 0, faction).key == key)
-        .expect("a seed for every strategy")
+/// An AI that plays strategy `index` of `faction`, whatever the size of the game asks for.
+fn playing(level: u8, faction: Faction, index: usize) -> TacticalAiController {
+    let mut ai = TacticalAiController::new_with_level(0, level).with_strategy_seed(1);
+    ai.m86.strategy = Some(strategies_for(faction)[index].key);
+    ai
 }
 
 #[test]
@@ -1430,8 +1438,7 @@ fn a_strategys_own_units_come_between_the_riflemen_in_their_order() {
     for faction in FACTIONS {
         for index in 0..4 {
             let strategy = &strategies_for(faction)[index];
-            let mut ai = TacticalAiController::new_with_level(0, 20)
-                .with_strategy_seed(seed_for(faction, index));
+            let mut ai = playing(20, faction, index);
             // Every building and tech, and a bank that pays for anything.
             let mut obs = bare_obs(faction);
             obs.built_structures = vec![
@@ -1473,6 +1480,26 @@ fn a_strategys_own_units_come_between_the_riflemen_in_their_order() {
                 .map(|id| own(id, SquadRole::LineInfantry, -90.0, 6.0 * id as f32))
                 .collect();
             assert_eq!(ai.elite_due(&obs), first, "{}", strategy.key);
+            // The early 81 mm mortar does not stand in for the Captain's pack howitzer.
+            if strategy.key == "usf-captain-at-scott-jackson" {
+                let mut with_mortar = obs.clone();
+                with_mortar
+                    .own_squads
+                    .extend((5..=8).map(|id| own(id, SquadRole::LineInfantry, -80.0, 0.0)));
+                with_mortar
+                    .own_squads
+                    .push(own(9, SquadRole::Mortar, -90.0, 0.0));
+                let mut ai = ai.clone();
+                ai.elite_census(&with_mortar);
+                let howitzer = Unit::Retail("m1_75mm_pack_howitzer_squad_mp");
+                let mut due = Vec::new();
+                for role in [None, Some(SquadRole::Halftrack), Some(SquadRole::ScoutVehicle)] {
+                    with_mortar.queued_roles.extend(role);
+                    ai.elite_census(&with_mortar);
+                    due.extend(ai.elite_due(&with_mortar));
+                }
+                assert!(due.contains(&howitzer), "{due:?}");
+            }
             let Some(first) = first else { continue };
             with_own += 1;
             let is_first = |c: Option<SimCommand>| match (c, first) {
@@ -1523,8 +1550,7 @@ fn a_barracks_only_the_strategy_needs_waits_for_four_rifle_squads() {
     for faction in FACTIONS {
         let army = crate::ai_m85::own_path(faction);
         for index in 0..4 {
-            let mut ai = TacticalAiController::new_with_level(0, 20)
-                .with_strategy_seed(seed_for(faction, index));
+            let mut ai = playing(20, faction, index);
             let mut obs = bare_obs(faction);
             ai.decide(&obs);
             let wants = strategies_for(faction)[index]
@@ -1557,8 +1583,7 @@ fn the_macro_never_orders_what_it_cannot_pay_for() {
     for faction in FACTIONS {
         for index in 0..4 {
             let mut w = world(faction, Faction::Wehrmacht, 11);
-            let mut ais = [TacticalAiController::new_with_level(0, 20)
-                .with_strategy_seed(seed_for(faction, index))];
+            let mut ais = [playing(20, faction, index)];
             for _ in 0..(8 * 75) {
                 if ais[0].thinks_at(w.tick) {
                     let obs = w.observe(0);
@@ -1601,9 +1626,10 @@ fn the_macro_never_orders_what_it_cannot_pay_for() {
 
 #[test]
 fn the_four_strategies_of_an_army_field_different_openings() {
-    // Against nobody: what each strategy has bought differs by minute nine. (Every opening
-    // starts with four rifle squads: BUG-552, M85.)
-    let minutes = 9;
+    // Against nobody: what each strategy has bought differs by minute twelve. (Every opening
+    // starts with four rifle squads: BUG-552, M85; and those of the Oberkommando West with two
+    // infantry guns: BUG-625, M86.)
+    let minutes = 12;
     for (level, faction) in [16u8, 20]
         .into_iter()
         .flat_map(|l| FACTIONS.map(|f| (l, f)))
@@ -1611,8 +1637,7 @@ fn the_four_strategies_of_an_army_field_different_openings() {
         let mut seen: BTreeSet<Vec<(u8, usize)>> = BTreeSet::new();
         for index in 0..4 {
             let mut w = world(faction, Faction::Wehrmacht, 11);
-            let mut ai = TacticalAiController::new_with_level(0, level)
-                .with_strategy_seed(seed_for(faction, index));
+            let mut ai = playing(level, faction, index);
             let mut bought: Vec<SquadRole> = Vec::new();
             for _ in 0..(8 * 60 * minutes) {
                 if ai.thinks_at(w.tick) {
@@ -1883,8 +1908,7 @@ fn a_strategys_style_sets_how_much_it_digs_in_and_how_carefully_it_pushes() {
     for faction in FACTIONS {
         for (index, strategy) in strategies_for(faction).iter().enumerate() {
             for level in 16..=20u8 {
-                let mut ai = TacticalAiController::new_with_level(0, level)
-                    .with_strategy_seed(seed_for(faction, index));
+                let mut ai = playing(level, faction, index);
                 ai.decide(&bare_obs(faction));
                 let (mines, houses) = ai.elite_field_caps().unwrap();
                 assert_eq!(
@@ -2048,10 +2072,9 @@ fn reinforcements_ordered_in_a_think_are_paid_before_its_purchase() {
     // pays the reinforcement first, so the unit order would bounce. The macro counts it.
     for level in 16..=20u8 {
         let w = world(Faction::Soviet, Faction::Wehrmacht, 7);
-        let seed = seed_for(Faction::Soviet, 0);
         let (line_mp, _, _) = Unit::Role(SquadRole::LineInfantry).cost(&w.observe(0));
         for wounded in [false, true] {
-            let mut ai = TacticalAiController::new_with_level(0, level).with_strategy_seed(seed);
+            let mut ai = playing(level, Faction::Soviet, 0);
             let mut obs = w.observe(0);
             // A bank that buys nothing on the first think (the strategy is picked there).
             obs.resources = Resources {

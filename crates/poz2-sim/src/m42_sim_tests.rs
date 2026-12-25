@@ -594,11 +594,12 @@ fn british_brace_quarters_damage_holds_fire_and_recharges() {
     assert!(w.brace_emplacement(0, bofors));
     assert!(w.defense_braced(bofors));
     assert!(!w.brace_emplacement(0, bofors), "already braced");
-    // A quarter of every hit while braced.
+    // A quarter of every hit while braced, and a Bofors takes hits twice (BUG-628, M86).
+    let twice = crate::m86::EMPLACEMENT_RECEIVED_DAMAGE;
     w.damage_field_defense(bofors, 100.0);
     let hp1 = w.field_defenses.iter().find(|d| d.id == bofors).unwrap().hp;
     assert!(
-        (hp0 - hp1 - 100.0 * BRACE_DAMAGE_MULT).abs() < 1e-3,
+        (hp0 - hp1 - 100.0 * twice * BRACE_DAMAGE_MULT).abs() < 1e-3,
         "took {}",
         hp0 - hp1
     );
@@ -614,7 +615,7 @@ fn british_brace_quarters_damage_holds_fire_and_recharges() {
     let hp2 = w.field_defenses.iter().find(|d| d.id == bofors).unwrap().hp;
     w.damage_field_defense(bofors, 100.0);
     let hp3 = w.field_defenses.iter().find(|d| d.id == bofors).unwrap().hp;
-    assert!((hp2 - hp3 - 100.0).abs() < 1e-3, "full damage again");
+    assert!((hp2 - hp3 - 100.0 * twice).abs() < 1e-3, "full damage again");
     let mut fired = false;
     for _ in 0..(10 * SIM_TICK_HZ) {
         w.step();

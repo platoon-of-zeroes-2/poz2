@@ -162,7 +162,15 @@ impl SimWorld {
             })
         };
         let gap = BRITISH_PAD_GAP_M;
-        on_open_ground
+        // BUG-632 (M86): the post that raises itself on its pad has closed that ground.
+        let own_pad = self.base_modules.iter().any(|m| {
+            Some(m.id) == exclude
+                && m.state == crate::m22::BaseModuleState::Constructing
+                && discs
+                    .first()
+                    .is_some_and(|d| dist_sq(d.0, d.1, m.x, m.z) < 1e-3)
+        });
+        (own_pad || on_open_ground)
             && self
                 .buildings
                 .iter()

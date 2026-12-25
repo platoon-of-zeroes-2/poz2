@@ -111,7 +111,7 @@ fn live_m74_rifles_meet_the_kubelwagens_rear_plate() {
 /// A ZiS-3 (0.06 / 0.05 / 0.04) on a Kübelwagen (size 14) hits 84 %, 70 % and 56 % of the
 /// time, and a hit that penetrates deals the shell's damage. A miss flies into the scatter
 /// cone: at most the burst of an AP round (under 1 m) that lands on the car grazes it, as on
-/// a tank. It used to fire infantry rounds, aimed at a soldier the car does not have.
+/// a tank. The car takes 0.8 of every hit (BUG-626, M86). It used to fire infantry rounds, aimed at a soldier the car does not have.
 #[test]
 fn live_m74_at_gun_hits_a_kubelwagen_as_a_vehicle() {
     let Some(l) = live() else { return };
@@ -127,7 +127,7 @@ fn live_m74_at_gun_hits_a_kubelwagen_as_a_vehicle() {
                 grazed += u32::from(dealt > 0.0);
                 assert!(dealt < w.damage * 0.2, "a miss at {dist} m dealt {dealt}");
             } else if pen {
-                assert!(dealt >= w.damage * 0.99, "a hit deals the shell: {dealt}");
+                assert!(dealt >= w.damage * 0.8 * 0.99, "a hit deals the shell: {dealt}");
             }
         });
         let rate = v.hits as f32 / v.shots as f32;

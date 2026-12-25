@@ -455,7 +455,7 @@ fn put_wreck(w: &mut SimWorld, (x, z): (f32, f32), yaw: f32) {
     });
 }
 
-fn put_house(w: &mut SimWorld, (x, z): (f32, f32), half: (f32, f32)) {
+pub(crate) fn put_house(w: &mut SimWorld, (x, z): (f32, f32), half: (f32, f32)) {
     let id = 50 + w.world_buildings.len() as u32;
     w.world_buildings.push(WorldBuilding {
         id,

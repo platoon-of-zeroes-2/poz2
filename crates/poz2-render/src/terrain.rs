@@ -276,8 +276,8 @@ pub fn build_terrain_mesh(map: &ScenarioMap, has_texture: bool) -> Mesh {
     let winter = map_looks_winter(map);
     let biome = dominant_biome(map);
     let heights_ok = hf.heights.len() >= hf.width * hf.height && hf.width >= 2 && hf.height >= 2;
-    // Milestone 51b: walls, hedges, buildings, trees and road verges sit in dark,
-    // trampled earth instead of on clean lawn.
+    // Milestone 51b: hedges, trees and road verges sit in dark, trampled earth instead of on
+    // clean lawn; walls and buildings shade the ground at their foot (M87).
     let contact = prop_contact_occlusion(map);
 
     for &gz in &zs {
@@ -2604,13 +2604,20 @@ pub struct ContactProfile {
 }
 
 /// Stone walls, cottages, sandbags, wrecks (heavy cover).
-pub const CONTACT_HEAVY: ContactProfile = ContactProfile { strength: 0.26, reach_m: 1.8, trample: 0.85 };
+///
+/// M87: what people build only shades the ground right at its foot. It used to turn the ground
+/// to churned earth as well, up to 2 to 3 m out (`trample` 0.85 and 0.9): that takes the green
+/// out of grass and leaves its brightness, so on Rails and Metal every stone wall and cabin
+/// stood in a blurred grey band, hazy and dark where its shadow fell and pale beside it, that
+/// no map maker painted. The worn ground beside a house is in the map's own splats and decals.
+pub const CONTACT_HEAVY: ContactProfile = ContactProfile { strength: 0.13, reach_m: 1.3, trample: 0.0 };
 /// Fences, low hedges and other light cover.
-pub const CONTACT_LIGHT: ContactProfile = ContactProfile { strength: 0.16, reach_m: 1.3, trample: 0.6 };
+pub const CONTACT_LIGHT: ContactProfile = ContactProfile { strength: 0.09, reach_m: 1.2, trample: 0.0 };
 /// Bocage hedgerows: dense, rooted, deep shade along both sides.
 pub const CONTACT_HEDGEROW: ContactProfile = ContactProfile { strength: 0.28, reach_m: 2.2, trample: 0.7 };
-/// Buildings and ruins (footprint guessed as a disc).
-pub const CONTACT_BUILDING: ContactProfile = ContactProfile { strength: 0.26, reach_m: 3.2, trample: 0.9 };
+/// Buildings and ruins. Their footprint is only guessed as a disc, which sticks out past the
+/// walls of a cabin, so it must stay too faint to show as one.
+pub const CONTACT_BUILDING: ContactProfile = ContactProfile { strength: 0.06, reach_m: 2.4, trample: 0.0 };
 /// Trees: canopy and root shade around the trunk.
 pub const CONTACT_TREE: ContactProfile = ContactProfile { strength: 0.15, reach_m: 2.8, trample: 0.35 };
 /// Rocks and boulders.
@@ -4086,6 +4093,7 @@ pub fn spawn_terrain_overlays(
                 Transform::IDENTITY,
                 // Flat sheets on the ground: they receive shadows, casting one is waste.
                 bevy::pbr::NotShadowCaster,
+                crate::m87_sheets::LiesOnGround,
             ))
             .id();
         commands.queue(move |world: &mut World| {
@@ -4196,6 +4204,7 @@ fn spawn_overlay_batch(
             Transform::IDENTITY,
             // Roads and decals lie on the terrain: they receive shadows but never cast one.
             bevy::pbr::NotShadowCaster,
+            crate::m87_sheets::LiesOnGround,
         ))
         .id()
 }
@@ -10637,9 +10646,9 @@ mod m51_tests {
         // The crater dig scales every channel alike, so the trampled share survives it.
         let map = propped();
         let mut mesh = build_terrain_mesh(&map, true);
-        let before = color_at(&map, &vertex_colors(&mesh), 0.0, -14.0);
-        dig_terrain_craters(&mut mesh, &[CraterDig { x: 0.0, z: -13.0, radius: 3.0, depth: 0.4, scorch: 1.0 }]);
-        let after = color_at(&map, &vertex_colors(&mesh), 0.0, -14.0);
+        let before = color_at(&map, &vertex_colors(&mesh), 0.0, 22.0);
+        dig_terrain_craters(&mut mesh, &[CraterDig { x: 0.0, z: 23.0, radius: 3.0, depth: 0.4, scorch: 1.0 }]);
+        let after = color_at(&map, &vertex_colors(&mesh), 0.0, 22.0);
         let (t0, t1) = (decode_contact_shade(before).1, decode_contact_shade(after).1);
         assert!(t0 > 0.3 && (t0 - t1).abs() < 1e-4, "trample {t0} -> {t1}");
     }
@@ -10653,14 +10662,10 @@ mod m51_tests {
         let open = shade(0.0, 5.0);
         assert_eq!(color_at(&map, &colors, 0.0, 5.0), color_at(&map, &bare, 0.0, 5.0), "open ground untouched");
         assert_eq!(open.1, 0.0);
-        // Foot of the wall (0.6 m off its face): darker and trampled; 4 m out: clean.
+        // Foot of the wall (0.6 m off its face): shaded, M87: in the ground's own colour.
         let wall = shade(0.0, -14.0);
-        assert!(wall.0 < open.0 * 0.85 && wall.1 > 0.4, "wall foot {wall:?}");
-        assert_eq!(shade(0.0, -10.0), open, "wall reach");
-        // The wall's ends fade out instead of stopping square.
-        assert!(shade(7.0, -15.0).0 > wall.0 && shade(7.0, -15.0).0 < open.0);
-        // Building, tree and road verge all ground themselves.
-        assert!(shade(15.0, 4.0).0 < open.0 * 0.9, "building {:?}", shade(15.0, 4.0));
+        assert!(wall.0 < open.0 * 0.96 && wall.1 == 0.0, "wall foot {wall:?}");
+        // Tree and road verge ground themselves.
         assert!(shade(-15.0, 9.0).0 < open.0 * 0.95, "tree {:?}", shade(-15.0, 9.0));
         let verge = shade(0.0, 22.0);
         assert!(verge.0 < open.0 * 0.95 && verge.1 > 0.3, "verge {verge:?}");
@@ -10678,6 +10683,27 @@ mod m51_tests {
         let field = prop_contact_occlusion(&flat(61));
         assert_eq!(field.width, 0);
         assert_eq!(field.sample(0.0, 0.0), (1.0, 0.0));
+    }
+
+    /// JD: "a blurry pale-grey / dark-hazy halo band along the base of stone walls and
+    /// buildings". Nothing that people build may stain the ground around it.
+    #[test]
+    fn m87_no_band_of_grey_hugs_walls_and_buildings() {
+        for p in [CONTACT_HEAVY, CONTACT_LIGHT, CONTACT_BUILDING] {
+            assert_eq!(p.trample, 0.0, "{p:?} changes the colour of the ground");
+            assert!(p.strength <= 0.15, "{p:?}");
+        }
+        let map = propped();
+        let colors = vertex_colors(&build_terrain_mesh(&map, true));
+        let shade = |x: f32, z: f32| decode_contact_shade(color_at(&map, &colors, x, z));
+        let open = shade(0.0, 5.0);
+        // The wall stands along z = -15, its face at -14.6; the building's guessed disc round (15, 10) ends at z = 5.5.
+        for (x, z, most) in [(0.0, -15.0, 0.14), (0.0, -14.0, 0.12), (0.0, -13.0, 0.01), (0.0, -12.0, 0.0), (15.0, 10.0, 0.07), (15.0, 4.0, 0.03), (15.0, 3.0, 0.0)] {
+            let (s, t) = shade(x, z);
+            assert_eq!(t, 0.0, "the ground at {x}, {z} is stained");
+            let darker = 1.0 - s / open.0;
+            assert!((-1.0e-5..=most + 1.0e-4).contains(&darker), "{darker:.3} darker at {x}, {z}");
+        }
     }
 
     #[test]

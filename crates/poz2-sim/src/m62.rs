@@ -110,7 +110,16 @@ impl SimWorld {
                     .iter()
                     .any(|&(cx, cz, r)| dist_sq(x, z, cx, cz) < (r + 0.5) * (r + 0.5))
         };
-        let mut doors = b.door_approach_points();
+        // BUG-630 (M86): a wired door is not walked up to while another is open.
+        let wired = self.wired_doors(b);
+        let shut = wired.iter().all(|&w| w);
+        let mut doors: Vec<(f32, f32)> = b
+            .door_approach_points()
+            .into_iter()
+            .zip(wired)
+            .filter(|&(_, w)| shut || !w)
+            .map(|(d, _)| d)
+            .collect();
         doors.sort_by(|a, c| {
             dist_sq(a.0, a.1, from.0, from.1).total_cmp(&dist_sq(c.0, c.1, from.0, from.1))
         });
@@ -163,7 +172,11 @@ impl SimWorld {
                     .plan_start_world(x, z, NavAgent::Infantry)
                     .is_some_and(|(cx, cz)| reach.contains(cx, cz))
             })
+            // BUG-630 (M86): with a door wired shut the way out is another door, not the wall.
             .or_else(|| {
+                if self.wired_doors(b).contains(&true) {
+                    return None;
+                }
                 self.garrison_ground(b, &reach, goal)
                     .map(|(_, ground)| ground)
             })
@@ -185,10 +198,16 @@ impl SimWorld {
         b: &WorldBuilding,
         discs: &[(f32, f32, f32)],
     ) -> Vec<Option<(f32, f32)>> {
+        let wired = self.wired_doors(b);
         b.door_positions()
             .into_iter()
             .zip(b.door_approach_points())
-            .map(|(door, step)| {
+            .zip(wired)
+            .map(|((door, step), wired)| {
+                // BUG-630 (M86): barbed wire across the step shuts the door.
+                if wired {
+                    return None;
+                }
                 let (mut dx, mut dz) = (step.0 - door.0, step.1 - door.1);
                 if dx.hypot(dz) < 0.2 {
                     (dx, dz) = (step.0 - b.x, step.1 - b.z);

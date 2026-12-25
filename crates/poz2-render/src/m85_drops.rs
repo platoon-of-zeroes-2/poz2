@@ -477,7 +477,7 @@ pub(crate) fn hang_canopies(
     mut joints: Query<&mut Transform, With<SkeletonJoint>>,
 ) {
     let world = &sim.world;
-    let (lead, pace) = interp.map_or((0.0, 1.0), |i| (i.ordnance_lead, i.pace.unwrap_or(1.0)));
+    let (lead, pace) = interp.as_deref().map_or((0.0, 1.0), |i| (i.ordnance_lead, i.pace.unwrap_or(1.0)));
     let mut air = in_the_air(world, lead);
     if air.is_empty() && canopies.is_empty() {
         return;
@@ -485,7 +485,7 @@ pub(crate) fn hang_canopies(
     let (Some(lib), Some(bank)) = (lib, bank) else { return };
     let Some(rig) = Rig::of(&lib, &bank) else { return };
     let secs = time.delta_secs().clamp(0.001, 0.1) * pace;
-    let squads = visible_squad_ids(&sim, fog.as_deref());
+    let squads = visible_squad_ids(&sim, fog.as_deref(), interp.as_deref().unwrap_or(&SimPoseInterpolation::default()));
     let shown = |it: &Hanging| {
         let seen = match it.load {
             Load::Man(squad, _) if world.squads.contains_key(&squad) => squads.contains(&squad),

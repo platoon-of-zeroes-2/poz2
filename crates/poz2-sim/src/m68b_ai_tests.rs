@@ -660,12 +660,14 @@ fn bug274_recon_then_strafe_on_artillery_and_hurt_tanks() {
             recon: true,
             strafe: false,
             ready: true,
+            munitions: 0.0,
         },
         CasSlot {
             slot: 3,
             recon: false,
             strafe: true,
             ready: true,
+            munitions: 0.0,
         },
     ];
     let tank = SeenEnemy {
@@ -684,6 +686,12 @@ fn bug274_recon_then_strafe_on_artillery_and_hurt_tanks() {
     );
     let mut st = AiM68b::default();
     let mut cmds = Vec::new();
+    // Each could be paid alone, the two together could not.
+    let mut poor = obs.clone();
+    (poor.m68b.cas[0].munitions, poor.m68b.cas[1].munitions) = (60.0, 180.0);
+    poor.resources.munitions = 200.0;
+    cas_combo(&mut st, &poor, &mut cmds);
+    assert_eq!(cmds, vec![]);
     cas_combo(&mut st, &obs, &mut cmds);
     assert_eq!(
         cmds,

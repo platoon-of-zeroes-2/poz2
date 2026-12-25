@@ -10306,6 +10306,8 @@ pub enum ExplosionFxLayer {
     Flash,
     /// Dirt and soil thrown up by a ground burst.
     DirtBlast,
+    /// M87: the crumbs and grit in that cloud, sharp-edged.
+    SoilSpray,
     /// Powder thrown up by a burst on snow.
     SnowBlast,
     /// Dark smoke cloud left by the blast.
@@ -10329,10 +10331,11 @@ pub enum ExplosionFxLayer {
 }
 
 impl ExplosionFxLayer {
-    pub const ALL: [ExplosionFxLayer; 13] = [
+    pub const ALL: [ExplosionFxLayer; 14] = [
         Self::Fireball,
         Self::Flash,
         Self::DirtBlast,
+        Self::SoilSpray,
         Self::SnowBlast,
         Self::SmokeCloud,
         Self::Sparks,
@@ -10367,6 +10370,10 @@ impl ExplosionFxLayer {
                 "data/art/fx/textures/soil_n_mud/soil_blast_hr.rgt",
                 "data/art/fx/textures/soil_blast.rgt",
                 "data/art/fx/textures/debris/dirt_beam.rgt",
+            ],
+            Self::SoilSpray => &[
+                "data/art/fx/textures/soil_blast.rgt",
+                "data/art/fx/textures/soil_n_mud/soil_blast_hr.rgt",
             ],
             Self::SnowBlast => &[
                 "data/art/fx/textures/snow/snow_blast_thick.rgt",
@@ -10416,7 +10423,7 @@ impl ExplosionFxLayer {
     pub fn additive(self) -> bool {
         !matches!(
             self,
-            Self::DirtBlast | Self::SnowBlast | Self::SmokeCloud | Self::RocketTrail | Self::OilySmoke
+            Self::DirtBlast | Self::SoilSpray | Self::SnowBlast | Self::SmokeCloud | Self::RocketTrail | Self::OilySmoke
         )
     }
 
@@ -10429,7 +10436,7 @@ impl ExplosionFxLayer {
             Self::Fireball | Self::RocketFlame | Self::MuzzleFlash => [1.0, 0.62, 0.22],
             Self::Flash => [1.0, 0.95, 0.85],
             Self::Sparks | Self::Tracer => [1.0, 0.8, 0.45],
-            Self::DirtBlast => [0.36, 0.29, 0.21],
+            Self::DirtBlast | Self::SoilSpray => [0.36, 0.29, 0.21],
             Self::SnowBlast => [0.92, 0.94, 0.97],
             Self::SmokeCloud => [0.2, 0.19, 0.18],
             Self::OilySmoke => [0.08, 0.075, 0.07],

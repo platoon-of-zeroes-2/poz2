@@ -46,7 +46,7 @@ pub(crate) struct RoundFlight {
     pub wait_secs: f32,
     /// Seconds in the air (in view, for an off-map round).
     pub air_secs: f32,
-    /// Seconds it lies in the ground before a delayed fuse goes off.
+    /// Seconds it lies where it fell, in sight, before a delayed fuse goes off.
     pub buried_secs: f32,
     /// Height of the muzzle or rail over the ground (m).
     pub muzzle_m: f32,
@@ -78,7 +78,8 @@ const MAX_APEX_M: f32 = 60.0;
 const KIT_FLIGHT_MIN_SECS: f32 = 1.6;
 const KIT_FLIGHT_MAX_SECS: f32 = 4.0;
 const KIT_FLIGHT_MPS: f32 = 25.0;
-/// Extra seconds a delayed-fuse bomb lies in the ground (`poz2_sim` `DELAYED_FUSE_EXTRA_SECS`).
+/// Seconds a delayed-fuse bomb lies on the ground when the world cannot tell which weapon
+/// fired it (`poz2_sim` `DELAYED_FUSE_EXTRA_SECS`); see [`RoundPlan::in_world`].
 pub(crate) const DELAYED_FUSE_SECS: f32 = 1.0;
 /// Seconds an off-map shell is in view, falling.
 pub(crate) const OFFMAP_FALL_SECS: f32 = 1.3;
@@ -232,10 +233,16 @@ pub(crate) fn calls_from_offmap(role: SquadRole, mortar: bool, name: &str) -> bo
 impl RoundPlan {
     /// The flight of `g`, or `None` for something thrown (a grenade, a satchel).
     pub(crate) fn of(g: &ActiveGrenade) -> Option<Self> {
+        Self::resting(g, None)
+    }
+
+    /// [`Self::of`] for a round known to lie on the ground for `rest` seconds before it bursts;
+    /// `None` when nobody knows, and its fuse has to tell.
+    pub(crate) fn resting(g: &ActiveGrenade, rest: Option<f32>) -> Option<Self> {
         let munition = munition_of_round(g)?;
         let body = round_body(g, munition);
         Some(Self {
-            flight: round_flight(g, munition, body),
+            flight: round_flight(g, munition, body, rest),
             body,
             munition,
             start: (g.start_x, g.start_z),
@@ -245,9 +252,11 @@ impl RoundPlan {
     }
 
     /// [`Self::of`] with what only the world knows: an Anvil airburst is queued by name as
-    /// one more 25-pounder shell, but it comes from beyond the map and bursts overhead.
+    /// one more 25-pounder shell, but it comes from beyond the map and bursts overhead. M86:
+    /// and how long the retail weapon's delayed fuse leaves the round on the ground
+    /// ([`SimWorld::shell_ground_secs`]): 3 s for the HM-38's, 2 s for the M1 81 mm's.
     pub(crate) fn in_world(world: &SimWorld, g: &ActiveGrenade) -> Option<Self> {
-        let mut plan = Self::of(g)?;
+        let mut plan = Self::resting(g, world.shell_weapon(g.id).map(|_| world.shell_ground_secs(g.id)))?;
         if is_anvil_airburst(world, g) {
             plan.munition = Munition::Airburst;
             plan.body = RoundBody::HeavyShell;
@@ -343,15 +352,16 @@ impl RoundPlan {
             x: self.start.0 + dx * p,
             z: self.start.1 + dz * p,
             lift: f.muzzle_m * (1.0 - p) + f.burst_m * p + 4.0 * f.apex_m * p * (1.0 - p),
-            // In the tube before it is fired, in the ground after it lands.
-            visible: flown >= 0.0 && flown <= f.air_secs,
+            // In the tube before it is fired; gone once it has burst. A delayed fuse leaves it
+            // lying where it fell, for all to see and run from.
+            visible: flown >= 0.0 && (flown <= f.air_secs || f.buried_secs > 0.0),
             scale: 1.0,
         }
     }
 }
 
-/// How `g` spends its fuse.
-fn round_flight(g: &ActiveGrenade, munition: Munition, body: RoundBody) -> RoundFlight {
+/// How `g` spends its fuse, `rest` seconds of it on the ground if that is known.
+fn round_flight(g: &ActiveGrenade, munition: Munition, body: RoundBody, rest: Option<f32>) -> RoundFlight {
     let fuse = g.fuse_total.max(0.05);
     if falls_from_offmap(g) {
         return offmap_flight(fuse, munition);
@@ -359,12 +369,16 @@ fn round_flight(g: &ActiveGrenade, munition: Munition, body: RoundBody) -> Round
     let dist = (g.target_x - g.start_x).hypot(g.target_z - g.start_z);
     let ballistics = retail_arc(&g.source_name, munition);
     let kit = (dist / KIT_FLIGHT_MPS).clamp(KIT_FLIGHT_MIN_SECS, KIT_FLIGHT_MAX_SECS);
-    // A delayed-fuse bomb lands on time and goes off a second later.
-    let delayed = munition == Munition::HeavyHe
-        && body == RoundBody::MortarBomb
-        && (fuse - kit - DELAYED_FUSE_SECS).abs() < 0.05;
-    let (wait, air, buried) = if delayed {
-        (0.0, kit, DELAYED_FUSE_SECS)
+    // A delayed-fuse bomb lands on time and goes off later. Without its weapon's word for it, a
+    // heavy bomb whose fuse is a second longer than its flight is taken for one.
+    let rest = rest.unwrap_or_else(|| {
+        let delayed = munition == Munition::HeavyHe
+            && body == RoundBody::MortarBomb
+            && (fuse - kit - DELAYED_FUSE_SECS).abs() < 0.05;
+        if delayed { DELAYED_FUSE_SECS } else { 0.0 }
+    });
+    let (wait, air, buried) = if rest > 0.0 && rest < fuse {
+        (0.0, fuse - rest, rest)
     } else {
         // An older barrage order queues every shell at once with a staggered fuse: each
         // one waits in the tube until its own flight is due.
@@ -596,7 +610,7 @@ mod tests {
         assert!((plan.launch_after_secs().unwrap() - f.wait_secs).abs() < 1.0e-6);
     }
 
-    /// A delayed-fuse bomb lands a second before it goes off and lies hidden in the ground.
+    /// A delayed-fuse bomb lands a second before it goes off and lies in sight till then.
     #[test]
     fn a_delayed_fuse_bomb_lands_then_bursts() {
         let fuse = 73.0f32 / 25.0 + DELAYED_FUSE_SECS;
@@ -606,8 +620,33 @@ mod tests {
         assert!((f.buried_secs - 1.0).abs() < 1.0e-6 && (f.air_secs - 2.92).abs() < 0.01, "{f:?}");
         let down = at(&g, 1.0 + 0.02).0;
         assert!(down.visible && down.lift < 1.6 && (down.x - 73.0).abs() < 1.0, "{down:?}");
-        let buried = at(&g, 0.5).0;
-        assert!(!buried.visible && (buried.x - 73.0).abs() < 0.01, "{buried:?}");
+        let lying = at(&g, 0.5).0;
+        assert!(lying.visible && lying.lift < 0.01 && (lying.x - 73.0).abs() < 0.01, "{lying:?}");
+    }
+
+    /// M86: the weapon's own delay wins over the guess, whatever it is: a bomb with a 2 or 3 s
+    /// fuse flies the rest of its time, not all but a second of it, and a round known to have
+    /// no delay flies to its last moment.
+    #[test]
+    fn m86_a_round_rests_for_as_long_as_its_weapon_says() {
+        for (name, role, rest) in [
+            ("HM-38 120mm Mortar Squad", SquadRole::MachineGun, 3.0f32),
+            ("M21 Mortar Half-track", SquadRole::RocketArtillery, 2.0),
+        ] {
+            let g = round(name, role, true, (60.0, 0.0), 2.5 + rest, 50, 160);
+            let plan = RoundPlan::resting(&g, Some(rest)).unwrap();
+            let f = plan.flight;
+            assert!(f.wait_secs == 0.0 && (f.air_secs - 2.5).abs() < 1.0e-4 && f.buried_secs == rest, "{name}: {f:?}");
+            let half_way = plan.pose(rest + 1.25);
+            assert!(half_way.0.visible && half_way.0.lift > 5.0 && (half_way.0.x - 30.0).abs() < 0.01, "{name}");
+            for k in 0..=20 {
+                let (p, prog) = plan.pose(rest * k as f32 / 20.0);
+                assert!(p.visible && p.lift.abs() < 0.01 && (p.x - 60.0).abs() < 0.01 && prog == 1.0, "{name}: {p:?}");
+            }
+        }
+        let g = round("HM-38 120mm Mortar Squad", SquadRole::MachineGun, true, (73.0, 0.0), 73.0 / 25.0 + 1.0, 50, 160);
+        assert_eq!(RoundPlan::of(&g).unwrap().flight.buried_secs, DELAYED_FUSE_SECS, "the guess");
+        assert_eq!(RoundPlan::resting(&g, Some(0.0)).unwrap().flight.buried_secs, 0.0, "the weapon knows better");
     }
 
     /// An off-map shell comes down out of the sky in view for over a second, faster and

@@ -86,7 +86,7 @@ pub struct DirectionalCorridorSpec {
     /// `attack_info/attack_sway_width` (m) and `attack_sway_frequency` (Hz).
     pub sway_width_m: f32,
     pub sway_hz: f32,
-    /// `flight_ext/speed` and `preferred_height_dive` of the aircraft entity.
+    /// `flight_ext/speed` (km/h) and `preferred_height_dive` (m) of the aircraft entity.
     pub speed: f32,
     pub dive_height_m: f32,
     /// `weapon_bag/damage/max`, `area_effect/area_info/radius`, `burst/rate_of_fire`,
@@ -104,6 +104,9 @@ pub struct DirectionalCorridorSpec {
     /// 37 mm cannon its 1 s fire cycle plus 0.25 s cooldown over the 4.25 s run (3).
     pub rounds_per_gun: u8,
 }
+
+/// Kilometres an hour in a metre a second: retail writes `flight_ext/speed` in km/h.
+pub const KMH_PER_MPS: f32 = 3.6;
 
 impl DirectionalCorridorSpec {
     /// Length of the ground line the run covers (m): lead-in plus lead-out.
@@ -125,7 +128,7 @@ impl DirectionalCorridorSpec {
     /// Seconds from the call to the first impact: the delay, then the run in from
     /// `target_attack_distance` at the aircraft's speed.
     pub fn first_impact_secs(&self) -> f32 {
-        self.delay_secs + self.approach_distance_m / self.speed.max(1.0)
+        self.delay_secs + self.approach_distance_m / (self.speed / KMH_PER_MPS).max(1.0)
     }
 
     /// The class of what this strike drops.

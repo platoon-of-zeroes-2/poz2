@@ -349,7 +349,7 @@ impl SimWorld {
             return crate::m26::FOCUSED_SIGHT_INNER_RADIUS_M.min(sq.effective_vision_radius());
         }
         if sq.garrisoned_in.is_some() {
-            sq.vision_radius + GARRISON_SIGHT_BONUS_M
+            sq.vision_radius + sq.m86.sight_add + GARRISON_SIGHT_BONUS_M
         } else {
             // Optics Damaged (Milestone 33) cuts a vehicle's sight to 12 m until repaired.
             sq.effective_vision_radius()

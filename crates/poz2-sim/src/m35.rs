@@ -402,7 +402,7 @@ impl SimWorld {
                 SuppressionState::Pinned => crate::PINNED_ACCURACY_MULT,
             };
             let retreat = if target.retreating {
-                crate::RETREAT_RECEIVED_ACCURACY_MULT
+                crate::m86::retreat_received_accuracy(&target)
             } else {
                 1.0
             };

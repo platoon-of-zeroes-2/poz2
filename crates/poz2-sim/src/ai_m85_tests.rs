@@ -856,6 +856,10 @@ fn bug537_riflemen_come_before_a_second_squad_of_engineers() {
     ];
     obs.own_squads
         .extend((0..4).map(|i| riflemen(10 + i, -60.0, 30.0 + 6.0 * i as f32)));
+    // BUG-624 (M86): the mortar came after the third.
+    assert_eq!(trains(&mut level(10), &obs), Some(SquadRole::Mortar));
+    obs.own_squads
+        .push(squad(3, SquadRole::Mortar, -60.0, 10.0));
     assert_eq!(
         trains(&mut level(10), &obs),
         Some(SquadRole::LineInfantry),
@@ -895,12 +899,20 @@ fn bug609_the_oberkommando_west_goes_for_its_vehicles_first() {
             _ => None,
         })
     };
-    assert_eq!(built(level(10)), Some(B::SupportDepot));
+    let m85 = |rank| {
+        let mut ai = level(rank).with_strategy_seed(3);
+        ai.m86.rules = crate::ai_ladder::RuleSet::default();
+        ai
+    };
+    assert_eq!(built(m85(10)), Some(B::SupportDepot));
     assert_eq!(built(level(5)), Some(B::Barracks), "the old order");
-    // The upper levels too, unless their strategy's own light vehicle comes out of the
-    // Battlegroup headquarters.
+    // BUG-625 (M86): the upper levels go back to it for the infantry guns.
+    assert_eq!(built(level(10)), Some(B::Barracks));
+    assert_eq!(built(level(20).with_strategy_seed(3)), Some(B::Barracks));
+    // Without that rule the upper levels too, unless their strategy's own light vehicle comes
+    // out of the Battlegroup headquarters.
     for seed in 0..24 {
-        let mut ai = level(20).with_strategy_seed(seed);
+        let mut ai = m85(20).with_strategy_seed(seed);
         let obs = bare(Faction::Okw);
         ai.decide(&obs);
         let own = ai.elite_light(&obs).map(|l| l.building);

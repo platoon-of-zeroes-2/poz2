@@ -14,6 +14,7 @@
 use super::*;
 use crate::m85_planes::{Flight, Orders, Pilot, Skyline, Trim};
 use crate::units::{ExplosionFxLayer, FxSheetLayout, RetailAircraftArt, RetailExplosionFxTextures};
+use crate::m87_fx::LUMPS;
 use poz2_sim::m55::{ActiveDirectionalStrike, AircraftKind, ClassifiedExplosion, OrdnanceClass};
 
 // =======================================================================================
@@ -21,7 +22,7 @@ use poz2_sim::m55::{ActiveDirectionalStrike, AircraftKind, ClassifiedExplosion, 
 // =======================================================================================
 
 /// Alpha steps each layer's material is built in; a sprite swaps step as it fades.
-pub(crate) const FX_FADE_STEPS: usize = 6;
+pub(crate) const FX_FADE_STEPS: usize = 16;
 
 /// The quad and the per-layer fade materials every M55 sprite draws with.
 #[derive(Resource, Clone)]
@@ -46,6 +47,7 @@ pub(crate) fn fx_layer_tint(layer: ExplosionFxLayer) -> [f32; 3] {
         L::Fireball => [1.0, 0.72, 0.38],
         L::Flash => [1.0, 0.93, 0.8],
         L::DirtBlast => [0.42, 0.34, 0.25],
+        L::SoilSpray => [0.30, 0.235, 0.165],
         L::SnowBlast => [0.93, 0.95, 0.98],
         L::SmokeCloud => [0.24, 0.23, 0.22],
         L::Sparks => [1.0, 0.75, 0.4],
@@ -66,6 +68,7 @@ pub(crate) fn fx_layer_peak_alpha(layer: ExplosionFxLayer) -> f32 {
         L::SmokeCloud => 0.82,
         L::OilySmoke => 0.9,
         L::DirtBlast | L::SnowBlast => 0.9,
+        L::SoilSpray => 1.0,
         L::Shockwave => 0.55,
         L::RocketTrail => 0.55,
         L::ShellTrail => 0.4,
@@ -90,7 +93,7 @@ pub(crate) fn fx_layer_alpha(layer: ExplosionFxLayer, u: f32) -> f32 {
     use ExplosionFxLayer as L;
     let u = u.clamp(0.0, 1.0);
     match layer {
-        L::SmokeCloud | L::OilySmoke | L::DirtBlast | L::SnowBlast | L::RocketTrail | L::ShellTrail => {
+        L::SmokeCloud | L::OilySmoke | L::DirtBlast | L::SoilSpray | L::SnowBlast | L::RocketTrail | L::ShellTrail => {
             let fade_in = (u / 0.08).min(1.0);
             fade_in * (1.0 - u).powf(1.2)
         }
@@ -262,7 +265,9 @@ pub(crate) struct ExplosionFxRecipe {
 impl ExplosionFxRecipe {
     /// Burst in water: no dirt or snow and no clods, the surface plume throws up the geyser.
     pub(crate) fn drown(&mut self) {
-        self.layers.retain(|l| !matches!(l.layer, ExplosionFxLayer::DirtBlast | ExplosionFxLayer::SnowBlast));
+        self.layers.retain(|l| {
+            !matches!(l.layer, ExplosionFxLayer::DirtBlast | ExplosionFxLayer::SoilSpray | ExplosionFxLayer::SnowBlast)
+        });
         self.debris = 0;
     }
 }
@@ -349,6 +354,21 @@ pub(crate) fn explosion_fx_recipe(class: OrdnanceClass, radius: f32, snow: bool)
         gravity: 5.0,
         lift_m: 0.4,
     });
+    if !snow {
+        // M87: crumbs and grit flying through the cloud, sharp where the cloud is soft.
+        layers.push(FxLayerSpec {
+            layer: L::SoilSpray,
+            count: ground_n.div_ceil(2),
+            size_m: 1.3 * k,
+            grow: 2.3,
+            life_secs: 0.8 + 0.2 * s,
+            rise_mps: 6.0 * k.sqrt(),
+            spread_mps: 1.4 * k,
+            delay_secs: 0.0,
+            gravity: 9.0,
+            lift_m: 0.5,
+        });
+    }
     if smoke_n > 0 {
         layers.push(FxLayerSpec {
             layer: L::SmokeCloud,
@@ -548,7 +568,7 @@ pub(crate) fn spawn_explosion_fx(
         let s = recipe.debris_scale;
         let out = (3.0 + 7.0 * vfx.next_f32()) * s.sqrt();
         commands.spawn((
-            Mesh3d(if i % 2 == 0 { shared.debris_mesh.clone() } else { shared.unit_box_mesh.clone() }),
+            Mesh3d(if i % 3 == 0 { shared.stone_meshes[i % LUMPS].clone() } else { shared.clod_meshes[i % LUMPS].clone() }),
             MeshMaterial3d(if i % 3 == 0 { shared.mat_tank_wreck.clone() } else { shared.mat_dirt_clod.clone() }),
             Transform::from_translation(ground + Vec3::Y * 0.5).with_scale(Vec3::splat(0.3)),
             bevy::pbr::NotShadowCaster,
@@ -556,8 +576,8 @@ pub(crate) fn spawn_explosion_fx(
                 vel: Vec3::new(a.cos() * out, (8.0 + 10.0 * vfx.next_f32()) * s.sqrt(), a.sin() * out),
                 age: 0.0,
                 max_age: 1.5 + 0.8 * vfx.next_f32(),
-                start_scale: 0.3 + 0.35 * vfx.next_f32() * s.sqrt(),
-                end_scale: 0.25,
+                start_scale: 0.12 + 0.4 * vfx.next_f32().powi(2) * s.sqrt(),
+                end_scale: 0.1,
                 gravity: 16.0,
                 spin: 6.0,
             },
@@ -2317,7 +2337,7 @@ pub(crate) fn building_fire_size(sprite: &BuildingFireSprite, u: f32) -> Vec2 {
 }
 
 /// Spawn one building-fire sprite at `pos`.
-fn spawn_building_fire_sprite(commands: &mut Commands, fx: &BuildingFireFxAssets, pos: Vec3, mut sprite: BuildingFireSprite) {
+pub(crate) fn spawn_building_fire_sprite(commands: &mut Commands, fx: &BuildingFireFxAssets, pos: Vec3, mut sprite: BuildingFireSprite) {
     let layout = fx.layout(sprite.sheet);
     sprite.frame = layout.variant_frame(sprite.seed);
     let (Some(mesh), Some(mat)) = (fx.frame_mesh(sprite.sheet, sprite.frame), fx.material(sprite.sheet, 0.4)) else {

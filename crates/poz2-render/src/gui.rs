@@ -9399,7 +9399,9 @@ fn left_special_upgrades_for_squad(
         }
         // US Forces Riflemen (BAR, Bazooka) and Rear Echelons (Bazooka) see their rack
         // weapons locked until the Rifle Command's Weapon Racks are researched and the
-        // squad stands at the rack (`weapon_rack_lock` carries the reason).
+        // squad stands at the rack (`weapon_rack_lock` carries the reason). BUG-548: the racks
+        // give out any number of a kind, so the tile of a weapon the squad already carries
+        // stays while it has a slot free, away from the rack as beside it.
         let rack_weapons: &[SquadUpgrade] = match (
             world.players.get(sq.owner as usize).map(|p| p.faction),
             sq.role,
@@ -9407,7 +9409,7 @@ fn left_special_upgrades_for_squad(
             (Some(Faction::UsForces), SquadRole::LineInfantry) => {
                 &[SquadUpgrade::Bar, SquadUpgrade::Bazooka]
             }
-            (Some(Faction::UsForces), SquadRole::Pioneer) => &[SquadUpgrade::Bazooka],
+            (Some(Faction::UsForces), SquadRole::Pioneer) if !sq.has_flamethrower => &[SquadUpgrade::Bazooka],
             _ => &[],
         };
         if weapon_rack_lock(world, sq).is_some()
@@ -9417,7 +9419,7 @@ fn left_special_upgrades_for_squad(
             && sq.has_free_weapon_slot()
         {
             for &up in rack_weapons {
-                if !sq.has_upgrade(up) && !upgrades.contains(&up) {
+                if !upgrades.contains(&up) {
                     upgrades.push(up);
                 }
             }
@@ -9575,7 +9577,7 @@ fn infer_special_upgrades_from_squad(faction: Faction, squad: &poz2_sim::Squad) 
         }
         if faction == Faction::UsForces
             && !squad.has_flamethrower
-            && !squad.has_upgrade(SquadUpgrade::Bazooka)
+            && squad.has_free_weapon_slot()
         {
             mark(SquadUpgrade::Bazooka);
         }
@@ -9616,7 +9618,7 @@ fn infer_special_upgrades_from_squad(faction: Faction, squad: &poz2_sim::Squad) 
             }
         }
         Faction::UsForces => {
-            if squad.role == SquadRole::LineInfantry && squad.squad_upgrades.is_empty() {
+            if squad.role == SquadRole::LineInfantry && squad.has_free_weapon_slot() {
                 mark(SquadUpgrade::Bar);
                 mark(SquadUpgrade::Bazooka);
             }
@@ -17046,7 +17048,7 @@ fn better_info_tooltip_body(
                             b.recharge_secs,
                             s.display_name,
                             b.shells,
-                            poz2_sim::CREEPING_BARRAGE_LENGTH_M
+                            crate::input::creeping_barrage_box(world, s).0
                         ),
                     )
                 }
@@ -38317,7 +38319,7 @@ pub fn sync_capture_point_meters(
             .points
             .iter()
             .find(|p| p.id == id)
-            .map(|pt| capture_point_decorator_view(pt, local_team, t))
+            .map(|pt| capture_point_decorator_view(&sim.point_as_seen(pt), local_team, t))
     };
     for (ring, mut img) in &mut rings {
         let Some(v) = view_of(ring.0) else { continue };
@@ -44212,6 +44214,44 @@ mod m57_lane_d_hud_tests {
         for up in [SquadUpgrade::Bar, SquadUpgrade::Bazooka] {
             assert!(left_special_upgrades_for_squad(&w, rifles).contains(&up), "{up:?}");
             assert!(!weapon_rack_locked_for_selection(&w, &ctrl, up), "{up:?} clickable");
+        }
+        // M86 (BUG-548): with one BAR on the squad both tiles stay, clickable at the rack and
+        // locked away from it, until its second weapon fills the last slot.
+        let take = |w: &mut poz2_sim::SimWorld, up: SquadUpgrade| {
+            w.players[0].resources.munitions = 500.0;
+            w.apply_commands(0, &[poz2_sim::SimCommand::UpgradeSquad { squad_id: rifles, upgrade: up }]);
+            for _ in 0..60 * poz2_sim::SIM_TICK_HZ {
+                w.step();
+                if w.squads[&rifles].pending_upgrade.is_none() {
+                    break;
+                }
+            }
+            assert!(w.squads[&rifles].has_upgrade(up), "took the {up:?}");
+        };
+        let far = (rack.x + 60.0, rack.z);
+        let at_the_rack = (rack.x + 4.0, rack.z);
+        let stand = |w: &mut poz2_sim::SimWorld, (x, z): (f32, f32)| {
+            let sq = w.squads.get_mut(&rifles).unwrap();
+            (sq.x, sq.z) = (x, z);
+        };
+        take(&mut w, SquadUpgrade::Bar);
+        assert!(w.squads[&rifles].has_free_weapon_slot(), "one BAR leaves a slot");
+        for (spot, locked) in [(at_the_rack, false), (far, true)] {
+            stand(&mut w, spot);
+            assert_eq!(weapon_rack_lock(&w, &w.squads[&rifles]).is_some(), locked);
+            let shown = profile_from_squad_in_world(&w, Faction::UsForces, &w.squads[&rifles]).special_upgrades;
+            for up in [SquadUpgrade::Bar, SquadUpgrade::Bazooka] {
+                assert!(shown[squad_upgrade_index(up)], "one BAR, {up:?}, locked: {locked}");
+                assert_eq!(weapon_rack_locked_for_selection(&w, &ctrl, up), locked, "{up:?}");
+            }
+        }
+        stand(&mut w, at_the_rack);
+        take(&mut w, SquadUpgrade::Bar);
+        assert!(!w.squads[&rifles].has_free_weapon_slot(), "two BARs fill both");
+        for spot in [at_the_rack, far] {
+            stand(&mut w, spot);
+            let ups = left_special_upgrades_for_squad(&w, rifles);
+            assert!(!ups.contains(&SquadUpgrade::Bar) && !ups.contains(&SquadUpgrade::Bazooka), "{ups:?}");
         }
         assert!(weapon_rack_how_line(&w, 0).contains("Weapon Rack beside the Headquarters"));
         // The HQ card names the standing rack.

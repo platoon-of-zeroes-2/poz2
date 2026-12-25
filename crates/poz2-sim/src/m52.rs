@@ -315,9 +315,15 @@ impl SimWorld {
         z: f32,
         facing: Option<f32>,
     ) -> bool {
+        // BUG-642 (M87): its gun was shoved aside there, clear of a building's wall.
+        let beside = self
+            .squads
+            .get(&id)
+            .is_some_and(|sq| self.m87_gun_waits_beside(sq, (x, z), facing));
         let Some(sq) = self.squads.get_mut(&id) else {
             return false;
         };
+        let (x, z) = if beside { (sq.x, sq.z) } else { (x, z) };
         if crate::m85_gait::crew_stays_put(sq, (x, z), facing) {
             return true;
         }

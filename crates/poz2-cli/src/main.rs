@@ -9,11 +9,13 @@ use poz2_rgd::{KeyDictionary, RgdFile, UcsTable};
 use poz2_sim::{ArmyStatsDb, Faction, MatchSetup, PlayerController, SIM_TICK_HZ, SimWorld};
 use poz2_vfs::{ModOrigin, ModRegistry, Vfs, discover_coh2_install, native_mods_dir};
 
+mod ai_rubric;
 mod deep_audit;
 mod m74_tournament;
 mod m85_bench;
 mod map_audit;
 mod movement_truth;
+mod pack_assets;
 mod parity_audit;
 mod replay_index;
 mod release_cmd;
@@ -43,6 +45,19 @@ struct Cli {
     command: Commands,
 }
 
+const PACK_ASSETS_ABOUT: &str = "\
+Copy only the CoH2 files POZ2 reads into a compact folder, for your own local use.
+
+Packed: attributes, multiplayer maps, models, textures, interface, sound, music, gameplay \
+speech, the text of your --locale, and RelicCoH2.exe (never run; the names of the attribute \
+keys are read from it). Left out: campaign movies, campaign, Ardennes Assault and Theater of \
+War maps and speech, low-detail archives, other languages and numbered vehicle paint schemes.
+
+Point POZ2 at the folder with --coh2-dir, COH2_DIR or coh2_path.txt. Test it there before you \
+uninstall the game. The game itself cannot run from it. Workshop maps are not copied: POZ2 \
+finds them in your Documents folder on Windows and beside the Steam library on Linux; put \
+their .sga files in the packed folder's own mods/ folder to keep them.";
+
 #[derive(Subcommand)]
 enum Commands {
     /// Detect CoH2 install, mount RelicCoH2.module + SGA v7 archives, and print summary stats
@@ -68,6 +83,15 @@ enum Commands {
     Rgd {
         /// VFS path to an .rgd file
         vfs_path: String,
+    },
+    /// Copy only the CoH2 files POZ2 reads into a compact folder, for your own local use
+    #[command(before_long_help = pack_assets::LEGAL_NOTICE, long_about = PACK_ASSETS_ABOUT)]
+    PackAssets {
+        /// Folder to write: new, empty, or an earlier pack; never inside a git repository
+        out_dir: PathBuf,
+        /// Show what would be copied and the sizes before and after; write nothing
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Inspect a CoH2 scenario (.info + .sgb heightfield & impassability) and print ASCII overview
     Map {
@@ -278,6 +302,65 @@ enum Commands {
         /// Debug: print a player's points and squads at intervals, as `player:seconds`
         #[arg(long)]
         watch: Option<String>,
+    },
+    /// Milestone 86: what an AI change is worth. Every pairing is played twice with the two
+    /// AIs in either seat; prints manpower bled, squads wiped, vehicles brought home, points
+    /// and fuel held, resources left lying, tactics used, and one score out of a hundred
+    #[command(name = "ai-rubric")]
+    AiRubric {
+        /// The AI judged: `default` or `none` (the rules of Milestone 85), then `+rule`,
+        /// `-rule`, `L12`, `cmd=<server id>`, `strat=<key>`, `want=<role>:<after>:<many>`,
+        /// comma-separated
+        #[arg(long, default_value = "default", allow_hyphen_values = true)]
+        a: String,
+        /// The AI it plays against
+        #[arg(long, default_value = "none", allow_hyphen_values = true)]
+        b: String,
+        /// AI level of both, unless one says otherwise (1-20)
+        #[arg(long, default_value_t = 20)]
+        level: u8,
+        #[arg(long, default_value_t = 42)]
+        seed: u64,
+        /// Seeds per pairing
+        #[arg(long, default_value_t = 2)]
+        seeds: u64,
+        /// Ticks per match (9600 = 20 minutes)
+        #[arg(long, default_value_t = 9600)]
+        ticks: u64,
+        /// Scenario queries, comma-separated
+        #[arg(long, value_delimiter = ',', default_value = "(2-4)_langres/langres")]
+        maps: Vec<String>,
+        /// Players a side
+        #[arg(long, default_value_t = 1)]
+        side: usize,
+        /// Matches at once (`0`: up to 12)
+        #[arg(long, default_value_t = 0)]
+        jobs: usize,
+        /// Only pairings containing this text (`ukf:`, `sov:ost`)
+        #[arg(long)]
+        only: Option<String>,
+        /// Every army against every army, not only Allies against Axis
+        #[arg(long)]
+        all_pairs: bool,
+        /// List the rules and the levels that play them
+        #[arg(long)]
+        rules: bool,
+        /// Instead: try every commander (`commanders`) or strategy (`strategies`) of this
+        /// army, as `commanders:usf`, against the usual enemies
+        #[arg(long, conflicts_with_all = ["survey", "growth", "verbose", "a_army"])]
+        choices: Option<String>,
+        /// Also print the squad buttons that could have been pressed, and how often
+        #[arg(long)]
+        survey: bool,
+        /// Only matches in which A plays this army
+        #[arg(long = "as")]
+        a_army: Option<String>,
+        /// Also print how every army and its enemies grow: ground, squads, men, manpower
+        #[arg(long)]
+        growth: bool,
+        /// Print one line per match
+        #[arg(long)]
+        verbose: bool,
     },
     /// Milestone 85: how smoothly infantry walks on Langres, Crossing in the Woods, Minsk
     /// Pocket and The Steppes: squads marching with nobody to fight, then AI matches
@@ -664,6 +747,56 @@ fn main() -> Result<()> {
         };
         return m85_bench::run_gameplay(&vfs, &opts);
     }
+    if let Commands::AiRubric {
+        a,
+        b,
+        level,
+        seed,
+        seeds,
+        ticks,
+        maps,
+        side,
+        jobs,
+        only,
+        all_pairs,
+        rules,
+        choices,
+        survey,
+        growth,
+        a_army,
+        verbose,
+    } = &cli.command
+    {
+        if *rules {
+            ai_rubric::print_rules();
+            return Ok(());
+        }
+        let opts = ai_rubric::RubricOpts {
+            sides: [
+                ai_rubric::Player::parse(a, *level)?,
+                ai_rubric::Player::parse(b, *level)?,
+            ],
+            seed: *seed,
+            seeds: *seeds,
+            ticks: *ticks,
+            maps: maps.clone(),
+            side: (*side).clamp(1, 4),
+            jobs: *jobs,
+            only: only.clone(),
+            all_pairs: *all_pairs,
+            survey: *survey,
+            growth: *growth,
+            verbose: *verbose,
+            a_army: match a_army {
+                Some(q) => Some(m85_bench::army(q).with_context(|| format!("no army {q}"))?),
+                None => None,
+            },
+        };
+        return match choices {
+            Some(c) => ai_rubric::run_choices(&vfs, c, &opts),
+            None => ai_rubric::run(&vfs, &opts),
+        };
+    }
     if let Commands::MovementBench {
         ticks,
         seed,
@@ -701,6 +834,11 @@ fn main() -> Result<()> {
         let summary = upgrades_audit::export_upgrades_audit(&vfs, &install_dir, &cli.locale, &out)?;
         upgrades_audit::print_summary(&summary);
         return Ok(());
+    }
+
+    // Retail files only: before any mod is laid over them.
+    if let Commands::PackAssets { out_dir, dry_run } = &cli.command {
+        return pack_assets::pack(&vfs, &cli.locale, out_dir, *dry_run);
     }
 
     let mod_registry = ModRegistry::discover(Some(&install_dir));
@@ -1414,11 +1552,17 @@ fn main() -> Result<()> {
                 mod_overlay_files
             );
         }
+        Commands::PackAssets { .. } => {
+            unreachable!("pack-assets is handled before the mod overlay");
+        }
         Commands::Tournament { .. } => {
             unreachable!("tournament is handled before the mod overlay");
         }
         Commands::GameplayBench { .. } => {
             unreachable!("gameplay-bench is handled before the mod overlay");
+        }
+        Commands::AiRubric { .. } => {
+            unreachable!("ai-rubric is handled before the mod overlay");
         }
         Commands::MovementBench { .. } => {
             unreachable!("movement-bench is handled before the mod overlay");

@@ -549,7 +549,7 @@ impl SimWorld {
             .collect()
     }
 
-    fn ability_is_on(&self, sq: &Squad, a: &RetailAbilitySpec) -> bool {
+    pub(crate) fn ability_is_on(&self, sq: &Squad, a: &RetailAbilitySpec) -> bool {
         let state = self.m23.squads.get(&sq.id);
         match a.archetype {
             AbilityArchetype::HoldFire => sq.hold_fire,

@@ -24,7 +24,7 @@ use poz2_sim::{
 };
 use poz2_vfs::Vfs;
 
-const ARMIES: [Faction; 5] = [
+pub(crate) const ARMIES: [Faction; 5] = [
     Faction::Soviet,
     Faction::Wehrmacht,
     Faction::UsForces,
@@ -41,7 +41,7 @@ pub const MOVEMENT_MAPS: [&str; 4] = [
 ];
 
 /// A victory-point lead under this at the final whistle is a draw.
-const DRAW_VP: i32 = 25;
+pub(crate) const DRAW_VP: i32 = 25;
 
 #[derive(Debug, Clone)]
 pub struct GameplayOpts {
@@ -129,7 +129,11 @@ pub fn army(name: &str) -> Option<Faction> {
 }
 
 /// Run `n` jobs on `workers` threads, results in job order.
-fn in_parallel<T: Send>(n: usize, workers: usize, run: impl Fn(usize) -> T + Sync) -> Vec<T> {
+pub(crate) fn in_parallel<T: Send>(
+    n: usize,
+    workers: usize,
+    run: impl Fn(usize) -> T + Sync,
+) -> Vec<T> {
     let next = AtomicUsize::new(0);
     let mut done: Vec<(usize, T)> = std::thread::scope(|s| {
         let handles: Vec<_> = (0..workers.clamp(1, n.max(1)))
@@ -155,7 +159,7 @@ fn in_parallel<T: Send>(n: usize, workers: usize, run: impl Fn(usize) -> T + Syn
     done.into_iter().map(|d| d.1).collect()
 }
 
-fn workers(jobs: usize) -> usize {
+pub(crate) fn workers(jobs: usize) -> usize {
     if jobs > 0 {
         jobs
     } else {
@@ -164,7 +168,12 @@ fn workers(jobs: usize) -> usize {
     }
 }
 
-fn open(vfs: &Vfs, map: &ScenarioMap, stats: &ArmyStatsDb, setup: &MatchSetup) -> SimWorld {
+pub(crate) fn open(
+    vfs: &Vfs,
+    map: &ScenarioMap,
+    stats: &ArmyStatsDb,
+    setup: &MatchSetup,
+) -> SimWorld {
     let mut world = SimWorld::from_map_with_setup(map.clone(), stats.clone(), setup);
     world.enrich_world_buildings_from_vfs(vfs);
     world.bake_house_nav();

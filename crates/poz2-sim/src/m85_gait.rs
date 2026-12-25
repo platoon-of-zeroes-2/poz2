@@ -1268,8 +1268,8 @@ fn walls_between(nav: &NavGrid, a: (f32, f32), b: (f32, f32), foot: NavAgent) ->
 /// The vehicle hulls a squad on foot has to do with this tick.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct NearHulls {
-    /// Battle wrecks and standing vehicles (BUG-587) among its men: they walk round these. The
-    /// nav grid does not know them; a wreck the map places blocks its cells.
+    /// Wrecks, the map's own included (BUG-640), and standing vehicles (BUG-587) among its
+    /// men: they walk round these. The nav grid does not know them.
     pub wrecks: Vec<Hull>,
     /// Every hull, the map's own included, where the squad stands or is about to stop:
     /// nobody takes his place in one or against it.
@@ -1326,9 +1326,12 @@ impl SimWorld {
                 continue;
             }
             let (x, z) = (sq.x, sq.z);
-            for o in sq.slot_goal_offsets.iter_mut().take(sq.models as usize) {
-                let at = m84::clear_of(&self.nav, &hulls.parked, x + o.0, z + o.1);
-                *o = (at.0 - x, at.1 - z);
+            let men = sq.slot_goal_offsets.iter().take(sq.models as usize);
+            let mut spots: Vec<_> = men.map(|o| (x + o.0, z + o.1)).collect();
+            if crate::m87::spots_clear_of_hulls(&self.nav, &hulls.parked, &mut spots) {
+                for (o, at) in sq.slot_goal_offsets.iter_mut().zip(spots) {
+                    *o = (at.0 - x, at.1 - z);
+                }
             }
         }
     }

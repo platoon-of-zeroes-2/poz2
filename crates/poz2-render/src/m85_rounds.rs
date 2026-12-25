@@ -237,7 +237,8 @@ fn fly_body(
     }
 }
 
-/// Where a round is with `fuse_left` on its fuse, and whether it is in the air.
+/// Where a round is with `fuse_left` on its fuse, and whether it is to be seen there: in the
+/// air, or lying on the ground with a delayed fuse running.
 pub(crate) fn round_world_pos(world: &SimWorld, g: &ActiveGrenade, plan: &RoundPlan, fuse_left: f32) -> (Vec3, bool) {
     let (pose, prog) = match world.shell_arc(g.id) {
         Some(arc) => gun_shell_pose_at(g.fuse_total - fuse_left, arc),
@@ -265,7 +266,7 @@ pub(crate) fn sync_shell_trails(
     time: Res<Time>,
     sim: Res<SimResource>,
     shared: Res<SharedAssets>,
-    mut trails: Query<(Entity, &mut ShellTrailVisual, &mut Transform, &mut Visibility)>,
+    mut trails: Query<(Entity, &mut ShellTrailVisual, &mut Transform, &mut Visibility, Option<&Children>)>,
     m55fx: Option<Res<ExplosionFxAssets>>,
     (interp, ordnance): (Option<Res<SimPoseInterpolation>>, Option<Res<m75_ordnance::OrdnanceArt>>),
 ) {
@@ -278,14 +279,22 @@ pub(crate) fn sync_shell_trails(
     let viewer = pov_team(sim.fog_pov);
     let now = time.elapsed_secs();
     let mut seen = HashSet::new();
-    for (ent, mut trail, mut tf, mut vis) in &mut trails {
+    for (ent, mut trail, mut tf, mut vis, parts) in &mut trails {
         let Some(g) = world.grenades.iter().find(|g| g.id == trail.grenade_id) else {
             commands.entity(ent).despawn_recursive();
             continue;
         };
         seen.insert(g.id);
         let plan = trail.plan;
-        let (at, visible) = round_in_view(world, viewer, g, &plan, m75_ordnance::lead_fuse(g, lead));
+        let fuse_left = m75_ordnance::lead_fuse(g, lead);
+        if fuse_left < plan.flight.buried_secs {
+            // Down, with a delayed fuse still running: the steel stays (the first of its parts),
+            // its glow and its streak were the flight's.
+            for part in parts.iter().flat_map(|c| c.iter().skip(1)) {
+                commands.entity(*part).despawn_recursive();
+            }
+        }
+        let (at, visible) = round_in_view(world, viewer, g, &plan, fuse_left);
         fly_body(&mut commands, &shared, &plan, &mut trail.trail, at, visible, (now, g.id as f32), &mut tf, &mut vis);
     }
     for g in &world.grenades {
@@ -319,9 +328,11 @@ fn round_in_view(
     plan: &RoundPlan,
     fuse_left: f32,
 ) -> ((Vec3, Vec3), bool) {
-    let (pos, in_air) = round_world_pos(world, g, plan, fuse_left);
-    let dir = path_dir(|f| round_world_pos(world, g, plan, f).0, fuse_left, g.fuse_total).unwrap_or(Vec3::NEG_Y);
-    ((pos, dir), in_air && projectile_seen(world, viewer, g.owner_team, pos.x, pos.z))
+    let (pos, shown) = round_world_pos(world, g, plan, fuse_left);
+    // A round lying on the ground keeps the heading it came down on.
+    let flying = fuse_left.max(plan.flight.buried_secs);
+    let dir = path_dir(|f| round_world_pos(world, g, plan, f).0, flying, g.fuse_total).unwrap_or(Vec3::NEG_Y);
+    ((pos, dir), shown && projectile_seen(world, viewer, g.owner_team, pos.x, pos.z))
 }
 
 // ---------------------------------------------------------------------------------------

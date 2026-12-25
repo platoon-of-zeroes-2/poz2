@@ -44,9 +44,13 @@ impl Squad {
     }
 
     /// A vehicle squad that captures territory by itself (retail
-    /// `squad_capture_strategic_point_ext` with a capture rate above 0): the Kubelwagen.
+    /// `squad_capture_strategic_point_ext` with a capture rate above 0 and nothing that
+    /// switches it off): the Kubelwagen and, BUG-634 (M86), the armed WC51 and an M3A1 scout
+    /// car of veterancy 2.
     pub fn vehicle_captures_alone(&self) -> bool {
-        self.role.is_vehicle() && self.models > 0 && self.is_kubelwagen()
+        self.role.is_vehicle()
+            && self.models > 0
+            && (self.is_kubelwagen() || crate::m86::captures_alone(self))
     }
 
     /// Speed multiplier from an OKW toggle that slows the vehicle (Luchs camouflage or

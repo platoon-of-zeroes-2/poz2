@@ -70,7 +70,7 @@ pub use m25_constructions::{
     retail_builder_sbps,
 };
 pub use m26::{
-    M26State, MAX_BUILDERS_PER_SITE, MAX_CRATERS, abandoned_weapon_attack_range,
+    M26State, MAX_BUILDERS_PER_SITE, MAX_CRATERS, abandoned_weapon_attack_range, attack_ground_range,
     is_m26_merge_target, is_super_heavy_sbps, squad_can_attack_ground, squad_can_build_building,
     squad_can_build_defense, squad_is_super_heavy, vehicle_casemate_half_arc_rad,
     vehicle_will_auto_reverse,
@@ -2074,6 +2074,9 @@ pub struct Squad {
     /// Retail upgrade blueprint stems this squad has finished (Milestone 36).
     #[serde(default)]
     pub installed_upgrades: Vec<String>,
+    /// Milestone 86: what it is busy with and its state modifiers ([`m86::StateMods`]).
+    #[serde(default)]
+    pub m86: m86::StateMods,
 }
 
 /// One kind of handheld slot weapon a squad carries: the retail weapon, how many soldiers
@@ -2604,6 +2607,8 @@ impl Squad {
         if let Some(u) = &self.upgrade_mods {
             acc.combine(u);
         }
+        // Milestone 86: and those of what it is doing and where it stands.
+        self.m86.fold_into(&mut acc);
         acc
     }
 
@@ -3008,6 +3013,9 @@ pub struct SimWorld {
     /// Milestone 85: barrages under way and the weapon behind every shell in the air.
     #[serde(default)]
     pub m85: m85_indirect::M85State,
+    /// Milestone 86 lane 4: squads coming out of a house.
+    #[serde(default)]
+    pub m86: m86::M86State,
     /// Milestone 53 (BUG-087): the rounds each squad-weapon shot of [`Self::last_shots`]
     /// stands for this tick, and whether it is a follow-up of a burst already running.
     /// Cleared each tick.
@@ -3045,6 +3053,8 @@ impl SimWorld {
     ) -> Self {
         // BUG-444 (M79): shallow water is red cover on maps built in code too (idempotent).
         map.stamp_shallow_water_negative_cover();
+        // BUG-640 (M87): a wreck's cover lies along its hull, not across it (idempotent).
+        m87::lay_vehicle_cover_along_hulls(&mut map);
         // Retail slots: owner ids 1000.. split into two halves, one per side of the map
         // (`ScenarioMap::team_starting_positions`), so teams always start facing each other.
         let mut team_starts = map.team_starting_positions();
@@ -3297,6 +3307,7 @@ impl SimWorld {
             m82: m82::M82State::default(),
             m84: m84::M84State::default(),
             m85: m85_indirect::M85State::default(),
+            m86: m86::M86State::default(),
             m71: m71::M71State::default(),
             last_burst_rounds: Vec::new(),
             fortified_defenses: BTreeSet::new(),
@@ -5140,6 +5151,7 @@ impl SimWorld {
             slot_goal_offsets: Vec::new(),
             pending_creep_end: None,
             origin_faction: faction,
+            m86: m86::StateMods::default(),
             firing_reveal_ticks: 0,
             weapon_slots_max: spawn_weapon_slots.unwrap_or_else(|| default_weapon_slots(role)),
             weapon_slots_used: 0,
@@ -5463,6 +5475,8 @@ impl SimWorld {
             .squads
             .get(&squad_id)
             .filter(|s| !s.retreating && !s.role.is_vehicle())
+            // BUG-630 (M86): shut in behind barbed wire.
+            .filter(|s| s.garrisoned_in.is_none_or(|b| !self.house_wired_shut(b)))
             .map(|s| (s.x, s.z));
         if let Some((sx, sz)) = start {
             // OKW Retreat Point: the Battlegroup HQ when it is nearer.
@@ -8399,6 +8413,9 @@ impl SimWorld {
             return;
         };
         self.release_garrison_for_order(player_id, squad_id);
+        if self.is_shut_in(squad_id) {
+            return;
+        }
         if dist_sq(sx, sz, tx, tz) <= 5.5 * 5.5 {
             self.m53_seat_passenger(transport_id, squad_id);
             if let Some(sq) = self.squads.get_mut(&squad_id) {
@@ -9061,6 +9078,9 @@ impl SimWorld {
             .is_some()
         {
             self.exit_garrison(player_id, squad_id);
+            if self.is_shut_in(squad_id) {
+                return;
+            }
         }
         let (sx, sz) = self
             .squads
@@ -9165,6 +9185,11 @@ impl SimWorld {
             return;
         };
         let (sx, sz) = (sq.x, sq.z);
+        // BUG-630 (M86): nobody gets out through barbed wire.
+        if self.house_wired_shut(bid) {
+            self.m86_shut_in(bid);
+            return;
+        }
         // Milestone 62 (BUG-189): out of a door the squad can walk on from, towards its
         // order or, without one, its own HQ.
         let goal = toward.or_else(|| {
@@ -9189,6 +9214,7 @@ impl SimWorld {
             sq.cover_facing = None;
         }
         self.m85_step_out(squad_id, (sx, sz), (x, z), None);
+        self.m86_hold_doorway(squad_id);
     }
 
     fn complete_garrison_entries(&mut self) {
@@ -10326,6 +10352,7 @@ impl SimWorld {
         self.step_light_vehicle_sidestep();
         self.step_m49_after_movement();
         self.push_squads_out_of_structures();
+        self.m86_step_doorways();
         // BUG-463 (M82): squads sent to a British rack take its weapon on arrival.
         self.m82_step_rack_walks();
         self.step_building_scrapes();
@@ -10356,6 +10383,8 @@ impl SimWorld {
         self.step_m42();
         self.step_m44();
         self.step_base_modules();
+        // Milestone 86: who worked this tick, and what that makes of him under fire.
+        self.step_m86();
         self.step_smoke_and_grenades();
         self.step_m50();
         self.step_fire_zones();
@@ -10621,6 +10650,7 @@ impl SimWorld {
         self.hash_m44(&mut h);
         self.m84_hash(&mut h);
         self.m85_hash(&mut h);
+        self.hash_m86(&mut h);
         // Milestone 20: burning houses, prop hitpoints, and damaged winter ice.
         for (bid, fire) in &self.building_fires {
             mix_u64(&mut h, u64::from(*bid));
@@ -12484,6 +12514,9 @@ impl SimWorld {
         self.m79_route_vehicles_around_team_weapons();
         let idle_cover = self.seat_idle_squads();
         self.m84_know_map_hulls();
+        // BUG-642 (M87): no gun sets up with its barrel or trails in a building.
+        let gun_walls = self.m87_gun_walls();
+        self.m87_wheel_guns_clear(&gun_walls);
         let hulls_near = self.m85_hulls_by_squad();
         self.m85_places_clear_of_hulls(&hulls_near);
         let lanes = self.m85_lanes();
@@ -12633,7 +12666,14 @@ impl SimWorld {
             let immobile = sq.crew_shocked_ticks > 0 || sq.engine_destroyed;
             // BUG-447 (M79): an AT gun lifts its trails all the way before it rolls.
             let packing = m79::at_gun_holds_for_pack_up(sq);
-            if anchored.is_some() || packing || sq.packup_timer_secs > 0.0 || immobile {
+            // BUG-629 (M86): nobody leaves the doorway before the last man is out.
+            let in_doorway = self.m86.doorways.contains_key(&sq.id);
+            if anchored.is_some()
+                || packing
+                || sq.packup_timer_secs > 0.0
+                || immobile
+                || in_doorway
+            {
                 sq.cur_speed = 0.0;
                 sq.hull_pivoting = false;
             } else if is_dodging(sq) {
@@ -12673,8 +12713,10 @@ impl SimWorld {
                 }
                 men_pace = speed_mult.min(1.0);
                 // Milestone 72: a sprint adds its metres a second to the walking pace.
-                let pace = (sq.speed + sq.upgrade_mods.as_ref().map_or(0.0, |m| m.live.speed_add))
-                    .max(0.5);
+                let pace = (sq.speed * sq.m86.speed_mult
+                    + sq.m86.speed_add
+                    + sq.upgrade_mods.as_ref().map_or(0.0, |m| m.live.speed_add))
+                .max(0.5);
                 let mut target_speed = pace * speed_mult;
                 // Milestone 85 (BUG-586): a squad about to cross the way of a vehicle that
                 // drives by waits for it.
@@ -12783,6 +12825,9 @@ impl SimWorld {
 
             if is_crewed_weapon(sq.role) {
                 if sq.target_pos.is_some() || sq.retreating {
+                    sq.setup_progress = 0.0;
+                } else if sq.setup_progress < 1.0 && m87::gun_waits(sq, &gun_walls) {
+                    // BUG-642 (M87): not here; the crew wheels it clear first.
                     sq.setup_progress = 0.0;
                 } else if sq.setup_progress < 1.0
                     && sq.packup_timer_secs <= 0.0
@@ -14759,6 +14804,8 @@ impl SimWorld {
                     && boarded_can_fire
                     // Milestone 53 (BUG-092): a gun firing a barrage holds its main weapon.
                     && !barrage_busy
+                    // Milestone 86 (BUG-624): retail `disable_combat` while they repair.
+                    && !a.m86.hands_full()
             } else {
                 false
             };
@@ -14802,6 +14849,7 @@ impl SimWorld {
                 // Universal Carrier, 250, KV-8) and `weapon_burst_rate_of_fire_modifier`
                 // (Maxim, DShK, M2HB Vet 3).
                 attacker.weapon.suppression_per_shot += v.live.suppression_add;
+                attacker.weapon.suppression_per_shot *= m86::moving_suppression(&attacker);
                 attacker.weapon.pen_near += v.live.penetration_add;
                 attacker.weapon.pen_mid += v.live.penetration_add;
                 attacker.weapon.pen_far += v.live.penetration_add;
@@ -15481,8 +15529,9 @@ impl SimWorld {
                 1.0
             };
             // Retail `squad_retreat_ext`: a retreating squad takes x0.4 received accuracy.
+            // Milestone 86 (BUG-625): x0.5 for the crews of guns; snipers miss it more.
             let retreat_mult = if target.retreating {
-                RETREAT_RECEIVED_ACCURACY_MULT
+                m86::retreat_received_accuracy(&target) * m86::accuracy_against(&attacker, &target)
             } else {
                 1.0
             };
@@ -15751,7 +15800,6 @@ impl SimWorld {
                         .clamp(0.0, 1.0);
                     let salt = shots.len() as u32;
                     let rolls = [
-                        det_roll(self.tick, tid, salt.wrapping_mul(4)),
                         det_roll(self.tick, tid, salt.wrapping_mul(4) + 1),
                         det_roll(self.tick, tid, salt.wrapping_mul(4) + 2),
                     ];
@@ -15764,7 +15812,6 @@ impl SimWorld {
                     ((target.total_hp() - total_dmg) / target.max_hp().max(1.0)).clamp(0.0, 1.0);
                 let salt = shots.len() as u32 + 7919;
                 let rolls = [
-                    det_roll(self.tick, tid, salt),
                     det_roll(self.tick, tid, salt + 1),
                     det_roll(self.tick, tid, salt + 2),
                 ];
@@ -15780,6 +15827,13 @@ impl SimWorld {
                 self.roll_vehicle_criticals(tid, after, hit_zone == 2, rolls);
             }
 
+            // Milestone 86 (BUG-627): the cone is wider on the move, and narrower for a veteran.
+            let scatter_mult = a_vet.scatter_mult
+                * if is_moving && slot.is_none() {
+                    m86::moving_scatter(&attacker)
+                } else {
+                    1.0
+                };
             if shell_rounds {
                 // Milestone 63 (BUG-206): a retail gun's splash is its damage through its own
                 // `area_effect.damage` bands (`AoeProfile::near_mult` at the centre: 1.0 for a
@@ -15806,6 +15860,7 @@ impl SimWorld {
                                 aimed_at.0 + (u_lat - 0.5) * 6.0,
                                 aimed_at.1 + (u_depth - 0.5) * 6.0,
                             ));
+                        let (sx, sz) = m86::widen(aimed_at, (sx, sz), scatter_mult);
                         // A missed shell flies to where the man was when it left the barrel
                         // (retail homes hits only): a walking squad has moved on by then.
                         let (lx, lz) =
@@ -15831,13 +15886,14 @@ impl SimWorld {
                     (target.x, target.z)
                 } else {
                     let (u_lat, u_depth) = (self.next_rand_f32(), self.next_rand_f32());
-                    attacker
+                    let at = attacker
                         .weapon
                         .scatter_point(attacker.x, attacker.z, target.x, target.z, u_lat, u_depth)
                         .unwrap_or((
                             target.x + (u_lat - 0.5) * 6.0,
                             target.z + (u_depth - 0.5) * 6.0,
-                        ))
+                        ));
+                    m86::widen((target.x, target.z), at, scatter_mult)
                 };
                 if ap_round && any_hit && !target_vehicle {
                     // Direct hit already in `total_dmg`.
@@ -16543,6 +16599,8 @@ impl SimWorld {
         // shrunk): a blocked pile of rubble that also stops low direct fire.
         self.add_building_rubble(x, z, fyaw, hw.min(hd).max(1.0), None, true, None);
         self.nav.set_obstacle_rect(x, z, hw, hd, fyaw, true);
+        // BUG-643 (M87): soldiers and light vehicles go round it, tanks drive over it.
+        self.nav.lay_house_rubble(x, z, hw, hd, fyaw);
         self.explosions.push(ExplosionFx {
             x,
             z,
@@ -16784,19 +16842,21 @@ impl SimWorld {
     }
 
     /// Roll the deeper penetration criticals on vehicle `target_id`, whose health after the
-    /// hit is `hp_after` (ratio). `rolls` are three uniform `0..1` rolls:
-    /// - below 40%: 15% Crew Shocked (5 s, no moving or firing), and on the next 5% of the
-    ///   same roll Optics Damaged (sight cut to 12 m until repaired to full health);
+    /// hit is `hp_after` (ratio). `rolls` are two uniform `0..1` rolls:
     /// - at or below 20%: 10% Main Gun Destroyed (retail `health_ext/criticals` band 0.2:
     ///   `vehicle_destroy_maingun` weight 10 against `_no_critical` 90), until repaired to
     ///   full health;
     /// - below 20% on a rear penetration: 10% Engine Destroyed (immobile until repaired).
+    ///
+    /// No routine hit shocks a crew (BUG-641, M87) or damages the optics (BUG-450, M79):
+    /// retail's `health_ext/criticals` bands know neither. Crew Shock comes from a ram,
+    /// Target Weak Point and the abilities and weapons that carry it.
     pub fn roll_vehicle_criticals(
         &mut self,
         target_id: SquadId,
         hp_after: f32,
         rear: bool,
-        rolls: [f32; 3],
+        rolls: [f32; 2],
     ) {
         let Some(t) = self.squads.get_mut(&target_id) else {
             return;
@@ -16806,21 +16866,14 @@ impl SimWorld {
         }
         let (x, z) = (t.x, t.z);
         let mut tickers: Vec<&'static str> = Vec::new();
-        if hp_after < 0.40 && rolls[0] < 0.15 {
-            t.crew_shocked_ticks = CREW_SHOCK_TICKS;
-            t.cur_speed = 0.0;
-            tickers.push("CREW SHOCKED!");
-        }
-        // BUG-450 (M79): Optics Damaged comes only from special hits (Blind, Target Weak
-        // Point, critical shots), never from a routine penetration.
         if hp_after <= m33::MAIN_GUN_CRITICAL_HP_RATIO
             && !t.main_gun_destroyed
-            && rolls[1] < m33::MAIN_GUN_CRITICAL_CHANCE
+            && rolls[0] < m33::MAIN_GUN_CRITICAL_CHANCE
         {
             t.main_gun_destroyed = true;
             tickers.push("MAIN GUN DESTROYED!");
         }
-        if hp_after < 0.20 && rear && !t.engine_destroyed && rolls[2] < 0.10 {
+        if hp_after < 0.20 && rear && !t.engine_destroyed && rolls[1] < 0.10 {
             t.engine_destroyed = true;
             t.engine_damaged = true;
             t.cur_speed = 0.0;
@@ -16861,14 +16914,20 @@ impl SimWorld {
                         .and_then(|o| self.squads.get(&o))
                         .is_none_or(|o| o.team == team)
             })
-            .min_by(|a, b| dist_sq(a.x, a.z, x, z).total_cmp(&dist_sq(b.x, b.z, x, z)))
-            .map(|b| (b.x, b.z, b.radius));
+            // BUG-630 (M86): a house whose doors are wired takes them in and never lets them
+            // out; with somebody in it already it cannot take them at all.
+            .map(|b| (b, self.house_wired_shut(b.id)))
+            .filter(|(b, shut)| !shut || b.occupant.is_none())
+            .min_by(|(a, _), (b, _)| dist_sq(a.x, a.z, x, z).total_cmp(&dist_sq(b.x, b.z, x, z)))
+            .map(|(b, shut)| (b.x, b.z, b.radius, self.m86_spawn_door(b, (x, z)), b.id, shut));
+        let trap = building.filter(|b| b.5).map(|b| b.4);
         let sid = self.spawn_blueprint(player_id, bp)?;
         // A glider lands on the point; without a building to step out of, the squad walks
         // on from the map edge like any other dispatch.
         let walk_on = building.is_none() && verb != "LANDED";
         let (dx, dz) = match building {
-            Some((bx, bz, br)) => {
+            Some((_, _, _, Some(door), ..)) => door,
+            Some((bx, bz, br, ..)) => {
                 // Step out of the door on the side facing the clicked point.
                 let (vx, vz) = (x - bx, z - bz);
                 let len = (vx * vx + vz * vz).sqrt();
@@ -16908,6 +16967,20 @@ impl SimWorld {
                 sq.slot_offsets
                     .push(((k * 1.3).sin() * 1.6, (k * 1.3).cos() * 1.6));
             }
+            if let Some(men) = trap.map(|_| m75::INFILTRATION_COMMANDO_MODELS) {
+                sq.models = men;
+                sq.model_hps = vec![sq.hp_per_model; men as usize];
+            } else if building.is_some() {
+                // BUG-629 (M86): shoulder to shoulder in the doorway.
+                for (i, o) in sq.slot_offsets.iter_mut().enumerate() {
+                    *o = m86::door_spot(i);
+                }
+            }
+        }
+        if let Some(bid) = trap {
+            self.enter_garrison(sid, bid);
+            self.m86_shut_in(bid);
+            return Some(sid);
         }
         if building.is_some() {
             self.m75.building_exits.insert(
@@ -16918,6 +16991,7 @@ impl SimWorld {
                     door: (dx, dz),
                 },
             );
+            self.m86_hold_spawn_door(sid, m75::INFILTRATION_COMMANDO_MODELS);
         }
         if walk_on {
             let dest = self
@@ -17939,6 +18013,22 @@ impl SimWorld {
                     }
                 }
                 OrderKind::AttackGround { x: gx, z: gz } => {
+                    // BUG-631 (M86): out of range it goes there first.
+                    let far = self.squads.get(&id).is_some_and(|sq| {
+                        squad_can_attack_ground(sq)
+                            && dist_sq(x, z, gx, gz) > attack_ground_range(sq).powi(2)
+                    });
+                    if far {
+                        if stopped && let Some(sq) = self.squads.get_mut(&id) {
+                            if sq.gait.no_nearer(self.tick) {
+                                sq.order = OrderKind::None;
+                            } else {
+                                sq.desired_facing = None;
+                                plans.push((id, gx, gz, is_tank));
+                            }
+                        }
+                        continue;
+                    }
                     if let Some(sq) = self.squads.get_mut(&id) {
                         sq.target_pos = None;
                         sq.waypoints.clear();
@@ -18276,6 +18366,7 @@ impl SimWorld {
                 continue;
             }
             // In range: weld & repair!
+            self.m86_note_work(sid, m86::Work::Repair);
             if let Some(sq) = self.squads.get_mut(&sid)
                 && sq.target_pos.is_none()
             {
@@ -18372,6 +18463,14 @@ impl SimWorld {
             if self.has_bulletin(owner, IntelBulletinId::EngineerBuildSpeed) {
                 speed *= 1.12;
             }
+            self.m86_note_work(
+                sid,
+                if needs_repair {
+                    m86::Work::Repair
+                } else {
+                    m86::Work::Build
+                },
+            );
             if needs_repair {
                 let b = &mut self.buildings[idx];
                 b.hp = (b.hp + 22.0 * ratio * speed * SIM_DT).min(b.max_hp);
@@ -18564,6 +18663,14 @@ impl SimWorld {
                 continue;
             }
             let ratio = ratio * touching as f32 / models.max(1) as f32;
+            self.m86_note_work(
+                sid,
+                if needs_repair {
+                    m86::Work::Repair
+                } else {
+                    m86::Work::Build
+                },
+            );
             if needs_repair {
                 // Engineers patch a damaged defense back up (Milestone 26 assist order).
                 let d = &mut self.field_defenses[idx];
@@ -18967,7 +19074,11 @@ impl SimWorld {
             return;
         }
         // A braced British emplacement takes a quarter (Milestone 42).
-        let dmg = dmg * self.m42_defense_damage_mult(id);
+        // BUG-628 (M86): the British emplacements take double.
+        let kind = self.field_defenses.iter().find(|d| d.id == id).map(|d| d.kind);
+        let dmg = dmg
+            * self.m42_defense_damage_mult(id)
+            * kind.map_or(1.0, m86::defense_received_damage);
         if let Some(d) = self
             .field_defenses
             .iter_mut()
@@ -19410,6 +19521,7 @@ impl SimWorld {
         profile: &stats::AoeProfile,
         source: &DamageSource,
     ) -> bool {
+        let dmg = dmg * self.m70_received_damage_mult(squad_id);
         let snap = {
             let Some(sq) = self.squads.get_mut(&squad_id) else {
                 return false;
@@ -32294,27 +32406,28 @@ mod milestone12_wave2_tests {
         let tank = w.spawn_squad(1, SquadRole::LightTank).unwrap();
         put(&mut w, tank, 40.0, 0.0);
         // Healthy hulls and missed rolls take nothing.
-        w.roll_vehicle_criticals(tank, 0.9, true, [0.0, 0.0, 0.0]);
-        w.roll_vehicle_criticals(tank, 0.1, true, [0.9, 0.9, 0.9]);
+        w.roll_vehicle_criticals(tank, 0.9, true, [0.0, 0.0]);
+        w.roll_vehicle_criticals(tank, 0.1, true, [0.9, 0.9]);
         assert!(!w.squads[&tank].has_vehicle_critical());
         assert_eq!(w.squads[&tank].crew_shocked_ticks, 0);
         // A frontal hit cannot destroy the engine.
-        w.roll_vehicle_criticals(tank, 0.1, false, [0.9, 0.9, 0.0]);
+        w.roll_vehicle_criticals(tank, 0.1, false, [0.9, 0.0]);
         assert!(!w.squads[&tank].engine_destroyed);
-        // Deep rear penetration: all three (retail main-gun weight 10 in 100).
-        w.roll_vehicle_criticals(tank, 0.1, true, [0.1, 0.05, 0.05]);
+        // Deep rear penetration: gun and engine (retail main-gun weight 10 in 100), and
+        // never a shocked crew (BUG-641).
+        w.roll_vehicle_criticals(tank, 0.1, true, [0.05, 0.05]);
         {
             let t = &w.squads[&tank];
-            assert_eq!(t.crew_shocked_ticks, CREW_SHOCK_TICKS);
+            assert_eq!(t.crew_shocked_ticks, 0);
             assert!(t.main_gun_destroyed);
             assert!(t.engine_destroyed);
             assert!(t.has_vehicle_critical());
         }
-        for text in ["CREW SHOCKED!", "MAIN GUN DESTROYED!", "ENGINE DESTROYED!"] {
+        for text in ["MAIN GUN DESTROYED!", "ENGINE DESTROYED!"] {
             assert!(w.tickers.iter().any(|t| t.text == text), "{text}");
         }
+        assert!(w.tickers.iter().all(|t| t.text != "CREW SHOCKED!"));
         // An engine-destroyed tank does not move.
-        w.squads.get_mut(&tank).unwrap().crew_shocked_ticks = 0;
         w.apply_commands(
             1,
             &[SimCommand::Move {
@@ -37348,6 +37461,9 @@ pub mod m79;
 pub mod ai_m80;
 pub mod ai_m82;
 pub mod ai_m85;
+pub mod ai_ladder;
+pub(crate) mod ai_meta;
+pub(crate) mod ai_ladder_tactics;
 pub mod m80;
 pub mod m82;
 pub mod m80_bases;
@@ -37373,6 +37489,7 @@ pub mod m84b;
 #[cfg(test)]
 mod m84b_sim_tests;
 pub mod m85_base;
+pub mod m86;
 mod m85_drive;
 mod m85_yard;
 pub mod m85_gait;
@@ -37389,6 +37506,11 @@ mod m85_indirect_tests;
 mod m85_sim_tests;
 #[cfg(test)]
 mod m85_ways_tests;
+#[cfg(test)]
+mod m86_sim_tests;
+#[cfg(test)]
+mod m87_sim_tests;
+pub mod m87;
 #[cfg(test)]
 mod m85_yard_tests;
 pub use m69::{BunkerUpgradeStatus, TerritoryBlock};

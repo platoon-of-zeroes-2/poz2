@@ -1332,6 +1332,15 @@ pub fn vault_clip_u(vault_timer: f32) -> f32 {
     (1.0 - vault_timer / VAULT_COVER_SECS).clamp(0.0, 1.0)
 }
 
+/// M87: the ordered-vault timer at this frame's moment, `alpha` of the way from the last tick
+/// to this one: the simulation takes a whole tick off it at a time.
+pub fn frame_vault_timer(vault_timer: f32, alpha: f32) -> f32 {
+    if !soldier_plays_vault_clip(vault_timer) {
+        return 0.0;
+    }
+    (vault_timer + (1.0 - alpha.clamp(0.0, 1.0)) * poz2_sim::SIM_DT).min(VAULT_COVER_SECS)
+}
+
 /// BUG-105: where soldier `slot` of a squad is in his own hop, or `None` when he is not
 /// going over a wall this frame. `model_progress` is the sim's
 /// `SimWorld::model_vault_progress` (retail `squad_vault_ext` sends the squad over in pairs
@@ -1706,6 +1715,7 @@ pub fn animate_soldier_skeletons(
         return;
     }
     let dt = time.delta_secs().clamp(0.001, 0.08);
+    let interp = interp.as_deref();
     let pace = interp.and_then(|i| i.pace).unwrap_or(1.0);
     let sim_tick = sim.world.tick;
 
@@ -1963,10 +1973,16 @@ pub fn animate_soldier_skeletons(
             Some(_) => root.crew_fire_timer > 0.0,
             None => false,
         };
-        // BUG-105: each soldier hops at his own time in the sim's paired vault.
+        // BUG-105: each soldier hops at his own time in the sim's paired vault. M87: at this
+        // frame's moment, not at the last tick's: eight poses a second were a slide show.
+        let climb = interp.and_then(|i| i.climb(sq, root.slot_index));
+        let vault_timer = frame_vault_timer(sq.vault_timer, interp.map_or(1.0, |i| i.alpha));
+        let by_the_clock = vault_timer > 0.0 && !sim.world.is_vaulting(sq.id);
         let vault_u = soldier_vault_u(
-            sim.world.model_vault_progress(sq.id, root.slot_index),
-            sq.vault_timer,
+            climb
+                .filter(|_| !by_the_clock)
+                .or_else(|| sim.world.model_vault_progress(sq.id, root.slot_index)),
+            vault_timer,
         );
         // M85: a paratrooper hangs on his lines and lands, whatever his squad is doing.
         let jump = gait.as_deref().and_then(|g| g.jump).and_then(|j| j.clip(&anim_bank, false));
@@ -2008,7 +2024,7 @@ pub fn animate_soldier_skeletons(
         };
         let want_id = change.map_or(want_id, |(id, _)| id);
         let fixed_u = jump.or(change).map(|(_, u)| u).or_else(|| match want_id {
-            SoldierClipId::Vault => vault_u.or(Some(vault_clip_u(sq.vault_timer))),
+            SoldierClipId::Vault => vault_u.or(Some(vault_clip_u(vault_timer))),
             SoldierClipId::GrenadeThrow
             | SoldierClipId::GrenadeThrowProne
             | SoldierClipId::MolotovThrow

@@ -1545,9 +1545,23 @@ fn segment_crosses_footprint(b: &WorldBuilding, x0: f32, z0: f32, x1: f32, z1: f
 
 // ------------------------------------------------------------------ attack ground
 
+/// How far beyond its range a squad still fires at the ground (m): it stops at the edge.
+pub(crate) const ATTACK_GROUND_RANGE_SLACK_M: f32 = 1.0;
+
+/// How near the aim point a squad must be for Attack Ground (m): the range of the weapon it
+/// fires with, veterancy included for its own gun.
+pub fn attack_ground_range(sq: &Squad) -> f32 {
+    let far = attack_ground_weapon(sq).range_far;
+    if far == sq.weapon.range_far {
+        sq.vet_weapon_range_far()
+    } else {
+        far
+    }
+}
+
 /// Weapon an attack-ground shot uses: a hand-held AT slot weapon when the squad carries
 /// one (its rifles do not shoot the ground), else the primary weapon.
-fn attack_ground_weapon(sq: &Squad) -> WeaponStats {
+pub(crate) fn attack_ground_weapon(sq: &Squad) -> WeaponStats {
     if !sq.role.is_vehicle()
         && sq.weapon.pen_near < 60.0
         && let Some(sw) = sq
@@ -1576,6 +1590,20 @@ impl SimWorld {
             }
             return;
         }
+        // BUG-631 (M86): the gun reaches no farther here than anywhere else. The squad walks
+        // into range first (`prepare_special_orders`).
+        if dist_sq(attacker.x, attacker.z, x, z).sqrt()
+            > attack_ground_weapon(attacker).range_far + ATTACK_GROUND_RANGE_SLACK_M
+        {
+            return;
+        }
+        // BUG-631 (M86): and its shell bursts on the first hedgerow in its way, which opens it
+        // after a few, instead of flying through it.
+        let (x, z) = if !squad_fires_flame(attacker) && attack_ground_is_explosive(attacker) {
+            self.hedgerow_burst(attacker, x, z).unwrap_or((x, z))
+        } else {
+            (x, z)
+        };
         let yaw = (x - attacker.x).atan2(z - attacker.z);
         // Vehicles lay the gun first (turret traverse, casemate pivot); nothing snaps.
         if attacker.role.is_vehicle() {

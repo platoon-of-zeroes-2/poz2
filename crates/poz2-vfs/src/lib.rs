@@ -19,7 +19,7 @@ pub use steam::{
     COH2_STEAM_APP_ID, DiscoveredInstall, InstallSource, discover_coh2_install,
     discover_coh2_install_detailed, is_valid_coh2_dir, normalize_coh2_dir,
 };
-pub use vfs::{Vfs, VfsEntry, VfsSource};
+pub use vfs::{Vfs, VfsEntry, VfsSource, should_mount_section};
 
 #[derive(Debug, thiserror::Error)]
 pub enum VfsError {

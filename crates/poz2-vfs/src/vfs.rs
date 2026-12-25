@@ -52,7 +52,6 @@ impl Vfs {
         ordered_sections.sort_by_key(|sec| section_priority(&sec.namespace, &sec.qualifier));
 
         for sec in ordered_sections {
-
             // 1. Loose files in the section's folder take highest priority (if present)
             if let Some(ref rel_folder) = sec.folder {
                 let folder_path = resolve_rel_path(coh2_dir, rel_folder);
@@ -179,7 +178,8 @@ fn section_priority(namespace: &str, qualifier: &str) -> u8 {
     2
 }
 
-fn should_mount_section(namespace: &str, qualifier: &str, locale_lc: &str) -> bool {
+/// Whether [`Vfs::mount`] mounts a module section for the locale `locale_lc` (lower case).
+pub fn should_mount_section(namespace: &str, qualifier: &str, locale_lc: &str) -> bool {
     match namespace {
         "attrib" => true,
         "data" => {

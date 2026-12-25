@@ -168,6 +168,11 @@ pub(crate) fn sync_crush_bursts(
         if !crush_seen(world, sim.fog_pov, e) {
             continue;
         }
+        // M87: a stone wall crumbles by itself (`m87_rubble::crumble_walls`).
+        let map_prop = matches!(e.kind, CrushKind::MapProp | CrushKind::SolidProp);
+        if map_prop && m87_rubble::wall_of(world, None, e.source_id).is_some() {
+            continue;
+        }
         if let Some(burst) = crush_burst(world, e) {
             spawn_crush_burst(&mut commands, &shared, world, e, burst);
         }

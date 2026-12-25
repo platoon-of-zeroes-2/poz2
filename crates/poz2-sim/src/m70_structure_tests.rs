@@ -381,8 +381,9 @@ fn bug288_a_blast_reaches_a_building_by_its_wall_and_hurts_emplacements() {
     let mortar = DamageSource::labeled(0, "82 mm mortar", SquadRole::Mortar, true);
     w.apply_aoe_blast(60.0, -40.0, 4.0, 80.0, 0.0, Some(&mortar), 0.0);
     let left = w.field_defenses.iter().find(|d| d.id == 8801).unwrap().hp;
+    // Twice the shell: `received_damage_modifier` of the Bofors (BUG-628, M86).
     assert!(
-        (left - 920.0).abs() < 1.0,
+        (left - 840.0).abs() < 1.0,
         "a mortar shell on a Bofors: {left}"
     );
 }

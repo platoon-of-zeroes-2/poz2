@@ -75,6 +75,11 @@ mod m85_recon;
 mod m85_rounds;
 mod m85_walk;
 mod m75b;
+mod m87_fx;
+mod m87_points;
+mod m87_rubble;
+mod m87_sheets;
+mod m87_treads;
 #[cfg(test)]
 mod m75_house_audit;
 #[cfg(test)]
@@ -99,6 +104,8 @@ mod m66b_integration_tests;
 mod m69_integration_tests;
 #[cfg(test)]
 mod m85_ordnance_audit;
+#[cfg(test)]
+mod m86_handoff_tests;
 mod minimap;
 mod postgame;
 mod construction;
@@ -203,6 +210,7 @@ use minimap::{
     spawn_minimap_and_tacmap, update_minimap_texture,
 };
 use postgame::{PostgameState, handle_postgame_ui, spawn_postgame_ui};
+use m87_treads::TreadKind;
 use props::{MapPropVisual, PreloadedMapProps, spawn_map_props};
 use terrain::{
     Coh2TerrainMaterial, Coh2TerrainPlugin, PreloadedTerrainOverlays, PreloadedTerrainPbr,
@@ -489,6 +497,12 @@ impl SimPoseInterpolation {
             .unwrap_or_else(|| (m85_walk::feet(sq, slot), Vec2::ZERO))
     }
 
+    /// M87: how far soldier `slot` of `sq` is over a wall at this frame's moment
+    /// ([`m85_walk::Footsteps::climb`]), `None` before the first step.
+    pub fn climb(&self, sq: &poz2_sim::Squad, slot: usize) -> Option<f32> {
+        self.prev_tick.and_then(|_| self.steps.climb(sq.id, slot, self.alpha))
+    }
+
     /// M85: the moment of the match on screen has moved on to `now` (in ticks) in `wall`
     /// seconds: how fast the match runs, smoothed over the network's jitter.
     fn keep_pace(&mut self, now: f64, wall: f32, paused: bool) {
@@ -579,6 +593,11 @@ struct SharedAssets {
     /// 1 m cube scaled into the supply-crate body, lid, and straps.
     unit_box_mesh: Handle<Mesh>,
     debris_mesh: Handle<Mesh>,
+    /// M87: lumps of earth and of broken stone, about 1 m across, to be scaled.
+    clod_meshes: [Handle<Mesh>; m87_fx::LUMPS],
+    stone_meshes: [Handle<Mesh>; m87_fx::LUMPS],
+    mat_wall_stone: Handle<StandardMaterial>,
+    mat_wall_brick: Handle<StandardMaterial>,
     decal_disc_mesh: Handle<Mesh>,
     mat_blue: Handle<StandardMaterial>,
     mat_red: Handle<StandardMaterial>,
@@ -706,6 +725,15 @@ struct SharedAssets {
     mat_window_glow: Handle<StandardMaterial>,
 }
 
+impl SharedAssets {
+    fn wall_stone_mat(&self, stone: m87_rubble::WallStone) -> Handle<StandardMaterial> {
+        match stone {
+            m87_rubble::WallStone::Stone => self.mat_wall_stone.clone(),
+            m87_rubble::WallStone::Brick => self.mat_wall_brick.clone(),
+        }
+    }
+}
+
 /// One tracer bolt (MG, rifle or AP shell) flying from the muzzle to the target.
 #[derive(Component)]
 struct TracerRound {
@@ -744,6 +772,8 @@ struct TankWreckFire {
     age: f32,
     burn_secs: f32,
     smoke_timer: f32,
+    flame_timer: f32,
+    beat: u32,
 }
 
 #[derive(Resource)]
@@ -1573,7 +1603,10 @@ struct PrevSquadSnapshot {
     yaw: f32,
     role: SquadRole,
     art_kind: UnitArtKind,
-    slot_offsets: Vec<(f32, f32)>,
+    /// Where each soldier stood, from the middle of the squad ([`m85_fallen::places`]).
+    places: Vec<Vec2>,
+    /// The body of each ([`member_art_kind`]).
+    bodies: Vec<UnitArtKind>,
 }
 
 #[derive(Resource, Default)]
@@ -2956,6 +2989,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     .add_plugins(seated::SeatedPlugin)
     // M85: the worn ground retail lays under every base and emplacement.
     .add_plugins(ground_stamps::GroundStampsPlugin)
+    .add_plugins(m87_sheets::GroundSheetsPlugin)
     .add_plugins(structure_looks::StructureLooksPlugin)
     // M85: structures are built stage by stage, as retail builds them.
     .add_plugins(construction::ConstructionPlugin)
@@ -3136,7 +3170,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
                 sync_corpses_and_gore,
                 animate_soldier_skeletons,
                 sync_combat_vfx,
-                (sync_sim_wrecks_and_craters, m70b::sync_crush_bursts).chain(),
+                (sync_sim_wrecks_and_craters, m70b::sync_crush_bursts, m87_rubble::crumble_walls).chain(),
                 dig_shell_craters_into_terrain,
                 m85_drops::sync_crates,
                 sync_building_attendants,
@@ -4091,6 +4125,10 @@ fn setup_scene(
         crate_mesh: meshes.add(Cuboid::new(1.5, 1.1, 1.2)),
         unit_box_mesh: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
         debris_mesh: meshes.add(Cuboid::new(0.45, 0.18, 0.22)),
+        clod_meshes: std::array::from_fn(|k| meshes.add(m87_fx::clod_mesh(k))),
+        stone_meshes: std::array::from_fn(|k| meshes.add(m87_fx::stone_mesh(k))),
+        mat_wall_stone: materials.add(m87_fx::grained_material(images.add(m87_fx::grain_image(7)), [0.44, 0.42, 0.38], 0.92)),
+        mat_wall_brick: materials.add(m87_fx::grained_material(images.add(m87_fx::grain_image(9)), [0.42, 0.27, 0.20], 0.92)),
         decal_disc_mesh: meshes.add(Plane3d::default().mesh().size(2.4, 2.4)),
         mat_blue: materials.add(StandardMaterial {
             base_color: Color::srgb(0.18, 0.44, 0.76),
@@ -4246,11 +4284,11 @@ fn setup_scene(
             0.22,
             fx_assets.texture_for(SmokeSprite::Dust),
         )),
-        mat_dirt_clod: materials.add(StandardMaterial {
-            base_color: Color::srgb(0.24, 0.19, 0.13),
-            perceptual_roughness: 1.0,
-            ..default()
-        }),
+        mat_dirt_clod: materials.add(m87_fx::grained_material(
+            images.add(m87_fx::grain_image(3)),
+            [0.24, 0.19, 0.13],
+            1.0,
+        )),
         tracer_mesh: meshes.add(Cuboid::new(0.07, 0.07, 1.0)),
         muzzle_star_mesh: meshes.add(m55_fx::muzzle_flash_geometry().into_mesh()),
         bullet_streak_mesh: meshes.add(m55_fx::bullet_streak_geometry().into_mesh()),
@@ -6871,13 +6909,9 @@ fn step_simulation(
             let local_cmds = std::mem::take(&mut sim.pending_net_cmds);
             let mut ai_batches: Vec<(u8, Vec<SimCommand>)> = Vec::new();
             ensure_ai_controllers(&mut sim);
-            let player_count = sim.world.players.len().min(sim.ais.len());
-            for pid in 0..player_count {
-                // AI slots, plus any human whose army the AI Copilot holds (Milestone
-                // 39: hotkey or AFK takeover, read from the lockstep state).
-                if !is_ai_turn(sim.world.tick, pid) || !ai_drives_player(&sim, pid, false) {
-                    continue;
-                }
+            // AI slots, plus any human whose army the AI Copilot holds (Milestone 39: hotkey
+            // or AFK takeover, read from the lockstep state).
+            for pid in ai_turns(&sim, false) {
                 let obs = sim.world.observe(pid as u8);
                 let cmds = sim.ais[pid].decide(&obs);
                 if !cmds.is_empty() {
@@ -7008,27 +7042,50 @@ fn ai_drives_player(sim: &SimResource, pid: usize, human_playing_local: bool) ->
     }
 }
 
-/// How often (ticks) the AI of a player is asked for orders: twice a second.
+/// How often (ticks) an AI that does not pace itself is asked for orders: twice a second.
 const AI_TURN_TICKS: u64 = 4;
 
-/// M85: whether the AI of player `pid` is asked on `tick`. They take turns, the first one of
-/// player n on tick n: eight of them thinking and giving their orders in the same frame held
-/// that frame up for as long as 28 ms.
+/// M86: the most self-paced AIs that think in one tick. A strong one thinks every third tick,
+/// so three a tick is the fewest that lets a full lobby of eight keep that pace.
+const AI_THINKERS_PER_TICK: usize = 3;
+
+/// M85: whether it is the turn of player `pid` on `tick`: the first one of player n on tick n,
+/// then every [`AI_TURN_TICKS`]. Eight AIs thinking and giving their orders in the same frame
+/// held that frame up for as long as 28 ms.
 fn is_ai_turn(tick: u64, pid: usize) -> bool {
     tick.checked_sub(pid as u64).is_some_and(|since| since.is_multiple_of(AI_TURN_TICKS))
 }
 
-/// One offline AI tick: every player whose turn it is ([`is_ai_turn`]) and whom
-/// [`ai_drives_player`] allows decides and its orders are applied. Returns the players driven,
-/// in id order.
+/// M86: the players whose AI is asked for orders this tick, in id order.
+///
+/// An AI with a skill level paces itself, and is asked on every tick it wants to think, as the
+/// tournament asks it ([`TacticalAiController::thinks_at`]). Asked only every fourth tick, a
+/// level 20 that thinks every third thought a quarter slower here than headless, and its dodge
+/// reflexes waited too. Its first thought keeps to the turns of [`is_ai_turn`], which sets
+/// the AIs of a match off on different ticks; should more than [`AI_THINKERS_PER_TICK`] come
+/// due together, the rest think a tick later. An AI that does not pace itself keeps its turns.
+fn ai_turns(sim: &SimResource, human_playing_local: bool) -> Vec<usize> {
+    let tick = sim.world.tick;
+    let players = sim.world.players.len().min(sim.ais.len());
+    // An AI due on tick 0 has not thought yet, or takes no account of the ticks at all.
+    let by_turn = |pid: usize| sim.ais[pid].thinks_at(0);
+    let drives = |pid: usize| ai_drives_player(sim, pid, human_playing_local);
+    let mut asked: Vec<usize> = (0..players).filter(|&p| by_turn(p) && is_ai_turn(tick, p) && drives(p)).collect();
+    // Whoever is put off goes first soon: the one asked first moves on with the ticks.
+    let paced = (0..players)
+        .map(|k| (k + tick as usize) % players)
+        .filter(|&p| !by_turn(p) && sim.ais[p].thinks_at(tick) && drives(p));
+    asked.extend(paced.take(AI_THINKERS_PER_TICK.saturating_sub(asked.len())));
+    asked.sort_unstable();
+    asked
+}
+
+/// One offline AI tick: every player whose AI is asked now ([`ai_turns`]) decides and its
+/// orders are applied. Returns the players driven, in id order.
 fn run_offline_ai_tick(sim: &mut SimResource, human_playing_local: bool) -> Vec<u8> {
     ensure_ai_controllers(sim);
     let mut driven = Vec::new();
-    let player_count = sim.world.players.len().min(sim.ais.len());
-    for pid in 0..player_count {
-        if !is_ai_turn(sim.world.tick, pid) || !ai_drives_player(sim, pid, human_playing_local) {
-            continue;
-        }
+    for pid in ai_turns(sim, human_playing_local) {
         let obs = sim.world.observe(pid as u8);
         if pid == 1
             && let Some(ref mut bridge) = sim.ai1_model_bridge {
@@ -7066,7 +7123,14 @@ fn ui_scale_factor(ui_scale: Option<&UiScale>) -> f32 {
 /// were detected or revealed. Passengers stay off this list so selection rings
 /// and overhead badges stay on the transport. Open-top riders are drawn by
 /// `sync_squad_visuals` from the transport's own visibility.
-fn visible_squad_ids(sim: &SimResource, fog: Option<&FogShroudState>) -> HashSet<SquadId> {
+///
+/// M87: an enemy the sim has just lost stays as long as the sheet still lights the ground
+/// he is drawn on ([`fog_still_lights`]), so lit ground never hides a man.
+fn visible_squad_ids(
+    sim: &SimResource,
+    fog: Option<&FogShroudState>,
+    interp: &SimPoseInterpolation,
+) -> HashSet<SquadId> {
     let mut ids = sim_visible_squad_ids(sim);
     if let (Some(fog), Some(team)) = (fog, pov_team(sim.fog_pov)) {
         ids.retain(|id| {
@@ -7074,8 +7138,22 @@ fn visible_squad_ids(sim: &SimResource, fog: Option<&FogShroudState>) -> HashSet
                 !fog_shadow_hides(&sim.world, sq, team, fog.in_sight_shadow(sq.x, sq.z))
             })
         });
+        for (id, sq) in &sim.world.squads {
+            if !ids.contains(id) && fog_still_lights(fog, sq, interp.squad_pose(sq)) {
+                ids.insert(*id);
+            }
+        }
     }
     ids
+}
+
+/// M87: whether the fog sheet shows lit ground under `sq`, where the sim has it or where it
+/// is drawn this frame (a tick behind). A camouflaged squad is never given away by it.
+fn fog_still_lights(fog: &FogShroudState, sq: &poz2_sim::Squad, drawn: SquadPose) -> bool {
+    sq.models > 0
+        && sq.boarded_in.is_none()
+        && !sq.stealthed
+        && (fog.lit(sq.x, sq.z) || fog.lit(drawn.0, drawn.1))
 }
 
 /// Whether the fog sheet's line-of-sight shadow hides `sq` from `team` although the sim
@@ -7591,7 +7669,7 @@ fn sync_squad_visuals(
 ) {
     let elapsed = time.elapsed_secs();
     let dt = time.delta_secs().clamp(0.001, 0.1);
-    let visible_ids = visible_squad_ids(&sim, fog.as_deref());
+    let visible_ids = visible_squad_ids(&sim, fog.as_deref(), &interp);
     // Snapshot open-top poses before the squad loop so a passenger can borrow the transport.
     let open_tops: HashMap<SquadId, (f32, f32, f32)> = sim
         .world
@@ -8529,7 +8607,12 @@ fn sync_buildings_and_destruction(
         // throws the pieces); only trees, and props a blast took, tip over.
         let shattered = m70b::shattered_props(&sim.world);
         for (ent, prop, tf) in &map_props {
-            if shattered.contains(&prop.entity_id) {
+            // M87: a stone wall crumbles where it stands, whatever broke it
+            // (`m87_rubble::crumble_walls`).
+            if shattered.contains(&prop.entity_id)
+                || (sim.world.destroyed_props.contains(&prop.entity_id)
+                    && m87_rubble::wall_of(&sim.world, None, prop.entity_id).is_some())
+            {
                 commands.entity(ent).despawn_recursive();
                 continue;
             }
@@ -12448,6 +12531,7 @@ fn sync_point_beacons(
     let unique = UNIQUE_PLAYER_COLORS.load(std::sync::atomic::Ordering::Relaxed);
     for (beacon, mat_opt, mut tf) in &mut query {
         if let Some(pt) = sim.world.points.iter().find(|p| p.id == beacon.point_id) {
+            let pt = &sim.point_as_seen(pt);
             if let Some(mut mat) = mat_opt {
                 // Child cloth banner: the holder's team colour and army emblem, or tan
                 // cloth while the point is neutral.
@@ -12535,18 +12619,13 @@ fn retire_map_props_on_capture_points(
     }
 }
 
-fn selected_rocket_launcher(
-    world: &SimWorld,
-    selected: &HashSet<SquadId>,
-) -> Option<(f32, f32, f32, f32)> {
-    selected.iter().find_map(|id| {
-        let sq = world.squads.get(id)?;
-        if sq.role == SquadRole::RocketArtillery && sq.models > 0 {
-            Some((sq.x, sq.z, sq.facing_yaw, sq.weapon.range_far))
-        } else {
-            None
-        }
-    })
+/// The selected rocket launcher an aim is drawn for: the first one ordered.
+fn selected_rocket_launcher<'a>(world: &'a SimWorld, selected: &HashSet<SquadId>) -> Option<&'a poz2_sim::Squad> {
+    selected
+        .iter()
+        .filter_map(|id| world.squads.get(id))
+        .filter(|sq| sq.role == SquadRole::RocketArtillery && sq.models > 0)
+        .min_by_key(|sq| sq.id)
 }
 
 /// Line infantry throws before a crewed weapon when both are selected, so the
@@ -13222,6 +13301,8 @@ fn draw_tactical_gizmos(
     // itself is a dark-edged bright dashed ring lifted above the sheet.
     let pulse_t = time.elapsed_secs();
     for pt in &sim.world.points {
+        // M87: an enemy's capture under the fog of war leaves the ring at rest.
+        let pt = &sim.point_as_seen(pt);
         let sweeping = pt.capturing_team.is_some()
             && pt.capture_progress > 0.02
             && pt.capture_progress < 0.995;
@@ -13674,7 +13755,7 @@ fn draw_tactical_gizmos(
         }
     }
 
-    let visible_ids = visible_squad_ids(&sim, fog.as_deref());
+    let visible_ids = visible_squad_ids(&sim, fog.as_deref(), &interp);
     for sq in sim.world.squads.values() {
         if !visible_ids.contains(&sq.id) || sq.boarded_in.is_some() {
             continue;
@@ -13687,7 +13768,9 @@ fn draw_tactical_gizmos(
 
         // M60b (JD): a squad working on a point wears a pulsing capture ring at its feet
         // with the point's meter as an arc inside it, so the capper reads at a glance.
-        if let Some(cap) = gui::squad_capping_view(&sim.world, sq, local_team, pulse_t) {
+        if let Some(cap) = gui::squad_capping_view(&sim.world, sq, local_team, pulse_t)
+            && sim.capture_seen(cap.point_id)
+        {
             draw_squad_capping_ring(&mut gizmos, &sim.world, px, pz, &cap);
         }
 
@@ -13988,9 +14071,8 @@ fn draw_tactical_gizmos(
                     ink.crosshair(&ground, at, 0.6, ReticleTone::Strike);
                 }
                 PlacementMode::AttackGround => {
-                    if let Some((lx, lz, _, range_far)) =
-                        selected_rocket_launcher(&sim.world, &ctrl.selected)
-                    {
+                    if let Some(sq) = selected_rocket_launcher(&sim.world, &ctrl.selected) {
+                        let (lx, lz, range_far) = (sq.x, sq.z, sq.weapon.range_far);
                         let dist = (hit.x - lx).hypot(hit.z - lz);
                         let aoe = poz2_sim::rocket_barrage_aoe_radius(dist, range_far);
                         draw_aim_overlay(
@@ -14160,16 +14242,16 @@ fn draw_tactical_gizmos(
                     paint_commander_reticle(&mut gizmos, &mut ink, &sim.world, &ctrl, (hit.x, hit.z), rad, col);
                 }
                 PlacementMode::CreepingBarrage => {
-                    if let Some((lx, lz, yaw, range_far)) =
-                        selected_rocket_launcher(&sim.world, &ctrl.selected)
-                    {
+                    if let Some(sq) = selected_rocket_launcher(&sim.world, &ctrl.selected) {
+                        let (lx, lz, range_far) = (sq.x, sq.z, sq.weapon.range_far);
+                        let (length, width) = input::creeping_barrage_box(&sim.world, sq);
                         // Click-and-drag (`input.rs` keeps the live drag in
                         // `creeping_drag_start` / `creeping_drag_end`): the corridor starts
                         // where the button went down and walks toward the cursor.
                         let (aim_x, aim_z, drag_end) =
                             creeping_preview_aim(&ctrl, (hit.x, hit.z));
                         let (sx, sz, ex, ez) =
-                            input::creeping_barrage_endpoints(lx, lz, yaw, aim_x, aim_z, drag_end);
+                            input::creeping_barrage_endpoints(lx, lz, sq.facing_yaw, aim_x, aim_z, drag_end, length);
                         if let Some((dx, dz)) = drag_end {
                             // The drag stroke itself, start to cursor, under the corridor.
                             draw_terrain_line(
@@ -14181,7 +14263,7 @@ fn draw_tactical_gizmos(
                             );
                         }
                         ink.range_ring(&|x, z| sim.world.height_at(x, z), Vec2::new(lx, lz), range_far, ReticleSprite::TickRed, 0.9);
-                        draw_creeping_barrage_arrow(&mut ink, &sim.world, Vec2::new(sx, sz), Vec2::new(ex, ez));
+                        draw_creeping_barrage_arrow(&mut ink, &sim.world, Vec2::new(sx, sz), Vec2::new(ex, ez), width * 0.5);
                         for (cx, cz) in input::creeping_barrage_stagger(sx, sz, ex, ez) {
                             let dist = (cx - lx).hypot(cz - lz);
                             let aoe = poz2_sim::rocket_barrage_aoe_radius(dist, range_far);
@@ -14212,7 +14294,9 @@ fn draw_tactical_gizmos(
         if let Some(ab) = sq.active_barrage
             && let Some((ex, ez)) = ab.creep_end
         {
-            draw_creeping_barrage_arrow(&mut ink, &sim.world, Vec2::new(ab.target_x, ab.target_z), Vec2::new(ex, ez));
+            let (_, width) = input::creeping_barrage_box(&sim.world, sq);
+            let start = Vec2::new(ab.target_x, ab.target_z);
+            draw_creeping_barrage_arrow(&mut ink, &sim.world, start, Vec2::new(ex, ez), width * 0.5);
         }
     }
     draw_recrew_markers(
@@ -14397,6 +14481,10 @@ fn animate_crushing_props_and_debris(
         }
         tf.rotation = Quat::from_euler(EulerRot::XYZ, d.spin.x * dt, d.spin.y * dt, d.spin.z * dt)
             * tf.rotation;
+        // M87: it dwindles away in its last moments, not between two frames.
+        if d.ttl < 0.3 {
+            tf.scale *= d.ttl / (d.ttl + dt);
+        }
     }
 }
 
@@ -14472,44 +14560,41 @@ fn sync_corpses_and_gore(
         let recrewed = recrewed_models_from(&sim.world, sid);
         if now_models + recrewed < prev.models {
             let lost = (prev.models - now_models - recrewed) as usize;
-            let (px, pz, pyaw, art_kind) = if let Some(sq) = sim.world.squads.get(&sid) {
-                (sq.x, sq.z, sq.facing_yaw, prev.art_kind)
-            } else {
-                (prev.x, prev.z, prev.yaw, prev.art_kind)
-            };
+            let body_of = |slot: usize| prev.bodies.get(slot).copied().unwrap_or(prev.art_kind);
             // M85: each man who was on the screen falls where he stood on it.
-            let mut seen = fallen
-                .as_deref_mut()
-                .map_or_else(Vec::new, |f| f.take(sid, lost, recrewed as usize))
-                .into_iter();
-            for k in 0..lost {
-                if let Some(man) = seen.next() {
-                    let (x, z, yaw) = man.spot();
-                    spawn_list.push(Casualty {
-                        x,
-                        z,
-                        yaw,
-                        art_kind: man.kind.unwrap_or(art_kind),
-                        explosive: is_explosive_at(x, z),
-                        man: Some(man),
-                    });
-                    continue;
-                }
-                let slot_idx =
-                    (now_models as usize + k).min(prev.slot_offsets.len().saturating_sub(1));
-                let (ox, oz) = prev
-                    .slot_offsets
-                    .get(slot_idx)
-                    .copied()
-                    .unwrap_or((0.0, 0.0));
-                let (x, z) = (px + ox, pz + oz);
-                spawn_list.push(Casualty { x, z, yaw: pyaw, art_kind, explosive: is_explosive_at(x, z), man: None });
+            let seen = fallen.as_deref_mut().map_or_else(Vec::new, |f| f.take(sid, lost, recrewed as usize));
+            let laid: Vec<usize> = seen.iter().map(|man| man.slot).collect();
+            for man in seen {
+                let (x, z, yaw) = man.spot();
+                spawn_list.push(Casualty {
+                    x,
+                    z,
+                    yaw,
+                    art_kind: man.kind.unwrap_or_else(|| body_of(man.slot)),
+                    explosive: is_explosive_at(x, z),
+                    man: Some(man),
+                });
+            }
+            // M86: and one who was not, where the simulation had him: the man who was killed, not
+            // the last of the squad.
+            let now = sim.world.squads.get(&sid).map_or_else(Vec::new, m85_fallen::places);
+            let unseen = lost.saturating_sub(laid.len());
+            for slot in m85_fallen::places_of_the_unseen(&prev.places, &now, unseen, recrewed as usize, &laid) {
+                let (x, z) = (prev.x + prev.places[slot].x, prev.z + prev.places[slot].y);
+                spawn_list.push(Casualty {
+                    x,
+                    z,
+                    yaw: prev.yaw,
+                    art_kind: body_of(slot),
+                    explosive: is_explosive_at(x, z),
+                    man: None,
+                });
             }
         }
     }
 
     // Refresh snapshot for next frame
-    tracker.prev_squads.clear();
+    let mut before = std::mem::take(&mut tracker.prev_squads);
     for (&sid, sq) in &sim.world.squads {
         let fac = sim
             .world
@@ -14522,6 +14607,16 @@ fn sync_corpses_and_gore(
                 Faction::Wehrmacht
             });
         let art_kind = UnitArtKind::for_squad_unit(fac.code(), sq);
+        let on_foot = !sq.role.is_vehicle();
+        // Who wears what changes with the men only.
+        let bodies = before
+            .remove(&sid)
+            .filter(|p| p.models == sq.models && p.art_kind == art_kind)
+            .map(|p| p.bodies)
+            .unwrap_or_else(|| {
+                let men = if on_foot { sq.models as usize } else { 0 };
+                (0..men).map(|slot| member_art_kind(sq, slot, art_kind)).collect()
+            });
         tracker.prev_squads.insert(
             sid,
             PrevSquadSnapshot {
@@ -14531,7 +14626,8 @@ fn sync_corpses_and_gore(
                 yaw: sq.facing_yaw,
                 role: sq.role,
                 art_kind,
-                slot_offsets: sq.slot_offsets.clone(),
+                places: if on_foot { m85_fallen::places(sq) } else { Vec::new() },
+                bodies,
             },
         );
     }
@@ -14723,6 +14819,8 @@ fn sync_sim_wrecks_and_craters(
                     age: 0.0,
                     burn_secs: 36.0,
                     smoke_timer: 0.0,
+                    flame_timer: 0.0,
+                    beat: 0,
                 },
             ))
             .id();
@@ -15189,13 +15287,14 @@ fn sync_combat_vfx(
     >,
     unit_lib: Option<Res<UnitRenderLibrary>>,
     surface: Option<Res<MapSurface>>,
-    (m43, drawn, m55fx, mut shake, house_mesh, nests): (
+    (m43, drawn, m55fx, mut shake, house_mesh, nests, fires): (
         Option<Res<M43VfxAssets>>,
         Option<Res<DrawnSoldierSpots>>,
         Option<Res<m55_fx::ExplosionFxAssets>>,
         Option<ResMut<m55_fx::CameraShake>>,
         Option<Res<props::PropMeshBounds>>,
         Option<Res<gunners::Muzzles>>,
+        Option<Res<m55_fx::BuildingFireFxAssets>>,
     ),
 ) {
     let dt = time.delta_secs().clamp(0.001, 0.06);
@@ -15254,6 +15353,20 @@ fn sync_combat_vfx(
         if fire.age >= fire.burn_secs {
             continue;
         }
+        // M87: retail's own flames over the hull, dying down as it burns out.
+        let flames_secs = fire.burn_secs * 0.65;
+        if let Some(fx) = fires.as_deref()
+            && fire.age < flames_secs
+        {
+            fire.flame_timer -= dt;
+            if fire.flame_timer <= 0.0 {
+                fire.flame_timer = m87_fx::VEHICLE_FIRE_BEAT_SECS;
+                fire.beat = fire.beat.wrapping_add(1);
+                let size = 1.35 - 0.8 * fire.age / flames_secs;
+                let at = gtf.translation() + Vec3::Y * 1.2;
+                m87_fx::vehicle_fire_beat(&mut commands, fx, at, Vec3::ZERO, size, fire.beat, &mut || vfx_state.next_f32());
+            }
+        }
         fire.smoke_timer -= dt;
         if fire.smoke_timer <= 0.0 {
             fire.smoke_timer = 0.32 + vfx_state.next_f32() * 0.22;
@@ -15287,7 +15400,7 @@ fn sync_combat_vfx(
                 vfx_state.next_f32(),
             );
             // Flickering engine-deck flame pulse while wreck burns strongly
-            if fire.age < fire.burn_secs * 0.65 {
+            if fires.is_none() && fire.age < flames_secs {
                 commands.spawn((
                     Mesh3d(shared.vfx_sphere_mesh.clone()),
                     MeshMaterial3d(shared.mat_impact_fire.clone()),
@@ -16289,9 +16402,6 @@ fn draw_recrew_markers(
     }
 }
 
-/// Half-width of the creeping-barrage corridor on the ground.
-const CREEPING_CORRIDOR_HALF_M: f32 = 4.0;
-
 /// Corners of a straight strike lane: start-left, start-right, end-right, end-left.
 pub(crate) fn strike_lane_corners(start: Vec2, end: Vec2, half_width: f32) -> Option<[Vec2; 4]> {
     if start.distance(end) < 0.5 || half_width <= 0.0 {
@@ -16329,9 +16439,16 @@ fn draw_terrain_line(gizmos: &mut Gizmos, world: &SimWorld, a: Vec2, b: Vec2, co
     }
 }
 
-/// Draw a creeping-barrage corridor on the terrain, above the fog sheet.
-pub(crate) fn draw_creeping_barrage_arrow(ink: &mut ReticleCanvas, world: &SimWorld, start: Vec2, end: Vec2) {
-    draw_strike_lane(ink, world, start, end, CREEPING_CORRIDOR_HALF_M, ReticleTone::Strike);
+/// Draw a creeping-barrage corridor on the terrain, above the fog sheet: the box
+/// ([`input::creeping_barrage_box`]) its rounds are aimed into, `half_width` to either side.
+pub(crate) fn draw_creeping_barrage_arrow(
+    ink: &mut ReticleCanvas,
+    world: &SimWorld,
+    start: Vec2,
+    end: Vec2,
+    half_width: f32,
+) {
+    draw_strike_lane(ink, world, start, end, half_width, ReticleTone::Strike);
 }
 
 /// A strike lane: glowing edges and chevrons marching down it.
@@ -16704,11 +16821,18 @@ pub(crate) fn kit_aim_preview(
             let drag = ctrl
                 .kit_drag_start
                 .and_then(|_| ctrl.kit_drag_end.or(hover));
-            let end = input::kit_line_end(squad_xz, start, drag);
+            let mut end = input::kit_line_end(squad_xz, start, drag);
+            let mut half_width = aoe.max(2.0);
+            // M86: a creeping barrage walks its own box, however long the drag.
+            if let Some((length, width)) = world.creep_box(sq, &stem) {
+                let way = Vec2::new(end.0 - start.0, end.1 - start.1).normalize_or(Vec2::Y) * length;
+                end = (start.0 + way.x, start.1 + way.y);
+                half_width = width * 0.5;
+            }
             KitAimShape::Line {
                 start,
                 end,
-                half_width: aoe.max(2.0),
+                half_width,
                 in_range: within_kit_range(squad_xz, start, range_max),
             }
         }
@@ -17058,26 +17182,8 @@ fn spawn_demo_charge_blast(
         ));
     }
     // Stage 6: big flying dirt clods and turf chunks.
-    for i in 0..24usize {
-        let a = i as f32 / 24.0 * std::f32::consts::TAU + vfx.next_f32();
-        let out = 4.0 + 10.0 * vfx.next_f32();
-        commands.spawn((
-            Mesh3d(if i % 2 == 0 { shared.debris_mesh.clone() } else { shared.unit_box_mesh.clone() }),
-            MeshMaterial3d(shared.mat_dirt_clod.clone()),
-            Transform::from_translation(origin).with_scale(Vec3::splat(0.4)),
-            bevy::pbr::NotShadowCaster,
-            CombatVfxParticle {
-                vel: Vec3::new(a.cos() * out, 10.0 + 10.0 * vfx.next_f32(), a.sin() * out),
-                age: 0.0,
-                max_age: 1.8 + 0.7 * vfx.next_f32(),
-                start_scale: 0.45 + 0.45 * vfx.next_f32(),
-                end_scale: 0.3,
-                gravity: 16.0,
-                spin: 5.0,
-            },
-            MapScopedEntity,
-        ));
-    }
+    let clods = m87_fx::Clods { count: 60, out: (4.0, 10.0), up: (10.0, 10.0), life: (1.8, 0.7), big: 3.0 };
+    m87_fx::throw_clods(commands, &shared.clod_meshes, &shared.mat_dirt_clod, vfx, origin, clods);
 }
 
 /// A press on a planted charge's overhead "Detonate!" button (`gui::M26HudPlugin`)
@@ -20527,7 +20633,7 @@ fn spawn_bullet_impact(
             for _ in 0..BULLET_DIRT_FLECKS {
                 let (sx, sz) = ((vfx.next_f32() - 0.5) * 2.4, (vfx.next_f32() - 0.5) * 2.4);
                 commands.spawn((
-                    Mesh3d(shared.unit_box_mesh.clone()),
+                    Mesh3d(shared.clod_meshes[0].clone()),
                     MeshMaterial3d(shared.mat_dirt_clod.clone()),
                     Transform::from_translation(at + Vec3::Y * 0.05).with_scale(Vec3::splat(0.045)),
                     bevy::pbr::NotShadowCaster,
@@ -20626,30 +20732,14 @@ fn spawn_ground_dust(
             vfx.next_f32(),
         );
     }
-    let clods = (6.0 * strength).round().clamp(4.0, 10.0) as usize;
-    for _ in 0..clods {
-        let a = vfx.next_f32() * std::f32::consts::TAU;
-        let out = 2.0 + vfx.next_f32() * 4.0;
-        commands.spawn((
-            Mesh3d(shared.debris_mesh.clone()),
-            MeshMaterial3d(shared.mat_dirt_clod.clone()),
-            Transform::from_xyz(ground.x, ground.y + 0.3, ground.z),
-            bevy::pbr::NotShadowCaster,
-            CombatVfxParticle {
-                vel: Vec3::new(
-                    a.cos() * out,
-                    5.0 + vfx.next_f32() * 5.0 * strength,
-                    a.sin() * out,
-                ),
-                age: 0.0,
-                max_age: 0.85 + vfx.next_f32() * 0.3,
-                start_scale: 0.7 + vfx.next_f32() * 0.6,
-                end_scale: 0.5,
-                gravity: 16.0,
-                spin: 6.0,
-            },
-        ));
-    }
+    let clods = m87_fx::Clods {
+        count: (15.0 * strength).round().clamp(10.0, 26.0) as usize,
+        out: (2.0, 4.0),
+        up: (5.0, 5.0 * strength),
+        life: (0.85, 0.3),
+        big: strength.clamp(0.8, 1.6),
+    };
+    m87_fx::throw_clods(commands, &shared.clod_meshes, &shared.mat_dirt_clod, vfx, ground + Vec3::Y * 0.3, clods);
 }
 
 /// Where a projectile is drawn. Mortar bombs, shells and rockets come from
@@ -21060,7 +21150,7 @@ pub(crate) const ENGINE_DECK_BACK_M: f32 = 1.5;
 /// Seconds between light smoke wisps / heavy oil-smoke puffs / flame licks.
 const LIGHT_SMOKE_SECS: f32 = 0.38;
 const HEAVY_SMOKE_SECS: f32 = 0.17;
-const ENGINE_FLAME_SECS: f32 = 0.09;
+const ENGINE_FLAME_SECS: f32 = m87_fx::VEHICLE_FIRE_BEAT_SECS;
 
 /// World position of `sq`'s rear engine deck at its drawn (interpolated) pose.
 pub(crate) fn engine_deck_pos(world: &SimWorld, x: f32, z: f32, yaw: f32, role: SquadRole) -> Vec3 {
@@ -21074,6 +21164,9 @@ pub(crate) fn engine_deck_pos(world: &SimWorld, x: f32, z: f32, yaw: f32, role: 
 struct DamageSmokeClocks {
     smoke: HashMap<SquadId, f32>,
     flame: HashMap<SquadId, f32>,
+    /// Beats of fire so far, and where the engine deck was last frame.
+    beats: HashMap<SquadId, u32>,
+    deck: HashMap<SquadId, Vec3>,
     rng: u64,
 }
 
@@ -21120,13 +21213,14 @@ fn emit_damaged_vehicle_smoke(
     shared: Res<SharedAssets>,
     interp: Res<SimPoseInterpolation>,
     fog: Option<Res<FogShroudState>>,
+    fires: Option<Res<m55_fx::BuildingFireFxAssets>>,
     mut clocks: Local<DamageSmokeClocks>,
 ) {
     let dt = time.delta_secs().clamp(0.0, 0.06);
     if dt <= 0.0 {
         return;
     }
-    let visible = visible_squad_ids(&sim, fog.as_deref());
+    let visible = visible_squad_ids(&sim, fog.as_deref(), &interp);
     let mut live: HashSet<SquadId> = HashSet::new();
     for (&id, sq) in &sim.world.squads {
         if !sq.role.is_vehicle() || sq.models == 0 || !visible.contains(&id) {
@@ -21138,6 +21232,7 @@ fn emit_damaged_vehicle_smoke(
         live.insert(id);
         let (x, z, yaw, _) = interp.squad_pose(sq);
         let deck = engine_deck_pos(&sim.world, x, z, yaw, sq.role);
+        let went = clocks.deck.insert(id, deck).map_or(Vec3::ZERO, |last| (deck - last) / dt);
         let heavy = kind != EngineSmoke::Light;
         let engine_hit = kind == EngineSmoke::EngineDamaged;
         let period = if heavy { HEAVY_SMOKE_SECS } else { LIGHT_SMOKE_SECS };
@@ -21201,6 +21296,16 @@ fn emit_damaged_vehicle_smoke(
             *flame -= dt;
             if *flame <= 0.0 {
                 *flame += ENGINE_FLAME_SECS;
+                if let Some(fx) = fires.as_deref() {
+                    // M87: retail's own flames, embers and soot, drawn along by the hull.
+                    let beat = clocks.beats.entry(id).or_insert(0);
+                    *beat = beat.wrapping_add(1);
+                    let beat = *beat;
+                    let size = if sq.role.is_heavy_armor() { 1.15 } else { 0.9 };
+                    let drift = went.clamp_length_max(12.0) * 0.6;
+                    m87_fx::vehicle_fire_beat(&mut commands, fx, deck, drift, size, beat, &mut || clocks.next());
+                    continue;
+                }
                 // M79: realistic flickering crossed flame ribbons rising off the engine
                 // deck (never spherical fire "bubbles").
                 if clocks.next() < 0.72 {
@@ -21263,6 +21368,8 @@ fn emit_damaged_vehicle_smoke(
     }
     clocks.smoke.retain(|id, _| live.contains(id));
     clocks.flame.retain(|id, _| live.contains(id));
+    clocks.beats.retain(|id, _| live.contains(id));
+    clocks.deck.retain(|id, _| live.contains(id));
 }
 
 /// Soft mist puffs in one sniper-kill burst (Milestone 35, JD: "blood on sniper shots looks
@@ -21574,7 +21681,7 @@ fn sync_point_capture_badges(
         return;
     };
     let local_team = sim.world.players.get(sim.local_player_id as usize).map_or(0, |p| p.team);
-    let point = |id: PointId| sim.world.points.iter().find(|p| p.id == id);
+    let point = |id: PointId| sim.world.points.iter().find(|p| p.id == id).map(|p| sim.point_as_seen(p));
     let mut existing = HashSet::new();
     for (pb, mut node, mut vis) in &mut roots {
         existing.insert(pb.point_id);
@@ -21660,7 +21767,7 @@ fn sync_point_capture_badges(
 
     for (tag, mut txt, mut col) in &mut texts {
         let Some(pt) = point(tag.point_id) else { continue };
-        let view = gui::capture_point_decorator_view(pt, local_team, 0.0);
+        let view = gui::capture_point_decorator_view(&pt, local_team, 0.0);
         let label = if view.contested {
             "CONTEST".to_string()
         } else if view.active {
@@ -24032,7 +24139,8 @@ fn sync_overhead_capture_badges(
             .world
             .squads
             .get(&badge.squad_id)
-            .and_then(|sq| gui::squad_capping_view(&sim.world, sq, local_team, t));
+            .and_then(|sq| gui::squad_capping_view(&sim.world, sq, local_team, t))
+            .filter(|cap| sim.capture_seen(cap.point_id));
         let Some(view) = view else {
             set_neq!(node.display, Display::None);
             continue;
@@ -24378,7 +24486,7 @@ fn sync_overhead_health_bars(
     let Ok((camera, cam_tf)) = cameras.get_single() else {
         return;
     };
-    let visible_ids = visible_squad_ids(&sim, fog.as_deref());
+    let visible_ids = visible_squad_ids(&sim, fog.as_deref(), &interp);
     let scale = ui_scale_factor(anchors.ui_scale.as_deref());
     let soldier_pos = anchors.soldiers(&sim.world);
     let gun_pos = anchors.guns();
@@ -25635,6 +25743,7 @@ fn update_hud(
         .points
         .iter()
         .filter(|p| p.kind == PointKind::Victory)
+        .map(|p| sim.point_as_seen(p))
         .collect();
     let blink = ((time.elapsed_secs() * 5.0) as u32).is_multiple_of(2);
     for (pip, col, img) in &mut vp_pips_q {
@@ -28585,27 +28694,14 @@ fn spawn_he_burst(
         0.25,
     );
     // 3. Dirt and debris geyser: clods thrown high plus a dark earth column.
-    let clods = (10.0 * s).round() as usize;
-    for _ in 0..clods {
-        let a = vfx.next_f32() * std::f32::consts::TAU;
-        let out = 1.5 + vfx.next_f32() * 4.5 * s;
-        commands.spawn((
-            Mesh3d(shared.debris_mesh.clone()),
-            MeshMaterial3d(shared.mat_dirt_clod.clone()),
-            Transform::from_translation(ground + Vec3::Y * 0.4),
-            bevy::pbr::NotShadowCaster,
-            CombatVfxParticle {
-                vel: Vec3::new(a.cos() * out, 9.0 + vfx.next_f32() * 9.0 * s, a.sin() * out),
-                age: 0.0,
-                max_age: 1.3 + vfx.next_f32() * 0.5,
-                start_scale: 0.9 + vfx.next_f32() * 0.9,
-                end_scale: 0.6,
-                gravity: 17.0,
-                spin: 7.0,
-            },
-            MapScopedEntity,
-        ));
-    }
+    let clods = m87_fx::Clods {
+        count: (26.0 * s).round() as usize,
+        out: (1.5, 4.5 * s),
+        up: (8.0, 8.0 * s),
+        life: (1.3, 0.5),
+        big: s.clamp(0.9, 2.0),
+    };
+    m87_fx::throw_clods(commands, &shared.clod_meshes, &shared.mat_dirt_clod, vfx, ground + Vec3::Y * 0.4, clods);
     for i in 0..5usize {
         let a = vfx.next_f32() * std::f32::consts::TAU;
         let spec = PuffSpec::new(
@@ -35964,20 +36060,20 @@ mod m21_render_clarity_tests {
     /// ground along all four sides and chevrons and a head marching down it.
     #[test]
     fn creeping_barrage_corridor_is_a_ground_arrow_from_start_to_end() {
-        let (start, end) = (Vec2::new(0.0, 0.0), Vec2::new(0.0, 28.0));
+        let (start, end) = (Vec2::new(0.0, 0.0), Vec2::new(0.0, 30.0));
         let corners = strike_lane_corners(start, end, 4.0).expect("lane");
         for c in corners {
-            assert!((c.x.abs() - 4.0).abs() < 1e-3 && (c.y.abs() < 1e-3 || (c.y - 28.0).abs() < 1e-3), "{c}");
+            assert!((c.x.abs() - 4.0).abs() < 1e-3 && (c.y.abs() < 1e-3 || (c.y - 30.0).abs() < 1e-3), "{c}");
         }
         assert_eq!(strike_lane_corners(start, start, 4.0), None);
         let w = super::m20_replay_tests::flat_world(7);
         let mut ink = ReticleCanvas::default();
-        draw_creeping_barrage_arrow(&mut ink, &w, start, end);
+        draw_creeping_barrage_arrow(&mut ink, &w, start, end, 4.0);
         assert!(ink.quads(ReticleSprite::ChevronRed) >= 6, "{:?}", ink.batches.keys());
         assert_eq!(ink.quads(ReticleSprite::HeadRed), 1);
         for (sprite, b) in &ink.batches {
             for p in &b.positions {
-                assert!(p[0].abs() <= 4.01 && (-0.3..=28.3).contains(&p[2]), "{sprite:?} at {p:?}");
+                assert!(p[0].abs() <= 4.01 && (-0.3..=30.3).contains(&p[2]), "{sprite:?} at {p:?}");
                 assert!((p[1] - w.height_at(p[0], p[2]) - m70_reticle::RETICLE_LIFT).abs() < 1e-3);
             }
         }
@@ -36172,7 +36268,7 @@ mod m21_render_clarity_tests {
             (1.0, 2.0, Some((20.0, 2.0)))
         );
         let (ax, az, end) = creeping_preview_aim(&ctrl, (30.0, 30.0));
-        let (sx, sz, ex, ez) = input::creeping_barrage_endpoints(-60.0, 0.0, 0.0, ax, az, end);
+        let (sx, sz, ex, ez) = input::creeping_barrage_endpoints(-60.0, 0.0, 0.0, ax, az, end, 30.0);
         assert_eq!((sx, sz), (1.0, 2.0));
         assert!(ex > sx && (ez - sz).abs() < 1e-4, "corridor runs toward the cursor");
     }
@@ -39089,14 +39185,17 @@ mod m39_lane_b2_tests {
 
     // ---- 4. AI Copilot ----
 
-    /// The players driven in one round of turns.
+    /// The players driven while the slowest thinker of them has a turn.
     fn round_of_turns(s: &mut SimResource, human_playing_local: bool) -> Vec<u8> {
+        ensure_ai_controllers(s);
+        let round = s.ais.iter().map(|ai| ai.skill().think_every_ticks).max().unwrap_or(0).max(AI_TURN_TICKS);
         let mut driven = Vec::new();
-        for _ in 0..AI_TURN_TICKS {
+        for _ in 0..round {
             driven.extend(run_offline_ai_tick(s, human_playing_local));
             s.world.tick += 1;
         }
         driven.sort_unstable();
+        driven.dedup();
         driven
     }
 
@@ -39117,7 +39216,8 @@ mod m39_lane_b2_tests {
         assert_eq!(round_of_turns(&mut s, false), (0..players).collect::<Vec<_>>());
     }
 
-    /// M85: every AI is asked twice a second, but no frame carries the thinking of them all.
+    /// M85: an AI that does not pace itself is asked twice a second, but no frame carries the
+    /// thinking of them all.
     #[test]
     fn m85_the_computer_players_take_turns() {
         for players in 1..=8 {
@@ -39127,19 +39227,8 @@ mod m39_lane_b2_tests {
             }
             assert!((0..16).all(|t| asked(t) <= players.div_ceil(AI_TURN_TICKS as usize)));
         }
-        // Eight of the default level, who think every eighth tick, never do so together.
-        let think_every = poz2_sim::AiSkill::for_level(AiLevel(AiLevel::DEFAULT)).think_every_ticks;
-        assert_eq!(think_every, 8);
-        let mut due = [0u64; 8];
-        for tick in 0..80 {
-            let thinking: Vec<usize> = (0..8).filter(|&p| is_ai_turn(tick, p) && tick >= due[p]).collect();
-            assert!(thinking.len() <= 1, "{thinking:?} on tick {tick}");
-            for p in thinking {
-                due[p] = tick + think_every;
-            }
-        }
-        assert!(due.iter().all(|&d| d >= 80), "and each keeps his pace: {due:?}");
         let mut s = sim(world(), FogPov::Team0Blue);
+        s.ais = (0..2).map(|p| TacticalAiController::new(format!("AI-{p}"), 0.8)).collect();
         let mut driven = Vec::new();
         for _ in 0..2 * AI_TURN_TICKS {
             driven.push(run_offline_ai_tick(&mut s, false));
@@ -39147,6 +39236,94 @@ mod m39_lane_b2_tests {
         }
         let round = [vec![0], vec![1], vec![], vec![]];
         assert_eq!(driven, [round.clone(), round].concat());
+    }
+
+    /// The match of `players` AIs of one level, watched for `ticks`: who thought on each tick.
+    fn thoughts(players: usize, level: u8, ticks: u64) -> Vec<Vec<u8>> {
+        let mut w = world();
+        while w.players.len() < players {
+            let mut p = w.players[w.players.len() % 2].clone();
+            p.id = w.players.len() as u8;
+            w.players.push(p);
+        }
+        w.squads.clear();
+        let mut s = sim(w, FogPov::Team0Blue);
+        s.ais = (0..players).map(|p| TacticalAiController::new_with_level(p as u8, AiLevel(level))).collect();
+        (0..ticks)
+            .map(|_| {
+                let driven = run_offline_ai_tick(&mut s, false);
+                s.world.tick += 1;
+                driven
+            })
+            .collect()
+    }
+
+    /// M86: an AI with a level thinks as often in the client as in the headless tournament,
+    /// which asks it on every tick it is due. The old four-tick turns held a level 20 (every
+    /// third tick) to every fourth.
+    #[test]
+    fn m86_a_levelled_ai_thinks_as_often_as_in_the_tournament() {
+        const TICKS: u64 = 240;
+        for level in [1, 10, 13, 18, 20] {
+            let every = AiLevel(level).skill().think_every_ticks;
+            // `m74_tournament::Session::think`.
+            let mut headless = world();
+            headless.squads.clear();
+            let mut ai = TacticalAiController::new_with_level(0, AiLevel(level));
+            let mut tournament = Vec::new();
+            for _ in 0..TICKS {
+                if ai.thinks_at(headless.tick) {
+                    ai.decide(&headless.observe(0));
+                    tournament.push(headless.tick);
+                }
+                headless.tick += 1;
+            }
+            let live = thoughts(1, level, TICKS);
+            let live: Vec<u64> = (0..TICKS).filter(|&t| live[t as usize].contains(&0)).collect();
+            assert_eq!(live, tournament, "level {level}");
+            assert_eq!(live.len() as u64, TICKS.div_ceil(every), "level {level} thinks every {every} ticks");
+        }
+        assert_eq!(AiLevel(20).skill().think_every_ticks, 3, "faster than the old turns of 4");
+    }
+
+    /// M86: and a full lobby keeps that pace with the thinking spread over the frames: never
+    /// more than three of the strongest in one tick, never two of the default level.
+    #[test]
+    fn m86_eight_ais_keep_their_pace_and_never_crowd_a_frame() {
+        const TICKS: u64 = 240;
+        for (level, most) in [(20, AI_THINKERS_PER_TICK), (13, 2), (AiLevel::DEFAULT, 1)] {
+            let every = AiLevel(level).skill().think_every_ticks;
+            let live = thoughts(8, level, TICKS);
+            assert!(live.iter().all(|d| d.len() <= most), "level {level}: {live:?}");
+            for pid in 0..8u8 {
+                let at: Vec<usize> = (0..live.len()).filter(|&t| live[t].contains(&pid)).collect();
+                assert_eq!(at[0], pid as usize, "each starts on a tick of his own");
+                assert!(at.windows(2).all(|w| (w[1] - w[0]) as u64 == every), "level {level}, player {pid}: {at:?}");
+            }
+        }
+        // Even when a common alarm brings all eight due on one tick, three go at a time and
+        // nobody waits more than two ticks.
+        let mut s = sim(world(), FogPov::Team0Blue);
+        while s.world.players.len() < 8 {
+            let mut p = s.world.players[0].clone();
+            p.id = s.world.players.len() as u8;
+            s.world.players.push(p);
+        }
+        s.ais = (0..8).map(|p| TacticalAiController::new_with_level(p, AiLevel(20))).collect();
+        for p in 0..8 {
+            let obs = s.world.observe(p as u8);
+            s.ais[p].decide(&obs);
+        }
+        s.world.tick += 40;
+        let mut gone = Vec::new();
+        for most in [3, 3, 2] {
+            let now = run_offline_ai_tick(&mut s, false);
+            assert_eq!(now.len(), most, "{now:?}");
+            gone.extend(now);
+            s.world.tick += 1;
+        }
+        gone.sort_unstable();
+        assert_eq!(gone, (0..8).collect::<Vec<u8>>());
     }
 
     #[test]
@@ -40645,6 +40822,7 @@ fn track_rung(alpha: f32) -> usize {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct TrackSegment {
     entity: Option<Entity>,
+    kind: TreadKind,
     tone: TrackTone,
     age: f32,
     rung: usize,
@@ -40656,6 +40834,8 @@ struct TankTrackTrail {
     segments: std::collections::VecDeque<TrackSegment>,
     /// Where each hull last stamped.
     last_stamp: HashMap<SquadId, Vec2>,
+    /// M87: where each hull's two wheel lines ended there.
+    treads: HashMap<SquadId, m87_treads::HullTreads>,
     /// Sim tick seen last frame: a smaller one means a new match or map, so start clean.
     last_tick: u64,
 }
@@ -41013,9 +41193,10 @@ struct WeatherPoolState {
 /// Lazily built meshes and materials of the Milestone 42b / 43b visuals.
 #[derive(Resource, Default, Clone)]
 struct M43VfxAssets {
+    clods: [Handle<Mesh>; m87_fx::LUMPS],
+    stones: [Handle<Mesh>; m87_fx::LUMPS],
     unit_box: Handle<Mesh>,
     sphere: Handle<Mesh>,
-    track_quad: Handle<Mesh>,
     casing: Handle<Mesh>,
     rain_streak: Handle<Mesh>,
     ring: Handle<Mesh>,
@@ -41026,7 +41207,7 @@ struct M43VfxAssets {
     mat_turf: Handle<StandardMaterial>,
     mat_water_drop: Handle<StandardMaterial>,
     mat_foam_ring: Handle<StandardMaterial>,
-    /// `TrackTone::index() * TRACK_FADE_RUNGS + rung`.
+    /// By [`TreadKind::index`], [`TrackTone::index`] and fade rung ([`M43VfxAssets::track_mat`]).
     track_mats: Vec<Handle<StandardMaterial>>,
     mat_snowflake: Handle<StandardMaterial>,
     mat_raindrop: Handle<StandardMaterial>,
@@ -41040,14 +41221,9 @@ struct M43VfxAssets {
 }
 
 impl M43VfxAssets {
-    fn build(meshes: &mut Assets<Mesh>, mats: &mut Assets<StandardMaterial>) -> Self {
-        let mut flat = |rgb: [f32; 3], rough: f32| {
-            mats.add(StandardMaterial {
-                base_color: Color::srgb(rgb[0], rgb[1], rgb[2]),
-                perceptual_roughness: rough,
-                ..default()
-            })
-        };
+    fn build(meshes: &mut Assets<Mesh>, mats: &mut Assets<StandardMaterial>, images: &mut Assets<Image>) -> Self {
+        let grain = images.add(m87_fx::grain_image(5));
+        let mut flat = |rgb: [f32; 3], rough: f32| mats.add(m87_fx::grained_material(grain.clone(), rgb, rough));
         let mat_snow_clump = flat([0.93, 0.95, 0.98], 0.9);
         let mat_mud_clod = flat([0.17, 0.11, 0.06], 0.95);
         let mat_dirt_clod = flat([0.30, 0.22, 0.14], 0.95);
@@ -41069,18 +41245,14 @@ impl M43VfxAssets {
         let mat_ash = blend([0.45, 0.42, 0.40, 0.7], [0.9, 0.32, 0.06], true);
         let mat_brace_shield = blend([0.55, 0.72, 0.95, 0.30], [0.25, 0.45, 0.9], true);
         let mat_reinforce_ring = blend([0.85, 0.12, 0.10, 0.35], [0.6, 0.06, 0.04], true);
-        let mut track_mats = Vec::with_capacity(TrackTone::ALL.len() * TRACK_FADE_RUNGS);
-        for tone in TrackTone::ALL {
-            let [r, g, b] = tone.rgb();
-            for rung in 0..TRACK_FADE_RUNGS {
-                let a = TRACK_PEAK_ALPHA * (1.0 - rung as f32 / TRACK_FADE_RUNGS as f32);
-                track_mats.push(mats.add(StandardMaterial {
-                    base_color: Color::srgba(r, g, b, a),
-                    perceptual_roughness: 0.97,
-                    alpha_mode: AlphaMode::Blend,
-                    depth_bias: 2.0,
-                    ..default()
-                }));
+        let mut track_mats = Vec::with_capacity(TreadKind::ALL.len() * TrackTone::ALL.len() * TRACK_FADE_RUNGS);
+        for kind in TreadKind::ALL {
+            let print = images.add(m87_treads::tread_image(kind));
+            for tone in TrackTone::ALL {
+                for rung in 0..TRACK_FADE_RUNGS {
+                    let a = TRACK_PEAK_ALPHA * (1.0 - rung as f32 / TRACK_FADE_RUNGS as f32);
+                    track_mats.push(mats.add(m87_treads::tread_material(print.clone(), tone.rgb(), a)));
+                }
             }
         }
         let mat_brass = mats.add(StandardMaterial {
@@ -41109,9 +41281,10 @@ impl M43VfxAssets {
             ..default()
         });
         Self {
+            clods: std::array::from_fn(|k| meshes.add(m87_fx::clod_mesh(k))),
+            stones: std::array::from_fn(|k| meshes.add(m87_fx::stone_mesh(k))),
             unit_box: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
             sphere: meshes.add(Sphere::new(0.5).mesh().uv(12, 8)),
-            track_quad: meshes.add(Plane3d::default().mesh().size(1.0, 1.0)),
             casing: meshes.add(Cylinder::new(0.5, 1.0)),
             rain_streak: meshes.add(Cuboid::new(0.014, 0.6, 0.014)),
             ring: meshes.add(build_shockwave_ring_mesh(32)),
@@ -41146,9 +41319,10 @@ impl M43VfxAssets {
         }
     }
 
-    fn track_mat(&self, tone: TrackTone, rung: usize) -> Handle<StandardMaterial> {
+    fn track_mat(&self, kind: TreadKind, tone: TrackTone, rung: usize) -> Handle<StandardMaterial> {
+        let row = kind.index() * TrackTone::ALL.len() + tone.index();
         self.track_mats
-            .get(tone.index() * TRACK_FADE_RUNGS + rung.min(TRACK_FADE_RUNGS - 1))
+            .get(row * TRACK_FADE_RUNGS + rung.min(TRACK_FADE_RUNGS - 1))
             .cloned()
             .unwrap_or_default()
     }
@@ -41159,8 +41333,9 @@ fn init_m43_vfx_assets(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
 ) {
-    commands.insert_resource(M43VfxAssets::build(&mut meshes, &mut mats));
+    commands.insert_resource(M43VfxAssets::build(&mut meshes, &mut mats, &mut images));
 }
 
 /// Spawn the surface-matched plume of a blast of radius `rad` whose foot is at `ground`
@@ -41208,23 +41383,30 @@ fn spawn_surface_blast_plume(
     // Debris thrown out and up, then falling back.
     let n = plume.debris_count + (rad as usize / 3).min(6);
     let mat = m43.debris_mat(plume.debris);
-    for i in 0..n {
+    // M87: earth and stone fly as many small lumps, not as a few balls and boxes.
+    let lumps = match plume.debris {
+        BlastDebris::StoneChip => Some(&m43.stones),
+        BlastDebris::MudClod | BlastDebris::DirtClod | BlastDebris::Turf => Some(&m43.clods),
+        BlastDebris::SnowClump | BlastDebris::WaterDrop => None,
+    };
+    if let Some(shapes) = lumps {
+        let clods = m87_fx::Clods {
+            count: n * 5 / 2,
+            out: (2.0 * plume.debris_speed, 3.5 * plume.debris_speed),
+            up: (5.0 * plume.debris_speed, 5.5 * plume.debris_speed),
+            life: (1.0, 0.5),
+            big: (rad / 4.0).clamp(0.8, 1.8),
+        };
+        m87_fx::throw_clods(commands, shapes, &mat, vfx, ground + Vec3::Y * 0.3, clods);
+    }
+    for i in 0..if lumps.is_some() { 0 } else { n } {
         let a = i as f32 / n as f32 * TAU + vfx.next_f32() * 0.7;
         let out = (2.0 + vfx.next_f32() * 3.5) * plume.debris_speed;
         let up = (5.0 + vfx.next_f32() * 5.5) * plume.debris_speed;
-        let size = match plume.debris {
-            BlastDebris::StoneChip => 0.09 + vfx.next_f32() * 0.08,
-            BlastDebris::WaterDrop => 0.10 + vfx.next_f32() * 0.10,
-            BlastDebris::SnowClump => 0.12 + vfx.next_f32() * 0.12,
-            _ => 0.12 + vfx.next_f32() * 0.14,
-        };
-        let mesh = if matches!(plume.debris, BlastDebris::StoneChip | BlastDebris::Turf) {
-            m43.unit_box.clone()
-        } else {
-            m43.sphere.clone()
-        };
+        let water = plume.debris == BlastDebris::WaterDrop;
+        let size = if water { 0.10 + vfx.next_f32() * 0.10 } else { 0.05 + vfx.next_f32().powi(2) * 0.17 };
         commands.spawn((
-            Mesh3d(mesh),
+            Mesh3d(if water { m43.sphere.clone() } else { m43.clods[i % m87_fx::LUMPS].clone() }),
             MeshMaterial3d(mat.clone()),
             Transform::from_translation(ground + Vec3::Y * 0.3).with_scale(Vec3::splat(size)),
             bevy::pbr::NotShadowCaster,
@@ -41234,7 +41416,7 @@ fn spawn_surface_blast_plume(
                 age: 0.0,
                 max_age: 1.0 + vfx.next_f32() * 0.5,
                 start_scale: size,
-                end_scale: size * if plume.debris == BlastDebris::WaterDrop { 0.4 } else { 0.8 },
+                end_scale: size * if water { 0.4 } else { 0.8 },
                 gravity: 13.0,
                 spin: (vfx.next_f32() - 0.5) * 8.0,
             },
@@ -41524,22 +41706,9 @@ fn animate_shell_casings(
 
 // ---- Tank tracks and wade splashes -----------------------------------------------------
 
-/// Marker of one track-mark quad.
+/// Marker of one track mark ([`m87_treads::TreadStrip`]).
 #[derive(Component)]
 struct TrackMarkVisual;
-
-/// Rotation laying a mark flat on the ground at `(x, z)` along `yaw`, tilted to the slope.
-fn ground_aligned_rotation(world: &SimWorld, x: f32, z: f32, yaw: f32) -> Quat {
-    let e = 0.6;
-    let dx = world.height_at(x + e, z) - world.height_at(x - e, z);
-    let dz = world.height_at(x, z + e) - world.height_at(x, z - e);
-    let normal = Vec3::new(-dx, 2.0 * e, -dz).normalize_or(Vec3::Y);
-    let fwd_flat = Vec3::new(yaw.sin(), 0.0, yaw.cos());
-    let fwd = (fwd_flat - normal * fwd_flat.dot(normal)).normalize_or(fwd_flat);
-    let right = normal.cross(fwd).normalize_or(Vec3::X);
-    // Plane3d lies in local XZ with +Y up: local X -> right, Y -> normal, Z -> forward.
-    Quat::from_mat3(&Mat3::from_cols(right, normal, fwd))
-}
 
 /// Stamp tread and tyre marks behind moving vehicles on soft ground, and fade them.
 #[allow(clippy::too_many_arguments)]
@@ -41550,6 +41719,8 @@ fn stamp_vehicle_tracks(
     interp: Res<SimPoseInterpolation>,
     surface: Option<Res<MapSurface>>,
     m43: Res<M43VfxAssets>,
+    craters: Option<Res<TerrainCraterDeform>>,
+    mut meshes: ResMut<Assets<Mesh>>,
     mut trail: ResMut<TankTrackTrail>,
     mut marks: Query<&mut MeshMaterial3d<StandardMaterial>, With<TrackMarkVisual>>,
 ) {
@@ -41562,6 +41733,7 @@ fn stamp_vehicle_tracks(
             }
         }
         trail.last_stamp.clear();
+        trail.treads.clear();
     }
     trail.last_tick = world.tick;
     let dt = time.delta_secs().clamp(0.0, 0.1);
@@ -41575,7 +41747,7 @@ fn stamp_vehicle_tracks(
         if rung != s.rung {
             s.rung = rung;
             if let Some(mut mat) = s.entity.and_then(|e| marks.get_mut(e).ok()) {
-                mat.0 = m43.track_mat(s.tone, rung);
+                mat.0 = m43.track_mat(s.kind, s.tone, rung);
             }
         }
     }
@@ -41583,7 +41755,7 @@ fn stamp_vehicle_tracks(
         return;
     };
     let map = world.map();
-    let mut stamps: Vec<(SquadId, f32, f32, f32, units::RunningGear)> = Vec::new();
+    let mut stamps: Vec<(SquadId, Vec2, Vec2, units::RunningGear)> = Vec::new();
     for sq in world.squads.values() {
         if sq.models == 0 || sq.boarded_in.is_some() || sq.cur_speed < TRACK_MIN_SPEED_MPS {
             continue;
@@ -41592,42 +41764,51 @@ fn stamp_vehicle_tracks(
             continue;
         };
         let (x, z, yaw, _) = interp.squad_pose(sq);
-        if trail.should_stamp(sq.id, Vec2::new(x, z)) {
-            stamps.push((sq.id, x, z, yaw, gear));
+        let at = Vec2::new(x, z);
+        let was = trail.last_stamp.get(&sq.id).copied();
+        if trail.should_stamp(sq.id, at) {
+            // Backing up, the marks come out from under the nose.
+            let nose = Vec2::new(yaw.sin(), yaw.cos());
+            let backing = was.is_some_and(|was| (at - was).dot(nose) < 0.0);
+            stamps.push((sq.id, at, if backing { -nose } else { nose }, gear));
         }
     }
     let live: HashSet<SquadId> = world.squads.keys().copied().collect();
     trail.last_stamp.retain(|id, _| live.contains(id));
-    for (_, x, z, yaw, gear) in stamps {
-        let (s, c) = yaw.sin_cos();
-        let fwd = Vec2::new(s, c);
-        let right = Vec2::new(c, -s);
-        let rear = Vec2::new(x, z) - fwd * gear.half_len * 0.8;
-        let width = if gear.tracked { 0.55 } else { 0.28 };
-        for side in [-1.0f32, 1.0] {
+    trail.treads.retain(|id, _| live.contains(id));
+    let ground = |x: f32, z: f32| soldier_ground_height(world.height_at(x, z), crater_offset_at(craters.as_deref(), x, z), false);
+    for (id, at, dir, gear) in stamps {
+        let right = Vec2::new(dir.y, -dir.x);
+        let rear = at - dir * gear.half_len * 0.8;
+        let kind = TreadKind::of(&gear);
+        let mut lines = trail.treads.get(&id).copied().unwrap_or_default();
+        for (side, line) in [-1.0f32, 1.0].into_iter().zip(&mut lines.0) {
             let p = rear + right * side * gear.half_width * 0.72;
             let Some(tone) = track_tone_for(surface.material_at(map, p.x, p.y)) else {
+                *line = None;
                 continue;
             };
-            let y = world.height_at(p.x, p.y) + 0.035;
+            let (end, from) = m87_treads::roll_on(line.take(), p, dir);
+            *line = Some(end);
+            let strip = m87_treads::tread_strip(from, end, kind.width_m(), TRACK_STAMP_SPACING_M, ground);
             let ent = commands
                 .spawn((
-                    Mesh3d(m43.track_quad.clone()),
-                    MeshMaterial3d(m43.track_mat(tone, 0)),
-                    Transform::from_xyz(p.x, y, p.y)
-                        .with_rotation(ground_aligned_rotation(world, p.x, p.y, yaw))
-                        .with_scale(Vec3::new(width, 1.0, TRACK_STAMP_SPACING_M * 1.08)),
+                    Mesh3d(meshes.add(strip.mesh())),
+                    MeshMaterial3d(m43.track_mat(kind, tone, 0)),
+                    Transform::IDENTITY,
                     bevy::pbr::NotShadowCaster,
-                    bevy::pbr::NotShadowReceiver,
+                    m87_sheets::LiesOnGround,
                     TrackMarkVisual,
                     MapScopedEntity,
                 ))
                 .id();
-            if let Some(old) = trail.push(TrackSegment { entity: Some(ent), tone, age: 0.0, rung: 0 })
-                && let Some(e) = old.entity.filter(|e| marks.contains(*e)) {
-                    commands.entity(e).despawn();
-                }
+            if let Some(old) = trail.push(TrackSegment { entity: Some(ent), kind, tone, age: 0.0, rung: 0 })
+                && let Some(e) = old.entity.filter(|e| marks.contains(*e))
+            {
+                commands.entity(e).despawn();
+            }
         }
+        trail.treads.insert(id, lines);
     }
 }
 
@@ -42476,6 +42657,7 @@ mod m42b_m43b_vfx_tests {
         ecs.insert_resource(M43VfxState::default());
         ecs.insert_resource(MuzzleLightPool::default());
         ecs.insert_resource(TankTrackTrail::default());
+        ecs.insert_resource(Assets::<Mesh>::default());
         ecs.insert_resource(SimPoseInterpolation::default());
         ecs
     }
@@ -42561,7 +42743,7 @@ mod m42b_m43b_vfx_tests {
     #[test]
     fn track_ring_buffer_caps_at_500_and_fades_over_35_s() {
         let mut trail = TankTrackTrail::default();
-        let seg = |age| TrackSegment { entity: None, tone: TrackTone::Mud, age, rung: 0 };
+        let seg = |age| TrackSegment { entity: None, kind: TreadKind::Track, tone: TrackTone::Mud, age, rung: 0 };
         let mut evicted = 0;
         for _ in 0..(MAX_TRACK_SEGMENTS + 120) {
             if trail.push(seg(0.0)).is_some() {

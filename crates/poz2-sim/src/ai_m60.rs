@@ -108,7 +108,8 @@ pub(crate) fn retreats(cmds: &[SimCommand], squad: u32) -> bool {
 }
 
 /// Drop `squad`'s movement and work orders of this think (it is given another one); the
-/// grenades, smoke, Oorah, reinforcements and weapons it was told to use or buy stay.
+/// grenades, smoke, Oorah, reinforcements and weapons it was told to use or buy stay, and so
+/// do hold fire and the buttons that leave an order running (camouflage, special rounds).
 pub(crate) fn clear_orders(cmds: &mut Vec<SimCommand>, squad: u32) {
     cmds.retain(|c| {
         let c = inner(c);
@@ -122,8 +123,10 @@ pub(crate) fn clear_orders(cmds: &mut Vec<SimCommand>, squad: u32) {
                     | SimCommand::UpgradeSquad { .. }
                     | SimCommand::ActivateOorah { .. }
                     | SimCommand::PopVehicleSmoke { .. }
+                    | SimCommand::ToggleHoldFire { .. }
                     | SimCommand::Retreat { .. }
             )
+            || (matches!(c, SimCommand::ActivateSquadAbility { .. }) && !c.replaces_squad_order())
     });
 }
 

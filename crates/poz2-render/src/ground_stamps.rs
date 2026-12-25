@@ -547,6 +547,7 @@ fn spread_sheets(
                 MeshMaterial3d(materials.add(material)),
                 Transform::IDENTITY,
                 NotShadowCaster,
+                crate::m87_sheets::LiesOnGround,
                 MapScopedEntity,
                 lies,
                 FadesIn(0.0),

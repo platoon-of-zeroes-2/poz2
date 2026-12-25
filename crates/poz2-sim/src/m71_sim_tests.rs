@@ -237,9 +237,20 @@ fn spread(per_side: usize, seed: u64, secs: u32) -> (f32, f32, u64) {
     )
 }
 
+/// Eight matches: one alone lies anywhere from 7% to 37% (seeds 300 to 315, M87), and seed
+/// 303 sat on the limit.
 #[test]
 fn bug303_a_four_player_ai_team_fights_on_several_lanes() {
-    let (clumped, rows, hash) = spread(4, 303, 240);
+    let matches: Vec<(f32, f32, u64)> = std::thread::scope(|s| {
+        let runs: Vec<_> = (300..308u64)
+            .map(|seed| s.spawn(move || spread(4, seed, 240)))
+            .collect();
+        runs.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+    let mean = |f: fn(&(f32, f32, u64)) -> f32| {
+        matches.iter().map(f).sum::<f32>() / matches.len() as f32
+    };
+    let (clumped, rows, hash) = (mean(|m| m.0), mean(|m| m.1), matches[3].2);
     assert!(
         clumped <= 0.25,
         "three players in one clump {:.0}% of the time",

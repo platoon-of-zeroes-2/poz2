@@ -902,6 +902,11 @@ impl HouseBox {
         self.corners(-HOUSE_NAV_MARGIN_M)
     }
 
+    /// The corners of its walls, `out` metres farther out.
+    pub(crate) fn walls_out(&self, out: f32) -> [(f32, f32); 4] {
+        self.corners(out - HOUSE_NAV_MARGIN_M)
+    }
+
     /// Its corners, `out` metres farther out.
     pub(crate) fn corners(&self, out: f32) -> [(f32, f32); 4] {
         let (x, z) = (self.half.0 + out, self.half.1 + out);

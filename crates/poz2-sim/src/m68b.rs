@@ -224,13 +224,16 @@ pub struct OwnKit {
 }
 
 /// A commander slot that is a recon or strafe call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CasSlot {
     pub slot: u8,
     pub recon: bool,
     pub strafe: bool,
     /// Unlocked, recharged and affordable now.
     pub ready: bool,
+    /// What it costs.
+    #[serde(default)]
+    pub munitions: f32,
 }
 
 /// Milestone 68b observation fields ([`crate::PlayerObservation::m68b`]).
@@ -508,6 +511,9 @@ impl SimWorld {
                         recon,
                         strafe,
                         ready: self.retail_ability_block(player_id, slot).is_none(),
+                        munitions: self
+                            .doctrine_terms(player_id, row)
+                            .map_or(0.0, |t| t.munitions),
                     });
                 }
             }

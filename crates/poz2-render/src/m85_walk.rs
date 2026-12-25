@@ -50,6 +50,8 @@ const SAME_MAN_M: f32 = 1.3;
 struct Man {
     name: u32,
     at: [Vec2; 3],
+    /// M87: how far over a wall he was at the same three moments ([`next_climb`]).
+    climb: [f32; 3],
 }
 
 impl Man {
@@ -57,6 +59,31 @@ impl Man {
     fn expected(&self) -> Vec2 {
         let step = self.at[1] - self.at[0];
         if step.length() > MAN_STEP_MAX_M { self.at[1] } else { self.at[1] + step }
+    }
+}
+
+/// M87: how far a man is over a wall this tick, `0` to `1`, from the simulation's word on it
+/// (`told`, `SimWorld::model_vault_progress`), how far he was a tick ago, and the step he took
+/// (`step`, m) after the one `before`. The simulation says 0 for "at no wall" on either side
+/// of it, and falls silent for the whole squad once its middle is over, with the last men
+/// still on top. Here he who has begun and walks on finishes his climb over the ground he
+/// covers, he who stops has landed (1) if he was over the top, and one who turned back is down
+/// at 0 again. He slips back for nothing less.
+fn next_climb(was: f32, told: Option<f32>, step: Vec2, before: Vec2) -> f32 {
+    let told = told.filter(|p| p.is_finite()).unwrap_or(0.0).clamp(0.0, 1.0);
+    if step.length() > MAN_STEP_MAX_M {
+        return told;
+    }
+    let climbing = was > 0.0 && was < 1.0;
+    let on = before.length() < 0.02 || step.normalize_or_zero().dot(before.normalize_or_zero()) > 0.7;
+    match (climbing, told > 0.0) {
+        // Much less than he had: he is at the next wall already.
+        (true, true) if told + 0.5 < was => told,
+        (true, true) => told.max(was),
+        (true, false) if on && step.length() > 0.05 => (was + step.length() / (2.0 * poz2_sim::m55::CLIMB_REACH_M)).min(1.0),
+        (true, false) if was >= 0.5 => 1.0,
+        (false, true) => told,
+        _ => 0.0,
     }
 }
 
@@ -82,7 +109,7 @@ pub(crate) fn feet(sq: &Squad, slot: usize) -> Vec2 {
 /// Which of the men expected at `was` each man now at `now` is: the simulation keeps the
 /// survivors in order when one falls and puts a newcomer last, so the order holds and as many
 /// as possible are recognised, as near as possible. `None` is a new man.
-fn same_men(was: &[Vec2], now: &[Vec2]) -> Vec<Option<usize>> {
+pub(crate) fn same_men(was: &[Vec2], now: &[Vec2]) -> Vec<Option<usize>> {
     let (n, m) = (was.len(), now.len());
     // `best[i][j]`: men recognised among `was[i..]` and `now[j..]`, and how far off they are.
     let mut best = vec![vec![(0u32, 0.0f32); m + 1]; n + 1];
@@ -125,6 +152,7 @@ impl Footsteps {
         self.read(world);
         for man in self.squads.values_mut().flatten() {
             man.at = [man.at[1], man.at[2], man.at[2]];
+            man.climb = [man.climb[1], man.climb[2], man.climb[2]];
         }
     }
 
@@ -153,13 +181,22 @@ impl Footsteps {
                         Some(i) => men[i],
                         None => {
                             self.names += 1;
-                            Man { name: self.names, at: [at; 3] }
+                            Man { name: self.names, at: [at; 3], climb: [0.0; 3] }
                         }
                     })
                     .collect();
             }
             for (i, man) in men.iter_mut().enumerate() {
                 man.at[2] = feet(sq, i);
+                if stepped {
+                    let [a, b, c] = man.at;
+                    man.climb[2] = next_climb(man.climb[1], world.model_vault_progress(id, i), c - b, b - a);
+                    // The next wall he climbs from the ground, not down from the last one.
+                    let [_, was, is] = man.climb;
+                    if is > 0.0 && is < 1.0 && (was >= 1.0 || is + 0.5 < was) {
+                        (man.climb[0], man.climb[1]) = (0.0, 0.0);
+                    }
+                }
             }
         }
     }
@@ -193,6 +230,27 @@ impl Footsteps {
         let a = alpha.clamp(0.0, 1.0);
         let at = p0 * (0.5 * (1.0 - a) * (1.0 - a)) + p1 * (0.5 + a - a * a) + p2 * (0.5 * a * a);
         Some((at, ((p1 - p0) * (1.0 - a) + (p2 - p1) * a) / SIM_DT))
+    }
+
+    /// M87: how far soldier `slot` of `squad` is over a wall at this frame's moment, `0..=1`,
+    /// 0 on the ground before it and 1 behind it. `None` for a man nobody knows.
+    ///
+    /// The simulation says it eight times a second, and the vault clip used to be posed by
+    /// exactly that: six stills from take-off to landing. This is the same curve through the
+    /// ticks his feet go along ([`Self::walk`]), so that his body rises, crosses and lands
+    /// with his feet, at any frame rate.
+    pub fn climb(&self, squad: SquadId, slot: usize, alpha: f32) -> Option<f32> {
+        let [mut p0, p1, mut p2] = self.squads.get(&squad)?.get(slot)?.climb;
+        // Landed is on the ground again: from 1 to 0 there is no way back over the wall.
+        if p1 >= 1.0 && p2 == 0.0 {
+            p2 = 1.0;
+        }
+        if p0 >= 1.0 && p1 == 0.0 {
+            p0 = 0.0;
+        }
+        let a = alpha.clamp(0.0, 1.0);
+        let at = p0 * (0.5 * (1.0 - a) * (1.0 - a)) + p1 * (0.5 + a - a * a) + p2 * (0.5 * a * a);
+        Some(at.clamp(0.0, 1.0))
     }
 }
 
@@ -712,5 +770,121 @@ mod tests {
         ] {
             assert_eq!(new_ranks(was, now), order, "{was:?} to {now:?}");
         }
+    }
+
+    /// M87: the simulation says 0 on both sides of a wall; here a man lands and stays landed.
+    #[test]
+    fn m87_a_man_over_the_top_has_landed_and_one_who_turns_back_has_not() {
+        let still = |told: &[Option<f32>]| told.iter().fold(0.0, |was, &t| next_climb(was, t, Vec2::ZERO, Vec2::X * 0.4));
+        assert_eq!(still(&[None, Some(0.0), Some(0.2), Some(0.45)]), 0.45);
+        assert_eq!(still(&[Some(0.4), Some(0.9), Some(0.0)]), 1.0);
+        assert_eq!(still(&[Some(0.4), Some(0.9), None]), 1.0);
+        assert_eq!(still(&[Some(0.4), Some(0.9), None, None]), 0.0, "the wall is behind him");
+        assert_eq!(still(&[Some(0.3), None]), 0.0, "he never got up");
+        assert_eq!(still(&[Some(0.6), Some(0.55)]), 0.6, "no slipping back");
+        assert_eq!(still(&[Some(0.9), Some(0.1)]), 0.1, "the next wall");
+        assert_eq!(still(&[Some(0.4), Some(f32::NAN)]), 0.0);
+        // The squad's middle is over and the simulation is silent: he walks on and finishes.
+        let ahead = Vec2::X * 0.44;
+        let p = next_climb(0.3, None, ahead, ahead);
+        assert!((p - 0.5).abs() < 1.0e-5, "{p}");
+        assert!((next_climb(p, None, ahead, ahead) - 0.7).abs() < 1.0e-5);
+        assert_eq!(next_climb(0.9, None, ahead, ahead), 1.0);
+        assert_eq!(next_climb(0.3, None, -ahead, ahead), 0.0, "he turned back");
+        assert_eq!(next_climb(0.3, None, ahead * 20.0, ahead), 0.0, "he was put somewhere else");
+    }
+
+    /// M87: at 60 frames a second a man goes over a wall in 60 poses a second: always on,
+    /// never by a jump, from the ground on this side to the ground on that one.
+    #[test]
+    fn m87_a_vault_is_as_smooth_as_the_screen() {
+        use poz2_sim::{BunkerUpgrade, Faction, FieldDefense, FieldDefenseKind, SIM_DT, SimCommand, SquadRole};
+        let mut w = crate::m20_replay_tests::flat_world(87);
+        w.field_defenses.push(FieldDefense {
+            id: 501,
+            owner: 0,
+            team: 0,
+            faction: Faction::Soviet,
+            kind: FieldDefenseKind::Sandbags,
+            x: 0.0,
+            z: 0.0,
+            yaw: 0.0,
+            hp: FieldDefenseKind::Sandbags.max_hp(),
+            max_hp: FieldDefenseKind::Sandbags.max_hp(),
+            build_progress: 1.0,
+            build_time_secs: 0.0,
+            fire_cd: 0.0,
+            destroyed: false,
+            bunker_upgrade: BunkerUpgrade::None,
+            point_index: None,
+            squares_built: 0,
+            squares_target: 0,
+            square_mines: Vec::new(),
+        });
+        let id = w.spawn_squad(0, SquadRole::LineInfantry).unwrap();
+        let sq = w.squads.get_mut(&id).unwrap();
+        (sq.x, sq.z) = (0.5, -6.0);
+        (sq.target_pos, sq.cur_speed) = (None, 0.0);
+        sq.waypoints.clear();
+        w.apply_commands(0, &[SimCommand::VaultBarrier { squad_ids: vec![id], x: 0.0, z: 0.0 }]);
+
+        let fps = 60.0;
+        let mut steps = Footsteps::default();
+        steps.read(&w);
+        let men = w.squads[&id].models as usize;
+        // Every frame's progress of each man, and every tick's as the simulation tells it.
+        let (mut drawn, mut told) = (vec![Vec::new(); men], vec![Vec::new(); men]);
+        let (mut clock, mut tick) = (0.0f32, 0u32);
+        while tick < (15.0 / SIM_DT) as u32 {
+            clock += 1.0 / fps;
+            while clock >= SIM_DT {
+                clock -= SIM_DT;
+                tick += 1;
+                steps.step(&w);
+                w.step();
+                steps.read(&w);
+                for (m, told) in told.iter_mut().enumerate() {
+                    told.push(w.model_vault_progress(id, m).unwrap_or(0.0));
+                }
+            }
+            for (m, drawn) in drawn.iter_mut().enumerate() {
+                drawn.push(steps.climb(id, m, clock / SIM_DT).unwrap());
+            }
+        }
+        for (m, (drawn, told)) in drawn.iter().zip(&told).enumerate() {
+            let stills = told.iter().filter(|p| **p > 0.0 && **p < 1.0).count();
+            assert!(stills >= 2, "man {m} vaulted: {stills} ticks");
+            let from = drawn.iter().position(|p| *p > 0.0).unwrap();
+            let over = from + drawn[from..].iter().position(|p| *p >= 1.0 || *p == 0.0).expect("he lands") - 1;
+            assert!(drawn[over] > 0.98, "man {m} is dropped halfway over: {}", drawn[over]);
+            assert!(over - from > stills * 5, "man {m}: {} poses for {stills} ticks", over - from);
+            let way = &drawn[from..=over];
+            assert!(way.is_sorted(), "man {m} goes back: {way:?}");
+            // The most he may do in a frame: his fastest tick, shared out over its frames.
+            let fastest = told.windows(2).map(|t| t[1] - t[0]).fold(0.0, f32::max).max(0.15);
+            let jump = way.windows(2).map(|p| p[1] - p[0]).fold(0.0, f32::max);
+            assert!(jump <= fastest * 1.5 / (SIM_DT * fps), "man {m} jumps by {jump}, a tick is {fastest}");
+            // No two frames alike once he is on his way.
+            let mid = way.iter().filter(|p| (0.05..0.95).contains(*p)).copied().collect::<Vec<_>>();
+            assert!(mid.windows(2).all(|p| p[1] > p[0]), "man {m} hangs in the air: {mid:?}");
+        }
+    }
+
+    /// M87: the ordered vault's clock runs between two ticks as well.
+    #[test]
+    fn m87_the_vault_clock_runs_between_ticks() {
+        use crate::anim::{frame_vault_timer, vault_clip_u};
+        let (dt, mut last) = (poz2_sim::SIM_DT, 0.0);
+        let mut timer = poz2_sim::VAULT_COVER_SECS - dt;
+        while timer > dt {
+            for k in 0..8 {
+                let u = vault_clip_u(frame_vault_timer(timer, k as f32 / 8.0));
+                assert!(u >= last && u - last < 1.01 * dt / 8.0 / poz2_sim::VAULT_COVER_SECS + 1.0e-5, "{last} to {u}");
+                last = u;
+            }
+            timer -= dt;
+        }
+        assert!(last > 0.6);
+        assert_eq!(frame_vault_timer(0.0, 0.3), 0.0, "nobody vaults");
     }
 }

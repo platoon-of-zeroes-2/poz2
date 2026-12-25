@@ -173,6 +173,28 @@ pub struct AiM85 {
     /// The tech path of a rank 16+ strategy, and its light vehicle.
     pub(crate) path: Option<Vec<TechStep>>,
     pub(crate) light: Option<LightPlan>,
+    /// Milestone 86: enemies that ran home and hold no ground, and what the clock says about
+    /// victory points.
+    pub(crate) gone: Vec<u32>,
+    /// Milestone 86: officers count as line squads.
+    pub(crate) officers: bool,
+    pub(crate) clock: Clock,
+}
+
+/// How much more a victory point is worth to take, and to guard, than on an even score.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Clock {
+    pub take: f32,
+    pub guard: f32,
+}
+
+impl Default for Clock {
+    fn default() -> Self {
+        Self {
+            take: 1.0,
+            guard: 1.0,
+        }
+    }
 }
 
 /// A light vehicle an army goes for: the order for it, what trains it, and its price.
@@ -331,6 +353,7 @@ impl AiM85 {
                         .enemies
                         .iter()
                         .filter(|e| e.ticks_since_seen <= FOE_FRESH_TICKS && near(e.x, e.z, r2))
+                        .filter(|e| !self.gone.contains(&e.squad_id))
                         .map(foe_strength)
                         .sum(),
                     help,
@@ -372,7 +395,7 @@ impl AiM85 {
             } else {
                 0.4
             },
-            victory: victory * (1.0 + (behind * VICTORY_BEHIND).clamp(-0.3, 0.9)),
+            victory: victory * (1.0 + (behind * VICTORY_BEHIND).clamp(-0.3, 0.9)) * self.clock.take,
         }
     }
 
@@ -404,7 +427,7 @@ impl AiM85 {
         if g.ours && g.progress >= 0.999 && g.foe <= 0.0 {
             // Quiet and ours: one squad keeps an eye on it when there is nothing better.
             let guard = match g.kind {
-                PointKind::Victory => GUARD_VICTORY,
+                PointKind::Victory => GUARD_VICTORY * self.clock.guard,
                 PointKind::Fuel => GUARD_FUEL,
                 _ => 0.0,
             };
@@ -599,6 +622,10 @@ pub struct M85Observation {
     pub winding: Vec<SquadId>,
     /// Own squads on foot that have a flamethrower or are being given one.
     pub flamers: Vec<SquadId>,
+    /// Milestone 86: the armies on the loading screen, the buttons of the own squads, and
+    /// what the enemy built.
+    #[serde(default)]
+    pub m86: crate::ai_ladder::M86Observation,
 }
 
 /// A grenade ready to be thrown: how far it reaches from where the squad stands, from how
@@ -705,6 +732,7 @@ impl SimWorld {
             .get(player as usize)
             .map_or(Faction::Soviet, |p| p.faction);
         M85Observation {
+            m86: self.m86_observation(player),
             batteries: self
                 .squads
                 .values()
@@ -1195,10 +1223,19 @@ impl AiM85 {
         let line = obs
             .own_squads
             .iter()
-            .filter(|s| s.role == SquadRole::LineInfantry)
+            .filter(|s| {
+                s.role == SquadRole::LineInfantry
+                    || self.officers
+                        && army == Faction::UsForces
+                        && s.role == SquadRole::EliteInfantry
+            })
             .count();
-        let post =
-            army == Faction::Soviet || obs.built_structures.contains(&BuildingKind::Barracks);
+        let post = army == Faction::Soviet
+            || obs.built_structures.contains(&BuildingKind::Barracks)
+            // Milestone 86: the Captain's post will do as well as the Lieutenant's.
+            || self.officers
+                && army == Faction::UsForces
+                && obs.built_structures.contains(&BuildingKind::SupportDepot);
         if !post
             || line < 3
             || !obs.building_techs_researching.is_empty()
@@ -1589,10 +1626,16 @@ impl AiM85 {
                 },
             ));
         }
+        // BUG-623 (M86): the officers of the US Forces come with their tiers and take the place
+        // of the third rifle squad, so in every other match no ambulance ever came, and the
+        // hurt squads stood in the yard waiting for it: 13% of all the time, other armies 3%.
+        let officers = self.officers && army == Faction::UsForces;
         let line = obs
             .own_squads
             .iter()
-            .filter(|s| s.role == SquadRole::LineInfantry)
+            .filter(|s| {
+                s.role == SquadRole::LineInfantry || officers && s.role == SquadRole::EliteInfantry
+            })
             .count();
         if line < 3
             || obs.tick < AID_FROM_TICKS
@@ -2528,6 +2571,14 @@ impl Purse {
         }
         self.billed = cmds.len();
         &self.left
+    }
+
+    /// Take off what the rules of Milestone 86 spent: they keep the account themselves, for
+    /// their orders replace some that were billed, and these are not billed again.
+    pub(crate) fn settle(&mut self, manpower: f32, munitions: f32, cmds: &[SimCommand]) {
+        self.left.resources.manpower -= manpower;
+        self.left.resources.munitions -= munitions;
+        self.billed = cmds.len();
     }
 
     /// Set `manpower` aside: nothing else is bought with it in this think.

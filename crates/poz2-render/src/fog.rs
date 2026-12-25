@@ -35,8 +35,12 @@
 //! does not step. A rebuild with no changed input is skipped, a squad
 //! that has not moved reuses its cached footprint, and squads that moved cast their
 //! rays in parallel.
-//! Ground that leaves sight stays lit, then fades back over the rest of the
-//! 3.8 s linger on a smoothstep. The eased mask uploads at 30 Hz.
+//! Ground that leaves sight fades back under the shroud over [`LINGER_SECS`]. M87: that is
+//! all the memory the sheet has of its own. The 3.8 s a team goes on seeing where its men
+//! walked or fell are the sim's (`SimWorld::fow_lingers`), units there included; the sheet
+//! used to hold the ground lit for 3.8 s *more*, over enemies the sim no longer showed.
+//! While the ground fades, whoever stands on it is drawn too ([`FogShroudState::lit`]).
+//! The eased mask uploads at 30 Hz.
 //! In observer mode the fog layer fades out and the territory layer stays.
 
 use std::collections::{HashMap, HashSet};
@@ -108,11 +112,12 @@ const LERP_RATE: f32 = 10.0;
 /// on every 140 Hz frame would cost a megabyte upload and a bind group rebuild per
 /// frame; at 30 Hz the frontier and the linger fade still glide.
 const EASE_INTERVAL: f32 = 1.0 / 30.0;
-/// Unveiled ground stays remembered this long after live sight leaves the cell.
-const LINGER_SECS: f32 = 3.8;
-/// Tail of [`LINGER_SECS`] spent fading from clear back into the shroud. The first
-/// 1.4 s hold the ground clear, the last 2.4 s ease it back on a smoothstep.
-const LINGER_FADE_SECS: f32 = 2.4;
+/// Unveiled ground stays remembered this long after live sight leaves the cell: just the
+/// fade back into the shroud, on a smoothstep. The sim's own linger comes before it.
+const LINGER_SECS: f32 = 0.8;
+/// Share of the full shroud below which ground reads as lit ([`FogShroudState::lit`]): the
+/// middle of every soft rim, a metre or two inside the sim's own edge of sight.
+const LIT_SHARE: f32 = 0.5;
 /// Half-width in texels of the binomial blur on the live sight mask.
 const SOFTEN_RADIUS: usize = 2;
 /// 5-tap binomial (`[1, 4, 6, 4, 1] / 16`), run once along x and once along z.
@@ -285,7 +290,8 @@ pub struct FogShroudState {
 impl FogShroudState {
     /// True when `(x, z)` lies in a line-of-sight shadow: inside a squad's sight
     /// radius but behind a building, smoke or a ridge, and seen by nobody else.
-    /// Enemies standing there are hidden even when the sim's radius check sees them.
+    /// Enemies standing there are hidden even when the sim's radius check sees them, but
+    /// never while the sheet still shows the ground lit (M87).
     pub fn in_sight_shadow(&self, x: f32, z: f32) -> bool {
         match world_to_cell(
             x,
@@ -295,9 +301,22 @@ impl FogShroudState {
             self.width,
             self.height,
         ) {
-            Some(cell) => self.los_shadow.get(cell).copied().unwrap_or(false),
+            Some(cell) => self.los_shadow.get(cell).copied().unwrap_or(false) && !self.cell_lit(cell),
             None => false,
         }
+    }
+
+    /// M87: whether the sheet shows the ground at `(x, z)` lit this frame, read from the
+    /// very opacities on screen. Whatever a team sees in the open must be drawn there:
+    /// the sim forgets ground between two frames, the sheet takes [`LINGER_SECS`] to
+    /// darken it, and an enemy who vanished first left lit, empty ground behind.
+    pub fn lit(&self, x: f32, z: f32) -> bool {
+        world_to_cell(x, z, self.playable_width, self.playable_height, self.width, self.height)
+            .is_some_and(|cell| self.cell_lit(cell))
+    }
+
+    fn cell_lit(&self, cell: usize) -> bool {
+        self.current_alpha.get(cell).is_some_and(|a| *a < FOG_ALPHA * LIT_SHARE)
     }
 
     /// True when the point of view sees `(x, z)` now or still remembers it (linger).
@@ -501,6 +520,7 @@ pub fn spawn_fog_shroud_over_ice(
         // The mesh is swapped in later; its first bounds are the placeholder's.
         bevy::render::view::NoFrustumCulling,
         TerritoryLineMesh,
+        crate::m87_sheets::LiesOnGround,
         // Leaves with the map, like the fog sheet.
         crate::MapScopedEntity,
         // Shell craters re-seat the lines on the dug ground, like the decals.
@@ -756,19 +776,12 @@ fn tick_linger(fog: &mut FogShroudState, dt: f32) -> bool {
     ageing
 }
 
-/// Share of remembered visibility left `age` seconds after live sight left a cell:
-/// held at 1 for `LINGER_SECS - LINGER_FADE_SECS`, then a smoothstep down to 0 at
-/// [`LINGER_SECS`], so the shroud creeps back in instead of snapping.
+/// Share of remembered visibility left `age` seconds after live sight left a cell: a
+/// smoothstep from 1 down to 0 at [`LINGER_SECS`], so the shroud creeps back in instead of
+/// snapping.
 fn linger_fade(age: f32) -> f32 {
-    let hold = LINGER_SECS - LINGER_FADE_SECS;
-    if age <= hold {
-        1.0
-    } else if age >= LINGER_SECS {
-        0.0
-    } else {
-        let t = (age - hold) / LINGER_FADE_SECS;
-        1.0 - t * t * (3.0 - 2.0 * t)
-    }
+    let t = (age / LINGER_SECS).clamp(0.0, 1.0);
+    1.0 - t * t * (3.0 - 2.0 * t)
 }
 
 /// Visibility `0..=1` of a live sight opacity.
@@ -4234,20 +4247,20 @@ pub(crate) mod tests {
         tick_linger(&mut fog, 1.5);
         assert!((fog.linger_secs[cell] - LINGER_SECS).abs() < 1.0e-4);
         fog.actively_visible.fill(false);
-        tick_linger(&mut fog, 3.0);
+        tick_linger(&mut fog, 0.6);
         assert!(
             fog.reveals(0.0, 0.0),
-            "3 s on the ground is still remembered"
+            "0.6 s on the ground is still remembered"
         );
-        tick_linger(&mut fog, 1.0);
-        assert!(!fog.reveals(0.0, 0.0), "after 3.8 s it is not");
+        tick_linger(&mut fog, 0.3);
+        assert!(!fog.reveals(0.0, 0.0), "after 0.8 s it is not");
 
         // Display memory: live sight clears the cell and seeds the memory.
         let (mut vis, mut age) = (0.0f32, LINGER_SECS);
         assert_eq!(display_target(0.0, &mut vis, &mut age, 0.05, true), 0.0);
         assert_eq!((vis, age), (1.0, 0.0));
-        // The spotter leaves: the ground holds clear, then fades on a smooth curve,
-        // sampled at the 30 Hz ease cadence.
+        // The spotter leaves: the ground fades on a smooth curve, sampled at the 30 Hz
+        // ease cadence.
         let mut t = 0.0;
         let mut prev = 0.0f32;
         let mut max_rise = 0.0f32;
@@ -4261,36 +4274,36 @@ pub(crate) mod tests {
             }
             shown
         };
-        let lit = at(1.3, &mut t, &mut prev);
-        assert!(lit < 0.02, "held clear for the first 1.4 s, alpha {lit}");
-        let mid = at(2.6, &mut t, &mut prev);
+        let lit = at(0.1, &mut t, &mut prev);
+        assert!(lit < 0.1, "the fade starts gently, alpha {lit}");
+        let mid = at(0.4, &mut t, &mut prev);
         assert!(
             (0.25..=0.65).contains(&mid),
-            "halfway through the fade at 2.6 s, alpha {mid}"
+            "halfway through the fade at 0.4 s, alpha {mid}"
         );
-        let late = at(3.4, &mut t, &mut prev);
+        let late = at(0.6, &mut t, &mut prev);
         assert!(
             late > mid + 0.1 && late < FOG_ALPHA,
             "still fading, alpha {late}"
         );
-        let dark = at(3.9, &mut t, &mut prev);
+        let dark = at(0.9, &mut t, &mut prev);
         assert!(
             (dark - FOG_ALPHA).abs() < 1.0e-4,
-            "dark after 3.8 s, alpha {dark}"
+            "dark after 0.8 s, alpha {dark}"
         );
         assert!(
-            max_rise < 0.03,
-            "no 30 Hz step jumps more than 3 % opacity: {max_rise}"
+            max_rise < 0.06,
+            "no 30 Hz step jumps more than 6 % opacity: {max_rise}"
         );
 
         // A soft rim cell remembers only how clear it was.
         let (mut vis, mut age) = (0.0f32, LINGER_SECS);
         let rim = FOG_ALPHA * 0.5;
         assert!((display_target(rim, &mut vis, &mut age, 0.05, true) - rim).abs() < 1.0e-5);
-        let held = display_target(FOG_ALPHA, &mut vis, &mut age, 0.5, true);
+        let held = display_target(FOG_ALPHA, &mut vis, &mut age, 0.05, true);
         assert!(
-            (held - rim).abs() < 1.0e-5,
-            "the rim stays half-lit, {held}"
+            (held - rim).abs() < 0.01,
+            "the rim fades from half-lit, {held}"
         );
 
         // Observer mode shows live sight and does not refresh the memory.
@@ -4325,8 +4338,8 @@ pub(crate) mod tests {
         assert!((fog.linger_secs[boom] - LINGER_SECS).abs() < 1.0e-4);
     }
 
-    /// Vision rebuilds at 12-15 Hz, the eased mask uploads at 30 Hz, ground lingers
-    /// 3.8 s, and the sheet samples bilinearly.
+    /// Vision rebuilds at 12-15 Hz, the eased mask uploads at 30 Hz, ground fades within a
+    /// second (M87: the 3.8 s linger is the sim's alone), and the sheet samples bilinearly.
     #[test]
     fn fog_updates_often_and_samples_bilinear() {
         assert!(
@@ -4334,8 +4347,7 @@ pub(crate) mod tests {
             "vision rebuild every {VISION_INTERVAL} s"
         );
         assert!((EASE_INTERVAL - 1.0 / 30.0).abs() < 1.0e-6);
-        assert!((LINGER_SECS - 3.8).abs() < 1.0e-6);
-        assert!(LINGER_FADE_SECS >= 2.0 && LINGER_FADE_SECS < LINGER_SECS);
+        const { assert!(LINGER_SECS >= 0.5 && LINGER_SECS <= 1.0) };
         assert!(TEX_WIDTH >= 384 && TEX_HEIGHT >= 384);
         let ImageSampler::Descriptor(d) = shroud_sampler() else {
             panic!("explicit sampler");
@@ -4726,46 +4738,43 @@ pub(crate) mod tests {
             .unwrap()
             .models = 0;
 
-        // One second after the soldier dies the ground is still clear.
+        // The ground starts to darken at once, gently.
         let read = |world: &World| {
             let fog = world.resource::<FogShroudState>();
-            (fog.linger_secs[seen], fog.current_alpha[seen])
+            (fog.linger_secs[seen], fog.current_alpha[seen], fog.lit(0.0, 70.0))
         };
         let mut trace = Vec::new();
-        for _ in 0..20 {
+        for _ in 0..2 {
             step(&mut world);
             trace.push(read(&world).1);
         }
-        let (linger, alpha) = read(&world);
-        assert!(linger > 2.5, "memory remains, linger {linger}");
-        assert!(
-            alpha < 0.05,
-            "the cell is still visually unveiled, alpha {alpha}"
-        );
+        let (linger, alpha, lit) = read(&world);
+        assert!(linger > 0.5, "memory remains, linger {linger}");
+        assert!(lit && alpha < 0.1, "the cell is still lit, alpha {alpha}");
 
-        // Mid-fade at ~2.6 s: neither clear nor dark.
-        for _ in 0..32 {
+        // Mid-fade at 0.45 s: neither clear nor dark.
+        for _ in 0..7 {
             step(&mut world);
             trace.push(read(&world).1);
         }
-        let (linger, alpha) = read(&world);
-        assert!(linger > 0.5, "gameplay memory remains, linger {linger}");
+        let (linger, alpha, _) = read(&world);
+        assert!(linger > 0.1, "gameplay memory remains, linger {linger}");
         assert!(
             (0.15..=0.75).contains(&alpha),
             "the shroud is creeping back, alpha {alpha}"
         );
 
-        for _ in 0..40 {
+        for _ in 0..16 {
             step(&mut world);
             trace.push(read(&world).1);
         }
-        let (linger, alpha) = read(&world);
+        let (linger, alpha, lit) = read(&world);
         assert_eq!(linger, 0.0, "the memory expires");
-        assert!(alpha > 0.8, "the shroud has faded back, alpha {alpha}");
-        // The whole fade is monotonic and gentle: no 50 ms frame jumps more than 5 %.
+        assert!(!lit && alpha > 0.8, "the shroud has faded back, alpha {alpha}");
+        // The whole fade is monotonic and gentle: no 50 ms frame jumps more than 10 %.
         let max_rise = trace.windows(2).map(|p| p[1] - p[0]).fold(0.0f32, f32::max);
         assert!(trace.windows(2).all(|p| p[1] >= p[0] - 1.0e-6), "{trace:?}");
-        assert!(max_rise < 0.05, "smooth fade, largest step {max_rise}");
+        assert!(max_rise < 0.1, "smooth fade, largest step {max_rise}");
     }
 
     /// The capture circle always gets a dark band under it, even inside a cut-off
@@ -5636,6 +5645,60 @@ pub(crate) mod tests {
                 "{fps} FPS: 0.12 s after the tick the cell is clear, alpha {alpha}"
             );
         }
+    }
+
+    /// M87: the sheet and the units on it agree on every frame. An enemy the sim loses stays
+    /// drawn while the ground under him is lit and goes with the light; one it finds shows
+    /// from the first frame; a camouflaged one is never given away by lit ground.
+    #[test]
+    fn m87_lit_ground_never_hides_an_enemy_on_any_frame() {
+        let (mut world, id) = m66_fog_world((0.0, 70.0));
+        let foe = {
+            let mut sim = world.resource_mut::<SimResource>();
+            let foe = sim.world.spawn_squad(1, poz2_sim::SquadRole::LineInfantry).expect("foe");
+            let sq = sim.world.squads.get_mut(&foe).unwrap();
+            (sq.x, sq.z, sq.firing_reveal_ticks, sq.stealthed) = (4.0, 62.0, 0, false);
+            foe
+        };
+        let interp = crate::SimPoseInterpolation::default();
+        // (lit, drawn, seen by the sim)
+        let look = |world: &World| {
+            let (fog, sim) = (world.resource::<FogShroudState>(), world.resource::<SimResource>());
+            (
+                fog.lit(4.0, 62.0),
+                crate::visible_squad_ids(sim, Some(fog), &interp).contains(&foe),
+                sim.world.is_squad_visible_to_team(foe, 0),
+            )
+        };
+        m66_fog_frame(&mut world, 0.016);
+        assert_eq!(look(&world), (true, true, true));
+        let (mut kept, mut changes) = (0, 0);
+        for round in 0..4 {
+            // The spotter walks off, and comes back.
+            {
+                let mut sim = world.resource_mut::<SimResource>();
+                sim.world.squads.get_mut(&id).unwrap().z = if round % 2 == 0 { -70.0 } else { 70.0 };
+                sim.world.tick += 1;
+            }
+            let mut before = look(&world).1;
+            for frame in 0..90 {
+                m66_fog_frame(&mut world, 1.0 / 60.0);
+                let (lit, drawn, seen) = look(&world);
+                assert!(drawn || !lit, "round {round}, frame {frame}: lit ground hides an enemy");
+                assert_eq!(drawn, lit || seen, "round {round}, frame {frame}");
+                kept += usize::from(drawn && !seen);
+                changes += usize::from(drawn != before);
+                before = drawn;
+            }
+            assert_eq!(look(&world).1, round % 2 == 1, "round {round} ends as the sim has it");
+        }
+        assert!((10..=80).contains(&kept), "he goes with the light, within half a second: {kept} frames");
+        assert!(changes <= 4, "no flicker: {changes}");
+        // Camouflage: the sim's word alone.
+        let mut sim = world.resource_mut::<SimResource>();
+        sim.world.squads.get_mut(&foe).unwrap().stealthed = true;
+        let (lit, drawn, seen) = look(&world);
+        assert!(lit && drawn == seen, "a camouflaged squad follows the sim's detection only");
     }
 
     /// BUG-234: the reveal starts in the tick's own frame, not at the next 14 Hz slot.

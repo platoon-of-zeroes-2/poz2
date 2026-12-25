@@ -1366,7 +1366,8 @@ impl SimWorld {
                 continue;
             };
             let (a, c) = hull_local(w.x, w.z, w.yaw, sq.x, sq.z);
-            let in_reach = box_distance(a, c, WRECK_HULL_HALF_LEN_M, WRECK_HULL_HALF_WIDTH_M)
+            let (half_len, half_width) = crate::m84::wreck_hull_half_extents(w);
+            let in_reach = box_distance(a, c, half_len, half_width)
                 <= if job.range_m > 0.0 {
                     job.range_m
                 } else {
@@ -1384,6 +1385,16 @@ impl SimWorld {
             if sq.target_pos.is_some() || !sq.waypoints.is_empty() {
                 self.m44_stop_walking(sid);
             }
+            // `pioneer_volks_salvage` exposes its squad less than the engineers' abilities.
+            let okw = self.squads[&sid].origin_faction == Faction::Okw;
+            self.m86_note_work(
+                sid,
+                if okw {
+                    crate::m86::Work::Trap
+                } else {
+                    crate::m86::Work::Salvage
+                },
+            );
             let done = {
                 let j = self.m44.salvage_jobs.get_mut(&sid).expect("job");
                 j.progress_secs += SIM_DT;
@@ -1455,7 +1466,7 @@ impl SimWorld {
             })
             .collect();
         let mut taken = vec![false; slots.len()];
-        let mut out = Vec::with_capacity(n);
+        let mut out: Vec<(f32, f32, f32)> = Vec::with_capacity(n);
         for &(cx, cz) in &current {
             let pick = (0..slots.len()).filter(|&k| !taken[k]).min_by(|&a, &b| {
                 dist_sq(slots[a].x, slots[a].z, cx, cz)
@@ -1493,7 +1504,13 @@ impl SimWorld {
                 face = (-side * co).atan2(side * s);
             }
             // BUG-473 (M84): nobody stands inside a hull, a map wreck's included.
-            let (cx, cz) = self.m84_clear_of(&hulls, px, pz);
+            // BUG-640 (M87): nor in a man who has his place already.
+            let stand = |p: (f32, f32)| {
+                let apart = crate::m87::MEN_APART_M.powi(2);
+                out.iter()
+                    .all(|o| dist_sq(sq.x + o.0, sq.z + o.1, p.0, p.1) >= apart)
+            };
+            let (cx, cz) = crate::m84::clear_of_where(&self.nav, &hulls, (px, pz), stand);
             out.push((cx - sq.x, cz - sq.z, face));
         }
         out
@@ -2118,6 +2135,7 @@ impl SimWorld {
             if sq.target_pos.is_some() || !sq.waypoints.is_empty() {
                 self.m44_stop_walking(sid);
             }
+            self.m86_note_work(sid, crate::m86::Work::Repair);
             let rebuilt = {
                 let b = self
                     .bridges

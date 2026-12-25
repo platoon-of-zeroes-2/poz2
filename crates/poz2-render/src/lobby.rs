@@ -1393,15 +1393,17 @@ pub fn default_options_path() -> Option<PathBuf> {
 pub struct OptionsOpenButton;
 
 // ---------------------------------------------------------------------------
-// Saved POZ2 replays (`*.oc2rec`)
+// Saved POZ2 replays (`*.pz2rec`, with legacy `*.oc2rec` read support)
 // ---------------------------------------------------------------------------
 
-/// Schema version written into each `.oc2rec`.
+/// Schema version written into each `.pz2rec`.
 pub const REPLAY_FORMAT_VERSION: u32 = oc2rec::OC2REC_VERSION;
 /// Autosaves kept on disk. The oldest beyond this is deleted; renamed replays never are.
 pub const MAX_AUTOSAVE_REPLAYS: usize = 20;
-/// File extension of an POZ2 replay.
-pub const REPLAY_EXTENSION: &str = "oc2rec";
+/// File extension of a POZ2 replay.
+pub const REPLAY_EXTENSION: &str = "pz2rec";
+/// Legacy replay extension from v0.85.0 and earlier (still listed and loaded seamlessly).
+pub const LEGACY_REPLAY_EXTENSION: &str = "oc2rec";
 /// Environment override for the replay folder (tests and portable installs).
 pub const REPLAYS_DIR_ENV: &str = "POZ2_REPLAYS_DIR";
 
@@ -1928,8 +1930,9 @@ pub fn list_saved_replays() -> Vec<SavedReplayEntry> {
         .unwrap_or_default()
 }
 
-/// Every readable `.oc2rec` in `dir`, newest first. A damaged file is listed with the part
-/// that still plays; one with nothing left, or from a newer build, is skipped.
+/// Every readable `.pz2rec` (and legacy `.oc2rec`) in `dir`, newest first. A damaged file
+/// is listed with the part that still plays; one with nothing left, or from a newer build,
+/// is skipped.
 pub fn list_saved_replays_in(dir: &Path) -> Vec<SavedReplayEntry> {
     let Ok(read) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -1939,7 +1942,10 @@ pub fn list_saved_replays_in(dir: &Path) -> Vec<SavedReplayEntry> {
         .filter(|path| {
             path.extension()
                 .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case(REPLAY_EXTENSION))
+                .is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case(REPLAY_EXTENSION)
+                        || ext.eq_ignore_ascii_case(LEGACY_REPLAY_EXTENSION)
+                })
         })
         .filter_map(|path| {
             let bytes = std::fs::read(&path).ok()?;
@@ -14667,7 +14673,7 @@ mod tests {
         let path = save_autosave_replay_in(&dir, &replay).unwrap();
         assert_eq!(
             path.file_name().unwrap().to_str().unwrap(),
-            "autosave_1700000000.oc2rec"
+            "autosave_1700000000.pz2rec"
         );
         assert!(path.starts_with(&dir));
         let loaded = load_saved_replay(&path).unwrap();
@@ -14720,10 +14726,16 @@ mod tests {
             "{line}"
         );
         assert!(line.contains("12:34"), "{line}");
+        // Legacy `.oc2rec` replays from v0.85.0 and earlier are still listed and readable.
+        let legacy_path = dir.join("legacy_match.oc2rec");
+        std::fs::copy(&path, &legacy_path).unwrap();
+        assert_eq!(load_saved_replay(&legacy_path).unwrap().commands, replay.commands);
+        assert_eq!(list_saved_replays_in(&dir).len(), 3);
+        let _ = std::fs::remove_file(&legacy_path);
         // A newer format is refused rather than misread.
         let mut future = loaded.clone();
         future.version = REPLAY_FORMAT_VERSION + 1;
-        let future_path = dir.join("future.oc2rec");
+        let future_path = dir.join("future.pz2rec");
         std::fs::write(&future_path, serde_json::to_vec(&future).unwrap()).unwrap();
         assert!(load_saved_replay(&future_path).is_err());
         assert_eq!(list_saved_replays_in(&dir).len(), 2);
@@ -14737,13 +14749,13 @@ mod tests {
         let dir = scratch_dir("replay-cut");
         let whole = save_autosave_replay_in(&dir, &sample_replay(1_700_000_000, "Red Ball Express")).unwrap();
         let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(names, ["autosave_1700000000.oc2rec"], "no temporary file is left behind");
+        assert_eq!(names, ["autosave_1700000000.pz2rec"], "no temporary file is left behind");
         // Cut inside the last order: the orders of tick 9 are not all known, so 9 is the end.
         let text = String::from_utf8(std::fs::read(&whole).unwrap()).unwrap();
         let cut = text.find("Retreat").unwrap();
-        let path = dir.join("cut.oc2rec");
+        let path = dir.join("cut.pz2rec");
         std::fs::write(&path, &text[..cut]).unwrap();
-        std::fs::write(dir.join("noise.oc2rec"), b"{ not a replay").unwrap();
+        std::fs::write(dir.join("noise.pz2rec"), b"{ not a replay").unwrap();
 
         let rows = list_saved_replays_in(&dir);
         assert_eq!(rows.len(), 2, "the noise is skipped");
@@ -14756,7 +14768,7 @@ mod tests {
         let (_, lost) = SavedReplay::read_or_recover(&path).unwrap();
         let note = replay_caution(&back, lost.as_ref(), "any").unwrap();
         assert!(note.contains("0:01 of 12:34"), "{note}");
-        assert!(load_saved_replay(&dir.join("noise.oc2rec")).is_err());
+        assert!(load_saved_replay(&dir.join("noise.pz2rec")).is_err());
 
         // Another build's recording is played, with a warning; one's own or an old file is not.
         let mut other = load_saved_replay(&whole).unwrap();
@@ -14776,7 +14788,7 @@ mod tests {
             first.push(save_autosave_replay_in(&dir, &sample_replay(ts, "Nordwind")).unwrap());
         }
         let keeper = rename_saved_replay(&first[0], "Best Comeback").unwrap();
-        assert_eq!(keeper, dir.join("Best_Comeback.oc2rec"));
+        assert_eq!(keeper, dir.join("Best_Comeback.pz2rec"));
         assert!(
             !first[0].exists(),
             "the autosave file moved to the custom name"
@@ -14813,7 +14825,7 @@ mod tests {
         // Renaming to a taken name never overwrites; a blank name is refused.
         let other = rows[0].path.clone();
         let second = rename_saved_replay(&other, "Best Comeback").unwrap();
-        assert_eq!(second, dir.join("Best_Comeback_2.oc2rec"));
+        assert_eq!(second, dir.join("Best_Comeback_2.pz2rec"));
         assert!(keeper.exists());
         assert!(rename_saved_replay(&second, "   ").is_err());
         // Renaming a saved replay to `autosave...` cannot sneak it into the autosave pool.
@@ -14894,7 +14906,7 @@ mod tests {
         assert_eq!(renamed.name, "First Win");
         assert!(!renamed.is_autosave);
         assert!(replay_line(renamed).starts_with("[Saved]"));
-        assert!(dir.join("First_Win.oc2rec").exists());
+        assert!(dir.join("First_Win.pz2rec").exists());
 
         // Escape cancels a rename before it closes the sheet.
         apply_button(&mut state, LobbyButton::ReplayRename);

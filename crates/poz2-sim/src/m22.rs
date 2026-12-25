@@ -1514,6 +1514,7 @@ impl SimWorld {
     /// building, and the base artillery's pending smoke.
     pub(crate) fn step_base_modules(&mut self) {
         let mut done: Vec<(f32, f32, &'static str)> = Vec::new();
+        let solid = self.m86_solid_modules();
         for i in 0..self.base_modules.len() {
             let (owner, kind, state) = {
                 let m = &self.base_modules[i];
@@ -1583,6 +1584,7 @@ impl SimWorld {
                 BaseModuleState::Built | BaseModuleState::Wrecked => {}
             }
         }
+        self.m86_stamp_modules(&solid);
         for (x, z, label) in done {
             self.push_ticker(
                 x,
@@ -1768,6 +1770,7 @@ impl SimWorld {
             })
             .collect();
         let mut finished = Vec::new();
+        let mut busy = Vec::new();
         for (sid, mid, ratio, sx, sz) in repairers {
             let Some(m) = self.base_modules.iter_mut().find(|m| m.id == mid) else {
                 finished.push((sid, None));
@@ -1782,6 +1785,7 @@ impl SimWorld {
             if dist_sq(sx, sz, m.x, m.z) > 9.0 * 9.0 {
                 continue;
             }
+            busy.push(sid);
             m.hp = (m.hp + BASE_MODULE_REPAIR_HP_PER_SEC * ratio * SIM_DT).min(m.max_hp);
             if m.hp >= m.max_hp - 0.5 {
                 m.hp = m.max_hp;
@@ -1790,6 +1794,9 @@ impl SimWorld {
                 m.state = BaseModuleState::Built;
                 finished.push((sid, back.then_some((m.x, m.z, m.kind.label()))));
             }
+        }
+        for sid in busy {
+            self.m86_note_work(sid, crate::m86::Work::Repair);
         }
         for (sid, restored) in finished {
             if let Some(sq) = self.squads.get_mut(&sid) {

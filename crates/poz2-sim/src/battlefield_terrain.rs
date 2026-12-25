@@ -488,6 +488,26 @@ impl SimWorld {
             .any(|o| HedgeSeg::from_object(o).crosses(x0, z0, x1, z1))
     }
 
+    /// Where the line from `(x0, z0)` to `(x1, z1)` first meets a standing hedgerow.
+    pub(crate) fn first_hedgerow_crossed(
+        &self,
+        x0: f32,
+        z0: f32,
+        x1: f32,
+        z1: f32,
+    ) -> Option<(f32, f32)> {
+        let (rx, rz) = (x1 - x0, z1 - z0);
+        self.intact_heavy_hedgerows()
+            .map(HedgeSeg::from_object)
+            .filter(|h| h.crosses(x0, z0, x1, z1))
+            .map(|h| {
+                let (sx, sz) = (h.bx - h.ax, h.bz - h.az);
+                ((h.ax - x0) * sz - (h.az - z0) * sx) / (rx * sz - rz * sx)
+            })
+            .min_by(f32::total_cmp)
+            .map(|t| (x0 + rx * t, z0 + rz * t))
+    }
+
     /// Whether `shooter`'s weapon is blocked by a hedgerow, rubble or (BUG-267) a
     /// shot-blocking prop or wall piece on the line to `(x1, z1)`: direct fire only (mortars
     /// lob over), and never the PaK 43, whose retail weapon ignores shot blocking.

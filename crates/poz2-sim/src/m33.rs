@@ -117,10 +117,11 @@ impl Squad {
     /// Sight radius after vehicle criticals: Optics Damaged caps it at
     /// [`OPTICS_DAMAGED_SIGHT_M`].
     pub fn effective_vision_radius(&self) -> f32 {
+        let sight = self.vision_radius + self.m86.sight_add;
         if self.optics_damaged {
-            self.vision_radius.min(OPTICS_DAMAGED_SIGHT_M)
+            sight.min(OPTICS_DAMAGED_SIGHT_M)
         } else {
-            self.vision_radius
+            sight
         }
     }
 

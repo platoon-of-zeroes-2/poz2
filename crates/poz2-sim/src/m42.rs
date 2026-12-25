@@ -1349,6 +1349,7 @@ impl SimWorld {
             let Some(tid) = target else {
                 continue;
             };
+            self.m86_note_work(cid, crate::m86::Work::Repair);
             let mut done = None;
             if let Some(t) = self.squads.get_mut(&tid) {
                 t.current_model_hp = (t.current_model_hp + rate * SIM_DT).min(t.hp_per_model);

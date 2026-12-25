@@ -10,9 +10,9 @@
 use std::collections::HashMap;
 
 use bevy::prelude::*;
-use poz2_sim::{SimWorld, SquadId};
+use poz2_sim::{SimWorld, Squad, SquadId};
 
-use crate::{UnitArtKind, anim::SoldierClipId, m85_drops::Jump, m85_pose::BodyEase, wrap_pi};
+use crate::{UnitArtKind, anim::SoldierClipId, m85_drops::Jump, m85_pose::BodyEase, m85_walk::{feet, same_men}, wrap_pi};
 
 /// A soldier gone from his squad since the last frame, as he was drawn in it.
 #[derive(Debug, Clone)]
@@ -62,6 +62,25 @@ impl Fallen {
         men.truncate(men.len().saturating_sub(walked).min(killed));
         men
     }
+}
+
+/// Where every soldier of `sq` stands, from the middle of the squad, in the order of its list.
+pub(crate) fn places(sq: &Squad) -> Vec<Vec2> {
+    (0..sq.models as usize).map(|slot| feet(sq, slot) - Vec2::new(sq.x, sq.z)).collect()
+}
+
+/// M86: which places on a squad's list the `killed` who were not on the screen ([`Fallen`]) had:
+/// it stood at `was` a frame ago and stands at `now` (nowhere, when it is gone). The simulation
+/// takes a dead man off the list wherever he is on it and the rest move up, so he is the one
+/// whose place nobody has now, not the last on the list. `walked` more left alive, from the end
+/// of the list, and the men at `seen` are laid already.
+pub(crate) fn places_of_the_unseen(was: &[Vec2], now: &[Vec2], killed: usize, walked: usize, seen: &[usize]) -> Vec<usize> {
+    let alive = same_men(was, now);
+    let mut gone: Vec<usize> = (0..was.len()).filter(|&slot| !alive.contains(&Some(slot))).collect();
+    gone.truncate(gone.len().saturating_sub(walked).min(killed + seen.len()));
+    gone.retain(|slot| !seen.contains(slot));
+    gone.truncate(killed);
+    gone
 }
 
 /// How near (m) a shot has to end to a man to be the one that killed him.
@@ -233,6 +252,33 @@ mod tests {
         assert!(f.take(7, 1, 0).is_empty());
         let (x, z, yaw) = man(3).spot();
         assert!((x - 3.0).abs() < 1.0e-6 && (z - 2.0).abs() < 1.0e-6 && (yaw - 1.0).abs() < 1.0e-5);
+    }
+
+    /// M86: the dead whom nobody saw are the ones missing from the list, wherever they were on it.
+    #[test]
+    fn m86_the_unseen_dead_are_the_ones_missing_from_the_list() {
+        let was: Vec<Vec2> = (0..6).map(|i| Vec2::new((i % 3) as f32 * 1.8, (i / 3) as f32 * 1.8)).collect();
+        // Everybody but `dead`, a step on from where he was.
+        let without = |dead: &[usize]| -> Vec<Vec2> {
+            (0..6).filter(|i| !dead.contains(i)).map(|i| was[i] + Vec2::new(0.1, -0.05)).collect()
+        };
+        for a in 0..6 {
+            assert_eq!(places_of_the_unseen(&was, &without(&[a]), 1, 0, &[]), [a]);
+            for b in a + 1..6 {
+                assert_eq!(places_of_the_unseen(&was, &without(&[a, b]), 2, 0, &[]), [a, b]);
+                // One of the two was on the screen: only the other is left to lay.
+                assert_eq!(places_of_the_unseen(&was, &without(&[a, b]), 1, 0, &[a]), [b]);
+                assert_eq!(places_of_the_unseen(&was, &without(&[a, b]), 1, 0, &[b]), [a]);
+            }
+        }
+        // The last two went over to a gun alive as the second man was killed.
+        assert_eq!(places_of_the_unseen(&was, &without(&[1, 4, 5]), 1, 2, &[]), [1]);
+        // The squad is gone: all of them.
+        assert_eq!(places_of_the_unseen(&was, &[], 6, 0, &[]), [0, 1, 2, 3, 4, 5]);
+        // A new man came in the moment another died.
+        let mut now = without(&[2, 3]);
+        now.push(Vec2::new(-9.0, 4.0));
+        assert_eq!(places_of_the_unseen(&was, &now, 1, 0, &[]), [2]);
     }
 
     /// A body lies along the ground: level on level ground, along a slope, and never steeper

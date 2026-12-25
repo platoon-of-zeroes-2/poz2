@@ -4002,8 +4002,22 @@ fn ground_move_for_squad(
     }
 }
 
-/// Creeping barrage length, matching the sim's staggered rocket walk.
-pub const CREEPING_BARRAGE_LENGTH_M: f32 = 28.0;
+/// M86: the box (length, width; m) `sq` walks its Creeping Barrage along: the retail box of its
+/// kit's ability ([`poz2_sim::SimWorld::creep_box`]), 30 by 8 m for the Katyusha and 40 by 8 m
+/// for the Walking Stuka, or the 30 m walk of a launcher whose kit has none. The preview drew
+/// 28 m for them all.
+pub fn creeping_barrage_box(world: &poz2_sim::SimWorld, sq: &poz2_sim::Squad) -> (f32, f32) {
+    // The ability the order activates (`SimCommand::CreepingBarrage`).
+    world
+        .squad_kit(sq)
+        .and_then(|kit| {
+            kit.abilities_of(poz2_sim::AbilityArchetype::BarrageCreeping)
+                .min_by_key(|a| (a.vet_required, a.gates.len()))
+        })
+        .and_then(|a| world.creep_box(sq, &a.stem))
+        .unwrap_or((poz2_sim::CREEPING_BARRAGE_LENGTH_M, 2.0 * poz2_sim::CREEPING_BARRAGE_SIDE_SCATTER_M))
+}
+
 /// A click-drag shorter than this aims the barrage away from the launcher instead.
 const CREEP_DRAG_MIN_M: f32 = 1.5;
 
@@ -4585,7 +4599,8 @@ fn aim_away_from_launcher(
     }
 }
 
-/// Start at the aim point and walk 28 m along the drag, or away from the launcher on a click.
+/// Start at the aim point and walk `length_m` ([`creeping_barrage_box`]) along the drag, or away
+/// from the launcher on a click.
 pub fn creeping_barrage_endpoints(
     launcher_x: f32,
     launcher_z: f32,
@@ -4593,6 +4608,7 @@ pub fn creeping_barrage_endpoints(
     aim_x: f32,
     aim_z: f32,
     drag_end: Option<(f32, f32)>,
+    length_m: f32,
 ) -> (f32, f32, f32, f32) {
     let (dx, dz) = if let Some((ex, ez)) = drag_end {
         let vx = ex - aim_x;
@@ -4614,8 +4630,8 @@ pub fn creeping_barrage_endpoints(
     (
         aim_x,
         aim_z,
-        aim_x + ux * CREEPING_BARRAGE_LENGTH_M,
-        aim_z + uz * CREEPING_BARRAGE_LENGTH_M,
+        aim_x + ux * length_m,
+        aim_z + uz * length_m,
     )
 }
 
@@ -4658,6 +4674,7 @@ pub fn creeping_barrage_stagger(sx: f32, sz: f32, ex: f32, ez: f32) -> [(f32, f3
 }
 
 /// One creeping-barrage order for a rocket launcher aimed at `aim`, optionally dragged.
+#[allow(clippy::too_many_arguments)]
 pub fn creeping_barrage_command(
     squad_id: SquadId,
     launcher_x: f32,
@@ -4666,9 +4683,10 @@ pub fn creeping_barrage_command(
     aim_x: f32,
     aim_z: f32,
     drag_end: Option<(f32, f32)>,
+    length_m: f32,
 ) -> SimCommand {
     let (start_x, start_z, end_x, end_z) =
-        creeping_barrage_endpoints(launcher_x, launcher_z, launcher_yaw, aim_x, aim_z, drag_end);
+        creeping_barrage_endpoints(launcher_x, launcher_z, launcher_yaw, aim_x, aim_z, drag_end, length_m);
     SimCommand::CreepingBarrage {
         squad_id,
         start_x,
@@ -5195,6 +5213,7 @@ fn handle_creeping_barrage_aim(
             anchor.0,
             anchor.1,
             drag_end,
+            creeping_barrage_box(&sim.world, sq).0,
         );
         // Milestone 55 (BUG-108): a launcher whose first salvo would land inside its
         // retail minimum range keeps its order back.
@@ -8706,11 +8725,11 @@ mod tests {
 
     #[test]
     fn creeping_barrage_click_aims_away_from_the_launcher() {
-        let (sx, sz, ex, ez) = creeping_barrage_endpoints(0.0, 0.0, 0.0, 40.0, 0.0, None);
+        let (sx, sz, ex, ez) = creeping_barrage_endpoints(0.0, 0.0, 0.0, 40.0, 0.0, None, 30.0);
         assert!((sx - 40.0).abs() < 1e-3 && sz.abs() < 1e-3);
-        assert!((ex - 68.0).abs() < 1e-3, "end_x {ex}");
+        assert!((ex - 70.0).abs() < 1e-3, "end_x {ex}");
         assert!(ez.abs() < 1e-3, "end_z {ez}");
-        match creeping_barrage_command(7, 0.0, 0.0, 0.0, 40.0, 0.0, None) {
+        match creeping_barrage_command(7, 0.0, 0.0, 0.0, 40.0, 0.0, None, 30.0) {
             SimCommand::CreepingBarrage {
                 squad_id,
                 start_x,
@@ -8720,7 +8739,7 @@ mod tests {
             } => {
                 assert_eq!(squad_id, 7);
                 assert!((start_x - 40.0).abs() < 1e-3 && start_z.abs() < 1e-3);
-                assert!((end_x - 68.0).abs() < 1e-3 && end_z.abs() < 1e-3);
+                assert!((end_x - 70.0).abs() < 1e-3 && end_z.abs() < 1e-3);
             }
             other => panic!("expected CreepingBarrage, got {other:?}"),
         }
@@ -8729,15 +8748,15 @@ mod tests {
     #[test]
     fn creeping_barrage_drag_aims_along_the_stroke() {
         let (sx, sz, ex, ez) =
-            creeping_barrage_endpoints(0.0, 0.0, 0.0, 10.0, 0.0, Some((10.0, 8.0)));
+            creeping_barrage_endpoints(0.0, 0.0, 0.0, 10.0, 0.0, Some((10.0, 8.0)), 30.0);
         assert!((sx - 10.0).abs() < 1e-3 && sz.abs() < 1e-3);
         assert!((ex - 10.0).abs() < 1e-3, "end_x {ex}");
-        assert!((ez - 28.0).abs() < 1e-3, "end_z {ez}");
+        assert!((ez - 30.0).abs() < 1e-3, "end_z {ez}");
         // A nudge shorter than 1.5 m is a click, aimed away from the launcher.
         let (_, _, ex2, ez2) =
-            creeping_barrage_endpoints(0.0, 0.0, 0.0, 10.0, 0.0, Some((10.4, 0.0)));
+            creeping_barrage_endpoints(0.0, 0.0, 0.0, 10.0, 0.0, Some((10.4, 0.0)), 30.0);
         assert!(
-            (ex2 - 38.0).abs() < 1e-3,
+            (ex2 - 40.0).abs() < 1e-3,
             "short drag ignored, got end_x {ex2}"
         );
         assert!(ez2.abs() < 1e-3);

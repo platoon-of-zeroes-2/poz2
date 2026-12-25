@@ -673,6 +673,10 @@ pub(crate) fn munition_fx_recipe(munition: Munition, snow: bool) -> ExplosionFxR
     let fire_life = if munition == Munition::Incendiary { 1.0 } else { 0.32 + 0.12 * k };
     layers.push(layer(L::Fireball, spec.fire, 1.35 * k, 2.0, fire_life, 1.4 + 0.6 * k, 0.9 * k, 0.0, 0.0, lift + 0.7 * k));
     layers.push(layer(ground, spec.crown, 1.15 * k, 2.6, 1.0 + 0.25 * k, 4.2 * k.sqrt(), 2.2 * k, 0.02, 5.0, 0.35));
+    if !snow {
+        // M87: crumbs and grit flying through the crown, sharp where the cloud is soft.
+        layers.push(layer(L::SoilSpray, spec.crown.div_ceil(2), 1.25 * k, 2.3, 0.8 + 0.2 * k, 6.0 * k.sqrt(), 1.3 * k, 0.0, 9.0, 0.5));
+    }
     // The jet of earth a shell throws straight up, taller with the calibre.
     layers.push(layer(ground, spec.column, 0.8 * k, 2.2, 1.0 + 0.22 * k, 9.5 * k.sqrt(), 0.45 * k, 0.0, 9.0, 0.5));
     layers.push(layer(
@@ -842,7 +846,7 @@ mod tests {
                 let dry = munition_fx_recipe(m, snow);
                 let mut wet = dry.clone();
                 wet.drown();
-                let earth = |l: &&FxLayerSpec| matches!(l.layer, L::DirtBlast | L::SnowBlast);
+                let earth = |l: &&FxLayerSpec| matches!(l.layer, L::DirtBlast | L::SoilSpray | L::SnowBlast);
                 assert!(wet.debris == 0 && !wet.layers.iter().any(|l| earth(&l)), "{m:?}");
                 let rest: Vec<&FxLayerSpec> = dry.layers.iter().filter(|l| !earth(l)).collect();
                 assert_eq!(wet.layers.iter().collect::<Vec<_>>(), rest, "{m:?}");

@@ -4574,7 +4574,13 @@ impl ArmyStatsDb {
         db.build_doctrine_fallbacks();
         db.build_roster_units();
         db.apply_retail_pop_and_build_times();
+        for bp in db.blueprints_mut() {
+            crate::m86::apply_retail_range(bp);
+        }
         db.dismount_squads = build_dismount_squads(&db);
+        for bp in db.dismount_squads.values_mut() {
+            crate::m86::apply_retail_range(bp);
+        }
         db
     }
 

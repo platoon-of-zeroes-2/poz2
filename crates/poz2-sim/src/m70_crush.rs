@@ -438,7 +438,7 @@ impl SimWorld {
             .collect();
         let mut gone = Vec::new();
         for (i, w) in self.wrecks.iter().enumerate() {
-            let shape = wreck_box(w.x, w.z, w.yaw);
+            let shape = wreck_box(w);
             let by = crushers
                 .iter()
                 .find(|(id, hull)| hull.touches(&shape) && self.vehicle_crushes_wreck(*id, w));
@@ -464,7 +464,7 @@ impl SimWorld {
     /// Wrecks and built defenses that stop some hulls.
     pub fn vehicle_bars(&self) -> Vec<VehicleBar> {
         let wrecks = self.wrecks.iter().map(|w| VehicleBar {
-            shape: wreck_box(w.x, w.z, w.yaw),
+            shape: wreck_box(w),
             tier: crate::m44::wreck_profile(&w.retail_squad, &w.display_name).crush,
             pad: crate::m44::WRECK_VEHICLE_PAD_M,
         });
@@ -807,7 +807,7 @@ impl SimWorld {
         if self.m70.wire_cuts.get(&id).is_some_and(|j| j.cutting) {
             WIRE_CUT_RECEIVED_DAMAGE
         } else {
-            1.0
+            self.squads.get(&id).map_or(1.0, |s| s.m86.work_damage)
         }
     }
 
@@ -832,15 +832,17 @@ impl SimWorld {
 /// A wheeled car's hull flattens fences this close to its centre (m).
 const WHEELED_CRUSH_RADIUS_M: f32 = 2.4;
 
-fn wreck_box(x: f32, z: f32, yaw: f32) -> GroundBox {
-    let (ax, az) = yaw.sin_cos();
+/// The hull `w` leaves, at the size of its own retail `wrecked_*` model.
+pub(crate) fn wreck_box(w: &crate::TankWreck) -> GroundBox {
+    let (ax, az) = w.yaw.sin_cos();
+    let (half_len, half_width) = crate::m84::wreck_hull_half_extents(w);
     GroundBox {
-        x,
-        z,
+        x: w.x,
+        z: w.z,
         ax,
         az,
-        half_len: crate::m44::WRECK_HULL_HALF_LEN_M,
-        half_width: crate::m44::WRECK_HULL_HALF_WIDTH_M,
+        half_len,
+        half_width,
     }
 }
 
