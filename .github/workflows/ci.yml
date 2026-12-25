@@ -1,0 +1,54 @@
+# Pull Request CI for Platoon of Zeroes 2.
+#
+# Runs automatically on pull requests targeting `main` (and via manual dispatch):
+# 1. Public-export hygiene check (fails if Relic game files or private paths appear).
+# 2. Strict workspace clippy (`-D warnings`) and offline unit/integration tests.
+#
+# Permissions are strictly read-only (`contents: read`) and no secrets are used.
+name: PR Checks
+
+on:
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  hygiene:
+    name: Public-export hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check for Relic assets, private hosts, or personal paths
+        run: bash scripts/public-hygiene-check.sh
+
+  rust-checks:
+    name: Clippy & offline tests (Linux x64)
+    needs: hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            pkg-config libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Cargo clippy (workspace, all targets)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Cargo test (offline suite)
+        run: cargo test --workspace --quiet -- --skip live_
