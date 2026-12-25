@@ -21,6 +21,8 @@ use poz2_art::{RgtPixelFormat, RgtTexture};
 use poz2_map::{RgbaImage, ScenarioMap, TerrainDecal, TerrainPaintLayer, TerrainSpline};
 use poz2_vfs::{Vfs, normalize_vfs_path};
 
+use crate::texture_upload::TextureStore;
+
 /// Coarse biome read from a TIPA layer name. Used when a map's `.rgt` tile is missing
 /// or unusable, and to keep snow fields from being crushed by relief shading.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1564,10 +1566,10 @@ pub fn terrain_surface_params(map: &ScenarioMap) -> Vec4 {
 
 pub fn create_terrain_pbr_material(
     data: PreloadedTerrainPbr,
-    images: &mut Assets<Image>,
+    images: &mut dyn TextureStore,
 ) -> Coh2TerrainMaterial {
     let layers = (data.layer_count as usize).clamp(1, MAX_TERRAIN_LAYERS);
-    let dif = images.add(array_image(
+    let dif = images.put(array_image(
         TILE_TEXELS,
         TILE_TEXELS,
         layers as u32,
@@ -1576,7 +1578,7 @@ pub fn create_terrain_pbr_material(
         true,
         Some(TerrainMipKind::Color),
     ));
-    let nrm = images.add(array_image(
+    let nrm = images.put(array_image(
         TILE_TEXELS,
         TILE_TEXELS,
         layers as u32,
@@ -1585,7 +1587,7 @@ pub fn create_terrain_pbr_material(
         true,
         Some(TerrainMipKind::Normal),
     ));
-    let spc = images.add(array_image(
+    let spc = images.put(array_image(
         TILE_TEXELS,
         TILE_TEXELS,
         layers as u32,
@@ -1594,7 +1596,7 @@ pub fn create_terrain_pbr_material(
         true,
         Some(TerrainMipKind::Linear),
     ));
-    let weights = images.add(array_image(
+    let weights = images.put(array_image(
         data.weight_width.max(1),
         data.weight_height.max(1),
         4,
@@ -1621,7 +1623,7 @@ pub fn create_terrain_pbr_material(
         min_filter: ImageFilterMode::Linear,
         ..default()
     });
-    let wetness = images.add(wet_image);
+    let wetness = images.put(wet_image);
     Coh2TerrainMaterial {
         base: StandardMaterial {
             base_color: Color::WHITE,
@@ -3579,7 +3581,7 @@ fn water_sheet_from_cells(
 fn water_sheet_mesh(sheet: WaterSheet) -> Mesh {
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
-        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+        RenderAssetUsages::RENDER_WORLD,
     );
     let n = sheet.positions.len();
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, sheet.positions);
@@ -4053,7 +4055,7 @@ pub fn spawn_terrain_overlays(
     overlays: PreloadedTerrainOverlays,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
-    images: &mut Assets<Image>,
+    images: &mut dyn TextureStore,
 ) -> Vec<Entity> {
     let mut spawned = Vec::new();
     for (i, batch) in overlays.ribbons.into_iter().enumerate() {
@@ -4144,7 +4146,7 @@ fn spawn_overlay_batch(
     repeat: bool,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
-    images: &mut Assets<Image>,
+    images: &mut dyn TextureStore,
 ) -> Entity {
     let has_normal = batch.normal_width > 0 && batch.normal_rgba.len() >= 4;
     let has_rough = batch.metallic_roughness_width > 0 && batch.metallic_roughness_rgba.len() >= 4;
@@ -4160,7 +4162,7 @@ fn spawn_overlay_batch(
     if has_normal {
         let _ = mesh.generate_tangents();
     }
-    let diffuse = images.add(flat_image(
+    let diffuse = images.put(flat_image(
         batch.diffuse_width,
         batch.diffuse_height,
         batch.diffuse_rgba,
@@ -4169,7 +4171,7 @@ fn spawn_overlay_batch(
         TerrainMipKind::AlphaWeightedColor,
     ));
     let normal_map_texture = if has_normal {
-        Some(images.add(flat_image(
+        Some(images.put(flat_image(
             batch.normal_width,
             batch.normal_height,
             batch.normal_rgba,
@@ -4181,7 +4183,7 @@ fn spawn_overlay_batch(
         None
     };
     let metallic_roughness_texture = if has_rough {
-        Some(images.add(flat_image(
+        Some(images.put(flat_image(
             batch.metallic_roughness_width,
             batch.metallic_roughness_height,
             batch.metallic_roughness_rgba,
@@ -5517,7 +5519,7 @@ pub fn build_ice_sheet_mesh(layout: &IceSheetLayout, look: impl Fn(usize) -> Ice
     let normals = vec![[0.0f32, 1.0, 0.0]; positions.len()];
     Mesh::new(
         PrimitiveTopology::TriangleList,
-        RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+        RenderAssetUsages::RENDER_WORLD,
     )
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
@@ -7831,6 +7833,7 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
             colors: sheet.colors.clone(),
             indices: sheet.indices.clone(),
         });
+        assert_eq!(mesh.asset_usage, RenderAssetUsages::RENDER_WORLD);
         assert!(matches!(mesh.attribute(Mesh::ATTRIBUTE_COLOR), Some(VertexAttributeValues::Float32x4(v)) if v.len() == n));
 
         // Body colour: a see-through sandy ford against an opaque dark slate channel.
@@ -8369,6 +8372,7 @@ mod m20_ice_tests {
                 IceCellLook::Solid
             }
         });
+        assert_eq!(mesh.asset_usage, RenderAssetUsages::RENDER_WORLD);
         let frozen = layout.frozen_count();
         // Solid cells weld their corners: far fewer than four vertices per cell,
         // the hole keeps four of its own.
@@ -9782,6 +9786,7 @@ mod tests {
             true,
             Some(TerrainMipKind::Linear),
         );
+        assert!(crate::texture_upload::is_for_the_card_alone(&img), "no copy stays in memory");
         assert_eq!(img.texture_descriptor.size.width, 1024);
         assert_eq!(img.texture_descriptor.size.height, 1024);
         assert_eq!(img.texture_descriptor.size.depth_or_array_layers, layers);

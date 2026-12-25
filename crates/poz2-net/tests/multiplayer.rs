@@ -622,7 +622,9 @@ fn a_dropped_client_returns_to_the_running_match_and_stays_identical() {
         });
 
         // His orders count again, on both screens.
-        let mark = SimCommand::Stop { squad_id: squads_of(nodes[1].world.as_ref().unwrap(), 1)[0] };
+        // The squad he started with names them: the server ticks on in real time while he is
+        // away, so on a busy machine Anna may have killed all he had by now.
+        let mark = SimCommand::Stop { squad_id: squads_of(nodes[0].start.as_ref().unwrap(), 1)[0] };
         nodes[1].peer.send_commands(vec![mark.clone()]).unwrap();
         nodes.iter_mut().for_each(|n| n.order(80));
         pump_until(&mut nodes, "his orders", |ns| {

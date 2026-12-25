@@ -253,6 +253,33 @@ pub struct MapVehicleProp {
     pub cover_level: u8,
 }
 
+/// The hull of a placed vehicle prop on the ground: the turned box soldiers stand outside
+/// of. [`ScenarioMap::map_vehicle_props`] and the cover grid both read it here, so the
+/// cover line always lies on the hull the sim keeps soldiers out of.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PlacedHull {
+    /// Heading of the placement's local `+Z`, the way the vehicle drives.
+    yaw: f32,
+    /// Half extent along `yaw` (m).
+    half_len: f32,
+    /// Half extent across it (m).
+    half_width: f32,
+}
+
+impl PlacedHull {
+    fn of(e: &PlacedEntity, row: &RetailVehicleProp) -> Self {
+        let scale = |b: &[f32; 3]| {
+            let s = (b[0].powi(2) + b[2].powi(2)).sqrt();
+            if s > 0.01 { s } else { 1.0 }
+        };
+        Self {
+            yaw: e.basis_z[0].atan2(e.basis_z[2]),
+            half_len: row.half_len * scale(&e.basis_x),
+            half_width: row.half_width * scale(&e.basis_z),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlacedEntity {
     pub id: u32,
@@ -1473,10 +1500,7 @@ impl ScenarioMap {
             .iter()
             .filter_map(|e| {
                 let row = retail_vehicle_prop(&e.ebp_name)?;
-                let sx = (e.basis_x[0].powi(2) + e.basis_x[2].powi(2)).sqrt();
-                let sz = (e.basis_z[0].powi(2) + e.basis_z[2].powi(2)).sqrt();
-                let sx = if sx > 0.01 { sx } else { 1.0 };
-                let sz = if sz > 0.01 { sz } else { 1.0 };
+                let hull = PlacedHull::of(e, row);
                 Some(MapVehicleProp {
                     entity_id: e.id,
                     ebp_name: e.ebp_name.clone(),
@@ -1485,9 +1509,9 @@ impl ScenarioMap {
                     x: e.pos[0],
                     y: e.pos[1],
                     z: e.pos[2],
-                    yaw: e.basis_z[0].atan2(e.basis_z[2]),
-                    half_len: row.half_len * sx,
-                    half_width: row.half_width * sz,
+                    yaw: hull.yaw,
+                    half_len: hull.half_len,
+                    half_width: hull.half_width,
                     hp: row.hp,
                     cover_level: row.cover_level,
                 })
@@ -2881,6 +2905,11 @@ fn build_cover_grid(
         } else {
             (1.0, 0.0)
         };
+        // Walls and fences are long along their local x axis, vehicles along z, the way they
+        // drive. A wreck's cover line took the x axis like a wall's and lay across the hull,
+        // so the spots "behind" it were inside the armour (BUG-640).
+        let hull = retail_vehicle_prop(&ent.ebp_name).map(|row| PlacedHull::of(ent, row));
+        let (tx, tz) = hull.map_or((tx, tz), |h| h.yaw.sin_cos());
         let (nx, nz) = (-tz, tx);
         let (crush_tier, max_hp) = crush_profile_for_prop(&ent.ebp_name, folder);
         let blocks_infantry = is_heavy_hedgerow(&ent.ebp_name);
@@ -2889,7 +2918,9 @@ fn build_cover_grid(
         let retail_wall = destructible
             && walls::retail_wall_prop(&ent.ebp_name)
                 .is_some_and(|w| w.half_depth <= WALL_LINE_MAX_HALF_DEPTH_M);
-        let (half_len, half_depth) = if blocks_infantry || retail_wall {
+        let (half_len, half_depth) = if let Some(h) = hull {
+            (h.half_len, h.half_width)
+        } else if blocks_infantry || retail_wall {
             let zlen = (ent.basis_z[0].powi(2) + ent.basis_z[2].powi(2)).sqrt();
             let sx = if tlen > 0.01 { tlen } else { 1.0 };
             let sz = if zlen > 0.01 { zlen } else { 1.0 };
@@ -5499,10 +5530,12 @@ mod negative_road_cover_tests {
 }
 
 #[cfg(test)]
-mod m58_map_audit_tests;
+mod map_audit_tests;
 #[cfg(test)]
-mod m75_cover_audit_tests;
+mod cover_audit_tests;
 #[cfg(test)]
-mod m79_water_tests;
+mod water_tests;
 #[cfg(test)]
-mod m82_start_bounds_tests;
+mod start_bounds_tests;
+#[cfg(test)]
+mod vehicle_cover_tests;

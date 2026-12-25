@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
@@ -9,6 +10,8 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use poz2_art::{BlueprintArtIndex, MeshPartKind, RgmBone, RgmModel, RgmSubmesh, RgtTexture};
 use poz2_sim::{AttendantKind, BuildingKind, Faction, FieldDefenseKind, SquadRole, TeamId};
 use poz2_vfs::Vfs;
+
+use crate::texture_upload::{TextureStore, make_each};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UnitArtKind {
@@ -4497,7 +4500,7 @@ impl UnitRenderLibrary {
         preloaded: &mut PreloadedUnitArt,
         meshes: &mut Assets<Mesh>,
         materials: &mut Assets<StandardMaterial>,
-        images: &mut Assets<Image>,
+        images: &mut dyn TextureStore,
         inv_bindposes: &mut Assets<SkinnedMeshInverseBindposes>,
     ) -> Self {
         let gpu = UnitGpuTextures::upload(preloaded, images);
@@ -4916,6 +4919,17 @@ enum UnitTexJob {
     },
 }
 
+impl UnitTexJob {
+    /// The texture files it reads.
+    fn files(&self) -> impl Iterator<Item = &String> {
+        let (first, others) = match self {
+            Self::Color(path, _) => (path, &[][..]),
+            Self::NormalOrm { normal, variants, .. } => (normal, variants.as_slice()),
+        };
+        std::iter::once(first).chain(others.iter().flat_map(|(spec, gloss)| spec.iter().chain(gloss)))
+    }
+}
+
 enum UnitTexOut {
     /// Path, image, cutout flag, bytes of dropped top mips.
     Color(String, Image, bool, usize),
@@ -4981,11 +4995,11 @@ impl UnitGpuTextures {
     /// Decode every referenced texture once (in parallel), build mip chains, and add them
     /// to `images`: sRGB diffuse (BC1 punch-through as cutout), linear unpacked normals, and
     /// a linear ORM per `(normal, spec, gloss)` combination.
-    fn upload(preloaded: &mut PreloadedUnitArt, images: &mut Assets<Image>) -> Self {
-        let rgts: HashMap<String, RgtTexture> = preloaded
+    fn upload(preloaded: &mut PreloadedUnitArt, images: &mut dyn TextureStore) -> Self {
+        let rgts: HashMap<String, Arc<RgtTexture>> = preloaded
             .textures
             .drain()
-            .map(|(p, t)| (p.to_ascii_lowercase(), t))
+            .map(|(p, t)| (p.to_ascii_lowercase(), Arc::new(t)))
             .collect();
         let mut alias = HashMap::new();
         let mut paths: Vec<&String> = rgts.keys().collect();
@@ -5058,35 +5072,24 @@ impl UnitGpuTextures {
             std::cmp::Reverse(rgts.get(p).map_or(0, |t| t.width as u64 * t.height as u64))
         });
 
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        let outputs = std::sync::Mutex::new(Vec::with_capacity(jobs.len()));
-        let workers = std::thread::available_parallelism()
-            .map_or(4, |n| n.get())
-            .clamp(1, 12);
-        std::thread::scope(|scope| {
-            for _ in 0..workers {
-                scope.spawn(|| {
-                    loop {
-                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(job) = jobs.get(i) else {
-                            break;
-                        };
-                        if let Some(out) = run_unit_tex_job(job, &rgts) {
-                            outputs.lock().unwrap().push(out);
-                        }
-                    }
-                });
-            }
-        });
+        // Each job holds the files it reads, and a file goes with the last job that reads it.
+        let jobs: Vec<_> = jobs
+            .into_iter()
+            .map(|job| {
+                let files = job.files().filter_map(|p| Some((p.clone(), rgts.get(p)?.clone()))).collect();
+                (job, files)
+            })
+            .collect();
+        drop(rgts);
         // (diffuse, normal, orm) bytes uploaded.
         let mut gpu_bytes = [0usize; 3];
         let mut freed_bytes = 0usize;
-        for out in outputs.into_inner().unwrap() {
+        make_each(jobs, |(job, files)| run_unit_tex_job(&job, &files), |out| {
             match out {
                 UnitTexOut::Color(path, img, cutout, freed) => {
                     gpu_bytes[0] += img.data.len();
                     freed_bytes += freed;
-                    lib.color.insert(path, (images.add(img), cutout));
+                    lib.color.insert(path, (images.put(img), cutout));
                 }
                 UnitTexOut::NormalOrm {
                     normal,
@@ -5098,13 +5101,13 @@ impl UnitGpuTextures {
                     for ((spec, gloss), orm) in orms {
                         gpu_bytes[2] += orm.data.len();
                         lib.orm
-                            .insert((normal.clone(), spec, gloss), images.add(orm));
+                            .insert((normal.clone(), spec, gloss), images.put(orm));
                     }
                     gpu_bytes[1] += image.data.len();
-                    lib.normal.insert(normal, images.add(image));
+                    lib.normal.insert(normal, images.put(image));
                 }
             }
-        }
+        });
         let mib = |b: usize| b as f64 / (1024.0 * 1024.0);
         println!(
             "Unit textures: {:.0} MiB on the GPU ({} diffuse {:.0} MiB, {} normal {:.0} MiB, {} ORM {:.0} MiB); {:.0} MiB of oversized top mips dropped.",
@@ -5157,7 +5160,7 @@ fn unit_image(
     img
 }
 
-fn run_unit_tex_job(job: &UnitTexJob, rgts: &HashMap<String, RgtTexture>) -> Option<UnitTexOut> {
+fn run_unit_tex_job(job: &UnitTexJob, rgts: &HashMap<String, Arc<RgtTexture>>) -> Option<UnitTexOut> {
     use crate::props::MipMode;
     use poz2_art::pbr;
     match job {
@@ -7192,6 +7195,7 @@ mod pbr_tests {
             let mut total_tris = 0usize;
             for (mesh_h, mat_h) in parts {
                 let mesh = meshes.get(mesh_h).unwrap();
+                assert_eq!(mesh.asset_usage, RenderAssetUsages::RENDER_WORLD, "no copy stays in memory");
                 let tris = mesh.indices().map_or(0, |i| i.len() / 3);
                 total_tris += tris;
                 let mat = materials.get(mat_h).unwrap();
@@ -7269,6 +7273,7 @@ mod pbr_tests {
         }
         for (_, img) in images.iter() {
             assert!(img.texture_descriptor.size.width <= UNIT_TEX_MAX_DIM_LARGE);
+            assert!(crate::texture_upload::is_for_the_card_alone(img), "no copy stays in memory");
         }
         let orm = images
             .get(hull_mat.metallic_roughness_texture.as_ref().unwrap())

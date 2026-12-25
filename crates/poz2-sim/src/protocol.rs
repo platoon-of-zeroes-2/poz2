@@ -6964,6 +6964,26 @@ pub enum SimCommand {
     SetAttackStance {
         stance: crate::m75::AttackStance,
     },
+    /// Turn Auto-Reinforce on or off for one squad, whatever its player's default
+    /// ([`crate::qol`]). Refused when the host forbids the helpers.
+    SetAutoReinforce {
+        squad_id: SquadId,
+        enabled: bool,
+    },
+    /// Whether this player's squads reinforce by themselves unless one is set otherwise.
+    SetAutoReinforceDefault {
+        enabled: bool,
+    },
+    /// Turn Auto-Repair on or off for one squad that can repair vehicles.
+    SetAutoRepair {
+        squad_id: SquadId,
+        enabled: bool,
+    },
+    /// Whether this player's idle engineers repair nearby vehicles by themselves unless a
+    /// squad is set otherwise.
+    SetAutoRepairDefault {
+        enabled: bool,
+    },
 }
 
 /// One shift-queued order of [`SimCommand::QueueOrder`] (Milestone 44).
@@ -7074,7 +7094,9 @@ impl SimCommand {
             | Self::ToggleShermanAmmo { squad_id }
             | Self::ToggleHoldPosition { squad_id }
             | Self::CutMapWire { squad_id, .. }
-            | Self::SetSquadAttackStance { squad_id, .. } => Some(*squad_id),
+            | Self::SetSquadAttackStance { squad_id, .. }
+            | Self::SetAutoReinforce { squad_id, .. }
+            | Self::SetAutoRepair { squad_id, .. } => Some(*squad_id),
             Self::UnloadTransport { transport_id } => Some(*transport_id),
             Self::Queued(inner) => inner.squad_id(),
             Self::Produce { .. }
@@ -7120,7 +7142,9 @@ impl SimCommand {
             | Self::AttackFieldDefense { .. }
             | Self::SetRetailLoadout { .. }
             | Self::UpgradeMortarPit { .. }
-            | Self::SetAttackStance { .. } => None,
+            | Self::SetAttackStance { .. }
+            | Self::SetAutoReinforceDefault { .. }
+            | Self::SetAutoRepairDefault { .. } => None,
         }
     }
 

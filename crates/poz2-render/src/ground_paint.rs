@@ -6,14 +6,13 @@
 //! on top of each other, and the foot of every structure in it has to show the same ground,
 //! so here they are painted into one picture ([`picture`]).
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 use poz2_art::stamp::{self, STAMP_YAW, Stamp, StampSplat, StampTrack};
 use poz2_map::{CoverGrid, Heightfield, ScenarioInfo, ScenarioMap, TerrainSpline, TerrainSplinePoint};
-use poz2_vfs::{Vfs, normalize_vfs_path};
+use poz2_vfs::{ByteCache, Vfs, normalize_vfs_path};
 
 use crate::terrain::{self, TerrainMipKind};
 
@@ -156,21 +155,25 @@ impl Piece {
     }
 }
 
-/// The pictures that paint is made of, each read once.
+/// Most that the pictures on a [`Shelf`] take. One of 2048 texels with its bumps has 43 MB. What
+/// is pushed out is read again when it is needed.
+const SHELF_BYTES: usize = 128 << 20;
+
+/// The pictures that paint is made of, the ones last used at hand.
 pub(crate) struct Shelf {
     vfs: Option<Arc<Vfs>>,
-    tiles: Mutex<HashMap<String, Arc<Tile>>>,
+    tiles: Mutex<ByteCache<String, Tile>>,
 }
 
 impl Shelf {
     pub fn new(vfs: Arc<Vfs>) -> Self {
-        Self { vfs: Some(vfs), tiles: Mutex::default() }
+        Self { vfs: Some(vfs), tiles: Mutex::new(ByteCache::new(SHELF_BYTES)) }
     }
 
     fn tile(&self, texture: &str) -> Option<Arc<Tile>> {
         let stem = normalize_vfs_path(texture);
         if let Some(tile) = self.tiles.lock().ok()?.get(&stem) {
-            return Some(tile.clone());
+            return Some(tile);
         }
         // Two painters may read the same one at the same time, which does no harm.
         let read = terrain::load_splat_pixels(self.vfs.as_ref()?, &stem);
@@ -182,7 +185,7 @@ impl Shelf {
         if tile.colour.is_empty() {
             return None;
         }
-        self.tiles.lock().ok()?.insert(stem, tile.clone());
+        self.tiles.lock().ok()?.insert(stem, tile.clone(), tile.bytes());
         Some(tile)
     }
 }
@@ -194,6 +197,12 @@ struct Tile {
     bumps: Vec<Level>,
     /// Its own alpha says where it ends.
     has_edge: bool,
+}
+
+impl Tile {
+    fn bytes(&self) -> usize {
+        self.colour.iter().chain(&self.bumps).map(|level| level.rgba.len()).sum()
+    }
 }
 
 struct Level {
@@ -636,8 +645,29 @@ pub(crate) mod tests {
                 bumps: levels(&bumps.unwrap_or_default(), t.1, t.2, TerrainMipKind::Normal),
             }
         };
-        let tiles = own.iter().map(|t| (normalize_vfs_path(t.0), Arc::new(tile(t)))).collect();
+        let mut tiles = ByteCache::new(usize::MAX);
+        for t in own {
+            let tile = tile(t);
+            let bytes = tile.bytes();
+            tiles.insert(normalize_vfs_path(t.0), Arc::new(tile), bytes);
+        }
         Shelf { vfs: None, tiles: Mutex::new(tiles) }
+    }
+
+    /// A map with more paint than fits: the shelf stays under its cap, and what it let go of
+    /// is only read again.
+    #[test]
+    fn a_full_shelf_lets_go_of_what_was_not_used_for_longest() {
+        let own = [Own("a", 8, 8, |_, _| [1; 4], None), Own("b", 8, 8, |_, _| [2; 4], None), Own("c", 8, 8, |_, _| [3; 4], None)];
+        let all = shelf(&own);
+        let one = all.tile("a").expect("it is there").bytes();
+        assert_eq!(one, 4 * (64 + 16 + 4 + 1), "every size counts");
+        let few = Shelf { vfs: None, tiles: Mutex::new(ByteCache::new(2 * one)) };
+        for name in ["a", "b", "c"] {
+            few.tiles.lock().unwrap().insert(name.into(), all.tile(name).unwrap(), one);
+        }
+        assert!(few.tile("a").is_none() && few.tile("b").is_some() && few.tile("c").is_some());
+        assert!(few.tiles.lock().unwrap().held() <= 2 * one);
     }
 
     fn splat(texture: &str, at: [f32; 2], size: [f32; 2], turn: f32, order: u32) -> StampSplat {

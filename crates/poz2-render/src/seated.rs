@@ -48,18 +48,23 @@ pub struct SeatedPlugin;
 impl Plugin for SeatedPlugin {
     fn build(&self, app: &mut App) {
         // No prepass (no camera runs one); a sandbag wall casts its shadow to the ground.
-        app.add_plugins(MaterialPlugin::<SeatedMaterial> { prepass_enabled: false, ..default() })
-            .init_resource::<SkirtMeshes>()
-            .init_resource::<PaintPatches>()
-            .init_resource::<Ground>()
-            .add_systems(
-                PostUpdate,
-                (
-                    (take_ground, seat_parts).chain().before(TransformSystem::TransformPropagate),
-                    dress_skirts.after(TransformSystem::TransformPropagate),
-                ),
-            );
+        app.add_plugins(MaterialPlugin::<SeatedMaterial> { prepass_enabled: false, ..default() });
+        hang_skirts(app);
     }
+}
+
+/// The plugin without what draws the skirts.
+pub(crate) fn hang_skirts(app: &mut App) {
+    app.init_resource::<SkirtMeshes>()
+        .init_resource::<PaintPatches>()
+        .init_resource::<Ground>()
+        .add_systems(
+            PostUpdate,
+            (
+                (take_ground, seat_parts).chain().before(TransformSystem::TransformPropagate),
+                dress_skirts.after(TransformSystem::TransformPropagate),
+            ),
+        );
 }
 
 /// The structure's own [`StandardMaterial`] going over into the ground of the map.
@@ -166,7 +171,7 @@ impl PaintPatches {
 
 /// The ground of the map being played, as the skirts wear it.
 #[derive(Resource, Default)]
-struct Ground {
+pub(crate) struct Ground {
     /// The terrain's layers, its vertex shade and where that lies. `None` on a map without
     /// ground layers: skirts then wear the structure's own surface.
     layers: Option<(Coh2TerrainExt, Handle<Image>, Vec4)>,
@@ -385,7 +390,7 @@ pub(crate) fn seat_parts(
 }
 
 /// Gives every new or changed skirt the ground it stands on.
-fn dress_skirts(
+pub(crate) fn dress_skirts(
     mut commands: Commands,
     mut skirts: Query<(Entity, &mut Skirt, &GlobalTransform)>,
     patches: Res<PaintPatches>,
@@ -631,17 +636,8 @@ pub(crate) mod tests {
             .init_asset::<Image>()
             .init_asset::<Shader>()
             .init_asset::<StandardMaterial>()
-            .init_asset::<SeatedMaterial>()
-            .init_resource::<SkirtMeshes>()
-            .init_resource::<PaintPatches>()
-            .init_resource::<Ground>()
-            .add_systems(
-                PostUpdate,
-                (
-                    (take_ground, seat_parts).chain().before(TransformSystem::TransformPropagate),
-                    dress_skirts.after(TransformSystem::TransformPropagate),
-                ),
-            );
+            .init_asset::<SeatedMaterial>();
+        hang_skirts(&mut app);
         let world = app.world_mut();
         let [part_mesh, skirt, plain_mesh] = [0; 3].map(|_| world.resource_mut::<Assets<Mesh>>().add(skirt_mesh(bank())));
         world.resource_mut::<SkirtMeshes>().0.insert(part_mesh.id(), skirt.clone());

@@ -75,6 +75,9 @@ mod m85_recon;
 mod m85_rounds;
 mod m85_walk;
 mod m75b;
+mod qol;
+#[cfg(test)]
+mod qol_tests;
 mod m87_fx;
 mod m87_points;
 mod m87_rubble;
@@ -118,11 +121,13 @@ mod seated;
 mod ground_paint;
 mod ground_stamps;
 mod ground_tiles;
+mod memory_budget;
 mod mesh_memory;
 mod setup_screen;
 mod sky_ibl;
 mod structure_looks;
 mod terrain;
+mod texture_upload;
 mod ui_park;
 mod units;
 mod updater;
@@ -2726,8 +2731,11 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
         t_splat.elapsed().as_millis()
     );
 
+    memory_budget::note("the ground was read");
     let preloaded_props = PreloadedMapProps::load_for_scene(&vfs, &map);
+    memory_budget::note("the map's props were read");
     let preloaded_units = PreloadedUnitArt::load(&vfs);
+    memory_budget::note("the armies were read");
     slog!(
         "Loaded {} ({:.0}m x {:.0}m, heightfield {}x{}, {} prop blueprints / {} prop textures, {} unit models)",
         map.vfs_base,
@@ -2770,6 +2778,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
         "Loaded {} real CoH2 .smf audio clips (weapons, explosions, music & faction speech).",
         preloaded_audio.clip_count
     );
+    memory_budget::note("the sounds were read");
     let anim_bank = SoldierAnimBank::load_from_vfs(&vfs);
     slog!(
         "Loaded {} real CoH2 .rga skeletal animation clips (run, crouch, aim, fire, shovel, vault).",
@@ -2944,6 +2953,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     // (PT Sans, PT Serif Bold, Special Elite), then the loose Trebuchet MS, then a system font.
     let faces = m71_typography::RetailFaces::from_vfs(&vfs);
     let hud_style = m70_hud::HudStylePlugin::with_faces(&faces, &vfs);
+    memory_budget::note("the match and its icons were read");
     let typography = m71_typography::TypographyPlugin { typewriter: faces.typewriter };
     let ui_font = match faces.body {
         Some(bytes) => m68_lane_c::UiFontChoice { bytes: Some(bytes), source: m68_lane_c::UiFontSource::Retail },
@@ -2980,6 +2990,8 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
             }),
     )
     .add_plugins(mesh_memory::MeshMemoryPlugin)
+    // What a match draws goes to the card as it is read, and what the load leaves over goes back.
+    .add_plugins((texture_upload::TextureUploadPlugin, memory_budget::MemoryBudgetPlugin))
     .add_plugins(Coh2TerrainPlugin)
     // M85: the ground is drawn in tiles, so a shell redraws only where it landed.
     .add_plugins(ground_tiles::GroundTilesPlugin)
@@ -3406,6 +3418,18 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
                 .before(handle_player_rts_input),
             m75b::sync_attack_stance_option.after(sync_auto_vault_option),
             m75b::sync_smoke_throw_visuals.after(sync_fire_grenades_and_drops),
+        ),
+    );
+    // Modern QoL: the helper defaults and client options, the tags of the helpers on the
+    // command card and roster, and the unit bar's place.
+    app.add_systems(
+        Update,
+        (
+            qol::mirror_client_options,
+            qol::sync_helper_defaults.after(sync_auto_vault_option),
+            (qol::spawn_helper_tags, qol::update_helper_tags, qol::place_unit_bar)
+                .chain()
+                .after(sync_top_right_roster),
         ),
     );
     // Milestone 42b + 43b: walking medics, crash wreckage, brace and rally markers,
@@ -3873,7 +3897,7 @@ fn setup_scene(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     (mut terrain_mats, mut wall_mats): (ResMut<Assets<Coh2TerrainMaterial>>, ResMut<Assets<house_walls::HouseWallMaterial>>),
-    mut images: ResMut<Assets<Image>>,
+    (mut images, upload): (ResMut<Assets<Image>>, texture_upload::TextureUpload),
     mut inv_bindposes: ResMut<Assets<SkinnedMeshInverseBindposes>>,
     mut audio_sources: ResMut<Assets<AudioSource>>,
 ) {
@@ -3912,7 +3936,7 @@ fn setup_scene(
     // the PBR arrays move into the terrain material.
     commands.insert_resource(MapSurface::build(map, pbr_data.as_ref()));
     if let Some(pbr) = pbr_data {
-        let pbr_mat = terrain_mats.add(create_terrain_pbr_material(pbr, &mut images));
+        let pbr_mat = terrain_mats.add(create_terrain_pbr_material(pbr, &mut upload.to_card(&mut images)));
         commands.spawn((
             Mesh3d(terrain_mesh),
             MeshMaterial3d(pbr_mat),
@@ -3938,7 +3962,7 @@ fn setup_scene(
             overlays,
             &mut meshes,
             &mut materials,
-            &mut images,
+            &mut upload.to_card(&mut images),
         );
         for ent in overlay_ents {
             commands.entity(ent).insert(MapScopedEntity);
@@ -3985,8 +4009,9 @@ fn setup_scene(
         &mut meshes,
         &mut materials,
         &mut wall_mats,
-        &mut images,
+        &mut upload.to_card(&mut images),
     );
+    memory_budget::note("the map's props");
     println!("Spawned {spawned_count} real CoH2 3D world objects across {bp_count} blueprints.");
 
     // 1c. Upload real CoH2 infantry & tank .rgm models (with GPU skeletal skinning for infantry)
@@ -3994,9 +4019,10 @@ fn setup_scene(
         &mut preloaded_units,
         &mut meshes,
         &mut materials,
-        &mut images,
+        &mut upload.to_card(&mut images),
         &mut inv_bindposes,
     );
+    memory_budget::note("the armies");
     commands.insert_resource(seated::SkirtMeshes(std::mem::take(&mut unit_lib.skirts)));
     println!(
         "Uploaded {} real CoH2 army 3D unit models ({} GPU-skinned infantry skeletons, {} faction rifles).",
@@ -4544,6 +4570,7 @@ fn setup_scene(
     let mut postgame = PostgameState::default();
     spawn_postgame_ui(&mut commands, &mut images, &mut postgame, &ui_icons);
 
+    memory_budget::note("the interface");
     let audio_bank = AudioBank::upload(&mut preloaded_audio, &mut audio_sources);
     audio_bank.spawn_music(&mut commands);
 
@@ -6093,6 +6120,7 @@ struct MapReloadAssets<'w> {
     terrain_mats: ResMut<'w, Assets<Coh2TerrainMaterial>>,
     wall_mats: ResMut<'w, Assets<house_walls::HouseWallMaterial>>,
     images: ResMut<'w, Assets<Image>>,
+    upload: texture_upload::TextureUpload<'w>,
     borders: ResMut<'w, TerritoryBorders>,
     tmats: ResMut<'w, TerrainMaterials>,
     mm: ResMut<'w, MinimapState>,
@@ -6301,7 +6329,7 @@ fn sync_lobby_launch_and_chat(
     if let Some(pbr) = pbr_terrain {
         let pbr_mat = reload
             .terrain_mats
-            .add(create_terrain_pbr_material(pbr, &mut reload.images));
+            .add(create_terrain_pbr_material(pbr, &mut reload.upload.to_card(&mut reload.images)));
         commands.spawn((
             Mesh3d(terrain_mesh),
             MeshMaterial3d(pbr_mat),
@@ -6326,7 +6354,7 @@ fn sync_lobby_launch_and_chat(
         terrain_overlays,
         &mut reload.meshes,
         &mut reload.materials,
-        &mut reload.images,
+        &mut reload.upload.to_card(&mut reload.images),
     );
     for ent in overlay_ents {
         commands.entity(ent).insert(MapScopedEntity);
@@ -6368,7 +6396,7 @@ fn sync_lobby_launch_and_chat(
         &mut reload.meshes,
         &mut reload.materials,
         &mut reload.wall_mats,
-        &mut reload.images,
+        &mut reload.upload.to_card(&mut reload.images),
     );
 
     reload.borders.segments = new_map
@@ -28540,9 +28568,8 @@ fn sync_ice_sheet_mesh(
         }
         let rebuilt =
             terrain::rebuild_ice_sheet_mesh(&sheet.layout, |wx, wz| world.ice_state_at(wx, wz));
-        if let Some(slot) = meshes.get_mut(&mesh.0) {
-            *slot = rebuilt;
-        }
+        // Only the graphics card has the old one.
+        meshes.insert(&mesh.0, rebuilt);
         sheet.ice_signature = signature;
     }
 }

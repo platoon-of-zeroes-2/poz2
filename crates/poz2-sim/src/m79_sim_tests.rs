@@ -731,7 +731,7 @@ fn m79_ai_keeps_indirect_fire_behind_the_front() {
         ticks_since_seen: 0,
         garrisoned: false,
     });
-    let (ax, az) = crate::ai::indirect_anchor(&obs, 10.0, 0.0);
+    let (ax, az) = crate::ai::indirect_anchor(&obs, 10.0, 0.0, crate::ai::INDIRECT_MIN_ENEMY_GAP_M);
     assert!(
         dist_sq(ax, az, 20.0, 0.0) >= (crate::ai::INDIRECT_MIN_ENEMY_GAP_M - 0.5).powi(2),
         "anchor ({ax:.1}, {az:.1}) too close to the enemy"

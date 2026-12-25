@@ -148,7 +148,11 @@ pub use m44::{
 pub use m47::{M47State, ModelOrigin};
 mod formation;
 mod movement_rules;
+mod okw_scouting;
+#[cfg(test)]
+mod okw_scouting_tests;
 mod okw_vehicles;
+pub mod qol;
 mod worksite;
 pub use formation::{
     COVER_HUG_GAP_M, COVER_LINE_SPACING_M, COVER_SECOND_RANK_M, FIELD_SANDBAG_HALF_DEPTH_M,
@@ -166,6 +170,7 @@ pub use movement_rules::{
     HQ_SECTOR_FALLBACK_RADIUS_M, LIGHT_VEHICLE_LANE_HALF_WIDTH_M, LIGHT_VEHICLE_SIDESTEP_MIN_SPEED,
     LIGHT_VEHICLE_SIDESTEP_SPEED, RETREAT_STUCK_PROGRESS_M, RETREAT_STUCK_SECS, fan_out_slot,
 };
+pub use okw_scouting::{KUBELWAGEN_CONTACT_RADIUS_M, KUBELWAGEN_DETECTION_VET, MinimapContact, RAK_CAMO};
 pub use okw_vehicles::{
     KUBELWAGEN_BASE_DETECTION_M, KUBELWAGEN_CAPTURE_RATE, KUBELWAGEN_DETECTION_BONUS_M,
     LUCHS_CAMO_OUT_OF_COMBAT_SECS, OKW_TOGGLE_SPEED_MULT,
@@ -213,6 +218,7 @@ pub mod doctrine_table;
 pub mod pathing;
 pub mod protocol;
 pub mod stats;
+pub mod tactical_lab;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
@@ -3016,6 +3022,9 @@ pub struct SimWorld {
     /// Milestone 86 lane 4: squads coming out of a house.
     #[serde(default)]
     pub m86: m86::M86State,
+    /// Auto-Reinforce and Auto-Repair: which players and squads use them.
+    #[serde(default)]
+    pub qol: qol::QolState,
     /// Milestone 53 (BUG-087): the rounds each squad-weapon shot of [`Self::last_shots`]
     /// stands for this tick, and whether it is a follow-up of a burst already running.
     /// Cleared each tick.
@@ -3308,6 +3317,7 @@ impl SimWorld {
             m84: m84::M84State::default(),
             m85: m85_indirect::M85State::default(),
             m86: m86::M86State::default(),
+            qol: qol::QolState::default(),
             m71: m71::M71State::default(),
             last_burst_rounds: Vec::new(),
             fortified_defenses: BTreeSet::new(),
@@ -6772,6 +6782,15 @@ impl SimWorld {
                     target_squad_id,
                 } => {
                     self.order_repair_vehicle(player_id, squad_id, target_squad_id);
+                    if self.squads.get(&squad_id).is_some_and(|s| s.owner == player_id) {
+                        self.qol_note_manual_repair(squad_id);
+                    }
+                }
+                SimCommand::SetAutoReinforce { .. }
+                | SimCommand::SetAutoReinforceDefault { .. }
+                | SimCommand::SetAutoRepair { .. }
+                | SimCommand::SetAutoRepairDefault { .. } => {
+                    self.qol_apply_command(player_id, cmd);
                 }
                 SimCommand::UpgradeBunker {
                     defense_id,
@@ -10323,6 +10342,7 @@ impl SimWorld {
         self.step_economy();
         self.step_doctrine();
         self.step_production_queues();
+        self.step_qol_helpers();
         self.step_reinforcements();
         self.step_field_medics();
         self.step_squad_upgrades();
@@ -10392,6 +10412,7 @@ impl SimWorld {
         self.step_capture_points();
         self.step_stealth();
         self.step_ambush_camo();
+        self.step_rak_nets();
         let carriers: BTreeMap<SquadId, u32> = self
             .squads
             .values()
@@ -10709,6 +10730,9 @@ impl SimWorld {
             mix_u64(&mut h, word);
         }
         for word in self.m75_hash_words() {
+            mix_u64(&mut h, word);
+        }
+        for word in self.qol_hash_words() {
             mix_u64(&mut h, word);
         }
         h
@@ -12700,6 +12724,10 @@ impl SimWorld {
                     speed_mult *= 0.78;
                 }
                 speed_mult *= sq.okw_toggle_speed_mult();
+                if sq.stealthed && m75::is_raketenwerfer(sq) {
+                    // `rakten_camouflage_mp`: no gun moves under its net.
+                    speed_mult = 0.0;
+                }
                 // Milestone 49: a medium crusher slows after running a soldier over.
                 speed_mult *= m49::crush_speed_mult(&self.m49.crush_slow, sq.id);
                 // Milestone 50: white phosphorus slows the soldiers in its burn.
@@ -15376,7 +15404,11 @@ impl SimWorld {
             };
             // Ambush camouflage: the first volley out of hiding opens the ambush window.
             self.note_ambush_shot(attacker_id);
-            let (ambush_acc, ambush_dmg) = self.ambush_strike_mults(attacker_id);
+            let (ambush_acc, mut ambush_dmg) = self.ambush_strike_mults(attacker_id);
+            let rak_strike = self.rak_first_strike(&attacker);
+            if rak_strike {
+                ambush_dmg *= okw_scouting::RAK_STRIKE_DAMAGE_MULT;
+            }
             // Retail `camouflage_ext` revert with its escalation (Milestone 50).
             let camo_revert_ticks = self.m50_camo_break_ticks(attacker_id);
             // Milestone 52: the soldiers whose own clocks are up fire this tick, each with
@@ -15420,6 +15452,7 @@ impl SimWorld {
                 a_mut.firing_reveal_ticks = FIRING_REVEAL_TICKS;
                 if is_sniper
                     || is_commando_squad(a_mut)
+                    || m75::is_raketenwerfer(a_mut)
                     || (a_mut.role.is_vehicle() && (a_mut.is_luchs() || a_mut.is_kubelwagen()))
                 {
                     // Firing breaks camouflage for the retail `revert_time` (snipers 6 s,
@@ -15624,7 +15657,12 @@ impl SimWorld {
             let pen = attacker.weapon.interp_penetration(dist)
                 * a_vet.penetration_mult
                 * ambush_bonus
-                * tank_pen;
+                * tank_pen
+                + if rak_strike {
+                    okw_scouting::RAK_STRIKE_PENETRATION
+                } else {
+                    0.0
+                };
             // Vehicles use the retail 180° rear half-space. `dot >= 0` is front armor.
             // Milestone 74 (BUG-398): the role says what is a vehicle, never its armor: a
             // Kübelwagen's plate is 3.0 in front and 1.9 behind, thinner than 10.
@@ -37464,6 +37502,7 @@ pub mod ai_m85;
 pub mod ai_ladder;
 pub(crate) mod ai_meta;
 pub(crate) mod ai_ladder_tactics;
+mod ai_okw;
 pub mod m80;
 pub mod m82;
 pub mod m80_bases;
@@ -37482,6 +37521,8 @@ mod m81_sim_tests;
 mod m82_sim_tests;
 #[cfg(test)]
 mod m83_sim_tests;
+#[cfg(test)]
+mod qol_tests;
 pub mod m84;
 #[cfg(test)]
 mod m84_sim_tests;

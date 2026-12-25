@@ -3340,7 +3340,8 @@ const ENEMY_VEHICLE_HIT_RADIUS: f32 = 4.5;
 const BUILDING_HIT_RADIUS: f32 = 6.5;
 /// `dot(to_dest, forward) < -0.35` is just past ~110° off the hull's nose.
 const REVERSE_BEHIND_DOT: f32 = -0.35;
-const REVERSE_MAX_DISTANCE: f32 = 24.0;
+/// How far behind a vehicle a move order still backs it up (m).
+const REVERSE_MAX_DISTANCE: f32 = 18.0;
 /// Chest height added on top of the terrain so the click ray meets the soldier, not the dirt.
 const MODEL_AIM_HEIGHT: f32 = 1.2;
 
@@ -3851,8 +3852,9 @@ fn ground_move_command(
     to_x: f32,
     to_z: f32,
     facing: Option<f32>,
+    smart_reverse: bool,
 ) -> SimCommand {
-    if can_reverse(role) && vehicle_should_reverse(facing_yaw, from_x, from_z, to_x, to_z) {
+    if smart_reverse && can_reverse(role) && vehicle_should_reverse(facing_yaw, from_x, from_z, to_x, to_z) {
         SimCommand::ReverseMove {
             squad_id,
             x: to_x,
@@ -3992,7 +3994,17 @@ fn ground_move_for_squad(
     // A formation spread near the edge never sends a squad off the playable map.
     let (x, z) = clamp_order_target(&sim.world, x, z);
     match sim.world.squads.get(&squad_id) {
-        Some(sq) => ground_move_command(squad_id, sq.role, sq.facing_yaw, sq.x, sq.z, x, z, facing),
+        Some(sq) => ground_move_command(
+            squad_id,
+            sq.role,
+            sq.facing_yaw,
+            sq.x,
+            sq.z,
+            x,
+            z,
+            facing,
+            crate::qol::smart_reverse(),
+        ),
         None => SimCommand::Move {
             squad_id,
             x,
@@ -5697,6 +5709,10 @@ pub fn handle_player_rts_input(
     // Primary unit order hotkeys (mappable via KeybindConfig!).
     // One press runs one order. A shared chord must not also queue a second ability,
     // and the command card's production keys (Q/W/E/R/A/…) stay in the GUI click path.
+    // With an occupied house or fighting position selected, Retreat is for the squad inside.
+    if !replay_active && keybinds.just_pressed(KeyAction::Retreat, &keys) {
+        crate::qol::take_command_of_garrison(&sim.world, local_pid, &mut ctrl);
+    }
     if !ctrl.selected.is_empty() && !replay_active {
         let mut hotkey_used = false;
         if !hotkey_used && keybinds.just_pressed(KeyAction::AttackMove, &keys) {
@@ -6705,6 +6721,12 @@ pub fn handle_player_rts_input(
             ctrl.arm_building_rally = false;
             issue_building_rally(&mut sim, &mut ctrl, &mut sfx, cmd);
         }
+
+    // With an occupied house or fighting position selected, a right click orders the squad
+    // inside: out to that point, or whatever else the click means for a selected squad.
+    if mouse.just_pressed(MouseButton::Right) && !replay_active && world_hit.is_some() {
+        crate::qol::take_command_of_garrison(&sim.world, local_pid, &mut ctrl);
+    }
 
     // Right-click (and Right-Click-Drag for exact directional facing & cover positioning!)
     if mouse.just_pressed(MouseButton::Right) && rmb_orders_allowed(&ctrl) && !replay_active
@@ -8307,6 +8329,16 @@ mod tests {
         assert!(!vehicle_should_reverse(0.0, 0.0, 0.0, 0.0, -25.0));
         assert!(!vehicle_should_reverse(0.0, 0.0, 0.0, 0.0, 10.0));
         assert!(!can_reverse(SquadRole::LineInfantry));
+    }
+
+    #[test]
+    fn the_short_reverse_ends_at_18_metres_and_can_be_turned_off() {
+        let order = |back: f32, smart: bool| {
+            ground_move_command(3, SquadRole::LightTank, 0.0, 0.0, 0.0, 0.0, -back, None, smart)
+        };
+        assert!(matches!(order(17.0, true), SimCommand::ReverseMove { squad_id: 3, .. }));
+        assert!(matches!(order(19.0, true), SimCommand::Move { .. }), "a long way back: it turns");
+        assert!(matches!(order(17.0, false), SimCommand::Move { .. }), "option off: always turns");
     }
 
     fn flat_map() -> poz2_sim::SimWorld {

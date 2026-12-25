@@ -9,7 +9,7 @@
 //!
 //! They hold nothing but catalog numbers of commanders, build orders and weights.
 
-use super::ai_ladder::{RosterSeat, dice, strategies_for};
+use super::ai_ladder::{RosterSeat, SEC, dice, strategies_for};
 use crate::ai::ai_elite::Strategy;
 use crate::{Faction, PlayerId, PlayerObservation, SquadRole, TeamId};
 
@@ -193,7 +193,9 @@ pub(crate) fn beginners_commanders(obs: &PlayerObservation, army: Faction) -> Ve
 
 /// How often a strategy is picked, by game size: `[1v1, 2v2, 3v3, 4v4]`. One with 0 is not
 /// played there. In big games the retail armies end on tank destroyers and rocket artillery,
-/// in small ones on whatever takes ground early.
+/// in small ones on whatever takes ground early. The AI does worst with the Raketenwerfer and
+/// flak half-track on nine of ten maps from two against two up (33 points four against four, the
+/// Walking Stuka 40), so it plays them seldom.
 static LEAN: [(&str, [u32; 4]); 20] = [
     ("sov-sniper-maxim-t70", [2, 2, 2, 2]),
     ("sov-penal-scoutcar-t34", [0, 1, 1, 1]),
@@ -204,8 +206,8 @@ static LEAN: [(&str, [u32; 4]); 20] = [
     ("ost-pgren-ostwind-brummbar", [2, 2, 2, 2]),
     ("ost-bunker-control-heavy", [2, 2, 2, 2]),
     ("okw-volks-kubel-luchs", [2, 2, 2, 2]),
-    ("okw-raketen-flak-jagdpanzer", [1, 2, 3, 3]),
-    ("okw-obers-stuka-grind", [3, 3, 3, 3]),
+    ("okw-raketen-flak-jagdpanzer", [1, 1, 1, 1]),
+    ("okw-obers-stuka-grind", [3, 3, 4, 4]),
     ("okw-volks-flank-schwerer", [3, 3, 2, 2]),
     ("usf-rifles-lieutenant-stuart", [3, 3, 2, 2]),
     ("usf-captain-at-scott-jackson", [3, 3, 3, 3]),
@@ -320,6 +322,7 @@ pub(crate) fn matchup(
     obs: &PlayerObservation,
     army: Faction,
     wish: Option<Wish>,
+    kubel: bool,
 ) -> Vec<(SquadRole, bool)> {
     let have = |role: SquadRole| {
         obs.own_squads.iter().filter(|s| s.role == role).count()
@@ -333,6 +336,16 @@ pub(crate) fn matchup(
         .filter(|(role, after, many)| line >= *after && have(*role) < *many)
         .map(|w| (w.0, true))
         .collect();
+    // Two in three Oberkommando West players open two against two with a Kubelwagen, every
+    // second one in the bigger games. The AI lost with one that came before the third squad
+    // (score 37 against 43 two against two), and is as strong with one after it as with none.
+    // One that comes too late has no time to earn its first rank.
+    let car = SquadRole::ScoutVehicle;
+    let team = Size::of(&obs.m85.m86.roster) > Size::Duel;
+    let early = obs.tick < 420 * SEC && line >= 3;
+    if kubel && army == Faction::Okw && team && early && have(car) < 1 {
+        out.insert(0, (car, true));
+    }
     let rockets = SquadRole::RocketArtillery;
     // The Calliope and the Land Mattress come with a commander, not out of a building.
     let trains = matches!(army, Faction::Soviet | Faction::Wehrmacht | Faction::Okw);
@@ -440,14 +453,14 @@ mod tests {
         let vs = |foe: Faction| {
             let mut obs = view(&[Faction::Wehrmacht], &[foe], 0);
             obs.queued_roles = vec![SquadRole::LineInfantry; 4];
-            matchup(&obs, Faction::Wehrmacht, None)[0]
+            matchup(&obs, Faction::Wehrmacht, None, false)[0]
         };
         assert_eq!(vs(Faction::British), (SquadRole::Sniper, true));
         assert_eq!(vs(Faction::Soviet), (SquadRole::Mortar, true));
 
         let mut us = view(&[Faction::UsForces], &[Faction::Okw], 0);
         us.queued_roles = vec![SquadRole::LineInfantry; 2];
-        let us_wants = |us: &PlayerObservation, wish| matchup(us, Faction::UsForces, wish);
+        let us_wants = |us: &PlayerObservation, wish| matchup(us, Faction::UsForces, wish, false);
         assert_eq!(us_wants(&us, None), [(SquadRole::Mortar, true)]);
         let wish = Some((SquadRole::MachineGun, 1, 2));
         assert_eq!(us_wants(&us, wish), [(SquadRole::MachineGun, true)]);
@@ -455,13 +468,17 @@ mod tests {
         assert_eq!(us_wants(&us, None), [], "one is enough");
 
         let mut obs = view(&[Faction::Soviet; 4], &[Faction::Okw; 4], 0);
-        assert_eq!(matchup(&obs, Faction::Soviet, None), [], "no tank yet");
+        assert_eq!(
+            matchup(&obs, Faction::Soviet, None, false),
+            [],
+            "no tank yet"
+        );
         obs.queued_roles.push(SquadRole::LightTank);
-        let late = matchup(&obs, Faction::Soviet, None);
+        let late = matchup(&obs, Faction::Soviet, None, false);
         assert_eq!(late, [(SquadRole::RocketArtillery, false)]);
         // The Calliope comes with a commander, never out of the Motor Pool.
         obs.queued_roles.push(SquadRole::Mortar);
-        assert_eq!(matchup(&obs, Faction::UsForces, None), []);
+        assert_eq!(matchup(&obs, Faction::UsForces, None, false), []);
     }
 
     #[test]

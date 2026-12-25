@@ -571,6 +571,7 @@ impl PlayerController for TacticalAiController {
         };
         self.own_cutoff = own_cutoff_target(obs, &self.lanes);
         self.m86.survey(obs);
+        self.m85.dots = self.m86.settled_dots();
         self.m85.gone = self.m86.gone_home();
         self.m85.clock = self.m86.clock(obs);
         self.m85.officers = self.m86.has(crate::ai_ladder::Rule::Officers);
@@ -736,7 +737,12 @@ impl PlayerController for TacticalAiController {
                 smart_macro: skill.counter_picks,
                 extra_infantry: usize::from(skill.combined_arms),
                 matchup: if self.m86.has(crate::ai_ladder::Rule::ModeStrategy) {
-                    crate::ai_meta::matchup(bank, army, self.m86.wish)
+                    crate::ai_meta::matchup(
+                        bank,
+                        army,
+                        self.m86.wish,
+                        self.m86.has(crate::ai_ladder::Rule::KubelScout),
+                    )
                 } else {
                     Vec::new()
                 },
@@ -922,8 +928,16 @@ impl PlayerController for TacticalAiController {
 
             if sq.role == SquadRole::AtGun && sq.idle {
                 let cmd = position_at_gun(sq, obs, &self.lanes);
+                let (cmd, raid) = match self.m86.rak_post(obs, sq, &cmd) {
+                    Some(None) => continue,
+                    Some(Some(closer)) => (closer, true),
+                    None => (cmd, false),
+                };
                 if !self.m85.on_post(obs, sq, &cmd) {
                     cmds.push(cmd);
+                    if raid {
+                        self.m86.count(crate::ai_ladder::Rule::RakRaids);
+                    }
                 }
                 continue;
             }
@@ -992,7 +1006,8 @@ impl PlayerController for TacticalAiController {
         let planned = cmds.clone();
         // BUG-608 (M85): a gun with enemy infantry before it and nobody to hold them off.
         if skill.counter_picks {
-            self.m85.guns_step_back(obs, &mut cmds);
+            let deep = self.m86.has(crate::ai_ladder::Rule::GunDepth);
+            self.m85.guns_step_back(obs, &mut cmds, deep);
         }
         // Milestone 66: bare infantry keep off enemy tanks (BUG-246) and everyone walks
         // out of a seen artillery strike (BUG-241), last so no other rule turns them back.
@@ -1020,6 +1035,7 @@ impl PlayerController for TacticalAiController {
         crate::ai_m85::keep_the_way_round(&mut self.m85, obs, &mut cmds, |id| {
             dodging.contains(&id) || self.m66.evading(id)
         });
+        self.m86.nets_off(obs, &mut cmds);
         self.m85.note(obs, &cmds);
         cmds
     }
@@ -1179,7 +1195,10 @@ impl TacticalAiController {
                     let (mp, fuel) = building_cost_for_faction(faction, kind);
                     if obs.resources.manpower >= mp
                         && obs.resources.fuel >= fuel
-                        && let Some((x, z)) = structure_site_avoiding(obs, kind, &self.failed_sites)
+                        && let Some((x, z)) = self
+                            .m86
+                            .truck_site(obs, kind, &self.failed_sites)
+                            .or_else(|| structure_site_avoiding(obs, kind, &self.failed_sites))
                     {
                         cmds.push(SimCommand::BuildStructure { kind, x, z });
                     }
@@ -1500,9 +1519,11 @@ impl TacticalAiController {
         let (ax, az) = approach_dir(obs, pt.x, pt.z);
         // BUG-454 (M79): indirect fire holds well behind the point it covers, MGs 12 m.
         let indirect = matches!(sq.role, SquadRole::Mortar | SquadRole::RocketArtillery);
-        let back = if indirect { INDIRECT_STANDOFF_M } else { 12.0 };
+        let (behind, gap) = (self.m86.gun_depth(obs, sq))
+            .unwrap_or((INDIRECT_STANDOFF_M, INDIRECT_MIN_ENEMY_GAP_M));
+        let back = if indirect { behind } else { 12.0 };
         let (anchor_x, anchor_z) = if indirect {
-            indirect_anchor(obs, pt.x - ax * back, pt.z - az * back)
+            indirect_anchor(obs, pt.x - ax * back, pt.z - az * back, gap)
         } else {
             (pt.x - ax * back, pt.z - az * back)
         };
@@ -2966,7 +2987,10 @@ impl TacticalAiController {
                 .then(a.id.cmp(&b.id))
         });
         let lost = p.owner_team != Some(obs.team);
-        for sq in free.into_iter().take(CUTOFF_HOLDERS.saturating_sub(holding)) {
+        for sq in free
+            .into_iter()
+            .take(CUTOFF_HOLDERS.saturating_sub(holding))
+        {
             cmds.push(if lost {
                 SimCommand::Capture {
                     squad_id: sq.id,
@@ -3263,7 +3287,11 @@ fn count_role(obs: &PlayerObservation, role: SquadRole) -> usize {
     obs.own_squads.iter().filter(|s| s.role == role).count()
 }
 
-pub(crate) fn should_retreat(sq: &crate::ObservedSquad, obs: &PlayerObservation, preserve: bool) -> bool {
+pub(crate) fn should_retreat(
+    sq: &crate::ObservedSquad,
+    obs: &PlayerObservation,
+    preserve: bool,
+) -> bool {
     if sq.role.is_vehicle() {
         return false;
     }
@@ -3633,7 +3661,10 @@ pub const INDIRECT_MIN_ENEMY_GAP_M: f32 = 45.0;
 
 /// BUG-454: a walking HMG with an enemy infantry squad inside [`HMG_CONTACT_SETUP_M`] stops
 /// where it is and sets up facing it, instead of walking on into them.
-pub(crate) fn hmg_setup_on_contact(sq: &crate::ObservedSquad, obs: &PlayerObservation) -> Option<SimCommand> {
+pub(crate) fn hmg_setup_on_contact(
+    sq: &crate::ObservedSquad,
+    obs: &PlayerObservation,
+) -> Option<SimCommand> {
     if sq.role != SquadRole::MachineGun || sq.idle || sq.retreating || sq.garrisoned {
         return None;
     }
@@ -3659,14 +3690,14 @@ pub(crate) fn hmg_setup_on_contact(sq: &crate::ObservedSquad, obs: &PlayerObserv
 }
 
 /// BUG-454: pull an indirect-fire anchor back toward the HQ until it is at least
-/// [`INDIRECT_MIN_ENEMY_GAP_M`] from every enemy seen lately.
-pub(crate) fn indirect_anchor(obs: &PlayerObservation, x: f32, z: f32) -> (f32, f32) {
+/// `gap` ([`INDIRECT_MIN_ENEMY_GAP_M`]) from every enemy seen lately.
+pub(crate) fn indirect_anchor(obs: &PlayerObservation, x: f32, z: f32, gap: f32) -> (f32, f32) {
     let (mut x, mut z) = (x, z);
     for _ in 0..8 {
-        let close = obs.enemies.iter().any(|e| {
-            e.ticks_since_seen <= 80
-                && dist_sq(x, z, e.x, e.z) < INDIRECT_MIN_ENEMY_GAP_M * INDIRECT_MIN_ENEMY_GAP_M
-        });
+        let close = obs
+            .enemies
+            .iter()
+            .any(|e| e.ticks_since_seen <= 80 && dist_sq(x, z, e.x, e.z) < gap * gap);
         if !close {
             break;
         }
@@ -4241,10 +4272,7 @@ pub(crate) fn tech_path(faction: Faction) -> Vec<TechStep> {
             Build(B::MotorPool),
             Build(B::TankDepot),
         ],
-        Faction::British => vec![
-            Build(B::Barracks),
-            Build(B::MotorPool),
-        ],
+        Faction::British => vec![Build(B::Barracks), Build(B::MotorPool)],
     }
 }
 
@@ -4559,7 +4587,8 @@ impl TacticalAiController {
                         self.opening_rejects = 0;
                         continue;
                     }
-                    match issue_structure(obs, kind, cmds, reserved, &self.failed_sites) {
+                    match issue_structure(obs, kind, cmds, reserved, &self.failed_sites, &self.m86)
+                    {
                         StructIssue::Issued(built) if built == kind => {
                             self.arm_building_hold(obs, kind);
                             return true;
@@ -4571,7 +4600,14 @@ impl TacticalAiController {
                     if let Some(producer) = action_producer(faction, action)
                         && !obs.built_structures.contains(&producer)
                     {
-                        let _ = issue_structure(obs, producer, cmds, reserved, &self.failed_sites);
+                        let _ = issue_structure(
+                            obs,
+                            producer,
+                            cmds,
+                            reserved,
+                            &self.failed_sites,
+                            &self.m86,
+                        );
                         return true;
                     }
                     if let AiBuildAction::Upgrade(upgrade) = action
@@ -4792,6 +4828,7 @@ fn issue_structure(
     cmds: &mut Vec<SimCommand>,
     reserved: &mut Vec<u32>,
     avoid: &[(f32, f32)],
+    m86: &crate::ai_ladder::AiM86,
 ) -> StructIssue {
     let faction = obs.faction.unwrap_or(Faction::Soviet);
     let mut target = army_building(faction, kind);
@@ -4851,7 +4888,9 @@ fn issue_structure(
     if obs.resources.manpower < mp || obs.resources.fuel < fuel {
         return StructIssue::Waiting;
     }
-    let Some((x, z)) = structure_site_avoiding(obs, target, avoid) else {
+    let site = (m86.truck_site(obs, target, avoid))
+        .or_else(|| structure_site_avoiding(obs, target, avoid));
+    let Some((x, z)) = site else {
         return StructIssue::Waiting;
     };
     cmds.push(SimCommand::BuildStructure { kind: target, x, z });

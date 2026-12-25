@@ -18,6 +18,7 @@ use bevy::render::render_resource::{AsBindGroup, Extent3d, ShaderRef, TextureDim
 use poz2_art::{RgmDecalSheet, RgmModel, RgtTexture};
 
 use crate::props::{self, MipMode};
+use crate::texture_upload::{TextureStore, make_each};
 
 const HOUSE_WALL_SHADER: Handle<Shader> = Handle::weak_from_u128(0x850A_11D0_0525_4C3E_9B7F_61D2_A4E8_330C);
 const HOUSE_WALL_WGSL: &str = include_str!("house_wall.wgsl");
@@ -93,7 +94,7 @@ pub(crate) fn upload_sheets(
     models: &HashMap<String, RgmModel>,
     textures: &mut HashMap<String, RgtTexture>,
     keep: impl Fn(&str) -> bool,
-    images: &mut Assets<Image>,
+    images: &mut dyn TextureStore,
 ) -> HashMap<RgmDecalSheet, SheetImages> {
     let mut wanted: Vec<(&RgmDecalSheet, [String; 2], Option<String>)> = Vec::new();
     for sheet in models.values().flat_map(|m| m.materials.values()).filter_map(|m| m.decals.as_deref()) {
@@ -107,24 +108,17 @@ pub(crate) fn upload_sheets(
     }
     // Two sheets are up to 2048 × 4096 texels each: decode and filter them side by side.
     let shared: &HashMap<String, RgtTexture> = textures;
-    let built: Vec<_> = std::thread::scope(|scope| {
-        let jobs: Vec<_> = wanted
-            .iter()
-            .map(|(_, [dif, alp], nrm)| {
-                scope.spawn(move || {
-                    let normals = nrm.as_ref().map(|n| sheet_normals(&shared[n]));
-                    (sheet_image(&shared[dif], &shared[alp]), normals.unwrap_or_else(flat_normals))
-                })
-            })
-            .collect();
-        jobs.into_iter().map(|j| j.join().ok()).collect()
-    });
     let mut out = HashMap::new();
-    for ((sheet, _, _), built) in wanted.iter().zip(built) {
-        if let Some((Some(colour), normals)) = built {
-            out.insert((*sheet).clone(), SheetImages { sheet: images.add(colour), normals: images.add(normals) });
-        }
-    }
+    make_each(
+        wanted.iter().collect(),
+        |(sheet, [dif, alp], nrm)| {
+            let normals = nrm.as_ref().map(|n| sheet_normals(&shared[n]));
+            Some((sheet, sheet_image(&shared[dif], &shared[alp])?, normals.unwrap_or_else(flat_normals)))
+        },
+        |(sheet, colour, normals)| {
+            out.insert((*sheet).clone(), SheetImages { sheet: images.put(colour), normals: images.put(normals) });
+        },
+    );
     let used: Vec<String> = wanted.into_iter().flat_map(|(_, two, nrm)| two.into_iter().chain(nrm)).collect();
     for path in used.iter().filter(|p| !keep(p)) {
         textures.remove(path);
@@ -555,7 +549,8 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
                 assert_eq!(base.texture_descriptor.size.width, 1024);
                 let sheet = images.get(&m.extension.sheet).expect("a wall has its sheet");
                 assert!(sheet.texture_descriptor.size.width >= 2048 && sheet.texture_descriptor.mip_level_count >= 11);
-                assert!(images.get(&m.extension.normals).is_some());
+                let normals = images.get(&m.extension.normals).expect("and its relief");
+                assert!([base, sheet, normals].into_iter().all(crate::texture_upload::is_for_the_card_alone));
             }
         }
         let (packed, drawn): (usize, usize) = panels.iter().fold((0, 0), |s, (id, n)| (s.0 + n, s.1 + parts.get(id).copied().unwrap_or(0)));

@@ -2228,15 +2228,9 @@ pub fn spawn_coh2_bottom_and_commander_hud(
     // 1. TOP-RIGHT GLOBAL UNIT CONTROL (spec: top 20, right 5). Infantry row, then vehicles.
     commands
         .spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                top: Val::Px(20.0),
-                right: Val::Px(5.0),
-                flex_direction: FlexDirection::Column,
-                align_items: AlignItems::FlexEnd,
-                row_gap: Val::Px(6.0),
-                ..default()
-            },
+            // Options may move it above the command deck (`crate::qol::place_unit_bar`).
+            crate::qol::UnitBarPosition::TopRight.node(),
+            crate::qol::UnitBarRoot,
             FactionHudRoot,
         ))
         .with_children(|col| {
@@ -2356,7 +2350,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
             deck.spawn((
                 Node {
                     width: Val::Percent(100.0),
-                    height: Val::Px(56.0),
+                    height: Val::Px(UPPER_SHELF_H),
                     flex_direction: FlexDirection::Row,
                     justify_content: JustifyContent::SpaceBetween,
                     align_items: AlignItems::FlexEnd,
@@ -10035,7 +10029,8 @@ pub fn roster_card_repair_commands(
 }
 
 /// What a right click on a HUD tile sends: cancel a running research, upgrade or queued
-/// unit (BUG-224), or repair a damaged vehicle from its roster card (BUG-245b).
+/// unit (BUG-224), repair a damaged vehicle from its roster card (BUG-245b), or turn
+/// Auto-Reinforce / Auto-Repair on and off on their tiles ([`crate::qol`]).
 fn right_click_card_commands(
     world: &poz2_sim::SimWorld,
     pid: poz2_sim::PlayerId,
@@ -10046,6 +10041,12 @@ fn right_click_card_commands(
         GuiAction::SelectSquad(id) => roster_card_repair_commands(world, pid, ctrl, id),
         GuiAction::CancelGlobalTraining(slot) => {
             inline_queue_cancel_command(world, pid, slot).into_iter().collect()
+        }
+        GuiAction::Reinforce => {
+            crate::qol::helper_right_click(world, pid, ctrl, crate::qol::Helper::Reinforce)
+        }
+        GuiAction::RepairVehicle => {
+            crate::qol::helper_right_click(world, pid, ctrl, crate::qol::Helper::Repair)
         }
         _ => right_click_cancel_command(world, pid, ctrl, action).into_iter().collect(),
     }
@@ -11590,11 +11591,7 @@ fn retail_produce_tooltip(
             poz2_sim::AMBULANCE_HEAL_RADIUS_M
         ));
     } else {
-        body.push_str(&format!(
-            "\n\n{}\n{}",
-            bp.better_info_stats_line(),
-            bp.better_info_vet_line()
-        ));
+        body.push_str(&crate::qol::stat_block(&bp));
     }
     let title = if bp.display_name.is_empty() {
         unit.name.to_string()
@@ -15966,15 +15963,16 @@ fn build_better_info_tooltip(
     action: GuiAction,
 ) -> Option<(String, String)> {
     let (title, mut body) = better_info_tooltip_body(world, local_pid, ctrl, action)?;
-    if right_click_cancel_command(world, local_pid, ctrl, action).is_some() {
+    let right_click_line = match crate::qol::Helper::of_tile(action) {
+        Some(helper) => crate::qol::helper_tooltip_line(world, local_pid, ctrl, helper),
+        None => right_click_cancel_command(world, local_pid, ctrl, action)
+            .map(|_| CANCEL_REFUND_LINE.to_string()),
+    };
+    if let Some(line) = right_click_line {
         if !body.is_empty() {
             body.push('\n');
         }
-        body.push_str(if action == GuiAction::Reinforce {
-            REINFORCE_CANCEL_LINE
-        } else {
-            CANCEL_REFUND_LINE
-        });
+        body.push_str(&line);
     }
     if let Some((_, line)) = m21_tile_lock(world, local_pid, ctrl, action)
         && !body.contains(line) {
@@ -16165,11 +16163,7 @@ fn better_info_tooltip_body(
             {
                 for sbps in squads {
                     if let Some(u) = stats.doctrine_unit(sbps) {
-                        body.push_str(&format!(
-                            "\n\n{}\n{}",
-                            u.better_info_stats_line(),
-                            u.better_info_vet_line()
-                        ));
+                        body.push_str(&crate::qol::stat_block(u));
                     }
                 }
             }
@@ -16237,11 +16231,7 @@ fn better_info_tooltip_body(
                 body.push_str(&format!("\n{}", t4_unlock_tooltip_line(unlocked, T4_DEPOT_TRAIN_LINE)));
             }
             if let Some(u) = extra_unit {
-                body.push_str(&format!(
-                    "\n\n{}\n{}",
-                    u.better_info_stats_line(),
-                    u.better_info_vet_line()
-                ));
+                body.push_str(&crate::qol::stat_block(u));
             }
             Some((s.display_name.clone(), body))
         }
@@ -16270,13 +16260,12 @@ fn better_info_tooltip_body(
                 None => req,
             };
             let body = format!(
-                "{:.0} MP / {:.0} Fuel / {} Pop\n{req}\n{}\n\n{}\n{}",
+                "{:.0} MP / {:.0} Fuel / {} Pop\n{req}\n{}{}",
                 u.cost_mp,
                 u.cost_fuel,
                 u.popcap,
                 u.help_text,
-                u.better_info_stats_line(),
-                u.better_info_vet_line()
+                crate::qol::stat_block(u)
             );
             Some((u.display_name.clone(), body))
         }
@@ -17072,14 +17061,14 @@ fn better_info_tooltip_body(
             Some((
                 u.display_name.clone(),
                 format!(
-                    "{:.0} MP / {:.0} Fuel / {} Pop | {:.0}s\nTrains at {title}: {}.\n{}\n\n{}",
+                    "{:.0} MP / {:.0} Fuel / {} Pop | {:.0}s\nTrains at {title}: {}.\n{}{}",
                     u.cost_mp,
                     u.cost_fuel,
                     u.popcap,
                     u.build_time_secs,
                     if ready { "built" } else { "not built" },
                     u.help_text,
-                    u.better_info_stats_line()
+                    crate::qol::stat_block(&u)
                 ),
             ))
         }
@@ -17245,7 +17234,8 @@ fn better_info_tooltip_body(
                 ),
             ))
         }
-        GuiAction::SelectSquad(_) | GuiAction::JumpToEvent(_) => None,
+        GuiAction::SelectSquad(id) => crate::qol::roster_card_tooltip(world, id),
+        GuiAction::JumpToEvent(_) => None,
     }
 }
 
@@ -21989,6 +21979,7 @@ pub fn handle_pause_menu(
         (With<PauseMenuBtn>, With<Button>, Changed<Interaction>),
     >,
     replay: Option<Res<crate::lobby::ReplayPlaybackState>>,
+    options: Option<Res<crate::lobby::GameOptions>>,
 ) {
     let lobby_open = lobby.as_deref().is_some_and(|l| l.open);
     let chat_typing = chat.as_deref().is_some_and(|c| c.typing);
@@ -22023,7 +22014,13 @@ pub fn handle_pause_menu(
     }
     // M75b: "Allow Orders & Camera While Paused" is the match's own rule (lobby Match
     // Rules, synced in `MatchRules`), so every seat freezes or keeps commanding alike.
-    let allow_while_paused = sim.world.rules.allow_orders_while_paused;
+    // Offline, the player's own Tactical Pause option allows it too.
+    let allow_while_paused = crate::qol::orders_allowed_while_paused(
+        sim.world.rules.allow_orders_while_paused,
+        options.is_some_and(|o| o.offline_tactical_pause),
+        single_player,
+        replay_playback_active(replay.as_deref()),
+    );
     crate::input::set_pause_locks_orders(!allow_while_paused);
     pause_menu.input_frozen = !lobby_open
         && match_input_frozen(
@@ -22426,6 +22423,14 @@ pub const OPTIONS_FRAME_PX: f32 = 16.0;
 /// The Options slate: dark blue-grey, nearly opaque, never brighter than the frame.
 pub const OPTIONS_SLATE: Color = Color::srgba(0.055, 0.066, 0.078, 0.985);
 
+/// Width (px) of the Options window and the gap between its two columns of rows.
+pub const OPTIONS_WINDOW_W_PX: f32 = 1000.0;
+const OPTIONS_COLUMN_GAP_PX: f32 = 28.0;
+
+/// One of the two columns of Options rows.
+#[derive(Component)]
+pub struct OptionsColumn;
+
 /// The recessed slate the Options rows sit on.
 #[derive(Component)]
 pub struct OptionsSlate;
@@ -22466,7 +22471,8 @@ pub fn spawn_options_modal(commands: &mut Commands, options: &crate::lobby::Game
         .with_children(|root| {
             root.spawn((
                 Node {
-                    width: Val::Px(620.0),
+                    width: Val::Px(OPTIONS_WINDOW_W_PX),
+                    max_width: Val::Percent(98.0),
                     flex_direction: FlexDirection::Column,
                     align_items: AlignItems::Stretch,
                     // The retail metal frame shows only round the slate.
@@ -22518,70 +22524,33 @@ pub fn spawn_options_modal(commands: &mut Commands, options: &crate::lobby::Game
                         ..default()
                     },
                 ));
-                for row in OptionsRow::ALL {
-                    panel
-                        .spawn(Node {
-                            flex_direction: FlexDirection::Row,
-                            align_items: AlignItems::Center,
-                            column_gap: Val::Px(6.0),
-                            height: Val::Px(30.0),
-                            ..default()
-                        })
-                        .with_children(|line| {
-                            line.spawn((
-                                Text::new(row.label()),
-                                TextFont {
-                                    font_size: 14.0,
-                                    ..default()
-                                },
-                                TextColor(Color::srgb(0.92, 0.92, 0.90)),
-                                Node {
-                                    flex_grow: 1.0,
-                                    ..default()
-                                },
-                            ));
-                            let value = (
-                                Text::new(options.value_text(row)),
-                                TextFont {
-                                    font_size: 14.0,
-                                    ..default()
-                                },
-                                TextColor(HUD_GOLD),
-                                OptionsValueText(row),
-                                PickingBehavior::IGNORE,
-                            );
-                            if row.is_toggle() {
-                                line.spawn((
-                                    Button,
-                                    OptionsModalBtn::Toggle(row),
+                // Two columns, so every row fits a 720 px window.
+                panel
+                    .spawn(Node {
+                        flex_direction: FlexDirection::Row,
+                        column_gap: Val::Px(OPTIONS_COLUMN_GAP_PX),
+                        ..default()
+                    })
+                    .with_children(|columns| {
+                        for rows in OptionsRow::ALL.chunks(OptionsRow::ALL.len().div_ceil(2)) {
+                            columns
+                                .spawn((
+                                    OptionsColumn,
                                     Node {
-                                        // Fits "Face Battlefield" / "Classic (North)".
-                                        width: Val::Px(140.0),
-                                        height: Val::Px(26.0),
-                                        justify_content: JustifyContent::Center,
-                                        align_items: AlignItems::Center,
-                                        border: UiRect::all(Val::Px(1.0)),
+                                        flex_direction: FlexDirection::Column,
+                                        flex_grow: 1.0,
+                                        flex_basis: Val::Px(0.0),
+                                        row_gap: Val::Px(6.0),
                                         ..default()
                                     },
-                                    BackgroundColor(OPTIONS_BTN_BG),
-                                    BorderColor(Color::srgba(0.58, 0.64, 0.70, 0.85)),
                                 ))
-                                .with_child(value);
-                            } else {
-                                let dec = OptionsModalBtn::Dec(row);
-                                spawn_options_small_button(line, dec, "<", 26.0);
-                                line.spawn(Node {
-                                    // M75: room for "Borderless Fullscreen".
-                                    width: Val::Px(options_value_width(row)),
-                                    justify_content: JustifyContent::Center,
-                                    ..default()
-                                })
-                                .with_child(value);
-                                let inc = OptionsModalBtn::Inc(row);
-                                spawn_options_small_button(line, inc, ">", 26.0);
-                            }
-                        });
-                }
+                                .with_children(|column| {
+                                    for row in rows {
+                                        spawn_options_row(column, options, *row);
+                                    }
+                                });
+                        }
+                    });
                 panel
                     .spawn(Node {
                         flex_direction: FlexDirection::Row,
@@ -22596,6 +22565,76 @@ pub fn spawn_options_modal(commands: &mut Commands, options: &crate::lobby::Game
                     });
             });
             });
+        });
+}
+
+/// One row of the Options modal: its label, then a toggle button or `<` value `>`.
+fn spawn_options_row(
+    panel: &mut ChildBuilder,
+    options: &crate::lobby::GameOptions,
+    row: crate::lobby::OptionsRow,
+) {
+    panel
+        .spawn(Node {
+            flex_direction: FlexDirection::Row,
+            align_items: AlignItems::Center,
+            column_gap: Val::Px(6.0),
+            height: Val::Px(30.0),
+            ..default()
+        })
+        .with_children(|line| {
+            line.spawn((
+                Text::new(row.label()),
+                TextFont {
+                    font_size: 14.0,
+                    ..default()
+                },
+                TextColor(Color::srgb(0.92, 0.92, 0.90)),
+                Node {
+                    flex_grow: 1.0,
+                    ..default()
+                },
+            ));
+            let value = (
+                Text::new(options.value_text(row)),
+                TextFont {
+                    font_size: 14.0,
+                    ..default()
+                },
+                TextColor(HUD_GOLD),
+                OptionsValueText(row),
+                PickingBehavior::IGNORE,
+            );
+            if row.is_toggle() {
+                line.spawn((
+                    Button,
+                    OptionsModalBtn::Toggle(row),
+                    Node {
+                        // Fits "Face Battlefield" / "Classic (North)".
+                        width: Val::Px(140.0),
+                        height: Val::Px(26.0),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        border: UiRect::all(Val::Px(1.0)),
+                        ..default()
+                    },
+                    BackgroundColor(OPTIONS_BTN_BG),
+                    BorderColor(Color::srgba(0.58, 0.64, 0.70, 0.85)),
+                ))
+                .with_child(value);
+            } else {
+                let dec = OptionsModalBtn::Dec(row);
+                spawn_options_small_button(line, dec, "<", 26.0);
+                line.spawn(Node {
+                    // M75: room for "Borderless Fullscreen".
+                    width: Val::Px(options_value_width(row)),
+                    justify_content: JustifyContent::Center,
+                    ..default()
+                })
+                .with_child(value);
+                let inc = OptionsModalBtn::Inc(row);
+                spawn_options_small_button(line, inc, ">", 26.0);
+            }
         });
 }
 
@@ -23728,7 +23767,7 @@ fn okw_toggle_tooltip(
 // ---------------------------------------------------------------------------------------
 
 /// Tooltip line of a Reinforce tile with models queued.
-const REINFORCE_CANCEL_LINE: &str = "Right-click to cancel 1 model (100% refund)";
+pub const REINFORCE_CANCEL_LINE: &str = "Right-click to cancel 1 model (100% refund)";
 
 /// State of a Vet 1 squad ability tile for the current selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31077,12 +31116,16 @@ pub(crate) mod milestone20_lane_b_hud_tests {
         assert_eq!(okw_toggle_on(&world, 0, &ctrl, camo), Some(true));
         assert_eq!(okw_toggle_badge(&world, 0, &ctrl, camo).0, "ON");
 
-        // Detection Mode: on shows the active art, +20 m and half speed in the tooltip.
+        // Detection Mode (BUG-664): requires Vet 1; at Vet 0 the toggle is refused, at Vet 1
+        // it turns on and shows the active art, +20 m and half speed in the tooltip.
         let det = GuiAction::ToggleKubelwagenDetection;
         let (_, body) = build_better_info_tooltip(&world, 0, &ctrl, det).unwrap();
         assert!(body.contains("+20 m") && body.contains("0.5x"), "{body}");
         let cmds = okw_toggle_commands(&world, 0, &ctrl, det);
         assert_eq!(cmds, vec![SimCommand::ToggleVehicleDetection { squad_id: kubel }]);
+        world.apply_commands(0, &cmds);
+        assert!(!world.squads[&kubel].vehicle_detection, "Vet 0 Kübelwagen cannot toggle detection");
+        world.squads.get_mut(&kubel).unwrap().vet_level = 1;
         world.apply_commands(0, &cmds);
         assert!(world.squads[&kubel].vehicle_detection);
         assert_eq!(okw_toggle_on(&world, 0, &ctrl, det), Some(true));
@@ -33854,6 +33897,10 @@ const RETAIL_COMMAND_CARD_W: f32 = 348.0;
 /// The lower main bar height and the retail taskbar bridge height (228).
 const TASKBAR_MAIN_BAR_H: f32 = 130.0;
 const RETAIL_TASKBAR_H: f32 = 228.0;
+/// Height (px) of the transparent shelf over the main bar.
+const UPPER_SHELF_H: f32 = 56.0;
+/// Top edge (px from the window's foot) of the bottom-centre command deck.
+pub const COMMAND_DECK_TOP_PX: f32 = TASKBAR_MAIN_BAR_H + UPPER_SHELF_H;
 /// The main bar's border on its top, left and right.
 const TASKBAR_BORDER_PX: f32 = 2.0;
 /// How far the bridge skin runs on under the command card.

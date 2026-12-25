@@ -9,10 +9,9 @@ use poz2_rgd::{KeyDictionary, RgdFile, UcsTable};
 use poz2_sim::{ArmyStatsDb, Faction, MatchSetup, PlayerController, SIM_TICK_HZ, SimWorld};
 use poz2_vfs::{ModOrigin, ModRegistry, Vfs, discover_coh2_install, native_mods_dir};
 
+mod ai_bench;
 mod ai_rubric;
 mod deep_audit;
-mod m74_tournament;
-mod m85_bench;
 mod map_audit;
 mod movement_truth;
 mod pack_assets;
@@ -23,7 +22,9 @@ mod replay_roundtrip;
 mod research_paths;
 mod soak_test;
 mod squad_kit_audit;
+mod tournament;
 mod truth_extract;
+mod unit_stats;
 mod upgrades_audit;
 
 #[derive(Parser)]
@@ -447,7 +448,18 @@ enum Commands {
         build_limit: usize,
     },
     /// Print all live-decoded unit, weapon, veterancy, squad-ability, and commander stats from AttribArchive.sga + UCS
-    Stats,
+    ///
+    /// Read from your own installed game and printed, never stored. Do not commit the output.
+    Stats {
+        /// Print GitHub-flavored Markdown tables by faction: squads, HP / armor / ranges,
+        /// weapons, veterancy and commanders
+        #[arg(long)]
+        markdown: bool,
+        /// Only units whose name or retail blueprint contains this text (case-insensitive),
+        /// from every faction
+        #[arg(long, value_name = "SUBSTRING")]
+        unit: Option<String>,
+    },
     /// List discovered native POZ2 mods and retail Steam Workshop .sga packs
     Mods,
     /// Dump all-5-faction retail squad, building, commander, and bulletin truth as JSON.
@@ -684,7 +696,7 @@ fn main() -> Result<()> {
         only,
     } = &cli.command
     {
-        let opts = m74_tournament::TournamentOpts {
+        let opts = tournament::TournamentOpts {
             ticks: *ticks,
             full: *full,
             matrix: *matrix,
@@ -698,7 +710,7 @@ fn main() -> Result<()> {
             only: only.clone(),
         };
         // Retail archives only: this returns before the mod overlay.
-        match m74_tournament::execute(&vfs, &opts) {
+        match tournament::execute(&vfs, &opts) {
             Ok(text) => print!("{text}"),
             Err(text) => {
                 print!("{text}");
@@ -724,7 +736,7 @@ fn main() -> Result<()> {
         watch,
     } = &cli.command
     {
-        let opts = m85_bench::GameplayOpts {
+        let opts = ai_bench::GameplayOpts {
             levels: [
                 (*level_a).clamp(1, 20),
                 level_b.unwrap_or(*level_a).clamp(1, 20),
@@ -745,7 +757,7 @@ fn main() -> Result<()> {
                 Some((pid.trim().parse().ok()?, secs.trim().parse().ok()?))
             }),
         };
-        return m85_bench::run_gameplay(&vfs, &opts);
+        return ai_bench::run_gameplay(&vfs, &opts);
     }
     if let Commands::AiRubric {
         a,
@@ -788,7 +800,7 @@ fn main() -> Result<()> {
             growth: *growth,
             verbose: *verbose,
             a_army: match a_army {
-                Some(q) => Some(m85_bench::army(q).with_context(|| format!("no army {q}"))?),
+                Some(q) => Some(ai_bench::army(q).with_context(|| format!("no army {q}"))?),
                 None => None,
             },
         };
@@ -810,7 +822,7 @@ fn main() -> Result<()> {
         full_base,
     } = &cli.command
     {
-        let opts = m85_bench::MovementOpts {
+        let opts = ai_bench::MovementOpts {
             ticks: *ticks,
             seed: *seed,
             level: (*level).clamp(1, 20),
@@ -821,11 +833,11 @@ fn main() -> Result<()> {
             trace: trace.as_deref().and_then(squad_trace),
         };
         if let Some(army) = homecoming {
-            let army = m85_bench::army(army)
+            let army = ai_bench::army(army)
                 .with_context(|| format!("no army {army}: sov, ost, usf, okw or ukf"))?;
-            return m85_bench::run_homecoming(&vfs, army, *full_base, &opts);
+            return ai_bench::run_homecoming(&vfs, army, *full_base, &opts);
         }
-        return m85_bench::run_movement(&vfs, &opts);
+        return ai_bench::run_movement(&vfs, &opts);
     }
     if let Commands::ExportUpgradesAudit { out } = &cli.command {
         let out = out
@@ -1415,9 +1427,12 @@ fn main() -> Result<()> {
                 }
             }
         }
-        Commands::Stats => {
+        Commands::Stats { markdown, unit } => {
             let mut db = ArmyStatsDb::load_from_vfs(&vfs);
             db.apply_tuning_patch(&mod_tuning);
+            if markdown || unit.is_some() {
+                return unit_stats::print(&db, unit.as_deref(), markdown);
+            }
             println!(
                 "Live-decoded from AttribArchive.sga ({} RGDs) + RelicCoH2.English.ucs ({} strings)\n",
                 db.rgds_loaded, db.ucs_loaded

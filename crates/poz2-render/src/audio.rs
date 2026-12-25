@@ -1323,19 +1323,37 @@ pub struct AudioBank {
     ordnance: m85::OrdnanceBank,
 }
 
+/// The bytes of clips, each held once however many pools play it.
+#[derive(Default)]
+struct SharedClips {
+    clips: HashSet<Arc<[u8]>>,
+}
+
+impl SharedClips {
+    fn bytes_of(&mut self, clip: Vec<u8>) -> Arc<[u8]> {
+        if let Some(same) = self.clips.get(clip.as_slice()) {
+            return same.clone();
+        }
+        let bytes: Arc<[u8]> = clip.into();
+        self.clips.insert(bytes.clone());
+        bytes
+    }
+
+    /// Bytes held for all clips.
+    fn held(&self) -> usize {
+        self.clips.iter().map(|clip| clip.len()).sum()
+    }
+}
+
 impl AudioBank {
     pub fn upload(pre: &mut PreloadedAudioBank, assets: &mut Assets<AudioSource>) -> Self {
+        let mut shared = SharedClips::default();
         let mut up = |raws: &mut Vec<Vec<u8>>| -> Vec<Handle<AudioSource>> {
-            raws.drain(..)
-                .map(|b| {
-                    assets.add(AudioSource {
-                        bytes: Arc::from(b),
-                    })
-                })
-                .collect()
+            // The bank keeps the clips from here on: no pool stays behind with its capacity.
+            std::mem::take(raws).into_iter().map(|clip| assets.add(AudioSource { bytes: shared.bytes_of(clip) })).collect()
         };
         let p = &mut pre.pools;
-        Self {
+        let bank = Self {
             music_ambient: up(&mut p.music_ambient),
             music_combat: up(&mut p.music_combat),
             rifle: up(&mut p.rifle),
@@ -1446,7 +1464,9 @@ impl AudioBank {
             m38: p.m38.upload(&mut up),
             m66: p.m66.upload(&mut up),
             ordnance: p.ordnance.upload(&mut up),
-        }
+        };
+        info!("Sound: {} different clips, {} MiB", shared.clips.len(), shared.held() >> 20);
+        bank
     }
 
     /// Spawn the ambient and combat stems together so they stay bar-aligned.
@@ -12456,6 +12476,17 @@ pub(crate) fn hmg_kind_for_sound(sound: WeaponSound) -> Option<HmgKind> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clip_of_several_pools_is_held_once() {
+        let mut shared = SharedClips::default();
+        let shot = shared.bytes_of(vec![1; 100]);
+        let other = shared.bytes_of(vec![2; 40]);
+        let again = shared.bytes_of(vec![1; 100]);
+        assert!(Arc::ptr_eq(&shot, &again));
+        assert!(!Arc::ptr_eq(&shot, &other));
+        assert_eq!((shared.clips.len(), shared.held()), (2, 140));
+    }
 
     #[test]
     fn t70_and_scout_announcers_are_not_the_t34() {

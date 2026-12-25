@@ -176,6 +176,8 @@ pub struct AiM85 {
     /// Milestone 86: enemies that ran home and hold no ground, and what the clock says about
     /// victory points.
     pub(crate) gone: Vec<u32>,
+    /// Milestone 86: where infantry nobody sees has settled, by the minimap.
+    pub(crate) dots: Vec<(f32, f32)>,
     /// Milestone 86: officers count as line squads.
     pub(crate) officers: bool,
     pub(crate) clock: Clock,
@@ -470,6 +472,42 @@ impl AiM85 {
             }
         }
         rate
+    }
+
+    /// Milestone 86: the point a Kubelwagen drives to and takes by itself. It is the fastest
+    /// thing on the field early on and takes ground faster than a squad; it goes where nobody
+    /// is, friend or foe, not deep into the enemy's half, and at most `reach` metres.
+    pub(crate) fn car_errand(
+        &self,
+        obs: &PlayerObservation,
+        sq: &ObservedSquad,
+        reach: f32,
+    ) -> Option<PointId> {
+        let gap = |g: &Ground| dist_sq(sq.x, sq.z, g.at.0, g.at.1).sqrt();
+        let going = self.errands.get(&sq.id).map(|e| e.0);
+        self.ground
+            .iter()
+            .filter(|g| !(g.ours && g.progress >= 0.999) && gap(g) <= reach)
+            .filter(|g| g.foe <= 0.0 && !g.mate && g.depth <= CAR_DEPTH)
+            .filter(|g| g.help.iter().all(|h| h.0 == sq.id))
+            .filter(|g| {
+                !obs.enemies.iter().any(|e| {
+                    let near = |r: f32| dist_sq(e.x, e.z, g.at.0, g.at.1) <= r * r;
+                    e.models > 0
+                        && (e.ticks_since_seen <= 15 * SEC && near(CAR_CLEAR_M)
+                            || e.role.is_team_weapon()
+                                && e.ticks_since_seen <= 60 * SEC
+                                && near(GUN_REACH_M))
+                })
+            })
+            .map(|g| {
+                // Twice as fast as a squad: half the way counts.
+                let rate = self.rate(g, sq, &[], -0.5 * DETOUR * gap(g));
+                (rate * if going == Some(g.id) { 1.5 } else { 1.0 }, g.id)
+            })
+            .filter(|r| r.0 > WORTH_NOTHING)
+            .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)))
+            .map(|r| r.1)
     }
 
     /// BUG-527: the point squad `sq` goes for.
@@ -1302,6 +1340,8 @@ impl AiM85 {
 const FLARES: &str = "tommy_pyrotechnics_supplies";
 /// A spot that was shelled is worth half for this long.
 const SHELLED_TICKS: u64 = 12 * SEC;
+/// What a dot on the minimap that stands still is worth: some squad, or a gun.
+const DOT_WORTH: f32 = 1.0;
 /// The 25-pounders are called on this much enemy strength (a machine gun that has settled).
 const BASE_BARRAGE_WORTH: f32 = 1.5;
 
@@ -1408,24 +1448,29 @@ impl AiM85 {
                     .iter()
                     .any(|a| dist_sq(a.x, a.z, x, z) <= near)
         };
-        obs.enemies
+        // Milestone 86: and the dots on the minimap that nobody has a name for.
+        let targets: Vec<(f32, f32, f32, SquadId)> = (obs.enemies.iter())
+            .map(|e| (e.x, e.z, worth(e), e.squad_id))
+            .chain((self.dots.iter()).map(|d| (d.0, d.1, DOT_WORTH, SquadId::MAX)))
+            .filter(|t| t.2 > 0.0)
+            .collect();
+        targets
             .iter()
-            .filter(|e| worth(e) > 0.0 && reach(e.x, e.z) && clear(e.x, e.z))
-            .map(|e| {
-                let sum: f32 = obs
-                    .enemies
+            .filter(|t| reach(t.0, t.1) && clear(t.0, t.1))
+            .map(|t| {
+                let sum: f32 = targets
                     .iter()
-                    .filter(|o| dist_sq(o.x, o.z, e.x, e.z) <= spread * spread)
-                    .map(worth)
+                    .filter(|o| dist_sq(o.0, o.1, t.0, t.1) <= spread * spread)
+                    .map(|o| o.2)
                     .sum();
-                let again = self.shelled.iter().any(|(x, z, t)| {
-                    tick.saturating_sub(*t) < SHELLED_TICKS
-                        && dist_sq(*x, *z, e.x, e.z) <= spread * spread
+                let again = self.shelled.iter().any(|(x, z, at)| {
+                    tick.saturating_sub(*at) < SHELLED_TICKS
+                        && dist_sq(*x, *z, t.0, t.1) <= spread * spread
                 });
-                (if again { sum * 0.5 } else { sum }, e)
+                (if again { sum * 0.5 } else { sum }, t)
             })
-            .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.squad_id.cmp(&a.1.squad_id)))
-            .map(|(sum, e)| (e.x, e.z, sum))
+            .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.3.cmp(&a.1.3)))
+            .map(|(sum, t)| (t.0, t.1, sum))
     }
 
     pub(crate) fn note_shelled(&mut self, tick: u64, x: f32, z: f32) {
@@ -1858,6 +1903,18 @@ const UNMENDED_LOSS: f32 = 0.1;
 const SNARE_REACH_M: f32 = 16.0;
 /// Vehicles fight infantry from this far (m), and stay this far from anti-tank guns.
 const VEHICLE_STAND_M: f32 = 27.0;
+/// Milestone 86: a Kubelwagen has 192 hit points and riflemen shoot half of them off in five
+/// seconds at 15 m. It goes home with less than this share of its health, stands off further,
+/// backs out earlier, and fights only with a squad this near (m).
+const CAR_HOME_HP: f32 = 0.7;
+const CAR_STAND_M: f32 = 31.0;
+const CAR_SHY_M: f32 = 24.0;
+const CAR_COMPANY_M: f32 = 30.0;
+/// It takes points up to this share of the way to the enemy's base with nobody hostile this
+/// near (m) lately; with its first rank it scouts, and takes only what lies this near (m).
+const CAR_DEPTH: f32 = 0.62;
+const CAR_CLEAR_M: f32 = 45.0;
+const CAR_BY_THE_WAY_M: f32 = 55.0;
 const GUN_REACH_M: f32 = 62.0;
 /// A vehicle joins fights of its own infantry this near (m).
 const VEHICLE_JOIN_M: f32 = 90.0;
@@ -2038,8 +2095,11 @@ impl TacticalAiController {
                 cmds.push(SimCommand::PopVehicleSmoke { squad_id: sq.id });
                 self.mark_ability(sq.id, ABILITY_VEHICLE_SMOKE, tick);
             }
-            // ---- Hurt: home, to the engineers.
-            if sq.hp_ratio < VEHICLE_HOME_HP {
+            // ---- Hurt: home, to the engineers. A Kubelwagen is dead five seconds after it
+            // lost its first third (Milestone 86).
+            let car = self.m86.nurses_car(obs, sq.id);
+            let home_hp = if car { CAR_HOME_HP } else { VEHICLE_HOME_HP };
+            if sq.hp_ratio < home_hp {
                 self.m85
                     .mending
                     .entry(sq.id)
@@ -2052,7 +2112,7 @@ impl TacticalAiController {
             } else if let Some(m) = self.m85.mending.get_mut(&sq.id) {
                 // Mended a little at the front it has that much more to lose.
                 m.released = m.released.map(|was| was.max(sq.hp_ratio));
-                let hurt = sq.hp_ratio < VEHICLE_HOME_HP;
+                let hurt = sq.hp_ratio < home_hp;
                 let hurt_again = |was: f32| {
                     sq.hp_ratio < UNMENDED_HP || hurt && sq.hp_ratio <= was - UNMENDED_LOSS
                 };
@@ -2137,6 +2197,33 @@ impl TacticalAiController {
                 });
                 continue;
             }
+            // ---- Milestone 86: a Kubelwagen takes the ground nobody is on. One that has its
+            // rank scouts besides, and keeps out of all the rest.
+            let scouts = self.m86.scouts(obs, sq.id);
+            let reach = if scouts { CAR_BY_THE_WAY_M } else { f32::MAX };
+            if car
+                && near(CAR_CLEAR_M, &|e| !obs.m85.fleeing.contains(&e.squad_id)).is_none()
+                && let Some(point_id) = self.m85.car_errand(obs, sq, reach)
+            {
+                handled.push(sq.id);
+                let on_way = self
+                    .m85
+                    .errands
+                    .get(&sq.id)
+                    .is_some_and(|e| e.0 == point_id);
+                let takes = obs.m80.capturing.iter().any(|c| c.squad == sq.id);
+                if !takes && (sq.idle || !on_way) {
+                    cmds.push(SimCommand::Capture {
+                        squad_id: sq.id,
+                        point_id,
+                    });
+                    self.m86.count(crate::ai_ladder::Rule::KubelScout);
+                }
+                continue;
+            }
+            if scouts {
+                continue;
+            }
             // ---- Infantry too close: back out, nose to it.
             let foot = |e: &ObservedEnemy| {
                 !e.role.is_vehicle()
@@ -2144,10 +2231,11 @@ impl TacticalAiController {
                     && !e.garrisoned
                     && !obs.m85.fleeing.contains(&e.squad_id)
             };
-            if let Some((d, e)) = near(SNARE_REACH_M, &foot) {
+            if let Some((d, e)) = near(if car { CAR_SHY_M } else { SNARE_REACH_M }, &foot) {
                 handled.push(sq.id);
                 if self.m85.may_drive(sq.id, tick) {
-                    let step = (VEHICLE_STAND_M + 2.0 - d).clamp(8.0, 18.0);
+                    let stand = if car { CAR_STAND_M } else { VEHICLE_STAND_M };
+                    let step = (stand + 2.0 - d).clamp(8.0, 18.0);
                     let to = within(kite_point(sq.x, sq.z, e.x, e.z, Some(obs.hq), step, 0.6));
                     self.m85.sent(sq, hull, to, true, tick);
                     cmds.push(SimCommand::ReverseMove {
@@ -2219,6 +2307,8 @@ impl TacticalAiController {
                     e.ticks_since_seen <= if keeps { KEEP_FOE_TICKS } else { 2 * SEC }
                 })
                 .filter(|e| !obs.m85.fleeing.contains(&e.squad_id))
+                // The car shoots at whom the squads beside it fight, not on its own account.
+                .filter(|_| !car || line.iter().any(|s| gap(at(s), here) <= CAR_COMPANY_M))
                 .filter(|e| {
                     let foe = (e.x, e.z);
                     gap(here, foe) <= 36.0
@@ -2252,6 +2342,8 @@ impl TacticalAiController {
                 let from = friend.map_or(here, |s| ((s.x + sq.x) * 0.5, (s.z + sq.z) * 0.5));
                 let want = if e.role == SquadRole::AtGun {
                     38.0
+                } else if car {
+                    CAR_STAND_M
                 } else {
                     VEHICLE_STAND_M
                 };
@@ -2879,6 +2971,9 @@ const GUN_PRESSED_M: f32 = 18.0;
 const GUN_STAYS_TICKS: u64 = 20 * SEC;
 /// A towed gun with less health than this walks home for new men.
 const GUN_HOME_HP: f32 = 0.5;
+/// The same two for artillery that cannot run ([`crate::ai_ladder::Rule::GunDepth`]).
+const DEEP_GUN_FLEE_M: f32 = 52.0;
+const DEEP_GUN_HOME_HP: f32 = 0.65;
 /// This near (m) to the headquarters.
 const GUN_HOME_M: f32 = 16.0;
 
@@ -2890,7 +2985,14 @@ impl AiM85 {
     /// 33 were lost in 40 matches: they stood where they were and were shot from thirty metres
     /// for twelve seconds. Half the British anti-tank guns walked on to their post, into the
     /// riflemen who had driven its defenders off meanwhile.
-    pub(crate) fn guns_step_back(&mut self, obs: &PlayerObservation, cmds: &mut Vec<SimCommand>) {
+    /// Milestone 86 (`deep`, [`crate::ai_ladder::Rule::GunDepth`]): an infantry gun or a pack
+    /// howitzer leaves while the riflemen still have to come nearer to shoot.
+    pub(crate) fn guns_step_back(
+        &mut self,
+        obs: &PlayerObservation,
+        cmds: &mut Vec<SimCommand>,
+        deep: bool,
+    ) {
         self.went_back.retain(|id, _| own(obs, *id).is_some());
         for sq in &obs.own_squads {
             let Some(gun) = obs.m85.guns.iter().find(|g| g.squad == sq.id) else {
@@ -2920,9 +3022,11 @@ impl AiM85 {
                         && e.ticks_since_seen <= 2 * SEC
                         && dist_sq(e.x, e.z, sq.x, sq.z) <= GUN_DUEL_M * GUN_DUEL_M
                 });
+            let deep = deep && !gun.retreats && sq.role == SquadRole::Mortar;
             if !gun.retreats
                 && !duel
-                && (sq.hp_ratio < GUN_HOME_HP || sq.models * 2 <= sq.max_models)
+                && (sq.hp_ratio < if deep { DEEP_GUN_HOME_HP } else { GUN_HOME_HP }
+                    || sq.models * 2 <= sq.max_models)
             {
                 let (dx, dz) = (sq.x - obs.hq.0, sq.z - obs.hq.1);
                 let k = GUN_HOME_M / dx.hypot(dz);
@@ -2936,7 +3040,13 @@ impl AiM85 {
                 self.went_back.insert(sq.id, obs.tick);
                 continue;
             }
-            let reach = if duel { GUN_PRESSED_M } else { GUN_FLEE_M };
+            let reach = if duel {
+                GUN_PRESSED_M
+            } else if deep {
+                DEEP_GUN_FLEE_M
+            } else {
+                GUN_FLEE_M
+            };
             let (foe, near) = foes_on_foot(obs, (sq.x, sq.z), reach, |_| true);
             let near = near.filter(|(_, e)| help_against(obs, sq, e) < foe * GUN_ODDS);
             if let Some((d, e)) = near {

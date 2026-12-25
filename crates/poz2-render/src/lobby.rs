@@ -1002,6 +1002,21 @@ pub struct GameOptions {
     /// its own (Classic by default, as in retail). Sent to the sim as
     /// `SimCommand::SetAttackStance` at match start and on every change.
     pub attack_stance: poz2_sim::m75::AttackStance,
+    /// Squads reinforce by themselves at a reinforcement point unless a squad is set
+    /// otherwise. Sent to the sim as `SimCommand::SetAutoReinforceDefault`; a host can
+    /// forbid it for a match (`MatchRules::qol_helpers_allowed`).
+    pub auto_reinforce_default: bool,
+    /// Idle engineers repair damaged vehicles near them unless a squad is set otherwise
+    /// (`SimCommand::SetAutoRepairDefault`), under the same host rule.
+    pub auto_repair_default: bool,
+    /// A move order close behind a vehicle backs it up instead of turning it round.
+    pub smart_short_reverse: bool,
+    /// Orders can be given while a match without other players is paused.
+    pub offline_tactical_pause: bool,
+    /// Unit tooltips give exact armor, penetration, damage and veterancy numbers.
+    pub expanded_tooltips: bool,
+    /// Where the unit roster stands.
+    pub unit_bar_position: crate::qol::UnitBarPosition,
 }
 
 impl Default for GameOptions {
@@ -1021,6 +1036,12 @@ impl Default for GameOptions {
             auto_vault: false,
             display_mode: DisplayMode::Windowed,
             attack_stance: poz2_sim::m75::AttackStance::Classic,
+            auto_reinforce_default: true,
+            auto_repair_default: true,
+            smart_short_reverse: true,
+            offline_tactical_pause: true,
+            expanded_tooltips: true,
+            unit_bar_position: crate::qol::UnitBarPosition::TopRight,
         }
     }
 }
@@ -1093,11 +1114,24 @@ pub enum OptionsRow {
     /// M75b (BUG-414): the player's default attack stance (Classic / Smart close-in /
     /// No fog chase / Stand ground).
     DefaultAttackStance,
+    /// Squads reinforce by themselves (`Off` / `On`).
+    AutoReinforce,
+    /// Idle engineers repair by themselves (`Off` / `On`).
+    AutoRepair,
+    /// Short orders behind a vehicle reverse it (`Off` / `On`).
+    SmartReverse,
+    /// Orders while a match without other players is paused (`Off` / `On`).
+    OfflineTacticalPause,
+    /// Exact numbers in unit tooltips (`Compact` / `Expanded`).
+    ExpandedTooltips,
+    /// The unit roster at the top right or in a bar above the command deck.
+    UnitBarPosition,
 }
 
 impl OptionsRow {
-    /// Every row, top to bottom, in retail tab order (Gameplay, Graphics, Sound).
-    pub const ALL: [OptionsRow; 14] = [
+    /// Every row in retail tab order (Gameplay, Graphics, Sound): the modal's left column
+    /// top to bottom, then its right one.
+    pub const ALL: [OptionsRow; 20] = [
         OptionsRow::MouseScrollSpeed,
         OptionsRow::KeyScrollSpeed,
         OptionsRow::CameraFacing,
@@ -1105,7 +1139,13 @@ impl OptionsRow {
         OptionsRow::AfkAiTakeover,
         OptionsRow::DistinctTacticalPings,
         OptionsRow::AutoVault,
+        OptionsRow::AutoReinforce,
+        OptionsRow::AutoRepair,
         OptionsRow::DefaultAttackStance,
+        OptionsRow::SmartReverse,
+        OptionsRow::OfflineTacticalPause,
+        OptionsRow::ExpandedTooltips,
+        OptionsRow::UnitBarPosition,
         OptionsRow::ResourceWarnings,
         OptionsRow::XpKickers,
         OptionsRow::UniquePlayerColors,
@@ -1131,6 +1171,12 @@ impl OptionsRow {
             OptionsRow::AutoVault => "Auto-Vault",
             OptionsRow::DisplayMode => "Display Mode",
             OptionsRow::DefaultAttackStance => "Default Attack Stance",
+            OptionsRow::AutoReinforce => "Auto-Reinforce",
+            OptionsRow::AutoRepair => "Auto-Repair (Idle Engineers)",
+            OptionsRow::SmartReverse => "Smart Short-Range Reverse",
+            OptionsRow::OfflineTacticalPause => "Offline Tactical Pause",
+            OptionsRow::ExpandedTooltips => "Unit Tooltips",
+            OptionsRow::UnitBarPosition => "Unit Bar Position",
         }
     }
 
@@ -1145,6 +1191,12 @@ impl OptionsRow {
                 | OptionsRow::ExtendedCameraZoom
                 | OptionsRow::DistinctTacticalPings
                 | OptionsRow::AutoVault
+                | OptionsRow::AutoReinforce
+                | OptionsRow::AutoRepair
+                | OptionsRow::SmartReverse
+                | OptionsRow::OfflineTacticalPause
+                | OptionsRow::ExpandedTooltips
+                | OptionsRow::UnitBarPosition
         )
     }
 }
@@ -1260,6 +1312,18 @@ impl GameOptions {
                 self.distinct_tactical_pings = !self.distinct_tactical_pings;
             }
             OptionsRow::AutoVault => self.auto_vault = !self.auto_vault,
+            OptionsRow::AutoReinforce => {
+                self.auto_reinforce_default = !self.auto_reinforce_default;
+            }
+            OptionsRow::AutoRepair => self.auto_repair_default = !self.auto_repair_default,
+            OptionsRow::SmartReverse => self.smart_short_reverse = !self.smart_short_reverse,
+            OptionsRow::OfflineTacticalPause => {
+                self.offline_tactical_pause = !self.offline_tactical_pause;
+            }
+            OptionsRow::ExpandedTooltips => self.expanded_tooltips = !self.expanded_tooltips,
+            OptionsRow::UnitBarPosition => {
+                self.unit_bar_position = self.unit_bar_position.other();
+            }
             // A click on the AFK value cycles Off -> 1 min -> 2 min -> 5 min -> Off.
             OptionsRow::AfkAiTakeover => self.step_afk(1, true),
             // ...and on Display Mode cycles Windowed -> Borderless -> Fullscreen -> Windowed.
@@ -1347,6 +1411,14 @@ impl GameOptions {
             OptionsRow::AutoVault => on_off(self.auto_vault),
             OptionsRow::DisplayMode => self.display_mode.label().to_string(),
             OptionsRow::DefaultAttackStance => self.attack_stance.label().to_string(),
+            OptionsRow::AutoReinforce => on_off(self.auto_reinforce_default),
+            OptionsRow::AutoRepair => on_off(self.auto_repair_default),
+            OptionsRow::SmartReverse => on_off(self.smart_short_reverse),
+            OptionsRow::OfflineTacticalPause => on_off(self.offline_tactical_pause),
+            OptionsRow::ExpandedTooltips => {
+                if self.expanded_tooltips { "Expanded" } else { "Compact (Classic)" }.to_string()
+            }
+            OptionsRow::UnitBarPosition => self.unit_bar_position.label().to_string(),
         }
     }
 }
@@ -7223,10 +7295,14 @@ pub enum MatchRuleField {
     /// (a trench takes a squad only when ordered in); On lets idle infantry settle into a
     /// built Slit Trench they stand in. Synced as `MatchRules::walk_in_trenches`.
     WalkInTrenches,
+    /// "Allow Modern QoL Helpers" (`On` / `Off`). Off takes Auto-Reinforce and Auto-Repair
+    /// from every player, whatever their own options say. Synced as
+    /// `MatchRules::qol_helpers_allowed`.
+    QolHelpers,
 }
 
 impl MatchRuleField {
-    pub const ALL: [MatchRuleField; 8] = [
+    pub const ALL: [MatchRuleField; 9] = [
         MatchRuleField::VictoryMode,
         MatchRuleField::Resources,
         MatchRuleField::StartPositions,
@@ -7235,7 +7311,11 @@ impl MatchRuleField {
         MatchRuleField::UnitTransfers,
         MatchRuleField::OrdersWhilePaused,
         MatchRuleField::WalkInTrenches,
+        MatchRuleField::QolHelpers,
     ];
+
+    /// The first rule under the "Advanced Match Settings" heading.
+    pub const FIRST_ADVANCED: MatchRuleField = MatchRuleField::OrdersWhilePaused;
 
     pub fn label(self) -> &'static str {
         match self {
@@ -7247,9 +7327,15 @@ impl MatchRuleField {
             MatchRuleField::UnitTransfers => "Unit Transfers",
             MatchRuleField::OrdersWhilePaused => "Orders & Camera While Paused",
             MatchRuleField::WalkInTrenches => "Walk-in Trenches",
+            MatchRuleField::QolHelpers => "Allow Modern QoL Helpers",
         }
     }
 }
+
+/// Heading over the rules a casual host never needs to touch.
+pub const ADVANCED_RULES_HEADING: &str = "ADVANCED MATCH SETTINGS";
+/// What the QoL rule covers, under its row.
+pub const QOL_RULE_NOTE: &str = "Auto-Reinforce / Auto-Repair, for every player";
 
 /// The lobby's victory choices, in click order.
 pub const VICTORY_MODE_STEPS: [poz2_sim::VictoryMode; 4] = [
@@ -7313,6 +7399,7 @@ pub fn cycle_match_rule(rules: &mut poz2_sim::MatchRules, field: MatchRuleField)
             rules.allow_orders_while_paused = !rules.allow_orders_while_paused;
         }
         MatchRuleField::WalkInTrenches => rules.walk_in_trenches = !rules.walk_in_trenches,
+        MatchRuleField::QolHelpers => rules.qol_helpers_allowed = !rules.qol_helpers_allowed,
     }
 }
 
@@ -7339,6 +7426,7 @@ pub fn match_rule_value_text(rules: &poz2_sim::MatchRules, field: MatchRuleField
         MatchRuleField::UnitTransfers => on_off(rules.allow_unit_transfer),
         MatchRuleField::OrdersWhilePaused => on_off(rules.allow_orders_while_paused),
         MatchRuleField::WalkInTrenches => on_off(rules.walk_in_trenches),
+        MatchRuleField::QolHelpers => on_off(rules.qol_helpers_allowed),
     }
 }
 
@@ -7541,6 +7629,9 @@ impl LobbyState {
         }
         if r.walk_in_trenches {
             parts.push("Walk-in Trenches".to_string());
+        }
+        if !r.qol_helpers_allowed {
+            parts.push("No Auto-Reinforce / Auto-Repair".to_string());
         }
         parts.join(" | ")
     }
@@ -8440,6 +8531,7 @@ impl LobbyState {
             M41LobbyButton::Rule(MatchRuleField::UnitTransfers) => rules.allow_unit_transfer,
             M41LobbyButton::Rule(MatchRuleField::OrdersWhilePaused) => rules.allow_orders_while_paused,
             M41LobbyButton::Rule(MatchRuleField::WalkInTrenches) => rules.walk_in_trenches,
+            M41LobbyButton::Rule(MatchRuleField::QolHelpers) => rules.qol_helpers_allowed,
             M41LobbyButton::Rule(MatchRuleField::TransferTax) => rules.allow_resource_transfer,
             M41LobbyButton::OpenDraft => self.ranked.open,
             M41LobbyButton::DraftSpectator => self.ranked.spectator,
@@ -8647,6 +8739,9 @@ fn spawn_match_rules_block(col: &mut ChildBuilder<'_>) {
     .with_children(|rules| {
         label(rules, "MATCH RULES", 13.0, BRASS);
         for field in MatchRuleField::ALL {
+            if field == MatchRuleField::FIRST_ADVANCED {
+                label(rules, ADVANCED_RULES_HEADING, 13.0, BRASS);
+            }
             spawn_rule_row(rules, field.label(), |row| {
                 spawn_m41_button(
                     row,
@@ -8676,6 +8771,7 @@ fn spawn_match_rules_block(col: &mut ChildBuilder<'_>) {
                 });
             }
         }
+        label(rules, QOL_RULE_NOTE, 11.0, MUTED);
         spawn_m41_button(
             rules,
             M41LobbyButton::OpenDraft,
@@ -15545,6 +15641,7 @@ mod m25_options_tests {
             auto_vault: true,
             display_mode: DisplayMode::BorderlessFullscreen,
             attack_stance: poz2_sim::m75::AttackStance::StandGround,
+            ..GameOptions::default()
         };
         saved.save_to(&path).expect("save");
         let loaded = GameOptions::load_from(&path);
@@ -15753,7 +15850,7 @@ mod m39_lane_b1_options_tests {
         ] {
             assert!(OptionsRow::ALL.contains(&row), "{row:?} is on the modal");
         }
-        assert_eq!(OptionsRow::ALL.len(), 14);
+        assert_eq!(OptionsRow::ALL.len(), 20);
         assert_eq!(OptionsRow::ExtendedCameraZoom.label(), "Extended Camera Zoom");
         assert_eq!(OptionsRow::AfkAiTakeover.label(), "AFK AI Auto-Takeover");
         assert_eq!(OptionsRow::DistinctTacticalPings.label(), "Distinct Tactical Pings");

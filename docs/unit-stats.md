@@ -15,20 +15,51 @@ POZ2 **does not ship a static database of copyrighted *Company of Heroes 2* numb
 
 ## 2. Viewing All Live Unit Stats Locally
 
-If you have *Company of Heroes 2* installed, you can print the full live-decoded database for all 5 factions directly from the CLI:
+If you have *Company of Heroes 2* installed, you can print the live-decoded database directly from the CLI:
 
 ```bash
-# Print all live-decoded unit, weapon, veterancy, squad-ability, and commander stats
+# A quick look: core Soviet and Wehrmacht units, squad abilities and the base Soviet commanders
 cargo run --release -p poz2-cli -- stats
+
+# Every playable squad of all 5 factions, as GitHub-flavored Markdown tables
+cargo run --release -p poz2-cli -- stats --markdown
+
+# One or a few units, from any faction
+cargo run --release -p poz2-cli -- stats --unit grenadier
 ```
 
 Or using a downloaded release binary:
 
 ```bash
 ./poz2 stats
+./poz2 stats --markdown
+./poz2 stats --unit <name>
 ```
 
-*(Planned: `poz2 stats --markdown` and `poz2 stats --unit <name>` to export a clean local Markdown reference table.)*
+### `poz2 stats --markdown`
+
+Prints a section for each faction with five tables:
+
+| Table | Columns |
+| --- | --- |
+| Squads | Blueprint, the role the simulation plays it as, models, manpower / munitions / fuel cost, population, build time, reinforce cost and time |
+| HP, armor and ranges | HP per model and per squad, front and rear armor, target size, speed, sight, weapon range |
+| Weapons | Primary weapon, weapons some of the squad's soldiers carry, and further vehicle mounts: damage, range, accuracy, penetration, cooldown, reload, moving accuracy, suppression, blast radius |
+| Veterancy | XP and bonuses of each rank |
+| Commanders | Every commander's five abilities: command points, cost and recharge |
+
+Three values in one cell are near / mid / far. A squad this build could not read from your install is marked `(offline fallback)`.
+
+### `poz2 stats --unit <name>`
+
+Keeps only the units whose name or retail blueprint contains `<name>`; upper and lower case are the same. It prints a few lines per unit, or the same tables as above together with `--markdown` (the commander table then lists only the abilities that call the unit in). It ends with an error when nothing matches.
+
+```bash
+./poz2 stats --unit "panzer iv"
+./poz2 stats --unit conscript_squad --markdown
+```
+
+> **Keep the output out of the repository.** Both commands only print to the terminal. If you save the output, save it outside your checkout: the numbers belong to the game, and this repository never carries them.
 
 ---
 
@@ -84,6 +115,6 @@ Decoded from `squad_veterancy_ext` into `VetRankModifiers` in [`crates/poz2-sim/
 | Movement, turning, reversing & vehicle kinematics | [`crates/poz2-sim/src/movement_rules.rs`](../crates/poz2-sim/src/movement_rules.rs) |
 | Base defenses, beacons, FOW linger & decrew rules | [`crates/poz2-sim/src/retail_mechanics.rs`](../crates/poz2-sim/src/retail_mechanics.rs) |
 | Commanders & doctrine abilities | [`crates/poz2-sim/src/commander.rs`](../crates/poz2-sim/src/commander.rs), [`crates/poz2-sim/src/doctrine.rs`](../crates/poz2-sim/src/doctrine.rs) |
-| CLI stat dumper (`poz2 stats`) | [`crates/poz2-cli/src/main.rs`](../crates/poz2-cli/src/main.rs) |
+| CLI stat listing (`poz2 stats`, `--markdown`, `--unit`) | [`crates/poz2-cli/src/main.rs`](../crates/poz2-cli/src/main.rs), [`crates/poz2-cli/src/unit_stats.rs`](../crates/poz2-cli/src/unit_stats.rs) |
 
 *(Note: Some mechanics added in earlier milestones still live in legacy `m*.rs` files inside `crates/poz2-sim/src/`; consolidating those into domain modules like `stats/` and `combat/` is tracked on [ROADMAP.md](../ROADMAP.md).)*

@@ -459,6 +459,10 @@ pub const RETAIL_CAMO_BY_SBPS: &[(&str, CamoProfile)] = &[
     ("kubelwagen_squad_mp", KUBELWAGEN_CAMO),
     ("panzer_ii_luchs_squad_mp", LUCHS_CAMO),
     ("panzer_ii_luchs_squad_dummy_mp", LUCHS_CAMO),
+    (
+        "raketenwerfer43_88mm_puppchen_antitank_gun_squad_mp",
+        crate::okw_scouting::RAK_CAMO,
+    ),
 ];
 
 /// The camouflage the sim models for `sq` (snipers, commandos, Kübelwagen, Luchs).

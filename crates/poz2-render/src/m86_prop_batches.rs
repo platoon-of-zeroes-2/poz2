@@ -569,7 +569,7 @@ mod tests {
                 &mut meshes,
                 &mut materials,
                 &mut Assets::default(),
-                &mut Assets::default(),
+                &mut Assets::<Image>::default(),
             );
             world.insert_resource(meshes);
             world.insert_resource(materials);

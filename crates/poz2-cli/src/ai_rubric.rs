@@ -22,7 +22,7 @@ use poz2_sim::{
 };
 use poz2_vfs::Vfs;
 
-use crate::m85_bench::{ARMIES, DRAW_VP, army, in_parallel, open, short, workers};
+use crate::ai_bench::{ARMIES, DRAW_VP, army, in_parallel, open, short, workers};
 
 const ALLIES: [Faction; 3] = [Faction::Soviet, Faction::UsForces, Faction::British];
 const AXIS: [Faction; 2] = [Faction::Wehrmacht, Faction::Okw];

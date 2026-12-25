@@ -102,6 +102,8 @@ impl SimWorld {
             .squads
             .get_mut(&squad_id)
             .filter(|s| s.owner == player_id && s.models > 0 && s.is_kubelwagen())
+            // `kubelwagen_detection_mp`: `required_squad_veterancy 1`.
+            .filter(|s| s.vehicle_detection || s.vet_level >= crate::KUBELWAGEN_DETECTION_VET)
         else {
             return;
         };

@@ -49,6 +49,11 @@ pub enum Rule {
     SniperEscort,
     Flares,
     Officers,
+    ForwardTrucks,
+    KubelScout,
+    MapContacts,
+    RakRaids,
+    GunDepth,
 }
 
 /// What a rule is called, the levels that play it, and what it does. A rule no level plays
@@ -82,7 +87,7 @@ const fn rule(rule: Rule, key: &'static str, from: u8, to: u8, about: &'static s
 }
 
 /// Every rule, in [`Rule`] order.
-pub static RULES: [RuleInfo; 26] = [
+pub static RULES: [RuleInfo; 31] = [
     rule(
         Rule::MetaCommander,
         "meta-commander",
@@ -267,6 +272,41 @@ pub static RULES: [RuleInfo; 26] = [
         20,
         "US officers count as line squads: the ambulance comes in time",
     ),
+    rule(
+        Rule::ForwardTrucks,
+        "forward-trucks",
+        10,
+        20,
+        "the later headquarters trucks set up behind the front, where replays have them",
+    ),
+    rule(
+        Rule::KubelScout,
+        "kubel-scout",
+        10,
+        20,
+        "a Kubelwagen after three squads: it takes empty ground, and from Vet 1 it scouts",
+    ),
+    rule(
+        Rule::MapContacts,
+        "map-contacts",
+        10,
+        20,
+        "hidden infantry on the minimap is shelled and hunted; team mates share from level 15",
+    ),
+    rule(
+        Rule::RakRaids,
+        "rak-raids",
+        10,
+        20,
+        "the Raketenwerfer goes in close behind the infantry, and into houses",
+    ),
+    rule(
+        Rule::GunDepth,
+        "gun-depth",
+        10,
+        20,
+        "infantry guns and pack howitzers, which cannot run, stand further back and leave earlier",
+    ),
 ];
 
 /// A set of [`Rule`]s.
@@ -320,6 +360,9 @@ pub struct M86Observation {
     pub works: Vec<SeenWork>,
     /// The commander's cards.
     pub slots: Vec<SlotState>,
+    /// What only the Oberkommando West has.
+    #[serde(default)]
+    pub okw: crate::ai_okw::OkwView,
 }
 
 /// One of the five cards of the commander that is locked in.
@@ -409,6 +452,7 @@ impl SimWorld {
                 .filter(move |s| s.owner == player && s.models > 0 && s.boarded_in.is_none())
         };
         M86Observation {
+            okw: self.okw_view(player),
             roster: self
                 .players
                 .iter()
@@ -540,6 +584,7 @@ pub struct AiM86 {
     pub(crate) smoked: BTreeMap<u32, u64>,
     /// Since when a squad had reason to run ([`Rule::Slips`]).
     pub(crate) alarmed: BTreeMap<SquadId, u64>,
+    pub(crate) okw: crate::ai_okw::AiOkw,
 }
 
 /// An enemy vehicle as it was seen last.
@@ -630,6 +675,7 @@ impl AiM86 {
         });
         self.wrecks = obs.wrecks.iter().map(|w| w.id).collect();
         self.watch_circles(obs);
+        self.watch_dots(obs);
     }
 
     /// The first order of a match: which three commanders the army brings. An AI seat has
@@ -910,6 +956,9 @@ impl AiM86 {
     }
 }
 
+#[cfg(test)]
+#[path = "ai_okw_tests.rs"]
+mod ai_okw_tests;
 #[cfg(test)]
 #[path = "ai_tactics_tests.rs"]
 mod ai_tactics_tests;

@@ -698,7 +698,7 @@ impl Spread {
             .map(|n| (Vec3::new(x, 0.0, z).reject_from_normalized(Vec3::from(*n)).normalize_or(Vec3::X).extend(1.0)).into())
             .collect();
         let colours: Vec<[f32; 4]> = geom.shade.iter().zip(&geom.alpha).map(|(s, a)| [*s, *s, *s, *a]).collect();
-        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, geom.positions);
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, geom.normals);
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, geom.uvs);
@@ -1086,6 +1086,8 @@ mod tests {
             .init_asset::<Image>()
             .init_asset::<StandardMaterial>()
             .init_resource::<PaintPatches>()
+            // However long the paint takes, a sheet that was just laid is still coming up.
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(Duration::from_micros(10)))
             .add_plugins(GroundStampsPlugin);
         let sim = a_match(vfs, "langres", factions);
         let world = app.world_mut();
@@ -1174,6 +1176,7 @@ mod tests {
             for (spread, mesh) in all.iter(world) {
                 count += 1;
                 let mesh = meshes.get(&mesh.0).unwrap();
+                assert_eq!(mesh.asset_usage, RenderAssetUsages::RENDER_WORLD, "no copy stays in memory");
                 let (positions, _) = vertices(mesh);
                 let cell = |x: f32, z: f32| {
                     (((x - grid.x0) / grid.dx + 1e-3).floor() as usize, ((z - grid.z0) / grid.dz + 1e-3).floor() as usize)

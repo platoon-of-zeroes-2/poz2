@@ -15,7 +15,7 @@ use crate::{
 
 // ---- helpers ------------------------------------------------------------------------
 
-fn world(players: Vec<(u8, Faction)>) -> SimWorld {
+pub(super) fn world(players: Vec<(u8, Faction)>) -> SimWorld {
     SimWorld::from_map_with_setup(
         gameplay_tests::test_map(false),
         ArmyStatsDb::defaults(),
@@ -24,7 +24,7 @@ fn world(players: Vec<(u8, Faction)>) -> SimWorld {
 }
 
 /// Minute eight, nobody and nothing about, the own HQ far to the west.
-fn bare(army: Faction) -> PlayerObservation {
+pub(super) fn bare(army: Faction) -> PlayerObservation {
     let mut obs = world(vec![(0, army), (1, Faction::Wehrmacht)]).observe(0);
     obs.own_squads.clear();
     obs.enemies.clear();
@@ -43,7 +43,7 @@ fn bare(army: Faction) -> PlayerObservation {
     obs
 }
 
-fn squad(id: u32, role: SquadRole, x: f32, z: f32) -> ObservedSquad {
+pub(super) fn squad(id: u32, role: SquadRole, x: f32, z: f32) -> ObservedSquad {
     let men = if role.is_vehicle() || role == SquadRole::Sniper {
         1
     } else {
@@ -70,7 +70,7 @@ fn squad(id: u32, role: SquadRole, x: f32, z: f32) -> ObservedSquad {
 }
 
 /// Own squad `s` on the field, with a weapon that reaches 60 m.
-fn field(obs: &mut PlayerObservation, s: ObservedSquad) {
+pub(super) fn field(obs: &mut PlayerObservation, s: ObservedSquad) {
     obs.m68b.own.push(OwnKit {
         squad_id: s.id,
         tag: UnitTag::Other,
@@ -84,7 +84,13 @@ fn field(obs: &mut PlayerObservation, s: ObservedSquad) {
 }
 
 /// An enemy in plain sight, driving or walking along `heading` at `speed`.
-fn foe(obs: &mut PlayerObservation, id: u32, role: SquadRole, at: (f32, f32), way: (f32, f32)) {
+pub(super) fn foe(
+    obs: &mut PlayerObservation,
+    id: u32,
+    role: SquadRole,
+    at: (f32, f32),
+    way: (f32, f32),
+) {
     let (heading, speed) = way;
     obs.enemies.push(ObservedEnemy {
         squad_id: id,
@@ -121,7 +127,7 @@ fn forget_enemies(obs: &mut PlayerObservation) {
 }
 
 /// An anti-tank gun at `(x, 0)` looking east, dug in.
-fn at_gun(obs: &mut PlayerObservation, id: u32, x: f32) {
+pub(super) fn at_gun(obs: &mut PlayerObservation, id: u32, x: f32) {
     field(obs, squad(id, SquadRole::AtGun, x, 0.0));
     obs.m85.guns.push(GunPose {
         squad: id,
@@ -134,7 +140,13 @@ fn at_gun(obs: &mut PlayerObservation, id: u32, x: f32) {
     obs.m60.ground_attackers.push((id, 60.0));
 }
 
-fn point(id: u32, kind: PointKind, x: f32, owner: Option<u8>, progress: f32) -> ObservedPoint {
+pub(super) fn point(
+    id: u32,
+    kind: PointKind,
+    x: f32,
+    owner: Option<u8>,
+    progress: f32,
+) -> ObservedPoint {
     ObservedPoint {
         id,
         kind,
@@ -159,7 +171,7 @@ fn card(squad: u32, kind: A, aim: Aim, reach: f32) -> Card {
     }
 }
 
-fn playing(rule: Rule) -> AiM86 {
+pub(super) fn playing(rule: Rule) -> AiM86 {
     AiM86 {
         rules: RuleSet::default().with(rule),
         level: 20,
@@ -168,7 +180,7 @@ fn playing(rule: Rule) -> AiM86 {
 }
 
 /// One think of `ai`: its orders, and the squads it took.
-fn think(ai: &mut AiM86, obs: &PlayerObservation) -> Vec<SimCommand> {
+pub(super) fn think(ai: &mut AiM86, obs: &PlayerObservation) -> Vec<SimCommand> {
     let mut m85 = AiM85::default();
     ai.survey(obs);
     m85.survey(obs);
@@ -201,7 +213,7 @@ fn pressed(cmds: &[SimCommand], kind: A) -> Option<(u32, (f32, f32), Option<u32>
     })
 }
 
-fn gap(a: (f32, f32), b: (f32, f32)) -> f32 {
+pub(super) fn gap(a: (f32, f32), b: (f32, f32)) -> f32 {
     crate::dist_sq(a.0, a.1, b.0, b.1).sqrt()
 }
 

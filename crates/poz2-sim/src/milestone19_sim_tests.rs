@@ -480,10 +480,11 @@ fn kubelwagen_camouflage_and_detection_mode() {
         !w.is_squad_visible_to_team(hider, 1),
         "20 m rifles and a 27 m Kubel miss it"
     );
-    w.apply_commands(
-        1,
-        &[SimCommand::ToggleVehicleDetection { squad_id: seeker }],
-    );
+    let look = [SimCommand::ToggleVehicleDetection { squad_id: seeker }];
+    w.apply_commands(1, &look);
+    assert!(!w.squads[&seeker].vehicle_detection, "refused at Vet 0");
+    w.squads.get_mut(&seeker).unwrap().vet_level = 1;
+    w.apply_commands(1, &look);
     assert!(w.squads[&seeker].vehicle_detection);
     assert_eq!(
         w.squads[&seeker].okw_toggle_speed_mult(),

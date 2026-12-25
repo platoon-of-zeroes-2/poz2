@@ -77,6 +77,10 @@ cargo run -p poz2-cli -- map "2p_coh2_resistance"
 
 # Run a deterministic headless skirmish benchmark with two no-cheat AI controllers
 cargo run -p poz2-cli -- sim-bench "2p_coh2_resistance" --ticks 4800
+
+# Print unit stats read live from your install (docs/unit-stats.md)
+cargo run -p poz2-cli -- stats --unit grenadier
+cargo run -p poz2-cli -- stats --markdown
 ```
 
 ## Friend Bundles (Windows & Linux, Milestone 54)

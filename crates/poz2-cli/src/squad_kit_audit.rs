@@ -623,6 +623,21 @@ pub fn run_squad_kit_audit(vfs: &Vfs, install_dir: &Path, locale: &str) -> Resul
     })
 }
 
+/// Every playable multiplayer squad the audit covers, with the blueprint this build fields
+/// for it: `(army, retail squad stem, blueprint)`.
+pub(crate) fn playable_blueprints(
+    stats: &ArmyStatsDb,
+) -> Vec<(Faction, String, poz2_sim::UnitBlueprintStats)> {
+    enumerate_targets(stats)
+        .into_iter()
+        .filter_map(|t| {
+            let path = t.path_hint.clone().unwrap_or_default();
+            let (bp, _) = blueprint_for(stats, &t, &path);
+            Some((t.faction, t.stem, bp?))
+        })
+        .collect()
+}
+
 fn notes() -> Vec<String> {
     vec![
         "Retail kits read live from AttribArchive.sga: sbps squad_ability_ext / squad_upgrade_ext / squad_engineer_ext / squad_item_slot_ext plus every squad_loadout_ext entity's ability_ext / upgrade_ext / recrewable_ext / combat_ext.".into(),

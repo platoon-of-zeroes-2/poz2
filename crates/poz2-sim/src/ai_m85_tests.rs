@@ -1384,7 +1384,7 @@ fn bug608_a_gun_with_riflemen_before_it_and_no_friends_goes_back() {
     let post = go(10, 40.0, 0.0);
     let step = |obs: &PlayerObservation| {
         let mut cmds = vec![post.clone()];
-        AiM85::default().guns_step_back(obs, &mut cmds);
+        AiM85::default().guns_step_back(obs, &mut cmds, false);
         cmds
     };
     for role in [SquadRole::Mortar, SquadRole::AtGun] {
@@ -1444,7 +1444,7 @@ fn bug608_a_gun_that_went_back_stays_there_for_a_while() {
     let obs = gun_before_riflemen(SquadRole::AtGun);
     let mut m85 = AiM85::default();
     let mut cmds = Vec::new();
-    m85.guns_step_back(&obs, &mut cmds);
+    m85.guns_step_back(&obs, &mut cmds, false);
     let to = sent_to(&cmds, 10).expect("it goes back");
     let mut next = |secs: u64, idle: bool, seen: bool| {
         let mut o = later(&obs, secs);
@@ -1456,7 +1456,7 @@ fn bug608_a_gun_that_went_back_stays_there_for_a_while() {
             o.enemies.clear();
         }
         let mut cmds = vec![go(10, 40.0, 0.0)];
-        m85.guns_step_back(&o, &mut cmds);
+        m85.guns_step_back(&o, &mut cmds, false);
         cmds
     };
     assert_eq!(next(3, false, true), [], "on its way");
@@ -1474,7 +1474,7 @@ fn bug608_a_towed_gun_with_half_a_crew_goes_home() {
     obs.own_squads[0].hp_ratio = 0.45;
     let sent = |obs: &PlayerObservation| {
         let mut cmds = vec![go(10, 40.0, 0.0)];
-        AiM85::default().guns_step_back(obs, &mut cmds);
+        AiM85::default().guns_step_back(obs, &mut cmds, false);
         sent_to(&cmds, 10).expect("somewhere")
     };
     assert!(gap(sent(&obs), obs.hq) < 24.0, "{:?}", sent(&obs));

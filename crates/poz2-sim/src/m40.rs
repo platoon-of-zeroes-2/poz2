@@ -125,6 +125,11 @@ pub struct MatchRules {
     /// the trench's Heavy cover all round.
     #[serde(default)]
     pub walk_in_trenches: bool,
+    /// Whether players may use the helpers that play for them, Auto-Reinforce and
+    /// Auto-Repair ([`crate::qol`]). On by default; a host turns it off for a classic or
+    /// tournament match, and then no player can use them.
+    #[serde(default = "crate::default_true")]
+    pub qol_helpers_allowed: bool,
 }
 
 impl Default for MatchRules {
@@ -140,6 +145,7 @@ impl Default for MatchRules {
             team_start_assignments: Vec::new(),
             allow_orders_while_paused: false,
             walk_in_trenches: false,
+            qol_helpers_allowed: true,
         }
     }
 }

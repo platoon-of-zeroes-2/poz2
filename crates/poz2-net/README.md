@@ -182,8 +182,8 @@ Call `poll()` every frame and act on what it returns:
 ## Tests
 
 `cargo test -p poz2-net --features p2p` runs the unit tests (the `m78_p2p_*` tunnel tests
-need the feature), `tests/m78_matchmaker.rs` (automatch pairing on an unvetoed map, the
-ladder surviving a restart, the browser list) and `tests/m40_loopback.rs`, which drives real
+need the feature), `tests/matchmaker.rs` (automatch pairing on an unvetoed map, the
+ladder surviving a restart, the browser list) and `tests/loopback.rs`, which drives real
 TCP peers on 127.0.0.1 through 2v2 and 4v4 relay, spectator catch-up, disconnect / AI
 takeover / handback, desync recovery, dedicated and client-host failover, both draft modes,
 Elo, pause and rematch.

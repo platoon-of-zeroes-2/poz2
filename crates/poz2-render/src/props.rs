@@ -12,6 +12,7 @@ use poz2_vfs::Vfs;
 
 use crate::house_walls::{self, HouseWallMaterial};
 use crate::map_skins;
+use crate::texture_upload::{TextureStore, make_each};
 
 /// M86: the props that never change are drawn together.
 #[path = "m86_prop_batches.rs"]
@@ -257,7 +258,7 @@ pub fn spawn_map_props(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     walls: &mut Assets<HouseWallMaterial>,
-    images: &mut Assets<Image>,
+    images: &mut dyn TextureStore,
 ) -> (usize, usize) {
     let mut gpu_images: HashMap<String, Handle<Image>> = HashMap::new();
     let mut orm_images: HashMap<String, Handle<Image>> = HashMap::new();
@@ -269,15 +270,15 @@ pub fn spawn_map_props(
         |path| usage.sampled.contains(&tex_file_key(path)),
         images,
     );
-    for out in prepare_prop_textures(vfs_textures, &usage) {
+    prepare_prop_textures(vfs_textures, &usage, |out| {
         if out.punched {
             remember_flag(&mut cutout_tex, &out.path);
         }
         if let Some(orm) = out.orm {
-            insert_image_aliases(&mut orm_images, out.path.clone(), images.add(orm));
+            insert_image_aliases(&mut orm_images, out.path.clone(), images.put(orm));
         }
-        insert_image_aliases(&mut gpu_images, out.path, images.add(out.image));
-    }
+        insert_image_aliases(&mut gpu_images, out.path, images.put(out.image));
+    });
 
     #[derive(PartialEq, Eq, Hash)]
     struct MatKey {
@@ -744,7 +745,8 @@ pub(crate) fn normal_image_rg8(w: u32, h: u32, rgba: Vec<u8>) -> Image {
 fn prepare_prop_textures(
     vfs_textures: &mut HashMap<String, RgtTexture>,
     usage: &PropTextureUsage,
-) -> Vec<PropTexOut> {
+    take: impl FnMut(PropTexOut),
+) {
     let mut scalars: HashMap<String, (Vec<u8>, u32, u32)> = HashMap::new();
     let mut jobs: Vec<(String, RgtTexture)> = Vec::new();
     for (path, rgt) in vfs_textures.drain() {
@@ -762,33 +764,7 @@ fn prepare_prop_textures(
         }
     }
     jobs.sort_by_key(|(_, t)| std::cmp::Reverse(u64::from(t.width) * u64::from(t.height)));
-    let jobs: Vec<std::sync::Mutex<Option<(String, RgtTexture)>>> = jobs
-        .into_iter()
-        .map(|j| std::sync::Mutex::new(Some(j)))
-        .collect();
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let outputs = std::sync::Mutex::new(Vec::with_capacity(jobs.len()));
-    let workers = std::thread::available_parallelism()
-        .map_or(4, |n| n.get())
-        .clamp(1, 12);
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| {
-                loop {
-                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(slot) = jobs.get(i) else {
-                        break;
-                    };
-                    let Some((path, rgt)) = slot.lock().unwrap().take() else {
-                        continue;
-                    };
-                    let out = prepare_prop_texture(path, rgt, usage, &scalars);
-                    outputs.lock().unwrap().push(out);
-                }
-            });
-        }
-    });
-    outputs.into_inner().unwrap()
+    make_each(jobs, |(path, rgt)| Some(prepare_prop_texture(path, rgt, usage, &scalars)), take);
 }
 
 fn prepare_prop_texture(
@@ -5648,6 +5624,7 @@ mod langres_foliage_cutout_tests {
                 || oi.texture_descriptor.format != TextureFormat::Rgba8Unorm
                 || oi.texture_descriptor.size.width > PROP_ORM_MAX_DIM
                 || oi.texture_descriptor.mip_level_count < 2
+                || ![ni, oi].into_iter().all(crate::texture_upload::is_for_the_card_alone)
             {
                 failures.push(format!("{ebp}: bad normal/ORM image layout"));
             }

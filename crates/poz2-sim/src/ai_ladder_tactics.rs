@@ -26,18 +26,18 @@ pub(crate) struct Desk<'a> {
 }
 
 impl Desk<'_> {
-    fn free(&self, sq: &ObservedSquad) -> bool {
+    pub(crate) fn free(&self, sq: &ObservedSquad) -> bool {
         !sq.retreating && !self.handled.contains(&sq.id) && !self.reserved.contains(&sq.id)
     }
 
     /// Give `sq` the order and keep the other rules off it.
-    fn order(&mut self, id: SquadId, cmd: SimCommand) {
+    pub(crate) fn order(&mut self, id: SquadId, cmd: SimCommand) {
         clear_orders(self.cmds, id);
         self.cmds.push(cmd);
         self.take(id);
     }
 
-    fn take(&mut self, id: SquadId) {
+    pub(crate) fn take(&mut self, id: SquadId) {
         if !self.handled.contains(&id) {
             self.handled.push(id);
         }
@@ -50,12 +50,12 @@ const FLAME_REACH_M: f32 = 15.0;
 /// A place on the map.
 type At = (f32, f32);
 
-fn dist(a: (f32, f32), b: (f32, f32)) -> f32 {
+pub(crate) fn dist(a: (f32, f32), b: (f32, f32)) -> f32 {
     dist_sq(a.0, a.1, b.0, b.1).sqrt()
 }
 
 /// The point `d` metres from `from` on the way to `to`.
-fn toward(from: (f32, f32), to: (f32, f32), d: f32) -> (f32, f32) {
+pub(crate) fn toward(from: (f32, f32), to: (f32, f32), d: f32) -> (f32, f32) {
     let l = dist(from, to).max(0.01);
     (
         from.0 + (to.0 - from.0) / l * d,
@@ -85,6 +85,19 @@ fn press(
     }
 }
 
+/// Press the button `stem` of `squad`, one that needs no target.
+pub(crate) fn press_stem(squad: SquadId, stem: &str, at: (f32, f32)) -> SimCommand {
+    SimCommand::ActivateSquadAbility {
+        squad_id: squad,
+        ability_stem: stem.to_string(),
+        target_x: at.0,
+        target_z: at.1,
+        target_squad: None,
+        end_x: None,
+        end_z: None,
+    }
+}
+
 /// Enemy infantry and guns in sight or seen within `secs`.
 fn seen_within(obs: &PlayerObservation, secs: u64) -> impl Iterator<Item = &ObservedEnemy> {
     obs.enemies
@@ -93,7 +106,7 @@ fn seen_within(obs: &PlayerObservation, secs: u64) -> impl Iterator<Item = &Obse
 }
 
 /// Whether an enemy was seen within `r` metres of `at` in the last `secs`.
-fn enemy_near(obs: &PlayerObservation, at: (f32, f32), r: f32, secs: u64) -> bool {
+pub(crate) fn enemy_near(obs: &PlayerObservation, at: (f32, f32), r: f32, secs: u64) -> bool {
     seen_within(obs, secs).any(|e| dist_sq(e.x, e.z, at.0, at.1) <= r * r)
 }
 
@@ -140,6 +153,7 @@ impl AiM86 {
     /// The rules that come before the barrages, the pushes and the orders for idle squads.
     pub(crate) fn tactics(&mut self, obs: &PlayerObservation, m85: &mut AiM85, d: &mut Desk) {
         self.keep_shooting(obs, d);
+        self.okw_tactics(obs, d);
         if self.has(Rule::FieldRefill) {
             self.field_refill(obs, d);
         }
@@ -424,6 +438,7 @@ impl AiM86 {
                 !s.role.is_vehicle()
                     && !s.in_combat
                     && !c.on
+                    && self.may_hide(obs, s)
                     && self.ready(Rule::Camo, c.squad, obs.tick, 10)
                     && c.aim == Aim::Toggle
                     && c.munitions <= (d.munitions - 40.0).max(0.0)

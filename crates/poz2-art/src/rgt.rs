@@ -111,15 +111,20 @@ impl RgtTexture {
         }
 
         let mut offset = 0usize;
-        let mut best: Option<(u32, u32, Vec<Vec<u8>>)> = None;
+        let mut records = Vec::with_capacity(pairs.len());
         for &(uncomp_rec, stored_rec) in &pairs {
             if offset + stored_rec > tdat.data.len() {
                 break;
             }
-            let slice = &tdat.data[offset..offset + stored_rec];
+            records.push((uncomp_rec, stored_rec, &tdat.data[offset..offset + stored_rec]));
             offset += stored_rec;
+        }
 
-            let raw_rec: Vec<u8> = if stored_rec < uncomp_rec {
+        // Only mip 0 is kept. It comes last, so the smaller ones are unpacked only when it
+        // cannot be.
+        let mut best: Option<(u32, u32, Vec<Vec<u8>>)> = None;
+        for (uncomp_rec, stored_rec, slice) in records.into_iter().rev() {
+            let mut raw_rec: Vec<u8> = if stored_rec < uncomp_rec {
                 // Entire mip record (including its 16-byte mip header) or payload after 16-byte header may be zlib-compressed.
                 if slice.len() >= 2 && slice[0] == 0x78 {
                     let mut dec = ZlibDecoder::new(Cursor::new(slice));
@@ -155,16 +160,24 @@ impl RgtTexture {
             let msz = rc.read_u32::<LittleEndian>()? as usize;
             if msz > 0 && 16 + msz <= raw_rec.len() && mw > 0 && mh > 0 {
                 // The header's size is one slice's; a substance set's record holds six.
-                let mut payload: Vec<Vec<u8>> =
-                    raw_rec[16..].chunks_exact(msz).map(<[u8]>::to_vec).collect();
+                let mut payload: Vec<Vec<u8>> = if raw_rec.len() - 16 < 2 * msz {
+                    raw_rec.truncate(16 + msz);
+                    raw_rec.drain(..16);
+                    vec![raw_rec]
+                } else {
+                    raw_rec[16..].chunks_exact(msz).map(<[u8]>::to_vec).collect()
+                };
                 if format == RgtPixelFormat::Rgba8 {
                     // Convert BGRA -> RGBA
                     for px in payload.iter_mut().flat_map(|slice| slice.as_chunks_mut::<4>().0) {
                         px.swap(0, 2);
                     }
                 }
-                if best.as_ref().map(|b| mw >= b.0).unwrap_or(true) {
+                if best.as_ref().is_none_or(|b| mw > b.0) {
                     best = Some((mw, mh, payload));
+                }
+                if (mw, mh) == (width, height) {
+                    break;
                 }
             }
         }

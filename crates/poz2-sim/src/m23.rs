@@ -2173,7 +2173,12 @@ impl SimWorld {
                 }
             }
             A::Camouflage => {
-                if let Some(sq) = self.squads.get_mut(&squad_id) {
+                // The Raketenwerfer has a net of its own ([`crate::okw_scouting`]).
+                if let Some(sq) = self
+                    .squads
+                    .get_mut(&squad_id)
+                    .filter(|s| !crate::m75::is_raketenwerfer(s))
+                {
                     if sq.role.is_vehicle() {
                         sq.vehicle_camo = true;
                     } else if !sq.squad_upgrades.contains(&SquadUpgrade::AmbushCamo) {

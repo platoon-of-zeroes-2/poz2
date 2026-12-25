@@ -20,7 +20,7 @@ use bevy::transform::TransformSystem;
 use poz2_art::RgmSubmesh;
 use poz2_sim::SimWorld;
 
-use crate::seated::Skirt;
+use crate::seated::{Skirt, dress_skirts};
 use crate::structure_looks::Dressed;
 use crate::units::{UnitArtKind, UnitRenderLibrary};
 use crate::{BasePerimeterVisual, SimResource};
@@ -29,7 +29,8 @@ pub(crate) struct FootingPlugin;
 
 impl Plugin for FootingPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(PostUpdate, bank_up.after(TransformSystem::TransformPropagate));
+        // A bank wears the ground as any skirt does. One that goes is gone before it is dressed.
+        app.add_systems(PostUpdate, bank_up.after(TransformSystem::TransformPropagate).before(dress_skirts));
     }
 }
 
@@ -420,6 +421,30 @@ mod tests {
     use poz2_art::MeshPartKind;
 
     use super::*;
+
+    /// Another map: every structure goes, and every skirt is dressed anew in the same frame.
+    /// A bank that went with its structure was dressed all the same, and the client crashed.
+    #[test]
+    fn a_bank_that_goes_is_not_dressed_any_more() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default(), TransformPlugin, FootingPlugin))
+            .init_asset::<Mesh>()
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<crate::seated::SeatedMaterial>();
+        crate::seated::hang_skirts(&mut app);
+        let world = app.world_mut();
+        let earth = world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial::default());
+        let structure = world.spawn(BasePerimeterVisual { building_id: 1, art: UnitArtKind::SovietHq }).id();
+        let bank = world.spawn((Bank(structure), Skirt::of(earth.clone()), Transform::IDENTITY)).id();
+        app.update();
+        assert!(app.world().get::<MeshMaterial3d<StandardMaterial>>(bank).is_some(), "it is dressed");
+        let world = app.world_mut();
+        world.despawn(structure);
+        world.entity_mut(bank).insert(Skirt::of(earth));
+        app.update();
+        assert!(app.world().get_entity(bank).is_err(), "it goes with its structure");
+    }
 
     /// A floor of `size` metres, `floor` over the ground, in walls that go down to `foot`.
     fn hut(size: Vec2, floor: f32, foot: f32) -> Vec<RgmSubmesh> {

@@ -1,3 +1,4 @@
+pub mod byte_cache;
 pub mod mods;
 pub mod module;
 pub mod paths;
@@ -5,6 +6,7 @@ pub mod sga;
 pub mod steam;
 pub mod vfs;
 
+pub use byte_cache::ByteCache;
 pub use mods::{
     ModKind, ModManifest, ModOrigin, ModRecord, ModRegistry, ModTuningPatch, UnitOverride,
     native_mods_dir,
