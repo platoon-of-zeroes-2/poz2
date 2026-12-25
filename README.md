@@ -193,4 +193,4 @@ compatible with.
 
 Platoon of Zeroes 2 is free software licensed under the **GNU General Public License v3.0 or later (GPL-3.0-or-later)**. See [LICENSE](LICENSE) for the full text.
 
-Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) and [ROADMAP.md](ROADMAP.md) to get started.
+Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md), [docs/unit-stats.md](docs/unit-stats.md), and [ROADMAP.md](ROADMAP.md) to get started.

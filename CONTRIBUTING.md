@@ -54,4 +54,4 @@ cargo run --release -p poz2-cli -- soak-test --verify-determinism --verify-repla
 
 ## Where to Start
 
-Check [ROADMAP.md](ROADMAP.md) and the [Issues tab](https://github.com/platoon-of-zeroes-2/poz2/issues) for open bugs, rendering/VFX polish, AI improvements, and domain-refactor tasks.
+Check [ROADMAP.md](ROADMAP.md), [docs/unit-stats.md](docs/unit-stats.md) (for how live unit stats and combat formulas work), and the [Issues tab](https://github.com/platoon-of-zeroes-2/poz2/issues) for open bugs, rendering/VFX polish, AI improvements, and domain-refactor tasks.
