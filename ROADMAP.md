@@ -33,6 +33,7 @@ Have a bug report or idea? Open an issue on the [Issues tab](https://github.com/
 
 ## Planned (`v0.88.0`)
 
+- **Full Behavioral & Combat Parity Audit (Live `AttribArchive.sga`):** Automated end-to-end verification and fixes across all 5 factions for (1) every squad active ability & toggle (zero silent no-ops), (2) every commander ability, aura, recon, loiter & call-in, (3) every vehicle's secondary/coax/hull/pintle MG mount, and (4) near/mid/far TTK & armor-penetration curves for core unit matchups — landed before AI tuning so the AI trains on 100% authentic mechanics
 - **Armored, Late-Game & Team AI:** AEC light-armor hunting, AT-vehicle reserve discipline behind infantry screens, wounded tank frontal-reverse & repair cycling, early-only British UC gating, heavy TD defense, Priest creeping/shoot-and-scoot counter-arty, offset CAS recon + nearest-edge Stuka strafe, snare/ram + AT Overwatch combos, VP-desperation vs. patient 2-VP defense, and Level 15–20 team radar/threat sharing
 - **Caster / Observer HUD & Post-Match Graphs:** Live production, resource/income, army value, VP ticker, and kill/loss overlay for `.pz2rec` replays and spectating, plus end-of-match timeline & damage-efficiency charts
 - **Native Modding & Custom Faction Hooks:** Clean data-driven JSON/TOML unit/weapon/commander/balance override layer, custom-faction extension hooks (paving the way for community additive faction mods), an example balance mod, and `docs/modding.md`
