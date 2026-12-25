@@ -21,13 +21,51 @@ Have a bug report or idea? Open an issue on the [Issues tab](https://github.com/
 
 ---
 
-## Up Next (`v0.87.0+`)
+## In Progress (`v0.87.0`)
 
-- **Armored & First-Medium-Tank Micro AI Lab + OKW Tuning:** Dedicated mid-game tank-micro test harness, AEC/anti-armor hunting discipline, AT-vehicle reserve positioning behind infantry, early-only Universal Carrier gating, medium-tank survival micro, and OKW 1v1–3v3 balance pass
-- **Modern QoL & Advanced Match Settings:** CoH3-style quality-of-life helpers (per-squad **Auto-Reinforce**, **Auto-Repair**, one-click right-click exit & `T` retreat directly from selected buildings, unit-bar position toggle, expanded numeric tooltips toggle, optional smart short-range reverse, and offline Tactical Pause) — toggleable per player, with a lobby **Advanced Match Settings** host option to force-disable QoL helpers for classic CoH2 purist / tournament lobbies
-- **Domain-Oriented Codebase Refactor:** Consolidate legacy milestone-named modules (`m*.rs`, `ai_m*.rs`) into clear domain modules (`stats/`, `combat/`, `garrison`, `cover`, `ai/tactics`, `render/vfx`, etc.) and add `poz2 stats --markdown` / `--unit` export flags so outside contributors can inspect stats and navigate the codebase intuitively; all new code follows domain naming from `v0.86.0` onward
-- **RAM & VRAM Diet:** Reduce CPU/GPU memory footprint (evict decoded CPU texture copies after GPU upload, cap SGA/audio caches) so POZ2 runs comfortably on 16 GB RAM / 8 GB VRAM Windows & Linux machines
-- **Community Playtest Polish:** Triage and fix Windows/Linux bugs, desync edge cases, `poz2-map` wreck-prop cover alignment, and UI/HUD retail parity items reported during the Open Beta
+- **OKW Parity & AI Tuning:** Fix Raketenwerfer camo net & Vet 1 Kübelwagen 80 m minimap infantry detection, replay-informed forward OKW truck placement, leIG 18 positioning, and Kübelwagen scouting discipline
+- **RAM & VRAM Diet:** Evict decoded CPU texture/mesh copies after GPU upload and bound SGA/art/audio caches so POZ2 runs comfortably on 16 GB RAM / 8 GB VRAM Windows & Linux PCs
+- **Modern QoL & Advanced Match Settings:** Per-squad **Auto-Reinforce**, **Auto-Repair**, one-click right-click exit & `T` retreat directly from selected buildings, unit-bar position toggle, expanded numeric tooltips toggle, smart short-range reverse, and offline Tactical Pause — enabled by default per player, with a lobby **Advanced Match Settings** host toggle to force-disable QoL helpers for classic CoH2 purist / tournament lobbies
+- **Domain-Oriented Codebase Refactor (Part 1) & `poz2 stats --markdown`:** Rename legacy `m*.rs` files across `poz2-cli`, `poz2-map`, `poz2-net`, and `poz2-replay` into domain modules, add `poz2 stats --markdown` / `--unit <name>`, and align `poz2-map` vehicle-wreck prop cover
+- **Multi-Stage Tactical Micro AI Lab:** Fast deterministic skirmish harness covering early, mid, and late-game states (plus replay checkpoints) to benchmark and iterate AI micro in seconds
+
+---
+
+## Planned (`v0.88.0`)
+
+- **Armored, Late-Game & Team AI:** AEC light-armor hunting, AT-vehicle reserve discipline behind infantry screens, wounded tank frontal-reverse & repair cycling, early-only British UC gating, heavy TD defense, Priest creeping/shoot-and-scoot counter-arty, offset CAS recon + nearest-edge Stuka strafe, snare/ram + AT Overwatch combos, VP-desperation vs. patient 2-VP defense, and Level 15–20 team radar/threat sharing
+- **Caster / Observer HUD & Post-Match Graphs:** Live production, resource/income, army value, VP ticker, and kill/loss overlay for `.pz2rec` replays and spectating, plus end-of-match timeline & damage-efficiency charts
+- **Native Modding & Custom Faction Hooks:** Clean data-driven JSON/TOML unit/weapon/commander/balance override layer, custom-faction extension hooks (paving the way for community additive faction mods), an example balance mod, and `docs/modding.md`
+- **Domain-Oriented Codebase Refactor (Part 2):** Consolidate remaining legacy `m*.rs` modules in `poz2-sim` and `poz2-render` into clean domain directories (`stats/`, `combat/`, `garrison/`, `ai/`, `vfx/`, `hud/`, `terrain/`)
+
+---
+
+## Planned (`v0.89.0`)
+
+- **Streamlined Multiplayer Main Menu & Tactical Map:** Intuitive top-level flow for **Skirmish**, **Automatch** (1v1–4v4 queue), **Custom Match Browser** (search/filter open lobbies + Host Public/Private), **Invite / Join by Room Code** (1-click copy/paste), a prominent **Rejoin Active Match** banner right on the Main Menu, plus full interactive **Tactical Map (`Numpad 0` / `Tab`)** and control polish
+- **Maximum-Strength Unorthodox AI:** Cover denial (blowing enemy-side VP cover), barbed-wiring enemy cover/doors/mine funnels, camo & double-AT hold-fire ambushes, cloaked spotters & mortar flares, smoke + flame/G-fire emplacement assaults, encirclement timing, and multi-front pressure
+- **In-Game Mod Manager & Lockstep Mod Sync:** Enable/disable mods from the Main Menu & Lobby with multiplayer content-hash sync, plus a playable showcase/template mod
+- **Rejoin / Lockstep Stress Fuzzer & Showcase Media:** Automated 2v2–4v4 disconnect/rejoin, AI Copilot handoff, and replay-resume fuzzing, plus fresh showcase battle captures
+
+---
+
+## Planned (`v0.90.0` — Release Candidate)
+
+- **Ladder, Parties & Live Spectating:** Arranged-team party queue (invite friends before queueing 2v2–4v4 Automatch), persistent ELO leaderboards & match history on `poz2-server` / `poz2-web`, and delayed live spectating with the Caster HUD
+- **Battlefield Atmosphere, Audio & Visual Polish:** Spatial directional audio, full tactical voice alerts, muzzle flashes, shell tracers, vehicle recoil/smoke, lighting/weather polish, and 1080p/1440p/4K ultrawide HUD scaling
+- **Community & Workshop Maps Made Easy:** Auto-discover community/Workshop `.sga` maps, minimap & spawn previews, lobby map-hash validation, Automatch map vetoes, and `poz2 map-check`
+- **Faction-Themed WWII General AI Personas & Skirmish Modes:** Distinct, curated AI personalities themed after historical WWII generals (matched to their tactical styles), classic skirmish rules (250/500/1000 VP, Annihilation, High Resources, Fixed/Random positions), and post-match "AI Coach" turning-point highlights
+- **One-Click Installers & GUI Asset Packer:** Built-in GUI button for `poz2 pack-assets` (34 GB → ~9.5 GB) right in Settings / First-Launch Wizard, plus polished Linux & Windows desktop packaging
+
+---
+
+## Planned (`v0.91.0` — Replay Studio, Co-op & Sandbox)
+
+- **Replay Studio & Auto-Highlights:** Automatic scrub-bar bookmarks for key moments (squad wipes, tank kills, big barrages, VP lead swings), free-cam / cinematic camera toggle, and one-click clip/screenshot capture
+- **Native Sandbox ("CheatCommands" Practice Mode) & Co-op Modes:** Offline-only unit spawner, instant veterancy, FOW toggle, and live DPS/penetration inspector for testing matchups; plus Co-op vs. AI survival/wave defense challenges
+- **In-Game Live Unit & Commander Encyclopedia:** Browsable Main Menu compendium reading live from your local `AttribArchive.sga` (zero copyrighted data in git) with DPS-over-range curves, armor vs. penetration tables, and Vet 1–5 breakdowns
+- **Modder Power Tools & Scenario Scripting:** `poz2 mod-check`, live mod hot-reload into Sandbox mode, and deterministic scenario/skirmish scripting hooks for custom maps & community tournaments
+- **Accessibility & Broad Platform Polish:** Colorblind-friendly team/cover palettes, UI scale slider (75%–150%), tactical callout log, and broad Linux/Windows hardware polish
 
 ---
 
