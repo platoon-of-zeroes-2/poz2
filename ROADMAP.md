@@ -48,6 +48,7 @@ Have a bug report or idea? Open an issue on the [Issues tab](https://github.com/
 
 ## Up Next (`v0.88.0+`)
 
+- **Modern QoL & Advanced Match Settings:** CoH3-style quality-of-life helpers (per-squad **Auto-Reinforce**, **Auto-Repair**, one-click right-click exit & `T` retreat directly from selected buildings, unit-bar position toggle, expanded numeric tooltips toggle, optional smart short-range reverse, and offline Tactical Pause) — toggleable per player, with a lobby **Advanced Match Settings** host option to force-disable QoL helpers for classic CoH2 purist / tournament lobbies
 - **Domain-Oriented Codebase Refactor:** Consolidate legacy milestone-named modules (`m*.rs`, `ai_m*.rs`) into clear domain modules (`stats/`, `combat/`, `garrison`, `cover`, `ai/tactics`, `render/vfx`, etc.) and add `poz2 stats --markdown` / `--unit` export flags so outside contributors can inspect stats and navigate the codebase intuitively; all new code follows domain naming from `v0.86.0` onward
 - **Armored & First-Medium-Tank Micro AI Lab:** Dedicated mid-game tank-micro test harness, AEC/anti-armor hunting discipline, AT-vehicle reserve positioning behind infantry, early-only Universal Carrier gating, and medium-tank survival micro
 - **RAM & VRAM Diet:** Reduce CPU/GPU memory footprint (evict decoded CPU texture copies after GPU upload, cap SGA/audio caches) so POZ2 runs comfortably on 16 GB RAM / 8 GB VRAM Windows & Linux machines
