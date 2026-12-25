@@ -188,3 +188,9 @@ compatible with.
 - POZ2 does **not** ship any copyrighted assets, shaders, audio, scripts, or executables from *Company of Heroes 2*.
 - POZ2 does **not** bypass Steam DRM or crack the original game; you must own a legitimate installation of *Company of Heroes 2* to provide game data.
 - All engine code is original Rust written cleanly from documented data format layouts and observable gameplay mechanics.
+
+## License
+
+Platoon of Zeroes 2 is free software licensed under the **GNU General Public License v3.0 or later (GPL-3.0-or-later)**. See [LICENSE](LICENSE) for the full text.
+
+Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) and [ROADMAP.md](ROADMAP.md) to get started.

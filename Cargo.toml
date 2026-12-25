@@ -18,7 +18,7 @@ members = [
 [workspace.package]
 version = "0.85.0"
 edition = "2024"
-license = "MIT OR Apache-2.0"
+license = "GPL-3.0-or-later"
 repository = "https://github.com/platoon-of-zeroes-2/poz2"
 description = "Platoon of Zeroes 2: clean-room open-source engine compatible with Company of Heroes 2 (no game assets included)"
 

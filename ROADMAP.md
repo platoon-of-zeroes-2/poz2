@@ -48,6 +48,7 @@ Have a bug report or idea? Open an issue on the [Issues tab](https://github.com/
 
 ## Up Next (`v0.88.0+`)
 
+- **Domain-Oriented Codebase Refactor:** Consolidate legacy milestone-named modules (`m*.rs`, `ai_m*.rs`) into clear domain modules (`garrison`, `combat`, `cover`, `ai/tactics`, `render/vfx`, etc.) so outside contributors can navigate the codebase intuitively; all new code follows domain naming from `v0.86.0` onward
 - **Armored & First-Medium-Tank Micro AI Lab:** Dedicated mid-game tank-micro test harness, AEC/anti-armor hunting discipline, AT-vehicle reserve positioning behind infantry, early-only Universal Carrier gating, and medium-tank survival micro
 - **RAM & VRAM Diet:** Reduce CPU/GPU memory footprint (evict decoded CPU texture copies after GPU upload, cap SGA/audio caches) so POZ2 runs comfortably on 16 GB RAM / 8 GB VRAM Windows & Linux machines
 - **Community Playtest Polish:** Triage and fix Windows/Linux bugs, desync edge cases, and UI/HUD retail parity items reported during the Open Beta
