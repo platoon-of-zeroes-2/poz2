@@ -4,6 +4,7 @@ pub mod mod_manifest;
 pub mod mods;
 pub mod module;
 pub mod paths;
+pub mod scenario_manifest;
 pub mod sga;
 pub mod steam;
 pub mod vfs;
@@ -22,6 +23,10 @@ pub use sga::{SgaArchive, SgaFileEntry, StorageType};
 pub use paths::{
     DATA_DIR_ENV, HostOs, legacy_data_dir, migrate_legacy_data, poz2_data_dir, poz2_data_file,
     poz2_data_file_for_read,
+};
+pub use scenario_manifest::{
+    SCENARIO_DIR, SCENARIO_FORMAT, ScenarioAction, ScenarioFile, ScenarioManifest, ScenarioRule,
+    ScenarioTrigger, SectorRef,
 };
 pub use steam::{
     COH2_STEAM_APP_ID, DiscoveredInstall, InstallSource, discover_coh2_install,

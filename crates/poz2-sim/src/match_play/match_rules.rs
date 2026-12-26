@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::{MatchSetup, PlayerId, SimCommand, SimWorld, TeamId};
 use crate::match_play::allied_logistics::{LogisticsEvent, LogisticsEventKind, MAX_TRANSFER_TAX_PCT};
 use crate::match_play::tactical_pings::{PING_WINDOW_TICKS, TacticalPingEvent};
+use crate::coop_waves::CoopSurvival;
 
 // ---------------------------------------------------------------------------------------
 // 1. Match rules
@@ -133,6 +134,15 @@ pub struct MatchRules {
     /// tournament match, and then no player can use them.
     #[serde(default = "crate::default_true")]
     pub qol_helpers_allowed: bool,
+    /// "Sandbox": the offline practice tools of [`crate::sandbox`] (unit spawner, cheats,
+    /// matchup inspector). Never on in a networked match ([`Self::for_network`]).
+    #[serde(default)]
+    pub sandbox_mode: bool,
+    /// "Co-op Wave Defense" ([`crate::coop_waves`]): one team holds its bases against
+    /// waves of enemies. `None` (the default) is a normal match, and is left out of saved
+    /// rules so that they read as they always did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coop_survival: Option<CoopSurvival>,
 }
 
 impl Default for MatchRules {
@@ -149,6 +159,8 @@ impl Default for MatchRules {
             allow_orders_while_paused: false,
             walk_in_trenches: false,
             qol_helpers_allowed: true,
+            sandbox_mode: false,
+            coop_survival: None,
         }
     }
 }
@@ -171,7 +183,20 @@ impl MatchRules {
         if r.victory_mode == VictoryMode::VictoryPoints(0) {
             r.victory_mode = VictoryMode::default();
         }
+        r.coop_survival = r.coop_survival.map(CoopSurvival::sanitized);
         r
+    }
+
+    /// These rules as a networked match may use them: the sandbox is offline only.
+    #[must_use]
+    pub fn for_network(&self) -> Self {
+        Self { sandbox_mode: false, ..self.sanitized() }
+    }
+
+    /// Whether victory points drain tickets: not in Annihilation, and not in a wave defense,
+    /// which is decided by the waves alone.
+    pub fn drains_victory_points(&self) -> bool {
+        self.coop_survival.is_none() && self.victory_mode.drains_victory_points()
     }
 
     /// Milestone 47: whether starts are picked per player by each team (the
@@ -278,6 +303,7 @@ impl SimWorld {
             ticks.retain(|&t| t + PING_WINDOW_TICKS > tick);
             !ticks.is_empty()
         });
+        self.begin_sandbox_tick();
     }
 
     /// End-of-step: lapse stale unit offers and check annihilation.
@@ -309,7 +335,10 @@ impl SimWorld {
                 },
             });
         }
-        if self.rules.victory_mode == VictoryMode::Annihilation && self.winner_team.is_none() {
+        if self.rules.victory_mode == VictoryMode::Annihilation
+            && self.rules.coop_survival.is_none()
+            && self.winner_team.is_none()
+        {
             let standing = |team: TeamId| {
                 self.buildings.iter().any(|b| {
                     b.team == team && b.hp > 0.0 && b.kind != crate::BuildingKind::BaseBunker
@@ -329,6 +358,7 @@ impl SimWorld {
             }
         }
         self.step_surrender_votes();
+        self.step_coop_waves();
     }
 
     /// Apply one Milestone 40 command; false when `cmd` is not one.
@@ -396,6 +426,9 @@ impl SimWorld {
             out.extend(ticks.iter().copied());
         }
         out.extend(self.surrender_hash_words());
+        // Both are empty in every other match, whose hashes are unchanged.
+        out.extend(self.sandbox_hash_words());
+        out.extend(self.coop_hash_words());
         out
     }
 }

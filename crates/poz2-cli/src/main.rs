@@ -14,6 +14,7 @@ mod ai_rubric;
 mod deep_audit;
 mod map_audit;
 mod map_check;
+mod mod_check;
 mod movement_truth;
 mod pack_assets;
 mod parity_audit;
@@ -100,6 +101,12 @@ enum Commands {
     /// everything wrong with it. Exits non-zero when the map is broken
     MapCheck {
         /// An .sga map archive, or an .sgb with its .info beside it
+        path: PathBuf,
+    },
+    /// Check a native mod pack, or every pack in a folder: manifest, dependencies, SHA-256,
+    /// each override and new squad, and scenario scripts. Exits non-zero when one is broken
+    ModCheck {
+        /// A folder with a poz2-mod.toml or poz2-mod.json, or a folder of such folders
         path: PathBuf,
     },
     /// Inspect a CoH2 scenario (.info + .sgb heightfield & impassability) and print ASCII overview
@@ -630,12 +637,15 @@ fn main() -> Result<()> {
     if let Some(result) = run_release_command(&cli.command) {
         return result;
     }
-    if let Commands::MapCheck { path } = &cli.command {
+    if let Commands::MapCheck { path } | Commands::ModCheck { path } = &cli.command {
         // Works without the game, and better with it.
         let game = discover_coh2_install(cli.coh2_dir.as_deref())
             .ok()
             .and_then(|dir| Vfs::mount(&dir, &cli.locale).ok());
-        return map_check::run(path, game.as_ref());
+        return match &cli.command {
+            Commands::ModCheck { .. } => mod_check::run(path, game.as_ref()),
+            _ => map_check::run(path, game.as_ref()),
+        };
     }
     if let Commands::FuzzRejoin(args) = &cli.command {
         return rejoin_fuzz::run(args, cli.coh2_dir.as_deref(), &cli.locale);
@@ -1596,6 +1606,9 @@ fn main() -> Result<()> {
         }
         Commands::MapCheck { .. } => {
             unreachable!("map-check is handled before mounting the game");
+        }
+        Commands::ModCheck { .. } => {
+            unreachable!("mod-check is handled before mounting the game");
         }
         Commands::Tournament { .. } => {
             unreachable!("tournament is handled before the mod overlay");

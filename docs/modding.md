@@ -14,7 +14,8 @@ do not work yet:
 - **Dedicated-server and online sessions are always vanilla.** They cannot compare mods
   between players yet, so your mods stay out of those matches.
 - **A replay does not record its mods.** Turn on the same mods, in the same order, before you
-  watch a replay of a modded match.
+  watch a replay of a modded match. A match with a [scenario script](#6-scenario-scripts) or a
+  [hot reload](#see-an-edit-in-a-running-match) is not recorded at all.
 
 This is separate from the older `mod.json` / `tuning.json` mods and from `.sga` packs, which
 keep working as before.
@@ -71,13 +72,15 @@ agree on those yourselves.
 
 ## 1. Make a mod
 
-Two examples are ready to copy. Put one into your mods folder and change its `id`:
+Three examples are ready to copy. Put one into your mods folder and change its `id`:
 
 - [`mods/examples/fast-frontline`](../mods/examples/fast-frontline): a whole tuning mod to
   play and take apart. Quicker infantry and medium tanks, harder machine guns, and two new
   squads made from existing ones.
 - [`mods/examples/sample-balance-mod`](../mods/examples/sample-balance-mod): the smallest use
   of every feature, with commander abilities and a custom faction.
+- [`mods/examples/tournament-skirmish`](../mods/examples/tournament-skirmish): a scenario
+  script with a banner, objectives, supplies, and reserves for both sides in sudden death.
 
 | System | Mods folder |
 | --- | --- |
@@ -95,6 +98,7 @@ Packs are found directly in each folder and one folder deeper (`mods/my-group/my
 my-mod/
   poz2-mod.toml     the manifest (or poz2-mod.json, not both)
   balance.toml      an override file, named in the manifest
+  scenarios/        optional: scenario scripts, found by themselves
 ```
 
 `poz2-mod.toml`:
@@ -233,27 +237,131 @@ For engine contributors, the hooks are:
 The mod manager checks every installed pack against your game and shows the first error in
 the pack's row. After an edit, press **Rescan folders**.
 
-For the full report, from a checkout of this repository:
+For the full report, check a pack's folder from the command line, or a folder with many packs:
 
 ```bash
-cargo test -p poz2-sim --lib check_my_mods -- --ignored --nocapture
+poz2 mod-check path/to/my-mod
+poz2 mod-check mods/examples
 ```
 
-It loads every pack in your mods folder and in the repository's `mods/`, applies each one
-(with its dependencies) to the stats of your installed game, and prints what it changed. Read
-the `warnings` too: they list entries that do nothing, such as `"+10%"` of zero. Without
-*Company of Heroes 2* installed it uses the built-in test stats, which know fewer weapon ids.
+```text
+MOD                  VERSION  SHA-256       OVERRIDES  NEW SQUADS  NEW FACTIONS  SCENARIOS  RESULT
+fast-frontline       1.0.0    f6e92f068d1b  20         2           0             0          ok
+sample-balance-mod   1.0.0    d2994cf8766f  3          2           1             0          ok
+tournament-skirmish  1.0.0    8375b79363c3  0          1           0             1          ok
+```
+
+Under the table is each pack's whole content hash, what it changed, its scripts, and every
+warning and error. The command ends with an error code when a pack is broken, so a build
+script can use it. It checks the manifest, the packs it depends on (looked for beside it and in
+your mods folder), every override, and every scenario script.
+
+It applies each pack twice: to the stats of your installed game, and to the built-in ones the
+engine uses without it. The installed game decides. A name only the built-in stats lack is a
+warning. Without *Company of Heroes 2* there are only the built-in stats, which know fewer
+weapons and squads.
+
+Read the warnings too: they list entries that do nothing, such as `"+10%"` of zero.
 
 Errors name the pack, the file and the field:
 
 ```text
-mod 'my-mod': balance.toml: squads.riflmen: unknown squad 'riflmen'; did you mean 'riflemen_squad_mp'?
-mod 'my-mod': balance.toml: squads.riflemen.models: 13 is out of range (1 to 12)
+my-mod/balance.toml: squads.riflmen: unknown squad 'riflmen'; did you mean 'riflemen_squad_mp'?
+my-mod/balance.toml: squads.riflemen.models: 13 is out of range (1 to 12)
 ```
 
 A pack with an error is refused as a whole. Nothing is half applied.
 
-## 6. Order, and playing together
+### See an edit in a running match
+
+In an offline match, press **Ctrl+Shift+M**, or **Hot-Reload Mods** in the mod manager. The game
+reads its own stats, the `tuning.json` mods and your active packs from disk again and puts the
+result into the match.
+
+- New squads get the new numbers. A squad on the field keeps those it came with.
+- With a mistake in any file the match keeps its stats, and the message names the file and the
+  field.
+- Taking a squad out of a mod while one is on the field is refused.
+- Packs are not turned on or off: only the active ones are read again.
+- A scenario script keeps running as it was when the match started. Start the match again to
+  try an edit to it.
+- The match is no longer recorded as a replay.
+
+In multiplayer and in replays it is refused, because the stats must stay the same there.
+
+## 6. Scenario scripts
+
+A scenario script gives a match its own events: reinforcements at a set time, supplies,
+objectives, another way to win. It is a list of rules in a TOML or JSON file. It is data, not a
+program: it can only do what is listed here.
+
+Put scripts into the `scenarios` folder of a pack. Do not list them in the manifest. When an
+offline match starts, the first script in your active packs that is made for its map and its
+number of players runs. Packs are asked in load order, and the scripts of one pack in the order
+of their file names.
+
+```toml
+format = 1                       # script format, always 1 for now
+id = "night-drop"
+name = "Night drop"
+description = "What it does."    # optional
+players = 2                      # optional: only in matches of two
+maps = ["2p_my_map"]             # optional: only on these maps
+
+[[rules]]
+id = "start"
+when = { on_tick = { tick = 8 } }
+then = [
+  { show_banner = { text = "Hold the bridge" } },
+  { set_objective = { id = "bridge", text = "Hold the bridge" } },
+]
+
+[[rules]]
+id = "help"
+when = { on_vp_below = { team = 0, threshold = 100 } }
+then = [{ spawn_squad = { player = 0, blueprint = "conscripts", x = -20, z = 5 } }]
+```
+
+A rule has one trigger in `when`:
+
+| Trigger | Fires |
+| --- | --- |
+| `on_tick = { tick = 480 }` | once, at that tick. There are 8 ticks in a second |
+| `on_interval = { every_ticks = 2400, max_fires = 4 }` | every so many ticks, at most so often |
+| `on_sector_captured = { sector = "vp", team = 0 }` | once, when the team takes the sector |
+| `on_squad_killed = { team = 1, min_count = 5 }` | once, when that team has **lost** so many squads |
+| `on_vp_below = { team = 0, threshold = 100 }` | once, when the team has fewer victory points |
+
+`sector` is `"vp"` for any victory point, `"vp2"` for the second one, or the number of a sector.
+
+and a list of actions in `then`, done in order:
+
+| Action | Does |
+| --- | --- |
+| `spawn_squad = { player = 0, blueprint = "conscripts", x = -20, z = 5 }` | brings in a squad, free of charge |
+| `grant_resources = { player = 0, mp = 100, mun = 25, fuel = 10 }` | gives resources; leave out what you do not need |
+| `show_banner = { text = "..." }` | shows a line at the top of the screen for a few seconds |
+| `set_objective = { id = "bridge", text = "...", completed = true }` | adds an objective, or changes the one with this `id` |
+| `declare_victory = { team = 0 }` | ends the match, unless it is already won |
+
+- Teams are 0 and 1. Players count from 0.
+- `x` and `z` are metres from the middle of the map. `poz2 map-check` prints a community map's
+  bounds. On blocked ground the squad appears on the nearest open spot.
+- `blueprint` is any squad an override file could name, one your pack adds included.
+- The population cap holds: with no room for it, a squad does not arrive.
+- Two rules that are due on the same tick run in the order of the file.
+
+`poz2 mod-check` checks the format, every field and every squad name. Whether a sector or a spot
+exists depends on the map, so that is checked when the match starts. A script that does not fit
+is not used, and the message says why.
+
+**Offline matches only, for now.** The engine runs a script the same way on every machine, and
+its state is part of the match's state hash and its snapshots. But a script is not covered by
+the pack's content hash, so a lobby could not tell that two players have different ones. LAN and
+online matches therefore play without it. For the same reason a scripted match is not saved as
+a replay. `poz2 mod-check` prints a SHA-256 for each script, to compare copies by hand.
+
+## 7. Order, and playing together
 
 - **Between mods**, the load order is an explicit list. The first pack applies first, so a
   later one builds on it, and its `"+10%"` is ten percent of what the earlier one left. A
@@ -268,9 +376,10 @@ a load order into one hash, which the lobby compares when somebody joins. Moving
 manifest's values or to an override file's text does, comments in an override file included.
 
 Files the manifest does not list, such as a README or a map archive, are not covered by the
-hash. The engine does not read them as part of the pack.
+hash, and the engine does not read them as part of the pack. Scenario scripts are the one
+exception: they are read, but only for offline matches, and they are not in the hash either.
 
-## 7. Clean-room rules
+## 8. Clean-room rules
 
 Mods in this repository follow the same rule as the code: no files, artwork, text or stat
 tables taken from *Company of Heroes 2* ([CONTRIBUTING.md](../CONTRIBUTING.md)). Write your
@@ -286,5 +395,9 @@ own names and descriptions, use percentages where you can, and run
 | Manifest, content hash, discovery, load order | [`crates/poz2-vfs/src/mod_manifest.rs`](../crates/poz2-vfs/src/mod_manifest.rs) |
 | Overrides and new squads | [`crates/poz2-sim/src/mod_overrides.rs`](../crates/poz2-sim/src/mod_overrides.rs) |
 | Mod manager, saved choice, match launch | [`crates/poz2-render/src/mod_manager.rs`](../crates/poz2-render/src/mod_manager.rs) |
+| Hot reload, starting a script, banner and objectives | [`crates/poz2-render/src/mod_hotreload.rs`](../crates/poz2-render/src/mod_hotreload.rs) |
+| Scenario script format | [`crates/poz2-vfs/src/scenario_manifest.rs`](../crates/poz2-vfs/src/scenario_manifest.rs) |
+| Scenario scripts in a match | [`crates/poz2-sim/src/scenario_script.rs`](../crates/poz2-sim/src/scenario_script.rs) |
+| `poz2 mod-check` | [`crates/poz2-cli/src/mod_check.rs`](../crates/poz2-cli/src/mod_check.rs) |
 | Mod check when a player joins (`ModSet`) | [`crates/poz2-net/src/protocol.rs`](../crates/poz2-net/src/protocol.rs) |
 | Custom factions | [`crates/poz2-sim/src/custom_factions.rs`](../crates/poz2-sim/src/custom_factions.rs) |

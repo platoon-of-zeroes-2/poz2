@@ -5,7 +5,8 @@
 //! and 3D world coordinates), and chat messages.
 //!
 //! POZ2's own replays live in [`oc2rec`] (the `.oc2rec` file) and [`scrub`] (moving through
-//! one in both directions, and playing on from any point).
+//! one in both directions, and playing on from any point). [`highlights`] finds the moments
+//! of one that are worth jumping to.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -15,6 +16,7 @@ use poz2_rgd::{RgdFile, RgdValue};
 use poz2_vfs::Vfs;
 use serde::Serialize;
 
+pub mod highlights;
 pub mod oc2rec;
 pub mod scrub;
 

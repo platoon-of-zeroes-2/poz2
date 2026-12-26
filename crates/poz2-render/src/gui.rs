@@ -14,6 +14,7 @@ use poz2_sim::{
 };
 use poz2_vfs::Vfs;
 
+use crate::accessibility::{self, AccessibilitySettings, ColorPalette, Health, PaletteValueText};
 use crate::hud_scale::FollowsMinimap;
 use crate::set_neq;
 use crate::hud_panels::HudTitle;
@@ -6626,7 +6627,8 @@ pub fn sync_top_right_roster(
                             },
                             PickingBehavior::IGNORE,
                             RosterCoverBadge { squad_id: sq.id },
-                        ));
+                        ))
+                        .with_children(|badge| accessibility::spawn_cover_mark(badge, sq.id));
                         // Worst vehicle critical on the left edge (vehicles carry no cover).
                         if sq.role.is_vehicle() {
                             sh.spawn((
@@ -6788,13 +6790,7 @@ pub fn sync_top_right_roster(
         if let Some(sq) = sim.world.squads.get(&fill.squad_id) {
             let r = sq.hp_ratio();
             set_neq!(node.width, Val::Percent((r * 100.0).clamp(0.0, 100.0)));
-            set_neq!(*bg, BackgroundColor(if r > 0.55 {
-                HUD_GREEN
-            } else if r > 0.35 {
-                HUD_GOLD_BRIGHT
-            } else {
-                HUD_RED
-            }));
+            set_neq!(*bg, BackgroundColor(hp_fill_color(r)));
         }
     }
     for (cnt, mut txt) in &mut cnt_q {
@@ -7391,13 +7387,7 @@ pub fn update_resource_and_portrait_hud(
             1.0
         };
         set_neq!(hp_node.width, Val::Percent((r * 100.0).clamp(0.0, 100.0)));
-        set_neq!(*hp_bg, BackgroundColor(if r > 0.55 {
-            HUD_GREEN
-        } else if r > 0.35 {
-            HUD_GOLD_BRIGHT
-        } else {
-            HUD_RED
-        }));
+        set_neq!(*hp_bg, BackgroundColor(hp_fill_color(r)));
     }
 
     // Update Unit Info + Better Info Mod Live Combat & Veterancy Lines
@@ -7792,6 +7782,11 @@ fn cover_shield_badge_for_tier(role: SquadRole, tier: CoverTier) -> Option<Cover
     if role.is_vehicle() {
         return None;
     }
+    let shield = retail_cover_shield(tier)?;
+    Some(CoverShield { color: accessibility::cover_color(tier).unwrap_or(shield.color), ..shield })
+}
+
+fn retail_cover_shield(tier: CoverTier) -> Option<CoverShield> {
     match tier {
         CoverTier::Heavy => Some(CoverShield {
             icon: COVER_ICON_HEAVY,
@@ -22364,6 +22359,9 @@ pub enum OptionsModalBtn {
     Inc(crate::lobby::OptionsRow),
     /// Flip an On/Off row.
     Toggle(crate::lobby::OptionsRow),
+    /// The colorblind palette before or after the one in use.
+    PrevPalette,
+    NextPalette,
     /// Retail "Reset to defaults".
     ResetDefaults,
     Close,
@@ -22385,10 +22383,23 @@ pub fn apply_options_button(options: &mut crate::lobby::GameOptions, btn: Option
         OptionsModalBtn::Dec(row) => options.nudge(row, -1),
         OptionsModalBtn::Inc(row) => options.nudge(row, 1),
         OptionsModalBtn::Toggle(row) => options.toggle(row),
+        // Kept in `AccessibilitySettings`; see `apply_palette_button`.
+        OptionsModalBtn::PrevPalette | OptionsModalBtn::NextPalette => {}
         OptionsModalBtn::ResetDefaults => *options = crate::lobby::GameOptions::default(),
         OptionsModalBtn::Close => return true,
     }
     false
+}
+
+/// What one Options button does to the colorblind palette, which has its own file.
+pub fn apply_palette_button(settings: &mut AccessibilitySettings, btn: OptionsModalBtn) {
+    let now = settings.palette();
+    settings.choose(match btn {
+        OptionsModalBtn::PrevPalette => now.stepped(-1),
+        OptionsModalBtn::NextPalette => now.stepped(1),
+        OptionsModalBtn::ResetDefaults => ColorPalette::Default,
+        _ => return,
+    });
 }
 
 fn spawn_options_small_button(
@@ -22540,7 +22551,8 @@ pub fn spawn_options_modal(commands: &mut Commands, options: &crate::lobby::Game
                         ..default()
                     })
                     .with_children(|columns| {
-                        for rows in OptionsRow::ALL.chunks(OptionsRow::ALL.len().div_ceil(2)) {
+                        // The colorblind palette is the last row of the second column.
+                        for (i, rows) in OptionsRow::ALL.chunks((OptionsRow::ALL.len() + 1).div_ceil(2)).enumerate() {
                             columns
                                 .spawn((
                                     OptionsColumn,
@@ -22555,6 +22567,9 @@ pub fn spawn_options_modal(commands: &mut Commands, options: &crate::lobby::Game
                                 .with_children(|column| {
                                     for row in rows {
                                         spawn_options_row(column, options, *row);
+                                    }
+                                    if i == 1 {
+                                        spawn_palette_row(column);
                                     }
                                 });
                         }
@@ -22646,6 +22661,35 @@ fn spawn_options_row(
         });
 }
 
+/// The colorblind palette's row: its label, then `<` value `>`.
+fn spawn_palette_row(panel: &mut ChildBuilder) {
+    panel
+        .spawn(Node {
+            flex_direction: FlexDirection::Row,
+            align_items: AlignItems::Center,
+            column_gap: Val::Px(6.0),
+            height: Val::Px(30.0),
+            ..default()
+        })
+        .with_children(|line| {
+            line.spawn((
+                Text::new("Colorblind Palette"),
+                TextFont { font_size: 14.0, ..default() },
+                TextColor(Color::srgb(0.92, 0.92, 0.90)),
+                Node { flex_grow: 1.0, ..default() },
+            ));
+            spawn_options_small_button(line, OptionsModalBtn::PrevPalette, "<", 26.0);
+            line.spawn(Node { width: Val::Px(120.0), justify_content: JustifyContent::Center, ..default() }).with_child((
+                Text::new(accessibility::palette().label()),
+                TextFont { font_size: 14.0, ..default() },
+                TextColor(HUD_GOLD),
+                PaletteValueText,
+                PickingBehavior::IGNORE,
+            ));
+            spawn_options_small_button(line, OptionsModalBtn::NextPalette, ">", 26.0);
+        });
+}
+
 /// Open, drive and close the Options modal. Every change is saved to `options.json`.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn handle_options_modal(
@@ -22660,6 +22704,8 @@ pub fn handle_options_modal(
     mut btn_q: Query<(&Interaction, &mut BackgroundColor), (With<OptionsModalBtn>, With<Button>)>,
     press_q: Query<(&Interaction, &OptionsModalBtn), (Changed<Interaction>, With<Button>)>,
     mut value_q: Query<(&OptionsValueText, &mut Text)>,
+    mut palette_q: Query<&mut Text, (With<PaletteValueText>, Without<OptionsValueText>)>,
+    mut accessibility: Option<ResMut<AccessibilitySettings>>,
 ) {
     if open_q.iter().any(|i| *i == Interaction::Pressed) && !modal.open {
         modal.open = true;
@@ -22694,6 +22740,9 @@ pub fn handle_options_modal(
     if let Some((_, &btn)) = press_q.iter().find(|(i, _)| **i == Interaction::Pressed) {
         sfx.send(GameSfx::UiClick);
         let before = options.clone();
+        if let Some(settings) = accessibility.as_mut() {
+            apply_palette_button(settings, btn);
+        }
         if apply_options_button(&mut options, btn) {
             modal.open = false;
         }
@@ -22706,6 +22755,12 @@ pub fn handle_options_modal(
         let want = options.value_text(row.0);
         if text.0 != want {
             text.0 = want;
+        }
+    }
+    let palette = accessibility.map_or(ColorPalette::Default, |settings| settings.palette());
+    for mut text in &mut palette_q {
+        if text.0 != palette.label() {
+            text.0 = palette.label().to_string();
         }
     }
 }
@@ -34665,6 +34720,7 @@ pub fn player_list_rows(
     world: &poz2_sim::SimWorld,
     controllers: &[poz2_net::SlotController],
     local_pid: poz2_sim::PlayerId,
+    general_of: impl Fn(poz2_sim::PlayerId) -> Option<String>,
 ) -> Vec<PlayerListRow> {
     use poz2_net::SlotController;
     let local_team = world.players.get(local_pid as usize).map_or(0, |p| p.team);
@@ -34682,7 +34738,8 @@ pub fn player_list_rows(
                 }
                 Some(SlotController::Empty) => (format!("Player {}", p.id + 1), "Empty".to_string()),
                 Some(SlotController::TacticalAi) | None => {
-                    (format!("CPU {}", p.id + 1), "CPU (Tactical AI)".to_string())
+                    let name = general_of(p.id).unwrap_or_else(|| format!("CPU {}", p.id + 1));
+                    (name, "CPU (Tactical AI)".to_string())
                 }
             };
             PlayerListRow {
@@ -34736,7 +34793,7 @@ pub fn sync_player_list_overlay(
             commands.entity(c).despawn_recursive();
         }
     }
-    let data = player_list_rows(&sim.world, &sim.slot_controllers, sim.local_player_id);
+    let data = player_list_rows(&sim.world, &sim.slot_controllers, sim.local_player_id, |pid| general_name(&sim, pid));
     commands.entity(rows_ent).with_children(|list| {
         for row in data {
             list.spawn((
@@ -36145,7 +36202,8 @@ pub fn sync_enemy_inspect_tint(
         || inspected_enemy_building_card(&sim.world, pid, &ctrl).is_some();
     let local_fac = sim.world.players.get(pid as usize).map(|p| p.faction).unwrap_or(Faction::Soviet);
     let (header, header_col, title_col) = if inspecting {
-        (ENEMY_INSPECT_HEADER.to_string(), ENEMY_INSPECT_RED, ENEMY_INSPECT_RED)
+        let red = accessibility::side_color(false).unwrap_or(ENEMY_INSPECT_RED);
+        (ENEMY_INSPECT_HEADER.to_string(), red, red)
     } else if inspected_allied_building(&sim.world, pid, &ctrl).is_some() {
         (ALLY_INSPECT_HEADER.to_string(), ALLY_INSPECT_GREEN, ALLY_INSPECT_GREEN)
     } else {
@@ -36291,14 +36349,14 @@ pub fn overhead_bars(
     out
 }
 
+/// The colour of a health bar at `r` of full health, in the player's palette.
 fn hp_fill_color(r: f32) -> Color {
-    if r > 0.55 {
-        HUD_GREEN
-    } else if r > 0.35 {
-        HUD_GOLD_BRIGHT
-    } else {
-        HUD_RED
-    }
+    let health = Health::of(r, 0.55, 0.35);
+    health.color(match health {
+        Health::Good => HUD_GREEN,
+        Health::Hurt => HUD_GOLD_BRIGHT,
+        Health::Critical => HUD_RED,
+    })
 }
 
 fn overhead_bar_size(target: OverheadBarTarget) -> (f32, f32) {
@@ -36429,6 +36487,18 @@ pub fn sync_m26_overhead_bars(
 pub const SOLDIER_HP_GREEN: Color = Color::srgb(0.30, 0.78, 0.22);
 pub const SOLDIER_HP_YELLOW: Color = Color::srgb(0.96, 0.82, 0.10);
 pub const SOLDIER_HP_RED: Color = Color::srgb(0.92, 0.18, 0.08);
+/// The colour of a soldier with `share` of his health left, in the player's palette.
+fn soldier_hp_color(share: f32) -> Color {
+    let (health, retail) = if share > 0.6 {
+        (Health::Good, SOLDIER_HP_GREEN)
+    } else if share >= 0.3 {
+        (Health::Hurt, SOLDIER_HP_YELLOW)
+    } else {
+        (Health::Critical, SOLDIER_HP_RED)
+    };
+    health.color(retail)
+}
+
 /// The dim outline of a dead soldier's slot.
 pub const SOLDIER_HP_DEAD_OUTLINE: Color = Color::srgba(0.45, 0.45, 0.45, 0.45);
 /// Most soldier pips the row holds (the largest retail squad is 7 men; 2 spare).
@@ -36455,13 +36525,7 @@ pub fn soldier_hp_breakdown(sq: &poz2_sim::Squad) -> Option<Vec<SoldierHpSlot>> 
             .map(|i| match sq.model_hps.get(i).copied().filter(|hp| *hp > 0.0) {
                 Some(hp) => {
                     let fraction = (hp / per).clamp(0.0, 1.0);
-                    let color = if fraction > 0.6 {
-                        SOLDIER_HP_GREEN
-                    } else if fraction >= 0.3 {
-                        SOLDIER_HP_YELLOW
-                    } else {
-                        SOLDIER_HP_RED
-                    };
+                    let color = soldier_hp_color(fraction);
                     SoldierHpSlot {
                         fraction,
                         color,
@@ -36837,13 +36901,7 @@ pub fn sync_transport_panel(
         if node.width != w {
             node.width = w;
         }
-        let c = if frac > 0.6 {
-            SOLDIER_HP_GREEN
-        } else if frac >= 0.3 {
-            SOLDIER_HP_YELLOW
-        } else {
-            SOLDIER_HP_RED
-        };
+        let c = soldier_hp_color(frac);
         if bg.0 != c {
             bg.0 = c;
         }
@@ -38043,6 +38101,9 @@ pub fn capture_point_resource_icon(kind: poz2_sim::PointKind) -> &'static str {
 
 /// Team colour of the capture meter: local blue, enemy red, neutral grey.
 fn capture_team_color(team: Option<poz2_sim::TeamId>, local_team: poz2_sim::TeamId) -> Color {
+    if let Some(color) = team.and_then(|t| accessibility::side_color(t == local_team)) {
+        return color;
+    }
     match team {
         Some(t) if t == local_team => Color::srgb(0.30, 0.78, 1.0),
         Some(_) => Color::srgb(0.98, 0.30, 0.26),
@@ -38512,6 +38573,16 @@ pub fn sync_overhead_vehicle_criticals(
 
 // ===== Milestone 41: Team Status overlay, Allied Logistics, unit-transfer toasts, rematch =====
 
+/// The WWII general computer player `pid` plays as; `None` for a standard one and for people.
+fn general_name(sim: &SimResource, pid: poz2_sim::PlayerId) -> Option<String> {
+    use poz2_net::SlotController;
+    let pid = usize::from(pid);
+    if !matches!(sim.slot_controllers.get(pid), Some(SlotController::TacticalAi) | None) {
+        return None;
+    }
+    sim.ais.get(pid)?.persona().map(|general| general.name.to_string())
+}
+
 /// The lobby name of sim player `pid`: sim players are the occupied lobby seats in order.
 pub fn seat_display_name(lobby: &crate::lobby::LobbyState, pid: poz2_sim::PlayerId) -> Option<String> {
     let slot = lobby
@@ -38522,7 +38593,9 @@ pub fn seat_display_name(lobby: &crate::lobby::LobbyState, pid: poz2_sim::Player
         .nth(usize::from(pid))?;
     Some(match &slot.controller {
         poz2_net::SlotController::Human { name, .. } => name.clone(),
-        poz2_net::SlotController::TacticalAi => format!("CPU {}", u32::from(pid) + 1),
+        poz2_net::SlotController::TacticalAi => {
+            lobby.general_name(slot.player_id).unwrap_or_else(|| format!("CPU {}", u32::from(pid) + 1))
+        }
         poz2_net::SlotController::LlmAi { model } => format!("{model} (LLM)"),
         poz2_net::SlotController::Empty => return None,
     })
@@ -38992,9 +39065,10 @@ pub fn m41_hud_view(
     overlay_visible: bool,
     replay: bool,
     lobby: Option<&crate::lobby::LobbyState>,
+    general_of: impl Fn(poz2_sim::PlayerId) -> Option<String>,
 ) -> M41HudView {
     let menu = lobby.is_some_and(|l| l.open);
-    let name_of = |pid| player_label(lobby, pid);
+    let name_of = |pid| general_of(pid).unwrap_or_else(|| player_label(lobby, pid));
     let live = !replay && !menu;
     M41HudView {
         overlay: live && overlay_visible,
@@ -39132,7 +39206,7 @@ pub fn sync_m41_hud(
     let mut lobby = lobby;
     let local = sim.local_player_id;
     let replaying = replay_playback_active(replay.as_deref());
-    let mut view = m41_hud_view(&sim.world, local, ctrl.team_overlay.visible, replaying, lobby.as_deref());
+    let mut view = m41_hud_view(&sim.world, local, ctrl.team_overlay.visible, replaying, lobby.as_deref(), |pid| general_name(&sim, pid));
 
     let mut pointer_busy = false;
     let pressed: Vec<M41HudButton> = presses
@@ -39166,6 +39240,7 @@ pub fn sync_m41_hud(
             ctrl.team_overlay.pinned || ctrl.team_overlay.visible,
             replaying,
             lobby.as_deref(),
+            |pid| general_name(&sim, pid),
         );
     }
 
@@ -39755,7 +39830,7 @@ mod m26_lane_b_hud_tests {
             },
             poz2_net::SlotController::TacticalAi,
         ];
-        let rows = player_list_rows(&w, &controllers, 0);
+        let rows = player_list_rows(&w, &controllers, 0, |_| None);
         assert_eq!(rows.len(), w.players.len());
         assert_eq!(rows[0].name, "Commander");
         assert_eq!(rows[0].controller, "Human");
@@ -43049,7 +43124,7 @@ pub(crate) mod m41_gui_tests {
         );
 
         let mut w = two_v_two(&rules);
-        let view = m41_hud_view(&w, 0, true, false, None);
+        let view = m41_hud_view(&w, 0, true, false, None, |_| None);
         assert!(view.overlay && view.resource_transfers);
         let send = M41HudButton::Send { row: 1, res: TransferResource::Manpower };
         assert!(m41_button_shown(send, &view));
@@ -43065,7 +43140,7 @@ pub(crate) mod m41_gui_tests {
         let fuel = M41HudButton::Send { row: 1, res: TransferResource::Fuel };
         assert!(m41_button_commands(fuel, &w, 0, &view, &HashSet::new()).is_empty());
         let off = two_v_two(&MatchRules::default());
-        let view = m41_hud_view(&off, 0, true, false, None);
+        let view = m41_hud_view(&off, 0, true, false, None, |_| None);
         assert!(!m41_button_shown(send, &view));
         assert!(m41_button_commands(send, &off, 0, &view, &HashSet::new()).is_empty());
     }
@@ -43076,7 +43151,7 @@ pub(crate) mod m41_gui_tests {
         let mine = super::m31_lane_c_hud_tests::squad_at(&mut w, 0, SquadRole::LineInfantry, -80.0, 10.0);
         let theirs = super::m31_lane_c_hud_tests::squad_at(&mut w, 1, SquadRole::LineInfantry, -60.0, 10.0);
         let selected: HashSet<SquadId> = [mine, theirs].into_iter().collect();
-        let view = m41_hud_view(&w, 0, true, false, None);
+        let view = m41_hud_view(&w, 0, true, false, None, |_| None);
         assert!(m41_button_shown(M41HudButton::OfferUnits(1), &view));
         let cmds = m41_button_commands(M41HudButton::OfferUnits(1), &w, 0, &view, &selected);
         assert_eq!(
@@ -43086,7 +43161,7 @@ pub(crate) mod m41_gui_tests {
         );
         w.apply_commands(0, &cmds);
         w.step();
-        let view = m41_hud_view(&w, 1, false, false, None);
+        let view = m41_hud_view(&w, 1, false, false, None, |_| None);
         assert_eq!(view.offers.len(), 1);
         let card = &view.offers[0];
         assert_eq!(card.sender, "Player 1");
@@ -43099,25 +43174,25 @@ pub(crate) mod m41_gui_tests {
         w.apply_commands(1, &accept);
         w.step();
         assert_eq!(w.squads[&mine].owner, 1, "the ally took the squad");
-        assert!(m41_hud_view(&w, 1, false, false, None).offers.is_empty());
+        assert!(m41_hud_view(&w, 1, false, false, None, |_| None).offers.is_empty());
         // Unit transfers off: no Offer button, no toasts.
         let off = two_v_two(&MatchRules::default());
-        assert!(!m41_button_shown(M41HudButton::OfferUnits(1), &m41_hud_view(&off, 0, true, false, None)));
+        assert!(!m41_button_shown(M41HudButton::OfferUnits(1), &m41_hud_view(&off, 0, true, false, None, |_| None)));
     }
 
     #[test]
     fn overlay_hides_in_menus_and_replays_and_rematch_shows_after_victory() {
         let mut w = two_v_two(&MatchRules::allied_logistics());
-        assert!(m41_hud_view(&w, 0, true, false, None).overlay);
-        assert!(!m41_hud_view(&w, 0, true, true, None).overlay, "replays have no team overlay");
+        assert!(m41_hud_view(&w, 0, true, false, None, |_| None).overlay);
+        assert!(!m41_hud_view(&w, 0, true, true, None, |_| None).overlay, "replays have no team overlay");
         let mut lobby = crate::lobby::LobbyState::new(Vec::new(), "m41.sgb", true);
-        assert!(!m41_hud_view(&w, 0, true, false, Some(&lobby)).overlay, "the open menu hides it");
+        assert!(!m41_hud_view(&w, 0, true, false, Some(&lobby), |_| None).overlay, "the open menu hides it");
         lobby.open = false;
-        assert!(m41_hud_view(&w, 0, true, false, Some(&lobby)).overlay);
-        assert!(!m41_hud_view(&w, 0, false, false, Some(&lobby)).rematch);
+        assert!(m41_hud_view(&w, 0, true, false, Some(&lobby), |_| None).overlay);
+        assert!(!m41_hud_view(&w, 0, false, false, Some(&lobby), |_| None).rematch);
         w.winner_team = Some(0);
-        assert!(m41_hud_view(&w, 0, false, false, Some(&lobby)).rematch);
-        assert!(!m41_hud_view(&w, 0, false, true, Some(&lobby)).rematch, "not after a replay");
+        assert!(m41_hud_view(&w, 0, false, false, Some(&lobby), |_| None).rematch);
+        assert!(!m41_hud_view(&w, 0, false, true, Some(&lobby), |_| None).rematch, "not after a replay");
         assert_eq!(seat_display_name(&lobby, 0).as_deref(), Some("Commander"));
         assert_eq!(seat_display_name(&lobby, 1).as_deref(), Some("CPU 2"));
         assert_eq!(seat_display_name(&lobby, 5), None);
@@ -45372,3 +45447,178 @@ mod production_card_tests;
 
 #[cfg(test)]
 mod mortar_pit_card_tests;
+
+#[cfg(test)]
+mod colorblind_palette_tests {
+    use super::*;
+    use crate::accessibility::with_palette;
+    use crate::ui_chrome_tests::{cut_texts, flat_boxes, rect_of, spawn_screen, ui_app, with};
+
+    fn options_app(w: f32, h: f32) -> App {
+        let mut app = ui_app(w, h);
+        app.init_resource::<crate::lobby::GameOptions>()
+            .init_resource::<AccessibilitySettings>()
+            .init_resource::<PlayerControlState>()
+            .insert_resource(OptionsModalState { open: true })
+            .add_event::<GameSfx>()
+            .add_systems(Update, handle_options_modal);
+        spawn_screen(&mut app, |commands, _| spawn_options_modal(commands, &crate::lobby::GameOptions::default()));
+        app
+    }
+
+    fn press(app: &mut App, want: OptionsModalBtn) {
+        let world = app.world_mut();
+        let found = world.query::<(Entity, &OptionsModalBtn)>().iter(world).find(|(_, b)| **b == want).unwrap().0;
+        app.world_mut().entity_mut(found).insert(Interaction::Pressed);
+        app.world_mut().run_schedule(Update);
+        app.world_mut().entity_mut(found).insert(Interaction::None);
+        app.update();
+    }
+
+    fn shown_palette(app: &mut App) -> String {
+        app.world_mut().query_filtered::<&Text, With<PaletteValueText>>().single(app.world()).0.clone()
+    }
+
+    #[test]
+    fn the_options_window_steps_through_the_palettes_and_resets() {
+        let mut app = options_app(1920.0, 1080.0);
+        assert_eq!(shown_palette(&mut app), ColorPalette::Default.label());
+        for want in [ColorPalette::Protanopia, ColorPalette::Deuteranopia, ColorPalette::Tritanopia] {
+            press(&mut app, OptionsModalBtn::NextPalette);
+            assert_eq!(app.world().resource::<AccessibilitySettings>().palette(), want);
+            assert_eq!(shown_palette(&mut app), want.label());
+        }
+        press(&mut app, OptionsModalBtn::PrevPalette);
+        assert_eq!(shown_palette(&mut app), ColorPalette::Deuteranopia.label());
+        press(&mut app, OptionsModalBtn::ResetDefaults);
+        assert_eq!(app.world().resource::<AccessibilitySettings>().palette(), ColorPalette::Default);
+        assert_eq!(shown_palette(&mut app), ColorPalette::Default.label());
+    }
+
+    #[test]
+    fn the_palette_row_fits_the_options_window() {
+        for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0), (3840.0, 2160.0)] {
+            let mut app = options_app(w, h);
+            let slate = with::<OptionsSlate>(&mut app)[0];
+            let slate = rect_of(app.world(), slate).expect("the window is open");
+            let screen = Vec2::new(w, h) / app.world().resource::<UiScale>().0;
+            for e in with::<OptionsModalBtn>(&mut app) {
+                let rect = rect_of(app.world(), e).expect("every button shows");
+                assert!(rect.min.y >= 0.0 && rect.max.y <= screen.y, "{w}x{h}: {rect:?}");
+            }
+            for e in with::<PaletteValueText>(&mut app) {
+                let rect = rect_of(app.world(), e).expect("the row shows");
+                assert!(slate.contains(rect.min) && slate.contains(rect.max), "{w}x{h}: {rect:?} in {slate:?}");
+            }
+            assert_eq!(cut_texts(&mut app), Vec::<String>::new(), "{w}x{h}");
+            assert_eq!(flat_boxes(&mut app), Vec::<String>::new(), "{w}x{h}");
+        }
+    }
+
+    #[test]
+    fn shields_and_health_bars_follow_the_palette() {
+        let tiers = [CoverTier::Heavy, CoverTier::Light, CoverTier::Negative];
+        let look = || {
+            let shields = tiers.map(|t| cover_shield_badge_for_tier(SquadRole::LineInfantry, t).unwrap());
+            let health = [hp_fill_color(1.0), hp_fill_color(0.5), hp_fill_color(0.1)];
+            (shields.map(|s| s.color), shields.map(|s| s.icon), health)
+        };
+        let retail = look();
+        assert_eq!(retail.2, [HUD_GREEN, HUD_GOLD_BRIGHT, HUD_RED]);
+        for palette in ColorPalette::ALL {
+            let (colors, icons, health) = with_palette(palette, look);
+            assert_eq!(icons, retail.1, "the shapes stay");
+            for set in [colors, health] {
+                assert!(set[0] != set[1] && set[1] != set[2] && set[0] != set[2], "{palette:?}: {set:?}");
+            }
+            assert_eq!(colors == retail.0 && health == retail.2, palette == ColorPalette::Default, "{palette:?}");
+            with_palette(palette, || {
+                assert_eq!([soldier_hp_color(1.0), soldier_hp_color(0.1)] == [SOLDIER_HP_GREEN, SOLDIER_HP_RED], palette == ColorPalette::Default);
+            });
+        }
+    }
+
+    /// Player list, Tab overlay and badges take their colours from one place.
+    #[test]
+    fn team_badges_are_coloured_by_side() {
+        let w = super::m31_lane_c_hud_tests::world();
+        with_palette(ColorPalette::Protanopia, || {
+            let rows = player_list_rows(&w, &[], 0, |_| None);
+            let (mine, theirs) = (rows[0].team, rows[1].team);
+            assert_ne!(mine, theirs);
+            assert_eq!(rows[1].color, accessibility::side_rgb(false).unwrap());
+            assert_eq!(capture_team_color(Some(theirs), mine), accessibility::side_color(false).unwrap());
+            assert_eq!(capture_team_color(Some(mine), mine), accessibility::side_color(true).unwrap());
+        });
+    }
+}
+
+/// BUG-725: a computer with a WWII general goes by the general's name.
+#[cfg(test)]
+mod general_name_tests {
+    use super::*;
+    use poz2_net::SlotController;
+    use poz2_sim::ai_personas::personas_for;
+    use poz2_sim::{AiLevel, TacticalAiController};
+
+    /// A 2v2: a player, a general, a general and a standard computer.
+    fn sim() -> SimResource {
+        let armies = [Faction::Soviet, Faction::Wehrmacht, Faction::UsForces, Faction::Okw];
+        let players = (0..4u8).map(|i| (i % 2, armies[usize::from(i)])).collect();
+        let setup = poz2_sim::MatchSetup { seed: 1, players };
+        let world =
+            poz2_sim::SimWorld::from_map_with_setup(crate::fog::tests::flat_map(), poz2_sim::ArmyStatsDb::defaults(), &setup);
+        let mut sim = super::m31_lane_c_hud_tests::sim_resource(world);
+        sim.slot_controllers = vec![SlotController::TacticalAi; 4];
+        sim.slot_controllers[0] = SlotController::Human { name: "Anna".into(), connected: true };
+        sim.ais = (0..4u8)
+            .map(|p| {
+                let ai = TacticalAiController::new_with_level(p, AiLevel(10));
+                // The player's own seat has a general too, which must not name them.
+                if p == 3 { ai } else { ai.with_persona(&personas_for(armies[usize::from(p)])[0], 1, p) }
+            })
+            .collect();
+        sim
+    }
+
+    fn general(faction: Faction) -> &'static str {
+        personas_for(faction)[0].name
+    }
+
+    #[test]
+    fn the_player_list_names_the_generals() {
+        let sim = sim();
+        let rows = player_list_rows(&sim.world, &sim.slot_controllers, 0, |pid| general_name(&sim, pid));
+        let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["Anna", general(Faction::Wehrmacht), general(Faction::UsForces), "CPU 4"]);
+        assert_eq!(rows[1].controller, "CPU (Tactical AI)", "still marked as a computer");
+    }
+
+    #[test]
+    fn the_tab_overlay_names_the_generals() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins).add_event::<GameSfx>();
+        app.insert_resource(sim());
+        let mut ctrl = PlayerControlState::default();
+        (ctrl.team_overlay.pinned, ctrl.team_overlay.visible) = (true, true);
+        app.insert_resource(ctrl).add_systems(Update, sync_m41_hud);
+        app.update();
+        app.update();
+        let world = app.world_mut();
+        let texts = world.query::<(&M41HudText, &Text)>().iter(world).map(|(_, t)| t.0.clone()).collect::<Vec<_>>();
+        assert!(texts.iter().any(|t| t.contains(general(Faction::UsForces))), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.contains("CPU 3")), "{texts:?}");
+    }
+
+    /// The seat's name in chat and on pings comes from the lobby.
+    #[test]
+    fn the_lobbys_pick_names_the_seat() {
+        let mut lobby = crate::lobby::LobbyState::new(Vec::new(), "maps/test.sgb", true);
+        assert_eq!(seat_display_name(&lobby, 1).as_deref(), Some("CPU 2"));
+        let slot = &lobby.lobby.slots[1];
+        let pick = &personas_for(Faction::from_code(&slot.faction_code).unwrap())[1];
+        let id = slot.player_id;
+        lobby.seat_archetypes.insert(id, pick.id.to_string());
+        assert_eq!(seat_display_name(&lobby, 1).as_deref(), Some(pick.name));
+    }
+}

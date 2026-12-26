@@ -1,0 +1,11 @@
+# Tournament Skirmish: an example of a scenario script. Turn it on under Mods and start a 1v1
+# skirmish against the AI. See "Scenario scripts" in docs/modding.md.
+format = 1
+id = "tournament-skirmish"
+name = "Tournament Skirmish"
+version = "1.0.0"
+author = "The POZ2 contributors"
+description = "A 1v1 with house rules: munitions for both sides every five minutes, an objective for the middle of the game, and reserves for both sides when one falls behind."
+kind = "tuning"
+overrides = ["reserves.toml"]
+# The game finds the scripts in the scenarios folder by itself; they are not listed here.

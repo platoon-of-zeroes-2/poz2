@@ -1,0 +1,67 @@
+# A script is a list of rules: when something happens, then do these things.
+#
+# Time is counted in ticks, 8 to the second: 480 is a minute. Teams are 0 and 1, players
+# count from 0, and x and z are metres from the middle of the map.
+format = 1
+id = "sudden-death"
+name = "Sudden death"
+description = "Reserves for both sides when either has fewer than 250 victory points."
+# Two players: the reserves below are for player 0 and player 1. Without `maps` it runs on any
+# map; `maps = ["2p_my_map"]` would keep it to that one.
+players = 2
+
+[[rules]]
+id = "opening"
+when = { on_tick = { tick = 8 } }
+then = [
+  { show_banner = { text = "Tournament rules: under 250 victory points it is sudden death" } },
+  { set_objective = { id = "first-point", text = "Take the first victory point" } },
+]
+
+# Whoever is first completes the objective. Each rule fires once.
+[[rules]]
+id = "first-point-team-0"
+when = { on_sector_captured = { sector = "vp", team = 0 } }
+then = [{ set_objective = { id = "first-point", text = "Take the first victory point", completed = true } }]
+
+[[rules]]
+id = "first-point-team-1"
+when = { on_sector_captured = { sector = "vp", team = 1 } }
+then = [{ set_objective = { id = "first-point", text = "Take the first victory point", completed = true } }]
+
+# Every five minutes, four times.
+[[rules]]
+id = "supplies"
+when = { on_interval = { every_ticks = 2400, max_fires = 4 } }
+then = [
+  { grant_resources = { player = 0, mun = 25 } },
+  { grant_resources = { player = 1, mun = 25 } },
+]
+
+[[rules]]
+id = "midgame"
+when = { on_tick = { tick = 5760 } }    # twelve minutes
+then = [
+  { show_banner = { text = "Midgame: hold two victory points" } },
+  { set_objective = { id = "hold-two", text = "Hold two victory points" } },
+]
+
+# One rule for each team that may fall behind. Both sides get a squad each time, so it stays
+# fair; on blocked ground a squad appears on the nearest open spot.
+[[rules]]
+id = "sudden-death-team-0"
+when = { on_vp_below = { team = 0, threshold = 250 } }
+then = [
+  { show_banner = { text = "Sudden death: reserves have arrived" } },
+  { spawn_squad = { player = 0, blueprint = "tournament_reserves_mp", x = -25, z = 0 } },
+  { spawn_squad = { player = 1, blueprint = "tournament_reserves_mp", x = 25, z = 0 } },
+]
+
+[[rules]]
+id = "sudden-death-team-1"
+when = { on_vp_below = { team = 1, threshold = 250 } }
+then = [
+  { show_banner = { text = "Sudden death: reserves have arrived" } },
+  { spawn_squad = { player = 0, blueprint = "tournament_reserves_mp", x = -25, z = 0 } },
+  { spawn_squad = { player = 1, blueprint = "tournament_reserves_mp", x = 25, z = 0 } },
+]

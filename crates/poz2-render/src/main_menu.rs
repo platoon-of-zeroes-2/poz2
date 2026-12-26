@@ -1,8 +1,9 @@
 //! The main menu: the first screen, and the way to every kind of match.
 //!
-//! The left column leads to Skirmish, Automatch, Custom Matches, Replays, Mods, Options and
-//! Quit. The right column gets friends into one game: host with a room code to copy, or paste
-//! a friend's code and join. A match that was left while it still ran is offered on top.
+//! The left column leads to Skirmish, Automatch, Custom Matches, Replays, Mods, the
+//! Encyclopedia, Options and Quit. The right column gets friends into one game: host with a
+//! room code to copy, or paste a friend's code and join. A match that was left while it still
+//! ran is offered on top.
 //!
 //! The menu is a screen of its own over the lobby ([`crate::lobby`]). Its sheets (Automatch,
 //! the match browser, Mods, Replays, Options) are the lobby's and open over it, so each
@@ -13,6 +14,7 @@ use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 use poz2_net::SlotController;
 
+use crate::encyclopedia::BookButton;
 use crate::keybinds::KeybindOpenButton;
 use crate::lobby::online::{M78Button, M78Text, OnlineState, cancel_match, reveal_online_room, spawn_host_toggle};
 use crate::lobby::rejoin::{RejoinState, drive_rejoin, feed_held_events, remember_live_match};
@@ -218,7 +220,10 @@ fn spawn_navigation(body: &mut ChildBuilder<'_>) {
                 button(r, SocialButton::Open(Sheet::Watch), "WATCH LIVE", (), half, h, 18.0, ROW_BG, BRASS);
                 button(r, LobbyButton::OpenReplays, "REPLAYS", (), half, h, 18.0, ROW_BG, BRASS);
             });
-            button(p, LobbyButton::OpenMods, "MODS", (), full, h, 18.0, ROW_BG, BRASS);
+            p.spawn(row(10.0)).with_children(|r| {
+                button(r, LobbyButton::OpenMods, "MODS", (), half, h, 18.0, ROW_BG, BRASS);
+                button(r, BookButton::Open, "ENCYCLOPEDIA", (), half, h, 16.0, ROW_BG, BRASS);
+            });
             p.spawn(row(10.0)).with_children(|r| {
                 button(r, (OptionsOpenButton, MenuSheetButton), "OPTIONS", (), half, h, 18.0, ROW_BG, BRASS);
                 button(r, (KeybindOpenButton, MenuSheetButton), "HOTKEYS", (), half, h, 18.0, ROW_BG, BRASS);
@@ -545,6 +550,9 @@ mod tests {
                 .any(|e| app.world().get::<LobbyButton>(e) == Some(&want) && rect_of(app.world(), e).is_some());
             assert!(found, "{want:?}");
         }
+        let books = with::<BookButton>(&mut app);
+        assert!(books.len() == 1 && app.world().get::<BookButton>(books[0]) == Some(&BookButton::Open));
+        assert!(rect_of(app.world(), books[0]).is_some(), "the encyclopedia");
         click(&mut app, M78Button::HostPublic);
         assert!(app.world().resource::<OnlineState>().host_public);
         click(&mut app, M78Button::HostPrivate);

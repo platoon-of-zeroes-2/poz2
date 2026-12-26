@@ -16,10 +16,21 @@
 //! world steps the same ticks in the same order as before, and whatever needs the world as the
 //! host last knew it (a snapshot, a resync, a pause, another host) gets every waiting tick
 //! first ([`Playout::hurry`]).
+//!
+//! Someone who begins to watch in the middle of a match gets every tick so far in one piece.
+//! [`SessionTicks`] steps those a frame's share at a time, in the same order and with whatever
+//! came between them kept in its place, so the window goes on drawing while the match catches
+//! up (BUG-725).
 
 use std::collections::VecDeque;
+use std::ops::{Deref, DerefMut};
+use std::time::{Duration, Instant};
+
+use poz2_net::{NetMsg, PeerEvent, TickBundle};
 
 use poz2_sim::SIM_DT;
+
+use crate::postgame::mmss_from_tick;
 
 const TICK: f64 = SIM_DT as f64;
 /// The ticks the clock goes by when it settles how far behind the line to stay: four seconds.
@@ -34,6 +45,12 @@ const FASTER: f64 = 0.25;
 /// Ticks that may wait. After a stall the line delivers all it owes at once; what is over this
 /// is stepped at once too, as every tick used to be.
 const WAITING_AT_MOST: usize = 2;
+/// A spectator owed more ticks than this (three seconds) catches up over several frames.
+const BEHIND_FROM: usize = 24;
+/// A frame of catching up steps at most this many ticks, and no new one after this long. It
+/// always steps one, or a slow computer would never arrive.
+pub(crate) const CATCH_UP_TICKS: u32 = 64;
+const CATCH_UP_TIME: Duration = Duration::from_millis(12);
 
 /// The ticks that have come and wait for their moment, and the clock that says when it is.
 /// The clock's hand is the caller's `accumulator`: the seconds since the world's last step.
@@ -118,6 +135,145 @@ impl<T> Playout<T> {
         *accumulator = 0.0;
         self.early.drain(..self.early.len().saturating_sub(self.waiting.len()));
         Some(tick)
+    }
+}
+
+/// How far a spectator who catches up has come: the tick on screen and the newest one known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CatchUp {
+    pub at: u64,
+    pub to: u64,
+}
+
+/// What one frame of catching up may still step.
+#[derive(Debug, Clone, Copy)]
+struct Budget {
+    ticks: u32,
+    stepped: u32,
+    since: Instant,
+}
+
+impl CatchUp {
+    /// `CATCHING UP 64% (04:12 / 06:35)`.
+    pub fn badge(&self) -> String {
+        let to = self.to.max(1);
+        // Rounded, but whole only once it is there.
+        let percent = if self.at >= to { 100 } else { ((self.at * 200 + to) / (2 * to)).min(99) };
+        format!("CATCHING UP {percent}% ({} / {})", mmss_from_tick(self.at), mmss_from_tick(self.to))
+    }
+}
+
+impl Budget {
+    fn new() -> Self {
+        Self { ticks: CATCH_UP_TICKS, stepped: 0, since: Instant::now() }
+    }
+
+    fn spent(&self) -> bool {
+        self.stepped >= self.ticks || (self.stepped > 0 && self.since.elapsed() >= CATCH_UP_TIME)
+    }
+}
+
+/// The ticks of a match over the internet. For players this is the [`Playout`] and nothing
+/// else; a spectator who is far behind gets them a frame's share at a time.
+#[derive(Debug, Default)]
+pub(crate) struct SessionTicks {
+    ticks: Playout<TickBundle>,
+    /// What came after ticks that are still to be stepped and needs the world as they leave it.
+    held: VecDeque<PeerEvent>,
+    /// Set while a spectator catches up.
+    budget: Option<Budget>,
+}
+
+impl Deref for SessionTicks {
+    type Target = Playout<TickBundle>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.ticks
+    }
+}
+
+impl DerefMut for SessionTicks {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.ticks
+    }
+}
+
+impl SessionTicks {
+    /// Another match: forget everything.
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// A frame begins with `events` from the host. Returns what is to be handled in it, what
+    /// was held back first. If a spectator (`watching`) is far behind, the ticks that came
+    /// before the world was there (`pending`) join the others, and the frame gets a budget.
+    pub fn open(
+        &mut self,
+        watching: bool,
+        events: Vec<PeerEvent>,
+        pending: &mut Vec<TickBundle>,
+        accumulator: f32,
+    ) -> VecDeque<PeerEvent> {
+        let mut all = std::mem::take(&mut self.held);
+        all.extend(events);
+        let owed = pending.len() + self.ticks.waiting.len() + all.iter().filter(|e| tick_of(e).is_some()).count();
+        let enough = if self.budget.is_some() { WAITING_AT_MOST } else { BEHIND_FROM };
+        self.budget = (watching && owed > enough).then(Budget::new);
+        if self.budget.is_some() && !pending.is_empty() {
+            // They came before anything that waits now.
+            let later = std::mem::take(&mut self.ticks.waiting);
+            for tick in pending.drain(..).chain(later) {
+                self.ticks.arrive(tick, accumulator);
+            }
+        }
+        all
+    }
+
+    /// `event` needs every tick before it stepped. If the frame's budget did not reach that
+    /// far, it and the `rest` are kept, in order, for the next frame.
+    pub fn hold_if_behind(&mut self, event: PeerEvent, rest: &mut VecDeque<PeerEvent>) -> Option<PeerEvent> {
+        if self.ticks.waiting.is_empty() {
+            return Some(event);
+        }
+        rest.push_front(event);
+        self.held = std::mem::take(rest);
+        None
+    }
+
+    /// As [`Playout::due`], within the frame's budget.
+    pub fn due(&mut self, accumulator: &mut f32) -> Option<TickBundle> {
+        self.within_budget(|ticks| ticks.due(accumulator))
+    }
+
+    /// As [`Playout::hurry`], within the frame's budget.
+    pub fn hurry(&mut self, accumulator: &mut f32) -> Option<TickBundle> {
+        self.within_budget(|ticks| ticks.hurry(accumulator))
+    }
+
+    fn within_budget(&mut self, next: impl FnOnce(&mut Playout<TickBundle>) -> Option<TickBundle>) -> Option<TickBundle> {
+        if self.budget.is_some_and(|b| b.spent()) {
+            return None;
+        }
+        let tick = next(&mut self.ticks)?;
+        if let Some(budget) = &mut self.budget {
+            budget.stepped += 1;
+        }
+        Some(tick)
+    }
+
+    /// How far a spectator has caught up, with the world at tick `at`. `None` when not behind.
+    pub fn progress(&self, at: u64) -> Option<CatchUp> {
+        self.budget?;
+        let held = self.held.iter().rev().find_map(tick_of);
+        let to = held.or_else(|| self.ticks.waiting.back().map(|t| t.tick))?;
+        (to > at).then_some(CatchUp { at, to })
+    }
+}
+
+fn tick_of(event: &PeerEvent) -> Option<u64> {
+    match event {
+        PeerEvent::Net(NetMsg::Tick(bundle)) => Some(bundle.tick),
+        _ => None,
     }
 }
 
@@ -351,5 +507,182 @@ mod tests {
         lan.ticks.arrive(tick(1), 0.0);
         lan.go_on_from(0);
         assert_eq!(lan.ticks.due(&mut 0.125), None, "a new match begins without the last one's ticks");
+    }
+}
+
+#[cfg(test)]
+mod catch_up_tests {
+    use super::*;
+    use crate::m41_lane_b_tests::{FakeLink, ready_bridge};
+    use crate::{SessionEffects, SessionPeerBridge, StepSinks};
+    use poz2_sim::{SimCommand, SimWorld, TacticalPingKind};
+
+    fn world() -> SimWorld {
+        crate::m20_replay_tests::flat_world(41)
+    }
+
+    /// The ticks up to `last`, each with an order in it.
+    fn ticks(last: u64) -> Vec<TickBundle> {
+        (1..=last)
+            .map(|tick| {
+                let ping = SimCommand::TacticalPing { kind: TacticalPingKind::Attack, x: 5.0, z: (tick % 50) as f32 };
+                TickBundle { tick, player_commands: vec![(1, vec![ping])], host_state_hash: None }
+            })
+            .collect()
+    }
+
+    /// The same match with every tick stepped the moment it came.
+    fn stepped_at_once(ticks: &[TickBundle]) -> SimWorld {
+        let bridge = ready_bridge();
+        let (mut link, mut w) = (FakeLink::default(), world());
+        for bundle in ticks {
+            assert!(bridge.apply_tick(&mut link, &mut w, bundle, &mut StepSinks::default()));
+        }
+        w
+    }
+
+    struct Screen {
+        bridge: SessionPeerBridge,
+        link: FakeLink,
+        world: SimWorld,
+        accumulator: f32,
+    }
+
+    impl Screen {
+        fn new(seat: Option<u8>) -> Self {
+            let mut link = FakeLink::default();
+            link.seat = seat;
+            Self { bridge: ready_bridge(), link, world: world(), accumulator: 0.0 }
+        }
+
+        /// A frame at 60 a second. Returns the ticks it stepped.
+        fn frame(&mut self, events: Vec<PeerEvent>) -> u32 {
+            let mut fx = SessionEffects::default();
+            self.bridge.receive(
+                &mut self.link,
+                &mut self.world,
+                &mut self.accumulator,
+                1.0 / 60.0,
+                events,
+                &mut StepSinks::default(),
+                &mut |_| {},
+                &mut fx,
+            );
+            fx.stepped
+        }
+    }
+
+    fn sent(ticks: &[TickBundle]) -> Vec<PeerEvent> {
+        ticks.iter().cloned().map(|t| PeerEvent::Net(NetMsg::Tick(t))).collect()
+    }
+
+    /// Twelve and a half minutes of match in one piece: spread over many frames, each within
+    /// its budget, with the badge counting up, and the same world at the end.
+    #[test]
+    fn a_late_spectator_catches_up_a_frame_at_a_time() {
+        let all = ticks(1500);
+        let mut screen = Screen::new(None);
+        // Most came before the world was built, the rest with it.
+        screen.bridge.pending_ticks = all[..1200].to_vec();
+        let mut frames = Vec::new();
+        let mut last_seen = 0;
+        let mut events = sent(&all[1200..]);
+        while screen.world.tick < 1500 {
+            // The last two wait for their moment, as in any match.
+            let least = u32::from(screen.world.tick < 1498);
+            let stepped = screen.frame(std::mem::take(&mut events));
+            assert!((least..=CATCH_UP_TICKS).contains(&stepped), "a frame stepped {stepped} ticks");
+            frames.push(stepped);
+            if screen.world.tick < 1498 {
+                let progress = screen.bridge.playout.progress(screen.world.tick).expect("still behind");
+                assert_eq!(progress, CatchUp { at: screen.world.tick, to: 1500 });
+                assert!(progress.at > last_seen);
+                last_seen = progress.at;
+            }
+            assert!(frames.len() <= 1500, "it never arrives");
+        }
+        assert!(frames.len() >= 1500 / CATCH_UP_TICKS as usize, "{} frames", frames.len());
+        assert_eq!(screen.bridge.playout.progress(screen.world.tick), None);
+        assert_eq!(screen.world.state_hash(), stepped_at_once(&all).state_hash());
+    }
+
+    /// What came in the middle of the backlog happens at its own tick, and nothing after it
+    /// is stepped before it.
+    #[test]
+    fn what_came_between_the_ticks_keeps_its_place() {
+        let all = ticks(600);
+        let mut screen = Screen::new(None);
+        let mut events = sent(&all[..400]);
+        events.push(PeerEvent::Net(NetMsg::TacticalPause { paused: true, by: 1 }));
+        events.push(PeerEvent::Net(NetMsg::TacticalPause { paused: false, by: 1 }));
+        events.push(PeerEvent::Net(NetMsg::TacticalPause { paused: true, by: 1 }));
+        events.extend(sent(&all[400..]));
+        let mut first_paused = None;
+        for _ in 0..700 {
+            let stepped = screen.frame(std::mem::take(&mut events));
+            assert!(stepped <= CATCH_UP_TICKS);
+            let behind = screen.bridge.playout.progress(screen.world.tick);
+            assert!(behind.is_none_or(|p| p.to == 600), "{behind:?}");
+            if screen.bridge.net_paused && first_paused.is_none() {
+                first_paused = Some((screen.world.tick, stepped));
+            }
+            if screen.world.tick < 400 {
+                assert!(!screen.bridge.net_paused, "paused at {}", screen.world.tick);
+            }
+            if screen.world.tick == 600 {
+                break;
+            }
+        }
+        let (tick, stepped) = first_paused.expect("the pause came through");
+        assert!((400..400 + u64::from(CATCH_UP_TICKS)).contains(&tick), "seen at {tick} after {stepped}");
+        assert_eq!(screen.world.tick, 600);
+        assert_eq!(screen.world.state_hash(), stepped_at_once(&all).state_hash());
+    }
+
+    /// New ticks go on coming while the old ones are stepped; then the feed runs as always.
+    #[test]
+    fn the_feed_goes_on_while_the_spectator_catches_up() {
+        let all = ticks(400);
+        let mut screen = Screen::new(None);
+        let (old, new) = all.split_at(300);
+        let mut events = sent(old);
+        let mut new = new.iter();
+        for frame in 1..=3000 {
+            screen.frame(std::mem::take(&mut events));
+            if frame % 8 == 0 {
+                events.extend(new.next().cloned().map(|t| PeerEvent::Net(NetMsg::Tick(t))));
+            }
+        }
+        assert_eq!(screen.world.tick, 400);
+        assert_eq!(screen.bridge.playout.progress(400), None);
+        assert_eq!(screen.world.state_hash(), stepped_at_once(&all).state_hash());
+    }
+
+    /// A player who is behind is never held back: the others wait.
+    #[test]
+    fn a_player_gets_every_tick_at_once() {
+        let all = ticks(300);
+        let mut screen = Screen::new(Some(1));
+        screen.bridge.pending_ticks = all[..200].to_vec();
+        assert!(screen.frame(sent(&all[200..])) >= 300 - WAITING_AT_MOST as u32);
+        assert_eq!(screen.bridge.playout.progress(screen.world.tick), None);
+        for _ in 0..30 {
+            screen.frame(Vec::new());
+        }
+        assert_eq!(screen.world.state_hash(), stepped_at_once(&all).state_hash());
+    }
+
+    /// Leaving in the middle of it leaves nothing for the next match.
+    #[test]
+    fn another_match_starts_without_the_old_backlog() {
+        let mut screen = Screen::new(None);
+        let mut events = sent(&ticks(300));
+        events.push(PeerEvent::Net(NetMsg::TacticalPause { paused: true, by: 1 }));
+        events.extend(sent(&ticks(320)[300..]));
+        screen.frame(events);
+        assert!(screen.bridge.playout.progress(screen.world.tick).is_some());
+        screen.bridge.playout.clear();
+        assert_eq!(screen.bridge.playout.progress(screen.world.tick), None);
+        assert_eq!(screen.frame(Vec::new()), 0);
     }
 }

@@ -1,8 +1,8 @@
 # poz2-web: the POZ2 bug-report website
 
 `poz2-web` is one static binary (about 3.4 MB, musl) that serves the bug-report site
-friends use at the address you host it on, and doubles as the triage CLI agents run on
-the server. No login: an open form with rate limits, a honeypot field and strict upload
+friends use at the address you host it on, shows the ladder of the `poz2-server` beside it,
+and doubles as the triage CLI agents run on the server. No login: an open form with rate limits, a honeypot field and strict upload
 checks.
 
 ## What it serves
@@ -14,6 +14,10 @@ checks.
 | `GET /api/reports[?status=new]` | reports, newest first, as JSON |
 | `GET /api/reports/{id}` | one report |
 | `GET /attachments/{id}/{file}` | an attachment: `nosniff`, `CSP: default-src 'none'; sandbox`, images `inline`, logs and replays `attachment` |
+| `GET /ladder` | the leaderboards and recent matches (`ladder.html`, `ladder.js`, embedded as well) |
+| `GET /api/ladder` | one leaderboard, as JSON |
+| `GET /api/ladder/player?name=...` | one player's ratings and last matches, as JSON |
+| `GET /api/matches` | recent matches, as JSON |
 | `GET /healthz` | `{"ok":true,"service":"poz2-web"}` |
 
 There is no HTTP endpoint that changes or deletes a report. Triage happens only through the
@@ -23,6 +27,22 @@ The page keeps CSS and JS in separate embedded files so its Content-Security-Pol
 `script-src 'self'` with nothing inline. Every user string reaches the page through
 `textContent`. New tabs (Downloads, Info) need one `<button class="tab" data-tab="x">` and
 one `<section id="tab-x">`.
+
+## Ladder
+
+`/ladder` and its three endpoints show what `poz2-server` keeps in its data folder:
+`ladder.json` and `match_history.json`. They only read. `serve --ladder-dir` names that folder
+(default `/var/lib/poz2`); with an empty value (`--ladder-dir ""`) the four routes answer 404
+like any unknown path.
+
+| Endpoint | Parameters, all optional unless marked | Answer |
+| --- | --- | --- |
+| `GET /api/ladder` | `mode` (`1v1`, `2v2`, `3v3`, `4v4`; default `1v1`), `faction` (`soviet`, `german`, `aef`, `west_german`, `british`; default: all armies in one board), `search` (part of a name), `limit` (default and most 100) | `{"mode", "faction", "rows"}` |
+| `GET /api/ladder/player` | `name` (required), `limit` (matches; default 20, most 50) | `{"ratings", "matches"}` |
+| `GET /api/matches` | `mode`, `name` (a player), `limit` (default 20, most 50) | `{"matches"}`, newest first |
+
+An unknown mode or army, or a missing `name`, answers 400. Too many requests from one address
+answer 429.
 
 ## Submission rules
 
@@ -53,7 +73,7 @@ never see half a report. `update` rewrites `report.json` the same way. Report fi
 ## CLI
 
 ```sh
-poz2-web serve  --bind 0.0.0.0:8080 --data-dir /var/lib/poz2/bugs
+poz2-web serve  --bind 0.0.0.0:8080 --data-dir /var/lib/poz2/bugs [--ladder-dir /var/lib/poz2]
 poz2-web list   [--status new] [--json]
 poz2-web show   RPT-0001
 poz2-web update RPT-0001 [--status fixed] [--bug-id BUG-179] [--fixed-in <sha>] [--note "..."]

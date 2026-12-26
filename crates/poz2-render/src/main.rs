@@ -31,6 +31,7 @@ mod updater;
 mod lobby;
 mod main_menu;
 mod map_vetoes;
+mod mod_hotreload;
 mod mod_manager;
 mod net_status;
 mod player_loadouts_tab;
@@ -38,12 +39,16 @@ mod session_loadout;
 mod tick_playout;
 
 // HUD and menus
+mod accessibility;
 mod ai_coach;
 mod attack_stance;
 mod battle_ticker;
+mod callout_log;
 mod buff_indicators;
 mod chat_ping;
 mod command_tooltip;
+mod coop_hud;
+mod encyclopedia;
 mod gui;
 mod hud_panels;
 mod hud_scale;
@@ -52,7 +57,9 @@ mod observer_hud;
 mod party_and_ladder;
 mod postgame;
 mod radio_beacons;
+mod replay_studio;
 mod reticle;
+mod sandbox_ui;
 mod scorecard_graphs;
 mod tactical_map_orders;
 mod typography;
@@ -1854,6 +1861,7 @@ pub fn retail_player_color_rgb8(
 
 /// Retail player colour under the current "Show Player Color" option.
 pub fn player_color_rgb8(owner: u8, team: u8, local_pid: u8, local_team: u8) -> [u8; 3] {
+    if let Some(rgb) = accessibility::player_rgb(owner, team, local_pid, local_team) { return rgb; }
     retail_player_color_rgb8(
         UNIQUE_PLAYER_COLORS.load(std::sync::atomic::Ordering::Relaxed),
         owner,
@@ -2526,6 +2534,7 @@ const VET_STAR_GOLD: Color = Color::srgb(1.0, 0.84, 0.26);
 /// Tint of a VP star: steel-blue when the local team holds it, crimson for the enemy,
 /// silver-white when neutral.
 fn vp_star_color(owner_team: Option<u8>, local_team: usize) -> Color {
+    if let Some(color) = accessibility::star_color(owner_team, local_team) { return color; }
     match owner_team {
         Some(t) if t as usize == local_team => VP_STAR_FRIENDLY,
         Some(_) => VP_STAR_ENEMY,
@@ -3038,6 +3047,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     // M83: hidden UI screens (lobby, post-game, option sheets) leave the per-frame UI passes.
     .add_plugins(ui_park::UiParkPlugin)
     .add_plugins(mod_manager::ModManagerPlugin)
+    .add_plugins(mod_hotreload::ModHotReloadPlugin)
     .add_plugins((spatial_audio::SpatialAudioPlugin, battle_fx::BattleFxPlugin))
     .add_plugins(weather_atmosphere::WeatherAtmospherePlugin)
     .init_resource::<TerrainCraterDeform>()
@@ -3455,11 +3465,15 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     // The caster overlay, the Players tab and the scorecard's timelines.
     app.add_plugins((
         observer_hud::ObserverHudPlugin,
+        replay_studio::ReplayStudioPlugin,
         party_and_ladder::PartyAndLadderPlugin,
         player_loadouts_tab::PlayerLoadoutsPlugin,
         scorecard_graphs::ScorecardGraphsPlugin,
         ai_coach::AiCoachPlugin,
+        coop_hud::CoopHudPlugin,
+        sandbox_ui::SandboxUiPlugin,
     ));
+    app.add_plugins((accessibility::AccessibilityPlugin, callout_log::CalloutLogPlugin, encyclopedia::EncyclopediaPlugin));
     // Modern QoL: the helper defaults and client options, the tags of the helpers on the
     // command card and roster, and the unit bar's place.
     app.add_systems(
@@ -5736,7 +5750,7 @@ pub(crate) fn capture_flag_look(
         _ => RETAIL_ENEMY_COLOR,
     };
     FlagLook {
-        rgb,
+        rgb: accessibility::side_rgb(team == local_team).unwrap_or(rgb),
         emblem: faction.map_or(FlagEmblem::None, FlagEmblem::for_faction),
     }
 }
@@ -13652,8 +13666,7 @@ fn draw_tactical_gizmos(
                         CoverTier::Open => cover_open.push((slot.x, slot.z)),
                         CoverTier::Negative => cover_negative.push((slot.x, slot.z)),
                     }
-                    let color = cover_dot_color(level);
-                    draw_terrain_circle(&mut gizmos, &sim.world, slot.x, slot.z, 0.46, 0.13, 12, color);
+                    let color = accessibility::draw_cover_cue(&mut gizmos, &sim.world, (slot.x, slot.z), level);
                     // Facing chevron along the cover line (or the dragged facing in the open).
                     if let Some(face) = formation_slot_facing(slot.cover_facing, drag_yaw) {
                         draw_slot_facing_chevron(&mut gizmos, &sim.world, slot.x, slot.z, face, color);
@@ -14028,7 +14041,7 @@ fn draw_tactical_gizmos(
             if let (Some(cface), false) = (sq.cover_facing, cover_tier(sq.cover) == CoverTier::Negative) {
                 let r = ring_r + 0.6;
                 let half = 1.15f32;
-                for i in 0..6 {
+                for i in accessibility::cover_arc_pieces(cover_tier(sq.cover)) {
                     let a0 = cface - half + (2.0 * half) * (i as f32 / 6.0);
                     let a1 = cface - half + (2.0 * half) * ((i + 1) as f32 / 6.0);
                     let p0 = Vec3::new(px + a0.sin() * r, y + 0.28, pz + a0.cos() * r);
@@ -21838,6 +21851,7 @@ fn point_badge_icon_tint(
     if flashing {
         return VP_STAR_CAPTURING;
     }
+    if let Some(color) = accessibility::star_color(owner_team, local_team) { return color; }
     match owner_team {
         Some(t) if t as usize == local_team => VP_STAR_FRIENDLY,
         Some(_) => VP_STAR_ENEMY,
@@ -22185,6 +22199,7 @@ pub(crate) fn capture_ring_style(
     capturing: Option<u8>,
     local_team: u8,
 ) -> CaptureRingStyle {
+    if let Some(style) = accessibility::capture_ring(owner, capture_display_team(owner, capturing), local_team) { return style; }
     let dash = match owner {
         Some(t) if t == local_team => CAPTURE_DASH_FRIENDLY,
         Some(_) => CAPTURE_DASH_ENEMY,
@@ -22304,6 +22319,7 @@ fn draw_slot_facing_chevron(gizmos: &mut Gizmos, world: &SimWorld, x: f32, z: f3
 /// Colour of the protective shield arc over an infantry squad, `None` in the open.
 /// Negative (road) cover draws a full crimson ring: the squad is exposed on every side.
 fn squad_cover_shield_color(tier: CoverTier) -> Option<Color> {
+    if let Some(color) = accessibility::cover_color(tier) { return Some(color); }
     match tier {
         CoverTier::Heavy => Some(Color::srgb(0.18, 0.95, 0.35)),
         CoverTier::Light => Some(Color::srgb(0.98, 0.86, 0.20)),
@@ -25086,7 +25102,7 @@ fn sync_overhead_health_bars(
             let frac = (total_hp / max_hp).clamp(0.0, 1.0);
             set_neq!(node.width, Val::Percent(frac * 100.0));
             bg.set_if_neq(BackgroundColor(
-                if frac > 0.55 {
+                if let Some(c) = accessibility::overhead_health(frac, sq.team == local_team) { c } else if frac > 0.55 {
                     if sq.team == local_team {
                         Color::srgb(0.28, 0.88, 0.42)
                     } else {
@@ -25503,6 +25519,7 @@ pub(crate) fn structure_bar_fill(build_progress: f32, hp_frac: f32, friendly: bo
         return (build_progress.clamp(0.0, 1.0), Color::srgb(0.95, 0.82, 0.22));
     }
     let frac = if hp_frac.is_finite() { hp_frac.clamp(0.0, 1.0) } else { 0.0 };
+    if let Some(color) = accessibility::overhead_health(frac, friendly) { return (frac, color); }
     let color = if frac > 0.55 {
         if friendly {
             Color::srgb(0.28, 0.88, 0.42)
@@ -31014,8 +31031,8 @@ fn m41_launch_rules(
     active: Option<&ActiveMatchRules>,
 ) -> poz2_sim::MatchRules {
     replay
-        .or(networked)
         .cloned()
+        .or_else(|| networked.map(poz2_sim::MatchRules::for_network))
         .or_else(|| active.map(|r| r.0.clone()))
         .unwrap_or_default()
         .sanitized()
@@ -31359,7 +31376,7 @@ pub(crate) struct SessionPeerBridge {
     /// Ticks that arrived before the world was built.
     pending_ticks: Vec<poz2_net::TickBundle>,
     /// M85: ticks that wait for their moment, so the match runs evenly on screen.
-    playout: tick_playout::Playout<poz2_net::TickBundle>,
+    playout: tick_playout::SessionTicks,
     /// The world as the match started, for `ResyncBase::FromStart`.
     initial_world: Option<SimWorld>,
     /// Pause state the host last broadcast.
@@ -31630,19 +31647,23 @@ impl SessionPeerBridge {
         fx: &mut SessionEffects,
     ) {
         use poz2_net::{NetMsg, PeerEvent};
+        let watching = self.world_ready && link.seat().is_none();
+        let mut events = self.playout.open(watching, events, &mut self.pending_ticks, *accumulator);
         self.flush_pending(link, world, sinks, fx);
         if self.world_ready {
             self.playout.pass(wall, accumulator);
         }
-        for event in events {
+        while let Some(event) = events.pop_front() {
             match event {
                 PeerEvent::Net(NetMsg::Tick(bundle)) if self.world_ready => self.playout.arrive(bundle, *accumulator),
-                event => {
+                mut event => {
                     if !Self::leaves_the_world_alone(&event) {
                         while let Some(bundle) = self.playout.hurry(accumulator) {
                             fx.stepped += u32::from(self.apply_tick(link, world, &bundle, sinks));
                         }
                         self.playout.settle_anew();
+                        let Some(next) = self.playout.hold_if_behind(event, &mut events) else { break };
+                        event = next;
                     }
                     self.handle_event(link, world, event, sinks, ensure_water, fx);
                 }

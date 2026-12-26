@@ -7324,11 +7324,16 @@ pub enum MatchRuleField {
     /// from every player, whatever their own options say. Synced as
     /// `MatchRules::qol_helpers_allowed`.
     QolHelpers,
+    /// Co-op Wave Defense and the offline sandbox.
+    Extra(crate::coop_hud::ExtraRule),
 }
 
 impl MatchRuleField {
-    pub const ALL: [MatchRuleField; 9] = [
+    pub const ALL: [MatchRuleField; 12] = [
         MatchRuleField::VictoryMode,
+        MatchRuleField::Extra(crate::coop_hud::ExtraRule::CoopWaves),
+        MatchRuleField::Extra(crate::coop_hud::ExtraRule::WavesToWin),
+        MatchRuleField::Extra(crate::coop_hud::ExtraRule::Sandbox),
         MatchRuleField::Resources,
         MatchRuleField::StartPositions,
         MatchRuleField::ResourceTransfers,
@@ -7353,6 +7358,7 @@ impl MatchRuleField {
             MatchRuleField::OrdersWhilePaused => "Orders & Camera While Paused",
             MatchRuleField::WalkInTrenches => "Walk-in Trenches",
             MatchRuleField::QolHelpers => "Allow Modern QoL Helpers",
+            MatchRuleField::Extra(rule) => rule.label(),
         }
     }
 }
@@ -7425,6 +7431,7 @@ pub fn cycle_match_rule(rules: &mut poz2_sim::MatchRules, field: MatchRuleField)
         }
         MatchRuleField::WalkInTrenches => rules.walk_in_trenches = !rules.walk_in_trenches,
         MatchRuleField::QolHelpers => rules.qol_helpers_allowed = !rules.qol_helpers_allowed,
+        MatchRuleField::Extra(rule) => rule.cycle(rules),
     }
 }
 
@@ -7452,6 +7459,7 @@ pub fn match_rule_value_text(rules: &poz2_sim::MatchRules, field: MatchRuleField
         MatchRuleField::OrdersWhilePaused => on_off(rules.allow_orders_while_paused),
         MatchRuleField::WalkInTrenches => on_off(rules.walk_in_trenches),
         MatchRuleField::QolHelpers => on_off(rules.qol_helpers_allowed),
+        MatchRuleField::Extra(rule) => rule.value(rules),
     }
 }
 
@@ -7600,7 +7608,8 @@ impl LobbyState {
     /// The rules the next match runs under (sanitized). `main.rs` hands these to
     /// [`poz2_sim::SimWorld::from_map_with_rules`].
     pub fn active_match_rules(&self) -> poz2_sim::MatchRules {
-        self.profiles.match_rules.sanitized()
+        let rules = &self.profiles.match_rules;
+        if matches!(self.net, NetMode::Offline) { rules.sanitized() } else { rules.for_network() }
     }
 
     /// Replace the match rules and save them with the profile. Clients cannot: the host
@@ -7614,7 +7623,7 @@ impl LobbyState {
         persist_profiles(self);
         // BUG-056: a LAN host tells its clients at once (not only while the panel is open).
         if let NetMode::Host(host) = &self.net {
-            self.lobby.rules = self.profiles.match_rules.clone();
+            self.lobby.rules = self.active_match_rules();
             host.set_rules(self.lobby.rules.clone());
         }
         true
@@ -7658,6 +7667,7 @@ impl LobbyState {
         if !r.qol_helpers_allowed {
             parts.push("No Auto-Reinforce / Auto-Repair".to_string());
         }
+        parts.extend(crate::coop_hud::rules_summary(&r));
         parts.join(" | ")
     }
 
@@ -8544,6 +8554,7 @@ impl LobbyState {
             M41LobbyButton::StartSpot(k) => {
                 self.team_pick_active() && usize::from(k) < self.own_side_start_count()
             }
+            M41LobbyButton::Rule(MatchRuleField::Extra(rule)) => rule.shown(&self.net),
             _ => true,
         }
     }
@@ -8557,6 +8568,7 @@ impl LobbyState {
             M41LobbyButton::Rule(MatchRuleField::OrdersWhilePaused) => rules.allow_orders_while_paused,
             M41LobbyButton::Rule(MatchRuleField::WalkInTrenches) => rules.walk_in_trenches,
             M41LobbyButton::Rule(MatchRuleField::QolHelpers) => rules.qol_helpers_allowed,
+            M41LobbyButton::Rule(MatchRuleField::Extra(rule)) => rule.on(rules),
             M41LobbyButton::Rule(MatchRuleField::TransferTax) => rules.allow_resource_transfer,
             M41LobbyButton::OpenDraft => self.ranked.open,
             M41LobbyButton::DraftSpectator => self.ranked.spectator,

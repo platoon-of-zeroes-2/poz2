@@ -183,6 +183,15 @@ pub(super) fn loading_loadout(state: &LobbyState, sources: LoadoutSources, seat:
     player.map_or_else(SeatLoadout::default, |p| SeatLoadout::from_ids(army, p.retail_commanders, p.retail_bulletins))
 }
 
+impl LobbyState {
+    /// The WWII general the computer in seat `player_id` plays as, a random pick drawn. `None`
+    /// for a standard computer, and for a guest, who is not told what the host picked.
+    pub(crate) fn general_name(&self, player_id: u8) -> Option<String> {
+        let general = launch_generals(self, loading_lobby(self)).remove(&player_id)?;
+        ai_personas::by_id(&general).map(|general| general.name.to_string())
+    }
+}
+
 /// A card's name and army lines.
 pub(super) fn loading_lines(state: &LobbyState, slot: &LobbySlot) -> (String, String) {
     let army = faction_label(&slot.faction_code);
@@ -190,7 +199,11 @@ pub(super) fn loading_lines(state: &LobbyState, slot: &LobbySlot) -> (String, St
         SlotController::Human { name, .. } if !name.is_empty() => sanitize_display_name(name),
         SlotController::Human { .. } => format!("Player {}", slot.player_id),
         SlotController::LlmAi { .. } => "CPU - LLM".to_string(),
-        _ => "CPU - Tactical AI".to_string(),
+        _ => state.general_name(slot.player_id).unwrap_or_else(|| {
+            // The number the player list and the Tab overlay give this seat in the match.
+            let seat = loading_lobby(state).sim_seats().iter().position(|&id| id == slot.player_id);
+            seat.map_or_else(|| "CPU".to_string(), |i| format!("CPU {}", i + 1))
+        }),
     };
     let line = if slot.controller == SlotController::TacticalAi {
         let level = state.seat_ai_level_shown(slot);
@@ -599,6 +612,87 @@ pub fn sync_loading_screen(
         };
         if let (Some(mut image), Some(icons)) = (image, icons.as_deref()) {
             apply_icon_symbol(&mut image, icons, symbol);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui_chrome_tests::{cut_texts, rect_of, spawn_screen, ui_app, with};
+
+    /// A 2v2 with a general in the second seat, a random one in the third and a standard
+    /// computer in the last.
+    fn state() -> LobbyState {
+        let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
+        resize_slots(&mut state.lobby, 4, "Commander");
+        for slot in &mut state.lobby.slots[1..] {
+            slot.controller = SlotController::TacticalAi;
+        }
+        let picks = [(1, longest_name(&state, 1)), (2, RANDOM_GENERAL_ID.to_string())];
+        for (seat, pick) in picks {
+            let id = state.lobby.slots[seat].player_id;
+            state.seat_archetypes.insert(id, pick);
+        }
+        state
+    }
+
+    fn army(state: &LobbyState, seat: usize) -> Faction {
+        Faction::from_code(&state.lobby.slots[seat].faction_code).unwrap()
+    }
+
+    fn longest_name(state: &LobbyState, seat: usize) -> String {
+        ai_personas::personas_for(army(state, seat)).iter().max_by_key(|g| g.name.len()).unwrap().id.to_string()
+    }
+
+    fn name(state: &LobbyState, seat: usize) -> String {
+        loading_lines(state, &state.lobby.slots[seat]).0
+    }
+
+    /// BUG-725: the general's name, and "CPU n" for a standard computer.
+    #[test]
+    fn cards_name_the_general_or_number_the_computer() {
+        let mut state = state();
+        let picked = ai_personas::by_id(&longest_name(&state, 1)).unwrap();
+        assert_eq!(name(&state, 0), "Commander");
+        assert_eq!(name(&state, 1), picked.name);
+        let drawn = name(&state, 2);
+        assert!(ai_personas::personas_for(army(&state, 2)).iter().any(|g| g.name == drawn), "{drawn}");
+        assert_eq!(drawn, name(&state, 2), "one draw");
+        assert_eq!(name(&state, 3), "CPU 4");
+        state.seat_archetypes.clear();
+        assert_eq!([name(&state, 1), name(&state, 2)], ["CPU 2", "CPU 3"]);
+    }
+
+    /// The match that starts brings the general the screen has named.
+    #[test]
+    fn a_random_general_is_the_one_the_match_gets() {
+        let state = state();
+        let slot = &state.lobby.slots[2];
+        let launched = launch_generals(&state, &state.lobby)[&slot.player_id].clone();
+        assert_eq!(state.general_name(slot.player_id).as_deref(), ai_personas::by_id(&launched).map(|g| g.name));
+    }
+
+    #[test]
+    fn the_names_fit_their_cards_at_every_size() {
+        for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0), (3840.0, 2160.0)] {
+            let mut state = state();
+            state.loading_visible = true;
+            state.loading_progress = Some(("Langres".into(), 0.5));
+            let want = [name(&state, 1), name(&state, 2), name(&state, 3)];
+            let mut app = ui_app(w, h);
+            spawn_screen(&mut app, |c, icons| spawn_loading_overlay(c, &state, icons));
+            app.insert_resource(state).add_systems(Update, sync_loading_screen);
+            for _ in 0..6 {
+                app.update();
+            }
+            let screen = Rect::from_corners(Vec2::ZERO, Vec2::new(w, h) / app.world().resource::<UiScale>().0);
+            for want in want {
+                let found = with::<Text>(&mut app).into_iter().find(|e| app.world().get::<Text>(*e).unwrap().0 == want);
+                let rect = found.and_then(|e| rect_of(app.world(), e)).unwrap_or_else(|| panic!("{w}x{h}: no {want}"));
+                assert!(screen.contains(rect.min) && screen.contains(rect.max), "{w}x{h}: {want} {rect:?}");
+            }
+            assert_eq!(cut_texts(&mut app), Vec::<String>::new(), "{w}x{h}");
         }
     }
 }

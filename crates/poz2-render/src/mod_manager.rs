@@ -13,6 +13,9 @@
 //! another set ([`poz2_net::ModSet`]). Dedicated-server and online sessions have no such
 //! check yet, so they always play vanilla.
 //!
+//! **Hot reload.** [`ModManager::reload_active`] reads the active packs from disk again for a
+//! match that is running; [`crate::mod_hotreload`] decides whether it may.
+//!
 //! **Screen.** The lobby's Mods button opens this panel. Its "Workshop & tuning packs" button
 //! switches to the lobby's older list of `mod.json` and `.sga` mods.
 
@@ -69,6 +72,8 @@ pub struct ModManager {
     page: usize,
     /// The Mods screen shows the lobby's older `mod.json` / `.sga` list instead.
     pub show_legacy: bool,
+    /// The Hot-Reload button was pressed; [`crate::mod_hotreload`] takes it.
+    pub hot_reload_requested: bool,
 }
 
 /// What a button of the panel does.
@@ -78,6 +83,7 @@ pub enum ModAction {
     Up(String),
     Down(String),
     Rescan,
+    HotReload,
     PreviousPage,
     NextPage,
     ShowLegacy(bool),
@@ -104,7 +110,7 @@ impl ModManager {
         manager
     }
 
-    fn open(roots: Vec<PathBuf>, save_path: Option<PathBuf>, vanilla: ArmyStatsDb) -> Self {
+    pub(crate) fn open(roots: Vec<PathBuf>, save_path: Option<PathBuf>, vanilla: ArmyStatsDb) -> Self {
         let saved = save_path.as_deref().and_then(load_order_file).unwrap_or_default();
         let mut manager = Self {
             roots,
@@ -237,6 +243,39 @@ impl ModManager {
         self.notice = left_out_note(&found, &left_out);
     }
 
+    /// Read the active packs from disk again and put them on `base`, a fresh and tuned copy of
+    /// the stats. All or nothing: when a pack is broken, or `accept` refuses the result, the
+    /// packs in play stay as they were and the error says which file and field is wrong.
+    pub fn reload_active(
+        &mut self,
+        base: ArmyStatsDb,
+        accept: impl FnOnce(&ArmyStatsDb) -> Result<(), String>,
+    ) -> Result<ArmyStatsDb, String> {
+        let found = ModPackDiscovery::scan(self.roots.iter().map(PathBuf::as_path));
+        for pack in self.active.iter().filter(|pack| found.get(&pack.manifest.id).is_none()) {
+            NativeModPack::load(&pack.root).map_err(|e| e.to_string())?;
+        }
+        let packs = found.load_order(&self.active_ids()).map_err(|e| e.to_string())?;
+        let mut stats = base.clone();
+        stats.apply_mod_packs(&packs).map_err(|e| e.to_string())?;
+        accept(&stats)?;
+        self.found = found;
+        self.active = packs;
+        self.vanilla = Some(Box::new(base));
+        self.find_problems();
+        Ok(stats)
+    }
+
+    /// Folders of the active packs, first applied first.
+    pub fn active_roots(&self) -> impl Iterator<Item = &Path> {
+        self.active.iter().map(|pack| pack.root.as_path())
+    }
+
+    /// What the panel says about the last thing done.
+    pub fn set_notice(&mut self, notice: &str) {
+        self.notice = notice.to_string();
+    }
+
     fn save(&self) -> std::io::Result<()> {
         let Some(path) = &self.save_path else {
             return Ok(());
@@ -313,6 +352,7 @@ fn act(lobby: &mut LobbyState, action: &ModAction) {
         ModAction::NextPage => lobby.native_mods.page = (lobby.native_mods.page + 1).min(pages - 1),
         ModAction::ShowLegacy(show) => lobby.native_mods.show_legacy = *show,
         ModAction::Close => lobby.mods_modal_open = false,
+        ModAction::HotReload => lobby.native_mods.hot_reload_requested = true,
         ModAction::Toggle(_) | ModAction::Up(_) | ModAction::Down(_) | ModAction::Rescan => {
             if let Some(why) = guest_lock(lobby) {
                 lobby.native_mods.notice = why.to_string();
@@ -417,7 +457,7 @@ fn page_count(rows: usize) -> usize {
 }
 
 /// Mod text comes from strangers: one line of it, cut to `max` characters.
-fn plain(text: &str, max: usize) -> String {
+pub fn plain(text: &str, max: usize) -> String {
     let line: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let clean = line.chars().filter(|c| !c.is_control());
     if clean.clone().count() <= max {
@@ -702,6 +742,7 @@ fn spawn_panel(panel: &mut ChildBuilder<'_>, view: &PanelView) {
             button(bar, ModAction::NextPage, "Next >", 80.0);
         }
         button(bar, ModAction::Rescan, "Rescan folders", 130.0);
+        button(bar, ModAction::HotReload, "Hot-Reload Mods", 140.0);
         button(bar, ModAction::ShowLegacy(true), "Workshop & tuning packs", 200.0);
         bar.spawn(Node { flex_grow: 1.0, ..default() });
         button(bar, ModAction::Close, "Close", 130.0);
@@ -1154,7 +1195,7 @@ mod tests {
                 }
                 buttons += 1;
             }
-            assert!(buttons >= 11, "{w}x{h}: {buttons} buttons");
+            assert!(buttons >= 12, "{w}x{h}: {buttons} buttons");
         }
     }
 

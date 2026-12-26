@@ -1,0 +1,9 @@
+# The squad the script sends in. Both players get the same one, whatever army they play.
+
+[squads.tournament_reserves_mp]
+base = "conscripts"
+display_name = "Tournament Reserves"
+brief_text = "Reserves"
+help_text = "Fresh troops for both sides once the match enters sudden death."
+hp_per_model = "+15%"
+sight = "+10%"

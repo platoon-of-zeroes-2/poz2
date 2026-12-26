@@ -65,6 +65,7 @@ pub use base_tech::{
 };
 pub mod commander;
 pub mod custom_factions;
+pub mod scenario_script;
 mod retail_mechanics;
 pub mod squad_kits;
 pub use abilities::target_weak_point::TARGET_WEAK_POINT_COST_MUN;
@@ -237,6 +238,8 @@ mod okw_scouting;
 mod okw_scouting_tests;
 mod okw_vehicles;
 pub mod qol;
+pub mod sandbox;
+pub mod coop_waves;
 pub mod active_buffs;
 pub mod command_auras;
 pub mod homing_satchels;
@@ -3129,11 +3132,20 @@ pub struct SimWorld {
     /// Auto-Reinforce and Auto-Repair: which players and squads use them.
     #[serde(default)]
     pub qol: qol::QolState,
+    /// Practice tools in use ([`MatchRules::sandbox_mode`]).
+    #[serde(default)]
+    pub sandbox: sandbox::SandboxState,
+    /// The wave defense under way ([`MatchRules::coop_survival`]).
+    #[serde(default)]
+    pub coop: coop_waves::CoopState,
     /// Milestone 53 (BUG-087): the rounds each squad-weapon shot of [`Self::last_shots`]
     /// stands for this tick, and whether it is a follow-up of a burst already running.
     /// Cleared each tick.
     #[serde(default)]
     pub last_burst_rounds: Vec<combat::burst_fire::BurstRound>,
+    /// The scenario script of this match, if it has one ([`SimWorld::attach_scenario`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scenario_script: Option<Box<scenario_script::ScenarioScript>>,
 }
 
 impl SimWorld {
@@ -3425,8 +3437,11 @@ impl SimWorld {
             m85: indirect::indirect_fire::M85State::default(),
             m86: combat::situational_modifiers::M86State::default(),
             qol: qol::QolState::default(),
+            sandbox: sandbox::SandboxState::default(),
+            coop: coop_waves::CoopState::default(),
             m71: ai_observed_team::M71State::default(),
             last_burst_rounds: Vec::new(),
+            scenario_script: None,
             fortified_defenses: BTreeSet::new(),
             attendants: Vec::new(),
             last_attendant_deaths: Vec::new(),
@@ -6243,6 +6258,10 @@ impl SimWorld {
     }
 
     pub fn apply_commands(&mut self, player_id: PlayerId, commands: &[SimCommand]) {
+        // A frozen sandbox enemy and the army that the waves command take no orders.
+        if self.sandbox_withholds_orders(player_id) || self.coop_withholds_orders(player_id) {
+            return;
+        }
         // Orders path on the baked house grid (BUG-118). Houses placed before the order
         // are obstacles; a later step rebakes after a house falls.
         self.bake_house_nav();
@@ -10424,6 +10443,9 @@ impl SimWorld {
             combat::live_slot_weapons::LiveSlotWeaponScope::enter(self.stats.live_slot_weapons.clone());
         self.m36_begin_tick();
         self.step_world();
+        if self.scenario_script.is_some() {
+            self.step_scenario_script();
+        }
         self.m36_end_tick();
     }
 
@@ -10553,7 +10575,7 @@ impl SimWorld {
         // Retail CoH2 victorypoint_ticker.scar: every 4.0 seconds (32 ticks at 8 Hz),
         // the trailing team loses (leader_vp - own_vp) tickets (4s / 2s / 1.33s per ticket).
         // Annihilation matches have no ticket drain.
-        if self.rules.victory_mode.drains_victory_points()
+        if self.rules.drains_victory_points()
             && self.tick.is_multiple_of(u64::from(SIM_TICK_HZ) * 4)
         {
             let mut vp_counts = [0usize; 2];
@@ -10845,6 +10867,9 @@ impl SimWorld {
             mix_u64(&mut h, word);
         }
         for word in self.qol_hash_words() {
+            mix_u64(&mut h, word);
+        }
+        for word in self.scenario_script.iter().flat_map(|script| script.hash_words()) {
             mix_u64(&mut h, word);
         }
         h

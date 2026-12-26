@@ -12,7 +12,8 @@
 //!
 //! **How live it is.** A session's spectators are kept behind the players
 //! ([`poz2_net::SessionConfig::spectator_delay_ticks`]). A badge beside the chips says by how
-//! much, whether the overlay is open or not.
+//! much, whether the overlay is open or not. Whoever comes in the middle of a match reads
+//! there how far their screen has caught up with it.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -28,6 +29,7 @@ use crate::lobby::{LobbyState, NetMode, ReplayPlaybackState};
 use crate::party_and_ladder::min_sec;
 use crate::player_loadouts_tab::commander_badge;
 use crate::postgame::{clip_chars, faction_crest_symbol, mmss_from_tick, seat_is_ai, seat_name};
+use crate::tick_playout::CatchUp;
 use crate::{SessionPeerBridge, SimResource};
 
 /// Shows or hides the caster overlay.
@@ -150,11 +152,13 @@ pub struct ObserverHud {
     pub open: bool,
     /// Set for a session's spectator.
     pub live: Option<LiveFeed>,
+    /// Set while a spectator who came late is shown the match so far.
+    pub(crate) catching_up: Option<CatchUp>,
 }
 
 impl Default for ObserverHud {
     fn default() -> Self {
-        Self { mode: ViewerMode::Player, open: true, live: None }
+        Self { mode: ViewerMode::Player, open: true, live: None, catching_up: None }
     }
 }
 
@@ -509,10 +513,10 @@ pub(crate) struct CasterRoot;
 
 /// How far behind the match a spectator is.
 #[derive(Component)]
-struct LiveBadge;
+pub(crate) struct LiveBadge;
 
 #[derive(Component)]
-struct LiveBadgeText;
+pub(crate) struct LiveBadgeText;
 
 /// A button in the top left corner, under the status line.
 #[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
@@ -810,7 +814,7 @@ fn capture_replay_names(lobby: Res<LobbyState>, mut names: ResMut<ReplayNames>) 
 
 /// Decide who is watching, and turn the overlay on or off.
 #[allow(clippy::too_many_arguments)]
-fn control_observer_hud(
+pub(crate) fn control_observer_hud(
     sim: Res<SimResource>,
     mut hud: ResMut<ObserverHud>,
     mut ctrl: ResMut<PlayerControlState>,
@@ -839,6 +843,11 @@ fn control_observer_hud(
     if hud.live != live {
         hud.live = live;
     }
+    let watched = bridge.as_deref().filter(|_| session == Some(None));
+    let catching_up = watched.and_then(|b| b.playout.progress(sim.world.tick));
+    if hud.catching_up != catching_up {
+        hud.catching_up = catching_up;
+    }
     let in_match = in_match(lobby.as_deref());
     let offered = in_match && mode.sees_everything();
     let clicked = pressed_q.iter().any(|(c, i)| *c == HudChip::Caster && *i == Interaction::Pressed);
@@ -855,15 +864,23 @@ fn control_observer_hud(
         claim_ui_pointer(&mut ctrl, hovered);
         fill.set_if_neq(BackgroundColor(if hovered { CHIP_BG_HOVER } else { CHIP_BG }));
     }
-    paint_live_badge(live.filter(|_| offered), &mut badge_q, &mut badge_text_q);
+    paint_live_badge(live_badge(&hud).filter(|_| offered), &mut badge_q, &mut badge_text_q);
 }
 
-fn paint_live_badge(live: Option<LiveFeed>, badges: &mut Query<&mut Node, (With<LiveBadge>, Without<HudChip>)>, texts: &mut Query<&mut Text, With<LiveBadgeText>>) {
-    for mut node in badges {
-        show(&mut node, live.is_some());
+/// What the badge says: how far behind the players the feed is, or, until the screen has
+/// caught up with that feed, how far it has come.
+fn live_badge(hud: &ObserverHud) -> Option<String> {
+    match hud.catching_up {
+        Some(progress) => Some(progress.badge()),
+        None => hud.live.map(|live| live.badge()),
     }
-    let Some(live) = live else { return };
-    let want = live.badge();
+}
+
+fn paint_live_badge(want: Option<String>, badges: &mut Query<&mut Node, (With<LiveBadge>, Without<HudChip>)>, texts: &mut Query<&mut Text, With<LiveBadgeText>>) {
+    for mut node in badges {
+        show(&mut node, want.is_some());
+    }
+    let Some(want) = want else { return };
     for mut text in texts {
         if text.0 != want {
             text.0.clone_from(&want);
@@ -871,7 +888,7 @@ fn paint_live_badge(live: Option<LiveFeed>, badges: &mut Query<&mut Node, (With<
     }
 }
 
-fn show(node: &mut Mut<Node>, shown: bool) {
+pub(crate) fn show(node: &mut Mut<Node>, shown: bool) {
     let want = if shown { Display::Flex } else { Display::None };
     if node.display != want {
         node.display = want;
@@ -1062,7 +1079,7 @@ mod live_badge_tests {
             .init_resource::<GameOptions>()
             .insert_resource(tests::four_v_four());
         app.add_systems(Update, |hud: Res<ObserverHud>, mut badge: Query<&mut Node, (With<LiveBadge>, Without<HudChip>)>, mut text: Query<&mut Text, With<LiveBadgeText>>, mut chips: Query<&mut Node, With<HudChip>>| {
-            paint_live_badge(hud.live, &mut badge, &mut text);
+            paint_live_badge(live_badge(&hud), &mut badge, &mut text);
             for mut node in &mut chips {
                 show(&mut node, true);
             }
@@ -1090,15 +1107,31 @@ mod live_badge_tests {
         assert_eq!(note, "You watch 2m 00s behind the players. The match begins here in 1m 12s.");
     }
 
+    /// While the screen catches up the badge says so, whether the feed's delay is known or not.
+    #[test]
+    fn the_badge_says_how_far_the_screen_has_caught_up() {
+        let mut hud = ObserverHud { mode: ViewerMode::Spectator, ..ObserverHud::default() };
+        assert_eq!(live_badge(&hud), None);
+        hud.catching_up = Some(CatchUp { at: 252 * 8, to: 395 * 8 });
+        assert_eq!(live_badge(&hud).as_deref(), Some("CATCHING UP 64% (04:12 / 06:35)"));
+        assert_eq!(CatchUp { at: 9_999, to: 10_000 }.badge(), "CATCHING UP 99% (20:49 / 20:50)");
+        hud.live = Some(LiveFeed { delay_ticks: 960, ..LiveFeed::default() });
+        assert_eq!(live_badge(&hud).as_deref(), Some("CATCHING UP 64% (04:12 / 06:35)"));
+        hud.catching_up = None;
+        assert_eq!(live_badge(&hud).as_deref(), Some("LIVE (-2m 00s)"));
+    }
+
     /// Clear of the chips and of the overlay's columns, and gone for everybody else.
     #[test]
     fn the_badge_fits_beside_the_open_overlay() {
-        for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0), (3840.0, 2160.0)] {
+        let sizes = [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0), (3840.0, 2160.0)];
+        for ((w, h), catching_up) in sizes.into_iter().flat_map(|size| [(size, false), (size, true)]) {
             let mut app = badge_app(w, h);
             let badge = with::<LiveBadge>(&mut app)[0];
             assert!(rect_of(app.world(), badge).is_none(), "{w}x{h}: no badge for a player");
             let live = Some(LiveFeed { delay_ticks: 960, on_hold: true, ..LiveFeed::default() });
-            app.insert_resource(ObserverHud { mode: ViewerMode::Spectator, open: true, live });
+            let catching_up = catching_up.then_some(CatchUp { at: 90_000, to: 100_000 });
+            app.insert_resource(ObserverHud { mode: ViewerMode::Spectator, open: true, live, catching_up });
             settle(&mut app);
             let rect = rect_of(app.world(), badge).expect("the badge");
             for chip in with::<HudChip>(&mut app) {

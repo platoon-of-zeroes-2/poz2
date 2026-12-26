@@ -9,6 +9,7 @@ use bevy::window::{PrimaryWindow, WindowRef, WindowResolution};
 use poz2_map::{RgbaImage, ScenarioMap, TerritoryGrid};
 use poz2_sim::{BuildingKind, PointId, PointKind, SimCommand, SimWorld, SquadId, SquadRole};
 
+use crate::accessibility;
 use crate::audio::GameSfx;
 use crate::camera::RtsCamera;
 use crate::hud_scale::FollowsMinimap;
@@ -46,11 +47,23 @@ const LETTERBOX_RGB: [u8; 3] = [16, 19, 24];
 /// only the borders (`fog.rs`); the shaded sectors live here and on the tactical map.
 const FRIENDLY_TINT: [u8; 3] = [0x50, 0x8C, 0xC8];
 const FRIENDLY_TINT_ALPHA: f32 = 0.30;
-const FRIENDLY_BORDER: [u8; 3] = [0x50, 0x8C, 0xC8];
+#[cfg(test)]
+const FRIENDLY_BORDER: [u8; 3] = FRIENDLY_TINT;
 /// Enemy territory: the retail `#FF0000` red wash with a solid red border.
 const ENEMY_TINT: [u8; 3] = [0xFF, 0x00, 0x00];
 const ENEMY_TINT_ALPHA: f32 = 0.26;
-const ENEMY_BORDER: [u8; 3] = [0xFF, 0x00, 0x00];
+#[cfg(test)]
+const ENEMY_BORDER: [u8; 3] = ENEMY_TINT;
+
+/// The wash and border of friendly and enemy ground in the player's palette.
+fn friendly_rgb() -> [u8; 3] {
+    accessibility::side_rgb(true).unwrap_or(FRIENDLY_TINT)
+}
+
+fn enemy_rgb() -> [u8; 3] {
+    accessibility::side_rgb(false).unwrap_or(ENEMY_TINT)
+}
+
 /// Unowned sectors: a barely-there light lift so they read as territory, and crisp
 /// light boundary lines.
 const NEUTRAL_TINT: [u8; 3] = [208, 212, 218];
@@ -1164,45 +1177,47 @@ fn draw_scene(c: &mut Canvas, layout: &MapLayout, scene: &Scene) {
                 contested: pt.contested,
                 progress: pt.capture_progress,
                 blink_on: scene.blink_on,
+                friendly_team: scene.friendly_team,
             },
         );
+        let side = pt.owner_team.and_then(|team| accessibility::side_rgb(team == scene.friendly_team));
         match pt.kind {
             PointKind::Victory => {
-                let col = match pt.owner_team {
+                let col = side.unwrap_or(match pt.owner_team {
                     Some(0) => [52, 148, 255],
                     Some(1) => [232, 54, 48],
                     _ => [248, 248, 252],
-                };
+                });
                 draw_star(c, cx, cy, 9.6 * k, [12, 14, 18]);
                 draw_star(c, cx, cy, 8.2 * k, [245, 216, 40]);
                 draw_star(c, cx, cy, 6.4 * k, col);
             }
             PointKind::Fuel => {
-                let col = match pt.owner_team {
+                let col = side.unwrap_or(match pt.owner_team {
                     Some(0) => [36, 148, 214],
                     Some(1) => [196, 64, 52],
                     _ => [32, 164, 72],
-                };
+                });
                 draw_disc(c, cx, cy, s(6.0), [10, 12, 16]);
                 draw_disc(c, cx, cy, s(5.0), col);
                 blit(c, cx, cy, &FUEL_GLYPH, line, [255, 255, 255]);
             }
             PointKind::Munition => {
-                let col = match pt.owner_team {
+                let col = side.unwrap_or(match pt.owner_team {
                     Some(0) => [48, 132, 230],
                     Some(1) => [214, 56, 48],
                     _ => [214, 146, 36],
-                };
+                });
                 draw_diamond(c, cx, cy, s(6.0), [10, 12, 16]);
                 draw_diamond(c, cx, cy, s(5.0), col);
                 blit(c, cx, cy, &MUNITION_GLYPH, line, [255, 255, 255]);
             }
             PointKind::Strategic => {
-                let col = match pt.owner_team {
+                let col = side.unwrap_or(match pt.owner_team {
                     Some(0) => [72, 164, 255],
                     Some(1) => [255, 92, 82],
                     _ => [236, 240, 244],
-                };
+                });
                 draw_diamond(c, cx, cy, s(3.0), [10, 12, 16]);
                 draw_diamond(c, cx, cy, s(2.0), col);
             }
@@ -2119,6 +2134,8 @@ struct CaptureLook {
     contested: bool,
     progress: f32,
     blink_on: bool,
+    /// Whose side a colorblind palette's colours are seen from.
+    friendly_team: u8,
 }
 
 /// Near-white dash colour, lightly tinted with the owner's colour.
@@ -2150,14 +2167,16 @@ fn draw_capture_circle(c: &mut Canvas, cx: i32, cy: i32, r: i32, line: i32, look
     let edge_in = (r - 2 * line - 1).max(0) as f32;
     let ring_out = (r as f32) + 0.5;
     let ring_in = (r - line) as f32 - 0.5;
-    let dash = capture_dash_rgb(look.owner);
+    let side = |team: Option<u8>| accessibility::side_rgb(team? == look.friendly_team);
+    let dash = side(look.owner).unwrap_or(capture_dash_rgb(look.owner));
     let capping = look.cap_team.is_some() || look.contested;
     // M35: the arc is the owner's hold while the point is owned (a decap drains the
     // owner's colour toward neutral); only a neutral point's arc takes the capper's colour.
     let arc_rgb = if look.contested {
         CONTESTED_RGB
     } else {
-        capture_team_rgb(look.owner.or(look.cap_team))
+        let team = look.owner.or(look.cap_team);
+        side(team).unwrap_or(capture_team_rgb(team))
     };
     let sweep = look.progress.clamp(0.0, 1.0) * std::f32::consts::TAU;
     let span = edge_out.ceil() as i32;
@@ -2833,6 +2852,7 @@ fn plate_key(
     let mut key = Vec::with_capacity(2 + present.len() * 5);
     key.push(friendly_team);
     key.push(blink as u8);
+    key.push(accessibility::palette() as u8);
     for &s in present {
         let st = styles[s as usize];
         key.push(s);
@@ -2865,21 +2885,21 @@ fn sector_fill_rgb(
         let rgb = if st.contested {
             [255, 220, 64]
         } else if st.cap_team == Some(friendly_team) {
-            [70, 170, 255]
+            accessibility::side_rgb(true).unwrap_or([70, 170, 255])
         } else {
-            [255, 80, 70]
+            accessibility::side_rgb(false).unwrap_or([255, 80, 70])
         };
         return mix_rgb(base, rgb_f(rgb), 0.30);
     }
     match SectorTone::of(st, friendly_team) {
         SectorTone::Neutral => mix_rgb(base, rgb_f(NEUTRAL_TINT), NEUTRAL_TINT_ALPHA),
-        SectorTone::Friendly => mix_rgb(base, rgb_f(FRIENDLY_TINT), FRIENDLY_TINT_ALPHA),
-        SectorTone::Enemy => mix_rgb(base, rgb_f(ENEMY_TINT), ENEMY_TINT_ALPHA),
+        SectorTone::Friendly => mix_rgb(base, rgb_f(friendly_rgb()), FRIENDLY_TINT_ALPHA),
+        SectorTone::Enemy => mix_rgb(base, rgb_f(enemy_rgb()), ENEMY_TINT_ALPHA),
         tone => {
             let owner_tint = if tone == SectorTone::FriendlyCutoff {
-                FRIENDLY_TINT
+                friendly_rgb()
             } else {
-                ENEMY_TINT
+                enemy_rgb()
             };
             let wash = mix_rgb(base, rgb_f(owner_tint), CUTOFF_TINT_ALPHA);
             mix_rgb(wash, rgb_f(CUTOFF_HATCH), CUTOFF_HATCH_ALPHA * hatch)
@@ -2892,8 +2912,8 @@ fn sector_fill_rgb(
 fn border_rgb(st: SectorStyle, friendly_team: u8) -> [u8; 3] {
     match SectorTone::of(st, friendly_team) {
         SectorTone::Neutral => NEUTRAL_BORDER,
-        SectorTone::Friendly => FRIENDLY_BORDER,
-        SectorTone::Enemy => ENEMY_BORDER,
+        SectorTone::Friendly => friendly_rgb(),
+        SectorTone::Enemy => enemy_rgb(),
         SectorTone::FriendlyCutoff | SectorTone::EnemyCutoff => BORDER_HALO_RGB,
     }
 }
@@ -4434,6 +4454,33 @@ mod tests {
             blend_rgb([100; 3], ENEMY_TINT, ENEMY_TINT_ALPHA)
         );
         assert_eq!(rgb_at(&buf, n, x2 - 1, row), ENEMY_BORDER);
+    }
+
+    /// Ours and theirs in the four palettes: the washes, the front line and the plate's key.
+    #[test]
+    fn territory_follows_the_colorblind_palette() {
+        use crate::accessibility::{ColorPalette, side_rgb, with_palette};
+        let (layout, layer) = three_sector_layer();
+        let n = layout.size;
+        let mut styles = [SectorStyle::default(); 256];
+        styles[1] = owned(0, true);
+        styles[2] = owned(1, true);
+        let row = n / 2;
+        let (x2, x3) = (first_x_of(&layer, n, row, 2), first_x_of(&layer, n, row, 3));
+        let mut keys = HashSet::new();
+        for palette in ColorPalette::ALL {
+            with_palette(palette, || {
+                let mut buf = vec![100u8; n * n * 4];
+                paint_territory_plate(&mut buf, n, &layer, &styles, 0, false);
+                let (ours, theirs) = (side_rgb(true).unwrap_or(FRIENDLY_TINT), side_rgb(false).unwrap_or(ENEMY_TINT));
+                assert_eq!(rgb_at(&buf, n, x2 / 2, row), blend_rgb([100; 3], ours, FRIENDLY_TINT_ALPHA), "{palette:?}");
+                assert_eq!(rgb_at(&buf, n, (x2 + x3) / 2, row), blend_rgb([100; 3], theirs, ENEMY_TINT_ALPHA), "{palette:?}");
+                assert_eq!((border_rgb(styles[1], 0), border_rgb(styles[2], 0)), (ours, theirs), "{palette:?}");
+                // Seen from the other side the colours change places.
+                assert_eq!((border_rgb(styles[1], 1), border_rgb(styles[2], 1)), (theirs, ours), "{palette:?}");
+                assert!(keys.insert(plate_key(&styles, &[1, 2], 0, false)), "{palette:?}: a cached plate is kept");
+            });
+        }
     }
 
     #[test]

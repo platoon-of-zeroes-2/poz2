@@ -3,8 +3,8 @@
 # - Push a version tag such as v0.76.0 (it must equal the Cargo.toml version), or run it
 #   by hand (Actions > Release > Run workflow; a manual run uploads workflow artifacts
 #   only and creates no GitHub release).
-# - Builds poz2-client and poz2-server for Linux x86_64 (inside Ubuntu 22.04, so glibc
-#   2.35 is enough) and Windows x86_64 (MSVC), with --remap-path-prefix so no runner or
+# - Builds poz2-client, poz2-server and the poz2 command line tools for Linux x86_64 (inside
+#   Ubuntu 22.04, so glibc 2.35 is enough) and Windows x86_64 (MSVC), with --remap-path-prefix so no runner or
 #   workstation path is baked into a binary.
 # - Bakes POZ2_GITHUB_REPO (this repository) and POZ2_RELEASE_PUBKEY (the repository
 #   variable vars.POZ2_RELEASE_PUBKEY; `poz2 keygen` prints it) into the builds.
@@ -13,6 +13,8 @@
 #   manifest and every binary with `poz2 sign-release` (<file>.sig, Ed25519).
 # - Uploads the Linux and Windows client bundles (PlatoonOfZeroes2-*), the standalone
 #   server packages, the raw binaries, manifest.json and the signatures to the release.
+# - Uploads poz2-<version>-windows-x86_64.zip as well: poz2-client.exe and poz2.exe with a
+#   shortcut script and an installer script (scripts/package-windows.sh).
 # - No Company of Heroes 2 file is ever packaged (scripts/package-friends.sh enforces an
 #   allow-list); players use their own Steam copy.
 name: Release
@@ -89,13 +91,14 @@ jobs:
         shell: bash
         run: |
           export RUSTFLAGS="--remap-path-prefix ${GITHUB_WORKSPACE}=. --remap-path-prefix ${USERPROFILE}=~ --remap-path-prefix $PWD=. --remap-path-prefix $HOME=~"
-          cargo build --release --bin poz2-client --bin poz2-server
+          cargo build --release --bin poz2-client --bin poz2-server --bin poz2
       - uses: actions/upload-artifact@v4
         with:
           name: windows-bin
           path: |
             target/release/poz2-client.exe
             target/release/poz2-server.exe
+            target/release/poz2.exe
           if-no-files-found: error
 
   release:
@@ -135,6 +138,7 @@ jobs:
           cp linux-bin/poz2-server "release/poz2-server-${VERSION}-${COMMIT}-linux"
           cp windows-bin/poz2-client.exe "release/poz2-client-${VERSION}-${COMMIT}-windows.exe"
           cp windows-bin/poz2-server.exe "release/poz2-server-${VERSION}-${COMMIT}-windows.exe"
+          cp windows-bin/poz2.exe "release/poz2-cli-${VERSION}-${COMMIT}-windows.exe"
           python3 -I - "$VERSION" "$COMMIT" "$GITHUB_REPOSITORY" <<'PY'
           import datetime, hashlib, json, os, sys
           version, commit, repo = sys.argv[1:4]
@@ -170,7 +174,7 @@ jobs:
             echo "::warning::POZ2_RELEASE_SIGNING_KEY is not set: this release is UNSIGNED, and clients with a release key will refuse it."
             exit 0
           fi
-          ./linux-bin/poz2 sign-release release/manifest.json release/poz2-client-* release/poz2-server-*
+          ./linux-bin/poz2 sign-release release/manifest.json release/poz2-client-* release/poz2-server-* release/poz2-cli-*
           if [ -n "${POZ2_RELEASE_PUBKEY}" ]; then
             ./linux-bin/poz2 verify-release release/manifest.json --pubkey "${POZ2_RELEASE_PUBKEY}"
           else
@@ -183,6 +187,7 @@ jobs:
         run: |
           bash scripts/package-friends.sh --skip-build --no-update \
             --linux-bin-dir linux-bin --windows-exe windows-bin/poz2-client.exe --release-dir release
+          bash scripts/package-windows.sh --bin-dir windows-bin
           mkdir -p server-linux server-windows
           cp linux-bin/poz2-server server-linux/poz2-server
           cp windows-bin/poz2-server.exe server-windows/poz2-server.exe
@@ -195,6 +200,7 @@ jobs:
           path: |
             dist/PlatoonOfZeroes2-*.tar.gz
             dist/PlatoonOfZeroes2-*.zip
+            dist/poz2-*-windows-x86_64.zip
             release/
           if-no-files-found: error
       - name: Publish the GitHub release
@@ -205,7 +211,9 @@ jobs:
           files: |
             dist/PlatoonOfZeroes2-*.tar.gz
             dist/PlatoonOfZeroes2-*.zip
+            dist/poz2-*-windows-x86_64.zip
             release/manifest.json
             release/manifest.json.sig
             release/poz2-client-*
             release/poz2-server-*
+            release/poz2-cli-*

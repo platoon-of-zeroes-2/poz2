@@ -136,14 +136,7 @@ impl Scrubber {
         if self.world.winner_team.is_some() && !self.world.continue_after_victory {
             return;
         }
-        let tick = self.world.tick;
-        let from = self.commands.partition_point(|c| c.0 < tick);
-        let to = self.commands.partition_point(|c| c.0 <= tick);
-        // One call per run of a player's commands, as they were given.
-        for run in self.commands[from..to].chunk_by(|a, b| a.1 == b.1) {
-            let batch: Vec<SimCommand> = run.iter().map(|c| c.2.clone()).collect();
-            self.world.apply_commands(run[0].1, &batch);
-        }
+        give_tick_commands(&mut self.world, &self.commands);
     }
 
     fn save_checkpoint(&mut self) {
@@ -177,5 +170,17 @@ impl Scrubber {
             played: self.commands[..cut].to_vec(),
             discarded: self.commands.len() - cut,
         }
+    }
+}
+
+/// Give `world` the recorded commands of the tick it stands at. The caller steps it.
+pub(crate) fn give_tick_commands(world: &mut SimWorld, commands: &[RecordedCommand]) {
+    let tick = world.tick;
+    let from = commands.partition_point(|c| c.0 < tick);
+    let to = commands.partition_point(|c| c.0 <= tick);
+    // One call per run of a player's commands, as they were given.
+    for run in commands[from..to].chunk_by(|a, b| a.1 == b.1) {
+        let batch: Vec<SimCommand> = run.iter().map(|c| c.2.clone()).collect();
+        world.apply_commands(run[0].1, &batch);
     }
 }
