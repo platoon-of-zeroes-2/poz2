@@ -19,7 +19,8 @@ Have a bug report or idea? Open an issue on the [Issues tab](https://github.com/
 
 - **Live Human Playtest & Visual Sign-Off:** Hands-on visual, audio, and 1v1–4v4 human match verification across all `v0.87`–`v0.92` screens (Main Menu, Parties/Ladder, Match Room, Mod Manager, Encyclopedia, Sandbox, Replay Studio, 4K/ultrawide HUD, and Windows/Linux packages)
 - **Visual & Animation Parity Polish:** Further animation/shader polish, ragdoll/debris refinements, and edge-case fixes surfaced by community playtesters
-- **Optional Post-1.0 Exploration:** Server-authoritative fog-filtered ranked Automatch mode (cryptographically preventing client-side maphacks) and custom-faction build-menu hooks
+- **Known Architecture Tradeoff (Pure Lockstep & Fog of War):** Like retail CoH2, StarCraft II, and AoE, POZ2 uses deterministic lockstep, which stops unit-stat tampering (via `state_hash` + `stats_hash`) but cannot cryptographically prevent client-side Fog-of-War maphacks because every peer simulates the full battlefield locally. Closing that would require a server-authoritative, fog-filtered simulation architecture — not currently committed to the roadmap, though replay-based checks or future exploration remain open.
+- **Post-1.0 Ideas:** Custom-faction build-menu hooks and additional modding ergonomics
 
 ---
 
