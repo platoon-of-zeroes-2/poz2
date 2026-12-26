@@ -2892,6 +2892,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     }
     let mut army_stats = ArmyStatsDb::load_from_vfs(&vfs);
     army_stats.apply_tuning_patch(&mod_tuning);
+    lobby_state.set_stats_hash(known_stats_hash(&army_stats), mounted_mod_ids.clone());
     lobby_state.native_mods = mod_manager::ModManager::start(&mut army_stats, capture_mode || args.fps_bench.is_some());
     slog!(
         "Match Setup: {}v{} | Team 0: {} vs Team 1: {}",
@@ -2960,6 +2961,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
         let cfg = poz2_net::PeerConfig {
             name: args.session_name.clone(),
             failover_listen: Some("0.0.0.0:0".to_string()),
+            stats_hash: lobby_state.stats_hash.clone(),
             ..poz2_net::PeerConfig::default()
         };
         match poz2_net::GamePeer::connect(addr, cfg) {
@@ -3336,7 +3338,12 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     // Milestone 65: the lobby's version-mismatch banner and its Report Bug button.
     app.add_systems(
         Update,
-        (lobby::update_lobby_version_banner, bug_report::handle_lobby_report_bug_button)
+        (
+            refresh_stats_hash,
+            lobby::update_lobby_version_banner,
+            lobby::update_lobby_stats_badge,
+            bug_report::handle_lobby_report_bug_button,
+        )
             .after(handle_lobby_ui_and_network),
     );
     app.add_systems(
@@ -6376,6 +6383,9 @@ fn sync_lobby_launch_and_chat(
     // Before the old match goes: a mod pack that no longer applies keeps the lobby open.
     let mut stats = ArmyStatsDb::load_from_vfs(&vfs_res.vfs);
     stats.apply_tuning_patch(&vfs_res.mod_tuning);
+    if watching.is_none() && !lan_stats_agree(&mut lobby, &req, &stats) {
+        return;
+    }
     let session_launch = watching.is_none()
         && m41.peer.as_deref().is_some_and(|b| b.is_attached() && b.awaiting_launch);
     if !mod_manager::prepare_launch(&mut lobby, &req, session_launch, &mut stats) {
@@ -30680,6 +30690,7 @@ fn replay_launch_request(
             ready: true,
             ai_level: poz2_net::default_ai_level(),
             client_version: String::new(),
+            ai_persona: String::new(),
         })
         .collect();
     lobby::LaunchMatchRequest {
@@ -30695,6 +30706,7 @@ fn replay_launch_request(
             host_release: None,
             active_mods: lobby.lobby.active_mods.clone(),
             mod_set_hash: lobby.lobby.mod_set_hash.clone(),
+            stats_hash: lobby.lobby.stats_hash.clone(),
         },
         local_player_id: replay.local_player_id.saturating_add(1),
         rejoin_history: Vec::new(),
@@ -31959,6 +31971,7 @@ fn session_launch_request(
             ready: true,
             ai_level: poz2_net::default_ai_level(),
             client_version: s.client_version.clone(),
+            ai_persona: String::new(),
         })
         .collect();
     lobby::LaunchMatchRequest {
@@ -31970,7 +31983,7 @@ fn session_launch_request(
             slots,
             started: true,
             rules: session.rules.clone(),
-            host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(),
+            host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(), stats_hash: String::new(),
         },
         local_player_id: local_seat.or_else(|| seats.first().map(|s| s.player_id)).unwrap_or(1),
         rejoin_history: Vec::new(),
@@ -32197,16 +32210,71 @@ fn drive_session_peer(
     }
 }
 
+/// What `stats` hash to, as other players are told: nothing when no game files were read.
+fn known_stats_hash(stats: &ArmyStatsDb) -> String {
+    if stats.rgds_loaded == 0 { String::new() } else { stats.content_hash() }
+}
+
+/// Whether the LAN match `req` may start with the freshly read `stats`: they are still the ones
+/// its lobby was agreed on. If not, the lobby is open again and says why.
+fn lan_stats_agree(lobby: &mut LobbyState, req: &lobby::LaunchMatchRequest, stats: &ArmyStatsDb) -> bool {
+    if matches!(lobby.net, NetMode::Offline) || req.lobby.stats_hash.is_empty() {
+        return true;
+    }
+    let Some(why) = poz2_net::stats_conflict(&req.lobby.stats_hash, &known_stats_hash(stats)) else {
+        return true;
+    };
+    lobby.status_text = format!("Match not started: {why}");
+    lobby.loading_visible = false;
+    lobby.open = true;
+    false
+}
+
+/// Work this game's stats hash out again after a mod was switched or a map pack was found, in
+/// the background: reading the game files takes a moment. Until then
+/// [`LobbyState::stats_hash_pending`] keeps the player from going online.
+fn refresh_stats_hash(
+    mut lobby: ResMut<LobbyState>,
+    files: Option<Res<VfsResource>>,
+    mut job: Local<Option<std::thread::JoinHandle<(String, Vec<String>)>>>,
+) {
+    if let Some(done) = job.take_if(|job| job.is_finished()) {
+        let (hash, mods) = done.join().unwrap_or_else(|_| (String::new(), lobby.enabled_mod_ids()));
+        lobby.set_stats_hash(hash, mods);
+    }
+    let Some(files) = files else { return };
+    if job.is_some() || lobby.stats_hash_pending().is_none() {
+        return;
+    }
+    let mods = lobby.enabled_mod_ids();
+    let mounted = (files.mounted_mod_ids == mods).then(|| files.vfs.clone());
+    let (install, locale, registry) = (files.install_dir.clone(), files.locale.clone(), lobby.mod_registry.clone());
+    *job = Some(std::thread::spawn(move || {
+        let vfs = mounted.or_else(|| {
+            let mut vfs = Vfs::mount(&install, &locale).ok()?;
+            vfs.mount_mod_overlay(&registry);
+            Some(Arc::new(vfs))
+        });
+        let hash = vfs.map_or_else(String::new, |vfs| {
+            let mut stats = ArmyStatsDb::load_from_vfs(&vfs);
+            stats.apply_tuning_patch(&registry.merged_tuning_patch());
+            known_stats_hash(&stats)
+        });
+        (hash, mods)
+    }));
+}
+
 /// The `poz2_net::GamePeer` a lobby server request asks for: a connection to a dedicated
 /// `poz2-server`, or a server hosted in this process that the local
-/// player joins as seat 1 (`GamePeer::host`).
-fn connect_server_session(req: &lobby::ServerSessionRequest) -> anyhow::Result<poz2_net::GamePeer> {
+/// player joins as seat 1 (`GamePeer::host`). `stats_hash` is what this game's stats hash to.
+fn connect_server_session(req: &lobby::ServerSessionRequest, stats_hash: &str) -> anyhow::Result<poz2_net::GamePeer> {
     let name = req.player_name.trim();
     let cfg = poz2_net::PeerConfig {
         name: if name.is_empty() { "player".to_string() } else { name.to_string() },
         spectator: req.spectator && !req.self_host,
         // Seat holders offer to host if the dedicated server dies; a self-host is the host.
         failover_listen: (!req.spectator && !req.self_host).then(|| "0.0.0.0:0".to_string()),
+        stats_hash: stats_hash.to_string(),
         ..poz2_net::PeerConfig::default()
     };
     if req.self_host {
@@ -32229,10 +32297,14 @@ fn open_lobby_server_session(
     mut bridge: ResMut<SessionPeerBridge>,
     mut chat: ResMut<ChatState>,
 ) {
+    // The request waits until this game knows its own stats again after a mod was switched.
+    if lobby.stats_hash_pending().is_some() {
+        return;
+    }
     let Some(req) = lobby.take_server_session_request() else {
         return;
     };
-    match connect_server_session(&req) {
+    match connect_server_session(&req, &lobby.stats_hash) {
         Ok(peer) => {
             let note = if req.self_host {
                 format!(
@@ -34288,7 +34360,7 @@ mod launch_loadout_tests {
                 slots: Vec::new(),
                 started: false,
                 rules: poz2_sim::MatchRules::default(),
-                host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(),
+                host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(), stats_hash: String::new(),
             },
             local_player_id: 0,
             rejoin_history: Vec::new(),

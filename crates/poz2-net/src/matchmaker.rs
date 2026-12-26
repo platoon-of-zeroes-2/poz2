@@ -32,6 +32,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, anyhow};
+use poz2_sim::stats_hash::short_hash;
 
 use crate::automatch::{AutomatchConfig, AutomatchPairing, AutomatchQueue, PartyBook};
 use crate::directory::{DirectoryMsg, MatchKind, MatchListing, ServerInfo};
@@ -44,6 +45,7 @@ use crate::protocol::{
 use crate::server::{GameServer, SessionWatch};
 use crate::session::{AutomatchPlan, ReservedSeat, ServerEvent, SessionConfig};
 use crate::session_proto::{SeatStatus, SessionPhase};
+use crate::stats_check::{clean_hash, ranked_stats_refusal};
 
 /// Most rows one leaderboard request returns.
 pub const MAX_LEADERBOARD_ROWS: u32 = 100;
@@ -72,6 +74,10 @@ pub struct MatchmakerConfig {
     pub automatch: AutomatchConfig,
     /// An automatch is called off when not every player joined within this.
     pub join_timeout_ms: u64,
+    /// The stats hash a player needs to search, alone or in a party
+    /// ([`crate::ranked_stats_refusal`]); the sessions made for them ask for it again. `None`,
+    /// the default, takes everybody and matches equal stats.
+    pub expected_stats_hash: Option<String>,
     /// A finished automatch stays listed this long.
     pub finished_linger_ms: u64,
 }
@@ -87,6 +93,7 @@ impl Default for MatchmakerConfig {
             session_template: SessionConfig::default(),
             automatch: AutomatchConfig::default(),
             join_timeout_ms: 60_000,
+            expected_stats_hash: None,
             finished_linger_ms: 120_000,
         }
     }
@@ -417,7 +424,9 @@ fn handle(cfg: &MatchmakerConfig, state: &mut State, conn: u64, msg: DirectoryMs
         }
         DirectoryMsg::QueueAutomatch(req) => {
             let elo = state.ladder.elo(&LadderKey::new(&req.name, &req.faction, req.mode));
-            let reply = match state.queue.enqueue(conn, req, elo, now) {
+            let queued = check_stats(cfg, state, &req.name, &req.stats_hash)
+                .and_then(|()| state.queue.enqueue(conn, req, elo, now));
+            let reply = match queued {
                 Ok(status) => DirectoryMsg::Queued(status),
                 Err(message) => DirectoryMsg::Error { message },
             };
@@ -446,7 +455,7 @@ fn handle(cfg: &MatchmakerConfig, state: &mut State, conn: u64, msg: DirectoryMs
         | DirectoryMsg::PartyFaction { .. }
         | DirectoryMsg::PartyReady { .. }
         | DirectoryMsg::PartyQueue { .. } => {
-            if let Err(message) = handle_party(state, conn, msg, now) {
+            if let Err(message) = handle_party(cfg, state, conn, msg, now) {
                 state.send(conn, DirectoryMsg::Error { message });
             }
         }
@@ -478,15 +487,36 @@ fn handle(cfg: &MatchmakerConfig, state: &mut State, conn: u64, msg: DirectoryMs
     }
 }
 
+/// Ranked play asks for certain stats ([`MatchmakerConfig::expected_stats_hash`]), and here is
+/// the door to it. `Err` is what to tell the player.
+fn check_stats(cfg: &MatchmakerConfig, state: &mut State, name: &str, stats_hash: &str) -> Result<(), String> {
+    let Some(why) = ranked_stats_refusal(cfg.expected_stats_hash.as_deref(), stats_hash.trim()) else {
+        return Ok(());
+    };
+    let hash = clean_hash(stats_hash);
+    let name: String = name.trim().chars().filter(|c| !c.is_control()).take(32).collect();
+    let has = if hash.is_empty() { "announced no unit stats".into() } else { format!("has unit stats {}", short_hash(&hash)) };
+    state.log.push(format!("ranked refused: {name} {has}"));
+    Err(why)
+}
+
 /// The party messages. `Err` is what to tell the sender.
-fn handle_party(state: &mut State, conn: u64, msg: DirectoryMsg, now: u64) -> Result<(), String> {
+fn handle_party(
+    cfg: &MatchmakerConfig,
+    state: &mut State,
+    conn: u64,
+    msg: DirectoryMsg,
+    now: u64,
+) -> Result<(), String> {
     match msg {
-        DirectoryMsg::PartyCreate { name, mode, faction, client_version } => {
-            state.parties.create(conn, &name, mode, &faction, &client_version)?;
+        DirectoryMsg::PartyCreate { name, mode, faction, client_version, stats_hash } => {
+            check_stats(cfg, state, &name, &stats_hash)?;
+            state.parties.create(conn, &name, mode, &faction, &client_version, &stats_hash)?;
             stop_solo_search(state, conn);
         }
-        DirectoryMsg::PartyJoin { code, name, faction, client_version } => {
-            state.parties.join(conn, &code, &name, &faction, &client_version)?;
+        DirectoryMsg::PartyJoin { code, name, faction, client_version, stats_hash } => {
+            check_stats(cfg, state, &name, &stats_hash)?;
+            state.parties.join(conn, &code, &name, &faction, &client_version, &stats_hash)?;
             stop_solo_search(state, conn);
         }
         DirectoryMsg::PartyLeave => {
@@ -693,6 +723,7 @@ fn open_automatch(cfg: &MatchmakerConfig, state: &mut State, pairing: AutomatchP
         automatch: Some(plan),
         save_replays: cfg.session_template.save_replays && cfg.data_dir.is_some(),
         data_dir: cfg.data_dir.clone(),
+        expected_stats_hash: cfg.expected_stats_hash.clone(),
         ..cfg.session_template.clone()
     };
     let server = match bind_session(cfg, session) {

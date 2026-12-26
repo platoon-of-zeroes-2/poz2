@@ -276,6 +276,12 @@ pub enum NetMsg {
         /// servers ignore it.
         #[serde(default)]
         client_version: String,
+        /// This client's stats, as in [`MatchLobbyConfig::stats_hash`](crate::MatchLobbyConfig):
+        /// a player whose stats differ from the seated ones, or from what a ranked server asks
+        /// for ([`SessionConfig::expected_stats_hash`](crate::SessionConfig)), is refused.
+        /// Clients from before v0.92 send none.
+        #[serde(default)]
+        stats_hash: String,
     },
     /// C→S. Faction, commanders and bulletins; kept across rematches. Until the match starts
     /// the server shows them to the sender's own team and to spectators only.

@@ -218,12 +218,15 @@ pub enum DirectoryMsg {
         mode: Option<TeamSize>,
         limit: u32,
     },
-    /// C→S. Open a party and lead it. `client_version` as in [`AutomatchRequest`].
+    /// C→S. Open a party and lead it. `client_version` and `stats_hash` as in
+    /// [`AutomatchRequest`].
     PartyCreate {
         name: String,
         mode: TeamSize,
         faction: String,
         client_version: String,
+        #[serde(default)]
+        stats_hash: String,
     },
     /// C→S. Join the party with this code.
     PartyJoin {
@@ -231,6 +234,8 @@ pub enum DirectoryMsg {
         name: String,
         faction: String,
         client_version: String,
+        #[serde(default)]
+        stats_hash: String,
     },
     /// C→S. Leave the party. Whoever has been in it longest leads it on.
     PartyLeave,

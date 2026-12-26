@@ -17,6 +17,7 @@ use crate::ping::PingMeter;
 use crate::protocol::{
     ClientMsg, FrameBuf, ModSet, NetMessage, ServerMsg, TickBundle, from_payload, pump, to_payload, write_frame,
 };
+use crate::stats_check::stats_conflict;
 
 /// Connection to a [`crate::NetHost`].
 ///
@@ -52,7 +53,7 @@ impl NetClient {
         rejoin_token: Option<String>,
         client_version: String,
     ) -> anyhow::Result<Self> {
-        Self::open(addr, player_name, rejoin_token, client_version, ModSet::default())
+        Self::open(addr, player_name, rejoin_token, client_version, ModSet::default(), String::new())
     }
 
     /// [`Self::connect`] for a player whose game runs `mods`. A host that plays with another
@@ -63,7 +64,20 @@ impl NetClient {
         rejoin_token: Option<String>,
         mods: ModSet,
     ) -> anyhow::Result<Self> {
-        Self::open(addr, player_name, rejoin_token, poz2_version::wire_version(), mods)
+        Self::connect_with_setup(addr, player_name, rejoin_token, mods, String::new())
+    }
+
+    /// [`Self::connect_with_mods`] for a player whose game loaded the stats `stats_hash`
+    /// stands for ([`MatchLobbyConfig::stats_hash`](crate::MatchLobbyConfig::stats_hash)). A
+    /// host with other stats refuses the join too.
+    pub fn connect_with_setup(
+        addr: &str,
+        player_name: &str,
+        rejoin_token: Option<String>,
+        mods: ModSet,
+        stats_hash: String,
+    ) -> anyhow::Result<Self> {
+        Self::open(addr, player_name, rejoin_token, poz2_version::wire_version(), mods, stats_hash)
     }
 
     fn open(
@@ -72,6 +86,7 @@ impl NetClient {
         rejoin_token: Option<String>,
         client_version: String,
         mods: ModSet,
+        stats_hash: String,
     ) -> anyhow::Result<Self> {
         let stream = dial(addr)?;
         stream.set_nodelay(true).context("tcp nodelay")?;
@@ -90,10 +105,10 @@ impl NetClient {
         let thread_connected = Arc::clone(&connected);
         let ping = Arc::new(PingMeter::default());
         let thread_ping = Arc::clone(&ping);
-        let thread_mods = mods.clone();
+        let setup = (mods.clone(), stats_hash.clone());
         let io_thread = thread::Builder::new()
             .name("poz2-net-read".to_string())
-            .spawn(move || read_loop(reader, thread_stop, thread_connected, thread_ping, thread_mods, tx))
+            .spawn(move || read_loop(reader, thread_stop, thread_connected, thread_ping, setup, tx))
             .context("spawn client reader")?;
         let client = Self {
             stop,
@@ -110,6 +125,7 @@ impl NetClient {
             client_version,
             active_mods: mods.active_mods,
             mod_set_hash: mods.mod_set_hash,
+            stats_hash,
         })?;
         Ok(client)
     }
@@ -240,12 +256,12 @@ impl TickGate {
     }
 }
 
-/// Why this client must leave the match it was just let into: a host from before mod sync
-/// seats everyone, whatever they run.
-fn welcome_conflict(mods: &ModSet, msg: &ServerMsg) -> Option<String> {
+/// Why this client, with its mods and its stats hash, must leave the match it was just let
+/// into: a host that does not compare them seats everyone, whatever they run.
+fn welcome_conflict((mods, stats_hash): &(ModSet, String), msg: &ServerMsg) -> Option<String> {
     match msg {
         ServerMsg::Welcome { lobby, .. } | ServerMsg::RejoinCatchup { lobby, .. } => {
-            mods.conflict_with_host(&lobby.mod_set())
+            mods.conflict_with_host(&lobby.mod_set()).or_else(|| stats_conflict(&lobby.stats_hash, stats_hash))
         }
         _ => None,
     }
@@ -256,7 +272,7 @@ fn read_loop(
     stop: Arc<AtomicBool>,
     connected: Arc<AtomicBool>,
     ping: Arc<PingMeter>,
-    mods: ModSet,
+    setup: (ModSet, String),
     tx: mpsc::Sender<ServerMsg>,
 ) {
     let mut dec = FrameBuf::new();
@@ -271,7 +287,7 @@ fn read_loop(
                     match from_payload(&frame) {
                         Ok(NetMessage::Server(ServerMsg::Pong { seq })) if ping.pong(seq, Instant::now()) => {}
                         Ok(NetMessage::Server(msg)) => {
-                            if let Some(message) = welcome_conflict(&mods, &msg) {
+                            if let Some(message) = welcome_conflict(&setup, &msg) {
                                 let _ = tx.send(ServerMsg::Error { message });
                                 let _ = stream.shutdown(Shutdown::Both);
                                 stop_reading = true;
@@ -317,7 +333,7 @@ mod tests {
             slots: Vec::new(),
             started: true,
             rules: poz2_sim::MatchRules::default(),
-            host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(),
+            host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(), stats_hash: String::new(),
         }
     }
 

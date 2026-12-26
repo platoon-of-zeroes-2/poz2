@@ -24,6 +24,7 @@ use poz2_net::{
     AutomatchConfig, GameServer, MatchmakerConfig, MatchmakerServer, PrivateEloStore, ServerEvent, SessionConfig,
     SessionPhase, TeamSize, matchmaker_addr_for,
 };
+use poz2_sim::stats_hash::{OFFICIAL_VANILLA_STATS_HASH, short_hash};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -82,6 +83,30 @@ struct Args {
     /// side (Allies vs Allies). Without it automatch is always Allies vs Axis.
     #[arg(long)]
     mirror_after_secs: Option<u64>,
+    /// The stats hash automatch players need, as `poz2 stats --hash` prints it (default: that
+    /// of the unmodified retail game). The custom lobby takes any stats, as long as all its
+    /// players have the same.
+    #[arg(long, value_name = "HEX", default_value = OFFICIAL_VANILLA_STATS_HASH, value_parser = parse_stats_hash)]
+    expected_stats_hash: String,
+    /// Let players with any stats into automatch; it still only matches equal ones.
+    #[arg(long)]
+    allow_any_stats: bool,
+}
+
+impl Args {
+    /// What automatch asks for, or `None` when it takes everybody.
+    fn ranked_stats(&self) -> Option<String> {
+        (!self.allow_any_stats).then(|| self.expected_stats_hash.clone())
+    }
+}
+
+fn parse_stats_hash(text: &str) -> Result<String, String> {
+    let hash = text.trim().to_ascii_lowercase();
+    if hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(hash)
+    } else {
+        Err("expected the 64 hex digits `poz2 stats --hash` prints".into())
+    }
 }
 
 fn parse_ports(text: &str) -> Result<(u16, u16), String> {
@@ -227,9 +252,14 @@ fn start_matchmaker(args: &Args, cfg: &SessionConfig, data_dir: &Path) -> anyhow
                 mirror_after_ms: args.mirror_after_secs.map(|s| s * 1000),
                 ..AutomatchConfig::default()
             },
+            expected_stats_hash: args.ranked_stats(),
             ..MatchmakerConfig::default()
         },
     )?;
+    match args.ranked_stats() {
+        Some(hash) => println!("automatch asks for the unit stats {}", short_hash(&hash)),
+        None => println!("automatch takes any unit stats (--allow-any-stats)"),
+    }
     println!(
         "matchmaker on {} (match browser, automatch 1v1-4v4, ladder in {})",
         mm.local_addr(),
@@ -292,6 +322,18 @@ mod tests {
         let delay = |args: &[&str]| Args::parse_from(std::iter::once(&"poz2-server").chain(args)).spectator_delay_secs;
         assert_eq!(delay(&[]) * u64::from(poz2_sim::SIM_TICK_HZ), poz2_net::SPECTATOR_DELAY_TICKS);
         assert_eq!(delay(&["--spectator-delay-secs", "30"]), 30);
+    }
+
+    #[test]
+    fn automatch_asks_for_the_retail_stats_unless_told_otherwise() {
+        let parse = |args: &[&str]| Args::try_parse_from(std::iter::once(&"poz2-server").chain(args));
+        assert_eq!(parse(&[]).unwrap().ranked_stats().as_deref(), Some(OFFICIAL_VANILLA_STATS_HASH));
+        let own = "AB".repeat(32);
+        let chosen = parse(&["--expected-stats-hash", &own]).unwrap();
+        assert_eq!(chosen.ranked_stats(), Some(own.to_lowercase()));
+        assert_eq!(parse(&["--allow-any-stats"]).unwrap().ranked_stats(), None);
+        assert!(parse(&["--expected-stats-hash", "c9a646cd"]).is_err());
+        assert!(parse(&["--expected-stats-hash", ""]).is_err());
     }
 
     #[test]

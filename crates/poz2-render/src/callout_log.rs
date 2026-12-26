@@ -1067,8 +1067,10 @@ mod tests {
                 let rows = with::<LogButton>(&mut app).into_iter().filter(|e| rect_of(app.world(), *e).is_some());
                 assert_eq!(rows.count(), 3 + ROWS, "{what}");
 
-                let map = with::<crate::minimap::MinimapInteractive>(&mut app)[0];
-                let map = rect_of(app.world(), map).expect("the minimap shows");
+                let map = with::<crate::minimap::MinimapInteractive>(&mut app)
+                    .into_iter()
+                    .find_map(|e| rect_of(app.world(), e))
+                    .expect("the minimap shows");
                 assert!(!overlap(log, map), "{what}: {log:?} on the minimap {map:?}");
                 let mode = app.world().resource::<ObserverHud>().mode;
                 assert_eq!(mode == ViewerMode::Player, !audience, "{what}");

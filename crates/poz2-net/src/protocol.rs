@@ -43,6 +43,11 @@ pub struct LobbySlot {
     /// and open seats, and for anyone on a build from before Milestone 65.
     #[serde(default)]
     pub client_version: String,
+    /// The general the host picked for a CPU seat (a [`poz2_sim::ai_personas`] id, or the id of
+    /// "Random general"), so that guests see him in the lobby and on the loading screen. Empty
+    /// for people, open seats, a CPU without one, and from hosts before v0.92 (BUG-726).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ai_persona: String,
 }
 
 /// [`LobbySlot::ai_level`] of a seat nobody set: [`poz2_sim::AiLevel::DEFAULT`].
@@ -74,6 +79,12 @@ pub struct MatchLobbyConfig {
     /// [`poz2_vfs::lobby_set_hash`] of those mods: empty for a vanilla match.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mod_set_hash: String,
+    /// [`ArmyStatsDb::content_hash`](poz2_sim::ArmyStatsDb::content_hash) of the host's game
+    /// before those mods. A guest with other stats is turned away
+    /// ([`crate::stats_conflict`]). Empty when the host does not know it or is from before
+    /// v0.92.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub stats_hash: String,
 }
 
 /// The native mods one peer plays with. Lockstep needs the same set, in the same order, on
@@ -159,6 +170,11 @@ impl MatchLobbyConfig {
         self.mod_set_hash = mods.mod_set_hash;
     }
 
+    /// Whether the stats of this match are neither the retail ones nor explained by a mod.
+    pub fn has_non_standard_stats(&self) -> bool {
+        crate::stats_are_non_standard(&self.mod_set(), &self.stats_hash)
+    }
+
     /// Milestone 72: why the connected players may not start a match together (two of them
     /// announced different builds), or `None`.
     pub fn build_conflict(&self) -> Option<String> {
@@ -208,6 +224,9 @@ pub enum ClientMsg {
         active_mods: Vec<String>,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         mod_set_hash: String,
+        /// This client's stats, as in [`MatchLobbyConfig::stats_hash`].
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        stats_hash: String,
     },
     UpdateSlot {
         player_id: u8,
@@ -464,6 +483,7 @@ mod tests {
             ready: false,
             ai_level: 10,
             client_version: String::new(),
+            ai_persona: String::new(),
         };
         let mut lobby = MatchLobbyConfig {
             match_id: 1,
@@ -479,6 +499,7 @@ mod tests {
             host_release: None,
             active_mods: Vec::new(),
             mod_set_hash: String::new(),
+            stats_hash: String::new(),
         };
         lobby.set_mods(mods);
         lobby

@@ -63,6 +63,7 @@ impl Relay {
             resume: None,
             spectator,
             client_version: client_version.into(),
+            stats_hash: String::new(),
         });
     }
 
@@ -398,11 +399,14 @@ impl Node {
         self.world.as_ref().map_or(0, |w| w.tick)
     }
 
-    /// Everyone into the enemy.
+    /// Everyone into the enemy: across the middle of the field, but short of his headquarters
+    /// at 35 m. An attack-move onto a building is an order to shoot that building and nothing
+    /// else; both armies then stood side by side firing at each other's base, and only a stray
+    /// shot of a fresh recruit, which the match seed decided, ever hurt anybody (BUG-726).
     fn attack(&mut self) {
         let world = self.world.as_ref().expect("world");
         let me = self.peer.player_id().expect("a seat") - 1;
-        let to = if world.players[usize::from(me)].team == 0 { 35.0 } else { -35.0 };
+        let to = if world.players[usize::from(me)].team == 0 { 15.0 } else { -15.0 };
         let squads = world.squads.values().filter(|s| s.owner == me && s.models > 0);
         let orders = squads.map(|s| SimCommand::AttackMove { squad_id: s.id, x: to, z: 0.7 }).collect();
         self.peer.send_commands(orders).expect("send");

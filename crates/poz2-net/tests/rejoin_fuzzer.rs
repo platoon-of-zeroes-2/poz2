@@ -1173,6 +1173,7 @@ fn hello(name: &str, token: Option<u64>, resume: Option<ResumePoint>) -> NetMsg 
         resume,
         spectator: false,
         client_version: poz2_version::wire_version(),
+        stats_hash: String::new(),
     }
 }
 

@@ -100,6 +100,7 @@ fn slot(player_id: u8, team: u8, faction: &str, controller: SlotController) -> L
         ready: false,
         ai_level: poz2_net::default_ai_level(),
         client_version: String::new(),
+        ai_persona: String::new(),
     }
 }
 
@@ -138,7 +139,7 @@ fn m72_a_lan_guests_orders_reach_the_host_and_both_worlds() {
         ],
         started: false,
         rules: Default::default(),
-        host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(),
+        host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(), stats_hash: String::new(),
     };
     let host = NetHost::bind("127.0.0.1:0", lobby).unwrap();
     let addr = host.local_addr().unwrap().to_string();
@@ -201,4 +202,81 @@ fn m72_a_guest_is_told_when_its_world_differs() {
     let mut seen = None;
     assert!(!apply_lan_bundle(&mut world, &tick(Some(hash ^ 1)), |w| seen = Some(w.tick)));
     assert_eq!((seen, world.tick), (Some(0), 1), "the pose snapshot is taken before the step");
+}
+
+/// The hash other players are told follows the mods: read again in the background when one is
+/// switched, and the retail one on a clean install.
+#[test]
+fn the_stats_hash_is_read_again_after_a_mod_was_switched() {
+    let Ok(install_dir) = poz2_vfs::discover_coh2_install(None) else { return };
+    let Some(vfs) = crate::british_model_tests::live_vfs() else { return };
+    let mut lobby = LobbyState::new(Vec::new(), "maps/test.sgb", true);
+    lobby.set_stats_hash("of another set of mods".into(), vec!["gone".into()]);
+    assert!(lobby.stats_hash_pending().is_some());
+    let mut app = App::new();
+    app.insert_resource(lobby)
+        .insert_resource(crate::VfsResource {
+            install_dir,
+            locale: "english".into(),
+            mounted_mod_ids: Vec::new(),
+            vfs: std::sync::Arc::new(vfs),
+            mod_tuning: Default::default(),
+        })
+        .add_systems(Update, crate::refresh_stats_hash);
+    let start = std::time::Instant::now();
+    while app.world().resource::<LobbyState>().stats_hash_pending().is_some() {
+        assert!(start.elapsed().as_secs() < 120, "the hash never came");
+        app.update();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(poz2_sim::stats_hash::is_official(&app.world().resource::<LobbyState>().stats_hash));
+}
+
+/// The map loads with other stats than the lobby was agreed on: the match does not start.
+#[test]
+fn a_lan_match_does_not_start_on_other_stats_than_agreed() {
+    let mut lobby = LobbyState::new(Vec::new(), "maps/test.sgb", true);
+    lobby.lobby.stats_hash = "aa".into();
+    let mut req = crate::launch_loadout_tests::request([None; 3]);
+    req.lobby.stats_hash.clone_from(&lobby.lobby.stats_hash);
+    let stats = poz2_sim::ArmyStatsDb { rgds_loaded: 1, ..poz2_sim::ArmyStatsDb::defaults() };
+    assert!(crate::lan_stats_agree(&mut lobby, &req, &stats), "offline");
+    lobby.net = NetMode::Host(NetHost::bind("127.0.0.1:0", lobby.lobby.clone()).unwrap());
+    lobby.open = false;
+    assert!(!crate::lan_stats_agree(&mut lobby, &req, &stats));
+    assert!(lobby.open && lobby.status_text.starts_with("Match not started: stats mismatch"), "{}", lobby.status_text);
+    req.lobby.stats_hash = stats.content_hash();
+    assert!(crate::lan_stats_agree(&mut lobby, &req, &stats));
+}
+
+/// Connect on the lobby's server panel sends this game's stats hash: a custom session takes
+/// the players who have its first one's stats.
+#[test]
+fn a_server_session_refuses_a_player_with_other_stats() {
+    use poz2_net::{GameServer, NetMsg, PeerEvent, PrivateEloStore, SessionConfig, TeamSize};
+    let config = SessionConfig { team_size: TeamSize::OneVOne, ..SessionConfig::default() };
+    let server = GameServer::bind("127.0.0.1:0", config, PrivateEloStore::in_memory()).unwrap();
+    let request = |name: &str| crate::lobby::ServerSessionRequest {
+        addr: server.local_addr().to_string(),
+        self_host: false,
+        spectator: false,
+        player_name: name.into(),
+        size: TeamSize::OneVOne,
+        mode: poz2_net::DraftMode::RollUntilReady,
+        data_dir: None,
+    };
+    let mut ann = crate::connect_server_session(&request("Ann"), "aa").unwrap();
+    wait_for("Ann's seat", || {
+        ann.poll();
+        ann.player_id()
+    });
+    let mut bob = crate::connect_server_session(&request("Bob"), "bb").unwrap();
+    let why = wait_for("Bob's refusal", || {
+        bob.poll().into_iter().find_map(|e| match e {
+            PeerEvent::Net(NetMsg::Error { message }) => Some(message),
+            _ => None,
+        })
+    });
+    assert!(why.contains("stats"), "{why}");
+    assert_eq!(bob.player_id(), None);
 }

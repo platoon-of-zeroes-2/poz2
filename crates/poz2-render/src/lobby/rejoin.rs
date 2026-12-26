@@ -202,11 +202,13 @@ impl RejoinState {
                 let Some(seat) = self.session.clone() else { return };
                 self.status = format!("Rejoining {} on {}...", seat.mode, map_stem_title(&seat.map));
                 let (tx, rx) = std::sync::mpsc::channel();
+                let stats_hash = lobby.stats_hash.clone();
                 let spawned = std::thread::Builder::new().name("poz2-rejoin".into()).spawn(move || {
                     let cfg = PeerConfig {
                         name: seat.player_name,
                         reconnect_token: Some(seat.token),
                         failover_listen: Some("0.0.0.0:0".to_string()),
+                        stats_hash,
                         ..PeerConfig::default()
                     };
                     let _ = tx.send(GamePeer::connect(&seat.addr, cfg).map_err(|err| format!("{err:#}")));

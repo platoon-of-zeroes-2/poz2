@@ -159,12 +159,17 @@ pub(crate) fn open_sheet(online: &mut OnlineState, lobby: &mut LobbyState, sheet
 // ---------------------------------------------------------------------------------------
 
 fn create_party(online: &mut OnlineState, lobby: &LobbyState) {
+    if let Some(why) = lobby.stats_hash_pending() {
+        online.social.party_status = why.into();
+        return;
+    }
     ensure_matchmaker(online, lobby);
     let msg = DirectoryMsg::PartyCreate {
         name: lobby.player_name.clone(),
         mode: online.social.new_party_mode,
         faction: online.faction().to_string(),
         client_version: poz2_version::wire_version(),
+        stats_hash: lobby.stats_hash.clone(),
     };
     send_mm(online, msg);
     online.social.party_status = format!("Opening a party on {}...", online.matchmaker);
@@ -177,12 +182,17 @@ fn join_party(online: &mut OnlineState, lobby: &LobbyState, text: Option<&str>) 
             format!("That is no party code. Copy the {PARTY_CODE_LEN} characters your friend sent you first.");
         return;
     };
+    if let Some(why) = lobby.stats_hash_pending() {
+        online.social.party_status = why.into();
+        return;
+    }
     ensure_matchmaker(online, lobby);
     let msg = DirectoryMsg::PartyJoin {
         code: code.clone(),
         name: lobby.player_name.clone(),
         faction: online.faction().to_string(),
         client_version: poz2_version::wire_version(),
+        stats_hash: lobby.stats_hash.clone(),
     };
     send_mm(online, msg);
     online.social.party_status = format!("Joining party {code}...");
@@ -1552,6 +1562,7 @@ mod tests {
                     faction: "german".into(),
                     vetoes: Vec::new(),
                     client_version: poz2_version::wire_version(),
+                    stats_hash: String::new(),
                 }))
                 .unwrap();
                 c

@@ -2174,18 +2174,14 @@ fn load_lobby_archetypes() -> Vec<AiArchetype> {
 }
 
 /// The general every computer seat of `lobby` plays as once the match starts, random picks
-/// drawn. A guest's own picks say nothing about the host's computers.
+/// drawn. The host and its guests draw the same ones: they share the seats and the seed.
 fn launch_generals(state: &LobbyState, lobby: &MatchLobbyConfig) -> BTreeMap<u8, String> {
-    if matches!(state.net, NetMode::Client { .. }) {
-        return BTreeMap::new();
-    }
     let seats: Vec<(u8, Faction, &str)> = lobby
         .slots
         .iter()
         .filter(|seat| seat_is_ai(&seat.controller))
         .filter_map(|seat| {
-            let id = state.seat_archetypes.get(&seat.player_id)?;
-            Some((seat.player_id, Faction::from_code(&seat.faction_code)?, id.as_str()))
+            Some((seat.player_id, Faction::from_code(&seat.faction_code)?, state.seat_general_id(seat)?))
         })
         .collect();
     ai_personas::resolve_seats(&seats, lobby.seed)
@@ -2261,6 +2257,13 @@ pub struct LobbyState {
     pub mod_registry: poz2_vfs::ModRegistry,
     /// `poz2-mod.toml` packs and the load order in play.
     pub native_mods: crate::mod_manager::ModManager,
+    /// What this game's own unit stats hash to
+    /// ([`content_hash`](poz2_sim::ArmyStatsDb::content_hash)), before those packs. Empty
+    /// until it is known. The lobby's own `stats_hash` is the host's.
+    pub stats_hash: String,
+    /// The enabled mods [`Self::stats_hash`] was worked out for; `None` when nobody keeps it
+    /// up to date (tests).
+    pub stats_hash_mods: Option<Vec<String>>,
     pub mods_modal_open: bool,
     /// Zero-based page of the mods modal. Each page shows [`MODS_PAGE_SIZE`] rows.
     pub mods_page: usize,
@@ -2512,6 +2515,81 @@ impl LobbyState {
         }
     }
 
+    /// The general picked for the computer in `seat` (an [`ai_personas`] id): the host's pick
+    /// ([`LobbySlot::ai_persona`]) on a guest, this player's own anywhere else.
+    fn seat_general_id<'a>(&'a self, seat: &'a LobbySlot) -> Option<&'a str> {
+        if matches!(self.net, NetMode::Client { .. }) {
+            Some(seat.ai_persona.as_str()).filter(|id| !id.is_empty())
+        } else {
+            self.seat_archetypes.get(&seat.player_id).map(String::as_str)
+        }
+    }
+
+    /// BUG-726: copy the picked generals onto the lobby's CPU seats and, when hosting a LAN
+    /// game, onto the `NetHost` lobby every guest sees.
+    pub fn sync_seat_personas(&mut self) {
+        if matches!(self.net, NetMode::Client { .. }) {
+            return;
+        }
+        for (idx, seat) in self.lobby.slots.iter_mut().enumerate() {
+            let picked = self
+                .seat_archetypes
+                .get(&seat.player_id)
+                .filter(|_| seat.controller == SlotController::TacticalAi)
+                .map_or("", String::as_str);
+            if seat.ai_persona == picked {
+                continue;
+            }
+            seat.ai_persona = picked.to_string();
+            if let NetMode::Host(host) = &self.net {
+                host.set_ai_persona(idx, picked);
+            }
+        }
+    }
+
+    /// Why this player cannot go online yet: a mod was just switched and its unit stats are
+    /// still being read.
+    pub fn stats_hash_pending(&self) -> Option<&'static str> {
+        let known_for = self.stats_hash_mods.as_ref()?;
+        (*known_for != self.enabled_mod_ids()).then_some(STATS_PENDING)
+    }
+
+    /// Why this machine may not play the LAN match it is in: its unit stats are no longer the
+    /// ones the lobby was agreed on, because a mod was switched since.
+    pub fn stats_drift(&self) -> Option<String> {
+        if matches!(self.net, NetMode::Offline) {
+            return None;
+        }
+        self.stats_hash_pending().map(str::to_string).or_else(|| {
+            poz2_net::stats_conflict(&self.lobby.stats_hash, &self.stats_hash)
+                .map(|_| "the mods you switched changed your unit stats; switch them back or leave this game".into())
+        })
+    }
+
+    /// This machine's unit stats hash to `hash` with the mods `mods` on. A LAN host nobody has
+    /// joined announces it; with guests in, [`Self::stats_drift`] keeps the match from starting.
+    pub fn set_stats_hash(&mut self, hash: String, mods: Vec<String>) {
+        self.stats_hash = hash;
+        self.stats_hash_mods = Some(mods);
+        if let NetMode::Host(host) = &self.net
+            && host.set_stats_hash(self.stats_hash.clone()).is_ok()
+        {
+            self.lobby.stats_hash.clone_from(&self.stats_hash);
+        }
+    }
+
+    /// The amber "Non-standard stats" note of a LAN lobby whose unit stats are not the retail
+    /// ones though no mod pack says why, or `None`.
+    pub fn non_standard_stats_note(&self) -> Option<String> {
+        let shown = !matches!(self.net, NetMode::Offline) && self.lobby.has_non_standard_stats();
+        shown.then(|| {
+            format!(
+                "Non-standard stats: {} is not retail CoH2 (local edits, a tuning mod or another patch).",
+                poz2_sim::stats_hash::short_hash(&self.lobby.stats_hash)
+            )
+        })
+    }
+
     /// BUG-056: the rules a LAN host's match launches with on every peer: the lobby's
     /// rules plus, under Team Pick, the starts the host's lobby claimed (as sim players),
     /// so clients seat everyone exactly where the host does.
@@ -2576,6 +2654,8 @@ impl LobbyState {
             map_modal_open: false,
             mod_registry: poz2_vfs::ModRegistry::default(),
             native_mods: Default::default(),
+            stats_hash: String::new(),
+            stats_hash_mods: None,
             mods_modal_open: false,
             mods_page: 0,
             loadout_open: false,
@@ -2718,6 +2798,9 @@ impl LobbyState {
     }
 }
 
+/// [`LobbyState::stats_hash_pending`].
+const STATS_PENDING: &str = "Reading the unit stats of the mods you switched. Try again in a moment.";
+
 /// Marker for the in-match HUD `MENU` button. A press toggles [`LobbyState::open`].
 #[derive(Component)]
 pub struct LobbyMenuButton;
@@ -2729,6 +2812,11 @@ pub struct LobbyRoot;
 /// build. Hidden when every build matches.
 #[derive(Component)]
 pub struct LobbyVersionBanner;
+
+/// The amber "NON-STANDARD STATS" badge above the pinned buttons, in sight at every window
+/// size. The status line has the whole sentence ([`LobbyState::non_standard_stats_note`]).
+#[derive(Component)]
+pub struct LobbyStatsBadge;
 
 /// Milestone 65: the banner's text.
 #[derive(Component)]
@@ -3437,6 +3525,30 @@ fn spawn_version_banner(root: &mut ChildBuilder<'_>) {
     });
 }
 
+/// The [`LobbyStatsBadge`], hidden until [`update_lobby_stats_badge`] shows it.
+fn spawn_stats_badge(col: &mut ChildBuilder<'_>) {
+    col.spawn((
+        LobbyStatsBadge,
+        Node {
+            padding: UiRect::axes(Val::Px(10.0), Val::Px(3.0)),
+            justify_content: JustifyContent::Center,
+            border: UiRect::all(Val::Px(1.0)),
+            flex_shrink: 0.0,
+            display: Display::None,
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.30, 0.20, 0.03, 0.97)),
+        BorderColor(GOLD),
+        PickingBehavior::IGNORE,
+    ))
+    .with_child((
+        Text::new("NON-STANDARD STATS"),
+        TextFont { font_size: 13.0, ..default() },
+        TextColor(GOLD),
+        PickingBehavior::IGNORE,
+    ));
+}
+
 /// Milestone 65: bottom-right corner of the Main Menu & Lobby: a small Report Bug button
 /// and the build stamp (`v0.65.0 (abc1234)`).
 fn spawn_version_corner(root: &mut ChildBuilder<'_>) {
@@ -3518,6 +3630,16 @@ pub fn update_lobby_version_banner(
             if text.0 != line {
                 text.0.clone_from(&line);
             }
+        }
+    }
+}
+
+/// Show or hide the [`LobbyStatsBadge`].
+pub fn update_lobby_stats_badge(state: Res<LobbyState>, mut badges: Query<&mut Node, With<LobbyStatsBadge>>) {
+    let display = if state.non_standard_stats_note().is_some() { Display::Flex } else { Display::None };
+    for mut node in &mut badges {
+        if node.display != display {
+            node.display = display;
         }
     }
 }
@@ -4331,6 +4453,7 @@ fn spawn_center_column(root: &mut ChildBuilder<'_>) {
             // M78: P2P room codes, Browse Matches, Automatch and the rank badge.
             online::spawn_online_controls(col);
         });
+        spawn_stats_badge(col);
         // BUG-225 / BUG-269: Resume Match sits just above Start, both pinned to the bottom.
         col.spawn((LobbySidebarFooter, sidebar_footer_node())).with_children(|col| {
             online::spawn_online_footer(col);
@@ -6856,6 +6979,7 @@ fn type_join_addr(state: &mut LobbyState, ev: &bevy::input::keyboard::KeyboardIn
 fn poll_network(state: &mut LobbyState) {
     if !state.lobby.started && state.pending_launch.is_none() {
         state.sync_seat_ai_levels();
+        state.sync_seat_personas();
     }
     poll_host(state);
     poll_client(state);
@@ -7046,6 +7170,12 @@ fn launch_local_or_host(state: &mut LobbyState) {
         state.status_text = format!("Cannot start: {banner}");
         return;
     }
+    if let Some(why) = state.stats_drift() {
+        state.status_text = format!("Cannot start: {why}");
+        return;
+    }
+    // A general picked in this very frame still reaches the guests before the start does.
+    state.sync_seat_personas();
     // Retail CoH2 never shows a seed: an offline launch rolls a new one silently unless a
     // deterministic seed was set (`fixed_seed`). Hosts keep the seed locked when the port
     // opened, so every client simulates the same match.
@@ -7112,9 +7242,16 @@ fn host_match(state: &mut LobbyState) {
     if state.lobby.slots.is_empty() {
         resize_slots(&mut state.lobby, 2, &state.player_name);
     }
-    // BUG-056: clients join a lobby that already carries the host's rules and CPU levels.
+    if let Some(why) = state.stats_hash_pending() {
+        state.status_text = why.into();
+        return;
+    }
+    // BUG-056: clients join a lobby that already carries the host's rules, CPU levels,
+    // generals and stats.
     state.lobby.rules = state.active_match_rules();
+    state.lobby.stats_hash.clone_from(&state.stats_hash);
     state.sync_seat_ai_levels();
+    state.sync_seat_personas();
     match NetHost::bind(&state.host_bind_addr, state.lobby.clone()) {
         Ok(host) => {
             let addr = host
@@ -7137,10 +7274,15 @@ fn join_match(state: &mut LobbyState, rejoin_token: Option<String>) {
             "Already hosting. Resume or relaunch this session before joining.".into();
         return;
     }
+    if let Some(why) = state.stats_hash_pending() {
+        state.status_text = why.into();
+        return;
+    }
     let addr = state.join_addr.clone();
     let name = state.player_name.clone();
     let token_preview = rejoin_token.clone();
-    match NetClient::connect_with_mods(&addr, &name, rejoin_token, state.native_mods.mod_set()) {
+    let mods = state.native_mods.mod_set();
+    match NetClient::connect_with_setup(&addr, &name, rejoin_token, mods, state.stats_hash.clone()) {
         Ok(client) => {
             state.net = NetMode::Client {
                 client,
@@ -8080,6 +8222,7 @@ impl LobbyState {
                     ready: false,
                     ai_level: poz2_net::default_ai_level(),
                     client_version: String::new(),
+                    ai_persona: String::new(),
                 });
                 slot.faction_code = team_sides::fit_side(&slot.faction_code, sides[usize::from(team)], team);
                 slot.team = team;
@@ -9412,6 +9555,7 @@ fn default_lobby(map_path: &str, player_name: &str, max_players: usize) -> Match
         host_release: if cfg!(test) { None } else { poz2_net::local_release_offer().map(Box::new) },
         active_mods: Vec::new(),
         mod_set_hash: String::new(),
+        stats_hash: String::new(),
     };
     resize_slots(&mut lobby, max_players, player_name);
     lobby
@@ -9433,6 +9577,7 @@ fn resize_slots(lobby: &mut MatchLobbyConfig, max_players: usize, player_name: &
             ready: false,
             ai_level: poz2_net::default_ai_level(),
             client_version: String::new(),
+            ai_persona: String::new(),
         });
     }
 }
@@ -9735,7 +9880,7 @@ fn archetype_option_tooltip(state: &LobbyState, index: u8) -> Option<&'static st
 /// What the general on seat `slot` is known for.
 fn seat_general_tooltip(state: &LobbyState, slot: u8) -> Option<&'static str> {
     let seat = state.lobby.slots.get(slot as usize)?;
-    match state.seat_archetypes.get(&seat.player_id)?.as_str() {
+    match state.seat_general_id(seat)? {
         RANDOM_GENERAL_ID => Some(RANDOM_GENERAL_HINT),
         id => ai_personas::by_id(id).map(|general| general.tooltip),
     }
@@ -9767,21 +9912,13 @@ fn clear_incompatible_archetype(state: &mut LobbyState, idx: usize) {
 }
 
 fn archetype_label(state: &LobbyState, slot: u8) -> String {
-    let Some(player_id) = state
-        .lobby
-        .slots
-        .get(slot as usize)
-        .map(|seat| seat.player_id)
-    else {
-        return "Standard AI (Balanced)".to_string();
-    };
-    let Some(id) = state.seat_archetypes.get(&player_id) else {
+    let Some(id) = state.lobby.slots.get(slot as usize).and_then(|seat| state.seat_general_id(seat)) else {
         return "Standard AI (Balanced)".to_string();
     };
     if id == RANDOM_GENERAL_ID {
         return RANDOM_GENERAL_LABEL.to_string();
     }
-    let Some(arch) = state.archetype_catalog.iter().find(|arch| &arch.id == id) else {
+    let Some(arch) = state.archetype_catalog.iter().find(|arch| arch.id == id) else {
         return "Standard AI (Balanced)".to_string();
     };
     ellipsize_chars(&archetype_row_label(arch), 36)
@@ -10730,7 +10867,8 @@ fn status_banner(state: &LobbyState) -> String {
         )
     });
     let status = state.hover_hint.unwrap_or(state.status_text.as_str());
-    format!("{link}\n{}{}{status}", armed.unwrap_or_default(), crate::mod_manager::lobby_note(&state.lobby))
+    let stats = state.non_standard_stats_note().map(|note| note + "\n").unwrap_or_default();
+    format!("{link}\n{}{}{stats}{status}", armed.unwrap_or_default(), crate::mod_manager::lobby_note(&state.lobby))
 }
 
 /// Fold Latin-1 umlauts and accents so Bevy's built-in font does not draw a missing-glyph box.
@@ -11938,7 +12076,7 @@ fn player_name_text(state: &LobbyState, slot: u8) -> (String, Color) {
                 name.clone()
             }
         }
-        SlotController::TacticalAi => match state.seat_archetypes.get(&seat.player_id) {
+        SlotController::TacticalAi => match state.seat_general_id(seat) {
             Some(id) if id == RANDOM_GENERAL_ID => format!("CPU - {RANDOM_GENERAL_LABEL}"),
             Some(id) => ai_personas::by_id(id)
                 .map_or_else(|| "CPU - Tactical AI".to_string(), |general| format!("CPU - {}", general.name)),
@@ -16517,6 +16655,7 @@ mod m47d_lobby_tests {
                 ready: true,
                 ai_level: poz2_net::default_ai_level(),
                 client_version: String::new(),
+                ai_persona: String::new(),
             })
             .collect();
         state.start_spots = Some(StartSpotLayout {
@@ -16935,6 +17074,7 @@ mod m51_net_lobby_tests {
             ready: false,
             ai_level: poz2_net::default_ai_level(),
             client_version: String::new(),
+            ai_persona: String::new(),
         };
         let mut host_state = LobbyState::new(Vec::new(), "data/scenarios/mp/2p_x/x.sgb", true);
         host_state.host_bind_addr = "127.0.0.1:0".into();
@@ -16999,6 +17139,7 @@ mod m51_net_lobby_tests {
                 ready: false,
                 ai_level: poz2_net::default_ai_level(),
                 client_version: String::new(),
+                ai_persona: String::new(),
             });
         }
         host_match(&mut host_state);
@@ -17063,6 +17204,186 @@ mod m51_net_lobby_tests {
         assert_eq!(state.build_check(), poz2_version::LobbyBuildCheck::Match, "offline");
     }
 
+    const EDITED_STATS: &str = "deadbeef00000000000000000000000000000000000000000000000000000000";
+
+    /// A lobby on a loopback port with a CPU in seat 2, one in seat 3 and seat 4 open, on a
+    /// game whose stats hash to `stats`. Returns it with its address once it is hosted.
+    fn hosted(stats: &str) -> (LobbyState, String) {
+        let mut host = LobbyState::new(Vec::new(), "data/scenarios/mp/4p_x/x.sgb", true);
+        resize_slots(&mut host.lobby, 4, "Commander");
+        for (seat, controller) in [SlotController::TacticalAi, SlotController::TacticalAi, SlotController::Empty]
+            .into_iter()
+            .enumerate()
+        {
+            host.lobby.slots[seat + 1].controller = controller;
+        }
+        host.host_bind_addr = "127.0.0.1:0".into();
+        host.set_stats_hash(stats.into(), Vec::new());
+        host_match(&mut host);
+        let NetMode::Host(net) = &host.net else { panic!("{}", host.status_text) };
+        let addr = net.local_addr().unwrap().to_string();
+        (host, addr)
+    }
+
+    fn joining(addr: &str, stats: &str) -> LobbyState {
+        let mut guest = LobbyState::new(Vec::new(), "data/scenarios/mp/2p_x/x.sgb", true);
+        guest.join_addr = addr.into();
+        guest.player_name = "Bob".into();
+        guest.set_stats_hash(stats.into(), Vec::new());
+        join_match(&mut guest, None);
+        guest
+    }
+
+    /// BUG-726: guests read the generals the host picked, a random one included, in the lobby
+    /// and on the loading screen.
+    #[test]
+    fn lan_guests_see_the_generals_the_host_picked() {
+        let (mut host, addr) = hosted("");
+        let mut guest = joining(&addr, "");
+        poll_until(&mut guest, "a seat", |s| assigned_id(s).is_some());
+        assert_eq!(player_name_text(&guest, 1).0, "CPU - Tactical AI");
+
+        let army = Faction::from_code(&host.lobby.slots[1].faction_code).unwrap();
+        let general = &ai_personas::personas_for(army)[1];
+        for (seat, option) in [(1, 3), (2, 1)] {
+            apply_button(&mut host, LobbyButton::Archetype(seat));
+            apply_button(&mut host, LobbyButton::ArchetypeOption(option));
+        }
+        poll_network(&mut host);
+        poll_until(&mut guest, "the generals", |s| s.lobby.slots[2].ai_persona == RANDOM_GENERAL_ID);
+        for seat in [1, 2] {
+            assert_eq!(player_name_text(&guest, seat), player_name_text(&host, seat));
+            assert_eq!(archetype_label(&guest, seat), archetype_label(&host, seat));
+            assert_eq!(seat_general_tooltip(&guest, seat), seat_general_tooltip(&host, seat));
+        }
+        assert_eq!(player_name_text(&guest, 1).0, format!("CPU - {}", general.name));
+
+        // Back to the standard computer, and picked again in the very frame of the start.
+        host.seat_archetypes.remove(&host.lobby.slots[1].player_id);
+        poll_network(&mut host);
+        poll_until(&mut guest, "no general", |s| s.lobby.slots[1].ai_persona.is_empty());
+        host.seat_archetypes.insert(host.lobby.slots[1].player_id, general.id.into());
+        launch_local_or_host(&mut host);
+        assert!(host.pending_launch.is_some(), "{}", host.status_text);
+        poll_until(&mut guest, "the match", |s| s.pending_launch.is_some());
+        let shown = |s: &LobbyState, seat: usize| loading_screen::loading_lines(s, &s.lobby.slots[seat]).0;
+        assert_eq!(shown(&guest, 1), general.name);
+        let drawn = shown(&guest, 2);
+        assert_eq!(drawn, shown(&host, 2), "the random general is the same one");
+        assert!(ai_personas::all_personas().any(|g| g.name == drawn), "{drawn}");
+        assert_eq!(launch_generals(&guest, &guest.lobby), launch_generals(&host, &host.lobby));
+    }
+
+    /// Other stats than the host's end at the lobby's door, with both hashes on screen.
+    #[test]
+    fn a_lan_guest_with_other_stats_is_told_why_it_cannot_join() {
+        let official = poz2_sim::stats_hash::OFFICIAL_VANILLA_STATS_HASH;
+        let (mut host, addr) = hosted(official);
+        let mut guest = joining(&addr, EDITED_STATS);
+        poll_until(&mut guest, "the refusal", |s| s.status_text.contains("stats mismatch"));
+        for part in [&official[..8], "deadbeef", "AttribArchive.sga", "CoH2 patch"] {
+            assert!(guest.status_text.contains(part), "{}", guest.status_text);
+        }
+        poll_network(&mut host);
+        assert_eq!(humans(&host), 1);
+        let mut same = joining(&addr, official);
+        poll_until(&mut same, "a seat", |s| assigned_id(s).is_some());
+    }
+
+    /// The badge names stats that are neither retail's nor a mod pack's, on the host and its
+    /// guests alike, and stays away otherwise.
+    #[test]
+    fn only_unexplained_stats_get_the_non_standard_badge() {
+        use crate::ui_chrome_tests::{cut_texts, rect_of, spawn_screen, ui_app, with};
+        let official = poz2_sim::stats_hash::OFFICIAL_VANILLA_STATS_HASH;
+        let (host, addr) = hosted(EDITED_STATS);
+        let mut guest = joining(&addr, EDITED_STATS);
+        poll_until(&mut guest, "a seat", |s| assigned_id(s).is_some());
+        for state in [&host, &guest] {
+            let line = status_banner(state);
+            assert!(line.contains("Non-standard stats: deadbeef is not retail CoH2"), "{line}");
+        }
+        for stats in [official, ""] {
+            let (fine, _) = hosted(stats);
+            assert_eq!(fine.non_standard_stats_note(), None);
+            assert!(!status_banner(&fine).contains("Non-standard"));
+        }
+        let (mut modded, _) = hosted(EDITED_STATS);
+        modded.lobby.active_mods = vec!["big-guns@1.0.0".into()];
+        modded.lobby.mod_set_hash = "ab".into();
+        assert_eq!(modded.non_standard_stats_note(), None, "a mod pack is meant to change them");
+        let mut offline = LobbyState::new(Vec::new(), "maps/test.sgb", true);
+        offline.lobby.stats_hash = EDITED_STATS.into();
+        assert_eq!(offline.non_standard_stats_note(), None);
+
+        for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0), (3840.0, 2160.0)] {
+            let (state, _) = hosted(EDITED_STATS);
+            let mut app = ui_app(w, h);
+            spawn_screen(&mut app, |c, icons| spawn_lobby_overlay(c, &state, icons));
+            let status = with::<LobbyTextRole>(&mut app)
+                .into_iter()
+                .find(|e| app.world().get::<LobbyTextRole>(*e) == Some(&LobbyTextRole::Status))
+                .unwrap();
+            app.world_mut().get_mut::<Text>(status).unwrap().0 = status_banner(&state);
+            app.insert_resource(state).add_systems(Update, update_lobby_stats_badge);
+            for _ in 0..6 {
+                app.update();
+            }
+            let badge = with::<LobbyStatsBadge>(&mut app)[0];
+            let screen = Rect::from_corners(Vec2::ZERO, Vec2::new(w, h) / app.world().resource::<UiScale>().0);
+            let rect = rect_of(app.world(), badge).expect("the badge shows");
+            assert!(screen.contains(rect.min) && screen.contains(rect.max), "{w}x{h}: {rect:?}");
+            for button in with::<LobbyButton>(&mut app) {
+                let kind = app.world().get::<LobbyButton>(button).copied();
+                if matches!(kind, Some(LobbyButton::Start | LobbyButton::Resume))
+                    && let Some(other) = rect_of(app.world(), button)
+                {
+                    assert!(rect.max.y <= other.min.y, "{w}x{h}: badge {rect:?} over {kind:?} {other:?}");
+                }
+            }
+            assert_eq!(cut_texts(&mut app), Vec::<String>::new(), "{w}x{h}");
+            app.world_mut().resource_mut::<LobbyState>().lobby.stats_hash = official.into();
+            for _ in 0..3 {
+                app.update();
+            }
+            assert_eq!(rect_of(app.world(), badge), None);
+        }
+    }
+
+    /// A mod switched after the lobby was agreed on: no hosting, joining or starting on a hash
+    /// that no longer fits.
+    #[test]
+    fn a_switched_mod_waits_for_the_new_stats_hash() {
+        let (mut host, _addr) = hosted(EDITED_STATS);
+        assert_eq!(host.stats_drift(), None);
+        // Nobody has joined, so the new hash is simply announced.
+        host.set_stats_hash("aa".into(), Vec::new());
+        let NetMode::Host(net) = &host.net else { unreachable!() };
+        assert_eq!((net.lobby().stats_hash.as_str(), host.lobby.stats_hash.as_str()), ("aa", "aa"));
+        assert_eq!(host.stats_drift(), None);
+        let guest = {
+            let NetMode::Host(net) = &host.net else { unreachable!() };
+            let addr = net.local_addr().unwrap().to_string();
+            let mut guest = joining(&addr, "aa");
+            poll_until(&mut guest, "a seat", |s| assigned_id(s).is_some());
+            guest
+        };
+        host.set_stats_hash("bb".into(), Vec::new());
+        assert_eq!(guest.lobby.stats_hash, "aa");
+        launch_local_or_host(&mut host);
+        assert!(host.pending_launch.is_none());
+        assert!(host.status_text.starts_with("Cannot start: the mods you switched"), "{}", host.status_text);
+
+        let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
+        assert_eq!(state.stats_hash_pending(), None, "nobody keeps the hash here");
+        state.set_stats_hash("aa".into(), vec!["a-mod-turned-off-since".into()]);
+        host_match(&mut state);
+        assert!(matches!(state.net, NetMode::Offline));
+        assert_eq!(state.status_text, STATS_PENDING);
+        join_match(&mut state, None);
+        assert_eq!(state.status_text, STATS_PENDING);
+    }
+
     #[test]
     fn bug028_bug056_lan_clients_see_the_hosts_cpu_levels_and_launch_with_its_rules() {
         let mut host_state = LobbyState::new(Vec::new(), "data/scenarios/mp/2p_x/x.sgb", true);
@@ -17077,6 +17398,7 @@ mod m51_net_lobby_tests {
             ready: false,
             ai_level: poz2_net::default_ai_level(),
             client_version: String::new(),
+            ai_persona: String::new(),
         });
         let human = host_state.lobby.slots[0].player_id;
         let cpu = host_state.lobby.slots[1].player_id;

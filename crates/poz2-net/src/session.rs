@@ -26,6 +26,7 @@ use crate::session_proto::{
     NetMsg, PauseVoteTally, ResumePoint, ResyncBase, ResyncReason, SeatStatus, SessionLobby,
     SessionPhase, SessionSeat, TELESTRATOR_MAX_POINTS, token_digest,
 };
+use crate::stats_check::{clean_hash, ranked_stats_refusal, stats_conflict};
 
 /// Connection handle the IO layer assigns.
 pub type ConnId = u64;
@@ -66,6 +67,10 @@ pub struct SessionConfig {
     /// a player what the enemy is doing right now (default [`SPECTATOR_DELAY_TICKS`]). `0`
     /// shows them the match as it happens.
     pub spectator_delay_ticks: u64,
+    /// The stats hash every player has to announce, as ranked matches ask for
+    /// ([`crate::ranked_stats_refusal`]). `None`, the default, only asks for the same stats
+    /// as the players already seated.
+    pub expected_stats_hash: Option<String>,
 }
 
 /// The default [`SessionConfig::spectator_delay_ticks`]: two minutes of play.
@@ -114,6 +119,7 @@ impl Default for SessionConfig {
             automatch: None,
             silence_ms: 20_000,
             spectator_delay_ticks: SPECTATOR_DELAY_TICKS,
+            expected_stats_hash: None,
         }
     }
 }
@@ -215,6 +221,9 @@ struct Seat {
     since_ms: u64,
     /// The tick this seat's world was last resynced to. It reports no hashes at or before it.
     synced_at: u64,
+    /// The stats this seat's player announced; empty when they announced none, and on a
+    /// failover host until they are back.
+    stats_hash: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -232,6 +241,7 @@ struct HelloArgs {
     resume: Option<ResumePoint>,
     spectator: bool,
     client_version: String,
+    stats_hash: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -429,6 +439,7 @@ impl SessionCore {
                     failover_addr: None,
                     since_ms: 0,
                     synced_at: 0,
+                    stats_hash: String::new(),
                 }
             })
             .collect();
@@ -533,6 +544,7 @@ impl SessionCore {
                     failover_addr: None,
                     since_ms: now_ms,
                     synced_at: 0,
+                    stats_hash: String::new(),
                 }
             })
             .collect();
@@ -725,6 +737,7 @@ impl SessionCore {
             resume,
             spectator,
             client_version,
+            stats_hash,
         } = msg
         {
             if role == Role::Pending {
@@ -737,6 +750,7 @@ impl SessionCore {
                         resume,
                         spectator,
                         client_version,
+                        stats_hash,
                     },
                 );
             } else {
@@ -975,7 +989,9 @@ impl SessionCore {
             resume,
             spectator,
             client_version,
+            stats_hash,
         } = hello;
+        let stats_hash = clean_hash(&stats_hash);
         let name = clean_label(&name, 32);
         let failover_addr = failover_addr
             .filter(|addr| addr.len() <= MAX_ADDR_CHARS && addr.chars().all(|c| c.is_ascii_graphic()));
@@ -990,6 +1006,11 @@ impl SessionCore {
             let count = self.spectator_count();
             if count >= self.cfg.max_spectators {
                 self.reject(conn, "spectator seats are full");
+                return;
+            }
+            // Other stats play the same ticks to another end, like another build below.
+            if let Some(why) = self.stats_refusal(None, &stats_hash) {
+                self.reject(conn, &why);
                 return;
             }
             let hiding = self.hiding();
@@ -1069,6 +1090,11 @@ impl SessionCore {
                 return;
             }
             let pid = self.seats[index].view.player_id;
+            if let Some(why) = self.player_stats_refusal(Some(index), &stats_hash) {
+                self.events.push(ServerEvent::Log(format!("seat {pid}: {why}")));
+                self.reject(conn, &why);
+                return;
+            }
             let replaced = self.seats[index].conn.take();
             if let Some(old) = replaced {
                 self.conns.remove(&old);
@@ -1083,6 +1109,9 @@ impl SessionCore {
                 seat.conn = Some(conn);
                 seat.failover_addr = failover_addr;
                 seat.view.client_version = client_version;
+                if !stats_hash.is_empty() {
+                    seat.stats_hash = stats_hash;
+                }
                 if seat.view.name.is_empty() {
                     seat.view.name = if name.is_empty() {
                         format!("player{pid}")
@@ -1184,6 +1213,11 @@ impl SessionCore {
             };
             index
         };
+        if let Some(why) = self.player_stats_refusal(None, &stats_hash) {
+            self.events.push(ServerEvent::Log(format!("{name} refused: {why}")));
+            self.reject(conn, &why);
+            return;
+        }
         let token = entropy();
         let pid = self.seats[index].view.player_id;
         {
@@ -1197,6 +1231,7 @@ impl SessionCore {
             seat.view.ready = false;
             seat.view.ai_takeover = false;
             seat.view.client_version = client_version;
+            seat.stats_hash = stats_hash;
             seat.token = Some(token);
             seat.digest = Some(token_digest(token, self.session_id));
             seat.conn = Some(conn);
@@ -1212,6 +1247,23 @@ impl SessionCore {
         self.broadcast_lobby();
         self.broadcast_roster(Some(conn));
         self.maybe_start_automatch();
+    }
+
+    /// Why nobody can take a seat with `stats_hash`: this session asks for certain stats
+    /// ([`SessionConfig::expected_stats_hash`]), or [`Self::stats_refusal`].
+    fn player_stats_refusal(&self, returning: Option<usize>, stats_hash: &str) -> Option<String> {
+        ranked_stats_refusal(self.cfg.expected_stats_hash.as_deref(), stats_hash)
+            .or_else(|| self.stats_refusal(returning, stats_hash))
+    }
+
+    /// Why nobody with `stats_hash` can play or watch along: the players seated here hold
+    /// other stats. The first of them decides, and they are all alike. `returning` is the seat
+    /// a player reclaims. In the lobby they may come back with new stats; in a match they need
+    /// the ones it started with.
+    fn stats_refusal(&self, returning: Option<usize>, stats_hash: &str) -> Option<String> {
+        let own = returning.filter(|_| self.phase != SessionPhase::InMatch);
+        let first = self.seats.iter().enumerate().find(|(i, seat)| Some(*i) != own && !seat.stats_hash.is_empty());
+        stats_conflict(&first?.1.stats_hash, stats_hash)
     }
 
     /// Milestone 78: an automatch starts on its own once every reserved seat is taken.
@@ -1261,6 +1313,7 @@ impl SessionCore {
         seat.view.commanders.clear();
         seat.view.bulletins.clear();
         seat.view.client_version.clear();
+        seat.stats_hash.clear();
         seat.token = None;
         seat.digest = None;
         seat.conn = None;
@@ -2677,6 +2730,7 @@ mod tests {
                 resume: None,
                 spectator: false,
                 client_version: String::new(),
+                stats_hash: String::new(),
             },
             0,
         );
@@ -2705,6 +2759,7 @@ mod tests {
                 resume: None,
                 spectator: false,
                 client_version: build.into(),
+                stats_hash: String::new(),
             },
             0,
         );
@@ -2807,6 +2862,7 @@ mod tests {
             resume: None,
             spectator,
             client_version: String::new(),
+            stats_hash: String::new(),
         };
         core.on_connect(2, 0);
         core.on_message(2, hello(false), 1);
@@ -2985,6 +3041,7 @@ mod tests {
                 resume: None,
                 spectator: false,
                 client_version: String::new(),
+                stats_hash: String::new(),
             },
             200,
         );
@@ -3272,6 +3329,7 @@ mod m47_tests {
                 resume: None,
                 spectator: false,
                 client_version: String::new(),
+                stats_hash: String::new(),
             },
             0,
         );

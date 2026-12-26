@@ -314,6 +314,7 @@ pub fn apply_saved_setup(state: &mut LobbyState, saved: &SavedLobbySetup, restor
                     poz2_net::default_ai_level()
                 },
                 client_version: String::new(),
+                ai_persona: String::new(),
             });
         }
         // The local commander always has a seat: the first one when the file names none.

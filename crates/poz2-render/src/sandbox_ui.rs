@@ -30,13 +30,16 @@ use crate::{FogPov, ReplayRecorder, SimResource};
 const ROWS: usize = 10;
 const FEWEST_ROWS: usize = 3;
 const ROW_H: f32 = 22.0;
-/// Height of the panel around its list.
+/// Height of the panel around its list: whole, and on a short canvas, where its two parts take
+/// turns.
 const PANEL_REST_H: f32 = 364.0;
+const SHORT_REST_H: f32 = 202.0;
 const PANEL_W: f32 = 372.0;
 /// Right of the PLAYERS chip and of the TEAM pill below it.
 const PANEL_LEFT: f32 = 120.0;
 const CHIP_TOP: f32 = 22.0;
 const PANEL_TOP: f32 = 48.0;
+const PANEL_GAP: f32 = 4.0;
 const PANEL_Z: i32 = 47;
 const INSPECTOR_W: f32 = 330.0;
 /// Above the command card's tabs and the stance chip.
@@ -61,6 +64,8 @@ const BAD: Color = Color::srgb(0.96, 0.46, 0.38);
 pub enum Tool {
     /// The chip that opens and closes the panel.
     Panel,
+    /// Show the other part of the panel on a short canvas.
+    Part(Part),
     Search,
     Army(Option<Faction>),
     Class(Option<SandboxClass>),
@@ -79,6 +84,21 @@ pub enum Tool {
     Fog,
     Stance,
 }
+
+/// The two parts of the panel. A big HUD on a small screen has no room for both above the
+/// minimap.
+#[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Part {
+    /// Pick a unit and field it.
+    #[default]
+    Units,
+    /// What is done to squads and to the match.
+    Tools,
+}
+
+/// Shown on the short panel only (the tabs), or on the whole one only (the heading they replace).
+#[derive(Component)]
+struct ShortOnly(bool);
 
 #[derive(Component)]
 struct ToolText(Tool);
@@ -125,17 +145,24 @@ pub struct SandboxUi {
     first: usize,
     /// Rows short of [`ROWS`] on this screen.
     rows_cut: usize,
+    /// Whether only `part` of the panel fits this screen.
+    short: bool,
+    part: Part,
     /// Unit the next click on the battlefield fields.
     armed: Option<(String, String)>,
     note: String,
     queue: Vec<SandboxAction>,
 }
 
-/// How many units the panel lists on a canvas (UI px): it ends above the largest minimap.
-fn rows_on(canvas: Vec2) -> usize {
+/// How many units the panel lists on a canvas (UI px), and whether it has to be the short panel:
+/// it ends above the largest minimap.
+fn rows_on(canvas: Vec2) -> (usize, bool) {
     let map = gui::MINIMAP_BOX_PX.1 * crate::hud_scale::minimap_factor(crate::hud_scale::MinimapSize::Large, canvas.x);
-    let room = (canvas.y - map - PANEL_TOP - PANEL_REST_H) / ROW_H;
-    (room.max(0.0) as usize).clamp(FEWEST_ROWS, ROWS)
+    let room = |rest: f32| ((canvas.y - map - PANEL_TOP - rest) / ROW_H).max(0.0) as usize;
+    let whole = room(PANEL_REST_H);
+    let short = whole < FEWEST_ROWS;
+    let rows = if short { room(SHORT_REST_H) } else { whole };
+    (rows.clamp(FEWEST_ROWS, ROWS), short)
 }
 
 impl SandboxUi {
@@ -165,6 +192,7 @@ impl SandboxUi {
                 class: self.class,
                 owner: self.owner,
                 rows_cut: self.rows_cut,
+                short: self.short,
                 ..Self::default()
             };
         }
@@ -341,6 +369,10 @@ fn press_tool(ui: &mut SandboxUi, sim: &SimResource, ctrl: &PlayerControlState, 
             ui.typing = false;
             return;
         }
+        Tool::Part(part) => {
+            ui.part = part;
+            return;
+        }
         Tool::Search => {
             ui.typing = true;
             return;
@@ -477,6 +509,8 @@ fn tool_look(ui: &SandboxUi, sim: &SimResource, listed: &[&SandboxUnit], tool: T
     let on_off = |on: bool| if on { "On" } else { "Off" };
     let (text, lit) = match tool {
         Tool::Panel => ("SANDBOX", ui.open),
+        Tool::Part(Part::Units) => ("Units", ui.part == Part::Units),
+        Tool::Part(Part::Tools) => ("Squads & match", ui.part == Part::Tools),
         Tool::Search if ui.typing => return (format!("{}|", ui.query), true),
         Tool::Search if ui.query.is_empty() => ("Search units...", false),
         Tool::Search => return (ui.query.clone(), false),
@@ -578,7 +612,7 @@ fn show(node: &mut Mut<Node>, shown: bool) {
     }
 }
 
-/// Fit the list to the window.
+/// Fit the panel and its list to the window.
 fn fit_list(
     windows: Query<&Window, With<PrimaryWindow>>,
     scale: Option<Res<UiScale>>,
@@ -586,7 +620,10 @@ fn fit_list(
     mut lists: Query<&mut Node, With<UnitList>>,
 ) {
     let (Ok(window), Some(scale)) = (windows.get_single(), scale) else { return };
-    let rows = rows_on(window.size() / scale.0.max(0.01));
+    let (rows, short) = rows_on(window.size() / scale.0.max(0.01));
+    if ui.short != short {
+        ui.short = short;
+    }
     if ui.rows() != rows {
         ui.rows_cut = ROWS - rows;
         ui.scroll(0);
@@ -600,6 +637,7 @@ fn fit_list(
 }
 
 type PanelNodes = (With<SandboxPanel>, Without<Tool>, Without<MatchupPanel>);
+type PartNodes = (Or<(With<Part>, With<ShortOnly>)>, Without<SandboxPanel>, Without<Tool>, Without<MatchupPanel>);
 type InspectorNodes = (With<MatchupPanel>, Without<Tool>);
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -610,6 +648,7 @@ fn paint_sandbox(
     lobby: Option<Res<LobbyState>>,
     pause: Option<Res<PauseMenuState>>,
     mut panels: Query<&mut Node, PanelNodes>,
+    mut parts: Query<(Option<&Part>, Option<&ShortOnly>, &mut Node), PartNodes>,
     mut inspectors: Query<&mut Node, InspectorNodes>,
     mut tools: Query<(&Tool, &Interaction, &mut Node, &mut BackgroundColor)>,
     mut captions: Query<(&ToolText, &mut Text, &mut TextColor), Without<SandboxNote>>,
@@ -623,6 +662,10 @@ fn paint_sandbox(
     let open = offered && ui.open;
     for mut node in &mut panels {
         show(&mut node, open);
+    }
+    for (part, only, mut node) in &mut parts {
+        let turn = part.is_none_or(|part| !ui.short || *part == ui.part);
+        show(&mut node, turn && only.is_none_or(|only| only.0 == ui.short));
     }
     let matchup = offered
         .then(|| reading_attacker(&sim.world, &ctrl))
@@ -721,6 +764,11 @@ fn heading(parent: &mut ChildBuilder<'_>, text: &str) {
     ));
 }
 
+/// A stack of rows, as far apart as those of the panel.
+fn stack() -> Node {
+    Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(PANEL_GAP), flex_shrink: 0.0, ..default() }
+}
+
 fn frame(node: Node) -> impl Bundle {
     (
         Node {
@@ -735,6 +783,40 @@ fn frame(node: Node) -> impl Bundle {
         BorderColor(EDGE),
         Chrome::Plate(Plate::Panel),
     )
+}
+
+fn spawn_unit_part(part: &mut ChildBuilder<'_>) {
+    let title = (ShortOnly(false), stack(), FocusPolicy::Pass);
+    part.spawn(title).with_children(|title| heading(title, "FIELD A UNIT"));
+    button(part, Tool::Search, 0.0, Some(Plate::Well));
+    let armies = [Faction::Soviet, Faction::Wehrmacht, Faction::UsForces, Faction::Okw, Faction::British];
+    row(part, std::iter::once(None).chain(armies.map(Some)).map(Tool::Army));
+    row(part, std::iter::once(None).chain(SandboxClass::ALL.map(Some)).map(Tool::Class));
+    row(part, SandboxOwner::ALL.map(Tool::Owner));
+    let list = Node {
+        flex_direction: FlexDirection::Column,
+        height: Val::Px(ROWS as f32 * ROW_H),
+        row_gap: Val::Px(1.0),
+        flex_shrink: 0.0,
+        ..default()
+    };
+    part.spawn((UnitList, list, FocusPolicy::Pass)).with_children(|list| {
+        for at in 0..ROWS {
+            button(list, Tool::Unit(at), 0.0, Some(Plate::Card));
+        }
+    });
+    row(part, [Tool::Page(false), Tool::AtCamera, Tool::Page(true)]);
+    spawn_line(part, SandboxNote, 11.0, DIM, None);
+}
+
+fn spawn_tool_part(part: &mut ChildBuilder<'_>) {
+    heading(part, "SELECTED SQUADS");
+    row(part, (0..=SANDBOX_MAX_VET).map(Tool::Vet));
+    row(part, [Tool::Heal, Tool::Delete]);
+    heading(part, "MATCH");
+    row(part, [Tool::Grant, Tool::Fill]);
+    row(part, [Tool::Instant, Tool::Fog]);
+    row(part, [Tool::Stance]);
 }
 
 fn spawn_sandbox(mut commands: Commands) {
@@ -754,40 +836,18 @@ fn spawn_sandbox(mut commands: Commands) {
         left: Val::Px(PANEL_LEFT),
         top: Val::Px(PANEL_TOP),
         width: Val::Px(PANEL_W),
-        row_gap: Val::Px(4.0),
+        row_gap: Val::Px(PANEL_GAP),
         ..default()
     };
     // An `Interaction` of its own, so a click between two buttons stays on the panel.
     commands
         .spawn((SandboxPanel, frame(place), Interaction::default(), FocusPolicy::Block, GlobalZIndex(PANEL_Z)))
         .with_children(|panel| {
-            heading(panel, "FIELD A UNIT");
-            button(panel, Tool::Search, 0.0, Some(Plate::Well));
-            let armies = [Faction::Soviet, Faction::Wehrmacht, Faction::UsForces, Faction::Okw, Faction::British];
-            row(panel, std::iter::once(None).chain(armies.map(Some)).map(Tool::Army));
-            row(panel, std::iter::once(None).chain(SandboxClass::ALL.map(Some)).map(Tool::Class));
-            row(panel, SandboxOwner::ALL.map(Tool::Owner));
-            let list = Node {
-                flex_direction: FlexDirection::Column,
-                height: Val::Px(ROWS as f32 * ROW_H),
-                row_gap: Val::Px(1.0),
-                flex_shrink: 0.0,
-                ..default()
-            };
-            panel.spawn((UnitList, list, FocusPolicy::Pass)).with_children(|list| {
-                for at in 0..ROWS {
-                    button(list, Tool::Unit(at), 0.0, Some(Plate::Card));
-                }
+            panel.spawn((ShortOnly(true), stack(), FocusPolicy::Pass)).with_children(|tabs| {
+                row(tabs, [Part::Units, Part::Tools].map(Tool::Part));
             });
-            row(panel, [Tool::Page(false), Tool::AtCamera, Tool::Page(true)]);
-            spawn_line(panel, SandboxNote, 11.0, DIM, None);
-            heading(panel, "SELECTED SQUADS");
-            row(panel, (0..=SANDBOX_MAX_VET).map(Tool::Vet));
-            row(panel, [Tool::Heal, Tool::Delete]);
-            heading(panel, "MATCH");
-            row(panel, [Tool::Grant, Tool::Fill]);
-            row(panel, [Tool::Instant, Tool::Fog]);
-            row(panel, [Tool::Stance]);
+            panel.spawn((Part::Units, stack(), FocusPolicy::Pass)).with_children(spawn_unit_part);
+            panel.spawn((Part::Tools, stack(), FocusPolicy::Pass)).with_children(spawn_tool_part);
         });
     let place = Node {
         right: Val::Px(12.0),
@@ -852,6 +912,8 @@ impl Plugin for SandboxUiPlugin {
 mod tests {
     use super::*;
     use crate::gui::m31_lane_c_hud_tests::sim_resource;
+    use crate::hud_scale::{HudScale, MinimapSize, ui_scale_for};
+    use crate::lobby::GameOptions;
     use crate::ui_chrome_tests::{cut_texts, flat_boxes, overlap, rect_of, spawn_screen, ui_app, with};
     use poz2_sim::SquadRole;
 
@@ -1134,72 +1196,139 @@ mod tests {
         app.world_mut().schedule_scope(Update, |world, schedule| schedule.initialize(world).expect("an order"));
     }
 
-    /// The panel, the chip and the inspector with the match HUD around them.
-    #[test]
-    fn the_panel_and_the_inspector_fit_at_every_resolution() {
-        for (w, h) in SCREENS {
-            let mut app = ui_app(w, h);
-            app.init_resource::<PlayerControlState>().init_resource::<SandboxUi>().insert_resource(sandbox_sim());
-            app.world_mut().resource_mut::<PlayerControlState>().human_playing_team0 = true;
-            duel(&mut app, 20.0);
-            let state = app.world().resource::<SimResource>();
-            let mut catalog = sandbox_catalog(&state.world.stats);
-            // The longest names first, as the tightest fit.
-            catalog.sort_by_key(|u| std::cmp::Reverse(u.name.chars().count()));
-            let armed = catalog.first().map(|u| (u.key.clone(), u.name.clone()));
-            app.insert_resource(SandboxUi { open: true, catalog, armed, ..Default::default() });
-            let mut state = app.world_mut().resource_mut::<SimResource>();
-            state.world.sandbox.enemy_stance = EnemyStance::Targets;
-            app.add_systems(Update, (fit_list, paint_sandbox).chain());
-            spawn_screen(&mut app, |commands, icons| {
-                crate::spawn_hud(commands, icons);
-                gui::spawn_coh2_bottom_and_commander_hud(commands, icons, Faction::Soviet);
-                commands.queue(|world: &mut World| world.run_system_cached(spawn_sandbox).unwrap());
-            });
-            let k = app.world().resource::<UiScale>().0;
-            let screen = Vec2::new(w, h) / k;
+    /// Lay out the panel, the chip and the inspector at `scale` with the match HUD and the largest
+    /// minimap around them, check that everything fits, and return the listed rows and whether
+    /// the panel is the short one.
+    fn check_fit(w: f32, h: f32, scale: HudScale) -> (usize, bool) {
+        let at = format!("{w}x{h} {}", scale.label());
+        let mut app = ui_app(w, h);
+        let k = ui_scale_for(Vec2::new(w, h), scale, true);
+        app.insert_resource(UiScale(k));
+        app.insert_resource(GameOptions { hud_scale: scale, minimap_size: MinimapSize::Large, ..Default::default() });
+        app.init_resource::<PlayerControlState>().init_resource::<SandboxUi>().insert_resource(sandbox_sim());
+        app.world_mut().resource_mut::<PlayerControlState>().human_playing_team0 = true;
+        duel(&mut app, 20.0);
+        let state = app.world().resource::<SimResource>();
+        let mut catalog = sandbox_catalog(&state.world.stats);
+        // The longest names first, as the tightest fit.
+        catalog.sort_by_key(|u| std::cmp::Reverse(u.name.chars().count()));
+        let armed = catalog.first().map(|u| (u.key.clone(), u.name.clone()));
+        app.insert_resource(SandboxUi { open: true, catalog, armed, ..Default::default() });
+        let mut state = app.world_mut().resource_mut::<SimResource>();
+        state.world.sandbox.enemy_stance = EnemyStance::Targets;
+        app.add_systems(Update, (crate::hud_scale::sync_minimap_size, (fit_list, paint_sandbox).chain()));
+        spawn_screen(&mut app, |commands, icons| {
+            crate::spawn_hud(commands, icons);
+            gui::spawn_coh2_bottom_and_commander_hud(commands, icons, Faction::Soviet);
+            commands.queue(|world: &mut World| world.run_system_cached(spawn_sandbox).unwrap());
+        });
+        let screen = Vec2::new(w, h) / k;
+        let short = app.world().resource::<SandboxUi>().short;
+        let mut seen = std::collections::HashSet::new();
+        for part in [Part::Units, Part::Tools] {
+            app.world_mut().resource_mut::<SandboxUi>().part = part;
+            for _ in 0..3 {
+                app.update();
+            }
+            let at = format!("{at} {part:?}");
             let panel = with::<SandboxPanel>(&mut app)[0];
             let panel = rect_of(app.world(), panel).expect("the panel");
             let inspector = with::<MatchupPanel>(&mut app)[0];
             let inspector = rect_of(app.world(), inspector).expect("the inspector");
             let chip = button_of(&mut app, Tool::Panel);
             let chip = rect_of(app.world(), chip).expect("the chip");
-            assert!(!overlap(panel, chip) && !overlap(panel, inspector), "{w}x{h}");
+            assert!(!overlap(panel, chip) && !overlap(panel, inspector), "{at}");
+            let rest = if short { SHORT_REST_H } else { PANEL_REST_H };
+            let most = rest + app.world().resource::<SandboxUi>().rows() as f32 * ROW_H;
+            assert!(panel.height() <= most, "{at}: {} px high, reckoned with {most}", panel.height());
             // Above the minimap at its largest, and above the command card.
-            let map = gui::MINIMAP_BOX_PX.1
-                * crate::hud_scale::minimap_factor(crate::hud_scale::MinimapSize::Large, screen.x);
-            assert!(panel.max.y < screen.y - map, "{w}x{h}: {panel:?} over the minimap");
+            let map = gui::MINIMAP_BOX_PX.1 * crate::hud_scale::minimap_factor(MinimapSize::Large, screen.x);
+            assert!(panel.max.y < screen.y - map, "{at}: {panel:?} over the minimap");
+            let drawn = with::<gui::MinimapButtonsRoot>(&mut app)[0];
+            let drawn = rect_of(app.world(), drawn).expect("the minimap's rim");
+            assert!((drawn.height() - map).abs() < 1.0 && !overlap(panel, drawn), "{at}: {panel:?} over {drawn:?}");
             let card = crate::command_tooltip::command_tooltip_bottom_px();
-            assert!(inspector.max.y < screen.y - card, "{w}x{h}: {inspector:?} over the command card");
-            assert!(inspector.min.x > 0.0 && inspector.max.x < screen.x, "{w}x{h}: {inspector:?}");
-            let rows = app.world().resource::<SandboxUi>().rows();
-            assert!(if h > 1000.0 { rows == ROWS } else { rows > FEWEST_ROWS }, "{w}x{h}: {rows} rows");
+            assert!(inspector.max.y < screen.y - card, "{at}: {inspector:?} over the command card");
+            assert!(inspector.min.x > 0.0 && inspector.max.x < screen.x, "{at}: {inspector:?}");
+            assert!(inspector.min.y > 0.0, "{at}: {inspector:?}");
             for clock in with::<crate::VpAlliesText>(&mut app).into_iter().chain(with::<crate::HudTopText>(&mut app)) {
                 let clock = rect_of(app.world(), clock).expect("the ticker");
-                assert!(!overlap(panel, clock), "{w}x{h}: {panel:?} over the ticker {clock:?}");
+                assert!(!overlap(panel, clock), "{at}: {panel:?} over the ticker {clock:?}");
             }
             // Every button and caption is inside its panel.
             for tool in with::<Tool>(&mut app) {
                 let Some(rect) = rect_of(app.world(), tool).filter(|r| *r != chip) else { continue };
                 let inside = rect.min.x >= panel.min.x && rect.max.x <= panel.max.x && rect.max.y <= panel.max.y;
-                assert!(inside, "{w}x{h}: {:?} {rect:?} leaves {panel:?}", app.world().get::<Tool>(tool));
+                let tool = *app.world().get::<Tool>(tool).unwrap();
+                assert!(inside, "{at}: {tool:?} {rect:?} leaves {panel:?}");
+                seen.insert(format!("{tool:?}"));
             }
             for text in with::<ToolText>(&mut app) {
                 let Some(caption) = rect_of(app.world(), text) else { continue };
                 let around = app.world().get::<Parent>(text).unwrap().get();
                 let around = rect_of(app.world(), around).unwrap();
                 let fits = caption.min.x >= around.min.x && caption.max.x <= around.max.x;
-                assert!(fits, "{w}x{h}: {:?} {caption:?} in {around:?}", app.world().get::<Text>(text).unwrap().0);
+                assert!(fits, "{at}: {:?} {caption:?} in {around:?}", app.world().get::<Text>(text).unwrap().0);
             }
             for line in with::<Reading>(&mut app) {
                 let line_rect = rect_of(app.world(), line).expect("a reading");
                 let text = &app.world().get::<Text>(line).unwrap().0;
-                assert!(line_rect.max.x <= inspector.max.x, "{w}x{h}: {text:?} {line_rect:?} in {inspector:?}");
+                assert!(line_rect.max.x <= inspector.max.x, "{at}: {text:?} {line_rect:?} in {inspector:?}");
             }
             let note = with::<SandboxNote>(&mut app)[0];
-            assert!(rect_of(app.world(), note).expect("the note").max.x <= panel.max.x, "{w}x{h}");
-            assert_eq!(cut_texts(&mut app), Vec::<String>::new(), "{w}x{h}");
-            assert_eq!(flat_boxes(&mut app), Vec::<String>::new(), "{w}x{h}");
+            let note = rect_of(app.world(), note);
+            assert_eq!(note.is_some(), !short || part == Part::Units, "{at}");
+            assert!(note.is_none_or(|note| note.max.x <= panel.max.x && note.max.y <= panel.max.y), "{at}: {note:?}");
+            assert_eq!(cut_texts(&mut app), Vec::<String>::new(), "{at}");
+            assert_eq!(flat_boxes(&mut app), Vec::<String>::new(), "{at}");
         }
+        let rows = app.world().resource::<SandboxUi>().rows();
+        // Between them the parts show every tool: the unlisted rows and, on a tall screen, the
+        // tabs are all that is missing.
+        let hidden = (ROWS - rows) + if short { 0 } else { 2 };
+        assert_eq!(seen.len() + 1 + hidden, with::<Tool>(&mut app).len(), "{at}: {seen:?}");
+        (rows, short)
+    }
+
+    #[test]
+    fn the_panel_and_the_inspector_fit_at_every_resolution() {
+        for (w, h) in SCREENS {
+            let (rows, short) = check_fit(w, h, HudScale::Auto);
+            assert!(if h > 1000.0 { rows == ROWS } else { rows > FEWEST_ROWS }, "{w}x{h}: {rows} rows");
+            assert!(!short, "{w}x{h}: all of it at once");
+        }
+    }
+
+    /// BUG-726: at 150% and 175% the canvas is as low as 617 px, and the whole panel ran down
+    /// over the minimap.
+    #[test]
+    fn the_panel_stays_off_the_minimap_with_a_big_hud() {
+        // And a 21:9 screen, whose minimap keeps its full size.
+        for (w, h) in SCREENS.into_iter().chain([(3440.0, 1440.0)]) {
+            for scale in [HudScale::P150, HudScale::P175] {
+                let (rows, short) = check_fit(w, h, scale);
+                assert!(short && rows >= FEWEST_ROWS, "{w}x{h} {}: {rows} rows, short: {short}", scale.label());
+            }
+        }
+        // A size between keeps the whole panel.
+        assert!(!check_fit(1920.0, 1080.0, HudScale::P125).1);
+    }
+
+    #[test]
+    fn the_tabs_of_the_short_panel_change_its_part() {
+        let mut app = tool_app(sandbox_sim());
+        press(&mut app, Tool::Panel);
+        let shown = |app: &mut App| -> Vec<Part> {
+            let mut parts = app.world_mut().query::<(&Part, &Node)>();
+            parts.iter(app.world()).filter(|(_, n)| n.display == Display::Flex).map(|(p, _)| *p).collect()
+        };
+        assert_eq!(shown(&mut app).len(), 2, "both where there is room");
+        app.world_mut().resource_mut::<SandboxUi>().short = true;
+        app.update();
+        assert_eq!(shown(&mut app), [Part::Units]);
+        press(&mut app, Tool::Part(Part::Tools));
+        assert_eq!(shown(&mut app), [Part::Tools]);
+        press(&mut app, Tool::Part(Part::Units));
+        assert_eq!(shown(&mut app), [Part::Units]);
     }
 }

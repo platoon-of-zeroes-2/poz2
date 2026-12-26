@@ -65,7 +65,7 @@ use poz2_sim::{SimWorld, SquadId};
 use poz2_sim::visibility::static_vision::{building_vision_m, POINT_VISION_M};
 
 use crate::lobby::ReplayPlaybackState;
-use crate::{FogPov, SimResource};
+use crate::{FogPov, SimResource, accessibility};
 
 /// Shroud texture size. On a 256-512 m map one texel is 0.5-1 m, and bilinear
 /// filtering plus [`soften_patch`] keep circles round at any zoom.
@@ -265,8 +265,8 @@ pub struct FogShroudState {
     /// Straight-alpha territory layer under the fog.
     territory: Vec<[u8; 4]>,
     territory_dirty: bool,
-    /// Owner and supply of every sector plus the capture points the layer was painted
-    /// for. The layer repaints only when this changes.
+    /// The colorblind palette, owner and supply of every sector plus the capture points the
+    /// layer was painted for. The layer repaints only when this changes.
     territory_key: Vec<u8>,
     /// Cut-off border texels of the layer and their full-strength alpha, which the
     /// pulse ([`pulse_cutoff_borders`]) scales. Empty when no sector is cut off.
@@ -2327,14 +2327,16 @@ struct SectorLook {
     cut_off: bool,
 }
 
-/// Recompute the territory layer when ownership, supply or the capture points change.
+/// Recompute the territory layer when ownership, supply, the capture points or the
+/// colorblind palette change.
 /// Returns whether any texel changed.
 fn rebuild_territory(fog: &mut FogShroudState, world: &SimWorld, local_team: u8) -> bool {
     if fog.sectors.near.len() != fog.width * fog.height || fog.width == 0 {
         return false;
     }
     let mut looks = [SectorLook::default(); 256];
-    let mut key = Vec::with_capacity(fog.sector_ids.len() * 3 + world.points.len() * 8);
+    let mut key = Vec::with_capacity(1 + fog.sector_ids.len() * 3 + world.points.len() * 8);
+    key.push(accessibility::palette() as u8);
     for &sec in &fog.sector_ids {
         let owner = world.sector_owner(sec);
         // Seen from the local seat: 0 is his own team, as on the flags and the rings.
@@ -2423,13 +2425,15 @@ fn pulse_cutoff_borders(fog: &mut FogShroudState, dt: f32) -> bool {
 }
 
 /// Crisp border stroke colour of a side: [`BORDER_TEAM0_RGB`] for the local team (`0`),
-/// [`BORDER_TEAM1_RGB`] for the enemy (`1`).
+/// [`BORDER_TEAM1_RGB`] for the enemy (`1`), or the colorblind palette's own two, as on the
+/// minimap.
 fn team_border_rgb(team: u8) -> Option<[u8; 3]> {
-    match team {
-        0 => Some(BORDER_TEAM0_RGB),
-        1 => Some(BORDER_TEAM1_RGB),
-        _ => None,
-    }
+    let retail = match team {
+        0 => BORDER_TEAM0_RGB,
+        1 => BORDER_TEAM1_RGB,
+        _ => return None,
+    };
+    Some(accessibility::side_rgb(team == 0).unwrap_or(retail))
 }
 
 fn rgba(rgb: [u8; 3], alpha: f32) -> [u8; 4] {
@@ -3770,6 +3774,52 @@ pub(crate) mod tests {
         fog.territory_key[1] ^= 1;
         rebuild_territory(&mut fog, &world, 0);
         assert_eq!(fog.territory_key, key, "a changed key repaints and re-keys");
+    }
+
+    /// BUG-726: the lines on the ground wear the palette of the minimap, and take a new one in
+    /// the middle of a match. The retail colours are written out: they must not move.
+    #[test]
+    fn ground_borders_follow_the_colorblind_palette() {
+        use crate::accessibility::{ColorPalette, side_rgb, with_palette};
+        let owned = |team| SectorLook { owner: Some(team), cut_off: false };
+        let none = SectorLook::default();
+        let mut map = flat_map();
+        // The two bases, and nobody's ground between them.
+        map.territory = Some(TerritoryGrid { width: 4, height: 1, sectors: vec![1, 2, 3, 4] });
+        let world = SimWorld::from_map(map.clone(), 7);
+        let mut fog = blank_fog(256.0, 256.0, 128, 128);
+        fog.sectors = sheet_sectors(map.territory.as_ref().unwrap(), 256.0, 256.0, 128, 128);
+        fog.sector_ids = fog.sectors.present();
+
+        let mut sides = HashSet::new();
+        for palette in ColorPalette::ALL {
+            with_palette(palette, || {
+                let (ours, theirs) = match palette {
+                    ColorPalette::Default => ([90, 130, 180], [200, 0, 0]),
+                    _ => (side_rgb(true).unwrap(), side_rgb(false).unwrap()),
+                };
+                assert!(sides.insert((ours, theirs)), "{palette:?}: colours of its own");
+                for (team, rgb) in [(0, ours), (1, theirs)] {
+                    let want = rgba(rgb, BORDER_TEAM_ALPHA);
+                    assert_eq!(border_texel(owned(team), none), want, "{palette:?}");
+                    assert_eq!(border_texel(none, owned(team)), want, "{palette:?}");
+                    assert_eq!(border_texel(owned(team), owned(team)), want, "{palette:?}");
+                }
+                // Lines that belong to no side keep their colours.
+                assert_eq!(border_texel(owned(0), owned(1)), rgba([255, 214, 90], BORDER_FRONT_ALPHA));
+                assert_eq!(border_texel(none, none), rgba([218, 222, 226], BORDER_NEUTRAL_ALPHA));
+                let cut = SectorLook { cut_off: true, ..owned(0) };
+                assert_eq!(border_texel(cut, none), rgba([255, 142, 30], BORDER_CUTOFF_ALPHA));
+
+                assert!(rebuild_territory(&mut fog, &world, 1), "{palette:?}: painted anew");
+                assert!(!rebuild_territory(&mut fog, &world, 1), "{palette:?}: and then cached");
+                let painted = |rgb: [u8; 3]| {
+                    let near = |t: &[u8; 4]| t[3] > 0 && (0..3).all(|c| t[c].abs_diff(rgb[c]) <= 2);
+                    fog.territory.iter().any(near)
+                };
+                assert!(painted(ours) && painted(theirs), "{palette:?}: on the ground");
+            });
+        }
     }
 
     fn blank_fog(pw: f32, ph: f32, width: usize, height: usize) -> FogShroudState {

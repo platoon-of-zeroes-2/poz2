@@ -25,6 +25,7 @@ use crate::protocol::{
     MAX_STRANGER_FRAME_BYTES, MatchLobbyConfig, ModSet, NetMessage, ServerMsg, SlotController, TickBundle, from_payload,
     json_len, pump, to_payload, wire_size,
 };
+use crate::stats_check::{clean_hash, stats_conflict};
 
 /// Most connections at once.
 const MAX_CONNS: usize = 64;
@@ -203,6 +204,25 @@ impl NetHost {
         Ok(())
     }
 
+    /// Replace the hash of the stats this match is played with
+    /// ([`MatchLobbyConfig::stats_hash`]). Refused like [`Self::set_mods`]: who has joined was
+    /// let in for the current ones.
+    pub fn set_stats_hash(&self, hash: String) -> Result<(), String> {
+        let mut inner = self.shared.lock();
+        if inner.lobby.stats_hash == hash {
+            return Ok(());
+        }
+        if inner.lobby.started {
+            return Err("the match has started, so its unit stats are fixed".to_string());
+        }
+        if inner.conns.iter().any(|conn| conn.player_id.is_some()) {
+            return Err("other players have joined with these unit stats; change them before anyone joins".to_string());
+        }
+        inner.lobby.stats_hash = hash;
+        let _ = self.shared.events.send(HostEvent::LobbyUpdated);
+        Ok(())
+    }
+
     /// Change the lobby under the lock; when `change` says so, tell the game and every client.
     fn change_lobby(&self, change: impl FnOnce(&mut Inner) -> bool) {
         let mut inner = self.shared.lock();
@@ -231,6 +251,9 @@ impl NetHost {
             let keep_token = matches!(controller, SlotController::Human { .. });
             slot.faction_code = faction_code;
             slot.team = team;
+            if controller != SlotController::TacticalAi {
+                slot.ai_persona.clear();
+            }
             slot.controller = controller;
             if !keep_token {
                 inner.tokens.remove(&player_id);
@@ -250,6 +273,20 @@ impl NetHost {
             };
             let changed = slot.ai_level != level;
             slot.ai_level = level;
+            changed
+        });
+    }
+
+    /// Set the general ([`LobbySlot::ai_persona`]) of the CPU in `slot_idx` and tell every
+    /// client. No message when it is unchanged; nobody else has one.
+    pub fn set_ai_persona(&self, slot_idx: usize, persona: &str) {
+        self.change_lobby(|inner| {
+            let Some(slot) = inner.lobby.slots.get_mut(slot_idx) else {
+                return false;
+            };
+            let persona = if slot.controller == SlotController::TacticalAi { persona } else { "" };
+            let changed = slot.ai_persona != persona;
+            slot.ai_persona = persona.to_string();
             changed
         });
     }
@@ -505,6 +542,7 @@ fn handle_client(shared: &Shared, conn_id: u64, msg: ClientMsg) {
             client_version,
             active_mods,
             mod_set_hash,
+            stats_hash,
         } => handle_hello(
             shared,
             conn_id,
@@ -513,6 +551,7 @@ fn handle_client(shared: &Shared, conn_id: u64, msg: ClientMsg) {
             preferred_slot,
             clean_version(&client_version),
             ModSet { active_mods, mod_set_hash },
+            &clean_hash(&stats_hash),
         ),
         ClientMsg::UpdateSlot {
             player_id,
@@ -553,6 +592,7 @@ fn stamp_local_builds(inner: &mut Inner) {
     }
 }
 
+#[allow(clippy::too_many_arguments, reason = "the fields of one Hello, all distinct")]
 fn handle_hello(
     shared: &Shared,
     conn_id: u64,
@@ -561,6 +601,7 @@ fn handle_hello(
     preferred_slot: Option<u8>,
     client_version: String,
     mods: ModSet,
+    stats_hash: &str,
 ) {
     let mut inner = shared.lock();
     let inner = &mut *inner;
@@ -568,7 +609,10 @@ fn handle_hello(
         return;
     };
     let player_name = clean_label(&player_name, 32);
-    let mods_conflict = mods.conflict_with_host(&inner.lobby.mod_set());
+    // What both sides chose comes before what nobody may have noticed.
+    let setup_conflict = mods
+        .conflict_with_host(&inner.lobby.mod_set())
+        .or_else(|| stats_conflict(&inner.lobby.stats_hash, stats_hash));
     let refused = if already.is_some() {
         "already joined this match".to_string()
     } else if let Some(token) = rejoin_token.filter(|token| !token.is_empty()) {
@@ -583,7 +627,7 @@ fn handle_hello(
             Some(player_id) => {
                 let seat_exists = inner.lobby.slots.iter().any(|slot| slot.player_id == player_id);
                 let conflict = inner.lobby.started.then(|| rejoin_conflict(&inner.lobby, player_id, &client_version)).flatten();
-                if let Some(why) = conflict.or(mods_conflict) {
+                if let Some(why) = conflict.or(setup_conflict) {
                     why
                 } else if seat_exists {
                     let name = fallback_name(&player_name, player_id);
@@ -599,7 +643,7 @@ fn handle_hello(
     } else {
         match pick_slot(&inner.lobby.slots, &inner.tokens, preferred_slot) {
             None => "lobby is full".to_string(),
-            Some(_) if mods_conflict.is_some() => mods_conflict.unwrap_or_default(),
+            Some(_) if setup_conflict.is_some() => setup_conflict.unwrap_or_default(),
             Some(index) => {
                 let player_id = inner.lobby.slots[index].player_id;
                 let name = fallback_name(&player_name, player_id);
@@ -648,6 +692,7 @@ fn accept_player(
         .find(|slot| slot.player_id == player_id)
     {
         slot.client_version = client_version;
+        slot.ai_persona.clear();
         slot.ready = false;
         match &mut slot.controller {
             SlotController::Human {
@@ -949,6 +994,7 @@ fn resize_slots(inner: &mut Inner, max_players: usize) {
             ready: false,
             ai_level: crate::protocol::default_ai_level(),
             client_version: String::new(),
+            ai_persona: String::new(),
         });
     }
 }

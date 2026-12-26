@@ -8,7 +8,7 @@ use poz2_sim::coop_waves::{CoopDifficulty, CoopStatus, CoopSurvival, VICTORY_WAV
 
 use crate::SimResource;
 use crate::gui::{AiCopilotBanner, ReplayControlsBar};
-use crate::lobby::{LobbyState, NetMode};
+use crate::lobby::{LobbyRuleRow, LobbyState, M41LobbyButton, MatchRuleField, NetMode};
 use crate::observer_hud::{in_match, set_text, spawn_line};
 use crate::ui_chrome::{Chrome, Plate};
 
@@ -82,6 +82,24 @@ impl ExtraRule {
     /// Whether the row's button is lit.
     pub fn on(self, rules: &MatchRules) -> bool {
         if self == Self::Sandbox { rules.sandbox_mode } else { rules.coop_survival.is_some() }
+    }
+}
+
+/// Take the whole row of a rule the lobby does not offer off the panel, name and all: the lobby
+/// itself only hides the row's button.
+fn sync_extra_rule_rows(
+    lobby: Option<Res<LobbyState>>,
+    buttons: Query<(&M41LobbyButton, &Parent)>,
+    mut rows: Query<&mut Node, With<LobbyRuleRow>>,
+) {
+    let Some(lobby) = lobby else { return };
+    for (button, row) in &buttons {
+        let M41LobbyButton::Rule(MatchRuleField::Extra(rule)) = button else { continue };
+        let Ok(mut node) = rows.get_mut(row.get()) else { continue };
+        let display = if rule.shown(&lobby.net) { Display::Flex } else { Display::None };
+        if node.display != display {
+            node.display = display;
+        }
     }
 }
 
@@ -219,7 +237,10 @@ impl Plugin for CoopHudPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, spawn_wave_banner).add_systems(
             Update,
-            paint_wave_banner.after(crate::drive_session_peer).after(crate::sync_replay_session),
+            (
+                paint_wave_banner.after(crate::drive_session_peer).after(crate::sync_replay_session),
+                sync_extra_rule_rows,
+            ),
         );
     }
 }
@@ -308,6 +329,51 @@ mod tests {
         assert!(rules.coop_survival.is_some(), "friends may defend together");
         assert!(!lobby.match_rules_summary().contains("Sandbox"));
         assert!(lobby.match_rules_summary().contains("Co-op Wave Defense"));
+    }
+
+    /// Hosting takes the sandbox row off the panel, its name too, and going back offline brings
+    /// it back. The other rows close up and stay.
+    #[test]
+    fn a_networked_lobby_has_no_sandbox_row() {
+        use crate::ui_chrome_tests::lobby_app;
+        let mut app = lobby_app(1920.0, 1080.0);
+        app.add_systems(Update, sync_extra_rule_rows);
+        let labels = |app: &mut App| -> Vec<(String, Rect)> {
+            for _ in 0..3 {
+                app.update();
+            }
+            let mut found = Vec::new();
+            for row in with::<LobbyRuleRow>(app) {
+                let mut inside = vec![row];
+                while let Some(e) = inside.pop() {
+                    if let (Some(text), Some(rect)) = (app.world().get::<Text>(e), rect_of(app.world(), e)) {
+                        found.push((text.0.clone(), rect));
+                    }
+                    inside.extend(app.world().get::<Children>(e).into_iter().flat_map(|c| c.iter().copied()));
+                }
+            }
+            found
+        };
+        let top = |labels: &[(String, Rect)], name: &str| labels.iter().find(|(t, _)| t == name).map(|(_, r)| r.min.y);
+        let sandbox = ExtraRule::Sandbox.label();
+        let offline = labels(&mut app);
+        assert!(top(&offline, sandbox).is_some(), "{offline:?}");
+
+        let seats = app.world().resource::<LobbyState>().lobby.clone();
+        let host = poz2_net::NetHost::bind("127.0.0.1:0", seats).expect("a loopback host");
+        app.world_mut().resource_mut::<LobbyState>().net = NetMode::Host(host);
+        let hosted = labels(&mut app);
+        assert_eq!(top(&hosted, sandbox), None, "{hosted:?}");
+        for rule in [ExtraRule::CoopWaves, ExtraRule::WavesToWin] {
+            assert!(top(&hosted, rule.label()).is_some(), "{rule:?}");
+        }
+        let gap = |labels: &[(String, Rect)]| {
+            top(labels, "Resources").unwrap() - top(labels, ExtraRule::WavesToWin.label()).unwrap()
+        };
+        assert!(gap(&hosted) < gap(&offline) * 0.6, "no hole is left: {} of {}", gap(&hosted), gap(&offline));
+
+        app.world_mut().resource_mut::<LobbyState>().net = NetMode::Offline;
+        assert_eq!(labels(&mut app).len(), offline.len());
     }
 
     /// Under the ticker, inside the window, nothing cut off, and gone outside a wave defense.

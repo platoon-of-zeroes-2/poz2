@@ -387,6 +387,7 @@ mod tests {
             ready: false,
             ai_level: default_ai_level(),
             client_version: String::new(),
+            ai_persona: String::new(),
         };
         MatchLobbyConfig {
             match_id: 78,
@@ -398,7 +399,7 @@ mod tests {
             ],
             started: false,
             rules: poz2_sim::MatchRules::default(),
-            host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(),
+            host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(), stats_hash: String::new(),
         }
     }
 

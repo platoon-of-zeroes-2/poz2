@@ -477,6 +477,10 @@ enum Commands {
         /// from every faction
         #[arg(long, value_name = "SUBSTRING")]
         unit: Option<String>,
+        /// Only the SHA-256 over every stat, and whether it is that of the unmodified retail
+        /// game: what lobbies and ranked servers compare
+        #[arg(long, conflicts_with_all = ["markdown", "unit"])]
+        hash: bool,
     },
     /// List discovered native POZ2 mods and retail Steam Workshop .sga packs
     Mods,
@@ -1461,9 +1465,12 @@ fn main() -> Result<()> {
                 }
             }
         }
-        Commands::Stats { markdown, unit } => {
+        Commands::Stats { markdown, unit, hash } => {
             let mut db = ArmyStatsDb::load_from_vfs(&vfs);
             db.apply_tuning_patch(&mod_tuning);
+            if hash {
+                return unit_stats::print_hash(&db);
+            }
             if markdown || unit.is_some() {
                 return unit_stats::print(&db, unit.as_deref(), markdown);
             }

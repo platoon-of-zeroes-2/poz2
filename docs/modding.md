@@ -248,7 +248,7 @@ poz2 mod-check mods/examples
 MOD                  VERSION  SHA-256       OVERRIDES  NEW SQUADS  NEW FACTIONS  SCENARIOS  RESULT
 fast-frontline       1.0.0    f6e92f068d1b  20         2           0             0          ok
 sample-balance-mod   1.0.0    d2994cf8766f  3          2           1             0          ok
-tournament-skirmish  1.0.0    8375b79363c3  0          1           0             1          ok
+tournament-skirmish  1.0.0    bde32ba1442e  0          1           0             1          ok
 ```
 
 Under the table is each pack's whole content hash, what it changed, its scripts, and every
@@ -370,16 +370,16 @@ a replay. `poz2 mod-check` prints a SHA-256 for each script, to compare copies b
   abilities and factions. Two entries for the same thing are an error, not a race.
 
 Matches run in lockstep, so every player needs the same mods in the same order. Each pack has
-a SHA-256 **content hash** over its manifest and its override files, and `mod_set_hash` turns
-a load order into one hash, which the lobby compares when somebody joins. Moving the folder, reordering the
-`overrides` list or saving with Windows line ends does not change the hash. Any change to the
-manifest's values or to an override file's text does, comments in an override file included.
+a SHA-256 **content hash** over its manifest, its override files, and any `scenarios/*.toml` or
+`scenarios/*.json` scripts, and `mod_set_hash` turns a load order into one hash, which the lobby
+compares when somebody joins. Moving the folder, reordering the `overrides` list or saving with
+Windows line ends does not change the hash. Any change to the manifest's values, an override file,
+or a scenario script does, comments included.
 
-Files the manifest does not list, such as a README or a map archive, are not covered by the
-hash, and the engine does not read them as part of the pack. Scenario scripts are the one
-exception: they are read, but only for offline matches, and they are not in the hash either.
+Unreferenced files outside `overrides` and `scenarios/`, such as a README or a map archive, are not
+covered by the hash, and the engine does not read them as part of the pack.
 
-## 8. Clean-room rules
+## 8. Asset & copyright rules
 
 Mods in this repository follow the same rule as the code: no files, artwork, text or stat
 tables taken from *Company of Heroes 2* ([CONTRIBUTING.md](../CONTRIBUTING.md)). Write your

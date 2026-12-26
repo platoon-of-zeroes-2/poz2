@@ -4,8 +4,8 @@
 //! ([`ScenarioTrigger`], [`ScenarioAction`]) and can do nothing else: no code, no expressions,
 //! no file or network access. `poz2_sim::scenario_script` runs it in lockstep.
 //!
-//! A mod pack carries its scripts in its [`SCENARIO_DIR`] folder. They are not part of the
-//! pack's content hash; each script has a hash of its own ([`ScenarioFile::sha256`]).
+//! A mod pack carries its scripts in its [`SCENARIO_DIR`] folder. Both the pack's content
+//! hash (`mod_manifest`) and each script's own hash ([`ScenarioFile::sha256`]) cover them.
 
 use std::collections::BTreeSet;
 use std::fmt;

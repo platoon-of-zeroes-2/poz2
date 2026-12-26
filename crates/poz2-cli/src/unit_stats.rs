@@ -9,6 +9,7 @@ use std::io::{ErrorKind, Write as _};
 
 use anyhow::{Result, bail};
 use poz2_sim::doctrine::DoctrineAbility;
+use poz2_sim::stats_hash::{OFFICIAL_VANILLA_STATS_HASH, is_official};
 use poz2_sim::{
     ArmyStatsDb, Faction, RETAIL_COMMANDERS, SquadRole, UnitBlueprintStats, VetRankModifiers,
     WeaponStats,
@@ -82,6 +83,29 @@ pub fn print(db: &ArmyStatsDb, filter: Option<&str>, markdown: bool) -> Result<(
         Err(e) if e.kind() != ErrorKind::BrokenPipe => Err(e.into()),
         _ => Ok(()),
     }
+}
+
+/// `poz2 stats --hash`.
+pub fn print_hash(db: &ArmyStatsDb) -> Result<()> {
+    match std::io::stdout().lock().write_all(hash_report(db).as_bytes()) {
+        Err(e) if e.kind() != ErrorKind::BrokenPipe => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+/// The hash of the loaded stats and what it says about this install.
+fn hash_report(db: &ArmyStatsDb) -> String {
+    let hash = db.content_hash();
+    if is_official(&hash) {
+        return format!("{hash}\nOfficial: these are the unmodified retail stats.\n");
+    }
+    let why = if db.ucs_loaded == 0 {
+        // Squads get their buttons from the English names.
+        "The game's English text (CoH2/Locale/English/RelicCoH2.English.ucs) is missing."
+    } else {
+        "An enabled mod, a tuning file, another CoH2 patch or a damaged AttribArchive.sga changes them."
+    };
+    format!("{hash}\nNot official. The unmodified retail stats are\n{OFFICIAL_VANILLA_STATS_HASH}\n{why}\n")
 }
 
 fn render(db: &ArmyStatsDb, filter: Option<&str>, markdown: bool) -> Result<String> {
@@ -472,6 +496,16 @@ mod tests {
         }
         let squads = units(&db).len();
         assert!(squads > 150, "{squads} squads");
+    }
+
+    #[test]
+    fn the_hash_report_says_whether_the_stats_are_official() {
+        let text = hash_report(&offline());
+        assert_eq!(text.lines().next(), Some(offline().content_hash().as_str()));
+        assert!(text.contains("Not official") && text.contains(OFFICIAL_VANILLA_STATS_HASH), "{text}");
+        assert!(text.contains("English text"), "{text}");
+        let edited = ArmyStatsDb { ucs_loaded: 9, ..offline() };
+        assert!(hash_report(&edited).contains("AttribArchive.sga"));
     }
 
     #[test]

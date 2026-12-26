@@ -32,6 +32,7 @@ pub mod room_code;
 mod server;
 mod session;
 mod session_proto;
+mod stats_check;
 
 pub use automatch::{
     AutomatchConfig, AutomatchPairing, AutomatchQueue, AutomatchRequest, MAX_PARTY, PARTY_CODE_LEN, PartyBook,
@@ -71,6 +72,7 @@ pub use session_proto::{
     NetMsg, PauseVoteTally, ResumePoint, ResyncBase, ResyncReason, SeatStatus, SessionLobby,
     SessionPhase, SessionSeat, TELESTRATOR_MAX_POINTS, token_digest,
 };
+pub use stats_check::{RANKED_STATS_REFUSAL, ranked_stats_refusal, stats_agree, stats_are_non_standard, stats_conflict};
 
 #[cfg(test)]
 mod tests {
@@ -98,6 +100,7 @@ mod tests {
             ready: false,
             ai_level: super::protocol::default_ai_level(),
             client_version: String::new(),
+            ai_persona: String::new(),
         }
     }
 
@@ -112,7 +115,7 @@ mod tests {
             ],
             started: false,
             rules: poz2_sim::MatchRules::default(),
-            host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(),
+            host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(), stats_hash: String::new(),
         }
     }
 

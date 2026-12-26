@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::draft::{MAX_VETOES_PER_PLAYER, TeamSize, ranked_map_pool, splitmix64};
 use crate::ladder::{faction_is_allied, normalize_faction};
+use crate::stats_check::clean_hash;
 
 /// What a player asks the queue for.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -40,6 +41,11 @@ pub struct AutomatchRequest {
     /// [`poz2_version::wire_version`] of the client; only equal builds are matched.
     #[serde(default)]
     pub client_version: String,
+    /// The hash of the client's stats
+    /// ([`ArmyStatsDb::content_hash`](poz2_sim::ArmyStatsDb::content_hash)); only equal stats
+    /// are matched. Clients from before v0.92 send none.
+    #[serde(default)]
+    pub stats_hash: String,
 }
 
 /// Matching knobs.
@@ -84,9 +90,18 @@ pub struct QueuedPlayer {
     pub elo: f64,
     pub since_ms: u64,
     pub client_version: String,
+    #[serde(default)]
+    pub stats_hash: String,
     /// Code of the party the player queued with.
     #[serde(default)]
     pub party: Option<String>,
+}
+
+impl QueuedPlayer {
+    /// Whether the two can share a match: the same build and the same stats.
+    fn plays_like(&self, other: &QueuedPlayer) -> bool {
+        poz2_version::builds_match(&self.client_version, &other.client_version) && self.stats_hash == other.stats_hash
+    }
 }
 
 /// Where a waiting player stands.
@@ -251,8 +266,8 @@ impl AutomatchQueue {
         if tickets.iter().any(|t| t.mode != first.mode || t.allied != first.allied) {
             return Err("a party fights on one side: all Allies or all Axis".into());
         }
-        if tickets.iter().any(|t| !poz2_version::builds_match(&t.client_version, &first.client_version)) {
-            return Err("the party's players run different POZ2 builds".into());
+        if tickets.iter().any(|t| !t.plays_like(first)) {
+            return Err("the party's players run different POZ2 builds or unit stats".into());
         }
         for ticket in &tickets {
             self.cancel(ticket.conn);
@@ -310,6 +325,7 @@ impl AutomatchQueue {
             elo,
             since_ms: now_ms,
             client_version: req.client_version,
+            stats_hash: clean_hash(&req.stats_hash),
             party,
         })
     }
@@ -383,7 +399,7 @@ impl AutomatchQueue {
                 .enumerate()
                 .filter(|&(i, g)| {
                     i != at
-                        && poz2_version::builds_match(&g.first().client_version, &anchor.first().client_version)
+                        && g.first().plays_like(anchor.first())
                         && (g.elo - anchor.elo).abs() <= range
                 })
                 .map(|(_, g)| g)
@@ -536,6 +552,7 @@ impl PartyView {
 struct Member {
     conn: u64,
     client_version: String,
+    stats_hash: String,
     seen: PartyMember,
 }
 
@@ -618,6 +635,7 @@ impl PartyBook {
         mode: TeamSize,
         faction: &str,
         client_version: &str,
+        stats_hash: &str,
     ) -> Result<String, String> {
         if self.code_of(conn).is_some() {
             return Err("leave your party first".into());
@@ -625,7 +643,7 @@ impl PartyBook {
         if mode.per_team() < 2 {
             return Err("a party plays 2v2, 3v3 or 4v4".into());
         }
-        let leader = member(conn, name, faction, client_version)?;
+        let leader = member(conn, name, faction, client_version, stats_hash)?;
         let code = loop {
             let code: String = (0..PARTY_CODE_LEN)
                 .map(|_| {
@@ -649,11 +667,12 @@ impl PartyBook {
         name: &str,
         faction: &str,
         client_version: &str,
+        stats_hash: &str,
     ) -> Result<String, String> {
         if self.code_of(conn).is_some() {
             return Err("leave your party first".into());
         }
-        let newcomer = member(conn, name, faction, client_version)?;
+        let newcomer = member(conn, name, faction, client_version, stats_hash)?;
         let code = normalize_party_code(code).ok_or("that is not a party code")?;
         let party = self.parties.get_mut(&code).ok_or("no party has that code; ask for a new one")?;
         if party.queued {
@@ -671,6 +690,11 @@ impl PartyBook {
                 poz2_version::display_wire(&party.members[0].client_version),
                 poz2_version::display_wire(client_version)
             ));
+        }
+        if party.members[0].stats_hash != newcomer.stats_hash {
+            return Err("that party plays with other unit stats than you: verify your CoH2 installs in Steam, or use \
+                        the same local edits"
+                .into());
         }
         party.members.push(newcomer);
         if party.members.len() > party.mode.per_team() {
@@ -765,6 +789,7 @@ impl PartyBook {
                 faction: m.seen.faction.clone(),
                 vetoes: if i == 0 { vetoes.to_vec() } else { Vec::new() },
                 client_version: m.client_version.clone(),
+                stats_hash: m.stats_hash.clone(),
             };
             (m.conn, request)
         });
@@ -805,10 +830,11 @@ impl PartyBook {
     }
 }
 
-fn member(conn: u64, name: &str, faction: &str, client_version: &str) -> Result<Member, String> {
+fn member(conn: u64, name: &str, faction: &str, client_version: &str, stats_hash: &str) -> Result<Member, String> {
     Ok(Member {
         conn,
         client_version: client_version.to_string(),
+        stats_hash: clean_hash(stats_hash),
         seen: PartyMember {
             name: player_name(name)?,
             faction: normalize_faction(faction).ok_or_else(|| format!("unknown army '{faction}'"))?,
@@ -840,6 +866,7 @@ mod tests {
             faction: faction.into(),
             vetoes: vetoes.iter().map(|v| v.to_string()).collect(),
             client_version: "0.78.0".into(),
+            stats_hash: String::new(),
         }
     }
 
@@ -1060,14 +1087,14 @@ mod tests {
     #[test]
     fn a_party_forms_checks_ready_and_passes_on_its_lead() {
         let mut book = PartyBook::new(3);
-        let code = book.create(1, " Ann ", TeamSize::TwoVTwo, "USF", "1").unwrap();
+        let code = book.create(1, " Ann ", TeamSize::TwoVTwo, "USF", "1", "").unwrap();
         assert_eq!(normalize_party_code(&format!(" {}-{} ", &code[..3], code[3..].to_lowercase())), Some(code.clone()));
-        assert!(book.create(1, "Ann", TeamSize::TwoVTwo, "USF", "1").is_err(), "one party each");
-        assert!(book.create(9, "Zed", TeamSize::OneVOne, "USF", "1").is_err());
-        assert!(book.join(2, "ZZZZZZ", "Bob", "soviet", "1").is_err());
-        assert!(book.join(2, &code, "ann", "soviet", "1").is_err(), "names are unique");
-        assert!(book.join(2, &code, "Bob", "soviet", "2").is_err(), "one build");
-        book.join(2, &code, "Bob", "okw", "1").unwrap();
+        assert!(book.create(1, "Ann", TeamSize::TwoVTwo, "USF", "1", "").is_err(), "one party each");
+        assert!(book.create(9, "Zed", TeamSize::OneVOne, "USF", "1", "").is_err());
+        assert!(book.join(2, "ZZZZZZ", "Bob", "soviet", "1", "").is_err());
+        assert!(book.join(2, &code, "ann", "soviet", "1", "").is_err(), "names are unique");
+        assert!(book.join(2, &code, "Bob", "soviet", "2", "").is_err(), "one build");
+        book.join(2, &code, "Bob", "okw", "1", "").unwrap();
 
         assert!(book.tickets(2, &[]).is_err(), "only the leader");
         assert!(book.tickets(1, &[]).unwrap_err().contains("different sides"));
@@ -1077,15 +1104,15 @@ mod tests {
         let (_, tickets) = book.tickets(1, &["x".into()]).unwrap();
         assert_eq!(tickets.iter().map(|(c, r)| (*c, r.faction.as_str(), r.vetoes.len())).collect::<Vec<_>>(), [(1, "aef", 1), (2, "soviet", 0)]);
         book.set_queued(&code, true, false);
-        assert!(book.join(3, &code, "Cid", "soviet", "1").is_err() && book.set_faction(1, "british").is_err());
+        assert!(book.join(3, &code, "Cid", "soviet", "1", "").is_err() && book.set_faction(1, "british").is_err());
         book.set_ready(2, false).unwrap();
         assert!(!book.view_for(1).unwrap().queued, "a member who is not ready stops the search");
 
         // A third and fourth friend need a bigger queue; a fifth finds no room.
-        book.join(3, &code, "Cid", "soviet", "1").unwrap();
+        book.join(3, &code, "Cid", "soviet", "1", "").unwrap();
         assert_eq!(book.view_for(3).unwrap().mode, TeamSize::ThreeVThree);
-        book.join(4, &code, "Dee", "soviet", "1").unwrap();
-        assert!(book.join(5, &code, "Eve", "soviet", "1").is_err());
+        book.join(4, &code, "Dee", "soviet", "1", "").unwrap();
+        assert!(book.join(5, &code, "Eve", "soviet", "1", "").is_err());
         assert!(book.set_mode(1, TeamSize::TwoVTwo).is_err());
         assert!(book.kick(2, "Cid").is_err());
         assert_eq!(book.kick(1, "cid"), Ok(3));

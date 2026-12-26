@@ -40,6 +40,7 @@ fn queue(client: &DirectoryClient, name: &str, faction: &str, vetoes: &[String])
             faction: faction.into(),
             vetoes: vetoes.to_vec(),
             client_version: poz2_version::wire_version(),
+            stats_hash: String::new(),
         }))
         .expect("queue");
 }

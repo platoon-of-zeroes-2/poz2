@@ -75,6 +75,7 @@ impl Player {
             mode,
             faction: faction.into(),
             client_version: poz2_version::wire_version(),
+            stats_hash: String::new(),
         });
         self.party("party", |v| v.members.len() == 1).code
     }
@@ -85,6 +86,7 @@ impl Player {
             name: self.name.clone(),
             faction: faction.into(),
             client_version: poz2_version::wire_version(),
+            stats_hash: String::new(),
         });
     }
 
@@ -95,6 +97,7 @@ impl Player {
             faction: faction.into(),
             vetoes: Vec::new(),
             client_version: poz2_version::wire_version(),
+            stats_hash: String::new(),
         }));
     }
 

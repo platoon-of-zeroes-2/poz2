@@ -842,6 +842,10 @@ pub fn request_ladder(online: &mut OnlineState, lobby: &LobbyState) {
 
 /// *Find Match*.
 pub fn find_match(online: &mut OnlineState, lobby: &LobbyState) {
+    if let Some(why) = lobby.stats_hash_pending() {
+        online.am_status = why.into();
+        return;
+    }
     ensure_matchmaker(online, lobby);
     let req = AutomatchRequest {
         name: lobby.player_name.clone(),
@@ -849,6 +853,7 @@ pub fn find_match(online: &mut OnlineState, lobby: &LobbyState) {
         faction: online.faction().to_string(),
         vetoes: online.am_vetoes.clone(),
         client_version: poz2_version::wire_version(),
+        stats_hash: lobby.stats_hash.clone(),
     };
     send_mm(online, DirectoryMsg::QueueAutomatch(req));
     online.am_since = Some(Instant::now());
@@ -2203,6 +2208,7 @@ mod tests {
                 faction: "german".into(),
                 vetoes: Vec::new(),
                 client_version: poz2_version::wire_version(),
+                stats_hash: String::new(),
             }))
             .unwrap();
         wait(|| {
@@ -2214,5 +2220,35 @@ mod tests {
         assert!(req.addr.starts_with("127.0.0.1:"));
         assert!(!online.searching());
         assert!(online.am_status.starts_with("Match found!"), "{}", online.am_status);
+    }
+
+    /// A ranked server turns a game with other stats away before it searches, and the panel
+    /// says so.
+    #[test]
+    fn ranked_automatch_refuses_edited_stats_before_the_queue() {
+        let official = poz2_sim::stats_hash::OFFICIAL_VANILLA_STATS_HASH;
+        let mm = MatchmakerServer::bind(
+            "127.0.0.1:0",
+            MatchmakerConfig { expected_stats_hash: Some(official.into()), ..MatchmakerConfig::default() },
+        )
+        .unwrap();
+        let search = |hash: &str| {
+            let (mut online, mut state) = (OnlineState::default(), lobby());
+            state.ranked.server_addr = format!("127.0.0.1:{}", mm.local_addr().port() - 1);
+            state.set_stats_hash(hash.into(), Vec::new());
+            find_match(&mut online, &state);
+            wait(|| {
+                poll_automatch(&mut online, &mut state);
+                online.queue.is_some() || !online.searching()
+            });
+            online
+        };
+        for bad in ["deadbeef", ""] {
+            let online = search(bad);
+            assert!(online.queue.is_none() && !online.searching());
+            assert!(online.am_status.contains(poz2_net::RANKED_STATS_REFUSAL), "{}", online.am_status);
+        }
+        let online = search(official);
+        assert!(online.queue.is_some(), "{}", online.am_status);
     }
 }

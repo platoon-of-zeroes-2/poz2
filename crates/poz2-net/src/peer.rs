@@ -60,6 +60,9 @@ pub struct PeerConfig {
     /// Milestone 65: the build announced in [`NetMsg::Hello`]; defaults to this binary's
     /// [`poz2_version::wire_version`].
     pub client_version: String,
+    /// The hash of this game's stats, announced in [`NetMsg::Hello`]; empty (the default)
+    /// when it is not known.
+    pub stats_hash: String,
 }
 
 impl Default for PeerConfig {
@@ -74,6 +77,7 @@ impl Default for PeerConfig {
             failover_template: SessionConfig::default(),
             target_timeout: Duration::from_secs(3),
             client_version: poz2_version::wire_version(),
+            stats_hash: String::new(),
         }
     }
 }
@@ -591,6 +595,7 @@ impl GamePeer {
             },
             spectator: self.cfg.spectator,
             client_version: self.cfg.client_version.clone(),
+            stats_hash: self.cfg.stats_hash.clone(),
         };
         self.send(msg)
     }

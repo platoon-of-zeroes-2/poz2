@@ -184,8 +184,8 @@ pub(super) fn loading_loadout(state: &LobbyState, sources: LoadoutSources, seat:
 }
 
 impl LobbyState {
-    /// The WWII general the computer in seat `player_id` plays as, a random pick drawn. `None`
-    /// for a standard computer, and for a guest, who is not told what the host picked.
+    /// The WWII general the computer in seat `player_id` plays as, a random pick drawn. A
+    /// guest sees whom the host picked (BUG-726). `None` for a standard computer.
     pub(crate) fn general_name(&self, player_id: u8) -> Option<String> {
         let general = launch_generals(self, loading_lobby(self)).remove(&player_id)?;
         ai_personas::by_id(&general).map(|general| general.name.to_string())

@@ -159,6 +159,7 @@ fn lan_lobby(host_name: &str) -> MatchLobbyConfig {
         ready: false,
         ai_level: poz2_net::default_ai_level(),
         client_version: String::new(),
+        ai_persona: String::new(),
     };
     MatchLobbyConfig {
         match_id: 65,
@@ -171,7 +172,7 @@ fn lan_lobby(host_name: &str) -> MatchLobbyConfig {
         ],
         started: false,
         rules: poz2_sim::MatchRules::default(),
-        host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(),
+        host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(), stats_hash: String::new(),
     }
 }
 

@@ -1,61 +1,41 @@
 # Platoon of Zeroes 2 (POZ2) — Open Beta
 
-Clean-room open-source engine compatible with Company of Heroes 2; contains zero
-copyrighted game assets; requires a legally owned Steam copy; not affiliated with or
+A from-scratch open-source engine reimplementation for *Company of Heroes 2*, like OpenMW,
+OpenXcom or ScummVM are for their games. It contains zero Relic source code and zero Relic
+assets, and it needs a copy of the game that you legally own. Not affiliated with or
 endorsed by Relic Entertainment or SEGA.
 
-Platoon of Zeroes 2 is a cross-platform (**Linux + Windows**) engine written in Rust, in
-the spirit of OpenMW and OpenRA. It reads the game's data at runtime from your own Steam
-installation of *Company of Heroes 2*; nothing from the game is stored in this repository
-or in any release package.
+Platoon of Zeroes 2 is a cross-platform (**Linux + Windows**) engine written in Rust. It
+reads the game's data at runtime from your own installation of *Company of Heroes 2*;
+nothing from the game is stored in this repository or in any release package.
 
-> **Open Beta (`v0.85.0`) — Playtesters & Contributors Wanted!**
+> **Open Beta — Playtesters & Contributors Wanted!**
 > Grab the latest Linux or Windows bundle from [GitHub Releases](https://github.com/platoon-of-zeroes-2/poz2/releases/latest), unzip, and play using your existing Steam copy of Company of Heroes 2. See **[ROADMAP.md](ROADMAP.md)** for what's currently in progress and planned next — bug reports and PRs are very welcome!
 
-## Screenshots (`v0.85.0` Open Beta)
+## What's Working vs. What's Missing
 
-| Live Skirmish & HUD | Custom Match Lobby |
+POZ2 plays full skirmish and multiplayer matches today. It is a beta, not a finished
+replacement for the retail game.
+
+| | What's working today |
 | --- | --- |
-| ![Live Skirmish & HUD](docs/screenshots/gameplay-hud.jpg) | ![Custom Match Lobby](docs/screenshots/lobby.jpg) |
+| **Armies & maps** | All 5 multiplayer factions and the 44 maps of the retail ranked pool, plus community and Workshop `.sga` maps |
+| **AI** | 20 difficulty levels without resource or vision cheats, and 25 WWII general personas |
+| **Multiplayer** | 1v1 to 4v4 between Linux and Windows over LAN, room codes or a `poz2-server`: parties, Automatch and an ELO ladder, rejoin after a disconnect, delayed live spectating |
+| **Replays** | Replay Studio: scrub both ways, automatic highlights, free camera, resume a match from any moment (POZ2's own `.pz2rec` format) |
+| **More ways to play** | Offline Sandbox with a unit spawner and damage inspector; Co-op Wave Defense against the AI |
+| **Modding** | Native TOML/JSON mod packs with an in-game manager, for skirmish and LAN; scenario scripts, offline only for now |
+| **Tools** | Unit & commander encyclopedia read live from your install; in-game Asset Packer (about 34 GB down to 9.5 GB) |
 
-| Battlefield, Buildings & Terrain | Unit Models Close-Up |
+| | What's missing |
 | --- | --- |
-| ![Battlefield, Buildings & Terrain](docs/screenshots/battlefield-houses.jpg) | ![Unit Models Close-Up](docs/screenshots/units-closeup.jpg) |
-
-*(Captured live in `poz2-client` on Linux using assets loaded from a local Steam copy of Company of Heroes 2.)*
-
-## What's New & Standout Features
-
-- **Native Linux ↔ Windows Crossplay** — True 64-bit native Linux and Windows builds using Bevy / wgpu (Vulkan & DX12) with bit-identical deterministic 8 Hz lockstep multiplayer.
-- **Disconnect & Rejoin Live Matches** — Drop out or crash mid-game and seamlessly catch back up into the live match without breaking the lobby.
-- **AI Copilot (`F11`)** — Hand off or take back control of your army at any moment mid-match, or let the AI take over for a disconnected teammate.
-- **YouTube-Style Scrubbable Replays + Resume From Replay** — Jump forward and backward freely through `.oc2rec` replays, or pause at any moment and **Resume Playing** from that exact tick against AI or friends.
-- **Confidential Team Pick & Optional Co-op Rules** — Pick start positions privately with your teammates, optionally enable taxed Resource Transfers, Unit Transfers, Orders-While-Paused, or Walk-in Trenches.
-- **No-Cheat 20-Level Tactical AI** — Zero resource hacks or maphacks; observes strictly through Fog of War and issues the same orders as a human player across 1v1–4v4.
-- **Zero-Port-Forward P2P & Lightweight Dedicated Server** — Host directly or run `poz2-server` anywhere, with Ed25519-signed auto-updates and full remappable hotkeys.
-
-## Goals
-
-1. **Use your own Steam installation** — POZ2 reads game data (`RelicCoH2.module`, SGA v7 archives, RGD attributes, SGB maps, textures, audio) directly from a legitimate local copy of *Company of Heroes 2*. **No copyrighted Relic assets, binaries, or code are included in this repository.**
-2. **Native Linux & Windows** — First-class cross-platform Rust architecture (`wgpu` / Vulkan / DX12 planned for the 3D client, cross-platform Steam library discovery, normalized VFS).
-3. **Deterministic 8 Hz Headless Simulation** — Clean separation between the tactical RTS simulation (`poz2-sim`) and the renderer so matches can run lockstep in multiplayer, replay deterministically, and execute at 1000x+ speed headless for AI evaluation and training.
-4. **No-Cheat Challenging AI (+ AI Model Commander)** — Zero hidden resource multipliers or maphacks. Every AI controller observes the battlefield strictly through fog-of-war snapshots and issues the exact same commands as a human player, supporting both a fast tactical micro engine and pluggable external AI models (local LLMs or trained neural/RL policies).
-
-## Workspace Layout
-
-| Crate | Purpose |
-| --- | --- |
-| `crates/poz2-vfs` | Cross-platform Steam discovery, `RelicCoH2.module` parser, SGA v7 archive reader (zlib + CRC32), Virtual File System |
-| `crates/poz2-chunky` | Relic Chunky v3 (`FOLD` / `DATA`) binary container parser |
-| `crates/poz2-rgd` | Relic Game Data (`AEGD`) attribute tree decoder with Bob Jenkins `lookup2` key hashing & dictionary |
-| `crates/poz2-map` | Scenario `.info` + `.sgb` terrain heightfield, impassability grid, and capture-point loader |
-| `crates/poz2-sim` | Deterministic 8 Hz headless RTS simulation, fog-of-war observation API, and pluggable no-cheat AI controller trait |
-| `crates/poz2-cli` | `poz2` CLI for inspecting installs, VFS, SGA archives, RGD stats, maps, and headless sim benchmarks |
-| `crates/poz2-render` | Native Linux + Windows **Bevy 3D** client rendering real `.sgb` heightfields, map textures, capture points, RTS camera, and live no-cheat AI skirmishes |
-| `crates/poz2-version` | Build stamp (`v0.65.0 (abc1234)`: workspace version + git commit), the lobby's same-build check, and Ed25519 release signing |
-| `crates/poz2-net` | Lockstep session server (`poz2-server`), lobby protocol and the signed host-release offer |
-| `crates/poz2-web` | `poz2-web`: optional self-hosted bug-report site and update host |
-| `crates/poz2-replay`, `crates/poz2-art` | Retail `.rec` replay parser; texture and model decoding |
+| **Singleplayer** | No campaigns, no Theater of War, no Ardennes Assault |
+| **Retail online play** | No crossplay with Relic's or Steam's servers: POZ2 players only meet POZ2 players |
+| **Retail replays** | No playback of `.rec` files; the `poz2` command-line tool can only read what is in them |
+| **Retail mods & scripts** | No SCAR scripting, so retail game modes and win-condition mods do not run |
+| **Custom factions** | Mod packs can describe them, but no lobby entry or build menu lets you play them yet, and no building trains a mod's new squads |
+| **Looks** | Visuals, animations and shaders are still behind the retail Essence Engine and being worked on |
+| **Playtesting** | Testing by real players in 1v1 to 4v4 matches is still under way. Expect bugs and balance issues, and please [report them](https://github.com/platoon-of-zeroes-2/poz2/issues) |
 
 ## Quick Start
 
@@ -82,6 +62,51 @@ cargo run -p poz2-cli -- sim-bench "2p_coh2_resistance" --ticks 4800
 cargo run -p poz2-cli -- stats --unit grenadier
 cargo run -p poz2-cli -- stats --markdown
 ```
+
+## Screenshots (`v0.85.0` Open Beta)
+
+| Live Skirmish & HUD | Custom Match Lobby |
+| --- | --- |
+| ![Live Skirmish & HUD](docs/screenshots/gameplay-hud.jpg) | ![Custom Match Lobby](docs/screenshots/lobby.jpg) |
+
+| Battlefield, Buildings & Terrain | Unit Models Close-Up |
+| --- | --- |
+| ![Battlefield, Buildings & Terrain](docs/screenshots/battlefield-houses.jpg) | ![Unit Models Close-Up](docs/screenshots/units-closeup.jpg) |
+
+*(Captured live in `poz2-client` on Linux using assets loaded from a local Steam copy of Company of Heroes 2.)*
+
+## What's New & Standout Features
+
+- **Native Linux ↔ Windows Crossplay** — True 64-bit native Linux and Windows builds using Bevy / wgpu (Vulkan & DX12) with bit-identical deterministic 8 Hz lockstep multiplayer.
+- **Disconnect & Rejoin Live Matches** — Drop out or crash mid-game and seamlessly catch back up into the live match without breaking the lobby.
+- **AI Copilot (`F11`)** — Hand off or take back control of your army at any moment mid-match, or let the AI take over for a disconnected teammate.
+- **YouTube-Style Scrubbable Replays + Resume From Replay** — Jump forward and backward freely through `.pz2rec` replays, or pause at any moment and **Resume Playing** from that exact tick against AI or friends.
+- **Confidential Team Pick & Optional Co-op Rules** — Pick start positions privately with your teammates, optionally enable taxed Resource Transfers, Unit Transfers, Orders-While-Paused, or Walk-in Trenches.
+- **No-Cheat 20-Level Tactical AI** — Zero resource hacks or maphacks; observes strictly through Fog of War and issues the same orders as a human player across 1v1–4v4.
+- **Zero-Port-Forward P2P & Lightweight Dedicated Server** — Host directly or run `poz2-server` anywhere, with Ed25519-signed auto-updates and full remappable hotkeys.
+
+## Goals
+
+1. **Use your own Steam installation** — POZ2 reads game data (`RelicCoH2.module`, SGA v7 archives, RGD attributes, SGB maps, textures, audio) directly from a legitimate local copy of *Company of Heroes 2*. **No copyrighted Relic assets, binaries, or code are included in this repository.**
+2. **Native Linux & Windows** — First-class cross-platform Rust architecture (`wgpu` / Vulkan / DX12 planned for the 3D client, cross-platform Steam library discovery, normalized VFS).
+3. **Deterministic 8 Hz Headless Simulation** — Clean separation between the tactical RTS simulation (`poz2-sim`) and the renderer so matches can run lockstep in multiplayer, replay deterministically, and execute at 1000x+ speed headless for AI evaluation and training.
+4. **No-Cheat Challenging AI (+ AI Model Commander)** — Zero hidden resource multipliers or maphacks. Every AI controller observes the battlefield strictly through fog-of-war snapshots and issues the exact same commands as a human player, supporting both a fast tactical micro engine and pluggable external AI models (local LLMs or trained neural/RL policies).
+
+## Workspace Layout
+
+| Crate | Purpose |
+| --- | --- |
+| `crates/poz2-vfs` | Cross-platform Steam discovery, `RelicCoH2.module` parser, SGA v7 archive reader (zlib + CRC32), Virtual File System |
+| `crates/poz2-chunky` | Relic Chunky v3 (`FOLD` / `DATA`) binary container parser |
+| `crates/poz2-rgd` | Relic Game Data (`AEGD`) attribute tree decoder with Bob Jenkins `lookup2` key hashing & dictionary |
+| `crates/poz2-map` | Scenario `.info` + `.sgb` terrain heightfield, impassability grid, and capture-point loader |
+| `crates/poz2-sim` | Deterministic 8 Hz headless RTS simulation, fog-of-war observation API, and pluggable no-cheat AI controller trait |
+| `crates/poz2-cli` | `poz2` CLI for inspecting installs, VFS, SGA archives, RGD stats, maps, and headless sim benchmarks |
+| `crates/poz2-render` | Native Linux + Windows **Bevy 3D** client rendering real `.sgb` heightfields, map textures, capture points, RTS camera, and live no-cheat AI skirmishes |
+| `crates/poz2-version` | Build stamp (`v0.65.0 (abc1234)`: workspace version + git commit), the lobby's same-build check, and Ed25519 release signing |
+| `crates/poz2-net` | Lockstep session server (`poz2-server`), lobby protocol and the signed host-release offer |
+| `crates/poz2-web` | `poz2-web`: optional self-hosted bug-report site and update host |
+| `crates/poz2-replay`, `crates/poz2-art` | Retail `.rec` replay parser; texture and model decoding |
 
 ## Friend Bundles (Windows & Linux, Milestone 54)
 
@@ -165,8 +190,9 @@ double-click (no arguments, no terminal) opens the main menu; `poz2-client` run
 from a terminal without flags still starts the quick skirmish.
 
 **Mods.** Native mod packs are folders of TOML or JSON: balance changes, new squads and
-custom factions, without touching the engine or the game's files. The engine layer is in;
-switching packs on from the menu comes later. Guide: [docs/modding.md](docs/modding.md),
+custom factions, without touching the engine or the game's files. Turn them on under
+**Mods** in the lobby, for skirmish and LAN matches. New squads and custom factions load but
+cannot be picked in a match yet. Guide: [docs/modding.md](docs/modding.md),
 example: [mods/examples/sample-balance-mod](mods/examples/sample-balance-mod).
 
 ## Versions (Milestone 65)
@@ -193,21 +219,20 @@ which build it is:
   (version, commit, OS, map, faction and a short template). No player names, addresses,
   tokens or file paths go into the link.
 
-## Legal / Clean-Room Policy
+## Legal
 
-Platoon of Zeroes 2 is a clean-room open-source engine compatible with Company of Heroes
-2. It contains zero copyrighted game assets, requires a legally owned Steam copy of the
-game, and is not affiliated with or endorsed by Relic Entertainment or SEGA. *Company of
-Heroes* is a trademark of its owners, used here only to say what the engine is
-compatible with.
-
+Platoon of Zeroes 2 is a from-scratch open-source engine reimplementation, like OpenMW,
+OpenXcom or ScummVM. It contains zero Relic source code and zero Relic assets, reads the
+copy of *Company of Heroes 2* that you legally own at runtime, and is not affiliated with or
+endorsed by Relic Entertainment or SEGA. *Company of Heroes* is a trademark of its owners,
+used here only to say what the engine is compatible with.
 
 - `scripts/public-hygiene-check.sh` fails if any tracked file is a Relic game file
   (`.sga`, `.rgd`, `.sgb`, `.ucs`, ...) or names a private host, user or home folder; the
   release workflow runs it first.
 - POZ2 does **not** ship any copyrighted assets, shaders, audio, scripts, or executables from *Company of Heroes 2*.
 - POZ2 does **not** bypass Steam DRM or crack the original game; you must own a legitimate installation of *Company of Heroes 2* to provide game data.
-- All engine code is original Rust written cleanly from documented data format layouts and observable gameplay mechanics.
+- All engine code is original Rust, written from documented data format layouts and observable gameplay mechanics.
 
 ## License
 

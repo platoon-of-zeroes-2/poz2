@@ -97,6 +97,7 @@ fn hello(name: &str, token: Option<u64>, resume: Option<ResumePoint>) -> NetMsg 
         resume,
         spectator: false,
         client_version: String::new(),
+        stats_hash: String::new(),
     }
 }
 
@@ -607,6 +608,7 @@ fn start_picks_stay_secret_through_leaving_joining_and_faction_changes() {
         resume: None,
         spectator: true,
         client_version,
+        stats_hash: String::new(),
     });
     bench.send(1, NetMsg::ClaimStartSpot { spot_index: 1 });
     assert_eq!(bench.picks_seen(50), None);
@@ -668,11 +670,12 @@ fn lan_lobby(seats: u8) -> MatchLobbyConfig {
                 ready: false,
                 ai_level: 10,
                 client_version: String::new(),
+                ai_persona: String::new(),
             })
             .collect(),
         started: false,
         rules: poz2_sim::MatchRules::default(),
-        host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(),
+        host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(), stats_hash: String::new(),
     }
 }
 
@@ -1090,6 +1093,7 @@ fn a_lan_host_survives_garbage_and_a_client_that_never_reads() {
         rejoin_token: None,
         preferred_slot: None,
         client_version: poz2_version::wire_version(),
+        stats_hash: String::new(),
         active_mods: Vec::new(),
         mod_set_hash: String::new(),
     });

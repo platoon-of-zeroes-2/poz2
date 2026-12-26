@@ -10,9 +10,11 @@
 //! whole load order. Both ignore what cannot change a match: where the pack is installed,
 //! the order the manifest lists its files in, TOML versus JSON for the manifest, comments
 //! in the manifest, Windows line ends and a byte order mark. They cover everything else,
-//! and the simulation parses exactly the text that was hashed.
+//! and the simulation parses exactly the override text that was hashed.
 //!
-//! Files in the folder that the manifest does not list are neither read nor hashed.
+//! The pack's scenario scripts ([`SCENARIO_DIR`]) are hashed too, though no manifest lists
+//! them: a match finds them by itself. A broken script is hashed as it stands and reported by
+//! [`crate::ScenarioFile::load_pack`]. No other file the manifest does not list is read or hashed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -21,6 +23,8 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+use crate::scenario_manifest::SCENARIO_DIR;
 
 /// Manifest format this build reads. A manifest states it as `format = 1`.
 pub const MANIFEST_FORMAT: u32 = 1;
@@ -35,6 +39,9 @@ const SCAN_DEPTH: usize = 2;
 
 const PACK_HASH_TAG: &[u8] = b"poz2-mod-pack-v1";
 const SET_HASH_TAG: &[u8] = b"poz2-mod-set-v1";
+/// Stands between the override files and the scenario scripts. It is no file path, so no
+/// override file can pass for it, and a pack without scripts hashes as it always did.
+const SCRIPTS_HASH_TAG: &[u8] = b"poz2-mod-scripts-v1";
 
 /// Why a mod pack or a load order was refused. The text names the file and the field.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -264,7 +271,8 @@ pub struct NativeModPack {
     pub root: PathBuf,
     /// Override files, sorted by path.
     pub files: Vec<ModOverrideFile>,
-    /// SHA-256 of the manifest and the override files, 64 lower-case hex digits.
+    /// SHA-256 of the manifest, the override files and the scenario scripts, 64 lower-case hex
+    /// digits.
     pub content_hash: String,
 }
 
@@ -314,25 +322,14 @@ impl NativeModPack {
 
         let mut files = Vec::with_capacity(manifest.overrides.len());
         for (i, rel) in manifest.overrides.iter().enumerate() {
-            let file = root.join(rel);
-            // A link may not lead out of the pack: a peer's copy would hold other content.
-            let inside = file
-                .canonicalize()
-                .and_then(|f| Ok(f.starts_with(root.canonicalize()?)));
-            let problem = match inside {
-                Ok(true) => None,
-                Ok(false) => Some(format!("'{rel}' leads outside the mod folder")),
-                Err(e) => Some(format!("cannot open '{rel}': {e}")),
-            };
-            if let Some(message) = problem {
-                return Err(invalid(&path, &format!("overrides[{i}]"), message));
-            }
+            check_inside(root, rel)
+                .map_err(|message| invalid(&path, &format!("overrides[{i}]"), message))?;
             files.push(ModOverrideFile {
                 path: rel.clone(),
-                text: read_text(&file)?,
+                text: read_text(&root.join(rel))?,
             });
         }
-        let content_hash = content_hash(&manifest, &files);
+        let content_hash = content_hash(&manifest, &files, &read_scripts(root)?);
         Ok(Self {
             manifest,
             root: root.to_path_buf(),
@@ -539,19 +536,79 @@ pub fn lobby_set_hash(mods: &[AppliedMod]) -> String {
     }
 }
 
-fn content_hash(manifest: &ModPackManifest, files: &[ModOverrideFile]) -> String {
-    let mut sorted: Vec<&ModOverrideFile> = files.iter().collect();
-    sorted.sort_by(|a, b| a.path.cmp(&b.path));
+/// The scenario scripts of the pack in `root`: the files [`crate::ScenarioFile::load_pack`]
+/// looks at, read as text and not parsed. One that cannot be read refuses the pack, since its
+/// hash would hide a difference.
+fn read_scripts(root: &Path) -> Result<Vec<ModOverrideFile>, ModManifestError> {
+    let dir = root.join(SCENARIO_DIR);
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let fail = |e: std::io::Error| ModManifestError::Read {
+        path: dir.clone(),
+        message: format!("cannot list the folder: {e}"),
+    };
+    let mut scripts = Vec::new();
+    for entry in std::fs::read_dir(&dir).map_err(fail)? {
+        let file = entry.map_err(fail)?.path();
+        let is_script = file.extension().is_some_and(|ext| ext == "toml" || ext == "json");
+        let Some(name) = file.file_name().filter(|_| is_script && file.is_file()) else {
+            continue;
+        };
+        // One spelling on every system: '/' between the folder and the name. The case stays,
+        // because scripts are asked in the order of their names.
+        let rel = format!("{SCENARIO_DIR}/{}", name.to_string_lossy());
+        check_inside(root, &rel).map_err(|message| ModManifestError::Read {
+            path: file.clone(),
+            message,
+        })?;
+        scripts.push(ModOverrideFile {
+            path: rel,
+            text: read_text(&file)?,
+        });
+    }
+    Ok(scripts)
+}
+
+/// A link may not lead out of the pack: a peer's copy would hold other content.
+fn check_inside(root: &Path, rel: &str) -> Result<(), String> {
+    let inside = root
+        .join(rel)
+        .canonicalize()
+        .and_then(|f| Ok(f.starts_with(root.canonicalize()?)));
+    match inside {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(format!("'{rel}' leads outside the mod folder")),
+        Err(e) => Err(format!("cannot open '{rel}': {e}")),
+    }
+}
+
+fn content_hash(
+    manifest: &ModPackManifest,
+    files: &[ModOverrideFile],
+    scripts: &[ModOverrideFile],
+) -> String {
     let mut hasher = Sha256::new();
     hash_part(&mut hasher, PACK_HASH_TAG);
     // The validated manifest in one fixed spelling: struct field order, sorted lists.
     let canonical = serde_json::to_vec(manifest).expect("a manifest is plain strings");
     hash_part(&mut hasher, &canonical);
-    for file in sorted {
-        hash_part(&mut hasher, file.path.as_bytes());
-        hash_part(&mut hasher, file.text.as_bytes());
+    hash_files(&mut hasher, files);
+    if !scripts.is_empty() {
+        hash_part(&mut hasher, SCRIPTS_HASH_TAG);
+        hash_files(&mut hasher, scripts);
     }
     hex(&hasher.finalize())
+}
+
+/// Path and text of each file, in path order.
+fn hash_files(hasher: &mut Sha256, files: &[ModOverrideFile]) {
+    let mut sorted: Vec<&ModOverrideFile> = files.iter().collect();
+    sorted.sort_by(|a, b| a.path.cmp(&b.path));
+    for file in sorted {
+        hash_part(hasher, file.path.as_bytes());
+        hash_part(hasher, file.text.as_bytes());
+    }
 }
 
 /// Length first, so no two different lists of parts feed the hasher the same bytes.
@@ -811,6 +868,58 @@ mod tests {
         assert_eq!(all.iter().collect::<BTreeSet<_>>().len(), all.len());
     }
 
+    /// BUG-726: two players whose scenario scripts differ must not pass for the same mods.
+    #[test]
+    fn the_hashes_cover_the_scenario_scripts() {
+        let tmp = TempDir::new();
+        let hash = |scripts: &[(&str, &str)]| {
+            let _ = std::fs::remove_dir_all(tmp.0.join("m"));
+            simple(&tmp, "m", "m", "1.0.0", "");
+            for (name, text) in scripts {
+                tmp.write(&format!("m/{name}"), text);
+            }
+            let pack = tmp.load("m").unwrap();
+            (pack.content_hash.clone(), mod_set_hash([&pack.identity()]))
+        };
+        let (a, b) = (("scenarios/a.toml", "tick = 8\nteam = 0\n"), ("scenarios/b.json", "{\n}\n"));
+        let both = hash(&[a, b]);
+        let differ = [
+            both.clone(),
+            hash(&[]),
+            hash(&[a]),
+            // One byte of one script.
+            hash(&[("scenarios/a.toml", "tick = 9\nteam = 0\n"), b]),
+            hash(&[a, ("scenarios/b.json", "{\n }\n")]),
+            // Another name, which may change the script that runs, and texts that change places.
+            hash(&[("scenarios/c.toml", a.1), b]),
+            hash(&[("scenarios/a.toml", b.1), ("scenarios/b.json", a.1)]),
+        ];
+        for part in [|h: &(String, String)| h.0.clone(), |h: &(String, String)| h.1.clone()] {
+            assert_eq!(differ.iter().map(part).collect::<BTreeSet<_>>().len(), differ.len());
+        }
+
+        // Windows line ends, a byte order mark, the order the files were written in, and files
+        // that are no scripts change nothing.
+        let same = [
+            ("scenarios/b.json", "\u{feff}{\r\n}\r\n"),
+            ("scenarios/a.toml", "tick = 8\r\nteam = 0\r\n"),
+            ("scenarios/README.md", "not a script"),
+            ("scenarios/old/a.toml", "not looked at"),
+        ];
+        assert_eq!(hash(&same), both);
+        assert_eq!(hash(&[("scenarios/README.md", "no scripts")]), hash(&[]));
+
+        // What the script finder looks at is what is hashed.
+        hash(&same);
+        let (found, broken) = crate::ScenarioFile::load_pack(&tmp.0.join("m"));
+        assert_eq!(found.len() + broken.len(), read_scripts(&tmp.0.join("m")).unwrap().len());
+
+        // A script no hash can cover refuses the pack.
+        std::fs::write(tmp.0.join("m/scenarios/a.toml"), [0xff, 0xfe]).unwrap();
+        let error = tmp.load("m").unwrap_err().to_string();
+        assert!(error.contains("a.toml") && error.contains("UTF-8"), "{error}");
+    }
+
     #[test]
     fn malformed_manifests_say_what_is_wrong() {
         let tmp = TempDir::new();
@@ -917,6 +1026,12 @@ mod tests {
         );
         std::os::unix::fs::symlink(tmp.0.join("secret.toml"), tmp.0.join("m/a.toml")).unwrap();
         let error = tmp.load("m").unwrap_err().to_string();
+        assert!(error.contains("outside the mod folder"), "{error}");
+
+        simple(&tmp, "s", "s", "1.0.0", "");
+        std::fs::create_dir(tmp.0.join("s/scenarios")).unwrap();
+        std::os::unix::fs::symlink(tmp.0.join("secret.toml"), tmp.0.join("s/scenarios/a.toml")).unwrap();
+        let error = tmp.load("s").unwrap_err().to_string();
         assert!(error.contains("outside the mod folder"), "{error}");
     }
 

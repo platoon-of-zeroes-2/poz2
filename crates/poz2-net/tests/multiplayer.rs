@@ -120,6 +120,7 @@ fn slot(player_id: u8, team: u8, faction: &str, controller: SlotController) -> L
         ready: false,
         ai_level: poz2_net::default_ai_level(),
         client_version: String::new(),
+        ai_persona: String::new(),
     }
 }
 
@@ -138,7 +139,7 @@ fn lan_lobby() -> MatchLobbyConfig {
         ],
         started: false,
         rules: poz2_sim::MatchRules::default(),
-        host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(),
+        host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(), stats_hash: String::new(),
     }
 }
 

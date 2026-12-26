@@ -312,6 +312,7 @@ pub mod mod_overrides;
 pub mod pathing;
 pub mod protocol;
 pub mod stats;
+pub mod stats_hash;
 pub mod tactical_lab;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
