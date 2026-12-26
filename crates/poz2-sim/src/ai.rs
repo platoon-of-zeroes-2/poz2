@@ -5,6 +5,7 @@ use serde::Deserialize;
 
 use crate::ai_team_lanes::LanePlan;
 use crate::ai_objectives::Wishes;
+use crate::ai_personas::AiPersona;
 use crate::ai_tactics::{
     AiLevel, AiSkill, CounterNeeds, DANGER_HIGH, EnemyIntel, InfluenceMap, PushPhase, PushPlan,
     ThreatKind, cutoff_points, cutoff_points_severing, push_eligible, reconnect_points, role_power,
@@ -116,6 +117,8 @@ pub struct TacticalAiController {
     pub(crate) m85: crate::ai_objectives::AiM85,
     /// Milestone 86: the rule book of the level, and what its rules remember.
     pub m86: crate::ai_ladder::AiM86,
+    /// The general this AI plays as. `None` is the Standard AI.
+    persona: Option<&'static AiPersona>,
 }
 
 /// The Milestone 45 name for the tactical AI: one controller, levels 1 to 20.
@@ -206,6 +209,7 @@ impl TacticalAiController {
             strategy_seed: None,
             m85: crate::ai_objectives::AiM85::default(),
             m86: crate::ai_ladder::AiM86::default(),
+            persona: None,
         }
     }
 
@@ -239,6 +243,34 @@ impl TacticalAiController {
             .map(|tuning| ai_elite::EliteBrain::new(tuning, self.strategy_seed));
         self.m86.rules = crate::ai_ladder::RuleSet::for_level(self.level.get());
         self.m86.level = self.level.get();
+        self.persona_tuning();
+    }
+
+    /// Play as `persona` (builder form): its commander, one of its build orders by match seed
+    /// and seat, and its bias in the field. Level, income and sight stay as they are.
+    pub fn with_persona(mut self, persona: &'static AiPersona, seed: u64, player: u8) -> Self {
+        self.aggression = persona.aggression(self.aggression);
+        self.directive.aggression = self.aggression;
+        self.m86.commander = Some(persona.commander);
+        self.m86.strategy = persona.pick_build(seed, player);
+        self.persona = Some(persona);
+        self.persona_tuning();
+        self
+    }
+
+    /// The general this AI plays as (`None`: Standard AI).
+    pub fn persona(&self) -> Option<&'static AiPersona> {
+        self.persona
+    }
+
+    fn persona_tuning(&mut self) {
+        if let (Some(p), Some(elite)) = (self.persona, self.elite.as_mut())
+            && let Some(rank) = ai_elite::EliteTuning::for_level(self.level.get())
+        {
+            elite.tuning.raiders = rank.raiders + p.extra_flankers();
+            // One round each side of the gun: there is no third side to send a squad to.
+            elite.tuning.flankers = (rank.flankers + p.extra_flankers()).min(2);
+        }
     }
 
     pub fn level(&self) -> AiLevel {
@@ -765,6 +797,9 @@ impl PlayerController for TacticalAiController {
                         >= 5,
                 no_carrier,
             };
+            if let Some(p) = self.persona.filter(|p| obs.faction == Some(p.faction)) {
+                plan.matchup.extend(p.wishes(|role| count_with_queue(obs, role)));
+            }
             plan.matchup
                 .retain(|m| !(no_carrier && m.0 == SquadRole::ScoutVehicle));
             let flak = self.prepare_for_rivals(bank, army, &mut plan);
@@ -2527,6 +2562,7 @@ impl TacticalAiController {
         let cap = self
             .elite_field_caps()
             .map_or(if self.skill.full_influence { 3 } else { 2 }, |c| c.1);
+        let cap = self.persona.map_or(cap, |p| p.field_cap(cap));
         let garrisoned = obs.own_squads.iter().filter(|s| s.garrisoned).count();
         if self.skill.garrisons
             && garrisoned < cap
@@ -2603,6 +2639,7 @@ impl TacticalAiController {
             self.m80.m82 = m82;
             // BUG-304 (M71): mines on the roads the enemy uses, out of his sight.
             let cap = self.elite_field_caps().map_or(3, |c| c.0);
+            let cap = self.persona.map_or(cap, |p| p.field_cap(cap));
             if let Some(cmd) = self.m71.lay(obs, &self.lanes, cap, |s| free(s, reserved)) {
                 reserved.extend(cmd.squad_id());
                 cmds.push(cmd);
@@ -2892,7 +2929,8 @@ impl TacticalAiController {
             .iter()
             .map(|s| role_power(s.role) * s.hp_ratio)
             .sum();
-        if power < defense * PUSH_ODDS * self.elite_push_caution() + 1.0 {
+        let caution = self.elite_push_caution() * self.persona.map_or(1.0, |p| p.push_caution());
+        if power < defense * PUSH_ODDS * caution + 1.0 {
             return None;
         }
         // Staging spot: short of the target on our side, nudged out of remembered fire.
@@ -4623,7 +4661,8 @@ pub struct AiBuildStep {
     pub action: AiBuildAction,
 }
 
-/// A named player's opening for one faction, learned from retail replays.
+/// An opening for one faction, learned from retail replays and credited to one of the
+/// curated generals ([`crate::ai_personas`]); the recorded player's name is never kept.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AiArchetype {
     pub id: String,
@@ -5268,11 +5307,8 @@ pub fn parse_replay_archetypes(bytes: &[u8]) -> Result<Vec<AiArchetype>, String>
         } else {
             raw.id
         };
-        let player_name = if raw.player_name.is_empty() {
-            id.clone()
-        } else {
-            raw.player_name
-        };
+        // The file names the community player it was learned from. Nobody sees that name.
+        let player_name = crate::ai_personas::from_legacy_id(&id, faction).name.to_string();
         let commander = raw.commander.and_then(|c| c.server_id).filter(|id| {
             crate::RetailCommander::by_server_id(*id).is_some_and(|c| c.faction == faction)
         });
@@ -5308,8 +5344,6 @@ struct RawProfiles {
 struct RawArchetype {
     #[serde(default)]
     id: String,
-    #[serde(default)]
-    player_name: String,
     #[serde(default)]
     faction: String,
     #[serde(default)]
@@ -5784,7 +5818,7 @@ mod tests {
         let brief = r#"{
             "archetypes": [{
                 "id": "brief-soviet",
-                "player_name": "Gen. McBangBang",
+                "player_name": "Some Handle",
                 "faction": "soviet",
                 "games": 9,
                 "opening": [
@@ -5795,6 +5829,13 @@ mod tests {
         }"#;
         let parsed = parse_replay_archetypes(brief.as_bytes()).unwrap();
         assert_eq!(parsed.len(), 1);
+        assert!(
+            crate::ai_personas::personas_for(Faction::Soviet)
+                .iter()
+                .any(|p| p.name == parsed[0].player_name),
+            "a recorded handle is replaced by a general: {}",
+            parsed[0].player_name
+        );
         assert_eq!(
             parsed[0].steps[0].action,
             AiBuildAction::Build(BuildingKind::Barracks)
@@ -5833,22 +5874,34 @@ mod tests {
                 "missing {faction:?}"
             );
         }
-        let mcbang = loaded
-            .iter()
-            .find(|arch| arch.id == "gen_mcbangbang__soviet__0")
-            .expect("Gen. McBangBang soviet opening");
-        let actions: Vec<_> = mcbang.steps.iter().map(|step| step.action).collect();
-        assert!(actions.contains(&AiBuildAction::Build(BuildingKind::Barracks)));
-        assert!(actions.contains(&AiBuildAction::Train(SquadRole::Sniper)));
-        assert!(actions.contains(&AiBuildAction::Train(SquadRole::ScoutVehicle)));
-        assert!(actions.contains(&AiBuildAction::Train(SquadRole::EliteInfantry)));
-        assert!(actions.contains(&AiBuildAction::Upgrade(SquadUpgrade::Ptrs)));
-        assert!(actions.contains(&AiBuildAction::Build(BuildingKind::MotorPool)));
-        assert!(actions.contains(&AiBuildAction::TrainVariant(UnitVariant::T70)));
+        for arch in &loaded {
+            assert!(
+                crate::ai_personas::personas_for(arch.faction)
+                    .iter()
+                    .any(|p| p.name == arch.player_name),
+                "an opening is credited to a general"
+            );
+            assert!(
+                arch.steps
+                    .iter()
+                    .all(|step| step.action != AiBuildAction::Build(BuildingKind::Hq))
+            );
+        }
+        // Somewhere in the pack a Soviet opening still reads whole, tiers to T-70.
+        let whole = [
+            AiBuildAction::Build(BuildingKind::Barracks),
+            AiBuildAction::Train(SquadRole::Sniper),
+            AiBuildAction::Train(SquadRole::ScoutVehicle),
+            AiBuildAction::Train(SquadRole::EliteInfantry),
+            AiBuildAction::Upgrade(SquadUpgrade::Ptrs),
+            AiBuildAction::Build(BuildingKind::MotorPool),
+            AiBuildAction::TrainVariant(UnitVariant::T70),
+        ];
         assert!(
-            actions
+            loaded
                 .iter()
-                .all(|action| !matches!(action, AiBuildAction::Build(BuildingKind::Hq)))
+                .filter(|arch| arch.faction == Faction::Soviet)
+                .any(|arch| whole.iter().all(|a| arch.steps.iter().any(|s| s.action == *a)))
         );
     }
 

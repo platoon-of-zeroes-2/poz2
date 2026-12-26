@@ -11,6 +11,8 @@ use poz2_vfs::Vfs;
 
 use crate::SimResource;
 use crate::net_status::LobbyChime;
+use crate::spatial_audio::Bearing;
+use crate::voice_alerts::{self, AlertQueue, HullWatch};
 use crate::camera::{
     DEFAULT_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE, MIN_CAMERA_DISTANCE, RtsCamera,
 };
@@ -142,10 +144,12 @@ pub(crate) enum AnnouncerCue {
     Enemy200,
     Enemy100,
     Enemy50,
+    Enemy25,
     Friendly300,
     Friendly200,
     Friendly100,
     Friendly50,
+    Friendly25,
     Victory,
     Defeat,
     HqUnderAttack,
@@ -156,7 +160,6 @@ pub(crate) enum AnnouncerCue {
     Intel(Faction, IntelLine),
 }
 
-const VP_TIERS: [i32; 4] = [300, 200, 100, 50];
 const ANNOUNCER_COOLDOWN: f32 = 3.5;
 const CHATTER_COOLDOWN: f32 = 9.0;
 
@@ -1214,6 +1217,8 @@ fn load_new_faction_audio(vfs: &Vfs, all_smf: &[String], pools: &mut RawAudioPoo
 
 #[derive(Resource)]
 pub struct AudioBank {
+    /// No retail speech is loaded: alerts ring [`voice_alerts::warning_tone`] instead.
+    speechless: bool,
     music_ambient: Vec<Handle<AudioSource>>,
     music_combat: Vec<Handle<AudioSource>>,
     rifle: Vec<Handle<AudioSource>>,
@@ -1353,7 +1358,13 @@ impl AudioBank {
             std::mem::take(raws).into_iter().map(|clip| assets.add(AudioSource { bytes: shared.bytes_of(clip) })).collect()
         };
         let p = &mut pre.pools;
+        // Without an install nobody speaks and nothing rings: a made-up tone still warns.
+        let speechless = p.m38.clips.is_empty() && p.m31.clip_count() == 0;
+        if speechless {
+            p.m31.alert_chime = vec![voice_alerts::warning_tone()];
+        }
         let bank = Self {
+            speechless,
             music_ambient: up(&mut p.music_ambient),
             music_combat: up(&mut p.music_combat),
             rifle: up(&mut p.rifle),
@@ -1574,6 +1585,9 @@ pub struct AudioDirector {
     engine_sputter_count: u32,
     /// Voice-trigger gates, click spam, explosion and foley state (M38).
     m38: M38State,
+    /// Alerts waiting for their turn, and the own hulls close to breaking up.
+    alerts: AlertQueue,
+    hulls: HullWatch,
     /// Air, artillery, destruction, foley and ambience state (M38b).
     scape: ScapeState,
 }
@@ -1633,6 +1647,8 @@ impl Default for AudioDirector {
             engine_sputter_cd: 0.0,
             engine_sputter_count: 0,
             m38: M38State::default(),
+            alerts: AlertQueue::default(),
+            hulls: HullWatch::default(),
             scape: ScapeState::default(),
         }
     }
@@ -1885,12 +1901,12 @@ pub(crate) struct CameraEar {
     pub zoom: f32,
 }
 
-/// A positional sound's gain from its [`SoundRange`] and its pan, -1 (left ear) to
-/// 1 (right ear).
+/// A positional sound's gain from its [`SoundRange`], and where it is heard from: its pan,
+/// -1 (left ear) to 1 (right ear), and its place on the map.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Spot {
     pub gain: f32,
-    pub pan: f32,
+    pub pan: Bearing,
 }
 
 impl CameraEar {
@@ -1941,6 +1957,11 @@ impl CameraEar {
         (l.x / l.length().max(width)).clamp(-1.0, 1.0)
     }
 
+    /// Whether `(x, z)` lies outside what a 16:9 screen shows round the focus.
+    pub(crate) fn off_screen(self, x: f32, z: f32) -> bool {
+        voice_alerts::off_screen(self.local(x, z), self.zoom)
+    }
+
     /// The zoom factor engines share with small arms.
     pub(crate) fn engine_zoom(self) -> f32 {
         zoom_presence(self.zoom)
@@ -1959,8 +1980,13 @@ impl CameraEar {
     pub(crate) fn locate(self, range: SoundRange, x: f32, z: f32) -> Spot {
         Spot {
             gain: self.gain(range, x, z),
-            pan: self.pan(x, z),
+            pan: self.bearing(x, z),
         }
+    }
+
+    /// The pan of `(x, z)` together with the place itself.
+    pub(crate) fn bearing(self, x: f32, z: f32) -> Bearing {
+        Bearing { pan: self.pan(x, z), at: Some(Vec2::new(x, z)) }
     }
 }
 
@@ -1981,6 +2007,9 @@ pub struct GameAudioListener;
 pub struct SpatialEmitter {
     pub gain: f32,
     pub pan: f32,
+    /// Where on the map it sounds, when it has a place: the pan then follows the camera
+    /// and distance muffles it (`spatial_audio.rs`).
+    pub at: Option<Vec2>,
 }
 
 /// The listener's two ear positions.
@@ -2034,7 +2063,7 @@ pub(crate) fn spatial_compensation(pan: f32) -> f32 {
 fn spatial_bundle(
     handle: Handle<AudioSource>,
     gain: f32,
-    pan: f32,
+    Bearing { pan, at }: Bearing,
     settings: PlaybackSettings,
 ) -> impl Bundle {
     let gain = gain.clamp(0.01, 1.0);
@@ -2052,7 +2081,7 @@ fn spatial_bundle(
             .with_spatial_scale(SpatialScale::new(1.0)),
         Transform::from_translation(pos),
         GlobalTransform::from_translation(pos),
-        SpatialEmitter { gain, pan },
+        SpatialEmitter { gain, pan, at },
     )
 }
 
@@ -2069,12 +2098,17 @@ fn ensure_listener(commands: &mut Commands, present: bool) {
 }
 
 /// Play a positional one-shot at `pan` (M47). `volume` already carries the distance.
-fn play_at(commands: &mut Commands, handle: Option<Handle<AudioSource>>, volume: f32, pan: f32) {
+fn play_at(
+    commands: &mut Commands,
+    handle: Option<Handle<AudioSource>>,
+    volume: f32,
+    pan: impl Into<Bearing>,
+) {
     if volume <= 0.01 {
         return;
     }
     if let Some(h) = handle {
-        commands.spawn(spatial_bundle(h, volume, pan, PlaybackSettings::DESPAWN));
+        commands.spawn(spatial_bundle(h, volume, pan.into(), PlaybackSettings::DESPAWN));
     }
 }
 
@@ -2157,7 +2191,7 @@ fn play_timed_once(
     handle: Option<Handle<AudioSource>>,
     volume: f32,
     life: f32,
-    pan: f32,
+    pan: impl Into<Bearing>,
 ) {
     if volume <= 0.01 || life <= 0.05 {
         return;
@@ -2165,7 +2199,7 @@ fn play_timed_once(
     if let Some(h) = handle {
         commands.spawn((
             // `ONCE` (not `DESPAWN`): the `TimedSfx` clock owns the despawn.
-            spatial_bundle(h, volume, pan, PlaybackSettings::ONCE),
+            spatial_bundle(h, volume, pan.into(), PlaybackSettings::ONCE),
             TimedSfx { life },
         ));
     }
@@ -2177,14 +2211,14 @@ fn play_timed(
     handle: Option<Handle<AudioSource>>,
     volume: f32,
     life: f32,
-    pan: f32,
+    pan: impl Into<Bearing>,
 ) {
     if volume <= 0.01 || life <= 0.05 {
         return;
     }
     if let Some(h) = handle {
         commands.spawn((
-            spatial_bundle(h, volume, pan, PlaybackSettings::LOOP),
+            spatial_bundle(h, volume, pan.into(), PlaybackSettings::LOOP),
             TimedSfx { life },
         ));
     }
@@ -2582,12 +2616,52 @@ fn vp_cue(enemy: bool, tier: i32) -> AnnouncerCue {
         (true, 300) => AnnouncerCue::Enemy300,
         (true, 200) => AnnouncerCue::Enemy200,
         (true, 100) => AnnouncerCue::Enemy100,
-        (true, _) => AnnouncerCue::Enemy50,
+        (true, 50) => AnnouncerCue::Enemy50,
+        (true, _) => AnnouncerCue::Enemy25,
         (false, 300) => AnnouncerCue::Friendly300,
         (false, 200) => AnnouncerCue::Friendly200,
         (false, 100) => AnnouncerCue::Friendly100,
-        (false, _) => AnnouncerCue::Friendly50,
+        (false, 50) => AnnouncerCue::Friendly50,
+        (false, _) => AnnouncerCue::Friendly25,
     }
+}
+
+/// Whether `cue` is about something going wrong.
+fn cue_is_warning(cue: AnnouncerCue) -> bool {
+    use AnnouncerCue as A;
+    matches!(
+        cue,
+        A::PointLost
+            | A::SectorLost
+            | A::HqUnderAttack
+            | A::Friendly100
+            | A::Friendly50
+            | A::Friendly25
+            | A::Intel(..)
+    )
+}
+
+/// The intelligence line of a cue about the state of the match. Every army records its own;
+/// all but the Soviet one used to answer a low ticket count with "we lost a point" or "that
+/// ability is ready".
+fn cue_intel(cue: AnnouncerCue) -> Option<IntelLine> {
+    use AnnouncerCue as A;
+    Some(match cue {
+        A::PointLost => IntelLine::PointLost,
+        A::SectorLost => IntelLine::SectorLost,
+        A::HqUnderAttack => IntelLine::HqAttacked,
+        A::Enemy300 => IntelLine::EnemyTickets(300),
+        A::Enemy200 => IntelLine::EnemyTickets(200),
+        A::Enemy100 => IntelLine::EnemyTickets(100),
+        A::Enemy50 => IntelLine::EnemyTickets(50),
+        A::Enemy25 => IntelLine::EnemyTickets(25),
+        A::Friendly300 => IntelLine::OwnTickets(300),
+        A::Friendly200 => IntelLine::OwnTickets(200),
+        A::Friendly100 => IntelLine::OwnTickets(100),
+        A::Friendly50 => IntelLine::OwnTickets(50),
+        A::Friendly25 => IntelLine::OwnTickets(25),
+        _ => return None,
+    })
 }
 
 fn or_pool<'a>(
@@ -2686,7 +2760,7 @@ fn start_hmg_burst(
     impact_pool: &[Handle<AudioSource>],
     key: u32,
     atten: f32,
-    pan: f32,
+    pan: Bearing,
     gate: f32,
     gain_scale: f32,
     with_impact: bool,
@@ -3265,19 +3339,31 @@ fn announcer_pool(
     if let AnnouncerCue::Intel(army, line) = cue {
         return m38_intel_pool(bank, army, line);
     }
+    if let Some(line) = cue_intel(cue) {
+        let own = m38_intel_pool(bank, faction, line);
+        if !own.is_empty() {
+            return own;
+        }
+    }
     let Some(speech) = faction_speech(bank, faction) else {
         return soviet_announcer_pool(bank, cue);
     };
     match cue {
         AnnouncerCue::Victory => &speech.ann_victory,
         AnnouncerCue::Defeat => &speech.ann_defeat,
-        AnnouncerCue::PointLost
-        | AnnouncerCue::SectorLost
-        | AnnouncerCue::HqUnderAttack
+        AnnouncerCue::PointLost | AnnouncerCue::SectorLost => &speech.ann_lost,
+        // An army without the line stays silent: no other line says the same.
+        AnnouncerCue::HqUnderAttack
+        | AnnouncerCue::Enemy300
+        | AnnouncerCue::Enemy200
+        | AnnouncerCue::Enemy100
+        | AnnouncerCue::Enemy50
+        | AnnouncerCue::Enemy25
         | AnnouncerCue::Friendly300
         | AnnouncerCue::Friendly200
         | AnnouncerCue::Friendly100
-        | AnnouncerCue::Friendly50 => &speech.ann_lost,
+        | AnnouncerCue::Friendly50
+        | AnnouncerCue::Friendly25 => &[],
         AnnouncerCue::Conscript
         | AnnouncerCue::Engineer
         | AnnouncerCue::Maxim
@@ -3291,11 +3377,7 @@ fn announcer_pool(
         | AnnouncerCue::Shocks
         | AnnouncerCue::Kv1
         | AnnouncerCue::Is2
-        | AnnouncerCue::AbilityReady
-        | AnnouncerCue::Enemy300
-        | AnnouncerCue::Enemy200
-        | AnnouncerCue::Enemy100
-        | AnnouncerCue::Enemy50 => &speech.ann_ready,
+        | AnnouncerCue::AbilityReady => &speech.ann_ready,
         AnnouncerCue::UnitReady(army, code) => unit_ready_pool(bank, army, code),
         AnnouncerCue::Intel(army, line) => m38_intel_pool(bank, army, line),
     }
@@ -3322,6 +3404,7 @@ fn soviet_announcer_pool(bank: &AudioBank, cue: AnnouncerCue) -> &[Handle<AudioS
         AnnouncerCue::Enemy200 => &bank.ann_enemy_200,
         AnnouncerCue::Enemy100 => &bank.ann_enemy_100,
         AnnouncerCue::Enemy50 => &bank.ann_enemy_50,
+        AnnouncerCue::Enemy25 | AnnouncerCue::Friendly25 => &[],
         AnnouncerCue::Friendly300 => &bank.ann_friendly_300,
         AnnouncerCue::Friendly200 => &bank.ann_friendly_200,
         AnnouncerCue::Friendly100 => &bank.ann_friendly_100,
@@ -3430,6 +3513,8 @@ pub(crate) fn looping_volume(level: f32, master: f32) -> f32 {
 fn note_world_without_playing(director: &mut AudioDirector, sim: &SimResource) {
     if director.last_sim_tick != sim.world.tick {
         note_under_fire_without_playing(director, sim);
+        director.hulls.look(&sim.world, sim.local_player_id);
+        director.alerts.clear();
         // Learn the soundscape's world so unmuting does not replay it.
         let clock = director.clock;
         let _ = observe_soundscape(&mut director.scape, &sim.world, clock);
@@ -3552,10 +3637,12 @@ fn observe_match_announcer(director: &mut AudioDirector, sim: &SimResource, fact
 
     let vp = sim.world.team_vp;
     for (t, &cur) in vp.iter().enumerate() {
-        let prev = director.prev_vp[t];
-        for tier in VP_TIERS {
-            if prev > tier && cur <= tier {
-                enqueue_announcer(director, vp_cue(t != team as usize, tier));
+        if let Some(tier) = voice_alerts::vp_tier_crossed(director.prev_vp[t], cur) {
+            let cue = vp_cue(t != team as usize, tier);
+            if tier <= voice_alerts::VP_URGENT_TIER {
+                enqueue_announcer_front(director, cue);
+            } else {
+                enqueue_announcer(director, cue);
             }
         }
         director.prev_vp[t] = cur;
@@ -3642,8 +3729,14 @@ fn drain_announcer(
     let Some(cue) = director.announcer_queue.pop_front() else {
         return;
     };
-    let handle = director.pick(announcer_pool(bank, faction, cue));
-    play_one_shot(commands, handle, MIX_ANNOUNCER_GAIN);
+    if bank.speechless {
+        // No install: the warning tone stands in for the officer, but not for good news.
+        let handle = cue_is_warning(cue).then(|| director.pick(&bank.m31.alert_chime)).flatten();
+        play_one_shot(commands, handle, MIX_ALERT_CHIME_GAIN);
+    } else {
+        let handle = director.pick(announcer_pool(bank, faction, cue));
+        play_one_shot(commands, handle, MIX_ANNOUNCER_GAIN);
+    }
     director.announcer_cd = ANNOUNCER_COOLDOWN;
 }
 
@@ -3956,8 +4049,8 @@ pub fn update_game_audio(
     // 2. React to newly fired weapon shots (once per sim tick, distance-attenuated!)
     if sim.world.tick != director.last_sim_tick {
         director.last_sim_tick = sim.world.tick;
-        observe_under_fire(&mut commands, &mut director, &bank, &sim);
-        observe_voice_triggers(&mut commands, &mut director, &bank, &sim);
+        observe_under_fire(&mut commands, &mut director, &bank, &sim, ear);
+        observe_voice_triggers(&mut commands, &mut director, &bank, &sim, ear);
         observe_m38_foley(&mut commands, &mut director, &bank, &sim, ear);
         // M38b: planes, smoke, flares, collapses, vehicle deaths, crushing, ice, doors.
         let clock = director.clock;
@@ -4489,26 +4582,27 @@ pub fn update_game_audio(
         }
     }
 
-    // 6. Territory capture chime, and the local faction's announcer when Team 0 loses a point or sector.
+    // 6. Territory capture chime, and the local faction's announcer when the local team loses a point or sector.
     if director.last_point_owners.len() != sim.world.points.len() {
         director.last_point_owners = sim.world.points.iter().map(|p| p.owner_team).collect();
     } else {
         let mut captured = false;
+        let team = local_team(&sim.world, sim.local_player_id);
         for (i, pt) in sim.world.points.iter().enumerate() {
             let prev = director.last_point_owners[i];
             if prev == pt.owner_team {
                 continue;
             }
             director.last_point_owners[i] = pt.owner_team;
-            if pt.owner_team == Some(0) {
+            if pt.owner_team == Some(team) {
                 captured = true;
-            } else if prev == Some(0) {
+            } else if prev == Some(team) {
                 let sector = pt.sector_id;
                 let sector_held = sim
                     .world
                     .points
                     .iter()
-                    .any(|p| p.sector_id == sector && p.owner_team == Some(0));
+                    .any(|p| p.sector_id == sector && p.owner_team == Some(team));
                 if sector_held {
                     enqueue_announcer(&mut director, AnnouncerCue::PointLost);
                 } else {
@@ -4576,11 +4670,14 @@ fn update_suppression_voices(
         if !director.m38.pin_calls.allows(squad.id, pinned, director.clock) {
             continue;
         }
+        // A squad held down where the player is not looking is worth a call too, but only
+        // once it is pinned.
+        let unseen = pinned && ear.off_screen(squad.x, squad.z);
         let atten = ear.gain(SoundRange::Medium, squad.x, squad.z);
-        if atten < 0.18 {
+        if atten < 0.18 && !unseen {
             continue;
         }
-        let mut score = atten;
+        let mut score = if unseen { atten.max(voice_alerts::UNSEEN_PIN_SCORE) } else { atten };
         if pinned {
             score += 0.2;
         }
@@ -6401,8 +6498,9 @@ fn observe_under_fire(
     director: &mut AudioDirector,
     bank: &AudioBank,
     sim: &SimResource,
+    ear: CameraEar,
 ) {
-    let hit = squads_newly_under_fire(
+    let mut hit = squads_newly_under_fire(
         &mut director.under_fire_vitals,
         &sim.world,
         sim.local_player_id,
@@ -6410,7 +6508,9 @@ fn observe_under_fire(
     let now = director.clock;
     let mut next_global = director.under_fire_next_global;
     let mut next_squad = std::mem::take(&mut director.under_fire_next_squad);
-    let admitted = admit_under_fire(&mut next_global, &mut next_squad, &hit, now);
+    let unseen = |id| voice_alerts::squad_unseen(&sim.world, ear, id);
+    let admitted =
+        voice_alerts::admit_unseen_first(&mut next_global, &mut next_squad, &mut hit, unseen, now);
     director.under_fire_next_global = next_global;
     director.under_fire_next_squad = next_squad;
     let Some(id) = admitted else {
@@ -7406,10 +7506,20 @@ pub(crate) enum IntelLine {
     LostAtGun,
     /// `pop_gengen`: "We cannot afford to supply any more troops!"
     Popcap,
+    /// `lsp_gengen`: a strategic point lost.
+    PointLost,
+    /// `lts_gengen`: a whole territory sector lost.
+    SectorLost,
+    /// `hqa_gengen`: the headquarters under attack.
+    HqAttacked,
+    /// `ets_<n>gen`: the enemy is down to `n` victory points.
+    EnemyTickets(u16),
+    /// `fts_<n>gen`: our own side is down to `n` victory points.
+    OwnTickets(u16),
 }
 
 impl IntelLine {
-    pub(crate) const ALL: [Self; 11] = [
+    pub(crate) const ALL: [Self; 24] = [
         Self::LostInfantry,
         Self::LostUnit,
         Self::LostVehicle,
@@ -7421,6 +7531,19 @@ impl IntelLine {
         Self::LostMortar,
         Self::LostAtGun,
         Self::Popcap,
+        Self::PointLost,
+        Self::SectorLost,
+        Self::HqAttacked,
+        Self::EnemyTickets(300),
+        Self::EnemyTickets(200),
+        Self::EnemyTickets(100),
+        Self::EnemyTickets(50),
+        Self::EnemyTickets(25),
+        Self::OwnTickets(300),
+        Self::OwnTickets(200),
+        Self::OwnTickets(100),
+        Self::OwnTickets(50),
+        Self::OwnTickets(25),
     ];
 
     fn tags(self) -> &'static [&'static str] {
@@ -7436,6 +7559,20 @@ impl IntelLine {
             Self::LostMortar => &["fnd_mtrgen"],
             Self::LostAtGun => &["fnd_antgen"],
             Self::Popcap => &["pop_gengen"],
+            Self::PointLost => &["lsp_gengen"],
+            Self::SectorLost => &["lts_gengen"],
+            Self::HqAttacked => &["hqa_gengen"],
+            Self::EnemyTickets(300) => &["ets_300gen"],
+            Self::EnemyTickets(200) => &["ets_200gen"],
+            Self::EnemyTickets(100) => &["ets_100gen"],
+            Self::EnemyTickets(50) => &["ets_050gen"],
+            Self::EnemyTickets(25) => &["ets_025gen"],
+            Self::OwnTickets(300) => &["fts_300gen"],
+            Self::OwnTickets(200) => &["fts_200gen"],
+            Self::OwnTickets(100) => &["fts_100gen"],
+            Self::OwnTickets(50) => &["fts_050gen"],
+            Self::OwnTickets(25) => &["fts_025gen"],
+            Self::EnemyTickets(_) | Self::OwnTickets(_) => &[],
         }
     }
 
@@ -7448,7 +7585,13 @@ impl IntelLine {
             Self::LostMg | Self::LostMortar | Self::LostAtGun => Some(Self::LostTeamWeapon),
             Self::LostVehicle | Self::LostTeamWeapon => Some(Self::LostUnit),
             Self::LostUnit => Some(Self::LostInfantry),
-            Self::LostInfantry | Self::Popcap => None,
+            Self::SectorLost => Some(Self::PointLost),
+            Self::LostInfantry
+            | Self::Popcap
+            | Self::PointLost
+            | Self::HqAttacked
+            | Self::EnemyTickets(_)
+            | Self::OwnTickets(_) => None,
         }
     }
 
@@ -9173,7 +9316,7 @@ fn owner_faction(world: &SimWorld, owner: u8) -> Option<Faction> {
     world.players.get(owner as usize).map(|p| p.faction)
 }
 
-fn squad_speaker(world: &SimWorld, squad: &Squad) -> Option<Speaker> {
+pub(crate) fn squad_speaker(world: &SimWorld, squad: &Squad) -> Option<Speaker> {
     Some(speaker_for_squad(
         owner_faction(world, squad.owner)?,
         squad.role,
@@ -9206,18 +9349,28 @@ fn nearest_local_squad(world: &SimWorld, local: u8, x: f32, z: f32, radius: f32)
 
 /// One tick's sim voice triggers as the local player hears them: each event through
 /// [`m38_trigger_route`], except kill callouts that no squad wipe confirms.
+#[cfg(test)]
 pub(crate) fn m38_trigger_routes(
     world: &SimWorld,
     events: &[poz2_sim::VoiceTriggerEvent],
     local: u8,
 ) -> Vec<TriggerRoute> {
+    placed_trigger_routes(world, events, local).into_iter().map(|(route, _)| route).collect()
+}
+
+/// [`m38_trigger_route`] of every event worth a word, and where on the map it happened.
+pub(crate) fn placed_trigger_routes(
+    world: &SimWorld,
+    events: &[poz2_sim::VoiceTriggerEvent],
+    local: u8,
+) -> Vec<(TriggerRoute, Option<(f32, f32)>)> {
     events
         .iter()
         .enumerate()
         .filter(|(i, ev)| first_grenade_warning_for_squad(events, *i, ev))
         .map(|(_, ev)| ev)
         .filter(|ev| kill_confirmed_by_wipe(events, ev))
-        .filter_map(|ev| m38_trigger_route(world, ev, local))
+        .filter_map(|ev| Some((m38_trigger_route(world, ev, local)?, voice_alerts::event_place(ev))))
         .collect()
 }
 
@@ -9463,7 +9616,7 @@ fn order_reply_pool<'a>(bank: &'a AudioBank, world: &SimWorld, note: OrderNote) 
 
 /// How the local player hears one sim voice trigger. `None` when it is not theirs to
 /// hear (another player's squad, an enemy, an infantry sighting). Kill callouts are
-/// spoken only through [`m38_trigger_routes`], which holds them to a squad wipe.
+/// spoken only through [`placed_trigger_routes`], which holds them to a squad wipe.
 pub(crate) fn m38_trigger_route(
     world: &SimWorld,
     ev: &poz2_sim::VoiceTriggerEvent,
@@ -9763,10 +9916,15 @@ pub(crate) const M38_URGENT_GAP: f32 = 0.9;
 pub(crate) const M38_TACTICAL_GAP: f32 = 2.8;
 
 impl M38VoiceGate {
+    /// Whether `kind` spoke so lately that another of its kind is spam.
+    pub(crate) fn cooling(&self, kind: TriggerKind, clock: f32) -> bool {
+        self.next.get(&kind).is_some_and(|&t| clock < t)
+    }
+
     /// Whether `kind` may speak now. Urgent alerts ignore the unit-speech clock
     /// (`voice_cd`) and the tactical gap; tactical barks wait for both.
     pub(crate) fn allows(&self, kind: TriggerKind, clock: f32, voice_cd: f32) -> bool {
-        if self.next.get(&kind).is_some_and(|&t| clock < t) {
+        if self.cooling(kind, clock) {
             return false;
         }
         if kind.urgent() {
@@ -10045,10 +10203,10 @@ fn observe_m38_foley(
     ear: CameraEar,
 ) {
     let tick_secs = 1.0 / poz2_sim::SIM_TICK_HZ as f32;
-    let mut turret: Option<(f32, bool, f32)> = None;
-    let mut creak: Option<(f32, f32)> = None;
-    let mut build: Option<(f32, bool, f32)> = None;
-    let mut weld: Option<(f32, f32)> = None;
+    let mut turret: Option<(f32, bool, Bearing)> = None;
+    let mut creak: Option<(f32, Bearing)> = None;
+    let mut build: Option<(f32, bool, Bearing)> = None;
+    let mut weld: Option<(f32, Bearing)> = None;
     let mut yaws = HashMap::new();
     for s in sim.world.squads.values() {
         if s.models == 0 {
@@ -10168,23 +10326,20 @@ fn trigger_voice_pool(bank: &AudioBank, voice: TriggerVoice) -> &[Handle<AudioSo
 }
 
 /// Speak this tick's sim voice triggers for the local player: at most one urgent alert
-/// and one tactical bark, each behind its own cooldowns.
+/// and one tactical bark, each behind its own cooldowns. An alert that only lost its turn
+/// waits in the [`AlertQueue`] while it is still news.
 fn observe_voice_triggers(
     commands: &mut Commands,
     director: &mut AudioDirector,
     bank: &AudioBank,
     sim: &SimResource,
+    ear: CameraEar,
 ) {
-    let mut routes = m38_trigger_routes(
-        &sim.world,
-        &sim.world.last_voice_events,
-        sim.local_player_id,
-    );
-    routes.extend(incoming_fire_routes(&sim.world, sim.local_player_id));
-    routes.sort_by_key(|r| std::cmp::Reverse(r.kind.priority()));
-    let mut urgent_spoke = false;
-    let mut tactical_spoke = false;
-    for r in routes {
+    let (world, local, clock) = (&sim.world, sim.local_player_id, director.clock);
+    let mut routes = placed_trigger_routes(world, &world.last_voice_events, local);
+    routes.extend(incoming_fire_routes(world, local).into_iter().map(|r| (r, None)));
+    routes.extend(director.hulls.look(world, local).into_iter().map(|(r, at)| (r, Some(at))));
+    for (r, _) in &routes {
         if let Some(fx) = r.chime
             && director.m38.chime_cd <= 0.0
         {
@@ -10192,15 +10347,24 @@ fn observe_voice_triggers(
             play_one_shot(commands, h, MIX_ALERT_CHIME_GAIN);
             director.m38.chime_cd = 0.35;
         }
+    }
+    for (r, at) in routes {
+        director.alerts.push(r, at.is_some_and(|(x, z)| ear.off_screen(x, z)), clock);
+    }
+    let mut urgent_spoke = false;
+    let mut tactical_spoke = false;
+    for waiting in director.alerts.take(clock) {
+        let r = waiting.route;
         let urgent = r.kind.urgent();
-        if (urgent && urgent_spoke) || (!urgent && (tactical_spoke || urgent_spoke)) {
+        if director.m38.gate.cooling(r.kind, clock) {
+            // Said a moment ago: this one is not news.
             continue;
         }
-        if !director
-            .m38
-            .gate
-            .allows(r.kind, director.clock, director.voice_cd)
+        if (urgent && urgent_spoke)
+            || (!urgent && (tactical_spoke || urgent_spoke))
+            || !director.m38.gate.allows(r.kind, clock, director.voice_cd)
         {
+            director.alerts.put_back(waiting);
             continue;
         }
         let Some(voice) = r.voice else {
@@ -10208,7 +10372,7 @@ fn observe_voice_triggers(
         };
         if let TriggerVoice::Intel(f, l) = voice {
             // Announcer lines queue with the rest of the announcer, at the front.
-            if m38_intel_pool(bank, f, l).is_empty() {
+            if m38_intel_pool(bank, f, l).is_empty() && !bank.speechless {
                 continue;
             }
             enqueue_announcer_front(director, AnnouncerCue::Intel(f, l));
@@ -10217,18 +10381,21 @@ fn observe_voice_triggers(
             if pool.is_empty() {
                 pool = r.alt.map_or(&[][..], |a| trigger_voice_pool(bank, a));
             }
-            if pool.is_empty() {
-                continue;
-            }
-            let gain = if urgent {
+            let mut gain = if urgent {
                 MIX_UNIT_SHOUT_GAIN
             } else {
                 MIX_UNIT_ORDER_GAIN
             };
+            if pool.is_empty() && urgent && bank.speechless {
+                (pool, gain) = (&bank.m31.alert_chime, MIX_ALERT_CHIME_GAIN);
+            }
+            if pool.is_empty() {
+                continue;
+            }
             let h = director.pick(pool);
             play_one_shot(commands, h, gain);
         }
-        let hold = director.m38.gate.spoke(r.kind, director.clock);
+        let hold = director.m38.gate.spoke(r.kind, clock);
         director.voice_cd = director.voice_cd.max(hold);
         if urgent {
             urgent_spoke = true;
@@ -11661,7 +11828,7 @@ const AIR_DISTANCE_SCALE: f32 = 0.8;
 fn air_spot(ear: CameraEar, x: f32, z: f32) -> Spot {
     Spot {
         gain: range_gain(SoundRange::Far, ear.distance(x, z) * AIR_DISTANCE_SCALE),
-        pan: ear.pan(x, z),
+        pan: ear.bearing(x, z),
     }
 }
 
@@ -13900,7 +14067,7 @@ mod tests {
                 Faction::Soviet,
                 AtGunKind::Zis3,
                 zis,
-                Spot { gain: 1.0, pan: 0.0 },
+                Spot { gain: 1.0, pan: 0.0.into() },
                 0.0,
             ));
         });
@@ -13915,7 +14082,7 @@ mod tests {
                 Faction::Soviet,
                 AtGunKind::Zis3,
                 zis,
-                Spot { gain: 1.0, pan: 0.0 },
+                Spot { gain: 1.0, pan: 0.0.into() },
                 0.0,
             ));
             assert!(play_at_gun_report(
@@ -13925,7 +14092,7 @@ mod tests {
                 Faction::Soviet,
                 AtGunKind::Zis3,
                 zis + 1,
-                Spot { gain: 1.0, pan: 0.0 },
+                Spot { gain: 1.0, pan: 0.0.into() },
                 0.0,
             ));
         });
@@ -14111,7 +14278,7 @@ mod tests {
                 Faction::Soviet,
                 kind_for(&w, &g),
                 zis ^ 0x5A00_0000,
-                Spot { gain: 1.0, pan: 0.0 },
+                Spot { gain: 1.0, pan: 0.0.into() },
                 10.0,
             ));
         });
@@ -14505,7 +14672,7 @@ mod tests {
                 &bank.mg_impact,
                 7,
                 1.0,
-                0.0,
+                0.0.into(),
                 HMG_BURST_GATE,
                 HMG_BURST_GAIN * voice.trim,
                 true,
@@ -14529,7 +14696,7 @@ mod tests {
                 &bank.mg_impact,
                 7,
                 1.0,
-                0.0,
+                0.0.into(),
                 HMG_BURST_GATE,
                 HMG_BURST_GAIN,
                 true,
@@ -14547,7 +14714,7 @@ mod tests {
                 &bank.mg_impact,
                 7,
                 1.0,
-                0.0,
+                0.0.into(),
                 HMG_BURST_GATE,
                 HMG_BURST_GAIN,
                 true,
@@ -18576,6 +18743,13 @@ mod tests {
                 &format!("announcer {line:?}"),
             );
         }
+        // Points, tickets and the base: each says its own thing, and every army recorded it.
+        let mut state_of_play = HashSet::new();
+        for line in &IntelLine::ALL[11..] {
+            let pool = m38_intel_pool(b, faction, *line);
+            assert!(!pool.is_empty(), "{faction:?}: no {line:?}");
+            assert!(state_of_play.insert(pool[0].id()), "{faction:?}: {line:?} is another cue's line");
+        }
         for code in unit_ready_codes(faction) {
             n += live.assert_army(
                 faction,
@@ -18604,10 +18778,12 @@ mod tests {
             A::Enemy200,
             A::Enemy100,
             A::Enemy50,
+            A::Enemy25,
             A::Friendly300,
             A::Friendly200,
             A::Friendly100,
             A::Friendly50,
+            A::Friendly25,
             A::Victory,
             A::Defeat,
             A::HqUnderAttack,
@@ -19538,7 +19714,7 @@ mod tests {
         let mut director = AudioDirector::default();
         let shot = m66_shot("hmg_team_mg42_mp", (0.0, 0.0));
         let vols = run_commands(|c| {
-            let played = play_m38_shot(c, &mut director, &bank, &shot, route, 3, Spot { gain: 1.0, pan: 0.0 });
+            let played = play_m38_shot(c, &mut director, &bank, &shot, route, 3, Spot { gain: 1.0, pan: 0.0.into() });
             assert_eq!(played, Some(true));
         });
         let body = vols.iter().copied().fold(0.0f32, f32::max);
@@ -19551,7 +19727,7 @@ mod tests {
         bank.hmg_maxim = vec![Handle::default(); 2];
         let maxim = WeaponRoute { sound: WeaponSound::Maxim, family: WeaponFamily::Hmg };
         let vols = run_commands(|c| {
-            play_m38_shot(c, &mut director, &bank, &shot, maxim, 4, Spot { gain: 1.0, pan: 0.0 });
+            play_m38_shot(c, &mut director, &bank, &shot, maxim, 4, Spot { gain: 1.0, pan: 0.0.into() });
         });
         assert!(vols.len() >= 2, "body and mech: {vols:?}");
         assert!(vols.iter().copied().fold(0.0f32, f32::max) > MIX_TEAM_HMG_GAIN);
@@ -19582,7 +19758,7 @@ mod tests {
         bank.m38.clips.insert(M38Key::Weapon(W::Gun75Panther), vec![Handle::default(); 2]);
         bank.m66.cromwell_body = vec![Handle::default(); 3];
         let mut director = AudioDirector::default();
-        let at = Spot { gain: 1.0, pan: 0.0 };
+        let at = Spot { gain: 1.0, pan: 0.0.into() };
         let panther = WeaponRoute { sound: W::Gun75Panther, family: WeaponFamily::MediumGun };
         // A Panther fires; the Cromwell answers in the same frame.
         let first = run_commands(|c| {

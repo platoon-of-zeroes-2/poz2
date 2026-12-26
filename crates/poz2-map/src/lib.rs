@@ -26,6 +26,7 @@ pub type Result<T> = std::result::Result<T, MapError>;
 pub mod atmosphere;
 pub mod catalog;
 pub mod clumps;
+pub mod community_maps;
 pub mod cover_table;
 pub mod crush;
 pub mod sight;
@@ -46,6 +47,10 @@ pub use catalog::{
 pub use clumps::{
     CLUMP_COVER_SKIRT_M, dense_clump_footprint, dense_clump_prop, is_dense_tree_clump,
     standing_solid_prop,
+};
+pub use community_maps::{
+    CommunityMap, CommunityMapScan, IssueLevel, MapIssue, MapSpawn, check_map_file,
+    community_map_roots, scan_community_maps, user_maps_dir,
 };
 pub use cover_table::{RETAIL_PROP_COVER, retail_cover_level};
 pub use crush::{

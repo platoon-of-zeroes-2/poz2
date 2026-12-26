@@ -1,4 +1,4 @@
-//! `poz2-web`: serve the bug-report site, or triage reports from the command line.
+//! `poz2-web`: serve the bug-report site and the leaderboards, or triage reports from the command line.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -6,9 +6,11 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use poz2_web::{AppConfig, Report, Status, Store, UpdateConfig};
+use poz2_web::{AppConfig, Ladder, Report, Status, Store, UpdateConfig};
 
 const DEFAULT_DATA_DIR: &str = "/var/lib/poz2/bugs";
+/// Where `poz2-server` keeps its data.
+const DEFAULT_LADDER_DIR: &str = "/var/lib/poz2";
 
 #[derive(Parser)]
 #[command(
@@ -36,6 +38,10 @@ enum Cmd {
         /// File holding the update token (one line, mode 0640). Never printed.
         #[arg(long)]
         update_token_file: Option<PathBuf>,
+        /// The data folder of the `poz2-server` whose leaderboards and match history to show
+        /// at `/ladder`. An empty value turns them off.
+        #[arg(long, default_value = DEFAULT_LADDER_DIR)]
+        ladder_dir: PathBuf,
     },
     /// List reports, newest first.
     List {
@@ -181,9 +187,11 @@ fn run(cli: Cli) -> Result<()> {
             data_dir,
             releases_dir,
             update_token_file,
+            ladder_dir,
         } => {
             let store = open(&data_dir)?;
             let updates = update_config(releases_dir, update_token_file);
+            let ladder = (!ladder_dir.as_os_str().is_empty()).then(|| Ladder::new(&ladder_dir));
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .enable_all()
@@ -193,6 +201,7 @@ fn run(cli: Cli) -> Result<()> {
                 store,
                 AppConfig::default(),
                 updates,
+                ladder,
             ))
         }
         Cmd::List {

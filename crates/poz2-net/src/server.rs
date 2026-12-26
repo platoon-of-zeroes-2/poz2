@@ -22,7 +22,7 @@ use crate::protocol::{
     FIRST_FRAME_TIMEOUT, FrameBuf, MAX_FRAME_BYTES, MAX_STRANGER_FRAME_BYTES, NetMessage, TickBundle, from_payload,
     pump, to_payload,
 };
-use crate::session::{ConnId, Outbound, ServerEvent, ServerSeed, SessionConfig, SessionCore};
+use crate::session::{BroadcastInfo, ConnId, Outbound, ServerEvent, ServerSeed, SessionConfig, SessionCore};
 use crate::session_proto::{NetMsg, SessionLobby, SessionPhase};
 
 /// Ceiling on buffered events when nobody drains them (a headless server logs and drains).
@@ -195,6 +195,11 @@ impl GameServer {
         self.shared.lock().core.current_tick()
     }
 
+    /// The running match as spectators may find it.
+    pub fn broadcast_info(&self) -> BroadcastInfo {
+        self.shared.lock().core.broadcast_info()
+    }
+
     pub fn verified_hash(&self, tick: u64) -> Option<u64> {
         self.shared.lock().core.verified_hash(tick)
     }
@@ -250,6 +255,11 @@ pub struct SessionWatch {
 impl SessionWatch {
     pub fn lobby(&self) -> SessionLobby {
         self.shared.lock().core.lobby()
+    }
+
+    /// The running match as spectators may find it.
+    pub fn broadcast_info(&self) -> BroadcastInfo {
+        self.shared.lock().core.broadcast_info()
     }
 
     /// The session's port.

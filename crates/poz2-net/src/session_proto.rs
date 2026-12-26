@@ -415,6 +415,17 @@ pub enum NetMsg {
         peers: Vec<(PlayerId, String)>,
         seat_digests: Vec<(PlayerId, u64)>,
     },
+    /// S→C, to spectators only, when they join, when a match starts and when it pauses: the
+    /// match reaches them `delay_ticks` late ([`crate::SessionConfig::spectator_delay_ticks`]).
+    /// `starts_in_ticks` is how long until they see its start (`0` once they have), and
+    /// `on_hold` means the players have paused, so nothing new is coming.
+    SpectatorFeed {
+        delay_ticks: u64,
+        #[serde(default)]
+        starts_in_ticks: u64,
+        #[serde(default)]
+        on_hold: bool,
+    },
     /// S→C. A spectator arrived.
     SpectatorJoin { name: String, spectators: u32 },
     /// S→C. Same seats, teams, factions, commanders and bulletins; ready check follows.

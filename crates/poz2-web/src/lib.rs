@@ -9,15 +9,20 @@
 //! Milestone 67 adds token-gated client release downloads ([`update`]): off unless
 //! `serve` gets `--releases-dir` and `--update-token-file`, and answering the plain 404 of
 //! an unknown path to any request without the right token.
+//!
+//! With `serve --ladder-dir` it also shows a `poz2-server`'s automatch leaderboards and match
+//! history ([`ladder`]).
 
 pub mod http;
+pub mod ladder;
 pub mod ratelimit;
 pub mod store;
 pub mod time;
 pub mod update;
 pub mod validate;
 
-pub use http::{AppConfig, router, router_with_updates};
+pub use http::{AppConfig, router, router_with_updates, site};
+pub use ladder::Ladder;
 pub use ratelimit::Limits;
 pub use update::UpdateConfig;
 pub use store::{Attachment, NewReport, Report, Status, Store};

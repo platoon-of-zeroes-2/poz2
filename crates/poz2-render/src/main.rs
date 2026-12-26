@@ -12,6 +12,7 @@
 mod startup;
 
 // App: input, camera, settings, diagnostics
+mod asset_packer_ui;
 mod bug_report;
 mod camera;
 mod graphics_presets;
@@ -29,6 +30,7 @@ mod updater;
 // Lobby, network play and replays
 mod lobby;
 mod main_menu;
+mod map_vetoes;
 mod mod_manager;
 mod net_status;
 mod player_loadouts_tab;
@@ -36,6 +38,7 @@ mod session_loadout;
 mod tick_playout;
 
 // HUD and menus
+mod ai_coach;
 mod attack_stance;
 mod battle_ticker;
 mod buff_indicators;
@@ -46,6 +49,7 @@ mod hud_panels;
 mod hud_scale;
 mod minimap;
 mod observer_hud;
+mod party_and_ladder;
 mod postgame;
 mod radio_beacons;
 mod reticle;
@@ -106,6 +110,9 @@ mod house_walls;
 mod map_skins;
 mod props;
 mod sky_ibl;
+mod spatial_audio;
+mod voice_alerts;
+mod weather_atmosphere;
 mod structure_looks;
 mod terrain;
 mod tread_marks;
@@ -3031,6 +3038,8 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     // M83: hidden UI screens (lobby, post-game, option sheets) leave the per-frame UI passes.
     .add_plugins(ui_park::UiParkPlugin)
     .add_plugins(mod_manager::ModManagerPlugin)
+    .add_plugins((spatial_audio::SpatialAudioPlugin, battle_fx::BattleFxPlugin))
+    .add_plugins(weather_atmosphere::WeatherAtmospherePlugin)
     .init_resource::<TerrainCraterDeform>()
     .insert_resource(DirectionalLightShadowMap { size: 2048 })
     .add_plugins(graphics_presets::GraphicsPresetsPlugin { limit_frames: !capture_mode && args.fps_bench.is_none() })
@@ -3309,6 +3318,11 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     );
     // The main menu, a server session's match room and the way back into a running match.
     app.add_plugins(main_menu::MainMenuPlugin { open: open_menu && !capture_mode });
+    // Automatch vetoes that last, community maps in the lobby, and the asset packer's window.
+    app.add_plugins((
+        map_vetoes::MapVetoesPlugin { live: !capture_mode && args.fps_bench.is_none() },
+        asset_packer_ui::AssetPackerPlugin { remember: !capture_mode },
+    ));
     // Milestone 65: the lobby's version-mismatch banner and its Report Bug button.
     app.add_systems(
         Update,
@@ -3441,8 +3455,10 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     // The caster overlay, the Players tab and the scorecard's timelines.
     app.add_plugins((
         observer_hud::ObserverHudPlugin,
+        party_and_ladder::PartyAndLadderPlugin,
         player_loadouts_tab::PlayerLoadoutsPlugin,
         scorecard_graphs::ScorecardGraphsPlugin,
+        ai_coach::AiCoachPlugin,
     ));
     // Modern QoL: the helper defaults and client options, the tags of the helpers on the
     // command card and roster, and the unit bar's place.
@@ -6529,7 +6545,6 @@ fn sync_lobby_launch_and_chat(
         seat_ids.clear();
     }
 
-    let replay_archetypes = poz2_sim::load_default_replay_archetypes();
     let ais: Vec<TacticalAiController> = (0..players_spec.len())
         .map(|pi| {
             let aggr = if players_spec[pi].0 == 0 { 0.80 } else { 0.90 };
@@ -6545,10 +6560,10 @@ fn sync_lobby_launch_and_chat(
                 new_map.info.playable_width,
                 new_map.info.playable_height,
             );
-            if let Some(arch_id) = req.archetype_id(pi as u8)
-                && let Some(arch) = replay_archetypes.iter().find(|a| a.id == arch_id)
+            if let Some(id) = seat.and_then(|seat| req.archetype_id(seat))
+                && let Some(general) = poz2_sim::ai_personas::for_seat(&id, players_spec[pi].1, req.lobby.seed, pi as u8)
             {
-                ai = ai.with_archetype(arch.clone());
+                ai = ai.with_persona(general, req.lobby.seed, pi as u8);
             }
             ai
         })
@@ -6646,6 +6661,7 @@ fn sync_lobby_launch_and_chat(
         replay.recorder.rules = rules.clone();
         replay.recorder.computer_players = computer_players.clone();
         replay.recorder.player_names = seat_names(&controllers);
+        postgame::name_generals(&mut replay.recorder.player_names, &ais);
         // Offline the order goes on the tape at tick 0, so a replay carries the loadout too.
         if !networked {
             apply_and_record(&mut world, local_pid, &[session_loadout::retail_loadout_command(&req)]);
@@ -31366,6 +31382,8 @@ pub(crate) struct SessionPeerBridge {
     /// Milestone 47d: the local team's Team Pick starts (`NetMsg::TeamStartPicks`, which
     /// the server sends only to that team).
     team_start_picks: Vec<(poz2_sim::PlayerId, usize)>,
+    /// How far behind the players this spectator is.
+    live_feed: Option<observer_hud::LiveFeed>,
 }
 
 impl SessionPeerBridge {
@@ -31386,6 +31404,7 @@ impl SessionPeerBridge {
         self.next_ai_tick = 0;
         self.sent_rules = None;
         self.team_start_picks.clear();
+        self.live_feed = None;
         SESSION_PEER_ACTIVE.store(false, Ordering::Relaxed);
     }
 
@@ -31679,6 +31698,11 @@ impl SessionPeerBridge {
             PeerEvent::Net(NetMsg::Lobby(lobby)) | PeerEvent::Net(NetMsg::Rematch { lobby, .. }) => {
                 self.set_lobby(lobby);
                 self.maybe_auto_start(link);
+            }
+            PeerEvent::Net(NetMsg::SpectatorFeed { delay_ticks, starts_in_ticks, on_hold }) => {
+                let feed = observer_hud::LiveFeed { delay_ticks, starts_in_ticks, on_hold };
+                fx.notes.push(feed.note());
+                self.live_feed = Some(feed);
             }
             PeerEvent::Net(NetMsg::TeamStartPicks { team, picks }) => {
                 // Only ever our own team's: the server never sends the enemy's picks.

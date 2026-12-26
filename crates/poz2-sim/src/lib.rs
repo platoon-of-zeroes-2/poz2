@@ -40,6 +40,7 @@ pub mod ai_observed_enemies;
 pub mod ai_observed_field;
 pub mod ai_observed_match;
 pub mod ai_observed_team;
+pub mod ai_personas;
 pub mod ai_route_memory;
 mod ai_snares_and_mines;
 pub mod ai_spending;

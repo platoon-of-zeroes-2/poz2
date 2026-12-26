@@ -451,7 +451,7 @@ fn play_burst(
     let sound = burst_sound(munition);
     let dist = ear.distance(x, z);
     let (close, distant) = burst_gains(&sound, dist);
-    let pan = ear.pan(x, z);
+    let pan = ear.bearing(x, z);
     let mut played = false;
     if close > INAUDIBLE_GAIN {
         for &(clip, gain) in sound.near {

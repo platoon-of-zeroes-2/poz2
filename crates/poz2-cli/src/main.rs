@@ -13,6 +13,7 @@ mod ai_bench;
 mod ai_rubric;
 mod deep_audit;
 mod map_audit;
+mod map_check;
 mod movement_truth;
 mod pack_assets;
 mod parity_audit;
@@ -94,6 +95,12 @@ enum Commands {
         /// Show what would be copied and the sizes before and after; write nothing
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Check a community map file: players, bounds, starts, sectors, cover, its SHA-256 and
+    /// everything wrong with it. Exits non-zero when the map is broken
+    MapCheck {
+        /// An .sga map archive, or an .sgb with its .info beside it
+        path: PathBuf,
     },
     /// Inspect a CoH2 scenario (.info + .sgb heightfield & impassability) and print ASCII overview
     Map {
@@ -622,6 +629,13 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     if let Some(result) = run_release_command(&cli.command) {
         return result;
+    }
+    if let Commands::MapCheck { path } = &cli.command {
+        // Works without the game, and better with it.
+        let game = discover_coh2_install(cli.coh2_dir.as_deref())
+            .ok()
+            .and_then(|dir| Vfs::mount(&dir, &cli.locale).ok());
+        return map_check::run(path, game.as_ref());
     }
     if let Commands::FuzzRejoin(args) = &cli.command {
         return rejoin_fuzz::run(args, cli.coh2_dir.as_deref(), &cli.locale);
@@ -1579,6 +1593,9 @@ fn main() -> Result<()> {
         }
         Commands::PackAssets { .. } => {
             unreachable!("pack-assets is handled before the mod overlay");
+        }
+        Commands::MapCheck { .. } => {
+            unreachable!("map-check is handled before mounting the game");
         }
         Commands::Tournament { .. } => {
             unreachable!("tournament is handled before the mod overlay");

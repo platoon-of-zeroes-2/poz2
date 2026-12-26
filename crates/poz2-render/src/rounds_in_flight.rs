@@ -18,9 +18,9 @@ use crate::ordnance_flight::{RoundBody, RoundPlan, trail_points};
 use crate::munitions::Munition;
 use crate::units::ExplosionFxLayer;
 use crate::{
-    CombatVfxParticle, CombatVfxState, KIT_FLARE_POP_M, MapScopedEntity, MuzzleLightPool, PuffSpec, SharedAssets,
+    AtRoundSlug, CombatVfxParticle, CombatVfxState, KIT_FLARE_POP_M, MapScopedEntity, MuzzleLightPool, PuffSpec, SharedAssets,
     SimPoseInterpolation,
-    SimResource, SmokeTone, TANK_LOB_MUZZLE_HEIGHT_M, TANK_LOB_MUZZLE_REACH_M, flight_height, gun_shell_pose_at,
+    SimResource, SmokeTone, TracerRound, TANK_LOB_MUZZLE_HEIGHT_M, TANK_LOB_MUZZLE_REACH_M, flight_height, gun_shell_pose_at,
     munition_meshes, ordnance_models, pov_team, projectile_seen, spawn_ground_dust, spawn_volumetric_puff, tank_lob_shell_timing,
 };
 
@@ -106,6 +106,18 @@ fn base_glow(body: RoundBody) -> Option<Vec3> {
     }
 }
 
+/// Width and length (m) of the glowing streak that marks a lobbed round's arc from the
+/// tactical camera; an aircraft's bomb falls dark, a rocket has its flame.
+fn arc_glow_m(body: RoundBody) -> Option<Vec2> {
+    match body {
+        RoundBody::MortarBomb => Some(Vec2::new(0.13, 1.3)),
+        RoundBody::LightShell => Some(Vec2::new(0.16, 2.0)),
+        RoundBody::HeavyShell => Some(Vec2::new(0.24, 3.2)),
+        RoundBody::SuperHeavyShell => Some(Vec2::new(0.36, 4.6)),
+        RoundBody::Bomb | RoundBody::Rocket => None,
+    }
+}
+
 /// Mesh, material and length (m, before [`RoundPlan::body_scale`]) of a round's body.
 fn round_mesh(
     shared: &SharedAssets,
@@ -187,6 +199,9 @@ fn spawn_round_body(
     }
     if let Some(fx) = fx {
         battle_fx::attach_shell_trail(commands, fx, root, streak_len_m(plan.body, plan.flight.offmap) / scale);
+        if let Some(size) = arc_glow_m(plan.body) {
+            battle_fx::attach_round_glow(commands, fx, root, size / scale);
+        }
     }
     root
 }
@@ -718,6 +733,138 @@ fn fire_report(
 // The falling bomb
 // ---------------------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------------------
+// Tank shells by their bore
+// ---------------------------------------------------------------------------------------
+
+/// What a vehicle's shell looks like on its way, so the gun can be told from its fire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ShellClass {
+    /// 20 to 40 mm: short, red.
+    Autocannon,
+    /// 45 to 57 mm: amber.
+    LightGun,
+    /// 75 to 90 mm armour-piercing: long, white-hot.
+    TankGun,
+    /// 105 mm and up, mostly high explosive: thick, dull orange.
+    Howitzer,
+}
+
+impl ShellClass {
+    pub(crate) const ALL: [Self; 4] = [Self::Autocannon, Self::LightGun, Self::TankGun, Self::Howitzer];
+
+    pub(crate) fn of_bore(mm: f32) -> Self {
+        match mm {
+            m if m <= 40.0 => Self::Autocannon,
+            m if m <= 62.0 => Self::LightGun,
+            m if m < 105.0 => Self::TankGun,
+            _ => Self::Howitzer,
+        }
+    }
+
+    /// Scale of the tracer box: 7 cm thick and 1 m long at 1.
+    pub(crate) fn scale(self) -> Vec3 {
+        match self {
+            Self::Autocannon => Vec3::new(1.1, 1.1, 1.3),
+            Self::LightGun => Vec3::new(1.2, 1.2, 2.4),
+            Self::TankGun => Vec3::new(1.5, 1.5, 3.8),
+            Self::Howitzer => Vec3::new(2.3, 2.3, 1.9),
+        }
+    }
+
+    /// The retail tracer ribbon beside it, as a share of a 75 mm shell's.
+    fn ribbon(self) -> Vec2 {
+        match self {
+            Self::Autocannon => Vec2::new(0.45, 0.4),
+            Self::LightGun => Vec2::new(0.7, 0.75),
+            Self::TankGun => Vec2::ONE,
+            Self::Howitzer => Vec2::new(1.25, 0.7),
+        }
+    }
+
+    /// Colour, and how far it glows past it.
+    fn colour(self) -> (Color, f32) {
+        match self {
+            Self::Autocannon => (Color::srgb(1.0, 0.33, 0.14), 7.0),
+            Self::LightGun => (Color::srgb(1.0, 0.76, 0.32), 6.0),
+            Self::TankGun => (Color::srgb(1.0, 0.95, 0.82), 9.0),
+            Self::Howitzer => (Color::srgb(0.95, 0.5, 0.22), 3.5),
+        }
+    }
+}
+
+/// One tracer material for each [`ShellClass`].
+#[derive(Resource)]
+pub(crate) struct ShellTracerMats([Handle<StandardMaterial>; 4]);
+
+impl FromWorld for ShellTracerMats {
+    fn from_world(world: &mut World) -> Self {
+        let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
+        Self(ShellClass::ALL.map(|class| {
+            let (colour, glow) = class.colour();
+            let mut emissive = colour.to_linear() * glow;
+            emissive.alpha = 1.0;
+            materials.add(StandardMaterial { base_color: colour, emissive, unlit: true, ..default() })
+        }))
+    }
+}
+
+/// The class of a tank shell in flight.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ShellTracer(ShellClass);
+
+/// Give each tank shell just fired the colour and ribbon of its bore. An AT gun's slug and
+/// bullets keep their own look.
+pub(crate) fn colour_shell_tracers(
+    mut commands: Commands,
+    sim: Res<SimResource>,
+    shared: Res<SharedAssets>,
+    mats: Res<ShellTracerMats>,
+    mut fresh: Query<
+        (Entity, &TracerRound, &mut MeshMaterial3d<StandardMaterial>),
+        (Added<TracerRound>, Without<AtRoundSlug>),
+    >,
+    mut ribbons: Query<(&mut ExplosionFxSprite, &Transform), Added<ExplosionFxSprite>>,
+) {
+    for (entity, round, mut mat) in &mut fresh {
+        if mat.0 != shared.mat_tracer {
+            continue;
+        }
+        let gap = |s: &poz2_sim::ShotEvent| (s.from.0 - round.from.x).hypot(s.from.1 - round.from.z);
+        let shot = sim
+            .world
+            .last_shots
+            .iter()
+            .filter(|s| s.is_cannon && s.to == (round.to.x, round.to.z))
+            .min_by(|a, b| gap(a).total_cmp(&gap(b)));
+        let Some(shot) = shot else {
+            continue;
+        };
+        let class = ShellClass::of_bore(battle_fx::shot_bore_mm(&sim.world, shot));
+        mat.0 = mats.0[class as usize].clone();
+        commands.entity(entity).insert(ShellTracer(class));
+        for (mut ribbon, tf) in &mut ribbons {
+            let Some(axis) = ribbon.axis.filter(|_| ribbon.layer == ExplosionFxLayer::Tracer) else {
+                continue;
+            };
+            let tail = tf.translation - axis * ribbon.start_size.y * 0.5;
+            if tail.distance_squared(round.from) < 0.01 {
+                ribbon.start_size *= class.ribbon();
+                ribbon.end_size *= class.ribbon();
+            }
+        }
+    }
+}
+
+/// Hold a coloured shell at its size while it flies; it is hidden (scale 0) before that.
+pub(crate) fn shape_shell_tracers(mut shells: Query<(&ShellTracer, &mut Transform)>) {
+    for (shell, mut tf) in &mut shells {
+        if tf.scale != Vec3::ZERO {
+            tf.scale = shell.0.scale();
+        }
+    }
+}
+
 /// Drawn length (m) of a 500 lb bomb: 1.64 m drawn a quarter larger, like every round.
 pub(crate) const DRAWN_BOMB_LEN_M: f32 = 1.64 * ordnance_models::ORDNANCE_DRAWN_SCALE;
 /// Facets round the bomb: smooth at any zoom.
@@ -867,5 +1014,62 @@ mod tests {
             assert!((d - Vec3::X).length() < 1.0e-4, "{fuse}: {d}");
         }
         assert_eq!(path_dir(|_| Vec3::ZERO, 0.5, 1.0), None);
+    }
+
+    #[test]
+    fn a_shell_wears_the_colour_and_length_of_its_bore() {
+        use ShellClass as C;
+        for (mm, want) in
+            [(20.0, C::Autocannon), (37.0, C::Autocannon), (40.0, C::Autocannon), (45.0, C::LightGun), (57.0, C::LightGun), (75.0, C::TankGun), (88.0, C::TankGun), (105.0, C::Howitzer), (152.0, C::Howitzer)]
+        {
+            assert_eq!(C::of_bore(mm), want, "{mm} mm");
+        }
+        let longest = C::ALL.into_iter().max_by(|a, b| a.scale().z.total_cmp(&b.scale().z));
+        assert_eq!(longest, Some(C::TankGun));
+        for (i, a) in C::ALL.into_iter().enumerate() {
+            assert_eq!(a as usize, i, "the material's index");
+            assert!(C::ALL[i + 1..].iter().all(|b| a.colour() != b.colour() && a.scale() != b.scale()));
+        }
+    }
+
+    #[test]
+    fn a_fresh_tank_shell_is_coloured_and_an_at_slug_and_a_stray_are_left() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut w = SimWorld::from_map(crate::fog::tests::flat_map(), 3);
+        w.last_shots = vec![poz2_sim::ShotEvent {
+            from: (0.0, 0.0),
+            to: (40.0, 6.0),
+            team: 0,
+            is_cannon: true,
+            hit: false,
+            penetrated: false,
+            is_sniper: false,
+            sniper_kill: false,
+            weapon_stem: "sdkfz_222_20mm_mp".into(),
+        }];
+        let mut world = World::new();
+        world.insert_resource(crate::m21_render_clarity_tests::sim_with(w, crate::FogPov::ObserverAll));
+        world.insert_resource(SharedAssets::default());
+        world.insert_resource(Assets::<StandardMaterial>::default());
+        world.init_resource::<ShellTracerMats>();
+        let round = |to: Vec3| {
+            let from = Vec3::new(4.0, 2.0, 0.6);
+            let impact = crate::BulletImpact::None;
+            (TracerRound { from, to, age: 0.0, max_age: 0.2, impact }, MeshMaterial3d::<StandardMaterial>::default(), Transform::from_scale(Vec3::ONE))
+        };
+        let shell = world.spawn(round(Vec3::new(40.0, 1.0, 6.0))).id();
+        let slug = world.spawn((round(Vec3::new(40.0, 1.0, 6.0)), AtRoundSlug { impact: None })).id();
+        let stray = world.spawn(round(Vec3::new(-9.0, 1.0, 6.0))).id();
+        world.run_system_once(colour_shell_tracers).unwrap();
+        world.run_system_once(shape_shell_tracers).unwrap();
+        assert_eq!(world.get::<ShellTracer>(shell), Some(&ShellTracer(ShellClass::Autocannon)));
+        assert_eq!(world.get::<Transform>(shell).unwrap().scale, ShellClass::Autocannon.scale());
+        let red = &world.resource::<ShellTracerMats>().0[0];
+        assert_eq!(&world.get::<MeshMaterial3d<StandardMaterial>>(shell).unwrap().0, red);
+        assert!(world.get::<ShellTracer>(slug).is_none() && world.get::<ShellTracer>(stray).is_none());
+        // Not yet out of the barrel: it stays hidden.
+        world.get_mut::<Transform>(shell).unwrap().scale = Vec3::ZERO;
+        world.run_system_once(shape_shell_tracers).unwrap();
+        assert_eq!(world.get::<Transform>(shell).unwrap().scale, Vec3::ZERO);
     }
 }

@@ -10,7 +10,7 @@
 //! forwards it with the buffered bundles since that tick. So a headless server needs no game
 //! data, no GPU and very little memory.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::hash::{BuildHasher, Hasher};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -62,7 +62,14 @@ pub struct SessionConfig {
     /// long counts as dropped, so a half-open connection cannot hold its army (and the hash
     /// rounds) until TCP gives up. `0` turns the check off.
     pub silence_ms: u64,
+    /// How many ticks spectators are kept behind the running match, so that nobody can tell
+    /// a player what the enemy is doing right now (default [`SPECTATOR_DELAY_TICKS`]). `0`
+    /// shows them the match as it happens.
+    pub spectator_delay_ticks: u64,
 }
+
+/// The default [`SessionConfig::spectator_delay_ticks`]: two minutes of play.
+pub const SPECTATOR_DELAY_TICKS: u64 = 120 * SIM_TICK_HZ as u64;
 
 /// Milestone 78: who an automatch session waits for, and on which map.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,6 +113,7 @@ impl Default for SessionConfig {
             host_pause_override: false,
             automatch: None,
             silence_ms: 20_000,
+            spectator_delay_ticks: SPECTATOR_DELAY_TICKS,
         }
     }
 }
@@ -253,6 +261,43 @@ struct Snapshot {
     bytes: Vec<u8>,
 }
 
+/// What spectators may know by now. Everything a running match tells its players goes in at
+/// the end of [`Self::held`] and comes out for the spectators once the match is
+/// [`SessionConfig::spectator_delay_ticks`] further on. A spectator is only ever sent what
+/// has come out, so there is no path from the live state to them.
+#[derive(Debug, Default)]
+struct SpectatorFeed {
+    /// One step per sealed tick. Once the match is over it runs on by the wall clock, so the
+    /// spectators see the end at the pace it was played.
+    clock: u64,
+    /// When the clock last took a step.
+    clock_ms: u64,
+    /// What spectators do not know yet, with the clock's reading when it happened.
+    held: VecDeque<(u64, NetMsg)>,
+    /// The lobby as spectators know it while something is held back.
+    lobby: Option<SessionLobby>,
+    /// The match spectators are watching, as it started, and its ticks so far.
+    start: Option<SessionLobby>,
+    ticks: Vec<TickBundle>,
+    /// This host took the match over without its first ticks: nobody can start watching it.
+    incomplete: bool,
+}
+
+/// How a session's match looks from outside, for the match list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BroadcastInfo {
+    /// A match is being played.
+    pub running: bool,
+    /// Ticks the match has been played for.
+    pub elapsed_ticks: u64,
+    pub delay_ticks: u64,
+    pub max_spectators: u32,
+    /// The match is over, but spectators have yet to see its end.
+    pub draining: bool,
+    /// A new spectator can be let in.
+    pub open: bool,
+}
+
 const HASH_LOG_KEEP: usize = 4096;
 const MAX_RESYNC_ATTEMPTS: u32 = 3;
 const MAX_CATCHUP_TICKS_PER_UPDATE: u64 = 8;
@@ -311,6 +356,7 @@ pub struct SessionCore {
     #[allow(clippy::type_complexity, reason = "private scratch state, read in one place")]
     last_roster: Option<(Vec<(PlayerId, String)>, Vec<(PlayerId, u64)>)>,
     elo: PrivateEloStore,
+    feed: SpectatorFeed,
     rng: u64,
     now_ms: u64,
     out: Vec<Outbound>,
@@ -347,6 +393,10 @@ fn clean_label(text: &str, max: usize) -> String {
 
 fn clean_labels(list: Vec<String>) -> Vec<String> {
     list.iter().take(MAX_LOADOUT_ENTRIES).map(|entry| clean_label(entry, MAX_LOADOUT_CHARS)).collect()
+}
+
+fn chat_from(sender: String, text: &str) -> NetMsg {
+    NetMsg::ChatFrom { sender, text: text.chars().take(500).collect() }
 }
 
 fn default_faction(team: u8) -> &'static str {
@@ -434,6 +484,7 @@ impl SessionCore {
             jobs: Vec::new(),
             last_roster: None,
             elo,
+            feed: SpectatorFeed::default(),
             rng,
             now_ms: 0,
             out: Vec::new(),
@@ -517,6 +568,7 @@ impl SessionCore {
             bytes: seed.snapshot_bytes,
         });
         core.reset_clock();
+        core.seed_feed();
         core.events.push(ServerEvent::Log(format!(
             "failover host seeded at tick {} for session {:016x}",
             core.current_tick, core.session_id
@@ -607,7 +659,13 @@ impl SessionCore {
     /// that are the same share one frame.
     fn send_lobby_views(&mut self, frame: impl Fn(SessionLobby) -> NetMsg) {
         let mut views: Vec<(SessionLobby, Vec<ConnId>)> = Vec::new();
-        for conn in self.all_conns() {
+        let hiding = self.hiding();
+        if hiding {
+            let msg = frame(self.lobby());
+            self.hold(msg);
+        }
+        let to = if hiding { self.player_conns() } else { self.all_conns() };
+        for conn in to {
             let view = self.lobby_for(conn);
             match views.iter_mut().find(|(seen, _)| *seen == view) {
                 Some((_, to)) => to.push(conn),
@@ -653,7 +711,9 @@ impl SessionCore {
         let Some(role) = self.conns.get(&conn).cloned() else {
             return;
         };
+        // Spectators hold no army. They may go quiet while their world catches up.
         if self.phase == SessionPhase::InMatch
+            && !matches!(role, Role::Spectator(_))
             && (matches!(msg, NetMsg::Ping { .. }) || self.heard.contains_key(&conn))
         {
             self.heard.insert(conn, now_ms);
@@ -687,7 +747,11 @@ impl SessionCore {
         match role {
             Role::Pending => self.error(conn, "send Hello first"),
             Role::Spectator(name) => match msg {
-                NetMsg::Chat { text } => self.chat(name, text),
+                // They know nothing the other spectators do not, so their lines go out at once.
+                NetMsg::Chat { text } => {
+                    let all = self.all_conns();
+                    self.send(all, chat_from(name, &text));
+                }
                 NetMsg::Ping { seq } => self.send(vec![conn], NetMsg::Pong { seq }),
                 NetMsg::ResyncAck {
                     tick,
@@ -815,6 +879,7 @@ impl SessionCore {
     /// rounds, and automatic tick sealing when `tick_hz > 0`.
     pub fn update(&mut self, now_ms: u64) {
         self.now_ms = now_ms;
+        self.run_feed_clock();
         if self.phase != SessionPhase::InMatch {
             self.last_update_ms = now_ms;
             return;
@@ -893,6 +958,10 @@ impl SessionCore {
         self.current_tick = tick;
         let targets = self.tick_targets();
         self.send(targets, NetMsg::Tick(bundle.clone()));
+        if self.hiding() {
+            self.feed.clock += 1;
+            self.hold(NetMsg::Tick(bundle.clone()));
+        }
         Some(bundle)
     }
 
@@ -923,6 +992,26 @@ impl SessionCore {
                 self.reject(conn, "spectator seats are full");
                 return;
             }
+            let hiding = self.hiding();
+            if hiding {
+                if self.feed.incomplete {
+                    self.reject(conn, "this match has moved to another host and can no longer be watched");
+                    return;
+                }
+                // Another build plays the same ticks to another end.
+                let played_on = self.seats.iter().map(|seat| &seat.view.client_version).find(|v| !v.is_empty());
+                if let Some(played_on) = played_on
+                    && !poz2_version::builds_match(played_on, &client_version)
+                {
+                    let why = format!(
+                        "version mismatch: this match runs {} and you are on {}; use the same POZ2 build to watch",
+                        poz2_version::display_wire(played_on),
+                        poz2_version::display_wire(&client_version)
+                    );
+                    self.reject(conn, &why);
+                    return;
+                }
+            }
             let name = if name.is_empty() {
                 format!("spectator{conn}")
             } else {
@@ -935,9 +1024,13 @@ impl SessionCore {
                     session_id: self.session_id,
                     player_id: None,
                     reconnect_token: 0,
-                    lobby: self.lobby(),
+                    lobby: self.feed.lobby.clone().filter(|_| hiding).unwrap_or_else(|| self.lobby()),
                 },
             );
+            if self.cfg.spectator_delay_ticks > 0 {
+                let notice = self.feed_notice();
+                self.send(vec![conn], notice);
+            }
             let all = self.all_conns();
             self.send(
                 all,
@@ -948,7 +1041,9 @@ impl SessionCore {
             );
             self.events.push(ServerEvent::SpectatorJoined { name });
             self.broadcast_lobby();
-            if self.phase == SessionPhase::InMatch {
+            if hiding {
+                self.show_match_so_far(conn);
+            } else if self.phase == SessionPhase::InMatch {
                 self.start_job(conn, ResyncReason::Spectator);
             }
             return;
@@ -1480,8 +1575,7 @@ impl SessionCore {
     /// Tell every connection (and the server log) why something was refused.
     fn error_all(&mut self, message: String) {
         self.events.push(ServerEvent::Log(message.clone()));
-        let all = self.all_conns();
-        self.send(all, NetMsg::Error { message });
+        self.tell_all(NetMsg::Error { message });
     }
 
     fn sync_draft_to_seats(&mut self) {
@@ -1524,6 +1618,9 @@ impl SessionCore {
     }
 
     fn start_match(&mut self) {
+        if self.cfg.spectator_delay_ticks > 0 && !self.hiding() {
+            self.feed.lobby = Some(self.lobby());
+        }
         self.phase = SessionPhase::InMatch;
         self.match_id = self.roll();
         self.seed = self.roll();
@@ -1561,13 +1658,9 @@ impl SessionCore {
         if self.rules.is_team_pick() {
             self.rules.team_start_assignments = self.team_start_assignments();
         }
-        let all = self.all_conns();
-        self.send(
-            all,
-            NetMsg::MatchStart {
-                lobby: self.lobby(),
-            },
-        );
+        let lobby = self.lobby();
+        self.tell_all(NetMsg::MatchStart { lobby });
+        self.notify_spectators();
         self.events.push(ServerEvent::MatchStarted {
             match_id: self.match_id,
             map: self.map.clone(),
@@ -1600,12 +1693,11 @@ impl SessionCore {
     }
 
     fn broadcast_pause_vote(&mut self) {
-        let all = self.all_conns();
         let msg = NetMsg::TacticalPauseVote {
             target_paused: !self.paused,
             tally: self.pause_tally(),
         };
-        self.send(all, msg);
+        self.tell_all(msg);
     }
 
     /// Switch the pause when half of each team voted for it; otherwise share the tally.
@@ -1623,8 +1715,8 @@ impl SessionCore {
         self.paused = paused;
         self.pause_votes.clear();
         self.reset_clock();
-        let all = self.all_conns();
-        self.send(all, NetMsg::TacticalPause { paused, by });
+        self.tell_all(NetMsg::TacticalPause { paused, by });
+        self.notify_spectators();
         self.events.push(ServerEvent::Paused { paused, by });
     }
 
@@ -1641,8 +1733,7 @@ impl SessionCore {
         };
         let teams = [team_names(0), team_names(1)];
         // Result first, then each player's private rating.
-        let all = self.all_conns();
-        self.send(all, NetMsg::MatchFinished { winning_team });
+        self.tell_all(NetMsg::MatchFinished { winning_team });
         match self.elo.apply_match([&teams[0], &teams[1]], winning_team) {
             Ok(changes) => {
                 let board = self.elo.public_board();
@@ -1809,9 +1900,7 @@ impl SessionCore {
     }
 
     fn chat(&mut self, sender: String, text: String) {
-        let text: String = text.chars().take(500).collect();
-        let all = self.all_conns();
-        self.send(all, NetMsg::ChatFrom { sender, text });
+        self.tell_all(chat_from(sender, &text));
     }
 
     // ---- lockstep verification and resync ------------------------------------------------
@@ -1944,16 +2033,12 @@ impl SessionCore {
                 self.current_tick,
                 self.current_tick.saturating_sub(tick)
             )));
-            let all = self.all_conns();
-            self.send(
-                all,
-                NetMsg::DesyncDetected {
-                    tick,
-                    player_id: pid,
-                    expected,
-                    got,
-                },
-            );
+            self.tell_all(NetMsg::DesyncDetected {
+                tick,
+                player_id: pid,
+                expected,
+                got,
+            });
             self.broadcast_seat(index);
         }
         if marked.is_empty() {
@@ -2279,11 +2364,162 @@ impl SessionCore {
             .collect()
     }
 
-    /// Everyone except connections still waiting for their snapshot: their catch-up will
-    /// carry these ticks.
+    fn player_conns(&self) -> Vec<ConnId> {
+        self.conns.iter().filter(|(_, role)| matches!(role, Role::Player(_))).map(|(conn, _)| *conn).collect()
+    }
+
+    fn spectator_conns(&self) -> Vec<ConnId> {
+        self.conns.iter().filter(|(_, role)| matches!(role, Role::Spectator(_))).map(|(conn, _)| *conn).collect()
+    }
+
+    // ---- delayed spectators ----------------------------------------------------------------
+
+    /// Whether something is going on that spectators may not know yet.
+    fn hiding(&self) -> bool {
+        self.cfg.spectator_delay_ticks > 0 && (self.phase == SessionPhase::InMatch || !self.feed.held.is_empty())
+    }
+
+    /// Tell the players now, and the spectators when it is their turn.
+    fn tell_all(&mut self, msg: NetMsg) {
+        if self.hiding() {
+            let players = self.player_conns();
+            self.send(players, msg.clone());
+            self.hold(msg);
+        } else {
+            let all = self.all_conns();
+            self.send(all, msg);
+        }
+    }
+
+    fn hold(&mut self, msg: NetMsg) {
+        self.feed.held.push_back((self.feed.clock, msg));
+        if self.phase != SessionPhase::InMatch && self.cfg.tick_hz == 0 {
+            // No clock runs here, and there is no match left to give away.
+            self.feed.clock += self.cfg.spectator_delay_ticks;
+        }
+        self.release_held();
+    }
+
+    /// Send the spectators what has been held back long enough.
+    fn release_held(&mut self) {
+        let delay = self.cfg.spectator_delay_ticks;
+        while self.feed.held.front().is_some_and(|(at, _)| at + delay <= self.feed.clock) {
+            let Some((_, msg)) = self.feed.held.pop_front() else {
+                break;
+            };
+            match &msg {
+                NetMsg::MatchStart { lobby } => {
+                    self.feed.lobby = Some(lobby.clone());
+                    self.feed.start = Some(lobby.clone());
+                    self.feed.ticks.clear();
+                }
+                NetMsg::Tick(bundle) => self.feed.ticks.push(bundle.clone()),
+                NetMsg::Lobby(lobby) => self.feed.lobby = Some(lobby.clone()),
+                NetMsg::Rematch { lobby, .. } => {
+                    self.feed.lobby = Some(lobby.clone());
+                    self.feed.start = None;
+                    self.feed.ticks.clear();
+                }
+                _ => {}
+            }
+            let to = self.spectator_conns();
+            self.send(to, msg);
+        }
+        if !self.hiding() {
+            // They know all there is to know.
+            self.feed.lobby = None;
+            self.feed.start = None;
+            self.feed.ticks = Vec::new();
+            self.feed.incomplete = false;
+        }
+    }
+
+    /// After the match the feed's clock goes by the wall, until spectators have seen the end.
+    fn run_feed_clock(&mut self) {
+        if self.phase == SessionPhase::InMatch || self.cfg.tick_hz == 0 || self.feed.held.is_empty() {
+            self.feed.clock_ms = self.now_ms;
+            return;
+        }
+        let hz = u64::from(self.cfg.tick_hz);
+        let steps = self.now_ms.saturating_sub(self.feed.clock_ms) * hz / 1000;
+        if steps > 0 {
+            self.feed.clock += steps;
+            self.feed.clock_ms += steps * 1000 / hz;
+            self.release_held();
+        }
+    }
+
+    /// A new spectator gets the match from its start up to where the others are.
+    fn show_match_so_far(&mut self, conn: ConnId) {
+        let Some(lobby) = self.feed.start.clone() else {
+            return; // the others are waiting for it to begin as well
+        };
+        self.send(vec![conn], NetMsg::MatchStart { lobby });
+        for bundle in self.feed.ticks.clone() {
+            self.send(vec![conn], NetMsg::Tick(bundle));
+        }
+    }
+
+    /// How far behind spectators are and when their match begins.
+    fn feed_notice(&self) -> NetMsg {
+        let delay = self.cfg.spectator_delay_ticks;
+        let starts_in_ticks = self
+            .feed
+            .held
+            .iter()
+            .find(|(_, msg)| matches!(msg, NetMsg::MatchStart { .. }))
+            .map_or(0, |(at, _)| (at + delay).saturating_sub(self.feed.clock));
+        NetMsg::SpectatorFeed {
+            delay_ticks: delay,
+            starts_in_ticks,
+            on_hold: self.phase == SessionPhase::InMatch && self.paused,
+        }
+    }
+
+    fn notify_spectators(&mut self) {
+        if self.cfg.spectator_delay_ticks > 0 {
+            let (to, msg) = (self.spectator_conns(), self.feed_notice());
+            self.send(to, msg);
+        }
+    }
+
+    /// A promoted host keeps the spectators as far behind as the old one did.
+    fn seed_feed(&mut self) {
+        let delay = self.cfg.spectator_delay_ticks;
+        if delay == 0 {
+            return;
+        }
+        self.feed.clock = self.current_tick;
+        self.feed.incomplete = !self.history_covers(0);
+        let lobby = self.lobby();
+        self.feed.lobby = Some(lobby.clone());
+        self.feed.held.push_back((0, NetMsg::MatchStart { lobby }));
+        let ticks = self.history.iter().map(|bundle| (bundle.tick, NetMsg::Tick(bundle.clone())));
+        self.feed.held.extend(ticks);
+        self.release_held();
+    }
+
+    /// The match as the match list shows it.
+    pub fn broadcast_info(&self) -> BroadcastInfo {
+        let running = self.phase == SessionPhase::InMatch;
+        BroadcastInfo {
+            running,
+            elapsed_ticks: match self.phase {
+                SessionPhase::Lobby | SessionPhase::Drafting => 0,
+                SessionPhase::InMatch | SessionPhase::Finished => self.current_tick,
+            },
+            delay_ticks: self.cfg.spectator_delay_ticks,
+            max_spectators: self.cfg.max_spectators as u32,
+            draining: !running && !self.feed.held.is_empty(),
+            open: running && !self.feed.incomplete && self.spectator_count() < self.cfg.max_spectators,
+        }
+    }
+
+    /// Everyone who plays along live, except connections still waiting for their snapshot:
+    /// their catch-up will carry these ticks.
     fn tick_targets(&self) -> Vec<ConnId> {
-        self.all_conns()
-            .into_iter()
+        let to = if self.hiding() { self.player_conns() } else { self.all_conns() };
+        to.into_iter()
             .filter(|conn| {
                 !self
                     .jobs
@@ -2344,8 +2580,7 @@ impl SessionCore {
             status: view.status,
             ai_takeover: view.ai_takeover,
         };
-        let all = self.all_conns();
-        self.send(all, msg);
+        self.tell_all(msg);
         self.broadcast_roster(None);
     }
 
@@ -2363,8 +2598,7 @@ impl SessionCore {
                 waiting.push(seat.view.player_id);
             }
         }
-        let all = self.all_conns();
-        self.send(all, NetMsg::ReadyCheck { ready, waiting });
+        self.tell_all(NetMsg::ReadyCheck { ready, waiting });
     }
 
     /// Send the failover roster when it changed (and always to `also`, a new connection).

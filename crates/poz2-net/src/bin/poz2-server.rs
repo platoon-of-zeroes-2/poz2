@@ -9,8 +9,9 @@
 //! ```
 //!
 //! Milestone 78: beside the session port it runs the matchmaker (by default on the session
-//! port plus one): the match browser's list, the 1v1 to 4v4 automatch queues, and the Rank
-//! 1-20 ladder in `<data-dir>/ladder.json`. Automatch sessions get their own ports
+//! port plus one): the match browser's list, the 1v1 to 4v4 automatch queues for players and
+//! parties, the Rank 1-20 ladder in `<data-dir>/ladder.json` and the latest results in
+//! `<data-dir>/match_history.json`. Automatch sessions get their own ports
 //! (`--session-ports`, any free port by default).
 
 use std::path::{Path, PathBuf};
@@ -56,6 +57,10 @@ struct Args {
     /// Spectator seats.
     #[arg(long, default_value_t = 8)]
     max_spectators: usize,
+    /// Seconds spectators are kept behind the match, so that nobody can pass on what the
+    /// enemy is doing. 0 shows them the match live.
+    #[arg(long, default_value_t = 120)]
+    spectator_delay_secs: u64,
     /// Let the lobby host switch the tactical pause alone. Without it the pause (on or
     /// off) needs half of each team to agree.
     #[arg(long)]
@@ -129,6 +134,7 @@ fn main() -> anyhow::Result<()> {
         data_dir: Some(data_dir.clone()),
         save_replays: args.save_replays,
         host_pause_override: args.host_pause_override,
+        spectator_delay_ticks: args.spectator_delay_secs.saturating_mul(u64::from(args.tick_hz.max(1))),
         ..SessionConfig::default()
     };
     let mut server = GameServer::bind(&args.bind, cfg.clone(), elo)?;
@@ -280,6 +286,13 @@ fn log(event: &ServerEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spectators_are_two_minutes_behind_unless_told_otherwise() {
+        let delay = |args: &[&str]| Args::parse_from(std::iter::once(&"poz2-server").chain(args)).spectator_delay_secs;
+        assert_eq!(delay(&[]) * u64::from(poz2_sim::SIM_TICK_HZ), poz2_net::SPECTATOR_DELAY_TICKS);
+        assert_eq!(delay(&["--spectator-delay-secs", "30"]), 30);
+    }
 
     #[test]
     fn m78_server_port_ranges_parse() {

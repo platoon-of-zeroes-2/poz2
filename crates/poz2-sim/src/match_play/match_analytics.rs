@@ -8,9 +8,23 @@
 //! * **Per-tick analytics.** [`SimWorld::m77_step_match_analytics`] sums each player's bank
 //!   (time-weighted float, the Float Score) and their team's share of the map's points
 //!   every tick; once a second it counts cutoffs and the longest-lived veteran squad.
+//! * **AI Coach.** The same step keeps a [`CoachLog`]: when each squad was lost and to what,
+//!   when each player's first armor and first anti-tank unit came, how long manpower lay idle
+//!   and how long a team held more victory points. [`SimWorld::coach_highlights`] turns it
+//!   into three to six lines for the scorecard. Nothing in the simulation reads the log and
+//!   it is not part of `state_hash`; a replay or a snapshot rebuilds the same one.
 
-use crate::{PlayerId, SIM_TICK_HZ, SimCommand, SimWorld, SquadRole};
-use crate::protocol::{BuildEntryKind, BuildOrderEntry, VeteranSquadRecord};
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    PlayerId, PointKind, SIM_TICK_HZ, SimCommand, SimWorld, SquadId, SquadRole, TeamId,
+};
+use crate::match_play::match_rules::VictoryMode;
+use crate::protocol::{
+    BuildEntryKind, BuildOrderEntry, UnitTypeMatchStats, VehicleClass, VeteranSquadRecord,
+};
 
 /// What [`SimWorld::m77_before_command`] saw before an outermost command.
 pub(crate) struct CommandBooks {
@@ -295,6 +309,7 @@ impl SimWorld {
 
     /// Every tick: the bank and territory sums; once a second, cutoffs and veterans.
     pub(crate) fn m77_step_match_analytics(&mut self) {
+        self.step_coach_log();
         let total_points = self.points.len();
         let mut team_points = [0u32; 2];
         for pt in &self.points {
@@ -402,5 +417,668 @@ impl SimWorld {
                 });
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// The AI Coach: what happened when, and the lines it makes of it
+// ---------------------------------------------------------------------------------------
+
+/// Manpower in the bank above which it counts as idle.
+pub const COACH_FLOAT_MP: f32 = 650.0;
+/// Population that must be free for idle manpower to be a mistake: one more squad.
+const COACH_FLOAT_POP: u32 = 8;
+/// Idle manpower shorter than this is saving for something, not floating (s).
+const COACH_FLOAT_MIN_SECS: u64 = 45;
+/// A break this short does not end a span (s): one squad bought, one flag contested.
+const COACH_SPAN_GAP_SECS: u64 = 10;
+/// Tickets a hold of the victory points must drain to be a turning point.
+const COACH_MIN_SWING: i32 = 15;
+/// Enemy armor this far ahead of the first anti-tank unit is worth a line (s).
+const COACH_AT_LATE_SECS: u64 = 30;
+/// The coach never says more than this, nor less than [`COACH_MIN_LINES`].
+pub const COACH_MAX_LINES: usize = 6;
+pub const COACH_MIN_LINES: usize = 3;
+
+/// A squad or vehicle lost for good.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SquadLoss {
+    pub tick: u64,
+    pub owner: PlayerId,
+    pub name: String,
+    pub role: SquadRole,
+    pub vet_level: u8,
+    pub cost_mp: f32,
+    pub cost_fuel: f32,
+    /// Who finished it, when the scorecard credited somebody.
+    pub killer: Option<SquadKiller>,
+}
+
+impl SquadLoss {
+    /// What the loss weighs: its price (fuel is scarcer, as on the army value graph), more
+    /// for a veteran.
+    fn weight(&self) -> f32 {
+        (self.cost_mp + 2.5 * self.cost_fuel) * (1.0 + 0.2 * f32::from(self.vet_level))
+    }
+
+    /// `Vet 2 Grenadiers (320 MP)`.
+    fn label(&self) -> String {
+        let vet = match self.vet_level {
+            0 => String::new(),
+            v => format!("Vet {v} "),
+        };
+        let fuel = match self.cost_fuel.round() {
+            f if f >= 1.0 => format!(" / {f:.0} fuel"),
+            _ => String::new(),
+        };
+        format!("{vet}{} ({:.0} MP{fuel})", self.name, self.cost_mp)
+    }
+}
+
+/// The enemy unit type that finished a squad.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SquadKiller {
+    pub player: PlayerId,
+    pub name: String,
+    pub role: SquadRole,
+    pub is_mortar: bool,
+}
+
+/// The first unit of a kind a player fielded.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FirstFielded {
+    pub tick: u64,
+    pub name: String,
+}
+
+/// Manpower lay idle while there was population room for another squad.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FloatSpan {
+    pub player: PlayerId,
+    pub from: u64,
+    /// Last second it was still so.
+    pub to: u64,
+    /// The least manpower in the bank during it.
+    pub low: f32,
+}
+
+/// One team held more victory points than the other.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VpHold {
+    pub team: TeamId,
+    pub from: u64,
+    /// Last second it was still so.
+    pub to: u64,
+    /// The most victory points it held during it.
+    pub held: u32,
+    pub total: u32,
+    /// Tickets of the other team when it began, and when last seen.
+    pub tickets: (i32, i32),
+}
+
+impl VpHold {
+    pub fn drained(&self) -> i32 {
+        (self.tickets.0 - self.tickets.1).max(0)
+    }
+}
+
+/// A squad as the log last saw it alive.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Watched {
+    owner: PlayerId,
+    name: String,
+    role: SquadRole,
+    vet_level: u8,
+    cost_mp: f32,
+    cost_fuel: f32,
+}
+
+/// The match as the AI Coach remembers it. Written by the sim, read by the scorecard.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CoachLog {
+    /// Oldest first.
+    pub losses: Vec<SquadLoss>,
+    pub floats: Vec<FloatSpan>,
+    pub holds: Vec<VpHold>,
+    /// First medium or heavy vehicle by player.
+    pub first_armor: BTreeMap<PlayerId, FirstFielded>,
+    /// First anti-tank gun, tank destroyer, or own tank by player.
+    pub first_answer: BTreeMap<PlayerId, FirstFielded>,
+    watched: BTreeMap<SquadId, Watched>,
+    /// `squads_lost` and the wipes of each unit type, as of the last tick, by player.
+    lost_seen: Vec<u32>,
+    wipes_seen: Vec<BTreeMap<String, u32>>,
+}
+
+fn is_medium_or_heavier(name: &str, role: SquadRole) -> bool {
+    matches!(
+        VehicleClass::classify(name, role),
+        Some(VehicleClass::Medium | VehicleClass::Heavy)
+    )
+}
+
+impl SimWorld {
+    /// What the AI Coach has written down so far.
+    pub fn coach_log(&self) -> &CoachLog {
+        &self.m40.coach
+    }
+
+    fn step_coach_log(&mut self) {
+        // Out of `self` for the step, so the log can read the world while it writes.
+        let mut log = std::mem::take(&mut self.m40.coach);
+        self.coach_note_losses(&mut log);
+        self.coach_watch_squads(&mut log);
+        if self.tick.is_multiple_of(u64::from(SIM_TICK_HZ)) {
+            self.coach_note_floats(&mut log);
+            self.coach_note_holds(&mut log);
+        }
+        self.m40.coach = log;
+    }
+
+    fn coach_note_losses(&self, log: &mut CoachLog) {
+        log.lost_seen.resize(self.players.len(), 0);
+        log.wipes_seen.resize(self.players.len(), BTreeMap::new());
+        let mut fresh = false;
+        for (i, player) in self.players.iter().enumerate() {
+            let lost = player.squads_lost.saturating_sub(log.lost_seen[i]);
+            log.lost_seen[i] = player.squads_lost;
+            if lost == 0 {
+                continue;
+            }
+            fresh = true;
+            let gone: Vec<SquadId> = log
+                .watched
+                .iter()
+                .filter(|(id, w)| w.owner == player.id && !self.squads.contains_key(id))
+                .map(|(id, _)| *id)
+                .take(lost as usize)
+                .collect();
+            for id in gone {
+                let Some(w) = log.watched.remove(&id) else {
+                    continue;
+                };
+                log.losses.push(SquadLoss {
+                    tick: self.tick,
+                    owner: w.owner,
+                    killer: self.coach_killer(&w, &log.wipes_seen),
+                    name: w.name,
+                    role: w.role,
+                    vet_level: w.vet_level,
+                    cost_mp: w.cost_mp,
+                    cost_fuel: w.cost_fuel,
+                });
+            }
+        }
+        // A squad's last man can fall some ticks before it is counted as lost, so the wipes
+        // are forgotten only once a loss was put down to them.
+        if fresh {
+            for (seen, stats) in log.wipes_seen.iter_mut().zip(&self.match_stats.players) {
+                for (name, unit) in stats.unit_stats.iter().filter(|(_, u)| u.wipes > 0) {
+                    if seen.get(name) != Some(&unit.wipes) {
+                        seen.insert(name.clone(), unit.wipes);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The enemy unit type whose wipes rose since the last loss; of several, the one that
+    /// has hurt this kind of squad the most.
+    fn coach_killer(
+        &self,
+        victim: &Watched,
+        wipes_seen: &[BTreeMap<String, u32>],
+    ) -> Option<SquadKiller> {
+        let team = self.player_team(victim.owner);
+        let hurt = self
+            .match_stats
+            .players
+            .get(victim.owner as usize)
+            .and_then(|s| s.unit_stats.get(&victim.name))
+            .map(|u| &u.damage_from);
+        let mut best: Option<(f32, SquadKiller)> = None;
+        for player in self.players.iter().filter(|p| p.team != team) {
+            let i = player.id as usize;
+            let (Some(stats), Some(seen)) = (self.match_stats.players.get(i), wipes_seen.get(i))
+            else {
+                continue;
+            };
+            for unit in stats.unit_stats.values() {
+                if unit.wipes <= seen.get(&unit.unit_name).copied().unwrap_or(0) {
+                    continue;
+                }
+                let dealt = hurt
+                    .and_then(|h| h.get(&unit.unit_name))
+                    .copied()
+                    .unwrap_or(0.0);
+                if best.as_ref().is_none_or(|(most, _)| dealt > *most) {
+                    best = Some((
+                        dealt,
+                        SquadKiller {
+                            player: player.id,
+                            name: unit.unit_name.clone(),
+                            role: unit.role,
+                            is_mortar: unit.is_mortar,
+                        },
+                    ));
+                }
+            }
+        }
+        best.map(|(_, killer)| killer)
+    }
+
+    fn coach_watch_squads(&self, log: &mut CoachLog) {
+        // Merged or handed-back squads leave without a loss.
+        if log.watched.len() > self.squads.len()
+            || log.watched.keys().any(|id| !self.squads.contains_key(id))
+        {
+            log.watched.retain(|id, _| self.squads.contains_key(id));
+        }
+        for (id, sq) in &self.squads {
+            if sq.models == 0 {
+                continue;
+            }
+            if let Some(w) = log.watched.get_mut(id) {
+                w.owner = sq.owner;
+                w.vet_level = sq.vet_level;
+                continue;
+            }
+            log.watched.insert(
+                *id,
+                Watched {
+                    owner: sq.owner,
+                    name: sq.display_name.clone(),
+                    role: sq.role,
+                    vet_level: sq.vet_level,
+                    cost_mp: sq.cost_mp,
+                    cost_fuel: sq.cost_fuel,
+                },
+            );
+            let first = || FirstFielded {
+                tick: self.tick,
+                name: sq.display_name.clone(),
+            };
+            let tank = is_medium_or_heavier(&sq.display_name, sq.role);
+            if tank {
+                log.first_armor.entry(sq.owner).or_insert_with(first);
+            }
+            if tank || matches!(sq.role, SquadRole::AtGun | SquadRole::TankDestroyer) {
+                log.first_answer.entry(sq.owner).or_insert_with(first);
+            }
+        }
+    }
+
+    fn coach_note_floats(&self, log: &mut CoachLog) {
+        for p in &self.players {
+            let mp = p.resources.manpower;
+            if mp <= COACH_FLOAT_MP || p.popcap_used + COACH_FLOAT_POP > p.popcap_max {
+                continue;
+            }
+            let open = log.floats.iter_mut().rev().find(|f| f.player == p.id);
+            match open.filter(|f| self.tick <= f.to + COACH_SPAN_GAP_SECS * u64::from(SIM_TICK_HZ))
+            {
+                Some(span) => {
+                    span.to = self.tick;
+                    span.low = span.low.min(mp);
+                }
+                None => log.floats.push(FloatSpan {
+                    player: p.id,
+                    from: self.tick,
+                    to: self.tick,
+                    low: mp,
+                }),
+            }
+        }
+    }
+
+    fn coach_note_holds(&self, log: &mut CoachLog) {
+        let mut held = [0u32; 2];
+        let mut total = 0;
+        for pt in self.points.iter().filter(|p| p.kind == PointKind::Victory) {
+            total += 1;
+            if let Some(n) = pt.owner_team.and_then(|t| held.get_mut(t as usize)) {
+                *n += 1;
+            }
+        }
+        let team: TeamId = match held[0].cmp(&held[1]) {
+            std::cmp::Ordering::Greater => 0,
+            std::cmp::Ordering::Less => 1,
+            std::cmp::Ordering::Equal => return,
+        };
+        let count = held[team as usize];
+        let tickets = self.team_vp[1 - team as usize];
+        let gap = COACH_SPAN_GAP_SECS * u64::from(SIM_TICK_HZ);
+        match log
+            .holds
+            .last_mut()
+            .filter(|h| h.team == team && self.tick <= h.to + gap)
+        {
+            Some(hold) => {
+                hold.to = self.tick;
+                hold.held = hold.held.max(count);
+                hold.tickets.1 = tickets;
+            }
+            None => log.holds.push(VpHold {
+                team,
+                from: self.tick,
+                to: self.tick,
+                held: count,
+                total,
+                tickets: (tickets, tickets),
+            }),
+        }
+    }
+}
+
+/// What a highlight is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CoachTopic {
+    Loss,
+    VictoryPoints,
+    Floating,
+    AntiTank,
+    BestKill,
+    Mvp,
+    Summary,
+}
+
+/// One line of the AI Coach.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CoachHighlight {
+    pub topic: CoachTopic,
+    pub tick: u64,
+    /// The end of a span (`11:00-13:30`); `None` for a moment.
+    pub until: Option<u64>,
+    /// Something that went well.
+    pub praise: bool,
+    /// What happened.
+    pub fact: String,
+    /// What to do about it next time, or why it was good.
+    pub advice: String,
+}
+
+impl CoachHighlight {
+    fn new(topic: CoachTopic, tick: u64, praise: bool, fact: String, advice: &str) -> Self {
+        Self {
+            topic,
+            tick,
+            until: None,
+            praise,
+            fact,
+            advice: advice.to_string(),
+        }
+    }
+
+    /// `08:42`, or `11:00-13:30` for a span.
+    pub fn when(&self) -> String {
+        match self.until {
+            Some(until) => format!("{}-{}", clock(self.tick), clock(until)),
+            None => clock(self.tick),
+        }
+    }
+
+    /// `08:42 - Lost Vet 2 Grenadiers (320 MP) to artillery; watch the red smoke ...`
+    pub fn line(&self) -> String {
+        format!("{} - {}; {}", self.when(), self.fact, self.advice)
+    }
+}
+
+fn clock(tick: u64) -> String {
+    let secs = tick / u64::from(SIM_TICK_HZ);
+    format!("{:02}:{:02}", secs / 60, secs % 60)
+}
+
+/// `3m 20s`, `2m`, `45s`.
+fn span_text(ticks: u64) -> String {
+    let secs = ticks / u64::from(SIM_TICK_HZ);
+    match (secs / 60, secs % 60) {
+        (0, s) => format!("{s}s"),
+        (m, 0) => format!("{m}m"),
+        (m, s) => format!("{m}m {s:02}s"),
+    }
+}
+
+/// How a squad died, and what helps against it.
+fn cause_and_advice(loss: &SquadLoss) -> (String, &'static str) {
+    let Some(killer) = &loss.killer else {
+        return (
+            String::new(),
+            "pull back at half health and reinforce instead of holding on.",
+        );
+    };
+    let by = format!(" to {}", killer.name);
+    if killer.is_mortar || matches!(killer.role, SquadRole::Mortar | SquadRole::RocketArtillery) {
+        return (
+            format!(" to artillery ({})", killer.name),
+            "watch for red smoke and incoming shells, and move or retreat at once.",
+        );
+    }
+    let advice = if loss.role.is_vehicle() {
+        match killer.role {
+            SquadRole::AtGun => "scout ahead with infantry and flank the gun before armor goes in.",
+            SquadRole::TankDestroyer | SquadRole::LightTank | SquadRole::AssaultGun => {
+                "back out for repairs at half health and fight near your own AT guns."
+            }
+            _ => "keep vehicles off anti-tank infantry and mines, with a squad in front.",
+        }
+    } else {
+        match killer.role {
+            SquadRole::MachineGun => "smoke the gun or come from its side; never cross its arc.",
+            SquadRole::Sniper => "hunt snipers with a scout car or a sniper of your own.",
+            r if r.is_vehicle() => "retreat as armor shows up, and bring snares or an AT gun.",
+            _ => "fight from green cover and retreat before the last two men.",
+        }
+    };
+    (by, advice)
+}
+
+fn strength_of(unit: &UnitTypeMatchStats) -> &'static str {
+    match unit.role {
+        SquadRole::MachineGun => "its arcs held your line; keep one near each key point.",
+        SquadRole::Mortar | SquadRole::RocketArtillery => {
+            "your indirect fire paid off; keep it safe and always firing."
+        }
+        SquadRole::AtGun => "your guns stood in the right place; keep a squad in front of them.",
+        SquadRole::Sniper => "patient sniping wins trades; keep it behind a screen.",
+        SquadRole::Pioneer => "hard-working engineers; remember mines and repairs too.",
+        r if r.is_vehicle() => "you got real value from it; repair early and build on that.",
+        _ => "well used; keep them alive for veterancy and weapon upgrades.",
+    }
+}
+
+impl SimWorld {
+    /// Three to six turning points of the match for `player`, by time, the best unit last.
+    /// Read from the recorded match only: the same match gives the same lines everywhere.
+    pub fn coach_highlights(&self, player: PlayerId) -> Vec<CoachHighlight> {
+        let Some(me) = self.players.get(player as usize) else {
+            return Vec::new();
+        };
+        let Some(stats) = self.match_stats.players.get(player as usize) else {
+            return Vec::new();
+        };
+        if self.tick == 0 {
+            return Vec::new();
+        }
+        let log = self.coach_log();
+        // Best first: what does not fit falls off the end.
+        let mut lines: Vec<CoachHighlight> = Vec::new();
+
+        let mvp = stats
+            .unit_stats
+            .values()
+            .filter(|u| u.total_damage() > 0.0 || u.kills > 0)
+            .max_by(|a, b| {
+                (a.mvp_score().total_cmp(&b.mvp_score())).then(b.unit_name.cmp(&a.unit_name))
+            });
+        if let Some(unit) = mvp {
+            let fact = format!(
+                "Your MVP: {}, {:.0} damage and {} kills",
+                unit.unit_name,
+                unit.total_damage(),
+                unit.kills
+            );
+            let advice = strength_of(unit);
+            lines.push(CoachHighlight::new(CoachTopic::Mvp, self.tick, true, fact, advice));
+        }
+
+        let mut lost: Vec<&SquadLoss> = log.losses.iter().filter(|l| l.owner == player).collect();
+        lost.sort_by(|a, b| b.weight().total_cmp(&a.weight()).then(a.tick.cmp(&b.tick)));
+        let losses: Vec<CoachHighlight> = lost
+            .iter()
+            .take(2)
+            .map(|loss| {
+                let (cause, advice) = cause_and_advice(loss);
+                let fact = format!("Lost {}{cause}", loss.label());
+                CoachHighlight::new(CoachTopic::Loss, loss.tick, false, fact, advice)
+            })
+            .collect();
+        lines.extend(losses.first().cloned());
+
+        let drains = matches!(self.rules.victory_mode, VictoryMode::VictoryPoints(_));
+        let swing = |ours: bool| {
+            let hold = log
+                .holds
+                .iter()
+                .filter(|h| drains && (h.team == me.team) == ours)
+                .max_by(|a, b| a.drained().cmp(&b.drained()).then(b.from.cmp(&a.from)))
+                .filter(|h| h.drained() >= COACH_MIN_SWING)?;
+            let (who, sign, advice) = if ours {
+                ("Your team", '+', "that lead is how matches are won; dig in on it earlier.")
+            } else {
+                ("Enemy", '-', "retake one point at a time, the least defended first.")
+            };
+            let mut line = CoachHighlight::new(
+                CoachTopic::VictoryPoints,
+                hold.from,
+                ours,
+                format!(
+                    "{who} held {}/{} VPs for {} ({sign}{} VP swing)",
+                    hold.held,
+                    hold.total,
+                    span_text(hold.to - hold.from),
+                    hold.drained()
+                ),
+                advice,
+            );
+            line.until = Some(hold.to);
+            Some(line)
+        };
+        lines.extend(swing(false));
+
+        let idle = log
+            .floats
+            .iter()
+            .filter(|f| f.player == player)
+            .max_by(|a, b| (a.to - a.from).cmp(&(b.to - b.from)).then(b.from.cmp(&a.from)))
+            .filter(|f| f.to - f.from >= COACH_FLOAT_MIN_SECS * u64::from(SIM_TICK_HZ));
+        if let Some(f) = idle {
+            let mut line = CoachHighlight::new(
+                CoachTopic::Floating,
+                f.from,
+                false,
+                format!("Floated over {COACH_FLOAT_MP:.0} manpower with population to spare"),
+                "keep squads, tech and reinforcements queued.",
+            );
+            line.until = Some(f.to);
+            lines.push(line);
+        }
+
+        lines.extend(self.coach_anti_tank(player));
+
+        let kill = log
+            .losses
+            .iter()
+            .filter(|l| l.killer.as_ref().is_some_and(|k| k.player == player))
+            .max_by(|a, b| a.weight().total_cmp(&b.weight()).then(b.tick.cmp(&a.tick)));
+        if let Some((loss, killer)) = kill.and_then(|l| Some((l, l.killer.as_ref()?))) {
+            let fact = format!("Your {} took out {}", killer.name, loss.label());
+            let advice = "a trade like that is the moment to push the nearest point.";
+            lines.push(CoachHighlight::new(CoachTopic::BestKill, loss.tick, true, fact, advice));
+        }
+        lines.extend(swing(true));
+        lines.extend(losses.into_iter().nth(1));
+        lines.extend(self.coach_summary(player));
+        // The summary only fills up a quiet match.
+        let told = lines.iter().filter(|l| l.topic != CoachTopic::Summary).count();
+        lines.truncate(told.clamp(COACH_MIN_LINES, COACH_MAX_LINES));
+        lines.sort_by_key(|l| (l.topic >= CoachTopic::Mvp, l.tick, l.topic));
+        lines
+    }
+
+    /// Enemy armor that came well before the player's first answer to it.
+    fn coach_anti_tank(&self, player: PlayerId) -> Option<CoachHighlight> {
+        let log = self.coach_log();
+        let team = self.player_team(player);
+        let (_, armor) = log
+            .first_armor
+            .iter()
+            .filter(|(p, _)| self.player_team(**p) != team)
+            .min_by_key(|(p, a)| (a.tick, **p))?;
+        let hz = u64::from(SIM_TICK_HZ);
+        let answer = log.first_answer.get(&player);
+        let late = answer.map_or(self.tick, |a| a.tick).saturating_sub(armor.tick);
+        if late < COACH_AT_LATE_SECS * hz {
+            return None;
+        }
+        let fact = match answer {
+            Some(a) => format!(
+                "Enemy {} arrived {} before your first {}",
+                armor.name,
+                span_text(late),
+                a.name
+            ),
+            None => format!("Enemy {} arrived and you never fielded an AT unit", armor.name),
+        };
+        let advice = "have an AT gun or tank destroyer out before the first enemy tank.";
+        Some(CoachHighlight::new(CoachTopic::AntiTank, armor.tick, false, fact, advice))
+    }
+
+    /// Lines any match has, the most telling first.
+    fn coach_summary(&self, player: PlayerId) -> Vec<CoachHighlight> {
+        let Some(stats) = self.match_stats.players.get(player as usize) else {
+            return Vec::new();
+        };
+        let line = |praise, fact, advice| {
+            CoachHighlight::new(CoachTopic::Summary, self.tick, praise, fact, advice)
+        };
+        let land = stats.territory_pct();
+        let mut out = vec![if land >= 50.0 {
+            line(
+                true,
+                format!("Your side held {land:.0}% of the map on average"),
+                "more ground is more income; spend it as it comes in.",
+            )
+        } else {
+            line(
+                false,
+                format!("Your side held {land:.0}% of the map on average"),
+                "send single squads to undefended points while the main fight goes on.",
+            )
+        }];
+        let lost = self.coach_log().losses.iter().filter(|l| l.owner == player).count();
+        if lost == 0 {
+            out.push(line(
+                true,
+                "You did not lose a single squad".to_string(),
+                "good retreats; veterans like yours can afford to take more risks.",
+            ));
+        }
+        let share = stats.spending_efficiency_pct();
+        out.push(line(
+            share >= 85.0,
+            format!("You spent {share:.0}% of your resources"),
+            if share >= 85.0 {
+                "tidy macro; now make every squad count."
+            } else {
+                "queue the next unit or tech before the money is there."
+            },
+        ));
+        out.push(line(
+            stats.units_killed >= stats.units_lost,
+            format!("{} kills for {} losses", stats.units_killed, stats.units_lost),
+            "fight in cover and in pairs, and the trades will keep improving.",
+        ));
+        out
     }
 }

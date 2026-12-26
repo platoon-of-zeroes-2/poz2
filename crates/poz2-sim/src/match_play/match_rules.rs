@@ -21,7 +21,19 @@ use crate::match_play::tactical_pings::{PING_WINDOW_TICKS, TacticalPingEvent};
 pub const VICTORY_POINT_TARGETS: [u32; 3] = [250, 500, 1000];
 /// Standard competitive CoH2 tickets.
 pub const DEFAULT_VICTORY_POINTS: u32 = 500;
-/// "High Resources": starting resources and all income times this.
+/// "High Resources": starting resources and all income times this. Manpower / munitions /
+/// fuel at the start of a match, standard and high:
+///
+/// | army | standard | high |
+/// | --- | --- | --- |
+/// | Soviet | 390 / 0 / 20 | 585 / 0 / 30 |
+/// | Wehrmacht | 420 / 0 / 20 | 630 / 0 / 30 |
+/// | US Forces | 400 / 0 / 20 | 600 / 0 / 30 |
+/// | British | 340 / 0 / 20 | 510 / 0 / 30 |
+/// | OKW | 320 / 0 / 10 | 480 / 0 / 15 |
+///
+/// The multiplier is this engine's own rule, not a number read from the game's files.
+/// Replays store the rule, so another multiplier would break the ones recorded with it.
 pub const HIGH_RESOURCE_MULT: f32 = 1.5;
 /// Default resource-transfer tax (%).
 pub const DEFAULT_TRANSFER_TAX_PCT: u8 = 15;
@@ -33,7 +45,9 @@ pub enum VictoryMode {
     /// other team's, and a team at 0 loses. Losing every base structure still loses.
     VictoryPoints(u32),
     /// No ticket drain: a team loses when all its base structures (HQ and production
-    /// buildings; base bunkers do not count) are destroyed.
+    /// buildings; base bunkers do not count) are destroyed. When both sides lose their last
+    /// one in the same tick, the side with the larger army left in the field wins, and team
+    /// 0 if those are equal too: a match always ends, and on every peer the same way.
     Annihilation,
 }
 
@@ -188,6 +202,10 @@ pub struct M40State {
     pub(crate) pending_pings: Vec<TacticalPingEvent>,
     /// Ticks of each player's recent pings (the flood cap).
     pub(crate) ping_ticks: BTreeMap<PlayerId, Vec<u64>>,
+    /// The AI Coach's notes for the scorecard. Kept with the match so that snapshots and
+    /// rejoins carry them; left out of [`SimWorld::m40_hash_words`], as nothing reads them back.
+    #[serde(default)]
+    pub(crate) coach: crate::match_play::match_analytics::CoachLog,
 }
 
 impl SimWorld {
@@ -302,6 +320,12 @@ impl SimWorld {
                 self.winner_team = Some(1);
             } else if a && !b {
                 self.winner_team = Some(0);
+            } else if !a && !b {
+                let army = |team: TeamId| -> f32 {
+                    let alive = self.squads.values().filter(|s| s.team == team && s.models > 0);
+                    alive.map(|s| s.cost_mp + 2.5 * s.cost_fuel).sum()
+                };
+                self.winner_team = Some(TeamId::from(army(1) > army(0)));
             }
         }
         self.step_surrender_votes();

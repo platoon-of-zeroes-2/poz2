@@ -408,3 +408,57 @@ input:focus, select:focus, textarea:focus, .drop:focus, .btn:focus-visible, .tab
   #search { max-width: none; width: 100%; }
   .preview { width: calc(50% - 5px); }
 }
+
+/* Leaderboards */
+a.tab { text-decoration: none; }
+.tab[aria-current="page"] {
+  color: var(--steel-bg);
+  background: linear-gradient(var(--gold), var(--brass));
+  border-color: var(--brass);
+}
+.plate + .plate { margin-top: 18px; }
+.ladder-filters { display: flex; flex-wrap: wrap; gap: 8px; }
+.ladder-filters select { width: auto; }
+.ladder-filters #search { width: 220px; }
+.table-scroll { overflow-x: auto; }
+.ladder { width: 100%; border-collapse: collapse; }
+.ladder th {
+  padding: 8px 10px;
+  font: 600 12px/1 var(--head);
+  letter-spacing: 0.14em;
+  text-align: left;
+  text-transform: uppercase;
+  color: var(--parchment);
+  border-bottom: 1px solid var(--brass-dim);
+}
+.ladder td { padding: 7px 10px; border-bottom: 1px solid var(--steel-edge); white-space: nowrap; }
+.ladder td.who { white-space: normal; overflow-wrap: anywhere; min-width: 140px; }
+.ladder tbody tr:hover { background: var(--steel-raised); }
+.num { font-variant-numeric: tabular-nums; }
+.elo { color: var(--gold); font-weight: 600; }
+.up { color: #cfe3b5; }
+.down { color: #ffb3ad; }
+.rank {
+  display: inline-block;
+  min-width: 28px;
+  padding: 4px 6px;
+  border: 1px solid var(--brass);
+  border-radius: var(--radius);
+  font: 700 13px/1 var(--head);
+  text-align: center;
+  color: var(--gold);
+  background: #2a2415;
+}
+.player-link { padding: 0; border: 0; font: inherit; text-align: left; color: var(--paper); background: none; cursor: pointer; overflow-wrap: anywhere; }
+.player-link:hover { color: var(--gold); text-decoration: underline; }
+.player-link:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
+#player .cards { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); margin: 12px 0; }
+.match-teams { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 10px; }
+.match-team { padding-left: 10px; border-left: 3px solid var(--crimson-dim); }
+.match-team.won { border-left-color: var(--olive); }
+.match-team .label { margin: 0 0 6px; }
+.match-player { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 4px 0; }
+@media (max-width: 640px) {
+  .match-teams { grid-template-columns: minmax(0, 1fr); }
+  .ladder-filters, .ladder-filters #search { width: 100%; }
+}

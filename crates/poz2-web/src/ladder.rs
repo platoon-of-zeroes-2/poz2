@@ -1,0 +1,525 @@
+//! The automatch leaderboards and match history, read only.
+//!
+//! `poz2-server` keeps both in its data folder (`ladder.json`, `match_history.json`) and
+//! replaces them atomically after every match, so this side just reads them. What goes out is
+//! put together field by field from [`Row`] and [`Match`]: player names as the players typed
+//! them, armies, ratings and results. Nothing else in the files can reach the page.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+/// Most rows one request returns.
+pub const MAX_ROWS: usize = 100;
+/// Most matches one request returns.
+pub const MAX_MATCHES: usize = 50;
+/// Longest player name, in characters (as `poz2-server` cuts them).
+pub const MAX_NAME: usize = 32;
+
+/// An automatch queue. The files hold the variant's name, the site says `1v1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+pub enum Mode {
+    #[serde(rename(serialize = "1v1"))]
+    OneVOne,
+    #[serde(rename(serialize = "2v2"))]
+    TwoVTwo,
+    #[serde(rename(serialize = "3v3"))]
+    ThreeVThree,
+    #[serde(rename(serialize = "4v4"))]
+    FourVFour,
+}
+
+impl Mode {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "1v1" => Some(Self::OneVOne),
+            "2v2" => Some(Self::TwoVTwo),
+            "3v3" => Some(Self::ThreeVThree),
+            "4v4" => Some(Self::FourVFour),
+            _ => None,
+        }
+    }
+}
+
+/// The armies' ladder codes and names.
+const ARMIES: [(&str, &str); 5] = [
+    ("soviet", "Soviet"),
+    ("german", "Wehrmacht"),
+    ("aef", "USF"),
+    ("west_german", "OKW"),
+    ("british", "British"),
+];
+
+/// The army's ladder code, if `text` is one.
+pub fn army(text: &str) -> Option<&'static str> {
+    ARMIES.iter().find(|(code, _)| *code == text).map(|(code, _)| *code)
+}
+
+fn army_name(code: &str) -> &'static str {
+    ARMIES.iter().find(|(c, _)| *c == code).map_or("Unknown", |(_, name)| name)
+}
+
+/// Rank 1 to 20 as the game shows it (`poz2_net::rank_from_elo`).
+fn rank_of(elo: f64) -> u8 {
+    if !elo.is_finite() || elo <= 760.0 {
+        return 1;
+    }
+    (1.0 + ((elo - 760.0) / 60.0).floor()).min(20.0) as u8
+}
+
+#[derive(Debug, Deserialize)]
+struct LadderFile {
+    #[serde(default)]
+    entries: BTreeMap<String, Entry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Entry {
+    name: String,
+    faction: String,
+    mode: Mode,
+    elo: f64,
+    wins: u32,
+    losses: u32,
+    #[serde(default)]
+    streak: i32,
+}
+
+#[derive(Debug, Deserialize)]
+struct HistoryFile {
+    #[serde(default)]
+    matches: Vec<Played>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Played {
+    mode: Mode,
+    map: String,
+    duration_secs: u32,
+    winning_team: u8,
+    ended_unix: u64,
+    players: Vec<PlayedBy>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PlayedBy {
+    name: String,
+    faction: String,
+    team: u8,
+    old_elo: f64,
+    new_elo: f64,
+    #[serde(default)]
+    party: bool,
+}
+
+/// One line of a leaderboard.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Row {
+    /// 1-based place on the board asked for.
+    pub position: usize,
+    pub name: String,
+    pub faction: String,
+    pub army: &'static str,
+    pub mode: Mode,
+    pub elo: i64,
+    pub rank: u8,
+    pub wins: u32,
+    pub losses: u32,
+    /// Wins in a row, or losses when negative.
+    pub streak: i32,
+}
+
+/// One finished match.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Match {
+    pub mode: Mode,
+    pub map: String,
+    pub duration_secs: u32,
+    pub winning_team: u8,
+    /// RFC 3339, UTC.
+    pub ended_at: String,
+    pub players: Vec<MatchPlayer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MatchPlayer {
+    pub name: String,
+    pub faction: String,
+    pub army: &'static str,
+    pub team: u8,
+    pub elo: i64,
+    pub elo_change: i64,
+    /// Queued in a party.
+    pub party: bool,
+}
+
+/// A name fit to show: printable and not too long.
+fn shown(name: &str) -> String {
+    name.trim().chars().filter(|c| !c.is_control()).take(MAX_NAME).collect()
+}
+
+fn whole(elo: f64) -> i64 {
+    elo.round() as i64
+}
+
+/// A file read again only when it has changed.
+struct Cached<T> {
+    path: PathBuf,
+    #[allow(clippy::type_complexity)]
+    seen: Mutex<Option<((SystemTime, u64), Arc<T>)>>,
+}
+
+impl<T: DeserializeOwned> Cached<T> {
+    fn new(path: PathBuf) -> Self {
+        Self { path, seen: Mutex::new(None) }
+    }
+
+    /// `None` when there is no such file (nobody has played yet).
+    fn read(&self) -> io::Result<Option<Arc<T>>> {
+        let meta = match std::fs::metadata(&self.path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let stamp = (meta.modified()?, meta.len());
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((was, value)) = &*seen
+            && *was == stamp
+        {
+            return Ok(Some(value.clone()));
+        }
+        let value: T = serde_json::from_slice(&std::fs::read(&self.path)?).map_err(io::Error::other)?;
+        let value = Arc::new(value);
+        *seen = Some((stamp, value.clone()));
+        Ok(Some(value))
+    }
+}
+
+/// The ladder of the `poz2-server` whose data folder this is.
+pub struct Ladder {
+    ratings: Cached<LadderFile>,
+    history: Cached<HistoryFile>,
+}
+
+impl Ladder {
+    pub fn new(server_data_dir: &Path) -> Self {
+        Self {
+            ratings: Cached::new(server_data_dir.join("ladder.json")),
+            history: Cached::new(server_data_dir.join("match_history.json")),
+        }
+    }
+
+    /// The board of `mode` (and one army), best first. With `search`, only the players whose
+    /// name contains it, each with their place on the whole board.
+    pub fn board(&self, mode: Mode, army: Option<&str>, search: &str, limit: usize) -> io::Result<Vec<Row>> {
+        let Some(file) = self.ratings.read()? else {
+            return Ok(Vec::new());
+        };
+        let needle = search.trim().to_lowercase();
+        let rows = places(&file, mode, army).into_iter();
+        Ok(rows.filter(|row| row.name.to_lowercase().contains(&needle)).take(limit.min(MAX_ROWS)).collect())
+    }
+
+    /// Every rating of the player called `name`, best first, each with its place among the
+    /// players of the same army and queue.
+    pub fn player(&self, name: &str) -> io::Result<Vec<Row>> {
+        let Some(file) = self.ratings.read()? else {
+            return Ok(Vec::new());
+        };
+        let lower = name.trim().to_lowercase();
+        let mut rows = Vec::new();
+        for entry in file.entries.values().filter(|e| shown(&e.name).to_lowercase() == lower) {
+            let board = places(&file, entry.mode, Some(&entry.faction));
+            rows.extend(board.into_iter().filter(|row| row.name.to_lowercase() == lower));
+        }
+        rows.sort_by_key(|row| std::cmp::Reverse(row.elo));
+        Ok(rows)
+    }
+
+    /// The latest matches, newest first: everyone's, or one player's.
+    pub fn matches(&self, name: Option<&str>, mode: Option<Mode>, limit: usize) -> io::Result<Vec<Match>> {
+        let Some(file) = self.history.read()? else {
+            return Ok(Vec::new());
+        };
+        let lower = name.map(|n| n.trim().to_lowercase());
+        let played = file.matches.iter().rev();
+        Ok(played
+            .filter(|m| mode.is_none_or(|mode| m.mode == mode))
+            .filter(|m| {
+                lower.as_ref().is_none_or(|name| m.players.iter().any(|p| shown(&p.name).to_lowercase() == *name))
+            })
+            .take(limit.min(MAX_MATCHES))
+            .map(|m| Match {
+                mode: m.mode,
+                map: shown_map(&m.map),
+                duration_secs: m.duration_secs,
+                winning_team: m.winning_team,
+                ended_at: crate::time::rfc3339(i64::try_from(m.ended_unix).unwrap_or(0)),
+                players: m
+                    .players
+                    .iter()
+                    .map(|p| MatchPlayer {
+                        name: shown(&p.name),
+                        faction: p.faction.clone(),
+                        army: army_name(&p.faction),
+                        team: p.team,
+                        elo: whole(p.new_elo),
+                        elo_change: whole(p.new_elo - p.old_elo),
+                        party: p.party,
+                    })
+                    .collect(),
+            })
+            .collect())
+    }
+}
+
+/// `"4p_rails_and_metal"` as `"Rails And Metal"`.
+fn shown_map(stem: &str) -> String {
+    let bare = match stem.split_once('_') {
+        Some((size, rest)) if size.ends_with('p') && size[..size.len() - 1].bytes().all(|b| b.is_ascii_digit()) => rest,
+        _ => stem,
+    };
+    let words = bare.split('_').filter(|w| !w.is_empty()).map(|word| {
+        let mut chars = word.chars().filter(|c| !c.is_control());
+        chars.next().map(|first| first.to_uppercase().chain(chars).collect::<String>()).unwrap_or_default()
+    });
+    words.collect::<Vec<_>>().join(" ").chars().take(64).collect()
+}
+
+fn places(file: &LadderFile, mode: Mode, army: Option<&str>) -> Vec<Row> {
+    let mut entries: Vec<&Entry> = file
+        .entries
+        .values()
+        .filter(|e| e.mode == mode && e.wins + e.losses > 0 && army.is_none_or(|a| e.faction == a))
+        .collect();
+    entries.sort_by(|a, b| {
+        b.elo.total_cmp(&a.elo).then(b.wins.cmp(&a.wins)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    let rows = entries.into_iter().enumerate().map(|(i, e)| Row {
+        position: i + 1,
+        name: shown(&e.name),
+        faction: e.faction.clone(),
+        army: army_name(&e.faction),
+        mode: e.mode,
+        elo: whole(e.elo),
+        rank: rank_of(e.elo),
+        wins: e.wins,
+        losses: e.losses,
+        streak: e.streak,
+    });
+    rows.collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::Duration;
+
+    use axum::Router;
+    use axum::body::Body;
+    use axum::http::{HeaderMap, Request, StatusCode, header};
+    use http_body_util::BodyExt;
+    use serde_json::Value;
+    use tower::ServiceExt;
+
+    use super::*;
+    use crate::{AppConfig, Limits, Store, site};
+
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+
+    fn temp_root() -> PathBuf {
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("poz2-web-ladder-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn app(root: &Path, cfg: AppConfig) -> Router {
+        site(Store::open(root.join("bugs")).unwrap(), cfg, None, Some(Ladder::new(root)))
+    }
+
+    async fn get(app: &Router, uri: &str) -> (StatusCode, HeaderMap, String) {
+        let request = Request::get(uri).header("x-real-ip", "203.0.113.7").body(Body::empty()).unwrap();
+        let res = app.clone().oneshot(request).await.unwrap();
+        let (status, headers) = (res.status(), res.headers().clone());
+        let body = res.into_body().collect().await.unwrap().to_bytes().to_vec();
+        (status, headers, String::from_utf8(body).unwrap())
+    }
+
+    async fn json(app: &Router, uri: &str) -> Value {
+        let (status, headers, body) = get(app, uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+        serde_json::from_str(&body).unwrap()
+    }
+
+    /// Files as `poz2-server` writes them, with a few fields it does not write.
+    fn write_files(root: &Path) {
+        let entry = |name: &str, faction: &str, mode: &str, elo: f64, wins: u32| {
+            serde_json::json!({
+                "name": name, "faction": faction, "mode": mode, "elo": elo, "wins": wins, "losses": 1,
+                "streak": 2, "peak_elo": elo, "email": "secret@example.invalid", "ip": "198.51.100.77",
+            })
+        };
+        let ladder = serde_json::json!({ "schema": "poz2.ladder.v1", "entries": {
+            "ann|soviet|1v1": entry("Ann", "soviet", "OneVOne", 1100.4, 5),
+            "bo|german|1v1": entry("Bo", "german", "OneVOne", 1900.0, 9),
+            "joanna|soviet|1v1": entry("Joanna", "soviet", "OneVOne", 1050.0, 2),
+            "ann|aef|2v2": entry("Ann", "aef", "TwoVTwo", 990.0, 1),
+            "x|soviet|1v1": entry("<img src=x>\u{7}", "soviet", "OneVOne", 700.0, 1),
+        }});
+        std::fs::write(root.join("ladder.json"), ladder.to_string()).unwrap();
+        let player = |name: &str, faction: &str, team: u8, change: f64| {
+            serde_json::json!({
+                "name": name, "faction": faction, "team": team, "old_elo": 1000.0, "new_elo": 1000.0 + change,
+                "party": false, "conn": 4711, "ip": "198.51.100.77",
+            })
+        };
+        let game = |at: u64, mode: &str, players: Vec<Value>| {
+            serde_json::json!({
+                "id": "00ab", "mode": mode, "map": "4p_rails_and_metal", "duration_secs": 1500,
+                "winning_team": 0, "ended_unix": at, "players": players, "token": "do-not-tell",
+            })
+        };
+        let history = serde_json::json!({ "schema": "poz2.match_history.v1", "matches": [
+            game(951_782_400, "OneVOne", vec![player("Ann", "soviet", 0, 12.0), player("Bo", "german", 1, -12.0)]),
+            game(1_797_249_845, "TwoVTwo", vec![player("Bo", "german", 1, -11.6)]),
+        ]});
+        std::fs::write(root.join("match_history.json"), history.to_string()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_board_ranks_filters_and_searches() {
+        let root = temp_root();
+        write_files(&root);
+        let app = app(&root, AppConfig::default());
+        let names = |v: &Value| -> Vec<String> {
+            v["rows"].as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap().to_string()).collect()
+        };
+        let all = json(&app, "/api/ladder?mode=1v1").await;
+        assert_eq!(names(&all), ["Bo", "Ann", "Joanna", "<img src=x>"]);
+        let bo = &all["rows"][0];
+        assert_eq!((bo["position"].as_u64(), bo["rank"].as_u64(), bo["elo"].as_i64()), (Some(1), Some(20), Some(1900)));
+        assert_eq!((bo["army"].as_str(), bo["mode"].as_str()), (Some("Wehrmacht"), Some("1v1")));
+        assert_eq!(names(&json(&app, "/api/ladder?mode=1v1&faction=soviet").await)[0], "Ann");
+        assert_eq!(names(&json(&app, "/api/ladder?mode=1v1&limit=1").await), ["Bo"]);
+        let found = json(&app, "/api/ladder?mode=1v1&search=ANN").await;
+        assert_eq!(names(&found), ["Ann", "Joanna"]);
+        assert_eq!(found["rows"][1]["position"], 3, "the place on the whole board");
+        assert!(names(&json(&app, "/api/ladder?mode=4v4").await).is_empty());
+        for bad in ["/api/ladder?mode=5v5", "/api/ladder?mode=1v1&faction=martian", "/api/matches?mode=x"] {
+            assert_eq!(get(&app, bad).await.0, StatusCode::BAD_REQUEST, "{bad}");
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn a_player_has_ratings_and_matches() {
+        let root = temp_root();
+        write_files(&root);
+        let app = app(&root, AppConfig::default());
+        let ann = json(&app, "/api/ladder/player?name=ann").await;
+        let rows = ann["ratings"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0]["mode"].as_str(), rows[0]["position"].as_u64()), (Some("1v1"), Some(1)), "best Soviet");
+        let matches = ann["matches"].as_array().unwrap();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0]["map"], "Rails And Metal");
+        assert_eq!(matches[0]["ended_at"], "2000-02-29T00:00:00Z");
+        assert_eq!(matches[0]["players"][0]["elo_change"], 12);
+        assert_eq!(get(&app, "/api/ladder/player?name=").await.0, StatusCode::BAD_REQUEST);
+        let nobody = json(&app, "/api/ladder/player?name=nobody").await;
+        assert!(nobody["ratings"].as_array().unwrap().is_empty());
+
+        let recent = json(&app, "/api/matches").await;
+        let modes: Vec<&str> = recent["matches"].as_array().unwrap().iter().map(|m| m["mode"].as_str().unwrap()).collect();
+        assert_eq!(modes, ["2v2", "1v1"], "newest first");
+        assert_eq!(json(&app, "/api/matches?mode=1v1").await["matches"].as_array().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn only_public_fields_leave_and_only_by_reading() {
+        let root = temp_root();
+        write_files(&root);
+        let app = app(&root, AppConfig::default());
+        for uri in ["/api/ladder?mode=1v1", "/api/ladder/player?name=Ann", "/api/matches"] {
+            let (_, _, body) = get(&app, uri).await;
+            for secret in ["secret@", "198.51.100", "do-not-tell", "4711", "ip", "\\u0007"] {
+                assert!(!body.contains(secret), "{uri} has {secret}: {body}");
+            }
+            let post = Request::post(uri).body(Body::empty()).unwrap();
+            assert_eq!(app.clone().oneshot(post).await.unwrap().status(), StatusCode::METHOD_NOT_ALLOWED);
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn new_results_show_and_missing_or_broken_files_do_not_break_the_site() {
+        let root = temp_root();
+        let app = app(&root, AppConfig::default());
+        assert!(json(&app, "/api/ladder?mode=1v1").await["rows"].as_array().unwrap().is_empty(), "nobody played yet");
+        assert!(json(&app, "/api/matches").await["matches"].as_array().unwrap().is_empty());
+        write_files(&root);
+        assert_eq!(json(&app, "/api/ladder?mode=1v1").await["rows"].as_array().unwrap().len(), 4);
+        std::fs::write(root.join("ladder.json"), "{ half a fi").unwrap();
+        let (status, _, body) = get(&app, "/api/ladder?mode=1v1").await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(!body.contains("line") && !body.contains("ladder.json"), "{body}");
+        assert_eq!(get(&app, "/healthz").await.0, StatusCode::OK);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn reading_is_limited_per_address() {
+        let root = temp_root();
+        let limits = Limits { per_ip: 3, per_ip_window: Duration::from_secs(60), ..Limits::reading() };
+        let app = app(&root, AppConfig { reading: limits, ..AppConfig::default() });
+        for uri in ["/api/ladder?mode=1v1", "/api/matches", "/api/ladder/player?name=a"] {
+            assert_eq!(get(&app, uri).await.0, StatusCode::OK);
+        }
+        let (status, headers, _) = get(&app, "/api/matches").await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert!(headers.contains_key(header::RETRY_AFTER));
+        let other = Request::get("/api/matches").header("x-real-ip", "203.0.113.8").body(Body::empty()).unwrap();
+        assert_eq!(app.clone().oneshot(other).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(get(&app, "/api/reports").await.0, StatusCode::OK, "the bug desk has its own limits");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn the_page_is_there_with_a_ladder_and_not_without() {
+        let root = temp_root();
+        let with = app(&root, AppConfig::default());
+        let (status, headers, page) = get(&with, "/ladder").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[header::CONTENT_TYPE], "text/html; charset=utf-8");
+        let csp = headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+        assert!(csp.contains("script-src 'self'") && !csp.contains("unsafe"));
+        assert!(page.contains("/ladder.js") && page.contains("/app.css"));
+        assert!(!page.contains("<script>") && !page.contains("style=") && !page.contains("onclick"), "the policy forbids it");
+        let (_, _, script) = get(&with, "/ladder.js").await;
+        assert!(!script.contains("innerHTML"));
+        let without = crate::router(Store::open(root.join("bugs")).unwrap(), AppConfig::default());
+        for uri in ["/ladder", "/api/ladder?mode=1v1", "/api/ladder/player?name=a", "/api/matches"] {
+            assert_eq!(get(&without, uri).await.0, StatusCode::NOT_FOUND, "{uri}");
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn ranks_and_map_names_read_like_the_games() {
+        for (elo, rank) in [(0.0, 1), (760.0, 1), (820.0, 2), (1000.0, 5), (1900.0, 20), (3000.0, 20), (f64::NAN, 1)] {
+            assert_eq!(rank_of(elo), rank, "{elo}");
+        }
+        assert_eq!(shown_map("8p_la_gleize"), "La Gleize");
+        assert_eq!(shown_map("semois"), "Semois");
+        assert_eq!(shown_map(""), "");
+    }
+}

@@ -15,6 +15,8 @@
 //!   the lobby sidebar and the post-match screens show the player's rank badge.
 //! - **Host Match.** *Private* opens a P2P room only its code leads to; *Public* takes the
 //!   host seat of an empty lobby on a listed server, or lists a match hosted on this machine.
+//! - **Parties, leaderboards and Watch Live** are panels of their own
+//!   ([`crate::party_and_ladder`]) over the same matchmaker connection and server list.
 //!
 //! Slow network work (relay handshakes, hole punching, server queries) runs on background
 //! threads; the frame loop only polls channels.
@@ -38,6 +40,7 @@ use super::{
     NetMode, PANEL_BG, PAPER, PARCHMENT, PLATE_BG, ROW_BG, STEEL_EDGE, button_hover_style, host_match, join_match,
     map_stem_title, set_display, spawn_paper_header, widgets,
 };
+use crate::party_and_ladder::{self, Sheet, SocialState};
 use widgets::row;
 
 /// Rows the Browse Matches list shows.
@@ -174,6 +177,8 @@ pub struct OnlineState {
     pub last_change: Option<LadderChange>,
     /// The matchmaker the automatch panel talks to.
     pub matchmaker: String,
+    /// The party, the leaderboards panel and the Watch Live list.
+    pub social: SocialState,
 }
 
 impl Default for OnlineState {
@@ -218,6 +223,7 @@ impl Default for OnlineState {
             standings: Vec::new(),
             last_change: None,
             matchmaker: String::new(),
+            social: SocialState::default(),
         }
     }
 }
@@ -273,7 +279,12 @@ impl OnlineState {
         format!("{name}  |  {link}")
     }
 
-    fn stop_search(&mut self) {
+    /// The matchmaker connection is being made.
+    pub(crate) fn dialing(&self) -> bool {
+        self.pending_mm.is_some()
+    }
+
+    pub(crate) fn stop_search(&mut self) {
         self.queue = None;
         self.am_since = None;
     }
@@ -718,7 +729,9 @@ fn poll_browser(online: &mut OnlineState, lobby: &mut LobbyState) {
     if online.pending_browse.is_none() {
         if online.public_host_wanted {
             host_public_match(online, lobby);
-        } else if online.browser_open && online.browsed_at.is_some_and(|at| at.elapsed() >= LIVE_REFRESH) {
+        } else if (online.browser_open || online.social.open == Some(Sheet::Watch))
+            && online.browsed_at.is_some_and(|at| at.elapsed() >= LIVE_REFRESH)
+        {
             refresh_browser(online, lobby);
         }
     }
@@ -781,8 +794,12 @@ pub fn join_listing(online: &mut OnlineState, lobby: &mut LobbyState, index: usi
 // Automatch
 // ---------------------------------------------------------------------------------------
 
-/// Connect the automatch panel to the matchmaker beside the address box's server.
+/// Connect the automatch panel to the matchmaker beside the address box's server. A party
+/// lives on its connection, so nothing moves that while there is one.
 pub fn ensure_matchmaker(online: &mut OnlineState, lobby: &LobbyState) {
+    if online.social.party.is_some() && online.am_client.as_ref().is_some_and(|c| c.is_connected()) {
+        return;
+    }
     let wanted = matchmaker_addr_for(&lobby.ranked.server_addr);
     if online.am_client.as_ref().is_some_and(|c| c.is_connected() && c.addr() == wanted) {
         return;
@@ -803,7 +820,7 @@ pub fn ensure_matchmaker(online: &mut OnlineState, lobby: &LobbyState) {
     }
 }
 
-fn send_mm(online: &mut OnlineState, msg: DirectoryMsg) {
+pub(crate) fn send_mm(online: &mut OnlineState, msg: DirectoryMsg) {
     match &online.am_client {
         Some(client) if client.is_connected() => {
             if let Err(err) = client.send(msg) {
@@ -847,7 +864,9 @@ pub fn cancel_match(online: &mut OnlineState) {
     online.outbox.retain(|m| !matches!(m, DirectoryMsg::QueueAutomatch(_)));
     // Also before the server confirmed the search: it may have queued us already.
     if online.am_client.is_some() {
-        send_mm(online, DirectoryMsg::CancelAutomatch);
+        // Only the leader stops a party's search. A member steps back from it instead.
+        let member = online.social.party.as_ref().is_some_and(|p| !p.is_leader());
+        send_mm(online, if member { DirectoryMsg::PartyReady { ready: false } } else { DirectoryMsg::CancelAutomatch });
     }
     online.stop_search();
     online.am_status = "Search cancelled.".into();
@@ -886,8 +905,9 @@ pub fn apply_mm_message(online: &mut OnlineState, lobby: &mut LobbyState, msg: D
             super::session_room::field_army(lobby, online.faction());
             // Names only: the enemy's armies show on the loading screen.
             let foes: Vec<&str> = roster[usize::from(1 - team.min(1))].iter().map(|(name, _)| name.as_str()).collect();
-            lobby.ranked.server_addr = session_addr_on(&online.matchmaker, port);
-            lobby.request_server_connect();
+            // The address box keeps the server: its next matchmaker is not beside this session.
+            request_session(lobby, session_addr_on(&online.matchmaker, port), Some(mode), false);
+            online.social.open = None;
             online.am_status = format!(
                 "Match found! {} on {} against {}. Joining...",
                 mode.label(),
@@ -897,8 +917,8 @@ pub fn apply_mm_message(online: &mut OnlineState, lobby: &mut LobbyState, msg: D
             lobby.status_text.clone_from(&online.am_status);
             online.host_status.clone_from(&online.am_status);
         }
-        DirectoryMsg::LeaderboardRows { mode, faction, rows } => {
-            if mode == online.am_mode && faction.as_deref().is_none_or(|f| f == online.faction()) {
+        DirectoryMsg::LeaderboardRows { mode, faction: Some(faction), rows } => {
+            if mode == online.am_mode && faction == online.faction() {
                 online.leaderboard = rows;
             }
         }
@@ -916,19 +936,43 @@ pub fn apply_mm_message(online: &mut OnlineState, lobby: &mut LobbyState, msg: D
             send_mm(online, DirectoryMsg::Standings { name });
             let (mode, faction) = (online.am_mode, Some(online.faction().to_string()));
             send_mm(online, DirectoryMsg::Leaderboard { mode, faction, limit: LEADER_ROWS as u32 });
+            party_and_ladder::results_changed(online);
         }
         DirectoryMsg::Error { message } => {
-            online.stop_search();
+            // What a member of a searching party may not do does not end the party's search.
+            if !online.social.party.as_ref().is_some_and(|p| p.queued) {
+                online.stop_search();
+            }
             online.am_status = format!("Matchmaker: {message}");
+            online.social.party_status = message;
         }
-        _ => {}
+        other => party_and_ladder::apply_message(online, other),
     }
+}
+
+/// Ask for the session at `addr`, whatever the address box says.
+pub(crate) fn request_session(lobby: &mut LobbyState, addr: String, size: Option<TeamSize>, spectator: bool) {
+    lobby.ranked.status = format!("Connecting to poz2-server at {addr}...");
+    lobby.pending_server_session = Some(super::ServerSessionRequest {
+        addr,
+        self_host: false,
+        spectator,
+        player_name: lobby.player_name.clone(),
+        size: size.unwrap_or(lobby.ranked.size),
+        mode: lobby.ranked.mode,
+        data_dir: None,
+    });
+}
+
+/// `4p_semois` as `Semois`.
+pub(crate) fn map_title(stem: &str) -> String {
+    if stem.is_empty() { "Map not drafted".into() } else { map_stem_title(stem) }
 }
 
 /// Measure the round trip to the matchmaker every few seconds while the panel is of use.
 fn ping_matchmaker(online: &mut OnlineState) {
     const EVERY: Duration = Duration::from_secs(4);
-    let wanted = online.automatch_open || online.searching();
+    let wanted = online.automatch_open || online.searching() || online.social.open == Some(Sheet::Party);
     let last = online.am_ping_sent;
     if !wanted || last.is_some_and(|(_, at)| at.elapsed() < EVERY) {
         return;
@@ -972,6 +1016,7 @@ fn poll_automatch(online: &mut OnlineState, lobby: &mut LobbyState) {
                     "No matchmaker at {} ({err}). Set the server address (Ranked panel) to a poz2-server.",
                     online.matchmaker
                 );
+                party_and_ladder::link_lost(online, "No server answered.");
             }
             Err(TryRecvError::Disconnected) => online.pending_mm = None,
             Err(TryRecvError::Empty) => {}
@@ -988,6 +1033,7 @@ fn poll_automatch(online: &mut OnlineState, lobby: &mut LobbyState) {
             online.stop_search();
             online.am_status = "Lost the matchmaker; search stopped.".into();
         }
+        party_and_ladder::link_lost(online, "Lost the connection to the server.");
     }
 }
 
@@ -1399,12 +1445,16 @@ pub fn apply_online_button(online: &mut OnlineState, lobby: &mut LobbyState, but
             };
         }
         M78Button::OpenBrowser => {
+            online.social.open = None;
             online.browser_open = true;
             online.automatch_open = false;
             lobby.editing_join_addr = false;
             refresh_browser(online, lobby);
         }
+        // A party queues from its own panel.
+        M78Button::OpenAutomatch if online.social.party.is_some() => party_and_ladder::open_sheet(online, lobby, Sheet::Party),
         M78Button::OpenAutomatch => {
+            online.social.open = None;
             online.automatch_open = true;
             online.browser_open = false;
             lobby.editing_join_addr = false;
@@ -1799,6 +1849,7 @@ pub fn stage_browser_demo(online: &mut OnlineState) {
             status,
             kind: poz2_net::MatchKind::Custom,
             port: 7777,
+            live: None,
         },
     };
     online.rows = vec![
@@ -1879,6 +1930,7 @@ pub fn stage_ladder_result_demo(online: &mut OnlineState) {
 
 /// Put every M78 sheet away (between capture shots).
 pub fn close_online_sheets(online: &mut OnlineState) {
+    online.social.open = None;
     online.stop_search();
     online.browser_open = false;
     online.automatch_open = false;

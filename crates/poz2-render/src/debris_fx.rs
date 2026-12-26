@@ -5,16 +5,25 @@
 //! ([`clod_mesh`]) with a grain of their own ([`grain_image`]), few of them big
 //! ([`clod_size_m`]), and a hull burns with retail's own flipbooks, laid over each other:
 //! tongues of flame, the rolling fire at their foot, embers and soot ([`vehicle_fire_beat`]).
+//! A hull that still drives coughs diesel as it pulls away, and smokes darker as it is worn
+//! down ([`emit_engine_wear`]).
 
 use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
 use bevy::render::mesh::{Indices, PrimitiveTopology};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::f32::consts::TAU;
 
+use poz2_sim::SquadId;
+
 use crate::battle_fx::{BuildingFireFxAssets, BuildingFireSheet, BuildingFireSprite, spawn_building_fire_sprite};
-use crate::{CombatVfxParticle, CombatVfxState, MapScopedEntity};
+use crate::fog::FogShroudState;
+use crate::graphics_presets::GraphicsQuality;
+use crate::{
+    CombatVfxParticle, CombatVfxState, GameOptions, MapScopedEntity, PuffSpec, RtsCamera, SharedAssets,
+    SimPoseInterpolation, SimResource, SmokeTone, engine_deck_pos, spawn_volumetric_puff, visible_squad_ids,
+};
 
 /// Different lumps of earth, and as many of stone.
 pub(crate) const LUMPS: usize = 4;
@@ -377,6 +386,203 @@ pub(crate) fn vehicle_fire_beat(
     spawned
 }
 
+// ----- Engines at work and worn down -------------------------------------------------
+
+/// Engines farther than this (m) from the camera's focus draw no exhaust.
+const EXHAUST_VIEW_M: f32 = 75.0;
+/// Slower than this (m/s) a vehicle stands.
+const ROLLING_MPS: f32 = 0.5;
+/// Gaining speed faster than this (m/s²) an engine is pulling.
+const PULLING_MPS2: f32 = 0.8;
+
+/// Seconds between two puffs of exhaust: thick and fast while the engine pulls, a wisp now
+/// and then at a steady speed, none standing. Low graphics draw none, medium half.
+pub(crate) fn exhaust_beat_secs(speed: f32, accel: f32, quality: GraphicsQuality) -> Option<f32> {
+    let spare = match quality {
+        GraphicsQuality::Low => return None,
+        GraphicsQuality::Medium => 2.0,
+        GraphicsQuality::High => 1.0,
+    };
+    if accel > PULLING_MPS2 {
+        Some(0.13 * spare)
+    } else if speed > ROLLING_MPS {
+        Some(0.42 * spare)
+    } else {
+        None
+    }
+}
+
+/// How dark the smoke over a worn hull is: nothing at half its health, near black at a
+/// quarter, where the fire takes over.
+pub(crate) fn wear_soot(hp_ratio: f32) -> f32 {
+    if !(0.25..0.5).contains(&hp_ratio) { 0.0 } else { (0.5 - hp_ratio) / 0.25 }
+}
+
+/// Seconds between two spits of sparks from a hull below half its health: rare at first,
+/// often once it burns.
+pub(crate) fn wear_spark_secs(hp_ratio: f32) -> Option<f32> {
+    (hp_ratio < 0.5).then(|| 0.45 + 5.0 * (hp_ratio - 0.2).clamp(0.0, 0.3))
+}
+
+/// What one engine is doing, and when it next smokes and spits.
+#[derive(Debug, Default, Clone, Copy)]
+struct EngineClock {
+    speed: f32,
+    accel: f32,
+    exhaust: f32,
+    soot: f32,
+    sparks: f32,
+    /// Puffs and sparks so far, for the noise.
+    beat: u32,
+}
+
+/// The engines on the map. A hull that is gone, or a new match, leaves nothing behind.
+#[derive(Default)]
+pub(crate) struct EngineClocks {
+    engines: HashMap<SquadId, EngineClock>,
+    tick: u64,
+}
+
+impl EngineClocks {
+    /// Takes in this tick's speeds.
+    fn look(&mut self, world: &poz2_sim::SimWorld) {
+        if world.tick == self.tick && !self.engines.is_empty() {
+            return;
+        }
+        if world.tick < self.tick {
+            self.engines.clear();
+        }
+        let secs = (world.tick.saturating_sub(self.tick) as f32 / poz2_sim::SIM_TICK_HZ as f32).clamp(0.05, 1.0);
+        self.tick = world.tick;
+        let running: HashSet<SquadId> = world
+            .squads
+            .values()
+            .filter(|s| s.role.is_vehicle() && s.models > 0 && s.boarded_in.is_none())
+            .filter(|s| !s.abandoned_vehicle && !s.engine_destroyed)
+            .map(|s| s.id)
+            .collect();
+        self.engines.retain(|id, _| running.contains(id));
+        for id in running {
+            let speed = world.squads[&id].cur_speed;
+            let seen = self.engines.contains_key(&id);
+            let clock = self.engines.entry(id).or_default();
+            clock.accel = if seen { (speed - clock.speed) / secs } else { 0.0 };
+            clock.speed = speed;
+        }
+    }
+}
+
+/// Counts `clock` down by `dt`; true each time a beat of `period` seconds is due.
+fn due(clock: &mut f32, dt: f32, period: f32) -> bool {
+    // A shorter beat than the one it was counting takes over at once.
+    *clock = clock.min(period) - dt;
+    if *clock > 0.0 {
+        return false;
+    }
+    *clock = period;
+    true
+}
+
+/// Exhaust of moving vehicles, and the smoke and sparks of hulls below half their health:
+/// it darkens on the way to a quarter, over the grey wisps and the fire that
+/// `emit_damaged_vehicle_smoke` draws.
+pub(crate) fn emit_engine_wear(
+    mut commands: Commands,
+    time: Res<Time>,
+    sim: Res<SimResource>,
+    shared: Res<SharedAssets>,
+    interp: Res<SimPoseInterpolation>,
+    fog: Option<Res<FogShroudState>>,
+    options: Option<Res<GameOptions>>,
+    cameras: Query<&RtsCamera>,
+    mut clocks: Local<EngineClocks>,
+) {
+    let dt = time.delta_secs().clamp(0.0, 0.06);
+    if dt <= 0.0 {
+        return;
+    }
+    let world = &sim.world;
+    clocks.look(world);
+    if clocks.engines.is_empty() {
+        return;
+    }
+    let quality = crate::battle_fx::quality_of(options.as_deref());
+    let focus = cameras.get_single().ok().map(|c| c.focus);
+    let visible = visible_squad_ids(&sim, fog.as_deref(), &interp);
+    for (id, clock) in &mut clocks.engines {
+        let Some(sq) = world.squads.get(id).filter(|_| visible.contains(id)) else {
+            continue;
+        };
+        let (x, z, yaw, _) = interp.squad_pose(sq);
+        if focus.is_some_and(|f| (f.x - x).hypot(f.z - z) > EXHAUST_VIEW_M) {
+            continue;
+        }
+        let hp = sq.hp_ratio();
+        let deck = engine_deck_pos(world, x, z, yaw, sq.role);
+        let back = -Vec3::new(yaw.sin(), 0.0, yaw.cos());
+        let side = Vec3::new(back.z, 0.0, -back.x);
+        let rand = |beat: u32, k: u32| chance(id.wrapping_mul(977).wrapping_add(beat), k);
+
+        if let Some(beat) = exhaust_beat_secs(clock.speed, clock.accel, quality)
+            && due(&mut clock.exhaust, dt, beat)
+        {
+            clock.beat = clock.beat.wrapping_add(1);
+            let r = |k| rand(clock.beat, k);
+            let pulling = clock.accel > PULLING_MPS2;
+            // Two pipes, low at the back of the hull.
+            let pipe = if clock.beat.is_multiple_of(2) { 0.55 } else { -0.55 };
+            let at = deck + back * 0.9 + side * pipe - Vec3::Y * 0.45;
+            let (tone, life, grow, opacity) = if pulling {
+                (SmokeTone::DarkSoot, 1.0, 1.15, 0.34)
+            } else {
+                (SmokeTone::WarmGray, 0.8, 0.8, 0.2)
+            };
+            let spec = PuffSpec::new(tone, life + 0.3 * r(0), 0.16, grow)
+                .vel(back * (1.4 + 0.8 * r(1)) + Vec3::Y * (0.5 + 0.4 * r(2)))
+                .buoyancy(0.4)
+                .drag(1.4)
+                .opacity(opacity);
+            spawn_volumetric_puff(&mut commands, &shared, at, spec, r(3) * 31.0);
+        }
+
+        // A wrecked engine smokes black at any health already.
+        let soot = if sq.engine_damaged { 0.0 } else { wear_soot(hp) };
+        if soot > 0.05 && due(&mut clock.soot, dt, if quality == GraphicsQuality::Low { 0.7 } else { 0.35 }) {
+            clock.beat = clock.beat.wrapping_add(1);
+            let r = |k| rand(clock.beat, k);
+            let jitter = Vec3::new(r(0) - 0.5, 0.0, r(1) - 0.5) * 0.7;
+            let spec = PuffSpec::new(SmokeTone::DarkSoot, 2.2 + soot, 0.45, 2.2 + 1.4 * soot)
+                .vel(jitter * 0.5 + Vec3::new(0.22, 1.4 + 0.4 * soot, 0.1))
+                .buoyancy(0.6)
+                .drag(0.6)
+                .opacity(0.6 * soot);
+            spawn_volumetric_puff(&mut commands, &shared, deck + jitter, spec, r(2) * 31.0);
+        }
+
+        if quality != GraphicsQuality::Low
+            && let Some(beat) = wear_spark_secs(hp)
+            && due(&mut clock.sparks, dt, beat)
+        {
+            clock.beat = clock.beat.wrapping_add(1);
+            let r = |k| rand(clock.beat, k);
+            for i in 0..2 + (r(0) * 2.0) as u32 {
+                let (sin, cos) = (TAU * r(4 * i + 1)).sin_cos();
+                let vel = Vec3::new(cos * 1.6, 2.4 + 1.8 * r(4 * i + 2), sin * 1.6);
+                let spark = crate::streak_particle_bundle(
+                    &shared.spark_streak_mesh,
+                    &shared.mat_impact_spark,
+                    deck + Vec3::Y * 0.1,
+                    vel,
+                    (0.42, 0.1),
+                    0.3 + 0.25 * r(4 * i + 3),
+                    8.0,
+                );
+                commands.spawn((spark, MapScopedEntity));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -459,5 +665,71 @@ mod tests {
         assert!(!ExplosionFxLayer::SoilSpray.additive());
         let mut images = Assets::<Image>::default();
         assert!(RetailExplosionFxTextures::load(None, &mut images).get(ExplosionFxLayer::SoilSpray).is_some());
+    }
+
+    #[test]
+    fn an_engine_smokes_as_it_pulls_and_low_graphics_spare_it() {
+        use GraphicsQuality as Q;
+        let (pull, cruise) = (exhaust_beat_secs(2.0, 3.0, Q::High), exhaust_beat_secs(5.0, 0.0, Q::High));
+        assert!(pull.unwrap() < cruise.unwrap());
+        assert_eq!(exhaust_beat_secs(0.1, 0.0, Q::High), None, "standing");
+        assert!(exhaust_beat_secs(5.0, 0.0, Q::Medium) > cruise);
+        assert_eq!(exhaust_beat_secs(5.0, 3.0, Q::Low), None);
+    }
+
+    #[test]
+    fn a_worn_hull_smokes_darker_and_spits_more_as_it_goes() {
+        assert_eq!([1.0, 0.5, 0.2].map(wear_soot), [0.0; 3], "the fire takes over at a quarter");
+        assert!(wear_soot(0.45) < wear_soot(0.35) && wear_soot(0.35) < wear_soot(0.26));
+        assert_eq!(wear_spark_secs(0.5), None);
+        assert!(wear_spark_secs(0.45).unwrap() > 2.0 * wear_spark_secs(0.2).unwrap());
+    }
+
+    /// Puffs and sparks a lone tank at `hp` makes in two seconds, and its clocks after it dies.
+    fn wear(hp: f32, speed: f32, quality: GraphicsQuality) -> (usize, usize) {
+        let mut w = poz2_sim::SimWorld::from_map(crate::fog::tests::flat_map(), 7);
+        w.squads.clear();
+        let id = w.spawn_squad(0, poz2_sim::SquadRole::LightTank).unwrap();
+        let sq = w.squads.get_mut(&id).unwrap();
+        let per = sq.hp_per_model;
+        sq.model_hps.fill(per * hp);
+        sq.cur_speed = speed;
+        w.tick = 9;
+        let mut world = World::new();
+        world.insert_resource(crate::m21_render_clarity_tests::sim_with(w, crate::FogPov::ObserverAll));
+        world.insert_resource(SharedAssets::default());
+        world.insert_resource(SimPoseInterpolation::default());
+        world.insert_resource(GameOptions { graphics_quality: quality, ..default() });
+        let mut time = Time::<()>::default();
+        time.advance_by(std::time::Duration::from_millis(50));
+        world.insert_resource(time);
+        let mut schedule = Schedule::default();
+        schedule.add_systems(emit_engine_wear);
+        let mut out = (0, 0);
+        for _ in 0..40 {
+            schedule.run(&mut world);
+        }
+        out.0 = world.query::<&crate::VolumetricPuff>().iter(&world).count();
+        out.1 = world.query::<&CombatVfxParticle>().iter(&world).count();
+        // Destroyed: not one puff more.
+        world.resource_mut::<SimResource>().world.squads.clear();
+        world.resource_mut::<SimResource>().world.tick += 1;
+        for _ in 0..40 {
+            schedule.run(&mut world);
+        }
+        assert_eq!(world.query::<&crate::VolumetricPuff>().iter(&world).count(), out.0);
+        out
+    }
+
+    #[test]
+    fn exhaust_soot_and_sparks_come_from_the_hull_and_stop_with_it() {
+        use GraphicsQuality as Q;
+        assert_eq!(wear(1.0, 0.0, Q::High), (0, 0), "sound and standing");
+        let rolling = wear(1.0, 5.0, Q::High);
+        assert!((3..=8).contains(&rolling.0) && rolling.1 == 0, "{rolling:?}");
+        let worn = wear(0.3, 0.0, Q::High);
+        assert!((4..=8).contains(&worn.0) && worn.1 >= 2, "{worn:?}");
+        let low = wear(0.3, 5.0, Q::Low);
+        assert!(low.0 > 0 && low.0 < worn.0 && low.1 == 0, "{low:?}");
     }
 }

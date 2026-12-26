@@ -25,7 +25,7 @@
   }
 
   // ---- Tabs ------------------------------------------------------------------
-  var tabs = Array.prototype.slice.call(document.querySelectorAll(".tab"));
+  var tabs = Array.prototype.slice.call(document.querySelectorAll(".tab[data-tab]"));
   function showTab(name, push) {
     tabs.forEach(function (t) {
       var on = t.getAttribute("data-tab") === name;

@@ -1,3 +1,4 @@
+pub mod asset_packer;
 pub mod byte_cache;
 pub mod mod_manifest;
 pub mod mods;
@@ -53,6 +54,31 @@ pub enum VfsError {
 }
 
 pub type Result<T> = std::result::Result<T, VfsError>;
+
+/// SHA-256 of a file's bytes as lower-case hex, what `sha256sum` prints. Read in pieces.
+pub fn sha256_file_hex(path: &std::path::Path) -> std::io::Result<String> {
+    use sha2::Digest as _;
+    let mut hasher = sha2::Sha256::new();
+    std::io::copy(&mut std::fs::File::open(path)?, &mut hasher)?;
+    Ok(sha256_hex(hasher))
+}
+
+/// SHA-256 of `parts` as lower-case hex, each led by its length, so no two different lists
+/// of parts hash alike.
+pub fn sha256_parts_hex<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> String {
+    use sha2::Digest as _;
+    let mut hasher = sha2::Sha256::new();
+    for part in parts {
+        hasher.update((part.len() as u64).to_le_bytes());
+        hasher.update(part);
+    }
+    sha256_hex(hasher)
+}
+
+fn sha256_hex(hasher: sha2::Sha256) -> String {
+    use sha2::Digest as _;
+    hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
 
 /// Normalize any CoH2 / OS path into canonical lowercase forward-slash VFS form.
 pub fn normalize_vfs_path(path: &str) -> String {

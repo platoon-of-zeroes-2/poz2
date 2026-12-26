@@ -28,6 +28,18 @@ impl Default for Limits {
     }
 }
 
+impl Limits {
+    /// For pages that only read: 120 requests per minute per address.
+    pub fn reading() -> Self {
+        Limits {
+            per_ip: 120,
+            per_ip_window: Duration::from_secs(60),
+            global: usize::MAX,
+            global_window: Duration::from_secs(60),
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refusal {
     PerIp { retry_after_secs: u64 },

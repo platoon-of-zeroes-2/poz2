@@ -237,6 +237,8 @@ fn session(size: TeamSize, tick_hz: u32) -> SessionConfig {
         grace_ms: 300,
         hash_interval: 8,
         snapshot_timeout_ms: 1_000,
+        // Live spectators; `delayed_spectators.rs` tests the delay.
+        spectator_delay_ticks: 0,
         ..SessionConfig::default()
     }
 }

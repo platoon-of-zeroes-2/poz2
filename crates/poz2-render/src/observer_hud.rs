@@ -9,6 +9,10 @@
 //! on [`ViewerMode`], which starts and falls back to [`ViewerMode::Player`], and
 //! [`observer_snapshot`] returns nothing at all for a player. The fog setting plays no part:
 //! the debug keys can lift the fog in a live match without opening this.
+//!
+//! **How live it is.** A session's spectators are kept behind the players
+//! ([`poz2_net::SessionConfig::spectator_delay_ticks`]). A badge beside the chips says by how
+//! much, whether the overlay is open or not.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -21,6 +25,7 @@ use poz2_sim::{BuildingTech, FactionTech, PlayerId, PlayerState, PointKind, SIM_
 use crate::gui::{self, UiIconBank};
 use crate::input::{PlayerControlState, claim_ui_pointer, handle_player_rts_input};
 use crate::lobby::{LobbyState, NetMode, ReplayPlaybackState};
+use crate::party_and_ladder::min_sec;
 use crate::player_loadouts_tab::commander_badge;
 use crate::postgame::{clip_chars, faction_crest_symbol, mmss_from_tick, seat_is_ai, seat_name};
 use crate::{SessionPeerBridge, SimResource};
@@ -53,6 +58,8 @@ const DIM: Color = Color::srgb(0.62, 0.66, 0.68);
 const RED: Color = Color::srgb(0.95, 0.42, 0.34);
 const CHIP_BG: Color = Color::srgba(0.10, 0.115, 0.13, 0.92);
 const CHIP_BG_HOVER: Color = Color::srgba(0.22, 0.24, 0.27, 0.96);
+/// Behind the live badge.
+const LIVE_BG: Color = Color::srgb(0.62, 0.09, 0.08);
 const CHIP_EDGE: Color = Color::srgb(0.42, 0.46, 0.50);
 
 // =======================================================================================
@@ -98,17 +105,56 @@ pub fn viewer_mode(replay: bool, session: SessionSeatOf, sim: &SimResource, huma
     }
 }
 
+/// How far behind the players a session's spectator is, from `NetMsg::SpectatorFeed`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LiveFeed {
+    pub delay_ticks: u64,
+    /// Until the match begins on this screen.
+    pub starts_in_ticks: u64,
+    /// The players have paused.
+    pub on_hold: bool,
+}
+
+impl LiveFeed {
+    /// `LIVE (-2m 00s)`.
+    pub fn badge(&self) -> String {
+        let mut badge = "LIVE".to_string();
+        if self.delay_ticks > 0 {
+            badge.push_str(&format!(" (-{})", min_sec(self.delay_ticks / u64::from(SIM_TICK_HZ))));
+        }
+        if self.on_hold {
+            badge.push_str("  PLAYERS PAUSED");
+        }
+        badge
+    }
+
+    /// The same for the chat, which the match room shows as well.
+    pub fn note(&self) -> String {
+        let time = |ticks: u64| min_sec(ticks.div_ceil(u64::from(SIM_TICK_HZ)));
+        let mut note = format!("You watch {} behind the players.", time(self.delay_ticks));
+        if self.starts_in_ticks > 0 {
+            note.push_str(&format!(" The match begins here in {}.", time(self.starts_in_ticks)));
+        }
+        if self.on_hold {
+            note.push_str(" They have paused.");
+        }
+        note
+    }
+}
+
 /// The overlay's state.
 #[derive(Resource, Debug)]
 pub struct ObserverHud {
     pub mode: ViewerMode,
     /// The viewer wants it shown. On by default, so it opens by itself.
     pub open: bool,
+    /// Set for a session's spectator.
+    pub live: Option<LiveFeed>,
 }
 
 impl Default for ObserverHud {
     fn default() -> Self {
-        Self { mode: ViewerMode::Player, open: true }
+        Self { mode: ViewerMode::Player, open: true, live: None }
     }
 }
 
@@ -461,6 +507,13 @@ pub fn loss_text(loss: &Loss, owner: &str) -> String {
 #[derive(Component)]
 pub(crate) struct CasterRoot;
 
+/// How far behind the match a spectator is.
+#[derive(Component)]
+struct LiveBadge;
+
+#[derive(Component)]
+struct LiveBadgeText;
+
 /// A button in the top left corner, under the status line.
 #[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum HudChip {
@@ -583,6 +636,16 @@ fn spawn_observer_hud(mut commands: Commands) {
                         ));
                     });
             }
+            let node = Node {
+                height: Val::Px(22.0),
+                padding: UiRect::horizontal(Val::Px(8.0)),
+                align_items: AlignItems::Center,
+                display: Display::None,
+                ..default()
+            };
+            chips
+                .spawn((LiveBadge, node, BackgroundColor(LIVE_BG), FocusPolicy::Pass))
+                .with_children(|badge| spawn_line(badge, LiveBadgeText, 12.0, Color::WHITE, None));
         });
     commands
         .spawn((
@@ -759,6 +822,8 @@ fn control_observer_hud(
     chat: Option<Res<crate::chat_ping::ChatState>>,
     mut chip_q: Query<(&HudChip, &Interaction, &mut Node, &mut BackgroundColor)>,
     pressed_q: Query<(&HudChip, &Interaction), Changed<Interaction>>,
+    mut badge_q: Query<&mut Node, (With<LiveBadge>, Without<HudChip>)>,
+    mut badge_text_q: Query<&mut Text, With<LiveBadgeText>>,
 ) {
     let session = crate::session_peer_active().then(|| {
         // No peer behind an active session: treat it as a player's, who may see less.
@@ -769,6 +834,10 @@ fn control_observer_hud(
     if hud.mode != mode {
         hud.mode = mode;
         hud.open = true;
+    }
+    let live = bridge.as_deref().and_then(|b| b.live_feed).filter(|_| session == Some(None));
+    if hud.live != live {
+        hud.live = live;
     }
     let in_match = in_match(lobby.as_deref());
     let offered = in_match && mode.sees_everything();
@@ -785,6 +854,20 @@ fn control_observer_hud(
         let hovered = shown && *interaction != Interaction::None;
         claim_ui_pointer(&mut ctrl, hovered);
         fill.set_if_neq(BackgroundColor(if hovered { CHIP_BG_HOVER } else { CHIP_BG }));
+    }
+    paint_live_badge(live.filter(|_| offered), &mut badge_q, &mut badge_text_q);
+}
+
+fn paint_live_badge(live: Option<LiveFeed>, badges: &mut Query<&mut Node, (With<LiveBadge>, Without<HudChip>)>, texts: &mut Query<&mut Text, With<LiveBadgeText>>) {
+    for mut node in badges {
+        show(&mut node, live.is_some());
+    }
+    let Some(live) = live else { return };
+    let want = live.badge();
+    for mut text in texts {
+        if text.0 != want {
+            text.0.clone_from(&want);
+        }
     }
 }
 
@@ -963,3 +1046,74 @@ impl Plugin for ObserverHudPlugin {
 #[cfg(test)]
 #[path = "observer_hud_tests.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod live_badge_tests {
+    use super::*;
+    use crate::lobby::GameOptions;
+    use crate::ui_chrome_tests::{cut_texts, flat_boxes, overlap, rect_of, spawn_screen, ui_app, with};
+
+    fn badge_app(w: f32, h: f32) -> App {
+        let mut app = ui_app(w, h);
+        app.init_resource::<PlayerControlState>()
+            .init_resource::<ObserverHud>()
+            .init_resource::<ReplayNames>()
+            .init_resource::<LossFeed>()
+            .init_resource::<GameOptions>()
+            .insert_resource(tests::four_v_four());
+        app.add_systems(Update, |hud: Res<ObserverHud>, mut badge: Query<&mut Node, (With<LiveBadge>, Without<HudChip>)>, mut text: Query<&mut Text, With<LiveBadgeText>>, mut chips: Query<&mut Node, With<HudChip>>| {
+            paint_live_badge(hud.live, &mut badge, &mut text);
+            for mut node in &mut chips {
+                show(&mut node, true);
+            }
+        });
+        app.add_systems(Update, paint_observer_hud);
+        spawn_screen(&mut app, |commands, _| {
+            commands.queue(|world: &mut World| world.run_system_cached(spawn_observer_hud).unwrap());
+        });
+        app
+    }
+
+    fn settle(app: &mut App) {
+        for _ in 0..4 {
+            app.update();
+        }
+    }
+
+    #[test]
+    fn the_badge_says_how_far_behind_the_picture_is() {
+        let feed = LiveFeed { delay_ticks: poz2_net::SPECTATOR_DELAY_TICKS, ..LiveFeed::default() };
+        assert_eq!(feed.badge(), "LIVE (-2m 00s)");
+        assert_eq!(LiveFeed { delay_ticks: 0, ..feed }.badge(), "LIVE");
+        assert_eq!(LiveFeed { delay_ticks: 45 * 8, on_hold: true, ..feed }.badge(), "LIVE (-0m 45s)  PLAYERS PAUSED");
+        let note = LiveFeed { starts_in_ticks: 72 * 8, ..feed }.note();
+        assert_eq!(note, "You watch 2m 00s behind the players. The match begins here in 1m 12s.");
+    }
+
+    /// Clear of the chips and of the overlay's columns, and gone for everybody else.
+    #[test]
+    fn the_badge_fits_beside_the_open_overlay() {
+        for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0), (3840.0, 2160.0)] {
+            let mut app = badge_app(w, h);
+            let badge = with::<LiveBadge>(&mut app)[0];
+            assert!(rect_of(app.world(), badge).is_none(), "{w}x{h}: no badge for a player");
+            let live = Some(LiveFeed { delay_ticks: 960, on_hold: true, ..LiveFeed::default() });
+            app.insert_resource(ObserverHud { mode: ViewerMode::Spectator, open: true, live });
+            settle(&mut app);
+            let rect = rect_of(app.world(), badge).expect("the badge");
+            for chip in with::<HudChip>(&mut app) {
+                assert!(!overlap(rect, rect_of(app.world(), chip).expect("a chip")), "{w}x{h}");
+            }
+            let mut strips = 0;
+            for strip in with::<CasterBox>(&mut app) {
+                if let Some(strip) = rect_of(app.world(), strip) {
+                    assert!(!overlap(rect, strip), "{w}x{h}: {rect:?} over {strip:?}");
+                    strips += 1;
+                }
+            }
+            assert!(strips >= 8, "{w}x{h}: the overlay is open");
+            assert_eq!(cut_texts(&mut app), Vec::<String>::new(), "{w}x{h}");
+            assert_eq!(flat_boxes(&mut app), Vec::<String>::new(), "{w}x{h}");
+        }
+    }
+}

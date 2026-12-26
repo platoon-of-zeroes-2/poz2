@@ -2,11 +2,29 @@
 //!
 //! Walks `data/scenarios/mp/*.sgb` and reads only the small `.info` / `.options`
 //! sidecars (plus a VFS existence check for the minimap TGA). Scenario terrain
-//! is never parsed.
+//! is never parsed. [`crate::community_maps`] reads the same row out of a map archive that is
+//! not mounted.
 
 use poz2_vfs::Vfs;
 
-use crate::parse_info_lua;
+use crate::{ScenarioInfo, parse_info_lua};
+
+/// Where a scenario's sidecar files are read from, by VFS path.
+pub(crate) trait ScenarioFiles {
+    /// The file's bytes, or `None` when it is missing or unreadable.
+    fn read_file(&self, path: &str) -> Option<Vec<u8>>;
+    fn has_file(&self, path: &str) -> bool;
+}
+
+impl ScenarioFiles for Vfs {
+    fn read_file(&self, path: &str) -> Option<Vec<u8>> {
+        self.read(path).ok()
+    }
+
+    fn has_file(&self, path: &str) -> bool {
+        self.get(path).is_some()
+    }
+}
 
 /// One official multiplayer scenario under `data/scenarios/mp/`.
 #[derive(Debug, Clone)]
@@ -285,22 +303,39 @@ fn catalog_row(
     ucs_lookup: Option<&dyn Fn(u32) -> Option<String>>,
 ) -> Option<MapCatalogEntry> {
     let base = scenario_path.trim_end_matches(".sgb");
-    let info_bytes = vfs.read(&format!("{base}.info")).ok()?;
-    let info_text = String::from_utf8_lossy(&info_bytes);
+    let info_text = read_info(vfs, base)?;
     let info = parse_info_lua(&info_text);
-    let counts = count_points(&info.points);
     // No victory, fuel, munition, or strategic points → not a playable layout.
-    if counts.capture == 0 {
+    if count_points(&info.points).capture == 0 {
         return None;
     }
+    Some(catalog_entry(vfs, scenario_path, &info_text, &info, ucs_lookup))
+}
 
-    let raw_name = scenario_name_token(&info_text);
+/// The text of the scenario's `.info`; `base` is its path without `.sgb`.
+pub(crate) fn read_info(files: &dyn ScenarioFiles, base: &str) -> Option<String> {
+    let bytes = files.read_file(&format!("{base}.info"))?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The catalog row of a scenario whose `.info` text and its parse are at hand.
+pub(crate) fn catalog_entry(
+    files: &dyn ScenarioFiles,
+    scenario_path: &str,
+    info_text: &str,
+    info: &ScenarioInfo,
+    ucs_lookup: Option<&dyn Fn(u32) -> Option<String>>,
+) -> MapCatalogEntry {
+    let base = scenario_path.trim_end_matches(".sgb");
+    let counts = count_points(&info.points);
+
+    let raw_name = scenario_name_token(info_text);
     let stem = base.rsplit('/').next().unwrap_or(base);
     let display_name = resolve_display_name(&raw_name, stem, ucs_lookup);
-    let (uses_ice, lobby_visible) = read_options(vfs, base);
+    let (uses_ice, lobby_visible) = read_options(files, base);
     let is_winter = winter_climate(uses_ice, scenario_path, &display_name, &raw_name);
 
-    Some(MapCatalogEntry {
+    MapCatalogEntry {
         scenario_path: scenario_path.to_string(),
         display_name,
         max_players: clamp_player_slots(info.max_players.max(counts.hq)),
@@ -309,19 +344,20 @@ fn catalog_row(
         vp_count: counts.vp,
         fuel_count: counts.fuel,
         mun_count: counts.mun,
-        minimap_path: find_minimap(vfs, base),
-    })
+        minimap_path: find_minimap(files, base),
+    }
 }
 
-struct PointCounts {
-    hq: u32,
-    vp: usize,
-    fuel: usize,
-    mun: usize,
-    capture: usize,
+pub(crate) struct PointCounts {
+    pub hq: u32,
+    pub vp: usize,
+    pub fuel: usize,
+    pub mun: usize,
+    /// Every point that can be captured, those above and the plain ones.
+    pub capture: usize,
 }
 
-fn count_points(points: &[crate::MapPoint]) -> PointCounts {
+pub(crate) fn count_points(points: &[crate::MapPoint]) -> PointCounts {
     let mut counts = PointCounts {
         hq: 0,
         vp: 0,
@@ -371,8 +407,8 @@ fn clamp_player_slots(n: u32) -> u32 {
     best
 }
 
-fn read_options(vfs: &Vfs, base: &str) -> (bool, bool) {
-    let Ok(bytes) = vfs.read(&format!("{base}.options")) else {
+fn read_options(files: &dyn ScenarioFiles, base: &str) -> (bool, bool) {
+    let Some(bytes) = files.read_file(&format!("{base}.options")) else {
         return (false, false);
     };
     let text = String::from_utf8_lossy(&bytes);
@@ -420,10 +456,10 @@ fn winter_climate(uses_ice: bool, scenario_path: &str, display_name: &str, raw_n
         || raw.contains("snow")
 }
 
-fn find_minimap(vfs: &Vfs, base: &str) -> Option<String> {
+fn find_minimap(files: &dyn ScenarioFiles, base: &str) -> Option<String> {
     for suffix in ["_mm_high.tga", "_mm.tga", "_mm_low.tga"] {
         let path = format!("{base}{suffix}");
-        if vfs.get(&path).is_some() {
+        if files.has_file(&path) {
             return Some(path);
         }
     }
@@ -627,7 +663,7 @@ fn title_case(text: &str) -> String {
         .join(" ")
 }
 
-fn catalog_ord(a: &MapCatalogEntry, b: &MapCatalogEntry) -> std::cmp::Ordering {
+pub(crate) fn catalog_ord(a: &MapCatalogEntry, b: &MapCatalogEntry) -> std::cmp::Ordering {
     a.max_players
         .cmp(&b.max_players)
         .then_with(|| {

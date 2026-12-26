@@ -7,10 +7,14 @@
 //! is flushed and renamed over the old one, so a crash never leaves half a ladder and no
 //! database has to be set up.
 //!
+//! Beside it, [`MatchHistory`] keeps the latest results in `match_history.json`: who played
+//! which army on which map, for how long, who won and what it did to everyone's Elo. Both
+//! files hold player names as typed and nothing else about anybody.
+//!
 //! [`rank_from_elo`] maps Elo onto the retail rank levels: **1** is a newcomer's bar and
 //! **20** the top of the ladder.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -375,21 +379,153 @@ impl LadderStore {
         let Some(path) = &self.path else {
             return Ok(());
         };
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
-        }
         let body = serde_json::to_vec_pretty(&LadderFile {
             schema: ladder_schema(),
             entries: self.entries.clone(),
         })?;
-        let tmp = path.with_extension("json.tmp");
-        {
-            let mut file = fs::File::create(&tmp).with_context(|| format!("write {}", tmp.display()))?;
-            file.write_all(&body)?;
-            file.sync_all().ok();
+        write_atomic(path, &body)
+    }
+
+    /// Players on `mode`'s board (every army) whose name contains `name`, with their places.
+    pub fn search(&self, mode: TeamSize, name: &str, limit: usize) -> Vec<LadderStanding> {
+        let needle = name.trim().to_lowercase();
+        if needle.is_empty() {
+            return Vec::new();
         }
-        fs::rename(&tmp, path).with_context(|| format!("replace {}", path.display()))?;
-        Ok(())
+        let board = self.leaderboard(mode, None, usize::MAX);
+        board.into_iter().filter(|row| row.name.to_lowercase().contains(&needle)).take(limit).collect()
+    }
+}
+
+/// Replace `path` with `body` so that a crash leaves either the old file or the new one:
+/// temporary file, flush to disk, rename.
+pub(crate) fn write_atomic(path: &Path, body: &[u8]) -> anyhow::Result<()> {
+    let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty());
+    if let Some(dir) = dir {
+        fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let mut file = fs::File::create(&tmp).with_context(|| format!("write {}", tmp.display()))?;
+    file.write_all(body)?;
+    file.sync_all().with_context(|| format!("flush {}", tmp.display()))?;
+    drop(file);
+    fs::rename(&tmp, path).with_context(|| format!("replace {}", path.display()))?;
+    #[cfg(unix)]
+    if let Some(dir) = dir {
+        // The rename itself is safe on disk only once the folder is.
+        let _ = fs::File::open(dir).and_then(|dir| dir.sync_all());
+    }
+    Ok(())
+}
+
+/// File name inside the server data folder.
+pub const HISTORY_FILE: &str = "match_history.json";
+/// Results kept; the oldest go first.
+pub const HISTORY_KEEP: usize = 1_000;
+
+/// One player of a finished automatch.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MatchPlayer {
+    pub name: String,
+    pub faction: String,
+    /// `0` or `1`.
+    pub team: u8,
+    pub old_elo: f64,
+    pub new_elo: f64,
+    /// Queued in a party.
+    #[serde(default)]
+    pub party: bool,
+}
+
+/// One finished automatch.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MatchRecord {
+    /// The session's id in hex.
+    pub id: String,
+    pub mode: TeamSize,
+    /// Scenario stem.
+    pub map: String,
+    pub duration_secs: u32,
+    pub winning_team: u8,
+    /// When it ended, in seconds since 1970 (UTC).
+    pub ended_unix: u64,
+    /// Team 0 first.
+    pub players: Vec<MatchPlayer>,
+}
+
+impl MatchRecord {
+    pub fn player(&self, name: &str) -> Option<&MatchPlayer> {
+        let lower = name.trim().to_lowercase();
+        self.players.iter().find(|p| p.name.to_lowercase() == lower)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct HistoryFile {
+    schema: String,
+    #[serde(default)]
+    matches: VecDeque<MatchRecord>,
+}
+
+/// The latest automatch results, optionally backed by a JSON file.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MatchHistory {
+    path: Option<PathBuf>,
+    /// Oldest first.
+    matches: VecDeque<MatchRecord>,
+}
+
+impl MatchHistory {
+    pub fn in_memory() -> Self {
+        Self::default()
+    }
+
+    /// `<dir>/match_history.json` (a missing file is an empty history).
+    pub fn load_in(dir: &Path) -> anyhow::Result<Self> {
+        let path = dir.join(HISTORY_FILE);
+        let matches = match fs::read(&path) {
+            Ok(bytes) => {
+                let file: HistoryFile =
+                    serde_json::from_slice(&bytes).with_context(|| format!("parse {}", path.display()))?;
+                file.matches
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => VecDeque::new(),
+            Err(err) => return Err(err).with_context(|| format!("read {}", path.display())),
+        };
+        Ok(Self { path: Some(path), matches })
+    }
+
+    pub fn len(&self) -> usize {
+        self.matches.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.matches.is_empty()
+    }
+
+    /// Keep `record` and save.
+    pub fn push(&mut self, record: MatchRecord) -> anyhow::Result<()> {
+        self.matches.push_back(record);
+        while self.matches.len() > HISTORY_KEEP {
+            self.matches.pop_front();
+        }
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        let file = HistoryFile { schema: "poz2.match_history.v1".into(), matches: self.matches.clone() };
+        write_atomic(path, &serde_json::to_vec(&file)?)
+    }
+
+    /// The latest results, newest first, of one player (exact name, any case) or queue.
+    pub fn recent(&self, name: Option<&str>, mode: Option<TeamSize>, limit: usize) -> Vec<MatchRecord> {
+        self.matches
+            .iter()
+            .rev()
+            .filter(|m| mode.is_none_or(|mode| m.mode == mode))
+            .filter(|m| name.is_none_or(|name| m.player(name).is_some()))
+            .take(limit)
+            .cloned()
+            .collect()
     }
 }
 
@@ -491,5 +627,72 @@ mod tests {
         assert_eq!((c.wins, c.losses, c.streak), (3, 0, 3));
         assert!(c.elo > ELO_START && c.peak_elo >= c.elo);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn record(id: usize, mode: TeamSize, names: [&str; 2]) -> MatchRecord {
+        let player = |team: u8| MatchPlayer {
+            name: names[usize::from(team)].into(),
+            faction: ["soviet", "german"][usize::from(team)].into(),
+            team,
+            old_elo: 1000.0,
+            new_elo: if team == 0 { 1012.0 } else { 988.0 },
+            party: false,
+        };
+        MatchRecord {
+            id: format!("{id:016x}"),
+            mode,
+            map: "2p_test".into(),
+            duration_secs: 1234,
+            winning_team: 0,
+            ended_unix: 1_700_000_000 + id as u64,
+            players: vec![player(0), player(1)],
+        }
+    }
+
+    #[test]
+    fn match_history_survives_a_restart_and_forgets_the_oldest() {
+        let dir = std::env::temp_dir().join(format!("poz2-match-history-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut history = MatchHistory::load_in(&dir).unwrap();
+        history.push(record(1, TeamSize::OneVOne, ["Ann", "Bo"])).unwrap();
+        history.push(record(2, TeamSize::TwoVTwo, ["Cid", "ann"])).unwrap();
+        history.push(record(3, TeamSize::OneVOne, ["Cid", "Bo"])).unwrap();
+        assert!(!dir.join("match_history.json.tmp").exists());
+        let back = MatchHistory::load_in(&dir).unwrap();
+        assert_eq!(back, history);
+        let ids = |name, mode, limit| -> Vec<String> {
+            back.recent(name, mode, limit).iter().map(|m| m.id[15..].to_string()).collect()
+        };
+        assert_eq!(ids(None, None, 10), ["3", "2", "1"]);
+        assert_eq!(ids(None, None, 1), ["3"]);
+        assert_eq!(ids(Some("ANN"), None, 10), ["2", "1"]);
+        assert_eq!(ids(Some("ann"), Some(TeamSize::OneVOne), 10), ["1"]);
+        let mut full = MatchHistory::in_memory();
+        for i in 0..HISTORY_KEEP + 5 {
+            full.push(record(i, TeamSize::OneVOne, ["a", "b"])).unwrap();
+        }
+        assert_eq!(full.len(), HISTORY_KEEP);
+        assert_eq!(full.recent(None, None, 1)[0].ended_unix, 1_700_000_000 + HISTORY_KEEP as u64 + 4);
+        // A broken file is reported, not overwritten.
+        fs::write(dir.join(HISTORY_FILE), "{").unwrap();
+        assert!(MatchHistory::load_in(&dir).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_search_finds_part_of_a_name_with_its_place_on_the_board() {
+        let mut ladder = LadderStore::in_memory();
+        for (winner, loser) in [("Ann", "Bo"), ("Ann", "Joanna"), ("Joanna", "Bo")] {
+            ladder
+                .apply_result(TeamSize::OneVOne, [&[pair(winner, "soviet")], &[pair(loser, "german")]], 0)
+                .unwrap();
+        }
+        let found = ladder.search(TeamSize::OneVOne, " ANN ", 10);
+        assert!(found.iter().all(|r| r.name == "Ann" || r.name == "Joanna"));
+        assert_eq!(found[0].name, "Ann");
+        assert_eq!(found[0].position, 1);
+        assert_eq!(ladder.search(TeamSize::OneVOne, "ann", 1).len(), 1);
+        assert!(ladder.search(TeamSize::TwoVTwo, "ann", 10).is_empty());
+        assert!(ladder.search(TeamSize::OneVOne, "  ", 10).is_empty());
     }
 }

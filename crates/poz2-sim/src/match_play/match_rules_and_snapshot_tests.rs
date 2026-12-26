@@ -11,6 +11,7 @@ use crate::combat::veterancy_and_ballistics_tests::live;
 use crate::match_play::allied_logistics::{
     LogisticsEvent, LogisticsEventKind, UNIT_TRANSFER_OFFER_TICKS,
 };
+use crate::match_play::match_analytics::{CoachHighlight, CoachLog, CoachTopic};
 use crate::match_play::match_rules::{
     MatchRules, ResourceRate, StartingPositions, VICTORY_POINT_TARGETS, VictoryMode,
 };
@@ -204,6 +205,87 @@ fn annihilation_has_no_ticket_drain_and_ends_on_the_last_base_structure() {
     assert_eq!(w.winner_team, Some(0), "team 1 lost every base structure");
 }
 
+/// Both headquarters fall in the same tick: the match still ends, for the bigger army.
+#[test]
+fn annihilation_of_both_sides_at_once_goes_to_the_larger_army_in_the_field() {
+    let annihilation = MatchRules {
+        victory_mode: VictoryMode::Annihilation,
+        ..MatchRules::default()
+    };
+    let raze = |w: &mut SimWorld| {
+        for b in &mut w.buildings {
+            b.hp = 0.0;
+        }
+        w.step();
+    };
+    for winner in [0u8, 1] {
+        let mut w = duel_rules(&annihilation);
+        for _ in 0..3 {
+            w.spawn_squad(winner, SquadRole::LineInfantry).expect("a squad");
+        }
+        raze(&mut w);
+        assert_eq!(w.winner_team, Some(winner));
+    }
+    let mut bare = duel_rules(&annihilation);
+    bare.squads.clear();
+    raze(&mut bare);
+    assert_eq!(bare.winner_team, Some(0), "equal armies: always the same side");
+}
+
+/// Every skirmish option of the lobby, one by one: an AI match under it plays the same twice,
+/// the rule reaches the world, and a peer with other rules has another hash.
+#[test]
+fn every_skirmish_option_plays_deterministically() {
+    let with = |f: &dyn Fn(&mut MatchRules)| {
+        let mut r = MatchRules::default();
+        f(&mut r);
+        r
+    };
+    let mut options = vec![
+        with(&|r| r.victory_mode = VictoryMode::Annihilation),
+        with(&|r| r.resource_rate = ResourceRate::High),
+        with(&|r| r.starting_positions = StartingPositions::Random),
+        with(&|r| {
+            r.victory_mode = VictoryMode::Annihilation;
+            r.resource_rate = ResourceRate::High;
+            r.starting_positions = StartingPositions::Random;
+        }),
+    ];
+    for target in VICTORY_POINT_TARGETS {
+        options.push(with(&|r| r.victory_mode = VictoryMode::VictoryPoints(target)));
+    }
+    let mut ends = std::collections::BTreeSet::new();
+    for rules in &options {
+        // What the lobby sends over the net and writes into a replay.
+        let text = serde_json::to_string(rules).unwrap();
+        assert_eq!(serde_json::from_str::<MatchRules>(&text).unwrap(), *rules);
+        let mut a = duel_rules(rules);
+        let mut b = duel_rules(rules);
+        assert_eq!(a.rules, *rules);
+        match rules.victory_mode {
+            VictoryMode::VictoryPoints(n) => assert_eq!(a.team_vp, [n as i32; 2]),
+            VictoryMode::Annihilation => assert!(!rules.victory_mode.drains_victory_points()),
+        }
+        let (log_a, hashes_a) = ai_match(&mut a, 8 * 60);
+        let (log_b, hashes_b) = ai_match(&mut b, 8 * 60);
+        assert_eq!(log_a, log_b, "{rules:?}");
+        assert_eq!(hashes_a, hashes_b, "{rules:?}");
+        ends.insert(a.state_hash());
+    }
+    assert_eq!(ends.len(), options.len(), "each rule is part of the state hash");
+}
+
+/// A replay or lobby from before an option existed reads as the classic rule.
+#[test]
+fn rules_without_the_skirmish_options_read_as_the_classic_ones() {
+    let old: MatchRules = serde_json::from_str("{}").unwrap();
+    assert_eq!(old, MatchRules::default());
+    let half: MatchRules = serde_json::from_str(r#"{"victory_mode":"Annihilation"}"#).unwrap();
+    assert_eq!(half.victory_mode, VictoryMode::Annihilation);
+    assert_eq!(half.resource_rate, ResourceRate::Standard);
+    assert_eq!(half.starting_positions, StartingPositions::Fixed);
+}
+
 #[test]
 fn high_resources_scale_starting_resources_and_income_by_1_5() {
     let mut std_w = duel_rules(&MatchRules::default());
@@ -211,6 +293,12 @@ fn high_resources_scale_starting_resources_and_income_by_1_5() {
         resource_rate: ResourceRate::High,
         ..MatchRules::default()
     });
+    // The table at `HIGH_RESOURCE_MULT`: Soviet and Wehrmacht.
+    let bank = |i: usize| {
+        let r = &high.players[i].resources;
+        (r.manpower, r.munitions, r.fuel)
+    };
+    assert_eq!((bank(0), bank(1)), ((585.0, 0.0, 30.0), (630.0, 0.0, 30.0)));
     for (s, h) in std_w.players.iter().zip(&high.players) {
         assert_eq!(h.resources.manpower, s.resources.manpower * 1.5);
         assert_eq!(h.resources.munitions, s.resources.munitions * 1.5);
@@ -1384,4 +1472,173 @@ fn surrender_4v4_passes_at_three_of_four_and_hashes_and_snapshots() {
     vote(&mut w, 5, false);
     assert!(w.surrender_vote_for_team(1).is_none());
     assert_eq!(w.winner_team, None);
+}
+
+// ---------------------------------------------------------------------------------------
+// The AI Coach's turning points
+// ---------------------------------------------------------------------------------------
+
+const MINUTE: u64 = 60 * SIM_TICK_HZ as u64;
+
+/// A 1v1 whose banks stay out of the coach's sight.
+fn coached_duel(rules: &MatchRules) -> SimWorld {
+    let mut w = duel_rules(rules);
+    for p in &mut w.players {
+        p.resources.manpower = 0.0;
+    }
+    w
+}
+
+/// Player `owner`'s new squad called `name` dies to `by`, credited as the sim credits it.
+fn wipe(w: &mut SimWorld, owner: PlayerId, name: &str, by: (&str, SquadRole, bool)) {
+    let id = w.spawn_squad(owner, SquadRole::LineInfantry).expect("a squad");
+    let sq = w.squads.get_mut(&id).unwrap();
+    sq.display_name = name.into();
+    sq.vet_level = 2;
+    sq.cost_mp = 320.0;
+    w.step();
+    let src = DamageSource::labeled(1 - owner, by.0, by.1, by.2);
+    let line = SquadRole::LineInfantry;
+    w.record_enemy_hit(Some(&src), owner, name, line, false, 200.0, 4, true);
+    w.squads.get_mut(&id).unwrap().models = 0;
+    w.cleanup_dead_squads(vec![id]);
+    w.step();
+}
+
+fn topic(w: &SimWorld, player: PlayerId, topic: CoachTopic) -> Option<CoachHighlight> {
+    w.coach_highlights(player).into_iter().find(|h| h.topic == topic)
+}
+
+#[test]
+fn coach_names_the_lost_squad_its_price_and_what_killed_it() {
+    let mut w = coached_duel(&MatchRules::default());
+    steps(&mut w, MINUTE);
+    wipe(&mut w, 1, "Grenadiers", ("ZiS Mortar", SquadRole::Mortar, true));
+    let loss = topic(&w, 1, CoachTopic::Loss).expect("a loss");
+    assert!(!loss.praise);
+    assert_eq!(loss.when(), "01:00");
+    assert_eq!(loss.fact, "Lost Vet 2 Grenadiers (320 MP) to artillery (ZiS Mortar)");
+    assert!(loss.advice.contains("red smoke"), "{}", loss.advice);
+    assert!(loss.line().starts_with("01:00 - Lost Vet 2 Grenadiers"), "{}", loss.line());
+
+    // The other side reads the same moment as its best kill, by its best unit.
+    assert!(topic(&w, 0, CoachTopic::Loss).is_none());
+    let kill = topic(&w, 0, CoachTopic::BestKill).expect("a kill");
+    assert!(kill.praise && kill.tick == loss.tick);
+    assert_eq!(kill.fact, "Your ZiS Mortar took out Vet 2 Grenadiers (320 MP)");
+    let mvp = topic(&w, 0, CoachTopic::Mvp).expect("an MVP");
+    assert!(mvp.praise && mvp.fact.contains("ZiS Mortar"), "{}", mvp.fact);
+
+    // A later loss goes to its own killer, not to the mortar again.
+    wipe(&mut w, 1, "Pioneers", ("Maxim", SquadRole::MachineGun, false));
+    let last = w.coach_log().losses.last().unwrap();
+    assert_eq!(last.killer.as_ref().unwrap().name, "Maxim");
+    // A squad that leaves without dying (merged, handed over) is no loss.
+    let id = w.spawn_squad(1, SquadRole::LineInfantry).unwrap();
+    w.step();
+    w.squads.remove(&id);
+    w.step();
+    assert_eq!(w.coach_log().losses.len(), 2);
+}
+
+#[test]
+fn coach_times_the_enemys_hold_on_the_victory_points() {
+    let hold = |rules: &MatchRules| {
+        let mut w = coached_duel(rules);
+        for pt in &mut w.points {
+            pt.owner_team = (pt.kind == PointKind::Victory).then_some(1);
+        }
+        steps(&mut w, 3 * MINUTE);
+        w
+    };
+    let w = hold(&MatchRules::default());
+    let line = topic(&w, 0, CoachTopic::VictoryPoints).expect("a swing");
+    let drained = 500 - w.team_vp[0];
+    assert!(drained > 20);
+    assert!(!line.praise);
+    assert!(line.fact.starts_with("Enemy held "), "{}", line.fact);
+    assert!(line.fact.contains(&format!("(-{drained} VP swing)")), "{}", line.fact);
+    assert!(line.fact.contains("for 2m 59s") || line.fact.contains("for 3m"), "{}", line.fact);
+    assert_eq!(line.until, Some(3 * MINUTE));
+    let ours = topic(&w, 1, CoachTopic::VictoryPoints).expect("the winners' side of it");
+    assert!(ours.praise && ours.fact.starts_with("Your team held "), "{}", ours.fact);
+
+    // Nothing drains in Annihilation, so there is no swing to speak of.
+    let w = hold(&MatchRules {
+        victory_mode: VictoryMode::Annihilation,
+        ..MatchRules::default()
+    });
+    assert!(topic(&w, 0, CoachTopic::VictoryPoints).is_none());
+}
+
+#[test]
+fn coach_sees_idle_manpower_only_with_population_to_spare() {
+    let float = |mp: f32, pop_max: u32, ticks: u64| {
+        let mut w = coached_duel(&MatchRules::default());
+        w.players[0].popcap_max = pop_max;
+        for _ in 0..ticks {
+            w.players[0].resources.manpower = mp;
+            w.step();
+        }
+        topic(&w, 0, CoachTopic::Floating)
+    };
+    let line = float(900.0, 100, 2 * MINUTE).expect("idle manpower");
+    assert_eq!(line.when(), "00:01-02:00");
+    assert_eq!(line.fact, "Floated over 650 manpower with population to spare");
+    assert!(float(900.0, 0, 2 * MINUTE).is_none(), "a full army may bank");
+    assert!(float(500.0, 100, 2 * MINUTE).is_none());
+    assert!(float(900.0, 100, MINUTE / 3).is_none(), "saving up for one thing");
+}
+
+#[test]
+fn coach_compares_enemy_armor_with_the_first_answer_to_it() {
+    let mut w = coached_duel(&MatchRules::default());
+    steps(&mut w, MINUTE);
+    let tank = w.spawn_squad(1, SquadRole::LightTank).unwrap();
+    w.squads.get_mut(&tank).unwrap().display_name = "Panzer IV".into();
+    steps(&mut w, 2 * MINUTE);
+    let never = topic(&w, 0, CoachTopic::AntiTank).expect("no answer at all");
+    assert!(never.fact.contains("never fielded"), "{}", never.fact);
+    let gun = w.spawn_squad(0, SquadRole::AtGun).unwrap();
+    w.squads.get_mut(&gun).unwrap().display_name = "ZiS-3".into();
+    steps(&mut w, MINUTE);
+    let late = topic(&w, 0, CoachTopic::AntiTank).expect("a late answer");
+    assert_eq!(late.when(), "01:00");
+    assert_eq!(late.fact, "Enemy Panzer IV arrived 2m before your first ZiS-3");
+    assert!(topic(&w, 1, CoachTopic::AntiTank).is_none(), "player 0 has no armor");
+}
+
+/// Quiet or busy, the coach has three to six lines, in order, and says the same everywhere.
+#[test]
+fn coach_keeps_to_three_to_six_lines_and_never_touches_the_match() {
+    let mut quiet = coached_duel(&MatchRules::default());
+    assert!(quiet.coach_highlights(0).is_empty(), "nothing has happened yet");
+    steps(&mut quiet, 8);
+    assert_eq!(quiet.coach_highlights(0).len(), 3);
+    assert!(quiet.coach_highlights(9).is_empty(), "no such seat");
+
+    let mut w = two_v_two(&MatchRules::default());
+    let (_, hashes) = ai_match(&mut w, 6 * MINUTE);
+    for player in 0..4 {
+        let lines = w.coach_highlights(player);
+        assert!((3..=6).contains(&lines.len()), "player {player}: {}", lines.len());
+        let story: Vec<u64> =
+            lines.iter().filter(|h| h.topic < CoachTopic::Mvp).map(|h| h.tick).collect();
+        assert!(story.is_sorted(), "{story:?}");
+        for h in &lines {
+            assert!(h.tick <= w.tick && h.until.is_none_or(|u| u >= h.tick && u <= w.tick));
+            assert!(!h.fact.is_empty() && h.advice.ends_with('.'), "{}", h.line());
+            eprintln!("P{player} {}", h.line());
+        }
+    }
+
+    // The log travels with a snapshot, and wiping it changes nothing in the match.
+    let bytes = w.snapshot_bytes().unwrap();
+    let mut back = SimWorld::from_snapshot_bytes(&bytes).unwrap();
+    assert_eq!(back.coach_highlights(0), w.coach_highlights(0));
+    back.m40.coach = CoachLog::default();
+    assert_eq!(back.state_hash(), *hashes.last().unwrap());
+    steps(&mut back, 200);
+    steps(&mut w, 200);
+    assert_eq!(back.state_hash(), w.state_hash());
 }

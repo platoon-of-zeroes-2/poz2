@@ -200,8 +200,26 @@ pub enum FollowsMinimap {
     Grows,
     /// Stands above the minimap: its foot moves up and down with the rim.
     StandsOn,
-    /// Begins at the minimap's right edge.
+    /// Begins at the minimap's right edge: the taskbar. On an ultrawide canvas it stops
+    /// growing and stands in the middle ([`taskbar_insets`]).
     StartsAt,
+}
+
+/// The widest the taskbar gets (UI px): what a 16:9 screen gives it. On a 21:9 or 32:9 one
+/// it stretched from corner to corner, and the resources stood a head-turn away from the
+/// unit they are spent on.
+pub(crate) const TASKBAR_MAX_W: f32 = 1440.0;
+
+/// Left and right insets (UI px) of the taskbar on a canvas this wide, given the room the
+/// minimap takes on the left and the command card on the right: all there is up to
+/// [`TASKBAR_MAX_W`], then centred on the screen, or as near it as the corners allow.
+pub(crate) fn taskbar_insets(canvas_width: f32, left: f32, right: f32) -> (f32, f32) {
+    let room = canvas_width - left - right;
+    if !room.is_finite() || room <= TASKBAR_MAX_W {
+        return (left, right);
+    }
+    let x = ((canvas_width - TASKBAR_MAX_W) * 0.5).clamp(left, left + room - TASKBAR_MAX_W);
+    (x, canvas_width - x - TASKBAR_MAX_W)
 }
 
 /// A [`FollowsMinimap`] node as it was spawned.
@@ -219,7 +237,7 @@ fn plus(v: Val, d: f32) -> Val {
 impl FollowsMinimap {
     /// Moves `node` to where it belongs when the minimap is `k` times its standard size, `at`
     /// being the node at 1. Only the fields that follow are touched.
-    fn place(self, node: &mut Node, at: &Node, k: f32) {
+    fn place(self, node: &mut Node, at: &Node, k: f32, canvas_width: f32) {
         match self {
             FollowsMinimap::Grows => {
                 (node.left, node.right) = (times(at.left, k), times(at.right, k));
@@ -227,7 +245,13 @@ impl FollowsMinimap {
                 (node.width, node.height) = (times(at.width, k), times(at.height, k));
             }
             FollowsMinimap::StandsOn => node.bottom = plus(at.bottom, MINIMAP_BOX_PX.1 * (k - 1.0)),
-            FollowsMinimap::StartsAt => node.left = plus(at.left, MINIMAP_BOX_PX.0 * (k - 1.0)),
+            FollowsMinimap::StartsAt => {
+                (node.left, node.right) = (plus(at.left, MINIMAP_BOX_PX.0 * (k - 1.0)), at.right);
+                if let (Val::Px(left), Val::Px(right)) = (node.left, node.right) {
+                    let (left, right) = taskbar_insets(canvas_width, left, right);
+                    (node.left, node.right) = (Val::Px(left), Val::Px(right));
+                }
+            }
         }
     }
 }
@@ -240,7 +264,7 @@ pub(crate) fn sync_minimap_size(
     options: Option<Res<GameOptions>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     ui_scale: Option<Res<UiScale>>,
-    mut shown: Local<Option<f32>>,
+    mut shown: Local<Option<(f32, f32)>>,
     mut nodes: Query<(Entity, &FollowsMinimap, &mut Node, Option<&StandardNode>), Without<MinimapAction>>,
     mut buttons: Query<(&MinimapAction, &mut Node)>,
 ) {
@@ -249,17 +273,15 @@ pub(crate) fn sync_minimap_size(
         _ => f32::INFINITY,
     };
     let k = options.as_deref().map_or(1.0, |o| minimap_factor(o.minimap_size, canvas));
-    let changed = *shown != Some(k);
-    *shown = Some(k);
+    let changed = *shown != Some((k, canvas));
+    *shown = Some((k, canvas));
     for (entity, follows, mut node, standard) in &mut nodes {
         match standard {
-            Some(at) if changed => follows.place(&mut node, &at.0, k),
+            Some(at) if changed => follows.place(&mut node, &at.0, k, canvas),
             Some(_) => {}
             None => {
                 let at = node.clone();
-                if k != 1.0 {
-                    follows.place(&mut node, &at, k);
-                }
+                follows.place(&mut node, &at, k, canvas);
                 commands.entity(entity).insert(StandardNode(at));
             }
         }
@@ -390,5 +412,81 @@ mod tests {
         app.world_mut().resource_mut::<GameOptions>().minimap_size = MinimapSize::Standard;
         app.update();
         assert_eq!([map, feed, bar].map(|e| of(&app, e)), standard, "nothing drifts");
+    }
+
+    /// Every resolution the HUD is laid out for, the ultrawides included.
+    const SCREENS: [(f32, f32); 7] = [
+        (1280.0, 720.0),
+        (1920.0, 1080.0),
+        (2560.0, 1440.0),
+        (2560.0, 1080.0),
+        (3440.0, 1440.0),
+        (5120.0, 1440.0),
+        (3840.0, 2160.0),
+    ];
+    /// The taskbar's insets as `gui.rs` spawns it: the minimap and the command card.
+    const CORNERS: (f32, f32) = (226.0, crate::gui::FIXED_CARD_W);
+
+    #[test]
+    fn the_hud_is_sized_by_the_screens_height_however_wide_it_is() {
+        for (w, h) in SCREENS {
+            let scale = ui_scale_for(Vec2::new(w, h), HudScale::Auto, true);
+            // 720p is narrower than the HUD likes, and gets the smallest scale.
+            let want = if h == 720.0 { RESOLUTION_SCALE.0.max(w / ROOMY_WIDTH_PX) } else { h / 1080.0 };
+            assert!((scale - want).abs() < 1e-3, "{w}x{h}: {scale}, not {want}");
+        }
+        for choice in HudScale::ALL {
+            let at = |w| ui_scale_for(Vec2::new(w, 1440.0), choice, true);
+            assert_eq!((at(3440.0), at(5120.0)), (at(2560.0), at(2560.0)), "{}", choice.label());
+        }
+    }
+
+    #[test]
+    fn the_taskbar_stays_centred_and_clear_of_the_corners_on_every_screen() {
+        for (w, h) in SCREENS {
+            for choice in HudScale::ALL {
+                let canvas = canvas(w, h, choice).x;
+                for size in MinimapSize::ALL {
+                    let left = CORNERS.0 + MINIMAP_BOX_PX.0 * (minimap_factor(size, canvas) - 1.0);
+                    let (l, r) = taskbar_insets(canvas, left, CORNERS.1);
+                    let (what, bar) = (format!("{w}x{h} {} {size:?}", choice.label()), canvas - l - r);
+                    assert!(l >= left - 0.01 && r >= CORNERS.1 - 0.01, "{what}: over a corner, {l} {r}");
+                    assert!(bar <= TASKBAR_MAX_W + 0.01 && bar > 500.0, "{what}: {bar} wide");
+                    let off_centre = (l - r).abs();
+                    if bar >= TASKBAR_MAX_W - 0.01 && canvas > 2100.0 {
+                        assert!(off_centre < 0.01, "{what}: {off_centre} off centre");
+                    }
+                }
+            }
+        }
+        // A 16:9 screen is as it was: the bar fills what the corners leave.
+        assert_eq!(taskbar_insets(1920.0, CORNERS.0, CORNERS.1), CORNERS);
+        let (l, r) = taskbar_insets(3840.0, CORNERS.0, CORNERS.1);
+        assert_eq!((l, r), (1200.0, 1200.0));
+        assert_eq!(taskbar_insets(f32::INFINITY, CORNERS.0, CORNERS.1), CORNERS);
+    }
+
+    #[test]
+    fn a_window_dragged_to_ultrawide_and_back_takes_the_taskbar_along() {
+        let mut app = App::new();
+        app.insert_resource(GameOptions::default())
+            .insert_resource(UiScale(1.0))
+            .add_systems(Update, sync_minimap_size);
+        let mut window = Window::default();
+        window.resolution.set(1920.0, 1080.0);
+        let window = app.world_mut().spawn((window, bevy::window::PrimaryWindow)).id();
+        let node = Node { left: Val::Px(CORNERS.0), right: Val::Px(CORNERS.1), ..default() };
+        let bar = app.world_mut().spawn((node, FollowsMinimap::StartsAt)).id();
+        let mut insets = |w: f32| {
+            app.world_mut().get_mut::<Window>(window).unwrap().resolution.set(w, 1080.0);
+            app.update();
+            app.update();
+            let n = app.world().get::<Node>(bar).unwrap();
+            (n.left, n.right)
+        };
+        let normal = (Val::Px(CORNERS.0), Val::Px(CORNERS.1));
+        assert_eq!(insets(1920.0), normal);
+        assert_eq!(insets(3840.0), (Val::Px(1200.0), Val::Px(1200.0)));
+        assert_eq!(insets(1920.0), normal);
     }
 }

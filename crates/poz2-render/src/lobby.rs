@@ -26,7 +26,8 @@ use poz2_net::{
     ClientMsg, HostEvent, LobbySlot, MatchLobbyConfig, NetClient, NetHost, ServerMsg,
     SlotController, TickBundle,
 };
-use poz2_sim::ai::{AiArchetype, default_replay_archetype_path, load_replay_archetypes};
+use poz2_sim::ai::AiArchetype;
+use poz2_sim::ai_personas::{self, RANDOM_GENERAL_ID, RANDOM_GENERAL_LABEL};
 use poz2_sim::protocol::{RetailBulletin, RetailCommander};
 use poz2_sim::{
     AiLevel, BulletinSupport, CommanderId, Faction, IntelBulletinId, MatchSetup, PlayerId, SIM_TICK_HZ,
@@ -81,8 +82,12 @@ const COMMANDER_SLOTS: usize = 21;
 /// Bulletin cards reserved in each tier section. The fullest section is Soviet support (31).
 const TIER_SLOTS: usize = 40;
 const TIER_COUNT: usize = 5;
-/// Dropdown rows, including Standard AI. The fullest replay faction currently has 36 personalities.
-const ARCHETYPE_MENU_ROWS: usize = 48;
+/// Dropdown rows: Standard AI, Random General and the generals of an army.
+const ARCHETYPE_MENU_ROWS: usize = 8;
+/// Shown in the dropdown while the pointer is on no general.
+const GENERALS_HINT: &str = "A general changes the style of play, never the skill level.";
+const STANDARD_AI_HINT: &str = "No fixed style: it opens by match size, team mates and enemy armies.";
+const RANDOM_GENERAL_HINT: &str = "The match seed picks one of this army's generals.";
 const LOADOUT_HINT: &str =
     "Left-click: toggle | Right-click: choose Slot 1 / 2 / 3 | Scroll: browse all";
 /// Logical pixels for one `MouseScrollUnit::Line` notch. Pixel events are already
@@ -552,11 +557,8 @@ static ARCHETYPE_SNAPSHOTS: Mutex<ArchetypeSnapshots> = Mutex::new(ArchetypeSnap
     rows: BTreeMap::new(),
 });
 
-// `main.rs` builds `LaunchMatchRequest` by struct literal and does not read these yet.
-// The methods stay so a later launch path can pick the seat's playstyle.
-#[allow(dead_code)]
 impl LaunchMatchRequest {
-    /// Playstyle chosen for `player_id`. `None` is Standard AI.
+    /// General chosen for lobby seat `player_id` ([`ai_personas`]). `None` is Standard AI.
     ///
     /// The lobby stores the choice when it arms a match. A request built any
     /// other way, including a restart, stays on Standard AI.
@@ -569,7 +571,8 @@ impl LaunchMatchRequest {
             .cloned()
     }
 
-    /// Every seat that picked a replay playstyle, keyed by `player_id`.
+    /// Every seat that plays as a general, keyed by `player_id`.
+    #[cfg(test)]
     pub fn archetype_ids(&self) -> BTreeMap<u8, String> {
         ARCHETYPE_SNAPSHOTS
             .lock()
@@ -626,8 +629,6 @@ pub const DEFAULT_PROFILE_NAME: &str = "Default";
 pub const PROFILE_PATH_ENV: &str = "POZ2_PROFILE_PATH";
 /// Longest profile or replay name the lobby accepts.
 const NAME_CHARS: usize = 32;
-/// AI personalities come from players with at least this many games on that army.
-pub const MIN_PROFILE_GAMES: u32 = 5;
 
 /// One army's three commanders and three intel bulletins, by retail `server_id`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2153,82 +2154,44 @@ fn unique_replay_path(dir: &Path, stem: &str, allow: Option<&Path>) -> PathBuf {
 }
 
 // ---------------------------------------------------------------------------
-// AI personalities with enough games behind them
+// AI generals
 // ---------------------------------------------------------------------------
 
-/// Games each archetype's player has on that army, keyed by archetype id, from a
-/// `player-profiles.json`. Uses an archetype's own `faction_games` when the index wrote
-/// one, else the player's `factions[<code>].games`.
-pub fn combo_games_by_archetype(bytes: &[u8]) -> BTreeMap<String, u32> {
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
-        return BTreeMap::new();
-    };
-    let mut combos: BTreeMap<(String, String), u32> = BTreeMap::new();
-    for player in value["players"].as_array().into_iter().flatten() {
-        let name = player["name"].as_str().unwrap_or_default().to_string();
-        for (faction, row) in player["factions"].as_object().into_iter().flatten() {
-            if let Some(games) = row["games"].as_u64() {
-                combos.insert((name.clone(), faction.clone()), games as u32);
-            }
-        }
-    }
-    let mut out = BTreeMap::new();
-    for (index, arch) in value["archetypes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .enumerate()
-    {
-        let id = match arch["id"].as_str() {
-            Some(id) if !id.is_empty() => id.to_string(),
-            _ => format!("replay:{index}"),
-        };
-        let games = arch["faction_games"]
-            .as_u64()
-            .map(|g| g as u32)
-            .or_else(|| {
-                let name = arch["player_name"].as_str().unwrap_or_default().to_string();
-                let faction = arch["faction"].as_str().unwrap_or_default().to_string();
-                combos.get(&(name, faction)).copied()
-            });
-        if let Some(games) = games {
-            out.insert(id, games);
-        }
-    }
-    out
-}
-
-/// Built-in openings ship with the game and are not player profiles.
-fn is_builtin_archetype(arch: &AiArchetype) -> bool {
-    arch.id.starts_with("builtin:")
-}
-
-/// Keep replay players with at least [`MIN_PROFILE_GAMES`] games on that army.
-/// Each kept archetype's `games` becomes that player-and-army total, which is what the
-/// dropdown shows. Built-in openings always stay.
-pub fn filter_profile_archetypes(
-    rows: Vec<AiArchetype>,
-    combo_games: &BTreeMap<String, u32>,
-) -> Vec<AiArchetype> {
-    rows.into_iter()
-        .filter_map(|mut arch| {
-            if is_builtin_archetype(&arch) {
-                return Some(arch);
-            }
-            arch.games = combo_games.get(&arch.id).copied().unwrap_or(arch.games);
-            (arch.games >= MIN_PROFILE_GAMES).then_some(arch)
+/// The curated generals of every army ([`ai_personas`]), as the dropdown lists them.
+/// Community players' openings are not offered, so none of their names appear here.
+fn load_lobby_archetypes() -> Vec<AiArchetype> {
+    ai_personas::all_personas()
+        .map(|general| AiArchetype {
+            id: general.id.to_string(),
+            player_name: general.name.to_string(),
+            faction: general.faction,
+            games: 0,
+            steps: Vec::new(),
+            commander: Some(general.commander),
+            bulletins: Vec::new(),
         })
         .collect()
 }
 
-/// The replay personalities the lobby offers, filtered to [`MIN_PROFILE_GAMES`].
-fn load_lobby_archetypes() -> Vec<AiArchetype> {
-    let path = default_replay_archetype_path();
-    let rows = load_replay_archetypes(&path);
-    let combos = std::fs::read(&path)
-        .map(|bytes| combo_games_by_archetype(&bytes))
-        .unwrap_or_default();
-    filter_profile_archetypes(rows, &combos)
+/// The general every computer seat of `lobby` plays as once the match starts, random picks
+/// drawn. A guest's own picks say nothing about the host's computers.
+fn launch_generals(state: &LobbyState, lobby: &MatchLobbyConfig) -> BTreeMap<u8, String> {
+    if matches!(state.net, NetMode::Client { .. }) {
+        return BTreeMap::new();
+    }
+    let seats: Vec<(u8, Faction, &str)> = lobby
+        .slots
+        .iter()
+        .filter(|seat| seat_is_ai(&seat.controller))
+        .filter_map(|seat| {
+            let id = state.seat_archetypes.get(&seat.player_id)?;
+            Some((seat.player_id, Faction::from_code(&seat.faction_code)?, id.as_str()))
+        })
+        .collect();
+    ai_personas::resolve_seats(&seats, lobby.seed)
+        .into_iter()
+        .map(|(player_id, general)| (player_id, general.id.to_string()))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -2339,12 +2302,12 @@ pub struct LobbyState {
     pub backdrop_image: Handle<Image>,
     /// Set after the VFS backdrop load has been attempted.
     pub backdrop_ready: bool,
-    /// Replay playstyle id per seat `player_id`. A missing id is Standard AI.
+    /// General's id (or [`RANDOM_GENERAL_ID`]) per seat `player_id`. A missing id is Standard AI.
     pub seat_archetypes: BTreeMap<u8, String>,
     /// Milestone 45b: a hover hint shown on the status line in place of
     /// [`Self::status_text`] while the pointer rests on a control that has one.
     pub hover_hint: Option<&'static str>,
-    /// Openings the playstyle button can cycle for each army.
+    /// The generals the playstyle button offers for each army.
     pub archetype_catalog: Vec<AiArchetype>,
     /// Saved loadout profiles and the camera preference, from `profiles.json`.
     pub profiles: UserProfileStore,
@@ -2931,12 +2894,14 @@ pub enum LobbyTextRole {
     ModToggle(u8),
     /// Name, type, origin, and priority on a mods-modal row.
     ModLine(u8),
-    /// Playstyle name and game count on an AI seat.
+    /// The general on an AI seat, with the style of play.
     Archetype(u8),
     /// Milestone 45b: `Lvl N` on a CPU seat.
     AiLevel(u8),
-    /// One row of the personality dropdown. `0` is Standard AI.
+    /// One row of the generals dropdown. `0` is Standard AI, `1` Random General.
     ArchetypeOption(u8),
+    /// What the hovered general is known for, under the dropdown's title.
+    ArchetypeTooltip,
     /// `Community` filter toggle in the map browser.
     CommunityMaps,
     /// `Automatch (24)` filter toggle in the map browser.
@@ -5837,7 +5802,18 @@ fn spawn_archetype_menu(root: &mut ChildBuilder<'_>) {
                 GlobalZIndex(ARCHETYPE_PANEL_Z),
             ))
             .with_children(|panel| {
-                label(panel, "AI PERSONALITY", 16.0, BRASS);
+                label(panel, "AI GENERAL", 16.0, BRASS);
+                panel
+                    .spawn(Node { height: Val::Px(34.0), flex_shrink: 0.0, ..default() })
+                    .with_children(|line| {
+                        line.spawn((
+                            Text::new(GENERALS_HINT),
+                            TextFont { font_size: 12.0, ..default() },
+                            TextColor(PAPER),
+                            LobbyTextRole::ArchetypeTooltip,
+                            FocusPolicy::Pass,
+                        ));
+                    });
                 panel
                     .spawn((
                         Button,
@@ -5846,7 +5822,7 @@ fn spawn_archetype_menu(root: &mut ChildBuilder<'_>) {
                         ScrollPosition::default(),
                         Node {
                             width: Val::Percent(100.0),
-                            height: Val::Px(320.0),
+                            height: Val::Px(250.0),
                             flex_direction: FlexDirection::Column,
                             row_gap: Val::Px(3.0),
                             overflow: Overflow::scroll_y(),
@@ -6574,21 +6550,22 @@ fn archetype_list_hovered(
 }
 
 /// Milestone 45b: while the pointer rests on a CPU seat's skill control, the status line
-/// explains it ([`AI_LEVEL_TOOLTIP`]).
+/// explains it ([`AI_LEVEL_TOOLTIP`]). On a general, it says what they are known for.
 pub fn update_lobby_hover_hint(
     mut lobby: ResMut<LobbyState>,
     hover_q: Query<(&Interaction, &LobbyButton)>,
 ) {
     let hint = hover_q
         .iter()
-        .any(|(interaction, button)| {
-            matches!(*interaction, Interaction::Hovered | Interaction::Pressed)
-                && matches!(
-                    button,
-                    LobbyButton::AiLevel(_) | LobbyButton::AiLevelDown(_) | LobbyButton::AiLevelUp(_)
-                )
-        })
-        .then_some(AI_LEVEL_TOOLTIP);
+        .filter(|(interaction, _)| matches!(*interaction, Interaction::Hovered | Interaction::Pressed))
+        .find_map(|(_, button)| match button {
+            LobbyButton::AiLevel(_) | LobbyButton::AiLevelDown(_) | LobbyButton::AiLevelUp(_) => {
+                Some(AI_LEVEL_TOOLTIP)
+            }
+            LobbyButton::ArchetypeOption(index) => archetype_option_tooltip(&lobby, *index),
+            LobbyButton::Archetype(slot) => seat_general_tooltip(&lobby, *slot),
+            _ => None,
+        });
     if lobby.hover_hint != hint {
         lobby.hover_hint = hint;
     }
@@ -9309,11 +9286,8 @@ fn arm_launch(
         ai_levels,
     });
     if let Some(launch) = state.pending_launch.as_ref() {
-        remember_archetypes(
-            launch.lobby.match_id,
-            launch.lobby.seed,
-            &state.seat_archetypes,
-        );
+        let generals = launch_generals(state, &launch.lobby);
+        remember_archetypes(launch.lobby.match_id, launch.lobby.seed, &generals);
     }
     state.open = false;
     state.editing_join_addr = false;
@@ -9606,19 +9580,7 @@ fn seat_is_ai(controller: &SlotController) -> bool {
 }
 
 fn archetypes_for_faction(state: &LobbyState, faction: Faction) -> Vec<&AiArchetype> {
-    let mut rows: Vec<&AiArchetype> = state
-        .archetype_catalog
-        .iter()
-        .filter(|arch| arch.faction == faction)
-        .filter(|arch| is_builtin_archetype(arch) || arch.games >= MIN_PROFILE_GAMES)
-        .collect();
-    rows.sort_by(|a, b| {
-        b.games
-            .cmp(&a.games)
-            .then_with(|| a.player_name.cmp(&b.player_name))
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    rows
+    state.archetype_catalog.iter().filter(|arch| arch.faction == faction).collect()
 }
 
 /// Milestone 45b: whether seat `slot` is a tactical CPU (the seats with a skill level).
@@ -9716,10 +9678,13 @@ fn pick_archetype_option(state: &mut LobbyState, index: u8) {
     if index == 0 {
         state.seat_archetypes.remove(&player_id);
         state.status_text = "Standard AI (Balanced).".into();
-    } else if let Some(arch) = archetypes_for_faction(state, faction).get(index as usize - 1) {
+    } else if index == 1 {
+        state.seat_archetypes.insert(player_id, RANDOM_GENERAL_ID.into());
+        state.status_text = format!("{RANDOM_GENERAL_LABEL}: {RANDOM_GENERAL_HINT}");
+    } else if let Some(arch) = archetypes_for_faction(state, faction).get(index as usize - 2) {
         let label = archetype_row_label(arch);
         state.seat_archetypes.insert(player_id, arch.id.clone());
-        state.status_text = format!("Personality: {label}.");
+        state.status_text = format!("General: {label}.");
     }
     state.archetype_menu_slot = None;
 }
@@ -9736,37 +9701,57 @@ fn close_stale_archetype_menu(state: &mut LobbyState) {
     }
 }
 
-fn games_phrase(games: u32) -> String {
-    if games == 1 {
-        "1 game".to_string()
-    } else {
-        format!("{games} games")
+/// `Zhukov - Combined Arms Assault`.
+fn archetype_row_label(arch: &AiArchetype) -> String {
+    ai_personas::by_id(&arch.id).map_or_else(|| arch.player_name.clone(), |general| general.row_label())
+}
+
+/// What a dropdown row stands for, in one line.
+fn archetype_option_tooltip(state: &LobbyState, index: u8) -> Option<&'static str> {
+    let slot = state.archetype_menu_slot?;
+    match index {
+        0 => Some(STANDARD_AI_HINT),
+        1 => Some(RANDOM_GENERAL_HINT),
+        _ => {
+            let seat = state.lobby.slots.get(slot as usize)?;
+            let rows = archetypes_for_faction(state, Faction::from_code(&seat.faction_code)?);
+            ai_personas::by_id(&rows.get(index as usize - 2)?.id).map(|general| general.tooltip)
+        }
     }
 }
 
-fn archetype_row_label(arch: &AiArchetype) -> String {
-    format!(
-        "{} - {}",
-        ascii_playstyle(&arch.player_name),
-        games_phrase(arch.games)
-    )
+/// What the general on seat `slot` is known for.
+fn seat_general_tooltip(state: &LobbyState, slot: u8) -> Option<&'static str> {
+    let seat = state.lobby.slots.get(slot as usize)?;
+    match state.seat_archetypes.get(&seat.player_id)?.as_str() {
+        RANDOM_GENERAL_ID => Some(RANDOM_GENERAL_HINT),
+        id => ai_personas::by_id(id).map(|general| general.tooltip),
+    }
 }
 
+/// Drop a general the seat's army does not have. A lobby saved before the generals names a
+/// replay opening instead, and gets the general who stands in for it.
 fn clear_incompatible_archetype(state: &mut LobbyState, idx: usize) {
     let Some(seat) = state.lobby.slots.get(idx) else {
         return;
     };
     let faction = Faction::from_code(&seat.faction_code);
     let player_id = seat.player_id;
-    let drop = state.seat_archetypes.get(&player_id).is_some_and(|id| {
-        !state
-            .archetype_catalog
-            .iter()
-            .any(|arch| arch.id == *id && faction.is_some_and(|faction| arch.faction == faction))
-    });
-    if drop {
-        state.seat_archetypes.remove(&player_id);
+    let Some(id) = state.seat_archetypes.get(&player_id).cloned() else {
+        return;
+    };
+    let rows = faction.map(|faction| archetypes_for_faction(state, faction)).unwrap_or_default();
+    if rows.iter().any(|arch| arch.id == id) || (id == RANDOM_GENERAL_ID && !rows.is_empty()) {
+        return;
     }
+    let stand_in = faction
+        .filter(|_| !ai_personas::is_general_id(&id))
+        .map(|faction| ai_personas::from_legacy_id(&id, faction).id)
+        .filter(|general| rows.iter().any(|arch| arch.id == *general));
+    match stand_in {
+        Some(general) => state.seat_archetypes.insert(player_id, general.to_string()),
+        None => state.seat_archetypes.remove(&player_id),
+    };
 }
 
 fn archetype_label(state: &LobbyState, slot: u8) -> String {
@@ -9781,19 +9766,13 @@ fn archetype_label(state: &LobbyState, slot: u8) -> String {
     let Some(id) = state.seat_archetypes.get(&player_id) else {
         return "Standard AI (Balanced)".to_string();
     };
+    if id == RANDOM_GENERAL_ID {
+        return RANDOM_GENERAL_LABEL.to_string();
+    }
     let Some(arch) = state.archetype_catalog.iter().find(|arch| &arch.id == id) else {
         return "Standard AI (Balanced)".to_string();
     };
-    let full = archetype_row_label(arch);
-    if full.chars().count() <= 36 {
-        return full;
-    }
-    let suffix = format!(" - {}", games_phrase(arch.games));
-    let room = 36usize.saturating_sub(suffix.chars().count());
-    format!(
-        "{}{suffix}",
-        ellipsize_chars(&ascii_playstyle(&arch.player_name), room)
-    )
+    ellipsize_chars(&archetype_row_label(arch), 36)
 }
 
 fn archetype_option_text(state: &LobbyState, index: u8) -> (String, Color) {
@@ -9810,7 +9789,10 @@ fn archetype_option_text(state: &LobbyState, index: u8) -> (String, Color) {
     if index == 0 {
         return ("Standard AI (Balanced)".to_string(), color);
     }
-    match rows.get(index as usize - 1) {
+    if index == 1 {
+        return (RANDOM_GENERAL_LABEL.to_string(), color);
+    }
+    match rows.get(index as usize - 2) {
         Some(arch) => (archetype_row_label(arch), color),
         None => (String::new(), MUTED),
     }
@@ -9829,6 +9811,9 @@ fn archetype_option_selected(state: &LobbyState, slot: u8, index: u8) -> bool {
     if index == 0 {
         return current.is_none();
     }
+    if index == 1 {
+        return current.is_some_and(|id| id == RANDOM_GENERAL_ID);
+    }
     let faction = state
         .lobby
         .slots
@@ -9836,7 +9821,7 @@ fn archetype_option_selected(state: &LobbyState, slot: u8, index: u8) -> bool {
         .and_then(|seat| Faction::from_code(&seat.faction_code))
         .unwrap_or(Faction::Soviet);
     archetypes_for_faction(state, faction)
-        .get(index as usize - 1)
+        .get(index as usize - 2)
         .is_some_and(|arch| current == Some(&arch.id))
 }
 
@@ -9850,23 +9835,7 @@ fn archetype_option_count(state: &LobbyState) -> usize {
         .get(slot as usize)
         .and_then(|seat| Faction::from_code(&seat.faction_code))
         .unwrap_or(Faction::Soviet);
-    1 + archetypes_for_faction(state, faction).len()
-}
-
-fn ascii_playstyle(name: &str) -> String {
-    let folded = sanitize_display_name(name);
-    let mut out = String::new();
-    for ch in folded.chars() {
-        if ch.is_ascii() && !ch.is_control() {
-            out.push(ch);
-        }
-    }
-    let trimmed = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    if trimmed.is_empty() {
-        "Player".to_string()
-    } else {
-        trimmed
-    }
+    2 + archetypes_for_faction(state, faction).len()
 }
 
 fn presence_label(controller: &SlotController) -> &'static str {
@@ -10503,6 +10472,7 @@ fn role_text(
             (title.to_string(), GOLD)
         }
         LobbyTextRole::ArchetypeOption(index) => archetype_option_text(state, index),
+        LobbyTextRole::ArchetypeTooltip => (state.hover_hint.unwrap_or(GENERALS_HINT).to_string(), PAPER),
         LobbyTextRole::FactionPickerTitle => (faction_picker_title(state), BRASS),
         LobbyTextRole::LoadoutCardTitle(index) => card_title(state, index),
         LobbyTextRole::LoadoutCardSummary(index) => card_summary(state, index),
@@ -11956,7 +11926,12 @@ fn player_name_text(state: &LobbyState, slot: u8) -> (String, Color) {
                 name.clone()
             }
         }
-        SlotController::TacticalAi => "CPU - Tactical AI".to_string(),
+        SlotController::TacticalAi => match state.seat_archetypes.get(&seat.player_id) {
+            Some(id) if id == RANDOM_GENERAL_ID => format!("CPU - {RANDOM_GENERAL_LABEL}"),
+            Some(id) => ai_personas::by_id(id)
+                .map_or_else(|| "CPU - Tactical AI".to_string(), |general| format!("CPU - {}", general.name)),
+            None => "CPU - Tactical AI".to_string(),
+        },
         SlotController::LlmAi { .. } => "CPU - LLM".to_string(),
         SlotController::Empty => "Open".to_string(),
     };
@@ -13574,7 +13549,7 @@ mod tests {
         assert!(!state.seat_archetypes.contains_key(&ai_id));
         apply_button(&mut state, LobbyButton::Archetype(1));
         assert_eq!(state.archetype_menu_slot, Some(1));
-        apply_button(&mut state, LobbyButton::ArchetypeOption(1));
+        apply_button(&mut state, LobbyButton::ArchetypeOption(2));
         assert!(state.archetype_menu_slot.is_none());
         let picked = state
             .seat_archetypes
@@ -13591,7 +13566,7 @@ mod tests {
         let label = sanitize_display_name(&label);
         assert!(label.is_ascii(), "{label}");
         assert_ne!(label, "Standard AI");
-        assert!(label.contains(&arch.games.to_string()) || label.ends_with("..."));
+        assert_eq!(label, ellipsize_chars(&archetype_row_label(arch), 36));
         let human_id = state.lobby.slots[0].player_id;
         let (_, start_color) = role_text(&state, &[], LobbyTextRole::Start);
         assert_eq!(start_color, BUTTON_TEXT);
@@ -13685,7 +13660,7 @@ mod tests {
         assert!(!rows.is_empty(), "the built-in personalities include German ones");
         let wanted = rows[0].id.clone();
         let wanted_label = archetype_row_label(rows[0]);
-        apply_button(&mut state, LobbyButton::ArchetypeOption(1));
+        apply_button(&mut state, LobbyButton::ArchetypeOption(2));
         assert_eq!(state.seat_archetypes.get(&ai_id), Some(&wanted));
 
         // Several frames of the lobby's per-frame upkeep leave the pick alone.
@@ -13707,7 +13682,7 @@ mod tests {
         }
         // Reopening the menu shows the pick highlighted, not Standard.
         apply_button(&mut state, LobbyButton::Archetype(1));
-        assert!(archetype_option_selected(&state, 1, 1));
+        assert!(archetype_option_selected(&state, 1, 2));
         assert!(!archetype_option_selected(&state, 1, 0));
         // Closing the menu without a pick keeps it.
         apply_button(&mut state, LobbyButton::CloseArchetypeMenu);
@@ -13727,7 +13702,7 @@ mod tests {
         let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
         let ai_id = state.lobby.slots[1].player_id;
         apply_button(&mut state, LobbyButton::Archetype(1));
-        apply_button(&mut state, LobbyButton::ArchetypeOption(1));
+        apply_button(&mut state, LobbyButton::ArchetypeOption(2));
         assert!(state.seat_archetypes.contains_key(&ai_id));
         // Re-picking the same army keeps it.
         let code = state.lobby.slots[1].faction_code.clone();
@@ -13752,7 +13727,7 @@ mod tests {
     fn changing_army_drops_a_playstyle_from_another_faction() {
         let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
         apply_button(&mut state, LobbyButton::Archetype(1));
-        apply_button(&mut state, LobbyButton::ArchetypeOption(1));
+        apply_button(&mut state, LobbyButton::ArchetypeOption(2));
         let ai_id = state.lobby.slots[1].player_id;
         assert!(state.seat_archetypes.contains_key(&ai_id));
         state.faction_picker_slot = Some(1);
@@ -14159,62 +14134,91 @@ mod tests {
     }
 
     #[test]
-    fn ai_archetype_dropdown_lists_game_counts_and_selects() {
-        assert_eq!(games_phrase(1), "1 game");
-        assert_eq!(games_phrase(6), "6 games");
+    fn ai_general_dropdown_lists_the_armys_generals_and_selects() {
         let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
         apply_button(&mut state, LobbyButton::Archetype(0));
-        assert!(state.archetype_menu_slot.is_none());
-        apply_button(&mut state, LobbyButton::Archetype(1));
-        assert_eq!(state.archetype_menu_slot, Some(1));
-        let rows = archetypes_for_faction(&state, Faction::Wehrmacht);
-        assert!(!rows.is_empty());
-        let (standard, standard_color) = role_text(&state, &[], LobbyTextRole::ArchetypeOption(0));
-        assert_eq!(standard, "Standard AI (Balanced)");
-        assert_eq!(standard_color, GOLD);
-        for (offset, arch) in rows.iter().enumerate() {
-            let (text, _) = role_text(
-                &state,
-                &[],
-                LobbyTextRole::ArchetypeOption((offset + 1) as u8),
-            );
-            assert_eq!(
-                text,
-                format!(
-                    "{} - {}",
-                    ascii_playstyle(&arch.player_name),
-                    games_phrase(arch.games)
-                )
-            );
-            assert!(text.contains("game"), "{text}");
-            assert!(
-                text.ends_with(&format!(" - {}", games_phrase(arch.games))),
-                "{text}"
-            );
-        }
-        let hidden = rows.len() + 1;
-        assert!(hidden < ARCHETYPE_MENU_ROWS);
-        assert!(!button_style(&state, &[], LobbyButton::ArchetypeOption(hidden as u8)).2);
-        assert!(button_style(&state, &[], LobbyButton::ArchetypeOption(0)).2);
-        let first_id = rows[0].id.clone();
-        let first_games = rows[0].games.to_string();
-        apply_button(&mut state, LobbyButton::ArchetypeOption(1));
-        assert!(state.archetype_menu_slot.is_none());
+        assert!(state.archetype_menu_slot.is_none(), "a human has no general");
         let ai_id = state.lobby.slots[1].player_id;
-        assert_eq!(
-            state.seat_archetypes.get(&ai_id).map(String::as_str),
-            Some(first_id.as_str())
-        );
-        let (label, _) = role_text(&state, &[], LobbyTextRole::Archetype(1));
-        assert!(label.contains("game"), "{label}");
-        assert!(label.contains(&first_games), "{label}");
+        let text = |state: &LobbyState, role| role_text(state, &[], role).0;
+        for faction in Faction::all() {
+            state.lobby.slots[1].faction_code = faction.code().to_string();
+            apply_button(&mut state, LobbyButton::Archetype(1));
+            assert_eq!(state.archetype_menu_slot, Some(1));
+            assert_eq!(text(&state, LobbyTextRole::ArchetypeOption(0)), "Standard AI (Balanced)");
+            assert_eq!(text(&state, LobbyTextRole::ArchetypeOption(1)), "Random General");
+            let generals = ai_personas::personas_for(faction);
+            assert_eq!(archetype_option_count(&state), generals.len() + 2);
+            assert!(generals.len() + 2 <= ARCHETYPE_MENU_ROWS, "{faction:?} fits the list");
+            for (index, general) in (2u8..).zip(generals) {
+                assert_eq!(text(&state, LobbyTextRole::ArchetypeOption(index)), general.row_label());
+                assert_eq!(archetype_option_tooltip(&state, index), Some(general.tooltip));
+                assert!(button_style(&state, &[], LobbyButton::ArchetypeOption(index)).2);
+            }
+            let spare = generals.len() as u8 + 2;
+            assert!(!button_style(&state, &[], LobbyButton::ArchetypeOption(spare)).2);
+
+            apply_button(&mut state, LobbyButton::ArchetypeOption(3));
+            assert!(state.archetype_menu_slot.is_none());
+            assert_eq!(state.seat_archetypes.get(&ai_id).unwrap(), generals[1].id);
+            let label = text(&state, LobbyTextRole::Archetype(1));
+            assert!(label.starts_with(generals[1].name) && label.chars().count() <= 36, "{label}");
+            let name = text(&state, LobbyTextRole::PlayerName(1));
+            assert_eq!(name, format!("CPU - {}", generals[1].name));
+            assert_eq!(seat_general_tooltip(&state, 1), Some(generals[1].tooltip));
+        }
         apply_button(&mut state, LobbyButton::Archetype(1));
         apply_button(&mut state, LobbyButton::ArchetypeOption(0));
         assert!(!state.seat_archetypes.contains_key(&ai_id));
-        assert_eq!(
-            role_text(&state, &[], LobbyTextRole::Archetype(1)).0,
-            "Standard AI (Balanced)"
-        );
+        assert_eq!(text(&state, LobbyTextRole::Archetype(1)), "Standard AI (Balanced)");
+        assert_eq!(text(&state, LobbyTextRole::PlayerName(1)), "CPU - Tactical AI");
+    }
+
+    /// Random General stays a question until launch, survives a change of army, and the
+    /// launch names one of the army's generals: the same one for the same seed.
+    #[test]
+    fn a_random_general_is_drawn_at_launch_by_the_match_seed() {
+        let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
+        let ai_id = state.lobby.slots[1].player_id;
+        apply_button(&mut state, LobbyButton::Archetype(1));
+        apply_button(&mut state, LobbyButton::ArchetypeOption(1));
+        assert_eq!(state.seat_archetypes.get(&ai_id).unwrap(), RANDOM_GENERAL_ID);
+        assert_eq!(role_text(&state, &[], LobbyTextRole::Archetype(1)).0, "Random General");
+        let okw = Faction::all().iter().position(|f| *f == Faction::Okw).unwrap();
+        state.faction_picker_slot = Some(1);
+        pick_faction(&mut state, okw as u8);
+        assert_eq!(state.seat_archetypes.get(&ai_id).unwrap(), RANDOM_GENERAL_ID);
+
+        let mut drawn = std::collections::BTreeSet::new();
+        for seed in 0..40 {
+            state.lobby.seed = seed;
+            let generals = launch_generals(&state, &state.lobby);
+            assert_eq!(generals, launch_generals(&state, &state.lobby));
+            let general = ai_personas::by_id(&generals[&ai_id]).expect("a real general");
+            assert_eq!(general.faction, Faction::Okw);
+            drawn.insert(general.id);
+        }
+        assert!(drawn.len() >= 4, "{drawn:?}");
+
+        // A seat a player has taken since keeps no general.
+        state.lobby.slots[1].controller = SlotController::Human { name: "Ann".into(), connected: true };
+        assert!(launch_generals(&state, &state.lobby).is_empty());
+    }
+
+    /// The dropdown's rows and the seat button explain a general under the pointer.
+    #[test]
+    fn hovering_a_general_says_what_they_are_known_for() {
+        let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
+        apply_button(&mut state, LobbyButton::Archetype(1));
+        let general = &ai_personas::personas_for(Faction::Wehrmacht)[0];
+        assert_eq!(role_text(&state, &[], LobbyTextRole::ArchetypeTooltip).0, GENERALS_HINT);
+        let mut app = App::new();
+        app.insert_resource(state);
+        app.add_systems(Update, update_lobby_hover_hint);
+        app.world_mut().spawn((Button, Interaction::Hovered, LobbyButton::ArchetypeOption(2)));
+        app.update();
+        let state = app.world().resource::<LobbyState>();
+        assert_eq!(state.hover_hint, Some(general.tooltip));
+        assert_eq!(role_text(state, &[], LobbyTextRole::ArchetypeTooltip).0, general.tooltip);
     }
 
     #[test]
@@ -15085,99 +15089,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    fn archetype(id: &str, player: &str, faction: Faction, games: u32) -> AiArchetype {
-        AiArchetype {
-            id: id.to_string(),
-            player_name: player.to_string(),
-            faction,
-            games,
-            steps: Vec::new(),
-            commander: None,
-            bulletins: Vec::new(),
-        }
-    }
-
+    /// No community player's name reaches the lobby: the list holds the curated generals only,
+    /// and a seat saved with a player's opening gets the general who stands in for it.
     #[test]
-    fn ai_personalities_need_five_games_on_that_army() {
-        assert_eq!(MIN_PROFILE_GAMES, 5);
-        let profiles = br#"{
-            "players": [
-                {"name": "Ace", "factions": {"soviet": {"games": 12}, "german": {"games": 4}}},
-                {"name": "Rookie", "factions": {"soviet": {"games": 2}}}
-            ],
-            "archetypes": [
-                {"id": "ace__soviet__0", "player_name": "Ace", "faction": "soviet", "games": 3},
-                {"id": "ace__soviet__1", "player_name": "Ace", "faction": "soviet", "games": 2},
-                {"id": "ace__german__0", "player_name": "Ace", "faction": "german", "games": 4},
-                {"id": "rookie__soviet__0", "player_name": "Rookie", "faction": "soviet", "games": 2},
-                {"id": "new__aef__0", "player_name": "New", "faction": "aef", "games": 1, "faction_games": 7}
-            ]
-        }"#;
-        let combos = combo_games_by_archetype(profiles);
-        assert_eq!(combos["ace__soviet__0"], 12);
-        assert_eq!(combos["ace__german__0"], 4);
-        assert_eq!(combos["rookie__soviet__0"], 2);
-        assert_eq!(combos["new__aef__0"], 7, "faction_games wins when present");
-
-        let rows = vec![
-            archetype("ace__soviet__0", "Ace", Faction::Soviet, 3),
-            archetype("ace__soviet__1", "Ace", Faction::Soviet, 2),
-            archetype("ace__german__0", "Ace", Faction::Wehrmacht, 4),
-            archetype("rookie__soviet__0", "Rookie", Faction::Soviet, 2),
-            archetype("new__aef__0", "New", Faction::UsForces, 1),
-            archetype("unknown__okw__0", "Lone", Faction::Okw, 4),
-            archetype("solo__british__0", "Solo", Faction::British, 5),
-            archetype(
-                "builtin:soviet:penal-m3a1",
-                "Penal Opening",
-                Faction::Soviet,
-                1,
-            ),
-        ];
-        let kept = filter_profile_archetypes(rows, &combos);
-        let ids: Vec<(&str, u32)> = kept.iter().map(|a| (a.id.as_str(), a.games)).collect();
-        assert_eq!(
-            ids,
-            [
-                ("ace__soviet__0", 12),
-                ("ace__soviet__1", 12),
-                ("new__aef__0", 7),
-                ("solo__british__0", 5),
-                ("builtin:soviet:penal-m3a1", 1),
-            ]
-        );
-        assert!(
-            kept.iter()
-                .filter(|a| !is_builtin_archetype(a))
-                .all(|a| a.games >= MIN_PROFILE_GAMES)
-        );
-
-        // The dropdown applies the same floor to whatever catalog it holds.
+    fn a_saved_replay_personality_becomes_a_general() {
         let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
-        state.archetype_catalog = vec![
-            archetype("a", "Four", Faction::Wehrmacht, 4),
-            archetype("b", "Five", Faction::Wehrmacht, 5),
-            archetype("c", "Nine", Faction::Wehrmacht, 9),
-        ];
-        let names: Vec<&str> = archetypes_for_faction(&state, Faction::Wehrmacht)
-            .iter()
-            .map(|a| a.player_name.as_str())
-            .collect();
-        assert_eq!(names, ["Nine", "Five"]);
-        apply_button(&mut state, LobbyButton::Archetype(1));
-        assert_eq!(archetype_option_count(&state), 3);
-        assert_eq!(
-            role_text(&state, &[], LobbyTextRole::ArchetypeOption(1)).0,
-            "Nine - 9 games"
-        );
-        // The real catalog the lobby loads obeys it too.
-        for arch in &LobbyState::new(Vec::new(), "maps/test.sgb", true).archetype_catalog {
-            assert!(
-                is_builtin_archetype(arch) || arch.games >= MIN_PROFILE_GAMES,
-                "{} has {} games",
-                arch.id,
-                arch.games
-            );
+        assert_eq!(state.archetype_catalog.len(), ai_personas::all_personas().count());
+        for arch in &state.archetype_catalog {
+            assert_eq!(ai_personas::by_id(&arch.id).unwrap().name, arch.player_name);
+        }
+        let ai_id = state.lobby.slots[1].player_id;
+        let old = "some_handle__german__3";
+        state.seat_archetypes.insert(ai_id, old.into());
+        clear_incompatible_archetype(&mut state, 1);
+        let general = ai_personas::from_legacy_id(old, Faction::Wehrmacht);
+        assert_eq!(state.seat_archetypes.get(&ai_id).unwrap(), general.id);
+        let (name, _) = role_text(&state, &[], LobbyTextRole::PlayerName(1));
+        assert_eq!(name, format!("CPU - {}", general.name));
+
+        // A general of another army, or one this build does not know, is dropped.
+        for id in ["general:aef:patton", "general:german:nobody"] {
+            state.seat_archetypes.insert(ai_id, id.into());
+            clear_incompatible_archetype(&mut state, 1);
+            assert!(!state.seat_archetypes.contains_key(&ai_id), "{id}");
         }
     }
 

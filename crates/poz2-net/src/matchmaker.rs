@@ -10,9 +10,14 @@
 //!   fresh port with an [`AutomatchPlan`] (preset map, reserved seats, auto start), and each
 //!   matched player is told [`DirectoryMsg::MatchFound`]. The players then join that session
 //!   with the ordinary [`crate::GamePeer`].
+//! - **Parties.** Friends find each other with a party code and queue as one ([`PartyBook`]).
+//!   Whoever disconnects leaves the party and takes it out of the queue.
 //! - **Ladder.** When an automatch session reports its result, the [`LadderStore`] in the
 //!   data folder moves every player's Elo and Rank 1-20 for that army and queue, saves
-//!   atomically and sends [`DirectoryMsg::LadderUpdate`] to the players still connected.
+//!   atomically and sends [`DirectoryMsg::LadderUpdate`] to the players still connected. The
+//!   result itself goes into the [`MatchHistory`] beside it.
+//! - **Watch Live.** The list says which matches can be watched and how far behind their
+//!   spectators are; a finished session stays open until its spectators have seen the end.
 //!
 //! [`DirectoryClient`] is the client side: one connection with a reader thread, polled from
 //! the Bevy frame loop without blocking. [`query_matches`] is the one-shot browser query.
@@ -24,14 +29,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, anyhow};
 
-use crate::automatch::{AutomatchConfig, AutomatchPairing, AutomatchQueue};
+use crate::automatch::{AutomatchConfig, AutomatchPairing, AutomatchQueue, PartyBook};
 use crate::directory::{DirectoryMsg, MatchKind, MatchListing, ServerInfo};
 use crate::elo::PrivateEloStore;
-use crate::ladder::{LadderKey, LadderStore};
+use crate::ladder::{LadderChange, LadderKey, LadderStore, MatchHistory, MatchPlayer, MatchRecord};
 use crate::outbox::{CLOSE_GRACE, Outbox};
 use crate::protocol::{
     FrameBuf, MAX_STRANGER_FRAME_BYTES, NetMessage, from_payload, pump, to_payload, write_frame,
@@ -43,6 +48,9 @@ use crate::session_proto::{SeatStatus, SessionPhase};
 /// Most rows one leaderboard request returns.
 pub const MAX_LEADERBOARD_ROWS: u32 = 100;
 
+/// Most results one history request returns.
+pub const MAX_HISTORY_ROWS: u32 = 50;
+
 /// A running automatch nobody is connected to is given up after this long.
 const ABANDONED_MS: u64 = 30_000;
 
@@ -53,7 +61,7 @@ pub struct MatchmakerConfig {
     pub server_name: String,
     /// Title of the server's custom lobby.
     pub custom_title: String,
-    /// Where `ladder.json` lives; `None` keeps the ladder in memory (tests).
+    /// Where `ladder.json` and `match_history.json` live; `None` keeps both in memory (tests).
     pub data_dir: Option<PathBuf>,
     /// Address automatch sessions bind (`"0.0.0.0"` on a server, `"127.0.0.1"` in tests).
     pub session_host: String,
@@ -101,7 +109,9 @@ struct LiveAutomatch {
 
 struct State {
     queue: AutomatchQueue,
+    parties: PartyBook,
     ladder: LadderStore,
+    history: MatchHistory,
     conns: BTreeMap<u64, Outbox>,
     next_conn: u64,
     custom: Vec<SessionWatch>,
@@ -144,6 +154,38 @@ impl State {
             c.push(Arc::new(payload));
         }
     }
+
+    /// Show every member of the party how it stands.
+    fn tell_party(&self, code: &str) {
+        for conn in self.parties.conns(code) {
+            if let Some(view) = self.parties.view_for(conn) {
+                self.send(conn, DirectoryMsg::PartyState(view));
+            }
+        }
+    }
+
+    /// Take the party out of the queue, if it is in it, and tell its members.
+    fn stop_party_search(&mut self, code: &str) {
+        let conns = self.parties.conns(code);
+        self.parties.set_queued(code, false, false);
+        for conn in conns {
+            if self.queue.cancel(conn) {
+                for member in self.parties.conns(code) {
+                    self.send(member, DirectoryMsg::QueueLeft);
+                }
+            }
+        }
+    }
+
+    /// `conn` leaves its party. The others stay together, out of the queue.
+    fn leave_party(&mut self, conn: u64) {
+        let Some(code) = self.parties.code_of(conn) else {
+            return;
+        };
+        self.stop_party_search(&code);
+        self.parties.leave(conn);
+        self.tell_party(&code);
+    }
 }
 
 /// The matchmaker service of a `poz2-server`.
@@ -159,15 +201,17 @@ impl MatchmakerServer {
         let listener = TcpListener::bind(addr).with_context(|| format!("bind matchmaker {addr}"))?;
         listener.set_nonblocking(true).context("matchmaker nonblocking")?;
         let local_addr = listener.local_addr().context("matchmaker address")?;
-        let ladder = match &cfg.data_dir {
-            Some(dir) => LadderStore::load_in(dir)?,
-            None => LadderStore::in_memory(),
+        let (ladder, history) = match &cfg.data_dir {
+            Some(dir) => (LadderStore::load_in(dir)?, MatchHistory::load_in(dir)?),
+            None => (LadderStore::in_memory(), MatchHistory::in_memory()),
         };
         let seed = crate::session::entropy();
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 queue: AutomatchQueue::new(cfg.automatch.clone(), seed),
+                parties: PartyBook::new(crate::session::entropy()),
                 ladder,
+                history,
                 conns: BTreeMap::new(),
                 next_conn: 0,
                 custom: Vec::new(),
@@ -204,6 +248,11 @@ impl MatchmakerServer {
     /// A copy of the ladder.
     pub fn ladder(&self) -> LadderStore {
         self.shared.lock().ladder.clone()
+    }
+
+    /// A copy of the latest results.
+    pub fn history(&self) -> MatchHistory {
+        self.shared.lock().history.clone()
     }
 
     /// Players waiting in all queues.
@@ -246,17 +295,20 @@ fn listings(cfg: &MatchmakerConfig, state: &State) -> Vec<MatchListing> {
         .custom
         .iter()
         .filter(|w| !w.is_closed())
-        .map(|w| MatchListing::from_lobby(&w.lobby(), &cfg.custom_title, &cfg.server_name, w.port(), MatchKind::Custom))
+        .map(|w| {
+            let lobby = w.lobby();
+            MatchListing::from_lobby(&lobby, &cfg.custom_title, &cfg.server_name, w.port(), MatchKind::Custom)
+                .with_broadcast(&lobby, &w.broadcast_info())
+        })
         .collect();
     for live in &state.matches {
         let title = format!("Automatch {}", live.pairing.mode.label());
-        out.push(MatchListing::from_lobby(
-            &live.server.lobby(),
-            &title,
-            &cfg.server_name,
-            live.server.local_addr().port(),
-            MatchKind::Automatch,
-        ));
+        let lobby = live.server.lobby();
+        let port = live.server.local_addr().port();
+        out.push(
+            MatchListing::from_lobby(&lobby, &title, &cfg.server_name, port, MatchKind::Automatch)
+                .with_broadcast(&lobby, &live.server.broadcast_info()),
+        );
     }
     out
 }
@@ -335,6 +387,7 @@ fn read_loop(shared: Arc<Shared>, conn: u64, mut reader: TcpStream) {
         }
     }
     let mut state = shared.lock();
+    state.leave_party(conn);
     state.queue.cancel(conn);
     if let Some(c) = state.conns.remove(&conn) {
         // The reason for closing, if any, is still on its way.
@@ -358,6 +411,10 @@ fn handle(cfg: &MatchmakerConfig, state: &mut State, conn: u64, msg: DirectoryMs
             let matches = listings(cfg, state);
             state.send(conn, DirectoryMsg::MatchList { server, matches });
         }
+        DirectoryMsg::QueueAutomatch(_) if state.parties.code_of(conn).is_some() => {
+            let message = "you are in a party: its leader starts the search, or leave it first".into();
+            state.send(conn, DirectoryMsg::Error { message });
+        }
         DirectoryMsg::QueueAutomatch(req) => {
             let elo = state.ladder.elo(&LadderKey::new(&req.name, &req.faction, req.mode));
             let reply = match state.queue.enqueue(conn, req, elo, now) {
@@ -366,9 +423,32 @@ fn handle(cfg: &MatchmakerConfig, state: &mut State, conn: u64, msg: DirectoryMs
             };
             state.send(conn, reply);
         }
-        DirectoryMsg::CancelAutomatch => {
-            state.queue.cancel(conn);
-            state.send(conn, DirectoryMsg::QueueLeft);
+        DirectoryMsg::CancelAutomatch => match state.parties.code_of(conn) {
+            Some(_) if !state.parties.leads(conn) => {
+                let message = "only the party leader stops the search (you can take back your ready)".into();
+                state.send(conn, DirectoryMsg::Error { message });
+            }
+            Some(code) => {
+                state.stop_party_search(&code);
+                state.tell_party(&code);
+            }
+            None => {
+                state.queue.cancel(conn);
+                state.send(conn, DirectoryMsg::QueueLeft);
+            }
+        },
+        DirectoryMsg::PartyCreate { .. }
+        | DirectoryMsg::PartyJoin { .. }
+        | DirectoryMsg::PartyLeave
+        | DirectoryMsg::PartyDisband
+        | DirectoryMsg::PartyKick { .. }
+        | DirectoryMsg::PartyMode { .. }
+        | DirectoryMsg::PartyFaction { .. }
+        | DirectoryMsg::PartyReady { .. }
+        | DirectoryMsg::PartyQueue { .. } => {
+            if let Err(message) = handle_party(state, conn, msg, now) {
+                state.send(conn, DirectoryMsg::Error { message });
+            }
         }
         DirectoryMsg::Leaderboard { mode, faction, limit } => {
             let rows = state
@@ -380,6 +460,14 @@ fn handle(cfg: &MatchmakerConfig, state: &mut State, conn: u64, msg: DirectoryMs
             let rows = state.ladder.standings_of(&name);
             state.send(conn, DirectoryMsg::StandingsRows { name, rows });
         }
+        DirectoryMsg::LadderSearch { mode, name, limit } => {
+            let rows = state.ladder.search(mode, &name, limit.min(MAX_LEADERBOARD_ROWS) as usize);
+            state.send(conn, DirectoryMsg::LadderSearchRows { mode, name, rows });
+        }
+        DirectoryMsg::MatchHistory { name, mode, limit } => {
+            let rows = state.history.recent(name.as_deref(), mode, limit.min(MAX_HISTORY_ROWS) as usize);
+            state.send(conn, DirectoryMsg::MatchHistoryRows { name, mode, rows });
+        }
         DirectoryMsg::Ping { seq } => state.send(conn, DirectoryMsg::Pong { seq }),
         _ => state.send(
             conn,
@@ -387,6 +475,80 @@ fn handle(cfg: &MatchmakerConfig, state: &mut State, conn: u64, msg: DirectoryMs
                 message: "the matchmaker does not take that message".into(),
             },
         ),
+    }
+}
+
+/// The party messages. `Err` is what to tell the sender.
+fn handle_party(state: &mut State, conn: u64, msg: DirectoryMsg, now: u64) -> Result<(), String> {
+    match msg {
+        DirectoryMsg::PartyCreate { name, mode, faction, client_version } => {
+            state.parties.create(conn, &name, mode, &faction, &client_version)?;
+            stop_solo_search(state, conn);
+        }
+        DirectoryMsg::PartyJoin { code, name, faction, client_version } => {
+            state.parties.join(conn, &code, &name, &faction, &client_version)?;
+            stop_solo_search(state, conn);
+        }
+        DirectoryMsg::PartyLeave => {
+            state.leave_party(conn);
+            state.send(conn, DirectoryMsg::PartyClosed { reason: "You left the party.".into() });
+        }
+        DirectoryMsg::PartyDisband => {
+            let code = state.parties.code_of(conn).filter(|_| state.parties.leads(conn));
+            if let Some(code) = code {
+                state.stop_party_search(&code);
+            }
+            for member in state.parties.disband(conn)? {
+                let reason = if member == conn { "You closed the party." } else { "The leader closed the party." };
+                state.send(member, DirectoryMsg::PartyClosed { reason: reason.into() });
+            }
+        }
+        DirectoryMsg::PartyKick { name } => {
+            let code = state.parties.code_of(conn).filter(|_| state.parties.leads(conn));
+            if let Some(code) = code {
+                state.stop_party_search(&code);
+            }
+            let gone = state.parties.kick(conn, &name)?;
+            let reason = "The leader removed you from the party.".into();
+            state.send(gone, DirectoryMsg::PartyClosed { reason });
+        }
+        DirectoryMsg::PartyMode { mode } => state.parties.set_mode(conn, mode)?,
+        DirectoryMsg::PartyFaction { faction } => state.parties.set_faction(conn, &faction)?,
+        DirectoryMsg::PartyReady { ready } => {
+            if !ready && let Some(code) = state.parties.code_of(conn) {
+                state.stop_party_search(&code);
+            }
+            state.parties.set_ready(conn, ready)?;
+        }
+        DirectoryMsg::PartyQueue { vetoes } => {
+            let (code, tickets) = state.parties.tickets(conn, &vetoes)?;
+            let rated = tickets
+                .into_iter()
+                .map(|(member, req)| {
+                    let elo = state.ladder.elo(&LadderKey::new(&req.name, &req.faction, req.mode));
+                    (member, req, elo)
+                })
+                .collect();
+            state.queue.enqueue_party(&code, rated, now)?;
+            state.parties.set_queued(&code, true, false);
+            for member in state.parties.conns(&code) {
+                if let Some(status) = state.queue.status(member, now) {
+                    state.send(member, DirectoryMsg::Queued(status));
+                }
+            }
+        }
+        _ => {}
+    }
+    if let Some(code) = state.parties.code_of(conn) {
+        state.tell_party(&code);
+    }
+    Ok(())
+}
+
+/// Whoever gets into a party stops searching alone.
+fn stop_solo_search(state: &mut State, conn: u64) {
+    if state.queue.cancel(conn) {
+        state.send(conn, DirectoryMsg::QueueLeft);
     }
 }
 
@@ -403,7 +565,13 @@ fn clock_loop(shared: Arc<Shared>) {
 
 fn tick(cfg: &MatchmakerConfig, state: &mut State, now: u64) {
     for pairing in state.queue.try_match(now) {
+        let mut parties: Vec<String> = pairing.teams.iter().flatten().filter_map(|p| p.party.clone()).collect();
+        parties.dedup();
         open_automatch(cfg, state, pairing, now);
+        for code in parties {
+            state.parties.set_queued(&code, false, true);
+            state.tell_party(&code);
+        }
     }
     if now.saturating_sub(state.last_status_ms) >= 1_000 {
         state.last_status_ms = now;
@@ -420,17 +588,16 @@ fn tick(cfg: &MatchmakerConfig, state: &mut State, now: u64) {
                 ServerEvent::MatchStarted { .. } => live.started = true,
                 ServerEvent::MatchFinished { winning_team } if live.finished_ms.is_none() => {
                     live.finished_ms = Some(now);
-                    results.push((i, winning_team));
+                    results.push((i, winning_team, live.server.current_tick()));
                 }
                 _ => {}
             }
         }
     }
-    for (i, winning_team) in results {
-        let (mode, roster, players) = {
-            let live = &state.matches[i];
-            (live.pairing.mode, live.pairing.roster(), live.players.clone())
-        };
+    for (i, winning_team, ticks) in results {
+        let live = &state.matches[i];
+        let (mode, roster, players) = (live.pairing.mode, live.pairing.roster(), live.players.clone());
+        let (pairing, id) = (live.pairing.clone(), format!("{:016x}", live.server.session_id()));
         match state.ladder.apply_result(mode, [&roster[0], &roster[1]], winning_team) {
             Ok(changes) => {
                 state.log.push(format!(
@@ -439,6 +606,22 @@ fn tick(cfg: &MatchmakerConfig, state: &mut State, now: u64) {
                     winning_team + 1,
                     changes.len()
                 ));
+                let hz = match cfg.session_template.tick_hz {
+                    0 => poz2_sim::SIM_TICK_HZ,
+                    hz => hz,
+                };
+                let record = MatchRecord {
+                    id,
+                    mode,
+                    map: pairing.map.clone(),
+                    duration_secs: (ticks / u64::from(hz)).min(u64::from(u32::MAX)) as u32,
+                    winning_team,
+                    ended_unix: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_secs()),
+                    players: history_players(&pairing, &changes),
+                };
+                if let Err(err) = state.history.push(record) {
+                    state.log.push(format!("match history save failed: {err:#}"));
+                }
                 for (_, conn) in &players {
                     state.send(*conn, DirectoryMsg::LadderUpdate(changes.clone()));
                 }
@@ -462,8 +645,11 @@ fn tick(cfg: &MatchmakerConfig, state: &mut State, now: u64) {
         } else if live.started && live.empty_since_ms.is_none() {
             live.empty_since_ms = Some(now);
         }
+        // Spectators run behind: they have yet to see how it ended.
+        let still_watched = !lobby.spectators.is_empty() && live.server.broadcast_info().draining;
         let keep = if let Some(done) = live.finished_ms {
-            now.saturating_sub(done) < linger && !(nobody_left && lobby.phase == SessionPhase::Finished)
+            still_watched
+                || now.saturating_sub(done) < linger && !(nobody_left && lobby.phase == SessionPhase::Finished)
         } else if !live.started {
             now.saturating_sub(live.created_ms) < join_timeout
         } else {
@@ -562,6 +748,23 @@ fn open_automatch(cfg: &MatchmakerConfig, state: &mut State, pairing: AutomatchP
         finished_ms: None,
         empty_since_ms: None,
     });
+}
+
+/// Everyone who played, team 0 first, with what the match did to their rating. `changes` is in
+/// the pairing's order.
+fn history_players(pairing: &AutomatchPairing, changes: &[LadderChange]) -> Vec<MatchPlayer> {
+    let players = pairing.teams.iter().enumerate().flat_map(|(team, side)| side.iter().map(move |p| (team, p)));
+    players
+        .zip(changes)
+        .map(|((team, p), change)| MatchPlayer {
+            name: change.name.clone(),
+            faction: change.faction.clone(),
+            team: team as u8,
+            old_elo: change.old_elo,
+            new_elo: change.new_elo,
+            party: p.party.is_some(),
+        })
+        .collect()
 }
 
 fn names(side: &[(String, String)]) -> String {

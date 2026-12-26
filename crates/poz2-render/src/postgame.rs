@@ -2,7 +2,7 @@
 //!
 //! The victory / defeat banner (`ZIndex` 230) covers the battlefield when
 //! `sim.world.winner_team` is set, until Continue Playing dismisses it.
-//! Match Stats (`ZIndex` 235) is the five-tab parchment dossier.
+//! Match Stats (`ZIndex` 235) is the six-tab parchment dossier.
 //!
 //! Spawn [`spawn_postgame_ui`] once from setup and run [`handle_postgame_ui`]
 //! in `Update` after the command card (so `ui_pointer_busy` is not cleared)
@@ -20,6 +20,7 @@
 //! - Units: inside the paper's torn edge at every resolution, with Damage Taken,
 //!   Kills and Efficiency.
 //! - Construction: the full build order from `00:00`, one player or two side by side.
+//! - AI Coach: the match's turning points and what to make of them ([`crate::ai_coach`]).
 
 use std::collections::BTreeMap;
 
@@ -64,14 +65,16 @@ const VEHICLE_ROWS: usize = 4;
 const BUILD_ROWS: usize = 14;
 const PERSONAL_ROWS: usize = 8;
 const LEGEND_SLOTS: usize = 8;
-const TAB_COUNT: u8 = 5;
+const TAB_COUNT: u8 = 6;
 /// The Graphs tab's place in [`TAB_NAMES`].
 pub(crate) const GRAPHS_TAB: u8 = 2;
+/// The AI Coach's tab, filled by [`crate::ai_coach`].
+pub(crate) const COACH_TAB: u8 = 5;
 /// Metrics the sim samples itself; [`Curve::ALL`] follows them.
 const SIM_METRICS: u8 = 4;
 const METRIC_COUNT: u8 = SIM_METRICS + Curve::ALL.len() as u8;
 
-const TAB_NAMES: [&str; 5] = ["Personal", "Overview", "Graphs", "Units", "Construction"];
+const TAB_NAMES: [&str; TAB_COUNT as usize] = ["Personal", "Overview", "Graphs", "Units", "Construction", "AI Coach"];
 const METRIC_NAMES: [&str; METRIC_COUNT as usize] = [
     "ARMY VALUE",
     "RESOURCE FLOAT",
@@ -132,13 +135,13 @@ const GOLD: Color = Color::srgb(0.98, 0.82, 0.32);
 const GOLD_GLOW: Color = Color::srgba(1.0, 0.78, 0.28, 0.48);
 const CRIMSON: Color = Color::srgb(0.82, 0.12, 0.10);
 const CRIMSON_GLOW: Color = Color::srgba(0.72, 0.08, 0.06, 0.55);
-const CRIMSON_INK: Color = Color::srgb(0.58, 0.10, 0.08);
+pub(crate) const CRIMSON_INK: Color = Color::srgb(0.58, 0.10, 0.08);
 const PARCHMENT: Color = Color::srgb(0.92, 0.87, 0.76);
 const PARCHMENT_DEEP: Color = Color::srgb(0.84, 0.78, 0.64);
 const PARCHMENT_EDGE: Color = Color::srgb(0.50, 0.38, 0.24);
-const INK: Color = Color::srgb(0.14, 0.11, 0.09);
-const LABEL_INK: Color = Color::srgb(0.36, 0.29, 0.22);
-const GRADE_GOOD: Color = Color::srgb(0.16, 0.40, 0.18);
+pub(crate) const INK: Color = Color::srgb(0.14, 0.11, 0.09);
+pub(crate) const LABEL_INK: Color = Color::srgb(0.36, 0.29, 0.22);
+pub(crate) const GRADE_GOOD: Color = Color::srgb(0.16, 0.40, 0.18);
 const GRADE_FAIR: Color = Color::srgb(0.55, 0.37, 0.08);
 const PAPER: Color = Color::srgb(0.93, 0.94, 0.90);
 const MUTED: Color = Color::srgb(0.68, 0.70, 0.72);
@@ -175,7 +178,7 @@ pub struct PostgameState {
     pub dismissed_banner: bool,
     /// The Match Stats dossier is open.
     pub stats_open: bool,
-    /// `0` Personal, `1` Overview, `2` Graphs, `3` Units, `4` Construction.
+    /// `0` Personal, `1` Overview, `2` Graphs, `3` Units, `4` Construction, `5` AI Coach.
     pub active_tab: u8,
     /// `0` Army Value, `1` Resource Float, `2` Points Held, `3` Float Score, then
     /// [`Curve::ALL`].
@@ -975,7 +978,10 @@ pub(crate) fn seat_name(sim: &SimResource, index: usize, faction: Faction) -> St
                 name.to_string()
             }
         }
-        Some(SlotController::TacticalAi) => "CPU".to_string(),
+        // A computer that plays as a general goes by that name.
+        Some(SlotController::TacticalAi) => {
+            sim.ais.get(index).and_then(|ai| ai.persona()).map_or("CPU", |p| p.name).to_string()
+        }
         Some(SlotController::LlmAi { model }) => {
             let short = model
                 .rsplit(['/', '\\'])
@@ -989,6 +995,15 @@ pub(crate) fn seat_name(sim: &SimResource, index: usize, faction: Faction) -> St
             }
         }
         _ => format!("{} Commander", faction.display_name()),
+    }
+}
+
+/// Put the generals' names in a match's list of player names, as a replay saves it.
+pub(crate) fn name_generals(names: &mut [String], ais: &[poz2_sim::TacticalAiController]) {
+    for (name, ai) in names.iter_mut().zip(ais) {
+        if let Some(general) = ai.persona() {
+            general.name.clone_into(name);
+        }
     }
 }
 
@@ -2755,6 +2770,7 @@ fn spawn_dossier(commands: &mut Commands, graph: Handle<Image>, icons: &UiIconBa
                         spawn_graphs(sheet, graph, icons);
                         spawn_units(sheet, icons);
                         spawn_construction(sheet, icons);
+                        spawn_panel(sheet, COACH_TAB).with_children(crate::ai_coach::spawn_coach_page);
                     });
                 spawn_footer(frame);
             });
@@ -4199,7 +4215,8 @@ mod tests {
         press(&mut state, PgButton::Tab(3));
         assert_eq!(state.active_tab, 3);
         press(&mut state, PgButton::Tab(9));
-        assert_eq!(state.active_tab, 4);
+        assert_eq!(state.active_tab, COACH_TAB, "the last tab");
+        assert_eq!(TAB_NAMES[usize::from(COACH_TAB)], "AI Coach");
         press(&mut state, PgButton::Metric(1));
         assert_eq!(state.graph_metric, 1);
         press(&mut state, PgButton::Metric(3));
@@ -4325,7 +4342,7 @@ mod tests {
         for tab in 0..TAB_COUNT {
             assert_ne!(tab_page_backing(tab), Some(PAGE_SPLIT), "tab {tab} draws the split page");
         }
-        for tab in [1u8, 3, 4] {
+        for tab in [1u8, 3, 4, COACH_TAB] {
             assert_eq!(tab_page_backing(tab), None, "table tab {tab} shows the seamless sheet only");
         }
         assert_eq!(tab_page_backing(2), Some(PAGE_GRAPHS), "Graphs keeps its ruled chart paper");

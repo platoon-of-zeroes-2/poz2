@@ -184,16 +184,10 @@ impl PrivateEloStore {
         let Some(path) = &self.path else {
             return Ok(());
         };
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
-        }
         let body = serde_json::to_vec_pretty(&EloFile {
             players: self.players.clone(),
         })?;
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, body).with_context(|| format!("write {}", tmp.display()))?;
-        fs::rename(&tmp, path).with_context(|| format!("replace {}", path.display()))?;
-        Ok(())
+        crate::ladder::write_atomic(path, &body)
     }
 }
 

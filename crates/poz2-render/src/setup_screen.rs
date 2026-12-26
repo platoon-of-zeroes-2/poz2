@@ -4,7 +4,8 @@
 //! types or pastes the folder, or picks it with the OS folder dialog, or clicks one of
 //! the Steam libraries found on the PC. A folder holding `RelicCoH2.module` and
 //! `CoH2/Archives/AttribArchive.sga` is saved to `profiles.json` (`coh2_dir`) and the
-//! game restarts into it.
+//! game restarts into it. The folder can also be packed first ([`crate::asset_packer_ui`]);
+//! the game then restarts into the compact copy.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -13,6 +14,8 @@ use bevy::app::AppExit;
 use bevy::input::ButtonState;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
+
+use crate::asset_packer_ui::{AssetPacker, AssetPackerPlugin, PACK_BUTTON_LABEL};
 
 const BG: Color = Color::srgb(0.07, 0.08, 0.09);
 const PANEL: Color = Color::srgb(0.13, 0.14, 0.15);
@@ -47,6 +50,8 @@ enum SetupButton {
     Paste,
     Clear,
     UseFolder,
+    /// Pack the typed folder, then play from the pack.
+    Compact,
     Quit,
     Library(usize),
 }
@@ -116,16 +121,32 @@ pub fn run_locate_screen(reason: &str) -> LocateOutcome {
     .add_plugins((crate::ui_chrome::UiChromePlugin::new(None), crate::typography::TextShadowPlugin))
     .insert_resource(ClearColor(BG))
     .insert_resource(state)
-    .add_systems(Startup, spawn_locate_ui)
-    .add_systems(
-        Update,
-        (type_into_field, handle_setup_buttons, poll_browse_result, refresh_setup_text, exit_after_success).chain(),
-    );
+    .add_plugins((AssetPackerPlugin { remember: true }, LocateScreenPlugin));
     app.run();
     let picked = chosen.lock().ok().and_then(|mut c| c.take());
     match picked {
         Some(dir) => LocateOutcome::Chosen(dir),
         None => LocateOutcome::Cancelled,
+    }
+}
+
+/// The screen itself, without a window.
+struct LocateScreenPlugin;
+
+impl Plugin for LocateScreenPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Startup, spawn_locate_ui).add_systems(
+            Update,
+            (
+                type_into_field,
+                handle_setup_buttons,
+                poll_browse_result,
+                use_finished_pack,
+                refresh_setup_text,
+                exit_after_success,
+            )
+                .chain(),
+        );
     }
 }
 
@@ -231,6 +252,7 @@ fn spawn_locate_ui(mut commands: Commands, state: Res<LocateState>) {
                     .spawn(Node { column_gap: Val::Px(10.0), ..default() })
                     .with_children(|row| {
                         spawn_button(row, SetupButton::UseFolder, "Use This Folder (Enter)", Val::Px(240.0), BTN_GO);
+                        spawn_button(row, SetupButton::Compact, PACK_BUTTON_LABEL, Val::Px(370.0), BTN_IDLE);
                         spawn_button(row, SetupButton::Quit, "Quit", Val::Px(100.0), BTN_IDLE);
                     });
                 let mut footer = String::new();
@@ -249,7 +271,12 @@ fn type_into_field(
     mut events: EventReader<KeyboardInput>,
     keys: Res<ButtonInput<KeyCode>>,
     mut state: ResMut<LocateState>,
+    packer: Res<AssetPacker>,
 ) {
+    if packer.is_open() {
+        events.clear();
+        return;
+    }
     let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::SuperLeft, KeyCode::SuperRight]);
     for ev in events.read() {
         if ev.state != ButtonState::Pressed || state.exit_in.is_some() {
@@ -293,13 +320,31 @@ fn paste(state: &mut LocateState) {
     }
 }
 
-/// Check the typed folder; on success save it and close the window.
-fn submit(state: &mut LocateState) {
+/// The install in the typed folder; without one the status line says why.
+fn typed_install(state: &mut LocateState) -> Option<PathBuf> {
     let typed = PathBuf::from(poz2_vfs::steam::trim_path_text(&state.text));
-    let Some(dir) = poz2_vfs::normalize_coh2_dir(&typed) else {
+    let dir = poz2_vfs::normalize_coh2_dir(&typed);
+    if dir.is_none() {
         state.status = poz2_vfs::steam::explain_invalid_coh2_dir(&typed);
         state.status_ok = false;
         crate::startup::log_line(&format!("setup screen: rejected {:?}: {}", typed, state.status));
+    }
+    dir
+}
+
+/// Start the game from the pack the player just made.
+fn use_finished_pack(mut state: ResMut<LocateState>, mut packer: ResMut<AssetPacker>) {
+    if packer.has_made()
+        && let Some(dir) = packer.take_made()
+    {
+        state.text = dir.display().to_string();
+        submit(&mut state);
+    }
+}
+
+/// Check the typed folder; on success save it and close the window.
+fn submit(state: &mut LocateState) {
+    let Some(dir) = typed_install(state) else {
         return;
     };
     let mut status = format!("Found Company of Heroes 2 in {}. Starting Platoon of Zeroes 2...", dir.display());
@@ -321,6 +366,7 @@ fn submit(state: &mut LocateState) {
 fn handle_setup_buttons(
     mut buttons: Query<(&Interaction, &SetupButton, &mut BackgroundColor), Changed<Interaction>>,
     mut state: ResMut<LocateState>,
+    mut packer: ResMut<AssetPacker>,
     mut exit: EventWriter<AppExit>,
 ) {
     for (interaction, button, mut bg) in &mut buttons {
@@ -353,6 +399,13 @@ fn handle_setup_buttons(
                         state.status.clear();
                     }
                     SetupButton::UseFolder => submit(&mut state),
+                    SetupButton::Compact => {
+                        if let Some(dir) = typed_install(&mut state) {
+                            state.status = format!("Found Company of Heroes 2 in {}.", dir.display());
+                            state.status_ok = true;
+                            packer.open(&dir, "english");
+                        }
+                    }
                     SetupButton::Quit => {
                         exit.send(AppExit::Success);
                     }
@@ -429,5 +482,73 @@ fn exit_after_success(mut state: ResMut<LocateState>, time: Res<Time>, mut exit:
         if *left <= 0.0 {
             exit.send(AppExit::Success);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::asset_packer_ui::tests_support::{Folder, press, settle, wait_for_pack};
+    use crate::asset_packer_ui::PackerButton;
+    use crate::ui_chrome_tests::{cut_texts, overlap, rect_of, ui_app, with};
+
+    fn locate_app(folder: &Folder, w: f32, h: f32) -> App {
+        let mut app = ui_app(w, h);
+        app.insert_resource(LocateState {
+            text: String::new(),
+            status: String::new(),
+            status_ok: false,
+            libraries: vec!["/games/SteamLibrary".into(); 5],
+            browse_result: Arc::default(),
+            browsing: false,
+            chosen: Arc::default(),
+            profiles_json: Some(folder.0.join("profiles.json")),
+            exit_in: None,
+        })
+        .add_event::<AppExit>()
+        .add_plugins((AssetPackerPlugin { remember: false }, LocateScreenPlugin));
+        app.insert_resource(folder.packer());
+        settle(&mut app);
+        app
+    }
+
+    #[test]
+    fn a_folder_can_be_packed_and_played_from_right_away() {
+        let folder = Folder::new("setup");
+        let mut app = locate_app(&folder, 980.0, 640.0);
+        press(&mut app, SetupButton::Compact);
+        assert!(!app.world().resource::<AssetPacker>().is_open(), "nothing typed yet");
+        assert!(!app.world().resource::<LocateState>().status_ok);
+
+        app.world_mut().resource_mut::<LocateState>().text = folder.install().display().to_string();
+        press(&mut app, SetupButton::Compact);
+        assert!(app.world().resource::<AssetPacker>().is_open());
+        assert!(app.world().resource::<LocateState>().exit_in.is_none(), "the screen stays for the packer");
+        press(&mut app, PackerButton::Start);
+        wait_for_pack(&mut app);
+        assert!(app.world().resource::<LocateState>().chosen.lock().unwrap().is_none(), "the report is read first");
+        press(&mut app, PackerButton::Close);
+        let state = app.world().resource::<LocateState>();
+        assert_eq!(state.chosen.lock().unwrap().as_deref(), Some(folder.out().as_path()));
+        assert!(state.exit_in.is_some());
+        let saved = poz2_vfs::steam::saved_coh2_dir_from_profiles(&folder.0.join("profiles.json"));
+        assert_eq!(saved.as_deref(), Some(folder.out().as_path()));
+    }
+
+    #[test]
+    fn the_locate_screen_fits_its_window() {
+        let folder = Folder::new("setup-fit");
+        let mut app = locate_app(&folder, 980.0, 640.0);
+        let k = 1.0 / app.world().resource::<UiScale>().0;
+        let screen = Rect::new(0.0, 0.0, 980.0 * k, 640.0 * k);
+        let mut boxes: Vec<Rect> = Vec::new();
+        for e in with::<SetupButton>(&mut app) {
+            let rect = rect_of(app.world(), e).expect("shown");
+            assert!(screen.contains(rect.min) && screen.contains(rect.max), "{rect:?} in {screen:?}");
+            assert!(boxes.iter().all(|b| !overlap(rect, *b)), "{rect:?}");
+            boxes.push(rect);
+        }
+        assert_eq!(boxes.len(), 11);
+        assert_eq!(cut_texts(&mut app), Vec::<String>::new());
     }
 }

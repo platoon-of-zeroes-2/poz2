@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="referrer" content="no-referrer">
+<title>POZ2 Leaderboards</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/app.css">
+<script src="/ladder.js" defer></script>
+</head>
+<body>
+<header class="hq">
+  <div class="hq-inner">
+    <div class="brand">
+      <span class="brand-star" aria-hidden="true">&#9733;</span>
+      <div>
+        <h1>POZ2</h1>
+        <p class="brand-sub">Automatch &middot; Leaderboards</p>
+      </div>
+    </div>
+    <nav class="tabs" aria-label="Sections">
+      <a class="tab" href="/ladder" aria-current="page">Leaderboards</a>
+      <a class="tab" href="/">Bug Desk</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <section class="plate" id="board" aria-labelledby="board-title">
+    <h2 class="plate-title" id="board-title"><span>Leaderboard</span></h2>
+    <div class="board-tools">
+      <div class="pills" id="modes" role="group" aria-label="Queue">
+        <button type="button" class="pill" data-mode="1v1" aria-pressed="true">1v1</button>
+        <button type="button" class="pill" data-mode="2v2" aria-pressed="false">2v2</button>
+        <button type="button" class="pill" data-mode="3v3" aria-pressed="false">3v3</button>
+        <button type="button" class="pill" data-mode="4v4" aria-pressed="false">4v4</button>
+      </div>
+      <div class="ladder-filters">
+        <select id="faction" aria-label="Army">
+          <option value="">All armies</option>
+          <option value="soviet">Soviet</option>
+          <option value="aef">USF</option>
+          <option value="british">British</option>
+          <option value="german">Wehrmacht</option>
+          <option value="west_german">OKW</option>
+        </select>
+        <input type="search" id="search" maxlength="32" placeholder="Find a player" aria-label="Find a player">
+      </div>
+    </div>
+    <p class="board-status" id="board-status" role="status">Loading&hellip;</p>
+    <div class="table-scroll">
+      <table class="ladder" id="board-table" hidden>
+        <thead><tr><th scope="col">#</th><th scope="col">Player</th><th scope="col">Army</th><th scope="col">Rank</th><th scope="col">Elo</th><th scope="col">W&ndash;L</th><th scope="col">Streak</th></tr></thead>
+        <tbody id="board-rows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="plate" id="player" aria-labelledby="player-name" hidden>
+    <h2 class="plate-title"><span id="player-name"></span></h2>
+    <div class="cards" id="player-ratings"></div>
+    <button type="button" class="btn btn-steel" id="player-close">All matches</button>
+  </section>
+
+  <section class="plate" aria-labelledby="matches-title">
+    <h2 class="plate-title" id="matches-title"><span id="matches-heading">Recent matches</span></h2>
+    <p class="board-status" id="matches-status" role="status">Loading&hellip;</p>
+    <ol class="cards" id="matches"></ol>
+  </section>
+</main>
+
+<footer class="foot">POZ2 &middot; a fan-made open engine for Company of Heroes 2 &middot; names are what the players typed</footer>
+</body>
+</html>

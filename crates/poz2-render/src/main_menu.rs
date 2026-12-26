@@ -25,6 +25,7 @@ use crate::lobby::{
     OptionsOpenButton, PANEL_BG, PAPER, ROW_BG, STEEL_BG, STEEL_EDGE, button_hover_style, close_lobby_sheets, handle_lobby_ui_and_network,
     set_display, spawn_atmosphere, spawn_paper_header, unix_now,
 };
+use crate::party_and_ladder::{Sheet, SocialButton};
 
 /// Over the lobby (200), under the match room (204) and every sheet.
 const MENU_Z: i32 = 203;
@@ -208,10 +209,17 @@ fn spawn_navigation(body: &mut ChildBuilder<'_>) {
             button(p, MenuButton::Skirmish, "SKIRMISH", (), full, h, big, GO, GO_EDGE);
             button(p, M78Button::OpenAutomatch, "AUTOMATCH", (), full, h, big, BRASS_DIM, GO_EDGE);
             button(p, M78Button::OpenBrowser, "CUSTOM MATCHES", (), full, h, big, ROW_BG, BRASS);
-            button(p, LobbyButton::OpenReplays, "REPLAYS", (), full, h, 18.0, ROW_BG, BRASS);
+            let half = Val::Px((NAV_W - 32.0 - 10.0) / 2.0);
+            p.spawn(row(10.0)).with_children(|r| {
+                button(r, SocialButton::Open(Sheet::Party), "PARTY", (), half, h, 18.0, BRASS_DIM, GO_EDGE);
+                button(r, SocialButton::Open(Sheet::Ladder), "LADDER", (), half, h, 18.0, ROW_BG, BRASS);
+            });
+            p.spawn(row(10.0)).with_children(|r| {
+                button(r, SocialButton::Open(Sheet::Watch), "WATCH LIVE", (), half, h, 18.0, ROW_BG, BRASS);
+                button(r, LobbyButton::OpenReplays, "REPLAYS", (), half, h, 18.0, ROW_BG, BRASS);
+            });
             button(p, LobbyButton::OpenMods, "MODS", (), full, h, 18.0, ROW_BG, BRASS);
             p.spawn(row(10.0)).with_children(|r| {
-                let half = Val::Px((NAV_W - 32.0 - 10.0) / 2.0);
                 button(r, (OptionsOpenButton, MenuSheetButton), "OPTIONS", (), half, h, 18.0, ROW_BG, BRASS);
                 button(r, (KeybindOpenButton, MenuSheetButton), "HOTKEYS", (), half, h, 18.0, ROW_BG, BRASS);
             });

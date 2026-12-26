@@ -33,15 +33,18 @@ mod server;
 mod session;
 mod session_proto;
 
-pub use automatch::{AutomatchConfig, AutomatchPairing, AutomatchQueue, AutomatchRequest, QueueStatus, QueuedPlayer};
+pub use automatch::{
+    AutomatchConfig, AutomatchPairing, AutomatchQueue, AutomatchRequest, MAX_PARTY, PARTY_CODE_LEN, PartyBook,
+    PartyMember, PartyView, QueueStatus, QueuedPlayer, normalize_party_code,
+};
 pub use client::NetClient;
 pub use directory::{
-    BrowserFilter, CommunityDirectory, CommunityServer, DirectoryMsg, MatchKind, MatchListing, MatchStatus,
+    BrowserFilter, CommunityDirectory, CommunityServer, DirectoryMsg, LiveMatch, MatchKind, MatchListing, MatchStatus,
     ServerInfo, matchmaker_addr_for, normalize_matchmaker_addr, session_addr_on,
 };
 pub use ladder::{
-    LADDER_FACTIONS, LadderChange, LadderEntry, LadderKey, LadderStanding, LadderStore, MAX_RANK_LEVEL, faction_label,
-    normalize_faction, rank_from_elo, rank_title,
+    LADDER_FACTIONS, LadderChange, LadderEntry, LadderKey, LadderStanding, LadderStore, MAX_RANK_LEVEL, MatchHistory,
+    MatchPlayer, MatchRecord, faction_is_allied, faction_label, normalize_faction, rank_from_elo, rank_title,
 };
 pub use matchmaker::{DirectoryClient, MatchmakerConfig, MatchmakerServer, query_matches};
 pub use draft::{
@@ -61,8 +64,8 @@ pub use room_code::{ROOM_CODE_PREFIX, RoomCode};
 pub use release_sync::{HostReleaseOffer, OfferTrust, local_release_offer};
 pub use server::{GameServer, SessionWatch};
 pub use session::{
-    AutomatchPlan, ConnId, Outbound, ReplayArchive, ReservedSeat, ServerEvent, ServerSeed, SessionConfig,
-    SessionCore,
+    AutomatchPlan, BroadcastInfo, ConnId, Outbound, ReplayArchive, ReservedSeat, SPECTATOR_DELAY_TICKS, ServerEvent,
+    ServerSeed, SessionConfig, SessionCore,
 };
 pub use session_proto::{
     NetMsg, PauseVoteTally, ResumePoint, ResyncBase, ResyncReason, SeatStatus, SessionLobby,

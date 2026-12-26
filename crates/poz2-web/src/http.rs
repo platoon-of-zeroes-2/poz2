@@ -1,4 +1,4 @@
-//! HTTP side: the page, the public report API and attachment serving.
+//! HTTP side: the pages, the public report API, attachment serving and the leaderboards.
 //!
 //! Public endpoints only read reports or add one. There is deliberately no endpoint that
 //! changes or deletes a report: triage happens through the CLI on the host.
@@ -19,6 +19,7 @@ use axum::routing::{any, get};
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::ladder::{self, Ladder, Mode};
 use crate::ratelimit::{Limits, RateLimiter, Refusal};
 use crate::store::{NewFile, NewReport, Status, Store};
 use crate::update::{self, Platform, UpdateConfig};
@@ -29,6 +30,8 @@ use crate::validate::{
 const INDEX_HTML: &str = include_str!("assets/index.html");
 const APP_CSS: &str = include_str!("assets/app.css");
 const APP_JS: &str = include_str!("assets/app.js");
+const LADDER_HTML: &str = include_str!("assets/ladder.html");
+const LADDER_JS: &str = include_str!("assets/ladder.js");
 
 /// Content-Security-Policy of the page: everything from this origin, nothing inline.
 const PAGE_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
@@ -43,6 +46,8 @@ const MAX_TEXT_FIELD: usize = 64 * 1024;
 #[derive(Clone, Copy, Debug)]
 pub struct AppConfig {
     pub limits: Limits,
+    /// How often one address may ask for leaderboards and matches.
+    pub reading: Limits,
     /// Largest accepted request body (larger answers 413).
     pub max_body_bytes: usize,
     /// How long a report may take to arrive (longer answers 408), so a client that trickles
@@ -54,6 +59,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         AppConfig {
             limits: Limits::default(),
+            reading: Limits::reading(),
             max_body_bytes: 20 * 1024 * 1024,
             body_timeout: Duration::from_secs(120),
         }
@@ -66,6 +72,9 @@ struct AppState {
     cfg: AppConfig,
     /// Token-gated client releases (Milestone 67); `None` answers 404 everywhere.
     updates: Option<UpdateConfig>,
+    /// The leaderboards; `None` answers 404.
+    ladder: Option<Arc<Ladder>>,
+    readers: Mutex<RateLimiter>,
 }
 
 type Shared = Arc<AppState>;
@@ -77,11 +86,18 @@ pub fn router(store: Store, cfg: AppConfig) -> Router {
 
 /// The site's routes; `updates` turns on the token-gated `/api/update/*` endpoints.
 pub fn router_with_updates(store: Store, cfg: AppConfig, updates: Option<UpdateConfig>) -> Router {
+    site(store, cfg, updates, None)
+}
+
+/// The whole site; `ladder` turns on the leaderboards.
+pub fn site(store: Store, cfg: AppConfig, updates: Option<UpdateConfig>, ladder: Option<Ladder>) -> Router {
     let state = Arc::new(AppState {
         store: Arc::new(store),
         limiter: Mutex::new(RateLimiter::new(cfg.limits)),
         cfg,
         updates,
+        ladder: ladder.map(Arc::new),
+        readers: Mutex::new(RateLimiter::new(cfg.reading)),
     });
     Router::new()
         .route("/", get(index))
@@ -97,6 +113,14 @@ pub fn router_with_updates(store: Store, cfg: AppConfig, updates: Option<UpdateC
         .route("/api/reports", get(list_reports).post(submit))
         .route("/api/reports/{id}", get(get_report))
         .route("/attachments/{id}/{filename}", get(attachment))
+        .route("/ladder", get(ladder_page))
+        .route(
+            "/ladder.js",
+            get(|| async { asset(LADDER_JS, "text/javascript; charset=utf-8") }),
+        )
+        .route("/api/ladder", get(ladder_board))
+        .route("/api/ladder/player", get(ladder_player))
+        .route("/api/matches", get(ladder_matches))
         // `any`, not `get`: a POST must answer the same 404 as an unknown path, not 405.
         .route("/api/update/manifest", any(update_manifest))
         .route("/api/update/signature", any(update_signature))
@@ -113,6 +137,7 @@ pub async fn serve(
     store: Store,
     cfg: AppConfig,
     updates: Option<UpdateConfig>,
+    ladder: Option<Ladder>,
 ) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(bind).await?;
     eprintln!(
@@ -128,7 +153,7 @@ pub async fn serve(
     }
     axum::serve(
         listener,
-        router_with_updates(store, cfg, updates)
+        site(store, cfg, updates, ladder)
             .into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown_signal())
@@ -289,12 +314,100 @@ fn asset(body: &'static str, content_type: &'static str) -> Response {
 }
 
 async fn index() -> Response {
-    let mut res = asset(INDEX_HTML, "text/html; charset=utf-8");
+    page(INDEX_HTML)
+}
+
+fn page(html: &'static str) -> Response {
+    let mut res = asset(html, "text/html; charset=utf-8");
     res.headers_mut().insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(PAGE_CSP),
     );
     res
+}
+
+async fn ladder_page(State(st): State<Shared>) -> Response {
+    if st.ladder.is_some() { page(LADDER_HTML) } else { not_found() }
+}
+
+#[derive(Deserialize)]
+struct LadderQuery {
+    mode: Option<String>,
+    faction: Option<String>,
+    search: Option<String>,
+    name: Option<String>,
+    limit: Option<usize>,
+}
+
+impl LadderQuery {
+    fn mode(&self) -> Result<Option<Mode>, Response> {
+        match self.mode.as_deref() {
+            None | Some("") => Ok(None),
+            Some(text) => Mode::parse(text)
+                .map(Some)
+                .ok_or_else(|| error(StatusCode::BAD_REQUEST, "mode is 1v1, 2v2, 3v3 or 4v4")),
+        }
+    }
+
+    fn faction(&self) -> Result<Option<&'static str>, Response> {
+        match self.faction.as_deref() {
+            None | Some("") => Ok(None),
+            Some(text) => ladder::army(text)
+                .map(Some)
+                .ok_or_else(|| error(StatusCode::BAD_REQUEST, "no such army")),
+        }
+    }
+}
+
+/// The ladder, if there is one and this address has not asked too often. A request that came
+/// in without a peer address (tests) counts by its headers alone.
+#[allow(clippy::result_large_err, reason = "the error is the answer")]
+fn reading(st: &AppState, headers: &HeaderMap, peer: Option<SocketAddr>) -> Result<Arc<Ladder>, Response> {
+    let ladder = st.ladder.clone().ok_or_else(not_found)?;
+    let ip = client_ip(headers, peer);
+    let asked = st.readers.lock().unwrap_or_else(|e| e.into_inner()).attempt(ip, Instant::now());
+    asked.map_err(|r| refused(&r, "too many requests; try again in a minute"))?;
+    Ok(ladder)
+}
+
+type Peer = Option<axum::Extension<ConnectInfo<SocketAddr>>>;
+
+async fn ladder_board(State(st): State<Shared>, headers: HeaderMap, peer: Peer, Query(q): Query<LadderQuery>) -> Response {
+    let answer = async {
+        let ladder = reading(&st, &headers, peer.map(|p| p.0.0))?;
+        let (mode, faction) = (q.mode()?.unwrap_or(Mode::OneVOne), q.faction()?);
+        let search: String = q.search.unwrap_or_default().chars().take(ladder::MAX_NAME).collect();
+        let limit = q.limit.unwrap_or(ladder::MAX_ROWS);
+        let rows = blocking(move || ladder.board(mode, faction, &search, limit)).await?;
+        Ok(json_no_store(json!({ "mode": mode, "faction": faction, "rows": rows })))
+    };
+    answer.await.unwrap_or_else(|res: Response| res)
+}
+
+async fn ladder_player(State(st): State<Shared>, headers: HeaderMap, peer: Peer, Query(q): Query<LadderQuery>) -> Response {
+    let answer = async {
+        let ladder = reading(&st, &headers, peer.map(|p| p.0.0))?;
+        let name: String = q.name.unwrap_or_default().trim().chars().take(ladder::MAX_NAME).collect();
+        if name.is_empty() {
+            return Err(error(StatusCode::BAD_REQUEST, "name is missing"));
+        }
+        let limit = q.limit.unwrap_or(20);
+        let found = blocking(move || Ok((ladder.player(&name)?, ladder.matches(Some(&name), None, limit)?)));
+        let (ratings, matches) = found.await?;
+        Ok(json_no_store(json!({ "ratings": ratings, "matches": matches })))
+    };
+    answer.await.unwrap_or_else(|res: Response| res)
+}
+
+async fn ladder_matches(State(st): State<Shared>, headers: HeaderMap, peer: Peer, Query(q): Query<LadderQuery>) -> Response {
+    let answer = async {
+        let ladder = reading(&st, &headers, peer.map(|p| p.0.0))?;
+        let (mode, limit) = (q.mode()?, q.limit.unwrap_or(20));
+        let name = q.name.filter(|n| !n.trim().is_empty());
+        let matches = blocking(move || ladder.matches(name.as_deref(), mode, limit)).await?;
+        Ok(json_no_store(json!({ "matches": matches })))
+    };
+    answer.await.unwrap_or_else(|res: Response| res)
 }
 
 async fn healthz() -> Response {
@@ -472,6 +585,10 @@ fn rate_limited(r: Refusal) -> Response {
         Refusal::PerIp { .. } => "too many reports from your address; try again later",
         Refusal::Global { .. } => "the site is taking too many reports right now; try again later",
     };
+    refused(&r, msg)
+}
+
+fn refused(r: &Refusal, msg: &str) -> Response {
     let mut res = error(StatusCode::TOO_MANY_REQUESTS, msg);
     if let Ok(v) = HeaderValue::from_str(&r.retry_after_secs().to_string()) {
         res.headers_mut().insert(header::RETRY_AFTER, v);

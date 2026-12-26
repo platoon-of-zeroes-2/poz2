@@ -7,17 +7,20 @@
 //! - list the server's matches ([`MatchListing`]: room, title, host, map, mode, seats,
 //!   build, Open / In-Game), which the **Browse Matches** modal filters with
 //!   [`BrowserFilter`];
+//! - form a party of two to four and queue together, always on one team;
 //! - wait in the automatch queues and receive [`DirectoryMsg::MatchFound`];
-//! - read the Rank 1-20 leaderboards and their own standings.
+//! - read the Rank 1-20 leaderboards, player standings and the latest results;
+//! - find a running match to watch, [`LiveMatch::delay_secs`] behind the players.
 //!
 //! A **community directory** ([`CommunityDirectory`]) is an optional JSON file or URL that
 //! lists servers to query. The default is empty: no server, domain or address is built in.
 
 use serde::{Deserialize, Serialize};
 
-use crate::automatch::{AutomatchRequest, QueueStatus};
+use crate::automatch::{AutomatchRequest, PartyView, QueueStatus};
 use crate::draft::TeamSize;
-use crate::ladder::{LadderChange, LadderStanding};
+use crate::ladder::{LadderChange, LadderStanding, MatchRecord};
+use crate::session::BroadcastInfo;
 use crate::session_proto::{HIDDEN_FACTION, SessionLobby, SessionPhase};
 
 /// Schema id of a community directory file.
@@ -78,6 +81,31 @@ pub struct MatchListing {
     pub kind: MatchKind,
     /// The session port to join on the same host.
     pub port: u16,
+    /// The running match as a spectator would find it (`None` outside a match, and from
+    /// servers that do not say).
+    #[serde(default)]
+    pub live: Option<LiveMatch>,
+}
+
+/// What the Watch Live list says about a running match. It holds nothing the players could
+/// use against each other: armies are public from the match start on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LiveMatch {
+    /// `(name, faction)` per team. A seat nobody took has no name.
+    pub teams: [Vec<(String, String)>; 2],
+    pub elapsed_secs: u32,
+    /// How far behind the match its spectators are.
+    pub delay_secs: u32,
+    pub max_spectators: u32,
+    /// Another spectator can be let in.
+    pub open: bool,
+}
+
+impl LiveMatch {
+    /// Seconds until spectators see the match begin (0 once they do).
+    pub fn starts_in_secs(&self) -> u32 {
+        self.delay_secs.saturating_sub(self.elapsed_secs)
+    }
 }
 
 impl MatchListing {
@@ -110,7 +138,30 @@ impl MatchListing {
             status,
             kind,
             port,
+            live: None,
         }
+    }
+
+    /// The listing with what spectators need to know about `lobby`'s running match.
+    pub fn with_broadcast(mut self, lobby: &SessionLobby, info: &BroadcastInfo) -> Self {
+        let hz = if lobby.tick_hz == 0 { poz2_sim::SIM_TICK_HZ } else { lobby.tick_hz };
+        let secs = |ticks: u64| (ticks / u64::from(hz)).min(u64::from(u32::MAX)) as u32;
+        self.live = (info.running && lobby.phase == SessionPhase::InMatch).then(|| LiveMatch {
+            teams: [0u8, 1].map(|team| {
+                let seats = lobby.seats.iter().filter(|seat| seat.team.min(1) == team);
+                seats.map(|seat| (seat.name.clone(), seat.faction_code.clone())).collect()
+            }),
+            elapsed_secs: secs(info.elapsed_ticks),
+            delay_secs: secs(info.delay_ticks),
+            max_spectators: info.max_spectators,
+            open: info.open,
+        });
+        self
+    }
+
+    /// Whether the Watch button applies.
+    pub fn watchable(&self) -> bool {
+        self.live.as_ref().is_some_and(|live| live.open)
     }
 
     pub fn team_size(&self) -> Option<TeamSize> {
@@ -157,6 +208,47 @@ pub enum DirectoryMsg {
     },
     /// C→S. Every ladder row of `name`.
     Standings { name: String },
+    /// C→S. Players on `mode`'s board whose name contains `name`.
+    LadderSearch { mode: TeamSize, name: String, limit: u32 },
+    /// C→S. The latest results, newest first: everyone's, or those `name` played in.
+    MatchHistory {
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        mode: Option<TeamSize>,
+        limit: u32,
+    },
+    /// C→S. Open a party and lead it. `client_version` as in [`AutomatchRequest`].
+    PartyCreate {
+        name: String,
+        mode: TeamSize,
+        faction: String,
+        client_version: String,
+    },
+    /// C→S. Join the party with this code.
+    PartyJoin {
+        code: String,
+        name: String,
+        faction: String,
+        client_version: String,
+    },
+    /// C→S. Leave the party. Whoever has been in it longest leads it on.
+    PartyLeave,
+    /// C→S. Leader: close the party.
+    PartyDisband,
+    /// C→S. Leader: send a member away.
+    PartyKick { name: String },
+    /// C→S. Leader: which queue the party is for.
+    PartyMode { mode: TeamSize },
+    /// C→S. The sender's army.
+    PartyFaction { faction: String },
+    /// C→S. The sender's ready check. Taking it back also takes the party out of the queue.
+    PartyReady { ready: bool },
+    /// C→S. Leader: queue the whole party ([`DirectoryMsg::CancelAutomatch`] ends it).
+    PartyQueue {
+        #[serde(default)]
+        vetoes: Vec<String>,
+    },
     /// C→S / S→C. Round trip for the ping column.
     Ping { seq: u32 },
     Pong { seq: u32 },
@@ -189,6 +281,20 @@ pub enum DirectoryMsg {
     },
     /// S→C.
     StandingsRows { name: String, rows: Vec<LadderStanding> },
+    /// S→C.
+    LadderSearchRows { mode: TeamSize, name: String, rows: Vec<LadderStanding> },
+    /// S→C.
+    MatchHistoryRows {
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        mode: Option<TeamSize>,
+        rows: Vec<MatchRecord>,
+    },
+    /// S→C. The receiver's party changed.
+    PartyState(PartyView),
+    /// S→C. The receiver is in no party any more, and why.
+    PartyClosed { reason: String },
     /// S→C. A finished automatch moved these ladder rows (each player gets their own).
     LadderUpdate(Vec<LadderChange>),
     /// S→C.
@@ -365,6 +471,7 @@ mod tests {
             status,
             kind: MatchKind::Custom,
             port: 7777,
+            live: None,
         }
     }
 
