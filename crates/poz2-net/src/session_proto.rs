@@ -18,6 +18,7 @@ use poz2_sim::{PlayerId, SimCommand};
 use serde::{Deserialize, Serialize};
 
 use crate::draft::{DraftAction, DraftMode, DraftState, TeamSize};
+use crate::ladder::PlayerCard;
 use crate::protocol::TickBundle;
 
 /// How a lobby seat is currently driven.
@@ -61,6 +62,14 @@ pub struct SessionSeat {
     /// an open seat or a client from before Milestone 65 (older servers never send it).
     #[serde(default)]
     pub client_version: String,
+    /// Rank, record and flag of an automatch player, from the matchmaker. Everyone sees every
+    /// card; it says nothing about the army.
+    #[serde(default)]
+    pub card: Option<PlayerCard>,
+    /// This army has no human at all: the server's AI plays it at this level (1..=20), driven
+    /// like a dropped player's by [`SessionLobby::ai_driver`].
+    #[serde(default)]
+    pub ai_difficulty: Option<u8>,
 }
 
 /// Reserved [`SessionSeat::faction_code`] of a seat whose army the receiver may not know
@@ -122,6 +131,15 @@ pub struct SessionLobby {
     /// host with [`NetMsg::SetMatchRules`]; carried by [`NetMsg::MatchStart`]).
     #[serde(default)]
     pub rules: poz2_sim::MatchRules,
+    /// An automatch's room before the start: milliseconds until it starts on its own (sooner
+    /// once everybody is ready). `None` outside the room, and in it until the first player is
+    /// there. The server sends the lobby again every second while it runs.
+    #[serde(default)]
+    pub automatch_countdown_ms: Option<u64>,
+    /// The matchmaker set this session up. Leaving it before the start costs Elo, unless it is
+    /// against the AI.
+    #[serde(default)]
+    pub is_automatch: bool,
 }
 
 impl SessionPhase {
@@ -159,11 +177,16 @@ impl SessionLobby {
             .min()
     }
 
-    /// Seats a human holds (anything but [`SeatStatus::Open`]).
+    /// Seats that are taken (anything but [`SeatStatus::Open`]), by a human or the AI.
     pub fn occupied(&self) -> impl Iterator<Item = &SessionSeat> {
         self.seats
             .iter()
             .filter(|seat| seat.status != SeatStatus::Open)
+    }
+
+    /// [`Self::occupied`] without the AI's own armies.
+    fn humans(&self) -> impl Iterator<Item = &SessionSeat> {
+        self.occupied().filter(|seat| seat.ai_difficulty.is_none())
     }
 
     /// Milestone 65: compare every occupied seat's build with `local_wire`, the local
@@ -173,7 +196,7 @@ impl SessionLobby {
     pub fn build_check(&self, me: Option<PlayerId>, local_wire: &str) -> poz2_version::LobbyBuildCheck {
         poz2_version::check_lobby_builds(
             local_wire,
-            self.occupied().map(|seat| poz2_version::SeatBuild {
+            self.humans().map(|seat| poz2_version::SeatBuild {
                 name: &seat.name,
                 client_version: &seat.client_version,
                 is_local: Some(seat.player_id) == me,
@@ -184,7 +207,7 @@ impl SessionLobby {
     /// Milestone 65, server side: why the occupied seats may not start a match together
     /// (two of them announced different builds), or `None`.
     pub fn build_conflict(&self) -> Option<String> {
-        poz2_version::first_build_conflict(self.occupied().map(|seat| poz2_version::SeatBuild {
+        poz2_version::first_build_conflict(self.humans().map(|seat| poz2_version::SeatBuild {
             name: &seat.name,
             client_version: &seat.client_version,
             is_local: false,
@@ -282,6 +305,10 @@ pub enum NetMsg {
         /// Clients from before v0.92 send none.
         #[serde(default)]
         stats_hash: String,
+        /// The player key ([`crate::PlayerIdentity::pubkey_hex`]), if they have one. A seat the
+        /// matchmaker holds for a verified player is given only to their key.
+        #[serde(default)]
+        pubkey_hex: Option<String>,
     },
     /// C→S. Faction, commanders and bulletins; kept across rematches. Until the match starts
     /// the server shows them to the sender's own team and to spectators only.
@@ -364,8 +391,13 @@ pub enum NetMsg {
     ReportResult { winning_team: u8 },
     /// C→S. Show (or hide) this player's rating on the public board.
     SetEloVisibility { public: bool },
-    /// C→S chat line.
-    Chat { text: String },
+    /// C→S chat line. With `team_only` only the sender's own team gets it (spectators have
+    /// none). Lines sent too fast are dropped with an [`NetMsg::Error`].
+    Chat {
+        text: String,
+        #[serde(default)]
+        team_only: bool,
+    },
     /// C→S.
     Ping { seq: u32 },
 
@@ -449,8 +481,15 @@ pub enum NetMsg {
     },
     /// S→C. The majority agreed on the result.
     MatchFinished { winning_team: u8 },
-    /// S→C chat line.
-    ChatFrom { sender: String, text: String },
+    /// S→C chat line, `team_only` as the sender chose. `sender_team` is `None` for a spectator.
+    ChatFrom {
+        sender: String,
+        text: String,
+        #[serde(default)]
+        team_only: bool,
+        #[serde(default)]
+        sender_team: Option<u8>,
+    },
     /// S→C.
     Pong { seq: u32 },
     /// S→C.
@@ -548,7 +587,26 @@ pub(crate) mod b64 {
 
 #[cfg(test)]
 mod tests {
-    use super::b64;
+    use super::{NetMsg, SessionLobby, b64};
+
+    /// Frames from builds before v0.93 lack the new fields.
+    #[test]
+    fn older_frames_still_read() {
+        let read = |text: &str| serde_json::from_str::<NetMsg>(text).unwrap();
+        assert_eq!(read(r#"{"Chat":{"text":"hi"}}"#), NetMsg::Chat { text: "hi".into(), team_only: false });
+        assert_eq!(
+            read(r#"{"ChatFrom":{"sender":"Ann","text":"hi"}}"#),
+            NetMsg::ChatFrom { sender: "Ann".into(), text: "hi".into(), team_only: false, sender_team: None }
+        );
+        assert!(matches!(read(r#"{"Hello":{"name":"Ann"}}"#), NetMsg::Hello { pubkey_hex: None, .. }));
+        let lobby: SessionLobby = serde_json::from_str(
+            r#"{"session_id":1,"team_size":"OneVOne","phase":"Lobby","match_id":0,"seed":1,"tick_hz":8,"hash_interval":8,
+                "seats":[{"player_id":1,"name":"","team":0,"start_position":0,"faction_code":"","status":"Open"}]}"#,
+        )
+        .unwrap();
+        assert!(!lobby.is_automatch && lobby.automatch_countdown_ms.is_none());
+        assert!(lobby.seats[0].card.is_none() && lobby.seats[0].ai_difficulty.is_none());
+    }
 
     #[test]
     fn base64_roundtrips_every_tail_length() {

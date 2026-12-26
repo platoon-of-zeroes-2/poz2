@@ -61,6 +61,10 @@ holds the bundles after `t`.
 * `RequestRematch { swap_sides }`: same seats, teams, factions, commanders and bulletins.
   `swap_sides` flips the start positions. A ready check follows.
 * Spectators (`Hello { spectator: true }`) get a snapshot, then live ticks.
+* `Chat { text, team_only }`: a team line reaches the players of the sender's team and nobody
+  else, in every phase; spectators only have the chat for everybody. Lines are stripped of
+  control characters and cut at 240 characters. More than five in five seconds are dropped,
+  and only the sender is told. The LAN lobby host does the same.
 
 ## Dedicated Linux server (systemd)
 
@@ -116,11 +120,40 @@ Forward or expose that port too. It speaks the same length-prefixed JSON frames
   same build only, and picks a ranked map nobody vetoed. `--mirror-after-secs N` lets a
   player who waited N seconds face their own side. A match opens its own session (ports
   from `--session-ports LOW-HIGH`, any free port by default) with the seats reserved for the
-  matched players, and starts once everyone has joined.
+  matched players.
+* **The room.** Matched players first meet in their session's lobby
+  (`SessionLobby::is_automatch`) for 30 seconds (`--automatch-countdown-secs N`; 0 starts as
+  soon as all have joined). They talk, see each other's `PlayerCard` and pick starts
+  (`ClaimStartSpot`). The match starts once everyone is there and either all are ready or
+  `automatch_countdown_ms` has run out. Whoever leaves the room, or does not come within a
+  minute, calls the match off and loses 15 Elo (never below 100). There is no other penalty
+  and no waiting time for anybody. The others get `MatchAborted { priority_requeue: true }`
+  and are back at the front of the queue, a party only as a whole; those who cannot be put
+  back at once come first when they next search within ten minutes.
+* **Against the AI** (`QueueAutomatch { vs_ai: true, ai_difficulty, .. }`, or `PartyQueueAi`
+  for a party): players of one side who want the same level form team 0, the AI is team 1. It
+  starts when the team is full, after `--vs-ai-fill-secs` (20), or on `LaunchVsAi`; the AI
+  takes the empty places. No ladder row changes and leaving costs nothing. AI seats carry
+  `SessionSeat::ai_difficulty`; the lowest connected seat runs them, as it does dropped
+  players' armies.
+* **Identity.** The server sends every connection an `AuthChallenge`. A client with a key
+  (`PlayerIdentity`, `player_identity.key`, Ed25519) signs it with
+  `DirectoryClient::answer_challenge` and waits for `AuthResult` before it queues. The name is
+  then theirs, in any spelling: nobody without the key can queue or join a party under it.
+  Clients without a key still play, unverified, under any free name. A verified player sends
+  the key in the session `Hello` too (`PeerConfig::pubkey_hex`); their seat is held for it.
+  The book is `<data-dir>/identities.json` (`poz2.identities.v1`). `poz2-web` writes it as
+  well, and the server takes changes in while it runs.
+* **Player cards** (`GetPlayerCard`, `SessionSeat::card`): rank, record, global Elo, best
+  premade team, CoH2 rank and country. Countries need `--geoip-csv <file>` with
+  `network/bits,CC` or `first,last,CC` rows. Addresses are never stored or sent.
 * **Ladder.** A finished automatch updates each player's Elo for that army and queue (team
   Elo, K = 24) and their wins, losses and streak in `<data-dir>/ladder.json` (written
   atomically). `rank_from_elo` maps Elo to Rank 1 (760 or less) to Rank 20 (1900 or more),
   60 Elo a rank; 1000 Elo is Rank 5. `Leaderboard` and `Standings` read it back.
+  A player's global Elo is the average of their rows by games; until ten games it leans on
+  their CoH2 standing, or 1000. A new army, queue or premade team starts from it, between 700
+  and 1850. Premade teams have records of their own (`teams` in the file).
 
 ### Community directory
 
@@ -183,7 +216,8 @@ Call `poll()` every frame and act on what it returns:
 
 `cargo test -p poz2-net --features p2p` runs the unit tests (the `m78_p2p_*` tunnel tests
 need the feature), `tests/matchmaker.rs` (automatch pairing on an unvetoed map, the
-ladder surviving a restart, the browser list) and `tests/loopback.rs`, which drives real
+ladder surviving a restart, the browser list), `tests/automatch_room.rs` and
+`tests/matched_players.rs` (countdown, dodges, names, cards, the AI), `tests/team_chat.rs`, and `tests/loopback.rs`, which drives real
 TCP peers on 127.0.0.1 through 2v2 and 4v4 relay, spectator catch-up, disconnect / AI
 takeover / handback, desync recovery, dedicated and client-host failover, both draft modes,
 Elo, pause and rematch.

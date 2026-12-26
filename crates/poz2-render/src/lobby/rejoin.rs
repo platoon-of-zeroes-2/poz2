@@ -202,13 +202,14 @@ impl RejoinState {
                 let Some(seat) = self.session.clone() else { return };
                 self.status = format!("Rejoining {} on {}...", seat.mode, map_stem_title(&seat.map));
                 let (tx, rx) = std::sync::mpsc::channel();
-                let stats_hash = lobby.stats_hash.clone();
+                let (stats_hash, pubkey_hex) = (lobby.stats_hash.clone(), lobby.pubkey_hex());
                 let spawned = std::thread::Builder::new().name("poz2-rejoin".into()).spawn(move || {
                     let cfg = PeerConfig {
                         name: seat.player_name,
                         reconnect_token: Some(seat.token),
                         failover_listen: Some("0.0.0.0:0".to_string()),
                         stats_hash,
+                        pubkey_hex,
                         ..PeerConfig::default()
                     };
                     let _ = tx.send(GamePeer::connect(&seat.addr, cfg).map_err(|err| format!("{err:#}")));
@@ -400,7 +401,7 @@ pub(crate) fn drive_rejoin(
     rejoin.status.clear();
     let seat = peer.player_id();
     bridge.detach();
-    bridge.auto_ready = true;
+    bridge.auto_ready = !session.is_automatch;
     bridge.auto_start = None;
     bridge.attach(peer);
     bridge.set_lobby(session.clone());

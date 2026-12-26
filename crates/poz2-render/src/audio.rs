@@ -2147,6 +2147,71 @@ fn play_one_shot(commands: &mut Commands, handle: Option<Handle<AudioSource>>, v
     }
 }
 
+/// Two rising bell strokes, a 16-bit mono WAV: the match-found chime without an install.
+fn match_found_bells() -> Vec<u8> {
+    const RATE: u32 = 44_100;
+    const SECS: f32 = 1.3;
+    /// `(start, pitch)`: a fourth up, D5 to G5.
+    const STROKES: [(f32, f32); 2] = [(0.0, 587.33), (0.17, 783.99)];
+    /// `(ratio, level, fade per second)`: the bright partials of a bell die first.
+    const PARTIALS: [(f32, f32, f32); 4] = [(1.0, 1.0, 3.6), (2.0, 0.45, 5.5), (3.0, 0.28, 8.0), (4.2, 0.14, 13.0)];
+    let level = |t: f32| -> f32 {
+        let stroke = |(start, hz): (f32, f32)| {
+            let t = t - start;
+            if t < 0.0 {
+                return 0.0;
+            }
+            let ring: f32 = PARTIALS
+                .iter()
+                .map(|(ratio, level, fade)| (std::f32::consts::TAU * hz * ratio * t).sin() * level * (-fade * t).exp())
+                .sum();
+            // A few milliseconds of attack, so the stroke does not click.
+            ring * (t / 0.004).min(1.0)
+        };
+        STROKES.into_iter().map(stroke).sum::<f32>() * ((SECS - t) / 0.08).clamp(0.0, 1.0)
+    };
+    let count = (RATE as f32 * SECS) as u32;
+    let data = count * 2;
+    let mut wav = Vec::with_capacity(44 + data as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    // PCM, mono.
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&RATE.to_le_bytes());
+    wav.extend_from_slice(&(RATE * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data.to_le_bytes());
+    for i in 0..count {
+        let sample = (level(i as f32 / RATE as f32) * 0.30).clamp(-1.0, 1.0);
+        wav.extend_from_slice(&((sample * f32::from(i16::MAX)) as i16).to_le_bytes());
+    }
+    wav
+}
+
+/// The queue found a match: the retail lobby's big hit, or [`match_found_bells`] without an
+/// install. `made_up` keeps the bells between calls. Silent while everything is muted.
+pub(crate) fn play_match_found_chime(
+    commands: &mut Commands,
+    bank: Option<&AudioBank>,
+    director: Option<&AudioDirector>,
+    sources: &mut Assets<AudioSource>,
+    made_up: &mut Option<Handle<AudioSource>>,
+) {
+    if director.is_some_and(|d| d.muted) {
+        return;
+    }
+    let retail = bank.and_then(|b| b.ui_lobby.get(&LobbyChime::MatchStart).cloned());
+    let clip = retail.unwrap_or_else(|| {
+        made_up.get_or_insert_with(|| sources.add(AudioSource { bytes: match_found_bells().into() })).clone()
+    });
+    play_one_shot(commands, Some(clip), 0.85);
+}
+
 /// Seconds before impact that a mortar / artillery round's incoming whistle starts (M27).
 pub(crate) const INCOMING_WHISTLE_LEAD_SECS: f32 = 1.1;
 
@@ -20506,4 +20571,18 @@ mod m58_followup_audio_tests {
     }
 }
 
+#[cfg(test)]
+mod match_found_chime_tests {
+    use super::*;
 
+    #[test]
+    fn the_made_up_chime_is_audible_and_never_clips() {
+        use bevy::audio::Decodable;
+        let wav = match_found_bells();
+        let samples: Vec<i16> = AudioSource { bytes: wav.clone().into() }.decoder().collect();
+        assert_eq!(samples.len() * 2 + 44, wav.len(), "the header matches the data");
+        let peak = samples.iter().map(|s| i32::from(*s).abs()).max().unwrap();
+        assert!((8_000..32_000).contains(&peak), "{peak}");
+        assert!(samples.last().unwrap().abs() < 50, "it ends in silence");
+    }
+}

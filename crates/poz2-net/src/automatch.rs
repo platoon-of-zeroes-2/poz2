@@ -16,11 +16,19 @@
 //! [`AutomatchConfig::party_bonus`] more Elo per friend; the ladder itself knows nothing of
 //! that.
 //!
+//! A search against the AI ([`AutomatchRequest::vs_ai`]) never meets the others: players of one
+//! side who want the same level play together, and once their team is full, or the first of them
+//! has waited [`AutomatchConfig::vs_ai_fill_ms`], the AI takes every place left.
+//!
+//! Players whose match was called off by somebody else come back to the front
+//! ([`AutomatchQueue::requeue`]).
+//!
 //! The matchmaker ([`crate::matchmaker`]) owns the sockets and the clock; this core only
 //! takes `now_ms` and connection ids, so every rule is unit-testable without timing races.
 
 use std::collections::BTreeMap;
 
+use poz2_sim::AiLevel;
 use serde::{Deserialize, Serialize};
 
 use crate::draft::{MAX_VETOES_PER_PLAYER, TeamSize, ranked_map_pool, splitmix64};
@@ -46,6 +54,36 @@ pub struct AutomatchRequest {
     /// are matched. Clients from before v0.92 send none.
     #[serde(default)]
     pub stats_hash: String,
+    /// The player's key. The matchmaker goes by the one this connection proved
+    /// ([`crate::DirectoryMsg::AuthProof`]) and ignores any other.
+    #[serde(default)]
+    pub pubkey_hex: Option<String>,
+    /// Play with others of the same side against the AI. No ladder row changes.
+    #[serde(default)]
+    pub vs_ai: bool,
+    /// The AI's level, 1..=20.
+    #[serde(default = "default_ai_difficulty")]
+    pub ai_difficulty: u8,
+}
+
+fn default_ai_difficulty() -> u8 {
+    AiLevel::DEFAULT
+}
+
+impl Default for AutomatchRequest {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            mode: TeamSize::OneVOne,
+            faction: String::new(),
+            vetoes: Vec::new(),
+            client_version: String::new(),
+            stats_hash: String::new(),
+            pubkey_hex: None,
+            vs_ai: false,
+            ai_difficulty: default_ai_difficulty(),
+        }
+    }
 }
 
 /// Matching knobs.
@@ -62,6 +100,11 @@ pub struct AutomatchConfig {
     pub mirror_after_ms: Option<u64>,
     /// Elo a party is matched above its mean for every member after the first.
     pub party_bonus: f64,
+    /// Whoever comes back after another player's dodge is served as if they had waited this
+    /// much longer. It does not widen their search.
+    pub priority_boost_ms: u64,
+    /// How long a team against the AI waits for more players.
+    pub vs_ai_fill_ms: u64,
 }
 
 impl Default for AutomatchConfig {
@@ -72,6 +115,8 @@ impl Default for AutomatchConfig {
             max_range: 800.0,
             mirror_after_ms: None,
             party_bonus: 25.0,
+            priority_boost_ms: 600_000,
+            vs_ai_fill_ms: 20_000,
         }
     }
 }
@@ -95,9 +140,26 @@ pub struct QueuedPlayer {
     /// Code of the party the player queued with.
     #[serde(default)]
     pub party: Option<String>,
+    /// The key the player proved.
+    #[serde(default)]
+    pub pubkey_hex: Option<String>,
+    /// Searching for a match against the AI of this level.
+    #[serde(default)]
+    pub ai_difficulty: Option<u8>,
+    /// Do not wait for more players against the AI.
+    #[serde(default)]
+    pub launch_now: bool,
+    /// See [`AutomatchConfig::priority_boost_ms`].
+    #[serde(default)]
+    pub priority_ms: u64,
 }
 
 impl QueuedPlayer {
+    /// Whose turn it is: the lowest first.
+    fn turn(&self) -> (i64, u64) {
+        (self.since_ms as i64 - self.priority_ms as i64, self.conn)
+    }
+
     /// Whether the two can share a match: the same build and the same stats.
     fn plays_like(&self, other: &QueuedPlayer) -> bool {
         poz2_version::builds_match(&self.client_version, &other.client_version) && self.stats_hash == other.stats_hash
@@ -124,8 +186,11 @@ pub struct AutomatchPairing {
     pub mode: TeamSize,
     pub map: String,
     pub seed: u64,
-    /// Team 0 (Allies in a regular match) and team 1 (Axis).
+    /// Team 0 (Allies in a regular match) and team 1 (Axis). Against the AI the players are
+    /// team 0, whichever side they fight on, and team 1 is empty.
     pub teams: [Vec<QueuedPlayer>; 2],
+    /// The level of the AI that takes every place left.
+    pub ai_difficulty: Option<u8>,
 }
 
 impl AutomatchPairing {
@@ -139,8 +204,23 @@ impl AutomatchPairing {
         })
     }
 
+    /// `0` for a team of AIs.
     pub fn mean_elo(&self, team: usize) -> f64 {
         mean(self.teams[team].iter().map(|p| p.elo))
+    }
+
+    pub fn players(&self) -> impl Iterator<Item = &QueuedPlayer> {
+        self.teams.iter().flatten()
+    }
+
+    /// The parties in this match, numbered from 1.
+    pub fn party_tags(&self) -> BTreeMap<String, u8> {
+        let mut tags = BTreeMap::new();
+        for code in self.players().filter_map(|p| p.party.clone()) {
+            let next = tags.len() as u8 + 1;
+            tags.entry(code).or_insert(next);
+        }
+        tags
     }
 }
 
@@ -225,10 +305,10 @@ impl AutomatchQueue {
         self.waiting.is_empty()
     }
 
-    /// Players waiting per queue.
+    /// Players waiting per queue for other players.
     pub fn counts(&self) -> BTreeMap<TeamSize, u32> {
         let mut out = BTreeMap::new();
-        for p in &self.waiting {
+        for p in self.waiting.iter().filter(|p| p.ai_difficulty.is_none()) {
             *out.entry(p.mode).or_insert(0) += 1;
         }
         out
@@ -279,6 +359,48 @@ impl AutomatchQueue {
         Ok(())
     }
 
+    /// Put players back whose match was called off through no fault of theirs, all of `tickets`
+    /// or none. They keep the time they waited and come first.
+    pub fn requeue(&mut self, mut tickets: Vec<QueuedPlayer>) -> Result<(), String> {
+        for ticket in &tickets {
+            if self.is_queued(ticket.conn) {
+                return Err("searching again already".into());
+            }
+            if self.waiting.iter().any(|p| p.name.eq_ignore_ascii_case(&ticket.name)) {
+                return Err(format!("somebody called {} is waiting already", ticket.name));
+            }
+        }
+        for ticket in &mut tickets {
+            ticket.priority_ms = self.cfg.priority_boost_ms;
+        }
+        self.waiting.extend(tickets);
+        Ok(())
+    }
+
+    /// Move `conn`, and the party it queued with, to the front.
+    pub fn prioritize(&mut self, conn: u64) {
+        let boost = self.cfg.priority_boost_ms;
+        self.with_group(conn, |p| p.priority_ms = boost);
+    }
+
+    /// Start `conn`'s match against the AI without waiting for more players. `false` when it is
+    /// not searching for one.
+    pub fn launch_vs_ai(&mut self, conn: u64) -> bool {
+        let searching = self.waiting.iter().any(|p| p.conn == conn && p.ai_difficulty.is_some());
+        if searching {
+            self.with_group(conn, |p| p.launch_now = true);
+        }
+        searching
+    }
+
+    fn with_group(&mut self, conn: u64, change: impl Fn(&mut QueuedPlayer)) {
+        let party = self.waiting.iter().find(|p| p.conn == conn).and_then(|p| p.party.clone());
+        self.waiting
+            .iter_mut()
+            .filter(|p| p.conn == conn || (party.is_some() && p.party == party))
+            .for_each(change);
+    }
+
     /// Withdraw the ticket of whoever queued alone as `name`. A stranger who picks the name of
     /// a waiting party's member does not take the party out of the queue.
     fn drop_name(&mut self, name: &str) -> Result<(), String> {
@@ -327,6 +449,10 @@ impl AutomatchQueue {
             client_version: req.client_version,
             stats_hash: clean_hash(&req.stats_hash),
             party,
+            pubkey_hex: req.pubkey_hex,
+            ai_difficulty: req.vs_ai.then(|| AiLevel::new(req.ai_difficulty).get()),
+            launch_now: false,
+            priority_ms: 0,
         })
     }
 
@@ -356,8 +482,12 @@ impl AutomatchQueue {
 
     pub fn status(&self, conn: u64, now_ms: u64) -> Option<QueueStatus> {
         let me = self.waiting.iter().find(|p| p.conn == conn)?;
-        let mut same: Vec<&QueuedPlayer> = self.waiting.iter().filter(|p| p.mode == me.mode).collect();
-        same.sort_by_key(|p| (p.since_ms, p.conn));
+        let mut same: Vec<&QueuedPlayer> = self
+            .waiting
+            .iter()
+            .filter(|p| p.mode == me.mode && p.ai_difficulty.is_some() == me.ai_difficulty.is_some())
+            .collect();
+        same.sort_by_key(|p| p.turn());
         let position = same.iter().position(|p| p.conn == conn).map_or(0, |i| i + 1) as u32;
         let waited_ms = now_ms.saturating_sub(me.since_ms);
         Some(QueueStatus {
@@ -374,7 +504,7 @@ impl AutomatchQueue {
     pub fn try_match(&mut self, now_ms: u64) -> Vec<AutomatchPairing> {
         let mut out = Vec::new();
         for mode in TeamSize::AUTOMATCH {
-            while let Some(pairing) = self.match_one(mode, now_ms) {
+            while let Some(pairing) = self.match_one(mode, now_ms).or_else(|| self.match_vs_ai(mode, now_ms)) {
                 let gone: Vec<u64> = pairing.teams.iter().flatten().map(|p| p.conn).collect();
                 self.waiting.retain(|p| !gone.contains(&p.conn));
                 out.push(pairing);
@@ -385,11 +515,12 @@ impl AutomatchQueue {
 
     fn match_one(&mut self, mode: TeamSize, now_ms: u64) -> Option<AutomatchPairing> {
         let n = mode.per_team();
-        let mut queue: Vec<QueuedPlayer> = self.waiting.iter().filter(|p| p.mode == mode).cloned().collect();
+        let mut queue: Vec<QueuedPlayer> =
+            self.waiting.iter().filter(|p| p.mode == mode && p.ai_difficulty.is_none()).cloned().collect();
         if queue.len() < 2 * n {
             return None;
         }
-        queue.sort_by_key(|p| (p.since_ms, p.conn));
+        queue.sort_by_key(QueuedPlayer::turn);
         let groups = self.groups(queue);
         for (at, anchor) in groups.iter().enumerate() {
             let waited = now_ms.saturating_sub(anchor.first().since_ms);
@@ -432,6 +563,33 @@ impl AutomatchQueue {
         None
     }
 
+    /// A team that is ready to meet the AI: full, or done waiting.
+    fn match_vs_ai(&mut self, mode: TeamSize, now_ms: u64) -> Option<AutomatchPairing> {
+        let mut queue: Vec<QueuedPlayer> =
+            self.waiting.iter().filter(|p| p.mode == mode && p.ai_difficulty.is_some()).cloned().collect();
+        queue.sort_by_key(QueuedPlayer::turn);
+        let groups = self.groups(queue);
+        let team = groups.iter().enumerate().find_map(|(at, anchor)| {
+            let first = anchor.first();
+            let mut team = anchor.players.clone();
+            for group in groups.iter().enumerate().filter(|(i, _)| *i != at).map(|(_, g)| g) {
+                let other = group.first();
+                if other.ai_difficulty == first.ai_difficulty
+                    && other.allied == first.allied
+                    && other.plays_like(first)
+                    && team.len() + group.players.len() <= mode.per_team()
+                {
+                    team.extend(group.players.iter().cloned());
+                }
+            }
+            let done_waiting = first.launch_now || now_ms.saturating_sub(first.since_ms) >= self.cfg.vs_ai_fill_ms;
+            (team.len() == mode.per_team() || done_waiting).then_some(team)
+        })?;
+        let ai_difficulty = team[0].ai_difficulty;
+        let pairing = self.finish_pairing(mode, [team, Vec::new()]);
+        Some(AutomatchPairing { ai_difficulty, ..pairing })
+    }
+
     /// `queue` (longest wait first) as the groups that must stay together.
     fn groups(&self, queue: Vec<QueuedPlayer>) -> Vec<Group> {
         let mut groups: Vec<Group> = Vec::new();
@@ -453,7 +611,7 @@ impl AutomatchQueue {
         let seed = self.rng;
         let vetoes: Vec<&String> = teams.iter().flatten().flat_map(|p| p.vetoes.iter()).collect();
         let map = pick_unvetoed_map(mode, &vetoes, seed);
-        AutomatchPairing { mode, map, seed, teams }
+        AutomatchPairing { mode, map, seed, teams, ai_difficulty: None }
     }
 }
 
@@ -488,7 +646,7 @@ fn mirror_teams(anchor: &Group, near: &[&Group], n: usize, range: f64) -> Option
 }
 
 /// A player's name as the queues, the parties and the ladder use it.
-fn player_name(text: &str) -> Result<String, String> {
+pub(crate) fn player_name(text: &str) -> Result<String, String> {
     let name: String = text.trim().chars().filter(|c| !c.is_control()).take(32).collect();
     if name.is_empty() { Err("pick a player name before queueing".into()) } else { Ok(name) }
 }
@@ -790,6 +948,7 @@ impl PartyBook {
                 vetoes: if i == 0 { vetoes.to_vec() } else { Vec::new() },
                 client_version: m.client_version.clone(),
                 stats_hash: m.stats_hash.clone(),
+                ..Default::default()
             };
             (m.conn, request)
         });
@@ -805,6 +964,23 @@ impl PartyBook {
                 m.seen.ready &= !ask_again;
             }
         }
+    }
+
+    /// The whole party goes back to searching after a match that did not take place. `false`
+    /// when it is no longer made of exactly `conns`.
+    pub fn resume_search(&mut self, code: &str, conns: &[u64]) -> bool {
+        let Some(party) = self.parties.get_mut(code) else {
+            return false;
+        };
+        let same = party.members.len() == conns.len() && party.members.iter().all(|m| conns.contains(&m.conn));
+        if !same || party.queued {
+            return false;
+        }
+        party.queued = true;
+        for m in &mut party.members {
+            m.seen.ready = true;
+        }
+        true
     }
 
     pub fn leads(&self, conn: u64) -> bool {
@@ -866,7 +1042,7 @@ mod tests {
             faction: faction.into(),
             vetoes: vetoes.iter().map(|v| v.to_string()).collect(),
             client_version: "0.78.0".into(),
-            stats_hash: String::new(),
+            ..Default::default()
         }
     }
 
@@ -1069,6 +1245,58 @@ mod tests {
         assert_eq!(sides[0], sides[1]);
     }
 
+    fn vs_ai(name: &str, mode: TeamSize, faction: &str, level: u8) -> AutomatchRequest {
+        AutomatchRequest { vs_ai: true, ai_difficulty: level, ..req(name, mode, faction, &[]) }
+    }
+
+    #[test]
+    fn players_against_the_ai_team_up_by_side_and_level() {
+        let mut q = AutomatchQueue::new(AutomatchConfig::default(), 1);
+        q.enqueue(1, vs_ai("A", TeamSize::OneVOne, "okw", 99), 1000.0, 0).unwrap();
+        let made = q.try_match(0);
+        assert_eq!((made.len(), made[0].ai_difficulty), (1, Some(20)), "1v1 starts at once, at a level there is");
+        assert!(made[0].teams[1].is_empty() && made[0].teams[0][0].name == "A");
+
+        q.enqueue(1, vs_ai("A", TeamSize::TwoVTwo, "soviet", 5), 1000.0, 0).unwrap();
+        q.enqueue(2, vs_ai("B", TeamSize::TwoVTwo, "german", 5), 1000.0, 0).unwrap();
+        q.enqueue(3, vs_ai("C", TeamSize::TwoVTwo, "aef", 6), 1000.0, 0).unwrap();
+        q.enqueue(4, req("D", TeamSize::TwoVTwo, "aef", &[]), 1000.0, 0).unwrap();
+        assert!(q.try_match(1).is_empty(), "another side, another level, another queue");
+        assert_eq!(q.counts().get(&TeamSize::TwoVTwo), Some(&1), "only D waits for players");
+        assert_eq!(q.status(1, 1).unwrap().queued, 3);
+        q.enqueue(5, vs_ai("E", TeamSize::TwoVTwo, "british", 5), 1000.0, 1).unwrap();
+        let made = q.try_match(2);
+        let names: Vec<&str> = made[0].players().map(|p| p.name.as_str()).collect();
+        assert_eq!((made.len(), names), (1, vec!["A", "E"]));
+
+        // Alone, one starts with AI teammates: after the wait, or on request.
+        assert!(q.launch_vs_ai(3) && !q.launch_vs_ai(4));
+        assert_eq!(q.try_match(3)[0].teams[0][0].name, "C");
+        let fill = q.config().vs_ai_fill_ms;
+        assert!(q.try_match(fill - 1).is_empty());
+        assert_eq!(q.try_match(fill)[0].teams[0][0].name, "B");
+        assert_eq!(q.len(), 1);
+    }
+
+    #[test]
+    fn whoever_was_let_down_comes_first_but_searches_no_wider() {
+        let mut q = AutomatchQueue::new(AutomatchConfig::default(), 1);
+        q.enqueue(1, req("Ann", TeamSize::OneVOne, "soviet", &[]), 1000.0, 90_000).unwrap();
+        q.enqueue(2, req("Bob", TeamSize::OneVOne, "okw", &[]), 1000.0, 90_000).unwrap();
+        let ann = q.try_match(90_000).remove(0).teams[0].clone();
+        q.enqueue(3, req("Old", TeamSize::OneVOne, "aef", &[]), 1000.0, 50_000).unwrap();
+        q.requeue(ann.clone()).unwrap();
+        assert!(q.requeue(ann).is_err(), "once is enough");
+        let status = q.status(1, 100_000).unwrap();
+        assert_eq!((status.position, status.waited_ms), (1, 10_000));
+        q.enqueue(4, req("Cid", TeamSize::OneVOne, "german", &[]), 1000.0, 100_000).unwrap();
+        assert_eq!(q.try_match(100_000)[0].teams[0][0].name, "Ann");
+        // Somebody who left the server meanwhile gets it with a new ticket.
+        q.enqueue(5, req("Dee", TeamSize::OneVOne, "aef", &[]), 1000.0, 100_000).unwrap();
+        q.prioritize(5);
+        assert_eq!(q.status(5, 100_000).unwrap().position, 1);
+    }
+
     #[test]
     fn a_party_leaves_the_queue_whole_and_strangers_cannot_take_it_out() {
         let mut q = AutomatchQueue::new(AutomatchConfig::default(), 1);
@@ -1116,6 +1344,13 @@ mod tests {
         assert!(book.set_mode(1, TeamSize::TwoVTwo).is_err());
         assert!(book.kick(2, "Cid").is_err());
         assert_eq!(book.kick(1, "cid"), Ok(3));
+
+        book.set_queued(&code, false, true);
+        assert!(!book.resume_search(&code, &[1, 2]), "somebody is new or gone");
+        assert!(book.resume_search(&code, &[4, 2, 1]));
+        let view = book.view_for(1).unwrap();
+        assert!(view.queued && view.members.iter().all(|m| m.ready));
+        book.set_queued(&code, false, true);
 
         assert_eq!(book.leave(1), Some(code.clone()));
         let view = book.view_for(2).unwrap();

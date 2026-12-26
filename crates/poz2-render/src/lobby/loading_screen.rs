@@ -1,11 +1,17 @@
 //! The retail loading screen (BUG-298): player cards on both sides, the map between them, and
 //! the cartridge bar. Every card shows what that player brought: army, three commanders and
-//! three intel bulletins, which stayed hidden from the enemy until the match locked.
+//! three intel bulletins, which stayed hidden from the enemy until the match locked, and the
+//! rank badge of its [`crate::player_cards::PlayerCardView`] if the registry has one.
+//!
+//! The chat box in the bottom left corner shows [`ChatState`]; the typing itself is
+//! [`crate::chat_ping::handle_chat_and_pings`]'s.
 
 use super::team_sides::{team_side, team_title};
 use super::*;
+use crate::chat_ping::{ChatState, entry_label, scope_label, typed_line};
 use crate::hud_panels::HudTitle;
-use crate::ui_chrome::PortraitCrop;
+use crate::player_cards::{PlayerCardRegistry, compact_badge_text};
+use crate::ui_chrome::{NoChrome, PortraitCrop};
 
 /// Retail cartridge strip: 101 upright rounds.
 const BULLET_STRIP: &str = "COH2StylesMisc_Loading_Bullet_Strip_860x56";
@@ -31,6 +37,12 @@ const _: () = assert!(COMMANDER_PX + LOADOUT_GAP + BULLETIN_PX + 8.0 <= CARD_MIN
 /// Retail `coh2ui.gfx` symbols of the loading screen, preloaded with the HUD's.
 pub(crate) const LOADING_ICONS: [&str; 6] = [BULLET_STRIP, BULLET_TROUGH, TOP_BANNER, MAP_FRAME, SEAT_PLATE, TIP_FRAME];
 
+/// Newest chat lines the chat box shows, and the height they get: a long line wraps and
+/// pushes the oldest out.
+const CHAT_LINES: usize = 5;
+const CHAT_LOG_H: f32 = 88.0;
+const CHAT_HINT: &str = "Enter: team chat   Shift+Enter: all chat";
+
 const TIPS: [&str; 5] = [
     "Scout the approaches before you spend your first fuel.",
     "Heavy cover keeps a squad alive. Look for the green dots before you stop.",
@@ -46,6 +58,8 @@ pub struct LoadingMatch {
     pub lobby: MatchLobbyConfig,
     /// The seat (`player_id`) at this machine, if any.
     pub local: Option<u8>,
+    /// A session server seated its computers, not this player's lobby.
+    pub session: bool,
 }
 
 /// The whole rounds of the belt shown at `progress`.
@@ -81,6 +95,8 @@ pub enum LoadingSeatPart {
     Crest,
     Name,
     Army,
+    /// Party, rank, verified mark and country. Filled from [`PlayerCardRegistry`].
+    Badge,
     /// Loadout commander `n`.
     Commander(u8),
     /// Intel bulletin `n`.
@@ -133,6 +149,16 @@ pub struct LoadingTeamTitle(pub u8);
 #[derive(Component)]
 pub struct LoadingTip;
 
+/// The chat box of the loading screen.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadingChatPart {
+    Box,
+    /// Line `n`, oldest first.
+    Line(u8),
+    /// The line being typed, or how to start one.
+    Input,
+}
+
 fn loading_lobby(state: &LobbyState) -> &MatchLobbyConfig {
     state.loading_match.as_ref().map_or(&state.lobby, |m| &m.lobby)
 }
@@ -183,7 +209,21 @@ pub(super) fn loading_loadout(state: &LobbyState, sources: LoadoutSources, seat:
     player.map_or_else(SeatLoadout::default, |p| SeatLoadout::from_ids(army, p.retail_commanders, p.retail_bulletins))
 }
 
+/// Whether anybody else in the match could read a chat line.
+fn has_company(state: &LobbyState) -> bool {
+    let slots = &loading_lobby(state).slots;
+    slots.iter().filter(|s| matches!(s.controller, SlotController::Human { .. })).count() > 1
+}
+
 impl LobbyState {
+    /// Whether a text field of the lobby has the keyboard, so chat must leave it alone.
+    pub(crate) fn text_field_focused(&self) -> bool {
+        self.editing_join_addr
+            || self.text_edit.is_some()
+            || self.tax_edit.is_some()
+            || (self.ranked.open && self.ranked.editing_server_addr)
+    }
+
     /// The WWII general the computer in seat `player_id` plays as, a random pick drawn. A
     /// guest sees whom the host picked (BUG-726). `None` for a standard computer.
     pub(crate) fn general_name(&self, player_id: u8) -> Option<String> {
@@ -284,7 +324,53 @@ pub(super) fn spawn_loading_overlay(commands: &mut Commands, state: &LobbyState,
                 });
                 spawn_footer(page, icons);
             });
+            spawn_chat_box(root);
         });
+}
+
+/// The chat box, left of the footer. On a canvas too narrow for both it covers the end of the
+/// tip.
+fn spawn_chat_box(root: &mut ChildBuilder<'_>) {
+    root.spawn((
+        LoadingChatPart::Box,
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(14.0),
+            // Up to 12 px short of the centred footer.
+            right: Val::Percent(50.0),
+            margin: UiRect::right(Val::Px(BULLET_TROUGH_W / 2.0 + 12.0)),
+            bottom: Val::Px(20.0),
+            min_width: Val::Px(260.0),
+            max_width: Val::Px(470.0),
+            padding: UiRect::all(Val::Px(8.0)),
+            border: UiRect::all(Val::Px(1.0)),
+            display: Display::None,
+            ..column(4.0)
+        },
+        NoChrome,
+        BackgroundColor(Color::srgba(0.03, 0.035, 0.045, 0.62)),
+        BorderColor(STEEL_EDGE.with_alpha(0.45)),
+        PickingBehavior::IGNORE,
+    ))
+    .with_children(|chat| {
+        let line = |part, size: f32, color| {
+            // A word longer than the box breaks inside it.
+            let wrap = TextLayout::new_with_linebreak(bevy::text::LineBreak::WordOrCharacter);
+            (part, Text::new(""), TextFont { font_size: size, ..default() }, TextColor(color), wrap, PickingBehavior::IGNORE)
+        };
+        chat.spawn(Node {
+            height: Val::Px(CHAT_LOG_H),
+            justify_content: JustifyContent::FlexEnd,
+            overflow: Overflow::clip(),
+            ..column(2.0)
+        })
+        .with_children(|log| {
+            for n in 0..CHAT_LINES as u8 {
+                log.spawn(line(LoadingChatPart::Line(n), 12.0, PAPER)).insert(Node { flex_shrink: 0.0, ..default() });
+            }
+        });
+        chat.spawn(line(LoadingChatPart::Input, 13.0, MUTED));
+    });
 }
 
 /// The paper banner with the map's name over its rules.
@@ -389,6 +475,7 @@ fn spawn_seat(col: &mut ChildBuilder<'_>, seat: LoadingSeat, icons: &UiIconBank)
         .with_children(|info| {
             info.spawn((line(LoadingSeatPart::Name, 18.0, PAPER), HudTitle));
             info.spawn(line(LoadingSeatPart::Army, 13.0, BRASS));
+            info.spawn(line(LoadingSeatPart::Badge, 12.0, GOLD)).insert(Node { display: Display::None, ..default() });
         });
         // The loadout: commanders over intel bulletins. Both rows fit the shortest card.
         card.spawn(Node { flex_shrink: 0.0, align_items: AlignItems::Center, ..column(LOADOUT_GAP) }).with_children(
@@ -451,6 +538,7 @@ fn spawn_map(body: &mut ChildBuilder<'_>, icons: &UiIconBank) {
                     M41LobbyText::RulesSummary,
                 ));
             });
+        crate::player_cards::spawn_odds_bar(center, Val::Px(356.0));
     });
 }
 
@@ -534,19 +622,26 @@ fn spawn_drawn_rounds(trough: &mut ChildBuilder<'_>) {
     }
 }
 
-/// Players, sides and the cartridge bar of the visible loading screen.
-#[allow(clippy::type_complexity)]
+/// Players, sides, chat and the cartridge bar of the visible loading screen.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn sync_loading_screen(
     lobby: Res<LobbyState>,
     icons: Option<Res<UiIconBank>>,
     sim: Option<Res<crate::SimResource>>,
     bridge: Option<Res<crate::SessionPeerBridge>>,
+    cards: Option<Res<PlayerCardRegistry>>,
+    chat: Option<Res<ChatState>>,
+    time: Option<Res<Time>>,
     mut strip_q: Query<(&mut Node, &mut ImageNode), (With<LoadingBulletStrip>, Without<LoadingSeat>)>,
     mut header_q: Query<(&LoadingTeamHeader, &mut BackgroundColor)>,
     mut text_q: ParamSet<(
         Query<(&LoadingTeamTitle, &mut Text)>,
-        Query<(&LoadingSeat, &LoadingSeatPart, &mut Text)>,
+        Query<(&LoadingSeat, &LoadingSeatPart, &mut Text, &mut Node)>,
         Query<&mut Text, With<LoadingTip>>,
+        Query<
+            (&LoadingChatPart, &mut Node, Option<&mut Text>, Option<&mut TextColor>),
+            (Without<LoadingSeat>, Without<LoadingBulletStrip>),
+        >,
     )>,
     mut seat_q: Query<(&LoadingSeat, &LoadingSeatPart, &mut Node, Option<&mut ImageNode>), Without<Text>>,
 ) {
@@ -579,13 +674,54 @@ pub fn sync_loading_screen(
     for (title, mut text) in &mut text_q.p0() {
         set(&mut text, team_title(title.0, side(title.0)));
     }
-    for (seat, part, mut text) in &mut text_q.p1() {
-        let (name, army) = loading_player(state, *seat).map(|s| loading_lines(state, s)).unwrap_or_default();
-        set(&mut text, if *part == LoadingSeatPart::Name { name } else { army });
+    for (seat, part, mut text, mut node) in &mut text_q.p1() {
+        let player = loading_player(state, *seat);
+        let (name, army) = player.map(|s| loading_lines(state, s)).unwrap_or_default();
+        let want = match part {
+            LoadingSeatPart::Name => name,
+            LoadingSeatPart::Badge => {
+                let raw = player.and_then(|s| match &s.controller {
+                    SlotController::Human { name, .. } => Some(name),
+                    _ => None,
+                });
+                let card = player
+                    .zip(cards.as_deref())
+                    .and_then(|(s, cards)| cards.card_for_seat(s.player_id, raw.unwrap_or(&name)));
+                let badge = card.map(compact_badge_text).unwrap_or_default();
+                set_display(&mut node, !badge.is_empty());
+                badge
+            }
+            _ => army,
+        };
+        set(&mut text, want);
     }
     for mut text in &mut text_q.p2() {
         let tip = TIPS[(loading_lobby(state).match_id % TIPS.len() as u64) as usize];
         set(&mut text, tip.to_string());
+    }
+    if let Some(chat) = chat.as_deref() {
+        let recent = &chat.messages[chat.messages.len().saturating_sub(CHAT_LINES)..];
+        let hint = has_company(state);
+        let elapsed = time.map_or(0.0, |t| t.elapsed_secs());
+        for (part, mut node, text, color) in &mut text_q.p3() {
+            let (shown, want, tint) = match part {
+                LoadingChatPart::Box => (chat.typing || hint || !recent.is_empty(), String::new(), PAPER),
+                LoadingChatPart::Line(n) => match recent.get(usize::from(*n)).map(entry_label) {
+                    Some((line, tint)) => (true, line, tint),
+                    None => (false, String::new(), PAPER),
+                },
+                LoadingChatPart::Input if chat.typing => {
+                    let (scope, tint) = scope_label(chat.team_only);
+                    (true, format!("{scope} > {}", typed_line(chat, elapsed)), tint)
+                }
+                LoadingChatPart::Input => (true, CHAT_HINT.to_string(), MUTED),
+            };
+            set_display(&mut node, shown);
+            if let (Some(mut text), Some(mut color)) = (text, color) {
+                set(&mut text, want);
+                widgets::set_color(&mut color, tint);
+            }
+        }
     }
     for (seat, part, mut node, image) in &mut seat_q {
         let player = loading_player(state, *seat);
@@ -608,7 +744,7 @@ pub fn sync_loading_screen(
                 set_display(&mut node, row.is_some());
                 row.map(|b| b.icon)
             }
-            LoadingSeatPart::Name | LoadingSeatPart::Army => continue,
+            LoadingSeatPart::Name | LoadingSeatPart::Army | LoadingSeatPart::Badge => continue,
         };
         if let (Some(mut image), Some(icons)) = (image, icons.as_deref()) {
             apply_icon_symbol(&mut image, icons, symbol);
@@ -694,5 +830,102 @@ mod tests {
             }
             assert_eq!(cut_texts(&mut app), Vec::<String>::new(), "{w}x{h}");
         }
+    }
+
+    /// The 2v2 of [`state`] on a loading screen, with a longest-possible badge in each seat.
+    fn screen(w: f32, h: f32, chat: ChatState) -> App {
+        let mut state = state();
+        state.loading_visible = true;
+        state.loading_progress = Some(("Langres".into(), 0.5));
+        let mut cards = PlayerCardRegistry::default();
+        for slot in &state.lobby.slots {
+            let card = crate::player_cards::PlayerCardView {
+                verified: true,
+                country_code: Some("US".into()),
+                party_tag: Some(1),
+                rank: 14,
+                ..crate::player_cards::PlayerCardView::new(loading_lines(&state, slot).0, &slot.faction_code, slot.team)
+            };
+            cards.set_card(slot.player_id, card);
+        }
+        let mut app = ui_app(w, h);
+        spawn_screen(&mut app, |c, icons| spawn_loading_overlay(c, &state, icons));
+        app.insert_resource(state).insert_resource(cards).insert_resource(chat);
+        app.add_systems(Update, sync_loading_screen);
+        for _ in 0..6 {
+            app.update();
+        }
+        app
+    }
+
+    fn part_text(app: &mut App, want: LoadingChatPart) -> Option<String> {
+        let world = app.world_mut();
+        let mut found = world.query::<(&LoadingChatPart, &Node, &Text)>();
+        let (_, node, text) = found.iter(world).find(|(part, ..)| **part == want)?;
+        (node.display != Display::None).then(|| text.0.clone())
+    }
+
+    fn box_rect(app: &mut App) -> Option<Rect> {
+        let boxed = with::<LoadingChatPart>(app)
+            .into_iter()
+            .find(|e| app.world().get::<LoadingChatPart>(*e) == Some(&LoadingChatPart::Box))?;
+        rect_of(app.world(), boxed)
+    }
+
+    #[test]
+    fn the_chat_box_shows_the_newest_lines_and_the_typed_one() {
+        let mut chat = ChatState { typing: true, team_only: true, input_buf: "left flank".into(), ..default() };
+        for n in 0..7 {
+            chat.push_incoming("Anna".into(), format!("line {n}"), n % 2 == 0);
+        }
+        for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0), (3840.0, 2160.0)] {
+            let copy = ChatState { typing: true, team_only: true, input_buf: chat.input_buf.clone(), messages: chat.messages.clone(), ..default() };
+            let mut app = screen(w, h, copy);
+            assert_eq!(part_text(&mut app, LoadingChatPart::Line(0)).as_deref(), Some("[TEAM] Anna: line 2"));
+            assert_eq!(part_text(&mut app, LoadingChatPart::Line(4)).as_deref(), Some("[TEAM] Anna: line 6"));
+            let typed = part_text(&mut app, LoadingChatPart::Input).unwrap();
+            assert!(typed.starts_with("[TEAM] > left flank"), "{typed}");
+            let chat_box = box_rect(&mut app).expect("the box shows");
+            let screen = Rect::from_corners(Vec2::ZERO, Vec2::new(w, h) / app.world().resource::<UiScale>().0);
+            assert!(screen.contains(chat_box.min) && screen.contains(chat_box.max), "{w}x{h}: {chat_box:?}");
+            for tip in with::<LoadingTip>(&mut app) {
+                let tip = rect_of(app.world(), tip).unwrap();
+                assert!(!crate::ui_chrome_tests::overlap(tip, chat_box), "{w}x{h}: {tip:?} {chat_box:?}");
+            }
+            assert_eq!(cut_texts(&mut app), Vec::<String>::new(), "{w}x{h}");
+        }
+    }
+
+    #[test]
+    fn the_chat_box_stays_away_from_a_lone_player() {
+        let mut app = screen(1920.0, 1080.0, ChatState::default());
+        assert_eq!(box_rect(&mut app), None);
+        let human = SlotController::Human { name: "Anna".into(), connected: true };
+        app.world_mut().resource_mut::<LobbyState>().lobby.slots[2].controller = human;
+        for _ in 0..3 {
+            app.update();
+        }
+        assert!(box_rect(&mut app).is_some());
+        assert_eq!(part_text(&mut app, LoadingChatPart::Input).as_deref(), Some(CHAT_HINT));
+    }
+
+    /// A card in the registry is a badge on its player's row; one left over from another match
+    /// is not.
+    #[test]
+    fn seats_carry_the_badge_of_their_card() {
+        let mut app = screen(1920.0, 1080.0, ChatState::default());
+        let badges = |app: &mut App| {
+            let world = app.world_mut();
+            let mut q = world.query::<(&LoadingSeatPart, &Node, &Text)>();
+            let shown = q.iter(world).filter(|(p, n, _)| **p == LoadingSeatPart::Badge && n.display != Display::None);
+            shown.map(|(.., t)| t.0.clone()).collect::<Vec<_>>()
+        };
+        let shown = badges(&mut app);
+        assert_eq!(shown.len(), 4);
+        assert!(shown.iter().all(|b| b.starts_with("[P1] R14 ") && b.ends_with(" [US]")), "{shown:?}");
+        let name = SlotController::Human { name: "Somebody Else".into(), connected: true };
+        app.world_mut().resource_mut::<LobbyState>().lobby.slots[0].controller = name;
+        app.update();
+        assert_eq!(badges(&mut app).len(), 3);
     }
 }

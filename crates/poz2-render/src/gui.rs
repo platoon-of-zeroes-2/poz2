@@ -15,6 +15,7 @@ use poz2_sim::{
 use poz2_vfs::Vfs;
 
 use crate::accessibility::{self, AccessibilitySettings, ColorPalette, Health, PaletteValueText};
+use crate::chat_ping::ChatModeration;
 use crate::hud_scale::FollowsMinimap;
 use crate::ice_surface::SurfaceHeight;
 use crate::set_neq;
@@ -22389,6 +22390,10 @@ pub enum OptionsModalBtn {
     /// The colorblind palette before or after the one in use.
     PrevPalette,
     NextPalette,
+    /// Hide profanity in chat ([`ChatModeration`]).
+    ProfanityFilter,
+    /// Write `current_match.json` for stream overlays ([`crate::player_cards`]).
+    ExportMatchStats,
     /// Retail "Reset to defaults".
     ResetDefaults,
     Close,
@@ -22412,6 +22417,8 @@ pub fn apply_options_button(options: &mut crate::lobby::GameOptions, btn: Option
         OptionsModalBtn::Toggle(row) => options.toggle(row),
         // Kept in `AccessibilitySettings`; see `apply_palette_button`.
         OptionsModalBtn::PrevPalette | OptionsModalBtn::NextPalette => {}
+        // Kept in `ChatModeration`; see `apply_chat_option_button`.
+        OptionsModalBtn::ProfanityFilter | OptionsModalBtn::ExportMatchStats => {}
         OptionsModalBtn::ResetDefaults => *options = crate::lobby::GameOptions::default(),
         OptionsModalBtn::Close => return true,
     }
@@ -22427,6 +22434,32 @@ pub fn apply_palette_button(settings: &mut AccessibilitySettings, btn: OptionsMo
         OptionsModalBtn::ResetDefaults => ColorPalette::Default,
         _ => return,
     });
+}
+
+/// What one Options button does to the chat settings, which have their own file and are saved
+/// when they change. Resetting the options leaves the mute list alone.
+fn apply_chat_option_button(settings: &mut ChatModeration, btn: OptionsModalBtn) {
+    match btn {
+        OptionsModalBtn::ProfanityFilter => settings.profanity_filter = !settings.profanity_filter,
+        OptionsModalBtn::ExportMatchStats => settings.export_match_stats = !settings.export_match_stats,
+        OptionsModalBtn::ResetDefaults => {
+            settings.profanity_filter = false;
+            settings.export_match_stats = false;
+        }
+        _ => {}
+    }
+}
+
+/// The value of a chat settings row, by the button that flips it.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct ChatOptionText(OptionsModalBtn);
+
+fn chat_option_text(settings: &ChatModeration, btn: OptionsModalBtn) -> &'static str {
+    let on = match btn {
+        OptionsModalBtn::ProfanityFilter => settings.profanity_filter,
+        _ => settings.export_match_stats,
+    };
+    if on { "On" } else { "Off" }
 }
 
 fn spawn_options_small_button(
@@ -22469,9 +22502,12 @@ pub const OPTIONS_SLATE: Color = Color::srgba(0.055, 0.066, 0.078, 0.985);
 /// Width (px) of the Options window and the gap between its two columns of rows.
 pub const OPTIONS_WINDOW_W_PX: f32 = 1000.0;
 const OPTIONS_COLUMN_GAP_PX: f32 = 28.0;
-/// Height (px) of an Options row and the space under it: fifteen of them fit the smallest
+/// Height (px) of an Options row and the space under it: sixteen of them fit the smallest
 /// window at the largest HUD Scale.
-const OPTIONS_ROW_PX: (f32, f32) = (28.0, 3.0);
+const OPTIONS_ROW_PX: (f32, f32) = (26.0, 3.0);
+/// Rows under the second column that are no [`crate::lobby::OptionsRow`]: the colorblind
+/// palette and the two chat settings.
+const OPTIONS_EXTRA_ROWS: usize = 3;
 
 /// One of the two columns of Options rows.
 #[derive(Component)]
@@ -22581,8 +22617,9 @@ pub fn spawn_options_modal(commands: &mut Commands, options: &crate::lobby::Game
                         ..default()
                     })
                     .with_children(|columns| {
-                        // The colorblind palette is the last row of the second column.
-                        for (i, rows) in OptionsRow::ALL.chunks((OptionsRow::ALL.len() + 1).div_ceil(2)).enumerate() {
+                        // The rows kept in other files end the second column.
+                        let per_column = (OptionsRow::ALL.len() + OPTIONS_EXTRA_ROWS).div_ceil(2);
+                        for (i, rows) in OptionsRow::ALL.chunks(per_column).enumerate() {
                             columns
                                 .spawn((
                                     OptionsColumn,
@@ -22600,6 +22637,9 @@ pub fn spawn_options_modal(commands: &mut Commands, options: &crate::lobby::Game
                                     }
                                     if i == 1 {
                                         spawn_palette_row(column);
+                                        spawn_chat_option_row(column, "Profanity Filter", OptionsModalBtn::ProfanityFilter);
+                                        let export = OptionsModalBtn::ExportMatchStats;
+                                        spawn_chat_option_row(column, "Export Match Stats JSON", export);
                                     }
                                 });
                         }
@@ -22720,6 +22760,47 @@ fn spawn_palette_row(panel: &mut ChildBuilder) {
         });
 }
 
+/// A chat setting's row: its label, then the button that flips it.
+fn spawn_chat_option_row(panel: &mut ChildBuilder, label: &str, btn: OptionsModalBtn) {
+    panel
+        .spawn(Node {
+            flex_direction: FlexDirection::Row,
+            align_items: AlignItems::Center,
+            column_gap: Val::Px(6.0),
+            height: Val::Px(OPTIONS_ROW_PX.0),
+            ..default()
+        })
+        .with_children(|line| {
+            line.spawn((
+                Text::new(label),
+                TextFont { font_size: 14.0, ..default() },
+                TextColor(Color::srgb(0.92, 0.92, 0.90)),
+                Node { flex_grow: 1.0, ..default() },
+            ));
+            line.spawn((
+                Button,
+                btn,
+                Node {
+                    width: Val::Px(140.0),
+                    height: Val::Px(26.0),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    border: UiRect::all(Val::Px(1.0)),
+                    ..default()
+                },
+                BackgroundColor(OPTIONS_BTN_BG),
+                BorderColor(Color::srgba(0.58, 0.64, 0.70, 0.85)),
+            ))
+            .with_child((
+                Text::new(chat_option_text(ChatModeration::untouched(), btn)),
+                TextFont { font_size: 14.0, ..default() },
+                TextColor(HUD_GOLD),
+                ChatOptionText(btn),
+                PickingBehavior::IGNORE,
+            ));
+        });
+}
+
 /// Open, drive and close the Options modal. Every change is saved to `options.json`.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn handle_options_modal(
@@ -22736,6 +22817,8 @@ pub fn handle_options_modal(
     mut value_q: Query<(&OptionsValueText, &mut Text)>,
     mut palette_q: Query<&mut Text, (With<PaletteValueText>, Without<OptionsValueText>)>,
     mut accessibility: Option<ResMut<AccessibilitySettings>>,
+    mut chat_settings: Option<ResMut<ChatModeration>>,
+    mut chat_q: Query<(&ChatOptionText, &mut Text), (Without<OptionsValueText>, Without<PaletteValueText>)>,
 ) {
     if open_q.iter().any(|i| *i == Interaction::Pressed) && !modal.open {
         modal.open = true;
@@ -22773,6 +22856,9 @@ pub fn handle_options_modal(
         if let Some(settings) = accessibility.as_mut() {
             apply_palette_button(settings, btn);
         }
+        if let Some(settings) = chat_settings.as_deref_mut() {
+            apply_chat_option_button(settings, btn);
+        }
         if apply_options_button(&mut options, btn) {
             modal.open = false;
         }
@@ -22785,6 +22871,13 @@ pub fn handle_options_modal(
         let want = options.value_text(row.0);
         if text.0 != want {
             text.0 = want;
+        }
+    }
+    let chat_settings = chat_settings.as_deref().unwrap_or(ChatModeration::untouched());
+    for (row, mut text) in &mut chat_q {
+        let want = chat_option_text(chat_settings, row.0);
+        if text.0 != want {
+            text.0 = want.to_string();
         }
     }
     let palette = accessibility.map_or(ColorPalette::Default, |settings| settings.palette());
@@ -45488,6 +45581,7 @@ mod colorblind_palette_tests {
         let mut app = ui_app(w, h);
         app.init_resource::<crate::lobby::GameOptions>()
             .init_resource::<AccessibilitySettings>()
+            .init_resource::<ChatModeration>()
             .init_resource::<PlayerControlState>()
             .insert_resource(OptionsModalState { open: true })
             .add_event::<GameSfx>()
@@ -45523,6 +45617,26 @@ mod colorblind_palette_tests {
         press(&mut app, OptionsModalBtn::ResetDefaults);
         assert_eq!(app.world().resource::<AccessibilitySettings>().palette(), ColorPalette::Default);
         assert_eq!(shown_palette(&mut app), ColorPalette::Default.label());
+    }
+
+    /// Both chat settings are off until asked for, and a reset keeps the mute list.
+    #[test]
+    fn the_options_window_flips_the_chat_settings() {
+        let mut app = options_app(1920.0, 1080.0);
+        let shown = |app: &mut App| {
+            let world = app.world_mut();
+            world.query_filtered::<&Text, With<ChatOptionText>>().iter(world).map(|t| t.0.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&mut app), ["Off", "Off"]);
+        app.world_mut().resource_mut::<ChatModeration>().mute("Ivan");
+        press(&mut app, OptionsModalBtn::ProfanityFilter);
+        press(&mut app, OptionsModalBtn::ExportMatchStats);
+        let settings = app.world().resource::<ChatModeration>();
+        assert!(settings.profanity_filter && settings.export_match_stats);
+        assert_eq!(shown(&mut app), ["On", "On"]);
+        press(&mut app, OptionsModalBtn::ResetDefaults);
+        assert_eq!(shown(&mut app), ["Off", "Off"]);
+        assert!(app.world().resource::<ChatModeration>().is_muted("Ivan"));
     }
 
     #[test]

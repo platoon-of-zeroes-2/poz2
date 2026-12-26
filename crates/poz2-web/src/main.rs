@@ -6,7 +6,8 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use poz2_web::{AppConfig, Ladder, Report, Status, Store, UpdateConfig};
+use poz2_web::http::parse_public_url;
+use poz2_web::{AppConfig, Ladder, LinkConfig, Report, Status, Store, UpdateConfig};
 
 const DEFAULT_DATA_DIR: &str = "/var/lib/poz2/bugs";
 /// Where `poz2-server` keeps its data.
@@ -45,6 +46,10 @@ enum Cmd {
         /// Optional folder holding `gallery.json` and public gameplay screenshots served at `/media/*`.
         #[arg(long)]
         media_dir: Option<PathBuf>,
+        /// The site's public address, e.g. `https://poz2.org`: where Steam sends players back to
+        /// after they sign in at `/link`. Without it, the `Host` of each request is used.
+        #[arg(long, value_parser = parse_public_url)]
+        public_url: Option<String>,
     },
     /// List reports, newest first.
     List {
@@ -192,6 +197,7 @@ fn run(cli: Cli) -> Result<()> {
             update_token_file,
             ladder_dir,
             media_dir,
+            public_url,
         } => {
             let store = open(&data_dir)?;
             let updates = update_config(releases_dir, update_token_file);
@@ -207,6 +213,7 @@ fn run(cli: Cli) -> Result<()> {
                 updates,
                 ladder,
                 media_dir,
+                LinkConfig { public_url, ..LinkConfig::default() },
             ))
         }
         Cmd::List {

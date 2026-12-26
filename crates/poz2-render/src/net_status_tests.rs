@@ -264,6 +264,7 @@ fn a_server_session_refuses_a_player_with_other_stats() {
         size: TeamSize::OneVOne,
         mode: poz2_net::DraftMode::RollUntilReady,
         data_dir: None,
+        pubkey_hex: None,
     };
     let mut ann = crate::connect_server_session(&request("Ann"), "aa").unwrap();
     wait_for("Ann's seat", || {

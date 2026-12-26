@@ -27,8 +27,8 @@ pub const PRODUCT_SHORT: &str = "POZ2";
 /// The lobby banner's title line.
 pub const PRODUCT_BANNER: &str = "PLATOON OF ZEROES 2";
 
-/// The clean-room legal and trademark notice (README, `--help`, setup screen).
-pub const LEGAL_NOTICE: &str = "Clean-room open-source engine compatible with Company of Heroes 2; \
+/// The open-source legal and trademark notice (README, `--help`, setup screen).
+pub const LEGAL_NOTICE: &str = "From-scratch open-source engine compatible with Company of Heroes 2; \
 contains zero copyrighted game assets; requires a legally owned Steam copy; not affiliated with \
 or endorsed by Relic Entertainment or SEGA.";
 
@@ -41,6 +41,12 @@ pub const DEFAULT_GITHUB_REPO: &str = "platoon-of-zeroes-2/poz2";
 pub fn github_repo() -> &'static str {
     let baked = env!("POZ2_GITHUB_REPO_BAKED");
     if is_valid_github_repo(baked) { baked } else { DEFAULT_GITHUB_REPO }
+}
+
+/// Optional community site origin baked at build time (`POZ2_WEB_ORIGIN`, e.g. `https://...`).
+pub fn baked_web_origin() -> Option<&'static str> {
+    let baked = env!("POZ2_WEB_ORIGIN_BAKED");
+    (!baked.is_empty()).then_some(baked)
 }
 
 /// `owner/name`, each 1-100 characters of letters, digits, `.`, `_`, `-` (no leading dot).

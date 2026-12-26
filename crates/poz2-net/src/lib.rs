@@ -14,11 +14,16 @@
 //! ([`SessionCore`]) is sim-agnostic and IO-free.
 
 pub mod automatch;
+mod chat;
 mod client;
+pub mod coh2_import;
+pub mod default_server;
 pub mod directory;
 pub mod draft;
 mod elo;
+pub mod geoip;
 mod host;
+pub mod identity;
 pub mod ladder;
 pub mod matchmaker;
 mod outbox;
@@ -38,14 +43,20 @@ pub use automatch::{
     AutomatchConfig, AutomatchPairing, AutomatchQueue, AutomatchRequest, MAX_PARTY, PARTY_CODE_LEN, PartyBook,
     PartyMember, PartyView, QueueStatus, QueuedPlayer, normalize_party_code,
 };
+pub use chat::{CHAT_BURST, CHAT_WINDOW_MS, MAX_CHAT_CHARS};
 pub use client::NetClient;
+pub use coh2_import::{Coh2Standings, parse_relic_personal_stat, rank_to_seed_elo};
+pub use default_server::default_server_addr;
 pub use directory::{
     BrowserFilter, CommunityDirectory, CommunityServer, DirectoryMsg, LiveMatch, MatchKind, MatchListing, MatchStatus,
     ServerInfo, matchmaker_addr_for, normalize_matchmaker_addr, session_addr_on,
 };
+pub use geoip::GeoIp;
+pub use identity::{IdentityRecord, IdentityStore, PlayerIdentity};
 pub use ladder::{
-    LADDER_FACTIONS, LadderChange, LadderEntry, LadderKey, LadderStanding, LadderStore, MAX_RANK_LEVEL, MatchHistory,
-    MatchPlayer, MatchRecord, faction_is_allied, faction_label, normalize_faction, rank_from_elo, rank_title,
+    DODGE_ELO_PENALTY, LADDER_FACTIONS, LadderChange, LadderEntry, LadderKey, LadderStanding, LadderStore,
+    MAX_RANK_LEVEL, MatchHistory, MatchPlayer, MatchRecord, PlayerCard, RatedPlayer, TeamRecord, faction_is_allied,
+    faction_label, normalize_faction, rank_from_elo, rank_title, team_win_probability,
 };
 pub use matchmaker::{DirectoryClient, MatchmakerConfig, MatchmakerServer, query_matches};
 pub use draft::{
@@ -298,6 +309,7 @@ mod tests {
         let first = NetMessage::Client(ClientMsg::Ping { seq: 9 });
         let second = NetMessage::Client(ClientMsg::Chat {
             text: "hold the bridge".to_string(),
+            team_only: false,
         });
         let first_payload = to_payload(&first).unwrap();
         let second_payload = to_payload(&second).unwrap();
@@ -320,7 +332,7 @@ mod tests {
         ));
         assert!(matches!(
             &got[1],
-            NetMessage::Client(ClientMsg::Chat { text }) if text == "hold the bridge"
+            NetMessage::Client(ClientMsg::Chat { text, .. }) if text == "hold the bridge"
         ));
 
         let mut oversize = FrameBuf::new();
@@ -385,11 +397,12 @@ mod tests {
 
         alice.send(ClientMsg::Chat {
             text: "gl hf".to_string(),
+            team_only: false,
         })?;
         let chat = wait_take(&bob, &mut bob_msgs, |m| matches!(m, ServerMsg::Chat { .. }));
         assert!(matches!(
             chat,
-            ServerMsg::Chat { sender, text } if sender == "Alice" && text == "gl hf"
+            ServerMsg::Chat { sender, text, .. } if sender == "Alice" && text == "gl hf"
         ));
 
         host.start_match().expect("same build");

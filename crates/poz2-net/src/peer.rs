@@ -63,6 +63,9 @@ pub struct PeerConfig {
     /// The hash of this game's stats, announced in [`NetMsg::Hello`]; empty (the default)
     /// when it is not known.
     pub stats_hash: String,
+    /// This player's key ([`crate::PlayerIdentity::pubkey_hex`]). Whoever queued as a verified
+    /// player must send it: their seat in the match is held for that key.
+    pub pubkey_hex: Option<String>,
 }
 
 impl Default for PeerConfig {
@@ -78,6 +81,7 @@ impl Default for PeerConfig {
             target_timeout: Duration::from_secs(3),
             client_version: poz2_version::wire_version(),
             stats_hash: String::new(),
+            pubkey_hex: None,
         }
     }
 }
@@ -395,6 +399,16 @@ impl GamePeer {
         self.send(NetMsg::Commands { commands })
     }
 
+    /// A chat line for everybody.
+    pub fn send_chat(&mut self, text: impl Into<String>) -> anyhow::Result<()> {
+        self.send_chat_scoped(text, false)
+    }
+
+    /// A chat line for everybody, or with `team_only` for this player's team alone.
+    pub fn send_chat_scoped(&mut self, text: impl Into<String>, team_only: bool) -> anyhow::Result<()> {
+        self.send(NetMsg::Chat { text: text.into(), team_only })
+    }
+
     /// Record the world hash after applying `tick`; sent to the host every
     /// `hash_interval` ticks.
     pub fn report_hash(&mut self, tick: u64, hash: u64) {
@@ -596,6 +610,7 @@ impl GamePeer {
             spectator: self.cfg.spectator,
             client_version: self.cfg.client_version.clone(),
             stats_hash: self.cfg.stats_hash.clone(),
+            pubkey_hex: self.cfg.pubkey_hex.clone(),
         };
         self.send(msg)
     }

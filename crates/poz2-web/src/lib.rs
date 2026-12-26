@@ -11,17 +11,20 @@
 //! an unknown path to any request without the right token.
 //!
 //! With `serve --ladder-dir` it also shows a `poz2-server`'s automatch leaderboards and match
-//! history ([`ladder`]).
+//! history ([`ladder`]), and lets players link their key to a Steam account ([`steam`],
+//! [`identity`]).
 
 pub mod http;
+pub mod identity;
 pub mod ladder;
 pub mod ratelimit;
+pub mod steam;
 pub mod store;
 pub mod time;
 pub mod update;
 pub mod validate;
 
-pub use http::{AppConfig, router, router_with_updates, site};
+pub use http::{AppConfig, LinkConfig, router, router_with_updates, site};
 pub use ladder::Ladder;
 pub use ratelimit::Limits;
 pub use update::UpdateConfig;

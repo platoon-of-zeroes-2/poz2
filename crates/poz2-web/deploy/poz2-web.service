@@ -15,17 +15,21 @@ Group=poz2
 #   install -d -m 0750 -o root -g poz2 /etc/poz2
 #   install -m 0640 -o root -g poz2 <token file> /etc/poz2/update.token
 # Without the token file the site still runs and every /api/update path answers 404.
-ExecStart=/usr/local/bin/poz2-web serve --bind 0.0.0.0:8080 --data-dir /var/lib/poz2/bugs --releases-dir /var/lib/poz2/releases --update-token-file /etc/poz2/update.token
+# --public-url: the address players use, where Steam sends them back to after signing in at
+# /link. Change it to your own.
+ExecStart=/usr/local/bin/poz2-web serve --bind 0.0.0.0:8080 --data-dir /var/lib/poz2/bugs --releases-dir /var/lib/poz2/releases --update-token-file /etc/poz2/update.token --public-url https://poz2.org
 Restart=on-failure
 RestartSec=5
 UMask=0027
 
-# Hardening: one TCP port and the reports folder writable, releases and token read-only.
+# Hardening: one TCP port, releases and token read-only. The data folder shared with
+# poz2-server is writable because linking a Steam account replaces its identities.json, which
+# takes a new file and a rename in that folder.
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
-ReadWritePaths=/var/lib/poz2/bugs
+ReadWritePaths=/var/lib/poz2
 # "-": a missing path is skipped instead of failing the unit.
 ReadOnlyPaths=-/var/lib/poz2/releases -/etc/poz2/update.token
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

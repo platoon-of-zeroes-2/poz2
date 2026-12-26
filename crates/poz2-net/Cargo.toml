@@ -17,6 +17,11 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
 clap = { workspace = true }
+# Player identity keys: the same pure-Rust versions poz2-version signs releases with, so the
+# musl server still builds without a C compiler.
+ed25519-dalek = { version = "3.0", default-features = false, features = ["fast", "zeroize"] }
+getrandom = "0.2"
+zeroize = "1.8"
 # Milestone 78: zero-port-forward P2P room codes (feature `p2p`). iroh is pure-Rust QUIC
 # with UDP hole punching and public relay fallback; tokio runs on one background thread per
 # endpoint. Its QUIC crypto is ring, which needs a C compiler, so the dedicated server

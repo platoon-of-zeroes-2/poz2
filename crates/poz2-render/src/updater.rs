@@ -206,6 +206,15 @@ impl UpdateConfig {
         }
         self.server.as_ref().map(|s| format!("{}/", s.url))
     }
+
+    /// `https://host[:port]` of the community site: the primary server's, else the bug-report
+    /// portal's.
+    pub fn web_origin(&self) -> Option<String> {
+        let site = self.url().map(str::to_string).or_else(|| self.bug_report_site())?;
+        let (scheme, rest) = site.split_once("://")?;
+        let host = rest.split(['/', '?', '#']).next().filter(|host| !host.is_empty())?;
+        Some(format!("{scheme}://{host}"))
+    }
 }
 
 /// A serde error without the input around it (which could hold the token).
@@ -1980,6 +1989,11 @@ mod tests {
         // The legacy private portal: the token server's own page.
         let legacy = UpdateConfig::parse(r#"{"url":"https://friends.example/","token":"tok-123456789012"}"#).unwrap();
         assert_eq!(legacy.bug_report_site().as_deref(), Some("https://friends.example/"));
+        // Pages of the community site are under its own address, whatever page the config names.
+        assert_eq!(cfg.web_origin().as_deref(), Some("https://friends.example"));
+        let form = UpdateConfig::parse(r#"{"bug_report_url":"https://bugs.example:8443/form?x=1"}"#).unwrap();
+        assert_eq!(form.web_origin().as_deref(), Some("https://bugs.example:8443"));
+        assert_eq!(UpdateConfig::parse("{}").unwrap().web_origin(), None);
         // Half a server, bad repos and plain-http bug pages are refused; no error shows the token.
         for bad in [
             r#"{"url":"https://x.example"}"#,

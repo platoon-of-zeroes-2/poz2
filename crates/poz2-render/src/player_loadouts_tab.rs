@@ -2,7 +2,9 @@
 //!
 //! For every player of both teams it shows the army, the three commanders and three intel
 //! bulletins they equipped, and the commander they went on to pick. Retail prints the
-//! loadouts on the loading screen, so they are fair to show in any match.
+//! loadouts on the loading screen, so they are fair to show in any match. In an online match a
+//! rank badge stands beside each name, a click on the name opens the player's card, and a bar
+//! compares both teams.
 //!
 //! **What it must not show.** An enemy's bank, army and production are secret in a live
 //! match. [`LoadoutCard`] has no field for any of them, so this tab cannot leak them; the
@@ -10,12 +12,14 @@
 
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
+use poz2_net::SlotController;
 use poz2_sim::{PlayerState, RetailBulletin, RetailCommander};
 
 use crate::SimResource;
 use crate::gui::{self, PauseMenuState, UiIconBank};
 use crate::input::{PlayerControlState, claim_ui_pointer, handle_player_rts_input};
 use crate::lobby::LobbyState;
+use crate::player_cards::{OddsBar, PlayerCardRegistry, PlayerCardView, PlayerNameLink, compact_badge_text, spawn_odds_bar};
 use crate::observer_hud::{
     HudChip, ObserverHud, ReplayNames, STRIPS, ViewerMode, bare_key, in_match, seat_color, seats_by_side, set_picture,
     set_text, spawn_line, spawn_picture, viewer_seat_is_ai, viewer_seat_name,
@@ -29,9 +33,9 @@ pub const LOADOUTS_KEY: KeyCode = KeyCode::KeyL;
 const LOADOUT: usize = 3;
 /// Above the HUD and its hints, below the pause menu and every dialog.
 const LOADOUTS_Z: i32 = 120;
-const PANEL_W: f32 = 1240.0;
-const CARD_W: f32 = 602.0;
-const CELL_W: f32 = 192.0;
+const PANEL_W: f32 = 1448.0;
+const CARD_W: f32 = 706.0;
+const CELL_W: f32 = 226.0;
 
 const WINDOW_BG: Color = Color::srgba(0.045, 0.055, 0.065, 0.97);
 const CARD_BG: Color = Color::srgba(0.10, 0.115, 0.13, 0.92);
@@ -79,6 +83,8 @@ pub fn commander_badge(player: &PlayerState) -> Option<CommanderBadge> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoadoutCard {
     pub name: String,
+    /// The name a person plays under, `None` for a computer and in a replay.
+    pub player: Option<String>,
     pub color: Color,
     pub crest: &'static str,
     pub faction: &'static str,
@@ -107,6 +113,10 @@ impl LoadoutCard {
         }
         Self {
             name: viewer_seat_name(sim, index, replay),
+            player: match sim.slot_controllers.get(index) {
+                Some(SlotController::Human { name, .. }) if replay.is_none() => Some(name.clone()),
+                _ => None,
+            },
             color: seat_color(sim, index),
             crest: faction_crest_symbol(player.faction, viewer_seat_is_ai(sim, index, replay)),
             faction: player.faction.display_name(),
@@ -159,6 +169,7 @@ struct CommanderCell(u8, u8, u8);
 enum CardText {
     TeamTitle(u8),
     Name(u8, u8),
+    Badge(u8, u8),
     Faction(u8, u8),
     Status(u8, u8),
     Commander(u8, u8, u8),
@@ -207,6 +218,7 @@ fn spawn_loadouts_tab(mut commands: Commands) {
             ))
             .with_children(|window| {
                 spawn_title_row(window);
+                spawn_odds_bar(window, Val::Percent(100.0));
                 window.spawn(Node { column_gap: Val::Px(8.0), ..default() }).with_children(|teams| {
                     for side in 0..2u8 {
                         teams
@@ -291,9 +303,11 @@ fn spawn_card(column: &mut ChildBuilder<'_>, side: u8, slot: u8) {
             card.spawn(Node { column_gap: Val::Px(6.0), align_items: AlignItems::Center, ..default() }).with_children(
                 |head| {
                     spawn_picture(head, CardIcon::Crest(side, slot), 24.0);
-                    spawn_line(head, CardText::Name(side, slot), 14.0, TEXT, Some(200.0));
-                    spawn_line(head, CardText::Faction(side, slot), 11.0, DIM, Some(100.0));
-                    spawn_line(head, CardText::Status(side, slot), 11.0, DIM, Some(240.0));
+                    let link = (CardText::Name(side, slot), PlayerNameLink::default(), Interaction::default());
+                    spawn_line(head, link, 14.0, TEXT, Some(200.0));
+                    spawn_line(head, CardText::Badge(side, slot), 12.0, GOLD, Some(104.0));
+                    spawn_line(head, CardText::Faction(side, slot), 11.0, DIM, Some(104.0));
+                    spawn_line(head, CardText::Status(side, slot), 11.0, DIM, Some(230.0));
                 },
             );
             card.spawn(cells()).with_children(|row| {
@@ -380,12 +394,20 @@ fn paint_loadouts_tab(
     icons: Option<Res<UiIconBank>>,
     mut card_q: Query<(&CardBox, &mut Node, &mut BorderColor)>,
     mut cell_q: Query<(&CommanderCell, &mut BackgroundColor)>,
-    mut text_q: Query<(&CardText, &mut Text, &mut TextColor)>,
+    mut text_q: Query<(&CardText, &mut Text, &mut TextColor, Option<&Interaction>, Option<&mut PlayerNameLink>)>,
     mut icon_q: Query<(&CardIcon, &mut ImageNode)>,
+    registry: Option<Res<PlayerCardRegistry>>,
+    mut odds_q: Query<&mut OddsBar>,
 ) {
     if !tab.open {
         return;
     }
+    // The viewer's team stands on the left.
+    let mirrored = sim.world.players.get(usize::from(sim.local_player_id)).is_some_and(|p| p.team != 0);
+    for mut bar in &mut odds_q {
+        bar.set_if_neq(OddsBar { mirrored });
+    }
+    let registry = registry.as_deref();
     let cards = loadout_cards(&sim, (hud.mode == ViewerMode::Replay).then_some(&*names));
     let card = |side: u8, slot: u8| cards[usize::from(side)].get(usize::from(slot));
     for (at, mut node, mut border) in &mut card_q {
@@ -400,8 +422,15 @@ fn paint_loadouts_tab(
         let active = card(at.0, at.1).is_some_and(|c| c.is_active(usize::from(at.2)));
         fill.set_if_neq(BackgroundColor(if active { ACTIVE_BG } else { CELL_BG }));
     }
-    for (which, mut text, mut color) in &mut text_q {
-        let (want, tint) = card_text(&cards, *which, hud.mode);
+    for (which, mut text, mut color, interaction, link) in &mut text_q {
+        let (want, mut tint) = card_text(&cards, *which, hud.mode, registry);
+        if let (CardText::Name(side, slot), Some(mut link)) = (*which, link) {
+            let known = card(side, slot).and_then(|c| c.player.as_deref()).filter(|p| card_of(registry, p).is_some());
+            link.set_if_neq(PlayerNameLink(known.unwrap_or_default().to_string()));
+            if known.is_some() && interaction.is_some_and(|i| *i != Interaction::None) {
+                tint = GOLD;
+            }
+        }
         set_text(&mut text, &mut color, want, tint);
     }
     let Some(icons) = icons else { return };
@@ -419,7 +448,16 @@ fn paint_loadouts_tab(
     }
 }
 
-fn card_text(cards: &[Vec<LoadoutCard>; 2], which: CardText, mode: ViewerMode) -> (String, Color) {
+fn card_of<'a>(registry: Option<&'a PlayerCardRegistry>, player: &str) -> Option<&'a PlayerCardView> {
+    registry?.card_named(player)
+}
+
+fn card_text(
+    cards: &[Vec<LoadoutCard>; 2],
+    which: CardText,
+    mode: ViewerMode,
+    registry: Option<&PlayerCardRegistry>,
+) -> (String, Color) {
     let card = |side: u8, slot: u8| cards[usize::from(side)].get(usize::from(slot));
     let bulletin = |side, slot, i: u8| card(side, slot).and_then(|c| c.bulletins[usize::from(i)]);
     let blank = (String::new(), DIM);
@@ -434,6 +472,10 @@ fn card_text(cards: &[Vec<LoadoutCard>; 2], which: CardText, mode: ViewerMode) -
             (title.to_string(), GOLD)
         }
         CardText::Name(side, slot) => card(side, slot).map_or(blank, |c| (clip_chars(&c.name, 22), c.color)),
+        CardText::Badge(side, slot) => {
+            let known = card(side, slot).and_then(|c| card_of(registry, c.player.as_deref()?));
+            (known.map(compact_badge_text).unwrap_or_default(), GOLD)
+        }
         CardText::Faction(side, slot) => card(side, slot).map_or(blank, |c| (c.faction.to_string(), DIM)),
         CardText::Status(side, slot) => card(side, slot)
             .map_or(blank, |c| (c.commander_line(), if c.active.is_some() { GOLD } else { DIM })),

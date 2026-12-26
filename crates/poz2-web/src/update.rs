@@ -192,10 +192,43 @@ pub fn read_manifest(cfg: &UpdateConfig) -> std::io::Result<Option<Vec<u8>>> {
     }
 }
 
-/// The version `manifest.json` names, for the homepage: trimmed, without a leading `v`.
-/// `None` when there is no such text, for whatever reason. It says nothing in the log, as
-/// anybody can ask for the homepage. The text is not HTML-safe.
-pub fn live_version(cfg: &UpdateConfig) -> Option<String> {
+/// Summary of a single downloadable platform build read from `manifest.json`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadMeta {
+    pub size: u64,
+    pub sha256: Option<String>,
+}
+
+/// Public release summary for the homepage: version plus available Windows / Linux downloads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveRelease {
+    pub version: String,
+    pub windows: Option<DownloadMeta>,
+    pub linux: Option<DownloadMeta>,
+}
+
+fn platform_meta(cfg: &UpdateConfig, manifest: &serde_json::Value, platform: Platform) -> Option<DownloadMeta> {
+    let entry = manifest.get("platforms")?.get(platform.as_str())?;
+    let name = entry.get("file")?.as_str()?;
+    if !is_plain_basename(name) {
+        return None;
+    }
+    let meta = std::fs::symlink_metadata(cfg.releases_dir.join(name)).ok()?;
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    let sha256 = entry
+        .get("sha256")
+        .and_then(|s| s.as_str())
+        .map(str::trim)
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(|s| s.to_ascii_lowercase());
+    Some(DownloadMeta { size: meta.len(), sha256 })
+}
+
+/// Public release summary read from `manifest.json` for the homepage.
+/// `None` when there is no valid version. Never logs, since anyone can load `/`.
+pub fn live_release(cfg: &UpdateConfig) -> Option<LiveRelease> {
     let file = open_regular(&cfg.releases_dir.join("manifest.json")).ok()??;
     let mut bytes = Vec::new();
     file.take(MAX_MANIFEST_BYTES + 1).read_to_end(&mut bytes).ok()?;
@@ -206,7 +239,50 @@ pub fn live_version(cfg: &UpdateConfig) -> Option<String> {
     let version = manifest.get("version")?.as_str()?.trim();
     let version = version.strip_prefix('v').unwrap_or(version);
     let fit = !version.is_empty() && version.len() <= MAX_VERSION_BYTES && !version.contains(char::is_control);
-    fit.then(|| version.to_string())
+    if !fit {
+        return None;
+    }
+    let windows = platform_meta(cfg, &manifest, Platform::Windows);
+    let linux = platform_meta(cfg, &manifest, Platform::Linux);
+    Some(LiveRelease { version: version.to_string(), windows, linux })
+}
+
+/// The version `manifest.json` names, for the homepage: trimmed, without a leading `v`.
+/// `None` when there is no such text, for whatever reason. It says nothing in the log, as
+/// anybody can ask for the homepage. The text is not HTML-safe.
+pub fn live_version(cfg: &UpdateConfig) -> Option<String> {
+    live_release(cfg).map(|r| r.version)
+}
+
+/// Clean browser download filename for a public release download (`Content-Disposition`).
+pub fn public_filename(version: Option<&str>, platform: Platform) -> String {
+    let safe_ver = version.and_then(|v| {
+        let v = v.trim().strip_prefix('v').unwrap_or(v.trim());
+        (!v.is_empty()
+            && v.len() <= 32
+            && v.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')))
+            .then_some(v)
+    });
+    match (safe_ver, platform) {
+        (Some(v), Platform::Windows) => format!("poz2-client-v{v}-windows.exe"),
+        (None, Platform::Windows) => "poz2-client-windows.exe".to_string(),
+        (Some(v), Platform::Linux) => format!("poz2-client-v{v}-linux"),
+        (None, Platform::Linux) => "poz2-client-linux".to_string(),
+    }
+}
+
+/// Open the release file for `platform` for a public browser download, returning
+/// `(file, exact_len, clean_download_filename)`.
+pub fn open_public_release(
+    cfg: &UpdateConfig,
+    platform: Platform,
+) -> std::io::Result<Option<(File, u64, String)>> {
+    let Some((file, len)) = open_release(cfg, platform)? else {
+        return Ok(None);
+    };
+    let ver = live_version(cfg);
+    let filename = public_filename(ver.as_deref(), platform);
+    Ok(Some((file, len, filename)))
 }
 
 /// Milestone 76: `<releases-dir>/manifest.json.sig` when it holds a well-formed Ed25519

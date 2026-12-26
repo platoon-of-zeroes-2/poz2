@@ -197,6 +197,11 @@ pub fn this_build_report_url(map: Option<&str>, army: Option<Faction>) -> String
     report_url_for(&report_target(cfg.as_ref()), map, army)
 }
 
+/// The community site's page that links a Steam account to the player key `pubkey_hex`.
+pub fn steam_link_url(origin: &str, pubkey_hex: &str, player_name: &str) -> String {
+    format!("{origin}/link?pubkey={pubkey_hex}&name={}", encode_uri_component(player_name.trim()))
+}
+
 /// The command that opens `url` in the default browser on this platform.
 pub fn browser_command(url: &str) -> Command {
     #[cfg(windows)]
@@ -275,6 +280,15 @@ mod tests {
     use super::*;
 
     const SITE: &str = "https://bugs.example.net/";
+
+    #[test]
+    fn the_steam_link_page_gets_the_key_and_the_escaped_name() {
+        let key = "ab".repeat(32);
+        assert_eq!(
+            steam_link_url("https://site.example", &key, " Jäger & Co "),
+            format!("https://site.example/link?pubkey={key}&name=J%C3%A4ger%20%26%20Co")
+        );
+    }
 
     #[test]
     fn url_carries_build_map_and_army() {

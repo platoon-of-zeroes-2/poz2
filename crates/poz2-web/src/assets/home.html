@@ -19,11 +19,9 @@
     <p class="hero-sub">A from-scratch open-source Company of Heroes 2 engine reimplementation in Rust (GPL-3.0).</p>
     <p class="hero-note"><strong>Requires your own Steam copy of Company of Heroes 2.</strong> Zero Relic source code and zero copyrighted assets are shipped. POZ2 reads your local CoH2 installation directly.</p>
     <div class="actions">
-      <a class="btn btn-brass" href="https://github.com/platoon-of-zeroes-2/poz2/releases/latest" rel="noopener noreferrer">Download Latest Release</a>
-      <a class="btn btn-steel" href="https://github.com/platoon-of-zeroes-2/poz2" rel="noopener noreferrer">View Source on GitHub</a>
-      <a class="btn btn-steel" href="/ladder">Live Ladder</a>
+<!--downloads-->
     </div>
-    <p class="hero-meta"><!--version--><span>Open beta for Linux and Windows</span></p>
+    <p class="hero-meta"><!--version--><span>Single self-contained executable &middot; auto-updates on launch &middot; Linux &amp; Windows</span></p>
   </section>
 
   <section aria-labelledby="why-title">
@@ -83,26 +81,28 @@
   <section class="plate" aria-labelledby="start-title">
     <h2 class="plate-title" id="start-title"><span>Quick start</span></h2>
     <ol class="steps">
-      <li><h3>Own the game</h3><p>Own and install Company of Heroes 2 through Steam, on Linux or Windows.</p></li>
-      <li><h3>Download POZ2</h3><p>Get the latest Linux or Windows release from <a href="https://github.com/platoon-of-zeroes-2/poz2/releases/latest" rel="noopener noreferrer">GitHub Releases</a>. Releases are Ed25519-signed.</p></li>
-      <li><h3>Launch</h3><p>Start <code>poz2-client</code>. It auto-detects your Steam CoH2 install and keeps itself up to date.</p></li>
+      <li><h3>Own CoH2 on Steam</h3><p>Install Company of Heroes 2 through Steam on Windows or Linux. POZ2 reads your local installation directly &mdash; no manual file copying.</p></li>
+      <li><h3>Download directly here</h3><p>Grab the Windows <code>.exe</code> or Linux binary using the buttons above (also mirrored on <a href="https://github.com/platoon-of-zeroes-2/poz2/releases/latest" rel="noopener noreferrer">GitHub Releases</a>). No installer needed &mdash; drop it anywhere and run it.</p></li>
+      <li><h3>Launch &amp; auto-update</h3><p><strong>Windows:</strong> double-click the <code>.exe</code>. <strong>Linux:</strong> run <code>chmod +x poz2-client* &amp;&amp; ./poz2-client*</code>. The client finds your Steam CoH2 install automatically and applies Ed25519-signed updates on launch.</p></li>
     </ol>
+    <p class="smartscreen-note"><strong>Windows SmartScreen note:</strong> Because POZ2 is a free, open-source project without a paid commercial signing certificate, Windows may show <em>&ldquo;Windows protected your PC&rdquo;</em> the first time you run the <code>.exe</code>. Click <strong>More info &rarr; Run anyway</strong>, or inspect the source code and build it yourself from GitHub.</p>
+<!--checksums-->
   </section>
 
   <section class="plate" aria-labelledby="involved-title">
-    <h2 class="plate-title" id="involved-title"><span>Get involved</span></h2>
+    <h2 class="plate-title" id="involved-title"><span>Community &amp; Get involved</span></h2>
     <div class="involved">
+      <div>
+        <h3>Join the community</h3>
+        <p>Find matches, share feedback and follow updates on <a href="https://fluxer.gg/FIZtK81A" rel="noopener noreferrer">Fluxer (Primary &mdash; developer hangs out here)</a> or <a href="https://discord.gg/UrXw6WAsKr" rel="noopener noreferrer">Discord (text channels bridged)</a>.</p>
+      </div>
       <div>
         <h3>Report a bug</h3>
         <p>Use the built-in <a href="/bugs">Bug Report Form</a> (screenshots and logs welcome, no account required) or open an issue on <a href="https://github.com/platoon-of-zeroes-2/poz2/issues" rel="noopener noreferrer">GitHub Issues</a>.</p>
       </div>
       <div>
-        <h3>Contribute code, art or mods</h3>
-        <p>Start with <a href="https://github.com/platoon-of-zeroes-2/poz2/blob/HEAD/CONTRIBUTING.md" rel="noopener noreferrer">CONTRIBUTING.md</a> and <a href="https://github.com/platoon-of-zeroes-2/poz2/blob/HEAD/docs/modding.md" rel="noopener noreferrer">docs/modding.md</a> on GitHub. PRs, playtesters, balance feedback and modders are welcome!</p>
-      </div>
-      <div>
-        <h3>Direct contact</h3>
-        <p><a href="mailto:contact@poz2.org">contact@poz2.org</a> for contributor inquiries, security reports, and press or community questions.</p>
+        <h3>Contribute or reach out</h3>
+        <p>Start with <a href="https://github.com/platoon-of-zeroes-2/poz2/blob/HEAD/CONTRIBUTING.md" rel="noopener noreferrer">CONTRIBUTING.md</a> and <a href="https://github.com/platoon-of-zeroes-2/poz2/blob/HEAD/docs/modding.md" rel="noopener noreferrer">docs/modding.md</a> on GitHub, or email <a href="mailto:contact@poz2.org">contact@poz2.org</a>.</p>
       </div>
     </div>
   </section>

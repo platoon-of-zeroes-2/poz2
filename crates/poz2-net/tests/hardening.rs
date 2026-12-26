@@ -98,6 +98,7 @@ fn hello(name: &str, token: Option<u64>, resume: Option<ResumePoint>) -> NetMsg 
         spectator: false,
         client_version: String::new(),
         stats_hash: String::new(),
+        pubkey_hex: None,
     }
 }
 
@@ -472,8 +473,14 @@ fn an_automatch_player_who_drops_before_the_start_gets_the_seat_back() {
         name: name.into(),
         team,
         faction_code: faction.into(),
+        ..Default::default()
     };
-    let plan = AutomatchPlan { map: "x".into(), seats: vec![seat("ann", 0, "british"), seat("bob", 1, "west_german")] };
+    let plan = AutomatchPlan {
+        map: "x".into(),
+        seats: vec![seat("ann", 0, "british"), seat("bob", 1, "west_german")],
+        countdown_ms: 0,
+        ..Default::default()
+    };
     let core = SessionCore::new(
         SessionConfig { automatch: Some(plan), ..cfg(TeamSize::OneVOne) },
         PrivateEloStore::in_memory(),
@@ -609,6 +616,7 @@ fn start_picks_stay_secret_through_leaving_joining_and_faction_changes() {
         spectator: true,
         client_version,
         stats_hash: String::new(),
+        pubkey_hex: None,
     });
     bench.send(1, NetMsg::ClaimStartSpot { spot_index: 1 });
     assert_eq!(bench.picks_seen(50), None);
@@ -942,7 +950,7 @@ fn a_storm_of_valid_but_senseless_messages_never_stops_the_others() {
                 bulletins: None,
             },
             15 => NetMsg::Lobby(bench.core.lobby()),
-            16 => NetMsg::Chat { text: "z".repeat(5_000) },
+            16 => NetMsg::Chat { text: "z".repeat(5_000), team_only: false },
             _ => NetMsg::Ping { seq: rng as u32 },
         };
         bench.core.on_message(2, msg, bench.now);

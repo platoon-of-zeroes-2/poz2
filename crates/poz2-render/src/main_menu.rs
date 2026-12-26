@@ -19,7 +19,7 @@ use crate::keybinds::KeybindOpenButton;
 use crate::lobby::online::{M78Button, M78Text, OnlineState, cancel_match, reveal_online_room, spawn_host_toggle};
 use crate::lobby::rejoin::{RejoinState, drive_rejoin, feed_held_events, remember_live_match};
 use crate::lobby::session_room::{
-    SessionRoom, handle_room_buttons, publish_session_loadout, spawn_session_room, sync_session_room,
+    SessionRoom, handle_room_buttons, preview_session_map, publish_session_loadout, spawn_session_room, sync_session_room,
 };
 use crate::lobby::widgets::{button, row, set_text, text};
 use crate::lobby::{
@@ -96,6 +96,7 @@ impl Plugin for MainMenuPlugin {
                     crate::lobby::online::list_self_hosted_match,
                     drive_rejoin,
                     publish_session_loadout,
+                    preview_session_map,
                     sync_session_room,
                     sync_main_menu,
                 )

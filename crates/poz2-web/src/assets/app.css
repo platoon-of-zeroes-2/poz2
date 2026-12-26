@@ -486,6 +486,25 @@ a.btn { display: inline-block; text-align: center; text-decoration: none; }
   .ladder-filters, .ladder-filters #search { width: 100%; }
 }
 
+.head-btn { margin-bottom: 12px; }
+.ladder td.who .tag { margin-left: 6px; }
+.tag.verified { color: #cfe3b5; border-color: var(--olive); }
+.tag.country { color: var(--parchment); }
+.tag.coh2-rank { color: var(--gold); border-color: var(--brass-dim); }
+.player-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 0; }
+
+/* Linking a Steam account */
+.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 18px; margin: 14px 0; }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; overflow-wrap: anywhere; }
+.link-facts { margin: 10px 0 0; padding-left: 18px; }
+.link-facts li { margin: 8px 0; }
+.link-warning { margin: 14px 0 0; padding: 10px 14px; border: 1px solid var(--brass-dim); border-radius: var(--radius); background: rgba(184, 148, 74, 0.1); }
+@media (max-width: 640px) {
+  .facts { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .facts dd { margin-bottom: 8px; }
+}
+
 /* Homepage */
 .home { display: grid; gap: 28px; grid-template-columns: minmax(0, 1fr); }
 .home .plate + .plate { margin-top: 0; }
@@ -547,6 +566,30 @@ a.btn { display: inline-block; text-align: center; text-decoration: none; }
 .shot figcaption strong { font: 700 14px/1.3 var(--head); letter-spacing: 0.05em; color: var(--parchment); }
 .shot figcaption span { font-size: 13px; color: var(--muted); }
 .gallery-note { margin: 12px 0 0; font-size: 13px; color: var(--muted); }
+.btn-brass-alt {
+  background: #2c2516;
+  color: var(--gold);
+  border-color: var(--brass);
+}
+.btn-brass-alt:hover { background: #382f1b; color: var(--parchment); }
+.smartscreen-note {
+  margin: 18px 0 0;
+  padding: 12px 14px;
+  border: 1px solid var(--brass-dim);
+  border-radius: var(--radius);
+  background: rgba(184, 148, 74, 0.09);
+  font-size: 14px;
+  color: #d6d9dc;
+}
+.smartscreen-note strong { color: var(--gold); }
+.checksums {
+  margin: 14px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.checksums summary { cursor: pointer; color: var(--paper); }
+.checksums ul { margin: 8px 0 0; padding-left: 18px; }
+.checksums li { margin: 4px 0; overflow-wrap: anywhere; }
 @media (max-width: 640px) {
   .hero { padding-top: 12px; }
   .hero-sub { font-size: 17px; }

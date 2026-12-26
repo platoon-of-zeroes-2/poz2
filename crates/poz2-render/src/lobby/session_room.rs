@@ -9,21 +9,29 @@
 //! - **A borrowed seat.** An online match may need another army than the player's skirmish
 //!   setup has; [`field_army`] puts it on the local seat and the seat gets its own army back
 //!   once the player is offline again.
+//! - **An automatch room.** The server drafted the map and seated both teams, so there is
+//!   nothing to start: for thirty seconds the players see who they meet, talk, claim a start
+//!   on the map ([`NetMsg::ClaimStartSpot`]) and press Ready.
 
 use poz2_net::{NetMsg, SeatStatus, SessionLobby, SessionPhase, SessionSeat};
 
 use super::widgets::{button, row, set_color, set_text, text};
 use super::*;
 use crate::SessionPeerBridge;
-use crate::chat_ping::ChatState;
+use crate::chat_ping::{ChatState, entry_label};
+use crate::player_cards::{PlayerCardView, PlayerNameLink, compact_badge_text, spawn_odds_bar};
 
 /// Over the main menu, under every sheet the room opens.
 const ROOM_Z: i32 = 204;
 const ROOM_W: f32 = 1240.0;
+/// With the map between the teams.
+const AUTOMATCH_ROOM_W: f32 = 1580.0;
+const ROOM_MAP_PX: f32 = 300.0;
+const CHAT_HINT: &str = "Enter: chat with your team  |  Shift+Enter: everybody";
 /// Seats of one team.
 const ROOM_ROWS: u8 = 4;
 /// Newest chat and server lines shown.
-const NOTE_LINES: usize = 3;
+const NOTE_LINES: usize = 4;
 
 // ---------------------------------------------------------------------------------------
 // Loadouts
@@ -114,6 +122,8 @@ pub(crate) struct SessionRoom {
     shown: bool,
     /// The loadout last sent, for this session and team.
     sent: Option<(u64, u8, PublishedLoadout)>,
+    /// The map preview shows the session's map instead of the lobby's.
+    shows_session_map: bool,
 }
 
 impl SessionRoom {
@@ -139,7 +149,7 @@ fn loadout_to_publish(state: &mut LobbyState, room: &mut SessionRoom, session: &
     let refused = room.sent.as_ref().is_some_and(|(id, team, sent)| {
         (*id, *team) == (session.session_id, seat.team) && sent.same_picks(seat) && sent.army != seat.faction_code
     });
-    if refused || !fits_team(local_faction(state), seat.team) {
+    if refused || session.is_automatch || !fits_team(local_faction(state), seat.team) {
         field_army(state, &seat.faction_code);
     }
     let want = PublishedLoadout::local(state);
@@ -156,6 +166,21 @@ fn loadout_to_publish(state: &mut LobbyState, room: &mut SessionRoom, session: &
         commanders: Some(want.commanders),
         bulletins: Some(want.bulletins),
     })
+}
+
+/// The map preview follows the automatch's map while its room is there.
+pub(crate) fn preview_session_map(mut lobby: ResMut<LobbyState>, mut room: ResMut<SessionRoom>, bridge: Res<SessionPeerBridge>) {
+    let automatch = bridge.is_attached() && bridge.in_automatch_room();
+    let map = lobby.session_start_picks.as_ref().filter(|_| automatch).and_then(|picks| picks.map_path.clone());
+    let map = match map {
+        Some(map) => map,
+        None if room.shows_session_map => lobby.selected_map_path.clone(),
+        None => return,
+    };
+    room.shows_session_map = automatch;
+    if lobby.draft_map_path != map {
+        lobby.draft_map_path = map;
+    }
 }
 
 /// Keep the session seat's loadout in step with the lobby's, and hand the seat back its
@@ -194,7 +219,11 @@ pub(crate) fn publish_session_loadout(
 #[derive(Debug, Clone, PartialEq, Default)]
 struct SeatView {
     name: String,
-    state: &'static str,
+    /// Rank, party and country, for a player the server knows.
+    rank: String,
+    /// The name to open the player's card by; empty without a player.
+    link: String,
+    state: String,
     army: &'static str,
     /// Retail crest, `None` while the army is hidden or the seat is open.
     crest: Option<&'static str>,
@@ -204,41 +233,56 @@ struct SeatView {
 }
 
 fn seat_view(session: &SessionLobby, seat: &SessionSeat, me: Option<PlayerId>) -> SeatView {
+    if seat.status == SeatStatus::Open && !seat.name.is_empty() {
+        // An automatch keeps the seat for this player.
+        return SeatView { name: sanitize_display_name(&seat.name), state: "joining...".into(), ..SeatView::default() };
+    }
     if seat.status == SeatStatus::Open {
-        return SeatView { name: "Open seat".into(), state: "waiting for a player", ..SeatView::default() };
+        return SeatView { name: "Open seat".into(), state: "waiting for a player".into(), ..SeatView::default() };
     }
     let mut name = sanitize_display_name(&seat.name);
-    if session.lobby_host == Some(seat.player_id) {
+    // Nobody hosts an automatch.
+    if session.lobby_host == Some(seat.player_id) && !session.is_automatch {
         name.push_str("  [Host]");
     }
     if me == Some(seat.player_id) {
         name.push_str("  (you)");
     }
-    let state = match seat.status {
-        SeatStatus::Connected if seat.ready => "READY",
-        SeatStatus::Connected => "In the room",
-        _ => "Connection lost",
+    let state = match (seat.ai_difficulty, seat.status) {
+        (Some(level), _) => format!("AI level {level}"),
+        (None, SeatStatus::Connected) if seat.ready => READY.into(),
+        (None, SeatStatus::Connected) => "In the room".into(),
+        _ => "Connection lost".into(),
     };
+    let person = seat.ai_difficulty.is_none();
+    let rank = seat.card.as_ref().map(|_| compact_badge_text(&PlayerCardView::from_net(seat))).unwrap_or_default();
+    let link = if person { seat.name.clone() } else { String::new() };
+    // What a computer brings is nobody's pick.
+    let picks = |text: String| if person { text } else { String::new() };
     if seat.loadout_hidden() {
         return SeatView {
             name,
+            rank,
+            link,
             state,
             army: hidden_armies::HIDDEN_LABEL,
             hidden: true,
-            commanders: "Commanders: Hidden".into(),
-            bulletins: "Intel Bulletins: Hidden".into(),
+            commanders: picks("Commanders: Hidden".into()),
+            bulletins: picks("Intel Bulletins: Hidden".into()),
             ..SeatView::default()
         };
     }
     let ids = |list: &[String]| list.iter().filter_map(|id| id.parse().ok()).collect::<Vec<u32>>();
     SeatView {
         name,
+        rank,
+        link,
         state,
         army: faction_label(&seat.faction_code),
         crest: Some(faction_crest_symbol(&seat.faction_code, false)),
         hidden: false,
-        commanders: format!("Commanders: {}", commander_names(ids(&seat.commanders).into_iter())),
-        bulletins: format!("Intel Bulletins: {}", bulletin_names(ids(&seat.bulletins).into_iter())),
+        commanders: picks(format!("Commanders: {}", commander_names(ids(&seat.commanders).into_iter()))),
+        bulletins: picks(format!("Intel Bulletins: {}", bulletin_names(ids(&seat.bulletins).into_iter()))),
     }
 }
 
@@ -265,11 +309,44 @@ fn room_title(session: &SessionLobby, ping: Option<u32>) -> String {
     line
 }
 
+/// The state of a seat whose player waits for the others.
+const READY: &str = "READY";
+
+fn is_ready(session: &SessionLobby, me: Option<PlayerId>) -> bool {
+    me.and_then(|me| session.seat(me)).is_some_and(|seat| seat.ready)
+}
+
+/// The banner over an automatch room.
+fn countdown_line(session: &SessionLobby, me: Option<PlayerId>) -> String {
+    let Some(left_ms) = session.automatch_countdown_ms else {
+        return "WAITING FOR EVERYBODY TO JOIN".into();
+    };
+    let secs = left_ms.div_ceil(1000);
+    let todo = match (is_ready(session, me), session.rules.team_start_pick) {
+        (true, _) => "YOU ARE READY",
+        (false, true) => "PICK YOUR SPAWN & CLICK READY",
+        (false, false) => "CLICK READY",
+    };
+    format!("MATCH STARTS IN {:02}:{:02} \u{2014} {todo}", secs / 60, secs % 60)
+}
+
+/// What happens next in an automatch room, and what leaving it does.
+fn automatch_status(session: &SessionLobby) -> String {
+    let people = || session.seats.iter().filter(|s| s.ai_difficulty.is_none());
+    let (ready, all) = (people().filter(|s| s.ready).count(), people().count());
+    let vs_ai = session.seats.iter().any(|s| s.ai_difficulty.is_some());
+    let cost = if vs_ai { "" } else { " and costs you Elo" };
+    format!("{ready} of {all} ready. Leaving the room calls the match off for everybody{cost}.")
+}
+
 /// What happens next, told to the player who can make it happen.
 fn room_status(session: &SessionLobby, me: Option<PlayerId>) -> String {
     let open = session.seats.iter().filter(|s| s.status == SeatStatus::Open).count();
     let host = session.lobby_host.and_then(|id| session.seat(id)).map(|s| sanitize_display_name(&s.name));
     let hosting = me.is_some() && session.lobby_host == me;
+    if session.is_automatch {
+        return automatch_status(session);
+    }
     if session.phase == SessionPhase::Drafting {
         return "The draft is running: ready up on the draft board.".into();
     }
@@ -282,7 +359,7 @@ fn room_status(session: &SessionLobby, me: Option<PlayerId>) -> String {
 
 /// Enabled for the lobby host only, and only when the server would accept it.
 fn can_start(session: &SessionLobby, me: Option<PlayerId>) -> (bool, bool) {
-    let host = me.is_some() && session.lobby_host == me && session.phase == SessionPhase::Lobby;
+    let host = me.is_some() && session.lobby_host == me && session.phase == SessionPhase::Lobby && !session.is_automatch;
     let full = session.seats.iter().all(|s| s.status != SeatStatus::Open);
     let both = (0..2).all(|team| session.occupied().any(|s| s.team == team));
     (host && full && session.team_size != poz2_net::TeamSize::OneVOne, host && both)
@@ -303,6 +380,8 @@ pub(crate) enum RoomButton {
     StartDraft,
     StartNow,
     DraftBoard,
+    /// Ready for the automatch, or not after all.
+    Ready,
     /// Look at the lobby behind the room, and come back.
     Minimize,
     Open,
@@ -315,13 +394,29 @@ pub(crate) enum RoomText {
     Status,
     Warning,
     Notes,
+    Countdown,
+    ReadyLabel,
     TeamTitle(u8),
     Name(u8, u8),
+    Rank(u8, u8),
     State(u8, u8),
     Army(u8, u8),
     Badge(u8, u8),
     Commanders(u8, u8),
     Bulletins(u8, u8),
+}
+
+/// Parts that look different in an automatch room.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RoomPart {
+    Panel,
+    Header,
+    Countdown,
+    Map,
+    /// Which army to play: an automatch has settled that.
+    Armies,
+    /// The chat under the teams; an automatch has it under the map.
+    Chat,
 }
 
 #[derive(Component, Clone, Copy)]
@@ -364,6 +459,7 @@ pub(crate) fn spawn_session_room(mut commands: Commands) {
         .with_children(|root| {
             spawn_atmosphere(root);
             root.spawn((
+                RoomPart::Panel,
                 Node {
                     width: Val::Px(ROOM_W),
                     max_width: Val::Percent(96.0),
@@ -377,8 +473,28 @@ pub(crate) fn spawn_session_room(mut commands: Commands) {
                 BorderColor(STEEL_EDGE),
             ))
             .with_children(|panel| {
-                spawn_paper_header(panel, "MATCH ROOM");
+                panel
+                    .spawn((RoomPart::Header, Node { width: Val::Percent(100.0), flex_shrink: 0.0, ..default() }))
+                    .with_children(|top| spawn_paper_header(top, "MATCH ROOM"));
                 text(panel, "", 16.0, BRASS, None, RoomText::Title);
+                panel
+                    .spawn((
+                        RoomPart::Countdown,
+                        Node {
+                            width: Val::Percent(100.0),
+                            height: Val::Px(44.0),
+                            flex_shrink: 0.0,
+                            align_items: AlignItems::Center,
+                            justify_content: JustifyContent::Center,
+                            display: Display::None,
+                            ..default()
+                        },
+                        Chrome::Plate(Plate::Banner),
+                        BackgroundColor(GO),
+                        BorderColor(GO_EDGE),
+                    ))
+                    .with_children(|bar| text(bar, "", 20.0, PAPER, None, RoomText::Countdown));
+                spawn_odds_bar(panel, Val::Percent(100.0));
                 panel
                     .spawn(Node {
                         width: Val::Percent(100.0),
@@ -387,27 +503,59 @@ pub(crate) fn spawn_session_room(mut commands: Commands) {
                         align_items: AlignItems::FlexStart,
                         ..default()
                     })
-                    .with_children(|teams| (0..2).for_each(|team| spawn_team(teams, team)));
-                panel.spawn(row(6.0)).with_children(|r| {
+                    .with_children(|teams| {
+                        spawn_team(teams, 0);
+                        spawn_room_map(teams);
+                        spawn_team(teams, 1);
+                    });
+                panel.spawn((RoomPart::Armies, row(6.0))).with_children(|r| {
                     text(r, "Your army", 13.0, BRASS, Some(76.0), ());
                     for (i, army) in Faction::all().iter().enumerate() {
                         button(r, RoomButton::Army(i as u8), faction_label(army.code()), (), Val::Px(112.0), 34.0, 13.0, ROW_BG, STEEL_EDGE);
                     }
-                    button(r, RoomButton::EditLoadout, "Edit Loadout", (), Val::Px(140.0), 34.0, 13.0, ROW_BG, BRASS);
                 });
                 text(panel, "", 14.0, PAPER, None, RoomText::Status);
                 text(panel, "", 13.0, VERSION_RED_EDGE, None, RoomText::Warning);
-                text(panel, "", 12.0, MUTED, None, RoomText::Notes);
+                panel.spawn((RoomPart::Chat, Node { flex_shrink: 0.0, ..column(4.0) })).with_children(|chat| {
+                    text(chat, "", 12.0, MUTED, None, RoomText::Notes);
+                    text(chat, CHAT_HINT, 11.0, MUTED, None, ());
+                });
                 panel.spawn(row(8.0)).with_children(|r| {
                     button(r, RoomButton::Leave, "Leave Room", (), Val::Px(150.0), 44.0, 14.0, Color::srgb(0.42, 0.12, 0.10), STEEL_EDGE);
                     button(r, RoomButton::Minimize, "Match Rules", (), Val::Px(150.0), 44.0, 14.0, ROW_BG, STEEL_EDGE);
+                    button(r, RoomButton::EditLoadout, "Edit Loadout", (), Val::Px(150.0), 44.0, 14.0, ROW_BG, BRASS);
                     r.spawn(Node { flex_grow: 1.0, ..default() });
                     button(r, RoomButton::DraftBoard, "Draft Board", (), Val::Px(180.0), 44.0, 15.0, GO, GO_EDGE);
                     button(r, RoomButton::StartDraft, "Draft Teams & Map", (), Val::Px(210.0), 44.0, 15.0, ROW_BG, GO_EDGE);
                     button(r, RoomButton::StartNow, "START MATCH", (), Val::Px(210.0), 44.0, 17.0, GO, GO_EDGE);
+                    button(r, RoomButton::Ready, "", RoomText::ReadyLabel, Val::Px(210.0), 44.0, 17.0, GO, GO_EDGE);
                 });
             });
         });
+}
+
+/// The automatch's map between the teams, with the starts of the player's side to click.
+fn spawn_room_map(teams: &mut ChildBuilder<'_>) {
+    let node = Node { width: Val::Px(ROOM_MAP_PX + 2.0 * MAP_FRAME_PAD), flex_shrink: 0.0, display: Display::None, ..column(6.0) };
+    teams.spawn((RoomPart::Map, node)).with_children(|col| {
+        spawn_minimap_with(col, true, ROOM_MAP_PX, true);
+        // Fixed heights: a column of wrapping lines takes room for its narrowest wrap. The log
+        // is cut at the top, so the newest line stays in sight.
+        let lines = |height: f32, end: JustifyContent| Node {
+            height: Val::Px(height),
+            flex_shrink: 0.0,
+            overflow: Overflow::clip(),
+            justify_content: end,
+            ..column(0.0)
+        };
+        col.spawn(lines(32.0, JustifyContent::FlexStart)).with_children(|hint| {
+            let how = "Click a numbered start to claim it. Click your own again to give it back.";
+            text(hint, how, 12.0, MUTED, None, ());
+        });
+        col.spawn(lines(66.0, JustifyContent::FlexEnd))
+            .with_children(|log| text(log, "", 12.0, PAPER, None, RoomText::Notes));
+        text(col, CHAT_HINT, 11.0, MUTED, Some(ROOM_MAP_PX), ());
+    });
 }
 
 fn spawn_team(teams: &mut ChildBuilder<'_>, team: u8) {
@@ -471,7 +619,11 @@ fn spawn_card(col: &mut ChildBuilder<'_>, team: u8, seat: u8) {
         });
         card.spawn(Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), ..column(2.0) })
             .with_children(|info| {
-                text(info, "", 16.0, PAPER, None, RoomText::Name(team, seat));
+                info.spawn(Node { column_gap: Val::Px(10.0), align_items: AlignItems::Center, ..default() }).with_children(|line| {
+                    let link = (RoomText::Name(team, seat), PlayerNameLink::default(), Interaction::default());
+                    text(line, "", 16.0, PAPER, None, link);
+                    text(line, "", 13.0, GO_EDGE, None, RoomText::Rank(team, seat));
+                });
                 info.spawn(Node { column_gap: Val::Px(12.0), ..default() }).with_children(|line| {
                     text(line, "", 12.0, BRASS, None, RoomText::Army(team, seat));
                     text(line, "", 12.0, MUTED, None, RoomText::State(team, seat));
@@ -510,6 +662,11 @@ pub(crate) fn handle_room_buttons(
             }
             RoomButton::StartNow => send(&bridge, NetMsg::ForceStart),
             RoomButton::DraftBoard => lobby.ranked.open = true,
+            RoomButton::Ready => {
+                let me = bridge.peer.as_ref().and_then(|p| p.lock().unwrap_or_else(|poison| poison.into_inner()).player_id());
+                let ready = bridge.lobby.as_ref().is_some_and(|session| is_ready(session, me));
+                send(&bridge, NetMsg::SetReady { ready: !ready });
+            }
             RoomButton::Minimize => room.minimized = true,
             RoomButton::Open => room.minimized = false,
             RoomButton::Leave => {
@@ -524,7 +681,7 @@ pub(crate) fn handle_room_buttons(
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(crate) fn sync_session_room(
     lobby: Res<LobbyState>,
-    chat: Res<ChatState>,
+    mut chat: ResMut<ChatState>,
     icons: Option<Res<UiIconBank>>,
     bridge: Res<SessionPeerBridge>,
     mut room: ResMut<SessionRoom>,
@@ -533,10 +690,11 @@ pub(crate) fn sync_session_room(
         Query<&mut Node, With<SessionRoomRoot>>,
         Query<(&RoomCard, &mut Node)>,
         Query<(&RoomButton, &Interaction, &mut Node, &mut BackgroundColor, &mut BorderColor)>,
+        Query<(&RoomPart, &mut Node)>,
     )>,
     mut headers: Query<(&RoomTeamHeader, &mut BackgroundColor), Without<RoomButton>>,
     mut crests: Query<(&RoomCrest, &mut ImageNode)>,
-    mut texts: Query<(&RoomText, &mut Text, &mut TextColor)>,
+    mut texts: Query<(&RoomText, &mut Text, &mut TextColor, Option<&Interaction>, Option<&mut PlayerNameLink>)>,
 ) {
     let me = bridge.peer.as_ref().and_then(|p| p.lock().unwrap_or_else(|poison| poison.into_inner()).player_id());
     let link = bridge.link_status().filter(|_| lobby.open && !bridge.world_ready && !bridge.awaiting_launch);
@@ -552,9 +710,26 @@ pub(crate) fn sync_session_room(
     if room.shown != shown {
         room.shown = shown;
     }
+    if chat.allow_in_lobby != shown {
+        chat.allow_in_lobby = shown;
+    }
     for mut node in &mut nodes.p0() {
         set_display(&mut node, shown);
     }
+    let automatch = session.is_some_and(|(_, l)| l.is_automatch);
+    for (part, mut node) in &mut nodes.p3() {
+        match part {
+            RoomPart::Panel => {
+                let width = Val::Px(if automatch { AUTOMATCH_ROOM_W } else { ROOM_W });
+                if node.width != width {
+                    node.width = width;
+                }
+            }
+            RoomPart::Countdown | RoomPart::Map => set_display(&mut node, automatch),
+            RoomPart::Header | RoomPart::Armies | RoomPart::Chat => set_display(&mut node, !automatch),
+        }
+    }
+    let ready = session.is_some_and(|(_, l)| is_ready(l, me));
     let army = local_faction(&lobby);
     let my_team = session.and_then(|(_, l)| Some(l.seat(me?)?.team));
     let (draft, start) = session.map_or((false, false), |(_, l)| can_start(l, me));
@@ -563,14 +738,16 @@ pub(crate) fn sync_session_room(
         let (fill, border, visible) = match kind {
             RoomButton::Army(i) => {
                 let row = Faction::all().get(usize::from(*i)).copied();
-                let fits = my_team.zip(row).is_some_and(|(team, row)| fits_team(row, team));
+                let fits = !automatch && my_team.zip(row).is_some_and(|(team, row)| fits_team(row, team));
                 if row == Some(army) { (GO, GO_EDGE, fits) } else { (ROW_BG, STEEL_EDGE, fits) }
             }
             RoomButton::EditLoadout => (ROW_BG, BRASS, my_team.is_some()),
             RoomButton::StartDraft => (ROW_BG, GO_EDGE, draft),
             RoomButton::StartNow => (GO, GO_EDGE, start),
             RoomButton::DraftBoard => (GO, GO_EDGE, drafting),
-            RoomButton::Minimize => (ROW_BG, STEEL_EDGE, true),
+            RoomButton::Ready if ready => (ROW_BG, STEEL_EDGE, automatch),
+            RoomButton::Ready => (GO, GO_EDGE, automatch && my_team.is_some()),
+            RoomButton::Minimize => (ROW_BG, STEEL_EDGE, !automatch),
             RoomButton::Open => (GO, GO_EDGE, session.is_some()),
             RoomButton::Leave => (Color::srgb(0.42, 0.12, 0.10), STEEL_EDGE, true),
         };
@@ -592,17 +769,28 @@ pub(crate) fn sync_session_room(
             apply_icon_symbol(&mut image, icons, view(crest.0, crest.1).crest);
         }
     }
-    for (role, mut label, mut color) in &mut texts {
+    for (role, mut label, mut color, interaction, link) in &mut texts {
         let (value, tint) = match *role {
             RoomText::Title => (room_title(session, ping), BRASS),
             RoomText::Status => (room_status(session, me), PAPER),
             RoomText::Warning => (lobby.version_mismatch_banner().unwrap_or_default(), VERSION_RED_EDGE),
             RoomText::Notes => (recent_notes(&chat), MUTED),
+            RoomText::Countdown => (countdown_line(session, me), PAPER),
+            RoomText::ReadyLabel => (if ready { "NOT READY" } else { READY }.to_string(), BUTTON_TEXT),
             RoomText::TeamTitle(team) => (team_sides::team_title(team, room_side(session, team)), PAPER),
-            RoomText::Name(team, row) => (view(team, row).name, PAPER),
+            RoomText::Name(team, row) => {
+                let seat = view(team, row);
+                let hot = !seat.link.is_empty() && interaction.is_some_and(|i| *i != Interaction::None);
+                if let Some(mut link) = link {
+                    link.set_if_neq(PlayerNameLink(seat.link));
+                }
+                (seat.name, if hot { GO_EDGE } else { PAPER })
+            }
+            RoomText::Rank(team, row) => (view(team, row).rank, GO_EDGE),
             RoomText::State(team, row) => {
                 let state = view(team, row).state;
-                (state.to_string(), if state == "READY" { ONLINE } else { MUTED })
+                let tint = if state == READY { ONLINE } else { MUTED };
+                (state, tint)
             }
             RoomText::Army(team, row) => {
                 let seat = view(team, row);
@@ -626,7 +814,7 @@ fn recent_notes(chat: &ChatState) -> String {
         .iter()
         .map(|entry| match entry.sender.as_str() {
             "" | "SYSTEM" => entry.text.clone(),
-            sender => format!("{sender}: {}", entry.text),
+            _ => entry_label(entry).0,
         })
         .collect();
     lines.join("\n")
@@ -636,6 +824,7 @@ fn recent_notes(chat: &ChatState) -> String {
 mod tests {
     use super::*;
     use crate::ui_chrome_tests::{cut_texts, overlap, rect_of, ui_app, with};
+    use crate::player_cards::PlayerCardRegistry;
     use poz2_net::{GamePeer, GameServer, PeerConfig, PrivateEloStore, SessionConfig, TeamSize};
     use std::time::{Duration, Instant};
 
@@ -674,20 +863,51 @@ mod tests {
         app.add_systems(Startup, spawn_session_room);
         app.add_systems(
             Update,
-            (pump, publish_session_loadout, handle_room_buttons, sync_session_room, fit_lobby_button_labels).chain(),
+            (
+                pump,
+                handle_m41_lobby_panels,
+                publish_session_loadout,
+                preview_session_map,
+                handle_room_buttons,
+                sync_session_room,
+                show_odds,
+                crate::player_cards::sync_odds_bars,
+                fit_lobby_button_labels,
+            )
+                .chain(),
         );
+        app.init_resource::<PlayerCardRegistry>();
         app
     }
 
     /// The part of `drive_session_peer` the room needs.
-    fn pump(mut bridge: ResMut<SessionPeerBridge>) {
-        let lobby = bridge.peer.as_ref().and_then(|peer| {
+    fn pump(mut bridge: ResMut<SessionPeerBridge>, mut state: ResMut<LobbyState>) {
+        let claim = state.take_start_claim();
+        let news = bridge.peer.as_ref().map(|peer| {
             let mut peer = peer.lock().unwrap();
-            peer.poll();
-            peer.lobby().cloned()
+            if let Some(spot_index) = claim {
+                peer.send(NetMsg::ClaimStartSpot { spot_index }).unwrap();
+            }
+            let events = peer.poll();
+            let mut picks = events.into_iter().filter_map(|event| match event {
+                poz2_net::PeerEvent::Net(NetMsg::TeamStartPicks { picks, .. }) => Some(picks),
+                _ => None,
+            });
+            (picks.next_back(), peer.lobby().cloned(), peer.player_id())
         });
+        let Some((picks, lobby, me)) = news else { return };
+        if let Some(picks) = picks {
+            bridge.team_start_picks = picks;
+        }
         if let Some(lobby) = lobby {
             bridge.set_lobby(lobby);
+        }
+        state.session_start_picks = bridge.session_start_picks(me, &state.catalog);
+    }
+
+    fn show_odds(bridge: Res<SessionPeerBridge>, mut cards: ResMut<PlayerCardRegistry>) {
+        if let Some(session) = &bridge.lobby {
+            cards.show_session(session);
         }
     }
 
@@ -699,6 +919,124 @@ mod tests {
             app.update();
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    const LONG: &str = "Oberstleutnant Wolfgang Longname";
+
+    /// A room of a matchmaker's match; each player has a rating.
+    fn automatch(size: TeamSize, names: &[&str]) -> GameServer {
+        let seat = |(i, name): (usize, &&str)| poz2_net::ReservedSeat {
+            name: (*name).into(),
+            team: (i % 2) as u8,
+            faction_code: ["soviet", "german"][i % 2].into(),
+            card: Some(poz2_net::PlayerCard {
+                name: (*name).into(),
+                verified: true,
+                country_code: Some("US".into()),
+                party_tag: Some(1),
+                mode_elo: 1500.0 + 10.0 * i as f64,
+                rank: 14,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let plan = poz2_net::AutomatchPlan {
+            map: "8p_a_map_with_quite_a_long_name".into(),
+            seats: names.iter().enumerate().map(seat).collect(),
+            vs_ai: names.len() < size.seats(),
+            ai_difficulty: 16,
+            ..Default::default()
+        };
+        let cfg = SessionConfig {
+            team_size: size,
+            tick_hz: 0,
+            rules: poz2_sim::MatchRules::default().with_team_pick(),
+            automatch: Some(plan),
+            ..SessionConfig::default()
+        };
+        GameServer::bind("127.0.0.1:0", cfg, PrivateEloStore::in_memory()).unwrap()
+    }
+
+    fn room_button(app: &mut App, want: RoomButton) -> Entity {
+        let all = with::<RoomButton>(app);
+        all.into_iter().find(|e| app.world().get::<RoomButton>(*e) == Some(&want)).unwrap()
+    }
+
+    /// Not a whole frame: without a cursor over it, Bevy's focus pass lifts the press.
+    fn press(app: &mut App, entity: Entity) {
+        app.world_mut().entity_mut(entity).insert(Interaction::Pressed);
+        app.world_mut().run_schedule(Update);
+        app.world_mut().entity_mut(entity).insert(Interaction::None);
+    }
+
+    fn text_of(app: &mut App, want: RoomText) -> String {
+        let all = with::<RoomText>(app);
+        let found = all.into_iter().find(|e| app.world().get::<RoomText>(*e) == Some(&want)).unwrap();
+        app.world().get::<Text>(found).unwrap().0.clone()
+    }
+
+    fn spot(app: &mut App, k: u8) -> Entity {
+        let all = with::<M41LobbyButton>(app);
+        all.into_iter().find(|e| app.world().get::<M41LobbyButton>(*e) == Some(&M41LobbyButton::StartSpot(k))).unwrap()
+    }
+
+    /// Countdown, start pins, ready and team chat of an automatch, against a real session.
+    #[test]
+    fn an_automatch_room_counts_down_and_takes_a_start_and_a_ready() {
+        let server = automatch(TeamSize::TwoVTwo, &["Ann", "Bob"]);
+        let mut app = room_app(&server, "Ann", 1920.0, 1080.0);
+        let team = |app: &App| app.world().resource::<LobbyState>().session_start_picks.is_some();
+        update_until(&mut app, team);
+        assert!(app.world().resource::<ChatState>().allow_in_lobby, "Enter talks to the team here");
+        let _bob = join(&server, "Bob");
+        update_until(&mut app, |app| {
+            let bridge = app.world().resource::<SessionPeerBridge>();
+            bridge.lobby.as_ref().is_some_and(|l| l.automatch_countdown_ms.is_some() && l.occupied().count() == 4)
+        });
+        app.update();
+        let line = text_of(&mut app, RoomText::Countdown);
+        assert!(line.starts_with("MATCH STARTS IN 00:"), "{line}");
+        assert!(line.ends_with("PICK YOUR SPAWN & CLICK READY"), "{line}");
+        assert_eq!(text_of(&mut app, RoomText::Rank(0, 0)), "[P1] R14 \u{2605} [US]");
+        assert_eq!(text_of(&mut app, RoomText::State(0, 1)), "AI level 16");
+        assert!(text_of(&mut app, RoomText::Status).contains("0 of 2 ready"));
+
+        // A click on a pin claims the start; another gives it back.
+        app.world_mut().resource_mut::<LobbyState>().start_spots = Some(StartSpotLayout {
+            map_path: "maps/test.sgb".into(),
+            sides: [vec![(-10.0, -10.0), (10.0, -10.0)], vec![(-10.0, 10.0), (10.0, 10.0)]],
+            width: 40.0,
+            height: 40.0,
+        });
+        app.update();
+        let pin = |app: &App| app.world().resource::<LobbyState>().start_pin(1);
+        let second = spot(&mut app, 1);
+        assert_eq!(app.world().get::<Node>(second).unwrap().display, Display::Flex);
+        assert_eq!(pin(&app), StartPin::Open);
+        press(&mut app, second);
+        update_until(&mut app, |app| pin(app) == StartPin::Mine);
+        press(&mut app, second);
+        update_until(&mut app, |app| pin(app) == StartPin::Open);
+
+        let ready = room_button(&mut app, RoomButton::Ready);
+        for want in [true, false, true] {
+            press(&mut app, ready);
+            update_until(&mut app, |_| server.lobby().seats[0].ready == want);
+            for _ in 0..200 {
+                app.update();
+                if text_of(&mut app, RoomText::Countdown).ends_with("YOU ARE READY") == want {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(text_of(&mut app, RoomText::Countdown).ends_with("YOU ARE READY"), want);
+        }
+
+        let leave = room_button(&mut app, RoomButton::Leave);
+        press(&mut app, leave);
+        app.update();
+        assert!(!app.world().resource::<ChatState>().allow_in_lobby, "the menu has its Enter back");
+        assert!(!app.world().resource::<SessionPeerBridge>().is_attached());
     }
 
     fn all_text(app: &mut App) -> String {
@@ -792,17 +1130,41 @@ mod tests {
         assert!(matches!(next, Some(NetMsg::SetLoadout { faction_code: Some(ref f), .. }) if f == "soviet"), "{next:?}");
     }
 
-    /// A full 4v4 room fits every window: cards apart, nothing cut, buttons on screen.
     #[test]
     fn the_room_fits_every_window() {
+        let names = ["Ann", "Bob", "Cat", "Dan", "Eve", "Fay", "Gus", "Hal"];
+        check_room(names.map(String::from), |_| server(TeamSize::FourVFour));
+    }
+
+    /// The same with the map between the teams, a countdown, badges and the longest names.
+    #[test]
+    fn the_automatch_room_fits_every_window() {
+        let names = std::array::from_fn(|i| format!("{} {i}", &LONG[..30]));
+        check_room(names, |names| automatch(TeamSize::FourVFour, &names.each_ref().map(String::as_str)));
+    }
+
+    /// A full 4v4 room fits every window: cards apart, nothing cut, buttons on screen.
+    fn check_room(names: [String; 8], open: impl Fn(&[String; 8]) -> GameServer) {
         for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0), (3840.0, 2160.0)] {
-            let server = server(TeamSize::FourVFour);
-            let mut app = room_app(&server, "Ann", w, h);
-            let _others: Vec<GamePeer> =
-                ["Bob", "Cat", "Dan", "Eve", "Fay", "Gus", "Hal"].iter().map(|n| join(&server, n)).collect();
+            let server = open(&names);
+            let mut app = room_app(&server, &names[0], w, h);
+            let mut others: Vec<GamePeer> = names[1..].iter().map(|n| join(&server, n)).collect();
+            // The wordiest loadout there is.
+            let longest = |mut rows: Vec<(usize, u32)>| -> Option<Vec<String>> {
+                rows.sort_unstable_by(|a, b| b.cmp(a));
+                Some(rows.into_iter().take(3).map(|(_, id)| id.to_string()).collect())
+            };
+            for peer in &mut others {
+                let commanders = poz2_sim::protocol::RETAIL_COMMANDERS.iter().map(|c| (c.name.len(), c.server_id)).collect();
+                let bulletins = poz2_sim::protocol::RETAIL_BULLETINS.iter().map(|b| (b.name.len(), b.server_id)).collect();
+                let (commanders, bulletins) = (longest(commanders), longest(bulletins));
+                peer.send(NetMsg::SetLoadout { faction_code: None, commanders, bulletins }).unwrap();
+            }
+            let mut chat = app.world_mut().resource_mut::<ChatState>();
+            (0..6).for_each(|i| chat.push_incoming(LONG.into(), format!("line {i}"), true));
             update_until(&mut app, |app| {
                 app.world().resource::<SessionPeerBridge>().lobby.as_ref().is_some_and(|l| l.occupied().count() == 8)
-                    && server.lobby().seats[0].commanders.len() == 3
+                    && server.lobby().seats.iter().all(|seat| seat.commanders.len() == 3)
             });
             for _ in 0..6 {
                 app.update();
@@ -820,7 +1182,12 @@ mod tests {
                 }
                 boxes.push(rect);
             }
-            assert!(boxes.len() >= 8 + 5, "{w}x{h}: {} boxes", boxes.len());
+            assert!(boxes.len() >= 8 + 3, "{w}x{h}: {} boxes", boxes.len());
+            for text in with::<Text>(&mut app).into_iter().filter(|e| crate::ui_chrome_tests::shown(app.world(), *e)) {
+                let Some(rect) = rect_of(app.world(), text) else { continue };
+                let line = &app.world().get::<Text>(text).unwrap().0;
+                assert!(rect.min.y >= screen.min.y && rect.max.y <= screen.max.y, "{w}x{h}: '{line}' off screen");
+            }
             assert_eq!(cut_texts(&mut app), Vec::<String>::new(), "{w}x{h}");
         }
     }

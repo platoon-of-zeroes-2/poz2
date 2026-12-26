@@ -1,4 +1,5 @@
-//! HTTP side: the pages, the public report API, attachment serving and the leaderboards.
+//! HTTP side: the pages, the public report API, attachment serving, the leaderboards and the
+//! Steam sign-in that links a player key.
 //!
 //! Public endpoints only read reports or add one. There is deliberately no endpoint that
 //! changes or deletes a report: triage happens through the CLI on the host.
@@ -21,8 +22,10 @@ use axum::routing::{any, get};
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::identity::{self, KeyTaken, Linked, SignIn, clean_name};
 use crate::ladder::{self, Ladder, Mode};
 use crate::ratelimit::{Limits, RateLimiter, Refusal};
+use crate::steam::{self, Pairs, Pending, PendingSignIns, RelicClient, STATE_TTL, SteamVerifier};
 use crate::store::{NewFile, NewReport, Status, Store};
 use crate::update::{self, Platform, UpdateConfig};
 use crate::validate::{
@@ -36,11 +39,14 @@ const APP_CSS: &str = include_str!("assets/app.css");
 const APP_JS: &str = include_str!("assets/app.js");
 const LADDER_HTML: &str = include_str!("assets/ladder.html");
 const LADDER_JS: &str = include_str!("assets/ladder.js");
+const LINK_HTML: &str = include_str!("assets/link.html");
+const LINK_ABOUT: &str = include_str!("assets/link_about.html");
 
 /// The navigation bar's links: path, text.
-const NAV: [(&str, &str); 4] = [
+const NAV: [(&str, &str); 5] = [
     ("/", "Home"),
     ("/ladder", "Ladder"),
+    ("/link", "Link Steam"),
     ("/bugs", "Report a Bug"),
     ("https://github.com/platoon-of-zeroes-2/poz2", "GitHub"),
 ];
@@ -58,6 +64,12 @@ const PAGE_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self';
 img-src 'self' blob: data:; connect-src 'self'; form-action 'self'; base-uri 'none'; \
 frame-ancestors 'none'";
 
+/// The site's address when neither `--public-url` nor the request names one.
+pub const DEFAULT_PUBLIC_URL: &str = "https://poz2.org";
+/// Holds the state token of the sign-in this browser started, so nobody can finish a sign-in
+/// that somebody else began.
+const LINK_COOKIE: &str = "poz2_link";
+
 /// Longest form field name, in bytes. Names come back in error messages.
 const MAX_FIELD_NAME: usize = 64;
 /// Largest text field, in bytes.
@@ -68,6 +80,8 @@ pub struct AppConfig {
     pub limits: Limits,
     /// How often one address may ask for leaderboards and matches.
     pub reading: Limits,
+    /// How often one address may start a Steam sign-in.
+    pub linking: Limits,
     /// Largest accepted request body (larger answers 413).
     pub max_body_bytes: usize,
     /// How long a report may take to arrive (longer answers 408), so a client that trickles
@@ -80,9 +94,26 @@ impl Default for AppConfig {
         AppConfig {
             limits: Limits::default(),
             reading: Limits::reading(),
+            linking: Limits::linking(),
             max_body_bytes: 20 * 1024 * 1024,
             body_timeout: Duration::from_secs(120),
         }
+    }
+}
+
+/// How `/link` reaches the outside world.
+#[derive(Clone)]
+pub struct LinkConfig {
+    /// The site's address (see [`parse_public_url`]). Without one, the request's `Host` counts.
+    pub public_url: Option<String>,
+    pub steam: Arc<dyn SteamVerifier>,
+    pub relic: Arc<dyn RelicClient>,
+}
+
+impl Default for LinkConfig {
+    /// The real Steam and Relic services.
+    fn default() -> Self {
+        LinkConfig { public_url: None, steam: Arc::new(steam::Online), relic: Arc::new(steam::Online) }
     }
 }
 
@@ -97,6 +128,9 @@ struct AppState {
     /// Optional folder holding `gallery.json` and public gameplay screenshots served at `/media/*`.
     media_dir: Option<PathBuf>,
     readers: Mutex<RateLimiter>,
+    links: LinkConfig,
+    linkers: Mutex<RateLimiter>,
+    sign_ins: PendingSignIns,
 }
 
 #[derive(Deserialize)]
@@ -132,6 +166,19 @@ pub fn site_with_media(
     ladder: Option<Ladder>,
     media_dir: Option<PathBuf>,
 ) -> Router {
+    site_with_links(store, cfg, updates, ladder, media_dir, LinkConfig::default())
+}
+
+/// The whole site, with a say in how Steam sign-ins are checked. Linking needs the ladder's
+/// folder, so without a ladder its routes answer 404.
+pub fn site_with_links(
+    store: Store,
+    cfg: AppConfig,
+    updates: Option<UpdateConfig>,
+    ladder: Option<Ladder>,
+    media_dir: Option<PathBuf>,
+    links: LinkConfig,
+) -> Router {
     let state = Arc::new(AppState {
         store: Arc::new(store),
         limiter: Mutex::new(RateLimiter::new(cfg.limits)),
@@ -140,6 +187,9 @@ pub fn site_with_media(
         ladder: ladder.map(Arc::new),
         media_dir,
         readers: Mutex::new(RateLimiter::new(cfg.reading)),
+        links,
+        linkers: Mutex::new(RateLimiter::new(cfg.linking)),
+        sign_ins: PendingSignIns::default(),
     });
     Router::new()
         .route("/", get(home))
@@ -165,6 +215,11 @@ pub fn site_with_media(
         .route("/api/ladder", get(ladder_board))
         .route("/api/ladder/player", get(ladder_player))
         .route("/api/matches", get(ladder_matches))
+        .route("/link", get(link_page))
+        .route("/auth/steam", get(steam_start))
+        .route("/auth/steam/callback", get(steam_callback))
+        .route("/api/identity/status", get(identity_status))
+        .route("/download/{platform}", get(public_download))
         // `any`, not `get`: a POST must answer the same 404 as an unknown path, not 405.
         .route("/api/update/manifest", any(update_manifest))
         .route("/api/update/signature", any(update_signature))
@@ -183,6 +238,7 @@ pub async fn serve(
     updates: Option<UpdateConfig>,
     ladder: Option<Ladder>,
     media_dir: Option<PathBuf>,
+    links: LinkConfig,
 ) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(bind).await?;
     eprintln!(
@@ -199,9 +255,12 @@ pub async fn serve(
     if let Some(m) = &media_dir {
         eprintln!("poz2-web: gallery media enabled from {}", m.display());
     }
+    if ladder.is_some() && !steam::tls_cpu_supported() {
+        eprintln!("poz2-web: warning: this CPU lacks the AES/AVX2 features HTTPS needs; Steam sign-ins will fail");
+    }
     axum::serve(
         listener,
-        site_with_media(store, cfg, updates, ladder, media_dir)
+        site_with_links(store, cfg, updates, ladder, media_dir, links)
             .into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown_signal())
@@ -340,6 +399,45 @@ async fn update_download(
         HeaderValue::from_static("attachment"),
     );
     update::no_store(&mut res);
+    res
+}
+
+/// Public direct binary download (`/download/windows` or `/download/linux`) so players can
+/// grab the latest signed client straight from the homepage without navigating GitHub.
+async fn public_download(State(st): State<Shared>, uri: Uri) -> Response {
+    let Some(cfg) = st.updates.clone() else {
+        return not_found();
+    };
+    let Some(platform) = uri
+        .path()
+        .strip_prefix("/download/")
+        .and_then(Platform::parse)
+    else {
+        return not_found();
+    };
+    let (file, len, filename) = match blocking(move || update::open_public_release(&cfg, platform)).await {
+        Ok(Some(v)) => v,
+        Ok(None) => return not_found(),
+        Err(res) => return res,
+    };
+    let mut res = Response::new(update::stream_file(file, len));
+    let h = res.headers_mut();
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    if let Ok(disp) = HeaderValue::from_str(&format!("attachment; filename=\"{filename}\"")) {
+        h.insert(header::CONTENT_DISPOSITION, disp);
+    }
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=300"),
+    );
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
     res
 }
 
@@ -484,14 +582,75 @@ async fn media_file(State(st): State<Shared>, Path(filename): Path<String>) -> R
     }
 }
 
+fn format_mb(bytes: u64) -> String {
+    let mb = bytes as f64 / (1024.0 * 1024.0);
+    if mb >= 1.0 {
+        format!("{mb:.1} MB")
+    } else {
+        format!("{} KB", (bytes / 1024).max(1))
+    }
+}
+
+fn render_downloads(release: Option<&update::LiveRelease>) -> String {
+    let mut out = String::new();
+    let has_direct = release.is_some_and(|r| r.windows.is_some() || r.linux.is_some());
+    if let Some(rel) = release.filter(|_| has_direct) {
+        if let Some(win) = &rel.windows {
+            out.push_str(&format!(
+                "      <a class=\"btn btn-brass\" href=\"/download/windows\">Download for Windows (.exe &middot; {})</a>\n",
+                format_mb(win.size)
+            ));
+        }
+        if let Some(lin) = &rel.linux {
+            out.push_str(&format!(
+                "      <a class=\"btn btn-brass-alt\" href=\"/download/linux\">Download for Linux ({})</a>\n",
+                format_mb(lin.size)
+            ));
+        }
+    } else {
+        out.push_str(
+            "      <a class=\"btn btn-brass\" href=\"https://github.com/platoon-of-zeroes-2/poz2/releases/latest\" rel=\"noopener noreferrer\">Download Latest Release</a>\n",
+        );
+    }
+    out.push_str("      <a class=\"btn btn-steel\" href=\"/ladder\">Live Ladder</a>\n");
+    out.push_str("      <a class=\"btn btn-steel\" href=\"https://github.com/platoon-of-zeroes-2/poz2\" rel=\"noopener noreferrer\">View Source on GitHub</a>");
+    out
+}
+
+fn render_checksums(release: Option<&update::LiveRelease>) -> String {
+    let Some(rel) = release else {
+        return String::new();
+    };
+    let mut rows = String::new();
+    if let Some(sha) = rel.windows.as_ref().and_then(|w| w.sha256.as_deref()) {
+        rows.push_str(&format!(
+            "      <li><strong>Windows (.exe):</strong> <code>{}</code></li>\n",
+            escape_html(sha)
+        ));
+    }
+    if let Some(sha) = rel.linux.as_ref().and_then(|l| l.sha256.as_deref()) {
+        rows.push_str(&format!(
+            "      <li><strong>Linux:</strong> <code>{}</code></li>\n",
+            escape_html(sha)
+        ));
+    }
+    if rows.is_empty() {
+        return String::new();
+    }
+    format!(
+        "    <details class=\"checksums\">\n      <summary>Verify download SHA-256 checksums (v{})</summary>\n      <ul>\n{rows}      </ul>\n    </details>",
+        escape_html(&rel.version)
+    )
+}
+
 /// The homepage, with the version of the client release this server hands out, if any.
 async fn home(State(st): State<Shared>, uri: Uri) -> Response {
     static HOME: LazyLock<String> = LazyLock::new(|| with_frame(HOME_HTML, "/"));
     if let Some(form) = report_link(uri.query()) {
         return Redirect::to(&form).into_response();
     }
-    let version = match st.updates.clone() {
-        Some(cfg) => tokio::task::spawn_blocking(move || update::live_version(&cfg)).await.ok().flatten(),
+    let release = match st.updates.clone() {
+        Some(cfg) => tokio::task::spawn_blocking(move || update::live_release(&cfg)).await.ok().flatten(),
         None => None,
     };
     let gallery = match st.media_dir.clone() {
@@ -501,11 +660,16 @@ async fn home(State(st): State<Shared>, uri: Uri) -> Response {
             .unwrap_or_default(),
         None => String::new(),
     };
-    let badge = version
-        .map(|v| format!(r#"<span class="version">Latest: v{}</span>"#, escape_html(&v)))
+    let badge = release
+        .as_ref()
+        .map(|r| format!(r#"<span class="version">Latest: v{}</span>"#, escape_html(&r.version)))
         .unwrap_or_default();
+    let downloads = render_downloads(release.as_ref());
+    let checksums = render_checksums(release.as_ref());
     page(
         HOME.replace("<!--version-->", &badge)
+            .replace("<!--downloads-->", &downloads)
+            .replace("<!--checksums-->", &checksums)
             .replace("<!--gallery-->", &gallery),
     )
 }
@@ -605,6 +769,314 @@ async fn ladder_matches(State(st): State<Shared>, headers: HeaderMap, peer: Peer
         let name = q.name.filter(|n| !n.trim().is_empty());
         let matches = blocking(move || ladder.matches(name.as_deref(), mode, limit)).await?;
         Ok(json_no_store(json!({ "matches": matches })))
+    };
+    answer.await.unwrap_or_else(|res: Response| res)
+}
+
+/// `text` as a site address: `http://` or `https://`, a host and maybe a port, nothing more.
+pub fn parse_public_url(text: &str) -> Result<String, String> {
+    let url = text.trim().trim_end_matches('/');
+    let host = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"));
+    if host.is_some_and(valid_host) { Ok(url.to_string()) } else { Err("give an address like https://poz2.org".into()) }
+}
+
+fn valid_host(host: &str) -> bool {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']');
+    !host.is_empty() && host.len() <= 255 && host.bytes().all(plain)
+}
+
+/// The site's address as the visitor knows it, without a trailing slash.
+fn public_origin(st: &AppState, headers: &HeaderMap) -> String {
+    if let Some(url) = &st.links.public_url {
+        return url.clone();
+    }
+    let text = |name: HeaderName| headers.get(name).and_then(|v| v.to_str().ok());
+    let Some(host) = text(header::HOST).filter(|h| valid_host(h)) else {
+        return DEFAULT_PUBLIC_URL.into();
+    };
+    let local = ["localhost", "127.0.0.1", "[::1]"].iter().any(|l| {
+        host.strip_prefix(l).is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
+    });
+    let scheme = match text(HeaderName::from_static("x-forwarded-proto")) {
+        Some("http") => "http",
+        None if local => "http",
+        _ => "https",
+    };
+    format!("{scheme}://{host}")
+}
+
+fn query_pairs(uri: &Uri) -> Pairs {
+    Query::<Pairs>::try_from_uri(uri).map(|q| q.0).unwrap_or_default()
+}
+
+/// A page of the linking flow. They hold one visitor's details, so nothing keeps them.
+fn link_shell(status: StatusCode, panel: &str) -> Response {
+    static LINK: LazyLock<String> = LazyLock::new(|| with_frame(LINK_HTML, "/link"));
+    let mut res = page(LINK.replace("<!--panel-->", panel));
+    *res.status_mut() = status;
+    res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
+}
+
+/// Why a sign-in did not work, and the way back to the start.
+fn link_problem(status: StatusCode, message: &str) -> Response {
+    link_shell(
+        status,
+        &format!(
+            r#"  <div class="page-head"><h1>Steam not linked</h1></div>
+  <section class="plate" aria-labelledby="problem-title">
+    <h2 class="plate-title" id="problem-title"><span>What happened</span></h2>
+    <p class="form-error" role="alert">{}</p>
+    <div class="actions"><a class="btn btn-steel" href="/link">Start again</a></div>
+  </section>"#,
+            escape_html(message)
+        ),
+    )
+}
+
+/// `path` with the key and the name in its query.
+fn link_query(path: &str, pubkey: &str, name: Option<&str>) -> String {
+    let name = name.map(|n| format!("&name={}", steam::encode(n))).unwrap_or_default();
+    format!("{path}?pubkey={}{name}", steam::encode(pubkey))
+}
+
+/// Where a player arrives from the game with `?pubkey=...&name=...`, or pastes a key.
+///
+/// The way to Steam is a plain link, not a form: browsers hold a form's redirects to
+/// `form-action 'self'` and would block the step to Steam.
+async fn link_page(State(st): State<Shared>, uri: Uri) -> Response {
+    if st.ladder.is_none() {
+        return not_found();
+    }
+    let query = query_pairs(&uri);
+    let typed: String = steam::single(&query, "pubkey").unwrap_or("").trim().chars().take(128).collect();
+    let pubkey = typed.to_ascii_lowercase();
+    let name = steam::single(&query, "name").and_then(clean_name);
+    let shown_name = escape_html(name.as_deref().unwrap_or(""));
+
+    let id = if identity::valid_pubkey(&pubkey) { identity::player_id(&pubkey) } else { None };
+    let mut panel = String::from("  <div class=\"page-head\"><h1>Link your Steam account</h1></div>\n");
+    if let Some(id) = &id {
+        let name_row = if name.is_some() { format!("<dt>Display name</dt><dd>{shown_name}</dd>") } else { String::new() };
+        panel.push_str(&format!(
+            r#"  <section class="plate" aria-labelledby="key-title">
+    <h2 class="plate-title" id="key-title"><span>Your player key</span></h2>
+    <dl class="facts">{name_row}<dt>Player ID</dt><dd><code>{id}</code></dd></dl>
+    <p class="link-warning"><strong>Only continue if this Player ID is the one your own game shows.</strong> Signing in ties your Steam account to this key and switches off any key you linked before. If somebody sent you this link, close the page.</p>
+    <div class="actions"><a class="btn btn-brass" href="{}">Sign in through Steam</a></div>
+  </section>
+"#,
+            escape_html(&link_query("/auth/steam", &pubkey, name.as_deref()))
+        ));
+    }
+    let problem = if id.is_none() && !typed.is_empty() {
+        "    <p class=\"form-error\" role=\"alert\">That is not a player key. It has 64 characters: digits and the letters a to f.</p>\n"
+    } else {
+        ""
+    };
+    let (title, button) = match id {
+        Some(_) => ("Use another key or name", "Change"),
+        None => ("Your player key", "Continue"),
+    };
+    let style = if id.is_some() { "btn-steel" } else { "btn-brass" };
+    panel.push_str(&format!(
+        r#"  <section class="plate" aria-labelledby="form-title">
+    <h2 class="plate-title" id="form-title"><span>{title}</span></h2>
+    <p class="lede">The game opens this page with both filled in. You can also paste your public key here.</p>
+{problem}    <form action="/link" method="get">
+      <div class="grid">
+        <label class="field wide"><span class="label">Public key</span><input name="pubkey" value="{}" maxlength="80" required autocomplete="off" spellcheck="false"></label>
+        <label class="field wide"><span class="label">Display name <em>(optional)</em></span><input name="name" value="{shown_name}" maxlength="32" autocomplete="off"></label>
+      </div>
+      <div class="actions"><button class="btn {style}" type="submit">{button}</button></div>
+    </form>
+  </section>
+"#,
+        escape_html(&typed)
+    ));
+    panel.push_str(LINK_ABOUT);
+    let status = if problem.is_empty() { StatusCode::OK } else { StatusCode::BAD_REQUEST };
+    link_shell(status, &panel)
+}
+
+/// Send the visitor to Steam to sign in.
+async fn steam_start(State(st): State<Shared>, headers: HeaderMap, peer: Peer, uri: Uri) -> Response {
+    if st.ladder.is_none() {
+        return not_found();
+    }
+    let query = query_pairs(&uri);
+    let Some(pubkey) = steam::single(&query, "pubkey").filter(|k| identity::valid_pubkey(k)) else {
+        return link_problem(StatusCode::BAD_REQUEST, "The player key is missing or is not 64 lower-case hex characters.");
+    };
+    let name = steam::single(&query, "name").and_then(clean_name);
+    // Only our own page leads straight on. A link from anywhere else shows that page first, or
+    // one click on a stranger's link would hand the visitor's identity to the stranger's key.
+    if headers.get("sec-fetch-site").is_some_and(|site| site != "same-origin") {
+        return Redirect::to(&link_query("/link", pubkey, name.as_deref())).into_response();
+    }
+    let now = Instant::now();
+    let ip = client_ip(&headers, peer.map(|p| p.0.0));
+    if let Err(r) = st.linkers.lock().unwrap_or_else(|e| e.into_inner()).attempt(ip, now) {
+        let mut res = link_problem(StatusCode::TOO_MANY_REQUESTS, "Too many sign-ins from your address. Try again in a few minutes.");
+        res.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(r.retry_after_secs()));
+        return res;
+    }
+    let origin = public_origin(&st, &headers);
+    let state = match steam::new_state() {
+        Ok(state) => state,
+        Err(e) => return link_failure(e),
+    };
+    let return_to = steam::return_to(&origin, &state);
+    let to = steam::sign_in_url(&origin, &return_to);
+    let pending = Pending { pubkey_hex: pubkey.to_string(), name, return_to };
+    if !st.sign_ins.insert(state.clone(), pending, now) {
+        return link_problem(StatusCode::SERVICE_UNAVAILABLE, "Too many people are signing in right now. Try again in a few minutes.");
+    }
+    let secure = if origin.starts_with("https://") { "; Secure" } else { "" };
+    let cookie = format!(
+        "{LINK_COOKIE}={state}; Path=/auth/steam; Max-Age={}; HttpOnly; SameSite=Lax{secure}",
+        STATE_TTL.as_secs()
+    );
+    let no_store = (header::CACHE_CONTROL, "no-store".to_string());
+    ([(header::SET_COOKIE, cookie), no_store], Redirect::to(&to)).into_response()
+}
+
+fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let all = headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok());
+    all.flat_map(|v| v.split(';')).find_map(|pair| pair.trim().strip_prefix(name)?.strip_prefix('='))
+}
+
+fn link_failure(e: impl std::fmt::Display) -> Response {
+    eprintln!("poz2-web: linking failed: {e}");
+    link_problem(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong on our side. Your identity was not changed.")
+}
+
+/// How asking Steam about a sign-in, and recording it, came out.
+enum SignInOutcome {
+    Linked(Box<Linked>),
+    KeyTaken,
+    Refused,
+    SteamDown(String),
+}
+
+/// Back from Steam: check the sign-in and link the key.
+async fn steam_callback(State(st): State<Shared>, headers: HeaderMap, uri: Uri) -> Response {
+    let Some(ladder) = st.ladder.clone() else {
+        return not_found();
+    };
+    let query = query_pairs(&uri);
+    let state = steam::single(&query, "state").unwrap_or("");
+    let Some(pending) = st.sign_ins.take(state, Instant::now()) else {
+        return link_problem(StatusCode::BAD_REQUEST, "This sign-in has expired or was already used.");
+    };
+    if cookie(&headers, LINK_COOKIE) != Some(state) {
+        return link_problem(
+            StatusCode::BAD_REQUEST,
+            "This sign-in was not started in this browser, or a newer one replaced it. Cookies must be allowed for the few minutes it takes.",
+        );
+    }
+    if steam::single(&query, "openid.mode") == Some("cancel") {
+        return link_problem(StatusCode::BAD_REQUEST, "The Steam sign-in was cancelled.");
+    }
+    let Some(steam_id) = steam::claimed_steam_id(&query, &pending.return_to) else {
+        return link_problem(StatusCode::BAD_REQUEST, "Steam's answer was incomplete or not meant for this sign-in.");
+    };
+    let links = st.links.clone();
+    let done = tokio::task::spawn_blocking(move || -> std::io::Result<SignInOutcome> {
+        match links.steam.check_authentication(&steam::check_request(&query)) {
+            Ok(true) => {}
+            Ok(false) => return Ok(SignInOutcome::Refused),
+            Err(e) => return Ok(SignInOutcome::SteamDown(e)),
+        }
+        let standings = links.relic.standings(&steam_id).unwrap_or_else(|e| {
+            eprintln!("poz2-web: linking without CoH2 standings: {e}");
+            None
+        });
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let sign_in = SignIn {
+            pubkey_hex: &pending.pubkey_hex,
+            name: pending.name.as_deref(),
+            steam_id: &steam_id,
+            standings: standings.as_ref(),
+            now_epoch_secs: now,
+        };
+        Ok(match ladder.identities().link(&sign_in)? {
+            Ok(linked) => SignInOutcome::Linked(Box::new(linked)),
+            Err(KeyTaken) => SignInOutcome::KeyTaken,
+        })
+    });
+    match done.await {
+        Ok(Ok(SignInOutcome::Linked(linked))) => link_shell(StatusCode::OK, &linked_panel(&linked)),
+        Ok(Ok(SignInOutcome::KeyTaken)) => link_problem(
+            StatusCode::CONFLICT,
+            "This player key already belongs to another Steam account. Sign in with that account, or make a new key in the game.",
+        ),
+        Ok(Ok(SignInOutcome::Refused)) => link_problem(StatusCode::FORBIDDEN, "Steam did not confirm this sign-in."),
+        Ok(Ok(SignInOutcome::SteamDown(e))) => {
+            eprintln!("poz2-web: Steam could not be asked: {e}");
+            link_problem(StatusCode::BAD_GATEWAY, "Steam did not answer. Try again in a few minutes.")
+        }
+        Ok(Err(e)) => link_failure(e),
+        Err(e) => link_failure(e),
+    }
+}
+
+/// The confirmation.
+fn linked_panel(linked: &Linked) -> String {
+    let who = &linked.identity;
+    let title = if linked.recovered { "Identity recovered to your new key!" } else { "Steam account linked" };
+    let mut notes = String::new();
+    if linked.recovered {
+        notes.push_str("    <p>Your name and CoH2 rank have moved to this key. The key you used before no longer works.</p>\n");
+    }
+    if let Some(name) = &linked.refused_name {
+        notes.push_str(&format!(
+            "    <p class=\"link-warning\">The name <strong>{}</strong> belongs to another player, so you are <strong>{}</strong> for now. To choose another name, change it in the game and link again.</p>\n",
+            escape_html(name),
+            escape_html(&who.display_name)
+        ));
+    }
+    let rank = match who.coh2_imported_rank {
+        Some(rank) => format!("Rank {rank}{}", who.coh2_imported_elo.map(|elo| format!(" (starting Elo {elo:.0})")).unwrap_or_default()),
+        None => "No ranking found".into(),
+    };
+    format!(
+        r#"  <div class="page-head"><h1>{title}</h1></div>
+  <section class="plate" aria-labelledby="linked-title">
+    <h2 class="plate-title" id="linked-title"><span>Verified player</span></h2>
+{notes}    <dl class="facts"><dt>Display name</dt><dd>{}</dd><dt>Verified Player ID</dt><dd><code>{}</code></dd><dt>Steam name</dt><dd>{}</dd><dt>Imported CoH2 rank</dt><dd>{rank}</dd></dl>
+    <p>You can close this page and go straight back to the game.</p>
+    <div class="actions"><a class="btn btn-steel" href="/ladder">Live Ladder</a></div>
+  </section>"#,
+        escape_html(&who.display_name),
+        escape_html(&who.player_id),
+        escape_html(who.steam_name.as_deref().unwrap_or("Not available right now")),
+    )
+}
+
+/// What anyone may know about a key: never the Steam ID.
+async fn identity_status(State(st): State<Shared>, headers: HeaderMap, peer: Peer, uri: Uri) -> Response {
+    let answer = async {
+        let ladder = reading(&st, &headers, peer.map(|p| p.0.0))?;
+        let query = query_pairs(&uri);
+        let Some(pubkey) = steam::single(&query, "pubkey").filter(|k| identity::valid_pubkey(k)) else {
+            return Err(error(StatusCode::BAD_REQUEST, "pubkey is 64 lower-case hex characters"));
+        };
+        let all = blocking(move || ladder.identities().read()).await?;
+        let known = all.players.get(pubkey);
+        let active = known.filter(|p| !p.revoked);
+        let verified = active.is_some_and(|p| p.verified());
+        Ok(json_no_store(json!({
+            "linked": active.is_some(),
+            "verified": verified,
+            "revoked": known.is_some_and(|p| p.revoked),
+            "player_id": identity::player_id(pubkey),
+            "display_name": active.map(|p| &p.display_name),
+            "steam_linked": verified,
+            "steam_name": active.and_then(|p| p.steam_name.as_deref()),
+            "coh2_imported_rank": active.and_then(|p| p.coh2_imported_rank),
+            "coh2_imported_elo": active.and_then(|p| p.coh2_imported_elo),
+        })))
     };
     answer.await.unwrap_or_else(|res: Response| res)
 }

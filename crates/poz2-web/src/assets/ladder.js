@@ -60,6 +60,23 @@
     return b;
   }
 
+  // What is known about a player beyond the rating. Older servers send none of it.
+  function badges(row) {
+    var list = [];
+    function add(cls, text, title) {
+      var b = el("span", "tag " + cls, text);
+      b.title = title;
+      list.push(b);
+    }
+    if (row.verified) add("verified", "\u2713 Verified", "Linked to a Steam account");
+    if (row.country_code) add("country", row.country_code, "Country");
+    if (row.coh2_imported_rank) add("coh2-rank", "CoH2 rank " + row.coh2_imported_rank, "Rank on the Company of Heroes 2 ladder");
+    return list;
+  }
+  function globalElo(row) {
+    return row.global_elo == null ? "" : String(Math.round(row.global_elo));
+  }
+
   // ---- Leaderboard -------------------------------------------------------------
   function loadBoard() {
     var status = $("board-status");
@@ -71,12 +88,14 @@
         tr.appendChild(el("td", "num", row.position));
         var who = el("td", "who");
         who.appendChild(playerButton(row.name));
+        badges(row).forEach(function (b) { who.appendChild(b); });
         tr.appendChild(who);
         tr.appendChild(el("td", null, row.army));
         var rank = el("td");
         rank.appendChild(el("span", "rank", row.rank));
         tr.appendChild(rank);
         tr.appendChild(el("td", "num elo", row.elo));
+        tr.appendChild(el("td", "num", globalElo(row)));
         tr.appendChild(el("td", "num", row.wins + "\u2013" + row.losses));
         tr.appendChild(el("td", "num " + (row.streak > 0 ? "up" : row.streak < 0 ? "down" : ""), signed(row.streak)));
         body.appendChild(tr);
@@ -140,9 +159,16 @@
       return;
     }
     $("player-name").textContent = view.player;
+    clear($("player-badges"));
     latest("matches", load("/api/ladder/player", { name: view.player }), function (data) {
       var box = $("player-ratings");
       clear(box);
+      var about = $("player-badges");
+      clear(about);
+      if (data.ratings.length) {
+        badges(data.ratings[0]).forEach(function (b) { about.appendChild(b); });
+        if (globalElo(data.ratings[0])) about.appendChild(el("span", "elo", "Global Elo " + globalElo(data.ratings[0])));
+      }
       data.ratings.forEach(function (row) {
         var card = el("div", "card");
         var head = el("div", "card-head");

@@ -10,6 +10,14 @@
 //!   fresh port with an [`AutomatchPlan`] (preset map, reserved seats, auto start), and each
 //!   matched player is told [`DirectoryMsg::MatchFound`]. The players then join that session
 //!   with the ordinary [`crate::GamePeer`].
+//!   Matched players first meet in the session's room
+//!   ([`MatchmakerConfig::automatch_countdown_ms`]). Whoever leaves it calls the match off and
+//!   pays with Elo, never with waiting time; the others go back to the front of the queue
+//!   ([`DirectoryMsg::MatchAborted`]).
+//! - **Against the AI.** The same queue also puts players of one side together against the AI.
+//!   These matches are not rated, and leaving one costs nothing.
+//! - **Identity.** Every connection is sent a challenge. Who signs it with their key holds their
+//!   name ([`IdentityStore`]): nobody else can queue under it.
 //! - **Parties.** Friends find each other with a party code and queue as one ([`PartyBook`]).
 //!   Whoever disconnects leaves the party and takes it out of the queue.
 //! - **Ladder.** When an automatch session reports its result, the [`LadderStore`] in the
@@ -34,16 +42,23 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, anyhow};
 use poz2_sim::stats_hash::short_hash;
 
-use crate::automatch::{AutomatchConfig, AutomatchPairing, AutomatchQueue, PartyBook};
+use crate::automatch::{
+    AutomatchConfig, AutomatchPairing, AutomatchQueue, AutomatchRequest, PartyBook, QueuedPlayer, player_name,
+};
 use crate::directory::{DirectoryMsg, MatchKind, MatchListing, ServerInfo};
 use crate::elo::PrivateEloStore;
-use crate::ladder::{LadderChange, LadderKey, LadderStore, MatchHistory, MatchPlayer, MatchRecord};
+use crate::geoip::GeoIp;
+use crate::identity::{IdentityRecord, IdentityStore, PlayerIdentity, new_challenge, normalize_pubkey, verify_challenge};
+use crate::ladder::{
+    LADDER_FACTIONS, LadderChange, LadderKey, LadderStore, MatchHistory, MatchPlayer, MatchRecord, RatedPlayer,
+    faction_is_allied,
+};
 use crate::outbox::{CLOSE_GRACE, Outbox};
 use crate::protocol::{
     FrameBuf, MAX_STRANGER_FRAME_BYTES, NetMessage, from_payload, pump, to_payload, write_frame,
 };
 use crate::server::{GameServer, SessionWatch};
-use crate::session::{AutomatchPlan, ReservedSeat, ServerEvent, SessionConfig};
+use crate::session::{AUTOMATCH_COUNTDOWN_MS, AutomatchPlan, ReservedSeat, ServerEvent, SessionConfig};
 use crate::session_proto::{SeatStatus, SessionPhase};
 use crate::stats_check::{clean_hash, ranked_stats_refusal};
 
@@ -56,6 +71,15 @@ pub const MAX_HISTORY_ROWS: u32 = 50;
 /// A running automatch nobody is connected to is given up after this long.
 const ABANDONED_MS: u64 = 30_000;
 
+/// How long a called-off match stays open, so that its players still read why.
+const CALLED_OFF_MS: u64 = 1_000;
+
+/// How long somebody let down by a dodger may take to search again and still come first.
+const PRIORITY_KEPT_MS: u64 = 600_000;
+
+/// Proofs one connection may send.
+const MAX_AUTH_ATTEMPTS: u8 = 20;
+
 /// Matchmaker knobs.
 #[derive(Debug, Clone)]
 pub struct MatchmakerConfig {
@@ -63,7 +87,8 @@ pub struct MatchmakerConfig {
     pub server_name: String,
     /// Title of the server's custom lobby.
     pub custom_title: String,
-    /// Where `ladder.json` and `match_history.json` live; `None` keeps both in memory (tests).
+    /// Where `ladder.json`, `match_history.json` and `identities.json` live; `None` keeps them
+    /// in memory (tests).
     pub data_dir: Option<PathBuf>,
     /// Address automatch sessions bind (`"0.0.0.0"` on a server, `"127.0.0.1"` in tests).
     pub session_host: String,
@@ -74,6 +99,13 @@ pub struct MatchmakerConfig {
     pub automatch: AutomatchConfig,
     /// An automatch is called off when not every player joined within this.
     pub join_timeout_ms: u64,
+    /// How long matched players have in the room before the start
+    /// ([`AutomatchPlan::countdown_ms`]). `0` starts as soon as all are there, with the start
+    /// positions the rules give them.
+    pub automatch_countdown_ms: u64,
+    /// Tells the country of a player's address for their card. The address itself is neither
+    /// kept nor sent to anyone.
+    pub geoip: Option<Arc<GeoIp>>,
     /// The stats hash a player needs to search, alone or in a party
     /// ([`crate::ranked_stats_refusal`]); the sessions made for them ask for it again. `None`,
     /// the default, takes everybody and matches equal stats.
@@ -93,6 +125,8 @@ impl Default for MatchmakerConfig {
             session_template: SessionConfig::default(),
             automatch: AutomatchConfig::default(),
             join_timeout_ms: 60_000,
+            automatch_countdown_ms: AUTOMATCH_COUNTDOWN_MS,
+            geoip: None,
             expected_stats_hash: None,
             finished_linger_ms: 120_000,
         }
@@ -102,6 +136,17 @@ impl Default for MatchmakerConfig {
 /// Most connections at once.
 const MAX_CONNS: usize = 1024;
 
+/// One connected client.
+struct Visitor {
+    outbox: Outbox,
+    country: Option<String>,
+    /// The challenge that is open, good for one answer.
+    nonce: Option<String>,
+    attempts: u8,
+    /// The key this client proved.
+    pubkey: Option<String>,
+}
+
 struct LiveAutomatch {
     server: GameServer,
     pairing: AutomatchPairing,
@@ -109,6 +154,7 @@ struct LiveAutomatch {
     players: Vec<(String, u64)>,
     created_ms: u64,
     started: bool,
+    called_off_ms: Option<u64>,
     finished_ms: Option<u64>,
     /// Since when nobody has been connected to the running match.
     empty_since_ms: Option<u64>,
@@ -119,7 +165,12 @@ struct State {
     parties: PartyBook,
     ladder: LadderStore,
     history: MatchHistory,
-    conns: BTreeMap<u64, Outbox>,
+    identities: IdentityStore,
+    /// The latest trouble with `identities.json`, so that it is logged once.
+    identity_trouble: Option<String>,
+    /// Players (in lower case) whose next search comes first, and until when.
+    let_down: BTreeMap<String, u64>,
+    conns: BTreeMap<u64, Visitor>,
     next_conn: u64,
     custom: Vec<SessionWatch>,
     matches: Vec<LiveAutomatch>,
@@ -158,7 +209,72 @@ impl State {
         if let Some(c) = self.conns.get(&conn)
             && let Ok(payload) = to_payload(&NetMessage::Directory(msg))
         {
-            c.push(Arc::new(payload));
+            c.outbox.push(Arc::new(payload));
+        }
+    }
+
+    fn pubkey_of(&self, conn: u64) -> Option<String> {
+        self.conns.get(&conn)?.pubkey.clone()
+    }
+
+    /// Send `conn` a new challenge, unless it has used up its attempts.
+    fn challenge(&mut self, conn: u64) {
+        let Some(visitor) = self.conns.get_mut(&conn).filter(|v| v.attempts < MAX_AUTH_ATTEMPTS) else {
+            return;
+        };
+        match new_challenge() {
+            Ok(nonce_hex) => {
+                visitor.nonce = Some(nonce_hex.clone());
+                self.send(conn, DirectoryMsg::AuthChallenge { nonce_hex });
+            }
+            Err(err) => self.log.push(format!("no challenge for a player: {err:#}")),
+        }
+    }
+
+    /// Take in what `poz2-web` wrote to the book of players.
+    fn refresh_identities(&mut self) {
+        let trouble = self.identities.refresh().err().map(|err| format!("{err:#}"));
+        if let Some(why) = trouble.as_ref().filter(|_| trouble != self.identity_trouble) {
+            self.log.push(format!("player identities not reloaded: {why}"));
+        }
+        self.identity_trouble = trouble;
+    }
+
+    /// `Err` when `name` belongs to a verified player and `conn` is somebody else.
+    fn check_name(&mut self, conn: u64, name: &str) -> Result<(), String> {
+        self.refresh_identities();
+        self.identities.check_name(&player_name(name)?, self.pubkey_of(conn).as_deref())
+    }
+
+    /// The book's record of the player who queues as `name` with the key they proved.
+    fn identity(&self, name: &str, pubkey: Option<&str>) -> Option<&IdentityRecord> {
+        let owner = self.identities.owner_of(name)?;
+        pubkey.is_some_and(|key| key.eq_ignore_ascii_case(&owner.pubkey_hex)).then_some(owner)
+    }
+
+    /// Elo from the CoH2 standings `player` linked.
+    fn imported_elo(&self, player: &QueuedPlayer) -> Option<f64> {
+        self.identity(&player.name, player.pubkey_hex.as_deref())?.coh2_imported_elo
+    }
+
+    /// Put the key `conn` proved on its request, and rate it.
+    fn rate(&self, conn: u64, mut req: AutomatchRequest) -> (AutomatchRequest, f64) {
+        req.pubkey_hex = self.pubkey_of(conn);
+        let imported = self.identity(&req.name, req.pubkey_hex.as_deref()).and_then(|i| i.coh2_imported_elo);
+        let elo = self.ladder.seeded_elo(&LadderKey::new(&req.name, &req.faction, req.mode), imported);
+        (req, elo)
+    }
+
+    /// Whoever was let down lately and could not be put back at once comes first now.
+    fn use_priority(&mut self, conn: u64, name: &str, now: u64) {
+        if self.let_down.remove(&name.trim().to_lowercase()).is_some_and(|until| now < until) {
+            self.queue.prioritize(conn);
+        }
+    }
+
+    fn tell_queue_status(&self, conn: u64, now: u64) {
+        if let Some(status) = self.queue.status(conn, now) {
+            self.send(conn, DirectoryMsg::Queued(status));
         }
     }
 
@@ -208,9 +324,9 @@ impl MatchmakerServer {
         let listener = TcpListener::bind(addr).with_context(|| format!("bind matchmaker {addr}"))?;
         listener.set_nonblocking(true).context("matchmaker nonblocking")?;
         let local_addr = listener.local_addr().context("matchmaker address")?;
-        let (ladder, history) = match &cfg.data_dir {
-            Some(dir) => (LadderStore::load_in(dir)?, MatchHistory::load_in(dir)?),
-            None => (LadderStore::in_memory(), MatchHistory::in_memory()),
+        let (ladder, history, identities) = match &cfg.data_dir {
+            Some(dir) => (LadderStore::load_in(dir)?, MatchHistory::load_in(dir)?, IdentityStore::load_in(dir)?),
+            None => (LadderStore::in_memory(), MatchHistory::in_memory(), IdentityStore::in_memory()),
         };
         let seed = crate::session::entropy();
         let shared = Arc::new(Shared {
@@ -219,6 +335,9 @@ impl MatchmakerServer {
                 parties: PartyBook::new(crate::session::entropy()),
                 ladder,
                 history,
+                identities,
+                identity_trouble: None,
+                let_down: BTreeMap::new(),
                 conns: BTreeMap::new(),
                 next_conn: 0,
                 custom: Vec::new(),
@@ -262,6 +381,11 @@ impl MatchmakerServer {
         self.shared.lock().history.clone()
     }
 
+    /// A copy of the book of verified players.
+    pub fn identities(&self) -> IdentityStore {
+        self.shared.lock().identities.clone()
+    }
+
     /// Players waiting in all queues.
     pub fn queued(&self) -> usize {
         self.shared.lock().queue.len()
@@ -287,7 +411,7 @@ impl Drop for MatchmakerServer {
             (std::mem::take(&mut state.conns), std::mem::take(&mut state.matches))
         };
         for conn in conns.into_values() {
-            conn.kill();
+            conn.outbox.kill();
         }
         drop(matches);
         let threads = std::mem::take(&mut *self.shared.threads.lock().unwrap_or_else(|e| e.into_inner()));
@@ -323,8 +447,9 @@ fn listings(cfg: &MatchmakerConfig, state: &State) -> Vec<MatchListing> {
 fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
     while !shared.stop.load(Ordering::SeqCst) {
         match listener.accept() {
-            Ok((stream, _)) => {
-                if let Err(err) = attach(&shared, stream) {
+            Ok((stream, peer)) => {
+                let country = shared.cfg.geoip.as_ref().and_then(|geoip| geoip.country(peer.ip()));
+                if let Err(err) = attach(&shared, stream, country) {
                     shared.lock().log.push(format!("matchmaker accept failed: {err:#}"));
                 }
             }
@@ -333,7 +458,7 @@ fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
     }
 }
 
-fn attach(shared: &Arc<Shared>, stream: TcpStream) -> anyhow::Result<()> {
+fn attach(shared: &Arc<Shared>, stream: TcpStream, country: Option<String>) -> anyhow::Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_nodelay(true)?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
@@ -348,7 +473,8 @@ fn attach(shared: &Arc<Shared>, stream: TcpStream) -> anyhow::Result<()> {
         }
         state.next_conn += 1;
         let conn = state.next_conn;
-        state.conns.insert(conn, outbox);
+        state.conns.insert(conn, Visitor { outbox, country, nonce: None, attempts: 0, pubkey: None });
+        state.challenge(conn);
         conn
     };
     let read_shared = Arc::clone(shared);
@@ -356,9 +482,9 @@ fn attach(shared: &Arc<Shared>, stream: TcpStream) -> anyhow::Result<()> {
         .spawn(format!("poz2-mm-write-{conn}"), move || writer.run())
         .and_then(|()| shared.spawn(format!("poz2-mm-read-{conn}"), move || read_loop(read_shared, conn, reader)));
     if spawned.is_err()
-        && let Some(outbox) = shared.lock().conns.remove(&conn)
+        && let Some(visitor) = shared.lock().conns.remove(&conn)
     {
-        outbox.kill();
+        visitor.outbox.kill();
     }
     spawned
 }
@@ -398,7 +524,7 @@ fn read_loop(shared: Arc<Shared>, conn: u64, mut reader: TcpStream) {
     state.queue.cancel(conn);
     if let Some(c) = state.conns.remove(&conn) {
         // The reason for closing, if any, is still on its way.
-        c.finish(CLOSE_GRACE);
+        c.outbox.finish(CLOSE_GRACE);
     }
 }
 
@@ -423,14 +549,40 @@ fn handle(cfg: &MatchmakerConfig, state: &mut State, conn: u64, msg: DirectoryMs
             state.send(conn, DirectoryMsg::Error { message });
         }
         DirectoryMsg::QueueAutomatch(req) => {
-            let elo = state.ladder.elo(&LadderKey::new(&req.name, &req.faction, req.mode));
-            let queued = check_stats(cfg, state, &req.name, &req.stats_hash)
-                .and_then(|()| state.queue.enqueue(conn, req, elo, now));
-            let reply = match queued {
-                Ok(status) => DirectoryMsg::Queued(status),
-                Err(message) => DirectoryMsg::Error { message },
-            };
-            state.send(conn, reply);
+            let name = req.name.clone();
+            let queued = check_stats(cfg, state, &name, &req.stats_hash)
+                .and_then(|()| state.check_name(conn, &name))
+                .and_then(|()| {
+                    let (req, elo) = state.rate(conn, req);
+                    state.queue.enqueue(conn, req, elo, now)
+                });
+            match queued {
+                Ok(_) => {
+                    state.use_priority(conn, &name, now);
+                    state.tell_queue_status(conn, now);
+                }
+                Err(message) => state.send(conn, DirectoryMsg::Error { message }),
+            }
+        }
+        DirectoryMsg::LaunchVsAi => {
+            let alone = state.parties.code_of(conn).is_none();
+            if !(alone || state.parties.leads(conn)) {
+                let message = "only the party leader starts the match".into();
+                state.send(conn, DirectoryMsg::Error { message });
+            } else if !state.queue.launch_vs_ai(conn) {
+                let message = "you are not searching for a match against the AI".into();
+                state.send(conn, DirectoryMsg::Error { message });
+            }
+        }
+        DirectoryMsg::AuthProof { pubkey_hex, signature_hex, display_name } => {
+            authenticate(state, conn, &pubkey_hex, &signature_hex, &display_name);
+        }
+        DirectoryMsg::GetPlayerCard { name, mode, faction } => {
+            state.refresh_identities();
+            let owner = state.identities.owner_of(&name);
+            let known = owner.is_some() || state.ladder.knows(&name);
+            let card = known.then(|| state.ladder.player_card(&name, mode, faction.as_deref(), owner));
+            state.send(conn, DirectoryMsg::PlayerCard(card));
         }
         DirectoryMsg::CancelAutomatch => match state.parties.code_of(conn) {
             Some(_) if !state.parties.leads(conn) => {
@@ -454,7 +606,8 @@ fn handle(cfg: &MatchmakerConfig, state: &mut State, conn: u64, msg: DirectoryMs
         | DirectoryMsg::PartyMode { .. }
         | DirectoryMsg::PartyFaction { .. }
         | DirectoryMsg::PartyReady { .. }
-        | DirectoryMsg::PartyQueue { .. } => {
+        | DirectoryMsg::PartyQueue { .. }
+        | DirectoryMsg::PartyQueueAi { .. } => {
             if let Err(message) = handle_party(cfg, state, conn, msg, now) {
                 state.send(conn, DirectoryMsg::Error { message });
             }
@@ -487,6 +640,53 @@ fn handle(cfg: &MatchmakerConfig, state: &mut State, conn: u64, msg: DirectoryMs
     }
 }
 
+/// Check the answer to a challenge and register the name with the key. The client gets a new
+/// challenge with every answer, in case it wants to try another name.
+fn authenticate(state: &mut State, conn: u64, pubkey_hex: &str, signature_hex: &str, display_name: &str) {
+    let Some(visitor) = state.conns.get_mut(&conn) else {
+        return;
+    };
+    let country = visitor.country.clone();
+    let nonce = visitor.nonce.take();
+    visitor.attempts = visitor.attempts.saturating_add(1);
+    let signed = nonce.is_some_and(|nonce| verify_challenge(pubkey_hex, &nonce, display_name, signature_hex));
+    let claimed = if signed {
+        match player_name(display_name).map(|name| state.identities.claim(pubkey_hex, &name, country.as_deref())) {
+            Ok(Ok(claimed)) => claimed,
+            Ok(Err(err)) => {
+                state.log.push(format!("player identity not saved: {err:#}"));
+                Err("The server could not save your player key. Try again later.".to_string())
+            }
+            Err(why) => Err(why),
+        }
+    } else {
+        Err("The signature does not fit your player key. Connect again.".to_string())
+    };
+    let known = normalize_pubkey(pubkey_hex).and_then(|key| state.identities.get(&key)).cloned();
+    // A refused name does not make the key any less proven, a withdrawn key proves nothing.
+    if signed
+        && !known.as_ref().is_some_and(|record| record.revoked)
+        && let Some(visitor) = state.conns.get_mut(&conn)
+    {
+        visitor.pubkey = normalize_pubkey(pubkey_hex);
+    }
+    let (ok, message) = match &claimed {
+        Ok(record) => (true, format!("Signed in as {}.", record.display_name)),
+        Err(why) => (false, why.clone()),
+    };
+    let record = claimed.ok().or(known.filter(|_| signed)).unwrap_or_default();
+    let reply = DirectoryMsg::AuthResult {
+        ok,
+        verified: state.pubkey_of(conn).is_some(),
+        steam_linked: record.steam_linked(),
+        global_elo: state.ladder.global_elo_for(record.claimed_name(), record.coh2_imported_elo),
+        player_id: record.player_id,
+        message,
+    };
+    state.send(conn, reply);
+    state.challenge(conn);
+}
+
 /// Ranked play asks for certain stats ([`MatchmakerConfig::expected_stats_hash`]), and here is
 /// the door to it. `Err` is what to tell the player.
 fn check_stats(cfg: &MatchmakerConfig, state: &mut State, name: &str, stats_hash: &str) -> Result<(), String> {
@@ -511,11 +711,13 @@ fn handle_party(
     match msg {
         DirectoryMsg::PartyCreate { name, mode, faction, client_version, stats_hash } => {
             check_stats(cfg, state, &name, &stats_hash)?;
+            state.check_name(conn, &name)?;
             state.parties.create(conn, &name, mode, &faction, &client_version, &stats_hash)?;
             stop_solo_search(state, conn);
         }
         DirectoryMsg::PartyJoin { code, name, faction, client_version, stats_hash } => {
             check_stats(cfg, state, &name, &stats_hash)?;
+            state.check_name(conn, &name)?;
             state.parties.join(conn, &code, &name, &faction, &client_version, &stats_hash)?;
             stop_solo_search(state, conn);
         }
@@ -550,27 +752,45 @@ fn handle_party(
             }
             state.parties.set_ready(conn, ready)?;
         }
-        DirectoryMsg::PartyQueue { vetoes } => {
-            let (code, tickets) = state.parties.tickets(conn, &vetoes)?;
-            let rated = tickets
-                .into_iter()
-                .map(|(member, req)| {
-                    let elo = state.ladder.elo(&LadderKey::new(&req.name, &req.faction, req.mode));
-                    (member, req, elo)
-                })
-                .collect();
-            state.queue.enqueue_party(&code, rated, now)?;
-            state.parties.set_queued(&code, true, false);
-            for member in state.parties.conns(&code) {
-                if let Some(status) = state.queue.status(member, now) {
-                    state.send(member, DirectoryMsg::Queued(status));
-                }
-            }
+        DirectoryMsg::PartyQueue { vetoes } => queue_party(state, conn, &vetoes, None, now)?,
+        DirectoryMsg::PartyQueueAi { vetoes, ai_difficulty } => {
+            queue_party(state, conn, &vetoes, Some(ai_difficulty), now)?;
         }
         _ => {}
     }
     if let Some(code) = state.parties.code_of(conn) {
         state.tell_party(&code);
+    }
+    Ok(())
+}
+
+/// `conn` starts the search of the party it leads, against the AI with `ai_difficulty`.
+fn queue_party(
+    state: &mut State,
+    conn: u64,
+    vetoes: &[String],
+    ai_difficulty: Option<u8>,
+    now: u64,
+) -> Result<(), String> {
+    let (code, tickets) = state.parties.tickets(conn, vetoes)?;
+    let mut rated = Vec::new();
+    for (member, mut req) in tickets {
+        // Somebody may have claimed the name since its bearer joined the party.
+        state.check_name(member, &req.name)?;
+        if let Some(level) = ai_difficulty {
+            (req.vs_ai, req.ai_difficulty) = (true, level);
+        }
+        let (req, elo) = state.rate(member, req);
+        rated.push((member, req, elo));
+    }
+    let names: Vec<(u64, String)> = rated.iter().map(|(member, req, _)| (*member, req.name.clone())).collect();
+    state.queue.enqueue_party(&code, rated, now)?;
+    state.parties.set_queued(&code, true, false);
+    for (member, name) in &names {
+        state.use_priority(*member, name, now);
+    }
+    for (member, _) in names {
+        state.tell_queue_status(member, now);
     }
     Ok(())
 }
@@ -595,8 +815,7 @@ fn clock_loop(shared: Arc<Shared>) {
 
 fn tick(cfg: &MatchmakerConfig, state: &mut State, now: u64) {
     for pairing in state.queue.try_match(now) {
-        let mut parties: Vec<String> = pairing.teams.iter().flatten().filter_map(|p| p.party.clone()).collect();
-        parties.dedup();
+        let parties: Vec<String> = pairing.party_tags().into_keys().collect();
         open_automatch(cfg, state, pairing, now);
         for code in parties {
             state.parties.set_queued(&code, false, true);
@@ -605,13 +824,14 @@ fn tick(cfg: &MatchmakerConfig, state: &mut State, now: u64) {
     }
     if now.saturating_sub(state.last_status_ms) >= 1_000 {
         state.last_status_ms = now;
+        state.refresh_identities();
+        state.let_down.retain(|_, until| now < *until);
         for conn in state.queue.conns() {
-            if let Some(status) = state.queue.status(conn, now) {
-                state.send(conn, DirectoryMsg::Queued(status));
-            }
+            state.tell_queue_status(conn, now);
         }
     }
     let mut results = Vec::new();
+    let mut called_off = Vec::new();
     for (i, live) in state.matches.iter_mut().enumerate() {
         for event in live.server.poll_events() {
             match event {
@@ -620,15 +840,38 @@ fn tick(cfg: &MatchmakerConfig, state: &mut State, now: u64) {
                     live.finished_ms = Some(now);
                     results.push((i, winning_team, live.server.current_tick()));
                 }
+                ServerEvent::AutomatchDodged { dodgers, .. } if live.called_off_ms.is_none() => {
+                    live.called_off_ms = Some(now);
+                    called_off.push((live.pairing.clone(), dodgers));
+                }
                 _ => {}
             }
         }
     }
+    for (pairing, dodgers) in called_off {
+        call_off(state, &pairing, &dodgers, now);
+    }
     for (i, winning_team, ticks) in results {
         let live = &state.matches[i];
-        let (mode, roster, players) = (live.pairing.mode, live.pairing.roster(), live.players.clone());
+        let (mode, players) = (live.pairing.mode, live.players.clone());
         let (pairing, id) = (live.pairing.clone(), format!("{:016x}", live.server.session_id()));
-        match state.ladder.apply_result(mode, [&roster[0], &roster[1]], winning_team) {
+        if let Some(level) = pairing.ai_difficulty {
+            let won = if winning_team == 0 { "won" } else { "lost" };
+            state.log.push(format!("automatch {} against AI level {level} finished: the players {won}", mode.label()));
+            continue;
+        }
+        let tags = pairing.party_tags();
+        let sides = pairing.teams.each_ref().map(|side| -> Vec<RatedPlayer> {
+            side.iter()
+                .map(|p| RatedPlayer {
+                    name: p.name.clone(),
+                    faction: p.faction.clone(),
+                    party: p.party.as_ref().and_then(|code| tags.get(code)).copied(),
+                    imported_elo: state.imported_elo(p),
+                })
+                .collect()
+        });
+        match state.ladder.apply_rated(mode, [&sides[0], &sides[1]], winning_team) {
             Ok(changes) => {
                 state.log.push(format!(
                     "automatch {} finished: team {} won; ladder saved ({} rows changed)",
@@ -659,7 +902,8 @@ fn tick(cfg: &MatchmakerConfig, state: &mut State, now: u64) {
             Err(err) => state.log.push(format!("ladder save failed: {err:#}")),
         }
     }
-    let join_timeout = cfg.join_timeout_ms;
+    // The session gives up by itself; this is for one that somehow does not.
+    let join_timeout = cfg.join_timeout_ms.saturating_add(cfg.automatch_countdown_ms).saturating_add(10_000);
     let linger = cfg.finished_linger_ms;
     let mut retired = Vec::new();
     // A moment without anybody connected (a shared line that blips) must not end a match.
@@ -677,7 +921,9 @@ fn tick(cfg: &MatchmakerConfig, state: &mut State, now: u64) {
         }
         // Spectators run behind: they have yet to see how it ended.
         let still_watched = !lobby.spectators.is_empty() && live.server.broadcast_info().draining;
-        let keep = if let Some(done) = live.finished_ms {
+        let keep = if let Some(since) = live.called_off_ms {
+            now.saturating_sub(since) < CALLED_OFF_MS
+        } else if let Some(done) = live.finished_ms {
             still_watched
                 || now.saturating_sub(done) < linger && !(nobody_left && lobby.phase == SessionPhase::Finished)
         } else if !live.started {
@@ -685,7 +931,7 @@ fn tick(cfg: &MatchmakerConfig, state: &mut State, now: u64) {
         } else {
             live.empty_since_ms.is_none_or(|since| now.saturating_sub(since) < empty_grace)
         };
-        if !keep && !live.started {
+        if !keep && !live.started && live.called_off_ms.is_none() {
             retired.push(live.players.clone());
         }
         keep
@@ -694,33 +940,172 @@ fn tick(cfg: &MatchmakerConfig, state: &mut State, now: u64) {
         for (_, conn) in players {
             state.send(
                 conn,
-                DirectoryMsg::Error {
-                    message: "the automatch was called off: not every player joined in time".into(),
+                DirectoryMsg::MatchAborted {
+                    reason: "The match was called off: not every player joined in time.".into(),
+                    dodgers: Vec::new(),
+                    priority_requeue: false,
                 },
             );
         }
     }
 }
 
+/// `pairing` does not take place because `dodgers` left the room or never came. They pay with
+/// Elo; everybody else goes back to the front of the queue.
+fn call_off(state: &mut State, pairing: &AutomatchPairing, dodgers: &[String], now: u64) {
+    let dodged = |p: &QueuedPlayer| dodgers.iter().any(|name| name.eq_ignore_ascii_case(&p.name));
+    let who = dodgers.join(", ");
+    state.log.push(match dodgers {
+        [] => format!("automatch {} called off", pairing.mode.label()),
+        _ => format!("automatch {} called off: {who} left or did not join", pairing.mode.label()),
+    });
+    for p in pairing.players().filter(|p| dodged(p)) {
+        let mut reason = "You left a matched game before it started.".to_string();
+        if pairing.ai_difficulty.is_none() {
+            let imported = state.imported_elo(p);
+            let key = LadderKey::new(&p.name, &p.faction, pairing.mode);
+            match state.ladder.apply_dodge_penalty(&key, imported) {
+                Ok((old, new)) => {
+                    reason += &format!(" It cost you {:.0} Elo.", old - new);
+                    state.log.push(format!("dodge: {} went from {old:.0} to {new:.0} Elo", p.name));
+                }
+                Err(err) => state.log.push(format!("ladder save failed: {err:#}")),
+            }
+        }
+        state.send(p.conn, DirectoryMsg::MatchAborted { reason, dodgers: dodgers.to_vec(), priority_requeue: false });
+    }
+    let stayers: Vec<&QueuedPlayer> = pairing.players().filter(|p| !dodged(p)).collect();
+    // Nobody left: the players' builds differ, and searching again would end the same way.
+    let priority_requeue = !dodgers.is_empty();
+    let reason = if priority_requeue {
+        format!("{who} left or did not join. You keep your Elo and your place at the front of the queue.")
+    } else {
+        "The match was called off: the players run different POZ2 builds.".to_string()
+    };
+    for p in &stayers {
+        let msg = DirectoryMsg::MatchAborted { reason: reason.clone(), dodgers: dodgers.to_vec(), priority_requeue };
+        state.send(p.conn, msg);
+    }
+    if !priority_requeue {
+        return;
+    }
+    // Whoever is still around searches again at once, a party only as a whole.
+    let mut groups: Vec<Vec<QueuedPlayer>> = Vec::new();
+    for p in stayers {
+        match groups.iter_mut().find(|g| p.party.is_some() && g[0].party == p.party) {
+            Some(group) => group.push(p.clone()),
+            None => groups.push(vec![p.clone()]),
+        }
+    }
+    for group in groups {
+        if requeue(state, &group) {
+            for p in &group {
+                state.tell_queue_status(p.conn, now);
+            }
+        } else {
+            for p in &group {
+                state.let_down.insert(p.name.to_lowercase(), now + PRIORITY_KEPT_MS);
+            }
+        }
+        if let Some(code) = &group[0].party {
+            state.tell_party(code);
+        }
+    }
+}
+
+/// Put one player or one whole party back into the queue, if they are as they were.
+fn requeue(state: &mut State, group: &[QueuedPlayer]) -> bool {
+    let conns: Vec<u64> = group.iter().map(|p| p.conn).collect();
+    if !conns.iter().all(|conn| state.conns.contains_key(conn)) {
+        return false;
+    }
+    match &group[0].party {
+        Some(code) => {
+            if !state.parties.resume_search(code, &conns) {
+                return false;
+            }
+            if state.queue.requeue(group.to_vec()).is_err() {
+                state.parties.set_queued(code, false, true);
+                return false;
+            }
+            true
+        }
+        // Somebody who joined a party meanwhile searches with it.
+        None => state.parties.code_of(conns[0]).is_none() && state.queue.requeue(group.to_vec()).is_ok(),
+    }
+}
+
+/// The seats of a match: the matched players with their cards, and the AI in every other one.
+fn seats(state: &State, pairing: &AutomatchPairing) -> Vec<ReservedSeat> {
+    let tags = pairing.party_tags();
+    let mut seats = Vec::new();
+    for (team, players) in pairing.teams.iter().enumerate() {
+        for p in players {
+            let identity = state.identity(&p.name, p.pubkey_hex.as_deref());
+            // One army's record would tell the other team which army it is.
+            let mut card = state.ladder.player_card(&p.name, pairing.mode, None, identity);
+            card.party_tag = p.party.as_ref().and_then(|code| tags.get(code)).copied();
+            if let Some(country) = state.conns.get(&p.conn).and_then(|visitor| visitor.country.clone()) {
+                card.country_code = Some(country);
+            }
+            seats.push(ReservedSeat {
+                name: p.name.clone(),
+                team: team as u8,
+                faction_code: p.faction.clone(),
+                pubkey_hex: p.pubkey_hex.clone(),
+                card: Some(card),
+                client_version: p.client_version.clone(),
+                ai_difficulty: None,
+            });
+        }
+    }
+    let Some(level) = pairing.ai_difficulty else {
+        return seats;
+    };
+    let players_allied = pairing.teams[0].first().is_none_or(|p| p.allied);
+    let mut n = 0;
+    for (team, players) in pairing.teams.iter().enumerate() {
+        let allied = players_allied == (team == 0);
+        let armies: Vec<&str> =
+            LADDER_FACTIONS.into_iter().filter(|army| faction_is_allied(army) == Some(allied)).collect();
+        for _ in players.len()..pairing.mode.per_team() {
+            let army = armies[(pairing.seed.rotate_right(8 * n) % armies.len() as u64) as usize];
+            n += 1;
+            seats.push(ReservedSeat {
+                name: format!("CPU {n}"),
+                team: team as u8,
+                faction_code: army.to_string(),
+                ai_difficulty: Some(level),
+                ..Default::default()
+            });
+        }
+    }
+    seats
+}
+
 fn open_automatch(cfg: &MatchmakerConfig, state: &mut State, pairing: AutomatchPairing, now: u64) {
+    let seats = seats(state, &pairing);
+    let roster = [0u8, 1].map(|team| -> Vec<(String, String)> {
+        let side = seats.iter().filter(|seat| seat.team == team);
+        side.map(|seat| (seat.name.clone(), seat.faction_code.clone())).collect()
+    });
     let plan = AutomatchPlan {
         map: pairing.map.clone(),
-        seats: pairing
-            .teams
-            .iter()
-            .enumerate()
-            .flat_map(|(team, players)| {
-                players.iter().map(move |p| ReservedSeat {
-                    name: p.name.clone(),
-                    team: team as u8,
-                    faction_code: p.faction.clone(),
-                })
-            })
-            .collect(),
+        seats,
+        countdown_ms: cfg.automatch_countdown_ms,
+        join_timeout_ms: cfg.join_timeout_ms,
+        vs_ai: pairing.ai_difficulty.is_some(),
+        ai_difficulty: pairing.ai_difficulty.unwrap_or(poz2_sim::AiLevel::DEFAULT),
     };
+    let mut rules = cfg.session_template.rules.clone();
+    if cfg.automatch_countdown_ms > 0 {
+        // There is time to pick starts.
+        rules = rules.with_team_pick();
+    }
     let session = SessionConfig {
         team_size: pairing.mode,
         automatch: Some(plan),
+        rules,
         save_replays: cfg.session_template.save_replays && cfg.data_dir.is_some(),
         data_dir: cfg.data_dir.clone(),
         expected_stats_hash: cfg.expected_stats_hash.clone(),
@@ -743,7 +1128,6 @@ fn open_automatch(cfg: &MatchmakerConfig, state: &mut State, pairing: AutomatchP
     };
     let port = server.local_addr().port();
     let room_id = format!("{:016x}", server.session_id());
-    let roster = pairing.roster();
     let team_elo = [pairing.mean_elo(0), pairing.mean_elo(1)];
     let mut players = Vec::new();
     for (team, side) in pairing.teams.iter().enumerate() {
@@ -776,6 +1160,7 @@ fn open_automatch(cfg: &MatchmakerConfig, state: &mut State, pairing: AutomatchP
         players,
         created_ms: now,
         started: false,
+        called_off_ms: None,
         finished_ms: None,
         empty_since_ms: None,
     });
@@ -899,6 +1284,20 @@ impl DirectoryClient {
         let payload = to_payload(&NetMessage::Directory(msg))?;
         let mut writer = self.writer.lock().unwrap_or_else(|e| e.into_inner());
         write_frame(&mut *writer, &payload).context("send to matchmaker")
+    }
+
+    /// Answer [`DirectoryMsg::AuthChallenge`] as `display_name`.
+    pub fn answer_challenge(
+        &self,
+        identity: &PlayerIdentity,
+        nonce_hex: &str,
+        display_name: &str,
+    ) -> anyhow::Result<()> {
+        self.send(DirectoryMsg::AuthProof {
+            pubkey_hex: identity.pubkey_hex(),
+            signature_hex: identity.sign_challenge(nonce_hex, display_name),
+            display_name: display_name.to_string(),
+        })
     }
 
     /// Everything received since the last call (never blocks).

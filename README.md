@@ -10,7 +10,7 @@ reads the game's data at runtime from your own installation of *Company of Heroe
 nothing from the game is stored in this repository or in any release package.
 
 > **Open Beta — Playtesters & Contributors Wanted!**
-> Grab the latest Linux or Windows bundle from [GitHub Releases](https://github.com/platoon-of-zeroes-2/poz2/releases/latest), unzip, and play using your existing Steam copy of Company of Heroes 2. See **[ROADMAP.md](ROADMAP.md)** for what's currently in progress and planned next — bug reports and PRs are very welcome!
+> Grab the latest single-file Windows (`.exe`) or Linux build directly from **[poz2.org](https://poz2.org)** (or [GitHub Releases](https://github.com/platoon-of-zeroes-2/poz2/releases/latest)) and play using your existing Steam copy of Company of Heroes 2. Join the community on **[Fluxer (Primary)](https://fluxer.gg/FIZtK81A)** or **[Discord (Bridged)](https://discord.gg/UrXw6WAsKr)**, and see **[ROADMAP.md](ROADMAP.md)** for what's in progress — bug reports and PRs are very welcome!
 
 ## What's Working vs. What's Missing
 

@@ -57,6 +57,7 @@ mod minimap;
 mod observer_hud;
 mod overhead_cover;
 mod party_and_ladder;
+mod player_cards;
 mod postgame;
 mod radio_beacons;
 mod replay_studio;
@@ -247,7 +248,7 @@ use rounds_in_flight::sync_shell_trails;
 use camera::{RtsCamera, update_rts_camera};
 use ice_surface::SurfaceHeight;
 use reticle::{ReticleCanvas, ReticleSprite, ReticleTone};
-use chat_ping::{ChatState, draw_tactical_pings, handle_chat_and_pings, spawn_chat_ui};
+use chat_ping::{ChatModeration, ChatState, draw_tactical_pings, handle_chat_and_pings, spawn_chat_ui};
 use fog::{FogShroudMesh, FogShroudState, update_fog_shroud};
 use graphics_presets::CappedTextures;
 use gui::{
@@ -2896,6 +2897,9 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     ) {
         slog!("Dedicated-server address {} (from {source:?}).", lobby_state.ranked.server_addr);
     }
+    if !capture_mode && args.fps_bench.is_none() {
+        lobby_state.identity = load_player_identity();
+    }
     // BUG-094: the command-line match's CPUs play at the skill level the player saved in
     // `profiles.json` (the lobby's CPU level), not the unlevelled caller-paced AI.
     let ais: Vec<TacticalAiController> = startup_ai_controllers(num_players, &lobby_state.profiles)
@@ -2977,6 +2981,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
             name: args.session_name.clone(),
             failover_listen: Some("0.0.0.0:0".to_string()),
             stats_hash: lobby_state.stats_hash.clone(),
+            pubkey_hex: lobby_state.pubkey_hex(),
             ..poz2_net::PeerConfig::default()
         };
         match poz2_net::GamePeer::connect(addr, cfg) {
@@ -3525,6 +3530,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
         sandbox_ui::SandboxUiPlugin,
     ));
     app.add_plugins((accessibility::AccessibilityPlugin, callout_log::CalloutLogPlugin, encyclopedia::EncyclopediaPlugin));
+    app.add_plugins((chat_ping::ChatPlugin, player_cards::PlayerCardsPlugin));
     // Modern QoL: the helper defaults and client options, the tags of the helpers on the
     // command card and roster, and the unit bar's place.
     app.add_systems(
@@ -6364,11 +6370,17 @@ fn sync_lobby_launch_and_chat(
     // Forward outgoing chat lines over active poz2-net session (if multiplayer)
     if !chat.outgoing_queue.is_empty() {
         let outgoing = std::mem::take(&mut chat.outgoing_queue);
-        for (_team_only, text) in outgoing {
-            if let NetMode::Client { ref client, .. } = sim.active_net {
-                let _ = client.send(ClientMsg::Chat { text });
-            } else if let Some(bridge) = m41.peer.as_deref_mut().filter(|b| b.is_attached()) {
-                bridge.queue_chat(text);
+        for (team_only, text) in outgoing {
+            match &sim.active_net {
+                NetMode::Client { client, .. } => {
+                    let _ = client.send(ClientMsg::Chat { text, team_only });
+                }
+                NetMode::Host(host) => send_host_chat(host, sim.local_player_id, &text, team_only),
+                NetMode::Offline => {
+                    if let Some(bridge) = m41.peer.as_deref_mut().filter(|b| b.is_attached()) {
+                        bridge.queue_chat(team_only, text);
+                    }
+                }
             }
         }
     }
@@ -6717,6 +6729,7 @@ fn sync_lobby_launch_and_chat(
     lobby.loading_match = Some(lobby::LoadingMatch {
         lobby: req.lobby.clone(),
         local: watching.is_none().then_some(req.local_player_id),
+        session: session_launch,
     });
     if watching.is_none() {
         replay.recorder.arm(
@@ -6975,7 +6988,9 @@ fn step_simulation(
     mut interp: ResMut<SimPoseInterpolation>,
     mut health: Local<net_status::LanClientHealth>,
     mut lan: Local<tick_playout::LanTicks>,
+    moderation: Option<Res<ChatModeration>>,
 ) {
+    let moderation = moderation.as_deref().unwrap_or(ChatModeration::untouched());
     // Replay playback: no AI, no network, only the taped commands.
     if replay.active {
         if !lobby.open {
@@ -7027,8 +7042,11 @@ fn step_simulation(
                 ServerMsg::Error { message } => {
                     chat.push_incoming("SYSTEM".to_string(), format!("Host: {message}"), false);
                 }
-                ServerMsg::Chat { sender, text } => {
-                    chat.push_incoming(sender, text, false);
+                ServerMsg::Chat { sender, text, team_only } => {
+                    let own = seat_names(&sim.slot_controllers).get(usize::from(sim.local_player_id)) == Some(&sender);
+                    if !(own && chat.shows_own_line(&text, team_only)) {
+                        chat.push_incoming_moderated(sender, text, team_only, moderation);
+                    }
                 }
                 ServerMsg::PlayerStatus {
                     name, connected, ..
@@ -7065,7 +7083,7 @@ fn step_simulation(
         };
         for ev in events {
             match ev {
-                HostEvent::Chat { sender, text } => chat.push_incoming(sender, text, false),
+                HostEvent::Chat { sender, text } => chat.push_incoming_moderated(sender, text, false, moderation),
                 HostEvent::PlayerJoined { name, .. } => {
                     chat.push_incoming("SYSTEM".to_string(), format!("{name} joined."), false);
                 }
@@ -22474,10 +22492,10 @@ pub(crate) fn capture_sweep_color(style: CaptureRingStyle, contested: bool, puls
     }
 }
 
-const CONE_FILL_FRIENDLY: [f32; 4] = [0.314, 0.549, 0.784, 0.14];
+const CONE_FILL_FRIENDLY: [f32; 4] = [0.42, 0.56, 0.70, 0.045];
 const CONE_RIM_FRIENDLY: [f32; 4] = [0.38, 0.82, 1.0, 0.88];
-/// Dragging a team weapon's setup facing: golden-white fill and rim.
-const CONE_FILL_SETUP: [f32; 4] = [1.0, 0.90, 0.62, 0.16];
+/// Dragging a team weapon's setup facing: subtle golden-white tint and crisp rim.
+const CONE_FILL_SETUP: [f32; 4] = [1.0, 0.92, 0.70, 0.06];
 const CONE_RIM_SETUP: [f32; 4] = [1.0, 0.95, 0.78, 0.95];
 const CONE_FILL_ENEMY: [f32; 4] = [0.95, 0.22, 0.18, 0.15];
 const CONE_RIM_ENEMY: [f32; 4] = [1.0, 0.34, 0.28, 0.90];
@@ -31669,7 +31687,7 @@ pub(crate) struct SessionPeerBridge {
     /// Scenario bases whose water table was checked (see [`ensure_water_table`]).
     water_checked: HashSet<String>,
     /// Chat lines waiting to go out.
-    outbox: Vec<String>,
+    outbox: Vec<(bool, String)>,
     pub status: String,
     /// Milestone 41b: the open tactical pause vote (requested state, tally).
     pause_vote: Option<(bool, poz2_net::PauseVoteTally)>,
@@ -31742,6 +31760,7 @@ impl SessionPeerBridge {
             map_path,
             picks: self.team_start_picks.clone(),
             names,
+            rule: lobby.rules.team_start_pick,
         })
     }
 
@@ -31749,7 +31768,12 @@ impl SessionPeerBridge {
         self.peer.is_some()
     }
 
-    /// Leave the session on purpose.
+    /// Attached to an automatch that has not begun, or to a session not heard from yet.
+    pub(crate) fn in_automatch_room(&self) -> bool {
+        let waiting = !self.world_ready && !self.awaiting_launch;
+        self.is_attached() && waiting && self.lobby.as_ref().is_none_or(|l| l.is_automatch)
+    }
+
     /// The peer's ping and the session's lobby, while a peer is attached.
     pub(crate) fn link_status(&self) -> Option<(Option<u32>, Option<&poz2_net::SessionLobby>)> {
         let peer = self.peer.as_ref()?;
@@ -31757,6 +31781,7 @@ impl SessionPeerBridge {
         Some((ping, self.lobby.as_ref()))
     }
 
+    /// Leave the session on purpose.
     pub(crate) fn detach(&mut self) {
         if let Some(peer) = self.peer.take() {
             peer.into_inner()
@@ -31770,8 +31795,8 @@ impl SessionPeerBridge {
         SESSION_PEER_ACTIVE.store(false, Ordering::Relaxed);
     }
 
-    pub(crate) fn queue_chat(&mut self, text: String) {
-        self.outbox.push(text);
+    pub(crate) fn queue_chat(&mut self, team_only: bool, text: String) {
+        self.outbox.push((team_only, text));
     }
 
     /// The launch built the session's world: keep a copy for from-start resyncs and
@@ -32027,7 +32052,10 @@ impl SessionPeerBridge {
                     fx.notes.push(
                         "Not readying up: a player runs another POZ2 build (see the lobby banner).".to_string(),
                     );
-                } else if self.auto_ready && link.seat().is_some_and(|me| waiting.contains(&me)) {
+                } else if self.auto_ready
+                    // An automatch's players look at the map first and say so themselves.
+                    && !self.lobby.as_ref().is_some_and(|l| l.is_automatch)
+                    && link.seat().is_some_and(|me| waiting.contains(&me)) {
                     let _ = link.send_msg(NetMsg::SetReady { ready: true });
                 }
             }
@@ -32208,8 +32236,9 @@ fn ensure_water_table(map: &ScenarioMap, vfs: Option<&Vfs>, checked: &mut HashSe
     }
 }
 
-/// The launch request for a session's `MatchStart`: every seat a human slot in seat
-/// order, the scenario resolved through the map catalog.
+/// The launch request for a session's `MatchStart`: every seat in seat order, a person's or a
+/// computer's at the level the server gave it, and the scenario resolved through the map
+/// catalog.
 fn session_launch_request(
     session: &poz2_net::SessionLobby,
     local_seat: Option<poz2_sim::PlayerId>,
@@ -32229,20 +32258,23 @@ fn session_launch_request(
                 .map(|m| m.scenario_path.clone())
         })
         .unwrap_or_else(|| lobby.selected_map_path.clone());
+    let ai_levels: std::collections::BTreeMap<u8, u8> =
+        seats.iter().filter_map(|s| Some((s.player_id, session_ai_level(session, s)?))).collect();
     let slots = seats
         .iter()
-        .map(|s| poz2_net::LobbySlot {
-            player_id: s.player_id,
-            team: s.team,
-            faction_code: s.faction_code.clone(),
-            controller: SlotController::Human {
-                name: s.name.clone(),
-                connected: true,
-            },
-            ready: true,
-            ai_level: poz2_net::default_ai_level(),
-            client_version: s.client_version.clone(),
-            ai_persona: String::new(),
+        .map(|s| {
+            let level = ai_levels.get(&s.player_id).copied();
+            let person = || SlotController::Human { name: s.name.clone(), connected: true };
+            poz2_net::LobbySlot {
+                player_id: s.player_id,
+                team: s.team,
+                faction_code: s.faction_code.clone(),
+                controller: level.map_or_else(person, |_| SlotController::TacticalAi),
+                ready: true,
+                ai_level: level.unwrap_or_else(poz2_net::default_ai_level),
+                client_version: s.client_version.clone(),
+                ai_persona: String::new(),
+            }
         })
         .collect();
     lobby::LaunchMatchRequest {
@@ -32263,9 +32295,19 @@ fn session_launch_request(
         local_retail_commanders: lobby.local_retail_commanders,
         local_bulletins: lobby.local_bulletins,
         local_retail_bulletins: lobby.local_retail_bulletins,
-        // Every session seat is human; their AI Copilots play at `COPILOT_AI_LEVEL`.
-        ai_levels: Default::default(),
+        // A person's AI Copilot plays at `COPILOT_AI_LEVEL`.
+        ai_levels,
     }
+}
+
+/// The skill level of the computer in `seat`, or `None` for a person's seat. An automatch
+/// against the AI starts with nobody missing, so a seat still open there is the computer's too.
+fn session_ai_level(session: &poz2_net::SessionLobby, seat: &poz2_net::SessionSeat) -> Option<u8> {
+    let level = seat.ai_difficulty.or_else(|| {
+        let left_open = session.is_automatch && seat.status == poz2_net::SeatStatus::Open;
+        left_open.then(|| session.seats.iter().find_map(|s| s.ai_difficulty).unwrap_or(AiLevel::DEFAULT))
+    })?;
+    Some(AiLevel::new(level).get())
 }
 
 /// Drive the attached `GamePeer` each frame: send local orders, chat and pause requests,
@@ -32285,7 +32327,9 @@ fn drive_session_peer(
     mut corpses: ResMut<CorpseTracker>,
     stale: Query<Entity, ReplaySeekStaleFilter>,
     mut m41b: (Option<ResMut<minimap::TelestratorState>>, Option<ResMut<gui::MatchVoteHud>>),
+    moderation: Option<Res<ChatModeration>>,
 ) {
+    let moderation = moderation.as_deref().unwrap_or(ChatModeration::untouched());
     let bridge = &mut *bridge;
     // The peer leaves the bridge for the frame so both can be borrowed.
     let Some(mut slot) = bridge.peer.take() else {
@@ -32347,7 +32391,8 @@ fn drive_session_peer(
         }
     } else if let Some((host, current)) = peer
         .lobby()
-        .filter(|l| l.phase == poz2_net::SessionPhase::Lobby)
+        // The rules of an automatch are the server's.
+        .filter(|l| l.phase == poz2_net::SessionPhase::Lobby && !l.is_automatch)
         .map(|l| (l.lobby_host, l.rules.clone()))
     {
         // Milestone 41b: as the session's lobby host, send the lobby's match rules.
@@ -32392,14 +32437,18 @@ fn drive_session_peer(
             lobby.sync_session_draft(None, None);
         }
     }
-    for text in std::mem::take(&mut bridge.outbox) {
-        let _ = peer.send(poz2_net::NetMsg::Chat { text });
+    for (team_only, text) in std::mem::take(&mut bridge.outbox) {
+        let _ = peer.send(poz2_net::NetMsg::Chat { text, team_only });
     }
 
     let mut events = peer.poll();
+    let me = peer.player_id().and_then(|id| Some(peer.lobby()?.seat(id)?.name.clone()));
     events.retain(|event| match event {
-        poz2_net::PeerEvent::Net(poz2_net::NetMsg::ChatFrom { sender, text }) => {
-            chat.push_incoming(sender.clone(), text.clone(), false);
+        poz2_net::PeerEvent::Net(poz2_net::NetMsg::ChatFrom { sender, text, team_only, .. }) => {
+            let own = me.as_deref() == Some(sender.as_str());
+            if !(own && chat.shows_own_line(text, *team_only)) {
+                chat.push_incoming_moderated(sender.clone(), text.clone(), *team_only, moderation);
+            }
             false
         }
         _ => true,
@@ -32481,6 +32530,26 @@ fn drive_session_peer(
     }
 }
 
+/// This installation's player key, made on the first start. Without one the player is not
+/// verified, and everything else works.
+fn load_player_identity() -> Option<Arc<poz2_net::PlayerIdentity>> {
+    let dir = poz2_vfs::poz2_data_dir()?;
+    match poz2_net::PlayerIdentity::load_or_create(&dir) {
+        Ok(identity) => Some(Arc::new(identity)),
+        Err(err) => {
+            swarn!("Warning: no player key, so this player cannot be verified online: {err:#}");
+            None
+        }
+    }
+}
+
+/// Send the host's own chat line to a LAN match's guests. `local` is the host's sim player.
+fn send_host_chat(host: &poz2_net::NetHost, local: poz2_sim::PlayerId, text: &str, team_only: bool) {
+    if let Some(seat) = host.lobby().sim_seats().get(usize::from(local)) {
+        host.send_chat(*seat, text, team_only);
+    }
+}
+
 /// What `stats` hash to, as other players are told: nothing when no game files were read.
 fn known_stats_hash(stats: &ArmyStatsDb) -> String {
     if stats.rgds_loaded == 0 { String::new() } else { stats.content_hash() }
@@ -32546,6 +32615,7 @@ fn connect_server_session(req: &lobby::ServerSessionRequest, stats_hash: &str) -
         // Seat holders offer to host if the dedicated server dies; a self-host is the host.
         failover_listen: (!req.spectator && !req.self_host).then(|| "0.0.0.0:0".to_string()),
         stats_hash: stats_hash.to_string(),
+        pubkey_hex: req.pubkey_hex.clone(),
         ..poz2_net::PeerConfig::default()
     };
     if req.self_host {
@@ -34266,7 +34336,7 @@ mod render_clarity_tests {
             (crew_half_arc(SquadRole::MachineGun, "MG42 Heavy Machine Gun") - MG42_HALF_ARC).abs()
                 < 1e-4
         );
-        assert!((CONE_FILL_FRIENDLY[3] - 0.14).abs() < 1e-4);
+        assert!((CONE_FILL_FRIENDLY[3] - 0.045).abs() < 1e-4);
         assert!((CONE_FILL_ENEMY[0] - 0.95).abs() < 1e-4);
     }
 
@@ -34291,12 +34361,10 @@ mod render_clarity_tests {
         let last = pts[pts.len() - 1];
         assert!((last.0.hypot(last.1) - 40.0).abs() < 1e-3);
         assert!((WEDGE_FILL_LIFT - 0.14).abs() < 1e-6);
-        // Retail friendly fill: `#508CC8` at 14 %, golden-white while dragging setup facing.
-        assert!((CONE_FILL_FRIENDLY[0] - 0x50 as f32 / 255.0).abs() < 2e-3);
-        assert!((CONE_FILL_FRIENDLY[1] - 0x8C as f32 / 255.0).abs() < 2e-3);
-        assert!((CONE_FILL_FRIENDLY[2] - 0xC8 as f32 / 255.0).abs() < 2e-3);
-        assert!((0.12..=0.16).contains(&CONE_FILL_FRIENDLY[3]));
-        assert!(CONE_FILL_SETUP[0] > 0.95 && CONE_FILL_SETUP[1] > 0.85 && (0.12..=0.16).contains(&CONE_FILL_SETUP[3]));
+        // Subtle translucent friendly cone tint so the yellow retail boundary lines lead,
+        // rather than painting a heavy blue blanket over the battlefield.
+        assert!((0.03..=0.06).contains(&CONE_FILL_FRIENDLY[3]));
+        assert!(CONE_FILL_SETUP[0] > 0.95 && CONE_FILL_SETUP[1] > 0.85 && (0.04..=0.08).contains(&CONE_FILL_SETUP[3]));
     }
 
     #[test]
@@ -40281,6 +40349,8 @@ mod m41_lane_b_tests {
             ai_takeover: false,
             ready: true,
             client_version: String::new(),
+            card: None,
+            ai_difficulty: None,
         }
     }
 
@@ -40301,6 +40371,8 @@ mod m41_lane_b_tests {
             tick_hz: 8,
             hash_interval: 8,
             rules: MatchRules::default(),
+            automatch_countdown_ms: None,
+            is_automatch: false,
         }
     }
 
@@ -40691,6 +40763,60 @@ mod m41_lane_b_tests {
         assert_eq!(spectator.local_player_id, 1);
     }
 
+    /// Computers launch as computers, each at the level the server gave its seat. An empty seat
+    /// of a match against the AI is one of them; an empty seat of any other match is not.
+    #[test]
+    fn a_session_launches_its_computers_at_their_own_level() {
+        let state = LobbyState::new(Vec::new(), "data/scenarios/mp/x.sgb", true);
+        let mut seats = vec![seat(1, 0), seat(2, 1), seat(3, 0), seat(4, 1)];
+        seats[1].ai_difficulty = Some(16);
+        seats[2].ai_difficulty = Some(4);
+        seats[3].status = poz2_net::SeatStatus::Open;
+        let mut session = lobby(seats);
+        let levels = |session: &SessionLobby| {
+            let slots = session_launch_request(session, Some(1), &state).lobby.slots;
+            let level = |s: &poz2_net::LobbySlot| matches!(s.controller, SlotController::TacticalAi).then_some(s.ai_level);
+            slots.iter().map(level).collect::<Vec<_>>()
+        };
+        assert_eq!(levels(&session)[..3], [None, Some(16), Some(4)]);
+        session.is_automatch = true;
+        assert!(levels(&session)[3].is_some());
+        for seat in &mut session.seats {
+            seat.ai_difficulty = None;
+        }
+        assert_eq!(levels(&session)[..3], [None; 3]);
+    }
+
+    /// The host of a LAN match reaches their guests, who read whether it was for the team only.
+    #[test]
+    fn a_lan_hosts_chat_reaches_the_guests() {
+        use std::time::Duration;
+        let state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
+        let mut config = state.lobby.clone();
+        config.slots[1].controller = SlotController::Empty;
+        let host = poz2_net::NetHost::bind("127.0.0.1:0", config).unwrap();
+        let guest = poz2_net::NetClient::connect(&host.local_addr().unwrap().to_string(), "Guest", None).unwrap();
+        let start = Instant::now();
+        while host.lobby().sim_seats().len() < 2 {
+            assert!(start.elapsed() < Duration::from_secs(20), "the guest has no seat");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        send_host_chat(&host, 0, "for my team", true);
+        send_host_chat(&host, 9, "from nobody", false);
+        send_host_chat(&host, 0, "gl hf", false);
+        let mut heard = Vec::new();
+        while heard.is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(20), "nothing arrived");
+            for msg in guest.poll_messages() {
+                if let poz2_net::ServerMsg::Chat { text, team_only, .. } = msg {
+                    heard.push((text, team_only));
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(heard, [("gl hf".to_string(), false)], "the enemy reads all chat alone");
+    }
+
     fn setup() -> MatchSetup {
         MatchSetup {
             seed: 41,
@@ -40960,6 +41086,8 @@ mod m41b_tests {
             ai_takeover,
             ready: true,
             client_version: String::new(),
+            card: None,
+            ai_difficulty: None,
         }
     }
 
@@ -40980,6 +41108,8 @@ mod m41b_tests {
             tick_hz: 8,
             hash_interval: 8,
             rules: MatchRules::default(),
+            automatch_countdown_ms: None,
+            is_automatch: false,
         }
     }
 
@@ -41323,6 +41453,7 @@ mod m41b_tests {
             size: poz2_net::TeamSize::TwoVTwo,
             mode: poz2_net::DraftMode::RollUntilReady,
             data_dir: Some(elo_dir.clone()),
+            pubkey_hex: None,
         });
         schedule.run(&mut world);
         {
@@ -41359,6 +41490,7 @@ mod m41b_tests {
             size: poz2_net::TeamSize::TwoVTwo,
             mode: poz2_net::DraftMode::RollUntilReady,
             data_dir: None,
+            pubkey_hex: None,
         });
         schedule.run(&mut world);
         assert!(world.resource::<SessionPeerBridge>().is_attached());
@@ -41376,6 +41508,7 @@ mod m41b_tests {
             size: poz2_net::TeamSize::TwoVTwo,
             mode: poz2_net::DraftMode::RollUntilReady,
             data_dir: None,
+            pubkey_hex: None,
         });
         schedule.run(&mut world);
         assert!(!world.resource::<SessionPeerBridge>().is_attached());

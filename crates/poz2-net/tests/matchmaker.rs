@@ -27,6 +27,7 @@ fn matchmaker(dir: Option<PathBuf>) -> MatchmakerServer {
         data_dir: dir,
         session_host: "127.0.0.1".into(),
         session_template: SessionConfig { tick_hz: 0, grace_ms: 200, ..SessionConfig::default() },
+        automatch_countdown_ms: 0,
         ..MatchmakerConfig::default()
     };
     MatchmakerServer::bind("127.0.0.1:0", cfg).expect("bind matchmaker")
@@ -41,6 +42,7 @@ fn queue(client: &DirectoryClient, name: &str, faction: &str, vetoes: &[String])
             vetoes: vetoes.to_vec(),
             client_version: poz2_version::wire_version(),
             stats_hash: String::new(),
+            ..Default::default()
         }))
         .expect("queue");
 }

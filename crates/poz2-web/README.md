@@ -1,8 +1,8 @@
 # poz2-web: the POZ2 website
 
-`poz2-web` is one static binary (about 3.4 MB, musl) that serves the project homepage and
+`poz2-web` is one static binary (musl) that serves the project homepage and
 the bug-report form at the address you host it on, shows the ladder of the `poz2-server` beside it,
-and doubles as the triage CLI agents run on the server. No login: an open form with rate limits, a honeypot field and strict upload
+lets players link their key to a Steam account, and doubles as the triage CLI agents run on the server. No login: an open form with rate limits, a honeypot field and strict upload
 checks.
 
 ## What it serves
@@ -19,6 +19,10 @@ checks.
 | `GET /api/ladder` | one leaderboard, as JSON |
 | `GET /api/ladder/player?name=...` | one player's ratings and last matches, as JSON |
 | `GET /api/matches` | recent matches, as JSON |
+| `GET /link[?pubkey=...&name=...]` | where a player links a key to a Steam account (`link.html`) |
+| `GET /auth/steam?pubkey=...[&name=...]` | 303 to Steam's sign-in page |
+| `GET /auth/steam/callback` | where Steam sends the player back to; links the key and confirms it |
+| `GET /api/identity/status?pubkey=...` | what is known about a key, as JSON |
 | `GET /healthz` | `{"ok":true,"service":"poz2-web"}` |
 
 There is no HTTP endpoint that changes or deletes a report. Triage happens only through the
@@ -46,8 +50,57 @@ like any unknown path.
 | `GET /api/ladder/player` | `name` (required), `limit` (matches; default 20, most 50) | `{"ratings", "matches"}` |
 | `GET /api/matches` | `mode`, `name` (a player), `limit` (default 20, most 50) | `{"matches"}`, newest first |
 
+Beside the rating itself, each row of `rows` and `ratings` has:
+
+| Field | What |
+| --- | --- |
+| `verified` | the name belongs to a player with a linked Steam account (compared without case and spacing) |
+| `country_code` | two letters or `null` |
+| `global_elo` | the player's Elo over all armies and queues, weighted by games played |
+| `coh2_imported_rank` | rank 1 to 20 on CoH2's own ladder or `null`; verified players only |
+
+They come from `identities.json` in the same folder, read again when it changes. If it is
+missing or damaged, the boards show without them.
+
 An unknown mode or army, or a missing `name`, answers 400. Too many requests from one address
 answer 429.
+
+## Linking a Steam account
+
+A player is an Ed25519 key made by the game. The game opens
+`/link?pubkey=<64 hex>&name=<display name>`; the page shows the Player ID to compare with the
+game and a button to Steam. After the sign-in (Steam OpenID 2.0, no password or API key here)
+the key is written to `<ladder-dir>/identities.json` (schema `poz2.identities.v1`, shared with
+`poz2-server`; fields this side does not know are kept).
+
+- **Standings.** The Steam name, country and best automatch rank come from Relic's public API.
+  The rank is the best one held now, else the best ever held, over the 1v1 to 4v4 boards
+  (no arranged teams, custom or AI games). Its Elo is `760 + 60 * (rank - 1)`: rank 14 is 1540.
+  The first import stays. If Relic does not answer, linking works without.
+- **Lost key.** Signing in with a Steam account that already has a key moves its name and rank
+  to the new key and sets `revoked` on the old one.
+- **Names.** A name another active key holds is refused; the player gets the Steam name, else
+  `Player <id>`, and is told so. Linking the same key again with another name renames it.
+- **Keys.** A key that belongs to one Steam account cannot be linked to another (409). Public
+  keys are not secret, and this flow does not prove that the visitor holds the private key.
+
+Each sign-in has a random state token that works once, for 10 minutes, in the browser that
+started it (cookie `poz2_link`). At most 4096 are open at once, and one address may start 20
+per 10 minutes. `/auth/steam` opened from another site leads to `/link` first.
+
+`serve --public-url https://poz2.org` sets the address Steam sends players back to. Set it
+behind a proxy: without it the request's `Host` counts (`https`, unless `X-Forwarded-Proto`
+says `http` or the host is this machine), and without a usable `Host`, `https://poz2.org`.
+A player who opens the site under another name than `--public-url` cannot finish a sign-in, so
+redirect names like `www.` to it. With `--ladder-dir ""` all four routes answer 404.
+
+`GET /api/identity/status` answers `{"linked", "verified", "revoked", "player_id",
+"display_name", "steam_linked", "steam_name", "coh2_imported_rank", "coh2_imported_elo"}`, never
+the Steam ID. A replaced key has `"revoked": true` and nothing else about its owner. A `pubkey`
+that is not 64 lower-case hex digits answers 400. It shares the ladder's rate limit.
+
+HTTPS to Steam and Relic needs a CPU with AES and AVX2 (virtual machines: CPU type `host`);
+the site logs a warning at start without them.
 
 ## Submission rules
 
@@ -78,7 +131,7 @@ never see half a report. `update` rewrites `report.json` the same way. Report fi
 ## CLI
 
 ```sh
-poz2-web serve  --bind 0.0.0.0:8080 --data-dir /var/lib/poz2/bugs [--ladder-dir /var/lib/poz2]
+poz2-web serve  --bind 0.0.0.0:8080 --data-dir /var/lib/poz2/bugs [--ladder-dir /var/lib/poz2] [--public-url https://poz2.org]
 poz2-web list   [--status new] [--json]
 poz2-web show   RPT-0001
 poz2-web update RPT-0001 [--status fixed] [--bug-id BUG-179] [--fixed-in <sha>] [--note "..."]
@@ -142,4 +195,5 @@ ssh root@<server> 'install -m 0755 /root/poz2-web.new /usr/local/bin/poz2-web &&
 ```
 
 Put a reverse proxy (HTTPS on 443 with a ~22 MiB upload cap on `POST /api/reports`) in
-front of port 8080. A restart re-derives the next report ID from the folders on disk.
+front of port 8080. The unit lets the site write to `/var/lib/poz2`, not only to its `bugs`
+folder: linking replaces `identities.json` there. A restart re-derives the next report ID from the folders on disk.

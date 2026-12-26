@@ -11,17 +11,19 @@
 //! Milestone 78: beside the session port it runs the matchmaker (by default on the session
 //! port plus one): the match browser's list, the 1v1 to 4v4 automatch queues for players and
 //! parties, the Rank 1-20 ladder in `<data-dir>/ladder.json` and the latest results in
-//! `<data-dir>/match_history.json`. Automatch sessions get their own ports
+//! `<data-dir>/match_history.json`. `<data-dir>/identities.json` holds the players who proved
+//! their key; `poz2-web` writes it too, and changes take effect while the server runs. Automatch sessions get their own ports
 //! (`--session-ports`, any free port by default).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
 use anyhow::Context;
 use clap::Parser;
 use poz2_net::{
-    AutomatchConfig, GameServer, MatchmakerConfig, MatchmakerServer, PrivateEloStore, ServerEvent, SessionConfig,
+    AutomatchConfig, GameServer, GeoIp, MatchmakerConfig, MatchmakerServer, PrivateEloStore, ServerEvent, SessionConfig,
     SessionPhase, TeamSize, matchmaker_addr_for,
 };
 use poz2_sim::stats_hash::{OFFICIAL_VANILLA_STATS_HASH, short_hash};
@@ -83,6 +85,17 @@ struct Args {
     /// side (Allies vs Allies). Without it automatch is always Allies vs Axis.
     #[arg(long)]
     mirror_after_secs: Option<u64>,
+    /// Seconds matched players have in the room before the start, to talk and to pick starts.
+    /// 0 starts the match as soon as everybody has joined.
+    #[arg(long, default_value_t = 30)]
+    automatch_countdown_secs: u64,
+    /// Seconds a team against the AI waits for more players.
+    #[arg(long, default_value_t = 20)]
+    vs_ai_fill_secs: u64,
+    /// A CSV file of IPv4 ranges and countries (`network/bits,CC` or `first,last,CC` rows), for
+    /// the flags on player cards. Without it no country is known. Addresses are never passed on.
+    #[arg(long, value_name = "PATH")]
+    geoip_csv: Option<PathBuf>,
     /// The stats hash automatch players need, as `poz2 stats --hash` prints it (default: that
     /// of the unmodified retail game). The custom lobby takes any stats, as long as all its
     /// players have the same.
@@ -239,6 +252,10 @@ fn start_matchmaker(args: &Args, cfg: &SessionConfig, data_dir: &Path) -> anyhow
         None => matchmaker_addr_for(&args.bind),
     };
     let session_host = poz2_net::directory::split_host_port(&args.bind, 7777).0;
+    let geoip = args.geoip_csv.as_deref().map(GeoIp::load).transpose()?;
+    if let Some(geoip) = &geoip {
+        println!("player countries from {} address ranges", geoip.len());
+    }
     let mm = MatchmakerServer::bind(
         &bind,
         MatchmakerConfig {
@@ -250,8 +267,11 @@ fn start_matchmaker(args: &Args, cfg: &SessionConfig, data_dir: &Path) -> anyhow
             session_template: SessionConfig { automatch: None, ..cfg.clone() },
             automatch: AutomatchConfig {
                 mirror_after_ms: args.mirror_after_secs.map(|s| s * 1000),
+                vs_ai_fill_ms: args.vs_ai_fill_secs.saturating_mul(1000),
                 ..AutomatchConfig::default()
             },
+            automatch_countdown_ms: args.automatch_countdown_secs.saturating_mul(1000),
+            geoip: geoip.map(Arc::new),
             expected_stats_hash: args.ranked_stats(),
             ..MatchmakerConfig::default()
         },
@@ -309,6 +329,9 @@ fn log(event: &ServerEvent) {
         ServerEvent::EloUpdated(changes) => println!("elo updated for {} players", changes.len()),
         ServerEvent::ReplaySaved(path) => println!("replay archived: {}", path.display()),
         ServerEvent::Rematch { swap_sides } => println!("rematch (swap sides: {swap_sides})"),
+        ServerEvent::AutomatchDodged { dodgers, stayers } => {
+            println!("automatch called off by [{}]; still there: [{}]", dodgers.join(", "), stayers.join(", "));
+        }
         ServerEvent::Log(line) => println!("{line}"),
     }
 }
@@ -322,6 +345,15 @@ mod tests {
         let delay = |args: &[&str]| Args::parse_from(std::iter::once(&"poz2-server").chain(args)).spectator_delay_secs;
         assert_eq!(delay(&[]) * u64::from(poz2_sim::SIM_TICK_HZ), poz2_net::SPECTATOR_DELAY_TICKS);
         assert_eq!(delay(&["--spectator-delay-secs", "30"]), 30);
+    }
+
+    #[test]
+    fn matched_players_meet_for_thirty_seconds_unless_told_otherwise() {
+        let parse = |args: &[&str]| Args::parse_from(std::iter::once(&"poz2-server").chain(args));
+        assert_eq!(parse(&[]).automatch_countdown_secs * 1000, MatchmakerConfig::default().automatch_countdown_ms);
+        assert_eq!(parse(&[]).vs_ai_fill_secs * 1000, AutomatchConfig::default().vs_ai_fill_ms);
+        assert_eq!(parse(&["--automatch-countdown-secs", "0"]).automatch_countdown_secs, 0);
+        assert_eq!(parse(&["--geoip-csv", "ranges.csv"]).geoip_csv, Some(PathBuf::from("ranges.csv")));
     }
 
     #[test]

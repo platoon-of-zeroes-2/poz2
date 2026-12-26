@@ -237,8 +237,11 @@ pub enum ClientMsg {
         #[serde(default)]
         ready: Option<bool>,
     },
+    /// With `team_only` the host passes the line on to the sender's team alone.
     Chat {
         text: String,
+        #[serde(default)]
+        team_only: bool,
     },
     /// `player_id` is the sender's lobby seat ([`ServerMsg::Welcome`]), not the sim player:
     /// the host checks it against the connection and translates it.
@@ -279,6 +282,8 @@ pub enum ServerMsg {
     Chat {
         sender: String,
         text: String,
+        #[serde(default)]
+        team_only: bool,
     },
     PlayerStatus {
         player_id: u8,

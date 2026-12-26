@@ -1,0 +1,432 @@
+//! Which Steam account owns which player key, kept in `<ladder-dir>/identities.json`.
+//!
+//! A player is an Ed25519 public key made by the game client. Linking it to a Steam account
+//! reserves the display name, and lets the owner move to a new key when the old one is lost:
+//! signing in with the same Steam account revokes the old key. `poz2-server` reads and writes
+//! the same file, so fields this side does not know are kept as they are.
+//!
+//! Public keys are not secret, so a key that already belongs to one Steam account is never
+//! handed to another: anyone could otherwise relink a stranger's key.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use poz2_version::release::{hex, parse_hex_32, sha256};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Map, Value};
+
+use crate::ladder::{Cached, MAX_NAME};
+use crate::steam::Standings;
+use crate::store::write_atomic;
+
+pub const IDENTITIES_FILE: &str = "identities.json";
+pub const SCHEMA: &str = "poz2.identities.v1";
+
+fn schema() -> String {
+    SCHEMA.into()
+}
+
+/// A missing field or a `null` reads as the default.
+fn or_default<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default>(d: D) -> Result<T, D::Error> {
+    Ok(Option::deserialize(d)?.unwrap_or_default())
+}
+
+/// One player key. Empty optional fields are left out of the file.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Identity {
+    #[serde(default, deserialize_with = "or_default")]
+    pub pubkey_hex: String,
+    #[serde(default, deserialize_with = "or_default")]
+    pub player_id: String,
+    #[serde(default, deserialize_with = "or_default")]
+    pub display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steam_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steam_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coh2_imported_rank: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coh2_imported_elo: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country_code: Option<String>,
+    #[serde(default, deserialize_with = "or_default")]
+    pub linked_at_epoch_secs: u64,
+    /// The owner has moved to another key.
+    #[serde(default, deserialize_with = "or_default")]
+    pub revoked: bool,
+    /// Fields this version does not know.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Identity {
+    fn steam(&self) -> Option<&str> {
+        self.steam_id.as_deref().filter(|id| !id.is_empty())
+    }
+
+    /// In use, and proven to belong to a Steam account.
+    pub fn verified(&self) -> bool {
+        !self.revoked && self.steam().is_some()
+    }
+
+    /// The two-letter country, if it is one.
+    pub fn country(&self) -> Option<String> {
+        country(self.country_code.as_deref()?)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Identities {
+    #[serde(default = "schema")]
+    pub schema: String,
+    /// By `pubkey_hex`.
+    #[serde(default)]
+    pub players: BTreeMap<String, Identity>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for Identities {
+    fn default() -> Self {
+        Self { schema: schema(), players: BTreeMap::new(), extra: Map::new() }
+    }
+}
+
+/// `text` as an upper-case two-letter country code.
+pub fn country(text: &str) -> Option<String> {
+    (text.len() == 2 && text.bytes().all(|b| b.is_ascii_alphabetic())).then(|| text.to_ascii_uppercase())
+}
+
+/// 64 lower-case hex digits.
+pub fn valid_pubkey(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The public player ID: the first 16 hex digits of the raw key's SHA-256.
+pub fn player_id(pubkey_hex: &str) -> Option<String> {
+    let raw = parse_hex_32(pubkey_hex)?;
+    Some(hex(&sha256(&raw))[..16].to_string())
+}
+
+/// Characters that show nothing or reorder text, so two names could look the same.
+fn invisible(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// A display name of 1 to 32 visible characters with single spaces, or `None` if nothing is left.
+pub fn clean_name(text: &str) -> Option<String> {
+    let visible: String = text.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|c| !invisible(*c)).collect();
+    let single = visible.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cut: String = single.chars().take(MAX_NAME).collect();
+    let name = cut.trim_end();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// What two names are compared by: case, spacing and invisible characters do not count.
+pub fn name_key(name: &str) -> String {
+    clean_name(name).unwrap_or_default().to_lowercase()
+}
+
+/// The Elo that shows as `rank` on the POZ2 ladder: rank 14 is 1540.
+pub fn elo_of_rank(rank: u8) -> f64 {
+    760.0 + 60.0 * f64::from(rank.clamp(1, 20) - 1)
+}
+
+/// A proven sign-in: Steam says the visitor owns `steam_id`.
+#[derive(Debug, Clone, Copy)]
+pub struct SignIn<'a> {
+    pub pubkey_hex: &'a str,
+    /// The display name asked for.
+    pub name: Option<&'a str>,
+    pub steam_id: &'a str,
+    pub standings: Option<&'a Standings>,
+    pub now_epoch_secs: u64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Linked {
+    pub identity: Identity,
+    /// An older key of the same Steam account was revoked.
+    pub recovered: bool,
+    /// The name asked for, when it belongs to somebody else.
+    pub refused_name: Option<String>,
+}
+
+/// The key already belongs to another Steam account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyTaken;
+
+impl Identities {
+    /// Whether nobody but `by` holds `name`.
+    fn name_is_free(&self, name: &str, by: &SignIn) -> bool {
+        let wanted = name_key(name);
+        !self.players.iter().any(|(key, p)| {
+            !p.revoked && key != by.pubkey_hex && p.steam() != Some(by.steam_id) && name_key(&p.display_name) == wanted
+        })
+    }
+
+    /// Give the key to the Steam account, taking over from that account's older key if any.
+    pub fn link(&mut self, by: &SignIn) -> Result<Linked, KeyTaken> {
+        let own = self.players.get(by.pubkey_hex).cloned().unwrap_or_default();
+        if own.steam().is_some_and(|id| id != by.steam_id) {
+            return Err(KeyTaken);
+        }
+        let id = player_id(by.pubkey_hex).unwrap_or_default();
+        let old = self
+            .players
+            .iter()
+            .filter(|(key, p)| *key != by.pubkey_hex && !p.revoked && p.steam() == Some(by.steam_id))
+            .max_by_key(|(_, p)| p.linked_at_epoch_secs)
+            .map(|(_, p)| p.clone());
+        let recovered = old.is_some();
+        let base = old.as_ref().unwrap_or(&own);
+
+        // A recovery keeps the old name; otherwise the player may choose.
+        let held = clean_name(&base.display_name);
+        let asked = by.name.and_then(clean_name);
+        let (first, second) = if recovered { (held, asked) } else { (asked, held) };
+        let persona = by.standings.and_then(|s| clean_name(s.alias.as_deref()?));
+        let refused_name = first.clone().filter(|n| !self.name_is_free(n, by));
+        let display_name = [first, second, persona.clone()]
+            .into_iter()
+            .flatten()
+            .find(|n| self.name_is_free(n, by))
+            .unwrap_or_else(|| format!("Player {id}"));
+
+        // The imported standing is a starting point, so the first import stays.
+        let rank = base.coh2_imported_rank.or_else(|| by.standings?.rank);
+        let identity = Identity {
+            pubkey_hex: by.pubkey_hex.to_string(),
+            player_id: id,
+            display_name,
+            steam_id: Some(by.steam_id.to_string()),
+            steam_name: persona.or_else(|| base.steam_name.clone()),
+            coh2_imported_rank: rank,
+            coh2_imported_elo: base.coh2_imported_elo.or_else(|| rank.map(elo_of_rank)),
+            country_code: by.standings.and_then(|s| country(s.country.as_deref()?)).or_else(|| base.country_code.clone()),
+            linked_at_epoch_secs: by.now_epoch_secs,
+            revoked: false,
+            extra: own.extra,
+        };
+        for (key, p) in &mut self.players {
+            if key != by.pubkey_hex && p.steam() == Some(by.steam_id) {
+                p.revoked = true;
+            }
+        }
+        self.players.insert(by.pubkey_hex.to_string(), identity.clone());
+        Ok(Linked { identity, recovered, refused_name })
+    }
+}
+
+/// `identities.json`, read again whenever it changes.
+pub struct IdentityStore {
+    path: PathBuf,
+    cached: Cached<Identities>,
+    writing: Mutex<()>,
+}
+
+/// Cross-process lockfile (`identities.json.lock`) shared with `poz2-server`.
+struct IdentityLock(PathBuf);
+
+impl IdentityLock {
+    fn acquire(target: &Path) -> io::Result<Self> {
+        if let Some(parent) = target.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        let lock_path = target.with_extension("json.lock");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&lock_path) {
+                Ok(mut f) => {
+                    let _ = std::io::Write::write_fmt(&mut f, format_args!("{}\n", std::process::id()));
+                    return Ok(Self(lock_path));
+                }
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                    let stale = std::fs::metadata(&lock_path)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .is_some_and(|age| age > std::time::Duration::from_secs(30));
+                    if stale {
+                        let _ = std::fs::remove_file(&lock_path);
+                        continue;
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        return Err(io::Error::new(io::ErrorKind::TimedOut, "identities.json lock busy"));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    }
+}
+
+impl Drop for IdentityLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+impl IdentityStore {
+    pub fn new(server_data_dir: &Path) -> Self {
+        let path = server_data_dir.join(IDENTITIES_FILE);
+        Self { cached: Cached::new(path.clone()), path, writing: Mutex::new(()) }
+    }
+
+    /// Everyone known; nobody when there is no file yet.
+    pub fn read(&self) -> io::Result<Arc<Identities>> {
+        Ok(self.cached.read()?.unwrap_or_default())
+    }
+
+    /// Record a proven sign-in. A file that cannot be read, or is of a newer kind, is an
+    /// error and stays as it is.
+    pub fn link(&self, by: &SignIn) -> io::Result<Result<Linked, KeyTaken>> {
+        let _one_at_a_time = self.writing.lock().unwrap_or_else(|e| e.into_inner());
+        let _lock = IdentityLock::acquire(&self.path)?;
+        let mut all: Identities = match std::fs::read(&self.path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Identities::default(),
+            Err(e) => return Err(e),
+        };
+        if all.schema != SCHEMA {
+            return Err(io::Error::other(format!("{IDENTITIES_FILE} is not {SCHEMA}")));
+        }
+        let linked = match all.link(by) {
+            Ok(linked) => linked,
+            Err(taken) => return Ok(Err(taken)),
+        };
+        write_atomic(&self.path, &serde_json::to_vec_pretty(&all).map_err(io::Error::other)?)?;
+        Ok(Ok(linked))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ANN: &str = "76561198000000001";
+    const BO: &str = "76561198000000002";
+
+    fn key(n: u8) -> String {
+        hex(&[n; 32])
+    }
+
+    fn sign_in<'a>(pubkey_hex: &'a str, name: Option<&'a str>, steam_id: &'a str, standings: Option<&'a Standings>) -> SignIn<'a> {
+        SignIn { pubkey_hex, name, steam_id, standings, now_epoch_secs: 1_798_300_000 }
+    }
+
+    fn standings(alias: &str, rank: u8) -> Standings {
+        Standings { alias: Some(alias.into()), country: Some("us".into()), rank: Some(rank) }
+    }
+
+    #[test]
+    fn keys_names_and_ranks_have_one_form() {
+        assert!(valid_pubkey(&key(0xab)));
+        for bad in ["", &key(0xab).to_uppercase(), &key(1)[1..], &format!("{}g", &key(1)[1..]), &"é".repeat(32)] {
+            assert!(!valid_pubkey(bad), "{bad}");
+        }
+        // sha256 of 32 zero bytes.
+        assert_eq!(player_id(&key(0)).unwrap(), "66687aadf862bd77");
+        assert_eq!(clean_name("  Ann \t of\u{202e} \u{200b}Kiev\u{7} ").as_deref(), Some("Ann of Kiev"));
+        assert_eq!(clean_name(" \u{200b}\n "), None);
+        assert_eq!(clean_name(&"x".repeat(80)).unwrap().len(), 32);
+        assert_eq!(name_key("ANN  of Kiev"), name_key("Ann of\u{200b} kiev"));
+        assert_eq!((elo_of_rank(14), elo_of_rank(1), elo_of_rank(0), elo_of_rank(99)), (1540.0, 760.0, 760.0, 1900.0));
+        assert_eq!((country("us").as_deref(), country("usa"), country("<b")), (Some("US"), None, None));
+    }
+
+    #[test]
+    fn a_new_key_of_the_same_account_takes_over() {
+        let mut all = Identities::default();
+        let ranked = standings("AnnOnSteam", 14);
+        let first = all.link(&sign_in(&key(1), Some("Ann"), ANN, Some(&ranked))).unwrap();
+        assert!(!first.recovered);
+        assert_eq!((first.identity.coh2_imported_rank, first.identity.coh2_imported_elo), (Some(14), Some(1540.0)));
+
+        // Relic does not answer this time, and the new client sends a default name.
+        let (b, c) = (key(2), key(3));
+        let second = all.link(&sign_in(&b, Some("Player"), ANN, None)).unwrap();
+        assert!(second.recovered);
+        let now = &all.players[&b];
+        assert_eq!((now.display_name.as_str(), now.steam_name.as_deref()), ("Ann", Some("AnnOnSteam")));
+        assert_eq!((now.coh2_imported_rank, now.coh2_imported_elo, now.country()), (Some(14), Some(1540.0), Some("US".into())));
+        assert!(all.players[&key(1)].revoked && !all.players[&key(1)].verified() && now.verified());
+
+        // The replaced key cannot be claimed by someone else, but its owner may return to it.
+        assert_eq!(all.link(&sign_in(&key(1), None, BO, None)), Err(KeyTaken));
+        assert!(all.link(&sign_in(&key(1), None, ANN, None)).unwrap().recovered);
+        assert!(all.link(&sign_in(&c, None, ANN, None)).unwrap().recovered);
+        let active: Vec<&str> = all.players.values().filter(|p| !p.revoked).map(|p| p.pubkey_hex.as_str()).collect();
+        assert_eq!(active, [c.as_str()], "one key per account");
+    }
+
+    #[test]
+    fn a_held_name_and_a_held_key_stay_with_their_owner() {
+        let mut all = Identities::default();
+        all.link(&sign_in(&key(1), Some("Ann"), ANN, None)).unwrap();
+        let before = all.clone();
+        assert_eq!(all.link(&sign_in(&key(1), Some("Bo"), BO, None)), Err(KeyTaken));
+        assert_eq!(all, before, "a refusal changes nothing");
+
+        let persona = standings("Bo", 3);
+        let bo = all.link(&sign_in(&key(2), Some(" a\u{200b}NN "), BO, Some(&persona))).unwrap();
+        assert_eq!((bo.identity.display_name.as_str(), bo.refused_name.as_deref()), ("Bo", Some("aNN")));
+        // Neither the name nor the persona is free: the player ID is.
+        let cy = all.link(&sign_in(&key(3), Some("Ann"), "76561198000000003", Some(&persona))).unwrap();
+        assert_eq!(cy.identity.display_name, format!("Player {}", cy.identity.player_id));
+        // The owner may rename, which frees the old name.
+        assert_eq!(all.link(&sign_in(&key(1), Some("Anna"), ANN, None)).unwrap().identity.display_name, "Anna");
+        assert_eq!(all.link(&sign_in(&key(2), Some("Ann"), BO, None)).unwrap().identity.display_name, "Ann");
+    }
+
+    #[test]
+    fn a_name_held_by_an_unlinked_key_of_the_server_counts_too() {
+        let mut all: Identities = serde_json::from_value(serde_json::json!({
+            "players": { key(1): { "display_name": "Ann", "steam_id": null, "revoked": null } }
+        }))
+        .unwrap();
+        assert!(!all.players[&key(1)].verified());
+        let bo = all.link(&sign_in(&key(2), Some("Ann"), BO, None)).unwrap();
+        assert_eq!(bo.refused_name.as_deref(), Some("Ann"));
+        // The key itself can still be linked and keeps its name.
+        assert_eq!(all.link(&sign_in(&key(1), None, ANN, None)).unwrap().identity.display_name, "Ann");
+    }
+
+    #[test]
+    fn the_file_keeps_unknown_fields_and_is_never_overwritten_when_unreadable() {
+        let dir = std::env::temp_dir().join(format!("poz2-web-identities-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(IDENTITIES_FILE);
+        let store = IdentityStore::new(&dir);
+        assert!(store.read().unwrap().players.is_empty());
+
+        let file = serde_json::json!({ "schema": SCHEMA, "server_note": 7, "players": {
+            key(1): { "pubkey_hex": key(1), "display_name": "Ann", "last_seen": 5 },
+        }});
+        std::fs::write(&path, file.to_string()).unwrap();
+        store.link(&sign_in(&key(1), None, ANN, None)).unwrap().unwrap();
+        let written: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!((&written["server_note"], &written["players"][key(1)]["last_seen"]), (&7.into(), &5.into()));
+        assert_eq!(written["players"][key(1)]["steam_id"], ANN);
+        assert!(written["players"][key(1)].get("coh2_imported_rank").is_none(), "no nulls in the file");
+        assert!(store.read().unwrap().players[&key(1)].verified());
+
+        for bad in ["{ half a fi", r#"{"schema":"poz2.identities.v2","players":{}}"#] {
+            std::fs::write(&path, bad).unwrap();
+            assert!(store.link(&sign_in(&key(2), None, BO, None)).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), bad);
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temporary file is left behind");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

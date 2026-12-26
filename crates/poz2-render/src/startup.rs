@@ -273,20 +273,24 @@ pub enum ServerAddrSource {
     CommandLine,
     SavedProfile,
     ServerJson,
+    /// The public server an official build was made for ([`poz2_net::default_server_addr`]).
+    Build,
 }
 
 /// The lobby's pre-filled server address: an explicit `--server` wins, then the address
-/// the player saved by connecting elsewhere, then `server.json`. `None` keeps the
-/// built-in default.
+/// the player saved by connecting elsewhere, then `server.json`, then the server this build
+/// was made for. `None` keeps the built-in default.
 pub fn choose_server_addr(
     cli: Option<&str>,
     saved: Option<&str>,
     server_json: Option<&str>,
+    build: Option<&str>,
 ) -> Option<(String, ServerAddrSource)> {
     [
         (cli, ServerAddrSource::CommandLine),
         (saved, ServerAddrSource::SavedProfile),
         (server_json, ServerAddrSource::ServerJson),
+        (build, ServerAddrSource::Build),
     ]
     .into_iter()
     .find_map(|(addr, source)| addr.and_then(normalize_server_addr).map(|a| (a, source)))
@@ -486,13 +490,14 @@ mod tests {
     }
 
     #[test]
-    fn server_address_priority_is_cli_then_saved_then_server_json() {
+    fn server_address_priority_is_cli_then_saved_then_server_json_then_build() {
         use ServerAddrSource::*;
-        assert_eq!(choose_server_addr(Some("a:1"), Some("b:2"), Some("c:3")), Some(("a:1".into(), CommandLine)));
-        assert_eq!(choose_server_addr(None, Some("b:2"), Some("c:3")), Some(("b:2".into(), SavedProfile)));
-        assert_eq!(choose_server_addr(None, None, Some("c")), Some(("c:7777".into(), ServerJson)));
-        assert_eq!(choose_server_addr(None, Some("  "), Some("c:3")), Some(("c:3".into(), ServerJson)));
-        assert_eq!(choose_server_addr(None, None, None), None);
+        assert_eq!(choose_server_addr(Some("a:1"), Some("b:2"), Some("c:3"), Some("d:4")), Some(("a:1".into(), CommandLine)));
+        assert_eq!(choose_server_addr(None, Some("b:2"), Some("c:3"), Some("d:4")), Some(("b:2".into(), SavedProfile)));
+        assert_eq!(choose_server_addr(None, None, Some("c"), Some("d:4")), Some(("c:7777".into(), ServerJson)));
+        assert_eq!(choose_server_addr(None, Some("  "), Some("c:3"), None), Some(("c:3".into(), ServerJson)));
+        assert_eq!(choose_server_addr(None, None, None, Some("d")), Some(("d:7777".into(), Build)));
+        assert_eq!(choose_server_addr(None, None, None, None), None);
     }
 
     #[test]

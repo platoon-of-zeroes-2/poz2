@@ -10,6 +10,8 @@
 //! - form a party of two to four and queue together, always on one team;
 //! - wait in the automatch queues and receive [`DirectoryMsg::MatchFound`];
 //! - read the Rank 1-20 leaderboards, player standings and the latest results;
+//! - prove who they are ([`DirectoryMsg::AuthChallenge`]) and look at each other's
+//!   [`PlayerCard`];
 //! - find a running match to watch, [`LiveMatch::delay_secs`] behind the players.
 //!
 //! A **community directory** ([`CommunityDirectory`]) is an optional JSON file or URL that
@@ -19,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::automatch::{AutomatchRequest, PartyView, QueueStatus};
 use crate::draft::TeamSize;
-use crate::ladder::{LadderChange, LadderStanding, MatchRecord};
+use crate::ladder::{LadderChange, LadderStanding, MatchRecord, PlayerCard};
 use crate::session::BroadcastInfo;
 use crate::session_proto::{HIDDEN_FACTION, SessionLobby, SessionPhase};
 
@@ -254,6 +256,45 @@ pub enum DirectoryMsg {
         #[serde(default)]
         vetoes: Vec<String>,
     },
+    /// C→S. Leader: queue the whole party against the AI ([`AutomatchRequest::vs_ai`]).
+    PartyQueueAi {
+        #[serde(default)]
+        vetoes: Vec<String>,
+        ai_difficulty: u8,
+    },
+    /// C→S. The sender, or the party they lead, searches against the AI: start now, the AI takes
+    /// the empty places.
+    LaunchVsAi,
+    /// S→C. Sent on connect, and again after every [`DirectoryMsg::AuthResult`]. A client with a
+    /// key answers the first one, waits for the result before it queues, and answers a later one
+    /// only to take another name. Never answering is fine: the player is then unverified.
+    AuthChallenge { nonce_hex: String },
+    /// C→S. [`crate::PlayerIdentity::sign_challenge`] of the latest challenge under
+    /// `display_name`, which the server then keeps for this key.
+    AuthProof {
+        pubkey_hex: String,
+        signature_hex: String,
+        display_name: String,
+    },
+    /// S→C. `ok` when the name is the player's now; `message` says why not. `verified` when this
+    /// connection has proved a key, now or before.
+    AuthResult {
+        ok: bool,
+        player_id: String,
+        verified: bool,
+        steam_linked: bool,
+        global_elo: f64,
+        message: String,
+    },
+    /// C→S. The card of one player in `mode`, with one army or (`None`) all of them.
+    GetPlayerCard {
+        name: String,
+        mode: TeamSize,
+        #[serde(default)]
+        faction: Option<String>,
+    },
+    /// S→C. `None` when nobody by that name is known.
+    PlayerCard(Option<PlayerCard>),
     /// C→S / S→C. Round trip for the ping column.
     Ping { seq: u32 },
     Pong { seq: u32 },
@@ -276,6 +317,15 @@ pub enum DirectoryMsg {
         roster: [Vec<(String, String)>; 2],
         /// Each team's mean ladder Elo when matched.
         team_elo: [f64; 2],
+    },
+    /// S→C. A match that was found does not take place: `dodgers` left its room or never came.
+    /// With `priority_requeue` the receiver is searching again, ahead of everybody else, if a
+    /// [`DirectoryMsg::Queued`] follows; if not (their party changed), their next search within
+    /// ten minutes comes first.
+    MatchAborted {
+        reason: String,
+        dodgers: Vec<String>,
+        priority_requeue: bool,
     },
     /// S→C.
     LeaderboardRows {

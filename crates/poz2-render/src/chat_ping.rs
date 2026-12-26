@@ -1,4 +1,9 @@
-//! Match chat bar and tactical map pings.
+//! Chat (in a match, on the loading screen and in a session's room), its moderation, and
+//! tactical map pings.
+//!
+//! [`ChatContext`] says where the player is and so whether the chat bar may open. Text from
+//! other players goes through [`ChatState::push_incoming_moderated`], which applies the
+//! player's own [`ChatModeration`]: a mute list and an optional profanity filter.
 //!
 //! Run [`handle_chat_and_pings`] after the command-card UI writes
 //! `PlayerControlState::ui_pointer_busy`, and before [`crate::input::handle_player_rts_input`],
@@ -6,8 +11,12 @@
 //! [`spawn_chat_ui`] inserts [`ChatState`] and [`TacticalPingState`] once, before the
 //! first update.
 
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
 use bevy::input::keyboard::Key;
 use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
 
 use poz2_sim::{SimCommand, TacticalPingKind};
 
@@ -23,11 +32,249 @@ const PING_SECS: f32 = 6.0;
 const PING_BEAM_HEIGHT: f32 = 14.0;
 const HISTORY_LINES: u8 = 8;
 
-const ALL_BLUE: Color = Color::srgb(0.40, 0.74, 1.0);
+/// The file [`ChatModeration`] is kept in, next to `options.json`.
+const SETTINGS_FILE: &str = "chat_settings.json";
+/// Over the lobby (200), its room (204) and its sheets; under the pause menu (215), Options
+/// (236) and the loading screen (240), which has a chat box of its own.
+const LOBBY_CHAT_Z: i32 = 214;
+
+/// `[TEAM]` lines.
 const TEAM_BLUE: Color = Color::srgb(0.45, 0.82, 1.0);
-const PAPER: Color = Color::srgb(0.95, 0.95, 0.92);
+/// `[ALL]` lines.
+const ALL_PARCHMENT: Color = Color::srgb(0.94, 0.86, 0.68);
+/// `[SYSTEM]` lines.
+const SYSTEM_GOLD: Color = Color::srgb(0.95, 0.76, 0.24);
 const PING_GOLD: Color = Color::srgb(1.0, 0.84, 0.32);
 const BODY_WHITE: Color = Color::srgb(0.96, 0.97, 0.98);
+
+// ---------------------------------------------------------------------------------------
+// Moderation
+// ---------------------------------------------------------------------------------------
+
+/// What this player wants to read, and the other opt-ins kept with it in
+/// `chat_settings.json`. Nobody else learns of it. [`persist_chat_settings`] saves every
+/// change, so callers only change the fields.
+#[derive(Resource, Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChatModeration {
+    /// Options -> Profanity Filter. Off until the player asks for it.
+    pub profanity_filter: bool,
+    /// Whose lines are not shown, as [`mute_key`]s.
+    pub muted_players: BTreeSet<String>,
+    /// Options -> Export Match Stats JSON ([`crate::player_cards`]). Off by default.
+    pub export_match_stats: bool,
+}
+
+/// `name` as the mute list spells it: case and outer spaces do not matter.
+pub fn mute_key(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
+/// The senders of this client's own lines, which no mute touches.
+fn is_local_sender(sender: &str) -> bool {
+    sender.eq_ignore_ascii_case("You") || is_system_sender(sender)
+}
+
+fn is_system_sender(sender: &str) -> bool {
+    sender.eq_ignore_ascii_case("System")
+}
+
+impl ChatModeration {
+    /// The settings of somebody who never changed any.
+    pub fn untouched() -> &'static Self {
+        static UNTOUCHED: ChatModeration =
+            ChatModeration { profanity_filter: false, muted_players: BTreeSet::new(), export_match_stats: false };
+        &UNTOUCHED
+    }
+
+    pub fn is_muted(&self, name: &str) -> bool {
+        !is_local_sender(name.trim()) && self.muted_players.contains(&mute_key(name))
+    }
+
+    /// Hide `name`'s lines from now on. `false` when they already were, or for a name that is
+    /// not another player's.
+    pub fn mute(&mut self, name: &str) -> bool {
+        let key = mute_key(name);
+        !key.is_empty() && !is_local_sender(&key) && self.muted_players.insert(key)
+    }
+
+    /// `false` when `name` was not muted.
+    pub fn unmute(&mut self, name: &str) -> bool {
+        self.muted_players.remove(&mute_key(name))
+    }
+
+    /// The settings in `path`. A missing or damaged file gives the defaults.
+    pub fn load_from(path: &Path) -> Self {
+        let mut read: Self =
+            std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        // A list edited by hand may hold capitals.
+        read.muted_players = read.muted_players.iter().map(|n| mute_key(n)).filter(|n| !n.is_empty()).collect();
+        read
+    }
+
+    fn load_or_default() -> Self {
+        settings_path().map(|path| Self::load_from(&path)).unwrap_or_default()
+    }
+}
+
+/// `chat_settings.json` beside `options.json`. Unit tests have none.
+fn settings_path() -> Option<PathBuf> {
+    crate::lobby::default_options_path().map(|options| options.with_file_name(SETTINGS_FILE))
+}
+
+/// Write `value` to `path` as JSON. It is renamed into place, so a reader (or a crash) never
+/// meets half a file.
+pub(crate) fn write_json_atomically(path: &Path, value: &impl Serialize) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(value)?)?;
+    std::fs::rename(&tmp, path)
+}
+
+/// Save [`ChatModeration`] whenever it differs from what the file holds.
+fn persist_chat_settings(moderation: Res<ChatModeration>, mut saved: Local<Option<ChatModeration>>) {
+    let Some(on_disk) = saved.as_ref() else {
+        *saved = Some(moderation.clone());
+        return;
+    };
+    if !moderation.is_changed() || on_disk == &*moderation {
+        return;
+    }
+    if let Some(path) = settings_path()
+        && let Err(e) = write_json_atomically(&path, &*moderation)
+    {
+        warn!("the chat settings could not be saved: {e}");
+    }
+    *saved = Some(moderation.clone());
+}
+
+/// Words the filter hides, besides every word with "fuck" in it (no other English word has).
+/// They are matched whole, so "assault", "cockpit" and "Scunthorpe" stay as they are.
+const HIDDEN_WORDS: [&str; 72] = [
+    "asshole", "assholes", "beaner", "beaners", "bitch", "bitches", "bitching", "bullshit", "chink", "chinks",
+    "cocksucker", "cocksuckers", "cocksucking", "coon", "coons", "cunt", "cunts", "dipshit", "dipshits", "fag",
+    "faggot", "faggots", "faggy", "fags", "gook", "gooks", "horseshit", "kike", "kikes", "nigga", "niggas", "niggaz",
+    "nigger", "niggers", "paki", "pakis", "pussies", "pussy", "raghead", "ragheads", "retard", "retarded", "retards",
+    "shit", "shits", "shithead", "shitheads", "shithole", "shitter", "shitting", "shitty", "slut", "sluts", "slutty",
+    "spic", "spics", "towelhead", "towelheads", "trannies", "tranny", "twat", "twats", "wanker", "wankers", "wetback",
+    "wetbacks", "whore", "whores", "whoring", "bullshitting", "bullshitter", "shite",
+];
+
+/// `word` with every run of three or more equal letters cut to `keep` of them.
+fn squeeze(word: &str, keep: usize) -> String {
+    let chars: Vec<char> = word.chars().collect();
+    let runs = chars.chunk_by(|a, b| a == b);
+    runs.flat_map(|run| run.iter().take(if run.len() >= 3 { keep } else { run.len() })).collect()
+}
+
+fn is_hidden_word(word: &str) -> bool {
+    if !word.chars().any(char::is_alphabetic) {
+        return false;
+    }
+    let plain = word.to_lowercase();
+    // The common disguises, as in "sh1t".
+    let undisguised: String = plain
+        .chars()
+        .map(|c| match c {
+            '0' => 'o',
+            '1' => 'i',
+            '3' => 'e',
+            '4' | '@' => 'a',
+            '5' | '$' => 's',
+            '7' => 't',
+            c => c,
+        })
+        .collect();
+    let bare = plain.trim_end_matches(|c: char| c.is_ascii_digit());
+    [plain.as_str(), bare, undisguised.as_str()].into_iter().any(|word| {
+        [word.to_string(), squeeze(word, 1), squeeze(word, 2)]
+            .iter()
+            .any(|w| w.contains("fuck") || HIDDEN_WORDS.contains(&w.as_str()))
+    })
+}
+
+/// `text` with severe profanity and slurs replaced by `****` when `enabled`, whole words
+/// only; untouched otherwise.
+pub fn filter_chat_text(text: &str, enabled: bool) -> String {
+    if !enabled {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut word = String::new();
+    let close = |word: &mut String, out: &mut String| {
+        out.push_str(if is_hidden_word(word) { "****" } else { word });
+        word.clear();
+    };
+    for c in text.chars() {
+        // "@name" opens a mention; inside a word the sign stands for a letter.
+        if c.is_alphanumeric() || c == '$' || (c == '@' && !word.is_empty()) {
+            word.push(c);
+        } else {
+            close(&mut word, &mut out);
+            out.push(c);
+        }
+    }
+    close(&mut word, &mut out);
+    out
+}
+
+/// Carry out `/mute <name>`, `/unmute <name>` or `/muted` and return the answer. `None` for
+/// any other text, which is sent as chat.
+fn run_chat_command(text: &str, moderation: &mut ChatModeration) -> Option<String> {
+    let (command, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+    let name = rest.trim().trim_matches('"').trim();
+    let command = command.to_lowercase();
+    Some(match command.as_str() {
+        "/mute" | "/unmute" if name.is_empty() => format!("Usage: {command} <player name>"),
+        "/mute" if is_local_sender(name) => format!("{name} cannot be muted."),
+        "/mute" if moderation.mute(name) => format!("Muted {name}. /unmute {name} brings their chat back."),
+        "/mute" => format!("{name} is already muted."),
+        "/unmute" if moderation.unmute(name) => format!("Unmuted {name}."),
+        "/unmute" => format!("{name} is not muted."),
+        "/muted" if moderation.muted_players.is_empty() => "Nobody is muted.".to_string(),
+        "/muted" => {
+            let names: Vec<&str> = moderation.muted_players.iter().map(String::as_str).collect();
+            format!("Muted: {}", names.join(", "))
+        }
+        _ => return None,
+    })
+}
+
+// ---------------------------------------------------------------------------------------
+// Where chat works
+// ---------------------------------------------------------------------------------------
+
+/// Where the player is, as far as chat is concerned.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ChatContext {
+    /// The main menu, or a window that needs the keys.
+    Closed,
+    #[default]
+    InMatch,
+    LoadingScreen,
+    /// The lobby with [`ChatState::allow_in_lobby`] set: a session's room.
+    Lobby,
+}
+
+impl ChatContext {
+    pub fn of(
+        lobby: Option<&crate::lobby::LobbyState>,
+        keybinds: Option<&crate::keybinds::KeybindConfig>,
+        allow_in_lobby: bool,
+    ) -> Self {
+        if lobby.is_some_and(|l| l.loading_visible) {
+            Self::LoadingScreen
+        } else if keybinds.is_some_and(|k| k.modal_open) {
+            Self::Closed
+        } else if lobby.is_some_and(|l| l.open) {
+            if allow_in_lobby { Self::Lobby } else { Self::Closed }
+        } else {
+            Self::InMatch
+        }
+    }
+}
 
 /// One line in the chat log.
 #[derive(Debug, Clone)]
@@ -40,10 +287,14 @@ pub struct ChatEntry {
     pub ping_kind: Option<TacticalPingKind>,
 }
 
+/// Who the player's own lines in the log are from.
+const OWN_NAME: &str = "You";
+
 /// Local chat bar, the fading log, and messages waiting for `poz2-net`.
 ///
 /// [`ChatState::outgoing_queue`] entries are `(team_only, text)`. The match loop
-/// drains them onto the multiplayer socket. Incoming lines arrive through
+/// drains them onto the multiplayer socket. Other players' lines arrive through
+/// [`ChatState::push_incoming_moderated`], this client's own through
 /// [`ChatState::push_incoming`].
 #[derive(Resource, Default, Debug)]
 pub struct ChatState {
@@ -52,10 +303,38 @@ pub struct ChatState {
     pub input_buf: String,
     pub messages: Vec<ChatEntry>,
     pub outgoing_queue: Vec<(bool, String)>,
+    /// Chat works in the lobby too. Set it while a session's room is up and clear it on the
+    /// way out; the main menu keeps its keys.
+    pub allow_in_lobby: bool,
+    /// Where the player was last frame.
+    pub(crate) context: ChatContext,
+    /// A text field of the menus had the keyboard when this frame began: the Enter that
+    /// leaves it must not open the chat bar.
+    pub(crate) field_focused: bool,
 }
 
 impl ChatState {
-    /// Append a line from the local player or from the network.
+    /// Stop typing and drop the unsent text.
+    fn stop_typing(&mut self) {
+        self.typing = false;
+        self.input_buf.clear();
+    }
+
+    /// Append another player's line, unless they are muted, through the profanity filter.
+    pub fn push_incoming_moderated(
+        &mut self,
+        sender: String,
+        text: String,
+        team_only: bool,
+        moderation: &ChatModeration,
+    ) {
+        if !moderation.is_muted(&sender) {
+            let text = filter_chat_text(&text, moderation.profanity_filter);
+            self.push_incoming(sender, text, team_only);
+        }
+    }
+
+    /// Append a line of this client: the local player's own, or a system note.
     ///
     /// The log keeps the newest 8 lines. Lines older than 24s stay only while the
     /// bar is open; [`handle_chat_and_pings`] drops them otherwise.
@@ -68,6 +347,14 @@ impl ChatState {
             ping_kind: None,
         });
         trim_messages(self);
+    }
+
+    /// Whether the log already has this line as the player's own: a server sends everybody's
+    /// lines to everybody, their author included.
+    pub fn shows_own_line(&self, text: &str, team_only: bool) -> bool {
+        let words = |line: &str| line.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+        let said = words(text);
+        self.messages.iter().any(|m| m.sender == OWN_NAME && m.team_only == team_only && words(&m.text) == said)
     }
 
     /// Append a team ping line, colored and tagged by its `kind`.
@@ -251,12 +538,13 @@ pub fn ingest_sim_pings(
     shown
 }
 
-/// The Milestone 41 inputs of [`handle_chat_and_pings`]: the sim (to send and receive
-/// pings) and the options (classic or typed pings).
+/// More inputs of [`handle_chat_and_pings`]: the sim (to send and receive pings), the options
+/// (classic or typed pings) and the mute list the slash commands change.
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct PingContext<'w> {
     sim: Option<ResMut<'w, SimResource>>,
     options: Option<Res<'w, crate::lobby::GameOptions>>,
+    moderation: Option<ResMut<'w, ChatModeration>>,
 }
 
 #[derive(Component)]
@@ -273,6 +561,43 @@ pub struct ChatInputPrefix;
 
 #[derive(Component)]
 pub struct ChatInputBody;
+
+/// The chat settings, and the keys chat takes from the menus. The chat widgets themselves come
+/// from [`spawn_chat_ui`].
+pub(crate) struct ChatPlugin;
+
+impl Plugin for ChatPlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(ChatModeration::load_or_default())
+            .add_systems(PreUpdate, shield_chat_keys.after(bevy::input::InputSystem))
+            .add_systems(Update, persist_chat_settings);
+    }
+}
+
+/// Before anything reads the frame's keys: note whether a text field of the menus has the
+/// keyboard, and while the player types chat over a menu or the loading screen keep the keys
+/// from the hotkeys behind it. The chat bar itself reads key events, which stay.
+fn shield_chat_keys(
+    chat: Option<ResMut<ChatState>>,
+    lobby: Option<Res<crate::lobby::LobbyState>>,
+    online: Option<Res<crate::lobby::online::OnlineState>>,
+    keybinds: Option<Res<crate::keybinds::KeybindConfig>>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+) {
+    let Some(mut chat) = chat else { return };
+    let focused = lobby.as_deref().is_some_and(|l| l.open && l.text_field_focused())
+        || online.is_some_and(|o| o.editing_search || o.social.typing.is_some());
+    if chat.field_focused != focused {
+        chat.field_focused = focused;
+    }
+    let context = ChatContext::of(lobby.as_deref(), keybinds.as_deref(), chat.allow_in_lobby);
+    if chat.typing && matches!(context, ChatContext::Lobby | ChatContext::LoadingScreen) {
+        let fresh: Vec<KeyCode> = keys.get_just_pressed().copied().collect();
+        for key in fresh {
+            keys.clear_just_pressed(key);
+        }
+    }
+}
 
 /// Translucent log on the mid-left, and the dark-steel entry bar above the event feed.
 ///
@@ -295,6 +620,7 @@ pub fn spawn_chat_ui(commands: &mut Commands) {
             },
             PickingBehavior::IGNORE,
             ZIndex(30),
+            GlobalZIndex(0),
         ))
         .with_children(|stack| {
             for slot in 0..HISTORY_LINES {
@@ -338,6 +664,7 @@ pub fn spawn_chat_ui(commands: &mut Commands) {
             BorderColor(Color::srgba(0.52, 0.58, 0.64, 0.92)),
             PickingBehavior::IGNORE,
             ZIndex(32),
+            GlobalZIndex(0),
         ))
         .with_children(|row| {
             row.spawn((
@@ -347,7 +674,7 @@ pub fn spawn_chat_ui(commands: &mut Commands) {
                     font_size: 14.0,
                     ..default()
                 },
-                TextColor(ALL_BLUE),
+                TextColor(ALL_PARCHMENT),
                 PickingBehavior::IGNORE,
             ));
             row.spawn((
@@ -365,9 +692,9 @@ pub fn spawn_chat_ui(commands: &mut Commands) {
 
 /// Hotkeys, chat capture, ping lifetime, and the chat widgets.
 ///
-/// Enter opens `[ALL]`. Shift+Enter opens `[TEAM]`. While the bar is open, Enter
-/// sends and Escape cancels. Alt+Left-click or Ctrl+P drops a 6s team ping at
-/// `ctrl.hover_world`.
+/// Enter opens `[TEAM]` and Shift+Enter `[ALL]` wherever [`ChatContext`] allows chat. While
+/// the bar is open, Enter sends and Escape cancels. In a match, Alt+Left-click or Ctrl+P
+/// drops a 6s team ping at `ctrl.hover_world`.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn handle_chat_and_pings(
     time: Res<Time>,
@@ -391,9 +718,12 @@ pub fn handle_chat_and_pings(
         ),
         Without<ChatInputRoot>,
     >,
-    mut input_root_q: Query<&mut Node, (With<ChatInputRoot>, Without<ChatLineSlot>)>,
+    mut root_q: Query<
+        (&mut Node, &mut GlobalZIndex, Has<ChatInputRoot>),
+        (Or<(With<ChatInputRoot>, With<ChatHistoryRoot>)>, Without<ChatLineSlot>),
+    >,
     mut prefix_q: Query<
-        &mut Text,
+        (&mut Text, &mut TextColor),
         (
             With<ChatInputPrefix>,
             Without<ChatLineSlot>,
@@ -428,11 +758,19 @@ pub fn handle_chat_and_pings(
         }
     }
 
-    let lobby_open = lobby.as_deref().is_some_and(|l| l.open)
-        || keybinds.as_deref().is_some_and(|k| k.modal_open);
+    let context = ChatContext::of(lobby.as_deref(), keybinds.as_deref(), chat.allow_in_lobby);
+    // The match takes the keyboard back when the loading screen or the room gives way to it.
+    if context == ChatContext::Closed || (context == ChatContext::InMatch && chat.context != context) {
+        chat.stop_typing();
+    }
+    chat.context = context;
+    // One text field at a time: a click into a field of the lobby ends the chat line.
+    let field_focused = context == ChatContext::Lobby && chat.field_focused;
+    if field_focused && chat.typing {
+        chat.stop_typing();
+    }
     let mut opened_this_frame = false;
-    if lobby_open {
-        chat.typing = false;
+    if context == ChatContext::Closed || field_focused {
         char_ev.clear();
     } else if !chat.typing {
         let open_team_chat = keybinds
@@ -448,7 +786,7 @@ pub fn handle_chat_and_pings(
             chat.team_only = open_team_chat && !open_all_chat;
             chat.input_buf.clear();
             opened_this_frame = true;
-        } else if !ctrl.ui_pointer_busy {
+        } else if context == ChatContext::InMatch && !ctrl.ui_pointer_busy {
             let ping_attack = keybinds
                 .as_deref()
                 .is_some_and(|kb| kb.just_pressed(crate::keybinds::KeyAction::PingAttack, &keys));
@@ -507,7 +845,8 @@ pub fn handle_chat_and_pings(
             if !chat.typing {
                 break;
             }
-            apply_typing_event(&mut chat, &keys, ev);
+            let moderation = ping_ctx.moderation.as_deref_mut();
+            apply_typing_event(&mut chat, &keys, ev, moderation.unwrap_or(&mut ChatModeration::default()));
         }
     } else {
         // Drop the Enter that opened the bar, or it would submit on the next frame.
@@ -518,11 +857,11 @@ pub fn handle_chat_and_pings(
         ctrl.ui_pointer_busy = true;
     }
 
+    place_chat_widgets(context, chat.typing, &mut root_q);
     sync_chat_widgets(
         &chat,
         time.elapsed_secs(),
         &mut history_q,
-        &mut input_root_q,
         &mut prefix_q,
         &mut body_q,
     );
@@ -573,6 +912,7 @@ fn apply_typing_event(
     chat: &mut ChatState,
     keys: &ButtonInput<KeyCode>,
     ev: &bevy::input::keyboard::KeyboardInput,
+    moderation: &mut ChatModeration,
 ) {
     if !ev.state.is_pressed() || !chat.typing {
         return;
@@ -589,10 +929,9 @@ fn apply_typing_event(
     let modified = ctrl_held(keys) || alt_held(keys);
 
     if submit && !ev.repeat {
-        commit_chat(chat);
+        commit_chat(chat, moderation);
     } else if cancel && !ev.repeat {
-        chat.typing = false;
-        chat.input_buf.clear();
+        chat.stop_typing();
     } else if erase {
         chat.input_buf.pop();
     } else if !modified && space {
@@ -602,16 +941,17 @@ fn apply_typing_event(
     }
 }
 
-fn commit_chat(chat: &mut ChatState) {
-    let text = chat.input_buf.trim();
-    if !text.is_empty() {
-        let text = text.to_string();
+/// Send the typed line, or carry it out here when it is a slash command.
+fn commit_chat(chat: &mut ChatState, moderation: &mut ChatModeration) {
+    let text = chat.input_buf.trim().to_string();
+    if let Some(answer) = run_chat_command(&text, moderation) {
+        chat.push_incoming("SYSTEM".to_string(), answer, false);
+    } else if !text.is_empty() {
         let team_only = chat.team_only;
         chat.outgoing_queue.push((team_only, text.clone()));
-        chat.push_incoming("You".to_string(), text, team_only);
+        chat.push_incoming(OWN_NAME.to_string(), text, team_only);
     }
-    chat.typing = false;
-    chat.input_buf.clear();
+    chat.stop_typing();
 }
 
 fn push_chars(buf: &mut String, extra: &str) {
@@ -663,14 +1003,27 @@ fn shown_lines(chat: &ChatState) -> Vec<ShownLine> {
         .collect()
 }
 
-fn entry_label(entry: &ChatEntry) -> (String, Color) {
+/// How `entry` reads, and in which colour.
+pub(crate) fn entry_label(entry: &ChatEntry) -> (String, Color) {
     if entry.sender.is_empty() {
         return (entry.text.clone(), ping_kind_color(entry.ping_kind.unwrap_or_default()));
     }
-    let scope = if entry.team_only { "TEAM" } else { "ALL" };
-    let text = format!("[{scope}] {}: {}", entry.sender, entry.text);
-    let rgb = if entry.team_only { TEAM_BLUE } else { PAPER };
-    (text, rgb)
+    if is_system_sender(&entry.sender) {
+        return (format!("[SYSTEM] {}", entry.text), SYSTEM_GOLD);
+    }
+    let (scope, rgb) = scope_label(entry.team_only);
+    (format!("{scope} {}: {}", entry.sender, entry.text), rgb)
+}
+
+/// The tag and colour of team chat and of all chat.
+pub(crate) fn scope_label(team_only: bool) -> (&'static str, Color) {
+    if team_only { ("[TEAM]", TEAM_BLUE) } else { ("[ALL]", ALL_PARCHMENT) }
+}
+
+/// The line being typed, with its blinking caret.
+pub(crate) fn typed_line(chat: &ChatState, elapsed_secs: f32) -> String {
+    let caret = if chat.typing && (elapsed_secs * 2.4).sin() >= 0.0 { "|" } else { "" };
+    format!("{}{caret}", chat.input_buf)
 }
 
 fn line_alpha(age_secs: f32, typing: bool) -> f32 {
@@ -679,6 +1032,34 @@ fn line_alpha(age_secs: f32, typing: bool) -> f32 {
     } else {
         (1.0 - (age_secs - (MESSAGE_LIFE_SECS - MESSAGE_FADE_SECS)) / MESSAGE_FADE_SECS)
             .clamp(0.0, 1.0)
+    }
+}
+
+/// The log and the bar beside the match's HUD, or the bar alone in the lobby's bottom left
+/// corner over its panels: the room shows the newest lines itself. The loading screen covers
+/// both and draws its own.
+#[allow(clippy::type_complexity)]
+fn place_chat_widgets(
+    context: ChatContext,
+    typing: bool,
+    root_q: &mut Query<
+        (&mut Node, &mut GlobalZIndex, Has<ChatInputRoot>),
+        (Or<(With<ChatInputRoot>, With<ChatHistoryRoot>)>, Without<ChatLineSlot>),
+    >,
+) {
+    let in_lobby = context == ChatContext::Lobby;
+    for (mut node, mut z, is_bar) in root_q.iter_mut() {
+        let (top, bottom) = match (is_bar, in_lobby) {
+            (true, true) => (Val::Auto, Val::Px(12.0)),
+            (true, false) => (Val::Auto, Val::Px(356.0)),
+            (false, _) => (Val::Px(320.0), Val::Auto),
+        };
+        let shown = if is_bar { typing } else { !in_lobby };
+        let display = if shown { Display::Flex } else { Display::None };
+        if (node.top, node.bottom, node.display) != (top, bottom, display) {
+            (node.top, node.bottom, node.display) = (top, bottom, display);
+        }
+        z.set_if_neq(GlobalZIndex(if in_lobby { LOBBY_CHAT_Z } else { 0 }));
     }
 }
 
@@ -696,9 +1077,8 @@ fn sync_chat_widgets(
         ),
         Without<ChatInputRoot>,
     >,
-    input_root_q: &mut Query<&mut Node, (With<ChatInputRoot>, Without<ChatLineSlot>)>,
     prefix_q: &mut Query<
-        &mut Text,
+        (&mut Text, &mut TextColor),
         (
             With<ChatInputPrefix>,
             Without<ChatLineSlot>,
@@ -729,32 +1109,16 @@ fn sync_chat_widgets(
         }
     }
 
-    let bar = if chat.typing {
-        Display::Flex
-    } else {
-        Display::None
-    };
-    for mut node in input_root_q.iter_mut() {
-        node.display = bar;
-    }
-
-    let prefix = if chat.team_only {
-        "[TEAM] > "
-    } else {
-        "[ALL] > "
-    };
-    for mut text in prefix_q.iter_mut() {
+    let (scope, tint) = scope_label(chat.team_only);
+    let prefix = format!("{scope} > ");
+    for (mut text, mut color) in prefix_q.iter_mut() {
         if text.0 != prefix {
-            text.0 = prefix.to_string();
+            text.0.clone_from(&prefix);
         }
+        crate::lobby::widgets::set_color(&mut color, tint);
     }
 
-    let caret = if chat.typing && (elapsed_secs * 2.4).sin() >= 0.0 {
-        "|"
-    } else {
-        ""
-    };
-    let body = format!("{}{caret}", chat.input_buf);
+    let body = typed_line(chat, elapsed_secs);
     for mut text in body_q.iter_mut() {
         if text.0 != body {
             text.0.clone_from(&body);
@@ -1044,5 +1408,233 @@ mod m41_chat_ping_tests {
         assert_eq!(ingest_sim_pings(&mut chat, &mut pings, &world, 0, |p| format!("P{p}")), 0);
         world.step();
         assert_eq!(ingest_sim_pings(&mut chat, &mut pings, &world, 0, |p| format!("P{p}")), 0);
+    }
+}
+
+#[cfg(test)]
+mod moderation_tests {
+    use super::*;
+    use crate::lobby::LobbyState;
+    use bevy::input::ButtonState;
+    use bevy::input::keyboard::KeyboardInput;
+
+    #[test]
+    fn the_filter_hides_whole_words_only_and_only_when_asked() {
+        let rude = "well shit, that fucking FAGGOT sh1t fuuuck you";
+        assert_eq!(filter_chat_text(rude, false), rude);
+        assert_eq!(filter_chat_text(rude, true), "well ****, that **** **** **** **** you");
+        for fine in [
+            "assault classic shell cockpit grass",
+            "Scunthorpe snigger niggardly Niger spice raccoon",
+            "push 455 fuel, then 50 mp @Bob :) $$$",
+            "Überfall auf die Straße, пошли!",
+            "",
+        ] {
+            assert_eq!(filter_chat_text(fine, true), fine);
+        }
+    }
+
+    #[test]
+    fn muted_players_are_not_heard_whatever_the_case() {
+        let mut moderation = ChatModeration::default();
+        assert!(!moderation.profanity_filter, "opt-in");
+        assert!(moderation.mute(" Ivan "));
+        assert!(!moderation.mute("IVAN"), "once is enough");
+        let mut chat = ChatState::default();
+        let say = |chat: &mut ChatState, who: &str, m: &ChatModeration| {
+            chat.push_incoming_moderated(who.into(), "oh shit".into(), true, m);
+        };
+        say(&mut chat, "iVaN", &moderation);
+        assert!(chat.messages.is_empty());
+        say(&mut chat, "Anna", &moderation);
+        assert_eq!(chat.messages[0].text, "oh shit");
+        moderation.profanity_filter = true;
+        say(&mut chat, "Anna", &moderation);
+        assert_eq!(chat.messages[1].text, "oh ****");
+        assert!(moderation.unmute("ivan"));
+        say(&mut chat, "Ivan", &moderation);
+        assert_eq!(chat.messages.len(), 3);
+        // The client's own lines cannot be muted, by hand in the file either.
+        assert!(!moderation.mute("You") && !moderation.mute("system"));
+        moderation.muted_players.extend(["you".to_string(), "system".to_string()]);
+        say(&mut chat, "You", &moderation);
+        say(&mut chat, "SYSTEM", &moderation);
+        assert_eq!(chat.messages.len(), 5);
+    }
+
+    #[test]
+    fn slash_commands_answer_here_and_are_never_sent() {
+        let mut chat = ChatState::default();
+        let mut moderation = ChatModeration::default();
+        let mut say = |chat: &mut ChatState, text: &str| {
+            chat.typing = true;
+            chat.input_buf = text.into();
+            commit_chat(chat, &mut moderation);
+            assert!(!chat.typing && chat.input_buf.is_empty());
+            chat.messages.last().map(|m| (m.sender.clone(), m.text.clone())).unwrap()
+        };
+        assert_eq!(say(&mut chat, "/muted").1, "Nobody is muted.");
+        assert!(say(&mut chat, "/mute").1.starts_with("Usage"));
+        assert!(say(&mut chat, "/Mute Sgt Rock ").1.starts_with("Muted Sgt Rock."));
+        assert!(say(&mut chat, "/mute sgt rock").1.contains("already"));
+        assert!(say(&mut chat, "/mute You").1.contains("cannot"));
+        assert_eq!(say(&mut chat, "/muted"), ("SYSTEM".into(), "Muted: sgt rock".into()));
+        assert_eq!(say(&mut chat, "/unmute SGT ROCK").1, "Unmuted SGT ROCK.");
+        assert!(say(&mut chat, "/unmute SGT ROCK").1.contains("not muted"));
+        assert!(chat.outgoing_queue.is_empty(), "{:?}", chat.outgoing_queue);
+        assert_eq!(say(&mut chat, "/mutes are fun"), ("You".into(), "/mutes are fun".into()));
+        assert_eq!(chat.outgoing_queue.len(), 1);
+    }
+
+    #[test]
+    fn the_settings_survive_a_restart_and_a_damaged_file() {
+        let dir = std::env::temp_dir().join(format!("poz2-chat-settings-{}", std::process::id()));
+        let path = dir.join("deeper").join(SETTINGS_FILE);
+        assert_eq!(ChatModeration::load_from(&path), ChatModeration::default());
+        let mut want = ChatModeration { profanity_filter: true, ..default() };
+        want.mute("Ivan");
+        write_json_atomically(&path, &want).unwrap();
+        assert_eq!(ChatModeration::load_from(&path), want);
+        assert!(!path.with_extension("json.tmp").exists());
+        std::fs::write(&path, br#"{"muted_players":["IVAN"," "],"newer":1}"#).unwrap();
+        let read = ChatModeration::load_from(&path);
+        assert!(read.is_muted("Ivan") && read.muted_players.len() == 1 && !read.profanity_filter);
+        std::fs::write(&path, b"{").unwrap();
+        assert_eq!(ChatModeration::load_from(&path), ChatModeration::default());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn each_scope_has_its_own_colour() {
+        let mut chat = ChatState::default();
+        chat.push_incoming("Anna".into(), "hi".into(), true);
+        chat.push_incoming("Anna".into(), "hi".into(), false);
+        chat.push_incoming("SYSTEM".into(), "hi".into(), false);
+        let shown: Vec<_> = chat.messages.iter().map(entry_label).collect();
+        assert_eq!(shown[0], ("[TEAM] Anna: hi".into(), TEAM_BLUE));
+        assert_eq!(shown[1], ("[ALL] Anna: hi".into(), ALL_PARCHMENT));
+        assert_eq!(shown[2], ("[SYSTEM] hi".into(), SYSTEM_GOLD));
+    }
+
+    /// The real input path: key events and pressed keys, through the shield and the bar.
+    fn app(open: bool, loading: bool) -> App {
+        let mut lobby = LobbyState::new(Vec::new(), "maps/test.sgb", true);
+        (lobby.open, lobby.loading_visible) = (open, loading);
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::input::InputPlugin))
+            .insert_resource(lobby)
+            .init_resource::<PlayerControlState>()
+            .init_resource::<ChatModeration>()
+            .add_event::<GameSfx>()
+            .add_systems(PreUpdate, shield_chat_keys.after(bevy::input::InputSystem))
+            .add_systems(Update, handle_chat_and_pings);
+        spawn_chat_ui(&mut app.world_mut().commands());
+        app.world_mut().flush();
+        app.update();
+        app
+    }
+
+    fn press(app: &mut App, code: KeyCode, key: Key) {
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            app.world_mut().send_event(KeyboardInput {
+                key_code: code,
+                logical_key: key.clone(),
+                state,
+                repeat: false,
+                window: Entity::PLACEHOLDER,
+            });
+            app.update();
+        }
+    }
+
+    fn chat(app: &App) -> &ChatState {
+        app.world().resource::<ChatState>()
+    }
+
+    #[test]
+    fn enter_opens_team_chat_and_shift_enter_all_chat_wherever_chat_works() {
+        for (open, loading) in [(false, false), (false, true), (true, false)] {
+            let mut app = app(open, loading);
+            if open && !loading {
+                press(&mut app, KeyCode::Enter, Key::Enter);
+                assert!(!chat(&app).typing, "the main menu keeps its keys");
+                app.world_mut().resource_mut::<ChatState>().allow_in_lobby = true;
+            }
+            press(&mut app, KeyCode::Enter, Key::Enter);
+            assert!(chat(&app).typing && chat(&app).team_only, "{open} {loading}");
+            press(&mut app, KeyCode::KeyG, Key::Character("g".into()));
+            press(&mut app, KeyCode::Enter, Key::Enter);
+            assert_eq!(chat(&app).outgoing_queue, [(true, "g".to_string())]);
+            app.world_mut().send_event(KeyboardInput {
+                key_code: KeyCode::ShiftLeft,
+                logical_key: Key::Shift,
+                state: ButtonState::Pressed,
+                repeat: false,
+                window: Entity::PLACEHOLDER,
+            });
+            press(&mut app, KeyCode::Enter, Key::Enter);
+            assert!(chat(&app).typing && !chat(&app).team_only, "{open} {loading}");
+            press(&mut app, KeyCode::Escape, Key::Escape);
+            assert!(!chat(&app).typing);
+            assert_eq!(chat(&app).outgoing_queue.len(), 1);
+        }
+    }
+
+    #[test]
+    fn typing_over_a_menu_keeps_the_keys_from_it() {
+        #[derive(Resource, Default)]
+        struct Leaked(Vec<KeyCode>);
+        let mut app = app(false, true);
+        app.init_resource::<Leaked>().add_systems(
+            Update,
+            |keys: Res<ButtonInput<KeyCode>>, mut leaked: ResMut<Leaked>| leaked.0.extend(keys.get_just_pressed()),
+        );
+        press(&mut app, KeyCode::Enter, Key::Enter);
+        app.world_mut().resource_mut::<Leaked>().0.clear();
+        press(&mut app, KeyCode::KeyM, Key::Character("m".into()));
+        press(&mut app, KeyCode::Escape, Key::Escape);
+        assert!(!chat(&app).typing);
+        assert_eq!(app.world().resource::<Leaked>().0, []);
+        press(&mut app, KeyCode::KeyM, Key::Character("m".into()));
+        assert_eq!(app.world().resource::<Leaked>().0, [KeyCode::KeyM], "and gives them back");
+    }
+
+    #[test]
+    fn the_match_gets_the_keyboard_when_the_loading_screen_closes() {
+        let mut app = app(false, true);
+        press(&mut app, KeyCode::Enter, Key::Enter);
+        press(&mut app, KeyCode::KeyG, Key::Character("g".into()));
+        assert_eq!(chat(&app).input_buf, "g");
+        app.world_mut().resource_mut::<LobbyState>().loading_visible = false;
+        app.update();
+        assert!(!chat(&app).typing && chat(&app).input_buf.is_empty());
+        assert!(chat(&app).outgoing_queue.is_empty(), "half a line is not sent");
+    }
+
+    /// The server sends the player's own line back; the log has it already.
+    #[test]
+    fn an_echo_of_the_players_own_line_is_recognized() {
+        let mut chat = ChatState::default();
+        chat.push_incoming(OWN_NAME.into(), "gl  hf".into(), false);
+        chat.push_incoming("Bob".into(), "hello".into(), false);
+        assert!(chat.shows_own_line("gl hf", false));
+        assert!(!chat.shows_own_line("gl hf", true), "said to the team it is another line");
+        assert!(!chat.shows_own_line("hello", false), "somebody else's");
+    }
+
+    #[test]
+    fn enter_in_a_lobby_field_does_not_open_chat() {
+        let mut app = app(true, false);
+        app.world_mut().resource_mut::<ChatState>().allow_in_lobby = true;
+        app.world_mut().resource_mut::<LobbyState>().editing_join_addr = true;
+        press(&mut app, KeyCode::Enter, Key::Enter);
+        assert!(!chat(&app).typing);
+        app.world_mut().resource_mut::<LobbyState>().editing_join_addr = false;
+        press(&mut app, KeyCode::Enter, Key::Enter);
+        assert!(chat(&app).typing);
+        // A click into the field takes the keyboard from the chat bar.
+        app.world_mut().resource_mut::<LobbyState>().editing_join_addr = true;
+        app.update();
+        assert!(!chat(&app).typing);
     }
 }

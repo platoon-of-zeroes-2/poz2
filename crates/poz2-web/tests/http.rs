@@ -847,7 +847,7 @@ async fn page(app: &Router, uri: &str) -> String {
     assert_eq!(h[header::CONTENT_TYPE], "text/html; charset=utf-8", "{uri}");
     assert_eq!(h[header::CONTENT_SECURITY_POLICY], CSP, "{uri}");
     let html = String::from_utf8(bytes).unwrap();
-    for blocked in ["<script>", "<style", "style=", "onclick", "src=\"http", "<!--nav-->", "<!--footer-->", "<!--version-->", "<!--gallery-->"] {
+    for blocked in ["<script>", "<style", "style=", "onclick", "src=\"http", "<!--nav-->", "<!--footer-->", "<!--version-->", "<!--downloads-->", "<!--checksums-->", "<!--gallery-->"] {
         assert!(!html.contains(blocked), "{uri} has {blocked}");
     }
     html
@@ -862,6 +862,11 @@ async fn the_homepage_presents_the_project() {
         "Requires your own Steam copy of Company of Heroes 2.",
         "href=\"https://github.com/platoon-of-zeroes-2/poz2\"",
         "href=\"https://github.com/platoon-of-zeroes-2/poz2/releases/latest\"",
+        "href=\"/download/windows\"",
+        "href=\"/download/linux\"",
+        "href=\"https://fluxer.gg/FIZtK81A\"",
+        "href=\"https://discord.gg/UrXw6WAsKr\"",
+        "Windows SmartScreen",
         "href=\"mailto:contact@poz2.org\"",
         "href=\"/bugs\"",
         "href=\"/ladder\"",
@@ -871,9 +876,42 @@ async fn the_homepage_presents_the_project() {
     ] {
         assert!(html.contains(part), "{part}");
     }
-    assert!(!html.contains("abc1234") && !html.contains("poz2-client-linux"), "only the version leaves the manifest");
+    assert!(!html.contains("abc1234") && !html.contains("poz2-client-linux"), "manifest internals stay out of the page");
     // A query that is not the game's link is still the homepage.
     assert_eq!(page(&app, "/?ref=news").await, html);
+    cleanup(root, releases);
+}
+
+#[tokio::test]
+async fn public_downloads_serve_windows_and_linux_without_token() {
+    let (off, off_root, off_releases) = release_app(false);
+    assert_eq!(get(&off, "/download/windows").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(get(&off, "/download/linux").await.0, StatusCode::NOT_FOUND);
+    let off_html = page(&off, "/").await;
+    assert!(!off_html.contains("href=\"/download/windows\""), "no broken direct link when releases are off");
+    cleanup(off_root, off_releases);
+
+    let (app, root, releases) = release_app(true);
+    let (st, h, body) = get(&app, "/download/windows").await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body, WINDOWS_BYTES);
+    assert_eq!(
+        h[header::CONTENT_DISPOSITION],
+        "attachment; filename=\"poz2-client-v0.66.0-windows.exe\""
+    );
+    assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+
+    let (st, h, body) = get(&app, "/download/linux").await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body, LINUX_BYTES);
+    assert_eq!(
+        h[header::CONTENT_DISPOSITION],
+        "attachment; filename=\"poz2-client-v0.66.0-linux\""
+    );
+
+    for bad in ["/download/macos", "/download/Windows", "/download/..%2Fmanifest.json", "/download/"] {
+        assert_eq!(get(&app, bad).await.0, StatusCode::NOT_FOUND, "{bad}");
+    }
     cleanup(root, releases);
 }
 
@@ -935,6 +973,7 @@ async fn every_page_has_the_same_navigation() {
     for (uri, own) in [
         ("/", "<a href=\"/\" aria-current=\"page\">Home</a>"),
         ("/ladder", "<a href=\"/ladder\" aria-current=\"page\">Ladder</a>"),
+        ("/link", "<a href=\"/link\" aria-current=\"page\">Link Steam</a>"),
         ("/bugs", "<a href=\"/bugs\" aria-current=\"page\">Report a Bug</a>"),
     ] {
         let html = page(&app, uri).await;
@@ -942,7 +981,7 @@ async fn every_page_has_the_same_navigation() {
         assert_eq!(html.matches("aria-current").count(), 1, "{uri}");
         assert_eq!(html.matches("<h1").count(), 1, "{uri}");
         assert!(html.contains("<a class=\"brand\" href=\"/\">"), "{uri}");
-        for link in ["/", "/ladder", "/bugs"] {
+        for link in ["/", "/ladder", "/link", "/bugs"] {
             assert!(html.contains(&format!("<a href=\"{link}\"")), "{uri} has no link to {link}");
         }
         let github = "<a href=\"https://github.com/platoon-of-zeroes-2/poz2\" rel=\"noopener noreferrer\">GitHub</a>";
@@ -992,4 +1031,451 @@ async fn media_gallery_renders_valid_images_and_rejects_traversal() {
     }
     std::fs::remove_dir_all(root).unwrap();
     std::fs::remove_dir_all(media).unwrap();
+}
+
+// ---- v0.93: linking a Steam account ----
+
+mod linking {
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+
+    use poz2_web::LinkConfig;
+    use poz2_web::http::site_with_links;
+    use poz2_web::steam::{RelicClient, Standings, SteamVerifier};
+
+    use super::*;
+
+    const ANN: &str = "76561198000000001";
+    const BO: &str = "76561198000000002";
+    const ORIGIN: &str = "https://poz2.example";
+
+    /// Steam and Relic without the internet. Steam confirms every assertion signed `good`.
+    #[derive(Default)]
+    struct Fake {
+        steam_down: Mutex<bool>,
+        relic: Mutex<Option<Standings>>,
+        relic_down: Mutex<bool>,
+        asked: Mutex<Vec<Vec<(String, String)>>>,
+    }
+
+    impl SteamVerifier for Fake {
+        fn check_authentication(&self, params: &[(String, String)]) -> Result<bool, String> {
+            self.asked.lock().unwrap().push(params.to_vec());
+            if *self.steam_down.lock().unwrap() {
+                return Err("timed out".into());
+            }
+            Ok(params.contains(&("openid.sig".into(), "good".into())))
+        }
+    }
+
+    impl RelicClient for Fake {
+        fn standings(&self, _: &str) -> Result<Option<Standings>, String> {
+            if *self.relic_down.lock().unwrap() { Err("timed out".into()) } else { Ok(self.relic.lock().unwrap().clone()) }
+        }
+    }
+
+    struct Site {
+        app: Router,
+        fake: Arc<Fake>,
+        root: PathBuf,
+    }
+
+    impl Drop for Site {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn site_with(public_url: Option<&str>, cfg: AppConfig) -> Site {
+        let root = temp_root();
+        let store = Store::open(root.join("bugs")).unwrap();
+        let fake = Arc::new(Fake::default());
+        let links = LinkConfig { public_url: public_url.map(str::to_string), steam: fake.clone(), relic: fake.clone() };
+        let app = site_with_links(store, cfg, None, Some(Ladder::new(&root)), None, links);
+        Site { app, fake, root }
+    }
+
+    fn new_site() -> Site {
+        site_with(Some(ORIGIN), AppConfig::default())
+    }
+
+    fn standings(alias: &str, rank: u8) -> Option<Standings> {
+        Some(Standings { alias: Some(alias.into()), country: Some("us".into()), rank: Some(rank) })
+    }
+
+    fn key(n: u8) -> String {
+        format!("{n:02x}").repeat(32)
+    }
+
+    struct Answer {
+        status: StatusCode,
+        headers: axum::http::HeaderMap,
+        body: String,
+    }
+
+    async fn ask(app: &Router, uri: &str, headers: &[(&str, &str)]) -> Answer {
+        let mut req = Request::get(uri);
+        for (name, value) in headers {
+            req = req.header(*name, *value);
+        }
+        let res = app.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+        let (status, headers) = (res.status(), res.headers().clone());
+        let body = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        Answer { status, headers, body }
+    }
+
+    fn encode(text: &str) -> String {
+        text.bytes().map(|b| format!("%{b:02X}")).collect()
+    }
+
+    fn decode(text: &str) -> String {
+        let mut out = Vec::new();
+        let mut rest = text.as_bytes();
+        while let [first, tail @ ..] = rest {
+            if *first == b'%' {
+                out.push(u8::from_str_radix(std::str::from_utf8(&tail[..2]).unwrap(), 16).unwrap());
+                rest = &tail[2..];
+            } else {
+                out.push(*first);
+                rest = tail;
+            }
+        }
+        String::from_utf8(out).unwrap()
+    }
+
+    /// Start a sign-in. The browser's cookie, and the address Steam is to return to.
+    async fn start(app: &Router, pubkey: &str, name: &str) -> (String, String) {
+        let res = ask(app, &format!("/auth/steam?pubkey={pubkey}&name={}", encode(name)), &[]).await;
+        assert_eq!(res.status, StatusCode::SEE_OTHER, "{}", res.body);
+        let to = res.headers[header::LOCATION].to_str().unwrap();
+        let query = to.strip_prefix("https://steamcommunity.com/openid/login?").expect("only ever to Steam");
+        let field = |name: &str| decode(query.split('&').find_map(|p| p.strip_prefix(&format!("{name}="))).unwrap());
+        assert_eq!(field("openid.ns"), "http://specs.openid.net/auth/2.0");
+        assert_eq!(field("openid.mode"), "checkid_setup");
+        assert_eq!(field("openid.claimed_id"), "http://specs.openid.net/auth/2.0/identifier_select");
+        assert_eq!(field("openid.identity"), "http://specs.openid.net/auth/2.0/identifier_select");
+        let back = field("openid.return_to");
+        assert_eq!(field("openid.realm"), format!("{}/", back.split("/auth/").next().unwrap()));
+        let set = res.headers[header::SET_COOKIE].to_str().unwrap();
+        assert!(set.contains("; HttpOnly; SameSite=Lax"), "{set}");
+        assert_eq!(set.ends_with("; Secure"), back.starts_with("https://"));
+        (set.split(';').next().unwrap().to_string(), back)
+    }
+
+    /// The path and query Steam sends the browser back with.
+    fn returned(back: &str, steam_id: &str, sig: &str) -> String {
+        let claimed = format!("https://steamcommunity.com/openid/id/{steam_id}");
+        let fields = [
+            ("openid.ns", "http://specs.openid.net/auth/2.0"),
+            ("openid.mode", "id_res"),
+            ("openid.op_endpoint", "https://steamcommunity.com/openid/login"),
+            ("openid.claimed_id", &claimed),
+            ("openid.identity", &claimed),
+            ("openid.return_to", back),
+            ("openid.response_nonce", "2026-12-26T00:00:00Zabc"),
+            ("openid.assoc_handle", "1234567890"),
+            ("openid.signed", "signed,op_endpoint,claimed_id,identity,return_to,response_nonce,assoc_handle"),
+            ("openid.sig", sig),
+        ];
+        let query: String = fields.iter().map(|(k, v)| format!("&{k}={}", encode(v))).collect();
+        let path = &back[back.find("/auth/").unwrap()..];
+        format!("{path}{query}")
+    }
+
+    /// The whole way: start, sign in on Steam, come back.
+    async fn link(site: &Site, pubkey: &str, name: &str, steam_id: &str) -> Answer {
+        let (cookie, back) = start(&site.app, pubkey, name).await;
+        let res = ask(&site.app, &returned(&back, steam_id, "good"), &[("cookie", &cookie)]).await;
+        assert_eq!(res.headers[header::CONTENT_SECURITY_POLICY], CSP);
+        assert_eq!(res.headers[header::CACHE_CONTROL], "no-store");
+        res
+    }
+
+    fn file(root: &Path) -> Value {
+        serde_json::from_slice(&std::fs::read(root.join("identities.json")).unwrap()).unwrap()
+    }
+
+    async fn json(app: &Router, uri: &str) -> Value {
+        let res = ask(app, uri, &[]).await;
+        assert_eq!(res.status, StatusCode::OK, "{uri}: {}", res.body);
+        assert!(!res.body.contains("7656119"), "{uri} tells the Steam ID: {}", res.body);
+        serde_json::from_str(&res.body).unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_link_page_explains_and_leads_to_steam() {
+        let site = new_site();
+        let empty = page(&site.app, "/link").await;
+        assert!(empty.contains("<form action=\"/link\" method=\"get\">") && !empty.contains("Sign in through Steam"));
+        for part in ["never touches POZ2", "Reserves your display name", "starting Elo", "lose your local key file"] {
+            assert!(empty.contains(part), "{part}");
+        }
+        let ready = page(&site.app, &format!("/link?pubkey={}&name=Ann+%22%3Cb%3E", key(0).to_uppercase())).await;
+        assert!(ready.contains("66687aadf862bd77"), "the player ID to compare");
+        assert!(ready.contains("Ann &quot;&lt;b&gt;") && !ready.contains("<b>"));
+        // A plain link: `form-action 'self'` would stop a form on its way to Steam.
+        assert!(ready.contains(&format!("href=\"/auth/steam?pubkey={}&amp;name=Ann%20%22%3Cb%3E\">Sign in through Steam</a>", key(0))));
+        let bad = ask(&site.app, "/link?pubkey=%3Cscript%3E", &[]).await;
+        assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+        assert!(!bad.body.contains("<script") && !bad.body.contains("/auth/steam"));
+    }
+
+    #[tokio::test]
+    async fn signing_in_links_the_key() {
+        let site = new_site();
+        *site.fake.relic.lock().unwrap() = standings("Ann <3", 14);
+        let res = link(&site, &key(1), "Ann", ANN).await;
+        assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+        for part in ["Steam account linked", "Ann &lt;3", "Rank 14 (starting Elo 1540)", "back to the game"] {
+            assert!(res.body.contains(part), "{part}: {}", res.body);
+        }
+        let asked = site.fake.asked.lock().unwrap()[0].clone();
+        assert!(asked.contains(&("openid.mode".into(), "check_authentication".into())));
+        assert!(asked.iter().all(|(k, _)| k.starts_with("openid.")));
+
+        let file = file(&site.root);
+        assert_eq!(file["schema"], "poz2.identities.v1");
+        let mut ann = file["players"][key(1)].clone();
+        assert!(ann["linked_at_epoch_secs"].as_u64().unwrap() > 1_700_000_000);
+        ann["linked_at_epoch_secs"] = 0.into();
+        let id = poz2_web::identity::player_id(&key(1)).unwrap();
+        assert_eq!(
+            ann,
+            serde_json::json!({
+                "pubkey_hex": key(1), "player_id": id, "display_name": "Ann", "steam_id": ANN, "steam_name": "Ann <3",
+                "coh2_imported_rank": 14, "coh2_imported_elo": 1540.0, "country_code": "US",
+                "linked_at_epoch_secs": 0, "revoked": false,
+            })
+        );
+        assert!(std::fs::read_dir(&site.root).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().contains("tmp")));
+
+        assert_eq!(
+            json(&site.app, &format!("/api/identity/status?pubkey={}", key(1))).await,
+            serde_json::json!({
+                "linked": true, "verified": true, "revoked": false, "player_id": id, "display_name": "Ann",
+                "steam_linked": true, "steam_name": "Ann <3", "coh2_imported_rank": 14, "coh2_imported_elo": 1540.0,
+            })
+        );
+        let nobody = json(&site.app, &format!("/api/identity/status?pubkey={}", key(9))).await;
+        assert_eq!((&nobody["linked"], &nobody["verified"], &nobody["display_name"]), (&false.into(), &false.into(), &Value::Null));
+        for bad in ["", "?pubkey=", "?pubkey=xyz", &format!("?pubkey={}", key(0xab).to_uppercase())] {
+            assert_eq!(ask(&site.app, &format!("/api/identity/status{bad}"), &[]).await.status, StatusCode::BAD_REQUEST, "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_works_once_and_only_in_the_browser_that_started_it() {
+        let site = new_site();
+        let (cookie, back) = start(&site.app, &key(1), "Ann").await;
+        let uri = returned(&back, ANN, "good");
+        assert_eq!(ask(&site.app, &uri, &[("cookie", &format!("a=b; {cookie}"))]).await.status, StatusCode::OK);
+        let before = file(&site.root);
+        let again = ask(&site.app, &uri, &[("cookie", &cookie)]).await;
+        assert_eq!(again.status, StatusCode::BAD_REQUEST);
+        assert!(again.body.contains("already used"));
+
+        let (_, back) = start(&site.app, &key(2), "Mallory").await;
+        let (other_cookie, _) = start(&site.app, &key(3), "Ann").await;
+        for headers in [&[][..], &[("cookie", other_cookie.as_str())][..]] {
+            let res = ask(&site.app, &returned(&back, ANN, "good"), headers).await;
+            assert_eq!(res.status, StatusCode::BAD_REQUEST);
+        }
+        for uri in ["/auth/steam/callback", "/auth/steam/callback?state=", "/auth/steam/callback?state=nope"] {
+            assert_eq!(ask(&site.app, uri, &[("cookie", "poz2_link=nope")]).await.status, StatusCode::BAD_REQUEST, "{uri}");
+        }
+        assert_eq!(site.fake.asked.lock().unwrap().len(), 1, "Steam is asked about the real one only");
+        assert_eq!(file(&site.root), before);
+    }
+
+    #[tokio::test]
+    async fn unproven_sign_ins_change_nothing() {
+        let site = new_site();
+        let mut answers = Vec::new();
+        for (sig, change) in [("forged", None), ("good", Some(("id_res", "cancel"))), ("good", Some(("76561198", "7656119x")))] {
+            let (cookie, back) = start(&site.app, &key(1), "Ann").await;
+            let mut uri = returned(&back, ANN, sig);
+            if let Some((from, to)) = change {
+                uri = uri.replace(&encode(from), &encode(to));
+            }
+            answers.push(ask(&site.app, &uri, &[("cookie", &cookie)]).await.status);
+        }
+        assert_eq!(answers, [StatusCode::FORBIDDEN, StatusCode::BAD_REQUEST, StatusCode::BAD_REQUEST]);
+        // An assertion Steam made for another site.
+        let (cookie, back) = start(&site.app, &key(1), "Ann").await;
+        let stolen = returned(&back, ANN, "good").replace(&encode(ORIGIN), &encode("https://evil.example"));
+        assert_eq!(ask(&site.app, &stolen, &[("cookie", &cookie)]).await.status, StatusCode::BAD_REQUEST);
+
+        *site.fake.steam_down.lock().unwrap() = true;
+        assert_eq!(link(&site, &key(1), "Ann", ANN).await.status, StatusCode::BAD_GATEWAY);
+        assert!(!site.root.join("identities.json").exists());
+    }
+
+    #[tokio::test]
+    async fn without_relic_the_link_still_succeeds() {
+        let site = new_site();
+        *site.fake.relic_down.lock().unwrap() = true;
+        let res = link(&site, &key(1), "Ann", ANN).await;
+        assert_eq!(res.status, StatusCode::OK);
+        assert!(res.body.contains("No ranking found"));
+        let status = json(&site.app, &format!("/api/identity/status?pubkey={}", key(1))).await;
+        assert_eq!((&status["verified"], &status["coh2_imported_rank"]), (&true.into(), &Value::Null));
+        // Linking again once Relic is back brings the standings in.
+        *site.fake.relic_down.lock().unwrap() = false;
+        *site.fake.relic.lock().unwrap() = standings("Ann", 9);
+        assert!(link(&site, &key(1), "Ann", ANN).await.body.contains("Rank 9"));
+    }
+
+    #[tokio::test]
+    async fn a_lost_key_is_recovered_with_the_same_steam_account() {
+        let site = new_site();
+        *site.fake.relic.lock().unwrap() = standings("AnnOnSteam", 14);
+        link(&site, &key(1), "Ann", ANN).await;
+        *site.fake.relic_down.lock().unwrap() = true;
+        let res = link(&site, &key(2), "Player", ANN).await;
+        assert_eq!(res.status, StatusCode::OK);
+        assert!(res.body.contains("Identity recovered to your new key!") && res.body.contains("Rank 14"));
+
+        let file = file(&site.root);
+        let (old, new) = (&file["players"][key(1)], &file["players"][key(2)]);
+        assert_eq!((&old["revoked"], &new["revoked"]), (&true.into(), &false.into()));
+        for (field, value) in [
+            ("display_name", Value::from("Ann")),
+            ("steam_id", ANN.into()),
+            ("steam_name", "AnnOnSteam".into()),
+            ("coh2_imported_rank", 14.into()),
+            ("coh2_imported_elo", 1540.0.into()),
+        ] {
+            assert_eq!(new[field], value, "{field}");
+        }
+        let old = json(&site.app, &format!("/api/identity/status?pubkey={}", key(1))).await;
+        assert_eq!((&old["linked"], &old["verified"], &old["revoked"]), (&false.into(), &false.into(), &true.into()));
+        assert_eq!(old["display_name"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn neither_a_name_nor_a_key_can_be_stolen() {
+        let site = new_site();
+        link(&site, &key(1), "Ann", ANN).await;
+        *site.fake.relic.lock().unwrap() = standings("Bo", 3);
+        let res = link(&site, &key(2), "ANN", BO).await;
+        assert_eq!(res.status, StatusCode::OK);
+        assert!(res.body.contains("belongs to another player"));
+        let before = file(&site.root);
+        assert_eq!(before["players"][key(1)]["display_name"], "Ann");
+        assert_eq!(before["players"][key(1)]["revoked"], false);
+        assert_eq!(before["players"][key(2)]["display_name"], "Bo");
+
+        // Public keys are public: signing in as Bo with Ann's key must not take it over.
+        let res = link(&site, &key(1), "Bo", BO).await;
+        assert_eq!(res.status, StatusCode::CONFLICT);
+        assert_eq!(file(&site.root), before);
+    }
+
+    #[tokio::test]
+    async fn links_from_elsewhere_show_the_page_first() {
+        let site = new_site();
+        let uri = format!("/auth/steam?pubkey={}&name=A%26b", key(1));
+        for from in ["cross-site", "same-site", "none"] {
+            let res = ask(&site.app, &uri, &[("sec-fetch-site", from)]).await;
+            assert_eq!(res.status, StatusCode::SEE_OTHER);
+            assert_eq!(res.headers[header::LOCATION], format!("/link?pubkey={}&name=A%26b", key(1)), "{from}");
+        }
+        let res = ask(&site.app, &uri, &[("sec-fetch-site", "same-origin")]).await;
+        assert!(res.headers[header::LOCATION].to_str().unwrap().starts_with("https://steamcommunity.com/"));
+        for bad in ["", "?pubkey=ab", &format!("?pubkey={}", key(0xab).to_uppercase()), &format!("?pubkey={0}&pubkey={0}", key(1))] {
+            assert_eq!(ask(&site.app, &format!("/auth/steam{bad}"), &[]).await.status, StatusCode::BAD_REQUEST, "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_way_back_is_the_public_url_or_the_host() {
+        let fixed = new_site();
+        assert!(start(&fixed.app, &key(1), "Ann").await.1.starts_with("https://poz2.example/auth/steam/callback?state="));
+        let open = site_with(None, AppConfig::default());
+        assert!(start(&open.app, &key(1), "Ann").await.1.starts_with("https://poz2.org/auth/"), "no host at all");
+        for (headers, origin) in [
+            (&[("host", "coh.example")][..], "https://coh.example"),
+            (&[("host", "coh.example:8080"), ("x-forwarded-proto", "http")][..], "http://coh.example:8080"),
+            (&[("host", "localhost:8080")][..], "http://localhost:8080"),
+            (&[("host", "localhost.evil.example")][..], "https://localhost.evil.example"),
+            (&[("host", "a/b?c")][..], "https://poz2.org"),
+        ] {
+            let res = ask(&open.app, &format!("/auth/steam?pubkey={}", key(1)), headers).await;
+            let to = decode(res.headers[header::LOCATION].to_str().unwrap());
+            assert!(to.contains(&format!("openid.realm={origin}/&")), "{origin}: {to}");
+        }
+        for (text, url) in [("https://poz2.org/", Some("https://poz2.org")), ("http://localhost:8080", Some("http://localhost:8080")), ("poz2.org", None), ("https://", None), ("https://a/b", None), ("ftp://a", None)] {
+            assert_eq!(poz2_web::http::parse_public_url(text).ok().as_deref(), url, "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn sign_ins_are_limited_per_address_and_need_a_ladder() {
+        let limits = Limits { per_ip: 2, ..Limits::linking() };
+        let site = site_with(Some(ORIGIN), AppConfig { linking: limits, ..AppConfig::default() });
+        let uri = format!("/auth/steam?pubkey={}", key(1));
+        for _ in 0..2 {
+            assert_eq!(ask(&site.app, &uri, &[("x-real-ip", "203.0.113.7")]).await.status, StatusCode::SEE_OTHER);
+        }
+        let res = ask(&site.app, &uri, &[("x-real-ip", "203.0.113.7")]).await;
+        assert_eq!(res.status, StatusCode::TOO_MANY_REQUESTS);
+        assert!(res.headers.contains_key(header::RETRY_AFTER));
+        assert_eq!(ask(&site.app, &uri, &[("x-real-ip", "203.0.113.8")]).await.status, StatusCode::SEE_OTHER);
+
+        let root = temp_root();
+        let without = app(&root, Limits::default());
+        for uri in ["/link", &uri, "/auth/steam/callback?state=x", &format!("/api/identity/status?pubkey={}", key(1))] {
+            assert_eq!(ask(&without, uri, &[]).await.status, StatusCode::NOT_FOUND, "{uri}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_ladder_shows_who_is_verified() {
+        let site = new_site();
+        let entry = |name: &str, faction: &str, elo: f64, wins: u32, losses: u32| {
+            serde_json::json!({ "name": name, "faction": faction, "mode": "OneVOne", "elo": elo, "wins": wins, "losses": losses })
+        };
+        let ladder = serde_json::json!({ "entries": {
+            "ann|soviet|1v1": entry("Ann", "soviet", 1200.0, 2, 1),
+            "ann|german|1v1": entry("ann", "german", 1000.0, 1, 0),
+            "bo|soviet|1v1": entry("Bo", "soviet", 900.0, 1, 1),
+        }});
+        std::fs::write(site.root.join("ladder.json"), ladder.to_string()).unwrap();
+        let first = |v: &Value, list: &str, i: usize| v[list][i].clone();
+        let ann = first(&json(&site.app, "/api/ladder?mode=1v1").await, "rows", 0);
+        assert_eq!((&ann["verified"], &ann["country_code"], &ann["coh2_imported_rank"]), (&false.into(), &Value::Null, &Value::Null));
+        assert_eq!(ann["global_elo"], 1150.0, "three games at 1200, one at 1000");
+
+        *site.fake.relic.lock().unwrap() = standings("AnnOnSteam", 14);
+        link(&site, &key(1), "Ann", ANN).await;
+        let board = json(&site.app, "/api/ladder?mode=1v1").await;
+        let ann = first(&board, "rows", 0);
+        assert_eq!((&ann["verified"], &ann["country_code"], &ann["coh2_imported_rank"]), (&true.into(), &"US".into(), &14.into()));
+        // Every field from before is still there.
+        for (field, value) in [("position", Value::from(1)), ("name", "Ann".into()), ("army", "Soviet".into()), ("elo", 1200.into()), ("rank", 8.into()), ("wins", 2.into()), ("losses", 1.into()), ("streak", 0.into())] {
+            assert_eq!(ann[field], value, "{field}");
+        }
+        assert_eq!(first(&board, "rows", 2)["verified"], false);
+        let player = json(&site.app, "/api/ladder/player?name=ann").await;
+        assert_eq!(first(&player, "ratings", 1)["verified"], true);
+        assert_eq!(first(&player, "ratings", 1)["global_elo"], 1150.0);
+
+        // The server's record of a key without a Steam account has a country at most.
+        let mut known = file(&site.root);
+        known["players"][key(3)] = serde_json::json!({ "pubkey_hex": key(3), "display_name": "Bo", "steam_id": null, "country_code": "DE", "coh2_imported_rank": 20 });
+        known["players"][key(4)] = serde_json::json!({ "pubkey_hex": key(4), "display_name": "Ann", "country_code": "FR" });
+        std::fs::write(site.root.join("identities.json"), known.to_string()).unwrap();
+        let board = json(&site.app, "/api/ladder?mode=1v1").await;
+        let bo = first(&board, "rows", 2);
+        assert_eq!((&bo["verified"], &bo["country_code"], &bo["coh2_imported_rank"]), (&false.into(), &"DE".into(), &Value::Null));
+        assert_eq!(first(&board, "rows", 0)["country_code"], "US", "the linked key's");
+
+        // A damaged file costs the badges, not the board, and linking does not overwrite it.
+        std::fs::write(site.root.join("identities.json"), "{ half").unwrap();
+        assert_eq!(first(&json(&site.app, "/api/ladder?mode=1v1").await, "rows", 0)["verified"], false);
+        assert_eq!(link(&site, &key(2), "Bo", BO).await.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(std::fs::read_to_string(site.root.join("identities.json")).unwrap(), "{ half");
+        assert!(page(&site.app, "/ladder").await.contains("href=\"/link\">Link Steam</a>"));
+    }
 }

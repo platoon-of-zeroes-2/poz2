@@ -3,9 +3,10 @@
 //! `poz2-server` keeps both in its data folder (`ladder.json`, `match_history.json`) and
 //! replaces them atomically after every match, so this side just reads them. What goes out is
 //! put together field by field from [`Row`] and [`Match`]: player names as the players typed
-//! them, armies, ratings and results. Nothing else in the files can reach the page.
+//! them, armies, ratings and results, and from `identities.json` whether a name is verified,
+//! its country and its CoH2 rank. Nothing else in the files can reach the page.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -13,6 +14,8 @@ use std::time::SystemTime;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+
+use crate::identity::{Identities, Identity, IdentityStore, name_key};
 
 /// Most rows one request returns.
 pub const MAX_ROWS: usize = 100;
@@ -132,6 +135,14 @@ pub struct Row {
     pub losses: u32,
     /// Wins in a row, or losses when negative.
     pub streak: i32,
+    /// The name belongs to a player with a linked Steam account.
+    pub verified: bool,
+    /// Two letters, when the player's key is known with one.
+    pub country_code: Option<String>,
+    /// The player's Elo over every army and queue, each weighted by its games.
+    pub global_elo: f64,
+    /// Rank 1 to 20 on CoH2's own ladder, verified players only.
+    pub coh2_imported_rank: Option<u8>,
 }
 
 /// One finished match.
@@ -168,19 +179,19 @@ fn whole(elo: f64) -> i64 {
 }
 
 /// A file read again only when it has changed.
-struct Cached<T> {
+pub(crate) struct Cached<T> {
     path: PathBuf,
     #[allow(clippy::type_complexity)]
     seen: Mutex<Option<((SystemTime, u64), Arc<T>)>>,
 }
 
 impl<T: DeserializeOwned> Cached<T> {
-    fn new(path: PathBuf) -> Self {
+    pub(crate) fn new(path: PathBuf) -> Self {
         Self { path, seen: Mutex::new(None) }
     }
 
     /// `None` when there is no such file (nobody has played yet).
-    fn read(&self) -> io::Result<Option<Arc<T>>> {
+    pub(crate) fn read(&self) -> io::Result<Option<Arc<T>>> {
         let meta = match std::fs::metadata(&self.path) {
             Ok(meta) => meta,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -204,6 +215,7 @@ impl<T: DeserializeOwned> Cached<T> {
 pub struct Ladder {
     ratings: Cached<LadderFile>,
     history: Cached<HistoryFile>,
+    identities: IdentityStore,
 }
 
 impl Ladder {
@@ -211,7 +223,20 @@ impl Ladder {
         Self {
             ratings: Cached::new(server_data_dir.join("ladder.json")),
             history: Cached::new(server_data_dir.join("match_history.json")),
+            identities: IdentityStore::new(server_data_dir),
         }
+    }
+
+    pub fn identities(&self) -> &IdentityStore {
+        &self.identities
+    }
+
+    /// Who is known. The boards do without when the file cannot be read.
+    fn known(&self) -> Arc<Identities> {
+        self.identities.read().unwrap_or_else(|e| {
+            eprintln!("poz2-web: identities not shown: {e}");
+            Arc::default()
+        })
     }
 
     /// The board of `mode` (and one army), best first. With `search`, only the players whose
@@ -221,7 +246,8 @@ impl Ladder {
             return Ok(Vec::new());
         };
         let needle = search.trim().to_lowercase();
-        let rows = places(&file, mode, army).into_iter();
+        let known = self.known();
+        let rows = places(&file, &People::new(&file, &known), mode, army).into_iter();
         Ok(rows.filter(|row| row.name.to_lowercase().contains(&needle)).take(limit.min(MAX_ROWS)).collect())
     }
 
@@ -232,9 +258,11 @@ impl Ladder {
             return Ok(Vec::new());
         };
         let lower = name.trim().to_lowercase();
+        let known = self.known();
+        let people = People::new(&file, &known);
         let mut rows = Vec::new();
         for entry in file.entries.values().filter(|e| shown(&e.name).to_lowercase() == lower) {
-            let board = places(&file, entry.mode, Some(&entry.faction));
+            let board = places(&file, &people, entry.mode, Some(&entry.faction));
             rows.extend(board.into_iter().filter(|row| row.name.to_lowercase() == lower));
         }
         rows.sort_by_key(|row| std::cmp::Reverse(row.elo));
@@ -291,7 +319,35 @@ fn shown_map(stem: &str) -> String {
     words.collect::<Vec<_>>().join(" ").chars().take(64).collect()
 }
 
-fn places(file: &LadderFile, mode: Mode, army: Option<&str>) -> Vec<Row> {
+/// What the boards say about a player beyond one rating, by [`name_key`].
+struct People<'a> {
+    global: HashMap<String, f64>,
+    identity: HashMap<String, &'a Identity>,
+}
+
+impl<'a> People<'a> {
+    fn new(file: &LadderFile, known: &'a Identities) -> Self {
+        let mut sums: HashMap<String, (f64, f64)> = HashMap::new();
+        for e in file.entries.values() {
+            let games = f64::from(e.wins) + f64::from(e.losses);
+            let (elo, all) = sums.entry(name_key(&e.name)).or_default();
+            *elo += e.elo * games;
+            *all += games;
+        }
+        // Tenths are plenty.
+        let mean = |(elo, games): (f64, f64)| (elo / games * 10.0).round() / 10.0;
+        // The server also keeps keys without a Steam account. Should two hold one name, the
+        // one with an account counts, so it goes in last.
+        let mut active: Vec<&Identity> = known.players.values().filter(|p| !p.revoked).collect();
+        active.sort_by_key(|p| p.verified());
+        Self {
+            global: sums.into_iter().filter(|(_, (_, games))| *games > 0.0).map(|(name, sum)| (name, mean(sum))).collect(),
+            identity: active.into_iter().map(|p| (name_key(&p.display_name), p)).filter(|(name, _)| !name.is_empty()).collect(),
+        }
+    }
+}
+
+fn places(file: &LadderFile, people: &People, mode: Mode, army: Option<&str>) -> Vec<Row> {
     let mut entries: Vec<&Entry> = file
         .entries
         .values()
@@ -300,17 +356,26 @@ fn places(file: &LadderFile, mode: Mode, army: Option<&str>) -> Vec<Row> {
     entries.sort_by(|a, b| {
         b.elo.total_cmp(&a.elo).then(b.wins.cmp(&a.wins)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
-    let rows = entries.into_iter().enumerate().map(|(i, e)| Row {
-        position: i + 1,
-        name: shown(&e.name),
-        faction: e.faction.clone(),
-        army: army_name(&e.faction),
-        mode: e.mode,
-        elo: whole(e.elo),
-        rank: rank_of(e.elo),
-        wins: e.wins,
-        losses: e.losses,
-        streak: e.streak,
+    let rows = entries.into_iter().enumerate().map(|(i, e)| {
+        let key = name_key(&e.name);
+        let identity = people.identity.get(&key);
+        let verified = identity.filter(|p| p.verified());
+        Row {
+            position: i + 1,
+            name: shown(&e.name),
+            faction: e.faction.clone(),
+            army: army_name(&e.faction),
+            mode: e.mode,
+            elo: whole(e.elo),
+            rank: rank_of(e.elo),
+            wins: e.wins,
+            losses: e.losses,
+            streak: e.streak,
+            verified: verified.is_some(),
+            country_code: identity.and_then(|p| p.country()),
+            global_elo: people.global.get(&key).copied().unwrap_or(e.elo),
+            coh2_imported_rank: verified.and_then(|p| p.coh2_imported_rank),
+        }
     });
     rows.collect()
 }

@@ -189,6 +189,7 @@ impl Door {
             spectator,
             client_version: poz2_version::wire_version(),
             stats_hash: stats_hash.into(),
+            pubkey_hex: None,
         };
         self.core.on_message(conn, hello, 0);
         for out in self.core.drain_outbound() {
@@ -259,6 +260,7 @@ fn matchmaker(expected: Option<&str>) -> MatchmakerServer {
         session_host: "127.0.0.1".into(),
         session_template: SessionConfig { tick_hz: 0, ..SessionConfig::default() },
         expected_stats_hash: expected.map(str::to_string),
+        automatch_countdown_ms: 0,
         ..MatchmakerConfig::default()
     };
     MatchmakerServer::bind("127.0.0.1:0", cfg).unwrap()
@@ -276,6 +278,7 @@ fn queue(client: &DirectoryClient, name: &str, faction: &str, stats_hash: &str) 
         vetoes: Vec::new(),
         client_version: poz2_version::wire_version(),
         stats_hash: stats_hash.into(),
+        ..Default::default()
     };
     client.send(DirectoryMsg::QueueAutomatch(request)).unwrap();
 }

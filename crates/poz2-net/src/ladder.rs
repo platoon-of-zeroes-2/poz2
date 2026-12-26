@@ -13,6 +13,10 @@
 //!
 //! [`rank_from_elo`] maps Elo onto the retail rank levels: **1** is a newcomer's bar and
 //! **20** the top of the ladder.
+//!
+//! A player's **global Elo** ([`LadderStore::global_elo_for`]) is the average of their rows by
+//! games played, leaning on their imported CoH2 standing until ten games are in. A first game
+//! with another army, in another queue or in a new party starts from it.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
@@ -24,6 +28,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::draft::TeamSize;
 use crate::elo::{ELO_K, ELO_START};
+use crate::identity::IdentityRecord;
 
 /// File name inside the server data folder.
 pub const LADDER_FILE: &str = "ladder.json";
@@ -34,6 +39,24 @@ pub const RANK_FLOOR_ELO: f64 = 760.0;
 pub const RANK_STEP_ELO: f64 = 60.0;
 /// Highest rank level.
 pub const MAX_RANK_LEVEL: u8 = 20;
+
+/// What leaving a matched room before the start costs. It is the only consequence: nobody has to
+/// wait before queueing again.
+pub const DODGE_ELO_PENALTY: f64 = 15.0;
+/// No dodge takes a rating below this.
+pub const DODGE_ELO_FLOOR: f64 = 100.0;
+
+/// Where a fresh row or party may start: global Elo inside these bounds.
+pub const SEED_ELO_MIN: f64 = 700.0;
+pub const SEED_ELO_MAX: f64 = 1850.0;
+
+/// Games after which a player's own results alone make their global Elo.
+const SETTLED_GAMES: u32 = 10;
+
+/// The chance (0 to 1) that the side with the mean rating `avg_elo_a` beats `avg_elo_b`.
+pub fn team_win_probability(avg_elo_a: f64, avg_elo_b: f64) -> f64 {
+    1.0 / (1.0 + 10f64.powf((avg_elo_b - avg_elo_a) / 400.0))
+}
 
 /// CoH2-style rank level 1..=20 for `elo`: level 1 up to 760 Elo, one level per 60 Elo
 /// above it, and level 20 from 1,900. A fresh 1,000 Elo record shows Rank 5.
@@ -139,16 +162,16 @@ pub struct LadderEntry {
 }
 
 impl LadderEntry {
-    fn fresh(key: &LadderKey) -> Self {
+    fn fresh(key: &LadderKey, elo: f64) -> Self {
         Self {
             name: key.name.clone(),
             faction: key.faction.clone(),
             mode: key.mode,
-            elo: ELO_START,
+            elo,
             wins: 0,
             losses: 0,
             streak: 0,
-            peak_elo: ELO_START,
+            peak_elo: elo,
         }
     }
 
@@ -159,6 +182,86 @@ impl LadderEntry {
     pub fn rank(&self) -> u8 {
         rank_from_elo(self.elo)
     }
+}
+
+/// The record of players who queued together as one party.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TeamRecord {
+    /// Names in alphabetical order.
+    pub members: Vec<String>,
+    pub mode: TeamSize,
+    pub elo: f64,
+    #[serde(default)]
+    pub wins: u32,
+    #[serde(default)]
+    pub losses: u32,
+}
+
+impl TeamRecord {
+    fn is(&self, members: &[String], mode: TeamSize) -> bool {
+        self.mode == mode
+            && self.members.len() == members.len()
+            && self.members.iter().zip(members).all(|(a, b)| a.to_lowercase() == b.to_lowercase())
+    }
+
+    pub fn has(&self, name: &str) -> bool {
+        let lower = name.trim().to_lowercase();
+        self.members.iter().any(|m| m.to_lowercase() == lower)
+    }
+
+    /// `Ann + Bo (2v2)`.
+    pub fn label(&self) -> String {
+        format!("{} ({})", self.members.join(" + "), self.mode.label())
+    }
+}
+
+fn sorted_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut names: Vec<String> = names.into_iter().map(|n| n.trim().to_string()).collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    names
+}
+
+/// One player of a finished rated match, as [`LadderStore::apply_rated`] takes them.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RatedPlayer {
+    pub name: String,
+    pub faction: String,
+    /// The party they queued in; players with the same number were in one.
+    pub party: Option<u8>,
+    /// Elo from their CoH2 standings, for a player who linked Steam.
+    pub imported_elo: Option<f64>,
+}
+
+/// What a lobby, the match room and the loading screen show about a player. It never holds an
+/// address, a Steam id or a key.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlayerCard {
+    pub name: String,
+    /// They proved the key that holds this name.
+    pub verified: bool,
+    pub steam_linked: bool,
+    /// Two capital letters, or `None` when the server does not know.
+    pub country_code: Option<String>,
+    /// Which premade party of this match they are in, counted from 1.
+    pub party_tag: Option<u8>,
+    /// Across all armies and queues.
+    pub global_elo: f64,
+    /// In this queue.
+    pub mode_elo: f64,
+    /// [`rank_from_elo`] of [`Self::mode_elo`].
+    pub rank: u8,
+    pub wins: u32,
+    pub losses: u32,
+    pub streak: i32,
+    /// Highest rank level over all their rows.
+    pub best_rank: u8,
+    /// The queue of that rank (`"2v2"`), empty before the first game.
+    pub best_mode: String,
+    /// Their best premade team, see [`TeamRecord::label`].
+    pub best_team: Option<String>,
+    /// Their rank level in CoH2, for a player who linked Steam.
+    pub coh2_imported_rank: Option<u8>,
 }
 
 /// A row of a leaderboard or a rank lookup, as the wire carries it.
@@ -204,6 +307,8 @@ struct LadderFile {
     schema: String,
     #[serde(default)]
     entries: BTreeMap<String, LadderEntry>,
+    #[serde(default)]
+    teams: Vec<TeamRecord>,
 }
 
 fn ladder_schema() -> String {
@@ -215,6 +320,7 @@ fn ladder_schema() -> String {
 pub struct LadderStore {
     path: Option<PathBuf>,
     entries: BTreeMap<String, LadderEntry>,
+    teams: Vec<TeamRecord>,
 }
 
 impl LadderStore {
@@ -231,19 +337,12 @@ impl LadderStore {
     /// Read `path` (a missing file is an empty ladder).
     pub fn load(path: impl Into<PathBuf>) -> anyhow::Result<Self> {
         let path = path.into();
-        let entries = match fs::read(&path) {
-            Ok(bytes) => {
-                let file: LadderFile = serde_json::from_slice(&bytes)
-                    .with_context(|| format!("parse {}", path.display()))?;
-                file.entries
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+        let file = match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).with_context(|| format!("parse {}", path.display()))?,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => LadderFile::default(),
             Err(err) => return Err(err).with_context(|| format!("read {}", path.display())),
         };
-        Ok(Self {
-            path: Some(path),
-            entries,
-        })
+        Ok(Self { path: Some(path), entries: file.entries, teams: file.teams })
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -267,40 +366,113 @@ impl LadderStore {
         self.entry(key).map_or(ELO_START, |e| e.elo)
     }
 
-    /// Apply one finished match: team Elo with K = 24 (each side's expected score from its
-    /// mean rating, every player on a side moving by the same amount), then save.
+    /// Every row of `name`, those without a finished game included.
+    fn rows_of<'a>(&'a self, name: &str) -> impl Iterator<Item = &'a LadderEntry> {
+        // File keys start with the name in lower case, and the map is sorted by them.
+        let prefix = format!("{}|", name.trim().to_lowercase());
+        self.entries.range(prefix.clone()..).take_while(move |(key, _)| key.starts_with(&prefix)).map(|(_, e)| e)
+    }
+
+    /// One rating for the whole player: their rows' average, each weighing as much as it has
+    /// games. With fewer than ten games the missing ones count as `imported_elo` (from CoH2),
+    /// or [`ELO_START`] without it.
+    pub fn global_elo_for(&self, name: &str, imported_elo: Option<f64>) -> f64 {
+        let (games, sum) = self
+            .rows_of(name)
+            .fold((0, 0.0), |(games, sum), e| (games + e.games(), sum + e.elo * f64::from(e.games())));
+        let missing = SETTLED_GAMES.saturating_sub(games);
+        let base = imported_elo.filter(|elo| elo.is_finite()).unwrap_or(ELO_START);
+        (sum + base * f64::from(missing)) / f64::from(games + missing)
+    }
+
+    /// Where a new row or a new party member of this player starts.
+    fn seed_elo(&self, name: &str, imported_elo: Option<f64>) -> f64 {
+        self.global_elo_for(name, imported_elo).clamp(SEED_ELO_MIN, SEED_ELO_MAX)
+    }
+
+    /// The rating `key` plays its next game with: the row's Elo, or the global Elo (between
+    /// [`SEED_ELO_MIN`] and [`SEED_ELO_MAX`]) for an army or queue they have not played yet.
+    pub fn seeded_elo(&self, key: &LadderKey, imported_elo: Option<f64>) -> f64 {
+        self.entry(key).map_or_else(|| self.seed_elo(&key.name, imported_elo), |e| e.elo)
+    }
+
+    /// The record of a party in `mode`, whatever the order of its members.
+    pub fn team(&self, members: &[&str], mode: TeamSize) -> Option<&TeamRecord> {
+        let members = sorted_names(members.iter().copied());
+        self.teams.iter().find(|t| t.is(&members, mode))
+    }
+
+    /// [`Self::apply_rated`] for players without parties or imported standings.
     pub fn apply_result(
         &mut self,
         mode: TeamSize,
         teams: [&[(String, String)]; 2],
         winning_team: u8,
     ) -> anyhow::Result<Vec<LadderChange>> {
-        let keys: [Vec<LadderKey>; 2] = std::array::from_fn(|t| {
-            teams[t]
-                .iter()
-                .map(|(name, faction)| LadderKey::new(name, faction, mode))
+        let [a, b] = teams.map(|side| -> Vec<RatedPlayer> {
+            side.iter()
+                .map(|(name, faction)| RatedPlayer { name: name.clone(), faction: faction.clone(), ..Default::default() })
                 .collect()
         });
-        let mean = |side: &[LadderKey]| -> f64 {
-            if side.is_empty() {
-                ELO_START
-            } else {
-                side.iter().map(|k| self.elo(k)).sum::<f64>() / side.len() as f64
+        self.apply_rated(mode, [&a, &b], winning_team)
+    }
+
+    /// Apply one finished match: team Elo with K = 24 (each side's expected score from its
+    /// mean rating, every player on a side moving by the same amount), the same for the
+    /// records of the parties in it, then save.
+    pub fn apply_rated(
+        &mut self,
+        mode: TeamSize,
+        teams: [&[RatedPlayer]; 2],
+        winning_team: u8,
+    ) -> anyhow::Result<Vec<LadderChange>> {
+        let rated = teams.map(|side| -> Vec<(LadderKey, f64)> {
+            side.iter()
+                .map(|p| {
+                    let key = LadderKey::new(&p.name, &p.faction, mode);
+                    let elo = self.seeded_elo(&key, p.imported_elo);
+                    (key, elo)
+                })
+                .collect()
+        });
+        let means = [&rated[0], &rated[1]].map(|side| {
+            if side.is_empty() { ELO_START } else { side.iter().map(|(_, elo)| elo).sum::<f64>() / side.len() as f64 }
+        });
+        // New parties start from their members' global Elo before this match.
+        for (team, side) in teams.iter().enumerate() {
+            let won = usize::from(winning_team) == team;
+            let mut parties: BTreeMap<u8, Vec<&RatedPlayer>> = BTreeMap::new();
+            for player in *side {
+                if let Some(party) = player.party {
+                    parties.entry(party).or_default().push(player);
+                }
             }
-        };
-        let means = [mean(&keys[0]), mean(&keys[1])];
+            for party in parties.values().filter(|party| party.len() > 1) {
+                let members = sorted_names(party.iter().map(|p| p.name.as_str()));
+                let at = self.teams.iter().position(|t| t.is(&members, mode)).unwrap_or_else(|| {
+                    let sum: f64 = party.iter().map(|p| self.global_elo_for(&p.name, p.imported_elo)).sum();
+                    let elo = (sum / party.len() as f64).clamp(SEED_ELO_MIN, SEED_ELO_MAX);
+                    self.teams.push(TeamRecord { members: members.clone(), mode, elo, wins: 0, losses: 0 });
+                    self.teams.len() - 1
+                });
+                let record = &mut self.teams[at];
+                record.members = members;
+                let expected = team_win_probability(record.elo, means[1 - team]);
+                record.elo = (record.elo + ELO_K * (f64::from(u8::from(won)) - expected)).max(0.0);
+                if won {
+                    record.wins += 1;
+                } else {
+                    record.losses += 1;
+                }
+            }
+        }
         let mut changes = Vec::new();
-        for (team, side) in keys.iter().enumerate() {
-            let other = means[1 - team];
-            let expected = 1.0 / (1.0 + 10f64.powf((other - means[team]) / 400.0));
-            let won = winning_team as usize == team;
-            let score = if won { 1.0 } else { 0.0 };
-            let delta = ELO_K * (score - expected);
-            for key in side {
-                let entry = self
-                    .entries
-                    .entry(key.file_key())
-                    .or_insert_with(|| LadderEntry::fresh(key));
+        for (team, side) in rated.iter().enumerate() {
+            let won = usize::from(winning_team) == team;
+            let expected = team_win_probability(means[team], means[1 - team]);
+            let delta = ELO_K * (f64::from(u8::from(won)) - expected);
+            for (key, old_elo) in side {
+                let entry = self.entries.entry(key.file_key()).or_insert_with(|| LadderEntry::fresh(key, *old_elo));
                 entry.name = key.name.clone();
                 let old_elo = entry.elo;
                 let old_rank = rank_from_elo(old_elo);
@@ -329,6 +501,73 @@ impl LadderStore {
         }
         self.save()?;
         Ok(changes)
+    }
+
+    /// Take [`DODGE_ELO_PENALTY`] from the row of a player who left a matched room, never below
+    /// [`DODGE_ELO_FLOOR`], and save. No game is counted. Returns the Elo before and after.
+    pub fn apply_dodge_penalty(&mut self, key: &LadderKey, imported_elo: Option<f64>) -> anyhow::Result<(f64, f64)> {
+        let old = self.seeded_elo(key, imported_elo);
+        // A row already under the floor stays where it is.
+        let new = (old - DODGE_ELO_PENALTY).max(DODGE_ELO_FLOOR).min(old);
+        self.entries.entry(key.file_key()).or_insert_with(|| LadderEntry::fresh(key, old)).elo = new;
+        self.save()?;
+        Ok((old, new))
+    }
+
+    /// The card of `name` in `mode`: one army's row, or all their armies together. `identity`
+    /// is the book's record of a player who proved their key.
+    pub fn player_card(
+        &self,
+        name: &str,
+        mode: TeamSize,
+        faction: Option<&str>,
+        identity: Option<&IdentityRecord>,
+    ) -> PlayerCard {
+        let imported = identity.and_then(|i| i.coh2_imported_elo);
+        let global_elo = self.global_elo_for(name, imported);
+        let faction = faction.and_then(normalize_faction);
+        let rows: Vec<&LadderEntry> = self
+            .rows_of(name)
+            .filter(|e| e.mode == mode && faction.as_deref().is_none_or(|f| e.faction == f))
+            .collect();
+        // A row without games (after a dodge) counts for something only among its like.
+        let games: u32 = rows.iter().map(|e| e.games()).sum();
+        let weight = |e: &LadderEntry| if games == 0 { 1.0 } else { f64::from(e.games()) };
+        let weights: f64 = rows.iter().map(|e| weight(e)).sum();
+        let mode_elo = if rows.is_empty() {
+            global_elo.clamp(SEED_ELO_MIN, SEED_ELO_MAX)
+        } else {
+            rows.iter().map(|e| e.elo * weight(e)).sum::<f64>() / weights
+        };
+        let best = self.rows_of(name).filter(|e| e.games() > 0).max_by(|a, b| a.elo.total_cmp(&b.elo));
+        let rank = rank_from_elo(mode_elo);
+        PlayerCard {
+            name: name.trim().to_string(),
+            verified: identity.is_some(),
+            steam_linked: identity.is_some_and(IdentityRecord::steam_linked),
+            country_code: identity.and_then(|i| i.country_code.clone()),
+            party_tag: None,
+            global_elo,
+            mode_elo,
+            rank,
+            wins: rows.iter().map(|e| e.wins).sum(),
+            losses: rows.iter().map(|e| e.losses).sum(),
+            streak: rows.iter().max_by_key(|e| e.games()).map_or(0, |e| e.streak),
+            best_rank: best.map_or(rank, |e| e.rank()),
+            best_mode: best.map(|e| e.mode.label().to_string()).unwrap_or_default(),
+            best_team: self
+                .teams
+                .iter()
+                .filter(|t| t.has(name))
+                .max_by(|a, b| a.elo.total_cmp(&b.elo))
+                .map(TeamRecord::label),
+            coh2_imported_rank: identity.and_then(|i| i.coh2_imported_rank),
+        }
+    }
+
+    /// Whether `name` has any row here.
+    pub fn knows(&self, name: &str) -> bool {
+        self.rows_of(name).next().is_some()
     }
 
     /// The board for `mode` (and one army, or all), best first; ties by more wins, then name.
@@ -382,6 +621,7 @@ impl LadderStore {
         let body = serde_json::to_vec_pretty(&LadderFile {
             schema: ladder_schema(),
             entries: self.entries.clone(),
+            teams: self.teams.clone(),
         })?;
         write_atomic(path, &body)
     }
@@ -400,16 +640,21 @@ impl LadderStore {
 /// Replace `path` with `body` so that a crash leaves either the old file or the new one:
 /// temporary file, flush to disk, rename.
 pub(crate) fn write_atomic(path: &Path, body: &[u8]) -> anyhow::Result<()> {
+    write_atomic_through(path, &path.with_extension("json.tmp"), body)
+}
+
+/// [`write_atomic`] by way of the temporary file `tmp`, which must be in the same folder. A file
+/// that two programs write needs a different one for each.
+pub(crate) fn write_atomic_through(path: &Path, tmp: &Path, body: &[u8]) -> anyhow::Result<()> {
     let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty());
     if let Some(dir) = dir {
         fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     }
-    let tmp = path.with_extension("json.tmp");
-    let mut file = fs::File::create(&tmp).with_context(|| format!("write {}", tmp.display()))?;
+    let mut file = fs::File::create(tmp).with_context(|| format!("write {}", tmp.display()))?;
     file.write_all(body)?;
     file.sync_all().with_context(|| format!("flush {}", tmp.display()))?;
     drop(file);
-    fs::rename(&tmp, path).with_context(|| format!("replace {}", path.display()))?;
+    fs::rename(tmp, path).with_context(|| format!("replace {}", path.display()))?;
     #[cfg(unix)]
     if let Some(dir) = dir {
         // The rename itself is safe on disk only once the folder is.
@@ -626,6 +871,103 @@ mod tests {
         let c = back.entry(&LadderKey::new("c", "west_german", TeamSize::TwoVTwo)).unwrap();
         assert_eq!((c.wins, c.losses, c.streak), (3, 0, 3));
         assert!(c.elo > ELO_START && c.peak_elo >= c.elo);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn play(ladder: &mut LadderStore, mode: TeamSize, winner: (&str, &str), loser: (&str, &str)) {
+        ladder.apply_result(mode, [&[pair(winner.0, winner.1)], &[pair(loser.0, loser.1)]], 0).unwrap();
+    }
+
+    #[test]
+    fn the_global_elo_weighs_rows_by_games_and_seeds_new_ones() {
+        let mut ladder = LadderStore::in_memory();
+        assert_eq!(ladder.global_elo_for("Ann", None), ELO_START);
+        assert_eq!(ladder.global_elo_for("Ann", Some(1400.0)), 1400.0);
+        assert_eq!(ladder.global_elo_for("Ann", Some(f64::NAN)), ELO_START);
+        let soviet = LadderKey::new("Ann", "soviet", TeamSize::OneVOne);
+        assert_eq!(ladder.seeded_elo(&soviet, Some(5000.0)), SEED_ELO_MAX);
+        assert_eq!(ladder.seeded_elo(&soviet, Some(10.0)), SEED_ELO_MIN);
+        for _ in 0..4 {
+            play(&mut ladder, TeamSize::OneVOne, ("Ann", "soviet"), ("Bo", "german"));
+        }
+        let elo = ladder.elo(&soviet);
+        let blended = (elo * 4.0 + 1400.0 * 6.0) / 10.0;
+        assert!((ladder.global_elo_for("ANN", Some(1400.0)) - blended).abs() < 1e-9);
+        // Another queue starts from it, and the ten games of both rows then stand alone.
+        let usf = LadderKey::new("Ann", "usf", TeamSize::TwoVTwo);
+        assert!((ladder.seeded_elo(&usf, Some(1400.0)) - blended).abs() < 1e-9);
+        for _ in 0..8 {
+            play(&mut ladder, TeamSize::TwoVTwo, ("Bo", "german"), ("Ann", "usf"));
+        }
+        let expected = (elo * 4.0 + ladder.elo(&usf) * 8.0) / 12.0;
+        assert!((ladder.global_elo_for("Ann", Some(1400.0)) - expected).abs() < 1e-9);
+        // A name that only starts the same is somebody else.
+        assert_eq!(ladder.global_elo_for("An", None), ELO_START);
+
+        assert!((team_win_probability(1000.0, 1000.0) - 0.5).abs() < 1e-12);
+        assert!((team_win_probability(1400.0, 1000.0) - 10.0 / 11.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_dodge_costs_15_elo_down_to_the_floor_and_no_game() {
+        let mut ladder = LadderStore::in_memory();
+        let key = LadderKey::new("Ann", "soviet", TeamSize::OneVOne);
+        assert_eq!(ladder.apply_dodge_penalty(&key, None).unwrap(), (1000.0, 985.0));
+        assert_eq!(ladder.elo(&key), 985.0);
+        assert_eq!(ladder.entry(&key).unwrap().games(), 0);
+        assert!(ladder.leaderboard(TeamSize::OneVOne, None, 10).is_empty());
+        for _ in 0..100 {
+            ladder.apply_dodge_penalty(&key, None).unwrap();
+        }
+        assert_eq!(ladder.elo(&key), DODGE_ELO_FLOOR);
+        ladder.entries.get_mut(&key.file_key()).unwrap().elo = 40.0;
+        assert_eq!(ladder.apply_dodge_penalty(&key, None).unwrap(), (40.0, 40.0), "a penalty never helps");
+    }
+
+    #[test]
+    fn a_party_has_its_own_record_and_the_card_names_the_best() {
+        let dir = std::env::temp_dir().join(format!("poz2-ladder-teams-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut ladder = LadderStore::load_in(&dir).unwrap();
+        let player = |name: &str, faction: &str, party, imported_elo| RatedPlayer {
+            name: name.into(),
+            faction: faction.into(),
+            party,
+            imported_elo,
+        };
+        let friends = [player("bo", "usf", Some(1), None), player("Ann", "soviet", Some(1), Some(1400.0))];
+        let strangers = [player("Cid", "okw", None, None), player("Dan", "german", None, None)];
+        ladder.apply_rated(TeamSize::TwoVTwo, [&friends, &strangers], 0).unwrap();
+        ladder.apply_rated(TeamSize::TwoVTwo, [&strangers, &friends], 0).unwrap();
+        let team = ladder.team(&["ANN", "Bo"], TeamSize::TwoVTwo).unwrap();
+        assert_eq!((team.wins, team.losses, team.members.as_slice()), (1, 1, &["Ann".to_string(), "bo".into()][..]));
+        assert!(team.elo < 1200.0 && team.elo > 1150.0, "seeded from 1200, the mean of both: {}", team.elo);
+        assert_eq!(ladder.teams.len(), 1, "strangers are no team");
+        assert_eq!(LadderStore::load_in(&dir).unwrap(), ladder);
+
+        let id = IdentityRecord {
+            steam_id: Some("7656".into()),
+            coh2_imported_rank: Some(15),
+            coh2_imported_elo: Some(1400.0),
+            country_code: Some("SE".into()),
+            ..Default::default()
+        };
+        play(&mut ladder, TeamSize::TwoVTwo, ("Ann", "british"), ("Cid", "okw"));
+        let card = ladder.player_card("Ann", TeamSize::TwoVTwo, None, Some(&id));
+        assert_eq!((card.wins, card.losses), (2, 1));
+        assert_eq!(card.best_team.as_deref(), Some("Ann + bo (2v2)"));
+        assert_eq!((card.best_mode.as_str(), card.coh2_imported_rank), ("2v2", Some(15)));
+        assert!(card.verified && card.steam_linked && card.country_code.as_deref() == Some("SE"));
+        assert!(!serde_json::to_string(&card).unwrap().contains("7656"), "no Steam id on a card");
+        let one = ladder.player_card("ann", TeamSize::TwoVTwo, Some("UKF"), None);
+        assert_eq!((one.wins, one.losses, one.streak, one.verified), (1, 0, 1, false));
+        assert_eq!(ladder.player_card("Zed", TeamSize::OneVOne, None, None).rank, rank_from_elo(ELO_START));
+        assert!(ladder.knows("cid") && !ladder.knows("Zed"));
+        // Ladders written before parties had records still load.
+        let mut old: serde_json::Value = serde_json::from_slice(&fs::read(dir.join(LADDER_FILE)).unwrap()).unwrap();
+        old.as_object_mut().unwrap().remove("teams");
+        fs::write(dir.join(LADDER_FILE), old.to_string()).unwrap();
+        assert!(LadderStore::load_in(&dir).unwrap().team(&["Ann", "bo"], TeamSize::TwoVTwo).is_none());
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use poz2_sim::SimCommand;
 
+use crate::chat::{CHAT_TOO_FAST, ChatLimiter, clean_chat};
 use crate::outbox::{CLOSE_GRACE, Outbox};
 use crate::protocol::{
     ClientMsg, FIRST_FRAME_TIMEOUT, FrameBuf, LobbySlot, MAX_FRAME_BYTES, MAX_PLAYER_TICK_BYTES,
@@ -52,6 +53,7 @@ pub enum HostEvent {
         player_id: u8,
         name: String,
     },
+    /// A line the hosting player may read: one for everybody, or for their own team.
     Chat {
         sender: String,
         text: String,
@@ -82,6 +84,7 @@ struct Shared {
     stop: Arc<AtomicBool>,
     inner: Mutex<Inner>,
     events: Sender<HostEvent>,
+    started: Instant,
     joins: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -105,6 +108,7 @@ struct Conn {
     id: u64,
     player_id: Option<u8>,
     name: String,
+    chat: ChatLimiter,
     outbox: Outbox,
 }
 
@@ -141,6 +145,7 @@ impl NetHost {
             stop: Arc::clone(&stop),
             inner: Mutex::new(inner),
             events: tx,
+            started: Instant::now(),
             joins: Mutex::new(Vec::new()),
         });
         let thread_shared = Arc::clone(&shared);
@@ -356,6 +361,41 @@ impl NetHost {
         }
     }
 
+    /// Say `text` as the player at this machine, whose lobby seat is `player_id`: to everybody,
+    /// or with `team_only` to that seat's team. Returns whether the line went out: not when
+    /// nothing readable is in it, nor for a seat that is no player here.
+    ///
+    /// No [`HostEvent::Chat`] follows: whoever typed the line has read it.
+    pub fn send_chat(&self, player_id: u8, text: &str, team_only: bool) -> bool {
+        let Some(text) = clean_chat(text) else {
+            return false;
+        };
+        let inner = self.shared.lock();
+        let slots = &inner.lobby.slots;
+        let Some(slot) = slots.iter().find(|slot| slot.player_id == player_id) else {
+            return false;
+        };
+        let SlotController::Human { name, .. } = &slot.controller else {
+            return false;
+        };
+        // A seat with a connection speaks for itself.
+        if inner.conns.iter().any(|conn| conn.player_id == Some(player_id)) {
+            return false;
+        }
+        let line = ServerMsg::Chat { sender: fallback_name(name, player_id), text, team_only };
+        if !team_only {
+            inner.broadcast(line);
+            return true;
+        }
+        for conn in &inner.conns {
+            let on_team = |id: u8| slots.iter().any(|mate| mate.player_id == id && mate.team == slot.team);
+            if conn.player_id.is_some_and(on_team) {
+                deliver(&conn.outbox, line.clone());
+            }
+        }
+        true
+    }
+
     /// Non-blocking drain of join, leave, chat, lobby, and command events.
     #[must_use]
     pub fn poll_events(&self) -> Vec<HostEvent> {
@@ -437,6 +477,7 @@ fn attach(shared: &Arc<Shared>, stream: TcpStream) -> anyhow::Result<()> {
             id: conn_id,
             player_id: None,
             name: String::new(),
+            chat: ChatLimiter::default(),
             outbox: outbox.clone(),
         });
         conn_id
@@ -559,7 +600,7 @@ fn handle_client(shared: &Shared, conn_id: u64, msg: ClientMsg) {
             team,
             ready,
         } => handle_update_slot(shared, conn_id, player_id, faction_code, team, ready),
-        ClientMsg::Chat { text } => handle_chat(shared, conn_id, text),
+        ClientMsg::Chat { text, team_only } => handle_chat(shared, conn_id, &text, team_only),
         ClientMsg::SubmitCommands {
             player_id,
             commands,
@@ -822,20 +863,48 @@ fn handle_update_slot(
     inner.send_to(conn_id, ServerMsg::Error { message: refused.to_string() });
 }
 
-fn handle_chat(shared: &Shared, conn_id: u64, text: String) {
-    let inner = shared.lock();
-    let Some(conn) = inner.conns.iter().find(|conn| conn.id == conn_id) else {
+fn handle_chat(shared: &Shared, conn_id: u64, text: &str, team_only: bool) {
+    let now_ms = shared.started.elapsed().as_millis() as u64;
+    let mut inner = shared.lock();
+    let inner = &mut *inner;
+    let Some(conn) = inner.conns.iter_mut().find(|conn| conn.id == conn_id) else {
         return;
     };
-    if conn.player_id.is_none() || conn.name.is_empty() {
-        let message = "chat rejected: join the lobby first".to_string();
-        inner.send_to(conn_id, ServerMsg::Error { message });
+    let refuse = |message: &str| ServerMsg::Error { message: message.to_string() };
+    let Some(seat) = conn.player_id.filter(|_| !conn.name.is_empty()) else {
+        inner.send_to(conn_id, refuse("chat rejected: join the lobby first"));
+        return;
+    };
+    let Some(text) = clean_chat(text) else {
+        return;
+    };
+    if !conn.chat.allow(now_ms) {
+        inner.send_to(conn_id, refuse(CHAT_TOO_FAST));
         return;
     }
     let sender = conn.name.clone();
-    let text: String = text.chars().take(500).collect();
-    let _ = shared.events.send(HostEvent::Chat { sender: sender.clone(), text: text.clone() });
-    inner.broadcast(ServerMsg::Chat { sender, text });
+    let line = ServerMsg::Chat { sender: sender.clone(), text: text.clone(), team_only };
+    let event = HostEvent::Chat { sender, text };
+    if !team_only {
+        let _ = shared.events.send(event);
+        inner.broadcast(line);
+        return;
+    }
+    let slots = &inner.lobby.slots;
+    let Some(team) = slots.iter().find(|slot| slot.player_id == seat).map(|slot| slot.team) else {
+        return;
+    };
+    let mut hosts_team = false;
+    for mate in slots.iter().filter(|slot| slot.team == team) {
+        match inner.conns.iter().find(|conn| conn.player_id == Some(mate.player_id)) {
+            Some(conn) => inner.send_to(conn.id, line.clone()),
+            // A human without a connection plays on this machine.
+            None => hosts_team |= matches!(mate.controller, SlotController::Human { connected: true, .. }),
+        }
+    }
+    if hosts_team {
+        let _ = shared.events.send(event);
+    }
 }
 
 fn handle_commands(shared: &Shared, conn_id: u64, player_id: u8, commands: Vec<SimCommand>) {

@@ -53,6 +53,7 @@ mod loading_screen;
 mod team_sides;
 pub(crate) mod team_panels;
 pub(crate) mod online;
+pub(crate) mod player_auth;
 pub(crate) mod last_setup;
 pub(crate) mod rejoin;
 pub(crate) mod session_room;
@@ -2417,6 +2418,9 @@ pub struct LobbyState {
     /// The local seat's own army while an online match borrows the seat for another
     /// ([`session_room::field_army`]).
     army_before_online: Option<String>,
+    /// This installation's player key. `None` when the data folder cannot keep one, and in unit
+    /// tests.
+    pub identity: Option<std::sync::Arc<poz2_net::PlayerIdentity>>,
 }
 
 /// BUG-016: who the local player is in a session's draft.
@@ -2478,6 +2482,8 @@ pub struct SessionStartPicks {
     pub picks: Vec<(PlayerId, usize)>,
     /// Seat names of the local team, for the marker labels.
     pub names: Vec<(PlayerId, String)>,
+    /// The session's own rules let its teams pick their starts.
+    pub rule: bool,
 }
 
 /// Most start markers one side of a map has (4v4).
@@ -2517,11 +2523,18 @@ impl LobbyState {
             .collect()
     }
 
+    /// Somebody else set the computers' seats up: a LAN host, or the server of the session this
+    /// client is loading or playing.
+    fn hosted_elsewhere(&self) -> bool {
+        let session = || !self.open && self.loading_match.as_ref().is_some_and(|m| m.session);
+        matches!(self.net, NetMode::Client { .. }) || session()
+    }
+
     /// BUG-028: the skill level of CPU seat `seat`: a client shows the level the host sent
     /// in the lobby ([`LobbySlot::ai_level`]); the host and offline play read their own
     /// `profiles.json`.
     pub fn seat_ai_level_shown(&self, seat: &LobbySlot) -> u8 {
-        if matches!(self.net, NetMode::Client { .. }) {
+        if self.hosted_elsewhere() {
             AiLevel::new(seat.ai_level).get()
         } else {
             self.profiles.seat_ai_level(seat.player_id)
@@ -2553,7 +2566,7 @@ impl LobbyState {
     /// The general picked for the computer in `seat` (an [`ai_personas`] id): the host's pick
     /// ([`LobbySlot::ai_persona`]) on a guest, this player's own anywhere else.
     fn seat_general_id<'a>(&'a self, seat: &'a LobbySlot) -> Option<&'a str> {
-        if matches!(self.net, NetMode::Client { .. }) {
+        if self.hosted_elsewhere() {
             Some(seat.ai_persona.as_str()).filter(|id| !id.is_empty())
         } else {
             self.seat_archetypes.get(&seat.player_id).map(String::as_str)
@@ -2742,6 +2755,7 @@ impl LobbyState {
             last_lobby_path: None,
             last_lobby_saved: None,
             army_before_online: None,
+            identity: None,
         };
         state.use_profile_file(default_profile_path());
         reveal_selected(&mut state);
@@ -2775,15 +2789,31 @@ impl LobbyState {
 
     /// Milestone 54: pre-fill the dedicated-server address: `--server` wins, then the
     /// address the player saved by connecting elsewhere (`profiles.json`), then
-    /// `server.json`. Returns where the address came from, or `None` to keep the default.
+    /// `server.json`, then the public server this build was made for. Returns where the address
+    /// came from, or `None` to keep the default.
     pub fn prefill_server_addr(
         &mut self,
         cli: Option<&str>,
         server_json: Option<&str>,
     ) -> Option<crate::startup::ServerAddrSource> {
+        self.prefill_server_addr_from(cli, server_json, poz2_net::default_server_addr())
+    }
+
+    fn prefill_server_addr_from(
+        &mut self,
+        cli: Option<&str>,
+        server_json: Option<&str>,
+        build: Option<&str>,
+    ) -> Option<crate::startup::ServerAddrSource> {
+        self.ranked.build_server = build.and_then(crate::startup::normalize_server_addr);
         self.ranked.friend_server = server_json.and_then(crate::startup::normalize_server_addr);
         let saved = self.profiles.server_addr.clone();
-        let (addr, source) = crate::startup::choose_server_addr(cli, saved.as_deref(), self.ranked.friend_server.as_deref())?;
+        let (addr, source) = crate::startup::choose_server_addr(
+            cli,
+            saved.as_deref(),
+            self.ranked.friend_server.as_deref(),
+            self.ranked.build_server.as_deref(),
+        )?;
         self.ranked.server_addr = addr;
         if self.ranked.friend_server.is_some() {
             self.status_text = format!(
@@ -2794,14 +2824,23 @@ impl LobbyState {
         Some(source)
     }
 
+    /// Fill an address box nobody has an address in with the server this copy came with:
+    /// `server.json`'s, else the build's. What the player typed or is typing stays.
+    pub(crate) fn fill_empty_server_addr(&mut self) {
+        if self.ranked.server_addr.trim().is_empty() && !self.ranked.editing_server_addr {
+            let own = self.ranked.friend_server.as_ref().or(self.ranked.build_server.as_ref());
+            if let Some(addr) = own.cloned() {
+                self.ranked.server_addr = addr;
+            }
+        }
+    }
+
     /// Milestone 54: remember a server address the player connected to when it differs
     /// from `server.json`'s, so it wins next time; connecting to `server.json`'s address
     /// forgets any older one, so a new `server.json` takes effect.
     fn remember_server_addr(&mut self, addr: &str) {
-        let keep = match self.ranked.friend_server.as_deref() {
-            Some(friend) => (friend != addr).then(|| addr.to_string()),
-            None => (addr != DEFAULT_SERVER_ADDR).then(|| addr.to_string()),
-        };
+        let own = self.ranked.friend_server.as_deref().or(self.ranked.build_server.as_deref());
+        let keep = (own.unwrap_or(DEFAULT_SERVER_ADDR) != addr).then(|| addr.to_string());
         if self.profiles.server_addr != keep {
             self.profiles.server_addr = keep;
             persist_profiles(self);
@@ -7226,7 +7265,7 @@ fn poll_client(state: &mut LobbyState) {
                 state.status_text =
                     format!("Rejoin catchup at tick {current_tick} ({ticks} ticks).");
             }
-            ServerMsg::Chat { sender, text } => {
+            ServerMsg::Chat { sender, text, .. } => {
                 state.status_text = format!("{sender}: {text}");
             }
             ServerMsg::PlayerStatus {
@@ -7747,6 +7786,8 @@ pub struct ServerSessionRequest {
     /// BUG-016: where a self-hosted session keeps its private ratings (`elo.json`), so
     /// friend-group Elo outlives the game night. `None` rates in memory only.
     pub data_dir: Option<std::path::PathBuf>,
+    /// The player's public key. An automatch seat is held for the key that queued for it.
+    pub pubkey_hex: Option<String>,
 }
 
 /// BUG-016: the data directory a self-hosted session rates from
@@ -7782,6 +7823,8 @@ pub struct RankedDraftPanel {
     /// Milestone 54: the address from `server.json` beside the program (the friend
     /// bundle's server), shown on the main menu's "Connect to Server" button.
     pub friend_server: Option<String>,
+    /// The public server this build was made for ([`poz2_net::default_server_addr`]).
+    build_server: Option<String>,
     pub status: String,
     /// CPU placeholders seated in the current draft, `(player_id, name)`.
     pub cpu_seats: Vec<(PlayerId, String)>,
@@ -7802,6 +7845,7 @@ impl Default for RankedDraftPanel {
             server_addr: DEFAULT_SERVER_ADDR.to_string(),
             editing_server_addr: false,
             friend_server: None,
+            build_server: None,
             status: "Roll to draft teams and a ranked map.".to_string(),
             cpu_seats: Vec::new(),
             outcome_applied: false,
@@ -8387,6 +8431,11 @@ impl LobbyState {
         self.ranked.status = format!("Draft complete: {}.", map_stem_title(&outcome.map));
     }
 
+    /// The public half of the player's key, as servers know this installation.
+    pub fn pubkey_hex(&self) -> Option<String> {
+        self.identity.as_ref().map(|identity| identity.pubkey_hex())
+    }
+
     /// Ask for a session on the dedicated server at [`RankedDraftPanel::server_addr`].
     pub fn request_server_connect(&mut self) -> bool {
         let addr = self.ranked.server_addr.trim().to_string();
@@ -8403,6 +8452,7 @@ impl LobbyState {
             size: self.ranked.size,
             mode: self.ranked.mode,
             data_dir: None,
+            pubkey_hex: self.pubkey_hex(),
         });
         self.ranked.status = format!("Connecting to poz2-server at {addr}...");
         true
@@ -8418,6 +8468,7 @@ impl LobbyState {
             size: self.ranked.size,
             mode: self.ranked.mode,
             data_dir: self_host_data_dir(),
+            pubkey_hex: self.pubkey_hex(),
         });
         self.ranked.status = format!("Self-hosting an poz2-server on {SELF_HOST_BIND_ADDR}.");
     }
@@ -8592,8 +8643,8 @@ impl LobbyState {
 
     /// Milestone 47d: whether the Team Pick picker is in use.
     pub fn team_pick_active(&self) -> bool {
-        if self.session_start_picks.is_some() {
-            return self.lobby.rules.team_start_pick || self.profiles.match_rules.team_start_pick;
+        if let Some(session) = &self.session_start_picks {
+            return session.rule || self.lobby.rules.team_start_pick || self.profiles.match_rules.team_start_pick;
         }
         let rules = if matches!(self.net, NetMode::Client { .. }) {
             &self.lobby.rules
@@ -16511,6 +16562,37 @@ mod m41_lobby_tests {
         assert!(state.lobby.slots.iter().all(|s| !matches!(s.controller, SlotController::Human { .. })));
     }
 
+    /// The server an official build was made for fills an empty box, and nothing else.
+    #[test]
+    fn the_builds_server_fills_only_an_empty_address() {
+        use crate::startup::ServerAddrSource;
+        let build = Some("play.example.org");
+        let mut state = LobbyState::new(Vec::new(), "x.sgb", true);
+        assert_eq!(state.prefill_server_addr_from(None, None, build), Some(ServerAddrSource::Build));
+        assert_eq!(state.ranked.server_addr, "play.example.org:7777");
+        assert!(state.request_server_connect());
+        assert_eq!(state.profiles.server_addr, None, "a later build may name another server");
+
+        state.ranked.server_addr = "my-own.example:7000".into();
+        state.fill_empty_server_addr();
+        assert_eq!(state.ranked.server_addr, "my-own.example:7000");
+        assert!(state.request_server_connect());
+        let mut next = LobbyState::new(Vec::new(), "x.sgb", true);
+        next.profiles = state.profiles.clone();
+        assert_eq!(next.prefill_server_addr_from(None, None, build), Some(ServerAddrSource::SavedProfile));
+        assert_eq!(next.ranked.server_addr, "my-own.example:7000");
+
+        next.ranked.server_addr.clear();
+        next.ranked.editing_server_addr = true;
+        next.fill_empty_server_addr();
+        assert_eq!(next.ranked.server_addr, "", "the player is typing");
+        next.ranked.editing_server_addr = false;
+        next.fill_empty_server_addr();
+        assert_eq!(next.ranked.server_addr, "play.example.org:7777");
+        assert_eq!(next.prefill_server_addr_from(None, Some("friends.example"), build), Some(ServerAddrSource::SavedProfile));
+        assert_eq!(next.ranked.friend_server.as_deref(), Some("friends.example:7777"));
+    }
+
     #[test]
     fn m54_server_json_prefills_the_address_and_quick_connect_joins_it() {
         use crate::startup::ServerAddrSource;
@@ -17161,6 +17243,7 @@ mod m47d_lobby_tests {
             map_path: None,
             picks: vec![(8, 0)],
             names: vec![(7, "JD".into()), (8, "Ally".into())],
+            rule: true,
         });
         assert_eq!(state.local_start_side(), 1);
         assert_eq!(state.m41_text(M41LobbyText::StartSpot(0)), "Start 1 (Ally)");
@@ -17242,6 +17325,8 @@ mod m51_net_lobby_tests {
             tick_hz: 0,
             hash_interval: 8,
             rules: poz2_sim::MatchRules::default(),
+            automatch_countdown_ms: None,
+            is_automatch: false,
         }
     }
 

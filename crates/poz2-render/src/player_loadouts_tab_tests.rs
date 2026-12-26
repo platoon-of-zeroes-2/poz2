@@ -36,7 +36,7 @@ fn bulletins_carry_their_name_and_effect() {
     let shown = card.bulletins.map(|b| b.map(|b| (b.name, b.effect)));
     assert_eq!(shown, [Some((picks[0].name, picks[0].effect)), None, Some((picks[1].name, picks[1].effect))]);
     let cards = [vec![card], Vec::new()];
-    let text = |i| card_text(&cards, CardText::Bulletin(0, 0, i), ViewerMode::Player).0;
+    let text = |i| card_text(&cards, CardText::Bulletin(0, 0, i), ViewerMode::Player, None).0;
     assert_eq!(text(1), "No bulletin");
     assert_eq!(text(0), clip_chars(picks[0].name, 26));
 }
@@ -51,6 +51,36 @@ fn loadouts_app(w: f32, h: f32, sim: SimResource) -> App {
         commands.queue(|world: &mut World| world.run_system_cached(spawn_loadouts_tab).unwrap());
     });
     app
+}
+
+/// In an online match each known player has a badge and a name to click; the viewer's team is
+/// on the left of the bar.
+#[test]
+fn known_players_get_a_badge_and_a_link_to_their_card() {
+    use crate::player_cards::sync_odds_bars;
+    let mut sim = four_v_four();
+    sim.slot_controllers =
+        (0..8).map(|i| SlotController::Human { name: format!("P{i}"), connected: true }).collect();
+    sim.slot_controllers[7] = SlotController::TacticalAi;
+    sim.local_player_id = 1;
+    let mut cards = PlayerCardRegistry::default();
+    for (i, player) in sim.world.players.iter().enumerate().take(7) {
+        let elo = if player.team == 0 { 1700.0 } else { 1500.0 };
+        let card = PlayerCardView { mode_elo: elo, rank: 20, ..PlayerCardView::new(format!("P{i}"), "soviet", player.team) };
+        cards.set_card(i as u8 + 1, PlayerCardView { party_tag: Some(1), verified: true, country_code: Some("US".into()), ..card });
+    }
+    let mut app = loadouts_app(1280.0, 720.0, sim);
+    app.insert_resource(cards).add_systems(Update, sync_odds_bars.after(paint_loadouts_tab));
+    press_key(&mut app);
+    let texts = all_texts(&mut app);
+    assert_eq!(texts.iter().filter(|t| t.starts_with("[P1] R20")).count(), 7, "{texts:?}");
+    assert!(texts.iter().any(|t| t.starts_with("Average ELO 1500  |  24%")), "{texts:?}");
+    let mut links = app.world_mut().query::<&PlayerNameLink>();
+    let mut links: Vec<String> = links.iter(app.world()).map(|l| l.0.clone()).filter(|l| !l.is_empty()).collect();
+    links.sort();
+    assert_eq!(links, (0..7).map(|i| format!("P{i}")).collect::<Vec<_>>());
+    assert_eq!(cut_texts(&mut app), Vec::<String>::new());
+    assert_eq!(flat_boxes(&mut app), Vec::<String>::new());
 }
 
 fn press_key(app: &mut App) {

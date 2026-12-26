@@ -16,6 +16,7 @@ fn matchmaker(dir: Option<PathBuf>, session: SessionConfig) -> MatchmakerServer 
         data_dir: dir,
         session_host: "127.0.0.1".into(),
         session_template: session,
+        automatch_countdown_ms: 0,
         ..MatchmakerConfig::default()
     };
     MatchmakerServer::bind("127.0.0.1:0", cfg).expect("bind matchmaker")
@@ -98,6 +99,7 @@ impl Player {
             vetoes: Vec::new(),
             client_version: poz2_version::wire_version(),
             stats_hash: String::new(),
+            ..Default::default()
         }));
     }
 

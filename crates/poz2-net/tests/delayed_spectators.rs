@@ -64,6 +64,7 @@ impl Relay {
             spectator,
             client_version: client_version.into(),
             stats_hash: String::new(),
+            pubkey_hex: None,
         });
     }
 
@@ -178,7 +179,7 @@ fn everything_else_the_players_hear_reaches_spectators_late_as_well() {
         )
     };
     relay.inbox.get_mut(&EYE).unwrap().clear();
-    relay.send(ANN, NetMsg::Chat { text: "tiger on the left".into() });
+    relay.send(ANN, NetMsg::Chat { text: "tiger on the left".into(), team_only: false });
     relay.send(ANN, NetMsg::TacticalPause { paused: true, by: 1 });
     relay.send(BOB, NetMsg::TacticalPause { paused: true, by: 2 });
     assert!(relay.has(BOB, |m| matches!(m, NetMsg::TacticalPause { paused: true, .. })));
@@ -204,7 +205,7 @@ fn everything_else_the_players_hear_reaches_spectators_late_as_well() {
     assert!(relay.has(EYE, |m| matches!(m, NetMsg::SeatStatus { player_id: 2, .. })));
     assert!(!relay.has(EYE, |m| matches!(m, NetMsg::FailoverRoster { .. })), "never theirs");
     // What spectators say holds no news, so it is not held back.
-    relay.send(EYE, NetMsg::Chat { text: "well played".into() });
+    relay.send(EYE, NetMsg::Chat { text: "well played".into(), team_only: false });
     assert!(relay.has(ANN, |m| matches!(m, NetMsg::ChatFrom { sender, .. } if sender == "Eye")));
     assert!(relay.has(EYE, |m| matches!(m, NetMsg::ChatFrom { sender, .. } if sender == "Eye")));
 }

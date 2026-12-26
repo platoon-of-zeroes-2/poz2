@@ -22,7 +22,13 @@ use std::path::{Path, PathBuf};
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    for var in ["POZ2_GIT_SHA", "OPENCOH2_GIT_SHA", "POZ2_RELEASE_PUBKEY", "POZ2_GITHUB_REPO"] {
+    for var in [
+        "POZ2_GIT_SHA",
+        "OPENCOH2_GIT_SHA",
+        "POZ2_RELEASE_PUBKEY",
+        "POZ2_GITHUB_REPO",
+        "POZ2_WEB_ORIGIN",
+    ] {
         println!("cargo:rerun-if-env-changed={var}");
     }
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
@@ -59,6 +65,14 @@ fn main() {
         .filter(|r| valid_repo(r))
         .unwrap_or_default();
     println!("cargo:rustc-env=POZ2_GITHUB_REPO_BAKED={repo}");
+
+    // Optional build-time community site origin (`https://host[:port]`) for standalone builds
+    // without an `update.json` file beside the binary.
+    let web_origin = from_env("POZ2_WEB_ORIGIN")
+        .map(|s| s.trim_end_matches('/').to_string())
+        .filter(|s| s.starts_with("https://") && s.len() > "https://".len() && !s.contains(char::is_whitespace))
+        .unwrap_or_default();
+    println!("cargo:rustc-env=POZ2_WEB_ORIGIN_BAKED={web_origin}");
 }
 
 /// `owner/name`, each 1-100 characters of letters, digits, `.`, `_`, `-`.

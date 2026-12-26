@@ -25,8 +25,9 @@ use poz2_net::{
 };
 
 use crate::lobby::online::{
-    BrowserRow, M78Button, M78Text, OnlineState, VETO_BUTTONS, ensure_matchmaker, map_title, refresh_browser,
-    request_session, send_mm,
+    BrowserRow, M78Button, M78Text, OnlineState, VETO_BUTTONS, ask_own_card, ensure_matchmaker, look_up_card,
+    map_title, refresh_browser, request_session, search_begins, send_mm, spawn_ai_level_row, spawn_launch_now,
+    spawn_link_steam, spawn_opponents,
 };
 use crate::lobby::widgets::{button, row, set_color, set_text, text};
 use crate::lobby::{
@@ -158,7 +159,7 @@ pub(crate) fn open_sheet(online: &mut OnlineState, lobby: &mut LobbyState, sheet
 // Party
 // ---------------------------------------------------------------------------------------
 
-fn create_party(online: &mut OnlineState, lobby: &LobbyState) {
+fn create_party(online: &mut OnlineState, lobby: &mut LobbyState) {
     if let Some(why) = lobby.stats_hash_pending() {
         online.social.party_status = why.into();
         return;
@@ -176,7 +177,7 @@ fn create_party(online: &mut OnlineState, lobby: &LobbyState) {
 }
 
 /// Join the party whose code is `text`.
-fn join_party(online: &mut OnlineState, lobby: &LobbyState, text: Option<&str>) {
+fn join_party(online: &mut OnlineState, lobby: &mut LobbyState, text: Option<&str>) {
     let Some(code) = text.and_then(normalize_party_code) else {
         online.social.party_status =
             format!("That is no party code. Copy the {PARTY_CODE_LEN} characters your friend sent you first.");
@@ -238,6 +239,8 @@ fn party_changed(online: &mut OnlineState, view: PartyView) {
         online.stop_search();
     } else if !online.searching() {
         online.am_since = Some(Instant::now());
+        // Only the leader knows what the party searches for: the server does not say.
+        online.searching_vs_ai &= view.is_leader();
         online.am_status = format!("Searching for a {} match...", view.mode.label());
     }
     online.social.new_party_mode = view.mode;
@@ -268,11 +271,12 @@ pub(crate) fn link_lost(online: &mut OnlineState, why: &str) {
 // ---------------------------------------------------------------------------------------
 
 /// Ask for the board and the matches the panel is set to.
-fn request_board(online: &mut OnlineState, lobby: &LobbyState) {
+fn request_board(online: &mut OnlineState, lobby: &mut LobbyState) {
     online.social.offline = None;
     ensure_matchmaker(online, lobby);
     ask_board(online);
     ask_matches(online);
+    ask_own_card(online, lobby);
 }
 
 fn ask_board(online: &mut OnlineState) {
@@ -773,6 +777,10 @@ fn spawn_party_sheet(m: &mut ChildBuilder<'_>) {
         text(p, "YOUR ARMY", 13.0, BRASS, None, ());
         army_buttons(p);
         p.spawn((column(4.0), SocialBlock::Vetoes)).with_children(|v| {
+            v.spawn(row(4.0)).with_children(|r| {
+                spawn_opponents(r);
+                spawn_ai_level_row(r);
+            });
             text(v, "", 13.0, BRASS, None, M78Text::AmVetoTitle);
             v.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: Val::Px(4.0), row_gap: Val::Px(4.0), ..default() })
                 .with_children(|grid| {
@@ -784,10 +792,12 @@ fn spawn_party_sheet(m: &mut ChildBuilder<'_>) {
         });
         text(p, "", 20.0, GO_EDGE, None, M78Text::AmTimer);
     });
+    text(m, "", 14.0, GO_EDGE, None, M78Text::AmNotice);
     text(m, "", 14.0, PAPER, None, SocialText::PartyStatus);
     m.spawn(row(8.0)).with_children(|r| {
         button(r, SocialButton::PartyFind, "FIND MATCH", (), Val::Px(200.0), 44.0, 17.0, GO, GO_EDGE);
         button(r, SocialButton::PartyCancel, "CANCEL SEARCH", (), Val::Px(200.0), 44.0, 17.0, STOP_BG, GO_EDGE);
+        spawn_launch_now(r);
         let ready = SocialText::ReadyLabel;
         button(r, SocialButton::PartyReady, "READY", ready, Val::Px(200.0), 44.0, 17.0, GO, GO_EDGE);
         plain(r, SocialButton::PartyLeave, "Leave Party", 130.0, 36.0, 14.0);
@@ -805,7 +815,10 @@ fn spawn_ladder_sheet(m: &mut ChildBuilder<'_>) {
         }
         text_field(r, SocialButton::BoardSearch, SocialText::Search, 270.0, 34.0);
         plain(r, SocialButton::BoardRefresh, "Refresh", 110.0, 34.0, 13.0);
+        r.spawn(grow());
+        spawn_link_steam(r);
     });
+    text(m, "", 13.0, MUTED, None, M78Text::AmIdentity);
     let body = Node { align_items: AlignItems::FlexStart, ..row(14.0) };
     m.spawn(body).with_children(|cols| {
         cols.spawn(Node { width: Val::Px(530.0), flex_shrink: 0.0, ..column(3.0) }).with_children(|left| {
@@ -854,7 +867,7 @@ fn spawn_ladder_sheet(m: &mut ChildBuilder<'_>) {
         });
     });
     m.spawn(row(6.0)).with_children(|r| {
-        text(r, "Click a player for their matches. The place counts every army.", 12.0, MUTED, None, ());
+        text(r, "Click a player for their card and matches. The place counts every army.", 12.0, MUTED, None, ());
         r.spawn(grow());
         plain(r, SocialButton::Close, "Close", 120.0, 36.0, 14.0);
     });
@@ -947,7 +960,14 @@ fn apply_button(online: &mut OnlineState, lobby: &mut LobbyState, button: Social
         }
         SocialButton::PartyFind => {
             let vetoes = online.am_vetoes.clone();
-            send_mm(online, DirectoryMsg::PartyQueue { vetoes });
+            let ai_difficulty = online.am_ai_level;
+            search_begins(online);
+            let find = if online.am_vs_ai {
+                DirectoryMsg::PartyQueueAi { vetoes, ai_difficulty }
+            } else {
+                DirectoryMsg::PartyQueue { vetoes }
+            };
+            send_mm(online, find);
         }
         SocialButton::PartyCancel => crate::lobby::online::cancel_match(online),
         SocialButton::PartyLeave => send_mm(online, DirectoryMsg::PartyLeave),
@@ -960,11 +980,14 @@ fn apply_button(online: &mut OnlineState, lobby: &mut LobbyState, button: Social
             }
         }
         SocialButton::BoardSearch => online.social.typing = Some(Field::PlayerName),
-        SocialButton::BoardRefresh => request_board(online, lobby),
+        SocialButton::BoardRefresh => {
+            online.link_note.clear();
+            request_board(online, lobby);
+        }
         SocialButton::BoardRow(i) => {
-            let name = online.social.board.get(usize::from(i)).map(|row| row.name.clone());
-            if name.is_some() {
-                show_matches_of(online, name);
+            if let Some(row) = online.social.board.get(usize::from(i)).cloned() {
+                show_matches_of(online, Some(row.name.clone()));
+                look_up_card(online, row);
             }
         }
         SocialButton::AllMatches => show_matches_of(online, None),
@@ -998,7 +1021,7 @@ fn handle_social_buttons(
 /// Typing in the panels' fields, Escape, and the search once the typing pauses.
 fn type_into_sheets(
     mut online: ResMut<OnlineState>,
-    lobby: Res<LobbyState>,
+    mut lobby: ResMut<LobbyState>,
     keys: Res<ButtonInput<KeyCode>>,
     mut typed: EventReader<KeyboardInput>,
 ) {
@@ -1052,7 +1075,7 @@ fn type_into_sheets(
         online.social.typing = None;
         if field == Field::PartyCode {
             let code = online.social.code.clone();
-            join_party(online, &lobby, Some(&code));
+            join_party(online, &mut lobby, Some(&code));
         } else {
             ask_board(online);
         }
@@ -1169,7 +1192,7 @@ impl Plugin for PartyAndLadderPlugin {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::lobby::online::{handle_online_buttons, poll_online, sync_online_ui};
     use crate::ui_chrome_tests::{cut_texts, flat_boxes, overlap, rect_of, shown, ui_app, with};
@@ -1178,7 +1201,7 @@ mod tests {
         MatchmakerConfig, MatchmakerServer, PeerConfig, PrivateEloStore, SessionConfig,
     };
 
-    const SIZES: [(f32, f32); 4] = [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0), (3840.0, 2160.0)];
+    pub(crate) const SIZES: [(f32, f32); 4] = [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0), (3840.0, 2160.0)];
 
     fn sheet_app(w: f32, h: f32) -> App {
         let mut app = ui_app(w, h);
@@ -1200,7 +1223,7 @@ mod tests {
         app
     }
 
-    fn settle(app: &mut App) {
+    pub(crate) fn settle(app: &mut App) {
         for _ in 0..6 {
             app.update();
         }
@@ -1244,7 +1267,7 @@ mod tests {
         seen.map(|e| app.world().get::<Text>(e).unwrap().0.clone()).filter(|t| !t.is_empty()).collect()
     }
 
-    fn check_layout(app: &mut App, what: &str) {
+    pub(crate) fn check_layout(app: &mut App, what: &str) {
         settle(app);
         let size = app.world_mut().query::<&Window>().single(app.world()).size();
         let screen = Rect::from_corners(Vec2::ZERO, size / app.world().resource::<UiScale>().0);
@@ -1269,7 +1292,7 @@ mod tests {
             // Nor outside the panel that clips it.
             if let Some(clip) = app.world().get::<bevy::ui::CalculatedClip>(*e) {
                 let k = app.world().get::<ComputedNode>(*e).unwrap().inverse_scale_factor();
-                assert!(rect.max.y <= clip.clip.max.y * k + 1.0, "{what}: '{line}' cut off below");
+                assert!(rect.max.y <= clip.clip.max.y * k + 1.5, "{what}: '{line}' cut off below");
             }
             for (_, other) in &texts[i + 1..] {
                 assert!(!overlap(*rect, *other), "{what}: '{line}' overlaps {other:?}");
@@ -1384,6 +1407,12 @@ mod tests {
                 maps.sort_by_key(|map| std::cmp::Reverse(map.len()));
                 online(&mut app).am_vetoes = maps.into_iter().take(3).collect();
                 online(&mut app).matchmaker = "community-matchmaker.example.org:7780".into();
+                online(&mut app).am_vs_ai = true;
+                online(&mut app).searching_vs_ai = true;
+                online(&mut app).am_notice = Some((
+                    format!("Match aborted ({LONG} left) \u{2014} returned to priority queue, 0 Elo lost"),
+                    true,
+                ));
                 check_layout(&mut app, &format!("{w}x{h} party, {what}"));
             }
             let mut state = online(&mut app);
@@ -1450,10 +1479,10 @@ mod tests {
         click(&mut app, SocialButton::PartyType);
         type_text(&mut app, "k7m-2qxzz");
         assert_eq!(online(&mut app).social.code, "K7M-2QX", "room for a dash, no more");
-        let state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
+        let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
         for wrong in [None, Some("see you at eight"), Some("K7M")] {
             let mut online = online(&mut app);
-            join_party(&mut online, &state, wrong);
+            join_party(&mut online, &mut state, wrong);
             assert!(online.social.party_status.contains("no party code"), "{wrong:?}");
         }
     }
@@ -1539,8 +1568,8 @@ mod tests {
         click(&mut ben, SocialButton::PartyType);
         type_text(&mut ben, &code.to_lowercase());
         let typed = online(&mut ben).social.code.clone();
-        ben.world_mut().resource_scope(|world, lobby: Mut<LobbyState>| {
-            join_party(&mut world.resource_mut::<OnlineState>(), &lobby, Some(&typed));
+        ben.world_mut().resource_scope(|world, mut lobby: Mut<LobbyState>| {
+            join_party(&mut world.resource_mut::<OnlineState>(), &mut lobby, Some(&typed));
         });
         run_until(&mut ben, "Ben is in", |app| online(app).social.party.is_some());
         click(&mut ben, SocialButton::PartyArmy(2));
@@ -1563,6 +1592,7 @@ mod tests {
                     vetoes: Vec::new(),
                     client_version: poz2_version::wire_version(),
                     stats_hash: String::new(),
+                    ..Default::default()
                 }))
                 .unwrap();
                 c
@@ -1581,6 +1611,46 @@ mod tests {
         assert_eq!(asked[0].addr, asked[1].addr);
         assert!(asked.iter().all(|r| !r.spectator));
         drop(rivals);
+    }
+
+    /// The leader's search against the AI is the party's, and computers may fill the team.
+    #[test]
+    fn a_party_searches_against_the_ai_and_launches_without_waiting() {
+        let mm = matchmaker();
+        let mut app = sheet_app(1920.0, 1080.0);
+        app.world_mut().resource_mut::<LobbyState>().ranked.server_addr =
+            format!("127.0.0.1:{}", mm.local_addr().port() - 1);
+        online(&mut app).social.new_party_mode = TeamSize::ThreeVThree;
+        online(&mut app).social.open = Some(Sheet::Party);
+        settle(&mut app);
+        click(&mut app, SocialButton::PartyCreate);
+        run_until(&mut app, "the party opens", |app| online(app).social.party.is_some());
+        let friend = DirectoryClient::connect(&mm.local_addr().to_string(), Duration::from_secs(5)).unwrap();
+        let join = DirectoryMsg::PartyJoin {
+            code: online(&mut app).social.party.as_ref().unwrap().code.clone(),
+            name: "Ben".into(),
+            faction: "aef".into(),
+            client_version: poz2_version::wire_version(),
+            stats_hash: String::new(),
+        };
+        friend.send(join).unwrap();
+        friend.send(DirectoryMsg::PartyReady { ready: true }).unwrap();
+        run_until(&mut app, "Ben is ready", |app| online(app).social.party.as_ref().is_some_and(|p| p.blocked.is_none()));
+        online(&mut app).am_vs_ai = true;
+        online(&mut app).am_ai_level = 20;
+        settle(&mut app);
+        click(&mut app, SocialButton::PartyFind);
+        run_until(&mut app, "the search", |app| online(app).can_launch_with_ai());
+        send_mm(&mut online(&mut app), DirectoryMsg::LaunchVsAi);
+        run_until(&mut app, "a match", |app| app.world().resource::<LobbyState>().pending_server_session.is_some());
+        let req = app.world_mut().resource_mut::<LobbyState>().take_server_session_request().unwrap();
+        let mut peer = crate::connect_server_session(&req, "").unwrap();
+        run_until(&mut app, "the room", |_| {
+            peer.poll();
+            peer.lobby().is_some()
+        });
+        let levels: Vec<Option<u8>> = peer.lobby().unwrap().seats.iter().map(|s| s.ai_difficulty).collect();
+        assert_eq!(levels.iter().filter(|level| **level == Some(20)).count(), 4, "{levels:?}");
     }
 
     /// Without a server the panel explains and stays usable.

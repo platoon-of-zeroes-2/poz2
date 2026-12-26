@@ -38,6 +38,16 @@ impl Limits {
             global_window: Duration::from_secs(60),
         }
     }
+
+    /// For starting a Steam sign-in: 20 per 10 minutes per address.
+    pub fn linking() -> Self {
+        Limits {
+            per_ip: 20,
+            per_ip_window: Duration::from_secs(10 * 60),
+            global: usize::MAX,
+            global_window: Duration::from_secs(60),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]

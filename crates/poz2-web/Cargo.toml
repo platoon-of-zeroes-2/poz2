@@ -23,6 +23,12 @@ axum = { version = "0.8", default-features = false, features = [
     "tokio",
 ] }
 http-body = "1"
+getrandom = "0.2"
+# HTTPS to Steam and Relic: the same pure-Rust stack as the game's updater, so the static
+# musl build needs no C library.
+ureq = { version = "3.5", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "logging"] }
+rustls-graviola = "0.4"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "signal", "sync", "time"] }
 
 [dev-dependencies]

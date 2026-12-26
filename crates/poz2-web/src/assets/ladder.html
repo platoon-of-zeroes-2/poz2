@@ -16,6 +16,7 @@
 <main>
   <div class="page-head">
     <h1>Automatch Ladder</h1>
+    <a class="btn btn-steel head-btn" href="/link">Link Steam</a>
   </div>
 
   <section class="plate" id="board" aria-labelledby="board-title">
@@ -42,7 +43,7 @@
     <p class="board-status" id="board-status" role="status">Loading&hellip;</p>
     <div class="table-scroll">
       <table class="ladder" id="board-table" hidden>
-        <thead><tr><th scope="col">#</th><th scope="col">Player</th><th scope="col">Army</th><th scope="col">Rank</th><th scope="col">Elo</th><th scope="col">W&ndash;L</th><th scope="col">Streak</th></tr></thead>
+        <thead><tr><th scope="col">#</th><th scope="col">Player</th><th scope="col">Army</th><th scope="col">Rank</th><th scope="col">Elo</th><th scope="col" title="Elo over all armies and queues, weighted by games played">Global Elo</th><th scope="col">W&ndash;L</th><th scope="col">Streak</th></tr></thead>
         <tbody id="board-rows"></tbody>
       </table>
     </div>
@@ -50,6 +51,7 @@
 
   <section class="plate" id="player" aria-labelledby="player-name" hidden>
     <h2 class="plate-title"><span id="player-name"></span></h2>
+    <p class="player-badges" id="player-badges"></p>
     <div class="cards" id="player-ratings"></div>
     <button type="button" class="btn btn-steel" id="player-close">All matches</button>
   </section>
