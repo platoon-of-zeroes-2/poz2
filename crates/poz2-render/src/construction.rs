@@ -223,6 +223,10 @@ pub(crate) fn read(vfs: &Vfs, kind: UnitArtKind, stem: &str, model: &[u8], anima
     }
     let mut animator = animator.clone();
     structure_looks::put(&mut animator, kind, Look::default());
+    if crate::structure_flak::has_flak(kind) {
+        // The crew pulls the tarpaulin off its gun in the last stage.
+        animator.set("_hide_main_tarp", "visible");
+    }
     let mut at = |done: f32| {
         let known = animator.set_number("build", done);
         known.then(|| Some((animator.plays(), animator.strips()?)))?
@@ -535,7 +539,8 @@ mod tests {
     /// What `look` draws over the ground.
     fn look_of(model: &RgmModel, looks: &Looks, look: Look) -> Vec<Triangle> {
         let i = looks.looks.iter().position(|l| *l == look).expect("it has the look");
-        let all = model.submeshes.iter().zip(&looks.stock).chain(looks.others.iter().map(|(s, m)| (s, m)));
+        let gun = looks.flak.iter().flat_map(|flak| flak.turns.iter().chain(&flak.rises));
+        let all = model.submeshes.iter().zip(&looks.stock).chain(looks.others.iter().chain(gun).map(|(s, m)| (s, m)));
         all.filter(|(_, mask)| **mask >> i & 1 == 1)
             .flat_map(|(sub, _)| {
                 sub.indices.as_chunks::<3>().0.iter().map(|t| t.map(|v| Vec3::from(sub.positions[v as usize])))

@@ -710,7 +710,6 @@ impl SimWorld {
                 .insert(main.stem.clone(), spec.recharge_secs.max(SIM_DT));
             self.queue_kit_barrage(id, main.stem.clone(), main.archetype, pos, None, &spec);
             let _ = shooter;
-            self.push_ticker(pos.0, pos.1, "COUNTER-BATTERY!", TickerKind::Critical);
         }
     }
 }

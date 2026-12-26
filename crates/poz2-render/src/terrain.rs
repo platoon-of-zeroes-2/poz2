@@ -5104,7 +5104,7 @@ const ICE_MIN_DEPTH_M: f32 = 0.03;
 /// Ice past the playable edge is drawn this far out; beyond it the camera never looks.
 const ICE_DRAW_MARGIN_M: f32 = 48.0;
 /// Open water in a broken cell sits this far under the ice surface.
-const ICE_HOLE_DROP_M: f32 = 0.14;
+pub const ICE_HOLE_DROP_M: f32 = 0.14;
 
 /// How one cell of the sheet is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -5499,7 +5499,7 @@ pub fn build_ice_sheet_mesh(layout: &IceSheetLayout, look: impl Fn(usize) -> Ice
             let z = layout.origin_z + cr as f32 * layout.cell_m;
             let mut push = |colors: &mut Vec<[f32; 4]>| {
                 positions.push([x, y, z]);
-                // 8 m texture repeat for a later crack or frost overlay texture.
+                // The frost and crack texture repeats every 8 m.
                 uvs.push([x / 8.0, z / 8.0]);
                 colors.push(ice_look_tint(cell_look, depth, x, z));
                 (positions.len() - 1) as u32
@@ -5517,22 +5517,30 @@ pub fn build_ice_sheet_mesh(layout: &IceSheetLayout, look: impl Fn(usize) -> Ice
         indices.extend_from_slice(&[a, c, b, a, d, c]);
     }
     let normals = vec![[0.0f32, 1.0, 0.0]; positions.len()];
+    // The texture runs along +X and +Z, so its bumps lean that way.
+    let tangents = vec![[1.0f32, 0.0, 0.0, -1.0]; positions.len()];
     Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::RENDER_WORLD,
     )
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_TANGENT, tangents)
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
     .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
     .with_inserted_indices(Indices::U32(indices))
 }
 
-/// Glossy frozen surface; vertex colours carry the frost and depth tint.
-pub fn ice_sheet_material() -> StandardMaterial {
+/// Frozen surface: glossy where the ice lies bare, matt under frost and drifted snow, with
+/// cracks between its plates (`ice_surface`). Vertex colours carry the depth tint.
+pub fn ice_sheet_material(images: &mut Assets<Image>) -> StandardMaterial {
+    let [colour, roughness, bumps] = crate::ice_surface::ice_images(images);
     StandardMaterial {
         base_color: Color::WHITE,
-        perceptual_roughness: 0.22,
+        base_color_texture: Some(colour),
+        perceptual_roughness: 1.0,
+        metallic_roughness_texture: Some(roughness),
+        normal_map_texture: Some(bumps),
         metallic: 0.0,
         reflectance: 0.6,
         // Ice under snow light keeps a faint cold self-lift so it reads in shadow.
@@ -5548,6 +5556,8 @@ pub struct IceSheetVisual {
     pub layout: IceSheetLayout,
     /// [`ice_state_signature`] of the sim ice the mesh shows now.
     pub ice_signature: u64,
+    /// The veins and broken rims drawn over it, rebuilt with it.
+    pub fractures: Handle<Mesh>,
 }
 
 /// [`ice_state_signature`] of ice with no cracked or broken cell: the freshly spawned sheet.
@@ -5620,10 +5630,14 @@ pub fn spawn_ice_sheet(
     layout: &IceSheetLayout,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
 ) -> Entity {
     let layout = layout.clone();
     let mesh = meshes.add(build_ice_sheet_mesh(&layout, |_| IceCellLook::Solid));
-    let material = materials.add(ice_sheet_material());
+    let material = materials.add(ice_sheet_material(images));
+    let fractures =
+        meshes.add(crate::ice_surface::build_ice_fracture_mesh(&layout, |_| IceCellLook::Solid));
+    let fracture_material = materials.add(crate::ice_surface::ice_fracture_material());
     println!(
         "Winter map: froze {} water cells ({:.0} m2) into an ice sheet.",
         layout.frozen_count(),
@@ -5638,7 +5652,15 @@ pub fn spawn_ice_sheet(
             IceSheetVisual {
                 layout,
                 ice_signature: ICE_ALL_SOLID_SIGNATURE,
+                fractures: fractures.clone(),
             },
+        ))
+        .with_child((
+            Mesh3d(fractures),
+            MeshMaterial3d(fracture_material),
+            bevy::pbr::NotShadowCaster,
+            // Its mesh grows as the ice breaks; the box it is culled by would not.
+            bevy::render::view::NoFrustumCulling,
         ))
         .id()
 }

@@ -812,7 +812,7 @@ fn m58_hud_fits_1080p_1440p_and_4k_at_every_hud_scale() {
                 // 16:9 always lays out on the 1920x1080 canvas, shrunk by the HUD Scale.
                 assert!((canvas.x - 1920.0 / hud).abs() < 0.5 && (canvas.y - 1080.0 / hud).abs() < 0.5, "{label}");
                 // The minimap at its largest pushes the taskbar's left edge out.
-                let map = crate::hud_scale::minimap_factor(crate::hud_scale::MinimapSize::Large, canvas.x);
+                let map = crate::hud_scale::minimap_factor(crate::hud_scale::MinimapSize::ExtraLarge, canvas);
                 let pushed = crate::gui::MINIMAP_BOX_PX.0 * (map - 1.0);
                 for &r in &roots {
                     let n = world.get::<Node>(r).unwrap();
@@ -937,8 +937,9 @@ fn m58_live_every_soldier_clip_poses_all_five_armies_cleanly() {
             let clip = &bank.clips[id];
             let hangs = if id.is_jump() { 1.3 } else { 0.0 };
             let driven = bones.iter().filter(|b| clip.channels.contains_key(&b.name.to_ascii_lowercase())).count();
-            // Fire overlays drive only the arms, spine and head over the base clip.
-            let need = if format!("{id:?}").ends_with("Overlay") { 12 } else { 20 };
+            // Fire overlays drive only the arms, spine and head over the base clip, and so does the
+            // way a man holds a gun he carries.
+            let need = if format!("{id:?}").ends_with("Overlay") || format!("{id:?}") == "CarryGun" { 12 } else { 20 };
             if driven < need {
                 problems.push(format!("{soldier} {id:?}: {driven} bones driven"));
                 continue;

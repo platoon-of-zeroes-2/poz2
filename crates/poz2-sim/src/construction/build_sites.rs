@@ -17,9 +17,11 @@ impl SimWorld {
     /// centre and [`BUILD_SITE_GROUND_SAMPLES`] points on a ring at
     /// [`BUILD_SITE_GROUND_RING_FRAC`] of its radius must all be ground infantry can stand
     /// on (no cliff, water, house, base structure or hedgerow). Applies to every army: the
-    /// OKW truck path had its own check (BUG-013), the other four had none.
+    /// OKW truck path had its own check (BUG-013), the other four had none. No part of it may
+    /// lie on ice ([`SimWorld::site_on_ice`]).
     pub fn build_site_ground_clear(&self, x: f32, z: f32, kind: BuildingKind) -> bool {
-        self.ground_clear_round(x, z, building_obstacle_radius(kind))
+        let r = building_obstacle_radius(kind);
+        self.ground_clear_round(x, z, r) && !self.site_on_ice(x, z, r)
     }
 
     /// BUG-549 (M85): whether a wall, fence, tree or other solid prop stands under a `kind`

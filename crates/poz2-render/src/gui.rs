@@ -16,6 +16,7 @@ use poz2_vfs::Vfs;
 
 use crate::accessibility::{self, AccessibilitySettings, ColorPalette, Health, PaletteValueText};
 use crate::hud_scale::FollowsMinimap;
+use crate::ice_surface::SurfaceHeight;
 use crate::set_neq;
 use crate::hud_panels::HudTitle;
 use crate::ui_chrome::{nine_slice, Chrome, NoChrome, Plate, PortraitCrop};
@@ -1121,7 +1122,7 @@ const M17_HUD_ICONS: [&str; 23] = [
 ];
 
 /// Retail heavy (green) cover shield in `coh2ui.gfx`.
-const COVER_ICON_HEAVY: &str = "Icons_cover_heavy";
+pub(crate) const COVER_ICON_HEAVY: &str = "Icons_cover_heavy";
 /// Retail light (yellow) cover shield in `coh2ui.gfx`.
 const COVER_ICON_LIGHT: &str = "Icons_cover_light";
 /// Retail negative (red) cover shield in `coh2ui.gfx`. When an install lacks it the card
@@ -2290,8 +2291,8 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                 position_type: PositionType::Absolute,
                 // M68 BUG-255: clear above the F1-F5 tier tab strip, never over it.
                 bottom: Val::Px(crate::command_tooltip::command_tooltip_bottom_px()),
-                right: Val::Px(12.0),
-                width: Val::Px(410.0),
+                right: Val::Px(crate::command_tooltip::COMMAND_TOOLTIP_RIGHT),
+                width: Val::Px(crate::command_tooltip::COMMAND_TOOLTIP_W),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(4.0),
                 padding: UiRect::all(Val::Px(10.0)),
@@ -2308,6 +2309,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
             )),
             Visibility::Hidden,
             TooltipBox,
+            ZIndex(crate::command_tooltip::COMMAND_TOOLTIP_Z),
             Chrome::Plate(Plate::Tooltip),
             FactionHudRoot,
         ))
@@ -2368,7 +2370,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                     .spawn(Node {
                         flex_direction: FlexDirection::Row,
                         align_items: AlignItems::Center,
-                        column_gap: Val::Px(5.0),
+                        column_gap: Val::Px(crate::command_tooltip::CALL_IN_BAR_GAP_PX),
                         ..default()
                     })
                     .with_children(|left| {
@@ -2376,12 +2378,12 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                         left.spawn((
                             Button,
                             Node {
-                                width: Val::Px(52.0),
-                                height: Val::Px(52.0),
-                                min_width: Val::Px(52.0),
-                                max_width: Val::Px(52.0),
-                                min_height: Val::Px(52.0),
-                                max_height: Val::Px(52.0),
+                                width: Val::Px(crate::command_tooltip::CP_DIAL_PX),
+                                height: Val::Px(crate::command_tooltip::CP_DIAL_PX),
+                                min_width: Val::Px(crate::command_tooltip::CP_DIAL_PX),
+                                max_width: Val::Px(crate::command_tooltip::CP_DIAL_PX),
+                                min_height: Val::Px(crate::command_tooltip::CP_DIAL_PX),
+                                max_height: Val::Px(crate::command_tooltip::CP_DIAL_PX),
                                 flex_grow: 0.0,
                                 flex_shrink: 0.0,
                                 overflow: Overflow::clip(),
@@ -2989,15 +2991,25 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                             SelectedUnitTitleText,
                                             HudTitle,
                                         ));
-                                        head.spawn((
+                                        // On a narrow bar the army line is cut short for the
+                                        // unit's name and its stance.
+                                        head.spawn(Node {
+                                            flex_shrink: 1000.0,
+                                            min_width: Val::Px(0.0),
+                                            overflow: Overflow::clip_x(),
+                                            ..default()
+                                        })
+                                        .with_child((
                                             Text::new(faction_commander_title(player_faction)),
                                             TextFont {
                                                 font_size: 12.0,
                                                 ..default()
                                             },
+                                            TextLayout::new_with_no_wrap(),
                                             TextColor(Color::srgb(0.36, 0.72, 1.0)),
                                             SelectedFactionHeaderText,
                                         ));
+                                        crate::attack_stance::spawn_attack_stance_chip(head);
                                     });
                                 // Cover shield, suppression pill, weapon slots, criticals.
                                 spawn_selected_status_row(txt_col, icons);
@@ -6936,7 +6948,7 @@ pub fn sync_top_right_roster(
             .world
             .squads
             .get(&badge.squad_id)
-            .and_then(|sq| cover_shield_badge(sq.role, sq.cover));
+            .and_then(squad_cover_shield);
         match shield.and_then(|c| cover_shield_image(&icons, c).map(|h| (c, h))) {
             Some((c, h)) => {
                 set_neq!(img.image, h);
@@ -7706,9 +7718,9 @@ fn building_portrait_symbol(faction: Faction, kind: BuildingKind) -> &'static st
 
 /// Cover shield of a squad card: retail icon, tint and label.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct CoverShield {
+pub(crate) struct CoverShield {
     icon: &'static str,
-    color: Color,
+    pub(crate) color: Color,
     label: &'static str,
 }
 
@@ -7766,15 +7778,30 @@ pub(crate) fn cover_tier_label(tier: CoverTier) -> &'static str {
     }
 }
 
-/// Cover shield an infantry squad shows on its card: green in heavy cover, yellow in light
-/// cover, crimson on an open road (negative cover), none in the open and never on vehicles.
+/// The cover `sq` stands in, an open road (negative cover) included: the sim keeps that apart
+/// from the three levels.
+pub(crate) fn squad_cover_tier(sq: &poz2_sim::Squad) -> CoverTier {
+    match cover_tier(sq.cover) {
+        CoverTier::Open if sq.negative_cover => CoverTier::Negative,
+        tier => tier,
+    }
+}
+
+/// Cover shield an infantry squad shows on its card and its banner: green in heavy cover,
+/// yellow in light cover, crimson on an open road, none in the open and never on vehicles.
+pub(crate) fn squad_cover_shield(sq: &poz2_sim::Squad) -> Option<CoverShield> {
+    cover_shield_badge_for_tier(sq.role, squad_cover_tier(sq))
+}
+
+/// The cover shield of a `role` squad at a sim cover level.
+#[cfg(test)]
 fn cover_shield_badge(role: SquadRole, cover: poz2_sim::CoverLevel) -> Option<CoverShield> {
     cover_shield_badge_for_tier(role, cover_tier(cover))
 }
 
 /// The shield art of `c`, or the heavy shield (tinted by `c.color`) when the install has no
 /// art for it, so a crimson negative-cover shield always shows.
-fn cover_shield_image(icons: &UiIconBank, c: CoverShield) -> Option<Handle<Image>> {
+pub(crate) fn cover_shield_image(icons: &UiIconBank, c: CoverShield) -> Option<Handle<Image>> {
     icons.get(c.icon).or_else(|| icons.get(COVER_ICON_HEAVY))
 }
 
@@ -8128,7 +8155,7 @@ impl SelectedStatusView {
         };
         let infantry = !sq.role.is_vehicle();
         Self {
-            cover: cover_shield_badge(sq.role, sq.cover),
+            cover: squad_cover_shield(sq),
             suppression: if infantry {
                 suppression_pill(sq.suppression_state())
             } else {
@@ -22442,6 +22469,9 @@ pub const OPTIONS_SLATE: Color = Color::srgba(0.055, 0.066, 0.078, 0.985);
 /// Width (px) of the Options window and the gap between its two columns of rows.
 pub const OPTIONS_WINDOW_W_PX: f32 = 1000.0;
 const OPTIONS_COLUMN_GAP_PX: f32 = 28.0;
+/// Height (px) of an Options row and the space under it: fifteen of them fit the smallest
+/// window at the largest HUD Scale.
+const OPTIONS_ROW_PX: (f32, f32) = (28.0, 3.0);
 
 /// One of the two columns of Options rows.
 #[derive(Component)]
@@ -22456,10 +22486,10 @@ pub fn options_value_width(row: crate::lobby::OptionsRow) -> f32 {
     match row {
         crate::lobby::OptionsRow::DisplayMode => 168.0,
         // M75b: "Smart close-in" / "Stand ground".
-        crate::lobby::OptionsRow::DefaultAttackStance => 120.0,
-        // "Low / Performance"; "Unlimited" and "Standard".
+        crate::lobby::OptionsRow::DefaultAttackStance | crate::lobby::OptionsRow::ClassAttackStance(_) => 120.0,
+        // "Low / Performance"; "Unlimited" and "Extra Large".
         crate::lobby::OptionsRow::GraphicsQuality => 136.0,
-        crate::lobby::OptionsRow::FpsCap | crate::lobby::OptionsRow::MinimapSize => 76.0,
+        crate::lobby::OptionsRow::FpsCap | crate::lobby::OptionsRow::MinimapSize => 90.0,
         _ => 54.0,
     }
 }
@@ -22560,7 +22590,7 @@ pub fn spawn_options_modal(commands: &mut Commands, options: &crate::lobby::Game
                                         flex_direction: FlexDirection::Column,
                                         flex_grow: 1.0,
                                         flex_basis: Val::Px(0.0),
-                                        row_gap: Val::Px(6.0),
+                                        row_gap: Val::Px(OPTIONS_ROW_PX.1),
                                         ..default()
                                     },
                                 ))
@@ -22602,7 +22632,7 @@ fn spawn_options_row(
             flex_direction: FlexDirection::Row,
             align_items: AlignItems::Center,
             column_gap: Val::Px(6.0),
-            height: Val::Px(30.0),
+            height: Val::Px(OPTIONS_ROW_PX.0),
             ..default()
         })
         .with_children(|line| {
@@ -22668,7 +22698,7 @@ fn spawn_palette_row(panel: &mut ChildBuilder) {
             flex_direction: FlexDirection::Row,
             align_items: AlignItems::Center,
             column_gap: Val::Px(6.0),
-            height: Val::Px(30.0),
+            height: Val::Px(OPTIONS_ROW_PX.0),
             ..default()
         })
         .with_children(|line| {
@@ -36315,7 +36345,7 @@ pub fn overhead_bars(
             let color = if teardown { HUD_RED } else { HUD_GOLD_BRIGHT };
             out.push((
                 OverheadBarTarget::Setup(sq.id),
-                Vec3::new(sq.x, world.height_at(sq.x, sq.z) + 2.4, sq.z),
+                Vec3::new(sq.x, world.surface_at(sq.x, sq.z) + 2.4, sq.z),
                 f,
                 color,
             ));
@@ -36326,7 +36356,7 @@ pub fn overhead_bars(
             let r = (dw.hp / dw.max_hp.max(1.0)).clamp(0.0, 1.0);
             out.push((
                 OverheadBarTarget::AbandonedWeapon(dw.id),
-                Vec3::new(dw.x, world.height_at(dw.x, dw.z) + 2.0, dw.z),
+                Vec3::new(dw.x, world.surface_at(dw.x, dw.z) + 2.0, dw.z),
                 r,
                 hp_fill_color(r),
             ));

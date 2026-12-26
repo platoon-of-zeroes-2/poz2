@@ -248,6 +248,9 @@ pub struct M72State {
     /// grenade id (BUG-377).
     #[serde(default)]
     pub shell_pen: BTreeMap<u32, f32>,
+    /// What the recon planes in the air see, by aircraft id.
+    #[serde(default)]
+    pub recon_flights: BTreeMap<u32, crate::commanders::recon_flights::ReconFlight>,
     /// What the blast being resolved right now does to armor.
     #[serde(skip)]
     pub(crate) blast_armor: Option<BlastArmor>,
@@ -523,18 +526,12 @@ impl SimWorld {
                     return Some(false);
                 }
                 // The plane looks down its lane for its pass, or circles 75 m for 8 s.
-                let (radius, secs) = if stem.ends_with("improved") {
-                    (75.0, 12.0)
+                let (radius, loiter) = if stem.ends_with("improved") {
+                    (75.0, Some(8.0))
                 } else {
-                    (40.0, 12.0)
+                    (40.0, None)
                 };
-                self.recon_reveals.push(ReconReveal {
-                    team,
-                    x: aim.0,
-                    z: aim.1,
-                    radius,
-                    remaining_secs: secs,
-                });
+                self.launch_recon(owner, aim, radius, loiter, spec.display_name.clone());
                 Some(true)
             }
             "soviet_commissar_medic_timed_area_heal_mp" | "brit_medic_tommy_timed_area_heal_mp" => {
@@ -1298,6 +1295,7 @@ impl SimWorld {
         for (id, pen) in &m.shell_pen {
             mix_u64(h, u64::from(*id) ^ f(*pen) << 32);
         }
+        self.hash_recon_flights(h);
         self.hash_m72_cards(h);
     }
 }

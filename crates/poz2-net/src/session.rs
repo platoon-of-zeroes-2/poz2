@@ -1864,7 +1864,11 @@ impl SessionCore {
             self.error(conn, "a teammate already claimed that start");
             return;
         }
-        self.start_picks.insert(pid, spot_index);
+        if self.start_picks.get(&pid) == Some(&spot_index) {
+            self.start_picks.remove(&pid);
+        } else {
+            self.start_picks.insert(pid, spot_index);
+        }
         self.send_team_start_picks(team);
     }
 
@@ -3450,6 +3454,18 @@ mod m47_tests {
         // Locked once the match runs.
         core.on_message(seats[0].0, NetMsg::ClaimStartSpot { spot_index: 0 }, 4);
         assert!(sent_to(&core.drain_outbound(), seats[0].0).iter().any(|m| matches!(m, NetMsg::Error { .. })));
+    }
+
+    #[test]
+    fn claiming_own_start_spot_twice_unclaims_it() {
+        let (mut core, seats) = lobby();
+        let (conn, pid, _) = seats[0];
+        core.on_message(conn, NetMsg::ClaimStartSpot { spot_index: 1 }, 2);
+        let claimed = sent_to(&core.drain_outbound(), conn);
+        assert!(claimed.iter().any(|m| matches!(m, NetMsg::TeamStartPicks { picks, .. } if picks == &vec![(pid, 1)])));
+        core.on_message(conn, NetMsg::ClaimStartSpot { spot_index: 1 }, 3);
+        let unclaimed = sent_to(&core.drain_outbound(), conn);
+        assert!(unclaimed.iter().any(|m| matches!(m, NetMsg::TeamStartPicks { picks, .. } if picks.is_empty())));
     }
 
     #[test]

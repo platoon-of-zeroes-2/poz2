@@ -2026,13 +2026,7 @@ impl SimWorld {
         });
         if plan.key == "allied_strategic_bombing" {
             // `recon_hawker_typhoon_assault_mp` flies ahead.
-            self.recon_reveals.push(ReconReveal {
-                team,
-                x,
-                z,
-                radius: 50.0,
-                remaining_secs: 20.0,
-            });
+            self.launch_recon(player, (x, z), 50.0, None, name.to_string());
         }
         self.push_ticker(x, z, name.to_uppercase(), TickerKind::Critical);
     }

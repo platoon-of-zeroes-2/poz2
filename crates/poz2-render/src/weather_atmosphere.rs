@@ -98,7 +98,7 @@ fn set_the_mood(
     atmo: Res<MapAtmosphere>,
     weather: Option<Res<MapWeather>>,
     mut suns: Query<&mut DirectionalLight, Without<SoldierFillLight>>,
-    mut fogs: Query<&mut DistanceFog, With<IsDefaultUiCamera>>,
+    mut fogs: Query<&mut DistanceFog>,
 ) {
     let calm = WeatherHints::default();
     let mood = MapMood::of(&atmo.0, weather.as_ref().map_or(&calm, |w| &w.0));
@@ -389,7 +389,7 @@ mod tests {
         world.insert_resource(MapAtmosphere::default());
         world.insert_resource(MapWeather::default());
         let sun = world.spawn(DirectionalLight::default()).id();
-        let cam = world.spawn((IsDefaultUiCamera, DistanceFog::default())).id();
+        let cam = world.spawn(DistanceFog::default()).id();
         let mut schedule = Schedule::default();
         schedule.add_systems(set_the_mood);
         let look = |world: &World| (world.get::<DirectionalLight>(sun).unwrap().color, world.get::<DistanceFog>(cam).unwrap().color);

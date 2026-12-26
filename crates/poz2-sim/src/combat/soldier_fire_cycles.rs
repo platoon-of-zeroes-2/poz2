@@ -149,6 +149,10 @@ impl SimWorld {
     /// engagement (nobody fired for over a cycle) the ready soldiers open up staggered
     /// across one cycle, the first at once. Also returns each firing soldier's rounds left
     /// before he fired (the last one reloads).
+    ///
+    /// Only the first `ports` soldiers fire (a garrison's windows, `u32::MAX` elsewhere). The
+    /// others stand ready over the cycle after the next shot, so that they do not all fire
+    /// at once when the squad gets a wall with more windows.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn m52_take_volley(
         &mut self,
@@ -161,6 +165,7 @@ impl SimWorld {
         vet_reload_mult: f32,
         shot_secs: f32,
         reload_secs: f32,
+        ports: u32,
     ) -> Vec<(u32, u32)> {
         let Some((first, count)) = self
             .squads
@@ -173,10 +178,11 @@ impl SimWorld {
         let mag_size = weapon.mag_size.max(1);
         let cycle = self.m52.fire.entry(fire_key(id, slot)).or_default();
         fit(cycle, count as usize, mag_size, shot_secs, tick, id);
+        let firing = count.min(ports) as usize;
         let fresh = cycle.last_fire_tick == 0
             || tick.saturating_sub(cycle.last_fire_tick) as f32 * SIM_DT
                 > shot_secs.max(reload_secs) + 2.0 * SIM_DT;
-        let ready: Vec<usize> = (0..count as usize)
+        let ready: Vec<usize> = (0..firing)
             .filter(|&k| cycle.cooldowns[k] <= FIRE_READY_EPS)
             .collect();
         let mut out = Vec::new();
@@ -195,7 +201,7 @@ impl SimWorld {
                 cycle.cooldowns[k] = (j as f32 + u) / n * shot_secs;
             }
         }
-        for k in 0..count as usize {
+        for k in 0..firing {
             if cycle.cooldowns[k] > FIRE_READY_EPS {
                 continue;
             }
@@ -222,16 +228,23 @@ impl SimWorld {
         if !out.is_empty() {
             cycle.last_fire_tick = tick;
         }
+        let (at_windows, waiting) = cycle.cooldowns.split_at_mut(firing);
+        let next = at_windows.iter().copied().fold(f32::INFINITY, f32::min);
+        if next.is_finite() {
+            for (k, cd) in waiting.iter_mut().enumerate() {
+                *cd = next.max(0.0) + det_roll(tick, id, 0x5500 + k as u32) * shot_secs;
+            }
+        }
         out
     }
 
-    /// Seconds until the next soldier of weapon `slot` on `id` fires (the squad-wide
-    /// `shot_cooldown` readers keep a meaning).
-    pub(crate) fn m52_next_shot_secs(&self, id: SquadId, slot: Option<usize>) -> f32 {
+    /// Seconds until the next of the first `ports` soldiers of weapon `slot` on `id` fires
+    /// (the squad-wide `shot_cooldown` readers keep a meaning).
+    pub(crate) fn m52_next_shot_secs(&self, id: SquadId, slot: Option<usize>, ports: u32) -> f32 {
         self.m52
             .fire
             .get(&fire_key(id, slot))
-            .and_then(|c| c.cooldowns.iter().copied().reduce(f32::min))
+            .and_then(|c| c.cooldowns.iter().copied().take(ports as usize).reduce(f32::min))
             .unwrap_or(0.0)
             .max(0.0)
     }

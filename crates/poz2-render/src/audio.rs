@@ -3752,6 +3752,32 @@ fn team0_explosion(sim: &SimResource, x: f32, z: f32) -> bool {
     })
 }
 
+/// What a match alone is heard by: engine loops, the ambience bed and every sound with a
+/// place on the map. The music and the interface's clicks are not among them.
+type BattlefieldSound =
+    Or<(With<M38EngineLoop>, With<AmbienceBedLoop>, With<SpatialEmitter>, With<TimedSfx>)>;
+
+/// A menu is open over the match: cut its sounds, and learn its world so that coming back
+/// does not play what happened meanwhile.
+fn leave_battlefield_sound(
+    commands: &mut Commands,
+    director: &mut AudioDirector,
+    sim: &SimResource,
+    sounds: &Query<Entity, BattlefieldSound>,
+) {
+    for sound in sounds {
+        if let Some(entity) = commands.get_entity(sound) {
+            entity.despawn_recursive();
+        }
+    }
+    director.m38.engine_squad = None;
+    director.m38.engine_pending = None;
+    director.scape.bed_pending = None;
+    director.announcer_queue.clear();
+    director.combat_intensity = 0.0;
+    note_world_without_playing(director, sim);
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn update_game_audio(
     mut commands: Commands,
@@ -3770,11 +3796,12 @@ pub fn update_game_audio(
     mut timed_q: Query<(Entity, &mut TimedSfx)>,
     global_volume: Res<GlobalVolume>,
     // Bevy caps a system at 16 parameters: the per-vehicle engine loops, the M38b
-    // ambience bed and the M47 spatial listener share one tuple.
-    (mut m38_engine_q, mut bed_q, listener_q): (
+    // ambience bed, the M47 spatial listener and the battlefield's sounds share one tuple.
+    (mut m38_engine_q, mut bed_q, listener_q, battlefield_q): (
         EngineLoopQuery,
         Query<(Entity, &mut AmbienceBedLoop, Option<&AudioSink>)>,
         Query<(), With<GameAudioListener>>,
+        Query<Entity, BattlefieldSound>,
     ),
 ) {
     ensure_listener(&mut commands, !listener_q.is_empty());
@@ -3808,11 +3835,16 @@ pub fn update_game_audio(
     director.fire_cd = (director.fire_cd - dt).max(0.0);
     director.flyby_cd = (director.flyby_cd - dt).max(0.0);
     director.combat_intensity = (director.combat_intensity - dt / 10.0).max(0.0);
-    expire_timed_sfx(&mut commands, &mut timed_q, dt);
+    let in_menu = lobby.as_deref().is_some_and(|l| l.open);
+    if in_menu {
+        leave_battlefield_sound(&mut commands, &mut director, &sim, &battlefield_q);
+    } else {
+        expire_timed_sfx(&mut commands, &mut timed_q, dt);
+    }
 
     // Hotkeys: [M] mute all audio, [N] toggle background music. Both stems pause together.
     let typing_or_menu =
-        chat.as_deref().is_some_and(|c| c.typing) || lobby.as_deref().is_some_and(|l| l.open);
+        chat.as_deref().is_some_and(|c| c.typing) || in_menu;
     if !typing_or_menu && keys.just_pressed(KeyCode::KeyM) {
         director.muted = !director.muted;
     }
@@ -3862,7 +3894,9 @@ pub fn update_game_audio(
         .unwrap_or_else(|_| CameraEar::at(Vec3::ZERO));
     // Speech stays silent when the local player is missing, instead of speaking Soviet.
     let speech_faction = local_faction_known(&sim);
-    if bank.m38.has_engines() {
+    if in_menu {
+        silence_tank_engines(&mut director, &engine_q);
+    } else if bank.m38.has_engines() {
         // M38: each vehicle's own retail engine, idle or moving, replaces the one
         // shared T-34 drive loop.
         silence_tank_engines(&mut director, &engine_q);
@@ -3879,16 +3913,10 @@ pub fn update_game_audio(
     } else {
         update_tank_engines(&mut director, &sim, ear, dt, master, &engine_q);
     }
-    update_engine_sputter(&mut commands, &mut director, &bank, &sim, ear, dt);
-    update_ambience_bed(
-        &mut commands,
-        &mut director,
-        &bank,
-        &sim,
-        dt,
-        master,
-        &mut bed_q,
-    );
+    if !in_menu {
+        update_engine_sputter(&mut commands, &mut director, &bank, &sim, ear, dt);
+        update_ambience_bed(&mut commands, &mut director, &bank, &sim, dt, master, &mut bed_q);
+    }
 
     // 1. Handle direct UI & unit speech events
     // M86: what was ordered, for the reply. An order whose event below does not speak for it
@@ -4044,6 +4072,11 @@ pub fn update_game_audio(
             play_one_shot(&mut commands, h, MIX_UNIT_ORDER_GAIN);
             director.voice_cd = 1.75;
         }
+    }
+
+    // A menu is heard by its own clicks alone.
+    if in_menu {
+        return;
     }
 
     // 2. React to newly fired weapon shots (once per sim tick, distance-attenuated!)
@@ -11258,7 +11291,7 @@ pub(crate) fn howitzer_sound(name: &str) -> Option<WeaponSound> {
 pub(crate) fn prop_crush_scape(ebp: &str) -> Scape {
     let n = ebp.to_ascii_lowercase();
     let has = |ks: &[&str]| ks.iter().any(|k| n.contains(k));
-    if has(&["tree", "pine", "birch", "oak", "trunk", "stump"]) {
+    if crate::falling_trees::is_tree(ebp) || has(&["stump", "oak_felled"]) {
         Scape::CrushTree
     } else if has(&["bush", "hedge", "shrub", "grass", "crop", "wheat", "corn", "foliage"]) {
         Scape::CrushBrush
@@ -18154,6 +18187,51 @@ mod tests {
         assert!((spatial_compensation(0.0) * 0.75 - 1.0).abs() < 1e-5);
         assert_eq!(spatial_emitter_pos(f32::NAN), Vec3::ZERO);
         assert_eq!(spatial_emitter_pos(7.0), spatial_emitter_pos(1.0));
+    }
+
+    /// A menu over the match cuts everything heard from the battlefield, loops included, and
+    /// leaves the music and the interface's clicks alone.
+    #[test]
+    fn a_menu_silences_the_battlefield_and_nothing_else() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.insert_resource(AudioDirector::default());
+        world.insert_resource(crate::gui::m31_lane_c_hud_tests::sim_resource(crate::attack_stance::tests::world()));
+        let mut queue = bevy::ecs::world::CommandQueue::default();
+        {
+            let mut commands = Commands::new(&mut queue, &world);
+            play_at(&mut commands, Some(Handle::default()), 0.5, -0.8);
+            play_timed(&mut commands, Some(Handle::default()), 0.4, 60.0, 0.6);
+            play_one_shot(&mut commands, Some(Handle::default()), MIX_UNIT_SELECT_GAIN);
+            commands.spawn((
+                AudioPlayer::<AudioSource>(Handle::default()),
+                PlaybackSettings::LOOP,
+                BackgroundMusicTrack,
+                AmbientMusicTrack,
+            ));
+            commands.spawn((
+                AudioPlayer::<AudioSource>(Handle::default()),
+                PlaybackSettings::LOOP,
+                AmbienceBedLoop { biome: Biome::Winter, level: 1.0 },
+            ));
+        }
+        queue.apply(&mut world);
+        world.resource_mut::<AudioDirector>().combat_intensity = 1.0;
+        world
+            .run_system_once(
+                |mut commands: Commands,
+                 mut director: ResMut<AudioDirector>,
+                 sim: Res<SimResource>,
+                 sounds: Query<Entity, BattlefieldSound>| {
+                    leave_battlefield_sound(&mut commands, &mut director, &sim, &sounds);
+                },
+            )
+            .unwrap();
+        let mut left = world.query::<(&AudioPlayer, Has<BackgroundMusicTrack>)>();
+        let mut left: Vec<bool> = left.iter(&world).map(|(_, music)| music).collect();
+        left.sort();
+        assert_eq!(left, [false, true], "the click and the music");
+        assert_eq!(world.resource::<AudioDirector>().combat_intensity, 0.0, "and the music calms down");
     }
 
     /// Positional battlefield sounds spawn spatial at their pan around the listener;

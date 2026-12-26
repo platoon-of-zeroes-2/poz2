@@ -21,6 +21,7 @@ use poz2_sim::{BaseModule, BaseModuleKind, BaseModuleState, BuildingId, Building
 use poz2_vfs::Vfs;
 
 use crate::units::{self, UnitArtKind, UnitRenderLibrary};
+use crate::structure_flak::{self, Flak, FlakParts, Moves};
 use crate::{SimResource, construction};
 
 pub(crate) struct StructureLooksPlugin;
@@ -117,6 +118,9 @@ fn fits(kind: UnitArtKind) -> &'static [(Fit, &'static [(&'static str, &'static 
             (Fit::Command, &[("command_upgrade", "true")]),
         ],
         K::FightingPosition => &[(Fit::Stock, &[]), (Fit::Mg, &[("mg_upgrade", "on")])],
+        // Retail has the tarpaulin off the flak once the Schwerer Headquarters is set up. The
+        // clip that takes it off ends under the ground and is no rest of the animator's.
+        K::OkwBuilding2 => &[(Fit::Stock, &[("_hide_main_tarp", "invisible")])],
         // They are there from the start of a match (`british_building_1_unbuilt_mp`).
         K::BritishBuilding1 | K::BritishBuilding2 => &[(Fit::Stock, &[]), (Fit::Unbuilt, &[])],
         _ => &[(Fit::Stock, &[])],
@@ -181,6 +185,8 @@ pub(crate) struct Looks {
     pub others: Vec<(RgmSubmesh, u32)>,
     /// Where its machine gun hangs, if it has one ([`crate::gunners`]).
     pub pintle: Option<Mat4>,
+    /// The gun it carries itself, if it has one ([`structure_flak`]).
+    pub flak: Option<Flak>,
     /// How retail builds it, if it shows that.
     pub plan: Option<construction::Draft>,
 }
@@ -235,8 +241,19 @@ pub(crate) fn read(vfs: &Vfs, kind: UnitArtKind, path: &str, bytes: &[u8]) -> Op
 
     let pintle = poses.first().and_then(|(bones, _)| bones.get(crate::gunners::PINTLE).copied());
 
-    let mut parts: Vec<(RgmSubmesh, u32)> = Vec::new();
-    for (sub, mask) in std::mem::take(&mut model.submeshes).into_iter().zip(masks) {
+    let mount = structure_flak::Mount::find(kind, &model.bones);
+    // What is left of the gun on a ruin turns no more.
+    let ruined = looks.iter().enumerate().filter(|(_, l)| l.wear == Wear::Wrecked).fold(0u32, |all, (i, _)| all | 1 << i);
+    let pieces = std::mem::take(&mut model.submeshes).into_iter().zip(masks).flat_map(|(sub, mask)| {
+        let Some(mount) = &mount else { return vec![(Moves::Not, sub, mask)] };
+        let mut out: Vec<_> = mount.split(sub.clone()).into_iter().map(|(moves, sub)| (moves, sub, mask & !ruined)).collect();
+        out.push((Moves::Not, sub, mask & ruined));
+        out
+    });
+    // By how they move.
+    let mut sorted: [Vec<(RgmSubmesh, u32)>; 3] = Default::default();
+    for (moves, sub, mask) in pieces {
+        let parts = &mut sorted[moves as usize];
         let first = parts.len();
         for (bones, held) in &poses {
             let looks = mask & held;
@@ -251,20 +268,33 @@ pub(crate) fn read(vfs: &Vfs, kind: UnitArtKind, path: &str, bytes: &[u8]) -> Op
         }
     }
     // Clips put away under the ground what a look has no use for.
-    for (sub, _) in &mut parts {
-        crate::seated::bury(sub, 0.0);
+    for parts in &mut sorted {
+        for (sub, _) in parts.iter_mut() {
+            crate::seated::bury(sub, 0.0);
+        }
+        parts.retain(|(sub, _)| crate::seated::is_left(sub));
     }
-    parts.retain(|(sub, _)| crate::seated::is_left(sub));
+    let [parts, turns, rises] = sorted.map(joined);
+    let flak = poses.first().filter(|_| mount.is_some()).and_then(|(bones, _)| {
+        let bone = |name: &str| bones.get(name).map(|at| at.w_axis.truncate());
+        Flak::new(bone, turns, rises)
+    });
 
     let plan = construction::read(vfs, kind, stem, bytes, &animator);
-    let mut out = Looks { looks, stock: Vec::new(), others: Vec::new(), pintle, plan };
-    for (sub, looks) in joined(parts) {
+    let mut out = Looks { looks, stock: Vec::new(), others: Vec::new(), pintle, flak, plan };
+    for (sub, looks) in parts {
         if looks & 1 == 0 {
             out.others.push((sub, looks));
         } else {
             model.submeshes.push(sub);
             out.stock.push(looks);
         }
+    }
+    // Whoever draws the model in one piece, as the one who picks a place for it, draws its gun
+    // too. No look does.
+    for (sub, _) in out.flak.iter().flat_map(|flak| flak.turns.iter().chain(&flak.rises)).filter(|(_, l)| l & 1 == 1) {
+        model.submeshes.push(sub.clone());
+        out.stock.push(0);
     }
     Some((model, out))
 }
@@ -395,6 +425,8 @@ pub(crate) struct LookParts {
     pub parts: Vec<(Part, u32)>,
     /// Where its machine gun hangs in the model as it is drawn.
     pub pintle: Option<Transform>,
+    /// The gun it carries itself.
+    pub flak: Option<FlakParts>,
     /// How retail builds it, if it shows that.
     pub plan: Option<construction::Plan>,
 }
@@ -407,6 +439,12 @@ impl LookParts {
     }
 }
 
+/// `look` and what stands in for it, the nearest first.
+fn near(look: Look) -> [Look; 4] {
+    let standing = Look { wear: Wear::Battered, ..look };
+    [look, Look { fit: Fit::Stock, ..look }, standing, Look { fit: Fit::Stock, ..standing }]
+}
+
 impl UnitRenderLibrary {
     /// What `kind` draws in `look`, or in the nearest look that retail has of it; the one set
     /// of parts of everything that is no structure.
@@ -414,9 +452,7 @@ impl UnitRenderLibrary {
         let Some(its) = self.looks.get(&kind) else {
             return self.parts.get(&kind).into_iter().flatten().collect();
         };
-        let stock = Look { fit: Fit::Stock, ..look };
-        let standing = Look { wear: Wear::Battered, ..look };
-        [look, stock, standing, Look { fit: Fit::Stock, ..standing }]
+        near(look)
             .into_iter()
             .find_map(|look| its.of(look))
             .unwrap_or_default()
@@ -586,6 +622,12 @@ impl Dressed {
         }
     }
 
+    /// Where the simulation has the building this is, and its team.
+    pub fn stands_at(&self, world: &SimWorld) -> Option<((f32, f32), u8)> {
+        let StandsFor::Building(id) = self.stands_for else { return None };
+        world.buildings.iter().find(|b| b.id == id).map(|b| ((b.x, b.z), b.team))
+    }
+
     /// Draws it under `root`.
     pub fn draw(self, commands: &mut Commands, lib: &UnitRenderLibrary, root: Entity) {
         self.put_on(commands, lib, root);
@@ -612,6 +654,15 @@ impl Dressed {
             ));
             let part = part.id();
             commands.entity(root).add_child(part);
+        }
+        let its = lib.looks.get(&self.art);
+        if let Some((flak, its)) = its.and_then(|its| Some((its.flak.as_ref()?, its)))
+            && let Some(look) = near(self.look).into_iter().find(|l| its.of(*l).is_some())
+            && let Some(i) = its.looks.iter().position(|l| *l == look)
+            && let Some(gun) = flak.mount(commands, i, self.offset)
+        {
+            commands.entity(gun).insert(StructurePart);
+            commands.entity(root).add_child(gun);
         }
     }
 }

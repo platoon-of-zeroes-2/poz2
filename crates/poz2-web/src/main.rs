@@ -42,6 +42,9 @@ enum Cmd {
         /// at `/ladder`. An empty value turns them off.
         #[arg(long, default_value = DEFAULT_LADDER_DIR)]
         ladder_dir: PathBuf,
+        /// Optional folder holding `gallery.json` and public gameplay screenshots served at `/media/*`.
+        #[arg(long)]
+        media_dir: Option<PathBuf>,
     },
     /// List reports, newest first.
     List {
@@ -188,6 +191,7 @@ fn run(cli: Cli) -> Result<()> {
             releases_dir,
             update_token_file,
             ladder_dir,
+            media_dir,
         } => {
             let store = open(&data_dir)?;
             let updates = update_config(releases_dir, update_token_file);
@@ -202,6 +206,7 @@ fn run(cli: Cli) -> Result<()> {
                 AppConfig::default(),
                 updates,
                 ladder,
+                media_dir,
             ))
         }
         Cmd::List {

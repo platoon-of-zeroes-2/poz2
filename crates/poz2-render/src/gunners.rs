@@ -26,12 +26,17 @@ use crate::{HmgMuzzle, SimPoseInterpolation, SimResource};
 
 pub(crate) struct GunnersPlugin;
 
+/// The machine guns are laid and [`Muzzles`] is told anew.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct GunsLaid;
+
 impl Plugin for GunnersPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Muzzles>().add_systems(
             PostUpdate,
             (man_posts, lay_guns)
                 .chain()
+                .in_set(GunsLaid)
                 .after(structure_looks::keep_up)
                 .before(TransformSystem::TransformPropagate),
         );
@@ -353,14 +358,26 @@ fn fired(from: (f32, f32), team: u8, shot: &ShotEvent) -> bool {
         && (shot.from.0 - from.0).hypot(shot.from.1 - from.1) < 0.1
 }
 
-/// Where the machine guns of the structures fire from, as they are drawn.
+/// Where a gun that a structure carries itself fires from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CannonMuzzle {
+    pub pos: Vec3,
+    /// The plane it fires at.
+    pub plane: Option<Vec3>,
+}
+
+/// Where the guns of the structures fire from, as they are drawn.
 #[derive(Resource, Default)]
-pub(crate) struct Muzzles(Vec<((f32, f32), u8, Vec3)>);
+pub(crate) struct Muzzles {
+    nests: Vec<((f32, f32), u8, Vec3)>,
+    /// Of [`crate::structure_flak`].
+    pub cannons: Vec<((f32, f32), u8, CannonMuzzle)>,
+}
 
 impl Muzzles {
     /// The muzzle that `shot` left, if the gun of a structure fired it.
     pub fn of(&self, shot: &ShotEvent) -> Option<HmgMuzzle> {
-        let (.., pos) = *self.0.iter().find(|(from, team, _)| fired(*from, *team, shot))?;
+        let (.., pos) = *self.nests.iter().find(|(from, team, _)| fired(*from, *team, shot))?;
         Some(HmgMuzzle { pos, yaw: (shot.to.0 - pos.x).atan2(shot.to.1 - pos.z), window: false })
     }
 }
@@ -432,7 +449,7 @@ fn lay_guns(
     mut muzzles: ResMut<Muzzles>,
     mut last_tick: Local<Option<u64>>,
 ) {
-    muzzles.bypass_change_detection().0.clear();
+    muzzles.bypass_change_detection().nests.clear();
     let Some(lib) = lib else { return };
     let world = &sim.world;
     let news = last_tick.replace(world.tick) != Some(world.tick);
@@ -478,7 +495,7 @@ fn lay_guns(
         let round = gunner.laid.x - bearing.laid.x * REACH;
         root.set_if_neq(gunner.pintle * Transform::from_rotation(Quat::from_rotation_z(round)));
         let muzzle = Quat::from_rotation_z(round) * drill.muzzle(bearing);
-        muzzles.bypass_change_detection().0.push((gunner.fires_from, gunner.team, place.transform_point3(muzzle)));
+        muzzles.bypass_change_detection().nests.push((gunner.fires_from, gunner.team, place.transform_point3(muzzle)));
 
         // Nobody sees a man breathe who is not on the screen.
         let only_breathes = gunner.shown.is_some_and(|b| Bearing { eases: bearing.eases, ..b } == bearing);

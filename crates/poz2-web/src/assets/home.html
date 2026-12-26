@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="referrer" content="no-referrer">
+<meta name="description" content="Platoon of Zeroes 2 (POZ2): a from-scratch open-source Company of Heroes 2 engine reimplementation in Rust for Linux and Windows. Requires your own Steam copy of the game.">
+<title>Platoon of Zeroes 2 (POZ2)</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<!--nav-->
+
+<main class="home">
+  <section class="hero" aria-labelledby="hero-title">
+    <h1 id="hero-title">Platoon of Zeroes 2</h1>
+    <p class="hero-sub">A from-scratch open-source Company of Heroes 2 engine reimplementation in Rust (GPL-3.0).</p>
+    <p class="hero-note"><strong>Requires your own Steam copy of Company of Heroes 2.</strong> Zero Relic source code and zero copyrighted assets are shipped. POZ2 reads your local CoH2 installation directly.</p>
+    <div class="actions">
+      <a class="btn btn-brass" href="https://github.com/platoon-of-zeroes-2/poz2/releases/latest" rel="noopener noreferrer">Download Latest Release</a>
+      <a class="btn btn-steel" href="https://github.com/platoon-of-zeroes-2/poz2" rel="noopener noreferrer">View Source on GitHub</a>
+      <a class="btn btn-steel" href="/ladder">Live Ladder</a>
+    </div>
+    <p class="hero-meta"><!--version--><span>Open beta for Linux and Windows</span></p>
+  </section>
+
+  <section aria-labelledby="why-title">
+    <h2 class="plate-title" id="why-title"><span>Why POZ2</span></h2>
+    <div class="features">
+      <article class="feature">
+        <h3>Pure-Rust 8 Hz Deterministic Engine</h3>
+        <p>Bit-identical lockstep simulation across Linux and Windows. Native 64-bit performance, with zero 32-bit memory crashes.</p>
+      </article>
+      <article class="feature">
+        <h3>All 5 Armies &amp; 25 Historical AI Generals</h3>
+        <p>Soviet, Wehrmacht, USF, OKW and British Forces, a 20-level AI ladder, commander loadouts, bulletins and a post-match AI Coach.</p>
+      </article>
+      <article class="feature">
+        <h3>Modern Multiplayer &amp; Fair Play</h3>
+        <p>Automatch, arranged parties of 2 to 4, a persistent ELO ladder, delayed live spectating (<span class="num">-2m 00s</span>), anti-tamper vanilla stats hashing and rejoin after a disconnect.</p>
+      </article>
+      <article class="feature">
+        <h3>Sandbox, Replay Studio &amp; Native Modding</h3>
+        <p>CheatCommands with a live DPS, penetration and TTK inspector, Co-op Wave Defense, Auto-Highlights, free camera, declarative TOML/JSON mods, and Community and Workshop <code>.sga</code> maps.</p>
+      </article>
+    </div>
+  </section>
+
+<!--gallery-->
+
+  <section class="plate" aria-labelledby="status-title">
+    <h2 class="plate-title" id="status-title"><span>What's working, what's in progress</span></h2>
+    <p class="lede">POZ2 plays full skirmish and multiplayer matches today. It is a beta, not a finished replacement for the retail game.</p>
+    <div class="status">
+      <div class="status-col working">
+        <h3>Working today</h3>
+        <ul>
+          <li>All 5 multiplayer armies and the 44 maps of the retail ranked pool</li>
+          <li>1v1 to 4v4 between Linux and Windows: LAN, room codes or a dedicated server</li>
+          <li>AI opponents without resource or vision cheats</li>
+          <li>Scrubbable replays you can resume playing from any moment</li>
+          <li>Mod packs for skirmish and LAN, with an in-game manager</li>
+        </ul>
+      </div>
+      <div class="status-col progress">
+        <h3>In progress</h3>
+        <ul>
+          <li>Visuals, animations and shaders are still behind the retail engine</li>
+          <li>Live playtesting by real players is ongoing: expect bugs and balance issues</li>
+          <li>Custom factions and new squads from mods load, but cannot be picked in a match yet</li>
+        </ul>
+        <h3>Not supported</h3>
+        <ul>
+          <li>Campaigns, Theater of War and Ardennes Assault</li>
+          <li>Crossplay with retail servers, retail <code>.rec</code> playback and SCAR script mods</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section class="plate" aria-labelledby="start-title">
+    <h2 class="plate-title" id="start-title"><span>Quick start</span></h2>
+    <ol class="steps">
+      <li><h3>Own the game</h3><p>Own and install Company of Heroes 2 through Steam, on Linux or Windows.</p></li>
+      <li><h3>Download POZ2</h3><p>Get the latest Linux or Windows release from <a href="https://github.com/platoon-of-zeroes-2/poz2/releases/latest" rel="noopener noreferrer">GitHub Releases</a>. Releases are Ed25519-signed.</p></li>
+      <li><h3>Launch</h3><p>Start <code>poz2-client</code>. It auto-detects your Steam CoH2 install and keeps itself up to date.</p></li>
+    </ol>
+  </section>
+
+  <section class="plate" aria-labelledby="involved-title">
+    <h2 class="plate-title" id="involved-title"><span>Get involved</span></h2>
+    <div class="involved">
+      <div>
+        <h3>Report a bug</h3>
+        <p>Use the built-in <a href="/bugs">Bug Report Form</a> (screenshots and logs welcome, no account required) or open an issue on <a href="https://github.com/platoon-of-zeroes-2/poz2/issues" rel="noopener noreferrer">GitHub Issues</a>.</p>
+      </div>
+      <div>
+        <h3>Contribute code, art or mods</h3>
+        <p>Start with <a href="https://github.com/platoon-of-zeroes-2/poz2/blob/HEAD/CONTRIBUTING.md" rel="noopener noreferrer">CONTRIBUTING.md</a> and <a href="https://github.com/platoon-of-zeroes-2/poz2/blob/HEAD/docs/modding.md" rel="noopener noreferrer">docs/modding.md</a> on GitHub. PRs, playtesters, balance feedback and modders are welcome!</p>
+      </div>
+      <div>
+        <h3>Direct contact</h3>
+        <p><a href="mailto:contact@poz2.org">contact@poz2.org</a> for contributor inquiries, security reports, and press or community questions.</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!--footer-->
+</body>
+</html>

@@ -94,24 +94,29 @@ pub enum MinimapSize {
     #[default]
     Standard,
     Large,
+    ExtraLarge,
 }
 
 impl MinimapSize {
-    pub const ALL: [MinimapSize; 3] = [MinimapSize::Compact, MinimapSize::Standard, MinimapSize::Large];
+    pub const ALL: [MinimapSize; 4] =
+        [MinimapSize::Compact, MinimapSize::Standard, MinimapSize::Large, MinimapSize::ExtraLarge];
 
     pub fn label(self) -> &'static str {
         match self {
             MinimapSize::Compact => "Compact",
             MinimapSize::Standard => "Standard",
             MinimapSize::Large => "Large",
+            MinimapSize::ExtraLarge => "Extra Large",
         }
     }
 
+    /// Times the 232x220 box the minimap is spawned at ([`MINIMAP_BOX_PX`]).
     pub fn factor(self) -> f32 {
         match self {
             MinimapSize::Compact => 0.8,
-            MinimapSize::Standard => 1.0,
-            MinimapSize::Large => 1.35,
+            MinimapSize::Standard => 1.15,
+            MinimapSize::Large => 1.5,
+            MinimapSize::ExtraLarge => 2.0,
         }
     }
 }
@@ -179,21 +184,25 @@ pub(crate) fn sync_responsive_ui_scale(
 // The minimap's size
 // ---------------------------------------------------------------------------------------
 
-/// The narrowest canvas (UI px) on which the taskbar has room beside a standard minimap.
-const STANDARD_MINIMAP_CANVAS_PX: f32 = 1106.0;
+/// The narrowest canvas (UI px) on which the taskbar has room beside a minimap of 1.
+const UNIT_MINIMAP_CANVAS_PX: f32 = 1106.0;
+/// The share of the screen's height the minimap takes at most: the callout log, the warnings
+/// and the sandbox panel stand above it.
+const MOST_MINIMAP_HEIGHT: f32 = 0.42;
 
-/// How big `size` draws the minimap on a canvas this wide: the biggest HUD on a 16:9 screen
-/// leaves no room for a large minimap, and there the minimap gives way to the taskbar.
-pub(crate) fn minimap_factor(size: MinimapSize, canvas_width: f32) -> f32 {
-    if !canvas_width.is_finite() {
+/// How big `size` draws the minimap on this `canvas` (UI px): the biggest HUD on a 16:9 screen
+/// leaves no room for a large minimap, and there the minimap gives way to its neighbours.
+pub(crate) fn minimap_factor(size: MinimapSize, canvas: Vec2) -> f32 {
+    if !canvas.is_finite() {
         return size.factor();
     }
-    let room = 1.0 + (canvas_width - STANDARD_MINIMAP_CANVAS_PX) / MINIMAP_BOX_PX.0;
-    size.factor().min(room.max(MinimapSize::Compact.factor()))
+    let beside = 1.0 + (canvas.x - UNIT_MINIMAP_CANVAS_PX) / MINIMAP_BOX_PX.0;
+    let above = canvas.y * MOST_MINIMAP_HEIGHT / MINIMAP_BOX_PX.1;
+    size.factor().min(beside.min(above).max(MinimapSize::Compact.factor()))
 }
 
-/// A HUD node that follows [`MinimapSize`]. It is spawned at its `Standard` size, which is
-/// remembered the first time the size changes.
+/// A HUD node that follows [`MinimapSize`]. It is spawned at its size for a factor of 1,
+/// which is remembered when it is first placed.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FollowsMinimap {
     /// Part of the minimap itself: its place and its size both scale.
@@ -235,7 +244,7 @@ fn plus(v: Val, d: f32) -> Val {
 }
 
 impl FollowsMinimap {
-    /// Moves `node` to where it belongs when the minimap is `k` times its standard size, `at`
+    /// Moves `node` to where it belongs when the minimap is `k` times its spawned size, `at`
     /// being the node at 1. Only the fields that follow are touched.
     fn place(self, node: &mut Node, at: &Node, k: f32, canvas_width: f32) {
         match self {
@@ -264,24 +273,24 @@ pub(crate) fn sync_minimap_size(
     options: Option<Res<GameOptions>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     ui_scale: Option<Res<UiScale>>,
-    mut shown: Local<Option<(f32, f32)>>,
+    mut shown: Local<Option<(f32, Vec2)>>,
     mut nodes: Query<(Entity, &FollowsMinimap, &mut Node, Option<&StandardNode>), Without<MinimapAction>>,
     mut buttons: Query<(&MinimapAction, &mut Node)>,
 ) {
     let canvas = match (windows.get_single(), ui_scale) {
-        (Ok(w), Some(scale)) => w.width() / scale.0.max(0.01),
-        _ => f32::INFINITY,
+        (Ok(w), Some(scale)) => Vec2::new(w.width(), w.height()) / scale.0.max(0.01),
+        _ => Vec2::INFINITY,
     };
     let k = options.as_deref().map_or(1.0, |o| minimap_factor(o.minimap_size, canvas));
     let changed = *shown != Some((k, canvas));
     *shown = Some((k, canvas));
     for (entity, follows, mut node, standard) in &mut nodes {
         match standard {
-            Some(at) if changed => follows.place(&mut node, &at.0, k, canvas),
+            Some(at) if changed => follows.place(&mut node, &at.0, k, canvas.x),
             Some(_) => {}
             None => {
                 let at = node.clone();
-                follows.place(&mut node, &at, k, canvas);
+                follows.place(&mut node, &at, k, canvas.x);
                 commands.entity(entity).insert(StandardNode(at));
             }
         }
@@ -345,13 +354,36 @@ mod tests {
 
     #[test]
     fn a_large_minimap_gives_way_to_the_taskbar_only_on_the_biggest_hud() {
-        let at = |size, choice| minimap_factor(size, canvas(3840.0, 2160.0, choice).x);
-        for choice in &HudScale::ALL[..5] {
-            assert_eq!(at(MinimapSize::Large, *choice), 1.35, "{}", choice.label());
+        let at = |size, choice| minimap_factor(size, canvas(3840.0, 2160.0, choice));
+        for choice in &HudScale::ALL[..4] {
+            assert_eq!(at(MinimapSize::Large, *choice), 1.5, "{}", choice.label());
         }
         let biggest = at(MinimapSize::Large, HudScale::P175);
         assert!((0.9..1.0).contains(&biggest), "{biggest}");
         assert_eq!(at(MinimapSize::Compact, HudScale::P175), 0.8);
+    }
+
+    #[test]
+    fn every_minimap_size_is_a_real_step_up_and_extra_large_is_the_biggest() {
+        for (w, h) in SCREENS {
+            let canvas = canvas(w, h, HudScale::Auto);
+            let k = MinimapSize::ALL.map(|size| minimap_factor(size, canvas));
+            assert!(k.windows(2).all(|k| k[1] >= k[0] * 1.05), "{w}x{h}: {k:?}");
+            assert_eq!(k[..3], [0.8, 1.15, 1.5], "{w}x{h}: nothing gives way at the automatic HUD size");
+            assert!(k[3] > 1.6, "{w}x{h}: {k:?}");
+        }
+        // On JD's 4K monitor the extra large one is twice the old standard.
+        assert_eq!(minimap_factor(MinimapSize::ExtraLarge, canvas(3840.0, 2160.0, HudScale::Auto)), 2.0);
+        // Whatever the HUD Scale, there is room above it.
+        for (w, h) in SCREENS {
+            for choice in HudScale::ALL {
+                let canvas = canvas(w, h, choice);
+                let tall = MINIMAP_BOX_PX.1 * minimap_factor(MinimapSize::ExtraLarge, canvas);
+                assert!(tall <= canvas.y * MOST_MINIMAP_HEIGHT + 0.01, "{w}x{h} {}: {tall}", choice.label());
+            }
+        }
+        let json = serde_json::to_string(&MinimapSize::ExtraLarge).unwrap();
+        assert_eq!(serde_json::from_str::<MinimapSize>(&json).unwrap(), MinimapSize::ExtraLarge);
     }
 
     #[test]
@@ -395,20 +427,20 @@ mod tests {
             [n.left, n.bottom, n.width].map(|v| if let Val::Px(p) = v { p } else { f32::NAN })
         };
         app.update();
+        let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01);
         let standard = [map, feed, bar].map(|e| of(&app, e));
-        assert_eq!(standard[0], [20.0, 18.0, 184.0], "Standard is as spawned");
+        assert!(near(standard[0], [23.0, 20.7, 211.6]), "{standard:?}");
         let menu_was = app.world().get::<Node>(menu).unwrap().left;
         app.world_mut().resource_mut::<GameOptions>().minimap_size = MinimapSize::Large;
         app.update();
-        let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01);
-        assert!(near(of(&app, map), [27.0, 24.3, 248.4]), "{:?}", of(&app, map));
-        assert!(near(of(&app, feed), [4.0, 232.0 + 77.0, 248.0]), "{:?}", of(&app, feed));
-        assert!(near(of(&app, bar), [226.0 + 81.2, 0.0, 0.0]), "{:?}", of(&app, bar));
+        assert!(near(of(&app, map), [30.0, 27.0, 276.0]), "{:?}", of(&app, map));
+        assert!(near(of(&app, feed), [4.0, 232.0 + 110.0, 248.0]), "{:?}", of(&app, feed));
+        assert!(near(of(&app, bar), [226.0 + 116.0, 0.0, 0.0]), "{:?}", of(&app, bar));
         assert_ne!(app.world().get::<Node>(menu).unwrap().left, menu_was, "the rim buttons move out with the rim");
         // A piece spawned while it is large comes up large.
         let late = app.world_mut().spawn((px(0.0, 0.0, 232.0, 220.0), FollowsMinimap::Grows)).id();
         app.update();
-        assert!(near(of(&app, late), [0.0, 0.0, 313.2]));
+        assert!(near(of(&app, late), [0.0, 0.0, 348.0]));
         app.world_mut().resource_mut::<GameOptions>().minimap_size = MinimapSize::Standard;
         app.update();
         assert_eq!([map, feed, bar].map(|e| of(&app, e)), standard, "nothing drifts");
@@ -445,9 +477,10 @@ mod tests {
     fn the_taskbar_stays_centred_and_clear_of_the_corners_on_every_screen() {
         for (w, h) in SCREENS {
             for choice in HudScale::ALL {
-                let canvas = canvas(w, h, choice).x;
+                let screen = canvas(w, h, choice);
+                let canvas = screen.x;
                 for size in MinimapSize::ALL {
-                    let left = CORNERS.0 + MINIMAP_BOX_PX.0 * (minimap_factor(size, canvas) - 1.0);
+                    let left = CORNERS.0 + MINIMAP_BOX_PX.0 * (minimap_factor(size, screen) - 1.0);
                     let (l, r) = taskbar_insets(canvas, left, CORNERS.1);
                     let (what, bar) = (format!("{w}x{h} {} {size:?}", choice.label()), canvas - l - r);
                     assert!(l >= left - 0.01 && r >= CORNERS.1 - 0.01, "{what}: over a corner, {l} {r}");
@@ -484,7 +517,8 @@ mod tests {
             let n = app.world().get::<Node>(bar).unwrap();
             (n.left, n.right)
         };
-        let normal = (Val::Px(CORNERS.0), Val::Px(CORNERS.1));
+        let left = CORNERS.0 + MINIMAP_BOX_PX.0 * (MinimapSize::Standard.factor() - 1.0);
+        let normal = (Val::Px(left), Val::Px(CORNERS.1));
         assert_eq!(insets(1920.0), normal);
         assert_eq!(insets(3840.0), (Val::Px(1200.0), Val::Px(1200.0)));
         assert_eq!(insets(1920.0), normal);

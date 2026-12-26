@@ -262,7 +262,11 @@ fn fight(
             .iter()
             .find(|b| b.id == 9001)
             .map_or(0.0, |b| b.hp);
+        let men = |w: &SimWorld| victim.and_then(|v| w.squads.get(&v)).map_or(0, |s| s.models);
+        let stood = men(&w);
         w.step();
+        // A sniper's round kills whoever it hits, however many hit points he has.
+        lost += 5000.0 * stood.saturating_sub(men(&w)) as f32;
         if let Some(s) = victim.and_then(|v| w.squads.get(&v)) {
             lost += s
                 .model_hps

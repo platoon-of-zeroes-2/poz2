@@ -13,8 +13,13 @@ pub mod commander_weapon_packages;
 #[cfg(test)]
 pub(crate) mod commander_weapon_packages_tests;
 pub mod directional_air_strikes;
+#[cfg(test)]
+mod hq_flak_tests;
 pub mod loiter_strikes;
 pub mod offmap_screens;
 pub mod paradrops;
+pub mod recon_flights;
+#[cfg(test)]
+mod recon_flights_tests;
 pub mod super_heavy_cap;
 pub(crate) mod support_aircraft;

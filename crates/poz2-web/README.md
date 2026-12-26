@@ -1,7 +1,7 @@
-# poz2-web: the POZ2 bug-report website
+# poz2-web: the POZ2 website
 
-`poz2-web` is one static binary (about 3.4 MB, musl) that serves the bug-report site
-friends use at the address you host it on, shows the ladder of the `poz2-server` beside it,
+`poz2-web` is one static binary (about 3.4 MB, musl) that serves the project homepage and
+the bug-report form at the address you host it on, shows the ladder of the `poz2-server` beside it,
 and doubles as the triage CLI agents run on the server. No login: an open form with rate limits, a honeypot field and strict upload
 checks.
 
@@ -9,7 +9,8 @@ checks.
 
 | Route | What |
 | --- | --- |
-| `GET /` | the page (`src/assets/index.html`, `app.css`, `app.js`, all embedded in the binary; no CDN) |
+| `GET /` | the project homepage (`src/assets/home.html`, `app.css`; everything is embedded in the binary, no CDN). With `build`, `map`, `army` or `report` in the query it answers 303 to `/bugs` with the same query: the game's Report Bug button opens `/?build=...` |
+| `GET /bugs` | the bug-report form and the board (`index.html`, `app.js`) |
 | `POST /api/reports` | new report, `multipart/form-data` |
 | `GET /api/reports[?status=new]` | reports, newest first, as JSON |
 | `GET /api/reports/{id}` | one report |
@@ -23,9 +24,13 @@ checks.
 There is no HTTP endpoint that changes or deletes a report. Triage happens only through the
 CLI on the host.
 
-The page keeps CSS and JS in separate embedded files so its Content-Security-Policy can be
+The navigation bar and the footer are written once, in `src/http.rs`, and take the place of
+`<!--nav-->` and `<!--footer-->` in each page. With client releases on, the homepage also
+shows the version `manifest.json` names; without one the badge is left out.
+
+The pages keep CSS and JS in separate embedded files so its Content-Security-Policy can be
 `script-src 'self'` with nothing inline. Every user string reaches the page through
-`textContent`. New tabs (Downloads, Info) need one `<button class="tab" data-tab="x">` and
+`textContent`. A new tab on the bug desk needs one `<button class="tab" data-tab="x">` and
 one `<section id="tab-x">`.
 
 ## Ladder
@@ -99,8 +104,8 @@ turns on two endpoints for the game's launch auto-updater
 Both require the header `X-POZ2-Update-Token` to equal the token file's contents
 (trimmed, compared in constant time). Without both flags, or with a missing or wrong
 header, an unknown platform, another method or a missing file, they answer the same 404
-as any unknown path, so a scanner cannot tell they exist. The public page never links to
-them. A missing token file only switches the feature off (logged, token never printed);
+as any unknown path, so a scanner cannot tell they exist. The public pages never link to
+them; the homepage shows only the version. A missing token file only switches the feature off (logged, token never printed);
 the bug site keeps running. Manifest file names must be plain base names
 (`[A-Za-z0-9._-]`, no `..`, no leading dot) and regular files (no symlinks).
 

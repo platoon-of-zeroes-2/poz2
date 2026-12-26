@@ -684,6 +684,10 @@ pub(crate) fn turn_body(yaw: f32, turn: f32, to: f32, secs: f32) -> (f32, f32) {
 
 /// How eagerly (1/s) a gun goes to a new place: it is there after half a second.
 const GUN_SETTLES: f32 = 10.0;
+/// The hardest (m/s²) a crew heaves the gun it takes up off to its new place: over a long way,
+/// the metre to where a towed gun rolls behind its crew, it takes a little longer instead of
+/// leaping off.
+const GUN_HEAVE: f32 = 45.0;
 /// A place beside the squad that changes its speed by more than this (m/s) in one frame is
 /// another place: the gun was set down or picked up, or another man is its gunner now.
 const GUN_TUG_MPS: f32 = 3.0;
@@ -699,6 +703,8 @@ pub(crate) struct GunGlide {
     /// How far it still is from where it belongs, and how fast that changes.
     off: Vec3,
     rate: Vec3,
+    /// How eagerly (1/s) it goes there.
+    eager: f32,
     /// The way its crew faces, and how fast that turns.
     face: Option<(f32, f32)>,
 }
@@ -724,10 +730,12 @@ impl GunGlide {
         if held != carried || goes.distance(went) > GUN_TUG_MPS {
             self.off = shown - to;
             self.rate += went;
+            let far = if carried && !held { self.off.length() } else { 0.0 };
+            self.eager = (GUN_HEAVE / far.max(1.0e-3)).sqrt().min(GUN_SETTLES);
             goes = Vec3::ZERO;
         }
         self.was = Some((to, goes, carried));
-        (self.off, self.rate) = damp(self.off, self.rate, GUN_SETTLES, secs);
+        (self.off, self.rate) = damp(self.off, self.rate, self.eager, secs);
         to + self.off
     }
 }

@@ -9,5 +9,7 @@ pub mod indirect_fire;
 pub(crate) mod indirect_fire_tests;
 pub mod mortar_pit;
 pub mod retail_barrages;
+#[cfg(test)]
+mod silent_barrage_tests;
 pub mod shell_arcs;
 pub mod shell_flight;

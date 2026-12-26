@@ -14,7 +14,7 @@ const FENCE_X: f32 = 10.0;
 
 /// A flat 1v1 with a run of map barbed wire across `x = 10`, the piece at `z = 0` being
 /// [`WIRE`], and nobody on it.
-fn wired(a: Faction, b: Faction) -> SimWorld {
+pub(crate) fn wired(a: Faction, b: Faction) -> SimWorld {
     let mut map: ScenarioMap = crate::fog::tests::flat_map();
     for i in 0..5u32 {
         map.placed_entities.push(PlacedEntity {
@@ -38,7 +38,7 @@ fn wired(a: Faction, b: Faction) -> SimWorld {
     w
 }
 
-fn field(w: &mut SimWorld, pid: poz2_sim::PlayerId, sbps: &str, x: f32, z: f32, yaw: f32) -> SquadId {
+pub(crate) fn field(w: &mut SimWorld, pid: poz2_sim::PlayerId, sbps: &str, x: f32, z: f32, yaw: f32) -> SquadId {
     let bp = w.stats.retail_unit_blueprint(sbps).cloned().unwrap_or_else(|| {
         let unit = poz2_sim::protocol::RETAIL_ROSTER.iter().find(|u| u.sbps == sbps);
         w.stats.roster_blueprint(unit.unwrap_or_else(|| panic!("{sbps} is not fielded")))
@@ -51,7 +51,7 @@ fn field(w: &mut SimWorld, pid: poz2_sim::PlayerId, sbps: &str, x: f32, z: f32, 
     id
 }
 
-fn ecs(world: SimWorld, pov: FogPov) -> World {
+pub(crate) fn ecs(world: SimWorld, pov: FogPov) -> World {
     let mut ecs = World::new();
     let mut sim = sim_with(world, pov);
     sim.paused = false;

@@ -454,7 +454,7 @@ fn card_fault(l: &Live, row: &DoctrineAbility) -> Option<String> {
             ..
         } => o.hurt > 1.0 || has("world.fire"),
         E::Barrage { .. } => o.hurt > 1.0,
-        E::Recon { .. } => has("world.reveals"),
+        E::Recon { .. } => has("world.reveals") || has("world.planes"),
         E::Supply { .. } | E::Medical { .. } => has("stores.crates"),
         E::Structure(_) | E::Mines { .. } => has("world.works"),
         E::MarkTarget => has("foe tank.buffs") && has("world.reveals"),

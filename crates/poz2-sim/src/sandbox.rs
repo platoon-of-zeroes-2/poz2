@@ -941,18 +941,25 @@ impl SimWorld {
             role if role.is_infantry() && !role.is_team_weapon() => a.models.saturating_sub(carriers),
             _ => a.models.saturating_sub(carriers).max(1),
         };
+        // A garrison fires one soldier per window that bears on the target.
+        let ports = |slot| {
+            self.garrison_fire_ports(a, slot).map_or(u32::MAX, |p| {
+                p.free_toward(t.x, t.z, crate::dist_sq(a.x, a.z, t.x, t.z), t.role.is_vehicle())
+            })
+        };
+        let soldiers = soldiers.min(ports(None));
         let rule = squads::retail_roster_tables::fire_rule(&a.retail_squad, &main);
         let min = squads::retail_roster_tables::primary_min_range(rule, &main);
         // Rockets and howitzers fire ordered barrages only.
         let barrage_only = squads::retail_roster_tables::primary_holds_auto_fire(a.role, rule);
         let guns = if barrage_only { 0 } else { soldiers };
         let mut out = vec![Gun { range: (min, main.range_far), weapon: main, guns, damage: 1.0 }];
-        for slot in &a.slot_weapons {
+        for (i, slot) in a.slot_weapons.iter().enumerate() {
             // An anti-tank rifle or launcher in a soldier's hands is kept for vehicles.
             let anti_tank = !slot.weapon.is_cannon && slot.weapon.pen_near >= 60.0;
             if slot.carriers > 0 && (t.role.is_vehicle() || !anti_tank) {
                 out.push(Gun {
-                    guns: slot.carriers.min(a.models),
+                    guns: slot.carriers.min(a.models).min(ports(Some(i))),
                     range: (0.0, slot.weapon.range_far),
                     weapon: slot.weapon.clone(),
                     damage: 1.0,

@@ -27,7 +27,8 @@
 //! - **Exit**: the squad steps out at the door nearest its next move (or facing its HQ).
 //! - **Shots**: a shot fired from inside leaves through the window that best faces the
 //!   target ([`GARRISON_WINDOW_FACING_DEG`]); the first shot through a window breaks its
-//!   glass ([`WorldBuilding::broken_windows`], [`SimWorld::last_glass_breaks`]).
+//!   glass ([`WorldBuilding::broken_windows`], [`SimWorld::last_glass_breaks`]). One soldier
+//!   fires per window ([`crate::garrison::garrison_fire_ports`]).
 //! - **Blasts**: explosives that hit a house shatter the windows facing the blast.
 //! - **Facing windows**: the weapon crew of a garrison moves to the window that bears.
 
@@ -249,6 +250,21 @@ pub(crate) fn angle_gap(a: f32, b: f32) -> f32 {
     d.min(std::f32::consts::TAU - d)
 }
 
+/// Those of `windows` within [`GARRISON_WINDOW_FACING_DEG`] of the bearing to `(tx, tz)`,
+/// the squarest first.
+pub(crate) fn ports_facing(windows: &[GarrisonWindow], tx: f32, tz: f32) -> Vec<GarrisonWindow> {
+    let limit = GARRISON_WINDOW_FACING_DEG.to_radians();
+    let mut facing: Vec<(f32, GarrisonWindow)> = windows
+        .iter()
+        .filter_map(|w| {
+            let gap = angle_gap((tx - w.x).atan2(tz - w.z), w.yaw);
+            (gap <= limit).then_some((gap, *w))
+        })
+        .collect();
+    facing.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.slot.cmp(&b.1.slot)));
+    facing.into_iter().map(|(_, w)| w).collect()
+}
+
 impl WorldBuilding {
     /// Local footprint coordinates -> world `(x, z)`.
     fn local_to_world(&self, lx: f32, lz: f32) -> (f32, f32) {
@@ -440,30 +456,26 @@ impl WorldBuilding {
         out
     }
 
-    /// Windows that can fire at `(tx, tz)`, best first: within
-    /// [`GARRISON_WINDOW_FACING_DEG`] of the target bearing, or the nearest window when none
-    /// faces it.
+    /// Windows and breach ports that bear on `(tx, tz)`, best first: within
+    /// [`GARRISON_WINDOW_FACING_DEG`] of the target bearing. Empty when that side of the
+    /// house has no opening.
+    pub fn firing_ports(&self, tx: f32, tz: f32) -> Vec<GarrisonWindow> {
+        ports_facing(&self.window_slots(), tx, tz)
+    }
+
+    /// Windows to show or aim a gun at `(tx, tz)` from, best first: [`Self::firing_ports`],
+    /// or the nearest window when none faces it.
     pub fn windows_facing(&self, tx: f32, tz: f32) -> Vec<GarrisonWindow> {
         let windows = self.window_slots();
-        let limit = GARRISON_WINDOW_FACING_DEG.to_radians();
-        let mut facing: Vec<(f32, GarrisonWindow)> = windows
-            .iter()
-            .filter_map(|w| {
-                let bearing = (tx - w.x).atan2(tz - w.z);
-                let gap = angle_gap(bearing, w.yaw);
-                (gap <= limit).then_some((gap, *w))
-            })
-            .collect();
-        if facing.is_empty() {
-            return windows
-                .iter()
-                .min_by(|a, b| dist_sq(a.x, a.z, tx, tz).total_cmp(&dist_sq(b.x, b.z, tx, tz)))
-                .copied()
-                .into_iter()
-                .collect();
+        let facing = ports_facing(&windows, tx, tz);
+        if !facing.is_empty() {
+            return facing;
         }
-        facing.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.slot.cmp(&b.1.slot)));
-        facing.into_iter().map(|(_, w)| w).collect()
+        windows
+            .into_iter()
+            .min_by(|a, b| dist_sq(a.x, a.z, tx, tz).total_cmp(&dist_sq(b.x, b.z, tx, tz)))
+            .into_iter()
+            .collect()
     }
 
     /// Whether a squad centred at `(x, z)` may board: within [`GARRISON_DOOR_REACH_M`] of a

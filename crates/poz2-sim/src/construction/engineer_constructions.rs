@@ -115,6 +115,9 @@ pub struct M42State {
     /// Who last hit each aircraft.
     pub aircraft_last_hit: BTreeMap<u32, PlayerId>,
     pub next_crash_id: u32,
+    /// This tick's fire at aircraft.
+    #[serde(skip)]
+    pub(crate) aa_shots: Vec<crate::commanders::anti_aircraft::AntiAircraftShot>,
 }
 
 // ---------------------------------------------------------------------------------------

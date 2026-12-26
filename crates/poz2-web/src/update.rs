@@ -12,7 +12,8 @@
 //! `--update-token-file` (compared in constant time). Every other case (feature off,
 //! header missing or wrong, unknown platform, unknown method, file missing) answers the
 //! exact `404` an unknown path answers, so a scanner cannot tell the endpoints exist.
-//! The public page links to none of this.
+//! The public pages link to none of this; the homepage shows the manifest's version, and
+//! nothing else of it ([`live_version`]).
 //!
 //! Manifest format (written by `scripts/publish-release.sh`):
 //!
@@ -50,6 +51,9 @@ const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 
 /// Largest signature file read: 128 hex digits and a line ending, with room to spare.
 const MAX_SIGNATURE_BYTES: u64 = 1024;
+
+/// Longest version the homepage shows, in bytes.
+const MAX_VERSION_BYTES: usize = 64;
 
 /// Read size of a streamed download.
 const CHUNK: usize = 64 * 1024;
@@ -186,6 +190,23 @@ pub fn read_manifest(cfg: &UpdateConfig) -> std::io::Result<Option<Vec<u8>>> {
             Ok(None)
         }
     }
+}
+
+/// The version `manifest.json` names, for the homepage: trimmed, without a leading `v`.
+/// `None` when there is no such text, for whatever reason. It says nothing in the log, as
+/// anybody can ask for the homepage. The text is not HTML-safe.
+pub fn live_version(cfg: &UpdateConfig) -> Option<String> {
+    let file = open_regular(&cfg.releases_dir.join("manifest.json")).ok()??;
+    let mut bytes = Vec::new();
+    file.take(MAX_MANIFEST_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_MANIFEST_BYTES {
+        return None;
+    }
+    let manifest: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let version = manifest.get("version")?.as_str()?.trim();
+    let version = version.strip_prefix('v').unwrap_or(version);
+    let fit = !version.is_empty() && version.len() <= MAX_VERSION_BYTES && !version.contains(char::is_control);
+    fit.then(|| version.to_string())
 }
 
 /// Milestone 76: `<releases-dir>/manifest.json.sig` when it holds a well-formed Ed25519

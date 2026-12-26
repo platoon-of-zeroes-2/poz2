@@ -347,26 +347,37 @@ fn the_thrower_faces_the_windup_target() {
     assert_eq!(windup_member_yaw(sq, other, Vec2::ZERO, 0.3), 0.3, "the others keep their yaw");
 }
 
-/// The wind-up clips: a snare kneels and aims for its whole wind-up, a rifle grenade
-/// fires from the rifle, a grenade throws, each running on past the release.
+/// The wind-up clips: the shot of each clip falls on the end of the wind-up, a grenade is
+/// thrown over it and follows through.
 #[test]
-fn windup_clips_hold_the_aim_for_the_whole_windup() {
+fn windup_clips_fire_when_the_windup_ends() {
+    use crate::handheld_at::AtRound;
+    use anim::SoldierClipId as C;
     let snare = ThrowWindup {
         kind: ThrowWindupKind::AtSnare,
         target: (10.0, 0.0),
         remaining_secs: 1.0,
         total_secs: Some(1.655),
     };
-    let (clip, secs) = anim::windup_clip(&snare, None);
-    assert_eq!(clip, anim::SoldierClipId::PanzerfaustFire);
-    assert!((secs - (1.655 + anim::WINDUP_FOLLOW_THROUGH_SECS)).abs() < 1e-4, "the whole wind-up: {secs}");
+    for (round, want, shot_u) in [
+        (AtRound::Panzerfaust, C::PanzerfaustFire, anim::PANZERFAUST_SHOT_U),
+        (AtRound::RifleGrenade, C::RifleGrenadeFire, anim::RIFLE_GRENADE_SHOT_U),
+        (AtRound::HandGrenade, C::GrenadeThrow, anim::THROW_RELEASE_U),
+    ] {
+        let (clip, secs) = anim::windup_clip(&snare, None, Some(round));
+        assert_eq!(clip, want);
+        assert!((secs * shot_u - 1.655).abs() < 1e-3, "{round:?}: fires {} s in", secs * shot_u);
+    }
+    // The Panzerfaust's own clip, 3.7 s long, plays at its own pace.
+    let (_, secs) = anim::windup_clip(&snare, None, Some(AtRound::Panzerfaust));
+    assert!((3.3..3.9).contains(&secs), "{secs}");
     let rifle = ThrowWindup { kind: ThrowWindupKind::RifleGrenade, total_secs: None, ..snare };
-    assert_eq!(anim::windup_clip(&rifle, Some(GrenadePayload::RifleGrenade)).0, anim::SoldierClipId::RifleGrenadeFire);
+    assert_eq!(anim::windup_clip(&rifle, Some(GrenadePayload::RifleGrenade), None).0, C::RifleGrenadeFire);
     let nade = ThrowWindup { kind: ThrowWindupKind::Grenade, remaining_secs: 0.6, total_secs: None, ..snare };
-    let (clip, secs) = anim::windup_clip(&nade, Some(GrenadePayload::Molotov));
-    assert_eq!(clip, anim::SoldierClipId::MolotovThrow);
+    let (clip, secs) = anim::windup_clip(&nade, Some(GrenadePayload::Molotov), None);
+    assert_eq!(clip, C::MolotovThrow);
     assert!((secs - (0.6 + anim::WINDUP_FOLLOW_THROUGH_SECS)).abs() < 1e-4);
-    assert_eq!(anim::windup_clip(&nade, None).0, anim::SoldierClipId::GrenadeThrow);
+    assert_eq!(anim::windup_clip(&nade, None, None).0, C::GrenadeThrow);
 }
 
 mod slit_trench_tests {

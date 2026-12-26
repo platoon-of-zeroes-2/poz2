@@ -30,8 +30,8 @@ use poz2_sim::ai::AiArchetype;
 use poz2_sim::ai_personas::{self, RANDOM_GENERAL_ID, RANDOM_GENERAL_LABEL};
 use poz2_sim::protocol::{RetailBulletin, RetailCommander};
 use poz2_sim::{
-    AiLevel, BulletinSupport, CommanderId, Faction, IntelBulletinId, MatchSetup, PlayerId, SIM_TICK_HZ,
-    SimCommand, TeamId,
+    AiLevel, AttackStance, BulletinSupport, CommanderId, Faction, IntelBulletinId, MatchSetup, PlayerId,
+    SIM_TICK_HZ, SimCommand, StanceUnitClass, TeamId,
 };
 
 use crate::graphics_presets::{FpsCap, GraphicsQuality};
@@ -1020,7 +1020,10 @@ pub struct GameOptions {
     /// M75b (BUG-414): the attack stance this player's squads follow unless a squad has
     /// its own (Classic by default, as in retail). Sent to the sim as
     /// `SimCommand::SetAttackStance` at match start and on every change.
-    pub attack_stance: poz2_sim::combat::attack_stance::AttackStance,
+    pub attack_stance: AttackStance,
+    /// The kinds of unit with a default stance of their own; the others follow
+    /// [`Self::attack_stance`]. Sent as `SimCommand::SetClassAttackStance`, like it.
+    pub class_attack_stances: BTreeMap<StanceUnitClass, AttackStance>,
     /// Squads reinforce by themselves at a reinforcement point unless a squad is set
     /// otherwise. Sent to the sim as `SimCommand::SetAutoReinforceDefault`; a host can
     /// forbid it for a match (`MatchRules::qol_helpers_allowed`).
@@ -1057,7 +1060,8 @@ impl Default for GameOptions {
             distinct_tactical_pings: false,
             auto_vault: false,
             display_mode: DisplayMode::Windowed,
-            attack_stance: poz2_sim::combat::attack_stance::AttackStance::Classic,
+            attack_stance: AttackStance::Classic,
+            class_attack_stances: BTreeMap::new(),
             auto_reinforce_default: true,
             auto_repair_default: true,
             smart_short_reverse: true,
@@ -1117,7 +1121,7 @@ pub enum OptionsRow {
     UniquePlayerColors,
     /// Auto, or 75% to 175% of the automatic HUD size.
     HudScale,
-    /// Compact / Standard / Large.
+    /// Compact / Standard / Large / Extra Large.
     MinimapSize,
     /// Low / Performance, Medium or High.
     GraphicsQuality,
@@ -1143,6 +1147,8 @@ pub enum OptionsRow {
     /// M75b (BUG-414): the player's default attack stance (Classic / Smart close-in /
     /// No fog chase / Stand ground).
     DefaultAttackStance,
+    /// The default stance of one kind of unit (`Global default`, or one of the four).
+    ClassAttackStance(StanceUnitClass),
     /// Squads reinforce by themselves (`Off` / `On`).
     AutoReinforce,
     /// Idle engineers repair by themselves (`Off` / `On`).
@@ -1160,7 +1166,7 @@ pub enum OptionsRow {
 impl OptionsRow {
     /// Every row in retail tab order (Gameplay, Graphics, Sound): the modal's left column
     /// top to bottom, then its right one.
-    pub const ALL: [OptionsRow; 23] = [
+    pub const ALL: [OptionsRow; 29] = [
         OptionsRow::MouseScrollSpeed,
         OptionsRow::KeyScrollSpeed,
         OptionsRow::CameraFacing,
@@ -1171,6 +1177,12 @@ impl OptionsRow {
         OptionsRow::AutoReinforce,
         OptionsRow::AutoRepair,
         OptionsRow::DefaultAttackStance,
+        OptionsRow::ClassAttackStance(StanceUnitClass::Infantry),
+        OptionsRow::ClassAttackStance(StanceUnitClass::TeamWeapon),
+        OptionsRow::ClassAttackStance(StanceUnitClass::LightVehicle),
+        OptionsRow::ClassAttackStance(StanceUnitClass::Tank),
+        OptionsRow::ClassAttackStance(StanceUnitClass::TankDestroyer),
+        OptionsRow::ClassAttackStance(StanceUnitClass::IndirectFire),
         OptionsRow::SmartReverse,
         OptionsRow::OfflineTacticalPause,
         OptionsRow::ExpandedTooltips,
@@ -1206,6 +1218,14 @@ impl OptionsRow {
             OptionsRow::AutoVault => "Auto-Vault",
             OptionsRow::DisplayMode => "Display Mode",
             OptionsRow::DefaultAttackStance => "Default Attack Stance",
+            OptionsRow::ClassAttackStance(class) => match class {
+                StanceUnitClass::Infantry => "Stance: Infantry",
+                StanceUnitClass::TeamWeapon => "Stance: Team Weapons",
+                StanceUnitClass::LightVehicle => "Stance: Light Vehicles",
+                StanceUnitClass::Tank => "Stance: Tanks",
+                StanceUnitClass::TankDestroyer => "Stance: Tank Destroyers",
+                StanceUnitClass::IndirectFire => "Stance: Indirect Fire",
+            },
             OptionsRow::AutoReinforce => "Auto-Reinforce",
             OptionsRow::AutoRepair => "Auto-Repair (Idle Engineers)",
             OptionsRow::SmartReverse => "Smart Short-Range Reverse",
@@ -1369,8 +1389,20 @@ impl GameOptions {
             OptionsRow::FpsCap => self.fps_cap = step_choice(&FpsCap::ALL, self.fps_cap, 1, true),
             // ...and on Default Attack Stance cycles all four and wraps.
             OptionsRow::DefaultAttackStance => self.attack_stance = step_attack_stance(self.attack_stance, 1, true),
+            OptionsRow::ClassAttackStance(class) => self.step_class_stance(class, 1, true),
             _ => {}
         }
+    }
+
+    /// Step the default stance of `class`: `Global default`, then the four stances.
+    fn step_class_stance(&mut self, class: StanceUnitClass, steps: i32, wrap: bool) {
+        let choices: Vec<Option<AttackStance>> =
+            std::iter::once(None).chain(AttackStance::ALL.into_iter().map(Some)).collect();
+        let now = self.class_attack_stances.get(&class).copied();
+        match step_choice(&choices, now, steps, wrap) {
+            Some(stance) => self.class_attack_stances.insert(class, stance),
+            None => self.class_attack_stances.remove(&class),
+        };
     }
 
     /// Step the AFK choice by `steps`; `wrap` cycles past either end.
@@ -1405,6 +1437,7 @@ impl GameOptions {
             OptionsRow::DefaultAttackStance => {
                 self.attack_stance = step_attack_stance(self.attack_stance, steps, false);
             }
+            OptionsRow::ClassAttackStance(class) => self.step_class_stance(class, steps, false),
             toggle => {
                 if steps != 0 {
                     self.toggle(toggle);
@@ -1459,6 +1492,9 @@ impl GameOptions {
             OptionsRow::AutoVault => on_off(self.auto_vault),
             OptionsRow::DisplayMode => self.display_mode.label().to_string(),
             OptionsRow::DefaultAttackStance => self.attack_stance.label().to_string(),
+            OptionsRow::ClassAttackStance(class) => {
+                self.class_attack_stances.get(&class).map_or("Global default", |s| s.label()).to_string()
+            }
             OptionsRow::AutoReinforce => on_off(self.auto_reinforce_default),
             OptionsRow::AutoRepair => on_off(self.auto_repair_default),
             OptionsRow::SmartReverse => on_off(self.smart_short_reverse),
@@ -1471,18 +1507,10 @@ impl GameOptions {
     }
 }
 
-/// M75b (BUG-414): the attack stance `steps` away in [`poz2_sim::combat::attack_stance::AttackStance::ALL`];
-/// `wrap` cycles past either end.
-pub fn step_attack_stance(
-    stance: poz2_sim::combat::attack_stance::AttackStance,
-    steps: i32,
-    wrap: bool,
-) -> poz2_sim::combat::attack_stance::AttackStance {
-    use poz2_sim::combat::attack_stance::AttackStance;
-    let n = AttackStance::ALL.len() as i32;
-    let cur = AttackStance::ALL.iter().position(|s| *s == stance).unwrap_or(0) as i32;
-    let next = if wrap { (cur + steps).rem_euclid(n) } else { (cur + steps).clamp(0, n - 1) };
-    AttackStance::ALL[next as usize]
+/// M75b (BUG-414): the attack stance `steps` away in [`AttackStance::ALL`]; `wrap` cycles past
+/// either end.
+pub fn step_attack_stance(stance: AttackStance, steps: i32, wrap: bool) -> AttackStance {
+    step_choice(&AttackStance::ALL, stance, steps, wrap)
 }
 
 /// `$POZ2_OPTIONS_PATH` when set, else `options.json` in the POZ2 data folder
@@ -8584,9 +8612,10 @@ impl LobbyState {
             .min(usize::from(MAX_START_SPOTS))
     }
 
-    /// Milestone 47d: claim start `spot` of the local team's side. A session asks the
-    /// server (`NetMsg::ClaimStartSpot`); offline the claim is made here, and a teammate
-    /// who held that start takes the local player's old one (a swap).
+    /// Milestone 47d: claim start `spot` of the local team's side, or give it back when it
+    /// is the local player's already. A session asks the server (`NetMsg::ClaimStartSpot`
+    /// for the start it holds means "free it"); offline the claim is made here, and a
+    /// teammate who held that start takes the local player's old one (a swap).
     pub fn claim_start_spot(&mut self, spot: usize) {
         if !self.team_pick_active() {
             self.status_text = "Set Start Positions to Team Pick to choose a start.".into();
@@ -8598,9 +8627,16 @@ impl LobbyState {
         let Some(me) = self.start_pick_id() else {
             return;
         };
+        let giving_back = self.start_pin(spot) == StartPin::Mine;
         if self.session_start_picks.is_some() {
             self.pending_start_claim = Some(spot);
-            self.status_text = format!("Claiming Start {}.", spot + 1);
+            let what = if giving_back { "Giving back" } else { "Claiming" };
+            self.status_text = format!("{what} Start {}.", spot + 1);
+            return;
+        }
+        if giving_back {
+            self.team_start_picks.retain(|(id, _)| *id != me);
+            self.status_text = format!("Start {} is open again.", spot + 1);
             return;
         }
         let mine = self.team_start_picks.iter().find(|(id, _)| *id == me).map(|(_, k)| *k);
@@ -8653,18 +8689,27 @@ impl LobbyState {
             .unwrap_or_else(|| format!("Player {id}"))
     }
 
-    /// `Start 2` and who holds it.
+    /// The seat of the local team that holds start `spot`.
+    fn start_spot_holder(&self, spot: usize) -> Option<u8> {
+        self.own_team_start_picks().into_iter().find(|(_, s)| *s == spot).map(|(id, _)| id)
+    }
+
+    /// Whose start `spot` is: the colour of its pin.
+    pub fn start_pin(&self, spot: usize) -> StartPin {
+        match self.start_spot_holder(spot) {
+            Some(id) if Some(id) == self.start_pick_id() => StartPin::Mine,
+            Some(_) => StartPin::Taken,
+            None => StartPin::Open,
+        }
+    }
+
+    /// The hover tooltip of a pin: who holds `Start 2` and what a click does.
     fn start_spot_text(&self, k: u8) -> String {
-        let spot = usize::from(k);
-        let holder = self
-            .own_team_start_picks()
-            .into_iter()
-            .find(|(_, s)| *s == spot)
-            .map(|(id, _)| id);
-        match holder {
-            Some(id) if Some(id) == self.start_pick_id() => format!("Start {} (You)", spot + 1),
-            Some(id) => format!("Start {} ({})", spot + 1, self.start_picker_name(id)),
-            None => format!("Start {}", spot + 1),
+        let n = k + 1;
+        match self.start_spot_holder(usize::from(k)) {
+            Some(id) if Some(id) == self.start_pick_id() => format!("Start {n} (You) - click to give it back"),
+            Some(id) => format!("Start {n} ({})", self.start_picker_name(id)),
+            None => format!("Start {n} - click to pick"),
         }
     }
 
@@ -8936,7 +8981,7 @@ pub enum M41LobbyText {
     RulesSummary,
     /// Milestone 47d: the typed transfer-tax field (`25%`, or the digits being typed).
     TransferTaxEdit,
-    /// Milestone 47d: `Start n` and who claimed it, on a Team Pick marker.
+    /// Milestone 47d: `Start n` and who claimed it, the tooltip of a Team Pick marker.
     StartSpot(u8),
 }
 
@@ -9291,6 +9336,34 @@ fn spawn_m41_draft_modal(root: &mut ChildBuilder<'_>) {
 
 /// Half the size of a Team Pick start marker, px.
 const START_SPOT_HALF: f32 = 9.0;
+/// The number on a pin and the rim round it: dark, readable on all three colours.
+const START_PIN_INK: Color = Color::srgb(0.04, 0.05, 0.05);
+/// The hovered pin and its tooltip lie over the other pins.
+const START_PIN_Z: (i32, i32) = (5, 6);
+
+/// Whose a start on the Team Pick map is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartPin {
+    /// Nobody's yet: a click picks it.
+    Open,
+    /// The local player's: a click gives it back.
+    Mine,
+    /// Another player's.
+    Taken,
+}
+
+impl StartPin {
+    /// Yellow, green or red; a colorblind palette's own three hues instead.
+    pub fn color(self, hovered: bool) -> Color {
+        use crate::accessibility::Health;
+        let color = match self {
+            StartPin::Open => Health::Hurt.color(Color::srgb(0.98, 0.80, 0.18)),
+            StartPin::Mine => Health::Good.color(Color::srgb(0.27, 0.80, 0.33)),
+            StartPin::Taken => Health::Critical.color(Color::srgb(0.92, 0.27, 0.22)),
+        };
+        if hovered { color.mix(&Color::WHITE, 0.30) } else { color }
+    }
+}
 
 /// Put Team Pick marker `k` over its start on the lobby minimap (only when it moved).
 fn place_start_spot(lobby: &LobbyState, k: u8, node: &mut Mut<Node>) {
@@ -9309,8 +9382,8 @@ fn place_start_spot(lobby: &LobbyState, k: u8, node: &mut Mut<Node>) {
 }
 
 /// Milestone 47d: the Team Pick start markers laid over the lobby minimap image. Each is
-/// a small clickable flag with its `Start n (claimed by)` label; positions follow
-/// [`StartSpotLayout::uv`] each frame.
+/// a small numbered circle to click, in its [`StartPin`]'s colour; who holds it is a tooltip
+/// of the hovered one only. Positions follow [`StartSpotLayout::uv`] each frame.
 fn spawn_start_spot_markers(image: &mut ChildBuilder<'_>) {
     for k in 0..MAX_START_SPOTS {
         image
@@ -9333,30 +9406,33 @@ fn spawn_start_spot_markers(image: &mut ChildBuilder<'_>) {
                     display: Display::None,
                     ..default()
                 },
-                BackgroundColor(M41_IDLE),
-                BorderColor(GOLD),
+                BackgroundColor(StartPin::Open.color(false)),
+                BorderColor(START_PIN_INK),
                 BorderRadius::all(Val::Px(START_SPOT_HALF)),
                 FocusPolicy::Block,
-                ZIndex(5),
+                ZIndex(START_PIN_Z.0),
             ))
             .with_children(|flag| {
                 flag.spawn((
                     Text::new(format!("{}", k + 1)),
-                    TextFont { font_size: 10.0, ..default() },
-                    TextColor(PAPER),
+                    TextFont { font_size: 11.0, ..default() },
+                    TextColor(START_PIN_INK),
                     FocusPolicy::Pass,
                     PickingBehavior::IGNORE,
                 ));
                 flag.spawn((
                     Text::new(""),
-                    TextFont { font_size: 9.5, ..default() },
-                    TextColor(GOLD),
+                    TextFont { font_size: 11.0, ..default() },
+                    TextColor(PAPER),
+                    TextLayout::new_with_no_wrap(),
                     Node {
                         position_type: PositionType::Absolute,
-                        top: Val::Px(START_SPOT_HALF * 2.0),
+                        top: Val::Px(START_SPOT_HALF * 2.0 + 2.0),
+                        padding: UiRect::axes(Val::Px(4.0), Val::Px(1.0)),
+                        display: Display::None,
                         ..default()
                     },
-                    BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.6)),
+                    BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.88)),
                     M41LobbyText::StartSpot(k),
                     FocusPolicy::Pass,
                     PickingBehavior::IGNORE,
@@ -9409,11 +9485,14 @@ pub fn handle_m41_lobby_panels(
     mut char_ev: EventReader<bevy::input::keyboard::KeyboardInput>,
     presses: Query<(&Interaction, &M41LobbyButton), (Changed<Interaction>, With<Button>)>,
     mut buttons: Query<
-        (&M41LobbyButton, &Interaction, &mut BackgroundColor, &mut Node),
+        (&M41LobbyButton, &Interaction, &mut BackgroundColor, &mut Node, Option<&mut ZIndex>),
         Without<M41DraftModal>,
     >,
     mut modal: Query<&mut Node, With<M41DraftModal>>,
-    mut texts: Query<(&M41LobbyText, &mut Text)>,
+    mut texts: Query<
+        (&M41LobbyText, &mut Text, &mut Node),
+        (Without<M41LobbyButton>, Without<M41DraftModal>),
+    >,
 ) {
     let Some(mut lobby) = lobby else {
         char_ev.clear();
@@ -9455,7 +9534,8 @@ pub fn handle_m41_lobby_panels(
             node.display = display;
         }
     }
-    for (button, interaction, mut bg, mut node) in &mut buttons {
+    let mut hovered_pin = None;
+    for (button, interaction, mut bg, mut node, z) in &mut buttons {
         let display = if lobby.m41_button_shown(*button) {
             Display::Flex
         } else {
@@ -9464,12 +9544,23 @@ pub fn handle_m41_lobby_panels(
         if node.display != display {
             node.display = display;
         }
+        let hovered = *interaction != Interaction::None;
+        let mut pin = None;
         if let M41LobbyButton::StartSpot(k) = *button {
             place_start_spot(&lobby, k, &mut node);
+            if hovered {
+                hovered_pin = Some(k);
+            }
+            if let Some(mut z) = z {
+                z.set_if_neq(ZIndex(if hovered { START_PIN_Z.1 } else { START_PIN_Z.0 }));
+            }
+            pin = Some(lobby.start_pin(usize::from(k)).color(hovered));
         }
-        let color = if lobby.m41_button_on(*button) {
+        let color = if let Some(pin) = pin {
+            pin
+        } else if lobby.m41_button_on(*button) {
             M41_ON
-        } else if *interaction != Interaction::None {
+        } else if hovered {
             M41_HOVER
         } else {
             M41_IDLE
@@ -9478,7 +9569,10 @@ pub fn handle_m41_lobby_panels(
             bg.0 = color;
         }
     }
-    for (role, mut text) in &mut texts {
+    for (role, mut text, mut node) in &mut texts {
+        if let M41LobbyText::StartSpot(k) = *role {
+            set_display(&mut node, hovered_pin == Some(k));
+        }
         let value = sanitize_display_name(&lobby.m41_text(*role));
         if text.0 != value {
             text.0 = value;
@@ -15890,7 +15984,11 @@ mod m25_options_tests {
             distinct_tactical_pings: true,
             auto_vault: true,
             display_mode: DisplayMode::BorderlessFullscreen,
-            attack_stance: poz2_sim::combat::attack_stance::AttackStance::StandGround,
+            attack_stance: AttackStance::StandGround,
+            class_attack_stances: BTreeMap::from([
+                (StanceUnitClass::Infantry, AttackStance::SmartCloseIn),
+                (StanceUnitClass::TankDestroyer, AttackStance::NoFowChase),
+            ]),
             ..GameOptions::default()
         };
         saved.save_to(&path).expect("save");
@@ -15914,6 +16012,7 @@ mod m25_options_tests {
         assert_eq!(partial.minimap_size, MinimapSize::Standard);
         assert_eq!((partial.graphics_quality, partial.fps_cap), (GraphicsQuality::High, FpsCap::Unlimited));
         assert!(partial.xp_kickers);
+        assert!(partial.class_attack_stances.is_empty());
         assert!(partial.face_battlefield_camera, "older files face the battlefield");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
@@ -16102,8 +16201,9 @@ mod m39_lane_b1_options_tests {
         ] {
             assert!(OptionsRow::ALL.contains(&row), "{row:?} is on the modal");
         }
-        // With v0.88's Minimap Size, Graphics Quality and FPS Cap.
-        assert_eq!(OptionsRow::ALL.len(), 23);
+        // With v0.88's Minimap Size, Graphics Quality and FPS Cap, and a default stance for
+        // each of the six unit classes.
+        assert_eq!(OptionsRow::ALL.len(), 29);
         assert_eq!(OptionsRow::ExtendedCameraZoom.label(), "Extended Camera Zoom");
         assert_eq!(OptionsRow::AfkAiTakeover.label(), "AFK AI Auto-Takeover");
         assert_eq!(OptionsRow::DistinctTacticalPings.label(), "Distinct Tactical Pings");
@@ -16946,7 +17046,7 @@ mod m47d_lobby_tests {
 
         state.apply_m41_button(M41LobbyButton::StartSpot(1));
         assert_eq!(state.team_start_picks, vec![(1, 1)]);
-        assert_eq!(state.m41_text(M41LobbyText::StartSpot(1)), "Start 2 (You)");
+        assert_eq!(state.m41_text(M41LobbyText::StartSpot(1)), "Start 2 (You) - click to give it back");
         assert!(state.m41_button_on(M41LobbyButton::StartSpot(1)));
         // The CPU teammate holds Start 1; the local player taking it swaps them.
         state.team_start_picks.push((2, 0));
@@ -16968,6 +17068,86 @@ mod m47d_lobby_tests {
         assigned.sort_unstable();
         assert_eq!(assigned, vec![(0, 0), (1, 1), (2, 1)]);
         assert!(team_start_assignments_for(&[], &state.team_start_picks).is_empty());
+    }
+
+    #[test]
+    fn a_click_on_your_own_start_gives_it_back() {
+        let mut state = two_v_two();
+        state.cycle_match_rule(MatchRuleField::StartPositions);
+        state.cycle_match_rule(MatchRuleField::StartPositions);
+        let pins = |s: &LobbyState| [s.start_pin(0), s.start_pin(1)];
+        assert_eq!(pins(&state), [StartPin::Open, StartPin::Open]);
+        // Every start of the side is taken: the local player's and the teammate's.
+        state.team_start_picks.push((2, 0));
+        state.apply_m41_button(M41LobbyButton::StartSpot(1));
+        assert_eq!(pins(&state), [StartPin::Taken, StartPin::Mine]);
+        state.apply_m41_button(M41LobbyButton::StartSpot(1));
+        assert_eq!(pins(&state), [StartPin::Taken, StartPin::Open]);
+        assert_eq!(state.team_start_picks, vec![(2, 0)], "the teammate keeps theirs");
+        assert!(!state.m41_button_on(M41LobbyButton::StartSpot(1)));
+        assert_eq!(state.status_text, "Start 2 is open again.");
+        // And it can be picked again.
+        state.apply_m41_button(M41LobbyButton::StartSpot(1));
+        assert_eq!(pins(&state), [StartPin::Taken, StartPin::Mine]);
+
+        // In a session the same second click goes to the server, which owns the picks.
+        let session = SessionStartPicks { me: 7, picks: vec![(7, 1), (8, 0)], ..Default::default() };
+        state.session_start_picks = Some(session);
+        assert_eq!(pins(&state), [StartPin::Taken, StartPin::Mine]);
+        state.apply_m41_button(M41LobbyButton::StartSpot(1));
+        assert_eq!(state.take_start_claim(), Some(1));
+        assert_eq!(state.status_text, "Giving back Start 2.");
+        assert_eq!(state.start_pin(1), StartPin::Mine, "until the server frees it");
+        state.session_start_picks.as_mut().unwrap().picks.retain(|(id, _)| *id != 7);
+        assert_eq!(pins(&state), [StartPin::Taken, StartPin::Open]);
+    }
+
+    #[test]
+    fn start_pins_are_green_red_and_yellow_circles_with_one_tooltip() {
+        // Green, red and yellow by their channels, whatever the exact shade.
+        let rgb = |pin: StartPin| pin.color(false).to_srgba();
+        let (mine, taken, open) = (rgb(StartPin::Mine), rgb(StartPin::Taken), rgb(StartPin::Open));
+        assert!(mine.green > 1.5 * mine.red && mine.green > 1.5 * mine.blue, "{mine:?}");
+        assert!(taken.red > 2.0 * taken.green && taken.red > 2.0 * taken.blue, "{taken:?}");
+        assert!(open.red > 0.7 && open.green > 0.7 && open.blue < 0.4, "{open:?}");
+
+        let mut state = two_v_two();
+        state.open = true;
+        state.cycle_match_rule(MatchRuleField::StartPositions);
+        state.cycle_match_rule(MatchRuleField::StartPositions);
+        state.team_start_picks = vec![(2, 0), (1, 1)];
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins).add_event::<KeyboardInput>().insert_resource(state);
+        let map = app.world_mut().spawn(Node::default()).id();
+        app.world_mut().commands().entity(map).with_children(spawn_start_spot_markers);
+        app.add_systems(Update, handle_m41_lobby_panels);
+        app.update();
+        let pin = |app: &mut App, k: u8| {
+            let world = app.world_mut();
+            let mut q = world.query::<(Entity, &M41LobbyButton, &BackgroundColor)>();
+            q.iter(world).find(|(_, b, _)| **b == M41LobbyButton::StartSpot(k)).map(|(e, _, bg)| (e, bg.0)).unwrap()
+        };
+        let tooltips = |app: &mut App| -> Vec<String> {
+            let world = app.world_mut();
+            let mut q = world.query::<(&M41LobbyText, &Text, &Node)>();
+            q.iter(world).filter(|(_, _, n)| n.display != Display::None).map(|(_, t, _)| t.0.clone()).collect()
+        };
+        assert_eq!(pin(&mut app, 0).1, StartPin::Taken.color(false));
+        assert_eq!(pin(&mut app, 1).1, StartPin::Mine.color(false));
+        assert!(tooltips(&mut app).is_empty(), "numbers only until one is hovered");
+        // Hovering names the holder, on that pin alone and over its neighbours.
+        let (e, _) = pin(&mut app, 0);
+        app.world_mut().entity_mut(e).insert(Interaction::Hovered);
+        app.update();
+        assert_eq!(tooltips(&mut app), ["Start 1 (CPU)"]);
+        assert_eq!(app.world().get::<ZIndex>(e), Some(&ZIndex(START_PIN_Z.1)));
+        // Two real clicks on the own pin: open again, and yellow.
+        let (e, _) = pin(&mut app, 1);
+        app.world_mut().entity_mut(e).insert(Interaction::Pressed);
+        app.update();
+        app.world_mut().entity_mut(e).insert(Interaction::None);
+        app.update();
+        assert_eq!(pin(&mut app, 1).1, StartPin::Open.color(false));
     }
 
     #[test]
@@ -18113,7 +18293,7 @@ mod bug144_lobby_layout_tests {
                 let base = world.get::<TextFont>(text).unwrap().font_size;
                 let button = owning_button(&world, text);
                 // Loadout chips ellipsize their own two-line captions, and the Team Pick
-                // flags on the minimap hang their caption under the flag on purpose.
+                // flags on the minimap hang their tooltip under the flag on purpose.
                 if button.is_some_and(|b| {
                     matches!(world.get::<LobbyButton>(b), Some(LobbyButton::LoadoutChip { .. }))
                         || matches!(

@@ -214,7 +214,12 @@ pub fn main_gun_half_arc_deg(sq: &Squad) -> Option<f32> {
     if stem.starts_with("m15a1") || sq.retail_squad.starts_with("m15a1") {
         return Some(M15A1_MOUNT_ARC_DEG);
     }
-    if stem.contains("flammenwerfer") {
+    // The Quad .50 mount turns all the way round (`tracking/normal` 180° either side); the
+    // M5 it sits on keeps the 35° of the pintle M2HB it replaced.
+    if stem.contains("flammenwerfer")
+        || sq.has_quad_fifty
+        || stem == crate::combat::situational_modifiers::QUAD_FIFTY
+    {
         return None;
     }
     if let Some((left, right, _)) = retail_gun_arc_deg(stem) {

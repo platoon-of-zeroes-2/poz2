@@ -3277,6 +3277,9 @@ pub struct PreloadedUnitArt {
     pub(crate) drills: HashMap<UnitArtKind, crate::gunners::Drill>,
     /// The folded copy of each gun that is carried on the shoulder.
     pub(crate) folded: HashMap<UnitArtKind, Vec<RgmSubmesh>>,
+    /// How the joints of a tripod are turned when it is folded, when there is one among the
+    /// models.
+    pub(crate) folded_tripods: crate::tripod_packing::Folded,
 }
 
 impl PreloadedUnitArt {
@@ -4093,6 +4096,11 @@ impl PreloadedUnitArt {
             models.insert(kind, model);
         }
 
+        let folded_tripods = (models.keys().any(|k| is_tripod_hmg_kind(*k)))
+            .then(|| crate::tripod_packing::read(vfs))
+            .flatten()
+            .unwrap_or_default();
+
         Self {
             models,
             stock_models,
@@ -4101,6 +4109,7 @@ impl PreloadedUnitArt {
             looks,
             drills,
             folded,
+            folded_tripods,
         }
     }
 }
@@ -4507,6 +4516,8 @@ pub struct UnitRenderLibrary {
     pub(crate) drills: HashMap<UnitArtKind, crate::gunners::Drill>,
     /// The folded copy of each gun that is carried on the shoulder ([`crate::team_weapon_rig`]).
     pub(crate) folded: HashMap<UnitArtKind, Vec<crate::team_weapon_rig::FoldedPart>>,
+    /// Each tripod machine gun in the pieces it is taken down in.
+    pub(crate) packed: HashMap<UnitArtKind, crate::tripod_packing::PackedGun>,
 }
 
 impl UnitRenderLibrary {
@@ -4533,6 +4544,7 @@ impl UnitRenderLibrary {
         let mut looks = HashMap::new();
         let mut soles = HashMap::new();
         let mut folded = HashMap::new();
+        let mut packed = HashMap::new();
         let no_sets: Vec<poz2_art::RgoMeshSet> = Vec::new();
         let stock: Vec<(UnitArtKind, RgmModel, bool)> = preloaded
             .stock_models
@@ -4639,6 +4651,12 @@ impl UnitRenderLibrary {
                         (mat_handles.get(&key).unwrap_or(&fallback).clone(), normal_mapped.contains(&key))
                     })
                 });
+                look_parts.flak = its.flak.map(|flak| {
+                    flak.upload(ground_shift, meshes, |name| {
+                        let key = name.to_ascii_lowercase();
+                        (mat_handles.get(&key).unwrap_or(&fallback).clone(), normal_mapped.contains(&key))
+                    })
+                });
                 look_parts.pintle =
                     its.pintle.map(|m| Transform::from_matrix(Mat4::from_translation(Vec3::Y * ground_shift) * m));
                 drawn_in = its.stock;
@@ -4672,6 +4690,12 @@ impl UnitRenderLibrary {
             let mut roles = Vec::new();
             let mut skins = Vec::new();
             let mut uploaded_rifles = Vec::new();
+            let tripod = &preloaded.folded_tripods;
+            let gun = crate::tripod_packing::upload_pieces(kind, &model, tripod, meshes, |name| {
+                let key = name.to_ascii_lowercase();
+                (mat_handles.get(&key).unwrap_or(&fallback).clone(), normal_mapped.contains(&key))
+            });
+            packed.extend(gun.map(|gun| (kind, gun)));
             for (i, mut sub) in model.submeshes.into_iter().enumerate() {
                 let gl = sub.group_name.to_ascii_lowercase();
                 let nl = sub.name.to_ascii_lowercase();
@@ -4870,6 +4894,7 @@ impl UnitRenderLibrary {
             soles,
             drills: std::mem::take(&mut preloaded.drills),
             folded,
+            packed,
         }
     }
 }
@@ -8379,8 +8404,8 @@ mod m22_art_tests {
         let cases = [
             (K::OkwHq, crate::OKW_HQ_FOOTPRINT, 4.6),
             (K::OkwBuilding1, crate::OKW_BATTLEGROUP_FOOTPRINT, 3.4),
-            (K::OkwBuilding2, crate::OKW_MECHANIZED_FOOTPRINT, 3.4),
-            (K::OkwTankDepot, crate::OKW_SCHWERER_FOOTPRINT, 6.2),
+            (K::OkwBuilding2, crate::OKW_SCHWERER_FOOTPRINT, 3.4),
+            (K::OkwTankDepot, crate::OKW_MECHANIZED_FOOTPRINT, 6.2),
         ];
         let targets = cases.iter().filter_map(|c| retail_rgm_of(c.0).map(|p| (c.0, p)));
         let mut art = PreloadedUnitArt::load_targets(&vfs, targets);

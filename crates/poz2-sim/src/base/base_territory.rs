@@ -61,6 +61,17 @@ impl SimWorld {
     }
 }
 
+/// How far from its centre (m) a `kind` must be off the ice: the pits and bunkers with their
+/// whole floor, a mine, wire or sandbag piece with its middle.
+fn defense_ice_reach_m(kind: crate::FieldDefenseKind) -> f32 {
+    use crate::FieldDefenseKind as K;
+    match kind {
+        K::MortarPit | K::Bofors | K::SeventeenPounder | K::Pak43 | K::Bunker => 3.0,
+        K::SlitTrench => 1.5,
+        _ => 0.0,
+    }
+}
+
 // ---- BUG-275 / BUG-281: where structures may stand ---------------------------------------
 
 /// Why a structure may not stand somewhere.
@@ -72,6 +83,8 @@ pub enum TerritoryBlock {
     NotFriendly,
     /// An emplaced gun inside a base sector.
     InsideBase,
+    /// On a frozen lake or river, whole, cracked or broken open.
+    OnIce,
 }
 
 impl TerritoryBlock {
@@ -81,6 +94,7 @@ impl TerritoryBlock {
             Self::NotInBase => "Must be built inside base territory",
             Self::NotFriendly => "Must be built in friendly territory",
             Self::InsideBase => "Cannot be built inside base territory",
+            Self::OnIce => "Cannot be built on ice",
         }
     }
 }
@@ -169,6 +183,9 @@ impl SimWorld {
         z: f32,
     ) -> Option<TerritoryBlock> {
         let faction = self.players.get(player_id as usize)?.faction;
+        if self.site_on_ice(x, z, 0.0) {
+            return Some(TerritoryBlock::OnIce);
+        }
         self.territory_block(player_id, base_building_rule(faction), x, z)
     }
 
@@ -325,6 +342,10 @@ impl SimWorld {
     }
 
     /// Why `player_id` may not place a `kind` at `(x, z)` by its territory rule, or `None`.
+    ///
+    /// Nothing is built on ice: retail names `icywater` under `construction_ext/materials` of
+    /// the bunkers, trenches, emplacements, wire, sandbags, tank traps and mines. A resource
+    /// cache goes on its strategic point, wherever that lies (`check_terrain` false).
     pub fn field_defense_territory_block(
         &self,
         player_id: PlayerId,
@@ -332,6 +353,9 @@ impl SimWorld {
         x: f32,
         z: f32,
     ) -> Option<TerritoryBlock> {
+        if !kind.is_resource_cache() && self.site_on_ice(x, z, defense_ice_reach_m(kind)) {
+            return Some(TerritoryBlock::OnIce);
+        }
         self.territory_block(player_id, base::base_territory::defense_territory_rule(kind), x, z)
     }
 

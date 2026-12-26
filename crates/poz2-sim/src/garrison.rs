@@ -1,9 +1,14 @@
 //! Houses, trenches and fighting positions.
 
+#[cfg(test)]
+mod decorative_buildings_tests;
 pub mod fighting_positions;
 pub mod firing_positions;
 pub mod garrison_entry;
 pub mod garrison_facing;
+pub(crate) mod garrison_fire_ports;
+#[cfg(test)]
+mod garrison_fire_ports_tests;
 pub mod garrison_windows;
 #[cfg(test)]
 pub(crate) mod garrison_windows_tests;

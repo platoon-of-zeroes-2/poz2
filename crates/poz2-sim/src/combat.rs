@@ -7,6 +7,8 @@ pub mod at_gun_handling;
 pub(crate) mod at_guns_and_beacons_tests;
 pub mod attack_ground;
 pub mod attack_stance;
+#[cfg(test)]
+mod attack_stance_tests;
 pub mod burst_fire;
 #[cfg(test)]
 pub(crate) mod burst_fire_and_transport_tests;
@@ -24,6 +26,8 @@ pub mod flamethrowers;
 pub(crate) mod focus_fire_and_recrew_tests;
 pub mod friendly_fire;
 pub mod gun_footprints;
+#[cfg(test)]
+mod gun_crew_and_sniper_tests;
 pub mod hmg_traverse;
 #[cfg(test)]
 pub(crate) mod light_armor_and_mortar_pit_tests;
@@ -32,6 +36,8 @@ pub mod minimum_range;
 pub mod model_reach;
 pub mod ordnance_classes;
 pub mod pinned_infantry;
+#[cfg(test)]
+mod planted_guns_tests;
 pub mod shot_blockers;
 pub mod situational_modifiers;
 #[cfg(test)]

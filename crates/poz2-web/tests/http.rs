@@ -7,7 +7,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use poz2_web::{AppConfig, Limits, Status, Store, UpdateConfig, router, router_with_updates};
+use poz2_web::{AppConfig, Ladder, Limits, Status, Store, UpdateConfig, router, router_with_updates, site};
 use http_body_util::BodyExt;
 use serde_json::Value;
 use tower::ServiceExt;
@@ -224,7 +224,7 @@ async fn valid_report_with_png_round_trips() {
     assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
 
     // Page and health.
-    let (status, h, bytes) = get(&app, "/").await;
+    let (status, h, bytes) = get(&app, "/bugs").await;
     assert_eq!(status, StatusCode::OK);
     assert!(String::from_utf8_lossy(&bytes).contains("POZ2"));
     assert!(
@@ -632,7 +632,7 @@ async fn m67_manifest_with_unsafe_file_name_is_refused() {
 #[tokio::test]
 async fn m67_public_page_never_mentions_the_update_api() {
     let (app, root, releases) = release_app(true);
-    for uri in ["/", "/app.js", "/app.css"] {
+    for uri in ["/", "/bugs", "/app.js", "/app.css"] {
         let (status, _, body) = send(&app, "GET", uri, None).await;
         assert_eq!(status, StatusCode::OK, "{uri}");
         let text = String::from_utf8(body).unwrap();
@@ -833,4 +833,163 @@ async fn m86_malformed_forms_are_400_and_names_are_not_echoed_at_length() {
     }
     assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0, "nothing stored");
     std::fs::remove_dir_all(root).unwrap();
+}
+
+// ---- Homepage, and the bug form's move to /bugs ----
+
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; \
+connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+
+/// A page: 200, HTML, the strict policy and nothing that policy would block.
+async fn page(app: &Router, uri: &str) -> String {
+    let (status, h, bytes) = get(app, uri).await;
+    assert_eq!(status, StatusCode::OK, "{uri}");
+    assert_eq!(h[header::CONTENT_TYPE], "text/html; charset=utf-8", "{uri}");
+    assert_eq!(h[header::CONTENT_SECURITY_POLICY], CSP, "{uri}");
+    let html = String::from_utf8(bytes).unwrap();
+    for blocked in ["<script>", "<style", "style=", "onclick", "src=\"http", "<!--nav-->", "<!--footer-->", "<!--version-->", "<!--gallery-->"] {
+        assert!(!html.contains(blocked), "{uri} has {blocked}");
+    }
+    html
+}
+
+#[tokio::test]
+async fn the_homepage_presents_the_project() {
+    let (app, root, releases) = release_app(true);
+    let html = page(&app, "/").await;
+    for part in [
+        "<h1 id=\"hero-title\">Platoon of Zeroes 2</h1>",
+        "Requires your own Steam copy of Company of Heroes 2.",
+        "href=\"https://github.com/platoon-of-zeroes-2/poz2\"",
+        "href=\"https://github.com/platoon-of-zeroes-2/poz2/releases/latest\"",
+        "href=\"mailto:contact@poz2.org\"",
+        "href=\"/bugs\"",
+        "href=\"/ladder\"",
+        "Latest: v0.66.0",
+        "GPL-3.0-or-later",
+        "not affiliated with or endorsed by Relic Entertainment or SEGA",
+    ] {
+        assert!(html.contains(part), "{part}");
+    }
+    assert!(!html.contains("abc1234") && !html.contains("poz2-client-linux"), "only the version leaves the manifest");
+    // A query that is not the game's link is still the homepage.
+    assert_eq!(page(&app, "/?ref=news").await, html);
+    cleanup(root, releases);
+}
+
+#[tokio::test]
+async fn the_homepage_does_without_a_usable_manifest() {
+    let (off, off_root, off_releases) = release_app(false);
+    assert!(!page(&off, "/").await.contains("Latest: v"), "releases are off");
+    cleanup(off_root, off_releases);
+
+    let (app, root, releases) = release_app(true);
+    let manifest = releases.join("manifest.json");
+    let long = format!(r#"{{"version":"{}"}}"#, "9".repeat(65));
+    for bad in ["{ half", "[]", "{}", r#"{"version":7}"#, r#"{"version":" "}"#, r#"{"version":"1\n2"}"#, &long] {
+        std::fs::write(&manifest, bad).unwrap();
+        assert!(!page(&app, "/").await.contains("Latest: v"), "{bad}");
+    }
+    // A publish shows at once, and `v` is not doubled.
+    std::fs::write(&manifest, r#"{"version":"v0.92.1"}"#).unwrap();
+    assert!(page(&app, "/").await.contains("Latest: v0.92.1<"));
+    std::fs::remove_file(&manifest).unwrap();
+    assert!(!page(&app, "/").await.contains("Latest: v"));
+    cleanup(root, releases);
+}
+
+#[tokio::test]
+async fn the_manifest_version_is_escaped() {
+    let (app, root, releases) = release_app(true);
+    let evil = serde_json::json!({ "version": "1\"'><script src=/x>&</script><!--nav-->" });
+    std::fs::write(releases.join("manifest.json"), evil.to_string()).unwrap();
+    let html = page(&app, "/").await;
+    assert!(!html.contains("<script"), "the homepage has no script at all");
+    assert!(html.contains("Latest: v1&quot;&#39;&gt;&lt;script src=/x&gt;&amp;&lt;/script&gt;&lt;!--nav--&gt;</span>"));
+    cleanup(root, releases);
+}
+
+#[tokio::test]
+async fn the_games_report_links_still_reach_the_form() {
+    let root = temp_root();
+    let app = app(&root, Limits::default());
+    for query in [
+        "map=langres&army=soviet",
+        "build=0.92.1-abc1234",
+        "build=0.92.1-abc1234&map=Road+to+Kharkov&army=OKW",
+        "build=0.92.1-abc1234&map=%C5%81%C3%B3d%C5%BA%0D%0AX:1",
+        "report=1",
+    ] {
+        let (status, h, _) = get(&app, &format!("/?{query}")).await;
+        assert_eq!(status, StatusCode::SEE_OTHER, "{query}");
+        assert_eq!(h[header::LOCATION], format!("/bugs?{query}"));
+        assert!(page(&app, h[header::LOCATION].to_str().unwrap()).await.contains("id=\"report-form\""), "{query}");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn every_page_has_the_same_navigation() {
+    let root = temp_root();
+    let app = site(Store::open(&root).unwrap(), AppConfig::default(), None, Some(Ladder::new(&root)));
+    for (uri, own) in [
+        ("/", "<a href=\"/\" aria-current=\"page\">Home</a>"),
+        ("/ladder", "<a href=\"/ladder\" aria-current=\"page\">Ladder</a>"),
+        ("/bugs", "<a href=\"/bugs\" aria-current=\"page\">Report a Bug</a>"),
+    ] {
+        let html = page(&app, uri).await;
+        assert!(html.contains(own), "{uri}");
+        assert_eq!(html.matches("aria-current").count(), 1, "{uri}");
+        assert_eq!(html.matches("<h1").count(), 1, "{uri}");
+        assert!(html.contains("<a class=\"brand\" href=\"/\">"), "{uri}");
+        for link in ["/", "/ladder", "/bugs"] {
+            assert!(html.contains(&format!("<a href=\"{link}\"")), "{uri} has no link to {link}");
+        }
+        let github = "<a href=\"https://github.com/platoon-of-zeroes-2/poz2\" rel=\"noopener noreferrer\">GitHub</a>";
+        assert!(html.contains(github), "{uri}");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn media_gallery_renders_valid_images_and_rejects_traversal() {
+    let root = temp_root();
+    let media = temp_root();
+    std::fs::create_dir_all(&media).unwrap();
+    std::fs::write(media.join("tank.jpg"), b"\xff\xd8\xff\xd9").unwrap();
+    std::fs::write(
+        media.join("gallery.json"),
+        serde_json::json!([
+            { "file": "tank.jpg", "title": "Tank <Duel>", "caption": "Redball Express" },
+            { "file": "../secret.jpg", "title": "Bad", "caption": "Ignored" },
+            { "file": "missing.png", "title": "Missing", "caption": "Ignored" }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let app = poz2_web::http::site_with_media(
+        Store::open(&root).unwrap(),
+        AppConfig::default(),
+        None,
+        None,
+        Some(media.clone()),
+    );
+    let html = page(&app, "/").await;
+    assert!(html.contains("id=\"gallery-title\""));
+    assert!(html.contains("src=\"/media/tank.jpg\""));
+    assert!(html.contains("Tank &lt;Duel&gt;"));
+    assert!(!html.contains("secret.jpg"));
+    assert!(!html.contains("missing.png"));
+
+    let (status, h, bytes) = get(&app, "/media/tank.jpg").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(h[header::CONTENT_TYPE], "image/jpeg");
+    assert_eq!(bytes, b"\xff\xd8\xff\xd9");
+
+    for bad in ["/media/..%2Fsecret.jpg", "/media/gallery.json", "/media/missing.png"] {
+        let (status, _, _) = get(&app, bad).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{bad}");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+    std::fs::remove_dir_all(media).unwrap();
 }

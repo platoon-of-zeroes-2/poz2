@@ -46,12 +46,11 @@ use bevy::render::render_resource::{
     Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
 };
 use bevy::render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection};
-use bevy::ui::IsDefaultUiCamera;
 use poz2_art::rgt::{DdsCubemap, f32_to_f16_bits};
 use poz2_vfs::Vfs;
 
 use crate::{
-    MapAtmosphere, RETAIL_AMBIENT_PER_SCALE, RETAIL_SUN_LUX_PER_INTENSITY, VfsResource,
+    MapAtmosphere, RETAIL_AMBIENT_PER_SCALE, RETAIL_SUN_LUX_PER_INTENSITY, RtsCamera, VfsResource,
     retail_sun_direction,
 };
 
@@ -905,7 +904,7 @@ pub fn apply_sky_ibl(
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    mut cameras: Query<(Entity, &mut Camera), (With<IsDefaultUiCamera>, With<Camera3d>)>,
+    mut cameras: Query<(Entity, &mut Camera), (With<RtsCamera>, With<Camera3d>)>,
     domes: Query<Entity, With<SkyDome>>,
     fills: Query<Entity, With<SoldierFillLight>>,
     mut applied_to_camera: Local<bool>,
@@ -1040,7 +1039,7 @@ pub fn hold_flat_ambient_floor(state: Res<SkyIblState>, mut ambient: ResMut<Ambi
 
 /// Keep the sky dome centred on the camera so its horizon never comes closer.
 pub fn follow_camera_sky_dome(
-    cameras: Query<&GlobalTransform, (With<IsDefaultUiCamera>, With<Camera3d>)>,
+    cameras: Query<&GlobalTransform, (With<RtsCamera>, With<Camera3d>)>,
     mut domes: Query<&mut Transform, With<SkyDome>>,
 ) {
     let Some(cam) = cameras.iter().next() else {

@@ -97,12 +97,14 @@ pub(crate) fn models_within(sq: &Squad, x: f32, z: f32, reach: f32) -> Vec<usize
 
 /// BUG-468: hits of a shot that reaches `sq` only through soldiers within `reach` of the
 /// shooter at `(ax, az)` land on those soldiers only (the most wounded of them first, as
-/// [`crate::focused_hit_model_index`] picks). Returns the health removed.
+/// [`crate::focused_hit_model_index`] picks); `snipe_health_frac` as in
+/// [`crate::snipe_kills`]. Returns the health removed.
 pub(crate) fn apply_hits_to_reachable_models(
     sq: &mut Squad,
     hits: &[f32],
     rolls: &[f32],
     (ax, az, reach): (f32, f32, f32),
+    snipe_health_frac: f32,
 ) -> f32 {
     let mut removed = 0.0;
     for (&dmg, &roll) in hits.iter().zip(rolls) {
@@ -113,10 +115,11 @@ pub(crate) fn apply_hits_to_reachable_models(
         let hps: Vec<f32> = near.iter().map(|&i| sq.model_hps[i]).collect();
         let i = near[crate::focused_hit_model_index(&hps, roll).min(near.len() - 1)];
         let hp = sq.model_hps[i];
-        removed += dmg.min(hp);
-        if dmg >= hp {
+        if dmg >= hp || crate::snipe_kills(sq, i, snipe_health_frac) {
+            removed += hp;
             crate::kill_model_at(sq, i);
         } else {
+            removed += dmg;
             sq.model_hps[i] = hp - dmg;
         }
     }

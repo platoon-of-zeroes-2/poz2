@@ -456,7 +456,6 @@ impl SimWorld {
                 radius: 3.5,
                 remaining_secs: 0.45,
             });
-            self.push_ticker(w.x, w.z, "WRECK CRUSHED!", TickerKind::Penetration);
             let tier = crate::vehicles::vehicle_wrecks::wreck_profile(&w.retail_squad, &w.display_name).crush;
             self.note_crush(CrushKind::Wreck, (w.x, w.z), yaw, by, w.id, tier);
             self.last_crushed_wrecks.push(w);

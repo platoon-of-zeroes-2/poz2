@@ -1468,30 +1468,33 @@ fn bug118_live_maps_no_squad_walks_through_a_house() {
             .world_buildings
             .iter()
             .filter(|b| !b.destroyed)
-            .take(10)
             .cloned()
             .collect();
         assert!(!houses.is_empty(), "{map} has houses");
         // One squad per house walks straight across it, from one side to the other.
         let mut orders = Vec::new();
         for (i, b) in houses.iter().enumerate() {
-            let (hw, _) = b.footprint_half_extents();
-            let reach = hw + 12.0;
+            // Along the house, or across it where a hedge or another house is in the way.
+            let (hw, hd) = b.footprint_half_extents();
             let (c, s) = (b.footprint_yaw.cos(), b.footprint_yaw.sin());
-            let from = (b.x - c * reach, b.z - s * reach);
-            let to = (b.x + c * reach, b.z + s * reach);
-            if w.nav
-                .is_blocked_world_for(from.0, from.1, NavAgent::Infantry)
-                || w.nav.is_blocked_world_for(to.0, to.1, NavAgent::Infantry)
-            {
+            let open = |p: (f32, f32)| !w.nav.is_blocked_world_for(p.0, p.1, NavAgent::Infantry);
+            let ways = [(c, s, hw + 12.0), (-s, c, hd + 12.0)];
+            let Some((from, to)) = ways
+                .map(|(ax, az, r)| ((b.x - ax * r, b.z - az * r), (b.x + ax * r, b.z + az * r)))
+                .into_iter()
+                .find(|(from, to)| open(*from) && open(*to))
+            else {
                 continue;
-            }
+            };
             let id = w
                 .spawn_squad((i % 2) as PlayerId, SquadRole::LineInfantry)
                 .unwrap();
             put(&mut w, id, from.0, from.1);
             w.squads.get_mut(&id).unwrap().hold_fire = true;
             orders.push((id, to));
+            if orders.len() == 10 {
+                break;
+            }
         }
         assert!(
             orders.len() >= 3,

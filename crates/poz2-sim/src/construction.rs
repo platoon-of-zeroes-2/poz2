@@ -24,6 +24,8 @@ pub mod engineer_constructions;
 pub(crate) mod engineer_constructions_tests;
 pub mod engineer_repair;
 pub mod field_defense_art;
+#[cfg(test)]
+mod ice_placement_tests;
 pub mod mine_sweeping;
 pub(crate) mod minefields;
 pub mod okw_supply_trucks;

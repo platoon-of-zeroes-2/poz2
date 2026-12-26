@@ -298,7 +298,10 @@ fn m85_patrols_fly_in_attack_and_leave() {
                 .collect();
             let last = l.planes.iter().map(|p| p.leave_secs).fold(0.0, f32::max);
             // The bombers' own scout, which uncovers the ground for them.
-            let scouts = usize::from(!w.recon_reveals.is_empty());
+            let scouts = usize::from(
+                !w.recon_reveals.is_empty()
+                    || w.active_aircraft.iter().any(|a| w.recon_flight(a.id).is_some()),
+            );
             let (frames, _) = film(w, last + 12.0, |w| {
                 if fed {
                     restock(w);
@@ -408,14 +411,23 @@ fn m85_a_recon_call_puts_a_plane_in_the_sky() {
     for (key, flies) in [("recon_loiter", true), ("il-2_recon", true), ("aerial_superiority_recon_plane", true), ("early_warning", false)] {
         let mut w = flat_world(85);
         w.execute_doctrine(0, card(key), 20.0, 10.0);
-        assert_eq!(w.recon_reveals.len(), 1, "{key}");
+        if flies {
+            assert_eq!(
+                w.active_aircraft.iter().filter(|a| w.recon_flight(a.id).is_some()).count(),
+                1,
+                "{key}: recon flight launched"
+            );
+        } else {
+            assert_eq!(w.recon_reveals.len(), 1, "{key}");
+        }
         let mut world = client(w);
         let mut each = Schedule::default();
-        each.add_systems(recon_planes::sync_recon_calls);
+        each.add_systems((recon_planes::sync_recon_calls, sync_active_aircraft));
         each.run(&mut world);
+        type ReconDrawn = Or<(With<recon_planes::ReconPlaneVisual>, With<AircraftVisual>)>;
         let drawn = |world: &mut World| {
             world
-                .query_filtered::<&Transform, With<recon_planes::ReconPlaneVisual>>()
+                .query_filtered::<&Transform, ReconDrawn>()
                 .iter(world)
                 .map(|t| t.translation)
                 .collect::<Vec<_>>()
@@ -424,10 +436,17 @@ fn m85_a_recon_call_puts_a_plane_in_the_sky() {
         assert_eq!(planes.len(), usize::from(flies), "{key}: {planes:?}");
         let flares = world.query::<&ParachuteFlare>().iter(&world).count();
         assert_eq!(flares, usize::from(!flies), "{key}: parachute flares");
-        // It moves with the sim's clock and never comes twice.
+        // It moves with the sim's clock, uncovers the ground under it, and never comes twice.
         let mut nearest = f32::MAX;
+        let mut lit = false;
         for _ in 0..(SIM_TICK_HZ * 9) {
-            world.resource_mut::<SimResource>().world.step();
+            {
+                let sim = &mut world.resource_mut::<SimResource>().world;
+                sim.step();
+                if !sim.recon_reveals.is_empty() {
+                    lit = true;
+                }
+            }
             each.run(&mut world);
             let now = drawn(&mut world);
             assert!(now.len() <= 1, "{key}: {} planes", now.len());
@@ -435,6 +454,7 @@ fn m85_a_recon_call_puts_a_plane_in_the_sky() {
                 nearest = nearest.min((p.x - 20.0).hypot(p.z - 10.0));
             }
         }
+        assert!(lit, "{key}: never lifted fog");
         assert!(!flies || nearest < 75.0, "{key}: never nearer than {nearest} m");
     }
 }

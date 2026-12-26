@@ -164,11 +164,21 @@ fn bug296_every_hmg_stands_at_its_gunners_retail_station() {
         assert_eq!(anim::crew_seat(&sq, 0).map(|s| s.1), Some(anim::CrewSeat::Gunner), "{name}");
         assert!(!crew_weapon_carried(&sq), "{name}");
         // Out of the mount the gun rides in the crew's arms and nobody sits.
-        for (progress, pack) in [(0.0, 0.5), (0.2, 0.0)] {
-            let mut up = sq.clone();
-            up.setup_progress = progress;
-            up.packup_timer_secs = pack;
-            assert!(crew_weapon_carried(&up) && anim::crew_seat(&up, 0).is_none(), "{name}");
+        let mut up = sq.clone();
+        up.setup_progress = 0.2;
+        assert!(crew_weapon_carried(&up) && anim::crew_seat(&up, 0).is_none(), "{name}");
+        // They take it off the mount where it stands, whether they are to go or to run.
+        for flees in [false, true] {
+            let mut down = sq.clone();
+            (down.setup_progress, down.packup_timer_secs) = (0.0, 0.5);
+            (down.target_pos, down.retreating) = (Some((60.0, 60.0)), flees);
+            down.turret_yaw = down.facing_yaw + 0.4;
+            assert!(!crew_weapon_carried(&down) && anim::crew_seat(&down, 0).is_some(), "{name}");
+            let swung = team_weapon_traverse(&down, down.facing_yaw, down.turret_yaw);
+            assert!((swung - 0.4).abs() < 1e-4, "{name}: still where it pointed: {swung}");
+            down.packup_timer_secs = 0.0;
+            assert!(crew_weapon_carried(&down) && anim::crew_seat(&down, 0).is_none(), "{name}");
+            assert_eq!(team_weapon_traverse(&down, down.facing_yaw, down.turret_yaw), 0.0, "{name}");
         }
     }
     // A Raketenwerfer is no machine gun, whatever role its archive path gave it.

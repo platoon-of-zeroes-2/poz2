@@ -20,11 +20,7 @@ pub fn at_round_flight_secs(dist: f32) -> f32 {
 /// Trail lift (rad) while the crew pushes the gun: 14 deg, trail ends up, muzzle down,
 /// pivoting on the wheel axle.
 pub const AT_GUN_TRAIL_LIFT_RAD: f32 = 14.0 * std::f32::consts::PI / 180.0;
-/// How far behind the gun's origin (m) the pushing gunner and loader grip the trails.
-pub const AT_GUN_PUSH_BEHIND_M: f32 = 3.0;
-/// Half the spread (m) between the two pushers.
-pub const AT_GUN_PUSH_SIDE_M: f32 = 0.45;
-/// Forward lean (rad) of a crewman pushing the gun.
+/// Forward lean (rad) of a crewman pushing the gun without retail's clip for it.
 pub const AT_GUN_PUSH_LEAN_RAD: f32 = 0.24;
 /// Traverse root bones of the retail towed-gun rigs (`cnt_at_gun_yaw` on the ZiS-3, PaK 40,
 /// M1 57 mm / 6-pounder and M-42; `bone_at_gun_yaw` on the Raketenwerfer).
@@ -139,20 +135,6 @@ pub fn at_gun_motion_hint(_world: &poz2_sim::SimWorld, sq: &poz2_sim::Squad) -> 
         setup_progress: m.setup_progress,
         teardown_progress: m.teardown_progress,
     })
-}
-
-/// Where pushing crewman `slot` (`0` gunner, `1` loader) grips the lifted trails of a gun
-/// whose origin is at `gun` and whose carriage faces `yaw`: [`AT_GUN_PUSH_BEHIND_M`]
-/// behind it, either side of the trail.
-pub fn at_gun_pusher_spot(gun: Vec2, yaw: f32, slot: usize) -> Option<Vec2> {
-    if slot > 1 {
-        return None;
-    }
-    let fwd = Vec2::new(yaw.sin(), yaw.cos());
-    // Right of forward `(s, c)` is `(-c, s)`.
-    let right = Vec2::new(-fwd.y, fwd.x);
-    let side = if slot == 0 { 1.0 } else { -1.0 };
-    Some(gun - fwd * AT_GUN_PUSH_BEHIND_M + right * (side * AT_GUN_PUSH_SIDE_M))
 }
 
 /// Root-local rotation of the trail-lift pivot: trail ends up, muzzle down (model +Z is
@@ -303,8 +285,40 @@ pub fn split_towed_gun_traverse(model: &mut poz2_art::RgmModel) -> Option<Vec3> 
     Some(pivot)
 }
 
+/// `sub` in pieces by what its bones belong to: `group` names the group of each bone of its
+/// palette, and a triangle goes with most of its corners. In the order of the groups.
+pub(crate) fn split_by_bone(
+    sub: poz2_art::RgmSubmesh,
+    group: impl Fn(&str) -> usize,
+) -> Vec<(usize, poz2_art::RgmSubmesh)> {
+    let of_bone: Vec<usize> = sub.bone_palette.iter().map(|b| group(&b.name.to_ascii_lowercase())).collect();
+    let first = of_bone.first().copied().unwrap_or(0);
+    if sub.joint_indices.len() != sub.positions.len() || of_bone.iter().all(|g| *g == first) {
+        return vec![(first, sub)];
+    }
+    let of_vertex = |v: u32| {
+        let v = v as usize;
+        let weights = sub.joint_weights.get(v).copied().unwrap_or([1.0, 0.0, 0.0, 0.0]);
+        let most = (1..4).fold(0, |most, k| if weights[k] > weights[most] { k } else { most });
+        of_bone.get(sub.joint_indices[v][most] as usize).copied().unwrap_or(0)
+    };
+    let mut triangles = std::collections::BTreeMap::<usize, Vec<u32>>::new();
+    for t in sub.indices.as_chunks::<3>().0 {
+        let [a, b, c] = t.map(of_vertex);
+        triangles.entry(if b == c { b } else { a }).or_default().extend_from_slice(t);
+    }
+    triangles
+        .into_iter()
+        .map(|(group, its)| {
+            let mut piece = compact_submesh(&sub, &its, sub.name.clone());
+            piece.pivot = sub.pivot;
+            (group, piece)
+        })
+        .collect()
+}
+
 /// A copy of `sub` holding only triangles `tris` and the vertices they use.
-fn compact_submesh(sub: &poz2_art::RgmSubmesh, tris: &[u32], name: String) -> poz2_art::RgmSubmesh {
+pub(crate) fn compact_submesh(sub: &poz2_art::RgmSubmesh, tris: &[u32], name: String) -> poz2_art::RgmSubmesh {
     let mut remap = std::collections::HashMap::<u32, u32>::new();
     let mut out = poz2_art::RgmSubmesh {
         name,
@@ -382,13 +396,6 @@ mod tests {
         assert!(trail_end.y > 0.6, "trail ends lift {:.2} m", trail_end.y);
         let muzzle = trail_lift_rotation(pushed.trail_lift) * Vec3::new(0.0, 0.0, 3.0);
         assert!(muzzle.y < 0.0, "muzzle dips");
-        // Pushers stand behind the gun, either side of the trail.
-        let g = Vec2::new(10.0, 5.0);
-        let a = at_gun_pusher_spot(g, 0.0, 0).unwrap();
-        let b = at_gun_pusher_spot(g, 0.0, 1).unwrap();
-        assert!(a.y < g.y - 2.5 && b.y < g.y - 2.5);
-        assert!((a.x - b.x).abs() > 0.6);
-        assert!(at_gun_pusher_spot(g, 0.0, 2).is_none());
     }
 
     /// BUG-260 live: every retail towed AT gun rig splits into a carriage and a traversing

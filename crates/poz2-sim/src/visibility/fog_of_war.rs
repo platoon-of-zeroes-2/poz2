@@ -155,7 +155,7 @@ impl SimWorld {
             }
         }
         for a in &self.active_aircraft {
-            if a.team == team {
+            if a.team == team && a.sight_radius_m > 0.0 {
                 let ahead = crate::SMOKE_PLANE_SIGHT_AHEAD_M;
                 push(
                     a.x + a.yaw.sin() * ahead,

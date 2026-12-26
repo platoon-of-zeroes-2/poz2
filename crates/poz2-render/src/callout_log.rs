@@ -1,20 +1,24 @@
 //! The callout log: a scrollable list of what happened in the battle, above the minimap.
 //!
-//! Squads lost, vehicles destroyed, sectors won and lost, shells and planes on their way to a
-//! friendly squad, and units and upgrades that are ready, each with the match time. A click on
+//! Squads lost, vehicles destroyed, sectors won and lost, off-map shells and planes on their way
+//! to a friendly squad, and units and upgrades that are ready, each with the match time. A click on
 //! an entry moves the camera there. It takes the place of the event feed, which shows its last
 //! four entries for a few seconds only; `J` or the LOG button swaps the two.
 //!
 //! The log knows no more than the viewer. An enemy squad's end is listed only if the viewer
 //! saw that squad on the tick before, a sector the enemy takes only if it is in sight, and a
-//! barrage is placed on the friendly squad it threatens, never on where the guns aim.
+//! barrage is placed on the friendly squad it threatens, never on where the guns aim. Mortars
+//! and field guns on the map are not announced at all: their shells are for the player to see
+//! and hear. A call-in's red smoke stands on the ground for everyone.
 
 use std::collections::{BTreeMap, VecDeque};
 
 use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
-use poz2_sim::{PlayerId, PointKind, SIM_TICK_HZ, SimEventKind, SimWorld, SquadId, TeamId, VoiceTriggerEvent};
+use poz2_sim::{
+    PlayerId, PointKind, SIM_TICK_HZ, SimEvent, SimEventKind, SimWorld, SquadId, TeamId, VoiceTriggerEvent,
+};
 
 use crate::accessibility::{self, Health};
 use crate::audio::GameSfx;
@@ -24,6 +28,7 @@ use crate::hud_scale::FollowsMinimap;
 use crate::input::{PlayerControlState, claim_ui_pointer};
 use crate::lobby::{LobbyState, set_display};
 use crate::observer_hud::{ObserverHud, ViewerMode, bare_key, in_match};
+use crate::ordnance_flight::falls_from_offmap;
 use crate::postgame::{clip_chars, mmss_from_tick};
 use crate::{SimResource, handle_player_rts_input, pov_team};
 
@@ -303,7 +308,19 @@ impl CalloutLog {
                 }
                 SimEventKind::SquadReady if own => (CalloutKind::UnitReady, event.label.clone()),
                 SimEventKind::UnitReady | SimEventKind::BuildingComplete if own => {
-                    (CalloutKind::Upgrade, event.label.trim_end_matches('!').to_string())
+                    let label = event.label.trim_end_matches('!');
+                    match tech_researcher(world, event) {
+                        Some(owner) => {
+                            let text = tech_line(viewer, owner, event.team, label);
+                            // A player reaches it once a match: the same words again are
+                            // another ally's, moments later.
+                            if self.entries.iter().any(|e| e.text == text) {
+                                continue;
+                            }
+                            (CalloutKind::Upgrade, text)
+                        }
+                        None => (CalloutKind::Upgrade, label.to_string()),
+                    }
                 }
                 _ => continue,
             };
@@ -326,7 +343,7 @@ impl CalloutLog {
         let shells = world
             .grenades
             .iter()
-            .filter(|g| g.source_mortar && g.fuse_total >= SHELL_MIN_FLIGHT_SECS)
+            .filter(|g| g.fuse_total >= SHELL_MIN_FLIGHT_SECS && falls_from_offmap(g))
             .map(|g| (CalloutKind::Artillery, g.owner_team, g.target_x, g.target_z, SHELL_DANGER_M));
         let strikes = world
             .active_directional_strikes()
@@ -353,6 +370,22 @@ impl CalloutLog {
             let what = if kind == CalloutKind::Artillery { "Artillery" } else { "Air strike" };
             self.push(now, kind, format!("{what} incoming: {name}"), (x, z));
         }
+    }
+}
+
+/// Who finished the research `event` tells of (a Battle Phase, weapon racks, grenades), which
+/// the sim places on their headquarters.
+fn tech_researcher(world: &SimWorld, event: &SimEvent) -> Option<PlayerId> {
+    let home = |p: &&poz2_sim::PlayerState| p.team == event.team && (p.hq_x, p.hq_z) == (event.x, event.z);
+    (event.kind == SimEventKind::UnitReady).then(|| world.players.iter().find(home).map(|p| p.id))?
+}
+
+/// The line for research `label` that `owner` of `team` finished: an ally's says so.
+fn tech_line(viewer: Viewer, owner: PlayerId, team: TeamId, label: &str) -> String {
+    match viewer.team {
+        None => format!("Team {}: {label}", team + 1),
+        Some(_) if owner == viewer.player => label.to_string(),
+        Some(_) => format!("Ally: {label}"),
     }
 }
 
@@ -655,7 +688,7 @@ impl Plugin for CalloutLogPlugin {
 
 #[cfg(test)]
 mod tests {
-    use poz2_sim::{ActiveGrenade, ArmyStatsDb, Faction, GrenadePayload, MatchSetup, SimEvent, SquadRole, UnitTypeMatchStats};
+    use poz2_sim::{ActiveGrenade, ArmyStatsDb, Faction, GrenadePayload, MatchSetup, SquadRole, UnitTypeMatchStats};
 
     use super::*;
     use crate::FogPov;
@@ -702,7 +735,19 @@ mod tests {
         world.events.push(SimEvent { id, tick: world.tick, team, kind, label: label.into(), x, z });
     }
 
+    /// A round of an off-map artillery call-in.
     fn shell(team: TeamId, (x, z): (f32, f32)) -> ActiveGrenade {
+        ActiveGrenade {
+            // The sim launches them 20 m short, for no squad.
+            start_x: x - 20.0,
+            start_z: z,
+            source_name: "Sector Artillery".into(),
+            source_role: SquadRole::LineInfantry,
+            ..mortar_shell(team, (x, z))
+        }
+    }
+
+    fn mortar_shell(team: TeamId, (x, z): (f32, f32)) -> ActiveGrenade {
         ActiveGrenade {
             id: 1,
             owner_team: team,
@@ -876,6 +921,80 @@ mod tests {
         world.grenades = vec![shell(1, (0.0, 0.0))];
         next(&mut log, &mut world, PLAYER);
         assert_eq!(log.entries.len(), 2);
+    }
+
+    /// Mortars, infantry guns and howitzers on the map: the player sees their shells land.
+    #[test]
+    fn a_gun_on_the_map_is_never_announced() {
+        let mut world = battle();
+        put(&mut world, 0, SquadRole::LineInfantry, (0.0, 0.0));
+        let mut log = watching(&world, PLAYER);
+        let mut all = watching(&world, EVERYTHING);
+        let gun = put(&mut world, 1, SquadRole::Mortar, (50.0, 0.0));
+        let from = |role, name: &str, payload| ActiveGrenade {
+            source_role: role,
+            source_name: name.into(),
+            source_squad: Some(gun),
+            payload,
+            ..mortar_shell(1, (0.0, 0.0))
+        };
+        let heavy = || GrenadePayload::Shell { radius_dm: 60, damage: 80 };
+        world.grenades = vec![
+            mortar_shell(1, (0.0, 0.0)),
+            from(SquadRole::Mortar, "GrW 34 Mortar Team", GrenadePayload::Blast),
+            from(SquadRole::Mortar, "GrW 34 Mortar Team", heavy()),
+            from(SquadRole::AtGun, "le.IG 18 Infantry Support Gun", heavy()),
+            from(SquadRole::RocketArtillery, "Panzerwerfer 42", heavy()),
+        ];
+        next(&mut log, &mut world, PLAYER);
+        all.update(&world, EVERYTHING);
+        assert!(log.entries.is_empty(), "{:?}", log.entries);
+        assert!(all.entries.is_empty(), "{:?}", all.entries);
+
+        // Fired for real, too: a mortar shells the squad its own infantry sees.
+        world.grenades.clear();
+        let mut fired = false;
+        put(&mut world, 1, SquadRole::LineInfantry, (24.0, 0.0));
+        for _ in 0..SIM_TICK_HZ * 60 {
+            world.step();
+            fired |= world.grenades.iter().any(|g| g.source_mortar);
+            log.update(&world, PLAYER);
+        }
+        assert!(fired, "the mortar fired");
+        assert!(!kinds(&log).contains(&CalloutKind::Artillery), "{:?}", log.entries);
+    }
+
+    /// Every player's Battle Phase is an event of the whole team: two of them a second apart
+    /// were the same line twice.
+    #[test]
+    fn a_battle_phase_is_one_line_and_says_whose_it_is() {
+        let mut world = battle();
+        // Player 2 is the ally; give them two so that both reach it.
+        let phase = "BATTLE PHASE 1 REACHED!";
+        let home = |world: &SimWorld, p: usize| (world.players[p].hq_x, world.players[p].hq_z);
+        assert_ne!(home(&world, 0), home(&world, 2));
+        let mut log = watching(&world, PLAYER);
+        let mut caster = watching(&world, EVERYTHING);
+        for player in [0, 2, 0, 2, 1, 3] {
+            let at = home(&world, player);
+            for _ in 0..SIM_TICK_HZ {
+                world.tick += 1;
+                log.update(&world, PLAYER);
+            }
+            event(&mut world, (player % 2) as TeamId, SimEventKind::UnitReady, phase, at);
+            log.update(&world, PLAYER);
+            caster.update(&world, EVERYTHING);
+        }
+        let lines = |log: &CalloutLog| log.entries.iter().map(|e| e.text.clone()).collect::<Vec<_>>();
+        assert_eq!(lines(&log), ["BATTLE PHASE 1 REACHED", "Ally: BATTLE PHASE 1 REACHED"]);
+        assert_eq!(lines(&caster), ["Team 1: BATTLE PHASE 1 REACHED", "Team 2: BATTLE PHASE 1 REACHED"]);
+        // The next phase is news.
+        let at = home(&world, 0);
+        world.tick += 1;
+        event(&mut world, 0, SimEventKind::UnitReady, "BATTLE PHASE 2 REACHED!", at);
+        log.update(&world, PLAYER);
+        assert_eq!(lines(&log).last().unwrap(), "BATTLE PHASE 2 REACHED");
+        assert!(lines(&log).iter().all(|l| l.chars().count() <= TEXT_CHARS));
     }
 
     /// Another match, a rewound replay or another point of view: what the log says must not

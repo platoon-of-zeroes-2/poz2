@@ -8,6 +8,7 @@ use poz2_sim::{
 };
 
 use crate::SimResource;
+use crate::ice_surface::SurfaceHeight;
 use crate::audio::GameSfx;
 use crate::camera::RtsCamera;
 use crate::keybinds::{KeyAction, KeybindConfig};
@@ -2704,18 +2705,18 @@ pub fn cursor_world_pos(
     }
 
     let mut prev_t = 0.0f32;
-    let mut prev_above = origin.y - sim.world.height_at(origin.x, origin.z);
+    let mut prev_above = origin.y - sim.world.surface_at(origin.x, origin.z);
     for step in 1..400 {
         let t = step as f32 * 2.0;
         let p = origin + dir * t;
-        let above = p.y - sim.world.height_at(p.x, p.z);
+        let above = p.y - sim.world.surface_at(p.x, p.z);
         if above <= 0.0 && prev_above >= 0.0 {
             let mut lo = prev_t;
             let mut hi = t;
             for _ in 0..10 {
                 let mid = 0.5 * (lo + hi);
                 let mp = origin + dir * mid;
-                if mp.y - sim.world.height_at(mp.x, mp.z) > 0.0 {
+                if mp.y - sim.world.surface_at(mp.x, mp.z) > 0.0 {
                     lo = mid;
                 } else {
                     hi = mid;
@@ -4198,7 +4199,7 @@ fn viewport_ray(camera: &Camera, cam_tf: &GlobalTransform, cursor: Vec2) -> Opti
 fn sample_aim_points(sim: &SimResource, points: &[(f32, f32)]) -> Vec<Vec3> {
     points
         .iter()
-        .map(|&(x, z)| Vec3::new(x, sim.world.height_at(x, z) + MODEL_AIM_HEIGHT, z))
+        .map(|&(x, z)| Vec3::new(x, sim.world.surface_at(x, z) + MODEL_AIM_HEIGHT, z))
         .collect()
 }
 
@@ -6247,7 +6248,7 @@ pub fn handle_player_rts_input(
     // there; its plain clicks are `tactical_map_orders`' business.
     let on_map = ctrl.map_cursor.is_some();
     let world_hit = match ctrl.map_cursor {
-        Some((x, z)) => Some(Vec3::new(x, sim.world.height_at(x, z), z)),
+        Some((x, z)) => Some(Vec3::new(x, sim.world.surface_at(x, z), z)),
         None => cursor_world_pos(window, camera, cam_tf, &sim),
     };
     let pointer_blocked = ctrl.ui_pointer_busy && !on_map;
@@ -6911,7 +6912,7 @@ pub fn handle_player_rts_input(
                     if is_double_click(ctrl.last_select_click, now, sid) {
                         let (w, h) = (window.width(), window.height());
                         let in_view = |x: f32, z: f32| {
-                            let y = sim.world.height_at(x, z) + MODEL_AIM_HEIGHT;
+                            let y = sim.world.surface_at(x, z) + MODEL_AIM_HEIGHT;
                             camera
                                 .world_to_viewport(cam_tf, Vec3::new(x, y, z))
                                 .is_ok_and(|p| p.x >= 0.0 && p.y >= 0.0 && p.x <= w && p.y <= h)
@@ -7025,7 +7026,7 @@ pub fn handle_player_rts_input(
                 for (id, points) in owned {
                     let mut screen_pts = Vec::with_capacity(points.len());
                     for (x, z) in points {
-                        let y = sim.world.height_at(x, z) + MODEL_AIM_HEIGHT;
+                        let y = sim.world.surface_at(x, z) + MODEL_AIM_HEIGHT;
                         if let Ok(screen) = camera.world_to_viewport(cam_tf, Vec3::new(x, y, z)) {
                             screen_pts.push((screen.x, screen.y));
                         }

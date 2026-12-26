@@ -34,6 +34,11 @@ impl SimWorld {
             return;
         }
         p.ai_takeover = enabled;
+        if enabled {
+            // The AI plays its whole army on one stance; the human's per-class stances would
+            // go on overruling it.
+            p.class_attack_stances.clear();
+        }
         let (x, z) = (p.hq_x, p.hq_z);
         // Milestone 53 (BUG-083): the continuous takeover clock restarts on every toggle.
         if enabled {

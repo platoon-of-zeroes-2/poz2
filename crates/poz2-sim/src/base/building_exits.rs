@@ -119,6 +119,14 @@ impl SimWorld {
                     u64::from(sq.id) ^ ((st as u64) << 40) ^ 0x7504_0000_0000_0000
                 })
             }));
-        exits.chain(throws).chain(stances).collect()
+        let class_stances = self.players.iter().enumerate().flat_map(|(i, p)| {
+            p.class_attack_stances.iter().map(move |(class, stance)| {
+                (i as u64)
+                    ^ ((*class as u64 + 1) << 16)
+                    ^ ((*stance as u64) << 8)
+                    ^ 0x7505_0000_0000_0000
+            })
+        });
+        exits.chain(throws).chain(stances).chain(class_stances).collect()
     }
 }

@@ -1,13 +1,13 @@
-//! Attack stances (BUG-414). A stance chip above the command card shows the selected squads'
-//! `SimWorld::effective_attack_stance` and cycles it (`SimCommand::SetSquadAttackStance`); a
-//! right click hands the selection back to the player's default. Options → Default Attack
-//! Stance sets that default (`SimCommand::SetAttackStance`), sent like Auto-Vault.
+//! Attack stances (BUG-414). A stance chip beside the selected unit's name shows the selected
+//! squads' `SimWorld::effective_attack_stance` and cycles it
+//! (`SimCommand::SetSquadAttackStance`); a right click hands the selection back to the
+//! player's defaults. Options sets those: one for every unit (`SimCommand::SetAttackStance`)
+//! and one for each kind of unit (`SimCommand::SetClassAttackStance`), sent like Auto-Vault.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use bevy::prelude::*;
-use poz2_sim::combat::attack_stance::AttackStance;
-use poz2_sim::{PlayerId, SimCommand, SimWorld, SquadId};
+use poz2_sim::{AttackStance, PlayerId, SimCommand, SimWorld, SquadId, StanceUnitClass};
 
 use crate::SimResource;
 use crate::input::PlayerControlState;
@@ -29,22 +29,28 @@ pub fn stance_selection(world: &SimWorld, pid: PlayerId, selected: &HashSet<Squa
     ids
 }
 
-/// The chip's caption for `squads`: `STANCE: Classic` (a squad on the player's default
-/// reads `(default)`), `STANCE: Mixed` when they differ; `None` hides the chip.
+/// The chip's caption for `squads`: `STANCE: Classic` for a stance of their own,
+/// `(class)` after one from the player's default for that kind of unit and `(default)`
+/// after the one for every unit; `STANCE: Mixed` when they differ; `None` hides the chip.
 pub fn stance_chip_text(world: &SimWorld, squads: &[SquadId]) -> Option<String> {
     let first = *squads.first()?;
     let stance = world.effective_attack_stance(first);
     if squads.iter().any(|id| world.effective_attack_stance(*id) != stance) {
         return Some("STANCE: Mixed".to_string());
     }
-    let own = squads
-        .iter()
-        .any(|id| world.squads.get(id).is_some_and(|s| s.attack_stance.is_some()));
-    Some(if own {
-        format!("STANCE: {}", stance.label())
+    let any = |test: &dyn Fn(&poz2_sim::Squad) -> bool| squads.iter().filter_map(|id| world.squads.get(id)).any(test);
+    let of_class = |s: &poz2_sim::Squad| {
+        let player = world.players.get(usize::from(s.owner));
+        player.is_some_and(|p| p.class_attack_stances.contains_key(&StanceUnitClass::of_squad(s)))
+    };
+    let from = if any(&|s| s.attack_stance.is_some()) {
+        ""
+    } else if any(&of_class) {
+        " (class)"
     } else {
-        format!("STANCE: {} (default)", stance.label())
-    })
+        " (default)"
+    };
+    Some(format!("STANCE: {}{from}", stance.label()))
 }
 
 /// A left click on the chip: every squad of `squads` takes the stance after the first
@@ -60,7 +66,8 @@ pub fn stance_cycle_commands(world: &SimWorld, squads: &[SquadId]) -> Vec<SimCom
         .collect()
 }
 
-/// A right click on the chip: squads with their own stance follow the player's again.
+/// A right click on the chip: squads with their own stance follow their kind's, or the
+/// player's, again.
 pub fn stance_reset_commands(world: &SimWorld, squads: &[SquadId]) -> Vec<SimCommand> {
     squads
         .iter()
@@ -96,12 +103,39 @@ pub fn attack_stance_sync_command(
     Some(SimCommand::SetAttackStance { stance: want })
 }
 
-/// Keep the sim's player stance in step with Options → Default Attack Stance.
+/// The per-class defaults of Options, as last sent and when.
+pub type SentClassStances = Option<(BTreeMap<StanceUnitClass, AttackStance>, u64)>;
+
+/// The `SimCommand::SetClassAttackStance`s the local seat needs so the sim's per-class
+/// defaults match Options; one Options leaves on `Global default` is cleared. They are
+/// repeated as [`attack_stance_sync_command`] is.
+pub fn class_stance_sync_commands(
+    world: &SimWorld,
+    pid: PlayerId,
+    want: &BTreeMap<StanceUnitClass, AttackStance>,
+    last_sent: &SentClassStances,
+) -> Vec<SimCommand> {
+    let Some(player) = world.players.get(usize::from(pid)) else { return Vec::new() };
+    let on_the_way = |(sent, at): &(BTreeMap<_, _>, u64)| {
+        sent == want && (*at..*at + ATTACK_STANCE_RESEND_TICKS).contains(&world.tick)
+    };
+    if last_sent.as_ref().is_some_and(on_the_way) {
+        return Vec::new();
+    }
+    StanceUnitClass::ALL
+        .into_iter()
+        .filter(|class| player.class_attack_stances.get(class) != want.get(class))
+        .map(|class| SimCommand::SetClassAttackStance { class, stance: want.get(&class).copied() })
+        .collect()
+}
+
+/// Keep the sim's player stances in step with Options: the default one and the classes'.
 pub(crate) fn sync_attack_stance_option(
     options: Option<Res<crate::lobby::GameOptions>>,
     lobby: Option<Res<crate::lobby::LobbyState>>,
     mut sim: ResMut<SimResource>,
     mut last_sent: Local<Option<(AttackStance, u64)>>,
+    mut last_classes: Local<SentClassStances>,
 ) {
     if lobby.as_deref().is_some_and(|l| l.open) || crate::replay_playback_active() {
         return;
@@ -112,9 +146,16 @@ pub(crate) fn sync_attack_stance_option(
         *last_sent = Some((want, sim.world.tick));
         sim.issue_local_commands(&[cmd]);
     }
+    let none = BTreeMap::new();
+    let want = options.as_deref().map_or(&none, |o| &o.class_attack_stances);
+    let cmds = class_stance_sync_commands(&sim.world, pid, want, &last_classes);
+    if !cmds.is_empty() {
+        *last_classes = Some((want.clone(), sim.world.tick));
+        sim.issue_local_commands(&cmds);
+    }
 }
 
-/// The stance chip (a button above the command card).
+/// The stance chip (a button on the selected unit's card, beside its name).
 #[derive(Component)]
 pub struct AttackStanceChip;
 
@@ -125,39 +166,32 @@ pub struct AttackStanceChipText;
 /// Chip colours: idle, hovered.
 const STANCE_CHIP_BG: Color = Color::srgba(0.10, 0.12, 0.14, 0.92);
 const STANCE_CHIP_HOVER_BG: Color = Color::srgba(0.20, 0.23, 0.26, 0.96);
-/// The chip's bottom edge: above the command card's tier tab strip.
-pub fn stance_chip_bottom_px() -> f32 {
-    crate::command_tooltip::command_tooltip_bottom_px() + 4.0
-}
 
-/// Spawn the (hidden) stance chip once.
-pub(crate) fn spawn_attack_stance_chip(mut commands: Commands) {
-    commands
+/// Spawn the (hidden) stance chip at the end of the selected unit's header line. It never
+/// makes that line higher.
+pub(crate) fn spawn_attack_stance_chip(header: &mut ChildBuilder) {
+    header
         .spawn((
             Button,
             AttackStanceChip,
             Node {
-                position_type: PositionType::Absolute,
-                right: Val::Px(6.0),
-                bottom: Val::Px(stance_chip_bottom_px()),
-                padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
+                padding: UiRect::axes(Val::Px(6.0), Val::Px(0.0)),
                 border: UiRect::all(Val::Px(1.0)),
+                flex_shrink: 0.0,
                 display: Display::None,
                 ..default()
             },
             BackgroundColor(STANCE_CHIP_BG),
             BorderColor(Color::srgba(0.78, 0.66, 0.36, 0.9)),
-            ZIndex(30),
         ))
-        .with_children(|chip| {
-            chip.spawn((
-                Text::new(""),
-                TextFont { font_size: 13.0, ..default() },
-                TextColor(Color::srgb(0.95, 0.86, 0.55)),
-                AttackStanceChipText,
-                PickingBehavior::IGNORE,
-            ));
-        });
+        .with_child((
+            Text::new(""),
+            TextFont { font_size: 11.0, ..default() },
+            TextLayout::new_with_no_wrap(),
+            TextColor(Color::srgb(0.95, 0.86, 0.55)),
+            AttackStanceChipText,
+            PickingBehavior::IGNORE,
+        ));
 }
 
 /// Show the selection's stance on the chip and cycle it on click. Runs after the command
@@ -272,6 +306,81 @@ pub(crate) mod tests {
         assert_eq!(o.attack_stance, AttackStance::StandGround);
         o.toggle(row);
         assert_eq!(o.attack_stance, AttackStance::Classic);
+    }
+
+    /// A squad follows its own stance, else its kind's default, else the player's, and the
+    /// chip says which; a right click goes back to the kind's.
+    #[test]
+    fn the_chip_names_where_the_stance_comes_from() {
+        let mut w = world();
+        let id = w.spawn_squad(0, SquadRole::LineInfantry).expect("a section");
+        let tank = w.spawn_squad(0, SquadRole::LightTank).expect("a tank");
+        let class = StanceUnitClass::of_squad(&w.squads[&id]);
+        assert_eq!(class, StanceUnitClass::Infantry);
+        w.apply_commands(0, &[SimCommand::SetClassAttackStance { class, stance: Some(AttackStance::StandGround) }]);
+        assert_eq!(stance_chip_text(&w, &[id]).as_deref(), Some("STANCE: Stand ground (class)"));
+        assert_eq!(stance_chip_text(&w, &[tank]).as_deref(), Some("STANCE: Classic (default)"));
+        w.apply_commands(0, &stance_cycle_commands(&w, &[id]));
+        assert_eq!(stance_chip_text(&w, &[id]).as_deref(), Some("STANCE: Classic"));
+        w.apply_commands(0, &stance_reset_commands(&w, &[id]));
+        assert_eq!(stance_chip_text(&w, &[id]).as_deref(), Some("STANCE: Stand ground (class)"));
+    }
+
+    /// Options: each kind of unit steps through `Global default` and the four stances, and
+    /// what is chosen reaches the sim once.
+    #[test]
+    fn class_defaults_from_options_reach_the_sim_once_and_clear_again() {
+        use crate::lobby::{GameOptions, OptionsRow};
+        let row = OptionsRow::ClassAttackStance(StanceUnitClass::Tank);
+        assert!(StanceUnitClass::ALL.iter().all(|c| OptionsRow::ALL.contains(&OptionsRow::ClassAttackStance(*c))));
+        let mut o = GameOptions::default();
+        assert_eq!(o.value_text(row), "Global default");
+        o.nudge(row, -1);
+        assert!(o.class_attack_stances.is_empty(), "the arrows do not wrap");
+        o.nudge(row, 2);
+        assert_eq!(o.value_text(row), "Smart close-in");
+        assert_eq!(o.attack_stance, AttackStance::Classic);
+
+        let mut w = world();
+        let want = o.class_attack_stances.clone();
+        let cmds = class_stance_sync_commands(&w, 0, &want, &None);
+        let tank = |stance| SimCommand::SetClassAttackStance { class: StanceUnitClass::Tank, stance };
+        assert_eq!(cmds, [tank(Some(AttackStance::SmartCloseIn))]);
+        assert!(class_stance_sync_commands(&w, 0, &want, &Some((want.clone(), w.tick))).is_empty(), "not twice");
+        w.apply_commands(0, &cmds);
+        assert_eq!(w.players[0].class_attack_stances, want);
+        assert!(class_stance_sync_commands(&w, 0, &want, &None).is_empty());
+        assert!(class_stance_sync_commands(&w, 9, &want, &None).is_empty(), "no such seat");
+        // Back to the global default, even right after the first was sent.
+        o.nudge(row, -9);
+        assert_eq!(o.value_text(row), "Global default");
+        let sent = Some((want, w.tick));
+        assert_eq!(class_stance_sync_commands(&w, 0, &o.class_attack_stances, &sent), [tank(None)]);
+        // A click cycles all five.
+        for _ in 0..5 {
+            o.toggle(row);
+        }
+        assert_eq!(o, GameOptions::default());
+    }
+
+    /// The defaults go out in a match, not in the lobby.
+    #[test]
+    fn a_match_start_sends_the_class_defaults() {
+        let mut app = App::new();
+        let mut options = crate::lobby::GameOptions::default();
+        options.class_attack_stances.insert(StanceUnitClass::Infantry, AttackStance::NoFowChase);
+        let mut lobby = crate::lobby::LobbyState::new(Vec::new(), "maps/test.sgb", true);
+        lobby.open = true;
+        app.insert_resource(options.clone())
+            .insert_resource(lobby)
+            .insert_resource(crate::gui::m31_lane_c_hud_tests::sim_resource(world()))
+            .add_systems(Update, sync_attack_stance_option);
+        let sent = |app: &App| app.world().resource::<SimResource>().world.players[0].class_attack_stances.clone();
+        app.update();
+        assert!(sent(&app).is_empty());
+        app.world_mut().resource_mut::<crate::lobby::LobbyState>().open = false;
+        app.update();
+        assert_eq!(sent(&app), options.class_attack_stances);
     }
 
     /// BUG-414: the default stance is sent once when Options and the sim differ.

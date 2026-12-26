@@ -378,6 +378,13 @@ pub fn at_gun_must_lift_trails_to_pivot(sq: &Squad, yaw_delta: f32) -> bool {
         && yaw_delta.abs() > AT_GUN_CARRIAGE_EPS_RAD
 }
 
+/// A gun on a carriage (an anti-tank gun, the leIG 18, the pack howitzer) that stands where it
+/// was sent. Its spades hold it: nobody shoves it along, and it turns before it goes down.
+pub fn gun_is_planted(sq: &Squad) -> bool {
+    crate::behavioral_parity::rolls_on_carriage(sq)
+        && crate::combat::team_weapon_pack_up::team_weapon_is_stationary(sq)
+}
+
 /// While the trails come up the barrel swings back over them at its traverse rate.
 pub fn center_at_gun_barrel(sq: &mut Squad) {
     if sq.role != SquadRole::AtGun {

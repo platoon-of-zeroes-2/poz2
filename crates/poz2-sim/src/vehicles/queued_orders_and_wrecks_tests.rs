@@ -386,6 +386,11 @@ fn wreck_crush_classes_follow_the_retail_hulls() {
         crushed && !has_wreck(&w, 9002),
         "the Tiger crushes the IS-2 hull"
     );
+    let words: Vec<&str> = w.tickers.iter().map(|t| t.text.as_str()).collect();
+    assert!(
+        !words.iter().any(|t| t.contains("CRUSHED")),
+        "it is heard and seen, not read: {words:?}"
+    );
 
     // A light scout car is held outside a Sherman hull.
     let mut w = world(Faction::Soviet, Faction::Wehrmacht);

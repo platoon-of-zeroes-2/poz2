@@ -98,8 +98,12 @@ fn hull_give(hp: f32) -> f32 {
 /// A bazooka, Panzerschreck, PIAT or Panzerfaust round: no cannon to the sim, but it rocks
 /// a hull all the same.
 fn hollow_charge(shot: &ShotEvent) -> bool {
-    let stem = shot.weapon_stem.as_str();
-    !shot.is_cannon && ["schreck", "bazooka", "piat", "panzerfaust"].iter().any(|k| stem.contains(k))
+    crate::handheld_at::launcher_round(shot).is_some()
+}
+
+/// How hard an infantry snare rocks `struck` (a snare is no shot to the sim).
+pub(crate) fn snare_kick(struck: &poz2_sim::Squad) -> f32 {
+    HIT_KICK * 0.8 * hull_give(struck.hp_per_model)
 }
 
 /// One blow on a hull.
@@ -132,14 +136,18 @@ pub(crate) fn hull_blow(world: &SimWorld, shot: &ShotEvent, viewer: Option<u8>) 
         .min_by(|a, b| a.1.total_cmp(&b.1))?
         .0;
     let share = if shot.penetrated { 1.0 } else { DEFLECTED_SHARE };
-    let towed = crate::at_gun_muzzle(world, shot).is_some();
+    let towed = crate::at_gun_muzzle(world, shot, None).is_some();
     Some(HullBlow {
         squad: struck.id,
         dir: (to - from).normalize_or_zero(),
         speed: HIT_KICK * share * round_weight(world, shot) * hull_give(struck.hp_per_model),
         penetrated: shot.penetrated,
-        // An anti-tank gun's round is drawn flying; the blow lands with it.
-        after: if towed { crate::at_gun::at_round_flight_secs(from.distance(to)) } else { 0.0 },
+        // A round that is drawn flying lands its blow when it gets there.
+        after: match crate::handheld_at::launcher_round(shot) {
+            Some(round) => round.flight_secs(from.distance(to)),
+            None if towed => crate::at_gun::at_round_flight_secs(from.distance(to)),
+            None => 0.0,
+        },
         seen: crate::shot_fx_seen(world, viewer, shot),
     })
 }

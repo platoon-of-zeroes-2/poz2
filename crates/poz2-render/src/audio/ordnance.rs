@@ -524,6 +524,9 @@ pub(super) struct OrdnanceEar {
     /// Seconds into each one it was last looked at, and at which its plane is next heard
     /// coming round or its next flare opens.
     recon_due: HashMap<ReconKey, (f32, f32)>,
+    /// Active sim-flown recon aircraft (`SimWorld::recon_flight`): next audio clock at which
+    /// each plane's engine pass-by is heard.
+    recon_flights: HashMap<u32, f32>,
 }
 
 /// A smoke or flare shell of a kit barrage on its way.
@@ -565,6 +568,12 @@ impl OrdnanceEar {
         self.recon.update(world);
         self.recon_due =
             self.recon.calls().iter().map(|c| (c.key, (c.elapsed(), c.elapsed() + recon_gap_secs(c.kind)))).collect();
+        self.recon_flights = world
+            .active_aircraft
+            .iter()
+            .filter(|a| world.recon_flight(a.id).is_some())
+            .map(|a| (a.id, clock + PATROL_PASS_SECS))
+            .collect();
     }
 
     /// Whether another burst may start now.
@@ -1356,6 +1365,43 @@ fn voice_recon(commands: &mut Commands, director: &mut AudioDirector, bank: &Aud
     }
     director.ordnance.recon = recon;
     director.ordnance.recon_due = due;
+
+    // Sim-flown recon planes (`SimWorld::recon_flight` on `SimWorld::active_aircraft`):
+    // play their army's fighter flyby as they pass over, and once per lap while loitering.
+    let clock = director.clock;
+    let mut flights = std::mem::take(&mut director.ordnance.recon_flights);
+    flights.retain(|id, _| world.active_aircraft.iter().any(|a| a.id == *id) && world.recon_flight(*id).is_some());
+    for a in &world.active_aircraft {
+        let Some(flight) = world.recon_flight(a.id) else {
+            continue;
+        };
+        let next = flights.entry(a.id).or_insert_with(|| {
+            if a.flown_m <= poz2_sim::SMOKE_PLANE_LEAD_IN_M + 10.0 {
+                clock + (COMES_SECS - PASS_PEAK_SECS).max(0.0)
+            } else {
+                clock
+            }
+        });
+        if clock + 1.0e-3 < *next {
+            continue;
+        }
+        // Once a loitering plane finishes its laps and heads out, let it leave quietly.
+        if flight.orbit.is_some_and(|o| o.left <= 0.0 && a.flown_m > o.joins_at_m + 1.0) {
+            *next = f32::INFINITY;
+            continue;
+        }
+        *next = if flight.orbit.is_some() { clock + PATROL_PASS_SECS } else { f32::INFINITY };
+        if director.scape.gate(ScapeGate::Flyby, clock) {
+            let faction = world
+                .players
+                .get(a.owner as usize)
+                .map_or(Faction::Soviet, |p| p.faction);
+            let kind = plane_of(crate::recon_planes::recon_plane_of(faction).kind);
+            let (x, z) = flight.orbit.map_or((a.x, a.z), |o| (o.x, o.z));
+            play_scape_cue(commands, director, bank, ear, ScapeCue::Flyby { kind, x, z });
+        }
+    }
+    director.ordnance.recon_flights = flights;
 }
 
 /// Seconds between two passes of plane `k` of patrol `l`: some [`PATROL_PASS_SECS`], so that

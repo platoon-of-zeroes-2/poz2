@@ -121,6 +121,25 @@ pub enum SoldierClipId {
     MortarLoaderOperate,
     /// Mortar loader dropping a round (`mortar.rga` `aim/fire/fire01_loader`).
     MortarLoaderFire,
+    /// Gunner of a tall tripod MG taking it down (`sync/tear_down_mg42_tri`): he gets up from
+    /// his knee and stoops over it, both hands on the gun ([`crate::tripod_packing`]).
+    MgTripodTearDown,
+    /// Mortar gunner and loader on their knees, taking the tube off its plate
+    /// (`mortar.rga` `sync/teardown_granatwerfer34_*`). The first folds the legs of a machine
+    /// gun just so, from the same side.
+    MortarTearDown,
+    MortarLoaderTearDown,
+    /// How a man holds a folded gun across his chest on the march
+    /// (`heavy_machine_guns.rga` `mobile/stand/fast/poses/weapon_pose_01`): one pose of his back
+    /// and arms, laid over his walk or run.
+    CarryGun,
+    /// The two men at the trails of an anti-tank gun on the move, left and right
+    /// (`antitank_guns.rga` `unhitch/positioning/motion/forward2`), and of a light gun
+    /// (`le_ig_18_inf_support_gun.rga` `crew/run_tense`).
+    HaulLeft,
+    HaulRight,
+    HaulLightLeft,
+    HaulLightRight,
     /// M85: a paratrooper on his lines, alive and shot, his three landings and the one he does
     /// not get up from. The clips move his canopy with him (`air_drops::CLIPS`).
     ParaHang,
@@ -172,6 +191,13 @@ impl SoldierClipId {
             SoldierClipId::MortarCrewOperate => Some(SoldierClipId::CrewOperate),
             SoldierClipId::MortarLoaderFire => Some(SoldierClipId::MortarLoaderOperate),
             SoldierClipId::MortarLoaderOperate => Some(SoldierClipId::CrewLoaderOperate),
+            SoldierClipId::MgTripodTearDown => Some(SoldierClipId::MgTripodOperate),
+            SoldierClipId::MortarTearDown => Some(SoldierClipId::MortarCrewOperate),
+            SoldierClipId::MortarLoaderTearDown => Some(SoldierClipId::MortarLoaderOperate),
+            SoldierClipId::HaulLeft
+            | SoldierClipId::HaulRight
+            | SoldierClipId::HaulLightLeft
+            | SoldierClipId::HaulLightRight => Some(SoldierClipId::Walk),
             // No retail vault: the crouch run, lifted over the wall by `vault_hurdle_pose`.
             SoldierClipId::Vault => Some(SoldierClipId::CrouchRun),
             _ => None,
@@ -198,7 +224,19 @@ impl SoldierClipId {
                 | SoldierClipId::RepairWeld
                 | SoldierClipId::Build
         ) || self.is_crew()
+            || self.is_haul()
             || self.is_jump()
+    }
+
+    /// He pushes a gun along by its trail.
+    pub fn is_haul(self) -> bool {
+        matches!(
+            self,
+            SoldierClipId::HaulLeft
+                | SoldierClipId::HaulRight
+                | SoldierClipId::HaulLightLeft
+                | SoldierClipId::HaulLightRight
+        )
     }
 
     /// M85: he is on the lines of his canopy, or landing with it.
@@ -230,6 +268,9 @@ impl SoldierClipId {
                 | SoldierClipId::MortarCrewFire
                 | SoldierClipId::MortarLoaderOperate
                 | SoldierClipId::MortarLoaderFire
+                | SoldierClipId::MgTripodTearDown
+                | SoldierClipId::MortarTearDown
+                | SoldierClipId::MortarLoaderTearDown
         )
     }
 
@@ -289,9 +330,9 @@ const AT_GUN_RGA: &str = "data/art/armies/common/vehicles/antitank_guns/antitank
 const HMG_RGA: &str = "data/art/armies/common/weapons/hmg_platforms/hmg_platforms.rga";
 /// BUG-296: the rig `mg42_heavy_tripod.abp`, `mg34_heavy_tripod.abp` and `vickers_hmg.abp`
 /// name as their animator (the Maxim's and DShK's `.abp` name `hmg_platforms` instead).
-const TRIPOD_HMG_RGA: &str = "data/art/armies/common/weapons/heavy_machine_guns/heavy_machine_guns.rga";
+pub(crate) const TRIPOD_HMG_RGA: &str = "data/art/armies/common/weapons/heavy_machine_guns/heavy_machine_guns.rga";
 /// The tripod gunner's pelvis hangs from `hmg_root_bone`, a Z-up bone at the gun's origin.
-const TRIPOD_HMG_ROOT: (&str, &str) =
+pub(crate) const TRIPOD_HMG_ROOT: (&str, &str) =
     ("data/art/armies/common/weapons/heavy_machine_guns/heavy_machine_guns.rgm", "hmg_root_bone");
 /// `hmg_root_bone`'s rest rotation (Z up to Y up), used only when that model cannot be read.
 const TRIPOD_HMG_ROOT_REST: [f32; 4] = [-std::f32::consts::FRAC_1_SQRT_2, 0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2];
@@ -301,6 +342,9 @@ const PANZERFAUST_RGA: &str = "data/art/armies/german/weapons/panzerfaust_100/pa
 const MORTAR_ORIENT: (&str, &str) = ("data/art/armies/common/weapons/mortar/mortar.rgm", "mortar_orient");
 /// `mortar_orient`'s rest rotation in `mortar.rgm`, used only when that model cannot be read.
 const MORTAR_ORIENT_REST: [f32; 4] = [0.5, -0.5, -0.5, -0.5];
+
+const LE_IG18_RGA: &str =
+    "data/art/armies/west_german/weapons/le_ig_18_inf_support_gun/le_ig_18_inf_support_gun.rga";
 
 /// Rest rotation of a crew rig's parent bone when its model cannot be read.
 fn crew_parent_rest(bone: &str) -> [f32; 4] {
@@ -323,7 +367,7 @@ const fn crew(
 
 /// Every milestone-32 combat clip, by its exact retail `.rga` path and clip name (read from
 /// the live Steam `Art*.sga` archives, never guessed).
-pub const RETAIL_ACTION_CLIPS: [RetailActionClip; 24] = [
+pub const RETAIL_ACTION_CLIPS: [RetailActionClip; 31] = [
     action(SoldierClipId::GrenadeThrow, GRENADE_RGA, "pineapple_grenade_fire"),
     action(SoldierClipId::GrenadeThrowProne, GRENADE_RGA, "grenade_prone"),
     action(SoldierClipId::MolotovThrow, GRENADE_RGA, "molotov_throw_01"),
@@ -348,7 +392,19 @@ pub const RETAIL_ACTION_CLIPS: [RetailActionClip; 24] = [
     crew(SoldierClipId::MortarCrewFire, MORTAR_RGA, "aim/fire/fire01_gunner", "gunner_", Some(MORTAR_ORIENT)),
     crew(SoldierClipId::MortarLoaderOperate, MORTAR_RGA, "armed/ready/tense_idles/hub_a/idle01_loader", "loader_", Some(MORTAR_ORIENT)),
     crew(SoldierClipId::MortarLoaderFire, MORTAR_RGA, "aim/fire/fire01_loader", "loader_", Some(MORTAR_ORIENT)),
+    crew(SoldierClipId::MgTripodTearDown, TRIPOD_HMG_RGA, "sync/tear_down_mg42_tri", "gunner_", Some(TRIPOD_HMG_ROOT)),
+    crew(SoldierClipId::MortarTearDown, MORTAR_RGA, "sync/teardown_granatwerfer34_gunner", "gunner_", Some(MORTAR_ORIENT)),
+    crew(SoldierClipId::MortarLoaderTearDown, MORTAR_RGA, "sync/teardown_granatwerfer34_loader", "loader_", Some(MORTAR_ORIENT)),
+    crew(SoldierClipId::HaulLeft, AT_GUN_RGA, "unhitch/positioning/motion/forward2", "gunner_", None),
+    crew(SoldierClipId::HaulRight, AT_GUN_RGA, "unhitch/positioning/motion/forward2", "loader_", None),
+    crew(SoldierClipId::HaulLightLeft, LE_IG18_RGA, "crew/run_tense", "ig18_gunner_", None),
+    crew(SoldierClipId::HaulLightRight, LE_IG18_RGA, "crew/run_tense", "ig18_loader_", None),
 ];
+
+/// [`SoldierClipId::CarryGun`], of the back, the neck and the arms alone.
+const CARRY_POSE: RetailActionClip = action(SoldierClipId::CarryGun, TRIPOD_HMG_RGA, CARRY_POSE_CLIP);
+/// It poses the folded gun's joints too.
+pub(crate) const CARRY_POSE_CLIP: &str = "mobile/stand/fast/poses/weapon_pose_01";
 
 fn is_crew_pelvis(key: &str) -> bool {
     key == "metarig_pelvis"
@@ -410,9 +466,10 @@ fn rgm_bone_rest_rotation(vfs: &Vfs, rgm: &str, bone: &str) -> Option<Quat> {
         .map(|b| Quat::from_array(b.local_rot).normalize())
 }
 
-/// Load every [`RETAIL_ACTION_CLIPS`] entry the archives hold into `clips`.
+/// Load every [`RETAIL_ACTION_CLIPS`] entry the archives hold into `clips`, and [`CARRY_POSE`].
 fn load_action_clips(vfs: &Vfs, clips: &mut HashMap<SoldierClipId, RgaClip>) {
-    let mut by_rga: Vec<&str> = RETAIL_ACTION_CLIPS.iter().map(|c| c.rga).collect();
+    let all = || RETAIL_ACTION_CLIPS.iter().chain([&CARRY_POSE]);
+    let mut by_rga: Vec<&str> = all().map(|c| c.rga).collect();
     by_rga.sort_unstable();
     by_rga.dedup();
     let mut parents: HashMap<(&str, &str), Quat> = HashMap::new();
@@ -420,15 +477,14 @@ fn load_action_clips(vfs: &Vfs, clips: &mut HashMap<SoldierClipId, RgaClip>) {
         let Ok(bytes) = vfs.read(rga) else {
             continue;
         };
-        let wanted: Vec<&str> = RETAIL_ACTION_CLIPS
-            .iter()
+        let wanted: Vec<&str> = all()
             .filter(|c| c.rga == rga)
             .map(|c| c.clip)
             .collect();
         let Ok(parsed) = RgaArchive::parse_filtered(&bytes, &wanted) else {
             continue;
         };
-        for entry in RETAIL_ACTION_CLIPS.iter().filter(|c| c.rga == rga) {
+        for entry in all().filter(|c| c.rga == rga) {
             let Some(raw) = parsed.get(&poz2_art::rga::normalize_clip_name(entry.clip)) else {
                 continue;
             };
@@ -637,6 +693,25 @@ impl SoldierAnimBank {
     }
 }
 
+/// The bone a man bends at.
+const LOWER_BACK: &str = "metarig_spine1";
+
+/// Where joint `name` of a drawn soldier is from the root of his body.
+pub(crate) fn joint_in_body<'a>(
+    skel: &crate::units::UnitSkeleton,
+    joints: &[Entity],
+    place: impl Fn(Entity) -> Option<&'a Transform>,
+    name: &str,
+) -> Option<Transform> {
+    let mut bone = skel.bone_keys.iter().position(|k| k == name)?;
+    let mut at = *place(*joints.get(bone)?)?;
+    while let Ok(parent) = usize::try_from(skel.bones[bone].parent) {
+        at = *place(*joints.get(parent)?)? * at;
+        bone = parent;
+    }
+    Some(at)
+}
+
 /// Marker on spawned skeletal joint entities so their `Transform` queries stay disjoint.
 #[derive(Component)]
 pub struct SkeletonJoint;
@@ -695,6 +770,32 @@ impl SoldierSkeletonRoot {
         true
     }
 
+    /// Start `clip` for a wind-up that began `elapsed` seconds ago, all of it `secs` long.
+    pub fn start_windup(&mut self, clip: SoldierClipId, secs: f32, elapsed: f32) -> bool {
+        if self.grenade_timer > 0.0 {
+            return false;
+        }
+        let secs = secs.clamp(0.6, MAX_WINDUP_CLIP_SECS);
+        self.grenade_clip = clip;
+        self.grenade_timer = (secs - elapsed).clamp(0.05, secs);
+        self.grenade_total = secs;
+        self.since_throw = 0.0;
+        true
+    }
+
+    /// The squad's wind-up is over, by a shot or because it was called off: a man who has not
+    /// fired by now, or who has been ordered on, leaves the rest of his clip.
+    pub fn end_windup(&mut self, moving: bool) {
+        let shot = match self.grenade_clip {
+            SoldierClipId::PanzerfaustFire => PANZERFAUST_SHOT_U,
+            SoldierClipId::RifleGrenadeFire => RIFLE_GRENADE_SHOT_U,
+            _ => return,
+        };
+        if moving || one_shot_u(self.grenade_timer, self.grenade_total) < shot - 0.12 {
+            self.grenade_timer = 0.0;
+        }
+    }
+
     /// Start a reload lasting `secs`, unless one is already playing.
     pub fn start_reload(&mut self, secs: f32) -> bool {
         if self.reload_timer > 0.0 {
@@ -723,6 +824,8 @@ impl SoldierSkeletonRoot {
 
 /// A throw clip plays once over at most this long, however long its retail clip runs.
 pub const MAX_THROW_SECS: f32 = 2.4;
+/// The same for a clip that waits on a wind-up of the sim's.
+pub const MAX_WINDUP_CLIP_SECS: f32 = 6.0;
 /// A reload plays at most this long (a longer weapon cooldown holds the last frame's aim).
 pub const MAX_RELOAD_SECS: f32 = 3.2;
 /// A crew reaction after an AT-gun or mortar shot plays at most this long.
@@ -753,24 +856,39 @@ pub fn throw_clip_for(payload: poz2_sim::GrenadePayload) -> Option<SoldierClipId
 /// through after the grenade leaves the hand.
 pub const WINDUP_FOLLOW_THROUGH_SECS: f32 = 0.35;
 
+/// How far through retail's `panzerfaust_100/kneel/fire` the round leaves the tube: raised and
+/// brought to bear before it, thrown away empty after.
+pub const PANZERFAUST_SHOT_U: f32 = 0.465;
+/// How far through the rifle-grenade clip the rifle kicks.
+pub const RIFLE_GRENADE_SHOT_U: f32 = 0.45;
+/// How far through the throw clip the grenade leaves the hand.
+pub const THROW_RELEASE_U: f32 = 0.55;
+
 /// BUG-244 (M66b): what the thrower plays over a throw wind-up
-/// (`Squad::active_throw_windup`), as `(clip, seconds)`. A grenade or Molotov plays its
-/// throw clip stretched over the wind-up, so the release in the clip lands when the sim
-/// launches it; a rifle grenade raises the rifle and fires; a Panzerfaust, RPG or AT
-/// grenade kneels and holds its aim for the whole wind-up (retail `panzerfaust_atw_mp`
-/// 1.655 s), then fires.
+/// (`Squad::active_throw_windup`), as `(clip, seconds)`: `snare` is the anti-tank weapon he
+/// winds up, `payload` the grenade. A clip that fires something is timed so that its own shot
+/// falls on the end of the wind-up, when the sim lets the round fly; a grenade or Molotov
+/// plays its throw stretched over the wind-up and follows through.
 pub fn windup_clip(
     windup: &poz2_sim::abilities::at_snares::ThrowWindup,
     payload: Option<poz2_sim::GrenadePayload>,
+    snare: Option<crate::handheld_at::AtRound>,
 ) -> (SoldierClipId, f32) {
+    use crate::handheld_at::AtRound;
     use poz2_sim::abilities::at_snares::ThrowWindupKind as K;
     let left = windup.total_secs.unwrap_or(windup.remaining_secs).max(windup.remaining_secs);
-    let clip = match windup.kind {
-        K::AtSnare => SoldierClipId::PanzerfaustFire,
-        K::RifleGrenade => SoldierClipId::RifleGrenadeFire,
-        K::Grenade => payload.and_then(throw_clip_for).unwrap_or(SoldierClipId::GrenadeThrow),
-    };
-    (clip, left + WINDUP_FOLLOW_THROUGH_SECS)
+    match windup.kind {
+        K::AtSnare => match snare {
+            Some(AtRound::HandGrenade) => (SoldierClipId::GrenadeThrow, left / THROW_RELEASE_U),
+            Some(AtRound::RifleGrenade) => (SoldierClipId::RifleGrenadeFire, left / RIFLE_GRENADE_SHOT_U),
+            _ => (SoldierClipId::PanzerfaustFire, left / PANZERFAUST_SHOT_U),
+        },
+        K::RifleGrenade => (SoldierClipId::RifleGrenadeFire, left / RIFLE_GRENADE_SHOT_U),
+        K::Grenade => {
+            let clip = payload.and_then(throw_clip_for).unwrap_or(SoldierClipId::GrenadeThrow);
+            (clip, left + WINDUP_FOLLOW_THROUGH_SECS)
+        }
+    }
 }
 
 /// The soldier who throws a squad's grenade or fires its snare: its lowest living one.
@@ -840,15 +958,16 @@ pub fn hmg_gunner_station(sq: &poz2_sim::Squad) -> Option<Vec2> {
 /// his seat behind it for the rest of the setup.
 pub const HMG_PLANTED_PROGRESS: f32 = 0.5;
 
-/// BUG-296: whether a machine gun stands on its mount: set up, or far enough into its setup.
-/// False while it is torn down, walked or still being unfolded.
+/// BUG-296: whether a machine gun is at its mount, its crew at their places round it: set up,
+/// far enough into its setup, or being taken down, which begins on the mount. False while it is
+/// walked or still being unfolded.
 pub fn hmg_planted(sq: &poz2_sim::Squad) -> bool {
     use crate::team_weapon_phase::TeamWeaponPhase as P;
     sq.role == poz2_sim::SquadRole::MachineGun
         && match crate::team_weapon_phase::team_weapon_phase(sq) {
-            P::SetUp => true,
+            P::SetUp | P::TearingDown => true,
             P::SettingUp => sq.setup_progress >= HMG_PLANTED_PROGRESS,
-            P::TearingDown | P::Mobile => false,
+            P::Mobile => false,
         }
 }
 
@@ -861,7 +980,7 @@ pub fn crew_sidearm_engaged(sq: &poz2_sim::Squad, slot: usize) -> bool {
         && slot as u32 >= poz2_sim::combat::team_weapon_crews::team_weapon_gun_servers(sq.role)
 }
 
-/// The team weapon and seat of `slot` in `sq`, while the gun is set up.
+/// The team weapon and seat of `slot` in `sq`, while the gun is set up or being taken down.
 ///
 /// A machine gun's crew take their seats only once the gun is down on its mount: a gunner
 /// carrying or setting up the gun stays on his feet, never prone beside a gun in his arms.
@@ -915,8 +1034,33 @@ pub fn crew_clip(weapon: CrewWeapon, seat: CrewSeat, firing: bool) -> SoldierCli
     }
 }
 
+/// What the man in a seat plays while his gun is taken down. The gunner of a low machine gun
+/// has no teardown of his own in retail: he works on it with both hands, stooped.
+pub fn pack_clip(weapon: CrewWeapon, seat: CrewSeat) -> SoldierClipId {
+    use SoldierClipId as C;
+    match (weapon, seat) {
+        (CrewWeapon::TripodMachineGun, CrewSeat::Gunner) => C::MgTripodTearDown,
+        (CrewWeapon::MachineGun, CrewSeat::Gunner) => C::BuildKneel,
+        (CrewWeapon::MachineGun | CrewWeapon::TripodMachineGun, CrewSeat::Loader) => C::MortarTearDown,
+        (CrewWeapon::Mortar, CrewSeat::Gunner) => C::MortarTearDown,
+        (CrewWeapon::Mortar, CrewSeat::Loader) => C::MortarLoaderTearDown,
+        (CrewWeapon::AtGun, _) => crew_clip(weapon, seat, false),
+    }
+}
+
+/// How far into a [`pack_clip`] a man is when his crew is `u` of the way through. Retail's go on
+/// to him on his feet with the gun in his arms, turning it round on the way; he is bent over it
+/// here until it is down.
+fn pack_clip_u(clip: SoldierClipId, u: f32) -> Option<f32> {
+    match clip {
+        SoldierClipId::MgTripodTearDown => Some(0.10 * (u / 0.4).min(1.0) + 0.05 * ((u - 0.4) / 0.6).max(0.0)),
+        SoldierClipId::MortarTearDown | SoldierClipId::MortarLoaderTearDown => Some(0.68 * u),
+        _ => None,
+    }
+}
+
 /// What a living soldier is doing beyond his stance this frame.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct SoldierActions {
     /// An ordered vault (`SimCommand::VaultCover`) is under way.
     pub vaulting: bool,
@@ -933,6 +1077,10 @@ pub struct SoldierActions {
     pub crew: Option<(CrewWeapon, CrewSeat)>,
     /// The crew's gun just fired.
     pub crew_firing: bool,
+    /// The crew is this far through taking its gun down (0 to 1).
+    pub packing: Option<f32>,
+    /// He pushes a gun on its wheels: the clip of it.
+    pub hauling: Option<SoldierClipId>,
     /// M85: under his canopy, or landing: the clip of it.
     pub jumping: Option<SoldierClipId>,
 }
@@ -988,6 +1136,9 @@ pub fn select_action_clip(
     if (soldier_is_prone(state) && !crew_holds) || (crawling && moving) {
         return soldier_stance_clip(state, crawling, moving, sprinting, in_cover, aiming);
     }
+    if let Some(haul) = act.hauling {
+        return haul;
+    }
     if !moving {
         match act.work {
             Some(SoldierWork::Build) => return SoldierClipId::BuildKneel,
@@ -995,6 +1146,9 @@ pub fn select_action_clip(
             None => {}
         }
         if let Some((weapon, seat)) = act.crew {
+            if act.packing.is_some() {
+                return pack_clip(weapon, seat);
+            }
             return crew_clip(weapon, seat, act.crew_firing);
         }
         if act.reloading {
@@ -1627,13 +1781,16 @@ fn apply_death_pose(
 
 /// Whether a team weapon's crew is standing at a set-up gun (`MachineGun`, `AtGun`,
 /// `Mortar` with no move order and next to no speed): its crew must not play a run
-/// cycle, however the sim nudges the squad while the gun traverses.
+/// cycle, however the sim nudges the squad while the gun traverses. Nor may a crew that is
+/// ordered away but has its gun to take down first.
 pub fn team_weapon_crew_settled(sq: &poz2_sim::Squad) -> bool {
-    (sq.role.is_team_weapon() || sq.weapon.is_mortar)
-        && sq.target_pos.is_none()
+    use crate::team_weapon_phase::{TeamWeaponPhase, team_weapon_phase};
+    let stays = sq.target_pos.is_none()
         && sq.waypoints.is_empty()
         && !sq.retreating
-        && (sq.cur_speed < 0.15 || sq.is_deployed())
+        && (sq.cur_speed < 0.15 || sq.is_deployed());
+    (sq.role.is_team_weapon() || sq.weapon.is_mortar)
+        && (stays || team_weapon_phase(sq) == TeamWeaponPhase::TearingDown)
 }
 
 /// Seconds after its last exchange of fire a squad keeps its weapons up (BUG-077).
@@ -1849,12 +2006,20 @@ pub fn animate_soldier_skeletons(
             Some(w) if !root.windup_seen => {
                 root.windup_seen = true;
                 if thrower {
-                    let (clip, secs) = windup_clip(&w, sq.pending_throw.map(|pt| pt.payload));
-                    root.start_throw(clip, secs);
+                    let snare = crate::handheld_at::snare_round(&sim.world, sq);
+                    let (clip, secs) = windup_clip(&w, sq.pending_throw.map(|pt| pt.payload), snare);
+                    let elapsed = w.total_secs.map_or(0.0, |t| (t - w.remaining_secs).max(0.0));
+                    root.start_windup(clip, secs, elapsed);
                 }
             }
             Some(_) => {}
-            None => root.windup_seen = false,
+            None => {
+                let ordered_on = sq.target_pos.is_some() || sq.retreating;
+                if root.windup_seen || ordered_on {
+                    root.end_windup(ordered_on);
+                }
+                root.windup_seen = false;
+            }
         }
         let mut mortar_fired = false;
         for g in &sim.world.grenades {
@@ -1997,6 +2162,10 @@ pub fn animate_soldier_skeletons(
             firing: root.fire_timer > 0.0 || root.aim_timer > 1.6,
             crew,
             crew_firing,
+            packing: crew.and_then(|_| {
+                crate::team_weapon_phase::pack_progress(sq, interp.map_or(1.0, |i| i.alpha))
+            }),
+            hauling: crate::team_weapon_rig::haul_clip(sq, root.slot_index),
             jumping: jump.map(|(id, _)| id),
         };
 
@@ -2041,6 +2210,9 @@ pub fn animate_soldier_skeletons(
             | SoldierClipId::MortarLoaderFire => {
                 Some(one_shot_u(root.crew_fire_timer, root.crew_fire_total))
             }
+            SoldierClipId::MgTripodTearDown
+            | SoldierClipId::MortarTearDown
+            | SoldierClipId::MortarLoaderTearDown => actions.packing.and_then(|u| pack_clip_u(want_id, u)),
             _ => None,
         });
         let rate = if moving && dirt {
@@ -2098,7 +2270,13 @@ pub fn animate_soldier_skeletons(
         // slow step on a quiet march.
         let at_the_ready =
             sprinting || matches!(base_id, SoldierClipId::Walk | SoldierClipId::Run | SoldierClipId::Sprint);
-        let loco_rifle_overlay = if (moving || base_id == SoldierClipId::Vault)
+        // The gunner of a folded gun has it in both arms, his own rifle on his back.
+        let carries = (crate::team_weapon_rig::in_arms(sq, root.slot_index) && !action_base && !base_id.is_prone())
+            .then(|| anim_bank.clips.get(&SoldierClipId::CarryGun))
+            .flatten();
+        let loco_rifle_overlay = if let Some(clip) = carries {
+            Some((SoldierClipId::CarryGun, clip, 0.0))
+        } else if (moving || base_id == SoldierClipId::Vault)
             && !action_base
             && change.is_none()
             && (unarmed_base || reloading_on_the_move)
@@ -2126,8 +2304,8 @@ pub fn animate_soldier_skeletons(
             None
         };
         // Grenades, engineer work and crew drills need both hands: the rifle rides the back.
-        let sling_rifle = action_base
-            && !matches!(base_id, SoldierClipId::FlameIdle | SoldierClipId::FlameFire);
+        let sling_rifle = carries.is_some()
+            || (action_base && !matches!(base_id, SoldierClipId::FlameIdle | SoldierClipId::FlameFire));
 
         // Optional upper-body rifle firing recoil overlay layered cleanly on top of stance!
         let overlay = if root.fire_timer > 0.0 && !moving && !action_base && change.is_none() {
@@ -2168,8 +2346,10 @@ pub fn animate_soldier_skeletons(
                     target_pos = Vec3::from_array(t);
                 }
             }
-            if let Some((_, carry_clip, u_carry)) = loco_rifle_overlay {
+            if let Some((_, carry_clip, u_carry)) = loco_rifle_overlay.filter(|_| carries.is_none() || bkey != "rifle_bone") {
+                let back = carries.is_some() && (bkey.starts_with("metarig_spine") || bkey.starts_with("metarig_neck"));
                 if (bkey == "rifle_bone"
+                    || back
                     || bkey.starts_with("metarig_larm")
                     || bkey.starts_with("metarig_rarm"))
                     && let Some(chan) = carry_clip.channels.get(bkey) {
@@ -2179,7 +2359,15 @@ pub fn animate_soldier_skeletons(
                             target_pos = Vec3::from_array(t);
                         }
                     }
-            } else if bkey == "rifle_bone" && !base_clip.channels.contains_key("rifle_bone") {
+                if carries.is_some() && bkey == LOWER_BACK {
+                    // Bent under the load, about his hips and not about his bent back.
+                    let hips = skel.bone_keys.iter().position(|k| k == "metarig_pelvis");
+                    let hips = hips.and_then(|h| base_clip.channels.get(&skel.bone_keys[h])).map(|c| c.sample(u).0);
+                    let hips = hips.map_or(Quat::IDENTITY, |q| Quat::from_array(q).normalize());
+                    let bent = Quat::from_rotation_x(crate::team_weapon_rig::CARRY_LEAN_RAD);
+                    target_rot = hips.inverse() * bent * hips * target_rot;
+                }
+            } else if bkey == "rifle_bone" && (carries.is_some() || !base_clip.channels.contains_key("rifle_bone")) {
                 if sling_rifle {
                     // Sling rifle cleanly across the soldier's back while throwing, building,
                     // welding or serving the gun.
@@ -2671,9 +2859,11 @@ mod m26_crew_tests {
         sq.setup_progress = 1.0;
         sq.cur_speed = 0.5;
         assert!(team_weapon_crew_settled(sq));
-        // An ordered move packs up and walks.
+        // An ordered move packs up, at the gun, and walks.
         sq.target_pos = Some((30.0, 0.0));
         assert!(!team_weapon_crew_settled(sq));
+        sq.packup_timer_secs = 0.5;
+        assert!(team_weapon_crew_settled(sq));
         // Riflemen are never pinned in place by this rule.
         let rid = world.spawn_squad(0, poz2_sim::SquadRole::LineInfantry).expect("rifles");
         let r = world.squads.get_mut(&rid).unwrap();
@@ -2754,6 +2944,8 @@ mod m32_combat_anim_tests {
             firing: true,
             crew: None,
             crew_firing: false,
+            packing: None,
+            hauling: None,
             jumping: None,
         };
         // Dying beats everything.
@@ -2838,7 +3030,7 @@ mod m32_combat_anim_tests {
         assert_eq!(bank.resolve(SoldierClipId::FlameFire).map(|(g, _)| g), Some(SoldierClipId::StandAim));
         for c in RETAIL_ACTION_CLIPS {
             assert!(c.id.is_action(), "{:?}", c.id);
-            assert_eq!(c.id.is_crew(), c.crew.is_some(), "{:?}", c.id);
+            assert_eq!(c.id.is_crew() || c.id.is_haul(), c.crew.is_some(), "{:?}", c.id);
         }
         let ids: HashSet<SoldierClipId> = RETAIL_ACTION_CLIPS.iter().map(|c| c.id).collect();
         assert_eq!(ids.len(), RETAIL_ACTION_CLIPS.len(), "one retail clip per id");
@@ -3254,6 +3446,10 @@ pub fn loop_ground_m(clip: SoldierClipId) -> Option<f32> {
         SoldierClipId::Run | SoldierClipId::CrouchRun => 8.38,
         SoldierClipId::Sprint => 11.60,
         SoldierClipId::ProneCrawl => 0.77,
+        SoldierClipId::HaulLeft => 2.75,
+        SoldierClipId::HaulRight => 3.09,
+        SoldierClipId::HaulLightLeft => 6.37,
+        SoldierClipId::HaulLightRight => 7.52,
         _ => return None,
     })
 }

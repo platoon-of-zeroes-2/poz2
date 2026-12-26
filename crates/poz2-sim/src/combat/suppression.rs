@@ -207,10 +207,44 @@ pub fn is_mortar_shell(is_mortar: bool, role: crate::SquadRole, name: &str) -> b
 /// BUG-446: retail `squad_retreat_ext` `received_suppression_squad_modifier` (x0.0).
 pub const RETREAT_RECEIVED_SUPPRESSION_MULT: f32 = 0.0;
 
+/// Crewed guns that are not AT guns and that retail never suppresses (`squad_ext`
+/// `can_be_suppressed` false): the infantry support guns, the heavy howitzers, the
+/// 25-pounder, the Land Mattress, the Bofors and the British mortar emplacement. Every HMG
+/// and every squad mortar, the HM-120 included, authors `can_be_suppressed` true.
+const UNSUPPRESSED_GUN_SQUADS: &[&str] = &[
+    "le_ig_18",
+    "leig",
+    "pack_howitzer",
+    "lefh_18",
+    "lefh18",
+    "ml-20",
+    "ml_20",
+    "b-4_203",
+    "b4_203",
+    "25_pdr",
+    "25pdr",
+    "25_pounder",
+    "land_mattress",
+    "bofors",
+    "brit_3_inch_mortar_team",
+];
+
+/// A crewed field gun: a howitzer, infantry gun, rocket battery or emplaced gun whose crew
+/// serves it from behind a carriage or in a pit. The sim files them under
+/// [`SquadRole::Mortar`] (some army lists under [`SquadRole::MachineGun`]), so the squad
+/// blueprint tells them from the mortar and machine gun teams.
+pub fn is_field_gun(sq: &Squad) -> bool {
+    if sq.role.is_vehicle() || sq.role == SquadRole::AtGun {
+        return false;
+    }
+    let squad = sq.retail_squad.to_ascii_lowercase();
+    UNSUPPRESSED_GUN_SQUADS.iter().any(|k| squad.contains(k))
+}
+
 /// BUG-447: a squad retail never suppresses: vehicles (`can_be_suppressed` false on every
-/// vehicle squad) and every AT gun crew.
+/// vehicle squad), every AT gun crew and every field gun crew ([`is_field_gun`]).
 pub fn immune_to_suppression(sq: &Squad) -> bool {
-    sq.role.is_vehicle() || sq.role == SquadRole::AtGun
+    sq.role.is_vehicle() || sq.role == SquadRole::AtGun || is_field_gun(sq)
 }
 
 /// BUG-446/447: multiplier on suppression `sq` receives from its retreat and its kind.
@@ -229,7 +263,9 @@ impl SimWorld {
     /// never sticks.
     pub(crate) fn m79_clear_immune_suppression(&mut self) {
         for sq in self.squads.values_mut() {
-            if sq.role == SquadRole::AtGun && sq.suppression > 0.0 {
+            if immune_to_suppression(sq)
+                && (sq.suppression > 0.0 || sq.suppression_status != SuppressionStatus::Normal)
+            {
                 sq.suppression = 0.0;
                 sq.refresh_suppression_status();
             }

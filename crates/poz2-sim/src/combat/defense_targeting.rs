@@ -205,7 +205,7 @@ impl SimWorld {
             if !ready {
                 continue;
             }
-            let gunner = sq.clone();
+            let mut gunner = sq.clone();
             let w = &gunner.weapon;
             let dist = d2.sqrt();
             let Some(target) = self.defense_target(did) else {
@@ -217,6 +217,14 @@ impl SimWorld {
                 self.m55.defense_attack_cd.insert(sid, cycle);
                 continue;
             }
+            // One soldier of a garrison fires per window that bears on the target.
+            if let Some(p) = self.garrison_fire_ports(&gunner, None) {
+                let ports = p.free_toward(dx, dz, d2, false);
+                if !crate::garrison::garrison_fire_ports::man_ports(&mut gunner, None, ports) {
+                    continue;
+                }
+            }
+            let w = &gunner.weapon;
             // The same volley a squad puts into an enemy structure (`step_combat`).
             let volley = self.structure_volley(&gunner, false, &target, dist);
             self.structure_shot_fired(sid, None, dist);

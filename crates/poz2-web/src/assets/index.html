@@ -11,25 +11,18 @@
 <script src="/app.js" defer></script>
 </head>
 <body>
-<header class="hq">
-  <div class="hq-inner">
-    <div class="brand">
-      <span class="brand-star" aria-hidden="true">&#9733;</span>
-      <div>
-        <h1>POZ2</h1>
-        <p class="brand-sub">Field Reports &middot; Bug Desk</p>
-      </div>
-    </div>
-    <nav class="tabs" role="tablist" aria-label="Sections">
+<!--nav-->
+
+<main>
+  <div class="page-head">
+    <h1>Bug Desk</h1>
+    <div class="tabs" role="tablist" aria-label="Sections">
       <!-- Add a tab: one button with data-tab="name" and one section id="tab-name". -->
       <button class="tab" role="tab" type="button" data-tab="report" aria-selected="true">Report a Bug</button>
       <button class="tab" role="tab" type="button" data-tab="board" aria-selected="false">Recent Reports <span id="badge" class="badge" aria-label="reports">&ndash;</span></button>
-      <a class="tab" id="ladder-link" href="/ladder">Leaderboards</a>
-    </nav>
+    </div>
   </div>
-</header>
 
-<main>
   <section id="tab-report" class="panel" role="tabpanel">
     <div class="plate">
       <h2 class="plate-title"><span>Submit a field report</span></h2>
@@ -166,7 +159,7 @@
   </section>
 </main>
 
-<footer class="foot">POZ2 &middot; a fan-made open engine for Company of Heroes 2 &middot; reports go to the dev team</footer>
+<!--footer-->
 
 <div class="lightbox" id="lightbox" hidden>
   <figure>

@@ -1221,7 +1221,20 @@ fn audit_paths_from_starts_to_points_and_garrison_exits() {
                 Some((x, z))
                     if inf.contains(x, z)
                         && !w.nav.is_blocked_world_for(x, z, NavAgent::Infantry) => {}
-                other => bad.push((b.id, b.x, b.z, other)),
+                other => {
+                    // City 17's outermost blocks of flats back onto closed yards; most of the
+                    // ground round them is out of everybody's reach, and a squad in one
+                    // leaves by `garrison_connected_exit`, not by this last resort.
+                    let open_sides = (0..64)
+                        .filter(|i| {
+                            let (s, c) = (*i as f32 / 64.0 * std::f32::consts::TAU).sin_cos();
+                            (4..14).any(|r| inf.contains(b.x + s * r as f32, b.z + c * r as f32))
+                        })
+                        .count();
+                    if open_sides >= 32 {
+                        bad.push((b.id, b.x, b.z, other));
+                    }
+                }
             }
         }
         assert!(bad.is_empty(), "{query}: garrison exits shut: {bad:?}");

@@ -1,6 +1,6 @@
-//! `poz2-web`: the POZ2 bug-report website.
+//! `poz2-web`: the POZ2 website: the project homepage, the bug desk and the leaderboards.
 //!
-//! An open form (no login) where friends report bugs with screenshots and logs, a public
+//! The bug desk is an open form (no login) where friends report bugs with screenshots and logs, a public
 //! board of recent reports, and CLI subcommands (`list`, `show`, `update`, `delete`) that
 //! agents run over SSH to triage. Reports live on disk, one folder per report:
 //! `<data-dir>/RPT-0001/report.json` plus `attachments/`. The HTTP side has no admin,

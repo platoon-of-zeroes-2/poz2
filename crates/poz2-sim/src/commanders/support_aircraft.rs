@@ -40,8 +40,12 @@ pub enum AircraftMission {
     SmokeRun,
 }
 
-/// A plane flying a commander run along a line. It enters [`SMOKE_PLANE_LEAD_IN_M`] before
-/// `start`, flies through `end` and leaves the same distance past it. While over the map it
+/// Metres before its lead-in a smoke run appears: two seconds out when it is called, so that
+/// nothing falls before the plane is there.
+pub const SMOKE_PLANE_APPROACH_M: f32 = 100.0;
+
+/// A plane flying a commander run along a line. It comes in from [`SMOKE_PLANE_LEAD_IN_M`]
+/// (and its approach) before `start`, flies through `end` and leaves the lead-in past it. While over the map it
 /// lifts the fog in [`SMOKE_PLANE_SIGHT_M`] around itself for its team.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActiveAircraft {
@@ -57,7 +61,7 @@ pub struct ActiveAircraft {
     pub x: f32,
     pub z: f32,
     pub yaw: f32,
-    /// Metres flown since entry.
+    /// Metres flown since the lead-in; negative on the approach to it.
     pub flown_m: f32,
     pub speed_mps: f32,
     pub sight_radius_m: f32,
@@ -88,7 +92,7 @@ impl ActiveAircraft {
         SMOKE_PLANE_LEAD_IN_M + t * len
     }
 
-    fn pos_at(&self, flown: f32) -> (f32, f32) {
+    pub(crate) fn pos_at(&self, flown: f32) -> (f32, f32) {
         let ((ux, uz), _) = self.line();
         let along = flown - SMOKE_PLANE_LEAD_IN_M;
         (self.start_x + ux * along, self.start_z + uz * along)
@@ -202,14 +206,14 @@ impl SimWorld {
             x: 0.0,
             z: 0.0,
             yaw: dx.atan2(dz),
-            flown_m: 0.0,
+            flown_m: -SMOKE_PLANE_APPROACH_M,
             speed_mps: SMOKE_PLANE_SPEED_MPS,
             sight_radius_m: SMOKE_PLANE_SIGHT_M,
             drops_done: 0,
             drops_total: SMOKE_RUN_DROPS,
             name: name.clone(),
         };
-        let (px, pz) = plane.pos_at(0.0);
+        let (px, pz) = plane.pos_at(plane.flown_m);
         plane.x = px;
         plane.z = pz;
         self.active_aircraft.push(plane);
@@ -227,7 +231,13 @@ impl SimWorld {
         let mut smoke: Vec<(f32, f32)> = Vec::new();
         let mut sight: Vec<(TeamId, f32, f32, f32)> = Vec::new();
         for a in &mut self.active_aircraft {
-            a.flown_m += a.speed_mps * SIM_DT;
+            let step = a.speed_mps * SIM_DT;
+            if let Some(flight) = self.m72.recon_flights.get_mut(&a.id) {
+                flight.advance(a, step);
+                sight.push((a.team, a.x, a.z, flight.reveal_radius_m));
+                continue;
+            }
+            a.flown_m += step;
             let (x, z) = a.pos_at(a.flown_m);
             a.x = x;
             a.z = z;
@@ -246,6 +256,10 @@ impl SimWorld {
             ));
         }
         self.active_aircraft.retain(|a| a.flown_m < a.path_len());
+        let flying = &self.active_aircraft;
+        self.m72
+            .recon_flights
+            .retain(|id, _| flying.iter().any(|a| a.id == *id));
         let (hw, hh) = (self.playable_width * 0.5, self.playable_height * 0.5);
         for (team, x, z, r) in sight {
             // Nothing to lift beyond the map edge.

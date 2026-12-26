@@ -1260,6 +1260,9 @@ impl AiM86 {
 #[path = "ai_armor_tests.rs"]
 mod ai_armor_tests;
 #[cfg(test)]
+#[path = "ai_firing_line_tests.rs"]
+mod ai_firing_line_tests;
+#[cfg(test)]
 #[path = "ai_okw_tests.rs"]
 mod ai_okw_tests;
 #[cfg(test)]

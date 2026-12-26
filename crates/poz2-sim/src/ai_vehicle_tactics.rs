@@ -574,7 +574,16 @@ impl TacticalAiController {
                     e.z + (from.1 - e.z) / d * want,
                 );
                 let now = gap(here, (e.x, e.z));
-                if now <= want + 5.0 && now >= want - 7.0 {
+                // A gun that hits half as often on the move is fired from a halt as soon as it
+                // has a good shot, not only at the end of the way.
+                let halts = now >= want - 7.0
+                    && !danger(here.0, here.1)
+                    && self.halts_to_fire(obs, sq.id, e.squad_id, e.role);
+                if halts && !sq.idle && self.m85.may_drive(sq.id, tick) {
+                    self.m85.sent(sq, hull, here, false, tick);
+                    cmds.push(SimCommand::Stop { squad_id: sq.id });
+                }
+                if halts || now <= want + 5.0 && now >= want - 7.0 {
                     None
                 } else {
                     Some((spot, Some((e.x, e.z))))
@@ -609,8 +618,12 @@ impl TacticalAiController {
             let foe = target.map(|e| e.squad_id);
             self.m85.company.insert(sq.id, Company { foe, lead });
             let Some((spot, face)) = to else { continue };
-            let spot = within(spot);
+            let spot = within(self.abreast(obs, sq, spot, face));
             if danger(spot.0, spot.1) && light {
+                continue;
+            }
+            // It stands beside the others already.
+            if gap(here, spot) <= DRIVEN_UP_M {
                 continue;
             }
             let fresh = self.m85.driven.get(&sq.id).is_some_and(|d| {
@@ -679,6 +692,11 @@ impl TacticalAiController {
             } else {
                 v
             }
+        };
+        // Into a firing position: one of its own.
+        let to = match face {
+            Some(foe) if !back => self.abreast(obs, sq, to, Some(foe)),
+            _ => to,
         };
         let to = (clip(to.0, mx), clip(to.1, mz));
         let fresh = self.m85.driven.get(&sq.id).is_some_and(|d| {

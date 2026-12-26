@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::gui::{CoverTier, cover_tier, cover_tier_from_level};
+use crate::gui::{CoverTier, cover_tier_from_level, squad_cover_tier};
 use crate::{CaptureRingStyle, SimResource, SimWorld, TacticalDecal};
 
 /// The file the choice is saved in.
@@ -366,7 +366,7 @@ fn sync_cover_marks(
             .squads
             .get(&mark.squad_id)
             .filter(|sq| !sq.role.is_vehicle())
-            .map(|sq| cover_tier(sq.cover))
+            .map(squad_cover_tier)
             .and_then(|tier| Some((cover_mark(tier)?, color(settings.palette.cover_rgb(tier)?))));
         let display = if shown.is_some() { Display::Flex } else { Display::None };
         if node.display != display {

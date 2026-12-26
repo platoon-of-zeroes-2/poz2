@@ -301,12 +301,6 @@ impl SimWorld {
                 he.map_or(0, |m| m.airburst_shells),
             );
         }
-        let label = match mode {
-            BaseArtilleryMode::HighExplosive => "25-POUNDER BARRAGE!",
-            BaseArtilleryMode::Smoke => "25-POUNDER SMOKE!",
-            BaseArtilleryMode::CounterBattery => "COUNTER-BATTERY FIRE!",
-        };
-        self.push_ticker(tx, tz, label, TickerKind::Critical);
     }
 
     /// Nearest enemy artillery `team` sees within `reach` of `(x, z)`: mortars, rocket

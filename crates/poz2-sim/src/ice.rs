@@ -210,6 +210,27 @@ impl SimWorld {
             .map_or(IceCellState::Land, |g| g.state_at_world(x, z))
     }
 
+    /// Whether any of the ground within `radius` metres of `(x, z)` is a frozen lake or river:
+    /// solid, cracked or broken open. Nothing is built there (retail `construction_ext`
+    /// `materials` `icywater`). `radius` 0 asks about the point alone.
+    pub fn site_on_ice(&self, x: f32, z: f32, radius: f32) -> bool {
+        let Some(ice) = &self.ice else {
+            return false;
+        };
+        let icy = |x: f32, z: f32| ice.state_at_world(x, z) != IceCellState::Land;
+        // Rings no wider apart than a cell.
+        let rings = (radius / 2.0).ceil().max(0.0) as usize;
+        icy(x, z)
+            || (1..=rings).any(|k| {
+                let r = radius * k as f32 / rings as f32;
+                let n = ((r * std::f32::consts::TAU / 2.0).ceil() as usize).max(6);
+                (0..n).any(|i| {
+                    let a = i as f32 * std::f32::consts::TAU / n as f32;
+                    icy(x + a.sin() * r, z + a.cos() * r)
+                })
+            })
+    }
+
     /// A blast of `damage` with `radius` at `(x, z)` cracks and shatters the ice under it
     /// (full damage at the centre, 30% at the rim). Units on ice that shatters sink.
     pub(crate) fn damage_ice_near(

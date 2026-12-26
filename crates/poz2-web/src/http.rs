@@ -6,15 +6,17 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::path::{Path as FsPath, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::Router;
+use axum::body::Body;
 use axum::extract::{
     ConnectInfo, DefaultBodyLimit, FromRequest, Multipart, Path, Query, Request, State,
 };
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{any, get};
 use serde::Deserialize;
 use serde_json::json;
@@ -27,13 +29,31 @@ use crate::validate::{
     self, ARMIES, CATEGORIES, FileKind, MAX_FILES, MAX_IMAGE_BYTES, SEVERITIES, clean_text,
 };
 
-const INDEX_HTML: &str = include_str!("assets/index.html");
+const HOME_HTML: &str = include_str!("assets/home.html");
+// The form keeps the name it had as the front page: a `poz2-render` test reads the file.
+const BUGS_HTML: &str = include_str!("assets/index.html");
 const APP_CSS: &str = include_str!("assets/app.css");
 const APP_JS: &str = include_str!("assets/app.js");
 const LADDER_HTML: &str = include_str!("assets/ladder.html");
 const LADDER_JS: &str = include_str!("assets/ladder.js");
 
-/// Content-Security-Policy of the page: everything from this origin, nothing inline.
+/// The navigation bar's links: path, text.
+const NAV: [(&str, &str); 4] = [
+    ("/", "Home"),
+    ("/ladder", "Ladder"),
+    ("/bugs", "Report a Bug"),
+    ("https://github.com/platoon-of-zeroes-2/poz2", "GitHub"),
+];
+
+const FOOTER: &str = r#"<footer class="foot">
+  <p>Platoon of Zeroes 2 is free, open-source software under the GPL-3.0-or-later license.</p>
+  <p>Platoon of Zeroes 2 is an independent community project and is not affiliated with or endorsed by Relic Entertainment or SEGA.</p>
+</footer>"#;
+
+/// Query keys of the game's Report Bug link, which opens `/` with them.
+const REPORT_KEYS: [&str; 4] = ["build", "map", "army", "report"];
+
+/// Content-Security-Policy of the pages: everything from this origin, nothing inline.
 const PAGE_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
 img-src 'self' blob: data:; connect-src 'self'; form-action 'self'; base-uri 'none'; \
 frame-ancestors 'none'";
@@ -74,7 +94,17 @@ struct AppState {
     updates: Option<UpdateConfig>,
     /// The leaderboards; `None` answers 404.
     ladder: Option<Arc<Ladder>>,
+    /// Optional folder holding `gallery.json` and public gameplay screenshots served at `/media/*`.
+    media_dir: Option<PathBuf>,
     readers: Mutex<RateLimiter>,
+}
+
+#[derive(Deserialize)]
+struct GalleryItem {
+    file: String,
+    title: String,
+    #[serde(default)]
+    caption: String,
 }
 
 type Shared = Arc<AppState>;
@@ -91,16 +121,30 @@ pub fn router_with_updates(store: Store, cfg: AppConfig, updates: Option<UpdateC
 
 /// The whole site; `ladder` turns on the leaderboards.
 pub fn site(store: Store, cfg: AppConfig, updates: Option<UpdateConfig>, ladder: Option<Ladder>) -> Router {
+    site_with_media(store, cfg, updates, ladder, None)
+}
+
+/// The whole site, plus an optional public screenshot gallery folder served at `/media/*`.
+pub fn site_with_media(
+    store: Store,
+    cfg: AppConfig,
+    updates: Option<UpdateConfig>,
+    ladder: Option<Ladder>,
+    media_dir: Option<PathBuf>,
+) -> Router {
     let state = Arc::new(AppState {
         store: Arc::new(store),
         limiter: Mutex::new(RateLimiter::new(cfg.limits)),
         cfg,
         updates,
         ladder: ladder.map(Arc::new),
+        media_dir,
         readers: Mutex::new(RateLimiter::new(cfg.reading)),
     });
     Router::new()
-        .route("/", get(index))
+        .route("/", get(home))
+        .route("/bugs", get(bugs_page))
+        .route("/media/{filename}", get(media_file))
         .route(
             "/app.css",
             get(|| async { asset(APP_CSS, "text/css; charset=utf-8") }),
@@ -138,6 +182,7 @@ pub async fn serve(
     cfg: AppConfig,
     updates: Option<UpdateConfig>,
     ladder: Option<Ladder>,
+    media_dir: Option<PathBuf>,
 ) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(bind).await?;
     eprintln!(
@@ -151,9 +196,12 @@ pub async fn serve(
             u.releases_dir().display()
         );
     }
+    if let Some(m) = &media_dir {
+        eprintln!("poz2-web: gallery media enabled from {}", m.display());
+    }
     axum::serve(
         listener,
-        site(store, cfg, updates, ladder)
+        site_with_media(store, cfg, updates, ladder, media_dir)
             .into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown_signal())
@@ -302,22 +350,172 @@ fn json_no_store(value: serde_json::Value) -> Response {
     res
 }
 
-fn asset(body: &'static str, content_type: &'static str) -> Response {
+fn asset(body: impl Into<Body>, content_type: &'static str) -> Response {
     (
         [
             (header::CONTENT_TYPE, content_type),
             (header::CACHE_CONTROL, "no-cache"),
         ],
-        body,
+        body.into(),
     )
         .into_response()
 }
 
-async fn index() -> Response {
-    page(INDEX_HTML)
+/// `html` with the navigation bar (the page at `current` marked) and the footer in place.
+fn with_frame(html: &str, current: &str) -> String {
+    let mut nav = String::from(
+        r#"<header class="site">
+  <div class="site-inner">
+    <a class="brand" href="/">
+      <span class="brand-star" aria-hidden="true">&#9733;</span>
+      <span><span class="brand-name">Platoon of Zeroes 2</span> <span class="brand-sub">POZ2</span></span>
+    </a>
+    <nav class="site-nav" aria-label="Site">
+"#,
+    );
+    for (href, text) in NAV {
+        let extra = if href == current {
+            r#" aria-current="page""#
+        } else if href.starts_with("https://") {
+            r#" rel="noopener noreferrer""#
+        } else {
+            ""
+        };
+        nav.push_str(&format!("      <a href=\"{href}\"{extra}>{text}</a>\n"));
+    }
+    nav.push_str("    </nav>\n  </div>\n</header>");
+    html.replace("<!--nav-->", &nav).replace("<!--footer-->", FOOTER)
 }
 
-fn page(html: &'static str) -> Response {
+fn escape_html(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// The form's address for a link that means the form: the game opens
+/// `/?build=...&map=...&army=...`, from when the form was the front page.
+fn report_link(query: Option<&str>) -> Option<String> {
+    let query = query?;
+    let is_report = |pair: &str| REPORT_KEYS.contains(&pair.split('=').next().unwrap_or(pair));
+    query.split('&').any(is_report).then(|| format!("/bugs?{query}"))
+}
+
+fn media_content_type(name: &str) -> Option<&'static str> {
+    if name.is_empty()
+        || name.len() > 64
+        || name.contains("..")
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return None;
+    }
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        Some("image/jpeg")
+    } else if lower.ends_with(".png") {
+        Some("image/png")
+    } else if lower.ends_with(".webp") {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+fn render_gallery(dir: &FsPath) -> String {
+    let Ok(raw) = std::fs::read_to_string(dir.join("gallery.json")) else {
+        return String::new();
+    };
+    let Ok(items) = serde_json::from_str::<Vec<GalleryItem>>(&raw) else {
+        return String::new();
+    };
+    let mut cards = String::new();
+    for item in items.into_iter().take(12) {
+        if media_content_type(&item.file).is_none() || !dir.join(&item.file).is_file() {
+            continue;
+        }
+        let file = escape_html(&item.file);
+        let title = escape_html(item.title.trim());
+        let caption = escape_html(item.caption.trim());
+        cards.push_str(&format!(
+            "      <figure class=\"shot\"><a href=\"/media/{file}\" target=\"_blank\" rel=\"noopener\"><img src=\"/media/{file}\" alt=\"{title}\" loading=\"lazy\"></a><figcaption><strong>{title}</strong>"
+        ));
+        if !caption.is_empty() {
+            cards.push_str(&format!("<span>{caption}</span>"));
+        }
+        cards.push_str("</figcaption></figure>\n");
+    }
+    if cards.is_empty() {
+        return String::new();
+    }
+    format!(
+        "  <section class=\"plate\" aria-labelledby=\"gallery-title\">\n    <h2 class=\"plate-title\" id=\"gallery-title\"><span>Screenshots</span></h2>\n    <div class=\"gallery\">\n{cards}    </div>\n    <p class=\"gallery-note\">Captured in POZ2 using a local Steam copy of Company of Heroes 2. Click any image for full size.</p>\n  </section>"
+    )
+}
+
+async fn media_file(State(st): State<Shared>, Path(filename): Path<String>) -> Response {
+    let Some(dir) = st.media_dir.clone() else {
+        return not_found();
+    };
+    let Some(ctype) = media_content_type(&filename) else {
+        return not_found();
+    };
+    let path = dir.join(&filename);
+    match blocking(move || std::fs::read(path)).await {
+        Ok(bytes) => (
+            [
+                (header::CONTENT_TYPE, ctype),
+                (header::CACHE_CONTROL, "public, max-age=86400"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => not_found(),
+    }
+}
+
+/// The homepage, with the version of the client release this server hands out, if any.
+async fn home(State(st): State<Shared>, uri: Uri) -> Response {
+    static HOME: LazyLock<String> = LazyLock::new(|| with_frame(HOME_HTML, "/"));
+    if let Some(form) = report_link(uri.query()) {
+        return Redirect::to(&form).into_response();
+    }
+    let version = match st.updates.clone() {
+        Some(cfg) => tokio::task::spawn_blocking(move || update::live_version(&cfg)).await.ok().flatten(),
+        None => None,
+    };
+    let gallery = match st.media_dir.clone() {
+        Some(dir) => tokio::task::spawn_blocking(move || render_gallery(&dir))
+            .await
+            .ok()
+            .unwrap_or_default(),
+        None => String::new(),
+    };
+    let badge = version
+        .map(|v| format!(r#"<span class="version">Latest: v{}</span>"#, escape_html(&v)))
+        .unwrap_or_default();
+    page(
+        HOME.replace("<!--version-->", &badge)
+            .replace("<!--gallery-->", &gallery),
+    )
+}
+
+async fn bugs_page() -> Response {
+    static BUGS: LazyLock<String> = LazyLock::new(|| with_frame(BUGS_HTML, "/bugs"));
+    page(BUGS.as_str())
+}
+
+fn page(html: impl Into<Body>) -> Response {
     let mut res = asset(html, "text/html; charset=utf-8");
     res.headers_mut().insert(
         header::CONTENT_SECURITY_POLICY,
@@ -327,7 +525,8 @@ fn page(html: &'static str) -> Response {
 }
 
 async fn ladder_page(State(st): State<Shared>) -> Response {
-    if st.ladder.is_some() { page(LADDER_HTML) } else { not_found() }
+    static LADDER: LazyLock<String> = LazyLock::new(|| with_frame(LADDER_HTML, "/ladder"));
+    if st.ladder.is_some() { page(LADDER.as_str()) } else { not_found() }
 }
 
 #[derive(Deserialize)]
@@ -780,8 +979,8 @@ fn build_report(text: &HashMap<String, String>) -> Result<NewReport, String> {
 mod tests {
     use super::*;
 
-    /// Milestone 65: the game's Report Bug button links to `/?build=..&map=..&army=..`;
-    /// the page must read all three and the form must have the fields they fill.
+    /// Milestone 65: the game's Report Bug button links to `/?build=..&map=..&army=..`,
+    /// which leads to `/bugs`; the page must read all three and the form must have the fields they fill.
     #[test]
     fn m65_report_form_prefills_from_the_game_link() {
         assert!(APP_JS.contains(r#"["build", "map", "army"].forEach"#));
@@ -790,11 +989,24 @@ mod tests {
             assert!(APP_JS.contains(alias), "{alias}");
         }
         for field in [r#"name="build""#, r#"name="map""#, r#"<select name="army">"#] {
-            assert!(INDEX_HTML.contains(field), "{field}");
+            assert!(BUGS_HTML.contains(field), "{field}");
         }
         // Every army the game sends is a choice the server accepts.
         for army in ["Soviet", "Wehrmacht", "USF", "OKW", "British"] {
             assert!(ARMIES.contains(&army), "{army}");
+        }
+    }
+
+    #[test]
+    fn only_the_games_links_lead_to_the_form() {
+        assert_eq!(report_link(Some("build=0.65.0-abc")).as_deref(), Some("/bugs?build=0.65.0-abc"));
+        assert_eq!(
+            report_link(Some("src=game&map=Road+to+Kharkov&army=OKW")).as_deref(),
+            Some("/bugs?src=game&map=Road+to+Kharkov&army=OKW")
+        );
+        assert_eq!(report_link(Some("report=1")).as_deref(), Some("/bugs?report=1"));
+        for other in [None, Some(""), Some("ref=map"), Some("mapping=1")] {
+            assert_eq!(report_link(other), None, "{other:?}");
         }
     }
 

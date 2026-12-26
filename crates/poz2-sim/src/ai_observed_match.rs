@@ -28,6 +28,8 @@ pub struct M85Observation {
     pub light_hulls: Vec<SquadId>,
     /// Own vehicles, and how they stand.
     pub hulls: Vec<HullPose>,
+    /// Enemies its vehicles can hit from where they are, for guns that need a halt.
+    pub steady_shots: Vec<crate::ai_firing_line::SteadyShot>,
     /// Own squads that can shell a spot now.
     pub batteries: Vec<Battery>,
     /// The British 25-pounders at the base, when they can answer a call now.
@@ -234,6 +236,7 @@ impl SimWorld {
                     backs_up_m: crate::vehicles::vehicle_facing::backs_up_m(s),
                 })
                 .collect(),
+            steady_shots: self.steady_shots(player),
             guns: self
                 .squads
                 .values()

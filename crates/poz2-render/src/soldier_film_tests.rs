@@ -153,6 +153,7 @@ impl Stage {
             let faction = w.players.get(sq.owner as usize).map_or(Faction::Soviet, |p| p.faction);
             let own = UnitArtKind::for_squad_unit(faction.code(), sq);
             kinds.extend((0..sq.models as usize).map(|i| member_art_kind(sq, i, own)).chain([own]));
+            kinds.extend(units::squad_crew_weapon_kind(sq));
         }
         if !w.active_paratrooper_drops().is_empty() {
             kinds.push(UnitArtKind::UsfParachute);

@@ -157,7 +157,7 @@ pub struct SandboxUi {
 /// How many units the panel lists on a canvas (UI px), and whether it has to be the short panel:
 /// it ends above the largest minimap.
 fn rows_on(canvas: Vec2) -> (usize, bool) {
-    let map = gui::MINIMAP_BOX_PX.1 * crate::hud_scale::minimap_factor(crate::hud_scale::MinimapSize::Large, canvas.x);
+    let map = gui::MINIMAP_BOX_PX.1 * crate::hud_scale::minimap_factor(crate::hud_scale::MinimapSize::ExtraLarge, canvas);
     let room = |rest: f32| ((canvas.y - map - PANEL_TOP - rest) / ROW_H).max(0.0) as usize;
     let whole = room(PANEL_REST_H);
     let short = whole < FEWEST_ROWS;
@@ -1199,12 +1199,12 @@ mod tests {
     /// Lay out the panel, the chip and the inspector at `scale` with the match HUD and the largest
     /// minimap around them, check that everything fits, and return the listed rows and whether
     /// the panel is the short one.
-    fn check_fit(w: f32, h: f32, scale: HudScale) -> (usize, bool) {
-        let at = format!("{w}x{h} {}", scale.label());
+    fn check_fit(w: f32, h: f32, scale: HudScale, map: MinimapSize) -> (usize, bool) {
+        let at = format!("{w}x{h} {} {map:?}", scale.label());
         let mut app = ui_app(w, h);
         let k = ui_scale_for(Vec2::new(w, h), scale, true);
         app.insert_resource(UiScale(k));
-        app.insert_resource(GameOptions { hud_scale: scale, minimap_size: MinimapSize::Large, ..Default::default() });
+        app.insert_resource(GameOptions { hud_scale: scale, minimap_size: map, ..Default::default() });
         app.init_resource::<PlayerControlState>().init_resource::<SandboxUi>().insert_resource(sandbox_sim());
         app.world_mut().resource_mut::<PlayerControlState>().human_playing_team0 = true;
         duel(&mut app, 20.0);
@@ -1241,8 +1241,8 @@ mod tests {
             let rest = if short { SHORT_REST_H } else { PANEL_REST_H };
             let most = rest + app.world().resource::<SandboxUi>().rows() as f32 * ROW_H;
             assert!(panel.height() <= most, "{at}: {} px high, reckoned with {most}", panel.height());
-            // Above the minimap at its largest, and above the command card.
-            let map = gui::MINIMAP_BOX_PX.1 * crate::hud_scale::minimap_factor(MinimapSize::Large, screen.x);
+            // Above the minimap at its size, and above the command card.
+            let map = gui::MINIMAP_BOX_PX.1 * crate::hud_scale::minimap_factor(map, screen);
             assert!(panel.max.y < screen.y - map, "{at}: {panel:?} over the minimap");
             let drawn = with::<gui::MinimapButtonsRoot>(&mut app)[0];
             let drawn = rect_of(app.world(), drawn).expect("the minimap's rim");
@@ -1293,9 +1293,12 @@ mod tests {
     #[test]
     fn the_panel_and_the_inspector_fit_at_every_resolution() {
         for (w, h) in SCREENS {
-            let (rows, short) = check_fit(w, h, HudScale::Auto);
-            assert!(if h > 1000.0 { rows == ROWS } else { rows > FEWEST_ROWS }, "{w}x{h}: {rows} rows");
+            let (rows, short) = check_fit(w, h, HudScale::Auto, MinimapSize::Large);
+            assert!(rows >= if h > 1000.0 { ROWS } else { FEWEST_ROWS }, "{w}x{h}: {rows} rows");
             assert!(!short, "{w}x{h}: all of it at once");
+            // The largest minimap may cost it some rows, never the room it needs.
+            let (rows, short) = check_fit(w, h, HudScale::Auto, MinimapSize::ExtraLarge);
+            assert!(rows >= FEWEST_ROWS && !short, "{w}x{h}: {rows} rows, short: {short}");
         }
     }
 
@@ -1306,12 +1309,12 @@ mod tests {
         // And a 21:9 screen, whose minimap keeps its full size.
         for (w, h) in SCREENS.into_iter().chain([(3440.0, 1440.0)]) {
             for scale in [HudScale::P150, HudScale::P175] {
-                let (rows, short) = check_fit(w, h, scale);
+                let (rows, short) = check_fit(w, h, scale, MinimapSize::ExtraLarge);
                 assert!(short && rows >= FEWEST_ROWS, "{w}x{h} {}: {rows} rows, short: {short}", scale.label());
             }
         }
         // A size between keeps the whole panel.
-        assert!(!check_fit(1920.0, 1080.0, HudScale::P125).1);
+        assert!(!check_fit(1920.0, 1080.0, HudScale::P125, MinimapSize::ExtraLarge).1);
     }
 
     #[test]

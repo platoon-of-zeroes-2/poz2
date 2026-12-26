@@ -1546,7 +1546,15 @@ impl TacticalAiController {
                     z: enemy.z,
                 });
             }
-            let (x, z) = standoff_point(sq, enemy.x, enemy.z, tank_range(enemy.role), taken);
+            let want = tank_range(enemy.role);
+            // It has a good shot from here, and its gun is no good on the move.
+            let far_enough = dist_sq(sq.x, sq.z, enemy.x, enemy.z) >= (want - 7.0).powi(2);
+            if far_enough && self.halts_to_fire(obs, sq.id, enemy.squad_id, enemy.role) {
+                taken.push((sq.x, sq.z));
+                return None;
+            }
+            let (x, z) = standoff_point(sq, enemy.x, enemy.z, want, taken);
+            let (x, z) = self.abreast(obs, sq, (x, z), Some((enemy.x, enemy.z)));
             taken.push((x, z));
             // Level 15+: backing off to the standoff ring is done in reverse, so the front
             // armor never turns away from the gun it is backing away from.

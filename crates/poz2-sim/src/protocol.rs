@@ -6986,6 +6986,12 @@ pub enum SimCommand {
     SetAutoRepairDefault {
         enabled: bool,
     },
+    /// Set the attack stance this player's units of one class follow unless a squad has its
+    /// own; `None` makes the class follow [`SimCommand::SetAttackStance`].
+    SetClassAttackStance {
+        class: crate::combat::attack_stance::StanceUnitClass,
+        stance: Option<crate::combat::attack_stance::AttackStance>,
+    },
 }
 
 /// One shift-queued order of [`SimCommand::QueueOrder`] (Milestone 44).
@@ -7145,6 +7151,7 @@ impl SimCommand {
             | Self::SetRetailLoadout { .. }
             | Self::UpgradeMortarPit { .. }
             | Self::SetAttackStance { .. }
+            | Self::SetClassAttackStance { .. }
             | Self::SetAutoReinforceDefault { .. }
             | Self::SetAutoRepairDefault { .. } => None,
         }

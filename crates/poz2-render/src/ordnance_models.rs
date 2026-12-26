@@ -85,11 +85,19 @@ pub(crate) enum OrdnanceModel {
     Calliope,
     /// Land Mattress 3 in rocket.
     LandMattress,
+    /// The warhead a Panzerfaust throws.
+    PanzerfaustWarhead,
+    /// Panzerschreck 88 mm rocket.
+    PanzerschreckRocket,
+    /// M9 Bazooka 2.36 in rocket.
+    BazookaRocket,
+    /// PIAT bomb.
+    PiatBomb,
 }
 
 impl OrdnanceModel {
     /// Every body, in load order.
-    pub(crate) const ALL: [OrdnanceModel; 15] = [
+    pub(crate) const ALL: [OrdnanceModel; 19] = [
         Self::Mk2,
         Self::Rgd33,
         Self::Rg42,
@@ -105,6 +113,10 @@ impl OrdnanceModel {
         Self::StukaRocket,
         Self::Calliope,
         Self::LandMattress,
+        Self::PanzerfaustWarhead,
+        Self::PanzerschreckRocket,
+        Self::BazookaRocket,
+        Self::PiatBomb,
     ];
 
     /// The retail `.rgm` of this body.
@@ -129,6 +141,10 @@ impl OrdnanceModel {
             }
             Self::Calliope => "data/art/armies/aef/projectiles/aef_m8_calliope_rocket/aef_m8_calliope_rocket.rgm",
             Self::LandMattress => "data/art/armies/british/projectiles/3in_rocket/3in_rocket.rgm",
+            Self::PanzerfaustWarhead => "data/art/armies/german/projectiles/panzerfaust_ammo/panzerfaust_ammo.rgm",
+            Self::PanzerschreckRocket => "data/art/armies/german/projectiles/panzerschreck_ammo/panzerschreck_ammo.rgm",
+            Self::BazookaRocket => "data/art/armies/aef/projectiles/aef_m9_bazooka_ammo/aef_m9_bazooka_ammo.rgm",
+            Self::PiatBomb => "data/art/armies/british/projectiles/piat_rocket/piat_rocket.rgm",
         }
     }
 
@@ -144,6 +160,10 @@ impl OrdnanceModel {
                 | Self::StukaRocket
                 | Self::Calliope
                 | Self::LandMattress
+                | Self::PanzerfaustWarhead
+                | Self::PanzerschreckRocket
+                | Self::BazookaRocket
+                | Self::PiatBomb
         )
     }
 
@@ -175,6 +195,10 @@ impl OrdnanceModel {
             Self::StukaRocket => 1.41,
             Self::Calliope => 0.95,
             Self::LandMattress => 1.20,
+            Self::PanzerfaustWarhead => 0.24,
+            Self::PanzerschreckRocket => 0.66,
+            Self::BazookaRocket => 0.63,
+            Self::PiatBomb => 0.36,
         }
     }
 }
@@ -334,6 +358,8 @@ pub(crate) struct OrdnanceArt {
     pub mortar_shell_material: Option<Handle<StandardMaterial>>,
     /// `aef_tex_shell` for drawn gun, howitzer and off-map shells.
     pub gun_shell_material: Option<Handle<StandardMaterial>>,
+    /// The Panzerfaust a man fires, whole and spent ([`crate::handheld_at`]).
+    pub panzerfaust: Option<([Handle<Mesh>; 2], Handle<StandardMaterial>)>,
 }
 
 /// Texture of a retail projectile material, mip-mapped and trilinear (`props::image_from_rgt`).
@@ -411,6 +437,15 @@ impl OrdnanceArt {
             .and_then(|m| first_material(&m).cloned())
             .and_then(|m| ordnance_material(vfs, &m, false, images))
             .map(|m| materials.add(m));
+        art.panzerfaust = vfs
+            .read(crate::handheld_at::PANZERFAUST_RGM)
+            .ok()
+            .and_then(|b| poz2_art::RgmModel::parse(&b).ok())
+            .and_then(|m| {
+                let mat = ordnance_material(vfs, first_material(&m)?, false, images)?;
+                let tubes = crate::handheld_at::panzerfaust_meshes(&m)?;
+                Some((tubes.map(|t| meshes.add(t)), materials.add(mat)))
+            });
         art
     }
 
