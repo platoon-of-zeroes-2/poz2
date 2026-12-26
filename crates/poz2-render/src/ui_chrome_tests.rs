@@ -26,13 +26,13 @@ use crate::typography::{RetailFaces, TypographyPlugin};
 use crate::ui_chrome::{Chrome, ChromePaint, NoChrome, Plate, UiChromePlugin, insets_fit, load_plates};
 
 /// What the live install supplies, decoded once for every test.
-struct Retail {
-    vfs: poz2_vfs::Vfs,
-    icons: HashMap<String, RgbaIcon>,
-    faces: RetailFaces,
+pub(crate) struct Retail {
+    pub(crate) vfs: poz2_vfs::Vfs,
+    pub(crate) icons: HashMap<String, RgbaIcon>,
+    pub(crate) faces: RetailFaces,
 }
 
-fn retail() -> Option<&'static Retail> {
+pub(crate) fn retail() -> Option<&'static Retail> {
     static RETAIL: OnceLock<Option<Retail>> = OnceLock::new();
     RETAIL
         .get_or_init(|| {

@@ -24,6 +24,18 @@
 //!   keeps it out of the layout's own child bookkeeping.
 //! - A root is parked only after the layout that laid it out as hidden (all sizes zero),
 //!   so nothing of it is drawn while it is parked.
+//!
+//! What a parked screen misses, and [`unpark_shown_ui_roots`] makes up for by marking its
+//! nodes and texts as changed when it opens:
+//!
+//! - The UI scale. Only the layout walk writes a node's scale factor, but `text_system`
+//!   shapes every changed text, parked or not, at the factor its node has. When `UiScale`
+//!   changed under a parked screen, its texts were measured at the new scale and then shaped
+//!   into the same buffer at the old one. On opening, a label whose width the layout settles
+//!   got the height of the old, smaller line, and the text at its new size did not fit: no
+//!   glyph of it was drawn (the Options and Hotkeys windows at 4K).
+//! - Its styles, when no UI root at all was shown for a while: the layout then resets every
+//!   node to the default style, and puts back only the nodes that change.
 
 use bevy::prelude::*;
 use bevy::ui::UiSystem;
@@ -95,14 +107,25 @@ pub fn park_hidden_ui_roots(
     }
 }
 
-/// Before layout: a parked root that is shown again is a root again.
+/// Before layout: a parked root that is shown again is a root again, and everything in it is
+/// laid out anew (what a parked screen misses: see the module's notes).
 pub fn unpark_shown_ui_roots(
     mut commands: Commands,
-    parked: Query<(Entity, &Node), With<ParkedUiRoot>>,
+    parked: Query<Entity, With<ParkedUiRoot>>,
+    children: Query<&Children>,
+    mut nodes: Query<(&mut Node, Option<&mut TextLayout>)>,
 ) {
-    for (root, node) in &parked {
-        if node.display != Display::None {
-            commands.entity(root).remove_parent().remove::<ParkedUiRoot>();
+    for root in &parked {
+        if nodes.get(root).is_ok_and(|(node, _)| node.display == Display::None) {
+            continue;
+        }
+        commands.entity(root).remove_parent().remove::<ParkedUiRoot>();
+        for entity in std::iter::once(root).chain(children.iter_descendants(root)) {
+            let Ok((mut node, text)) = nodes.get_mut(entity) else { continue };
+            node.set_changed();
+            if let Some(mut text) = text {
+                text.set_changed();
+            }
         }
     }
 }
@@ -170,6 +193,39 @@ mod tests {
         app.world_mut().get_mut::<Node>(lobby).unwrap().display = Display::None;
         app.update();
         assert_eq!(ui_roots(&mut app), vec![hud]);
+    }
+
+    /// Every text of a screen that opens is laid out anew, however deep it is; a screen that
+    /// stays hidden, or shown, costs nothing.
+    #[test]
+    fn a_screen_that_opens_has_its_texts_laid_out_anew() {
+        #[derive(Resource, Default)]
+        struct Anew(Vec<Entity>);
+        let (mut app, _) = app();
+        app.init_resource::<Anew>().add_systems(
+            Update,
+            (|texts: Query<Entity, Changed<TextLayout>>, mut anew: ResMut<Anew>| anew.0 = texts.iter().collect())
+                .after(unpark_shown_ui_roots)
+                .before(park_hidden_ui_roots),
+        );
+        let text = |app: &mut App, root: Entity| {
+            let label = app.world_mut().spawn(Text::new("label")).id();
+            let row = app.world_mut().spawn(Node::default()).add_child(label).id();
+            app.world_mut().entity_mut(root).add_child(row);
+            label
+        };
+        let sheet = screen(&mut app, Display::None, 1);
+        let other = screen(&mut app, Display::None, 1);
+        let (label, _) = (text(&mut app, sheet), text(&mut app, other));
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<Anew>().0, [], "hidden");
+        app.world_mut().get_mut::<Node>(sheet).unwrap().display = Display::Flex;
+        app.update();
+        assert_eq!(app.world().resource::<Anew>().0, [label], "it opens");
+        app.update();
+        assert_eq!(app.world().resource::<Anew>().0, [], "it stays open");
     }
 
     #[test]

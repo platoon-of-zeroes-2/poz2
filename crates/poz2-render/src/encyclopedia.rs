@@ -560,8 +560,21 @@ pub(crate) enum BookButton {
 #[derive(Component)]
 struct BookScreen;
 
+/// The window's riveted-steel frame.
 #[derive(Component)]
 struct BookBody;
+
+/// The dark sheet inside the frame that holds the page. The steel plate has a bright
+/// centre seam, which must not run behind text.
+#[derive(Component)]
+struct BookSlate;
+
+/// The card on the right: one unit, or one commander.
+#[derive(Component)]
+struct DetailCard;
+
+/// Width of the steel frame that shows round [`BookSlate`], px.
+const BOOK_FRAME_PX: f32 = 12.0;
 
 /// A bar of the damage chart.
 #[derive(Component)]
@@ -599,21 +612,48 @@ fn spawn_book(mut commands: Commands) {
             GlobalZIndex(210),
         ))
         .with_children(|screen| {
-            screen.spawn((
-                BookBody,
-                Node {
-                    width: Val::Px(1240.0),
-                    max_width: Val::Percent(97.0),
-                    height: Val::Px(800.0),
-                    max_height: Val::Percent(97.0),
-                    padding: UiRect::all(Val::Px(14.0)),
-                    border: UiRect::all(Val::Px(2.0)),
-                    overflow: Overflow::clip(),
-                    ..column(10.0)
-                },
-                BackgroundColor(GUNMETAL_PANEL),
-                BorderColor(STEEL_EDGE),
-            ));
+            screen
+                .spawn((
+                    BookBody,
+                    Node {
+                        width: Val::Px(1264.0),
+                        max_width: Val::Percent(98.5),
+                        height: Val::Px(816.0),
+                        max_height: Val::Percent(98.5),
+                        padding: UiRect::all(Val::Px(BOOK_FRAME_PX)),
+                        border: UiRect::all(Val::Px(2.0)),
+                        overflow: Overflow::clip(),
+                        ..column(0.0)
+                    },
+                    crate::ui_chrome::Chrome::Plate(crate::ui_chrome::Plate::Window),
+                    BackgroundColor(GUNMETAL_PANEL),
+                    BorderColor(STEEL_EDGE),
+                ))
+                .with_children(|frame| {
+                    frame.spawn((
+                        BookSlate,
+                        Node {
+                            width: Val::Percent(100.0),
+                            flex_grow: 1.0,
+                            flex_basis: Val::Px(0.0),
+                            min_height: Val::Px(0.0),
+                            padding: UiRect::all(Val::Px(10.0)),
+                            border: UiRect::all(Val::Px(1.0)),
+                            overflow: Overflow::clip(),
+                            ..column(10.0)
+                        },
+                        crate::ui_chrome::NoChrome,
+                        BackgroundColor(crate::gui::OPTIONS_SLATE),
+                        BorderColor(Color::srgba(0.01, 0.012, 0.016, 0.95)),
+                        BoxShadow {
+                            color: Color::srgba(0.0, 0.0, 0.0, 0.75),
+                            x_offset: Val::Px(0.0),
+                            y_offset: Val::Px(0.0),
+                            spread_radius: Val::Px(-2.0),
+                            blur_radius: Val::Px(6.0),
+                        },
+                    ));
+                });
         });
 }
 
@@ -672,7 +712,7 @@ fn show_book(
     sim: Option<Res<SimResource>>,
     icons: Option<Res<UiIconBank>>,
     mut screens: Query<&mut Node, With<BookScreen>>,
-    bodies: Query<Entity, With<BookBody>>,
+    slates: Query<Entity, With<BookSlate>>,
     mut buttons: Query<(&BookButton, &Interaction, &mut BackgroundColor, &mut BorderColor)>,
     mut shown: Local<Option<Encyclopedia>>,
     mut targets: Local<Option<Targets>>,
@@ -695,10 +735,10 @@ fn show_book(
     if shown.as_ref() == Some(&*book) {
         return;
     }
-    let Ok(body) = bodies.get_single() else { return };
+    let Ok(slate) = slates.get_single() else { return };
     let stats = &sim.world.stats;
     let targets = targets.get_or_insert_with(|| Targets::of(stats));
-    commands.entity(body).despawn_descendants().with_children(|p| spawn_page(p, &book, stats, targets, icons.as_deref()));
+    commands.entity(slate).despawn_descendants().with_children(|p| spawn_page(p, &book, stats, targets, icons.as_deref()));
     *shown = Some(book.clone());
 }
 
@@ -757,6 +797,7 @@ fn spawn_page(p: &mut ChildBuilder, book: &Encyclopedia, stats: &ArmyStatsDb, ta
             spawn_list(list, book, &names);
         });
         r.spawn((
+            DetailCard,
             Node {
                 flex_grow: 1.0,
                 flex_basis: Val::Px(0.0),
@@ -765,6 +806,7 @@ fn spawn_page(p: &mut ChildBuilder, book: &Encyclopedia, stats: &ArmyStatsDb, ta
                 overflow: Overflow::clip(),
                 ..column(10.0)
             },
+            crate::ui_chrome::NoChrome,
             BackgroundColor(PANEL_BG),
             BorderColor(STEEL_EDGE),
         ))
@@ -987,7 +1029,8 @@ mod tests {
     use std::sync::LazyLock;
 
     use super::*;
-    use crate::ui_chrome_tests::{cut_texts, flat_boxes, overlap, rect_of, ui_app, with};
+    use crate::ui_chrome::{NoChrome, Plate};
+    use crate::ui_chrome_tests::{cut_texts, flat_boxes, overlap, plate_of, rect_of, ui_app, with};
 
     /// The numbers of the player's install, or `None` on a machine without the game.
     fn live() -> Option<&'static ArmyStatsDb> {
@@ -1280,6 +1323,42 @@ mod tests {
                             (b.open, b.tab, b.army, b.selected) = (true, tab, army, at);
                         });
                         check_page(&mut app, w, h, &format!("{w}x{h} {label} {tab:?} {at} live: {}", stats.rgds_loaded > 0));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The steel plates have a bright centre seam: stretched behind the unit card it was a
+    /// white stripe down the text. The riveted frame stays, round a plain dark slate.
+    #[test]
+    fn no_steel_plate_lies_behind_the_page() {
+        for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0), (3840.0, 2160.0)] {
+            let mut app = book_app(w, h, ArmyStatsDb::defaults());
+            for tab in [Tab::Units, Tab::Commanders] {
+                turn_to(&mut app, |b| (b.open, b.tab, b.selected) = (true, tab, 0));
+                let (body, slate, card) =
+                    (with::<BookBody>(&mut app)[0], with::<BookSlate>(&mut app)[0], with::<DetailCard>(&mut app)[0]);
+                assert_eq!(plate_of(&app, body), Some(Plate::Window), "the riveted frame");
+                let rect = |app: &App, e| rect_of(app.world(), e).expect("on screen");
+                let (frame, sheet) = (rect(&app, body), rect(&app, slate));
+                for gap in [sheet.min - frame.min, frame.max - sheet.max] {
+                    assert!(gap.min_element() >= BOOK_FRAME_PX, "{w}x{h}: the frame shows on every side: {gap}");
+                }
+                for (what, e) in [("the slate", slate), ("the card", card)] {
+                    let world = app.world();
+                    assert!(world.get::<NoChrome>(e).is_some() && world.get::<ImageNode>(e).is_none(), "{what}");
+                    let fill = world.get::<BackgroundColor>(e).unwrap().0.to_srgba();
+                    assert!(fill.red.max(fill.green).max(fill.blue) < 0.2, "{what} is dark: {fill:?}");
+                }
+                let fill = app.world().get::<BackgroundColor>(slate).unwrap().0;
+                assert!(fill.alpha() > 0.95, "the slate hides the seam");
+                // Whatever text there is, no large plate lies between it and the slate.
+                for text in with::<Text>(&mut app) {
+                    let mut up = app.world().get::<Parent>(text).map(|p| p.get());
+                    while let Some(e) = up.filter(|e| *e != body) {
+                        assert!(!matches!(plate_of(&app, e), Some(Plate::Window | Plate::Panel)), "{w}x{h} {tab:?}");
+                        up = app.world().get::<Parent>(e).map(|p| p.get());
                     }
                 }
             }

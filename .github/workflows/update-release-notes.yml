@@ -1,0 +1,40 @@
+# Sync player-facing release notes from docs/releases/v*.md onto existing GitHub Releases
+# using github-actions[bot] (GITHUB_TOKEN).
+name: Sync Release Notes
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional single tag to update (e.g. v0.92.0); leave empty to sync all docs/releases/v*.md"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    name: Update GitHub Release notes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply docs/releases/v*.md to matching GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ONLY_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          for f in docs/releases/v*.md; do
+            [ -f "$f" ] || continue
+            tag="$(basename "$f" .md)"
+            if [ -n "$ONLY_TAG" ] && [ "$tag" != "$ONLY_TAG" ]; then
+              continue
+            fi
+            if gh release view "$tag" >/dev/null 2>&1; then
+              echo "Updating release notes for $tag..."
+              gh release edit "$tag" --title "Platoon of Zeroes 2 $tag" --notes-file "$f"
+            else
+              echo "Skipping $tag (no GitHub Release exists yet)"
+            fi
+          done

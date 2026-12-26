@@ -176,6 +176,8 @@ mod test_pictures;
 #[cfg(test)]
 mod ui_chrome_tests;
 #[cfg(test)]
+mod parked_text_tests;
+#[cfg(test)]
 mod vehicle_mesh_audit;
 #[cfg(test)]
 mod weapon_visuals_tests;

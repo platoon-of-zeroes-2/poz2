@@ -97,6 +97,13 @@ const SCROLL_ARROW: f32 = 64.0;
 const SCROLL_PAGE: f32 = 280.0;
 /// Gap between sections inside the loadout scroller. Matches [`loadout_scroll_node`].
 const LOADOUT_SCROLL_GAP: f32 = 4.0;
+/// Gap between the rows of a roster column and of the sidebar's scrolling middle.
+const PANEL_SCROLL_GAP: f32 = 6.0;
+/// Height of [`PanelScrollTail`]. With the row gap over it, a panel scrolled to its end
+/// shows 32 px under its last row.
+const PANEL_SCROLL_TAIL: f32 = 26.0;
+/// Gap between the rows of the generals dropdown.
+const ARCHETYPE_SCROLL_GAP: f32 = 3.0;
 /// Commander cards and intel-bulletin cards share this box. Long copy clips;
 /// the hover detail bar keeps the full line.
 const LOADOUT_CARD_W: f32 = 138.0;
@@ -3078,6 +3085,11 @@ struct LoadoutMarkPlate(u8);
 #[derive(Component)]
 struct ArchetypeListScroll;
 
+/// The empty room under the last row of a [`ListScroll::Roster`] or [`ListScroll::Sidebar`].
+/// It is only ever seen by scrolling: rows that fit without it do not scroll.
+#[derive(Component)]
+struct PanelScrollTail;
+
 /// A wheel-scrolled list in a lobby modal, or the Custom Match sidebar's middle.
 #[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum ListScroll {
@@ -3312,12 +3324,24 @@ struct LobbyPaneUi<'w, 's> {
     pub archetype_scroll: Query<
         'w,
         's,
-        &'static mut ScrollPosition,
+        (
+            &'static mut ScrollPosition,
+            Option<&'static ComputedNode>,
+            Option<&'static Children>,
+        ),
         (
             With<ArchetypeListScroll>,
             Without<LoadoutPickerScroll>,
             Without<ListScroll>,
         ),
+    >,
+    /// Children of a roster column or the sidebar's middle that are not rows: the shade
+    /// laid over the part in view, and the room under the last row.
+    pub panel_extras: Query<
+        'w,
+        's,
+        Has<PanelScrollTail>,
+        Or<(With<team_panels::LobbyPanelVignette>, With<PanelScrollTail>)>,
     >,
     /// The map browser and replays lists.
     pub list_scroll: Query<
@@ -4053,6 +4077,7 @@ fn spawn_team_column(root: &mut ChildBuilder<'_>, team: u8, side: TeamSide) {
             ROW_BG,
             BRASS_DIM,
         );
+        spawn_panel_scroll_tail(col);
         // M81: a soft radial shade under the rows (last child, drawn first).
         col.spawn((
             team_panels::LobbyPanelVignette,
@@ -4063,6 +4088,21 @@ fn spawn_team_column(root: &mut ChildBuilder<'_>, team: u8, side: TeamSide) {
             PickingBehavior::IGNORE,
         ));
     });
+}
+
+/// Room under the last row of a wheel-scrolled panel ([`PanelScrollTail`]).
+fn spawn_panel_scroll_tail(col: &mut ChildBuilder<'_>) {
+    col.spawn((
+        PanelScrollTail,
+        Node {
+            width: Val::Percent(100.0),
+            height: Val::Px(PANEL_SCROLL_TAIL),
+            flex_shrink: 0.0,
+            ..default()
+        },
+        FocusPolicy::Pass,
+        PickingBehavior::IGNORE,
+    ));
 }
 
 fn spawn_player_card(col: &mut ChildBuilder<'_>, slot: u8) {
@@ -4452,6 +4492,7 @@ fn spawn_center_column(root: &mut ChildBuilder<'_>) {
             plain_text(col, "", 13.0, PAPER, LobbyTextRole::Status);
             // M78: P2P room codes, Browse Matches, Automatch and the rank badge.
             online::spawn_online_controls(col);
+            spawn_panel_scroll_tail(col);
         });
         spawn_stats_badge(col);
         // BUG-225 / BUG-269: Resume Match sits just above Start, both pinned to the bottom.
@@ -5947,7 +5988,7 @@ fn spawn_archetype_menu(root: &mut ChildBuilder<'_>) {
                             width: Val::Percent(100.0),
                             height: Val::Px(250.0),
                             flex_direction: FlexDirection::Column,
-                            row_gap: Val::Px(3.0),
+                            row_gap: Val::Px(ARCHETYPE_SCROLL_GAP),
                             overflow: Overflow::scroll_y(),
                             ..default()
                         },
@@ -6020,7 +6061,7 @@ fn team_column_node() -> Node {
         align_items: AlignItems::Stretch,
         padding: UiRect::all(Val::Px(LOBBY_PANEL_PAD)),
         border: UiRect::all(Val::Px(LOBBY_PANEL_BORDER)),
-        row_gap: Val::Px(6.0),
+        row_gap: Val::Px(PANEL_SCROLL_GAP),
         overflow: Overflow::scroll_y(),
         ..default()
     }
@@ -6056,7 +6097,7 @@ fn sidebar_scroll_node() -> Node {
         min_height: Val::Px(0.0),
         flex_direction: FlexDirection::Column,
         align_items: AlignItems::Stretch,
-        row_gap: Val::Px(6.0),
+        row_gap: Val::Px(PANEL_SCROLL_GAP),
         overflow: Overflow::scroll_y(),
         ..default()
     }
@@ -6731,6 +6772,15 @@ fn measured_scroll_limit(
     viewport_h: f32,
     child_heights: impl IntoIterator<Item = f32>,
 ) -> Option<f32> {
+    scroll_limit_with_gap(viewport_h, LOADOUT_SCROLL_GAP, child_heights)
+}
+
+/// [`measured_scroll_limit`] for a list whose rows are `gap` apart.
+fn scroll_limit_with_gap(
+    viewport_h: f32,
+    gap: f32,
+    child_heights: impl IntoIterator<Item = f32>,
+) -> Option<f32> {
     if viewport_h <= 1.0 {
         return None;
     }
@@ -6747,9 +6797,38 @@ fn measured_scroll_limit(
         return None;
     }
     if count > 1 {
-        content += LOADOUT_SCROLL_GAP * (count as f32 - 1.0);
+        content += gap * (count as f32 - 1.0);
     }
     Some((content - viewport_h).max(0.0))
+}
+
+/// How far a roster column or the sidebar's middle scrolls: until its last row and the
+/// [`PanelScrollTail`] under it are in view, and not at all while every row fits.
+///
+/// The column's vignette is no row. It is laid over the part in view, so it moves down
+/// with the scroll offset, and Bevy's own clamp counts it as content: each notch of the
+/// wheel made room for the next, and the column scrolled on without end.
+fn panel_scroll_limit(panes: &LobbyPaneUi, panel: &ComputedNode, children: &Children) -> Option<f32> {
+    let height = logical_height(panel);
+    let scale = panel.inverse_scale_factor();
+    let (pad, border) = (panel.padding(), panel.border());
+    let above = (pad.top + border.top) * scale;
+    let below = (pad.bottom + border.bottom) * scale;
+    let mut rows = Vec::new();
+    let mut tail = 0.0;
+    for &child in children {
+        let Ok(node) = panes.scroll_nodes.get(child) else { continue };
+        match panes.panel_extras.get(child) {
+            Ok(true) => tail = logical_height(node),
+            Ok(false) => {}
+            Err(_) => rows.push(logical_height(node)),
+        }
+    }
+    // Half a pixel: layout rounds each row to whole physical pixels.
+    if scroll_limit_with_gap(height - above - below, PANEL_SCROLL_GAP, rows.iter().copied())? <= 0.5 {
+        return Some(0.0);
+    }
+    scroll_limit_with_gap(height - above, PANEL_SCROLL_GAP, rows.into_iter().chain([tail]))
 }
 
 fn logical_height(node: &ComputedNode) -> f32 {
@@ -6914,18 +6993,38 @@ fn scroll_lobby_lists(state: &mut LobbyState, keys: &ButtonInput<KeyCode>, ui: &
             scroll.offset_y = clamp_scroll_offset(scroll.offset_y + loadout_delta, limit);
         }
     }
-    if archetype_delta != 0.0 {
-        for mut scroll in &mut ui.plates.panes.archetype_scroll {
-            scroll.offset_y = (scroll.offset_y + archetype_delta).max(0.0);
+    // These are held to their end every frame, not only on a turn of the wheel: a taller
+    // window, a removed seat or a shorter list of generals moves the end up.
+    let panes = &mut ui.plates.panes;
+    for (mut scroll, computed, children) in &mut panes.archetype_scroll {
+        let rows = children.into_iter().flatten().filter_map(|&row| panes.scroll_nodes.get(row).ok());
+        let limit = scroll_limit_with_gap(
+            computed.map_or(0.0, logical_height),
+            ARCHETYPE_SCROLL_GAP,
+            rows.map(logical_height),
+        );
+        let offset = clamp_scroll_offset(scroll.offset_y + archetype_delta, limit);
+        if scroll.offset_y != offset {
+            scroll.offset_y = offset;
         }
     }
-    if panel_delta != 0.0 {
-        // Bevy's layout clamps the far end to the measured content height.
-        for (kind, mut scroll, _, _) in ui.plates.panes.list_scroll.iter_mut() {
-            if Some(*kind) == panel_list {
-                scroll.offset_x = 0.0;
-                scroll.offset_y = (scroll.offset_y + panel_delta).max(0.0);
-            }
+    if !state.open {
+        return;
+    }
+    let moved: Vec<(ListScroll, f32)> = panes
+        .list_scroll
+        .iter()
+        .filter(|(kind, ..)| matches!(kind, ListScroll::Sidebar | ListScroll::Roster(_)))
+        .map(|(kind, scroll, computed, children)| {
+            let limit = computed.zip(children).and_then(|(node, rows)| panel_scroll_limit(panes, node, rows));
+            let delta = if Some(*kind) == panel_list { panel_delta } else { 0.0 };
+            (*kind, clamp_scroll_offset(scroll.offset_y + delta, limit))
+        })
+        .collect();
+    for (kind, mut scroll, _, _) in &mut panes.list_scroll {
+        let Some(&(_, offset)) = moved.iter().find(|(of, _)| of == kind) else { continue };
+        if scroll.offset_y != offset {
+            scroll.offset_y = offset;
         }
     }
 }
@@ -18724,6 +18823,178 @@ mod bug269_sidebar_layout_tests {
             "scrolled status {shown:?} still outside the middle {view:?}"
         );
         assert_eq!(rect(&app, start), pinned, "the footer never scrolls");
+    }
+
+    /// The lobby in Bevy's own layout with the systems that scroll it and shade its columns:
+    /// a 1v1 with `cpus` more players in each team.
+    fn scrolling_lobby(w: f32, h: f32, cpus: usize) -> App {
+        let mut app = laid_out_lobby(w, h);
+        app.init_resource::<PlayerControlState>();
+        let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
+        resize_slots(&mut state.lobby, 2 * (1 + cpus), "Player");
+        for _ in 0..cpus {
+            add_cpu(&mut state, 0);
+            add_cpu(&mut state, 1);
+        }
+        app.insert_resource(state);
+        app.add_systems(Update, (handle_lobby_ui_and_network, sync_team_panel_look).chain());
+        for _ in 0..4 {
+            app.update();
+        }
+        app
+    }
+
+    fn scroller(app: &mut App, kind: ListScroll) -> Entity {
+        let mut lists = app.world_mut().query::<(Entity, &ListScroll)>();
+        lists.iter(app.world()).find(|(_, k)| **k == kind).map(|(e, _)| e).expect("scroller")
+    }
+
+    fn offset_of(app: &App, e: Entity) -> f32 {
+        app.world().get::<ScrollPosition>(e).unwrap().offset_y
+    }
+
+    /// `notches` of the wheel, one a frame, with the pointer in the middle of `over`.
+    /// Positive is down. Returns the offset after each.
+    fn turn_wheel(app: &mut App, over: Entity, notches: i32) -> Vec<f32> {
+        let at = rect(app, over).center();
+        let window = marked::<bevy::window::PrimaryWindow>(app);
+        app.world_mut().get_mut::<Window>(window).unwrap().set_physical_cursor_position(Some(at.as_dvec2()));
+        (0..notches.abs())
+            .map(|_| {
+                let y = -notches.signum() as f32;
+                app.world_mut().send_event(MouseWheel { unit: MouseScrollUnit::Line, x: 0.0, y, window });
+                app.update();
+                offset_of(app, over)
+            })
+            .collect()
+    }
+
+    /// The lowest edge of the scroller's rows, leaving out its vignette and its tail.
+    fn rows_end(app: &App, list: Entity) -> f32 {
+        let world = app.world();
+        let row = |e: &&Entity| {
+            world.get::<PanelScrollTail>(**e).is_none() && world.get::<team_panels::LobbyPanelVignette>(**e).is_none()
+        };
+        let rows = world.get::<Children>(list).unwrap().iter().filter(row);
+        rows.filter(|e| !world.get::<ComputedNode>(**e).unwrap().is_empty())
+            .map(|e| rect(app, *e).max.y)
+            .fold(f32::MIN, f32::max)
+    }
+
+    fn resize(app: &mut App, w: f32, h: f32) {
+        let window = marked::<bevy::window::PrimaryWindow>(app);
+        app.world_mut().get_mut::<Window>(window).unwrap().resolution.set(w, h);
+        app.world_mut().send_event(bevy::window::WindowResized { window, width: w, height: h });
+        for _ in 0..4 {
+            app.update();
+        }
+    }
+
+    /// A roster column and the sidebar's middle scroll until their last row is in view with
+    /// a small margin, and no further however long the wheel turns.
+    #[test]
+    fn the_wheel_stops_at_the_end_of_a_roster_column_and_of_the_sidebar() {
+        for kind in [ListScroll::Roster(0), ListScroll::Roster(1), ListScroll::Sidebar] {
+            // A 4v4 on a small window: every panel has more than it can show.
+            let mut app = scrolling_lobby(1280.0, 720.0, 3);
+            let ui = app.world().resource::<UiScale>().0;
+            let list = scroller(&mut app, kind);
+            let went = turn_wheel(&mut app, list, 50);
+            let end = *went.last().unwrap();
+            assert!(end > 0.0, "{kind:?} scrolls");
+            assert!(went.windows(2).all(|w| w[0] <= w[1]), "{kind:?} never jumps back: {went:?}");
+            assert!(went[40..].iter().all(|o| *o == end), "{kind:?} stops: {went:?}");
+            let left = (rect(&app, list).max.y - rows_end(&app, list)) / ui;
+            assert!((24.0..=40.0).contains(&left), "{kind:?}: {left} px under the last row");
+            for _ in 0..30 {
+                app.update();
+            }
+            assert_eq!(offset_of(&app, list), end, "{kind:?} stays where it was left");
+            assert_eq!(turn_wheel(&mut app, list, -50).last(), Some(&0.0), "{kind:?} goes back to the top");
+        }
+    }
+
+    #[test]
+    fn a_roster_column_whose_seats_all_fit_does_not_scroll() {
+        let mut app = scrolling_lobby(1920.0, 1080.0, 0);
+        for team in 0..2 {
+            let list = scroller(&mut app, ListScroll::Roster(team));
+            assert!(rows_end(&app, list) <= rect(&app, list).max.y, "team {team} fits");
+            assert_eq!(turn_wheel(&mut app, list, 50), vec![0.0; 50], "team {team}");
+        }
+    }
+
+    /// A panel left at its end is not stranded there when the end moves up.
+    #[test]
+    fn a_scrolled_panel_follows_its_end_when_the_window_grows_or_seats_go() {
+        // A taller window.
+        for kind in [ListScroll::Roster(0), ListScroll::Sidebar] {
+            let mut app = scrolling_lobby(1280.0, 720.0, 3);
+            let list = scroller(&mut app, kind);
+            assert!(*turn_wheel(&mut app, list, 50).last().unwrap() > 0.0, "{kind:?}");
+            resize(&mut app, 1280.0, 2400.0);
+            assert_eq!(offset_of(&app, list), 0.0, "{kind:?}: everything fits now");
+        }
+        // Fewer seats.
+        let mut app = scrolling_lobby(1280.0, 720.0, 3);
+        let list = scroller(&mut app, ListScroll::Roster(0));
+        let mut end = *turn_wheel(&mut app, list, 50).last().unwrap();
+        let ui = app.world().resource::<UiScale>().0;
+        for row in (1..4).rev() {
+            remove_slot(&mut app.world_mut().resource_mut::<LobbyState>(), team_seat(0, row) as usize);
+            for _ in 0..4 {
+                app.update();
+            }
+            let now = offset_of(&app, list);
+            assert!(now < end || now == 0.0, "seat {row} gone: {end} to {now}");
+            let left = (rect(&app, list).max.y - rows_end(&app, list)) / ui;
+            assert!(now == 0.0 || (24.0..=40.0).contains(&left), "{left} px under the last row");
+            end = now;
+        }
+        assert_eq!(end, 0.0, "one seat fits");
+    }
+
+    /// The generals dropdown stops at its last general, and comes back when a shorter list
+    /// takes its place.
+    #[test]
+    fn the_generals_dropdown_stops_at_its_last_row() {
+        let mut app = scrolling_lobby(1920.0, 1080.0, 0);
+        let list = marked::<ArchetypeListScroll>(&mut app);
+        let open = |app: &mut App| {
+            app.world_mut().resource_mut::<LobbyState>().archetype_menu_slot = Some(1);
+            for _ in 0..4 {
+                app.update();
+            }
+        };
+        open(&mut app);
+        assert!(!app.world().get::<ComputedNode>(list).unwrap().is_empty(), "the dropdown is open");
+        app.world_mut().get_mut::<ScrollPosition>(list).unwrap().offset_y = 10_000.0;
+        for _ in 0..3 {
+            app.update();
+        }
+        let ui = app.world().resource::<UiScale>().0;
+        let rows: Vec<Entity> = app.world().get::<Children>(list).unwrap().iter().copied().collect();
+        let content = rows_end(&app, list) - rect(&app, rows[0]).min.y;
+        let want = ((content - rect(&app, list).height()) / ui).max(0.0);
+        assert!((offset_of(&app, list) - want).abs() <= 1.0, "{} of {want}", offset_of(&app, list));
+        *app.world_mut().get_mut::<Interaction>(list).unwrap() = Interaction::Hovered;
+        for _ in 0..50 {
+            app.world_mut().send_event(MouseWheel {
+                unit: MouseScrollUnit::Line,
+                x: 0.0,
+                y: -1.0,
+                window: Entity::PLACEHOLDER,
+            });
+            app.world_mut().run_schedule(Update);
+            assert!(offset_of(&app, list) <= want + 1.0, "{} of {want}", offset_of(&app, list));
+        }
+        for row in &rows[3..] {
+            app.world_mut().entity_mut(*row).despawn_recursive();
+        }
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(offset_of(&app, list), 0.0, "three generals fit");
     }
 
     #[test]

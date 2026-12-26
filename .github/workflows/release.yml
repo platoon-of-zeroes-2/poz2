@@ -203,10 +203,22 @@ jobs:
             dist/poz2-*-windows-x86_64.zip
             release/
           if-no-files-found: error
+      - name: Prepare release notes
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          if [ -f "docs/releases/v${VERSION}.md" ]; then
+            cp "docs/releases/v${VERSION}.md" release/RELEASE_NOTES.md
+          else
+            printf 'Platoon of Zeroes 2 v%s\n' "${VERSION}" > release/RELEASE_NOTES.md
+          fi
       - name: Publish the GitHub release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          name: Platoon of Zeroes 2 v${{ steps.meta.outputs.version }}
+          body_path: release/RELEASE_NOTES.md
           fail_on_unmatched_files: false
           files: |
             dist/PlatoonOfZeroes2-*.tar.gz
