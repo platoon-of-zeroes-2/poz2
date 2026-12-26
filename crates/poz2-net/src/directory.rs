@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::automatch::{AutomatchRequest, QueueStatus};
 use crate::draft::TeamSize;
 use crate::ladder::{LadderChange, LadderStanding};
-use crate::session_proto::{SessionLobby, SessionPhase};
+use crate::session_proto::{HIDDEN_FACTION, SessionLobby, SessionPhase};
 
 /// Schema id of a community directory file.
 pub const DIRECTORY_SCHEMA: &str = "poz2.directory.v1";
@@ -173,7 +173,9 @@ pub enum DirectoryMsg {
         map: String,
         port: u16,
         team: u8,
-        /// `(name, faction)` per team.
+        /// `(name, faction)` per team. Every faction leaves the server as
+        /// [`HIDDEN_FACTION`]: armies stay secret until the match starts.
+        #[serde(serialize_with = "roster_without_armies")]
         roster: [Vec<(String, String)>; 2],
         /// Each team's mean ladder Elo when matched.
         team_elo: [f64; 2],
@@ -191,6 +193,16 @@ pub enum DirectoryMsg {
     LadderUpdate(Vec<LadderChange>),
     /// S→C.
     Error { message: String },
+}
+
+fn roster_without_armies<S: serde::Serializer>(
+    roster: &[Vec<(String, String)>; 2],
+    ser: S,
+) -> Result<S::Ok, S::Error> {
+    roster
+        .each_ref()
+        .map(|team| team.iter().map(|(name, _)| (name.as_str(), HIDDEN_FACTION)).collect::<Vec<_>>())
+        .serialize(ser)
 }
 
 /// One server in a community directory.
@@ -291,7 +303,7 @@ fn join_host_port(host: &str, port: u16) -> String {
 pub struct BrowserFilter {
     /// `None` is All.
     pub mode: Option<TeamSize>,
-    /// Matched against the title, map, host name and room id, without case.
+    /// Matched against the title, map, host name, room id and size (`2v2`), without case.
     pub search: String,
     pub open_only: bool,
 }
@@ -308,7 +320,7 @@ impl BrowserFilter {
         }
         let needle = self.search.trim().to_lowercase();
         needle.is_empty()
-            || [&listing.title, &listing.map, &listing.host_name, &listing.room_id]
+            || [&listing.title, &listing.map, &listing.host_name, &listing.room_id, &listing.mode]
                 .iter()
                 .any(|field| field.to_lowercase().contains(&needle))
             || listing.map.replace('_', " ").to_lowercase().contains(&needle)
@@ -318,6 +330,26 @@ impl BrowserFilter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_found_match_names_the_players_but_not_their_armies() {
+        let msg = DirectoryMsg::MatchFound {
+            room_id: "00aa".into(),
+            mode: TeamSize::OneVOne,
+            map: "2p_test".into(),
+            port: 7000,
+            team: 0,
+            roster: [vec![("Ann".into(), "british".into())], vec![("Bob".into(), "west_german".into())]],
+            team_elo: [1000.0, 1010.0],
+        };
+        let wire = serde_json::to_string(&msg).unwrap();
+        assert!(wire.contains("Ann") && wire.contains("Bob"));
+        assert!(!wire.contains("british") && !wire.contains("west_german"), "{wire}");
+        let DirectoryMsg::MatchFound { roster, .. } = serde_json::from_str(&wire).unwrap() else {
+            panic!("another message came back");
+        };
+        assert_eq!(roster[1], vec![("Bob".to_string(), HIDDEN_FACTION.to_string())]);
+    }
 
     fn listing(title: &str, map: &str, mode: &str, status: MatchStatus) -> MatchListing {
         MatchListing {
@@ -349,6 +381,7 @@ mod tests {
         assert_eq!(count(&BrowserFilter { open_only: true, ..Default::default() }), 2);
         assert_eq!(count(&BrowserFilter { search: "SEMOIS".into(), ..Default::default() }), 1);
         assert_eq!(count(&BrowserFilter { search: "tank".into(), ..Default::default() }), 1);
+        assert_eq!(count(&BrowserFilter { search: "2V2".into(), ..Default::default() }), 1);
         assert_eq!(
             count(&BrowserFilter { search: "tank".into(), open_only: true, ..Default::default() }),
             0

@@ -781,12 +781,17 @@ fn roll_until_ready_with_vetoes_and_swap_then_elo_and_rematch_swapping_sides() {
     let after = nodes[1].last_lobby();
     assert!(after.sides_swapped);
     assert_eq!(after.phase, SessionPhase::Lobby);
+    let my_team = after.seat(nodes[1].pid()).unwrap().team;
     for seat in &after.seats {
         let old = before.seat(seat.player_id).unwrap();
         assert_eq!(seat.team, old.team);
-        assert_eq!(seat.commanders, old.commanders, "commanders kept");
-        assert_eq!(seat.bulletins, old.bulletins, "bulletins kept");
-        assert_eq!(seat.faction_code, old.faction_code);
+        // Back in the lobby loadouts can change again: the other team's are withheld.
+        assert_eq!(seat.loadout_hidden(), seat.team != my_team);
+        if seat.team == my_team {
+            assert_eq!(seat.commanders, old.commanders, "commanders kept");
+            assert_eq!(seat.bulletins, old.bulletins, "bulletins kept");
+            assert_eq!(seat.faction_code, old.faction_code);
+        }
         let per_team = 2;
         assert_eq!(
             seat.start_position,

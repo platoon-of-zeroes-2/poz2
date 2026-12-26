@@ -11,6 +11,8 @@ pub(crate) const FLARES: &str = "tommy_pyrotechnics_supplies";
 const SHELLED_TICKS: u64 = 12 * SEC;
 /// What a dot on the minimap that stands still is worth: some squad, or a gun.
 const DOT_WORTH: f32 = 1.0;
+/// What a machine gun or an anti-tank gun that has settled is worth.
+const LONE_CREW_WORTH: f32 = 1.6;
 /// The 25-pounders are called on this much enemy strength (a machine gun that has settled).
 const BASE_BARRAGE_WORTH: f32 = 1.5;
 
@@ -50,7 +52,7 @@ impl AiM85 {
             };
             let kind = match e.role {
                 SquadRole::Mortar => 1.9,
-                SquadRole::MachineGun | SquadRole::AtGun => 1.6,
+                SquadRole::MachineGun | SquadRole::AtGun => LONE_CREW_WORTH,
                 SquadRole::RocketArtillery => 1.2,
                 r if r.is_vehicle() => 0.1,
                 _ => (e.models as f32 / 4.0).clamp(0.25, 1.25),
@@ -92,6 +94,21 @@ impl AiM85 {
             })
             .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.3.cmp(&a.1.3)))
             .map(|(sum, t)| (t.0, t.1, sum))
+    }
+
+    /// Whether a barrage may go to the crew at `at` with the shell that flies there, although
+    /// `best` is what it would shell otherwise: not from a better target, nor on a spot that
+    /// was shelled a moment ago.
+    pub(crate) fn worth_following(
+        &self,
+        tick: u64,
+        at: (f32, f32),
+        best: Option<(f32, f32, f32)>,
+    ) -> bool {
+        let near = |x: f32, z: f32| dist_sq(x, z, at.0, at.1) <= 7.0 * 7.0;
+        let just = |s: &(f32, f32, u64)| tick.saturating_sub(s.2) < SHELLED_TICKS && near(s.0, s.1);
+        !self.shelled.iter().any(just)
+            && best.is_none_or(|b| b.2 <= LONE_CREW_WORTH || near(b.0, b.1))
     }
 
     pub(crate) fn note_shelled(&mut self, tick: u64, x: f32, z: f32) {

@@ -63,6 +63,24 @@ pub struct SessionSeat {
     pub client_version: String,
 }
 
+/// Reserved [`SessionSeat::faction_code`] of a seat whose army the receiver may not know
+/// yet ([`SessionLobby::viewed_from_team`]). No army uses it and no client may claim it.
+pub const HIDDEN_FACTION: &str = "hidden";
+
+impl SessionSeat {
+    /// The server withheld this seat's faction, commanders and bulletins from us.
+    pub fn loadout_hidden(&self) -> bool {
+        self.faction_code == HIDDEN_FACTION
+    }
+
+    /// Withhold the army: the faction reads [`HIDDEN_FACTION`], the picks are gone.
+    fn hide_loadout(&mut self) {
+        self.faction_code = HIDDEN_FACTION.to_string();
+        self.commanders.clear();
+        self.bulletins.clear();
+    }
+}
+
 /// Where the session is in its life.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SessionPhase {
@@ -106,7 +124,27 @@ pub struct SessionLobby {
     pub rules: poz2_sim::MatchRules,
 }
 
+impl SessionPhase {
+    /// Loadouts can still change, so the teams may not see each other's. The match start
+    /// locks and reveals them.
+    pub fn hides_enemy_loadouts(self) -> bool {
+        matches!(self, Self::Lobby | Self::Drafting)
+    }
+}
+
 impl SessionLobby {
+    /// This lobby as a player of `team` may see it: until the match locks, every seat of
+    /// the other team (open and reserved ones too) has its loadout withheld. The server
+    /// applies this before the frame leaves, so a modified client has nothing to read.
+    pub fn viewed_from_team(mut self, team: u8) -> Self {
+        if self.phase.hides_enemy_loadouts() {
+            for seat in self.seats.iter_mut().filter(|seat| seat.team != team) {
+                seat.hide_loadout();
+            }
+        }
+        self
+    }
+
     pub fn seat(&self, player_id: PlayerId) -> Option<&SessionSeat> {
         self.seats.iter().find(|seat| seat.player_id == player_id)
     }
@@ -239,7 +277,8 @@ pub enum NetMsg {
         #[serde(default)]
         client_version: String,
     },
-    /// C→S. Faction, commanders and bulletins; kept across rematches.
+    /// C→S. Faction, commanders and bulletins; kept across rematches. Until the match starts
+    /// the server shows them to the sender's own team and to spectators only.
     SetLoadout {
         #[serde(default)]
         faction_code: Option<String>,

@@ -10,6 +10,7 @@ use std::collections::VecDeque;
 use std::io::{self, ErrorKind, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread;
 use std::time::{Duration, Instant};
 
 /// A peer this far behind is dropped. Room for several full catch-up frames.
@@ -74,10 +75,30 @@ impl Outbox {
 
     /// Send what is queued (for at most `grace`), then close the socket.
     pub(crate) fn finish(&self, grace: Duration) {
-        let mut queue = self.lock();
         let by = Instant::now() + grace;
-        queue.close_by = Some(queue.close_by.map_or(by, |old| old.min(by)));
-        self.inner.wake.notify_all();
+        {
+            let mut queue = self.lock();
+            if queue.dead || queue.close_by.is_some_and(|old| old <= by) {
+                return;
+            }
+            queue.close_by = Some(by);
+            self.inner.wake.notify_all();
+        }
+        // A write to a peer that reads nothing sits in the kernel for its whole timeout and
+        // sees no deadline; only closing the socket ends it.
+        let late = self.clone();
+        let _ = thread::Builder::new().name("net-close".into()).spawn(move || {
+            let mut queue = late.lock();
+            while !queue.dead {
+                let left = by.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    drop(queue);
+                    late.kill();
+                    return;
+                }
+                queue = late.inner.wake.wait_timeout(queue, left).unwrap_or_else(|err| err.into_inner()).0;
+            }
+        });
     }
 
     /// Close the socket now and drop what is queued.
@@ -154,7 +175,6 @@ impl Outbox {
 mod tests {
     use std::io::Read;
     use std::net::TcpListener;
-    use std::thread;
 
     use super::*;
 
@@ -195,5 +215,19 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
         assert!(outbox.is_dead(), "100 MiB behind");
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn closing_does_not_wait_for_a_write_the_peer_never_takes() {
+        let (near, _far) = pair();
+        let outbox = Outbox::new(near);
+        let writer = outbox.clone();
+        let handle = thread::spawn(move || writer.run());
+        outbox.push(Arc::new(vec![0u8; 32 * 1024 * 1024]));
+        thread::sleep(Duration::from_millis(100));
+        let start = Instant::now();
+        outbox.finish(Duration::from_millis(200));
+        handle.join().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
     }
 }

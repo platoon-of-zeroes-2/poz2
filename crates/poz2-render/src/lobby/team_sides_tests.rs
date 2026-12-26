@@ -208,7 +208,7 @@ fn bug298_the_loading_screen_shows_the_matchup() {
     }
     cards.sort_unstable();
     assert_eq!(cards, [(0, 0), (1, 0), (1, 1)]);
-    assert_eq!(commanders, [(1, 0); 3], "only the local player's loadout is known");
+    assert_eq!(commanders, [(1, 0); 3], "nothing is known yet of what the CPUs brought");
     let lines: Vec<(LoadingSeat, String)> = world
         .query::<(&LoadingSeat, &LoadingSeatPart, &Text)>()
         .iter(world)
@@ -220,6 +220,90 @@ fn bug298_the_loading_screen_shows_the_matchup() {
     assert_eq!(army(1, 0), "Soviet");
     // Without the install's strip the same number of drawn rounds stands in.
     assert_eq!(world.query::<&BrassCartridge>().iter(world).count(), BULLET_ROUNDS);
+}
+
+/// The match is locked: all eight players' armies, three commanders and three bulletins are
+/// on the loading screen, inside the window, whether the session or the match's own players
+/// name them.
+#[test]
+fn the_loading_screen_reveals_every_loadout() {
+    use crate::ui_chrome_tests::{cut_texts, overlap, rect_of, spawn_screen, ui_app, with};
+    use poz2_net::{GameServer, PrivateEloStore, SeatStatus, SessionConfig, SessionPhase, TeamSize};
+
+    let cfg = SessionConfig { team_size: TeamSize::FourVFour, tick_hz: 0, ..SessionConfig::default() };
+    let mut session = GameServer::bind("127.0.0.1:0", cfg, PrivateEloStore::in_memory()).unwrap().lobby();
+    session.phase = SessionPhase::InMatch;
+    let army = |code: &str| Faction::from_code(code).unwrap();
+    for seat in &mut session.seats {
+        let faction = army(&seat.faction_code);
+        seat.status = SeatStatus::Connected;
+        seat.name = format!("Player {}", seat.player_id);
+        seat.commanders = faction.default_retail_commanders().iter().map(u32::to_string).collect();
+        seat.bulletins = default_retail_bulletins(faction).iter().flatten().map(u32::to_string).collect();
+    }
+    let mut state = lobby(8);
+    let launch = crate::session_launch_request(&session, Some(session.seats[0].player_id), &state);
+    state.loading_match = Some(LoadingMatch { lobby: launch.lobby.clone(), local: None });
+    state.loading_visible = true;
+    state.loading_progress = Some(("Langres".into(), 0.5));
+
+    let seats: Vec<LoadingSeat> = (0..2).flat_map(|team| (0..4).map(move |row| LoadingSeat { team, row })).collect();
+    let full = |loadout: SeatLoadout, faction: Faction| {
+        loadout.commanders.iter().flatten().filter(|c| c.faction == faction).count() == 3
+            && loadout.bulletins.iter().flatten().count() == 3
+    };
+    // A LAN match has no session: its players' first orders carry the picks.
+    let slots = &launch.lobby.slots;
+    let setup = MatchSetup { seed: 1, players: slots.iter().map(|s| (s.team, army(&s.faction_code))).collect() };
+    let map = crate::fog::tests::flat_map();
+    let mut world = poz2_sim::SimWorld::from_map_with_setup(map, poz2_sim::ArmyStatsDb::defaults(), &setup);
+    for player in &mut world.players {
+        player.retail_commanders = player.faction.default_retail_commanders().map(Some);
+        player.retail_bulletins = default_retail_bulletins(player.faction);
+    }
+    for seat in &seats {
+        let faction = army(&loading_player(&state, *seat).unwrap().faction_code);
+        for sources in [
+            LoadoutSources { session: Some(&session), players: &[] },
+            LoadoutSources { session: None, players: &world.players },
+        ] {
+            assert!(full(loading_loadout(&state, sources, *seat), faction), "{seat:?}");
+        }
+        assert_eq!(loading_loadout(&state, LoadoutSources::default(), *seat), SeatLoadout::default());
+    }
+
+    for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0), (3840.0, 2160.0)] {
+        let mut app = ui_app(w, h);
+        spawn_screen(&mut app, |c, icons| spawn_loading_overlay(c, &state, icons));
+        let mut bridge = crate::SessionPeerBridge::default();
+        bridge.set_lobby(session.clone());
+        app.insert_resource(bridge);
+        app.insert_resource(LobbyState { loading_match: state.loading_match.clone(), ..lobby(8) });
+        app.world_mut().resource_mut::<LobbyState>().loading_visible = true;
+        app.add_systems(Update, sync_loading_screen);
+        for _ in 0..6 {
+            app.update();
+        }
+        let k = 1.0 / app.world().resource::<UiScale>().0;
+        let screen = Rect::new(0.0, 0.0, w * k, h * k);
+        let (mut cards, mut pictures) = (Vec::new(), Vec::new());
+        for e in with::<LoadingSeatPart>(&mut app) {
+            let Some(rect) = rect_of(app.world(), e) else { continue };
+            match app.world().get::<LoadingSeatPart>(e).unwrap() {
+                LoadingSeatPart::Card => cards.push(rect),
+                LoadingSeatPart::Commander(_) | LoadingSeatPart::Bulletin(_) => pictures.push(rect),
+                _ => {}
+            }
+        }
+        assert_eq!((cards.len(), pictures.len()), (8, 48), "{w}x{h}");
+        for boxes in [&cards, &pictures] {
+            for (i, a) in boxes.iter().enumerate() {
+                assert!(screen.contains(a.min) && screen.contains(a.max), "{w}x{h}: {a:?} off screen");
+                assert!(boxes[i + 1..].iter().all(|b| !overlap(*a, *b)), "{w}x{h}: {a:?} overlaps");
+            }
+        }
+        assert_eq!(cut_texts(&mut app), Vec::<String>::new(), "{w}x{h}");
+    }
 }
 
 /// The retail strip's crop and its width on screen move together, so it never stretches.

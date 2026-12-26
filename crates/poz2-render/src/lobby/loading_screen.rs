@@ -1,5 +1,6 @@
 //! The retail loading screen (BUG-298): player cards on both sides, the map between them, and
-//! the cartridge bar.
+//! the cartridge bar. Every card shows what that player brought: army, three commanders and
+//! three intel bulletins, which stayed hidden from the enemy until the match locked.
 
 use super::team_sides::{team_side, team_title};
 use super::*;
@@ -19,6 +20,13 @@ const TOP_BANNER: &str = "LoadingScreen_Loading_Top_Banner";
 const MAP_FRAME: &str = "LoadingScreen_MapFrame";
 const SEAT_PLATE: &str = "LoadingScreen_PlayerSlotLocalGrey";
 const TIP_FRAME: &str = "LoadingScreen_Tooltip_Frame_896x108";
+
+/// Shortest a player card gets (a 4v4 on a 720p window), and what its loadout rows need.
+const CARD_MIN_H: f32 = 84.0;
+const COMMANDER_PX: f32 = 46.0;
+const BULLETIN_PX: f32 = 26.0;
+const LOADOUT_GAP: f32 = 3.0;
+const _: () = assert!(COMMANDER_PX + LOADOUT_GAP + BULLETIN_PX + 8.0 <= CARD_MIN_H);
 
 /// Retail `coh2ui.gfx` symbols of the loading screen, preloaded with the HUD's.
 pub(crate) const LOADING_ICONS: [&str; 6] = [BULLET_STRIP, BULLET_TROUGH, TOP_BANNER, MAP_FRAME, SEAT_PLATE, TIP_FRAME];
@@ -73,8 +81,46 @@ pub enum LoadingSeatPart {
     Crest,
     Name,
     Army,
-    /// Loadout commander `n` of the local player.
+    /// Loadout commander `n`.
     Commander(u8),
+    /// Intel bulletin `n`.
+    Bulletin(u8),
+}
+
+/// What one player brought into the match, as far as this machine knows it.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct SeatLoadout {
+    pub commanders: [Option<&'static RetailCommander>; 3],
+    pub bulletins: [Option<&'static RetailBulletin>; 3],
+}
+
+impl SeatLoadout {
+    /// The rows of `army` among these retail ids; another army's picks are dropped.
+    fn from_ids(army: Faction, commanders: [Option<u32>; 3], bulletins: [Option<u32>; 3]) -> Self {
+        Self {
+            commanders: commanders.map(|id| RetailCommander::by_server_id(id?).filter(|row| row.faction == army)),
+            bulletins: bulletins
+                .map(|id| RetailBulletin::by_server_id(id?).filter(|row| row.support(army).is_equippable())),
+        }
+    }
+
+    /// The loadout a session seat published ([`super::session_room`] sends retail ids).
+    fn from_seat(army: Faction, seat: &poz2_net::SessionSeat) -> Self {
+        let ids = |list: &[String]| std::array::from_fn(|i| list.get(i).and_then(|id| id.parse().ok()));
+        Self::from_ids(army, ids(&seat.commanders), ids(&seat.bulletins))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.commanders.iter().all(Option::is_none) && self.bulletins.iter().all(Option::is_none)
+    }
+}
+
+/// Where the other players' loadouts come from: the session's unmasked lobby, then the
+/// match's own world, where a LAN player's order equips them in the first ticks.
+#[derive(Clone, Copy, Default)]
+pub(super) struct LoadoutSources<'a> {
+    pub session: Option<&'a poz2_net::SessionLobby>,
+    pub players: &'a [poz2_sim::PlayerState],
 }
 
 /// A team's header on the loading screen.
@@ -107,14 +153,34 @@ pub(super) fn loading_player(state: &LobbyState, seat: LoadingSeat) -> Option<&L
         .nth(usize::from(seat.row))
 }
 
-/// The local player's loadout commander `which`, on their own card only.
-pub(super) fn loading_commander(state: &LobbyState, seat: LoadingSeat, which: u8) -> Option<&'static RetailCommander> {
-    let slot = loading_player(state, seat)?;
-    if Some(slot.player_id) != loading_local(state) {
-        return None;
+/// What the player on card `seat` brought.
+pub(super) fn loading_loadout(state: &LobbyState, sources: LoadoutSources, seat: LoadingSeat) -> SeatLoadout {
+    let Some(slot) = loading_player(state, seat) else { return SeatLoadout::default() };
+    let Some(army) = Faction::from_code(&slot.faction_code) else { return SeatLoadout::default() };
+    if Some(slot.player_id) == loading_local(state) {
+        let own = SeatLoadout::from_ids(army, state.local_retail_commanders.map(Some), state.local_retail_bulletins);
+        if !own.is_empty() {
+            return own;
+        }
     }
-    let row = slot_retail_commander(state, usize::from(which))?;
-    (Faction::from_code(&slot.faction_code) == Some(row.faction)).then_some(row)
+    let match_id = loading_lobby(state).match_id;
+    if let Some(session) = sources.session.filter(|s| s.match_id == match_id)
+        && let Some(seat) = session.seat(slot.player_id).filter(|s| s.faction_code == slot.faction_code)
+    {
+        let published = SeatLoadout::from_seat(army, seat);
+        if !published.is_empty() {
+            return published;
+        }
+    }
+    // Before the launch builds the new world, `players` are the last match's.
+    let seats = loading_lobby(state).sim_seats();
+    let player = seats
+        .iter()
+        .position(|&id| id == slot.player_id)
+        .filter(|_| state.loading_match.is_some() && sources.players.len() == seats.len())
+        .map(|i| &sources.players[i])
+        .filter(|p| p.faction == army);
+    player.map_or_else(SeatLoadout::default, |p| SeatLoadout::from_ids(army, p.retail_commanders, p.retail_bulletins))
 }
 
 /// A card's name and army lines.
@@ -279,12 +345,12 @@ fn spawn_seat(col: &mut ChildBuilder<'_>, seat: LoadingSeat, icons: &UiIconBank)
         Node {
             width: Val::Percent(100.0),
             height: Val::Px(126.0),
-            min_height: Val::Px(84.0),
+            min_height: Val::Px(CARD_MIN_H),
             display: Display::None,
             flex_direction: if seat.team == 0 { FlexDirection::Row } else { FlexDirection::RowReverse },
             align_items: AlignItems::Center,
             column_gap: Val::Px(14.0),
-            padding: UiRect::axes(Val::Px(34.0), Val::Px(12.0)),
+            padding: UiRect::axes(Val::Px(34.0), Val::Px(4.0)),
             ..default()
         },
         BackgroundColor(if skinned { Color::NONE } else { PANEL_BG }),
@@ -300,6 +366,10 @@ fn spawn_seat(col: &mut ChildBuilder<'_>, seat: LoadingSeat, icons: &UiIconBank)
         card.spawn((seat, LoadingSeatPart::Crest, picture(72.0)));
         card.spawn(Node {
             flex_grow: 1.0,
+            // A long name gives way to the pictures beside it.
+            flex_basis: Val::Px(0.0),
+            min_width: Val::Px(0.0),
+            overflow: Overflow::clip_x(),
             align_items: if seat.team == 0 { AlignItems::FlexStart } else { AlignItems::FlexEnd },
             ..column(4.0)
         })
@@ -307,12 +377,22 @@ fn spawn_seat(col: &mut ChildBuilder<'_>, seat: LoadingSeat, icons: &UiIconBank)
             info.spawn((line(LoadingSeatPart::Name, 18.0, PAPER), HudTitle));
             info.spawn(line(LoadingSeatPart::Army, 13.0, BRASS));
         });
-        card.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(6.0), ..default() })
-            .with_children(|row| {
-                for which in 0..3 {
-                    row.spawn((seat, LoadingSeatPart::Commander(which), PortraitCrop, picture(52.0)));
-                }
-            });
+        // The loadout: commanders over intel bulletins. Both rows fit the shortest card.
+        card.spawn(Node { flex_shrink: 0.0, align_items: AlignItems::Center, ..column(LOADOUT_GAP) }).with_children(
+            |loadout| {
+                let row = || Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(6.0), ..default() };
+                loadout.spawn(row()).with_children(|row| {
+                    for which in 0..3 {
+                        row.spawn((seat, LoadingSeatPart::Commander(which), PortraitCrop, picture(COMMANDER_PX)));
+                    }
+                });
+                loadout.spawn(row()).with_children(|row| {
+                    for which in 0..3 {
+                        row.spawn((seat, LoadingSeatPart::Bulletin(which), picture(BULLETIN_PX)));
+                    }
+                });
+            },
+        );
     });
 }
 
@@ -446,6 +526,8 @@ fn spawn_drawn_rounds(trough: &mut ChildBuilder<'_>) {
 pub fn sync_loading_screen(
     lobby: Res<LobbyState>,
     icons: Option<Res<UiIconBank>>,
+    sim: Option<Res<crate::SimResource>>,
+    bridge: Option<Res<crate::SessionPeerBridge>>,
     mut strip_q: Query<(&mut Node, &mut ImageNode), (With<LoadingBulletStrip>, Without<LoadingSeat>)>,
     mut header_q: Query<(&LoadingTeamHeader, &mut BackgroundColor)>,
     mut text_q: ParamSet<(
@@ -459,6 +541,10 @@ pub fn sync_loading_screen(
         return;
     }
     let state = &*lobby;
+    let sources = LoadoutSources {
+        session: bridge.as_deref().and_then(|b| b.lobby.as_ref()),
+        players: sim.as_deref().map_or(&[], |s| &s.world.players),
+    };
     let progress = state.loading_progress.as_ref().map_or(0.0, |(_, p)| *p);
     let px = bullet_strip_px(progress);
     for (mut node, mut image) in &mut strip_q {
@@ -500,9 +586,14 @@ pub fn sync_loading_screen(
                 faction_crest_symbol(&s.faction_code, ai)
             }),
             LoadingSeatPart::Commander(which) => {
-                let row = loading_commander(state, *seat, *which);
+                let row = loading_loadout(state, sources, *seat).commanders[usize::from(*which)];
                 set_display(&mut node, row.is_some());
                 row.map(commander_portrait_symbol)
+            }
+            LoadingSeatPart::Bulletin(which) => {
+                let row = loading_loadout(state, sources, *seat).bulletins[usize::from(*which)];
+                set_display(&mut node, row.is_some());
+                row.map(|b| b.icon)
             }
             LoadingSeatPart::Name | LoadingSeatPart::Army => continue,
         };

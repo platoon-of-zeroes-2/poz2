@@ -123,7 +123,21 @@ pub enum KeyAction {
     /// `F1`-`F5` select bases, `F6`-`F8` are debug views, `F9` the second-monitor
     /// tactical map and `F10` the menu).
     ToggleAiTakeover,
+    /// Second chord of [`Self::ToggleTacticalMap`], free by default. Bound to `Tab` it takes
+    /// the key from Cycle Sub-Selection, and with it the Team Status overlay's hold.
+    ToggleTacticalMapAlt,
+    /// Next idle engineer or pioneer squad, beside the other two idle keys.
+    NextIdleBuilder,
+    /// Jump to a saved camera spot; the same key with Ctrl saves it, like a control group.
+    CameraSpot1,
+    CameraSpot2,
+    CameraSpot3,
+    CameraSpot4,
 }
+
+/// The saved camera spots, in slot order.
+pub const CAMERA_SPOTS: [KeyAction; 4] =
+    [KeyAction::CameraSpot1, KeyAction::CameraSpot2, KeyAction::CameraSpot3, KeyAction::CameraSpot4];
 
 /// Camera pan, rotate and reset. A camera-pan chord never fires any other action.
 pub const CAMERA_CONTROLS: &[KeyAction] = &[
@@ -134,6 +148,10 @@ pub const CAMERA_CONTROLS: &[KeyAction] = &[
     KeyAction::CameraRotateLeft,
     KeyAction::CameraRotateRight,
     KeyAction::ResetCameraTilt,
+    KeyAction::CameraSpot1,
+    KeyAction::CameraSpot2,
+    KeyAction::CameraSpot3,
+    KeyAction::CameraSpot4,
 ];
 
 /// Orders `input.rs` sends to the selected squads.
@@ -179,11 +197,13 @@ const SELECTION_AND_VIEWS: &[KeyAction] = &[
     KeyAction::SelectTier4,
     KeyAction::NextIdleVehicle,
     KeyAction::NextIdleInfantry,
+    KeyAction::NextIdleBuilder,
     KeyAction::AllVehicles,
     KeyAction::AllInfantry,
     KeyAction::CycleSubSelection,
     KeyAction::ClearSelection,
     KeyAction::ToggleTacticalMap,
+    KeyAction::ToggleTacticalMapAlt,
     KeyAction::ControlGroup0,
     KeyAction::ControlGroup1,
     KeyAction::ControlGroup2,
@@ -217,7 +237,7 @@ pub const UI_SECTIONS: &[(&str, &[KeyAction])] = &[
 ];
 
 impl KeyAction {
-    pub const ALL: [KeyAction; 61] = [
+    pub const ALL: [KeyAction; 67] = [
         KeyAction::AttackMove,
         KeyAction::AttackGround,
         KeyAction::Stop,
@@ -279,6 +299,12 @@ impl KeyAction {
         KeyAction::PauseGame,
         KeyAction::ToggleMenu,
         KeyAction::ToggleAiTakeover,
+        KeyAction::ToggleTacticalMapAlt,
+        KeyAction::NextIdleBuilder,
+        KeyAction::CameraSpot1,
+        KeyAction::CameraSpot2,
+        KeyAction::CameraSpot3,
+        KeyAction::CameraSpot4,
     ];
 
     /// Control group `0` through `9`. Any other index is `None`.
@@ -362,6 +388,12 @@ impl KeyAction {
             KeyAction::PauseGame => "Pause",
             KeyAction::ToggleMenu => "Menu",
             KeyAction::ToggleAiTakeover => "AI Copilot Takeover",
+            KeyAction::ToggleTacticalMapAlt => "Tactical Map (2nd key)",
+            KeyAction::NextIdleBuilder => "Next Idle Builder",
+            KeyAction::CameraSpot1 => "Camera Spot 1 (Ctrl saves)",
+            KeyAction::CameraSpot2 => "Camera Spot 2 (Ctrl saves)",
+            KeyAction::CameraSpot3 => "Camera Spot 3 (Ctrl saves)",
+            KeyAction::CameraSpot4 => "Camera Spot 4 (Ctrl saves)",
         }
     }
 
@@ -428,6 +460,13 @@ impl KeyAction {
             KeyAction::PauseGame => ("Pause", false, false, false),
             KeyAction::ToggleMenu => ("F10", false, false, false),
             KeyAction::ToggleAiTakeover => ("F11", false, false, false),
+            KeyAction::ToggleTacticalMapAlt => (UNBOUND_KEY, false, false, false),
+            KeyAction::NextIdleBuilder => ("Comma", false, false, true),
+            // Not Ctrl+F5..F8: F6-F8 are debug views read as raw keys, whatever is held.
+            KeyAction::CameraSpot1 => ("Numpad1", false, false, false),
+            KeyAction::CameraSpot2 => ("Numpad2", false, false, false),
+            KeyAction::CameraSpot3 => ("Numpad3", false, false, false),
+            KeyAction::CameraSpot4 => ("Numpad4", false, false, false),
         };
         KeyChord {
             key: key.to_string(),
@@ -1042,29 +1081,32 @@ impl KeybindConfig {
     /// `Ctrl+A` stays Ping Attack. When two groups fire in one frame, the lower
     /// index wins.
     pub fn control_group_just_pressed(&self, keys: &ButtonInput<KeyCode>) -> Option<(u8, bool)> {
+        (0..10u8).find_map(|group| {
+            let assign = self.pressed_or_assigned(KeyAction::control_group(group)?, keys)?;
+            Some((group, assign))
+        })
+    }
+
+    /// `(slot, save)` when a camera spot key ([`CAMERA_SPOTS`]) was just pressed: bare jumps
+    /// to the spot, with Ctrl it saves the current view there.
+    pub fn camera_spot_just_pressed(&self, keys: &ButtonInput<KeyCode>) -> Option<(usize, bool)> {
+        CAMERA_SPOTS
+            .iter()
+            .enumerate()
+            .find_map(|(slot, action)| Some((slot, self.pressed_or_assigned(*action, keys)?)))
+    }
+
+    /// A key that recalls when pressed as bound and assigns when Ctrl is added: `Some(ctrl)`
+    /// on the frame either goes down. Shift and Alt must match the stored chord.
+    fn pressed_or_assigned(&self, action: KeyAction, keys: &ButtonInput<KeyCode>) -> Option<bool> {
+        let chord = self.bindings.get(&action)?;
+        let code = key_to_code(&chord.key)?;
         let ctrl = ctrl_held(keys);
-        let shift = shift_held(keys);
-        let alt = alt_held(keys);
-        for group in 0..10u8 {
-            let Some(action) = KeyAction::control_group(group) else {
-                continue;
-            };
-            let Some(chord) = self.bindings.get(&action) else {
-                continue;
-            };
-            let Some(code) = key_to_code(&chord.key) else {
-                continue;
-            };
-            if !keys.just_pressed(code) || shift != chord.shift || alt != chord.alt {
-                continue;
-            }
-            let matches_stored = ctrl == chord.ctrl;
-            let matches_assign = ctrl && !chord.ctrl;
-            if matches_stored || matches_assign {
-                return Some((group, ctrl));
-            }
-        }
-        None
+        let fires = keys.just_pressed(code)
+            && shift_held(keys) == chord.shift
+            && alt_held(keys) == chord.alt
+            && (ctrl == chord.ctrl || ctrl);
+        fires.then_some(ctrl)
     }
 
     /// `true` when this Backspace is the second tap inside [`DOUBLE_TAP_SECS`].
@@ -1949,6 +1991,12 @@ mod tests {
             (KeyAction::PauseGame, "Pause", false, false, false),
             (KeyAction::ToggleMenu, "F10", false, false, false),
             (KeyAction::ToggleAiTakeover, "F11", false, false, false),
+            (KeyAction::ToggleTacticalMapAlt, UNBOUND_KEY, false, false, false),
+            (KeyAction::NextIdleBuilder, "Comma", false, false, true),
+            (KeyAction::CameraSpot1, "Numpad1", false, false, false),
+            (KeyAction::CameraSpot2, "Numpad2", false, false, false),
+            (KeyAction::CameraSpot3, "Numpad3", false, false, false),
+            (KeyAction::CameraSpot4, "Numpad4", false, false, false),
             (KeyAction::CameraPanUp, "ArrowUp", false, false, false),
             (KeyAction::CameraPanDown, "ArrowDown", false, false, false),
             (KeyAction::CameraPanLeft, "ArrowLeft", false, false, false),
@@ -1979,10 +2027,50 @@ mod tests {
                 (ctrl, shift, alt),
                 "{action}"
             );
+            if key == UNBOUND_KEY {
+                assert!(!found.is_bound(), "{action}");
+                continue;
+            }
             let code = key_to_code(&found.key).unwrap_or_else(|| panic!("no code for {action}"));
             assert_eq!(code_to_key(code), Some(found.key.as_str()));
             assert_eq!(key_to_code(code_to_key(code).unwrap()), Some(code));
         }
+    }
+
+    #[test]
+    fn camera_spots_jump_bare_save_with_ctrl_and_stay_clear_of_every_other_key() {
+        for preset in HotkeyPreset::ALL {
+            let mut cfg = KeybindConfig::default();
+            cfg.set_preset(preset);
+            assert!(binding_conflicts(&cfg.bindings).is_empty(), "{preset:?}");
+            for (slot, code) in
+                [KeyCode::Numpad1, KeyCode::Numpad2, KeyCode::Numpad3, KeyCode::Numpad4].into_iter().enumerate()
+            {
+                let save = keys_down(&[KeyCode::ControlLeft, code]);
+                assert_eq!(cfg.camera_spot_just_pressed(&keys_down(&[code])), Some((slot, false)));
+                assert_eq!(cfg.camera_spot_just_pressed(&save), Some((slot, true)));
+                assert_eq!(cfg.camera_spot_just_pressed(&keys_down(&[KeyCode::AltLeft, code])), None);
+                // Neither press is a control group or fires another action.
+                assert_eq!(cfg.control_group_just_pressed(&save), None);
+                assert!(!KeyAction::ALL.into_iter().any(|a| cfg.just_pressed(a, &save)));
+            }
+            // The debug views and the menu keys are nobody's camera spot.
+            for code in [KeyCode::F6, KeyCode::F7, KeyCode::F8, KeyCode::F9, KeyCode::F10, KeyCode::F11] {
+                assert_eq!(cfg.camera_spot_just_pressed(&keys_down(&[KeyCode::ControlLeft, code])), None);
+            }
+        }
+    }
+
+    #[test]
+    fn tab_can_be_given_to_the_tactical_map() {
+        let mut cfg = KeybindConfig::default();
+        let tab = keys_down(&[KeyCode::Tab]);
+        assert!(!cfg.just_pressed(KeyAction::ToggleTacticalMapAlt, &tab));
+        let moved = cfg.rebind(KeyAction::ToggleTacticalMapAlt, bare("Tab"));
+        assert_eq!(moved, Some((KeyAction::CycleSubSelection, KeyChord::unbound())));
+        assert!(cfg.just_pressed(KeyAction::ToggleTacticalMapAlt, &tab));
+        assert!(!cfg.held(KeyAction::CycleSubSelection, &tab), "the Team Status overlay lets go of Tab");
+        assert!(cfg.just_pressed(KeyAction::ToggleTacticalMap, &keys_down(&[KeyCode::Numpad0])));
     }
 
     #[test]
@@ -2059,7 +2147,10 @@ mod tests {
         let cfg = KeybindConfig::default();
         for action in KeyAction::ALL {
             let chord = chord(&cfg.bindings, action);
-            let code = key_to_code(&chord.key).unwrap();
+            let Some(code) = key_to_code(&chord.key) else {
+                assert_eq!(action, KeyAction::ToggleTacticalMapAlt, "the one key left to the player");
+                continue;
+            };
             let mut held = vec![code];
             if chord.ctrl {
                 held.push(KeyCode::ControlLeft);

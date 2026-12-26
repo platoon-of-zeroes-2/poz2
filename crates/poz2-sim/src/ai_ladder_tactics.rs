@@ -3,10 +3,11 @@
 //! come after it.
 
 use crate::ai_ladder::{AiM86, Card, Hold, Rule, SEC, SeenWork};
-use crate::ai_snares_and_mines::{clear_orders, retreats};
+use crate::ai_snares_and_mines::{clear_orders, inner, retreats};
 use crate::ai_capture_discipline::{fights_on_foot, own};
 use crate::ai_objectives::{foe_strength, strength, AiM85};
 use crate::ai_observed_enemies::SeenEnemy;
+use crate::ai_unorthodox::under_smoke;
 use crate::squad_kits::{AbilityArchetype as A, AbilityTargetMode as Aim};
 use crate::{
     FieldDefenseKind, ObservedEnemy, ObservedSquad, OrderKind, PlayerObservation, PointKind,
@@ -63,12 +64,12 @@ pub(crate) fn toward(from: (f32, f32), to: (f32, f32), d: f32) -> (f32, f32) {
     )
 }
 
-fn bearing(from: (f32, f32), to: (f32, f32)) -> f32 {
+pub(crate) fn bearing(from: (f32, f32), to: (f32, f32)) -> f32 {
     (to.0 - from.0).atan2(to.1 - from.1)
 }
 
 /// Press the button.
-fn press(
+pub(crate) fn press(
     card: &Card,
     at: (f32, f32),
     target: Option<SquadId>,
@@ -111,7 +112,7 @@ pub(crate) fn enemy_near(obs: &PlayerObservation, at: (f32, f32), r: f32, secs: 
 }
 
 /// Whether a friend stands within `r` metres of `at`.
-fn friend_near(obs: &PlayerObservation, at: (f32, f32), r: f32) -> bool {
+pub(crate) fn friend_near(obs: &PlayerObservation, at: (f32, f32), r: f32) -> bool {
     obs.own_squads
         .iter()
         .any(|s| dist_sq(s.x, s.z, at.0, at.1) <= r * r)
@@ -127,7 +128,7 @@ fn armoured(role: SquadRole) -> bool {
 }
 
 /// An emplacement: something that shoots and does not move.
-fn emplacement(kind: FieldDefenseKind) -> bool {
+pub(crate) fn emplacement(kind: FieldDefenseKind) -> bool {
     matches!(
         kind,
         FieldDefenseKind::Bunker
@@ -152,7 +153,11 @@ fn enemy_cover(kind: FieldDefenseKind) -> bool {
 impl AiM86 {
     /// The rules that come before the barrages, the pushes and the orders for idle squads.
     pub(crate) fn tactics(&mut self, obs: &PlayerObservation, m85: &mut AiM85, d: &mut Desk) {
+        self.note_the_field(obs);
+        self.watch_mass(obs);
         self.keep_shooting(obs, d);
+        self.follow_smoke(obs, m85, d);
+        self.hold_jams(obs, d);
         self.okw_tactics(obs, d);
         if self.has(Rule::FieldRefill) {
             self.field_refill(obs, d);
@@ -160,14 +165,29 @@ impl AiM86 {
         if self.has(Rule::Camo) {
             self.camouflage(obs, d);
         }
-        if self.has(Rule::GunAmbush) || self.has(Rule::Camo) {
+        let holds = [
+            Rule::GunAmbush,
+            Rule::Camo,
+            Rule::Ambush,
+            Rule::SpotterFlares,
+        ];
+        if holds.iter().any(|r| self.has(*r)) {
             self.hold_fire(obs, d);
         }
         if self.has(Rule::Ram) {
             self.ram(obs, d);
         }
+        if self.has(Rule::BlindOverwatch) {
+            self.blind_overwatch(obs, d);
+        }
+        if self.has(Rule::SmokeCap) {
+            self.smoke_points(obs, d);
+        }
         if self.has(Rule::SmokeGun) {
             self.smoke_gun(obs, d);
+        }
+        if self.has(Rule::SmokeCancel) {
+            self.blind_guns(obs, d);
         }
         if self.has(Rule::Breach) {
             self.breach(obs, d);
@@ -191,6 +211,12 @@ impl AiM86 {
         if self.has(Rule::CoverDenial) {
             self.shoot_up_cover(obs, d);
         }
+        if self.has(Rule::CoverBreach) {
+            self.breach_cover(obs, d);
+        }
+        if self.has(Rule::SpotterFlares) {
+            self.flare_for_guns(obs, d);
+        }
         if self.has(Rule::Flares) {
             self.flares(obs, d);
         }
@@ -199,6 +225,9 @@ impl AiM86 {
         }
         if self.has(Rule::Wire) {
             self.wire(obs, d);
+        }
+        if self.has(Rule::WireTraps) {
+            self.wire_traps(obs, d);
         }
     }
 
@@ -352,7 +381,7 @@ impl AiM86 {
         self.shoot_works(obs, Rule::CoverDenial, &covers, 8, d);
     }
 
-    fn shoot_works(
+    pub(crate) fn shoot_works(
         &mut self,
         obs: &PlayerObservation,
         rule: Rule,
@@ -384,7 +413,11 @@ impl AiM86 {
                         .then(a.id.cmp(&b.id))
                 });
             if let Some(w) = near {
-                self.shoot_at(obs, rule, sq.id, (w.x, w.z), secs, d);
+                let at = (w.x, w.z);
+                self.shoot_at(obs, rule, sq.id, at, secs, d);
+                if rule == Rule::Breach && self.has(Rule::SmokeAssault) && under_smoke(obs, at) {
+                    self.count(Rule::SmokeAssault);
+                }
             }
         }
     }
@@ -479,28 +512,67 @@ impl AiM86 {
                 d.take(sq.id);
                 continue;
             }
+            let mut for_mate = false;
+            // A hidden machine gun waits by the rule for camouflage, a tank gun by its own.
+            let mut by = Rule::GunAmbush;
             let target = if obs.m80.ai_takeover {
                 None
             } else if self.has(Rule::GunAmbush) && sq.role == SquadRole::AtGun {
-                self.lets_tank_come(obs, sq)
+                self.lets_tank_come(obs, sq).map(|(tank, mate)| {
+                    for_mate = mate;
+                    tank
+                })
             } else if self.has(Rule::Camo) && sq.role == SquadRole::MachineGun {
+                by = Rule::Camo;
                 self.lets_men_come(obs, sq)
+            } else if self.has(Rule::Ambush) || self.has(Rule::SpotterFlares) {
+                // Whoever has just been told to go somewhere goes; an order to shoot waits, and
+                // so do the few steps a sniper takes before every shot.
+                let sniper = sq.role == SquadRole::Sniper;
+                let sent = d.cmds.iter().map(inner).any(|c| {
+                    c.squad_id() == Some(sq.id)
+                        && c.replaces_squad_order()
+                        && !matches!(c, SimCommand::AttackSquad { .. })
+                        && !(sniper && matches!(c, SimCommand::Move { .. }))
+                });
+                self.lets_prey_come(obs, sq)
+                    .filter(|_| !sent)
+                    .map(|(prey, rule)| {
+                        by = rule;
+                        prey
+                    })
             } else {
                 None
             };
             let held = self.holds.get(&sq.id).copied();
+            // Counted once for every tank that is let in for the second gun.
+            let volley = for_mate || held.is_some_and(|h| h.volley);
+            if for_mate && !held.is_some_and(|h| h.volley) {
+                self.count(Rule::GunVolley);
+            }
             match (target, held) {
-                (Some(target), None) if d.free(sq) => {
+                // Snipers are never free, but they can keep quiet where they lie.
+                (Some(target), None)
+                    if d.free(sq)
+                        || sq.idle && matches!(by, Rule::Ambush | Rule::SpotterFlares) =>
+                {
                     let hold = Hold {
                         since: obs.tick,
                         target,
                         over: None,
+                        volley,
+                        by,
                     };
                     self.holds.insert(sq.id, hold);
                     wait.push((sq.id, target));
                 }
                 (Some(target), Some(h)) if obs.tick.saturating_sub(h.since) < 9 * SEC => {
-                    self.holds.insert(sq.id, Hold { target, ..h });
+                    let hold = Hold {
+                        target,
+                        volley,
+                        ..h
+                    };
+                    self.holds.insert(sq.id, hold);
                     wait.push((sq.id, target));
                 }
                 (_, Some(h)) => fire.push((sq.id, h.target)),
@@ -520,27 +592,28 @@ impl AiM86 {
             }
             !now
         });
-        // A hidden machine gun waits by the rule for camouflage, a tank gun by its own.
-        let by = |id: SquadId| {
-            if own(obs, id).is_some_and(|s| s.role == SquadRole::MachineGun) {
-                Rule::Camo
-            } else {
-                Rule::GunAmbush
-            }
-        };
         for (id, _) in wait {
+            let by = self.holds.get(&id).map_or(Rule::GunAmbush, |h| h.by);
+            if matches!(by, Rule::Ambush | Rule::SpotterFlares) {
+                clear_orders(d.cmds, id);
+            }
             if !holding(id) {
                 d.cmds.push(SimCommand::ToggleHoldFire { squad_id: id });
-                self.count(by(id));
+                self.count(by);
             }
             d.take(id);
         }
         // They shoot at will again, tanks first. No attack order: a gun that has one packs up
         // and walks after a tank that backs out of its reach.
         for (id, _) in fire {
-            self.note(by(id), id, obs.tick);
             if let Some(h) = self.holds.get_mut(&id) {
                 h.over = Some(obs.tick);
+                // The next ambush of the same squad is ready by the same clock.
+                let clock = match h.by {
+                    Rule::SpotterFlares => Rule::Ambush,
+                    by => by,
+                };
+                self.note(clock, id, obs.tick);
             }
             d.take(id);
             if holding(id) {
@@ -549,8 +622,12 @@ impl AiM86 {
         }
     }
 
-    /// The tank gun `sq` lets come nearer.
-    fn lets_tank_come(&self, obs: &PlayerObservation, sq: &ObservedSquad) -> Option<SquadId> {
+    /// The tank gun `sq` lets come nearer, and whether it does so only for the second gun.
+    fn lets_tank_come(
+        &self,
+        obs: &PlayerObservation,
+        sq: &ObservedSquad,
+    ) -> Option<(SquadId, bool)> {
         let pose = obs.m85.guns.iter().find(|g| g.squad == sq.id)?;
         if pose.setup < 0.95
             || sq.retreating
@@ -598,7 +675,14 @@ impl AiM86 {
         let mauls = obs.own_squads.iter().any(|o| {
             o.in_combat && !o.retreating && dist_sq(o.x, o.z, tank.x, tank.z) <= 38.0 * 38.0
         });
-        (away > deep && coming && !mauls && tank.hp_ratio > 0.35).then_some(tank.squad_id)
+        if mauls || tank.hp_ratio <= 0.35 {
+            return None;
+        }
+        if coming && away > deep {
+            return Some((tank.squad_id, false));
+        }
+        self.waits_for_volley(obs, sq, tank, coming)
+            .then_some((tank.squad_id, true))
     }
 
     /// The squad a hidden machine gun lets come nearer.
@@ -718,7 +802,7 @@ impl AiM86 {
     }
 
     /// Guns with nothing in the air: another shell would cost them the rest of a barrage.
-    fn launchers(&self, obs: &PlayerObservation, kinds: &[A], d: &Desk) -> Vec<Card> {
+    pub(crate) fn launchers(&self, obs: &PlayerObservation, kinds: &[A], d: &Desk) -> Vec<Card> {
         obs.m85
             .m86
             .hand
@@ -731,7 +815,7 @@ impl AiM86 {
             .collect()
     }
 
-    fn reaches(obs: &PlayerObservation, c: &Card, at: (f32, f32)) -> bool {
+    pub(crate) fn reaches(obs: &PlayerObservation, c: &Card, at: (f32, f32)) -> bool {
         own(obs, c.squad).is_some_and(|s| {
             let away = dist((s.x, s.z), at);
             away <= c.reach && away >= c.min
@@ -746,14 +830,17 @@ impl AiM86 {
                 continue;
             }
             let at = toward(gun, friend, 4.0);
-            let card = self
-                .launchers(obs, &[A::BarrageSmoke], d)
-                .into_iter()
-                .find(|c| Self::reaches(obs, c, at));
-            if let Some(c) = card {
+            let mut cards = self.launchers(obs, &[A::BarrageSmoke], d);
+            cards.retain(|c| Self::reaches(obs, c, at));
+            if self.has(Rule::SmokeCancel) {
+                // One that has its explosives ready first.
+                cards.sort_by_key(|c| !Self::can_swap(obs, c, gun));
+            }
+            if let Some(c) = cards.first() {
                 d.munitions -= c.munitions;
-                d.order(c.squad, press(&c, at, None, None));
+                d.order(c.squad, press(c, at, None, None));
                 self.note(Rule::SmokeGun, key, obs.tick);
+                self.plan_swap(obs, c, gun);
             }
         }
     }
@@ -866,13 +953,8 @@ impl AiM86 {
     /// An emplacement is blinded with smoke, then guns, howitzers and flamethrowers work on
     /// it.
     fn breach(&mut self, obs: &PlayerObservation, d: &mut Desk) {
-        let nests: Vec<&SeenWork> = obs
-            .m85
-            .m86
-            .works
-            .iter()
-            .filter(|w| emplacement(w.kind))
-            .collect();
+        let nests = self.known_nests(obs);
+        let nests: Vec<&SeenWork> = nests.iter().collect();
         for w in &nests {
             let at = (w.x, w.z);
             let friends: f32 = obs
@@ -894,6 +976,9 @@ impl AiM86 {
                     self.note(Rule::Breach, key, obs.tick);
                     self.smoked.insert(w.id, obs.tick);
                 }
+            }
+            if self.has(Rule::SmokeAssault) {
+                self.storm_nest(obs, w, friends, d);
             }
             for b in &obs.m85.batteries {
                 let Some(s) = own(obs, b.squad) else {

@@ -276,6 +276,13 @@ pub struct AppliedMod {
     pub content_hash: String,
 }
 
+impl AppliedMod {
+    /// `id@1.2.3`: how a lobby lists the pack.
+    pub fn label(&self) -> String {
+        format!("{}@{}", self.id, self.version)
+    }
+}
+
 impl NativeModPack {
     /// Load and validate the pack in `root`.
     pub fn load(root: &Path) -> Result<Self, ModManifestError> {
@@ -522,6 +529,16 @@ pub fn mod_set_hash<'a>(mods: impl IntoIterator<Item = &'a AppliedMod>) -> Strin
     hex(&hasher.finalize())
 }
 
+/// What a peer announces for a load order: [`mod_set_hash`], or `""` without mods, which is
+/// also what a build that knows no mods sends.
+pub fn lobby_set_hash(mods: &[AppliedMod]) -> String {
+    if mods.is_empty() {
+        String::new()
+    } else {
+        mod_set_hash(mods)
+    }
+}
+
 fn content_hash(manifest: &ModPackManifest, files: &[ModOverrideFile]) -> String {
     let mut sorted: Vec<&ModOverrideFile> = files.iter().collect();
     sorted.sort_by(|a, b| a.path.cmp(&b.path));
@@ -625,6 +642,21 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::*;
+
+    #[test]
+    fn a_lobby_announces_nothing_without_mods_and_the_set_hash_with_them() {
+        let pack = |id: &str| AppliedMod {
+            id: id.into(),
+            version: ModVersion { major: 1, minor: 2, patch: 3 },
+            content_hash: format!("hash of {id}"),
+        };
+        assert_eq!(lobby_set_hash(&[]), "");
+        let (a, b) = (pack("a"), pack("b"));
+        assert_eq!(a.label(), "a@1.2.3");
+        let ab = lobby_set_hash(&[a.clone(), b.clone()]);
+        assert_eq!(ab, mod_set_hash([&a, &b]));
+        assert_ne!(ab, lobby_set_hash(&[b, a]), "the order is part of the set");
+    }
 
     struct TempDir(PathBuf);
 

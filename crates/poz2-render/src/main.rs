@@ -28,6 +28,8 @@ mod updater;
 
 // Lobby, network play and replays
 mod lobby;
+mod main_menu;
+mod mod_manager;
 mod net_status;
 mod player_loadouts_tab;
 mod session_loadout;
@@ -48,8 +50,10 @@ mod postgame;
 mod radio_beacons;
 mod reticle;
 mod scorecard_graphs;
+mod tactical_map_orders;
 mod typography;
 mod ui_capture;
+mod showcase_capture;
 mod ui_chrome;
 mod ui_font;
 mod ui_park;
@@ -313,6 +317,8 @@ struct Args {
     /// layout JSON each) and exit
     #[arg(long, conflicts_with = "capture_suite")]
     capture_ui: Option<PathBuf>,
+    #[arg(long, conflicts_with = "capture_ui", help = "Play a match and photograph its best moments into this directory")]
+    capture_showcase: Option<PathBuf>,
 
     /// Window width in CSS pixels (defaults to 1440, or 1920 when --capture-suite is set)
     #[arg(long)]
@@ -2802,7 +2808,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
         .collect();
     let initial_map_path = format!("{}.sgb", map.vfs_base);
     let capture_out_dir = args.capture_suite.clone();
-    let capture_mode = capture_out_dir.is_some() || args.capture_ui.is_some();
+    let capture_mode = capture_out_dir.is_some() || args.capture_ui.is_some() || args.capture_showcase.is_some();
     // Capture defaults to a real 1920x1080 framebuffer. KDE's 1.7 scale otherwise
     // turns that logical size into 3264x1836, and each uncompressed PNG took ~8s.
     let (win_w, win_h) = if capture_mode {
@@ -2870,6 +2876,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     }
     let mut army_stats = ArmyStatsDb::load_from_vfs(&vfs);
     army_stats.apply_tuning_patch(&mod_tuning);
+    lobby_state.native_mods = mod_manager::ModManager::start(&mut army_stats, capture_mode || args.fps_bench.is_some());
     slog!(
         "Match Setup: {}v{} | Team 0: {} vs Team 1: {}",
         num_players / 2,
@@ -3023,6 +3030,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     .add_plugins((hud_style, typography, chrome))
     // M83: hidden UI screens (lobby, post-game, option sheets) leave the per-frame UI passes.
     .add_plugins(ui_park::UiParkPlugin)
+    .add_plugins(mod_manager::ModManagerPlugin)
     .init_resource::<TerrainCraterDeform>()
     .insert_resource(DirectionalLightShadowMap { size: 2048 })
     .add_plugins(graphics_presets::GraphicsPresetsPlugin { limit_frames: !capture_mode && args.fps_bench.is_none() })
@@ -3273,6 +3281,9 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
         )
             .after(handle_lobby_ui_and_network),
     );
+    // Tactical map: the controls line with the bound keys, and queued attack stops.
+    app.add_systems(Update, tactical_map_orders::sync_tactical_map_hint);
+    app.add_systems(Update, tactical_map_orders::draw_queued_attack_stops.after(draw_tactical_gizmos));
     // Milestone 72: the lobby's ping chip and its join / Ready / match-start chimes.
     app.init_resource::<net_status::NetStatus>();
     app.add_systems(
@@ -3296,6 +3307,8 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
             .after(handle_lobby_ui_and_network)
             .before(open_lobby_server_session),
     );
+    // The main menu, a server session's match room and the way back into a running match.
+    app.add_plugins(main_menu::MainMenuPlugin { open: open_menu && !capture_mode });
     // Milestone 65: the lobby's version-mismatch banner and its Report Bug button.
     app.add_systems(
         Update,
@@ -3493,6 +3506,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     // Milestone 67: the update overlay and the lobby's [Update & Restart] button.
     app.insert_resource(updater);
     updater::add_updater_systems(&mut app);
+    showcase_capture::install(&mut app, args.capture_showcase.clone());
     if let Some(out_dir) = args.capture_ui {
         app.insert_resource(ui_capture::UiCapture::new(out_dir));
     }
@@ -6329,6 +6343,15 @@ fn sync_lobby_launch_and_chat(
         return;
     };
 
+    // Before the old match goes: a mod pack that no longer applies keeps the lobby open.
+    let mut stats = ArmyStatsDb::load_from_vfs(&vfs_res.vfs);
+    stats.apply_tuning_patch(&vfs_res.mod_tuning);
+    let session_launch = watching.is_none()
+        && m41.peer.as_deref().is_some_and(|b| b.is_attached() && b.awaiting_launch);
+    if !mod_manager::prepare_launch(&mut lobby, &req, session_launch, &mut stats) {
+        return;
+    }
+
     // Despawn old map entities cleanly
     for ent in &old_map_q {
         commands.entity(ent).despawn_recursive();
@@ -6534,10 +6557,6 @@ fn sync_lobby_launch_and_chat(
         seed: req.lobby.seed,
         players: players_spec,
     };
-    let mut stats = ArmyStatsDb::load_from_vfs(&vfs_res.vfs);
-    stats.apply_tuning_patch(&vfs_res.mod_tuning);
-    let session_launch = watching.is_none()
-        && m41.peer.as_deref().is_some_and(|b| b.is_attached() && b.awaiting_launch);
     // Milestone 41b: a replay rebuilds with its recorded rules, a session or a LAN match
     // (host and clients alike, BUG-056) with the rules its match start carried, anything
     // else with the lobby's (VP target, annihilation, resources, random starts, Allied
@@ -30641,6 +30660,8 @@ fn replay_launch_request(
             started: true,
             rules: replay.rules.clone(),
             host_release: None,
+            active_mods: lobby.lobby.active_mods.clone(),
+            mod_set_hash: lobby.lobby.mod_set_hash.clone(),
         },
         local_player_id: replay.local_player_id.saturating_add(1),
         rejoin_history: Vec::new(),
@@ -31904,7 +31925,7 @@ fn session_launch_request(
             slots,
             started: true,
             rules: session.rules.clone(),
-            host_release: None,
+            host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(),
         },
         local_player_id: local_seat.or_else(|| seats.first().map(|s| s.player_id)).unwrap_or(1),
         rejoin_history: Vec::new(),
@@ -34222,7 +34243,7 @@ mod launch_loadout_tests {
                 slots: Vec::new(),
                 started: false,
                 rules: poz2_sim::MatchRules::default(),
-                host_release: None,
+                host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(),
             },
             local_player_id: 0,
             rejoin_history: Vec::new(),

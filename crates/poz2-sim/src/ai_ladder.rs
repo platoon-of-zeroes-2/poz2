@@ -73,6 +73,18 @@ pub enum Rule {
     LastStand,
     Bulletins,
     CounterCommander,
+    CoverBreach,
+    WireTraps,
+    Ambush,
+    SpotterFlares,
+    GunVolley,
+    SmokeAssault,
+    SmokeCancel,
+    SmokeCap,
+    DoubleShell,
+    Pincer,
+    HeavyPick,
+    BlindOverwatch,
 }
 
 /// What a rule is called, the levels that play it, and what it does. A rule no level plays
@@ -106,7 +118,7 @@ const fn rule(rule: Rule, key: &'static str, from: u8, to: u8, about: &'static s
 }
 
 /// Every rule, in [`Rule`] order.
-pub static RULES: [RuleInfo; 50] = [
+pub static RULES: [RuleInfo; 62] = [
     rule(
         Rule::MetaCommander,
         "meta-commander",
@@ -459,6 +471,90 @@ pub static RULES: [RuleInfo; 50] = [
         20,
         "the commander, the flak and the guns that answer the commanders of the enemy",
     ),
+    rule(
+        Rule::CoverBreach,
+        "cover-breach",
+        15,
+        20,
+        "guns and satchels take down the walls the enemy shoots from round a point",
+    ),
+    rule(
+        Rule::WireTraps,
+        "wire-traps",
+        15,
+        20,
+        "wire on the enemy's side of the walls on a point, and across the doors of its house",
+    ),
+    rule(
+        Rule::Ambush,
+        "ambush",
+        15,
+        20,
+        "hidden squads and snipers hold their fire until the enemy is where they want him",
+    ),
+    rule(
+        Rule::SpotterFlares,
+        "spotter-flares",
+        15,
+        20,
+        "hidden squads watch for the mortars, flares light up tanks for the guns",
+    ),
+    rule(
+        Rule::GunVolley,
+        "gun-volley",
+        15,
+        20,
+        "two anti-tank guns open fire on a tank together",
+    ),
+    rule(
+        Rule::SmokeAssault,
+        "smoke-assault",
+        15,
+        20,
+        "emplacements under smoke are shot at and stormed with satchels",
+    ),
+    rule(
+        Rule::SmokeCancel,
+        "smoke-cancel",
+        15,
+        20,
+        "one round of smoke on a gun, then high explosive at once",
+    ),
+    rule(
+        Rule::SmokeCap,
+        "smoke-cap",
+        15,
+        20,
+        "a squad inside a cloud of smoke keeps the enemy from taking a point",
+    ),
+    rule(
+        Rule::DoubleShell,
+        "double-shell",
+        15,
+        20,
+        "a barrage follows the shell the tube has just aimed by itself",
+    ),
+    rule(
+        Rule::Pincer,
+        "pincer",
+        15,
+        20,
+        "squads go round an enemy who has everything in one place",
+    ),
+    rule(
+        Rule::HeavyPick,
+        "heavy-pick",
+        15,
+        20,
+        "Elefants on open maps, Panthers on tight ones",
+    ),
+    rule(
+        Rule::BlindOverwatch,
+        "blind-overwatch",
+        15,
+        20,
+        "whoever spots for Anti-Tank Overwatch is smoked and chased off",
+    ),
 ];
 
 /// A set of [`Rule`]s.
@@ -524,6 +620,9 @@ pub struct M86Observation {
     /// The commanders on the other side, once the loadouts are locked.
     #[serde(default)]
     pub counter: crate::ai_counter::CounterView,
+    /// Walls, tubes, doors and smoke, for the tricks.
+    #[serde(default)]
+    pub tricks: crate::ai_unorthodox::TrickView,
 }
 
 /// One of the five cards of the commander that is locked in.
@@ -617,6 +716,7 @@ impl SimWorld {
             armor: self.armor_view(player),
             late: self.late_view(player),
             counter: self.counter_view(player),
+            tricks: self.trick_view(player),
             roster: self
                 .players
                 .iter()
@@ -751,6 +851,7 @@ pub struct AiM86 {
     pub(crate) okw: crate::ai_okw::AiOkw,
     pub(crate) armor: crate::ai_armor::AiArmor,
     pub(crate) late: crate::ai_late_game::AiLate,
+    pub(crate) tricks: crate::ai_unorthodox::AiTricks,
 }
 
 /// An enemy vehicle as it was seen last.
@@ -771,6 +872,10 @@ pub(crate) struct Hold {
     /// When the wait was over. The hold is remembered until the gun is seen to shoot at will
     /// again, because a later rule can drop the order (BUG-632).
     pub over: Option<u64>,
+    /// A second gun was waited for ([`Rule::GunVolley`]).
+    pub volley: bool,
+    /// The rule it holds by.
+    pub by: Rule,
 }
 
 impl AiM86 {
@@ -1160,3 +1265,6 @@ mod ai_okw_tests;
 #[cfg(test)]
 #[path = "ai_tactics_tests.rs"]
 mod ai_tactics_tests;
+#[cfg(test)]
+#[path = "ai_unorthodox_tests.rs"]
+mod ai_unorthodox_tests;

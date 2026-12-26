@@ -2053,12 +2053,23 @@ impl TacticalAiController {
             // BUG-278 (M69): a card that unlocks a base-building unit calls nothing in; the
             // AI queues the unit there, which the sim refuses until every gate is met.
             let units = crate::commander_row_units(ability);
+            if self.m86.leaves_heavy(obs, ability.key()) {
+                continue;
+            }
             if !units.is_empty() {
                 let unit = units[(tick / (gap * 30)) as usize % units.len()];
-                if pays(unit.manpower + 120.0, unit.fuel)
+                let elefant = ability.key() == crate::ai_unorthodox::ELEFANT_CARD;
+                // The fuel was kept for it: no other goal comes first.
+                let kept = elefant
+                    && self.m86.saves_for_heavy(obs)
+                    && can_afford(obs, unit.manpower, 0.0, unit.fuel);
+                if (kept || pays(unit.manpower + 120.0, unit.fuel))
                     && r.munitions >= unit.munitions
                     && tick.saturating_sub(self.doctrine_tries[slot]) >= gap * 30
                 {
+                    if kept {
+                        self.m86.count(crate::ai_ladder::Rule::HeavyPick);
+                    }
                     cmds.push(SimCommand::ProduceRetail {
                         sbps: unit.sbps.to_string(),
                     });
@@ -2415,13 +2426,31 @@ impl TacticalAiController {
                 d2 <= b.range * b.range && d2 >= min * min
             };
             let spread = if rockets { 14.0 } else { 7.0 };
-            let Some((x, z, sum)) = self.m85.shell_target(obs, &reach, spread, pinned) else {
+            let target = self.m85.shell_target(obs, &reach, spread, pinned);
+            // v0.89.0: a shell is on its way to a crew: the barrage goes there with it.
+            let double = self.m86.has(crate::ai_ladder::Rule::DoubleShell);
+            let follow = Some(())
+                .filter(|()| double)
+                .and_then(|()| self.m86.follows_own_shell(obs, sq))
+                .filter(|at| reach(at.0, at.1))
+                .filter(|at| self.m85.worth_following(obs.tick, *at, target));
+            let target = match follow {
+                Some(at) => {
+                    self.m86.count(crate::ai_ladder::Rule::DoubleShell);
+                    Some((at.0, at.1, target.map_or(1.0, |t| t.2).max(1.0)))
+                }
+                None => target,
+            };
+            let Some((x, z, sum)) = target else {
                 continue;
             };
             if sum < if paid { 1.9 } else { 1.0 } {
                 continue;
             }
             if together && sum < 3.0 && self.m86.waits_for_partner(obs, sq, (x, z)) {
+                continue;
+            }
+            if double && follow.is_none() && self.m86.waits_for_own_shell(obs, sq, (x, z)) {
                 continue;
             }
             self.mark_ability(sq.id, ABILITY_BARRAGE, obs.tick);
@@ -2517,6 +2546,7 @@ impl TacticalAiController {
                     .filter(|g| {
                         !g.occupied
                             && g.squad_slots > 0
+                            && !self.m86.sealed(g.building_id)
                             && dist_sq(g.x, g.z, pt.x, pt.z) <= 26.0 * 26.0
                     })
                     .min_by(|a, b| {

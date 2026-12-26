@@ -16,6 +16,7 @@ mod map_audit;
 mod movement_truth;
 mod pack_assets;
 mod parity_audit;
+mod rejoin_fuzz;
 mod replay_index;
 mod release_cmd;
 mod replay_roundtrip;
@@ -128,6 +129,9 @@ enum Commands {
         #[arg(long)]
         verify_determinism: bool,
     },
+    /// Fuzz drops, rejoins, AI takeovers and copilot toggles over whole matches, then take each
+    /// one through a `.pz2rec`; every world must stay bit-identical (source tree and cargo needed)
+    FuzzRejoin(rejoin_fuzz::FuzzRejoinArgs),
     /// Headless AI-vs-AI soak test across all 5 armies and 5 official maps, asserting
     /// determinism, finite in-bounds units, exact popcap, no stuck squads and live tech/economy
     SoakTest {
@@ -619,6 +623,9 @@ fn main() -> Result<()> {
     if let Some(result) = run_release_command(&cli.command) {
         return result;
     }
+    if let Commands::FuzzRejoin(args) = &cli.command {
+        return rejoin_fuzz::run(args, cli.coh2_dir.as_deref(), &cli.locale);
+    }
     let install_dir = discover_coh2_install(cli.coh2_dir.as_deref())
         .context("failed to locate local Company of Heroes 2 installation")?;
 
@@ -976,6 +983,9 @@ fn main() -> Result<()> {
                     anyhow::bail!("Determinism FAIL: run1={hash1:#018x} != run2={hash2:#018x}");
                 }
             }
+        }
+        Commands::FuzzRejoin(_) => {
+            unreachable!("fuzz-rejoin is handled before mounting the game");
         }
         Commands::SoakTest {
             ticks,

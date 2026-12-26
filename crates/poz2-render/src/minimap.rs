@@ -13,6 +13,9 @@ use crate::audio::GameSfx;
 use crate::camera::RtsCamera;
 use crate::hud_scale::FollowsMinimap;
 use crate::input::PlayerControlState;
+use crate::tactical_map_orders::{
+    BadgeShape, BadgeState, MapPointer, SquadBadge, begin_map_frame, drive_map_pointer, order_legs, squad_badge,
+};
 use crate::{FogPov, SimResource, set_neq};
 
 /// Bezel minimap texture. It is shown at 184 logical pixels, so 256 texels stay sharp.
@@ -30,6 +33,11 @@ const MINIMAP_ICON_MARGIN: f32 = 11.0;
 const COMBAT_FLASH_TICKS: u64 = 16;
 /// ~7 Hz redraw: smooth capture blinking and cutoff pulsing without costing frame rate.
 const REDRAW_SECS: f32 = 0.14;
+
+/// While a selection box is dragged over the tactical map it redraws at this pace.
+const DRAG_REDRAW_SECS: f32 = 0.033;
+/// How far a click on the tactical map may miss an icon, in texels (about 10 screen pixels).
+const TACTICAL_PICK_TEXELS: f32 = 18.0;
 
 /// Outside the playable rect (letterbox of a non-square map).
 const LETTERBOX_RGB: [u8; 3] = [16, 19, 24];
@@ -88,6 +96,19 @@ pub struct MinimapState {
     tactical_live: bool,
     /// M86: the sim tick whose shots and hits are in the lists above.
     recorded_tick: Option<u64>,
+    /// The squads the last redraw showed: all that a click on the map may aim at.
+    shown_squads: HashSet<SquadId>,
+}
+
+impl MinimapState {
+    /// The tactical map under the pointer at texture `(u, v)`.
+    fn tactical_pointer(&self, u: f32, v: f32) -> MapPointer<'_> {
+        MapPointer {
+            at: self.tactical.layout.uv_to_world(u, v),
+            reach: TACTICAL_PICK_TEXELS / self.tactical.layout.scale.max(1e-3),
+            shown: &self.shown_squads,
+        }
+    }
 }
 
 /// One drawable map texture: its world-to-pixel layout, terrain plate, territory
@@ -592,6 +613,7 @@ pub fn init_minimap_state(
         squad_vitals: HashMap::new(),
         tactical_live: false,
         recorded_tick: None,
+        shown_squads: HashSet::new(),
     }
 }
 
@@ -796,7 +818,7 @@ pub fn spawn_minimap_and_tacmap(
             ));
         });
 
-    // 2. Centered Full Tactical Map Overlay (TAB key): the unmasked 1024² tactical texture.
+    // 2. Centered full tactical map (Numpad 0): the unmasked 1024² tactical texture.
     commands
         .spawn((
             Node {
@@ -820,14 +842,13 @@ pub fn spawn_minimap_and_tacmap(
         ))
         .with_children(|ov| {
             ov.spawn((
-                Text::new(
-                    "TACTICAL MAP  —  LMB: Pan | RMB: Order | F9: 2nd Monitor | TAB/ESC: Close",
-                ),
+                Text::new("TACTICAL MAP"),
                 TextFont {
                     font_size: 12.0,
                     ..default()
                 },
                 TextColor(Color::srgb(0.95, 0.88, 0.52)),
+                crate::tactical_map_orders::TacticalMapHint,
             ));
             ov.spawn((
                 Button,
@@ -868,6 +889,8 @@ struct Scene<'a> {
     typed_pings: &'a [TypedPingBeacon],
     telestrator: Option<&'a TelestratorState>,
     selected: &'a HashSet<SquadId>,
+    /// Selection box being dragged over the tactical map, corner to corner in metres.
+    select_box: Option<((f32, f32), (f32, f32))>,
     local_pid: u8,
     local_team: u8,
     /// Team whose territory reads as friendly (steel blue); everyone else's is enemy.
@@ -965,6 +988,9 @@ pub fn update_minimap_texture(
     mm.tactical_live = tactical_live;
 
     mm.redraw_timer -= time.delta_secs();
+    if ctrl.map_drag.is_some() {
+        mm.redraw_timer = mm.redraw_timer.min(DRAG_REDRAW_SECS);
+    }
     if mm.redraw_timer > 0.0 {
         return;
     }
@@ -1058,6 +1084,7 @@ pub fn update_minimap_texture(
         typed_pings: &typed_pings,
         telestrator: tele.as_deref(),
         selected: &ctrl.selected,
+        select_box: ctrl.map_drag.map(|d| (d.start, d.end)),
         local_pid,
         local_team,
         friendly_team: local_team,
@@ -1085,6 +1112,7 @@ pub fn update_minimap_texture(
         let frame = mm.tactical.render(&scene, &styles);
         mm.tactical.upload(frame, &mut images);
     }
+    mm.shown_squads = visible_ids;
 }
 
 /// Combat flashes, capture points, crates, buildings, squads, pings and the camera
@@ -1222,9 +1250,20 @@ fn draw_scene(c: &mut Canvas, layout: &MapLayout, scene: &Scene) {
         draw_rect(c, cx - r, cy - r, cx + r, cy + r, col);
     }
 
-    // 5. Fog-filtered squads. Infantry dots, armor diamonds, selection rings.
+    // 5. Fog-filtered squads. Infantry dots, armor diamonds, selection rings; on the
+    // tactical map full badges over the selection's orders.
+    let badges = layout.size == TACTICAL_TEX_SIZE;
+    if badges {
+        draw_order_legs(c, layout, scene);
+    }
     for sq in world.squads.values() {
         if !scene.visible_ids.contains(&sq.id) {
+            continue;
+        }
+        if badges {
+            let badge = squad_badge(world, sq, sq.owner == scene.local_pid);
+            let rgb = crate::player_color_rgb8(sq.owner, sq.team, scene.local_pid, scene.local_team);
+            draw_squad_badge(c, layout.world_to_px(sq.x, sq.z), badge, rgb, scene, sq.id);
             continue;
         }
         let (cx, cy) = to_px(sq.x, sq.z);
@@ -1303,6 +1342,14 @@ fn draw_scene(c: &mut Canvas, layout: &MapLayout, scene: &Scene) {
         }
     }
 
+    if badges && let Some((a, b)) = scene.select_box {
+        let (ax, ay) = to_px(a.0, a.1);
+        let (bx, by) = to_px(b.0, b.1);
+        for (p, q) in [((ax, ay), (bx, ay)), ((bx, ay), (bx, by)), ((bx, by), (ax, by)), ((ax, by), (ax, ay))] {
+            stroke_wide(c, (p.0 as f32, p.1 as f32), (q.0 as f32, q.1 as f32), 1, [255, 236, 168]);
+        }
+    }
+
     // 7. White camera-view trapezoid: narrow near the camera, wide at the horizon, yaw-aligned.
     if let Some(corners) = scene.camera {
         let mut px_pts = [(0.0f32, 0.0f32); 4];
@@ -1310,6 +1357,118 @@ fn draw_scene(c: &mut Canvas, layout: &MapLayout, scene: &Scene) {
             px_pts[i] = layout.world_to_px(wx, wz);
         }
         draw_trapezoid(c, px_pts, k);
+    }
+}
+
+/// A line `half * 2 + 1` texels wide.
+fn stroke_wide(c: &mut Canvas, a: (f32, f32), b: (f32, f32), half: i32, rgb: [u8; 3]) {
+    for dy in -half..=half {
+        for dx in -half..=half {
+            let by = |p: (f32, f32)| (p.0 + dx as f32, p.1 + dy as f32);
+            stroke_line(c, by(a), by(b), Some(rgb));
+        }
+    }
+}
+
+/// The selection's running and Shift-queued orders: a dashed line per leg in the colour of
+/// what the squad does there, and each stop's number once there is a chain.
+fn draw_order_legs(c: &mut Canvas, layout: &MapLayout, scene: &Scene) {
+    let mut stops: Vec<(i32, i32, u32)> = Vec::new();
+    for legs in order_legs(scene.world, scene.selected) {
+        let chain = legs.len() > 1;
+        for leg in legs {
+            let from = layout.world_to_px(leg.from.0, leg.from.1);
+            let to = layout.world_to_px(leg.to.0, leg.to.1);
+            for (a, b) in crate::dashed_segments(Vec2::from(from), Vec2::from(to), 9.0, 6.0) {
+                stroke_wide(c, a.into(), b.into(), 1, leg.kind.rgb());
+            }
+            let (x, y) = (to.0.round() as i32, to.1.round() as i32);
+            // Squads chained through the same stops share one marker.
+            if stops.contains(&(x, y, leg.number)) {
+                continue;
+            }
+            stops.push((x, y, leg.number));
+            draw_disc(c, x, y, 6, [8, 10, 16]);
+            draw_disc(c, x, y, 4, leg.kind.rgb());
+            if chain {
+                for (a, b) in crate::seven_segment_strokes(leg.number) {
+                    let px = |p: Vec2| (to.0 + 15.0 + p.x * 13.0, to.1 - 13.0 - p.y * 13.0);
+                    stroke_wide(c, px(a), px(b), 2, [8, 10, 16]);
+                    stroke_wide(c, px(a), px(b), 0, [240, 255, 255]);
+                }
+            }
+        }
+    }
+}
+
+/// One squad on the tactical map: its shape and player colour, a health bar under it and a
+/// mark for idle, fighting or running home.
+fn draw_squad_badge(
+    c: &mut Canvas,
+    at: (f32, f32),
+    badge: SquadBadge,
+    rgb: [u8; 3],
+    scene: &Scene,
+    id: SquadId,
+) {
+    const EDGE: [u8; 3] = [8, 10, 16];
+    let (cx, cy) = (at.0.round() as i32, at.1.round() as i32);
+    let r = match badge.shape {
+        BadgeShape::Vehicle => {
+            draw_diamond(c, cx, cy, 13, EDGE);
+            draw_diamond(c, cx, cy, 10, rgb);
+            draw_diamond_outline(c, cx, cy, 10, 2, rgb.map(|v| v.saturating_add(95)));
+            13
+        }
+        BadgeShape::TeamWeapon => {
+            draw_rect(c, cx - 9, cy - 9, cx + 9, cy + 9, EDGE);
+            draw_rect(c, cx - 7, cy - 7, cx + 7, cy + 7, rgb);
+            draw_rect(c, cx - 1, cy - 5, cx + 1, cy + 5, [240, 244, 248]);
+            9
+        }
+        BadgeShape::Infantry | BadgeShape::Builder => {
+            draw_disc(c, cx, cy, 9, EDGE);
+            draw_disc(c, cx, cy, 7, rgb);
+            if badge.shape == BadgeShape::Builder {
+                draw_rect(c, cx - 1, cy - 4, cx + 1, cy + 4, [240, 244, 248]);
+                draw_rect(c, cx - 4, cy - 1, cx + 4, cy + 1, [240, 244, 248]);
+            }
+            9
+        }
+    };
+    if scene.selected.contains(&id) {
+        let grow = if scene.select_pulse > 0.55 { 2 } else { 0 };
+        let ring = if scene.select_pulse > 0.5 { [255, 236, 168] } else { [255, 255, 255] };
+        draw_ring(c, cx, cy, r + 4 + grow, 2, ring);
+    }
+    // Health: green, amber under half, red under a quarter.
+    let (left, top) = (cx - 13, cy + r + 4);
+    draw_rect(c, left - 1, top - 1, left + 27, top + 5, EDGE);
+    let fill = (badge.health * 26.0).round() as i32;
+    if fill > 0 {
+        let bar = match badge.health {
+            h if h > 0.5 => [84, 214, 92],
+            h if h > 0.25 => [244, 190, 52],
+            _ => [240, 62, 44],
+        };
+        draw_rect(c, left, top, left + fill, top + 4, bar);
+    }
+    // The mark sits at the badge's upper right.
+    let (mx, my) = (at.0 + r as f32 + 5.0, at.1 - r as f32 - 5.0);
+    let mark: (&[((f32, f32), (f32, f32))], [u8; 3]) = match badge.state {
+        BadgeState::Busy => return,
+        BadgeState::Idle => {
+            (&[((-4.0, -4.0), (4.0, -4.0)), ((4.0, -4.0), (-4.0, 4.0)), ((-4.0, 4.0), (4.0, 4.0))], [150, 226, 255])
+        }
+        BadgeState::Fighting => (&[((-5.0, -5.0), (5.0, 5.0)), ((5.0, -5.0), (-5.0, 5.0))], [255, 96, 40]),
+        BadgeState::Retreating => {
+            (&[((-5.0, -2.0), (0.0, 4.0)), ((0.0, 4.0), (5.0, -2.0)), ((0.0, -5.0), (0.0, 4.0))], [255, 255, 255])
+        }
+    };
+    for (half, rgb) in [(2, EDGE), (1, mark.1)] {
+        for ((ax, ay), (bx, by)) in mark.0 {
+            stroke_wide(c, (mx + ax, my + ay), (mx + bx, my + by), half, rgb);
+        }
     }
 }
 
@@ -1338,11 +1497,24 @@ pub fn handle_minimap_interactions(
     mut sfx: EventWriter<GameSfx>,
     mut tele: Option<ResMut<TelestratorState>>,
     pause: Option<Res<crate::gui::PauseMenuState>>,
+    time: Res<Time>,
 ) {
     if mouse.just_released(MouseButton::Left)
         && let Some(tele) = tele.as_deref_mut()
     {
         tele.finish();
+    }
+    if pause.as_deref().is_some_and(|p| p.input_frozen) {
+        ctrl.map_cursor = None;
+        ctrl.map_drag = None;
+    }
+    // A drag over either tactical map ends here, wherever the button came up.
+    let map_busy = ctrl.map_cursor.is_some() || ctrl.map_drag.is_some();
+    if map_busy {
+        let cam = cam_q.get_single_mut().ok().map(Mut::into_inner);
+        if let Some(cue) = begin_map_frame(&sim, &mut ctrl, cam, &mouse, &keys, time.elapsed_secs_f64()) {
+            sfx.send(cue);
+        }
     }
     for inter in &toggle_q {
         if *inter == Interaction::Pressed {
@@ -1382,9 +1554,9 @@ pub fn handle_minimap_interactions(
         if !over {
             continue;
         }
-        let want_pan = mouse.pressed(MouseButton::Left);
-        let want_order = mouse.just_pressed(MouseButton::Right);
-        if !want_pan && !want_order {
+        let want_pan = !tactical && mouse.pressed(MouseButton::Left);
+        let want_order = !tactical && mouse.just_pressed(MouseButton::Right);
+        if !tactical && !want_pan && !want_order {
             continue;
         }
         let Some((u, v)) = minimap_cursor_uv(
@@ -1412,6 +1584,16 @@ pub fn handle_minimap_interactions(
             && telestrator_drag(tele, &mouse, &keys, color, wx, wz)
         {
             ctrl.ui_pointer_busy = true;
+            ctrl.map_drag = None;
+            continue;
+        }
+        if tactical {
+            let cam = cam_q.get_single_mut().ok().map(Mut::into_inner);
+            if let Some(cue) =
+                drive_map_pointer(&mut sim, &mut ctrl, cam, &mouse, &keys, &mm.tactical_pointer(u, v))
+            {
+                sfx.send(cue);
+            }
             continue;
         }
         if want_pan
@@ -1433,7 +1615,7 @@ pub fn handle_minimap_interactions(
 
 /// Manages a dedicated OS window for the live interactive Tactical Map so players can drag
 /// it onto a second monitor (`[F9]` or clicking `2ND` on the minimap bezel).
-/// Left-click pans the main 3D camera; Right-click issues move/capture orders to selected squads!
+/// Its mouse works like the overlay map's ([`crate::tactical_map_orders`]).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn handle_second_monitor_tacmap(
     mut commands: Commands,
@@ -1474,7 +1656,7 @@ pub fn handle_second_monitor_tacmap(
             let win_ent = commands
                 .spawn((
                     Window {
-                        title: "POZ2 — Tactical Map (Move to 2nd Monitor | LMB Pan | RMB Order | Alt+Drag Draw | F9 Close)"
+                        title: "POZ2 — Tactical Map (Move to 2nd Monitor | LMB Select | RMB Order | MMB Look | Alt+Drag Draw | F9 Close)"
                             .to_string(),
                         resolution: WindowResolution::new(820.0, 860.0),
                         resizable: true,
@@ -1515,7 +1697,7 @@ pub fn handle_second_monitor_tacmap(
                 ))
                 .with_children(|root| {
                     root.spawn((
-                        Text::new("TACTICAL MAP (2ND MONITOR) — LMB: Pan Camera | RMB: Move/Capture Selected | Alt+Drag: Draw | F9: Close"),
+                        Text::new("TACTICAL MAP (2ND MONITOR) — LMB: Select | RMB: Order Selected | MMB: Look | Alt+Drag: Draw | F9: Close"),
                         TextFont {
                             font_size: 13.0,
                             ..default()
@@ -1555,7 +1737,7 @@ pub fn handle_second_monitor_tacmap(
     {
         let pings = sim.world.last_tactical_pings.len();
         set_neq!(hdr.0, format!(
-            "POZ2 TACTICAL MAP  |  VP Allies {} : {} Axis  |  MP {:.0}  Mun {:.0}  Fuel {:.0}  Pop {}/{}  |  LMB Pan / RMB Order / Alt+Drag Draw{}",
+            "POZ2 TACTICAL MAP  |  VP Allies {} : {} Axis  |  MP {:.0}  Mun {:.0}  Fuel {:.0}  Pop {}/{}  |  LMB Select / RMB Order / MMB Look / Alt+Drag Draw{}",
             sim.world.team_vp[0],
             sim.world.team_vp[1],
             me.resources.manpower,
@@ -1618,15 +1800,11 @@ pub fn handle_second_monitor_tacmap(
                     .is_some_and(|tele| telestrator_drag(tele, &mouse, &keys, color, wx, wz));
                 if drawing {
                     // The stroke owns the left button: no camera pan while sketching.
-                } else if mouse.pressed(MouseButton::Left) {
-                    if let Ok(mut cam) = cam_q.get_single_mut() {
-                        aim_camera_at_ground(&mut cam, &sim.world, wx, wz);
-                    }
-                } else if mouse.just_pressed(MouseButton::Right) {
-                    let shift =
-                        keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
-                    if let Some(cue) = issue_minimap_right_click(&mut sim, &mut ctrl, wx, wz, shift)
-                    {
+                    ctrl.map_drag = None;
+                } else {
+                    let cam = cam_q.get_single_mut().ok().map(Mut::into_inner);
+                    let ptr = mm.tactical_pointer(u, v);
+                    if let Some(cue) = drive_map_pointer(&mut sim, &mut ctrl, cam, &mouse, &keys, &ptr) {
                         sfx.send(cue);
                     }
                 }
@@ -2308,7 +2486,7 @@ fn minimap_rally_order(
 /// A minimap or tactical-map right click: orders for the selected squads, or with only a
 /// friendly production building selected (M35, JD: "base structures should allow for a
 /// rally point"), that building's rally point. Returns the feedback sound to play.
-fn issue_minimap_right_click(
+pub(crate) fn issue_minimap_right_click(
     sim: &mut SimResource,
     ctrl: &mut PlayerControlState,
     wx: f32,
@@ -2380,7 +2558,7 @@ fn screen_center_ground_xz(
     )
 }
 
-fn aim_camera_at_ground(cam: &mut RtsCamera, world: &SimWorld, wx: f32, wz: f32) {
+pub(crate) fn aim_camera_at_ground(cam: &mut RtsCamera, world: &SimWorld, wx: f32, wz: f32) {
     cam.focus.x = wx;
     cam.focus.z = wz;
     cam.focus.y = world.height_at(wx, wz);

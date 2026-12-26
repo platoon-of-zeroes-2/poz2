@@ -13,30 +13,32 @@
 //!   then *Find Match*; the matchmaker's `MatchFound` joins its session through the
 //!   lobby's dedicated-server path. The panel shows the ladder's Rank 1-20 leaderboard, and
 //!   the lobby sidebar and the post-match screens show the player's rank badge.
+//! - **Host Match.** *Private* opens a P2P room only its code leads to; *Public* takes the
+//!   host seat of an empty lobby on a listed server, or lists a match hosted on this machine.
 //!
 //! Slow network work (relay handshakes, hole punching, server queries) runs on background
 //! threads; the frame loop only polls channels.
 
 use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
-use bevy::text::LineBreak;
 use bevy::ui::FocusPolicy;
 use poz2_net::{
     AutomatchRequest, BrowserFilter, CommunityDirectory, DirectoryClient, DirectoryMsg, LADDER_FACTIONS, LadderChange,
-    LadderStanding, MatchListing, MatchStatus, P2P_CONNECT_TIMEOUT, P2pNetwork, P2pTunnelGuest, P2pTunnelHost,
+    LadderStanding, MatchListing, MatchStatus, MatchmakerConfig, MatchmakerServer, P2P_CONNECT_TIMEOUT, P2pNetwork, P2pTunnelGuest, P2pTunnelHost,
     QueueStatus, RoomCode, TeamSize, faction_label, matchmaker_addr_for, normalize_matchmaker_addr, rank_title,
     ranked_map_pool, session_addr_on,
 };
 
 use super::{
-    BRASS, BRASS_DIM, BUTTON_TEXT, FIELD_BG, GO, GO_EDGE, INK, LobbyLabelFit, LobbyState, MODAL_SCRIM, MUTED,
+    BRASS, BRASS_DIM, BUTTON_TEXT, FIELD_BG, GO, GO_EDGE, INK, LobbyState, MODAL_SCRIM, MUTED,
     NetMode, PANEL_BG, PAPER, PARCHMENT, PLATE_BG, ROW_BG, STEEL_EDGE, button_hover_style, host_match, join_match,
-    map_stem_title, set_display, spawn_paper_header,
+    map_stem_title, set_display, spawn_paper_header, widgets,
 };
+use widgets::row;
 
 /// Rows the Browse Matches list shows.
 pub const BROWSER_ROWS: usize = 10;
@@ -59,14 +61,14 @@ const BAD: Color = Color::srgb(0.97, 0.34, 0.27);
 // ---------------------------------------------------------------------------------------
 
 /// A background job's answer channel (a `Mutex` so the resource stays `Sync`).
-pub struct Pending<T>(Mutex<Receiver<T>>);
+pub(crate) struct Pending<T>(Mutex<Receiver<T>>);
 
 impl<T> Pending<T> {
-    fn new(rx: Receiver<T>) -> Self {
+    pub(super) fn new(rx: Receiver<T>) -> Self {
         Self(Mutex::new(rx))
     }
 
-    fn try_recv(&self) -> Result<T, TryRecvError> {
+    pub(super) fn try_recv(&self) -> Result<T, TryRecvError> {
         match self.0.lock() {
             Ok(rx) => rx.try_recv(),
             Err(_) => Err(TryRecvError::Disconnected),
@@ -97,6 +99,16 @@ pub struct BrowseResult {
     /// `(server, error)` for servers that did not answer.
     pub failed: Vec<(String, String)>,
     pub asked: usize,
+    /// The community directory's servers.
+    pub servers: Vec<KnownServer>,
+}
+
+/// A server of the community directory, for the automatch panel's region line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownServer {
+    pub name: String,
+    pub region: String,
+    pub matchmaker: String,
 }
 
 /// Milestone 78's online state (P2P room, browser, automatch).
@@ -111,6 +123,8 @@ pub struct OnlineState {
     /// Scroll the lobby sidebar down to the room code on the next frame.
     pub reveal_room: bool,
     pub p2p_status: String,
+    /// The seat to reclaim once the tunnel to a left room is up again.
+    pub(super) p2p_rejoin_token: Option<String>,
     pending_host: Option<Pending<Result<P2pTunnelHost, String>>>,
     pending_guest: Option<Pending<Result<P2pTunnelGuest, String>>>,
 
@@ -123,6 +137,19 @@ pub struct OnlineState {
     /// `"directory"` in `server.json`). Empty by default.
     pub directory_source: Option<String>,
     pending_browse: Option<Pending<BrowseResult>>,
+    /// When the list was last asked for: an open browser keeps its player counts live.
+    browsed_at: Option<Instant>,
+    pub servers: Vec<KnownServer>,
+
+    /// *Host Match* lists the match for everyone instead of opening a room-code room.
+    pub host_public: bool,
+    /// *Host Match* (public) waits for the server list.
+    public_host_wanted: bool,
+    /// This machine hosts the public match itself, so it also has to list it.
+    pub(super) list_self_host: bool,
+    pub(super) self_listing: Option<MatchmakerServer>,
+    /// A line about the last server the player asked to join or host on.
+    pub host_status: String,
 
     pub automatch_open: bool,
     pub am_mode: TeamSize,
@@ -134,6 +161,11 @@ pub struct OnlineState {
     /// Sent once the matchmaker connection is up.
     outbox: Vec<DirectoryMsg>,
     pub queue: Option<QueueStatus>,
+    /// When the running search started, on this machine's clock.
+    pub am_since: Option<Instant>,
+    /// Round trip to the matchmaker.
+    pub am_ping_ms: Option<u32>,
+    am_ping_sent: Option<(u32, Instant)>,
     pub am_status: String,
     pub leaderboard: Vec<LadderStanding>,
     /// Every ladder row of the local player.
@@ -153,6 +185,7 @@ impl Default for OnlineState {
             room_code: None,
             reveal_room: false,
             p2p_status: String::new(),
+            p2p_rejoin_token: None,
             pending_host: None,
             pending_guest: None,
             browser_open: false,
@@ -162,6 +195,13 @@ impl Default for OnlineState {
             browser_status: String::new(),
             directory_source: None,
             pending_browse: None,
+            browsed_at: None,
+            servers: Vec::new(),
+            host_public: false,
+            public_host_wanted: false,
+            list_self_host: false,
+            self_listing: None,
+            host_status: String::new(),
             automatch_open: false,
             am_mode: TeamSize::OneVOne,
             am_faction: 0,
@@ -170,6 +210,9 @@ impl Default for OnlineState {
             pending_mm: None,
             outbox: Vec::new(),
             queue: None,
+            am_since: None,
+            am_ping_ms: None,
+            am_ping_sent: None,
             am_status: "Pick a queue, an army and up to three maps to veto.".into(),
             leaderboard: Vec::new(),
             standings: Vec::new(),
@@ -189,7 +232,50 @@ impl OnlineState {
     }
 
     pub fn searching(&self) -> bool {
-        self.queue.is_some()
+        self.queue.is_some() || self.am_since.is_some()
+    }
+
+    /// How long the running search has taken.
+    pub fn search_time(&self) -> Option<Duration> {
+        match (self.am_since, &self.queue) {
+            (Some(since), _) => Some(since.elapsed()),
+            (None, Some(q)) => Some(Duration::from_millis(q.waited_ms)),
+            (None, None) => None,
+        }
+    }
+
+    /// `SEARCHING 2v2 AS OKW  1:07`, while a search runs.
+    pub fn search_line(&self) -> Option<String> {
+        let secs = self.search_time()?.as_secs();
+        Some(format!(
+            "SEARCHING {} AS {}   {}:{:02}",
+            self.am_mode.label(),
+            faction_label(self.faction()).to_uppercase(),
+            secs / 60,
+            secs % 60
+        ))
+    }
+
+    /// The matchmaker's name, region and ping: `Community EU (Europe)  |  38 ms`.
+    pub fn server_line(&self) -> String {
+        let name = match self.servers.iter().find(|s| s.matchmaker.eq_ignore_ascii_case(&self.matchmaker)) {
+            Some(s) if !s.region.trim().is_empty() => format!("{} ({})", s.name, s.region.trim()),
+            Some(s) => s.name.clone(),
+            None if self.matchmaker.is_empty() => "No server yet".to_string(),
+            None => self.matchmaker.clone(),
+        };
+        let link = match (&self.am_client, self.am_ping_ms) {
+            _ if self.pending_mm.is_some() => "connecting...".to_string(),
+            (Some(_), Some(ms)) => format!("{ms} ms"),
+            (Some(_), None) => "measuring ping...".to_string(),
+            (None, _) => "not connected".to_string(),
+        };
+        format!("{name}  |  {link}")
+    }
+
+    fn stop_search(&mut self) {
+        self.queue = None;
+        self.am_since = None;
     }
 
     /// The browser rows that pass the filters: open and compatible first, then by ping.
@@ -347,6 +433,111 @@ pub fn join_p2p(online: &mut OnlineState, lobby: &mut LobbyState, clipboard: imp
     }
 }
 
+/// *Paste & Join*: join whatever invitation is on the clipboard, a room code or a LAN
+/// `ip:port`. Without one, a code already in the address field will do.
+pub fn paste_and_join(online: &mut OnlineState, lobby: &mut LobbyState, clipboard: impl FnOnce() -> Option<String>) {
+    let pasted = clipboard().map(|t| t.trim().to_string()).unwrap_or_default();
+    if RoomCode::looks_like_code(&pasted) {
+        lobby.join_addr = pasted;
+        join_p2p(online, lobby, || None);
+    } else if pasted.parse::<std::net::SocketAddr>().is_ok() {
+        lobby.join_addr = pasted;
+        lobby.editing_join_addr = false;
+        join_match(lobby, None);
+        online.p2p_status.clone_from(&lobby.status_text);
+    } else if RoomCode::looks_like_code(&lobby.join_addr) {
+        join_p2p(online, lobby, || None);
+    } else {
+        online.p2p_status = "No room code on the clipboard: copy your friend's code (POZ2-...), then Paste & Join.".into();
+    }
+}
+
+/// *Host Match*, public or private.
+pub fn host_online(online: &mut OnlineState, lobby: &mut LobbyState) {
+    if !online.host_public {
+        if online.p2p_host.is_none() {
+            host_p2p(online, lobby);
+        }
+        return;
+    }
+    if !matches!(lobby.net, NetMode::Offline) {
+        online.host_status = "You are in a room already; leave it before hosting a public match.".into();
+        return;
+    }
+    online.public_host_wanted = true;
+    online.host_status = "Looking for a server to host on...".into();
+    refresh_browser(online, lobby);
+}
+
+/// The listed lobby a public host takes: open, on this build and still empty, so its first
+/// player is its host. The wanted size and the nearest server win.
+fn empty_public_lobby(rows: &[BrowserRow], size: TeamSize) -> Option<&BrowserRow> {
+    rows.iter()
+        .filter(|r| r.compatible() && r.listing.joinable() && r.listing.filled == 0)
+        .min_by_key(|r| (r.listing.team_size() != Some(size), r.ping_ms))
+}
+
+/// The server list is in: host on an empty listed lobby, or on this machine.
+fn host_public_match(online: &mut OnlineState, lobby: &mut LobbyState) {
+    online.public_host_wanted = false;
+    if let Some(row) = empty_public_lobby(&online.rows, lobby.ranked.size).cloned() {
+        lobby.ranked.server_addr = session_addr_on(&row.matchmaker, row.listing.port);
+        if let Some(size) = row.listing.team_size() {
+            lobby.ranked.size = size;
+        }
+        lobby.request_server_connect();
+        online.host_status = format!("Hosting {} on {}, listed for everyone.", row.listing.mode, row.server_name);
+    } else {
+        lobby.request_self_host_server();
+        online.list_self_host = true;
+        online.host_status = "Hosting on this machine (ports 7777 and 7778). Players find it at your address; \
+            from outside your network use a private room code."
+            .into();
+    }
+}
+
+/// List a public match this machine hosts, for as long as it runs.
+pub(crate) fn list_self_hosted_match(
+    mut online: ResMut<OnlineState>,
+    lobby: Res<LobbyState>,
+    bridge: Res<crate::SessionPeerBridge>,
+) {
+    if !online.list_self_host {
+        return;
+    }
+    if !bridge.is_attached() {
+        // Still opening while the request waits; afterwards the match is over or never came up.
+        if lobby.pending_server_session.is_none() {
+            online.list_self_host = false;
+            online.self_listing = None;
+        }
+        return;
+    }
+    if online.self_listing.is_some() {
+        return;
+    }
+    let watch = bridge.peer.as_ref().and_then(|peer| {
+        let peer = peer.lock().unwrap_or_else(|poison| poison.into_inner());
+        peer.hosted().map(|server| server.watch())
+    });
+    let Some(watch) = watch else { return };
+    let cfg = MatchmakerConfig {
+        server_name: format!("{}'s machine", lobby.player_name),
+        custom_title: format!("{}'s match", lobby.player_name),
+        ..MatchmakerConfig::default()
+    };
+    match MatchmakerServer::bind(&format!("0.0.0.0:{}", watch.port().saturating_add(1)), cfg) {
+        Ok(listing) => {
+            listing.set_custom_sessions(vec![watch]);
+            online.self_listing = Some(listing);
+        }
+        Err(err) => {
+            online.list_self_host = false;
+            online.host_status = format!("Your match runs, but it could not be listed: {err:#}");
+        }
+    }
+}
+
 /// Finish background room work.
 pub fn poll_p2p(online: &mut OnlineState, lobby: &mut LobbyState) {
     if let Some(rx) = &online.pending_host {
@@ -378,7 +569,7 @@ pub fn poll_p2p(online: &mut OnlineState, lobby: &mut LobbyState) {
                 online.pending_guest = None;
                 let code = lobby.join_addr.clone();
                 lobby.join_addr = tunnel.local_addr().to_string();
-                join_match(lobby, None);
+                join_match(lobby, online.p2p_rejoin_token.take());
                 lobby.join_addr = code;
                 online.p2p_status = if matches!(lobby.net, NetMode::Client { .. }) {
                     "Connected to the room through the P2P tunnel.".into()
@@ -503,20 +694,40 @@ pub fn refresh_browser(online: &mut OnlineState, lobby: &LobbyState) {
             },
             None => (CommunityDirectory::default(), None),
         };
-        let _ = tx.send(run_browse(browse_targets(&directory, &current), error));
+        let servers = directory
+            .servers
+            .iter()
+            .map(|s| KnownServer { name: s.name.clone(), region: s.region.clone(), matchmaker: s.matchmaker_addr() })
+            .collect();
+        let _ = tx.send(BrowseResult { servers, ..run_browse(browse_targets(&directory, &current), error) });
     });
     if spawned.is_ok() {
         online.pending_browse = Some(Pending::new(rx));
-        online.browser_status = "Asking servers for their matches...".into();
+        online.browsed_at = Some(Instant::now());
+        // A live refresh of a list on screen leaves its status line alone.
+        if online.rows.is_empty() {
+            online.browser_status = "Asking servers for their matches...".into();
+        }
     }
 }
 
-fn poll_browser(online: &mut OnlineState) {
+/// How often an open browser asks again, so its player counts stay live.
+const LIVE_REFRESH: Duration = Duration::from_secs(8);
+
+fn poll_browser(online: &mut OnlineState, lobby: &mut LobbyState) {
+    if online.pending_browse.is_none() {
+        if online.public_host_wanted {
+            host_public_match(online, lobby);
+        } else if online.browser_open && online.browsed_at.is_some_and(|at| at.elapsed() >= LIVE_REFRESH) {
+            refresh_browser(online, lobby);
+        }
+    }
     let Some(rx) = &online.pending_browse else { return };
     match rx.try_recv() {
         Ok(result) => {
             online.pending_browse = None;
             online.rows = result.rows;
+            online.servers = result.servers;
             let answered = result.asked.saturating_sub(result.failed.iter().filter(|(n, _)| n != "Community directory").count());
             online.browser_status = if result.asked == 0 {
                 "No servers to ask: set a server address, or a community directory (POZ2_SERVER_DIRECTORY).".into()
@@ -561,6 +772,7 @@ pub fn join_listing(online: &mut OnlineState, lobby: &mut LobbyState, index: usi
     if ok {
         online.browser_open = false;
         online.browser_status = format!("Joining {} on {}...", row.listing.title, row.server_name);
+        online.host_status.clone_from(&online.browser_status);
     }
     ok
 }
@@ -579,6 +791,8 @@ pub fn ensure_matchmaker(online: &mut OnlineState, lobby: &LobbyState) {
         return;
     }
     online.am_client = None;
+    online.am_ping_ms = None;
+    online.am_ping_sent = None;
     online.matchmaker = wanted.clone();
     let (tx, rx) = mpsc::channel();
     let spawned = std::thread::Builder::new().name("poz2-mm-dial".into()).spawn(move || {
@@ -620,6 +834,7 @@ pub fn find_match(online: &mut OnlineState, lobby: &LobbyState) {
         client_version: poz2_version::wire_version(),
     };
     send_mm(online, DirectoryMsg::QueueAutomatch(req));
+    online.am_since = Some(Instant::now());
     online.am_status = format!(
         "Searching for a {} match as {}...",
         online.am_mode.label(),
@@ -630,10 +845,11 @@ pub fn find_match(online: &mut OnlineState, lobby: &LobbyState) {
 /// *Cancel Search*.
 pub fn cancel_match(online: &mut OnlineState) {
     online.outbox.retain(|m| !matches!(m, DirectoryMsg::QueueAutomatch(_)));
-    if online.queue.is_some() {
+    // Also before the server confirmed the search: it may have queued us already.
+    if online.am_client.is_some() {
         send_mm(online, DirectoryMsg::CancelAutomatch);
     }
-    online.queue = None;
+    online.stop_search();
     online.am_status = "Search cancelled.".into();
 }
 
@@ -651,24 +867,25 @@ pub fn toggle_veto(online: &mut OnlineState, map: &str) {
 /// Handle one matchmaker message.
 pub fn apply_mm_message(online: &mut OnlineState, lobby: &mut LobbyState, msg: DirectoryMsg) {
     match msg {
+        // A confirmation that crossed a Cancel on the way starts nothing.
+        DirectoryMsg::Queued(_) if online.am_since.is_none() => {}
         DirectoryMsg::Queued(status) => {
-            online.am_status = format!(
-                "Searching {} | {}:{:02} | {} in queue | +/-{:.0} Elo",
-                status.mode.label(),
-                status.waited_ms / 60_000,
-                status.waited_ms / 1000 % 60,
-                status.queued,
-                status.search_range
-            );
+            online.am_status = format!("{} in queue  |  within {:.0} Elo of yours", status.queued, status.search_range);
             online.queue = Some(status);
         }
-        DirectoryMsg::QueueLeft => online.queue = None,
+        // Only ever answers our own Cancel, which stopped the search already.
+        DirectoryMsg::QueueLeft => {}
+        DirectoryMsg::Pong { seq } => {
+            if let Some((_, sent)) = online.am_ping_sent.filter(|(s, _)| *s == seq) {
+                online.am_ping_ms = Some(sent.elapsed().as_millis() as u32);
+            }
+        }
         DirectoryMsg::MatchFound { mode, map, port, team, roster, .. } => {
-            online.queue = None;
-            let foes: Vec<String> = roster[usize::from(1 - team.min(1))]
-                .iter()
-                .map(|(n, f)| format!("{n} ({})", faction_label(f)))
-                .collect();
+            online.stop_search();
+            // The session keeps the army this seat queued with, so the loadout is that army's.
+            super::session_room::field_army(lobby, online.faction());
+            // Names only: the enemy's armies show on the loading screen.
+            let foes: Vec<&str> = roster[usize::from(1 - team.min(1))].iter().map(|(name, _)| name.as_str()).collect();
             lobby.ranked.server_addr = session_addr_on(&online.matchmaker, port);
             lobby.request_server_connect();
             online.am_status = format!(
@@ -678,6 +895,7 @@ pub fn apply_mm_message(online: &mut OnlineState, lobby: &mut LobbyState, msg: D
                 foes.join(", ")
             );
             lobby.status_text.clone_from(&online.am_status);
+            online.host_status.clone_from(&online.am_status);
         }
         DirectoryMsg::LeaderboardRows { mode, faction, rows } => {
             if mode == online.am_mode && faction.as_deref().is_none_or(|f| f == online.faction()) {
@@ -700,11 +918,40 @@ pub fn apply_mm_message(online: &mut OnlineState, lobby: &mut LobbyState, msg: D
             send_mm(online, DirectoryMsg::Leaderboard { mode, faction, limit: LEADER_ROWS as u32 });
         }
         DirectoryMsg::Error { message } => {
-            online.queue = None;
+            online.stop_search();
             online.am_status = format!("Matchmaker: {message}");
         }
         _ => {}
     }
+}
+
+/// Measure the round trip to the matchmaker every few seconds while the panel is of use.
+fn ping_matchmaker(online: &mut OnlineState) {
+    const EVERY: Duration = Duration::from_secs(4);
+    let wanted = online.automatch_open || online.searching();
+    let last = online.am_ping_sent;
+    if !wanted || last.is_some_and(|(_, at)| at.elapsed() < EVERY) {
+        return;
+    }
+    let Some(client) = online.am_client.as_ref().filter(|c| c.is_connected()) else { return };
+    let seq = last.map_or(1, |(seq, _)| seq.wrapping_add(1));
+    if client.send(DirectoryMsg::Ping { seq }).is_ok() {
+        online.am_ping_sent = Some((seq, Instant::now()));
+    }
+}
+
+/// The next server of the community directory becomes the automatch server.
+fn next_automatch_server(online: &mut OnlineState, lobby: &mut LobbyState) {
+    if online.searching() || online.servers.is_empty() {
+        return;
+    }
+    let at = online.servers.iter().position(|s| s.matchmaker.eq_ignore_ascii_case(&online.matchmaker));
+    let next = &online.servers[at.map_or(0, |i| (i + 1) % online.servers.len())].matchmaker;
+    let (_, port) = poz2_net::directory::split_host_port(next, poz2_net::directory::DEFAULT_SESSION_PORT + 1);
+    lobby.ranked.server_addr = session_addr_on(next, port.saturating_sub(1));
+    online.leaderboard.clear();
+    online.standings.clear();
+    request_ladder(online, lobby);
 }
 
 fn poll_automatch(online: &mut OnlineState, lobby: &mut LobbyState) {
@@ -720,7 +967,7 @@ fn poll_automatch(online: &mut OnlineState, lobby: &mut LobbyState) {
             Ok(Err(err)) => {
                 online.pending_mm = None;
                 online.outbox.clear();
-                online.queue = None;
+                online.stop_search();
                 online.am_status = format!(
                     "No matchmaker at {} ({err}). Set the server address (Ranked panel) to a poz2-server.",
                     online.matchmaker
@@ -730,13 +977,15 @@ fn poll_automatch(online: &mut OnlineState, lobby: &mut LobbyState) {
             Err(TryRecvError::Empty) => {}
         }
     }
+    ping_matchmaker(online);
     let messages = online.am_client.as_ref().map(|c| c.poll()).unwrap_or_default();
     for msg in messages {
         apply_mm_message(online, lobby, msg);
     }
     if online.am_client.as_ref().is_some_and(|c| !c.is_connected()) {
         online.am_client = None;
-        if online.queue.take().is_some() {
+        if online.searching() {
+            online.stop_search();
             online.am_status = "Lost the matchmaker; search stopped.".into();
         }
     }
@@ -751,7 +1000,13 @@ fn poll_automatch(online: &mut OnlineState, lobby: &mut LobbyState) {
 pub enum M78Button {
     HostP2p,
     JoinP2p,
+    /// Join the room code or address on the clipboard.
+    PasteJoin,
     CopyCode,
+    HostPublic,
+    HostPrivate,
+    /// Host as [`Self::HostPublic`] or [`Self::HostPrivate`] says.
+    HostMatch,
     OpenBrowser,
     OpenAutomatch,
     CloseBrowser,
@@ -768,6 +1023,10 @@ pub enum M78Button {
     AmFind,
     AmCancel,
     AmRefresh,
+    /// The next server of the community directory.
+    AmServer,
+    /// Edit the queued army's commanders and bulletins.
+    AmLoadout,
 }
 
 /// Texts the M78 sync writes.
@@ -782,6 +1041,10 @@ pub enum M78Text {
     BrowserOpenOnly,
     BrowserCell { row: u8, col: u8 },
     AmStatus,
+    AmTimer,
+    AmServer,
+    AmLoadout,
+    HostStatus,
     AmVetoTitle,
     AmVeto(u8),
     AmRank,
@@ -817,21 +1080,9 @@ const BROWSER_COLS: [(&str, f32); 9] = [
 ];
 
 fn text_node(parent: &mut ChildBuilder<'_>, text: &str, size: f32, color: Color, role: Option<M78Text>, width: Option<f32>) {
-    let mut node = Node { flex_shrink: 0.0, overflow: Overflow::clip(), ..default() };
-    if let Some(w) = width {
-        node.width = Val::Px(w);
-    }
-    let mut e = parent.spawn((
-        Text::new(text),
-        TextFont { font_size: size, ..default() },
-        TextColor(color),
-        TextLayout::new_with_linebreak(if width.is_some() { LineBreak::NoWrap } else { LineBreak::WordBoundary }),
-        node,
-        FocusPolicy::Pass,
-        PickingBehavior::IGNORE,
-    ));
-    if let Some(role) = role {
-        e.insert(role);
+    match role {
+        Some(role) => widgets::text(parent, text, size, color, width, role),
+        None => widgets::text(parent, text, size, color, width, ()),
     }
 }
 
@@ -847,49 +1098,9 @@ fn button(
     bg: Color,
     edge: Color,
 ) {
-    parent
-        .spawn((
-            Button,
-            kind,
-            Node {
-                width,
-                height: Val::Px(height),
-                flex_shrink: 0.0,
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                border: UiRect::all(Val::Px(1.5)),
-                padding: UiRect::axes(Val::Px(6.0), Val::Px(0.0)),
-                overflow: Overflow::clip(),
-                ..default()
-            },
-            BackgroundColor(bg),
-            BorderColor(edge),
-            FocusPolicy::Block,
-        ))
-        .with_children(|inner| {
-            let mut text = inner.spawn((
-                Text::new(label),
-                TextFont { font_size: size, ..default() },
-                TextColor(BUTTON_TEXT),
-                TextLayout::new_with_linebreak(LineBreak::NoWrap),
-                LobbyLabelFit { base: size },
-                FocusPolicy::Pass,
-                PickingBehavior::IGNORE,
-            ));
-            if let Some(role) = role {
-                text.insert(role);
-            }
-        });
-}
-
-fn row(gap: f32) -> Node {
-    Node {
-        width: Val::Percent(100.0),
-        flex_direction: FlexDirection::Row,
-        align_items: AlignItems::Center,
-        column_gap: Val::Px(gap),
-        flex_shrink: 0.0,
-        ..default()
+    match role {
+        Some(role) => widgets::button(parent, kind, label, role, width, height, size, bg, edge),
+        None => widgets::button(parent, kind, label, (), width, height, size, bg, edge),
     }
 }
 
@@ -927,6 +1138,12 @@ pub fn spawn_online_footer(col: &mut ChildBuilder<'_>) {
         button(r, M78Button::OpenBrowser, "Browse Matches", None, Val::Percent(49.0), 32.0, 12.0, ROW_BG, BRASS);
         button(r, M78Button::OpenAutomatch, "Automatch", None, Val::Percent(49.0), 32.0, 12.0, BRASS_DIM, GO_EDGE);
     });
+}
+
+/// Whether *Host Match* lists the match for everyone or keeps it to its room code.
+pub(crate) fn spawn_host_toggle(r: &mut ChildBuilder<'_>) {
+    button(r, M78Button::HostPublic, "Host Public", None, Val::Px(110.0), 36.0, 13.0, ROW_BG, STEEL_EDGE);
+    button(r, M78Button::HostPrivate, "Host Private", None, Val::Px(110.0), 36.0, 13.0, ROW_BG, STEEL_EDGE);
 }
 
 fn modal_scrim(root: &mut ChildBuilder<'_>, layer: M78Layer, width: f32, body: impl FnOnce(&mut ChildBuilder<'_>)) {
@@ -1030,15 +1247,18 @@ pub fn spawn_online_modals(root: &mut ChildBuilder<'_>) {
             });
         }
         text_node(m, "", 12.0, MUTED, Some(M78Text::BrowserStatus), None);
+        text_node(
+            m,
+            "Servers come from the address in the Ranked panel and an optional community directory (POZ2_SERVER_DIRECTORY or \"directory\" in server.json).",
+            11.0,
+            MUTED,
+            None,
+            None,
+        );
         m.spawn(row(6.0)).with_children(|r| {
-            text_node(
-                r,
-                "Servers come from the address in the Ranked panel and an optional community directory (POZ2_SERVER_DIRECTORY or \"directory\" in server.json).",
-                11.0,
-                MUTED,
-                None,
-                Some(880.0),
-            );
+            spawn_host_toggle(r);
+            button(r, M78Button::HostMatch, "HOST MATCH", None, Val::Px(170.0), 36.0, 14.0, GO, GO_EDGE);
+            text_node(r, "", 12.0, PAPER, Some(M78Text::HostStatus), Some(470.0));
             r.spawn(Node { flex_grow: 1.0, ..default() });
             button(r, M78Button::CloseBrowser, "Close", None, Val::Px(140.0), 36.0, 14.0, PLATE_BG, STEEL_EDGE);
         });
@@ -1089,10 +1309,18 @@ pub fn spawn_online_modals(root: &mut ChildBuilder<'_>) {
                         button(grid, M78Button::AmVeto(i), "", Some(M78Text::AmVeto(i)), Val::Px(136.0), 28.0, 11.0, ROW_BG, STEEL_EDGE);
                     }
                 });
+                text_node(left, "Loadout", 13.0, BRASS, None, None);
+                text_node(left, "", 12.0, PAPER, Some(M78Text::AmLoadout), None);
+                text_node(left, "", 12.0, MUTED, Some(M78Text::AmServer), None);
+                left.spawn(row(8.0)).with_children(|r| {
+                    button(r, M78Button::AmLoadout, "Edit Loadout", None, Val::Px(140.0), 32.0, 13.0, ROW_BG, BRASS);
+                    button(r, M78Button::AmServer, "Next Server", None, Val::Px(140.0), 32.0, 13.0, ROW_BG, STEEL_EDGE);
+                });
+                text_node(left, "", 20.0, GO_EDGE, Some(M78Text::AmTimer), None);
                 text_node(left, "", 13.0, PAPER, Some(M78Text::AmStatus), None);
                 left.spawn(row(8.0)).with_children(|r| {
                     button(r, M78Button::AmFind, "FIND MATCH", None, Val::Px(220.0), 44.0, 17.0, GO, GO_EDGE);
-                    button(r, M78Button::AmCancel, "Cancel Search", None, Val::Px(150.0), 36.0, 13.0, ROW_BG, STEEL_EDGE);
+                    button(r, M78Button::AmCancel, "CANCEL SEARCH", None, Val::Px(220.0), 44.0, 17.0, Color::srgb(0.42, 0.12, 0.10), GO_EDGE);
                 });
             });
             cols.spawn((
@@ -1159,6 +1387,10 @@ pub fn apply_online_button(online: &mut OnlineState, lobby: &mut LobbyState, but
     match button {
         M78Button::HostP2p => host_p2p(online, lobby),
         M78Button::JoinP2p => join_p2p(online, lobby, crate::startup::read_clipboard),
+        M78Button::PasteJoin => paste_and_join(online, lobby, crate::startup::read_clipboard),
+        M78Button::HostPublic => online.host_public = true,
+        M78Button::HostPrivate => online.host_public = false,
+        M78Button::HostMatch => host_online(online, lobby),
         M78Button::CopyCode => {
             online.p2p_status = match &online.room_code {
                 Some(code) if crate::startup::write_clipboard(code) => "Room code copied. Paste it to your friends.".into(),
@@ -1177,6 +1409,9 @@ pub fn apply_online_button(online: &mut OnlineState, lobby: &mut LobbyState, but
             online.browser_open = false;
             lobby.editing_join_addr = false;
             request_ladder(online, lobby);
+            if online.servers.is_empty() {
+                refresh_browser(online, lobby); // the directory names the regions
+            }
         }
         M78Button::CloseBrowser => {
             online.browser_open = false;
@@ -1224,6 +1459,11 @@ pub fn apply_online_button(online: &mut OnlineState, lobby: &mut LobbyState, but
         }
         M78Button::AmCancel => cancel_match(online),
         M78Button::AmRefresh => request_ladder(online, lobby),
+        M78Button::AmServer => next_automatch_server(online, lobby),
+        M78Button::AmLoadout => {
+            super::session_room::field_army(lobby, online.faction());
+            super::open_loadout(lobby, 0);
+        }
     }
 }
 
@@ -1254,7 +1494,7 @@ pub fn poll_online(
 ) {
     let (online, lobby) = (&mut *online, &mut *lobby);
     poll_p2p(online, lobby);
-    poll_browser(online);
+    poll_browser(online, lobby);
     poll_automatch(online, lobby);
     if !lobby.open {
         typed.clear();
@@ -1410,6 +1650,16 @@ fn online_button_style(
             let busy = online.pending_guest.is_some();
             (if busy { BRASS_DIM } else { Color::srgb(0.15, 0.25, 0.19) }, STEEL_EDGE, true)
         }
+        M78Button::PasteJoin => {
+            let busy = online.pending_guest.is_some();
+            (if busy { BRASS_DIM } else { GO }, GO_EDGE, true)
+        }
+        M78Button::HostPublic => selected(online.host_public, ROW_BG),
+        M78Button::HostPrivate => selected(!online.host_public, ROW_BG),
+        M78Button::HostMatch => {
+            let busy = online.public_host_wanted || online.pending_host.is_some();
+            (if busy { BRASS_DIM } else { GO }, GO_EDGE, true)
+        }
         M78Button::CopyCode => (ROW_BG, BRASS, online.room_code.is_some()),
         M78Button::BrowserMode(i) => {
             let current = online.filter.mode.map_or(0, |m| TeamSize::AUTOMATCH.iter().position(|x| *x == m).unwrap_or(0) + 1);
@@ -1433,11 +1683,10 @@ fn online_button_style(
             let vetoed = veto_label(online, usize::from(i)).is_some_and(|(_, v)| v);
             if vetoed { (Color::srgb(0.36, 0.12, 0.10), BAD, shown) } else { (ROW_BG, STEEL_EDGE, shown) }
         }
-        M78Button::AmFind => {
-            let searching = online.searching();
-            (if searching { BRASS_DIM } else { GO }, GO_EDGE, !lobby.player_name.trim().is_empty())
-        }
-        M78Button::AmCancel => (ROW_BG, STEEL_EDGE, online.searching()),
+        M78Button::AmFind => (GO, GO_EDGE, !online.searching() && !lobby.player_name.trim().is_empty()),
+        M78Button::AmCancel => (Color::srgb(0.42, 0.12, 0.10), GO_EDGE, online.searching()),
+        M78Button::AmServer => (ROW_BG, STEEL_EDGE, online.servers.len() > 1 && !online.searching()),
+        M78Button::AmLoadout => (ROW_BG, BRASS, !online.searching()),
         M78Button::OpenAutomatch => (BRASS_DIM, GO_EDGE, true),
         M78Button::OpenBrowser | M78Button::BrowserRefresh | M78Button::AmRefresh => (ROW_BG, BRASS, true),
         M78Button::CloseBrowser | M78Button::CloseAutomatch => (PLATE_BG, STEEL_EDGE, true),
@@ -1479,6 +1728,12 @@ fn online_text(online: &OnlineState, lobby: &LobbyState, role: M78Text, visible:
             None => (String::new(), PAPER),
         },
         M78Text::AmStatus => (online.am_status.clone(), if online.searching() { BRASS } else { PAPER }),
+        M78Text::AmTimer => (online.search_line().unwrap_or_default(), GO_EDGE),
+        M78Text::AmServer => (format!("Server: {}", online.server_line()), MUTED),
+        M78Text::AmLoadout => (super::session_room::army_loadout_line(lobby, online.faction()), PAPER),
+        // A server that did not answer is the lobby's news.
+        M78Text::HostStatus if lobby.ranked.status.starts_with("Could not") => (lobby.ranked.status.clone(), BAD),
+        M78Text::HostStatus => (online.host_status.clone(), PAPER),
         M78Text::AmVetoTitle => (
             format!(
                 "Map vetoes ({}/{}) from the {} pool",
@@ -1591,7 +1846,7 @@ pub fn stage_automatch_demo(online: &mut OnlineState) {
         waited_ms: 14_000,
         search_range: 290.0,
     });
-    online.am_status = "Searching 1v1 | 0:14 | 3 in queue | +/-290 Elo".into();
+    online.am_status = "3 in queue  |  within 290 Elo of yours".into();
 }
 
 /// A sample open room for the lobby shot.
@@ -1624,6 +1879,7 @@ pub fn stage_ladder_result_demo(online: &mut OnlineState) {
 
 /// Put every M78 sheet away (between capture shots).
 pub fn close_online_sheets(online: &mut OnlineState) {
+    online.stop_search();
     online.browser_open = false;
     online.automatch_open = false;
     online.editing_search = false;
@@ -1714,6 +1970,87 @@ mod tests {
         assert!(online.p2p_status.contains("room code"), "{}", online.p2p_status);
         assert!(!online.p2p_busy());
         assert_eq!(short_code("POZ2-ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"), "POZ2-ABCDEFGHI...4567");
+    }
+
+    /// One click takes a code or an address from the clipboard, and says so when neither is there.
+    #[test]
+    fn paste_and_join_takes_a_code_or_an_address() {
+        let mut online = OnlineState { p2p_network: P2pNetwork::Loopback, ..OnlineState::default() };
+        let mut state = lobby();
+        state.join_addr = "127.0.0.1:17777".into();
+        paste_and_join(&mut online, &mut state, || Some("see you at eight".into()));
+        assert!(online.p2p_status.contains("No room code on the clipboard"), "{}", online.p2p_status);
+        assert!(matches!(state.net, NetMode::Offline) && !online.p2p_busy());
+
+        let mut host = lobby();
+        super::super::resize_slots(&mut host.lobby, 2, "Tester");
+        host.lobby.slots[1].controller = poz2_net::SlotController::Empty;
+        host_match(&mut host);
+        let NetMode::Host(served) = &host.net else { panic!("{}", host.status_text) };
+        let addr = served.local_addr().unwrap().to_string();
+        paste_and_join(&mut online, &mut state, || Some(format!(" {addr}\n")));
+        assert_eq!(state.join_addr, addr);
+        assert!(matches!(state.net, NetMode::Client { .. }), "{}", state.status_text);
+    }
+
+    /// The timer runs on this machine's clock from the click on, and Cancel stops it for good.
+    #[test]
+    fn the_search_timer_counts_and_cancel_stops_it() {
+        let mut online = OnlineState::default();
+        let mut state = lobby();
+        assert_eq!(online.search_line(), None);
+        online.am_since = Instant::now().checked_sub(Duration::from_secs(67));
+        let line = online.search_line().unwrap();
+        assert!(line.starts_with("SEARCHING 1v1 AS ") && line.ends_with("1:07"), "{line}");
+        assert_eq!(online_text(&online, &state, M78Text::AmTimer, &[]).0, line);
+        cancel_match(&mut online);
+        assert!(!online.searching() && online.search_line().is_none());
+        // A queue report that was already on its way does not start the search again.
+        let late = DirectoryMsg::Queued(QueueStatus {
+            mode: TeamSize::OneVOne,
+            faction: "soviet".into(),
+            position: 1,
+            queued: 1,
+            waited_ms: 5,
+            search_range: 100.0,
+        });
+        apply_mm_message(&mut online, &mut state, late);
+        assert!(!online.searching());
+    }
+
+    /// Host Public takes the host seat of an empty listed lobby and hosts here without one;
+    /// Host Private opens a room code.
+    #[test]
+    fn host_match_follows_the_public_private_toggle() {
+        let mut online = OnlineState::default();
+        stage_browser_demo(&mut online);
+        let mut row = online.rows.iter().find(|r| r.compatible() && r.listing.joinable()).expect("an open row").clone();
+        row.listing.filled = 0;
+        row.listing.mode = TeamSize::TwoVTwo.label().into();
+        assert!(empty_public_lobby(std::slice::from_ref(&row), TeamSize::OneVOne).is_some(), "any empty lobby will do");
+        let (mut busy, mut wanted) = (row.clone(), row.clone());
+        busy.listing.filled = 1;
+        wanted.listing.mode = TeamSize::OneVOne.label().into();
+        wanted.ping_ms = 300;
+        let rows = [busy.clone(), row.clone(), wanted];
+        assert_eq!(empty_public_lobby(&rows, TeamSize::OneVOne).unwrap().ping_ms, 300, "the wanted size first");
+        assert!(empty_public_lobby(&[busy.clone()], TeamSize::OneVOne).is_none(), "never someone else's room");
+
+        let mut state = lobby();
+        online.rows = vec![row];
+        host_public_match(&mut online, &mut state);
+        let req = state.take_server_session_request().expect("a connect request");
+        assert!(!req.self_host);
+        assert_eq!(req.size, TeamSize::TwoVTwo);
+
+        online.rows = vec![busy];
+        host_public_match(&mut online, &mut state);
+        assert!(state.take_server_session_request().expect("a host request").self_host);
+        assert!(online.list_self_host);
+
+        let mut online = OnlineState { p2p_network: P2pNetwork::Loopback, host_public: false, ..OnlineState::default() };
+        host_online(&mut online, &mut state);
+        assert!(matches!(state.net, NetMode::Host(_)) && online.p2p_busy());
     }
 
     /// BUG-441: the browser asks the current server, filters the list, and one click on Join

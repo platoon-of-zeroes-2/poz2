@@ -579,9 +579,13 @@ fn broken_factions_are_refused() {
 }
 
 fn sample_mod() -> NativeModPack {
+    repository_mod("sample-balance-mod")
+}
+
+fn repository_mod(id: &str) -> NativeModPack {
     let found = ModPackDiscovery::scan([workspace_mods().as_path()]);
     assert_eq!(found.errors, []);
-    found.load_order(&["sample-balance-mod"]).unwrap().remove(0)
+    found.load_order(&[id]).unwrap().remove(0)
 }
 
 fn check_sample(db: &mut ArmyStatsDb) {
@@ -626,9 +630,74 @@ fn live_the_example_mod_works_on_the_installed_game() {
     }
 }
 
+fn check_showcase(db: &mut ArmyStatsDb) {
+    let before = db.clone();
+    let report = db.apply_mod_pack(&repository_mod("fast-frontline")).unwrap();
+    assert_eq!(report.warnings, [""; 0], "every entry does something");
+    assert_eq!(report.squads_added, ["frontline_raiders_mp", "night_patrol_mp"]);
+    assert_eq!(report.squads_changed.len(), 20);
+    for (new, old) in [
+        (&db.aef_riflemen, &before.aef_riflemen),
+        (&db.soviet_conscript, &before.soviet_conscript),
+        (&db.german_grenadier, &before.german_grenadier),
+        (&db.okw_volksgrenadier, &before.okw_volksgrenadier),
+        (&db.british_section, &before.british_section),
+    ] {
+        assert!(close(new.build_time_secs, old.build_time_secs * 0.75));
+        assert!(close(new.speed, old.speed * 1.06));
+        assert_eq!(new.cost_mp, old.cost_mp);
+    }
+    assert!(db.german_panzer4.cost_fuel < before.german_panzer4.cost_fuel);
+    assert!(db.german_tiger.armor_front > before.german_tiger.armor_front);
+    // The new squad starts from the riflemen as the mod leaves them.
+    let raiders = db.squad_blueprint("frontline_raiders_mp").unwrap();
+    assert_eq!((raiders.display_name.as_str(), raiders.models), ("Frontline Raiders", 4));
+    assert!(close(raiders.speed, before.aef_riflemen.speed * 1.06 * 1.10));
+    assert_eq!(db.mods.added_squads["frontline_raiders_mp"], "riflemen_squad_mp");
+}
+
+#[test]
+fn the_showcase_mod_works() {
+    check_showcase(&mut ArmyStatsDb::defaults());
+}
+
+#[test]
+fn live_the_showcase_mod_works_and_plays_in_lockstep_on_the_installed_game() {
+    let Some(mut live) = crate::combat::veterancy_and_ballistics_tests::live() else {
+        return;
+    };
+    let vanilla = dump(&live.db);
+    let mut modded = live.db.clone();
+    check_showcase(&mut modded);
+    let (_, hashes) = play_with(modded.clone(), 300, "night_patrol_mp");
+    assert_eq!(hashes, play_with(modded, 300, "night_patrol_mp").1);
+    // A database read from the archives again carries nothing over.
+    live.db = ArmyStatsDb::load_from_vfs(&live.vfs);
+    assert_eq!(dump(&live.db), vanilla);
+}
+
+#[test]
+fn a_match_with_the_showcase_mod_is_deterministic() {
+    let modded = || {
+        let mut db = ArmyStatsDb::defaults();
+        db.apply_mod_pack(&repository_mod("fast-frontline")).unwrap();
+        db
+    };
+    let (world, hashes) = play_with(modded(), 800, "night_patrol_mp");
+    let (_, again) = play_with(modded(), 800, "night_patrol_mp");
+    assert_eq!(hashes, again);
+    assert_eq!(world.stats.mods.applied[0].label(), "fast-frontline@1.0.0");
+    assert_ne!(hashes, play(ArmyStatsDb::defaults(), 800).1, "the mod is in play");
+}
+
 /// A 1v1 between two AI players with a fight in the middle, returning the state hash of
 /// every tick.
 fn play(db: ArmyStatsDb, ticks: u32) -> (SimWorld, Vec<u64>) {
+    play_with(db, ticks, "italy_bersaglieri_mp")
+}
+
+/// [`play`] with the modded squad `extra` in the fight, when `db` has it.
+fn play_with(db: ArmyStatsDb, ticks: u32, extra: &str) -> (SimWorld, Vec<u64>) {
     let setup = MatchSetup {
         seed: 88,
         players: vec![(0, Faction::UsForces), (1, Faction::Wehrmacht)],
@@ -637,7 +706,7 @@ fn play(db: ArmyStatsDb, ticks: u32) -> (SimWorld, Vec<u64>) {
     for (player, squad, x) in [
         (0, "riflemen_squad_mp", -12.0),
         (0, "riflemen_squad_mp", -14.0),
-        (1, "italy_bersaglieri_mp", 12.0),
+        (1, extra, 12.0),
         (1, "grenadier_squad_mp", 14.0),
     ] {
         let exists = w.stats.squad_blueprint(squad).is_some();

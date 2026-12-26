@@ -1,0 +1,32 @@
+# Two new squads. `base` copies an existing squad as this mod leaves it, so the raiders
+# already have the quicker line infantry of pacing.toml; the other fields change the copy.
+#
+# The engine has no way yet to put a new squad on a building's build menu. Tools and tests
+# field these with `SimWorld::spawn_squad_by_id`.
+
+[squads.frontline_raiders_mp]
+base = "riflemen"
+display_name = "Frontline Raiders"
+brief_text = "Light raiders"
+help_text = "A small, fast squad that shoots well on the move. Hit, take the point and leave before the machine gun turns."
+models = 4
+cost_mp = "-15%"
+speed = "+10%"
+sight = "+10%"
+
+[squads.frontline_raiders_mp.weapon]
+moving_accuracy = "+25%"
+range = "-10%"
+
+[squads.night_patrol_mp]
+base = "grenadiers"
+display_name = "Night Patrol"
+brief_text = "Light raiders"
+help_text = "Scouts who see first and strike from close by. Weak in a long firefight."
+cost_mp = "-10%"
+speed = "+10%"
+sight = "+15%"
+
+[squads.night_patrol_mp.weapon]
+moving_accuracy = "+20%"
+range = "-8%"

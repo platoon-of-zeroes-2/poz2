@@ -22,7 +22,7 @@ use poz2_sim::SimCommand;
 use crate::outbox::{CLOSE_GRACE, Outbox};
 use crate::protocol::{
     ClientMsg, FIRST_FRAME_TIMEOUT, FrameBuf, LobbySlot, MAX_FRAME_BYTES, MAX_PLAYER_TICK_BYTES,
-    MAX_STRANGER_FRAME_BYTES, MatchLobbyConfig, NetMessage, ServerMsg, SlotController, TickBundle, from_payload,
+    MAX_STRANGER_FRAME_BYTES, MatchLobbyConfig, ModSet, NetMessage, ServerMsg, SlotController, TickBundle, from_payload,
     json_len, pump, to_payload, wire_size,
 };
 
@@ -183,6 +183,24 @@ impl NetHost {
             inner.lobby.rules = rules;
             changed
         });
+    }
+
+    /// Replace the mods this match is played with. Refused once somebody has joined with the
+    /// current ones, or the match runs.
+    pub fn set_mods(&self, mods: ModSet) -> Result<(), String> {
+        let mut inner = self.shared.lock();
+        if inner.lobby.mod_set() == mods {
+            return Ok(());
+        }
+        if inner.lobby.started {
+            return Err("the match has started, so its mods are fixed".to_string());
+        }
+        if inner.conns.iter().any(|conn| conn.player_id.is_some()) {
+            return Err("other players have joined with these mods; change them before anyone joins".to_string());
+        }
+        inner.lobby.set_mods(mods);
+        let _ = self.shared.events.send(HostEvent::LobbyUpdated);
+        Ok(())
     }
 
     /// Change the lobby under the lock; when `change` says so, tell the game and every client.
@@ -485,6 +503,8 @@ fn handle_client(shared: &Shared, conn_id: u64, msg: ClientMsg) {
             rejoin_token,
             preferred_slot,
             client_version,
+            active_mods,
+            mod_set_hash,
         } => handle_hello(
             shared,
             conn_id,
@@ -492,6 +512,7 @@ fn handle_client(shared: &Shared, conn_id: u64, msg: ClientMsg) {
             rejoin_token,
             preferred_slot,
             clean_version(&client_version),
+            ModSet { active_mods, mod_set_hash },
         ),
         ClientMsg::UpdateSlot {
             player_id,
@@ -539,6 +560,7 @@ fn handle_hello(
     rejoin_token: Option<String>,
     preferred_slot: Option<u8>,
     client_version: String,
+    mods: ModSet,
 ) {
     let mut inner = shared.lock();
     let inner = &mut *inner;
@@ -546,6 +568,7 @@ fn handle_hello(
         return;
     };
     let player_name = clean_label(&player_name, 32);
+    let mods_conflict = mods.conflict_with_host(&inner.lobby.mod_set());
     let refused = if already.is_some() {
         "already joined this match".to_string()
     } else if let Some(token) = rejoin_token.filter(|token| !token.is_empty()) {
@@ -560,7 +583,7 @@ fn handle_hello(
             Some(player_id) => {
                 let seat_exists = inner.lobby.slots.iter().any(|slot| slot.player_id == player_id);
                 let conflict = inner.lobby.started.then(|| rejoin_conflict(&inner.lobby, player_id, &client_version)).flatten();
-                if let Some(why) = conflict {
+                if let Some(why) = conflict.or(mods_conflict) {
                     why
                 } else if seat_exists {
                     let name = fallback_name(&player_name, player_id);
@@ -576,6 +599,7 @@ fn handle_hello(
     } else {
         match pick_slot(&inner.lobby.slots, &inner.tokens, preferred_slot) {
             None => "lobby is full".to_string(),
+            Some(_) if mods_conflict.is_some() => mods_conflict.unwrap_or_default(),
             Some(index) => {
                 let player_id = inner.lobby.slots[index].player_id;
                 let name = fallback_name(&player_name, player_id);
@@ -882,17 +906,25 @@ impl Inner {
         }
     }
 
-    /// The lobby as `player_id` may see it. Until the match starts, Team Pick starts are
-    /// secret from the other team (Milestone 47); from then on every world needs them all.
+    /// The lobby as `player_id` may see it. Until the match starts, Team Pick starts and
+    /// enemy human factions stay secret from the other team; from then on every world needs
+    /// them all.
     fn lobby_for(&self, player_id: u8) -> MatchLobbyConfig {
         let mut lobby = self.lobby.clone();
-        if !lobby.started && !lobby.rules.team_start_assignments.is_empty() {
+        if !lobby.started {
             let team_of = |seat: u8| self.lobby.slots.iter().find(|slot| slot.player_id == seat).map(|slot| slot.team);
             let own = team_of(player_id);
-            let sim_seats = self.lobby.sim_seats();
-            lobby.rules.team_start_assignments.retain(|(sim, _)| {
-                own.is_some() && sim_seats.get(usize::from(*sim)).and_then(|&seat| team_of(seat)) == own
-            });
+            if !lobby.rules.team_start_assignments.is_empty() {
+                let sim_seats = self.lobby.sim_seats();
+                lobby.rules.team_start_assignments.retain(|(sim, _)| {
+                    own.is_some() && sim_seats.get(usize::from(*sim)).and_then(|&seat| team_of(seat)) == own
+                });
+            }
+            for slot in &mut lobby.slots {
+                if matches!(slot.controller, SlotController::Human { .. }) && own != Some(slot.team) {
+                    slot.faction_code.clear();
+                }
+            }
         }
         lobby
     }

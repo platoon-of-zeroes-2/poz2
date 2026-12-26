@@ -34439,15 +34439,10 @@ pub fn next_minimap_unit_pick(
         })
         .collect();
     all.sort_by_key(|s| s.id);
-    let idle: Vec<&poz2_sim::Squad> = all
-        .iter()
-        .copied()
-        .filter(|s| {
-            s.target_pos.is_none()
-                && !s.retreating
-                && (vehicles || s.capturing_point.is_none())
-        })
-        .collect();
+    // Squads running home are out of the player's hands.
+    all.retain(|s| !s.retreating);
+    let idle: Vec<&poz2_sim::Squad> =
+        all.iter().copied().filter(|s| crate::input::squad_is_idle(s)).collect();
     let pool = if idle.is_empty() { &all } else { &idle };
     if pool.is_empty() {
         return None;

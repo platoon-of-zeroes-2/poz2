@@ -10,6 +10,8 @@
 //!   vehicles), mid game (light armor, first medium tanks, tank destroyers held in reserve,
 //!   damaged tanks, the British build), late game (heavy armor, artillery, a last push for
 //!   the victory points).
+//!   [`trick_scenarios`] asks after each trick of [`crate::ai_unorthodox`]: smoke before
+//!   shells, points held from the smoke, doomed walls, wire, ambushes, stormed emplacements.
 //! - [`ReplayCheckpoint`] turns any tick of a saved `.pz2rec` / `.oc2rec` match into a
 //!   starting position, and [`run_world`] plays on from any [`SimWorld`].
 //! - [`run`] and [`sweep`] return [`LabReport`]s; [`Summary`] pools them over seeds.
@@ -31,7 +33,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::match_play::match_metrics::{ai_with_terrain, BattleCounts, BattleProbe};
 use crate::{
-    ArmyStatsDb, BuildingKind, BuildingTech, Faction, FactionTech, MatchRules, MatchSetup,
+    ArmyStatsDb, BuildingKind, BuildingTech, BunkerUpgrade, Faction, FactionTech, FieldDefense,
+    FieldDefenseKind, MatchRules, MatchSetup,
     OrderKind, PlacedBuilding, PlayerController, PlayerId, PointKind, Resources, SIM_TICK_HZ,
     SimCommand, SimWorld, Squad, SquadId, SquadRole, TacticalAiController, TeamId, TechUpgrade,
     UnitBlueprintStats, building_max_hp, building_obstacle_radius, dist_sq, is_rear_armor_hit,
@@ -59,6 +62,8 @@ const AT_PENETRATION: f32 = 60.0;
 const REPOSITION_STEP_M: f32 = 0.05;
 /// Universal Carriers bought from this match time on count as wasted.
 pub const MIDGAME_SECS: u64 = 6 * 60;
+/// Command points that play the last card of every commander.
+const LAST_CARD_CP: u32 = 15;
 /// Worth of one fuel in manpower, as in the army-value graph ([`Squad::cost_fuel`]).
 const FUEL_WORTH: f32 = 2.5;
 
@@ -160,11 +165,26 @@ impl LabUnit {
     }
 }
 
+/// Something an army built before the clock starts, finished. Its place is given like a
+/// [`LabUnit`]'s; it looks at the enemy.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LabWork {
+    /// A bunker is one with a machine gun.
+    pub kind: FieldDefenseKind,
+    pub back: f32,
+    pub side: f32,
+}
+
 /// One army of a scenario.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LabSide {
     pub faction: Faction,
     pub units: Vec<LabUnit>,
+    #[serde(default)]
+    pub works: Vec<LabWork>,
+    /// The retail commander it brought, with the points for every card.
+    #[serde(default)]
+    pub commander: Option<u32>,
     pub bank: Resources,
     /// AI level, 1 to 20.
     pub level: u8,
@@ -223,6 +243,8 @@ impl LabScenario {
         let side = |(faction, units): (Faction, Vec<LabUnit>)| LabSide {
             faction,
             units,
+            works: Vec::new(),
+            commander: None,
             bank: stage.bank(),
             level: 20,
         };
@@ -249,6 +271,13 @@ impl LabScenario {
 
     fn about(mut self, about: &str) -> Self {
         self.about = about.to_string();
+        self
+    }
+
+    /// Emplacements and wire of the enemy.
+    fn dug_in(mut self, works: &[(FieldDefenseKind, f32, f32)]) -> Self {
+        let work = |&(kind, back, side): &_| LabWork { kind, back, side };
+        self.sides[1].works = works.iter().map(work).collect();
         self
     }
 
@@ -290,10 +319,17 @@ impl LabScenario {
         self.deal_out_points(&mut world);
         let mut jitter = Jitter(seed ^ 0x6c61_625f_7365_6564);
         for (pid, side) in (0u8..).zip(&self.sides) {
+            for work in &side.works {
+                place_work(&mut world, pid, work);
+            }
             for unit in &side.units {
                 place_unit(&mut world, pid, unit, &mut jitter)?;
             }
             world.players[usize::from(pid)].resources = side.bank.clone();
+            if side.commander.is_some() {
+                world.set_player_retail_commanders(pid, [side.commander, None, None]);
+                world.players[usize::from(pid)].command_points = LAST_CARD_CP;
+            }
         }
         Ok(world)
     }
@@ -338,6 +374,54 @@ fn blueprint(stats: &ArmyStatsDb, sbps: &str) -> Option<UnitBlueprintStats> {
     })
 }
 
+/// Where `back` and `side` are for player `pid`, and the way toward its headquarters.
+fn ground(world: &SimWorld, pid: PlayerId, back: f32, side: f32) -> ((f32, f32), (f32, f32)) {
+    let own = &world.players[usize::from(pid)];
+    let foe = &world.players[usize::from(1 - pid)];
+    let mid = ((own.hq_x + foe.hq_x) / 2.0, (own.hq_z + foe.hq_z) / 2.0);
+    let (dx, dz) = (own.hq_x - mid.0, own.hq_z - mid.1);
+    let len = dx.hypot(dz).max(1.0);
+    let (dx, dz) = (dx / len, dz / len);
+    let at = (mid.0 + dx * back - dz * side, mid.1 + dz * back + dx * side);
+    (at, (dx, dz))
+}
+
+fn place_work(world: &mut SimWorld, pid: PlayerId, work: &LabWork) {
+    let ((x, z), (dx, dz)) = ground(world, pid, work.back, work.side);
+    let (team, faction) = {
+        let p = &world.players[usize::from(pid)];
+        (p.team, p.faction)
+    };
+    let id = world.next_defense_id;
+    world.next_defense_id += 1;
+    let hp = work.kind.max_hp();
+    world.field_defenses.push(FieldDefense {
+        id,
+        owner: pid,
+        team,
+        faction,
+        kind: work.kind,
+        x,
+        z,
+        yaw: (-dx).atan2(-dz),
+        hp,
+        max_hp: hp,
+        build_progress: 1.0,
+        build_time_secs: work.kind.build_secs(),
+        fire_cd: 0.0,
+        destroyed: false,
+        bunker_upgrade: if work.kind == FieldDefenseKind::Bunker {
+            BunkerUpgrade::Mg
+        } else {
+            BunkerUpgrade::None
+        },
+        point_index: None,
+        squares_built: 0,
+        squares_target: 0,
+        square_mines: Vec::new(),
+    });
+}
+
 fn place_unit(
     world: &mut SimWorld,
     pid: PlayerId,
@@ -350,15 +434,10 @@ fn place_unit(
         .spawn_blueprint(pid, bp)
         .ok_or_else(|| LabError::NoRoom(unit.sbps.clone()))?;
     let own = &world.players[usize::from(pid)];
-    let foe = &world.players[usize::from(1 - pid)];
-    let mid = ((own.hq_x + foe.hq_x) / 2.0, (own.hq_z + foe.hq_z) / 2.0);
     let home = (own.hq_x, own.hq_z);
-    let (dx, dz) = (home.0 - mid.0, home.1 - mid.1);
-    let len = dx.hypot(dz).max(1.0);
-    let (dx, dz) = (dx / len, dz / len);
     let back = unit.back + 2.5 * jitter.next();
     let side = unit.side + 2.5 * jitter.next();
-    let want = (mid.0 + dx * back - dz * side, mid.1 + dz * back + dx * side);
+    let (want, (dx, dz)) = ground(world, pid, back, side);
     let agent = world.squads[&id].nav_agent();
     let yard = (home.0 - dx * 22.0, home.1 - dz * 22.0);
     let at = if world.nav.is_blocked_world_for(want.0, want.1, agent) {
@@ -635,6 +714,7 @@ pub fn catalog() -> Vec<LabScenario> {
     let mut all = early_scenarios();
     all.extend(mid_scenarios());
     all.extend(late_scenarios());
+    all.extend(trick_scenarios());
     all
 }
 
@@ -1149,6 +1229,252 @@ fn late_scenarios() -> Vec<LabScenario> {
     }
     out
 }
+
+/// One preset for every trick of [`crate::ai_unorthodox`] that units alone can set up. The key
+/// names the trick; what the rule is worth there is the preset with and without it.
+pub fn trick_scenarios() -> Vec<LabScenario> {
+    use Faction::{British, Okw, Soviet, UsForces, Wehrmacht};
+    use FieldDefenseKind as Work;
+    use LabStage::{Late, Mid};
+    let mut out = Vec::new();
+    let pairs = [
+        ("soviet_v_ostheer", Soviet, Wehrmacht),
+        ("ostheer_v_usf", Wehrmacht, UsForces),
+        ("ukf_v_okw", British, Okw),
+    ];
+    for (variant, a, b) in pairs {
+        let (a, b) = (line(a), line(b));
+        let mut add = |key: &str, secs, ours: Vec<LabUnit>, theirs: Vec<LabUnit>, about: &str| {
+            let s = LabScenario::new(Mid, key, variant, secs, (a.faction, ours), (b.faction, theirs));
+            out.push(s.about(about));
+        };
+        add(
+            "mortar_smoke_swap",
+            180,
+            with(
+                a.infantry(3),
+                vec![u(a.mortar, 60.0, 0.0), u(a.medium, 46.0, 14.0)],
+            ),
+            vec![
+                u(b.mg, 14.0, 4.0),
+                u(b.mg, 22.0, -18.0),
+                u(b.at_gun, 28.0, 10.0),
+                u(b.rifle, 20.0, 12.0),
+                u(b.rifle, 34.0, 26.0),
+            ],
+            "Squads before machine guns, a tank before a gun: one shell of smoke, then explosives on a blind crew.",
+        );
+        add(
+            "mortar_volley",
+            150,
+            with(
+                a.infantry(2),
+                vec![u(a.mortar, 58.0, -8.0), u(a.mortar, 58.0, 10.0)],
+            ),
+            vec![
+                u(b.mg, 20.0, 0.0),
+                u(b.at_gun, 28.0, 14.0),
+                u(b.rifle, 26.0, -14.0),
+                u(b.rifle, 30.0, 24.0),
+            ],
+            "Crews that stand still under two tubes: the barrage falls with the shell in the air.",
+        );
+        add(
+            "smoke_on_the_point",
+            180,
+            vec![
+                u(a.rifle, 20.0, -6.0),
+                u(a.rifle, 24.0, 12.0),
+                u(a.engineer, 62.0, 6.0),
+                u(a.mortar, 58.0, 0.0),
+            ],
+            vec![
+                u(b.rifle, 4.0, -5.0),
+                u(b.rifle, 6.0, 5.0),
+                u(b.rifle, 14.0, 18.0),
+                u(b.mg, 26.0, 0.0),
+            ],
+            "Too many enemies for a fight in the open on the middle point: is it held from the smoke?",
+        );
+        add(
+            "doomed_wall",
+            180,
+            with(
+                a.infantry(2),
+                vec![u(a.at_gun, 40.0, 4.0), u(a.medium, 52.0, -12.0)],
+            ),
+            vec![
+                u(b.rifle, 11.5, 0.0),
+                u(b.rifle, 25.5, -16.0),
+                u(b.mg, 30.0, 8.0),
+            ],
+            "Squads behind the walls of the middle point, and guns that can take the walls down.",
+        );
+        add(
+            "two_gun_volley",
+            150,
+            vec![
+                u(a.at_gun, 24.0, -4.0),
+                u(a.at_gun, 44.0, 4.0),
+                u(a.rifle, 40.0, 66.0),
+                u(a.engineer, 66.0, 0.0),
+            ],
+            vec![
+                u(b.medium, 36.0, 0.0),
+                u(b.medium, 48.0, 10.0),
+                u(b.rifle, 60.0, -10.0),
+                u(b.engineer, 66.0, 6.0),
+            ],
+            "Two tanks come at two anti-tank guns, one behind the other: do both shoot at once?",
+        );
+        add(
+            "army_in_one_lane",
+            240,
+            with(
+                a.infantry(4),
+                vec![
+                    u(a.mg, 44.0, 0.0),
+                    u(a.medium, 50.0, 8.0),
+                    u(a.rifle, 40.0, -52.0),
+                    u(a.rifle, 40.0, 52.0),
+                ],
+            ),
+            with(
+                b.infantry(4),
+                vec![u(b.mg, 40.0, 4.0), u(b.medium, 48.0, 0.0), u(b.mortar, 62.0, -6.0)],
+            ),
+            "All of the enemy comes down the middle: who takes what lies left and right of him?",
+        );
+    }
+    for (variant, a, b) in pairs {
+        let (a, b) = (line(a), line(b));
+        let mut s = LabScenario::new(
+            Mid,
+            "wire_on_the_point",
+            variant,
+            240,
+            (
+                a.faction,
+                with(
+                    a.infantry(3),
+                    vec![u(a.engineer, 14.0, 4.0), u(a.engineer, 14.0, -66.0)],
+                ),
+            ),
+            (b.faction, b.infantry(4)),
+        );
+        s.vp_holder = Some(0);
+        out.push(s.about(
+            "Engineers on points their side holds, before the enemy is there: walls, doors, wire.",
+        ));
+    }
+    for (variant, a, hidden, b) in [
+        ("commandos_v_okw", British, "commando_squad_mp", Okw),
+        ("partisans_v_ostheer", Soviet, "partisans_smg_mp", Wehrmacht),
+        ("sniper_v_soviet", Wehrmacht, "sniper_squad_mp", Soviet),
+    ] {
+        let (a, b) = (line(a), line(b));
+        let theirs = if hidden.contains("sniper") {
+            with(b.infantry(3), vec![u("sniper_team_mp", 40.0, 10.0)])
+        } else {
+            b.infantry(3)
+        };
+        let mut s = LabScenario::new(
+            Mid,
+            "hidden_squads",
+            variant,
+            150,
+            (
+                a.faction,
+                vec![
+                    u(hidden, 11.5, 0.0),
+                    u(hidden, 11.5, 62.0),
+                    u(a.rifle, 60.0, 0.0),
+                    u(a.mortar, 40.0, 4.0),
+                    u(a.engineer, 62.0, 6.0),
+                ],
+            ),
+            (b.faction, theirs),
+        );
+        s.vp_holder = Some(0);
+        out.push(s.about(
+            "Squads nobody sees behind the walls of the points: how near do they let him come?",
+        ));
+    }
+    for (variant, a, b, nests) in [
+        (
+            "ostheer_v_bofors",
+            Wehrmacht,
+            British,
+            [(Work::Bofors, 26.0, 0.0), (Work::MortarPit, 46.0, 12.0)],
+        ),
+        (
+            "okw_v_17_pounder",
+            Okw,
+            British,
+            [(Work::SeventeenPounder, 30.0, 0.0), (Work::Bofors, 34.0, 26.0)],
+        ),
+        (
+            "soviet_v_bunkers",
+            Soviet,
+            Wehrmacht,
+            [(Work::Bunker, 24.0, 0.0), (Work::Bunker, 28.0, -26.0)],
+        ),
+    ] {
+        let (a, b) = (line(a), line(b));
+        out.push(
+            LabScenario::new(
+                Late,
+                "nest_storm",
+                variant,
+                240,
+                (
+                    a.faction,
+                    with(
+                        a.gun_line(3),
+                        vec![
+                            u(a.engineer, 46.0, 14.0),
+                            u(a.mortar, 62.0, 0.0),
+                            u(a.mortar, 62.0, -14.0),
+                        ],
+                    ),
+                ),
+                (b.faction, b.infantry(2)),
+            )
+            .dug_in(&nests)
+            .about("Emplacements in the way: smoke, then guns, satchels and flames while they are blind."),
+        );
+    }
+    for (variant, a) in [("ostheer_v_soviet", Wehrmacht), ("okw_v_soviet", Okw)] {
+        let (a, b) = (line(a), line(Soviet));
+        let mut s = LabScenario::new(
+            Late,
+            "overwatch_eyes",
+            variant,
+            180,
+            (
+                a.faction,
+                with(
+                    a.infantry(3),
+                    vec![
+                        u(a.medium, 34.0, -6.0),
+                        u(a.medium, 36.0, 10.0),
+                        u(a.mortar, 58.0, 0.0),
+                    ],
+                ),
+            ),
+            (b.faction, with(b.infantry(4), vec![u(b.mg, 40.0, 6.0)])),
+        );
+        s.sides[1].commander = Some(DEFENSIVE_TACTICS);
+        s.sides[1].bank.munitions = 600.0;
+        out.push(s.about(
+            "Anti-Tank Overwatch over two tanks: how long do the squads that spot for it live?",
+        ));
+    }
+    out
+}
+
+/// The Soviet commander with Anti-Tank Overwatch.
+const DEFENSIVE_TACTICS: u32 = 7546;
 
 // ---- what is measured --------------------------------------------------------------------
 

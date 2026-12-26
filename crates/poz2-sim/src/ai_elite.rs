@@ -1555,6 +1555,9 @@ impl TacticalAiController {
             let (mp, mun, fuel) = unit.cost(obs);
             r.manpower >= mp + 20.0 && r.munitions >= mun && r.fuel >= fuel
         };
+        if pick == Some(R::TankDestroyer) && self.m86.saves_for_heavy(obs) {
+            return None;
+        }
         if let Some(p) = pick.filter(|p| ARMOR.contains(p)) {
             return Some(
                 self.elite_armor(obs)
@@ -2109,16 +2112,31 @@ impl TacticalAiController {
         } else {
             fighters.saturating_sub(3) / 2
         };
-        while raids.len() < quota.min(room) {
+        // v0.89.0: most of the enemy is in one place, so nobody is anywhere else. One more
+        // goes round him, for a point his army does not cover.
+        let mass = self.m86.overcommitted(obs);
+        let flank = |p: &crate::ObservedPoint| {
+            mass.is_some_and(|m| dist(p.x, p.z, m.0, m.1) >= crate::ai_pincer::FLANK_M)
+        };
+        let usual = quota.min(room);
+        let most = if mass.is_some() && tick >= ticks(180.0) {
+            (quota + 1).min(fighters.saturating_sub(2) / 2)
+        } else {
+            usual
+        };
+        let mut round = false;
+        while raids.len() < most {
+            let extra = raids.len() >= usual;
             let weight = |p: &crate::ObservedPoint| -> f32 {
                 let base = match p.kind {
                     PointKind::Fuel => 3.0,
                     PointKind::Munition => 2.0,
+                    PointKind::Victory if flank(p) => 2.0,
                     PointKind::Victory => 0.0,
                     _ => 1.0,
                 };
                 if self.cutoff_focus == Some(p.id) {
-                    base + 1.5
+                    base + if flank(p) { 3.0 } else { 1.5 }
                 } else {
                     base
                 }
@@ -2127,6 +2145,7 @@ impl TacticalAiController {
                 .points
                 .iter()
                 .filter(|p| enemy_owned(p) && weight(p) > 0.0 && !raids.iter().any(|r| r.1 == p.id))
+                .filter(|p| !extra || flank(p))
                 .filter(|p| quiet(p.x, p.z, 34.0) && self.influence.infantry_danger(p.x, p.z) < 0.5)
                 .max_by(|a, b| {
                     let key = |p: &crate::ObservedPoint| {
@@ -2165,8 +2184,12 @@ impl TacticalAiController {
             let Some(squad) = squad else {
                 break;
             };
+            round |= flank(point);
             raids.push((squad.id, point.id));
             new.push(squad.id);
+        }
+        if round {
+            self.m86.count(crate::ai_ladder::Rule::Pincer);
         }
         for &(sid, pid) in &raids {
             let (Some(sq), Some(pt)) = (

@@ -138,7 +138,7 @@ fn m72_a_lan_guests_orders_reach_the_host_and_both_worlds() {
         ],
         started: false,
         rules: Default::default(),
-        host_release: None,
+        host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(),
     };
     let host = NetHost::bind("127.0.0.1:0", lobby).unwrap();
     let addr = host.local_addr().unwrap().to_string();

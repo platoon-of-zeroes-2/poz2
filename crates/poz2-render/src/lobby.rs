@@ -47,11 +47,15 @@ use crate::input::PlayerControlState;
 use crate::keybinds::KeybindOpenButton;
 
 mod commander_card;
+mod hidden_armies;
 mod loading_screen;
 mod team_sides;
 pub(crate) mod team_panels;
 pub(crate) mod online;
 pub(crate) mod last_setup;
+pub(crate) mod rejoin;
+pub(crate) mod session_room;
+pub(crate) mod widgets;
 pub use team_panels::sync_team_panel_look;
 pub use last_setup::{SavedLobbySetup, default_last_lobby_path, persist_last_lobby_setup};
 #[cfg(test)]
@@ -185,26 +189,26 @@ pub const ALLIED_STEEL_BLUE: Color = Color::srgb(0x4d as f32 / 255.0, 0x7e as f3
 /// `#a6443d`: Axis team header crimson-rust.
 pub const AXIS_CRIMSON_RUST: Color = Color::srgb(0xa6 as f32 / 255.0, 0x44 as f32 / 255.0, 0x3d as f32 / 255.0);
 
-const STEEL_BG: Color = GUNMETAL_DEEP;
-const PANEL_BG: Color = Color::srgba(0x1b as f32 / 255.0, 0x21 as f32 / 255.0, 0x2a as f32 / 255.0, 0.94);
-const ROW_BG: Color = Color::srgba(0.137, 0.165, 0.204, 0.94);
+pub(crate) const STEEL_BG: Color = GUNMETAL_DEEP;
+pub(crate) const PANEL_BG: Color = Color::srgba(0x1b as f32 / 255.0, 0x21 as f32 / 255.0, 0x2a as f32 / 255.0, 0.94);
+pub(crate) const ROW_BG: Color = Color::srgba(0.137, 0.165, 0.204, 0.94);
 const ROW_ON: Color = Color::srgba(0.42, 0.32, 0.12, 0.96);
-const STEEL_EDGE: Color = WEATHERED_STEEL;
+pub(crate) const STEEL_EDGE: Color = WEATHERED_STEEL;
 /// Dark wash over the full-screen CoH2 painting. Kept light so the artwork stays visible.
 const VIGNETTE: Color = Color::srgba(0.02, 0.03, 0.04, 0.42);
 const BACKDROP_PRIMARY: &str = "data/art/ui/default_loading_background.rgt";
 const BACKDROP_FALLBACK: &str = "data/art/ui/aa/briefingbackground/generic_background.rgt";
-const BRASS: Color = MILITARY_BRASS;
-const BRASS_DIM: Color = Color::srgb(0.40, 0.31, 0.13);
-const PAPER: Color = Color::srgb(0.91, 0.92, 0.88);
+pub(crate) const BRASS: Color = MILITARY_BRASS;
+pub(crate) const BRASS_DIM: Color = Color::srgb(0.40, 0.31, 0.13);
+pub(crate) const PAPER: Color = Color::srgb(0.91, 0.92, 0.88);
 /// Label on dark steel plates. Bright enough to stay readable on the chrome.
 const BUTTON_TEXT: Color = Color::srgb(0.95, 0.92, 0.84);
-const MUTED: Color = Color::srgb(0.68, 0.71, 0.74);
+pub(crate) const MUTED: Color = Color::srgb(0.68, 0.71, 0.74);
 const ALLIES: Color = ALLIED_STEEL_BLUE;
 const AXIS: Color = AXIS_CRIMSON_RUST;
 /// BUG-144: the Start button is bold military brass, not the old field green.
-const GO: Color = Color::srgb(0.52, 0.38, 0.12);
-const GO_EDGE: Color = Color::srgb(0.93, 0.74, 0.34);
+pub(crate) const GO: Color = Color::srgb(0.52, 0.38, 0.12);
+pub(crate) const GO_EDGE: Color = Color::srgb(0.93, 0.74, 0.34);
 const DIM: Color = Color::srgba(0.12, 0.125, 0.13, 0.92);
 /// Loadout card this build cannot play: shown for reference, never equipped.
 const LOCKED_BG: Color = Color::srgba(0.06, 0.062, 0.066, 0.92);
@@ -212,7 +216,7 @@ const LOCKED_EDGE: Color = Color::srgb(0.30, 0.31, 0.33);
 const LOCKED_TEXT: Color = Color::srgb(0.44, 0.45, 0.47);
 /// Tint multiplied into a locked card's picture.
 const LOCKED_ART: Color = Color::srgba(0.32, 0.32, 0.34, 0.70);
-const FIELD_BG: Color = Color::srgba(0.05, 0.055, 0.06, 0.98);
+pub(crate) const FIELD_BG: Color = Color::srgba(0.05, 0.055, 0.06, 0.98);
 const ONLINE: Color = Color::srgb(0.42, 0.82, 0.46);
 const OFFLINE: Color = Color::srgb(0.55, 0.56, 0.58);
 /// Selected-map bar in the browser. Retail crimson.
@@ -2292,6 +2296,8 @@ pub struct LobbyState {
     /// Native folders and retail `.sga` packs discovered for this process.
     /// Empty until [`Self::with_mod_registry`] replaces it. Disabled records stay listed.
     pub mod_registry: poz2_vfs::ModRegistry,
+    /// `poz2-mod.toml` packs and the load order in play.
+    pub native_mods: crate::mod_manager::ModManager,
     pub mods_modal_open: bool,
     /// Zero-based page of the mods modal. Each page shows [`MODS_PAGE_SIZE`] rows.
     pub mods_page: usize,
@@ -2407,6 +2413,9 @@ pub struct LobbyState {
     /// Milestone 81: the setup last read from or written to [`Self::last_lobby_path`];
     /// the file is rewritten when the lobby stops matching it.
     pub last_lobby_saved: Option<SavedLobbySetup>,
+    /// The local seat's own army while an online match borrows the seat for another
+    /// ([`session_room::field_army`]).
+    army_before_online: Option<String>,
 }
 
 /// BUG-016: who the local player is in a session's draft.
@@ -2603,6 +2612,7 @@ impl LobbyState {
             draft_map_path: initial_map.to_string(),
             map_modal_open: false,
             mod_registry: poz2_vfs::ModRegistry::default(),
+            native_mods: Default::default(),
             mods_modal_open: false,
             mods_page: 0,
             loadout_open: false,
@@ -2653,6 +2663,7 @@ impl LobbyState {
             session_build_check: None,
             last_lobby_path: None,
             last_lobby_saved: None,
+            army_before_online: None,
         };
         state.use_profile_file(default_profile_path());
         reveal_selected(&mut state);
@@ -3682,7 +3693,7 @@ pub fn handle_lobby_ui_and_network(
         let shown = match layer {
             LobbyOverlayLayer::MapModal => lobby.open && lobby.map_modal_open,
             LobbyOverlayLayer::LoadoutModal => lobby.open && lobby.loadout_open,
-            LobbyOverlayLayer::ModsModal => lobby.open && lobby.mods_modal_open,
+            LobbyOverlayLayer::ModsModal => lobby.open && lobby.mods_modal_open && lobby.native_mods.show_legacy,
             LobbyOverlayLayer::FactionModal => lobby.open && lobby.faction_picker_slot.is_some(),
             LobbyOverlayLayer::ArchetypeMenu => lobby.open && lobby.archetype_menu_slot.is_some(),
             LobbyOverlayLayer::LoadoutContextMenu => {
@@ -3748,11 +3759,9 @@ pub fn handle_lobby_ui_and_network(
     }
     if let Some(icons) = icons.as_deref() {
         for (crest, mut image) in &mut ui.crest_q {
-            let symbol = faction_crest_symbol(
-                slot_code(&lobby, crest.0),
-                seat_uses_ai_crest(&lobby, crest.0),
-            );
-            apply_icon_symbol(&mut image, icons, Some(symbol));
+            let symbol = (!hidden_armies::army_hidden(&lobby, crest.0 as usize))
+                .then(|| faction_crest_symbol(slot_code(&lobby, crest.0), seat_uses_ai_crest(&lobby, crest.0)));
+            apply_icon_symbol(&mut image, icons, symbol);
         }
         for (art, mut image) in &mut ui.loadout_img_q {
             apply_icon_symbol(&mut image, icons, loadout_art_symbol(&lobby, *art));
@@ -3791,7 +3800,7 @@ pub(crate) fn lobby_widgets_need_sync(open: bool, loading_visible: bool) -> bool
     open || loading_visible
 }
 
-fn spawn_atmosphere(parent: &mut ChildBuilder<'_>) {
+pub(crate) fn spawn_atmosphere(parent: &mut ChildBuilder<'_>) {
     parent.spawn((
         LobbyBackdrop,
         ImageNode {
@@ -3860,6 +3869,8 @@ fn spawn_title_banner(root: &mut ChildBuilder<'_>) {
                 label(title, "CUSTOM GAME  \u{2022}  ONLINE & SKIRMISH", 12.0, MUTED);
             });
         crate::net_status::spawn_ping_chip(banner);
+        session_room::spawn_room_opener(banner);
+        crate::main_menu::spawn_home_button(banner);
     });
 }
 
@@ -4959,7 +4970,7 @@ fn spawn_replays_modal(root: &mut ChildBuilder<'_>) {
 }
 
 /// A sheet's title on torn dossier paper.
-fn spawn_paper_header(parent: &mut ChildBuilder<'_>, text: &str) {
+pub(crate) fn spawn_paper_header(parent: &mut ChildBuilder<'_>, text: &str) {
     parent
         .spawn((
             Chrome::Plate(Plate::PaperStrip),
@@ -6502,7 +6513,7 @@ fn push_name_text(buffer: &mut String, text: &str) {
     }
 }
 
-fn close_lobby_sheets(state: &mut LobbyState) {
+pub(crate) fn close_lobby_sheets(state: &mut LobbyState) {
     state.editing_join_addr = false;
     state.text_edit = None;
     state.replays_modal_open = false;
@@ -7025,6 +7036,7 @@ fn note_client_drop(state: &mut LobbyState) {
         && !state.lobby.started
         && !state.status_text.starts_with("Connection lost")
         && !state.status_text.starts_with("Join failed")
+        && !state.status_text.starts_with("Network error")
         && !state.status_text.starts_with("Rejoin failed")
     {
         state.status_text = "Connection lost.".into();
@@ -7151,7 +7163,7 @@ fn join_match(state: &mut LobbyState, rejoin_token: Option<String>) {
     let addr = state.join_addr.clone();
     let name = state.player_name.clone();
     let token_preview = rejoin_token.clone();
-    match NetClient::connect(&addr, &name, rejoin_token) {
+    match NetClient::connect_with_mods(&addr, &name, rejoin_token, state.native_mods.mod_set()) {
         Ok(client) => {
             state.net = NetMode::Client {
                 client,
@@ -9412,6 +9424,8 @@ fn default_lobby(map_path: &str, player_name: &str, max_players: usize) -> Match
         rules: poz2_sim::MatchRules::default(),
         // Milestone 76 (BUG-431): announce the signed release this host runs, if any.
         host_release: if cfg!(test) { None } else { poz2_net::local_release_offer().map(Box::new) },
+        active_mods: Vec::new(),
+        mod_set_hash: String::new(),
     };
     resize_slots(&mut lobby, max_players, player_name);
     lobby
@@ -9477,6 +9491,10 @@ fn open_faction_picker(state: &mut LobbyState, slot: u8) {
     );
     if foreign_seat {
         state.status_text = "Only your own slot can be edited.".into();
+        return;
+    }
+    if hidden_armies::army_hidden(state, idx) {
+        state.status_text = "Enemy armies stay hidden until the match starts.".into();
         return;
     }
     state.faction_picker_slot = Some(slot);
@@ -10009,7 +10027,7 @@ fn toggle_mod_row(state: &mut LobbyState, row: u8) {
 }
 
 fn mods_button_label(state: &LobbyState) -> String {
-    let active = state.enabled_mod_ids().len();
+    let active = state.enabled_mod_ids().len() + state.lobby.active_mods.len();
     if active == 0 {
         "Mods".to_string()
     } else {
@@ -10137,7 +10155,7 @@ fn button_style(
         }
         LobbyButton::Team(slot) => {
             let team = state.lobby.slots.get(slot as usize).map(|seat| seat.team);
-            let bg = team_sides::team_side(&state.lobby, team.unwrap_or(0)).color();
+            let bg = hidden_armies::shown_team_side(state, team.unwrap_or(0)).color();
             (bg, STEEL_EDGE, true)
         }
         LobbyButton::Faction(slot) => {
@@ -10148,6 +10166,7 @@ fn button_style(
                 .map(|seat| seat.faction_code.as_str())
                 .unwrap_or("soviet");
             let edge = match Faction::from_code(code) {
+                _ if hidden_armies::army_hidden(state, slot as usize) => STEEL_EDGE,
                 Some(faction) if faction.is_allies() => ALLIES,
                 Some(_) => AXIS,
                 None => STEEL_EDGE,
@@ -10388,6 +10407,9 @@ fn role_text(
             let team = state.lobby.slots.get(slot as usize).map(|seat| seat.team);
             (format!("TEAM {}", team.unwrap_or(0) + 1), PAPER)
         }
+        LobbyTextRole::Faction(slot) if hidden_armies::army_hidden(state, slot as usize) => {
+            (hidden_armies::HIDDEN_LABEL.to_string(), MUTED)
+        }
         LobbyTextRole::Faction(slot) => {
             let code = state
                 .lobby
@@ -10453,6 +10475,9 @@ fn role_text(
         }
         LobbyTextRole::Status => (status_banner(state), PAPER),
         LobbyTextRole::PlayerName(slot) => player_name_text(state, slot),
+        LobbyTextRole::FactionBadge(slot) if hidden_armies::army_hidden(state, slot as usize) => {
+            (hidden_armies::HIDDEN_BADGE.to_string(), PAPER)
+        }
         LobbyTextRole::FactionBadge(slot) => {
             let code = slot_code(state, slot);
             (faction_badge(code).to_string(), PAPER)
@@ -10485,7 +10510,7 @@ fn role_text(
             Some(slot) => (format!("SLOT {slot}"), GOLD),
             None => (String::new(), MUTED),
         },
-        LobbyTextRole::TeamTitle(team) => (team_sides::team_title(team, team_sides::team_side(&state.lobby, team)), PAPER),
+        LobbyTextRole::TeamTitle(team) => (team_sides::team_title(team, hidden_armies::shown_team_side(state, team)), PAPER),
         LobbyTextRole::TeamRelation(team) => {
             let own = state.lobby.slots.get(local_slot_index(state)).is_some_and(|s| s.team == team);
             ((if own { "YOUR TEAM" } else { "OPPONENTS" }).to_string(), PAPER.with_alpha(0.85))
@@ -10723,7 +10748,7 @@ fn status_banner(state: &LobbyState) -> String {
         )
     });
     let status = state.hover_hint.unwrap_or(state.status_text.as_str());
-    format!("{link}\n{}{}", armed.unwrap_or_default(), status)
+    format!("{link}\n{}{}{status}", armed.unwrap_or_default(), crate::mod_manager::lobby_note(&state.lobby))
 }
 
 /// Fold Latin-1 umlauts and accents so Bevy's built-in font does not draw a missing-glyph box.
@@ -11692,7 +11717,7 @@ fn sync_loadout_panes(panes: &mut LobbyPaneUi, state: &LobbyState) {
 /// A write through `Mut<Node>` marks the node changed even when the value is the same,
 /// and Bevy UI then pushes the node into the layout tree again. Doing that for every
 /// lobby button and every loadout card each frame re-laid the whole picker each frame.
-fn set_display(node: &mut Mut<Node>, shown: bool) {
+pub(crate) fn set_display(node: &mut Mut<Node>, shown: bool) {
     let display = if shown { Display::Flex } else { Display::None };
     if node.display != display {
         node.display = display;
@@ -11909,6 +11934,9 @@ fn faction_badge(code: &str) -> &'static str {
 }
 
 fn badge_color(state: &LobbyState, slot: u8) -> Color {
+    if hidden_armies::army_hidden(state, slot as usize) {
+        return STEEL_EDGE;
+    }
     match Faction::from_code(slot_code(state, slot)) {
         Some(faction) if faction.is_allies() => ALLIES,
         Some(_) => AXIS,

@@ -1,0 +1,58 @@
+# The pace of a match. All five armies get the same change, so no side gains from it.
+#
+# Every value is a percentage of the player's own game: "-25%" of a build time is right
+# whatever that build time is, and none of the game's numbers end up in the mod.
+
+# --- Line infantry: on the field sooner, back in the fight sooner ---
+
+[squads.conscripts]
+build_time_secs = "-25%"
+reinforce_time_secs = "-20%"
+speed = "+6%"
+
+[squads.grenadiers]
+build_time_secs = "-25%"
+reinforce_time_secs = "-20%"
+speed = "+6%"
+
+[squads.riflemen]
+build_time_secs = "-25%"
+reinforce_time_secs = "-20%"
+speed = "+6%"
+
+[squads.volksgrenadiers]
+build_time_secs = "-25%"
+reinforce_time_secs = "-20%"
+speed = "+6%"
+
+[squads.infantry_section]
+build_time_secs = "-25%"
+reinforce_time_secs = "-20%"
+speed = "+6%"
+
+# --- Medium tanks: cheaper in fuel, so armour shows up before the late game ---
+
+[squads.soviet_t34]
+cost_fuel = "-12%"
+build_time_secs = "-20%"
+speed = "+8%"
+
+[squads.german_panzer4]
+cost_fuel = "-12%"
+build_time_secs = "-20%"
+speed = "+8%"
+
+[squads.usf_sherman]
+cost_fuel = "-12%"
+build_time_secs = "-20%"
+speed = "+8%"
+
+[squads.okw_panzer4]
+cost_fuel = "-12%"
+build_time_secs = "-20%"
+speed = "+8%"
+
+[squads.british_cromwell]
+cost_fuel = "-12%"
+build_time_secs = "-20%"
+speed = "+8%"

@@ -1,0 +1,46 @@
+# The units each army is known for, made more so.
+#
+# `[squads.<name>.weapon]` changes the main weapon of that squad only. To change a weapon
+# wherever it appears, use `[weapons.<weapon id>]` instead.
+
+# Machine guns pin a careless attack harder, but take longer to reload.
+[squads.soviet_maxim.weapon]
+suppression = "+12%"
+reload_secs = "+10%"
+
+[squads.german_mg42.weapon]
+suppression = "+12%"
+reload_secs = "+10%"
+
+[squads.usf_m2hb.weapon]
+suppression = "+12%"
+reload_secs = "+10%"
+
+[squads.okw_mg34.weapon]
+suppression = "+12%"
+reload_secs = "+10%"
+
+[squads.british_vickers.weapon]
+suppression = "+12%"
+reload_secs = "+10%"
+
+# One heavy tank per army is a bigger event: tougher in front, and paid for.
+[squads.soviet_is2]
+armor_front = "+6%"
+cost_mp = "+8%"
+
+[squads.german_tiger]
+armor_front = "+6%"
+cost_mp = "+8%"
+
+[squads.usf_pershing]
+armor_front = "+6%"
+cost_mp = "+8%"
+
+[squads.okw_king_tiger]
+armor_front = "+6%"
+cost_mp = "+8%"
+
+[squads.british_churchill]
+armor_front = "+6%"
+cost_mp = "+8%"

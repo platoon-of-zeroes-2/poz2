@@ -15,7 +15,7 @@ use poz2_sim::SimCommand;
 
 use crate::ping::PingMeter;
 use crate::protocol::{
-    ClientMsg, FrameBuf, NetMessage, ServerMsg, TickBundle, from_payload, pump, to_payload, write_frame,
+    ClientMsg, FrameBuf, ModSet, NetMessage, ServerMsg, TickBundle, from_payload, pump, to_payload, write_frame,
 };
 
 /// Connection to a [`crate::NetHost`].
@@ -52,6 +52,27 @@ impl NetClient {
         rejoin_token: Option<String>,
         client_version: String,
     ) -> anyhow::Result<Self> {
+        Self::open(addr, player_name, rejoin_token, client_version, ModSet::default())
+    }
+
+    /// [`Self::connect`] for a player whose game runs `mods`. A host that plays with another
+    /// set refuses the join, with the reason in a [`ServerMsg::Error`].
+    pub fn connect_with_mods(
+        addr: &str,
+        player_name: &str,
+        rejoin_token: Option<String>,
+        mods: ModSet,
+    ) -> anyhow::Result<Self> {
+        Self::open(addr, player_name, rejoin_token, poz2_version::wire_version(), mods)
+    }
+
+    fn open(
+        addr: &str,
+        player_name: &str,
+        rejoin_token: Option<String>,
+        client_version: String,
+        mods: ModSet,
+    ) -> anyhow::Result<Self> {
         let stream = dial(addr)?;
         stream.set_nodelay(true).context("tcp nodelay")?;
         stream
@@ -69,9 +90,10 @@ impl NetClient {
         let thread_connected = Arc::clone(&connected);
         let ping = Arc::new(PingMeter::default());
         let thread_ping = Arc::clone(&ping);
+        let thread_mods = mods.clone();
         let io_thread = thread::Builder::new()
             .name("poz2-net-read".to_string())
-            .spawn(move || read_loop(reader, thread_stop, thread_connected, thread_ping, tx))
+            .spawn(move || read_loop(reader, thread_stop, thread_connected, thread_ping, thread_mods, tx))
             .context("spawn client reader")?;
         let client = Self {
             stop,
@@ -86,6 +108,8 @@ impl NetClient {
             rejoin_token,
             preferred_slot: None,
             client_version,
+            active_mods: mods.active_mods,
+            mod_set_hash: mods.mod_set_hash,
         })?;
         Ok(client)
     }
@@ -216,11 +240,23 @@ impl TickGate {
     }
 }
 
+/// Why this client must leave the match it was just let into: a host from before mod sync
+/// seats everyone, whatever they run.
+fn welcome_conflict(mods: &ModSet, msg: &ServerMsg) -> Option<String> {
+    match msg {
+        ServerMsg::Welcome { lobby, .. } | ServerMsg::RejoinCatchup { lobby, .. } => {
+            mods.conflict_with_host(&lobby.mod_set())
+        }
+        _ => None,
+    }
+}
+
 fn read_loop(
     mut stream: TcpStream,
     stop: Arc<AtomicBool>,
     connected: Arc<AtomicBool>,
     ping: Arc<PingMeter>,
+    mods: ModSet,
     tx: mpsc::Sender<ServerMsg>,
 ) {
     let mut dec = FrameBuf::new();
@@ -235,6 +271,12 @@ fn read_loop(
                     match from_payload(&frame) {
                         Ok(NetMessage::Server(ServerMsg::Pong { seq })) if ping.pong(seq, Instant::now()) => {}
                         Ok(NetMessage::Server(msg)) => {
+                            if let Some(message) = welcome_conflict(&mods, &msg) {
+                                let _ = tx.send(ServerMsg::Error { message });
+                                let _ = stream.shutdown(Shutdown::Both);
+                                stop_reading = true;
+                                break;
+                            }
                             gate.pass(msg, &mut ordered);
                             if ordered.drain(..).any(|msg| tx.send(msg).is_err()) {
                                 stop_reading = true;
@@ -275,7 +317,7 @@ mod tests {
             slots: Vec::new(),
             started: true,
             rules: poz2_sim::MatchRules::default(),
-            host_release: None,
+            host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(),
         }
     }
 

@@ -4,22 +4,80 @@ A native POZ2 mod is a folder with a manifest and a few TOML or JSON files. It c
 squads, weapons and commander abilities, add new squads, and describe a whole new army, with
 no Rust, no `.sga` archive and no game script.
 
-**Where this stands.** The engine side is complete: packs are found, checked, hashed and
-applied to a match's stats. The game client does not load them yet. Choosing mods in the
-menu and comparing them between players in a lobby come with the in-game mod manager, and
-that is also when a custom faction becomes something you can pick and play (see
-[Custom factions](#custom-factions)). Until then you can write and check packs with the
-command in [Check your mod](#check-your-mod).
+You turn mods on in the game's own mod manager, for skirmishes and LAN matches. Three things
+do not work yet:
+
+- **New squads and custom factions cannot be picked in a match.** The engine knows them, but
+  no building trains a new squad and the lobby lists only the five built-in armies (see
+  [Custom factions](#4-custom-factions)). Changes to existing squads, weapons and abilities
+  work everywhere.
+- **Dedicated-server and online sessions are always vanilla.** They cannot compare mods
+  between players yet, so your mods stay out of those matches.
+- **A replay does not record its mods.** Turn on the same mods, in the same order, before you
+  watch a replay of a modded match.
 
 This is separate from the older `mod.json` / `tuning.json` mods and from `.sga` packs, which
 keep working as before.
 
 ---
 
+## Play with mods
+
+### Install and turn on
+
+1. Put the mod's folder into your mods folder ([the table below](#1-make-a-mod)). To try the
+   system without installing anything, use **Fast Frontline**, which comes with the game's
+   source in [`mods/examples/fast-frontline`](../mods/examples/fast-frontline).
+2. Open the lobby and press **Mods**. If the game was already running, press
+   **Rescan folders**.
+3. Press **OFF** next to a pack to turn it on. Mods it depends on are turned on with it.
+4. Start a skirmish. Each match reads the game's stats afresh, so turning a mod off gives you
+   exactly the original game back in the next match.
+
+The choice is kept in `mods_enabled.json`, next to `last_lobby.json` in your config folder
+(`~/.config/poz2/` on Linux, `%APPDATA%\poz2\` on Windows).
+
+### Order
+
+Packs apply from top to bottom, and a later pack builds on what the earlier ones left. Use
+**Up** and **Down** to change the order. A move that would put a mod before one it depends on
+is refused, and turning a mod off also turns off the mods that need it.
+
+A pack with a mistake shows the error in its row and cannot be turned on. It never affects
+the other packs or the game.
+
+### Multiplayer on a LAN
+
+Every player needs the same mods, in the same versions and the same order.
+
+1. The host turns on the mods, then presses Host. Once somebody has joined, the host's mods
+   are fixed.
+2. Everyone else installs the same pack folders and turns them on in the same order. The long
+   code after **Mod set** at the top of the mod manager is the same on every machine when the
+   sets match. Without mods it says `Vanilla`.
+3. Join. The lobby's status line lists the host's mods for everyone.
+
+A player whose set differs is turned away with both lists:
+
+```text
+mod mismatch: the host runs fast-frontline@1.0.0 (set 7ee55b5c) but you run Vanilla (no mods); enable the same mod versions in the same order under Mods, then join again
+```
+
+When both lists look the same and only the set code differs, somebody has edited their copy.
+Copy the folder from the host again. The check does not cover the older `tuning.json` mods;
+agree on those yourselves.
+
+---
+
 ## 1. Make a mod
 
-Copy [`mods/examples/sample-balance-mod`](../mods/examples/sample-balance-mod) into your mods
-folder and change its `id`:
+Two examples are ready to copy. Put one into your mods folder and change its `id`:
+
+- [`mods/examples/fast-frontline`](../mods/examples/fast-frontline): a whole tuning mod to
+  play and take apart. Quicker infantry and medium tanks, harder machine guns, and two new
+  squads made from existing ones.
+- [`mods/examples/sample-balance-mod`](../mods/examples/sample-balance-mod): the smallest use
+  of every feature, with commander abilities and a custom faction.
 
 | System | Mods folder |
 | --- | --- |
@@ -27,7 +85,11 @@ folder and change its `id`:
 | Windows | `%APPDATA%\poz2\mods\` |
 | Anywhere | the folder in `POZ2_MODS_DIR`, when set |
 
-Packs are found directly in that folder and one folder deeper (`mods/my-group/my-mod/`).
+On Linux `~/.config/poz2/mods/` works too, and so does a `mods` folder next to the program or
+in the folder you start it from. When two folders hold a mod with the same `id`, your own mods
+folder wins and the other copy is listed as an error.
+
+Packs are found directly in each folder and one folder deeper (`mods/my-group/my-mod/`).
 
 ```text
 my-mod/
@@ -168,7 +230,10 @@ For engine contributors, the hooks are:
 
 ## 5. Check your mod
 
-From a checkout of this repository:
+The mod manager checks every installed pack against your game and shows the first error in
+the pack's row. After an edit, press **Rescan folders**.
+
+For the full report, from a checkout of this repository:
 
 ```bash
 cargo test -p poz2-sim --lib check_my_mods -- --ignored --nocapture
@@ -198,7 +263,7 @@ A pack with an error is refused as a whole. Nothing is half applied.
 
 Matches run in lockstep, so every player needs the same mods in the same order. Each pack has
 a SHA-256 **content hash** over its manifest and its override files, and `mod_set_hash` turns
-a load order into one hash for a lobby to compare. Moving the folder, reordering the
+a load order into one hash, which the lobby compares when somebody joins. Moving the folder, reordering the
 `overrides` list or saving with Windows line ends does not change the hash. Any change to the
 manifest's values or to an override file's text does, comments in an override file included.
 
@@ -220,4 +285,6 @@ own names and descriptions, use percentages where you can, and run
 | --- | --- |
 | Manifest, content hash, discovery, load order | [`crates/poz2-vfs/src/mod_manifest.rs`](../crates/poz2-vfs/src/mod_manifest.rs) |
 | Overrides and new squads | [`crates/poz2-sim/src/mod_overrides.rs`](../crates/poz2-sim/src/mod_overrides.rs) |
+| Mod manager, saved choice, match launch | [`crates/poz2-render/src/mod_manager.rs`](../crates/poz2-render/src/mod_manager.rs) |
+| Mod check when a player joins (`ModSet`) | [`crates/poz2-net/src/protocol.rs`](../crates/poz2-net/src/protocol.rs) |
 | Custom factions | [`crates/poz2-sim/src/custom_factions.rs`](../crates/poz2-sim/src/custom_factions.rs) |

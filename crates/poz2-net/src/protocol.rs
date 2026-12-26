@@ -67,6 +67,71 @@ pub struct MatchLobbyConfig {
     /// ([`crate::release_sync`]). Older peers send and read none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_release: Option<Box<crate::release_sync::HostReleaseOffer>>,
+    /// The host's native mods in load order, as `id@version`. Empty for a vanilla match, and
+    /// from a host whose build knows no mods.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_mods: Vec<String>,
+    /// [`poz2_vfs::lobby_set_hash`] of those mods: empty for a vanilla match.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mod_set_hash: String,
+}
+
+/// The native mods one peer plays with. Lockstep needs the same set, in the same order, on
+/// every machine.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModSet {
+    /// `id@version`, in load order. For people; the hash decides.
+    pub active_mods: Vec<String>,
+    /// [`poz2_vfs::lobby_set_hash`]: covers ids, versions, content and order. Empty without
+    /// mods.
+    pub mod_set_hash: String,
+}
+
+impl ModSet {
+    pub fn of(mods: &[poz2_vfs::AppliedMod]) -> Self {
+        Self {
+            active_mods: mods.iter().map(poz2_vfs::AppliedMod::label).collect(),
+            mod_set_hash: poz2_vfs::lobby_set_hash(mods),
+        }
+    }
+
+    pub fn is_vanilla(&self) -> bool {
+        self.active_mods.is_empty() && self.mod_set_hash.is_empty()
+    }
+
+    /// `fast-frontline@1.0.0 > other@2.0.0 (set 1a2b3c4d)`, or `Vanilla (no mods)`. The names
+    /// may come from another machine, so they are cut short and stripped to plain text.
+    pub fn describe(&self) -> String {
+        const SHOWN: usize = 6;
+        if self.is_vanilla() {
+            return "Vanilla (no mods)".to_string();
+        }
+        let plain = |text: &str, max: usize| -> String {
+            text.chars().filter(char::is_ascii_graphic).take(max).collect()
+        };
+        let mut names: Vec<String> = self.active_mods.iter().take(SHOWN).map(|name| plain(name, 80)).collect();
+        if self.active_mods.len() > SHOWN {
+            names.push(format!("{} more", self.active_mods.len() - SHOWN));
+        }
+        format!("{} (set {})", names.join(" > "), plain(&self.mod_set_hash, 8))
+    }
+
+    /// Why a player running `self` may not play in a match of `host`'s, or `None`.
+    pub fn conflict_with_host(&self, host: &ModSet) -> Option<String> {
+        if self == host {
+            return None;
+        }
+        let fix = if host.is_vanilla() {
+            "turn your mods off"
+        } else {
+            "enable the same mod versions in the same order"
+        };
+        Some(format!(
+            "mod mismatch: the host runs {} but you run {}; {fix} under Mods, then join again",
+            host.describe(),
+            self.describe()
+        ))
+    }
 }
 
 impl MatchLobbyConfig {
@@ -79,6 +144,19 @@ impl MatchLobbyConfig {
             .filter(|slot| slot.controller != SlotController::Empty)
             .map(|slot| slot.player_id)
             .collect()
+    }
+
+    /// The mods this match is played with.
+    pub fn mod_set(&self) -> ModSet {
+        ModSet {
+            active_mods: self.active_mods.clone(),
+            mod_set_hash: self.mod_set_hash.clone(),
+        }
+    }
+
+    pub fn set_mods(&mut self, mods: ModSet) {
+        self.active_mods = mods.active_mods;
+        self.mod_set_hash = mods.mod_set_hash;
     }
 
     /// Milestone 72: why the connected players may not start a match together (two of them
@@ -124,6 +202,12 @@ pub enum ClientMsg {
         /// clients send none.
         #[serde(default)]
         client_version: String,
+        /// This client's native mods ([`ModSet`]); nothing for vanilla and from builds that
+        /// know no mods.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        active_mods: Vec<String>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        mod_set_hash: String,
     },
     UpdateSlot {
         player_id: u8,
@@ -346,5 +430,198 @@ pub(crate) fn pump(
         }
         Err(err) if is_transient_io(&err) => Ok(Some(Vec::new())),
         Err(err) => Err(err.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
+    use poz2_vfs::{AppliedMod, ModVersion};
+
+    use super::*;
+    use crate::{HostEvent, NetClient, NetHost};
+
+    fn mods(list: &[(&str, u32)]) -> ModSet {
+        let applied: Vec<AppliedMod> = list
+            .iter()
+            .map(|(id, major)| AppliedMod {
+                id: id.to_string(),
+                version: ModVersion { major: *major, minor: 0, patch: 0 },
+                content_hash: format!("content of {id} {major}"),
+            })
+            .collect();
+        ModSet::of(&applied)
+    }
+
+    fn lobby(mods: ModSet) -> MatchLobbyConfig {
+        let slot = |player_id: u8, controller: SlotController| LobbySlot {
+            player_id,
+            team: player_id % 2,
+            faction_code: "soviet".into(),
+            controller,
+            ready: false,
+            ai_level: 10,
+            client_version: String::new(),
+        };
+        let mut lobby = MatchLobbyConfig {
+            match_id: 1,
+            map_path: "2p_test".into(),
+            seed: 1,
+            slots: vec![
+                slot(1, SlotController::Human { name: "Host".into(), connected: true }),
+                slot(2, SlotController::Empty),
+                slot(3, SlotController::Empty),
+            ],
+            started: false,
+            rules: poz2_sim::MatchRules::default(),
+            host_release: None,
+            active_mods: Vec::new(),
+            mod_set_hash: String::new(),
+        };
+        lobby.set_mods(mods);
+        lobby
+    }
+
+    fn join(host: &NetHost, mods: ModSet, token: Option<String>) -> NetClient {
+        let addr = host.local_addr().unwrap().to_string();
+        NetClient::connect_with_mods(&addr, "Bob", token, mods).unwrap()
+    }
+
+    fn first_answer(client: &NetClient) -> ServerMsg {
+        let start = Instant::now();
+        loop {
+            let answer = client
+                .poll_messages()
+                .into_iter()
+                .find(|m| !matches!(m, ServerMsg::Pong { .. }));
+            if let Some(msg) = answer {
+                return msg;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "the host never answered");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn refusal(client: &NetClient) -> String {
+        match first_answer(client) {
+            ServerMsg::Error { message } => message,
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_joiner_with_the_same_mods_sees_the_hosts_list() {
+        let set = mods(&[("fast-frontline", 1), ("big-guns", 2)]);
+        let host = NetHost::bind("127.0.0.1:0", lobby(set.clone())).unwrap();
+        let ServerMsg::Welcome { lobby, .. } = first_answer(&join(&host, set.clone(), None)) else {
+            panic!("expected a welcome");
+        };
+        assert_eq!(lobby.active_mods, ["fast-frontline@1.0.0", "big-guns@2.0.0"]);
+        assert_eq!(lobby.mod_set(), set);
+    }
+
+    #[test]
+    fn other_mods_versions_or_orders_are_refused_and_both_sides_named() {
+        let set = mods(&[("fast-frontline", 1), ("big-guns", 2)]);
+        let host = NetHost::bind("127.0.0.1:0", lobby(set.clone())).unwrap();
+        for (local, named) in [
+            (ModSet::default(), "Vanilla (no mods)"),
+            (mods(&[("fast-frontline", 1), ("big-guns", 3)]), "fast-frontline@1.0.0 > big-guns@3.0.0"),
+            (mods(&[("big-guns", 2), ("fast-frontline", 1)]), "big-guns@2.0.0 > fast-frontline@1.0.0"),
+        ] {
+            let message = refusal(&join(&host, local.clone(), None));
+            assert!(message.contains("the host runs fast-frontline@1.0.0 > big-guns@2.0.0 (set "), "{message}");
+            assert!(message.contains(&set.mod_set_hash[..8]), "{message}");
+            assert!(message.contains(&format!("you run {named}")), "{message}");
+            assert!(message.contains(local.mod_set_hash.get(..8).unwrap_or("")), "{message}");
+        }
+        assert_eq!(host.lobby().slots[1].controller, SlotController::Empty, "nobody was seated");
+
+        let vanilla = NetHost::bind("127.0.0.1:0", lobby(ModSet::default())).unwrap();
+        let message = refusal(&join(&vanilla, set, None));
+        assert!(message.contains("the host runs Vanilla (no mods)"), "{message}");
+        assert!(message.contains("turn your mods off"), "{message}");
+    }
+
+    #[test]
+    fn a_rejoin_needs_the_mods_of_the_match_too() {
+        let set = mods(&[("fast-frontline", 1)]);
+        let host = NetHost::bind("127.0.0.1:0", lobby(set.clone())).unwrap();
+        let client = join(&host, set.clone(), None);
+        let ServerMsg::Welcome { rejoin_token, .. } = first_answer(&client) else {
+            panic!("expected a welcome");
+        };
+        host.start_match().unwrap();
+        drop(client);
+        let message = refusal(&join(&host, ModSet::default(), Some(rejoin_token.clone())));
+        assert!(message.starts_with("mod mismatch"), "{message}");
+        let back = join(&host, set, Some(rejoin_token));
+        assert!(matches!(first_answer(&back), ServerMsg::RejoinCatchup { .. }));
+    }
+
+    #[test]
+    fn the_host_changes_mods_only_while_nobody_has_joined() {
+        let host = NetHost::bind("127.0.0.1:0", lobby(ModSet::default())).unwrap();
+        let set = mods(&[("fast-frontline", 1)]);
+        host.set_mods(set.clone()).unwrap();
+        assert!(host.poll_events().contains(&HostEvent::LobbyUpdated));
+        assert_eq!(host.lobby().mod_set(), set);
+        let client = join(&host, set.clone(), None);
+        assert!(matches!(first_answer(&client), ServerMsg::Welcome { .. }));
+        assert!(host.set_mods(ModSet::default()).unwrap_err().contains("have joined"));
+        assert_eq!(host.lobby().mod_set(), set);
+        host.set_mods(set).unwrap();
+    }
+
+    /// A vanilla peer puts nothing new on the wire, and reads messages without the fields.
+    #[test]
+    fn vanilla_messages_are_the_ones_older_builds_speak() {
+        let vanilla = serde_json::to_value(lobby(ModSet::default())).unwrap();
+        assert!(vanilla.get("active_mods").is_none() && vanilla.get("mod_set_hash").is_none());
+        let back: MatchLobbyConfig = serde_json::from_value(vanilla).unwrap();
+        assert!(back.mod_set().is_vanilla());
+
+        let old = r#"{"Hello":{"player_name":"Old","client_version":"0.88.0+abc"}}"#;
+        let ClientMsg::Hello { active_mods, mod_set_hash, .. } = serde_json::from_str(old).unwrap() else {
+            panic!("expected a hello");
+        };
+        assert!(ModSet { active_mods, mod_set_hash }.is_vanilla());
+        let host = NetHost::bind("127.0.0.1:0", lobby(ModSet::default())).unwrap();
+        assert!(matches!(first_answer(&join(&host, ModSet::default(), None)), ServerMsg::Welcome { .. }));
+    }
+
+    /// A host from before mod sync welcomes everyone; the modded client leaves by itself.
+    #[test]
+    fn a_modded_client_leaves_a_host_that_cannot_compare_mods() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let old_host = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let welcome = NetMessage::Server(ServerMsg::Welcome {
+                assigned_player_id: 2,
+                rejoin_token: "t".into(),
+                lobby: lobby(ModSet::default()),
+            });
+            write_frame(&mut sock, &to_payload(&welcome).unwrap()).unwrap();
+            // Returns once the client has hung up.
+            let _ = io::copy(&mut sock, &mut io::sink());
+        });
+        let client = NetClient::connect_with_mods(&addr, "Bob", None, mods(&[("fast-frontline", 1)])).unwrap();
+        let message = refusal(&client);
+        assert!(message.contains("the host runs Vanilla") && message.contains("fast-frontline@1.0.0"), "{message}");
+        old_host.join().unwrap();
+    }
+
+    #[test]
+    fn names_from_another_machine_are_cut_to_plain_text() {
+        let set = ModSet {
+            active_mods: (0..9).map(|i| format!("m{i}\n\u{202e}{}", "x".repeat(500))).collect(),
+            mod_set_hash: "ab".repeat(400),
+        };
+        let text = set.describe();
+        assert!(text.is_ascii() && !text.contains('\n') && text.len() < 600, "{text}");
+        assert!(text.contains("3 more (set abababab)"), "{text}");
     }
 }

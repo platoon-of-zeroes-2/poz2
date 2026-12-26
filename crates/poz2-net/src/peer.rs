@@ -14,6 +14,12 @@
 //! asks the game for its world, and [`GamePeer::promote_to_host`] starts a [`GameServer`] on
 //! the listener reserved at join time, seeded with that world, then rejoins it over loopback.
 //! Every surviving peer computes the same order, so they converge on the same host.
+//!
+//! # Snapshots
+//!
+//! A world on a large 4v4 map is bigger than a frame may be. Peers pack the snapshots they send
+//! ([`GamePeer::pack_snapshot`]) and unpack the ones they get, so the game sees plain ones and
+//! the host only relays bytes.
 
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -171,7 +177,12 @@ impl Link {
                                 match from_payload(&frame) {
                                     Ok(NetMessage::Session(NetMsg::Pong { seq }))
                                         if thread_ping.pong(seq, Instant::now()) => {}
-                                    Ok(NetMessage::Session(msg)) => {
+                                    Ok(NetMessage::Session(mut msg)) => {
+                                        if let NetMsg::ResyncSnapshot { snapshot_bytes, .. } = &mut msg
+                                            && let Some(plain) = pack::unpack(snapshot_bytes)
+                                        {
+                                            *snapshot_bytes = plain;
+                                        }
                                         if tx.send(msg).is_err() {
                                             break 'read;
                                         }
@@ -257,6 +268,8 @@ pub struct GamePeer {
     listener: Option<TcpListener>,
     advertise: Option<String>,
     failover: Option<Failover>,
+    /// The host being dialed is not the one `history` came from.
+    new_host: bool,
     closed: bool,
     queued: Vec<PeerEvent>,
     hosted: Option<GameServer>,
@@ -293,6 +306,7 @@ impl GamePeer {
             listener,
             advertise,
             failover: None,
+            new_host: false,
             closed: false,
             queued: Vec::new(),
             hosted: None,
@@ -398,8 +412,18 @@ impl GamePeer {
         let _ = self.send(NetMsg::SnapshotOffer {
             tick,
             state_hash,
-            snapshot_bytes,
+            snapshot_bytes: Self::pack_snapshot(&snapshot_bytes),
         });
+    }
+
+    /// A world snapshot as it crosses the wire: about a quarter of its size.
+    pub fn pack_snapshot(plain: &[u8]) -> Vec<u8> {
+        pack::pack(plain)
+    }
+
+    /// Undo [`Self::pack_snapshot`]. `None` when `bytes` are not packed, or damaged.
+    pub fn unpack_snapshot(bytes: &[u8]) -> Option<Vec<u8>> {
+        pack::unpack(bytes)
     }
 
     /// After loading a [`NetMsg::ResyncSnapshot`] and its catch-up: the world is at `tick`
@@ -453,6 +477,8 @@ impl GamePeer {
             .context("no failover listener reserved")?;
         let mut session = self.cfg.failover_template.clone();
         session.host_player = self.player_id;
+        // Ticks this world never played are not part of the match that goes on here.
+        self.history.retain(|bundle| bundle.tick <= tick);
         let elo = match &session.data_dir {
             Some(dir) => PrivateEloStore::load_in(dir)?,
             None => PrivateEloStore::in_memory(),
@@ -462,13 +488,8 @@ impl GamePeer {
             seat_digests: self.digests.clone(),
             tick,
             state_hash,
-            snapshot_bytes,
-            history: self
-                .history
-                .iter()
-                .filter(|bundle| bundle.tick <= tick)
-                .cloned()
-                .collect(),
+            snapshot_bytes: Self::pack_snapshot(&snapshot_bytes),
+            history: self.history.clone(),
         };
         let server = GameServer::from_listener(listener, session, elo, Some(seed))?;
         let addr = server.local_addr();
@@ -479,6 +500,7 @@ impl GamePeer {
         self.link = Some(Link::open(&dial, Duration::from_secs(2))?);
         self.host_addr = dial;
         self.failover = None;
+        self.new_host = false;
         self.hello()?;
         self.queued.push(PeerEvent::Promoted { addr });
         Ok(addr)
@@ -549,6 +571,7 @@ impl GamePeer {
     }
 
     fn hello(&mut self) -> anyhow::Result<()> {
+        let last_tick = self.history.last().map_or(0, |bundle| bundle.tick);
         let msg = NetMsg::Hello {
             name: self.cfg.name.clone(),
             reconnect_token: self.token,
@@ -559,7 +582,10 @@ impl GamePeer {
             },
             // Before the first Welcome this is the caller's own resume point.
             resume: if self.in_match() || self.lobby.is_none() {
-                self.last_applied
+                // The game reports a hash only every few ticks, so its world may be past the
+                // resume point. The old host sealed those ticks and knows them; a new host may
+                // never have seen them, and would leave this world on a line of its own.
+                self.last_applied.filter(|point| !self.new_host || last_tick <= point.tick)
             } else {
                 None
             },
@@ -611,6 +637,7 @@ impl GamePeer {
                 }
                 self.lobby = Some(lobby.clone());
                 self.failover = None;
+                self.new_host = false;
             }
             NetMsg::Lobby(lobby) => self.lobby = Some(lobby.clone()),
             NetMsg::MatchStart { lobby } => {
@@ -628,7 +655,10 @@ impl GamePeer {
                 self.digests.clone_from(seat_digests);
             }
             NetMsg::Tick(bundle) => self.remember(bundle),
-            NetMsg::ResyncSnapshot { catch_up, .. } => {
+            NetMsg::ResyncSnapshot { tick, catch_up, .. } => {
+                // What the host sends from here on is the match. A tick remembered beyond it may
+                // be one that only the last host sealed.
+                self.history.retain(|bundle| bundle.tick <= *tick);
                 for bundle in catch_up {
                     self.remember(bundle);
                 }
@@ -723,6 +753,7 @@ impl GamePeer {
                 });
                 return;
             };
+            self.new_host = !matches!(target, Target::OldHost(_));
             let (addr, budget, welcome_budget) = match target {
                 Target::Me => {
                     fo.phase = FoPhase::AwaitPromotion;
@@ -774,9 +805,162 @@ impl GamePeer {
     }
 }
 
+/// The packing of a snapshot: a header and one LZ77 block in the LZ4 block layout. It takes a
+/// few hundredths of a second for the largest map, on the game's own thread. What it unpacks
+/// is checked by the snapshot's own checksum, not here.
+mod pack {
+    const MAGIC: &[u8; 8] = b"P2SNPLZ1";
+    const HEADER: usize = MAGIC.len() + 8;
+    const MIN_MATCH: usize = 4;
+    /// Matches may not reach into the last bytes, so that the search can read whole words.
+    const TAIL: usize = 12;
+    const WINDOW: usize = u16::MAX as usize;
+    const HASH_BITS: u32 = 16;
+    /// The largest world a header may claim.
+    const MAX_PLAIN: u64 = 256 * 1024 * 1024;
+
+    fn word(bytes: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+    }
+
+    /// The rest of a length whose first 15 are in the token.
+    fn push_len(out: &mut Vec<u8>, len: usize) {
+        if len >= 15 {
+            let rest = len - 15;
+            out.resize(out.len() + rest / 255, 255);
+            out.push((rest % 255) as u8);
+        }
+    }
+
+    /// `literals`, then a match of `len` bytes from `back` bytes ago (none at the end).
+    fn push_run(out: &mut Vec<u8>, literals: &[u8], matched: Option<(usize, usize)>) {
+        let extra = matched.map_or(0, |(_, len)| len - MIN_MATCH);
+        out.push(((literals.len().min(15) << 4) | extra.min(15)) as u8);
+        push_len(out, literals.len());
+        out.extend_from_slice(literals);
+        if let Some((back, _)) = matched {
+            out.extend_from_slice(&(back as u16).to_le_bytes());
+            push_len(out, extra);
+        }
+    }
+
+    pub fn pack(plain: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(HEADER + plain.len() / 3);
+        out.extend_from_slice(MAGIC);
+        out.extend_from_slice(&(plain.len() as u64).to_le_bytes());
+        // Where each hashed word was last seen, plus one.
+        let mut seen = vec![0u32; 1 << HASH_BITS];
+        let end = plain.len().saturating_sub(TAIL);
+        let (mut at, mut from, mut misses) = (0, 0, 0usize);
+        while at < end {
+            let here = word(plain, at);
+            let slot = (here.wrapping_mul(0x9E37_79B1) >> (32 - HASH_BITS)) as usize;
+            let before = seen[slot] as usize;
+            seen[slot] = at as u32 + 1;
+            if before == 0 || at + 1 - before > WINDOW || word(plain, before - 1) != here {
+                // Bytes that never repeat are walked over faster and faster.
+                misses += 1;
+                at += 1 + (misses >> 6);
+                continue;
+            }
+            let start = before - 1;
+            let len = MIN_MATCH
+                + plain[..end]
+                    .iter()
+                    .skip(at + MIN_MATCH)
+                    .zip(&plain[start + MIN_MATCH..])
+                    .take_while(|(a, b)| a == b)
+                    .count();
+            push_run(&mut out, &plain[from..at], Some((at - start, len)));
+            at += len;
+            (from, misses) = (at, 0);
+        }
+        push_run(&mut out, &plain[from..], None);
+        out
+    }
+
+    fn read_len(bytes: &mut std::slice::Iter<'_, u8>, first: u8) -> Option<usize> {
+        let mut len = usize::from(first);
+        if first == 15 {
+            loop {
+                let more = *bytes.next()?;
+                len += usize::from(more);
+                if more != 255 {
+                    break;
+                }
+            }
+        }
+        Some(len)
+    }
+
+    pub fn unpack(bytes: &[u8]) -> Option<Vec<u8>> {
+        let body = bytes.strip_prefix(MAGIC)?;
+        let (size, body) = body.split_first_chunk::<8>()?;
+        let size = u64::from_le_bytes(*size);
+        // No byte of a block stands for more than 255, whatever the header says.
+        if size > MAX_PLAIN || size > body.len() as u64 * 255 {
+            return None;
+        }
+        let size = size as usize;
+        let mut out = Vec::with_capacity(size);
+        let mut bytes = body.iter();
+        while let Some(&token) = bytes.next() {
+            let literals = read_len(&mut bytes, token >> 4)?;
+            let rest = bytes.as_slice();
+            out.extend_from_slice(rest.get(..literals)?);
+            bytes = rest[literals..].iter();
+            if bytes.as_slice().is_empty() {
+                break;
+            }
+            let back = usize::from(u16::from_le_bytes([*bytes.next()?, *bytes.next()?]));
+            let len = read_len(&mut bytes, token & 15)? + MIN_MATCH;
+            let start = out.len().checked_sub(back).filter(|_| back > 0)?;
+            if out.len() + len > size {
+                return None;
+            }
+            // A match may run into the bytes it is writing.
+            let mut left = len;
+            while left > 0 {
+                let part = left.min(out.len() - start);
+                out.extend_from_within(start..start + part);
+                left -= part;
+            }
+        }
+        (out.len() == size).then_some(out)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshots_unpack_to_what_was_packed_and_damage_is_refused() {
+        let noise = |n: u32| (0..n).map(|i| (i.wrapping_mul(0x9E37_79B1) >> 13) as u8).collect::<Vec<u8>>();
+        let rows = noise(700).repeat(300);
+        let mixed = [noise(5_000), vec![0; 100_000], rows.clone(), noise(33)].concat();
+        for plain in [Vec::new(), vec![7], noise(12), noise(13), vec![0; 300], noise(200_000), rows, mixed.clone()] {
+            let packed = GamePeer::pack_snapshot(&plain);
+            assert_eq!(GamePeer::unpack_snapshot(&packed).as_ref(), Some(&plain), "{} bytes", plain.len());
+        }
+        // A repeat that ends anywhere near the end.
+        for len in 0..200 {
+            for period in [1, 3, 5, 17] {
+                let odd = |i: usize| if i < len / 2 { 0 } else { (i / 40) as u8 };
+                let plain: Vec<u8> = (0..len).map(|i| (i % period) as u8 ^ odd(i)).collect();
+                assert_eq!(GamePeer::unpack_snapshot(&GamePeer::pack_snapshot(&plain)), Some(plain));
+            }
+        }
+        let packed = GamePeer::pack_snapshot(&mixed);
+        assert!(packed.len() < mixed.len() / 10, "{} of {}", packed.len(), mixed.len());
+        assert_eq!(GamePeer::unpack_snapshot(&mixed), None, "plain bytes are left alone");
+        assert_eq!(GamePeer::unpack_snapshot(&packed[..packed.len() - 40]), None);
+        for at in 0..packed.len() {
+            let mut bad = packed.clone();
+            bad[at] ^= 0x5A;
+            let _ = GamePeer::unpack_snapshot(&bad); // whatever it says, it returns
+        }
+    }
 
     /// BUG-016: `GamePeer::host` with a data directory rates from its `elo.json`.
     #[test]

@@ -672,7 +672,7 @@ fn lan_lobby(seats: u8) -> MatchLobbyConfig {
             .collect(),
         started: false,
         rules: poz2_sim::MatchRules::default(),
-        host_release: None,
+        host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(),
     }
 }
 
@@ -706,18 +706,26 @@ fn a_lan_host_shows_each_client_only_its_own_teams_starts_until_the_match() {
     };
     host.set_rules(rules);
     // A joiner's change makes the host send the lobby once more.
-    clients[0].0.send(ClientMsg::UpdateSlot { player_id: 1, faction_code: Some("aef".into()), team: None, ready: None }).unwrap();
+    clients[0].0.send(ClientMsg::UpdateSlot { player_id: 1, faction_code: Some("aef".into()), team: None, ready: Some(true) }).unwrap();
     for (index, (client, buf)) in clients.iter_mut().enumerate() {
         let team = index % 2;
         let own: Vec<_> = all.iter().copied().filter(|(sim, _)| usize::from(*sim) % 2 == team).collect();
         let msg = wait_msg(client, buf, |m| {
-            matches!(m, ServerMsg::LobbyUpdated { lobby } if lobby.rules.is_team_pick() && lobby.slots[0].faction_code == "aef")
+            matches!(m, ServerMsg::LobbyUpdated { lobby } if lobby.rules.is_team_pick() && lobby.slots[0].ready)
         });
         let ServerMsg::LobbyUpdated { lobby } = msg else { unreachable!() };
         assert_eq!(lobby.rules.team_start_assignments, own, "client {index}");
+        if team == 0 {
+            assert_eq!(lobby.slots[0].faction_code, "aef", "teammate sees own team's faction");
+        } else {
+            assert_eq!(lobby.slots[0].faction_code, "", "enemy human faction stays scrubbed on the wire");
+        }
         for msg in buf.iter() {
             if let ServerMsg::LobbyUpdated { lobby } = msg {
                 assert!(lobby.rules.team_start_assignments.iter().all(|entry| own.contains(entry)));
+                if team != 0 {
+                    assert!(lobby.slots[0].faction_code.is_empty());
+                }
             }
         }
     }
@@ -726,6 +734,7 @@ fn a_lan_host_shows_each_client_only_its_own_teams_starts_until_the_match() {
         let msg = wait_msg(client, buf, |m| matches!(m, ServerMsg::MatchStarted { .. }));
         let ServerMsg::MatchStarted { lobby } = msg else { unreachable!() };
         assert_eq!(lobby.rules.team_start_assignments, all, "every world needs all of them");
+        assert_eq!(lobby.slots[0].faction_code, "aef", "match start reveals every seat's faction");
     }
 }
 
@@ -1081,6 +1090,8 @@ fn a_lan_host_survives_garbage_and_a_client_that_never_reads() {
         rejoin_token: None,
         preferred_slot: None,
         client_version: poz2_version::wire_version(),
+        active_mods: Vec::new(),
+        mod_set_hash: String::new(),
     });
     stuck.write_all(&frame(&serde_json::to_vec(&hello).unwrap())).unwrap();
     wait_msg(&good, &mut buf, |m| matches!(m, ServerMsg::PlayerStatus { player_id: 2, .. }));

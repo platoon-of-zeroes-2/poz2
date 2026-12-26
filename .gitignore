@@ -18,10 +18,12 @@ Cargo.lock
 /extracted/
 /assets-local/
 /dumps/
+/outputs/
 .env
 .env.*
 *.ppm
 *.png
+*.mp4
 
 # Friend bundles built by scripts/package-friends.sh (Milestone 54)
 /dist/

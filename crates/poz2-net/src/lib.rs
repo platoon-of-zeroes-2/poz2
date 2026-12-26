@@ -52,7 +52,7 @@ pub use elo::{ELO_K, ELO_START, EloChange, EloEntry, PrivateEloStore, default_da
 pub use host::{HostEvent, NetHost};
 pub use peer::{GamePeer, PeerConfig, PeerEvent};
 pub use protocol::{
-    ClientMsg, LobbySlot, MAX_FRAME_BYTES, MAX_PLAYER_TICK_BYTES, MatchLobbyConfig, NetMessage, ServerMsg,
+    ClientMsg, LobbySlot, MAX_FRAME_BYTES, MAX_PLAYER_TICK_BYTES, MatchLobbyConfig, ModSet, NetMessage, ServerMsg,
     SlotController, TickBundle, default_ai_level,
 };
 #[cfg(feature = "p2p")]
@@ -109,7 +109,7 @@ mod tests {
             ],
             started: false,
             rules: poz2_sim::MatchRules::default(),
-            host_release: None,
+            host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(),
         }
     }
 

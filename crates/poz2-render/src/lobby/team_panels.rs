@@ -17,7 +17,8 @@ use bevy::render::render_asset::RenderAssetUsages;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::ui::widget::NodeImageMode;
 
-use super::team_sides::{TeamSide, team_side};
+use super::hidden_armies::shown_team_side;
+use super::team_sides::TeamSide;
 use super::{LobbyRosterColumn, LobbyState};
 
 /// Side of the grain tile, pixels (drawn 1:1).
@@ -180,7 +181,7 @@ pub fn sync_team_panel_look(
     }
     let tile = tile.get_or_insert_with(|| images.add(team_panel_tile_image())).clone();
     for (entity, column, mut bg, image, _) in &mut columns {
-        let side = team_side(&lobby.lobby, column.0);
+        let side = shown_team_side(&lobby, column.0);
         bg.set_if_neq(BackgroundColor(team_panel_base(side)));
         let tint = team_panel_tint(side);
         match image {

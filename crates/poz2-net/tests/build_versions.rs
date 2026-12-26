@@ -171,7 +171,7 @@ fn lan_lobby(host_name: &str) -> MatchLobbyConfig {
         ],
         started: false,
         rules: poz2_sim::MatchRules::default(),
-        host_release: None,
+        host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(),
     }
 }
 

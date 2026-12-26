@@ -22,6 +22,7 @@ use crate::draft::{DraftAction, DraftMode, DraftPlayer, DraftState, TeamSize, sp
 use crate::elo::{EloChange, PrivateEloStore};
 use crate::protocol::{MAX_FRAME_BYTES, MAX_PLAYER_TICK_BYTES, TickBundle, json_len, wire_size};
 use crate::session_proto::{
+    HIDDEN_FACTION,
     NetMsg, PauseVoteTally, ResumePoint, ResyncBase, ResyncReason, SeatStatus, SessionLobby,
     SessionPhase, SessionSeat, TELESTRATOR_MAX_POINTS, token_digest,
 };
@@ -97,7 +98,7 @@ impl Default for SessionConfig {
             hash_interval: 8,
             tick_hz: SIM_TICK_HZ,
             max_spectators: 8,
-            snapshot_timeout_ms: 2_000,
+            snapshot_timeout_ms: 5_000,
             host_player: None,
             data_dir: None,
             save_replays: false,
@@ -239,6 +240,8 @@ struct ResyncJob {
     state: JobState,
     attempts: u32,
     tried: Vec<ConnId>,
+    /// Providers given up on whose snapshot may still be on its way. The first one in serves.
+    late: Vec<ConnId>,
     /// The cached snapshot already failed this target.
     skip_cached: bool,
 }
@@ -586,6 +589,36 @@ impl SessionCore {
         }
     }
 
+    /// The lobby as `conn` may see it: a player gets the enemy team's loadouts only once
+    /// the match has started ([`SessionLobby::viewed_from_team`]); spectators see all.
+    fn lobby_for(&self, conn: ConnId) -> SessionLobby {
+        let lobby = self.lobby();
+        match self.conns.get(&conn) {
+            // A player without a seat belongs to neither team and is shown neither.
+            Some(Role::Player(pid)) => {
+                let team = lobby.seat(*pid).map_or(u8::MAX, |seat| seat.team);
+                lobby.viewed_from_team(team)
+            }
+            _ => lobby,
+        }
+    }
+
+    /// Send everyone a frame built round the lobby as that connection may see it. Views
+    /// that are the same share one frame.
+    fn send_lobby_views(&mut self, frame: impl Fn(SessionLobby) -> NetMsg) {
+        let mut views: Vec<(SessionLobby, Vec<ConnId>)> = Vec::new();
+        for conn in self.all_conns() {
+            let view = self.lobby_for(conn);
+            match views.iter_mut().find(|(seen, _)| *seen == view) {
+                Some((_, to)) => to.push(conn),
+                None => views.push((view, vec![conn])),
+            }
+        }
+        for (view, to) in views {
+            self.send(to, frame(view));
+        }
+    }
+
     /// The match rules the next (or running) match uses.
     pub fn rules(&self) -> &poz2_sim::MatchRules {
         &self.rules
@@ -814,6 +847,7 @@ impl SessionCore {
                     "snapshot provider conn {provider} timed out"
                 )));
                 self.jobs[i].tried.push(provider);
+                self.jobs[i].late.push(provider);
             }
             self.route_job(i);
         }
@@ -1011,6 +1045,7 @@ impl SessionCore {
                             state: JobState::Sent { provider: None, cached: false },
                             attempts: 0,
                             tried: Vec::new(),
+                            late: Vec::new(),
                             skip_cached: false,
                         });
                     }
@@ -1111,7 +1146,7 @@ impl SessionCore {
                 session_id: self.session_id,
                 player_id: Some(pid),
                 reconnect_token: token,
-                lobby: self.lobby(),
+                lobby: self.lobby_for(conn),
             },
         );
     }
@@ -1157,6 +1192,10 @@ impl SessionCore {
             } => {
                 if self.phase == SessionPhase::InMatch {
                     self.error(conn, "loadouts are locked once the match starts");
+                    return;
+                }
+                if faction_code.as_deref().is_some_and(|f| clean_label(f, 32) == HIDDEN_FACTION) {
+                    self.error(conn, "that is not an army");
                     return;
                 }
                 let automatch = self.cfg.automatch.is_some();
@@ -1461,6 +1500,9 @@ impl SessionCore {
                     left.push(seat.view.team);
                     seat.view.team = team;
                     seat.view.faction_code = default_faction(team).to_string();
+                    // The old army's picks mean nothing to the new one.
+                    seat.view.commanders.clear();
+                    seat.view.bulletins.clear();
                     self.start_picks.remove(&pid);
                 }
             }
@@ -1762,14 +1804,7 @@ impl SessionCore {
             self.seats[index].view.ai_takeover = false;
         }
         self.recompute_positions();
-        let all = self.all_conns();
-        self.send(
-            all,
-            NetMsg::Rematch {
-                swap_sides,
-                lobby: self.lobby(),
-            },
-        );
+        self.send_lobby_views(|lobby| NetMsg::Rematch { swap_sides, lobby });
         self.events.push(ServerEvent::Rematch { swap_sides });
     }
 
@@ -1943,6 +1978,7 @@ impl SessionCore {
             state: JobState::Sent { provider: None, cached: false },
             attempts: 0,
             tried: Vec::new(),
+            late: Vec::new(),
             skip_cached: false,
         });
         let index = self.jobs.len() - 1;
@@ -2036,7 +2072,10 @@ impl SessionCore {
         bytes: Vec<u8>,
     ) {
         let waiting: Vec<usize> = (0..self.jobs.len())
-            .filter(|&i| matches!(self.jobs[i].state, JobState::Waiting { provider, .. } if provider == conn))
+            .filter(|&i| {
+                matches!(self.jobs[i].state, JobState::Waiting { provider, .. }
+                    if provider == conn || self.jobs[i].late.contains(&conn))
+            })
             .collect();
         if waiting.is_empty() {
             return;
@@ -2050,6 +2089,7 @@ impl SessionCore {
             let expected = self.hash_log.get(&tick).copied();
             for &i in &waiting {
                 self.jobs[i].tried.push(conn);
+                self.jobs[i].late.retain(|late| *late != conn);
             }
             for &i in &waiting {
                 self.route_job(i);
@@ -2294,8 +2334,7 @@ impl SessionCore {
     }
 
     fn broadcast_lobby(&mut self) {
-        let all = self.all_conns();
-        self.send(all, NetMsg::Lobby(self.lobby()));
+        self.send_lobby_views(NetMsg::Lobby);
     }
 
     fn broadcast_seat(&mut self, index: usize) {
@@ -2452,6 +2491,151 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    fn set_loadout(core: &mut SessionCore, conn: ConnId, faction: &str, tag: &str) {
+        core.on_message(
+            conn,
+            NetMsg::SetLoadout {
+                faction_code: Some(faction.into()),
+                commanders: Some((1..=3).map(|n| format!("{tag}-commander-{n}")).collect()),
+                bulletins: Some((1..=3).map(|n| format!("{tag}-bulletin-{n}")).collect()),
+            },
+            1,
+        );
+    }
+
+    /// Every lobby a frame carries, whatever the frame.
+    fn lobbies_in(msgs: &[NetMsg]) -> Vec<SessionLobby> {
+        msgs.iter()
+            .filter_map(|m| match m {
+                NetMsg::Lobby(lobby)
+                | NetMsg::Welcome { lobby, .. }
+                | NetMsg::MatchStart { lobby }
+                | NetMsg::Rematch { lobby, .. } => Some(lobby.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Conns 1 and 3 play team 0, conns 2 and 4 team 1. Returns each conn's seat id.
+    fn seated_2v2(core: &mut SessionCore) -> Vec<PlayerId> {
+        let ids: Vec<PlayerId> =
+            (1..=4).map(|conn| join_on_build(core, conn, &format!("p{conn}"), "")).collect();
+        for (i, pid) in ids.iter().enumerate() {
+            assert_eq!(usize::from(core.lobby().seat(*pid).unwrap().team), i % 2);
+        }
+        ids
+    }
+
+    #[test]
+    fn enemy_loadouts_never_reach_the_wire_before_the_match_starts() {
+        let mut core = SessionCore::new(cfg(), PrivateEloStore::in_memory());
+        let ids = seated_2v2(&mut core);
+        core.drain_outbound();
+        set_loadout(&mut core, 1, "british", "ally");
+        set_loadout(&mut core, 2, "west_german", "axis");
+        let out = core.drain_outbound();
+        for (conn, enemy_tag, enemy_army) in
+            [(1, "axis", "west_german"), (3, "axis", "west_german"), (2, "ally", "british"), (4, "ally", "british")]
+        {
+            let got = sent_to(&out, conn);
+            assert_eq!(lobbies_in(&got).len(), 2, "conn {conn}: one lobby per loadout change");
+            // The bytes themselves: nothing a packet sniffer could read.
+            let wire = serde_json::to_string(&got).unwrap();
+            assert!(!wire.contains(enemy_tag), "conn {conn} was sent {enemy_tag} picks: {wire}");
+            assert!(!wire.contains(enemy_army), "conn {conn} was sent the enemy army: {wire}");
+        }
+        // Teammates see each other's whole loadout; the enemy seats say they are withheld.
+        let seen = lobbies_in(&sent_to(&out, 3)).pop().unwrap();
+        let mate = seen.seat(ids[0]).unwrap();
+        assert_eq!(mate.faction_code, "british");
+        assert_eq!((mate.commanders.len(), mate.bulletins.len()), (3, 3));
+        assert!(!mate.loadout_hidden());
+        for enemy in seen.seats.iter().filter(|s| s.team == 1) {
+            assert!(enemy.loadout_hidden() && enemy.commanders.is_empty() && enemy.bulletins.is_empty());
+        }
+        assert_eq!(seen.seat(ids[1]).unwrap().name, "p2", "names stay public");
+        // The server itself keeps the truth.
+        assert_eq!(core.lobby().seat(ids[1]).unwrap().faction_code, "west_german");
+    }
+
+    #[test]
+    fn a_late_joiner_and_a_drafting_lobby_are_scrubbed_and_a_spectator_sees_all() {
+        let mut core = SessionCore::new(cfg(), PrivateEloStore::in_memory());
+        join_on_build(&mut core, 1, "p1", "");
+        set_loadout(&mut core, 1, "british", "ally");
+        core.drain_outbound();
+        let hello = |spectator| NetMsg::Hello {
+            name: "late".into(),
+            reconnect_token: None,
+            failover_addr: None,
+            resume: None,
+            spectator,
+            client_version: String::new(),
+        };
+        core.on_connect(2, 0);
+        core.on_message(2, hello(false), 1);
+        core.on_connect(9, 0);
+        core.on_message(9, hello(true), 1);
+        let out = core.drain_outbound();
+        let late = serde_json::to_string(&sent_to(&out, 2)).unwrap();
+        assert!(late.contains("Welcome") && !late.contains("ally-") && !late.contains("british"), "{late}");
+        let watcher = serde_json::to_string(&sent_to(&out, 9)).unwrap();
+        assert!(watcher.contains("ally-commander-1") && watcher.contains("ally-bulletin-3"));
+
+        // Loadouts may still change during the draft, so they stay hidden there too.
+        join_on_build(&mut core, 3, "p3", "");
+        join_on_build(&mut core, 4, "p4", "");
+        let host = core.lobby().lobby_host.map(ConnId::from).expect("host");
+        core.on_message(host, NetMsg::StartDraft { mode: DraftMode::RollUntilReady }, 2);
+        assert_eq!(core.phase(), SessionPhase::Drafting);
+        core.drain_outbound();
+        set_loadout(&mut core, 1, "aef", "ally");
+        let my_team = core.lobby().seat(1).unwrap().team;
+        let out = core.drain_outbound();
+        for conn in 1..=4 {
+            let team = core.lobby().seat(conn as PlayerId).unwrap().team;
+            let wire = serde_json::to_string(&sent_to(&out, conn)).unwrap();
+            assert_eq!(wire.contains("ally-commander-1"), team == my_team, "conn {conn}: {wire}");
+        }
+    }
+
+    #[test]
+    fn the_match_start_reveals_every_loadout_and_a_rematch_hides_them_again() {
+        let mut core = SessionCore::new(cfg(), PrivateEloStore::in_memory());
+        let ids = seated_2v2(&mut core);
+        set_loadout(&mut core, 1, "british", "ally");
+        set_loadout(&mut core, 2, "west_german", "axis");
+        core.drain_outbound();
+        let host = core.lobby().lobby_host.map(ConnId::from).expect("host");
+        core.on_message(host, NetMsg::ForceStart, 2);
+        assert_eq!(core.phase(), SessionPhase::InMatch);
+        let out = core.drain_outbound();
+        for conn in 1..=4 {
+            let lobby = lobbies_in(&sent_to(&out, conn)).pop().expect("match start");
+            assert_eq!(lobby.phase, SessionPhase::InMatch);
+            let (ally, axis) = (lobby.seat(ids[0]).unwrap(), lobby.seat(ids[1]).unwrap());
+            assert_eq!((ally.faction_code.as_str(), axis.faction_code.as_str()), ("british", "west_german"));
+            assert_eq!(ally.commanders[2], "ally-commander-3");
+            assert_eq!(axis.bulletins[0], "axis-bulletin-1");
+            assert!(lobby.seats.iter().all(|s| !s.loadout_hidden()));
+        }
+        core.rematch(false);
+        let out = core.drain_outbound();
+        let wire = serde_json::to_string(&sent_to(&out, 1)).unwrap();
+        assert!(wire.contains("ally-commander-1") && !wire.contains("axis-"), "{wire}");
+    }
+
+    #[test]
+    fn no_client_may_claim_the_hidden_army() {
+        let mut core = SessionCore::new(cfg(), PrivateEloStore::in_memory());
+        let pid = join_on_build(&mut core, 1, "p1", "");
+        let before = core.lobby().seat(pid).unwrap().faction_code.clone();
+        core.drain_outbound();
+        set_loadout(&mut core, 1, " hidden ", "x");
+        assert_eq!(core.lobby().seat(pid).unwrap().faction_code, before);
+        assert_eq!(errors(&core.drain_outbound(), 1).len(), 1);
     }
 
     #[test]

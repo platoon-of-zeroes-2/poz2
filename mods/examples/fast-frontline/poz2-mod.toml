@@ -1,0 +1,11 @@
+# Fast Frontline: a complete, playable example. Turn it on under Mods and start a skirmish.
+# See docs/modding.md for every field.
+format = 1
+id = "fast-frontline"
+name = "Fast Frontline"
+version = "1.0.0"
+author = "The POZ2 contributors"
+description = "Quicker skirmishes: line infantry and medium tanks arrive sooner and move faster, machine guns pin harder, heavy tanks are tougher and dearer. Adds two light raiding squads."
+# "tuning" may change squads and add new ones. A new army needs kind = "faction".
+kind = "tuning"
+overrides = ["pacing.toml", "signature-units.toml", "raiders.toml"]

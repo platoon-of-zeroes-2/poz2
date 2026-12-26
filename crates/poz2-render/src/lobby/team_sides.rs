@@ -140,6 +140,6 @@ pub(super) fn fit_side(code: &str, side: TeamSide, team: u8) -> String {
 /// Team headers take the colour of the side seated under them.
 pub fn sync_team_header_colors(lobby: Res<LobbyState>, mut header_q: Query<(&LobbyTeamHeader, &mut BackgroundColor)>) {
     for (header, mut bg) in &mut header_q {
-        bg.set_if_neq(BackgroundColor(team_side(&lobby.lobby, header.0).color().with_alpha(0.88)));
+        bg.set_if_neq(BackgroundColor(hidden_armies::shown_team_side(&lobby, header.0).color().with_alpha(0.88)));
     }
 }

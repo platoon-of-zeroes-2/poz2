@@ -61,7 +61,19 @@ pub struct PlayerControlState {
     pub subselection_focus: Option<SquadId>,
     pub idle_vehicle_cursor: usize,
     pub idle_infantry_cursor: usize,
+    pub idle_builder_cursor: usize,
     pub show_tactical_map: bool,
+    /// World `(x, z)` under the cursor on the open tactical map, this frame only. While it
+    /// is set, armed orders and abilities aim there instead of at the 3D ground.
+    pub map_cursor: Option<(f32, f32)>,
+    /// Left-button drag on the tactical map: a click or a selection box in world metres.
+    pub map_drag: Option<crate::tactical_map_orders::MapDrag>,
+    /// Saved camera views ([`crate::keybinds::CAMERA_SPOTS`]).
+    pub camera_spots: [Option<CameraSpot>; 4],
+    /// The camera easing over to a squad.
+    pub camera_glide: Option<CameraGlide>,
+    /// The last Next Idle key press, for the double tap that centres the camera.
+    pub last_idle_tap: Option<(IdleKind, f64, SquadId)>,
     pub ui_pointer_busy: bool,
     pub selected: HashSet<SquadId>,
     pub control_groups: HashMap<u8, HashSet<SquadId>>,
@@ -452,6 +464,152 @@ pub fn prune_enemy_inspection(world: &poz2_sim::SimWorld, pid: poz2_sim::PlayerI
     {
         ctrl.inspected_allied_building = None;
     }
+}
+
+/// A saved camera view of one match.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CameraSpot {
+    /// The match it was saved in: a spot never carries over to the next one.
+    match_seed: u64,
+    focus: Vec3,
+    distance: f32,
+    yaw: f32,
+    pitch: f32,
+}
+
+impl CameraSpot {
+    pub fn of(cam: &RtsCamera, match_seed: u64) -> Self {
+        Self { match_seed, focus: cam.focus, distance: cam.distance, yaw: cam.yaw, pitch: cam.pitch }
+    }
+
+    /// Put the view back; `false` (and no change) when it belongs to another match.
+    pub fn recall(&self, cam: &mut RtsCamera, match_seed: u64) -> bool {
+        if self.match_seed != match_seed {
+            return false;
+        }
+        (cam.focus, cam.distance, cam.yaw, cam.pitch) = (self.focus, self.distance, self.yaw, self.pitch);
+        true
+    }
+}
+
+/// The camera easing over to world `(x, z)`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CameraGlide {
+    pub x: f32,
+    pub z: f32,
+    /// Seconds before it gives up (the map edge may keep it from arriving).
+    pub left: f32,
+}
+
+/// Longest a [`CameraGlide`] runs, and how fast it closes in (per second).
+const CAMERA_GLIDE_SECS: f32 = 0.8;
+const CAMERA_GLIDE_RATE: f32 = 9.0;
+
+impl CameraGlide {
+    pub fn to(x: f32, z: f32) -> Self {
+        Self { x, z, left: CAMERA_GLIDE_SECS }
+    }
+
+    /// One frame of the glide; `None` once it has arrived.
+    fn step(mut self, cam: &mut RtsCamera, dt: f32) -> Option<Self> {
+        self.left -= dt;
+        let to = Vec2::new(self.x - cam.focus.x, self.z - cam.focus.z);
+        if to.length() < 0.25 || self.left <= 0.0 {
+            return None;
+        }
+        let by = to * (1.0 - (-dt * CAMERA_GLIDE_RATE).exp());
+        cam.focus.x += by.x;
+        cam.focus.z += by.y;
+        Some(self)
+    }
+}
+
+/// What a Next Idle key cycles through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdleKind {
+    Infantry,
+    Builder,
+    Vehicle,
+}
+
+impl IdleKind {
+    fn takes(self, role: SquadRole) -> bool {
+        match self {
+            Self::Infantry => !role.is_vehicle(),
+            Self::Builder => role == SquadRole::Pioneer,
+            Self::Vehicle => role.is_vehicle(),
+        }
+    }
+}
+
+/// A living squad with nothing to do: no order running or queued, not capturing, not
+/// building or repairing, not on the way home.
+pub fn squad_is_idle(sq: &poz2_sim::Squad) -> bool {
+    sq.models > 0 && !poz2_sim::SimWorld::squad_has_active_order(sq) && sq.order_queue.is_empty()
+}
+
+/// The idle squads of `pid` of one kind, by id. Dead and retreating squads, squads taking
+/// the point they stand on, hulls without a crew and call-ins still off the map are never
+/// among them.
+pub fn idle_squads(world: &poz2_sim::SimWorld, pid: poz2_sim::PlayerId, kind: IdleKind) -> Vec<SquadId> {
+    let mut ids: Vec<SquadId> = world
+        .squads
+        .values()
+        .filter(|s| {
+            s.owner == pid
+                && kind.takes(s.role)
+                && squad_is_idle(s)
+                && !s.abandoned_vehicle
+                && world.idle_auto_capture_point(s).is_none()
+                && squad_selectable(world, s)
+        })
+        .map(|s| s.id)
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+/// One press of a Next Idle key at `now`: selects the next idle squad of that kind. The
+/// second press of a double tap keeps the squad and returns where the camera should go.
+pub fn next_idle_tap(
+    world: &poz2_sim::SimWorld,
+    pid: poz2_sim::PlayerId,
+    ctrl: &mut PlayerControlState,
+    kind: IdleKind,
+    now: f64,
+) -> Option<(f32, f32)> {
+    if let Some((last_kind, at, id)) = ctrl.last_idle_tap.take()
+        && last_kind == kind
+        && (0.0..=crate::keybinds::DOUBLE_TAP_SECS).contains(&(now - at))
+        && ctrl.selected.contains(&id)
+        && let Some(sq) = world.squads.get(&id)
+    {
+        return Some((sq.x, sq.z));
+    }
+    let idle = idle_squads(world, pid, kind);
+    if idle.is_empty() {
+        return None;
+    }
+    let cursor = match kind {
+        IdleKind::Infantry => &mut ctrl.idle_infantry_cursor,
+        IdleKind::Builder => &mut ctrl.idle_builder_cursor,
+        IdleKind::Vehicle => &mut ctrl.idle_vehicle_cursor,
+    };
+    let id = idle[*cursor % idle.len()];
+    *cursor = cursor.wrapping_add(1);
+    select_only_squad(ctrl, id);
+    ctrl.last_idle_tap = Some((kind, now, id));
+    None
+}
+
+/// Middle of the squads of `ids` that are still in the world.
+pub fn squads_centroid(world: &poz2_sim::SimWorld, ids: &HashSet<SquadId>) -> Option<(f32, f32)> {
+    let at: Vec<Vec2> = ids.iter().filter_map(|id| world.squads.get(id)).map(|s| Vec2::new(s.x, s.z)).collect();
+    if at.is_empty() {
+        return None;
+    }
+    let mid = at.iter().sum::<Vec2>() / at.len() as f32;
+    Some((mid.x, mid.y))
 }
 
 /// Seconds `Tab` must be held before the Team Status overlay shows while several squads
@@ -2895,16 +3053,19 @@ pub fn pause_drops_player_orders(sim_paused: bool, replay_active: bool) -> bool 
 /// BUG-225: Esc has something to back out of before it opens the pause menu: an armed
 /// click ability, a placement ghost, the tactical map or a build submenu.
 pub fn escape_cancels_targeting(ctrl: &PlayerControlState) -> bool {
-    ctrl.arm_radio_beacon
+    click_is_armed(ctrl) || ctrl.show_tactical_map || ctrl.build_submenu != BuildSubmenu::None
+}
+
+/// The next click is an order or ability waiting for its target, not a selection.
+pub fn click_is_armed(ctrl: &PlayerControlState) -> bool {
+    ctrl.mode != PlacementMode::Normal
+        || ctrl.arm_radio_beacon
         || ctrl.arm_building_rally
         || ctrl.arm_tripwire_flare
         || ctrl.arm_target_weak_point
         || ctrl.arm_base_artillery.is_some()
         || ctrl.arm_emplacement_ability.is_some()
         || ctrl.arm_kit_ability.is_some()
-        || ctrl.mode != PlacementMode::Normal
-        || ctrl.show_tactical_map
-        || ctrl.build_submenu != BuildSubmenu::None
 }
 
 /// BUG-225: back out of one targeting layer, innermost first (the steps
@@ -4120,6 +4281,18 @@ fn push_out_of_footprints(footprints: &[(f32, f32, f32)], mut x: f32, mut z: f32
         }
     }
     (x, z)
+}
+
+/// Whether the armed click wants a unit under it: the tactical map then snaps to the
+/// nearest squad it draws, since a soldier is a pixel wide there.
+pub fn armed_click_wants_unit(ctrl: &PlayerControlState) -> bool {
+    use poz2_sim::AbilityTargetMode as M;
+    ctrl.arm_target_weak_point
+        || ctrl.mode == PlacementMode::Repair
+        || ctrl
+            .arm_kit_ability
+            .as_ref()
+            .is_some_and(|(_, _, mode, _, _)| matches!(mode, M::EnemyUnit | M::EnemyVehicle | M::FriendlyUnit))
 }
 
 /// Right-click strike resolved to a squad, a base building, or a field-defense point.
@@ -5714,7 +5887,9 @@ pub fn handle_player_rts_input(
     }
 
     // Toggle Tactical Map (Numpad 0 by default)
-    if keybinds.just_pressed(KeyAction::ToggleTacticalMap, &keys) {
+    if keybinds.just_pressed(KeyAction::ToggleTacticalMap, &keys)
+        || keybinds.just_pressed(KeyAction::ToggleTacticalMapAlt, &keys)
+    {
         ctrl.show_tactical_map = !ctrl.show_tactical_map;
     }
 
@@ -5770,58 +5945,18 @@ pub fn handle_player_rts_input(
             }
     }
 
-    // Idle & All Vehicle / Infantry selection shortcuts (Alt+/, Alt+., Ctrl+/, Ctrl+.)
+    // Idle & All Vehicle / Infantry selection shortcuts (Alt+/, Alt+., Alt+, for builders,
+    // Ctrl+/, Ctrl+.). An idle key tapped twice glides the camera to the squad it picked.
     let mut pan_to: Option<(f32, f32)> = None;
-    if keybinds.just_pressed(KeyAction::NextIdleVehicle, &keys) {
-        let mut idle: Vec<(SquadId, f32, f32)> = sim
-            .world
-            .squads
-            .values()
-            .filter(|s| {
-                s.owner == local_pid
-                    && s.role.is_vehicle()
-                    && s.models > 0
-                    && s.target_pos.is_none()
-                    && squad_selectable(&sim.world, s)
-            })
-            .map(|s| (s.id, s.x, s.z))
-            .collect();
-        idle.sort_by_key(|x| x.0);
-        if !idle.is_empty() {
-            let pick = idle[ctrl.idle_vehicle_cursor % idle.len()];
-            ctrl.idle_vehicle_cursor = ctrl.idle_vehicle_cursor.wrapping_add(1);
-            ctrl.selected.clear();
-            ctrl.selected.insert(pick.0);
-            ctrl.selected_building = None;
-            ctrl.human_playing_team0 = true;
-            pan_to = Some((pick.1, pick.2));
-        }
-    }
-    if keybinds.just_pressed(KeyAction::NextIdleInfantry, &keys) {
-        let mut idle: Vec<(SquadId, f32, f32)> = sim
-            .world
-            .squads
-            .values()
-            .filter(|s| {
-                s.owner == local_pid
-                    && !s.role.is_vehicle()
-                    && s.models > 0
-                    && s.target_pos.is_none()
-                    && s.capturing_point.is_none()
-                    && !s.retreating
-                    && squad_selectable(&sim.world, s)
-            })
-            .map(|s| (s.id, s.x, s.z))
-            .collect();
-        idle.sort_by_key(|x| x.0);
-        if !idle.is_empty() {
-            let pick = idle[ctrl.idle_infantry_cursor % idle.len()];
-            ctrl.idle_infantry_cursor = ctrl.idle_infantry_cursor.wrapping_add(1);
-            ctrl.selected.clear();
-            ctrl.selected.insert(pick.0);
-            ctrl.selected_building = None;
-            ctrl.human_playing_team0 = true;
-            pan_to = Some((pick.1, pick.2));
+    for (act, kind) in [
+        (KeyAction::NextIdleVehicle, IdleKind::Vehicle),
+        (KeyAction::NextIdleInfantry, IdleKind::Infantry),
+        (KeyAction::NextIdleBuilder, IdleKind::Builder),
+    ] {
+        if keybinds.just_pressed(act, &keys)
+            && let Some((x, z)) = next_idle_tap(&sim.world, local_pid, &mut ctrl, kind, time.elapsed_secs_f64())
+        {
+            ctrl.camera_glide = Some(CameraGlide::to(x, z));
         }
     }
     if keybinds.just_pressed(KeyAction::AllVehicles, &keys) {
@@ -6073,19 +6208,7 @@ pub fn handle_player_rts_input(
                 ctrl.selected_building = None;
                 ctrl.human_playing_team0 = true;
                 if keybinds.control_group_is_double_tap(gnum, time.elapsed_secs_f64()) {
-                    let mut sx = 0.0f32;
-                    let mut sz = 0.0f32;
-                    let mut cnt = 0.0f32;
-                    for id in &grp {
-                        if let Some(s) = sim.world.squads.get(id) {
-                            sx += s.x;
-                            sz += s.z;
-                            cnt += 1.0;
-                        }
-                    }
-                    if cnt > 0.0 {
-                        pan_to = Some((sx / cnt, sz / cnt));
-                    }
+                    pan_to = squads_centroid(&sim.world, &grp);
                 }
             }
     }
@@ -6096,16 +6219,43 @@ pub fn handle_player_rts_input(
     let Ok((camera, cam_tf, mut rts_cam)) = cameras.get_single_mut() else {
         return;
     };
+    // Camera spots: Ctrl + the key saves the view, the key alone jumps back to it.
+    if let Some((slot, save)) = keybinds.camera_spot_just_pressed(&keys) {
+        let seed = sim.world.seed;
+        if save {
+            ctrl.camera_spots[slot] = Some(CameraSpot::of(&rts_cam, seed));
+            sfx.send(GameSfx::UiClick);
+        } else if ctrl.camera_spots[slot].is_some_and(|spot| spot.recall(&mut rts_cam, seed)) {
+            ctrl.camera_glide = None;
+            sfx.send(GameSfx::UiClick);
+        }
+    }
     if let Some((px, pz)) = pan_to {
         rts_cam.focus.x = px;
         rts_cam.focus.z = pz;
+        ctrl.camera_glide = None;
+    }
+    if let Some(glide) = ctrl.camera_glide.take() {
+        // The player's own panning always wins.
+        let panning = crate::camera::keyboard_pan_axes(Some(&keybinds), &keys, replay_active) != (0.0, 0.0);
+        if !panning {
+            ctrl.camera_glide = glide.step(&mut rts_cam, time.delta_secs());
+        }
     }
 
-    let world_hit = cursor_world_pos(window, camera, cam_tf, &sim);
+    // Over the open tactical map every aimed order goes to the point under the cursor
+    // there; its plain clicks are `tactical_map_orders`' business.
+    let on_map = ctrl.map_cursor.is_some();
+    let world_hit = match ctrl.map_cursor {
+        Some((x, z)) => Some(Vec3::new(x, sim.world.height_at(x, z), z)),
+        None => cursor_world_pos(window, camera, cam_tf, &sim),
+    };
+    let pointer_blocked = ctrl.ui_pointer_busy && !on_map;
     ctrl.hover_world = world_hit;
     // Low-cover vault and recrew hints follow the cursor while infantry is selected.
     if let Some(hit) = world_hit.filter(|_| {
-        !ctrl.ui_pointer_busy
+        !on_map
+            && !ctrl.ui_pointer_busy
             && !ctrl.selected.is_empty()
             && ctrl.mode == PlacementMode::Normal
             && !replay_active
@@ -6130,10 +6280,10 @@ pub fn handle_player_rts_input(
         order_target_on_map(&sim.world, hit.x, hit.z).map(|(x, z)| Vec3::new(x, hit.y, z))
     });
     // Milestone 55 (BUG-108): aiming a barrage or rifle grenade inside its minimum range.
-    ctrl.min_range_hover = !ctrl.ui_pointer_busy
+    ctrl.min_range_hover = !pointer_blocked
         && world_hit.is_some_and(|hit| cursor_inside_min_range(&sim.world, local_pid, &ctrl, hit.x, hit.z));
     // Aiming an off-map barrage or drop: say in red why the point under the cursor refuses.
-    if !ctrl.ui_pointer_busy {
+    if !pointer_blocked {
         ctrl.target_block_hover = world_hit
             .and_then(|hit| offmap_target_block(&sim.world, local_pid, ctrl.mode, hit.x, hit.z));
         // Placing a cache: say in red why the point under the cursor refuses it.
@@ -6177,7 +6327,7 @@ pub fn handle_player_rts_input(
     // `ui_pointer_busy` when the cursor is on the minimap or tacmap, so a
     // right-click there is the minimap order and not also a ground move.
     // A structure drag that already started still has to preview and commit.
-    if ctrl.ui_pointer_busy && ctrl.placement_drag_anchor.is_none() {
+    if pointer_blocked && ctrl.placement_drag_anchor.is_none() {
         return;
     }
 
@@ -6673,6 +6823,11 @@ pub fn handle_player_rts_input(
             ctrl.arm_building_rally = false;
             return;
         }
+    }
+
+    // Nothing is armed: a click on the tactical map is already dealt with.
+    if on_map {
+        return;
     }
 
     // Left-click / Box-drag selection
