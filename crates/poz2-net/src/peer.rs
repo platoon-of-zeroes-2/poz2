@@ -15,6 +15,11 @@
 //! the listener reserved at join time, seeded with that world, then rejoins it over loopback.
 //! Every surviving peer computes the same order, so they converge on the same host.
 //!
+//! A host that is alive and closes the connection says why first. When the reason will not go
+//! away (another build, another connection of the same player, a world that cannot be brought
+//! in step), the peer stops with [`PeerEvent::Disconnected`] instead of coming back for ever;
+//! so it does after a few returns that did not last.
+//!
 //! # Snapshots
 //!
 //! A world on a large 4v4 map is bigger than a frame may be. Peers pack the snapshots they send
@@ -23,6 +28,7 @@
 
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -30,14 +36,16 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use poz2_sim::{PlayerId, SimCommand};
 
+use crate::directory::DirectoryMsg;
 use crate::elo::PrivateEloStore;
 use crate::ping::PingMeter;
 use crate::protocol::{
-    FrameBuf, NetMessage, TickBundle, from_payload, pump, to_payload, write_frame,
+    FrameBuf, NetMessage, ServerMsg, TickBundle, from_payload, pump, to_payload, write_frame,
 };
+use crate::reject::{self, RejectKind};
 use crate::server::GameServer;
 use crate::session::{ServerSeed, SessionConfig};
-use crate::session_proto::{NetMsg, ResumePoint, SessionLobby, SessionPhase};
+use crate::session_proto::{NetMsg, ResumePoint, SeatStatus, SessionLobby, SessionPhase};
 
 /// How a peer joins and how it behaves if the host dies.
 #[derive(Debug, Clone)]
@@ -131,9 +139,11 @@ struct Failover {
 }
 
 struct Link {
-    writer: TcpStream,
+    writer: std::sync::Arc<Mutex<TcpStream>>,
     rx: Receiver<NetMsg>,
     alive: std::sync::Arc<AtomicBool>,
+    /// The hello is out, so the reader thread may ping.
+    greeted: std::sync::Arc<AtomicBool>,
     stop: std::sync::Arc<AtomicBool>,
     ping: std::sync::Arc<PingMeter>,
     reader: Option<JoinHandle<()>>,
@@ -172,12 +182,21 @@ impl Link {
         let alive = std::sync::Arc::new(AtomicBool::new(true));
         let stop = std::sync::Arc::new(AtomicBool::new(false));
         let ping = std::sync::Arc::new(PingMeter::default());
+        let greeted = std::sync::Arc::new(AtomicBool::new(false));
+        let writer = std::sync::Arc::new(Mutex::new(stream));
         let (thread_alive, thread_stop, thread_ping) = (alive.clone(), stop.clone(), ping.clone());
+        let (thread_greeted, thread_writer) = (greeted.clone(), writer.clone());
         let handle = thread::Builder::new()
             .name("coh2-peer-read".to_string())
             .spawn(move || {
                 let mut dec = FrameBuf::new();
                 'read: while !thread_stop.load(Ordering::SeqCst) {
+                    if thread_greeted.load(Ordering::SeqCst)
+                        && let Some(seq) = thread_ping.due(Instant::now())
+                    {
+                        // A line that is really gone ends the read below.
+                        let _ = send_on(&thread_writer, NetMsg::Ping { seq });
+                    }
                     match pump(&mut reader, &mut dec) {
                         Ok(None) | Err(_) => break,
                         Ok(Some(frames)) => {
@@ -195,20 +214,34 @@ impl Link {
                                             break 'read;
                                         }
                                     }
+                                    // A LAN room or a matchmaker: the wrong address.
+                                    Ok(
+                                        NetMessage::Server(ServerMsg::Error { message })
+                                        | NetMessage::Directory(DirectoryMsg::Error { message }),
+                                    ) => {
+                                        let _ = tx.send(NetMsg::Error { message });
+                                        break 'read;
+                                    }
                                     Ok(_) => {}
-                                    Err(_) => break 'read,
+                                    Err(_) => {
+                                        let _ = tx.send(NetMsg::Error { message: reject::unreadable_host() });
+                                        break 'read;
+                                    }
                                 }
                             }
                         }
                     }
                 }
                 thread_alive.store(false, Ordering::SeqCst);
+                // The host waits for this before it lets go of the line.
+                let _ = reader.shutdown(Shutdown::Both);
             })
             .context("spawn peer reader")?;
         Ok(Self {
-            writer: stream,
+            writer,
             rx,
             alive,
+            greeted,
             stop,
             ping,
             reader: Some(handle),
@@ -216,12 +249,10 @@ impl Link {
     }
 
     fn send(&mut self, msg: NetMsg) -> anyhow::Result<()> {
+        // Too large a message is not sent, and says nothing about the line.
         let payload = to_payload(&NetMessage::Session(msg))?;
-        if let Err(err) = write_frame(&mut self.writer, &payload) {
-            self.alive.store(false, Ordering::SeqCst);
-            return Err(err).context("send to host");
-        }
-        Ok(())
+        let mut sock = self.writer.lock().unwrap_or_else(|err| err.into_inner());
+        write_frame(&mut *sock, &payload).context("send to host").inspect_err(|_| self.alive.store(false, Ordering::SeqCst))
     }
 
     fn is_alive(&self) -> bool {
@@ -229,10 +260,16 @@ impl Link {
     }
 }
 
+fn send_on(writer: &Mutex<TcpStream>, msg: NetMsg) -> anyhow::Result<()> {
+    let payload = to_payload(&NetMessage::Session(msg))?;
+    let mut sock = writer.lock().unwrap_or_else(|err| err.into_inner());
+    write_frame(&mut *sock, &payload).context("send to host")
+}
+
 impl Drop for Link {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        let _ = self.writer.shutdown(Shutdown::Both);
+        let _ = self.writer.lock().unwrap_or_else(|err| err.into_inner()).shutdown(Shutdown::Both);
         if let Some(handle) = self.reader.take() {
             let _ = handle.join();
         }
@@ -256,6 +293,11 @@ fn dialable(addr: SocketAddr) -> String {
 const DIAL_TIMEOUT: Duration = Duration::from_millis(250);
 const RETRY_EVERY: Duration = Duration::from_millis(100);
 const OLD_HOST_WELCOME: Duration = Duration::from_millis(400);
+/// A host that has not answered the first hello by now never will.
+const WELCOME_TIMEOUT: Duration = Duration::from_secs(20);
+/// How often in a row a peer goes back to its match by itself without getting in step with it.
+/// Whatever keeps throwing it out will do so again.
+const MAX_RETURNS: u32 = 5;
 
 /// One player's (or spectator's) connection to the session host.
 ///
@@ -281,6 +323,12 @@ pub struct GamePeer {
     closed: bool,
     queued: Vec<PeerEvent>,
     hosted: Option<GameServer>,
+    /// When the hello went out that nobody has answered yet.
+    greeted: Option<Instant>,
+    /// The host's latest refusal, if nothing came after it.
+    last_words: Option<String>,
+    /// Returns to the match since this peer was last in step with it.
+    returns: u32,
 }
 
 impl GamePeer {
@@ -318,6 +366,9 @@ impl GamePeer {
             closed: false,
             queued: Vec::new(),
             hosted: None,
+            greeted: None,
+            last_words: None,
+            returns: 0,
         };
         peer.link = Some(Link::open(addr, Duration::from_secs(5))?);
         peer.hello()?;
@@ -351,35 +402,62 @@ impl GamePeer {
     /// Drain server frames and advance reconnect / failover. Never blocks for long.
     pub fn poll(&mut self) -> Vec<PeerEvent> {
         let mut events = std::mem::take(&mut self.queued);
+        if let Some(link) = &self.link {
+            link.ping.polled(Instant::now());
+        }
         self.drain(&mut events);
+        if self.greeted.is_some_and(|at| at.elapsed() >= WELCOME_TIMEOUT) && self.failover.is_none() {
+            self.give_up(reject::NO_WELCOME.to_string(), &mut events);
+        }
         let dead = self.link.as_ref().is_some_and(|link| !link.is_alive());
         if dead {
             self.drain(&mut events);
             self.link = None;
-            if let Some(fo) = self.failover.as_mut() {
+            let words = self.last_words.take();
+            let kind = words.as_deref().map_or(RejectKind::Other, RejectKind::of);
+            // The old host is there and does not want this game in the match. Going to the next
+            // candidate, or back again, would tear the match apart or never end.
+            let old_host = self.failover.as_ref().is_none_or(|fo| {
+                matches!(fo.targets.get(fo.index), Some(Target::OldHost(_)))
+            });
+            let unwanted = matches!(
+                kind,
+                RejectKind::VersionMismatch | RejectKind::SetupMismatch | RejectKind::Superseded | RejectKind::ResyncFailed
+            );
+            if let Some(why) = words.clone().filter(|_| unwanted && old_host && !self.closed) {
+                self.give_up(why, &mut events);
+            } else if let Some(fo) = self.failover.as_mut() {
                 // The candidate we were waiting on hung up: try the next one.
                 fo.index += 1;
                 fo.phase = FoPhase::Dialing;
                 fo.started = Instant::now();
                 fo.next_attempt = fo.started;
             } else if !self.closed {
-                if self.in_match() && self.player_id.is_some() {
+                if self.in_match() && self.player_id.is_some() && self.returns >= MAX_RETURNS {
+                    let why = words.unwrap_or_else(|| "the connection broke every time".to_string());
+                    let why = format!("gave up after {MAX_RETURNS} returns to the match that did not last: {why}");
+                    self.give_up(why, &mut events);
+                } else if self.in_match() && self.player_id.is_some() {
                     let elected = self.start_failover();
                     events.push(PeerEvent::HostLost { elected });
                 } else {
                     events.push(PeerEvent::Disconnected {
-                        reason: "host connection closed".to_string(),
+                        reason: words.unwrap_or_else(|| "host connection closed".to_string()),
                     });
                 }
             }
         }
         self.drive_failover(&mut events);
-        if let Some(link) = self.link.as_mut().filter(|link| link.is_alive())
-            && let Some(seq) = link.ping.due(Instant::now())
-        {
-            let _ = link.send(NetMsg::Ping { seq });
-        }
         events
+    }
+
+    /// This match is over for us, and why.
+    fn give_up(&mut self, reason: String, events: &mut Vec<PeerEvent>) {
+        self.link = None;
+        self.failover = None;
+        self.greeted = None;
+        self.closed = true;
+        events.push(PeerEvent::Disconnected { reason });
     }
 
     /// Round trip to the current host in milliseconds. `None` while disconnected and until
@@ -612,7 +690,13 @@ impl GamePeer {
             stats_hash: self.cfg.stats_hash.clone(),
             pubkey_hex: self.cfg.pubkey_hex.clone(),
         };
-        self.send(msg)
+        self.send(msg)?;
+        self.greeted = Some(Instant::now());
+        self.last_words = None;
+        if let Some(link) = &self.link {
+            link.greeted.store(true, Ordering::SeqCst);
+        }
+        Ok(())
     }
 
     fn drain(&mut self, events: &mut Vec<PeerEvent>) {
@@ -644,6 +728,14 @@ impl GamePeer {
 
     fn observe(&mut self, msg: &NetMsg) {
         match msg {
+            NetMsg::Error { message } => self.last_words = Some(message.clone()),
+            NetMsg::Pong { .. } => {}
+            _ => self.last_words = None,
+        }
+        if self.greeted.is_some() && !matches!(msg, NetMsg::Pong { .. }) {
+            self.greeted = None;
+        }
+        match msg {
             NetMsg::Welcome {
                 session_id,
                 player_id,
@@ -656,7 +748,9 @@ impl GamePeer {
                     self.token = Some(*reconnect_token);
                 }
                 self.lobby = Some(lobby.clone());
-                self.failover = None;
+                if self.failover.take().is_some() {
+                    self.returns += 1;
+                }
                 self.new_host = false;
             }
             NetMsg::Lobby(lobby) => self.lobby = Some(lobby.clone()),
@@ -688,6 +782,9 @@ impl GamePeer {
                 status,
                 ai_takeover,
             } => {
+                if Some(*player_id) == self.player_id && *status == SeatStatus::Connected {
+                    self.returns = 0;
+                }
                 if let Some(seat) = self
                     .lobby
                     .as_mut()

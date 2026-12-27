@@ -86,7 +86,7 @@ struct Bench {
 }
 
 fn cfg(size: TeamSize) -> SessionConfig {
-    SessionConfig { team_size: size, tick_hz: 0, grace_ms: GRACE, hash_interval: 4, ..SessionConfig::default() }
+    SessionConfig { team_size: size, tick_hz: 0, grace_ms: GRACE, hash_interval: 4, start_countdown_ms: 0, ..SessionConfig::default() }
 }
 
 fn hello(name: &str, token: Option<u64>, resume: Option<ResumePoint>) -> NetMsg {
@@ -673,17 +673,20 @@ fn lan_lobby(seats: u8) -> MatchLobbyConfig {
             .map(|player_id| LobbySlot {
                 player_id,
                 team: (player_id - 1) % 2,
-                faction_code: "soviet".into(),
+                faction_code: if player_id % 2 == 1 { "soviet" } else { "german" }.into(),
                 controller: SlotController::Empty,
                 ready: false,
                 ai_level: 10,
                 client_version: String::new(),
                 ai_persona: String::new(),
+                commanders: Vec::new(),
+                bulletins: Vec::new(),
             })
             .collect(),
         started: false,
         rules: poz2_sim::MatchRules::default(),
         host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(), stats_hash: String::new(),
+        start_picks: Vec::new(), map_sides_randomized: false, swap_map_sides: false, launch_countdown_ms: None,
     }
 }
 
@@ -1039,7 +1042,7 @@ fn next_events(peer: &mut GamePeer, until: impl Fn(&PeerEvent) -> bool) -> Vec<P
 fn a_session_server_keeps_ticking_through_garbage_and_dropped_lines() {
     let server = GameServer::bind(
         "127.0.0.1:0",
-        SessionConfig { team_size: TeamSize::OneVOne, tick_hz: 50, ..SessionConfig::default() },
+        SessionConfig { team_size: TeamSize::OneVOne, tick_hz: 50, start_countdown_ms: 0, ..SessionConfig::default() },
         PrivateEloStore::in_memory(),
     )
     .unwrap();

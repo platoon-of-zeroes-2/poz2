@@ -104,6 +104,8 @@ VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "no x.y.z version in Cargo.toml (got '$VERSION')"
 COMMIT="$(git rev-parse --short=7 HEAD 2>/dev/null || true)"
 [[ "$COMMIT" =~ ^[0-9a-f]{7}$ ]] || die "cannot read the git commit"
+TREE_STAMP="$(git ls-tree --full-tree HEAD Cargo.toml crates 2>/dev/null | git hash-object --stdin 2>/dev/null | cut -c1-12 || true)"
+[[ "$TREE_STAMP" =~ ^[0-9a-f]{12}$ ]] || TREE_STAMP=""
 STAMP="$VERSION ($COMMIT)"
 
 sha256_of() { sha256sum "$1" | cut -d' ' -f1; }
@@ -145,6 +147,9 @@ trap 'rm -rf "$WORK"' EXIT
 MANIFEST="$WORK/manifest.json"
 {
     printf '{\n  "version": "%s",\n  "commit": "%s",\n' "$VERSION" "$COMMIT"
+    if [[ -n "$TREE_STAMP" ]]; then
+        printf '  "tree_stamp": "%s",\n' "$TREE_STAMP"
+    fi
     printf '  "published_at": "%s",\n  "platforms": {\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     sep=""
     for entry in "${PLATFORMS[@]}"; do

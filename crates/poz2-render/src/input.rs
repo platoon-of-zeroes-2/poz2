@@ -91,6 +91,9 @@ pub struct PlayerControlState {
     pub rmb_press_px: Option<Vec2>,
     /// Visual move/capture ping on terrain: `(world_x, world_z, remaining_secs, is_capture)`.
     pub order_ping: Option<(f32, f32, f32, bool)>,
+    /// The place `(x, z)` and heading of the last move ordered with a dragged facing (PT-27),
+    /// for the ping of that place.
+    pub order_facing: Option<((f32, f32), f32)>,
     /// World `(x, z)` where LMB went down in `PlacementMode::Build` or `BuildDefense`.
     pub placement_drag_anchor: Option<(f32, f32)>,
     /// Live spline preview while dragging sandbags, wire, or tank traps: `(x, z, yaw)`.
@@ -1211,7 +1214,8 @@ pub fn garrison_hover_target(
     if !any_can {
         return None;
     }
-    let house = house_at(world, x, z)?;
+    // The walls the click goes by ([`house_to_enter`]), so the pointer never promises more.
+    let house = house_at(world, x, z).filter(|b| b.footprint_contains(x, z, HOUSE_ENTER_MARGIN_M))?;
     if house.destroyed || house.hp <= 0.0 || house.num_squad_slots == 0 {
         return None;
     }
@@ -3103,6 +3107,81 @@ fn disarm_click_abilities(ctrl: &mut PlayerControlState) -> bool {
     was
 }
 
+/// The own squad under a click: on the cursor ray first, else on the ground point. The same
+/// pick a plain left click makes.
+fn own_squad_under(
+    sim: &SimResource,
+    pid: poz2_sim::PlayerId,
+    ground: Option<(f32, f32)>,
+    ray: Option<(Vec3, Vec3)>,
+) -> Option<SquadId> {
+    let mut best: Option<(SquadId, u8, f32)> = None;
+    for sq in sim.world.squads.values() {
+        if sq.owner != pid || !squad_world_pickable(&sim.world, sq) {
+            continue;
+        }
+        let points = squad_sample_xz(sq.x, sq.z, sq.models, &sq.model_hps, &sq.slot_offsets);
+        if let Some(score) = sample_hit_score(sim, &points, selection_hit_radius(sq.role), ground, ray)
+            && better_score(score, best.map(|(_, rank, d2)| (rank, d2)))
+        {
+            best = Some((sq.id, score.0, score.1));
+        }
+    }
+    best.map(|(id, _, _)| id)
+}
+
+/// The own squad standing at ground point `(x, z)` that is not selected yet: the squad a
+/// refused ability click is taken to mean (PT-25).
+pub fn other_own_squad_at(sim: &SimResource, ctrl: &PlayerControlState, x: f32, z: f32) -> Option<SquadId> {
+    own_squad_under(sim, sim.local_player_id, Some((x, z)), None).filter(|id| !ctrl.selected.contains(id))
+}
+
+/// PT-25: an aimed ability that refuses a click must not eat it when the click was on
+/// another of the player's own squads. The aim is put away and that squad is selected.
+/// `false` when the click was on nothing of the sort; the ability then stays armed.
+fn switch_to_clicked_squad(
+    sim: &SimResource,
+    ctrl: &mut PlayerControlState,
+    sfx: &mut EventWriter<GameSfx>,
+    ground: Option<(f32, f32)>,
+    ray: Option<(Vec3, Vec3)>,
+) -> bool {
+    let Some(id) = own_squad_under(sim, sim.local_player_id, ground, ray)
+        .filter(|id| !ctrl.selected.contains(id))
+    else {
+        return false;
+    };
+    disarm_click_abilities(ctrl);
+    clear_placement_preview(ctrl);
+    select_only_squad(ctrl, id);
+    clear_enemy_inspection(ctrl);
+    if let Some(sq) = sim.world.squads.get(&id) {
+        sfx.send(GameSfx::UnitSelect {
+            role: sq.role,
+            name: sq.display_name.clone(),
+            is_mortar: sq.weapon.is_mortar,
+            retail_squad: sq.retail_squad.clone(),
+        });
+    }
+    true
+}
+
+/// PT-25: whether an aiming mode has nobody left to carry it out: the squad died, or a
+/// control group swapped it for one without the ability. Such a mode would only swallow
+/// the next click.
+fn aim_mode_is_orphaned(sim: &SimResource, ctrl: &PlayerControlState) -> bool {
+    match ctrl.mode {
+        PlacementMode::AttackMove | PlacementMode::Repair | PlacementMode::CreepingBarrage => {
+            ctrl.selected.is_empty()
+        }
+        PlacementMode::ReverseMove => !selected_has_role(sim, &ctrl.selected, can_reverse),
+        PlacementMode::Grenade => first_selected_where(sim, &ctrl.selected, can_grenade).is_none(),
+        PlacementMode::AtGrenade => first_selected_where(sim, &ctrl.selected, can_at_grenade).is_none(),
+        PlacementMode::Smoke => first_selected_smoker(sim, &ctrl.selected).is_none(),
+        _ => false,
+    }
+}
+
 /// Drop an armed retail kit ability and its drag.
 pub fn disarm_kit_ability(ctrl: &mut PlayerControlState) {
     ctrl.arm_kit_ability = None;
@@ -3932,8 +4011,7 @@ pub fn rack_pickup_candidate(
         && matches!(sq.role, SquadRole::LineInfantry | SquadRole::Pioneer)
         && sq.garrisoned_in.is_none()
         && sq.boarded_in.is_none()
-        && sq.has_free_weapon_slot()
-        && sq.pending_upgrade_progress().is_none()
+        && crate::gui::upgrade_queue::takes_another_weapon(world, sq.id)
         && !(sq.role == SquadRole::Pioneer && sq.has_flamethrower && upgrade == poz2_sim::SquadUpgrade::Piat)
         && squad_selectable(world, sq)
 }
@@ -4170,7 +4248,9 @@ fn ground_move_command(
     facing: Option<f32>,
     smart_reverse: bool,
 ) -> SimCommand {
-    if smart_reverse && can_reverse(role) && vehicle_should_reverse(facing_yaw, from_x, from_z, to_x, to_z) {
+    // PT-27: a dragged heading is an order of its own. Backing up dropped it, so a tank sent a
+    // short way behind it ended up facing wherever it had come from.
+    if facing.is_none() && smart_reverse && can_reverse(role) && vehicle_should_reverse(facing_yaw, from_x, from_z, to_x, to_z) {
         SimCommand::ReverseMove {
             squad_id,
             x: to_x,
@@ -4302,6 +4382,21 @@ enum StrikeTarget {
     Building(u32, f32, f32),
     /// Field defense: `AttackMove` onto the point (no per-defense attack command).
     Ground(f32, f32),
+}
+
+/// Where each of `ids` goes on a ground order to `anchor`: side by side across the dragged
+/// `facing` (or along X on a plain click), 5 m apart, in order of id.
+pub(crate) fn move_spread(mut ids: Vec<SquadId>, anchor: (f32, f32), facing: Option<f32>) -> Vec<(SquadId, f32, f32)> {
+    ids.sort_unstable();
+    let perp = facing.map_or(Vec2::X, |yaw| Vec2::new(yaw.cos(), -yaw.sin()));
+    let mid = (ids.len() as f32 - 1.0) * 0.5;
+    ids.into_iter()
+        .enumerate()
+        .map(|(i, id)| {
+            let off = perp * (i as f32 - mid) * 5.0;
+            (id, anchor.0 + off.x, anchor.1 + off.y)
+        })
+        .collect()
 }
 
 fn ground_move_for_squad(
@@ -5755,6 +5850,19 @@ pub fn handle_player_rts_input(
     {
         ctrl.mode = PlacementMode::Normal;
     }
+    if aim_mode_is_orphaned(&sim, &ctrl) {
+        clear_placement_preview(&mut ctrl);
+        ctrl.mode = PlacementMode::Normal;
+    }
+    // PT-25: a drag whose button is no longer down was never finished (the chat line, a
+    // menu or an aimed ability took its release). It must not linger into the next click.
+    if !mouse.pressed(MouseButton::Left) && !mouse.just_released(MouseButton::Left) {
+        ctrl.drag_start = None;
+        ctrl.drag_current = None;
+    }
+    if !mouse.pressed(MouseButton::Right) && !mouse.just_released(MouseButton::Right) {
+        ctrl.rmb_drag = None;
+    }
     if ctrl.arm_radio_beacon
         && (ctrl.mode != PlacementMode::Normal
             || !selection_has_pathfinder(&sim.world, sim.local_player_id, &ctrl.selected))
@@ -5825,6 +5933,8 @@ pub fn handle_player_rts_input(
     {
         // BUG-225: the pause menu, or a paused match, takes no orders: drop any drag.
         ctrl.rmb_drag = None;
+        ctrl.drag_start = None;
+        ctrl.drag_current = None;
         return;
     }
 
@@ -6116,7 +6226,9 @@ pub fn handle_player_rts_input(
         if !hotkey_used && keybinds.just_pressed(KeyAction::PrimaryBuildMenu, &keys) {
             let has_eng =
                 selected_has_role(&sim, &ctrl.selected, |role| role == SquadRole::Pioneer);
-            if has_eng {
+            let builds = (sim.world.players.get(sim.local_player_id as usize))
+                .is_some_and(|p| crate::gui::engineers_build_base_structures(p.faction));
+            if has_eng && builds {
                 hotkey_used = true;
                 ctrl.build_submenu = if ctrl.build_submenu == BuildSubmenu::Primary {
                     BuildSubmenu::None
@@ -6187,7 +6299,9 @@ pub fn handle_player_rts_input(
             let view = board_click_view(&sim);
             let mut ids: Vec<SquadId> = ctrl.selected.iter().copied().collect();
             ids.sort_unstable();
-            let cmds = unload_commands(&ids, &view, local_team);
+            let mut cmds = unload_commands(&ids, &view, local_team);
+            // And the squads that sit in a house come out of it.
+            cmds.extend(leave_building_commands(&sim.world, local_pid, &ctrl.selected));
             if !cmds.is_empty() {
                 ctrl.human_playing_team0 = true;
                 sfx.send(GameSfx::UiClick);
@@ -6275,6 +6389,12 @@ pub fn handle_player_rts_input(
     }
     // The raw ground point still picks squads and buildings under the cursor.
     let select_hit = world_hit;
+    // What a refused ability click is tested against (PT-25).
+    let click_ground = select_hit.map(|hit| (hit.x, hit.z));
+    let click_ray = window
+        .cursor_position()
+        .filter(|_| !on_map)
+        .and_then(|c| viewport_ray(camera, cam_tf, c));
     // BUG-166: a click off the playable map orders nothing (no move, capture, attack-move,
     // queue, rally, ability or build); on the map orders stay 2 m inside its edge.
     let world_hit = world_hit.and_then(|hit| {
@@ -6315,7 +6435,9 @@ pub fn handle_player_rts_input(
         ctrl.mode = PlacementMode::Normal;
         return;
     }
+    // (A creeping barrage holds its own drag in the same anchor.)
     if !build_placing
+        && ctrl.mode != PlacementMode::CreepingBarrage
         && (ctrl.placement_drag_anchor.is_some()
             || !ctrl.defense_drag_segments.is_empty()
             || ctrl.building_drag_preview.is_some())
@@ -6327,8 +6449,11 @@ pub fn handle_player_rts_input(
     // `handle_minimap_interactions` runs earlier in this Update chain and sets
     // `ui_pointer_busy` when the cursor is on the minimap or tacmap, so a
     // right-click there is the minimap order and not also a ground move.
-    // A structure drag that already started still has to preview and commit.
-    if pointer_blocked && ctrl.placement_drag_anchor.is_none() {
+    // A structure drag that already started still has to preview and commit, and so does a
+    // selection box or a facing drag (PT-25: a box let go over the HUD selected nothing).
+    let drag_under_way =
+        ctrl.mode == PlacementMode::Normal && (ctrl.drag_start.is_some() || ctrl.rmb_drag.is_some());
+    if pointer_blocked && ctrl.placement_drag_anchor.is_none() && !drag_under_way {
         return;
     }
 
@@ -6341,12 +6466,30 @@ pub fn handle_player_rts_input(
             ctrl.mode = PlacementMode::Normal;
             return;
         }
+        // PT-25: a plain click (no stroke) the ability turns down, on another own squad,
+        // selects that squad. `mode` is still set after the release only when it was refused.
+        let stroke_from = ctrl
+            .placement_drag_anchor
+            .or(ctrl.air_strike_drag_start)
+            .or(ctrl.smoke_run_drag_start);
+        let plain_release = mouse.just_released(MouseButton::Left)
+            && !shift_held(&keys)
+            && stroke_from
+                .zip(click_ground)
+                .is_some_and(|(from, to)| !is_facing_stroke(from, to));
         if build_placing {
+            let mode = ctrl.mode;
             handle_structure_placement_drag(&mouse, &keys, world_hit, &mut sim, &mut ctrl);
+            if plain_release && ctrl.mode == mode {
+                switch_to_clicked_squad(&sim, &mut ctrl, &mut sfx, click_ground, click_ray);
+            }
             return;
         }
         if ctrl.mode == PlacementMode::CreepingBarrage {
             handle_creeping_barrage_aim(&mouse, &keys, world_hit, &mut sim, &mut ctrl);
+            if plain_release && ctrl.mode == PlacementMode::CreepingBarrage {
+                switch_to_clicked_squad(&sim, &mut ctrl, &mut sfx, click_ground, click_ray);
+            }
             return;
         }
         if let PlacementMode::RetailCommanderAbility(slot) = ctrl.mode
@@ -6355,11 +6498,19 @@ pub fn handle_player_rts_input(
         {
             // Milestone 55 (BUG-096): a directional air strike is aimed by click-drag.
             if sim.world.ability_is_directional_air_strike(local_pid, slot).is_some() {
+                let mode = ctrl.mode;
                 handle_directional_air_strike_aim(&mouse, world_hit, &mut sim, &mut ctrl, &mut sfx, slot);
+                if plain_release && ctrl.mode == mode {
+                    switch_to_clicked_squad(&sim, &mut ctrl, &mut sfx, click_ground, click_ray);
+                }
                 return;
             }
             if is_smoke_run_slot(&sim.world, local_pid, slot) {
+                let mode = ctrl.mode;
                 handle_smoke_run_aim(&mouse, world_hit, &mut sim, &mut ctrl, &mut sfx, slot);
+                if plain_release && ctrl.mode == mode {
+                    switch_to_clicked_squad(&sim, &mut ctrl, &mut sfx, click_ground, click_ray);
+                }
                 return;
             }
         }
@@ -6371,6 +6522,9 @@ pub fn handle_player_rts_input(
                 if let Some(block) =
                     offmap_target_block(&sim.world, local_pid, ctrl.mode, hit.x, hit.z)
                 {
+                    if switch_to_clicked_squad(&sim, &mut ctrl, &mut sfx, click_ground, click_ray) {
+                        return;
+                    }
                     ctrl.target_block_flash = Some((block, TARGET_BLOCK_FLASH_SECS));
                     sfx.send(GameSfx::UiClick);
                     return;
@@ -6550,6 +6704,9 @@ pub fn handle_player_rts_input(
                                 let min = rifle_grenade_min_range_for(&sim.world, local_pid, sq);
                                 min > 0.0 && xz_dist_sq(sq.x, sq.z, hit.x, hit.z) < min * min
                             }) {
+                                if switch_to_clicked_squad(&sim, &mut ctrl, &mut sfx, click_ground, click_ray) {
+                                    return;
+                                }
                                 ctrl.min_range_flash = MIN_RANGE_FLASH_SECS;
                                 sfx.send(GameSfx::UiClick);
                                 return;
@@ -6656,6 +6813,11 @@ pub fn handle_player_rts_input(
                 sim.issue_player_commands(&[cmd]);
                 return;
             }
+            KitAimOutcome::Miss | KitAimOutcome::TooClose
+                if switch_to_clicked_squad(&sim, &mut ctrl, &mut sfx, click_ground, click_ray) =>
+            {
+                return;
+            }
             KitAimOutcome::Miss => {
                 sfx.send(GameSfx::UiClick);
                 return;
@@ -6694,6 +6856,7 @@ pub fn handle_player_rts_input(
                         ctrl.order_ping = Some((hit.x, hit.z, 0.9, true));
                         ctrl.arm_emplacement_ability = None;
                     }
+                    Err(_) if switch_to_clicked_squad(&sim, &mut ctrl, &mut sfx, click_ground, click_ray) => {}
                     Err(reason) => {
                         ctrl.refusal_flash = Some((reason, TARGET_BLOCK_FLASH_SECS));
                         sfx.send(GameSfx::UiClick);
@@ -6725,6 +6888,7 @@ pub fn handle_player_rts_input(
                         ctrl.order_ping = Some((hit.x, hit.z, 0.9, true));
                         ctrl.arm_base_artillery = None;
                     }
+                    Err(_) if switch_to_clicked_squad(&sim, &mut ctrl, &mut sfx, click_ground, click_ray) => {}
                     Err(block) => {
                         // Stays armed and says why, like a refused off-map click.
                         if let Some(block) = block {
@@ -6772,7 +6936,7 @@ pub fn handle_player_rts_input(
                     sim.issue_player_commands(&[cmd]);
                     ctrl.order_ping = Some((hit.x, hit.z, 0.9, true));
                     ctrl.arm_target_weak_point = false;
-                } else {
+                } else if !switch_to_clicked_squad(&sim, &mut ctrl, &mut sfx, click_ground, click_ray) {
                     // Not on an enemy vehicle: keep aiming.
                     sfx.send(GameSfx::UiClick);
                 }
@@ -6832,7 +6996,7 @@ pub fn handle_player_rts_input(
     }
 
     // Left-click / Box-drag selection
-    if mouse.just_pressed(MouseButton::Left)
+    if mouse.just_pressed(MouseButton::Left) && !pointer_blocked
         && let Some(pos) = window.cursor_position() {
             ctrl.drag_start = Some(pos);
             ctrl.drag_current = Some(pos);
@@ -6880,31 +7044,7 @@ pub fn handle_player_rts_input(
                     }
                 // Walk-on troops are not selectable until they cross onto the battlefield;
                 // a transport's passengers are picked through its panel (BUG-089).
-                let owned: Vec<(SquadId, SquadRole, Vec<(f32, f32)>)> = sim
-                    .world
-                    .squads
-                    .values()
-                    .filter(|s| s.owner == local_pid && squad_world_pickable(&sim.world, s))
-                    .map(|sq| {
-                        (
-                            sq.id,
-                            sq.role,
-                            squad_sample_xz(sq.x, sq.z, sq.models, &sq.model_hps, &sq.slot_offsets),
-                        )
-                    })
-                    .collect();
-                let mut best: Option<(SquadId, u8, f32)> = None;
-                for (id, role, points) in &owned {
-                    let Some(score) =
-                        sample_hit_score(&sim, points, selection_hit_radius(*role), ground, ray)
-                    else {
-                        continue;
-                    };
-                    if better_score(score, best.map(|(_, rank, d2)| (rank, d2))) {
-                        best = Some((*id, score.0, score.1));
-                    }
-                }
-                if let Some((sid, _, _)) = best {
+                if let Some(sid) = own_squad_under(&sim, local_pid, ground, ray) {
                     ctrl.selected.insert(sid);
                     // Milestone 44: a double click on a squad selects every squad of the
                     // same type on screen.
@@ -7055,6 +7195,12 @@ pub fn handle_player_rts_input(
                 }
             }
         }
+
+    // Over the HUD only a drag that started on the battlefield is finished; no new right
+    // click reaches the ground from here.
+    if pointer_blocked && ctrl.rmb_drag.is_none() {
+        return;
+    }
 
     // Set the rally point on RMB when a friendly production building is selected and no
     // squad is (`SimCommand::SetBuildingRallyPoint`), with the move-marker ping and the
@@ -7341,18 +7487,7 @@ pub fn handle_player_rts_input(
                 };
 
                 let near_bldg = if facing.is_none() && near_enemy.is_none() {
-                    sim.world
-                        .world_buildings
-                        .iter()
-                        .filter(|b| !b.destroyed && b.occupant.is_none())
-                        .map(|b| {
-                            let dx = b.x - anchor.x;
-                            let dz = b.z - anchor.z;
-                            let r = b.radius + 3.5;
-                            (b.id, b.x, b.z, dx * dx + dz * dz, r * r)
-                        })
-                        .filter(|&(_, _, _, d2, r2)| d2 <= r2)
-                        .min_by(|a, b| a.3.total_cmp(&b.3))
+                    house_to_enter(&sim.world, anchor.x, anchor.z, ray).map(|b| (b.id, b.x, b.z))
                 } else {
                     None
                 };
@@ -7698,7 +7833,7 @@ pub fn handle_player_rts_input(
                 } else if let Some((px, pz, attack_ping, cap_cmds)) = capture_click {
                     cmds = cap_cmds;
                     ctrl.order_ping = Some((px, pz, 0.9, attack_ping));
-                } else if let Some((bid, bx, bz, _, _)) = near_bldg {
+                } else if let Some((bid, bx, bz)) = near_bldg {
                     let mut assigned = false;
                     for sid in sel_ids {
                         let can_garrison = sim
@@ -7723,23 +7858,11 @@ pub fn handle_player_rts_input(
                     ctrl.order_ping = Some((bx, bz, 0.9, true));
                 } else {
                     // Spread multiple squads perpendicular to facing (or along X if simple click).
-                    // A short order behind a tank's nose reverses instead of pivoting the hull.
-                    let perp = if let Some(yaw) = facing {
-                        Vec2::new(yaw.cos(), -yaw.sin())
-                    } else {
-                        Vec2::new(1.0, 0.0)
-                    };
-                    let count = sel_ids.len() as f32;
-                    for (i, sid) in sel_ids.into_iter().enumerate() {
-                        let offset = (i as f32 - (count - 1.0) * 0.5) * 5.0;
-                        cmds.push(ground_move_for_squad(
-                            &sim,
-                            sid,
-                            anchor.x + perp.x * offset,
-                            anchor.z + perp.y * offset,
-                            facing,
-                        ));
+                    // A short plain order behind a tank's nose reverses instead of pivoting the hull.
+                    for (sid, x, z) in move_spread(sel_ids, (anchor.x, anchor.z), facing) {
+                        cmds.push(ground_move_for_squad(&sim, sid, x, z, facing));
                     }
+                    ctrl.order_facing = facing.map(|yaw| ((anchor.x, anchor.z), yaw));
                     ctrl.order_ping = Some((anchor.x, anchor.z, 0.9, false));
                 }
                 if !cmds.is_empty() {
@@ -8086,6 +8209,58 @@ pub fn house_at(world: &poz2_sim::SimWorld, x: f32, z: f32) -> Option<&poz2_sim:
                 .total_cmp(&xz_dist_sq(b.x, b.z, x, z))
                 .then(a.id.cmp(&b.id))
         })
+}
+
+/// Extra reach (m) round a house's walls for a move order to go inside.
+pub const HOUSE_ENTER_MARGIN_M: f32 = 0.5;
+/// How high (m) a house's walls stand for a click on them: its ground lies behind it.
+const HOUSE_WALL_M: f32 = 3.0;
+
+/// PT-05: the empty house a right click at `(x, z)` sends a squad into: the one under the
+/// pointer, by its own walls, seen along the cursor's `ray` or standing on the point itself.
+/// A click beside a house is a move order: it used to reach metres past the walls, so a squad
+/// told to step out was sent into the house next door.
+pub fn house_to_enter(
+    world: &poz2_sim::SimWorld,
+    x: f32,
+    z: f32,
+    ray: Option<(Vec3, Vec3)>,
+) -> Option<&poz2_sim::WorldBuilding> {
+    let at = |x: f32, z: f32, margin: f32| {
+        world
+            .world_buildings
+            .iter()
+            .filter(|b| !b.destroyed && b.num_squad_slots > 0 && b.footprint_contains(x, z, margin))
+            .min_by(|a, b| {
+                xz_dist_sq(a.x, a.z, x, z).total_cmp(&xz_dist_sq(b.x, b.z, x, z)).then(a.id.cmp(&b.id))
+            })
+    };
+    // Where the ray passes over the ground at the height of the walls, from their top down.
+    let ground = world.surface_at(x, z);
+    let on_wall = ray.filter(|(_, dir)| dir.y < -1.0e-3).and_then(|(from, dir)| {
+        (1..=6).rev().find_map(|step| {
+            let height = ground + HOUSE_WALL_M * step as f32 / 6.0;
+            let p = from + dir * ((height - from.y) / dir.y);
+            at(p.x, p.z, 0.0)
+        })
+    });
+    on_wall.or_else(|| at(x, z, HOUSE_ENTER_MARGIN_M)).filter(|b| b.occupant.is_none())
+}
+
+/// PT-05: the orders that bring the selected squads out of the houses, trenches and fighting
+/// positions they are in.
+pub fn leave_building_commands(
+    world: &poz2_sim::SimWorld,
+    pid: poz2_sim::PlayerId,
+    selected: &HashSet<SquadId>,
+) -> Vec<SimCommand> {
+    let inside = |id: &SquadId| {
+        let sq = world.squads.get(id).filter(|s| s.owner == pid && s.models > 0 && !s.retreating);
+        sq.is_some_and(|s| s.garrisoned_in.is_some()) || (sq.is_some() && world.in_fighting_position(*id))
+    };
+    let mut ids: Vec<SquadId> = selected.iter().copied().filter(inside).collect();
+    ids.sort_unstable();
+    ids.into_iter().map(|squad_id| SimCommand::Ungarrison { squad_id }).collect()
 }
 
 /// Whether any selected squad may Attack Ground (`poz2_sim::squad_can_attack_ground`):
@@ -11113,6 +11288,53 @@ mod m31_lane_c_input_tests {
         // A second squad slot opens it again.
         w.world_buildings[0].num_squad_slots = 2;
         assert_eq!(garrison_hover_target(&w, 0, &set(&[inf]), -58.0, 61.0), Some(3));
+    }
+
+    /// PT-05: the walls decide, not a circle metres past them; and a click on the wall a
+    /// player sees counts, though the ground under it lies behind the house.
+    #[test]
+    fn a_click_beside_a_house_is_no_order_to_go_in() {
+        let mut w = world();
+        house(&mut w, None);
+        // 10 x 8 m round (-60, 60), its corners 6.4 m out.
+        for (x, z, inside) in [
+            (-60.0, 60.0, true),
+            (-55.4, 60.0, true),
+            (-54.0, 60.0, false),
+            (-60.0, 65.5, false),
+            (-52.0, 66.0, false),
+        ] {
+            assert_eq!(house_to_enter(&w, x, z, None).map(|b| b.id), inside.then_some(3), "({x}, {z})");
+        }
+        let ground = w.surface_at(-60.0, 60.0);
+        // The camera looks north over the house and down at 45 degrees.
+        let look = |z: f32| {
+            let dir = Vec3::new(0.0, -1.0, 1.0).normalize();
+            Some((Vec3::new(-60.0, ground + 20.0, z - 20.0), dir))
+        };
+        assert_eq!(house_to_enter(&w, -60.0, 66.0, look(66.0)).map(|b| b.id), Some(3), "its back wall is in the way");
+        assert!(house_to_enter(&w, -60.0, 70.0, look(70.0)).is_none(), "behind the house");
+        assert!(house_to_enter(&w, -60.0, 54.0, look(54.0)).is_none(), "in front of it");
+        // Held, it is no house to go into.
+        w.world_buildings[0].occupant = Some(77);
+        assert!(house_to_enter(&w, -60.0, 60.0, None).is_none());
+    }
+
+    #[test]
+    fn a_squad_in_a_house_is_ordered_out() {
+        let mut w = world();
+        let (inf, other) = (
+            squad(&mut w, 0, SquadRole::LineInfantry, -60.0, 60.0),
+            squad(&mut w, 0, SquadRole::LineInfantry, -40.0, 40.0),
+        );
+        house(&mut w, Some(inf));
+        w.squads.get_mut(&inf).unwrap().garrisoned_in = Some(3);
+        let orders = leave_building_commands(&w, 0, &set(&[inf, other]));
+        assert_eq!(orders, vec![SimCommand::Ungarrison { squad_id: inf }]);
+        assert!(leave_building_commands(&w, 1, &set(&[inf])).is_empty(), "not another player's");
+        w.apply_commands(0, &orders);
+        assert_eq!(w.squads[&inf].garrisoned_in, None);
+        assert!(leave_building_commands(&w, 0, &set(&[inf, other])).is_empty());
     }
 }
 

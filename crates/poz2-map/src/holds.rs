@@ -494,6 +494,11 @@ pub const RETAIL_SCENERY_HOUSES: &[&str] = &[
     "wrecked_british_churchill_crocodile_brew_up",
 ];
 
+/// Houses kept shut even when the archive gives them a `hold_ext`. Currently empty so every
+/// retail garrisonable blueprint (including `log_thatched_2x2x1_cottage_01`) stays enterable
+/// across all ranked maps per retail game data.
+pub const CLOSED_HOUSES: &[&str] = &[];
+
 /// Lower-case blueprint stem of `ebp_name` (a bare stem or a path).
 fn stem_of(ebp_name: &str) -> String {
     let lower = ebp_name.to_ascii_lowercase().replace('\\', "/");
@@ -502,9 +507,13 @@ fn stem_of(ebp_name: &str) -> String {
     file.strip_suffix(".ebp").unwrap_or(file).to_string()
 }
 
-/// `(num_slots, num_squad_slots)` of a prop retail lets soldiers into.
+/// `(num_slots, num_squad_slots)` of a prop soldiers may enter: retail's holds less
+/// [`CLOSED_HOUSES`].
 pub fn retail_hold(ebp_name: &str) -> Option<(u8, u8)> {
     let stem = stem_of(ebp_name);
+    if CLOSED_HOUSES.contains(&stem.as_str()) {
+        return None;
+    }
     RETAIL_HOLDS
         .binary_search_by(|(name, _, _)| (*name).cmp(stem.as_str()))
         .ok()
@@ -516,6 +525,9 @@ pub fn retail_hold(ebp_name: &str) -> Option<(u8, u8)> {
 pub fn is_retail_hold(ebp_name: &str) -> Option<bool> {
     if retail_hold(ebp_name).is_some() {
         return Some(true);
+    }
+    if CLOSED_HOUSES.contains(&stem_of(ebp_name).as_str()) {
+        return Some(false);
     }
     RETAIL_SCENERY_HOUSES
         .binary_search(&stem_of(ebp_name).as_str())
@@ -546,5 +558,26 @@ mod tests {
             assert_eq!(is_retail_hold(scenery), Some(false), "{scenery}");
         }
         assert_eq!(is_retail_hold("my_mod_house"), None);
+    }
+
+    /// Retail `log_thatched_2x2x1_cottage_01` has a 12-slot, 2-squad hold and stays open
+    /// across ranked maps unless explicitly overridden in `CLOSED_HOUSES`.
+    #[test]
+    fn retail_thatched_cottage_keeps_its_hold() {
+        for name in [
+            "log_thatched_2x2x1_cottage_01",
+            "environment\\art_ambient\\Log_Thatched_2x2x1_Cottage_01.rgd",
+        ] {
+            assert_eq!(retail_hold(name), Some((12, 2)), "{name}");
+            assert_eq!(is_retail_hold(name), Some(true), "{name}");
+        }
+        for open in ["log_wooden_2x3x1_cottage_01", "log_thatched_2x3x1_cottage_01"] {
+            assert_eq!(is_retail_hold(open), Some(true), "{open}");
+        }
+        // Any house added to CLOSED_HOUSES must be one the archive opens (never a scenery prop).
+        for shut in CLOSED_HOUSES {
+            assert!(RETAIL_HOLDS.iter().any(|h| h.0 == *shut), "{shut}");
+            assert!(!RETAIL_SCENERY_HOUSES.contains(shut), "{shut}");
+        }
     }
 }

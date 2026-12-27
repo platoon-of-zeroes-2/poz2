@@ -1682,7 +1682,8 @@ pub(crate) mod tests {
     #[test]
     fn watch_live_joins_a_running_match_as_a_spectator() {
         let mm = matchmaker();
-        let session = SessionConfig { tick_hz: 0, team_size: TeamSize::OneVOne, ..SessionConfig::default() };
+        let session =
+            SessionConfig { tick_hz: 0, team_size: TeamSize::OneVOne, start_countdown_ms: 0, ..SessionConfig::default() };
         let server = GameServer::bind("127.0.0.1:0", session, PrivateEloStore::in_memory()).unwrap();
         mm.set_custom_sessions(vec![server.watch()]);
         let mut app = sheet_app(1920.0, 1080.0);

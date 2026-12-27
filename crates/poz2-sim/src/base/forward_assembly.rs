@@ -198,6 +198,9 @@ impl SimWorld {
     /// Forward Assemblies with a finished retreat point `player_id`'s infantry may retreat
     /// to: `(x, z)`.
     pub fn forward_assembly_retreat_points(&self, player_id: crate::PlayerId) -> Vec<(f32, f32)> {
+        if self.m66.forward_retreat_off.contains(&player_id) {
+            return Vec::new();
+        }
         self.m66
             .fa_done
             .iter()

@@ -376,7 +376,7 @@ fn windup_clips_fire_when_the_windup_ends() {
     let nade = ThrowWindup { kind: ThrowWindupKind::Grenade, remaining_secs: 0.6, total_secs: None, ..snare };
     let (clip, secs) = anim::windup_clip(&nade, Some(GrenadePayload::Molotov), None);
     assert_eq!(clip, C::MolotovThrow);
-    assert!((secs - (0.6 + anim::WINDUP_FOLLOW_THROUGH_SECS)).abs() < 1e-4);
+    assert!((secs * anim::THROW_RELEASE_U - 0.6).abs() < 1e-4, "the hand opens as the wind-up ends");
     assert_eq!(anim::windup_clip(&nade, None, None).0, C::GrenadeThrow);
 }
 

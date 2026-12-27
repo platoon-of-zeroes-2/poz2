@@ -1950,27 +1950,42 @@ pub(crate) fn tank_fire_lumens(peak: f32, age: f32, life: f32) -> f32 {
     peak * (1.0 - u).powi(2) * flicker
 }
 
-/// A turret blown off its ring: it is thrown up, tumbles and drops back onto the hull at
-/// its wreck pose.
+/// A turret blown off its ring: it is thrown up, tumbles over once and comes down on the
+/// ground beside the hull, where it stays.
 #[derive(Component, Debug, Clone, Copy)]
 pub(crate) struct TurretBlowOff {
     pub age: f32,
     pub delay: f32,
     pub flight: f32,
+    /// Height (m) of its throw over the line from start to end.
     pub peak_m: f32,
-    /// Rest transform on the wrecked hull.
+    /// Its pose on the hull, and the one it comes to rest in.
+    pub from: Transform,
     pub rest: Transform,
-    pub spin: Vec3,
+    /// What it tumbles about, in its own frame.
+    pub axis: Vec3,
 }
 
-/// Height (m) over its rest pose of a blown turret at `age` (a parabola over its flight).
-pub(crate) fn turret_blow_height(b: &TurretBlowOff, age: f32) -> f32 {
+/// Pose of a blown turret at `age`: on the hull (riding its first jolt) until the ammunition
+/// goes, then a throw that ends exactly in its resting pose.
+pub(crate) fn turret_blow_pose(b: &TurretBlowOff, age: f32) -> Transform {
     let t = age - b.delay;
-    if t <= 0.0 || t >= b.flight {
-        return 0.0;
+    if t <= 0.0 {
+        let mut seated = b.from;
+        seated.translation.y += hull_settle_lift(age);
+        return seated;
+    }
+    if t >= b.flight {
+        return b.rest;
     }
     let u = t / b.flight;
-    4.0 * b.peak_m * u * (1.0 - u)
+    let jolt = hull_settle_lift(b.delay) * (1.0 - u);
+    let up = Vec3::Y * (4.0 * b.peak_m * u * (1.0 - u) + jolt);
+    Transform {
+        translation: b.from.translation.lerp(b.rest.translation, u) + up,
+        rotation: b.from.rotation.slerp(b.rest.rotation, u) * Quat::from_axis_angle(b.axis, u * std::f32::consts::TAU),
+        scale: b.rest.scale,
+    }
 }
 
 /// A hull that drops and settles onto its tracks after the blast.
@@ -2041,16 +2056,10 @@ pub(crate) fn animate_tank_destruction(
     }
     for (ent, mut b, mut tf) in &mut turrets {
         b.age += dt;
-        let t = b.age - b.delay;
-        if t >= b.flight {
-            *tf = b.rest;
+        *tf = turret_blow_pose(&b, b.age);
+        if b.age >= b.delay + b.flight {
             commands.entity(ent).remove::<TurretBlowOff>();
-            continue;
         }
-        let lift = turret_blow_height(&b, b.age);
-        let tumble = if t > 0.0 { b.spin * (t / b.flight) } else { Vec3::ZERO };
-        tf.translation = b.rest.translation + Vec3::Y * lift;
-        tf.rotation = b.rest.rotation * Quat::from_euler(EulerRot::XYZ, tumble.x, tumble.y, tumble.z);
     }
     for (ent, mut h, mut tf) in &mut hulls {
         h.age += dt;
@@ -3044,13 +3053,18 @@ mod m57_lane_c_fx_tests {
             delay: TANK_COOKOFF_AMMO_DELAY_SECS,
             flight: 1.1,
             peak_m: 2.6,
-            rest: Transform::IDENTITY,
-            spin: Vec3::X,
+            from: Transform::from_xyz(0.0, 1.8, 0.0),
+            rest: Transform::from_xyz(3.5, 0.4, 0.0),
+            axis: Vec3::X,
         };
-        assert_eq!(turret_blow_height(&b, 0.2), 0.0, "still seated before the cook-off");
-        let mid = turret_blow_height(&b, b.delay + b.flight * 0.5);
-        assert!((mid - 2.6).abs() < 1e-3, "peak {mid}");
-        assert_eq!(turret_blow_height(&b, b.delay + b.flight + 0.1), 0.0, "back on the hull");
+        assert_eq!(turret_blow_pose(&b, 0.2).translation.x, 0.0, "still seated before the cook-off");
+        let mid = turret_blow_pose(&b, b.delay + b.flight * 0.5).translation;
+        assert!(mid.y > 3.6 && (mid.x - 1.75).abs() < 1e-3, "thrown {mid}");
+        let down = b.delay + b.flight;
+        assert!(turret_blow_pose(&b, down - 0.01).translation.distance(b.rest.translation) < 0.2, "no jump at the end");
+        for late in [0.01, 0.1, 5.0, 60.0] {
+            assert_eq!(turret_blow_pose(&b, down + late), b.rest, "PT-36: it stays where it fell");
+        }
         assert!(hull_settle_lift(0.0) > 0.3, "kicked up by the blast");
         assert_eq!(hull_settle_lift(HULL_SETTLE_SECS), 0.0, "settled");
     }

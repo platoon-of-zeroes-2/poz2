@@ -3471,7 +3471,7 @@ impl TypedPingBeacons {
 /// The shape drawn in a typed ping's centre.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TypedPingGlyph {
-    Diamond,
+    Ring,
     Crosshair,
     Shield,
     DoubleRing,
@@ -3497,7 +3497,7 @@ pub fn typed_ping_style(kind: poz2_sim::TacticalPingKind) -> TypedPingStyle {
         K::Default => TypedPingStyle {
             rgb: [80, 224, 255],
             accent: [255, 214, 72],
-            glyph: TypedPingGlyph::Diamond,
+            glyph: TypedPingGlyph::Ring,
             pulse_hz: 2.2,
         },
         K::Attack => TypedPingStyle {
@@ -3576,10 +3576,20 @@ fn draw_typed_ping(c: &mut Canvas, cx: f32, cy: f32, b: &TypedPingBeacon, k: f32
     let (ix, iy) = (cx.round() as i32, cy.round() as i32);
     let s = |v: f32| ((v * k).round() as i32).max(1);
     match style.glyph {
-        TypedPingGlyph::Diamond => {
-            draw_diamond(c, ix, iy, s(5.0), [10, 12, 16]);
-            draw_diamond(c, ix, iy, s(4.0), style.accent);
-            draw_diamond(c, ix, iy, s(2.0), style.rgb);
+        TypedPingGlyph::Ring => {
+            blend_ring(c, cx, cy, 4.6 * k, 2.2 * k, [10, 12, 16], alpha * 0.8);
+            let r = 4.6 * k;
+            if let Some(mut mask) = CoverageMask::around(&[(cx - r, cy - r), (cx + r, cy + r)], 2.0 * k, c.size) {
+                let at = |i: u32| {
+                    let (s, co) = (i as f32 * std::f32::consts::TAU / 24.0).sin_cos();
+                    (cx + co * r, cy + s * r)
+                };
+                for i in 0..24 {
+                    mask.add_segment(at(i), at(i + 1), 0.8 * k);
+                }
+                mask.blend_into(c, style.rgb, alpha);
+            }
+            blend_ring(c, cx, cy, 0.8 * k, 1.6 * k, style.accent, alpha);
         }
         TypedPingGlyph::Crosshair => {
             blend_ring(c, cx, cy, 5.0 * k, 1.1 * k, style.rgb, alpha);

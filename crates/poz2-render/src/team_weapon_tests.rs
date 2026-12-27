@@ -422,7 +422,7 @@ fn bug297_aims_take_the_retail_colours() {
     let w = super::m20_replay_tests::flat_world(297);
     let aim = |in_range, smoke| {
         let mut ink = ReticleCanvas::default();
-        let p = EmplacementAimPreview { origin: (0.0, 0.0), range_m: 60.0, at: (20.0, 0.0), radius_m: 6.0, in_range, smoke };
+        let p = EmplacementAimPreview { origin: (0.0, 0.0), range_m: 60.0, min_m: 0.0, at: (20.0, 0.0), radius_m: 6.0, in_range, smoke };
         draw_emplacement_aim(&mut ink, &w, &p);
         ink
     };

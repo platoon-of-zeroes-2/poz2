@@ -70,8 +70,8 @@ const TRAIL_PUFFS_PER_FRAME: usize = 8;
 pub(crate) fn trail_smoke(body: RoundBody, offmap: bool) -> TrailSmoke {
     let s = |gap_m, life_secs, start_m, end_m, opacity| TrailSmoke { gap_m, life_secs, start_m, end_m, opacity };
     let mut t = match body {
-        RoundBody::MortarBomb => s(1.3, 0.75, 0.12, 0.5, 0.3),
-        RoundBody::LightShell => s(1.2, 0.8, 0.14, 0.6, 0.32),
+        RoundBody::MortarBomb => s(1.1, 1.1, 0.14, 0.62, 0.42),
+        RoundBody::LightShell => s(1.3, 1.15, 0.17, 0.75, 0.42),
         RoundBody::HeavyShell | RoundBody::Rocket => s(1.5, 1.2, 0.24, 1.15, 0.42),
         RoundBody::SuperHeavyShell => s(1.9, 1.7, 0.42, 2.1, 0.5),
         RoundBody::Bomb => s(2.6, 0.7, 0.16, 0.6, 0.2),
@@ -86,8 +86,8 @@ pub(crate) fn trail_smoke(body: RoundBody, offmap: bool) -> TrailSmoke {
 /// Length (m) of the thin retail shell-trail streak behind a round.
 fn streak_len_m(body: RoundBody, offmap: bool) -> f32 {
     let len = match body {
-        RoundBody::MortarBomb => 1.6,
-        RoundBody::LightShell => 2.2,
+        RoundBody::MortarBomb => 2.4,
+        RoundBody::LightShell => 2.8,
         RoundBody::HeavyShell | RoundBody::Rocket => 4.5,
         RoundBody::SuperHeavyShell => 6.0,
         RoundBody::Bomb => 1.4,
@@ -110,7 +110,7 @@ fn base_glow(body: RoundBody) -> Option<Vec3> {
 /// tactical camera; an aircraft's bomb falls dark, a rocket has its flame.
 fn arc_glow_m(body: RoundBody) -> Option<Vec2> {
     match body {
-        RoundBody::MortarBomb => Some(Vec2::new(0.13, 1.3)),
+        RoundBody::MortarBomb => Some(Vec2::new(0.18, 2.2)),
         RoundBody::LightShell => Some(Vec2::new(0.16, 2.0)),
         RoundBody::HeavyShell => Some(Vec2::new(0.24, 3.2)),
         RoundBody::SuperHeavyShell => Some(Vec2::new(0.36, 4.6)),
@@ -347,7 +347,27 @@ fn round_in_view(
     // A round lying on the ground keeps the heading it came down on.
     let flying = fuse_left.max(plan.flight.buried_secs);
     let dir = path_dir(|f| round_world_pos(world, g, plan, f).0, flying, g.fuse_total).unwrap_or(Vec3::NEG_Y);
-    ((pos, dir), shown && projectile_seen(world, viewer, g.owner_team, pos.x, pos.z))
+    ((pos, dir), shown && round_seen(world, viewer, g, plan, pos, fuse_left))
+}
+
+/// Share of a fogged tube's arc that stays out of the viewer's sight.
+const FOGGED_CLIMB: f32 = 0.35;
+
+/// Whether the viewer sees a lobbed round at `pos`. PT-30: one coming down on ground they can
+/// see is in the sky over it, fog or no fog: it is seen from near the top of its arc on, not
+/// only over the last metres of clear ground, where it seemed to pop up over its target. The
+/// climb out of a tube in the fog stays hidden, so it gives no gun away (BUG-100).
+fn round_seen(
+    world: &SimWorld,
+    viewer: Option<u8>,
+    g: &ActiveGrenade,
+    plan: &RoundPlan,
+    pos: Vec3,
+    fuse_left: f32,
+) -> bool {
+    projectile_seen(world, viewer, g.owner_team, pos.x, pos.z)
+        || (plan.pose(fuse_left).1 >= FOGGED_CLIMB
+            && projectile_seen(world, viewer, g.owner_team, g.target_x, g.target_z))
 }
 
 // ---------------------------------------------------------------------------------------
@@ -427,6 +447,7 @@ pub(crate) fn kit_round(world: &SimWorld, imp: &KitImpact) -> (ActiveGrenade, Ro
     } else {
         RoundPlan::of(&round).unwrap_or_else(|| RoundPlan::flare(start, target, secs, 0.0))
     };
+    let plan = plan.out_of_the_tube(world, &round);
     (round, plan)
 }
 
@@ -725,7 +746,15 @@ fn fire_report(
         // Out at the end of the tank's barrel, over its hull.
         (report.reach_m, height, report.dust) = (TANK_LOB_MUZZLE_REACH_M, TANK_LOB_MUZZLE_HEIGHT_M, 0.0);
     }
-    let muzzle = ground + Vec3::Y * height + dir * report.reach_m;
+    let mut muzzle = ground + Vec3::Y * height + dir * report.reach_m;
+    let mut dir = dir;
+    if let Some(((x, z), height)) = plan.tube() {
+        // PT-35: out of the drawn muzzle. A field gun's barrel lies flatter than its lob.
+        muzzle = Vec3::new(x, ground.y + height, z);
+        if plan.body != RoundBody::MortarBomb {
+            dir = (dir + Vec3::new(dir.x, 0.0, dir.z).normalize_or_zero()).normalize_or(dir);
+        }
+    }
     spawn_tube_report(commands, shared, vfx, fx, pool, muzzle, dir, ground, &report);
 }
 
@@ -821,13 +850,18 @@ pub(crate) fn colour_shell_tracers(
     shared: Res<SharedAssets>,
     mats: Res<ShellTracerMats>,
     mut fresh: Query<
-        (Entity, &TracerRound, &mut MeshMaterial3d<StandardMaterial>),
+        (Entity, &TracerRound, Option<&crate::AutocannonRound>, &mut MeshMaterial3d<StandardMaterial>),
         (Added<TracerRound>, Without<AtRoundSlug>),
     >,
     mut ribbons: Query<(&mut ExplosionFxSprite, &Transform), Added<ExplosionFxSprite>>,
 ) {
-    for (entity, round, mut mat) in &mut fresh {
+    for (entity, round, burst, mut mat) in &mut fresh {
         if mat.0 != shared.mat_tracer {
+            continue;
+        }
+        if let Some(crate::AutocannonRound(class)) = burst {
+            mat.0 = mats.0[*class as usize].clone();
+            commands.entity(entity).insert(ShellTracer(*class));
             continue;
         }
         let gap = |s: &poz2_sim::ShotEvent| (s.from.0 - round.from.x).hypot(s.from.1 - round.from.z);

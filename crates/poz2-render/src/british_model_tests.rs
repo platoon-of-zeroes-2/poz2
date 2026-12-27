@@ -118,6 +118,8 @@ fn m66_bug228_forward_assembly_draws_base_fwd_hq() {
     }
     assert_eq!(construction_art_for_ebp(FieldDefenseKind::Bunker, "soviet_forward_hq_urban_defense_mp"), None);
     assert_eq!(construction_art_for_ebp(FieldDefenseKind::Bunker, "fighting_position_mp"), None);
+    // PT-07: the OKW's Flak Emplacement is a gun, not a bunker.
+    assert_eq!(construction_art_for_ebp(FieldDefenseKind::Bunker, "flak_emplacement"), Some(UnitArtKind::OkwBaseFlak));
     // The sim lands the Forward Assembly as a bunker.
     assert_eq!(
         poz2_sim::construction_runtime("brit_forward_hq_mp").field_kind(),

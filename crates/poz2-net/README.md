@@ -43,6 +43,61 @@ Tick meaning: tick 0 is the fresh world; after applying bundle `t` the world is 
 `t`". Hashes, snapshots and resyncs for tick `t` all describe that state, and `catch_up`
 holds the bundles after `t`.
 
+## Refusals and rejoining
+
+A host never leaves a connection open that it did not let in. It sends one `Error { message }`
+and closes the line. The message is plain text in the shape every build has had, so a client on
+another build can read it; `RejectKind::of(message)` sorts it (`VersionMismatch`, `Full`,
+`BadToken`, `Superseded`, `Closed` and so on) and `RejectKind::is_final()` says whether trying
+again by itself is pointless.
+
+* **LAN and P2P** (`NetClient`): an open socket is not a joined room, least of all through a P2P
+  tunnel, which takes the connection before it has reached the host. `has_joined()` is true once
+  the host let the player in. When the line closes without a word, or nobody answers for 20
+  seconds, the client puts an `Error` of its own into `poll_messages()`. `close_reason()` keeps
+  the last words. `NetClient` never reconnects by itself.
+* **Sessions** (`GamePeer`): the peer comes back by itself after a broken line, but stops with
+  `Disconnected { reason }` when the host answered with a final refusal, or after five returns
+  that did not last.
+* **One connection per player.** A newer connection with the same token takes the seat, and the
+  older one is told `replaced: ...`, which is final. Without that word the two pushed each other
+  out for ever.
+* **Pings** come from the network thread, so a game that is busy loading or replaying is not
+  taken for dead. A game that stops polling for three minutes is.
+* A catch-up is cut into frames of 8 MiB at most. A LAN match with more than 48 MiB of orders
+  cannot be rejoined, and the player is told.
+
+## Seats, sides and starts
+
+Both lobbies follow the same rules. The left column is `ClientMsg` (LAN, P2P), the right one
+`NetMsg` (sessions).
+
+| Who | LAN and P2P | Session |
+| --- | --- | --- |
+| Player chooses their own army | `UpdateSlot { faction_code }` | `SetLoadout { faction_code }` |
+| Player changes teams | `SwitchTeam` | `SwitchTeam { player_id: None }` |
+| Host moves any player | `NetHost::move_seat(player_id)` | `SwitchTeam { player_id }` |
+| Claim or free a start | `ClaimStartSpot { spot_index }`, `NetHost::claim_start_spot` | `ClaimStartSpot { spot_index }` |
+| Commanders and bulletins, three each | `SetLoadout`, `NetHost::set_loadout` | `SetLoadout` |
+| Side of the map | `NetHost::set_map_sides` | `SetMapSides { sides }` (lobby host) |
+
+* **Switching** goes into an open seat of the other team, or in exchange with a CPU player. The
+  player keeps id and token, loses the claimed start, and gets an army of the new side if theirs
+  is on the other one.
+* **Allies against Axis.** A match with both sides on one team, or one side on both, does not
+  start, and everybody is told why. Automatch checks its own pairs.
+* **Starts** have one owner each. A team mate's claim stands; claiming one's own again frees it.
+  Leaving, switching teams, another map and other map sides free it too. A LAN host shows the
+  claims in `MatchLobbyConfig::start_picks` and turns them into
+  `rules.team_start_assignments` when the match starts.
+* **Map sides.** `MapSides::Random` flips a coin from the lobby's `seed` (LAN) or `session_id`
+  (session). Everybody sees the result in the lobby, as `swap_map_sides` or `sides_swapped`.
+  `poz2-server --map-sides random|standard|swapped` sets it for new lobbies, and `random` is
+  the default there.
+* **Secrets.** Every change goes to everybody in the room at once, but each player gets their own
+  view: until the start, the other team's armies, loadouts and claimed starts are left out. A
+  hosting game shows its player `NetHost::lobby_for(player_id)`.
+
 ## Draft and match flow
 
 * `StartDraft { mode }` (lobby host, full lobby) opens a draft over the retail ranked pool
@@ -155,6 +210,13 @@ Forward or expose that port too. It speaks the same length-prefixed JSON frames
   their CoH2 standing, or 1000. A new army, queue or premade team starts from it, between 700
   and 1850. Premade teams have records of their own (`teams` in the file).
 
+### Default server
+
+`default_server_addr()` is the server a game offers when the player set none:
+`play.poz2.org:7477`, or what `POZ2_DEFAULT_SERVER` said when the game was built (it is not read
+at run time); `none` turns it off. This is the session address: the matchmaker is expected one
+port higher, on 7478.
+
 ### Community directory
 
 Players can point *Browse Matches* at a list of servers: set `POZ2_SERVER_DIRECTORY`, or
@@ -185,6 +247,15 @@ loopback port the guest's `NetClient` dials).
 iroh's crypto (`ring`) needs a C compiler for the target, so the feature is off by default
 and the dedicated server builds without it: `cargo build --release -p poz2-net --bin
 poz2-server` (also for `x86_64-unknown-linux-musl`).
+
+### Short room codes
+
+The matchmaker also swaps a ticket for a code of six characters that can be read out
+(`RegisterRoomCode`, `ResolveRoomCode`). It carries none of the game. The host keeps a
+`RoomCodeLease` open while the room is; the code dies with that connection, and after two hours
+if nobody renews it. A guest hands whatever was typed to `resolve_room_code(matchmaker, text,
+timeout)`, which returns a pasted `POZ2-...` ticket as it is and looks a short code up. Codes
+use no `0`, `O`, `1`, `I` or `L`. One connection has one code and may ask 30 times a minute.
 
 ## Client-host fallback
 
@@ -217,7 +288,9 @@ Call `poll()` every frame and act on what it returns:
 `cargo test -p poz2-net --features p2p` runs the unit tests (the `m78_p2p_*` tunnel tests
 need the feature), `tests/matchmaker.rs` (automatch pairing on an unvetoed map, the
 ladder surviving a restart, the browser list), `tests/automatch_room.rs` and
-`tests/matched_players.rs` (countdown, dodges, names, cards, the AI), `tests/team_chat.rs`, and `tests/loopback.rs`, which drives real
+`tests/matched_players.rs` (countdown, dodges, names, cards, the AI), `tests/team_chat.rs`,
+`tests/rejoin_loops.rs` and `tests/refusals.rs` (coming back, and being told why not),
+`tests/lobby_seats.rs` (armies, teams, starts, loadouts, map sides), `tests/room_codes.rs`, and `tests/loopback.rs`, which drives real
 TCP peers on 127.0.0.1 through 2v2 and 4v4 relay, spectator catch-up, disconnect / AI
 takeover / handback, desync recovery, dedicated and client-host failover, both draft modes,
 Elo, pause and rematch.

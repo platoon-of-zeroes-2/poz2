@@ -315,6 +315,8 @@ pub fn apply_saved_setup(state: &mut LobbyState, saved: &SavedLobbySetup, restor
                 },
                 client_version: String::new(),
                 ai_persona: String::new(),
+                commanders: Vec::new(),
+                bulletins: Vec::new(),
             });
         }
         // The local commander always has a seat: the first one when the file names none.

@@ -1,7 +1,8 @@
 //! The main menu: the first screen, and the way to every kind of match.
 //!
 //! The left column leads to Skirmish, Automatch, Custom Matches, Replays, Mods, the
-//! Encyclopedia, Options and Quit. The right column gets friends into one game: host with a
+//! Encyclopedia, Options and Quit. The middle says what is new and links to the community
+//! ([`whats_new`]). The right column gets friends into one game: host with a
 //! room code to copy, or paste a friend's code and join. A match that was left while it still
 //! ran is offered on top.
 //!
@@ -9,22 +10,29 @@
 //! the match browser, Mods, Replays, Options) are the lobby's and open over it, so each
 //! exists once and works from both.
 
+mod steel;
+mod whats_new;
+
 use bevy::app::AppExit;
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 use poz2_net::SlotController;
 
+use self::steel::{light_steel_buttons, steel_button, steel_panel};
+use self::whats_new::{LinkOpener, handle_community_links, paint_community_links, spawn_whats_new};
 use crate::encyclopedia::BookButton;
 use crate::keybinds::KeybindOpenButton;
-use crate::lobby::online::{M78Button, M78Text, OnlineState, cancel_match, reveal_online_room, spawn_host_toggle};
+use crate::lobby::online::{M78Button, M78Text, OnlineState, cancel_match, reveal_online_room, spawn_room_code};
+use crate::lobby::profile_setup::{ProfileSetup, drive_profile_setup, spawn_profile_setup, sync_profile_ui};
 use crate::lobby::rejoin::{RejoinState, drive_rejoin, feed_held_events, remember_live_match};
 use crate::lobby::session_room::{
     SessionRoom, handle_room_buttons, preview_session_map, publish_session_loadout, spawn_session_room, sync_session_room,
 };
+use crate::lobby::start_countdown::{handle_countdown_button, spawn_countdown_bar, sync_countdown_bar};
 use crate::lobby::widgets::{button, row, set_text, text};
 use crate::lobby::{
-    BRASS, BRASS_DIM, FIELD_BG, GO, GO_EDGE, GUNMETAL_PANEL, LobbyButton, LobbyState, MILITARY_BRASS, MUTED, NetMode,
-    OptionsOpenButton, PANEL_BG, PAPER, ROW_BG, STEEL_BG, STEEL_EDGE, button_hover_style, close_lobby_sheets, handle_lobby_ui_and_network,
+    BRASS, BRASS_DIM, GO, GO_EDGE, LobbyButton, LobbyState, MILITARY_BRASS, MUTED, NetMode,
+    OptionsOpenButton, PAPER, ROW_BG, STEEL_BG, STEEL_EDGE, button_hover_style, close_lobby_sheets, handle_lobby_ui_and_network,
     set_display, spawn_atmosphere, spawn_paper_header, unix_now,
 };
 use crate::party_and_ladder::{Sheet, SocialButton};
@@ -33,6 +41,11 @@ use crate::party_and_ladder::{Sheet, SocialButton};
 const MENU_Z: i32 = 203;
 const NAV_W: f32 = 340.0;
 const NAV_BUTTON_H: f32 = 58.0;
+const PANEL_PAD: f32 = 14.0;
+const PANEL_GAP: f32 = 10.0;
+/// Eight rows of buttons in their panel.
+const NAV_ROWS: f32 = 8.0;
+const NAV_H: f32 = NAV_ROWS * NAV_BUTTON_H + (NAV_ROWS - 1.0) * PANEL_GAP + 2.0 * (PANEL_PAD + 2.0);
 
 /// Whether the menu covers the lobby.
 #[derive(Resource)]
@@ -87,23 +100,33 @@ impl Plugin for MainMenuPlugin {
         app.insert_resource(MainMenu { shown: self.open })
             .insert_resource(RejoinState::load())
             .init_resource::<SessionRoom>()
-            .add_systems(Startup, (spawn_main_menu, spawn_session_room))
+            .init_resource::<ProfileSetup>()
+            .init_resource::<LinkOpener>()
+            .add_systems(Startup, (spawn_main_menu, spawn_session_room, spawn_profile_setup, spawn_countdown_bar))
             .add_systems(
                 Update,
                 (
                     handle_menu_buttons,
                     handle_room_buttons,
+                    handle_countdown_button,
                     crate::lobby::online::list_self_hosted_match,
                     drive_rejoin,
                     publish_session_loadout,
                     preview_session_map,
                     sync_session_room,
+                    sync_countdown_bar,
                     sync_main_menu,
+                    drive_profile_setup,
+                    sync_profile_ui,
                 )
                     .chain()
                     .after(handle_lobby_ui_and_network)
                     .after(reveal_online_room)
                     .before(crate::open_lobby_server_session),
+            )
+            .add_systems(
+                Update,
+                (handle_community_links, paint_community_links, light_steel_buttons).after(handle_menu_buttons),
             )
             .add_systems(
                 Update,
@@ -145,7 +168,7 @@ pub(crate) fn spawn_main_menu(mut commands: Commands, menu: Res<MainMenu>) {
             spawn_atmosphere(root);
             root.spawn(Node {
                 width: Val::Percent(94.0),
-                max_width: Val::Px(1280.0),
+                max_width: Val::Px(1640.0),
                 height: Val::Percent(92.0),
                 ..column(14.0)
             })
@@ -161,6 +184,7 @@ pub(crate) fn spawn_main_menu(mut commands: Commands, menu: Res<MainMenu>) {
                     })
                     .with_children(|body| {
                         spawn_navigation(body);
+                        spawn_whats_new(body);
                         spawn_hub(body);
                     });
             });
@@ -168,40 +192,26 @@ pub(crate) fn spawn_main_menu(mut commands: Commands, menu: Res<MainMenu>) {
 }
 
 fn spawn_title(frame: &mut ChildBuilder<'_>) {
-    frame
-        .spawn((
-            Node {
-                padding: UiRect::axes(Val::Px(18.0), Val::Px(10.0)),
-                border: UiRect::all(Val::Px(2.0)),
-                column_gap: Val::Px(12.0),
-                justify_content: JustifyContent::SpaceBetween,
-                ..row(12.0)
-            },
-            BackgroundColor(GUNMETAL_PANEL),
-            BorderColor(STEEL_EDGE),
-        ))
-        .with_children(|banner| {
-            text(banner, poz2_version::PRODUCT_BANNER, 30.0, MILITARY_BRASS, None, ());
-            text(banner, "", 14.0, PAPER, None, MenuText::Player);
-        });
+    let node = Node {
+        padding: UiRect::axes(Val::Px(18.0), Val::Px(10.0)),
+        justify_content: JustifyContent::SpaceBetween,
+        ..row(12.0)
+    };
+    steel_panel(frame, node, STEEL_EDGE, (), |banner| {
+        text(banner, poz2_version::PRODUCT_BANNER, 30.0, MILITARY_BRASS, None, ());
+        text(banner, "", 14.0, PAPER, None, MenuText::Player);
+    });
 }
 
 fn panel(parent: &mut ChildBuilder<'_>, edge: Color, marker: impl Bundle, body: impl FnOnce(&mut ChildBuilder<'_>)) {
-    parent
-        .spawn((
-            Node {
-                width: Val::Percent(100.0),
-                padding: UiRect::all(Val::Px(14.0)),
-                border: UiRect::all(Val::Px(2.0)),
-                flex_shrink: 0.0,
-                overflow: Overflow::clip(),
-                ..column(10.0)
-            },
-            BackgroundColor(PANEL_BG),
-            BorderColor(edge),
-            marker,
-        ))
-        .with_children(body);
+    let node = Node {
+        width: Val::Percent(100.0),
+        padding: UiRect::all(Val::Px(PANEL_PAD)),
+        flex_shrink: 0.0,
+        overflow: Overflow::clip(),
+        ..column(PANEL_GAP)
+    };
+    steel_panel(parent, node, edge, marker, body);
 }
 
 fn spawn_navigation(body: &mut ChildBuilder<'_>) {
@@ -209,40 +219,41 @@ fn spawn_navigation(body: &mut ChildBuilder<'_>) {
         panel(nav, STEEL_EDGE, (), |p| {
             let full = Val::Percent(100.0);
             let (h, big) = (NAV_BUTTON_H, 22.0);
-            button(p, MenuButton::Skirmish, "SKIRMISH", (), full, h, big, GO, GO_EDGE);
-            button(p, M78Button::OpenAutomatch, "AUTOMATCH", (), full, h, big, BRASS_DIM, GO_EDGE);
-            button(p, M78Button::OpenBrowser, "CUSTOM MATCHES", (), full, h, big, ROW_BG, BRASS);
+            steel_button(p, MenuButton::Skirmish, "SKIRMISH", full, h, big, GO, GO_EDGE);
+            steel_button(p, M78Button::OpenAutomatch, "AUTOMATCH", full, h, big, BRASS_DIM, GO_EDGE);
+            steel_button(p, M78Button::OpenBrowser, "CUSTOM MATCHES", full, h, big, ROW_BG, BRASS);
             let half = Val::Px((NAV_W - 32.0 - 10.0) / 2.0);
             p.spawn(row(10.0)).with_children(|r| {
-                button(r, SocialButton::Open(Sheet::Party), "PARTY", (), half, h, 18.0, BRASS_DIM, GO_EDGE);
-                button(r, SocialButton::Open(Sheet::Ladder), "LADDER", (), half, h, 18.0, ROW_BG, BRASS);
+                steel_button(r, SocialButton::Open(Sheet::Party), "PARTY", half, h, 18.0, BRASS_DIM, GO_EDGE);
+                steel_button(r, SocialButton::Open(Sheet::Ladder), "LADDER", half, h, 18.0, ROW_BG, BRASS);
             });
             p.spawn(row(10.0)).with_children(|r| {
-                button(r, SocialButton::Open(Sheet::Watch), "WATCH LIVE", (), half, h, 18.0, ROW_BG, BRASS);
-                button(r, LobbyButton::OpenReplays, "REPLAYS", (), half, h, 18.0, ROW_BG, BRASS);
+                steel_button(r, SocialButton::Open(Sheet::Watch), "WATCH LIVE", half, h, 18.0, ROW_BG, BRASS);
+                steel_button(r, LobbyButton::OpenReplays, "REPLAYS", half, h, 18.0, ROW_BG, BRASS);
             });
             p.spawn(row(10.0)).with_children(|r| {
-                button(r, LobbyButton::OpenMods, "MODS", (), half, h, 18.0, ROW_BG, BRASS);
-                button(r, BookButton::Open, "ENCYCLOPEDIA", (), half, h, 16.0, ROW_BG, BRASS);
+                steel_button(r, LobbyButton::OpenMods, "MODS", half, h, 18.0, ROW_BG, BRASS);
+                steel_button(r, BookButton::Open, "ENCYCLOPEDIA", half, h, 16.0, ROW_BG, BRASS);
             });
             p.spawn(row(10.0)).with_children(|r| {
-                button(r, (OptionsOpenButton, MenuSheetButton), "OPTIONS", (), half, h, 18.0, ROW_BG, BRASS);
-                button(r, (KeybindOpenButton, MenuSheetButton), "HOTKEYS", (), half, h, 18.0, ROW_BG, BRASS);
+                steel_button(r, (OptionsOpenButton, MenuSheetButton), "OPTIONS", half, h, 18.0, ROW_BG, BRASS);
+                steel_button(r, (KeybindOpenButton, MenuSheetButton), "HOTKEYS", half, h, 18.0, ROW_BG, BRASS);
             });
-            button(p, MenuButton::Quit, "QUIT", (), full, h, 18.0, ROW_BG, STEEL_EDGE);
+            steel_button(p, MenuButton::Quit, "QUIT", full, h, 18.0, ROW_BG, STEEL_EDGE);
         });
     });
 }
 
 fn spawn_hub(body: &mut ChildBuilder<'_>) {
-    body.spawn(Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), ..column(14.0) })
+    // A little wider than the news: at 1280x720 its status lines need the room.
+    body.spawn(Node { flex_grow: 1.2, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), ..column(12.0) })
         .with_children(|hub| {
             panel(hub, GO_EDGE, MenuPanel::Rejoin, |p| {
                 text(p, "", 20.0, GO_EDGE, None, MenuText::RejoinTitle);
                 text(p, "", 14.0, PAPER, None, MenuText::RejoinLine);
                 p.spawn(row(10.0)).with_children(|r| {
-                    button(r, MenuButton::Rejoin, "REJOIN MATCH", (), Val::Px(280.0), 52.0, 20.0, GO, GO_EDGE);
-                    button(r, MenuButton::Dismiss, "Dismiss", (), Val::Px(120.0), 52.0, 14.0, ROW_BG, STEEL_EDGE);
+                    steel_button(r, MenuButton::Rejoin, "REJOIN MATCH", Val::Px(280.0), 52.0, 20.0, GO, GO_EDGE);
+                    steel_button(r, MenuButton::Dismiss, "Dismiss", Val::Px(120.0), 52.0, 14.0, ROW_BG, STEEL_EDGE);
                 });
                 text(p, "", 13.0, MUTED, None, MenuText::RejoinStatus);
             });
@@ -253,7 +264,7 @@ fn spawn_hub(body: &mut ChildBuilder<'_>) {
                             text(lines, "", 20.0, GO_EDGE, None, M78Text::AmTimer);
                             text(lines, "", 13.0, MUTED, None, M78Text::AmServer);
                         });
-                    button(r, M78Button::AmCancel, "CANCEL SEARCH", (), Val::Px(190.0), 48.0, 16.0, ROW_BG, GO_EDGE);
+                    steel_button(r, M78Button::AmCancel, "CANCEL SEARCH", Val::Px(190.0), 48.0, 16.0, ROW_BG, GO_EDGE);
                 });
             });
             panel(hub, STEEL_EDGE, (), spawn_friends);
@@ -266,35 +277,24 @@ fn spawn_friends(p: &mut ChildBuilder<'_>) {
     text(p, "INVITE", 16.0, BRASS, None, ());
     text(p, "Host a match and send your friends the room code. No port forwarding needed.", 13.0, PAPER, None, ());
     p.spawn(row(8.0)).with_children(|r| {
-        spawn_host_toggle(r);
-        button(r, M78Button::HostMatch, "HOST MATCH", (), Val::Px(200.0), 46.0, 18.0, GO, GO_EDGE);
+        for (kind, label) in [(M78Button::HostPublic, "Host Public"), (M78Button::HostPrivate, "Host Private")] {
+            steel_button(r, kind, label, Val::Px(110.0), 36.0, 13.0, ROW_BG, STEEL_EDGE);
+        }
+        steel_button(r, M78Button::HostMatch, "HOST MATCH", Val::Px(200.0), 46.0, 18.0, GO, GO_EDGE);
     });
     p.spawn(row(8.0)).with_children(|r| {
-        r.spawn((
-            Node {
-                flex_grow: 1.0,
-                flex_basis: Val::Px(0.0),
-                height: Val::Px(46.0),
-                align_items: AlignItems::Center,
-                padding: UiRect::horizontal(Val::Px(12.0)),
-                border: UiRect::all(Val::Px(1.0)),
-                overflow: Overflow::clip(),
-                ..default()
-            },
-            BackgroundColor(FIELD_BG),
-            BorderColor(STEEL_EDGE),
-        ))
-        .with_children(|field| text(field, "", 20.0, MUTED, None, M78Text::RoomCode));
-        button(r, M78Button::CopyCode, "COPY CODE", (), Val::Px(200.0), 46.0, 18.0, ROW_BG, BRASS);
+        spawn_room_code(r, 46.0, 16.0);
+        steel_button(r, M78Button::CopyCode, "COPY CODE", Val::Px(200.0), 46.0, 18.0, ROW_BG, BRASS);
     });
     p.spawn((row(8.0), MenuPanel::Lobby)).with_children(|r| {
-        button(r, MenuButton::Lobby, "OPEN LOBBY", (), Val::Px(200.0), 46.0, 18.0, GO, GO_EDGE);
+        steel_button(r, MenuButton::Lobby, "OPEN LOBBY", Val::Px(200.0), 46.0, 18.0, GO, GO_EDGE);
         text(r, "", 14.0, PAPER, None, MenuText::Lobby);
     });
     text(p, "JOIN", 16.0, BRASS, None, ());
-    text(p, "Copy the code your friend sent you, then click once.", 13.0, PAPER, None, ());
-    p.spawn(row(8.0)).with_children(|r| {
-        button(r, M78Button::PasteJoin, "PASTE & JOIN", (), Val::Px(280.0), 52.0, 20.0, GO, GO_EDGE);
+    p.spawn(row(12.0)).with_children(|r| {
+        steel_button(r, M78Button::PasteJoin, "PASTE & JOIN", Val::Px(280.0), 52.0, 20.0, GO, GO_EDGE);
+        r.spawn(Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), ..column(0.0) })
+            .with_children(|line| text(line, "Copy the code your friend sent you, then click once.", 13.0, PAPER, None, ()));
     });
     text(p, "", 13.0, MUTED, None, M78Text::P2pStatus);
     text(p, "", 13.0, PAPER, None, M78Text::HostStatus);
@@ -374,7 +374,9 @@ pub(crate) fn sync_main_menu(
     >,
     mut texts: Query<(&MenuText, &mut Text)>,
 ) {
-    let joined = matches!(lobby.net, NetMode::Client { .. });
+    // A connection alone is no seat: until the host lets the player in, how the join goes is told
+    // here.
+    let joined = matches!(&lobby.net, NetMode::Client { client, .. } if client.has_joined());
     if menu.shown && ((joined && !seen.joined) || room.minimized() || (seen.open && !lobby.open)) {
         menu.shown = false;
     }
@@ -415,6 +417,7 @@ pub(crate) fn sync_main_menu(
     }
     for (role, mut label) in &mut texts {
         let line = match role {
+            MenuText::Player if lobby.has_default_name() => lobby.player_name.clone(),
             MenuText::Player => format!("Commander {}", lobby.player_name.trim()),
             MenuText::RejoinTitle if offer.is_some() => "YOUR MATCH IS STILL RUNNING".to_string(),
             MenuText::RejoinTitle => "YOUR LAST MATCH".to_string(),
@@ -432,16 +435,27 @@ mod tests {
     use crate::SessionPeerBridge;
     use crate::lobby::rejoin::tests_support::offered;
     use crate::ui_chrome_tests::{cut_texts, flat_boxes, overlap, rect_of, shown, ui_app, with};
+    use crate::lobby::profile_setup::ProfileSetupRoot;
+    use super::steel::{SteelBar, SteelButton};
+    use super::whats_new::{CommunityLink, LinkNote, WhatsNewPanel};
+    use crate::ui_chrome::{Chrome, NoChrome};
+    use std::sync::{Arc, Mutex};
     use std::time::Instant;
 
+    const WINDOWS: [(f32, f32); 3] = [(1280.0, 720.0), (1920.0, 1080.0), (3840.0, 2160.0)];
+
     fn menu_app(w: f32, h: f32) -> App {
-        let mut app = ui_app(w, h);
+        with_menu(ui_app(w, h))
+    }
+
+    fn with_menu(mut app: App) -> App {
         app.insert_resource(LobbyState::new(Vec::new(), "maps/test.sgb", true))
             .insert_resource(MainMenu { shown: true })
             .init_resource::<OnlineState>()
             .init_resource::<RejoinState>()
             .init_resource::<SessionRoom>()
             .init_resource::<SessionPeerBridge>()
+            .insert_resource(LinkOpener(Box::new(|_| Ok(()))))
             .add_event::<AppExit>()
             .add_systems(Startup, spawn_main_menu)
             .add_systems(
@@ -451,6 +465,9 @@ mod tests {
                     crate::lobby::online::sync_online_ui,
                     handle_menu_buttons,
                     sync_main_menu,
+                    handle_community_links,
+                    paint_community_links,
+                    light_steel_buttons,
                     crate::lobby::fit_lobby_button_labels,
                 )
                     .chain(),
@@ -518,7 +535,7 @@ mod tests {
         for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0), (3840.0, 2160.0)] {
             let mut app = menu_app(w, h);
             let bare = check_layout(&mut app, w, h, "bare");
-            assert!(bare >= 12, "{w}x{h}: {bare} buttons");
+            assert!(bare >= 12 + CommunityLink::ALL.len(), "{w}x{h}: {bare} buttons");
 
             app.insert_resource(offered("4v4", "8p_general_mud"));
             app.world_mut().resource_mut::<LobbyState>().player_name = "Oberstleutnant Longname".into();
@@ -588,5 +605,130 @@ mod tests {
         app.world_mut().resource_mut::<LobbyState>().open = true;
         settle(&mut app);
         assert!(!menu_shown(&mut app), "the lobby opened in a match is the lobby");
+    }
+
+    /// The two columns, the title and the corner buttons all keep clear of the news panel, and
+    /// every line of it is inside.
+    #[test]
+    fn the_news_panel_stands_between_the_columns() {
+        for (w, h) in WINDOWS {
+            let mut app = ui_app(w, h);
+            app.add_systems(Startup, |mut commands: Commands| {
+                for place in 0..3 {
+                    crate::asset_packer_ui::spawn_menu_corner_button(&mut commands, place, Name::new("corner"), "CORNER");
+                }
+            });
+            let mut app = with_menu(app);
+            for e in with::<crate::asset_packer_ui::MenuCornerButton>(&mut app) {
+                app.world_mut().get_mut::<Node>(e).unwrap().display = Display::Flex;
+            }
+            settle(&mut app);
+            check_layout(&mut app, w, h, "with the corner buttons");
+
+            let panel = with::<WhatsNewPanel>(&mut app)[0];
+            let news = rect_of(app.world(), panel).expect("the panel shows");
+            assert!(news.width() >= 440.0 && news.height() >= NAV_H - 1.0, "{w}x{h}: {news:?}");
+            let place = |app: &mut App, kind: MenuButton| {
+                let e = with::<MenuButton>(app).into_iter().find(|e| app.world().get(*e) == Some(&kind)).unwrap();
+                rect_of(app.world(), e).unwrap()
+            };
+            let (first, last) = (place(&mut app, MenuButton::Skirmish), place(&mut app, MenuButton::Quit));
+            assert!(first.max.x < news.min.x, "{w}x{h}: beside the navigation");
+            assert!(news.min.y <= first.min.y && last.max.y <= news.max.y, "{w}x{h}: as tall as the navigation");
+
+            let mut inside = 0;
+            for e in with::<Button>(&mut app).into_iter().chain(with::<Text>(&mut app)) {
+                let Some(rect) = rect_of(app.world(), e) else { continue };
+                let mut up = Some(e);
+                while up.is_some_and(|u| u != panel) {
+                    up = up.and_then(|u| app.world().get::<Parent>(u)).map(Parent::get);
+                }
+                if up.is_some() {
+                    inside += 1;
+                    assert!(news.contains(rect.min) && news.contains(rect.max), "{w}x{h}: {rect:?} sticks out");
+                } else {
+                    assert!(!overlap(news, rect), "{w}x{h}: {rect:?} on the news panel");
+                }
+            }
+            // Title, release, five highlights of two lines, the heading, the note, five links.
+            assert_eq!(inside, 2 + 10 + 2 + 2 * CommunityLink::ALL.len(), "{w}x{h}");
+        }
+    }
+
+    #[test]
+    fn a_click_on_a_link_opens_its_page() {
+        let opened = Arc::new(Mutex::new(Vec::<String>::new()));
+        for (w, h) in WINDOWS {
+            let mut app = menu_app(w, h);
+            let log = opened.clone();
+            app.insert_resource(LinkOpener(Box::new(move |url| {
+                log.lock().unwrap().push(url.to_string());
+                Ok(())
+            })));
+            for link in CommunityLink::ALL {
+                click(&mut app, link);
+                assert_eq!(std::mem::take(&mut *opened.lock().unwrap()), [link.url()], "{w}x{h}: once");
+                let note = with::<LinkNote>(&mut app)[0];
+                assert!(app.world().get::<Text>(note).unwrap().0.contains(&link.url()));
+                check_layout(&mut app, w, h, "after a link");
+            }
+            // Without a browser the address is there to type.
+            app.insert_resource(LinkOpener(Box::new(|_| Err(std::io::Error::other("no browser")))));
+            click(&mut app, CommunityLink::ReleaseNotes);
+            let note = with::<LinkNote>(&mut app)[0];
+            let line = app.world().get::<Text>(note).unwrap().0.clone();
+            assert!(line.starts_with("Could not") && line.contains(&CommunityLink::ReleaseNotes.url()), "{line}");
+            check_layout(&mut app, w, h, "no browser");
+        }
+    }
+
+    /// No sprite is stretched over a button of the menu, and the brass follows the pointer.
+    #[test]
+    fn the_menu_buttons_are_drawn_sharp() {
+        let mut app = menu_app(3840.0, 2160.0);
+        let root = with::<MainMenuRoot>(&mut app)[0];
+        let skirmish = with::<MenuButton>(&mut app)
+            .into_iter()
+            .find(|e| app.world().get(*e) == Some(&MenuButton::Skirmish))
+            .unwrap();
+        for e in with::<Button>(&mut app) {
+            let world = app.world();
+            assert!(world.get::<SteelButton>(e).is_some() && world.get::<NoChrome>(e).is_some());
+            assert!(world.get::<Chrome>(e).is_none() && world.get::<ImageNode>(e).is_none());
+        }
+        assert!(app.world().get::<Children>(root).is_some());
+        let bar = |app: &App| {
+            let parts = app.world().get::<Children>(skirmish).unwrap();
+            let bar = parts.iter().find(|e| app.world().get::<SteelBar>(**e).is_some()).unwrap();
+            app.world().get::<BackgroundColor>(*bar).unwrap().0
+        };
+        assert_eq!(bar(&app), BRASS_DIM);
+        for (interaction, color) in [(Interaction::Hovered, MILITARY_BRASS), (Interaction::None, BRASS_DIM)] {
+            app.world_mut().entity_mut(skirmish).insert(interaction);
+            app.world_mut().run_schedule(Update);
+            assert_eq!(bar(&app), color, "{interaction:?}");
+        }
+    }
+
+    /// The first-launch window covers the whole menu, the news panel included.
+    #[test]
+    fn the_profile_window_stacks_over_the_menu() {
+        for (w, h) in WINDOWS {
+            let mut app = ui_app(w, h);
+            app.init_resource::<ProfileSetup>()
+                .add_systems(Startup, spawn_profile_setup)
+                .add_systems(Update, sync_profile_ui);
+            let mut app = with_menu(app);
+            app.world_mut().resource_mut::<ProfileSetup>().open = true;
+            settle(&mut app);
+            let k = 1.0 / app.world().resource::<UiScale>().0;
+            let modal = with::<ProfileSetupRoot>(&mut app)[0];
+            let scrim = rect_of(app.world(), modal).expect("the window shows");
+            assert!(scrim.width() >= w * k - 1.0 && scrim.height() >= h * k - 1.0, "{w}x{h}: {scrim:?}");
+            assert_eq!(app.world().get::<FocusPolicy>(modal), Some(&FocusPolicy::Block), "no click falls through");
+            let menu = with::<MainMenuRoot>(&mut app)[0];
+            let level = |e| app.world().get::<GlobalZIndex>(e).unwrap().0;
+            assert!(level(modal) > level(menu), "{w}x{h}");
+        }
     }
 }

@@ -5,7 +5,7 @@
 //! machine without the game the window says that it shows the sim's offline estimates.
 //!
 //! What is worked out from those numbers: damage a second at the three range bands
-//! ([`fielded_cyclic_dps`], the sim's own firing cycle), against infantry and against a
+//! ([`fielded_dps_against`], the sim's own firing cycle), against infantry and against a
 //! typical medium tank, and the chance to penetrate each class of armor. "Typical" is the
 //! median of the vehicles in the same data.
 
@@ -14,7 +14,8 @@ use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 use poz2_sim::base::british_company_tanks::BRITISH_SPEC_ROSTER;
-use poz2_sim::combat::weapon_cycle::{fielded_band_distance, fielded_cyclic_dps};
+use poz2_sim::combat::weapon_cycle::{fielded_band_distance, fielded_dps_against};
+use poz2_sim::penetration_ratio;
 use poz2_sim::stats::{ArmyStatsDb, UnitBlueprintStats, VetRankModifiers, WeaponStats};
 use poz2_sim::{Faction, RetailCommander, SquadRole, UnitVariant, retail_roster};
 
@@ -187,11 +188,6 @@ impl Targets {
     }
 }
 
-/// The chance that a shot penetrates.
-fn pen_chance(penetration: f32, armor: f32) -> f32 {
-    if armor <= 0.0 { 1.0 } else { (penetration / armor).clamp(0.0, 1.0) }
-}
-
 /// A squad's weapons: how many of each, all of them firing.
 fn arms(unit: &UnitBlueprintStats) -> Vec<(u32, &WeaponStats)> {
     let carried: u32 = unit.spawn_weapons.iter().map(|w| w.carriers).sum();
@@ -205,28 +201,12 @@ fn arms(unit: &UnitBlueprintStats) -> Vec<(u32, &WeaponStats)> {
     arms
 }
 
-/// Damage a second of one weapon at `dist` against a target of `size` behind `armor`: the
-/// sim's cycle (for size 1), the hit chance that size gives, and what bounces.
-fn effective_dps(w: &WeaponStats, dist: f32, size: f32, armor: f32) -> f32 {
-    if w.is_mortar || dist > w.range_far + 0.01 {
-        return 0.0;
-    }
-    let accuracy = w.interp_accuracy(dist);
-    if accuracy <= 0.0 {
-        return 0.0;
-    }
-    let hit = (accuracy * size).min(1.0) / accuracy;
-    let pen = pen_chance(w.interp_penetration(dist), armor);
-    let dps = fielded_cyclic_dps(w, dist) * hit * (pen + (1.0 - pen) * w.deflection_damage_multiplier.clamp(0.0, 1.0));
-    if dps.is_finite() { dps } else { 0.0 }
-}
-
 /// The unit the bars are for: what it does to `(size, armor)` at each band of its main weapon.
 fn dps_bands(unit: &UnitBlueprintStats, (size, armor): (f32, f32)) -> [f32; 3] {
     let arms = arms(unit);
     std::array::from_fn(|band| {
         let dist = fielded_band_distance(&unit.weapon, band);
-        arms.iter().map(|(count, w)| *count as f32 * effective_dps(w, dist, size, armor)).sum()
+        arms.iter().map(|(count, w)| *count as f32 * fielded_dps_against(w, dist, size, armor)).sum()
     })
 }
 
@@ -328,7 +308,7 @@ pub(crate) fn unit_card(unit: &UnitBlueprintStats, targets: &Targets) -> UnitCar
         .map(|(class, armor)| PenRow {
             label: class.label(),
             armor: *armor,
-            chance: penetration.map(|pen| pen_chance(pen, *armor)),
+            chance: penetration.map(|pen| penetration_ratio(pen, *armor)),
         })
         .collect();
     let armor = if (unit.armor_front - unit.armor_rear).abs() < 0.05 {
@@ -1028,6 +1008,8 @@ fn spawn_commander_card(card: &mut ChildBuilder, stats: &ArmyStatsDb, commander:
 mod tests {
     use std::sync::LazyLock;
 
+    use poz2_sim::combat::weapon_cycle::fielded_cyclic_dps;
+
     use super::*;
     use crate::ui_chrome::{NoChrome, Plate};
     use crate::ui_chrome_tests::{cut_texts, flat_boxes, overlap, plate_of, rect_of, ui_app, with};
@@ -1132,28 +1114,34 @@ mod tests {
         let stats = ArmyStatsDb::defaults();
         let mut w = gun(&stats);
         let near = fielded_band_distance(&w, 0);
-        let bare = effective_dps(&w, near, 1.0, 0.0);
+        let bare = fielded_dps_against(&w, near, 1.0, 0.0);
         assert!((bare - fielded_cyclic_dps(&w, near)).abs() < 1e-3, "the sim's own figure");
 
         let pen = w.interp_penetration(near);
-        assert!((effective_dps(&w, near, 1.0, pen * 4.0) - bare * 0.25).abs() < 1e-3, "three of four bounce");
+        assert!((fielded_dps_against(&w, near, 1.0, pen * 4.0) - bare * 0.25).abs() < 1e-3, "three of four bounce");
         w.deflection_damage_multiplier = 0.5;
-        assert!((effective_dps(&w, near, 1.0, pen * 4.0) - bare * 0.625).abs() < 1e-3, "and do half their damage");
+        assert!((fielded_dps_against(&w, near, 1.0, pen * 4.0) - bare * 0.625).abs() < 1e-3, "and do half their damage");
 
         let accuracy = w.interp_accuracy(near);
-        assert!((effective_dps(&w, near, 0.5, 0.0) - bare * 0.5).abs() < 1e-3);
-        let sure = effective_dps(&w, near, 1000.0, 0.0);
+        assert!((fielded_dps_against(&w, near, 0.5, 0.0) - bare * 0.5).abs() < 1e-3);
+        let sure = fielded_dps_against(&w, near, 1000.0, 0.0);
         assert!((sure - bare / accuracy.min(1.0)).abs() < 1e-2, "no more than every shot hits");
-        assert_eq!(effective_dps(&w, w.range_far + 1.0, 1.0, 0.0), 0.0, "out of range");
+        assert_eq!(fielded_dps_against(&w, w.range_far + 1.0, 1.0, 0.0), 0.0, "out of range");
+        // PT-28: the Shock Troops' PPSh-41 promised 0.7 a second against a Panzer IV.
+        let mut ppsh = gun(&stats);
+        (ppsh.pen_near, ppsh.pen_mid, ppsh.pen_far) = (1.0, 1.0, 1.0);
+        assert_eq!(fielded_dps_against(&ppsh, near, 1.0, 180.0), 0.0);
         w.is_mortar = true;
-        assert_eq!(effective_dps(&w, near, 1.0, 0.0), 0.0, "aims at ground");
+        assert_eq!(fielded_dps_against(&w, near, 1.0, 0.0), 0.0, "aims at ground");
     }
 
     #[test]
     fn penetration_is_a_chance() {
-        assert_eq!(pen_chance(50.0, 200.0), 0.25);
-        assert_eq!(pen_chance(300.0, 200.0), 1.0);
-        assert_eq!(pen_chance(0.0, 0.0), 1.0);
+        assert_eq!(penetration_ratio(50.0, 200.0), 0.25);
+        assert_eq!(penetration_ratio(300.0, 200.0), 1.0);
+        assert_eq!(penetration_ratio(0.0, 0.0), 1.0);
+        // PT-28: a pistol round (penetration 1) has no share at all of a medium tank's plate.
+        assert_eq!(penetration_ratio(1.0, 180.0), 0.0);
         assert_eq!(median(vec![9.0, 1.0, f32::NAN, 5.0]), Some(5.0));
         assert_eq!(median(Vec::new()), None);
     }

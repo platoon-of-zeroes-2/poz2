@@ -23,7 +23,7 @@ use crate::{
 };
 use crate::match_play::match_rules::VictoryMode;
 use crate::protocol::{
-    BuildEntryKind, BuildOrderEntry, UnitTypeMatchStats, VehicleClass, VeteranSquadRecord,
+    BuildEntryKind, BuildOrderEntry, VehicleClass, VeteranSquadRecord,
 };
 
 /// What [`SimWorld::m77_before_command`] saw before an outermost command.
@@ -137,6 +137,7 @@ impl SimWorld {
                 | SimCommand::CancelBuildingTech { .. }
                 | SimCommand::CancelTechUpgrade { .. }
                 | SimCommand::CancelSquadUpgrade { .. }
+                | SimCommand::CancelQueuedSquadUpgrade { .. }
                 | SimCommand::CancelBuilding { .. }
                 | SimCommand::CancelFieldDefense { .. }
                 | SimCommand::CancelReinforce { .. }
@@ -428,6 +429,8 @@ impl SimWorld {
 pub const COACH_FLOAT_MP: f32 = 650.0;
 /// Population that must be free for idle manpower to be a mistake: one more squad.
 const COACH_FLOAT_POP: u32 = 8;
+/// What a line squad costs, more or less, in every army (manpower).
+const COACH_SQUAD_MP: f32 = 280.0;
 /// Idle manpower shorter than this is saving for something, not floating (s).
 const COACH_FLOAT_MIN_SECS: u64 = 45;
 /// A break this short does not end a span (s): one squad bought, one flag contested.
@@ -794,19 +797,26 @@ pub struct CoachHighlight {
     pub praise: bool,
     /// What happened.
     pub fact: String,
-    /// What to do about it next time, or why it was good.
+    /// What it cost or was worth, in the match's own numbers, or what stops the unit that did
+    /// it. No line says what every player knows (PT-40: "take victory points").
     pub advice: String,
 }
 
 impl CoachHighlight {
-    fn new(topic: CoachTopic, tick: u64, praise: bool, fact: String, advice: &str) -> Self {
+    fn new(
+        topic: CoachTopic,
+        tick: u64,
+        praise: bool,
+        fact: String,
+        advice: impl Into<String>,
+    ) -> Self {
         Self {
             topic,
             tick,
             until: None,
             praise,
             fact,
-            advice: advice.to_string(),
+            advice: advice.into(),
         }
     }
 
@@ -839,52 +849,49 @@ fn span_text(ticks: u64) -> String {
     }
 }
 
-/// How a squad died, and what helps against it.
-fn cause_and_advice(loss: &SquadLoss) -> (String, &'static str) {
+/// How a squad died, and what stops the unit that killed it; `None` where only a platitude is
+/// left to say.
+fn cause_and_advice(loss: &SquadLoss) -> (String, Option<&'static str>) {
     let Some(killer) = &loss.killer else {
-        return (
-            String::new(),
-            "pull back at half health and reinforce instead of holding on.",
-        );
+        return (String::new(), None);
     };
     let by = format!(" to {}", killer.name);
     if killer.is_mortar || matches!(killer.role, SquadRole::Mortar | SquadRole::RocketArtillery) {
         return (
             format!(" to artillery ({})", killer.name),
-            "watch for red smoke and incoming shells, and move or retreat at once.",
+            Some(match killer.role {
+                SquadRole::RocketArtillery => {
+                    "a rocket salvo spreads round one spot; walk off it at the first launch."
+                }
+                _ => "the next shells fall on the same spot; walk the squad off it after the first.",
+            }),
         );
     }
     let advice = if loss.role.is_vehicle() {
         match killer.role {
-            SquadRole::AtGun => "scout ahead with infantry and flank the gun before armor goes in.",
-            SquadRole::TankDestroyer | SquadRole::LightTank | SquadRole::AssaultGun => {
-                "back out for repairs at half health and fight near your own AT guns."
-            }
-            _ => "keep vehicles off anti-tank infantry and mines, with a squad in front.",
+            SquadRole::AtGun => Some("scout the gun with infantry and come from outside its arc."),
+            SquadRole::TankDestroyer | SquadRole::LightTank | SquadRole::AssaultGun => None,
+            _ => Some("handheld anti-tank weapons and snares need a squad in front of the hull."),
         }
     } else {
         match killer.role {
-            SquadRole::MachineGun => "smoke the gun or come from its side; never cross its arc.",
-            SquadRole::Sniper => "hunt snipers with a scout car or a sniper of your own.",
-            r if r.is_vehicle() => "retreat as armor shows up, and bring snares or an AT gun.",
-            _ => "fight from green cover and retreat before the last two men.",
+            SquadRole::MachineGun => Some("smoke the gun or come from outside its arc."),
+            SquadRole::Sniper => Some("a scout car or a sniper of your own hunts it down."),
+            r if r.is_vehicle() => Some("a snare or an AT gun beside the squad stops that vehicle."),
+            _ => None,
         }
     };
     (by, advice)
 }
 
-fn strength_of(unit: &UnitTypeMatchStats) -> &'static str {
-    match unit.role {
-        SquadRole::MachineGun => "its arcs held your line; keep one near each key point.",
-        SquadRole::Mortar | SquadRole::RocketArtillery => {
-            "your indirect fire paid off; keep it safe and always firing."
-        }
-        SquadRole::AtGun => "your guns stood in the right place; keep a squad in front of them.",
-        SquadRole::Sniper => "patient sniping wins trades; keep it behind a screen.",
-        SquadRole::Pioneer => "hard-working engineers; remember mines and repairs too.",
-        r if r.is_vehicle() => "you got real value from it; repair early and build on that.",
-        _ => "well used; keep them alive for veterancy and weapon upgrades.",
-    }
+/// `1 squad`, `4 squads`.
+fn squads_text(n: usize) -> String {
+    format!("{n} squad{}", if n == 1 { "" } else { "s" })
+}
+
+/// `part` of `whole` in whole percent.
+fn percent(part: f32, whole: f32) -> f32 {
+    if whole <= 0.0 { 0.0 } else { (part / whole * 100.0).clamp(0.0, 100.0) }
 }
 
 impl SimWorld {
@@ -918,18 +925,30 @@ impl SimWorld {
                 unit.total_damage(),
                 unit.kills
             );
-            let advice = strength_of(unit);
+            let all: f32 = stats.unit_stats.values().map(|u| u.total_damage()).sum();
+            let advice = format!(
+                "that is {:.0}% of all the damage your army did.",
+                percent(unit.total_damage(), all)
+            );
             lines.push(CoachHighlight::new(CoachTopic::Mvp, self.tick, true, fact, advice));
         }
 
         let mut lost: Vec<&SquadLoss> = log.losses.iter().filter(|l| l.owner == player).collect();
         lost.sort_by(|a, b| b.weight().total_cmp(&a.weight()).then(a.tick.cmp(&b.tick)));
+        let (gone, gone_mp) = (lost.len(), lost.iter().map(|l| l.cost_mp).sum::<f32>());
         let losses: Vec<CoachHighlight> = lost
             .iter()
             .take(2)
             .map(|loss| {
                 let (cause, advice) = cause_and_advice(loss);
                 let fact = format!("Lost {}{cause}", loss.label());
+                let advice = advice.map_or_else(
+                    || match gone {
+                        1 => "it is the only squad you lost.".to_string(),
+                        _ => format!("one of {gone} squads lost, {gone_mp:.0} manpower in all."),
+                    },
+                    str::to_string,
+                );
                 CoachHighlight::new(CoachTopic::Loss, loss.tick, false, fact, advice)
             })
             .collect();
@@ -943,11 +962,21 @@ impl SimWorld {
                 .filter(|h| drains && (h.team == me.team) == ours)
                 .max_by(|a, b| a.drained().cmp(&b.drained()).then(b.from.cmp(&a.from)))
                 .filter(|h| h.drained() >= COACH_MIN_SWING)?;
-            let (who, sign, advice) = if ours {
-                ("Your team", '+', "that lead is how matches are won; dig in on it earlier.")
+            let (who, sign, loser) = if ours {
+                ("Your team", '+', 1 - me.team)
             } else {
-                ("Enemy", '-', "retake one point at a time, the least defended first.")
+                ("Enemy", '-', me.team)
             };
+            let start = match self.rules.victory_mode {
+                VictoryMode::VictoryPoints(n) => n as i32,
+                VictoryMode::Annihilation => 0,
+            };
+            let lost = (start - self.team_vp[usize::from(loser.min(1))]).max(hold.drained());
+            let share = percent(hold.drained() as f32, lost as f32);
+            let whose = if ours { "they" } else { "you" };
+            let all = if hold.held == hold.total { "every point" } else { "the majority" };
+            let advice =
+                format!("with {all} in one hand went {share:.0}% of the {lost} VPs {whose} lost.");
             let mut line = CoachHighlight::new(
                 CoachTopic::VictoryPoints,
                 hold.from,
@@ -978,7 +1007,12 @@ impl SimWorld {
                 f.from,
                 false,
                 format!("Floated over {COACH_FLOAT_MP:.0} manpower with population to spare"),
-                "keep squads, tech and reinforcements queued.",
+                format!(
+                    "for {} at least {:.0} manpower lay idle, the price of {}.",
+                    span_text(f.to - f.from),
+                    f.low,
+                    squads_text((f.low / COACH_SQUAD_MP) as usize)
+                ),
             );
             line.until = Some(f.to);
             lines.push(line);
@@ -993,7 +1027,13 @@ impl SimWorld {
             .max_by(|a, b| a.weight().total_cmp(&b.weight()).then(b.tick.cmp(&a.tick)));
         if let Some((loss, killer)) = kill.and_then(|l| Some((l, l.killer.as_ref()?))) {
             let fact = format!("Your {} took out {}", killer.name, loss.label());
-            let advice = "a trade like that is the moment to push the nearest point.";
+            let mine = (log.losses.iter())
+                .filter(|l| l.killer.as_ref().is_some_and(|k| k.player == player));
+            let (n, mp) = mine.fold((0, 0.0), |(n, mp), l| (n + 1, mp + l.cost_mp));
+            let advice = match n {
+                1 => "it is the one squad your units finished off.".to_string(),
+                _ => format!("the dearest of {n} squads you finished off, {mp:.0} manpower in all."),
+            };
             lines.push(CoachHighlight::new(CoachTopic::BestKill, loss.tick, true, fact, advice));
         }
         lines.extend(swing(true));
@@ -1030,7 +1070,10 @@ impl SimWorld {
             ),
             None => format!("Enemy {} arrived and you never fielded an AT unit", armor.name),
         };
-        let advice = "have an AT gun or tank destroyer out before the first enemy tank.";
+        let advice = format!(
+            "for {} you had no anti-tank gun, tank destroyer or tank against it.",
+            span_text(late)
+        );
         Some(CoachHighlight::new(CoachTopic::AntiTank, armor.tick, false, fact, advice))
     }
 
@@ -1039,45 +1082,37 @@ impl SimWorld {
         let Some(stats) = self.match_stats.players.get(player as usize) else {
             return Vec::new();
         };
-        let line = |praise, fact, advice| {
+        let line = |praise, fact: String, advice: String| {
             CoachHighlight::new(CoachTopic::Summary, self.tick, praise, fact, advice)
         };
         let land = stats.territory_pct();
-        let mut out = vec![if land >= 50.0 {
-            line(
-                true,
-                format!("Your side held {land:.0}% of the map on average"),
-                "more ground is more income; spend it as it comes in.",
-            )
-        } else {
-            line(
-                false,
-                format!("Your side held {land:.0}% of the map on average"),
-                "send single squads to undefended points while the main fight goes on.",
-            )
-        }];
+        let mut out = vec![line(
+            land >= 50.0,
+            format!("Your side held {land:.0}% of the map on average"),
+            format!("you took {} points and lost {}.", stats.captures, stats.points_lost),
+        )];
         let lost = self.coach_log().losses.iter().filter(|l| l.owner == player).count();
         if lost == 0 {
             out.push(line(
                 true,
                 "You did not lose a single squad".to_string(),
-                "good retreats; veterans like yours can afford to take more risks.",
+                format!("your squads earned {} veterancy stars.", stats.vet_stars_earned),
             ));
         }
         let share = stats.spending_efficiency_pct();
+        let bank = self.players.get(player as usize).map(|p| p.resources.clone()).unwrap_or_default();
         out.push(line(
             share >= 85.0,
             format!("You spent {share:.0}% of your resources"),
-            if share >= 85.0 {
-                "tidy macro; now make every squad count."
-            } else {
-                "queue the next unit or tech before the money is there."
-            },
+            format!(
+                "left in the bank: {:.0} manpower, {:.0} munitions, {:.0} fuel.",
+                bank.manpower, bank.munitions, bank.fuel
+            ),
         ));
         out.push(line(
             stats.units_killed >= stats.units_lost,
             format!("{} kills for {} losses", stats.units_killed, stats.units_lost),
-            "fight in cover and in pairs, and the trades will keep improving.",
+            format!("damage: {:.0} dealt, {:.0} taken.", stats.damage_dealt, stats.damage_taken),
         ));
         out
     }

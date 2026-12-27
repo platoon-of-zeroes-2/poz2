@@ -1310,7 +1310,12 @@ impl AiM86 {
                         && s.idle
                         && !s.in_combat
                         && !s.ambulance
-                        && !matches!(s.role, SquadRole::Mortar | SquadRole::Sniper)
+                        // A machine gun covers its arc: it is no tool for breaking a gun that
+                        // nobody mans (PT-20: a .50 cal kept firing at a dropped MG42).
+                        && !matches!(
+                            s.role,
+                            SquadRole::MachineGun | SquadRole::Mortar | SquadRole::Sniper
+                        )
                         && s.suppression < 0.3
                         && dist((s.x, s.z), at) <= obs.m68b.kit(s.id).map_or(30.0, |k| k.range)
                 })

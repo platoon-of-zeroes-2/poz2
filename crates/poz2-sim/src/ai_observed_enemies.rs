@@ -350,23 +350,12 @@ impl SimWorld {
                 z: p.hq_z,
                 kind: RetreatPointKind::Hq,
             });
-            let okw_point = self.has_building_tech(pid, crate::BuildingTech::OkwRetreatPoint);
             let forward = self
                 .rally_point_retreats(pid)
                 .into_iter()
                 .chain(self.officer_retreat_points(pid))
                 .chain(self.forward_assembly_retreat_points(pid))
-                .chain(
-                    self.buildings
-                        .iter()
-                        .filter(|b| {
-                            okw_point
-                                && b.owner == pid
-                                && b.kind == BuildingKind::Barracks
-                                && b.is_complete()
-                        })
-                        .map(|b| (b.x, b.z)),
-                );
+                .chain(self.okw_retreat_points(pid));
             for (x, z) in forward {
                 if seen(x, z) {
                     retreat_points.push(KnownRetreatPoint {

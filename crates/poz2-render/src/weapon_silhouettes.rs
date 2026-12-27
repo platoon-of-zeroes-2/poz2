@@ -195,6 +195,11 @@ pub fn squad_weapon_silhouettes(sq: &poz2_sim::Squad, faction: Faction) -> Vec<&
     for up in sq.installed_upgrades() {
         push(upgrade_weapon_silhouette(faction, up));
     }
+    // PT-28: the Jaeger Light Infantry's and Panzerfusiliers' G43 package trades in the
+    // squad's own rifles, so no slot and no `SquadUpgrade` names it.
+    if sq.carries_gewehr_43() && sq.installed_upgrades.iter().any(|stem| stem.contains("g43")) {
+        push(Some(poz2_sim::commanders::commander_weapon_packages::GEWEHR_43_ICON));
+    }
     out
 }
 
@@ -386,6 +391,20 @@ mod tests {
         assert_eq!(neutral, lit.len(), "no tint");
         assert!(white * 4 >= lit.len(), "white fill: {white}/{}", lit.len());
         assert_eq!(white + black, lit.len(), "white fill and black outline only");
+    }
+
+    /// PT-28: the Jaeger Light Infantry's G43 replaces their own rifles, so no slot shows it.
+    #[test]
+    fn jaeger_light_infantry_show_the_gewehr_43_once_fitted() {
+        let mut world = crate::m20_replay_tests::flat_world(28);
+        let id = world.spawn_squad(0, poz2_sim::SquadRole::EliteInfantry).expect("squad");
+        let sq = world.squads.get_mut(&id).unwrap();
+        sq.slot_weapons.clear();
+        sq.retail_squad = "jaeger_light_infantry_recon_squad_mp".into();
+        assert!(squad_weapon_silhouettes(sq, Faction::Okw).is_empty(), "their own rifles");
+        sq.weapon.weapon_stem = "jaeger_light_recon_g43".into();
+        sq.installed_upgrades.push("light_infantry_sniper_g43_mp".into());
+        assert_eq!(squad_weapon_silhouettes(sq, Faction::Okw), ["Icons_weapons_weapon_gewehr43"]);
     }
 
     /// M79: a stock USF Captain's fixed Thompson never shows an overhead weapon silhouette,

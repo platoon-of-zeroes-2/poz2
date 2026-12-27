@@ -75,6 +75,10 @@
 #ifdef COH2_WATER
 #import bevy_pbr::mesh_view_bindings::{globals, view}
 #endif
+#ifdef SCREEN_SPACE_AMBIENT_OCCLUSION
+#import bevy_pbr::mesh_view_bindings::screen_space_ambient_occlusion_texture
+#import bevy_pbr::ssao_utils::ssao_multibounce
+#endif
 
 // Shared value noise (crater grit, scorched edges, water ripples and foam).
 fn crater_hash2(p: vec2<f32>) -> f32 {
@@ -246,6 +250,9 @@ fn fragment(
     pbr_input.material.reflectance = sqrt(WATER_F0 / 0.16);
     pbr_input.material.metallic = 0.0;
     pbr_input.N = n;
+    // The sheet is no part of the prepass: the occlusion here is the river bed's.
+    pbr_input.diffuse_occlusion = vec3<f32>(1.0, 1.0, 1.0);
+    pbr_input.specular_occlusion = 1.0;
     pbr_input.material.base_color = alpha_discard(pbr_input.material, pbr_input.material.base_color);
 
     var out: FragmentOutput;
@@ -865,7 +872,18 @@ fn fragment(
     cover = mix(1.0, own.material.base_color.a, own_share);
     pbr_input.N = normalize(mix(pbr_input.N, own.N, own_share));
     pbr_input.diffuse_occlusion = mix(vec3<f32>(1.0, 1.0, 1.0), own.diffuse_occlusion, own_share);
+#ifdef SCREEN_SPACE_AMBIENT_OCCLUSION
+    // Nothing but the screen's own occlusion is in it, which is the ground's as well.
+    pbr_input.specular_occlusion = own.specular_occlusion;
+#else
     pbr_input.specular_occlusion = mix(1.0, own.specular_occlusion, own_share);
+#endif
+#endif
+#ifdef SCREEN_SPACE_AMBIENT_OCCLUSION
+    // The standard material worked out how much light comes back out of a crease from its own
+    // white base colour. Dark earth gives back far less than that.
+    let open = textureLoad(screen_space_ambient_occlusion_texture, vec2<i32>(in.position.xy), 0i).r;
+    pbr_input.diffuse_occlusion = min(pbr_input.diffuse_occlusion, ssao_multibounce(open, albedo));
 #endif
     pbr_input.material.base_color = vec4<f32>(albedo, cover);
     pbr_input.material.perceptual_roughness = rough;

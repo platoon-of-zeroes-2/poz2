@@ -46,13 +46,13 @@ impl SimWorld {
         sq.waypoints.clear();
         sq.target_pos = None;
         sq.cur_speed = 0.0;
-        sq.facing_yaw = (target.0 - sq.x).atan2(target.1 - sq.z);
+        let ready = sq.turn_to_throw(target);
         let from = throw_origin(sq, target.0, target.1);
         self.m75.smoke_throws.push(SmokeThrow {
             squad_id,
             from,
             target,
-            windup_secs: windup.unwrap_or(SMOKE_THROW_WINDUP_SECS),
+            windup_secs: ready + windup.unwrap_or(SMOKE_THROW_WINDUP_SECS),
             flight_secs: SMOKE_THROW_FLIGHT_SECS,
             radius,
             duration_secs,

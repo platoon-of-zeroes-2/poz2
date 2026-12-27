@@ -472,6 +472,47 @@ pub(crate) fn skip_own_cell(sq: &mut Squad, nav: &NavGrid) {
     }
 }
 
+/// PT-22: points of its way that vehicle `sq` already stands on are behind it: it drops them,
+/// and the return value says that it stands on its goal and has nowhere left to go.
+///
+/// The bearing to a point a hand's breadth away means nothing. A T-34 whose route began 3 cm
+/// beside it turned right round to face that point before it set out, turned back for the
+/// order's facing when it had arrived, and did it all again at the next order: it spun on the
+/// spot. `near` is how close (m) counts as on it, `aligned` how far (rad) off either end of
+/// the hull a last short step may lie to be driven all the same, `rolls` the speed (m/s) up to
+/// which a hull stands.
+///
+/// One that stands drops a corner it would cut if it drove, too ([`crate::TURNS_EARLY_M`]): it
+/// does not turn round for two metres with the way on from here open.
+pub(crate) fn stands_on_its_way(
+    sq: &mut Squad,
+    nav: &NavGrid,
+    near: f32,
+    aligned: f32,
+    rolls: f32,
+) -> bool {
+    let within =
+        |sq: &Squad, p: Point, far: f32| dist_sq(sq.x, sq.z, p.0, p.1) <= far * far;
+    let on = |sq: &Squad, p: Point| within(sq, p, near);
+    let cuts = |sq: &Squad| {
+        sq.cur_speed <= rolls
+            && within(sq, sq.waypoints[0], crate::TURNS_EARLY_M)
+            && nav.leg_clear_for((sq.x, sq.z), sq.waypoints[1], sq.nav_agent())
+    };
+    while sq.waypoints.len() > 1 && (on(sq, sq.waypoints[0]) || cuts(sq)) {
+        sq.waypoints.remove(0);
+        sq.target_pos = sq.waypoints.first().copied();
+    }
+    let Some(to) = sq.target_pos.filter(|_| sq.waypoints.len() <= 1) else {
+        return false;
+    };
+    if !on(sq, to) || sq.cur_speed > rolls {
+        return false;
+    }
+    let off = wrap_angle((to.0 - sq.x).atan2(to.1 - sq.z) - sq.facing_yaw).abs();
+    off.min(std::f32::consts::PI - off) > aligned
+}
+
 /// Something stands across the way `from → to`, wider than a hull gets round by going
 /// [`ASIDE_M`] aside.
 pub(crate) fn walled(nav: &NavGrid, agent: NavAgent, from: Point, to: Point) -> bool {

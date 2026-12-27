@@ -11,6 +11,11 @@
 //! LAN. Frames, rejoin tokens, ping and the version handshake work exactly as they do over
 //! TCP, and the LAN and dedicated-server modes do not change at all.
 //!
+//! A tunnel takes the game's TCP connection before it knows whether it can carry it. When it
+//! cannot (the room behind it is gone, the host does not answer any more), it says so in a
+//! [`crate::ServerMsg::Error`] frame of its own before it closes, so the player is told instead
+//! of waiting for a lobby.
+//!
 //! Each tunnel runs its own small tokio runtime on background threads, so the Bevy frame
 //! loop never blocks on it.
 
@@ -22,9 +27,11 @@ use std::time::Duration;
 use anyhow::{Context, anyhow};
 use iroh::endpoint::{Connection, presets};
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMode, RelayUrl, TransportAddr};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Runtime;
 
+use crate::protocol::{NetMessage, ServerMsg, to_payload, write_frame};
 use crate::room_code::RoomCode;
 
 /// ALPN of the POZ2 lockstep tunnel; a peer speaking anything else is refused.
@@ -38,6 +45,11 @@ pub const P2P_CONNECT_TIMEOUT: Duration = Duration::from_secs(25);
 
 /// How long a guest whose connection died tries to reach the host again per rejoin attempt.
 const P2P_REDIAL_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What a guest reads when the host's machine is there but its lobby is not.
+const ROOM_GONE: &str = "room closed: the host's machine answered, but its room is not open any more";
+/// What a guest reads when the host's machine is not there any more.
+const HOST_GONE: &str = "host unreachable: the P2P connection to the host is gone and could not be made again";
 
 /// Which network an endpoint uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,6 +129,29 @@ async fn splice(
     let mut quic = tokio::io::join(recv, send);
     let mut tcp = tcp;
     let _ = tokio::io::copy_bidirectional(&mut tcp, &mut quic).await;
+}
+
+/// One frame that tells a player why there is no lobby. [`crate::GamePeer`] reads it as well as
+/// [`crate::NetClient`].
+fn refusal(message: &str) -> Vec<u8> {
+    let mut frame = Vec::new();
+    if let Ok(payload) = to_payload(&NetMessage::Server(ServerMsg::Error { message: message.to_string() })) {
+        let _ = write_frame(&mut frame, &payload);
+    }
+    frame
+}
+
+/// Tell the game on this machine why its connection goes nowhere, and hang up once it has.
+async fn refuse_tcp(mut tcp: TcpStream, message: &str) {
+    if tcp.write_all(&refusal(message)).await.is_err() || tcp.shutdown().await.is_err() {
+        return;
+    }
+    // Closing with the game's hello unread would reset the line and lose the message.
+    let mut sink = [0u8; 4096];
+    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        while tcp.read(&mut sink).await.is_ok_and(|n| n > 0) {}
+    })
+    .await;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -208,7 +243,10 @@ async fn serve_guest(conn: Connection, target: SocketAddr, counters: Arc<Counter
                 Ok(tcp) => splice(tcp, send, recv).await,
                 Err(_) => {
                     let mut send = send;
+                    let _ = send.write_all(&refusal(ROOM_GONE)).await;
                     let _ = send.finish();
+                    // The stream has to live until the guest has read the words.
+                    let _ = tokio::time::timeout(Duration::from_secs(5), send.stopped()).await;
                 }
             }
         });
@@ -276,6 +314,35 @@ fn current(conn: &Mutex<Connection>) -> Connection {
     conn.lock().unwrap_or_else(|err| err.into_inner()).clone()
 }
 
+/// A new stream to the host, over the connection there is or, when that is dead, a new one.
+async fn open_stream(
+    shared: &Mutex<Connection>,
+    endpoint: &Endpoint,
+    addr: &EndpointAddr,
+    redial: Duration,
+    redialing: &tokio::sync::Mutex<()>,
+) -> Option<(iroh::endpoint::SendStream, iroh::endpoint::RecvStream)> {
+    // The second try is for a connection that died without either side hearing of it.
+    for _ in 0..2 {
+        let conn = {
+            let _turn = redialing.lock().await;
+            let conn = current(shared);
+            if conn.close_reason().is_none() {
+                conn
+            } else {
+                let fresh = tokio::time::timeout(redial, endpoint.connect(addr.clone(), P2P_ALPN)).await.ok()?.ok()?;
+                *shared.lock().unwrap_or_else(|err| err.into_inner()) = fresh.clone();
+                fresh
+            }
+        };
+        if let Ok(Ok(stream)) = tokio::time::timeout(redial, conn.open_bi()).await {
+            return Some(stream);
+        }
+        conn.close(1u32.into(), b"no stream");
+    }
+    None
+}
+
 impl P2pTunnelGuest {
     /// Dial the host named by `room_code` (blocks until connected or `timeout`).
     pub fn connect(room_code: &str, network: P2pNetwork, timeout: Duration) -> anyhow::Result<Self> {
@@ -310,28 +377,25 @@ impl P2pTunnelGuest {
         let fwd_endpoint = endpoint.clone();
         let fwd_counters = Arc::clone(&counters);
         let redial = timeout.min(P2P_REDIAL_TIMEOUT);
+        // One redial at a time: whoever else finds the line dead waits for it and shares it.
+        let redialing = Arc::new(tokio::sync::Mutex::new(()));
         rt.spawn(async move {
             loop {
                 let Ok((tcp, _)) = listener.accept().await else {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                     continue;
                 };
-                let mut conn = current(&fwd_conn);
-                if conn.close_reason().is_some() {
-                    match tokio::time::timeout(redial, fwd_endpoint.connect(addr.clone(), P2P_ALPN)).await {
-                        Ok(Ok(fresh)) => {
-                            *fwd_conn.lock().unwrap_or_else(|err| err.into_inner()) = fresh.clone();
-                            conn = fresh;
-                        }
-                        // Dropping `tcp` tells the client; it may try again.
-                        _ => continue,
-                    }
-                }
-                let counters = Arc::clone(&fwd_counters);
+                // Each connection on its own task: a redial takes seconds, and a player who gave
+                // up on it and tries again must not wait behind it.
+                let (fwd_conn, endpoint, addr) = (Arc::clone(&fwd_conn), fwd_endpoint.clone(), addr.clone());
+                let (counters, redialing) = (Arc::clone(&fwd_counters), Arc::clone(&redialing));
                 tokio::spawn(async move {
-                    if let Ok((send, recv)) = conn.open_bi().await {
-                        counters.streams.fetch_add(1, Ordering::SeqCst);
-                        splice(tcp, send, recv).await;
+                    match open_stream(&fwd_conn, &endpoint, &addr, redial, &redialing).await {
+                        Some((send, recv)) => {
+                            counters.streams.fetch_add(1, Ordering::SeqCst);
+                            splice(tcp, send, recv).await;
+                        }
+                        None => refuse_tcp(tcp, HOST_GONE).await,
                     }
                 });
             }
@@ -374,7 +438,7 @@ mod tests {
 
     use super::*;
     use crate::protocol::{LobbySlot, MatchLobbyConfig, ServerMsg, SlotController, default_ai_level};
-    use crate::{HostEvent, NetClient, NetHost};
+    use crate::{HostEvent, NetClient, NetHost, RejectKind};
 
     const WAIT: Duration = Duration::from_secs(10);
 
@@ -388,6 +452,8 @@ mod tests {
             ai_level: default_ai_level(),
             client_version: String::new(),
             ai_persona: String::new(),
+            commanders: Vec::new(),
+            bulletins: Vec::new(),
         };
         MatchLobbyConfig {
             match_id: 78,
@@ -400,6 +466,7 @@ mod tests {
             started: false,
             rules: poz2_sim::MatchRules::default(),
             host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(), stats_hash: String::new(),
+            start_picks: Vec::new(), map_sides_randomized: false, swap_map_sides: false, launch_countdown_ms: None,
         }
     }
 
@@ -522,6 +589,123 @@ mod tests {
         assert_eq!(history.len(), 5);
         assert!(guest.is_connected());
         assert_eq!(guest.stats().streams, 2);
+    }
+
+    /// The refusal reaches the guest's game, and the line closes behind it.
+    fn refused(client: &NetClient) -> (RejectKind, String) {
+        let ServerMsg::Error { message } =
+            wait_for(client, &mut Vec::new(), |m| matches!(m, ServerMsg::Error { .. }))
+        else {
+            unreachable!()
+        };
+        let start = Instant::now();
+        while client.is_connected() {
+            assert!(start.elapsed() < WAIT, "still connected after: {message}");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!client.has_joined());
+        assert_eq!(client.close_reason().map(|(_, words)| words), Some(message.clone()));
+        (RejectKind::of(&message), message)
+    }
+
+    /// A player who drops out of a P2P match gets back in through the same tunnel every time,
+    /// with all of the match.
+    #[test]
+    fn many_p2p_rejoins_each_catch_up() {
+        let host = NetHost::bind("127.0.0.1:0", lobby()).expect("bind host");
+        let tunnel = P2pTunnelHost::start(host.local_addr().unwrap(), P2pNetwork::Loopback).expect("p2p host");
+        let guest = P2pTunnelGuest::connect(&tunnel.room_code(), P2pNetwork::Loopback, WAIT).expect("p2p guest");
+        let addr = guest.local_addr().to_string();
+        let mut client = NetClient::connect(&addr, "Remote", None).expect("client over p2p");
+        let ServerMsg::Welcome { rejoin_token, .. } =
+            wait_for(&client, &mut Vec::new(), |m| matches!(m, ServerMsg::Welcome { .. }))
+        else {
+            unreachable!()
+        };
+        host.start_match().expect("start");
+        let mut tick = 0;
+        for round in 0..15 {
+            for _ in 0..100 {
+                host.seal_and_broadcast_tick(tick, Some(tick));
+                tick += 1;
+            }
+            // Every other time the old line is still up, as after a cut the host has not noticed.
+            let old = (round % 2 == 0).then_some(client);
+            client = NetClient::connect(&addr, "Remote", Some(rejoin_token.clone())).expect("rejoin over p2p");
+            let ServerMsg::RejoinCatchup { history, .. } =
+                wait_for(&client, &mut Vec::new(), |m| matches!(m, ServerMsg::RejoinCatchup { .. }))
+            else {
+                unreachable!()
+            };
+            assert!(history.iter().map(|bundle| bundle.tick).eq(0..tick), "round {round}");
+            if let Some(old) = old {
+                let start = Instant::now();
+                while old.is_connected() {
+                    assert!(start.elapsed() < WAIT, "the old line is still up");
+                    thread::sleep(Duration::from_millis(5));
+                }
+                assert_eq!(old.close_reason().map(|(kind, _)| kind), Some(RejectKind::Superseded));
+            }
+            assert!(client.is_connected());
+        }
+    }
+
+    /// "Connected to the room through the P2P tunnel", and then nothing: every way that could
+    /// happen ends in words now.
+    #[test]
+    fn a_p2p_guest_who_is_not_let_in_hears_why() {
+        let host = NetHost::bind("127.0.0.1:0", lobby()).expect("bind host");
+        let tunnel = P2pTunnelHost::start(host.local_addr().unwrap(), P2pNetwork::Loopback).expect("p2p host");
+        let guest = P2pTunnelGuest::connect(&tunnel.room_code(), P2pNetwork::Loopback, WAIT).expect("p2p guest");
+        let addr = guest.local_addr().to_string();
+        let join = |token: Option<&str>, build: String| {
+            NetClient::connect_as(&addr, "Remote", token.map(str::to_string), build).expect("client over p2p")
+        };
+        let local = poz2_version::wire_version;
+
+        assert_eq!(refused(&join(Some("stale"), local())).0, RejectKind::BadToken);
+        let first = join(None, local());
+        let ServerMsg::Welcome { rejoin_token, .. } =
+            wait_for(&first, &mut Vec::new(), |m| matches!(m, ServerMsg::Welcome { .. }))
+        else {
+            unreachable!()
+        };
+        let second = join(None, local());
+        wait_for(&second, &mut Vec::new(), |m| matches!(m, ServerMsg::Welcome { .. }));
+        assert_eq!(refused(&join(None, local())).0, RejectKind::Full);
+        host.start_match().expect("start");
+        assert_eq!(refused(&join(None, local())).0, RejectKind::AlreadyStarted);
+        let (kind, words) = refused(&join(Some(&rejoin_token), "0.64.0+0ddba11".into()));
+        assert_eq!(kind, RejectKind::VersionMismatch, "{words}");
+
+        // The lobby is gone, the tunnel is not.
+        drop(host);
+        let start = Instant::now();
+        while first.is_connected() || second.is_connected() {
+            assert!(start.elapsed() < WAIT, "the guests never noticed");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let (kind, words) = refused(&join(None, local()));
+        assert_eq!((kind, words.as_str()), (RejectKind::Closed, ROOM_GONE));
+    }
+
+    /// The host's machine is gone; the local port still takes connections.
+    #[test]
+    fn a_p2p_guest_hears_that_the_host_is_gone() {
+        let host = NetHost::bind("127.0.0.1:0", lobby()).expect("bind host");
+        let tunnel = P2pTunnelHost::start(host.local_addr().unwrap(), P2pNetwork::Loopback).expect("p2p host");
+        let guest = P2pTunnelGuest::connect(&tunnel.room_code(), P2pNetwork::Loopback, Duration::from_secs(2))
+            .expect("p2p guest");
+        drop(tunnel);
+        drop(host);
+        let start = Instant::now();
+        while guest.is_connected() {
+            assert!(start.elapsed() < WAIT, "the tunnel never noticed");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let client = NetClient::connect(&guest.local_addr().to_string(), "Remote", None).expect("local port");
+        let (kind, words) = refused(&client);
+        assert_eq!((kind, words.as_str()), (RejectKind::Unreachable, HOST_GONE));
     }
 
     /// BUG-440, by hand (`cargo test -p poz2-net --features p2p -- --ignored internet`): the

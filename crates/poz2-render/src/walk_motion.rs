@@ -692,14 +692,31 @@ const GUN_HEAVE: f32 = 45.0;
 /// another place: the gun was set down or picked up, or another man is its gunner now.
 const GUN_TUG_MPS: f32 = 3.0;
 
+/// A gun this far (m) from where it belongs was not carried there: its crew came out of a house
+/// or off a truck.
+const GUN_GONE_M: f32 = 8.0;
+
+/// How eagerly (1/s) a gun `far` metres from its place, which falls behind by `rate` m/s, may go
+/// there without being heaved harder than [`GUN_HEAVE`].
+fn heave(far: f32, rate: f32) -> f32 {
+    // The pull of `damp` is `far * y^2 + 2 * rate * y`.
+    let y = GUN_HEAVE / (rate + (rate * rate + GUN_HEAVE * far.max(1.0e-3)).sqrt());
+    y.min(GUN_SETTLES)
+}
+
 /// A crew's weapon as it is drawn. It goes exactly where its gunner goes, and when its place
 /// changes it is moved there in one go. It used to ease after its place, fastest in the very
 /// first frame, so that a machine gun hopped ten centimetres as it was set down.
+///
+/// All of it is on the map and not beside the squad's centre, which sets off at full speed: a
+/// crew that had taken its gun down first saw it jump ahead with the centre.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct GunGlide {
-    /// Where it belonged beside the squad's centre a frame ago, how fast that place was
-    /// moving, and whether it was carried.
-    was: Option<(Vec3, Vec3, bool)>,
+    /// Where it belonged a frame ago, how fast that place was moving (unknown in the frame it
+    /// became its place), and whether it was carried.
+    was: Option<(Vec3, Option<Vec3>, bool)>,
+    /// Where it was drawn.
+    drawn: Vec3,
     /// How far it still is from where it belongs, and how fast that changes.
     off: Vec3,
     rate: Vec3,
@@ -717,26 +734,38 @@ impl GunGlide {
         yaw
     }
 
-    /// Where the gun is drawn, `secs` after it was `shown`, when it belongs at `to`.
-    pub fn at(&mut self, shown: Vec3, to: Vec3, carried: bool, secs: f32) -> Vec3 {
-        let Some((was, went, held)) = self.was else {
-            self.was = Some((to, Vec3::ZERO, carried));
+    /// Where on the map the gun is drawn, `secs` after the last frame, when it belongs at `to`.
+    pub fn at(&mut self, to: Vec3, carried: bool, secs: f32) -> Vec3 {
+        let Some((was, went, held)) = self.was.filter(|_| self.drawn.distance(to) < GUN_GONE_M) else {
+            *self = Self { was: Some((to, Some(Vec3::ZERO), carried)), drawn: to, face: self.face, ..Self::default() };
             return to;
         };
         if secs.is_nan() || secs <= 0.0 {
-            return shown;
+            return self.drawn;
         }
-        let mut goes = (to - was) / secs;
-        if held != carried || goes.distance(went) > GUN_TUG_MPS {
-            self.off = shown - to;
-            self.rate += went;
+        let goes = (to - was) / secs;
+        let tug = match went {
+            Some(went) => goes.distance(went) > GUN_TUG_MPS,
+            None => goes.length() > 2.0 * GUN_TUG_MPS,
+        };
+        let mut goes = Some(goes);
+        if held != carried || tug {
+            self.off = self.drawn - to;
+            self.rate += went.unwrap_or_default();
             let far = if carried && !held { self.off.length() } else { 0.0 };
-            self.eager = (GUN_HEAVE / far.max(1.0e-3)).sqrt().min(GUN_SETTLES);
-            goes = Vec3::ZERO;
+            self.eager = heave(far, 0.0);
+            goes = None;
+        } else if let (None, Some(goes)) = (went, goes) {
+            // How fast its new place moves shows only now; the gun goes on as it went.
+            self.rate -= goes;
+            if carried {
+                self.eager = self.eager.min(heave(self.off.length(), self.rate.length()));
+            }
         }
         self.was = Some((to, goes, carried));
         (self.off, self.rate) = damp(self.off, self.rate, self.eager, secs);
-        to + self.off
+        self.drawn = to + self.off;
+        self.drawn
     }
 }
 

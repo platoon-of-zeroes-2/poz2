@@ -745,6 +745,23 @@ fn bug536_strikes_fall_on_what_stands_still_and_never_on_friends() {
     assert_eq!((at.0, at.1), (-20.0, 60.0));
 }
 
+/// PT-20: Fear Propaganda fell on tanks.
+#[test]
+fn propaganda_is_aimed_at_men_and_never_at_vehicles() {
+    let mut obs = bare(Faction::Soviet);
+    obs.enemies = vec![
+        foe(900, SquadRole::TankDestroyer, 40.0, 0.0),
+        foe(901, SquadRole::LightTank, 43.0, 3.0),
+    ];
+    let m85 = watched(&obs);
+    assert!(m85.still_target(&obs, 12.0).is_some(), "bombs may fall on them");
+    assert_eq!(m85.still_infantry(&obs, 12.0), None);
+    obs.enemies.push(foe(902, SquadRole::LineInfantry, -20.0, 60.0));
+    let m85 = watched(&obs);
+    let at = m85.still_infantry(&obs, 12.0).expect("the riflemen");
+    assert_eq!((at.0, at.1), (-20.0, 60.0));
+}
+
 #[test]
 fn bug547_a_battery_shells_guns_that_stand_within_its_reach() {
     let mut obs = bare(Faction::Soviet);

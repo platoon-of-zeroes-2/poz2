@@ -2,9 +2,11 @@
 //!
 //! - **P2P room codes (BUG-440).** *Host Online (P2P)* hosts the ordinary LAN match and opens
 //!   an `iroh` endpoint in front of it ([`poz2_net::P2pTunnelHost`]); the lobby shows the
-//!   room code with a *Copy* button. *Join Room Code* takes a code from the address field
-//!   (or the clipboard), dials the host through NAT with no port forwarding
-//!   ([`poz2_net::P2pTunnelGuest`]) and joins over the tunnel as if on the LAN.
+//!   room code with a *Copy* button: six letters the matchmaker keeps for the room
+//!   ([`poz2_net::RoomCodeLease`]), or the whole `POZ2-...` ticket when it cannot be reached.
+//!   *Join Room Code* takes either from the address field (or the clipboard), dials the host
+//!   through NAT with no port forwarding ([`poz2_net::P2pTunnelGuest`]) and joins over the
+//!   tunnel as if on the LAN.
 //! - **Browse Matches (BUG-441).** A modal that asks every server of the optional community
 //!   directory, plus the server in the address box, for its match list
 //!   ([`poz2_net::query_matches`]) and filters it by mode, text and open seats, with ping
@@ -34,7 +36,7 @@ use bevy::ui::FocusPolicy;
 use poz2_net::{
     AutomatchRequest, BrowserFilter, CommunityDirectory, DirectoryClient, DirectoryMsg, LADDER_FACTIONS, LadderChange,
     LadderStanding, MatchListing, MatchStatus, MatchmakerConfig, MatchmakerServer, P2P_CONNECT_TIMEOUT, P2pNetwork,
-    P2pTunnelGuest, P2pTunnelHost, PlayerCard, QueueStatus, RoomCode, TeamSize, faction_label, matchmaker_addr_for,
+    P2pTunnelGuest, P2pTunnelHost, PlayerCard, QueueStatus, RoomCode, RoomCodeLease, TeamSize, faction_label, matchmaker_addr_for,
     normalize_matchmaker_addr, rank_title, ranked_map_pool, session_addr_on,
 };
 use poz2_sim::AiLevel;
@@ -138,15 +140,28 @@ pub struct OnlineState {
     pub p2p_network: P2pNetwork,
     pub p2p_host: Option<P2pTunnelHost>,
     pub p2p_guest: Option<P2pTunnelGuest>,
-    /// The open room's code.
+    /// The open room's code to pass on: the short one, or the whole ticket without one.
     pub room_code: Option<String>,
+    /// The open room's whole ticket, which works without any server.
+    room_ticket: Option<String>,
+    /// The matchmaker that keeps short room codes; `None` for the one of this build
+    /// ([`room_code_server`]).
+    pub room_server: Option<String>,
+    lease: Option<RoomCodeLease>,
+    pending_lease: Option<Pending<Result<RoomCodeLease, String>>>,
+    lease_tried: Option<Instant>,
+    /// A join was started and the host has not answered it yet.
+    joining: bool,
+    /// The line in [`Self::p2p_status`] that says why a join failed.
+    refused: Option<String>,
     /// Scroll the lobby sidebar down to the room code on the next frame.
     pub reveal_room: bool,
     pub p2p_status: String,
     /// The seat to reclaim once the tunnel to a left room is up again.
     pub(super) p2p_rejoin_token: Option<String>,
     pending_host: Option<Pending<Result<P2pTunnelHost, String>>>,
-    pending_guest: Option<Pending<Result<P2pTunnelGuest, String>>>,
+    /// The dialled tunnel, with the ticket it was dialled by.
+    pending_guest: Option<Pending<Result<(String, P2pTunnelGuest), String>>>,
 
     pub browser_open: bool,
     pub filter: BrowserFilter,
@@ -211,6 +226,9 @@ pub struct OnlineState {
     found_card: Option<PlayerCardView>,
     /// What came of the last click on *Link Steam*.
     pub link_note: String,
+    /// What the community site said about this player's Steam account last.
+    pub(crate) link_status: Option<super::profile_setup::LinkStatus>,
+    pub(crate) link_watch: Option<super::profile_setup::LinkWatch>,
     pub leaderboard: Vec<LadderStanding>,
     /// Every ladder row of the local player.
     pub standings: Vec<LadderStanding>,
@@ -229,6 +247,13 @@ impl Default for OnlineState {
             p2p_host: None,
             p2p_guest: None,
             room_code: None,
+            room_ticket: None,
+            room_server: None,
+            lease: None,
+            pending_lease: None,
+            lease_tried: None,
+            joining: false,
+            refused: None,
             reveal_room: false,
             p2p_status: String::new(),
             p2p_rejoin_token: None,
@@ -272,6 +297,8 @@ impl Default for OnlineState {
             cards_asked: VecDeque::new(),
             found_card: None,
             link_note: String::new(),
+            link_status: None,
+            link_watch: None,
             leaderboard: Vec::new(),
             standings: Vec::new(),
             last_change: None,
@@ -288,6 +315,32 @@ impl OnlineState {
 
     pub fn p2p_busy(&self) -> bool {
         self.pending_host.is_some() || self.pending_guest.is_some()
+    }
+
+    /// Take the room down, and leave the one that was joined: the match behind it is over.
+    pub(crate) fn close_rooms(&mut self) {
+        self.close_room();
+        self.p2p_guest = None;
+        self.joining = false;
+        self.p2p_status.clear();
+    }
+
+    fn close_room(&mut self) {
+        self.p2p_host = None;
+        self.room_code = None;
+        self.room_ticket = None;
+        self.lease = None;
+        self.pending_lease = None;
+        self.lease_tried = None;
+    }
+
+    /// Say why a join came to nothing, for the lobby and the main menu to show in red.
+    fn refuse(&mut self, line: String) {
+        self.p2p_status.clone_from(&line);
+        self.refused = Some(line);
+        self.joining = false;
+        self.p2p_guest = None;
+        self.p2p_rejoin_token = None;
     }
 
     pub fn searching(&self) -> bool {
@@ -340,7 +393,11 @@ impl OnlineState {
     }
 
     /// The player's proof, rating and CoH2 rank, as the server knows them.
-    fn identity_line(&self, lobby: &LobbyState) -> (String, Color) {
+    pub(super) fn auth_verified(&self) -> bool {
+        matches!(self.auth.state, AuthState::Verified { .. })
+    }
+
+    pub(super) fn identity_line(&self, lobby: &LobbyState) -> (String, Color) {
         let (steam_linked, global_elo) = match &self.auth.state {
             _ if lobby.identity.is_none() => return ("Not verified: no player key on this computer".into(), MUTED),
             AuthState::Idle => return ("Not verified: no server connection".into(), MUTED),
@@ -438,6 +495,67 @@ pub fn short_code(code: &str) -> String {
 // P2P
 // ---------------------------------------------------------------------------------------
 
+/// The matchmaker that keeps short room codes: the same one for everybody with this build,
+/// whatever server they play on. `None` without a server, and for tests on one machine.
+fn room_code_server(online: &OnlineState, lobby: &LobbyState) -> Option<String> {
+    if let Some(addr) = &online.room_server {
+        return Some(normalize_matchmaker_addr(addr));
+    }
+    if online.p2p_network == P2pNetwork::Loopback {
+        return None;
+    }
+    let addr = poz2_net::default_server_addr().unwrap_or(&lobby.ranked.server_addr);
+    (!addr.trim().is_empty()).then(|| normalize_matchmaker_addr(&matchmaker_addr_for(addr)))
+}
+
+/// How long the matchmaker may take over a room code.
+const ROOM_CODE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long until a room without a short code asks for one again.
+const LEASE_RETRY: Duration = Duration::from_secs(30);
+
+/// Get the open room its short code, keep it alive, and get another when it is lost. Until
+/// then, and without a server, the whole ticket is the code.
+fn drive_lease(online: &mut OnlineState, lobby: &LobbyState) {
+    let Some(ticket) = online.room_ticket.clone() else { return };
+    if let Some(rx) = &online.pending_lease {
+        match rx.try_recv() {
+            Ok(answer) => {
+                online.pending_lease = None;
+                online.lease = answer.ok();
+            }
+            Err(TryRecvError::Disconnected) => online.pending_lease = None,
+            Err(TryRecvError::Empty) => {}
+        }
+    }
+    let code = online.lease.as_ref().and_then(RoomCodeLease::poll);
+    if code.is_none() {
+        online.lease = None;
+    }
+    let shown = code.unwrap_or_else(|| ticket.clone());
+    if online.room_code.as_ref() != Some(&shown) {
+        online.room_code = Some(shown);
+    }
+    let due = online.lease_tried.is_none_or(|at| at.elapsed() >= LEASE_RETRY);
+    if online.lease.is_some() || online.pending_lease.is_some() || !due {
+        return;
+    }
+    online.lease_tried = Some(Instant::now());
+    let Some(server) = room_code_server(online, lobby) else { return };
+    let (tx, rx) = mpsc::channel();
+    let spawned = std::thread::Builder::new().name("poz2-room-code".into()).spawn(move || {
+        let _ = tx.send(RoomCodeLease::open(&server, &ticket, ROOM_CODE_TIMEOUT).map_err(|e| format!("{e:#}")));
+    });
+    if spawned.is_ok() {
+        online.pending_lease = Some(Pending::new(rx));
+    }
+}
+
+/// `text` is meant as a room code, broken ones included: a bad code is told apart from an
+/// address, and why it is bad is said.
+fn meant_as_code(text: &str) -> bool {
+    RoomCode::looks_like_code(text) || super::is_room_code(text)
+}
+
 /// *Host Online (P2P)*: host the LAN match (if not already) and open a room in front of it.
 /// A second click closes the room.
 pub fn host_p2p(online: &mut OnlineState, lobby: &mut LobbyState) {
@@ -445,8 +563,7 @@ pub fn host_p2p(online: &mut OnlineState, lobby: &mut LobbyState) {
         return;
     }
     if online.p2p_host.is_some() {
-        online.p2p_host = None;
-        online.room_code = None;
+        online.close_room();
         online.p2p_status = "Online room closed. LAN players can still join.".into();
         return;
     }
@@ -487,22 +604,23 @@ pub fn join_p2p(online: &mut OnlineState, lobby: &mut LobbyState, clipboard: imp
     if online.p2p_busy() {
         return;
     }
+    let rejoin_token = online.p2p_rejoin_token.take();
     if matches!(lobby.net, NetMode::Host(_)) || online.p2p_host.is_some() {
         online.p2p_status = "You are hosting; close the room before joining another.".into();
         return;
     }
     let field = lobby.join_addr.trim().to_string();
-    let code = if RoomCode::looks_like_code(&field) {
+    let code = if meant_as_code(&field) {
         field
     } else {
-        match clipboard().filter(|c| RoomCode::looks_like_code(c)) {
+        match clipboard().filter(|c| meant_as_code(c)) {
             Some(code) => {
                 lobby.join_addr = code.trim().to_string();
                 code.trim().to_string()
             }
             None => {
                 online.p2p_status =
-                    "Copy the host's room code (POZ2-...) or paste it into the address field (Ctrl+V), then Join Room Code."
+                    "Type or paste (Ctrl+V) the host's room code into the address field, then Join Room Code."
                         .into();
                 return;
             }
@@ -510,13 +628,27 @@ pub fn join_p2p(online: &mut OnlineState, lobby: &mut LobbyState, clipboard: imp
     };
     lobby.editing_join_addr = false;
     let network = online.p2p_network;
+    let server = room_code_server(online, lobby);
     let (tx, rx) = mpsc::channel();
-    let dial = code.clone();
+    let typed = code.clone();
+    let dial = move || {
+        // Only a short code is looked up; a whole ticket needs no server.
+        let ticket = match (poz2_net::RoomCodeInput::parse(&typed)?, server) {
+            (poz2_net::RoomCodeInput::Ticket(ticket), _) => ticket,
+            (_, None) => return Err("no server to look the short code up; ask for the long one (POZ2-...)".to_string()),
+            (_, Some(server)) => {
+                poz2_net::resolve_room_code(&server, &typed, ROOM_CODE_TIMEOUT).map_err(|e| format!("{e:#}"))?
+            }
+        };
+        let tunnel = P2pTunnelGuest::connect(&ticket, network, P2P_CONNECT_TIMEOUT).map_err(|e| format!("{e:#}"))?;
+        Ok((ticket, tunnel))
+    };
     let spawned = std::thread::Builder::new().name("poz2-p2p-dial".into()).spawn(move || {
-        let _ = tx.send(P2pTunnelGuest::connect(&dial, network, P2P_CONNECT_TIMEOUT).map_err(|e| format!("{e:#}")));
+        let _ = tx.send(dial());
     });
     match spawned {
         Ok(_) => {
+            online.p2p_rejoin_token = rejoin_token;
             online.pending_guest = Some(Pending::new(rx));
             online.p2p_status = format!("Reaching room {} (no port forwarding needed)...", short_code(&code));
         }
@@ -528,18 +660,19 @@ pub fn join_p2p(online: &mut OnlineState, lobby: &mut LobbyState, clipboard: imp
 /// `ip:port`. Without one, a code already in the address field will do.
 pub fn paste_and_join(online: &mut OnlineState, lobby: &mut LobbyState, clipboard: impl FnOnce() -> Option<String>) {
     let pasted = clipboard().map(|t| t.trim().to_string()).unwrap_or_default();
-    if RoomCode::looks_like_code(&pasted) {
+    if meant_as_code(&pasted) {
         lobby.join_addr = pasted;
         join_p2p(online, lobby, || None);
     } else if pasted.parse::<std::net::SocketAddr>().is_ok() {
         lobby.join_addr = pasted;
         lobby.editing_join_addr = false;
         join_match(lobby, None);
+        online.joining = matches!(lobby.net, NetMode::Client { .. });
         online.p2p_status.clone_from(&lobby.status_text);
-    } else if RoomCode::looks_like_code(&lobby.join_addr) {
+    } else if meant_as_code(&lobby.join_addr) {
         join_p2p(online, lobby, || None);
     } else {
-        online.p2p_status = "No room code on the clipboard: copy your friend's code (POZ2-...), then Paste & Join.".into();
+        online.p2p_status = "No room code on the clipboard: copy your friend's code, then Paste & Join.".into();
     }
 }
 
@@ -631,6 +764,12 @@ pub(crate) fn list_self_hosted_match(
 
 /// Finish background room work.
 pub fn poll_p2p(online: &mut OnlineState, lobby: &mut LobbyState) {
+    // *Rejoin* on a room code: the tunnel first, then the seat behind it.
+    if let Some(saved) = lobby.pending_room_rejoin.take() {
+        online.p2p_rejoin_token = Some(saved.rejoin_token);
+        join_p2p(online, lobby, || None);
+        lobby.status_text.clone_from(&online.p2p_status);
+    }
     if let Some(rx) = &online.pending_host {
         match rx.try_recv() {
             Ok(Ok(tunnel)) => {
@@ -641,7 +780,8 @@ pub fn poll_p2p(online: &mut OnlineState, lobby: &mut LobbyState) {
                     "Room open without a relay (offline?): the code works on this network only.".into()
                 };
                 lobby.status_text = format!("Hosting online room {}.", short_code(&code));
-                online.room_code = Some(code);
+                online.room_code = Some(code.clone());
+                online.room_ticket = Some(code);
                 online.reveal_room = true;
                 online.p2p_host = Some(tunnel);
                 online.pending_host = None;
@@ -656,27 +796,47 @@ pub fn poll_p2p(online: &mut OnlineState, lobby: &mut LobbyState) {
     }
     if let Some(rx) = &online.pending_guest {
         match rx.try_recv() {
-            Ok(Ok(tunnel)) => {
+            Ok(Ok((ticket, tunnel))) => {
                 online.pending_guest = None;
                 let code = lobby.join_addr.clone();
                 lobby.join_addr = tunnel.local_addr().to_string();
                 join_match(lobby, online.p2p_rejoin_token.take());
                 lobby.join_addr = code;
-                online.p2p_status = if matches!(lobby.net, NetMode::Client { .. }) {
-                    "Connected to the room through the P2P tunnel.".into()
+                if matches!(lobby.net, NetMode::Client { .. }) {
+                    // The tunnel stands; whether the host lets this player in is not said yet.
+                    lobby.joined_room = Some(ticket);
+                    online.joining = true;
+                    online.p2p_status = "Room reached. Waiting for the host to let you in...".into();
+                    lobby.status_text.clone_from(&online.p2p_status);
+                    online.p2p_guest = Some(tunnel);
                 } else {
-                    format!("The room answered but the lobby did not: {}", lobby.status_text)
-                };
-                online.p2p_guest = Some(tunnel);
+                    online.refuse(format!("The room answered, but the lobby cannot be joined: {}", lobby.status_text));
+                }
             }
             Ok(Err(err)) => {
-                online.p2p_status = format!("Could not reach the room: {err}");
                 online.pending_guest = None;
+                online.refuse(format!("Could not reach the room: {err}"));
+                lobby.status_text.clone_from(&online.p2p_status);
+                lobby.join_refusal = Some(err);
             }
             Err(TryRecvError::Disconnected) => online.pending_guest = None,
             Err(TryRecvError::Empty) => {}
         }
     }
+    if online.joining {
+        match &lobby.net {
+            NetMode::Client { client, .. } if client.has_joined() => {
+                online.joining = false;
+                online.p2p_status = "The host let you in.".into();
+            }
+            NetMode::Client { .. } => {}
+            _ => {
+                let why = lobby.join_refusal.clone().unwrap_or_else(|| lobby.status_text.clone());
+                online.refuse(format!("Could not join: {why}"));
+            }
+        }
+    }
+    drive_lease(online, lobby);
     if let Some(host) = &online.p2p_host
         && online.room_code.is_some()
         && online.p2p_status.starts_with("Online room open")
@@ -961,15 +1121,17 @@ fn card_arrived(online: &mut OnlineState, card: Option<PlayerCard>) {
 
 /// Open the community site's page that links a Steam account to this player's key. Returns
 /// what to tell the player.
-fn link_steam(lobby: &LobbyState, origin: Option<&str>, open: impl FnOnce(&str) -> std::io::Result<()>) -> String {
+pub(super) fn link_steam(lobby: &LobbyState, origin: Option<&str>, open: impl FnOnce(&str) -> std::io::Result<()>) -> String {
     let Some(key) = lobby.pubkey_hex() else {
         return "This computer could not keep a player key, so there is nothing to link.".into();
     };
     let Some(origin) = origin else {
         return "No community site is set up: update.json beside the game names it.".into();
     };
-    match open(&crate::bug_report::steam_link_url(origin, &key, &lobby.player_name)) {
-        Ok(()) => "The link page is open in your browser. Press Refresh here once you signed in.".into(),
+    // Nobody asked to be called "Commander": the site then takes the Steam name.
+    let name = if lobby.has_default_name() { "" } else { &lobby.player_name };
+    match open(&crate::bug_report::steam_link_url(origin, &key, name)) {
+        Ok(()) => "The link page is open in your browser. Sign in there; the game notices by itself.".into(),
         Err(err) => format!("No browser opened ({err})."),
     }
 }
@@ -1388,6 +1550,38 @@ fn button(
     }
 }
 
+/// The room code's field: a whole ticket is long and has no spaces, so it breaks anywhere and
+/// the field grows with it.
+pub(crate) fn spawn_room_code(r: &mut ChildBuilder<'_>, min_height: f32, size: f32) {
+    r.spawn((
+        Node {
+            flex_grow: 1.0,
+            flex_basis: Val::Px(0.0),
+            min_width: Val::Px(0.0),
+            min_height: Val::Px(min_height),
+            align_items: AlignItems::Center,
+            padding: UiRect::axes(Val::Px(8.0), Val::Px(3.0)),
+            border: UiRect::all(Val::Px(1.0)),
+            overflow: Overflow::clip(),
+            ..default()
+        },
+        BackgroundColor(FIELD_BG),
+        BorderColor(STEEL_EDGE),
+    ))
+    .with_children(|field| {
+        field.spawn((
+            Text::new("No online room"),
+            TextFont { font_size: size, ..default() },
+            TextColor(MUTED),
+            TextLayout::new_with_linebreak(bevy::text::LineBreak::AnyCharacter),
+            Node { min_width: Val::Px(0.0), max_width: Val::Percent(100.0), ..default() },
+            FocusPolicy::Pass,
+            PickingBehavior::IGNORE,
+            M78Text::RoomCode,
+        ));
+    });
+}
+
 /// The sidebar's online block: the P2P room and the rank badge.
 pub fn spawn_online_controls(col: &mut ChildBuilder<'_>) {
     col.spawn(row(4.0)).with_children(|r| {
@@ -1395,20 +1589,7 @@ pub fn spawn_online_controls(col: &mut ChildBuilder<'_>) {
         button(r, M78Button::JoinP2p, "Join Room Code", None, Val::Percent(49.0), 32.0, 12.0, Color::srgb(0.15, 0.25, 0.19), STEEL_EDGE);
     });
     col.spawn(row(4.0)).with_children(|r| {
-        r.spawn((
-            Node {
-                flex_grow: 1.0,
-                height: Val::Px(26.0),
-                align_items: AlignItems::Center,
-                padding: UiRect::horizontal(Val::Px(6.0)),
-                border: UiRect::all(Val::Px(1.0)),
-                overflow: Overflow::clip(),
-                ..default()
-            },
-            BackgroundColor(FIELD_BG),
-            BorderColor(STEEL_EDGE),
-        ))
-        .with_children(|field| text_node(field, "No online room", 12.0, MUTED, Some(M78Text::RoomCode), None));
+        spawn_room_code(r, 26.0, 12.0);
         button(r, M78Button::CopyCode, "Copy", None, Val::Px(58.0), 26.0, 12.0, ROW_BG, BRASS);
     });
     text_node(col, "", 11.0, MUTED, Some(M78Text::P2pStatus), None);
@@ -1425,7 +1606,7 @@ pub fn spawn_online_footer(col: &mut ChildBuilder<'_>) {
 }
 
 /// Whether *Host Match* lists the match for everyone or keeps it to its room code.
-pub(crate) fn spawn_host_toggle(r: &mut ChildBuilder<'_>) {
+fn spawn_host_toggle(r: &mut ChildBuilder<'_>) {
     button(r, M78Button::HostPublic, "Host Public", None, Val::Px(110.0), 36.0, 13.0, ROW_BG, STEEL_EDGE);
     button(r, M78Button::HostPrivate, "Host Private", None, Val::Px(110.0), 36.0, 13.0, ROW_BG, STEEL_EDGE);
 }
@@ -1717,7 +1898,7 @@ pub fn apply_online_button(online: &mut OnlineState, lobby: &mut LobbyState, but
         M78Button::CopyCode => {
             online.p2p_status = match &online.room_code {
                 Some(code) if crate::startup::write_clipboard(code) => "Room code copied. Paste it to your friends.".into(),
-                Some(code) => format!("No clipboard tool found; the code is {code}"),
+                Some(_) => "The clipboard cannot be reached here; read the code out instead.".into(),
                 None => "Host Online (P2P) first: it makes a room code.".into(),
             };
         }
@@ -1809,12 +1990,7 @@ pub fn apply_online_button(online: &mut OnlineState, lobby: &mut LobbyState, but
             }
         }
         M78Button::LinkSteam => {
-            // Unit tests start no browser.
-            let site = crate::updater::find_live_update_json().filter(|_| !cfg!(test)).and_then(|(_, cfg)| cfg.ok());
-            let origin = site
-                .and_then(|cfg| cfg.web_origin())
-                .or_else(|| poz2_version::baked_web_origin().map(str::to_string));
-            online.link_note = link_steam(lobby, origin.as_deref(), crate::bug_report::open_in_browser);
+            super::profile_setup::open_link_page(online, lobby);
         }
         M78Button::AmRefresh => {
             online.link_note.clear();
@@ -2094,7 +2270,7 @@ fn online_button_style(
 fn online_text(online: &OnlineState, lobby: &LobbyState, role: M78Text, visible: &[&BrowserRow]) -> (String, Color) {
     match role {
         M78Text::RoomCode => match &online.room_code {
-            Some(code) => (short_code(code), BRASS),
+            Some(code) => (code.clone(), BRASS),
             None if online.pending_host.is_some() => ("Opening room...".into(), MUTED),
             None => ("No online room".into(), MUTED),
         },
@@ -2102,7 +2278,10 @@ fn online_text(online: &OnlineState, lobby: &LobbyState, role: M78Text, visible:
             if online.p2p_host.is_some() { "Close Online Room" } else { "Host Online (P2P)" }.into(),
             BUTTON_TEXT,
         ),
-        M78Text::P2pStatus => (online.p2p_status.clone(), MUTED),
+        M78Text::P2pStatus => {
+            let failed = online.refused.as_ref() == Some(&online.p2p_status);
+            (online.p2p_status.clone(), if failed { BAD } else { MUTED })
+        }
         M78Text::LobbyRank => match online.best_standing() {
             Some(row) => (rank_badge_text(row), BRASS),
             None => ("UNRANKED | play Automatch to earn a Rank 1-20".into(), MUTED),
@@ -2339,7 +2518,7 @@ mod tests {
         });
         let code = host_online.room_code.clone().expect(&host_online.p2p_status);
         assert!(RoomCode::looks_like_code(&code));
-        assert!(online_text(&host_online, &host_lobby, M78Text::RoomCode, &[]).0.starts_with("POZ2-"));
+        assert_eq!(online_text(&host_online, &host_lobby, M78Text::RoomCode, &[]).0, code, "all of it, to read out");
 
         let mut guest_online = OnlineState { p2p_network: P2pNetwork::Loopback, ..OnlineState::default() };
         let mut guest_lobby = lobby();
@@ -2373,6 +2552,78 @@ mod tests {
         // A second click closes the room.
         host_p2p(&mut host_online, &mut host_lobby);
         assert!(host_online.room_code.is_none() && host_online.p2p_host.is_none());
+    }
+
+    /// PT-39: the room is six letters to read out; a friend types them in any case and lands
+    /// in the lobby, and is told so only once the host let them in.
+    #[test]
+    fn a_six_letter_code_leads_to_the_room() {
+        let mm = MatchmakerServer::bind("127.0.0.1:0", MatchmakerConfig::default()).unwrap();
+        let server = Some(mm.local_addr().to_string());
+        let online = || OnlineState { p2p_network: P2pNetwork::Loopback, room_server: server.clone(), ..OnlineState::default() };
+        let (mut host_online, mut host_lobby) = (online(), lobby());
+        super::super::resize_slots(&mut host_lobby.lobby, 2, "Tester");
+        host_lobby.lobby.slots[1].controller = poz2_net::SlotController::Empty;
+        host_p2p(&mut host_online, &mut host_lobby);
+        wait(|| {
+            poll_p2p(&mut host_online, &mut host_lobby);
+            host_online.room_code.as_ref().is_some_and(|c| c.len() == poz2_net::SHORT_ROOM_CODE_LEN)
+        });
+        let code = host_online.room_code.clone().unwrap();
+        assert!(super::super::is_room_code(&code) && !RoomCode::looks_like_code(&code), "{code}");
+
+        let (mut guest_online, mut guest_lobby) = (online(), lobby());
+        guest_lobby.player_name = "Guest".into();
+        guest_lobby.join_addr = code.to_lowercase();
+        join_p2p(&mut guest_online, &mut guest_lobby, || None);
+        wait(|| {
+            poll_p2p(&mut guest_online, &mut guest_lobby);
+            super::super::poll_network(&mut guest_lobby);
+            let joined = matches!(&guest_lobby.net, NetMode::Client { client, .. } if client.has_joined());
+            assert!(joined || guest_online.p2p_status != "The host let you in.", "told too early");
+            joined
+        });
+        wait(|| {
+            poll_p2p(&mut guest_online, &mut guest_lobby);
+            guest_online.p2p_status == "The host let you in."
+        });
+
+        // Nobody has this one, and the player hears it instead of waiting.
+        let (mut lost, mut state) = (online(), lobby());
+        state.join_addr = if code == "K7M2QX" { "K7M2QY" } else { "K7M2QX" }.into();
+        join_p2p(&mut lost, &mut state, || None);
+        wait(|| {
+            poll_p2p(&mut lost, &mut state);
+            !lost.p2p_busy()
+        });
+        assert!(matches!(state.net, NetMode::Offline));
+        assert!(lost.p2p_status.starts_with("Could not "), "{}", lost.p2p_status);
+    }
+
+    /// PT-02: a host that says no is heard on the main menu, and nobody stays half joined.
+    #[test]
+    fn a_refusal_through_the_room_is_told() {
+        let new = || OnlineState { p2p_network: P2pNetwork::Loopback, ..OnlineState::default() };
+        let (mut host_online, mut host_lobby) = (new(), lobby());
+        super::super::resize_slots(&mut host_lobby.lobby, 2, "Tester");
+        host_p2p(&mut host_online, &mut host_lobby);
+        wait(|| {
+            poll_p2p(&mut host_online, &mut host_lobby);
+            host_online.room_code.is_some()
+        });
+        // Both seats are taken: the second one is a computer's.
+        let (mut online, mut state) = (new(), lobby());
+        state.join_addr = host_online.room_code.clone().unwrap();
+        join_p2p(&mut online, &mut state, || None);
+        wait(|| {
+            super::super::poll_network(&mut state);
+            poll_p2p(&mut online, &mut state);
+            online.p2p_status.starts_with("Could not join: ")
+        });
+        assert!(online.p2p_status.len() > "Could not join: ".len() + 5, "{}", online.p2p_status);
+        assert!(matches!(state.net, NetMode::Offline));
+        assert!(!online.p2p_busy() && online.p2p_guest.is_none());
+        assert!(online_text(&online, &state, M78Text::P2pStatus, &[]).0.contains("Could not join: "));
     }
 
     #[test]

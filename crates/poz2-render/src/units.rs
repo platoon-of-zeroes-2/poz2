@@ -1179,6 +1179,20 @@ pub(crate) fn hmg_barrel(kind: UnitArtKind) -> Option<(f32, f32)> {
     })
 }
 
+/// PT-30 / PT-35: `(reach ahead of the gun's origin, height)` in metres of the muzzle of a
+/// mortar or infantry gun, read off each retail model at rest; `None` for any other weapon.
+pub(crate) fn tube_muzzle(kind: UnitArtKind) -> Option<(f32, f32)> {
+    Some(match kind {
+        UnitArtKind::OkwLeIg18 => (1.04, 0.73),
+        UnitArtKind::UsfPackHowitzer => (1.52, 0.71),
+        UnitArtKind::GermanMortar => (0.30, 1.07),
+        UnitArtKind::SovietMortar82 => (0.38, 1.12),
+        UnitArtKind::SovietMortar => (-0.17, 1.96),
+        UnitArtKind::UsfMortar81 => (0.44, 1.08),
+        _ => return None,
+    })
+}
+
 /// Whether `sq` crews a tall tripod machine gun ([`is_tripod_hmg_kind`]).
 pub(crate) fn is_tripod_hmg(sq: &poz2_sim::Squad) -> bool {
     sq.role == SquadRole::MachineGun && squad_crew_weapon_kind(sq).is_some_and(is_tripod_hmg_kind)
@@ -2941,6 +2955,11 @@ impl UnitArtKind {
         })
     }
 
+    /// Vehicles, aircraft and crew-served guns: painted steel, and no weapon a soldier holds.
+    fn is_armour(self) -> bool {
+        self.surface_metallic() > 0.05 && !self.is_rifle() && !self.is_infantry()
+    }
+
     /// Vehicles and crew-served guns use the armor finish. Infantry, mortars,
     /// buildings, and previously shipped heavy-tank / AT meshes keep 0.05.
     fn surface_metallic(self) -> f32 {
@@ -4505,6 +4524,10 @@ pub struct UnitRenderLibrary {
     pub stock_part_meta: HashMap<UnitArtKind, Vec<VehiclePartMeta>>,
     /// Muzzles of the pintle MG models baked on each hull.
     pub pintle_muzzles: HashMap<UnitArtKind, Vec<PintleMuzzle>>,
+    /// Tip of each vehicle's main gun.
+    pub cannon_muzzles: HashMap<UnitArtKind, CannonMuzzle>,
+    /// The turret of each vehicle that has one, for its flight off a wreck.
+    pub turrets: HashMap<UnitArtKind, TurretShape>,
     /// The part of a structure's mesh that goes over into the ground (`seated.rs`), by the
     /// mesh in `parts` or `looks` it was cut from.
     pub skirts: HashMap<AssetId<Mesh>, Handle<Mesh>>,
@@ -4540,6 +4563,8 @@ impl UnitRenderLibrary {
         let mut part_meta = HashMap::new();
         let mut stock_part_meta = HashMap::new();
         let mut pintle_muzzles = HashMap::new();
+        let mut cannon_muzzles = HashMap::new();
+        let mut turrets = HashMap::new();
         let mut skirts = HashMap::new();
         let mut looks = HashMap::new();
         let mut soles = HashMap::new();
@@ -4681,6 +4706,12 @@ impl UnitRenderLibrary {
                 let muzzles = pintle_muzzles_of(&model.submeshes);
                 if !muzzles.is_empty() {
                     pintle_muzzles.insert(kind, muzzles);
+                }
+                if let Some(tip) = cannon_muzzle_of(&model.submeshes) {
+                    cannon_muzzles.insert(kind, tip);
+                }
+                if let Some(turret) = turret_shape_of(&model.submeshes) {
+                    turrets.insert(kind, turret);
                 }
             }
             let vehicle_meta = !kind.is_infantry() && !is_rifle;
@@ -4889,6 +4920,8 @@ impl UnitRenderLibrary {
             part_meta,
             stock_part_meta,
             pintle_muzzles,
+            cannon_muzzles,
+            turrets,
             skirts,
             looks,
             soles,
@@ -4920,6 +4953,18 @@ fn unit_texture_cap(kind: UnitArtKind) -> u32 {
 const UNIT_CUTOUT_ALPHA: f32 = 0.5;
 /// Darkest cavity occlusion baked from the normal map (indirect light only).
 const UNIT_MIN_CAVITY_AO: f32 = 0.35;
+/// The same for vehicles, guns and buildings: hatch seams, tool clamps and the gaps between
+/// road wheels are deep, and shallow ones are half of what makes a hull look like a plaster
+/// cast of itself.
+const ARMOUR_MIN_CAVITY_AO: f32 = 0.28;
+/// Colour an armoured vehicle's or a gun's painted diffuse is multiplied by. The 2013 `_dif`
+/// sheets were painted for a renderer that kept part of the light for the highlight; taken
+/// whole, as other units' are, they come out chalky.
+const ARMOUR_TINT: Color = Color::srgb(0.85, 0.84, 0.815);
+/// Share of the converted roughness armour keeps. Hulls ship a specular of 8 in 255, which
+/// `poz2_art::pbr` reads as almost flat paint; worn steel under it still catches the sky along
+/// its edges and the top of its plates.
+const ARMOUR_ROUGHNESS: f32 = 0.86;
 
 /// Normalised lookup key for an `.rgm` texture reference (`art/.../name.rgt`, lowercase).
 fn unit_tex_key(tref: &str) -> String {
@@ -5275,7 +5320,7 @@ fn run_unit_tex_job(job: &UnitTexJob, rgts: &HashMap<String, Arc<RgtTexture>>) -
                     spec.as_deref(),
                     gloss.as_deref(),
                     UNIT_ORM_MAX_DIM.min(*cap),
-                    UNIT_MIN_CAVITY_AO,
+                    if *cap >= UNIT_TEX_MAX_DIM_LARGE { ARMOUR_MIN_CAVITY_AO } else { UNIT_MIN_CAVITY_AO },
                 );
                 let img = unit_image(
                     orm.width,
@@ -5311,11 +5356,14 @@ pub(crate) fn unit_standard_material(
     let skin = is_skin_material(mat_key);
     let has_tex = set.diffuse.is_some();
     let has_orm = set.orm.is_some();
+    let armour = kind.is_armour();
     StandardMaterial {
         base_color: if !has_tex {
             Color::srgb(0.42, 0.44, 0.39)
         } else if skin {
             Color::WHITE
+        } else if armour {
+            ARMOUR_TINT
         } else {
             Color::srgb(0.90, 0.89, 0.86)
         },
@@ -5330,7 +5378,7 @@ pub(crate) fn unit_standard_material(
         perceptual_roughness: if skin {
             0.66
         } else if has_orm {
-            1.0
+            if armour { ARMOUR_ROUGHNESS } else { 1.0 }
         } else {
             0.78
         },
@@ -7260,7 +7308,8 @@ mod pbr_tests {
                     "{kind:?} ORM shared"
                 );
                 assert!(mat.flip_normal_map_y);
-                assert_eq!((mat.perceptual_roughness, mat.metallic), (1.0, 1.0));
+                let rough = if kind.is_armour() { ARMOUR_ROUGHNESS } else { 1.0 };
+                assert_eq!((mat.perceptual_roughness, mat.metallic), (rough, 1.0));
                 assert!(
                     mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_some(),
                     "{kind:?} normal-mapped mesh lacks tangents"
@@ -9933,6 +9982,65 @@ pub struct PintleMuzzle {
     pub model_pos: Vec3,
     /// Turret ring pivot when the gun rides the turret.
     pub turret_pivot: Option<Vec3>,
+}
+
+/// Where a vehicle's main gun fires from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CannonMuzzle {
+    /// Tip of the barrel in hull model space (turret at rest).
+    pub model_pos: Vec3,
+    /// Turret ring pivot when the gun is in a turret.
+    pub turret_pivot: Option<Vec3>,
+}
+
+impl CannonMuzzle {
+    /// The tip in hull space with the turret turned `turret_rel` radians from the hull.
+    pub(crate) fn local(&self, turret_rel: f32) -> Vec3 {
+        // A gun with no turret part of its own still traverses (a casemate's mantlet).
+        let pivot = self.turret_pivot.unwrap_or(Vec3::ZERO);
+        pivot + Quat::from_rotation_y(turret_rel) * (self.model_pos - pivot)
+    }
+}
+
+/// A vehicle's turret without its gun.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TurretShape {
+    /// The ring's centre in hull model space.
+    pub pivot: Vec3,
+    /// Its extent round the pivot.
+    pub min: Vec3,
+    pub max: Vec3,
+}
+
+/// The turret of a hull; `None` for a hull whose gun sits in the hull itself.
+pub(crate) fn turret_shape_of(subs: &[RgmSubmesh]) -> Option<TurretShape> {
+    let turret = || subs.iter().filter(|s| s.part_kind == MeshPartKind::Turret && !s.name.contains(':'));
+    let pivot = Vec3::from_array(turret().next()?.pivot);
+    let (min, max) = turret()
+        .flat_map(|s| {
+            let off = Vec3::from_array(s.pivot) - pivot;
+            used_vertices(s).into_iter().map(move |i| Vec3::from_array(s.positions[i]) + off)
+        })
+        .fold((Vec3::MAX, Vec3::MIN), |(lo, hi), p| (lo.min(p), hi.max(p)));
+    (min.x <= max.x).then_some(TurretShape { pivot, min, max })
+}
+
+/// The front of the barrel parts of a hull.
+pub(crate) fn cannon_muzzle_of(subs: &[RgmSubmesh]) -> Option<CannonMuzzle> {
+    let pts: Vec<Vec3> = subs
+        .iter()
+        .filter(|s| s.part_kind == MeshPartKind::Barrel && !s.name.contains(':'))
+        .flat_map(|s| {
+            let pivot = Vec3::from_array(s.pivot);
+            used_vertices(s).into_iter().map(move |i| Vec3::from_array(s.positions[i]) + pivot)
+        })
+        .collect();
+    let max_z = pts.iter().map(|p| p.z).reduce(f32::max)?;
+    let front: Vec<Vec3> = pts.into_iter().filter(|p| p.z >= max_z - 0.05).collect();
+    Some(CannonMuzzle {
+        model_pos: front.iter().copied().sum::<Vec3>() / front.len() as f32,
+        turret_pivot: subs.iter().find(|s| s.part_kind == MeshPartKind::Turret).map(|s| Vec3::from_array(s.pivot)),
+    })
 }
 
 /// Whether a part material is a healthy tread belt.

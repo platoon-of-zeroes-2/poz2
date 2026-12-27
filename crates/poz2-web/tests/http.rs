@@ -915,6 +915,80 @@ async fn public_downloads_serve_windows_and_linux_without_token() {
     cleanup(root, releases);
 }
 
+/// PT-10: a client from `/download/*` has no token, and updates from the site all the same.
+#[tokio::test]
+async fn pt10_the_public_manifest_and_signature_verify_without_a_token() {
+    use poz2_version::release::{SecretKey, verify_bytes};
+    let (app, root, releases) = release_app(true);
+    // Odd spacing and a line ending: the signature covers bytes, not parsed JSON.
+    let manifest = "{ \"version\":\"0.94.0\",\n\t\"commit\" : \"abc1234\", \"platforms\": {} }\r\n";
+    let key = SecretKey::generate().unwrap();
+    let sig = key.sign_bytes(manifest.as_bytes());
+    std::fs::write(releases.join("manifest.json"), manifest).unwrap();
+    std::fs::write(releases.join("manifest.json.sig"), format!("{sig}\n")).unwrap();
+
+    let mut served = Vec::new();
+    for (uri, content_type) in [
+        ("/download/manifest.json", "application/json"),
+        ("/download/manifest.json.sig", "text/plain; charset=utf-8"),
+    ] {
+        let (status, headers, body) = send(&app, "GET", uri, None).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert_eq!(headers[header::CONTENT_TYPE], content_type, "{uri}");
+        assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=60", "{uri}");
+        assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff", "{uri}");
+        let (status, headers, empty) = send(&app, "HEAD", uri, None).await;
+        assert_eq!((status, empty.len()), (StatusCode::OK, 0), "HEAD {uri}");
+        assert_eq!(headers[header::CONTENT_LENGTH], body.len().to_string().as_str(), "HEAD {uri}");
+        assert_eq!(send(&app, "POST", uri, None).await.0, StatusCode::METHOD_NOT_ALLOWED, "{uri}");
+        served.push(body);
+    }
+    assert_eq!(served[0], manifest.as_bytes());
+    let served_sig = String::from_utf8(served.remove(1)).unwrap();
+    verify_bytes(&key.public_key(), &served[0], &served_sig).expect("the signature holds");
+
+    // The token-gated pair serves the same bytes, and only with the token.
+    for (uri, body) in [("/api/update/manifest", served[0].as_slice()), ("/api/update/signature", served_sig.as_bytes())] {
+        assert_eq!(send(&app, "GET", uri, Some(TEST_TOKEN)).await.2, body, "{uri}");
+        assert_eq!(send(&app, "GET", uri, None).await.0, StatusCode::NOT_FOUND, "{uri}");
+    }
+    cleanup(root, releases);
+}
+
+#[tokio::test]
+async fn pt10_a_missing_public_manifest_or_signature_is_the_plain_404() {
+    const BOTH: [&str; 2] = ["/download/manifest.json", "/download/manifest.json.sig"];
+    async fn miss(app: &Router, uri: &str, why: &str) {
+        let (status, headers, body) = send(app, "GET", uri, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {why}");
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store", "{uri}: {why}: a miss is not cached");
+        assert_eq!(body, send(app, "GET", "/api/nothing-here", None).await.2, "{uri}: {why}");
+    }
+    let (off, off_root, off_releases) = release_app(false);
+    std::fs::write(off_releases.join("manifest.json.sig"), "ab".repeat(64)).unwrap();
+    for uri in BOTH {
+        miss(&off, uri, "releases are off").await;
+    }
+    cleanup(off_root, off_releases);
+
+    let (app, root, releases) = release_app(true);
+    // An unsigned release: the manifest is there, its signature is not.
+    assert_eq!(get(&app, BOTH[0]).await.0, StatusCode::OK);
+    miss(&app, BOTH[1], "unsigned").await;
+    std::fs::write(releases.join("manifest.json.sig"), "not a signature").unwrap();
+    miss(&app, BOTH[1], "malformed").await;
+    std::fs::write(releases.join("manifest.json"), "{ half").unwrap();
+    miss(&app, BOTH[0], "malformed").await;
+    std::fs::remove_file(releases.join("manifest.json")).unwrap();
+    miss(&app, BOTH[0], "no release yet").await;
+    // Nothing else in the folder is reachable by name.
+    std::fs::write(releases.join("other.json"), "{}").unwrap();
+    for uri in ["/download/other.json", "/download/poz2-client-linux", "/download/manifest.json/", "/download/Manifest.json"] {
+        miss(&app, uri, "not a public name").await;
+    }
+    cleanup(root, releases);
+}
+
 #[tokio::test]
 async fn the_homepage_does_without_a_usable_manifest() {
     let (off, off_root, off_releases) = release_app(false);
@@ -1041,13 +1115,16 @@ mod linking {
 
     use poz2_web::LinkConfig;
     use poz2_web::http::site_with_links;
-    use poz2_web::steam::{RelicClient, Standings, SteamVerifier};
+    use poz2_web::steam::{Coh2Match, RelicClient, Standings, SteamVerifier, parse_recent_matches, parse_standings};
 
     use super::*;
 
     const ANN: &str = "76561198000000001";
     const BO: &str = "76561198000000002";
     const ORIGIN: &str = "https://poz2.example";
+    /// Answers in the shape Relic gives them, about nobody.
+    const RELIC_STAT: &[u8] = include_bytes!("data/relic_personal_stat.json");
+    const RELIC_HISTORY: &[u8] = include_bytes!("data/relic_match_history.json");
 
     /// Steam and Relic without the internet. Steam confirms every assertion signed `good`.
     #[derive(Default)]
@@ -1055,6 +1132,8 @@ mod linking {
         steam_down: Mutex<bool>,
         relic: Mutex<Option<Standings>>,
         relic_down: Mutex<bool>,
+        /// Relic's match history answer; it does not come without one.
+        history: Mutex<Option<Vec<u8>>>,
         asked: Mutex<Vec<Vec<(String, String)>>>,
     }
 
@@ -1071,6 +1150,10 @@ mod linking {
     impl RelicClient for Fake {
         fn standings(&self, _: &str) -> Result<Option<Standings>, String> {
             if *self.relic_down.lock().unwrap() { Err("timed out".into()) } else { Ok(self.relic.lock().unwrap().clone()) }
+        }
+
+        fn recent_matches(&self, profile_id: u64) -> Result<Vec<Coh2Match>, String> {
+            parse_recent_matches(self.history.lock().unwrap().as_deref().ok_or("timed out")?, profile_id)
         }
     }
 
@@ -1100,7 +1183,7 @@ mod linking {
     }
 
     fn standings(alias: &str, rank: u8) -> Option<Standings> {
-        Some(Standings { alias: Some(alias.into()), country: Some("us".into()), rank: Some(rank) })
+        Some(Standings { alias: Some(alias.into()), country: Some("us".into()), rank: Some(rank), ..Standings::default() })
     }
 
     fn key(n: u8) -> String {
@@ -1477,5 +1560,95 @@ mod linking {
         assert_eq!(link(&site, &key(2), "Bo", BO).await.status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(std::fs::read_to_string(site.root.join("identities.json")).unwrap(), "{ half");
         assert!(page(&site.app, "/ladder").await.contains("href=\"/link\">Link Steam</a>"));
+    }
+    #[tokio::test]
+    async fn linking_brings_the_coh2_boards_and_matches_to_the_ladder() {
+        let site = new_site();
+        *site.fake.relic.lock().unwrap() = parse_standings(RELIC_STAT, ANN).unwrap();
+        *site.fake.history.lock().unwrap() = Some(RELIC_HISTORY.to_vec());
+        let res = link(&site, &key(1), "Ann & Co", ANN).await;
+        assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+        for part in ["5 CoH2 boards, 4 recent CoH2 matches", "href=\"/ladder?player=Ann%20%26%20Co\"", "Rank 14"] {
+            assert!(res.body.contains(part), "{part}: {}", res.body);
+        }
+        assert!(!res.body.contains("did not answer"));
+
+        let stored = file(&site.root)["players"][key(1)].clone();
+        assert_eq!(
+            stored["coh2_boards"][1],
+            serde_json::json!({
+                "mode": "1v1", "army": "Wehrmacht", "rank": 14, "best_rank": 15, "leaderboard_rank": 212,
+                "wins": 60, "losses": 40, "streak": 3, "drops": 2, "disputes": 1,
+            })
+        );
+        assert_eq!(
+            stored["coh2_recent_matches"][1],
+            serde_json::json!({
+                "match_id": 9001, "started_epoch_secs": 1_794_978_862, "finished_epoch_secs": 1_794_979_206,
+                "map_name": "Crossing In The Woods", "mode": "1v1", "army": "Wehrmacht", "won": true,
+                "duration_secs": 344, "source": "coh2",
+            })
+        );
+
+        // Nobody has played here, and there is no ladder file at all: the player still shows,
+        // also to a site started anew on the same folder.
+        let store = Store::open(site.root.join("bugs")).unwrap();
+        let again = site_with_links(store, AppConfig::default(), None, Some(Ladder::new(&site.root)), None, LinkConfig::default());
+        for app in [&site.app, &again] {
+            let ann = json(app, "/api/ladder/player?name=ann%20%26%20co").await;
+            assert_eq!(
+                ann["player"],
+                serde_json::json!({ "name": "Ann & Co", "verified": true, "country_code": "US", "coh2_imported_rank": 14 })
+            );
+            assert_eq!((&ann["ratings"], &ann["matches"]), (&serde_json::json!([]), &serde_json::json!([])));
+            assert_eq!((&ann["coh2_boards"], &ann["coh2_recent_matches"]), (&stored["coh2_boards"], &stored["coh2_recent_matches"]));
+            let board = json(app, "/api/ladder?mode=1v1").await;
+            assert_eq!((&board["rows"], &board["newcomers"][0]), (&serde_json::json!([]), &ann["player"]));
+            assert_eq!(json(app, "/api/ladder?search=nobody").await["newcomers"], serde_json::json!([]));
+        }
+        let nobody = json(&site.app, "/api/ladder/player?name=nobody").await;
+        assert_eq!((&nobody["player"], &nobody["coh2_boards"]), (&Value::Null, &serde_json::json!([])));
+
+        // With a rating here the player is on a board, and keeps the CoH2 record.
+        let ladder = serde_json::json!({ "entries": { "a": { "name": "Ann & Co", "faction": "aef", "mode": "TwoVTwo", "elo": 1000.0, "wins": 1, "losses": 0 } } });
+        std::fs::write(site.root.join("ladder.json"), ladder.to_string()).unwrap();
+        assert_eq!(json(&site.app, "/api/ladder?mode=1v1").await["newcomers"], serde_json::json!([]));
+        let ann = json(&site.app, "/api/ladder/player?name=Ann%20%26%20Co").await;
+        assert_eq!((ann["ratings"].as_array().unwrap().len(), ann["coh2_boards"].as_array().unwrap().len()), (1, 5));
+    }
+
+    #[tokio::test]
+    async fn a_silent_relic_costs_neither_the_link_nor_the_record() {
+        let site = new_site();
+        // The standings come, the history does not.
+        *site.fake.relic.lock().unwrap() = parse_standings(RELIC_STAT, ANN).unwrap();
+        let res = link(&site, &key(1), "Ann", ANN).await;
+        assert_eq!(res.status, StatusCode::OK);
+        assert!(res.body.contains("5 CoH2 boards, 0 recent CoH2 matches") && res.body.contains("did not answer completely"), "{}", res.body);
+        // Relic turned the history down, as it does for an endpoint it has retired.
+        *site.fake.history.lock().unwrap() = Some(br#"{"result":{"code":12, "message":"ENDPOINT_IS_DEPRECATED"}}"#.to_vec());
+        assert_eq!(link(&site, &key(1), "Ann", ANN).await.status, StatusCode::OK);
+        // Linking again brings it in.
+        *site.fake.history.lock().unwrap() = Some(RELIC_HISTORY.to_vec());
+        assert!(link(&site, &key(1), "Ann", ANN).await.body.contains("5 CoH2 boards, 4 recent CoH2 matches"));
+        let before = json(&site.app, "/api/ladder/player?name=Ann").await;
+
+        // Nothing answers while a lost key is replaced: the record moves along.
+        *site.fake.relic_down.lock().unwrap() = true;
+        let res = link(&site, &key(2), "Player", ANN).await;
+        assert!(res.body.contains("Identity recovered") && res.body.contains("5 CoH2 boards, 4 recent CoH2 matches"), "{}", res.body);
+        assert_eq!(json(&site.app, "/api/ladder/player?name=Ann").await, before);
+        assert_eq!(json(&site.app, "/api/ladder").await["newcomers"].as_array().unwrap().len(), 1, "not the replaced key too");
+    }
+
+    #[tokio::test]
+    async fn the_ladder_page_has_a_place_for_coh2_records() {
+        let site = new_site();
+        let html = page(&site.app, "/ladder").await;
+        let script = ask(&site.app, "/ladder.js", &[]).await.body;
+        for id in ["newcomers", "newcomer-list", "coh2", "coh2-rows"] {
+            assert!(html.contains(&format!("id=\"{id}\"")) && script.contains(&format!("$(\"{id}\")")), "{id}");
+        }
+        assert!(script.contains("coh2_boards") && script.contains("coh2_recent_matches") && !script.contains("innerHTML"));
     }
 }

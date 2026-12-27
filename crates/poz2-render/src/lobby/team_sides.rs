@@ -71,17 +71,16 @@ pub(super) fn new_seat_faction(lobby: &MatchLobbyConfig, team: u8) -> &'static s
 }
 
 /// Swap Sides: the two teams trade places. Offline every player moves to the mirrored seat
-/// with their army and CPU level. A host cannot reseat connected players, so there the
-/// armies trade places instead.
+/// with their army and CPU level. A host cannot reseat connected players two at a time, so
+/// there the armies trade places instead.
 pub(super) fn swap_sides(state: &mut LobbyState) {
-    let pairs = state.lobby.slots.len() / 2;
     match &state.net {
         NetMode::Client { .. } => {
             state.status_text = "Only the host can swap sides.".into();
             return;
         }
         NetMode::Offline => {
-            for pair in 0..pairs {
+            for pair in 0..state.lobby.slots.len() / 2 {
                 let (a, b) = (pair * 2, pair * 2 + 1);
                 state.lobby.slots.swap(a, b);
                 let team = state.lobby.slots[a].team;
@@ -91,11 +90,16 @@ pub(super) fn swap_sides(state: &mut LobbyState) {
             state.status_text = "The teams swapped sides.".into();
         }
         NetMode::Host(host) => {
-            let slots = &state.lobby.slots;
-            for pair in 0..pairs {
-                let (a, b) = (pair * 2, pair * 2 + 1);
+            // Seats move between places: each team's players in order, found by id in the
+            // lobby as the host has it this moment.
+            let lobby = host.lobby();
+            let ids = |team: u8| lobby.slots.iter().filter(move |s| s.team == team).map(|s| s.player_id);
+            let place = |id: u8| lobby.slots.iter().position(|s| s.player_id == id);
+            for (a, b) in ids(0).zip(ids(1)) {
+                let (Some(a), Some(b)) = (place(a), place(b)) else { continue };
                 for (to, from) in [(a, b), (b, a)] {
-                    host.update_slot(to, slots[from].faction_code.clone(), slots[to].team, slots[to].controller.clone());
+                    let seat = &lobby.slots[to];
+                    host.update_slot(to, lobby.slots[from].faction_code.clone(), seat.team, seat.controller.clone());
                 }
             }
             pull_host_lobby(state);

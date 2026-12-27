@@ -434,7 +434,8 @@ fn m73_forty_four_map_structural_torture_suite() {
         RETAIL_AUTOMATCH_LINEUP.len(),
         "every automatch map loaded"
     );
-    assert!(tally.houses >= 1514, "houses {}", tally.houses);
+    // 1514 with the small thatched cottages (`poz2_map::CLOSED_HOUSES`).
+    assert!(tally.houses >= 1477, "houses {}", tally.houses);
     assert_eq!(
         tally.base_sites,
         tally.starts * 16,

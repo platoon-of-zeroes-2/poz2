@@ -834,16 +834,24 @@ fn live_bug631_an_at_gun_breaches_red_ball_express() {
 
 // ---- hand-offs of M85 ---------------------------------------------------------------------
 
-/// `flight_ext/speed` is in km/h: a strike comes in after its delay and the time the aircraft
-/// needs for its run in at that speed.
+/// `flight_ext/speed` is in km/h: bombs come down after the delay and the time the aircraft
+/// needs for its run in at that speed; guns and rockets open up as the run in starts (PT-24).
 #[test]
 fn bug635_air_strikes_come_in_at_the_aircrafts_speed() {
     for s in crate::commanders::directional_air_strikes::DIRECTIONAL_AIR_STRIKES {
-        let want = s.delay_secs + s.approach_distance_m / (s.speed / 3.6);
+        let run_in = s.approach_distance_m / (s.speed / 3.6);
+        let want = s.delay_secs + if s.drops_bombs() { run_in } else { 0.0 };
         let got = s.first_impact_secs();
         assert!((got - want).abs() < 0.01, "{}: {got} s", s.ability);
-        assert!(got > s.delay_secs + 1.0, "{}: {got} s", s.ability);
     }
+    // The Stuka's anti-tank strafe: first 37 mm rounds 3.5 s after the call, last by 8 s.
+    let at = crate::commanders::directional_air_strikes::directional_air_strike(
+        "stuka_aerial_superiority_close_air_support",
+    )
+    .unwrap();
+    assert!(!at.drops_bombs());
+    assert_eq!(at.first_impact_secs(), 3.5);
+    assert!(at.first_impact_secs() + at.attack_time_secs < 8.0);
 }
 
 /// British command posts and weapon racks are solid from the moment they are begun.

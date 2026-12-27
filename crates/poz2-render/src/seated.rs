@@ -47,8 +47,9 @@ pub struct SeatedPlugin;
 
 impl Plugin for SeatedPlugin {
     fn build(&self, app: &mut App) {
-        // No prepass (no camera runs one); a sandbag wall casts its shadow to the ground.
-        app.add_plugins(MaterialPlugin::<SeatedMaterial> { prepass_enabled: false, ..default() });
+        // In the prepass ambient occlusion reads, with the structure's own shape; and a sandbag
+        // wall casts its shadow to the ground.
+        app.add_plugins(MaterialPlugin::<SeatedMaterial>::default());
         hang_skirts(app);
     }
 }

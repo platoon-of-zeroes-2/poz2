@@ -27,7 +27,7 @@ use crate::ArmyStatsDb;
 /// 4.0.24336.0. `the_installed_game_has_the_official_stats` checks it against an install; it
 /// has to be taken anew (`poz2 stats --hash`) when the loader reads or stores more than before.
 pub const OFFICIAL_VANILLA_STATS_HASH: &str =
-    "c9a646cdff5d007d0ae28f9ae6b967c36540d4375c08ee2c40107cd0ef32db7f";
+    "1e7739c87f06ea0bd919ee256b13e55797e9bc160c1f1ab39a697cf5fbb2705b";
 
 /// Names and descriptions out of the game's `.ucs` text.
 const DISPLAY_TEXT_FIELDS: [&str; 5] = ["display_name", "help_text", "brief_text", "description", "label"];

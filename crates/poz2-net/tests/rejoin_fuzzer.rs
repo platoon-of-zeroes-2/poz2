@@ -678,6 +678,7 @@ impl Match {
             grace_ms: case.grace_ms,
             tick_hz: 8,
             host_pause_override: true,
+            start_countdown_ms: 0,
             ..SessionConfig::default()
         };
         let mut core = SessionCore::new(cfg, PrivateEloStore::in_memory());
@@ -1254,7 +1255,7 @@ fn a_seed_always_plays_the_same_match() {
 /// away when it came, and the returning player waited for one provider after the other.
 #[test]
 fn a_world_that_comes_late_still_serves() {
-    let mut core = SessionCore::new(SessionConfig { tick_hz: 0, ..SessionConfig::default() }, PrivateEloStore::in_memory());
+    let mut core = SessionCore::new(SessionConfig { tick_hz: 0, start_countdown_ms: 0, ..SessionConfig::default() }, PrivateEloStore::in_memory());
     for conn in 1..=4 {
         core.on_connect(conn, 0);
         core.on_message(conn, hello(&format!("P{conn}"), None, None), 0);
@@ -1402,7 +1403,7 @@ fn pump_until(players: &mut [Player], what: &str, mut done: impl FnMut(&[Player]
 
 /// `count` players in a running 2v2 whose ticks are sealed by hand.
 fn by_hand(count: usize, pad: usize) -> (GameServer, Vec<Player>) {
-    let cfg = SessionConfig { tick_hz: 0, ..SessionConfig::default() };
+    let cfg = SessionConfig { tick_hz: 0, start_countdown_ms: 0, ..SessionConfig::default() };
     let server = GameServer::bind("127.0.0.1:0", cfg, PrivateEloStore::in_memory()).unwrap();
     let addr = server.local_addr().to_string();
     let mut players = Vec::new();

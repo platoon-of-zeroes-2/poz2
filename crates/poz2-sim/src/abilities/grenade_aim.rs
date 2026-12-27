@@ -67,6 +67,50 @@ pub fn throw_origin(sq: &Squad, tx: f32, tz: f32) -> (f32, f32) {
         .unwrap_or((sq.x, sq.z))
 }
 
+/// Retail `aim/fire_aim_time` of every thrown grenade, satchel, Molotov and rifle grenade
+/// (s): the soldier steadies himself between readying the grenade (`ready_aim_time`) and
+/// the swing (`fire/wind_up`), the two parts the wind-up constants and
+/// [`crate::squad_kits::RetailAbilitySpec::windup_secs`] add up.
+pub const THROW_FIRE_AIM_SECS: f32 = 0.125;
+
+impl Squad {
+    /// Turn to throw something at `target`; returns the seconds that pass before the swing
+    /// can begin: the turn at a soldier's rate (a vehicle's crew throws from its hatch and a
+    /// garrison from its window without one), then [`THROW_FIRE_AIM_SECS`].
+    pub(crate) fn turn_to_throw(&mut self, target: (f32, f32)) -> f32 {
+        let yaw = (target.0 - self.x).atan2(target.1 - self.z);
+        let turn = if self.role.is_vehicle() || self.garrisoned_in.is_some() || self.boarded_in.is_some() {
+            0.0
+        } else {
+            crate::wrap_angle(yaw - self.facing_yaw).abs()
+                / crate::movement::infantry_flow::INFANTRY_TURN_RAD_PER_SEC
+        };
+        crate::vehicles::vehicle_facing::face_or_turn(self, yaw);
+        turn + THROW_FIRE_AIM_SECS
+    }
+
+    /// Begin a throw at `target`: the squad stops, a man turns, aims and swings for
+    /// `windup_secs`, and only then does the grenade leave his hand
+    /// (`SimWorld::step_pending_throws`). Nothing flies on the tick of the order.
+    pub(crate) fn wind_up_throw(
+        &mut self,
+        target: (f32, f32),
+        windup_secs: f32,
+        payload: crate::GrenadePayload,
+        fuse_secs: f32,
+    ) {
+        let total = self.turn_to_throw(target) + windup_secs.max(0.0);
+        self.throw_windup_total = total;
+        self.pending_throw = Some(crate::PendingThrow {
+            target_x: target.0,
+            target_z: target.1,
+            windup_remaining: total,
+            payload,
+            fuse_secs,
+        });
+    }
+}
+
 /// BUG-410: retail infantry `suppressed_activate_actions` cut ability reach by
 /// `ability_max_range_modifier` 0.67 while suppressed or pinned.
 pub const SUPPRESSED_ABILITY_RANGE_MULT: f32 = 0.67;

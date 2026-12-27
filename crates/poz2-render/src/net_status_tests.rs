@@ -101,6 +101,8 @@ fn slot(player_id: u8, team: u8, faction: &str, controller: SlotController) -> L
         ai_level: poz2_net::default_ai_level(),
         client_version: String::new(),
         ai_persona: String::new(),
+        commanders: Vec::new(),
+        bulletins: Vec::new(),
     }
 }
 
@@ -140,6 +142,10 @@ fn m72_a_lan_guests_orders_reach_the_host_and_both_worlds() {
         started: false,
         rules: Default::default(),
         host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(), stats_hash: String::new(),
+        start_picks: Vec::new(),
+        map_sides_randomized: false,
+        swap_map_sides: false,
+        launch_countdown_ms: None,
     };
     let host = NetHost::bind("127.0.0.1:0", lobby).unwrap();
     let addr = host.local_addr().unwrap().to_string();

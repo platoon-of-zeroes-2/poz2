@@ -39,12 +39,14 @@ fn lan_lobby(stats_hash: &str) -> MatchLobbyConfig {
     let slot = |player_id: u8, controller: SlotController| LobbySlot {
         player_id,
         team: player_id % 2,
-        faction_code: "soviet".into(),
+        faction_code: if player_id.is_multiple_of(2) { "soviet" } else { "german" }.into(),
         controller,
         ready: false,
         ai_level: poz2_net::default_ai_level(),
         client_version: String::new(),
         ai_persona: String::new(),
+        commanders: Vec::new(),
+        bulletins: Vec::new(),
     };
     MatchLobbyConfig {
         match_id: 92,
@@ -57,6 +59,10 @@ fn lan_lobby(stats_hash: &str) -> MatchLobbyConfig {
             slot(4, SlotController::TacticalAi),
         ],
         started: false,
+        start_picks: Vec::new(),
+        map_sides_randomized: false,
+        swap_map_sides: false,
+        launch_countdown_ms: None,
         rules: poz2_sim::MatchRules::default(),
         host_release: None,
         active_mods: Vec::new(),
@@ -174,6 +180,7 @@ impl Door {
             team_size: TeamSize::OneVOne,
             tick_hz: 0,
             expected_stats_hash: expected.map(str::to_string),
+            start_countdown_ms: 0,
             ..SessionConfig::default()
         };
         Self { core: SessionCore::new(cfg, PrivateEloStore::in_memory()) }
@@ -258,7 +265,7 @@ fn a_ranked_session_takes_only_the_expected_stats() {
 fn matchmaker(expected: Option<&str>) -> MatchmakerServer {
     let cfg = MatchmakerConfig {
         session_host: "127.0.0.1".into(),
-        session_template: SessionConfig { tick_hz: 0, ..SessionConfig::default() },
+        session_template: SessionConfig { tick_hz: 0, start_countdown_ms: 0, ..SessionConfig::default() },
         expected_stats_hash: expected.map(str::to_string),
         automatch_countdown_ms: 0,
         ..MatchmakerConfig::default()

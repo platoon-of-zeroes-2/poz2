@@ -527,6 +527,22 @@ pub(super) struct OrdnanceEar {
     /// Active sim-flown recon aircraft (`SimWorld::recon_flight`): next audio clock at which
     /// each plane's engine pass-by is heard.
     recon_flights: HashMap<u32, f32>,
+    /// Clock at which each of the last two mortar whines started ([`whine_allowed`]).
+    whines: [Option<f32>; 2],
+}
+
+/// Seconds between the starts of two mortar whines.
+pub(crate) const WHINE_GAP_SECS: f32 = 0.35;
+
+/// Whether one more mortar whine may start at `clock`: two at once at most, and not on top
+/// of each other, so a mixed salvo never piles up into a roar.
+pub(crate) fn whine_allowed(last: &mut [Option<f32>; 2], clock: f32) -> bool {
+    let since = |t: Option<f32>| t.map_or(f32::MAX, |t| if clock < t { f32::MAX } else { clock - t });
+    if since(last[1]) < WHINE_GAP_SECS || since(last[0]) < INCOMING_WHISTLE_LEAD_SECS {
+        return false;
+    }
+    *last = [last[1], Some(clock)];
+    true
 }
 
 /// A smoke or flare shell of a kit barrage on its way.
@@ -848,7 +864,9 @@ pub(super) fn voice_launches(
                 return KitHeard { cue: None, flare };
             }
             voice_launch(commands, director, bank, sim, ear, &round);
-            KitHeard { cue: incoming_cue(sim, &round), flare }
+            // A smoke shell, whatever round stands in for it.
+            let cue = incoming_cue(sim, &round).map(|c| IncomingCue { voice: IncomingVoice::Smoke, ..c });
+            KitHeard { cue, flare }
         });
         // Its whistle, by the seconds it has left.
         if let Some(c) = heard.cue
@@ -913,7 +931,10 @@ fn voice_loose_shells(
         }
         if !h.shriek && s.secs <= IncomingVoice::Artillery.lead_secs() {
             h.shriek = true;
-            play_incoming(commands, director, bank, ear, IncomingVoice::Artillery, (s.x, s.z), s.secs);
+            // A smoke screen's shell is the one loose shell that comes as plain artillery.
+            let voice =
+                if s.munition == Munition::Artillery { IncomingVoice::Smoke } else { IncomingVoice::Artillery };
+            play_incoming(commands, director, bank, ear, voice, (s.x, s.z), s.secs);
         }
     }
     director.ordnance.loose = heard;
@@ -1077,6 +1098,8 @@ fn play_rocket_launch(
 pub(crate) enum IncomingVoice {
     /// The mortar bomb's whine.
     Mortar,
+    /// A smoke shell: the same whine, quieter. It is no threat, so it never shrieks.
+    Smoke,
     /// The howitzer shell's shriek.
     Artillery,
     /// The 240 mm and 80 cm shells' long tearing rush.
@@ -1094,7 +1117,7 @@ impl IncomingVoice {
     /// their loudest 8.6 s and 4.3 s into their clips.
     pub(crate) fn lead_secs(self) -> f32 {
         match self {
-            Self::Mortar | Self::Artillery => INCOMING_WHISTLE_LEAD_SECS,
+            Self::Mortar | Self::Smoke | Self::Artillery => INCOMING_WHISTLE_LEAD_SECS,
             Self::Railway => 2.7,
             Self::Siren => 8.4,
             Self::BombWhistle => 4.4,
@@ -1191,11 +1214,14 @@ fn play_incoming(
             }
             return;
         }
-        IncomingVoice::Mortar => (
-            or_pool(&bank.mortar_incoming, &bank.artillery_incoming),
-            SoundRange::Medium,
-            MIX_MORTAR_WHISTLE_GAIN,
-        ),
+        // Never the howitzer's shriek: without the retail whine a bomb falls unheard.
+        IncomingVoice::Mortar | IncomingVoice::Smoke => {
+            let gain = if voice == IncomingVoice::Smoke { MIX_SMOKE_WHISTLE_GAIN } else { MIX_MORTAR_WHISTLE_GAIN };
+            if ear.locate(SoundRange::Near, x, z).gain * gain <= 0.01 || !whine_allowed(&mut director.ordnance.whines, clock) {
+                return;
+            }
+            (&bank.mortar_incoming, SoundRange::Near, gain)
+        }
         IncomingVoice::Artillery => (
             or_pool(&bank.artillery_incoming, &bank.mortar_incoming),
             SoundRange::Far,

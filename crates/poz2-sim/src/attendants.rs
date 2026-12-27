@@ -564,7 +564,7 @@ impl SimWorld {
                 is_cannon: sh.weapon.is_cannon,
                 hit: true,
                 penetrated: true,
-                is_sniper: sh.role == SquadRole::Sniper,
+                is_sniper: sh.is_true_sniper(),
                 sniper_kill: false,
                 weapon_stem: crate::combat::weapon_stem::WeaponStem::EMPTY,
             });

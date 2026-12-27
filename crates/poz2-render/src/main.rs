@@ -12,6 +12,7 @@
 mod startup;
 
 // App: input, camera, settings, diagnostics
+mod ambient_occlusion;
 mod asset_packer_ui;
 mod bug_report;
 mod camera;
@@ -53,6 +54,7 @@ mod encyclopedia;
 mod gui;
 mod hud_panels;
 mod hud_scale;
+mod minefield_marks;
 mod minimap;
 mod observer_hud;
 mod overhead_cover;
@@ -166,6 +168,8 @@ mod match_screens_tests;
 mod ordnance_audit;
 #[cfg(test)]
 mod placement_ghost_tests;
+#[cfg(test)]
+mod playtest_fix_tests;
 #[cfg(test)]
 mod prop_mesh_audit;
 #[cfg(test)]
@@ -2277,6 +2281,76 @@ fn vehicle_pintle_muzzle(
     Vec3::new(sq.x + s * 0.5, ground_y + 2.55, sq.z + c * 0.5)
 }
 
+/// Tip of a vehicle's main gun: of its baked barrel, else 4.3 m ahead of the turret ring.
+fn vehicle_cannon_muzzle(world: &SimWorld, sq: &poz2_sim::Squad, lib: Option<&UnitRenderLibrary>) -> Vec3 {
+    if let Some(tip) = lib.and_then(|l| l.cannon_muzzles.get(&squad_art_kind(world, sq))) {
+        let rel = casemate_relative_yaw(sq.facing_yaw, sq.turret_yaw, poz2_sim::vehicles::vehicle_facing::vehicle_casemate_half_arc_rad(sq));
+        return Vec3::new(sq.x, world.surface_at(sq.x, sq.z), sq.z) + Quat::from_rotation_y(sq.facing_yaw) * tip.local(rel);
+    }
+    let yaw = rendered_turret_yaw(sq);
+    let (mx, mz) = (sq.x + yaw.sin() * 4.3, sq.z + yaw.cos() * 4.3);
+    Vec3::new(mx, world.surface_at(mx, mz) + 2.1, mz)
+}
+
+/// Most tracers one tick of an autocannon's burst shows.
+const AUTOCANNON_MAX_TRACERS: usize = 4;
+/// Metres its rounds fall round the target.
+const AUTOCANNON_SPREAD_M: f32 = 0.9;
+/// Tongue of one round's muzzle flash.
+const AUTOCANNON_FLASH_M: f32 = 1.1;
+
+/// One round of a vehicle autocannon's burst, and the class its tracer is coloured by.
+#[derive(Component, Clone, Copy)]
+pub(crate) struct AutocannonRound(pub(crate) rounds_in_flight::ShellClass);
+
+/// The vehicle whose autocannon burst shot `idx` belongs to (the Flak half-track, the Ostwind,
+/// the Centaur), and the rounds it stands for. The later ticks of a burst are no `is_cannon`
+/// shots and used to be drawn as machine-gun fire from the hull (PT-17).
+pub(crate) fn autocannon_burst<'a>(
+    world: &'a SimWorld,
+    shot: &poz2_sim::ShotEvent,
+    idx: usize,
+) -> Option<(&'a poz2_sim::Squad, poz2_sim::combat::burst_fire::BurstRound)> {
+    let row = *shot_burst_round(world, idx)?;
+    let sq = world.squads.get(&row.squad_id)?;
+    let gun = sq.role.is_vehicle() && sq.weapon.is_cannon && row.rounds_in_burst > 1;
+    (gun && (shot.is_cannon || shot_stem_names(&sq.weapon.weapon_stem, shot.weapon_stem.as_str()))).then_some((sq, row))
+}
+
+/// The rounds one tick of an autocannon's burst puts in the air, one after another from the
+/// barrel. The burst's opening round is drawn by the cannon's own effects.
+fn spawn_autocannon_rounds(
+    commands: &mut Commands,
+    shared: &SharedAssets,
+    vfx: &mut CombatVfxState,
+    muzzle: Vec3,
+    target: Vec3,
+    class: rounds_in_flight::ShellClass,
+    row: poz2_sim::combat::burst_fire::BurstRound,
+) {
+    let delays = burst_event_tracer_delays(row.rounds, AUTOCANNON_MAX_TRACERS);
+    for delay in delays.into_iter().skip(usize::from(!row.follow_up)) {
+        let mut stray = || (vfx.next_f32() - 0.5) * 2.0 * AUTOCANNON_SPREAD_M;
+        let to = target + Vec3::new(stray(), 0.25 * stray(), stray());
+        commands.spawn(muzzle_flash_bundle_after(shared, muzzle, to - muzzle, AUTOCANNON_FLASH_M, vfx.next_f32(), delay));
+        commands.spawn((
+            Mesh3d(shared.tracer_mesh.clone()),
+            MeshMaterial3d(shared.mat_tracer.clone()),
+            Transform::from_translation(muzzle).with_scale(Vec3::ZERO),
+            bevy::pbr::NotShadowCaster,
+            TracerRound {
+                from: muzzle,
+                to,
+                age: -delay,
+                max_age: (muzzle.distance(to) / TRACER_SPEED_MPS).max(0.05),
+                impact: BulletImpact::Dirt,
+            },
+            AutocannonRound(class),
+            MapScopedEntity,
+        ));
+    }
+}
+
 #[derive(Component)]
 struct TankBarrelVisual {
     squad_id: SquadId,
@@ -3316,7 +3390,6 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
                 draw_tactical_gizmos,
                 draw_tactical_pings,
                 minimap::update_m41_tactical_overlays,
-                sync_typed_ping_world_beacons,
                 draw_typed_ping_world_gizmos,
                 update_minimap_texture,
                 (
@@ -3624,6 +3697,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     );
     // BUG-169: mines out of friendly sweeper range wear the translucent camo look.
     app.add_systems(Update, sync_mine_camouflage.after(sync_field_defenses));
+    app.add_systems(Update, (minefield_marks::draw_minefield_marks, show_mine_signs).after(sync_field_defenses));
     // Milestone 44 Lane B: collapsing / rebuilt bridges, and the bridge and salvage bars.
     app.add_systems(
         Update,
@@ -4576,7 +4650,8 @@ fn setup_scene(
         fx: fx_assets.clone(),
         leaflet_mesh: meshes.add(leaflets::leaflet_mesh()),
         mat_leaflet: materials.add(StandardMaterial {
-            base_color: Color::srgb(0.90, 0.87, 0.77),
+            base_color: Color::srgb(0.96, 0.96, 0.94),
+            base_color_texture: Some(images.add(leaflets::leaflet_texture())),
             perceptual_roughness: 0.94,
             reflectance: 0.2,
             cull_mode: None,
@@ -5504,6 +5579,21 @@ fn crew_gun_offset_from(sq: &poz2_sim::Squad, gunner: Vec2, yaw: f32, carrying: 
 pub(crate) fn crew_cone_apex(sq: &poz2_sim::Squad, px: f32, pz: f32, yaw: f32) -> (f32, f32) {
     let g = crew_gun_local_offset(sq, yaw, false);
     (px + g.x, pz + g.y)
+}
+
+/// PT-30 / PT-35: where the drawn tube of `sq`'s mortar or infantry gun ends: ground
+/// `(x, z)` and height. The gun stands ahead of its crew's centre, where the sim's rounds
+/// start, so a round drawn from there left the loader's back.
+pub(crate) fn tube_muzzle_of(sq: &poz2_sim::Squad) -> Option<((f32, f32), f32)> {
+    if sq.role.is_vehicle() || sq.garrisoned_in.is_some() || sq.boarded_in.is_some() {
+        return None;
+    }
+    let kind = units::squad_crew_weapon_kind(sq)?;
+    let (ahead, height) = units::tube_muzzle(kind)?;
+    let scale = crew_gun_scale(sq, kind);
+    let (x, z) = crew_cone_apex(sq, sq.x, sq.z, sq.facing_yaw);
+    let (s, c) = sq.facing_yaw.sin_cos();
+    Some(((x + s * ahead * scale, z + c * ahead * scale), height * scale))
 }
 
 /// `p` turned by `yaw` about `pivot` (the sim's yaw sense: `(sin, cos)` forward).
@@ -6666,7 +6756,9 @@ fn sync_lobby_launch_and_chat(
         } else {
             Faction::Wehrmacht
         });
-        players_spec.push((slot.team, fac));
+        // The sim seats Team 1 on the map's first side. When the sides were swapped the teams
+        // trade numbers in there, on every machine alike.
+        players_spec.push((if req.lobby.swap_map_sides { 1 - slot.team.min(1) } else { slot.team }, fac));
         controllers.push(slot.controller.clone());
     }
     if players_spec.len() < 2 {
@@ -8114,8 +8206,8 @@ fn sync_squad_visuals(
             let footing = team_weapon_rig::footing(kind, Vec2::new(ix + gx, iz + gz), ahead, scale, |p| {
                 sim.world.dug_surface_at(p.x, p.y, crater_offset_at(craters.as_deref(), p.x, p.y))
             });
-            let target_t = Vec3::new(gx, footing.y - base_y, gz);
-            tf.translation = glide.at(tf.translation, target_t, carrying, walk_secs);
+            let centre = Vec3::new(ix, base_y, iz);
+            tf.translation = glide.at(Vec3::new(ix + gx, footing.y, iz + gz), carrying, walk_secs) - centre;
             // Milestone 47: a set-up MG or AT gun swings its barrel onto the enemy it is
             // shooting (`turret_yaw`, inside its arc) instead of staring down its facing.
             // M68 BUG-260: a split AT gun's carriage holds its facing (the cone's axis);
@@ -9469,6 +9561,37 @@ struct HiddenMineMarker {
     z: f32,
 }
 
+/// A warning sign of an S-mine field. Its own side always sees it; the enemy from the moment
+/// he first has it in sight, or once he knows of the field.
+#[derive(Component)]
+struct MineSign {
+    defense_id: u32,
+    x: f32,
+    z: f32,
+    seen: bool,
+}
+
+/// Whether `viewer` may see the sign at `(x, z)` of field `d`.
+fn mine_sign_shown(world: &SimWorld, viewer: &MineViewer, d: &poz2_sim::FieldDefense, x: f32, z: f32) -> bool {
+    viewer.team.is_none_or(|t| t == d.team || viewer.known.contains(&d.id) || world.is_point_visible_to_team(t, x, z))
+}
+
+fn show_mine_signs(sim: Res<SimResource>, mut signs: Query<(&mut MineSign, &mut Visibility)>) {
+    if signs.is_empty() {
+        return;
+    }
+    let viewer = MineViewer::new(&sim.world, pov_team(sim.fog_pov));
+    for (mut sign, mut vis) in &mut signs {
+        let Some(d) = sim.world.field_defenses.iter().find(|d| d.id == sign.defense_id) else {
+            continue;
+        };
+        if !sign.seen && mine_sign_shown(&sim.world, &viewer, d, sign.x, sign.z) {
+            sign.seen = true;
+        }
+        vis.set_if_neq(if sign.seen { Visibility::Inherited } else { Visibility::Hidden });
+    }
+}
+
 /// Half the side of one S-mine square: the squares are [`poz2_sim::SMINE_SQUARE_SPACING_M`]
 /// apart, so neighbouring squares share their sign posts.
 const SMINE_SQUARE_HALF_M: f32 = poz2_sim::SMINE_SQUARE_SPACING_M * 0.5;
@@ -9600,7 +9723,8 @@ fn spawn_smine_field(
                 .spawn((
                     Transform::from_xyz(x - d.x, world.height_at(x, z) - y0, z - d.z)
                         .with_rotation(Quat::from_rotation_y(yaw)),
-                    Visibility::Inherited,
+                    Visibility::Hidden,
+                    MineSign { defense_id: d.id, x, z, seen: mine_sign_shown(world, viewer, d, x, z) },
                 ))
                 .id();
             spawn_art_parts(commands, post, parts, Vec3::ZERO);
@@ -9766,7 +9890,8 @@ fn sync_field_defenses(
             .world
             .retail_construction(d.id)
             .and_then(|placed| retail_construction_accent(placed.runtime))
-            .filter(|_| art_kind != UnitArtKind::BritishForwardAssembly)
+            // The flak's own model has its sandbags.
+            .filter(|_| !matches!(art_kind, UnitArtKind::BritishForwardAssembly | UnitArtKind::OkwBaseFlak))
         {
             spawn_retail_construction_accent(&mut commands, root, &shared, accent);
         }
@@ -9956,6 +10081,12 @@ fn construction_art_for_ebp(kind: FieldDefenseKind, ebp: &str) -> Option<UnitArt
             ) =>
         {
             Some(UnitArtKind::M6MineBatch)
+        }
+        // PT-07: a 2 cm flak in its sandbags (`flak_gun_emplacement`), not a concrete bunker.
+        FieldDefenseKind::Bunker
+            if poz2_sim::construction_runtime(&e) == poz2_sim::ConstructionRuntime::Flak =>
+        {
+            Some(UnitArtKind::OkwBaseFlak)
         }
         // BUG-299: the Rear Echelon's M7 (`aef/weapons/m7_light_antitank_mine`).
         FieldDefenseKind::LandMine if e == "m7_mines_mp" => Some(UnitArtKind::M7LightMine),
@@ -10474,7 +10605,10 @@ fn placement_ghost_sites(
         _ => None,
     };
     let pit = placement_ghost_pit(ctrl.mode).filter(|k| unit_lib.parts.contains_key(k));
-    placement_anchors(ctrl)
+    let field = minefield_marks::placing_squares(world, ctrl);
+    let anchors = field.map(|squares| squares.into_iter().map(|(x, z, yaw)| GhostAnchor { x, z, yaw }).collect());
+    anchors
+        .unwrap_or_else(|| placement_anchors(ctrl))
         .into_iter()
         .enumerate()
         .map(|(i, anchor)| {
@@ -10621,6 +10755,12 @@ fn sync_placement_ghost(
         let dir = Vec2::new(site.yaw.sin(), site.yaw.cos());
         ink.rim(ReticleSprite::RingGreen, &ground, at, 4.6, 5.2, 0.7);
         ink.chevrons(&ground, at + dir * 3.0, at + dir * 9.0, 1.4, ReticleTone::Support);
+    }
+    // PT-07: the same for one ordered with its headquarters, fainter while it is being made.
+    for order in sim.world.sws_dispatches().iter().filter(|d| d.owner == sim.local_player_id) {
+        let ground = |x: f32, z: f32| sim.world.height_at(x, z);
+        let alpha = if order.truck == poz2_sim::SWS_TRUCK_PENDING { 0.35 } else { 0.7 };
+        ink.rim(ReticleSprite::RingGreen, &ground, Vec2::new(order.x, order.z), 4.6, 5.2, alpha);
     }
     let sites = placement_ghost_sites(&sim.world, sim.local_player_id, &ctrl, faction, &unit_lib);
     if sites.is_empty() {
@@ -13441,11 +13581,11 @@ fn draw_queue_stop_markers(gizmos: &mut Gizmos, world: &SimWorld, stops: &[Queue
 /// order and every queued waypoint (`SimWorld::queued_order_waypoints` for the typed
 /// orders), a node pip on each queued stop and a bright ring on the last one.
 /// Subdivide a ground-plane segment `a -> b` into terrain-hugging 3D vertices every
-/// ~1.5 m, lifted by `lift` m above `world.height_at(x, z)` so movement order lines
-/// never clip underground across hills, ridges or road crowns.
+/// metre, lifted by `lift` m above the ground so the line never cuts through a hill, a ridge
+/// or a road crown, nor hangs over a hollow, however long it is.
 fn terrain_path_points(world: &SimWorld, a: Vec2, b: Vec2, lift: f32) -> Vec<Vec3> {
     let dist = a.distance(b);
-    let steps = ((dist / 1.5).ceil() as usize).clamp(1, 64);
+    let steps = (dist.ceil() as usize).clamp(1, 600);
     (0..=steps)
         .map(|i| {
             let t = i as f32 / steps as f32;
@@ -13567,13 +13707,19 @@ fn draw_attack_reticle(gizmos: &mut Gizmos, world: &SimWorld, x: f32, z: f32, ra
     }
 }
 
+/// How far over the ground the optional line to a squad's target runs, and its red.
+const TARGETING_LINE_LIFT_M: f32 = 0.30;
+const TARGETING_LINE_COLOR: Color = Color::srgba(0.95, 0.12, 0.10, 0.92);
+
+/// The reticles on what the selected squads are ordered to attack and on the enemy under the
+/// cursor; with `targeting_line` (Options → Show Targeting Line) also the line to the former.
 fn draw_attack_target_gizmos(
     gizmos: &mut Gizmos,
     sim: &SimResource,
     ctrl: &PlayerControlState,
     fog: Option<&FogShroudState>,
     visible_ids: &HashSet<SquadId>,
-    _flat_rot: Quat,
+    targeting_line: bool,
     t: f32,
 ) {
     if ctrl.selected.is_empty() {
@@ -13631,13 +13777,10 @@ fn draw_attack_target_gizmos(
                 Color::srgb(1.0, 0.08, 0.08),
             );
         }
-        let ay = world.surface_at(ax, az) + 0.50;
-        let ty = world.surface_at(tx, tz) + 0.50;
-        gizmos.line(
-            Vec3::new(ax, ay, az),
-            Vec3::new(tx, ty, tz),
-            Color::srgba(0.95, 0.12, 0.10, 0.92),
-        );
+        if targeting_line {
+            let (from, to) = (Vec2::new(ax, az), Vec2::new(tx, tz));
+            draw_terrain_path_segment(gizmos, world, from, to, TARGETING_LINE_LIFT_M, TARGETING_LINE_COLOR);
+        }
     }
 
     if ctrl.mode != PlacementMode::Normal {
@@ -13695,6 +13838,7 @@ fn draw_tactical_gizmos(
     mut ping_preview: Local<(Option<(u32, u32)>, Option<VehicleMovePreview>)>,
     queue_cams: Query<&RtsCamera>,
     mut ring_cache: Local<CaptureRingCache>,
+    options: Option<Res<GameOptions>>,
 ) {
     let flat_rot = Quat::from_rotation_x(FRAC_PI_2);
     let local_team = sim
@@ -13720,20 +13864,10 @@ fn draw_tactical_gizmos(
     for pt in &sim.world.points {
         // M87: an enemy's capture under the fog of war leaves the ring at rest.
         let pt = &sim.point_as_seen(pt);
-        let sweeping = pt.capturing_team.is_some()
-            && pt.capture_progress > 0.02
-            && pt.capture_progress < 0.995;
         let mut style = capture_ring_style(pt.owner_team, pt.capturing_team, local_team);
         let pulse = 0.5 + 0.5 * (pulse_t * 4.2 + pt.id as f32 * 0.7).sin();
         style.sweep = capture_sweep_color(style, pt.contested, pulse);
-        // Contested: the whole ring pulses amber; capping: the sweep follows progress.
-        let sweep = if pt.contested {
-            1.0
-        } else if sweeping {
-            pt.capture_progress
-        } else {
-            0.0
-        };
+        let sweep = capture_ring_sweep(pt);
         let radii = ring_cache.radii(&sim.world, pt.x, pt.z);
         draw_capture_circle(&mut ink, &sim.world, pt.x, pt.z, radii, style, sweep);
     }
@@ -13794,6 +13928,12 @@ fn draw_tactical_gizmos(
         } else {
             &mut enemy_wedges
         };
+        if sim.world.is_flak_emplacement(d.id) {
+            let ground = |x: f32, z: f32| sim.world.surface_at(x, z);
+            let range = poz2_sim::construction::retail_constructions::FLAK_EMPLACEMENT_RANGE_M;
+            ink.range_ring(&ground, Vec2::new(d.x, d.z), range, ReticleSprite::TickRed, 0.9);
+            continue;
+        }
         match d.kind {
             FieldDefenseKind::Bunker if d.bunker_upgrade == BunkerUpgrade::Mg => {
                 draw_mg_arc(
@@ -13952,25 +14092,17 @@ fn draw_tactical_gizmos(
                 // move backs it up (front armour kept forward) or turns it round.
                 let preview = vehicle_move_preview(tank_sq, center.x, center.z);
                 draw_vehicle_move_preview(&mut gizmos, &sim.world, center.x, center.z, &preview);
-            } else if let Some(tank_sq) = first_tank {
-                let tank_yaw = drag_yaw.unwrap_or_else(|| {
-                    let dx = center.x - tank_sq.x;
-                    let dz = center.z - tank_sq.z;
-                    if dx * dx + dz * dz > 0.25 {
-                        dx.atan2(dz)
-                    } else {
-                        tank_sq.facing_yaw
+            }
+            // PT-27: each hull as it will stand, nose along the dragged arrow.
+            if let Some(face) = drag_yaw
+                && first_tank.is_some()
+            {
+                let ids = ctrl.selected.iter().copied().collect();
+                for (id, x, z) in input::move_spread(ids, (center.x, center.z), Some(face)) {
+                    if let Some(sq) = sim.world.squads.get(&id).filter(|s| s.role.is_vehicle() && s.models > 0) {
+                        draw_hull_facing(&mut gizmos, &mut ink, &sim.world, sq, (x, z), face);
                     }
-                });
-                draw_tapered_arrow(
-                    &mut gizmos,
-                    &sim.world,
-                    center.x,
-                    center.z,
-                    tank_yaw,
-                    4.2,
-                    Color::srgba(0.55, 0.95, 0.78, 0.92),
-                );
+                }
             }
 
             // Drag-facing preview: the cone sits on the destination, not the gun. Only an
@@ -14168,7 +14300,8 @@ fn draw_tactical_gizmos(
                 .min_by_key(|s| s.id);
             *ping_preview = (Some(key), lead.map(|t| vehicle_move_preview(t, px, pz)));
         }
-        let vehicle_echo = ping_preview.1.filter(|_| !is_cap);
+        let faced = ctrl.order_facing.filter(|(at, _)| *at == (px, pz)).map(|(_, yaw)| yaw);
+        let vehicle_echo = ping_preview.1.filter(|_| !is_cap && faced.is_none());
         let col = if is_cap {
             Color::srgb(1.0, 0.88, 0.20)
         } else if let Some(p) = vehicle_echo {
@@ -14179,6 +14312,14 @@ fn draw_tactical_gizmos(
         gizmos.circle(Isometry3d::new(Vec3::new(px, py, pz), flat_rot), r, col);
         if let Some(p) = vehicle_echo {
             draw_vehicle_move_preview(&mut gizmos, &sim.world, px, pz, &p);
+        }
+        if let Some(face) = faced {
+            let ids = ctrl.selected.iter().copied().collect();
+            for (id, x, z) in input::move_spread(ids, (px, pz), Some(face)) {
+                if let Some(sq) = sim.world.squads.get(&id).filter(|s| s.role.is_vehicle() && s.models > 0) {
+                    draw_hull_facing(&mut gizmos, &mut ink, &sim.world, sq, (x, z), face);
+                }
+            }
         }
     }
 
@@ -14231,8 +14372,28 @@ fn draw_tactical_gizmos(
             );
         }
 
+        // PT-13: a spotted enemy machine gun shows the arc it covers.
+        if let Some(arc) = enemy_arc_shown(sq, local_team, ctrl.inspected_enemy) {
+            let cone = crew_cone(sq);
+            let (x, z) = crew_cone_apex(sq, px, pz, pyaw);
+            let yaw = if sq.role == SquadRole::AtGun {
+                at_gun::at_gun_cone_yaw(&at_gun_pose(&sim.world, sq, pyaw, sq.turret_yaw))
+            } else {
+                pyaw
+            };
+            let spec = WedgeSpec { x, z, yaw, range: cone.range, half_arc: cone.half_arc };
+            let rim = srgba4(CONE_RIM_ENEMY);
+            match arc {
+                EnemyArc::Spotted => {
+                    draw_enemy_arc(&mut gizmos, &sim.world, &spec, rim.with_alpha(ENEMY_ARC_SPOTTED_ALPHA));
+                }
+                EnemyArc::Inspected => {
+                    draw_mg_arc(&mut gizmos, &mut ink, &sim.world, &spec, rim, &mut enemy_wedges);
+                }
+            }
+        }
+
         // Crew weapons: the cone / range ring shows only while the squad is selected.
-        // Unselected friendlies and enemies draw no persistent cone.
         if squad_shows_crew_overlay(sq.role) {
             let friendly = sq.team == local_team;
             if squad_firing_cone_shown(sq, &ctrl.selected, skip_selected_crew_cone) {
@@ -14357,7 +14518,7 @@ fn draw_tactical_gizmos(
         &ctrl,
         fog.as_deref(),
         &visible_ids,
-        flat_rot,
+        options.as_deref().is_some_and(|o| o.show_targeting_line),
         pulse_t,
     );
 
@@ -14411,6 +14572,8 @@ fn draw_tactical_gizmos(
                         );
                     }
                 }
+                // Drawn mine by mine (`minefield_marks`).
+                PlacementMode::BuildDefense(FieldDefenseKind::SMineField) => {}
                 PlacementMode::BuildDefense(kind) => {
                     if !ctrl.defense_drag_segments.is_empty() {
                         let half_len = match kind {
@@ -15191,6 +15354,63 @@ fn sync_corpses_and_gore(
     }
 }
 
+/// The turret a cook-off threw off wreck `wreck_id`: where it lies, and how high its ring
+/// stands over the ground there (m).
+#[derive(Component, Debug, Clone, Copy)]
+pub(crate) struct TossedTurret {
+    pub wreck_id: u32,
+    pub at: Vec2,
+    pub lift: f32,
+}
+
+/// Where a wreck's turret ends up, the same every time the wreck is drawn.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TurretToss {
+    /// From the hull's centre, on the ground (m).
+    pub offset: Vec2,
+    pub lift: f32,
+    pub rot: Quat,
+    /// What it tumbles about on its way, in its own frame.
+    pub axis: Vec3,
+}
+
+impl TurretToss {
+    /// For wreck `id` standing at heading `yaw`, whose hull is `hull` (min, max) big.
+    pub(crate) fn of(id: u32, yaw: f32, turret: &units::TurretShape, hull: Option<(Vec3, Vec3)>) -> Self {
+        let h = id.wrapping_mul(2_654_435_761);
+        let part = |shift: u32| ((h >> shift) & 0xFF) as f32 / 255.0;
+        let side = if h & 1 == 0 { 1.0 } else { -1.0 };
+        let hull_half_w = hull.map_or(1.6, |(lo, hi)| lo.x.abs().max(hi.x.abs())).clamp(0.9, 2.4);
+        let reach = turret.min.xz().length().max(turret.max.xz().length()).clamp(0.6, 2.6);
+        // Clear of the hull whichever way it has turned, up to a metre and a half further on.
+        let out = hull_half_w + reach + 0.35 + 1.5 * part(8);
+        let along = (part(16) - 0.5) * 2.6;
+        let (fwd, right) = (Vec2::new(yaw.sin(), yaw.cos()), Vec2::new(yaw.cos(), -yaw.sin()));
+        // Its gun points away from the hull, and it lies tipped on its ring, nose a little up.
+        let face = yaw + side * (FRAC_PI_2 + (part(4) - 0.5) * 1.4);
+        let tip = side * (0.14 + 0.16 * part(12));
+        let rot = Quat::from_rotation_y(face) * Quat::from_rotation_z(tip) * Quat::from_rotation_x(-0.05);
+        let lowest = (0..8)
+            .map(|k| {
+                let pick = |bit: u32, lo: f32, hi: f32| if k >> bit & 1 == 0 { lo } else { hi };
+                let (lo, hi) = (turret.min, turret.max);
+                (rot * Vec3::new(pick(0, lo.x, hi.x), pick(1, lo.y, hi.y), pick(2, lo.z, hi.z))).y
+            })
+            .fold(f32::MAX, f32::min);
+        Self {
+            offset: right * side * out + fwd * along,
+            // Its weight has bitten into the ground.
+            lift: -lowest - 0.12,
+            rot,
+            axis: Vec3::new(1.0, 0.0, side * 0.6).normalize(),
+        }
+    }
+
+    pub(crate) fn lands_at(&self, (x, z): (f32, f32)) -> Vec2 {
+        Vec2::new(x, z) + self.offset
+    }
+}
+
 /// Keeps battlefield hulls and shell craters in lockstep with the sim: one hull per
 /// `sim.world.wrecks` entry (despawned when a live tank crushes it, with flying armor
 /// chunks from `last_crushed_wrecks`), and one scorched crater decal per `sim.world.craters`
@@ -15205,6 +15425,7 @@ fn sync_sim_wrecks_and_craters(
     mut materials: Option<ResMut<Assets<StandardMaterial>>>,
     mut charred_mats: Local<HashMap<AssetId<StandardMaterial>, Handle<StandardMaterial>>>,
     wreck_q: Query<(Entity, &SimTankWreckVisual)>,
+    turret_q: Query<(Entity, &TossedTurret)>,
     crater_q: Query<(Entity, &ShellCraterVisual)>,
     mut last_crush_tick: Local<Option<u64>>,
     craters: Option<Res<TerrainCraterDeform>>,
@@ -15223,6 +15444,11 @@ fn sync_sim_wrecks_and_craters(
         if live_wrecks.contains(&wv.wreck_id) {
             seen_wrecks.insert(wv.wreck_id);
         } else {
+            commands.entity(ent).despawn_recursive();
+        }
+    }
+    for (ent, turret) in &turret_q {
+        if !live_wrecks.contains(&turret.wreck_id) {
             commands.entity(ent).despawn_recursive();
         }
     }
@@ -15267,19 +15493,39 @@ fn sync_sim_wrecks_and_craters(
             .with_rotation(Quat::from_rotation_y(wyaw) * Quat::from_rotation_z(0.07))
             .with_scale(Vec3::ONE);
         let hull_node = commands.spawn((hull_rest, Visibility::Inherited)).id();
-        // BUG-139: the turret rides its own node so the ammunition cook-off can throw it.
-        let turret_node = commands.spawn((Transform::IDENTITY, Visibility::Inherited)).id();
-        commands.entity(hull_node).add_child(turret_node);
         if fresh_kills {
             commands.entity(hull_node).insert(battle_fx::HullSettle { age: 0.0, rest: hull_rest });
-            commands.entity(turret_node).insert(battle_fx::TurretBlowOff {
-                age: 0.0,
-                delay: battle_fx::TANK_COOKOFF_AMMO_DELAY_SECS,
-                flight: 1.1,
-                peak_m: 2.6,
-                rest: Transform::IDENTITY,
-                spin: Vec3::new(0.5, 1.6, -0.35),
-            });
+        }
+        // PT-36: the ammunition cook-off throws the turret off the hull for good. It is an
+        // entity of its own that comes to rest on the ground beside the wreck; a wreck that
+        // was there before (a load, a replay seek) has it lying there from the start.
+        let mut turret_node = None;
+        if let Some(turret) = unit_lib.turrets.get(&tank_kind) {
+            let toss = TurretToss::of(w.id, wyaw, turret, unit_lib.bounds.get(&tank_kind).copied());
+            let at = toss.lands_at((wx, wz));
+            let dug = crater_offset_at(craters.as_deref(), at.x, at.y);
+            let rest = Transform::from_xyz(at.x, sim.world.dug_surface_at(at.x, at.y, dug) + toss.lift, at.y)
+                .with_rotation(toss.rot);
+            let tag = TossedTurret { wreck_id: w.id, at, lift: toss.lift };
+            let node = commands.spawn((rest, Visibility::Visible, tag, MapScopedEntity)).id();
+            if fresh_kills {
+                let seat = Transform::from_translation(turret.pivot)
+                    .with_rotation(Quat::from_rotation_y(0.45) * Quat::from_rotation_x(0.08));
+                let from = Transform::from_xyz(wx, gy, wz) * hull_rest * seat;
+                commands.entity(node).insert((
+                    from,
+                    battle_fx::TurretBlowOff {
+                        age: 0.0,
+                        delay: battle_fx::TANK_COOKOFF_AMMO_DELAY_SECS,
+                        flight: 1.25,
+                        peak_m: 4.2,
+                        from,
+                        rest,
+                        axis: toss.axis,
+                    },
+                ));
+            }
+            turret_node = Some(node);
         }
         if let Some(parts) = unit_lib.parts.get(&tank_kind) {
             let roles = unit_lib.part_roles.get(&tank_kind);
@@ -15292,9 +15538,10 @@ fn sync_sim_wrecks_and_craters(
                     .copied()
                     .unwrap_or((MeshPartKind::Body, [0.0; 3]));
                 let turret = matches!(part_kind, MeshPartKind::Turret | MeshPartKind::Barrel);
-                let tf = if turret {
-                    Transform::from_translation(Vec3::from_array(pivot))
-                        .with_rotation(Quat::from_rotation_y(0.45) * Quat::from_rotation_x(0.08))
+                // A thrown turret's node stands at its ring; a gun with no turret (a casemate's)
+                // stays in the hull.
+                let tf = if turret && turret_node.is_none() {
+                    Transform::from_translation(Vec3::from_array(pivot)).with_rotation(Quat::from_rotation_x(0.08))
                 } else {
                     Transform::IDENTITY
                 };
@@ -15325,7 +15572,7 @@ fn sync_sim_wrecks_and_craters(
                         tf,
                     ))
                     .id();
-                commands.entity(if turret { turret_node } else { hull_node }).add_child(sub);
+                commands.entity(turret_node.filter(|_| turret).unwrap_or(hull_node)).add_child(sub);
             }
         }
         commands.entity(root).add_child(hull_node);
@@ -15539,6 +15786,10 @@ fn seat_wrecks_in_craters(
     sim: Res<SimResource>,
     craters: Option<Res<TerrainCraterDeform>>,
     mut wrecks: Query<(&SimTankWreckVisual, &mut Transform)>,
+    mut turrets: Query<
+        (&TossedTurret, &mut Transform, Option<&mut battle_fx::TurretBlowOff>),
+        Without<SimTankWreckVisual>,
+    >,
 ) {
     let Some(craters) = craters else {
         return;
@@ -15556,6 +15807,15 @@ fn seat_wrecks_in_craters(
         let y = sim.world.dug_surface_at(x, z, dug);
         if (tf.translation.y - y).abs() > 1.0e-3 {
             tf.translation.y = y;
+        }
+    }
+    for (turret, mut tf, flying) in &mut turrets {
+        let dug = craters.crater_ground_offset(turret.at.x, turret.at.y);
+        let y = sim.world.dug_surface_at(turret.at.x, turret.at.y, dug) + turret.lift;
+        match flying {
+            Some(mut blow) => blow.rest.translation.y = y,
+            None if (tf.translation.y - y).abs() > 1.0e-3 => tf.translation.y = y,
+            None => {}
         }
     }
 }
@@ -15907,6 +16167,15 @@ fn sync_combat_vfx(
                 );
                 continue;
             }
+            if let Some((sq, row)) = autocannon_burst(&sim.world, shot, shot_idx) {
+                let muzzle = vehicle_cannon_muzzle(&sim.world, sq, unit_lib.as_deref());
+                let target = Vec3::new(tx, sim.world.surface_at(tx, tz) + 0.7, tz);
+                let class = rounds_in_flight::ShellClass::of_bore(battle_fx::shot_bore_mm(&sim.world, shot));
+                spawn_autocannon_rounds(&mut commands, &shared, &mut vfx_state, muzzle, target, class, row);
+                if row.follow_up {
+                    continue;
+                }
+            }
             if shot.is_cannon {
                 // A Katyusha salvo is a flying rocket, not an instant cannon impact.
                 if shot_from_rocket_artillery(&sim.world, shot) {
@@ -15952,12 +16221,7 @@ fn sync_combat_vfx(
                             && sq.team == shot.team
                             && (sq.x - fx).powi(2) + (sq.z - fz).powi(2) < 9.0
                     })
-                    .map(|sq| {
-                        let yaw = rendered_turret_yaw(sq);
-                        let mx = sq.x + yaw.sin() * 4.3;
-                        let mz = sq.z + yaw.cos() * 4.3;
-                        Vec3::new(mx, sim.world.surface_at(mx, mz) + 2.1, mz)
-                    });
+                    .map(|sq| vehicle_cannon_muzzle(&sim.world, sq, unit_lib.as_deref()));
                 let muzzle_pos = mounted.map(|gun| gun.pos).or(tank_muzzle)
                     .unwrap_or_else(|| {
                         let mx = fx + dir_x * 3.4;
@@ -17406,6 +17670,8 @@ pub(crate) fn kit_aim_preview(
 pub(crate) struct EmplacementAimPreview {
     pub origin: (f32, f32),
     pub range_m: f32,
+    /// Its guns reach no nearer than this (0: they do).
+    pub min_m: f32,
     pub at: (f32, f32),
     pub radius_m: f32,
     pub in_range: bool,
@@ -17429,12 +17695,14 @@ pub(crate) fn emplacement_aim_preview(
         A::MortarSmokeBarrage => 10.0,
         A::PiercingShot => 0.0,
     };
+    let min_m = world.m85_emplacement_min_range(defense_id, ability);
     Some(EmplacementAimPreview {
         origin: (d.x, d.z),
         range_m,
+        min_m,
         at,
         radius_m,
-        in_range: (at.0 - d.x).hypot(at.1 - d.z) <= range_m,
+        in_range: (min_m..=range_m).contains(&(at.0 - d.x).hypot(at.1 - d.z)),
         smoke: ability == A::MortarSmokeBarrage,
     })
 }
@@ -17444,6 +17712,7 @@ pub(crate) fn emplacement_aim_preview(
 fn draw_emplacement_aim(ink: &mut ReticleCanvas, world: &SimWorld, p: &EmplacementAimPreview) {
     let ground = |x: f32, z: f32| world.height_at(x, z);
     ink.range_ring(&ground, Vec2::new(p.origin.0, p.origin.1), p.range_m, ReticleSprite::TickRed, 0.9);
+    ink.dead_zone(&ground, Vec2::new(p.origin.0, p.origin.1), p.min_m);
     let at = Vec2::new(p.at.0, p.at.1);
     let tone = match (p.in_range, p.smoke) {
         (false, _) => ReticleTone::Refused,
@@ -17472,6 +17741,18 @@ fn draw_kit_ability_targeting(
         return;
     };
     draw_kit_aim(&mut gizmos, &mut ink, &sim.world, &p);
+    // PT-26: an armed kit ability leaves the placement mode at `Normal`, so the rings of
+    // `draw_tactical_gizmos` never showed for one: no mortar, rifle grenade or howitzer had
+    // its dead zone.
+    let ground = |x: f32, z: f32| sim.world.height_at(x, z);
+    for b in input::barrage_aim_bounds(&sim.world, sim.local_player_id, &ctrl) {
+        ink.dead_zone(&ground, Vec2::new(b.from.0, b.from.1), b.min);
+    }
+    if let Some((x, z)) = hover
+        && gui::min_range_feedback(&ctrl)
+    {
+        draw_min_range_refusal(&mut ink, &sim.world, x, z);
+    }
 }
 
 /// Draw one armed kit ability's aim.
@@ -20815,43 +21096,39 @@ fn spawn_cannon_impact(
     let ty = world.surface_at(tx, tz) + 1.1;
     if shot.hit && !shot.penetrated {
         // Bright metallic bounce sparks off sloped armor!
-        for _ in 0..4 {
+        let foot = Vec3::new(tx, ty + 0.5, tz);
+        commands.spawn((muzzle_flash_bundle(shared, foot, Vec3::Y, 0.7 * k, vfx.next_f32()), MapScopedEntity));
+        for _ in 0..7 {
             let sx = (vfx.next_f32() - 0.5) * 6.0 - dir_x * 3.0;
             let sz = (vfx.next_f32() - 0.5) * 6.0 - dir_z * 3.0;
+            let vel = Vec3::new(sx, 5.5 + vfx.next_f32() * 3.5, sz);
             commands.spawn((
-                Mesh3d(shared.vfx_sphere_mesh.clone()),
-                MeshMaterial3d(shared.mat_muzzle_flash.clone()),
-                Transform::from_xyz(tx, ty + 0.5, tz).with_scale(Vec3::splat(0.28)),
-                bevy::pbr::NotShadowCaster,
-                CombatVfxParticle {
-                    vel: Vec3::new(sx, 5.5 + vfx.next_f32() * 3.5, sz),
-                    age: 0.0,
-                    max_age: 0.38,
-                    start_scale: 0.34,
-                    end_scale: 0.06,
-                    gravity: 15.0,
-                    spin: 0.0,
-                },
+                streak_particle_bundle(
+                    &shared.spark_streak_mesh,
+                    &shared.mat_impact_spark,
+                    foot,
+                    vel,
+                    (0.55, 0.15),
+                    0.26 + 0.12 * vfx.next_f32(),
+                    15.0,
+                ),
+                MapScopedEntity,
             ));
         }
     } else {
-        // Cannon shell detonation: a short, tight flash (no expanding ball that
-        // reads as a ring), rising smoke, and ground dust when it lands on dirt.
-        commands.spawn((
-            Mesh3d(shared.vfx_sphere_mesh.clone()),
-            MeshMaterial3d(shared.mat_impact_fire.clone()),
-            Transform::from_xyz(tx, ty, tz).with_scale(Vec3::splat(k)),
-            bevy::pbr::NotShadowCaster,
-            CombatVfxParticle {
-                vel: Vec3::new(0.0, 1.6, 0.0),
-                age: 0.0,
-                max_age: 0.12 + 0.06 * k,
-                start_scale: 1.2 * k,
-                end_scale: 1.9 * k,
-                gravity: 0.0,
-                spin: 3.0,
-            },
-        ));
+        // PT-36: a short, tight flash of star cards thrown up and back off the strike. It was
+        // an unlit orange ball, which from above is a flat orange disc; an Ostwind's quick
+        // fire laid a row of them over its target.
+        let life = 0.09 + 0.05 * k;
+        for lean in [0.25f32, 0.9] {
+            let turn = (vfx.next_f32() - 0.5) * 1.6;
+            let back = Vec2::new(-dir_x, -dir_z).rotate(Vec2::from_angle(turn)) * lean;
+            let up = Vec3::new(back.x, 1.0, back.y);
+            let at = Vec3::new(tx, ty - 0.3, tz);
+            let mut flash = muzzle_flash_bundle(shared, at, up, 1.9 * k, vfx.next_f32());
+            flash.4.max_age = life;
+            commands.spawn((flash, MapScopedEntity));
+        }
         let hit_vehicle = shot.hit
             && world.squads.values().any(|sq| {
                 sq.role.is_vehicle()
@@ -22489,6 +22766,21 @@ pub(crate) struct CaptureRingStyle {
     pub sweep: Color,
 }
 
+/// How much of a capture ring is drawn in the sweep's colour: all of it while contested (it
+/// pulses amber), the meter while somebody is taking the point, none at rest. PT-33: a neutral
+/// point's sweep runs right up to the moment it changes hands. It used to stop at 99.5%, so
+/// the ring showed the neutral white for the last tick before it turned the taker's colour.
+pub(crate) fn capture_ring_sweep(pt: &poz2_sim::CapturePoint) -> f32 {
+    let p = pt.capture_progress;
+    if pt.contested {
+        1.0
+    } else if pt.capturing_team.is_some() && p > 0.02 && (p < 0.995 || pt.owner_team.is_none()) {
+        p
+    } else {
+        0.0
+    }
+}
+
 /// The team whose colour a capture sweep or badge bar shows: the owner while it still
 /// holds the point (the bar drains as it is decapped), the capturing team once it is
 /// neutral.
@@ -22554,8 +22846,10 @@ const CONE_RIM_FRIENDLY: [f32; 4] = [0.38, 0.82, 1.0, 0.88];
 /// Dragging a team weapon's setup facing: subtle golden-white tint and crisp rim.
 const CONE_FILL_SETUP: [f32; 4] = [1.0, 0.92, 0.70, 0.06];
 const CONE_RIM_SETUP: [f32; 4] = [1.0, 0.95, 0.78, 0.95];
-const CONE_FILL_ENEMY: [f32; 4] = [0.95, 0.22, 0.18, 0.15];
+const CONE_FILL_ENEMY: [f32; 4] = [0.95, 0.22, 0.18, 0.08];
 const CONE_RIM_ENEMY: [f32; 4] = [1.0, 0.34, 0.28, 0.90];
+/// PT-13: outline of a spotted enemy machine gun's arc that nobody clicked.
+const ENEMY_ARC_SPOTTED_ALPHA: f32 = 0.38;
 /// Mortar and artillery impact disc when the ability has no tighter footprint.
 const BARRAGE_BLAST_M: f32 = 14.0;
 
@@ -22612,6 +22906,10 @@ fn formation_slot_facing(cover_facing: Option<f32>, drag_yaw: Option<f32>) -> Op
     cover_facing.or(drag_yaw)
 }
 
+/// Radius of the coloured dot under each soldier of the move preview (m): about the width of
+/// a man's shoulders, so a squad's dots stand apart and the cover they mark stays in sight.
+pub(crate) const COVER_DOT_RADIUS_M: f32 = 0.24;
+
 /// Small ground chevron in front of a preview dot, pointing along `yaw`.
 fn draw_slot_facing_chevron(gizmos: &mut Gizmos, world: &SimWorld, x: f32, z: f32, yaw: f32, color: Color) {
     let (fx, fz) = (yaw.sin(), yaw.cos());
@@ -22621,10 +22919,11 @@ fn draw_slot_facing_chevron(gizmos: &mut Gizmos, world: &SimWorld, x: f32, z: f3
         let pz = z + fz * along + rz * side;
         Vec3::new(px, world.surface_at(px, pz) + 0.15, pz)
     };
-    let tip = at(0.98, 0.0);
-    for side in [-0.30, 0.30] {
-        gizmos.line(at(0.62, side), tip, color);
-        gizmos.line(at(0.56, side * 0.92), at(0.92, 0.0), color);
+    let r = COVER_DOT_RADIUS_M;
+    let tip = at(2.1 * r, 0.0);
+    for side in [-0.65 * r, 0.65 * r] {
+        gizmos.line(at(1.35 * r, side), tip, color);
+        gizmos.line(at(1.22 * r, side * 0.92), at(1.97 * r, 0.0), color);
     }
 }
 
@@ -23052,7 +23351,7 @@ fn points_sig(points: &[(f32, f32)]) -> u64 {
 fn cover_discs_mesh(world: &SimWorld, points: &[(f32, f32)]) -> Mesh {
     let discs: Vec<DiscSpec> = points
         .iter()
-        .map(|&(x, z)| DiscSpec { x, z, radius: 0.46 })
+        .map(|&(x, z)| DiscSpec { x, z, radius: COVER_DOT_RADIUS_M })
         .collect();
     discs_mesh(world, &discs)
 }
@@ -23095,6 +23394,35 @@ fn squad_firing_cone_shown(
     squad_shows_crew_overlay(sq.role)
         && team_weapon_phase::team_weapon_arc_live(sq)
         && firing_overlay_shown(selected.contains(&sq.id), dragged_away)
+}
+
+/// PT-13: how an enemy team weapon in sight shows its firing arc; `None` draws nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EnemyArc {
+    /// A spotted machine gun that is set up: a faint outline, so its field of fire can be
+    /// read (and walked round) without clicking it.
+    Spotted,
+    /// The enemy gun the player clicked: the full outline and the tinted ground.
+    Inspected,
+}
+
+/// Which arc an enemy squad the local team can see draws. Machine guns show theirs as soon as
+/// they are set up; an AT gun or pack howitzer only while the player inspects it. Never in
+/// teardown or on the move, like a friendly one, and a mortar has no arc to show.
+fn enemy_arc_shown(sq: &poz2_sim::Squad, local_team: u8, inspected: Option<SquadId>) -> Option<EnemyArc> {
+    if sq.team == local_team
+        || sq.models == 0
+        || sq.garrisoned_in.is_some()
+        || !matches!(sq.role, SquadRole::MachineGun | SquadRole::AtGun)
+        || !team_weapon_phase::team_weapon_arc_live(sq)
+    {
+        return None;
+    }
+    if inspected == Some(sq.id) {
+        Some(EnemyArc::Inspected)
+    } else {
+        (sq.role == SquadRole::MachineGun).then_some(EnemyArc::Spotted)
+    }
 }
 
 /// A squad's waypoint path line draws this frame: only while it is selected and moving.
@@ -23352,9 +23680,14 @@ fn draw_mg_arc(
     // stays a plain red outline.
     if rim != srgba4(CONE_RIM_ENEMY) {
         let ground = |x: f32, z: f32| world.surface_at(x, z);
-        ink.cone(&ground, Vec2::new(spec.x, spec.z), spec.yaw, spec.range, spec.half_arc, 0.95);
+        ink.cone(&ground, Vec2::new(spec.x, spec.z), spec.yaw, spec.range, spec.half_arc, reticle::CONE_LINE_ALPHA);
         return;
     }
+    draw_enemy_arc(gizmos, world, spec, rim);
+}
+
+/// An enemy gun's arc as a plain thin outline hugging the ground.
+fn draw_enemy_arc(gizmos: &mut Gizmos, world: &SimWorld, spec: &WedgeSpec, rim: Color) {
     let lift = WEDGE_FILL_LIFT + 0.02;
     let left_ang = spec.yaw - spec.half_arc;
     let right_ang = spec.yaw + spec.half_arc;
@@ -23374,22 +23707,19 @@ fn draw_mg_arc(
         }
     }
 
-    // Crisp bright curved front arc: a doubled line just inside the rim.
     let segs = 36;
-    let bright = rim.with_alpha(1.0);
     for i in 0..=segs {
         let t = i as f32 / segs as f32;
         let ang = left_ang + (right_ang - left_ang) * t;
         let outer = end(ang);
         if i < segs {
             let ang1 = left_ang + (right_ang - left_ang) * ((i + 1) as f32 / segs as f32);
-            gizmos.line(outer, end(ang1), bright);
-            gizmos.line(at(ang, spec.range - 0.12), at(ang1, spec.range - 0.12), bright);
+            gizmos.line(outer, end(ang1), rim);
         }
         if i % 6 != 0 {
             continue;
         }
-        gizmos.line(at(ang, spec.range * 0.94), outer, rim);
+        gizmos.line(at(ang, spec.range * 0.96), outer, rim);
     }
 }
 
@@ -23461,6 +23791,49 @@ fn draw_tapered_arrow(
     gizmos.line(at(0.0, 0.0), at(tip, 0.0), color);
     gizmos.line(at(tip, 0.0), at(tip - 1.15, -0.55), color);
     gizmos.line(at(tip, 0.0), at(tip - 1.15, 0.55), color);
+}
+
+/// Half length and half width (m) the hull of `sq` is outlined with.
+fn hull_outline_half(sq: &poz2_sim::Squad) -> (f32, f32) {
+    match sq.role {
+        SquadRole::ScoutVehicle | SquadRole::Halftrack => (2.6, 1.1),
+        SquadRole::LightTank => (2.7, 1.3),
+        _ => (3.2, 1.6),
+    }
+}
+
+/// Colour of a hull's outline where it will stand.
+const HULL_FACING: Color = Color::srgba(0.45, 1.0, 0.62, 0.95);
+
+/// Corners of a hull standing at `at` with its nose along `face`: rear left and right, the
+/// right and left shoulders, and the point of its nose.
+pub(crate) fn hull_facing_outline(half: (f32, f32), at: (f32, f32), face: f32) -> [Vec2; 5] {
+    let (fwd, right) = (Vec2::new(face.sin(), face.cos()), Vec2::new(face.cos(), -face.sin()));
+    let (len, wid) = half;
+    let p = |along: f32, side: f32| Vec2::new(at.0, at.1) + fwd * along + right * side;
+    [p(-len, -wid), p(-len, wid), p(len * 0.72, wid), p(len, 0.0), p(len * 0.72, -wid)]
+}
+
+/// PT-27: a hull where it is being sent, its front drawn as a wedge, and a row of chevrons
+/// running out from its nose along the dragged heading.
+fn draw_hull_facing(
+    gizmos: &mut Gizmos,
+    ink: &mut ReticleCanvas,
+    world: &SimWorld,
+    sq: &poz2_sim::Squad,
+    at: (f32, f32),
+    face: f32,
+) {
+    let half = hull_outline_half(sq);
+    let line = hull_facing_outline(half, at, face);
+    for i in 0..line.len() {
+        draw_terrain_line(gizmos, world, line[i], line[(i + 1) % line.len()], HULL_FACING);
+    }
+    // The front plate, so the nose is never taken for the tail.
+    draw_terrain_line(gizmos, world, line[2], line[4], HULL_FACING);
+    let ground = |x: f32, z: f32| world.surface_at(x, z);
+    let dir = Vec2::new(face.sin(), face.cos());
+    ink.chevrons(&ground, line[3] + dir * 0.4, line[3] + dir * 7.0, 1.7, ReticleTone::Support);
 }
 
 /// What a plain move order to a ground point would make the lead selected vehicle do.
@@ -31036,6 +31409,8 @@ fn replay_launch_request(
             ai_level: poz2_net::default_ai_level(),
             client_version: String::new(),
             ai_persona: String::new(),
+            commanders: Vec::new(),
+            bulletins: Vec::new(),
         })
         .collect();
     lobby::LaunchMatchRequest {
@@ -31052,6 +31427,10 @@ fn replay_launch_request(
             active_mods: lobby.lobby.active_mods.clone(),
             mod_set_hash: lobby.lobby.mod_set_hash.clone(),
             stats_hash: lobby.lobby.stats_hash.clone(),
+            start_picks: Vec::new(),
+            map_sides_randomized: false,
+            swap_map_sides: false,
+            launch_countdown_ms: None,
         },
         local_player_id: replay.local_player_id.saturating_add(1),
         rejoin_history: Vec::new(),
@@ -31458,89 +31837,66 @@ struct M41LaunchParams<'w> {
 // Typed tactical ping world beacons.
 // ---------------------------------------------------------------------------------------
 
-/// A light pillar standing on a typed tactical ping; keyed by the ping's render id.
-#[derive(Component, Debug, Clone, Copy, PartialEq)]
-pub(crate) struct TypedPingWorldBeacon {
-    pub id: u64,
-    pub kind: poz2_sim::TacticalPingKind,
-}
-
-/// Height of a typed ping's light pillar.
-const TYPED_PING_PILLAR_M: f32 = 18.0;
-/// Seconds a fresh pillar takes to rise to full height.
-const TYPED_PING_RISE_SECS: f32 = 0.25;
+/// Height of a ping's beam; it fades to nothing at the top.
+const TYPED_PING_BEAM_M: f32 = 12.0;
+/// Radius of a ping's standing ring, with its kind's glyph inside, and how far the rings that
+/// run out from it get (m).
+const TYPED_PING_RING_M: f32 = 3.2;
+const TYPED_PING_REACH_M: f32 = 10.5;
 
 fn ping_rgba(rgb: [u8; 3], alpha: f32) -> Color {
     Color::srgba_u8(rgb[0], rgb[1], rgb[2], (alpha.clamp(0.0, 1.0) * 255.0) as u8)
 }
 
-/// One pillar per typed ping the local viewer may see (its team's, or all for an
-/// observer); the pillar rises, pulses and fades with the ping, and goes when it expires.
-fn sync_typed_ping_world_beacons(
-    mut commands: Commands,
-    sim: Res<SimResource>,
-    beacons: Option<Res<minimap::TypedPingBeacons>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut q: Query<(
-        Entity,
-        &TypedPingWorldBeacon,
-        &mut Transform,
-        &MeshMaterial3d<StandardMaterial>,
-    )>,
-    mut pillar: Local<Option<Handle<Mesh>>>,
+/// The rings that run out from a ping `age_secs` old: `(radius in metres, alpha)`, each
+/// fading as it grows.
+pub(crate) fn typed_ping_rings(kind: poz2_sim::TacticalPingKind, age_secs: f32) -> [(f32, f32); 2] {
+    let phase = age_secs * minimap::typed_ping_style(kind).pulse_hz * 0.5;
+    [0.0f32, 0.5].map(|off| {
+        let t = (phase + off).fract();
+        (TYPED_PING_RING_M + t * (TYPED_PING_REACH_M - TYPED_PING_RING_M), (1.0 - t).powi(2))
+    })
+}
+
+/// One ping on the battlefield, all of it circles laid on the ground (PT-34): a standing ring
+/// round the kind's glyph, rings running out from it and a thin beam that fades upward.
+pub(crate) fn draw_ping_mark(
+    gizmos: &mut Gizmos,
+    world: &SimWorld,
+    kind: poz2_sim::TacticalPingKind,
+    (x, z): (f32, f32),
+    age_secs: f32,
+    alpha: f32,
 ) {
-    let viewer = minimap::typed_ping_viewer_team(&sim);
-    let visible: Vec<minimap::TypedPingBeacon> = beacons
-        .as_deref()
-        .map(|b| b.visible_to(viewer).copied().collect())
-        .unwrap_or_default();
-    let mut present: HashSet<u64> = HashSet::new();
-    for (ent, tag, mut tf, mat) in &mut q {
-        let Some(b) = visible.iter().find(|b| b.id == tag.id) else {
-            commands.entity(ent).despawn_recursive();
-            continue;
-        };
-        present.insert(tag.id);
-        let style = minimap::typed_ping_style(b.kind);
-        let rise = (b.age_secs / TYPED_PING_RISE_SECS).clamp(0.05, 1.0);
-        let pulse = 1.0 + 0.35 * (b.age_secs * style.pulse_hz * TAU).sin().abs();
-        let ground = sim.world.surface_at(b.x, b.z);
-        tf.translation = Vec3::new(b.x, ground + TYPED_PING_PILLAR_M * rise * 0.5, b.z);
-        tf.scale = Vec3::new(pulse, TYPED_PING_PILLAR_M * rise, pulse);
-        if let Some(m) = materials.get_mut(&mat.0) {
-            m.base_color = ping_rgba(style.rgb, 0.55 * b.alpha());
-            m.emissive = ping_rgba(style.rgb, 1.0).to_linear() * (2.5 * b.alpha());
-        }
+    let style = minimap::typed_ping_style(kind);
+    let mut ring = |radius: f32, color: Color| {
+        draw_terrain_circle(gizmos, world, x, z, radius, CAPTURE_RING_LIFT, 56, color);
+    };
+    for (radius, fade) in typed_ping_rings(kind, age_secs) {
+        // A bright line with a dimmer one on either side: one soft-edged circle.
+        ring(radius, ping_rgba(style.rgb, alpha * fade));
+        ring(radius - 0.10, ping_rgba(style.rgb, alpha * fade * 0.45));
+        ring(radius + 0.10, ping_rgba(style.rgb, alpha * fade * 0.45));
     }
-    let mesh = pillar
-        .get_or_insert_with(|| meshes.add(Cylinder::new(0.35, 1.0)))
-        .clone();
-    for b in visible.iter().filter(|b| !present.contains(&b.id)) {
-        let style = minimap::typed_ping_style(b.kind);
-        let material = materials.add(StandardMaterial {
-            base_color: ping_rgba(style.rgb, 0.55),
-            emissive: ping_rgba(style.rgb, 1.0).to_linear() * 2.5,
-            unlit: true,
-            alpha_mode: AlphaMode::Add,
-            cull_mode: None,
-            ..default()
-        });
-        let ground = sim.world.surface_at(b.x, b.z);
-        commands.spawn((
-            Mesh3d(mesh.clone()),
-            MeshMaterial3d(material),
-            Transform::from_xyz(b.x, ground, b.z).with_scale(Vec3::new(1.0, 0.1, 1.0)),
-            bevy::pbr::NotShadowCaster,
-            TypedPingWorldBeacon { id: b.id, kind: b.kind },
-            MapScopedEntity,
-        ));
+    ring(TYPED_PING_RING_M, ping_rgba(style.rgb, alpha));
+    ring(TYPED_PING_RING_M - 0.10, ping_rgba(style.rgb, alpha * 0.6));
+    let glyph = ping_rgba(style.accent, alpha);
+    let on_ground = |p: Vec3| Vec3::new(p.x, world.surface_at(p.x, p.z) + CAPTURE_RING_LIFT, p.z);
+    for (a, b) in typed_ping_glyph_segments(kind, Vec3::new(x, 0.0, z), TYPED_PING_RING_M * 0.62) {
+        gizmos.line(on_ground(a), on_ground(b), glyph);
     }
+    let foot = on_ground(Vec3::new(x, 0.0, z));
+    gizmos.line_gradient(
+        foot,
+        foot + Vec3::Y * TYPED_PING_BEAM_M,
+        ping_rgba(style.rgb, alpha * 0.8),
+        ping_rgba(style.rgb, 0.0),
+    );
 }
 
 /// Ground-plane line segments of a ping's glyph around `center`, `r` metres across:
-/// a diamond (default), crosshair (attack), shield (defend), double ring (need help,
-/// drawn as two octagons) or a warning triangle with its "!" (danger).
+/// a small circle (default), crosshair (attack), shield (defend), double ring (need help,
+/// drawn as two circles) or a warning triangle with its "!" (danger).
 pub(crate) fn typed_ping_glyph_segments(
     kind: poz2_sim::TacticalPingKind,
     center: Vec3,
@@ -31559,7 +31915,7 @@ pub(crate) fn typed_ping_glyph_segments(
             .collect()
     };
     match minimap::typed_ping_style(kind).glyph {
-        minimap::TypedPingGlyph::Diamond => closed(&[at(0.0, -r), at(r, 0.0), at(0.0, r), at(-r, 0.0)]),
+        minimap::TypedPingGlyph::Ring => closed(&ngon(20, r * 0.45)),
         minimap::TypedPingGlyph::Crosshair => {
             let inner = r * 0.3;
             let mut segs = vec![
@@ -31568,7 +31924,7 @@ pub(crate) fn typed_ping_glyph_segments(
                 (at(0.0, inner), at(0.0, r)),
                 (at(0.0, -inner), at(0.0, -r)),
             ];
-            segs.extend(closed(&ngon(12, r * 0.6)));
+            segs.extend(closed(&ngon(24, r * 0.6)));
             segs
         }
         minimap::TypedPingGlyph::Shield => closed(&[
@@ -31579,8 +31935,8 @@ pub(crate) fn typed_ping_glyph_segments(
             at(-r * 0.7, r * 0.05),
         ]),
         minimap::TypedPingGlyph::DoubleRing => {
-            let mut segs = closed(&ngon(16, r));
-            segs.extend(closed(&ngon(16, r * 0.6)));
+            let mut segs = closed(&ngon(24, r));
+            segs.extend(closed(&ngon(24, r * 0.6)));
             segs
         }
         minimap::TypedPingGlyph::Triangle => {
@@ -31594,7 +31950,7 @@ pub(crate) fn typed_ping_glyph_segments(
     }
 }
 
-/// Expanding ground rings, the kind's glyph and a beam over every visible typed ping.
+/// Every typed ping the local viewer may see: its team's, or all of them for an observer.
 fn draw_typed_ping_world_gizmos(
     sim: Res<SimResource>,
     beacons: Option<Res<minimap::TypedPingBeacons>>,
@@ -31603,27 +31959,8 @@ fn draw_typed_ping_world_gizmos(
     let Some(beacons) = beacons else {
         return;
     };
-    let viewer = minimap::typed_ping_viewer_team(&sim);
-    let flat = Quat::from_rotation_x(FRAC_PI_2);
-    for b in beacons.visible_to(viewer) {
-        let style = minimap::typed_ping_style(b.kind);
-        let alpha = b.alpha();
-        let center = Vec3::new(b.x, sim.world.surface_at(b.x, b.z) + 0.3, b.z);
-        let phase = b.age_secs * style.pulse_hz;
-        for off in [0.0f32, 0.5] {
-            let t = (phase + off).fract();
-            let ring = ping_rgba(style.rgb, alpha * (1.0 - t * 0.85));
-            gizmos.circle(Isometry3d::new(center, flat), 1.5 + t * 9.0, ring);
-        }
-        let glyph = ping_rgba(style.accent, alpha);
-        for (a, z) in typed_ping_glyph_segments(b.kind, center, 3.2) {
-            gizmos.line(a, z, glyph);
-        }
-        gizmos.line(
-            center,
-            center + Vec3::Y * TYPED_PING_PILLAR_M,
-            ping_rgba(style.rgb, alpha * 0.8),
-        );
+    for b in beacons.visible_to(minimap::typed_ping_viewer_team(&sim)) {
+        draw_ping_mark(&mut gizmos, &sim.world, b.kind, (b.x, b.z), b.age_secs, b.alpha());
     }
 }
 
@@ -31823,6 +32160,13 @@ impl SessionPeerBridge {
 
     pub(crate) fn is_attached(&self) -> bool {
         self.peer.is_some()
+    }
+
+    /// Leaving this match spoils nobody's rating: no session at all, a custom one, a match
+    /// against computers, or one only watched.
+    pub(crate) fn may_quit_without_a_vote(&self) -> bool {
+        let ranked = |l: &poz2_net::SessionLobby| l.is_automatch && l.seats.iter().all(|s| s.ai_difficulty.is_none());
+        self.peer.is_none() || self.live_feed.is_some() || !self.lobby.as_ref().is_some_and(ranked)
     }
 
     /// Attached to an automatch that has not begun, or to a session not heard from yet.
@@ -32331,6 +32675,8 @@ fn session_launch_request(
                 ai_level: level.unwrap_or_else(poz2_net::default_ai_level),
                 client_version: s.client_version.clone(),
                 ai_persona: String::new(),
+                commanders: Vec::new(),
+                bulletins: Vec::new(),
             }
         })
         .collect();
@@ -32344,6 +32690,10 @@ fn session_launch_request(
             started: true,
             rules: session.rules.clone(),
             host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(), stats_hash: String::new(),
+            start_picks: Vec::new(),
+            map_sides_randomized: false,
+            swap_map_sides: session.sides_swapped,
+            launch_countdown_ms: None,
         },
         local_player_id: local_seat.or_else(|| seats.first().map(|s| s.player_id)).unwrap_or(1),
         rejoin_history: Vec::new(),
@@ -32433,7 +32783,10 @@ fn drive_session_peer(
         }
         if let Some(team) = sim.world.winner_team.filter(|_| !bridge.reported_result) {
             bridge.reported_result = true;
-            let _ = peer.send(poz2_net::NetMsg::ReportResult { winning_team: team });
+            // Told in the session's team numbers, which the sim traded if the sides were swapped.
+            let swapped = peer.lobby().is_some_and(|l| l.sides_swapped);
+            let winning_team = if swapped { 1 - team.min(1) } else { team };
+            let _ = peer.send(poz2_net::NetMsg::ReportResult { winning_team });
         }
         // Milestone 41b: finished telestrator arrows go to the teammates.
         if let Some(tele) = m41b.0.as_deref_mut() {
@@ -34759,6 +35112,10 @@ mod launch_loadout_tests {
                 started: false,
                 rules: poz2_sim::MatchRules::default(),
                 host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(), stats_hash: String::new(),
+                start_picks: Vec::new(),
+                map_sides_randomized: false,
+                swap_map_sides: false,
+                launch_countdown_ms: None,
             },
             local_player_id: 0,
             rejoin_history: Vec::new(),
@@ -40429,6 +40786,7 @@ mod m41_lane_b_tests {
             hash_interval: 8,
             rules: MatchRules::default(),
             automatch_countdown_ms: None,
+            launch_countdown_ms: None,
             is_automatch: false,
         }
     }
@@ -40974,44 +41332,45 @@ mod m41_lane_b_tests {
         w
     }
 
-    fn beacon_kinds(world: &mut World) -> Vec<TacticalPingKind> {
-        let mut q = world.query::<&TypedPingWorldBeacon>();
-        let mut kinds: Vec<TacticalPingKind> = q.iter(world).map(|b| b.kind).collect();
-        kinds.sort_by_key(|k| *k as u8);
-        kinds
-    }
-
-    /// Each typed ping the local team may see gets one light pillar; the other team's do
-    /// not; switching sides swaps them, and expired pings take their pillars along.
+    /// The local team sees its own pings; switching sides swaps them, and an expired ping is
+    /// gone. A ping is rings on the ground, never a solid pillar (PT-34).
     #[test]
-    fn m41_typed_ping_world_beacons_spawn_per_team_and_expire() {
+    fn m41_typed_pings_show_per_team_and_expire() {
         let w = pinged_world();
         assert_eq!((w.players[0].team, w.players[1].team), (0, 1));
         let mut pings = minimap::TypedPingBeacons::default();
         assert_eq!(pings.ingest(&w), 3);
-        let mut world = World::new();
-        world.insert_resource(sim(w, 0, FogPov::Team0Blue));
-        world.insert_resource(pings);
-        world.init_resource::<Assets<Mesh>>();
-        world.init_resource::<Assets<StandardMaterial>>();
-        let mut schedule = Schedule::default();
-        schedule.add_systems(sync_typed_ping_world_beacons);
-        schedule.run(&mut world);
-        assert_eq!(beacon_kinds(&mut world), vec![TacticalPingKind::Attack, TacticalPingKind::Danger]);
-        schedule.run(&mut world);
-        assert_eq!(beacon_kinds(&mut world).len(), 2, "no duplicates on the next frame");
+        let seen = |pings: &minimap::TypedPingBeacons, s: &SimResource| -> Vec<TacticalPingKind> {
+            let mut kinds: Vec<_> =
+                pings.visible_to(minimap::typed_ping_viewer_team(s)).map(|b| b.kind).collect();
+            kinds.sort_by_key(|k| *k as u8);
+            kinds
+        };
+        let mut s = sim(w, 0, FogPov::Team0Blue);
+        assert_eq!(seen(&pings, &s), vec![TacticalPingKind::Attack, TacticalPingKind::Danger]);
+        s.local_player_id = 1;
+        s.fog_pov = FogPov::Team1Red;
+        assert_eq!(seen(&pings, &s), vec![TacticalPingKind::Defend]);
+        pings.tick(minimap::TYPED_PING_SECS + 0.1);
+        assert!(seen(&pings, &s).is_empty(), "expired pings leave nothing");
+    }
 
-        {
-            let mut s = world.resource_mut::<SimResource>();
-            s.local_player_id = 1;
-            s.fog_pov = FogPov::Team1Red;
+    /// PT-34: the rings start at the standing ring, run outward and fade as they go.
+    #[test]
+    fn ping_rings_run_outward_and_fade() {
+        for step in 0..60 {
+            let rings = typed_ping_rings(TacticalPingKind::Attack, step as f32 * 0.1);
+            for (r, a) in rings {
+                assert!((TYPED_PING_RING_M..=TYPED_PING_REACH_M).contains(&r), "{r}");
+                assert!((0.0..=1.0).contains(&a));
+            }
+            let (near, far) = if rings[0].0 < rings[1].0 { (rings[0], rings[1]) } else { (rings[1], rings[0]) };
+            assert!(near.1 > far.1, "the outer ring is the fainter one");
         }
-        schedule.run(&mut world);
-        assert_eq!(beacon_kinds(&mut world), vec![TacticalPingKind::Defend]);
-
-        world.resource_mut::<minimap::TypedPingBeacons>().tick(minimap::TYPED_PING_SECS + 0.1);
-        schedule.run(&mut world);
-        assert!(beacon_kinds(&mut world).is_empty(), "expired pings leave no pillar");
+        // The plain ping's mark is a circle too: no diamond or square left.
+        let ring = typed_ping_glyph_segments(TacticalPingKind::Default, Vec3::ZERO, 3.0);
+        let r0 = ring[0].0.length();
+        assert!(ring.len() >= 16 && ring.iter().all(|(a, _)| (a.length() - r0).abs() < 1e-4));
     }
 
     /// Every kind's ground glyph is distinct, flat on the ground and inside its radius.
@@ -41050,7 +41409,7 @@ mod m41_lane_b_tests {
         schedule.add_systems((
             drive_session_peer,
             resume_live_from_replay_system,
-            sync_typed_ping_world_beacons,
+            draw_typed_ping_world_gizmos,
             sync_lobby_launch_and_chat,
             step_simulation,
         ));
@@ -41166,6 +41525,7 @@ mod m41b_tests {
             hash_interval: 8,
             rules: MatchRules::default(),
             automatch_countdown_ms: None,
+            launch_countdown_ms: None,
             is_automatch: false,
         }
     }
@@ -46294,14 +46654,14 @@ mod m56_lane_c_render_tests {
         let down = Vec3::new(0.6, -0.78, 0.2);
         let set_down = |fps: f32| {
             let mut gun = walk_motion::GunGlide::default();
-            let mut at = gun.at(Vec3::ZERO, gunner(0.0), true, 1.0 / fps);
+            let mut at = gun.at(gunner(0.0), true, 1.0 / fps);
             assert_eq!(at, gunner(0.0), "it is in the gunner's hands from the start");
             let mut path = Vec::new();
             for k in 1..=fps as usize {
                 let t = k as f32 / fps;
                 let to = if t > 0.25 { gunner(t) + down } else { gunner(t) };
                 let was = at;
-                at = gun.at(at, to, t <= 0.25, 1.0 / fps);
+                at = gun.at(to, t <= 0.25, 1.0 / fps);
                 if t <= 0.25 {
                     assert!(at.distance(to) < 1.0e-5, "carried: {at} at {t} s");
                 }
@@ -46321,8 +46681,8 @@ mod m56_lane_c_render_tests {
         }
         // A paused match holds it still.
         let mut gun = walk_motion::GunGlide::default();
-        gun.at(Vec3::ZERO, Vec3::X, true, 0.016);
-        assert_eq!(gun.at(Vec3::X, Vec3::ZERO, false, 0.0), Vec3::X);
+        gun.at(Vec3::X, true, 0.016);
+        assert_eq!(gun.at(Vec3::ZERO, false, 0.0), Vec3::X);
     }
 }
 

@@ -13,7 +13,7 @@ use crate::lobby::{
 };
 use crate::qol::*;
 
-fn world() -> SimWorld {
+pub(crate) fn world() -> SimWorld {
     let mut w = SimWorld::from_map(crate::fog::tests::flat_map(), 87);
     for p in &mut w.players {
         p.resources.manpower = 5000.0;
@@ -22,7 +22,7 @@ fn world() -> SimWorld {
     w
 }
 
-fn squad(w: &mut SimWorld, pid: u8, role: SquadRole, x: f32, z: f32) -> SquadId {
+pub(crate) fn squad(w: &mut SimWorld, pid: u8, role: SquadRole, x: f32, z: f32) -> SquadId {
     let id = w.spawn_squad(pid, role).unwrap();
     let sq = w.squads.get_mut(&id).unwrap();
     (sq.x, sq.z) = (x, z);
@@ -31,13 +31,13 @@ fn squad(w: &mut SimWorld, pid: u8, role: SquadRole, x: f32, z: f32) -> SquadId 
     id
 }
 
-fn select(ids: &[SquadId]) -> PlayerControlState {
+pub(crate) fn select(ids: &[SquadId]) -> PlayerControlState {
     let mut ctrl = PlayerControlState::default();
     ctrl.selected.extend(ids.iter().copied());
     ctrl
 }
 
-fn sim_resource(world: SimWorld) -> SimResource {
+pub(crate) fn sim_resource(world: SimWorld) -> SimResource {
     SimResource {
         world,
         ais: Vec::new(),
@@ -279,7 +279,7 @@ fn an_occupied_house_hands_its_order_to_the_squad_inside() {
 }
 
 /// The whole input system on a 1280x720 window, looking straight down at `(at.0, at.1)`.
-fn input_app(world: SimWorld, ctrl: PlayerControlState, at: (f32, f32)) -> App {
+pub(crate) fn input_app(world: SimWorld, ctrl: PlayerControlState, at: (f32, f32)) -> App {
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
@@ -328,7 +328,7 @@ fn input_app(world: SimWorld, ctrl: PlayerControlState, at: (f32, f32)) -> App {
     app
 }
 
-fn step(app: &mut App, ticks: usize) {
+pub(crate) fn step(app: &mut App, ticks: usize) {
     let mut sim = app.world_mut().resource_mut::<SimResource>();
     for _ in 0..ticks {
         sim.world.step();

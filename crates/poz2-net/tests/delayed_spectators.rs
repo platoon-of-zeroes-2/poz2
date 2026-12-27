@@ -27,7 +27,7 @@ struct Relay {
 }
 
 fn config(delay: u64) -> SessionConfig {
-    SessionConfig { team_size: TeamSize::OneVOne, tick_hz: 0, spectator_delay_ticks: delay, ..SessionConfig::default() }
+    SessionConfig { team_size: TeamSize::OneVOne, tick_hz: 0, spectator_delay_ticks: delay, start_countdown_ms: 0, ..SessionConfig::default() }
 }
 
 impl Relay {

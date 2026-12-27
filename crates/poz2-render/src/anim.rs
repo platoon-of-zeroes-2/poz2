@@ -786,13 +786,23 @@ impl SoldierSkeletonRoot {
     /// The squad's wind-up is over, by a shot or because it was called off: a man who has not
     /// fired by now, or who has been ordered on, leaves the rest of his clip.
     pub fn end_windup(&mut self, moving: bool) {
-        let shot = match self.grenade_clip {
-            SoldierClipId::PanzerfaustFire => PANZERFAUST_SHOT_U,
-            SoldierClipId::RifleGrenadeFire => RIFLE_GRENADE_SHOT_U,
-            _ => return,
-        };
-        if moving || one_shot_u(self.grenade_timer, self.grenade_total) < shot - 0.12 {
-            self.grenade_timer = 0.0;
+        let u = one_shot_u(self.grenade_timer, self.grenade_total);
+        match self.grenade_clip {
+            SoldierClipId::PanzerfaustFire if moving || u < PANZERFAUST_SHOT_U - 0.12 => {
+                self.grenade_timer = 0.0;
+            }
+            SoldierClipId::RifleGrenadeFire if moving || u < RIFLE_GRENADE_SHOT_U - 0.12 => {
+                self.grenade_timer = 0.0;
+            }
+            SoldierClipId::PanzerfaustFire | SoldierClipId::RifleGrenadeFire => {}
+            // A throw called off before the release just stops.
+            _ if self.grenade_timer > 0.0 && u < THROW_RELEASE_U - 0.12 => self.grenade_timer = 0.0,
+            // Thrown: the wind-up was stretched over the sim's, the follow-through is not.
+            _ if self.grenade_total > MAX_THROW_SECS => {
+                self.grenade_total = MAX_THROW_SECS;
+                self.grenade_timer = (1.0 - u) * MAX_THROW_SECS;
+            }
+            _ => {}
         }
     }
 
@@ -825,7 +835,7 @@ impl SoldierSkeletonRoot {
 /// A throw clip plays once over at most this long, however long its retail clip runs.
 pub const MAX_THROW_SECS: f32 = 2.4;
 /// The same for a clip that waits on a wind-up of the sim's.
-pub const MAX_WINDUP_CLIP_SECS: f32 = 6.0;
+pub const MAX_WINDUP_CLIP_SECS: f32 = 9.0;
 /// A reload plays at most this long (a longer weapon cooldown holds the last frame's aim).
 pub const MAX_RELOAD_SECS: f32 = 3.2;
 /// A crew reaction after an AT-gun or mortar shot plays at most this long.
@@ -852,10 +862,6 @@ pub fn throw_clip_for(payload: poz2_sim::GrenadePayload) -> Option<SoldierClipId
     }
 }
 
-/// BUG-244 (M66b): seconds the throw clip runs on past the release, so the arm follows
-/// through after the grenade leaves the hand.
-pub const WINDUP_FOLLOW_THROUGH_SECS: f32 = 0.35;
-
 /// How far through retail's `panzerfaust_100/kneel/fire` the round leaves the tube: raised and
 /// brought to bear before it, thrown away empty after.
 pub const PANZERFAUST_SHOT_U: f32 = 0.465;
@@ -867,8 +873,9 @@ pub const THROW_RELEASE_U: f32 = 0.55;
 /// BUG-244 (M66b): what the thrower plays over a throw wind-up
 /// (`Squad::active_throw_windup`), as `(clip, seconds)`: `snare` is the anti-tank weapon he
 /// winds up, `payload` the grenade. A clip that fires something is timed so that its own shot
-/// falls on the end of the wind-up, when the sim lets the round fly; a grenade or Molotov
-/// plays its throw stretched over the wind-up and follows through.
+/// falls on the end of the wind-up, when the sim lets the round fly. PT-11: a grenade or
+/// Molotov too, the hand opening at [`THROW_RELEASE_U`] of its clip exactly when the grenade
+/// appears (it used to end its clip there, so the arm was down before anything flew).
 pub fn windup_clip(
     windup: &poz2_sim::abilities::at_snares::ThrowWindup,
     payload: Option<poz2_sim::GrenadePayload>,
@@ -886,7 +893,7 @@ pub fn windup_clip(
         K::RifleGrenade => (SoldierClipId::RifleGrenadeFire, left / RIFLE_GRENADE_SHOT_U),
         K::Grenade => {
             let clip = payload.and_then(throw_clip_for).unwrap_or(SoldierClipId::GrenadeThrow);
-            (clip, left + WINDUP_FOLLOW_THROUGH_SECS)
+            (clip, left / THROW_RELEASE_U)
         }
     }
 }
@@ -1999,8 +2006,8 @@ pub fn animate_soldier_skeletons(
 
         // Grenades: the squad's lowest living soldier winds up and throws, once per throw.
         // BUG-244 (M66b): he plays the whole sim wind-up (`Squad::active_throw_windup`):
-        // a grenade's throw clip stretched over it, or a Panzerfaust kneeling at aim, so
-        // nothing leaves an idle hand.
+        // a grenade's throw clip timed to let go as it ends, or a Panzerfaust kneeling at
+        // aim, so nothing leaves an idle hand.
         let thrower = windup_thrower_slot(sq) == Some(root.slot_index);
         match sq.active_throw_windup() {
             Some(w) if !root.windup_seen => {

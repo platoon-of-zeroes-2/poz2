@@ -16,5 +16,6 @@ pub(crate) mod roster_invariant_tests;
 pub(crate) mod soviet_army_rules;
 pub mod squad_merge;
 pub mod squad_visual_states;
+pub mod upgrade_queue;
 #[cfg(test)]
 pub(crate) mod unit_inventory_tests;

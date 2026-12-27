@@ -6,28 +6,24 @@ Have a bug report or idea? Use the [Bug Report Form](https://poz2.org/bugs), ope
 
 ---
 
-## Live Now — `v0.93.0` (Competitive Automatch, Steam Identity, Player Cards & Scoped Chat)
+## Live Now — `v0.94.0` (Multiplayer Playtest Blitz, Lighting & SSAO, 6-Char Room Codes & CoH2 History Import)
 
-- **30-Second Competitive Automatch Room & Dodge Protection:** Pre-match staging room with green/red/yellow spawn pin claiming, match-found audio chime + taskbar flash, ELO-only dodge penalty (`-15` ELO, zero queue cooldown), and automatic priority requeue for players who stayed
-- **Ed25519 Identity, Steam OpenID Link & CoH2 Standings Import:** Local `identity.key` authentication, browser Steam OpenID 2.0 linking & lost-key recovery at `https://poz2.org/link`, automatic Relic CoH2 ladder rank import, anti-name-stealing, and composite Global Player ELO
-- **Live `coh2stats`-Style Player Cards:** Click any player in Automatch, Session Rooms, Players tab (`L`), or Ladder for full stats, team averages, win odds, and optional OBS `current_match.json` export
-- **Automatch vs. AI:** Solo or party queue against Standard/Hard/Expert AI with 20s AI auto-fill and **Launch Now**
-- **Real Server-Enforced Team / All Chat Everywhere:** Scoped Team vs. All chat across Automatch rooms, Session Rooms, Loading Screens, and live matches, plus `/mute`, opt-in profanity filter, and LAN Host chat fix
-- **Direct Website Downloads (`poz2.org`):** 1-click Windows `.exe` (`/download/windows`) and Linux (`/download/linux`) downloads with SHA-256 checksums, Windows SmartScreen guidance, and community links
-- **Previous Highlights (`v0.85`–`v0.92.2`):** Anti-tamper vanilla stats SHA-256 verification, garrison window firing cap, sniper 1-shot kills, AT/field gun suppression immunity, M5 Quad .50 & Schwerer Panzer HQ AA flak, moving recon/smoke flights, Native Sandbox & DPS Inspector, Co-op Wave Defense, Replay Studio with Auto-Highlights & Free-Cam, Live Encyclopedia, Colorblind Palettes, Tactical Callout Log, `poz2 mod-check` & Hot-Reload, Arranged-Team Parties, Delayed Live Spectating (`-2m 00s`), 25 WWII General AI Personas, Post-Match AI Coach, Spatial Audio, and Built-In Asset Packer
+- **Lighting & Visual Parity ("Un-bleaching" + SSAO):** Balanced ACES filmic tonemapping, reduced stacked flat ambient & fill lights, deepened armor steel shading & cavities, and added optional **Ambient Occlusion (SSAO)** on the High preset (including a startup fix for two Bevy 0.15.3 SSAO shader bugs) for crisp contact shadows under tracks, sandbags, and buildings
+- **Custom Lobby & P2P Multiplayer Overhaul:** Short **6-character room codes** (with automatic fallback to wrapped full tickets), native cross-platform **`arboard`** clipboard, **5-second start countdown** with any-player **Cancel**, guest self-faction picking & human **Switch Team**, randomized Allies/Axis map sides, exclusive synced green/red/yellow start pins with self-unclaim, teammate Commanders & Bulletins shown in lobby, and P2P/session rejoin disconnect-loop fixes
+- **First-Launch Onboarding, Steam Link & Auto-Update:** First-launch **Profile Setup** popup (Display Name + 1-click **Link Steam Account**), Display Name + Steam Link right inside **Options**, full **CoH2 per-board standings & recent CoH2 match history** imported onto `poz2.org/ladder`, public Ed25519-signed `poz2.org` auto-updates without `update.json`, canonical source tree-stamp matching across `poz2.org` & GitHub Releases, and a high-res **Main Menu** with center What's New highlights & community links
+- **Combat, Unit, Audio & VFX Playtest Fixes (40+ Tickets):** Pathfinder 40%-HP execution rule (fixing rapid-fire full-HP sniper wipes), OKW sWS truck HQ flow + Flak Emplacement model + MG34 truck-HQ gate + reversible Forward Retreat, Panzer IV/armor targeting & squad target stickiness, real grenade throw wind-up, non-instant MG pack-up, per-squad FIFO upgrade queue (up to 5 queued), real building footprints + Exit Building button, comfortable `0.38` default volume, full parabolic mortar shell arcs & fixed incoming whistle audio, silenced `"It's an HMG!"` spam, S-Minefield 16-mine grid + signs + allied ghosts, CP-sorted doctrine abilities, and instant Quit Match for custom/AI games
+- **Previous Highlights (`v0.85`–`v0.93.1`):** 30s Automatch staging room, Steam OpenID identity & Global ELO, clickable `coh2stats`-style Player Cards, Automatch vs. AI, scoped Team/All chat, anti-tamper stats hashing, garrison window firing cap, sniper 1-shot kills, M5 Quad .50 & Schwerer Panzer HQ AA flak, moving recon/smoke flights, Native Sandbox & DPS Inspector, Co-op Wave Defense, Replay Studio, Live Encyclopedia, Colorblind Palettes, 25 WWII General AI Personas, and Built-In Asset Packer
 
 ---
 
-## Next Up — `v0.94.0` (Playtest Fixes, Windows Trust & Lighting Parity)
+## Next Up — `v0.95.0` (Windows Code Signing, Craters as Cover & Fair-Play Polish)
 
-- **Live Human Playtest Fixes (Top Priority):** Bugs, layout/HUD polish, balance, and multiplayer edge cases surfaced by real human 1v1–4v4 playtests
 - **Windows Trust, Packaging & Free Open-Source Code Signing ([plan](docs/plans/windows-code-signing-plan.md)):**
   - Embed a real Windows `.ico` icon and `VERSIONINFO` metadata (`ProductName`, `FileDescription`, `Version`, `LegalCopyright`) in `poz2-client.exe`
-  - Build official Windows releases natively on GitHub Actions (`windows-latest` MSVC) and offer a clean `.zip` / Windows installer alongside the standalone `.exe`
+  - Offer a clean `.zip` / Windows installer built natively on GitHub Actions (`windows-latest` MSVC) alongside the standalone `.exe`
   - Apply for **[SignPath Foundation](https://signpath.org/)** free open-source code signing (GPL-3.0) wired into GitHub Actions so Windows Defender and SmartScreen trust official builds with zero warnings
-- **Lighting & Visual Parity Pass ("Un-bleaching" Maps & Vehicles):** Dial back stacked flat ambient/fill light, add optional **SSAO** for dark contact shadows under tracks, buildings, and sandbags, tune tonemapping (`ACES`/`AgX`), and tighten legacy `_dif`/`_spc` vehicle roughness so armor looks gritty and heavy like Essence Engine
 - **Craters as Real Cover:** Shell craters dynamically creating yellow light cover and heavy craters / aircraft wrecks creating green heavy cover
-- **Competitive & Fair-Play Polish:** Replay Fair-Play Auditor (flags suspicious fog-of-war clicks/camera snaps), country GeoIP table (`--geoip-csv`) enabled on the public matchmaker, and Ed25519 proof-of-key signature verification on `/link`
+- **Competitive & Fair-Play Polish:** Replay Fair-Play Auditor (flags suspicious fog-of-war clicks/camera snaps), country GeoIP table (`--geoip-csv`) enabled on `play.poz2.org`, Ed25519 proof-of-key signature verification on `/link`, and reserving `"Commander"` against name-squatting
 
 ---
 

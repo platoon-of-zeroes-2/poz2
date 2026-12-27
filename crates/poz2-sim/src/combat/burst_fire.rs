@@ -38,10 +38,37 @@ pub struct M53State {
     /// Flight shape of each gun-barrage HE shell in the air, by grenade id (BUG-093).
     #[serde(default)]
     pub shell_arcs: BTreeMap<u32, ShellArc>,
+    /// Shells of vehicle autocannon bursts still to land (PT-17).
+    #[serde(default)]
+    pub late_rounds: Vec<LateRound>,
     /// Squads wiped out and vehicles destroyed this tick, with the squad that killed them.
     /// Cleared at the start of each tick.
     #[serde(skip)]
     pub wipes: Vec<SquadWipe>,
+}
+
+/// A shell of an autocannon burst that is fired, and bursts, on a later tick (PT-17). All
+/// eight 20 mm rounds of the 251/17's burst used to go off at once on the first tick, one
+/// grenade-sized blast followed by two seconds of tracers that did nothing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LateRound {
+    pub tick: u64,
+    pub squad_id: SquadId,
+    pub target_id: SquadId,
+    /// Where it bursts, from the target squad's position when it does.
+    pub dx: f32,
+    pub dz: f32,
+    pub radius: f32,
+    pub damage: f32,
+    pub structure: f32,
+    /// The shell's own damage when it struck the man it was fired at.
+    pub direct: Option<f32>,
+}
+
+/// The tick of a `rounds`-round burst over `ticks` ticks on which round `i` is fired (the
+/// other side of [`burst_share`]).
+pub fn burst_round_tick(rounds: u32, ticks: u32, i: u32) -> u32 {
+    (u64::from(i) * u64::from(ticks) / u64::from(rounds.max(1))) as u32
 }
 
 /// One squad wiped out (or vehicle destroyed) this tick, and who did it (BUG-084).
@@ -227,6 +254,36 @@ impl SimWorld {
             .retain(|pid, _| players.get(*pid as usize).is_some_and(|p| p.ai_takeover));
     }
 
+    /// The autocannon shells that burst this tick. The rest of a burst is lost with the gun
+    /// or with its target.
+    pub(crate) fn late_rounds_due(&mut self) -> Vec<crate::combat::structure_guns::CannonBlast> {
+        let (tick, squads) = (self.tick, &self.squads);
+        let mut due = Vec::new();
+        self.m53.late_rounds.retain(|r| {
+            let gun = squads.get(&r.squad_id).filter(|s| s.models > 0);
+            let target = squads.get(&r.target_id).filter(|s| s.models > 0);
+            let (Some(gun), Some(target)) = (gun, target) else {
+                return false;
+            };
+            if r.tick > tick {
+                return true;
+            }
+            due.push(crate::combat::structure_guns::CannonBlast {
+                x: target.x + r.dx,
+                z: target.z + r.dz,
+                radius: r.radius,
+                damage: r.damage,
+                structure: r.structure,
+                source: crate::DamageSource::from_squad(gun),
+                direct: r.direct.map(|d| (r.target_id, d)),
+                suppresses: false,
+                gun: None,
+            });
+            false
+        });
+        due
+    }
+
     /// Start this tick's new bursts (a soldier's new burst replaces his old one).
     pub(crate) fn m53_open_bursts(&mut self, new: Vec<BurstStream>) {
         for b in new {
@@ -253,6 +310,10 @@ impl SimWorld {
                 u64::from(b.target_id) << 32 | u64::from(b.next_tick) << 16 | u64::from(b.ticks),
             );
             out.push(u64::from(b.rounds_in_burst) | u64::from(b.slot.unwrap_or(255)) << 32);
+        }
+        for r in &self.m53.late_rounds {
+            out.push(r.tick << 32 | u64::from(r.squad_id));
+            out.push(u64::from(r.dx.to_bits()) << 32 | u64::from(r.dz.to_bits()));
         }
         for (&tid, extra) in &self.m53.transport_extra {
             out.push(0x5301_0000_0000 | u64::from(tid));

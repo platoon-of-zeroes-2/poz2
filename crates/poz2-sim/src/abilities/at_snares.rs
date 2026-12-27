@@ -150,7 +150,7 @@ pub struct ThrowWindup {
     pub kind: ThrowWindupKind,
     pub target: (f32, f32),
     pub remaining_secs: f32,
-    /// The whole wind-up, when known (snares; grenades report `None`).
+    /// The whole wind-up, when known.
     pub total_secs: Option<f32>,
 }
 
@@ -175,7 +175,8 @@ impl Squad {
             },
             target: (t.target_x, t.target_z),
             remaining_secs: t.windup_remaining.max(0.0),
-            total_secs: None,
+            // `None`: a throw begun by an older save.
+            total_secs: (self.throw_windup_total > 0.0).then_some(self.throw_windup_total),
         })
     }
 }

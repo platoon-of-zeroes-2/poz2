@@ -1149,7 +1149,7 @@ impl Plugin for Coh2TerrainPlugin {
             COH2_TERRAIN_SHADER_HANDLE.id(),
             Shader::from_wgsl(COH2_TERRAIN_WGSL, "coh2_terrain.wgsl"),
         );
-        // M82: neither material is drawn into the sun's shadow maps (or a prepass). The
+        // M82: neither material is drawn into the sun's shadow maps. The
         // terrain was: its one mesh (0.6 to 1.3 million triangles, never culled, since its
         // bounds are the whole map) went through all three cascades every frame, for
         // shadows that gentle RTS ground barely casts on itself. Its relief shading is
@@ -1164,10 +1164,13 @@ impl Plugin for Coh2TerrainPlugin {
     }
 }
 
-/// The terrain material's plugin: main pass only (see [`Coh2TerrainPlugin`]).
+/// The terrain material's plugin: no shadow maps (see [`Coh2TerrainPlugin`]), and a prepass
+/// for the one camera setting that asks for it. Ambient occlusion reads the scene's depth and
+/// normals; ground missing from them would be shaded as if it were the sky behind it. No
+/// camera runs a prepass while that option is off.
 pub(crate) fn terrain_material_plugin() -> MaterialPlugin<Coh2TerrainMaterial> {
     MaterialPlugin::<Coh2TerrainMaterial> {
-        prepass_enabled: false,
+        prepass_enabled: true,
         shadows_enabled: false,
         ..default()
     }
@@ -11025,14 +11028,14 @@ mod m82_tests {
     }
 
     /// M82 (frame rate): the terrain and the water are drawn once a frame, in the main
-    /// pass. The terrain's one mesh, up to 1.1 million vertices that are never culled,
+    /// pass (and the terrain's depth once more for ambient occlusion, when that is on). The terrain's one mesh, up to 1.1 million vertices that are never culled,
     /// was also drawn into each of the sun's three shadow cascades. And the terrain
     /// shader reads each pixel's paint weights once, and skips layers too faint to see.
     #[test]
     fn m82_terrain_is_drawn_once_a_frame_and_skips_faint_layers() {
         let plugin = terrain_material_plugin();
         assert!(!plugin.shadows_enabled, "no terrain in the shadow maps");
-        assert!(!plugin.prepass_enabled);
+        assert!(plugin.prepass_enabled, "ambient occlusion has to know where the ground is");
         assert!(COH2_TERRAIN_WGSL.contains(&format!("const LAYER_MIN_WEIGHT: f32 = {TERRAIN_LAYER_MIN_WEIGHT:?};")));
         assert!(COH2_TERRAIN_WGSL.contains("LAYER_MIN_WEIGHT) {"), "faint layers are skipped");
         assert!(!COH2_TERRAIN_WGSL.contains("fn layer_weight("), "one weight fetch a slice, not one a layer");

@@ -393,9 +393,19 @@ pub fn team_weapon_teardown_secs(sq: &Squad) -> f32 {
     if let Some((_, teardown)) = crate::combat::at_gun_handling::at_gun_trail_secs(sq) {
         return teardown;
     }
-    retail_team_weapon_setup_teardown(&sq.retail_squad)
-        .map_or(FALLBACK_TEAM_WEAPON_TEARDOWN_SECS, |t| t.1)
+    let secs = retail_team_weapon_setup_teardown(&sq.retail_squad)
+        .map_or(FALLBACK_TEAM_WEAPON_TEARDOWN_SECS, |t| t.1);
+    if sq.role == crate::SquadRole::MachineGun {
+        secs.max(MIN_HMG_TEARDOWN_SECS)
+    } else {
+        secs
+    }
 }
+
+/// Least time a machine-gun crew takes to lift its gun (s). The Maxim and the M2HB author
+/// `teardown/duration` 0 and leave the pack-up to the crew's animation, which the sim does
+/// not wait for: without a floor their gun stood up, turned and rolled off within one tick.
+pub const MIN_HMG_TEARDOWN_SECS: f32 = 1.0;
 
 /// The crew of a team weapon just picked up off the ground: the gun is not set up, so it
 /// packs up first and then deploys (`setup_progress` restarts from 0 once the pack-up is

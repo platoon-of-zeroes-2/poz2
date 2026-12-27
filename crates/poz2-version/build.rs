@@ -12,16 +12,29 @@
 //! - `POZ2_GITHUB_REPO`: `owner/name` of the public repository whose GitHub Releases the
 //!   updater and the bug reporter use (CI sets it to `${{ github.repository }}`).
 //!
-//! Only the files that can change the answer are watched (`HEAD`, the current branch's ref
-//! or its folder, `packed-refs`), so an ordinary edit never re-runs this script and a new
-//! commit re-runs it once.
+//! PT-10: `POZ2_TREE_STAMP` is the canonical source stamp (`src/tree_stamp.rs`) that lobbies
+//! compare. It is the same for the same code in the development and the public repository,
+//! whose commit ids differ, and empty when the code differs from `HEAD` or git cannot tell.
+//!
+//! Watched are the files that can change the answer: `HEAD`, the current branch's ref or its
+//! folder and `packed-refs`, so a new commit re-runs this script once; and `poz2-net` with the
+//! crates below it, so uncommitted simulation code loses the stamp. An edit there rebuilds the
+//! client, the server and the tools anyway. An edit to those alone re-runs nothing.
 
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[path = "src/tree_stamp.rs"]
+mod tree_stamp;
+
+/// `poz2-net` and every crate it builds on: the code that must agree in a lockstep match.
+const LOCKSTEP_CRATES: [&str; 6] =
+    ["poz2-net", "poz2-sim", "poz2-map", "poz2-rgd", "poz2-vfs", "poz2-chunky"];
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=src/tree_stamp.rs");
     for var in [
         "POZ2_GIT_SHA",
         "OPENCOH2_GIT_SHA",
@@ -45,6 +58,22 @@ fn main() {
         .unwrap_or_else(|| "unknown".to_string());
     println!("cargo:rustc-env=POZ2_GIT_SHA={sha}");
 
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
+    let tree = tree_stamp::tree_stamp(&manifest, &out_dir).unwrap_or_default();
+    println!("cargo:rustc-env=POZ2_TREE_STAMP={tree}");
+    // The build a client announces: the commit, then the source stamp when there is one.
+    let wire_build = if tree.is_empty() { sha } else { format!("{sha}.t{tree}") };
+    println!("cargo:rustc-env=POZ2_WIRE_BUILD={wire_build}");
+    for name in LOCKSTEP_CRATES {
+        for part in ["src", "Cargo.toml"] {
+            let path = manifest.join("..").join(name).join(part);
+            // Cargo re-runs the script on every build for a watched path that is not there.
+            if path.exists() {
+                watch(&path);
+            }
+        }
+    }
+
     // The release public key: exactly 64 hex digits, else a development build.
     let pubkey = match from_env("POZ2_RELEASE_PUBKEY") {
         Some(hex) if hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
@@ -66,12 +95,24 @@ fn main() {
         .unwrap_or_default();
     println!("cargo:rustc-env=POZ2_GITHUB_REPO_BAKED={repo}");
 
-    // Optional build-time community site origin (`https://host[:port]`) for standalone builds
-    // without an `update.json` file beside the binary.
-    let web_origin = from_env("POZ2_WEB_ORIGIN")
-        .map(|s| s.trim_end_matches('/').to_string())
-        .filter(|s| s.starts_with("https://") && s.len() > "https://".len() && !s.contains(char::is_whitespace))
-        .unwrap_or_default();
+    // Community site origin (`https://host[:port]`) for standalone builds without an
+    // `update.json` file beside the binary. Defaults to the public project site unless
+    // explicitly disabled with `POZ2_WEB_ORIGIN=none`.
+    let web_origin = match from_env("POZ2_WEB_ORIGIN") {
+        Some(v) if v.eq_ignore_ascii_case("none") || v.eq_ignore_ascii_case("off") => String::new(),
+        Some(v) => {
+            let trimmed = v.trim_end_matches('/').to_string();
+            if trimmed.starts_with("https://")
+                && trimmed.len() > "https://".len()
+                && !trimmed.contains(char::is_whitespace)
+            {
+                trimmed
+            } else {
+                String::new()
+            }
+        }
+        None => "https://poz2.org".to_string(),
+    };
     println!("cargo:rustc-env=POZ2_WEB_ORIGIN_BAKED={web_origin}");
 }
 

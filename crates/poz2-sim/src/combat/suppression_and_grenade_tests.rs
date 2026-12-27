@@ -524,6 +524,7 @@ fn guards_throw_the_rgd_33_and_shock_troops_the_rg_42() {
     ] {
         let mut w = world_with(ArmyStatsDb::defaults(), Faction::Soviet, Faction::Wehrmacht);
         let id = soviet_frag_squad(&mut w, name, 0.0, 0.0);
+        w.squads.get_mut(&id).unwrap().facing_yaw = std::f32::consts::FRAC_PI_2;
         w.apply_commands(
             0,
             &[SimCommand::ThrowGrenade {
@@ -537,7 +538,11 @@ fn guards_throw_the_rgd_33_and_shock_troops_the_rg_42() {
             .unwrap_or_else(|| panic!("{name}: no throw"));
         assert_eq!(pt.payload, GrenadePayload::Blast, "{name}");
         assert!(
-            near(pt.windup_remaining, windup, 1e-4),
+            near(
+                pt.windup_remaining,
+                windup + crate::abilities::grenade_aim::THROW_FIRE_AIM_SECS,
+                1e-4
+            ),
             "{name}: wind-up {}",
             pt.windup_remaining
         );

@@ -1,9 +1,13 @@
 //! OKW supply trucks sent to a site to set up.
 //!
-//! *  **OKW sWS trucks.** An OKW `BuildStructure` of the Battlegroup, Mechanized Regiment or
-//!    Schwerer Panzer HQ pays the building's price and sends an `sws_halftrack_squad_mp` from
-//!    the HQ. It drives to the site (it can be shot and destroyed on the way) and unpacks into
-//!    the headquarters there, which sets up over its build time.
+//! *  **OKW sWS trucks.** The Oberkommando West raises no base building with engineers: it
+//!    calls an `sws_halftrack_squad_mp` at its HQ (70 manpower, 15 fuel, 15 s) and turns it
+//!    into the Battlegroup, Mechanized Regiment or Schwerer Panzer HQ
+//!    ([`SimCommand::DeploySwsTruck`]). An OKW `BuildStructure` is a standing order for the
+//!    same thing: the building's price is set aside, the player's idle truck takes the job, or
+//!    one is called at the HQ and paid for like any other unit; it drives to the site (it can
+//!    be shot and destroyed on the way) and unpacks there, setting up over the build time.
+//! *  Retail caps the trucks at one, and calls none once all three headquarters stand.
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
@@ -22,15 +26,49 @@ const SWS_STOPS: u8 = 2;
 /// ... and, when there is none, waits so long.
 const SWS_WAIT_TICKS: u64 = 40;
 
+/// The truck's squad blueprint.
+pub const SWS_TRUCK_SBPS: &str = "sws_halftrack_squad_mp";
+/// [`SwsDispatch::truck`] while the truck is still being made at the HQ.
+pub const SWS_TRUCK_PENDING: SquadId = SquadId::MAX;
+/// The headquarters an sWS truck turns into.
+pub const SWS_HEADQUARTERS: [BuildingKind; 3] =
+    [BuildingKind::Barracks, BuildingKind::SupportDepot, BuildingKind::MotorPool];
+
+/// What it takes to raise base building `kind` from nothing: its own price and, for a
+/// headquarters of the Oberkommando West, the sWS truck that becomes it: `(manpower, fuel)`.
+pub fn base_building_price(faction: Faction, kind: BuildingKind) -> (f32, f32) {
+    let (mp, fuel) = building_cost_for_faction(faction, kind);
+    if faction != Faction::Okw || !SWS_HEADQUARTERS.contains(&kind) {
+        return (mp, fuel);
+    }
+    roster_unit(SWS_TRUCK_SBPS).map_or((mp, fuel), |t| (mp + t.manpower, fuel + t.fuel))
+}
+
+/// Whether engineers of `faction` put up its base buildings by hand. Wehrmacht Pioneers and
+/// Soviet Combat Engineers do; the Oberkommando West sets up sWS trucks, and the US Forces
+/// and the British order theirs at the headquarters.
+pub fn engineers_build_base_structures(faction: Faction) -> bool {
+    matches!(faction, Faction::Soviet | Faction::Wehrmacht)
+}
+
+/// Whether the Oberkommando West trains `role` only once one of its truck headquarters
+/// ([`SWS_HEADQUARTERS`]) stands, any of the three: the MG34 crew
+/// (`mg34_heavy_machine_gun_squad_mp`, `required_any_in_list`). It trains at the HQ, and used
+/// to be there from the first second.
+pub fn needs_truck_headquarters(faction: Faction, role: SquadRole) -> bool {
+    faction == Faction::Okw && role == SquadRole::MachineGun
+}
+
 /// An sWS truck driving to unpack into an OKW headquarters.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SwsDispatch {
+    /// The truck, or [`SWS_TRUCK_PENDING`] while the HQ still makes it.
     pub truck: SquadId,
     pub owner: PlayerId,
     pub kind: BuildingKind,
     pub x: f32,
     pub z: f32,
-    /// Price paid at the order.
+    /// The headquarters' price, paid at the order.
     pub paid: (f32, f32),
     /// How often it has stopped short of its site (M85, BUG-595) ...
     #[serde(default)]
@@ -56,14 +94,78 @@ impl SimWorld {
         &self.m42.sws_dispatches
     }
 
-    /// An OKW `BuildStructure`: pay the headquarters' price and send an sWS truck from the HQ.
+    /// `player_id`'s sWS truck with nothing to do, if there is one.
+    fn idle_sws_truck(&self, player_id: PlayerId, waiting: &[SwsDispatch]) -> Option<SquadId> {
+        let busy = |id: SquadId| {
+            waiting.iter().chain(&self.m42.sws_dispatches).any(|d| d.truck == id)
+        };
+        self.squads
+            .values()
+            .find(|s| {
+                s.owner == player_id
+                    && s.is_sws_truck()
+                    && s.models > 0
+                    && !s.retreating
+                    && s.boarded_in.is_none()
+                    && !busy(s.id)
+            })
+            .map(|s| s.id)
+    }
+
+    /// Whether one of `player_id`'s truck headquarters stands.
+    pub fn has_truck_headquarters(&self, player_id: PlayerId) -> bool {
+        SWS_HEADQUARTERS
+            .iter()
+            .any(|&k| self.has_building(player_id, k))
+    }
+
+    /// Whether `player_id` may call another sWS truck: one at a time, and none once all
+    /// three headquarters are up (or setting up).
+    pub fn sws_truck_available(&self, player_id: PlayerId) -> bool {
+        self.sws_trucks_in_hand(player_id) == 0
+            && SWS_HEADQUARTERS
+                .iter()
+                .any(|&k| !self.has_structure_placed(player_id, k))
+    }
+
+    /// `player_id`'s trucks on the map and in the HQ's queue.
+    fn sws_trucks_in_hand(&self, player_id: PlayerId) -> usize {
+        let alive = self
+            .squads
+            .values()
+            .filter(|s| s.owner == player_id && s.is_sws_truck() && s.models > 0)
+            .count();
+        alive + self.sws_trucks_queued(player_id)
+    }
+
+    fn sws_trucks_queued(&self, player_id: PlayerId) -> usize {
+        self.buildings
+            .iter()
+            .filter(|b| b.owner == player_id && b.hp > 0.0)
+            .flat_map(|b| &b.production_queue)
+            .filter(|i| i.retail_sbps.as_deref() == Some(SWS_TRUCK_SBPS))
+            .count()
+    }
+
+    /// An OKW `BuildStructure`: set the headquarters' price aside and put the player's idle
+    /// sWS truck on it, or call one at the HQ. Whether the order stands.
     pub(crate) fn dispatch_sws_truck(
         &mut self,
         player_id: PlayerId,
         kind: BuildingKind,
         x: f32,
         z: f32,
-    ) -> Option<SquadId> {
+    ) -> bool {
+        self.plan_sws_dispatch(player_id, kind, x, z).is_some()
+    }
+
+    fn plan_sws_dispatch(
+        &mut self,
+        player_id: PlayerId,
+        kind: BuildingKind,
+        x: f32,
+        z: f32,
+    ) -> Option<()> {
         if self.has_structure_placed(player_id, kind)
             || self.sws_dispatch_pending(player_id, kind)
             || !self.building_unlocked(player_id, kind)
@@ -84,7 +186,7 @@ impl SimWorld {
         }
         let (mp, fuel) = building_cost_for_faction(Faction::Okw, kind);
         let mut d = SwsDispatch {
-            truck: SquadId::MAX,
+            truck: SWS_TRUCK_PENDING,
             owner: player_id,
             kind,
             x,
@@ -113,30 +215,77 @@ impl SimWorld {
             };
             (d.x, d.z) = site;
         }
-        if !self.afford_or_deny(player_id, mp, 0.0, fuel, 0) {
+        let idle = self.idle_sws_truck(player_id, &[]);
+        // A truck in the queue that no other order waits for.
+        let coming = self.sws_trucks_queued(player_id)
+            > (self.m42.sws_dispatches.iter())
+                .filter(|o| o.owner == player_id && o.truck == SWS_TRUCK_PENDING)
+                .count();
+        let call = idle.is_none() && !coming;
+        if call && !self.sws_truck_available(player_id) {
+            self.push_ticker(x, z, "sWS TRUCK STILL AT WORK", TickerKind::Bounce);
             return None;
         }
-        let unit = roster_unit("sws_halftrack_squad_mp")?;
-        let mut bp = self.stats.roster_blueprint(unit);
-        // The truck is the building's price; it takes no population of its own.
-        bp.popcap = 0;
-        let truck = self.spawn_blueprint(player_id, bp)?;
+        let truck = roster_unit(SWS_TRUCK_SBPS)?;
+        let price = self.roster_production_blueprint(player_id, truck);
+        let (truck_mp, truck_fuel) = if call { (price.cost_mp, price.cost_fuel) } else { (0.0, 0.0) };
+        if !self.afford_or_deny(player_id, mp + truck_mp, 0.0, fuel + truck_fuel, 0) {
+            return None;
+        }
+        if call {
+            self.queue_roster_unit(player_id, SWS_TRUCK_SBPS);
+            if self.sws_trucks_queued(player_id) == 0 {
+                // The HQ's queue is full.
+                return None;
+            }
+        }
         {
             let r = &mut self.players[player_id as usize].resources;
             r.manpower -= mp;
             r.fuel -= fuel;
         }
-        d.truck = truck;
-        if let Some(sq) = self.squads.get_mut(&truck) {
-            if sq.retail_squad.is_empty() {
-                sq.retail_squad = "sws_halftrack_squad_mp".to_string();
-            }
-            base::spawn_exits::fall_in(sq, out, (out.0 - hq.0).atan2(out.1 - hq.1));
+        if let Some(id) = idle {
+            d.truck = id;
+            self.send_sws_truck(&d);
         }
-        self.send_sws_truck(&d);
         self.m42.sws_dispatches.push(d);
-        self.push_ticker(out.0, out.1, "sWS TRUCK DISPATCHED", TickerKind::Xp);
-        Some(truck)
+        let label = if idle.is_some() { "sWS TRUCK DISPATCHED" } else { "sWS TRUCK CALLED" };
+        self.push_ticker(out.0, out.1, label, TickerKind::Xp);
+        Some(())
+    }
+
+    /// Give `d`'s waiting order the truck the HQ just made, or give the price back when none
+    /// is coming any more (the call was cancelled, the HQ fell). `None`: the order is off.
+    fn man_sws_dispatch(&mut self, d: &mut SwsDispatch, others: &[SwsDispatch]) -> Option<()> {
+        if d.truck != SWS_TRUCK_PENDING {
+            return Some(());
+        }
+        if let Some(id) = self.idle_sws_truck(d.owner, others) {
+            d.truck = id;
+            self.send_sws_truck(d);
+            return Some(());
+        }
+        if self.sws_trucks_queued(d.owner) > 0 {
+            return Some(());
+        }
+        self.refund_sws_dispatch(d);
+        None
+    }
+
+    fn refund_sws_dispatch(&mut self, d: &SwsDispatch) {
+        if let Some(p) = self.players.get_mut(d.owner as usize) {
+            p.resources.manpower += d.paid.0;
+            p.resources.fuel += d.paid.1;
+        }
+        self.push_ticker(d.x, d.z, "HEADQUARTERS CALLED OFF", TickerKind::Bounce);
+    }
+
+    /// The player sets truck `truck` up by hand: the order it was on is off, its price back.
+    pub(crate) fn release_sws_dispatch(&mut self, truck: SquadId) {
+        if let Some(i) = self.m42.sws_dispatches.iter().position(|d| d.truck == truck) {
+            let d = self.m42.sws_dispatches.remove(i);
+            self.refund_sws_dispatch(&d);
+        }
     }
 
     /// Send the truck of `d` to its site. Returns where its way ends.
@@ -161,6 +310,16 @@ impl SimWorld {
         let mut waiting: std::collections::VecDeque<_> =
             std::mem::take(&mut self.m42.sws_dispatches).into();
         while let Some(mut d) = waiting.pop_front() {
+            if d.truck == SWS_TRUCK_PENDING {
+                let others: Vec<SwsDispatch> = keep.iter().chain(waiting.iter()).cloned().collect();
+                if self.man_sws_dispatch(&mut d, &others).is_none() {
+                    continue;
+                }
+                if d.truck == SWS_TRUCK_PENDING {
+                    keep.push(d);
+                    continue;
+                }
+            }
             let Some((tx, tz, yaw, alive, moving)) = self
                 .squads
                 .get(&d.truck)

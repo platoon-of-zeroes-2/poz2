@@ -841,7 +841,14 @@ fn call_truck(w: &mut SimWorld, (x, z): (f32, f32)) -> Option<SquadId> {
     let kind = BuildingKind::Barracks;
     let was: std::collections::BTreeSet<SquadId> = w.squads.keys().copied().collect();
     w.apply_commands(0, &[SimCommand::BuildStructure { kind, x, z }]);
-    w.squads.keys().copied().find(|id| !was.contains(id))
+    if !w.sws_dispatch_pending(0, kind) {
+        return None;
+    }
+    // The headquarters makes the truck first.
+    (0..20 * SIM_TICK_HZ).find_map(|_| {
+        w.step();
+        w.squads.keys().copied().find(|id| !was.contains(id))
+    })
 }
 
 /// Where the headquarters stands that a truck has become after `secs`.
@@ -856,7 +863,7 @@ fn unpacked(w: &mut SimWorld, secs: u32) -> Option<(f32, f32)> {
     })
 }
 
-/// A truck comes out before the headquarters and sets up beside a site no truck gets to; where
+/// A truck drives on and sets up beside a site no truck gets to; where
 /// there is none to be had, nothing is paid.
 #[test]
 fn bug595_a_supply_truck_goes_where_it_can() {
@@ -864,21 +871,14 @@ fn bug595_a_supply_truck_goes_where_it_can() {
     let hq = (w.players[0].hq_x, w.players[0].hq_z);
     let site = (hq.0 + 26.0, hq.1 + 16.0);
     let truck = call_truck(&mut w, site).expect("a truck");
-    let sq = &w.squads[&truck];
-    let out = rotate_local((0.0, 1.0), w.base_front(0));
-    let ahead = (sq.x - hq.0) * out.0 + (sq.z - hq.1) * out.1;
-    assert!(ahead > 5.0, "it comes out at {:?}", (sq.x, sq.z));
-    assert!(
-        gap((sq.x, sq.z), hq) < 12.0,
-        "it comes out at {:?}",
-        (sq.x, sq.z)
-    );
-    assert_eq!(unpacked(&mut w, 40), Some(site));
+    // PT-07: like every half-track it drives on from the edge of the map behind its base.
+    assert!(w.is_entering_battlefield(&w.squads[&truck]));
+    assert_eq!(unpacked(&mut w, 60), Some(site));
 
     // A yard round the site, and room beside it.
     let mut w = shut_yard(site, 5.0);
     assert!(call_truck(&mut w, site).is_some());
-    let at = unpacked(&mut w, 40).expect("a headquarters");
+    let at = unpacked(&mut w, 60).expect("a headquarters");
     assert!((4.0..=15.0).contains(&gap(at, site)), "it stands at {at:?}");
 
     // One too wide to go beside it.

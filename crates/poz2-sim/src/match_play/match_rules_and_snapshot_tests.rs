@@ -1518,7 +1518,7 @@ fn coach_names_the_lost_squad_its_price_and_what_killed_it() {
     assert!(!loss.praise);
     assert_eq!(loss.when(), "01:00");
     assert_eq!(loss.fact, "Lost Vet 2 Grenadiers (320 MP) to artillery (ZiS Mortar)");
-    assert!(loss.advice.contains("red smoke"), "{}", loss.advice);
+    assert!(loss.advice.contains("same spot"), "{}", loss.advice);
     assert!(loss.line().starts_with("01:00 - Lost Vet 2 Grenadiers"), "{}", loss.line());
 
     // The other side reads the same moment as its best kill, by its best unit.

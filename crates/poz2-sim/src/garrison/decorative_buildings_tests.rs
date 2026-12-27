@@ -43,7 +43,8 @@ fn scenery_named_like_a_house_has_no_hold_without_the_archive() {
     assert_eq!(found, vec![7, 8, 9]);
 }
 
-/// Every ranked map: what the archive gives a hold is a house, nothing else is, and the
+/// Every ranked map: what the archive gives a hold is a house ([`poz2_map::CLOSED_HOUSES`]
+/// aside), nothing else is, and the
 /// tables of a match without the archive agree. On Oka River that leaves the firewood sheds,
 /// the outhouses and the log piles as solid cover, and no squad can be sent into one.
 #[test]
@@ -65,7 +66,9 @@ fn live_only_props_with_a_retail_hold_are_garrisonable_on_the_ranked_pool() {
         let houses: HashSet<u32> = w.world_buildings.iter().map(|b| b.entity_id).collect();
         for e in &w.map().placed_entities {
             let stem = ebp_stem(&e.ebp_name);
-            let retail = *has_hold.entry(stem.clone()).or_insert_with(|| {
+            // The archive gives the small thatched cottage a hold; it is kept shut (PT-05).
+            let shut = poz2_map::CLOSED_HOUSES.contains(&stem.as_str());
+            let retail = !shut && *has_hold.entry(stem.clone()).or_insert_with(|| {
                 index.get(&stem).is_some_and(|paths| {
                     paths
                         .iter()

@@ -108,10 +108,23 @@ impl DirectionalCorridorSpec {
         u32::from(self.guns.max(1)) * u32::from(self.rounds_per_gun.max(1))
     }
 
-    /// Seconds from the call to the first impact: the delay, then the run in from
-    /// `target_attack_distance` at the aircraft's speed.
+    /// Whether the run drops bombs, which fall under the aircraft once it is over the
+    /// target, rather than firing guns or rockets ahead of it.
+    pub fn drops_bombs(&self) -> bool {
+        self.weapon.contains("bomb") || self.damage >= 300.0
+    }
+
+    /// Seconds from the call to the first impact. Guns and rockets open up at
+    /// `target_attack_distance`, as soon as the `delay` ends: `target_attack_time_sec` is
+    /// the flight from there to the target (225 m at 185 km/h is 4.4 s, against 4.25 s
+    /// written), so the run in is the attack itself and never waited out before it. Bombs
+    /// fall only after that flight.
     pub fn first_impact_secs(&self) -> f32 {
-        self.delay_secs + self.approach_distance_m / (self.speed / KMH_PER_MPS).max(1.0)
+        if self.drops_bombs() {
+            self.delay_secs + self.approach_distance_m / (self.speed / KMH_PER_MPS).max(1.0)
+        } else {
+            self.delay_secs
+        }
     }
 
     /// The class of what this strike drops.

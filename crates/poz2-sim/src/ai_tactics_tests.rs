@@ -640,6 +640,10 @@ fn an_abandoned_gun_the_enemy_is_nearer_to_is_shot() {
     // A squad of ours beside it takes it instead.
     field(&mut obs, squad(2, SquadRole::LineInfantry, 27.0, 0.0));
     assert_eq!(think(&mut playing(Rule::DenyWeapon), &obs), []);
+    // PT-20: a machine gun has men to shoot at, not a gun that nobody mans.
+    obs.own_squads.clear();
+    field(&mut obs, squad(3, SquadRole::MachineGun, 0.0, 0.0));
+    assert_eq!(think(&mut playing(Rule::DenyWeapon), &obs), []);
 }
 
 #[test]

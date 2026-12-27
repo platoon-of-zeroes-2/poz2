@@ -388,7 +388,7 @@ fn bug294_hovering_any_lobby_commander_shows_its_five_abilities() {
                 world.query::<(&CommanderPreviewIcon, &ImageNode)>().iter(world).map(|(i, n)| (i.0, n.image.clone())).collect();
             assert_eq!(pictures.len(), 5);
             for (i, image) in pictures {
-                assert_eq!(image, bank[row.doctrine()[i].icon], "{} ability {i}", row.name);
+                assert_eq!(image, bank[commander_preview_of(None, row).abilities[i].icon.as_str()], "{} ability {i}", row.name);
                 assert!(card_text(&mut app, CommanderPreviewText::Cp(i)).ends_with(" CP"));
                 assert!(!card_text(&mut app, CommanderPreviewText::Name(i)).is_empty());
             }

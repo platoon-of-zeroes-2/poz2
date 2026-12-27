@@ -18,7 +18,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use crate::ladder::{Cached, MAX_NAME};
-use crate::steam::Standings;
+use crate::steam::{Coh2Board, Coh2Match, Standings};
 use crate::store::write_atomic;
 
 pub const IDENTITIES_FILE: &str = "identities.json";
@@ -52,6 +52,12 @@ pub struct Identity {
     pub coh2_imported_elo: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub country_code: Option<String>,
+    /// The CoH2 automatch boards as of the last linking.
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
+    pub coh2_boards: Vec<Coh2Board>,
+    /// The latest CoH2 matches as of the last linking, newest first.
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
+    pub coh2_recent_matches: Vec<Coh2Match>,
     #[serde(default, deserialize_with = "or_default")]
     pub linked_at_epoch_secs: u64,
     /// The owner has moved to another key.
@@ -145,7 +151,10 @@ pub struct SignIn<'a> {
     /// The display name asked for.
     pub name: Option<&'a str>,
     pub steam_id: &'a str,
+    /// `None` when Relic did not answer or knows no such player.
     pub standings: Option<&'a Standings>,
+    /// The latest CoH2 matches; empty when there are none or Relic did not answer.
+    pub recent_matches: &'a [Coh2Match],
     pub now_epoch_secs: u64,
 }
 
@@ -201,6 +210,9 @@ impl Identities {
 
         // The imported standing is a starting point, so the first import stays.
         let rank = base.coh2_imported_rank.or_else(|| by.standings?.rank);
+        // The record is there to look at, so the newest counts; what cannot be had now stays.
+        let boards = by.standings.map_or(&base.coh2_boards, |s| &s.boards).clone();
+        let matches = if by.recent_matches.is_empty() { &base.coh2_recent_matches } else { by.recent_matches }.to_vec();
         let identity = Identity {
             pubkey_hex: by.pubkey_hex.to_string(),
             player_id: id,
@@ -210,6 +222,8 @@ impl Identities {
             coh2_imported_rank: rank,
             coh2_imported_elo: base.coh2_imported_elo.or_else(|| rank.map(elo_of_rank)),
             country_code: by.standings.and_then(|s| country(s.country.as_deref()?)).or_else(|| base.country_code.clone()),
+            coh2_boards: boards,
+            coh2_recent_matches: matches,
             linked_at_epoch_secs: by.now_epoch_secs,
             revoked: false,
             extra: own.extra,
@@ -217,6 +231,9 @@ impl Identities {
         for (key, p) in &mut self.players {
             if key != by.pubkey_hex && p.steam() == Some(by.steam_id) {
                 p.revoked = true;
+                // They have moved to the new key; a second copy only makes the file longer.
+                p.coh2_boards.clear();
+                p.coh2_recent_matches.clear();
             }
         }
         self.players.insert(by.pubkey_hex.to_string(), identity.clone());
@@ -321,11 +338,57 @@ mod tests {
     }
 
     fn sign_in<'a>(pubkey_hex: &'a str, name: Option<&'a str>, steam_id: &'a str, standings: Option<&'a Standings>) -> SignIn<'a> {
-        SignIn { pubkey_hex, name, steam_id, standings, now_epoch_secs: 1_798_300_000 }
+        SignIn { pubkey_hex, name, steam_id, standings, recent_matches: &[], now_epoch_secs: 1_798_300_000 }
     }
 
     fn standings(alias: &str, rank: u8) -> Standings {
-        Standings { alias: Some(alias.into()), country: Some("us".into()), rank: Some(rank) }
+        Standings { alias: Some(alias.into()), country: Some("us".into()), rank: Some(rank), ..Standings::default() }
+    }
+
+    fn board(mode: &str, wins: u32) -> Coh2Board {
+        Coh2Board { mode: mode.into(), army: "Soviet".into(), wins, ..Coh2Board::default() }
+    }
+
+    fn played(match_id: u64) -> Coh2Match {
+        Coh2Match { match_id, map_name: "Langres".into(), mode: "1v1".into(), army: "Soviet".into(), won: true, ..Coh2Match::default() }
+    }
+
+    #[test]
+    fn the_coh2_record_is_refreshed_kept_when_relic_is_silent_and_moves_with_the_player() {
+        let mut all = Identities::default();
+        let (a, b) = (key(1), key(2));
+        let first = Standings { boards: vec![board("1v1", 5)], ..standings("Ann", 14) };
+        let history = [played(2), played(1)];
+        all.link(&SignIn { recent_matches: &history, ..sign_in(&a, Some("Ann"), ANN, Some(&first)) }).unwrap();
+        assert_eq!((&all.players[&a].coh2_boards, all.players[&a].coh2_recent_matches.as_slice()), (&first.boards, &history[..]));
+
+        // The standings came, the history did not.
+        let second = Standings { boards: vec![board("1v1", 6), board("2v2", 1)], ..standings("Ann", 16) };
+        all.link(&sign_in(&a, None, ANN, Some(&second))).unwrap();
+        assert_eq!((&all.players[&a].coh2_boards, all.players[&a].coh2_recent_matches.as_slice()), (&second.boards, &history[..]));
+        assert_eq!(all.players[&a].coh2_imported_rank, Some(14), "the starting rating stays");
+
+        // A lost key while Relic is down altogether.
+        let moved = all.link(&sign_in(&b, None, ANN, None)).unwrap();
+        assert!(moved.recovered);
+        assert_eq!((&moved.identity.coh2_boards, moved.identity.coh2_recent_matches.as_slice()), (&second.boards, &history[..]));
+        assert!(all.players[&a].revoked && all.players[&a].coh2_boards.is_empty() && all.players[&a].coh2_recent_matches.is_empty());
+        // And back to the old key.
+        assert_eq!(all.link(&sign_in(&a, None, ANN, None)).unwrap().identity.coh2_boards, second.boards);
+    }
+
+    #[test]
+    fn records_from_before_the_coh2_import_still_read() {
+        let old = serde_json::json!({ "schema": SCHEMA, "players": {
+            key(1): { "pubkey_hex": key(1), "display_name": "Ann", "steam_id": ANN, "coh2_boards": null, "later": [1] },
+            key(2): { "pubkey_hex": key(2), "coh2_boards": [{ "mode": "1v1", "wins": 3 }], "coh2_recent_matches": [{ "match_id": 7 }] },
+        }});
+        let all: Identities = serde_json::from_value(old).unwrap();
+        assert!(all.players[&key(1)].coh2_boards.is_empty() && all.players[&key(1)].coh2_recent_matches.is_empty());
+        assert_eq!((all.players[&key(2)].coh2_boards[0].wins, all.players[&key(2)].coh2_recent_matches[0].source.as_str()), (3, "coh2"));
+        let back = serde_json::to_value(&all).unwrap();
+        assert_eq!(back["players"][key(1)]["later"], serde_json::json!([1]));
+        assert!(back["players"][key(1)].get("coh2_boards").is_none(), "empty lists stay out of the file");
     }
 
     #[test]

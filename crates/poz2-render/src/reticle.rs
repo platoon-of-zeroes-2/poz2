@@ -30,6 +30,11 @@ use bevy::render::view::NoFrustumCulling;
 /// Height over the ground (m): above the fog sheet, so a strike into the fog still shows.
 pub(crate) const RETICLE_LIFT: f32 = 0.58;
 /// Retail's territory border lines.
+/// PT-13: widths of a firing cone's side lines and of its range-marked far arc.
+pub(crate) const CONE_SIDE_WIDTH_M: f32 = 0.35;
+pub(crate) const CONE_ARC_DEPTH_M: f32 = 0.75;
+/// How strongly a cone's outline is drawn: a guide on the ground, not a wall.
+pub(crate) const CONE_LINE_ALPHA: f32 = 0.55;
 const TERRITORY_ART: &str = "data/art/ui_visuals/territory";
 /// Where the solid line runs across the border sprites (`V`), how wide the sprite is laid
 /// and how often it repeats: retail's `uv_scale` of 0.15 is one sprite every 6.7 m.
@@ -538,7 +543,8 @@ impl ReticleCanvas {
     /// A firing cone's edges: `target_cone_of_fire_line_yellow` down both sides and the
     /// range-marked line along the far arc.
     pub(crate) fn cone(&mut self, ground: Ground<'_>, apex: Vec2, yaw: f32, range: f32, half_arc: f32, alpha: f32) {
-        const WIDTH_M: f32 = 0.7;
+        // PT-13: thin lines; at 0.7 m and 1.4 m they read as painted stripes.
+        const WIDTH_M: f32 = CONE_SIDE_WIDTH_M;
         let at = |ang: f32, r: f32| apex + Vec2::new(ang.sin(), ang.cos()) * r;
         for ang in [yaw - half_arc, yaw + half_arc] {
             let across = Vec2::new(ang.cos(), -ang.sin()) * WIDTH_M * 0.5;
@@ -556,7 +562,7 @@ impl ReticleCanvas {
         let line: Vec<(Vec2, Vec2)> = (0..=n)
             .map(|k| {
                 let ang = yaw - half_arc + 2.0 * half_arc * k as f32 / n as f32;
-                (at(ang, range + 0.3), at(ang, range - 1.1))
+                (at(ang, range + CONE_ARC_DEPTH_M * 0.2), at(ang, range - CONE_ARC_DEPTH_M * 0.8))
             })
             .collect();
         self.band(ReticleSprite::ConeArc, ground, &line, 12.0, alpha);

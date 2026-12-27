@@ -98,9 +98,18 @@ pub fn park_hidden_ui_roots(
     mut commands: Commands,
     lot: Res<UiParkingLot>,
     roots: Query<(Entity, &Node, &ComputedNode), (Without<Parent>, Without<NeverParkUi>)>,
+    children: Query<&Children>,
+    mut interactions: Query<&mut Interaction>,
 ) {
     for (root, node, computed) in &roots {
         if may_park(node.display, computed.size()) {
+            // The focus pass never visits a parked node again, so a button hidden under the
+            // pointer would stay hovered for good and keep the mouse from the battlefield.
+            for entity in std::iter::once(root).chain(children.iter_descendants(root)) {
+                if let Ok(mut interaction) = interactions.get_mut(entity) {
+                    interaction.set_if_neq(Interaction::None);
+                }
+            }
             commands.entity(lot.node).add_child(root);
             commands.entity(root).insert(ParkedUiRoot);
         }

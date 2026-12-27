@@ -239,6 +239,7 @@ fn session(size: TeamSize, tick_hz: u32) -> SessionConfig {
         snapshot_timeout_ms: 1_000,
         // Live spectators; `delayed_spectators.rs` tests the delay.
         spectator_delay_ticks: 0,
+        start_countdown_ms: 0,
         ..SessionConfig::default()
     }
 }
@@ -250,6 +251,7 @@ fn peer_cfg(name: &str, failover: bool) -> PeerConfig {
         failover_template: SessionConfig {
             grace_ms: 300,
             snapshot_timeout_ms: 1_000,
+            start_countdown_ms: 0,
             ..SessionConfig::default()
         },
         target_timeout: Duration::from_secs(2),

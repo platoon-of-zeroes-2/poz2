@@ -58,7 +58,7 @@ pub use crush::{
     CrushTier, HEDGEROW_HP, HEDGEROW_SIMBOX, RETAIL_PROP_CRUSH, crush_profile_for_prop,
     hedgerow_footprint, is_heavy_hedgerow, retail_crush_profile,
 };
-pub use holds::{RETAIL_HOLDS, is_retail_hold, retail_hold};
+pub use holds::{CLOSED_HOUSES, RETAIL_HOLDS, is_retail_hold, retail_hold};
 pub use sight::{
     RETAIL_HOUSES_SEEN_THROUGH, RETAIL_SIGHT_BLOCKERS, house_blocks_sight, retail_sight_blocker,
 };

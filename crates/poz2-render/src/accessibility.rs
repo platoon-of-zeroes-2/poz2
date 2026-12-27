@@ -283,17 +283,20 @@ pub(crate) fn draw_cover_cue(gizmos: &mut Gizmos, world: &SimWorld, (x, z): (f32
         crate::draw_terrain_circle(gizmos, world, x, z, radius, 0.13, corners, color);
     };
     let shape = if palette() == ColorPalette::Default { CueShape::Circle } else { cue_shape(tier) };
+    // The shapes stand round the dot, a little larger than the plain ring so they read as shapes.
+    let r = crate::COVER_DOT_RADIUS_M;
     match shape {
-        CueShape::Circle => ring(0.46, 12),
-        CueShape::Triangle => ring(0.62, 3),
+        CueShape::Circle => ring(r, 16),
+        CueShape::Triangle => ring(1.5 * r, 3),
         CueShape::DoubleDiamond => {
-            ring(0.62, 4);
-            ring(0.40, 4);
+            ring(1.5 * r, 4);
+            ring(r, 4);
         }
         CueShape::Cross => {
             let at = |dx: f32, dz: f32| Vec3::new(x + dx, world.height_at(x + dx, z + dz) + 0.13, z + dz);
-            gizmos.line(at(-0.46, -0.46), at(0.46, 0.46), color);
-            gizmos.line(at(-0.46, 0.46), at(0.46, -0.46), color);
+            let r = 1.2 * r;
+            gizmos.line(at(-r, -r), at(r, r), color);
+            gizmos.line(at(-r, r), at(r, -r), color);
         }
     }
     color

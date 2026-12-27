@@ -12,6 +12,8 @@
 //! - read the Rank 1-20 leaderboards, player standings and the latest results;
 //! - prove who they are ([`DirectoryMsg::AuthChallenge`]) and look at each other's
 //!   [`PlayerCard`];
+//! - swap a P2P room's ticket for a six-character code and back
+//!   ([`DirectoryMsg::RegisterRoomCode`], [`crate::room_registry`]);
 //! - find a running match to watch, [`LiveMatch::delay_secs`] behind the players.
 //!
 //! A **community directory** ([`CommunityDirectory`]) is an optional JSON file or URL that
@@ -295,6 +297,21 @@ pub enum DirectoryMsg {
     },
     /// S→C. `None` when nobody by that name is known.
     PlayerCard(Option<PlayerCard>),
+    /// C→S. A P2P host asks for a short code for the `POZ2-...` ticket of its room. The code is
+    /// good while this connection stays open, for [`crate::ROOM_CODE_TTL`] at most; asking again
+    /// with the same ticket renews it. Broken tickets are answered with an
+    /// [`DirectoryMsg::Error`].
+    RegisterRoomCode { ticket: String },
+    /// S→C.
+    RoomCodeRegistered { code: String },
+    /// C→S. Which ticket does this code stand for? Case, spaces and dashes do not matter.
+    ResolveRoomCode { code: String },
+    /// S→C. `ticket` is `None` when no open room has this code.
+    RoomCodeResolved {
+        code: String,
+        #[serde(default)]
+        ticket: Option<String>,
+    },
     /// C→S / S→C. Round trip for the ping column.
     Ping { seq: u32 },
     Pong { seq: u32 },

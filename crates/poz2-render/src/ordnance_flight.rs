@@ -18,7 +18,7 @@ use bevy::prelude::Vec3;
 
 use crate::ShellPose;
 use crate::munitions::{Munition, munition_of_round};
-use poz2_sim::indirect::shell_flight::ArtilleryArc;
+use poz2_sim::indirect::shell_flight::{ArtilleryArc, MORTAR_FLIGHT_MAX_SECS};
 use poz2_sim::indirect::shell_arcs::arc_apex_m;
 use poz2_sim::{ActiveGrenade, SimWorld, SquadRole};
 
@@ -68,6 +68,9 @@ pub(crate) struct RoundPlan {
     start: (f32, f32),
     target: (f32, f32),
     fuse_total: f32,
+    /// PT-30 / PT-35: `start` and `muzzle_m` are the end of the drawn tube, not the middle of
+    /// the crew.
+    from_tube: bool,
 }
 
 /// Free fall (m/s^2): no round flies flatter than this over the time it is in the air.
@@ -248,6 +251,7 @@ impl RoundPlan {
             start: (g.start_x, g.start_z),
             target: (g.target_x, g.target_z),
             fuse_total: g.fuse_total.max(0.05),
+            from_tube: false,
         })
     }
 
@@ -262,7 +266,30 @@ impl RoundPlan {
             plan.body = RoundBody::HeavyShell;
             plan.flight = offmap_flight(plan.fuse_total, Munition::Airburst);
         }
-        Some(plan)
+        Some(plan.out_of_the_tube(world, g))
+    }
+
+    /// PT-30 / PT-35: the same flight from the mouth of the mortar or infantry gun that fired
+    /// `g`, while its crew stands where the round began.
+    pub(crate) fn out_of_the_tube(mut self, world: &SimWorld, g: &ActiveGrenade) -> Self {
+        if self.flight.offmap || world.shell_arc(g.id).is_some() {
+            return self;
+        }
+        let gun = g
+            .source_squad
+            .and_then(|id| world.squads.get(&id))
+            .filter(|sq| (sq.x - g.start_x).hypot(sq.z - g.start_z) < 2.0);
+        if let Some((at, height)) = gun.and_then(crate::tube_muzzle_of) {
+            self.start = at;
+            self.flight.muzzle_m = height;
+            self.from_tube = true;
+        }
+        self
+    }
+
+    /// The mouth of the tube a round leaves (ground point and height), when it is known.
+    pub(crate) fn tube(&self) -> Option<((f32, f32), f32)> {
+        self.from_tube.then_some((self.start, self.flight.muzzle_m))
     }
 
     /// An illumination round fired from `start` that pops `pop_m` over `target` after `secs`.
@@ -283,6 +310,7 @@ impl RoundPlan {
             start,
             target,
             fuse_total: air,
+            from_tube: false,
         }
     }
 
@@ -297,6 +325,7 @@ impl RoundPlan {
             start,
             target,
             fuse_total,
+            from_tube: false,
         }
     }
 
@@ -382,7 +411,9 @@ fn round_flight(g: &ActiveGrenade, munition: Munition, body: RoundBody, rest: Op
     } else {
         // An older barrage order queues every shell at once with a staggered fuse: each
         // one waits in the tube until its own flight is due.
-        let natural = kit.max(ballistics.flight_secs(dist).min(KIT_FLIGHT_MAX_SECS));
+        // PT-30: its whole flight. Held to 4 s, a pack howitzer's or le.IG 18's 8 s lob hid in
+        // the tube for half of it and came into view high over its target.
+        let natural = kit.max(ballistics.flight_secs(dist).min(MORTAR_FLIGHT_MAX_SECS));
         if fuse <= natural + 0.35 { (0.0, fuse, 0.0) } else { (fuse - natural, natural, 0.0) }
     };
     let level = FREE_FALL_MPS2 * air * air / 8.0;

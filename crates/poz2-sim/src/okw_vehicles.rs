@@ -206,6 +206,8 @@ impl SimWorld {
         }
         p.resources.manpower -= mp;
         p.resources.fuel -= fuel;
+        self.release_sws_dispatch(squad_id);
+        let p = &mut self.players[player_id as usize];
         if let Some(truck) = self.squads.remove(&squad_id) {
             p.popcap_used = p.popcap_used.saturating_sub(truck.popcap);
         }

@@ -197,8 +197,28 @@ impl AiM85 {
         obs: &PlayerObservation,
         radius: f32,
     ) -> Option<(f32, f32, f32)> {
+        self.still_target_among(obs, radius, |_| true)
+    }
+
+    /// PT-20: [`Self::still_target`] among enemies on foot alone, for what does nothing to a
+    /// vehicle: propaganda shells frighten men, not tanks.
+    pub(crate) fn still_infantry(
+        &self,
+        obs: &PlayerObservation,
+        radius: f32,
+    ) -> Option<(f32, f32, f32)> {
+        self.still_target_among(obs, radius, |e| !e.role.is_vehicle())
+    }
+
+    fn still_target_among(
+        &self,
+        obs: &PlayerObservation,
+        radius: f32,
+        counts: impl Fn(&ObservedEnemy) -> bool,
+    ) -> Option<(f32, f32, f32)> {
         let still = |e: &&ObservedEnemy| {
-            e.ticks_since_seen <= 2 * SEC
+            counts(e)
+                && e.ticks_since_seen <= 2 * SEC
                 && self
                     .stands
                     .get(&e.squad_id)
@@ -344,7 +364,8 @@ pub(crate) fn price(obs: &PlayerObservation, army: Faction, cmd: &SimCommand) ->
             crate::roster_unit(sbps).map_or((0.0, 0.0, 0.0), |u| (u.manpower, u.munitions, u.fuel))
         }
         C::BuildStructure { kind, .. } => {
-            let (mp, fuel) = crate::building_cost_for_faction(army, *kind);
+            let (mp, fuel) =
+                crate::construction::okw_supply_trucks::base_building_price(army, *kind);
             (mp, 0.0, fuel)
         }
         C::BuildFieldDefense { kind, .. } => kind.cost(),

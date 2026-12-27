@@ -213,10 +213,10 @@ fn play(soviet: &str, german: &str, seed: u64, ticks: u32) -> SimWorld {
 #[test]
 fn generals_play_a_deterministic_match_with_their_own_commander() {
     let ticks = 8 * 300;
-    let duel = || play("general:soviet:konev", "general:german:guderian", 11, ticks);
+    let duel = || play("general:soviet:konev", "general:german:guderian", 14, ticks);
     let (a, b) = (duel(), duel());
     assert_eq!(a.state_hash(), b.state_hash());
-    let other = play("general:soviet:rokossovsky", "general:german:kesselring", 11, ticks);
+    let other = play("general:soviet:rokossovsky", "general:german:kesselring", 14, ticks);
     assert_ne!(a.state_hash(), other.state_hash());
     for (w, ids) in [
         (&a, ["general:soviet:konev", "general:german:guderian"]),

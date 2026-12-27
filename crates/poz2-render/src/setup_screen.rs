@@ -314,7 +314,7 @@ fn paste(state: &mut LocateState) {
             submit(state);
         }
         None => {
-            state.status = "Nothing to paste (or no clipboard tool found). Type the path instead.".into();
+            state.status = "Nothing to paste. Type the path instead.".into();
             state.status_ok = false;
         }
     }

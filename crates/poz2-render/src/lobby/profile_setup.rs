@@ -1,0 +1,443 @@
+//! PT-39: who the player is. The first visit to the main menu asks for a name and offers to
+//! link Steam; the head of the Options window shows both from then on.
+//!
+//! The name lives in `profiles.json`. A linked Steam account is the community site's
+//! business: the game opens its page, then asks it now and then whether the sign-in went
+//! through (`/api/identity/status`), and takes over the name found there when the player has
+//! not picked one.
+
+use std::sync::Mutex;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
+
+use bevy::prelude::*;
+use bevy::ui::FocusPolicy;
+use poz2_net::SlotController;
+use serde::Deserialize;
+
+use super::online::OnlineState;
+use super::widgets::{button, row, set_color, set_text, text};
+use super::{
+    BRASS, BUTTON_TEXT, GO, GO_EDGE, LobbyState, MUTED, NetMode, PANEL_BG, PAPER, ROW_BG, STEEL_EDGE, TextEditTarget,
+    button_hover_style, clean_name, local_slot_index, persist_profiles, sanitize_display_name, set_display,
+    spawn_paper_header,
+};
+use crate::gui::OptionsModalState;
+use crate::main_menu::MainMenu;
+
+/// The name of a player who never picked one.
+pub(crate) const DEFAULT_PLAYER_NAME: &str = "Commander";
+/// Over the menu (203) and the match room, under the Options window (236).
+const SETUP_Z: i32 = 206;
+/// The linked account is asked for this often, for this long after the page was opened.
+const ASK_EVERY: Duration = Duration::from_secs(5);
+const ASK_FOR: Duration = Duration::from_secs(600);
+const STATUS_LIMIT: u64 = 16 * 1024;
+
+fn is_default_name(name: &str) -> bool {
+    name.trim().is_empty() || name.trim().eq_ignore_ascii_case(DEFAULT_PLAYER_NAME)
+}
+
+impl LobbyState {
+    /// The name saved in `profiles.json` becomes the player's.
+    pub(super) fn use_saved_name(&mut self) {
+        if let Some(name) = self.profiles.player_name.clone() {
+            self.wear_name(&name);
+        }
+    }
+
+    pub(crate) fn has_default_name(&self) -> bool {
+        is_default_name(&self.player_name)
+    }
+
+    fn wants_profile_setup(&self) -> bool {
+        self.has_default_name() && !self.profiles.profile_setup_dismissed
+    }
+
+    /// Play as `name` from now on and remember it. `false`, and no change, without a letter.
+    pub(super) fn set_player_name(&mut self, name: &str) -> bool {
+        let name = clean_name(&sanitize_display_name(name));
+        if name.is_empty() {
+            return false;
+        }
+        self.wear_name(&name);
+        self.profiles.player_name = Some(name);
+        persist_profiles(self);
+        true
+    }
+
+    /// Put `name` on the player and on their seat. A guest's seat belongs to the host, who
+    /// hears the new name when the guest joins the next time.
+    fn wear_name(&mut self, name: &str) {
+        self.player_name = name.to_string();
+        if matches!(self.net, NetMode::Client { .. }) {
+            return;
+        }
+        let idx = local_slot_index(self);
+        let Some(slot) = self.lobby.slots.get_mut(idx) else { return };
+        let SlotController::Human { name: seat_name, .. } = &mut slot.controller else { return };
+        *seat_name = name.to_string();
+        if let NetMode::Host(host) = &self.net {
+            host.update_slot(idx, slot.faction_code.clone(), slot.team, slot.controller.clone());
+        }
+    }
+
+    fn dismiss_profile_setup(&mut self) {
+        self.profiles.profile_setup_dismissed = true;
+        persist_profiles(self);
+    }
+
+    fn typing_name(&self) -> bool {
+        self.text_edit == Some(TextEditTarget::Player)
+    }
+
+    fn type_name(&mut self) {
+        self.text_buffer = if self.has_default_name() { String::new() } else { self.player_name.clone() };
+        self.text_edit = Some(TextEditTarget::Player);
+        // The keys go to one field at a time.
+        self.editing_join_addr = false;
+        self.ranked.editing_server_addr = false;
+    }
+}
+
+/// What the community site says about this player's key.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub(crate) struct LinkStatus {
+    #[serde(default)]
+    pub steam_linked: bool,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub steam_name: Option<String>,
+    #[serde(default)]
+    pub coh2_imported_rank: Option<u8>,
+}
+
+impl LinkStatus {
+    /// The name the site has for the player, if somebody chose it.
+    fn name(&self) -> Option<&str> {
+        [&self.display_name, &self.steam_name].into_iter().flatten().map(|n| n.trim()).find(|n| !is_default_name(n))
+    }
+
+    fn line(&self) -> String {
+        let rank = self.coh2_imported_rank.map(|rank| format!("  |  CoH2 Rank {rank}")).unwrap_or_default();
+        format!("Steam linked{rank}")
+    }
+}
+
+/// Asks the community site about one key, off the frame loop.
+pub(crate) struct LinkWatch {
+    url: String,
+    next: Instant,
+    until: Instant,
+    answer: Option<Mutex<Receiver<Option<LinkStatus>>>>,
+}
+
+impl LinkWatch {
+    /// Ask for `how_long`; zero asks once.
+    fn new(origin: &str, pubkey_hex: &str, how_long: Duration) -> Self {
+        let now = Instant::now();
+        let url = format!("{origin}/api/identity/status?pubkey={pubkey_hex}");
+        Self { url, next: now, until: now + how_long, answer: None }
+    }
+
+    /// The newest answer, and whether there is more to come.
+    fn poll(&mut self, now: Instant) -> (Option<LinkStatus>, bool) {
+        if let Some(answer) = self.answer.as_mut().and_then(|a| a.get_mut().ok()) {
+            let status = match answer.try_recv() {
+                Err(TryRecvError::Empty) => return (None, true),
+                Ok(status) => status,
+                Err(TryRecvError::Disconnected) => None,
+            };
+            self.answer = None;
+            self.next = now + ASK_EVERY;
+            let more = now < self.until && !status.as_ref().is_some_and(|s| s.steam_linked);
+            return (status, more);
+        }
+        if now >= self.next {
+            let (tx, rx) = mpsc::channel();
+            let url = self.url.clone();
+            let ask = move || {
+                let text = crate::updater::fetch_text(&url, STATUS_LIMIT);
+                let _ = tx.send(text.ok().and_then(|t| serde_json::from_str(&t).ok()));
+            };
+            if std::thread::Builder::new().name("poz2-link-status".into()).spawn(ask).is_err() {
+                return (None, false);
+            }
+            self.answer = Some(Mutex::new(rx));
+        }
+        (None, true)
+    }
+}
+
+/// Where the community site is: `update.json`'s, else the one this build was made for.
+fn community_origin() -> Option<String> {
+    // Unit tests open no browser and ask no server.
+    if cfg!(test) {
+        return None;
+    }
+    crate::updater::find_live_update_json()
+        .and_then(|(_, cfg)| cfg.ok())
+        .and_then(|cfg| cfg.web_origin())
+        .or_else(|| poz2_version::baked_web_origin().map(str::to_string))
+}
+
+/// Ask the site for the link status for `how_long`.
+fn watch_link(online: &mut OnlineState, lobby: &LobbyState, origin: Option<&str>, how_long: Duration) {
+    if let Some((origin, key)) = origin.zip(lobby.pubkey_hex()) {
+        online.link_watch = Some(LinkWatch::new(origin, &key, how_long));
+    }
+}
+
+/// *Link Steam*, wherever it is pressed.
+pub(super) fn open_link_page(online: &mut OnlineState, lobby: &LobbyState) {
+    let origin = community_origin();
+    online.link_note = super::online::link_steam(lobby, origin.as_deref(), crate::bug_report::open_in_browser);
+    watch_link(online, lobby, origin.as_deref(), ASK_FOR);
+}
+
+/// The site answered.
+fn link_answer(online: &mut OnlineState, lobby: &mut LobbyState, status: LinkStatus) {
+    if status.steam_linked {
+        online.link_note.clear();
+        if online.auth_verified() {
+            super::online::ask_own_card(online, lobby);
+        }
+        if lobby.has_default_name()
+            && let Some(name) = status.name()
+        {
+            let typed_nothing = lobby.typing_name() && is_default_name(&lobby.text_buffer);
+            if lobby.set_player_name(name) && typed_nothing {
+                lobby.type_name();
+            }
+        }
+    }
+    online.link_status = Some(status);
+}
+
+/// The Steam link in a line, and whether it stands.
+fn link_line(online: &OnlineState, lobby: &LobbyState) -> (String, Color) {
+    if let Some(status) = online.link_status.as_ref().filter(|s| s.steam_linked) {
+        return (status.line(), GO_EDGE);
+    }
+    if !online.link_note.is_empty() {
+        return (online.link_note.clone(), PAPER);
+    }
+    if online.link_status.is_some() && !online.auth_verified() {
+        return ("Not verified  |  Steam not linked".into(), MUTED);
+    }
+    online.identity_line(lobby)
+}
+
+/// Where a name field stands.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProfileHost {
+    Setup,
+    Options,
+}
+
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProfileButton {
+    Name,
+    LinkSteam,
+    /// Save & Continue.
+    Save,
+    Later,
+}
+
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProfileText {
+    Name,
+    Link,
+    /// What is wrong with the name.
+    Note,
+}
+
+#[derive(Component)]
+pub(crate) struct ProfileSetupRoot;
+
+/// The popup of the first launch.
+#[derive(Resource, Default)]
+pub(crate) struct ProfileSetup {
+    pub open: bool,
+    note: &'static str,
+    /// The Options window was open last frame.
+    options_seen: bool,
+}
+
+pub(crate) fn spawn_profile_setup(mut commands: Commands) {
+    commands
+        .spawn((
+            ProfileSetupRoot,
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                display: Display::None,
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.02, 0.03, 0.04, 0.78)),
+            FocusPolicy::Block,
+            GlobalZIndex(SETUP_Z),
+        ))
+        .with_children(|root| {
+            root.spawn((
+                Node {
+                    width: Val::Px(640.0),
+                    max_width: Val::Percent(96.0),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(12.0),
+                    padding: UiRect::all(Val::Px(18.0)),
+                    border: UiRect::all(Val::Px(2.0)),
+                    ..default()
+                },
+                BackgroundColor(PANEL_BG),
+                BorderColor(BRASS),
+            ))
+            .with_children(|p| {
+                let full = Val::Percent(100.0);
+                let host = ProfileHost::Setup;
+                spawn_paper_header(p, "PROFILE SETUP");
+                text(p, "DISPLAY NAME", 16.0, BRASS, None, ());
+                text(p, "What other players see in lobbies, matches and on the ladder.", 13.0, PAPER, None, ());
+                button(p, (ProfileButton::Name, host), "", (ProfileText::Name, host), full, 46.0, 20.0, ROW_BG, BRASS);
+                text(p, "", 13.0, BRASS, None, (ProfileText::Note, host));
+                text(p, "STEAM (RECOMMENDED)", 16.0, BRASS, None, ());
+                text(
+                    p,
+                    "Imports your CoH2 rank, reserves your name and gets your profile back on another computer.",
+                    13.0,
+                    PAPER,
+                    None,
+                    (),
+                );
+                button(p, (ProfileButton::LinkSteam, host), "LINK STEAM ACCOUNT", (), full, 46.0, 18.0, ROW_BG, BRASS);
+                text(p, "", 13.0, MUTED, None, (ProfileText::Link, host));
+                p.spawn(Node { justify_content: JustifyContent::FlexEnd, ..row(10.0) }).with_children(|r| {
+                    button(r, (ProfileButton::Later, host), "LATER", (), Val::Px(140.0), 48.0, 16.0, ROW_BG, STEEL_EDGE);
+                    let save = "SAVE & CONTINUE";
+                    button(r, (ProfileButton::Save, host), save, (), Val::Px(260.0), 48.0, 18.0, GO, GO_EDGE);
+                });
+            });
+        });
+}
+
+/// The name and the Steam link in the head of the Options window.
+pub(crate) fn spawn_options_profile(head: &mut ChildBuilder<'_>) {
+    let host = ProfileHost::Options;
+    text(head, "Display Name", 14.0, PAPER, None, ());
+    let name = (ProfileText::Name, host);
+    button(head, (ProfileButton::Name, host), "", name, Val::Px(210.0), 28.0, 14.0, ROW_BG, BRASS);
+    button(head, (ProfileButton::LinkSteam, host), "Link Steam Account", (), Val::Px(160.0), 28.0, 13.0, ROW_BG, BRASS);
+    head.spawn(Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), ..default() })
+        .with_children(|rest| text(rest, "", 12.0, MUTED, None, (ProfileText::Link, host)));
+}
+
+/// Clicks, the first launch's question and what the community site answers. Typing goes
+/// through the lobby's own name fields ([`TextEditTarget`]).
+pub(crate) fn drive_profile_setup(
+    mut setup: ResMut<ProfileSetup>,
+    mut lobby: ResMut<LobbyState>,
+    mut online: ResMut<OnlineState>,
+    menu: Res<MainMenu>,
+    options: Option<Res<OptionsModalState>>,
+    clicks: Query<(&ProfileButton, &ProfileHost, &Interaction), Changed<Interaction>>,
+) {
+    let (lobby, online) = (&mut *lobby, &mut *online);
+    if menu.shown && lobby.open && !setup.open && lobby.wants_profile_setup() {
+        setup.open = true;
+        lobby.type_name();
+    }
+    let options_open = options.is_some_and(|o| o.open);
+    if options_open && !setup.options_seen && online.link_status.is_none() && online.link_watch.is_none() {
+        watch_link(online, lobby, community_origin().as_deref(), Duration::ZERO);
+    }
+    if !options_open && setup.options_seen && !setup.open && lobby.typing_name() {
+        // Closing the window keeps what was typed.
+        super::commit_text_edit(lobby);
+    }
+    setup.options_seen = options_open;
+    for (button, host, _) in clicks.iter().filter(|(.., i)| **i == Interaction::Pressed) {
+        match button {
+            // A match under way keeps the names it started with.
+            ProfileButton::Name if lobby.open && !lobby.typing_name() => lobby.type_name(),
+            ProfileButton::Name if *host == ProfileHost::Options && lobby.open => super::commit_text_edit(lobby),
+            ProfileButton::Name => {}
+            ProfileButton::LinkSteam => open_link_page(online, lobby),
+            ProfileButton::Save => {
+                if lobby.typing_name() && !lobby.text_buffer.trim().is_empty() {
+                    super::commit_text_edit(lobby);
+                }
+                if lobby.profiles.player_name.is_none() {
+                    setup.note = "Type a name first, or choose Later.";
+                    lobby.type_name();
+                    continue;
+                }
+                lobby.text_edit = None;
+                lobby.dismiss_profile_setup();
+                setup.open = false;
+            }
+            ProfileButton::Later => {
+                lobby.text_edit = None;
+                lobby.text_buffer.clear();
+                lobby.dismiss_profile_setup();
+                setup.open = false;
+            }
+        }
+    }
+    if !lobby.text_buffer.is_empty() {
+        setup.note = "";
+    }
+    if let Some(watch) = &mut online.link_watch {
+        let (answer, more) = watch.poll(Instant::now());
+        if !more {
+            online.link_watch = None;
+        }
+        if let Some(status) = answer {
+            link_answer(online, lobby, status);
+        }
+    }
+}
+
+/// What the popup and the head of the Options window show.
+#[allow(clippy::type_complexity)]
+pub(crate) fn sync_profile_ui(
+    setup: Res<ProfileSetup>,
+    lobby: Res<LobbyState>,
+    online: Res<OnlineState>,
+    mut roots: Query<&mut Node, With<ProfileSetupRoot>>,
+    mut buttons: Query<(&ProfileButton, &Interaction, &mut BackgroundColor, &mut BorderColor)>,
+    mut texts: Query<(&ProfileText, &mut Text, &mut TextColor)>,
+) {
+    for mut node in &mut roots {
+        set_display(&mut node, setup.open && lobby.open);
+    }
+    let typing = lobby.typing_name();
+    for (kind, interaction, mut bg, mut edge) in &mut buttons {
+        let (fill, border) = match kind {
+            ProfileButton::Save => (GO, GO_EDGE),
+            ProfileButton::Later => (ROW_BG, STEEL_EDGE),
+            ProfileButton::Name if typing => (ROW_BG, GO_EDGE),
+            ProfileButton::Name | ProfileButton::LinkSteam => (ROW_BG, BRASS),
+        };
+        let (fill, border) = button_hover_style(fill, border, *interaction);
+        bg.set_if_neq(BackgroundColor(fill));
+        edge.set_if_neq(BorderColor(border));
+    }
+    for (kind, mut label, mut color) in &mut texts {
+        let (line, want) = match kind {
+            ProfileText::Name if typing => (format!("{}_", lobby.text_buffer), BRASS),
+            ProfileText::Name => (lobby.player_name.clone(), BUTTON_TEXT),
+            ProfileText::Link => link_line(&online, &lobby),
+            ProfileText::Note => (setup.note.to_string(), BRASS),
+        };
+        set_text(&mut label, line);
+        set_color(&mut color, want);
+    }
+}
+
+#[cfg(test)]
+#[path = "profile_setup_tests.rs"]
+mod tests;

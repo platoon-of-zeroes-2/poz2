@@ -38,6 +38,11 @@ pub fn base_building_reinforce_radius(faction: crate::Faction, kind: crate::Buil
     }
 }
 
+/// How far the OKW Battlegroup HQ (`heavy_armor_support_mp`) reinforces once it does (m).
+/// Its own radius is 0; `reinforce_radius_modifier` adds 25 in the home sector, and anywhere
+/// in supply with a Battlegroup HQ upgrade.
+pub const BATTLEGROUP_HQ_REINFORCE_M: f32 = 25.0;
+
 /// Transports that reinforce, by `sbps` stem (live `spawner_ext/reinforce_radius` of the
 /// hull): Sd.Kfz. 250 15 m, OKW Opel Blitz 25 m, every other 20 m. Half-tracks that do
 /// not reinforce in retail are listed at 0 (M15A1, M21 mortar, 250/7 mortar, 251/17,
@@ -110,6 +115,71 @@ pub struct OfficerRetreatPoint {
 }
 
 impl SimWorld {
+    /// How far the finished base building `b` reinforces right now (m; 0: not at all).
+    ///
+    /// The OKW Battlegroup HQ does in its owner's base, and in the field, in supply, once it
+    /// has its Mechanized upgrade or its Retreat Point: a squad that falls back on the
+    /// forward headquarters fills its ranks there, whether the point is on or off
+    /// ([`crate::SimCommand::SetForwardRetreat`]).
+    pub fn building_reinforce_radius(&self, b: &crate::PlacedBuilding) -> f32 {
+        use crate::BuildingTech as T;
+        let Some(p) = self.players.get(b.owner as usize) else {
+            return 0.0;
+        };
+        if p.faction == crate::Faction::Okw && b.kind == crate::BuildingKind::Barracks {
+            let upgraded = self.has_building_tech(b.owner, T::OkwBattlegroupMechanized)
+                || self.has_building_tech(b.owner, T::OkwRetreatPoint);
+            let reinforces = self.point_in_player_base(b.owner, b.x, b.z)
+                || (upgraded && self.point_in_team_supply(b.team, b.x, b.z));
+            return if reinforces { BATTLEGROUP_HQ_REINFORCE_M } else { 0.0 };
+        }
+        base_building_reinforce_radius(p.faction, b.kind)
+    }
+
+    /// Whether `player_id` has a forward retreat point to switch on or off: the OKW Retreat
+    /// Point researched, or a Forward Assembly with its own.
+    pub fn has_forward_retreat(&self, player_id: PlayerId) -> bool {
+        self.has_building_tech(player_id, crate::BuildingTech::OkwRetreatPoint)
+            || self.field_defenses.iter().any(|d| {
+                d.owner == player_id
+                    && !d.destroyed
+                    && self.forward_assembly_has(
+                        d.id,
+                        crate::base::forward_assembly::ForwardAssemblyUpgrade::RetreatPoint,
+                    )
+            })
+    }
+
+    /// Whether `player_id`'s squads may retreat to the forward point
+    /// ([`Self::has_forward_retreat`]) at the moment.
+    pub fn forward_retreat_enabled(&self, player_id: PlayerId) -> bool {
+        self.has_forward_retreat(player_id) && !self.m66.forward_retreat_off.contains(&player_id)
+    }
+
+    pub(crate) fn set_forward_retreat(&mut self, player_id: PlayerId, enabled: bool) {
+        if enabled {
+            self.m66.forward_retreat_off.remove(&player_id);
+        } else if self.has_forward_retreat(player_id) {
+            self.m66.forward_retreat_off.insert(player_id);
+        }
+    }
+
+    /// `player_id`'s Battlegroup HQs that take retreating squads now.
+    pub fn okw_retreat_points(&self, player_id: PlayerId) -> Vec<(f32, f32)> {
+        if !self.has_building_tech(player_id, crate::BuildingTech::OkwRetreatPoint)
+            || self.m66.forward_retreat_off.contains(&player_id)
+        {
+            return Vec::new();
+        }
+        self.buildings
+            .iter()
+            .filter(|b| {
+                b.owner == player_id && b.kind == crate::BuildingKind::Barracks && b.is_complete()
+            })
+            .map(|b| (b.x, b.z))
+            .collect()
+    }
+
     /// Whether a friendly base building, transport or construction within its retail reach
     /// (plus `slack` m) reinforces a squad of `team` at `(x, z)`. `exclude` skips one squad
     /// (the reinforcing squad itself).
@@ -128,9 +198,7 @@ impl SimWorld {
             b.team == team
                 && b.is_complete()
                 && b.hp > 0.0
-                && self.players.get(b.owner as usize).is_some_and(|p| {
-                    reach(b.x, b.z, base_building_reinforce_radius(p.faction, b.kind))
-                })
+                && reach(b.x, b.z, self.building_reinforce_radius(b))
         });
         building
             || self.squads.values().any(|s| {

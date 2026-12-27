@@ -13,19 +13,46 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use poz2_sim::SimCommand;
 
+use crate::directory::DirectoryMsg;
 use crate::ping::PingMeter;
 use crate::protocol::{
     ClientMsg, FrameBuf, ModSet, NetMessage, ServerMsg, TickBundle, from_payload, pump, to_payload, write_frame,
 };
+use crate::session_proto::NetMsg;
+use crate::reject::{NO_ANSWER, NO_WELCOME, RejectKind};
 use crate::stats_check::stats_conflict;
 
+/// A host that has not answered the hello by now never will. A P2P tunnel may have to dial the
+/// other machine again first, which it gives up on sooner ([`crate::p2p`]).
+const WELCOME_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// What the reader thread and the game know about the line.
+#[derive(Debug, Default)]
+struct Line {
+    connected: AtomicBool,
+    /// The host has let this client in.
+    joined: AtomicBool,
+    /// The host's latest refusal, if nothing but its answers to pings came after it.
+    last_words: Mutex<Option<String>>,
+}
+
+impl Line {
+    fn last_words(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.last_words.lock().unwrap_or_else(|err| err.into_inner())
+    }
+}
+
 /// Connection to a [`crate::NetHost`].
+///
+/// The client never waits in silence. Whoever is not let in finds a [`ServerMsg::Error`] in
+/// [`Self::poll_messages`], in the host's words or, when the line just closed or nobody answered,
+/// in the client's own; [`Self::is_connected`] then turns false. It does not come back by itself.
 ///
 /// Dropping the client shuts the socket down and joins the reader thread.
 #[must_use]
 pub struct NetClient {
     stop: Arc<AtomicBool>,
-    connected: Arc<AtomicBool>,
+    line: Arc<Line>,
     writer: Arc<Mutex<TcpStream>>,
     incoming: Mutex<Receiver<ServerMsg>>,
     ping: Arc<PingMeter>,
@@ -97,51 +124,51 @@ impl NetClient {
         reader
             .set_read_timeout(Some(Duration::from_millis(100)))
             .context("read timeout")?;
-        let writer = Arc::new(Mutex::new(stream));
-        let (tx, rx) = mpsc::channel();
-        let stop = Arc::new(AtomicBool::new(false));
-        let connected = Arc::new(AtomicBool::new(true));
-        let thread_stop = Arc::clone(&stop);
-        let thread_connected = Arc::clone(&connected);
-        let ping = Arc::new(PingMeter::default());
-        let thread_ping = Arc::clone(&ping);
-        let setup = (mods.clone(), stats_hash.clone());
-        let io_thread = thread::Builder::new()
-            .name("poz2-net-read".to_string())
-            .spawn(move || read_loop(reader, thread_stop, thread_connected, thread_ping, setup, tx))
-            .context("spawn client reader")?;
-        let client = Self {
-            stop,
-            connected,
-            writer,
-            incoming: Mutex::new(rx),
-            ping,
-            io_thread: Some(io_thread),
-        };
-        client.send(ClientMsg::Hello {
+        let hello = ClientMsg::Hello {
             player_name: player_name.to_string(),
             rejoin_token,
             preferred_slot: None,
             client_version,
-            active_mods: mods.active_mods,
-            mod_set_hash: mods.mod_set_hash,
-            stats_hash,
-        })?;
-        Ok(client)
+            active_mods: mods.active_mods.clone(),
+            mod_set_hash: mods.mod_set_hash.clone(),
+            stats_hash: stats_hash.clone(),
+        };
+        // The reader thread pings, and the hello has to come first.
+        write_frame(&stream, &to_payload(&NetMessage::Client(hello))?).context("failed to send")?;
+        let writer = Arc::new(Mutex::new(stream));
+        let (tx, rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let line = Arc::new(Line { connected: AtomicBool::new(true), ..Line::default() });
+        let ping = Arc::new(PingMeter::default());
+        let reading = Reader {
+            stop: Arc::clone(&stop),
+            line: Arc::clone(&line),
+            writer: Arc::clone(&writer),
+            ping: Arc::clone(&ping),
+            setup: (mods, stats_hash),
+            tx,
+        };
+        let io_thread = thread::Builder::new()
+            .name("poz2-net-read".to_string())
+            .spawn(move || reading.run(reader))
+            .context("spawn client reader")?;
+        Ok(Self {
+            stop,
+            line,
+            writer,
+            incoming: Mutex::new(rx),
+            ping,
+            io_thread: Some(io_thread),
+        })
     }
 
-    /// Non-blocking drain of every [`ServerMsg`] received since the last call. Also keeps
-    /// [`Self::ping_ms`] measured.
+    /// Non-blocking drain of every [`ServerMsg`] received since the last call.
     ///
     /// Ticks come strictly in order and each one once: those that overtook the
     /// [`ServerMsg::RejoinCatchup`] follow it, and those its history already holds are dropped.
     #[must_use]
     pub fn poll_messages(&self) -> Vec<ServerMsg> {
-        if self.is_connected()
-            && let Some(seq) = self.ping.due(Instant::now())
-        {
-            let _ = self.send(ClientMsg::Ping { seq });
-        }
+        self.ping.polled(Instant::now());
         let rx = self.incoming.lock().unwrap_or_else(|err| err.into_inner());
         let mut out = Vec::new();
         while let Ok(msg) = rx.try_recv() {
@@ -151,16 +178,10 @@ impl NetClient {
     }
 
     pub fn send(&self, msg: ClientMsg) -> anyhow::Result<()> {
-        if !self.connected.load(Ordering::SeqCst) {
+        if !self.is_connected() {
             anyhow::bail!("not connected");
         }
-        let payload = to_payload(&NetMessage::Client(msg))?;
-        let mut sock = self.writer.lock().unwrap_or_else(|err| err.into_inner());
-        if let Err(err) = write_frame(&mut *sock, &payload) {
-            self.connected.store(false, Ordering::SeqCst);
-            return Err(err).context("failed to send");
-        }
-        Ok(())
+        send_on(&self.writer, msg).inspect_err(|_| self.line.connected.store(false, Ordering::SeqCst))
     }
 
     /// Send this player's orders. `seat` is the lobby seat the host assigned in
@@ -178,14 +199,32 @@ impl NetClient {
     }
 
     pub fn is_connected(&self) -> bool {
-        self.connected.load(Ordering::SeqCst)
+        self.line.connected.load(Ordering::SeqCst)
+    }
+
+    /// Whether the host has let this client in ([`ServerMsg::Welcome`] or
+    /// [`ServerMsg::RejoinCatchup`]). An open connection alone says nothing: a P2P tunnel takes
+    /// one before it has reached the host.
+    pub fn has_joined(&self) -> bool {
+        self.line.joined.load(Ordering::SeqCst)
+    }
+
+    /// Why the host closed the connection, and what kind of reason that is
+    /// ([`RejectKind::is_final`]: joining again would end the same way). `None` while connected,
+    /// and when the line just broke.
+    pub fn close_reason(&self) -> Option<(RejectKind, String)> {
+        if self.is_connected() {
+            return None;
+        }
+        let message = self.line.last_words().clone()?;
+        Some((RejectKind::of(&message), message))
     }
 }
 
 impl Drop for NetClient {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        self.connected.store(false, Ordering::SeqCst);
+        self.line.connected.store(false, Ordering::SeqCst);
         {
             let sock = self.writer.lock().unwrap_or_else(|err| err.into_inner());
             let _ = sock.shutdown(Shutdown::Both);
@@ -267,53 +306,94 @@ fn welcome_conflict((mods, stats_hash): &(ModSet, String), msg: &ServerMsg) -> O
     }
 }
 
-fn read_loop(
-    mut stream: TcpStream,
+fn send_on(writer: &Mutex<TcpStream>, msg: ClientMsg) -> anyhow::Result<()> {
+    let payload = to_payload(&NetMessage::Client(msg))?;
+    let mut sock = writer.lock().unwrap_or_else(|err| err.into_inner());
+    write_frame(&mut *sock, &payload).context("failed to send")
+}
+
+/// The background half of a [`NetClient`].
+struct Reader {
     stop: Arc<AtomicBool>,
-    connected: Arc<AtomicBool>,
+    line: Arc<Line>,
+    writer: Arc<Mutex<TcpStream>>,
     ping: Arc<PingMeter>,
+    /// This client's mods and stats hash.
     setup: (ModSet, String),
     tx: mpsc::Sender<ServerMsg>,
-) {
-    let mut dec = FrameBuf::new();
-    let mut gate = TickGate::default();
-    let mut ordered = Vec::new();
-    while !stop.load(Ordering::SeqCst) {
-        match pump(&mut stream, &mut dec) {
-            Ok(None) => break,
-            Ok(Some(frames)) => {
-                let mut stop_reading = false;
-                for frame in frames {
-                    match from_payload(&frame) {
-                        Ok(NetMessage::Server(ServerMsg::Pong { seq })) if ping.pong(seq, Instant::now()) => {}
-                        Ok(NetMessage::Server(msg)) => {
-                            if let Some(message) = welcome_conflict(&setup, &msg) {
-                                let _ = tx.send(ServerMsg::Error { message });
-                                let _ = stream.shutdown(Shutdown::Both);
-                                stop_reading = true;
-                                break;
-                            }
-                            gate.pass(msg, &mut ordered);
-                            if ordered.drain(..).any(|msg| tx.send(msg).is_err()) {
-                                stop_reading = true;
-                                break;
-                            }
-                        }
-                        Ok(NetMessage::Client(_) | NetMessage::Session(_) | NetMessage::Directory(_)) => {}
-                        Err(_) => {
-                            stop_reading = true;
-                            break;
-                        }
-                    }
-                }
-                if stop_reading {
-                    break;
+}
+
+impl Reader {
+    fn run(self, mut stream: TcpStream) {
+        let opened = Instant::now();
+        let mut dec = FrameBuf::new();
+        let mut gate = TickGate::default();
+        'read: while !self.stop.load(Ordering::SeqCst) {
+            if let Some(seq) = self.ping.due(Instant::now()) {
+                // A line that is really gone ends the read below.
+                let _ = send_on(&self.writer, ClientMsg::Ping { seq });
+            }
+            let answered = self.line.joined.load(Ordering::SeqCst) || self.line.last_words().is_some();
+            if !answered && opened.elapsed() >= WELCOME_TIMEOUT {
+                self.refused(NO_WELCOME.to_string());
+                break;
+            }
+            let Ok(Some(frames)) = pump(&mut stream, &mut dec) else {
+                break;
+            };
+            for frame in frames {
+                if !self.take(&frame, &mut gate) {
+                    break 'read;
                 }
             }
-            Err(_) => break,
         }
+        let silent = !self.line.joined.load(Ordering::SeqCst) && self.line.last_words().is_none();
+        if silent && !self.stop.load(Ordering::SeqCst) {
+            self.refused(NO_ANSWER.to_string());
+        }
+        self.line.connected.store(false, Ordering::SeqCst);
+        // The host waits for this before it lets go of the line.
+        let _ = stream.shutdown(Shutdown::Both);
     }
-    connected.store(false, Ordering::SeqCst);
+
+    /// Hand one frame on. `false` ends the connection.
+    fn take(&self, frame: &[u8], gate: &mut TickGate) -> bool {
+        let msg = match from_payload(frame) {
+            Ok(NetMessage::Server(ServerMsg::Pong { seq })) if self.ping.pong(seq, Instant::now()) => return true,
+            Ok(NetMessage::Server(msg)) => msg,
+            // Another kind of server answers in its own tongue. This is the wrong address.
+            Ok(NetMessage::Session(NetMsg::Error { message }) | NetMessage::Directory(DirectoryMsg::Error { message })) => {
+                self.refused(message);
+                return false;
+            }
+            Ok(NetMessage::Client(_) | NetMessage::Session(_) | NetMessage::Directory(_)) => return true,
+            Err(_) => {
+                self.refused(crate::reject::unreadable_host());
+                return false;
+            }
+        };
+        if let Some(message) = welcome_conflict(&self.setup, &msg) {
+            self.refused(message);
+            return false;
+        }
+        match &msg {
+            ServerMsg::Welcome { .. } | ServerMsg::RejoinCatchup { .. } => {
+                self.line.joined.store(true, Ordering::SeqCst);
+                *self.line.last_words() = None;
+            }
+            ServerMsg::Error { message } => *self.line.last_words() = Some(message.clone()),
+            _ => *self.line.last_words() = None,
+        }
+        let mut ordered = Vec::new();
+        gate.pass(msg, &mut ordered);
+        ordered.into_iter().all(|msg| self.tx.send(msg).is_ok())
+    }
+
+    /// Tell the game what ends this connection.
+    fn refused(&self, message: String) {
+        *self.line.last_words() = Some(message.clone());
+        let _ = self.tx.send(ServerMsg::Error { message });
+    }
 }
 
 #[cfg(test)]
@@ -334,6 +414,7 @@ mod tests {
             started: true,
             rules: poz2_sim::MatchRules::default(),
             host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(), stats_hash: String::new(),
+            start_picks: Vec::new(), map_sides_randomized: false, swap_map_sides: false, launch_countdown_ms: None,
         }
     }
 

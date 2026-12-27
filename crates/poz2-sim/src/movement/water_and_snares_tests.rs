@@ -6,7 +6,7 @@ use crate::base::usf_base::{on_usf_base_ring, USF_INNER_PILLBOXES};
 use crate::combat::suppression::{
     immune_to_suppression, received_suppression_state_mult, RETREAT_RECEIVED_SUPPRESSION_MULT,
 };
-use crate::combat::team_weapon_pack_up::at_gun_holds_for_pack_up;
+use crate::combat::team_weapon_pack_up::team_weapon_holds_for_pack_up;
 use crate::cover::cover_seats::{
     is_tiny_nudge, SEAT_HYSTERESIS_M, SEPARATION_DEADZONE_M, TINY_MOVE_FACING_M,
 };
@@ -339,7 +339,7 @@ fn m79_half_set_up_at_gun_still_lifts_its_trails() {
     let gun2 = deployed_gun(&mut w, -30.0, 10.0);
     let s = w.squads.get_mut(&gun2).unwrap();
     s.target_pos = Some((-30.0, 40.0));
-    assert!(at_gun_holds_for_pack_up(s));
+    assert!(team_weapon_holds_for_pack_up(s));
     assert!(s.packup_timer_secs > 0.0 && s.setup_progress == 0.0);
 }
 

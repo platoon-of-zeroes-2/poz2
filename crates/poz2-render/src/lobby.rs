@@ -13,6 +13,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Instant;
 
 use bevy::hierarchy::ChildBuilder;
 use bevy::input::keyboard::Key;
@@ -50,6 +51,9 @@ use crate::keybinds::KeybindOpenButton;
 mod commander_card;
 mod hidden_armies;
 mod loading_screen;
+pub(crate) mod profile_setup;
+mod seats;
+pub(crate) mod start_countdown;
 mod team_sides;
 pub(crate) mod team_panels;
 pub(crate) mod online;
@@ -738,6 +742,12 @@ pub struct UserProfileStore {
     /// it differs from `server.json`'s; it wins over `server.json` on the next start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_addr: Option<String>,
+    /// PT-39: the name other players see. `None` until the player picks one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player_name: Option<String>,
+    /// PT-39: the first launch's Profile Setup was answered.
+    #[serde(default)]
+    pub profile_setup_dismissed: bool,
 }
 
 impl Default for UserProfileStore {
@@ -752,6 +762,8 @@ impl Default for UserProfileStore {
             seat_ai_levels: BTreeMap::new(),
             coh2_dir: None,
             server_addr: None,
+            player_name: None,
+            profile_setup_dismissed: false,
         }
     }
 }
@@ -790,6 +802,7 @@ impl UserProfileStore {
     /// At least one profile, unique names, and an active name that exists.
     fn normalize(&mut self) {
         self.version = PROFILE_FILE_VERSION;
+        self.player_name = self.player_name.take().map(|n| clean_name(&n)).filter(|n| !n.is_empty());
         self.match_rules = self.match_rules.sanitized();
         self.cpu_ai_level = AiLevel::new(self.cpu_ai_level).get();
         for level in self.seat_ai_levels.values_mut() {
@@ -1040,6 +1053,11 @@ pub struct GameOptions {
     pub expanded_tooltips: bool,
     /// Where the unit roster stands.
     pub unit_bar_position: crate::qol::UnitBarPosition,
+    /// The line along the ground from a selected squad to the enemy it is firing at.
+    pub show_targeting_line: bool,
+    /// Ambient occlusion: soft contact shade under and between things. Drawn at the High
+    /// graphics quality only ([`crate::ambient_occlusion`]).
+    pub ssao_enabled: bool,
 }
 
 impl Default for GameOptions {
@@ -1054,7 +1072,7 @@ impl Default for GameOptions {
             key_scroll_speed: 1.0,
             xp_kickers: true,
             resource_warnings: true,
-            master_volume: 1.0,
+            master_volume: Self::VOLUME_DEFAULT,
             face_battlefield_camera: true,
             extended_camera_zoom: false,
             afk_ai_takeover_secs: 60,
@@ -1069,6 +1087,8 @@ impl Default for GameOptions {
             offline_tactical_pause: true,
             expanded_tooltips: true,
             unit_bar_position: crate::qol::UnitBarPosition::TopRight,
+            show_targeting_line: false,
+            ssao_enabled: true,
         }
     }
 }
@@ -1179,12 +1199,19 @@ pub enum OptionsRow {
     ExpandedTooltips,
     /// The unit roster at the top right or in a bar above the command deck.
     UnitBarPosition,
+    /// The line from a selected squad to its target (`Off` / `On`).
+    TargetingLine,
+    /// Ambient occlusion (`Off` / `On`), at the High graphics quality.
+    AmbientOcclusion,
 }
 
 impl OptionsRow {
     /// Every row in retail tab order (Gameplay, Graphics, Sound): the modal's left column
     /// top to bottom, then its right one.
-    pub const ALL: [OptionsRow; 29] = [
+    ///
+    /// The volume comes first of all: a game that is too loud is what a player opens this for.
+    pub const ALL: [OptionsRow; 31] = [
+        OptionsRow::MasterVolume,
         OptionsRow::MouseScrollSpeed,
         OptionsRow::KeyScrollSpeed,
         OptionsRow::CameraFacing,
@@ -1205,15 +1232,16 @@ impl OptionsRow {
         OptionsRow::OfflineTacticalPause,
         OptionsRow::ExpandedTooltips,
         OptionsRow::UnitBarPosition,
+        OptionsRow::TargetingLine,
         OptionsRow::ResourceWarnings,
         OptionsRow::XpKickers,
         OptionsRow::UniquePlayerColors,
         OptionsRow::DisplayMode,
         OptionsRow::GraphicsQuality,
+        OptionsRow::AmbientOcclusion,
         OptionsRow::FpsCap,
         OptionsRow::HudScale,
         OptionsRow::MinimapSize,
-        OptionsRow::MasterVolume,
     ];
 
     /// Retail English label (`RelicCoH2.English.ucs`).
@@ -1250,6 +1278,8 @@ impl OptionsRow {
             OptionsRow::OfflineTacticalPause => "Offline Tactical Pause",
             OptionsRow::ExpandedTooltips => "Unit Tooltips",
             OptionsRow::UnitBarPosition => "Unit Bar Position",
+            OptionsRow::TargetingLine => "Show Targeting Line",
+            OptionsRow::AmbientOcclusion => "Ambient Occlusion (SSAO)",
         }
     }
 
@@ -1270,6 +1300,8 @@ impl OptionsRow {
                 | OptionsRow::OfflineTacticalPause
                 | OptionsRow::ExpandedTooltips
                 | OptionsRow::UnitBarPosition
+                | OptionsRow::TargetingLine
+                | OptionsRow::AmbientOcclusion
         )
     }
 }
@@ -1279,6 +1311,9 @@ impl GameOptions {
     pub const SCROLL_SPEED_MAX: f32 = 2.0;
     pub const VOLUME_MIN: f32 = 0.0;
     pub const VOLUME_MAX: f32 = 1.0;
+    /// The master volume of a fresh install. Full volume was far too loud next to everything
+    /// else on a player's desk. A saved `options.json` always holds its own volume.
+    pub const VOLUME_DEFAULT: f32 = 0.38;
     /// The AFK AI Auto-Takeover choices, in seconds (`0` = Off), stepped by `<` and `>`:
     /// Off / 1 min / 2 min / 5 min. BUG-090 (JD: "Move minimum to 1 min") dropped `30 s`.
     pub const AFK_AI_TAKEOVER_STEPS: [u32; 4] = [0, 60, 120, 300];
@@ -1325,7 +1360,7 @@ impl GameOptions {
             Self::SCROLL_SPEED_MAX,
             1.0,
         );
-        self.master_volume = fix(self.master_volume, Self::VOLUME_MIN, Self::VOLUME_MAX, 1.0);
+        self.master_volume = fix(self.master_volume, Self::VOLUME_MIN, Self::VOLUME_MAX, Self::VOLUME_DEFAULT);
         self.afk_ai_takeover_secs = Self::snap_afk_secs(self.afk_ai_takeover_secs);
         self
     }
@@ -1394,6 +1429,8 @@ impl GameOptions {
             OptionsRow::UnitBarPosition => {
                 self.unit_bar_position = self.unit_bar_position.other();
             }
+            OptionsRow::TargetingLine => self.show_targeting_line = !self.show_targeting_line,
+            OptionsRow::AmbientOcclusion => self.ssao_enabled = !self.ssao_enabled,
             // A click on the AFK value cycles Off -> 1 min -> 2 min -> 5 min -> Off.
             OptionsRow::AfkAiTakeover => self.step_afk(1, true),
             // ...and on Display Mode cycles Windowed -> Borderless -> Fullscreen -> Windowed.
@@ -1521,6 +1558,12 @@ impl GameOptions {
                 if self.expanded_tooltips { "Expanded" } else { "Compact (Classic)" }.to_string()
             }
             OptionsRow::UnitBarPosition => self.unit_bar_position.label().to_string(),
+            OptionsRow::TargetingLine => on_off(self.show_targeting_line),
+            OptionsRow::AmbientOcclusion => match (self.ssao_enabled, self.graphics_quality) {
+                (true, GraphicsQuality::High) => "On".to_string(),
+                (true, _) => "High quality only".to_string(),
+                (false, _) => "Off".to_string(),
+            },
         }
     }
 }
@@ -2163,8 +2206,9 @@ fn replay_caution(replay: &SavedReplay, recovery: Option<&oc2rec::Recovery>, bui
         let of = lost.recorded_ticks.map(|t| format!(" of {}", clock(t))).unwrap_or_default();
         return Some(format!("the file is damaged; {}{of} can be watched", clock(replay.total_ticks)));
     }
-    (!replay.build.is_empty() && replay.build != build)
-        .then(|| format!("recorded by build {}, so it may play out differently", replay.build))
+    (!replay.build.is_empty() && !poz2_version::builds_match(&replay.build, build)).then(|| {
+        format!("recorded by build {}, so it may play out differently", poz2_version::display_wire(&replay.build))
+    })
 }
 
 /// Remove a replay file.
@@ -2270,8 +2314,8 @@ pub fn is_official_rotation_map(entry: &MapCatalogEntry) -> bool {
 /// Menu, map browser, slot list, and the live socket.
 #[derive(Resource)]
 pub struct LobbyState {
-    /// Open when the app was started with `--menu`. `[F10]` or a HUD button marked
-    /// [`LobbyMenuButton`] toggles it.
+    /// Open when the app was started with `--menu`, and whenever no match is on screen. Only
+    /// leaving the match (Quit Match, the scorecard's exit) opens it over one.
     pub open: bool,
     pub catalog: Vec<MapCatalogEntry>,
     /// `None` is every player count. Otherwise `2`, `4`, `6`, or `8`.
@@ -2340,6 +2384,8 @@ pub struct LobbyState {
     /// the pointer. While the picker is open and nothing is hovered, this is the focused
     /// slot. The player-card strip and the picker detail line both show it.
     pub loadout_detail: String,
+    /// The seat whose tile is under the pointer: the line belongs on its card.
+    loadout_detail_seat: Option<u8>,
     /// Seconds the brass-bullet loading overlay has been up. The overlay lasts [`LOADING_SECS`].
     pub loading_timer: f32,
     /// `(map title, 0..1 progress)` while a launch is presenting, including the finished frame.
@@ -2432,6 +2478,19 @@ pub struct LobbyState {
     /// Milestone 81: the setup last read from or written to [`Self::last_lobby_path`];
     /// the file is rewritten when the lobby stops matching it.
     pub last_lobby_saved: Option<SavedLobbySetup>,
+    /// The seat (`player_id`) of the player at this machine while it hosts: seats move, so
+    /// neither the first place nor the first player is theirs for certain.
+    host_seat: Option<u8>,
+    /// When the hosting player last pressed Start with other people in the lobby.
+    start_pressed_at: Option<Instant>,
+    /// The loadout the lobby was last told ([`seats::tell_loadout`]).
+    loadout_told: Option<seats::ToldLoadout>,
+    /// Why the last LAN or room-code join came to nothing, for whoever started it to show.
+    pub(crate) join_refusal: Option<String>,
+    /// The ticket of the online room this client joined through: what *Rejoin* dials again.
+    pub(crate) joined_room: Option<String>,
+    /// A saved room code *Rejoin* wants dialled: the tunnel is [`online`]'s business.
+    pub(crate) pending_room_rejoin: Option<SavedRejoinInfo>,
     /// The local seat's own army while an online match borrows the seat for another
     /// ([`session_room::field_army`]).
     army_before_online: Option<String>,
@@ -2526,6 +2585,8 @@ enum TextEditTarget {
     ProfileName,
     /// New name for the highlighted replay.
     ReplayName,
+    /// PT-39: the name other players see.
+    Player,
 }
 
 impl LobbyState {
@@ -2655,21 +2716,12 @@ impl LobbyState {
         })
     }
 
-    /// BUG-056: the rules a LAN host's match launches with on every peer: the lobby's
-    /// rules plus, under Team Pick, the starts the host's lobby claimed (as sim players),
-    /// so clients seat everyone exactly where the host does.
+    /// BUG-056: the rules a LAN host's match launches with on every peer. The starts claimed
+    /// under Team Pick are not in them yet: they are the [`NetHost`]'s, which puts them into
+    /// the rules of the very `MatchStarted` everybody launches with.
     pub fn lan_launch_rules(&self) -> poz2_sim::MatchRules {
         let mut rules = self.active_match_rules();
-        if rules.team_start_pick && rules.team_start_assignments.is_empty() {
-            let seat_ids: Vec<u8> = self
-                .lobby
-                .slots
-                .iter()
-                .filter(|s| s.controller != SlotController::Empty)
-                .map(|s| s.player_id)
-                .collect();
-            rules.team_start_assignments = team_start_assignments_for(&seat_ids, &self.team_start_picks);
-        }
+        rules.team_start_assignments.clear();
         rules
     }
 
@@ -2681,7 +2733,7 @@ impl LobbyState {
             .find(|entry| entry.scenario_path == initial_map)
             .map(|entry| entry.max_players as usize)
             .unwrap_or(2);
-        let player_name = "Commander".to_string();
+        let player_name = profile_setup::DEFAULT_PLAYER_NAME.to_string();
         let lobby = default_lobby(initial_map, &player_name, max_players);
         let status_text = match &saved_rejoin {
             Some(saved) => format!("Rejoin available for {}.", saved.map_path),
@@ -2732,6 +2784,7 @@ impl LobbyState {
             loadout_scroll_reset: false,
             loadout_focus: 0,
             loadout_detail: String::new(),
+            loadout_detail_seat: None,
             loading_timer: 0.0,
             loading_progress: None,
             loading_visible: false,
@@ -2762,6 +2815,7 @@ impl LobbyState {
             pending_server_session: None,
             tax_edit: None,
             start_spots: None,
+            start_pressed_at: None,
             team_start_picks: Vec::new(),
             loading_match: None,
             session_start_picks: None,
@@ -2772,6 +2826,11 @@ impl LobbyState {
             last_lobby_path: None,
             last_lobby_saved: None,
             army_before_online: None,
+            host_seat: None,
+            loadout_told: None,
+            join_refusal: None,
+            joined_room: None,
+            pending_room_rejoin: None,
             identity: None,
         };
         state.use_profile_file(default_profile_path());
@@ -2787,6 +2846,7 @@ impl LobbyState {
             .map(|p| UserProfileStore::load_from(&read_with_legacy_fallback(p, "profiles.json")))
             .unwrap_or_default();
         self.profile_path = path;
+        self.use_saved_name();
         self.loadout_faction = None;
         reconcile_loadout(self);
     }
@@ -2891,10 +2951,6 @@ impl LobbyState {
 
 /// [`LobbyState::stats_hash_pending`].
 const STATS_PENDING: &str = "Reading the unit stats of the mods you switched. Try again in a moment.";
-
-/// Marker for the in-match HUD `MENU` button. A press toggles [`LobbyState::open`].
-#[derive(Component)]
-pub struct LobbyMenuButton;
 
 #[derive(Component)]
 pub struct LobbyRoot;
@@ -3055,6 +3111,8 @@ pub enum LobbyTextRole {
     LoadoutTier(u8),
     /// Full name and retail effect for the hovered loadout chip or picker card.
     LoadoutDetail,
+    /// The same line on a seat's card, for the tile hovered there.
+    SeatLoadoutDetail(u8),
     /// `SELECT ARMY | <seat name>` over the faction picker.
     FactionPickerTitle,
     LoadingTitle,
@@ -3141,11 +3199,12 @@ pub struct LobbyBackdrop;
 #[derive(Component, Clone, Copy)]
 pub struct SeatCrest(pub u8);
 
-/// Commander portrait or intel-bulletin picture. `Chip` is a player-card slot (`0..6`).
+/// Commander portrait or intel-bulletin picture. `Chip` is tile `which` (`0..6`) of a
+/// seat's card.
 /// `Card` is a cell in the loadout picker grid.
 #[derive(Component, Clone, Copy)]
 pub enum LoadoutArt {
-    Chip(u8),
+    Chip { slot: u8, which: u8 },
     Card(u8),
 }
 
@@ -3223,7 +3282,6 @@ pub struct LobbyUi<'w, 's> {
         Without<LobbyRoot>,
     >,
     pub click_q: Query<'w, 's, (&'static LobbyButton, &'static Interaction), Changed<Interaction>>,
-    pub menu_q: Query<'w, 's, &'static Interaction, (Changed<Interaction>, With<LobbyMenuButton>)>,
     pub text_q: Query<
         'w,
         's,
@@ -3347,7 +3405,7 @@ pub struct LobbyPlateUi<'w, 's> {
         'w,
         's,
         (&'static Interaction, Option<&'static LobbyButton>),
-        (With<Button>, Without<LobbyMenuButton>),
+        With<Button>,
     >,
     pub mods: LobbyModsUi<'w, 's>,
     panes: LobbyPaneUi<'w, 's>,
@@ -3764,7 +3822,7 @@ pub fn show_loading_screen(state: &mut LobbyState, map_title: impl Into<String>)
     state.loading_visible = true;
 }
 
-/// `[F10]` toggles the menu. While it is open, clicks stay in the overlay and typed keys
+/// Drives the menu. While it is open, clicks stay in the overlay and typed keys
 /// edit the join address when that field is focused. Host and client sockets are polled
 /// until a launch is handed to the sim. The map minimap reloads when `selected_map_path`
 /// changes, faction crests and loadout pictures track [`crate::gui::UiIconBank`], and the
@@ -3793,23 +3851,6 @@ pub fn handle_lobby_ui_and_network(
             options.save();
         }
     }
-    if keys.just_pressed(KeyCode::F10) {
-        lobby.open = !lobby.open;
-        if !lobby.open {
-            close_lobby_sheets(&mut lobby);
-        }
-    }
-    if ui
-        .menu_q
-        .iter()
-        .any(|interaction| *interaction == Interaction::Pressed)
-    {
-        lobby.open = !lobby.open;
-        if !lobby.open {
-            close_lobby_sheets(&mut lobby);
-        }
-    }
-
     if lobby.open && keys.just_pressed(KeyCode::Escape) {
         dismiss_escape(&mut lobby);
     }
@@ -3902,7 +3943,7 @@ pub fn handle_lobby_ui_and_network(
         set_display(&mut loading, lobby.loading_visible);
     }
 
-    lobby.loadout_detail = current_loadout_detail(&lobby, &ui.plates);
+    (lobby.loadout_detail, lobby.loadout_detail_seat) = current_loadout_detail(&lobby, &ui.plates);
     // M83: with the lobby closed and no loading screen up, none of its 3600 nodes is on
     // screen; restyling every button and rewriting every label each frame of a match
     // cost 0.45 ms. They are brought up to date in the frame the lobby opens.
@@ -3929,8 +3970,7 @@ pub fn handle_lobby_ui_and_network(
         set_display(&mut node, shown);
     }
     for (chip, mut node) in &mut ui.chip_q {
-        let shown = is_local_human(&lobby, chip.0 as usize) && slot_active(&lobby, chip.0 as usize);
-        set_display(&mut node, shown);
+        set_display(&mut node, seats::shows_loadout(&lobby, chip.0 as usize));
     }
     for (badge, mut background) in &mut ui.badge_q {
         background.set_if_neq(BackgroundColor(badge_color(&lobby, badge.0)));
@@ -4284,6 +4324,18 @@ fn spawn_player_card(col: &mut ChildBuilder<'_>, slot: u8) {
                 BRASS,
             );
         });
+        // A person's seat has no general; it can change teams.
+        spawn_button(
+            card,
+            LobbyButton::Team(slot),
+            "Switch Team",
+            Some(LobbyTextRole::Team(slot)),
+            Val::Percent(100.0),
+            26.0,
+            12.0,
+            ROW_BG,
+            BRASS,
+        );
         // Milestone 45b: the CPU seat's zero-cheat skill, `-` / `Lvl N (tier)` / `+`.
         card.spawn(row_node(4.0)).with_children(|line| {
             spawn_button(
@@ -4341,7 +4393,7 @@ fn spawn_player_card(col: &mut ChildBuilder<'_>, slot: u8) {
                     spawn_loadout_tile(row, slot, which);
                 }
             });
-            spawn_loadout_detail(chips);
+            spawn_loadout_detail(chips, LobbyTextRole::SeatLoadoutDetail(slot));
         });
     });
 }
@@ -4378,7 +4430,7 @@ fn spawn_loadout_tile(parent: &mut ChildBuilder<'_>, slot: u8, which: u8) {
             FocusPolicy::Block,
         ))
         .with_children(|tile| {
-            spawn_framed_picture(tile, LoadoutArt::Chip(which), picture);
+            spawn_framed_picture(tile, LoadoutArt::Chip { slot, which }, picture);
             let mut band = Node {
                 height: Val::Px(CHIP_LABEL_H),
                 min_width: Val::Px(0.0),
@@ -4415,7 +4467,7 @@ fn spawn_loadout_tile(parent: &mut ChildBuilder<'_>, slot: u8, which: u8) {
 }
 
 /// Wrapped name and retail effect under the chips, and again inside the loadout picker.
-fn spawn_loadout_detail(parent: &mut ChildBuilder<'_>) {
+fn spawn_loadout_detail(parent: &mut ChildBuilder<'_>, role: LobbyTextRole) {
     parent
         .spawn((
             Node {
@@ -4432,7 +4484,7 @@ fn spawn_loadout_detail(parent: &mut ChildBuilder<'_>) {
                     ..default()
                 },
                 TextColor(BRASS),
-                LobbyTextRole::LoadoutDetail,
+                role,
                 Node {
                     width: Val::Percent(100.0),
                     ..default()
@@ -5351,7 +5403,7 @@ fn spawn_loadout_modal(root: &mut ChildBuilder<'_>) {
                         MUTED,
                     );
                 });
-                spawn_loadout_detail(modal);
+                spawn_loadout_detail(modal, LobbyTextRole::LoadoutDetail);
                 modal
                     .spawn(loadout_picker_body_node())
                     .with_children(|body| {
@@ -6399,6 +6451,7 @@ fn apply_button(state: &mut LobbyState, button: LobbyButton) {
     let keep_text_edit = match state.text_edit {
         Some(TextEditTarget::ProfileName) => matches!(button, LobbyButton::ProfileSaveAs),
         Some(TextEditTarget::ReplayName) => matches!(button, LobbyButton::ReplayRename),
+        Some(TextEditTarget::Player) => false,
         None => true,
     };
     if !keep_text_edit {
@@ -6484,7 +6537,7 @@ fn apply_button(state: &mut LobbyState, button: LobbyButton) {
                 select_draft_map(state);
             }
         }
-        LobbyButton::Team(slot) => edit_slot(state, slot as usize, SlotEdit::Team),
+        LobbyButton::Team(slot) => seats::switch_team(state, slot as usize),
         LobbyButton::SwapSides => team_sides::swap_sides(state),
         LobbyButton::Faction(slot) => open_faction_picker(state, slot),
         LobbyButton::FactionPick(index) => pick_faction(state, index),
@@ -6522,7 +6575,11 @@ fn apply_button(state: &mut LobbyState, button: LobbyButton) {
             }
         }
         LobbyButton::ModRow(row) => toggle_mod_row(state, row),
-        LobbyButton::LoadoutChip { which, .. } => open_loadout(state, which),
+        LobbyButton::LoadoutChip { slot, which } => {
+            if is_local_human(state, slot as usize) {
+                open_loadout(state, which);
+            }
+        }
         LobbyButton::EquippedSlot(which) => {
             state.loadout_focus = which;
             set_loadout_tab(state, if which < 3 { 0 } else { 1 });
@@ -6687,6 +6744,9 @@ fn commit_text_edit(state: &mut LobbyState) {
     let name = std::mem::take(&mut state.text_buffer);
     match target {
         TextEditTarget::ProfileName => save_profile_as(state, &name),
+        TextEditTarget::Player => {
+            state.set_player_name(&name);
+        }
         TextEditTarget::ReplayName => {
             let Some(entry) = selected_replay(state).cloned() else {
                 return;
@@ -6783,7 +6843,7 @@ fn dismiss_escape(lobby: &mut LobbyState) {
 fn archetype_list_hovered(
     hover_q: &Query<
         (&Interaction, Option<&LobbyButton>),
-        (With<Button>, Without<LobbyMenuButton>),
+        With<Button>,
     >,
 ) -> bool {
     hover_q.iter().any(|(interaction, button)| {
@@ -6822,7 +6882,7 @@ pub fn update_lobby_hover_hint(
 fn hovered_loadout_card(
     hover_q: &Query<
         (&Interaction, Option<&LobbyButton>),
-        (With<Button>, Without<LobbyMenuButton>),
+        With<Button>,
     >,
 ) -> Option<u8> {
     hover_q.iter().find_map(|(interaction, button)| {
@@ -7167,6 +7227,7 @@ fn poll_network(state: &mut LobbyState) {
     poll_host(state);
     poll_client(state);
     note_client_drop(state);
+    seats::tell_loadout(state);
 }
 
 fn poll_host(state: &mut LobbyState) {
@@ -7197,6 +7258,10 @@ fn poll_host(state: &mut LobbyState) {
                 state.status_text = format!("{sender}: {text}");
             }
             HostEvent::LobbyUpdated => refresh = true,
+            HostEvent::StartCancelled { message } => {
+                state.status_text = sentence(&message);
+                refresh = true;
+            }
             HostEvent::MatchStarted => started = true,
             HostEvent::CommandsQueued { .. } => {}
         }
@@ -7294,9 +7359,9 @@ fn poll_client(state: &mut LobbyState) {
                 state.status_text = format!("{name} is {word} (slot {player_id}).");
             }
             ServerMsg::Pong { .. } => {}
-            ServerMsg::Error { message } => {
-                state.status_text = format!("Network error: {message}");
-            }
+            // A refused order reads as a sentence; a refused join comes back with the closed
+            // connection (`note_client_drop`).
+            ServerMsg::Error { message } => state.status_text = sentence(&message),
         }
     }
 }
@@ -7311,20 +7376,36 @@ fn send_guest_loadout(state: &LobbyState, seat: u8) {
 }
 
 fn note_client_drop(state: &mut LobbyState) {
-    let connected = match &state.net {
-        NetMode::Client { client, .. } => Some(client.is_connected()),
-        _ => None,
-    };
-    if connected == Some(false)
-        && state.pending_launch.is_none()
-        && !state.lobby.started
-        && !state.status_text.starts_with("Connection lost")
-        && !state.status_text.starts_with("Join failed")
-        && !state.status_text.starts_with("Network error")
-        && !state.status_text.starts_with("Rejoin failed")
-    {
-        state.status_text = "Connection lost.".into();
+    let NetMode::Client { client, .. } = &state.net else { return };
+    if client.is_connected() || state.pending_launch.is_some() || state.lobby.started {
+        return;
     }
+    let (kind, why) = client.close_reason().map(|(kind, why)| (kind, sentence(&why))).unzip();
+    if client.has_joined() {
+        let line = why.map_or_else(|| "Connection lost.".to_string(), |why| format!("Connection lost: {why}"));
+        state.status_text = line;
+        return;
+    }
+    // Never let in: this lobby is still the player's own, so it is not somebody's guest.
+    let why = why.unwrap_or_else(|| "The host closed the connection without a word.".into());
+    state.net = NetMode::Offline;
+    if kind == Some(poz2_net::RejectKind::BadToken) && state.saved_rejoin.take().is_some()
+        && let Some(path) = rejoin_file_path()
+    {
+        // The match this seat was in is gone; offering it again would end the same way.
+        let _ = std::fs::remove_file(path);
+    }
+    state.status_text = format!("Could not join: {why}");
+    state.join_refusal = Some(why);
+}
+
+/// `text` with a capital and a full stop, as a line of its own.
+fn sentence(text: &str) -> String {
+    let text = text.trim();
+    let mut chars = text.chars();
+    let Some(first) = chars.next() else { return String::new() };
+    let end = if text.ends_with(['.', '!', '?']) { "" } else { "." };
+    format!("{}{}{end}", first.to_uppercase(), chars.as_str())
 }
 
 fn take_pending_ticks(state: &mut LobbyState) -> Vec<TickBundle> {
@@ -7348,6 +7429,13 @@ fn guest_ready(state: &LobbyState) -> Option<bool> {
 }
 
 fn launch_local_or_host(state: &mut LobbyState) {
+    // While the seconds to the match run, the button is everybody's way out of it.
+    if start_countdown::lan_countdown(state).is_some() {
+        if !start_countdown::is_double_click(state.start_pressed_at) {
+            start_countdown::cancel_lan_start(state);
+        }
+        return;
+    }
     // Milestone 65: a lockstep match between different builds desyncs; refuse to launch.
     if let Some(banner) = state.version_mismatch_banner() {
         state.status_text = format!("Cannot start: {banner}");
@@ -7357,6 +7445,12 @@ fn launch_local_or_host(state: &mut LobbyState) {
         state.status_text = format!("Cannot start: {why}");
         return;
     }
+    if matches!(state.net, NetMode::Host(_))
+        && let Some(why) = seats::line_up_problem(state)
+    {
+        state.status_text = format!("Cannot start: {why}.");
+        return;
+    }
     // A general picked in this very frame still reaches the guests before the start does.
     state.sync_seat_personas();
     // Retail CoH2 never shows a seed: an offline launch rolls a new one silently unless a
@@ -7364,6 +7458,10 @@ fn launch_local_or_host(state: &mut LobbyState) {
     // opened, so every client simulates the same match.
     if matches!(state.net, NetMode::Offline) && !state.fixed_seed {
         state.lobby.seed = fresh_match_seed();
+        // The side of the map is a coin toss too, unless a start was picked on the side shown.
+        if state.lobby.map_sides_randomized && !state.team_pick_active() {
+            state.lobby.swap_map_sides = poz2_net::map_sides_swapped(state.lobby.seed);
+        }
     }
     let seed = state.lobby.seed;
     let prepared = match &state.net {
@@ -7392,11 +7490,18 @@ fn launch_local_or_host(state: &mut LobbyState) {
             // BUG-056: the final rules (Team Pick starts included) ride `MatchStarted`, and
             // host and clients both launch with them.
             host.set_rules(state.lan_launch_rules());
-            if let Err(reason) = host.start_match() {
+            if let Err(reason) = host.begin_start() {
                 state.status_text = format!("Cannot start: {reason}");
                 return;
             }
             let mut lobby = host.lobby();
+            if !lobby.started {
+                // Other people are here and may call it off; `poll_host` launches at the end.
+                state.start_pressed_at = Some(Instant::now());
+                state.status_text = "The match is about to start. Any player can cancel.".into();
+                pull_host_lobby(state);
+                return;
+            }
             lobby.seed = seed;
             Some((
                 lobby,
@@ -7435,6 +7540,8 @@ fn host_match(state: &mut LobbyState) {
     state.lobby.stats_hash.clone_from(&state.stats_hash);
     state.sync_seat_ai_levels();
     state.sync_seat_personas();
+    state.host_seat = state.lobby.slots.get(local_slot_index(state)).map(|s| s.player_id);
+    state.loadout_told = None;
     match NetHost::bind(&state.host_bind_addr, state.lobby.clone()) {
         Ok(host) => {
             let addr = host
@@ -7461,6 +7568,9 @@ fn join_match(state: &mut LobbyState, rejoin_token: Option<String>) {
         state.status_text = why.into();
         return;
     }
+    state.join_refusal = None;
+    state.joined_room = None;
+    state.loadout_told = None;
     let addr = state.join_addr.clone();
     let name = state.player_name.clone();
     let token_preview = rejoin_token.clone();
@@ -7485,6 +7595,11 @@ fn join_match(state: &mut LobbyState, rejoin_token: Option<String>) {
     }
 }
 
+/// `text` leads to an online room (a full `POZ2-...` code or a short one), not to an address.
+pub(crate) fn is_room_code(text: &str) -> bool {
+    poz2_net::RoomCodeInput::parse(text).is_ok()
+}
+
 fn rejoin_last(state: &mut LobbyState) {
     let Some(saved) = state.saved_rejoin.clone() else {
         state.status_text = "No saved match to rejoin.".into();
@@ -7497,6 +7612,13 @@ fn rejoin_last(state: &mut LobbyState) {
     state.join_addr.clone_from(&saved.addr);
     state.player_name.clone_from(&saved.player_name);
     state.selected_map_path.clone_from(&saved.map_path);
+    if is_room_code(&saved.addr) {
+        // A room code is no address: the room is dialled first, then the lobby behind it.
+        state.join_refusal = None;
+        state.status_text = "Rejoining the room...".into();
+        state.pending_room_rejoin = Some(saved);
+        return;
+    }
     join_match(state, Some(saved.rejoin_token));
 }
 
@@ -7517,13 +7639,11 @@ fn select_map(state: &mut LobbyState, path: String, max_players: usize, display_
             let Some(host_slot) = host_slots.get(idx) else {
                 continue;
             };
-            let controller = match &host_slot.controller {
-                SlotController::Human {
-                    connected: true, ..
-                } => host_slot.controller.clone(),
-                _ => local.controller.clone(),
-            };
-            host.update_slot(idx, local.faction_code.clone(), local.team, controller);
+            // Whoever is in there keeps their seat and the army they picked.
+            if matches!(host_slot.controller, SlotController::Human { connected: true, .. }) {
+                continue;
+            }
+            host.update_slot(idx, local.faction_code.clone(), local.team, local.controller.clone());
         }
     }
     if matches!(state.net, NetMode::Host(_)) {
@@ -7535,7 +7655,6 @@ fn select_map(state: &mut LobbyState, path: String, max_players: usize, display_
 }
 
 enum SlotEdit {
-    Team,
     /// Set the seat to this army directly (the faction picker).
     Faction(Faction),
     Controller,
@@ -7564,7 +7683,6 @@ fn edit_slot(state: &mut LobbyState, idx: usize, edit: SlotEdit) {
     };
     let faction_edit = matches!(edit, SlotEdit::Faction(_));
     match edit {
-        SlotEdit::Team => slot.team = if slot.team == 0 { 1 } else { 0 },
         SlotEdit::Faction(faction) => slot.faction_code = faction.code().to_string(),
         SlotEdit::Controller => {
             slot.controller = cycle_controller(&slot.controller, &state.player_name, idx == 0);
@@ -8411,6 +8529,8 @@ impl LobbyState {
                     ai_level: poz2_net::default_ai_level(),
                     client_version: String::new(),
                     ai_persona: String::new(),
+                    commanders: Vec::new(),
+                    bulletins: Vec::new(),
                 });
                 slot.faction_code = team_sides::fit_side(&slot.faction_code, sides[usize::from(team)], team);
                 slot.team = team;
@@ -8634,10 +8754,7 @@ impl LobbyState {
         if let Some(session) = &self.session_start_picks {
             return session.side.min(1);
         }
-        self.lobby
-            .slots
-            .get(local_slot_index(self))
-            .map_or(0, |s| s.team.min(1))
+        self.lobby.slots.get(local_slot_index(self)).map_or(0, |s| s.team.min(1)) ^ u8::from(self.lobby.swap_map_sides)
     }
 
     /// Milestone 47d: the local team's Team Pick claims, `(player_id, start)`.
@@ -8645,17 +8762,12 @@ impl LobbyState {
         if let Some(session) = &self.session_start_picks {
             return session.picks.clone();
         }
-        let side = self.local_start_side();
-        self.team_start_picks
-            .iter()
-            .copied()
-            .filter(|(id, _)| {
-                self.lobby
-                    .slots
-                    .iter()
-                    .any(|s| s.player_id == *id && s.team.min(1) == side)
-            })
-            .collect()
+        // Online the lobby keeps everybody's claims; offline they are made here.
+        let picks =
+            if matches!(self.net, NetMode::Offline) { &self.team_start_picks } else { &self.lobby.start_picks };
+        let team = self.lobby.slots.get(local_slot_index(self)).map_or(0, |s| s.team);
+        let mate = |id: u8| self.lobby.slots.iter().any(|s| s.player_id == id && s.team == team);
+        picks.iter().copied().filter(|(id, _)| mate(*id)).collect()
     }
 
     /// Milestone 47d: whether the Team Pick picker is in use.
@@ -8681,9 +8793,9 @@ impl LobbyState {
     }
 
     /// Milestone 47d: claim start `spot` of the local team's side, or give it back when it
-    /// is the local player's already. A session asks the server (`NetMsg::ClaimStartSpot`
-    /// for the start it holds means "free it"); offline the claim is made here, and a
-    /// teammate who held that start takes the local player's old one (a swap).
+    /// is the local player's already. A teammate's start stays theirs. A session asks the server
+    /// (`NetMsg::ClaimStartSpot` for the start it holds means "free it"), a LAN or room-code
+    /// lobby its host; offline the claim is made here.
     pub fn claim_start_spot(&mut self, spot: usize) {
         if !self.team_pick_active() {
             self.status_text = "Set Start Positions to Team Pick to choose a start.".into();
@@ -8695,36 +8807,26 @@ impl LobbyState {
         let Some(me) = self.start_pick_id() else {
             return;
         };
-        let giving_back = self.start_pin(spot) == StartPin::Mine;
+        let pin = self.start_pin(spot);
+        let giving_back = pin == StartPin::Mine;
+        if let (StartPin::Taken, Some(holder)) = (pin, self.start_spot_holder(spot)) {
+            self.status_text = format!("Start {} is {}'s. Pick an open one.", spot + 1, self.start_picker_name(holder));
+            return;
+        }
         if self.session_start_picks.is_some() {
             self.pending_start_claim = Some(spot);
             let what = if giving_back { "Giving back" } else { "Claiming" };
             self.status_text = format!("{what} Start {}.", spot + 1);
             return;
         }
+        if !matches!(self.net, NetMode::Offline) {
+            seats::claim_online_start(self, me, spot, giving_back);
+            return;
+        }
         if giving_back {
             self.team_start_picks.retain(|(id, _)| *id != me);
             self.status_text = format!("Start {} is open again.", spot + 1);
             return;
-        }
-        let mine = self.team_start_picks.iter().find(|(id, _)| *id == me).map(|(_, k)| *k);
-        let side = self.local_start_side();
-        let holder = self.team_start_picks.iter().position(|(id, k)| {
-            *k == spot
-                && *id != me
-                && self
-                    .lobby
-                    .slots
-                    .iter()
-                    .any(|s| s.player_id == *id && s.team.min(1) == side)
-        });
-        if let Some(i) = holder {
-            match mine {
-                Some(old) => self.team_start_picks[i].1 = old,
-                None => {
-                    self.team_start_picks.remove(i);
-                }
-            }
         }
         self.team_start_picks.retain(|(id, _)| *id != me);
         self.team_start_picks.push((me, spot));
@@ -9679,7 +9781,11 @@ fn arm_launch(
     rejoined: bool,
     player_override: Option<u8>,
 ) {
-    let local_player_id = player_override.unwrap_or_else(|| first_human(&lobby));
+    // The seat this machine plays, wherever it moved to; the first player's in a lobby that
+    // does not know it.
+    let own = state.lobby.slots.get(local_slot_index(state)).map(|s| s.player_id);
+    let own = own.filter(|id| lobby.slots.iter().any(|s| s.player_id == *id && matches!(s.controller, SlotController::Human { .. })));
+    let local_player_id = player_override.or(own).unwrap_or_else(|| first_human(&lobby));
     let map_path = lobby.map_path.clone();
     state.selected_map_path.clone_from(&map_path);
     state.lobby = lobby.clone();
@@ -9758,7 +9864,7 @@ fn assigned_id(state: &LobbyState) -> Option<u8> {
 
 fn persist_rejoin(state: &mut LobbyState, token: &str, map_path: &str) -> Result<(), String> {
     let info = SavedRejoinInfo {
-        addr: state.join_addr.clone(),
+        addr: state.joined_room.clone().unwrap_or_else(|| state.join_addr.clone()),
         player_name: state.player_name.clone(),
         rejoin_token: token.to_string(),
         map_path: map_path.to_string(),
@@ -9817,6 +9923,10 @@ fn default_lobby(map_path: &str, player_name: &str, max_players: usize) -> Match
         active_mods: Vec::new(),
         mod_set_hash: String::new(),
         stats_hash: String::new(),
+        start_picks: Vec::new(),
+        map_sides_randomized: true,
+        swap_map_sides: false,
+        launch_countdown_ms: None,
     };
     resize_slots(&mut lobby, max_players, player_name);
     lobby
@@ -9839,6 +9949,8 @@ fn resize_slots(lobby: &mut MatchLobbyConfig, max_players: usize, player_name: &
             ai_level: poz2_net::default_ai_level(),
             client_version: String::new(),
             ai_persona: String::new(),
+            commanders: Vec::new(),
+            bulletins: Vec::new(),
         });
     }
 }
@@ -10532,11 +10644,7 @@ fn button_style(
                 entry.is_some(),
             )
         }
-        LobbyButton::Team(slot) => {
-            let team = state.lobby.slots.get(slot as usize).map(|seat| seat.team);
-            let bg = hidden_armies::shown_team_side(state, team.unwrap_or(0)).color();
-            (bg, STEEL_EDGE, true)
-        }
+        LobbyButton::Team(slot) => (ROW_BG, BRASS, seats::may_switch_team(state, slot as usize)),
         LobbyButton::Faction(slot) => {
             let code = state
                 .lobby
@@ -10589,8 +10697,9 @@ fn button_style(
             )
         }
         LobbyButton::LoadoutChip { slot, which } => {
-            let shown = is_local_human(state, slot as usize) && slot_active(state, slot as usize);
-            let equipped = chip_filled(state, which);
+            let shown = seats::shows_loadout(state, slot as usize);
+            let own = is_local_human(state, slot as usize);
+            let equipped = if own { chip_filled(state, which) } else { seats::mate_tile_filled(state, slot, which) };
             (
                 if equipped { ROW_ON } else { FIELD_BG },
                 if equipped { GOLD } else { BRASS_DIM },
@@ -10668,9 +10777,14 @@ fn button_style(
             Color::srgba(0.0, 0.0, 0.0, 0.0),
             state.archetype_menu_slot.is_some(),
         ),
+        LobbyButton::Start if start_countdown::lan_countdown(state).is_some() => {
+            (start_countdown::CANCEL_BG, GO_EDGE, true)
+        }
         LobbyButton::Start => {
-            if state.build_check().is_mismatch() {
-                // Milestone 65: red while a player runs another build (Start refuses).
+            let no_match = || matches!(state.net, NetMode::Host(_)) && seats::line_up_problem(state).is_some();
+            if state.build_check().is_mismatch() || no_match() {
+                // Milestone 65: red while a player runs another build, or the armies do not
+                // make a match (Start refuses).
                 (CRIMSON_BAR, VERSION_RED_EDGE, true)
             } else {
                 // Lit while a press is wanted: a guest's goes dark once they are ready.
@@ -10782,10 +10896,7 @@ fn role_text(
             }
         }
         LobbyTextRole::MapTitle => (selected_title(state), INK),
-        LobbyTextRole::Team(slot) => {
-            let team = state.lobby.slots.get(slot as usize).map(|seat| seat.team);
-            (format!("TEAM {}", team.unwrap_or(0) + 1), PAPER)
-        }
+        LobbyTextRole::Team(slot) => (seats::switch_label(state, slot as usize), PAPER),
         LobbyTextRole::Faction(slot) if hidden_armies::army_hidden(state, slot as usize) => {
             (hidden_armies::HIDDEN_LABEL.to_string(), MUTED)
         }
@@ -10825,6 +10936,9 @@ fn role_text(
                 ),
                 None => ("EMPTY".to_string(), OFFLINE),
             }
+        }
+        LobbyTextRole::Start if start_countdown::lan_countdown(state).is_some() => {
+            (start_countdown::CANCEL_LABEL.to_string(), BUTTON_TEXT)
         }
         LobbyTextRole::Start => (
             match (&state.net, guest_ready(state)) {
@@ -10868,9 +10982,14 @@ fn role_text(
             (format!("Players      {}", draft_players_label(state)), INK)
         }
         LobbyTextRole::MapInfoClimate => (format!("Climate      {}", draft_climate(state)), INK),
-        LobbyTextRole::LoadoutChipText { which, .. } => chip_text(state, which),
+        LobbyTextRole::LoadoutChipText { slot, which } if is_local_human(state, slot as usize) => chip_text(state, which),
+        LobbyTextRole::LoadoutChipText { slot, which } => seats::mate_tile_text(state, slot, which),
         LobbyTextRole::EquippedSlotText(which) => equipped_slot_text(state, which),
         LobbyTextRole::LoadoutDetail => (state.loadout_detail.clone(), BRASS),
+        LobbyTextRole::SeatLoadoutDetail(slot) => {
+            let here = state.loadout_detail_seat.map_or_else(|| is_local_human(state, slot as usize), |seat| seat == slot);
+            (if here { state.loadout_detail.clone() } else { String::new() }, BRASS)
+        }
         LobbyTextRole::LoadoutCount => (loadout_count_line(state), MUTED),
         LobbyTextRole::LoadoutPage => (String::new(), MUTED),
         LobbyTextRole::LoadoutHint => (LOADOUT_HINT.to_string(), BRASS),
@@ -11128,8 +11247,10 @@ fn status_banner(state: &LobbyState) -> String {
         )
     });
     let status = state.hover_hint.unwrap_or(state.status_text.as_str());
+    let line_up = seats::line_up_problem(state).filter(|_| matches!(state.net, NetMode::Host(_) | NetMode::Client { .. }));
+    let line_up = line_up.map(|why| format!("CANNOT START: {why}.\n")).unwrap_or_default();
     let stats = state.non_standard_stats_note().map(|note| note + "\n").unwrap_or_default();
-    format!("{link}\n{}{}{stats}{status}", armed.unwrap_or_default(), crate::mod_manager::lobby_note(&state.lobby))
+    format!("{link}\n{line_up}{}{}{stats}{status}", armed.unwrap_or_default(), crate::mod_manager::lobby_note(&state.lobby))
 }
 
 /// Fold Latin-1 umlauts and accents so Bevy's built-in font does not draw a missing-glyph box.
@@ -11283,6 +11404,11 @@ fn local_slot_index(state: &LobbyState) -> usize {
             .iter()
             .position(|slot| slot.player_id == *id)
             .unwrap_or(0),
+        NetMode::Host(_)
+            if let Some(at) = state.host_seat.and_then(|id| state.lobby.slots.iter().position(|s| s.player_id == id)) =>
+        {
+            at
+        }
         _ => state
             .lobby
             .slots
@@ -12039,10 +12165,13 @@ fn seat_uses_ai_crest(state: &LobbyState, slot: u8) -> bool {
 
 fn loadout_art_symbol(state: &LobbyState, art: LoadoutArt) -> Option<&'static str> {
     match art {
-        LoadoutArt::Chip(which) if which < 3 => {
+        LoadoutArt::Chip { slot, which } if !is_local_human(state, slot as usize) => {
+            seats::mate_tile_icon(state, slot, which)
+        }
+        LoadoutArt::Chip { which, .. } if which < 3 => {
             slot_retail_commander(state, which as usize).map(commander_portrait_symbol)
         }
-        LoadoutArt::Chip(which) => {
+        LoadoutArt::Chip { which, .. } => {
             let slot = (which - 3) as usize;
             state
                 .local_bulletins
@@ -12695,7 +12824,7 @@ fn card_detail(state: &LobbyState, index: u8) -> Option<String> {
 
 /// Hovered chip, equipped slot, or picker card. With the picker open and nothing under
 /// the pointer, the focused slot.
-fn current_loadout_detail(state: &LobbyState, plates: &LobbyPlateUi) -> String {
+fn current_loadout_detail(state: &LobbyState, plates: &LobbyPlateUi) -> (String, Option<u8>) {
     for (interaction, button) in &plates.hover_q {
         if !matches!(*interaction, Interaction::Hovered | Interaction::Pressed) {
             continue;
@@ -12704,18 +12833,22 @@ fn current_loadout_detail(state: &LobbyState, plates: &LobbyPlateUi) -> String {
             continue;
         };
         if let Some(text) = detail_for_button(state, button) {
-            return text;
+            let seat = if let LobbyButton::LoadoutChip { slot, .. } = button { Some(slot) } else { None };
+            return (text, seat);
         }
     }
     if state.loadout_open {
-        slot_detail(state, state.loadout_focus)
+        (slot_detail(state, state.loadout_focus), None)
     } else {
-        String::new()
+        (String::new(), None)
     }
 }
 
 fn detail_for_button(state: &LobbyState, button: LobbyButton) -> Option<String> {
     match button {
+        LobbyButton::LoadoutChip { slot, which } if !is_local_human(state, slot as usize) => {
+            seats::mate_tile_detail(state, slot, which)
+        }
         LobbyButton::LoadoutChip { which, .. } | LobbyButton::EquippedSlot(which) => {
             Some(slot_detail(state, which))
         }
@@ -12920,8 +13053,6 @@ mod tests {
         let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
         edit_slot(&mut state, 1, SlotEdit::Faction(Faction::UsForces));
         assert_eq!(state.lobby.slots[1].faction_code, "aef");
-        edit_slot(&mut state, 1, SlotEdit::Team);
-        assert_eq!(state.lobby.slots[1].team, 0);
         edit_slot(&mut state, 0, SlotEdit::Controller);
         assert!(matches!(
             state.lobby.slots[0].controller,
@@ -13596,7 +13727,7 @@ mod tests {
         // No legacy binding: the legacy slot keeps the army's base commander.
         assert_eq!(state.local_commanders, defaults);
         assert_eq!(
-            loadout_art_symbol(&state, LoadoutArt::Chip(0)),
+            loadout_art_symbol(&state, LoadoutArt::Chip { slot: 0, which: 0 }),
             Some(row.portrait_icon)
         );
         // The detail names all five abilities with their CP.
@@ -13734,7 +13865,7 @@ mod tests {
             (chip_label(&roster_text(a.name)), GOLD)
         );
         assert_eq!(
-            loadout_art_symbol(&state, LoadoutArt::Chip(3)),
+            loadout_art_symbol(&state, LoadoutArt::Chip { slot: 0, which: 3 }),
             Some(a.icon)
         );
         let detail = slot_detail(&state, 3);
@@ -15350,7 +15481,7 @@ mod tests {
         assert_eq!(replay_caution(&other, None, "1.0+a"), None);
         other.build = "1.0+a".into();
         assert_eq!(replay_caution(&other, None, "1.0+a"), None);
-        assert!(replay_caution(&other, None, "1.1+b").unwrap().contains("1.0+a"));
+        assert!(replay_caution(&other, None, "1.1+b").unwrap().contains("v1.0 (a)"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -16029,7 +16160,8 @@ mod m25_options_tests {
         assert_eq!(o.key_scroll_speed, 1.0);
         assert!(o.xp_kickers);
         assert!(o.resource_warnings);
-        assert_eq!(o.master_volume, 1.0);
+        assert_eq!(o.master_volume, 0.38);
+        assert!(!o.show_targeting_line, "the targeting line is asked for, never there by itself");
     }
 
     #[test]
@@ -16051,6 +16183,8 @@ mod m25_options_tests {
             afk_ai_takeover_secs: 120,
             distinct_tactical_pings: true,
             auto_vault: true,
+            show_targeting_line: true,
+            ssao_enabled: !GameOptions::default().ssao_enabled,
             display_mode: DisplayMode::BorderlessFullscreen,
             attack_stance: AttackStance::StandGround,
             class_attack_stances: BTreeMap::from([
@@ -16072,6 +16206,14 @@ mod m25_options_tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "{ not json").unwrap();
         assert_eq!(GameOptions::load_from(&path), GameOptions::default());
+        // The volume a player saved stays theirs, whatever a fresh install starts with; a file
+        // from before the newer options takes those as they come.
+        for volume in [1.0, 0.0, 0.7] {
+            std::fs::write(&path, format!(r#"{{"master_volume": {volume}}}"#)).unwrap();
+            let old = GameOptions::load_from(&path);
+            assert!((old.master_volume - volume).abs() < 1e-6, "{volume} became {}", old.master_volume);
+            assert_eq!(GameOptions { master_volume: GameOptions::VOLUME_DEFAULT, ..old }, GameOptions::default());
+        }
         // An older file without newer keys keeps the defaults for them.
         std::fs::write(&path, r#"{"unique_player_colors": true, "hud_scale": 9.0}"#).unwrap();
         let partial = GameOptions::load_from(&path);
@@ -16271,7 +16413,7 @@ mod m39_lane_b1_options_tests {
         }
         // With v0.88's Minimap Size, Graphics Quality and FPS Cap, and a default stance for
         // each of the six unit classes.
-        assert_eq!(OptionsRow::ALL.len(), 29);
+        assert_eq!(OptionsRow::ALL.len(), 31);
         assert_eq!(OptionsRow::ExtendedCameraZoom.label(), "Extended Camera Zoom");
         assert_eq!(OptionsRow::AfkAiTakeover.label(), "AFK AI Auto-Takeover");
         assert_eq!(OptionsRow::DistinctTacticalPings.label(), "Distinct Tactical Pings");
@@ -16613,9 +16755,13 @@ mod m41_lobby_tests {
     #[test]
     fn m54_server_json_prefills_the_address_and_quick_connect_joins_it() {
         use crate::startup::ServerAddrSource;
-        // No server.json, no --server: the built-in default stays.
+        // No server.json, no --server: the server this build came with.
         let mut state = LobbyState::new(Vec::new(), "x.sgb", true);
-        assert_eq!(state.prefill_server_addr(None, None), None);
+        assert_eq!(state.prefill_server_addr(None, None), Some(ServerAddrSource::Build));
+        assert_eq!(Some(state.ranked.server_addr.as_str()), poz2_net::default_server_addr());
+        // A build that came with none keeps the local default.
+        let mut state = LobbyState::new(Vec::new(), "x.sgb", true);
+        assert_eq!(state.prefill_server_addr_from(None, None, None), None);
         assert_eq!(state.ranked.server_addr, DEFAULT_SERVER_ADDR);
         // server.json fills the field, and the main menu's button names it.
         let mut state = LobbyState::new(Vec::new(), "x.sgb", true);
@@ -16954,6 +17100,8 @@ mod m47d_lobby_tests {
                 ai_level: poz2_net::default_ai_level(),
                 client_version: String::new(),
                 ai_persona: String::new(),
+                commanders: Vec::new(),
+                bulletins: Vec::new(),
             })
             .collect();
         state.start_spots = Some(StartSpotLayout {
@@ -17122,7 +17270,7 @@ mod m47d_lobby_tests {
     }
 
     #[test]
-    fn team_pick_markers_show_only_the_own_side_and_claims_swap_with_teammates() {
+    fn team_pick_markers_show_only_the_own_side_and_a_teammates_start_is_not_taken() {
         let mut state = two_v_two();
         // Not Team Pick: no markers, and a click explains why.
         assert!(!state.m41_button_shown(M41LobbyButton::StartSpot(0)));
@@ -17147,25 +17295,26 @@ mod m47d_lobby_tests {
         assert_eq!(state.team_start_picks, vec![(1, 1)]);
         assert_eq!(state.m41_text(M41LobbyText::StartSpot(1)), "Start 2 (You) - click to give it back");
         assert!(state.m41_button_on(M41LobbyButton::StartSpot(1)));
-        // The CPU teammate holds Start 1; the local player taking it swaps them.
+        // The CPU teammate holds Start 1: it cannot be taken from it.
         state.team_start_picks.push((2, 0));
         assert_eq!(state.m41_text(M41LobbyText::StartSpot(0)), "Start 1 (CPU)");
         state.claim_start_spot(0);
         let mut picks = state.team_start_picks.clone();
         picks.sort_unstable();
-        assert_eq!(picks, vec![(1, 0), (2, 1)]);
+        assert_eq!(picks, vec![(1, 1), (2, 0)]);
+        assert_eq!(state.status_text, "Start 1 is CPU's. Pick an open one.");
         // Enemy claims never show on the local team's markers.
         state.team_start_picks.push((3, 1));
         assert!(state.own_team_start_picks().iter().all(|(id, _)| *id <= 2));
         // A start the side does not have is refused.
         state.claim_start_spot(3);
-        assert!(state.team_start_picks.contains(&(1, 0)));
+        assert!(state.team_start_picks.contains(&(1, 1)));
 
         // The launch maps lobby seats onto sim players.
         let seat_ids = [1u8, 2, 3, 4];
         let mut assigned = team_start_assignments_for(&seat_ids, &state.team_start_picks);
         assigned.sort_unstable();
-        assert_eq!(assigned, vec![(0, 0), (1, 1), (2, 1)]);
+        assert_eq!(assigned, vec![(0, 1), (1, 0), (2, 1)]);
         assert!(team_start_assignments_for(&[], &state.team_start_picks).is_empty());
     }
 
@@ -17343,6 +17492,7 @@ mod m51_net_lobby_tests {
             hash_interval: 8,
             rules: poz2_sim::MatchRules::default(),
             automatch_countdown_ms: None,
+            launch_countdown_ms: None,
             is_automatch: false,
         }
     }
@@ -17420,6 +17570,12 @@ mod m51_net_lobby_tests {
         assert_eq!(state.take_server_session_request().unwrap().data_dir, self_host_data_dir());
     }
 
+    /// For a match that starts with the press; `start_countdown` has the tests of the wait.
+    fn no_countdown(host: &LobbyState) {
+        let NetMode::Host(net) = &host.net else { panic!("{}", host.status_text) };
+        net.set_start_countdown_ms(0);
+    }
+
     fn poll_until(state: &mut LobbyState, what: &str, done: impl Fn(&LobbyState) -> bool) {
         let start = Instant::now();
         while !done(state) {
@@ -17456,6 +17612,8 @@ mod m51_net_lobby_tests {
             ai_level: poz2_net::default_ai_level(),
             client_version: String::new(),
             ai_persona: String::new(),
+            commanders: Vec::new(),
+            bulletins: Vec::new(),
         };
         let mut host_state = LobbyState::new(Vec::new(), "data/scenarios/mp/2p_x/x.sgb", true);
         host_state.host_bind_addr = "127.0.0.1:0".into();
@@ -17481,6 +17639,7 @@ mod m51_net_lobby_tests {
         poll_until(&mut host_state, "the guest's ready flag", |s| s.lobby.slots[1].ready);
         assert_eq!(role_text(&host_state, &[], LobbyTextRole::Presence(1)).0, "READY");
 
+        no_countdown(&host_state);
         launch_local_or_host(&mut host_state);
         assert!(host_state.pending_launch.is_some(), "{}", host_state.status_text);
         poll_until(&mut guest, "the match", |s| s.pending_launch.is_some());
@@ -17515,12 +17674,14 @@ mod m51_net_lobby_tests {
             host_state.lobby.slots.push(LobbySlot {
                 player_id: id,
                 team: id % 2,
-                faction_code: "aef".into(),
+                faction_code: if id % 2 == 0 { "aef" } else { "west_german" }.into(),
                 controller: SlotController::Empty,
                 ready: false,
                 ai_level: poz2_net::default_ai_level(),
                 client_version: String::new(),
                 ai_persona: String::new(),
+                commanders: Vec::new(),
+                bulletins: Vec::new(),
             });
         }
         host_match(&mut host_state);
@@ -17644,6 +17805,7 @@ mod m51_net_lobby_tests {
         poll_network(&mut host);
         poll_until(&mut guest, "no general", |s| s.lobby.slots[1].ai_persona.is_empty());
         host.seat_archetypes.insert(host.lobby.slots[1].player_id, general.id.into());
+        no_countdown(&host);
         launch_local_or_host(&mut host);
         assert!(host.pending_launch.is_some(), "{}", host.status_text);
         poll_until(&mut guest, "the match", |s| s.pending_launch.is_some());
@@ -17661,7 +17823,9 @@ mod m51_net_lobby_tests {
         let official = poz2_sim::stats_hash::OFFICIAL_VANILLA_STATS_HASH;
         let (mut host, addr) = hosted(official);
         let mut guest = joining(&addr, EDITED_STATS);
-        poll_until(&mut guest, "the refusal", |s| s.status_text.contains("stats mismatch"));
+        poll_until(&mut guest, "the refusal", |s| s.status_text.contains("Stats mismatch"));
+        assert!(guest.status_text.starts_with("Could not join: "), "{}", guest.status_text);
+        assert!(matches!(guest.net, NetMode::Offline), "nobody waits for a host that said no");
         for part in [&official[..8], "deadbeef", "AttribArchive.sga", "CoH2 patch"] {
             assert!(guest.status_text.contains(part), "{}", guest.status_text);
         }
@@ -17780,6 +17944,8 @@ mod m51_net_lobby_tests {
             ai_level: poz2_net::default_ai_level(),
             client_version: String::new(),
             ai_persona: String::new(),
+            commanders: Vec::new(),
+            bulletins: Vec::new(),
         });
         let human = host_state.lobby.slots[0].player_id;
         let cpu = host_state.lobby.slots[1].player_id;
@@ -17834,13 +18000,14 @@ mod m51_net_lobby_tests {
             s.lobby.rules.victory_mode == poz2_sim::VictoryMode::Annihilation
         });
 
-        // Team Pick starts the host's lobby claimed ride the match start as sim players.
-        host_state.team_start_picks = vec![(human, 1)];
-        let launch = host_state.lan_launch_rules();
-        assert_eq!(launch.team_start_assignments, vec![(0, 1)]);
+        // Team Pick starts claimed in the lobby ride the match start as sim players.
+        host_state.claim_start_spot(1);
+        assert_eq!(host_state.lobby.start_picks, vec![(human, 1)], "{}", host_state.status_text);
+        no_countdown(&host_state);
         launch_local_or_host(&mut host_state);
         let req = host_state.pending_launch.as_ref().expect("host launch");
-        assert_eq!(req.lobby.rules, launch);
+        let launch = req.lobby.rules.clone();
+        assert!(launch.team_start_assignments.contains(&(0, 1)), "{:?}", launch.team_start_assignments);
         poll_until(&mut client_state, "match start", |s| s.pending_launch.is_some());
         let client_req = client_state.pending_launch.as_ref().unwrap();
         assert_eq!(client_req.lobby.rules, launch);
@@ -18102,6 +18269,7 @@ mod bug144_lobby_layout_tests {
                     .map(|l| format!("Lvl {l} ({})", ai_level_tier(l)))
                     .collect(),
                 LobbyTextRole::ModsButton => vec!["Mods".into(), "Mods (99)".into()],
+                LobbyTextRole::Team(_) => vec!["Switch to Team 2".into(), "Move to Team 2".into()],
                 LobbyTextRole::CameraStart => {
                     vec!["Camera: Face Battlefield".into(), "Camera: Fixed North".into()]
                 }

@@ -7,9 +7,9 @@
 //!   nobody is watching a terminal.
 //! - `server.json` beside the executable: pre-fills the dedicated-server address and can
 //!   open the main menu on a double-click.
-//! - Clipboard paste and a native folder picker for the "Locate Company of Heroes 2"
-//!   screen, without extra crates (PowerShell on Windows, `zenity` / `kdialog` /
-//!   `wl-paste` / `xclip` on Linux).
+//! - The system clipboard (`arboard`: Win32, X11 and Wayland, no helper program), and a
+//!   native folder picker for the "Locate Company of Heroes 2" screen (PowerShell on
+//!   Windows, `zenity` / `kdialog` on Linux).
 
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -351,48 +351,53 @@ fn first_output(candidates: &[(&str, &[&str])]) -> Option<String> {
     None
 }
 
-/// The clipboard's text (first line), if any tool can read it.
-pub fn read_clipboard() -> Option<String> {
-    let text = if cfg!(windows) {
-        first_output(&[("powershell", &["-NoProfile", "-NonInteractive", "-Command", "Get-Clipboard -Raw"])])
-    } else {
-        first_output(&[
-            ("wl-paste", &["--no-newline"]),
-            ("xclip", &["-o", "-selection", "clipboard"]),
-            ("xsel", &["--clipboard", "--output"]),
-        ])
-    }?;
+/// Do `job` with the system clipboard. `None` without one: a headless machine, or a display
+/// server that refuses.
+///
+/// On Linux whoever copied keeps serving the text to those who paste it, so the clipboard stays
+/// open until the game ends.
+fn with_clipboard<T>(job: impl FnOnce(&mut arboard::Clipboard) -> Result<T, arboard::Error>) -> Option<T> {
+    static CLIPBOARD: Mutex<Option<arboard::Clipboard>> = Mutex::new(None);
+    let mut held = CLIPBOARD.lock().unwrap_or_else(|poison| poison.into_inner());
+    if held.is_none() {
+        match arboard::Clipboard::new() {
+            Ok(clipboard) => *held = Some(clipboard),
+            Err(err) => {
+                log_line(&format!("clipboard: not available: {err}"));
+                return None;
+            }
+        }
+    }
+    match job(held.as_mut()?) {
+        Ok(done) => Some(done),
+        // Nothing was copied yet, or it is a picture: no fault of the clipboard.
+        Err(arboard::Error::ContentNotAvailable) => None,
+        Err(err) => {
+            log_line(&format!("clipboard: {err}"));
+            // The display server may have restarted: connect again next time.
+            *held = None;
+            None
+        }
+    }
+}
+
+/// The first line with anything on it.
+fn first_line(text: &str) -> Option<String> {
     text.lines().map(str::trim).find(|l| !l.is_empty()).map(str::to_string)
 }
 
-/// Put `text` on the clipboard. `false` when no clipboard tool is available.
-pub fn write_clipboard(text: &str) -> bool {
-    use std::io::Write;
-    let candidates: &[(&str, &[&str])] = if cfg!(windows) {
-        &[("clip", &[])]
-    } else {
-        &[
-            ("wl-copy", &[]),
-            ("xclip", &["-selection", "clipboard"]),
-            ("xsel", &["--clipboard", "--input"]),
-        ]
-    };
-    for (program, args) in candidates {
-        let Ok(mut child) = hidden_command(program)
-            .args(*args)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-        else {
-            continue;
-        };
-        let wrote = child.stdin.take().is_some_and(|mut stdin| stdin.write_all(text.as_bytes()).is_ok());
-        if wrote && child.wait().is_ok_and(|status| status.success()) {
-            return true;
-        }
+/// The clipboard's text (first line), if there is any. Unit tests leave the clipboard of whoever
+/// runs them alone.
+pub fn read_clipboard() -> Option<String> {
+    if cfg!(test) {
+        return None;
     }
-    false
+    first_line(&with_clipboard(|c| c.get_text())?)
+}
+
+/// Put `text` on the clipboard. `false` when there is none to put it on.
+pub fn write_clipboard(text: &str) -> bool {
+    !cfg!(test) && with_clipboard(|c| c.set_text(text)).is_some()
 }
 
 /// Ask the OS for a folder (blocks until the dialog closes). `None` when cancelled or
@@ -450,6 +455,17 @@ pub fn relaunch_with_coh2_dir(dir: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PT-39: opening the clipboard on a machine without a display is an answer, not a crash. (It
+    /// is only looked at: its text belongs to whoever runs the tests.)
+    #[test]
+    fn a_missing_clipboard_is_no_crash_and_a_paste_is_its_first_line() {
+        let opened = with_clipboard(|_| Ok(()));
+        assert_eq!(opened.is_some(), with_clipboard(|_| Ok(())).is_some());
+        assert_eq!(with_clipboard(|_| Err::<(), _>(arboard::Error::ContentNotAvailable)), None);
+        assert_eq!(first_line("\r\n  K7M-2QX \r\nsee you"), Some("K7M-2QX".to_string()));
+        assert_eq!(first_line(" \n"), None);
+    }
 
     #[test]
     fn server_json_parses_and_normalises_its_address() {

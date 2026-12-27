@@ -20,6 +20,8 @@
 //!   name ([`IdentityStore`]): nobody else can queue under it.
 //! - **Parties.** Friends find each other with a party code and queue as one ([`PartyBook`]).
 //!   Whoever disconnects leaves the party and takes it out of the queue.
+//! - **Room codes.** A P2P host gets a six-character code for its room's ticket
+//!   ([`crate::room_registry`]). No game goes through here.
 //! - **Ladder.** When an automatch session reports its result, the [`LadderStore`] in the
 //!   data folder moves every player's Elo and Rank 1-20 for that army and queue, saves
 //!   atomically and sends [`DirectoryMsg::LadderUpdate`] to the players still connected. The
@@ -53,10 +55,11 @@ use crate::ladder::{
     LADDER_FACTIONS, LadderChange, LadderKey, LadderStore, MatchHistory, MatchPlayer, MatchRecord, RatedPlayer,
     faction_is_allied,
 };
-use crate::outbox::{CLOSE_GRACE, Outbox};
+use crate::outbox::{CLOSE_GRACE, Outbox, turn_away};
 use crate::protocol::{
     FrameBuf, MAX_STRANGER_FRAME_BYTES, NetMessage, from_payload, pump, to_payload, write_frame,
 };
+use crate::room_registry::RoomRegistry;
 use crate::server::{GameServer, SessionWatch};
 use crate::session::{AUTOMATCH_COUNTDOWN_MS, AutomatchPlan, ReservedSeat, ServerEvent, SessionConfig};
 use crate::session_proto::{SeatStatus, SessionPhase};
@@ -163,6 +166,7 @@ struct LiveAutomatch {
 struct State {
     queue: AutomatchQueue,
     parties: PartyBook,
+    rooms: RoomRegistry,
     ladder: LadderStore,
     history: MatchHistory,
     identities: IdentityStore,
@@ -333,6 +337,7 @@ impl MatchmakerServer {
             state: Mutex::new(State {
                 queue: AutomatchQueue::new(cfg.automatch.clone(), seed),
                 parties: PartyBook::new(crate::session::entropy()),
+                rooms: RoomRegistry::new(crate::session::entropy()),
                 ladder,
                 history,
                 identities,
@@ -464,13 +469,15 @@ fn attach(shared: &Arc<Shared>, stream: TcpStream, country: Option<String>) -> a
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
     let reader = stream.try_clone()?;
     reader.set_read_timeout(Some(Duration::from_millis(100)))?;
+    if shared.lock().conns.len() >= MAX_CONNS {
+        turn_away(&stream, &NetMessage::Directory(DirectoryMsg::Error { message: crate::reject::HOST_BUSY.into() }));
+        return Err(anyhow!("{MAX_CONNS} connections are open already"));
+    }
     let outbox = Outbox::new(stream);
     let writer = outbox.clone();
     let conn = {
+        // Only this thread adds connections, so there is still room.
         let mut state = shared.lock();
-        if state.conns.len() >= MAX_CONNS {
-            return Err(anyhow!("{MAX_CONNS} connections are open already"));
-        }
         state.next_conn += 1;
         let conn = state.next_conn;
         state.conns.insert(conn, Visitor { outbox, country, nonce: None, attempts: 0, pubkey: None });
@@ -522,6 +529,7 @@ fn read_loop(shared: Arc<Shared>, conn: u64, mut reader: TcpStream) {
     let mut state = shared.lock();
     state.leave_party(conn);
     state.queue.cancel(conn);
+    state.rooms.forget(conn);
     if let Some(c) = state.conns.remove(&conn) {
         // The reason for closing, if any, is still on its way.
         c.outbox.finish(CLOSE_GRACE);
@@ -629,6 +637,20 @@ fn handle(cfg: &MatchmakerConfig, state: &mut State, conn: u64, msg: DirectoryMs
         DirectoryMsg::MatchHistory { name, mode, limit } => {
             let rows = state.history.recent(name.as_deref(), mode, limit.min(MAX_HISTORY_ROWS) as usize);
             state.send(conn, DirectoryMsg::MatchHistoryRows { name, mode, rows });
+        }
+        DirectoryMsg::RegisterRoomCode { ticket } => {
+            let answer = match state.rooms.register(conn, &ticket, now) {
+                Ok(code) => DirectoryMsg::RoomCodeRegistered { code },
+                Err(message) => DirectoryMsg::Error { message },
+            };
+            state.send(conn, answer);
+        }
+        DirectoryMsg::ResolveRoomCode { code } => {
+            let answer = match state.rooms.resolve(conn, &code, now) {
+                Ok((code, ticket)) => DirectoryMsg::RoomCodeResolved { code, ticket },
+                Err(message) => DirectoryMsg::Error { message },
+            };
+            state.send(conn, answer);
         }
         DirectoryMsg::Ping { seq } => state.send(conn, DirectoryMsg::Pong { seq }),
         _ => state.send(
@@ -825,6 +847,7 @@ fn tick(cfg: &MatchmakerConfig, state: &mut State, now: u64) {
     if now.saturating_sub(state.last_status_ms) >= 1_000 {
         state.last_status_ms = now;
         state.refresh_identities();
+        state.rooms.expire(now);
         state.let_down.retain(|_, until| now < *until);
         for conn in state.queue.conns() {
             state.tell_queue_status(conn, now);

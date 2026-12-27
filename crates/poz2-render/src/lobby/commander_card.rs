@@ -30,6 +30,10 @@ pub(super) fn spawn_lobby_commander_card(commands: &mut Commands) {
 /// The commander a lobby control shows, with the card's line under the name.
 pub(super) fn commander_of_button(state: &LobbyState, button: LobbyButton) -> Option<(&'static RetailCommander, String)> {
     let (row, what) = match button {
+        LobbyButton::LoadoutChip { slot, which } if which < 3 && !is_local_human(state, usize::from(slot)) => {
+            let row = seats::mate_commander(state, slot, which)?;
+            (row, format!("{}'s commander", player_name_text(state, slot).0))
+        }
         LobbyButton::LoadoutChip { which, .. } | LobbyButton::EquippedSlot(which) if which < 3 => {
             let row = slot_retail_commander(state, usize::from(which))?;
             (row, format!("Slot {} of your loadout. Click to change it", which + 1))

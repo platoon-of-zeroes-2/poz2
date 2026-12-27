@@ -39,9 +39,12 @@ impl SimWorld {
 
     /// A walk-on call-in still outside the playable rect. It takes no orders until in.
     pub fn is_entering_battlefield(&self, squad: &Squad) -> bool {
-        self.m21.walk_ons.contains_key(&squad.id)
-            || squad.x.abs() > self.playable_width * 0.5
-            || squad.z.abs() > self.playable_height * 0.5
+        // PT-05: a squad in a house has arrived. It stands at the middle of the house, which
+        // may lie past the border, and would refuse the order that lets it out.
+        squad.garrisoned_in.is_none()
+            && (self.m21.walk_ons.contains_key(&squad.id)
+                || squad.x.abs() > self.playable_width * 0.5
+                || squad.z.abs() > self.playable_height * 0.5)
     }
 
     /// Put a just-routed walk-on squad outside the playable edge nearest its entry point,

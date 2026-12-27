@@ -206,6 +206,15 @@ pub struct NavProgress {
     /// round to, and the least angle (rad) it was off it so far.
     #[serde(default)]
     pub swing: Option<((f32, f32), f32)>,
+    /// PT-22: the way round (sign) a tracked hull turns on the spot, held while its way lies
+    /// almost dead astern ([`crate::vehicles::vehicle_facing::held_pivot`]); 0 while it does
+    /// not pivot.
+    #[serde(default)]
+    pub pivot_sign: f32,
+    /// PT-22: the goal it turns on the spot for, and how far (rad) it has turned for it
+    /// without driving on.
+    #[serde(default)]
+    pub spun: Option<((f32, f32), f32)>,
     /// The ground the last move order named ([`route_under_way`]).
     #[serde(default)]
     pub move_goal: Option<(f32, f32)>,

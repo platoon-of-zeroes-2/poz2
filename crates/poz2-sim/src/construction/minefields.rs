@@ -56,7 +56,126 @@ pub fn smine_square_center(x: f32, z: f32, yaw: f32, i: u8) -> (f32, f32) {
     (x + ax * along, z + az * along)
 }
 
+/// Half a segment: the field reaches this far to each side of its middle line (m).
+pub const SMINE_HALF_WIDTH_M: f32 = SMINE_SQUARE_SPACING_M * 0.5;
+/// How far each mine of a segment lies from its middle, along the field and across it (m):
+/// two rows of two, so the whole strip is a grid with a mine every 3.5 m.
+const SMINE_GRID_M: f32 = SMINE_SQUARE_SPACING_M * 0.25;
+
+/// Where mine `mine` (`0..`[`SMINE_MINES_PER_SQUARE`]) of square `square` lies.
+pub fn smine_position(x: f32, z: f32, yaw: f32, square: u8, mine: u8) -> (f32, f32) {
+    let (ax, az) = defense_axis(yaw);
+    let (cx, cz) = smine_square_center(x, z, yaw, square);
+    let along = if mine.is_multiple_of(2) { -SMINE_GRID_M } else { SMINE_GRID_M };
+    let across = if mine % 4 < 2 { -SMINE_GRID_M } else { SMINE_GRID_M };
+    (cx + ax * along - az * across, cz + az * along + ax * across)
+}
+
+/// One segment of an S-mine field.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MinefieldSquare {
+    pub x: f32,
+    pub z: f32,
+    /// The engineers have laid it.
+    pub laid: bool,
+    /// It is laid and its mines are armed.
+    pub armed: bool,
+    /// The mines still in the ground (for a segment not laid yet: where they will go).
+    pub mines: Vec<(f32, f32)>,
+}
+
+/// The patch of an S-mine field on the ground: what the renderer draws its warning signs and,
+/// for the owner's side, its mines and the ghost of the unlaid part from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MinefieldLayout {
+    pub defense_id: u32,
+    pub owner: PlayerId,
+    pub team: TeamId,
+    /// Heading of the order; the segments run along [`defense_axis`] of it.
+    pub yaw: f32,
+    pub squares: Vec<MinefieldSquare>,
+    /// Corners of the laid and planned ground, in order round it.
+    pub perimeter: [(f32, f32); 4],
+    /// Warning signs (retail `border_entity mine_field_border_mp`) round the ground laid so
+    /// far, `(x, z, yaw)`, each looking outward. Empty before the first segment is laid.
+    pub signs: Vec<(f32, f32, f32)>,
+    /// Every segment is laid.
+    pub complete: bool,
+}
+
+/// Corners of the ground segments `0..squares` cover.
+fn smine_corners(d: &FieldDefense, squares: u8) -> [(f32, f32); 4] {
+    let (ax, az) = defense_axis(d.yaw);
+    let h = SMINE_HALF_WIDTH_M;
+    let end = f32::from(squares.max(1) - 1) * SMINE_SQUARE_SPACING_M + h;
+    [(-h, -h), (end, -h), (end, h), (-h, h)]
+        .map(|(a, c)| (d.x + ax * a - az * c, d.z + az * a + ax * c))
+}
+
 impl SimWorld {
+    /// The S-mine field `defense_id` as it lies on the ground. `None` for anything else.
+    pub fn minefield_layout(&self, defense_id: u32) -> Option<MinefieldLayout> {
+        let d = self
+            .field_defenses
+            .iter()
+            .find(|d| d.id == defense_id && !d.destroyed && d.kind == FieldDefenseKind::SMineField)?;
+        let laid = d.square_mines.len() as u8;
+        let total = d.squares_target.max(laid).max(1);
+        let squares = (0..total)
+            .map(|i| {
+                let (x, z) = smine_square_center(d.x, d.z, d.yaw, i);
+                let cleared = d.square_mines.get(i as usize) == Some(&0);
+                MinefieldSquare {
+                    x,
+                    z,
+                    laid: i < laid,
+                    armed: self.mine_armed(d.id, i),
+                    mines: (0..SMINE_MINES_PER_SQUARE)
+                        .filter(|&m| !cleared && !self.m22.smine_spent.contains(&(d.id, i, m)))
+                        .map(|m| smine_position(d.x, d.z, d.yaw, i, m))
+                        .collect(),
+                }
+            })
+            .collect();
+        let mut signs = Vec::new();
+        if laid > 0 {
+            // One at each corner, looking out over it.
+            let corners = smine_corners(d, laid);
+            let mid = (
+                corners.iter().map(|c| c.0).sum::<f32>() * 0.25,
+                corners.iter().map(|c| c.1).sum::<f32>() * 0.25,
+            );
+            signs = corners
+                .iter()
+                .map(|c| (c.0, c.1, (c.0 - mid.0).atan2(c.1 - mid.1)))
+                .collect();
+        }
+        Some(MinefieldLayout {
+            defense_id,
+            owner: d.owner,
+            team: d.team,
+            yaw: d.yaw,
+            squares,
+            perimeter: smine_corners(d, total),
+            signs,
+            complete: laid >= total,
+        })
+    }
+
+    /// The S-mine fields `team` knows of: its own, and those it has found
+    /// ([`Self::is_mine_known_to_team`]).
+    pub fn minefields_known_to(&self, team: TeamId) -> Vec<MinefieldLayout> {
+        self.field_defenses
+            .iter()
+            .filter(|d| {
+                d.kind == FieldDefenseKind::SMineField
+                    && !d.destroyed
+                    && (d.team == team || self.is_mine_known_to_team(team, d))
+            })
+            .filter_map(|d| self.minefield_layout(d.id))
+            .collect()
+    }
+
     // -----------------------------------------------------------------------------------
     // 2. Teller mines and S-mine fields
     // -----------------------------------------------------------------------------------
@@ -236,7 +355,7 @@ impl SimWorld {
             *v -= SIM_DT;
         }
         self.m22.smine_rearm.retain(|_, v| *v > 0.0);
-        let mut blasts: Vec<(u32, u8, f32, f32, PlayerId, String)> = Vec::new();
+        let mut blasts: Vec<(u32, u8, u8, f32, f32, PlayerId, String)> = Vec::new();
         for d in &self.field_defenses {
             if d.destroyed || d.kind != FieldDefenseKind::SMineField {
                 continue;
@@ -250,7 +369,7 @@ impl SimWorld {
                     continue;
                 }
                 let (cx, cz) = smine_square_center(d.x, d.z, d.yaw, i);
-                let tripped = self.squads.values().any(|s| {
+                let tripped = self.squads.values().find(|s| {
                     s.team != d.team
                         && s.models > 0
                         && s.role.is_infantry()
@@ -259,19 +378,33 @@ impl SimWorld {
                         && s.garrisoned_in.is_none()
                         && dist_sq(s.x, s.z, cx, cz) <= SMINE_TRIGGER_M * SMINE_TRIGGER_M
                 });
-                if tripped {
+                if let Some(s) = tripped {
+                    // The mine under his feet: the nearest of the segment's still there.
+                    let spent = &self.m22.smine_spent;
+                    let Some((mine, (mx, mz))) = (0..SMINE_MINES_PER_SQUARE)
+                        .filter(|&m| !spent.contains(&(d.id, i, m)))
+                        .map(|m| (m, smine_position(d.x, d.z, d.yaw, i, m)))
+                        .min_by(|a, b| {
+                            dist_sq(a.1.0, a.1.1, s.x, s.z)
+                                .total_cmp(&dist_sq(b.1.0, b.1.1, s.x, s.z))
+                        })
+                    else {
+                        continue;
+                    };
                     blasts.push((
                         d.id,
                         i,
-                        cx,
-                        cz,
+                        mine,
+                        mx,
+                        mz,
                         d.owner,
                         d.kind.display_name(d.faction).to_string(),
                     ));
                 }
             }
         }
-        for (did, square, cx, cz, owner, label) in blasts {
+        for (did, square, mine, cx, cz, owner, label) in blasts {
+            self.m22.smine_spent.insert((did, square, mine));
             if let Some(d) = self.field_defenses.iter_mut().find(|d| d.id == did) {
                 if let Some(left) = d.square_mines.get_mut(square as usize) {
                     *left = left.saturating_sub(1);

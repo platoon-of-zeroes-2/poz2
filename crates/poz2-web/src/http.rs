@@ -25,7 +25,7 @@ use serde_json::json;
 use crate::identity::{self, KeyTaken, Linked, SignIn, clean_name};
 use crate::ladder::{self, Ladder, Mode};
 use crate::ratelimit::{Limits, RateLimiter, Refusal};
-use crate::steam::{self, Pairs, Pending, PendingSignIns, RelicClient, STATE_TTL, SteamVerifier};
+use crate::steam::{self, Coh2Match, Pairs, Pending, PendingSignIns, RelicClient, STATE_TTL, SteamVerifier};
 use crate::store::{NewFile, NewReport, Status, Store};
 use crate::update::{self, Platform, UpdateConfig};
 use crate::validate::{
@@ -121,7 +121,7 @@ struct AppState {
     store: Arc<Store>,
     limiter: Mutex<RateLimiter>,
     cfg: AppConfig,
-    /// Token-gated client releases (Milestone 67); `None` answers 404 everywhere.
+    /// Client releases (Milestone 67), token-gated and public; `None` answers 404 everywhere.
     updates: Option<UpdateConfig>,
     /// The leaderboards; `None` answers 404.
     ladder: Option<Arc<Ladder>>,
@@ -148,7 +148,8 @@ pub fn router(store: Store, cfg: AppConfig) -> Router {
     router_with_updates(store, cfg, None)
 }
 
-/// The site's routes; `updates` turns on the token-gated `/api/update/*` endpoints.
+/// The site's routes; `updates` turns on the public `/download/*` and the token-gated
+/// `/api/update/*` endpoints.
 pub fn router_with_updates(store: Store, cfg: AppConfig, updates: Option<UpdateConfig>) -> Router {
     site(store, cfg, updates, None)
 }
@@ -219,6 +220,8 @@ pub fn site_with_links(
         .route("/auth/steam", get(steam_start))
         .route("/auth/steam/callback", get(steam_callback))
         .route("/api/identity/status", get(identity_status))
+        .route("/download/manifest.json", get(public_manifest))
+        .route("/download/manifest.json.sig", get(public_signature))
         .route("/download/{platform}", get(public_download))
         // `any`, not `get`: a POST must answer the same 404 as an unknown path, not 405.
         .route("/api/update/manifest", any(update_manifest))
@@ -439,6 +442,41 @@ async fn public_download(State(st): State<Shared>, uri: Uri) -> Response {
         HeaderValue::from_static("nosniff"),
     );
     res
+}
+
+/// PT-10: the live release's `manifest.json`, for the updater of a client that came from
+/// `/download/*` and so has no token. The bytes are the file's own: the signature covers them.
+async fn public_manifest(State(st): State<Shared>) -> Response {
+    public_release_file(&st, "application/json", update::read_manifest).await
+}
+
+/// PT-10: `manifest.json.sig`, the Ed25519 signature of [`public_manifest`]'s bytes.
+async fn public_signature(State(st): State<Shared>) -> Response {
+    public_release_file(&st, "text/plain; charset=utf-8", |cfg| {
+        update::read_signature(cfg).map(|sig| sig.map(String::into_bytes))
+    })
+    .await
+}
+
+/// What `read` finds in the release folder, cacheable for a minute; the plain 404 when
+/// releases are off or there is no usable file.
+async fn public_release_file(
+    st: &AppState,
+    content_type: &'static str,
+    read: fn(&UpdateConfig) -> std::io::Result<Option<Vec<u8>>>,
+) -> Response {
+    let Some(cfg) = st.updates.clone() else {
+        return not_found();
+    };
+    match blocking(move || read(&cfg)).await {
+        Ok(Some(bytes)) => (
+            [(header::CONTENT_TYPE, content_type), (header::CACHE_CONTROL, "public, max-age=60")],
+            bytes,
+        )
+            .into_response(),
+        Ok(None) => not_found(),
+        Err(res) => res,
+    }
 }
 
 fn json_no_store(value: serde_json::Value) -> Response {
@@ -741,8 +779,9 @@ async fn ladder_board(State(st): State<Shared>, headers: HeaderMap, peer: Peer, 
         let (mode, faction) = (q.mode()?.unwrap_or(Mode::OneVOne), q.faction()?);
         let search: String = q.search.unwrap_or_default().chars().take(ladder::MAX_NAME).collect();
         let limit = q.limit.unwrap_or(ladder::MAX_ROWS);
-        let rows = blocking(move || ladder.board(mode, faction, &search, limit)).await?;
-        Ok(json_no_store(json!({ "mode": mode, "faction": faction, "rows": rows })))
+        let found = blocking(move || Ok((ladder.board(mode, faction, &search, limit)?, ladder.newcomers(&search, limit)?)));
+        let (rows, newcomers) = found.await?;
+        Ok(json_no_store(json!({ "mode": mode, "faction": faction, "rows": rows, "newcomers": newcomers })))
     };
     answer.await.unwrap_or_else(|res: Response| res)
 }
@@ -755,9 +794,16 @@ async fn ladder_player(State(st): State<Shared>, headers: HeaderMap, peer: Peer,
             return Err(error(StatusCode::BAD_REQUEST, "name is missing"));
         }
         let limit = q.limit.unwrap_or(20);
-        let found = blocking(move || Ok((ladder.player(&name)?, ladder.matches(Some(&name), None, limit)?)));
-        let (ratings, matches) = found.await?;
-        Ok(json_no_store(json!({ "ratings": ratings, "matches": matches })))
+        let found = blocking(move || Ok((ladder.player(&name)?, ladder.matches(Some(&name), None, limit)?, ladder.career(&name))));
+        let (ratings, matches, career) = found.await?;
+        let career = career.as_ref();
+        Ok(json_no_store(json!({
+            "player": career.map(|c| &c.player),
+            "ratings": ratings,
+            "matches": matches,
+            "coh2_boards": career.map_or(&[][..], |c| &c.boards),
+            "coh2_recent_matches": career.map_or(&[][..], |c| &c.recent_matches),
+        })))
     };
     answer.await.unwrap_or_else(|res: Response| res)
 }
@@ -879,13 +925,26 @@ async fn link_page(State(st): State<Shared>, uri: Uri) -> Response {
         None => ("Your player key", "Continue"),
     };
     let style = if id.is_some() { "btn-steel" } else { "btn-brass" };
+    let howto = if id.is_none() {
+        r#"    <div class="link-howto">
+      <p><strong>Easiest way (no copying needed):</strong></p>
+      <ol>
+        <li>Open <strong>Platoon of Zeroes 2</strong> on your PC.</li>
+        <li>Open <strong>Options</strong> (or <strong>Online &rarr; Automatch</strong>) and click <strong>Link Steam Account</strong>.</li>
+        <li>Your browser opens this page with your <strong>POZ2 public key</strong> already filled in &mdash; then click the Steam sign-in button that appears.</li>
+      </ol>
+      <p class="gallery-note"><em>Note:</em> This is your local POZ2 player key (created automatically by the game), <strong>not</strong> a Steam password or Steam API key. You only need to paste it below if you are opening this page in a different browser.</p>
+    </div>
+"#
+    } else {
+        "    <p class=\"lede\">The game opens this page with both filled in. You can also paste another POZ2 public key here.</p>\n"
+    };
     panel.push_str(&format!(
         r#"  <section class="plate" aria-labelledby="form-title">
     <h2 class="plate-title" id="form-title"><span>{title}</span></h2>
-    <p class="lede">The game opens this page with both filled in. You can also paste your public key here.</p>
-{problem}    <form action="/link" method="get">
+{howto}{problem}    <form action="/link" method="get">
       <div class="grid">
-        <label class="field wide"><span class="label">Public key</span><input name="pubkey" value="{}" maxlength="80" required autocomplete="off" spellcheck="false"></label>
+        <label class="field wide"><span class="label">POZ2 Public Key (64-character hex)</span><input name="pubkey" value="{}" maxlength="80" required autocomplete="off" spellcheck="false" placeholder="Filled automatically when opened from inside POZ2"></label>
         <label class="field wide"><span class="label">Display name <em>(optional)</em></span><input name="name" value="{shown_name}" maxlength="32" autocomplete="off"></label>
       </div>
       <div class="actions"><button class="btn {style}" type="submit">{button}</button></div>
@@ -953,7 +1012,11 @@ fn link_failure(e: impl std::fmt::Display) -> Response {
 
 /// How asking Steam about a sign-in, and recording it, came out.
 enum SignInOutcome {
-    Linked(Box<Linked>),
+    Linked {
+        linked: Box<Linked>,
+        /// Relic did not answer everything, so the CoH2 record may be missing or old.
+        relic_down: bool,
+    },
     KeyTaken,
     Refused,
     SteamDown(String),
@@ -988,25 +1051,36 @@ async fn steam_callback(State(st): State<Shared>, headers: HeaderMap, uri: Uri) 
             Ok(false) => return Ok(SignInOutcome::Refused),
             Err(e) => return Ok(SignInOutcome::SteamDown(e)),
         }
+        let mut relic_down = false;
         let standings = links.relic.standings(&steam_id).unwrap_or_else(|e| {
             eprintln!("poz2-web: linking without CoH2 standings: {e}");
+            relic_down = true;
             None
         });
+        let recent_matches: Vec<Coh2Match> = match standings.as_ref().and_then(|s| s.profile_id) {
+            Some(profile_id) => links.relic.recent_matches(profile_id).unwrap_or_else(|e| {
+                eprintln!("poz2-web: linking without CoH2 match history: {e}");
+                relic_down = true;
+                Vec::new()
+            }),
+            None => Vec::new(),
+        };
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let sign_in = SignIn {
             pubkey_hex: &pending.pubkey_hex,
             name: pending.name.as_deref(),
             steam_id: &steam_id,
             standings: standings.as_ref(),
+            recent_matches: &recent_matches,
             now_epoch_secs: now,
         };
         Ok(match ladder.identities().link(&sign_in)? {
-            Ok(linked) => SignInOutcome::Linked(Box::new(linked)),
+            Ok(linked) => SignInOutcome::Linked { linked: Box::new(linked), relic_down },
             Err(KeyTaken) => SignInOutcome::KeyTaken,
         })
     });
     match done.await {
-        Ok(Ok(SignInOutcome::Linked(linked))) => link_shell(StatusCode::OK, &linked_panel(&linked)),
+        Ok(Ok(SignInOutcome::Linked { linked, relic_down })) => link_shell(StatusCode::OK, &linked_panel(&linked, relic_down)),
         Ok(Ok(SignInOutcome::KeyTaken)) => link_problem(
             StatusCode::CONFLICT,
             "This player key already belongs to another Steam account. Sign in with that account, or make a new key in the game.",
@@ -1021,13 +1095,18 @@ async fn steam_callback(State(st): State<Shared>, headers: HeaderMap, uri: Uri) 
     }
 }
 
+/// `1 match`, `2 matches`.
+fn counted(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
 /// The confirmation.
-fn linked_panel(linked: &Linked) -> String {
+fn linked_panel(linked: &Linked, relic_down: bool) -> String {
     let who = &linked.identity;
     let title = if linked.recovered { "Identity recovered to your new key!" } else { "Steam account linked" };
     let mut notes = String::new();
     if linked.recovered {
-        notes.push_str("    <p>Your name and CoH2 rank have moved to this key. The key you used before no longer works.</p>\n");
+        notes.push_str("    <p>Your name and CoH2 record have moved to this key. The key you used before no longer works.</p>\n");
     }
     if let Some(name) = &linked.refused_name {
         notes.push_str(&format!(
@@ -1035,6 +1114,9 @@ fn linked_panel(linked: &Linked) -> String {
             escape_html(name),
             escape_html(&who.display_name)
         ));
+    }
+    if relic_down {
+        notes.push_str("    <p class=\"link-warning\">Relic's CoH2 service did not answer completely, so your CoH2 record may be missing or out of date. Link again later to refresh it.</p>\n");
     }
     let rank = match who.coh2_imported_rank {
         Some(rank) => format!("Rank {rank}{}", who.coh2_imported_elo.map(|elo| format!(" (starting Elo {elo:.0})")).unwrap_or_default()),
@@ -1044,13 +1126,16 @@ fn linked_panel(linked: &Linked) -> String {
         r#"  <div class="page-head"><h1>{title}</h1></div>
   <section class="plate" aria-labelledby="linked-title">
     <h2 class="plate-title" id="linked-title"><span>Verified player</span></h2>
-{notes}    <dl class="facts"><dt>Display name</dt><dd>{}</dd><dt>Verified Player ID</dt><dd><code>{}</code></dd><dt>Steam name</dt><dd>{}</dd><dt>Imported CoH2 rank</dt><dd>{rank}</dd></dl>
+{notes}    <dl class="facts"><dt>Display name</dt><dd>{}</dd><dt>Verified Player ID</dt><dd><code>{}</code></dd><dt>Steam name</dt><dd>{}</dd><dt>Imported CoH2 rank</dt><dd>{rank}</dd><dt>Imported CoH2 record</dt><dd>{boards}, {matches}</dd></dl>
     <p>You can close this page and go straight back to the game.</p>
-    <div class="actions"><a class="btn btn-steel" href="/ladder">Live Ladder</a></div>
+    <div class="actions"><a class="btn btn-brass" href="{}">View your player profile</a> <a class="btn btn-steel" href="/ladder">Live Ladder</a></div>
   </section>"#,
         escape_html(&who.display_name),
         escape_html(&who.player_id),
         escape_html(who.steam_name.as_deref().unwrap_or("Not available right now")),
+        escape_html(&format!("/ladder?player={}", steam::encode(&who.display_name))),
+        boards = counted(who.coh2_boards.len(), "CoH2 board", "CoH2 boards"),
+        matches = counted(who.coh2_recent_matches.len(), "recent CoH2 match", "recent CoH2 matches"),
     )
 }
 

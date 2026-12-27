@@ -3,14 +3,15 @@
 //! * **AT guns (BUG-447).** Every AT gun squad (PaK 40, PaK 43, ZiS-3, 45 mm, M1 57 mm,
 //!   6-pounder, 17-pounder, Raketenwerfer) authors
 //!   `squad_combat_behaviour_ext/suppression/can_be_suppressed` false. A gun with its trails
-//!   even partly down lifts them all the way before the carriage moves
-//!   ([`begin_team_weapon_pack_up`], [`at_gun_holds_for_pack_up`]).
+//!   even partly down, or a machine gun or mortar whose deployment is under way or done,
+//!   lifts them all the way before it moves
+//!   ([`begin_team_weapon_pack_up`], [`team_weapon_holds_for_pack_up`]).
 //! * **Vehicles and team weapons (BUG-451).** A vehicle's route bends round every stationary
 //!   friendly team weapon (and, for a vehicle that cannot crush them, every enemy one) with
 //!   the same turning detours it takes round buildings; a deployed gun is never shoved aside
 //!   by a vehicle's separation.
 
-use crate::{SIM_DT, SimWorld, Squad, SquadId, SquadRole};
+use crate::{SIM_DT, SimWorld, Squad, SquadId};
 
 /// BUG-451: footprint radius (m) of a stationary team weapon a vehicle routes round.
 pub const TEAM_WEAPON_VEHICLE_DISC_M: f32 = 1.6;
@@ -35,28 +36,33 @@ pub fn begin_team_weapon_pack_up(sq: &mut Squad) {
     }
     if sq.packup_timer_secs <= 0.0 && sq.setup_progress > 0.0 {
         let teardown = crate::combat::team_weapon_crews::team_weapon_teardown_secs(sq);
-        let share = if sq.setup_progress >= 0.99 {
-            1.0
-        } else if sq.role == SquadRole::AtGun {
-            sq.setup_progress
-        } else {
-            // A tripod half down is no worse than a moving crew: only towed guns brace.
-            0.0
-        };
-        if share > 0.0 && teardown > 0.0 {
-            sq.packup_timer_secs = (teardown * share).max(SIM_DT);
+        if teardown > 0.0 {
+            // A tripod half down comes up from half way: an interrupted deployment is no
+            // free turn.
+            sq.packup_timer_secs = (teardown * sq.setup_progress.min(1.0)).max(SIM_DT);
         }
     }
     sq.setup_progress = 0.0;
 }
 
-/// BUG-447: an AT gun with somewhere to go but its trails still (partly) down starts lifting
-/// them now and holds this tick. `true` while it must not translate.
-pub fn at_gun_holds_for_pack_up(sq: &mut Squad) -> bool {
-    if sq.role != SquadRole::AtGun {
+/// A team weapon this close (m) to where it is sent is there already.
+const STANDS_THERE_M: f32 = 0.05;
+
+/// BUG-447: a team weapon with somewhere to go but its trails or tripod still (partly) down
+/// starts lifting them now and holds this tick, whatever order sent it. `true` while it must
+/// not translate.
+pub fn team_weapon_holds_for_pack_up(sq: &mut Squad) -> bool {
+    if !sq.role.is_team_weapon() {
         return false;
     }
-    let wants_to_move = sq.target_pos.is_some() || !sq.waypoints.is_empty();
+    // A way that ends where it stands is none: an attack-move held up beside its flag was
+    // sent there anew each time, and the gun would go up and down for ever.
+    let wants_to_move = sq
+        .waypoints
+        .last()
+        .copied()
+        .or(sq.target_pos)
+        .is_some_and(|g| crate::dist_sq(g.0, g.1, sq.x, sq.z) > STANDS_THERE_M * STANDS_THERE_M);
     if wants_to_move && sq.setup_progress > 0.0 && sq.packup_timer_secs <= 0.0 {
         begin_team_weapon_pack_up(sq);
     }

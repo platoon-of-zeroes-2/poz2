@@ -303,6 +303,24 @@ pub fn fielded_cyclic_dps(w: &WeaponStats, dist: f32) -> f32 {
     w.damage * w.interp_accuracy(dist) * w.burst_rounds_exact(dist, false) * mag / clip
 }
 
+/// PT-28: [`fielded_cyclic_dps`] against a target of `size` behind `armor`: what the hit
+/// chance and the plate leave of it, by the rules a shot in the sim is rolled with.
+///
+/// A round with less than [`crate::PENETRATION_MIN_RATIO`] of the plate it hits never goes
+/// through, however lucky. The Shock Troops' PPSh-41 (penetration 1) does nothing at all to a
+/// Panzer IV (armor 180): the encyclopedia divided the two and promised 0.7 a second.
+pub fn fielded_dps_against(w: &WeaponStats, dist: f32, size: f32, armor: f32) -> f32 {
+    let accuracy = w.interp_accuracy(dist);
+    if w.is_mortar || dist > w.range_far + 0.01 || accuracy <= 0.0 {
+        return 0.0;
+    }
+    let hits = (accuracy * size).min(1.0) / accuracy;
+    let through = crate::penetration_ratio(w.interp_penetration(dist), armor);
+    let bounced = crate::deflection_chip_damage(1.0, w.deflection_damage_multiplier).min(1.0);
+    let dps = fielded_cyclic_dps(w, dist) * hits * (through + (1.0 - through) * bounced);
+    if dps.is_finite() { dps } else { 0.0 }
+}
+
 /// Seconds until a vehicle secondary fires again after a shot, counting its magazine down:
 /// the shot that empties the clip takes the reload cycle ([`WeaponStats::effective_reload_cycle_secs`]),
 /// every other the shot cycle, exactly like a primary. `mag_remaining == 0` is a fresh gun

@@ -47,12 +47,26 @@
         <tbody id="board-rows"></tbody>
       </table>
     </div>
+    <div id="newcomers" hidden>
+      <h3 class="sub-title">Linked players without an automatch here yet</h3>
+      <ul class="newcomers" id="newcomer-list"></ul>
+    </div>
   </section>
 
   <section class="plate" id="player" aria-labelledby="player-name" hidden>
     <h2 class="plate-title"><span id="player-name"></span></h2>
     <p class="player-badges" id="player-badges"></p>
     <div class="cards" id="player-ratings"></div>
+    <div id="coh2" hidden>
+      <h3 class="sub-title">CoH2 standings</h3>
+      <p class="card-meta">Company of Heroes 2 automatch, as of the last time this player linked Steam.</p>
+      <div class="table-scroll">
+        <table class="ladder">
+          <thead><tr><th scope="col">Queue</th><th scope="col">Army</th><th scope="col">Rank</th><th scope="col" title="Place on the CoH2 leaderboard">Place</th><th scope="col">W&ndash;L</th><th scope="col">Won</th><th scope="col">Streak</th><th scope="col">Drops</th></tr></thead>
+          <tbody id="coh2-rows"></tbody>
+        </table>
+      </div>
+    </div>
     <button type="button" class="btn btn-steel" id="player-close">All matches</button>
   </section>
 

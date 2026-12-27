@@ -23,7 +23,7 @@ use std::time::Duration;
 use anyhow::Context;
 use clap::Parser;
 use poz2_net::{
-    AutomatchConfig, GameServer, GeoIp, MatchmakerConfig, MatchmakerServer, PrivateEloStore, ServerEvent, SessionConfig,
+    AutomatchConfig, GameServer, GeoIp, MapSides, MatchmakerConfig, MatchmakerServer, PrivateEloStore, ServerEvent, SessionConfig,
     SessionPhase, TeamSize, matchmaker_addr_for,
 };
 use poz2_sim::stats_hash::{OFFICIAL_VANILLA_STATS_HASH, short_hash};
@@ -68,6 +68,10 @@ struct Args {
     /// off) needs half of each team to agree.
     #[arg(long)]
     host_pause_override: bool,
+    /// Which side of the map each team starts from: `random` flips a coin for every new lobby,
+    /// `standard` and `swapped` are always the same. The lobby host can still change it.
+    #[arg(long, default_value = "random", value_parser = parse_map_sides)]
+    map_sides: MapSides,
     /// Milestone 78: the server's name in the match browser.
     #[arg(long, default_value = "POZ2 server")]
     name: String,
@@ -136,6 +140,15 @@ fn parse_size(text: &str) -> Result<TeamSize, String> {
     TeamSize::parse(text).ok_or_else(|| format!("{text}: expected 1v1, 2v2, 3v3 or 4v4"))
 }
 
+fn parse_map_sides(text: &str) -> Result<MapSides, String> {
+    match text.to_ascii_lowercase().as_str() {
+        "random" => Ok(MapSides::Random),
+        "standard" => Ok(MapSides::Standard),
+        "swapped" => Ok(MapSides::Swapped),
+        _ => Err("expected random, standard or swapped".into()),
+    }
+}
+
 /// The server's data folder when `--data-dir` is not given: `/var/lib/poz2` on Linux
 /// (falling back to an existing legacy `/var/lib/opencoh2` while no `/var/lib/poz2`
 /// exists), `<POZ2 data folder>\server` on Windows.
@@ -172,6 +185,7 @@ fn main() -> anyhow::Result<()> {
         data_dir: Some(data_dir.clone()),
         save_replays: args.save_replays,
         host_pause_override: args.host_pause_override,
+        map_sides: args.map_sides,
         spectator_delay_ticks: args.spectator_delay_secs.saturating_mul(u64::from(args.tick_hz.max(1))),
         ..SessionConfig::default()
     };
@@ -345,6 +359,14 @@ mod tests {
         let delay = |args: &[&str]| Args::parse_from(std::iter::once(&"poz2-server").chain(args)).spectator_delay_secs;
         assert_eq!(delay(&[]) * u64::from(poz2_sim::SIM_TICK_HZ), poz2_net::SPECTATOR_DELAY_TICKS);
         assert_eq!(delay(&["--spectator-delay-secs", "30"]), 30);
+    }
+
+    #[test]
+    fn a_coin_decides_the_map_sides_unless_told_otherwise() {
+        let parse = |args: &[&str]| Args::try_parse_from(std::iter::once(&"poz2-server").chain(args));
+        assert_eq!(parse(&[]).unwrap().map_sides, MapSides::Random);
+        assert_eq!(parse(&["--map-sides", "standard"]).unwrap().map_sides, MapSides::Standard);
+        assert!(parse(&["--map-sides", "north"]).is_err());
     }
 
     #[test]

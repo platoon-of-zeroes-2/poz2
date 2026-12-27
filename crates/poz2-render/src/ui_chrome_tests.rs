@@ -716,3 +716,35 @@ fn m71_building_bar_is_wide_and_centred() {
         assert!((fill.min.x - rect.min.x - 1.0).abs() < 1.0, "{w}x{h}: fill starts at the left");
     }
 }
+
+/// PT-39: a whole `POZ2-...` ticket has no spaces; it breaks inside its field in the sidebar,
+/// which grows with it.
+#[test]
+fn a_long_room_ticket_stays_inside_the_sidebar() {
+    use crate::lobby::online::{M78Text, OnlineState, stage_room_demo, sync_online_ui};
+    for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0), (3840.0, 2160.0)] {
+        let mut app = lobby_app(w, h);
+        let mut online = OnlineState::default();
+        stage_room_demo(&mut online);
+        let ticket = format!("{}{}", online.room_code.clone().expect("a code"), "K7QX".repeat(24));
+        online.room_code = Some(ticket.clone());
+        app.insert_resource(online).add_systems(Update, sync_online_ui);
+        for _ in 0..6 {
+            app.update();
+        }
+        let code = with::<M78Text>(&mut app)
+            .into_iter()
+            .find(|e| app.world().get::<M78Text>(*e) == Some(&M78Text::RoomCode))
+            .expect("the code");
+        assert_eq!(app.world().get::<Text>(code).expect("text").0, ticket);
+        let line = rect_of(app.world(), code).expect("shown");
+        let field = app.world().get::<Parent>(code).expect("its field").get();
+        let field = rect_of(app.world(), field).expect("shown");
+        assert!(field.contains(line.min) && field.contains(line.max), "{w}x{h}: {line:?} outside {field:?}");
+        let k = 1.0 / app.world().resource::<UiScale>().0;
+        assert!(field.min.x >= 0.0 && field.max.x <= w * k, "{w}x{h}: {field:?} off screen");
+        let need = app.world().get::<TextLayoutInfo>(code).expect("layout").size;
+        assert!(need.x <= line.width() + 1.5 && need.y <= line.height() + 1.5, "{w}x{h}: {need:?} in {line:?}");
+        assert!(line.height() > 30.0, "{w}x{h}: it wraps");
+    }
+}

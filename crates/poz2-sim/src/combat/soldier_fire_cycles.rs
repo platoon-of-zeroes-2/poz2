@@ -20,7 +20,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use crate::{det_roll, SIM_DT, SimWorld, Squad, SquadId, SquadRole};
+use crate::{det_roll, SIM_DT, SimWorld, Squad, SquadId};
 use crate::stats::WeaponStats;
 
 /// A soldier whose clock is at or under this (s) is ready to fire.
@@ -71,10 +71,10 @@ pub fn fire_key(id: SquadId, slot: Option<usize>) -> u64 {
 
 /// The soldiers who fire weapon `slot` of `sq` on their own clocks: `(first model index,
 /// count)`. Slot-weapon carriers come first in model order, then the squad-weapon soldiers.
-/// `None` for everything that fires as one gun: vehicles, team weapons, snipers, cannons,
+/// `None` for everything that fires as one gun: vehicles, team weapons, sniper teams, cannons,
 /// mortars and a weapon only one soldier carries.
 pub fn per_soldier_shooters(sq: &Squad, slot: Option<usize>) -> Option<(u32, u32)> {
-    if !sq.role.is_infantry() || sq.role.is_team_weapon() || sq.role == SquadRole::Sniper {
+    if !sq.role.is_infantry() || sq.role.is_team_weapon() || sq.is_true_sniper() {
         return None;
     }
     let (first, count, weapon) = match slot {

@@ -77,6 +77,19 @@
     return row.global_elo == null ? "" : String(Math.round(row.global_elo));
   }
 
+  // Players no board can show yet: linked, but without a finished automatch here.
+  function showNewcomers(players) {
+    var list = $("newcomer-list");
+    clear(list);
+    players.forEach(function (player) {
+      var item = el("li", "player-badges");
+      item.appendChild(playerButton(player.name));
+      badges(player).forEach(function (b) { item.appendChild(b); });
+      list.appendChild(item);
+    });
+    $("newcomers").hidden = players.length === 0;
+  }
+
   // ---- Leaderboard -------------------------------------------------------------
   function loadBoard() {
     var status = $("board-status");
@@ -105,21 +118,28 @@
       status.textContent = view.search
         ? "No " + view.mode + " player by that name."
         : "Nobody has finished a " + view.mode + " automatch here yet.";
+      showNewcomers(data.newcomers || []);
     }, status);
   }
 
   // ---- Matches -----------------------------------------------------------------
-  function matchCard(m) {
-    var card = el("li", "card match");
+  function matchHead(mode, map, durationSecs, ended, game) {
     var head = el("div", "card-head");
-    head.appendChild(el("span", "card-id", m.mode));
-    head.appendChild(el("h3", "card-title", m.map));
-    var length = Math.floor(m.duration_secs / 60) + ":" + String(m.duration_secs % 60).padStart(2, "0");
+    head.appendChild(el("span", "card-id", mode));
+    head.appendChild(el("h3", "card-title", map));
+    if (game) head.appendChild(el("span", "tag game-" + game.toLowerCase(), game));
+    var length = Math.floor(durationSecs / 60) + ":" + String(durationSecs % 60).padStart(2, "0");
     head.appendChild(el("span", "tag", length));
-    var when = el("time", "card-meta", new Date(m.ended_at).toLocaleString());
-    when.dateTime = m.ended_at;
+    var when = el("time", "card-meta", ended.toLocaleString());
+    when.dateTime = ended.toISOString();
     head.appendChild(when);
-    card.appendChild(head);
+    return head;
+  }
+
+  // `game` tags the match where matches of both games are listed.
+  function matchCard(m, game) {
+    var card = el("li", "card match");
+    card.appendChild(matchHead(m.mode, m.map, m.duration_secs, new Date(m.ended_at), game));
     var teams = el("div", "match-teams");
     [0, 1].forEach(function (team) {
       var won = m.winning_team === team;
@@ -139,12 +159,58 @@
     return card;
   }
 
-  function showMatches(list, none) {
+  // A CoH2 match, known from the player's side only.
+  function coh2Card(m) {
+    var card = el("li", "card match");
+    card.appendChild(matchHead(m.mode, m.map_name, m.duration_secs, new Date(m.finished_epoch_secs * 1000), "CoH2"));
+    var side = el("div", "match-team coh2-side" + (m.won ? " won" : ""));
+    side.appendChild(el("p", "label", m.won ? "Victory" : "Defeat"));
+    var line = el("p", "match-player");
+    line.appendChild(el("span", "tag", m.army));
+    side.appendChild(line);
+    card.appendChild(side);
+    return card;
+  }
+
+  // Both games' matches in one list, newest first.
+  function playerMatches(poz2, coh2) {
+    var all = poz2.map(function (m) {
+      return { at: Date.parse(m.ended_at), card: matchCard(m, "POZ2") };
+    }).concat(coh2.map(function (m) {
+      return { at: m.finished_epoch_secs * 1000, card: coh2Card(m) };
+    }));
+    all.sort(function (a, b) { return b.at - a.at; });
+    return all.map(function (m) { return m.card; });
+  }
+
+  function showCoh2(boards) {
+    var body = $("coh2-rows");
+    clear(body);
+    boards.forEach(function (b) {
+      var tr = el("tr");
+      tr.appendChild(el("td", null, b.mode));
+      tr.appendChild(el("td", null, b.army));
+      var rank = el("td");
+      if (b.rank) rank.appendChild(el("span", "rank", b.rank));
+      else rank.textContent = b.best_rank ? "Best " + b.best_rank : "\u2013";
+      if (b.best_rank) rank.title = "Best rank held: " + b.best_rank;
+      tr.appendChild(rank);
+      tr.appendChild(el("td", "num", b.leaderboard_rank ? "#" + b.leaderboard_rank : "\u2013"));
+      tr.appendChild(el("td", "num", b.wins + "\u2013" + b.losses));
+      tr.appendChild(el("td", "num", Math.round(100 * b.wins / (b.wins + b.losses)) + "%"));
+      tr.appendChild(el("td", "num " + (b.streak > 0 ? "up" : b.streak < 0 ? "down" : ""), signed(b.streak)));
+      tr.appendChild(el("td", "num", b.drops));
+      body.appendChild(tr);
+    });
+    $("coh2").hidden = boards.length === 0;
+  }
+
+  function showMatches(cards, none) {
     var status = $("matches-status");
     var box = $("matches");
     clear(box);
-    list.forEach(function (m) { box.appendChild(matchCard(m)); });
-    status.hidden = list.length > 0;
+    cards.forEach(function (card) { box.appendChild(card); });
+    status.hidden = cards.length > 0;
     status.textContent = none;
   }
 
@@ -154,12 +220,14 @@
     $("matches-heading").textContent = view.player ? "Matches of " + view.player : "Recent matches";
     if (!view.player) {
       latest("matches", load("/api/matches", { limit: 20 }), function (data) {
-        showMatches(data.matches, "No matches yet.");
+        showMatches(data.matches.map(function (m) { return matchCard(m); }), "No matches yet.");
       }, status);
       return;
     }
     $("player-name").textContent = view.player;
     clear($("player-badges"));
+    clear($("player-ratings"));
+    showCoh2([]);
     latest("matches", load("/api/ladder/player", { name: view.player }), function (data) {
       var box = $("player-ratings");
       clear(box);
@@ -168,6 +236,8 @@
       if (data.ratings.length) {
         badges(data.ratings[0]).forEach(function (b) { about.appendChild(b); });
         if (globalElo(data.ratings[0])) about.appendChild(el("span", "elo", "Global Elo " + globalElo(data.ratings[0])));
+      } else if (data.player) {
+        badges(data.player).forEach(function (b) { about.appendChild(b); });
       }
       data.ratings.forEach(function (row) {
         var card = el("div", "card");
@@ -179,8 +249,11 @@
         card.appendChild(el("p", "card-meta", "#" + row.position + " of its board, " + row.wins + " won, " + row.losses + " lost"));
         box.appendChild(card);
       });
-      if (!data.ratings.length) box.appendChild(el("p", "board-status", "No ratings under that name."));
-      showMatches(data.matches, "No matches kept for this player.");
+      if (!data.ratings.length) {
+        box.appendChild(el("p", "board-status", data.player ? "No POZ2 automatch finished yet." : "No ratings under that name."));
+      }
+      showCoh2(data.coh2_boards || []);
+      showMatches(playerMatches(data.matches, data.coh2_recent_matches || []), "No matches kept for this player.");
     }, status);
   }
 

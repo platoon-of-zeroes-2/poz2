@@ -24,6 +24,9 @@ pub(crate) struct M22State {
     pub(crate) ambush_until: BTreeMap<SquadId, u64>,
     /// Seconds before each S-mine square can go off again, by `(defense id, square)`.
     pub(crate) smine_rearm: BTreeMap<(u32, u8), f32>,
+    /// S-mines gone off, by `(defense id, square, mine)`.
+    #[serde(default)]
+    pub(crate) smine_spent: BTreeSet<(u32, u8, u8)>,
     /// Tick from which each laid mine (Teller: square 0; S-mine field: each square) is armed.
     pub(crate) mine_armed_at: BTreeMap<(u32, u8), u64>,
     next_module_id: u32,

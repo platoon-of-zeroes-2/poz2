@@ -1,4 +1,4 @@
-//! Steam sign-in (OpenID 2.0) and the public CoH2 standings of a Steam account.
+//! Steam sign-in (OpenID 2.0) and the public CoH2 standings and recent matches of a Steam account.
 //!
 //! The visitor signs in on Steam's own site and comes back with a signed assertion, which
 //! Steam confirms when asked directly. No password and no API key is involved. The two
@@ -8,7 +8,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+
+use crate::ladder::shown_map;
 
 /// Where visitors sign in, and where assertions are checked. Never taken from a request.
 pub const OPENID_ENDPOINT: &str = "https://steamcommunity.com/openid/login";
@@ -18,14 +20,19 @@ const IDENTIFIER_SELECT: &str = "http://specs.openid.net/auth/2.0/identifier_sel
 /// What the signature must cover for the assertion to mean anything.
 const MUST_BE_SIGNED: [&str; 5] = ["op_endpoint", "claimed_id", "identity", "return_to", "response_nonce"];
 
-const RELIC_API: &str = "https://coh2-api.reliclink.com/community/leaderboard/GetPersonalStat";
-/// Automatch boards of a single player: 1v1 to 4v4 of each army. The others are custom
-/// games, arranged teams and AI games.
-const AUTOMATCH_BOARDS: [std::ops::RangeInclusive<u32>; 2] = [4..=19, 51..=54];
+const RELIC_API: &str = "https://coh2-api.reliclink.com/community/leaderboard";
+/// Automatch modes against people, in the order Relic numbers them.
+const MODES: [&str; 4] = ["1v1", "2v2", "3v3", "4v4"];
+/// The armies by Relic's race number, each with its place in a list of boards.
+const RACES: [(&str, u8); 5] = [("Wehrmacht", 1), ("Soviet", 0), ("OKW", 3), ("USF", 2), ("British", 4)];
+/// Most CoH2 matches kept per player.
+pub const MAX_COH2_MATCHES: usize = 30;
 
 const STEAM_TIMEOUT: Duration = Duration::from_secs(10);
 const RELIC_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_ANSWER_BYTES: u64 = 2 * 1024 * 1024;
+/// A match history names every player's equipment, so it runs to about 1 MB.
+const MAX_HISTORY_BYTES: u64 = 8 * 1024 * 1024;
 
 /// How long a visitor may take to sign in.
 pub const STATE_TTL: Duration = Duration::from_secs(10 * 60);
@@ -42,10 +49,13 @@ pub trait SteamVerifier: Send + Sync {
     fn check_authentication(&self, params: &[(String, String)]) -> Result<bool, String>;
 }
 
-/// Looks up public CoH2 standings. Called on a thread that may block.
+/// Looks up public CoH2 standings and matches. Called on a thread that may block.
 pub trait RelicClient: Send + Sync {
     /// `None` when Relic has no such player.
     fn standings(&self, steam_id: &str) -> Result<Option<Standings>, String>;
+
+    /// The latest matches of the player with this [`Standings::profile_id`], newest first.
+    fn recent_matches(&self, profile_id: u64) -> Result<Vec<Coh2Match>, String>;
 }
 
 /// What Relic's public ladder says about a Steam account.
@@ -56,6 +66,68 @@ pub struct Standings {
     pub country: Option<String>,
     /// Best automatch rank, 1 to 20.
     pub rank: Option<u8>,
+    /// Relic's number for the player, which its match history goes by.
+    pub profile_id: Option<u64>,
+    /// The automatch boards with games on them, 1v1 first.
+    pub boards: Vec<Coh2Board>,
+}
+
+/// A player's record with one army in one CoH2 automatch queue.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Coh2Board {
+    /// `1v1`, `2v2`, `3v3` or `4v4`.
+    pub mode: String,
+    /// `Soviet`, `Wehrmacht`, `USF`, `OKW` or `British`.
+    pub army: String,
+    /// Rank 1 to 20, while ranked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rank: Option<u8>,
+    /// The best rank ever held, 1 to 20: Relic drops the current one of whoever stops playing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub best_rank: Option<u8>,
+    /// Place on the board, 1 at the top, while ranked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub leaderboard_rank: Option<u32>,
+    pub wins: u32,
+    pub losses: u32,
+    /// Wins in a row, or losses when negative.
+    pub streak: i32,
+    pub drops: u32,
+    pub disputes: u32,
+}
+
+/// One finished CoH2 match, from the player's side.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Coh2Match {
+    pub match_id: u64,
+    pub started_epoch_secs: u64,
+    pub finished_epoch_secs: u64,
+    pub map_name: String,
+    /// `1v1` to `4v4` for automatch, `AI` for automatch against the AI, else `Custom`.
+    pub mode: String,
+    pub army: String,
+    pub won: bool,
+    pub duration_secs: u32,
+    /// Always `coh2`, to tell it from a POZ2 match.
+    pub source: String,
+}
+
+impl Default for Coh2Match {
+    fn default() -> Self {
+        Self {
+            match_id: 0,
+            started_epoch_secs: 0,
+            finished_epoch_secs: 0,
+            map_name: String::new(),
+            mode: String::new(),
+            army: String::new(),
+            won: false,
+            duration_secs: 0,
+            source: "coh2".into(),
+        }
+    }
 }
 
 /// `text` percent-encoded for a query.
@@ -156,6 +228,8 @@ struct StatGroup {
 
 #[derive(Deserialize)]
 struct Member {
+    #[serde(default)]
+    profile_id: u64,
     name: String,
     alias: Option<String>,
     country: Option<String>,
@@ -170,10 +244,46 @@ struct BoardStat {
     ranklevel: i64,
     #[serde(default)]
     highestranklevel: i64,
+    /// Place on the board, -1 when not ranked now.
+    #[serde(default)]
+    rank: i64,
+    #[serde(default)]
+    wins: i64,
+    #[serde(default)]
+    losses: i64,
+    #[serde(default)]
+    streak: i64,
+    #[serde(default)]
+    drops: i64,
+    #[serde(default)]
+    disputes: i64,
 }
 
-/// Read Relic's answer. The rank is the best one held now, else the best one ever held.
-fn parse_standings(bytes: &[u8], steam_id: &str) -> Result<Option<Standings>, String> {
+impl BoardStat {
+    /// Mode and race of a single player's automatch board. The other boards are custom games,
+    /// arranged teams and AI games.
+    fn automatch(&self) -> Option<(usize, usize)> {
+        match self.leaderboard_id {
+            // Four modes of the first four armies; the British came later.
+            id @ 4..=19 => Some(((id as usize - 4) / 4, (id as usize - 4) % 4)),
+            id @ 51..=54 => Some((id as usize - 51, 4)),
+            _ => None,
+        }
+    }
+}
+
+/// A rank level, if it is one.
+fn level(level: i64) -> Option<u8> {
+    u8::try_from(level).ok().filter(|l| (1..=20).contains(l))
+}
+
+fn count(n: i64) -> u32 {
+    u32::try_from(n.max(0)).unwrap_or(u32::MAX)
+}
+
+/// Read a `GetPersonalStat` answer. The rank is the best one held now, else the best one ever
+/// held.
+pub fn parse_standings(bytes: &[u8], steam_id: &str) -> Result<Option<Standings>, String> {
     let stat: PersonalStat = serde_json::from_slice(bytes).map_err(|e| format!("unexpected answer ({e})"))?;
     match stat.result.message.as_str() {
         "SUCCESS" => {}
@@ -185,13 +295,105 @@ fn parse_standings(bytes: &[u8], steam_id: &str) -> Result<Option<Standings>, St
     let Some((group, member)) = own.flat_map(|g| g.members.iter().map(move |m| (g, m))).find(|(_, m)| m.name == profile) else {
         return Ok(None);
     };
-    let ranked = |level: fn(&BoardStat) -> i64| {
-        let boards = stat.boards.iter().filter(|b| b.statgroup_id == group.id);
-        let automatch = boards.filter(|b| AUTOMATCH_BOARDS.iter().any(|ids| ids.contains(&b.leaderboard_id)));
-        automatch.map(level).filter(|level| (1..=20).contains(level)).max()
-    };
-    let rank = ranked(|b| b.ranklevel).or_else(|| ranked(|b| b.highestranklevel));
-    Ok(Some(Standings { alias: member.alias.clone(), country: member.country.clone(), rank: rank.map(|r| r as u8) }))
+    let own_boards = stat.boards.iter().filter(|b| b.statgroup_id == group.id);
+    let mut automatch: Vec<_> = own_boards.filter_map(|b| Some((b.automatch()?, b))).collect();
+    automatch.sort_by_key(|((mode, race), _)| (*mode, RACES[*race].1));
+    let ranked = |of: fn(&BoardStat) -> i64| automatch.iter().filter_map(|(_, b)| level(of(b))).max();
+    let boards = automatch.iter().filter(|(_, b)| b.wins > 0 || b.losses > 0).map(|((mode, race), b)| Coh2Board {
+        mode: MODES[*mode].into(),
+        army: RACES[*race].0.into(),
+        rank: level(b.ranklevel),
+        best_rank: level(b.highestranklevel.max(b.ranklevel)),
+        leaderboard_rank: u32::try_from(b.rank).ok().filter(|rank| *rank > 0),
+        wins: count(b.wins),
+        losses: count(b.losses),
+        streak: b.streak.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+        drops: count(b.drops),
+        disputes: count(b.disputes),
+    });
+    Ok(Some(Standings {
+        alias: member.alias.clone(),
+        country: member.country.clone(),
+        rank: ranked(|b| b.ranklevel).or_else(|| ranked(|b| b.highestranklevel)),
+        profile_id: Some(member.profile_id).filter(|id| *id > 0),
+        boards: boards.collect(),
+    }))
+}
+
+#[derive(Deserialize)]
+struct MatchHistory {
+    result: RelicResult,
+    #[serde(default, rename = "matchHistoryStats")]
+    matches: Vec<PlayedMatch>,
+}
+
+#[derive(Deserialize)]
+struct PlayedMatch {
+    id: u64,
+    #[serde(default)]
+    mapname: String,
+    #[serde(default)]
+    matchtype_id: i64,
+    #[serde(default)]
+    startgametime: i64,
+    #[serde(default)]
+    completiontime: i64,
+    #[serde(default, rename = "matchhistoryreportresults")]
+    results: Vec<PlayerResult>,
+}
+
+#[derive(Deserialize)]
+struct PlayerResult {
+    profile_id: u64,
+    /// 1 for a win, 0 for a loss.
+    resulttype: i64,
+    race_id: usize,
+}
+
+/// Relic's match types: 1 to 4 are automatch, 5 to 16 automatch against the AI, 0 and 22
+/// custom games.
+fn mode_of(matchtype_id: i64) -> &'static str {
+    match matchtype_id {
+        1..=4 => MODES[matchtype_id as usize - 1],
+        5..=16 => "AI",
+        _ => "Custom",
+    }
+}
+
+/// Read a match history answer: the finished matches `profile_id` played, newest first, at
+/// most [`MAX_COH2_MATCHES`]. Relic groups them by queue, so the order here is by time.
+pub fn parse_recent_matches(bytes: &[u8], profile_id: u64) -> Result<Vec<Coh2Match>, String> {
+    let history: MatchHistory = serde_json::from_slice(bytes).map_err(|e| format!("unexpected answer ({e})"))?;
+    if history.result.message != "SUCCESS" {
+        return Err("Relic refused the request".into());
+    }
+    let played = history.matches.iter().filter_map(|m| {
+        let own = m.results.iter().find(|r| r.profile_id == profile_id)?;
+        let won = match own.resulttype {
+            1 => true,
+            0 => false,
+            _ => return None,
+        };
+        let started = u64::try_from(m.startgametime).ok().filter(|t| *t > 0)?;
+        let finished = u64::try_from(m.completiontime).ok().filter(|t| *t >= started)?;
+        let map = shown_map(&m.mapname);
+        Some(Coh2Match {
+            match_id: m.id,
+            started_epoch_secs: started,
+            finished_epoch_secs: finished,
+            map_name: if map.is_empty() { "Unknown map".into() } else { map },
+            mode: mode_of(m.matchtype_id).into(),
+            army: RACES.get(own.race_id).map_or("Unknown", |(name, _)| name).into(),
+            won,
+            duration_secs: u32::try_from(finished - started).unwrap_or(u32::MAX),
+            ..Coh2Match::default()
+        })
+    });
+    let mut played: Vec<Coh2Match> = played.collect();
+    played.sort_by_key(|m| std::cmp::Reverse((m.finished_epoch_secs, m.match_id)));
+    played.dedup_by_key(|m| m.match_id);
+    played.truncate(MAX_COH2_MATCHES);
+    Ok(played)
 }
 
 /// Whether this CPU has what graviola, the TLS crypto, needs; it panics otherwise.
@@ -238,8 +440,8 @@ fn agent(timeout: Duration) -> Result<ureq::Agent, String> {
         .new_agent())
 }
 
-fn body(mut res: ureq::http::Response<ureq::Body>) -> Result<Vec<u8>, String> {
-    res.body_mut().with_config().limit(MAX_ANSWER_BYTES).read_to_vec().map_err(|e| e.to_string())
+fn body(mut res: ureq::http::Response<ureq::Body>, most: u64) -> Result<Vec<u8>, String> {
+    res.body_mut().with_config().limit(most).read_to_vec().map_err(|e| e.to_string())
 }
 
 /// The real Steam and Relic services.
@@ -249,16 +451,23 @@ impl SteamVerifier for Online {
     fn check_authentication(&self, params: &[(String, String)]) -> Result<bool, String> {
         let form = params.iter().map(|(k, v)| (k.as_str(), v.as_str()));
         let res = agent(STEAM_TIMEOUT)?.post(OPENID_ENDPOINT).send_form(form).map_err(|e| e.to_string())?;
-        Ok(says_valid(&String::from_utf8_lossy(&body(res)?)))
+        Ok(says_valid(&String::from_utf8_lossy(&body(res, MAX_ANSWER_BYTES)?)))
     }
 }
 
 impl RelicClient for Online {
     fn standings(&self, steam_id: &str) -> Result<Option<Standings>, String> {
         let names = encode(&format!("[\"/steam/{steam_id}\"]"));
-        let url = format!("{RELIC_API}?title=coh2&profile_names={names}");
+        let url = format!("{RELIC_API}/GetPersonalStat?title=coh2&profile_names={names}");
         let res = agent(RELIC_TIMEOUT)?.get(url).call().map_err(|e| e.to_string())?;
-        parse_standings(&body(res)?, steam_id)
+        parse_standings(&body(res, MAX_ANSWER_BYTES)?, steam_id)
+    }
+
+    fn recent_matches(&self, profile_id: u64) -> Result<Vec<Coh2Match>, String> {
+        // Relic has switched off plain `getRecentMatchHistory` ("ENDPOINT_IS_DEPRECATED").
+        let url = format!("{RELIC_API}/getRecentMatchHistoryByProfileId?title=coh2&profile_id={profile_id}");
+        let res = agent(RELIC_TIMEOUT)?.get(url).call().map_err(|e| e.to_string())?;
+        parse_recent_matches(&body(res, MAX_HISTORY_BYTES)?, profile_id)
     }
 }
 
@@ -423,11 +632,98 @@ mod tests {
         assert_eq!(rank(vec![board(1, 4, -1, 11), board(1, 5, 0, 9)]), Some(11), "not ranked now");
         assert_eq!(rank(vec![board(1, 4, -1, 0)]), None);
         let ann = parse_standings(answer(vec![]).as_bytes(), ID).unwrap().unwrap();
-        assert_eq!(ann, Standings { alias: Some("Ann".into()), country: Some("us".into()), rank: None });
+        assert_eq!(ann, Standings { alias: Some("Ann".into()), country: Some("us".into()), ..Standings::default() });
         assert_eq!(parse_standings(answer(vec![]).as_bytes(), "76561198000000009"), Ok(None));
         let unknown = br#"{"result":{"code":3, "message":"UNREGISTERED_PROFILE_NAME"}}"#;
         assert_eq!(parse_standings(unknown, ID), Ok(None));
         assert!(parse_standings(b"<html>", ID).is_err());
         assert!(parse_standings(br#"{"result":{"code":9,"message":"DOWN"}}"#, ID).is_err());
+    }
+    #[test]
+    fn relics_answer_gives_every_automatch_board_with_games() {
+        let stat = include_bytes!("../tests/data/relic_personal_stat.json");
+        let ann = parse_standings(stat, ID).unwrap().unwrap();
+        assert_eq!((ann.profile_id, ann.rank), (Some(1001), Some(14)));
+        let boards: Vec<(&str, &str)> = ann.boards.iter().map(|b| (b.mode.as_str(), b.army.as_str())).collect();
+        // Not the empty board, the arranged team's, the custom games' or the AI's.
+        assert_eq!(boards, [("1v1", "Soviet"), ("1v1", "Wehrmacht"), ("2v2", "USF"), ("2v2", "British"), ("4v4", "OKW")]);
+        assert_eq!(
+            ann.boards[1],
+            Coh2Board {
+                mode: "1v1".into(),
+                army: "Wehrmacht".into(),
+                rank: Some(14),
+                best_rank: Some(15),
+                leaderboard_rank: Some(212),
+                wins: 60,
+                losses: 40,
+                streak: 3,
+                drops: 2,
+                disputes: 1,
+            }
+        );
+        let unranked = &ann.boards[0];
+        assert_eq!((unranked.rank, unranked.best_rank, unranked.leaderboard_rank, unranked.streak), (None, Some(9), None, -2));
+        // Every board number Relic has for one player's automatch.
+        let named = |leaderboard_id| {
+            let stat: BoardStat = serde_json::from_value(serde_json::json!({ "statgroup_id": 1, "leaderboard_id": leaderboard_id })).unwrap();
+            stat.automatch().map(|(mode, race)| format!("{} {}", MODES[mode], RACES[race].0))
+        };
+        for (id, name) in [(4, "1v1 Wehrmacht"), (7, "1v1 USF"), (10, "2v2 OKW"), (13, "3v3 Soviet"), (19, "4v4 USF"), (51, "1v1 British"), (54, "4v4 British")] {
+            assert_eq!(named(id).as_deref(), Some(name), "{id}");
+        }
+        for id in [0, 3, 20, 25, 30, 50, 55] {
+            assert_eq!(named(id), None, "{id}");
+        }
+    }
+
+    #[test]
+    fn relics_history_gives_the_latest_matches_from_the_players_side() {
+        let history = include_bytes!("../tests/data/relic_match_history.json");
+        let played = parse_recent_matches(history, 1001).unwrap();
+        // Neither the one still running nor the one the player was not in.
+        let ids: Vec<u64> = played.iter().map(|m| m.match_id).collect();
+        assert_eq!(ids, [9005, 9001, 9003, 9002], "newest first");
+        assert_eq!(
+            played[1],
+            Coh2Match {
+                match_id: 9001,
+                started_epoch_secs: 1_794_978_862,
+                finished_epoch_secs: 1_794_979_206,
+                map_name: "Crossing In The Woods".into(),
+                mode: "1v1".into(),
+                army: "Wehrmacht".into(),
+                won: true,
+                duration_secs: 344,
+                source: "coh2".into(),
+            }
+        );
+        let rest: Vec<_> = played.iter().map(|m| (m.mode.as_str(), m.army.as_str(), m.map_name.as_str(), m.won)).collect();
+        assert_eq!(rest[0], ("Custom", "British", "Langres", false));
+        assert_eq!(rest[2], ("AI", "USF", "Unknown map", true));
+        assert_eq!(rest[3], ("2v2", "Soviet", "Einhoven Country", false));
+        // The other player of 9001 sees it the other way round.
+        let theirs = parse_recent_matches(history, 1002).unwrap();
+        assert!(theirs.iter().any(|m| m.match_id == 9001 && !m.won && m.army == "Soviet"));
+
+        let empty = br#"{"result":{"code":0,"message":"SUCCESS"},"matchHistoryStats":[],"profiles":[]}"#;
+        assert_eq!(parse_recent_matches(empty, 1001), Ok(vec![]));
+        assert!(parse_recent_matches(br#"{"result":{"code":12, "message":"ENDPOINT_IS_DEPRECATED"}}"#, 1001).is_err());
+        assert!(parse_recent_matches(b"<html>", 1001).is_err());
+    }
+
+    #[test]
+    fn a_long_history_keeps_only_the_newest() {
+        let matches: Vec<_> = (1..=80)
+            .map(|n| {
+                serde_json::json!({
+                    "id": n, "mapname": "2p_x", "matchtype_id": 1, "startgametime": 1000 + n * 10, "completiontime": 1005 + n * 10,
+                    "matchhistoryreportresults": [{ "profile_id": 1, "resulttype": 1, "race_id": 1 }],
+                })
+            })
+            .collect();
+        let history = serde_json::json!({ "result": { "code": 0, "message": "SUCCESS" }, "matchHistoryStats": matches });
+        let played = parse_recent_matches(history.to_string().as_bytes(), 1).unwrap();
+        assert_eq!((played.len(), played[0].match_id, played[29].match_id), (MAX_COH2_MATCHES, 80, 51));
     }
 }

@@ -119,7 +119,17 @@ pub(crate) fn aim_vehicle_gun(sq: &mut Squad, yaw: f32) -> bool {
     let traverse = sq.turret_traverse_rad_per_sec();
     if let Some(half) = vehicle_casemate_half_arc_rad(sq) {
         let rel = wrap_angle(yaw - sq.facing_yaw);
-        if rel.abs() > half && sq.target_pos.is_none() && sq.waypoints.is_empty() {
+        if matches!(sq.order, OrderKind::AttackSquad(_)) {
+            // Told to shoot at it: that is where it faces now.
+            sq.desired_facing = None;
+        }
+        // PT-22: a hull still turning to the facing it was ordered to finishes that turn. The
+        // gun pulled it the other way in the same tick, and it swung to and fro.
+        if rel.abs() > half
+            && sq.target_pos.is_none()
+            && sq.waypoints.is_empty()
+            && sq.desired_facing.is_none()
+        {
             sq.facing_yaw = turn_toward(sq.facing_yaw, yaw, sq.rotation_rate_rad);
         }
         let want_rel = wrap_angle(yaw - sq.facing_yaw).clamp(-half, half);
@@ -202,6 +212,40 @@ pub(crate) fn latched_auto_reverse(sq: &mut Squad, to: (f32, f32), goal: (f32, f
     }
     sq.nav_progress.forward = Some(goal);
     false
+}
+
+/// PT-22: beyond this angle (rad, 150°) off its way a hull keeps turning the way round it
+/// began.
+const PIVOT_HOLD_RAD: f32 = 150.0 * std::f32::consts::PI / 180.0;
+/// PT-22: a hull that has turned so far (rad, one and a quarter times round) on the spot for
+/// one goal gives it up.
+const PIVOT_GIVES_UP_RAD: f32 = 2.5 * std::f32::consts::PI;
+
+/// PT-22: how far and which way round a tracked hull still has to turn on the spot. With its
+/// way dead astern the shorter side changes with every step its target takes; the hull
+/// twitched left and right and never came round. It keeps to the side it began with.
+pub(crate) fn held_pivot(sq: &mut Squad, delta: f32) -> f32 {
+    let held = sq.nav_progress.pivot_sign;
+    let delta = if held * delta < 0.0 && delta.abs() > PIVOT_HOLD_RAD {
+        delta + held * std::f32::consts::TAU
+    } else {
+        delta
+    };
+    sq.nav_progress.pivot_sign = if delta == 0.0 { 0.0 } else { delta.signum() };
+    delta
+}
+
+/// PT-22: count `step` rad of turning on the spot for `goal`. True once the hull has been
+/// right round and more for the same goal: no way lies there, and it would turn for ever.
+pub(crate) fn spins_for_nothing(sq: &mut Squad, goal: (f32, f32), step: f32) -> bool {
+    let spun = match sq.nav_progress.spun {
+        Some((for_goal, so_far)) if dist_sq(for_goal.0, for_goal.1, goal.0, goal.1) <= 4.0 => {
+            so_far + step.abs()
+        }
+        _ => step.abs(),
+    };
+    sq.nav_progress.spun = Some((goal, spun));
+    spun > PIVOT_GIVES_UP_RAD
 }
 
 /// Whether a vehicle drives backwards right now: an explicit reverse order, or a plain move

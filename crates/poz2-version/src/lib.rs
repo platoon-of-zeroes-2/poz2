@@ -1,21 +1,39 @@
 //! POZ2 build stamp and lobby build comparison (Milestone 65).
 //!
 //! Versions follow `0.<milestone>.<patch>`: Milestone 65 ships as `0.65.0`. The workspace
-//! `Cargo.toml` holds the number; `build.rs` adds the short git commit.
+//! `Cargo.toml` holds the number; `build.rs` adds the short git commit and the source stamp.
 //!
 //! Three spellings of the same build, each for one reader:
 //!
 //! | Function | Example | Used by |
 //! | --- | --- | --- |
 //! | [`build_version_label`] | `v0.65.0 (abc1234)` | window, menus, `poz2.log` |
-//! | [`wire_version`] | `0.65.0+abc1234` | lobby `client_version` fields |
+//! | [`wire_version`] | `0.65.0+abc1234.t0123456789ab` | lobby `client_version` fields |
 //! | [`bug_report_build`] | `0.65.0-abc1234` | `?build=` of the bug-report site |
 //!
 //! Lockstep multiplayer needs every player on the same build, or the simulations drift
 //! apart (a desync). [`check_lobby_builds`] is the one rule both the clients and the
 //! session server use to spot a player on another build.
+//!
+//! # Which builds are the same (PT-10)
+//!
+//! A release is built from the development repository (the website's download) and again from
+//! the public one (GitHub Releases). The code is the same and the commit ids are not, so the
+//! commit alone called two players on one release a mismatch. The wire spelling therefore
+//! carries two names, and each has its readers:
+//!
+//! - the **commit** (`abc1234`), shown to people, and compared with a release manifest's
+//!   `commit` by the updater and the LAN host offer;
+//! - the **source stamp** (`t` and 12 hex digits), a hash of the tracked `Cargo.toml` and
+//!   `crates/`. It is the same in both repositories and changes with any committed code
+//!   change, so two development builds of one version still never pass for each other.
+//!
+//! [`builds_match`] decides by the source stamp when both sides have one. A build of
+//! uncommitted code, or made without git, has none and is compared by commit as before.
 
 pub mod release;
+#[cfg(test)]
+mod tree_stamp;
 
 /// Milestone 76 (BUG-430): the product's name everywhere a player reads it.
 pub const PRODUCT_NAME: &str = "Platoon of Zeroes 2";
@@ -43,7 +61,12 @@ pub fn github_repo() -> &'static str {
     if is_valid_github_repo(baked) { baked } else { DEFAULT_GITHUB_REPO }
 }
 
-/// Optional community site origin baked at build time (`POZ2_WEB_ORIGIN`, e.g. `https://...`).
+/// Public community website origin used when `update.json` names none and
+/// `POZ2_WEB_ORIGIN` was not overridden (or disabled with `none`) at build time.
+pub const DEFAULT_WEB_ORIGIN: &str = "https://poz2.org";
+
+/// Community site origin baked at build time (`POZ2_WEB_ORIGIN`, defaulting to
+/// [`DEFAULT_WEB_ORIGIN`]; `None` only when explicitly built with `POZ2_WEB_ORIGIN=none`).
 pub fn baked_web_origin() -> Option<&'static str> {
     let baked = env!("POZ2_WEB_ORIGIN_BAKED");
     (!baked.is_empty()).then_some(baked)
@@ -91,6 +114,19 @@ pub const POZ2_GIT_SHA: &str = env!("POZ2_GIT_SHA");
 /// `0.65.0 (abc1234)`: what every binary's `--version` prints after its name.
 pub const VERSION_WITH_SHA: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("POZ2_GIT_SHA"), ")");
 
+/// PT-10: the canonical source stamp, 12 hex digits, or `""` when the build cannot vouch for
+/// its source (uncommitted code, or no git). See the crate documentation.
+pub const POZ2_TREE_STAMP: &str = env!("POZ2_TREE_STAMP");
+
+/// What [`wire_version`] returns.
+pub const WIRE_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("POZ2_WIRE_BUILD"));
+
+/// What sets the source stamp apart from the commit before it in a wire version.
+const TREE_MARK: &str = ".t";
+
+/// Hex digits in a source stamp.
+const TREE_STAMP_LEN: usize = 12;
+
 /// Commit placeholder when the build had no git information.
 pub const UNKNOWN_SHA: &str = "unknown";
 
@@ -99,9 +135,10 @@ pub fn build_version_label() -> String {
     format!("v{POZ2_VERSION} ({POZ2_GIT_SHA})")
 }
 
-/// `0.65.0+abc1234`: the build a client announces in a lobby.
+/// `0.65.0+abc1234.t0123456789ab`: the build a client announces in a lobby, or
+/// `0.65.0+abc1234` when it has no source stamp ([`POZ2_TREE_STAMP`]).
 pub fn wire_version() -> String {
-    format!("{POZ2_VERSION}+{POZ2_GIT_SHA}")
+    WIRE_VERSION.to_string()
 }
 
 /// `0.65.0-abc1234`: the `build` a bug report carries.
@@ -110,19 +147,35 @@ pub fn bug_report_build() -> String {
 }
 
 /// Split `0.65.0+abc1234` into `("0.65.0", "abc1234")`. A missing commit reads as
-/// [`UNKNOWN_SHA`].
+/// [`UNKNOWN_SHA`]. A source stamp is left out ([`wire_tree_stamp`] reads it).
 pub fn split_wire(wire: &str) -> (&str, &str) {
-    let wire = wire.trim();
-    match wire.split_once('+') {
-        Some((version, sha)) if !sha.trim().is_empty() => (version.trim(), sha.trim()),
-        Some((version, _)) => (version.trim(), UNKNOWN_SHA),
-        None => (wire, UNKNOWN_SHA),
-    }
+    let (version, sha, _) = wire_parts(wire);
+    (version, sha)
 }
 
-/// Whether two announced builds can share a lockstep match: the same version and, when
-/// both know it, the same commit. An empty announcement (a build from before Milestone 65,
-/// which sends none) never matches a real one.
+/// The source stamp of `0.65.0+abc1234.t0123456789ab`, when it carries one.
+pub fn wire_tree_stamp(wire: &str) -> Option<&str> {
+    wire_parts(wire).2
+}
+
+/// Version, commit and source stamp of an announced build.
+fn wire_parts(wire: &str) -> (&str, &str, Option<&str>) {
+    let (version, build) = wire.split_once('+').unwrap_or((wire, ""));
+    let build = build.trim();
+    let is_stamp = |s: &str| {
+        s.len() == TREE_STAMP_LEN && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    };
+    let (sha, tree) = match build.rsplit_once(TREE_MARK) {
+        Some((sha, tree)) if is_stamp(tree) => (sha, Some(tree)),
+        _ => (build, None),
+    };
+    (version.trim(), if sha.is_empty() { UNKNOWN_SHA } else { sha }, tree)
+}
+
+/// Whether two announced builds can share a lockstep match: the same version and the same
+/// code. The source stamps settle it when both builds have one, whatever their commits are
+/// (PT-10); else the commits must agree, where both are known. An empty announcement (a build
+/// from before Milestone 65, which sends none) never matches a real one.
 pub fn builds_match(a: &str, b: &str) -> bool {
     let (a, b) = (a.trim(), b.trim());
     if a == b {
@@ -131,9 +184,13 @@ pub fn builds_match(a: &str, b: &str) -> bool {
     if a.is_empty() || b.is_empty() {
         return false;
     }
-    let (va, sa) = split_wire(a);
-    let (vb, sb) = split_wire(b);
-    va == vb && (sa == sb || sa == UNKNOWN_SHA || sb == UNKNOWN_SHA)
+    let (va, sa, ta) = wire_parts(a);
+    let (vb, sb, tb) = wire_parts(b);
+    va == vb
+        && match (ta, tb) {
+            (Some(ta), Some(tb)) => ta == tb,
+            _ => sa == sb || sa == UNKNOWN_SHA || sb == UNKNOWN_SHA,
+        }
 }
 
 /// A lobby build for people: `v0.64.0 (abc1234)`, `v0.65.0`, or, for an empty
@@ -279,7 +336,14 @@ mod tests {
         assert!(!POZ2_GIT_SHA.is_empty());
         assert!(!POZ2_GIT_SHA.contains(char::is_whitespace));
         assert_eq!(build_version_label(), format!("v{POZ2_VERSION} ({POZ2_GIT_SHA})"));
-        assert_eq!(wire_version(), format!("{POZ2_VERSION}+{POZ2_GIT_SHA}"));
+        let stamp = if POZ2_TREE_STAMP.is_empty() { String::new() } else { format!(".t{POZ2_TREE_STAMP}") };
+        assert_eq!(wire_version(), format!("{POZ2_VERSION}+{POZ2_GIT_SHA}{stamp}"));
+        // What the updater, the LAN host offer and the lobby read back out of it.
+        assert_eq!(split_wire(&wire_version()), (POZ2_VERSION, POZ2_GIT_SHA));
+        assert_eq!(wire_tree_stamp(&wire_version()).unwrap_or(""), POZ2_TREE_STAMP);
+        if POZ2_GIT_SHA != UNKNOWN_SHA {
+            assert_eq!(display_wire(&wire_version()), build_version_label());
+        }
         assert_eq!(bug_report_build(), format!("{POZ2_VERSION}-{POZ2_GIT_SHA}"));
         assert_eq!(VERSION_WITH_SHA, format!("{POZ2_VERSION} ({POZ2_GIT_SHA})"));
         assert!(builds_match(&wire_version(), &wire_version()));
@@ -329,6 +393,50 @@ mod tests {
         assert!(!builds_match("", "0.65.0+abc1234"));
         assert!(!builds_match("0.65.0+abc1234", "  "));
         assert!(builds_match("", ""));
+    }
+
+    /// The live playtest: v0.93.1 from the website and v0.93.1 from GitHub Releases.
+    #[test]
+    fn pt10_one_release_from_two_repositories_matches() {
+        let (site, github) = ("0.93.1+d50dee1.t685587d0fedf", "0.93.1+8b25c8b.t685587d0fedf");
+        assert!(builds_match(site, github) && builds_match(github, site));
+        assert!(!builds_match("0.93.1+d50dee1", "0.93.1+8b25c8b"), "the commits alone do not");
+        let check = check_lobby_builds(site, [seat("Me", site, true), seat("Bob", github, false)]);
+        assert_eq!(check, LobbyBuildCheck::Match);
+        assert_eq!(first_build_conflict([seat("Me", site, false), seat("Bob", github, false)]), None);
+        assert_eq!(display_wire(github), "v0.93.1 (8b25c8b)", "the stamp is not for people");
+    }
+
+    #[test]
+    fn pt10_the_stamp_never_joins_different_code() {
+        let ours = "0.94.0+abc1234.t0123456789ab";
+        // Two development builds of one version.
+        assert!(!builds_match(ours, "0.94.0+def5678.tba9876543210"));
+        // Two stamps settle it, even when the commits agree or one is unknown.
+        assert!(!builds_match(ours, "0.94.0+abc1234.tba9876543210"));
+        assert!(!builds_match(ours, "0.94.0+unknown.tba9876543210"));
+        // Another version, whatever the stamp.
+        assert!(!builds_match(ours, "0.94.1+abc1234.t0123456789ab"));
+        // One side without a stamp (uncommitted code, no git): the commit decides, as before.
+        assert!(builds_match(ours, "0.94.0+abc1234"));
+        assert!(!builds_match(ours, "0.94.0+def5678"));
+        assert!(builds_match(ours, "0.94.0+unknown"));
+        assert!(!builds_match(ours, ""));
+    }
+
+    #[test]
+    fn pt10_only_a_wellformed_stamp_is_one() {
+        assert_eq!(split_wire(" 0.94.0+abc1234.t0123456789ab "), ("0.94.0", "abc1234"));
+        assert_eq!(wire_tree_stamp("0.94.0+abc1234.t0123456789ab"), Some("0123456789ab"));
+        for blank in ["0.94.0", "0.94.0+", "0.94.0+ ", "0.94.0+.t0123456789ab"] {
+            assert_eq!(split_wire(blank), ("0.94.0", UNKNOWN_SHA), "{blank}");
+        }
+        // Anything else stays part of the commit text (`POZ2_GIT_SHA` may be a CI label).
+        for sha in ["ci.t12", "abc1234.t0123456789a", "abc1234.t0123456789abc", "abc1234.t0123456789AB", "abc1234.t", "v1.test"] {
+            let wire = format!("0.94.0+{sha}");
+            assert_eq!(split_wire(&wire), ("0.94.0", sha));
+            assert_eq!(wire_tree_stamp(&wire), None, "{sha}");
+        }
     }
 
     #[test]

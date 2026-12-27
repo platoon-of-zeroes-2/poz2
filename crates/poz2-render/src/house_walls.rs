@@ -22,6 +22,9 @@ use crate::texture_upload::{TextureStore, make_each};
 
 const HOUSE_WALL_SHADER: Handle<Shader> = Handle::weak_from_u128(0x850A_11D0_0525_4C3E_9B7F_61D2_A4E8_330C);
 const HOUSE_WALL_WGSL: &str = include_str!("house_wall.wgsl");
+/// The walls' depth and normals for ambient occlusion, with the same openings.
+const HOUSE_WALL_PREPASS_SHADER: Handle<Shader> = Handle::weak_from_u128(0x940A_11D0_0525_4C3E_9B7F_61D2_A4E8_330D);
+const HOUSE_WALL_PREPASS_WGSL: &str = include_str!("house_wall_prepass.wgsl");
 
 /// Sheet alpha below this is an opening: retail stores 0 there and about one half where the
 /// wall shows its own texture.
@@ -37,11 +40,14 @@ pub struct HouseWallPlugin;
 
 impl Plugin for HouseWallPlugin {
     fn build(&self, app: &mut App) {
-        app.world_mut()
-            .resource_mut::<Assets<Shader>>()
-            .insert(HOUSE_WALL_SHADER.id(), Shader::from_wgsl(HOUSE_WALL_WGSL, "house_wall.wgsl"));
-        // No prepass (no camera runs one); a wall casts its shadow like any other prop.
-        app.add_plugins(MaterialPlugin::<HouseWallMaterial> { prepass_enabled: false, ..default() });
+        let mut shaders = app.world_mut().resource_mut::<Assets<Shader>>();
+        shaders.insert(HOUSE_WALL_SHADER.id(), Shader::from_wgsl(HOUSE_WALL_WGSL, "house_wall.wgsl"));
+        shaders.insert(
+            HOUSE_WALL_PREPASS_SHADER.id(),
+            Shader::from_wgsl(HOUSE_WALL_PREPASS_WGSL, "house_wall_prepass.wgsl"),
+        );
+        // A wall casts its shadow like any other prop.
+        app.add_plugins(MaterialPlugin::<HouseWallMaterial>::default());
     }
 }
 
@@ -65,6 +71,10 @@ pub struct HouseWallExt {
 impl MaterialExtension for HouseWallExt {
     fn fragment_shader() -> ShaderRef {
         HOUSE_WALL_SHADER.into()
+    }
+
+    fn prepass_fragment_shader() -> ShaderRef {
+        HOUSE_WALL_PREPASS_SHADER.into()
     }
 }
 
@@ -358,7 +368,7 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
             DirectionalLight { illuminance: 3_000.0, ..default() },
             Transform::from_xyz(3.0, -2.0, 3.0).looking_at(Vec3::ZERO, Vec3::Y),
         ));
-        stage.look(Transform::from_xyz(0.0, 0.0, 5.0).looking_at(Vec3::ZERO, Vec3::Y), 4.0, ROWS as f32);
+        let camera = stage.look(Transform::from_xyz(0.0, 0.0, 5.0).looking_at(Vec3::ZERO, Vec3::Y), 4.0, ROWS as f32);
         let picture = stage.shoot();
         // Middle of strip `s` of wall `row`.
         let at = |row: u32, s: u32| picture.at(s * 16 + 8, row * 16 + 8);
@@ -374,6 +384,23 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
         assert!(at(1, 3)[2] > at(2, 3)[2] + 20, "+U {:?} against -U {:?}", at(1, 3), at(2, 3));
         assert!(at(3, 3)[2] > at(4, 3)[2] + 20, "+V {:?} against -V {:?}", at(3, 3), at(4, 3));
         assert_eq!(at(1, 1), at(2, 1), "the bare wall keeps its own relief");
+
+        // v0.94: with ambient occlusion the depth of the scene is drawn first. The window is a
+        // hole in that as well, or nothing behind it would show.
+        let world = stage.app.world_mut();
+        let card = world.resource_mut::<Assets<Mesh>>().add(Rectangle::new(8.0, 8.0));
+        let red = world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial {
+            base_color: Color::srgb(1.0, 0.0, 0.0),
+            unlit: true,
+            ..default()
+        });
+        world.spawn((Mesh3d(card), MeshMaterial3d(red), Transform::from_xyz(0.0, 0.0, -1.0)));
+        crate::ambient_occlusion::set_ambient_occlusion(&mut world.commands().entity(camera), true);
+        world.flush();
+        let picture = stage.shoot();
+        let (window, paint) = (picture.at(8, 8), picture.at(3 * 16 + 8, 8));
+        assert!(window[0] > 200 && window[1] < 20, "the room shows through the window: {window:?}");
+        assert!(paint[2] > 60 && paint[2] > paint[1] * 2, "and the wall is still painted: {paint:?}");
     }
 
     /// What the shader shows at `uv` of a sheet: `None` in an opening, else how much of the

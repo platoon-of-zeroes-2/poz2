@@ -6,6 +6,9 @@ use serde::Deserialize;
 use crate::ai_team_lanes::LanePlan;
 use crate::ai_objectives::Wishes;
 use crate::ai_personas::AiPersona;
+use crate::construction::okw_supply_trucks::{
+    SWS_HEADQUARTERS, base_building_price, needs_truck_headquarters,
+};
 use crate::ai_tactics::{
     AiLevel, AiSkill, CounterNeeds, DANGER_HIGH, EnemyIntel, InfluenceMap, PushPhase, PushPlan,
     ThreatKind, cutoff_points, cutoff_points_severing, push_eligible, reconnect_points, role_power,
@@ -13,7 +16,7 @@ use crate::ai_tactics::{
 use crate::{
     BuildingKind, BuildingTech, CommanderAbilityKind, CommanderDirective, CommanderId, CoverLevel,
     Faction, FactionTech, PlayerController, PlayerObservation, PointKind, SimCommand, SimWorld,
-    SquadRole, SquadUpgrade, TechUpgrade, UnitVariant, building_cost_for_faction,
+    SquadRole, SquadUpgrade, TechUpgrade, UnitVariant,
     building_obstacle_radius, building_required_tech, dist_sq, faction_builds, placement_is_clear,
     role_cost,
 };
@@ -1273,7 +1276,11 @@ impl TacticalAiController {
                     if !obs.own_squads.iter().any(|s| s.role == SquadRole::Pioneer) {
                         return;
                     }
-                    let (mp, fuel) = building_cost_for_faction(faction, kind);
+                    // One sWS truck at a time.
+                    if !obs.sws_in_transit.is_empty() {
+                        return;
+                    }
+                    let (mp, fuel) = base_building_price(faction, kind);
                     if obs.resources.manpower >= mp
                         && obs.resources.fuel >= fuel
                         && let Some((x, z)) = self
@@ -2069,6 +2076,11 @@ impl TacticalAiController {
             .still_target(obs, 12.0)
             .filter(|s| s.2 >= STRIKE_WORTH)
             .map(|s| (s.0, s.1));
+        let men = self
+            .m85
+            .still_infantry(obs, 12.0)
+            .filter(|s| s.2 >= STRIKE_WORTH)
+            .map(|s| (s.0, s.1));
         let fighting = obs
             .own_squads
             .iter()
@@ -2155,6 +2167,12 @@ impl TacticalAiController {
                         spot.is_some() && r.munitions >= ability.mun,
                     )
                 }
+                // PT-20: propaganda is for men on foot; a tank takes no notice of it.
+                K::Strike if ability.key() == "fear_propaganda" => (
+                    45,
+                    men.unwrap_or(front),
+                    men.is_some() && r.munitions >= ability.mun + keep + 10.0,
+                ),
                 K::Strike | K::Overwatch => (
                     45,
                     strike.unwrap_or(front),
@@ -4369,6 +4387,11 @@ fn role_unlocked_by_buildings(obs: &PlayerObservation, role: SquadRole) -> bool 
     {
         return false;
     }
+    if needs_truck_headquarters(faction, role)
+        && !SWS_HEADQUARTERS.iter().any(|k| obs.built_structures.contains(k))
+    {
+        return false;
+    }
     match SimWorld::required_building_for_role(faction, role) {
         BuildingKind::Hq => true,
         kind => obs.built_structures.contains(&kind),
@@ -4523,7 +4546,7 @@ fn savings_goal_on(obs: &PlayerObservation, path: Vec<TechStep>) -> (f32, f32, f
                         up.cost_for_faction(Faction::British)
                     }
                     _ => {
-                        let (mp, fuel) = building_cost_for_faction(faction, kind);
+                        let (mp, fuel) = base_building_price(faction, kind);
                         (mp, 0.0, fuel)
                     }
                 };
@@ -5078,7 +5101,11 @@ fn issue_structure(
             None => StructIssue::Waiting,
         };
     }
-    let (mp, fuel) = building_cost_for_faction(faction, target);
+    let (mp, fuel) = base_building_price(faction, target);
+    if !obs.sws_in_transit.is_empty() {
+        // One sWS truck at a time.
+        return StructIssue::Waiting;
+    }
     if obs.resources.manpower < mp || obs.resources.fuel < fuel {
         return StructIssue::Waiting;
     }
@@ -5159,7 +5186,7 @@ fn action_producer(faction: Faction, action: AiBuildAction) -> Option<BuildingKi
 fn action_cost(faction: Faction, action: AiBuildAction) -> (f32, f32, f32) {
     match action {
         AiBuildAction::Build(kind) => {
-            let (mp, fuel) = building_cost_for_faction(faction, kind);
+            let (mp, fuel) = base_building_price(faction, kind);
             (mp, 0.0, fuel)
         }
         AiBuildAction::Train(role) => role_cost(role),

@@ -32,11 +32,15 @@ pub mod p2p;
 mod peer;
 mod ping;
 mod protocol;
+mod reject;
 pub mod release_sync;
 pub mod room_code;
+pub mod room_registry;
 mod server;
 mod session;
 mod session_proto;
+mod sides;
+mod start_countdown;
 mod stats_check;
 
 pub use automatch::{
@@ -46,7 +50,7 @@ pub use automatch::{
 pub use chat::{CHAT_BURST, CHAT_WINDOW_MS, MAX_CHAT_CHARS};
 pub use client::NetClient;
 pub use coh2_import::{Coh2Standings, parse_relic_personal_stat, rank_to_seed_elo};
-pub use default_server::default_server_addr;
+pub use default_server::{DEFAULT_SERVER, default_server_addr};
 pub use directory::{
     BrowserFilter, CommunityDirectory, CommunityServer, DirectoryMsg, LiveMatch, MatchKind, MatchListing, MatchStatus,
     ServerInfo, matchmaker_addr_for, normalize_matchmaker_addr, session_addr_on,
@@ -73,6 +77,10 @@ pub use protocol::{
 #[cfg(feature = "p2p")]
 pub use p2p::{P2P_ALPN, P2P_CONNECT_TIMEOUT, P2pNetwork, P2pStats, P2pTunnelGuest, P2pTunnelHost};
 pub use room_code::{ROOM_CODE_PREFIX, RoomCode};
+pub use reject::RejectKind;
+pub use room_registry::{
+    MAX_ROOM_TICKET_CHARS, ROOM_CODE_TTL, RoomCodeInput, RoomCodeLease, SHORT_ROOM_CODE_LEN, resolve_room_code,
+};
 pub use release_sync::{HostReleaseOffer, OfferTrust, local_release_offer};
 pub use server::{GameServer, SessionWatch};
 pub use session::{
@@ -83,6 +91,8 @@ pub use session_proto::{
     NetMsg, PauseVoteTally, ResumePoint, ResyncBase, ResyncReason, SeatStatus, SessionLobby,
     SessionPhase, SessionSeat, TELESTRATOR_MAX_POINTS, token_digest,
 };
+pub use sides::{MAX_LOADOUT_PICKS, MapSides, army_conflict, map_sides_swapped};
+pub use start_countdown::START_COUNTDOWN_MS;
 pub use stats_check::{RANKED_STATS_REFUSAL, ranked_stats_refusal, stats_agree, stats_are_non_standard, stats_conflict};
 
 #[cfg(test)]
@@ -112,6 +122,8 @@ mod tests {
             ai_level: super::protocol::default_ai_level(),
             client_version: String::new(),
             ai_persona: String::new(),
+            commanders: Vec::new(),
+            bulletins: Vec::new(),
         }
     }
 
@@ -127,6 +139,7 @@ mod tests {
             started: false,
             rules: poz2_sim::MatchRules::default(),
             host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(), stats_hash: String::new(),
+            start_picks: Vec::new(), map_sides_randomized: false, swap_map_sides: false, launch_countdown_ms: None,
         }
     }
 

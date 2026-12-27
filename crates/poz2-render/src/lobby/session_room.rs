@@ -119,6 +119,8 @@ impl PublishedLoadout {
 pub(crate) struct SessionRoom {
     /// The player looks at the lobby (its match rules) behind the room.
     minimized: bool,
+    /// When the host last pressed Start.
+    start_pressed_at: Option<Instant>,
     shown: bool,
     /// The loadout last sent, for this session and team.
     sent: Option<(u64, u8, PublishedLoadout)>,
@@ -347,6 +349,9 @@ fn room_status(session: &SessionLobby, me: Option<PlayerId>) -> String {
     if session.is_automatch {
         return automatch_status(session);
     }
+    if session.launch_countdown_ms.is_some() {
+        return "The match is about to start. Any player can cancel.".into();
+    }
     if session.phase == SessionPhase::Drafting {
         return "The draft is running: ready up on the draft board.".into();
     }
@@ -359,10 +364,30 @@ fn room_status(session: &SessionLobby, me: Option<PlayerId>) -> String {
 
 /// Enabled for the lobby host only, and only when the server would accept it.
 fn can_start(session: &SessionLobby, me: Option<PlayerId>) -> (bool, bool) {
-    let host = me.is_some() && session.lobby_host == me && session.phase == SessionPhase::Lobby && !session.is_automatch;
+    let host = me.is_some() && session.lobby_host == me && teams_open(session) && session.launch_countdown_ms.is_none();
     let full = session.seats.iter().all(|s| s.status != SeatStatus::Open);
     let both = (0..2).all(|team| session.occupied().any(|s| s.team == team));
-    (host && full && session.team_size != poz2_net::TeamSize::OneVOne, host && both)
+    let legal = session.army_conflict().is_none();
+    (host && full && session.team_size != poz2_net::TeamSize::OneVOne, host && both && legal)
+}
+
+/// Whether players still change teams: before the draft and the match, and not in an automatch.
+fn teams_open(session: &SessionLobby) -> bool {
+    session.phase == SessionPhase::Lobby && !session.is_automatch
+}
+
+/// The player the lobby host may move to the other team from this seat.
+fn movable(session: &SessionLobby, me: Option<PlayerId>, team: u8, row: u8) -> Option<PlayerId> {
+    let seat = room_seat(session, team, row)?;
+    let host = me.is_some() && session.lobby_host == me && teams_open(session);
+    (host && me != Some(seat.player_id) && seat.ai_difficulty.is_none() && seat.status == SeatStatus::Connected)
+        .then_some(seat.player_id)
+}
+
+/// Why this room cannot start: different builds, or armies that may not fight each other.
+fn room_warning(lobby: &LobbyState, session: &SessionLobby) -> String {
+    let armies = || session.army_conflict().filter(|_| !session.is_automatch);
+    lobby.version_mismatch_banner().or_else(|| armies().map(|why| format!("CANNOT START: {why}."))).unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------------------
@@ -376,9 +401,15 @@ pub(crate) struct SessionRoomRoot;
 pub(crate) enum RoomButton {
     /// Index into [`Faction::all`].
     Army(u8),
+    /// The local player goes to the other team.
+    SwitchTeam,
+    /// The host sends the player in seat `(team, row)` to the other team.
+    Move(u8, u8),
     EditLoadout,
     StartDraft,
     StartNow,
+    /// Any player, while the start is counted down to.
+    CancelStart,
     DraftBoard,
     /// Ready for the automatch, or not after all.
     Ready,
@@ -513,6 +544,8 @@ pub(crate) fn spawn_session_room(mut commands: Commands) {
                     for (i, army) in Faction::all().iter().enumerate() {
                         button(r, RoomButton::Army(i as u8), faction_label(army.code()), (), Val::Px(112.0), 34.0, 13.0, ROW_BG, STEEL_EDGE);
                     }
+                    r.spawn(Node { flex_grow: 1.0, ..default() });
+                    button(r, RoomButton::SwitchTeam, "Switch Team", (), Val::Px(150.0), 34.0, 14.0, ROW_BG, BRASS);
                 });
                 text(panel, "", 14.0, PAPER, None, RoomText::Status);
                 text(panel, "", 13.0, VERSION_RED_EDGE, None, RoomText::Warning);
@@ -528,6 +561,8 @@ pub(crate) fn spawn_session_room(mut commands: Commands) {
                     button(r, RoomButton::DraftBoard, "Draft Board", (), Val::Px(180.0), 44.0, 15.0, GO, GO_EDGE);
                     button(r, RoomButton::StartDraft, "Draft Teams & Map", (), Val::Px(210.0), 44.0, 15.0, ROW_BG, GO_EDGE);
                     button(r, RoomButton::StartNow, "START MATCH", (), Val::Px(210.0), 44.0, 17.0, GO, GO_EDGE);
+                    let cancel = (start_countdown::CANCEL_LABEL, start_countdown::CANCEL_BG);
+                    button(r, RoomButton::CancelStart, cancel.0, (), Val::Px(210.0), 44.0, 17.0, cancel.1, GO_EDGE);
                     button(r, RoomButton::Ready, "", RoomText::ReadyLabel, Val::Px(210.0), 44.0, 17.0, GO, GO_EDGE);
                 });
             });
@@ -631,6 +666,7 @@ fn spawn_card(col: &mut ChildBuilder<'_>, team: u8, seat: u8) {
                 text(info, "", 11.0, PAPER, None, RoomText::Commanders(team, seat));
                 text(info, "", 11.0, MUTED, None, RoomText::Bulletins(team, seat));
             });
+        button(card, RoomButton::Move(team, seat), "Move", (), Val::Px(58.0), 28.0, 12.0, ROW_BG, BRASS);
     });
 }
 
@@ -655,12 +691,25 @@ pub(crate) fn handle_room_buttons(
                     field_army(&mut lobby, army.code());
                 }
             }
+            RoomButton::SwitchTeam => send(&bridge, NetMsg::SwitchTeam { player_id: None }),
+            RoomButton::Move(team, row) => {
+                let me = bridge.peer.as_ref().and_then(|p| p.lock().unwrap_or_else(|poison| poison.into_inner()).player_id());
+                if let Some(id) = bridge.lobby.as_ref().and_then(|session| movable(session, me, *team, *row)) {
+                    send(&bridge, NetMsg::SwitchTeam { player_id: Some(id) });
+                }
+            }
             RoomButton::EditLoadout => open_loadout(&mut lobby, 0),
             RoomButton::StartDraft => {
                 let mode = lobby.ranked.mode;
                 send(&bridge, NetMsg::StartDraft { mode });
             }
-            RoomButton::StartNow => send(&bridge, NetMsg::ForceStart),
+            RoomButton::StartNow => {
+                room.start_pressed_at = Some(Instant::now());
+                send(&bridge, NetMsg::ForceStart);
+            }
+            // It takes the place of Start, under the second press of a double click.
+            RoomButton::CancelStart if start_countdown::is_double_click(room.start_pressed_at) => {}
+            RoomButton::CancelStart => send(&bridge, NetMsg::CancelStart),
             RoomButton::DraftBoard => lobby.ranked.open = true,
             RoomButton::Ready => {
                 let me = bridge.peer.as_ref().and_then(|p| p.lock().unwrap_or_else(|poison| poison.into_inner()).player_id());
@@ -733,6 +782,7 @@ pub(crate) fn sync_session_room(
     let army = local_faction(&lobby);
     let my_team = session.and_then(|(_, l)| Some(l.seat(me?)?.team));
     let (draft, start) = session.map_or((false, false), |(_, l)| can_start(l, me));
+    let counting = session.is_some_and(|(_, l)| l.launch_countdown_ms.is_some());
     let drafting = session.is_some_and(|(_, l)| l.phase == SessionPhase::Drafting);
     for (kind, interaction, mut node, mut bg, mut edge) in &mut nodes.p2() {
         let (fill, border, visible) = match kind {
@@ -741,9 +791,16 @@ pub(crate) fn sync_session_room(
                 let fits = !automatch && my_team.zip(row).is_some_and(|(team, row)| fits_team(row, team));
                 if row == Some(army) { (GO, GO_EDGE, fits) } else { (ROW_BG, STEEL_EDGE, fits) }
             }
+            RoomButton::SwitchTeam => {
+                (ROW_BG, BRASS, my_team.is_some() && session.is_some_and(|(_, l)| teams_open(l)))
+            }
+            RoomButton::Move(team, row) => {
+                (ROW_BG, BRASS, session.is_some_and(|(_, l)| movable(l, me, *team, *row).is_some()))
+            }
             RoomButton::EditLoadout => (ROW_BG, BRASS, my_team.is_some()),
             RoomButton::StartDraft => (ROW_BG, GO_EDGE, draft),
             RoomButton::StartNow => (GO, GO_EDGE, start),
+            RoomButton::CancelStart => (start_countdown::CANCEL_BG, GO_EDGE, counting && my_team.is_some()),
             RoomButton::DraftBoard => (GO, GO_EDGE, drafting),
             RoomButton::Ready if ready => (ROW_BG, STEEL_EDGE, automatch),
             RoomButton::Ready => (GO, GO_EDGE, automatch && my_team.is_some()),
@@ -773,7 +830,7 @@ pub(crate) fn sync_session_room(
         let (value, tint) = match *role {
             RoomText::Title => (room_title(session, ping), BRASS),
             RoomText::Status => (room_status(session, me), PAPER),
-            RoomText::Warning => (lobby.version_mismatch_banner().unwrap_or_default(), VERSION_RED_EDGE),
+            RoomText::Warning => (room_warning(&lobby, session), VERSION_RED_EDGE),
             RoomText::Notes => (recent_notes(&chat), MUTED),
             RoomText::Countdown => (countdown_line(session, me), PAPER),
             RoomText::ReadyLabel => (if ready { "NOT READY" } else { READY }.to_string(), BUTTON_TEXT),
@@ -857,10 +914,11 @@ mod tests {
         let mut app = ui_app(w, h);
         app.insert_resource(LobbyState::new(Vec::new(), "maps/test.sgb", true));
         app.init_resource::<ChatState>().init_resource::<SessionRoom>().init_resource::<online::OnlineState>();
+        app.add_event::<crate::audio::GameSfx>();
         let mut bridge = SessionPeerBridge::default();
         bridge.attach(join(server, name));
         app.insert_resource(bridge);
-        app.add_systems(Startup, spawn_session_room);
+        app.add_systems(Startup, (spawn_session_room, start_countdown::spawn_countdown_bar));
         app.add_systems(
             Update,
             (
@@ -869,7 +927,9 @@ mod tests {
                 publish_session_loadout,
                 preview_session_map,
                 handle_room_buttons,
+                start_countdown::handle_countdown_button,
                 sync_session_room,
+                start_countdown::sync_countdown_bar,
                 show_odds,
                 crate::player_cards::sync_odds_bars,
                 fit_lobby_button_labels,
@@ -881,7 +941,7 @@ mod tests {
     }
 
     /// The part of `drive_session_peer` the room needs.
-    fn pump(mut bridge: ResMut<SessionPeerBridge>, mut state: ResMut<LobbyState>) {
+    fn pump(mut bridge: ResMut<SessionPeerBridge>, mut state: ResMut<LobbyState>, mut chat: ResMut<ChatState>) {
         let claim = state.take_start_claim();
         let news = bridge.peer.as_ref().map(|peer| {
             let mut peer = peer.lock().unwrap();
@@ -889,6 +949,11 @@ mod tests {
                 peer.send(NetMsg::ClaimStartSpot { spot_index }).unwrap();
             }
             let events = peer.poll();
+            for event in &events {
+                if let poz2_net::PeerEvent::Net(NetMsg::Error { message }) = event {
+                    chat.push_incoming("SYSTEM".into(), format!("Session host: {message}"), false);
+                }
+            }
             let mut picks = events.into_iter().filter_map(|event| match event {
                 poz2_net::PeerEvent::Net(NetMsg::TeamStartPicks { picks, .. }) => Some(picks),
                 _ => None,
@@ -1093,6 +1158,62 @@ mod tests {
         });
     }
 
+    /// The host's Start counts down in everybody's room, everybody has the button that calls it
+    /// off, and everybody reads who pressed it.
+    #[test]
+    fn any_player_of_a_room_can_cancel_the_countdown() {
+        use start_countdown::{CancelStartButton, CountdownLine};
+        let server = server(TeamSize::TwoVTwo);
+        let mut host = room_app(&server, "Ann", 1920.0, 1080.0);
+        let mut guest = room_app(&server, "Bob", 1280.0, 720.0);
+        let seconds = |app: &App| app.world().resource::<SessionPeerBridge>().lobby.as_ref().and_then(|l| l.launch_countdown_ms);
+        let both = |host: &mut App, guest: &mut App, done: &dyn Fn(&App) -> bool| {
+            update_until(host, |app| done(app));
+            update_until(guest, |app| done(app));
+            (0..4).for_each(|_| [&mut *host, &mut *guest].into_iter().for_each(App::update));
+        };
+        both(&mut host, &mut guest, &|app| {
+            app.world().resource::<SessionPeerBridge>().lobby.as_ref().is_some_and(|l| l.occupied().count() == 2)
+        });
+        let visible = |app: &mut App, want: RoomButton| {
+            let button = room_button(app, want);
+            rect_of(app.world(), button).is_some()
+        };
+        let bar = |app: &mut App| {
+            let (line, button) = (with::<CountdownLine>(app)[0], with::<CancelStartButton>(app)[0]);
+            let shown = rect_of(app.world(), line).map(|_| app.world().get::<Text>(line).unwrap().0.clone());
+            (shown, rect_of(app.world(), button).is_some())
+        };
+        assert!(visible(&mut host, RoomButton::StartNow) && !visible(&mut host, RoomButton::CancelStart));
+        assert_eq!(bar(&mut host), (None, false));
+
+        for from_the_bar in [false, true] {
+            let start = room_button(&mut host, RoomButton::StartNow);
+            press(&mut host, start);
+            both(&mut host, &mut guest, &|app| seconds(app).is_some());
+            for app in [&mut host, &mut guest] {
+                let (line, button) = bar(app);
+                assert!(line.is_some_and(|line| line.starts_with("STARTING IN ")) && button);
+                assert!(visible(app, RoomButton::CancelStart) && !visible(app, RoomButton::StartNow));
+                assert!(text_of(app, RoomText::Status).contains("Any player can cancel"));
+                assert_eq!(cut_texts(app), Vec::<String>::new());
+            }
+            let cancel = if from_the_bar {
+                with::<CancelStartButton>(&mut guest)[0]
+            } else {
+                room_button(&mut guest, RoomButton::CancelStart)
+            };
+            press(&mut guest, cancel);
+            both(&mut host, &mut guest, &|app| seconds(app).is_none());
+            for app in [&mut host, &mut guest] {
+                assert_eq!(bar(app), (Some("Start cancelled by Bob".into()), false));
+                assert!(!visible(app, RoomButton::CancelStart));
+            }
+            assert!(visible(&mut host, RoomButton::StartNow), "ready to start again");
+            assert_eq!(server.lobby().phase, SessionPhase::Lobby);
+        }
+    }
+
     /// The seat's army follows its team, and the skirmish setup comes back afterwards.
     #[test]
     fn the_seat_borrows_an_army_that_fits_its_team_and_returns_it() {
@@ -1109,6 +1230,50 @@ mod tests {
         app.update();
         assert_eq!(army(&app), Faction::Soviet);
         assert!(app.world().resource::<LobbyState>().army_before_online.is_none());
+    }
+
+    /// Everybody changes teams on their own, the host moves the others, and an army goes to
+    /// the side its new team fights on.
+    #[test]
+    fn players_switch_teams_and_the_host_moves_the_others() {
+        let server = server(TeamSize::TwoVTwo);
+        let mut app = room_app(&server, "Ann", 1920.0, 1080.0);
+        let _bob = join(&server, "Bob");
+        let team = |name: &str| server.lobby().seats.iter().find(|s| s.name == name).map(|s| s.team);
+        let shown = |app: &App, name: &str, team: u8| {
+            let session = app.world().resource::<SessionPeerBridge>().lobby.as_ref();
+            session.is_some_and(|l| l.seats.iter().any(|s| s.name == name && s.team == team))
+        };
+        update_until(&mut app, |app| shown(app, "Bob", 1));
+        app.update();
+        let (bobs, own) = (room_button(&mut app, RoomButton::Move(1, 0)), room_button(&mut app, RoomButton::Move(0, 0)));
+        let display = |app: &App, e: Entity| app.world().get::<Node>(e).unwrap().display;
+        assert_eq!((display(&app, bobs), display(&app, own)), (Display::Flex, Display::None));
+        press(&mut app, bobs);
+        update_until(&mut app, |app| shown(app, "Bob", 0));
+        assert_eq!((team("Ann"), team("Bob")), (Some(0), Some(0)));
+
+        let switch = room_button(&mut app, RoomButton::SwitchTeam);
+        press(&mut app, switch);
+        update_until(&mut app, |app| shown(app, "Ann", 1));
+        update_until(&mut app, |app| !local_faction(app.world().resource::<LobbyState>()).is_allies());
+        assert_eq!(server.lobby().army_conflict(), None);
+    }
+
+    /// Two teams on one side: the room says so and the start button stays away.
+    #[test]
+    fn an_illegal_line_up_is_named_and_cannot_start() {
+        let server = server(TeamSize::OneVOne);
+        let ann = join(&server, "Ann");
+        let _bob = join(&server, "Bob");
+        let mut session = server.lobby();
+        let state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
+        assert!(can_start(&session, ann.player_id()).1);
+        assert_eq!(room_warning(&state, &session), "");
+        session.seats[1].faction_code = "british".into();
+        assert!(!can_start(&session, ann.player_id()).1);
+        let line = room_warning(&state, &session);
+        assert!(line.starts_with("CANNOT START: both teams have Allied armies"), "{line}");
     }
 
     /// A server that keeps the seat's army (automatch) is believed, not asked forever.
@@ -1174,7 +1339,9 @@ mod tests {
             let screen = Rect { min: screen.min * k, max: screen.max * k };
             let mut boxes: Vec<Rect> = Vec::new();
             let mut entities = with::<RoomCard>(&mut app);
-            entities.extend(with::<RoomButton>(&mut app));
+            // The Move buttons lie on the cards.
+            let on_card = |app: &App, e: &Entity| matches!(app.world().get(*e), Some(RoomButton::Move(..)));
+            entities.extend(with::<RoomButton>(&mut app).into_iter().filter(|e| !on_card(&app, e)));
             for rect in entities.into_iter().filter_map(|e| rect_of(app.world(), e)) {
                 assert!(screen.contains(rect.min) && screen.contains(rect.max), "{w}x{h}: {rect:?} off screen");
                 for other in &boxes {

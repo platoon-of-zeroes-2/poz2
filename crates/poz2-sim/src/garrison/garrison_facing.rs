@@ -65,6 +65,8 @@ impl SimWorld {
     }
 
     /// Whether a click at `(x, z)` lands on the house squad `squad_id` is garrisoned in.
+    /// PT-05: on the house, not on the ground beside it: a gun sent to the foot of its own
+    /// wall turned in its window and stayed inside.
     pub(crate) fn m47_click_on_own_house(&self, squad_id: SquadId, x: f32, z: f32) -> bool {
         let Some(bid) = self.squads.get(&squad_id).and_then(|s| s.garrisoned_in) else {
             return false;
@@ -72,7 +74,7 @@ impl SimWorld {
         self.world_buildings
             .iter()
             .find(|b| b.id == bid && !b.destroyed)
-            .is_some_and(|b| footprint_gap(b, x, z) <= 1.5)
+            .is_some_and(|b| footprint_gap(b, x, z) <= 0.1)
     }
 
     /// Per-tick Milestone 47 upkeep: forget facing orders of guns that left their house,

@@ -10,7 +10,7 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
-use poz2_net::{GamePeer, NetMsg, PeerConfig, PeerEvent, RoomCode, SessionLobby, SessionPhase};
+use poz2_net::{GamePeer, NetMsg, PeerConfig, PeerEvent, SessionLobby, SessionPhase};
 
 use super::online::{OnlineState, Pending, join_p2p};
 use super::*;
@@ -76,6 +76,8 @@ pub(crate) struct RejoinState {
     peer: Option<(Mutex<GamePeer>, Instant)>,
     /// What arrived with the Welcome, for once the world stands.
     held: Vec<PeerEvent>,
+    /// A LAN or room-code rejoin is on its way through the lobby.
+    joining: bool,
     pub status: String,
 }
 
@@ -221,7 +223,9 @@ impl RejoinState {
             }
             Some(OfferKind::Lan) => {
                 let Some(saved) = lobby.saved_rejoin.clone() else { return };
-                if RoomCode::looks_like_code(&saved.addr) {
+                lobby.join_refusal = None;
+                self.joining = true;
+                if super::is_room_code(&saved.addr) {
                     // The room is reached through its tunnel again, then the seat reclaimed.
                     lobby.join_addr.clone_from(&saved.addr);
                     lobby.player_name.clone_from(&saved.player_name);
@@ -258,7 +262,7 @@ impl RejoinState {
             Some(OfferKind::Lan) => lobby.saved_rejoin.as_ref().map(|s| s.addr.clone()),
             None => None,
         };
-        let Some(addr) = addr.filter(|a| !RoomCode::looks_like_code(a)) else { return };
+        let Some(addr) = addr.filter(|a| !super::is_room_code(a)) else { return };
         self.probed_at = Some(Instant::now());
         let (tx, rx) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new().name("poz2-rejoin-probe".into()).spawn(move || {
@@ -339,6 +343,15 @@ pub(crate) fn drive_rejoin(
     let rejoin = &mut *rejoin;
     if lobby.open && !bridge.is_attached() {
         rejoin.poll_probe(&lobby, unix_now());
+    }
+    if rejoin.joining {
+        if let Some(why) = &lobby.join_refusal {
+            rejoin.status = format!("Could not rejoin: {why}");
+            rejoin.joining = false;
+        } else if matches!(&lobby.net, NetMode::Client { client, .. } if client.has_joined()) {
+            rejoin.status.clear();
+            rejoin.joining = false;
+        }
     }
     if let Some(rx) = &rejoin.dialing {
         match rx.try_recv() {
@@ -566,7 +579,8 @@ mod tests {
     /// saved token alone; a token the server does not know is thrown away.
     #[test]
     fn one_click_reclaims_the_seat_of_a_running_match() {
-        let cfg = SessionConfig { team_size: TeamSize::OneVOne, tick_hz: 0, ..SessionConfig::default() };
+        let cfg =
+            SessionConfig { team_size: TeamSize::OneVOne, tick_hz: 0, start_countdown_ms: 0, ..SessionConfig::default() };
         let server = GameServer::bind("127.0.0.1:0", cfg, PrivateEloStore::in_memory()).unwrap();
         let addr = server.local_addr().to_string();
         let join = |name: &str| {

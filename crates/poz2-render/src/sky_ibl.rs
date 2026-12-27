@@ -16,10 +16,13 @@
 //!   by `ambient_scale` and turned by `ambient_light_rotation`. The flat `AmbientLight`
 //!   stays as a low floor so the cubemap carries the sky-above / ground-below tint.
 //! * **Soldier fill light**: retail's separate infantry key light (`soldier_light_*`),
-//!   a soft, warm, non-shadowing directional light at 20-30% of the sun so uniforms and
-//!   hulls stay readable on their unlit side while the sun's shadows stay crisp.
-//! * **Post**: `ColorGrading` saturation `1 - desaturation` and a subtle bright-pass
-//!   `Bloom` whenever the map's `bp_threshold` is set.
+//!   a soft, warm, non-shadowing directional light at 9-16% of the sun, so uniforms and
+//!   hulls stay readable on their unlit side. Bevy cannot keep a directional light to some
+//!   meshes, so it falls on the ground and on armour too: it has to stay small, or it fills
+//!   every shadow on the map (v0.94: 20-30% of the sun was three quarters of the light in
+//!   Langres' shadows, and maps and tanks looked bleached).
+//! * **Post**: `ColorGrading` saturation `1 - desaturation`, a subtle bright-pass `Bloom`
+//!   whenever the map's `bp_threshold` is set, and the filmic [`TONE_CURVE`].
 //! * **Wartime grade** (Milestone 51b): retail ships `desaturation` 0 on nearly every MP
 //!   map (Langres Winter 0.07); its grim look comes from a low tone-map exposure
 //!   (`exposure` 0.71-0.93, `tm_middle_grey` 0.142-0.18), steel-grey fog gradients
@@ -36,6 +39,7 @@
 //! so the DDS faces upload untouched.
 
 use bevy::core_pipeline::bloom::{Bloom, BloomCompositeMode, BloomPrefilter};
+use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::pbr::environment_map::EnvironmentMapLight;
 use bevy::pbr::{NotShadowCaster, NotShadowReceiver};
@@ -65,32 +69,43 @@ pub const FALLBACK_AMBIENT_MAP: &str = "spring_morning_clear";
 /// `ambient_scale`. With the flat floor below, Langres (spring_morning_clear x 1.45) lights
 /// flat ground about as brightly as the pre-M27 flat ambient did, but blue from the sky
 /// above and dark from the ground below.
-pub const RETAIL_IBL_PER_SCALE: f32 = 80.0;
-/// Share of the pre-M27 flat ambient kept as a floor once the cubemaps are lit.
-pub const FLAT_AMBIENT_SHARE_WITH_IBL: f32 = 0.40;
+///
+/// v0.94: up from 80 as the flat floor came down, so that more of the light in the shade has
+/// a direction (sky above, ground below) and less of it is the same on every face.
+pub const RETAIL_IBL_PER_SCALE: f32 = 95.0;
+/// Share of the pre-M27 flat ambient kept as a floor once the cubemaps are lit. It lights
+/// every face alike, so each bit of it takes shape out of a hull or a ditch (v0.94: 0.40
+/// before).
+pub const FLAT_AMBIENT_SHARE_WITH_IBL: f32 = 0.31;
 /// Horizontal radius the sky dome is scaled to: inside the camera's 1 000 m far plane
 /// from every RTS camera height, well outside the 486 m fog wall.
 pub const SKY_DOME_RADIUS_M: f32 = 820.0;
-/// Soldier fill light as a share of the sun: never below 20 %, never above 30 %.
-pub const SOLDIER_FILL_MIN: f32 = 0.20;
-pub const SOLDIER_FILL_MAX: f32 = 0.30;
+/// Soldier fill light as a share of the sun: never below 13 %, never above 21 % (v0.94;
+/// 20-30 % before).
+pub const SOLDIER_FILL_MIN: f32 = 0.13;
+pub const SOLDIER_FILL_MAX: f32 = 0.21;
+/// Fill share per unit of retail soldier light intensity (Langres 1.55 -> 17 %).
+pub const SOLDIER_FILL_PER_INTENSITY: f32 = 0.11;
 /// M30 shadow-crush guard. Image-based ambient never drops below this `ambient_scale`:
 /// City 17 Spring (0.52) and Minsk Pocket (0.48) crushed shaded brick and timber walls
-/// to near black. Maps at or above it (Langres 1.45, the snow maps) are untouched.
-pub const IBL_AMBIENT_SCALE_FLOOR: f32 = 0.78;
+/// to near black. Maps at or above it (Langres 1.45, the snow maps) are untouched. v0.94:
+/// down from 0.78, balanced so dark maps keep contrast without crushing shadows.
+pub const IBL_AMBIENT_SCALE_FLOOR: f32 = 0.74;
 /// Below this retail `ambient_scale` a map counts as low-ambient and also gets a little
 /// more sky-bounce floor and soldier fill ([`SkyIblConfig::low_ambient_lift`]).
 pub const LOW_AMBIENT_SCALE: f32 = 0.80;
 /// Extra share of the flat ambient kept as sky bounce at full low-ambient lift.
 pub const LOW_AMBIENT_FLAT_SHARE_BOOST: f32 = 0.10;
 /// Soldier fill minimum at full low-ambient lift (still within [`SOLDIER_FILL_MAX`]).
-pub const LOW_AMBIENT_SOLDIER_FILL_MIN: f32 = 0.25;
+pub const LOW_AMBIENT_SOLDIER_FILL_MIN: f32 = 0.18;
 /// Distance of the fill light's transform from the map centre (direction is all that counts).
 const FILL_LIGHT_DISTANCE_M: f32 = 260.0;
-/// Colour grading (M43): shadow lift on every map (linear, added in the shadows only).
-pub const GRADE_SHADOW_LIFT: f32 = 0.004;
-/// Extra shadow lift at full low-ambient lift (City 17 Spring, Minsk Pocket).
-pub const GRADE_LOW_AMBIENT_SHADOW_LIFT: f32 = 0.008;
+/// Colour grading (M43): shadow lift on every map (linear, added in the shadows only). A
+/// lift is a veil of grey over everything dark, so it stays small while keeping shaded
+/// units and terrain clearly readable (v0.94: 0.004 before).
+pub const GRADE_SHADOW_LIFT: f32 = 0.0030;
+/// Extra shadow lift at full low-ambient lift (City 17 Spring, Minsk Pocket; 0.008 before).
+pub const GRADE_LOW_AMBIENT_SHADOW_LIFT: f32 = 0.0060;
 /// Mid-tone contrast: a touch above neutral so sunlit faces separate from shaded ones
 /// (Milestone 51b: 1.04 -> 1.06, a light bleach-bypass bite).
 pub const GRADE_MIDTONE_CONTRAST: f32 = 1.06;
@@ -116,6 +131,14 @@ pub const GRADE_RETAIL_EXPOSURE_REFERENCE: f32 = 0.80;
 pub const GRADE_MIN_EXPOSURE_EV: f32 = -0.30;
 /// Share of the darkening a dark (low-ambient) map is spared, at full lift.
 pub const GRADE_LOW_AMBIENT_EXPOSURE_RELIEF: f32 = 0.7;
+/// The camera's tone curve. Bevy's own choice (`TonyMcMapface`) is made to be neutral: it
+/// lifts the shade and pulls colour out of anything bright, which on ground lit by a hazy
+/// sun reads as bleached. The ACES curve has the toe and the shoulder of the film look
+/// retail grades to.
+pub const TONE_CURVE: Tonemapping = Tonemapping::AcesFitted;
+/// Exposure (EV) that puts mid tones under [`TONE_CURVE`] where they were: the fitted ACES
+/// curve is darker than Bevy's own for the same light.
+pub const TONE_CURVE_EXPOSURE_EV: f32 = 0.68;
 /// White balance (Bevy `temperature`, CIE x offset; negative is cooler): steel grey...
 pub const GRADE_WARTIME_TEMPERATURE: f32 = -0.006;
 /// ...and colder on snow maps (overcast blue-grey).
@@ -500,13 +523,13 @@ impl SkyIblConfig {
         SOLDIER_FILL_MIN + (LOW_AMBIENT_SOLDIER_FILL_MIN - SOLDIER_FILL_MIN) * self.low_ambient_lift()
     }
 
-    /// Fill light share of the sun: `0.16 x soldier intensity`, kept in 20-30 %
-    /// (25-30 % on the darkest maps).
+    /// Fill light share of the sun: [`SOLDIER_FILL_PER_INTENSITY`] `x` the soldier light's
+    /// intensity, kept in 9-16 % (14-16 % on the darkest maps).
     pub fn soldier_fill_ratio(&self) -> f32 {
         let i = self.soldier_light.intensity;
         let min = self.soldier_fill_min();
         if i > 0.0 {
-            (0.16 * i).clamp(min, SOLDIER_FILL_MAX)
+            (SOLDIER_FILL_PER_INTENSITY * i).clamp(min, SOLDIER_FILL_MAX)
         } else {
             min
         }
@@ -567,15 +590,16 @@ impl SkyIblConfig {
     /// The camera's colour grading: the Milestone 43 calibration (retail saturation, a
     /// small shadow lift so the darkest shade never crushes to black, more on
     /// low-ambient maps, gentle mid-tone contrast, highlight gain under 1 so sunlit snow
-    /// and pale stone keep their texture), graded toward the wartime palette of
-    /// Milestone 51b: muted post saturation, slate-grey shadows, dusty highlights, a
-    /// light bleach-bypass contrast, slightly lower exposure and a cool white balance.
+    /// and pale stone keep their texture), exposed for [`TONE_CURVE`] and graded toward the
+    /// wartime palette of Milestone 51b: muted post saturation, slate-grey shadows, dusty
+    /// highlights, a light bleach-bypass contrast, slightly lower exposure and a cool white
+    /// balance.
     pub fn color_grading(&self) -> ColorGrading {
         let snow = self.snow_depth > 0.0;
         let lift = self.low_ambient_lift();
         ColorGrading {
             global: ColorGradingGlobal {
-                exposure: self.wartime_exposure_ev(),
+                exposure: self.wartime_exposure_ev() + TONE_CURVE_EXPOSURE_EV,
                 temperature: if snow { GRADE_SNOW_TEMPERATURE } else { GRADE_WARTIME_TEMPERATURE },
                 post_saturation: self.wartime_post_saturation(),
                 ..default()
@@ -986,7 +1010,7 @@ pub fn apply_sky_ibl(
                 ec.remove::<EnvironmentMapLight>();
             }
         }
-        ec.insert(cfg.color_grading());
+        ec.insert((cfg.color_grading(), TONE_CURVE));
         match cfg.bloom() {
             Some(bloom) => {
                 ec.insert(bloom);
@@ -1151,6 +1175,53 @@ mod tests {
         assert!(load_sky_dome_parts(&vfs, &none).is_empty());
     }
 
+    /// v0.94 (bleached maps), measured in a drawn picture: under the new curve a mid grey is
+    /// as bright as it was, everything darker is deeper without closing up, and sunlit snow
+    /// stays short of white.
+    #[test]
+    fn the_tone_curve_deepens_the_shade_and_holds_the_mid_tones_and_the_snow() {
+        // Nearly black, a shaded hull, shaded earth, shaded grass, mid grey, sunlit snow.
+        const LEVELS: [f32; 8] = [0.01, 0.02, 0.05, 0.1, 0.18, 0.7, 0.85, 1.0];
+        let Some(mut stage) = crate::test_pictures::Stage::new(256, 32, |_| {}) else {
+            return;
+        };
+        for (i, l) in LEVELS.into_iter().enumerate() {
+            let world = stage.app.world_mut();
+            let card = world.resource_mut::<Assets<Mesh>>().add(Rectangle::new(1.0, 1.0));
+            let grey = world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial {
+                base_color: LinearRgba::rgb(l, l, l).into(),
+                unlit: true,
+                ..default()
+            });
+            world.spawn((Mesh3d(card), MeshMaterial3d(grey), Transform::from_xyz(i as f32 - 3.5, 0.0, 0.0)));
+        }
+        let camera = stage.look(Transform::from_xyz(0.0, 0.0, 5.0), 8.0, 1.0);
+        // As the battlefield's camera: without HDR Bevy leaves the sections of the grade out.
+        stage.app.world_mut().get_mut::<Camera>(camera).unwrap().hdr = true;
+        let mut drawn = |curve: Tonemapping, grade: ColorGrading| {
+            stage.app.world_mut().entity_mut(camera).insert((curve, grade));
+            let picture = stage.shoot();
+            [0, 1, 2, 3, 4, 5, 6, 7].map(|i| picture.at(i * 32 + 16, 16)[1])
+        };
+        let summer = SkyIblConfig::langres_default();
+        let winter = SkyIblConfig { snow_depth: 0.4, ..summer.clone() };
+        let mut before = summer.color_grading();
+        before.global.exposure = summer.wartime_exposure_ev();
+        before.shadows.lift = 0.004;
+        let old = drawn(Tonemapping::TonyMcMapface, before);
+        for (name, map) in [("summer", &summer), ("winter", &winter)] {
+            let new = drawn(TONE_CURVE, map.color_grading());
+            eprintln!("{name}: {old:?} -> {new:?}");
+            assert!((new[4] - old[4]).abs() <= 8, "{name}: mid grey {} -> {}", old[4], new[4]);
+            for i in 0..3 {
+                assert!(new[i] < old[i] - 8, "{name}: level {i} {} -> {}", old[i], new[i]);
+            }
+            assert!(new[1] >= 12 && new[2] - new[1] >= 12, "{name}: the darks stay apart: {new:?}");
+            assert!((185..=235).contains(&new[5]), "{name}: snow {}", new[5]);
+            assert!(new[6] - new[5] >= 5 && new[7] - new[6] >= 3 && new[7] < 245, "{name}: snow keeps its shape: {new:?}");
+        }
+    }
+
     #[test]
     fn langres_maps_name_their_retail_sky_and_ambient() {
         let Some(vfs) = live_vfs() else {
@@ -1184,7 +1255,7 @@ mod tests {
         assert!(!fill.shadows_enabled, "fill never casts shadows");
         let sun = RETAIL_SUN_LUX_PER_INTENSITY * l.sun_diffuse_intensity;
         let share = fill.illuminance / sun;
-        assert!((0.20..=0.30).contains(&share), "fill share {share}");
+        assert!((0.13..=0.21).contains(&share), "fill share {share}");
         // The light shines from its retail orbit toward the map centre.
         let toward = retail_sun_direction(230.0, 32.0);
         assert!(tf.forward().dot(-toward) > 0.99);
@@ -1221,7 +1292,7 @@ mod tests {
                 "{}",
                 dark.ibl_intensity()
             );
-            assert!(dark.ibl_intensity() > RETAIL_IBL_PER_SCALE * dark.ambient_scale * 1.45);
+            assert!(dark.ibl_intensity() > RETAIL_IBL_PER_SCALE * dark.ambient_scale * 1.25);
             // ...the flat sky bounce gets its lift on top...
             let plain = RETAIL_AMBIENT_PER_SCALE * IBL_AMBIENT_SCALE_FLOOR * FLAT_AMBIENT_SHARE_WITH_IBL;
             assert!(dark.flat_ambient_with_ibl() > plain * 1.15, "{}", dark.flat_ambient_with_ibl());
@@ -1231,11 +1302,11 @@ mod tests {
                 ..dark.clone()
             };
             let r = weak.soldier_fill_ratio();
-            assert!((0.24..=SOLDIER_FILL_MAX).contains(&r), "{r}");
-            // The total shade light (IBL + flat) on the dark map is at least ~55 % of
-            // Langres', where it used to be a third.
+            assert!((0.16..=SOLDIER_FILL_MAX).contains(&r), "{r}");
+            // The total shade light (IBL + flat) on the dark map is about half of Langres',
+            // where retail's own numbers make it a third.
             let shade = |c: &SkyIblConfig| c.ibl_intensity() + c.flat_ambient_with_ibl();
-            assert!(shade(dark) > 0.5 * shade(&langres), "{} vs {}", shade(dark), shade(&langres));
+            assert!(shade(dark) > 0.45 * shade(&langres), "{} vs {}", shade(dark), shade(&langres));
         }
         // Langres and every map at or above the floor pass through bit for bit.
         for scale in [0.8f32, 1.0, 1.45, 2.2] {
@@ -1553,7 +1624,8 @@ mod tests {
 
     /// Bevy 0.15's sectional grade (`tonemapping_shared.wgsl` `sectional_color_grading`,
     /// including its shadow/highlight blend at the lower midtone edge) followed by the
-    /// post saturation; white balance and the tone curve itself are left out.
+    /// post saturation; white balance, the tone curve itself and the exposure that makes up
+    /// for it are left out.
     fn grade_pixel(g: &ColorGrading, rgb: [f32; 3]) -> [f32; 3] {
         let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
         let level = (rgb[0] + rgb[1] + rgb[2]) / 3.0;
@@ -1578,7 +1650,7 @@ mod tests {
         let (sat, con, gam, gain, lift) =
             (mix(|s| s.saturation), mix(|s| s.contrast), mix(|s| s.gamma), mix(|s| s.gain), mix(|s| s.lift));
         let l = luma(rgb);
-        let ev = 2f32.powf(g.global.exposure);
+        let ev = 2f32.powf(g.global.exposure - TONE_CURVE_EXPOSURE_EV);
         let c = rgb.map(|x| {
             let x = l + sat * (x - l);
             let x = 0.5 + (x - 0.5) * con;
@@ -1649,7 +1721,8 @@ mod tests {
             let overall = g.global.post_saturation * g.midtones.saturation;
             assert!((0.75..=0.90).contains(&overall), "{name}: overall saturation {overall}");
             // Slightly darker, never crushed: -0.30..0 EV.
-            assert!((GRADE_MIN_EXPOSURE_EV..=0.0).contains(&g.global.exposure), "{name}: ev {}", g.global.exposure);
+            let ev = g.global.exposure - TONE_CURVE_EXPOSURE_EV;
+            assert!((GRADE_MIN_EXPOSURE_EV..=1e-6).contains(&ev), "{name}: ev {ev}");
             // Cool white balance, a hair (|x| <= 0.015 of CIE x).
             assert!((-0.015..0.0).contains(&g.global.temperature), "{name}");
             // Shadows the greyest section, highlights dusty.
@@ -1762,7 +1835,8 @@ mod tests {
             let cfg = SkyIblConfig::for_map(&map);
             assert!((cfg.retail_exposure - a.exposure).abs() < 1e-6, "{query}");
             let g = cfg.color_grading();
-            assert!(g.global.exposure <= 0.0 && g.global.exposure >= GRADE_MIN_EXPOSURE_EV, "{query}");
+            let ev = g.global.exposure - TONE_CURVE_EXPOSURE_EV;
+            assert!((GRADE_MIN_EXPOSURE_EV - 1e-6..=1e-6).contains(&ev), "{query}: {ev}");
             assert!(g.global.post_saturation < 1.0 && g.global.post_saturation > 0.75, "{query}");
             if grey_fog {
                 // The far fog settles on a steel grey: channels within 0x30 of each other.

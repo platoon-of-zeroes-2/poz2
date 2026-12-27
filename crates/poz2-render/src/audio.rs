@@ -488,6 +488,7 @@ impl PreloadedAudioBank {
         load_matching(&mut pools.mortar_incoming, 1, &|p| {
             p.ends_with("weapons/artillery/mortar_incoming/mortar_shell_incoming_lp.smf")
         });
+        pools.mortar_incoming = pools.mortar_incoming.iter().filter_map(|wav| shape_mortar_whine(wav)).collect();
         load_matching(&mut pools.artillery_incoming, 2, &|p| {
             is_artillery_incoming_clip(p)
         });
@@ -1681,10 +1682,13 @@ pub(crate) const MIX_EXPLOSION_GAIN: f32 = 0.88;
 /// Artillery and other heavy blasts (radius 5.5 m and up). Demolition charges use
 /// [`demo_blast_gain`], up to 1.0.
 pub(crate) const MIX_EXPLOSION_HEAVY_GAIN: f32 = 0.96;
-/// Incoming artillery and mortar whistles, scaled by the impact point's distance:
-/// clearly over the gunfire.
+/// Incoming howitzer shells, scaled by the impact point's distance: clearly over the gunfire.
 pub(crate) const MIX_ARTILLERY_WHISTLE_GAIN: f32 = 0.82;
-pub(crate) const MIX_MORTAR_WHISTLE_GAIN: f32 = 0.78;
+/// A mortar bomb's whine (PT-30): a warning under the gunfire, not a jet engine over it. Its
+/// clip is already shaped and levelled by [`shape_mortar_whine`].
+pub(crate) const MIX_MORTAR_WHISTLE_GAIN: f32 = 0.50;
+/// A smoke shell's whine.
+pub(crate) const MIX_SMOKE_WHISTLE_GAIN: f32 = 0.30;
 /// The short whistle over a field-gun barrage target.
 pub(crate) const MIX_FIELD_GUN_WHISTLE_GAIN: f32 = 0.76;
 /// Tank main guns: a punchy boom (AT guns: [`AT_GUN_GAIN`]).
@@ -2214,6 +2218,101 @@ pub(crate) fn play_match_found_chime(
 
 /// Seconds before impact that a mortar / artillery round's incoming whistle starts (M27).
 pub(crate) const INCOMING_WHISTLE_LEAD_SECS: f32 = 1.1;
+
+/// Loudest quarter second of the shaped mortar whine, dBFS. The raw loop is a flat -9.
+pub(crate) const MORTAR_WHINE_PEAK_RMS_DB: f32 = -19.0;
+
+/// The mortar whine as it is played: retail's `mortar_shell_incoming_lp` is 1.5 s of flat,
+/// full-scale hiss that retail's sound engine fades, filters and bends as the bomb falls.
+/// Played raw it began at full volume from nothing, which is the "jet sucking air" of PT-30.
+/// Here it swells from silence over [`INCOMING_WHISTLE_LEAD_SECS`], falls in pitch and
+/// darkens as it comes down, and ends in a short fade under the burst.
+pub(crate) fn shape_mortar_whine(wav: &[u8]) -> Option<Vec<u8>> {
+    let (rate, src) = pcm16_mono(wav)?;
+    if src.len() < 64 || rate < 8000 {
+        return None;
+    }
+    let dt = 1.0 / rate as f32;
+    let tail = 0.12;
+    let n = ((INCOMING_WHISTLE_LEAD_SECS + tail) * rate as f32) as usize;
+    let (mut at, mut lp1, mut lp2, mut hp_in, mut hp) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let t = i as f32 * dt;
+        let u = (t / INCOMING_WHISTLE_LEAD_SECS).min(1.0);
+        // Falling pitch, by reading the loop slower and slower.
+        let k = at as usize % src.len();
+        let s = src[k] + (src[(k + 1) % src.len()] - src[k]) * at.fract();
+        at = (at + 1.12 - 0.42 * u) % src.len() as f32;
+        // Two poles take the hiss off the top, one takes the rumble off the bottom.
+        let a = 1.0 - (-std::f32::consts::TAU * (2100.0 - 900.0 * u) * dt).exp();
+        lp1 += a * (s - lp1);
+        lp2 += a * (lp1 - lp2);
+        hp = 0.96 * (hp + lp2 - hp_in);
+        hp_in = lp2;
+        let swell = u * u * (0.35 + 0.65 * u);
+        let fade = ((n - i) as f32 * dt / tail).min(1.0);
+        out.push(hp * swell * fade);
+    }
+    let win = rate as usize / 4;
+    let loudest = out.chunks(win).map(|c| (c.iter().map(|v| v * v).sum::<f32>() / win as f32).sqrt()).fold(0.0, f32::max);
+    if loudest <= 1.0e-5 {
+        return None;
+    }
+    let peak = out.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+    let gain = (10.0f32.powf(MORTAR_WHINE_PEAK_RMS_DB / 20.0) / loudest).min(0.7 / peak);
+    Some(pcm16_wav(rate, out.iter().map(|v| v * gain)))
+}
+
+/// Sample rate and samples of a 16-bit PCM WAV, channels averaged.
+fn pcm16_mono(wav: &[u8]) -> Option<(u32, Vec<f32>)> {
+    if wav.len() < 12 || &wav[0..4] != b"RIFF" || &wav[8..12] != b"WAVE" {
+        return None;
+    }
+    let (mut i, mut fmt, mut data) = (12usize, None, None);
+    while i + 8 <= wav.len() {
+        let size = u32::from_le_bytes(wav[i + 4..i + 8].try_into().ok()?) as usize;
+        let body = &wav[i + 8..(i + 8).saturating_add(size).min(wav.len())];
+        match &wav[i..i + 4] {
+            b"fmt " if body.len() >= 16 => {
+                let half = |k: usize| u16::from_le_bytes([body[k], body[k + 1]]);
+                let rate = u32::from_le_bytes(body[4..8].try_into().ok()?);
+                fmt = Some((half(0), half(2) as usize, rate, half(14)));
+            }
+            b"data" => data = Some(body),
+            _ => {}
+        }
+        i = (i + 8).saturating_add(size + (size & 1));
+    }
+    let (1, channels @ 1.., rate, 16) = fmt? else { return None };
+    let samples = data?
+        .chunks_exact(2 * channels)
+        .map(|f| f.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b) as f32).sum::<f32>() / (channels as f32 * 32768.0))
+        .collect();
+    Some((rate, samples))
+}
+
+/// A mono 16-bit PCM WAV.
+fn pcm16_wav(rate: u32, samples: impl ExactSizeIterator<Item = f32>) -> Vec<u8> {
+    let bytes = samples.len() as u32 * 2;
+    let mut out = Vec::with_capacity(44 + bytes as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + bytes).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * 2).to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&bytes.to_le_bytes());
+    for s in samples {
+        out.extend_from_slice(&((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
+    }
+    out
+}
 
 /// Which incoming whistle a shell earns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2765,10 +2864,10 @@ fn coaxial_pool(bank: &AudioBank, faction: Faction) -> &[Handle<AudioSource>] {
 fn pin_voice_prefix(faction: Faction) -> &'static str {
     match faction {
         Faction::Soviet => {
-            "data/sound/wav/speech/gameplay/soviet/order_confirmation/conscript_squad_2/sb_cn2_pin_hmggen_"
+            "data/sound/wav/speech/gameplay/soviet/order_confirmation/conscript_squad_2/sb_cn2_pin_gengen_"
         }
         Faction::Wehrmacht => {
-            "data/sound/wav/speech/gameplay/german/event_confirmation/german_grenadiers/xb_gre_pin_hmggen_"
+            "data/sound/wav/speech/gameplay/german/event_confirmation/german_grenadiers/xb_gre_pin_gengen_"
         }
         Faction::UsForces => {
             "data/sound/wav/speech/xp1/gameplay/aef/event_confirmation/rifleman_1/"
@@ -6323,7 +6422,8 @@ pub(crate) const ENGINE_DAMAGED_BOOST: f32 = 1.45;
 pub(crate) const ENGINE_DAMAGED_KNOCK: f32 = 0.30;
 
 /// Retail "under fire" unit speech (`events/underfire`, the `_ufw_` lines) per army:
-/// the line-infantry squad's directory and file stem, then the medium-tank crew's. The
+/// the line-infantry squad's directory and file stem, then the medium-tank crew's
+/// ([`under_fire_file`] also looks in the recording sessions below that directory). The
 /// intel officers record no "unit under attack" line in any army (their event folders
 /// are `hqattack`, `fbattack`, `friendlydestroyed`...), so the squad's own voice calls
 /// it, as in retail.
@@ -6338,12 +6438,12 @@ pub(crate) fn under_fire_prefixes(faction: Faction) -> (&'static str, &'static s
             "data/sound/wav/speech/gameplay/german/event_confirmation/german_medium_tank/xb_mtk_ufw_",
         ),
         Faction::UsForces => (
-            "data/sound/wav/speech/xp1/gameplay/aef/event_confirmation/rifleman_1/session_2/ab_r1s_ufw_",
-            "data/sound/wav/speech/xp1/gameplay/aef/event_confirmation/tank_medium/session_2/ab_mtk_ufw_",
+            "data/sound/wav/speech/xp1/gameplay/aef/event_confirmation/rifleman_1/ab_r1s_ufw_",
+            "data/sound/wav/speech/xp1/gameplay/aef/event_confirmation/tank_medium/ab_mtk_ufw_",
         ),
         Faction::Okw => (
-            "data/sound/wav/speech/xp1/gameplay/west_german/event_confirmation/volksgrenadier/session_2/wb_vlk_ufw_",
-            "data/sound/wav/speech/xp1/gameplay/west_german/event_confirmation/tank_medium/session_2/wb_mtk_ufw_",
+            "data/sound/wav/speech/xp1/gameplay/west_german/event_confirmation/volksgrenadier/wb_vlk_ufw_",
+            "data/sound/wav/speech/xp1/gameplay/west_german/event_confirmation/tank_medium/wb_mtk_ufw_",
         ),
         Faction::British => (
             "data/sound/wav/speech/xp2/gameplay/tommy/cb_tom_ufw_",
@@ -6352,9 +6452,27 @@ pub(crate) fn under_fire_prefixes(faction: Faction) -> (&'static str, &'static s
     }
 }
 
+/// Whether `path` is a clip of `prefix` (from [`under_fire_prefixes`]) with source code `tag`.
+/// The US and OKW casts keep their lines in one folder per recording session, and the second
+/// session has the machine-gun lines and no generic one: read alone, it made every American
+/// and every Volksgrenadier under rifle fire shout "It's an HMG!" (PT-31).
+fn under_fire_file(prefix: &str, tag: &str, path: &str) -> bool {
+    let (Some((dir, stem)), Some((at, file))) = (prefix.rsplit_once('/'), path.rsplit_once('/')) else {
+        return false;
+    };
+    (at == dir || at.strip_prefix(dir).is_some_and(|sub| sub.starts_with('/')))
+        && !at.ends_with("/alt")
+        && file.starts_with(stem)
+        && file.contains(tag)
+        && !banned_voice_line(file)
+}
+
 /// `_ufw_` source codes for a generic "taking fire" call, best first: `gege` (from
-/// anything), `gemg` (machine-gun fire), `gein` (infantry), `geat` (AT fire, tanks).
-const UNDER_FIRE_TAGS: [&str; 4] = ["_ufw_gege", "_ufw_gemg", "_ufw_gein", "_ufw_geat"];
+/// anything), `gein` (infantry), `geat` (AT fire, tanks). `gemg` ("It's an HMG!") used to be
+/// among them, so every rifle skirmish was called out as a machine gun (PT-31).
+const UNDER_FIRE_TAGS: [&str; 3] = ["_ufw_gege", "_ufw_gein", "_ufw_geat"];
+/// The call for a heavy machine gun firing on the squad, and for nothing else.
+const UNDER_HMG_FIRE_TAG: &str = "_ufw_gemg";
 const UNDER_FIRE_CLIPS: usize = 4;
 
 pub(crate) const FACTIONS: [Faction; 5] = [
@@ -6381,6 +6499,8 @@ struct RawM31Pools {
     alert_chime: Vec<Vec<u8>>,
     under_fire_inf: [Vec<Vec<u8>>; 5],
     under_fire_tank: [Vec<Vec<u8>>; 5],
+    /// Infantry under a heavy machine gun.
+    under_fire_hmg: [Vec<Vec<u8>>; 5],
     engine_backfire: Vec<Vec<u8>>,
     engine_grind: Vec<Vec<u8>>,
     /// Archive paths of what loaded, by pool name (for the live-archive tests).
@@ -6427,6 +6547,11 @@ impl RawM31Pools {
         for f in FACTIONS {
             let (inf, tank) = under_fire_prefixes(f);
             let i = faction_index(f);
+            out.under_fire_hmg[i] = take(
+                &format!("under_fire_hmg:{f:?}"),
+                &|p| under_fire_file(inf, UNDER_HMG_FIRE_TAG, p),
+                UNDER_FIRE_CLIPS,
+            );
             for (dst, prefix, kind) in [
                 (&mut out.under_fire_inf[i], inf, "inf"),
                 (&mut out.under_fire_tank[i], tank, "tank"),
@@ -6439,7 +6564,7 @@ impl RawM31Pools {
                     let label = format!("under_fire_{kind}:{f:?}");
                     dst.extend(take(
                         &label,
-                        &|p| p.starts_with(prefix) && p.contains(tag) && !banned_voice_line(p),
+                        &|p| under_fire_file(prefix, tag, p),
                         left,
                     ));
                 }
@@ -6462,6 +6587,7 @@ impl RawM31Pools {
             + self.alert_chime.len()
             + self.under_fire_inf.iter().map(Vec::len).sum::<usize>()
             + self.under_fire_tank.iter().map(Vec::len).sum::<usize>()
+            + self.under_fire_hmg.iter().map(Vec::len).sum::<usize>()
             + self.engine_backfire.len()
             + self.engine_grind.len()
     }
@@ -6478,6 +6604,7 @@ impl RawM31Pools {
             alert_chime: up(&mut self.alert_chime),
             under_fire_inf: std::array::from_fn(|i| up(&mut self.under_fire_inf[i])),
             under_fire_tank: std::array::from_fn(|i| up(&mut self.under_fire_tank[i])),
+            under_fire_hmg: std::array::from_fn(|i| up(&mut self.under_fire_hmg[i])),
             engine_backfire: up(&mut self.engine_backfire),
             engine_grind: up(&mut self.engine_grind),
         }
@@ -6493,6 +6620,7 @@ struct M31Bank {
     alert_chime: Vec<Handle<AudioSource>>,
     under_fire_inf: [Vec<Handle<AudioSource>>; 5],
     under_fire_tank: [Vec<Handle<AudioSource>>; 5],
+    under_fire_hmg: [Vec<Handle<AudioSource>>; 5],
     engine_backfire: Vec<Handle<AudioSource>>,
     engine_grind: Vec<Handle<AudioSource>>,
 }
@@ -6589,6 +6717,20 @@ fn note_under_fire_without_playing(director: &mut AudioDirector, sim: &SimResour
     );
 }
 
+/// How near a squad a burst passes to be one fired at it.
+const HMG_AT_SQUAD_M: f32 = 6.0;
+
+/// Whether an enemy heavy machine gun team fires on `sq` this tick: the only thing that earns
+/// the "It's an HMG!" call (PT-31). A squad's light machine gun or a tank's coaxial is not one.
+pub(crate) fn hmg_firing_on(world: &SimWorld, sq: &Squad) -> bool {
+    world.last_shots.iter().any(|shot| {
+        shot.team != sq.team
+            && !shot.is_cannon
+            && (shot.to.0 - sq.x).hypot(shot.to.1 - sq.z) <= HMG_AT_SQUAD_M
+            && shot_shooter(world, shot).is_some_and(|s| s.role == SquadRole::MachineGun)
+    })
+}
+
 /// Speak "we're taking fire!" in the attacked squad's own army voice, over a crisp UI
 /// warning chime, throttled per squad and across the army.
 fn observe_under_fire(
@@ -6623,6 +6765,8 @@ fn observe_under_fire(
     let i = faction_index(faction);
     let pool = if sq.role.is_vehicle() {
         or_pool(&bank.m31.under_fire_tank[i], &bank.m31.under_fire_inf[i])
+    } else if hmg_firing_on(&sim.world, sq) {
+        or_pool(&bank.m31.under_fire_hmg[i], &bank.m31.under_fire_inf[i])
     } else {
         or_pool(&bank.m31.under_fire_inf[i], &bank.m31.under_fire_tank[i])
     };
@@ -7459,7 +7603,9 @@ impl VoiceLine {
         let tags: &'static [&'static str] = match self {
             L::Select => speaker.select_tags(),
             L::Order => speaker.order_tags(),
-            L::Pinned => &["pin_"],
+            // Never `pin_hmggen` / `pin_genm42` / `pin_gensni`, which name a gun that may not
+            // be there (PT-31).
+            L::Pinned => &["pin_gengen"],
             L::Retreat => &["ret_"],
             L::Annoyed => &["sla_genge"],
             L::Vet => &["vet_gen"],
@@ -13413,7 +13559,9 @@ mod tests {
         band("heavy explosion", MIX_EXPLOSION_HEAVY_GAIN, 0.85, 1.0);
         band("demo charge", demo_blast_gain(1.0), 0.85, 1.0);
         band("artillery whistle", MIX_ARTILLERY_WHISTLE_GAIN, 0.75, 0.85);
-        band("mortar whistle", MIX_MORTAR_WHISTLE_GAIN, 0.75, 0.85);
+        // PT-30: the whines sit under the gunfire, a smoke shell's under a bomb's.
+        band("mortar whistle", MIX_MORTAR_WHISTLE_GAIN, 0.40, 0.55);
+        band("smoke whistle", MIX_SMOKE_WHISTLE_GAIN, 0.20, 0.35);
         band("field-gun whistle", MIX_FIELD_GUN_WHISTLE_GAIN, 0.75, 0.85);
         band("tank cannon", MIX_TANK_CANNON_GAIN, 0.75, 0.92);
         band("AT gun", at_gun_report_gain(1.0), 0.75, 0.92);
@@ -15119,6 +15267,7 @@ mod tests {
                 pools.under_fire_inf[i].len() >= 2,
                 "{f:?} infantry under-fire lines"
             );
+            assert!(pools.under_fire_hmg[i].len() >= 2, "{f:?} HMG lines");
             assert!(
                 pools.under_fire_tank[i].len() >= 2,
                 "{f:?} tank-crew under-fire lines"
@@ -15136,6 +15285,8 @@ mod tests {
             .filter(|(l, _)| l.starts_with("under_fire"))
         {
             assert!(path.contains("_ufw_"), "{label}: {path}");
+            // PT-31: "It's an HMG!" is said of a heavy machine gun and nothing else.
+            assert_eq!(path.contains("_ufw_gemg"), label.starts_with("under_fire_hmg"), "{label}: {path}");
         }
         assert!(pools.engine_backfire.len() >= 3 && pools.engine_grind.len() == 2);
     }

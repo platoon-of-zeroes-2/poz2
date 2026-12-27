@@ -6992,6 +6992,19 @@ pub enum SimCommand {
         class: crate::combat::attack_stance::StanceUnitClass,
         stance: Option<crate::combat::attack_stance::AttackStance>,
     },
+    /// Turn this player's researched forward retreat point (the OKW Battlegroup HQ's Retreat
+    /// Point, a British Forward Assembly's) on or off. It is on once researched; while it is
+    /// off squads retreat to the headquarters. Reinforcing there does not depend on it.
+    SetForwardRetreat {
+        enabled: bool,
+    },
+    /// Cancel one entry of a squad's upgrade queue ([`crate::SimWorld::squad_upgrade_queue`],
+    /// 0 being the upgrade it is fitting) and take back its price.
+    /// [`SimCommand::CancelSquadUpgrade`] cancels the one being fitted.
+    CancelQueuedSquadUpgrade {
+        squad_id: SquadId,
+        index: u8,
+    },
 }
 
 /// One shift-queued order of [`SimCommand::QueueOrder`] (Milestone 44).
@@ -7078,6 +7091,7 @@ impl SimCommand {
             | Self::DismountVehicleCrew { squad_id }
             | Self::RecrewVehicle { squad_id, .. }
             | Self::CancelSquadUpgrade { squad_id }
+            | Self::CancelQueuedSquadUpgrade { squad_id, .. }
             | Self::TogglePrioritizeVehicles { squad_id }
             | Self::PlaceRadioBeacon { squad_id, .. }
             | Self::ToggleVehicleCamo { squad_id }
@@ -7135,6 +7149,7 @@ impl SimCommand {
             | Self::DetonateDemoCharge { .. }
             | Self::CancelBuilding { .. }
             | Self::CallInEmergencyEngineers
+            | Self::SetForwardRetreat { .. }
             | Self::SetAiTakeover { .. }
             | Self::TransferResources { .. }
             | Self::OfferUnitTransfer { .. }

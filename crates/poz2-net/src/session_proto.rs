@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::draft::{DraftAction, DraftMode, DraftState, TeamSize};
 use crate::ladder::PlayerCard;
 use crate::protocol::TickBundle;
+use crate::sides::{MapSides, clean_picks};
 
 /// How a lobby seat is currently driven.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +83,21 @@ impl SessionSeat {
         self.faction_code == HIDDEN_FACTION
     }
 
+    /// [`Self::commanders`] as retail server ids, at most [`crate::MAX_LOADOUT_PICKS`]. Clients
+    /// send the ids as text; anything else in the list is left out.
+    pub fn commander_ids(&self) -> Vec<u32> {
+        Self::ids(&self.commanders)
+    }
+
+    /// [`Self::bulletins`] as retail server ids, like [`Self::commander_ids`].
+    pub fn bulletin_ids(&self) -> Vec<u32> {
+        Self::ids(&self.bulletins)
+    }
+
+    fn ids(picks: &[String]) -> Vec<u32> {
+        clean_picks(&picks.iter().filter_map(|id| id.trim().parse().ok()).collect::<Vec<u32>>())
+    }
+
     /// Withhold the army: the faction reads [`HIDDEN_FACTION`], the picks are gone.
     fn hide_loadout(&mut self) {
         self.faction_code = HIDDEN_FACTION.to_string();
@@ -116,7 +132,9 @@ pub struct SessionLobby {
     pub spectators: Vec<String>,
     #[serde(default)]
     pub draft: Option<DraftState>,
-    /// Teams spawn at each other's start positions (set by `Rematch { swap_sides: true }`).
+    /// Teams spawn at each other's start positions. Settled when the lobby opens
+    /// ([`crate::SessionConfig::map_sides`]); the lobby host changes it with
+    /// [`NetMsg::SetMapSides`], and `Rematch { swap_sides: true }` turns it round.
     #[serde(default)]
     pub sides_swapped: bool,
     pub match_id: u64,
@@ -136,6 +154,11 @@ pub struct SessionLobby {
     /// there. The server sends the lobby again every second while it runs.
     #[serde(default)]
     pub automatch_countdown_ms: Option<u64>,
+    /// The lobby host pressed Start: milliseconds until the match begins, in whole seconds,
+    /// unless a player calls it off ([`NetMsg::CancelStart`]). The server sends the lobby again
+    /// every second while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_countdown_ms: Option<u32>,
     /// The matchmaker set this session up. Leaving it before the start costs Elo, unless it is
     /// against the AI.
     #[serde(default)]
@@ -202,6 +225,12 @@ impl SessionLobby {
                 is_local: Some(seat.player_id) == me,
             }),
         )
+    }
+
+    /// Why the armies of the occupied seats may not fight each other
+    /// ([`crate::army_conflict`]), or `None`.
+    pub fn army_conflict(&self) -> Option<String> {
+        crate::army_conflict(self.occupied().map(|seat| (seat.team, seat.faction_code.as_str())))
     }
 
     /// Milestone 65, server side: why the occupied seats may not start a match together
@@ -326,8 +355,12 @@ pub enum NetMsg {
     StartDraft { mode: DraftMode },
     /// C→S. One draft step (veto, re-roll, captain pick, host swap, ready).
     Draft(DraftAction),
-    /// C→S. Lobby host launches with the current teams.
+    /// C→S. Lobby host launches with the current teams. With two or more people in the lobby a
+    /// countdown comes first ([`SessionLobby::launch_countdown_ms`]).
     ForceStart,
+    /// C→S. Any player calls off the start that is being counted down to. Without a countdown it
+    /// does nothing.
+    CancelStart,
     /// C→S. Orders for the next sealed tick; the player id comes from the connection.
     Commands { commands: Vec<SimCommand> },
     /// C→S. World hash at `tick` (every `hash_interval` ticks).
@@ -359,9 +392,22 @@ pub enum NetMsg {
     /// C→S. Lobby host sets the match rules (lobby phase only); the lobby broadcast and
     /// [`NetMsg::MatchStart`] carry them to every peer.
     SetMatchRules { rules: poz2_sim::MatchRules },
+    /// C→S, in the lobby (a draft makes its own teams). Move to the other team, into an open
+    /// seat or in exchange with the AI. `player_id` is the player to move: oneself (or `None`),
+    /// or for the lobby host anybody. The player keeps seat id and token, gives up the claimed
+    /// start, and gets an army of the new side if theirs fights on the other one.
+    SwitchTeam {
+        #[serde(default)]
+        player_id: Option<PlayerId>,
+    },
+    /// C→S. Lobby host chooses which end of the map each team starts from
+    /// ([`SessionLobby::sides_swapped`]); [`MapSides::Random`] leaves it to the coin of
+    /// this lobby's `session_id`. Claimed starts are void when the sides change.
+    SetMapSides { sides: MapSides },
     /// C→S. Milestone 47 Team Pick starts ([`poz2_sim::MatchRules::team_start_pick`]):
     /// claim start `spot_index` (`0..per_team`) of your team's side of the map, in the
-    /// lobby or draft. The server tells only your own team ([`NetMsg::TeamStartPicks`]).
+    /// lobby or draft. A start has one owner: a teammate's claim stands. Claiming the one you
+    /// hold gives it up. The server tells only your own team ([`NetMsg::TeamStartPicks`]).
     ClaimStartSpot { spot_index: usize },
     /// S→C, sent only to the seats of `team` (never the enemy team or spectators): that
     /// team's current start picks, `(seat player id, spot index)`. The finished picks reach

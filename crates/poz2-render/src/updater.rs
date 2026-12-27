@@ -24,10 +24,18 @@
 //! Ed25519 signature must verify; a server without signatures is trusted as before through
 //! HTTPS and its secret token.
 //!
-//! **Secondary** (GitHub Releases, used when there is no primary or it cannot be reached):
+//! **The project's site** (PT-10; used when `update.json` names no primary): the public
+//! `<origin>/download/manifest.json` and `manifest.json.sig` of the web origin baked into this
+//! build ([`poz2_version::baked_web_origin`]). The signature is checked over the raw bytes
+//! before a field is read. While a release is being published the site can serve files of two
+//! releases, so one that does not check out is "try again later" and never installed.
+//!
+//! **Secondary** (GitHub Releases, used when neither of those can be reached):
 //! the latest release's `manifest.json` and `manifest.json.sig` assets. The signature must
 //! verify against the release key baked into this build (`POZ2_RELEASE_PUBKEY`); a build
-//! without one never installs from GitHub unless `allow_unsigned` is set.
+//! without one never installs from the site or from GitHub unless `allow_unsigned` is set.
+//! As a fallback GitHub only counts when it has a newer *version*: two sources with two builds
+//! of one version would otherwise replace each other's for ever.
 //!
 //! Either way, a manifest naming another build than this one downloads the platform's
 //! file into `poz2-client[.exe].new` beside the program, hashing it on the way; only a
@@ -43,7 +51,7 @@
 //!   goes on without a word (a check started from the lobby says what went wrong).
 //! - Linux swaps by `rename(new, exe)`. Windows cannot replace a running `.exe` but can
 //!   rename it, so it renames `exe -> exe.old`, then `new -> exe`; the next start deletes
-//!   `exe.old`.
+//!   `exe.old` (and keeps trying while the old program is still closing).
 //! - The token is never logged or shown.
 
 use std::collections::BTreeMap;
@@ -272,6 +280,8 @@ pub fn find_live_update_json() -> Option<(PathBuf, Result<UpdateConfig, String>)
 pub enum Source {
     /// The token-gated update server (primary).
     Server(TokenServer),
+    /// The project's public site, `https://host` (no token; signed releases).
+    Web { origin: String },
     /// GitHub Releases of `repo` (secondary).
     GitHub { repo: String },
     /// A LAN host's signed release offer (lobby version sync).
@@ -327,14 +337,18 @@ pub enum Trust {
 }
 
 /// The sources a launch or lobby check tries, in order: the primary server when
-/// `update.json` names one, then GitHub Releases when this build can verify them (a baked
-/// release key) or the player accepts unsigned builds.
+/// `update.json` names one, else the project's site; then GitHub Releases. The public ones
+/// only when this build can verify them (a baked release key) or the player accepts unsigned
+/// builds.
 pub fn sources_for(cfg: Option<&UpdateConfig>, policy: &TrustPolicy) -> Vec<Source> {
     let mut out = Vec::new();
+    let public = policy.public_key.is_some() || policy.allow_unsigned;
     if let Some(server) = cfg.and_then(|c| c.server.clone()) {
         out.push(Source::Server(server));
+    } else if let Some(origin) = poz2_version::baked_web_origin().filter(|o| public && is_allowed_url(o)) {
+        out.push(Source::Web { origin: origin.trim_end_matches('/').to_string() });
     }
-    if policy.public_key.is_some() || policy.allow_unsigned {
+    if public {
         let repo = cfg.map_or_else(|| poz2_version::github_repo().to_string(), |c| c.repo().to_string());
         out.push(Source::GitHub { repo });
     }
@@ -388,6 +402,9 @@ impl GitHubRelease {
 pub struct Manifest {
     pub version: String,
     pub commit: String,
+    /// The source stamp of the build ([`poz2_version::POZ2_TREE_STAMP`]), when published.
+    #[serde(default)]
+    pub tree_stamp: Option<String>,
     #[serde(default)]
     pub platforms: BTreeMap<String, ReleaseFile>,
 }
@@ -433,6 +450,12 @@ impl Manifest {
     pub fn label(&self) -> String {
         format!("v{} ({})", self.version, self.commit)
     }
+
+    /// The build as a client of it announces itself: `0.67.0+abc1234[.t0123456789ab]`.
+    pub fn wire(&self) -> String {
+        let stamp = self.tree_stamp.as_deref().map(|t| format!(".t{t}")).unwrap_or_default();
+        format!("{}+{}{stamp}", self.version.trim().trim_start_matches('v'), self.commit.trim().to_ascii_lowercase())
+    }
 }
 
 /// The manifest key of this platform, or `None` where no build is published.
@@ -462,32 +485,22 @@ pub enum Verdict {
     LocalNewer,
 }
 
-/// Compare the published build with this one. Only a different build updates, and never
-/// a downgrade. A same-version build with an unknown commit on either side is treated as
-/// the same build, so a development build never loops.
-pub fn compare_builds(
-    manifest_version: &str,
-    manifest_commit: &str,
-    our_version: &str,
-    our_commit: &str,
-) -> Verdict {
-    let (Some(theirs), Some(ours)) = (parse_version(manifest_version), parse_version(our_version))
-    else {
+/// Compare the published build with this one, both as announced in a lobby
+/// ([`poz2_version::wire_version`]). Only a build that could not play with this one updates
+/// ([`poz2_version::builds_match`]), and never a downgrade. A same-version build with an
+/// unknown commit on either side is the same build, so a development build never loops.
+pub fn compare_builds(published: &str, this: &str) -> Verdict {
+    if poz2_version::builds_match(published, this) {
+        return Verdict::UpToDate;
+    }
+    let version = |wire: &str| parse_version(poz2_version::split_wire(wire).0);
+    let (Some(theirs), Some(ours)) = (version(published), version(this)) else {
         return Verdict::UpToDate;
     };
     if theirs > ours {
         return Verdict::Update;
     }
-    if theirs < ours {
-        return Verdict::LocalNewer;
-    }
-    let (mc, oc) = (manifest_commit.trim(), our_commit.trim());
-    let unknown = |c: &str| c.is_empty() || c == poz2_version::UNKNOWN_SHA;
-    if unknown(mc) || unknown(oc) || mc.eq_ignore_ascii_case(oc) {
-        Verdict::UpToDate
-    } else {
-        Verdict::Update
-    }
+    if theirs < ours { Verdict::LocalNewer } else { Verdict::Update }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -621,20 +634,60 @@ fn sibling_with_suffix(exe: &Path, suffix: &str) -> PathBuf {
     exe.with_file_name(name)
 }
 
-/// Best-effort removal of a previous update's leftovers: `<exe>.old` (and a stale
-/// `<exe>.new` that never got verified).
+/// The files beside `exe` a previous update left: `<exe>.old`, `<exe>.old2` and so on
+/// ([`free_old_path`]) and a stale `<exe>.new` that never got verified.
+fn leftovers(exe: &Path) -> Vec<PathBuf> {
+    let (old, new) = (old_path(exe), staged_path(exe));
+    let extra = (2..=MAX_OLD).map(|n| sibling_with_suffix(exe, &format!(".old{n}")));
+    [old, new].into_iter().chain(extra).filter(|p| p.is_file()).collect()
+}
+
+/// How many replaced programs may wait beside the game for the last player to close them.
+const MAX_OLD: u32 = 9;
+
+/// Where the replaced program goes: `<exe>.old`, or the next free name while another copy of
+/// the game still runs from that one.
+#[cfg_attr(unix, allow(dead_code))]
+fn free_old_path(exe: &Path) -> PathBuf {
+    let names = (2..=MAX_OLD).map(|n| sibling_with_suffix(exe, &format!(".old{n}")));
+    std::iter::once(old_path(exe))
+        .chain(names)
+        .find(|p| !p.exists() || std::fs::remove_file(p).is_ok())
+        .unwrap_or_else(|| old_path(exe))
+}
+
+/// How long the replaced program gets to close before its file is left for the next start.
+const CLEANUP_PATIENCE: Duration = Duration::from_secs(60);
+
+/// Remove a previous update's leftovers beside the program. Windows cannot delete a program
+/// that is still closing, which right after an update it is: those are tried again in the
+/// background for a minute, and at the next start.
 pub fn cleanup_leftovers(exe: &Path) {
-    for p in [old_path(exe), staged_path(exe)] {
-        if p.exists() {
-            match std::fs::remove_file(&p) {
-                Ok(()) => crate::startup::log_line(&format!("Updater: removed {}", p.display())),
-                Err(e) => crate::startup::log_line(&format!(
-                    "Updater: could not remove {} ({e}); will retry next start",
-                    p.display()
-                )),
+    let sweep = |exe: &Path| -> Vec<(PathBuf, io::Error)> {
+        let gone = |p: PathBuf| match std::fs::remove_file(&p) {
+            Ok(()) => {
+                crate::startup::log_line(&format!("Updater: removed {}", p.display()));
+                None
             }
-        }
+            Err(e) => Some((p, e)),
+        };
+        leftovers(exe).into_iter().filter_map(gone).collect()
+    };
+    if sweep(exe).is_empty() {
+        return;
     }
+    let olds: Vec<PathBuf> = leftovers(exe).into_iter().filter(|p| *p != staged_path(exe)).collect();
+    let _ = std::thread::Builder::new().name("poz2-update-cleanup".into()).spawn(move || {
+        let start = std::time::Instant::now();
+        let mut left = olds;
+        while !left.is_empty() && start.elapsed() < CLEANUP_PATIENCE {
+            std::thread::sleep(Duration::from_secs(1));
+            left.retain(|p| p.exists() && std::fs::remove_file(p).is_err());
+        }
+        for p in left {
+            crate::startup::log_line(&format!("Updater: {} is still in use; the next start removes it", p.display()));
+        }
+    });
 }
 
 /// Swap the verified `new` file in as `exe`.
@@ -642,24 +695,30 @@ pub fn cleanup_leftovers(exe: &Path) {
 /// - Unix: mark `new` executable (0755) and `rename(new, exe)`, atomic on one filesystem.
 /// - Windows: `rename(exe, exe.old)` (allowed for a running program), then
 ///   `rename(new, exe)`; when the second step fails the first is undone.
+///
+/// Whatever fails, `new` does not stay behind.
 pub fn swap_in(exe: &Path, new: &Path) -> io::Result<()> {
     #[cfg(unix)]
-    {
+    let swap = || {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(new, std::fs::Permissions::from_mode(0o755))?;
         std::fs::rename(new, exe)
-    }
+    };
     #[cfg(not(unix))]
-    {
-        let old = old_path(exe);
-        let _ = std::fs::remove_file(&old);
+    let swap = || {
+        let old = free_old_path(exe);
         std::fs::rename(exe, &old)?;
         if let Err(e) = std::fs::rename(new, exe) {
             let _ = std::fs::rename(&old, exe);
             return Err(e);
         }
         Ok(())
+    };
+    let swapped = swap();
+    if swapped.is_err() {
+        let _ = std::fs::remove_file(new);
     }
+    swapped
 }
 
 /// Start `exe` again with this process's own arguments (`--menu`, `--server`, ...).
@@ -876,10 +935,12 @@ fn run_job(sources: &[Source], policy: &TrustPolicy, exe: &Path, job: &UpdateJob
         };
     }
     let mut skipped = Vec::new();
-    for source in sources {
+    for (i, source) in sources.iter().enumerate() {
+        job.set(Phase::Checking);
         let phase = match source {
             Source::Server(server) => run_server(server, policy, platform, exe, job),
-            Source::GitHub { repo } => run_github(repo, policy, platform, exe, job),
+            Source::Web { origin } => run_web(origin, policy, platform, exe, job),
+            Source::GitHub { repo } => run_github(repo, policy, platform, exe, job, i > 0),
             Source::HostOffer(offer) => run_host_offer(offer, policy, platform, exe, job),
         };
         match phase {
@@ -896,12 +957,7 @@ fn run_job(sources: &[Source], policy: &TrustPolicy, exe: &Path, job: &UpdateJob
 /// phase that ends the job.
 pub fn plan_install(manifest: &Manifest, platform: &str, exe: &Path) -> Result<ReleaseFile, Phase> {
     let ours = poz2_version::build_version_label();
-    match compare_builds(
-        &manifest.version,
-        &manifest.commit,
-        poz2_version::POZ2_VERSION,
-        poz2_version::POZ2_GIT_SHA,
-    ) {
+    match compare_builds(&manifest.wire(), &poz2_version::wire_version()) {
         Verdict::UpToDate => {
             return Err(Phase::NoUpdate {
                 detail: format!("{ours} is the newest build"),
@@ -970,6 +1026,58 @@ fn download_and_stage(
     }
 }
 
+/// `<origin>/download/<platform>?v=<version>-<commit>`. The name of the build keeps a cache on
+/// the way from handing out the file it kept of the last release.
+fn web_download_url(origin: &str, platform: &str, manifest: &Manifest) -> String {
+    let clean = |s: &str| s.trim().chars().filter(|c| c.is_ascii_alphanumeric() || ".-_".contains(*c)).collect::<String>();
+    format!("{origin}/download/{platform}?v={}-{}", clean(&manifest.version), clean(&manifest.commit))
+}
+
+/// PT-10: the project's public site. Whatever does not check out there may be a release on its
+/// way up, half of it the old one: nothing is installed, the next source is asked, and the next
+/// start tries again.
+fn run_web(origin: &str, policy: &TrustPolicy, platform: &str, exe: &Path, job: &UpdateJob) -> Phase {
+    let site = origin.split_once("://").map_or(origin, |(_, host)| host);
+    let later = |why: String| Phase::Unreachable {
+        detail: format!("{site} may be publishing a release right now, try again later ({why})"),
+    };
+    let away = |why: String| Phase::Unreachable { detail: format!("could not get the release from {site} ({why})") };
+    let manifest_url = format!("{origin}/download/{}", poz2_net::release_sync::MANIFEST_NAME);
+    let bytes = match fetch(&manifest_url, None, MAX_MANIFEST_BYTES, None) {
+        Fetch::Body(b) => b,
+        Fetch::NotFound => return away("it has none".into()),
+        Fetch::Failed(e) => return away(e),
+    };
+    let sig_url = format!("{origin}/download/{}", poz2_net::release_sync::MANIFEST_SIG_NAME);
+    let sig = match fetch(&sig_url, None, MAX_SIG_BYTES, None) {
+        Fetch::Body(b) => Some(String::from_utf8_lossy(&b).trim().to_string()),
+        Fetch::NotFound => None,
+        Fetch::Failed(e) => return away(e),
+    };
+    // Verify the bytes as they came, before reading a single field of them.
+    let trust = match policy.check_manifest(&bytes, sig.as_deref()) {
+        Ok(t) => t,
+        Err(why) => return later(why),
+    };
+    let manifest = match Manifest::parse(&bytes) {
+        Ok(m) => m,
+        Err(why) => return later(why),
+    };
+    let release = match plan_install(&manifest, platform, exe) {
+        Ok(r) => r,
+        Err(phase) => return phase,
+    };
+    let keep = (trust == Trust::Signed).then(|| InstalledRelease {
+        manifest: String::from_utf8_lossy(&bytes).into_owned(),
+        signature: sig.unwrap_or_default(),
+    });
+    let url = web_download_url(origin, platform, &manifest);
+    match download_and_stage(&url, None, &release, manifest.label(), exe, job, keep) {
+        Phase::Failed { detail } => later(detail),
+        phase => phase,
+    }
+}
+
 /// The primary, token-gated server.
 fn run_server(server: &TokenServer, policy: &TrustPolicy, platform: &str, exe: &Path, job: &UpdateJob) -> Phase {
     let bytes = match fetch(&server.manifest_url(), Some(&server.token), MAX_MANIFEST_BYTES, None) {
@@ -1020,8 +1128,17 @@ fn run_server(server: &TokenServer, policy: &TrustPolicy, platform: &str, exe: &
     )
 }
 
-/// The secondary source: the latest GitHub release of `repo`.
-fn run_github(repo: &str, policy: &TrustPolicy, platform: &str, exe: &Path, job: &UpdateJob) -> Phase {
+/// The secondary source: the latest GitHub release of `repo`. As a `fallback` for another
+/// source it has nothing to say about builds of this very version: that source may have put
+/// this one here, and will again.
+fn run_github(
+    repo: &str,
+    policy: &TrustPolicy,
+    platform: &str,
+    exe: &Path,
+    job: &UpdateJob,
+    fallback: bool,
+) -> Phase {
     let release_json = match fetch(
         &github_latest_release_url(repo),
         None,
@@ -1073,6 +1190,11 @@ fn run_github(repo: &str, policy: &TrustPolicy, platform: &str, exe: &Path, job:
         Ok(m) => m,
         Err(detail) => return Phase::Unreachable { detail },
     };
+    if fallback && parse_version(&manifest.version) == parse_version(poz2_version::POZ2_VERSION) {
+        return Phase::NoUpdate {
+            detail: format!("{} is the newest version", poz2_version::build_version_label()),
+        };
+    }
     let release = match plan_install(&manifest, platform, exe) {
         Ok(r) => r,
         Err(phase) => return phase,
@@ -1231,8 +1353,11 @@ impl Updater {
             .iter()
             .map(|s| match s {
                 Source::Server(server) => server.manifest_url(),
+                Source::Web { origin } => format!("{origin}/download"),
                 Source::GitHub { repo } => format!("GitHub Releases of {repo}"),
-                Source::HostOffer(offer) => format!("the lobby host's {}", offer.wire_version),
+                Source::HostOffer(offer) => {
+                    format!("the lobby host's {}", poz2_version::display_wire(&offer.wire_version))
+                }
             })
             .collect();
         crate::startup::log_line(&format!("Updater: checking {}", names.join(", then ")));
@@ -1253,7 +1378,10 @@ impl Updater {
         let Some(exe) = self.exe.clone() else {
             return;
         };
-        crate::startup::log_line(&format!("Updater: taking the lobby host's {}", offer.wire_version));
+        crate::startup::log_line(&format!(
+            "Updater: taking the lobby host's {}",
+            poz2_version::display_wire(&offer.wire_version)
+        ));
         self.job = Some(spawn_job(vec![Source::HostOffer(offer)], self.policy.clone(), exe));
         self.manual = true;
         self.dismissed = false;
@@ -1567,7 +1695,6 @@ pub fn update_overlay(
                 exit.send(AppExit::Success);
             }
             Err(e) => {
-                let _ = std::fs::remove_file(&staged);
                 crate::startup::log_line(&format!("Updater: could not install {label} ({e})"));
                 updater.message = Some(format!(
                     "Could not install {label} beside the game ({e}). Nothing was changed."
@@ -1715,6 +1842,16 @@ mod tests {
 
     fn sha_hex(bytes: &[u8]) -> String {
         hex(&Sha256::digest(bytes))
+    }
+
+    fn compare_builds(version: &str, commit: &str, our_version: &str, our_commit: &str) -> Verdict {
+        let published = Manifest {
+            version: version.into(),
+            commit: commit.into(),
+            tree_stamp: None,
+            platforms: BTreeMap::new(),
+        };
+        super::compare_builds(&published.wire(), &format!("{our_version}+{our_commit}"))
     }
 
     #[test]
@@ -1896,7 +2033,13 @@ mod tests {
         }
         // Leftovers of a Windows-style swap are cleared on the next start.
         std::fs::write(old_path(&exe), b"previous").unwrap();
+        let second = free_old_path(&exe);
+        assert_eq!(second, old_path(&exe), "nobody runs it, so its name is free again");
+        std::fs::write(old_path(&exe), b"previous").unwrap();
+        std::fs::write(sibling_with_suffix(&exe, ".old2"), b"the one before").unwrap();
+        std::fs::write(staged_path(&exe), b"half a downl").unwrap();
         cleanup_leftovers(&exe);
+        assert_eq!(leftovers(&exe), Vec::<PathBuf>::new());
         assert!(!old_path(&exe).exists());
         assert!(exe.exists());
         let _ = std::fs::remove_dir_all(dir);
@@ -2021,13 +2164,120 @@ mod tests {
         assert_eq!(sources.len(), 2);
         assert!(matches!(&sources[0], Source::Server(_)));
         assert_eq!(sources[1], Source::GitHub { repo: poz2_version::github_repo().to_string() });
-        // No update.json at all: GitHub only.
-        assert_eq!(sources_for(None, &signed), vec![Source::GitHub { repo: poz2_version::github_repo().to_string() }]);
+        // No update.json at all: the project's site, then GitHub.
+        let site = poz2_version::baked_web_origin().map(|o| Source::Web { origin: o.trim_end_matches('/').to_string() });
+        let with_site = |repo: &str| -> Vec<Source> {
+            site.iter().cloned().chain([Source::GitHub { repo: repo.to_string() }]).collect()
+        };
+        assert_eq!(sources_for(None, &signed), with_site(poz2_version::github_repo()));
         // Opting in to unsigned builds also allows GitHub without a key.
         let unsigned = TrustPolicy { public_key: None, allow_unsigned: true };
         let cfg = UpdateConfig::parse(r#"{"github_repo":"me/fork"}"#).unwrap();
-        assert_eq!(sources_for(Some(&cfg), &unsigned), vec![Source::GitHub { repo: "me/fork".into() }]);
+        assert_eq!(sources_for(Some(&cfg), &unsigned), with_site("me/fork"));
         assert_eq!(github_latest_release_url("me/fork"), "https://api.github.com/repos/me/fork/releases/latest");
+    }
+
+    /// A site that serves `files` by path, and what it was asked for.
+    fn site(files: Vec<(String, Vec<u8>)>) -> (String, Arc<Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines().map_while(Result::ok);
+                let path = lines.next().and_then(|l| l.split(' ').nth(1).map(str::to_string)).unwrap_or_default();
+                lines.take_while(|l| !l.is_empty()).for_each(drop);
+                log.lock().unwrap().push(path.clone());
+                let file = files.iter().find(|(p, _)| path.split('?').next() == Some(p));
+                let (status, body) = file.map_or(("404 Not Found", &[][..]), |(_, b)| ("200 OK", b));
+                let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(body));
+            }
+        });
+        (origin, asked)
+    }
+
+    fn release_json(version: &str, commit: &str, build: &[u8]) -> Vec<u8> {
+        let file = serde_json::json!({ "file": "poz2-client", "size": build.len(), "sha256": sha_hex(build) });
+        let platforms = serde_json::json!({ "linux": file, "windows": file });
+        serde_json::json!({ "version": version, "commit": commit, "platforms": platforms }).to_string().into_bytes()
+    }
+
+    fn published(manifest: &[u8], sig: &str, build: &[u8]) -> Vec<(String, Vec<u8>)> {
+        let platform = platform_key().unwrap();
+        [("manifest.json", manifest), ("manifest.json.sig", sig.as_bytes()), (platform, build)]
+            .map(|(name, body)| (format!("/download/{name}"), body.to_vec()))
+            .to_vec()
+    }
+
+    /// PT-10: a signed release from the project's site is staged, and its address names the
+    /// build, so that no cache on the way hands out the last one.
+    #[test]
+    fn the_projects_site_updates_the_game() {
+        let dir = temp_dir();
+        let exe = dir.join("poz2-client");
+        std::fs::write(&exe, b"current build").unwrap();
+        let build = b"the next build".to_vec();
+        let manifest = release_json("99.0.0", "abc1234", &build);
+        let (origin, asked) = site(published(&manifest, &test_key().sign_bytes(&manifest), &build));
+        let sources = [Source::Web { origin }];
+        let phase = run_job(&sources, &signed_policy(), &exe, &UpdateJob::new());
+        let Phase::Ready { label, staged, keep } = phase else { panic!("{phase:?}") };
+        assert_eq!(label, "v99.0.0 (abc1234)");
+        assert_eq!(std::fs::read(&staged).unwrap(), build);
+        assert_eq!(keep.unwrap().manifest.as_bytes(), manifest, "a host can offer it on");
+        let last = asked.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(last, format!("/download/{}?v=99.0.0-abc1234", platform_key().unwrap()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Halfway through publishing, the signature or the file belongs to the other release.
+    /// That is no update and no error either, and nothing stays on the disk.
+    #[test]
+    fn a_release_that_is_still_being_published_is_left_for_later() {
+        let dir = temp_dir();
+        let exe = dir.join("poz2-client");
+        std::fs::write(&exe, b"current build").unwrap();
+        let (old, new) = (b"the last build".to_vec(), b"the next build".to_vec());
+        let (before, now) = (release_json("98.0.0", "aaaaaaa", &old), release_json("99.0.0", "abc1234", &new));
+        let sign = |m: &[u8]| test_key().sign_bytes(m);
+        for (name, files) in [
+            ("the old signature", published(&now, &sign(&before), &new)),
+            ("the old build", published(&now, &sign(&now), &old)),
+            ("half a build", published(&now, &sign(&now), &new[..5])),
+            ("no signature yet", published(&now, &sign(&now), &new).into_iter().filter(|f| !f.0.ends_with(".sig")).collect()),
+            ("no build yet", published(&now, &sign(&now), &new)[..2].to_vec()),
+        ] {
+            let (origin, _) = site(files);
+            let phase = run_job(&[Source::Web { origin }], &signed_policy(), &exe, &UpdateJob::new());
+            let Phase::Unreachable { detail } = phase else { panic!("{name}: {phase:?}") };
+            assert!(detail.contains("try again later"), "{name}: {detail}");
+            assert!(!staged_path(&exe).exists(), "{name}");
+        }
+        assert_eq!(std::fs::read(&exe).unwrap(), b"current build");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The build that runs is never downloaded again, however the site spells it.
+    #[test]
+    fn the_build_that_runs_is_up_to_date() {
+        let dir = temp_dir();
+        let exe = dir.join("poz2-client");
+        std::fs::write(&exe, b"current build").unwrap();
+        let build = b"a rebuild of the same sources".to_vec();
+        let ours = release_json(poz2_version::POZ2_VERSION, poz2_version::POZ2_GIT_SHA, &build);
+        let (origin, asked) = site(published(&ours, &test_key().sign_bytes(&ours), &build));
+        let phase = run_job(&[Source::Web { origin }], &signed_policy(), &exe, &UpdateJob::new());
+        assert!(matches!(phase, Phase::NoUpdate { .. }), "{phase:?}");
+        assert_eq!(asked.lock().unwrap().len(), 2, "the manifest and its signature");
+        // Another commit of the same sources is the same build, when the stamps say so.
+        let (a, b) = ("0.94.0+aaaaaaa.t0123456789ab", "0.94.0+bbbbbbb.t0123456789ab");
+        assert_eq!(super::compare_builds(a, b), Verdict::UpToDate);
+        assert_eq!(super::compare_builds("0.94.0+aaaaaaa.tba9876543210", b), Verdict::Update);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

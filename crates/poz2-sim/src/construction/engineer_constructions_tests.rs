@@ -768,13 +768,26 @@ fn okw_headquarters_drive_out_on_an_sws_truck_and_unpack_on_site() {
             z: site.1,
         }],
     );
+    // PT-07: with no truck at hand the headquarters makes one, at its own price and time.
     let (mp, fuel) = building_cost_for_faction(Faction::Okw, BuildingKind::Barracks);
+    let sws = roster_unit(SWS_TRUCK_SBPS).unwrap();
     let after = purse(&w, 0);
     assert_eq!(
         (before.0 - after.0, before.2 - after.2),
-        (mp, fuel),
-        "the HQ price is paid at the order"
+        (mp + sws.manpower, fuel + sws.fuel),
+        "the HQ price and the truck's are paid at the order"
     );
+    assert_eq!(
+        base_building_price(Faction::Okw, BuildingKind::Barracks),
+        (mp + sws.manpower, fuel + sws.fuel)
+    );
+    assert!(w.squads.keys().all(|id| squads_before.contains(id)), "no truck out of thin air");
+    let ordered = after;
+    steps(&mut w, 5.0);
+    assert!(w.squads.keys().all(|id| squads_before.contains(id)), "still being made");
+    steps(&mut w, 13.0);
+    let after = purse(&w, 0);
+    assert!(after.0 >= ordered.0, "nothing more is paid");
     assert!(
         !w.buildings.iter().any(|b| b.kind == BuildingKind::Barracks),
         "nothing placed yet"
@@ -850,6 +863,7 @@ fn an_sws_truck_destroyed_on_the_way_never_becomes_an_hq() {
             z: hz,
         }],
     );
+    steps(&mut w, 18.0);
     let truck = *w
         .squads
         .keys()

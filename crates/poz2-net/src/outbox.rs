@@ -7,17 +7,38 @@
 //! come back through the ordinary rejoin.
 
 use std::collections::VecDeque;
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
+
+use crate::protocol::{NetMessage, is_transient_io, to_payload, write_frame};
 
 /// A peer this far behind is dropped. Room for several full catch-up frames.
 const MAX_QUEUED_BYTES: usize = 64 * 1024 * 1024;
 
 /// How long a connection being closed may still take to receive what was queued for it.
 pub(crate) const CLOSE_GRACE: Duration = Duration::from_secs(2);
+
+/// How long a connection whose last frame is out waits for the peer to hang up first. Closing
+/// with input unread resets the line, and the reset can overtake the reason for closing.
+const HANG_UP_GRACE: Duration = Duration::from_millis(500);
+
+/// Answer a connection there is no room for with `msg` and nothing more. Runs on the accepting
+/// thread, so it gives the peer only a moment; that also slows a flood down.
+pub(crate) fn turn_away(sock: &TcpStream, msg: &NetMessage) {
+    let Ok(payload) = to_payload(msg) else {
+        return;
+    };
+    let _ = sock.set_write_timeout(Some(Duration::from_millis(100)));
+    if write_frame(sock, &payload).is_err() || sock.shutdown(Shutdown::Write).is_err() {
+        return;
+    }
+    // Take in the hello that is on its way: closing with it unread would reset the line.
+    let _ = sock.set_read_timeout(Some(Duration::from_millis(50)));
+    let _ = { sock }.read(&mut [0u8; 4096]);
+}
 
 #[derive(Default)]
 struct Queue {
@@ -129,8 +150,9 @@ impl Outbox {
                         queue.bytes -= payload.len();
                         break payload;
                     }
-                    if queue.close_by.is_some() {
+                    if let Some(by) = queue.close_by {
                         drop(queue);
+                        self.hang_up(by);
                         self.kill();
                         return;
                     }
@@ -139,6 +161,27 @@ impl Outbox {
             };
             if self.write(&payload).is_err() {
                 self.kill();
+                return;
+            }
+        }
+    }
+
+    /// Everything is written: end our side, then swallow what the peer still sends until it has
+    /// read the end and hangs up too.
+    fn hang_up(&self, by: Instant) {
+        if self.inner.sock.shutdown(Shutdown::Write).is_err() {
+            return;
+        }
+        let by = by.min(Instant::now() + HANG_UP_GRACE);
+        let mut sink = [0u8; 4096];
+        while let Some(left) = by.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) {
+            let _ = self.inner.sock.set_read_timeout(Some(left.min(Duration::from_millis(100))));
+            match (&self.inner.sock).read(&mut sink) {
+                Ok(0) => return,
+                Err(err) if !is_transient_io(&err) => return,
+                Ok(_) | Err(_) => {}
+            }
+            if self.is_dead() {
                 return;
             }
         }
@@ -199,6 +242,30 @@ mod tests {
         far.read_to_end(&mut got).unwrap();
         assert_eq!(got, b"\0\0\0\x03one\0\0\0\x03two");
         handle.join().unwrap();
+    }
+
+    /// The peer keeps talking while it is told to go. Unread input must not turn the close into
+    /// a reset that eats the reason.
+    #[test]
+    fn the_last_words_reach_a_peer_that_is_still_sending() {
+        for _ in 0..20 {
+            let (near, mut far) = pair();
+            let outbox = Outbox::new(near);
+            for _ in 0..50 {
+                far.write_all(&[7u8; 1024]).unwrap();
+            }
+            outbox.push(Arc::new(b"why".to_vec()));
+            outbox.finish(CLOSE_GRACE);
+            let writer = outbox.clone();
+            drop(outbox);
+            let handle = thread::spawn(move || writer.run());
+            thread::sleep(Duration::from_millis(5));
+            let mut got = Vec::new();
+            far.read_to_end(&mut got).unwrap();
+            assert_eq!(got, b"\0\0\0\x03why");
+            drop(far);
+            handle.join().unwrap();
+        }
     }
 
     #[test]

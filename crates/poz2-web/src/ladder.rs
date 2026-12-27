@@ -4,9 +4,10 @@
 //! replaces them atomically after every match, so this side just reads them. What goes out is
 //! put together field by field from [`Row`] and [`Match`]: player names as the players typed
 //! them, armies, ratings and results, and from `identities.json` whether a name is verified,
-//! its country and its CoH2 rank. Nothing else in the files can reach the page.
+//! its country, its CoH2 rank and its imported CoH2 record. Nothing else in the files can reach
+//! the page.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -16,6 +17,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::identity::{Identities, Identity, IdentityStore, name_key};
+use crate::steam::{Coh2Board, Coh2Match};
 
 /// Most rows one request returns.
 pub const MAX_ROWS: usize = 100;
@@ -145,6 +147,35 @@ pub struct Row {
     pub coh2_imported_rank: Option<u8>,
 }
 
+/// A player with a linked Steam account, whether or not they have a rating here.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LinkedPlayer {
+    pub name: String,
+    /// Always true: the others have no Steam account.
+    pub verified: bool,
+    pub country_code: Option<String>,
+    pub coh2_imported_rank: Option<u8>,
+}
+
+impl LinkedPlayer {
+    fn new(identity: &Identity) -> Self {
+        Self {
+            name: shown(&identity.display_name),
+            verified: identity.verified(),
+            country_code: identity.country(),
+            coh2_imported_rank: identity.coh2_imported_rank,
+        }
+    }
+}
+
+/// What a linked player brought along from CoH2.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Career {
+    pub player: LinkedPlayer,
+    pub boards: Vec<Coh2Board>,
+    pub recent_matches: Vec<Coh2Match>,
+}
+
 /// One finished match.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Match {
@@ -269,6 +300,37 @@ impl Ladder {
         Ok(rows)
     }
 
+    /// The CoH2 record of the linked player called `name`.
+    pub fn career(&self, name: &str) -> Option<Career> {
+        let key = name_key(name);
+        let known = self.known();
+        let identity = known.players.values().find(|p| p.verified() && !key.is_empty() && name_key(&p.display_name) == key)?;
+        Some(Career {
+            player: LinkedPlayer::new(identity),
+            boards: identity.coh2_boards.clone(),
+            recent_matches: identity.coh2_recent_matches.clone(),
+        })
+    }
+
+    /// The linked players no board shows yet, because they have not finished an automatch
+    /// here: highest CoH2 rank first. With `search`, only those whose name contains it.
+    pub fn newcomers(&self, search: &str, limit: usize) -> io::Result<Vec<LinkedPlayer>> {
+        let file = self.ratings.read()?;
+        let entries = file.iter().flat_map(|f| f.entries.values());
+        let rated: HashSet<String> = entries.filter(|e| e.wins + e.losses > 0).map(|e| name_key(&e.name)).collect();
+        let needle = search.trim().to_lowercase();
+        let known = self.known();
+        let linked = known.players.values().filter(|p| p.verified());
+        let mut new: Vec<LinkedPlayer> = linked
+            .filter(|p| !rated.contains(&name_key(&p.display_name)))
+            .map(LinkedPlayer::new)
+            .filter(|p| !p.name.is_empty() && p.name.to_lowercase().contains(&needle))
+            .collect();
+        new.sort_by_cached_key(|p| (std::cmp::Reverse(p.coh2_imported_rank), p.name.to_lowercase()));
+        new.truncate(limit.min(MAX_ROWS));
+        Ok(new)
+    }
+
     /// The latest matches, newest first: everyone's, or one player's.
     pub fn matches(&self, name: Option<&str>, mode: Option<Mode>, limit: usize) -> io::Result<Vec<Match>> {
         let Some(file) = self.history.read()? else {
@@ -307,7 +369,7 @@ impl Ladder {
 }
 
 /// `"4p_rails_and_metal"` as `"Rails And Metal"`.
-fn shown_map(stem: &str) -> String {
+pub(crate) fn shown_map(stem: &str) -> String {
     let bare = match stem.split_once('_') {
         Some((size, rest)) if size.ends_with('p') && size[..size.len() - 1].bytes().all(|b| b.is_ascii_digit()) => rest,
         _ => stem,

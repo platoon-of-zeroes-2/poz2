@@ -29,7 +29,6 @@ const MESSAGE_LIFE_SECS: f32 = 24.0;
 const MESSAGE_FADE_SECS: f32 = 8.0;
 const MAX_CHAT_CHARS: usize = 140;
 const PING_SECS: f32 = 6.0;
-const PING_BEAM_HEIGHT: f32 = 14.0;
 const HISTORY_LINES: u8 = 8;
 
 /// The file [`ChatModeration`] is kept in, next to `options.json`.
@@ -769,6 +768,16 @@ pub fn handle_chat_and_pings(
     if field_focused && chat.typing {
         chat.stop_typing();
     }
+    // PT-25: a click on the battlefield closes a chat line nobody typed into. An open, empty
+    // line looked like a dead mouse: every click on a squad was dropped until Escape.
+    if context == ChatContext::InMatch
+        && chat.typing
+        && chat.input_buf.trim().is_empty()
+        && !ctrl.ui_pointer_busy
+        && mouse.any_just_pressed([MouseButton::Left, MouseButton::Right])
+    {
+        chat.stop_typing();
+    }
     let mut opened_this_frame = false;
     if context == ChatContext::Closed || field_focused {
         char_ev.clear();
@@ -867,15 +876,17 @@ pub fn handle_chat_and_pings(
     );
 }
 
-/// Pulsing gold/cyan rings, a 14m beacon, and a diamond at each live ping.
+/// The local player's own pings in the moment before the sim echoes them, drawn exactly like
+/// the ones that came through it.
 pub fn draw_tactical_pings(
     sim: Res<SimResource>,
     pings: Res<TacticalPingState>,
     mut gizmos: Gizmos,
 ) {
-    let flat = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
     for ping in &pings.pings {
-        draw_one_ping(&mut gizmos, &sim, ping, flat, pings.kind_of(ping));
+        let age = (ping.max_secs - ping.remaining_secs).max(0.0);
+        let alpha = ping.remaining_secs.clamp(0.0, 1.0);
+        crate::draw_ping_mark(&mut gizmos, &sim.world, pings.kind_of(ping), (ping.x, ping.z), age, alpha);
     }
 }
 
@@ -1129,172 +1140,6 @@ fn sync_chat_widgets(
 fn with_alpha(color: Color, alpha: f32) -> Color {
     let srgba = color.to_srgba();
     Color::srgba(srgba.red, srgba.green, srgba.blue, alpha)
-}
-
-fn draw_one_ping(
-    gizmos: &mut Gizmos,
-    sim: &SimResource,
-    ping: &TacticalPing,
-    flat: Quat,
-    kind: TacticalPingKind,
-) {
-    if kind != TacticalPingKind::Default {
-        draw_typed_ping(gizmos, sim, ping, flat, kind);
-        return;
-    }
-    let life = if ping.max_secs <= f32::EPSILON {
-        0.0
-    } else {
-        (ping.remaining_secs / ping.max_secs).clamp(0.0, 1.0)
-    };
-    let age = 1.0 - life;
-    let pulse = 0.82 + 0.18 * (ping.remaining_secs * 8.0).sin();
-    let y = sim.world.height_at(ping.x, ping.z) + 0.45;
-    let origin = Vec3::new(ping.x, y, ping.z);
-
-    for i in 0..3 {
-        let phase = (age * 2.0 + i as f32 * 0.33).fract();
-        let radius = (1.15 + phase * 11.0) * (0.92 + 0.08 * pulse);
-        let alpha = ((1.0 - phase) * (0.4 + 0.6 * life)).clamp(0.0, 1.0);
-        let color = if i % 2 == 0 {
-            Color::srgba(1.0, 0.82, 0.28, alpha)
-        } else {
-            Color::srgba(0.35, 0.95, 1.0, alpha)
-        };
-        gizmos.circle(Isometry3d::new(origin, flat), radius, color);
-    }
-
-    let beam_alpha = (0.35 + 0.65 * life) * pulse.clamp(0.7, 1.0);
-    let top = Vec3::new(ping.x, y + PING_BEAM_HEIGHT, ping.z);
-    gizmos.line_gradient(
-        origin,
-        top,
-        Color::srgba(1.0, 0.84, 0.28, beam_alpha),
-        Color::srgba(0.45, 0.95, 1.0, beam_alpha),
-    );
-
-    let marker = (0.85 + 0.35 * pulse) * (0.55 + 0.45 * life);
-    draw_ground_diamond(
-        gizmos,
-        ping.x,
-        y + 0.12,
-        ping.z,
-        2.15 * pulse,
-        Color::srgba(1.0, 0.84, 0.28, 0.9 * life.max(0.25)),
-    );
-    draw_ground_diamond(
-        gizmos,
-        ping.x,
-        y + 0.18,
-        ping.z,
-        1.05 * pulse,
-        Color::srgba(0.40, 0.95, 1.0, 0.85 * life.max(0.25)),
-    );
-    draw_diamond(
-        gizmos,
-        Vec3::new(ping.x, y + 3.1, ping.z),
-        1.05 * marker,
-        Color::srgba(1.0, 0.86, 0.34, 0.95),
-    );
-    draw_diamond(
-        gizmos,
-        top,
-        0.62 * marker,
-        Color::srgba(0.50, 0.95, 1.0, 0.95),
-    );
-}
-
-fn draw_diamond(gizmos: &mut Gizmos, center: Vec3, radius: f32, color: Color) {
-    let up = center + Vec3::Y * radius * 1.45;
-    let down = center - Vec3::Y * radius * 1.45;
-    let equator = [
-        center + Vec3::X * radius,
-        center + Vec3::Z * radius,
-        center - Vec3::X * radius,
-        center - Vec3::Z * radius,
-    ];
-    let mut prev = equator[3];
-    for point in equator {
-        gizmos.line(up, point, color);
-        gizmos.line(down, point, color);
-        gizmos.line(prev, point, color);
-        prev = point;
-    }
-}
-
-fn draw_ground_diamond(gizmos: &mut Gizmos, x: f32, y: f32, z: f32, radius: f32, color: Color) {
-    let north = Vec3::new(x, y, z - radius);
-    let east = Vec3::new(x + radius, y, z);
-    let south = Vec3::new(x, y, z + radius);
-    let west = Vec3::new(x - radius, y, z);
-    gizmos.line(north, east, color);
-    gizmos.line(east, south, color);
-    gizmos.line(south, west, color);
-    gizmos.line(west, north, color);
-}
-
-/// A typed ping: rings and beacon in its kind's color, with a kind glyph on top
-/// (Attack chevron, Defend square, Need Help cross, Danger triangle).
-fn draw_typed_ping(
-    gizmos: &mut Gizmos,
-    sim: &SimResource,
-    ping: &TacticalPing,
-    flat: Quat,
-    kind: TacticalPingKind,
-) {
-    let life = if ping.max_secs <= f32::EPSILON {
-        0.0
-    } else {
-        (ping.remaining_secs / ping.max_secs).clamp(0.0, 1.0)
-    };
-    let age = 1.0 - life;
-    let pulse = 0.82 + 0.18 * (ping.remaining_secs * 8.0).sin();
-    let y = sim.world.height_at(ping.x, ping.z) + 0.45;
-    let origin = Vec3::new(ping.x, y, ping.z);
-    let base = ping_kind_color(kind).to_srgba();
-    let tint = |a: f32| Color::srgba(base.red, base.green, base.blue, a.clamp(0.0, 1.0));
-    for i in 0..3 {
-        let phase = (age * 2.0 + i as f32 * 0.33).fract();
-        let radius = (1.15 + phase * 11.0) * (0.92 + 0.08 * pulse);
-        gizmos.circle(Isometry3d::new(origin, flat), radius, tint((1.0 - phase) * (0.4 + 0.6 * life)));
-    }
-    let top = Vec3::new(ping.x, y + PING_BEAM_HEIGHT, ping.z);
-    gizmos.line(origin, top, tint((0.35 + 0.65 * life) * pulse.clamp(0.7, 1.0)));
-    let r = 1.6 * pulse;
-    let c = top + Vec3::Y * 1.2;
-    let color = tint(0.95);
-    match kind {
-        TacticalPingKind::Attack => {
-            for dz in [-0.5f32, 0.5] {
-                gizmos.line(c + Vec3::new(-r, r, dz), c + Vec3::new(0.0, 0.0, dz), color);
-                gizmos.line(c + Vec3::new(0.0, 0.0, dz), c + Vec3::new(r, r, dz), color);
-            }
-        }
-        TacticalPingKind::Defend => {
-            let pts = [
-                c + Vec3::new(-r, r, 0.0),
-                c + Vec3::new(r, r, 0.0),
-                c + Vec3::new(r, -r, 0.0),
-                c + Vec3::new(-r, -r, 0.0),
-            ];
-            for k in 0..4 {
-                gizmos.line(pts[k], pts[(k + 1) % 4], color);
-            }
-        }
-        TacticalPingKind::NeedHelp => {
-            gizmos.line(c + Vec3::new(-r, 0.0, 0.0), c + Vec3::new(r, 0.0, 0.0), color);
-            gizmos.line(c + Vec3::new(0.0, -r, 0.0), c + Vec3::new(0.0, r, 0.0), color);
-        }
-        TacticalPingKind::Danger | TacticalPingKind::Default => {
-            let a = c + Vec3::new(0.0, r * 1.2, 0.0);
-            let b = c + Vec3::new(-r, -r * 0.8, 0.0);
-            let d = c + Vec3::new(r, -r * 0.8, 0.0);
-            gizmos.line(a, b, color);
-            gizmos.line(b, d, color);
-            gizmos.line(d, a, color);
-        }
-    }
-    draw_ground_diamond(gizmos, ping.x, y + 0.12, ping.z, 2.15 * pulse, tint(0.9 * life.max(0.25)));
 }
 
 #[cfg(test)]

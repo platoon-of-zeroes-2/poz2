@@ -17,11 +17,12 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 
 use crate::elo::PrivateEloStore;
-use crate::outbox::{CLOSE_GRACE, Outbox};
+use crate::outbox::{CLOSE_GRACE, Outbox, turn_away};
 use crate::protocol::{
     FIRST_FRAME_TIMEOUT, FrameBuf, MAX_FRAME_BYTES, MAX_STRANGER_FRAME_BYTES, NetMessage, TickBundle, from_payload,
     pump, to_payload,
 };
+use crate::reject;
 use crate::session::{BroadcastInfo, ConnId, Outbound, ServerEvent, ServerSeed, SessionConfig, SessionCore};
 use crate::session_proto::{NetMsg, SessionLobby, SessionPhase};
 
@@ -30,6 +31,9 @@ const MAX_BUFFERED_EVENTS: usize = 4096;
 
 /// Most connections at once (players, spectators and peers still saying hello).
 const MAX_CONNS: usize = 64;
+
+/// How long a closing server lets its last words reach the players.
+const DROP_GRACE: Duration = Duration::from_millis(250);
 
 struct State {
     core: SessionCore,
@@ -114,7 +118,8 @@ impl State {
 
 /// Session host: dedicated server or client-host fallback.
 ///
-/// Dropping it closes every connection, which is what peers see when a host dies.
+/// Dropping it closes every connection, which is what peers see when a host dies. Outside a match
+/// they are told that the room closed.
 #[must_use]
 pub struct GameServer {
     shared: Arc<Shared>,
@@ -296,8 +301,18 @@ impl Drop for GameServer {
             state.closing = true;
             std::mem::take(&mut state.conns).into_values().collect()
         };
+        // In a match a word from a dying host would keep its peers from taking over.
+        let in_match = self.shared.lock().core.phase() == SessionPhase::InMatch;
+        let closed = NetMessage::Session(NetMsg::Error { message: reject::ROOM_CLOSED.into() });
+        let farewell = to_payload(&closed).ok().filter(|_| !in_match).map(Arc::new);
         for outbox in outboxes {
-            outbox.kill();
+            match &farewell {
+                Some(payload) => {
+                    outbox.push(Arc::clone(payload));
+                    outbox.finish(DROP_GRACE);
+                }
+                None => outbox.kill(),
+            }
         }
         let threads = std::mem::take(
             &mut *self
@@ -360,13 +375,15 @@ fn attach(shared: &Arc<Shared>, stream: TcpStream) -> anyhow::Result<()> {
     reader
         .set_read_timeout(Some(Duration::from_millis(100)))
         .context("read timeout")?;
+    if shared.lock().conns.len() >= MAX_CONNS {
+        turn_away(&stream, &NetMessage::Session(NetMsg::Error { message: reject::HOST_BUSY.into() }));
+        anyhow::bail!("{MAX_CONNS} connections are open already");
+    }
     let outbox = Outbox::new(stream);
     let writer = outbox.clone();
     let conn = {
+        // Only this thread adds connections, so there is still room.
         let mut state = shared.lock();
-        if state.conns.len() >= MAX_CONNS {
-            anyhow::bail!("{MAX_CONNS} connections are open already");
-        }
         state.next_conn += 1;
         let conn = state.next_conn;
         state.conns.insert(conn, outbox);
@@ -397,11 +414,12 @@ fn attach(shared: &Arc<Shared>, stream: TcpStream) -> anyhow::Result<()> {
 
 fn read_loop(shared: Arc<Shared>, conn: ConnId, mut reader: TcpStream) {
     let mut dec = FrameBuf::with_limit(MAX_STRANGER_FRAME_BYTES);
-    let mut unreadable = false;
+    let mut why: Option<String> = None;
     let mut joined = false;
     let opened = Instant::now();
     'read: while !shared.stop.load(Ordering::SeqCst) {
         if !joined && opened.elapsed() >= FIRST_FRAME_TIMEOUT {
+            why = Some(reject::NO_HELLO.to_string());
             break;
         }
         match pump(&mut reader, &mut dec) {
@@ -410,11 +428,14 @@ fn read_loop(shared: Arc<Shared>, conn: ConnId, mut reader: TcpStream) {
                 for frame in frames {
                     let msg = match from_payload(&frame) {
                         Ok(NetMessage::Session(msg)) => msg,
-                        Ok(_) => NetMsg::Error {
-                            message: "this is an M40 session server; speak NetMsg".to_string(),
-                        },
+                        // A LAN player or a server browser: they came to the wrong port.
+                        Ok(_) => {
+                            why = Some("this is a POZ2 session server, not a LAN or P2P room or a matchmaker".to_string());
+                            break 'read;
+                        }
+                        // Milestone 72: most likely a client whose build has messages this one lacks.
                         Err(_) => {
-                            unreadable = true;
+                            why = Some(reject::unreadable());
                             break 'read;
                         }
                     };
@@ -422,15 +443,6 @@ fn read_loop(shared: Arc<Shared>, conn: ConnId, mut reader: TcpStream) {
                     let mut state = shared.lock();
                     if !state.conns.contains_key(&conn) {
                         break 'read;
-                    }
-                    if let NetMsg::Error { message } = msg {
-                        if let Some(outbox) = state.conns.get(&conn)
-                            && let Ok(payload) =
-                                to_payload(&NetMessage::Session(NetMsg::Error { message }))
-                        {
-                            outbox.push(Arc::new(payload));
-                        }
-                        continue;
                     }
                     state.core.on_message(conn, msg, now);
                     state.flush();
@@ -446,16 +458,11 @@ fn read_loop(shared: Arc<Shared>, conn: ConnId, mut reader: TcpStream) {
     let mut state = shared.lock();
     state.core.on_disconnect(conn, now);
     if let Some(outbox) = state.conns.remove(&conn) {
-        if unreadable {
-            // Milestone 72: most likely a client whose build has messages this one lacks. Say
-            // so; the writer sends the line and then closes the socket.
-            let message = format!(
-                "version mismatch: the server ({}) cannot read your client's messages; run the same POZ2 build",
-                poz2_version::build_version_label()
-            );
-            if let Ok(payload) = to_payload(&NetMessage::Session(NetMsg::Error { message })) {
-                outbox.push(Arc::new(payload));
-            }
+        // The writer sends the line and then closes the socket.
+        if let Some(message) = why
+            && let Ok(payload) = to_payload(&NetMessage::Session(NetMsg::Error { message }))
+        {
+            outbox.push(Arc::new(payload));
             outbox.finish(CLOSE_GRACE);
         } else {
             outbox.kill();

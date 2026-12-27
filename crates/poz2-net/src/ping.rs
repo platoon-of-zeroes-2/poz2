@@ -11,6 +11,10 @@ use std::time::{Duration, Instant};
 const PING_EVERY: Duration = Duration::from_secs(1);
 /// An answer missing this long is given up on and asked for again.
 const PING_LOST: Duration = Duration::from_secs(5);
+/// The reader thread answers for the game this long while the game itself is busy: loading a
+/// map, or replaying a long match after a rejoin. A game that hangs longer goes quiet, and the
+/// host may give its seat away.
+const BUSY_LIMIT: Duration = Duration::from_secs(180);
 /// The meter's own sequence numbers start here; a caller's pings stay below it.
 const METER_SEQ: u32 = 0x8000_0000;
 /// Weight of the newest sample in the running average.
@@ -23,9 +27,13 @@ struct Samples {
     waiting: Option<(u32, Instant)>,
     last_sent: Option<Instant>,
     avg_ms: Option<f32>,
+    /// When the game last looked at the connection.
+    polled: Option<Instant>,
 }
 
-/// Ping meter of one connection, shared by its game side and its reader thread.
+/// Ping meter of one connection, shared by its game side and its reader thread. The reader
+/// thread sends the pings, so they go on while the game is busy: a host takes a player it hears
+/// nothing from for gone.
 #[derive(Debug, Default)]
 pub(crate) struct PingMeter(Mutex<Samples>);
 
@@ -34,9 +42,17 @@ impl PingMeter {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The game looked at the connection.
+    pub(crate) fn polled(&self, now: Instant) {
+        self.samples().polled = Some(now);
+    }
+
     /// The sequence number to send now, or `None` while no ping is due.
     pub(crate) fn due(&self, now: Instant) -> Option<u32> {
         let mut s = self.samples();
+        if now.saturating_duration_since(*s.polled.get_or_insert(now)) >= BUSY_LIMIT {
+            return None;
+        }
         let wait = if s.waiting.is_some() { PING_LOST } else { PING_EVERY };
         if s.last_sent.is_some_and(|at| now.saturating_duration_since(at) < wait) {
             return None;
@@ -98,5 +114,19 @@ mod tests {
         assert_eq!(meter.due(at(4500)), None, "still waiting");
         assert!(meter.due(at(7000)).is_some(), "lost: ask again");
         assert!(!meter.pong(7, at(7001)), "a caller's own ping is passed on");
+    }
+
+    #[test]
+    fn a_busy_game_is_answered_for_but_not_forever() {
+        let t0 = Instant::now();
+        let at = |secs: u64| t0 + Duration::from_secs(secs);
+        let meter = PingMeter::default();
+        for secs in 0..180 {
+            let seq = meter.due(at(secs)).unwrap_or_else(|| panic!("no ping after {secs} s of loading"));
+            assert!(meter.pong(seq, at(secs)));
+        }
+        assert_eq!(meter.due(at(180)), None, "it hangs");
+        meter.polled(at(200));
+        assert!(meter.due(at(200)).is_some(), "it is back");
     }
 }

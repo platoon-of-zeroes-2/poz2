@@ -42,6 +42,7 @@ pub mod shot_blockers;
 pub mod situational_modifiers;
 #[cfg(test)]
 pub(crate) mod situational_modifiers_tests;
+pub mod snipers;
 pub mod soldier_fire_cycles;
 #[cfg(test)]
 pub(crate) mod soldier_fire_cycle_tests;
@@ -52,6 +53,7 @@ pub mod structure_guns;
 pub mod suppression;
 #[cfg(test)]
 pub(crate) mod suppression_and_grenade_tests;
+pub mod target_choice;
 pub mod team_weapon_crews;
 pub mod team_weapon_pack_up;
 #[cfg(test)]

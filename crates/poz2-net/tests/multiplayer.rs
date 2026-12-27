@@ -121,6 +121,8 @@ fn slot(player_id: u8, team: u8, faction: &str, controller: SlotController) -> L
         ai_level: poz2_net::default_ai_level(),
         client_version: String::new(),
         ai_persona: String::new(),
+        commanders: Vec::new(),
+        bulletins: Vec::new(),
     }
 }
 
@@ -140,6 +142,7 @@ fn lan_lobby() -> MatchLobbyConfig {
         started: false,
         rules: poz2_sim::MatchRules::default(),
         host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(), stats_hash: String::new(),
+        start_picks: Vec::new(), map_sides_randomized: false, swap_map_sides: false, launch_countdown_ms: None,
     }
 }
 
@@ -501,7 +504,7 @@ fn pump_until(nodes: &mut [Node], what: &str, mut done: impl FnMut(&[Node]) -> b
 }
 
 fn session(tick_hz: u32) -> SessionConfig {
-    SessionConfig { team_size: TeamSize::TwoVTwo, tick_hz, grace_ms: 200, hash_interval: 4, ..SessionConfig::default() }
+    SessionConfig { team_size: TeamSize::TwoVTwo, tick_hz, grace_ms: 200, hash_interval: 4, start_countdown_ms: 0, ..SessionConfig::default() }
 }
 
 /// Two friends on opposite teams join, ready up, and the lobby host starts.

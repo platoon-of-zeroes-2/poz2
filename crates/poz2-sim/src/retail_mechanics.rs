@@ -732,6 +732,7 @@ impl SimWorld {
     /// Stop the upgrade `squad_id` is fitting (a [`crate::protocol::SquadUpgrade`] or a
     /// [`CommanderSquadUpgrade`]) and give back what it cost.
     pub(crate) fn cancel_squad_upgrade(&mut self, player_id: PlayerId, squad_id: SquadId) {
+        let queued_slots = self.queued_commander_slots(squad_id);
         let Some(sq) = self
             .squads
             .get_mut(&squad_id)
@@ -760,7 +761,8 @@ impl SimWorld {
                         }
                     })
                     .sum();
-                sq.commander_weapon_slots = sq.commander_weapon_slots.min(finished);
+                sq.commander_weapon_slots =
+                    sq.commander_weapon_slots.min(finished.saturating_add(queued_slots));
                 sq.refresh_weapon_slots();
             }
             sq.pending_upgrade_refund
@@ -781,6 +783,7 @@ impl SimWorld {
                 .map(|u| (u.cost_mp, u.cost_mun, u.cost_fuel))
                 .unwrap_or((0.0, 0.0, 0.0));
             self.refund(player_id, kit_cost);
+            self.recount_weapon_slots(squad_id);
             self.push_ticker(x, z, "UPGRADE CANCELLED", TickerKind::Bounce);
             return;
         } else {

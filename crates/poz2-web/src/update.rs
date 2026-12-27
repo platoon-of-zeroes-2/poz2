@@ -1,6 +1,6 @@
-//! Token-gated client release distribution (Milestone 67).
+//! Client release distribution (Milestone 67).
 //!
-//! Friends' clients check for a newer build on launch. Two endpoints serve it:
+//! Friends' clients check for a newer build on launch. Three token-gated endpoints serve it:
 //!
 //! - `GET /api/update/manifest`: `<releases-dir>/manifest.json`
 //! - `GET /api/update/download/{windows|linux}`: the file the manifest names for that
@@ -8,12 +8,18 @@
 //! - `GET /api/update/signature` (Milestone 76): `manifest.json.sig`, the manifest's
 //!   Ed25519 signature, when `scripts/publish-release.sh` signed the release
 //!
-//! Both answer only a request whose `X-POZ2-Update-Token` header equals the token in
+//! They answer only a request whose `X-POZ2-Update-Token` header equals the token in
 //! `--update-token-file` (compared in constant time). Every other case (feature off,
 //! header missing or wrong, unknown platform, unknown method, file missing) answers the
 //! exact `404` an unknown path answers, so a scanner cannot tell the endpoints exist.
-//! The public pages link to none of this; the homepage shows the manifest's version, and
-//! nothing else of it ([`live_version`]).
+//! The public pages link to none of this.
+//!
+//! The same releases are public under `/download/`, without a token:
+//!
+//! - `GET /download/{windows|linux}`: the build, for browsers and the updater
+//! - `GET /download/manifest.json` and `GET /download/manifest.json.sig` (PT-10): the manifest
+//!   and its signature, so a client downloaded from the site updates from it as well. What a
+//!   client trusts is the signature, never the address
 //!
 //! Manifest format (written by `scripts/publish-release.sh`):
 //!

@@ -1497,7 +1497,7 @@ const CREW_SPACING_M: f32 = 1.0;
 /// A crew this close (m) to where it is ordered, looking within this (rad) of where it is
 /// told to look, is there already.
 const CREW_HOLDS_M: f32 = 1.0;
-const CREW_HOLDS_RAD: f32 = 0.25;
+pub(crate) const CREW_HOLDS_RAD: f32 = 0.25;
 /// A gun turned by more than this (rad) takes its crew round with it; up to there they keep
 /// their seats.
 pub(crate) const CREW_TURN_RAD: f32 = 0.5;

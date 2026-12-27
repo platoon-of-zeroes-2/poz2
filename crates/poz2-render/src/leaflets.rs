@@ -22,8 +22,13 @@ use crate::{
 
 /// Sheets one shell scatters.
 const LEAFLETS_PER_SHELL: usize = 34;
-/// Drawn size (m). A real sheet is 0.21 m long, a speck from the camera's height.
-const LEAFLET_SIZE_M: Vec2 = Vec2::new(0.42, 0.30);
+/// Drawn width and length (m), in the proportions of an A5 sheet. A real one is 0.21 m long,
+/// a speck from the camera's height.
+const LEAFLET_SIZE_M: Vec2 = Vec2::new(0.34, 0.48);
+/// Pixels of a sheet's print: twice what the closest zoom shows, so its edges stay sharp.
+const LEAFLET_PX: (u32, u32) = (96, 136);
+/// Pieces a sheet bends in, across and along.
+const LEAFLET_BENDS: (usize, usize) = (3, 6);
 /// Seconds a sheet lies on the ground, and takes to go.
 const LEAFLET_LITTER_SECS: f32 = 14.0;
 const LEAFLET_FADE_SECS: f32 = 1.5;
@@ -32,11 +37,94 @@ const LEAFLET_SINK_MPS: f32 = 1.5;
 /// How fast the burst's push dies away (1/s).
 const LEAFLET_DRAG: f32 = 2.2;
 /// Height (m) a sheet lies at, clear of the ground's own surface.
-const LEAFLET_LIE_M: f32 = 0.05;
+const LEAFLET_LIE_M: f32 = 0.07;
 
-/// One sheet, flat on `XZ`, seen from both sides.
+/// How far a sheet bends out of its plane at `(u, v)` (0..1 across and along): one end curls
+/// up, the other down, and a corner lifts.
+fn leaflet_curl(u: f32, v: f32) -> f32 {
+    let along = (v - 0.5) * std::f32::consts::TAU * 0.75;
+    0.035 * along.sin() + 0.030 * (u * v).powi(3)
+}
+
+/// One sheet on `XZ`, a little curled, seen from both sides.
 pub(crate) fn leaflet_mesh() -> Mesh {
-    Plane3d::default().mesh().size(LEAFLET_SIZE_M.x, LEAFLET_SIZE_M.y).into()
+    use bevy::render::{mesh::PrimitiveTopology, render_asset::RenderAssetUsages};
+    let (nx, ny) = LEAFLET_BENDS;
+    let (mut pos, mut uv, mut idx) = (Vec::new(), Vec::new(), Vec::new());
+    for j in 0..=ny {
+        for i in 0..=nx {
+            let (u, v) = (i as f32 / nx as f32, j as f32 / ny as f32);
+            pos.push([(u - 0.5) * LEAFLET_SIZE_M.x, leaflet_curl(u, v), (v - 0.5) * LEAFLET_SIZE_M.y]);
+            uv.push([u, v]);
+        }
+    }
+    let row = nx as u32 + 1;
+    for j in 0..ny as u32 {
+        for i in 0..nx as u32 {
+            let a = j * row + i;
+            idx.extend([a, a + row, a + 1, a + 1, a + row, a + row + 1]);
+        }
+    }
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
+        .with_inserted_indices(bevy::render::mesh::Indices::U32(idx))
+        .with_computed_smooth_normals()
+}
+
+/// The print on a sheet, sRGB: cream paper with a ruled border, a red headline with blocks for
+/// its letters, a dark picture and lines of small print. PT-37: the sheets were blank quads,
+/// which read as blurry specks.
+fn leaflet_print() -> Vec<u8> {
+    const PAPER: [u8; 3] = [238, 231, 208];
+    const INK: [u8; 3] = [38, 34, 32];
+    const RED: [u8; 3] = [168, 26, 24];
+    let (w, h) = LEAFLET_PX;
+    let mut out = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let edge = x.min(w - 1 - x).min(y).min(h - 1 - y);
+            let inside = (10..w - 10).contains(&x);
+            let c = if (4..6).contains(&edge) {
+                INK
+            } else if (12..32).contains(&y) && inside {
+                // Letters knocked out of the headline.
+                let letter = (17..27).contains(&y) && (15..w - 15).contains(&x) && (x - 15) % 9 < 6;
+                if letter { PAPER } else { RED }
+            } else if (38..84).contains(&y) && inside {
+                // A pale figure before a dark ground.
+                let (dx, dy) = (x as f32 - w as f32 * 0.5, y as f32);
+                let head = dx.hypot(dy - 52.0) < 8.0;
+                let body = dy > 60.0 && dx.abs() < 8.0 + (dy - 60.0) * 0.7;
+                if head || body { [176, 164, 138] } else { INK }
+            } else if (92..124).contains(&y) && inside && (y - 92) % 7 < 3 {
+                // Small print; the last line stops short.
+                if y >= 120 && x > w / 2 { PAPER } else { [92, 86, 78] }
+            } else {
+                PAPER
+            };
+            out.extend([c[0], c[1], c[2], 255]);
+        }
+    }
+    out
+}
+
+/// The printed sheet's texture, with its smaller levels.
+pub(crate) fn leaflet_texture() -> Image {
+    use bevy::image::{ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+    let size = Extent3d { width: LEAFLET_PX.0, height: LEAFLET_PX.1, depth_or_array_layers: 1 };
+    let usage = bevy::render::render_asset::RenderAssetUsages::default();
+    let mut image = Image::new(size, TextureDimension::D2, leaflet_print(), TextureFormat::Rgba8UnormSrgb, usage);
+    crate::props::attach_mip_chain(&mut image, crate::props::MipMode::Color);
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        anisotropy_clamp: 8,
+        ..default()
+    });
+    image
 }
 
 /// A sheet of propaganda on its way down, then on the ground.
@@ -220,6 +308,28 @@ pub(crate) fn flutter_leaflets(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PT-37: a sheet is an oblong, bent piece of paper with a print that has hard edges and
+    /// keeps its full set of smaller levels.
+    #[test]
+    fn a_leaflet_is_a_printed_sheet_of_paper() {
+        let mesh = leaflet_mesh();
+        let pos = mesh.attribute(Mesh::ATTRIBUTE_POSITION).and_then(|a| a.as_float3()).unwrap();
+        let span = |i: usize| {
+            let v = pos.iter().map(|p| p[i]);
+            v.clone().fold(f32::MIN, f32::max) - v.fold(f32::MAX, f32::min)
+        };
+        assert!((span(2) / span(0) - 1.41).abs() < 0.03, "A5 proportions");
+        assert!((0.03..0.12).contains(&span(1)), "it curls: {} m", span(1));
+        let image = leaflet_texture();
+        assert_eq!(image.texture_descriptor.mip_level_count, 8, "136 px down to one");
+        let rgba = leaflet_print();
+        let light = |x: u32, y: u32| i32::from(rgba[((y * LEAFLET_PX.0 + x) * 4 + 1) as usize]);
+        // Border, headline and picture each stand out from the paper within one pixel.
+        for ((ax, ay), (bx, by)) in [((3, 60), (4, 60)), ((40, 11), (40, 12)), ((12, 37), (12, 38))] {
+            assert!((light(ax, ay) - light(bx, by)).abs() > 120, "a soft edge at {ax},{ay}");
+        }
+    }
 
     /// A sheet drifts down smoothly in a few seconds and lands near where its shell opened.
     #[test]

@@ -27,7 +27,7 @@ struct Room {
 
 impl Room {
     fn new(spectator_delay_ticks: u64) -> Self {
-        let cfg = SessionConfig { tick_hz: 0, spectator_delay_ticks, ..SessionConfig::default() };
+        let cfg = SessionConfig { tick_hz: 0, spectator_delay_ticks, start_countdown_ms: 0, ..SessionConfig::default() };
         let mut room =
             Self { core: SessionCore::new(cfg, PrivateEloStore::in_memory()), now: 0, inbox: BTreeMap::new() };
         for conn in EVERYONE {
@@ -166,7 +166,7 @@ const WAIT: Duration = Duration::from_secs(10);
 
 #[test]
 fn a_peer_sends_both_kinds_over_the_wire() {
-    let cfg = SessionConfig { team_size: TeamSize::OneVOne, tick_hz: 0, ..SessionConfig::default() };
+    let cfg = SessionConfig { team_size: TeamSize::OneVOne, tick_hz: 0, start_countdown_ms: 0, ..SessionConfig::default() };
     let server = GameServer::bind("127.0.0.1:0", cfg, PrivateEloStore::in_memory()).unwrap();
     let addr = server.local_addr().to_string();
     let join = |name: &str| {
@@ -207,6 +207,8 @@ fn lan_host() -> NetHost {
         ai_level: poz2_net::default_ai_level(),
         client_version: String::new(),
         ai_persona: String::new(),
+        commanders: Vec::new(),
+        bulletins: Vec::new(),
     };
     let lobby = MatchLobbyConfig {
         match_id: 1,
@@ -219,6 +221,10 @@ fn lan_host() -> NetHost {
             slot(4, SlotController::Empty),
         ],
         started: false,
+        start_picks: Vec::new(),
+        map_sides_randomized: false,
+        swap_map_sides: false,
+        launch_countdown_ms: None,
         rules: poz2_sim::MatchRules::default(),
         host_release: None,
         active_mods: Vec::new(),

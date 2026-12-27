@@ -46,11 +46,10 @@ pub(crate) fn battlefield_is_shown(lobby: Option<Res<LobbyState>>) -> bool {
     lobby.is_none_or(|l| !l.open)
 }
 
-/// The pause menu's Surrender, the scorecard's exit and the HUD's menu button all end here:
+/// The pause menu's Quit Match and the scorecard's exit both end here:
 /// save the replay, stop the match and open the lobby.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn return_to_menu(
-    mut modal: ResMut<crate::CommanderModalState>,
     mut pause_menu: ResMut<crate::PauseMenuState>,
     mut postgame: ResMut<crate::PostgameState>,
     mut lobby: ResMut<LobbyState>,
@@ -59,12 +58,20 @@ pub(crate) fn return_to_menu(
     mut recorder: ResMut<crate::ReplayRecorder>,
     mut snapshots: ResMut<crate::ReplaySnapshotCache>,
     mut scene: ResMut<MenuScene>,
+    online: Option<ResMut<lobby::online::OnlineState>>,
 ) {
-    if !(modal.menu_requested || pause_menu.quit_to_lobby_requested || postgame.quit_to_lobby) {
+    if !(pause_menu.quit_to_lobby_requested || postgame.quit_to_lobby) {
         return;
     }
-    modal.menu_requested = false;
-    pause_menu.quit_to_lobby_requested = false;
+    if std::mem::take(&mut pause_menu.quit_to_lobby_requested) {
+        // Quit Match leaves a LAN or room-code match for good: the others are told at once, and
+        // no copy of it plays on behind the menu. (A session is left in `drive_session_peer`.)
+        sim.active_net = NetMode::Offline;
+        sim.pending_net_cmds.clear();
+        if let Some(mut online) = online {
+            online.close_rooms();
+        }
+    }
     postgame.quit_to_lobby = false;
     postgame.reset();
     if playback.active {
@@ -175,7 +182,6 @@ mod tests {
             lobby.open = lobby_open;
             world.insert_resource(lobby);
             world.insert_resource(sim_resource(crate::attack_stance::tests::world()));
-            world.init_resource::<crate::CommanderModalState>();
             world.init_resource::<crate::PauseMenuState>();
             world.init_resource::<crate::PostgameState>();
             world.init_resource::<lobby::ReplayPlaybackState>();
@@ -223,10 +229,9 @@ mod tests {
     #[test]
     fn quitting_to_the_lobby_stops_the_match_and_the_3d_camera_until_the_next_launch() {
         type Quit = fn(&mut World);
-        let ways: [Quit; 3] = [
+        let ways: [Quit; 2] = [
             |w| w.resource_mut::<crate::PauseMenuState>().quit_to_lobby_requested = true,
             |w| w.resource_mut::<crate::PostgameState>().quit_to_lobby = true,
-            |w| w.resource_mut::<crate::CommanderModalState>().menu_requested = true,
         ];
         for quit in ways {
             let mut stage = Stage::new(false);

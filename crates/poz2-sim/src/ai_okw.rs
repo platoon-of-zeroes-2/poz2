@@ -13,7 +13,7 @@ use crate::combat::captured_weapons::is_raketenwerfer;
 use crate::okw_scouting::{KUBELWAGEN_DETECTION_VET, MinimapContact, RAK_NET_STEM};
 use crate::{
     BuildingKind, Faction, NavAgent, ObservedSquad, PlayerId, PlayerObservation, SimCommand,
-    SimWorld, SquadId, SquadRole, building_cost_for_faction, building_obstacle_radius, dist_sq,
+    SimWorld, SquadId, SquadRole, building_obstacle_radius, dist_sq,
     placement_is_clear, wrap_angle,
 };
 
@@ -90,13 +90,17 @@ impl SimWorld {
     fn truck_ground(&self, player: PlayerId) -> Vec<(f32, f32)> {
         let me = &self.players[player as usize];
         let pays = |kind: BuildingKind| {
-            let (mp, fuel) = building_cost_for_faction(Faction::Okw, kind);
+            let (mp, fuel) =
+                crate::construction::okw_supply_trucks::base_building_price(Faction::Okw, kind);
             me.resources.manpower >= mp && me.resources.fuel >= fuel
         };
+        // One truck at a time.
+        if self.sws_dispatches().iter().any(|d| d.owner == player) {
+            return Vec::new();
+        }
         let kind = TRUCKS.into_iter().find(|k| {
             pays(*k)
                 && !self.has_structure_placed(player, *k)
-                && !self.sws_dispatch_pending(player, *k)
         });
         let Some(kind) = kind else {
             return Vec::new();

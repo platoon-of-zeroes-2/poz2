@@ -64,7 +64,11 @@ mod tests {
         assert_eq!(text(&state, LobbyTextRole::TeamTitle(1)), "TEAM 2", "the title does not name the side");
         assert_eq!(badge_color(&state, 1), STEEL_EDGE);
         assert_eq!(button_style(&state, &[], LobbyButton::Faction(1)).1, STEEL_EDGE);
-        assert_eq!(button_style(&state, &[], LobbyButton::Team(1)).0, WEATHERED_STEEL);
+        assert_eq!(
+            button_style(&state, &[], LobbyButton::Team(1)).0,
+            button_style(&state, &[], LobbyButton::Team(2)).0,
+            "the button to move them does not name the side"
+        );
 
         // The host cannot peek through the army picker either.
         apply_button(&mut state, LobbyButton::Faction(1));

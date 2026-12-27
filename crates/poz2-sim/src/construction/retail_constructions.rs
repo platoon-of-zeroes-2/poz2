@@ -868,6 +868,15 @@ impl SimWorld {
         self.retail_placed.get(&defense_id)
     }
 
+    /// PT-07: whether defense `defense_id` is an anti-aircraft gun in its pit (the OKW Flak
+    /// Emplacement, the British Bofors). Its [`FieldDefense::kind`] is the generic
+    /// [`FieldDefenseKind::Bunker`] of every emplacement, so whoever draws or names it has to
+    /// ask here before it takes it for a concrete bunker.
+    pub fn is_flak_emplacement(&self, defense_id: u32) -> bool {
+        self.retail_construction(defense_id)
+            .is_some_and(|p| p.runtime == ConstructionRuntime::Flak)
+    }
+
     /// `SimCommand::BuildRetailConstruction`: pay, plant and send the engineers to build.
     pub(crate) fn order_build_retail_construction(
         &mut self,

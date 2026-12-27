@@ -64,6 +64,7 @@ fn session() -> SessionConfig {
     SessionConfig {
         team_size: TeamSize::TwoVTwo,
         tick_hz: 0,
+        start_countdown_ms: 0,
         ..SessionConfig::default()
     }
 }
@@ -160,6 +161,8 @@ fn lan_lobby(host_name: &str) -> MatchLobbyConfig {
         ai_level: poz2_net::default_ai_level(),
         client_version: String::new(),
         ai_persona: String::new(),
+        commanders: Vec::new(),
+        bulletins: Vec::new(),
     };
     MatchLobbyConfig {
         match_id: 65,
@@ -173,6 +176,7 @@ fn lan_lobby(host_name: &str) -> MatchLobbyConfig {
         started: false,
         rules: poz2_sim::MatchRules::default(),
         host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(), stats_hash: String::new(),
+        start_picks: Vec::new(), map_sides_randomized: false, swap_map_sides: false, launch_countdown_ms: None,
     }
 }
 

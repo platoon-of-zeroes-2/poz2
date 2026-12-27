@@ -48,6 +48,13 @@ pub struct LobbySlot {
     /// for people, open seats, a CPU without one, and from hosts before v0.92 (BUG-726).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ai_persona: String,
+    /// The commanders this player brings: at most [`crate::MAX_LOADOUT_PICKS`] retail server
+    /// ids. The other team sees none until the match starts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commanders: Vec<u32>,
+    /// The Intel Bulletins this player brings, like [`Self::commanders`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bulletins: Vec<u32>,
 }
 
 /// [`LobbySlot::ai_level`] of a seat nobody set: [`poz2_sim::AiLevel::DEFAULT`].
@@ -85,6 +92,30 @@ pub struct MatchLobbyConfig {
     /// v0.92.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub stats_hash: String,
+    /// Team Pick: the starts claimed so far, as `(player_id, start on their team's side)`, one
+    /// owner each. A client is sent its own team's only. When the match starts they become
+    /// [`MatchRules::team_start_assignments`](poz2_sim::MatchRules::team_start_assignments),
+    /// which count sim players, and this is empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub start_picks: Vec<(u8, usize)>,
+    /// The host left the map sides to the lobby's coin: [`Self::swap_map_sides`] is
+    /// [`crate::map_sides_swapped`] of [`Self::seed`].
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub map_sides_randomized: bool,
+    /// The teams start at each other's side of the map. Settled before the match, so that
+    /// everybody picks starts on the right side.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub swap_map_sides: bool,
+    /// The host pressed Start: milliseconds until the match begins, in whole seconds, unless a
+    /// player calls it off ([`ClientMsg::CancelStart`]). The lobby is sent again every second
+    /// while it runs. Older peers send and read none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_countdown_ms: Option<u32>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref, reason = "serde's skip_serializing_if hands out a reference")]
+fn is_false(flag: &bool) -> bool {
+    !*flag
 }
 
 /// The native mods one peer plays with. Lockstep needs the same set, in the same order, on
@@ -175,6 +206,29 @@ impl MatchLobbyConfig {
         crate::stats_are_non_standard(&self.mod_set(), &self.stats_hash)
     }
 
+    /// Why these armies may not fight each other ([`crate::army_conflict`]), or `None`.
+    pub fn army_conflict(&self) -> Option<String> {
+        crate::army_conflict(self.armies())
+    }
+
+    /// `(team, faction code)` of every seat that plays.
+    pub(crate) fn armies(&self) -> impl Iterator<Item = (u8, &str)> {
+        let playing = self.slots.iter().filter(|slot| slot.controller != SlotController::Empty);
+        playing.map(|slot| (slot.team, slot.faction_code.as_str()))
+    }
+
+    /// Starts each team has to pick from.
+    pub fn starts_per_team(&self) -> usize {
+        self.slots.len().div_ceil(2)
+    }
+
+    /// Choose the map sides; [`MapSides::Random`](crate::MapSides::Random) asks this lobby's
+    /// [`Self::seed`].
+    pub fn set_map_sides(&mut self, sides: crate::MapSides) {
+        self.map_sides_randomized = sides == crate::MapSides::Random;
+        self.swap_map_sides = sides.swapped(self.seed);
+    }
+
     /// Milestone 72: why the connected players may not start a match together (two of them
     /// announced different builds), or `None`.
     pub fn build_conflict(&self) -> Option<String> {
@@ -228,6 +282,8 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         stats_hash: String,
     },
+    /// The sender's own seat: army and ready flag. A `team` other than the seat's works like
+    /// [`ClientMsg::SwitchTeam`].
     UpdateSlot {
         player_id: u8,
         #[serde(default)]
@@ -236,6 +292,23 @@ pub enum ClientMsg {
         team: Option<u8>,
         #[serde(default)]
         ready: Option<bool>,
+    },
+    /// Move to the other team, into an open seat or in exchange with a CPU player. The seat
+    /// number (`player_id`) and the rejoin token stay; the claimed start does not, and an army
+    /// of the wrong side becomes one of the right side.
+    SwitchTeam,
+    /// Call off the start that [`MatchLobbyConfig::launch_countdown_ms`] is counting down to.
+    /// Every player may; without a countdown it does nothing.
+    CancelStart,
+    /// Team Pick: claim start `spot_index` (from 0) on the sender's side of the map. Refused
+    /// when a teammate holds it; claiming the one you hold gives it up.
+    ClaimStartSpot {
+        spot_index: usize,
+    },
+    /// The commanders and Intel Bulletins the sender brings ([`LobbySlot::commanders`]).
+    SetLoadout {
+        commanders: Vec<u32>,
+        bulletins: Vec<u32>,
     },
     /// With `team_only` the host passes the line on to the sender's team alone.
     Chat {
@@ -293,6 +366,8 @@ pub enum ServerMsg {
     Pong {
         seq: u32,
     },
+    /// A refusal, in words. When it refuses the player (rather than one of their orders) the
+    /// host closes the connection after it; [`crate::RejectKind`] sorts the reasons.
     Error {
         message: String,
     },
@@ -483,12 +558,14 @@ mod tests {
         let slot = |player_id: u8, controller: SlotController| LobbySlot {
             player_id,
             team: player_id % 2,
-            faction_code: "soviet".into(),
+            faction_code: if player_id.is_multiple_of(2) { "soviet" } else { "german" }.into(),
             controller,
             ready: false,
             ai_level: 10,
             client_version: String::new(),
             ai_persona: String::new(),
+            commanders: Vec::new(),
+            bulletins: Vec::new(),
         };
         let mut lobby = MatchLobbyConfig {
             match_id: 1,
@@ -505,6 +582,10 @@ mod tests {
             active_mods: Vec::new(),
             mod_set_hash: String::new(),
             stats_hash: String::new(),
+            start_picks: Vec::new(),
+            map_sides_randomized: false,
+            swap_map_sides: false,
+            launch_countdown_ms: None,
         };
         lobby.set_mods(mods);
         lobby

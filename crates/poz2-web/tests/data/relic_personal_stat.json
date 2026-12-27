@@ -1,0 +1,18 @@
+{
+  "result": {"code": 0, "message": "SUCCESS"},
+  "statGroups": [
+    {"id": 20, "name": "", "type": 2, "members": [{"profile_id": 1001, "name": "/steam/76561198000000001", "alias": "AnnOnSteam", "personal_statgroup_id": 10, "xp": 1200, "level": 300, "leaderboardregion_id": 0, "country": "us"}, {"profile_id": 1002, "name": "/steam/76561198000000002", "alias": "BoOnSteam", "personal_statgroup_id": 12, "xp": 1200, "level": 300, "leaderboardregion_id": 0, "country": "de"}]},
+    {"id": 10, "name": "", "type": 1, "members": [{"profile_id": 1001, "name": "/steam/76561198000000001", "alias": "AnnOnSteam", "personal_statgroup_id": 10, "xp": 1200, "level": 300, "leaderboardregion_id": 0, "country": "us"}]}
+  ],
+  "leaderboardStats": [
+    {"statgroup_id": 10, "leaderboard_id": 18, "wins": 16, "losses": 8, "streak": -5, "disputes": 0, "drops": 0, "rank": 95, "ranktotal": 922, "ranklevel": 12, "regionrank": -1, "regionranktotal": -1, "lastmatchdate": 1794979206, "highestrank": 60, "highestranklevel": 13},
+    {"statgroup_id": 20, "leaderboard_id": 20, "wins": 300, "losses": 2, "streak": 40, "disputes": 0, "drops": 0, "rank": 1, "ranktotal": 922, "ranklevel": 20, "regionrank": -1, "regionranktotal": -1, "lastmatchdate": 1794979206, "highestrank": 1, "highestranklevel": 20},
+    {"statgroup_id": 10, "leaderboard_id": 4, "wins": 60, "losses": 40, "streak": 3, "disputes": 1, "drops": 2, "rank": 212, "ranktotal": 922, "ranklevel": 14, "regionrank": -1, "regionranktotal": -1, "lastmatchdate": 1794979206, "highestrank": 150, "highestranklevel": 15},
+    {"statgroup_id": 10, "leaderboard_id": 5, "wins": 4, "losses": 6, "streak": -2, "disputes": 0, "drops": 0, "rank": -1, "ranktotal": -1, "ranklevel": -1, "regionrank": -1, "regionranktotal": -1, "lastmatchdate": 1794979206, "highestrank": 700, "highestranklevel": 9},
+    {"statgroup_id": 10, "leaderboard_id": 8, "wins": 0, "losses": 0, "streak": 0, "disputes": 0, "drops": 0, "rank": -1, "ranktotal": -1, "ranklevel": -1, "regionrank": -1, "regionranktotal": -1, "lastmatchdate": 1794979206, "highestrank": -1, "highestranklevel": -1},
+    {"statgroup_id": 10, "leaderboard_id": 11, "wins": 20, "losses": 11, "streak": 1, "disputes": 0, "drops": 0, "rank": 310, "ranktotal": 922, "ranklevel": 10, "regionrank": -1, "regionranktotal": -1, "lastmatchdate": 1794979206, "highestrank": 310, "highestranklevel": 10},
+    {"statgroup_id": 10, "leaderboard_id": 52, "wins": 3, "losses": 1, "streak": 2, "disputes": 0, "drops": 0, "rank": -1, "ranktotal": -1, "ranklevel": -1, "regionrank": -1, "regionranktotal": -1, "lastmatchdate": 1794979206, "highestrank": -1, "highestranklevel": -1},
+    {"statgroup_id": 10, "leaderboard_id": 1, "wins": 70, "losses": 30, "streak": 4, "disputes": 0, "drops": 0, "rank": -1, "ranktotal": -1, "ranklevel": -1, "regionrank": -1, "regionranktotal": -1, "lastmatchdate": 1794979206, "highestrank": -1, "highestranklevel": -1},
+    {"statgroup_id": 10, "leaderboard_id": 30, "wins": 900, "losses": 0, "streak": 900, "disputes": 0, "drops": 0, "rank": 1, "ranktotal": 922, "ranklevel": 20, "regionrank": -1, "regionranktotal": -1, "lastmatchdate": 1794979206, "highestrank": 1, "highestranklevel": 20}
+  ]
+}

@@ -44,6 +44,34 @@
 use crate::protocol::{CommanderSquadUpgrade, SquadRole, SquadUpgrade};
 use crate::{SlotWeapon, Squad};
 
+/// Retail `slot_item_bag/ui_info/icon_name` of every G43 slot item.
+pub const GEWEHR_43_ICON: &str = "Icons_weapons_weapon_gewehr43";
+
+/// PT-28: the weapon icon of a retail G43 by its weapon stem: the Jaeger Light Infantry's
+/// `jaeger_light_recon_g43`, the Ostheer packages' `jaeger_g43_rifle_mp` and
+/// `jaeger_panzergren_g43_rifle_mp`, the Panzerfusiliers' `panzerfusilier_g43`. `None` for any
+/// other weapon.
+pub fn gewehr_43_icon(weapon_stem: &str) -> Option<&'static str> {
+    weapon_stem.contains("g43").then_some(GEWEHR_43_ICON)
+}
+
+impl crate::squad_kits::RetailSquadUpgradeSpec {
+    /// PT-28: the icon of the rifle this upgrade hands out, for a card or a banner that shows
+    /// the weapon and not the package's badge ([`Self::icon_name`]).
+    pub fn weapon_icon(&self) -> Option<&'static str> {
+        gewehr_43_icon(&self.weapon_stem)
+    }
+}
+
+impl Squad {
+    /// PT-28: whether somebody in the squad carries a Gewehr 43.
+    pub fn carries_gewehr_43(&self) -> bool {
+        gewehr_43_icon(&self.weapon.weapon_stem).is_some()
+            || (self.slot_weapons.iter())
+                .any(|w| gewehr_43_icon(&w.weapon.weapon_stem).is_some())
+    }
+}
+
 /// One retail Jaeger Light Infantry package.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RetailJaegerPackage {

@@ -75,8 +75,6 @@ impl SimWorld {
         let cost_mun = crate::stats::QUAD_FIFTY_COST_MUN;
         let locked_reason = if installed || in_progress {
             None
-        } else if sq.pending_upgrade.is_some() || sq.pending_commander_upgrade.is_some() {
-            Some(UpgradeLockReason::MutuallyExclusive)
         } else if self
             .players
             .get(sq.owner as usize)

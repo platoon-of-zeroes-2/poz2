@@ -662,7 +662,7 @@ pub const MAX_PARTY: usize = 4;
 pub const PARTY_CODE_LEN: usize = 6;
 
 /// What party codes are made of: nothing that reads like something else.
-const PARTY_CODE_CHARS: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+pub(crate) const PARTY_CODE_CHARS: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 
 /// A party code as somebody typed or pasted it (`" k7m-2qx "` is `K7M2QX`), or `None` when it
 /// cannot be one.

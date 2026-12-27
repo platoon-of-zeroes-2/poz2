@@ -271,6 +271,32 @@ pub fn at_gun_traverse_deg(sq: &Squad) -> f32 {
     }
 }
 
+/// `raketenwerfer43_88mm_wg_mp` `aim/ready_aim_time` 0.125 and `fire_aim_time` 0.375 (s): the
+/// Raketenwerfer has no trails to drop, so this is all that stands between its 0.75 s setup
+/// and its rocket. Without it the gun fired as it rolled to a stop (PT-21).
+pub const RAKETENWERFER_AIM_SECS: f32 = 0.5;
+
+/// The gun has just been set up: its crew takes aim before the first shot.
+pub fn take_aim_after_setup(sq: &mut Squad) {
+    if sq.role == SquadRole::AtGun && crate::combat::captured_weapons::is_raketenwerfer(sq) {
+        sq.shot_cooldown = sq.shot_cooldown.max(RAKETENWERFER_AIM_SECS);
+    }
+}
+
+/// Whether an AT gun stands where it is going to fire from: set up, not rolling, turning its
+/// carriage or packing up, and with nowhere left to go (`disable_moving_firing` of every
+/// gun). Any other squad counts as standing.
+pub fn at_gun_stands_to_fire(sq: &Squad) -> bool {
+    sq.role != SquadRole::AtGun
+        || sq.garrisoned_in.is_some()
+        || (sq.setup_progress >= 1.0
+            && sq.packup_timer_secs <= 0.0
+            && sq.target_pos.is_none()
+            && sq.waypoints.is_empty()
+            && sq.desired_facing.is_none()
+            && sq.cur_speed < 0.05)
+}
+
 /// Where a towed gun's trails are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AtGunPhase {
@@ -369,13 +395,19 @@ pub fn traverse_at_gun_barrel(sq: &mut Squad, to_target_yaw: f32, half_arc: f32)
     wrap_angle(to_target_yaw - sq.turret_yaw).abs() <= crate::combat::at_gun_handling::AT_GUN_FIRE_CONE_DEG.to_radians()
 }
 
-/// Whether a towed gun asked to face `yaw_delta` (rad) off its carriage must lift its trails
-/// first: they are (partly) down and the turn is more than [`AT_GUN_CARRIAGE_EPS_RAD`].
+/// Whether a team weapon asked to face `yaw_delta` (rad) off its carriage or tripod must pack
+/// up first: it is (partly) set up and the turn is more than [`AT_GUN_CARRIAGE_EPS_RAD`], or,
+/// for a tripod or a baseplate, more than the crew shuffles round with it down.
 pub fn at_gun_must_lift_trails_to_pivot(sq: &Squad, yaw_delta: f32) -> bool {
-    sq.role == SquadRole::AtGun
+    sq.role.is_team_weapon()
         && sq.setup_progress > 0.0
         && sq.packup_timer_secs <= 0.0
-        && yaw_delta.abs() > AT_GUN_CARRIAGE_EPS_RAD
+        && yaw_delta.abs()
+            > if sq.role == SquadRole::AtGun {
+                AT_GUN_CARRIAGE_EPS_RAD
+            } else {
+                crate::movement::infantry_gait::CREW_HOLDS_RAD
+            }
 }
 
 /// A gun on a carriage (an anti-tank gun, the leIG 18, the pack howitzer) that stands where it

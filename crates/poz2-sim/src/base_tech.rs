@@ -89,7 +89,7 @@ fn is_okw_panzer(sq: &Squad) -> bool {
         .any(|k| n.contains(k))
 }
 
-fn doctrine_key(path: &str) -> &str {
+pub(crate) fn doctrine_key(path: &str) -> &str {
     let file = path.rsplit('/').next().unwrap_or(path);
     file.strip_suffix(".rgd").unwrap_or(file)
 }
@@ -394,14 +394,9 @@ impl SimWorld {
         {
             return rp;
         }
-        if !self.has_building_tech(player_id, BuildingTech::OkwRetreatPoint) {
-            return hq;
-        }
         let point = self
-            .buildings
-            .iter()
-            .filter(|b| b.owner == player_id && b.kind == BuildingKind::Barracks && b.is_complete())
-            .map(|b| (b.x, b.z))
+            .okw_retreat_points(player_id)
+            .into_iter()
             .min_by(|a, b| dist_sq(x, z, a.0, a.1).total_cmp(&dist_sq(x, z, b.0, b.1)));
         match point {
             Some(rp) if dist_sq(x, z, rp.0, rp.1) < dist_sq(x, z, hq.0, hq.1) => rp,
@@ -559,8 +554,9 @@ impl SimWorld {
     }
 
     /// The commander-granted (and Anvil) upgrades `squad_id` of `player_id` may buy right
-    /// now, for the squad card's upgrade buttons. Empty while the squad retreats, is fitting
-    /// another upgrade, or is not the player's.
+    /// now, for the squad card's upgrade buttons; one bought while the squad fits another
+    /// upgrade waits its turn ([`crate::squads::upgrade_queue`]). Empty while the squad
+    /// retreats or is not the player's.
     pub fn commander_unlocked_squad_upgrades(
         &self,
         player_id: PlayerId,
@@ -572,19 +568,24 @@ impl SimWorld {
         if sq.owner != player_id
             || sq.models == 0
             || sq.retreating
-            || sq.pending_upgrade.is_some()
-            || sq.pending_commander_upgrade.is_some()
         {
             return Vec::new();
         }
+        // Bought and not fitted yet: neither those nor what they exclude is on offer.
+        let mut taken = sq.commander_upgrades.clone();
+        taken.extend(sq.pending_commander_upgrade.map(|(u, _)| u));
+        taken.extend(
+            self.m23
+                .upgrade_queue
+                .get(&squad_id)
+                .into_iter()
+                .flatten()
+                .filter_map(|q| q.commander.map(|(u, _)| u)),
+        );
         CommanderSquadUpgrade::ALL
             .into_iter()
-            .filter(|&u| !sq.commander_upgrades.contains(&u))
-            .filter(|&u| {
-                !u.excludes()
-                    .iter()
-                    .any(|x| sq.commander_upgrades.contains(x))
-            })
+            .filter(|u| !taken.contains(u))
+            .filter(|u| !u.excludes().iter().any(|x| taken.contains(x)))
             .filter(|&u| self.commander_upgrade_unlocked(player_id, u))
             .filter(|&u| self.commander_upgrade_fits(sq, u))
             // Bought already on the squad's own card.
@@ -605,6 +606,9 @@ impl SimWorld {
         squad_id: SquadId,
         upgrade: CommanderSquadUpgrade,
     ) {
+        if self.is_fitting_upgrade(squad_id) {
+            return;
+        }
         if !self
             .commander_unlocked_squad_upgrades(player_id, squad_id)
             .contains(&upgrade)

@@ -70,6 +70,10 @@ fn no_supply_truck_sets_up_on_ice() {
         let kind = BuildingKind::Barracks;
         w.apply_commands(0, &[SimCommand::BuildStructure { kind, x: at.0, z: at.1 }]);
         assert_eq!(w.players[0].resources.manpower < had.0, stands, "{at:?}");
+        assert_eq!(w.sws_dispatch_pending(0, kind), stands, "{at:?}");
+        for _ in 0..20 * SIM_TICK_HZ {
+            w.step();
+        }
         assert_eq!(w.squads.len() > had.1, stands, "a truck drives to {at:?}");
         // Told to unpack where it is.
         let mut w = frozen(IceCellState::SolidIce);

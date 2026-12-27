@@ -20,12 +20,15 @@ use anyhow::Context;
 use poz2_sim::SimCommand;
 
 use crate::chat::{CHAT_TOO_FAST, ChatLimiter, clean_chat};
-use crate::outbox::{CLOSE_GRACE, Outbox};
+use crate::outbox::{CLOSE_GRACE, Outbox, turn_away};
 use crate::protocol::{
     ClientMsg, FIRST_FRAME_TIMEOUT, FrameBuf, LobbySlot, MAX_FRAME_BYTES, MAX_PLAYER_TICK_BYTES,
     MAX_STRANGER_FRAME_BYTES, MatchLobbyConfig, ModSet, NetMessage, ServerMsg, SlotController, TickBundle, from_payload,
     json_len, pump, to_payload, wire_size,
 };
+use crate::reject;
+use crate::sides::{MapSides, army_for_side, clean_picks, team_is_allied};
+use crate::start_countdown::{Attendee, MIN_PLAYERS, START_COUNTDOWN_MS, StartCountdown, cancelled_by};
 use crate::stats_check::{clean_hash, stats_conflict};
 
 /// Most connections at once.
@@ -33,6 +36,9 @@ const MAX_CONNS: usize = 64;
 /// Largest history put into one [`ServerMsg::RejoinCatchup`]; later ticks follow it as
 /// ordinary [`ServerMsg::TickAdvance`] frames, so a long match never outgrows a frame.
 const CATCH_UP_FRAME_BYTES: usize = 8 * 1024 * 1024;
+/// A match longer than this cannot be replayed to a returning player: what is queued for one
+/// connection is bounded ([`crate::outbox`]), and the line would be cut again and again.
+const MAX_CATCH_UP_BYTES: usize = 48 * 1024 * 1024;
 /// Mid-match, a client that pings and then sends nothing for this long counts as dropped.
 const SILENCE: Duration = Duration::from_secs(20);
 /// How long a closing host lets its last words reach the clients.
@@ -59,6 +65,11 @@ pub enum HostEvent {
         text: String,
     },
     LobbyUpdated,
+    /// The start that was being counted down to is off, and why, in words for the hosting
+    /// player ([`NetHost::begin_start`]).
+    StartCancelled {
+        message: String,
+    },
     MatchStarted,
     /// A sim player (remote or [`NetHost::submit_local_commands`]) queued commands for the
     /// next seal.
@@ -99,9 +110,15 @@ struct Inner {
     /// Encoded size of what remote players queued for the next seal, by sim player.
     pending_bytes: BTreeMap<u8, usize>,
     history: Vec<TickBundle>,
+    /// Encoded size of `history`.
+    history_bytes: usize,
     current_tick: u64,
     conns: Vec<Conn>,
     next_conn_id: u64,
+    /// The start the hosting player asked for, while the others may still call it off.
+    countdown: Option<StartCountdown>,
+    /// How long [`NetHost::begin_start`] gives them.
+    countdown_ms: u32,
 }
 
 struct Conn {
@@ -113,6 +130,10 @@ struct Conn {
 }
 
 impl Shared {
+    fn now_ms(&self) -> u64 {
+        self.started.elapsed().as_millis() as u64
+    }
+
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|err| err.into_inner())
     }
@@ -129,17 +150,25 @@ impl NetHost {
         let local_addr = listener.local_addr().context("read listener address")?;
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
+        let mut lobby = initial_lobby;
+        if lobby.map_sides_randomized {
+            lobby.set_map_sides(MapSides::Random);
+        }
         let mut inner = Inner {
-            lobby: initial_lobby,
+            lobby,
             tokens: BTreeMap::new(),
             sim_seats: Vec::new(),
             pending: BTreeMap::new(),
             pending_bytes: BTreeMap::new(),
             history: Vec::new(),
+            history_bytes: 0,
             current_tick: 0,
             conns: Vec::new(),
             next_conn_id: 0,
+            countdown: None,
+            countdown_ms: START_COUNTDOWN_MS,
         };
+        inner.lobby.launch_countdown_ms = None;
         stamp_local_builds(&mut inner);
         let shared = Arc::new(Shared {
             stop: Arc::clone(&stop),
@@ -173,9 +202,13 @@ impl NetHost {
     /// Replace the map and grow or shrink the slot list to `max_players`.
     ///
     /// Existing seats keep their controllers. New seats are empty. Seats that fall off the end
-    /// lose their rejoin tokens.
+    /// lose their rejoin tokens, and whoever sat there is told. Claimed starts belong to the old
+    /// map and are void.
     pub fn set_map(&self, map_path: String, max_players: usize) {
         self.change_lobby(|inner| {
+            if inner.lobby.map_path != map_path || inner.lobby.slots.len() != max_players {
+                inner.lobby.start_picks.clear();
+            }
             inner.lobby.map_path = map_path;
             resize_slots(inner, max_players);
             true
@@ -187,8 +220,64 @@ impl NetHost {
         self.change_lobby(|inner| {
             let changed = inner.lobby.rules != rules;
             inner.lobby.rules = rules;
+            if !inner.lobby.rules.is_team_pick() && !inner.lobby.started {
+                inner.lobby.start_picks.clear();
+            }
             changed
         });
+    }
+
+    /// Choose the side of the map each team starts from. Claimed starts lie on the old side and
+    /// are void when it changes.
+    pub fn set_map_sides(&self, sides: MapSides) {
+        self.change_lobby(|inner| {
+            if inner.lobby.started {
+                return false;
+            }
+            let before = (inner.lobby.map_sides_randomized, inner.lobby.swap_map_sides);
+            inner.lobby.set_map_sides(sides);
+            if inner.lobby.swap_map_sides != before.1 {
+                inner.lobby.start_picks.clear();
+            }
+            (inner.lobby.map_sides_randomized, inner.lobby.swap_map_sides) != before
+        });
+    }
+
+    /// Move the player in seat `player_id`, the one at this machine or a guest, to the other
+    /// team: into an open seat, or in exchange with a CPU player. Works like a guest's own
+    /// [`ClientMsg::SwitchTeam`]; the refusal is for the hosting player to read.
+    pub fn move_seat(&self, player_id: u8) -> Result<(), String> {
+        let mut inner = self.shared.lock();
+        switch_team(&mut inner, player_id)?;
+        lobby_changed(&self.shared, &mut inner);
+        Ok(())
+    }
+
+    /// Claim start `spot_index` for a seat played at this machine (the hosting player or a CPU
+    /// player), under the rules of [`ClientMsg::ClaimStartSpot`].
+    pub fn claim_start_spot(&self, player_id: u8, spot_index: usize) -> Result<(), String> {
+        let mut inner = self.shared.lock();
+        inner.check_local(player_id)?;
+        claim_start(&mut inner, player_id, spot_index)?;
+        lobby_changed(&self.shared, &mut inner);
+        Ok(())
+    }
+
+    /// Set the commanders and Intel Bulletins of a seat played at this machine.
+    pub fn set_loadout(&self, player_id: u8, commanders: &[u32], bulletins: &[u32]) -> Result<(), String> {
+        let mut inner = self.shared.lock();
+        inner.check_local(player_id)?;
+        if set_loadout(&mut inner, player_id, commanders, bulletins)? {
+            lobby_changed(&self.shared, &mut inner);
+        }
+        Ok(())
+    }
+
+    /// The lobby as the player in seat `player_id` may see it: before the match without the
+    /// other team's armies, loadouts and claimed starts. [`Self::lobby`] has everything; what
+    /// the hosting player is shown belongs in here.
+    pub fn lobby_for(&self, player_id: u8) -> MatchLobbyConfig {
+        self.shared.lock().lobby_for(player_id)
     }
 
     /// Replace the mods this match is played with. Refused once somebody has joined with the
@@ -232,15 +321,15 @@ impl NetHost {
     fn change_lobby(&self, change: impl FnOnce(&mut Inner) -> bool) {
         let mut inner = self.shared.lock();
         if change(&mut inner) {
-            let _ = self.shared.events.send(HostEvent::LobbyUpdated);
-            inner.broadcast_lobby();
+            lobby_changed(&self.shared, &mut inner);
         }
     }
 
     /// Replace faction, team, and controller for `slot_idx`.
     ///
-    /// A non-human controller drops that seat's rejoin token. Tokens for humans are minted when
-    /// the player connects, so an empty or placeholder seat stays claimable.
+    /// A non-human controller drops that seat's rejoin token, and a guest who sat there is told
+    /// and let go. Tokens for humans are minted when the player connects, so an empty or
+    /// placeholder seat stays claimable.
     pub fn update_slot(
         &self,
         slot_idx: usize,
@@ -254,14 +343,24 @@ impl NetHost {
             };
             let player_id = slot.player_id;
             let keep_token = matches!(controller, SlotController::Human { .. });
+            let moved = slot.team != team || controller == SlotController::Empty;
             slot.faction_code = faction_code;
             slot.team = team;
             if controller != SlotController::TacticalAi {
                 slot.ai_persona.clear();
             }
+            if !keep_token {
+                slot.ready = false;
+                slot.commanders.clear();
+                slot.bulletins.clear();
+            }
             slot.controller = controller;
+            if moved || !keep_token {
+                inner.drop_pick(player_id);
+            }
             if !keep_token {
                 inner.tokens.remove(&player_id);
+                inner.let_go(player_id, reject::SEAT_TAKEN);
             }
             stamp_local_builds(inner);
             true
@@ -299,23 +398,63 @@ impl NetHost {
     /// Mark the lobby started and send [`ServerMsg::MatchStarted`] to every connected client.
     ///
     /// Refused, with the reason also sent to every client, while the players run different
-    /// builds: their worlds would drift apart.
+    /// builds (their worlds would drift apart) and unless it is Allies against Axis
+    /// ([`MatchLobbyConfig::army_conflict`]).
+    ///
+    /// Nobody is asked: this is for a start that is due. The Start button is
+    /// [`Self::begin_start`].
     pub fn start_match(&self) -> Result<(), String> {
         let mut inner = self.shared.lock();
-        if let Some(message) = inner.lobby.build_conflict() {
-            inner.broadcast(ServerMsg::Error { message: message.clone() });
-            return Err(message);
-        }
-        inner.lobby.started = true;
-        inner.sim_seats = inner.lobby.sim_seats();
-        // A match starts with an empty tape, whatever was played on this host before.
-        inner.pending.clear();
-        inner.pending_bytes.clear();
-        inner.history.clear();
-        inner.current_tick = 0;
-        let _ = self.shared.events.send(HostEvent::MatchStarted);
-        inner.broadcast(ServerMsg::MatchStarted { lobby: inner.lobby.clone() });
+        inner.may_start()?;
+        launch(&self.shared, &mut inner);
         Ok(())
+    }
+
+    /// The hosting player pressed Start. Refused like [`Self::start_match`]. Alone in the lobby
+    /// the match starts at once; with two or more people in it a countdown begins
+    /// ([`MatchLobbyConfig::launch_countdown_ms`], sent to everybody each second), at whose end
+    /// the match starts by itself ([`HostEvent::MatchStarted`]).
+    ///
+    /// Until then any player may call it off ([`Self::cancel_start`],
+    /// [`ClientMsg::CancelStart`]). So does a player who leaves or changes teams, another map,
+    /// and a change that would have the start refused. Pressing Start again changes nothing.
+    ///
+    /// In a lobby whose match was started before this is the rematch, which starts at once.
+    pub fn begin_start(&self) -> Result<(), String> {
+        let mut inner = self.shared.lock();
+        if inner.countdown.is_some() {
+            return Ok(());
+        }
+        inner.may_start()?;
+        let players = inner.attendees();
+        if inner.lobby.started || players.len() < MIN_PLAYERS || inner.countdown_ms == 0 {
+            launch(&self.shared, &mut inner);
+            return Ok(());
+        }
+        let now_ms = self.shared.now_ms();
+        let countdown = StartCountdown::new(now_ms, inner.countdown_ms, &inner.lobby.map_path, players);
+        inner.lobby.launch_countdown_ms = Some(countdown.left_ms(now_ms));
+        inner.countdown = Some(countdown);
+        lobby_changed(&self.shared, &mut inner);
+        Ok(())
+    }
+
+    /// Call off the start that is being counted down to, in the name of the player in seat
+    /// `player_id`: everybody reads who it was, the hosting player as
+    /// [`HostEvent::StartCancelled`]. Returns whether there was a countdown.
+    pub fn cancel_start(&self, player_id: u8) -> bool {
+        let mut inner = self.shared.lock();
+        let cancelled = cancel_start(&self.shared, &mut inner, player_id);
+        if cancelled {
+            lobby_changed(&self.shared, &mut inner);
+        }
+        cancelled
+    }
+
+    /// How long [`Self::begin_start`] counts down, from the next start on. The default is
+    /// [`START_COUNTDOWN_MS`](crate::START_COUNTDOWN_MS); with `0` every match starts at once.
+    pub fn set_start_countdown_ms(&self, length_ms: u32) {
+        self.shared.lock().countdown_ms = length_ms;
     }
 
     /// Queue commands from a local human or AI. They are merged into the next sealed tick.
@@ -354,6 +493,7 @@ impl NetHost {
                 player_commands,
                 host_state_hash: state_hash,
             };
+            inner.history_bytes += json_len(&bundle) + 1;
             inner.history.push(bundle.clone());
             inner.current_tick = tick;
             inner.broadcast(ServerMsg::TickAdvance(bundle.clone()));
@@ -415,6 +555,7 @@ impl Drop for NetHost {
             let _ = handle.join();
         }
         for conn in self.shared.lock().conns.drain(..) {
+            deliver(&conn.outbox, ServerMsg::Error { message: reject::ROOM_CLOSED.into() });
             conn.outbox.finish(DROP_GRACE);
         }
         let handles = {
@@ -431,8 +572,61 @@ impl Drop for NetHost {
     }
 }
 
+/// Start the match for everybody. Whether it may start is settled ([`Inner::may_start`]).
+fn launch(shared: &Shared, inner: &mut Inner) {
+    inner.end_countdown();
+    inner.lobby.started = true;
+    inner.sim_seats = inner.lobby.sim_seats();
+    inner.settle_starts();
+    // A match starts with an empty tape, whatever was played on this host before.
+    inner.pending.clear();
+    inner.pending_bytes.clear();
+    inner.history.clear();
+    inner.history_bytes = 0;
+    inner.current_tick = 0;
+    let _ = shared.events.send(HostEvent::MatchStarted);
+    inner.broadcast(ServerMsg::MatchStarted { lobby: inner.lobby.clone() });
+}
+
+/// Move the countdown on: tell everybody about the next second, or start the match.
+fn run_countdown(shared: &Shared) {
+    let mut inner = shared.lock();
+    let inner = &mut *inner;
+    let Some(left_ms) = inner.countdown.as_ref().map(|countdown| countdown.left_ms(shared.now_ms())) else {
+        return;
+    };
+    if left_ms == 0 {
+        // Every change to the lobby went through `lobby_changed`, so it may still start.
+        launch(shared, inner);
+    } else if inner.lobby.launch_countdown_ms != Some(left_ms) {
+        inner.lobby.launch_countdown_ms = Some(left_ms);
+        lobby_changed(shared, inner);
+    }
+}
+
+/// The start is off: say why, to the hosting player and to every guest. The caller sends the
+/// lobby after it.
+fn call_off_start(shared: &Shared, inner: &mut Inner, message: String) {
+    inner.end_countdown();
+    inner.broadcast(ServerMsg::Error { message: message.clone() });
+    let _ = shared.events.send(HostEvent::StartCancelled { message });
+}
+
+/// Seat `player_id` wants no start. Returns whether one was being counted down to.
+fn cancel_start(shared: &Shared, inner: &mut Inner, player_id: u8) -> bool {
+    let name = inner.attendees().into_iter().find(|player| player.seat == player_id).map(|player| player.name);
+    match name {
+        Some(name) if inner.countdown.is_some() => {
+            call_off_start(shared, inner, cancelled_by(&name));
+            true
+        }
+        _ => false,
+    }
+}
+
 fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
     while !shared.stop.load(Ordering::SeqCst) {
+        run_countdown(&shared);
         match listener.accept() {
             Ok((stream, _peer)) => {
                 let _ = attach(&shared, stream);
@@ -465,12 +659,14 @@ fn attach(shared: &Arc<Shared>, stream: TcpStream) -> anyhow::Result<()> {
     reader
         .set_read_timeout(Some(Duration::from_millis(100)))
         .context("read timeout")?;
+    if shared.lock().conns.len() >= MAX_CONNS {
+        turn_away(&stream, &NetMessage::Server(ServerMsg::Error { message: reject::HOST_BUSY.into() }));
+        anyhow::bail!("{MAX_CONNS} connections are open already");
+    }
     let outbox = Outbox::new(stream);
     let conn_id = {
+        // Only this thread adds connections, so there is still room.
         let mut inner = shared.lock();
-        if inner.conns.len() >= MAX_CONNS {
-            anyhow::bail!("{MAX_CONNS} connections are open already");
-        }
         inner.next_conn_id = inner.next_conn_id.wrapping_add(1);
         let conn_id = inner.next_conn_id;
         inner.conns.push(Conn {
@@ -522,6 +718,7 @@ fn conn_loop(shared: Arc<Shared>, conn_id: u64, mut reader: TcpStream) {
             break;
         }
         if !spoke && opened.elapsed() >= FIRST_FRAME_TIMEOUT {
+            reply_err(&shared, conn_id, reject::NO_HELLO);
             break;
         }
         if last_turn.elapsed() >= Duration::from_secs(2) {
@@ -530,6 +727,7 @@ fn conn_loop(shared: Arc<Shared>, conn_id: u64, mut reader: TcpStream) {
         }
         last_turn = Instant::now();
         if heard.is_some_and(|at| at.elapsed() >= SILENCE) {
+            reply_err(&shared, conn_id, reject::SILENT);
             break;
         }
         match pump(&mut reader, &mut dec) {
@@ -547,11 +745,16 @@ fn conn_loop(shared: Arc<Shared>, conn_id: u64, mut reader: TcpStream) {
                             }
                             handle_client(&shared, conn_id, msg);
                         }
+                        // A session player's or server browser's hello: this is no such host.
                         Ok(NetMessage::Server(_) | NetMessage::Session(_) | NetMessage::Directory(_)) => {
-                            reply_err(&shared, conn_id, "expected a client message");
+                            reply_err(&shared, conn_id, "expected a client message: this is a LAN or P2P room");
+                            if !joined {
+                                fatal = true;
+                                break;
+                            }
                         }
-                        Err(err) => {
-                            reply_err(&shared, conn_id, format!("bad frame: {err}"));
+                        Err(_) => {
+                            reply_err(&shared, conn_id, reject::unreadable());
                             fatal = true;
                             break;
                         }
@@ -600,6 +803,16 @@ fn handle_client(shared: &Shared, conn_id: u64, msg: ClientMsg) {
             team,
             ready,
         } => handle_update_slot(shared, conn_id, player_id, faction_code, team, ready),
+        ClientMsg::SwitchTeam => own_seat(shared, conn_id, |inner, seat| switch_team(inner, seat).map(|()| true)),
+        ClientMsg::CancelStart => {
+            own_seat(shared, conn_id, |inner, seat| Ok(cancel_start(shared, inner, seat)));
+        }
+        ClientMsg::ClaimStartSpot { spot_index } => {
+            own_seat(shared, conn_id, |inner, seat| claim_start(inner, seat, spot_index).map(|()| true));
+        }
+        ClientMsg::SetLoadout { commanders, bulletins } => {
+            own_seat(shared, conn_id, |inner, seat| set_loadout(inner, seat, &commanders, &bulletins));
+        }
         ClientMsg::Chat { text, team_only } => handle_chat(shared, conn_id, &text, team_only),
         ClientMsg::SubmitCommands {
             player_id,
@@ -654,9 +867,11 @@ fn handle_hello(
     let setup_conflict = mods
         .conflict_with_host(&inner.lobby.mod_set())
         .or_else(|| stats_conflict(&inner.lobby.stats_hash, stats_hash));
-    let refused = if already.is_some() {
-        "already joined this match".to_string()
-    } else if let Some(token) = rejoin_token.filter(|token| !token.is_empty()) {
+    if already.is_some() {
+        inner.send_to(conn_id, ServerMsg::Error { message: "already joined this match".into() });
+        return;
+    }
+    let refused = if let Some(token) = rejoin_token.filter(|token| !token.is_empty()) {
         // Copy the id out before mutating `inner`. A match scrutinee would keep the token map borrowed.
         let resumed = inner
             .tokens
@@ -670,6 +885,8 @@ fn handle_hello(
                 let conflict = inner.lobby.started.then(|| rejoin_conflict(&inner.lobby, player_id, &client_version)).flatten();
                 if let Some(why) = conflict.or(setup_conflict) {
                     why
+                } else if inner.lobby.started && inner.history_bytes > MAX_CATCH_UP_BYTES {
+                    reject::TOO_LONG.to_string()
                 } else if seat_exists {
                     let name = fallback_name(&player_name, player_id);
                     accept_player(shared, inner, conn_id, player_id, name, token, true, client_version);
@@ -694,7 +911,7 @@ fn handle_hello(
             }
         }
     };
-    inner.send_to(conn_id, ServerMsg::Error { message: refused });
+    inner.refuse(conn_id, refused);
 }
 
 /// Milestone 72: why a returning player may not rejoin a running match: their seat started
@@ -715,16 +932,9 @@ fn accept_player(
     rejoined: bool,
     client_version: String,
 ) {
-    let mut index = 0;
-    while index < inner.conns.len() {
-        let replace =
-            inner.conns[index].id != conn_id && inner.conns[index].player_id == Some(player_id);
-        if replace {
-            inner.conns.remove(index).outbox.kill();
-        } else {
-            index += 1;
-        }
-    }
+    // The newest connection of a player counts. The one it replaces has to hear why: a client
+    // that only sees its line go dead comes back, pushes this one out, and the two never stop.
+    inner.let_go(player_id, reject::SUPERSEDED);
 
     if let Some(slot) = inner
         .lobby
@@ -735,6 +945,10 @@ fn accept_player(
         slot.client_version = client_version;
         slot.ai_persona.clear();
         slot.ready = false;
+        if !rejoined {
+            slot.commanders.clear();
+            slot.bulletins.clear();
+        }
         match &mut slot.controller {
             SlotController::Human {
                 connected,
@@ -819,13 +1033,12 @@ fn accept_player(
         }
     };
     let _ = shared.events.send(event);
-    let _ = shared.events.send(HostEvent::LobbyUpdated);
     inner.broadcast(ServerMsg::PlayerStatus {
         player_id,
         name: slot_name,
         connected: true,
     });
-    inner.broadcast_lobby();
+    lobby_changed(shared, inner);
 }
 
 fn handle_update_slot(
@@ -838,33 +1051,172 @@ fn handle_update_slot(
 ) {
     let mut inner = shared.lock();
     let inner = &mut *inner;
+    let team_now = inner.lobby.slots.iter().find(|slot| slot.player_id == player_id).map(|slot| slot.team);
     let refused = if inner.seat_of(conn_id) != Some(player_id) {
-        "slot update rejected: not your player"
+        "slot update rejected: not your player".to_string()
     } else if inner.lobby.started {
-        "slot update rejected: match already started"
+        "slot update rejected: match already started".to_string()
     } else if team.is_some_and(|team| team > 1) {
-        "slot update rejected: no such team"
-    } else if let Some(slot) = inner.lobby.slots.iter_mut().find(|slot| slot.player_id == player_id) {
-        if let Some(faction_code) = faction_code {
-            slot.faction_code = clean_label(&faction_code, 32);
-        }
-        if let Some(team) = team {
-            slot.team = team;
-        }
-        if let Some(ready) = ready {
-            slot.ready = ready;
-        }
-        let _ = shared.events.send(HostEvent::LobbyUpdated);
-        inner.broadcast_lobby();
-        return;
+        "slot update rejected: no such team".to_string()
+    } else if team_now.is_none() {
+        "slot update rejected: unknown player".to_string()
+    } else if let Some(Err(why)) = team.filter(|_| team != team_now).map(|_| switch_team(inner, player_id)) {
+        why
     } else {
-        "slot update rejected: unknown player"
+        if let Some(slot) = inner.lobby.slots.iter_mut().find(|slot| slot.player_id == player_id) {
+            if let Some(faction_code) = faction_code {
+                let faction_code = clean_label(&faction_code, 32);
+                if slot.faction_code != faction_code {
+                    // Another army brings other commanders and bulletins.
+                    slot.commanders.clear();
+                    slot.bulletins.clear();
+                }
+                slot.faction_code = faction_code;
+            }
+            if let Some(ready) = ready {
+                slot.ready = ready;
+            }
+        }
+        lobby_changed(shared, inner);
+        return;
     };
-    inner.send_to(conn_id, ServerMsg::Error { message: refused.to_string() });
+    inner.send_to(conn_id, ServerMsg::Error { message: refused });
+}
+
+/// The lobby is another one now: tell the game and, at once, every player in the room. A start
+/// that is being counted down to is called off when it was for another match than this.
+fn lobby_changed(shared: &Shared, inner: &mut Inner) {
+    if inner.countdown.is_some() {
+        let players = inner.attendees();
+        let conflict = inner.start_conflict();
+        let map = &inner.lobby.map_path;
+        let broken = inner.countdown.as_mut().and_then(|countdown| countdown.broken_by(map, players, conflict));
+        if let Some(message) = broken {
+            call_off_start(shared, inner, message);
+        }
+    }
+    let _ = shared.events.send(HostEvent::LobbyUpdated);
+    inner.broadcast_lobby();
+}
+
+/// Let `change` work on the seat of this connection. It says whether the lobby changed, or why
+/// not, which only this player hears.
+fn own_seat(shared: &Shared, conn_id: u64, change: impl FnOnce(&mut Inner, u8) -> Result<bool, String>) {
+    let mut inner = shared.lock();
+    let done = match inner.seat_of(conn_id) {
+        Some(seat) => change(&mut inner, seat),
+        None => Err("join the lobby first".to_string()),
+    };
+    match done {
+        Ok(true) => lobby_changed(shared, &mut inner),
+        Ok(false) => {}
+        Err(message) => inner.send_to(conn_id, ServerMsg::Error { message }),
+    }
+}
+
+/// Exchange the player in seat `player_id` with an open seat of the other team, or else with a
+/// CPU player there. Every place in the slot list keeps its team; the occupants move, with their
+/// ids, so connections, tokens and names stay theirs.
+fn switch_team(inner: &mut Inner, player_id: u8) -> Result<(), String> {
+    if inner.lobby.started {
+        return Err("teams are locked once the match starts".into());
+    }
+    let slots = &inner.lobby.slots;
+    let human = |slot: &&LobbySlot| slot.player_id == player_id && matches!(slot.controller, SlotController::Human { .. });
+    let (from, team) = slots
+        .iter()
+        .enumerate()
+        .find_map(|(at, slot)| human(&slot).then_some((at, slot.team)))
+        .ok_or("no player sits in that seat")?;
+    let elsewhere = |open: bool| {
+        slots.iter().position(|slot| {
+            slot.team != team
+                && if open {
+                    slot_is_open(slot, &inner.tokens)
+                } else {
+                    matches!(slot.controller, SlotController::TacticalAi | SlotController::LlmAi { .. })
+                }
+        })
+    };
+    let to = elsewhere(true).or_else(|| elsewhere(false)).ok_or("the other team is full")?;
+    let other = slots[to].player_id;
+    let slots = &mut inner.lobby.slots;
+    let (team, new_team) = (slots[from].team, slots[to].team);
+    slots.swap(from, to);
+    slots[from].team = team;
+    slots[to].team = new_team;
+    slots[to].ready = false;
+
+    // Both teams' sides as everybody else has them; the newcomers fit in.
+    let sides = {
+        let rest = slots.iter().enumerate().filter(|(at, slot)| {
+            *at != from && *at != to && slot.controller != SlotController::Empty
+        });
+        let rest: Vec<(u8, &str)> = rest.map(|(_, slot)| (slot.team, slot.faction_code.as_str())).collect();
+        [team, new_team].map(|team| team_is_allied(rest.iter().copied(), team))
+    };
+    for (at, allied) in [(from, sides[0]), (to, sides[1])] {
+        let slot = &mut slots[at];
+        let army = army_for_side(&slot.faction_code, allied);
+        if army != slot.faction_code {
+            slot.faction_code = army;
+            slot.commanders.clear();
+            slot.bulletins.clear();
+            slot.ai_persona.clear();
+        }
+    }
+    inner.drop_pick(player_id);
+    inner.drop_pick(other);
+    // These count sim players, and the order of the seats is another one now.
+    if !inner.lobby.rules.team_start_assignments.is_empty() {
+        inner.lobby.rules.team_start_pick = true;
+        inner.lobby.rules.team_start_assignments.clear();
+    }
+    Ok(())
+}
+
+/// Give seat `player_id` the start `spot_index` of its team's side, or free it when the seat
+/// holds it already. One owner each: a teammate's claim stands.
+fn claim_start(inner: &mut Inner, player_id: u8, spot_index: usize) -> Result<(), String> {
+    let lobby = &mut inner.lobby;
+    if lobby.started {
+        return Err("start spots are locked once the match starts".into());
+    }
+    if !lobby.rules.is_team_pick() {
+        return Err("this lobby does not use Team Pick starts".into());
+    }
+    if spot_index >= lobby.starts_per_team() {
+        return Err("no such start on your side".into());
+    }
+    let team_of = |seat: u8| lobby.slots.iter().find(|slot| slot.player_id == seat).map(|slot| slot.team);
+    let team = team_of(player_id).ok_or("no player sits in that seat")?;
+    let holder = lobby.start_picks.iter().find(|(seat, spot)| *spot == spot_index && team_of(*seat) == Some(team));
+    match holder.map(|(seat, _)| *seat) {
+        Some(seat) if seat != player_id => return Err("a teammate already claimed that start".into()),
+        Some(_) => lobby.start_picks.retain(|(seat, _)| *seat != player_id),
+        None => {
+            lobby.start_picks.retain(|(seat, _)| *seat != player_id);
+            lobby.start_picks.push((player_id, spot_index));
+            lobby.start_picks.sort_unstable();
+        }
+    }
+    Ok(())
+}
+
+/// Whether the seat's loadout is another one now.
+fn set_loadout(inner: &mut Inner, player_id: u8, commanders: &[u32], bulletins: &[u32]) -> Result<bool, String> {
+    if inner.lobby.started {
+        return Err("loadouts are locked once the match starts".into());
+    }
+    let slot = inner.lobby.slots.iter_mut().find(|slot| slot.player_id == player_id).ok_or("no such seat")?;
+    let new = (clean_picks(commanders), clean_picks(bulletins));
+    let changed = (&slot.commanders, &slot.bulletins) != (&new.0, &new.1);
+    (slot.commanders, slot.bulletins) = new;
+    Ok(changed)
 }
 
 fn handle_chat(shared: &Shared, conn_id: u64, text: &str, team_only: bool) {
-    let now_ms = shared.started.elapsed().as_millis() as u64;
+    let now_ms = shared.now_ms();
     let mut inner = shared.lock();
     let inner = &mut *inner;
     let Some(conn) = inner.conns.iter_mut().find(|conn| conn.id == conn_id) else {
@@ -963,6 +1315,8 @@ fn on_disconnect(shared: &Shared, conn_id: u64) {
         *connected = false;
         slot.ready = false;
     }
+    // The seat waits for its player; the start does not.
+    inner.drop_pick(player_id);
     let name = conn.name;
     let _ = shared.events.send(HostEvent::PlayerDisconnected { player_id, name: name.clone() });
     inner.broadcast(ServerMsg::PlayerStatus {
@@ -970,7 +1324,7 @@ fn on_disconnect(shared: &Shared, conn_id: u64) {
         name,
         connected: false,
     });
-    inner.broadcast_lobby();
+    lobby_changed(shared, inner);
 }
 
 fn reply_err(shared: &Shared, conn_id: u64, message: impl Into<String>) {
@@ -991,6 +1345,102 @@ impl Inner {
 
     fn seat_of(&self, conn_id: u64) -> Option<u8> {
         self.conns.iter().find(|conn| conn.id == conn_id)?.player_id
+    }
+
+    /// Tell a connection that asked to join why it may not, and close it once that is through.
+    /// Left open, its player would sit in front of a lobby that never comes.
+    fn refuse(&mut self, conn_id: u64, message: String) {
+        if let Some(at) = self.conns.iter().position(|conn| conn.id == conn_id) {
+            let conn = self.conns.remove(at);
+            deliver(&conn.outbox, ServerMsg::Error { message });
+            conn.outbox.finish(CLOSE_GRACE);
+        }
+    }
+
+    /// Close the connection that holds seat `player_id`, if there is one, saying why. The seat
+    /// itself is the caller's business.
+    fn let_go(&mut self, player_id: u8, message: &str) {
+        if let Some(conn_id) = self.conns.iter().find(|conn| conn.player_id == Some(player_id)).map(|conn| conn.id) {
+            self.refuse(conn_id, message.to_string());
+        }
+    }
+
+    /// The seat is played at this machine: `Err` when a guest holds it, or nobody.
+    fn check_local(&self, player_id: u8) -> Result<(), String> {
+        let slot = self.lobby.slots.iter().find(|slot| slot.player_id == player_id).ok_or("no such seat")?;
+        let guest = self.tokens.contains_key(&player_id)
+            || matches!(slot.controller, SlotController::Human { connected: false, .. });
+        match slot.controller {
+            SlotController::Empty => Err("nobody sits in that seat".into()),
+            _ if guest => Err("that seat belongs to another player".into()),
+            _ => Ok(()),
+        }
+    }
+
+    fn start_conflict(&self) -> Option<String> {
+        self.lobby.build_conflict().or_else(|| self.lobby.army_conflict())
+    }
+
+    /// Why the match cannot start, which every client is told too.
+    fn may_start(&self) -> Result<(), String> {
+        let Some(message) = self.start_conflict() else {
+            return Ok(());
+        };
+        self.broadcast(ServerMsg::Error { message: message.clone() });
+        Err(message)
+    }
+
+    /// The people in the lobby, at this machine and elsewhere.
+    fn attendees(&self) -> Vec<Attendee> {
+        let slots = self.lobby.slots.iter();
+        slots
+            .filter_map(|slot| match &slot.controller {
+                SlotController::Human { name, connected: true } => Some(Attendee {
+                    seat: slot.player_id,
+                    name: fallback_name(name, slot.player_id),
+                    team: slot.team,
+                }),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn end_countdown(&mut self) {
+        self.countdown = None;
+        self.lobby.launch_countdown_ms = None;
+    }
+
+    fn drop_pick(&mut self, player_id: u8) {
+        self.lobby.start_picks.retain(|(seat, _)| *seat != player_id);
+    }
+
+    /// Turn the claimed starts into the assignments the sim reads. A claim beats what the
+    /// host's rules say about the same player or the same start.
+    fn settle_starts(&mut self) {
+        let picks = std::mem::take(&mut self.lobby.start_picks);
+        if picks.is_empty() || !self.lobby.rules.is_team_pick() {
+            return;
+        }
+        let team_of = |sim: usize| {
+            let seat = self.sim_seats.get(sim)?;
+            self.lobby.slots.iter().find(|slot| slot.player_id == *seat).map(|slot| slot.team)
+        };
+        let claimed: Vec<(u8, usize)> = picks
+            .iter()
+            .filter_map(|(seat, spot)| {
+                let sim = self.sim_seats.iter().position(|id| id == seat)?;
+                Some((sim as u8, *spot))
+            })
+            .collect();
+        let mut all: Vec<(u8, usize)> = self.lobby.rules.team_start_assignments.clone();
+        all.retain(|(sim, spot)| {
+            claimed.iter().all(|(other, taken)| {
+                other != sim && (taken != spot || team_of(usize::from(*other)) != team_of(usize::from(*sim)))
+            })
+        });
+        all.extend(claimed);
+        all.sort_unstable();
+        self.lobby.rules.team_start_assignments = all;
     }
 
     fn send_to(&self, conn_id: u64, msg: ServerMsg) {
@@ -1021,8 +1471,8 @@ impl Inner {
     }
 
     /// The lobby as `player_id` may see it. Until the match starts, Team Pick starts and
-    /// enemy human factions stay secret from the other team; from then on every world needs
-    /// them all.
+    /// enemy human factions and loadouts stay secret from the other team; from then on every
+    /// world needs them all.
     fn lobby_for(&self, player_id: u8) -> MatchLobbyConfig {
         let mut lobby = self.lobby.clone();
         if !lobby.started {
@@ -1034,7 +1484,12 @@ impl Inner {
                     own.is_some() && sim_seats.get(usize::from(*sim)).and_then(|&seat| team_of(seat)) == own
                 });
             }
+            lobby.start_picks.retain(|(seat, _)| own.is_some() && team_of(*seat) == own);
             for slot in &mut lobby.slots {
+                if own != Some(slot.team) {
+                    slot.commanders.clear();
+                    slot.bulletins.clear();
+                }
                 if matches!(slot.controller, SlotController::Human { .. }) && own != Some(slot.team) {
                     slot.faction_code.clear();
                 }
@@ -1048,6 +1503,7 @@ fn resize_slots(inner: &mut Inner, max_players: usize) {
     if inner.lobby.slots.len() > max_players {
         for slot in inner.lobby.slots.split_off(max_players) {
             inner.tokens.remove(&slot.player_id);
+            inner.let_go(slot.player_id, reject::SEAT_TAKEN);
         }
     }
     while inner.lobby.slots.len() < max_players {
@@ -1064,6 +1520,8 @@ fn resize_slots(inner: &mut Inner, max_players: usize) {
             ai_level: crate::protocol::default_ai_level(),
             client_version: String::new(),
             ai_persona: String::new(),
+            commanders: Vec::new(),
+            bulletins: Vec::new(),
         });
     }
 }

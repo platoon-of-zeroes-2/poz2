@@ -63,17 +63,21 @@ cargo run -p poz2-cli -- stats --unit grenadier
 cargo run -p poz2-cli -- stats --markdown
 ```
 
-## Screenshots (`v0.85.0` Open Beta)
+## Screenshots (`v0.94.0` — ACES Lighting + SSAO)
 
-| Live Skirmish & HUD | Custom Match Lobby |
+| Battlefield, Lighting & SSAO (Langres) | Armor & Infantry Close-Up |
 | --- | --- |
-| ![Live Skirmish & HUD](docs/screenshots/gameplay-hud.jpg) | ![Custom Match Lobby](docs/screenshots/lobby.jpg) |
+| ![Battlefield, Lighting & SSAO](docs/screenshots/battlefield-houses.jpg) | ![Armor & Infantry Close-Up](docs/screenshots/units-closeup.jpg) |
 
-| Battlefield, Buildings & Terrain | Unit Models Close-Up |
+| Winter Battlefield — Oka River | Winter Battlefield — Nordwind |
 | --- | --- |
-| ![Battlefield, Buildings & Terrain](docs/screenshots/battlefield-houses.jpg) | ![Unit Models Close-Up](docs/screenshots/units-closeup.jpg) |
+| ![Winter Battlefield — Oka River](docs/screenshots/winter-okariver.jpg) | ![Winter Battlefield — Nordwind](docs/screenshots/winter-nordwind.jpg) |
 
-*(Captured live in `poz2-client` on Linux using assets loaded from a local Steam copy of Company of Heroes 2.)*
+| Katyusha Rocket Salvo & HUD | Multiplayer & Skirmish Lobby |
+| --- | --- |
+| ![Katyusha Rocket Salvo & HUD](docs/screenshots/katyusha-salvo.jpg) | ![Multiplayer & Skirmish Lobby](docs/screenshots/lobby.jpg) |
+
+*(Captured live in `poz2-client` on Linux at 1920×1080 with High preset + SSAO using assets loaded from a local Steam copy of Company of Heroes 2.)*
 
 ## What's New & Standout Features
 

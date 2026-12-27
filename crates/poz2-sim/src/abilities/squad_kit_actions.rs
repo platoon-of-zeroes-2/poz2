@@ -228,6 +228,9 @@ pub struct M23State {
     /// Total planting seconds of each demolition charge still being planted, by charge id
     /// (Milestone 35), for [`SimWorld::demo_charge_build_progress`].
     pub demo_plant_secs: BTreeMap<u32, f32>,
+    /// Upgrades each squad has bought and will fit after the present one, in order (PT-14).
+    #[serde(default)]
+    pub upgrade_queue: BTreeMap<SquadId, std::collections::VecDeque<crate::UpgradeInFitting>>,
 }
 
 /// Words of a legacy [`SquadUpgrade`] in retail upgrade stems (the Stage 1 audit's table).
@@ -493,7 +496,7 @@ impl SimWorld {
             SimCommand::PurchaseSquadKitUpgrade {
                 squad_id,
                 upgrade_stem,
-            } => {
+            } if !self.queue_upgrade_order(player_id, *squad_id, cmd) => {
                 self.purchase_squad_kit_upgrade(player_id, *squad_id, upgrade_stem);
             }
             _ => {}
@@ -685,7 +688,7 @@ impl SimWorld {
             };
             sq.target_pos = sq.waypoints.first().copied();
             if is_crewed_weapon(sq.role) {
-                sq.setup_progress = 0.0;
+                crate::combat::team_weapon_pack_up::begin_team_weapon_pack_up(sq);
             }
         }
     }
@@ -1248,14 +1251,7 @@ impl SimWorld {
                     sq.waypoints.clear();
                     sq.target_pos = None;
                     sq.cur_speed = 0.0;
-                    crate::vehicles::vehicle_facing::face_or_turn(sq, (aim.0 - sx).atan2(aim.1 - sz));
-                    sq.pending_throw = Some(PendingThrow {
-                        target_x: aim.0,
-                        target_z: aim.1,
-                        windup_remaining: windup,
-                        payload,
-                        fuse_secs: fuse,
-                    });
+                    sq.wind_up_throw(aim, windup, payload, fuse);
                 }
             }
             A::AtGrenade => {
@@ -2175,6 +2171,9 @@ impl SimWorld {
             mix(s(&b.stem));
             mix(u64::from(b.shells_remaining));
             mix(u64::from(b.next_shell_secs.to_bits()));
+        }
+        for w in self.upgrade_queue_hash_words() {
+            mix(w);
         }
         for (id, stem) in &self.m23.pending_kit_barrage {
             mix(u64::from(*id));

@@ -274,7 +274,9 @@ pub(crate) struct GraphicsPresetsPlugin {
 
 impl Plugin for GraphicsPresetsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, apply_shadow_quality).add_systems(Last, cap_particles);
+        app.add_systems(Startup, crate::ambient_occlusion::correct_the_shader)
+            .add_systems(Update, (apply_shadow_quality, crate::ambient_occlusion::apply_ambient_occlusion))
+            .add_systems(Last, cap_particles);
         if self.limit_frames {
             app.add_systems(Last, limit_frame_rate.after(cap_particles));
         }

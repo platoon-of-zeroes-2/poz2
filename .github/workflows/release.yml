@@ -119,6 +119,7 @@ jobs:
           fi
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "commit=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
+          echo "tree_stamp=$(git ls-tree --full-tree HEAD Cargo.toml crates | git hash-object --stdin | cut -c1-12)" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
           name: linux-bin
@@ -131,6 +132,7 @@ jobs:
         env:
           VERSION: ${{ steps.meta.outputs.version }}
           COMMIT: ${{ steps.meta.outputs.commit }}
+          TREE_STAMP: ${{ steps.meta.outputs.tree_stamp }}
         run: |
           chmod +x linux-bin/*
           mkdir -p release
@@ -139,9 +141,9 @@ jobs:
           cp windows-bin/poz2-client.exe "release/poz2-client-${VERSION}-${COMMIT}-windows.exe"
           cp windows-bin/poz2-server.exe "release/poz2-server-${VERSION}-${COMMIT}-windows.exe"
           cp windows-bin/poz2.exe "release/poz2-cli-${VERSION}-${COMMIT}-windows.exe"
-          python3 -I - "$VERSION" "$COMMIT" "$GITHUB_REPOSITORY" <<'PY'
+          python3 -I - "$VERSION" "$COMMIT" "$GITHUB_REPOSITORY" "$TREE_STAMP" <<'PY'
           import datetime, hashlib, json, os, sys
-          version, commit, repo = sys.argv[1:4]
+          version, commit, repo, tree_stamp = sys.argv[1:5]
           base = f"https://github.com/{repo}/releases/download/v{version}"
           def entry(name):
               path = os.path.join("release", name)
@@ -151,6 +153,7 @@ jobs:
           manifest = {
               "version": version,
               "commit": commit,
+              "tree_stamp": tree_stamp,
               "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
               "platforms": {
                   "linux": entry(f"poz2-client-{version}-{commit}-linux"),

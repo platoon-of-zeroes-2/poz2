@@ -24,6 +24,10 @@ pub struct M66State {
     /// Emplacements told to hold their fire (`usf_hold_fire_mp`).
     #[serde(default)]
     pub(crate) hold_fire: BTreeSet<u32>,
+    /// Players who switched their forward retreat point off
+    /// ([`crate::SimCommand::SetForwardRetreat`]).
+    #[serde(default)]
+    pub(crate) forward_retreat_off: BTreeSet<crate::PlayerId>,
     /// 17-pounders with the piercing shell loaded: seconds left.
     #[serde(default)]
     pub(crate) piercing: BTreeMap<u32, f32>,
@@ -477,6 +481,9 @@ impl SimWorld {
         }
         for id in &self.m66.hold_fire {
             out.push(u64::from(*id) ^ 0x6604_0000_0000_0000);
+        }
+        for pid in &self.m66.forward_retreat_off {
+            out.push(u64::from(*pid) ^ 0x660A_0000_0000_0000);
         }
         for (id, s) in &self.m66.piercing {
             out.push(u64::from(*id) ^ (u64::from(s.to_bits()) << 16) ^ 0x6605_0000_0000_0000);
