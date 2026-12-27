@@ -9,6 +9,7 @@ use bevy::prelude::*;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::gui::{MINIMAP_BOX_PX, MinimapAction, minimap_button_rect_sized};
+use crate::hud_layout::{self, HudLayout};
 use crate::lobby::{GameOptions, LobbyState};
 
 /// The choice `steps` away from `now` in `all`; `wrap` cycles past either end.
@@ -201,6 +202,27 @@ pub(crate) fn minimap_factor(size: MinimapSize, canvas: Vec2) -> f32 {
     size.factor().min(beside.min(above).max(MinimapSize::Compact.factor()))
 }
 
+/// [`minimap_factor`] in `layout`: Compact has its own neighbours beside and above the map.
+pub(crate) fn minimap_factor_in(layout: HudLayout, size: MinimapSize, canvas: Vec2) -> f32 {
+    if layout == HudLayout::Classic || !canvas.is_finite() {
+        return minimap_factor(size, canvas);
+    }
+    let beside = (canvas.x - hud_layout::console_width(canvas) - hud_layout::ROSTER_MIN_W) / MINIMAP_BOX_PX.0;
+    let above = (canvas.y * MOST_MINIMAP_HEIGHT - hud_layout::ABOVE_MINIMAP_LIFT) / MINIMAP_BOX_PX.1;
+    size.factor().min(beside.min(above).max(MinimapSize::Compact.factor()))
+}
+
+/// The HUD's canvas (UI px): the window at the HUD's scale, boundless without a window.
+pub(crate) fn hud_canvas(
+    windows: &Query<&Window, With<bevy::window::PrimaryWindow>>,
+    ui_scale: Option<&UiScale>,
+) -> Vec2 {
+    match (windows.get_single(), ui_scale) {
+        (Ok(w), Some(scale)) => Vec2::new(w.width(), w.height()) / scale.0.max(0.01),
+        _ => Vec2::INFINITY,
+    }
+}
+
 /// A HUD node that follows [`MinimapSize`]. It is spawned at its size for a factor of 1,
 /// which is remembered when it is first placed.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,15 +267,20 @@ fn plus(v: Val, d: f32) -> Val {
 
 impl FollowsMinimap {
     /// Moves `node` to where it belongs when the minimap is `k` times its spawned size, `at`
-    /// being the node at 1. Only the fields that follow are touched.
-    fn place(self, node: &mut Node, at: &Node, k: f32, canvas_width: f32) {
+    /// being the node at 1. Only the fields that follow are touched. Compact raises the map
+    /// over its row of buttons, and what stands on the map over the base's row as well.
+    fn place(self, node: &mut Node, at: &Node, k: f32, canvas_width: f32, layout: HudLayout) {
+        let (foot, lift) = match layout {
+            HudLayout::Classic => (0.0, 0.0),
+            HudLayout::Compact => (hud_layout::CONTROLS_H, hud_layout::ABOVE_MINIMAP_LIFT),
+        };
         match self {
             FollowsMinimap::Grows => {
                 (node.left, node.right) = (times(at.left, k), times(at.right, k));
-                (node.top, node.bottom) = (times(at.top, k), times(at.bottom, k));
+                (node.top, node.bottom) = (times(at.top, k), plus(times(at.bottom, k), foot));
                 (node.width, node.height) = (times(at.width, k), times(at.height, k));
             }
-            FollowsMinimap::StandsOn => node.bottom = plus(at.bottom, MINIMAP_BOX_PX.1 * (k - 1.0)),
+            FollowsMinimap::StandsOn => node.bottom = plus(at.bottom, MINIMAP_BOX_PX.1 * (k - 1.0) + lift),
             FollowsMinimap::StartsAt => {
                 (node.left, node.right) = (plus(at.left, MINIMAP_BOX_PX.0 * (k - 1.0)), at.right);
                 if let (Val::Px(left), Val::Px(right)) = (node.left, node.right) {
@@ -273,30 +300,34 @@ pub(crate) fn sync_minimap_size(
     options: Option<Res<GameOptions>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     ui_scale: Option<Res<UiScale>>,
-    mut shown: Local<Option<(f32, Vec2)>>,
+    mut shown: Local<Option<(f32, Vec2, HudLayout)>>,
     mut nodes: Query<(Entity, &FollowsMinimap, &mut Node, Option<&StandardNode>), Without<MinimapAction>>,
     mut buttons: Query<(&MinimapAction, &mut Node)>,
 ) {
-    let canvas = match (windows.get_single(), ui_scale) {
-        (Ok(w), Some(scale)) => Vec2::new(w.width(), w.height()) / scale.0.max(0.01),
-        _ => Vec2::INFINITY,
-    };
-    let k = options.as_deref().map_or(1.0, |o| minimap_factor(o.minimap_size, canvas));
-    let changed = *shown != Some((k, canvas));
-    *shown = Some((k, canvas));
+    let canvas = hud_canvas(&windows, ui_scale.as_deref());
+    let layout = options.as_deref().map_or(HudLayout::default(), |o| o.hud_layout);
+    let k = options.as_deref().map_or(1.0, |o| minimap_factor_in(layout, o.minimap_size, canvas));
+    let changed = *shown != Some((k, canvas, layout));
+    *shown = Some((k, canvas, layout));
     for (entity, follows, mut node, standard) in &mut nodes {
         match standard {
-            Some(at) if changed => follows.place(&mut node, &at.0, k, canvas.x),
+            Some(at) if changed => follows.place(&mut node, &at.0, k, canvas.x, layout),
             Some(_) => {}
             None => {
                 let at = node.clone();
-                follows.place(&mut node, &at, k, canvas.x);
+                follows.place(&mut node, &at, k, canvas.x, layout);
                 commands.entity(entity).insert(StandardNode(at));
             }
         }
     }
     for (action, mut node) in &mut buttons {
-        let (left, top, ..) = minimap_button_rect_sized(*action, k);
+        let (left, top) = match layout {
+            HudLayout::Classic => {
+                let (left, top, ..) = minimap_button_rect_sized(*action, k);
+                (left, top)
+            }
+            HudLayout::Compact => hud_layout::map_button_place(*action, k),
+        };
         if (node.left, node.top) != (Val::Px(left), Val::Px(top)) {
             (node.left, node.top) = (Val::Px(left), Val::Px(top));
         }

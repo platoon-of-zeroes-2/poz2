@@ -13,7 +13,7 @@ use bevy::audio::{AddAudioSource, AudioSinkPlayback, Decodable, PlaybackMode, So
 use bevy::prelude::*;
 
 use crate::GameOptions;
-use crate::audio::{CameraEar, SpatialEmitter, spatial_compensation, spatial_emitter_pos};
+use crate::audio::{AudioBus, CameraEar, SpatialEmitter, level_flat_sounds, spatial_compensation, spatial_emitter_pos};
 use crate::camera::{DEFAULT_CAMERA_DISTANCE, RtsCamera};
 use crate::graphics_presets::GraphicsQuality;
 
@@ -26,7 +26,7 @@ impl Plugin for SpatialAudioPlugin {
             .init_resource::<MixHeadroom>()
             .add_systems(
                 PostUpdate,
-                (hold_voice_budget, muffle_distant_sounds, follow_the_camera)
+                (hold_voice_budget, muffle_distant_sounds, follow_the_camera, level_flat_sounds)
                     .chain()
                     .before(bevy::transform::TransformSystem::TransformPropagate),
             );
@@ -247,11 +247,12 @@ fn muffle_distant_sounds(
 // ---------------------------------------------------------------------------------------
 
 /// Turn every positional sound with the camera, and hold it at its mix gain times the
-/// headroom and the master volume.
+/// headroom, the SFX volume and the master volume: everything with a place is a sound effect.
 fn follow_the_camera(
     cameras: Query<&RtsCamera>,
     headroom: Res<MixHeadroom>,
     master: Option<Res<GlobalVolume>>,
+    options: Option<Res<GameOptions>>,
     mut voices: Query<(
         &mut SpatialEmitter,
         &mut Transform,
@@ -261,7 +262,10 @@ fn follow_the_camera(
 ) {
     let ear = cameras.get_single().ok().map(CameraEar::from_camera);
     let master_level = master.as_ref().map_or(1.0, |m| m.volume.get());
-    let mix_moved = headroom.is_changed() || master.is_some_and(|m| m.is_changed());
+    let mix_moved = headroom.is_changed()
+        || master.is_some_and(|m| m.is_changed())
+        || options.as_ref().is_some_and(|o| o.is_changed());
+    let sfx = options.map_or(1.0, |o| o.bus_volume(AudioBus::Sfx));
     for (mut emitter, mut place, mut settings, sink) in &mut voices {
         let mut moved = false;
         if let (Some(ear), Some(at)) = (ear, emitter.at) {
@@ -272,7 +276,7 @@ fn follow_the_camera(
                 moved = true;
             }
         }
-        let level = emitter.gain * spatial_compensation(emitter.pan) * headroom.0;
+        let level = emitter.gain * spatial_compensation(emitter.pan) * headroom.0 * sfx;
         match sink {
             // Bevy applies the master volume as a sound starts, and only then.
             Some(sink) if moved || mix_moved => sink.set_volume(level * master_level),
@@ -424,6 +428,22 @@ mod tests {
         assert!(ahead > 0.9, "{ahead}");
         assert!(behind < -0.9, "{behind}");
         assert!(turn(&mut app, std::f32::consts::FRAC_PI_2).abs() < 0.05);
+    }
+
+    #[test]
+    fn a_blast_follows_the_effects_slider_alone() {
+        let mut app = app();
+        let blast = sound(&mut app, 0.5, None);
+        let level = |app: &mut App, options: GameOptions| {
+            app.insert_resource(options);
+            app.update();
+            app.world().get::<PlaybackSettings>(blast).unwrap().volume.get()
+        };
+        let full = level(&mut app, GameOptions::default());
+        let half = level(&mut app, GameOptions { sfx_volume: 0.5, ..default() });
+        assert!((half - full * 0.5).abs() < 1e-6, "{half} of {full}");
+        assert_eq!(level(&mut app, GameOptions { music_volume: 0.0, voice_volume: 0.0, ..default() }), full);
+        assert_eq!(level(&mut app, GameOptions { sfx_volume: 0.0, ..default() }), 0.0);
     }
 
     #[test]

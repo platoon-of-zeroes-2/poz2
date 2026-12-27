@@ -332,6 +332,7 @@ pub fn update_rts_camera(
     sim: Option<Res<crate::SimResource>>,
     mut runtime: Local<CameraRuntime>,
     pause: Option<Res<crate::gui::PauseMenuState>>,
+    reset_button: Query<&Interaction, (Changed<Interaction>, With<crate::hud_layout::CameraResetButton>)>,
 ) {
     let Ok((mut cam, mut transform)) = query.get_single_mut() else {
         return;
@@ -371,6 +372,13 @@ pub fn update_rts_camera(
             runtime.match_key = Some(key);
         }
         runtime.last_tick = tick;
+    }
+
+    // The Compact layout's CAM button: the opening view of where the camera stands.
+    if reset_button.iter().any(|i| *i == Interaction::Pressed) {
+        cam.yaw = runtime.home_yaw;
+        cam.pitch = DEFAULT_CAMERA_PITCH;
+        cam.distance = DEFAULT_CAMERA_DISTANCE;
     }
 
     // Reset camera tilt (Backspace) or rotation (Backspace x2) per retail CoH2 defaults!

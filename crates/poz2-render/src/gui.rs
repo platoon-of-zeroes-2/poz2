@@ -16,7 +16,10 @@ use poz2_vfs::Vfs;
 
 use crate::accessibility::{self, AccessibilitySettings, ColorPalette, Health, PaletteValueText};
 use crate::chat_ping::ChatModeration;
+use crate::hud_layout::{self, HudLayout, HudPart};
 use crate::hud_scale::FollowsMinimap;
+use crate::lobby::OptionsTab;
+use crate::main_menu::steel::{steel_button, steel_button_in};
 use crate::ice_surface::SurfaceHeight;
 use crate::set_neq;
 use crate::hud_panels::HudTitle;
@@ -1946,6 +1949,10 @@ pub struct FactionHudRoot;
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpawnedHudFaction(pub Faction);
 
+/// The layout the match HUD was last built in.
+#[derive(Resource, Clone, Copy, PartialEq, Eq)]
+pub struct SpawnedHudLayout(pub HudLayout);
+
 /// Live status widgets of the selected unit card: the cover shield, the suppression pill,
 /// the weapon-slot count, vehicle critical alerts and the reinforcement progress bar.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
@@ -2180,6 +2187,7 @@ fn spawn_vp_ticker_caps(commands: &mut Commands, icons: &UiIconBank) {
                 ..default()
             },
             PickingBehavior::IGNORE,
+            HudPart::VpCap,
             FactionHudRoot,
         ));
     }
@@ -2254,12 +2262,15 @@ pub fn spawn_coh2_bottom_and_commander_hud(
         .with_children(|col| {
             // BUG-224: live infantry and the production queue share one row, queued
             // squads to the right of the live ones.
-            col.spawn(Node {
-                flex_direction: FlexDirection::Row,
-                column_gap: Val::Px(6.0),
-                align_items: AlignItems::FlexEnd,
-                ..default()
-            })
+            col.spawn((
+                Node {
+                    flex_direction: FlexDirection::Row,
+                    column_gap: Val::Px(6.0),
+                    align_items: AlignItems::FlexEnd,
+                    ..default()
+                },
+                HudPart::InfantryLine,
+            ))
             .with_children(|line| {
                 line.spawn((
                     Node {
@@ -2363,6 +2374,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                 ..default()
             },
             FollowsMinimap::StartsAt,
+            HudPart::Deck,
             FactionHudRoot,
         ))
         .with_children(|deck| {
@@ -2375,20 +2387,27 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                     justify_content: JustifyContent::SpaceBetween,
                     align_items: AlignItems::FlexEnd,
                     padding: UiRect::bottom(Val::Px(SHELF_FOOT_PX)),
+                    // On the biggest HUD the resource pill gives way, not the call-ins.
+                    column_gap: Val::Px(1.5),
                     ..default()
                 },
                 // Over the bar below: the resource pill stands on its top edge.
                 ZIndex(1),
+                HudPart::Attic,
             ))
             .with_children(|shelf| {
                 // LEFT CLUSTER: Circular CP Dial + Inline Commander Portraits / 5 Active Abilities
                 shelf
-                    .spawn(Node {
-                        flex_direction: FlexDirection::Row,
-                        align_items: AlignItems::Center,
-                        column_gap: Val::Px(crate::command_tooltip::CALL_IN_BAR_GAP_PX),
-                        ..default()
-                    })
+                    .spawn((
+                        Node {
+                            flex_direction: FlexDirection::Row,
+                            align_items: AlignItems::Center,
+                            column_gap: Val::Px(crate::command_tooltip::CALL_IN_BAR_GAP_PX),
+                            flex_shrink: 0.0,
+                            ..default()
+                        },
+                        HudPart::CallIns,
+                    ))
                     .with_children(|left| {
                         // Circular CoH2 CP Dial (real coh2ui.gfx bezel!). Hover shows XP to the next CP.
                         left.spawn((
@@ -2633,10 +2652,12 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                         },
                         BackgroundColor(pill_fill),
                         BorderColor(pill_edge),
+                        HudPart::Resources,
                     ))
                     .with_children(|bar| {
                         if let Some(bg) = pill {
                             bar.spawn((
+                                HudPart::Attic,
                                 ImageNode::new(bg),
                                 Node {
                                     position_type: PositionType::Absolute,
@@ -2700,6 +2721,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                 },
                 BackgroundColor(if bridged { Color::NONE } else { Color::srgba(0.08, 0.09, 0.11, 0.97) }),
                 Chrome::Plate(Plate::Panel),
+                HudPart::MainBar,
             ))
             .with_children(|main_bar| {
                 // Milestone 26: retail taskbar bridge skin behind the portrait and info panel.
@@ -2719,6 +2741,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                         // The retail portrait frame below is opaque steel.
                         BackgroundColor(Color::NONE),
                         BorderColor(Color::NONE),
+                        HudPart::Portrait,
                     ))
                     .with_children(|pbox| {
                         // Authentic CoH2 retail riveted portrait frame (`COH2SeasonalStyles_HUD_Summer_Portrait_Frame`)
@@ -2948,13 +2971,16 @@ pub fn spawn_coh2_bottom_and_commander_hud(
 
                 // MIDDLE: Dark Charcoal Unit Info Card with Soviet Star Watermark + Better Info Mod Stats!
                 main_bar
-                    .spawn(Node {
-                        flex_grow: 1.0,
-                        flex_direction: FlexDirection::Row,
-                        justify_content: JustifyContent::SpaceBetween,
-                        padding: UiRect::axes(Val::Px(12.0), Val::Px(7.0)),
-                        ..default()
-                    })
+                    .spawn((
+                        Node {
+                            flex_grow: 1.0,
+                            flex_direction: FlexDirection::Row,
+                            justify_content: JustifyContent::SpaceBetween,
+                            padding: UiRect::axes(Val::Px(12.0), Val::Px(7.0)),
+                            ..default()
+                        },
+                        HudPart::InfoRow,
+                    ))
                     .with_children(|info_row| {
                         // Subtle army watermark on the right side (Soviet star, or the
                         // local army's own crest for the other four armies).
@@ -2974,28 +3000,35 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                     ..default()
                                 },
                                 PickingBehavior::IGNORE,
+                                HudPart::Watermark,
                             ));
                         }
 
                         // Text stack
                         info_row
-                            .spawn(Node {
-                                flex_grow: 1.0,
-                                flex_direction: FlexDirection::Column,
-                                row_gap: Val::Px(2.0),
-                                ..default()
-                            })
+                            .spawn((
+                                Node {
+                                    flex_grow: 1.0,
+                                    flex_direction: FlexDirection::Column,
+                                    row_gap: Val::Px(2.0),
+                                    ..default()
+                                },
+                                HudPart::TextColumn,
+                            ))
                             .with_children(|txt_col| {
                                 // Title, with the army line beside it: stacked, they pushed
                                 // the model pips off the bottom of the bar.
                                 txt_col
-                                    .spawn(Node {
-                                        align_items: AlignItems::Baseline,
-                                        column_gap: Val::Px(12.0),
-                                        // Clear of the taskbar frame's dark top border (M30).
-                                        margin: UiRect::top(Val::Px(SELECTED_HEADER_TOP_PAD_PX)),
-                                        ..default()
-                                    })
+                                    .spawn((
+                                        Node {
+                                            align_items: AlignItems::Baseline,
+                                            column_gap: Val::Px(12.0),
+                                            // Clear of the taskbar frame's dark top border (M30).
+                                            margin: UiRect::top(Val::Px(SELECTED_HEADER_TOP_PAD_PX)),
+                                            ..default()
+                                        },
+                                        HudPart::WrapRow,
+                                    ))
                                     .with_children(|head| {
                                         head.spawn((
                                             Text::new(hq_default_card_lines(player_faction).0),
@@ -3009,12 +3042,15 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                         ));
                                         // On a narrow bar the army line is cut short for the
                                         // unit's name and its stance.
-                                        head.spawn(Node {
-                                            flex_shrink: 1000.0,
-                                            min_width: Val::Px(0.0),
-                                            overflow: Overflow::clip_x(),
-                                            ..default()
-                                        })
+                                        head.spawn((
+                                            Node {
+                                                flex_shrink: 1000.0,
+                                                min_width: Val::Px(0.0),
+                                                overflow: Overflow::clip_x(),
+                                                ..default()
+                                            },
+                                            HudPart::Attic,
+                                        ))
                                         .with_child((
                                             Text::new(faction_commander_title(player_faction)),
                                             TextFont {
@@ -3040,6 +3076,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                             ..default()
                                         },
                                         SelectedUpgradeEmblemsRow,
+                                        HudPart::WrapRow,
                                     ))
                                     .with_children(|urow| {
                                         for slot in 0..3 {
@@ -3489,6 +3526,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                             ..default()
                         },
                         TaskbarBuildQueueRoot,
+                        HudPart::Attic,
                     ))
                     .with_children(|q| {
                         if let Some(frame) = icons.get("TaskbarBridge_HUD_BuildQueue") {
@@ -3528,6 +3566,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                             ..default()
                         },
                         TaskbarUpgradeRoot,
+                        HudPart::Attic,
                     ))
                     .with_children(|u| {
                         if let Some(frame) = icons.get("TaskbarBridge_Upgrade_Frame") {
@@ -3577,6 +3616,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                 Color::srgba(0.08, 0.09, 0.11, 0.97)
             }),
             Chrome::Plate(Plate::Panel),
+            HudPart::CommandCard,
             FactionHudRoot,
         ))
         .with_children(|card| {
@@ -3640,7 +3680,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
 
             // F1-F5 building tabs: the retail `_productionBuildings` strip (five 64x48 tabs)
             // above the frame, overlapping its top edge.
-            card.spawn(fixed_card_tabs_node())
+            card.spawn((fixed_card_tabs_node(), HudPart::BaseTabs))
             .with_children(|tabs| {
                 let tab_neutral = icons.get("COH2SeasonalStyles_HUD_Summer_Tab_Neutral");
                 let tab_disabled = icons.get("COH2SeasonalStyles_HUD_Summer_Tab_Disabled");
@@ -4828,27 +4868,35 @@ pub fn spawn_coh2_bottom_and_commander_hud(
 /// Rebuilds the army-specific bottom HUD (commander title, crest watermark, HQ research
 /// tiles, building descriptions, and command card grids) whenever the local player's
 /// faction changes — e.g. launching a British/USF/OKW/Wehrmacht skirmish from the lobby
-/// or switching team POV.
+/// or switching team POV. Also when Options picks the other HUD layout.
 pub fn sync_hud_faction_rebuild(
     mut commands: Commands,
     sim: Res<SimResource>,
     icons: Res<UiIconBank>,
+    options: Option<Res<crate::lobby::GameOptions>>,
     spawned: Option<Res<SpawnedHudFaction>>,
+    laid_out: Option<Res<SpawnedHudLayout>>,
     roots: Query<Entity, With<FactionHudRoot>>,
 ) {
+    let layout = options.map_or(HudLayout::default(), |o| o.hud_layout);
     let live_faction = sim
         .world
         .players
         .get(sim.local_player_id as usize)
         .map(|p| p.faction)
         .unwrap_or(Faction::Soviet);
-    if spawned.as_ref().map(|s| s.0) == Some(live_faction) {
+    let was = laid_out.map_or(HudLayout::default(), |l| l.0);
+    if spawned.as_ref().map(|s| s.0) == Some(live_faction) && was == layout {
         return;
     }
     for ent in &roots {
         commands.entity(ent).despawn_recursive();
     }
     spawn_coh2_bottom_and_commander_hud(&mut commands, &icons, live_faction);
+    if layout == HudLayout::Compact {
+        commands.queue(hud_layout::arrange_compact);
+    }
+    commands.insert_resource(SpawnedHudLayout(layout));
 }
 
 fn spawn_inline_resource<M: Component>(
@@ -6093,7 +6141,7 @@ fn roster_vet_star_shown(vet: u8, index: u8, slots: u8) -> bool {
 /// The roster shield: `COH2HUDStyles_Unit_Decorator_Small_40x56` at its own size.
 const ROSTER_SHIELD_PX: (f32, f32) = (40.0, 56.0);
 /// Width of a roster card (the 40 px shield plus its 2 px margins).
-const ROSTER_CARD_PX: f32 = 44.0;
+pub(crate) const ROSTER_CARD_PX: f32 = 44.0;
 /// Height of a roster card: the 12 px star row, the shield and room for the badges that
 /// hang over its foot.
 const ROSTER_CARD_H_PX: f32 = 76.0;
@@ -8001,6 +8049,7 @@ fn spawn_selected_status_row(parent: &mut ChildBuilder, icons: &UiIconBank) {
                 ..default()
             },
             SelectedStatusWidget::Row,
+            HudPart::WrapRow,
         ))
         .with_children(|row| {
             row.spawn((
@@ -18642,9 +18691,12 @@ pub fn handle_command_gui_clicks(
                 }
                 GuiAction::ArmRadioBeacon => {
                     sfx.send(GameSfx::UiClick);
-                    if sim.world.beacon_limit_reached(local_pid) {
+                    // A second press puts the beacon away again.
+                    let was_aiming = ctrl.arm_radio_beacon;
+                    crate::input::disarm_click_abilities(&mut ctrl);
+                    if was_aiming {
+                    } else if sim.world.beacon_limit_reached(local_pid) {
                         // M68b (BUG-259): the retail refusal, no fourth beacon armed.
-                        ctrl.arm_radio_beacon = false;
                         ctrl.refusal_flash = Some((
                             poz2_sim::abilities::radio_beacons::BEACON_LIMIT_MESSAGE,
                             crate::input::TARGET_BLOCK_FLASH_SECS,
@@ -22609,6 +22661,8 @@ pub fn handle_surrender_vote_buttons(
 #[derive(Resource, Default, Debug)]
 pub struct OptionsModalState {
     pub open: bool,
+    /// The tab on top; the window opens on the one it was closed on.
+    pub tab: OptionsTab,
 }
 
 /// Root of the Options modal overlay.
@@ -22618,6 +22672,8 @@ pub struct OptionsModalRoot;
 /// A button inside the Options modal.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OptionsModalBtn {
+    /// Bring a tab to the front.
+    Tab(OptionsTab),
     /// One notch down (`<`) on a slider row.
     Dec(crate::lobby::OptionsRow),
     /// One notch up (`>`) on a slider row.
@@ -22652,6 +22708,8 @@ pub fn apply_options_button(options: &mut crate::lobby::GameOptions, btn: Option
         OptionsModalBtn::Dec(row) => options.nudge(row, -1),
         OptionsModalBtn::Inc(row) => options.nudge(row, 1),
         OptionsModalBtn::Toggle(row) => options.toggle(row),
+        // Kept in `OptionsModalState`.
+        OptionsModalBtn::Tab(_) => {}
         // Kept in `AccessibilitySettings`; see `apply_palette_button`.
         OptionsModalBtn::PrevPalette | OptionsModalBtn::NextPalette => {}
         // Kept in `ChatModeration`; see `apply_chat_option_button`.
@@ -22738,27 +22796,67 @@ pub const OPTIONS_SLATE: Color = Color::srgba(0.055, 0.066, 0.078, 0.985);
 
 /// Width (px) of the Options window and the gap between its two columns of rows.
 pub const OPTIONS_WINDOW_W_PX: f32 = 1000.0;
-const OPTIONS_COLUMN_GAP_PX: f32 = 28.0;
-/// Height (px) of an Options row and the space under it: seventeen of them fit the smallest
-/// window at the largest HUD Scale.
-const OPTIONS_ROW_PX: (f32, f32) = (25.0, 2.0);
-/// Rows under the second column that are no [`crate::lobby::OptionsRow`]: the colorblind
-/// palette and the two chat settings.
-const OPTIONS_EXTRA_ROWS: usize = 3;
+const OPTIONS_COLUMN_GAP_PX: f32 = 36.0;
+/// Height (px) of an Options row and the space under it.
+const OPTIONS_ROW_PX: (f32, f32) = (28.0, 4.0);
+/// Rows in a column of the longest tab. Every tab is this high, so the window stays put when
+/// the player changes tabs; it fits the smallest window at the largest HUD Scale.
+const OPTIONS_COLUMN_ROWS: usize = 12;
+const OPTIONS_PAGE_H_PX: f32 =
+    OPTIONS_COLUMN_ROWS as f32 * (OPTIONS_ROW_PX.0 + OPTIONS_ROW_PX.1) - OPTIONS_ROW_PX.1;
+const OPTIONS_TAB_H_PX: f32 = 46.0;
+const OPTIONS_TOGGLE_W_PX: f32 = 160.0;
+/// The plate of the tab on top, and of the others.
+const OPTIONS_TAB_ON: Color = Color::srgba(0.42, 0.32, 0.12, 0.98);
+const OPTIONS_EDGE: Color = Color::srgba(0.58, 0.64, 0.70, 0.85);
 
-/// One of the two columns of Options rows.
+/// One of the columns of Options rows.
 #[derive(Component)]
 pub struct OptionsColumn;
+
+/// What a tab shows; only the page of the tab on top is laid out.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OptionsPage(pub OptionsTab);
 
 /// The recessed slate the Options rows sit on.
 #[derive(Component)]
 pub struct OptionsSlate;
 
+/// A line of an Options tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OptionsLine {
+    Row(crate::lobby::OptionsRow),
+    /// The colorblind palette, kept in its own file.
+    Palette,
+    /// A chat setting, kept in its own file.
+    Chat(&'static str, OptionsModalBtn),
+}
+
+/// The lines of `tab`, top to bottom and then the next column.
+fn options_lines(tab: OptionsTab) -> Vec<OptionsLine> {
+    use crate::lobby::OptionsRow;
+    let rows = OptionsRow::ALL.into_iter().filter(|row| row.tab() == tab);
+    let mut lines: Vec<OptionsLine> = rows.map(OptionsLine::Row).collect();
+    match tab {
+        // With the other colours, under the saturation.
+        OptionsTab::Graphics => {
+            let at = lines.iter().position(|l| *l == OptionsLine::Row(OptionsRow::Saturation));
+            lines.insert(at.map_or(0, |at| at + 1), OptionsLine::Palette);
+        }
+        OptionsTab::Gameplay => lines.extend([
+            OptionsLine::Chat("Profanity Filter", OptionsModalBtn::ProfanityFilter),
+            OptionsLine::Chat("Export Match Stats JSON", OptionsModalBtn::ExportMatchStats),
+        ]),
+        OptionsTab::Audio | OptionsTab::Profile => {}
+    }
+    lines
+}
+
 /// Width of a stepped row's value box: Display Mode's choices are long words.
 pub fn options_value_width(row: crate::lobby::OptionsRow) -> f32 {
     match row {
         crate::lobby::OptionsRow::DisplayMode => 168.0,
-        // M75b: "Smart close-in" / "Stand ground".
+        // M75b: "Smart close-in" / "Stand ground"; "Global default".
         crate::lobby::OptionsRow::DefaultAttackStance | crate::lobby::OptionsRow::ClassAttackStance(_) => 120.0,
         // "Low / Performance"; "Unlimited" and "Extra Large".
         crate::lobby::OptionsRow::GraphicsQuality => 136.0,
@@ -22770,7 +22868,6 @@ pub fn options_value_width(row: crate::lobby::OptionsRow) -> f32 {
 /// Spawn the retail Options modal (hidden). The Lobby's `Options` button and the pause
 /// menu's `Options` entry open it; it edits and saves [`crate::lobby::GameOptions`].
 pub fn spawn_options_modal(commands: &mut Commands, options: &crate::lobby::GameOptions) {
-    use crate::lobby::OptionsRow;
     commands
         .spawn((
             OptionsModalRoot,
@@ -22837,52 +22934,34 @@ pub fn spawn_options_modal(commands: &mut Commands, options: &crate::lobby::Game
                     .spawn(Node {
                         flex_direction: FlexDirection::Row,
                         align_items: AlignItems::Center,
-                        column_gap: Val::Px(12.0),
-                        margin: UiRect::bottom(Val::Px(6.0)),
+                        column_gap: Val::Px(8.0),
+                        margin: UiRect::bottom(Val::Px(8.0)),
                         ..default()
                     })
                     .with_children(|head| {
                         head.spawn((
                             Text::new("Options"),
-                            TextFont { font_size: 24.0, ..default() },
+                            TextFont { font_size: 26.0, ..default() },
                             TextColor(HUD_GOLD),
                             Node { margin: UiRect::right(Val::Px(18.0)), ..default() },
                         ));
-                        crate::lobby::profile_setup::spawn_options_profile(head);
+                        for tab in OptionsTab::ALL {
+                            let share = Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), ..default() };
+                            let (btn, label) = (OptionsModalBtn::Tab(tab), tab.label());
+                            let fill = if tab == OptionsTab::default() { OPTIONS_TAB_ON } else { OPTIONS_BTN_BG };
+                            steel_button_in(head, btn, label, share, OPTIONS_TAB_H_PX, 18.0, fill, OPTIONS_EDGE);
+                        }
                     });
-                // Two columns, so every row fits a 720 px window.
                 panel
                     .spawn(Node {
-                        flex_direction: FlexDirection::Row,
-                        column_gap: Val::Px(OPTIONS_COLUMN_GAP_PX),
+                        flex_direction: FlexDirection::Column,
+                        height: Val::Px(OPTIONS_PAGE_H_PX),
+                        flex_shrink: 0.0,
                         ..default()
                     })
-                    .with_children(|columns| {
-                        // The rows kept in other files end the second column.
-                        let per_column = (OptionsRow::ALL.len() + OPTIONS_EXTRA_ROWS).div_ceil(2);
-                        for (i, rows) in OptionsRow::ALL.chunks(per_column).enumerate() {
-                            columns
-                                .spawn((
-                                    OptionsColumn,
-                                    Node {
-                                        flex_direction: FlexDirection::Column,
-                                        flex_grow: 1.0,
-                                        flex_basis: Val::Px(0.0),
-                                        row_gap: Val::Px(OPTIONS_ROW_PX.1),
-                                        ..default()
-                                    },
-                                ))
-                                .with_children(|column| {
-                                    for row in rows {
-                                        spawn_options_row(column, options, *row);
-                                    }
-                                    if i == 1 {
-                                        spawn_palette_row(column);
-                                        spawn_chat_option_row(column, "Profanity Filter", OptionsModalBtn::ProfanityFilter);
-                                        let export = OptionsModalBtn::ExportMatchStats;
-                                        spawn_chat_option_row(column, "Export Match Stats JSON", export);
-                                    }
-                                });
+                    .with_children(|pages| {
+                        for tab in OptionsTab::ALL {
+                            spawn_options_page(pages, options, tab);
                         }
                     });
                 panel
@@ -22893,12 +22972,78 @@ pub fn spawn_options_modal(commands: &mut Commands, options: &crate::lobby::Game
                         ..default()
                     })
                     .with_children(|foot| {
-                        let reset = OptionsModalBtn::ResetDefaults;
-                        spawn_options_small_button(foot, reset, "Reset Defaults", 160.0);
-                        spawn_options_small_button(foot, OptionsModalBtn::Close, "Close", 120.0);
+                        for (btn, label, w) in [
+                            (OptionsModalBtn::ResetDefaults, "Reset Defaults", 190.0),
+                            (OptionsModalBtn::Close, "Close", 150.0),
+                        ] {
+                            steel_button(foot, btn, label, Val::Px(w), 36.0, 15.0, OPTIONS_BTN_BG, OPTIONS_EDGE);
+                        }
                     });
             });
             });
+        });
+}
+
+/// One tab's page: its lines in one or two columns, or the player's profile.
+fn spawn_options_page(pages: &mut ChildBuilder, options: &crate::lobby::GameOptions, tab: OptionsTab) {
+    let lines = options_lines(tab);
+    // Few lines get one column with room beside them; more are split evenly.
+    let columns = if lines.len() > 6 { 2 } else { 1 };
+    pages
+        .spawn((
+            OptionsPage(tab),
+            Node {
+                display: if tab == OptionsTab::default() { Display::Flex } else { Display::None },
+                flex_direction: FlexDirection::Row,
+                justify_content: JustifyContent::Center,
+                column_gap: Val::Px(OPTIONS_COLUMN_GAP_PX),
+                width: Val::Percent(100.0),
+                ..default()
+            },
+        ))
+        .with_children(|page| {
+            if tab == OptionsTab::Profile {
+                crate::lobby::profile_setup::spawn_options_profile(page);
+                return;
+            }
+            for lines in lines.chunks(lines.len().div_ceil(columns)) {
+                let (grow, width) = if columns == 1 { (0.0, Val::Px(560.0)) } else { (1.0, Val::Px(0.0)) };
+                page.spawn((
+                    OptionsColumn,
+                    Node {
+                        flex_direction: FlexDirection::Column,
+                        flex_grow: grow,
+                        flex_basis: width,
+                        row_gap: Val::Px(OPTIONS_ROW_PX.1),
+                        ..default()
+                    },
+                ))
+                .with_children(|column| {
+                    for line in lines {
+                        match *line {
+                            OptionsLine::Row(row) => spawn_options_row(column, options, row),
+                            OptionsLine::Palette => spawn_palette_row(column),
+                            OptionsLine::Chat(label, btn) => spawn_chat_option_row(column, label, btn),
+                        }
+                    }
+                    if tab == OptionsTab::Audio {
+                        for (i, note) in [
+                            "Music, voice and effects play under the master volume.",
+                            "Ctrl+M mutes all sound, N the music of a match.",
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            column.spawn((
+                                Text::new(note),
+                                TextFont { font_size: 13.0, ..default() },
+                                TextColor(Color::srgb(0.72, 0.74, 0.74)),
+                                Node { margin: UiRect::top(Val::Px(if i == 0 { 14.0 } else { 0.0 })), ..default() },
+                            ));
+                        }
+                    }
+                });
+            }
         });
 }
 
@@ -22944,8 +23089,8 @@ fn spawn_options_row(
                     Button,
                     OptionsModalBtn::Toggle(row),
                     Node {
-                        // Fits "Face Battlefield" / "Classic (North)".
-                        width: Val::Px(140.0),
+                        // Fits "Classic layout only" and "Compact (Classic)".
+                        width: Val::Px(OPTIONS_TOGGLE_W_PX),
                         height: Val::Px(OPTIONS_ROW_PX.0),
                         justify_content: JustifyContent::Center,
                         align_items: AlignItems::Center,
@@ -23022,7 +23167,7 @@ fn spawn_chat_option_row(panel: &mut ChildBuilder, label: &str, btn: OptionsModa
                 Button,
                 btn,
                 Node {
-                    width: Val::Px(140.0),
+                    width: Val::Px(OPTIONS_TOGGLE_W_PX),
                     height: Val::Px(OPTIONS_ROW_PX.0),
                     justify_content: JustifyContent::Center,
                     align_items: AlignItems::Center,
@@ -23052,8 +23197,11 @@ pub fn handle_options_modal(
     mut keybinds: Option<ResMut<crate::keybinds::KeybindConfig>>,
     mut sfx: EventWriter<GameSfx>,
     open_q: Query<&Interaction, (Changed<Interaction>, With<crate::lobby::OptionsOpenButton>)>,
-    mut root_q: Query<&mut Node, With<OptionsModalRoot>>,
-    mut btn_q: Query<(&Interaction, &mut BackgroundColor), (With<OptionsModalBtn>, With<Button>)>,
+    (mut root_q, mut page_q): (
+        Query<&mut Node, With<OptionsModalRoot>>,
+        Query<(&OptionsPage, &mut Node), Without<OptionsModalRoot>>,
+    ),
+    mut btn_q: Query<(&Interaction, &OptionsModalBtn, &mut BackgroundColor), With<Button>>,
     press_q: Query<(&Interaction, &OptionsModalBtn), (Changed<Interaction>, With<Button>)>,
     mut value_q: Query<(&OptionsValueText, &mut Text)>,
     mut palette_q: Query<&mut Text, (With<PaletteValueText>, Without<OptionsValueText>)>,
@@ -23082,18 +23230,14 @@ pub fn handle_options_modal(
         return;
     }
     ctrl.ui_pointer_busy = true;
-    for (inter, mut bg) in &mut btn_q {
-        bg.set_if_neq(BackgroundColor(match *inter {
-            Interaction::Pressed => OPTIONS_BTN_PRESS,
-            Interaction::Hovered => OPTIONS_BTN_HOVER,
-            Interaction::None => OPTIONS_BTN_BG,
-        }));
-    }
     let mut changed = false;
     // One action per frame, on the press edge (a held click must not repeat).
     if let Some((_, &btn)) = press_q.iter().find(|(i, _)| **i == Interaction::Pressed) {
         sfx.send(GameSfx::UiClick);
         let before = options.clone();
+        if let OptionsModalBtn::Tab(tab) = btn {
+            modal.tab = tab;
+        }
         if let Some(settings) = accessibility.as_mut() {
             apply_palette_button(settings, btn);
         }
@@ -23107,6 +23251,20 @@ pub fn handle_options_modal(
     }
     if changed {
         options.save();
+    }
+    for (page, mut node) in &mut page_q {
+        let display = if page.0 == modal.tab { Display::Flex } else { Display::None };
+        if node.display != display {
+            node.display = display;
+        }
+    }
+    for (inter, btn, mut bg) in &mut btn_q {
+        bg.set_if_neq(BackgroundColor(match *inter {
+            Interaction::Pressed => OPTIONS_BTN_PRESS,
+            _ if *btn == OptionsModalBtn::Tab(modal.tab) => OPTIONS_TAB_ON,
+            Interaction::Hovered => OPTIONS_BTN_HOVER,
+            Interaction::None => OPTIONS_BTN_BG,
+        }));
     }
     for (row, mut text) in &mut value_q {
         let want = options.value_text(row.0);
@@ -34647,6 +34805,7 @@ fn spawn_taskbar_bridge_skin(bar: &mut ChildBuilder, icons: &UiIconBank) {
             ..default()
         },
         PickingBehavior::IGNORE,
+        HudPart::Attic,
     ))
     .with_children(|row| {
         // Solid steel under the art: the whole bar below the sprites' shadow ramp, and up
@@ -39429,6 +39588,7 @@ fn spawn_m41_hud(commands: &mut Commands) {
                 row_gap: Val::Px(4.0),
                 ..default()
             },
+            hud_layout::ClearOfCallIns(12.0),
             PickingBehavior::IGNORE,
             GlobalZIndex(46),
         ))
@@ -45977,7 +46137,7 @@ mod colorblind_palette_tests {
             .init_resource::<AccessibilitySettings>()
             .init_resource::<ChatModeration>()
             .init_resource::<PlayerControlState>()
-            .insert_resource(OptionsModalState { open: true })
+            .insert_resource(OptionsModalState { open: true, ..default() })
             .add_event::<GameSfx>()
             .add_systems(Update, handle_options_modal);
         spawn_screen(&mut app, |commands, _| spawn_options_modal(commands, &crate::lobby::GameOptions::default()));
@@ -46001,13 +46161,13 @@ mod colorblind_palette_tests {
     fn the_options_window_steps_through_the_palettes_and_resets() {
         let mut app = options_app(1920.0, 1080.0);
         assert_eq!(shown_palette(&mut app), ColorPalette::Default.label());
-        for want in [ColorPalette::Protanopia, ColorPalette::Deuteranopia, ColorPalette::Tritanopia] {
+        for want in [ColorPalette::Deuteranopia, ColorPalette::Protanopia, ColorPalette::Tritanopia] {
             press(&mut app, OptionsModalBtn::NextPalette);
             assert_eq!(app.world().resource::<AccessibilitySettings>().palette(), want);
             assert_eq!(shown_palette(&mut app), want.label());
         }
         press(&mut app, OptionsModalBtn::PrevPalette);
-        assert_eq!(shown_palette(&mut app), ColorPalette::Deuteranopia.label());
+        assert_eq!(shown_palette(&mut app), ColorPalette::Protanopia.label());
         press(&mut app, OptionsModalBtn::ResetDefaults);
         assert_eq!(app.world().resource::<AccessibilitySettings>().palette(), ColorPalette::Default);
         assert_eq!(shown_palette(&mut app), ColorPalette::Default.label());
@@ -46033,23 +46193,96 @@ mod colorblind_palette_tests {
         assert!(app.world().resource::<ChatModeration>().is_muted("Ivan"));
     }
 
+    fn on_tab(btn: OptionsModalBtn) -> Option<OptionsTab> {
+        match btn {
+            OptionsModalBtn::Dec(row) | OptionsModalBtn::Inc(row) | OptionsModalBtn::Toggle(row) => Some(row.tab()),
+            OptionsModalBtn::PrevPalette | OptionsModalBtn::NextPalette => Some(OptionsTab::Graphics),
+            OptionsModalBtn::ProfanityFilter | OptionsModalBtn::ExportMatchStats => Some(OptionsTab::Gameplay),
+            OptionsModalBtn::Tab(_) | OptionsModalBtn::ResetDefaults | OptionsModalBtn::Close => None,
+        }
+    }
+
+    /// Every tab at every size: a click brings it up, its rows lie inside the slate with room
+    /// between them, nothing is cut or covered, and the window does not move.
     #[test]
-    fn the_palette_row_fits_the_options_window() {
+    fn every_options_tab_fits_the_window_and_can_be_clicked() {
+        use crate::hud_scale::HudScale;
+        use crate::ui_chrome_tests::{overlap, shown};
         for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0), (3840.0, 2160.0)] {
-            let mut app = options_app(w, h);
-            let slate = with::<OptionsSlate>(&mut app)[0];
-            let slate = rect_of(app.world(), slate).expect("the window is open");
-            let screen = Vec2::new(w, h) / app.world().resource::<UiScale>().0;
-            for e in with::<OptionsModalBtn>(&mut app) {
-                let rect = rect_of(app.world(), e).expect("every button shows");
-                assert!(rect.min.y >= 0.0 && rect.max.y <= screen.y, "{w}x{h}: {rect:?}");
+            for scale in [HudScale::Auto, HudScale::P175] {
+                let mut app = options_app(w, h);
+                let k = crate::hud_scale::ui_scale_for(Vec2::new(w, h), scale, false);
+                app.world_mut().resource_mut::<UiScale>().0 = k;
+                let screen = Rect::from_corners(Vec2::ZERO, Vec2::new(w, h) / k);
+                let mut window = None;
+                for tab in OptionsTab::ALL {
+                    let at = format!("{w}x{h} {scale:?} {tab:?}");
+                    press(&mut app, OptionsModalBtn::Tab(tab));
+                    (0..3).for_each(|_| app.update());
+                    assert_eq!(app.world().resource::<OptionsModalState>().tab, tab);
+                    let slate = with::<OptionsSlate>(&mut app)[0];
+                    let slate = rect_of(app.world(), slate).expect("the window is open");
+                    assert!(screen.contains(slate.min) && screen.contains(slate.max), "{at}: {slate:?} in {screen:?}");
+                    assert_eq!(*window.get_or_insert(slate), slate, "{at}: the window moved");
+                    let mut placed: Vec<Rect> = Vec::new();
+                    let mut rows = 0;
+                    for e in with::<Button>(&mut app) {
+                        // The other tabs' buttons have no place; `rows` counts this one's.
+                        let Some(rect) = rect_of(app.world(), e) else { continue };
+                        assert!(slate.contains(rect.min) && slate.contains(rect.max), "{at}: {rect:?} in {slate:?}");
+                        assert!(placed.iter().all(|r| !overlap(*r, rect)), "{at}: {rect:?} is covered");
+                        placed.push(rect);
+                        if let Some(btn) = app.world().get::<OptionsModalBtn>(e) {
+                            assert!(on_tab(*btn).is_none_or(|t| t == tab), "{at}: {btn:?}");
+                            rows += usize::from(on_tab(*btn).is_some());
+                        }
+                    }
+                    let want = with::<OptionsModalBtn>(&mut app)
+                        .into_iter()
+                        .filter(|e| on_tab(*app.world().get(*e).unwrap()) == Some(tab))
+                        .count();
+                    assert_eq!(rows, want, "{at}: every row shows");
+                    for e in with::<Text>(&mut app) {
+                        if let Some(rect) = rect_of(app.world(), e).filter(|_| shown(app.world(), e)) {
+                            assert!(slate.contains(rect.min) && slate.contains(rect.max), "{at}: text {rect:?}");
+                        }
+                    }
+                    assert_eq!(cut_texts(&mut app), Vec::<String>::new(), "{at}");
+                    assert_eq!(flat_boxes(&mut app), Vec::<String>::new(), "{at}");
+                }
             }
-            for e in with::<PaletteValueText>(&mut app) {
-                let rect = rect_of(app.world(), e).expect("the row shows");
-                assert!(slate.contains(rect.min) && slate.contains(rect.max), "{w}x{h}: {rect:?} in {slate:?}");
+        }
+    }
+
+    /// Every option has one home, and no tab is longer than the window.
+    #[test]
+    fn every_option_is_on_one_tab() {
+        let lines: Vec<OptionsLine> = OptionsTab::ALL.into_iter().flat_map(options_lines).collect();
+        for row in crate::lobby::OptionsRow::ALL {
+            assert_eq!(lines.iter().filter(|l| **l == OptionsLine::Row(row)).count(), 1, "{row:?}");
+        }
+        assert_eq!(lines.iter().filter(|l| **l == OptionsLine::Palette).count(), 1);
+        for tab in OptionsTab::ALL {
+            assert!(options_lines(tab).len() <= 2 * OPTIONS_COLUMN_ROWS, "{tab:?}");
+        }
+    }
+
+    /// The longest words a row can show are readable, in both columns.
+    #[test]
+    fn no_choice_of_any_option_is_cut() {
+        let mut app = options_app(1280.0, 720.0);
+        for tab in OptionsTab::ALL {
+            press(&mut app, OptionsModalBtn::Tab(tab));
+            for _ in 0..6 {
+                {
+                    let mut options = app.world_mut().resource_mut::<crate::lobby::GameOptions>();
+                    for row in crate::lobby::OptionsRow::ALL.into_iter().filter(|r| r.tab() == tab) {
+                        options.toggle(row);
+                    }
+                }
+                (0..3).for_each(|_| app.update());
+                assert_eq!(cut_texts(&mut app), Vec::<String>::new(), "{tab:?}");
             }
-            assert_eq!(cut_texts(&mut app), Vec::<String>::new(), "{w}x{h}");
-            assert_eq!(flat_boxes(&mut app), Vec::<String>::new(), "{w}x{h}");
         }
     }
 

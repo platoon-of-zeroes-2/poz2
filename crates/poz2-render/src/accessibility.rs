@@ -26,10 +26,10 @@ pub enum ColorPalette {
     /// The retail colours.
     #[default]
     Default,
-    /// No red cones: reds look dark.
-    Protanopia,
     /// No green cones: the most common kind.
     Deuteranopia,
+    /// No red cones: reds look dark.
+    Protanopia,
     /// No blue cones: blue/green and yellow/pink run together.
     Tritanopia,
 }
@@ -71,11 +71,11 @@ const TRITANOPIA: Hues = Hues {
 };
 
 impl ColorPalette {
-    pub const ALL: [Self; 4] = [Self::Default, Self::Protanopia, Self::Deuteranopia, Self::Tritanopia];
+    pub const ALL: [Self; 4] = [Self::Default, Self::Deuteranopia, Self::Protanopia, Self::Tritanopia];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Default => "Default",
+            Self::Default => "Standard",
             Self::Protanopia => "Protanopia",
             Self::Deuteranopia => "Deuteranopia",
             Self::Tritanopia => "Tritanopia",
@@ -684,7 +684,7 @@ mod tests {
     #[test]
     fn stepping_goes_round_all_four() {
         let mut p = ColorPalette::Default;
-        for want in [ColorPalette::Protanopia, ColorPalette::Deuteranopia, ColorPalette::Tritanopia, ColorPalette::Default] {
+        for want in [ColorPalette::Deuteranopia, ColorPalette::Protanopia, ColorPalette::Tritanopia, ColorPalette::Default] {
             p = p.stepped(1);
             assert_eq!(p, want);
         }

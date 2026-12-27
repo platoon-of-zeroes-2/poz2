@@ -1,13 +1,17 @@
 //! Placing the US Forces' beacons: the Major's retreat point and the Pathfinders' radio beacon.
 //! While one is armed its beacon stands under the cursor over a thin ring, green where it may
 //! go and red where not. The sim sets the Major's point where he stands, so a click farther off
-//! walks him there first.
+//! walks him there first; the Pathfinders walk to theirs and plant it. Round the radio beacon
+//! lie the ring it reinforces and sees to and, fainter, the one it finds hidden enemies in.
 
 use bevy::prelude::*;
 use poz2_sim::base::reinforcement_points::OFFICER_RETREAT_POINT_STEM;
+use poz2_sim::{RADIO_BEACON_DETECTION_RADIUS_M, RADIO_BEACON_REINFORCE_RADIUS_M};
 use poz2_sim::{PlayerId, SimCommand, SimWorld, SquadId};
 
 use crate::input::{self, PlayerControlState};
+use crate::ice_surface::SurfaceHeight;
+use crate::reticle::{ReticleCanvas, ReticleSprite};
 use crate::units::{UnitArtKind, UnitRenderLibrary};
 use crate::{GroundBox, PlacementGhostSite, line_piece_open, structure_seat};
 
@@ -74,6 +78,58 @@ pub(crate) fn beacon_ghost_site(
         valid,
         pit: None,
     })
+}
+
+/// The rings on the ground round the beacon at `site`: green where it may stand, else red.
+pub(crate) fn draw_beacon_rings(ink: &mut ReticleCanvas, world: &SimWorld, ctrl: &PlayerControlState, site: &PlacementGhostSite) {
+    let sprite = if site.valid { ReticleSprite::RingGreen } else { ReticleSprite::RingRed };
+    let ground = |x: f32, z: f32| world.surface_at(x, z);
+    let at = Vec2::new(site.x, site.z);
+    let (inner, outer) = BEACON_RING_M;
+    ink.rim(sprite, &ground, at, inner, outer, 0.8);
+    if ctrl.arm_radio_beacon {
+        for (radius, width, alpha) in
+            [(RADIO_BEACON_REINFORCE_RADIUS_M, 0.7, 0.75), (RADIO_BEACON_DETECTION_RADIUS_M, 0.4, 0.35)]
+        {
+            ink.rim(sprite, &ground, at, radius - width, radius, alpha);
+        }
+    }
+}
+
+/// What a click does while the Pathfinders' radio beacon is armed.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum RadioBeaconClick {
+    /// Nothing was clicked.
+    Aiming,
+    /// A right click: put away.
+    Cancelled,
+    /// The Pathfinders go there and plant it.
+    Plant(SimCommand),
+    /// It cannot stand there; it stays under the cursor.
+    Blocked,
+}
+
+/// One frame of placing the radio beacon, with the ground `at` under the cursor.
+pub(crate) fn radio_beacon_click(
+    world: &SimWorld,
+    pid: PlayerId,
+    ctrl: &mut PlayerControlState,
+    left: bool,
+    right: bool,
+    at: Option<(f32, f32)>,
+) -> RadioBeaconClick {
+    if right {
+        ctrl.arm_radio_beacon = false;
+        return RadioBeaconClick::Cancelled;
+    }
+    let Some((x, z)) = at.filter(|_| left) else { return RadioBeaconClick::Aiming };
+    match input::radio_beacon_command(world, pid, &ctrl.selected, x, z) {
+        Some(cmd) => {
+            ctrl.arm_radio_beacon = false;
+            RadioBeaconClick::Plant(cmd)
+        }
+        None => RadioBeaconClick::Blocked,
+    }
 }
 
 #[cfg(test)]

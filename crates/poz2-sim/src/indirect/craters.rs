@@ -1,9 +1,10 @@
 //! Craters as cover: which shells dig them, size, depth and merging.
 //!
-//! *  **Two kinds.** Grenades, mortars, tank and anti-tank guns, light artillery and rockets
-//!    dig Light-cover craters. Demolition charges, heavy bombs, the Stuka zu Fuss and guns of
-//!    152 mm and up dig deep Heavy-cover ones. Bullets and autocannons only scratch the
-//!    ground, and nothing digs into ice, water or a building.
+//! *  **Two kinds.** Grenades, mortars, tank and anti-tank guns, howitzers (including ML-20 and
+//!    B-4), rockets, railway artillery, Sturmtiger, and AVRE dig Light-cover (yellow) craters.
+//!    Only heavy air-dropped bombs, demolition charges, and crashed aircraft dig rare Heavy-cover
+//!    (green) craters. Bullets and autocannons only scratch the ground, and nothing digs into ice,
+//!    water or a building.
 //! *  **Plane crashes.** Aircraft (`stuka_smoke_bomb_mp`
 //!    `health_ext/hitpoints` 1000) take fire from flak emplacements and AA vehicles; one
 //!    shot down crashes ahead of its track (`stuka_plane_crash_mp`: 240 damage, 6 m), digs a
@@ -202,28 +203,37 @@ pub fn blast_digs_crater(radius: f32, damage: f32) -> bool {
             || radius >= CRATER_BLAST_RADIUS_M && damage >= CRATER_BLAST_DAMAGE)
 }
 
-/// Whether what `source_name` fired, a blast of `class`, digs a Heavy-cover crater: demolition
-/// charges, the B-4, railway guns and heavy bombs, the rockets of the Stuka zu Fuss and the
-/// Sturmtiger, and every gun of 152 mm or more.
-pub fn digs_heavy_crater(class: OrdnanceClass, source_name: &str) -> bool {
-    const HEAVY: [&str; 14] = [
-        "zu fuss",
-        "walking stuka",
-        "walking_stuka",
-        "wurfrahmen",
-        "sturmtiger",
-        "152",
-        "ml-20",
-        "ml_20",
-        "kv-2",
-        "kv2",
-        "avre",
-        "petard",
-        "railway",
-        "240mm",
+/// Whether what `source_name` fired digs a rare Heavy-cover (green) crater: only heavy
+/// air-dropped bombs and demolition charges (crashed aircraft dig green cover explicitly on
+/// impact). Howitzers (ML-20, B-4), railway artillery, Sturmtiger, AVRE, and rockets all dig
+/// Light-cover (yellow) craters, matching retail CoH2.
+pub fn digs_heavy_crater(_class: OrdnanceClass, source_name: &str) -> bool {
+    let lower = source_name.to_ascii_lowercase();
+    const EXCLUDED: [&str; 5] = [
+        "smoke",
+        "incendiary",
+        "fragmentation",
+        "anti_tank_bomb",
+        "anti-tank bomb",
     ];
-    class == OrdnanceClass::Colossal
-        || crate::combat::ordnance_classes::has_any(&source_name.to_ascii_lowercase(), &HEAVY)
+    if crate::combat::ordnance_classes::has_any(&lower, &EXCLUDED) {
+        return false;
+    }
+    const HEAVY: [&str; 12] = [
+        "demolition",
+        "demo charge",
+        "demo_charge",
+        "heavy bomb",
+        "strategic bomb",
+        "strategic_bomb",
+        "bombing run",
+        "precision bomb",
+        "dive bomb",
+        "tactical_bomber_bombs",
+        "250kg",
+        "500kg",
+    ];
+    crate::combat::ordnance_classes::has_any(&lower, &HEAVY)
 }
 
 /// Heavy crater `(radius, depth)` a blast of `blast_radius` digs: 3.5-5.5 m in radius.
@@ -264,7 +274,8 @@ impl SimWorld {
 
     /// The crater a blast of `radius` and `damage` at `(x, z)` leaves, if any, by what fired it.
     pub(crate) fn blast_crater(&mut self, x: f32, z: f32, radius: f32, damage: f32, source: &str) {
-        if !blast_digs_crater(radius, damage) {
+        use crate::indirect::base_artillery::BaseShellKind;
+        if !blast_digs_crater(radius, damage) || self.m22.blast_base_shell == Some(BaseShellKind::Airburst) {
             return;
         }
         // BUG-238: the base 25-pounders never dig green cover.
@@ -275,12 +286,14 @@ impl SimWorld {
             let (r, depth) = heavy_crater_size(radius);
             self.add_crater(x, z, r, depth, true);
         } else {
-            self.spawn_crater(x, z, radius);
+            let (r, depth) = shell_crater_size(radius);
+            self.add_crater(x, z, r, depth, false);
         }
     }
 
     /// A shell, mortar, rocket or satchel blast of `radius` leaves a permanent crater, by its
     /// width alone: Heavy cover from [`HEAVY_CRATER_BLAST_RADIUS_M`] up, else Light.
+    #[cfg(test)]
     pub(crate) fn spawn_crater(&mut self, x: f32, z: f32, radius: f32) {
         use crate::indirect::base_artillery::BaseShellKind;
         // BUG-238 (M66): an Anvil airburst bursts in the air and leaves no crater; a base

@@ -37,6 +37,7 @@ use poz2_sim::{
 
 use crate::graphics_presets::{FpsCap, GraphicsQuality};
 use crate::gui::UiIconBank;
+use crate::hud_layout::HudLayout;
 use crate::hud_scale::{HudScale, MinimapSize, step_choice};
 use crate::typography::{BodyText, PaperText};
 use crate::ui_chrome::{Chrome, Plate, Vignette};
@@ -1016,6 +1017,18 @@ pub struct GameOptions {
     pub resource_warnings: bool,
     /// Retail Sound tab "Master" volume.
     pub master_volume: f32,
+    /// The music, under the master volume (`1.0` is the mix as it is made).
+    pub music_volume: f32,
+    /// Speech, the announcer and the alerts, under the master volume.
+    pub voice_volume: f32,
+    /// Weapons, engines, ambience and clicks, under the master volume.
+    pub sfx_volume: f32,
+    /// Brightness / gamma of the battlefield; `1.0` leaves the map's own grade alone.
+    pub brightness_gamma: f32,
+    /// Contrast of the battlefield round mid grey, times the map's own.
+    pub color_contrast: f32,
+    /// Colour saturation of the battlefield, times the map's own.
+    pub color_saturation: f32,
     /// Where the camera looks when a match opens: `true` (the default) faces the
     /// battlefield from your base, `false` is classic fixed north. A per-client
     /// presentation choice: never sent to the sim or the other players. Kept in step with
@@ -1056,7 +1069,9 @@ pub struct GameOptions {
     pub offline_tactical_pause: bool,
     /// Unit tooltips give exact armor, penetration, damage and veterancy numbers.
     pub expanded_tooltips: bool,
-    /// Where the unit roster stands.
+    /// How the match HUD is laid out. Changes at once, in a match too.
+    pub hud_layout: HudLayout,
+    /// Where the unit roster stands in the classic layout.
     pub unit_bar_position: crate::qol::UnitBarPosition,
     /// The line along the ground from a selected squad to the enemy it is firing at.
     pub show_targeting_line: bool,
@@ -1078,6 +1093,12 @@ impl Default for GameOptions {
             xp_kickers: true,
             resource_warnings: true,
             master_volume: Self::VOLUME_DEFAULT,
+            music_volume: 1.0,
+            voice_volume: 1.0,
+            sfx_volume: 1.0,
+            brightness_gamma: 1.0,
+            color_contrast: 1.0,
+            color_saturation: 1.0,
             face_battlefield_camera: true,
             extended_camera_zoom: false,
             afk_ai_takeover_secs: 60,
@@ -1091,6 +1112,7 @@ impl Default for GameOptions {
             smart_short_reverse: true,
             offline_tactical_pause: true,
             expanded_tooltips: true,
+            hud_layout: HudLayout::Classic,
             unit_bar_position: crate::qol::UnitBarPosition::TopRight,
             show_targeting_line: false,
             ssao_enabled: true,
@@ -1148,6 +1170,31 @@ impl DisplayMode {
     }
 }
 
+/// A tab of the Options window.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum OptionsTab {
+    #[default]
+    Gameplay,
+    Graphics,
+    Audio,
+    Profile,
+}
+
+impl OptionsTab {
+    /// Left to right.
+    pub const ALL: [OptionsTab; 4] =
+        [OptionsTab::Gameplay, OptionsTab::Graphics, OptionsTab::Audio, OptionsTab::Profile];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            OptionsTab::Gameplay => "Gameplay",
+            OptionsTab::Graphics => "Graphics",
+            OptionsTab::Audio => "Audio",
+            OptionsTab::Profile => "Profile",
+        }
+    }
+}
+
 /// One row of the Options modal.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OptionsRow {
@@ -1165,6 +1212,17 @@ pub enum OptionsRow {
     XpKickers,
     ResourceWarnings,
     MasterVolume,
+    MusicVolume,
+    VoiceVolume,
+    SfxVolume,
+    /// Brightness / gamma of the battlefield, 80% to 120%.
+    Brightness,
+    /// Contrast of the battlefield, 80% to 120%.
+    Contrast,
+    /// Colour saturation of the battlefield, 70% to 130%.
+    Saturation,
+    /// Classic (CoH2) or Compact (CoH3).
+    HudLayout,
     /// Default camera facing at match start: Face Battlefield or Classic (North).
     CameraFacing,
     /// Milestone 39: zoom past retail `data/camera.lua` `DistMax` (`Off (Classic)` / `On (Extended)`).
@@ -1201,12 +1259,25 @@ pub enum OptionsRow {
 }
 
 impl OptionsRow {
-    /// Every row in retail tab order (Gameplay, Graphics, Sound): the modal's left column
-    /// top to bottom, then its right one.
-    ///
-    /// The volume comes first of all: a game that is too loud is what a player opens this for.
-    pub const ALL: [OptionsRow; 31] = [
+    /// Every row, tab after tab ([`OptionsRow::tab`]), each tab's rows in the order they are
+    /// listed.
+    pub const ALL: [OptionsRow; 38] = [
         OptionsRow::MasterVolume,
+        OptionsRow::MusicVolume,
+        OptionsRow::VoiceVolume,
+        OptionsRow::SfxVolume,
+        OptionsRow::DisplayMode,
+        OptionsRow::GraphicsQuality,
+        OptionsRow::AmbientOcclusion,
+        OptionsRow::FpsCap,
+        OptionsRow::Brightness,
+        OptionsRow::Contrast,
+        OptionsRow::Saturation,
+        OptionsRow::HudLayout,
+        OptionsRow::HudScale,
+        OptionsRow::MinimapSize,
+        OptionsRow::UnitBarPosition,
+        OptionsRow::UniquePlayerColors,
         OptionsRow::MouseScrollSpeed,
         OptionsRow::KeyScrollSpeed,
         OptionsRow::CameraFacing,
@@ -1226,18 +1297,48 @@ impl OptionsRow {
         OptionsRow::SmartReverse,
         OptionsRow::OfflineTacticalPause,
         OptionsRow::ExpandedTooltips,
-        OptionsRow::UnitBarPosition,
         OptionsRow::TargetingLine,
         OptionsRow::ResourceWarnings,
         OptionsRow::XpKickers,
-        OptionsRow::UniquePlayerColors,
-        OptionsRow::DisplayMode,
-        OptionsRow::GraphicsQuality,
-        OptionsRow::AmbientOcclusion,
-        OptionsRow::FpsCap,
-        OptionsRow::HudScale,
-        OptionsRow::MinimapSize,
     ];
+
+    /// The tab of the Options window a row is on.
+    pub fn tab(self) -> OptionsTab {
+        match self {
+            OptionsRow::MasterVolume | OptionsRow::MusicVolume | OptionsRow::VoiceVolume | OptionsRow::SfxVolume => {
+                OptionsTab::Audio
+            }
+            OptionsRow::DisplayMode
+            | OptionsRow::GraphicsQuality
+            | OptionsRow::AmbientOcclusion
+            | OptionsRow::FpsCap
+            | OptionsRow::Brightness
+            | OptionsRow::Contrast
+            | OptionsRow::Saturation
+            | OptionsRow::HudLayout
+            | OptionsRow::HudScale
+            | OptionsRow::MinimapSize
+            | OptionsRow::UnitBarPosition
+            | OptionsRow::UniquePlayerColors => OptionsTab::Graphics,
+            OptionsRow::MouseScrollSpeed
+            | OptionsRow::KeyScrollSpeed
+            | OptionsRow::CameraFacing
+            | OptionsRow::ExtendedCameraZoom
+            | OptionsRow::AfkAiTakeover
+            | OptionsRow::DistinctTacticalPings
+            | OptionsRow::AutoVault
+            | OptionsRow::AutoReinforce
+            | OptionsRow::AutoRepair
+            | OptionsRow::DefaultAttackStance
+            | OptionsRow::ClassAttackStance(_)
+            | OptionsRow::SmartReverse
+            | OptionsRow::OfflineTacticalPause
+            | OptionsRow::ExpandedTooltips
+            | OptionsRow::TargetingLine
+            | OptionsRow::ResourceWarnings
+            | OptionsRow::XpKickers => OptionsTab::Gameplay,
+        }
+    }
 
     /// Retail English label (`RelicCoH2.English.ucs`).
     pub fn label(self) -> &'static str {
@@ -1252,6 +1353,13 @@ impl OptionsRow {
             OptionsRow::XpKickers => "Show XP Kickers",
             OptionsRow::ResourceWarnings => "On screen Resource Warnings",
             OptionsRow::MasterVolume => "Master Volume",
+            OptionsRow::MusicVolume => "Music Volume",
+            OptionsRow::VoiceVolume => "Voice Volume",
+            OptionsRow::SfxVolume => "SFX Volume",
+            OptionsRow::Brightness => "Brightness / Gamma",
+            OptionsRow::Contrast => "Contrast",
+            OptionsRow::Saturation => "Color Saturation",
+            OptionsRow::HudLayout => "HUD Layout",
             OptionsRow::CameraFacing => "Default Camera Facing",
             OptionsRow::ExtendedCameraZoom => "Extended Camera Zoom",
             OptionsRow::AfkAiTakeover => "AFK AI Auto-Takeover",
@@ -1294,6 +1402,7 @@ impl OptionsRow {
                 | OptionsRow::SmartReverse
                 | OptionsRow::OfflineTacticalPause
                 | OptionsRow::ExpandedTooltips
+                | OptionsRow::HudLayout
                 | OptionsRow::UnitBarPosition
                 | OptionsRow::TargetingLine
                 | OptionsRow::AmbientOcclusion
@@ -1309,6 +1418,12 @@ impl GameOptions {
     /// The master volume of a fresh install. Full volume was far too loud next to everything
     /// else on a player's desk. A saved `options.json` always holds its own volume.
     pub const VOLUME_DEFAULT: f32 = 0.38;
+    /// How far the brightness and contrast sliders go either side of the map's own grade.
+    pub const GRADE_REACH: f32 = 0.2;
+    /// How far the saturation slider goes either side.
+    pub const SATURATION_REACH: f32 = 0.3;
+    /// One notch of the brightness, contrast and saturation sliders.
+    pub const GRADE_STEP: f32 = 0.05;
     /// The AFK AI Auto-Takeover choices, in seconds (`0` = Off), stepped by `<` and `>`:
     /// Off / 1 min / 2 min / 5 min. BUG-090 (JD: "Move minimum to 1 min") dropped `30 s`.
     pub const AFK_AI_TAKEOVER_STEPS: [u32; 4] = [0, 60, 120, 300];
@@ -1356,8 +1471,29 @@ impl GameOptions {
             1.0,
         );
         self.master_volume = fix(self.master_volume, Self::VOLUME_MIN, Self::VOLUME_MAX, Self::VOLUME_DEFAULT);
+        for bus in [&mut self.music_volume, &mut self.voice_volume, &mut self.sfx_volume] {
+            *bus = fix(*bus, Self::VOLUME_MIN, Self::VOLUME_MAX, 1.0);
+        }
+        for (value, reach) in [
+            (&mut self.brightness_gamma, Self::GRADE_REACH),
+            (&mut self.color_contrast, Self::GRADE_REACH),
+            (&mut self.color_saturation, Self::SATURATION_REACH),
+        ] {
+            *value = fix(*value, 1.0 - reach, 1.0 + reach, 1.0);
+        }
         self.afk_ai_takeover_secs = Self::snap_afk_secs(self.afk_ai_takeover_secs);
         self
+    }
+
+    /// The player's volume for `bus`, to be multiplied by the master volume.
+    pub(crate) fn bus_volume(&self, bus: crate::audio::AudioBus) -> f32 {
+        use crate::audio::AudioBus;
+        let volume = match bus {
+            AudioBus::Music => self.music_volume,
+            AudioBus::Voice => self.voice_volume,
+            AudioBus::Sfx => self.sfx_volume,
+        };
+        if volume.is_finite() { volume.clamp(Self::VOLUME_MIN, Self::VOLUME_MAX) } else { 1.0 }
     }
 
     /// Read `path`; a missing or unreadable file gives the defaults.
@@ -1421,6 +1557,9 @@ impl GameOptions {
                 self.offline_tactical_pause = !self.offline_tactical_pause;
             }
             OptionsRow::ExpandedTooltips => self.expanded_tooltips = !self.expanded_tooltips,
+            OptionsRow::HudLayout => self.hud_layout = step_choice(&HudLayout::ALL, self.hud_layout, 1, true),
+            // The compact layout has one place for the roster.
+            OptionsRow::UnitBarPosition if self.hud_layout == HudLayout::Compact => {}
             OptionsRow::UnitBarPosition => {
                 self.unit_bar_position = self.unit_bar_position.other();
             }
@@ -1482,6 +1621,12 @@ impl GameOptions {
             OptionsRow::MouseScrollSpeed => self.mouse_scroll_speed += 0.1 * s,
             OptionsRow::KeyScrollSpeed => self.key_scroll_speed += 0.1 * s,
             OptionsRow::MasterVolume => self.master_volume += 0.1 * s,
+            OptionsRow::MusicVolume => self.music_volume += 0.1 * s,
+            OptionsRow::VoiceVolume => self.voice_volume += 0.1 * s,
+            OptionsRow::SfxVolume => self.sfx_volume += 0.1 * s,
+            OptionsRow::Brightness => self.brightness_gamma += Self::GRADE_STEP * s,
+            OptionsRow::Contrast => self.color_contrast += Self::GRADE_STEP * s,
+            OptionsRow::Saturation => self.color_saturation += Self::GRADE_STEP * s,
             OptionsRow::AfkAiTakeover => self.step_afk(steps, false),
             OptionsRow::DisplayMode => self.display_mode = self.display_mode.step(steps, false),
             OptionsRow::DefaultAttackStance => {
@@ -1496,15 +1641,26 @@ impl GameOptions {
         }
         // Notches land on clean decimals, not on 0.30000001.
         let round = |v: f32| (v * 100.0).round() / 100.0;
-        self.mouse_scroll_speed = round(self.mouse_scroll_speed);
-        self.key_scroll_speed = round(self.key_scroll_speed);
-        self.master_volume = round(self.master_volume);
+        for value in [
+            &mut self.mouse_scroll_speed,
+            &mut self.key_scroll_speed,
+            &mut self.master_volume,
+            &mut self.music_volume,
+            &mut self.voice_volume,
+            &mut self.sfx_volume,
+            &mut self.brightness_gamma,
+            &mut self.color_contrast,
+            &mut self.color_saturation,
+        ] {
+            *value = round(*value);
+        }
         *self = self.clone().clamped();
     }
 
     /// Text shown in the row's value box.
     pub fn value_text(&self, row: OptionsRow) -> String {
         let on_off = |b: bool| if b { "On" } else { "Off" }.to_string();
+        let percent = |v: f32| format!("{:.0}%", v * 100.0);
         match row {
             OptionsRow::UniquePlayerColors => on_off(self.unique_player_colors),
             OptionsRow::XpKickers => on_off(self.xp_kickers),
@@ -1515,7 +1671,14 @@ impl GameOptions {
             OptionsRow::FpsCap => self.fps_cap.label().to_string(),
             OptionsRow::MouseScrollSpeed => format!("{:.1}x", self.mouse_scroll_speed),
             OptionsRow::KeyScrollSpeed => format!("{:.1}x", self.key_scroll_speed),
-            OptionsRow::MasterVolume => format!("{:.0}%", self.master_volume * 100.0),
+            OptionsRow::MasterVolume => percent(self.master_volume),
+            OptionsRow::MusicVolume => percent(self.music_volume),
+            OptionsRow::VoiceVolume => percent(self.voice_volume),
+            OptionsRow::SfxVolume => percent(self.sfx_volume),
+            OptionsRow::Brightness => percent(self.brightness_gamma),
+            OptionsRow::Contrast => percent(self.color_contrast),
+            OptionsRow::Saturation => percent(self.color_saturation),
+            OptionsRow::HudLayout => self.hud_layout.label().to_string(),
             OptionsRow::CameraFacing => if self.face_battlefield_camera {
                 "Face Battlefield"
             } else {
@@ -1552,7 +1715,10 @@ impl GameOptions {
             OptionsRow::ExpandedTooltips => {
                 if self.expanded_tooltips { "Expanded" } else { "Compact (Classic)" }.to_string()
             }
-            OptionsRow::UnitBarPosition => self.unit_bar_position.label().to_string(),
+            OptionsRow::UnitBarPosition => match self.hud_layout {
+                HudLayout::Classic => self.unit_bar_position.label().to_string(),
+                HudLayout::Compact => "Classic layout only".to_string(),
+            },
             OptionsRow::TargetingLine => on_off(self.show_targeting_line),
             OptionsRow::AmbientOcclusion => match (self.ssao_enabled, self.graphics_quality) {
                 (true, GraphicsQuality::High) => "On".to_string(),
@@ -16193,6 +16359,13 @@ mod m25_options_tests {
             xp_kickers: false,
             resource_warnings: false,
             master_volume: 0.4,
+            music_volume: 0.0,
+            voice_volume: 0.7,
+            sfx_volume: 0.9,
+            brightness_gamma: 1.15,
+            color_contrast: 0.85,
+            color_saturation: 1.3,
+            hud_layout: HudLayout::Compact,
             face_battlefield_camera: false,
             extended_camera_zoom: true,
             afk_ai_takeover_secs: 120,
@@ -16239,6 +16412,18 @@ mod m25_options_tests {
         assert!(partial.xp_kickers);
         assert!(partial.class_attack_stances.is_empty());
         assert!(partial.face_battlefield_camera, "older files face the battlefield");
+        assert_eq!((partial.music_volume, partial.voice_volume, partial.sfx_volume), (1.0, 1.0, 1.0));
+        assert_eq!((partial.brightness_gamma, partial.color_contrast, partial.color_saturation), (1.0, 1.0, 1.0));
+        assert_eq!(partial.hud_layout, HudLayout::Classic, "an update leaves the HUD where it was");
+        // A hand-edited file cannot black out the picture or blow out the speakers.
+        std::fs::write(
+            &path,
+            r#"{"music_volume": 7.0, "sfx_volume": -1.0, "brightness_gamma": 0.0, "color_contrast": 9.0, "color_saturation": 0.1}"#,
+        )
+        .unwrap();
+        let wild = GameOptions::load_from(&path);
+        assert_eq!((wild.music_volume, wild.voice_volume, wild.sfx_volume), (1.0, 1.0, 0.0));
+        assert_eq!((wild.brightness_gamma, wild.color_contrast, wild.color_saturation), (0.8, 1.2, 0.7));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -16262,6 +16447,31 @@ mod m25_options_tests {
         assert_eq!(o.value_text(OptionsRow::UniquePlayerColors), "Off");
         assert_eq!(o.value_text(OptionsRow::HudScale), "150%");
         assert_eq!(o.value_text(OptionsRow::KeyScrollSpeed), "0.5x");
+    }
+
+    /// The bus volumes move 10% a click and the picture sliders 5%, each inside its range.
+    #[test]
+    fn volume_and_picture_sliders_step_evenly_and_stop_at_their_ends() {
+        use OptionsRow::{Brightness, Contrast, MusicVolume, Saturation, SfxVolume, VoiceVolume};
+        for (row, step, low, high) in [
+            (MusicVolume, "90%", "0%", "100%"),
+            (VoiceVolume, "90%", "0%", "100%"),
+            (SfxVolume, "90%", "0%", "100%"),
+            (Brightness, "95%", "80%", "120%"),
+            (Contrast, "95%", "80%", "120%"),
+            (Saturation, "95%", "70%", "130%"),
+        ] {
+            let mut o = GameOptions::default();
+            assert_eq!(o.value_text(row), "100%", "{row:?}");
+            o.nudge(row, -1);
+            assert_eq!(o.value_text(row), step, "{row:?}");
+            o.nudge(row, 1);
+            assert_eq!(o, GameOptions::default(), "{row:?} there and back");
+            for (steps, end) in [(-1, low), (1, high)] {
+                (0..30).for_each(|_| o.nudge(row, steps));
+                assert_eq!(o.value_text(row), end, "{row:?}");
+            }
+        }
     }
 
     #[test]
@@ -16426,9 +16636,11 @@ mod m39_lane_b1_options_tests {
         ] {
             assert!(OptionsRow::ALL.contains(&row), "{row:?} is on the modal");
         }
-        // With v0.88's Minimap Size, Graphics Quality and FPS Cap, and a default stance for
-        // each of the six unit classes.
-        assert_eq!(OptionsRow::ALL.len(), 31);
+        // Each row once, and the rows of a tab together.
+        let tabs: Vec<OptionsTab> = OptionsRow::ALL.iter().map(|row| row.tab()).collect();
+        assert_eq!(tabs.chunk_by(|a, b| a == b).count(), 3, "{tabs:?}");
+        let rows: std::collections::HashSet<_> = OptionsRow::ALL.into_iter().collect();
+        assert_eq!(rows.len(), OptionsRow::ALL.len());
         assert_eq!(OptionsRow::ExtendedCameraZoom.label(), "Extended Camera Zoom");
         assert_eq!(OptionsRow::AfkAiTakeover.label(), "AFK AI Auto-Takeover");
         assert_eq!(OptionsRow::DistinctTacticalPings.label(), "Distinct Tactical Pings");

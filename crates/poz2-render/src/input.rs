@@ -3137,7 +3137,7 @@ pub fn cancel_escape_targeting(ctrl: &mut PlayerControlState) {
 
 /// Drop every armed single-click ability (radio beacon, tripwire flare, weak point, a
 /// retail kit ability).
-fn disarm_click_abilities(ctrl: &mut PlayerControlState) -> bool {
+pub(crate) fn disarm_click_abilities(ctrl: &mut PlayerControlState) -> bool {
     let was = ctrl.arm_radio_beacon
         || ctrl.arm_building_rally
         || ctrl.arm_tripwire_flare
@@ -7041,22 +7041,25 @@ pub fn handle_player_rts_input(
 
     // Armed Pathfinder radio beacon: left-click the ground plants it, right-click disarms.
     if ctrl.arm_radio_beacon {
-        if mouse.just_pressed(MouseButton::Right) {
-            ctrl.arm_radio_beacon = false;
-            return;
-        }
-        if mouse.just_pressed(MouseButton::Left) {
-            if let Some(hit) = world_hit {
+        use crate::beacon_ghost::{RadioBeaconClick, radio_beacon_click};
+        let (left, right) = (mouse.just_pressed(MouseButton::Left), mouse.just_pressed(MouseButton::Right));
+        let at = world_hit.map(|hit| (hit.x, hit.z));
+        match radio_beacon_click(&sim.world, local_pid, &mut ctrl, left, right, at) {
+            RadioBeaconClick::Plant(cmd) => {
                 ctrl.human_playing_team0 = true;
-                if let Some(cmd) =
-                    radio_beacon_command(&sim.world, local_pid, &ctrl.selected, hit.x, hit.z)
-                {
-                    sfx.send(GameSfx::EventCue);
-                    sim.issue_player_commands(&[cmd]);
-                    ctrl.order_ping = Some((hit.x, hit.z, 0.9, false));
-                }
-                ctrl.arm_radio_beacon = false;
+                sfx.send(GameSfx::EventCue);
+                sim.issue_player_commands(&[cmd]);
+                ctrl.order_ping = at.map(|(x, z)| (x, z, 0.9, false));
             }
+            // A click on another own squad picks that squad up; any other one keeps aiming.
+            RadioBeaconClick::Blocked
+                if !switch_to_clicked_squad(&sim, &mut ctrl, &mut sfx, click_ground, click_ray) =>
+            {
+                sfx.send(GameSfx::UiClick);
+            }
+            _ => {}
+        }
+        if left || right {
             return;
         }
     }

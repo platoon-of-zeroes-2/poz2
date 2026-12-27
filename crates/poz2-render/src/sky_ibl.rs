@@ -54,7 +54,7 @@ use poz2_art::rgt::{DdsCubemap, f32_to_f16_bits};
 use poz2_vfs::Vfs;
 
 use crate::{
-    MapAtmosphere, RETAIL_AMBIENT_PER_SCALE, RETAIL_SUN_LUX_PER_INTENSITY, RtsCamera, VfsResource,
+    GameOptions, MapAtmosphere, RETAIL_AMBIENT_PER_SCALE, RETAIL_SUN_LUX_PER_INTENSITY, RtsCamera, VfsResource,
     retail_sun_direction,
 };
 
@@ -556,6 +556,13 @@ impl SkyIblConfig {
         )
     }
 
+    /// This sky with the snow of the retail atmosphere when present (the sky resource is built
+    /// from the same block; this only matters for hand-built test resources).
+    fn with_snow_of(&self, atmo: Option<&MapAtmosphere>) -> Self {
+        let snow_depth = atmo.map_or(self.snow_depth, |a| a.0.snow_depth.max(self.snow_depth));
+        Self { snow_depth, ..self.clone() }
+    }
+
     /// `ColorGrading` post saturation.
     pub fn post_saturation(&self) -> f32 {
         (1.0 - self.desaturation).clamp(0.5, 1.15)
@@ -723,6 +730,7 @@ impl Plugin for SkyIblPlugin {
                 Update,
                 (
                     apply_sky_ibl,
+                    follow_picture_sliders,
                     sync_map_weather,
                     calibrate_sun_shadows,
                     hold_flat_ambient_floor,
@@ -916,13 +924,57 @@ fn sky_texture_image(width: u32, height: u32, rgba: Vec<u8>) -> Image {
     image
 }
 
+/// Mid grey, the level the contrast slider turns the picture round.
+const GRADE_PIVOT: f32 = 0.18;
+
+/// `grade` as the player's brightness, contrast and saturation sliders make it. At 100% each
+/// it is the map's own grade, bit for bit.
+pub fn player_graded(mut grade: ColorGrading, options: &GameOptions) -> ColorGrading {
+    let GameOptions { brightness_gamma: bright, color_contrast: contrast, color_saturation, .. } = *options;
+    // Gamma opens the shades; the exposure with it keeps highlights from falling behind.
+    grade.global.exposure += bright.log2();
+    grade.global.post_saturation *= color_saturation;
+    for section in [&mut grade.shadows, &mut grade.midtones, &mut grade.highlights] {
+        section.gamma *= bright;
+        section.contrast *= contrast;
+        // Bevy turns contrast round 0.5 of linear light, far above mid grey: more of it would
+        // sink every shade to black. The lift moves that point to mid grey.
+        section.lift += (0.5 - GRADE_PIVOT) * (contrast - 1.0) * section.gain;
+    }
+    grade
+}
+
+/// Rebuild the grade of the battlefield's camera when the player moves a picture slider.
+/// [`apply_sky_ibl`] grades a new map or a new camera itself.
+fn follow_picture_sliders(
+    options: Option<Res<GameOptions>>,
+    cfg: Res<MapSkyIbl>,
+    atmo: Option<Res<MapAtmosphere>>,
+    mut cameras: Query<&mut ColorGrading, (With<RtsCamera>, With<Camera3d>)>,
+    mut shown: Local<Option<[f32; 3]>>,
+) {
+    let Some(options) = options else { return };
+    let want = [options.brightness_gamma, options.color_contrast, options.color_saturation];
+    if *shown == Some(want) {
+        return;
+    }
+    // The first look only notes them: the camera was graded with them already.
+    if shown.replace(want).is_none() {
+        return;
+    }
+    let grade = player_graded(cfg.0.with_snow_of(atmo.as_deref()).color_grading(), &options);
+    for mut camera in &mut cameras {
+        *camera = grade.clone();
+    }
+}
+
 /// Rebuild the sky dome, cubemap ambient, soldier fill light and post-processing whenever
 /// [`MapSkyIbl`] changes (first frame and every map reload).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn apply_sky_ibl(
     mut commands: Commands,
     cfg: Res<MapSkyIbl>,
-    atmo: Option<Res<MapAtmosphere>>,
+    (atmo, options): (Option<Res<MapAtmosphere>>, Option<Res<GameOptions>>),
     vfs: Option<Res<VfsResource>>,
     mut state: ResMut<SkyIblState>,
     mut images: ResMut<Assets<Image>>,
@@ -939,12 +991,7 @@ pub fn apply_sky_ibl(
     }
     *applied_to_camera = has_camera;
     let cfg = &cfg.0;
-    // Snow from the retail atmosphere when present (the sky resource is built from the
-    // same block; this only matters for hand-built test resources).
-    let cfg = SkyIblConfig {
-        snow_depth: atmo.map(|a| a.0.snow_depth).unwrap_or(cfg.snow_depth).max(cfg.snow_depth),
-        ..cfg.clone()
-    };
+    let cfg = cfg.with_snow_of(atmo.as_deref());
 
     for e in &domes {
         commands.entity(e).despawn_recursive();
@@ -1010,7 +1057,8 @@ pub fn apply_sky_ibl(
                 ec.remove::<EnvironmentMapLight>();
             }
         }
-        ec.insert((cfg.color_grading(), TONE_CURVE));
+        let grade = cfg.color_grading();
+        ec.insert((options.as_ref().map_or(grade.clone(), |o| player_graded(grade, o)), TONE_CURVE));
         match cfg.bloom() {
             Some(bloom) => {
                 ec.insert(bloom);
@@ -1807,6 +1855,79 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// At 100% each the player's sliders leave every map's grade exactly as it is.
+    #[test]
+    fn untouched_picture_sliders_change_nothing() {
+        for (name, cfg) in audited_maps() {
+            let own = cfg.color_grading();
+            let shown = player_graded(own.clone(), &GameOptions::default());
+            assert_eq!(format!("{own:?}"), format!("{shown:?}"), "{name}");
+        }
+    }
+
+    #[test]
+    fn each_picture_slider_moves_its_own_side_of_the_picture() {
+        let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let chroma = |c: [f32; 3]| (c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2])) / luma(c);
+        let grade = SkyIblConfig::langres_default().color_grading();
+        let shown = |o: GameOptions, rgb: [f32; 3]| grade_pixel(&player_graded(grade.clone(), &o), rgb);
+        let bright = |v| GameOptions { brightness_gamma: v, ..default() };
+        let contrast = |v| GameOptions { color_contrast: v, ..default() };
+        let vivid = |v| GameOptions { color_saturation: v, ..default() };
+        let olive = [0.19, 0.17, 0.08];
+        for grey in [0.05, 0.18, 0.5, 0.9] {
+            let at = |v| luma(shown(bright(v), [grey; 3]));
+            assert!(at(0.8) < at(0.9) && at(0.9) < at(1.0) && at(1.0) < at(1.1) && at(1.1) < at(1.2), "{grey}");
+        }
+        // Contrast parts dark from light and leaves mid grey where it was.
+        let spread = |v| luma(shown(contrast(v), [0.5; 3])) - luma(shown(contrast(v), [0.06; 3]));
+        assert!(spread(0.8) < spread(1.0) && spread(1.0) < spread(1.2));
+        let mid = |v| luma(shown(contrast(v), [GRADE_PIVOT; 3]));
+        assert!((mid(1.2) - mid(1.0)).abs() < 0.02 && (mid(0.8) - mid(1.0)).abs() < 0.02, "{} {}", mid(0.8), mid(1.2));
+        assert!(luma(shown(contrast(1.2), [0.06; 3])) > 0.0, "shade is darker, not black");
+        // Saturation changes the colour and not how bright it is.
+        assert!(chroma(shown(vivid(0.7), olive)) < chroma(shown(vivid(1.0), olive)));
+        assert!(chroma(shown(vivid(1.3), olive)) > chroma(shown(vivid(1.0), olive)));
+        assert!((luma(shown(vivid(1.3), olive)) - luma(shown(vivid(1.0), olive))).abs() < 1e-3);
+    }
+
+    /// A slider moved in a match reaches the battlefield's camera the next frame, and back at
+    /// 100% the camera wears the map's own grade again.
+    #[test]
+    fn picture_sliders_reach_a_running_battlefield() {
+        let sky = SkyIblConfig::langres_default();
+        let own = format!("{:?}", sky.color_grading());
+        let mut app = App::new();
+        app.insert_resource(MapSkyIbl(sky.clone()))
+            .init_resource::<GameOptions>()
+            .add_systems(Update, follow_picture_sliders);
+        let camera = app
+            .world_mut()
+            .spawn((Camera3d::default(), sky.color_grading(), RtsCamera {
+                focus: Vec3::ZERO,
+                distance: 40.0,
+                yaw: 0.0,
+                pitch: 1.0,
+                bounds_half_x: 100.0,
+                bounds_half_z: 100.0,
+                base_elevation: 0.0,
+            }))
+            .id();
+        app.update();
+        let shown = |app: &App| format!("{:?}", app.world().get::<ColorGrading>(camera).unwrap());
+        assert_eq!(shown(&app), own);
+        for row in [crate::lobby::OptionsRow::Brightness, crate::lobby::OptionsRow::Contrast, crate::lobby::OptionsRow::Saturation] {
+            app.world_mut().resource_mut::<GameOptions>().nudge(row, 1);
+            app.update();
+            let want = player_graded(sky.color_grading(), app.world().resource::<GameOptions>());
+            assert_eq!(shown(&app), format!("{want:?}"), "{row:?}");
+            assert_ne!(shown(&app), own, "{row:?}");
+            app.world_mut().resource_mut::<GameOptions>().nudge(row, -1);
+            app.update();
+            assert_eq!(shown(&app), own, "{row:?} back at 100%");
         }
     }
 

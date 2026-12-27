@@ -439,6 +439,9 @@ impl UnitBarPosition {
             UnitBarPosition::TopRight => Node {
                 position_type: PositionType::Absolute,
                 top: Val::Px(20.0),
+                // Never under the VP ticker: a longer row breaks (`hud_layout::fit_roster_lines`).
+                left: Val::Percent(50.0),
+                margin: UiRect::left(Val::Px(crate::hud_layout::TOP_ROSTER_FROM_MIDDLE)),
                 right: Val::Px(5.0),
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::FlexEnd,
@@ -468,11 +471,15 @@ const BOTTOM_BAR_LEFT_PX: f32 = 258.0;
 #[derive(Component)]
 pub struct UnitBarRoot;
 
-/// Stand the unit roster where Options puts it, also after the HUD is rebuilt.
+/// Stand the unit roster where Options puts it, also after the HUD is rebuilt. The Compact
+/// layout has its own place for it ([`crate::hud_layout::place_compact`]).
 pub(crate) fn place_unit_bar(
     options: Option<Res<GameOptions>>,
     mut bars: Query<&mut Node, With<UnitBarRoot>>,
 ) {
+    if options.as_ref().is_some_and(|o| o.hud_layout == crate::hud_layout::HudLayout::Compact) {
+        return;
+    }
     let want = options.map_or(UnitBarPosition::default(), |o| o.unit_bar_position).node();
     for mut node in &mut bars {
         if *node != want {

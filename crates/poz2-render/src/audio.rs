@@ -1487,6 +1487,7 @@ impl AudioBank {
             commands.spawn((
                 AudioPlayer::new(track.clone()),
                 PlaybackSettings::LOOP.with_volume(Volume::new(MIX_MUSIC_AMBIENT_GAIN)),
+                (FlatSound(MIX_MUSIC_AMBIENT_GAIN), AudioBus::Music),
                 BackgroundMusicTrack,
                 AmbientMusicTrack,
             ));
@@ -2139,15 +2140,66 @@ fn bump_combat(director: &mut AudioDirector, amount: f32) {
     director.combat_intensity = (director.combat_intensity + amount).clamp(0.0, 1.0);
 }
 
+/// The Options slider a sound answers to, under the master volume.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AudioBus {
+    /// The menu's and the match's music.
+    Music,
+    /// Speech and the alerts that report something: replies, callouts, the announcer.
+    Voice,
+    /// Everything else: weapons, engines, ambience and the interface's clicks.
+    Sfx,
+}
+
+/// A sound without a place on the map, at its mix gain before the player's volumes.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FlatSound(pub f32);
+
+/// Play a click, a chime or another centred effect once.
 fn play_one_shot(commands: &mut Commands, handle: Option<Handle<AudioSource>>, volume: f32) {
+    play_flat(commands, handle, volume, AudioBus::Sfx);
+}
+
+/// Speak a line, or sound the alert that goes with one.
+fn play_voice(commands: &mut Commands, handle: Option<Handle<AudioSource>>, volume: f32) {
+    play_flat(commands, handle, volume, AudioBus::Voice);
+}
+
+fn play_flat(commands: &mut Commands, handle: Option<Handle<AudioSource>>, volume: f32, bus: AudioBus) {
     if volume <= 0.01 {
         return;
     }
     if let Some(h) = handle {
+        let gain = volume.clamp(0.01, 1.0);
         commands.spawn((
             AudioPlayer::new(h),
-            PlaybackSettings::DESPAWN.with_volume(Volume::new(volume.clamp(0.01, 1.0))),
+            PlaybackSettings::DESPAWN.with_volume(Volume::new(gain)),
+            FlatSound(gain),
+            bus,
         ));
+    }
+}
+
+/// Hold every centred sound at its mix gain times its [`AudioBus`]: before its first sample,
+/// and again whenever the player moves a slider. A playing music stem is left to
+/// [`update_game_audio`], which blends the two stems every frame.
+pub(crate) fn level_flat_sounds(
+    options: Option<Res<crate::GameOptions>>,
+    master: Option<Res<GlobalVolume>>,
+    mut sounds: Query<(&FlatSound, &AudioBus, &mut PlaybackSettings, Option<&AudioSink>)>,
+) {
+    let moved = options.as_ref().is_some_and(|o| o.is_changed()) || master.as_ref().is_some_and(|m| m.is_changed());
+    let master = master.map_or(1.0, |m| m.volume.get());
+    for (sound, bus, mut settings, sink) in &mut sounds {
+        let level = sound.0 * options.as_ref().map_or(1.0, |o| o.bus_volume(*bus));
+        match sink {
+            // Bevy applies the master volume as a sound starts, and only then.
+            Some(sink) if moved && *bus != AudioBus::Music => sink.set_volume(looping_volume(level, master)),
+            Some(_) => {}
+            None if matches!(settings.mode, bevy::audio::PlaybackMode::Remove) => {}
+            None if settings.volume.get() != level => settings.volume = Volume::new(level),
+            None => {}
+        }
     }
 }
 
@@ -3911,10 +3963,10 @@ fn drain_announcer(
     if bank.speechless {
         // No install: the warning tone stands in for the officer, but not for good news.
         let handle = cue_is_warning(cue).then(|| director.pick(&bank.m31.alert_chime)).flatten();
-        play_one_shot(commands, handle, MIX_ALERT_CHIME_GAIN);
+        play_voice(commands, handle, MIX_ALERT_CHIME_GAIN);
     } else {
         let handle = director.pick(announcer_pool(bank, faction, cue));
-        play_one_shot(commands, handle, MIX_ANNOUNCER_GAIN);
+        play_voice(commands, handle, MIX_ANNOUNCER_GAIN);
     }
     director.announcer_cd = ANNOUNCER_COOLDOWN;
 }
@@ -3973,7 +4025,7 @@ pub fn update_game_audio(
     combat_q: Query<&AudioSink, With<CombatMusicTrack>>,
     engine_q: Query<&AudioSink, With<TankEngineLoop>>,
     mut timed_q: Query<(Entity, &mut TimedSfx)>,
-    global_volume: Res<GlobalVolume>,
+    (global_volume, options): (Res<GlobalVolume>, Option<Res<crate::GameOptions>>),
     // Bevy caps a system at 16 parameters: the per-vehicle engine loops, the M38b
     // ambience bed, the M47 spatial listener and the battlefield's sounds share one tuple.
     (mut m38_engine_q, mut bed_q, listener_q, battlefield_q): (
@@ -3985,7 +4037,8 @@ pub fn update_game_audio(
 ) {
     ensure_listener(&mut commands, !listener_q.is_empty());
     let dt = time.delta_secs();
-    let master = global_volume.volume.get();
+    let bus = |bus| global_volume.volume.get() * options.as_ref().map_or(1.0, |o| o.bus_volume(bus));
+    let (music, sfx) = (bus(AudioBus::Music), bus(AudioBus::Sfx));
     director.voice_cd = (director.voice_cd - dt).max(0.0);
     director.rifle_cd = (director.rifle_cd - dt).max(0.0);
     director.sniper_cd = (director.sniper_cd - dt).max(0.0);
@@ -4048,10 +4101,10 @@ pub fn update_game_audio(
     let ambient_vol = music_gate * MIX_MUSIC_AMBIENT_GAIN * (1.0 - blend * 0.78);
     let combat_vol = music_gate * MIX_MUSIC_COMBAT_GAIN * blend;
     for sink in &ambient_q {
-        sink.set_volume(looping_volume(ambient_vol, master));
+        sink.set_volume(looping_volume(ambient_vol, music));
     }
     for sink in &combat_q {
-        sink.set_volume(looping_volume(combat_vol, master));
+        sink.set_volume(looping_volume(combat_vol, music));
     }
 
     if director.muted {
@@ -4083,15 +4136,15 @@ pub fn update_game_audio(
             &sim,
             ear,
             dt,
-            master,
+            sfx,
             &mut m38_engine_q,
         );
     } else {
-        update_tank_engines(&mut director, &sim, ear, dt, master, &engine_q);
+        update_tank_engines(&mut director, &sim, ear, dt, sfx, &engine_q);
     }
     if !in_menu {
         update_engine_sputter(&mut commands, &mut director, &bank, &sim, ear, dt);
-        update_ambience_bed(&mut commands, &mut director, &bank, &sim, dt, master, &mut bed_q);
+        update_ambience_bed(&mut commands, &mut director, &bank, &sim, dt, sfx, &mut bed_q);
     }
 
     // 1. Handle direct UI & unit speech events
@@ -4146,7 +4199,7 @@ pub fn update_game_audio(
                     let pool = m38_voice_pool(&bank, speaker, VoiceLine::Annoyed);
                     if !pool.is_empty() {
                         let h = director.pick(pool);
-                        play_one_shot(&mut commands, h, MIX_UNIT_SELECT_GAIN);
+                        play_voice(&mut commands, h, MIX_UNIT_SELECT_GAIN);
                         director.voice_cd = 1.65;
                         continue;
                     }
@@ -4165,7 +4218,7 @@ pub fn update_game_audio(
                         false,
                     );
                     let h = director.pick(pool);
-                    play_one_shot(&mut commands, h, MIX_UNIT_SELECT_GAIN);
+                    play_voice(&mut commands, h, MIX_UNIT_SELECT_GAIN);
                     director.voice_cd = 1.65;
                 }
             }
@@ -4192,7 +4245,7 @@ pub fn update_game_audio(
                         ),
                     };
                     let h = director.pick(pool);
-                    play_one_shot(&mut commands, h, MIX_UNIT_ORDER_GAIN);
+                    play_voice(&mut commands, h, MIX_UNIT_ORDER_GAIN);
                     director.voice_cd = 1.75;
                 }
             }
@@ -4207,7 +4260,7 @@ pub fn update_game_audio(
                         None => shout_pool(&bank, faction, Shout::Retreat),
                     };
                     let h = director.pick(pool);
-                    play_one_shot(&mut commands, h, MIX_UNIT_SHOUT_GAIN);
+                    play_voice(&mut commands, h, MIX_UNIT_SHOUT_GAIN);
                     director.voice_cd = 1.5;
                 }
             }
@@ -4221,7 +4274,7 @@ pub fn update_game_audio(
                     Shout::AtGrenade
                 };
                 let h = director.pick(shout_pool(&bank, faction, shout));
-                play_one_shot(&mut commands, h, MIX_UNIT_SHOUT_GAIN);
+                play_voice(&mut commands, h, MIX_UNIT_SHOUT_GAIN);
                 director.voice_cd = 1.5;
             }
             GameSfx::GlassBreak { x, z } => {
@@ -4233,7 +4286,7 @@ pub fn update_game_audio(
             GameSfx::CommanderIl2 => {
                 if speech_faction == Some(Faction::Soviet) {
                     let h = director.pick(&bank.voice_il2);
-                    play_one_shot(&mut commands, h, MIX_UNIT_SHOUT_GAIN);
+                    play_voice(&mut commands, h, MIX_UNIT_SHOUT_GAIN);
                 }
                 layer_il2_flyby(&mut commands, &mut director, &bank);
                 director.voice_cd = 2.0;
@@ -4245,7 +4298,7 @@ pub fn update_game_audio(
     {
         let h = director.pick(order_reply_pool(&bank, &sim.world, note));
         if h.is_some() {
-            play_one_shot(&mut commands, h, MIX_UNIT_ORDER_GAIN);
+            play_voice(&mut commands, h, MIX_UNIT_ORDER_GAIN);
             director.voice_cd = 1.75;
         }
     }
@@ -4647,7 +4700,7 @@ pub fn update_game_audio(
                     continue;
                 };
                 let h = director.pick(combat_chatter_pool(&bank, faction));
-                play_one_shot(&mut commands, h, (atten * 0.42).min(0.48));
+                play_voice(&mut commands, h, (atten * 0.42).min(0.48));
                 director.chatter_cd = CHATTER_COOLDOWN;
             }
         }
@@ -4763,7 +4816,7 @@ pub fn update_game_audio(
             if t.text.contains("IL-2") {
                 if speech_faction == Some(Faction::Soviet) {
                     let h = director.pick(&bank.voice_il2);
-                    play_one_shot(&mut commands, h, MIX_UNIT_SHOUT_GAIN);
+                    play_voice(&mut commands, h, MIX_UNIT_SHOUT_GAIN);
                 }
                 // M85: a strike's plane is heard when it gets there, not at the call.
                 if !ordnance::flies_in_later(&sim.world, (t.x, t.z)) {
@@ -4821,7 +4874,7 @@ pub fn update_game_audio(
         }
         if captured {
             let h = director.pick(&bank.ui_event);
-            play_one_shot(&mut commands, h, 0.42);
+            play_voice(&mut commands, h, 0.42);
         }
     }
 
@@ -4914,7 +4967,7 @@ fn update_suppression_voices(
         pin_voice_pool(bank, faction)
     };
     let handle = director.pick(pool);
-    play_one_shot(commands, handle, MIX_SUPPRESSION_VOICE_GAIN);
+    play_voice(commands, handle, MIX_SUPPRESSION_VOICE_GAIN);
     director.suppress_cd = 3.4;
     let clock = director.clock;
     director.m38.pin_calls.spoke(squad, pinned, clock);
@@ -6783,9 +6836,9 @@ fn observe_under_fire(
         or_pool(&bank.m31.under_fire_inf[i], &bank.m31.under_fire_tank[i])
     };
     let chime = director.pick(&bank.m31.alert_chime);
-    play_one_shot(commands, chime, MIX_ALERT_CHIME_GAIN);
+    play_voice(commands, chime, MIX_ALERT_CHIME_GAIN);
     let voice = director.pick(pool);
-    play_one_shot(commands, voice, MIX_UNDER_FIRE_VOICE_GAIN);
+    play_voice(commands, voice, MIX_UNDER_FIRE_VOICE_GAIN);
     director.voice_cd = director.voice_cd.max(1.6);
 }
 
@@ -10600,7 +10653,7 @@ fn observe_voice_triggers(
             && director.m38.chime_cd <= 0.0
         {
             let h = director.pick(bank.m38.pool(M38Key::Fx(fx)));
-            play_one_shot(commands, h, MIX_ALERT_CHIME_GAIN);
+            play_voice(commands, h, MIX_ALERT_CHIME_GAIN);
             director.m38.chime_cd = 0.35;
         }
     }
@@ -10649,7 +10702,7 @@ fn observe_voice_triggers(
                 continue;
             }
             let h = director.pick(pool);
-            play_one_shot(commands, h, gain);
+            play_voice(commands, h, gain);
         }
         let hold = director.m38.gate.spoke(r.kind, clock);
         director.voice_cd = director.voice_cd.max(hold);
@@ -18527,6 +18580,41 @@ mod tests {
         assert!(director.last_ticker_id < 640, "its tickers count from the start again");
         assert!(!director.known_own_squads.contains(&77_777));
         assert!(!director.music_enabled && !director.muted, "the player's switches stay as they were");
+    }
+
+    /// Every kind of sound follows its own slider, before its first sample.
+    #[test]
+    fn each_volume_slider_scales_its_own_sounds_and_no_others() {
+        use crate::GameOptions;
+        use bevy::ecs::system::RunSystemOnce;
+        let spawned = |options: GameOptions| {
+            let mut world = World::new();
+            world.insert_resource(options);
+            let mut bank = empty_bank();
+            bank.music_ambient = vec![Handle::default()];
+            let mut queue = bevy::ecs::world::CommandQueue::default();
+            {
+                let mut commands = Commands::new(&mut queue, &world);
+                play_one_shot(&mut commands, Some(Handle::default()), 0.5);
+                play_voice(&mut commands, Some(Handle::default()), 0.8);
+                bank.spawn_music(&mut commands);
+            }
+            queue.apply(&mut world);
+            world.run_system_once(level_flat_sounds).unwrap();
+            let mut q = world.query::<(&AudioBus, &PlaybackSettings)>();
+            let level = |bus| q.iter(&world).find(|(b, _)| **b == bus).unwrap().1.volume.get();
+            [AudioBus::Music, AudioBus::Voice, AudioBus::Sfx].map(level)
+        };
+        let near = |got: [f32; 3], want: [f32; 3]| {
+            assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6), "{got:?}, not {want:?}");
+        };
+        near(spawned(GameOptions::default()), [MIX_MUSIC_AMBIENT_GAIN, 0.8, 0.5]);
+        near(spawned(GameOptions { music_volume: 0.5, ..default() }), [MIX_MUSIC_AMBIENT_GAIN * 0.5, 0.8, 0.5]);
+        near(spawned(GameOptions { voice_volume: 0.0, ..default() }), [MIX_MUSIC_AMBIENT_GAIN, 0.0, 0.5]);
+        near(spawned(GameOptions { sfx_volume: 0.2, ..default() }), [MIX_MUSIC_AMBIENT_GAIN, 0.8, 0.1]);
+        // A value no slider gives is pulled back into range.
+        let odd = GameOptions { music_volume: 4.0, voice_volume: f32::NAN, sfx_volume: -2.0, ..default() };
+        near(spawned(odd), [MIX_MUSIC_AMBIENT_GAIN, 0.8, 0.0]);
     }
 
     #[test]

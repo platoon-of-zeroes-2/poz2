@@ -10,7 +10,7 @@
 //! the match browser, Mods, Replays, Options) are the lobby's and open over it, so each
 //! exists once and works from both.
 
-mod steel;
+pub(crate) mod steel;
 mod whats_new;
 
 use bevy::app::AppExit;

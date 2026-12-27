@@ -19,6 +19,7 @@ use serde::Deserialize;
 use super::online::OnlineState;
 use super::widgets::{button, row, set_color, set_text, text};
 use super::{
+    OptionsTab,
     BRASS, BUTTON_TEXT, GO, GO_EDGE, LobbyState, MUTED, NetMode, PANEL_BG, PAPER, ROW_BG, STEEL_EDGE, TextEditTarget,
     button_hover_style, clean_name, local_slot_index, persist_profiles, sanitize_display_name, set_display,
     spawn_paper_header,
@@ -303,7 +304,7 @@ pub(crate) struct ProfileSetupRoot;
 pub(crate) struct ProfileSetup {
     pub open: bool,
     note: &'static str,
-    /// The Options window was open last frame.
+    /// The Profile tab of the Options window was showing last frame.
     options_seen: bool,
     /// When to ask the community site about the Steam account the next time.
     ask_again: Option<Instant>,
@@ -368,15 +369,26 @@ pub(crate) fn spawn_profile_setup(mut commands: Commands) {
         });
 }
 
-/// The name and the Steam link in the head of the Options window.
-pub(crate) fn spawn_options_profile(head: &mut ChildBuilder<'_>) {
+/// The Profile tab of the Options window: the name, the Steam link and what it is worth.
+pub(crate) fn spawn_options_profile(page: &mut ChildBuilder<'_>) {
     let host = ProfileHost::Options;
-    text(head, "Display Name", 14.0, PAPER, None, ());
-    let name = (ProfileText::Name, host);
-    button(head, (ProfileButton::Name, host), "", name, Val::Px(210.0), 28.0, 14.0, ROW_BG, BRASS);
-    button(head, (ProfileButton::LinkSteam, host), "Link Steam Account", (), Val::Px(160.0), 28.0, 13.0, ROW_BG, BRASS);
-    head.spawn(Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), ..default() })
-        .with_children(|rest| text(rest, "", 12.0, MUTED, None, (ProfileText::Link, host)));
+    let full = Val::Percent(100.0);
+    page.spawn(Node {
+        flex_direction: FlexDirection::Column,
+        flex_basis: Val::Px(560.0),
+        row_gap: Val::Px(8.0),
+        ..default()
+    })
+    .with_children(|p| {
+        text(p, "DISPLAY NAME", 15.0, BRASS, None, ());
+        text(p, "What other players see. A match under way keeps the name it started with.", 13.0, PAPER, None, ());
+        button(p, (ProfileButton::Name, host), "", (ProfileText::Name, host), full, 44.0, 18.0, ROW_BG, BRASS);
+        p.spawn(Node { height: Val::Px(12.0), ..default() });
+        text(p, "STEAM ACCOUNT", 15.0, BRASS, None, ());
+        text(p, "Imports your CoH2 rank and reserves your name.", 13.0, PAPER, None, ());
+        button(p, (ProfileButton::LinkSteam, host), "LINK STEAM ACCOUNT", (), full, 44.0, 17.0, ROW_BG, BRASS);
+        text(p, "", 13.0, MUTED, None, (ProfileText::Link, host));
+    });
 }
 
 /// Clicks, the first launch's question and what the community site answers. Typing goes
@@ -394,7 +406,7 @@ pub(crate) fn drive_profile_setup(
         setup.open = true;
         lobby.type_name();
     }
-    let options_open = options.is_some_and(|o| o.open);
+    let options_open = options.is_some_and(|o| o.open && o.tab == OptionsTab::Profile);
     let now = Instant::now();
     let unlinked = !online.link_status.as_ref().is_some_and(|s| s.steam_linked);
     let looks_it_up = options_open && !setup.options_seen && unlinked && online.link_watch.is_none();
@@ -404,7 +416,7 @@ pub(crate) fn drive_profile_setup(
         watch_link(online, lobby, origin.as_deref(), Duration::ZERO);
     }
     if !options_open && setup.options_seen && !setup.open && lobby.typing_name() {
-        // Closing the window keeps what was typed.
+        // Closing the window or leaving the tab keeps what was typed.
         super::commit_text_edit(lobby);
     }
     setup.options_seen = options_open;
@@ -451,7 +463,7 @@ pub(crate) fn drive_profile_setup(
     }
 }
 
-/// What the popup and the head of the Options window show.
+/// What the popup and the Profile tab of the Options window show.
 #[allow(clippy::type_complexity)]
 pub(crate) fn sync_profile_ui(
     setup: Res<ProfileSetup>,

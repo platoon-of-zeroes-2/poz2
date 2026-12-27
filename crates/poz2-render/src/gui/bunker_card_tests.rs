@@ -94,7 +94,7 @@ fn laid_out(world: &World, mut e: Entity) -> bool {
 }
 
 /// The bottom HUD over a copy of `w`, synced once for `ctrl`.
-pub(super) fn hud_app(w: &SimWorld, ctrl: PlayerControlState) -> App {
+pub(crate) fn hud_app(w: &SimWorld, ctrl: PlayerControlState) -> App {
     let faction = w.players[0].faction;
     let mut app = App::new();
     app.insert_resource(SimResource {

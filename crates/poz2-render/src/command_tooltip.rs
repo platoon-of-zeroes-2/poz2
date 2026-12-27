@@ -4,6 +4,7 @@
 use bevy::prelude::*;
 
 use crate::gui::{COMMAND_DECK_TOP_PX, CommanderModalState, GuiAction, TooltipBox};
+use crate::hud_layout::{self, HudLayout};
 use crate::hud_scale::FollowsMinimap;
 
 #[cfg(test)]
@@ -81,6 +82,7 @@ pub fn call_in_tooltip_place(bar_left: f32, x: f32, canvas_width: f32) -> (f32, 
 #[allow(clippy::type_complexity)]
 pub(crate) fn place_hover_tooltip(
     modal: Res<CommanderModalState>,
+    options: Option<Res<crate::lobby::GameOptions>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     ui_scale: Option<Res<UiScale>>,
     deck: Query<(&Node, &FollowsMinimap), Without<TooltipBox>>,
@@ -95,7 +97,11 @@ pub(crate) fn place_hover_tooltip(
         _ => None,
     });
     let over_bar = modal.hovered_action.and_then(call_in_bar_x).zip(bar_left);
-    let (left, right, bottom) = if let Some((x, bar_left)) = over_bar {
+    let compact = options.is_some_and(|o| o.hud_layout == HudLayout::Compact);
+    let (left, right, bottom) = if compact {
+        // Left of the call-ins and over the console: clear of whichever is hovered.
+        (Val::Auto, Val::Px(hud_layout::CALL_INS_W + hud_layout::GAP), hud_layout::CONSOLE_TOP_PX + COMMAND_TOOLTIP_GAP_PX)
+    } else if let Some((x, bar_left)) = over_bar {
         let (left, bottom) = call_in_tooltip_place(bar_left, x, canvas);
         (Val::Px(left), Val::Auto, bottom)
     } else {

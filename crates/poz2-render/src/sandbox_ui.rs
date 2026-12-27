@@ -856,7 +856,7 @@ fn spawn_sandbox(mut commands: Commands) {
         row_gap: Val::Px(3.0),
         ..default()
     };
-    commands.spawn((MatchupPanel, frame(place), FocusPolicy::Pass, ZIndex(20))).with_children(|panel| {
+    commands.spawn((MatchupPanel, crate::hud_layout::ClearOfCallIns(12.0), frame(place), FocusPolicy::Pass, ZIndex(20))).with_children(|panel| {
         for (label, line) in [
             ("Squad", Reading::Attacker),
             ("Against", Reading::Target),

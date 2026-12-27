@@ -21,7 +21,7 @@ use crate::garrison::fighting_positions::{
     FIGHTING_POSITION_MG_COST_MUN, FIGHTING_POSITION_SQUAD_SLOTS,
 };
 use crate::indirect::craters::{
-    HEAVY_CRATER_BLAST_RADIUS_M, HEAVY_CRATER_DEPTH_M, HEAVY_CRATER_RADIUS_M,
+    HEAVY_CRATER_RADIUS_M,
 };
 use crate::squads::medic_runners::{AMBULANCE_RUNNERS, MedicRunnerSource, MedicRunnerState};
 use crate::vehicles::vehicle_crew_repair::{
@@ -304,7 +304,8 @@ fn engineers_build_a_b4_that_fires_its_retail_barrage_and_digs_heavy_craters() {
         "held on its emplacement"
     );
 
-    // The barrage lands deep Heavy-cover craters at the target.
+    // The barrage lands Light-cover (yellow) craters at the target (green cover is reserved for
+    // heavy bombs, demolition charges, and crashed aircraft).
     let (tx, tz) = (60.0, 30.0);
     let craters_before = w.craters.len();
     w.apply_commands(
@@ -320,20 +321,15 @@ fn engineers_build_a_b4_that_fires_its_retail_barrage_and_digs_heavy_craters() {
         }],
     );
     steps(&mut w, 40.0);
-    let heavy: Vec<_> = w
-        .craters
-        .iter()
-        .skip(craters_before)
-        .filter(|c| c.heavy_cover)
-        .collect();
-    assert!(!heavy.is_empty(), "the 203 mm shells dug heavy craters");
-    let c = heavy[0];
+    let new_craters: Vec<_> = w.craters.iter().skip(craters_before).collect();
+    assert!(!new_craters.is_empty(), "the 203 mm shells dug craters");
+    let c = new_craters[0];
     assert_eq!(
         w.cover_at(c.x, c.z),
-        CoverLevel::Heavy,
-        "green cover inside the pit"
+        CoverLevel::Light,
+        "yellow cover inside a B-4 shell crater"
     );
-    assert!(c.depth >= HEAVY_CRATER_DEPTH_M - 1e-3);
+    assert!(!c.heavy_cover);
 }
 
 #[test]
@@ -1557,12 +1553,14 @@ fn live_howitzer_constructions_and_barrages_match() {
             "{sbps} can be fielded"
         );
     }
-    // B-4 and 152 mm shells dig heavy craters, the 105 mm ones light ones.
-    const { assert!(12.0 >= HEAVY_CRATER_BLAST_RADIUS_M && 8.0 < HEAVY_CRATER_BLAST_RADIUS_M) };
-    use crate::combat::ordnance_classes::OrdnanceClass::HeavyArtillery;
+    // Howitzers (B-4, ML-20, leFH 18) dig light yellow craters; heavy bombs and demo charges dig green.
+    use crate::combat::ordnance_classes::OrdnanceClass::{Colossal, HeavyArtillery};
     use crate::indirect::craters::digs_heavy_crater;
-    assert!(digs_heavy_crater(HeavyArtillery, "ML-20 152mm Gun-Howitzer"));
+    assert!(!digs_heavy_crater(HeavyArtillery, "ML-20 152mm Gun-Howitzer"));
     assert!(!digs_heavy_crater(HeavyArtillery, "leFH 18 105mm Howitzer"));
+    assert!(!digs_heavy_crater(Colossal, "B-4 203mm Howitzer"));
+    assert!(digs_heavy_crater(Colossal, "Heavy Bombing Run"));
+    assert!(digs_heavy_crater(Colossal, "Demolition Charge"));
 }
 
 #[test]

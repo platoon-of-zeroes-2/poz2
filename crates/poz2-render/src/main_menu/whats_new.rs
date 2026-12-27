@@ -13,15 +13,15 @@ use crate::lobby::widgets::{row, set_text, text};
 use crate::lobby::{BRASS, GO_EDGE, MILITARY_BRASS, MUTED, PAPER, ROW_BG, STEEL_EDGE};
 
 /// The release [`HIGHLIGHTS`] are about.
-const RELEASE: &str = "v0.95.0";
+const RELEASE: &str = "v0.95.1";
 
 /// What a player notices, the best first: a headline and one plain sentence.
 const HIGHLIGHTS: [(&str, &str); 5] = [
-    ("Craters as real cover", "Shells and heavy strikes dig yellow and green cover craters, plus smoking plane wrecks."),
-    ("Crisp 4K minimap", "High quality now renders a razor-sharp 1024x1024 minimap with live quality switching."),
-    ("Replay Fair-Play Audit", "Check replays for fog-of-war anomalies right inside Replay Studio or from the CLI."),
-    ("Retail barbed wire", "Completed barbed wire now hard-blocks infantry until cut, blown up, or crushed."),
-    ("Signed Steam links & 3x FPS", "Ed25519-verified Steam linking, IPv6 GeoIP flags, plus v0.94.1's 160 FPS 4K boost."),
+    ("Compact HUD layout (CoH3-style)", "Switch live in Options -> Graphics between Classic (CoH2) and Compact (CoH3)."),
+    ("Pathfinder Radio Beacon ghost", "Preview exact 35 m reinforce and 15 m detection rings before placing the beacon."),
+    ("Separate audio sliders", "Tune Master, Music, Voice and SFX independently, applying live mid-match."),
+    ("Picture & tabbed Options", "Live Brightness, Contrast, Saturation & Colorblind settings in a clean 4-tab menu."),
+    ("Retail crater rarity", "Only heavy bombs, demo charges and plane crashes dig green cover; artillery digs yellow."),
 ];
 
 /// One button of the link strip.

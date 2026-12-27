@@ -313,13 +313,17 @@ fn the_options_window_edits_the_name_and_shows_the_link() {
         lobby.set_player_name(LONG);
         app.insert_resource(lobby)
             .insert_resource(MainMenu { shown: true })
-            .insert_resource(OptionsModalState { open: true })
+            .insert_resource(OptionsModalState { open: true, tab: super::super::OptionsTab::Profile })
             .init_resource::<OnlineState>()
             .init_resource::<ProfileSetup>()
             .add_systems(Update, (drive_profile_setup, sync_profile_ui, fit_lobby_button_labels).chain());
         spawn_screen(&mut app, |commands, _| spawn_options_modal(commands, &crate::lobby::GameOptions::default()));
         let root = with::<OptionsModalRoot>(&mut app)[0];
         app.world_mut().get_mut::<Node>(root).unwrap().display = Display::Flex;
+        for page in with::<crate::gui::OptionsPage>(&mut app) {
+            let on = app.world().get::<crate::gui::OptionsPage>(page).unwrap().0 == super::super::OptionsTab::Profile;
+            app.world_mut().get_mut::<Node>(page).unwrap().display = if on { Display::Flex } else { Display::None };
+        }
         settle(&mut app);
         assert!(!label(&mut app, ProfileText::Link).is_empty(), "the status shows");
         for status in [LinkStatus::default(), linked("Anna", "anna_94")] {

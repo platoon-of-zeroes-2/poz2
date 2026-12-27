@@ -208,7 +208,7 @@ fn options_and_hotkeys_are_readable_in_a_real_picture_at_4k() {
         let options = with::<OptionsModalRoot>(&mut stage.app)[0];
         let hotkeys = with::<KeybindModalRoot>(&mut stage.app)[0];
         for (root, must_show) in [
-            (options, ["Options", "Colorblind Palette", "Close"]),
+            (options, ["Options", "Profanity Filter", "Close"]),
             (hotkeys, ["HOTKEYS", "Attack Move", "Save & Close"]),
         ] {
             stage.app.world_mut().get_mut::<Node>(root).unwrap().display = Display::Flex;

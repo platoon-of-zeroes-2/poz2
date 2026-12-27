@@ -13,6 +13,7 @@ use poz2_sim::{BuildingKind, PointId, PointKind, SimCommand, SimWorld, SquadId, 
 use crate::accessibility;
 use crate::audio::GameSfx;
 use crate::camera::RtsCamera;
+use crate::hud_layout::HudPart;
 use crate::hud_scale::FollowsMinimap;
 use crate::input::PlayerControlState;
 use crate::tactical_map_orders::{
@@ -869,6 +870,7 @@ pub fn spawn_minimap_and_tacmap(
                 BackgroundColor(Color::srgba(0.10, 0.13, 0.16, 0.95)),
                 BorderColor(Color::srgba(0.55, 0.62, 0.68, 0.90)),
                 TacticalMapToggleBtn,
+                HudPart::MapButton,
             ))
             .with_child((
                 Text::new("MAP"),
@@ -896,6 +898,7 @@ pub fn spawn_minimap_and_tacmap(
                 BackgroundColor(Color::srgba(0.10, 0.15, 0.22, 0.95)),
                 BorderColor(Color::srgba(0.45, 0.72, 0.92, 0.90)),
                 SecondMonitorTacMapBtn,
+                HudPart::SecondMapButton,
             ))
             .with_child((
                 Text::new("2ND"),

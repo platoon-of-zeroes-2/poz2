@@ -44,6 +44,13 @@ fn medium_shells_dig_yellow_cover_from_every_side() {
         ("Pack Howitzer", 4.0, 80.0),
         ("leFH 18 105mm Howitzer", 8.0, 160.0),
         ("Katyusha", 5.0, 80.0),
+        ("ML-20 152mm Gun-Howitzer", 8.0, 200.0),
+        ("ISU-152 Heavy Assault Gun", 5.0, 240.0),
+        ("B-4 203mm Howitzer", 12.0, 400.0),
+        ("Railway Artillery Support", 10.0, 300.0),
+        ("Stuka zu Fuss", 6.0, 160.0),
+        ("Sturmtiger", 14.0, 640.0),
+        ("Churchill AVRE Petard", 7.0, 320.0),
     ] {
         let mut w = field_world();
         blast(&mut w, name, radius, damage, AT);
@@ -64,13 +71,9 @@ fn medium_shells_dig_yellow_cover_from_every_side() {
 #[test]
 fn heavy_shells_dig_green_cover_from_every_side() {
     for (name, radius, damage) in [
-        ("ML-20 152mm Gun-Howitzer", 8.0, 200.0),
-        ("ISU-152 Heavy Assault Gun", 5.0, 240.0),
-        ("B-4 203mm Howitzer", 12.0, 400.0),
-        ("Railway Artillery Support", 10.0, 300.0),
-        ("Stuka zu Fuss", 6.0, 160.0),
-        ("Sturmtiger", 14.0, 640.0),
         ("Heavy Bombing Run", 9.0, 200.0),
+        ("IL-2 Precision Bombing Strike", 8.0, 320.0),
+        ("Stuka Dive Bomb (500kg)", 9.0, 320.0),
         ("Demolition Charge", 8.0, 200.0),
     ] {
         let mut w = field_world();
@@ -149,7 +152,7 @@ fn craters_only_ever_better_the_cover() {
     let mut w = field_world();
     blast(&mut w, "GrW 34 Mortar Team", 4.0, 80.0, AT);
     let light = w.dynamic_craters()[0];
-    blast(&mut w, "ML-20 152mm Gun-Howitzer", 8.0, 200.0, (AT.0 + 0.4, AT.1));
+    blast(&mut w, "Heavy Bombing Run", 9.0, 200.0, (AT.0 + 0.4, AT.1));
     let now = w.dynamic_craters();
     assert_eq!(now.len(), 1, "one crater, deeper: {now:?}");
     assert_eq!(now[0].cover, CoverLevel::Heavy);
@@ -249,7 +252,8 @@ fn craters_replay_and_survive_a_snapshot() {
 fn a_squad_sent_into_a_crater_kneels_inside_it() {
     for (name, radius, damage, cover) in [
         ("GrW 34 Mortar Team", 4.0, 80.0, CoverLevel::Light),
-        ("B-4 203mm Howitzer", 12.0, 400.0, CoverLevel::Heavy),
+        ("B-4 203mm Howitzer", 12.0, 400.0, CoverLevel::Light),
+        ("Stuka Dive Bomb", 12.0, 400.0, CoverLevel::Heavy),
     ] {
         let mut w = field_world();
         blast(&mut w, name, radius, damage, AT);
@@ -283,8 +287,8 @@ fn the_ai_takes_cover_in_craters() {
     let mut w = field_world();
     let id = field(&mut w, 1, "grenadier_squad_mp", AT.0, AT.1);
     blast(&mut w, "GrW 34 Mortar Team", 4.0, 80.0, (AT.0 + 8.0, AT.1));
-    blast(&mut w, "B-4 203mm Howitzer", 12.0, 400.0, (AT.0 - 10.0, AT.1));
-    blast(&mut w, "B-4 203mm Howitzer", 12.0, 400.0, (AT.0 - 10.0, AT.1 + CRATER_SEEN_M + 5.0));
+    blast(&mut w, "Stuka Dive Bomb", 12.0, 400.0, (AT.0 - 10.0, AT.1));
+    blast(&mut w, "Stuka Dive Bomb", 12.0, 400.0, (AT.0 - 10.0, AT.1 + CRATER_SEEN_M + 5.0));
     let seen = w.observe(1).m60.craters;
     assert_eq!(seen.len(), 2, "{seen:?}");
     let mut ai = TacticalAiController::new("OST", 0.85);

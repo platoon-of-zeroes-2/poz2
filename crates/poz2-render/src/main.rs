@@ -56,6 +56,7 @@ mod crater_visuals;
 mod coop_hud;
 mod encyclopedia;
 mod gui;
+mod hud_layout;
 mod hud_panels;
 mod hud_scale;
 mod minefield_marks;
@@ -3275,6 +3276,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
                 handle_chat_and_pings,
                 sync_hud_faction_rebuild,
                 apply_deferred,
+                hud_layout::place_compact,
                 // M86: these say the same thing until the next sim tick or input.
                 (
                     update_resource_and_portrait_hud,
@@ -3601,6 +3603,10 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
                 .after(gui::handle_command_gui_clicks)
                 .before(handle_player_rts_input),
             attack_stance::sync_attack_stance_option.after(sync_auto_vault_option),
+            hud_layout::hold_console_clicks
+                .after(gui::handle_command_gui_clicks)
+                .before(handle_player_rts_input),
+            (hud_layout::sync_group_badges, hud_layout::fit_roster_lines).after(sync_top_right_roster),
             smoke_canisters::sync_smoke_throw_visuals.after(sync_fire_grenades_and_drops),
         ),
     );
@@ -6188,17 +6194,20 @@ fn spawn_hud(commands: &mut Commands, icons: &UiIconBank) {
     let vp_enemies = icons.get("COH2HUDStyles_VP_Enemies");
 
     commands
-        .spawn(Node {
-            position_type: PositionType::Absolute,
-            top: Val::Px(4.0),
-            left: Val::Percent(50.0),
-            margin: UiRect::left(Val::Px(-330.0)),
-            width: Val::Px(660.0),
-            flex_direction: FlexDirection::Column,
-            align_items: AlignItems::Center,
-            row_gap: Val::Px(1.0),
-            ..default()
-        })
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                top: Val::Px(4.0),
+                left: Val::Percent(50.0),
+                margin: UiRect::left(Val::Px(-330.0)),
+                width: Val::Px(660.0),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                row_gap: Val::Px(1.0),
+                ..default()
+            },
+            hud_layout::HudPart::VpTicker,
+        ))
         .with_children(|root| {
             // Top horizontal row: [Blue VP] [Blue Bar] [3 Stars] [Red Bar] [Red VP]
             root.spawn(Node {
@@ -6223,6 +6232,7 @@ fn spawn_hud(commands: &mut Commands, icons: &UiIconBank) {
                     },
                     BackgroundColor(Color::srgba(0.05, 0.06, 0.08, 0.85)),
                     ui_chrome::Chrome::Plate(ui_chrome::Plate::Ticker),
+                    hud_layout::HudPart::VpBar,
                 ))
                 .with_children(|bar| {
                     if let Some(fill) = vp_allies.clone() {
@@ -6308,6 +6318,7 @@ fn spawn_hud(commands: &mut Commands, icons: &UiIconBank) {
                     },
                     BackgroundColor(Color::srgba(0.05, 0.06, 0.08, 0.85)),
                     ui_chrome::Chrome::Plate(ui_chrome::Plate::Ticker),
+                    hud_layout::HudPart::VpBar,
                 ))
                 .with_children(|bar| {
                     if let Some(fill) = vp_enemies.clone() {
@@ -6362,6 +6373,7 @@ fn spawn_hud(commands: &mut Commands, icons: &UiIconBank) {
                 ..default()
             },
             BackgroundColor(Color::srgba(0.04, 0.05, 0.07, 0.60)),
+            hud_layout::HudPart::SidesLabel,
         ))
         .with_child((
             Text::new("YOU vs AI"),
@@ -10732,10 +10744,7 @@ fn sync_placement_ghost(
     }
     let art = sites[0].art;
     if art == UnitArtKind::UsfRadioBeacon {
-        let rim = if sites[0].valid { ReticleSprite::RingGreen } else { ReticleSprite::RingRed };
-        let ground = |x: f32, z: f32| sim.world.surface_at(x, z);
-        let (inner, outer) = beacon_ghost::BEACON_RING_M;
-        ink.rim(rim, &ground, Vec2::new(sites[0].x, sites[0].z), inner, outer, 0.8);
+        beacon_ghost::draw_beacon_rings(&mut ink, &sim.world, &ctrl, &sites[0]);
     }
     let rebuild =
         ghosts.iter().count() != sites.len() || ghosts.iter().any(|(_, g, _)| g.art != art);
