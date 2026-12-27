@@ -913,13 +913,46 @@ fn apply_game_options(options: Res<GameOptions>, mut volume: ResMut<GlobalVolume
 fn apply_display_mode(
     options: Option<Res<GameOptions>>,
     mut windows: Query<&mut Window, With<bevy::window::PrimaryWindow>>,
+    monitors: Query<(Entity, Option<&bevy::window::PrimaryMonitor>), With<bevy::window::Monitor>>,
+    mut startup_fullscreen_done: Local<bool>,
 ) {
-    // The window opens in the saved mode (`main`); only a change made in Options moves it,
-    // so capture and benchmark runs stay windowed.
-    let Some(options) = options.filter(|o| o.is_changed() && !o.is_added()) else {
+    let Some(options) = options else {
         return;
     };
-    let want = options.display_mode.window_mode();
+    let startup_exclusive = !*startup_fullscreen_done
+        && options.display_mode == lobby::DisplayMode::Fullscreen
+        && !monitors.is_empty();
+    let changed = options.is_changed() && !options.is_added();
+    if !changed && !startup_exclusive {
+        return;
+    }
+    if startup_exclusive {
+        *startup_fullscreen_done = true;
+    }
+    let want = match options.display_mode {
+        lobby::DisplayMode::Windowed => bevy::window::WindowMode::Windowed,
+        lobby::DisplayMode::BorderlessFullscreen => {
+            bevy::window::WindowMode::BorderlessFullscreen(bevy::window::MonitorSelection::Current)
+        }
+        lobby::DisplayMode::Fullscreen => {
+            // Pick a concrete monitor entity (primary first, else first available) so
+            // bevy_winit never panics with `Could not find monitor` on multi-monitor /
+            // virtual-display setups; fall back to BorderlessFullscreen if none exist.
+            let target = monitors
+                .iter()
+                .find(|(_, prim)| prim.is_some())
+                .or_else(|| monitors.iter().next())
+                .map(|(e, _)| e);
+            match target {
+                Some(entity) => {
+                    bevy::window::WindowMode::Fullscreen(bevy::window::MonitorSelection::Entity(entity))
+                }
+                None => bevy::window::WindowMode::BorderlessFullscreen(
+                    bevy::window::MonitorSelection::Primary,
+                ),
+            }
+        }
+    };
     for mut window in &mut windows {
         if window.mode != want {
             window.mode = want;
@@ -2592,6 +2625,27 @@ pub(crate) fn crash_log_entry(unix_secs: u64, panic: &str, backtrace: &str) -> S
     format!("=== poz2 panic at unix time {unix_secs} ===\n{panic}\nbacktrace:\n{backtrace}\n\n")
 }
 
+/// Redact any Unix user-home prefix from panic text as defense in depth alongside
+/// `--remap-path-prefix` in release builds.
+fn sanitize_panic_text(text: &str) -> String {
+    const PREFIX: &str = concat!("/", "home", "/");
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(idx) = rest.find(PREFIX) {
+        out.push_str(&rest[..idx]);
+        let after = &rest[idx + PREFIX.len()..];
+        if let Some(slash) = after.find('/') {
+            out.push_str("/src");
+            rest = &after[slash..];
+        } else {
+            out.push_str(PREFIX);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Append every panic, with a forced backtrace, to the crash log (Milestone 35), then hand
 /// it to the default hook so it still prints to stderr.
 fn install_crash_log_hook() {
@@ -2609,8 +2663,9 @@ fn install_crash_log_hook() {
             .map(|d| d.as_secs())
             .unwrap_or(0);
         let thread = std::thread::current();
-        let panic = format!("thread '{}' {info}", thread.name().unwrap_or("<unnamed>"));
-        let entry = crash_log_entry(secs, &panic, &backtrace.to_string());
+        let clean_info = sanitize_panic_text(&info.to_string());
+        let panic = format!("thread '{}' {clean_info}", thread.name().unwrap_or("<unnamed>"));
+        let entry = crash_log_entry(secs, &panic, &sanitize_panic_text(&backtrace.to_string()));
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -2625,7 +2680,7 @@ fn install_crash_log_hook() {
         if !SHOWN.swap(true, Ordering::SeqCst) && (!startup::has_terminal() || cfg!(all(windows, not(debug_assertions)))) {
             let message = format!(
                 "POZ2 hit an internal error and has to close.\n\n{}\n\nCrash details: {}",
-                info,
+                clean_info,
                 path.display()
             );
             startup::report_fatal_error("POZ2 crashed", &message);
@@ -2857,11 +2912,13 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     } else {
         bevy::window::PresentMode::default()
     };
-    // M75 (BUG-419): open in the saved Options → Display Mode (captures stay windowed).
+    // M75 (BUG-419): open in a safe startup Display Mode (captures stay windowed).
+    // Exclusive Fullscreen is applied by `apply_display_mode` once Bevy has discovered
+    // monitors, preventing Bevy 0.15's `Unable to get monitor.` panic on window creation.
     let window_mode = if capture_mode || args.fps_bench.is_some() {
         bevy::window::WindowMode::Windowed
     } else {
-        GameOptions::load_or_default().display_mode.window_mode()
+        GameOptions::load_or_default().display_mode.startup_window_mode()
     };
     // Milestone 54: `server.json` beside the program pre-fills the server address and can
     // open the main menu; a double-click (no arguments, no terminal) opens it too.

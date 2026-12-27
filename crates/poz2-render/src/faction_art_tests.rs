@@ -296,6 +296,16 @@ fn bug419_options_display_mode_and_classic_zoom_label() {
         WindowMode::BorderlessFullscreen(MonitorSelection::Current)
     );
     assert_eq!(DisplayMode::Fullscreen.window_mode(), WindowMode::Fullscreen(MonitorSelection::Current));
+    // Startup modes must never use MonitorSelection::Current (panics in bevy_winit 0.15 on window creation).
+    assert_eq!(DisplayMode::Windowed.startup_window_mode(), WindowMode::Windowed);
+    assert_eq!(
+        DisplayMode::BorderlessFullscreen.startup_window_mode(),
+        WindowMode::BorderlessFullscreen(MonitorSelection::Primary)
+    );
+    assert_eq!(
+        DisplayMode::Fullscreen.startup_window_mode(),
+        WindowMode::BorderlessFullscreen(MonitorSelection::Primary)
+    );
 
     // Saved and loaded; an options.json from before the row loads as Windowed.
     let dir = std::env::temp_dir().join(format!("poz2-bug419-{}", std::process::id()));

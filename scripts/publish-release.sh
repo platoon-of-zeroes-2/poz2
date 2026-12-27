@@ -132,6 +132,12 @@ for entry in "${PLATFORMS[@]}"; do
     else
         echo "  $platform: $path ($(size_of "$path") bytes) carries $STAMP"
     fi
+    # Never ship a binary that still contains the builder's local home path in panic strings.
+    if [[ -n "${HOME:-}" && "$HOME" != "/" && ${#HOME} -gt 3 ]]; then
+        if LC_ALL=C grep -aqF "$HOME" "$path"; then
+            die "$path contains local builder path — rebuild with RUSTFLAGS=\"--remap-path-prefix=\$HOME=/src\""
+        fi
+    fi
 done
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/poz2-publish.XXXXXX")"

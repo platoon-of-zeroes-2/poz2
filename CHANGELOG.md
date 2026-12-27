@@ -2,6 +2,7 @@
 
 All notable releases of **Platoon of Zeroes 2 (`poz2`)**. Detailed player-facing notes for each version live in [`docs/releases/`](docs/releases/).
 
+- **[v0.93.1](docs/releases/v0.93.1.md)** — Hotfix: fix Fullscreen / Borderless Fullscreen startup crash (`Unable to get monitor.`) on Windows/Linux and strip build-machine home paths from release binaries + crash dialogs.
 - **[v0.93.0](docs/releases/v0.93.0.md)** — Competitive 30-second Automatch staging room with ELO-only dodge penalty, Ed25519 player identity & Steam OpenID linking / CoH2 standings import / Global Player ELO, clickable `coh2stats`-style Player Cards & OBS JSON export, Match-Found chime/taskbar alert, Automatch vs. AI, server-enforced Team/All chat across lobby/loading/in-match + mute/profanity filter + LAN host chat fix, subtler AT gun/MG firing cone fill, and direct `.exe`/Linux downloads on `poz2.org`.
 - **[v0.92.2](docs/releases/v0.92.2.md)** — Playtest polish: garrison window firing cap, sniper 1-shot kills, AT/field gun suppression immunity, M5 Quad .50 & Schwerer Panzer HQ 20 mm AA flak, moving recon/smoke flights, HMG/mortar/AT/Raketenwerfer/handheld-AT/falling-tree visuals, idle menu GPU teardown, green/red/yellow spawn pins, larger minimap, cover shields, per-class attack stances, AI armor halt-to-fire & convoy spacing, and `poz2.org` homepage.
 - **[v0.92.1](docs/releases/v0.92.1.md)** — Fix 4K Options/Hotkeys missing text (`UiParkPlugin` + `UiScale`), Encyclopedia detail card stripe, and endless Lobby column scrolling; point auto-updater to `https://poz2.org`.

@@ -1096,14 +1096,31 @@ impl DisplayMode {
         }
     }
 
-    /// The Bevy window mode: borderless and exclusive fullscreen on the window's monitor,
-    /// exclusive at its best video mode.
+    /// The Bevy window mode for an already-created window: borderless and exclusive
+    /// fullscreen on the window's monitor, exclusive at its best video mode.
     pub fn window_mode(self) -> bevy::window::WindowMode {
         use bevy::window::{MonitorSelection, WindowMode};
         match self {
             DisplayMode::Windowed => WindowMode::Windowed,
             DisplayMode::BorderlessFullscreen => WindowMode::BorderlessFullscreen(MonitorSelection::Current),
             DisplayMode::Fullscreen => WindowMode::Fullscreen(MonitorSelection::Current),
+        }
+    }
+
+    /// Safe Bevy window mode at initial window creation (`WindowPlugin`).
+    ///
+    /// Bevy 0.15 passes `current_monitor = None` during window creation, so
+    /// `MonitorSelection::Current` cannot find a monitor there and causes
+    /// `WindowMode::Fullscreen` to panic (`Unable to get monitor.`). We open
+    /// `BorderlessFullscreen` on `Primary` (which never panics even when `Primary`
+    /// is `None`) and defer exclusive `Fullscreen` until the window & monitors exist.
+    pub fn startup_window_mode(self) -> bevy::window::WindowMode {
+        use bevy::window::{MonitorSelection, WindowMode};
+        match self {
+            DisplayMode::Windowed => WindowMode::Windowed,
+            DisplayMode::BorderlessFullscreen | DisplayMode::Fullscreen => {
+                WindowMode::BorderlessFullscreen(MonitorSelection::Primary)
+            }
         }
     }
 
