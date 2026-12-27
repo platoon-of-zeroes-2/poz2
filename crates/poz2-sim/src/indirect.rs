@@ -3,6 +3,8 @@
 pub mod base_artillery;
 #[cfg(test)]
 pub(crate) mod british_artillery_and_carrier_tests;
+#[cfg(test)]
+mod crater_cover_tests;
 pub mod craters;
 pub mod indirect_fire;
 #[cfg(test)]

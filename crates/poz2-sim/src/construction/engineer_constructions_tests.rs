@@ -1104,7 +1104,7 @@ fn small_craters_give_light_cover_and_heavy_shells_dig_green_pits() {
     assert_eq!(
         w.cover_at(40.0, -40.0),
         CoverLevel::Light,
-        "a 152 mm crater is yellow cover"
+        "an 8 m blast of no heavy gun (105 mm) leaves yellow cover"
     );
     w.spawn_crater(40.0, 40.0, 12.0);
     assert_eq!(
@@ -1557,8 +1557,12 @@ fn live_howitzer_constructions_and_barrages_match() {
             "{sbps} can be fielded"
         );
     }
-    // B-4 shells dig heavy craters, the 152 mm and 105 mm ones light ones.
+    // B-4 and 152 mm shells dig heavy craters, the 105 mm ones light ones.
     const { assert!(12.0 >= HEAVY_CRATER_BLAST_RADIUS_M && 8.0 < HEAVY_CRATER_BLAST_RADIUS_M) };
+    use crate::combat::ordnance_classes::OrdnanceClass::HeavyArtillery;
+    use crate::indirect::craters::digs_heavy_crater;
+    assert!(digs_heavy_crater(HeavyArtillery, "ML-20 152mm Gun-Howitzer"));
+    assert!(!digs_heavy_crater(HeavyArtillery, "leFH 18 105mm Howitzer"));
 }
 
 #[test]

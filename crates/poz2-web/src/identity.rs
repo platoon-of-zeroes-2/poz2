@@ -141,7 +141,7 @@ pub fn name_key(name: &str) -> String {
 
 /// The name a game that was never told one plays under. It says nothing about a player, so
 /// nobody is linked under it.
-pub const DEFAULT_NAME: &str = "Commander";
+pub const DEFAULT_NAME: &str = poz2_version::DEFAULT_PLAYER_NAME;
 
 /// The name of a player who has no other.
 fn fallback_name(player_id: &str) -> String {
@@ -219,7 +219,8 @@ impl Identities {
         let asked = by.name.and_then(clean_name).filter(|n| chosen_name(n, &id));
         let persona = by.standings.and_then(|s| clean_name(s.alias.as_deref()?));
         let steam_name = persona.or_else(|| base.steam_name.clone());
-        let steam = steam_name.as_deref().and_then(clean_name);
+        // Somebody may be called "Commander" on Steam; the name is still nobody's here.
+        let steam = steam_name.as_deref().and_then(clean_name).filter(|n| chosen_name(n, &id));
         let wishes = match (recovered, by.use_steam_name) {
             (true, true) => [held, steam, asked],
             (true, false) => [held, asked, steam],
@@ -244,7 +245,12 @@ impl Identities {
             steam_name,
             coh2_imported_rank: rank,
             coh2_imported_elo: base.coh2_imported_elo.or_else(|| rank.map(elo_of_rank)),
-            country_code: by.standings.and_then(|s| country(s.country.as_deref()?)).or_else(|| base.country_code.clone()),
+            // Steam's country counts first, then the one `poz2-server` knows from the address.
+            country_code: by
+                .standings
+                .and_then(|s| country(s.country.as_deref()?))
+                .or_else(|| base.country_code.clone())
+                .or_else(|| own.country_code.clone()),
             coh2_boards: boards,
             coh2_recent_matches: matches,
             linked_at_epoch_secs: by.now_epoch_secs,
@@ -481,6 +487,40 @@ mod tests {
         // Without Relic the Steam name of last time will do.
         all.players.get_mut(&key(3)).unwrap().display_name = "Commander".into();
         assert_eq!(all.link(&sign_in(&key(3), None, BO, None)).unwrap().identity.display_name, "Bo");
+    }
+
+    #[test]
+    fn nobody_is_linked_as_commander_not_even_by_their_steam_name() {
+        let persona = standings(" COMMANDER ", 9);
+        for (name, use_steam_name) in [(None, false), (Some("Commander"), false), (Some("commander"), true)] {
+            let mut all = Identities::default();
+            let ann = all.link(&SignIn { use_steam_name, ..sign_in(&key(1), name, ANN, Some(&persona)) }).unwrap();
+            assert_eq!(ann.identity.display_name, format!("Player {}", ann.identity.player_id), "{name:?}");
+            assert_eq!(ann.refused_name, None);
+            // A name of their own is theirs, whatever Steam calls them.
+            let ann = all.link(&sign_in(&key(1), Some("Ann"), ANN, Some(&persona))).unwrap();
+            assert_eq!(ann.identity.display_name, "Ann");
+        }
+    }
+
+    #[test]
+    fn the_steam_country_counts_before_the_one_of_the_address() {
+        // What `poz2-server` wrote for a key that signed in from Germany.
+        let known = || -> Identities {
+            serde_json::from_value(serde_json::json!({ "players": { key(1): {
+                "pubkey_hex": key(1), "display_name": "Ann", "country_code": "DE",
+            }}}))
+            .unwrap()
+        };
+        let linked = |standings: Option<&Standings>| known().link(&sign_in(&key(1), None, ANN, standings)).unwrap().identity.country();
+        assert_eq!(known().players[&key(1)].country().as_deref(), Some("DE"), "shown without Steam, too");
+        assert_eq!(linked(Some(&standings("Ann", 3))).as_deref(), Some("US"));
+        assert_eq!(linked(Some(&Standings { country: None, ..standings("Ann", 3) })).as_deref(), Some("DE"));
+        assert_eq!(linked(None).as_deref(), Some("DE"));
+        // A lost key whose account had no country: the new key's address says more than nothing.
+        let mut all = known();
+        all.link(&sign_in(&key(2), Some("Ann B"), ANN, None)).unwrap();
+        assert_eq!(all.link(&sign_in(&key(1), None, ANN, None)).unwrap().identity.country().as_deref(), Some("DE"));
     }
 
     #[test]

@@ -20,6 +20,7 @@ use std::time::SystemTime;
 use anyhow::{Context, anyhow, bail};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use poz2_version::release::{hex, sha256};
+use poz2_version::{DEFAULT_PLAYER_NAME, is_default_player_name};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -185,6 +186,12 @@ impl PlayerIdentity {
     pub fn sign_challenge(&self, nonce_hex: &str, display_name: &str) -> String {
         hex(&self.key.sign(&auth_message(nonce_hex, display_name)).to_bytes())
     }
+
+    /// Prove to the website's `/link` page, at `unix_secs`, that this key is ours: the `sig`
+    /// beside `pubkey` and `ts`, 128 hex digits ([`poz2_version::verify_link_proof`]).
+    pub fn sign_link_proof(&self, unix_secs: u64) -> String {
+        poz2_version::sign_link_proof(&Zeroizing::new(self.key.to_bytes()), unix_secs)
+    }
 }
 
 /// One player in the book.
@@ -221,12 +228,20 @@ impl IdentityRecord {
         self.steam_id.is_some()
     }
 
-    /// The name this player holds: the display name, else the one from Steam.
+    /// The player's country, given the one their address is from: what the Steam account says
+    /// counts first, and it does not change when they travel.
+    pub fn country_or<'a>(&'a self, by_address: &'a str) -> &'a str {
+        self.country_code.as_deref().filter(|code| self.steam_linked() && !code.is_empty()).unwrap_or(by_address)
+    }
+
+    /// The name this player holds: the display name, else the one from Steam, else `""`. The
+    /// game's default name is nobody's, not even in a book from before that was so.
     pub fn claimed_name(&self) -> &str {
-        match self.display_name.trim() {
-            "" => self.steam_name.as_deref().unwrap_or("").trim(),
-            name => name,
-        }
+        [self.display_name.as_str(), self.steam_name.as_deref().unwrap_or("")]
+            .into_iter()
+            .map(str::trim)
+            .find(|name| !name.is_empty() && !is_default_player_name(name))
+            .unwrap_or("")
     }
 }
 
@@ -434,6 +449,11 @@ impl IdentityStore {
         if display_name.trim().is_empty() {
             return Ok(Err("Pick a player name first.".into()));
         }
+        if is_default_player_name(display_name) {
+            return Ok(Err(format!(
+                "\"{DEFAULT_PLAYER_NAME}\" is the name everybody starts with, so nobody can register it. Pick a name of your own."
+            )));
+        }
         if let Err(why) = self.check_name(display_name, Some(&key)) {
             return Ok(Err(why));
         }
@@ -445,7 +465,7 @@ impl IdentityStore {
         record.player_id = player_id;
         record.display_name = display_name.trim().to_string();
         if let Some(country) = country_code {
-            record.country_code = Some(country.to_string());
+            record.country_code = Some(record.country_or(country).to_string());
         }
         if old.as_ref() != Some(&record) {
             self.players.insert(key.clone(), record.clone());
@@ -545,6 +565,60 @@ mod tests {
         book.claim(&eve, "Ann", None).unwrap().unwrap();
         assert!(book.claim("nonsense", "X", None).unwrap().is_err());
         assert!(book.claim(&eve, "  ", None).unwrap().is_err());
+    }
+
+    #[test]
+    fn nobody_can_hold_the_default_name() {
+        let mut book = IdentityStore::in_memory();
+        let [ann, eve] = [(); 2].map(|()| PlayerIdentity::generate().unwrap().pubkey_hex());
+        for name in ["Commander", " cOMMANDER ", "COMMANDER"] {
+            assert!(book.claim(&ann, name, Some("DE")).unwrap().unwrap_err().contains("Pick a name of your own"), "{name}");
+        }
+        assert!(book.is_empty());
+        assert_eq!(book.check_name("commander", None), Ok(()), "playing under it without a claim stays possible");
+
+        // Registered by an earlier version: it belongs to nobody any more, and its holder goes
+        // by the Steam name.
+        book.claim(&ann, "Ann", None).unwrap().unwrap();
+        let record = book.players.get_mut(&ann).unwrap();
+        record.display_name = "Commander".into();
+        book.index();
+        assert!(book.owner_of("Commander").is_none() && book.get(&ann).unwrap().claimed_name().is_empty());
+        assert_eq!(book.check_name("Commander", Some(&eve)), Ok(()));
+        let record = book.players.get_mut(&ann).unwrap();
+        (record.steam_id, record.steam_name) = (Some("1".into()), Some("anna_94".into()));
+        book.index();
+        assert_eq!(book.owner_of("Anna_94").unwrap().pubkey_hex, ann);
+    }
+
+    #[test]
+    fn the_country_of_the_steam_account_beats_the_one_of_the_address() {
+        let mut book = IdentityStore::in_memory();
+        let ann = PlayerIdentity::generate().unwrap().pubkey_hex();
+        let country = |book: &mut IdentityStore, by_address| {
+            book.claim(&ann, "Ann", by_address).unwrap().unwrap().country_code
+        };
+        assert_eq!(country(&mut book, Some("DE")).as_deref(), Some("DE"));
+        assert_eq!(country(&mut book, Some("PL")).as_deref(), Some("PL"), "without Steam the latest address counts");
+        assert_eq!(country(&mut book, None).as_deref(), Some("PL"));
+        for record in book.players.values_mut() {
+            (record.steam_id, record.country_code) = (Some("1".into()), Some("SE".into()));
+        }
+        assert_eq!(country(&mut book, Some("DE")).as_deref(), Some("SE"));
+        // Steam did not say.
+        for record in book.players.values_mut() {
+            record.country_code = None;
+        }
+        assert_eq!(country(&mut book, Some("DE")).as_deref(), Some("DE"));
+    }
+
+    #[test]
+    fn a_player_key_signs_links_the_website_accepts() {
+        let me = PlayerIdentity::generate().unwrap();
+        let (now, sig) = (1_798_300_000, me.sign_link_proof(1_798_300_000));
+        assert_eq!(poz2_version::verify_link_proof(&me.pubkey_hex(), now, &sig, now + 60), Ok(()));
+        let other = PlayerIdentity::generate().unwrap();
+        assert!(poz2_version::verify_link_proof(&other.pubkey_hex(), now, &sig, now).is_err());
     }
 
     /// `poz2-web` moves a name to a new key while the server runs.

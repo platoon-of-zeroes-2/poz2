@@ -195,13 +195,16 @@ Forward or expose that port too. It speaks the same length-prefixed JSON frames
   (`PlayerIdentity`, `player_identity.key`, Ed25519) signs it with
   `DirectoryClient::answer_challenge` and waits for `AuthResult` before it queues. The name is
   then theirs, in any spelling: nobody without the key can queue or join a party under it.
+  `Commander`, the game's default name, cannot be registered and belongs to nobody.
   Clients without a key still play, unverified, under any free name. A verified player sends
   the key in the session `Hello` too (`PeerConfig::pubkey_hex`); their seat is held for it.
   The book is `<data-dir>/identities.json` (`poz2.identities.v1`). `poz2-web` writes it as
   well, and the server takes changes in while it runs.
 * **Player cards** (`GetPlayerCard`, `SessionSeat::card`): rank, record, global Elo, best
-  premade team, CoH2 rank and country. Countries need `--geoip-csv <file>` with
-  `network/bits,CC` or `first,last,CC` rows. Addresses are never stored or sent.
+  premade team, CoH2 rank and country. The country is that of the linked Steam
+  account, else that of the address, which needs `--geoip-csv <file>`: `first,last,CC` rows
+  for IPv4 and IPv6, such as DB-IP's free "IP to Country Lite" CSV, or `network/bits,CC`.
+  Addresses are never stored or sent.
 * **Ladder.** A finished automatch updates each player's Elo for that army and queue (team
   Elo, K = 24) and their wins, losses and streak in `<data-dir>/ladder.json` (written
   atomically). `rank_from_elo` maps Elo to Rank 1 (760 or less) to Rank 20 (1900 or more),

@@ -31,9 +31,12 @@
 //! [`builds_match`] decides by the source stamp when both sides have one. A build of
 //! uncommitted code, or made without git, has none and is compared by commit as before.
 
+mod link_proof;
 pub mod release;
 #[cfg(test)]
 mod tree_stamp;
+
+pub use link_proof::{LINK_PROOF_MAX_SKEW_SECS, LinkProofError, link_proof_message, sign_link_proof, verify_link_proof};
 
 /// Milestone 76 (BUG-430): the product's name everywhere a player reads it.
 pub const PRODUCT_NAME: &str = "Platoon of Zeroes 2";
@@ -44,6 +47,20 @@ pub const PRODUCT_SHORT: &str = "POZ2";
 
 /// The lobby banner's title line.
 pub const PRODUCT_BANNER: &str = "PLATOON OF ZEROES 2";
+
+/// The name a game plays under until its player picks one. Everybody starts with it, so nobody
+/// may hold it: the matchmaker refuses to register it and the website never links it.
+pub const DEFAULT_PLAYER_NAME: &str = "Commander";
+
+/// Whether `name` reads as [`DEFAULT_PLAYER_NAME`]: in any case, with blanks around it, or with
+/// characters in it that show nothing.
+pub fn is_default_player_name(name: &str) -> bool {
+    let unseen = |c: char| {
+        c.is_control() || matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    };
+    let seen: String = name.chars().filter(|c| !unseen(*c)).collect();
+    seen.trim().eq_ignore_ascii_case(DEFAULT_PLAYER_NAME)
+}
 
 /// The open-source legal and trademark notice (README, `--help`, setup screen).
 pub const LEGAL_NOTICE: &str = "From-scratch open-source engine compatible with Company of Heroes 2; \
@@ -326,6 +343,16 @@ mod tests {
             name,
             client_version: v,
             is_local: me,
+        }
+    }
+
+    #[test]
+    fn the_default_player_name_is_known_in_any_spelling() {
+        for name in ["Commander", " commander\t", "COMMANDER", "Comm\u{200b}ander \u{feff}"] {
+            assert!(is_default_player_name(name), "{name:?}");
+        }
+        for name in ["", "Commander Ann", "Comm ander", "Kommander"] {
+            assert!(!is_default_player_name(name), "{name:?}");
         }
     }
 

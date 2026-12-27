@@ -1068,7 +1068,7 @@ mod tests {
         let mut lobby = LobbyState::new(Vec::new(), "maps/test.sgb", true);
         lobby.open = false;
         let mut images = app.world_mut().resource_mut::<Assets<Image>>();
-        let minimap = crate::minimap::init_minimap_state(sim.world.map(), None, &mut images);
+        let minimap = crate::minimap::init_minimap_state(sim.world.map(), None, 256, &mut images);
         app.insert_resource(sim)
             .insert_resource(lobby)
             .insert_resource(crate::lobby::ReplayPlaybackState { active: watching_a_replay, ..default() })

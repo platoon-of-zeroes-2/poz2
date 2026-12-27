@@ -15,7 +15,7 @@ pub const PLANE_CRASH_RADIUS_M: f32 = 6.0;
 /// `stuka_plane_crash_mp` `damage_friendly`: the plane's own side takes this share.
 pub const PLANE_CRASH_FRIENDLY_MULT: f32 = 0.025;
 /// Impact pit: radius and depth (m). Heavy cover.
-pub const PLANE_CRASH_PIT_RADIUS_M: f32 = 6.0;
+pub const PLANE_CRASH_PIT_RADIUS_M: f32 = 5.5;
 pub const PLANE_CRASH_PIT_DEPTH_M: f32 = 1.6;
 /// Seconds a crash site keeps smoking.
 pub const PLANE_CRASH_SMOKE_SECS: f32 = 45.0;
@@ -167,19 +167,8 @@ impl SimWorld {
             }
         }
         self.cleanup_dead_squads(dead);
-        self.add_crater(
-            x,
-            z,
-            PLANE_CRASH_PIT_RADIUS_M,
-            PLANE_CRASH_PIT_DEPTH_M,
-            true,
-        );
-        let crater_id = self
-            .craters
-            .iter()
-            .filter(|c| c.heavy_cover && dist_sq(c.x, c.z, x, z) <= 4.0)
-            .map(|c| c.id)
-            .next_back();
+        let crater_id =
+            self.add_plane_crash_pit(x, z, PLANE_CRASH_PIT_RADIUS_M, PLANE_CRASH_PIT_DEPTH_M);
         let boom = ExplosionEvent {
             x,
             z,

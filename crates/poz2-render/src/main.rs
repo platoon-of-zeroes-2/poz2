@@ -52,6 +52,7 @@ mod callout_log;
 mod buff_indicators;
 mod chat_ping;
 mod command_tooltip;
+mod crater_visuals;
 mod coop_hud;
 mod encyclopedia;
 mod gui;
@@ -65,6 +66,7 @@ mod party_and_ladder;
 mod player_cards;
 mod postgame;
 mod radio_beacons;
+mod fair_play_audit;
 mod replay_studio;
 mod reticle;
 mod sandbox_ui;
@@ -2462,11 +2464,6 @@ enum AtGunRigJoint {
     Traverse,
 }
 
-#[derive(Component)]
-struct ShellCraterVisual {
-    crater_id: u32,
-}
-
 /// Persistent hull for one `sim.world.wrecks` entry; despawned the moment the sim drops it
 /// (crushed by a live tank or culled), so the visual never outlives the wreck's cover.
 #[derive(Component)]
@@ -3325,7 +3322,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
                 animate_soldier_skeletons,
                 sync_combat_vfx,
                 (sync_sim_wrecks_and_craters, crush_debris::sync_crush_bursts, wall_rubble::crumble_walls).chain(),
-                dig_shell_craters_into_terrain,
+                (dig_shell_craters_into_terrain, crater_visuals::sync_crater_visuals).chain(),
                 air_drops::sync_crates,
                 sync_building_attendants,
                 animate_attendant_skeletons,
@@ -3643,7 +3640,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
             stamp_vehicle_tracks,
             emit_wade_splashes,
             sync_walking_medics,
-            sync_plane_crash_sites,
+            crater_visuals::sync_plane_wrecks,
             sync_brace_and_rally_markers,
             sync_weather_particles,
         )
@@ -4114,11 +4111,11 @@ fn setup_scene(
     (mut audio_sources, options): (ResMut<Assets<AudioSource>>, Option<Res<GameOptions>>),
 ) {
     // The ground keeps its full sheets: one picture covers the whole map.
-    let max_px = graphics_presets::profile_of(options.as_deref()).texture_px;
+    let graphics_presets::GraphicsProfile { texture_px: max_px, minimap_px, .. } = graphics_presets::profile_of(options.as_deref());
     let map = sim.world.map();
 
     // 1. Real .sgb 3D terrain mesh with GPU 512² multi-layer PBR shader + road splines & ground decals
-    let minimap_state = init_minimap_state(map, init_tex.minimap.as_ref(), &mut images);
+    let minimap_state = init_minimap_state(map, init_tex.minimap.as_ref(), minimap_px, &mut images);
     let pbr_data = init_tex.pbr.take();
     let overlays_data = init_tex.overlays.take();
     let splat_handle = init_tex
@@ -6503,6 +6500,7 @@ fn sync_lobby_launch_and_chat(
     // Consume a LaunchMatchRequest from the Lobby (fresh custom match, hosted game, or Rejoin!)
     // A replay picked in the Replays sheet rebuilds its recorded match the same way.
     let watching = lobby.pending_replay.take();
+    let watching_a_damaged_file = std::mem::take(&mut lobby.pending_replay_damaged);
     let req = match watching.as_ref() {
         Some(saved) => {
             lobby.pending_launch = None;
@@ -6968,6 +6966,7 @@ fn sync_lobby_launch_and_chat(
             saved.commands.len()
         );
         replay.playback.start(saved);
+        replay.playback.damaged = watching_a_damaged_file;
         REPLAY_PLAYBACK_ACTIVE.store(true, Ordering::Relaxed);
         sim.fog_pov = fog::replay_fog_pov(&replay.playback);
         sim.world.continue_after_victory = true;
@@ -13800,7 +13799,10 @@ fn draw_tactical_gizmos(
     queue_cams: Query<&RtsCamera>,
     mut ring_cache: Local<CaptureRingCache>,
     options: Option<Res<GameOptions>>,
+    craters: Option<Res<TerrainCraterDeform>>,
 ) {
+    // The ground as it is drawn: a dot in a crater lies on its floor.
+    let dug_ground = |x: f32, z: f32| sim.world.dug_surface_at(x, z, crater_offset_at(craters.as_deref(), x, z));
     let flat_rot = Quat::from_rotation_x(FRAC_PI_2);
     let local_team = sim
         .world
@@ -14025,10 +14027,10 @@ fn draw_tactical_gizmos(
                         CoverTier::Open => cover_open.push((slot.x, slot.z)),
                         CoverTier::Negative => cover_negative.push((slot.x, slot.z)),
                     }
-                    let color = accessibility::draw_cover_cue(&mut gizmos, &sim.world, (slot.x, slot.z), level);
+                    let color = accessibility::draw_cover_cue(&mut gizmos, &dug_ground, (slot.x, slot.z), level);
                     // Facing chevron along the cover line (or the dragged facing in the open).
                     if let Some(face) = formation_slot_facing(slot.cover_facing, drag_yaw) {
-                        draw_slot_facing_chevron(&mut gizmos, &sim.world, slot.x, slot.z, face, color);
+                        draw_slot_facing_chevron(&mut gizmos, &dug_ground, slot.x, slot.z, face, color);
                     }
                 }
                 if let Some(face) = drag_yaw {
@@ -14959,33 +14961,33 @@ fn draw_tactical_gizmos(
         &mut commands,
         &mut meshes,
         &mut slots.cover_heavy,
-        points_sig(&cover_heavy),
+        points_sig(&dug_ground, &cover_heavy),
         !cover_heavy.is_empty(),
-        || cover_discs_mesh(world, &cover_heavy),
+        || cover_discs_mesh(&dug_ground, &cover_heavy),
     );
     write_decal_mesh(
         &mut commands,
         &mut meshes,
         &mut slots.cover_light,
-        points_sig(&cover_light),
+        points_sig(&dug_ground, &cover_light),
         !cover_light.is_empty(),
-        || cover_discs_mesh(world, &cover_light),
+        || cover_discs_mesh(&dug_ground, &cover_light),
     );
     write_decal_mesh(
         &mut commands,
         &mut meshes,
         &mut slots.cover_open,
-        points_sig(&cover_open),
+        points_sig(&dug_ground, &cover_open),
         !cover_open.is_empty(),
-        || cover_discs_mesh(world, &cover_open),
+        || cover_discs_mesh(&dug_ground, &cover_open),
     );
     write_decal_mesh(
         &mut commands,
         &mut meshes,
         &mut slots.cover_negative,
-        points_sig(&cover_negative),
+        points_sig(&dug_ground, &cover_negative),
         !cover_negative.is_empty(),
-        || cover_discs_mesh(world, &cover_negative),
+        || cover_discs_mesh(&dug_ground, &cover_negative),
     );
 }
 
@@ -15394,7 +15396,6 @@ fn sync_sim_wrecks_and_craters(
     ),
     wreck_q: Query<(Entity, &SimTankWreckVisual)>,
     thrown_q: Query<(Entity, &ThrownPart)>,
-    crater_q: Query<(Entity, &ShellCraterVisual)>,
     mut last_crush_tick: Local<Option<u64>>,
     craters: Option<Res<TerrainCraterDeform>>,
     fx: Option<Res<battle_fx::ExplosionFxAssets>>,
@@ -15632,46 +15633,6 @@ fn sync_sim_wrecks_and_craters(
             ));
         }
     }
-
-    // 2. Craters
-    let live_craters: HashSet<u32> = sim.world.craters.iter().map(|c| c.id).collect();
-    let mut seen_craters = HashSet::new();
-    for (ent, cv) in &crater_q {
-        if live_craters.contains(&cv.crater_id) {
-            seen_craters.insert(cv.crater_id);
-        } else {
-            commands.entity(ent).despawn_recursive();
-        }
-    }
-    for c in &sim.world.craters {
-        if seen_craters.contains(&c.id) {
-            continue;
-        }
-        let gy = sim.world.surface_at(c.x, c.z);
-        // A shell crater is dug into the terrain mesh itself (bowl, lip and burnt
-        // ground, `dig_shell_craters_into_terrain`); a flat decal would float over the
-        // hole. A Molotov leaves no crater, only a burn mark the size of its fire.
-        let Some(fire_r) = incendiary_fire_under(&sim.world, c.x, c.z) else {
-            commands.spawn((
-                Transform::from_xyz(c.x, gy, c.z),
-                ShellCraterVisual { crater_id: c.id },
-                MapScopedEntity,
-            ));
-            continue;
-        };
-        // `decal_disc_mesh` is 2.4 m across.
-        let s = (fire_r * 2.0 * 0.8 / 2.4).max(0.4);
-        commands.spawn((
-            Mesh3d(shared.decal_disc_mesh.clone()),
-            MeshMaterial3d(shared.mat_scorch.clone()),
-            Transform::from_xyz(c.x, gy + 0.05, c.z)
-                .with_rotation(Quat::from_rotation_y(c.id as f32 * 2.399))
-                .with_scale(Vec3::new(s, 1.0, s)),
-            bevy::pbr::NotShadowCaster,
-            ShellCraterVisual { crater_id: c.id },
-            MapScopedEntity,
-        ));
-    }
 }
 
 /// Which craters the live terrain mesh already carries, and how deep each was dug.
@@ -15681,6 +15642,14 @@ struct TerrainCraterDeform {
     mesh: Option<AssetId<Mesh>>,
     /// Crater id -> depth dug so far. A merged crater only deepens, by the difference.
     dug: HashMap<u32, f32>,
+    /// Every dig in the mesh, by the rewrite that made it: what stays when others are filled in.
+    log: Vec<Vec<DugCrater>>,
+    /// The craters in `dug` that are the burn of a fire and no hole.
+    burns: HashSet<u32>,
+    /// The ground's own look where it was dug.
+    pristine: terrain::PristineGround,
+    /// Goes up with each rewrite: whoever stands on the ground looks at it again.
+    revision: u32,
     /// Seconds since the mesh was last rewritten.
     since_write: f32,
     /// The mesh's untouched vertex heights, kept before its first crater so stacked
@@ -15693,7 +15662,57 @@ struct TerrainCraterDeform {
     crater_grid: Option<terrain::TerrainMeshGrid>,
 }
 
+/// One dig of a crater into the terrain mesh.
+struct DugCrater {
+    id: u32,
+    /// The crater's radius in the simulation.
+    radius: f32,
+    dig: terrain::CraterDig,
+}
+
 impl TerrainCraterDeform {
+    /// Whether crater `id` is yet to be dug into the ground that lies there.
+    fn waits_for(&self, id: u32) -> bool {
+        self.mesh.is_some() && !self.dug.contains_key(&id)
+    }
+
+    /// Whether crater `id` only burnt the ground, once it is on it.
+    fn only_burnt(&self, id: u32) -> Option<bool> {
+        self.dug.contains_key(&id).then(|| self.burns.contains(&id))
+    }
+
+    /// Forgets the digs of craters `world` has no more (a heavier shell took their place, or
+    /// they were the oldest past the cap) or has elsewhere, or shallower, after a jump back in a
+    /// replay. Returns what to fill in.
+    fn forget_gone(&mut self, world: &SimWorld) -> Vec<terrain::CraterDig> {
+        let live: HashMap<u32, &poz2_sim::ShellCrater> = world.craters.iter().map(|c| (c.id, c)).collect();
+        self.dug.retain(|id, _| live.contains_key(id));
+        let dug = &self.dug;
+        let stays = |d: &DugCrater| {
+            live.get(&d.id).is_some_and(|c| {
+                (c.x, c.z, c.radius) == (d.dig.x, d.dig.z, d.radius)
+                    && dug.get(&d.id).is_none_or(|&deep| crater_depth(c) >= deep - 0.01)
+            })
+        };
+        let mut gone = Vec::new();
+        for batch in &mut self.log {
+            batch.retain(|d| {
+                let stays = stays(d);
+                if !stays {
+                    gone.push((d.id, d.dig));
+                }
+                stays
+            });
+        }
+        self.log.retain(|batch| !batch.is_empty());
+        for (id, _) in &gone {
+            self.dug.remove(id);
+        }
+        let dug = &self.dug;
+        self.burns.retain(|id| dug.contains_key(id));
+        gone.into_iter().map(|(_, dig)| dig).collect()
+    }
+
     /// Re-read the dug displacement from the live terrain `mesh` after `craters` were dug
     /// into it. Returns the vertices that may have changed.
     fn refresh_crater_drop(&mut self, mesh: &Mesh, craters: &[terrain::CraterDig]) -> Vec<terrain::GridRect> {
@@ -15826,20 +15845,35 @@ fn seat_wrecks_in_craters(
     }
 }
 
+/// A crater's depth in the simulation (m).
+fn crater_depth(c: &poz2_sim::ShellCrater) -> f32 {
+    if c.depth > 0.0 { c.depth } else { terrain::legacy_crater_depth(c.radius) }
+}
+
+/// Whether crater `id` at `(x, z)` is the burn of a fire and no hole.
+fn crater_only_burns(world: &SimWorld, id: u32, x: f32, z: f32) -> bool {
+    world.scorch_only_craters.contains(&id) || incendiary_fire_under(world, x, z).is_some()
+}
+
+/// How black the ground in a crater burns: a shell hole of Light cover stays brown earth beside
+/// the charred pits of Heavy cover.
+const LIGHT_CRATER_SCORCH: f32 = 0.75;
+const HEAVY_CRATER_SCORCH: f32 = 1.0;
+
 fn pending_crater_digs(world: &SimWorld, dug: &HashMap<u32, f32>) -> Vec<(u32, f32, terrain::CraterDig)> {
     let mut out = Vec::new();
     for c in &world.craters {
-        let depth = if c.depth > 0.0 { c.depth } else { terrain::legacy_crater_depth(c.radius) };
+        let depth = crater_depth(c);
         let done = dug.get(&c.id).copied();
         match done {
             Some(d) if depth <= d + 0.01 => continue,
             _ => {}
         }
-        if done.is_none() && incendiary_fire_under(world, c.x, c.z).is_some() {
+        if done.is_none() && crater_only_burns(world, c.id, c.x, c.z) {
             out.push((
                 c.id,
                 depth,
-                terrain::CraterDig { x: c.x, z: c.z, radius: c.radius * 0.8, depth: 0.0, scorch: 0.45 },
+                terrain::CraterDig { x: c.x, z: c.z, radius: c.radius * 0.8, depth: 0.0, scorch: 0.45, heavy: false },
             ));
             continue;
         }
@@ -15851,7 +15885,8 @@ fn pending_crater_digs(world: &SimWorld, dug: &HashMap<u32, f32>) -> Vec<(u32, f
                 z: c.z,
                 radius: c.radius,
                 depth: depth - done.unwrap_or(0.0),
-                scorch: if c.heavy_cover { 1.0 } else { 0.9 },
+                scorch: if c.heavy_cover { HEAVY_CRATER_SCORCH } else { LIGHT_CRATER_SCORCH },
+                heavy: c.heavy_cover,
             },
         ));
     }
@@ -15861,27 +15896,30 @@ fn pending_crater_digs(world: &SimWorld, dug: &HashMap<u32, f32>) -> Vec<(u32, f
 /// Milestone 55 (BUG-107): re-seat every road ribbon and ground decal of `overlays`
 /// (`(entity, mesh, kind)`) onto the terrain mesh `terrain` right after `batch` was dug into
 /// it (`terrain::conform_terrain_overlays_to_craters`). Returns the entities whose mesh
-/// moved: their `Aabb` must go so Bevy recomputes the frustum-culling bounds.
+/// moved: their `Aabb` must go so Bevy recomputes the frustum-culling bounds. `refilled`: the
+/// craters of `batch` were filled in again.
 fn conform_overlays_after_dig(
     meshes: &mut Assets<Mesh>,
     terrain: AssetId<Mesh>,
     base_heights: &[f32],
     overlays: &[(Entity, AssetId<Mesh>, terrain::TerrainOverlayKind)],
     batch: &[terrain::CraterDig],
+    refilled: bool,
 ) -> Vec<Entity> {
     if overlays.is_empty() || batch.is_empty() {
         return Vec::new();
     }
     let ids: Vec<(AssetId<Mesh>, terrain::TerrainOverlayKind)> = overlays.iter().map(|&(_, m, k)| (m, k)).collect();
     let base = (!base_heights.is_empty()).then_some(base_heights);
-    let changed = terrain::conform_terrain_overlays_to_craters(meshes, terrain, base, &ids, batch);
+    let changed = terrain::conform_terrain_overlays_to_craters(meshes, terrain, base, &ids, batch, refilled);
     overlays.iter().filter(|(_, m, _)| changed.contains(m)).map(|&(e, _, _)| e).collect()
 }
 
 /// Dig every new shell, mortar, artillery, rocket, satchel and demolition crater into
 /// the live terrain mesh exactly once: a bowl with a churned lip, normals that shade
-/// the hole, and charcoal-to-dirt scorch that never heals. Idle frames cost one pass
-/// over the crater list.
+/// the hole, and charcoal-to-dirt scorch that never heals. A crater the simulation drops, for a
+/// heavier one in its place or past the cap, is filled in again in the same rewrite. Idle frames
+/// cost one pass over the crater list.
 fn dig_shell_craters_into_terrain(
     mut commands: Commands,
     time: Res<Time>,
@@ -15901,18 +15939,22 @@ fn dig_shell_craters_into_terrain(
     };
     let id = mesh3d.0.id();
     if state.mesh != Some(id) {
-        state.mesh = Some(id);
-        state.dug.clear();
-        state.base_heights.clear();
-        state.crater_drop.clear();
-        state.crater_grid = None;
-        state.since_write = CRATER_DIG_INTERVAL_SECS;
+        *state = TerrainCraterDeform {
+            mesh: Some(id),
+            since_write: CRATER_DIG_INTERVAL_SECS,
+            revision: state.revision.wrapping_add(1),
+            ..default()
+        };
     }
-    if state.since_write < CRATER_DIG_INTERVAL_SECS || sim.world.craters.is_empty() {
+    if state.since_write < CRATER_DIG_INTERVAL_SECS || sim.world.craters.is_empty() && state.log.is_empty() {
         return;
     }
+    if !meshes.contains(id) {
+        return;
+    }
+    let gone = state.forget_gone(&sim.world);
     let digs = pending_crater_digs(&sim.world, &state.dug);
-    if digs.is_empty() {
+    if digs.is_empty() && gone.is_empty() {
         return;
     }
     let batch: Vec<terrain::CraterDig> = digs.iter().map(|d| d.2).collect();
@@ -15920,31 +15962,50 @@ fn dig_shell_craters_into_terrain(
         let Some(mesh) = meshes.get_mut(id) else {
             return;
         };
+        let state = &mut *state;
         if state.base_heights.is_empty() {
             state.base_heights = terrain::terrain_base_heights(mesh).unwrap_or_default();
         }
+        if !gone.is_empty() {
+            let left: Vec<Vec<terrain::CraterDig>> =
+                state.log.iter().map(|batch| batch.iter().map(|d| d.dig).collect()).collect();
+            terrain::refill_terrain_craters(mesh, &gone, &left, &state.base_heights, &mut state.pristine);
+        }
+        state.pristine.keep(mesh, &batch);
         terrain::dig_terrain_craters_over(mesh, &batch, Some(&state.base_heights));
-        let changed = state.refresh_crater_drop(mesh, &batch);
+        let changed = state.refresh_crater_drop(mesh, &[gone.as_slice(), &batch].concat());
         if let Some(mut tiles) = tiles {
             tiles.changed_at(changed);
         }
     }
     // Milestone 55 (BUG-107): road ribbons and ground decals drop into the craters just
-    // dug (no road bridge floats over a demo-charge hole); their stale bounds go.
-    let overlays: Vec<(Entity, AssetId<Mesh>, terrain::TerrainOverlayKind)> = overlay_q
-        .iter()
-        .filter(|(.., bounds)| bounds.is_none_or(|b| terrain::craters_reach(&batch, b)))
-        .map(|(e, m, o, _)| (e, m.0.id(), o.kind))
-        .collect();
-    for e in conform_overlays_after_dig(&mut meshes, id, &state.base_heights, &overlays, &batch) {
-        commands.entity(e).remove::<bevy::render::primitives::Aabb>();
+    // dug (no road bridge floats over a demo-charge hole) and come back up out of filled ones;
+    // their stale bounds go.
+    for (craters, refilled) in [(&gone, true), (&batch, false)] {
+        let overlays: Vec<(Entity, AssetId<Mesh>, terrain::TerrainOverlayKind)> = overlay_q
+            .iter()
+            .filter(|(.., bounds)| bounds.is_none_or(|b| terrain::craters_reach(craters, b)))
+            .map(|(e, m, o, _)| (e, m.0.id(), o.kind))
+            .collect();
+        for e in conform_overlays_after_dig(&mut meshes, id, &state.base_heights, &overlays, craters, refilled) {
+            commands.entity(e).remove::<bevy::render::primitives::Aabb>();
+        }
     }
-    for (cid, depth, _) in digs {
+    let radii: HashMap<u32, f32> = sim.world.craters.iter().map(|c| (c.id, c.radius)).collect();
+    let mut dug = Vec::with_capacity(digs.len());
+    for (cid, depth, dig) in digs {
         state.dug.insert(cid, depth);
+        if dig.depth > 0.0 {
+            state.burns.remove(&cid);
+        } else {
+            state.burns.insert(cid);
+        }
+        dug.push(DugCrater { id: cid, radius: radii.get(&cid).copied().unwrap_or(dig.radius), dig });
     }
-    // Craters the sim dropped (past its cap) stay dug; forget them so ids stay few.
-    let live: HashSet<u32> = sim.world.craters.iter().map(|c| c.id).collect();
-    state.dug.retain(|id, _| live.contains(id));
+    if !dug.is_empty() {
+        state.log.push(dug);
+    }
+    state.revision = state.revision.wrapping_add(1);
     state.since_write = 0.0;
 }
 
@@ -22840,13 +22901,13 @@ fn formation_slot_facing(cover_facing: Option<f32>, drag_yaw: Option<f32>) -> Op
 pub(crate) const COVER_DOT_RADIUS_M: f32 = 0.24;
 
 /// Small ground chevron in front of a preview dot, pointing along `yaw`.
-fn draw_slot_facing_chevron(gizmos: &mut Gizmos, world: &SimWorld, x: f32, z: f32, yaw: f32, color: Color) {
+fn draw_slot_facing_chevron(gizmos: &mut Gizmos, ground: &dyn Fn(f32, f32) -> f32, x: f32, z: f32, yaw: f32, color: Color) {
     let (fx, fz) = (yaw.sin(), yaw.cos());
     let (rx, rz) = (fz, -fx);
     let at = |along: f32, side: f32| {
         let px = x + fx * along + rx * side;
         let pz = z + fz * along + rz * side;
-        Vec3::new(px, world.surface_at(px, pz) + 0.15, pz)
+        Vec3::new(px, ground(px, pz) + 0.15, pz)
     };
     let r = COVER_DOT_RADIUS_M;
     let tip = at(2.1 * r, 0.0);
@@ -22954,7 +23015,7 @@ fn dashed_ring_segments(radius: f32, pairs: usize, duty: f32) -> Vec<DashSegment
 fn append_ground_fan(
     positions: &mut Vec<[f32; 3]>,
     indices: &mut Vec<u32>,
-    world: &SimWorld,
+    ground: &dyn Fn(f32, f32) -> f32,
     origin_x: f32,
     origin_z: f32,
     yaw: f32,
@@ -22968,7 +23029,7 @@ fn append_ground_fan(
     for (lx, lz) in &local {
         let x = origin_x + lx;
         let z = origin_z + lz;
-        positions.push([x, world.surface_at(x, z) + lift, z]);
+        positions.push([x, ground(x, z) + lift, z]);
     }
     let arc_pts = local.len().saturating_sub(1);
     for tri in firing_wedge_indices(arc_pts).as_chunks::<3>().0 {
@@ -23069,14 +23130,14 @@ fn wedges_mesh(world: &SimWorld, wedges: &[WedgeSpec]) -> Mesh {
     fan_mesh(positions, indices)
 }
 
-fn discs_mesh(world: &SimWorld, discs: &[DiscSpec]) -> Mesh {
+fn discs_mesh(ground: &dyn Fn(f32, f32) -> f32, discs: &[DiscSpec]) -> Mesh {
     let mut positions = Vec::new();
     let mut indices = Vec::new();
     for d in discs {
         append_ground_fan(
             &mut positions,
             &mut indices,
-            world,
+            ground,
             d.x,
             d.z,
             0.0,
@@ -23267,22 +23328,22 @@ fn wedges_sig(wedges: &[WedgeSpec]) -> u64 {
     h.finish()
 }
 
-fn points_sig(points: &[(f32, f32)]) -> u64 {
+fn points_sig(ground: &dyn Fn(f32, f32) -> f32, points: &[(f32, f32)]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for &(x, z) in points {
-        (quantize_overlay(x), quantize_overlay(z)).hash(&mut h);
+        (quantize_overlay(x), quantize_overlay(z), (ground(x, z) * 50.0).round() as i32).hash(&mut h);
     }
     points.len().hash(&mut h);
     h.finish()
 }
 
-fn cover_discs_mesh(world: &SimWorld, points: &[(f32, f32)]) -> Mesh {
+fn cover_discs_mesh(ground: &dyn Fn(f32, f32) -> f32, points: &[(f32, f32)]) -> Mesh {
     let discs: Vec<DiscSpec> = points
         .iter()
         .map(|&(x, z)| DiscSpec { x, z, radius: COVER_DOT_RADIUS_M })
         .collect();
-    discs_mesh(world, &discs)
+    discs_mesh(ground, &discs)
 }
 
 fn squad_shows_crew_overlay(role: SquadRole) -> bool {
@@ -36947,8 +37008,8 @@ mod m21_render_clarity_tests {
 
         // The crater the sim left becomes a burn mark the size of the fire, not 15 m.
         world.insert_resource(UnitRenderLibrary::default());
-        world.run_system_once(sync_sim_wrecks_and_craters).unwrap();
-        let mut q = world.query::<(&ShellCraterVisual, &Transform)>();
+        world.run_system_once(crater_visuals::sync_crater_visuals).unwrap();
+        let mut q = world.query::<(&crater_visuals::ShellCraterVisual, &Transform)>();
         let (_, tf) = q.single(&world);
         assert!(
             tf.scale.x * 2.4 <= 3.0 * 2.0,
@@ -42462,7 +42523,6 @@ struct WeatherPoolState {
 struct M43VfxAssets {
     clods: [Handle<Mesh>; debris_fx::LUMPS],
     stones: [Handle<Mesh>; debris_fx::LUMPS],
-    unit_box: Handle<Mesh>,
     sphere: Handle<Mesh>,
     casing: Handle<Mesh>,
     rain_streak: Handle<Mesh>,
@@ -42550,7 +42610,6 @@ impl M43VfxAssets {
         Self {
             clods: std::array::from_fn(|k| meshes.add(debris_fx::clod_mesh(k))),
             stones: std::array::from_fn(|k| meshes.add(debris_fx::stone_mesh(k))),
-            unit_box: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
             sphere: meshes.add(Sphere::new(0.5).mesh().uv(12, 8)),
             casing: meshes.add(Cylinder::new(0.5, 1.0)),
             rain_streak: meshes.add(Cuboid::new(0.014, 0.6, 0.014)),
@@ -43629,128 +43688,6 @@ fn sync_walking_medics(
     }
 }
 
-/// A shot-down plane's wreck in its impact pit.
-#[derive(Component)]
-struct PlaneCrashVisual {
-    id: u32,
-    smoke_timer: f32,
-}
-
-/// Seconds between two smoke puffs from a crash site with `remaining` smoke seconds left
-/// (`None` once it stops smoking): thick at first, thinning out.
-fn crash_smoke_interval(remaining: f32) -> Option<f32> {
-    if remaining <= 0.0 {
-        return None;
-    }
-    let u = (remaining / poz2_sim::commanders::anti_aircraft::PLANE_CRASH_SMOKE_SECS).clamp(0.0, 1.0);
-    Some(0.75 - 0.5 * u)
-}
-
-fn spawn_plane_wreck(
-    commands: &mut Commands,
-    shared: &SharedAssets,
-    m43: &M43VfxAssets,
-    world: &SimWorld,
-    c: &poz2_sim::PlaneCrashSite,
-) {
-    // Seated in the bottom of the impact pit.
-    let floor = world.surface_at(c.x, c.z) - 0.35;
-    let root = commands
-        .spawn((
-            Transform::from_xyz(c.x, floor, c.z).with_rotation(Quat::from_rotation_y(c.yaw)),
-            Visibility::Visible,
-            MapScopedEntity,
-            PlaneCrashVisual { id: c.id, smoke_timer: 0.0 },
-        ))
-        .id();
-    // (centre, size, rotation, embers)
-    let pieces: [(Vec3, Vec3, Quat, bool); 8] = [
-        // Fuselage, nose dug in.
-        (Vec3::new(0.0, 0.55, 0.4), Vec3::new(1.05, 1.0, 6.4), Quat::from_rotation_x(0.2), false),
-        // Crumpled engine at the nose.
-        (Vec3::new(0.0, 0.15, 3.5), Vec3::new(1.2, 1.0, 1.1), Quat::from_euler(EulerRot::XYZ, 0.5, 0.3, 0.2), true),
-        // Left wing bent up at the root, right wing torn short and twisted.
-        (Vec3::new(-2.6, 0.75, 0.6), Vec3::new(4.2, 0.14, 1.5), Quat::from_euler(EulerRot::XYZ, 0.05, 0.12, -0.32), false),
-        (Vec3::new(2.0, 0.35, 0.9), Vec3::new(2.6, 0.14, 1.4), Quat::from_euler(EulerRot::XYZ, -0.1, -0.4, 0.22), false),
-        // Snapped tail with its fin.
-        (Vec3::new(0.3, 0.9, -3.1), Vec3::new(0.7, 0.7, 2.0), Quat::from_euler(EulerRot::XYZ, -0.25, 0.35, 0.1), false),
-        (Vec3::new(0.3, 1.55, -3.6), Vec3::new(0.12, 1.1, 0.9), Quat::from_rotation_z(0.25), false),
-        // Torn wing panel and a smouldering chunk flung clear.
-        (Vec3::new(-5.2, 0.2, -1.6), Vec3::new(1.3, 0.1, 0.9), Quat::from_euler(EulerRot::XYZ, 0.3, 0.9, 0.2), false),
-        (Vec3::new(3.6, 0.2, -2.2), Vec3::new(0.7, 0.5, 0.6), Quat::from_rotation_y(0.7), true),
-    ];
-    for (at, size, rot, embers) in pieces {
-        let mat = if embers { m43.mat_wreck_embers.clone() } else { m43.mat_charred.clone() };
-        let e = commands
-            .spawn((
-                Mesh3d(m43.unit_box.clone()),
-                MeshMaterial3d(mat),
-                Transform::from_translation(at).with_rotation(rot).with_scale(size),
-            ))
-            .id();
-        commands.entity(root).add_child(e);
-    }
-    // Scorched earth around the pit.
-    let scorch = commands
-        .spawn((
-            Mesh3d(shared.decal_disc_mesh.clone()),
-            MeshMaterial3d(shared.mat_scorch.clone()),
-            Transform::from_xyz(0.0, 0.08, 0.0).with_scale(Vec3::new(5.5, 1.0, 5.5)),
-            bevy::pbr::NotShadowCaster,
-        ))
-        .id();
-    commands.entity(root).add_child(scorch);
-}
-
-/// Wreckage of every plane crash, with a dark oily smoke column while it smokes.
-fn sync_plane_crash_sites(
-    mut commands: Commands,
-    time: Res<Time>,
-    sim: Res<SimResource>,
-    shared: Option<Res<SharedAssets>>,
-    m43: Res<M43VfxAssets>,
-    mut vfx_state: ResMut<CombatVfxState>,
-    mut wrecks: Query<(Entity, &mut PlaneCrashVisual, &Transform)>,
-) {
-    let Some(shared) = shared else {
-        return;
-    };
-    let world = &sim.world;
-    let dt = time.delta_secs().clamp(0.0, 0.1);
-    let sites: HashMap<u32, &poz2_sim::PlaneCrashSite> = world.plane_crashes.iter().map(|c| (c.id, c)).collect();
-    let mut have = HashSet::new();
-    for (ent, mut v, tf) in &mut wrecks {
-        let Some(site) = sites.get(&v.id) else {
-            commands.entity(ent).despawn_recursive();
-            continue;
-        };
-        have.insert(v.id);
-        let Some(interval) = crash_smoke_interval(site.remaining_smoke_secs) else {
-            continue;
-        };
-        v.smoke_timer -= dt;
-        if v.smoke_timer > 0.0 {
-            continue;
-        }
-        v.smoke_timer = interval * (0.8 + 0.4 * vfx_state.next_f32());
-        let strength = (site.remaining_smoke_secs / poz2_sim::commanders::anti_aircraft::PLANE_CRASH_SMOKE_SECS).clamp(0.25, 1.0);
-        let jitter = Vec3::new(vfx_state.next_f32() - 0.5, 0.0, vfx_state.next_f32() - 0.5) * 2.0;
-        let spec = PuffSpec::new(SmokeTone::DarkSoot, 5.5 + 2.0 * vfx_state.next_f32(), 1.6, 6.5 * strength.max(0.6))
-            .vel(Vec3::new(0.6 + jitter.x * 0.3, 2.8 + 1.2 * vfx_state.next_f32(), 0.3 + jitter.z * 0.3))
-            .buoyancy(0.5)
-            .drag(0.2)
-            .opacity(0.55 + 0.45 * strength)
-            .turbulence(0.6)
-            .spin((vfx_state.next_f32() - 0.5) * 0.6);
-        spawn_volumetric_puff(&mut commands, &shared, tf.translation + Vec3::Y * 1.2 + jitter, spec, vfx_state.next_f32());
-    }
-    for (id, site) in sites {
-        if !have.contains(&id) {
-            spawn_plane_wreck(&mut commands, &shared, &m43, world, site);
-        }
-    }
-}
-
 /// The braced shield ring of a braced British emplacement.
 #[derive(Component)]
 struct BraceIndicatorVisual {
@@ -44270,10 +44207,10 @@ mod m42b_m43b_vfx_tests {
 
         let mut world = ecs(w);
         let mut schedule = Schedule::default();
-        schedule.add_systems((sync_walking_medics, sync_plane_crash_sites));
+        schedule.add_systems((sync_walking_medics, crater_visuals::sync_plane_wrecks));
         schedule.run(&mut world);
         assert_eq!(count::<WalkingMedicVisual>(&mut world), 2);
-        assert_eq!(count::<PlaneCrashVisual>(&mut world), 1);
+        assert_eq!(count::<crater_visuals::PlaneWreckVisual>(&mut world), 1);
         schedule.run(&mut world);
         assert_eq!(count::<WalkingMedicVisual>(&mut world), 2, "no duplicates");
         // The wreck smokes while the site does.
@@ -44287,14 +44224,14 @@ mod m42b_m43b_vfx_tests {
         }
         schedule.run(&mut world);
         assert_eq!(count::<WalkingMedicVisual>(&mut world), 0);
-        assert_eq!(count::<PlaneCrashVisual>(&mut world), 1);
+        assert_eq!(count::<crater_visuals::PlaneWreckVisual>(&mut world), 1);
         world.resource_mut::<SimResource>().world.plane_crashes.clear();
         schedule.run(&mut world);
-        assert_eq!(count::<PlaneCrashVisual>(&mut world), 0);
+        assert_eq!(count::<crater_visuals::PlaneWreckVisual>(&mut world), 0);
 
-        assert_eq!(crash_smoke_interval(0.0), None);
-        let thick = crash_smoke_interval(poz2_sim::commanders::anti_aircraft::PLANE_CRASH_SMOKE_SECS).unwrap();
-        let thin = crash_smoke_interval(2.0).unwrap();
+        assert_eq!(crater_visuals::crash_smoke_interval(0.0), None);
+        let thick = crater_visuals::crash_smoke_interval(poz2_sim::commanders::anti_aircraft::PLANE_CRASH_SMOKE_SECS).unwrap();
+        let thin = crater_visuals::crash_smoke_interval(2.0).unwrap();
         assert!(thick < thin, "thick at first, thinning out");
         let (lift, _, squat) = medic_body_pose(MedicRunnerState::Healing, 0.0);
         assert!(lift < 0.0 && squat < 1.0, "kneels to heal");
@@ -46306,7 +46243,7 @@ mod m55_lane_b2_render_tests {
         };
         let mut terrain_mesh = terrain::build_terrain_mesh(&map, true);
         let base = terrain::terrain_base_heights(&terrain_mesh).unwrap();
-        let crater = terrain::CraterDig { x: 0.0, z: 0.0, radius: 3.0, depth: 0.6, scorch: 1.0 };
+        let crater = terrain::CraterDig { x: 0.0, z: 0.0, radius: 3.0, depth: 0.6, scorch: 1.0, heavy: false };
         assert!(terrain::dig_terrain_craters_over(&mut terrain_mesh, &[crater], Some(&base)) > 0);
         let t = meshes.add(terrain_mesh).id();
         let road_mesh = |z: f32| {
@@ -46326,6 +46263,7 @@ mod m55_lane_b2_render_tests {
                 (e_far, far, terrain::TerrainOverlayKind::Decal),
             ],
             &[crater],
+            false,
         );
         assert_eq!(changed, vec![e_near], "only the road over the crater is re-seated");
         // The road now dips into the bowl instead of bridging it.
@@ -46336,9 +46274,9 @@ mod m55_lane_b2_render_tests {
         let low = pos.iter().filter(|p| p[0].hypot(p[2]) < 1.0).map(|p| p[1]).fold(f32::MAX, f32::min);
         assert!(low < 3.0, "the road sinks into the crater ({low})");
         // Nothing to do without a dig or overlays.
-        assert!(conform_overlays_after_dig(&mut meshes, t, &base, &[], &[crater]).is_empty());
+        assert!(conform_overlays_after_dig(&mut meshes, t, &base, &[], &[crater], false).is_empty());
         assert!(
-            conform_overlays_after_dig(&mut meshes, t, &base, &[(e_near, near, terrain::TerrainOverlayKind::RoadRibbon)], &[])
+            conform_overlays_after_dig(&mut meshes, t, &base, &[(e_near, near, terrain::TerrainOverlayKind::RoadRibbon)], &[], false)
                 .is_empty()
         );
     }

@@ -20,12 +20,14 @@ use crate::tactical_map_orders::{
 };
 use crate::{FogPov, SimResource, set_neq};
 
-/// Bezel minimap texture. It is shown at 184 logical pixels, so 256 texels stay sharp.
-const MINIMAP_TEX_SIZE: usize = 256;
+/// The bezel minimap is laid out in these units, whatever the size of its texture
+/// ([`GraphicsProfile::minimap_px`](crate::graphics_presets::GraphicsProfile)): 256, 512 or 1024
+/// texels. It is shown at 184 pixels on a small monitor and at over 700 on a 4K one.
+const MINIMAP_UNITS: usize = 256;
 /// `[TAB]` and second-monitor tactical map texture. Shown at 564 px in the overlay and
 /// up to ~800 px on a second monitor, so borders, hatching and icons are drawn at 1024.
 const TACTICAL_TEX_SIZE: usize = 1024;
-/// Inscribed bezel circle. Corners of the steel minimap are punched out; the TAB map keeps the full square.
+/// Inscribed bezel circle, in units. Corners of the steel minimap are punched out; the TAB map keeps the full square.
 const MINIMAP_CIRCLE_R: f32 = 123.0;
 const MINIMAP_CIRCLE_FEATHER: f32 = 2.0;
 /// Room kept between a start / flag position and the bezel circle so its whole icon shows.
@@ -100,6 +102,8 @@ pub struct MinimapState {
     /// Retail minimap TGA (or a heightfield plate), kept to rebuild the canvases when the
     /// sim's playable size differs from the map the state was built for.
     source: PlateSource,
+    /// `source` is drawn from the heightfield, as finely as the bezel shows it.
+    from_heights: bool,
     redraw_timer: f32,
     combat_flashes: Vec<CombatFlash>,
     /// Pulsing red "squad under attack" pings over friendly squads taking fire.
@@ -132,12 +136,20 @@ struct MapCanvas {
     layout: MapLayout,
     base: Vec<u8>,
     territory: TerritoryLayer,
-    /// Terrain plate with the territory wash, halos and solid borders, keyed by the
-    /// sector styles it was painted for. Rebuilt only when ownership or supply changes.
-    plate_key: Vec<u8>,
-    plate: Vec<u8>,
+    /// Terrain plate with the territory wash, halos and solid borders, for the dark and the
+    /// bright half of the capture blink. Painted anew only when ownership or supply changes:
+    /// somebody captures something most of a match, and a big plate takes longer to paint
+    /// than all the rest of a frame.
+    plates: [Plate; 2],
     last_frame: Vec<u8>,
     circular: bool,
+}
+
+/// A painted plate and the sector styles it was painted for.
+#[derive(Default)]
+struct Plate {
+    key: Vec<u8>,
+    rgba: Vec<u8>,
 }
 
 /// Pixels of the plate source. The retail `_mm_high.tga` covers the playable rect
@@ -158,6 +170,8 @@ struct PlateSource {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct MapLayout {
     size: usize,
+    /// The tactical map rather than the bezel's.
+    tactical: bool,
     x0: f32,
     y0: f32,
     /// Texels per metre.
@@ -177,6 +191,7 @@ impl MapLayout {
         let c = size as f32 * 0.5;
         Self {
             size,
+            tactical: false,
             x0: c - pw * scale * 0.5,
             y0: c - ph * scale * 0.5,
             scale,
@@ -187,16 +202,16 @@ impl MapLayout {
 
     /// Full rect, aspect-correct, letterboxed into the 1024² tactical texture.
     fn tactical(pw: f32, ph: f32) -> Self {
-        Self::fit(TACTICAL_TEX_SIZE, pw, ph)
+        Self { tactical: true, ..Self::fit(TACTICAL_TEX_SIZE, pw, ph) }
     }
 
-    /// Aspect-correct fit into the bezel texture, shrunk just enough that every start
+    /// Aspect-correct fit into the bezel texture of `size` texels, shrunk just enough that every start
     /// position and capture point (`markers`, world x/z) sits inside the bezel circle
     /// with room for its icon. Terrain in the far corners may fall under the steel ring;
     /// bases and flags never do.
-    fn minimap(pw: f32, ph: f32, markers: &[(f32, f32)]) -> Self {
-        let fit = Self::fit(MINIMAP_TEX_SIZE, pw, ph);
-        let safe = MINIMAP_CIRCLE_R - MINIMAP_ICON_MARGIN;
+    fn minimap(size: usize, pw: f32, ph: f32, markers: &[(f32, f32)]) -> Self {
+        let fit = Self::fit(size, pw, ph);
+        let safe = (MINIMAP_CIRCLE_R - MINIMAP_ICON_MARGIN) * size as f32 / MINIMAP_UNITS as f32;
         let reach = markers
             .iter()
             .filter(|(x, z)| x.abs() <= fit.pw * 0.5 + 1.0 && z.abs() <= fit.ph * 0.5 + 1.0)
@@ -206,7 +221,7 @@ impl MapLayout {
         if reach <= safe {
             return fit;
         }
-        Self::centered(MINIMAP_TEX_SIZE, fit.pw, fit.ph, fit.scale * safe / reach)
+        Self::centered(size, fit.pw, fit.ph, fit.scale * safe / reach)
     }
 
     /// Continuous texture pixel of a world point.
@@ -239,10 +254,11 @@ impl MapLayout {
         )
     }
 
-    /// Icon, line and ring size multiplier. 1 on the bezel; 2.5 on the 1024 tactical map,
-    /// whose icons then read a little larger on screen than the bezel's.
+    /// Icon, line and ring size multiplier. On the bezel they are as large on screen whatever
+    /// its texture; 2.5 on the 1024 tactical map, whose icons then read a little larger.
     fn icon_scale(&self) -> f32 {
-        (self.size as f32 / MINIMAP_TEX_SIZE as f32 * 0.625).max(1.0)
+        let units = self.size as f32 / MINIMAP_UNITS as f32;
+        if self.tactical { units * 0.625 } else { units }.max(1.0)
     }
 }
 
@@ -412,23 +428,44 @@ fn map_markers(map: &ScenarioMap) -> Vec<(f32, f32)> {
     map.info.points.iter().map(|p| (p.x, p.y)).collect()
 }
 
-/// Heightfield plate for maps without a retail minimap TGA.
-fn heightfield_plate(map: &ScenarioMap, pw: f32, ph: f32) -> PlateSource {
-    let n = MINIMAP_TEX_SIZE;
+/// Draw every row of an `n`-texel wide RGBA picture, `draw(y, row)`. The big ones are shared
+/// out among the cores, so that a map loads as fast with a sharp minimap as with a coarse one.
+fn each_row(rgba: &mut [u8], n: usize, draw: impl Fn(usize, &mut [u8]) + Sync) {
+    let bands = if n < 512 { 1 } else { std::thread::available_parallelism().map_or(1, |c| c.get().min(8)) };
+    let rows = n.div_ceil(bands).max(1);
+    let paint = |first: usize, band: &mut [u8]| {
+        for (i, row) in band.chunks_exact_mut(n * 4).enumerate() {
+            draw(first + i, row);
+        }
+    };
+    if bands == 1 {
+        return paint(0, rgba);
+    }
+    // In tests each thread has a palette of its own.
+    #[cfg(test)]
+    let palette = crate::accessibility::palette();
+    #[cfg(test)]
+    let paint = |first: usize, band: &mut [u8]| crate::accessibility::with_palette(palette, || paint(first, band));
+    std::thread::scope(|threads| {
+        for (i, band) in rgba.chunks_mut(rows * n * 4).enumerate() {
+            let paint = &paint;
+            threads.spawn(move || paint(i * rows, band));
+        }
+    });
+}
+
+/// Heightfield plate of `n` × `n` texels for maps without a retail minimap TGA.
+fn heightfield_plate(map: &ScenarioMap, pw: f32, ph: f32, n: usize) -> PlateSource {
     let mut rgba = vec![0u8; n * n * 4];
-    for py in 0..n {
-        for px in 0..n {
+    each_row(&mut rgba, n, |py, row| {
+        for (px, rgba) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let wx = -pw * 0.5 + (px as f32 + 0.5) / n as f32 * pw;
             let wz = -ph * 0.5 + (py as f32 + 0.5) / n as f32 * ph;
             let h = map.heightfield.sample_world(wx, wz);
             let v = ((h + 12.0) * 5.2).clamp(48.0, 215.0) as u8;
-            let i = (py * n + px) * 4;
-            rgba[i] = (v as f32 * 0.88) as u8;
-            rgba[i + 1] = v;
-            rgba[i + 2] = (v as f32 * 0.80) as u8;
-            rgba[i + 3] = 255;
+            rgba.copy_from_slice(&[(v as f32 * 0.88) as u8, v, (v as f32 * 0.80) as u8, 255]);
         }
-    }
+    });
     PlateSource {
         width: n,
         height: n,
@@ -436,23 +473,12 @@ fn heightfield_plate(map: &ScenarioMap, pw: f32, ph: f32) -> PlateSource {
     }
 }
 
-fn plate_source(map: &ScenarioMap, minimap_rgba: Option<&RgbaImage>) -> PlateSource {
-    let pw = map.info.playable_width.max(32.0);
-    let ph = map.info.playable_height.max(32.0);
-    match minimap_rgba {
-        Some(img)
-            if img.width > 0
-                && img.height > 0
-                && img.rgba.len() >= img.width as usize * img.height as usize * 4 =>
-        {
-            PlateSource {
-                width: img.width as usize,
-                height: img.height as usize,
-                rgba: img.rgba.clone(),
-            }
-        }
-        _ => heightfield_plate(map, pw, ph),
-    }
+/// The retail plate, if there is one to use.
+fn retail_plate(minimap_rgba: Option<&RgbaImage>) -> Option<PlateSource> {
+    let img = minimap_rgba?;
+    let (width, height) = (img.width as usize, img.height as usize);
+    (width > 0 && height > 0 && img.rgba.len() >= width * height * 4)
+        .then(|| PlateSource { width, height, rgba: img.rgba.clone() })
 }
 
 /// Bilinear sample of the plate at continuous source texel `(fx, fy)` (texel centres at +0.5).
@@ -482,13 +508,12 @@ fn sample_bilinear(src: &PlateSource, fx: f32, fy: f32) -> [f32; 3] {
 fn build_base(layout: &MapLayout, src: &PlateSource) -> Vec<u8> {
     let n = layout.size;
     let mut buf = vec![0u8; n * n * 4];
-    for py in 0..n {
-        for px in 0..n {
-            let i = (py * n + px) * 4;
+    each_row(&mut buf, n, |py, row| {
+        for (px, texel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let (wx, wz) = layout.px_to_world(px as f32 + 0.5, py as f32 + 0.5);
+            texel[3] = 255;
             if !layout.in_playable(wx, wz) {
-                buf[i..i + 3].copy_from_slice(&LETTERBOX_RGB);
-                buf[i + 3] = 255;
+                texel[..3].copy_from_slice(&LETTERBOX_RGB);
                 continue;
             }
             let u = (wx + layout.pw * 0.5) / layout.pw;
@@ -496,11 +521,10 @@ fn build_base(layout: &MapLayout, src: &PlateSource) -> Vec<u8> {
             let rgb = sample_bilinear(src, u * src.width as f32, v * src.height as f32);
             // Keep the official tactical map crisp and well-lit so roads, buildings and rivers read.
             for c in 0..3 {
-                buf[i + c] = (rgb[c] * 0.98).round().clamp(0.0, 255.0) as u8;
+                texel[c] = (rgb[c] * 0.98).round().clamp(0.0, 255.0) as u8;
             }
-            buf[i + 3] = 255;
         }
-    }
+    });
     buf
 }
 
@@ -510,24 +534,31 @@ impl MapCanvas {
         src: &PlateSource,
         grid: Option<&TerritoryGrid>,
         circular: bool,
-        images: &mut Assets<Image>,
     ) -> Self {
-        let base = build_base(&layout, src);
-        let mut first = base.clone();
-        if circular {
-            apply_circular_mask(&mut first, layout.size);
-        }
-        let handle = images.add(map_image(first, layout.size));
         Self {
-            handle,
+            handle: Handle::default(),
             layout,
-            base,
+            base: build_base(&layout, src),
             territory: build_territory_layer(grid, &layout),
-            plate_key: Vec::new(),
-            plate: Vec::new(),
+            plates: Default::default(),
             last_frame: Vec::new(),
             circular,
         }
+    }
+
+    /// The picture before anything is drawn on the terrain.
+    fn blank_image(&self) -> Image {
+        map_image(self.finished(self.base.clone()), self.layout.size)
+    }
+
+    /// A drawn frame as it goes to the graphics card. The bezel's loses its corners and gets
+    /// smaller copies of itself: a small monitor shows it at a quarter of its size.
+    fn finished(&self, mut frame: Vec<u8>) -> Vec<u8> {
+        if self.circular {
+            apply_circular_mask(&mut frame, self.layout.size);
+            append_mips(&mut frame, self.layout.size);
+        }
+        frame
     }
 
     /// Same canvas for a new layout, drawing into the existing texture.
@@ -535,8 +566,7 @@ impl MapCanvas {
         self.layout = layout;
         self.base = build_base(&layout, src);
         self.territory = build_territory_layer(grid, &layout);
-        self.plate_key.clear();
-        self.plate.clear();
+        self.plates = Default::default();
         self.last_frame.clear();
     }
 
@@ -550,20 +580,21 @@ impl MapCanvas {
             .any(|&s| styles[s as usize].capturing());
         let blink = scene.blink_on && any_capturing;
         let key = plate_key(styles, &self.territory.present, scene.friendly_team, blink);
-        if self.plate.is_empty() || self.plate_key != key {
-            self.plate.clone_from(&self.base);
+        let plate = &mut self.plates[usize::from(blink)];
+        if plate.rgba.is_empty() || plate.key != key {
+            plate.rgba.clone_from(&self.base);
             paint_territory_plate(
-                &mut self.plate,
+                &mut plate.rgba,
                 n,
                 &self.territory,
                 styles,
                 scene.friendly_team,
                 blink,
             );
-            self.plate_key = key;
+            plate.key = key;
         }
-        let mut buf = self.plate.clone();
-        let phase = scene.dash_phase * n / MINIMAP_TEX_SIZE;
+        let mut buf = plate.rgba.clone();
+        let phase = scene.dash_phase * n / MINIMAP_UNITS;
         paint_cutoff_dashes(
             &mut buf,
             n,
@@ -587,40 +618,41 @@ impl MapCanvas {
             return;
         }
         self.last_frame.clone_from(&frame);
-        let mut frame = frame;
-        if self.circular {
-            apply_circular_mask(&mut frame, self.layout.size);
-        }
         if let Some(img) = images.get_mut(&self.handle) {
-            img.data = frame;
+            img.data = self.finished(frame);
         }
     }
 }
 
+/// The maps of `map`, the bezel's `bezel_px` texels wide.
 pub fn init_minimap_state(
     map: &ScenarioMap,
     minimap_rgba: Option<&RgbaImage>,
+    bezel_px: usize,
     images: &mut Assets<Image>,
 ) -> MinimapState {
     let pw = map.info.playable_width.max(32.0);
     let ph = map.info.playable_height.max(32.0);
-    let source = plate_source(map, minimap_rgba);
+    let retail = retail_plate(minimap_rgba);
+    let from_heights = retail.is_none();
+    let source = retail.unwrap_or_else(|| heightfield_plate(map, pw, ph, bezel_px));
     let markers = map_markers(map);
     let grid = map.territory.as_ref();
-    let minimap = MapCanvas::new(
-        MapLayout::minimap(pw, ph, &markers),
-        &source,
-        grid,
-        true,
-        images,
-    );
-    let tactical = MapCanvas::new(MapLayout::tactical(pw, ph), &source, grid, false, images);
+    let (mut minimap, mut tactical) = std::thread::scope(|threads| {
+        let tactical = threads.spawn(|| MapCanvas::new(MapLayout::tactical(pw, ph), &source, grid, false));
+        let minimap = MapCanvas::new(MapLayout::minimap(bezel_px, pw, ph, &markers), &source, grid, true);
+        (minimap, tactical.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+    });
+    for canvas in [&mut minimap, &mut tactical] {
+        canvas.handle = images.add(canvas.blank_image());
+    }
     MinimapState {
         image_handle: minimap.handle.clone(),
         tactical_handle: tactical.handle.clone(),
         minimap,
         tactical,
         source,
+        from_heights,
         redraw_timer: 0.0,
         combat_flashes: Vec::new(),
         squad_alerts: Vec::new(),
@@ -638,7 +670,7 @@ impl MinimapState {
         minimap_rgba: Option<&RgbaImage>,
         images: &mut Assets<Image>,
     ) {
-        let mut fresh = init_minimap_state(map, minimap_rgba, images);
+        let mut fresh = init_minimap_state(map, minimap_rgba, self.minimap.layout.size, images);
         // Keep the texture handles the UI already shows; copy the fresh first frames in.
         for (from, to) in [
             (&fresh.image_handle, &self.image_handle),
@@ -661,24 +693,67 @@ impl MinimapState {
     /// (a map switch the reload has not reached yet): lay both canvases out again.
     fn relayout(&mut self, pw: f32, ph: f32, markers: &[(f32, f32)], grid: Option<&TerritoryGrid>) {
         self.minimap
-            .rebuild(MapLayout::minimap(pw, ph, markers), &self.source, grid);
+            .rebuild(MapLayout::minimap(self.minimap.layout.size, pw, ph, markers), &self.source, grid);
         self.tactical
             .rebuild(MapLayout::tactical(pw, ph), &self.source, grid);
     }
+
+    /// Options → Graphics Quality changed: the bezel's texture is `px` texels wide from now on.
+    fn resize_bezel(&mut self, px: usize, map: &ScenarioMap, images: &mut Assets<Image>) {
+        let MapLayout { pw, ph, .. } = self.minimap.layout;
+        if self.from_heights {
+            self.source = heightfield_plate(map, pw, ph, px);
+        }
+        let layout = MapLayout::minimap(px, pw, ph, &map_markers(map));
+        self.minimap.rebuild(layout, &self.source, map.territory.as_ref());
+        if let Some(image) = images.get_mut(&self.image_handle) {
+            *image = self.minimap.blank_image();
+        }
+    }
 }
 
+/// The texture of a `size` × `size` map: `bytes` is the picture and any smaller copies
+/// ([`append_mips`]).
 fn map_image(bytes: Vec<u8>, size: usize) -> Image {
-    Image::new(
-        Extent3d {
-            width: size as u32,
-            height: size as u32,
-            depth_or_array_layers: 1,
-        },
+    let side = size as u32;
+    let mut image = Image::new_fill(
+        Extent3d { width: side, height: side, depth_or_array_layers: 1 },
         TextureDimension::D2,
-        bytes,
+        &[0; 4],
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
-    )
+    );
+    let (mut levels, mut level, mut held) = (1, size, size * size * 4);
+    while held < bytes.len() {
+        level /= 2;
+        held += level * level * 4;
+        levels += 1;
+    }
+    image.texture_descriptor.mip_level_count = levels;
+    image.data = bytes;
+    image
+}
+
+/// Put copies of half the size, a quarter and so on behind the picture, down to
+/// [`MINIMAP_UNITS`].
+fn append_mips(rgba: &mut Vec<u8>, size: usize) {
+    let (mut from, mut n) = (0, size);
+    while n > MINIMAP_UNITS {
+        let half = n / 2;
+        let to = rgba.len();
+        rgba.resize(to + half * half * 4, 0);
+        let (big, small) = rgba.split_at_mut(to);
+        for (rows, out) in big[from..].chunks_exact(n * 8).zip(small.chunks_exact_mut(half * 4)) {
+            let (upper, lower) = rows.split_at(n * 4);
+            for ((up, low), out) in upper.as_chunks::<8>().0.iter().zip(lower.as_chunks::<8>().0).zip(out.as_chunks_mut::<4>().0) {
+                for c in 0..4 {
+                    let sum = u16::from(up[c]) + u16::from(up[c + 4]) + u16::from(low[c]) + u16::from(low[c + 4]);
+                    out[c] = ((sum + 2) / 4) as u8;
+                }
+            }
+        }
+        (from, n) = (to, half);
+    }
 }
 
 pub fn spawn_minimap_and_tacmap(
@@ -969,6 +1044,7 @@ pub fn update_minimap_texture(
     fog: Option<Res<crate::fog::FogShroudState>>,
     cam_q: Query<(&RtsCamera, Option<&Camera>)>,
     sec_win_q: Query<(), With<SecondMonitorTacMapWindow>>,
+    options: Option<Res<crate::lobby::GameOptions>>,
     mut mm: ResMut<MinimapState>,
     mut images: ResMut<Assets<Image>>,
 ) {
@@ -1019,6 +1095,10 @@ pub fn update_minimap_texture(
     if (mm.tactical.layout.pw - pw).abs() > 0.5 || (mm.tactical.layout.ph - ph).abs() > 0.5 {
         let markers: Vec<(f32, f32)> = sim.world.points.iter().map(|p| (p.x, p.z)).collect();
         mm.relayout(pw, ph, &markers, sim.world.territory_grid());
+    }
+    let bezel_px = crate::graphics_presets::profile_of(options.as_deref()).minimap_px;
+    if mm.minimap.layout.size != bezel_px {
+        mm.resize_bezel(bezel_px, sim.world.map(), &mut images);
     }
 
     let obs_pid = |team: u8| -> u8 {
@@ -1268,7 +1348,7 @@ fn draw_scene(c: &mut Canvas, layout: &MapLayout, scene: &Scene) {
 
     // 5. Fog-filtered squads. Infantry dots, armor diamonds, selection rings; on the
     // tactical map full badges over the selection's orders.
-    let badges = layout.size == TACTICAL_TEX_SIZE;
+    let badges = layout.tactical;
     if badges {
         draw_order_legs(c, layout, scene);
     }
@@ -2074,24 +2154,28 @@ fn draw_combat_flash(c: &mut Canvas, cx: i32, cy: i32, age: f32, explosion: bool
     }
 }
 
+/// Cut the bezel's circle out of an opaque frame.
 fn apply_circular_mask(buf: &mut [u8], size: usize) {
-    let scale = size as f32 / MINIMAP_TEX_SIZE as f32;
+    let scale = size as f32 / MINIMAP_UNITS as f32;
     let center = size as f32 * 0.5;
     let radius = MINIMAP_CIRCLE_R * scale;
     let feather = MINIMAP_CIRCLE_FEATHER * scale;
-    for py in 0..size {
-        for px in 0..size {
+    for (py, row) in buf.chunks_exact_mut(size * 4).enumerate() {
+        let dy = py as f32 + 0.5 - center;
+        // Half of what a circle covers of this row. Most texels are clearly out or in.
+        let half = |r: f32| (r * r - dy * dy).max(0.0).sqrt();
+        let out = (center - half(radius) - 0.5).max(0.0) as usize;
+        let inside = ((center - half(radius - feather) + 0.5).ceil() as usize).min(size / 2);
+        row[..out * 4].fill(0);
+        row[(size - out) * 4..].fill(0);
+        for px in (out..inside).chain(size - inside..size - out) {
             let dx = px as f32 + 0.5 - center;
-            let dy = py as f32 + 0.5 - center;
             let dist = (dx * dx + dy * dy).sqrt();
-            let dst = (py * size + px) * 4;
+            let texel = &mut row[px * 4..px * 4 + 4];
             if dist >= radius {
-                buf[dst..dst + 4].copy_from_slice(&[0, 0, 0, 0]);
+                texel.fill(0);
             } else if dist > radius - feather {
-                let coverage = ((radius - dist) / feather).clamp(0.0, 1.0);
-                buf[dst + 3] = (coverage * 255.0) as u8;
-            } else {
-                buf[dst + 3] = 255;
+                texel[3] = (((radius - dist) / feather).clamp(0.0, 1.0) * 255.0) as u8;
             }
         }
     }
@@ -2705,9 +2789,10 @@ struct BorderTexel {
     halo: f32,
 }
 
-/// Half-width of the border line in texels: 1 on the bezel, 2 on the 1024 map.
-fn border_band(size: usize) -> i32 {
-    (size / 512).max(1) as i32
+/// Half-width of the border line in texels: 2 on the tactical map, and on the bezel about the
+/// same width on screen whatever its texture.
+fn border_band(layout: &MapLayout) -> f32 {
+    if layout.tactical { 2.0 } else { (layout.size as f32 / MINIMAP_UNITS as f32 * 0.7).max(1.0) }
 }
 
 /// Smooth the 2 m `TRTY` grid onto this canvas ([`crate::fog::smooth_sectors`]) and
@@ -2717,7 +2802,7 @@ fn build_territory_layer(grid: Option<&TerritoryGrid>, layout: &MapLayout) -> Te
         return TerritoryLayer::default();
     };
     let n = layout.size;
-    let band = border_band(n) as f32;
+    let band = border_band(layout);
     // Line, halo and the anti-aliasing ramp must all sit inside the kernel's reach.
     let box_m = crate::fog::sector_box_for(band + 2.0, layout.scale);
     let smooth = crate::fog::smooth_sectors(grid, layout.pw, layout.ph, n, n, box_m, |px, py| {
@@ -2934,13 +3019,13 @@ fn paint_territory_plate(
         return;
     }
     let stripe = (size / 128).max(2) as f32;
-    for (i, (&near, &far)) in layer.sectors.iter().zip(layer.far.iter()).enumerate() {
+    each_row(&mut buf[..size * size * 4], size, |y, row| for (x, texel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let i = y * size + x;
+        let (near, far) = (layer.sectors[i], layer.far[i]);
         if near == 0 && far == 0 {
             continue;
         }
-        let px = i * 4;
-        let base = [buf[px] as f32, buf[px + 1] as f32, buf[px + 2] as f32];
-        let (x, y) = (i % size, i / size);
+        let base = [f32::from(texel[0]), f32::from(texel[1]), f32::from(texel[2])];
         let hatch = crate::fog::stripe_cover((x + y) as f32 + 1.0, stripe * 3.0, stripe);
         // Ground outside every sector (id 0) is never washed.
         let fill = |s: u8| {
@@ -2955,9 +3040,9 @@ fn paint_territory_plate(
             rgb = mix_rgb(fill(far), rgb, crate::fog::near_share(layer.edge_px[i]));
         }
         for c in 0..3 {
-            buf[px + c] = rgb[c].round().clamp(0.0, 255.0) as u8;
+            texel[c] = rgb[c].round().clamp(0.0, 255.0) as u8;
         }
-    }
+    });
     for e in &layer.edges {
         let px = e.i as usize * 4;
         blend_at(buf, px, BORDER_HALO_RGB, BORDER_HALO_ALPHA * e.halo);
@@ -4025,7 +4110,7 @@ mod tests {
         let physical_size = logical_size * combined;
         let physical_center = logical_top_left * combined + physical_size * 0.5;
 
-        let layout = MapLayout::minimap(480.0, 320.0, &[]);
+        let layout = MapLayout::minimap(1024, 480.0, 320.0, &[]);
         let wx = 96.0;
         let wz = -40.0;
         let (px, py) = layout.world_to_px(wx, wz);
@@ -4109,7 +4194,8 @@ mod tests {
             (544.0, 608.0),
         ];
         for (pw, ph) in cases {
-            for layout in [MapLayout::tactical(pw, ph), MapLayout::minimap(pw, ph, &[])] {
+            let bezel = |px| MapLayout::minimap(px, pw, ph, &[]);
+            for layout in [MapLayout::tactical(pw, ph), bezel(256), bezel(512), bezel(1024)] {
                 assert_roundtrip(&layout, 0.0, 0.0);
                 assert_roundtrip(&layout, -pw * 0.5, -ph * 0.5);
                 assert_roundtrip(&layout, pw * 0.5, -ph * 0.5);
@@ -4188,19 +4274,19 @@ mod tests {
             (210.0, -250.0),
             (0.0, 0.0),
         ];
-        let layout = MapLayout::minimap(pw, ph, &markers);
-        let c = MINIMAP_TEX_SIZE as f32 * 0.5;
-        for (x, z) in markers {
+        for (size, (x, z)) in [256, 512, 1024].into_iter().flat_map(|size| markers.map(|at| (size, at))) {
+            let layout = MapLayout::minimap(size, pw, ph, &markers);
             let (px, py) = layout.world_to_px(x, z);
-            let r = (px - c).hypot(py - c);
+            let c = size as f32 * 0.5;
+            let r = (px - c).hypot(py - c) * MINIMAP_UNITS as f32 / size as f32;
             assert!(
                 r <= MINIMAP_CIRCLE_R - MINIMAP_ICON_MARGIN + 1.0e-3,
-                "({x}, {z}) drawn {r} texels out"
+                "({x}, {z}) drawn {r} units out"
             );
         }
         // A small central map is not shrunk.
-        let small = MapLayout::minimap(256.0, 256.0, &[(-60.0, -60.0), (60.0, 60.0)]);
-        assert_eq!(small, MapLayout::fit(MINIMAP_TEX_SIZE, 256.0, 256.0));
+        let small = MapLayout::minimap(512, 256.0, 256.0, &[(-60.0, -60.0), (60.0, 60.0)]);
+        assert_eq!(small, MapLayout::fit(512, 256.0, 256.0));
     }
 
     #[test]
@@ -4281,7 +4367,7 @@ mod tests {
             sectors: vec![1, 2],
         };
         for layout in [
-            MapLayout::minimap(200.0, 100.0, &[]),
+            MapLayout::minimap(256, 200.0, 100.0, &[]),
             MapLayout::tactical(200.0, 100.0),
         ] {
             let n = layout.size;
@@ -4341,7 +4427,7 @@ mod tests {
         // The front line is two-tone: solid blue on our side, solid red on theirs. Texels
         // within `band - 0.5` of the contour are solid; past that the line fades out
         // over one texel, and the texel straddling the contour mixes the two.
-        let band = border_band(n) as f32;
+        let band = border_band(&layout);
         assert!(band >= 2.0, "the 1024 map draws a thick band");
         let (mut blue, mut red, mut rim) = (0, 0, 0);
         for x in x2 - 6..x2 + 6 {
@@ -4561,7 +4647,7 @@ mod tests {
 
         // Dashes: along the vertical boundary, on and off in turn; amber at pulse 0,
         // red at pulse 1. The supplied neighbour keeps its solid blue.
-        let band = border_band(n) as f32;
+        let band = border_band(&layout);
         let solid_cut = (x2..x2 + 4)
             .find(|&x| (0.5..=band - 0.5).contains(&texels_from(&layout, -50.0, x)))
             .unwrap();
@@ -4609,11 +4695,143 @@ mod tests {
 
     #[test]
     fn bezel_mask_scales_with_the_texture() {
-        let mut buf = vec![255u8; MINIMAP_TEX_SIZE * MINIMAP_TEX_SIZE * 4];
-        apply_circular_mask(&mut buf, MINIMAP_TEX_SIZE);
-        assert_eq!(buf[3], 0, "corner punched out");
-        let c = (128 * MINIMAP_TEX_SIZE + 128) * 4;
-        assert_eq!(buf[c + 3], 255);
+        for n in [256usize, 512, 1024] {
+            let mut buf = vec![255u8; n * n * 4];
+            apply_circular_mask(&mut buf, n);
+            let (c, scale) = (n as f32 * 0.5, n as f32 / 256.0);
+            for (i, texel) in buf.as_chunks::<4>().0.iter().enumerate() {
+                let dist = ((i % n) as f32 + 0.5 - c).hypot((i / n) as f32 + 0.5 - c);
+                let shown = ((MINIMAP_CIRCLE_R * scale - dist) / (MINIMAP_CIRCLE_FEATHER * scale)).clamp(0.0, 1.0) * 255.0;
+                assert!((f32::from(texel[3]) - shown).abs() <= 1.0, "{n}: texel {i} shows {} for {shown}", texel[3]);
+                assert!(texel[0] == 255 || shown == 0.0, "{n}: texel {i} keeps its colour");
+            }
+            assert_eq!(&buf[..4], [0; 4], "corner punched out");
+        }
+    }
+
+    // ---- graphics quality ----------------------------------------------------------
+
+    /// A map with a retail plate of 4 × 4 patches in as many shades, starts in its corners.
+    fn plate_map() -> (ScenarioMap, RgbaImage) {
+        let mut map = crate::fog::tests::flat_map();
+        (map.info.playable_width, map.info.playable_height) = (320.0, 240.0);
+        let rgba = (0..64 * 64usize).flat_map(|i| [(i % 64 / 16 * 60) as u8, (i / 64 / 16 * 60) as u8, 90, 255]).collect();
+        (map, RgbaImage { width: 64, height: 64, rgba })
+    }
+
+    #[test]
+    fn the_bezel_is_as_sharp_as_the_graphics_quality_and_every_place_stays_where_it_was() {
+        use crate::graphics_presets::GraphicsQuality;
+        let (map, plate) = plate_map();
+        let mut images = Assets::<Image>::default();
+        let sizes = [(GraphicsQuality::Low, 256usize), (GraphicsQuality::Medium, 512), (GraphicsQuality::High, 1024)];
+        let mut states = Vec::new();
+        for (quality, px) in sizes {
+            let state = init_minimap_state(&map, Some(&plate), quality.profile().minimap_px, &mut images);
+            let image = images.get(&state.image_handle).unwrap();
+            assert_eq!((image.width() as usize, image.height() as usize), (px, px), "{quality:?}");
+            // With its smaller copies: 256 has none, 1024 two.
+            assert_eq!(image.texture_descriptor.mip_level_count as usize, (px / 256).ilog2() as usize + 1);
+            assert_eq!(image.data.len(), (0..3).map(|l| px >> l).filter(|n| *n >= 256).map(|n| n * n * 4).sum::<usize>());
+            assert_eq!(images.get(&state.tactical_handle).unwrap().width() as usize, TACTICAL_TEX_SIZE);
+            states.push(state);
+        }
+        for (x, z) in [(0.0, 0.0), (-160.0, -120.0), (160.0, 120.0), (-37.5, 81.25), (149.0, -3.0)] {
+            let coarse = &states[0].minimap.layout;
+            let (u, v) = { let at = coarse.world_to_px(x, z); (at.0 / 256.0, at.1 / 256.0) };
+            for state in &states {
+                let layout = &state.minimap.layout;
+                let (px, py) = layout.world_to_px(x, z);
+                let n = layout.size as f32;
+                assert!((px / n - u).abs() < 1e-5 && (py / n - v).abs() < 1e-5, "({x}, {z}) moved at {n}");
+                let (bx, bz) = layout.uv_to_world(u, v);
+                assert!((bx - x).abs() < 1e-3 && (bz - z).abs() < 1e-3, "a click there hits ({bx}, {bz}) at {n}");
+            }
+        }
+        // The terrain under a place is the same patch, and icons keep their size on screen.
+        for (x, z) in [(-140.0, -100.0), (20.0, 30.0), (130.0, -30.0)] {
+            let shade = |state: &MinimapState| {
+                let layout = &state.minimap.layout;
+                let (px, py) = layout.world_to_px(x, z);
+                rgb_at(&state.minimap.base, layout.size, px as usize, py as usize)
+            };
+            assert!(states.iter().all(|s| close(shade(s), shade(&states[0]))), "({x}, {z})");
+        }
+        for state in &states {
+            assert_eq!(state.minimap.layout.icon_scale(), state.minimap.layout.size as f32 / 256.0);
+        }
+    }
+
+    #[test]
+    fn a_new_graphics_quality_changes_the_minimap_in_the_middle_of_a_match() {
+        let (map, plate) = plate_map();
+        let mut images = Assets::<Image>::default();
+        for plate in [Some(&plate), None] {
+            let mut state = init_minimap_state(&map, plate, 256, &mut images);
+            let handle = state.image_handle.clone();
+            for px in [1024, 512, 256] {
+                state.resize_bezel(px, &map, &mut images);
+                let fresh = init_minimap_state(&map, plate, px, &mut images);
+                assert_eq!(state.minimap.layout, fresh.minimap.layout);
+                let shown = |s: &MinimapState| images.get(&s.image_handle).unwrap();
+                assert_eq!((shown(&state).width(), &shown(&state).data), (px as u32, &shown(&fresh).data));
+                assert_eq!(state.image_handle, handle, "the screen keeps its picture");
+            }
+            state.reload_for_map(&map, plate, &mut images);
+            assert_eq!((state.minimap.layout.size, state.image_handle == handle), (256, true));
+        }
+    }
+
+    #[test]
+    fn the_smaller_copies_are_the_same_picture() {
+        let n = 1024usize;
+        let mut rgba: Vec<u8> = (0..n * n).flat_map(|i| [(i % n / 4) as u8, (i / n / 4) as u8, 7, 255]).collect();
+        append_mips(&mut rgba, n);
+        let quarter = &rgba[(n * n + n * n / 4) * 4..];
+        assert_eq!(quarter.len(), 256 * 256 * 4);
+        for (x, y) in [(0, 0), (255, 255), (17, 201)] {
+            assert_eq!(rgb_at(quarter, 256, x, y), [x as u8, y as u8, 7]);
+        }
+    }
+
+    /// How long the maps take to make at a map load and to draw anew, on the largest retail
+    /// map's territory. Only an optimised build says anything:
+    /// `cargo test --release -p poz2-render the_minimap_costs -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a timing, for a release build"]
+    fn the_minimap_costs_little_at_every_quality() {
+        use std::time::Instant;
+        let (mut map, _) = plate_map();
+        (map.info.playable_width, map.info.playable_height) = (608.0, 544.0);
+        // Twenty sectors with ragged borders on the 2 m grid.
+        let (w, h) = (304usize, 272usize);
+        let sector = |x: usize, y: usize| 1 + ((x + y / 7 % 5) * 5 / (w + 5) + (y + x / 9 % 6) * 4 / (h + 6) * 5) as u8;
+        map.territory = Some(TerritoryGrid { width: w, height: h, sectors: (0..w * h).map(|i| sector(i % w, i / w)).collect() });
+        let plate = RgbaImage { width: 1024, height: 1024, rgba: (0..1024 * 1024 * 4u32).map(|i| (i * 31 % 251) as u8).collect() };
+        for px in [256, 512, 1024] {
+            for plate in [Some(&plate), None] {
+                let mut images = Assets::<Image>::default();
+                let start = Instant::now();
+                let mut state = init_minimap_state(&map, plate, px, &mut images);
+                let load = start.elapsed();
+                let canvas = &mut state.minimap;
+                let mut styles = [SectorStyle::default(); 256];
+                for (i, style) in styles.iter_mut().enumerate() {
+                    *style = owned((i % 2) as u8, i % 5 != 0);
+                }
+                let start = Instant::now();
+                let mut painted = canvas.base.clone();
+                paint_territory_plate(&mut painted, px, &canvas.territory, &styles, 0, false);
+                let paint = start.elapsed();
+                let start = Instant::now();
+                let mut frame = painted.clone();
+                paint_cutoff_dashes(&mut frame, px, &canvas.territory, &styles, 0, 0.5, 3);
+                canvas.upload(frame, &mut images);
+                let redraw = start.elapsed();
+                println!("{px} (retail plate: {}): load {load:.1?}, territory {paint:.1?}, redraw {redraw:.1?}", plate.is_some());
+                assert!(load.as_millis() < 100 && paint.as_millis() < 20 && redraw.as_millis() < 10, "{px}");
+            }
+        }
     }
 
     fn rgb_at(buf: &[u8], size: usize, x: usize, y: usize) -> [u8; 3] {

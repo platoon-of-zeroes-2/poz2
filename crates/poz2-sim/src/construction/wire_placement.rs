@@ -3,10 +3,13 @@
 //! * **AI wire.** Level 10+ AIs string barbed wire along the enemy side of their sandbags.
 //! * **Wire (BUG-452).** No vault lands in standing barbed wire; a squad already in wire
 //!   may vault or walk out.
+//! * **Wire stops everyone on foot (BUG-685).** Nobody of either side walks through finished
+//!   wire: they go round it, cut it, blow it up or have a vehicle flatten it.
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
-use crate::{FieldDefenseKind, SimWorld};
+use crate::pathing::{FOOT_WALL_PAD_M, FootWall};
+use crate::{FieldDefenseKind, NavGrid, SimWorld, Squad};
 
 // ------------------------------------------------------------------ AI wire
 
@@ -49,7 +52,126 @@ pub fn wire_denies_cover(wx: f32, wz: f32, yaw: f32, px: f32, pz: f32) -> bool {
     along.abs() <= WIRE_HALF_LEN_M + 0.5 && side.abs() <= WIRE_COVER_DENIAL_M
 }
 
+/// Finished wire waits this long at most (ticks) for the men of its own side who built it from
+/// beyond it to come back to their squad before it stops them.
+pub const WIRE_GATE_TICKS: u8 = 3 * crate::SIM_TICK_HZ as u8;
+/// How far (m) off a new wire's centre line a man counts as one who worked on it.
+const WIRE_CREW_REACH_M: f32 = 2.5;
+
+/// The id a built wire has among the wall pieces of the nav grid. Its top bit keeps it apart
+/// from the ids of the entities the map maker placed.
+fn wire_piece_id(defense_id: u32) -> u32 {
+    defense_id | 1 << 31
+}
+
+/// A man of `sq` stands beyond `wire`, or in it, seen from the middle of his squad.
+fn straddles(sq: &Squad, wire: &FootWall) -> bool {
+    let beside = |(along, _): (f32, f32)| along.abs() <= wire.half_len + FOOT_WALL_PAD_M;
+    let centre = wire.local(sq.x, sq.z);
+    let near = 1.0f32.copysign(centre.1);
+    let clear = wire.half_depth + FOOT_WALL_PAD_M;
+    let men = sq.slot_offsets.iter().take(sq.models as usize);
+    beside(centre)
+        && (clear..=2.0 * WIRE_CREW_REACH_M).contains(&centre.1.abs())
+        && men.map(|o| wire.local(sq.x + o.0, sq.z + o.1)).any(|man| {
+            beside(man) && (-WIRE_CREW_REACH_M..clear).contains(&(man.1 * near))
+        })
+}
+
+/// One of the legs `sq` still has to walk runs into one of `wires`.
+fn walks_into(sq: &Squad, wires: &[FootWall]) -> bool {
+    let mut from = (sq.x, sq.z);
+    sq.waypoints.iter().any(|&to| {
+        let hit = wires.iter().any(|w| w.segment_hits(from, to, FOOT_WALL_PAD_M));
+        from = to;
+        hit
+    })
+}
+
+/// A squad on foot whose route new `wires` fell across plans round them.
+fn replan_round(squads: &mut std::collections::BTreeMap<u32, Squad>, nav: &NavGrid, wires: &[FootWall]) {
+    for sq in squads.values_mut() {
+        if sq.role.is_vehicle() || sq.models == 0 || !walks_into(sq, wires) {
+            continue;
+        }
+        let Some(&goal) = sq.waypoints.last() else {
+            continue;
+        };
+        let path = nav.find_path_for(sq.x, sq.z, goal.0, goal.1, sq.nav_agent());
+        if !path.is_empty() {
+            sq.waypoints = path;
+            sq.target_pos = sq.waypoints.first().copied();
+        }
+    }
+}
+
 impl SimWorld {
+    /// BUG-685: the nav grid closes under all finished, standing barbed wire to everyone on
+    /// foot, and opens where wire was cut, crushed or blown up. Read off the field defenses
+    /// each time, since a wire is lost in many ways.
+    ///
+    /// Retail wire has work places on both faces, so at its last stroke a man or two may stand
+    /// beyond it. It stays open until they are back with their squad, or for
+    /// [`WIRE_GATE_TICKS`]: closed at once it left them behind it.
+    pub(crate) fn refresh_built_wire(&mut self) {
+        let mut wires = Vec::new();
+        for d in &self.field_defenses {
+            let stands = d.kind == FieldDefenseKind::BarbedWire
+                && !d.destroyed
+                && d.build_progress >= 0.999;
+            if !stands {
+                continue;
+            }
+            let shape = self.built_defense_box(d);
+            let wire = FootWall {
+                entity_id: wire_piece_id(d.id),
+                x: shape.x,
+                z: shape.z,
+                tangent_x: shape.ax,
+                tangent_z: shape.az,
+                half_len: shape.half_len,
+                half_depth: shape.half_width,
+                vaultable: false,
+                breakable: false,
+            };
+            wires.push((d.id, d.team, wire));
+        }
+        self.m70.wire_gates.retain(|id, _| wires.iter().any(|w| w.0 == *id));
+        let mut shut = Vec::with_capacity(wires.len());
+        for (id, team, wire) in wires {
+            let stood = self.nav.built_wire().contains(&wire);
+            let waited = self.m70.wire_gates.get(&id).copied().unwrap_or(0);
+            let crew_beyond = || {
+                self.squads.values().any(|s| {
+                    s.team == team
+                        && !s.role.is_vehicle()
+                        && s.models > 0
+                        && s.garrisoned_in.is_none()
+                        && s.boarded_in.is_none()
+                        && straddles(s, &wire)
+                })
+            };
+            if stood || waited >= WIRE_GATE_TICKS || !crew_beyond() {
+                shut.push(wire);
+                self.m70.wire_gates.remove(&id);
+            } else {
+                self.m70.wire_gates.insert(id, waited + 1);
+            }
+        }
+        if shut == self.nav.built_wire() {
+            return;
+        }
+        let new: Vec<FootWall> = shut
+            .iter()
+            .filter(|w| !self.nav.built_wire().contains(w))
+            .copied()
+            .collect();
+        self.nav.set_built_wire(shut);
+        if !new.is_empty() {
+            replan_round(&mut self.squads, &self.nav, &new);
+        }
+    }
+
     /// BUG-452: `(x, z)` stands in a finished, standing barbed-wire line.
     pub fn m79_in_barbed_wire(&self, x: f32, z: f32) -> bool {
         self.field_defenses.iter().any(|d| {

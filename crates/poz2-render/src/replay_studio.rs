@@ -10,6 +10,9 @@
 //! * hiding everything drawn over the battlefield (`Ctrl+H`, back with `Ctrl+H` or `Esc`),
 //! * a picture (`F12`) or a series of them (`Ctrl+F12`), written to `outputs/captures/`.
 //!
+//! *Fair-Play Audit* holds every order of the replay against what its player could see
+//! ([`crate::fair_play_audit`]); a badge beside the title says what came out.
+//!
 //! **Never for a player.** Everything here asks [`ViewerMode::sees_everything`] each frame and
 //! is switched off, with the camera and the HUD as they were, the moment the answer is no. For
 //! a player the keys keep the meaning they have everywhere else.
@@ -34,6 +37,7 @@ use poz2_sim::SimWorld;
 
 use crate::camera::RtsCamera;
 use crate::chat_ping::ChatState;
+use crate::fair_play_audit::FairPlayAudit;
 use crate::gui::{self, OptionsModalState, PauseMenuState, ReplayControlsBar};
 use crate::input::{PlayerControlState, claim_ui_pointer, handle_player_rts_input};
 use crate::keybinds::KeybindConfig;
@@ -276,6 +280,7 @@ pub struct ReplayStudio {
     recording: Option<Recording>,
     scan: Option<HighlightScan>,
     scan_revision: u64,
+    audit: FairPlayAudit,
     message: Option<(String, f32)>,
     /// The tick a held mouse button last asked for on the timeline.
     dragged_to: Option<u64>,
@@ -295,6 +300,7 @@ impl Default for ReplayStudio {
             recording: None,
             scan: None,
             scan_revision: 0,
+            audit: FairPlayAudit::Idle,
             message: None,
             dragged_to: None,
         }
@@ -319,9 +325,11 @@ impl ReplayStudio {
         self.look_at = None;
         self.message = None;
         self.dragged_to = None;
+        self.audit.cancel();
     }
 
     fn forget_recording(&mut self) {
+        self.audit.forget();
         if self.recording.take().is_some() || self.scan.is_some() || !self.highlights.is_empty() {
             self.scan = None;
             self.scan_revision = 0;
@@ -723,10 +731,11 @@ pub(crate) enum StudioButton {
     HideHud,
     Snapshot,
     Clip,
+    FairPlay,
 }
 
 impl StudioButton {
-    const ALL: [StudioButton; 7] = [
+    const ALL: [StudioButton; 8] = [
         StudioButton::Previous,
         StudioButton::Next,
         StudioButton::CameraFollows,
@@ -734,6 +743,7 @@ impl StudioButton {
         StudioButton::HideHud,
         StudioButton::Snapshot,
         StudioButton::Clip,
+        StudioButton::FairPlay,
     ];
 
     fn label(self) -> &'static str {
@@ -745,6 +755,7 @@ impl StudioButton {
             Self::HideHud => "HIDE HUD",
             Self::Snapshot => "SNAPSHOT",
             Self::Clip => "REC CLIP",
+            Self::FairPlay => "Fair-Play Audit",
         }
     }
 
@@ -757,12 +768,13 @@ impl StudioButton {
             Self::HideHud => "Hide everything but the battlefield  Ctrl+H",
             Self::Snapshot => "Save a picture to outputs/captures  F12",
             Self::Clip => "Save a series of pictures to outputs/captures  Ctrl+F12",
+            Self::FairPlay => "Check every order against what its player could see through the fog",
         }
     }
 
     /// Whether only a recording has it: a live match cannot be wound back.
     fn needs_timeline(self) -> bool {
-        matches!(self, Self::Previous | Self::Next | Self::CameraFollows)
+        matches!(self, Self::Previous | Self::Next | Self::CameraFollows | Self::FairPlay)
     }
 }
 
@@ -844,7 +856,7 @@ fn run_studio(
     buttons: Query<(&StudioButton, &Interaction), Changed<Interaction>>,
     pips: Query<(&Pip, &Interaction), Changed<Interaction>>,
     track: Query<(&Interaction, &RelativeCursorPosition), With<StudioTrack>>,
-    boxes: Query<&Interaction, Or<(With<StudioPanel>, With<StudioButton>, With<Pip>, With<StudioTrack>)>>,
+    boxes: Query<&Interaction, Or<(With<StudioPanel>, With<StudioButton>, With<Pip>, With<StudioTrack>, With<VerdictBadge>)>>,
 ) {
     let now = time.elapsed_secs_f64();
     let studio = &mut *studio;
@@ -886,6 +898,12 @@ fn run_studio(
             StudioButton::Clip => {
                 capture.start_clip(now);
                 studio.say("Recording a clip. Ctrl+F12 stops it.");
+            }
+            // `follow_recording` starts it, which has the match's first world.
+            StudioButton::FairPlay => {
+                if replay.is_some() {
+                    studio.audit.ask();
+                }
             }
         }
     }
@@ -989,8 +1007,9 @@ fn drive_camera(
     *transform = cam.compute_transform();
 }
 
-/// Search a replay for highlights as soon as it plays, and pick up what was found.
-fn follow_highlights(
+/// Search a replay for highlights as soon as it plays, audit it when asked to, and pick up what
+/// was found.
+fn follow_recording(
     replay: Option<Res<ReplayPlaybackState>>,
     snapshots: Option<Res<ReplaySnapshotCache>>,
     sim: Res<SimResource>,
@@ -1021,6 +1040,16 @@ fn follow_highlights(
             Err(err) => swarn!("No highlights: the search could not start ({err})"),
         }
     }
+    if studio.audit.is_asked()
+        && let Some(start) = snapshots.as_deref().and_then(|s| s.latest_at_or_before(0))
+    {
+        studio.audit.begin(&replay, start.clone());
+    }
+    // A look at an audit that runs is no change.
+    if studio.bypass_change_detection().audit.poll() {
+        let badge = studio.audit.badge();
+        studio.say(badge.map(|(text, _)| format!("Fair-play audit: {text}")).unwrap_or_default());
+    }
     let news = studio.scan.as_ref().map(|s| (s.revision(), s)).filter(|(r, _)| *r != studio.scan_revision);
     if let Some((revision, scan)) = news {
         let found = scan.found();
@@ -1050,7 +1079,13 @@ enum StudioBox {
     /// The part of the timeline that has been played.
     Played,
     Tip,
+    /// What the fair-play audit says.
+    Verdict,
 }
+
+/// The box of [`StudioBox::Verdict`]: the pointer on it shows the reasons.
+#[derive(Component)]
+struct VerdictBadge;
 
 #[derive(Component)]
 struct StudioTrack;
@@ -1065,6 +1100,7 @@ enum StudioText {
     Status,
     Tip,
     Message,
+    Verdict,
     Button(StudioButton),
 }
 
@@ -1094,7 +1130,24 @@ fn spawn_studio(mut commands: Commands) {
             panel
                 .spawn(Node { justify_content: JustifyContent::SpaceBetween, height: Val::Px(15.0), ..default() })
                 .with_children(|row| {
-                    spawn_line(row, StudioText::Title, 11.0, GOLD, None);
+                    row.spawn(Node { column_gap: Val::Px(10.0), ..default() }).with_children(|left| {
+                        spawn_line(left, StudioText::Title, 11.0, GOLD, None);
+                        left.spawn((
+                            StudioBox::Verdict,
+                            VerdictBadge,
+                            Interaction::default(),
+                            FocusPolicy::Block,
+                            Node {
+                                padding: UiRect::horizontal(Val::Px(6.0)),
+                                align_items: AlignItems::Center,
+                                display: Display::None,
+                                ..default()
+                            },
+                            BackgroundColor(BUTTON_BG),
+                            BorderRadius::all(Val::Px(3.0)),
+                        ))
+                        .with_children(|badge| spawn_line(badge, StudioText::Verdict, 11.0, TEXT, None));
+                    });
                     spawn_line(row, StudioText::Status, 11.0, DIM, None);
                 });
             panel
@@ -1129,7 +1182,8 @@ fn spawn_studio(mut commands: Commands) {
                         button,
                         Node {
                             height: Val::Px(22.0),
-                            flex_grow: 1.0,
+                            // Two words need more room than one.
+                            flex_grow: if button == StudioButton::FairPlay { 1.6 } else { 1.0 },
                             flex_basis: Val::Px(0.0),
                             border: UiRect::all(Val::Px(1.0)),
                             align_items: AlignItems::Center,
@@ -1193,7 +1247,13 @@ fn along(tick: u64, total: u64) -> f32 {
 #[derive(SystemParam)]
 #[allow(clippy::type_complexity)]
 struct PanelNodes<'w, 's> {
-    boxes: Query<'w, 's, (&'static StudioBox, &'static mut Node), (Without<StudioButton>, Without<ReplayControlsBar>)>,
+    boxes: Query<
+        'w,
+        's,
+        (&'static StudioBox, &'static mut Node, Option<&'static mut BackgroundColor>),
+        (Without<StudioButton>, Without<ReplayControlsBar>),
+    >,
+    badge: Query<'w, 's, &'static Interaction, With<VerdictBadge>>,
     buttons: Query<
         'w,
         's,
@@ -1261,12 +1321,14 @@ fn paint_studio(
         show(&mut node, replay.is_some() || !button.needs_timeline());
         let over = *interaction != Interaction::None;
         if over {
-            tip = Some((button.tip().to_string(), TEXT));
+            let said = studio.audit.detail().filter(|_| *button == StudioButton::FairPlay);
+            tip = Some((said.unwrap_or_else(|| button.tip().to_string()), TEXT));
         }
         let on = match button {
             StudioButton::CameraFollows => studio.camera_follows,
             StudioButton::FreeCam => studio.free_cam_on,
             StudioButton::HideHud => studio.hud_hidden,
+            StudioButton::FairPlay => studio.audit.in_progress(),
             _ => false,
         };
         let color = match button {
@@ -1278,7 +1340,11 @@ fn paint_studio(
         fill.set_if_neq(BackgroundColor(color));
     }
     let at = replay.as_ref().map_or(0.0, |r| along(r.current_tick, total));
-    for (which, mut node) in &mut nodes.boxes {
+    let verdict = studio.audit.badge().filter(|_| replay.is_some());
+    if verdict.is_some() && nodes.badge.iter().any(|i| *i != Interaction::None) {
+        tip = studio.audit.detail().map(|why| (why, TEXT));
+    }
+    for (which, mut node, fill) in &mut nodes.boxes {
         match which {
             StudioBox::Panel => {
                 show(&mut node, shown);
@@ -1289,6 +1355,12 @@ fn paint_studio(
             StudioBox::Message => show(&mut node, shown && studio.message.is_some()),
             StudioBox::Timeline => show(&mut node, replay.is_some()),
             StudioBox::Tip => show(&mut node, tip.is_some()),
+            StudioBox::Verdict => {
+                show(&mut node, verdict.is_some());
+                if let (Some((_, color)), Some(mut fill)) = (&verdict, fill) {
+                    fill.set_if_neq(BackgroundColor(*color));
+                }
+            }
             StudioBox::Played => {
                 let width = Val::Percent((at * 1000.0).round() / 10.0);
                 if node.width != width {
@@ -1308,6 +1380,7 @@ fn paint_studio(
             StudioText::Status => (String::new(), DIM),
             StudioText::Tip => tip.clone().unwrap_or((String::new(), TEXT)),
             StudioText::Message => (studio.message.as_ref().map(|m| m.0.clone()).unwrap_or_default(), TEXT),
+            StudioText::Verdict => (verdict.as_ref().map(|v| v.0.clone()).unwrap_or_default(), TEXT),
             StudioText::Button(StudioButton::Clip) if recorded.is_some() => {
                 (format!("STOP {}s", recorded.unwrap_or_default() as u32), TEXT)
             }
@@ -1334,9 +1407,9 @@ impl Plugin for ReplayStudioPlugin {
                         .after(control_observer_hud)
                         .after(gui::handle_command_gui_clicks)
                         .before(handle_player_rts_input),
-                    follow_highlights.after(crate::sync_replay_session),
+                    follow_recording.after(crate::sync_replay_session),
                     drive_camera.after(crate::apply_options_scroll_speed).before(crate::fog::update_fog_shroud),
-                    paint_studio.after(run_studio).after(follow_highlights),
+                    paint_studio.after(run_studio).after(follow_recording),
                 ),
             )
             .add_systems(
@@ -1356,6 +1429,7 @@ mod tests {
     use bevy::input::ButtonState;
     use bevy::input::keyboard::{Key, KeyboardInput, NativeKey};
     use bevy::input::mouse::MouseButtonInput;
+    use poz2_replay::fair_play::FairPlayVerdict;
     use poz2_sim::SIM_TICK_HZ;
 
     const SIZES: [(f32, f32); 4] = [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0), (3840.0, 2160.0)];
@@ -1531,6 +1605,74 @@ mod tests {
         app.world_mut().resource_mut::<ReplayPlaybackState>().active = false;
         app.update();
         assert!(studio(&app).recording.is_none() && studio(&app).scan.is_none());
+    }
+
+    /// The button, the badge while it runs and after, and nothing left over from a studio that
+    /// was closed or from the replay before.
+    #[test]
+    fn the_audit_runs_beside_the_match_and_its_badge_shows_the_verdict() {
+        use poz2_sim::SimCommand;
+        let mut app = studio_app(1920.0, 1080.0, ViewerMode::Replay);
+        let mut world = app.world().resource::<SimResource>().world.clone();
+        world.tick = 0;
+        let hidden = *world.squads.iter().find(|(id, s)| s.team == 1 && !world.is_squad_visible_to_team(**id, 0)).expect("a squad in the fog").0;
+        {
+            let mut replay = app.world_mut().resource_mut::<ReplayPlaybackState>();
+            replay.total_ticks = 40;
+            replay.build = poz2_version::wire_version();
+            replay.commands = vec![(4, 0, SimCommand::AttackSquad { squad_id: 999_999, target_id: hidden })];
+        }
+        app.insert_resource(ReplaySnapshotCache { keyframes: vec![world] });
+        app.update();
+        let badge = |app: &mut App| {
+            let at = with::<VerdictBadge>(app)[0];
+            rect_of(app.world(), at)?;
+            let text = app.world().get::<Children>(at).unwrap()[0];
+            Some((app.world().get::<Text>(text).unwrap().0.clone(), app.world().get::<BackgroundColor>(at).unwrap().0))
+        };
+        assert_eq!(badge(&mut app), None);
+        let button = with::<StudioButton>(&mut app).into_iter().find(|e| app.world().get::<StudioButton>(*e) == Some(&StudioButton::FairPlay)).unwrap();
+        let button = rect_of(app.world(), button).unwrap().center();
+        let settle = |app: &mut App| {
+            for _ in 0..4_000 {
+                if !studio(app).audit.in_progress() {
+                    break;
+                }
+                app.update();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            app.update();
+        };
+        click(&mut app, button);
+        settle(&mut app);
+        let (text, color) = badge(&mut app).expect("a verdict");
+        assert_eq!((text.as_str(), color), ("Advisory: 1 finding", crate::fair_play_audit::verdict_color(FairPlayVerdict::Advisory)));
+        assert_eq!(studio(&app).message.as_ref().unwrap().0, "Fair-play audit: Advisory: 1 finding");
+
+        // Another replay: the verdict was about the last one.
+        app.world_mut().resource_mut::<ReplayPlaybackState>().replay_name = "the next".into();
+        app.update();
+        assert!(matches!(studio(&app).audit, FairPlayAudit::Idle));
+        assert_eq!(badge(&mut app), None);
+
+        // Closed while it runs: nothing is there when the studio opens again.
+        app.world_mut().resource_mut::<ReplayStudio>().asked.push(StudioButton::FairPlay);
+        app.update();
+        app.world_mut().resource_mut::<ObserverHud>().mode = ViewerMode::Player;
+        app.world_mut().resource_mut::<ReplayStudio>().audit = FairPlayAudit::Asked;
+        app.update();
+        app.world_mut().resource_mut::<ObserverHud>().mode = ViewerMode::Replay;
+        for _ in 0..20 {
+            app.update();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(matches!(studio(&app).audit, FairPlayAudit::Idle));
+
+        // A live match has no such button.
+        let mut app = studio_app(1920.0, 1080.0, ViewerMode::Spectator);
+        app.world_mut().resource_mut::<ReplayStudio>().asked.push(StudioButton::FairPlay);
+        app.update();
+        assert!(matches!(studio(&app).audit, FairPlayAudit::Idle));
     }
 
     // ---- Free camera ----
@@ -1912,8 +2054,12 @@ mod tests {
                     gui::spawn_coh2_bottom_and_commander_hud(commands, icons, poz2_sim::Faction::Soviet);
                 });
                 app.world_mut().resource_mut::<ReplayStudio>().say(describe_highlight(&highlights()[0]));
+                let mut report = crate::fair_play_audit::tests::report(FairPlayVerdict::Suspicious, 88, 99);
+                report.players[0].name = "Obergefreiter Schmidt".into();
+                report.warnings.push("recorded by a build of another day and place".into());
+                app.world_mut().resource_mut::<ReplayStudio>().audit = FairPlayAudit::Done(Box::new(report));
                 // The longest caption under the panel.
-                let tipped = if mode == ViewerMode::Replay { StudioButton::CameraFollows } else { StudioButton::FreeCam };
+                let tipped = if mode == ViewerMode::Replay { StudioButton::FairPlay } else { StudioButton::FreeCam };
                 let mut buttons = app.world_mut().query::<(&StudioButton, &mut Interaction)>();
                 for (button, mut interaction) in buttons.iter_mut(app.world_mut()) {
                     if *button == tipped {

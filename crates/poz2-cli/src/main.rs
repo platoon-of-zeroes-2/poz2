@@ -11,6 +11,7 @@ use poz2_vfs::{ModOrigin, ModRegistry, Vfs, discover_coh2_install, native_mods_d
 
 mod ai_bench;
 mod ai_rubric;
+mod audit_replay;
 mod deep_audit;
 mod map_audit;
 mod map_check;
@@ -142,6 +143,20 @@ enum Commands {
         /// Also verify determinism by running a second time and comparing final state hashes
         #[arg(long)]
         verify_determinism: bool,
+    },
+    /// Play a recorded match again and check every order against what its player could see
+    ///
+    /// Lists attack, snare and ability orders on enemies hidden in the fog of war, and blind
+    /// barrages that hit too often for luck, with a verdict for each player: Clean, Advisory
+    /// or Suspicious. Audit with the build that recorded the match; with another one nobody is
+    /// called more than Advisory.
+    #[command(name = "audit-replay")]
+    AuditReplay {
+        /// The `.pz2rec` file (or an older `.oc2rec`)
+        path: PathBuf,
+        /// Print the report as JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Fuzz drops, rejoins, AI takeovers and copilot toggles over whole matches, then take each
     /// one through a `.pz2rec`; every world must stay bit-identical (source tree and cargo needed)
@@ -675,6 +690,9 @@ fn main() -> Result<()> {
         let report = replay_index::index_replays(&vfs, dir, out_dir)?;
         replay_index::print_report(&report);
         return Ok(());
+    }
+    if let Commands::AuditReplay { path, json } = &cli.command {
+        return audit_replay::run(path, &vfs, *json);
     }
     if let Commands::ParityAudit { out } = &cli.command {
         let report = parity_audit::run_parity_audit(
@@ -1634,6 +1652,9 @@ fn main() -> Result<()> {
         }
         Commands::IndexReplays { .. } => {
             unreachable!("index-replays is handled before the mod overlay");
+        }
+        Commands::AuditReplay { .. } => {
+            unreachable!("audit-replay is handled before the mod overlay");
         }
         Commands::ParityAudit { .. } => {
             unreachable!("parity-audit is handled before the mod overlay");

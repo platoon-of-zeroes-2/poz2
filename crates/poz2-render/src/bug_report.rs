@@ -197,9 +197,21 @@ pub fn this_build_report_url(map: Option<&str>, army: Option<Faction>) -> String
     report_url_for(&report_target(cfg.as_ref()), map, army)
 }
 
-/// The community site's page that links a Steam account to the player key `pubkey_hex`.
-pub fn steam_link_url(origin: &str, pubkey_hex: &str, player_name: &str) -> String {
-    format!("{origin}/link?pubkey={pubkey_hex}&name={}", encode_uri_component(player_name.trim()))
+/// The community site's page that links a Steam account to `player`'s key, with the proof that
+/// whoever made the link at `unix_secs` holds that key. Without it anybody could link their own
+/// Steam account to a key they read somewhere. The site takes a proof for a few minutes only
+/// ([`poz2_version::verify_link_proof`]), so make the link when it is opened.
+///
+/// A name nobody picked is left out: the site then takes the Steam name.
+pub fn steam_link_url(origin: &str, player: &poz2_net::PlayerIdentity, player_name: &str, unix_secs: u64) -> String {
+    let mut url = format!("{origin}/link?pubkey={}", player.pubkey_hex());
+    let name = player_name.trim();
+    if !name.is_empty() && !poz2_version::is_default_player_name(name) {
+        url.push_str("&name=");
+        url.push_str(&encode_uri_component(name));
+    }
+    url.push_str(&format!("&ts={unix_secs}&sig={}", player.sign_link_proof(unix_secs)));
+    url
 }
 
 /// The command that opens `url` in the default browser on this platform.
@@ -281,13 +293,41 @@ mod tests {
 
     const SITE: &str = "https://bugs.example.net/";
 
+    /// The value of `key` in the query of `url`.
+    fn query<'a>(url: &'a str, key: &str) -> Option<&'a str> {
+        let (_, query) = url.split_once('?')?;
+        query.split('&').find_map(|pair| pair.split_once('=').filter(|(k, _)| *k == key)).map(|(_, value)| value)
+    }
+
     #[test]
-    fn the_steam_link_page_gets_the_key_and_the_escaped_name() {
-        let key = "ab".repeat(32);
-        assert_eq!(
-            steam_link_url("https://site.example", &key, " Jäger & Co "),
-            format!("https://site.example/link?pubkey={key}&name=J%C3%A4ger%20%26%20Co")
-        );
+    fn the_steam_link_page_gets_the_key_the_escaped_name_and_a_proof() {
+        use poz2_version::{LinkProofError, verify_link_proof};
+        const NOW: u64 = 1_798_300_000;
+        let player = poz2_net::PlayerIdentity::generate().unwrap();
+        let url = steam_link_url("https://site.example", &player, " Jäger & Co ", NOW);
+        let (key, sig) = (player.pubkey_hex(), player.sign_link_proof(NOW));
+        assert_eq!(url, format!("https://site.example/link?pubkey={key}&name=J%C3%A4ger%20%26%20Co&ts={NOW}&sig={sig}"));
+
+        // What the site reads out of it.
+        let (key, sig) = (query(&url, "pubkey").unwrap(), query(&url, "sig").unwrap());
+        let ts: u64 = query(&url, "ts").unwrap().parse().unwrap();
+        assert_eq!(verify_link_proof(key, ts, sig, NOW + 60), Ok(()));
+        assert_eq!(verify_link_proof(key, ts + 1, sig, NOW), Err(LinkProofError::BadSignature), "for this time only");
+        assert_eq!(verify_link_proof(key, ts, sig, NOW + 86_400), Err(LinkProofError::OutOfDate));
+        let other = poz2_net::PlayerIdentity::generate().unwrap().pubkey_hex();
+        assert_eq!(verify_link_proof(&other, ts, sig, NOW), Err(LinkProofError::BadSignature), "for this key only");
+    }
+
+    #[test]
+    fn a_name_nobody_picked_is_not_in_the_steam_link() {
+        let player = poz2_net::PlayerIdentity::generate().unwrap();
+        for name in ["Commander", " commander ", "COMMANDER", "Comm\u{200b}ander", "", "  "] {
+            let url = steam_link_url("https://site.example", &player, name, 1_798_300_000);
+            assert_eq!(query(&url, "name"), None, "{name:?}: {url}");
+            assert!(query(&url, "ts").is_some() && query(&url, "sig").is_some_and(|sig| sig.len() == 128), "{url}");
+        }
+        let url = steam_link_url("https://site.example", &player, "Commander Anna", 1_798_300_000);
+        assert_eq!(query(&url, "name"), Some("Commander%20Anna"));
     }
 
     #[test]

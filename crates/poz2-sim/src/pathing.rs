@@ -336,6 +336,11 @@ pub struct NavGrid {
     /// `foot_walls`, which is what holds a soldier out of its exact box.
     #[serde(default)]
     solids: Vec<NavSolid>,
+    /// BUG-685: the finished barbed wire somebody built ([`Self::set_built_wire`]). Each
+    /// piece is in `foot_walls` too. No soldier of either side crosses it; what a vehicle does
+    /// with it is the crush rules' business, not this grid's.
+    #[serde(default)]
+    built_wire: Vec<FootWall>,
     /// BUG-677: the solids that are cover props too ([`poz2_map::large_cover_prop`]). Their
     /// hitpoints are the cover object's: the box goes when that breaks.
     #[serde(default)]
@@ -533,6 +538,7 @@ impl NavGrid {
             foot_only: Vec::new(),
             house_rubble: Vec::new(),
             solids: Vec::new(),
+            built_wire: Vec::new(),
             cover_solids: std::collections::BTreeSet::new(),
             solid_tier: Vec::new(),
             solid_core: Vec::new(),
@@ -826,8 +832,28 @@ impl NavGrid {
     /// Replace the wall pieces (tests and scenario fixtures).
     pub fn set_foot_walls(&mut self, walls: Vec<FootWall>) {
         self.foot_walls = walls;
+        self.foot_walls.retain(|w| !self.built_wire.contains(w));
         self.foot_walls
             .extend(self.solids.iter().map(NavSolid::wall));
+        self.foot_walls.extend(&self.built_wire);
+        self.rebuild_foot_index();
+    }
+
+    /// The finished barbed wire somebody built, as it stands on the grid (BUG-685).
+    pub fn built_wire(&self) -> &[FootWall] {
+        &self.built_wire
+    }
+
+    /// BUG-685: `wire` is all the finished barbed wire somebody built. It stops every soldier
+    /// like the map's own: nobody walks through it or vaults it, and routes on foot lead round
+    /// it. Ground whose wire is no longer listed opens at once.
+    pub(crate) fn set_built_wire(&mut self, wire: Vec<FootWall>) {
+        if wire == self.built_wire {
+            return;
+        }
+        self.foot_walls.retain(|w| !self.built_wire.contains(w));
+        self.foot_walls.extend(&wire);
+        self.built_wire = wire;
         self.rebuild_foot_index();
     }
 

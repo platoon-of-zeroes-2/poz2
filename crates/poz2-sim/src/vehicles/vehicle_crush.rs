@@ -416,6 +416,7 @@ impl SimWorld {
         self.retail_placed.remove(&id);
         self.restore_defense_cover(id);
         self.nav.clear_vaultable_near(x, z, 2.0);
+        self.refresh_built_wire();
     }
 
     /// Moving hulls shatter the wrecks their class crushes on contact (retail `impass_ext`
@@ -814,6 +815,9 @@ impl SimWorld {
     pub(crate) fn hash_m70(&self, h: &mut u64) {
         for p in &self.m70.loadouts_set {
             mix_u64(h, 0x7000_0000 ^ u64::from(*p));
+        }
+        for (id, waited) in &self.m70.wire_gates {
+            mix_u64(h, 0x7100_0000_0000 ^ u64::from(*id) ^ (u64::from(*waited) << 48));
         }
         for (sid, j) in &self.m70.wire_cuts {
             let t = match j.target {

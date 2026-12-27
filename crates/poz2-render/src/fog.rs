@@ -3857,7 +3857,7 @@ pub(crate) mod tests {
         assert_eq!(enemy.target_alpha[cell(&enemy)], FOG_ALPHA);
     }
 
-    fn smoke_plane(team: u8, x: f32, z: f32, yaw: f32) -> poz2_sim::ActiveAircraft {
+    pub(crate) fn smoke_plane(team: u8, x: f32, z: f32, yaw: f32) -> poz2_sim::ActiveAircraft {
         poz2_sim::ActiveAircraft {
             id: 7,
             owner: team,

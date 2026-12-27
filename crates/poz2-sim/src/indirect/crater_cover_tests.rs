@@ -1,0 +1,334 @@
+//! Craters are cover: what digs one, how good it is, from where it covers, who uses it.
+use crate::ai_observed_field::CRATER_SEEN_M;
+use crate::vehicles::bulletins_and_crush_tests::{clear_field, field, world};
+use crate::*;
+
+const AT: (f32, f32) = (40.0, 10.0);
+
+fn blast(w: &mut SimWorld, name: &str, radius: f32, damage: f32, at: (f32, f32)) {
+    let source = DamageSource::labeled(1, name, SquadRole::Mortar, false);
+    let profile = stats::AoeProfile::default();
+    w.apply_aoe_blast_with(at.0, at.1, radius, damage, 0.0, Some(&source), 0.0, profile);
+}
+
+fn field_world() -> SimWorld {
+    let mut w = world(Faction::Soviet, Faction::Wehrmacht);
+    clear_field(&mut w, &[]);
+    w
+}
+
+/// The cover of a man in the middle of the crater at `at`, fired at from sixteen sides.
+fn cover_all_round(w: &mut SimWorld, at: (f32, f32)) -> Vec<CoverLevel> {
+    let id = field(w, 0, "conscript_squad_mp", at.0, at.1);
+    let sq = w.squads.get_mut(&id).unwrap();
+    sq.slot_offsets = vec![(0.0, 0.0); sq.models as usize];
+    let sq = w.squads.remove(&id).unwrap();
+    (0..16u8)
+        .map(|k| {
+            let (s, c) = (f32::from(k) * std::f32::consts::TAU / 16.0).sin_cos();
+            w.effective_cover_against(&sq, at.0 + s * 30.0, at.1 + c * 30.0).0
+        })
+        .collect()
+}
+
+#[test]
+fn medium_shells_dig_yellow_cover_from_every_side() {
+    for (name, radius, damage) in [
+        ("GrW 34 Mortar Team", 4.0, 80.0),
+        ("M1 81mm Mortar Team", 4.0, 80.0),
+        ("HM-38 120mm Mortar Squad", 6.0, 160.0),
+        ("RGD-33 Grenade", 4.0, 80.0),
+        ("Bundle Grenade", 3.0, 120.0),
+        ("Panzer IV Medium Tank", 2.5, 160.0),
+        ("ZiS-3 76mm Divisional Field Gun", 0.5, 160.0),
+        ("Pack Howitzer", 4.0, 80.0),
+        ("leFH 18 105mm Howitzer", 8.0, 160.0),
+        ("Katyusha", 5.0, 80.0),
+    ] {
+        let mut w = field_world();
+        blast(&mut w, name, radius, damage, AT);
+        let craters = w.dynamic_craters();
+        assert_eq!(craters.len(), 1, "{name}");
+        let c = craters[0];
+        assert_eq!((c.x, c.z), AT, "{name}");
+        assert_eq!(c.cover, CoverLevel::Light, "{name}");
+        assert!((2.0..=3.2).contains(&c.radius), "{name}: {} m", c.radius);
+        assert!(!c.is_aircraft_wreck);
+        assert_eq!(w.cover_at(AT.0, AT.1), CoverLevel::Light, "{name}");
+        assert_eq!(w.cover_at(AT.0 + c.radius + 0.1, AT.1), CoverLevel::Open);
+        let all = cover_all_round(&mut w, AT);
+        assert!(all.iter().all(|&l| l == CoverLevel::Light), "{name}: {all:?}");
+    }
+}
+
+#[test]
+fn heavy_shells_dig_green_cover_from_every_side() {
+    for (name, radius, damage) in [
+        ("ML-20 152mm Gun-Howitzer", 8.0, 200.0),
+        ("ISU-152 Heavy Assault Gun", 5.0, 240.0),
+        ("B-4 203mm Howitzer", 12.0, 400.0),
+        ("Railway Artillery Support", 10.0, 300.0),
+        ("Stuka zu Fuss", 6.0, 160.0),
+        ("Sturmtiger", 14.0, 640.0),
+        ("Heavy Bombing Run", 9.0, 200.0),
+        ("Demolition Charge", 8.0, 200.0),
+    ] {
+        let mut w = field_world();
+        blast(&mut w, name, radius, damage, AT);
+        let craters = w.dynamic_craters();
+        assert_eq!(craters.len(), 1, "{name}");
+        assert_eq!(craters[0].cover, CoverLevel::Heavy, "{name}");
+        let r = craters[0].radius;
+        assert!((3.5..=5.5).contains(&r), "{name}: {r} m");
+        assert_eq!(w.cover_at(AT.0 + r - 0.1, AT.1), CoverLevel::Heavy, "{name}");
+        let all = cover_all_round(&mut w, AT);
+        assert!(all.iter().all(|&l| l == CoverLevel::Heavy), "{name}: {all:?}");
+    }
+    let mut w = field_world();
+    w.add_demolition_crater(AT.0, AT.1);
+    let all = cover_all_round(&mut w, AT);
+    assert!(all.iter().all(|&l| l == CoverLevel::Heavy), "{all:?}");
+}
+
+#[test]
+fn a_plane_shot_down_leaves_green_cover_marked_as_its_wreck() {
+    let mut w = field_world();
+    w.step();
+    let plane = w.launch_smoke_run(0, (30.0, 10.0), (50.0, 10.0), "Smoke Bombs".into());
+    w.step();
+    let site = w.shoot_down_aircraft(plane).expect("shot down");
+    let craters = w.dynamic_craters();
+    let pit = craters.iter().find(|c| Some(c.id) == site.crater_id);
+    let pit = *pit.expect("a pit");
+    assert!(pit.is_aircraft_wreck);
+    assert_eq!(u64::from(pit.created_tick), w.tick);
+    assert!((3.5..=5.5).contains(&pit.radius));
+    let all = cover_all_round(&mut w, (pit.x, pit.z));
+    assert!(all.iter().all(|&l| l == CoverLevel::Heavy), "{all:?}");
+    // A shell into the wreck changes nothing about it.
+    blast(&mut w, "GrW 34 Mortar Team", 4.0, 80.0, (pit.x, pit.z));
+    assert_eq!(w.dynamic_craters(), craters);
+}
+
+#[test]
+fn bullets_autocannons_fire_and_smoke_dig_nothing() {
+    let mut w = field_world();
+    for (name, radius, damage) in [
+        ("Panzer II Ausf. L 'Luchs' Light Tank", 1.0, 16.0),
+        ("SdKfz 222 Scout Car", 1.0, 20.0),
+        ("Bofors 40mm", 1.5, 40.0),
+        ("IL-2 Sturmovik Strafing Run", 4.0, 17.0),
+        ("Volksgrenadiers (StG44)", 4.0, 10.0),
+        ("Smoke Grenade", 6.0, 0.0),
+    ] {
+        blast(&mut w, name, radius, damage, AT);
+        assert!(w.craters.is_empty(), "{name}");
+    }
+}
+
+/// Green cover stays green, whatever lands on it, and a heavy shell turns a yellow crater
+/// green.
+#[test]
+fn craters_only_ever_better_the_cover() {
+    let mut w = field_world();
+    let cells = w.stamp_heavy_cover(AT.0, AT.1, 2.8);
+    assert!(!cells.is_empty());
+    blast(&mut w, "GrW 34 Mortar Team", 4.0, 80.0, AT);
+    assert_eq!(w.cover_at(AT.0, AT.1), CoverLevel::Heavy, "sandbags");
+
+    let mut w = field_world();
+    w.add_demolition_crater(AT.0, AT.1);
+    for k in 0..12u8 {
+        let k = f32::from(k);
+        let at = (AT.0 + (k * 0.9).sin() * k * 0.4, AT.1 + (k * 0.9).cos() * k * 0.4);
+        blast(&mut w, "GrW 34 Mortar Team", 4.0, 80.0, at);
+        assert_eq!(w.cover_at(AT.0, AT.1), CoverLevel::Heavy);
+        assert_eq!(w.cover_at(AT.0 + 4.9, AT.1), CoverLevel::Heavy, "to its rim");
+    }
+
+    let mut w = field_world();
+    blast(&mut w, "GrW 34 Mortar Team", 4.0, 80.0, AT);
+    let light = w.dynamic_craters()[0];
+    blast(&mut w, "ML-20 152mm Gun-Howitzer", 8.0, 200.0, (AT.0 + 0.4, AT.1));
+    let now = w.dynamic_craters();
+    assert_eq!(now.len(), 1, "one crater, deeper: {now:?}");
+    assert_eq!(now[0].cover, CoverLevel::Heavy);
+    assert!(now[0].id != light.id && now[0].radius > light.radius);
+}
+
+#[test]
+fn no_crater_in_ice_water_or_a_house() {
+    for damage in [0.0, 80.0, 900.0] {
+        let mut w = field_world();
+        let mut grid = w.blank_ice_grid();
+        grid.freeze_rect(AT.0 - 20.0, AT.1 - 20.0, AT.0 + 20.0, AT.1 + 20.0);
+        w.set_ice_grid(Some(grid));
+        if damage > 0.0 {
+            w.damage_ice_near(AT.0, AT.1, 12.0, damage, None);
+        }
+        blast(&mut w, "GrW 34 Mortar Team", 4.0, 80.0, AT);
+        blast(&mut w, "B-4 203mm Howitzer", 12.0, 400.0, AT);
+        w.add_demolition_crater(AT.0, AT.1);
+        assert!(w.craters.is_empty(), "ice hit for {damage}");
+        blast(&mut w, "GrW 34 Mortar Team", 4.0, 80.0, (AT.0 - 40.0, AT.1));
+        assert_eq!(w.craters.len(), 1, "but ashore");
+    }
+
+    // A ford, and the deep river behind it.
+    let mut w = crate::movement::water_and_snares_tests::ford_world();
+    for at in [(0.0, -50.0), (0.0, -90.0)] {
+        blast(&mut w, "B-4 203mm Howitzer", 12.0, 400.0, at);
+        assert!(w.craters.is_empty(), "in the water at {at:?}");
+    }
+
+    let mut w = field_world();
+    w.nav.set_obstacle_disc(AT.0, AT.1, 6.0, true);
+    blast(&mut w, "B-4 203mm Howitzer", 12.0, 400.0, AT);
+    assert!(w.craters.is_empty(), "on closed ground");
+}
+
+/// The cap drops the oldest yellow craters first and never grows.
+#[test]
+fn the_oldest_yellow_craters_go_first() {
+    let mut w = field_world();
+    w.add_demolition_crater(-100.0, -100.0);
+    for i in 0..MAX_CRATERS + 20 {
+        let (x, z) = ((i % 60) as f32 * 2.0 - 60.0, (i / 60) as f32 * 2.0 - 60.0);
+        w.dig_crater(x, z, 2.0, 0.25, false);
+    }
+    assert_eq!(w.craters.len(), MAX_CRATERS);
+    let craters = w.dynamic_craters();
+    assert_eq!(craters[0].cover, CoverLevel::Heavy, "the old pit stays");
+    let ids: Vec<u32> = craters.iter().map(|c| c.id).collect();
+    assert!(ids.is_sorted(), "oldest first");
+    assert_eq!(w.crater_records.len(), MAX_CRATERS, "nothing is kept of the others");
+}
+
+/// Two matches shelled alike are alike, and so is one saved and loaded in between.
+#[test]
+fn craters_replay_and_survive_a_snapshot() {
+    let shell = |w: &mut SimWorld, n: u8| {
+        let k = f32::from(n);
+        let at = (AT.0 + (k * 2.1).sin() * 14.0, AT.1 + (k * 1.7).cos() * 14.0);
+        let (name, radius, damage) = if n.is_multiple_of(5) {
+            ("ML-20 152mm Gun-Howitzer", 8.0, 200.0)
+        } else {
+            ("GrW 34 Mortar Team", 4.0, 80.0)
+        };
+        blast(w, name, radius, damage, at);
+        w.step();
+    };
+    let start = || {
+        let mut w = field_world();
+        field(&mut w, 0, "conscript_squad_mp", AT.0, AT.1 - 30.0);
+        w
+    };
+    let (mut a, mut b) = (start(), start());
+    for k in 0..20 {
+        shell(&mut a, k);
+        shell(&mut b, k);
+        assert_eq!(a.state_hash(), b.state_hash());
+    }
+    let saved = a.snapshot_bytes().expect("saved");
+    let mut c = SimWorld::from_snapshot_bytes(&saved).expect("loaded");
+    assert_eq!(a.dynamic_craters(), c.dynamic_craters());
+    assert_eq!(a.state_hash(), c.state_hash());
+    for k in 20..40 {
+        shell(&mut a, k);
+        shell(&mut c, k);
+        assert_eq!(a.state_hash(), c.state_hash());
+    }
+    // The hash knows a crater from none.
+    let before = b.state_hash();
+    b.add_demolition_crater(AT.0 - 40.0, AT.1);
+    assert_ne!(b.state_hash(), before);
+}
+
+/// A squad sent into a crater on bare ground arranges itself in it and has its cover.
+#[test]
+fn a_squad_sent_into_a_crater_kneels_inside_it() {
+    for (name, radius, damage, cover) in [
+        ("GrW 34 Mortar Team", 4.0, 80.0, CoverLevel::Light),
+        ("B-4 203mm Howitzer", 12.0, 400.0, CoverLevel::Heavy),
+    ] {
+        let mut w = field_world();
+        blast(&mut w, name, radius, damage, AT);
+        let id = field(&mut w, 0, "conscript_squad_mp", AT.0, AT.1 - 15.0);
+        let order = SimCommand::Move {
+            squad_id: id,
+            x: AT.0,
+            z: AT.1,
+            facing: None,
+        };
+        w.apply_commands(0, &[order]);
+        for _ in 0..12 * SIM_TICK_HZ {
+            w.step();
+        }
+        let c = w.dynamic_craters()[0];
+        let sq = &w.squads[&id];
+        let men = sq.slot_offsets.iter().take(sq.models as usize);
+        let men: Vec<(f32, f32)> = men.map(|o| (sq.x + o.0, sq.z + o.1)).collect();
+        for m in &men {
+            let off = (m.0 - c.x).hypot(m.1 - c.z);
+            assert!(off <= c.radius + 0.05, "{name}: a man {off:.1} m out: {men:?}");
+        }
+        assert_eq!(sq.cover, cover, "{name}");
+    }
+}
+
+/// The AI knows the craters round its squads, no others, and picks one where the ground is
+/// bare.
+#[test]
+fn the_ai_takes_cover_in_craters() {
+    let mut w = field_world();
+    let id = field(&mut w, 1, "grenadier_squad_mp", AT.0, AT.1);
+    blast(&mut w, "GrW 34 Mortar Team", 4.0, 80.0, (AT.0 + 8.0, AT.1));
+    blast(&mut w, "B-4 203mm Howitzer", 12.0, 400.0, (AT.0 - 10.0, AT.1));
+    blast(&mut w, "B-4 203mm Howitzer", 12.0, 400.0, (AT.0 - 10.0, AT.1 + CRATER_SEEN_M + 5.0));
+    let seen = w.observe(1).m60.craters;
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    let mut ai = TacticalAiController::new("OST", 0.85);
+    let spot = |ai: &TacticalAiController, reach| ai.best_cover(AT.0, AT.1, reach, None, None, &[]);
+    assert_eq!(spot(&ai, 14.0), None, "bare ground");
+    ai.decide(&w.observe(1));
+    let (x, z, level) = spot(&ai, 14.0).expect("a crater");
+    assert_eq!(level, 2, "the green one, though it is farther off");
+    assert!(dist_sq(x, z, AT.0 - 10.0, AT.1) < 4.5 * 4.5);
+    assert_eq!(spot(&ai, 8.5).map(|s| s.2), Some(1), "the yellow one at hand");
+    assert!(w.squads.contains_key(&id));
+}
+
+/// Half in, half beside the strip of a sandbag wall: the better of the two everywhere.
+#[test]
+fn a_crater_beside_a_wall_takes_nothing_from_it() {
+    let mut w = field_world();
+    let strip = w.stamp_heavy_cover_strip(AT.0, AT.1, 0.0, 2.46, 1.8);
+    assert!(!strip.is_empty());
+    let around: Vec<(f32, f32)> = (-8..=8)
+        .flat_map(|i| (-8..=8).map(move |k| (AT.0 + i as f32 * 0.5, AT.1 + k as f32 * 0.5)))
+        .collect();
+    let before: Vec<u8> = around.iter().map(|p| cover_rank(w.cover_at(p.0, p.1))).collect();
+    w.add_crater(AT.0, AT.1 + 2.0, 2.6, 0.4, false);
+    for (p, was) in around.iter().zip(before) {
+        assert!(cover_rank(w.cover_at(p.0, p.1)) >= was, "worse at {p:?}");
+    }
+}
+
+/// A Kübelwagen hides behind standing cover. The hole of a shell that just missed it is none,
+/// or a gun would lose the car it fires at.
+#[test]
+fn a_shell_hole_does_not_hide_a_car() {
+    let mut w = field_world();
+    let car = field(&mut w, 1, "kubelwagen_squad_mp", AT.0, AT.1);
+    let parked = |w: &mut SimWorld| {
+        let sq = w.squads.get_mut(&car).unwrap();
+        (sq.vehicle_camo, sq.stealth_reveal_ticks) = (true, 0);
+        w.step_vehicle_camo();
+        w.squads[&car].stealthed
+    };
+    blast(&mut w, "ZiS-3 76mm Divisional Field Gun", 0.5, 160.0, (AT.0 + 0.8, AT.1));
+    assert_eq!(w.cover_at(AT.0, AT.1), CoverLevel::Light);
+    assert!(!parked(&mut w), "hidden by a shell hole");
+    w.stamp_heavy_cover_strip(AT.0, AT.1, 0.0, 2.46, 1.8);
+    assert!(parked(&mut w), "a wall hides it");
+}

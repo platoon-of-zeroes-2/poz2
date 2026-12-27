@@ -1068,8 +1068,9 @@ fn seats(state: &State, pairing: &AutomatchPairing) -> Vec<ReservedSeat> {
             // One army's record would tell the other team which army it is.
             let mut card = state.ladder.player_card(&p.name, pairing.mode, None, identity);
             card.party_tag = p.party.as_ref().and_then(|code| tags.get(code)).copied();
-            if let Some(country) = state.conns.get(&p.conn).and_then(|visitor| visitor.country.clone()) {
-                card.country_code = Some(country);
+            // The card has the Steam account's country when there is one.
+            if let Some(country) = state.conns.get(&p.conn).and_then(|visitor| visitor.country.as_deref()) {
+                card.country_code = Some(identity.map_or(country, |record| record.country_or(country)).to_string());
             }
             seats.push(ReservedSeat {
                 name: p.name.clone(),

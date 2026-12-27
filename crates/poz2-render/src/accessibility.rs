@@ -10,12 +10,11 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::ice_surface::SurfaceHeight;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::gui::{CoverTier, cover_tier_from_level, squad_cover_tier};
-use crate::{CaptureRingStyle, SimResource, SimWorld, TacticalDecal};
+use crate::{CaptureRingStyle, SimResource, TacticalDecal};
 
 /// The file the choice is saved in.
 const SETTINGS_FILE: &str = "accessibility.json";
@@ -277,11 +276,16 @@ fn cue_shape(tier: CoverTier) -> CueShape {
 
 /// Outline one soldier's slot of the cover preview, whose cover is `level`: the retail circle,
 /// or the tier's shape. Returns the colour, for whatever else marks the slot.
-pub(crate) fn draw_cover_cue(gizmos: &mut Gizmos, world: &SimWorld, (x, z): (f32, f32), level: u8) -> Color {
+pub(crate) fn draw_cover_cue(gizmos: &mut Gizmos, ground: &dyn Fn(f32, f32) -> f32, (x, z): (f32, f32), level: u8) -> Color {
     let tier = cover_tier_from_level(level);
     let color = cover_color(tier).unwrap_or_else(|| crate::cover_dot_color(level));
     let mut ring = |radius: f32, corners: usize| {
-        crate::draw_terrain_circle(gizmos, world, x, z, radius, 0.13, corners, color);
+        let corner = |k: usize| {
+            let (sin, cos) = (k as f32 / corners as f32 * std::f32::consts::TAU).sin_cos();
+            let (x, z) = (x + sin * radius, z + cos * radius);
+            Vec3::new(x, ground(x, z) + 0.13, z)
+        };
+        gizmos.linestrip((0..=corners).map(corner), color);
     };
     let shape = if palette() == ColorPalette::Default { CueShape::Circle } else { cue_shape(tier) };
     // The shapes stand round the dot, a little larger than the plain ring so they read as shapes.
@@ -294,7 +298,7 @@ pub(crate) fn draw_cover_cue(gizmos: &mut Gizmos, world: &SimWorld, (x, z): (f32
             ring(r, 4);
         }
         CueShape::Cross => {
-            let at = |dx: f32, dz: f32| Vec3::new(x + dx, world.surface_at(x + dx, z + dz) + 0.13, z + dz);
+            let at = |dx: f32, dz: f32| Vec3::new(x + dx, ground(x + dx, z + dz) + 0.13, z + dz);
             let r = 1.2 * r;
             gizmos.line(at(-r, -r), at(r, r), color);
             gizmos.line(at(-r, r), at(r, -r), color);

@@ -444,9 +444,7 @@ impl SimWorld {
             TerrainBlastKind::Explosive,
             Some(&source),
         );
-        if radius >= 2.2 {
-            self.spawn_crater(x, z, radius);
-        }
+        self.blast_crater(x, z, radius, dmg, &source.name);
         let boom = ExplosionEvent {
             x,
             z,

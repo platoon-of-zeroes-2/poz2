@@ -1230,7 +1230,7 @@ mod tests {
         let [hit, other] = ["aefbasestamp", "british_base"].map(sheet_of).map(|e| laid.iter().find(|s| s.0 == e).unwrap());
         let at = hit.1.at + Vec2::new(3.0, -2.0);
         app.world_mut().resource_mut::<Events<AssetEvent<Mesh>>>().clear();
-        let crater = terrain::CraterDig { x: at.x, z: at.y, radius: 3.0, depth: 0.8, scorch: 1.0 };
+        let crater = terrain::CraterDig { x: at.x, z: at.y, radius: 3.0, depth: 0.8, scorch: 1.0, heavy: false };
         assert!(terrain::dig_terrain_craters(app.world_mut().resource_mut::<Assets<Mesh>>().get_mut(&ground).unwrap(), &[crater]) > 9);
         // The renderer is told of it a frame later, and so are the sheets.
         app.update();

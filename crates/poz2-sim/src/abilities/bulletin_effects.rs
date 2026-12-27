@@ -21,6 +21,10 @@ pub struct M70State {
     /// Squads sent to cut barbed wire.
     #[serde(default)]
     pub wire_cuts: crate::vehicles::vehicle_crush::WireCuts,
+    /// BUG-685: finished wire that waits for its builders to come back round it, by the
+    /// defense's id, and for how many ticks it has.
+    #[serde(default)]
+    pub(crate) wire_gates: BTreeMap<u32, u8>,
     /// What hulls crushed and engineers cut in the last two seconds.
     #[serde(default)]
     pub crush_events: Vec<crate::vehicles::vehicle_crush::CrushEvent>,

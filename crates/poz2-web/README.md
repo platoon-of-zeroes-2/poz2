@@ -19,8 +19,8 @@ checks.
 | `GET /api/ladder` | one leaderboard, as JSON |
 | `GET /api/ladder/player?name=...` | one player's ratings and last matches, as JSON |
 | `GET /api/matches` | recent matches, as JSON |
-| `GET /link[?pubkey=...&name=...]` | where a player links a key to a Steam account (`link.html`) |
-| `GET /auth/steam?pubkey=...[&name=...]` | 303 to Steam's sign-in page |
+| `GET /link[?pubkey=...&name=...&ts=...&sig=...]` | where a player links a key to a Steam account (`link.html`) |
+| `GET /auth/steam?pubkey=...[&name=...&ts=...&sig=...]`, also as `/link/start` | 303 to Steam's sign-in page |
 | `GET /auth/steam/callback` | where Steam sends the player back to; links the key and confirms it |
 | `GET /api/identity/status?pubkey=...` | what is known about a key, as JSON |
 | `GET /healthz` | `{"ok":true,"service":"poz2-web"}` |
@@ -77,7 +77,7 @@ answer 429.
 ## Linking a Steam account
 
 A player is an Ed25519 key made by the game. The game opens
-`/link?pubkey=<64 hex>&name=<display name>`; the page shows the Player ID to compare with the
+`/link?pubkey=<64 hex>&name=<display name>&ts=<unix seconds>&sig=<128 hex>`; the page shows the Player ID to compare with the
 game and a button to Steam. After the sign-in (Steam OpenID 2.0, no password or API key here)
 the key is written to `<ladder-dir>/identities.json` (schema `poz2.identities.v1`, shared with
 `poz2-server`; fields this side does not know are kept).
@@ -100,8 +100,15 @@ the key is written to `<ladder-dir>/identities.json` (schema `poz2.identities.v1
   CoH2 record to the new key and sets `revoked` on the old one.
 - **Names.** A name another active key holds is refused; the player gets the Steam name, else
   `Player <id>`, and is told so. Linking the same key again with another name renames it.
-- **Keys.** A key that belongs to one Steam account cannot be linked to another (409). Public
-  keys are not secret, and this flow does not prove that the visitor holds the private key.
+  `Commander` is what a game without a name plays as: in a link it counts as no name, and
+  nobody is linked under it, whatever they are called on Steam.
+- **Keys.** A key that belongs to one Steam account cannot be linked to another (409).
+- **Proof of the key.** Public keys are not secret, so the game signs its links: `sig` is the
+  key's Ed25519 signature of `poz2-link-v1:<pubkey>:<ts>` (`poz2_version::link_proof_message`).
+  The pages then say "Client key signature verified". A link with only one of `ts` and `sig`,
+  with a `ts` more than 15 minutes off, or with a signature that does not fit answers 400. A
+  link without both, such as a key pasted by hand, works and proves nothing about the visitor.
+- **Country.** Steam's country counts first, else the one `poz2-server --geoip-csv` found.
 
 Each sign-in has a random state token that works once, for 10 minutes, in the browser that
 started it (cookie `poz2_link`). At most 4096 are open at once, and one address may start 20

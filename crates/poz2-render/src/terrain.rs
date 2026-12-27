@@ -5905,6 +5905,22 @@ impl TerrainMeshGrid {
         let under = craters.iter().filter_map(|c| self.under(c));
         under.map(|[x, z]| [wider(x, self.verts_x), wider(z, self.verts_z)]).collect()
     }
+
+    fn vertices(&self, [(x0, x1), (z0, z1)]: GridRect) -> impl Iterator<Item = usize> + use<> {
+        let across = self.verts_x;
+        (z0..=z1).flat_map(move |iz| iz * across + x0..=iz * across + x1)
+    }
+
+    /// How steep ground of the heights `h` is at vertex `i`, along `x` and along `z`.
+    fn slope_at(&self, h: &dyn Fn(usize) -> f32, i: usize) -> (f32, f32) {
+        let vx = self.verts_x;
+        let (ix, iz) = (i % vx, i / vx);
+        let (l, r) = (ix.saturating_sub(1), (ix + 1).min(vx - 1));
+        let (d, u) = (iz.saturating_sub(1), (iz + 1).min(self.verts_z - 1));
+        let gx = if r > l { (h(iz * vx + r) - h(iz * vx + l)) / ((r - l) as f32 * self.dx) } else { 0.0 };
+        let gz = if u > d { (h(u * vx + ix) - h(d * vx + ix)) / ((u - d) as f32 * self.dz) } else { 0.0 };
+        (gx, gz)
+    }
 }
 
 /// One crater to dig: `depth` is how much deeper to dig than already dug (a merged
@@ -5916,6 +5932,9 @@ pub struct CraterDig {
     pub radius: f32,
     pub depth: f32,
     pub scorch: f32,
+    /// Heavy (green) cover: a tall churned rim round a wide charred floor, to be told from a
+    /// light one at a glance.
+    pub heavy: bool,
 }
 
 /// The bowl part of a crater `r` metres from its centre: `-depth * (1 - (r/R)^2)^1.5`.
@@ -5946,6 +5965,24 @@ pub fn crater_lip(r: f32, radius: f32, depth: f32) -> f32 {
 /// `depth` is the dug depth (the sim depth times [`CRATER_DEPTH_SCALE`]).
 pub fn crater_displacement(r: f32, radius: f32, depth: f32) -> f32 {
     crater_bowl(r, radius, depth) + crater_lip(r, radius, depth)
+}
+
+/// How much taller the rim of a heavy crater is than its depth alone would make it.
+pub const HEAVY_CRATER_RIM: f32 = 1.35;
+
+/// Burn of the ground `r` metres from the centre of a heavy crater: charred black over most of
+/// its floor, churned dark earth up to the rim, and blown dirt around like [`crater_scorch`].
+pub fn heavy_crater_scorch(r: f32, radius: f32) -> f32 {
+    if radius <= 1e-3 {
+        return 0.0;
+    }
+    let t = r / radius;
+    if t < 1.0 {
+        (1.35 - 0.85 * t * t).clamp(0.0, 1.0)
+    } else {
+        // It goes on where the floor's burn ends, half burnt.
+        crater_scorch(r, radius) * (0.5 / 0.3)
+    }
 }
 
 /// Burn of the ground `r` metres from a crater's centre: charcoal ash (1) in the
@@ -6118,146 +6155,263 @@ pub fn dig_terrain_craters_over(mesh: &mut Mesh, craters: &[CraterDig], base: Op
         Some(VertexAttributeValues::Float32x4(c)) if c.len() == n => c,
         _ => vec![[1.0; 4]; n],
     };
-    // Vertex -> (bowl, lip) of this batch, merged across overlapping craters.
-    let mut digs: HashMap<usize, (f32, f32)> = HashMap::new();
-    for c in craters {
-        let Some([(ix0, ix1), (iz0, iz1)]) = grid.under(c) else {
-            continue;
-        };
-        let depth = c.depth.max(0.0) * CRATER_DEPTH_SCALE;
-        let reach = c.radius * CRATER_STREAK_REACH.max(CRATER_LIP_AT + 3.0 * CRATER_LIP_WIDTH);
-        let seed = crater_seed(c.x, c.z);
-        let scorch = c.scorch.clamp(0.0, 1.0);
-        // BUG-107: the rim hugs the ground it lands on. Its height is cut by the slope of
-        // the untouched ground under the crater and roughened round the ring, so a rim on
-        // a hillside or a road lies flush instead of standing out as a floating donut.
-        let slope = match base {
-            Some(b) => crater_ground_slope(&grid, &|i| b[i], c.x, c.z, c.radius),
-            None => crater_ground_slope(&grid, &|i| positions[i][1], c.x, c.z, c.radius),
-        };
-        let rim_scale = crater_rim_slope_scale(slope);
-        for iz in iz0..=iz1 {
-            for ix in ix0..=ix1 {
-                let i = iz * grid.verts_x + ix;
-                let [px, _, pz] = positions[i];
-                let (ddx, ddz) = (px - c.x, pz - c.z);
-                let r = (ddx * ddx + ddz * ddz).sqrt();
-                if r > reach {
-                    continue;
-                }
-                let b = crater_bowl(r, c.radius, depth);
-                let l = crater_lip(r, c.radius, depth) * rim_scale * crater_rim_noise(ddx, ddz, seed);
-                if b != 0.0 || l != 0.0 {
-                    let e = digs.entry(i).or_insert((0.0, 0.0));
-                    e.0 = crater_bowl_union(e.0, b);
-                    e.1 = e.1.max(l);
-                }
-                let burn = crater_scorch(r, c.radius).max(crater_streak_scorch(ddx, ddz, c.radius, seed)) * scorch;
-                let had = (1.0 - colors[i][3]).clamp(0.0, 1.0);
-                if burn > had + 1e-4 {
-                    let k = (1.0 - CRATER_SCORCH_DARKEN * burn) / (1.0 - CRATER_SCORCH_DARKEN * had);
-                    for v in colors[i].iter_mut().take(3) {
-                        *v *= k;
+    let mut ground = DugGround { grid, positions: &mut positions, normals: &mut normals, colors: &mut colors };
+    let moved = ground.dig(craters, base, None);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    moved
+}
+
+/// The vertices of a terrain mesh, taken out of it to be dug.
+struct DugGround<'a> {
+    grid: TerrainMeshGrid,
+    positions: &'a mut Vec<[f32; 3]>,
+    normals: &'a mut Vec<[f32; 3]>,
+    colors: &'a mut Vec<[f32; 4]>,
+}
+
+impl DugGround<'_> {
+    /// [`dig_terrain_craters_over`], or with `only` in those vertices alone and without their
+    /// normals.
+    fn dig(&mut self, craters: &[CraterDig], base: Option<&[f32]>, only: Option<&HashSet<usize>>) -> usize {
+        let Self { grid, positions, normals, colors } = self;
+        // Vertex -> (bowl, lip) of this batch, merged across overlapping craters.
+        let mut digs: HashMap<usize, (f32, f32)> = HashMap::new();
+        for c in craters {
+            let Some([(ix0, ix1), (iz0, iz1)]) = grid.under(c) else {
+                continue;
+            };
+            let depth = c.depth.max(0.0) * CRATER_DEPTH_SCALE;
+            let reach = c.radius * CRATER_STREAK_REACH.max(CRATER_LIP_AT + 3.0 * CRATER_LIP_WIDTH);
+            let seed = crater_seed(c.x, c.z);
+            let scorch = c.scorch.clamp(0.0, 1.0);
+            // BUG-107: the rim hugs the ground it lands on. Its height is cut by the slope of
+            // the untouched ground under the crater and roughened round the ring, so a rim on
+            // a hillside or a road lies flush instead of standing out as a floating donut.
+            let slope = match base {
+                Some(b) => crater_ground_slope(grid, &|i| b[i], c.x, c.z, c.radius),
+                None => crater_ground_slope(grid, &|i| positions[i][1], c.x, c.z, c.radius),
+            };
+            let rim_scale = crater_rim_slope_scale(slope) * if c.heavy { HEAVY_CRATER_RIM } else { 1.0 };
+            for iz in iz0..=iz1 {
+                for ix in ix0..=ix1 {
+                    let i = iz * grid.verts_x + ix;
+                    if only.is_some_and(|only| !only.contains(&i)) {
+                        continue;
                     }
-                    colors[i][3] = 1.0 - burn;
-                }
-            }
-        }
-    }
-    // What moves, and how high it stood.
-    let mut before: HashMap<usize, f32> = HashMap::with_capacity(digs.len());
-    for (&i, &(b, l)) in &digs {
-        let disp = b + l;
-        if disp == 0.0 {
-            continue;
-        }
-        let was = positions[i][1];
-        positions[i][1] = match base {
-            Some(base) => base[i] - crater_stack(base[i] - was, -disp),
-            None => was + disp,
-        };
-        before.insert(i, was);
-    }
-    let moved_ids: Vec<usize> = before.keys().copied().collect();
-    let moved = moved_ids.len();
-    if moved > 0 {
-        let vx = grid.verts_x;
-        let neighbours = |i: usize| -> Option<[usize; 4]> {
-            let (ix, iz) = (i % vx, i / vx);
-            (ix > 0 && iz > 0 && ix + 1 < vx && iz + 1 < grid.verts_z).then(|| [i - 1, i + 1, i - vx, i + vx])
-        };
-        // Spike limiter: two Jacobi passes pull outliers back toward their neighbours.
-        let max_dev = CRATER_SPIKE_SLOPE * grid.dx.min(grid.dz);
-        for _ in 0..2 {
-            let snap: Vec<(usize, f32)> = moved_ids
-                .iter()
-                .filter_map(|&i| {
-                    let nb = neighbours(i)?;
-                    let avg = nb.iter().map(|&j| positions[j][1]).sum::<f32>() * 0.25;
-                    let dev = positions[i][1] - avg;
-                    (dev.abs() > max_dev).then(|| (i, avg + dev.signum() * max_dev))
-                })
-                .collect();
-            if snap.is_empty() {
-                break;
-            }
-            for (i, y) in snap {
-                positions[i][1] = y;
-            }
-        }
-        // Deep pits: bake bowl occlusion into the relief shade by how far each vertex
-        // now sits below its untouched height. The ratio against its depth before this
-        // batch keeps repeat digs from compounding. Needs `base`: without it the old
-        // depth is unknown, so plain digs stay as they were.
-        if let Some(base) = base {
-            for &i in &moved_ids {
-                let k = crater_pit_occlusion(base[i] - positions[i][1])
-                    / crater_pit_occlusion(base[i] - before[&i]);
-                if k < 1.0 - 1e-4 || k > 1.0 + 1e-4 {
-                    for v in colors[i].iter_mut().take(3) {
-                        *v *= k;
+                    let [px, _, pz] = positions[i];
+                    let (ddx, ddz) = (px - c.x, pz - c.z);
+                    let r = (ddx * ddx + ddz * ddz).sqrt();
+                    if r > reach {
+                        continue;
+                    }
+                    let b = crater_bowl(r, c.radius, depth);
+                    let l = crater_lip(r, c.radius, depth) * rim_scale * crater_rim_noise(ddx, ddz, seed);
+                    if b != 0.0 || l != 0.0 {
+                        let e = digs.entry(i).or_insert((0.0, 0.0));
+                        e.0 = crater_bowl_union(e.0, b);
+                        e.1 = e.1.max(l);
+                    }
+                    let floor = if c.heavy { heavy_crater_scorch(r, c.radius) } else { crater_scorch(r, c.radius) };
+                    let burn = floor.max(crater_streak_scorch(ddx, ddz, c.radius, seed)) * scorch;
+                    let had = (1.0 - colors[i][3]).clamp(0.0, 1.0);
+                    if burn > had + 1e-4 {
+                        let k = (1.0 - CRATER_SCORCH_DARKEN * burn) / (1.0 - CRATER_SCORCH_DARKEN * had);
+                        for v in colors[i].iter_mut().take(3) {
+                            *v *= k;
+                        }
+                        colors[i][3] = 1.0 - burn;
                     }
                 }
             }
         }
-        // Normals from the dug grid: the surface's own slope plus exactly what the dig
-        // changed, so the hole shades crisply and the ring blends into untouched ground.
-        let mut ring: HashSet<usize> = HashSet::with_capacity(moved * 2);
-        for &i in &moved_ids {
-            let (ix, iz) = (i % vx, i / vx);
-            for (ox, oz) in [(0i64, 0i64), (-1, 0), (1, 0), (0, -1), (0, 1)] {
-                let (jx, jz) = (ix as i64 + ox, iz as i64 + oz);
-                if jx >= 0 && jz >= 0 && (jx as usize) < vx && (jz as usize) < grid.verts_z {
-                    ring.insert(jz as usize * vx + jx as usize);
-                }
-            }
-        }
-        let slope = |h: &dyn Fn(usize) -> f32, i: usize| -> (f32, f32) {
-            let (ix, iz) = (i % vx, i / vx);
-            let (l, r) = (ix.saturating_sub(1), (ix + 1).min(vx - 1));
-            let (d, u) = (iz.saturating_sub(1), (iz + 1).min(grid.verts_z - 1));
-            let gx = if r > l { (h(iz * vx + r) - h(iz * vx + l)) / ((r - l) as f32 * grid.dx) } else { 0.0 };
-            let gz = if u > d { (h(u * vx + ix) - h(d * vx + ix)) / ((u - d) as f32 * grid.dz) } else { 0.0 };
-            (gx, gz)
-        };
-        for i in ring {
-            let (bx, bz) = slope(&|j| before.get(&j).copied().unwrap_or(positions[j][1]), i);
-            let (ax, az) = slope(&|j| positions[j][1], i);
-            let (gx, gz) = (ax - bx, az - bz);
-            if gx == 0.0 && gz == 0.0 {
+        // What moves, and how high it stood.
+        let mut before: HashMap<usize, f32> = HashMap::with_capacity(digs.len());
+        for (&i, &(b, l)) in &digs {
+            let disp = b + l;
+            if disp == 0.0 {
                 continue;
             }
-            let [nx, ny, nz] = normals[i];
-            let ny = ny.max(0.05);
-            let (sx, sz) = (-nx / ny + gx, -nz / ny + gz);
-            let nn = Vec3::new(-sx, 1.0, -sz).normalize_or(Vec3::Y);
-            normals[i] = [nn.x, nn.y, nn.z];
+            let was = positions[i][1];
+            positions[i][1] = match base {
+                Some(base) => base[i] - crater_stack(base[i] - was, -disp),
+                None => was + disp,
+            };
+            before.insert(i, was);
+        }
+        let moved_ids: Vec<usize> = before.keys().copied().collect();
+        let moved = moved_ids.len();
+        if moved > 0 {
+            let vx = grid.verts_x;
+            let neighbours = |i: usize| -> Option<[usize; 4]> {
+                let (ix, iz) = (i % vx, i / vx);
+                (ix > 0 && iz > 0 && ix + 1 < vx && iz + 1 < grid.verts_z).then(|| [i - 1, i + 1, i - vx, i + vx])
+            };
+            // Spike limiter: two Jacobi passes pull outliers back toward their neighbours.
+            let max_dev = CRATER_SPIKE_SLOPE * grid.dx.min(grid.dz);
+            for _ in 0..2 {
+                let snap: Vec<(usize, f32)> = moved_ids
+                    .iter()
+                    .filter_map(|&i| {
+                        let nb = neighbours(i)?;
+                        let avg = nb.iter().map(|&j| positions[j][1]).sum::<f32>() * 0.25;
+                        let dev = positions[i][1] - avg;
+                        (dev.abs() > max_dev).then(|| (i, avg + dev.signum() * max_dev))
+                    })
+                    .collect();
+                if snap.is_empty() {
+                    break;
+                }
+                for (i, y) in snap {
+                    positions[i][1] = y;
+                }
+            }
+            // Deep pits: bake bowl occlusion into the relief shade by how far each vertex
+            // now sits below its untouched height. The ratio against its depth before this
+            // batch keeps repeat digs from compounding. Needs `base`: without it the old
+            // depth is unknown, so plain digs stay as they were.
+            if let Some(base) = base {
+                for &i in &moved_ids {
+                    let k = crater_pit_occlusion(base[i] - positions[i][1])
+                        / crater_pit_occlusion(base[i] - before[&i]);
+                    if k < 1.0 - 1e-4 || k > 1.0 + 1e-4 {
+                        for v in colors[i].iter_mut().take(3) {
+                            *v *= k;
+                        }
+                    }
+                }
+            }
+            if only.is_some() {
+                return moved;
+            }
+            // Normals from the dug grid: the surface's own slope plus exactly what the dig
+            // changed, so the hole shades crisply and the ring blends into untouched ground.
+            let mut ring: HashSet<usize> = HashSet::with_capacity(moved * 2);
+            for &i in &moved_ids {
+                let (ix, iz) = (i % vx, i / vx);
+                for (ox, oz) in [(0i64, 0i64), (-1, 0), (1, 0), (0, -1), (0, 1)] {
+                    let (jx, jz) = (ix as i64 + ox, iz as i64 + oz);
+                    if jx >= 0 && jz >= 0 && (jx as usize) < vx && (jz as usize) < grid.verts_z {
+                        ring.insert(jz as usize * vx + jx as usize);
+                    }
+                }
+            }
+            for i in ring {
+                let was = grid.slope_at(&|j| before.get(&j).copied().unwrap_or(positions[j][1]), i);
+                let now = grid.slope_at(&|j| positions[j][1], i);
+                normals[i] = leaned(normals[i], (now.0 - was.0, now.1 - was.1));
+            }
+        }
+        moved
+    }
+}
+
+/// `normal` on ground that got steeper by `(gx, gz)`.
+fn leaned(normal: [f32; 3], (gx, gz): (f32, f32)) -> [f32; 3] {
+    if gx == 0.0 && gz == 0.0 {
+        return normal;
+    }
+    let [nx, ny, nz] = normal;
+    let ny = ny.max(0.05);
+    let (sx, sz) = (-nx / ny + gx, -nz / ny + gz);
+    Vec3::new(-sx, 1.0, -sz).normalize_or(Vec3::Y).to_array()
+}
+
+/// The ground's own normals and colours where craters were dug since: with the untouched
+/// heights all that it takes to fill one in again.
+#[derive(Default)]
+pub struct PristineGround {
+    kept: HashMap<usize, ([f32; 3], [f32; 4])>,
+}
+
+impl PristineGround {
+    /// Remember what `craters` are about to change in `mesh`.
+    pub fn keep(&mut self, mesh: &Mesh, craters: &[CraterDig]) {
+        use bevy::render::mesh::VertexAttributeValues as V;
+        let (Some(V::Float32x3(positions)), Some(V::Float32x3(normals)), Some(V::Float32x4(colors))) = (
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION),
+            mesh.attribute(Mesh::ATTRIBUTE_NORMAL),
+            mesh.attribute(Mesh::ATTRIBUTE_COLOR),
+        ) else {
+            return;
+        };
+        let Some(grid) = TerrainMeshGrid::from_positions(positions) else { return };
+        for i in grid.changed_by(craters).into_iter().flat_map(|rect| grid.vertices(rect)) {
+            if let (Some(n), Some(c)) = (normals.get(i), colors.get(i)) {
+                self.kept.entry(i).or_insert((*n, *c));
+            }
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.kept.clear();
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.kept.len()
+    }
+}
+
+/// Fill the craters `gone` in again: the ground under them is as if only those `left` had ever
+/// been dug, batch after batch as they were. `base` are the untouched heights and `pristine`
+/// what the digs before kept.
+pub fn refill_terrain_craters(
+    mesh: &mut Mesh,
+    gone: &[CraterDig],
+    left: &[Vec<CraterDig>],
+    base: &[f32],
+    pristine: &mut PristineGround,
+) {
+    use bevy::render::mesh::VertexAttributeValues as V;
+    let (Some(V::Float32x3(positions)), Some(V::Float32x3(normals)), Some(V::Float32x4(colors))) = (
+        mesh.attribute(Mesh::ATTRIBUTE_POSITION),
+        mesh.attribute(Mesh::ATTRIBUTE_NORMAL),
+        mesh.attribute(Mesh::ATTRIBUTE_COLOR),
+    ) else {
+        return;
+    };
+    let n = positions.len();
+    let Some(grid) = TerrainMeshGrid::from_positions(positions).filter(|_| [base.len(), normals.len(), colors.len()] == [n; 3]) else {
+        return;
+    };
+    let (Some(V::Float32x3(mut positions)), Some(V::Float32x3(mut normals)), Some(V::Float32x4(mut colors))) = (
+        mesh.remove_attribute(Mesh::ATTRIBUTE_POSITION),
+        mesh.remove_attribute(Mesh::ATTRIBUTE_NORMAL),
+        mesh.remove_attribute(Mesh::ATTRIBUTE_COLOR),
+    ) else {
+        return;
+    };
+    let holes = grid.changed_by(gone);
+    let here: HashSet<usize> = holes.iter().flat_map(|rect| grid.vertices(*rect)).collect();
+    for &i in &here {
+        positions[i][1] = base[i];
+        if let Some((normal, color)) = pristine.kept.get(&i) {
+            (normals[i], colors[i]) = (*normal, *color);
+        }
+    }
+    let meets = |c: &CraterDig| {
+        let [x, z] = grid.changed_by(std::slice::from_ref(c)).first().copied()?;
+        holes.iter().any(|[hx, hz]| x.0 <= hx.1 && hx.0 <= x.1 && z.0 <= hz.1 && hz.0 <= z.1).then_some([x, z])
+    };
+    let mut dug: HashSet<usize> = HashSet::new();
+    let mut ground = DugGround { grid, positions: &mut positions, normals: &mut normals, colors: &mut colors };
+    for batch in left {
+        let near: Vec<CraterDig> = batch.iter().filter(|c| meets(c).is_some()).copied().collect();
+        dug.extend(near.iter().filter_map(meets).flat_map(|rect| grid.vertices(rect)).filter(|i| here.contains(i)));
+        ground.dig(&near, Some(base), Some(&here));
+    }
+    for &i in &here {
+        let (was, now) = (grid.slope_at(&|j| base[j], i), grid.slope_at(&|j| positions[j][1], i));
+        normals[i] = leaned(normals[i], (now.0 - was.0, now.1 - was.1));
+        if !dug.contains(&i) {
+            pristine.kept.remove(&i);
         }
     }
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
-    moved
 }
 
 /// Depth (m) of a crater saved before Milestone 26 (`depth == 0`), from its radius.
@@ -6668,11 +6822,14 @@ fn refine_overlay_near(buf: &mut OverlayBuffers, zones: &[(f32, f32, f32)], max_
 /// ([`ROAD_CRATER_LIFT_M`], [`DECAL_CRATER_LIFT_M`]), and takes the dug ground's normal.
 /// Vertices farther out are never touched. Idempotent: running it again for the same
 /// craters changes nothing. Returns how many vertices were re-seated.
+///
+/// `refilled` craters were filled in again: what had dropped into them comes back up.
 pub fn re_conform_roads_and_decals_to_crater(
     overlay: &mut Mesh,
     kind: TerrainOverlayKind,
     surface: &TerrainSurfacePatch,
     craters: &[CraterDig],
+    refilled: bool,
 ) -> usize {
     let zones = crater_zones(craters);
     if !reaches_in(overlay, &zones) {
@@ -6696,7 +6853,9 @@ pub fn re_conform_roads_and_decals_to_crater(
         };
         if surface.has_base() {
             let moved = surface.base_height_at(x, z).is_some_and(|b| (ground - b).abs() > 1.0e-4);
-            if !moved {
+            // On filled ground only what a crater had taken along is out of place.
+            let left_behind = refilled && !(ground..=ground + lift + OVERLAY_OUT_OF_PLACE_M).contains(&y);
+            if !moved && !left_behind {
                 continue;
             }
         }
@@ -6718,6 +6877,9 @@ pub fn re_conform_roads_and_decals_to_crater(
     buf.put(overlay);
     seated
 }
+
+/// A road or decal this much (m) higher than it is laid on dug ground hangs in the air.
+const OVERLAY_OUT_OF_PLACE_M: f32 = 0.08;
 
 /// Where `craters` may move a road or a decal: centre and reach.
 fn crater_zones(craters: &[CraterDig]) -> Vec<(f32, f32, f32)> {
@@ -6772,13 +6934,14 @@ pub fn craters_reach(craters: &[CraterDig], bounds: &bevy::render::primitives::A
 /// terrain's untouched heights (`terrain_base_heights`, the same ones the dig used).
 /// Call it right after each dig. Returns the overlay meshes it changed; their entities'
 /// `bevy::render::primitives::Aabb` should be removed so Bevy recomputes the bounds of a
-/// road that sank below its old box.
+/// road that sank below its old box. `refilled` as in [`re_conform_roads_and_decals_to_crater`].
 pub fn conform_terrain_overlays_to_craters(
     meshes: &mut Assets<Mesh>,
     terrain: AssetId<Mesh>,
     base_heights: Option<&[f32]>,
     overlays: &[(AssetId<Mesh>, TerrainOverlayKind)],
     craters: &[CraterDig],
+    refilled: bool,
 ) -> Vec<AssetId<Mesh>> {
     let mut changed = Vec::new();
     let live: Vec<&CraterDig> = craters.iter().filter(|c| c.x.is_finite() && c.z.is_finite() && c.radius > 0.05).collect();
@@ -6809,7 +6972,7 @@ pub fn conform_terrain_overlays_to_craters(
         let Some(mesh) = meshes.get_mut(id) else {
             continue;
         };
-        if re_conform_roads_and_decals_to_crater(mesh, kind, &patch, craters) > 0 {
+        if re_conform_roads_and_decals_to_crater(mesh, kind, &patch, craters, refilled) > 0 {
             changed.push(id);
         }
     }
@@ -6913,6 +7076,7 @@ mod crater_tests {
                 radius: 3.5,
                 depth: 0.55,
                 scorch: 1.0,
+                heavy: false,
             }],
         );
         assert!(moved > 20, "a 3.5 m crater moves dozens of 1 m vertices, moved {moved}");
@@ -6946,6 +7110,7 @@ mod crater_tests {
                 radius: 3.5,
                 depth: 0.0,
                 scorch: 1.0,
+                heavy: false,
             }],
         );
         assert_eq!(again, 0);
@@ -6961,7 +7126,7 @@ mod crater_tests {
         let (radius, depth) = (4.0, 0.6);
         dig_terrain_craters_over(
             &mut mesh,
-            &[CraterDig { x: 0.0, z: 0.0, radius, depth, scorch: 1.0 }],
+            &[CraterDig { x: 0.0, z: 0.0, radius, depth, scorch: 1.0, heavy: false }],
             Some(&base),
         );
         let pos = attr3(&mesh, Mesh::ATTRIBUTE_POSITION);
@@ -7022,7 +7187,7 @@ mod crater_tests {
         for _ in 0..40 {
             dig_terrain_craters_over(
                 &mut mesh,
-                &[CraterDig { x: 0.0, z: 0.0, radius: 3.0, depth: 0.7, scorch: 1.0 }],
+                &[CraterDig { x: 0.0, z: 0.0, radius: 3.0, depth: 0.7, scorch: 1.0, heavy: false }],
                 Some(&base),
             );
         }
@@ -7038,8 +7203,8 @@ mod crater_tests {
         dig_terrain_craters_over(
             &mut mesh,
             &[
-                CraterDig { x: -1.0, z: 0.0, radius: 3.0, depth: 0.5, scorch: 1.0 },
-                CraterDig { x: 1.0, z: 0.0, radius: 3.0, depth: 0.5, scorch: 1.0 },
+                CraterDig { x: -1.0, z: 0.0, radius: 3.0, depth: 0.5, scorch: 1.0, heavy: false },
+                CraterDig { x: 1.0, z: 0.0, radius: 3.0, depth: 0.5, scorch: 1.0, heavy: false },
             ],
             Some(&base),
         );
@@ -7048,7 +7213,7 @@ mod crater_tests {
         assert!(deepest < 0.5 * CRATER_DEPTH_SCALE * 1.15, "merged bowls stay one bowl deep, {deepest}");
         // A crater narrower than the grid cannot punch a single-vertex pit.
         let mut mesh = build_terrain_mesh(&flat_map(41), true);
-        dig_terrain_craters(&mut mesh, &[CraterDig { x: 0.0, z: 0.0, radius: 0.9, depth: 1.0, scorch: 1.0 }]);
+        dig_terrain_craters(&mut mesh, &[CraterDig { x: 0.0, z: 0.0, radius: 0.9, depth: 1.0, scorch: 1.0, heavy: false }]);
         let pos = attr3(&mesh, Mesh::ATTRIBUTE_POSITION);
         let c = vertex_at(&pos, 0.0, 0.0);
         let nb = [vertex_at(&pos, 1.0, 0.0), vertex_at(&pos, -1.0, 0.0), vertex_at(&pos, 0.0, 1.0), vertex_at(&pos, 0.0, -1.0)];
@@ -7117,12 +7282,12 @@ mod crater_tests {
     fn demo_crater_on_road(cx: f32) -> (Mesh, Mesh, Mesh, TerrainSurfacePatch, CraterDig) {
         let mut terrain = build_terrain_mesh(&flat_map(41), true);
         let base = terrain_base_heights(&terrain).unwrap();
-        let crater = CraterDig { x: cx, z: 0.0, radius: 3.5, depth: 0.8, scorch: 1.0 };
+        let crater = CraterDig { x: cx, z: 0.0, radius: 3.5, depth: 0.8, scorch: 1.0, heavy: false };
         dig_terrain_craters_over(&mut terrain, &[crater], Some(&base));
         let before = straight_road(30.0, 6.0, 2.0);
         let mut road = before.clone();
         let patch = TerrainSurfacePatch::from_mesh(&terrain, Some(&base), -20.0, -20.0, 20.0, 20.0).expect("patch");
-        let seated = re_conform_roads_and_decals_to_crater(&mut road, TerrainOverlayKind::RoadRibbon, &patch, &[crater]);
+        let seated = re_conform_roads_and_decals_to_crater(&mut road, TerrainOverlayKind::RoadRibbon, &patch, &[crater], false);
         assert!(seated > 20, "the road over the crater is re-seated, {seated} vertices");
         (before, road, terrain, patch, crater)
     }
@@ -7215,7 +7380,7 @@ mod crater_tests {
             assert!(up * orig > 0.0, "triangle winding flipped");
         }
         // Idempotent.
-        let again = re_conform_roads_and_decals_to_crater(&mut road, TerrainOverlayKind::RoadRibbon, &patch, &[crater]);
+        let again = re_conform_roads_and_decals_to_crater(&mut road, TerrainOverlayKind::RoadRibbon, &patch, &[crater], false);
         assert_eq!(again, 0);
         assert_eq!(attr3(&road, Mesh::ATTRIBUTE_POSITION), pos);
     }
@@ -7227,7 +7392,7 @@ mod crater_tests {
         let mut meshes = Assets::<Mesh>::default();
         let mut terrain = build_terrain_mesh(&flat_map(41), true);
         let base = terrain_base_heights(&terrain).unwrap();
-        let crater = CraterDig { x: 0.0, z: 0.0, radius: 3.0, depth: 0.6, scorch: 1.0 };
+        let crater = CraterDig { x: 0.0, z: 0.0, radius: 3.0, depth: 0.6, scorch: 1.0, heavy: false };
         dig_terrain_craters_over(&mut terrain, &[crater], Some(&base));
         let t = meshes.add(terrain).id();
         let near = meshes.add(straight_road(20.0, 5.0, 2.0)).id();
@@ -7240,6 +7405,7 @@ mod crater_tests {
             Some(&base),
             &[(near, TerrainOverlayKind::RoadRibbon), (far, TerrainOverlayKind::Decal)],
             &[crater],
+            false,
         );
         assert_eq!(changed, vec![near]);
         assert_eq!(TerrainOverlayKind::Decal.crater_lift(), DECAL_CRATER_LIFT_M);
@@ -7252,13 +7418,13 @@ mod crater_tests {
         let mut terrain = build_terrain_mesh(&flat_map(161), true);
         let base = terrain_base_heights(&terrain).unwrap();
         let craters = [
-            CraterDig { x: 1.0, z: 0.5, radius: 3.5, depth: 0.8, scorch: 1.0 },
-            CraterDig { x: 6.0, z: -1.0, radius: 2.0, depth: 0.5, scorch: 1.0 },
+            CraterDig { x: 1.0, z: 0.5, radius: 3.5, depth: 0.8, scorch: 1.0, heavy: false },
+            CraterDig { x: 6.0, z: -1.0, radius: 2.0, depth: 0.5, scorch: 1.0, heavy: false },
         ];
         dig_terrain_craters_over(&mut terrain, &craters, Some(&base));
         let patch = TerrainSurfacePatch::from_mesh(&terrain, Some(&base), -12.0, -12.0, 12.0, 12.0).expect("patch");
         let conform = |road: &mut Mesh| {
-            re_conform_roads_and_decals_to_crater(road, TerrainOverlayKind::RoadRibbon, &patch, &craters)
+            re_conform_roads_and_decals_to_crater(road, TerrainOverlayKind::RoadRibbon, &patch, &craters, false)
         };
         let road = |x: f32, z: f32| straight_road(30.0, 6.0, 2.0).translated_by(Vec3::new(x, 0.0, z));
         let mut alone = road(0.0, 0.0);
@@ -7280,12 +7446,12 @@ mod crater_tests {
         assert_eq!(now[own..own + hit.len()], hit[..], "the road itself");
         assert_eq!(now[own + hit.len()..], was[2 * own..], "the road after it");
         // Between the roads nothing is touched at all.
-        let beside = [CraterDig { x: 0.0, z: 30.0, radius: 3.0, depth: 0.6, scorch: 1.0 }];
+        let beside = [CraterDig { x: 0.0, z: 30.0, radius: 3.0, depth: 0.6, scorch: 1.0, heavy: false }];
         assert!(!reaches_in(&all, &crater_zones(&beside)));
         let mut meshes = Assets::<Mesh>::default();
         let (t, all) = (meshes.add(terrain).id(), meshes.add(all).id());
         let overlays = [(all, TerrainOverlayKind::RoadRibbon)];
-        assert!(conform_terrain_overlays_to_craters(&mut meshes, t, Some(&base), &overlays, &beside).is_empty());
+        assert!(conform_terrain_overlays_to_craters(&mut meshes, t, Some(&base), &overlays, &beside, false).is_empty());
 
         // A sheet so large that all its corners are far away is hit as well.
         let mut sheet = Plane3d::default().mesh().size(80.0, 80.0).build().translated_by(Vec3::Y * 2.0);
@@ -7339,13 +7505,13 @@ mod crater_tests {
                 let mesh = meshes.get(*id).unwrap();
                 let p = attr3(mesh, Mesh::ATTRIBUTE_POSITION);
                 let [x, _, z] = p[p.len() / 2];
-                let crater = [CraterDig { x, z, radius: 4.0, depth: 0.8, scorch: 1.0 }];
+                let crater = [CraterDig { x, z, radius: 4.0, depth: 0.8, scorch: 1.0, heavy: false }];
                 let began = Instant::now();
                 dig_terrain_craters_over(&mut terrain, &crater, Some(&base));
                 let dug = began.elapsed();
                 let ground = meshes.add(terrain.clone()).id();
                 let began = Instant::now();
-                let changed = conform_terrain_overlays_to_craters(&mut meshes, ground, Some(&base), &laid, &crater);
+                let changed = conform_terrain_overlays_to_craters(&mut meshes, ground, Some(&base), &laid, &crater, false);
                 println!(
                     "  {kind:?} {size:?}: dug in {:.2} ms, {} of the meshes on it re-seated in {:.2} ms",
                     dug.as_secs_f64() * 1e3,
@@ -7380,7 +7546,7 @@ mod crater_tests {
             let mut mesh = build_terrain_mesh(map, true);
             let before = attr3(&mesh, Mesh::ATTRIBUTE_POSITION);
             let base = terrain_base_heights(&mesh).unwrap();
-            dig_terrain_craters_over(&mut mesh, &[CraterDig { x: 0.0, z: 0.0, radius, depth, scorch: 1.0 }], Some(&base));
+            dig_terrain_craters_over(&mut mesh, &[CraterDig { x: 0.0, z: 0.0, radius, depth, scorch: 1.0, heavy: false }], Some(&base));
             (before, attr3(&mesh, Mesh::ATTRIBUTE_POSITION))
         };
         // Highest the dig raised any vertex outside the bowl, over its untouched height.
@@ -7427,7 +7593,7 @@ mod crater_tests {
     #[test]
     fn m55_surface_height_follows_the_drawn_triangles() {
         let mut mesh = build_terrain_mesh(&hillside_map(21, 0.3), true);
-        dig_terrain_craters(&mut mesh, &[CraterDig { x: 1.0, z: 2.0, radius: 3.0, depth: 0.5, scorch: 1.0 }]);
+        dig_terrain_craters(&mut mesh, &[CraterDig { x: 1.0, z: 2.0, radius: 3.0, depth: 0.5, scorch: 1.0, heavy: false }]);
         let pos = attr3(&mesh, Mesh::ATTRIBUTE_POSITION);
         let grid = TerrainMeshGrid::from_positions(&pos).unwrap();
         for p in pos.iter().step_by(7) {
@@ -8268,7 +8434,7 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
         let centre = ((0.0 - grid.z0) / grid.dz).round() as usize * grid.verts_x + ((0.0 - grid.x0) / grid.dx).round() as usize;
         let dig = |depth: f32, with_base: bool| {
             let mut m = fresh.clone();
-            let c = CraterDig { x: 0.0, z: 0.0, radius: 5.0, depth, scorch: 1.0 };
+            let c = CraterDig { x: 0.0, z: 0.0, radius: 5.0, depth, scorch: 1.0, heavy: false };
             dig_terrain_craters_over(&mut m, &[c], with_base.then_some(base.as_slice()));
             m
         };
@@ -8292,7 +8458,7 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
         let mut again = shaded.clone();
         dig_terrain_craters_over(
             &mut again,
-            &[CraterDig { x: 0.0, z: 0.0, radius: 5.0, depth: 0.0, scorch: 1.0 }],
+            &[CraterDig { x: 0.0, z: 0.0, radius: 5.0, depth: 0.0, scorch: 1.0, heavy: false }],
             Some(&base),
         );
         assert!((rgb_at(&again, centre)[0] - rgb_at(&shaded, centre)[0]).abs() < 1e-5);
@@ -10824,7 +10990,7 @@ mod m51_tests {
         let map = propped();
         let mut mesh = build_terrain_mesh(&map, true);
         let before = color_at(&map, &vertex_colors(&mesh), 0.0, 22.0);
-        dig_terrain_craters(&mut mesh, &[CraterDig { x: 0.0, z: 23.0, radius: 3.0, depth: 0.4, scorch: 1.0 }]);
+        dig_terrain_craters(&mut mesh, &[CraterDig { x: 0.0, z: 23.0, radius: 3.0, depth: 0.4, scorch: 1.0, heavy: false }]);
         let after = color_at(&map, &vertex_colors(&mesh), 0.0, 22.0);
         let (t0, t1) = (decode_contact_shade(before).1, decode_contact_shade(after).1);
         assert!(t0 > 0.3 && (t0 - t1).abs() < 1e-4, "trample {t0} -> {t1}");

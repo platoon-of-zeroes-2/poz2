@@ -1707,6 +1707,14 @@ pub struct ReplayPlaybackState {
     /// M86: the seats a computer played, for a resume-live rebuild. Without them the rebuilt
     /// match waited for a computer's vote on every surrender it replayed.
     pub computer_players: Vec<PlayerId>,
+    /// The build that recorded the match, empty when unknown.
+    pub build: String,
+    /// Display names by seat; empty when unknown.
+    pub player_names: Vec<String>,
+    /// The team that won the recorded match, when known.
+    pub winner: Option<poz2_sim::TeamId>,
+    /// The file was damaged, and this is what could be read of it.
+    pub damaged: bool,
 }
 
 /// Playback speed steps of the Milestone 41 replay bar.
@@ -1791,6 +1799,10 @@ impl Default for ReplayPlaybackState {
             local_player_id: 0,
             rules: poz2_sim::MatchRules::default(),
             computer_players: Vec::new(),
+            build: String::new(),
+            player_names: Vec::new(),
+            winner: None,
+            damaged: false,
         }
     }
 }
@@ -1868,6 +1880,10 @@ impl ReplayPlaybackState {
         self.local_player_id = replay.local_player_id;
         self.rules = replay.rules.sanitized();
         self.computer_players = replay.computer_players;
+        self.build = replay.build;
+        self.player_names = replay.player_names;
+        self.winner = replay.winner;
+        self.damaged = false;
     }
 
     /// Sim-time multiplier of playback: `0.5`, `1`, `2`, `4` or `8`. `main.rs` scales the
@@ -2438,6 +2454,8 @@ pub struct LobbyState {
     /// The replay the player chose to watch. `main.rs` takes it to start playback.
     #[allow(dead_code)] // Read by the Milestone 20 playback path in `main.rs`.
     pub pending_replay: Option<SavedReplay>,
+    /// [`Self::pending_replay`] is what could be read of a damaged file.
+    pub pending_replay_damaged: bool,
     /// Milestone 41: the Ranked Rotation Team & Map Draft and dedicated-server panel.
     pub ranked: RankedDraftPanel,
     /// Milestone 41: a dedicated `poz2-server` session to open (connect or self-host).
@@ -2806,6 +2824,7 @@ impl LobbyState {
             replay_entries: Vec::new(),
             replay_selected: None,
             pending_replay: None,
+            pending_replay_damaged: false,
             ranked: RankedDraftPanel::default(),
             pending_server_session: None,
             tax_edit: None,
@@ -6707,6 +6726,7 @@ fn watch_selected_replay(state: &mut LobbyState) {
                 state.status_text = format!("Loading replay {} ({caution})...", replay.name);
             }
             state.pending_replay = Some(replay);
+            state.pending_replay_damaged = recovery.is_some();
             state.replays_modal_open = false;
         }
         Err(err) => state.status_text = format!("Could not open {} ({err}).", entry.name),

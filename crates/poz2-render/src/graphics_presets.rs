@@ -5,7 +5,7 @@
 //! puffs, sparks and flying stones be in the air at once and keeps tread marks for a shorter
 //! stretch. Nothing here touches the simulation or what a player can see of the enemy.
 //!
-//! Shadows, particles, marks and the frame cap follow the option at once. Textures are cut as
+//! Shadows, particles, marks, the minimap and the frame cap follow the option at once. Textures are cut as
 //! they are put on the card: a map's at its next load, the units' when the game starts.
 
 use std::time::{Duration, Instant};
@@ -45,6 +45,8 @@ pub struct GraphicsProfile {
     pub tread_marks: usize,
     /// Burn marks of incendiary shells kept on the map.
     pub burn_marks: usize,
+    /// Side of the minimap's texture (px).
+    pub minimap_px: usize,
 }
 
 impl GraphicsQuality {
@@ -68,6 +70,7 @@ impl GraphicsQuality {
                 debris: Some(60),
                 tread_marks: 120,
                 burn_marks: 12,
+                minimap_px: 256,
             },
             GraphicsQuality::Medium => GraphicsProfile {
                 texture_px: Some(1024),
@@ -77,6 +80,7 @@ impl GraphicsQuality {
                 debris: Some(220),
                 tread_marks: 300,
                 burn_marks: 30,
+                minimap_px: 512,
             },
             GraphicsQuality::High => GraphicsProfile {
                 texture_px: None,
@@ -86,6 +90,7 @@ impl GraphicsQuality {
                 debris: None,
                 tread_marks: crate::MAX_TRACK_SEGMENTS,
                 burn_marks: crate::MAX_ARTILLERY_SCORCHES,
+                minimap_px: 1024,
             },
         }
     }

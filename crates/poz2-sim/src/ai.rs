@@ -40,6 +40,8 @@ pub struct TacticalAiController {
     aggression: f32,
     directive: CommanderDirective,
     pub(crate) cover_cache: Option<(CoverGrid, f32, f32)>,
+    /// The craters near its squads this think: cover the map does not know of.
+    pub(crate) craters: Vec<crate::ai_observed_field::ObservedCrater>,
     /// `(squad id, ability kind, sim tick)` so grenades are not re-issued every decision.
     ability_used: Vec<(u32, u8, u64)>,
     commander_selected: bool,
@@ -170,6 +172,7 @@ impl TacticalAiController {
                 ..Default::default()
             },
             cover_cache: None,
+            craters: Vec::new(),
             ability_used: Vec::new(),
             commander_selected: false,
             commander_asked: 0,
@@ -338,12 +341,22 @@ impl TacticalAiController {
         &self.directive
     }
 
-    fn cover_cell(&self, x: f32, z: f32) -> u8 {
+    /// Light (1) or Heavy (2) cover of the map itself at `(x, z)`; 0 for none.
+    fn map_cover_cell(&self, x: f32, z: f32) -> u8 {
         let Some((cover, pw, ph)) = self.cover_cache.as_ref() else {
             return 0;
         };
         let cell = cover.cover_at_world(x, z, *pw, *ph);
         if cell == 1 || cell == 2 { cell } else { 0 }
+    }
+
+    /// [`Self::map_cover_cell`], or that of the crater there when it is better.
+    fn cover_cell(&self, x: f32, z: f32) -> u8 {
+        let inside = |c: &&crate::ai_observed_field::ObservedCrater| {
+            dist_sq(c.x, c.z, x, z) <= c.radius * c.radius
+        };
+        let crater = self.craters.iter().filter(inside).map(|c| c.level).max();
+        self.map_cover_cell(x, z).max(crater.unwrap_or(0))
     }
 
     /// Heavy (2) or Light (1) ground near `(cx, cz)`. Open and negative/red cells are ignored.
@@ -358,18 +371,14 @@ impl TacticalAiController {
         sweet: Option<(f32, f32)>,
         taken: &[(f32, f32)],
     ) -> Option<(f32, f32, u8)> {
-        let (grid, pw, ph) = self.cover_cache.as_ref()?;
-        let cell_at = |x: f32, z: f32| -> u8 {
-            let cell = grid.cover_at_world(x, z, *pw, *ph);
-            if cell == 1 || cell == 2 { cell } else { 0 }
-        };
+        let objects = self.cover_cache.as_ref().map_or(&[][..], |c| &c.0.objects[..]);
+        let cell_at = |x: f32, z: f32| self.map_cover_cell(x, z);
         let mut best: Option<(u8, u8, f32, f32, f32)> = None;
         // Houses, sheds and bocage are solid: their cover halo reaches into the footprint,
         // and a squad sent there piles up at the wall (several AI squads stuck in one
         // cottage). Only spots outside every solid footprint count.
         let reach = radius_m + 12.0;
-        let solids: Vec<&poz2_map::CoverObject> = grid
-            .objects
+        let solids: Vec<&poz2_map::CoverObject> = objects
             .iter()
             .filter(|o| {
                 (!o.destructible || o.blocks_infantry) && dist_sq(o.x, o.z, cx, cz) <= reach * reach
@@ -418,7 +427,11 @@ impl TacticalAiController {
             }
         };
 
-        for obj in &grid.objects {
+        // A crater covers from every side: its middle, where the whole squad fits in.
+        for c in &self.craters {
+            consider(c.x, c.z, self.cover_cell(c.x, c.z));
+        }
+        for obj in objects {
             if obj.level != 1 && obj.level != 2 {
                 continue;
             }
@@ -563,6 +576,7 @@ impl PlayerController for TacticalAiController {
         }
         self.last_think = Some(obs.tick);
         self.thinks += 1;
+        self.craters.clone_from(&obs.m60.craters);
         // sWS trucks on their way to unpack drive themselves; ordering one about keeps it
         // from ever reaching its site (the OKW Motor Pool never went up).
         let without_trucks;

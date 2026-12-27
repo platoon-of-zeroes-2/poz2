@@ -1163,15 +1163,15 @@ fn card_arrived(online: &mut OnlineState, card: Option<PlayerCard>) {
 /// Open the community site's page that links a Steam account to this player's key. Returns
 /// what to tell the player.
 pub(super) fn link_steam(lobby: &LobbyState, origin: Option<&str>, open: impl FnOnce(&str) -> std::io::Result<()>) -> String {
-    let Some(key) = lobby.pubkey_hex() else {
+    let Some(player) = &lobby.identity else {
         return "This computer could not keep a player key, so there is nothing to link.".into();
     };
     let Some(origin) = origin else {
         return "No community site is set up: update.json beside the game names it.".into();
     };
-    // Nobody asked to be called "Commander": the site then takes the Steam name.
-    let name = if lobby.has_default_name() { "" } else { &lobby.player_name };
-    match open(&crate::bug_report::steam_link_url(origin, &key, name)) {
+    // Signed anew for every press: the site does not take an old signature.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    match open(&crate::bug_report::steam_link_url(origin, player, &lobby.player_name, now)) {
         Ok(()) => "The link page is open in your browser. Sign in there; the game notices by itself.".into(),
         Err(err) => format!("No browser opened ({err})."),
     }

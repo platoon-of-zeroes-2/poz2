@@ -146,7 +146,7 @@ pub use commanders::super_heavy_cap::{is_super_heavy_sbps, squad_is_super_heavy}
 pub use construction::construction_orders::{
     squad_can_build_building, squad_can_build_defense, M26State, MAX_BUILDERS_PER_SITE,
 };
-pub use indirect::craters::MAX_CRATERS;
+pub use indirect::craters::{DynamicCrater, MAX_CRATERS};
 pub use squads::squad_merge::is_m26_merge_target;
 pub use squads::upgrade_queue::{QueuedUpgradeView, UpgradeInFitting, UPGRADE_QUEUE_MAX};
 pub use vehicles::vehicle_facing::{vehicle_casemate_half_arc_rad, vehicle_will_auto_reverse};
@@ -809,15 +809,17 @@ pub struct TankWreck {
 }
 
 /// Blast crater from mortar, tank HE, artillery, satchel or demolition charges. Craters
-/// never heal (Milestone 26). A normal shell crater grants Yellow (Light) cover; a
-/// demolition-charge crater ([`Self::heavy_cover`]) grants Green (Heavy) cover.
+/// never heal (Milestone 26). A normal shell crater grants Yellow (Light) cover; one of a
+/// demolition charge, a heavy shell or bomb or a crashed plane ([`Self::heavy_cover`]) grants
+/// Green (Heavy) cover. [`SimWorld::dynamic_craters`] is the same list with their cover, age
+/// and origin.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShellCrater {
     pub id: u32,
     pub x: f32,
     pub z: f32,
     pub radius: f32,
-    /// Deep demolition-charge crater: Heavy (green) cover instead of Light.
+    /// Deep crater: Heavy (green) cover instead of Light.
     #[serde(default)]
     pub heavy_cover: bool,
     /// Depth of the bowl below the surrounding ground (m), for terrain deformation.
@@ -2889,11 +2891,14 @@ pub struct SimWorld {
     pub wrecks: Vec<TankWreck>,
     /// Wrecks crushed this tick (cleared each tick; renderer spawns shattering armor chunks!).
     pub last_crushed_wrecks: Vec<TankWreck>,
-    /// Blast craters from mortars/tanks/artillery that provide Yellow (Light) cover.
+    /// Blast craters: cover for whoever stands in one, oldest first.
     pub craters: Vec<ShellCrater>,
     /// Ids of craters blown inside a live incendiary fire: the renderer only scorches
     /// those, so [`SimWorld::crater_depth_offset_at`] leaves their ground flat.
     pub scorch_only_craters: std::collections::BTreeSet<u32>,
+    /// When each crater was dug, and whether a plane lies in it, by its id.
+    #[serde(default)]
+    pub(crate) crater_records: BTreeMap<u32, indirect::craters::CraterRecord>,
     /// Sandbags, wire, mines, traps, and weapon pits.
     pub field_defenses: Vec<FieldDefense>,
     /// Explosions spawned this tick (mines, attack-ground). Cleared at the start of `step`.
@@ -3376,6 +3381,7 @@ impl SimWorld {
             last_crushed_wrecks: Vec::new(),
             craters: Vec::new(),
             scorch_only_craters: std::collections::BTreeSet::new(),
+            crater_records: BTreeMap::new(),
             field_defenses: Vec::new(),
             last_explosions: Vec::new(),
             squads: BTreeMap::new(),
@@ -3620,7 +3626,18 @@ impl SimWorld {
         self.height_at(x, z) + self.crater_depth_offset_at(x, z)
     }
 
+    /// The best cover at `(wx, wz)`: standing cover ([`Self::standing_cover_at`]) or the crater
+    /// there.
     pub fn cover_at(&self, wx: f32, wz: f32) -> CoverLevel {
+        let standing = self.standing_cover_at(wx, wz);
+        if standing == CoverLevel::Heavy {
+            return standing;
+        }
+        cover_max(standing, indirect::craters::cover_in_craters(&self.craters, wx, wz))
+    }
+
+    /// Cover that rises above the ground: the map's own and tank wrecks, without the craters.
+    pub(crate) fn standing_cover_at(&self, wx: f32, wz: f32) -> CoverLevel {
         let base =
             match self
                 .map
@@ -3631,28 +3648,11 @@ impl SimWorld {
                 1 => CoverLevel::Light,
                 _ => CoverLevel::Open,
             };
-        if base == CoverLevel::Heavy {
-            return base;
-        }
-        // Craters: a demolition crater is Heavy cover, a shell crater Light.
-        let mut crater = CoverLevel::Open;
-        for c in &self.craters {
-            if dist_sq(wx, wz, c.x, c.z) <= c.radius * c.radius {
-                if c.heavy_cover {
-                    return CoverLevel::Heavy;
-                }
-                crater = CoverLevel::Light;
-            }
-        }
         // Tank wrecks are Heavy cover beside their hull (Milestone 44).
-        if self.near_wreck_cover(wx, wz) {
+        if base != CoverLevel::Heavy && self.near_wreck_cover(wx, wz) {
             return CoverLevel::Heavy;
         }
-        if crater == CoverLevel::Light {
-            CoverLevel::Light
-        } else {
-            base
-        }
+        base
     }
 
     /// `(wx, wz)` is open road surface (Negative cover). Blast craters on a road give
@@ -4096,7 +4096,8 @@ impl SimWorld {
         if self.map.impass.is_some() || !nearby.objects.is_empty() || !nearby.defenses.is_empty() {
             return true;
         }
-        self.cover_cell_near(x, z, 9.0)
+        let near = |c: &ShellCrater| dist_sq(c.x, c.z, x, z) <= (c.radius + 9.0).powi(2);
+        self.craters.iter().any(near) || self.cover_cell_near(x, z, 9.0)
     }
 
     fn cover_cell_near(&self, x: f32, z: f32, radius: f32) -> bool {
@@ -10635,6 +10636,8 @@ impl SimWorld {
         self.step_m55();
         // Parachutes come down and loitering planes hunt (Milestone 57).
         self.step_m57();
+        // Wire finished, cut, crushed or blown up this tick, so the next orders know of it.
+        self.refresh_built_wire();
         // Nobody on foot ended the tick on the far side of a fence or wall (Milestone 60).
         self.step_m60();
         // What each team now knows of the other side's buildings.
@@ -10685,6 +10688,7 @@ impl SimWorld {
         };
         mix_u64(&mut h, self.team_vp[0] as u64);
         mix_u64(&mut h, self.team_vp[1] as u64);
+        self.hash_craters(&mut h);
         for p in &self.players {
             mix_u64(&mut h, p.faction as u8 as u64);
             mix_u64(&mut h, p.resources.manpower.to_bits() as u64);
@@ -12299,31 +12303,6 @@ impl SimWorld {
         self.step_team_weapon_decrew();
     }
 
-    /// A shell, mortar, rocket or satchel blast of `radius` leaves a permanent Light-cover
-    /// crater ([`m26`]: never heals, capped at [`indirect::craters::MAX_CRATERS`]).
-    fn spawn_crater(&mut self, x: f32, z: f32, radius: f32) {
-        if radius < 2.0 {
-            return;
-        }
-        // BUG-238 (M66): an Anvil airburst bursts in the air and leaves no crater; a base
-        // 25-pounder shell leaves at most a Light (yellow) one, never green cover.
-        match self.m22.blast_base_shell {
-            Some(indirect::base_artillery::BaseShellKind::Airburst) => return,
-            Some(indirect::base_artillery::BaseShellKind::Gun) => {
-                let (cr, depth) = indirect::craters::shell_crater_size(radius);
-                self.add_crater(x, z, cr, depth, false);
-                return;
-            }
-            None => {}
-        }
-        // Heavy shells (B-4, Sturmtiger) dig deep Heavy-cover craters (Milestone 42).
-        if self.m42_heavy_shell_crater(x, z, radius) {
-            return;
-        }
-        let (cr, depth) = indirect::craters::shell_crater_size(radius);
-        self.add_crater(x, z, cr, depth, false);
-    }
-
     fn award_squad_vet_xp(&mut self, squad_id: SquadId, xp: f32) {
         if xp <= 0.0 {
             return;
@@ -12762,6 +12741,7 @@ impl SimWorld {
         self.bake_house_nav();
         self.refresh_vehicle_clearance();
         self.refresh_vehicle_bars();
+        self.refresh_built_wire();
         self.route_squads_around_structures();
         // BUG-451 (M79): vehicles bend their routes round standing MGs and guns.
         self.m79_route_vehicles_around_team_weapons();
@@ -12784,14 +12764,6 @@ impl SimWorld {
                 p.bulletins
                     .contains(&Some(IntelBulletinId::VehicleRepairSpeed))
             })
-            .collect();
-        let enemy_wires: Vec<(f32, f32, TeamId)> = self
-            .field_defenses
-            .iter()
-            .filter(|d| {
-                !d.destroyed && d.build_progress >= 0.999 && d.kind == FieldDefenseKind::BarbedWire
-            })
-            .map(|d| (d.x, d.z, d.team))
             .collect();
         let garrison_anchor: BTreeMap<u32, (f32, f32)> = self
             .world_buildings
@@ -12963,13 +12935,6 @@ impl SimWorld {
                 speed_mult *= vehicles::vehicle_crushing::crush_speed_mult(&self.m49.crush_slow, sq.id);
                 // Milestone 50: white phosphorus slows the soldiers in its burn.
                 speed_mult *= commanders::offmap_screens::wp_speed_mult(&self.m50, sq.id, sq.speed);
-                if !sq.role.is_vehicle()
-                    && enemy_wires.iter().any(|&(wx, wz, team)| {
-                        team != sq.team && dist_sq(sq.x, sq.z, wx, wz) <= 3.2 * 3.2
-                    })
-                {
-                    speed_mult *= 0.20;
-                }
                 men_pace = speed_mult.min(1.0);
                 // Milestone 72: a sprint adds its metres a second to the walking pace.
                 let pace = (sq.speed * sq.m86.speed_mult
@@ -13342,11 +13307,17 @@ impl SimWorld {
                 if best_c == 0 {
                     sq.cover_facing = None;
                 }
-                match best_c {
+                let ground = match best_c {
                     2 => CoverLevel::Heavy,
                     1 => CoverLevel::Light,
                     _ => CoverLevel::Open,
-                }
+                };
+                // Whoever is in a crater has its cover, on the move as well.
+                let men = sq.slot_offsets.iter().take(sq.models as usize);
+                men.map(|&(ox, oz)| (sq.x + ox, sq.z + oz))
+                    .chain([(sq.x, sq.z)])
+                    .map(|p| indirect::craters::cover_in_craters(&self.craters, p.0, p.1))
+                    .fold(ground, cover_max)
             };
             // A slot just outside a cover cell still counts. Facing is published only
             // when the snap itself found cover, so open ground stays omnidirectional.
@@ -14186,9 +14157,13 @@ impl SimWorld {
                 radius,
                 remaining_secs: 0.65,
             });
-            if radius >= 2.2 {
-                self.spawn_crater(bx, bz, radius);
-            }
+            self.blast_crater(
+                bx,
+                bz,
+                radius,
+                max_dmg,
+                source.map_or("", |s| s.name.as_str()),
+            );
             // Heavy blasts wear down wrecks and bridges (Milestone 44).
             // BUG-475 (M84): a hull shrugs off most of an indirect-fire shell.
             self.m44_blast(
@@ -16889,7 +16864,9 @@ impl SimWorld {
                     radius: 8.5,
                     remaining_secs: 0.65,
                 });
-                self.spawn_crater(bx, bz, 6.0);
+                // The structure stood there: its own cells are still closed.
+                let (radius, depth) = indirect::craters::shell_crater_size(6.0);
+                self.dig_crater(bx, bz, radius, depth, false);
                 self.award_command_xp(1 - team, 20.0);
                 if kind == BuildingKind::Hq {
                     self.push_ticker(bx, bz, "HQ DESTROYED (REPAIRABLE)!", TickerKind::Critical);
@@ -25341,41 +25318,34 @@ mod gameplay_tests {
         world.squads.get_mut(&pioneer).unwrap().weapon.damage = 0.0;
         world.squads.get_mut(&conscript).unwrap().weapon.damage = 0.0;
 
-        let slow = world.spawn_squad(1, SquadRole::LineInfantry).unwrap();
+        // BUG-685: wire is no slow ground, it is shut: whoever wants past goes round it.
+        let round = world.spawn_squad(1, SquadRole::LineInfantry).unwrap();
         let free = world.spawn_squad(1, SquadRole::LineInfantry).unwrap();
-        place(&mut world, slow, 16.0, 0.0);
-        place(&mut world, free, 16.0, 40.0);
-        world.squads.get_mut(&slow).unwrap().weapon.damage = 0.0;
+        place(&mut world, round, 16.0, -8.0);
+        place(&mut world, free, 60.0, -8.0);
+        world.squads.get_mut(&round).unwrap().weapon.damage = 0.0;
         world.squads.get_mut(&free).unwrap().weapon.damage = 0.0;
-        world.apply_commands(
-            1,
-            &[
-                SimCommand::Move {
-                    squad_id: slow,
-                    x: 46.0,
-                    z: 0.0,
-                    facing: None,
-                },
-                SimCommand::Move {
-                    squad_id: free,
-                    x: 46.0,
-                    z: 40.0,
-                    facing: None,
-                },
-            ],
-        );
-        for _ in 0..24 {
+        let march = |squad_id, x| SimCommand::Move {
+            squad_id,
+            x,
+            z: 12.0,
+            facing: None,
+        };
+        world.apply_commands(1, &[march(round, 16.0), march(free, 60.0)]);
+        let (mut round_wide, mut free_wide) = (0.0f32, 0.0f32);
+        for _ in 0..120 {
             world.step();
+            round_wide = round_wide.max((world.squads[&round].x - 16.0).abs());
+            free_wide = free_wide.max((world.squads[&free].x - 60.0).abs());
         }
-        let slow_dx = world.squads[&slow].x - 16.0;
-        let free_dx = world.squads[&free].x - 16.0;
+        assert!(world.squads[&round].z > 10.0 && world.squads[&free].z > 10.0);
         assert!(
-            free_dx > slow_dx + 2.0,
-            "wire should cut infantry speed, free {free_dx} slow {slow_dx}"
+            round_wide > 2.0 && round_wide > free_wide + 1.0,
+            "round the wire, not through it: {round_wide} against {free_wide}"
         );
 
         let crusher = world.spawn_squad(1, SquadRole::LightTank).unwrap();
-        place(&mut world, slow, 90.0, 70.0);
+        place(&mut world, round, 90.0, 70.0);
         place(&mut world, free, 90.0, 50.0);
         place(&mut world, crusher, 16.0, -12.0);
         world.apply_commands(

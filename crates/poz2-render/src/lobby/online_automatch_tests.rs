@@ -308,7 +308,11 @@ fn the_link_page_opens_with_the_key_and_the_name() {
         opened = Some(url.to_string());
         Ok(())
     });
-    assert_eq!(opened.unwrap(), format!("https://poz2.example.org/link?pubkey={key}&name=Anna%20%26%20Co"));
+    let opened = opened.unwrap();
+    let proof = opened.strip_prefix(&format!("https://poz2.example.org/link?pubkey={key}&name=Anna%20%26%20Co&ts=")).unwrap();
+    let (ts, sig) = proof.split_once("&sig=").unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    assert_eq!(poz2_version::verify_link_proof(&key, ts.parse().unwrap(), sig, now), Ok(()), "signed just now: {opened}");
     assert!(note.contains("browser"), "{note}");
 
     let never = |_: &str| -> std::io::Result<()> { panic!("nothing to open") };

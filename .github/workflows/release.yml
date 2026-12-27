@@ -12,9 +12,18 @@
 #   GitHub download url) and, when the POZ2_RELEASE_SIGNING_KEY secret is set, signs the
 #   manifest and every binary with `poz2 sign-release` (<file>.sig, Ed25519).
 # - Uploads the Linux and Windows client bundles (PlatoonOfZeroes2-*), the standalone
-#   server packages, the raw binaries, manifest.json and the signatures to the release.
+#   server packages, the raw binaries, manifest.json and the signatures to the release, and
+#   SHA256SUMS with the SHA-256 of every one of them.
 # - Uploads poz2-<version>-windows-x86_64.zip as well: poz2-client.exe and poz2.exe with a
 #   shortcut script and an installer script (scripts/package-windows.sh).
+# - Windows code signing by SignPath Foundation is off until the repository variable
+#   SIGNPATH_ENABLED is "true". Then the three Windows programs are signed before anything is
+#   made from them, so the zips, manifest.json, SHA256SUMS and the Ed25519 signatures are all
+#   of the signed files, and a release whose signing fails is not published. It needs
+#     secret SIGNPATH_API_TOKEN, and the variables SIGNPATH_ORGANIZATION_ID,
+#     SIGNPATH_PROJECT_SLUG and SIGNPATH_SIGNING_POLICY_SLUG,
+#   and a default artifact configuration at SignPath that signs what is in the artifact
+#   (a <zip-file> with poz2-client.exe, poz2-server.exe and poz2.exe as <pe-file>).
 # - No Company of Heroes 2 file is ever packaged (scripts/package-friends.sh enforces an
 #   allow-list); players use their own Steam copy.
 name: Release
@@ -83,6 +92,10 @@ jobs:
     name: Windows x64 (MSVC)
     needs: hygiene
     runs-on: windows-latest
+    permissions:
+      contents: read
+      # SignPath checks that this very run built the files it is asked to sign.
+      actions: read
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -92,13 +105,53 @@ jobs:
         run: |
           export RUSTFLAGS="--remap-path-prefix ${GITHUB_WORKSPACE}=. --remap-path-prefix ${USERPROFILE}=~ --remap-path-prefix $PWD=. --remap-path-prefix $HOME=~"
           cargo build --release --bin poz2-client --bin poz2-server --bin poz2
-      - uses: actions/upload-artifact@v4
+      - name: The client carries its version information
+        shell: pwsh
+        run: |
+          $info = (Get-Item target/release/poz2-client.exe).VersionInfo
+          $info | Format-List ProductName, FileDescription, FileVersion, ProductVersion
+          if ($info.ProductName -ne 'Platoon of Zeroes 2') { throw 'poz2-client.exe has no VERSIONINFO' }
+      - name: Upload the programs as built
+        id: windows-bin
+        uses: actions/upload-artifact@v4
         with:
           name: windows-bin
           path: |
             target/release/poz2-client.exe
             target/release/poz2-server.exe
             target/release/poz2.exe
+          if-no-files-found: error
+      - name: Sign with SignPath
+        if: ${{ vars.SIGNPATH_ENABLED == 'true' }}
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.windows-bin.outputs.artifact-id }}
+          wait-for-completion: true
+          # A maintainer approves each release at SignPath: two hours to do it.
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: signed
+      - name: Every program came back signed
+        if: ${{ vars.SIGNPATH_ENABLED == 'true' }}
+        shell: pwsh
+        run: |
+          foreach ($name in 'poz2-client.exe', 'poz2-server.exe', 'poz2.exe') {
+            $sig = Get-AuthenticodeSignature -LiteralPath "signed/$name"
+            Write-Host "${name}: $($sig.Status) $($sig.SignerCertificate.Subject)"
+            if (-not $sig.SignerCertificate -or $sig.Status -eq 'HashMismatch') { throw "$name is not signed" }
+          }
+      - name: Upload the signed programs
+        if: ${{ vars.SIGNPATH_ENABLED == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-bin-signed
+          path: |
+            signed/poz2-client.exe
+            signed/poz2-server.exe
+            signed/poz2.exe
           if-no-files-found: error
 
   release:
@@ -127,6 +180,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: windows-bin
+          path: windows-bin
+      - name: The signed Windows programs take the place of the unsigned ones
+        if: ${{ vars.SIGNPATH_ENABLED == 'true' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-bin-signed
           path: windows-bin
       - name: Release files and manifest.json
         env:
@@ -191,12 +250,27 @@ jobs:
           bash scripts/package-friends.sh --skip-build --no-update \
             --linux-bin-dir linux-bin --windows-exe windows-bin/poz2-client.exe --release-dir release
           bash scripts/package-windows.sh --bin-dir windows-bin
+          # The game's zip for Windows, with the project's README and licence beside the program.
+          bundle=PlatoonOfZeroes2-Windows-x64
+          cp README.md LICENSE "dist/${bundle}/"
+          (cd dist && zip -q -X "${bundle}-v${VERSION}.zip" "${bundle}/README.md" "${bundle}/LICENSE")
+          for file in poz2-client.exe README.md LICENSE; do
+            unzip -tq "dist/${bundle}-v${VERSION}.zip" "${bundle}/${file}"
+          done
           mkdir -p server-linux server-windows
           cp linux-bin/poz2-server server-linux/poz2-server
           cp windows-bin/poz2-server.exe server-windows/poz2-server.exe
           tar -C server-linux -czf "dist/PlatoonOfZeroes2-Server-Linux-x64-v${VERSION}.tar.gz" poz2-server
           (cd server-windows && zip -q -X "../dist/PlatoonOfZeroes2-Server-Windows-x64-v${VERSION}.zip" poz2-server.exe)
           ls -l dist release
+      - name: SHA256SUMS of everything published
+        run: |
+          {
+            (cd dist && sha256sum PlatoonOfZeroes2-*.tar.gz PlatoonOfZeroes2-*.zip poz2-*-windows-x86_64.zip)
+            (cd release && sha256sum manifest.json* poz2-client-* poz2-server-* poz2-cli-*)
+          } > SHA256SUMS
+          mv SHA256SUMS release/SHA256SUMS
+          cat release/SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
           name: PlatoonOfZeroes2-release
@@ -227,6 +301,7 @@ jobs:
             dist/PlatoonOfZeroes2-*.tar.gz
             dist/PlatoonOfZeroes2-*.zip
             dist/poz2-*-windows-x86_64.zip
+            release/SHA256SUMS
             release/manifest.json
             release/manifest.json.sig
             release/poz2-client-*

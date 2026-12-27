@@ -44,7 +44,7 @@ fn world_of(f0: Faction, f1: Faction) -> SimWorld {
 
 /// The test map with a river south of the bases: deep (ground 9.0 m) south of z = -60, a
 /// shallow ford (9.6 m) from -60 to -40, dry (11 m) north of it. Water plane 10 m.
-fn ford_world() -> SimWorld {
+pub(crate) fn ford_world() -> SimWorld {
     let mut map = test_map(false);
     map.vfs_base = "m79-ford-world".into();
     let (vw, vh) = (129usize, 129usize);

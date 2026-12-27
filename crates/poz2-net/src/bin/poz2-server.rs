@@ -96,8 +96,10 @@ struct Args {
     /// Seconds a team against the AI waits for more players.
     #[arg(long, default_value_t = 20)]
     vs_ai_fill_secs: u64,
-    /// A CSV file of IPv4 ranges and countries (`network/bits,CC` or `first,last,CC` rows), for
-    /// the flags on player cards. Without it no country is known. Addresses are never passed on.
+    /// A CSV file of IPv4 and IPv6 ranges and countries (`first,last,CC` rows such as DB-IP's
+    /// "IP to Country Lite", or `network/bits,CC`), for the flags on player cards. The country
+    /// of a linked Steam account counts first. Without a file no other country is known.
+    /// Addresses are never passed on.
     #[arg(long, value_name = "PATH")]
     geoip_csv: Option<PathBuf>,
     /// The stats hash automatch players need, as `poz2 stats --hash` prints it (default: that

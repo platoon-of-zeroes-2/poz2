@@ -414,7 +414,7 @@ mod tests {
             stage.look(above, 100.0, 100.0);
             let whole = stage.shoot();
             let world = stage.app.world_mut();
-            let craters = [CraterDig { x: x + 1.0, z: z - 1.0, radius: 5.0, depth: 0.9, scorch: 1.0 }];
+            let craters = [CraterDig { x: x + 1.0, z: z - 1.0, radius: 5.0, depth: 0.9, scorch: 1.0, heavy: false }];
             let mut meshes = world.resource_mut::<Assets<Mesh>>();
             assert!(terrain::dig_terrain_craters(meshes.get_mut(&ground).unwrap(), &craters) > 20);
             if tiled {

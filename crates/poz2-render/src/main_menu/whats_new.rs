@@ -13,15 +13,15 @@ use crate::lobby::widgets::{row, set_text, text};
 use crate::lobby::{BRASS, GO_EDGE, MILITARY_BRASS, MUTED, PAPER, ROW_BG, STEEL_EDGE};
 
 /// The release [`HIGHLIGHTS`] are about.
-const RELEASE: &str = "v0.94.1";
+const RELEASE: &str = "v0.95.0";
 
 /// What a player notices, the best first: a headline and one plain sentence.
 const HIGHLIGHTS: [(&str, &str); 5] = [
-    ("3x smoother frame rates", "Fixed CPU worker thrashing for ~160 FPS at 4K High, with safe fullscreen switching."),
-    ("Fog-of-war building memory", "Enemy bases stay hidden until scouted, then freeze in their last-seen state."),
-    ("Richer wrecks & river ice", "Weathered tank wrecks with ammo cook-off flames and dark translucent river ice."),
-    ("USF racks, crews & HUD", "Physical base weapon racks, crew vet transfers, retreating '!' glow and allied inspection."),
-    ("Menu, audio & Windows trust", "Bevelled war-like menu buttons, Ctrl+M audio fix, Steam/CoH2 ladder sync and .exe icon."),
+    ("Craters as real cover", "Shells and heavy strikes dig yellow and green cover craters, plus smoking plane wrecks."),
+    ("Crisp 4K minimap", "High quality now renders a razor-sharp 1024x1024 minimap with live quality switching."),
+    ("Replay Fair-Play Audit", "Check replays for fog-of-war anomalies right inside Replay Studio or from the CLI."),
+    ("Retail barbed wire", "Completed barbed wire now hard-blocks infantry until cut, blown up, or crushed."),
+    ("Signed Steam links & 3x FPS", "Ed25519-verified Steam linking, IPv6 GeoIP flags, plus v0.94.1's 160 FPS 4K boost."),
 ];
 
 /// One button of the link strip.

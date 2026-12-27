@@ -114,7 +114,7 @@ pub const TRAIL_SAMPLES: usize = 12;
 /// Ticks between two samples for a squad at walking pace or faster.
 pub const TRAIL_STEP_TICKS: f32 = 4.0;
 /// Pace (m/s) below which the samples lie further apart, so the trail is always as long as
-/// the squad needs for 5 m (a crawl under fire or through wire is travel, not a stall).
+/// the squad needs for 5 m (a crawl under fire is travel, not a stall).
 pub const TRAIL_PACE_MPS: f32 = 1.0;
 /// A squad whose full trail ends this near (m) where it began ...
 pub const TRAIL_NET_M: f32 = 1.6;
@@ -449,8 +449,8 @@ fn watch_wide(
     }
     p.wide_still_ticks = p.wide_still_ticks.saturating_add(1);
     let still = p.wide_still_ticks;
-    // Milestone 62 (BUG-199): a squad crawling through barbed wire is not trapped until it
-    // has had time to leave the circle twice over at its pace (see `watch_displacement`).
+    // Milestone 62 (BUG-199): a squad crawling under fire is not trapped until it has had
+    // time to leave the circle twice over at its pace (see `watch_displacement`).
     if f32::from(still) * sq.cur_speed * crate::SIM_DT < 2.0 * WIDE_WATCH_M {
         return None;
     }
@@ -533,11 +533,11 @@ fn watch_displacement(
     p.still_ticks = p.still_ticks.saturating_add(1);
     let still = p.still_ticks;
     // Milestone 62 (BUG-199): the circle is [`WATCH_MOVE_M`] wide whatever the squad's pace.
-    // A squad crawling through enemy barbed wire at 0.6 m/s needs most of the 2 s limit just
-    // to cross it, so the crawl read as a stall, and the fresh route (planned without the
-    // sandbag walls the squad was walking round) sent a Panzerfüsilier squad on Nordwind
-    // back and forth between two routes. It counts as stalled once it has had time to walk
-    // out of the circle twice over at the pace it is making.
+    // A squad crawling at 0.6 m/s (enemy barbed wire used to slow one down so) needs most of
+    // the 2 s limit just to cross it, so the crawl read as a stall, and the fresh route
+    // (planned without the sandbag walls the squad was walking round) sent a Panzerfüsilier
+    // squad on Nordwind back and forth between two routes. It counts as stalled once it has
+    // had time to walk out of the circle twice over at the pace it is making.
     if f32::from(still) * sq.cur_speed * crate::SIM_DT < 2.0 * WATCH_MOVE_M {
         return None;
     }

@@ -312,6 +312,27 @@ fn a_name_belongs_to_whoever_proved_their_key() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Everybody starts as "Commander", so it is nobody's: it cannot be registered, and playing
+/// under it without a claim goes on as before.
+#[test]
+fn the_default_name_cannot_be_registered() {
+    let dir = temp_dir("default-name");
+    let mm = MatchmakerServer::bind("127.0.0.1:0", MatchmakerConfig { data_dir: Some(dir.clone()), ..config() }).unwrap();
+    let key = PlayerIdentity::generate().unwrap();
+    for name in ["Commander", " cOMMANDER "] {
+        let mut player = Player::new(&mm, name);
+        let (ok, verified, why) = player.sign_in(&key);
+        assert!(!ok && verified && why.contains("Pick a name of your own"), "{name}: {why}");
+        assert_eq!(player.card("Commander"), None);
+        player.queue(TeamSize::OneVOne, "soviet");
+        player.queued();
+    }
+    assert!(IdentityStore::load_in(&dir).unwrap().is_empty());
+    let mut player = Player::new(&mm, "Ann");
+    assert!(player.sign_in(&key).0, "the key is as good as before");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn players_against_the_ai_start_without_opponents_and_risk_nothing() {
     let cfg = MatchmakerConfig {

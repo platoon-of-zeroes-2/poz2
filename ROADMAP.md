@@ -6,21 +6,21 @@ Have a bug report or idea? Use the [Bug Report Form](https://poz2.org/bugs), ope
 
 ---
 
-## Live Now — `v0.94.1` (3× FPS Boost, Building FOW Memory, Realistic Ice & Tank Wrecks, USF Racks & Crew Vet, Windows `.ico` / `VERSIONINFO`)
+## Live Now — `v0.95.0` (Dynamic Crater Cover, Barbed-Wire Blocking, Replay Fair-Play Auditor, 4K Minimap & Signed Steam Links)
 
-- **3× Performance & Display Polish (`v0.94.1`):** Fixed Bevy compute-worker thrashing (~55–64 FPS → ~160 FPS at 4K High, 1% lows ~27 → ~110 FPS), added safe Fullscreen/Borderless switching & same-frame `UiScale`, restored war-like beveled Main Menu buttons alongside the center What's New panel, fixed Automatch contrast, fixed between-match audio loss (`Ctrl+M` mute + badge), and embedded Windows `.ico` + `VERSIONINFO` into `poz2-client.exe` (SignPath Foundation application submitted)
-- **Fog of War, Visuals & USF Polish (`v0.94.1`):** Hidden unexplored enemy bases + frozen last-seen FOW building ghosts, hidden enemy upgrade `%` & active commander selection, dark translucent river ice + ice-sinking fix, richer damaged tank wrecks & ammo cook-off VFX, organic Bazooka smoke & handheld AT aim/reload cadence fixes, physical USF Weapon Racks, USF Vehicle Crew XP transfer & AI self-repair, abandoned-vehicle vet reset, Major rally beacon ghost, retreating `!` glow, clickable allied squads, 6.0 m Soviet sandbags, and live Steam Verified ★ / CoH2 ladder sync
+- **Battlefield Cover & Parity (`v0.95.0`):** Shell craters dynamically create yellow light cover (`2.0–3.2 m`) and heavy artillery / aircraft crashes create green heavy cover (`3.5–5.5 m`, dug straight into terrain with cover previews and AI awareness); completed barbed wire hard-blocks infantry movement like retail (`BUG-685`); crisp **`1024×1024` High / 4K minimap** (`BUG-671`)
+- **Competitive Integrity & Packaging (`v0.95.0`):** Deterministic **Replay Fair-Play Auditor** (`poz2 audit-replay` + Replay Studio UI), Ed25519 proof-of-key verification on `/link`, reserved `"Commander"` handle, IPv4/IPv6 GeoIP country lookup, and Windows `.zip` + `SHA256SUMS` + gated SignPath CI release workflow
+- **3× FPS Boost, Building FOW, Ice & Wrecks (`v0.94.1`):** Fixed Bevy compute-worker thrashing (~55–64 FPS → ~160 FPS at 4K High), hidden unexplored enemy bases + last-seen FOW ghosts, dark translucent river ice + ice-sinking fix, richer damaged tank wrecks & ammo cook-off VFX, physical USF Weapon Racks, USF Vehicle Crew XP transfer & AI self-repair, Major rally beacon ghost, retreating `!` glow, clickable allied squads, 6.0 m Soviet sandbags, war-like beveled Main Menu buttons, and embedded Windows `.ico` + `VERSIONINFO`
 - **Multiplayer Playtest Overhaul & Lighting (`v0.94.0`):** Balanced ACES lighting & SSAO contact shadows, 6-char P2P room codes + `arboard` clipboard, 5s start countdown with any-player cancel, guest self-faction + Switch Team + randomized map sides + exclusive synced start pins, first-launch Profile Setup + full CoH2 standings/recent matches import on `poz2.org`, public Ed25519-signed `poz2.org` auto-updates + canonical tree stamps, and 40+ combat/audio/VFX playtest fixes
 - **Previous Highlights (`v0.85`–`v0.93.1`):** 30s Automatch staging room, Steam OpenID identity & Global ELO, clickable `coh2stats`-style Player Cards, Automatch vs. AI, scoped Team/All chat, anti-tamper stats hashing, garrison window firing cap, sniper 1-shot kills, M5 Quad .50 & Schwerer Panzer HQ AA flak, moving recon/smoke flights, Native Sandbox & DPS Inspector, Co-op Wave Defense, Replay Studio, Live Encyclopedia, Colorblind Palettes, 25 WWII General AI Personas, and Built-In Asset Packer
 
 ---
 
-## Next Up — `v0.95.0` (Craters as Cover, Replay Fair-Play, Windows Packaging & SignPath CI)
+## Next Up — `v0.95.1` & `v0.96.0` (AI Honing Pass & SignPath Signing Activation)
 
-- **Craters as Real Cover:** Shell craters dynamically creating yellow light cover and heavy craters / aircraft wrecks creating green heavy cover
-- **Competitive & Fair-Play Polish:** Replay Fair-Play Auditor (flags suspicious fog-of-war clicks/camera snaps), country GeoIP table (`--geoip-csv`) enabled on `play.poz2.org`, Ed25519 proof-of-key signature verification on `/link`, and reserving `"Commander"` against name-squatting
-- **Windows Packaging & SignPath CI ([plan](docs/plans/windows-code-signing-plan.md)):** Native GitHub Actions `.zip` packaging alongside `.exe` and SignPath GitHub Actions signing job ready for approval
-- **Parity & AI Polish:** Barbed wire hard-blocking enemy infantry (`BUG-685`), high-res 4K minimap (`BUG-671`), and an AI honing pass (eliminating base infantry blobbing, preventing unprotected MG pushes, and actively using recon call-ins, flares, Pioneers, and cheap scout screens)
+- **AI Honing Pass (`v0.95.1`):** Eliminate base infantry blobbing/clumping, stop pushing HMGs unprotected ahead of infantry, actively use recon planes, Soviet mortar flares, Wehrmacht Pioneers, and cheap scout/screen squads before pushing, catch AI up with all `v0.94`–`v0.95` mechanics (OKW sWS trucks, Forward Retreat, upgrade queuing, USF crew self-repair, crater cover, barbed-wire blocking), and tune late-game overwatch/barrage rules (`BUG-719`)
+- **SignPath Code Signing Activation ([plan](docs/plans/windows-code-signing-plan.md)):** Flip `SIGNPATH_ENABLED=true` once SignPath Foundation approves the submitted application so every tagged GitHub release ships a trusted, signed `poz2-client.exe`
+- **Future Optional "POZ2 Evolved" Ruleset ([ideas](docs/plans/future-balance-mod-ideas.md)):** Heavy-crush tanks overrunning AT guns and optional CoH3-style branching Battlegroups alongside Classic CoH2 Parity
 
 ---
 

@@ -1,5 +1,7 @@
 //! What engineers build, repair, lay and clear.
 
+#[cfg(test)]
+mod barbed_wire_tests;
 pub mod bridges;
 #[cfg(test)]
 mod build_menu_tests;

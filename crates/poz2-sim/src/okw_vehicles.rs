@@ -132,7 +132,8 @@ impl SimWorld {
                     && stationary
                     && s.stealth_reveal_ticks == 0
                     && if s.is_kubelwagen() {
-                        self.cover_at(s.x, s.z) != CoverLevel::Open
+                        // A shell hole shelters men; it does not hide a car.
+                        self.standing_cover_at(s.x, s.z) != CoverLevel::Open
                     } else {
                         s.vet_level >= 1
                             && s.last_combat_tick

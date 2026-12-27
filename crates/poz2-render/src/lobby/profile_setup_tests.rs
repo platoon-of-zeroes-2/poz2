@@ -69,9 +69,11 @@ fn a_player_without_a_name_links_without_one() {
         });
         opened
     };
-    assert!(!open(&state).contains(DEFAULT_PLAYER_NAME));
+    let unnamed = open(&state);
+    assert!(!unnamed.contains(DEFAULT_PLAYER_NAME) && !unnamed.contains("name="), "{unnamed}");
+    assert!(unnamed.contains("&ts=") && unnamed.contains("&sig="), "it is signed all the same: {unnamed}");
     state.set_player_name("Anna");
-    assert!(open(&state).ends_with("&name=Anna"));
+    assert!(open(&state).contains("&name=Anna&ts="));
 }
 
 #[test]

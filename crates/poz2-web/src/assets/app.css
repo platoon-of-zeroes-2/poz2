@@ -513,6 +513,8 @@ a.btn { display: inline-block; text-align: center; text-decoration: none; }
 .link-howto ol { margin: 6px 0 10px; padding-left: 20px; }
 .link-howto li { margin: 5px 0; }
 .link-warning { margin: 14px 0 0; padding: 10px 14px; border: 1px solid var(--brass-dim); border-radius: var(--radius); background: rgba(184, 148, 74, 0.1); }
+.link-proven { margin: 14px 0 0; padding: 10px 14px; border: 1px solid #5f7f4a; border-radius: var(--radius); background: rgba(95, 127, 74, 0.16); }
+.link-proven::before { content: "\2713\00a0\00a0"; }
 @media (max-width: 640px) {
   .facts { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .facts dd { margin-bottom: 8px; }

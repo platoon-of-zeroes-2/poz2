@@ -105,7 +105,7 @@ impl SimWorld {
         let ruins = self.world_buildings.iter().filter(|b| b.destroyed).count() as u64;
         (self.map.cover.objects.len() as u64)
             ^ (defenses << 16)
-            ^ ((self.craters.len() as u64) << 32)
+            ^ self.crater_epoch()
             ^ (ruins << 48)
     }
 

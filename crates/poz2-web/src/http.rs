@@ -217,6 +217,7 @@ pub fn site_with_links(
         .route("/api/ladder/player", get(ladder_player))
         .route("/api/matches", get(ladder_matches))
         .route("/link", get(link_page))
+        .route("/link/start", get(steam_start))
         .route("/auth/steam", get(steam_start))
         .route("/auth/steam/callback", get(steam_callback))
         .route("/api/identity/status", get(identity_status))
@@ -903,13 +904,58 @@ fn link_problem(status: StatusCode, message: &str) -> Response {
 /// `=1` on `/auth/steam`: the player wants to go by their Steam name.
 const STEAM_NAME_FIELD: &str = "use_steam_name";
 
-/// `path` with the key and the name in its query.
-fn link_query(path: &str, pubkey: &str, name: Option<&str>) -> String {
+/// `path` with the key, the name and the proof of the key in its query.
+fn link_query(path: &str, pubkey: &str, name: Option<&str>, proof: Option<&KeyProof>) -> String {
     let name = name.map(|n| format!("&name={}", steam::encode(n))).unwrap_or_default();
-    format!("{path}?pubkey={}{name}", steam::encode(pubkey))
+    let proof = proof.map(|p| format!("&ts={}&sig={}", p.ts, p.sig)).unwrap_or_default();
+    format!("{path}?pubkey={}{name}{proof}", steam::encode(pubkey))
 }
 
-/// Where a player arrives from the game with `?pubkey=...&name=...`, or pastes a key.
+/// The display name in a link. The game's default name is the same as none.
+fn asked_name(query: &Pairs) -> Option<String> {
+    steam::single(query, "name").and_then(clean_name).filter(|n| !poz2_version::is_default_player_name(n))
+}
+
+/// Seconds since 1970.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// The game's signature over a link, checked ([`poz2_version::link_proof_message`]).
+struct KeyProof {
+    ts: u64,
+    /// 128 hex digits.
+    sig: String,
+}
+
+/// The proof beside a key in the query. `None` without one: a key pasted by hand has none. A
+/// proof that is there and does not hold, even half of one, is an error to show.
+fn key_proof(query: &Pairs, pubkey: &str) -> Result<Option<KeyProof>, String> {
+    if !query.iter().any(|(name, _)| name == "ts" || name == "sig") {
+        return Ok(None);
+    }
+    let (Some(ts), Some(sig)) = (steam::single(query, "ts"), steam::single(query, "sig")) else {
+        return Err("The key signature in this link is incomplete.".into());
+    };
+    let ts = ts.parse().map_err(|_| "The time in this link is not a number of seconds.")?;
+    poz2_version::verify_link_proof(pubkey, ts, sig, unix_now())
+        .map_err(|why| format!("This link does not prove your player key: {why}."))?;
+    Ok(Some(KeyProof { ts, sig: sig.to_ascii_lowercase() }))
+}
+
+/// A link whose proof does not hold leads nowhere.
+fn unproven_link(why: &str) -> Response {
+    link_problem(
+        StatusCode::BAD_REQUEST,
+        &format!("{why} In the game, open Options and click Link Steam Account again to get a new link."),
+    )
+}
+
+/// What the pages say about a key that came with a proof.
+const KEY_PROVEN: &str = "    <p class=\"link-proven\" role=\"status\">Client key signature verified</p>\n";
+
+/// Where a player arrives from the game with `?pubkey=...&name=...&ts=...&sig=...`, or pastes a
+/// key.
 ///
 /// The way to Steam is a plain link, not a form: browsers hold a form's redirects to
 /// `form-action 'self'` and would block the step to Steam.
@@ -920,7 +966,11 @@ async fn link_page(State(st): State<Shared>, uri: Uri) -> Response {
     let query = query_pairs(&uri);
     let typed: String = steam::single(&query, "pubkey").unwrap_or("").trim().chars().take(128).collect();
     let pubkey = typed.to_ascii_lowercase();
-    let name = steam::single(&query, "name").and_then(clean_name);
+    let proof = match key_proof(&query, &pubkey) {
+        Ok(proof) => proof,
+        Err(why) => return unproven_link(&why),
+    };
+    let name = asked_name(&query);
     let shown_name = escape_html(name.as_deref().unwrap_or(""));
 
     let id = if identity::valid_pubkey(&pubkey) { identity::player_id(&pubkey) } else { None };
@@ -929,7 +979,7 @@ async fn link_page(State(st): State<Shared>, uri: Uri) -> Response {
         // The Steam name is the default. A name chosen in the game is one more button; without
         // one a player linked before keeps theirs.
         let chosen = name.as_deref().filter(|n| identity::chosen_name(n, id));
-        let sign_in = escape_html(&link_query("/auth/steam", &pubkey, chosen));
+        let sign_in = escape_html(&link_query("/auth/steam", &pubkey, chosen, proof.as_ref()));
         let (name_row, buttons) = if chosen.is_some() {
             (
                 format!("<dt>Name in the game</dt><dd>{shown_name}</dd>"),
@@ -943,11 +993,12 @@ async fn link_page(State(st): State<Shared>, uri: Uri) -> Response {
                 format!(r#"<a class="btn btn-brass" href="{sign_in}">Sign in through Steam</a>"#),
             )
         };
+        let proven = if proof.is_some() { KEY_PROVEN } else { "" };
         panel.push_str(&format!(
             r#"  <section class="plate" aria-labelledby="key-title">
     <h2 class="plate-title" id="key-title"><span>Your player key</span></h2>
     <dl class="facts">{name_row}<dt>Player ID</dt><dd><code>{id}</code></dd></dl>
-    <p class="link-warning"><strong>Only continue if this Player ID is the one your own game shows.</strong> Signing in ties your Steam account to this key and switches off any key you linked before. If somebody sent you this link, close the page.</p>
+{proven}    <p class="link-warning"><strong>Only continue if this Player ID is the one your own game shows.</strong> Signing in ties your Steam account to this key and switches off any key you linked before. If somebody sent you this link, close the page.</p>
     <div class="actions">{buttons}</div>
   </section>
 "#
@@ -1005,11 +1056,15 @@ async fn steam_start(State(st): State<Shared>, headers: HeaderMap, peer: Peer, u
     let Some(pubkey) = steam::single(&query, "pubkey").filter(|k| identity::valid_pubkey(k)) else {
         return link_problem(StatusCode::BAD_REQUEST, "The player key is missing or is not 64 lower-case hex characters.");
     };
-    let name = steam::single(&query, "name").and_then(clean_name);
+    let proof = match key_proof(&query, pubkey) {
+        Ok(proof) => proof,
+        Err(why) => return unproven_link(&why),
+    };
+    let name = asked_name(&query);
     // Only our own page leads straight on. A link from anywhere else shows that page first, or
     // one click on a stranger's link would hand the visitor's identity to the stranger's key.
     if headers.get("sec-fetch-site").is_some_and(|site| site != "same-origin") {
-        return Redirect::to(&link_query("/link", pubkey, name.as_deref())).into_response();
+        return Redirect::to(&link_query("/link", pubkey, name.as_deref(), proof.as_ref())).into_response();
     }
     let now = Instant::now();
     let ip = client_ip(&headers, peer.map(|p| p.0.0));
@@ -1026,7 +1081,7 @@ async fn steam_start(State(st): State<Shared>, headers: HeaderMap, peer: Peer, u
     let return_to = steam::return_to(&origin, &state);
     let to = steam::sign_in_url(&origin, &return_to);
     let use_steam_name = steam::single(&query, STEAM_NAME_FIELD) == Some("1");
-    let pending = Pending { pubkey_hex: pubkey.to_string(), name, use_steam_name, return_to };
+    let pending = Pending { pubkey_hex: pubkey.to_string(), name, use_steam_name, key_proven: proof.is_some(), return_to };
     if !st.sign_ins.insert(state.clone(), pending, now) {
         return link_problem(StatusCode::SERVICE_UNAVAILABLE, "Too many people are signing in right now. Try again in a few minutes.");
     }
@@ -1084,6 +1139,7 @@ async fn steam_callback(State(st): State<Shared>, headers: HeaderMap, uri: Uri) 
         return link_problem(StatusCode::BAD_REQUEST, "Steam's answer was incomplete or not meant for this sign-in.");
     };
     let links = st.links.clone();
+    let key_proven = pending.key_proven;
     let done = tokio::task::spawn_blocking(move || -> std::io::Result<SignInOutcome> {
         match links.steam.check_authentication(&steam::check_request(&query)) {
             Ok(true) => {}
@@ -1104,7 +1160,6 @@ async fn steam_callback(State(st): State<Shared>, headers: HeaderMap, uri: Uri) 
             }),
             None => Vec::new(),
         };
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let sign_in = SignIn {
             pubkey_hex: &pending.pubkey_hex,
             name: pending.name.as_deref(),
@@ -1112,7 +1167,7 @@ async fn steam_callback(State(st): State<Shared>, headers: HeaderMap, uri: Uri) 
             steam_id: &steam_id,
             standings: standings.as_ref(),
             recent_matches: &recent_matches,
-            now_epoch_secs: now,
+            now_epoch_secs: unix_now(),
         };
         Ok(match ladder.identities().link(&sign_in)? {
             Ok(linked) => SignInOutcome::Linked { linked: Box::new(linked), relic_down },
@@ -1120,7 +1175,7 @@ async fn steam_callback(State(st): State<Shared>, headers: HeaderMap, uri: Uri) 
         })
     });
     match done.await {
-        Ok(Ok(SignInOutcome::Linked { linked, relic_down })) => link_shell(StatusCode::OK, &linked_panel(&linked, relic_down)),
+        Ok(Ok(SignInOutcome::Linked { linked, relic_down })) => link_shell(StatusCode::OK, &linked_panel(&linked, relic_down, key_proven)),
         Ok(Ok(SignInOutcome::KeyTaken)) => link_problem(
             StatusCode::CONFLICT,
             "This player key already belongs to another Steam account. Sign in with that account, or make a new key in the game.",
@@ -1141,10 +1196,10 @@ fn counted(n: usize, one: &str, many: &str) -> String {
 }
 
 /// The confirmation.
-fn linked_panel(linked: &Linked, relic_down: bool) -> String {
+fn linked_panel(linked: &Linked, relic_down: bool, key_proven: bool) -> String {
     let who = &linked.identity;
     let title = if linked.recovered { "Identity recovered to your new key!" } else { "Steam account linked" };
-    let mut notes = String::new();
+    let mut notes = String::from(if key_proven { KEY_PROVEN } else { "" });
     if linked.recovered {
         notes.push_str("    <p>Your name and CoH2 record have moved to this key. The key you used before no longer works.</p>\n");
     }

@@ -60,6 +60,22 @@ pub struct M60Observation {
     /// Seen enemy squads that fight at close range.
     #[serde(default)]
     pub close_range_enemies: Vec<SquadId>,
+    /// The craters within [`CRATER_SEEN_M`] of an own squad, which any of its men can see.
+    #[serde(default)]
+    pub craters: Vec<ObservedCrater>,
+}
+
+/// How far off (m) a squad knows the craters around it.
+pub const CRATER_SEEN_M: f32 = 35.0;
+
+/// A crater to take cover in.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ObservedCrater {
+    pub x: f32,
+    pub z: f32,
+    pub radius: f32,
+    /// 1 Light, 2 Heavy, as in the map's cover grid.
+    pub level: u8,
 }
 
 impl SimWorld {
@@ -147,6 +163,21 @@ impl SimWorld {
                 .filter(|s| s.team != team && s.models > 0 && close_range_standoff(s).is_some())
                 .filter(|s| self.is_squad_visible_to_team(s.id, team))
                 .map(|s| s.id)
+                .collect(),
+            craters: self
+                .craters
+                .iter()
+                .filter(|c| {
+                    own().any(|s| {
+                        crate::dist_sq(s.x, s.z, c.x, c.z) <= CRATER_SEEN_M * CRATER_SEEN_M
+                    })
+                })
+                .map(|c| ObservedCrater {
+                    x: c.x,
+                    z: c.z,
+                    radius: c.radius,
+                    level: if c.heavy_cover { 2 } else { 1 },
+                })
                 .collect(),
         }
     }

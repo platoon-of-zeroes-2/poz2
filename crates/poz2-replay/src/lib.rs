@@ -6,7 +6,8 @@
 //!
 //! POZ2's own replays live in [`oc2rec`] (the `.oc2rec` file) and [`scrub`] (moving through
 //! one in both directions, and playing on from any point). [`highlights`] finds the moments
-//! of one that are worth jumping to.
+//! of one that are worth jumping to, and [`fair_play`] the orders in one that the fog of war
+//! should not have allowed.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -16,6 +17,7 @@ use poz2_rgd::{RgdFile, RgdValue};
 use poz2_vfs::Vfs;
 use serde::Serialize;
 
+pub mod fair_play;
 pub mod highlights;
 pub mod oc2rec;
 pub mod scrub;

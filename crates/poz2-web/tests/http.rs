@@ -1671,6 +1671,99 @@ mod linking {
         assert_eq!(json(&site.app, "/api/ladder?mode=1v1").await["rows"][0]["name"], *steam_name);
     }
 
+    /// `Commander` in a link is a game that was never told a name, so it is the same as none.
+    #[tokio::test]
+    async fn commander_is_nobodys_name() {
+        let site = new_site();
+        for name in ["Commander", "%20cOMMANDER%20"] {
+            let res = ask(&site.app, &format!("/link?pubkey={}&name={name}", key(1)), &[]).await;
+            assert_eq!(res.status, StatusCode::OK);
+            assert!(res.body.contains("Your Steam name, or the one you linked before"), "{}", res.body);
+            assert!(!res.body.to_lowercase().contains("commander"), "{}", res.body);
+        }
+        // Not even with that name on Steam.
+        *site.fake.relic.lock().unwrap() = standings("Commander", 12);
+        assert_eq!(link(&site, &key(1), "Commander", ANN).await.status, StatusCode::OK);
+        let ann = file(&site.root)["players"][key(1)].clone();
+        assert_eq!(ann["display_name"], format!("Player {}", ann["player_id"].as_str().unwrap()));
+    }
+
+    fn now() -> u64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+    }
+
+    /// A real key pair: the secret half and the public one in hex.
+    fn key_pair(n: u8) -> ([u8; 32], String) {
+        let secret = poz2_version::release::SecretKey::from_hex(&key(n)).unwrap();
+        ([n; 32], poz2_version::release::hex(&secret.public_key()))
+    }
+
+    const PROVEN: &str = "Client key signature verified";
+
+    #[tokio::test]
+    async fn a_link_signed_by_the_game_is_shown_as_verified_to_the_end() {
+        let site = new_site();
+        *site.fake.relic.lock().unwrap() = standings("AnnOnSteam", 12);
+        let (seed, pubkey) = key_pair(1);
+        let ts = now() - 60;
+        let sig = poz2_version::sign_link_proof(&seed, ts);
+        let query = format!("pubkey={pubkey}&name=Ann&ts={ts}&sig={sig}");
+        let res = ask(&site.app, &format!("/link?{query}"), &[]).await;
+        assert_eq!(res.status, StatusCode::OK);
+        assert!(res.body.contains(PROVEN), "{}", res.body);
+        // The proof goes along to the sign-in, and through our own page when that was skipped.
+        let on = format!("/auth/steam?{query}");
+        assert!(res.body.contains(&format!("href=\"{}\"", on.replace('&', "&amp;"))), "{}", res.body);
+        let res = ask(&site.app, &on, &[("sec-fetch-site", "cross-site")]).await;
+        assert_eq!(res.headers[header::LOCATION].to_str().unwrap(), format!("/link?{query}"));
+
+        let (cookie, back) = start_with(&site.app, &query).await;
+        let res = ask(&site.app, &returned(&back, ANN, "good"), &[("cookie", &cookie)]).await;
+        assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+        assert!(res.body.contains(PROVEN) && res.body.contains("Steam account linked"), "{}", res.body);
+
+        // Without a proof all works as before, and nothing claims there was one.
+        let res = ask(&site.app, &format!("/link?pubkey={pubkey}&name=Ann"), &[]).await;
+        assert!(res.status == StatusCode::OK && !res.body.contains(PROVEN));
+        let res = link(&site, &pubkey, "Ann", ANN).await;
+        assert!(res.status == StatusCode::OK && !res.body.contains(PROVEN));
+        // The other address of the start.
+        let res = ask(&site.app, &format!("/link/start?{query}"), &[]).await;
+        assert_eq!(res.status, StatusCode::SEE_OTHER);
+        assert!(res.headers[header::LOCATION].to_str().unwrap().starts_with("https://steamcommunity.com/openid/login?"));
+    }
+
+    #[tokio::test]
+    async fn a_proof_that_does_not_hold_leads_nowhere() {
+        let site = new_site();
+        let ((mine, pubkey), (other, other_pubkey)) = (key_pair(1), key_pair(2));
+        let t = now();
+        let sign = |seed: &[u8; 32], ts: u64| poz2_version::sign_link_proof(seed, ts);
+        let good = sign(&mine, t);
+        let proofs = [
+            ("forged", format!("pubkey={pubkey}&ts={t}&sig={}", sign(&other, t))),
+            ("for another key", format!("pubkey={other_pubkey}&ts={t}&sig={good}")),
+            ("for another time", format!("pubkey={pubkey}&ts={}&sig={good}", t - 1)),
+            ("expired", format!("pubkey={pubkey}&ts={}&sig={}", t - 960, sign(&mine, t - 960))),
+            ("from the future", format!("pubkey={pubkey}&ts={}&sig={}", t + 960, sign(&mine, t + 960))),
+            ("without a time", format!("pubkey={pubkey}&sig={good}")),
+            ("without a signature", format!("pubkey={pubkey}&ts={t}")),
+            ("twice", format!("pubkey={pubkey}&ts={t}&sig={good}&sig={good}")),
+            ("empty", format!("pubkey={pubkey}&ts=&sig=")),
+            ("cut off", format!("pubkey={pubkey}&ts={t}&sig={}", &good[..100])),
+            ("no number", format!("pubkey={pubkey}&ts=soon&sig={good}")),
+            ("without a key", format!("ts={t}&sig={good}")),
+        ];
+        for (what, query) in proofs {
+            for path in ["/link", "/link/start", "/auth/steam"] {
+                let res = ask(&site.app, &format!("{path}?{query}"), &[]).await;
+                assert_eq!(res.status, StatusCode::BAD_REQUEST, "{what} on {path}");
+                assert!(!res.body.contains(PROVEN) && !res.headers.contains_key(header::SET_COOKIE), "{what} on {path}");
+            }
+        }
+        assert!(!site.root.join("identities.json").exists());
+    }
+
     #[tokio::test]
     async fn a_player_may_take_the_steam_name_over_their_own() {
         let site = new_site();
