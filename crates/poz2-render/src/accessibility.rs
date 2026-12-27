@@ -10,6 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::ice_surface::SurfaceHeight;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -293,7 +294,7 @@ pub(crate) fn draw_cover_cue(gizmos: &mut Gizmos, world: &SimWorld, (x, z): (f32
             ring(r, 4);
         }
         CueShape::Cross => {
-            let at = |dx: f32, dz: f32| Vec3::new(x + dx, world.height_at(x + dx, z + dz) + 0.13, z + dz);
+            let at = |dx: f32, dz: f32| Vec3::new(x + dx, world.surface_at(x + dx, z + dz) + 0.13, z + dz);
             let r = 1.2 * r;
             gizmos.line(at(-r, -r), at(r, r), color);
             gizmos.line(at(-r, r), at(r, -r), color);

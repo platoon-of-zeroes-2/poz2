@@ -1,6 +1,7 @@
 //! What flies off a crushed fence, hedge, wreck or wire (BUG-291), and the badge over a squad
 //! that is cutting wire (BUG-287).
 
+use crate::ice_surface::SurfaceHeight;
 use super::*;
 use poz2_sim::vehicles::vehicle_crush::{CrushEvent, CrushKind, WIRE_CUT_SECS};
 
@@ -149,7 +150,7 @@ pub(crate) fn sync_crush_bursts(
 }
 
 fn spawn_crush_burst(commands: &mut Commands, shared: &SharedAssets, world: &SimWorld, e: &CrushEvent, b: CrushBurst) {
-    let at = Vec3::new(e.x, world.height_at(e.x, e.z), e.z);
+    let at = Vec3::new(e.x, world.surface_at(e.x, e.z), e.z);
     let dir = Vec2::new(e.yaw.sin(), e.yaw.cos());
     let h = (e.id as u32).wrapping_mul(2654435761) ^ e.source_id;
     for (k, vel) in debris_fan_velocities(dir, b.count, h, b.speed, b.up).into_iter().enumerate() {

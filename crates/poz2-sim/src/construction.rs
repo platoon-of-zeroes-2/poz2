@@ -1,6 +1,8 @@
 //! What engineers build, repair, lay and clear.
 
 pub mod bridges;
+#[cfg(test)]
+mod build_menu_tests;
 pub mod build_sites;
 #[cfg(test)]
 pub(crate) mod caches_mines_and_modules_tests;
@@ -34,4 +36,6 @@ pub mod resource_caches;
 pub mod retail_constructions;
 pub mod right_click_targets;
 pub mod sandbag_lines;
+#[cfg(test)]
+mod soviet_sandbag_tests;
 pub mod wire_placement;

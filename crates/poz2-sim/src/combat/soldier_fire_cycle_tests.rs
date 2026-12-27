@@ -771,7 +771,7 @@ fn sandbag(faction: Faction, id: u32, x: f32, z: f32, yaw: f32) -> FieldDefense 
 }
 
 /// Each army's sandbag wall is as long and as deep as its retail simbox: the German, OKW
-/// and British fence 4.92 m x 1.44 m, the Soviet and US wall 9.6 m x 1.8 m.
+/// and British fence 4.92 m x 1.44 m, the US wall 9.6 m x 1.8 m. The Soviet wall is 6 m long.
 #[test]
 fn sandbag_walls_have_their_retail_extents() {
     let mut w = world(Faction::Wehrmacht, Faction::Soviet);
@@ -779,7 +779,7 @@ fn sandbag_walls_have_their_retail_extents() {
         (Faction::Wehrmacht, 2.46, 0.72243),
         (Faction::Okw, 2.46, 0.72243),
         (Faction::British, 2.46, 0.72243),
-        (Faction::Soviet, 4.8, 0.9),
+        (Faction::Soviet, 3.0, 0.9),
         (Faction::UsForces, 4.8, 0.9),
     ];
     for (i, (f, len, depth)) in expect.into_iter().enumerate() {
@@ -804,7 +804,8 @@ fn sandbag_walls_have_their_retail_extents() {
 }
 
 /// Live archive: the extents above are the retail simboxes (the `simbox.scale` half
-/// extents) of every army's sandbag blueprint, built and placed.
+/// extents) of every army's sandbag blueprint, built and placed. The Soviet wall has the retail
+/// depth and its own length, with or without the archive.
 #[test]
 fn live_sandbag_simboxes_match_the_sim() {
     let Some(l) = crate::combat::veterancy_and_ballistics_tests::live() else {
@@ -823,6 +824,12 @@ fn live_sandbag_simboxes_match_the_sim() {
                 crate::construction::construction_markers::decode_simbox_half(&l.rgd(path).root).expect("simbox");
             let (len, depth) = if hx >= hz { (hx, hz) } else { (hz, hx) };
             let sim = w.retail_sandbag_half_extents(&d);
+            let len = if f == Faction::Soviet {
+                assert!((len - construction::sandbag_lines::WALL_SANDBAG_HALF_LEN_M).abs() < 1e-3);
+                construction::sandbag_lines::SOVIET_SANDBAG_HALF_LEN_M
+            } else {
+                len
+            };
             assert!(
                 (sim.0 - len).abs() < 1e-3 && (sim.1 - depth).abs() < 1e-3,
                 "{f:?} {stem}: sim {sim:?}, retail ({len}, {depth})"
@@ -830,7 +837,7 @@ fn live_sandbag_simboxes_match_the_sim() {
         }
         assert!(l.ebps.contains_key(&ebp), "{f:?}: {ebp} is in the archive");
     }
-    // The constants are the German fence and the Soviet wall.
+    // The retail constants are the German fence and the Soviet (and US) wall.
     // (`decode_simbox_half` rounds to the millimetre.)
     for (stem, len, depth) in [
         (
@@ -875,11 +882,11 @@ fn sandbag_cover_runs_the_whole_wall() {
     w.field_defenses
         .push(sandbag(Faction::Soviet, 7, 41.0, 41.0, 0.0));
     let (len, depth) = (w.sandbag_half_len(7), w.sandbag_half_depth(7));
-    assert!((len - 4.8).abs() < 1e-3);
+    assert!((len - 3.0).abs() < 1e-3);
     w.stamp_heavy_cover_strip(41.0, 41.0, 0.0, len, depth + construction::sandbag_lines::SANDBAG_COVER_REACH_M);
     let (ax, az) = protocol::defense_axis(0.0);
     let (nx, nz) = protocol::defense_normal(0.0);
-    for a in [-4.5f32, -2.0, 0.0, 2.0, 4.5] {
+    for a in [-2.8f32, -1.5, 0.0, 1.5, 2.8] {
         for c in [-2.2f32, 0.0, 2.2] {
             let (x, z) = (41.0 + ax * a + nx * c, 41.0 + az * a + nz * c);
             assert_eq!(w.cover_at(x, z), CoverLevel::Heavy, "along {a} across {c}");

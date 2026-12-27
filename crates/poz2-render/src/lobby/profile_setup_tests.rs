@@ -82,7 +82,7 @@ fn a_linked_account_names_the_player_who_has_no_name() {
         link_answer(&mut online, &mut state, status);
         (state.player_name.clone(), link_line(&online, &state).0)
     };
-    assert_eq!(adopt(state(), linked("Anna", "anna_94")), ("Anna".into(), "Steam linked  |  CoH2 Rank 14".into()));
+    assert_eq!(adopt(state(), linked("Anna", "anna_94")), ("Anna".into(), "\u{2605} Verified  |  Steam linked  |  CoH2 Rank 14".into()));
     assert_eq!(adopt(state(), linked("Commander", "anna_94")).0, "anna_94");
     assert_eq!(adopt(state(), linked(" ", "commander")).0, DEFAULT_PLAYER_NAME);
     let not_yet = LinkStatus { steam_linked: false, ..linked("Anna", "anna_94") };
@@ -99,6 +99,70 @@ fn a_linked_account_names_the_player_who_has_no_name() {
         link_answer(&mut OnlineState::default(), &mut state, linked("Anna", ""));
         assert_eq!(state.text_buffer, want);
     }
+}
+
+/// The account's name is not the player's own pick: it follows the account, and a name typed in
+/// the Options window ends that for good.
+#[test]
+fn the_steam_name_is_worn_until_the_player_types_one() {
+    let path = std::env::temp_dir().join(format!("poz2-steam-name-{}-{}.json", std::process::id(), nonce()));
+    let mut player = state();
+    player.use_profile_file(Some(path.clone()));
+    let mut online = OnlineState::default();
+    link_answer(&mut online, &mut player, linked("", "anna_94"));
+    assert_eq!((player.player_name.as_str(), seat_name(&player).as_str()), ("anna_94", "anna_94"));
+    assert!(player.profiles.player_name.is_none() && !player.wants_profile_setup());
+
+    let mut again = state();
+    again.use_profile_file(Some(path.clone()));
+    assert_eq!(again.player_name, "anna_94", "also before the site answers the next time");
+    // Opening and closing the field is no choice.
+    again.type_name();
+    commit_text_edit(&mut again);
+    link_answer(&mut online, &mut again, linked("", "anna_95"));
+    assert_eq!(again.player_name, "anna_95", "the account was renamed");
+
+    again.type_name();
+    again.text_buffer = "Boris".into();
+    commit_text_edit(&mut again);
+    link_answer(&mut online, &mut again, linked("", "anna_96"));
+    assert_eq!(again.player_name, "Boris");
+    let mut last = state();
+    last.use_profile_file(Some(path.clone()));
+    assert_eq!(last.player_name, "Boris");
+    let _ = std::fs::remove_file(&path);
+
+    // Not in the middle of a match.
+    let mut playing = state();
+    playing.open = false;
+    link_answer(&mut online, &mut playing, linked("", "anna_94"));
+    assert_eq!(playing.player_name, DEFAULT_PLAYER_NAME);
+}
+
+/// An account linked on the website shows without anybody pressing *Link Steam* here.
+#[test]
+fn the_menu_asks_the_site_about_the_account_by_itself() {
+    let (origin, asked) = crate::site_ladder::tests::site(|path| match path.starts_with("/api/identity/status?") {
+        true => r#"{"linked":true,"verified":true,"steam_linked":true,"steam_name":"anna_94","coh2_imported_rank":14}"#,
+        false => "{}",
+    });
+    let mut app = setup_app(1920.0, 1080.0);
+    let mut lobby = app.world_mut().resource_mut::<LobbyState>();
+    lobby.identity = Some(std::sync::Arc::new(poz2_net::PlayerIdentity::generate().unwrap()));
+    app.world_mut().resource_mut::<OnlineState>().site.origin = Some(origin);
+    app.world_mut().resource_mut::<ProfileSetup>().ask_again = None;
+    let start = Instant::now();
+    while !app.world().resource::<OnlineState>().verified() {
+        assert!(start.elapsed() < Duration::from_secs(20), "the site was not asked");
+        std::thread::sleep(Duration::from_millis(5));
+        app.update();
+    }
+    assert_eq!(app.world().resource::<LobbyState>().player_name, "anna_94");
+    for _ in 0..5 {
+        app.update();
+    }
+    let status = asked.lock().unwrap().iter().filter(|p| p.contains("identity/status")).count();
+    assert_eq!(status, 1, "not again at once");
 }
 
 #[test]

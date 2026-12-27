@@ -4,6 +4,7 @@
 //! hull was driving, slowly at first and then faster until the crown hits the ground. It
 //! gives once, lies where it fell for [`LIE_SECS`] and then sinks into the earth.
 
+use crate::ice_surface::SurfaceHeight;
 use super::*;
 
 /// Seconds from the push to the crown on the ground.
@@ -61,7 +62,7 @@ impl FallingTree {
     pub(crate) fn new(world: &SimWorld, at: &Transform, push: Vec2) -> Self {
         let foot = at.translation;
         let tip = Vec2::new(foot.x, foot.z) + push * SLOPE_REACH_M;
-        let rise = world.height_at(tip.x, tip.y) - world.height_at(foot.x, foot.z);
+        let rise = world.surface_at(tip.x, tip.y) - world.surface_at(foot.x, foot.z);
         let slope = rise.atan2(SLOPE_REACH_M).clamp(-MAX_SLOPE_RAD, MAX_SLOPE_RAD);
         Self { age: 0.0, push, stood: at.rotation, ground_y: foot.y, rest_rad: FALL_ANGLE_RAD - slope }
     }
@@ -203,7 +204,7 @@ pub(crate) fn animate_falling_trees(
         }
         // Trunk and leaves are entities of their own: one landing for the tree.
         if before < FALL_SECS && tree.age >= FALL_SECS && landed.insert(prop.entity_id) {
-            spawn_landing(&mut commands, &shared, tf.translation, tree.push, |x, z| sim.world.height_at(x, z));
+            spawn_landing(&mut commands, &shared, tf.translation, tree.push, |x, z| sim.world.surface_at(x, z));
         }
     }
 }

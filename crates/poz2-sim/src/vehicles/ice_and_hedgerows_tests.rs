@@ -928,6 +928,7 @@ fn explosions_crack_then_shatter_ice() {
     );
     w.damage_ice_near(0.0, 50.0, 2.0, 80.0, None);
     assert_eq!(w.ice_state_at(0.0, 50.0), IceCellState::CrackedIce);
+    assert!(w.tickers.is_empty(), "cracks show on the ice, not as text");
     assert!(
         !w.nav.is_blocked_world_for(0.0, 50.0, NavAgent::Infantry),
         "cracked ice still holds"

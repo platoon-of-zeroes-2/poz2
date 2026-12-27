@@ -432,8 +432,7 @@ fn squads_fan_out_in_the_open_at_rest_and_on_the_move() {
 #[test]
 fn squads_line_up_shoulder_to_shoulder_hugging_sandbags() {
     let mut w = world_on(fine_map());
-    // The 4.92 m x 1.44 m German fence piece: the Soviet wall is the retail 9.6 m x 1.8 m
-    // `sand_bag_soviet_mp` since Milestone 52.
+    // The 4.92 m x 1.44 m German fence piece: the Soviet wall is 6 m x 1.8 m.
     w.field_defenses.push(FieldDefense {
         faction: Faction::Wehrmacht,
         ..sandbag(1, 40.0, 40.0, 0.0)

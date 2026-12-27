@@ -262,7 +262,6 @@ impl SimWorld {
         };
         let r = (reach / cell_m).ceil() as isize;
         let mut opened = Vec::new();
-        let mut cracked_any = false;
         for dz in -r..=r {
             for dx in -r..=r {
                 let nx = cx as isize + dx;
@@ -291,20 +290,12 @@ impl SimWorld {
                 let d_eff = (d - cell_m * 0.75).max(0.0);
                 let falloff = (1.0 - d_eff / radius.max(0.5)).clamp(0.3, 1.0);
                 grid.hp[i] = (grid.hp[i] - damage * falloff).max(0.0);
-                let before = grid.cells[i];
                 grid.cells[i] = ice_state_for_hp(grid.hp[i]);
                 if grid.cells[i] == IceCellState::OpenWater {
                     grid.refreeze_secs[i] = ICE_REFREEZE_SECS;
                     opened.push((nx as usize, nz as usize));
-                } else if grid.cells[i] == IceCellState::CrackedIce
-                    && before == IceCellState::SolidIce
-                {
-                    cracked_any = true;
                 }
             }
-        }
-        if cracked_any && opened.is_empty() {
-            self.push_ticker(x, z, "ICE CRACKING!", TickerKind::Bounce);
         }
         if !opened.is_empty() {
             self.open_water_holes(&opened, source);

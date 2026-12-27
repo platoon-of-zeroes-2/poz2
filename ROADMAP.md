@@ -6,24 +6,21 @@ Have a bug report or idea? Use the [Bug Report Form](https://poz2.org/bugs), ope
 
 ---
 
-## Live Now — `v0.94.0` (Multiplayer Playtest Blitz, Lighting & SSAO, 6-Char Room Codes & CoH2 History Import)
+## Live Now — `v0.94.1` (3× FPS Boost, Building FOW Memory, Realistic Ice & Tank Wrecks, USF Racks & Crew Vet, Windows `.ico` / `VERSIONINFO`)
 
-- **Lighting & Visual Parity ("Un-bleaching" + SSAO):** Balanced ACES filmic tonemapping, reduced stacked flat ambient & fill lights, deepened armor steel shading & cavities, and added optional **Ambient Occlusion (SSAO)** on the High preset (including a startup fix for two Bevy 0.15.3 SSAO shader bugs) for crisp contact shadows under tracks, sandbags, and buildings
-- **Custom Lobby & P2P Multiplayer Overhaul:** Short **6-character room codes** (with automatic fallback to wrapped full tickets), native cross-platform **`arboard`** clipboard, **5-second start countdown** with any-player **Cancel**, guest self-faction picking & human **Switch Team**, randomized Allies/Axis map sides, exclusive synced green/red/yellow start pins with self-unclaim, teammate Commanders & Bulletins shown in lobby, and P2P/session rejoin disconnect-loop fixes
-- **First-Launch Onboarding, Steam Link & Auto-Update:** First-launch **Profile Setup** popup (Display Name + 1-click **Link Steam Account**), Display Name + Steam Link right inside **Options**, full **CoH2 per-board standings & recent CoH2 match history** imported onto `poz2.org/ladder`, public Ed25519-signed `poz2.org` auto-updates without `update.json`, canonical source tree-stamp matching across `poz2.org` & GitHub Releases, and a high-res **Main Menu** with center What's New highlights & community links
-- **Combat, Unit, Audio & VFX Playtest Fixes (40+ Tickets):** Pathfinder 40%-HP execution rule (fixing rapid-fire full-HP sniper wipes), OKW sWS truck HQ flow + Flak Emplacement model + MG34 truck-HQ gate + reversible Forward Retreat, Panzer IV/armor targeting & squad target stickiness, real grenade throw wind-up, non-instant MG pack-up, per-squad FIFO upgrade queue (up to 5 queued), real building footprints + Exit Building button, comfortable `0.38` default volume, full parabolic mortar shell arcs & fixed incoming whistle audio, silenced `"It's an HMG!"` spam, S-Minefield 16-mine grid + signs + allied ghosts, CP-sorted doctrine abilities, and instant Quit Match for custom/AI games
+- **3× Performance & Display Polish (`v0.94.1`):** Fixed Bevy compute-worker thrashing (~55–64 FPS → ~160 FPS at 4K High, 1% lows ~27 → ~110 FPS), added safe Fullscreen/Borderless switching & same-frame `UiScale`, restored war-like beveled Main Menu buttons alongside the center What's New panel, fixed Automatch contrast, fixed between-match audio loss (`Ctrl+M` mute + badge), and embedded Windows `.ico` + `VERSIONINFO` into `poz2-client.exe` (SignPath Foundation application submitted)
+- **Fog of War, Visuals & USF Polish (`v0.94.1`):** Hidden unexplored enemy bases + frozen last-seen FOW building ghosts, hidden enemy upgrade `%` & active commander selection, dark translucent river ice + ice-sinking fix, richer damaged tank wrecks & ammo cook-off VFX, organic Bazooka smoke & handheld AT aim/reload cadence fixes, physical USF Weapon Racks, USF Vehicle Crew XP transfer & AI self-repair, abandoned-vehicle vet reset, Major rally beacon ghost, retreating `!` glow, clickable allied squads, 6.0 m Soviet sandbags, and live Steam Verified ★ / CoH2 ladder sync
+- **Multiplayer Playtest Overhaul & Lighting (`v0.94.0`):** Balanced ACES lighting & SSAO contact shadows, 6-char P2P room codes + `arboard` clipboard, 5s start countdown with any-player cancel, guest self-faction + Switch Team + randomized map sides + exclusive synced start pins, first-launch Profile Setup + full CoH2 standings/recent matches import on `poz2.org`, public Ed25519-signed `poz2.org` auto-updates + canonical tree stamps, and 40+ combat/audio/VFX playtest fixes
 - **Previous Highlights (`v0.85`–`v0.93.1`):** 30s Automatch staging room, Steam OpenID identity & Global ELO, clickable `coh2stats`-style Player Cards, Automatch vs. AI, scoped Team/All chat, anti-tamper stats hashing, garrison window firing cap, sniper 1-shot kills, M5 Quad .50 & Schwerer Panzer HQ AA flak, moving recon/smoke flights, Native Sandbox & DPS Inspector, Co-op Wave Defense, Replay Studio, Live Encyclopedia, Colorblind Palettes, 25 WWII General AI Personas, and Built-In Asset Packer
 
 ---
 
-## Next Up — `v0.95.0` (Windows Code Signing, Craters as Cover & Fair-Play Polish)
+## Next Up — `v0.95.0` (Craters as Cover, Replay Fair-Play, Windows Packaging & SignPath CI)
 
-- **Windows Trust, Packaging & Free Open-Source Code Signing ([plan](docs/plans/windows-code-signing-plan.md)):**
-  - Embed a real Windows `.ico` icon and `VERSIONINFO` metadata (`ProductName`, `FileDescription`, `Version`, `LegalCopyright`) in `poz2-client.exe`
-  - Offer a clean `.zip` / Windows installer built natively on GitHub Actions (`windows-latest` MSVC) alongside the standalone `.exe`
-  - Apply for **[SignPath Foundation](https://signpath.org/)** free open-source code signing (GPL-3.0) wired into GitHub Actions so Windows Defender and SmartScreen trust official builds with zero warnings
 - **Craters as Real Cover:** Shell craters dynamically creating yellow light cover and heavy craters / aircraft wrecks creating green heavy cover
 - **Competitive & Fair-Play Polish:** Replay Fair-Play Auditor (flags suspicious fog-of-war clicks/camera snaps), country GeoIP table (`--geoip-csv`) enabled on `play.poz2.org`, Ed25519 proof-of-key signature verification on `/link`, and reserving `"Commander"` against name-squatting
+- **Windows Packaging & SignPath CI ([plan](docs/plans/windows-code-signing-plan.md)):** Native GitHub Actions `.zip` packaging alongside `.exe` and SignPath GitHub Actions signing job ready for approval
+- **Parity & AI Polish:** Barbed wire hard-blocking enemy infantry (`BUG-685`), high-res 4K minimap (`BUG-671`), and an AI honing pass (eliminating base infantry blobbing, preventing unprotected MG pushes, and actively using recon call-ins, flares, Pioneers, and cheap scout screens)
 
 ---
 

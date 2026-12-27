@@ -10,6 +10,7 @@
 
 use std::collections::HashSet;
 
+use crate::ice_surface::SurfaceHeight;
 use bevy::prelude::*;
 use poz2_sim::{BuildingId, OrderKind, PlayerId, SimCommand, SimWorld, Squad, SquadId, SquadRole};
 
@@ -153,14 +154,14 @@ enum Strike {
     Building(BuildingId),
 }
 
-/// The enemy under a right click: a squad the map shows or a base building. A point still
+/// The enemy under a right click: a squad the map shows or a base building that is scouted. A point still
 /// to be taken wins when it is closer to the click.
 fn strike_at(world: &SimWorld, team: u8, ptr: &MapPointer) -> Option<(Strike, (f32, f32))> {
     let squads = ptr.shown.iter().filter_map(|id| world.squads.get(id));
     let squads = squads
         .filter(|s| s.team != team && s.models > 0)
         .map(|s| ((Strike::Squad(s.id), (s.x, s.z)), (s.x, s.z)));
-    let bases = world.buildings.iter().filter(|b| b.team != team && b.hp > 0.0);
+    let bases = world.placed_buildings_for_viewer(Some(team)).into_iter().filter(|b| b.team != team && b.hp > 0.0);
     let bases = bases.map(|b| ((Strike::Building(b.id), (b.x, b.z)), (b.x, b.z)));
     let (hit, d2) = nearest(squads.chain(bases), ptr.at, ptr.reach)?;
     let to_take = world.points.iter().filter(|p| p.owner_team != Some(team));
@@ -188,7 +189,12 @@ pub fn right_click(
         retail_squad: lead.retail_squad.clone(),
     };
     let team = lead.team;
-    let Some((strike, at)) = strike_at(&sim.world, team, ptr) else {
+    // The squads go and see for themselves that a remembered building is gone.
+    let stands = |strike: &Strike| match strike {
+        Strike::Building(id) => sim.world.buildings.iter().any(|b| b.id == *id),
+        Strike::Squad(_) => true,
+    };
+    let Some((strike, at)) = strike_at(&sim.world, team, ptr).filter(|(strike, _)| stands(strike)) else {
         crate::minimap::issue_minimap_right_click(sim, ctrl, ptr.at.0, ptr.at.1, shift);
         return Some(said);
     };
@@ -449,7 +455,7 @@ pub fn draw_queued_attack_stops(mut gizmos: Gizmos, sim: Res<SimResource>, ctrl:
         for (dx, dz) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
             let at = |r: f32| {
                 let (px, pz) = (x + dx * r, z + dz * r);
-                Vec3::new(px, sim.world.height_at(px, pz) + LIFT, pz)
+                Vec3::new(px, sim.world.surface_at(px, pz) + LIFT, pz)
             };
             gizmos.line(at(0.9), at(2.1), red);
         }

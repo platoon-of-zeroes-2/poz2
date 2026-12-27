@@ -15,6 +15,7 @@
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
+use crate::ice_surface::SurfaceHeight;
 use bevy::prelude::*;
 use poz2_sim::commanders::loiter_strikes::{loiter_strike, LoiterStrike, P47_ROCKET_LOITER};
 use poz2_sim::commanders::commander_cards::{air_plan, Hunts};
@@ -215,7 +216,7 @@ pub(crate) fn told_height(world: &SimWorld, sky: Option<&Skyline>, at: Vec2, goi
     for k in -5..=8 {
         let off = k as f32 * SQUARE_M;
         let p = ahead + dir * off;
-        let y = world.height_at(p.x, p.y);
+        let y = world.surface_at(p.x, p.y);
         let down = CLIMB_SLOPE * (off.abs() - EARLY_M).max(0.0);
         least = least.max(y + OVER_GROUND_M - down);
         if let Some(top) = sky.and_then(|s| s.top(p)) {

@@ -3,8 +3,9 @@
 //!
 //! The name lives in `profiles.json`. A linked Steam account is the community site's
 //! business: the game opens its page, then asks it now and then whether the sign-in went
-//! through (`/api/identity/status`), and takes over the name found there when the player has
-//! not picked one.
+//! through (`/api/identity/status`). It asks again whenever the menu is up, so an account linked
+//! on the website, or while no `poz2-server` answered, shows too. A player who has not picked a
+//! name goes by the one found there; a name typed in the Options window always wins.
 
 use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -33,6 +34,11 @@ const SETUP_Z: i32 = 206;
 const ASK_EVERY: Duration = Duration::from_secs(5);
 const ASK_FOR: Duration = Duration::from_secs(600);
 const STATUS_LIMIT: u64 = 16 * 1024;
+/// While the menu is up the site is asked again this long after it said the account is linked,
+/// after it said it is not, and after it did not answer.
+const AGAIN_LINKED: Duration = Duration::from_secs(600);
+const AGAIN_UNLINKED: Duration = Duration::from_secs(60);
+const AGAIN_FAILED: Duration = Duration::from_secs(20);
 
 fn is_default_name(name: &str) -> bool {
     name.trim().is_empty() || name.trim().eq_ignore_ascii_case(DEFAULT_PLAYER_NAME)
@@ -41,13 +47,38 @@ fn is_default_name(name: &str) -> bool {
 impl LobbyState {
     /// The name saved in `profiles.json` becomes the player's.
     pub(super) fn use_saved_name(&mut self) {
-        if let Some(name) = self.profiles.player_name.clone() {
+        let typed = self.profiles.player_name.clone().filter(|name| !is_default_name(name));
+        if let Some(name) = typed.or_else(|| self.profiles.steam_name.clone()) {
             self.wear_name(&name);
         }
     }
 
     pub(crate) fn has_default_name(&self) -> bool {
         is_default_name(&self.player_name)
+    }
+
+    /// The player typed this name themselves.
+    fn has_own_name(&self) -> bool {
+        self.profiles.player_name.as_deref().is_some_and(|name| !is_default_name(name))
+    }
+
+    /// Go by the linked account's `name`, unless the player picked one. It is not their pick:
+    /// it follows the account until they type a name.
+    fn use_steam_name(&mut self, name: &str) -> bool {
+        let name = clean_name(&sanitize_display_name(name));
+        // The names of a match under way stay.
+        if name.is_empty() || self.has_own_name() || !self.open {
+            return false;
+        }
+        let new = self.player_name != name;
+        if new {
+            self.wear_name(&name);
+        }
+        if self.profiles.steam_name.as_ref() != Some(&name) {
+            self.profiles.steam_name = Some(name);
+            persist_profiles(self);
+        }
+        new
     }
 
     fn wants_profile_setup(&self) -> bool {
@@ -59,6 +90,10 @@ impl LobbyState {
         let name = clean_name(&sanitize_display_name(name));
         if name.is_empty() {
             return false;
+        }
+        // Closing the field on the Steam name as it stood picks nothing.
+        if !self.has_own_name() && self.profiles.steam_name.as_ref() == Some(&name) {
+            return true;
         }
         self.wear_name(&name);
         self.profiles.player_name = Some(name);
@@ -121,7 +156,7 @@ impl LinkStatus {
 
     fn line(&self) -> String {
         let rank = self.coh2_imported_rank.map(|rank| format!("  |  CoH2 Rank {rank}")).unwrap_or_default();
-        format!("Steam linked{rank}")
+        format!("\u{2605} Verified  |  Steam linked{rank}")
     }
 }
 
@@ -171,7 +206,7 @@ impl LinkWatch {
 }
 
 /// Where the community site is: `update.json`'s, else the one this build was made for.
-fn community_origin() -> Option<String> {
+pub(crate) fn community_origin() -> Option<String> {
     // Unit tests open no browser and ask no server.
     if cfg!(test) {
         return None;
@@ -180,6 +215,11 @@ fn community_origin() -> Option<String> {
         .and_then(|(_, cfg)| cfg.ok())
         .and_then(|cfg| cfg.web_origin())
         .or_else(|| poz2_version::baked_web_origin().map(str::to_string))
+}
+
+/// The site has not said yet whether the account is linked, or it is time to ask again.
+fn time_to_ask(setup: &ProfileSetup, online: &OnlineState, now: Instant) -> bool {
+    online.link_watch.is_none() && setup.ask_again.is_none_or(|at| now >= at)
 }
 
 /// Ask the site for the link status for `how_long`.
@@ -199,15 +239,17 @@ pub(super) fn open_link_page(online: &mut OnlineState, lobby: &LobbyState) {
 /// The site answered.
 fn link_answer(online: &mut OnlineState, lobby: &mut LobbyState, status: LinkStatus) {
     if status.steam_linked {
-        online.link_note.clear();
-        if online.auth_verified() {
-            super::online::ask_own_card(online, lobby);
+        let news = online.link_status.as_ref().is_none_or(|before| !before.steam_linked);
+        if news {
+            online.link_note.clear();
+            if online.auth_verified() {
+                super::online::ask_own_card(online, lobby);
+            }
         }
-        if lobby.has_default_name()
-            && let Some(name) = status.name()
-        {
+        online.site.ask_own(lobby);
+        if let Some(name) = status.name() {
             let typed_nothing = lobby.typing_name() && is_default_name(&lobby.text_buffer);
-            if lobby.set_player_name(name) && typed_nothing {
+            if lobby.use_steam_name(name) && typed_nothing {
                 lobby.type_name();
             }
         }
@@ -263,6 +305,8 @@ pub(crate) struct ProfileSetup {
     note: &'static str,
     /// The Options window was open last frame.
     options_seen: bool,
+    /// When to ask the community site about the Steam account the next time.
+    ask_again: Option<Instant>,
 }
 
 pub(crate) fn spawn_profile_setup(mut commands: Commands) {
@@ -351,8 +395,13 @@ pub(crate) fn drive_profile_setup(
         lobby.type_name();
     }
     let options_open = options.is_some_and(|o| o.open);
-    if options_open && !setup.options_seen && online.link_status.is_none() && online.link_watch.is_none() {
-        watch_link(online, lobby, community_origin().as_deref(), Duration::ZERO);
+    let now = Instant::now();
+    let unlinked = !online.link_status.as_ref().is_some_and(|s| s.steam_linked);
+    let looks_it_up = options_open && !setup.options_seen && unlinked && online.link_watch.is_none();
+    if looks_it_up || lobby.open && time_to_ask(&setup, online, now) {
+        setup.ask_again = Some(now + AGAIN_FAILED);
+        let origin = online.site.origin();
+        watch_link(online, lobby, origin.as_deref(), Duration::ZERO);
     }
     if !options_open && setup.options_seen && !setup.open && lobby.typing_name() {
         // Closing the window keeps what was typed.
@@ -370,7 +419,7 @@ pub(crate) fn drive_profile_setup(
                 if lobby.typing_name() && !lobby.text_buffer.trim().is_empty() {
                     super::commit_text_edit(lobby);
                 }
-                if lobby.profiles.player_name.is_none() {
+                if lobby.has_default_name() {
                     setup.note = "Type a name first, or choose Later.";
                     lobby.type_name();
                     continue;
@@ -391,11 +440,12 @@ pub(crate) fn drive_profile_setup(
         setup.note = "";
     }
     if let Some(watch) = &mut online.link_watch {
-        let (answer, more) = watch.poll(Instant::now());
+        let (answer, more) = watch.poll(now);
         if !more {
             online.link_watch = None;
         }
         if let Some(status) = answer {
+            setup.ask_again = Some(now + if status.steam_linked { AGAIN_LINKED } else { AGAIN_UNLINKED });
             link_answer(online, lobby, status);
         }
     }

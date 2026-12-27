@@ -734,11 +734,10 @@ pub(crate) fn cursor_context_from_world(
         }
     }
     if !input.hover_enemy {
-        input.hover_enemy = world.buildings.iter().any(|b| {
-            Some(b.team) != local_team
-                && b.hp > 0.0
-                && (b.x - hit.x).powi(2) + (b.z - hit.z).powi(2) <= 16.0
-                && visible(b.x, b.z)
+        // One that was scouted can be attacked in the fog too.
+        let known = crate::scouted::Known { world, viewer: local_team };
+        input.hover_enemy = known.buildings().into_iter().any(|b| {
+            Some(b.team) != local_team && b.hp > 0.0 && (b.x - hit.x).powi(2) + (b.z - hit.z).powi(2) <= 16.0
         });
     }
     if input.modal == ModalCursor::None && !ctrl.selected.is_empty() {

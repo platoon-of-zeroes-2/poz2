@@ -15,6 +15,7 @@
 use std::collections::HashSet;
 use std::f32::consts::TAU;
 
+use crate::ice_surface::SurfaceHeight;
 use bevy::prelude::*;
 use poz2_sim::commanders::offmap_screens::OffmapScreen;
 use poz2_sim::abilities::ability_orders::Act;
@@ -583,7 +584,7 @@ pub(crate) fn sync_call_signals(
     for call in signals.update(world) {
         let turn = vfx.next_f32();
         for (k, (x, z)) in signal_triangle(call.x, call.z, turn).into_iter().enumerate() {
-            let at = Vec3::new(x, world.height_at(x, z), z);
+            let at = Vec3::new(x, world.surface_at(x, z), z);
             light_canister(&mut commands, &shared, &call, at, k, vfx.next_f32());
         }
         if let Some(sfx) = sfx.as_deref_mut()

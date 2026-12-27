@@ -49,6 +49,8 @@ use super::{
 };
 use crate::party_and_ladder::{self, Sheet, SocialState};
 use crate::player_cards::{MatchFoundAlert, PlayerCardRegistry, PlayerCardView};
+use crate::site_ladder::{SiteLadder, merged, record_label};
+use crate::ui_chrome::{Chrome, NoChrome, Plate};
 use widgets::row;
 
 /// Rows the Browse Matches list shows.
@@ -229,6 +231,8 @@ pub struct OnlineState {
     /// What the community site said about this player's Steam account last.
     pub(crate) link_status: Option<super::profile_setup::LinkStatus>,
     pub(crate) link_watch: Option<super::profile_setup::LinkWatch>,
+    /// The community site's ladder, and what the players on it brought along from CoH2.
+    pub(crate) site: SiteLadder,
     pub leaderboard: Vec<LadderStanding>,
     /// Every ladder row of the local player.
     pub standings: Vec<LadderStanding>,
@@ -299,6 +303,7 @@ impl Default for OnlineState {
             link_note: String::new(),
             link_status: None,
             link_watch: None,
+            site: SiteLadder::default(),
             leaderboard: Vec::new(),
             standings: Vec::new(),
             last_change: None,
@@ -392,12 +397,33 @@ impl OnlineState {
         self.queue.is_some() && self.searching_vs_ai && self.am_mode != TeamSize::OneVOne && leads
     }
 
+    /// This player's Steam account is linked, by the word of the server or of the site.
+    pub(crate) fn verified(&self) -> bool {
+        self.auth_verified() || self.link_status.as_ref().is_some_and(|s| s.steam_linked)
+    }
+
+    /// What the community site knows, which needs no server.
+    fn site_line(&self) -> Option<String> {
+        let status = self.link_status.as_ref().filter(|s| s.steam_linked)?;
+        let career = self.site.career.as_ref();
+        let mut parts = vec!["\u{2605} Verified  |  Steam linked".to_string()];
+        let rank = status.coh2_imported_rank.or_else(|| career.and_then(|c| c.coh2_rank()));
+        parts.extend(rank.map(|rank| format!("CoH2 Rank {rank}")));
+        parts.extend(career.and_then(|c| c.starting_elo()).map(|elo| format!("Starts at ELO {elo:.0}")));
+        Some(parts.join("  |  "))
+    }
+
     /// The player's proof, rating and CoH2 rank, as the server knows them.
     pub(super) fn auth_verified(&self) -> bool {
         matches!(self.auth.state, AuthState::Verified { .. })
     }
 
-    pub(super) fn identity_line(&self, lobby: &LobbyState) -> (String, Color) {
+    pub(crate) fn identity_line(&self, lobby: &LobbyState) -> (String, Color) {
+        if !self.auth_verified()
+            && let Some(line) = self.site_line()
+        {
+            return (line, GOOD);
+        }
         let (steam_linked, global_elo) = match &self.auth.state {
             _ if lobby.identity.is_none() => return ("Not verified: no player key on this computer".into(), MUTED),
             AuthState::Idle => return ("Not verified: no server connection".into(), MUTED),
@@ -407,12 +433,14 @@ impl OnlineState {
         };
         // The card is asked for again after a visit to the link page; the proof is not.
         let card = self.my_card.as_ref();
-        let linked = steam_linked || card.is_some_and(|c| c.steam_linked);
+        let site = self.link_status.as_ref().filter(|s| s.steam_linked);
+        let linked = steam_linked || site.is_some() || card.is_some_and(|c| c.steam_linked);
         let elo = card.map_or(global_elo, |c| c.global_elo);
         let mut parts = vec!["\u{2605} Verified".to_string()];
         parts.push(if linked { "Steam linked" } else { "Steam not linked" }.into());
         parts.push(if elo > 0.0 { format!("Global ELO {elo:.0}") } else { "No global ELO yet".into() });
-        parts.extend(card.and_then(|c| c.coh2_imported_rank).map(|rank| format!("CoH2 Rank {rank}")));
+        let rank = card.and_then(|c| c.coh2_imported_rank).or_else(|| site.and_then(|s| s.coh2_imported_rank));
+        parts.extend(rank.map(|rank| format!("CoH2 Rank {rank}")));
         (parts.join("  |  "), GOOD)
     }
 
@@ -438,6 +466,14 @@ impl OnlineState {
         self.standings
             .iter()
             .find(|s| s.mode == self.am_mode && s.faction == self.faction())
+    }
+
+    /// Row `i` of the panel's board: the server's players, then those with a CoH2 rank only.
+    fn army_row(&self, i: usize) -> Option<LadderStanding> {
+        if !self.automatch_open {
+            return None;
+        }
+        merged(&self.leaderboard, &self.site.army_board.rows, self.am_mode, LEADER_ROWS).into_iter().nth(i)
     }
 
     /// The best of the local player's ladder rows.
@@ -1097,6 +1133,11 @@ pub(crate) fn ask_own_card(online: &mut OnlineState, lobby: &LobbyState) {
 /// Ask for the card of the player in `row` and open it when it comes.
 pub(crate) fn look_up_card(online: &mut OnlineState, row: LadderStanding) {
     let (name, mode, faction) = (row.name.clone(), row.mode, Some(row.faction.clone()));
+    if online.am_client.is_none() && online.pending_mm.is_none() {
+        // No server to ask: the row is a card, and the community site fills it in.
+        online.found_card = Some(PlayerCardView::from_standing(&row));
+        return;
+    }
     online.cards_asked.push_back(CardAsked::Of(row));
     send_mm(online, DirectoryMsg::GetPlayerCard { name, mode, faction });
 }
@@ -1144,6 +1185,9 @@ pub fn request_ladder(online: &mut OnlineState, lobby: &mut LobbyState) {
     send_mm(online, DirectoryMsg::Leaderboard { mode, faction, limit: LEADER_ROWS as u32 });
     send_mm(online, DirectoryMsg::Standings { name: lobby.player_name.clone() });
     ask_own_card(online, lobby);
+    let origin = online.site.origin();
+    online.site.army_board.ask(origin.as_deref(), mode, Some(online.faction()), "", LEADER_ROWS);
+    online.site.ask_own(lobby);
 }
 
 /// *Find Match*.
@@ -1640,6 +1684,18 @@ pub(crate) fn spawn_link_steam(r: &mut ChildBuilder<'_>) {
     button(r, M78Button::LinkSteam, label, None, Val::Px(250.0), 30.0, 13.0, ROW_BG, BRASS);
 }
 
+/// The riveted frame of an online window.
+#[derive(Component)]
+pub(crate) struct OnlineFrame;
+
+/// The dark sheet in it that everything is written on: the steel plate has a bright seam down
+/// its middle, which stood behind the text as a white stripe.
+#[derive(Component)]
+pub(crate) struct OnlineSlate;
+
+/// Width of the frame that shows round [`OnlineSlate`], px.
+pub(crate) const ONLINE_FRAME_PX: f32 = 12.0;
+
 fn modal_scrim(root: &mut ChildBuilder<'_>, layer: M78Layer, width: f32, body: impl FnOnce(&mut ChildBuilder<'_>)) {
     root.spawn((
         layer,
@@ -1662,28 +1718,48 @@ fn modal_scrim(root: &mut ChildBuilder<'_>, layer: M78Layer, width: f32, body: i
     .with_children(|scrim| {
         scrim
             .spawn((
+                OnlineFrame,
                 Node {
                     width: Val::Px(width),
                     max_width: Val::Percent(96.0),
-                    max_height: Val::Percent(92.0),
+                    max_height: Val::Percent(94.0),
                     flex_direction: FlexDirection::Column,
                     align_items: AlignItems::Stretch,
-                    padding: UiRect::all(Val::Px(14.0)),
+                    padding: UiRect::all(Val::Px(ONLINE_FRAME_PX)),
                     border: UiRect::all(Val::Px(2.0)),
-                    row_gap: Val::Px(6.0),
                     overflow: Overflow::clip(),
                     ..default()
                 },
+                Chrome::Plate(Plate::Window),
                 BackgroundColor(PANEL_BG),
                 BorderColor(STEEL_EDGE),
             ))
-            .with_children(body);
+            .with_children(|frame| {
+                frame
+                    .spawn((
+                        OnlineSlate,
+                        Node {
+                            min_height: Val::Px(0.0),
+                            flex_direction: FlexDirection::Column,
+                            align_items: AlignItems::Stretch,
+                            padding: UiRect::all(Val::Px(8.0)),
+                            border: UiRect::all(Val::Px(1.0)),
+                            row_gap: Val::Px(6.0),
+                            overflow: Overflow::clip(),
+                            ..default()
+                        },
+                        NoChrome,
+                        BackgroundColor(crate::gui::OPTIONS_SLATE),
+                        BorderColor(Color::srgba(0.01, 0.012, 0.016, 0.95)),
+                    ))
+                    .with_children(body);
+            });
     });
 }
 
 /// The Browse Matches and Automatch modals, children of the lobby root.
 pub fn spawn_online_modals(root: &mut ChildBuilder<'_>) {
-    modal_scrim(root, M78Layer::Browser, 1120.0, |m| {
+    modal_scrim(root, M78Layer::Browser, 1134.0, |m| {
         spawn_paper_header(m, "BROWSE MATCHES");
         m.spawn(row(6.0)).with_children(|r| {
             for (i, label) in ["All", "1v1", "2v2", "3v3", "4v4"].into_iter().enumerate() {
@@ -1758,7 +1834,7 @@ pub fn spawn_online_modals(root: &mut ChildBuilder<'_>) {
         });
     });
 
-    modal_scrim(root, M78Layer::Automatch, 1120.0, |m| {
+    modal_scrim(root, M78Layer::Automatch, 1134.0, |m| {
         spawn_paper_header(m, "AUTOMATCH");
         m.spawn(Node {
             width: Val::Percent(100.0),
@@ -1832,6 +1908,7 @@ pub fn spawn_online_modals(root: &mut ChildBuilder<'_>) {
                     border: UiRect::all(Val::Px(1.5)),
                     ..default()
                 },
+                NoChrome,
                 BackgroundColor(ROW_BG),
                 BorderColor(BRASS),
             ))
@@ -2036,6 +2113,7 @@ pub fn poll_online(
     poll_p2p(online, lobby);
     poll_browser(online, lobby);
     poll_automatch(online, lobby);
+    crate::site_ladder::poll_site(online);
     if std::mem::take(&mut online.match_found)
         && let Some(mut alert) = alert
     {
@@ -2284,7 +2362,10 @@ fn online_text(online: &OnlineState, lobby: &LobbyState, role: M78Text, visible:
         }
         M78Text::LobbyRank => match online.best_standing() {
             Some(row) => (rank_badge_text(row), BRASS),
-            None => ("UNRANKED | play Automatch to earn a Rank 1-20".into(), MUTED),
+            None => match online.site.career.as_ref().and_then(|c| c.coh2_rank()) {
+                Some(rank) => (format!("CoH2 Rank {rank} | play Automatch to earn a rank here"), BRASS),
+                None => ("UNRANKED | play Automatch to earn a Rank 1-20".into(), MUTED),
+            },
         },
         M78Text::BrowserStatus => (online.browser_status.clone(), MUTED),
         M78Text::BrowserSearch => {
@@ -2336,23 +2417,30 @@ fn online_text(online: &OnlineState, lobby: &LobbyState, role: M78Text, visible:
         },
         M78Text::AmRank => match online.my_standing() {
             Some(row) => (rank_badge_text(row), BRASS),
-            None => (
-                format!("UNRANKED in {} {}", online.am_mode.label(), faction_label(online.faction())),
-                MUTED,
-            ),
+            None => {
+                let queue = format!("{} {}", online.am_mode.label(), faction_label(online.faction()));
+                match online.site.own_board(online.am_mode, online.faction()) {
+                    Some(board) => (format!("CoH2 {queue}: {}", board.line()), BRASS),
+                    None => (format!("UNRANKED in {queue}"), MUTED),
+                }
+            }
         },
-        M78Text::AmLeader(i) => match online.leaderboard.get(usize::from(i)) {
+        M78Text::AmLeader(i) => match online.army_row(usize::from(i)) {
             Some(r) => {
                 let me = r.name.eq_ignore_ascii_case(&lobby.player_name);
                 (
                     format!(
-                        "{:>2}. {}  |  Rank {}  |  {:.0}  |  {}W {}L",
-                        r.position, r.name, r.rank, r.elo, r.wins, r.losses
+                        "{:>2}. {}  |  Rank {}  |  {:.0}  |  {}",
+                        r.position,
+                        r.name,
+                        r.rank,
+                        r.elo,
+                        record_label(&r)
                     ),
                     if me { BRASS } else { PAPER },
                 )
             }
-            None if i == 0 && online.leaderboard.is_empty() => ("Nobody on this board yet.".into(), MUTED),
+            None if i == 0 => ("Nobody on this board yet.".into(), MUTED),
             None => (String::new(), PAPER),
         },
         M78Text::PostgameRank => match &online.last_change {

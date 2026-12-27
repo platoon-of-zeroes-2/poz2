@@ -841,7 +841,8 @@ mod tests {
             id: 501,
             owner: 0,
             team: 0,
-            faction: Faction::Soviet,
+            // The longest wall there is: every man of the squad goes over it, not round it.
+            faction: Faction::UsForces,
             kind: FieldDefenseKind::Sandbags,
             x: 0.0,
             z: 0.0,

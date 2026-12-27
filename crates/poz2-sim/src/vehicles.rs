@@ -2,6 +2,9 @@
 
 #[cfg(test)]
 pub(crate) mod bulletins_and_crush_tests;
+pub mod crew_veterancy;
+#[cfg(test)]
+mod crew_veterancy_tests;
 pub(crate) mod convoy_spacing;
 #[cfg(test)]
 pub(crate) mod convoy_spacing_tests;

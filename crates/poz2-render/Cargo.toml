@@ -3,6 +3,7 @@ name = "poz2-render"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+build = "build.rs"
 
 [[bin]]
 name = "poz2-client"
@@ -36,6 +37,12 @@ rustls-graviola = "0.4"
 sha2 = "0.10"
 # The system clipboard for room codes and paths: Win32, X11 and native Wayland, no pictures.
 arboard = { version = "3.6", default-features = false, features = ["wayland-data-control"] }
+
+[build-dependencies]
+# The icon and version details of poz2-client.exe (`build.rs`). Not under a `cfg(windows)`
+# table: `build.rs` runs on the machine that builds, which is Linux for `cargo xwin`, and
+# has to compile there whatever the target. Without the `toml` feature it adds no other crate.
+winresource = { version = "0.1.34", default-features = false }
 
 [dev-dependencies]
 # Milestone 54: the terrain / water WGSL is translated to HLSL (DirectX 12 on Windows)

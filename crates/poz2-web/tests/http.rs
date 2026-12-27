@@ -866,7 +866,8 @@ async fn the_homepage_presents_the_project() {
         "href=\"/download/linux\"",
         "href=\"https://fluxer.gg/FIZtK81A\"",
         "href=\"https://discord.gg/UrXw6WAsKr\"",
-        "Windows SmartScreen",
+        "Windows code signing &amp; SmartScreen",
+        "SignPath Foundation",
         "href=\"mailto:contact@poz2.org\"",
         "href=\"/bugs\"",
         "href=\"/ladder\"",
@@ -1228,7 +1229,11 @@ mod linking {
 
     /// Start a sign-in. The browser's cookie, and the address Steam is to return to.
     async fn start(app: &Router, pubkey: &str, name: &str) -> (String, String) {
-        let res = ask(app, &format!("/auth/steam?pubkey={pubkey}&name={}", encode(name)), &[]).await;
+        start_with(app, &format!("pubkey={pubkey}&name={}", encode(name))).await
+    }
+
+    async fn start_with(app: &Router, query: &str) -> (String, String) {
+        let res = ask(app, &format!("/auth/steam?{query}"), &[]).await;
         assert_eq!(res.status, StatusCode::SEE_OTHER, "{}", res.body);
         let to = res.headers[header::LOCATION].to_str().unwrap();
         let query = to.strip_prefix("https://steamcommunity.com/openid/login?").expect("only ever to Steam");
@@ -1297,7 +1302,11 @@ mod linking {
         assert!(ready.contains("66687aadf862bd77"), "the player ID to compare");
         assert!(ready.contains("Ann &quot;&lt;b&gt;") && !ready.contains("<b>"));
         // A plain link: `form-action 'self'` would stop a form on its way to Steam.
-        assert!(ready.contains(&format!("href=\"/auth/steam?pubkey={}&amp;name=Ann%20%22%3Cb%3E\">Sign in through Steam</a>", key(0))));
+        assert!(ready.contains(&format!("href=\"/auth/steam?pubkey={}&amp;name=Ann%20%22%3Cb%3E&amp;use_steam_name=1\">Sign in and use my Steam name</a>", key(0))));
+        assert!(ready.contains(&format!("href=\"/auth/steam?pubkey={}&amp;name=Ann%20%22%3Cb%3E\">Sign in as Ann &quot;&lt;b&gt;</a>", key(0))));
+        // The name a new player has not changed is no choice.
+        let fresh = page(&site.app, &format!("/link?pubkey={}&name=Commander", key(0))).await;
+        assert!(fresh.contains(">Sign in through Steam</a>") && !fresh.contains("Sign in as"));
         let bad = ask(&site.app, "/link?pubkey=%3Cscript%3E", &[]).await;
         assert_eq!(bad.status, StatusCode::BAD_REQUEST);
         assert!(!bad.body.contains("<script") && !bad.body.contains("/auth/steam"));
@@ -1598,13 +1607,31 @@ mod linking {
             let ann = json(app, "/api/ladder/player?name=ann%20%26%20co").await;
             assert_eq!(
                 ann["player"],
-                serde_json::json!({ "name": "Ann & Co", "verified": true, "country_code": "US", "coh2_imported_rank": 14 })
+                serde_json::json!({ "name": "Ann & Co", "verified": true, "country_code": "US", "coh2_imported_rank": 14, "coh2_imported_elo": 1540.0 })
             );
             assert_eq!((&ann["ratings"], &ann["matches"]), (&serde_json::json!([]), &serde_json::json!([])));
             assert_eq!((&ann["coh2_boards"], &ann["coh2_recent_matches"]), (&stored["coh2_boards"], &stored["coh2_recent_matches"]));
             let board = json(app, "/api/ladder?mode=1v1").await;
-            assert_eq!((&board["rows"], &board["newcomers"][0]), (&serde_json::json!([]), &ann["player"]));
-            assert_eq!(json(app, "/api/ladder?search=nobody").await["newcomers"], serde_json::json!([]));
+            assert_eq!(
+                board["rows"],
+                serde_json::json!([{
+                    "position": 1, "name": "Ann & Co", "faction": "german", "army": "Wehrmacht", "mode": "1v1", "elo": 1540,
+                    "rank": 14, "wins": 0, "losses": 0, "streak": 0, "verified": true, "country_code": "US",
+                    "global_elo": 1540.0, "coh2_imported_rank": 14, "coh2_seed": true,
+                }])
+            );
+            assert_eq!(board["newcomers"], serde_json::json!([]), "nobody is listed twice");
+            assert_eq!(json(app, "/api/ladder?search=nobody").await["rows"], serde_json::json!([]));
+
+            // The key finds the same record as the name, and counts for more.
+            for uri in ["", "&name=nobody"] {
+                assert_eq!(json(app, &format!("/api/ladder/player?pubkey={}{uri}", key(1))).await, ann);
+            }
+            let unknown = json(app, &format!("/api/ladder/player?pubkey={}", key(9))).await;
+            assert_eq!((&unknown["name"], &unknown["player"], &unknown["coh2_boards"]), (&Value::Null, &Value::Null, &serde_json::json!([])));
+            for uri in ["/api/ladder/player?pubkey=abc", "/api/ladder/player?pubkey=../../etc", "/api/ladder/player"] {
+                assert_eq!(ask(app, uri, &[]).await.status, StatusCode::BAD_REQUEST, "{uri}");
+            }
         }
         let nobody = json(&site.app, "/api/ladder/player?name=nobody").await;
         assert_eq!((&nobody["player"], &nobody["coh2_boards"]), (&Value::Null, &serde_json::json!([])));
@@ -1615,6 +1642,47 @@ mod linking {
         assert_eq!(json(&site.app, "/api/ladder?mode=1v1").await["newcomers"], serde_json::json!([]));
         let ann = json(&site.app, "/api/ladder/player?name=Ann%20%26%20Co").await;
         assert_eq!((ann["ratings"].as_array().unwrap().len(), ann["coh2_boards"].as_array().unwrap().len()), (1, 5));
+        // Only the queue they have not played yet shows them seeded.
+        for (mode, seeded) in [("1v1", true), ("2v2", false)] {
+            let rows = json(&site.app, &format!("/api/ladder?mode={mode}")).await["rows"].clone();
+            assert_eq!((rows.as_array().unwrap().len(), &rows[0]["coh2_seed"]), (1, &Value::Bool(seeded)), "{mode}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_steam_name_replaces_the_default_name() {
+        let site = new_site();
+        *site.fake.relic.lock().unwrap() = parse_standings(RELIC_STAT, ANN).unwrap();
+        let status = async |k: u8| json(&site.app, &format!("/api/identity/status?pubkey={}", key(k))).await;
+        assert_eq!(link(&site, &key(1), "commander", ANN).await.status, StatusCode::OK);
+        let ann = status(1).await;
+        let steam_name = ann["steam_name"].as_str().unwrap().to_string();
+        assert!(!steam_name.is_empty() && !steam_name.eq_ignore_ascii_case("Commander"));
+        assert_eq!(ann["display_name"], ann["steam_name"]);
+
+        // A link from before this rule is put right by linking again.
+        let path = site.root.join("identities.json");
+        let mut old = file(&site.root);
+        old["players"][key(1)]["display_name"] = "Commander".into();
+        std::fs::write(&path, old.to_string()).unwrap();
+        assert_eq!(status(1).await["display_name"], "Commander");
+        assert_eq!(link(&site, &key(1), "Commander", ANN).await.status, StatusCode::OK);
+        assert_eq!(status(1).await["display_name"], *steam_name);
+        assert_eq!(json(&site.app, "/api/ladder?mode=1v1").await["rows"][0]["name"], *steam_name);
+    }
+
+    #[tokio::test]
+    async fn a_player_may_take_the_steam_name_over_their_own() {
+        let site = new_site();
+        *site.fake.relic.lock().unwrap() = parse_standings(RELIC_STAT, ANN).unwrap();
+        let shown = async || json(&site.app, &format!("/api/identity/status?pubkey={}", key(1))).await;
+        assert_eq!(link(&site, &key(1), "Rifleman", ANN).await.status, StatusCode::OK);
+        assert_eq!(shown().await["display_name"], "Rifleman");
+        let (cookie, back) = start_with(&site.app, &format!("pubkey={}&name=Rifleman&use_steam_name=1", key(1))).await;
+        let res = ask(&site.app, &returned(&back, ANN, "good"), &[("cookie", &cookie)]).await;
+        assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+        let ann = shown().await;
+        assert_eq!(ann["display_name"], ann["steam_name"]);
     }
 
     #[tokio::test]
@@ -1638,7 +1706,7 @@ mod linking {
         let res = link(&site, &key(2), "Player", ANN).await;
         assert!(res.body.contains("Identity recovered") && res.body.contains("5 CoH2 boards, 4 recent CoH2 matches"), "{}", res.body);
         assert_eq!(json(&site.app, "/api/ladder/player?name=Ann").await, before);
-        assert_eq!(json(&site.app, "/api/ladder").await["newcomers"].as_array().unwrap().len(), 1, "not the replaced key too");
+        assert_eq!(json(&site.app, "/api/ladder").await["rows"].as_array().unwrap().len(), 1, "not the replaced key too");
     }
 
     #[tokio::test]

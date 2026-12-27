@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use crate::ice_surface::SurfaceHeight;
 use bevy::prelude::*;
 use bevy::render::camera::RenderTarget;
 use bevy::render::render_asset::RenderAssetUsages;
@@ -1245,8 +1246,8 @@ fn draw_scene(c: &mut Canvas, layout: &MapLayout, scene: &Scene) {
         );
     }
 
-    // 4. Base buildings, HQ and rear MG bunkers.
-    for b in &world.buildings {
+    // 4. Base buildings, HQ and rear MG bunkers: an enemy's once it is scouted.
+    for b in world.placed_buildings_for_viewer(scene.viewer) {
         let (cx, cy) = to_px(b.x, b.z);
         let col = crate::player_color_rgb8(b.owner, b.team, scene.local_pid, scene.local_team);
         let r = s(match b.kind {
@@ -2580,7 +2581,7 @@ fn screen_center_ground_xz(
 pub(crate) fn aim_camera_at_ground(cam: &mut RtsCamera, world: &SimWorld, wx: f32, wz: f32) {
     cam.focus.x = wx;
     cam.focus.z = wz;
-    cam.focus.y = world.height_at(wx, wz);
+    cam.focus.y = world.surface_at(wx, wz);
 }
 
 /// Cursor position inside a rect whose origin is the top-left. Unclamped.
@@ -4801,6 +4802,60 @@ mod tests {
         // Squads selected: the right click stays a squad order.
         ctrl.selected.insert(1);
         assert_eq!(minimap_rally_order(&world, 0, &ctrl, 5.0, -6.0), None);
+    }
+
+    /// An enemy base is on the map once it has been scouted, and stays there in the fog.
+    #[test]
+    fn the_map_shows_an_enemy_base_only_once_it_is_scouted() {
+        let mut world = SimWorld::from_map(crate::fog::tests::flat_map(), 7);
+        world.points.clear();
+        world.squads.clear();
+        world.step();
+        let hq = world.buildings.iter().find(|b| b.owner == 1 && b.kind == BuildingKind::Hq).expect("an enemy HQ");
+        let (x, z) = (hq.x, hq.z);
+        const SIZE: usize = 256;
+        let layout = MapLayout::fit(SIZE, world.playable_width, world.playable_height);
+        let nobody = HashSet::new();
+        let shown = |world: &SimWorld, viewer: Option<u8>| {
+            let scene = Scene {
+                world,
+                visible_ids: &nobody,
+                viewer,
+                flashes: &[],
+                squad_alerts: &[],
+                now_secs: 0.0,
+                pings: None,
+                typed_pings: &[],
+                telestrator: None,
+                selected: &nobody,
+                select_box: None,
+                local_pid: 0,
+                local_team: 0,
+                friendly_team: 0,
+                blink_on: false,
+                select_pulse: 0.0,
+                pulse: 0.0,
+                dash_phase: 0,
+                camera: None,
+                blips: &[],
+                sweep: 0.0,
+            };
+            let mut buf = vec![0u8; SIZE * SIZE * 4];
+            draw_scene(&mut Canvas { buf: &mut buf, size: SIZE }, &layout, &scene);
+            let (px, py) = layout.world_to_px(x, z);
+            rgb_at(&buf, SIZE, px.round() as usize, py.round() as usize) != [0, 0, 0]
+        };
+        assert!(!shown(&world, Some(0)), "never seen");
+        assert!(shown(&world, Some(1)) && shown(&world, None), "its owner and an observer see it");
+        let scout = world.spawn_squad(0, SquadRole::LineInfantry).unwrap();
+        let squad = world.squads.get_mut(&scout).unwrap();
+        (squad.x, squad.z) = (x - 14.0, z);
+        world.step();
+        assert!(shown(&world, Some(0)), "in sight");
+        world.squads.clear();
+        world.step();
+        assert!(!world.is_point_visible_to_team(0, x, z));
+        assert!(shown(&world, Some(0)), "remembered");
     }
 
     /// M35: the sector blinks red while its red owner's point is decapped.

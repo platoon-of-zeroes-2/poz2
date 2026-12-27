@@ -474,6 +474,10 @@ fn bug291_crushed_sandbags_clear_their_cover_at_once() {
                 CoverLevel::Open,
                 "the wall's cover is gone with it"
             );
+            assert!(
+                w.tickers.iter().all(|t| !t.text.contains("CRUSHED")),
+                "the bags burst without a text"
+            );
             let e = w.m70.crush_events.last().expect("a crush event");
             assert_eq!(
                 (e.kind, e.source_id, e.by, e.tick),

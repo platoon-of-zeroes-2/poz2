@@ -516,6 +516,110 @@ fn a_tossed_turret_stays_on_the_ground_beside_its_wreck() {
     assert!(highest > 3.0, "it was thrown up {highest} m first");
 }
 
+/// The first wreck from id `from` on whose ammunition did (`cooked`) or did not go up.
+fn wreck_that(cooked: bool, from: u32) -> poz2_sim::TankWreck {
+    let id = (from..).find(|&id| tank_wrecks::FirePlan::of(id, cooked) == tank_wrecks::WreckLook::of(id, None, None).fire).unwrap();
+    poz2_sim::TankWreck {
+        id,
+        faction: Faction::Wehrmacht,
+        role: SquadRole::LightTank,
+        display_name: "Ostwind".into(),
+        x: 60.0,
+        z: 3.0,
+        yaw: 0.8,
+        retail_squad: "ostwind_squad_mp".into(),
+    }
+}
+
+#[test]
+fn a_tank_that_only_burned_out_keeps_its_turret() {
+    for cooked in [true, false] {
+        let mut w = wired(Faction::Soviet, Faction::Wehrmacht);
+        let wreck = wreck_that(cooked, 1);
+        w.wrecks = vec![wreck.clone()];
+        let mut ecs = ecs(w, FogPov::ObserverAll);
+        let kind = UnitArtKind::for_retail_squad(wreck.faction.code(), wreck.role, &wreck.retail_squad, &wreck.display_name);
+        let [hull, turret, gun] = [1, 2, 3].map(Handle::<Mesh>::weak_from_u128);
+        let mut lib = ecs.resource_mut::<UnitRenderLibrary>();
+        let shape = units::TurretShape { pivot: Vec3::ZERO, min: Vec3::new(-1.1, 1.6, -1.2), max: Vec3::new(1.1, 2.6, 1.2) };
+        lib.turrets.insert(kind, shape);
+        lib.parts.insert(kind, [&hull, &turret, &gun].map(|m| (m.clone(), Handle::default())).to_vec());
+        let roles = [MeshPartKind::Body, MeshPartKind::Turret, MeshPartKind::Barrel];
+        lib.part_roles.insert(kind, roles.map(|r| (r, [0.0; 3])).to_vec());
+        let mut frame = Schedule::default();
+        frame.add_systems(sync_sim_wrecks_and_craters);
+        frame.run(&mut ecs);
+        let root = |ecs: &mut World, mesh: &Handle<Mesh>| {
+            let (mut at, _) = ecs.query::<(Entity, &Mesh3d)>().iter(ecs).find(|(_, m)| m.0 == *mesh).expect("it is drawn");
+            while let Some(up) = ecs.get::<Parent>(at) {
+                at = up.get();
+            }
+            at
+        };
+        let (hull, turret, gun) = (root(&mut ecs, &hull), root(&mut ecs, &turret), root(&mut ecs, &gun));
+        assert_eq!(turret, gun, "the gun stays in the turret");
+        assert_eq!(hull != turret, cooked, "only burning ammunition takes the turret off");
+        assert_eq!(ecs.get::<TossedTurret>(turret).is_some(), cooked);
+        ecs.resource_mut::<SimResource>().world.wrecks.clear();
+        frame.run(&mut ecs);
+        assert_eq!(ecs.query::<&Mesh3d>().iter(&ecs).count(), 0, "all of it goes with the wreck");
+    }
+}
+
+#[test]
+fn a_wreck_burns_only_for_those_who_see_it_and_less_on_low_graphics() {
+    use crate::battle_fx::{BuildingFireFxAssets, BuildingFireSheet, BuildingFireSprite};
+    use crate::graphics_presets::GraphicsQuality;
+    // Sprites of fire and puffs of smoke spawned in each part of the burn: ammunition, smoke, after.
+    let burn = |pov: FogPov, quality: GraphicsQuality| {
+        let mut w = wired(Faction::Soviet, Faction::Wehrmacht);
+        w.wrecks.clear();
+        let mut ecs = ecs(w, pov);
+        let mesh = vec![Handle::<Mesh>::default()];
+        let mats = vec![Handle::<StandardMaterial>::default(); 64];
+        ecs.insert_resource(BuildingFireFxAssets {
+            frames: BuildingFireSheet::ALL.map(|s| (s, mesh.clone())).into(),
+            layouts: Default::default(),
+            mats: BuildingFireSheet::ALL.map(|s| (s, mats.clone())).into(),
+            sources: Default::default(),
+        });
+        ecs.insert_resource(GameOptions { graphics_quality: quality, ..default() });
+        let mut frame = Schedule::default();
+        frame.add_systems((sync_sim_wrecks_and_craters, tank_wrecks::burn_wrecks).chain());
+        frame.run(&mut ecs);
+        ecs.resource_mut::<SimResource>().world.wrecks.push(wreck_that(true, 1));
+        [(0.0, 9.0), (25.0, 40.0), (50.0, 60.0)].map(|(from, to): (f32, f32)| {
+            let mut spawned = [0; 2];
+            while ecs.resource::<Time>().elapsed_secs() < to {
+                ecs.resource_mut::<Time>().advance_by(Duration::from_millis(50));
+                frame.run(&mut ecs);
+                let new: Vec<(Entity, bool)> = ecs
+                    .query::<(Entity, Option<&BuildingFireSprite>, Option<&VolumetricPuff>)>()
+                    .iter(&ecs)
+                    .filter(|(_, fire, puff)| fire.is_some() || puff.is_some())
+                    .map(|(e, fire, _)| (e, fire.is_some()))
+                    .collect();
+                for (e, fire) in new {
+                    ecs.despawn(e);
+                    if ecs.resource::<Time>().elapsed_secs() > from {
+                        spawned[usize::from(!fire)] += 1;
+                    }
+                }
+            }
+            spawned
+        })
+    };
+    let all = burn(FogPov::ObserverAll, GraphicsQuality::High);
+    let low = burn(FogPov::ObserverAll, GraphicsQuality::Low);
+    println!("high {all:?}, low {low:?} [fire, smoke]");
+    assert!(all[0][0] > 200, "the ammunition roars: {all:?}");
+    assert!(all[1][0] == 0 && all[1][1] > 15, "then there is only smoke: {all:?}");
+    assert_eq!(all[2], [0, 0], "and it goes out");
+    assert!(low[0][0] > 0 && low[0][0] * 3 < all[0][0] && low[1][1] * 2 < all[1][1], "{low:?}");
+    // The Soviets have nobody near it.
+    assert_eq!(burn(FogPov::Team0Blue, GraphicsQuality::High), [[0, 0]; 3], "nothing shows through the fog");
+}
+
 #[test]
 fn a_small_shells_burst_has_no_flat_ball_of_fire_in_it() {
     let mut w = world();

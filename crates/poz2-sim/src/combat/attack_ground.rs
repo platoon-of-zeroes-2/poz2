@@ -158,6 +158,14 @@ impl SimWorld {
         {
             return;
         }
+        // A Bazooka, Panzerschreck or PIAT is loaded and aimed before it fires at the ground too,
+        // on the same clock as its shots at a target.
+        let slot = crate::combat::handheld_at::ground_slot(attacker);
+        if !self.ground_launcher_ready(attacker)
+            || !self.launcher_takes_aim(aid, slot, &attack_ground_weapon(attacker))
+        {
+            return;
+        }
         // BUG-631 (M86): and its shell bursts on the first hedgerow in its way, which opens it
         // after a few, instead of flying through it.
         let (x, z) = if !squad_fires_flame(attacker) && attack_ground_is_explosive(attacker) {
@@ -205,6 +213,7 @@ impl SimWorld {
             sq.last_combat_tick = Some(self.tick);
             sq.firing_reveal_ticks = FIRING_REVEAL_TICKS;
         }
+        self.ground_launcher_fired(aid, reload);
         let dmg = if weapon.is_cannon || weapon.is_mortar || weapon.pen_near >= 60.0 {
             weapon.damage
         } else {

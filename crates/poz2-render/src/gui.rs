@@ -1024,8 +1024,7 @@ fn assembly_repair_price_label() -> String {
 }
 
 /// M74: retail name, icon and grid key of `mortar_pit_second_mortar`. Retail's own letter M
-/// lies off the Q-V grid and mutes the sound here, so the tile takes the free key of the
-/// Brace and Hold Fire row.
+/// lies off the Q-V grid, so the tile takes the free key of the Brace and Hold Fire row.
 const SECOND_MORTAR_NAME: &str = "3-Inch Mortar";
 const SECOND_MORTAR_ICON: &str = "Icons_buildings_building_british_3_inch_mortar_emplacement";
 const SECOND_MORTAR_HOTKEY: &str = "D";
@@ -7309,15 +7308,16 @@ pub fn update_resource_and_portrait_hud(
         set_neq!(t.0, format!("{}/{}", p0.popcap_used, p0.popcap_max));
     }
 
-    // BUG-143: an inspected enemy fills the same card (portrait, stars, health), read-only.
-    let enemy_sq = inspected_enemy_squad(&sim.world, local_pid, &ctrl).cloned();
+    // BUG-143: an inspected enemy or ally fills the same card (portrait, stars, health),
+    // read-only.
+    let inspected = inspected_squad(&sim.world, local_pid, &ctrl).cloned();
     let first_sq = ctrl
         .selected
         .iter()
         .next()
         .and_then(|id| sim.world.squads.get(id))
         .cloned()
-        .or_else(|| enemy_sq.clone());
+        .or_else(|| inspected.clone());
     let sel_def = selected_field_defense(&sim.world, local_pid, &ctrl).cloned();
     // A selected downed team weapon or ambient house (Milestone 26).
     let world_card = if first_sq.is_none() && sel_def.is_none() {
@@ -7488,8 +7488,9 @@ pub fn update_resource_and_portrait_hud(
         if let Ok(mut t) = vet_txt_q.get_single_mut() {
             set_neq!(t.0, sq.better_info_vet_line());
         }
-        if enemy_sq.as_ref().is_some_and(|e| e.id == sq.id) {
-            let card = enemy_inspect_card(&sim.world, sq);
+        if inspected.as_ref().is_some_and(|e| e.id == sq.id) {
+            let ally = ctrl.inspected_ally == Some(sq.id);
+            let card = if ally { allied_inspect_card(&sim.world, sq) } else { enemy_inspect_card(&sim.world, sq) };
             if let Ok(mut t) = title_q.get_single_mut() {
                 set_neq!(t.0, card.title);
             }
@@ -8457,8 +8458,8 @@ pub fn sync_selected_upgrade_emblems(
                 .filter_map(|id| sim.world.squads.get(id))
                 .min_by_key(|s| s.id)
         })
-        // BUG-143: an inspected enemy shows its upgrades, slots, suppression, criticals.
-        .or_else(|| inspected_enemy_squad(&sim.world, local_pid, &ctrl));
+        // BUG-143: an inspected squad shows its upgrades, slots, suppression, criticals.
+        .or_else(|| inspected_squad(&sim.world, local_pid, &ctrl));
 
     let installed = first_sq.map(|s| s.installed_upgrades()).unwrap_or_default();
     let sq_fac = first_sq
@@ -8500,7 +8501,8 @@ pub fn sync_selected_upgrade_emblems(
         }
     }
 
-    let pending = first_sq.and_then(|s| upgrade_in_progress(&sim.world, s));
+    // How far an enemy's upgrade is stays their secret.
+    let pending = first_sq.and_then(|s| crate::unit_banner::upgrade_shown(&sim, s));
     if let Ok(mut row) = prog_row_q.get_single_mut() {
         set_neq!(row.display, if pending.is_some() {
             Display::Flex
@@ -9228,6 +9230,8 @@ struct SquadAbilityProfile {
     defense_blocked: u16,
     /// The squad's own retail `[B]` menu has tiles ([`retail_build_menu_entries`]).
     retail_builds: bool,
+    /// The squad has production buildings to put up (`[V]`).
+    base_builds: bool,
     /// Milestone 18 retail toggles and crew orders (`FIELD_TOGGLE_*` bits).
     field_toggles: u16,
     /// Milestone 23: the squad's `RetailSquadKit` drives its card, so it lends no legacy
@@ -9739,6 +9743,7 @@ fn profile_from_squad(faction: Faction, squad: &poz2_sim::Squad) -> SquadAbility
         defense_extra: 0,
         defense_blocked: 0,
         retail_builds: false,
+        base_builds: squad.role == SquadRole::Pioneer && engineers_build_base_structures(faction),
         field_toggles: squad_field_toggles(squad),
         kit_driven: false,
         kit_rack_pickups: 0,
@@ -9778,16 +9783,18 @@ fn profile_from_squad_in_world(
         p.field_toggles &= !FIELD_TOGGLE_DISMOUNT;
     }
     p.extra_repair = squad.role != SquadRole::Pioneer && world.can_squad_repair_vehicles(squad.id);
-    p.defense_extra = commander_defense_mask(world, squad);
-    p.retail_builds = !retail_build_menu_entries(world, squad.id).is_empty();
-    // Retail `aef_sandbags` / `aef_mine_riflemen_mp` need Riflemen Field Defenses.
-    if faction == Faction::UsForces
-        && squad.role == SquadRole::LineInfantry
-        && !world.riflemen_field_defenses(squad.owner)
-    {
-        p.defense_blocked =
-            defense_bit(FieldDefenseKind::Sandbags) | defense_bit(FieldDefenseKind::LandMine);
-    }
+    // Both build menus list what the sim lets this squad put up now: Riflemen get field
+    // defenses only from the commander that carries them, Rear Echelons no production buildings.
+    let listed = world.squad_buildable_defenses(squad.id).into_iter().fold(0, |m, kind| m | defense_bit(kind));
+    // The sim leaves out an emplacement whose command post is not up yet; its tile stays in
+    // the menu, locked, and names the post it waits for.
+    let waiting = world.players.get(squad.owner as usize).map_or(0, |player| {
+        FIELD_DEFENSE_KINDS.into_iter().filter(|kind| !defense_tech_met(player, *kind)).fold(0, |m, kind| m | defense_bit(kind))
+    });
+    p.defense_extra = commander_defense_mask(world, squad) & listed;
+    p.defense_blocked = !(listed | waiting);
+    p.retail_builds = world.squad_can_build_defenses(squad.id) && !retail_build_menu_entries(world, squad.id).is_empty();
+    p.base_builds = world.squad_can_build_base_structures(squad.id);
     if let Some(kit) = world.squad_kit(squad) {
         p.kit_driven = true;
         let racks = world.weapon_racks_in_reach(squad.owner, squad.x, squad.z);
@@ -13726,6 +13733,22 @@ fn defense_tech_badge(kind: FieldDefenseKind) -> Option<&'static str> {
     }
 }
 
+/// Whether `[V]` Production Buildings opens for this squad.
+pub(crate) fn opens_production_buildings(world: &poz2_sim::SimWorld, id: SquadId) -> bool {
+    world.squads.get(&id).is_some_and(|s| !s.retreating) && world.squad_can_build_base_structures(id)
+}
+
+/// Whether `[B]` Field Defenses opens for this squad: only with something in the menu.
+pub(crate) fn opens_field_defenses(world: &poz2_sim::SimWorld, id: SquadId) -> bool {
+    let Some(sq) = world.squads.get(&id) else {
+        return false;
+    };
+    let Some(p) = world.players.get(sq.owner as usize) else {
+        return false;
+    };
+    squad_can_build_any_defense(&profile_from_squad_in_world(world, p.faction, sq), p.commander)
+}
+
 fn squad_can_build_any_defense(
     squad: &SquadAbilityProfile,
     commander: Option<CommanderId>,
@@ -13926,11 +13949,7 @@ fn selection_exposes_legacy(
         GuiAction::TargetWeakPoint => squads
             .iter()
             .any(|squad| active(squad) && squad.field_toggles & FIELD_TOGGLE_WEAK_POINT != 0),
-        GuiAction::OpenPrimaryBuild => squads.iter().any(|squad| {
-            active(squad)
-                && squad.role == SquadRole::Pioneer
-                && engineers_build_base_structures(squad.faction)
-        }),
+        GuiAction::OpenPrimaryBuild => squads.iter().any(|squad| active(squad) && squad.base_builds),
         GuiAction::OpenSecondaryBuild => squads
             .iter()
             .any(|squad| squad_can_build_any_defense(squad, commander)),
@@ -14864,6 +14883,16 @@ pub fn kit_ability_click(
     }
     if let Some(action) = kit_legacy_bridge(world, pid, ctrl, squad_id, spec) {
         return KitAbilityClick::Legacy(action);
+    }
+    // The Major's retreat point is placed with a click on the ground.
+    if crate::beacon_ghost::is_retreat_point(&spec.stem) && !switching_off {
+        return KitAbilityClick::Arm {
+            squad_id,
+            stem: spec.stem.clone(),
+            mode: M::GroundPoint,
+            range_max: 0.0,
+            aoe_radius: 0.0,
+        };
     }
     match spec.target_mode {
         M::Instant | M::Toggle => KitAbilityClick::Send(SimCommand::ActivateSquadAbility {
@@ -18095,13 +18124,7 @@ pub fn handle_command_gui_clicks(
                 )
             }
             GuiAction::OpenPrimaryBuild => {
-                let has_eng = engineers_build_base_structures(p0_faction)
-                    && ctrl.selected.iter().any(|id| {
-                        sim.world
-                            .squads
-                            .get(id)
-                            .is_some_and(|s| s.role == SquadRole::Pioneer && !s.retreating)
-                    });
+                let has_eng = ctrl.selected.iter().any(|id| opens_production_buildings(&sim.world, *id));
                 (has_eng, ctrl.build_submenu == BuildSubmenu::Primary, false)
             }
             GuiAction::OpenSecondaryBuild => {
@@ -19055,11 +19078,8 @@ pub fn handle_command_gui_clicks(
                     if let Some(sq) = sim.world.squads.get(&sid) {
                         ctrl.build_submenu = reconcile_build_submenu(
                             ctrl.build_submenu,
-                            sq.role == SquadRole::Pioneer
-                                && !sq.retreating
-                                && engineers_build_base_structures(p0_faction),
-                            matches!(sq.role, SquadRole::Pioneer | SquadRole::LineInfantry)
-                                && !sq.retreating,
+                            opens_production_buildings(&sim.world, sid),
+                            opens_field_defenses(&sim.world, sid),
                         );
                         sfx.send(GameSfx::UnitSelect {
                             role: sq.role,
@@ -19641,21 +19661,8 @@ pub fn sync_command_card_context(
     let commander = p_local.commander;
 
     // British Royal Engineers have no [V] base-structure menu: the HQ raises the posts.
-    let has_pioneer = engineers_build_base_structures(local_fac)
-        && ctrl.selected.iter().any(|id| {
-            sim.world
-                .squads
-                .get(id)
-                .is_some_and(|s| s.role == SquadRole::Pioneer && !s.retreating)
-        });
-    let has_defense_builder = ctrl.selected.iter().any(|id| {
-        sim.world.squads.get(id).is_some_and(|s| {
-            squad_can_build_any_defense(
-                &profile_from_squad_in_world(&sim.world, local_fac, s),
-                commander,
-            )
-        })
-    });
+    let has_pioneer = ctrl.selected.iter().any(|id| opens_production_buildings(&sim.world, *id));
+    let has_defense_builder = ctrl.selected.iter().any(|id| opens_field_defenses(&sim.world, *id));
     let reconciled = reconcile_build_submenu(ctrl.build_submenu, has_pioneer, has_defense_builder);
     if ctrl.build_submenu != reconciled {
         ctrl.build_submenu = reconciled;
@@ -24988,6 +24995,7 @@ mod command_card_ability_tests {
             defense_extra: 0,
             defense_blocked: 0,
             retail_builds: false,
+            base_builds: role == SquadRole::Pioneer && engineers_build_base_structures(faction),
             field_toggles: 0,
             kit_driven: false,
             kit_rack_pickups: 0,
@@ -25958,6 +25966,7 @@ mod hud_production_tests {
             defense_extra: 0,
             defense_blocked: 0,
             retail_builds: false,
+            base_builds: role == SquadRole::Pioneer && engineers_build_base_structures(Faction::Soviet),
             field_toggles: 0,
             kit_driven: false,
             kit_rack_pickups: 0,
@@ -35717,7 +35726,7 @@ pub fn sync_demo_charge_decorators(
         let screen = cam.and_then(|(camera, tf)| {
             let anchor = Vec3::new(
                 charge.x,
-                sim.world.height_at(charge.x, charge.z) + DETONATE_ANCHOR_LIFT_M,
+                sim.world.surface_at(charge.x, charge.z) + DETONATE_ANCHOR_LIFT_M,
                 charge.z,
             );
             camera.world_to_viewport(tf, anchor).ok()
@@ -36447,7 +36456,39 @@ pub fn inspected_enemy_squad<'a>(
         .flatten()
 }
 
-/// Lines of the read-only enemy unit card.
+/// The teammate's squad or vehicle the HUD inspects, while it is alive and on the field.
+pub fn inspected_allied_squad<'a>(
+    world: &'a poz2_sim::SimWorld,
+    pid: poz2_sim::PlayerId,
+    ctrl: &PlayerControlState,
+) -> Option<&'a poz2_sim::Squad> {
+    let id = ctrl.inspected_ally.filter(|_| ctrl.selected.is_empty())?;
+    world.squads.get(&id).filter(|_| crate::input::allied_squad_inspectable(world, pid, id))
+}
+
+/// The squad whose read-only card is open, an enemy's or a teammate's.
+pub fn inspected_squad<'a>(
+    world: &'a poz2_sim::SimWorld,
+    pid: poz2_sim::PlayerId,
+    ctrl: &PlayerControlState,
+) -> Option<&'a poz2_sim::Squad> {
+    inspected_enemy_squad(world, pid, ctrl).or_else(|| inspected_allied_squad(world, pid, ctrl))
+}
+
+/// The read-only card of a teammate's squad: what an enemy's says, whose it is, and what its
+/// men carry. Each man's health shows in the row of pips below, the weapon slots in the row
+/// above.
+pub fn allied_inspect_card(world: &poz2_sim::SimWorld, sq: &poz2_sim::Squad) -> EnemyInspectCard {
+    let card = enemy_inspect_card(world, sq);
+    let army = world.players.get(sq.owner as usize).map_or("Allied", |p| p.faction.display_name());
+    EnemyInspectCard {
+        title: format!("Allied {}", sq.display_name),
+        desc: format!("{army} unit of Player {}.  {}", sq.owner + 1, card.hint),
+        ..card
+    }
+}
+
+/// Lines of the read-only card of an inspected unit.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnemyInspectCard {
     pub title: String,
@@ -36512,7 +36553,7 @@ pub fn enemy_inspect_card(world: &poz2_sim::SimWorld, sq: &poz2_sim::Squad) -> E
     }
 }
 
-/// The read-only card of an inspected enemy base building, while it stands in sight.
+/// The read-only card of an inspected enemy base building, as it is or as it was last seen.
 pub fn inspected_enemy_building_card(
     world: &poz2_sim::SimWorld,
     local_pid: poz2_sim::PlayerId,
@@ -36525,8 +36566,10 @@ pub fn inspected_enemy_building_card(
     if !crate::input::enemy_building_inspectable(world, local_pid, id) {
         return None;
     }
-    let b = world.buildings.iter().find(|b| b.id == id)?;
+    let known = crate::scouted::Known::to_team(world, world.players.get(local_pid as usize)?.team);
+    let b = known.building(id)?;
     let faction = world.players.get(b.owner as usize)?.faction;
+    let seen = if known.is_ghost(poz2_sim::StructureId::Building(id)) { " when last seen" } else { "" };
     let state = if b.is_complete() {
         "Standing".to_string()
     } else {
@@ -36534,7 +36577,7 @@ pub fn inspected_enemy_building_card(
     };
     Some(WorldObjectCard {
         title: format!("Enemy {}", building_title(faction, b.kind)),
-        desc: format!("{} structure. {state}.", faction.display_name()),
+        desc: format!("{} structure. {state}{seen}.", faction.display_name()),
         stats: hp_of_max(b.hp, b.max_hp),
         hint: "Read-only: enemy structure".to_string(),
         hp_ratio: (b.hp / b.max_hp.max(1.0)).clamp(0.0, 1.0),
@@ -36595,7 +36638,7 @@ pub fn inspected_allied_building_card(
 }
 
 /// Tints the unit card's header and title red while an enemy is inspected (green for a
-/// teammate's building), and puts the local army's header back afterwards.
+/// teammate's unit or building), and puts the local army's header back afterwards.
 #[allow(clippy::type_complexity)]
 pub fn sync_enemy_inspect_tint(
     sim: Res<SimResource>,
@@ -36613,7 +36656,9 @@ pub fn sync_enemy_inspect_tint(
     let (header, header_col, title_col) = if inspecting {
         let red = accessibility::side_color(false).unwrap_or(ENEMY_INSPECT_RED);
         (ENEMY_INSPECT_HEADER.to_string(), red, red)
-    } else if inspected_allied_building(&sim.world, pid, &ctrl).is_some() {
+    } else if inspected_allied_building(&sim.world, pid, &ctrl).is_some()
+        || inspected_allied_squad(&sim.world, pid, &ctrl).is_some()
+    {
         (ALLY_INSPECT_HEADER.to_string(), ALLY_INSPECT_GREEN, ALLY_INSPECT_GREEN)
     } else {
         (faction_commander_title(local_fac).to_string(), Color::srgb(0.36, 0.72, 1.0), HUD_GOLD)
@@ -36749,7 +36794,7 @@ pub fn overhead_bars(
             let r = (wb.hp / wb.max_hp.max(1.0)).clamp(0.0, 1.0);
             out.push((
                 OverheadBarTarget::House(wb.id),
-                Vec3::new(wb.x, world.height_at(wb.x, wb.z) + 9.0, wb.z),
+                Vec3::new(wb.x, world.surface_at(wb.x, wb.z) + 9.0, wb.z),
                 r,
                 hp_fill_color(r),
             ));
@@ -36960,7 +37005,7 @@ pub struct SoldierHpPip(pub usize);
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SoldierHpPipFill(pub usize);
 
-fn spawn_soldier_hp_row(parent: &mut ChildBuilder) {
+pub(crate) fn spawn_soldier_hp_row(parent: &mut ChildBuilder) {
     parent
         .spawn((
             Node {
@@ -37003,7 +37048,8 @@ fn spawn_soldier_hp_row(parent: &mut ChildBuilder) {
         });
 }
 
-/// The per-soldier HP row under the selected squad's stats (one pip per man).
+/// The per-soldier HP row under the stats of the selected squad, or of a teammate's being
+/// looked at (one pip per man).
 #[allow(clippy::type_complexity)]
 pub fn sync_soldier_hp_breakdown(
     mut commands: Commands,
@@ -37029,6 +37075,7 @@ pub fn sync_soldier_hp_breakdown(
     let slots = (ctrl.selected.len() == 1)
         .then(|| ctrl.selected.iter().next().and_then(|id| sim.world.squads.get(id)))
         .flatten()
+        .or_else(|| inspected_allied_squad(&sim.world, sim.local_player_id, &ctrl))
         .and_then(soldier_hp_breakdown);
     let display = if slots.is_some() { Display::Flex } else { Display::None };
     for mut node in &mut rows {
@@ -37548,7 +37595,7 @@ pub fn construction_progress_bars(
         .filter(|d| d.team == team && !d.destroyed && d.build_progress < CONSTRUCTION_DONE)
         .map(|d| ConstructionBarView {
             defense_id: d.id,
-            anchor: Vec3::new(d.x, world.height_at(d.x, d.z) + CONSTRUCTION_BAR_LIFT_M, d.z),
+            anchor: Vec3::new(d.x, world.surface_at(d.x, d.z) + CONSTRUCTION_BAR_LIFT_M, d.z),
             progress: d.build_progress.clamp(0.0, 1.0),
         })
         .collect();
@@ -42612,8 +42659,8 @@ pub struct FixedCardSlot {
 /// takes when free, ability rows first (the sim's own fallback order).
 pub const FIXED_CARD_FALLBACK_SLOTS: [usize; 12] = [4, 7, 5, 6, 8, 11, 9, 10, 0, 1, 2, 3];
 
-/// The HUD tile that carries an audited command-card action. `engineer` sends the build
-/// menu to Production Buildings (`[V]`) instead of Field Defenses (`[B]`).
+/// The HUD tile that carries an audited command-card action. `engineer` (a squad with
+/// production buildings to put up) sends the build menu to Production Buildings (`[V]`) instead of Field Defenses (`[B]`).
 pub fn fixed_card_gui_action(
     kind: &poz2_sim::abilities::command_card::CommandCardActionKind,
     engineer: bool,
@@ -42702,7 +42749,7 @@ pub fn fixed_card_plan(
         .collect();
     ids.sort_unstable();
     ids.insert(0, focus);
-    let engineer = world.squads.get(&focus).is_some_and(|s| s.role == SquadRole::Pioneer);
+    let engineer = world.squad_can_build_base_structures(focus);
     for (n, id) in ids.iter().enumerate() {
         for a in world.audit_command_card_slots(*id).into_iter().flatten() {
             // Kit buttons belong to the focus squad's card only.
@@ -42904,8 +42951,7 @@ pub fn sync_fixed_command_card(
     let kit = KitCard::of(&sim.world, pid, &ctrl);
     let plan = fixed_card_plan(&sim.world, pid, &ctrl, &kit);
     let engineer = fixed_card_focus_squad(&sim.world, pid, &ctrl, &kit)
-        .and_then(|id| sim.world.squads.get(&id))
-        .is_some_and(|s| s.role == SquadRole::Pioneer);
+        .is_some_and(|id| sim.world.squad_can_build_base_structures(id));
 
     // Tiles of the visible panel, in spawn order.
     let mut panel_tiles: Vec<Entity> = rows
@@ -44873,6 +44919,7 @@ mod m57_lane_d_hud_tests {
             return;
         };
         squad_at(&mut w, 0, SquadRole::LineInfantry, bx - 12.0, bz);
+        w.step();
         let mut ctrl = PlayerControlState::default();
         begin_enemy_inspection(&mut ctrl, EnemyInspectTarget::Building(bid));
         let card = selected_world_object_card(&w, 0, &ctrl).expect("enemy building card");
@@ -45904,7 +45951,10 @@ mod m86_hud_tests {
 }
 
 #[cfg(test)]
-mod bunker_card_tests;
+mod build_menu_gate_tests;
+
+#[cfg(test)]
+pub(crate) mod bunker_card_tests;
 
 #[cfg(test)]
 mod order_card_tests;

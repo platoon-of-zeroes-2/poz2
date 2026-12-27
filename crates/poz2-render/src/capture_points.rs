@@ -13,6 +13,7 @@
 use std::collections::HashMap;
 use std::f32::consts::TAU;
 
+use crate::ice_surface::SurfaceHeight;
 use bevy::prelude::*;
 use bevy::render::mesh::{Indices, PrimitiveTopology};
 use bevy::render::render_asset::RenderAssetUsages;
@@ -479,7 +480,7 @@ impl PointArt {
     /// Spawn the model and cloth of every point.
     pub(crate) fn spawn(&self, commands: &mut Commands, world: &poz2_sim::SimWorld) {
         for pt in &world.points {
-            let base = Vec3::new(pt.x, world.height_at(pt.x, pt.z), pt.z);
+            let base = Vec3::new(pt.x, world.surface_at(pt.x, pt.z), pt.z);
             let turn = Quat::from_rotation_y(point_yaw(pt));
             for (mesh, material) in &self.bodies[kind_index(pt.kind)] {
                 commands.spawn((
@@ -1037,7 +1038,7 @@ pub(crate) fn sync_retail_flags(
         } else {
             cloth.rest.1 - FOOT_CLOTH_TOP_M
         };
-        let y = sim.world.height_at(pt.x, pt.z) + raised - drop;
+        let y = sim.world.surface_at(pt.x, pt.z) + raised - drop;
         if at.translation.y != y {
             at.translation.y = y;
         }

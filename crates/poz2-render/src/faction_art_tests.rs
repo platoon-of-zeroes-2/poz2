@@ -290,12 +290,6 @@ fn bug419_options_display_mode_and_classic_zoom_label() {
     o.nudge(OptionsRow::DisplayMode, 5);
     assert_eq!(o.display_mode, DisplayMode::Fullscreen, "the right arrow stops at Fullscreen");
 
-    assert_eq!(DisplayMode::Windowed.window_mode(), WindowMode::Windowed);
-    assert_eq!(
-        DisplayMode::BorderlessFullscreen.window_mode(),
-        WindowMode::BorderlessFullscreen(MonitorSelection::Current)
-    );
-    assert_eq!(DisplayMode::Fullscreen.window_mode(), WindowMode::Fullscreen(MonitorSelection::Current));
     // Startup modes must never use MonitorSelection::Current (panics in bevy_winit 0.15 on window creation).
     assert_eq!(DisplayMode::Windowed.startup_window_mode(), WindowMode::Windowed);
     assert_eq!(

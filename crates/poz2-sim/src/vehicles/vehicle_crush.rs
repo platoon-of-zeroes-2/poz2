@@ -396,7 +396,6 @@ impl SimWorld {
         }
         for (id, kind, x, z, by, yaw, tier) in crushed {
             self.remove_built_defense(id);
-            self.push_ticker(x, z, "CRUSHED!", TickerKind::Critical);
             let kind = if kind == FieldDefenseKind::Sandbags {
                 CrushKind::Sandbags
             } else {

@@ -629,7 +629,7 @@ fn spawn_roster_or_role(
 }
 
 #[test]
-fn conscript_sandbags_are_twice_as_wide() {
+fn conscript_sandbags_are_six_metres_long() {
     let mut w = duel(Faction::Soviet, Faction::Wehrmacht);
     let con = spawn_roster_or_role(&mut w, 0, "conscript_squad_mp", SquadRole::LineInfantry);
     let eng = spawn_roster_or_role(&mut w, 0, "combat_engineer_squad_mp", SquadRole::Pioneer);
@@ -672,7 +672,7 @@ fn conscript_sandbags_are_twice_as_wide() {
         };
         assert_eq!(half, want, "wall at x {x}");
     }
-    assert!((CONSCRIPT_SANDBAG_HALF_LEN_M * 2.0 - 9.6).abs() < 1e-4);
+    assert!((CONSCRIPT_SANDBAG_HALF_LEN_M * 2.0 - 6.0).abs() < 1e-4);
 }
 
 #[test]

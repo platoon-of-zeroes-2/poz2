@@ -1,5 +1,8 @@
 //! What a team can see.
 
+pub mod building_memory;
+#[cfg(test)]
+mod building_memory_tests;
 pub mod camouflage;
 #[cfg(test)]
 pub(crate) mod camouflage_and_experience_tests;

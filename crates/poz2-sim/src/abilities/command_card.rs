@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use crate::{
-    is_conscript_squad, is_merge_target, squad_can_attack_ground, squad_can_build_building,
-    squad_can_build_defense, squad_can_manually_retreat, SimWorld, Squad, SquadId, SquadRole,
+    is_conscript_squad, is_merge_target, squad_can_attack_ground,
+    squad_can_manually_retreat, SimWorld, Squad, SquadId, SquadRole,
 };
 use crate::abilities::squad_kit_card::AbilityLockReason;
 use crate::squad_kits::AbilityArchetype;
@@ -354,9 +354,9 @@ impl SimWorld {
                 CommandCardAction::new(0, CommandCardActionKind::Unload, reason),
             );
         }
-        let builds = squad_can_build_building(sq)
-            || squad_can_build_defense(sq, crate::FieldDefenseKind::Sandbags)
-            || squad_can_build_defense(sq, crate::FieldDefenseKind::SlitTrench);
+        // Only what the squad can build now: Riflemen get the menu with the commander ability
+        // that opens it.
+        let builds = self.squad_can_build_base_structures(sq.id) || self.squad_can_build_defenses(sq.id);
         if builds {
             let reason = arriving.or_else(|| sq.retreating.then_some("Retreating"));
             place(

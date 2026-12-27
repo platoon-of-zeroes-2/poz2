@@ -9,12 +9,14 @@
 use std::collections::HashSet;
 use std::f32::consts::{FRAC_PI_2, TAU};
 
+use crate::ice_surface::SurfaceHeight;
 use bevy::prelude::*;
 use bevy::transform::TransformSystem;
 use poz2_art::{RgmBone, RgmSubmesh};
 use poz2_sim::commanders::anti_aircraft::AA_RANGE_M;
 use poz2_sim::{ShotEvent, SimWorld};
 
+use crate::scouted::Known;
 use crate::structure_looks::{self, Dressed};
 use crate::team_weapon_rig::{FoldedPart, upload_folded};
 use crate::units::UnitArtKind;
@@ -329,7 +331,9 @@ pub(crate) fn lay_flak(
     for (mut gun, mut ring, parent) in &mut guns {
         let gun = &mut *gun;
         let Ok((place, dressed)) = structures.get(parent.get()) else { continue };
-        let Some((from, team)) = dressed.stands_at(world) else { continue };
+        let Some((from, team)) = dressed.stands_at(Known::of(&sim)) else { continue };
+        // What a gun does in the fog nobody sees.
+        let news = news && !dressed.stands_for.is_ghost(Known::of(&sim));
         let place = place.affine() * bevy::math::Affine3A::from_translation(gun.origin);
         let into = place.inverse();
         let ring_at = place.transform_point3(gun.carriage.ring);
@@ -349,12 +353,12 @@ pub(crate) fn lay_flak(
             .find(|s| s.team == team && (s.from.0 - from.0).hypot(s.from.1 - from.1) < 0.1)
             .filter(|_| news);
         if let Some(shot) = shot {
-            let to = Vec3::new(shot.to.0, world.height_at(shot.to.0, shot.to.1) + 1.0, shot.to.1);
+            let to = Vec3::new(shot.to.0, world.surface_at(shot.to.0, shot.to.1) + 1.0, shot.to.1);
             let plane = if enemy_stands_at(world, team, shot.to) { None } else { nearest(to, AT_A_PLANE_M) };
             gun.plane = plane.is_some();
             gun.target = Some((plane.unwrap_or(to), 0.0));
         } else if let Some(aa) = aa_shot {
-            let to = Vec3::new(aa.to.0, world.height_at(aa.to.0, aa.to.1) + crate::AIRCRAFT_RUN_ALT_M, aa.to.1);
+            let to = Vec3::new(aa.to.0, world.surface_at(aa.to.0, aa.to.1) + crate::AIRCRAFT_RUN_ALT_M, aa.to.1);
             let plane = nearest(to, AT_A_PLANE_M).unwrap_or(to);
             gun.plane = true;
             gun.target = Some((plane, 0.0));

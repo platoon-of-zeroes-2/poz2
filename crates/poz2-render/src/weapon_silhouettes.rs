@@ -3,7 +3,7 @@
 //! - BUG-258: the retail white silhouettes (`Icons_weapons_*`), one for each weapon upgrade or
 //!   picked-up weapon.
 //! - BUG-295: they are docked in a tray that is part of the banner's shield, one per weapon,
-//!   redrawn crisp white with a thin dark outline.
+//!   redrawn crisp white with a thin dark outline. Nothing is drawn behind or round them.
 
 use bevy::math::Vec2;
 use poz2_sim::{Faction, SquadUpgrade};
@@ -217,9 +217,8 @@ pub fn silhouette_short_tag(icon: &str) -> String {
 
 /// Drawn size (UI px) of the banner's shield.
 pub const BANNER_SHIELD_PX: Vec2 = Vec2::new(32.0, 42.0);
-/// Padding round the silhouettes inside the tray, its border, and the gap between them.
-pub const TRAY_PAD_PX: f32 = 1.0;
-pub const TRAY_BORDER_PX: f32 = 1.0;
+/// Space round the silhouettes inside the tray, and the gap between them.
+pub const TRAY_PAD_PX: f32 = 2.0;
 pub const TRAY_ROW_GAP_PX: f32 = 1.0;
 /// Top of the tray from the shield's top. The retail `SquadDecorator` movie draws its
 /// 48 x 16 weapon icon 49 px down a 40 x 56 shield, over the shield's lower point; at this
@@ -233,7 +232,7 @@ pub fn weapon_tray_rect(n: usize) -> Option<(Vec2, Vec2)> {
         return None;
     }
     let (w, h) = crate::weapon_silhouettes::OVERHEAD_WEAPON_ICON_PX;
-    let edge = 2.0 * (TRAY_PAD_PX + TRAY_BORDER_PX);
+    let edge = 2.0 * TRAY_PAD_PX;
     let size = Vec2::new(w + edge, h * n as f32 + TRAY_ROW_GAP_PX * (n - 1) as f32 + edge);
     Some((Vec2::new((BANNER_SHIELD_PX.x - size.x) * 0.5, TRAY_TOP_PX), size))
 }

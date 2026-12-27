@@ -1,7 +1,7 @@
-//! Soviet rules: six-man crews, 7-man Conscripts, wide sandbags and the commander tanks.
+//! Soviet rules: six-man crews, 7-man Conscripts, 6 m sandbag walls and the commander tanks.
 //!
-//! - Soviet team weapons crew six; Conscript 7-man rules; Conscript sandbags are twice as
-//!   wide; the T-34/85, KV-1 and KV-8 train at the Soviet Tank Depot once the commander
+//! - Soviet team weapons crew six; Conscript 7-man rules; Conscript sandbags are 6 m
+//!   long; the T-34/85, KV-1 and KV-8 train at the Soviet Tank Depot once the commander
 //!   unlocks them; a wrecked HQ stays a husk until engineers repair it to full health.
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
@@ -19,9 +19,8 @@ pub const SOVIET_TEAM_WEAPON_CREW: u32 = 6;
 /// simbox half extent `x 2.46` (a 4.92 m piece; Milestone 52, BUG-079, was 2.4). Walls
 /// take their own blueprint's simbox ([`SimWorld::sandbag_half_len`]).
 pub const SANDBAG_HALF_LEN_M: f32 = crate::construction::sandbag_lines::FENCE_SANDBAG_HALF_LEN_M;
-/// Conscript sandbags are the retail Soviet wall, twice as wide: `sand_bag_soviet_mp`
-/// simbox half extent `x 4.8`, a 9.6 m wall.
-pub const CONSCRIPT_SANDBAG_HALF_LEN_M: f32 = crate::construction::sandbag_lines::WALL_SANDBAG_HALF_LEN_M;
+/// Conscript sandbags are the Soviet wall: a 6 m segment, room for a six-man squad.
+pub const CONSCRIPT_SANDBAG_HALF_LEN_M: f32 = crate::construction::sandbag_lines::SOVIET_SANDBAG_HALF_LEN_M;
 
 /// Commander tanks Soviet players train at the Tank Depot once unlocked. Retail does the
 /// same: `tank_depot_mp` `spawner_ext` lists all three behind their unlock upgrade
@@ -96,7 +95,7 @@ pub fn is_conscript_squad(sq: &Squad) -> bool {
     key.contains("conscript")
 }
 
-/// Whether sandbag walls this squad lays are Conscript walls, twice as wide
+/// Whether sandbag walls this squad lays are Conscript walls, longer than a fence piece
 /// ([`CONSCRIPT_SANDBAG_HALF_LEN_M`]). The renderer asks this to space and draw a drag.
 pub fn lays_wide_sandbags(sq: &Squad) -> bool {
     is_conscript_squad(sq)

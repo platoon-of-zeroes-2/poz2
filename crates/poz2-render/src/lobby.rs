@@ -745,6 +745,9 @@ pub struct UserProfileStore {
     /// PT-39: the name other players see. `None` until the player picks one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub player_name: Option<String>,
+    /// The name of the linked Steam account, worn while the player has not picked one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steam_name: Option<String>,
     /// PT-39: the first launch's Profile Setup was answered.
     #[serde(default)]
     pub profile_setup_dismissed: bool,
@@ -763,6 +766,7 @@ impl Default for UserProfileStore {
             coh2_dir: None,
             server_addr: None,
             player_name: None,
+            steam_name: None,
             profile_setup_dismissed: false,
         }
     }
@@ -803,6 +807,7 @@ impl UserProfileStore {
     fn normalize(&mut self) {
         self.version = PROFILE_FILE_VERSION;
         self.player_name = self.player_name.take().map(|n| clean_name(&n)).filter(|n| !n.is_empty());
+        self.steam_name = self.steam_name.take().map(|n| clean_name(&n)).filter(|n| !n.is_empty());
         self.match_rules = self.match_rules.sanitized();
         self.cpu_ai_level = AiLevel::new(self.cpu_ai_level).get();
         for level in self.seat_ai_levels.values_mut() {
@@ -1116,24 +1121,14 @@ impl DisplayMode {
         }
     }
 
-    /// The Bevy window mode for an already-created window: borderless and exclusive
-    /// fullscreen on the window's monitor, exclusive at its best video mode.
-    pub fn window_mode(self) -> bevy::window::WindowMode {
-        use bevy::window::{MonitorSelection, WindowMode};
-        match self {
-            DisplayMode::Windowed => WindowMode::Windowed,
-            DisplayMode::BorderlessFullscreen => WindowMode::BorderlessFullscreen(MonitorSelection::Current),
-            DisplayMode::Fullscreen => WindowMode::Fullscreen(MonitorSelection::Current),
-        }
-    }
-
     /// Safe Bevy window mode at initial window creation (`WindowPlugin`).
     ///
     /// Bevy 0.15 passes `current_monitor = None` during window creation, so
     /// `MonitorSelection::Current` cannot find a monitor there and causes
     /// `WindowMode::Fullscreen` to panic (`Unable to get monitor.`). We open
     /// `BorderlessFullscreen` on `Primary` (which never panics even when `Primary`
-    /// is `None`) and defer exclusive `Fullscreen` until the window & monitors exist.
+    /// is `None`) and defer exclusive `Fullscreen` until the window & monitors exist
+    /// (`display_mode::apply_display_mode`).
     pub fn startup_window_mode(self) -> bevy::window::WindowMode {
         use bevy::window::{MonitorSelection, WindowMode};
         match self {

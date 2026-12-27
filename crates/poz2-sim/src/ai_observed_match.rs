@@ -48,6 +48,9 @@ pub struct M85Observation {
     /// what the enemy built.
     #[serde(default)]
     pub m86: crate::ai_ladder::M86Observation,
+    /// Own US vehicles whose crew can climb out and repair them.
+    #[serde(default)]
+    pub crewed_hulls: Vec<crate::ai_crew_repair::CrewedHull>,
 }
 
 /// A grenade ready to be thrown: how far it reaches from where the squad stands, from how
@@ -155,6 +158,7 @@ impl SimWorld {
             .map_or(Faction::Soviet, |p| p.faction);
         M85Observation {
             m86: self.m86_observation(player),
+            crewed_hulls: self.crewed_hulls(player),
             batteries: self
                 .squads
                 .values()

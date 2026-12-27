@@ -491,6 +491,9 @@ a.btn { display: inline-block; text-align: center; text-decoration: none; }
 .tag.verified { color: #cfe3b5; border-color: var(--olive); }
 .tag.country { color: var(--parchment); }
 .tag.coh2-rank { color: var(--gold); border-color: var(--brass-dim); }
+.tag.seed { border-style: dashed; }
+.player-row { cursor: pointer; }
+.player-row.seeded .elo, .player-row.seeded .rank { opacity: 0.75; }
 .player-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 0; }
 .sub-title { margin: 18px 0 6px; font: 600 14px/1.3 var(--head); letter-spacing: 0.1em; text-transform: uppercase; color: var(--parchment); }
 .newcomers { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }

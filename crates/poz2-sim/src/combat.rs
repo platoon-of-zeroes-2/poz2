@@ -28,6 +28,9 @@ pub mod friendly_fire;
 pub mod gun_footprints;
 #[cfg(test)]
 mod gun_crew_and_sniper_tests;
+pub mod handheld_at;
+#[cfg(test)]
+mod handheld_at_cadence_tests;
 pub mod hmg_traverse;
 #[cfg(test)]
 pub(crate) mod light_armor_and_mortar_pit_tests;

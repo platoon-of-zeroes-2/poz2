@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use crate::ice_surface::SurfaceHeight;
 use bevy::prelude::*;
 use poz2_sim::abilities::ability_effects::{ability_parts, Mod};
 use poz2_sim::{ActiveKitBuff, KitBuffProfile, SimWorld, Squad, SquadId};
@@ -450,7 +451,7 @@ pub(crate) fn sync_buff_indicators(
             continue;
         }
         let buffs = squad_buffs(world, sq, &mut names);
-        let distance = camera.map_or(0.0, |c| c.distance(Vec3::new(sq.x, world.height_at(sq.x, sq.z), sq.z)));
+        let distance = camera.map_or(0.0, |c| c.distance(Vec3::new(sq.x, world.surface_at(sq.x, sq.z), sq.z)));
         let alpha = gui::decorator_alpha(distance, ctrl.selected.contains(&sq.id));
         for (slot, buff) in buffs.iter().take(OVERHEAD_SLOTS).enumerate() {
             let at = BuffSlot { squad: Some(sq.id), slot };

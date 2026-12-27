@@ -11,6 +11,7 @@
 //!   corridor (dive, bank, spinning propeller) and fires its guns, rockets or bombs at
 //!   the sim's impact points; the sim's stand-in shells stay hidden.
 
+use crate::ice_surface::SurfaceHeight;
 use super::*;
 use crate::aircraft_flight::{Flight, Orders, Pilot, Skyline, Trim};
 use crate::units::{ExplosionFxLayer, FxSheetLayout, RetailAircraftArt, RetailExplosionFxTextures};
@@ -819,12 +820,17 @@ pub(crate) fn emit_rocket_trails(
         let tail = (from - pos).normalize();
         let laid = crate::ordnance_flight::trail_points(from, pos, ROCKET_TRAIL_GAP_M, &mut em.carry_m, ROCKET_TRAIL_PER_FRAME);
         for at in laid {
+            // No two alike, and none quite on the line: even beads read as links of a chain.
+            let fat = 0.7 + 0.7 * vfx.next_f32();
             let mut puff =
-                ExplosionFxSprite::puff(ExplosionFxLayer::RocketTrail, 1.1 + 0.4 * vfx.next_f32(), 0.55, 3.2);
-            puff.vel = tail * 0.8 + Vec3::Y * 0.35;
+                ExplosionFxSprite::puff(ExplosionFxLayer::RocketTrail, (0.9 + 0.7 * vfx.next_f32()) * fat.sqrt(), 0.75 * fat, 3.2 * fat);
+            let turn = vfx.next_f32() * TAU;
+            let side = tail.cross(Vec3::Y).normalize_or(Vec3::X);
+            let off = side * turn.cos() + side.cross(tail) * turn.sin();
+            puff.vel = tail * 0.8 + Vec3::Y * 0.35 + off * (0.5 * vfx.next_f32());
             puff.drag = 1.5;
             let seed = vfx.next_f32();
-            spawn_fx_sprite(&mut commands, fx, at + tail * 0.5, puff, seed);
+            spawn_fx_sprite(&mut commands, fx, at + tail * 0.5 + off * (0.25 * vfx.next_f32()), puff, seed);
         }
     }
 }
@@ -1540,8 +1546,8 @@ pub(crate) fn sync_directional_strikes(
         };
         let (ord, dir) = (v.snap.ordnance(), v.snap.dir());
         let is_due = |g: &poz2_sim::ActiveGrenade| {
-            let metres = Vec2::new(g.target_x - pos.x, g.target_z - pos.z).length().hypot(pos.y - world.height_at(g.target_x, g.target_z));
-            let up = pos.y - world.height_at(g.target_x, g.target_z);
+            let metres = Vec2::new(g.target_x - pos.x, g.target_z - pos.z).length().hypot(pos.y - world.surface_at(g.target_x, g.target_z));
+            let up = pos.y - world.surface_at(g.target_x, g.target_z);
             ordnance_models::lead_fuse(g, lead) <= strike_ordnance_secs(ord, metres, up)
         };
         let due: Vec<(u32, Vec3, f32, (f32, bool))> = world
@@ -1549,7 +1555,7 @@ pub(crate) fn sync_directional_strikes(
             .iter()
             .filter(|g| !v.fired.contains(&g.id) && is_round_of_strike(s, g) && is_due(g))
             .map(|g| {
-                let impact = Vec3::new(g.target_x, world.height_at(g.target_x, g.target_z), g.target_z);
+                let impact = Vec3::new(g.target_x, world.surface_at(g.target_x, g.target_z), g.target_z);
                 let look = if ord == StrikeOrdnanceKind::Bombs { bomb_look(world, g) } else { (1.0, false) };
                 (g.id, impact, ordnance_models::lead_fuse(g, lead), look)
             })
@@ -1687,7 +1693,7 @@ pub(crate) fn sync_loiter_strikes(
         let col = Color::srgba(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, pulse);
         // BUG-297: the base game's pulsing `ability_target_il2_sturmovik_pulse` circle over
         // a faint fill in the caller's colour.
-        let ground = |x: f32, z: f32| world.height_at(x, z);
+        let ground = |x: f32, z: f32| world.surface_at(x, z);
         let (at, tint) = (Vec2::new(s.center_x, s.center_z), col.to_linear());
         ink.fill(&ground, at, s.radius, [tint.red, tint.green, tint.blue], 0.3);
         ink.barrage_ring(&ground, at, s.radius, ReticleTone::Strike, pulse);
@@ -1776,7 +1782,7 @@ pub(crate) fn sync_loiter_strikes(
         }
         let ord = if world.is_loiter_rocket(g.id) { StrikeOrdnanceKind::Rockets } else { patrol_ordnance_of(g) };
         let fuse = ordnance_models::lead_fuse(g, lead);
-        let impact = Vec3::new(g.target_x, world.height_at(g.target_x, g.target_z), g.target_z);
+        let impact = Vec3::new(g.target_x, world.surface_at(g.target_x, g.target_z), g.target_z);
         let dir = Vec2::new(g.target_x - g.start_x, g.target_z - g.start_z).normalize_or(Vec2::Y);
         // The two wings fire in turn.
         let own = |n: usize| wings.iter().filter(|w| w.whose == whose).nth(n % 2);
@@ -2008,7 +2014,9 @@ pub(crate) fn hull_settle_lift(age: f32) -> f32 {
     0.35 * (1.0 - u) * (u * PI * 2.5).cos().max(-0.4)
 }
 
-/// Spawn the whole multi-stage tank destruction at `ground` (the wreck's foot).
+/// Spawn the whole multi-stage tank destruction at `ground` (the wreck's foot). Its ammunition
+/// burns for `ammo_secs`; with 0 there is only the first blast.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_tank_cookoff(
     commands: &mut Commands,
     fx: &ExplosionFxAssets,
@@ -2017,8 +2025,12 @@ pub(crate) fn spawn_tank_cookoff(
     shake: Option<&mut CameraShake>,
     ground: Vec3,
     heavy: bool,
+    ammo_secs: f32,
 ) {
-    let recipe = tank_cookoff_recipe(heavy);
+    let mut recipe = tank_cookoff_recipe(heavy);
+    if ammo_secs <= 0.0 {
+        recipe.layers.retain(|l| l.delay_secs != TANK_COOKOFF_AMMO_DELAY_SECS);
+    }
     spawn_explosion_fx(commands, fx, shared, vfx, ground, &recipe);
     if let Some(shake) = shake {
         shake.push(ground, recipe.shake);
@@ -2032,7 +2044,7 @@ pub(crate) fn spawn_tank_cookoff(
             ..default()
         },
         Transform::from_translation(ground + Vec3::Y * 1.8),
-        TankFireLight { age: 0.0, life: TANK_FIRE_LIGHT_SECS, peak_lumens: 900_000.0 * if heavy { 1.4 } else { 1.0 } },
+        TankFireLight { age: 0.0, life: TANK_FIRE_LIGHT_SECS.max(ammo_secs), peak_lumens: 900_000.0 * if heavy { 1.4 } else { 1.0 } },
         MapScopedEntity,
     ));
 }
@@ -3380,7 +3392,7 @@ pub(crate) fn strike_ricochet_sparks(
         {
             continue;
         }
-        let at = Vec3::new(shot.to.0, world.height_at(shot.to.0, shot.to.1) + 1.5, shot.to.1);
+        let at = Vec3::new(shot.to.0, world.surface_at(shot.to.0, shot.to.1) + 1.5, shot.to.1);
         let (from, at_gun) = match crate::cannon_flash_point(world, shot) {
             Some((muzzle, _, at_gun)) => (muzzle, at_gun),
             None => (Vec3::new(shot.from.0, at.y, shot.from.1), false),

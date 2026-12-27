@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
+use crate::ice_surface::SurfaceHeight;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::text::TextLayoutInfo;
@@ -351,7 +352,7 @@ fn stage_capture(ui: &mut UiStates) {
         (squad.x, squad.z, squad.target_pos) = (x + 4.0, z - 3.0, None);
         squad.capturing_point = Some(id);
     }
-    let y = world.height_at(x, z);
+    let y = world.surface_at(x, z);
     if let Ok((mut cam, mut transform)) = ui.camera.get_single_mut() {
         (cam.focus, cam.distance, cam.yaw, cam.pitch) = (Vec3::new(x, y, z), 44.0, 0.0, 0.78);
         *transform = cam.compute_transform();
@@ -375,7 +376,7 @@ fn stage_match(ui: &mut UiStates) {
     for _ in 0..40 {
         world.step();
     }
-    let y = world.height_at(x, z);
+    let y = world.surface_at(x, z);
     if let Ok((mut cam, mut transform)) = ui.camera.get_single_mut() {
         (cam.focus, cam.distance, cam.yaw, cam.pitch) = (Vec3::new(x, y, z), 44.0, 0.0, 0.78);
         *transform = cam.compute_transform();

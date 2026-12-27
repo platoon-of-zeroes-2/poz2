@@ -233,7 +233,7 @@ fn spawn_navigation(body: &mut ChildBuilder<'_>) {
             });
             p.spawn(row(10.0)).with_children(|r| {
                 steel_button(r, LobbyButton::OpenMods, "MODS", half, h, 18.0, ROW_BG, BRASS);
-                steel_button(r, BookButton::Open, "ENCYCLOPEDIA", half, h, 16.0, ROW_BG, BRASS);
+                steel_button(r, BookButton::Open, "ENCYCLOPEDIA", half, h, 15.0, ROW_BG, BRASS);
             });
             p.spawn(row(10.0)).with_children(|r| {
                 steel_button(r, (OptionsOpenButton, MenuSheetButton), "OPTIONS", half, h, 18.0, ROW_BG, BRASS);
@@ -417,8 +417,10 @@ pub(crate) fn sync_main_menu(
     }
     for (role, mut label) in &mut texts {
         let line = match role {
-            MenuText::Player if lobby.has_default_name() => lobby.player_name.clone(),
-            MenuText::Player => format!("Commander {}", lobby.player_name.trim()),
+            MenuText::Player => {
+                let mark = if online.verified() { " \u{2605}" } else { "" };
+                format!("{}{mark}", lobby.player_name.trim())
+            }
             MenuText::RejoinTitle if offer.is_some() => "YOUR MATCH IS STILL RUNNING".to_string(),
             MenuText::RejoinTitle => "YOUR LAST MATCH".to_string(),
             MenuText::RejoinLine => offer.as_ref().map(|o| o.line.clone()).unwrap_or_default(),
@@ -436,9 +438,9 @@ mod tests {
     use crate::lobby::rejoin::tests_support::offered;
     use crate::ui_chrome_tests::{cut_texts, flat_boxes, overlap, rect_of, shown, ui_app, with};
     use crate::lobby::profile_setup::ProfileSetupRoot;
-    use super::steel::{SteelBar, SteelButton};
+    use super::steel::{SteelButton, SteelCaption, SteelLip, SteelRivet, SteelSlate};
     use super::whats_new::{CommunityLink, LinkNote, WhatsNewPanel};
-    use crate::ui_chrome::{Chrome, NoChrome};
+    use crate::ui_chrome::{Chrome, Plate};
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
 
@@ -682,31 +684,73 @@ mod tests {
         }
     }
 
-    /// No sprite is stretched over a button of the menu, and the brass follows the pointer.
+    /// Every button is a retail plate, dark and heavy, whose edges are drawn at the window's
+    /// own resolution: a rim, a bevel as broad as the screen asks and rivets.
     #[test]
-    fn the_menu_buttons_are_drawn_sharp() {
-        let mut app = menu_app(3840.0, 2160.0);
-        let root = with::<MainMenuRoot>(&mut app)[0];
-        let skirmish = with::<MenuButton>(&mut app)
-            .into_iter()
-            .find(|e| app.world().get(*e) == Some(&MenuButton::Skirmish))
-            .unwrap();
-        for e in with::<Button>(&mut app) {
-            let world = app.world();
-            assert!(world.get::<SteelButton>(e).is_some() && world.get::<NoChrome>(e).is_some());
-            assert!(world.get::<Chrome>(e).is_none() && world.get::<ImageNode>(e).is_none());
+    fn the_menu_buttons_are_bevelled_steel_with_sharp_edges() {
+        for (w, h) in WINDOWS {
+            let mut app = menu_app(w, h);
+            let buttons = with::<Button>(&mut app);
+            for &e in &buttons {
+                let world = app.world();
+                assert!(world.get::<SteelButton>(e).is_some());
+                assert_eq!(world.get::<Chrome>(e), Some(&Chrome::Auto), "the plate of its state");
+                let Some(plate) = rect_of(world, e) else { continue };
+                let parts = world.get::<Children>(e).unwrap();
+                let lips = |lip| parts.iter().filter(move |p| world.get::<SteelLip>(**p) == Some(&lip));
+                assert_eq!((lips(SteelLip::Upper).count(), lips(SteelLip::Lower).count()), (2, 2));
+                for part in parts.iter().filter(|p| world.get::<SteelCaption>(**p).is_none()) {
+                    assert!(world.get::<ImageNode>(*part).is_none(), "no sprite on an edge");
+                    assert_eq!(world.get::<FocusPolicy>(*part), Some(&FocusPolicy::Pass));
+                    if let Some(rect) = rect_of(world, *part) {
+                        // A pixel of the window, however few of the layout's that is.
+                        let plate = plate.inflate(1.3);
+                        assert!(plate.contains(rect.min) && plate.contains(rect.max), "{w}x{h}: {plate:?} {rect:?}");
+                    }
+                }
+                let caption = parts.iter().find(|p| world.get::<SteelCaption>(**p).is_some()).unwrap();
+                let caption = rect_of(world, *caption).expect("its caption");
+                for rivet in parts.iter().filter(|p| world.get::<SteelRivet>(**p).is_some()) {
+                    let rivet = rect_of(world, *rivet).expect("a rivet");
+                    assert!(!overlap(rivet, caption), "{w}x{h}: a rivet in the caption: {rivet:?} {caption:?}");
+                }
+            }
+            let skirmish = buttons.into_iter().find(|e| app.world().get(*e) == Some(&MenuButton::Skirmish)).unwrap();
+            let lip = |app: &App, which| {
+                let parts = app.world().get::<Children>(skirmish).unwrap();
+                let lip = parts.iter().find(|e| app.world().get::<SteelLip>(**e) == Some(&which)).unwrap();
+                app.world().get::<BackgroundColor>(*lip).unwrap().0
+            };
+            let (lit, shaded) = (lip(&app, SteelLip::Upper), lip(&app, SteelLip::Lower));
+            assert!(lit.to_srgba().red > 0.9 && shaded.to_srgba().red < 0.1, "light from above");
+            for (interaction, upper) in [(Interaction::Pressed, shaded), (Interaction::None, lit)] {
+                app.world_mut().entity_mut(skirmish).insert(interaction);
+                app.world_mut().run_schedule(Update);
+                assert_eq!(lip(&app, SteelLip::Upper), upper, "{interaction:?}");
+            }
         }
-        assert!(app.world().get::<Children>(root).is_some());
-        let bar = |app: &App| {
-            let parts = app.world().get::<Children>(skirmish).unwrap();
-            let bar = parts.iter().find(|e| app.world().get::<SteelBar>(**e).is_some()).unwrap();
-            app.world().get::<BackgroundColor>(*bar).unwrap().0
-        };
-        assert_eq!(bar(&app), BRASS_DIM);
-        for (interaction, color) in [(Interaction::Hovered, MILITARY_BRASS), (Interaction::None, BRASS_DIM)] {
-            app.world_mut().entity_mut(skirmish).insert(interaction);
-            app.world_mut().run_schedule(Update);
-            assert_eq!(bar(&app), color, "{interaction:?}");
+    }
+
+    /// The frames of the panels are the riveted retail plate, whose bright middle seam lies
+    /// under a dark slate and never behind text.
+    #[test]
+    fn the_menu_panels_have_a_riveted_frame_round_a_dark_slate() {
+        for (w, h) in WINDOWS {
+            let mut app = menu_app(w, h);
+            let slates = with::<SteelSlate>(&mut app);
+            assert!(slates.len() >= 4, "the title, the buttons, the news and the friends");
+            for slate in slates {
+                let world = app.world();
+                let frame = world.get::<Parent>(slate).unwrap().get();
+                let (Some(sheet), Some(outer)) = (rect_of(world, slate), rect_of(world, frame)) else { continue };
+                assert_eq!(world.get::<Chrome>(frame), Some(&Chrome::Plate(Plate::Panel)));
+                assert_eq!(world.get::<Children>(frame).unwrap()[0], slate, "everything else lies on it");
+                for gap in [sheet.min - outer.min, outer.max - sheet.max] {
+                    assert!((gap - Vec2::splat(8.0)).abs().max_element() < 2.5, "{w}x{h}: {gap}");
+                }
+                let fill = world.get::<BackgroundColor>(slate).unwrap().0.to_srgba();
+                assert!(fill.red.max(fill.green).max(fill.blue) < 0.1 && fill.alpha > 0.95, "{fill:?}");
+            }
         }
     }
 

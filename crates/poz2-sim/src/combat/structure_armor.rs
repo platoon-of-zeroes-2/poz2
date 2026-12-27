@@ -473,6 +473,7 @@ impl SimWorld {
         }
         sq.last_combat_tick = Some(tick);
         sq.firing_reveal_ticks = crate::FIRING_REVEAL_TICKS;
+        self.launchers_fired_at_structure(squad_id, slot);
     }
 
     /// Damage a blast of `radius` at `(x, z)` deals a structure, measured to its wall.

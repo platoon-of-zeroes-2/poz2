@@ -95,7 +95,7 @@ fn reload_mods(
         || (lobby.open && !lobby.mods_modal_open);
     let mut wanted = false;
     if !busy && chord(&keys) {
-        // M alone mutes the sound.
+        // Nothing else this frame takes the M for its own.
         keys.clear_just_pressed(KeyCode::KeyM);
         wanted = true;
     }

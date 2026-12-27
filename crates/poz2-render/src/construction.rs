@@ -22,6 +22,7 @@ use poz2_art::{RgaChannel, RgmBone, RgmModel, RgmSubmesh, RgoAnimator, RgoDefaul
 use poz2_vfs::Vfs;
 
 use crate::anim::SkeletonJoint;
+use crate::scouted::Known;
 use crate::structure_looks::{self, Look, StandsFor, StructurePart};
 use crate::units::{UnitArtKind, UnitRenderLibrary, add_tangents};
 use crate::{SimPoseInterpolation, SimResource, seated};
@@ -437,7 +438,7 @@ fn go_on(
     let between = interp.map_or(1.0, |i| i.alpha);
     for mut site in &mut sites {
         let site = &mut *site;
-        let (Some(plan), Some(now)) = (lib.plan(site.art), site.stands_for.done(&sim.world)) else { continue };
+        let (Some(plan), Some(now)) = (lib.plan(site.art), site.stands_for.done(Known::of(&sim))) else { continue };
         if site.stage.is_none() || site.tick != sim.world.tick {
             let next = site.stage.is_some() && sim.world.tick == site.tick + 1;
             site.done = [if next { site.done[1] } else { now }, now];

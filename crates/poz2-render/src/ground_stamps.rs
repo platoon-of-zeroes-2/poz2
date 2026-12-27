@@ -27,6 +27,7 @@ use poz2_sim::{BaseModuleKind, BuildingKind, Faction, PlacedBuilding, SimWorld};
 use poz2_vfs::Vfs;
 
 use crate::ground_paint::{Canvas, Finish, Piece, Pose, Shelf, picture};
+use crate::scouted::Known;
 use crate::seated::{PaintPatch, PaintPatches, SkirtMeshes};
 use crate::terrain::{self, SurfaceGeom, TerrainMeshGrid};
 use crate::units::{UnitArtKind, UnitRenderLibrary};
@@ -277,21 +278,23 @@ struct Structure {
     finished: bool,
 }
 
-fn structures(world: &SimWorld, lib: &UnitRenderLibrary) -> Vec<Structure> {
-    let buildings = world.buildings.iter().map(|b| {
+/// Those the viewer knows of: what one in the fog has laid on the ground would give it away.
+fn structures(known: Known, lib: &UnitRenderLibrary) -> Vec<Structure> {
+    let world = known.world;
+    let buildings = known.buildings().into_iter().map(|b| {
         let faction = world.players.get(b.owner as usize).map(|p| p.faction);
         let faction = faction.unwrap_or(if b.team == 0 { Faction::Soviet } else { Faction::Wehrmacht });
         let (x, z, yaw) = crate::building_draw_pose(world, b);
         Structure {
             of: Of::Building(b.id),
-            art: crate::building_art_kind(world, b, faction, lib),
+            art: crate::building_art_kind(b, faction, lib),
             pose: Pose { at: Vec2::new(x, z), yaw },
             finished: b.is_complete(),
         }
     });
-    let defenses = world.field_defenses.iter().filter(|d| !d.destroyed).map(|d| Structure {
+    let defenses = known.defenses().into_iter().filter(|d| !d.kind.is_mine()).map(|d| Structure {
         of: Of::Defense(d.id),
-        art: crate::field_defense_art(d, world, lib),
+        art: crate::field_defense_art(d, known, lib),
         pose: Pose { at: Vec2::new(d.x, d.z), yaw: d.yaw },
         finished: d.build_progress >= 0.999,
     });
@@ -305,6 +308,8 @@ struct Grounds {
     fineness: (f32, f32),
     terrain: Option<Entity>,
     tick: u64,
+    /// Whose knowledge of the structures is laid.
+    viewer: Option<u8>,
     shelf: Option<Arc<Shelf>>,
     /// What the map itself has on the ground.
     map: Arc<Vec<Piece>>,
@@ -325,6 +330,7 @@ impl Default for Grounds {
             fineness: (40.0, 24.0),
             terrain: None,
             tick: 0,
+            viewer: None,
             shelf: None,
             map: Arc::default(),
             yards: HashMap::new(),
@@ -411,6 +417,7 @@ fn lay_stamps(
 ) {
     let (Some(sim), Some(vfs), Some(lib)) = (sim, vfs, lib) else { return };
     let Some(ground) = terrain.iter().last() else { return };
+    let known = Known::of(&sim);
     let (world, grounds) = (&sim.world, &mut *grounds);
     if grounds.terrain != Some(ground) {
         // Another map. Its sheets went with it.
@@ -430,17 +437,17 @@ fn lay_stamps(
             changed: true,
             ..default()
         };
-    } else if world.tick < grounds.tick {
-        // An earlier moment of a replay.
+    } else if world.tick < grounds.tick || known.viewer != grounds.viewer {
+        // An earlier moment of a replay, or the other side of it.
         for site in &mut grounds.sites {
             (site.of, site.finished) = (Of::Nothing, false);
         }
     } else if world.tick == grounds.tick {
         return;
     }
-    grounds.tick = world.tick;
+    (grounds.tick, grounds.viewer) = (world.tick, known.viewer);
 
-    let there = structures(world, &lib);
+    let there = structures(known, &lib);
     let standing: Vec<(Of, UnitArtKind)> = there.iter().map(|s| (s.of, s.art)).collect();
     if grounds.standing != standing {
         (grounds.standing, grounds.changed) = (standing, true);
@@ -450,7 +457,7 @@ fn lay_stamps(
             site.finished |= s.finished;
             continue;
         }
-        let building = world.buildings.iter().find(|b| s.of == Of::Building(b.id));
+        let building = known.buildings().into_iter().find(|b| s.of == Of::Building(b.id));
         let order = match building {
             Some(b) => Order::of_building(world, &lib, b, s.art, s.pose),
             None => Order::of_art(s.art, s.pose),
@@ -746,7 +753,7 @@ fn paint_patches(
     // The ground of every structure that has a foot; one that stands in the yard of another
     // needs none of its own.
     let has_skirt = |art: UnitArtKind| lib.parts.get(&art).is_some_and(|parts| parts.iter().any(|(m, _)| skirts.0.contains_key(&m.id())));
-    let mut wanted: Vec<(Of, Rect)> = structures(&sim.world, &lib)
+    let mut wanted: Vec<(Of, Rect)> = structures(Known::of(&sim), &lib)
         .into_iter()
         .filter(|s| has_skirt(s.art))
         .map(|s| {
@@ -870,7 +877,7 @@ mod tests {
     /// What the HQ of player `owner` lays, and its stamp.
     fn yard_of(vfs: &Vfs, world: &SimWorld, lib: &UnitRenderLibrary, owner: u8) -> (Order, Stamp) {
         let hq = world.buildings.iter().find(|b| b.owner == owner && b.kind == BuildingKind::Hq).expect("an HQ");
-        let drawn = structures(world, lib).into_iter().find(|s| s.of == Of::Building(hq.id)).unwrap();
+        let drawn = structures(Known::to_all(world), lib).into_iter().find(|s| s.of == Of::Building(hq.id)).unwrap();
         let order = Order::of_building(world, lib, hq, drawn.art, drawn.pose).expect("it lays its yard");
         let bytes = vfs.read(&format!("data/art/stamps/{}.stamp", order.stamp)).expect("the stamp");
         (order, Stamp::parse(&bytes).expect("a stamp"))
@@ -1437,7 +1444,7 @@ mod tests {
         let parts = lib.parts.clone();
         let sim = a_match(&vfs, "langres", [Faction::UsForces, Faction::British]);
         let mut there: Vec<(UnitArtKind, Pose)> =
-            structures(&sim, &lib).into_iter().filter(|s| parts.contains_key(&s.art)).map(|s| (s.art, s.pose)).collect();
+            structures(Known::to_all(&sim), &lib).into_iter().filter(|s| parts.contains_key(&s.art)).map(|s| (s.art, s.pose)).collect();
         for m in &sim.base_modules {
             let (x, z, yaw) = crate::base_module_draw_pose(&sim, m);
             let art = match m.kind {

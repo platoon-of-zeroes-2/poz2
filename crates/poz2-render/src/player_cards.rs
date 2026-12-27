@@ -24,12 +24,14 @@ use crate::audio::{AudioBank, AudioDirector, play_match_found_chime};
 use crate::SessionPeerBridge;
 use crate::chat_ping::{ChatModeration, ChatState, mute_key, write_json_atomically};
 use crate::input::{PlayerControlState, claim_ui_pointer};
+use crate::lobby::online::OnlineState;
 use crate::lobby::widgets::{button, row, set_text, text};
 use crate::lobby::{
     BRASS, FIELD_BG, GO_EDGE, GUNMETAL_PANEL, LobbyState, MILITARY_BRASS, MUTED, PANEL_BG, PAPER, ROW_BG, STEEL_EDGE,
     button_hover_style, set_display,
 };
 use crate::postgame::clip_chars;
+use crate::site_ladder::{Career, coh2_match_title};
 use crate::ui_chrome::NoChrome;
 
 /// Over the lobby, its sheets, the Tab overlay, Options (236) and the loading screen (240).
@@ -121,6 +123,16 @@ impl PlayerCardView {
             streak: row.streak,
             ..Self::new(row.name.clone(), row.faction.clone(), 0)
         }
+    }
+
+    /// With what the community site knows about the player.
+    fn with_career(mut self, career: Option<&Career>) -> Self {
+        let Some(career) = career.filter(|c| c.verified()) else { return self };
+        self.verified = true;
+        self.steam_linked = true;
+        self.country_code = self.country_code.or_else(|| career.country_code().map(str::to_string));
+        self.coh2_imported_rank = self.coh2_imported_rank.or(career.coh2_rank());
+        self
     }
 
     /// The Elo to weigh this player by: the mode's, or the global one before the first match in
@@ -454,6 +466,7 @@ fn spawn_card_popup(mut commands: Commands) {
 #[derive(Clone, PartialEq)]
 struct CardShown {
     card: PlayerCardView,
+    career: Option<Career>,
     muted: bool,
     team_avg_elo: [Option<f64>; 2],
     win_prob_pct: Option<f64>,
@@ -500,6 +513,9 @@ fn spawn_card(body: &mut ChildBuilder, shown: &CardShown) {
             });
         }
     });
+    if let Some(career) = &shown.career {
+        spawn_coh2_record(body, career);
+    }
     if let ([Some(a), Some(b)], Some(pct)) = (shown.team_avg_elo, shown.win_prob_pct) {
         // From this player's side.
         let (own, other, pct) = if card.team == 0 { (a, b, pct) } else { (b, a, 100.0 - pct) };
@@ -509,6 +525,42 @@ fn spawn_card(body: &mut ChildBuilder, shown: &CardShown) {
     let label = if shown.muted { "Unmute Player" } else { "Mute Player" };
     let edge = if shown.muted { GO_EDGE } else { BRASS };
     button(body, CardButton::Mute, label, (), Val::Percent(100.0), 30.0, 14.0, FIELD_BG, edge);
+}
+
+/// Standings and matches of a player's CoH2 career the card has room for.
+const CARD_BOARDS: usize = 4;
+const CARD_MATCHES: usize = 3;
+
+/// What the player did in Company of Heroes 2, as the community site knows it.
+fn spawn_coh2_record(body: &mut ChildBuilder, career: &Career) {
+    let boards = career.best_boards();
+    if !boards.is_empty() {
+        text(body, "COH2 STANDINGS", 13.0, BRASS, None, ());
+        body.spawn(coh2_list()).with_children(|list| {
+            for board in boards.into_iter().take(CARD_BOARDS) {
+                list.spawn(row(8.0)).with_children(|line| {
+                    text(line, &format!("{} {}", board.mode, board.army), 12.0, MUTED, Some(110.0), ());
+                    text(line, &board.line(), 12.0, PAPER, None, ());
+                });
+            }
+        });
+    }
+    if !career.coh2_recent_matches.is_empty() {
+        text(body, "LATEST COH2 MATCHES", 13.0, BRASS, None, ());
+        body.spawn(coh2_list()).with_children(|list| {
+            for played in career.coh2_recent_matches.iter().take(CARD_MATCHES) {
+                let (result, tint) = if played.won { ("Won", GO_EDGE) } else { ("Lost", MUTED) };
+                list.spawn(row(8.0)).with_children(|line| {
+                    text(line, result, 12.0, tint, Some(34.0), ());
+                    text(line, &coh2_match_title(played), 12.0, PAPER, None, ());
+                });
+            }
+        });
+    }
+}
+
+fn coh2_list() -> Node {
+    Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(2.0), ..default() }
 }
 
 /// Escape closes the card and nothing behind it, so this takes the key before the menus read
@@ -548,18 +600,28 @@ fn press_card_buttons(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn show_card(
     mut commands: Commands,
     registry: Res<PlayerCardRegistry>,
+    online: Option<ResMut<OnlineState>>,
+    lobby: Option<Res<LobbyState>>,
     moderation: Res<ChatModeration>,
     mut popups: Query<&mut Node, With<PlayerCardPopup>>,
     bodies: Query<Entity, With<CardBody>>,
     mut buttons: Query<(&CardButton, &Interaction, &mut BorderColor, &mut BackgroundColor)>,
     mut shown: Local<Option<CardShown>>,
 ) {
-    let want = registry.inspected_card().map(|card| CardShown {
+    let inspected = registry.inspected_card();
+    // The community site fills in what the server does not know.
+    let career = inspected.zip(online).zip(lobby).and_then(|((card, mut online), lobby)| {
+        online.site.want(&card.name, &lobby);
+        online.site.career_of(&card.name, &lobby).cloned()
+    });
+    let want = inspected.map(|card| CardShown {
         muted: moderation.is_muted(&card.name),
-        card: card.clone(),
+        card: card.clone().with_career(career.as_ref()),
+        career: career.clone(),
         team_avg_elo: registry.team_avg_elo,
         win_prob_pct: registry.win_prob_pct,
     });
@@ -1043,6 +1105,6 @@ mod tests {
         app.insert_resource(director);
         app.world_mut().resource_mut::<MatchFoundAlert>().trigger();
         app.update();
-        assert_eq!(ringing(&mut app), 1, "[M] silences it like everything else");
+        assert_eq!(ringing(&mut app), 1, "the sound switch silences it like everything else");
     }
 }

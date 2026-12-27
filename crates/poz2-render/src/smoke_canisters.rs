@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::ice_surface::SurfaceHeight;
 use bevy::prelude::*;
 use poz2_sim::abilities::smoke_throws::{SMOKE_THROW_FLIGHT_SECS, SmokeThrow};
 use poz2_sim::{Faction, SquadId};
@@ -83,7 +84,7 @@ pub(crate) fn sync_smoke_throw_visuals(
         let Some((x, z, lift, p)) = pose else {
             return false;
         };
-        let y = world.height_at(x, z) + lift;
+        let y = world.surface_at(x, z) + lift;
         tf.translation = Vec3::new(x, y, z);
         let dir = Vec3::new(t.target.0 - t.from.0, 0.0, t.target.1 - t.from.1).normalize_or(Vec3::Z);
         tf.rotation = Quat::from_rotation_arc(Vec3::NEG_Z, dir) * Quat::from_rotation_x(spin + p * 6.0);

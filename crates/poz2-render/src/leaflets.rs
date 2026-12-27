@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 
+use crate::ice_surface::SurfaceHeight;
 use bevy::prelude::*;
 use poz2_sim::SimWorld;
 
@@ -236,7 +237,7 @@ fn burst_leaflets(
     world: &SimWorld,
     (x, z): (f32, f32),
 ) {
-    let ground = Vec3::new(x, world.height_at(x, z), z);
+    let ground = Vec3::new(x, world.surface_at(x, z), z);
     let at = ground + Vec3::Y * Munition::Propaganda.spec().burst_m;
     if let Some(fx) = fx {
         battle_fx::spawn_explosion_fx(commands, fx, shared, vfx, ground, &munition_fx_recipe(Munition::Propaganda, false));
@@ -293,7 +294,7 @@ pub(crate) fn flutter_leaflets(
             continue;
         }
         let (pos, rot) = sheet.flutter(tf.translation, dt);
-        let ground = sim.world.height_at(pos.x, pos.z) + LEAFLET_LIE_M;
+        let ground = sim.world.surface_at(pos.x, pos.z) + LEAFLET_LIE_M;
         if pos.y <= ground {
             tf.translation = pos.with_y(ground);
             tf.rotation = sheet.at_rest();

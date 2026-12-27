@@ -85,6 +85,8 @@ pub struct TacticalAiController {
     push_ready_at: u64,
     /// Vehicle health at the last think, to spot a sudden hit (snare, AT shot).
     pub(crate) vehicle_hp: Vec<(u32, f32)>,
+    /// US vehicle crews outside, repairing.
+    pub(crate) crew_repair: crate::ai_crew_repair::AiCrewRepair,
     last_garrison_try: u64,
     last_salvage_try: u64,
     /// Enemy cutoff point this think's free squads are steered at (level 15+).
@@ -194,6 +196,7 @@ impl TacticalAiController {
             push: None,
             push_ready_at: 0,
             vehicle_hp: Vec::new(),
+            crew_repair: Default::default(),
             m60: crate::ai_snares_and_mines::AiM60::default(),
             m66: crate::ai_danger_avoidance::AiM66::default(),
             m68: crate::ai_construction::AiM68::default(),
@@ -572,6 +575,17 @@ impl PlayerController for TacticalAiController {
             without_trucks = o;
             &without_trucks
         };
+        // US crews mend their own vehicles; until they are back in they are no squads to send.
+        let mut crew_orders = self.crew_repairs(obs);
+        let without_crews;
+        let obs = if crew_orders.crews.is_empty() {
+            obs
+        } else {
+            let mut o = obs.clone();
+            o.own_squads.retain(|s| !crew_orders.crews.contains(&s.id));
+            without_crews = o;
+            &without_crews
+        };
         // BUG-620 (M85): a weapon is paid for at the rack. What a squad on its way there will
         // pay is spent: three squads used to walk for one Bren.
         let without_bills;
@@ -640,9 +654,11 @@ impl PlayerController for TacticalAiController {
             packing = loadout.is_some();
             cmds.extend(loadout);
         }
-        let mut handled: Vec<u32> = Vec::new();
+        cmds.append(&mut crew_orders.cmds);
+        let mut handled: Vec<u32> = crew_orders.busy.clone();
         // Who walks to a weapon rack has his errand.
         let mut reserved: Vec<u32> = obs.m85.fetching.iter().map(|f| f.0).collect();
+        reserved.extend(crew_orders.busy);
         let order = squad_order(obs);
         self.resolve_site_probe(obs);
 
@@ -3074,6 +3090,9 @@ impl TacticalAiController {
                         | SimCommand::ThrowSmoke { .. }
                         | SimCommand::ActivateOorah { .. }
                         | SimCommand::PopVehicleSmoke { .. }
+                        // A crew outside climbs back in at once when an enemy comes.
+                        | SimCommand::DismountVehicleCrew { .. }
+                        | SimCommand::RecrewVehicle { .. }
                         | SimCommand::ActivateSquadAbility { .. }
                         | SimCommand::ToggleHoldFire { .. }
                 )

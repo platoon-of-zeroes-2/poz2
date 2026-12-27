@@ -5327,7 +5327,7 @@ pub fn ice_sheet_layout_from_marks(
 /// Water at least this deep is a basin's core; the flood fill only spreads through it.
 /// Retail lakes are mostly over 1 m deep, while some community maps lay flat streets
 /// a hand's width under the plane (City 17 Winter: 76k cells at 0.1-0.3 m).
-const ICE_CORE_DEPTH_M: f32 = 0.35;
+pub(crate) const ICE_CORE_DEPTH_M: f32 = 0.35;
 /// Shallow wet cells this many cells from the core still freeze, as the shoreline.
 const ICE_SHORE_RING_CELLS: usize = 2;
 
@@ -5423,38 +5423,111 @@ fn keep_basins_reached_from_marks(
     }
 }
 
-/// Linear RGBA of solid ice: frosted white over shallow water and wind-blown snow
-/// streaks, clearer pale blue where the water is deep.
+/// Linear RGBA of solid ice, over the ice tile (`ice_surface`): the cold dark of the river
+/// under it where that is deep, paler and milkier toward the bank, where it is frozen to the
+/// bed. The river is murkier in some reaches than in others.
 pub fn ice_tint(depth_m: f32, wx: f32, wz: f32) -> [f32; 4] {
-    let deep = smooth01((depth_m - 0.15) / 1.6);
-    // Long diagonal drifts plus finer frost mottling.
-    let drift = value_noise(wx * 0.25 + wz * 0.16, wz * 0.34 - wx * 0.07);
-    let frost = value_noise(wx * 1.8, wz * 1.8);
-    let snow = (1.0 - deep) * 0.65 + smooth01((drift - 0.55) / 0.3) * 0.45 + frost * 0.12;
-    let snow = snow.clamp(0.0, 1.0);
-    let clear = [0.56, 0.74, 0.84];
-    let white = [0.88, 0.93, 0.97];
+    let murk = value_noise(wx * 0.34 + wz * 0.12, wz * 0.44 - wx * 0.08);
+    let frost = value_noise(wx * 0.9, wz * 0.9);
+    let deep = smooth01((depth_m + (murk - 0.5) * 0.5 - 0.10) / 1.5);
+    // Slate blue where it is a little deep, dark teal over the channel.
+    let shallow = [0.62, 0.73, 0.79];
+    let slate = [0.27, 0.39, 0.47];
+    let channel = [0.105, 0.195, 0.225];
     let mut rgb = [0.0; 3];
     for (k, out) in rgb.iter_mut().enumerate() {
-        *out = clear[k] + (white[k] - clear[k]) * snow;
+        *out = if deep < 0.5 {
+            shallow[k] + (slate[k] - shallow[k]) * deep * 2.0
+        } else {
+            slate[k] + (channel[k] - slate[k]) * (deep * 2.0 - 1.0)
+        };
     }
-    // Tiny luminance wobble so the sheet never reads as flat plastic.
-    let wobble = 0.97 + frost * 0.05;
+    let wobble = 0.86 + murk * 0.16 + frost * 0.12;
     [rgb[0] * wobble, rgb[1] * wobble, rgb[2] * wobble, 1.0]
 }
 
-/// Tint of a cell drawn with a non-solid look.
+/// How much of the ice at a place lies under blown snow, of 1: banked up along the shore, and
+/// in long streaks out over the river, as the wind left it.
+pub fn ice_snow_cover(depth_m: f32, wx: f32, wz: f32) -> f32 {
+    let drift = value_noise(wx * 0.21 + wz * 0.13, wz * 0.30 - wx * 0.06);
+    let bank = 1.0 - smooth01((depth_m - 0.05) / (0.45 + drift * 0.9));
+    let streak = smooth01((drift - 0.60) / 0.28);
+    (bank * 0.96).max(streak * 0.62)
+}
+
+/// Tint of a cell drawn with a non-solid look: cracked ice is wet and darker than the ice
+/// round it.
 pub fn ice_look_tint(look: IceCellLook, depth_m: f32, wx: f32, wz: f32) -> [f32; 4] {
     match look {
         IceCellLook::Solid => ice_tint(depth_m, wx, wz),
         IceCellLook::Cracked => {
-            let seam = value_noise(wx * 6.0, wz * 6.0);
-            let base = [0.40, 0.52, 0.60];
-            let lift = if seam > 0.72 { 0.30 } else { 0.0 };
-            [base[0] + lift, base[1] + lift, base[2] + lift * 0.8, 1.0]
+            let [r, g, b, a] = ice_tint(depth_m, wx, wz);
+            let wet = 0.50 + 0.12 * value_noise(wx * 1.3, wz * 1.3);
+            [r * wet, g * wet, b * (wet + 0.03), a]
         }
         IceCellLook::Hole => [0.05, 0.10, 0.13, 1.0],
     }
+}
+
+/// Water depth at a corner of the grid: the mean of the cells that meet there, dry ones
+/// counting as none, so the ice pales evenly toward the bank and shows no cells.
+fn ice_corner_depth(layout: &IceSheetLayout, col: usize, row: usize) -> f32 {
+    cells_at_corner(layout, col, row).map(|i| if layout.is_frozen(i) { layout.depth[i] } else { 0.0 }).sum::<f32>() / 4.0
+}
+
+/// The cells that meet at a corner of the grid.
+fn cells_at_corner(layout: &IceSheetLayout, col: usize, row: usize) -> impl Iterator<Item = usize> + '_ {
+    [(1, 1), (0, 1), (1, 0), (0, 0)].into_iter().filter_map(move |(dc, dr)| {
+        let (c, r) = (col.checked_sub(dc)?, row.checked_sub(dr)?);
+        (c < layout.cols && r < layout.rows).then(|| layout.index(c, r))
+    })
+}
+
+/// The snow that lies on the sheet: its unbroken cells once more, a finger over the ice, with
+/// how much snow there is in the vertex alpha. Bare cells are left out, and holes have none.
+pub fn build_ice_snow_mesh(layout: &IceSheetLayout, look: impl Fn(usize) -> IceCellLook) -> Mesh {
+    /// Clear of the ice, and under the veins of a crack.
+    const SNOW_LIFT_M: f32 = 0.008;
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut uvs: Vec<[f32; 2]> = Vec::new();
+    let mut colors: Vec<[f32; 4]> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+    let mut shared: HashMap<(usize, usize, u32), u32> = HashMap::new();
+    for index in (0..layout.plane.len()).filter(|&i| layout.is_drawn(i) && look(i) != IceCellLook::Hole) {
+        let Some(surface) = layout.surface_y(index) else { continue };
+        let y = surface + SNOW_LIFT_M;
+        let (col, row) = (index % layout.cols, index / layout.cols);
+        let corners = [(0usize, 0usize), (1, 0), (1, 1), (0, 1)].map(|(dc, dr)| {
+            let (cc, cr) = (col + dc, row + dr);
+            let x = layout.origin_x + cc as f32 * layout.cell_m;
+            let z = layout.origin_z + cr as f32 * layout.cell_m;
+            // It slides off ice that moves.
+            let broken = cells_at_corner(layout, cc, cr).filter(|&i| layout.is_drawn(i) && look(i) != IceCellLook::Solid);
+            let left = 1.0 - broken.count() as f32 * 0.22;
+            (cc, cr, x, z, ice_snow_cover(ice_corner_depth(layout, cc, cr), x, z) * left)
+        });
+        if corners.iter().all(|c| c.4 < 0.01) {
+            continue;
+        }
+        let [a, b, c, d] = corners.map(|(cc, cr, x, z, cover)| {
+            *shared.entry((cc, cr, y.to_bits())).or_insert_with(|| {
+                positions.push([x, y, z]);
+                // Off the ice's own tile, so the two do not repeat together.
+                uvs.push([x / crate::ice_surface::SNOW_TILE_M, z / crate::ice_surface::SNOW_TILE_M]);
+                colors.push([1.0, 1.0, 1.0, cover]);
+                (positions.len() - 1) as u32
+            })
+        });
+        indices.extend_from_slice(&[a, c, b, a, d, c]);
+    }
+    let n = positions.len();
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 1.0, 0.0]; n])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_TANGENT, vec![[1.0f32, 0.0, 0.0, -1.0]; n])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+        .with_inserted_indices(Indices::U32(indices))
 }
 
 fn smooth01(t: f32) -> f32 {
@@ -5491,7 +5564,6 @@ pub fn build_ice_sheet_mesh(layout: &IceSheetLayout, look: impl Fn(usize) -> Ice
             surface
         };
         let (col, row) = (index % layout.cols, index / layout.cols);
-        let depth = layout.depth[index];
         let mut corner_ids = [0u32; 4];
         for (k, (dc, dr)) in [(0usize, 0usize), (1, 0), (1, 1), (0, 1)]
             .into_iter()
@@ -5504,7 +5576,16 @@ pub fn build_ice_sheet_mesh(layout: &IceSheetLayout, look: impl Fn(usize) -> Ice
                 positions.push([x, y, z]);
                 // The frost and crack texture repeats every 8 m.
                 uvs.push([x / 8.0, z / 8.0]);
-                colors.push(ice_look_tint(cell_look, depth, x, z));
+                let depth = ice_corner_depth(layout, cc, cr);
+                let [r, g, b, a] = ice_look_tint(cell_look, depth, x, z);
+                // A cracked cell darkens from its middle out: a corner it shares with sound
+                // ice is as dry as that, so no square shows round it.
+                let sound = cells_at_corner(layout, cc, cr).any(|i| layout.is_drawn(i) && look(i) == IceCellLook::Solid);
+                colors.push(if cell_look == IceCellLook::Cracked && sound {
+                    ice_tint(depth, x, z)
+                } else {
+                    [r, g, b, a]
+                });
                 (positions.len() - 1) as u32
             };
             corner_ids[k] = if cell_look == IceCellLook::Solid {
@@ -5534,8 +5615,8 @@ pub fn build_ice_sheet_mesh(layout: &IceSheetLayout, look: impl Fn(usize) -> Ice
     .with_inserted_indices(Indices::U32(indices))
 }
 
-/// Frozen surface: glossy where the ice lies bare, matt under frost and drifted snow, with
-/// cracks between its plates (`ice_surface`). Vertex colours carry the depth tint.
+/// Frozen surface: clear dark ice that mirrors the sky at a low angle, matt where it is
+/// frosted, with fractures inside it (`ice_surface`). Vertex colours carry the depth.
 pub fn ice_sheet_material(images: &mut Assets<Image>) -> StandardMaterial {
     let [colour, roughness, bumps] = crate::ice_surface::ice_images(images);
     StandardMaterial {
@@ -5545,9 +5626,9 @@ pub fn ice_sheet_material(images: &mut Assets<Image>) -> StandardMaterial {
         metallic_roughness_texture: Some(roughness),
         normal_map_texture: Some(bumps),
         metallic: 0.0,
-        reflectance: 0.6,
-        // Ice under snow light keeps a faint cold self-lift so it reads in shadow.
-        emissive: LinearRgba::rgb(0.010, 0.016, 0.022),
+        reflectance: 0.5,
+        // A trace of light through the ice, so its shaded side is water and not a hole.
+        emissive: LinearRgba::rgb(0.0015, 0.0030, 0.0036),
         ..default()
     }
 }
@@ -5561,6 +5642,8 @@ pub struct IceSheetVisual {
     pub ice_signature: u64,
     /// The veins and broken rims drawn over it, rebuilt with it.
     pub fractures: Handle<Mesh>,
+    /// The snow lying on it, rebuilt with it.
+    pub snow: Handle<Mesh>,
 }
 
 /// [`ice_state_signature`] of ice with no cracked or broken cell: the freshly spawned sheet.
@@ -5594,8 +5677,18 @@ pub fn ice_sheet_looks(
         .collect()
 }
 
+/// Stages of [`ice_wear`].
+pub const ICE_WEAR_STAGES: u8 = 3;
+
+/// How far a cracked cell is broken up, 0 (just cracked) to [`ICE_WEAR_STAGES`]` - 1` (about
+/// to give way).
+pub fn ice_wear(hp: f32) -> u8 {
+    let left = hp / (poz2_sim::ICE_CELL_HP * poz2_sim::ICE_CRACK_FRACTION);
+    (((1.0 - left).clamp(0.0, 1.0) * f32::from(ICE_WEAR_STAGES)) as u8).min(ICE_WEAR_STAGES - 1)
+}
+
 /// Fingerprint of the sim ice: FNV-1a over every cracked or broken cell and its state.
-/// It changes whenever a cell cracks, breaks or refreezes, and equals
+/// It changes whenever a cell cracks, wears on, breaks or refreezes, and equals
 /// [`ICE_ALL_SOLID_SIGNATURE`] while all ice is intact.
 pub fn ice_state_signature(grid: &poz2_sim::IceGrid) -> u64 {
     let mut h = ICE_ALL_SOLID_SIGNATURE;
@@ -5608,10 +5701,10 @@ pub fn ice_state_signature(grid: &poz2_sim::IceGrid) -> u64 {
     for (i, state) in grid.cells.iter().enumerate() {
         let tag = match state {
             poz2_sim::IceCellState::Land | poz2_sim::IceCellState::SolidIce => continue,
-            poz2_sim::IceCellState::CrackedIce => 1u64,
-            poz2_sim::IceCellState::OpenWater => 2u64,
+            poz2_sim::IceCellState::CrackedIce => 1 + u64::from(ice_wear(grid.hp[i])),
+            poz2_sim::IceCellState::OpenWater => 7u64,
         };
-        mix(((i as u64) << 2) | tag);
+        mix(((i as u64) << 3) | tag);
     }
     h
 }
@@ -5639,7 +5732,9 @@ pub fn spawn_ice_sheet(
     let mesh = meshes.add(build_ice_sheet_mesh(&layout, |_| IceCellLook::Solid));
     let material = materials.add(ice_sheet_material(images));
     let fractures =
-        meshes.add(crate::ice_surface::build_ice_fracture_mesh(&layout, |_| IceCellLook::Solid));
+        meshes.add(crate::ice_surface::build_ice_fracture_mesh(&layout, |_| IceCellLook::Solid, |_| 0));
+    let snow = meshes.add(build_ice_snow_mesh(&layout, |_| IceCellLook::Solid));
+    let snow_material = materials.add(crate::ice_surface::ice_snow_material(images));
     let fracture_material = materials.add(crate::ice_surface::ice_fracture_material());
     println!(
         "Winter map: froze {} water cells ({:.0} m2) into an ice sheet.",
@@ -5656,7 +5751,14 @@ pub fn spawn_ice_sheet(
                 layout,
                 ice_signature: ICE_ALL_SOLID_SIGNATURE,
                 fractures: fractures.clone(),
+                snow: snow.clone(),
             },
+        ))
+        .with_child((
+            Mesh3d(snow),
+            MeshMaterial3d(snow_material),
+            bevy::pbr::NotShadowCaster,
+            bevy::render::view::NoFrustumCulling,
         ))
         .with_child((
             Mesh3d(fractures),
@@ -8355,33 +8457,79 @@ mod m20_ice_tests {
     }
 
     #[test]
-    fn ice_reads_frosted_white_when_shallow_and_pale_blue_when_deep() {
-        let mut shallow = [0.0f32; 3];
-        let mut deep = [0.0f32; 3];
-        let samples = 64;
+    fn ice_is_dark_over_the_channel_and_snowed_up_along_the_bank() {
+        let samples = 256;
+        let mean = |at: &dyn Fn(f32, f32) -> [f32; 4]| {
+            let mut sum = [0.0f32; 3];
+            for i in 0..samples {
+                let c = at(i as f32 * 3.7, i as f32 * -2.3);
+                assert_eq!(c[3], 1.0);
+                // Cold everywhere: slate and teal, never grey-brown.
+                assert!(c[2] > c[0] && c[1] > c[0], "{c:?}");
+                for k in 0..3 {
+                    sum[k] += c[k] / samples as f32;
+                }
+            }
+            sum
+        };
+        let [bank, slope, channel] = [0.05, 0.8, 2.5].map(|depth| mean(&|x, z| ice_tint(depth, x, z)));
+        assert!(bank[1] > slope[1] * 1.3 && slope[1] > channel[1] * 1.5, "{bank:?} {slope:?} {channel:?}");
+        assert!(channel[1] < 0.25, "deep water shows dark through the ice: {channel:?}");
+        assert!(channel[2] > channel[0] * 1.6, "and cold");
+        // The reaches differ: no flat sheet of one colour.
+        let deep: Vec<f32> = (0..samples).map(|i| ice_tint(1.0, i as f32 * 3.7, i as f32 * -2.3)[1]).collect();
+        let (low, high) = deep.iter().fold((f32::MAX, 0.0f32), |(l, h), &v| (l.min(v), h.max(v)));
+        assert!(high > low * 1.5, "{low}..{high}");
+        // Snow lies along the bank, and in streaks on less than half of the river.
+        let cover = |depth: f32| -> Vec<f32> {
+            (0..samples).map(|i| ice_snow_cover(depth, i as f32 * 3.7, i as f32 * -2.3)).collect()
+        };
+        assert!(cover(0.0).iter().all(|&c| c > 0.9 && c <= 1.0));
+        let river = cover(2.5);
+        let streaked = river.iter().filter(|&&c| c > 0.1).count();
+        assert!(streaked > samples / 50 && streaked < samples / 2, "{streaked} of {samples}");
+        // Cracked ice is wetter than the ice it was, open water darker than any.
         for i in 0..samples {
             let (x, z) = (i as f32 * 3.7, i as f32 * -2.3);
-            let s = ice_tint(0.05, x, z);
-            let d = ice_tint(2.5, x, z);
-            for k in 0..3 {
-                shallow[k] += s[k] / samples as f32;
-                deep[k] += d[k] / samples as f32;
-            }
-            assert_eq!(s[3], 1.0);
-            // Always icy: blue channel at least red, never dark.
-            assert!(s[2] >= s[0] && d[2] >= d[0]);
-            assert!(d[0] > 0.45 && s[0] > 0.6, "{s:?} {d:?}");
+            assert!(ice_look_tint(IceCellLook::Cracked, 1.0, x, z)[1] < ice_tint(1.0, x, z)[1]);
         }
-        assert!(
-            shallow[0] > deep[0] + 0.08,
-            "shallow {shallow:?} deep {deep:?}"
-        );
-        assert!(deep[2] - deep[0] > 0.12, "deep ice is blue {deep:?}");
-        // Open water is far darker than any ice.
         let hole = ice_look_tint(IceCellLook::Hole, 1.0, 0.0, 0.0);
         assert!(hole[0] + hole[1] + hole[2] < 0.4);
-        let cracked = ice_look_tint(IceCellLook::Cracked, 1.0, 0.0, 0.0);
-        assert!(cracked[0] < deep[0]);
+    }
+
+    #[test]
+    fn snow_lies_on_whole_ice_and_not_over_a_hole() {
+        let map = basin_map("winter_snow");
+        let layout = ice_sheet_layout_from_marks(&map, &plane(-0.3)).unwrap();
+        let quads = |look: IceCellLook| {
+            let mesh = build_ice_snow_mesh(&layout, |_| look);
+            mesh.indices().map_or(0, |i| i.len() / 6)
+        };
+        assert!(quads(IceCellLook::Solid) > 0 && quads(IceCellLook::Solid) <= layout.frozen_count());
+        assert_eq!(quads(IceCellLook::Hole), 0);
+        let most = |look: IceCellLook| {
+            let mesh = build_ice_snow_mesh(&layout, |_| look);
+            let Some(bevy::render::mesh::VertexAttributeValues::Float32x4(c)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR) else {
+                panic!("colours");
+            };
+            c.iter().map(|c| c[3]).fold(0.0, f32::max)
+        };
+        assert!(most(IceCellLook::Solid) <= 1.0);
+        assert!(most(IceCellLook::Cracked) < most(IceCellLook::Solid), "it slides off cracked ice");
+    }
+
+    #[test]
+    fn a_cracked_cell_wears_on_until_it_breaks() {
+        let worn = poz2_sim::ICE_CELL_HP * poz2_sim::ICE_CRACK_FRACTION;
+        assert_eq!([worn, worn * 0.5, worn * 0.01, 0.0].map(ice_wear), [0, 1, 2, 2]);
+        let mut grid = poz2_sim::IceGrid::new(4, 4, 8.0, 8.0);
+        grid.freeze_rect(-4.0, -4.0, 4.0, 4.0);
+        grid.cells[5] = poz2_sim::IceCellState::CrackedIce;
+        let signs = [0.9, 0.5, 0.1].map(|left| {
+            grid.hp[5] = worn * left;
+            ice_state_signature(&grid)
+        });
+        assert!(signs[0] != signs[1] && signs[1] != signs[2], "each stage is drawn");
     }
 
     #[test]

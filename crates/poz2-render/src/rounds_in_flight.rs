@@ -9,6 +9,7 @@
 
 use std::collections::HashSet;
 
+use crate::ice_surface::SurfaceHeight;
 use bevy::prelude::*;
 use bevy::render::mesh::{Indices, VertexAttributeValues};
 use poz2_sim::{ActiveGrenade, GrenadePayload, KitImpact, SIM_DT, SimWorld, SquadRole};
@@ -736,7 +737,7 @@ fn fire_report(
     }
     let at_launch = (g.fuse_total - due).max(0.0);
     let dir = path_dir(|f| round_world_pos(world, g, plan, f).0, at_launch, g.fuse_total).unwrap_or(Vec3::Y);
-    let ground = Vec3::new(g.start_x, world.height_at(g.start_x, g.start_z), g.start_z);
+    let ground = Vec3::new(g.start_x, world.surface_at(g.start_x, g.start_z), g.start_z);
     let mut report = tube_report(plan.body);
     let mut height = plan.flight.muzzle_m;
     if g.source_name == SMOKE_MORTAR_NAME {

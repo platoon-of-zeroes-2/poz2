@@ -2405,13 +2405,13 @@ fn expire_timed_sfx(
     }
 }
 
-fn set_music_transport(paused: bool, sinks: &[&AudioSink]) {
-    for sink in sinks {
-        if paused {
-            sink.pause();
-        } else {
-            sink.play();
-        }
+/// Pause or play a music stem, whatever paused it before. Asked every frame, so a stem that
+/// starts while the game is muted waits, and none is left paused once it is not.
+fn set_music_transport(paused: bool, sink: &impl AudioSinkPlayback) {
+    if paused && !sink.is_paused() {
+        sink.pause();
+    } else if !paused && sink.is_paused() {
+        sink.play();
     }
 }
 
@@ -3674,6 +3674,21 @@ pub(crate) fn looping_volume(level: f32, master: f32) -> f32 {
     (level.max(0.0) * master).clamp(0.0, 1.0)
 }
 
+impl AudioDirector {
+    /// Whether the world went back in time since the last look: another match began, or a
+    /// replay was wound back.
+    fn hears_another_match(&self, world: &SimWorld) -> bool {
+        world.tick < self.last_sim_tick
+    }
+
+    /// Forget the match heard so far and keep only the player's own switches. Ids, the
+    /// result and the score start again with every match: what was remembered of the last
+    /// one kept the next one's tickers and its victory line silent.
+    fn start_match_over(&mut self) {
+        *self = Self { muted: self.muted, music_enabled: self.music_enabled, rng: self.rng, ..Self::default() };
+    }
+}
+
 fn note_world_without_playing(director: &mut AudioDirector, sim: &SimResource) {
     if director.last_sim_tick != sim.world.tick {
         note_under_fire_without_playing(director, sim);
@@ -3999,6 +4014,10 @@ pub fn update_game_audio(
     director.fire_cd = (director.fire_cd - dt).max(0.0);
     director.flyby_cd = (director.flyby_cd - dt).max(0.0);
     director.combat_intensity = (director.combat_intensity - dt / 10.0).max(0.0);
+    if director.hears_another_match(&sim.world) {
+        director.start_match_over();
+        leave_battlefield_sound(&mut commands, &mut director, &sim, &battlefield_q);
+    }
     let in_menu = lobby.as_deref().is_some_and(|l| l.open);
     if in_menu {
         leave_battlefield_sound(&mut commands, &mut director, &sim, &battlefield_q);
@@ -4006,25 +4025,18 @@ pub fn update_game_audio(
         expire_timed_sfx(&mut commands, &mut timed_q, dt);
     }
 
-    // Hotkeys: [M] mute all audio, [N] toggle background music. Both stems pause together.
-    let typing_or_menu =
-        chat.as_deref().is_some_and(|c| c.typing) || in_menu;
-    if !typing_or_menu && keys.just_pressed(KeyCode::KeyM) {
+    // Hotkeys: [Ctrl+M] mute all audio, in the menus too, or a match left muted could not be
+    // heard again from there; [N] toggle background music. Both stems pause together.
+    let typing = chat.as_deref().is_some_and(|c| c.typing);
+    if !typing && crate::mute_badge::mute_chord(&keys) {
         director.muted = !director.muted;
     }
-    if !typing_or_menu && keys.just_pressed(KeyCode::KeyN) {
+    if !typing && !in_menu && keys.just_pressed(KeyCode::KeyN) {
         director.music_enabled = !director.music_enabled;
     }
-    if !typing_or_menu && (keys.just_pressed(KeyCode::KeyM) || keys.just_pressed(KeyCode::KeyN)) {
-        let paused = director.muted || !director.music_enabled;
-        let mut sinks = Vec::new();
-        for sink in &ambient_q {
-            sinks.push(sink);
-        }
-        for sink in &combat_q {
-            sinks.push(sink);
-        }
-        set_music_transport(paused, &sinks);
+    let paused = director.muted || !director.music_enabled;
+    for sink in ambient_q.iter().chain(&combat_q) {
+        set_music_transport(paused, sink);
     }
 
     let music_gate = if director.muted || !director.music_enabled {
@@ -18448,6 +18460,114 @@ mod tests {
         left.sort();
         assert_eq!(left, [false, true], "the click and the music");
         assert_eq!(world.resource::<AudioDirector>().combat_intensity, 0.0, "and the music calms down");
+    }
+
+    /// The real system over a world without a sound card: the switch, and what a second
+    /// match in one sitting starts from.
+    fn sounding_world() -> World {
+        let mut world = World::new();
+        world.insert_resource(Time::<()>::default());
+        world.insert_resource(ButtonInput::<KeyCode>::default());
+        world.insert_resource(crate::gui::m31_lane_c_hud_tests::sim_resource(crate::attack_stance::tests::world()));
+        world.insert_resource(empty_bank());
+        world.insert_resource(AudioDirector::default());
+        world.insert_resource(GlobalVolume::default());
+        world.init_resource::<Events<GameSfx>>();
+        world
+    }
+
+    fn hear(world: &mut World, held: &[KeyCode]) {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut keys = ButtonInput::default();
+        for &key in held {
+            keys.press(key);
+        }
+        world.insert_resource(keys);
+        world.run_system_once(update_game_audio).unwrap();
+    }
+
+    #[test]
+    fn m_alone_leaves_the_sound_on_and_ctrl_m_switches_it_in_a_match_and_in_the_menu() {
+        use KeyCode::{ControlLeft, KeyM};
+        let mut world = sounding_world();
+        let muted = |world: &World| world.resource::<AudioDirector>().muted;
+        hear(&mut world, &[KeyM]);
+        assert!(!muted(&world), "a brushed M");
+        hear(&mut world, &[ControlLeft, KeyM]);
+        assert!(muted(&world));
+        let mut lobby = crate::lobby::LobbyState::new(Vec::new(), "maps/test.sgb", true);
+        lobby.open = true;
+        world.insert_resource(lobby);
+        hear(&mut world, &[KeyM]);
+        assert!(muted(&world));
+        hear(&mut world, &[ControlLeft, KeyM]);
+        assert!(!muted(&world), "a player who left a match muted hears the menu again");
+    }
+
+    #[test]
+    fn the_next_match_is_heard_from_its_first_ticker_to_its_result() {
+        let mut world = sounding_world();
+        world.resource_mut::<SimResource>().world.tick = 9_000;
+        {
+            let mut director = world.resource_mut::<AudioDirector>();
+            director.last_ticker_id = 640;
+            director.outcome_announced = true;
+            director.last_sim_tick = 9_000;
+            director.known_own_squads.insert(77_777);
+            director.music_enabled = false;
+        }
+        hear(&mut world, &[]);
+        let director = world.resource::<AudioDirector>();
+        assert!(director.outcome_announced && director.last_ticker_id == 640, "the same match goes on");
+        world.resource_mut::<SimResource>().world.tick = 1;
+        hear(&mut world, &[]);
+        let director = world.resource::<AudioDirector>();
+        assert_eq!(director.last_sim_tick, 1);
+        assert!(!director.outcome_announced, "its victory line can play");
+        assert!(director.last_ticker_id < 640, "its tickers count from the start again");
+        assert!(!director.known_own_squads.contains(&77_777));
+        assert!(!director.music_enabled && !director.muted, "the player's switches stay as they were");
+    }
+
+    #[test]
+    fn a_music_stem_is_paused_only_while_it_should_be() {
+        use std::cell::{Cell, RefCell};
+        #[derive(Default)]
+        struct Stem {
+            paused: Cell<bool>,
+            calls: RefCell<Vec<&'static str>>,
+        }
+        impl AudioSinkPlayback for Stem {
+            fn volume(&self) -> f32 {
+                1.0
+            }
+            fn set_volume(&self, _: f32) {}
+            fn speed(&self) -> f32 {
+                1.0
+            }
+            fn set_speed(&self, _: f32) {}
+            fn play(&self) {
+                self.paused.set(false);
+                self.calls.borrow_mut().push("play");
+            }
+            fn pause(&self) {
+                self.paused.set(true);
+                self.calls.borrow_mut().push("pause");
+            }
+            fn is_paused(&self) -> bool {
+                self.paused.get()
+            }
+            fn stop(&self) {}
+            fn empty(&self) -> bool {
+                false
+            }
+        }
+        let stem = Stem::default();
+        for paused in [false, true, true, false, false] {
+            set_music_transport(paused, &stem);
+            assert_eq!(stem.is_paused(), paused);
+        }
+        assert_eq!(*stem.calls.borrow(), ["pause", "play"], "only a change reaches the sink");
     }
 
     /// Positional battlefield sounds spawn spatial at their pan around the listener;

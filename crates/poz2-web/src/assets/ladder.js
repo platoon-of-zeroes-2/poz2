@@ -70,14 +70,19 @@
     }
     if (row.verified) add("verified", "\u2713 Verified", "Linked to a Steam account");
     if (row.country_code) add("country", row.country_code, "Country");
-    if (row.coh2_imported_rank) add("coh2-rank", "CoH2 rank " + row.coh2_imported_rank, "Rank on the Company of Heroes 2 ladder");
+    if (row.coh2_imported_rank) add("coh2-rank", "CoH2 R" + row.coh2_imported_rank, "Rank " + row.coh2_imported_rank + " on the Company of Heroes 2 ladder");
+    if (row.coh2_seed) {
+      add("seed", "CoH2 seed", "Elo and rank come from the CoH2 standings until the first automatch here");
+      add("seed", "0 POZ2", "No automatch finished in this queue here yet");
+    }
     return list;
   }
   function globalElo(row) {
     return row.global_elo == null ? "" : String(Math.round(row.global_elo));
   }
 
-  // Players no board can show yet: linked, but without a finished automatch here.
+  // Players no board can show yet: linked, but without a finished automatch here or any CoH2
+  // standings to start from.
   function showNewcomers(players) {
     var list = $("newcomer-list");
     clear(list);
@@ -97,7 +102,11 @@
       var body = $("board-rows");
       clear(body);
       data.rows.forEach(function (row) {
-        var tr = el("tr");
+        var tr = el("tr", "player-row" + (row.coh2_seed ? " seeded" : ""));
+        // The name is a button for the keyboard; the mouse may hit the row anywhere.
+        tr.addEventListener("click", function (ev) {
+          if (!ev.target.closest("button")) showPlayer(row.name);
+        });
         tr.appendChild(el("td", "num", row.position));
         var who = el("td", "who");
         who.appendChild(playerButton(row.name));
@@ -117,7 +126,7 @@
       status.hidden = data.rows.length > 0;
       status.textContent = view.search
         ? "No " + view.mode + " player by that name."
-        : "Nobody has finished a " + view.mode + " automatch here yet.";
+        : "Nobody has finished a " + view.mode + " automatch here yet, or linked CoH2 standings.";
       showNewcomers(data.newcomers || []);
     }, status);
   }
@@ -238,6 +247,7 @@
         if (globalElo(data.ratings[0])) about.appendChild(el("span", "elo", "Global Elo " + globalElo(data.ratings[0])));
       } else if (data.player) {
         badges(data.player).forEach(function (b) { about.appendChild(b); });
+        if (data.player.coh2_imported_elo) about.appendChild(el("span", "elo", "Starting Elo " + Math.round(data.player.coh2_imported_elo)));
       }
       data.ratings.forEach(function (row) {
         var card = el("div", "card");

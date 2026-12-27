@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::ice_surface::SurfaceHeight;
 use bevy::ecs::system::SystemParam;
 use bevy::gizmos::config::GizmoConfigStore;
 use bevy::input::InputSystem;
@@ -978,7 +979,7 @@ fn drive_camera(
         }
     }
     let map = sim.world.map();
-    let height = |x: f32, z: f32| sim.world.height_at(x, z);
+    let height = |x: f32, z: f32| sim.world.surface_at(x, z);
     let ground = Ground {
         half: Vec2::new(map.info.playable_width, map.info.playable_height) * 0.5,
         height: &height,

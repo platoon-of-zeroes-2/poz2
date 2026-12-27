@@ -476,6 +476,8 @@ impl RelicClient for Online {
 pub struct Pending {
     pub pubkey_hex: String,
     pub name: Option<String>,
+    /// Go by the Steam name rather than by `name`.
+    pub use_steam_name: bool,
     pub return_to: String,
 }
 
@@ -592,7 +594,7 @@ mod tests {
 
     #[test]
     fn states_work_once_expire_and_are_bounded() {
-        let pending = Pending { pubkey_hex: "k".into(), name: None, return_to: BACK.into() };
+        let pending = Pending { pubkey_hex: "k".into(), name: None, use_steam_name: false, return_to: BACK.into() };
         let all = PendingSignIns::default();
         let t0 = Instant::now();
         assert!(all.insert("a".into(), pending.clone(), t0));

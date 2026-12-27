@@ -16,7 +16,7 @@ use std::time::SystemTime;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::identity::{Identities, Identity, IdentityStore, name_key};
+use crate::identity::{Identities, Identity, IdentityStore, elo_of_rank, name_key};
 use crate::steam::{Coh2Board, Coh2Match};
 
 /// Most rows one request returns.
@@ -25,6 +25,12 @@ pub const MAX_ROWS: usize = 100;
 pub const MAX_MATCHES: usize = 50;
 /// Longest player name, in characters (as `poz2-server` cuts them).
 pub const MAX_NAME: usize = 32;
+
+/// Where `poz2-server` starts a player it knows nothing about, and the bounds it keeps an
+/// imported start within.
+const START_ELO: f64 = 1000.0;
+const SEED_ELO_MIN: f64 = 700.0;
+const SEED_ELO_MAX: f64 = 1850.0;
 
 /// An automatch queue. The files hold the variant's name, the site says `1v1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -49,7 +55,19 @@ impl Mode {
             _ => None,
         }
     }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::OneVOne => "1v1",
+            Self::TwoVTwo => "2v2",
+            Self::ThreeVThree => "3v3",
+            Self::FourVFour => "4v4",
+        }
+    }
 }
+
+/// The army of a [`Row::coh2_seed`] whose CoH2 record names none.
+pub const ANY_ARMY: &str = "Any";
 
 /// The armies' ladder codes and names.
 const ARMIES: [(&str, &str); 5] = [
@@ -77,7 +95,7 @@ fn rank_of(elo: f64) -> u8 {
     (1.0 + ((elo - 760.0) / 60.0).floor()).min(20.0) as u8
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 struct LadderFile {
     #[serde(default)]
     entries: BTreeMap<String, Entry>,
@@ -145,6 +163,10 @@ pub struct Row {
     pub global_elo: f64,
     /// Rank 1 to 20 on CoH2's own ladder, verified players only.
     pub coh2_imported_rank: Option<u8>,
+    /// No automatch in this queue here yet: `elo` and `rank` are what the player's CoH2
+    /// standings start them at, `army` the one they play best there ([`ANY_ARMY`] when CoH2
+    /// knows none in this queue).
+    pub coh2_seed: bool,
 }
 
 /// A player with a linked Steam account, whether or not they have a rating here.
@@ -155,6 +177,8 @@ pub struct LinkedPlayer {
     pub verified: bool,
     pub country_code: Option<String>,
     pub coh2_imported_rank: Option<u8>,
+    /// The Elo those standings start the player at here.
+    pub coh2_imported_elo: Option<f64>,
 }
 
 impl LinkedPlayer {
@@ -164,8 +188,29 @@ impl LinkedPlayer {
             verified: identity.verified(),
             country_code: identity.country(),
             coh2_imported_rank: identity.coh2_imported_rank,
+            coh2_imported_elo: identity.coh2_imported_elo,
         }
     }
+}
+
+/// Whether a linked player brought any CoH2 standings along.
+fn has_standings(identity: &Identity) -> bool {
+    identity.coh2_imported_rank.is_some() || identity.coh2_imported_elo.is_some() || !identity.coh2_boards.is_empty()
+}
+
+/// The Elo a player without a rating here starts with, as `poz2-server` works it out.
+fn seed_elo(identity: &Identity) -> f64 {
+    let elo = identity.coh2_imported_elo.or_else(|| identity.coh2_imported_rank.map(elo_of_rank));
+    elo.filter(|elo| elo.is_finite()).unwrap_or(START_ELO).clamp(SEED_ELO_MIN, SEED_ELO_MAX)
+}
+
+/// The army a player did best with in CoH2's `mode` queue; only `army`, if given.
+fn best_army(identity: &Identity, mode: Mode, army: Option<&str>) -> Option<(&'static str, &'static str)> {
+    let boards = identity.coh2_boards.iter().filter(|b| b.mode == mode.label()).filter_map(|b| {
+        let code = ARMIES.iter().find(|(_, name)| *name == b.army)?;
+        army.is_none_or(|a| a == code.0).then_some((b, *code))
+    });
+    boards.max_by_key(|(b, _)| (b.rank, b.best_rank, b.wins)).map(|(_, code)| code)
 }
 
 /// What a linked player brought along from CoH2.
@@ -174,6 +219,16 @@ pub struct Career {
     pub player: LinkedPlayer,
     pub boards: Vec<Coh2Board>,
     pub recent_matches: Vec<Coh2Match>,
+}
+
+impl Career {
+    fn of(identity: &Identity) -> Self {
+        Self {
+            player: LinkedPlayer::new(identity),
+            boards: identity.coh2_boards.clone(),
+            recent_matches: identity.coh2_recent_matches.clone(),
+        }
+    }
 }
 
 /// One finished match.
@@ -270,15 +325,18 @@ impl Ladder {
         })
     }
 
-    /// The board of `mode` (and one army), best first. With `search`, only the players whose
-    /// name contains it, each with their place on the whole board.
+    /// The board of `mode` (and one army), best first: whoever has played this queue here, then
+    /// the linked players their CoH2 standings give a starting Elo ([`Row::coh2_seed`]). With
+    /// `search`, only the players whose name contains it, each with their place on the whole
+    /// board.
     pub fn board(&self, mode: Mode, army: Option<&str>, search: &str, limit: usize) -> io::Result<Vec<Row>> {
-        let Some(file) = self.ratings.read()? else {
-            return Ok(Vec::new());
-        };
+        let file = self.ratings.read()?.unwrap_or_default();
         let needle = search.trim().to_lowercase();
         let known = self.known();
-        let rows = places(&file, &People::new(&file, &known), mode, army).into_iter();
+        let people = People::new(&file, &known);
+        let mut rows = places(&file, &people, mode, army);
+        rows.extend(seeds(&file, &people, &known, mode, army, rows.len()));
+        let rows = rows.into_iter();
         Ok(rows.filter(|row| row.name.to_lowercase().contains(&needle)).take(limit.min(MAX_ROWS)).collect())
     }
 
@@ -304,29 +362,32 @@ impl Ladder {
     pub fn career(&self, name: &str) -> Option<Career> {
         let key = name_key(name);
         let known = self.known();
-        let identity = known.players.values().find(|p| p.verified() && !key.is_empty() && name_key(&p.display_name) == key)?;
-        Some(Career {
-            player: LinkedPlayer::new(identity),
-            boards: identity.coh2_boards.clone(),
-            recent_matches: identity.coh2_recent_matches.clone(),
-        })
+        known.players.values().find(|p| !key.is_empty() && name_key(&p.display_name) == key && p.verified()).map(Career::of)
     }
 
-    /// The linked players no board shows yet, because they have not finished an automatch
-    /// here: highest CoH2 rank first. With `search`, only those whose name contains it.
+    /// The display name behind a player key, and the CoH2 record when it is linked. `None` for
+    /// a key nobody uses, or no longer.
+    pub fn by_key(&self, pubkey_hex: &str) -> Option<(String, Option<Career>)> {
+        let known = self.known();
+        let identity = known.players.get(pubkey_hex).filter(|p| !p.revoked)?;
+        Some((shown(&identity.display_name), identity.verified().then(|| Career::of(identity))))
+    }
+
+    /// The linked players no board shows yet, because they have neither finished an automatch
+    /// here nor any CoH2 standings, by name. With `search`, only those whose name contains it.
     pub fn newcomers(&self, search: &str, limit: usize) -> io::Result<Vec<LinkedPlayer>> {
         let file = self.ratings.read()?;
         let entries = file.iter().flat_map(|f| f.entries.values());
         let rated: HashSet<String> = entries.filter(|e| e.wins + e.losses > 0).map(|e| name_key(&e.name)).collect();
         let needle = search.trim().to_lowercase();
         let known = self.known();
-        let linked = known.players.values().filter(|p| p.verified());
+        let linked = known.players.values().filter(|p| p.verified() && !has_standings(p));
         let mut new: Vec<LinkedPlayer> = linked
             .filter(|p| !rated.contains(&name_key(&p.display_name)))
             .map(LinkedPlayer::new)
             .filter(|p| !p.name.is_empty() && p.name.to_lowercase().contains(&needle))
             .collect();
-        new.sort_by_cached_key(|p| (std::cmp::Reverse(p.coh2_imported_rank), p.name.to_lowercase()));
+        new.sort_by_cached_key(|p| p.name.to_lowercase());
         new.truncate(limit.min(MAX_ROWS));
         Ok(new)
     }
@@ -437,9 +498,56 @@ fn places(file: &LadderFile, people: &People, mode: Mode, army: Option<&str>) ->
             country_code: identity.and_then(|p| p.country()),
             global_elo: people.global.get(&key).copied().unwrap_or(e.elo),
             coh2_imported_rank: verified.and_then(|p| p.coh2_imported_rank),
+            coh2_seed: false,
         }
     });
     rows.collect()
+}
+
+/// The linked players with CoH2 standings who have not played `mode` here, highest starting Elo
+/// first, placed after the `rated` rows of the board. With `army`, those with a CoH2 record of
+/// it in this queue.
+fn seeds(file: &LadderFile, people: &People, known: &Identities, mode: Mode, army: Option<&str>, rated: usize) -> Vec<Row> {
+    let played: HashSet<String> =
+        file.entries.values().filter(|e| e.mode == mode && e.wins + e.losses > 0).map(|e| name_key(&e.name)).collect();
+    let mut rows: Vec<Row> = known
+        .players
+        .values()
+        .filter(|p| p.verified() && has_standings(p) && !played.contains(&name_key(&p.display_name)))
+        .filter_map(|p| {
+            let best = best_army(p, mode, army);
+            if army.is_some() && best.is_none() {
+                return None;
+            }
+            let (faction, army) = best.unwrap_or(("", ANY_ARMY));
+            // Whoever has played other queues here starts from that.
+            let global = people.global.get(&name_key(&p.display_name)).copied();
+            let elo = global.map_or_else(|| seed_elo(p), |elo| elo.clamp(SEED_ELO_MIN, SEED_ELO_MAX));
+            Some(Row {
+                position: 0,
+                name: shown(&p.display_name),
+                faction: faction.into(),
+                army,
+                mode,
+                elo: whole(elo),
+                rank: rank_of(elo),
+                wins: 0,
+                losses: 0,
+                streak: 0,
+                verified: true,
+                country_code: p.country(),
+                global_elo: global.unwrap_or(elo),
+                coh2_imported_rank: p.coh2_imported_rank,
+                coh2_seed: true,
+            })
+        })
+        .filter(|row| !row.name.is_empty())
+        .collect();
+    rows.sort_by_cached_key(|row| (std::cmp::Reverse((row.elo, row.coh2_imported_rank)), row.name.to_lowercase()));
+    for (i, row) in rows.iter_mut().enumerate() {
+        row.position = rated + i + 1;
+    }
+    rows
 }
 
 #[cfg(test)]
@@ -543,6 +651,57 @@ mod tests {
         for bad in ["/api/ladder?mode=5v5", "/api/ladder?mode=1v1&faction=martian", "/api/matches?mode=x"] {
             assert_eq!(get(&app, bad).await.0, StatusCode::BAD_REQUEST, "{bad}");
         }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn linked_players_follow_the_rated_ones_by_their_coh2_standings() {
+        let root = temp_root();
+        write_files(&root);
+        let board = |mode: &str, army: &str, rank: u8, wins: u32| {
+            serde_json::json!({
+                "mode": mode, "army": army, "rank": rank, "best_rank": rank, "leaderboard_rank": 5,
+                "wins": wins, "losses": 1, "streak": 1, "drops": 0, "disputes": 0,
+            })
+        };
+        let person = |n: u8, name: &str, rank: Option<u8>, boards: Vec<Value>, revoked: bool| {
+            let key = format!("{n:02x}").repeat(32);
+            let value = serde_json::json!({
+                "pubkey_hex": key, "player_id": "x", "display_name": name, "steam_id": format!("{n}"),
+                "coh2_imported_rank": rank, "coh2_imported_elo": rank.map(elo_of_rank), "coh2_boards": boards, "revoked": revoked,
+            });
+            (key, value)
+        };
+        let players: serde_json::Map<String, Value> = [
+            person(1, "Cy", Some(12), vec![board("1v1", "Soviet", 12, 9), board("1v1", "OKW", 9, 90), board("2v2", "USF", 3, 1)], false),
+            person(2, "Di", Some(19), vec![board("2v2", "British", 19, 40)], false),
+            person(3, "Ann", Some(20), vec![board("1v1", "Soviet", 20, 40)], false),
+            person(4, "Gone", Some(20), vec![board("1v1", "Soviet", 20, 40)], true),
+            person(5, "Plain", None, vec![], false),
+        ]
+        .into_iter()
+        .collect();
+        let file = serde_json::json!({ "schema": "poz2.identities.v1", "players": players });
+        std::fs::write(root.join("identities.json"), file.to_string()).unwrap();
+        let app = app(&root, AppConfig::default());
+        let rows = async |query: &str| -> Vec<(u64, String, String, bool)> {
+            let board = json(&app, &format!("/api/ladder?{query}")).await;
+            let row = |r: &Value| {
+                let text = |k: &str| r[k].as_str().unwrap().to_string();
+                (r["position"].as_u64().unwrap(), text("name"), text("army"), r["coh2_seed"].as_bool().unwrap())
+            };
+            board["rows"].as_array().unwrap().iter().map(row).collect()
+        };
+        let row = |at: u64, name: &str, army: &str, seed: bool| (at, name.to_string(), army.to_string(), seed);
+
+        let all = rows("mode=1v1").await;
+        assert_eq!(all.len(), 6, "{all:?}");
+        assert_eq!(all[1], row(2, "Ann", "Soviet", false), "rated here: no second row");
+        assert_eq!(all[4..], [row(5, "Di", ANY_ARMY, true), row(6, "Cy", "Soviet", true)], "highest starting Elo first");
+        assert_eq!(rows("mode=1v1&search=cy").await, [row(6, "Cy", "Soviet", true)]);
+        assert_eq!(rows("mode=1v1&faction=west_german").await, [row(1, "Cy", "OKW", true)], "only who has a CoH2 record of it");
+        let new = json(&app, "/api/ladder?mode=1v1").await["newcomers"].clone();
+        assert_eq!((new.as_array().unwrap().len(), &new[0]["name"]), (1, &Value::from("Plain")));
         let _ = std::fs::remove_dir_all(root);
     }
 

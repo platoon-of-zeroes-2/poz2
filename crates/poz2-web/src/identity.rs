@@ -139,6 +139,21 @@ pub fn name_key(name: &str) -> String {
     clean_name(name).unwrap_or_default().to_lowercase()
 }
 
+/// The name a game that was never told one plays under. It says nothing about a player, so
+/// nobody is linked under it.
+pub const DEFAULT_NAME: &str = "Commander";
+
+/// The name of a player who has no other.
+fn fallback_name(player_id: &str) -> String {
+    format!("Player {player_id}")
+}
+
+/// Whether a player chose `name`: the game's default and our own stand-in are no choice.
+pub fn chosen_name(name: &str, player_id: &str) -> bool {
+    let key = name_key(name);
+    !key.is_empty() && key != name_key(DEFAULT_NAME) && key != name_key(&fallback_name(player_id))
+}
+
 /// The Elo that shows as `rank` on the POZ2 ladder: rank 14 is 1540.
 pub fn elo_of_rank(rank: u8) -> f64 {
     760.0 + 60.0 * f64::from(rank.clamp(1, 20) - 1)
@@ -148,8 +163,10 @@ pub fn elo_of_rank(rank: u8) -> f64 {
 #[derive(Debug, Clone, Copy)]
 pub struct SignIn<'a> {
     pub pubkey_hex: &'a str,
-    /// The display name asked for.
+    /// The display name the game sent or the player typed. [`DEFAULT_NAME`] counts as none.
     pub name: Option<&'a str>,
+    /// The player wants to go by the Steam name; `name` is for when it cannot be had.
+    pub use_steam_name: bool,
     pub steam_id: &'a str,
     /// `None` when Relic did not answer or knows no such player.
     pub standings: Option<&'a Standings>,
@@ -196,17 +213,23 @@ impl Identities {
         let recovered = old.is_some();
         let base = old.as_ref().unwrap_or(&own);
 
-        // A recovery keeps the old name; otherwise the player may choose.
-        let held = clean_name(&base.display_name);
-        let asked = by.name.and_then(clean_name);
-        let (first, second) = if recovered { (held, asked) } else { (asked, held) };
+        // A recovery keeps the name the player chose, which their ratings go by; otherwise
+        // they may choose again. Whoever never chose one goes by their Steam name.
+        let held = clean_name(&base.display_name).filter(|n| chosen_name(n, &base.player_id) && chosen_name(n, &id));
+        let asked = by.name.and_then(clean_name).filter(|n| chosen_name(n, &id));
         let persona = by.standings.and_then(|s| clean_name(s.alias.as_deref()?));
-        let refused_name = first.clone().filter(|n| !self.name_is_free(n, by));
-        let display_name = [first, second, persona.clone()]
-            .into_iter()
-            .flatten()
-            .find(|n| self.name_is_free(n, by))
-            .unwrap_or_else(|| format!("Player {id}"));
+        let steam_name = persona.or_else(|| base.steam_name.clone());
+        let steam = steam_name.as_deref().and_then(clean_name);
+        let wishes = match (recovered, by.use_steam_name) {
+            (true, true) => [held, steam, asked],
+            (true, false) => [held, asked, steam],
+            (false, true) => [steam, asked, held],
+            (false, false) => [asked, held, steam],
+        };
+        let wishes: Vec<String> = wishes.into_iter().flatten().collect();
+        let refused_name = wishes.first().filter(|n| !self.name_is_free(n, by)).cloned();
+        let display_name =
+            wishes.into_iter().find(|n| self.name_is_free(n, by)).unwrap_or_else(|| fallback_name(&id));
 
         // The imported standing is a starting point, so the first import stays.
         let rank = base.coh2_imported_rank.or_else(|| by.standings?.rank);
@@ -218,7 +241,7 @@ impl Identities {
             player_id: id,
             display_name,
             steam_id: Some(by.steam_id.to_string()),
-            steam_name: persona.or_else(|| base.steam_name.clone()),
+            steam_name,
             coh2_imported_rank: rank,
             coh2_imported_elo: base.coh2_imported_elo.or_else(|| rank.map(elo_of_rank)),
             country_code: by.standings.and_then(|s| country(s.country.as_deref()?)).or_else(|| base.country_code.clone()),
@@ -338,7 +361,7 @@ mod tests {
     }
 
     fn sign_in<'a>(pubkey_hex: &'a str, name: Option<&'a str>, steam_id: &'a str, standings: Option<&'a Standings>) -> SignIn<'a> {
-        SignIn { pubkey_hex, name, steam_id, standings, recent_matches: &[], now_epoch_secs: 1_798_300_000 }
+        SignIn { pubkey_hex, name, use_steam_name: false, steam_id, standings, recent_matches: &[], now_epoch_secs: 1_798_300_000 }
     }
 
     fn standings(alias: &str, rank: u8) -> Standings {
@@ -430,6 +453,54 @@ mod tests {
         assert!(all.link(&sign_in(&c, None, ANN, None)).unwrap().recovered);
         let active: Vec<&str> = all.players.values().filter(|p| !p.revoked).map(|p| p.pubkey_hex.as_str()).collect();
         assert_eq!(active, [c.as_str()], "one key per account");
+    }
+
+    #[test]
+    fn whoever_never_chose_a_name_goes_by_the_steam_name() {
+        let persona = standings(" Ann\u{200b}  on Steam", 14);
+        for name in [None, Some(""), Some("Commander"), Some(" COMMANDER\u{200b} ")] {
+            let mut all = Identities::default();
+            let ann = all.link(&sign_in(&key(1), name, ANN, Some(&persona))).unwrap();
+            assert_eq!((ann.identity.display_name.as_str(), ann.refused_name), ("Ann on Steam", None), "{name:?}");
+        }
+        // Linked as "Commander" by an earlier version: the next sign-in puts it right, on the
+        // same key or a new one.
+        for new in [key(1), key(2)] {
+            let mut all: Identities = serde_json::from_value(serde_json::json!({ "players": { key(1): {
+                "pubkey_hex": key(1), "display_name": "Commander", "steam_id": ANN, "steam_name": "Ann on Steam",
+            }}}))
+            .unwrap();
+            assert_eq!(all.link(&sign_in(&new, Some("Commander"), ANN, Some(&persona))).unwrap().identity.display_name, "Ann on Steam");
+        }
+        // Relic is silent: a stand-in for now, and the Steam name as soon as it is known.
+        let mut all = Identities::default();
+        let bo = all.link(&sign_in(&key(3), Some("Commander"), BO, None)).unwrap().identity;
+        assert_eq!(bo.display_name, format!("Player {}", bo.player_id));
+        let bo = all.link(&sign_in(&key(3), None, BO, Some(&standings("Bo", 3)))).unwrap();
+        assert_eq!((bo.identity.display_name.as_str(), bo.refused_name), ("Bo", None));
+        // Without Relic the Steam name of last time will do.
+        all.players.get_mut(&key(3)).unwrap().display_name = "Commander".into();
+        assert_eq!(all.link(&sign_in(&key(3), None, BO, None)).unwrap().identity.display_name, "Bo");
+    }
+
+    #[test]
+    fn the_steam_name_is_taken_over_a_chosen_one_only_when_asked_for() {
+        let mut all = Identities::default();
+        let persona = standings("AnnOnSteam", 14);
+        let mut name_of = |key: &str, name, use_steam_name, standings| {
+            let by = SignIn { use_steam_name, ..sign_in(key, name, ANN, standings) };
+            all.link(&by).unwrap().identity.display_name
+        };
+        assert_eq!(name_of(&key(1), Some("Ann"), true, None), "Ann", "for want of the Steam name");
+        assert_eq!(name_of(&key(1), None, false, Some(&persona)), "Ann", "a refresh renames nobody");
+        assert_eq!(name_of(&key(1), Some("Ann"), true, Some(&persona)), "AnnOnSteam");
+        assert_eq!(name_of(&key(1), Some("Ann"), false, Some(&persona)), "Ann");
+        assert_eq!(name_of(&key(2), Some("Anna"), true, Some(&persona)), "Ann", "a recovery keeps the name");
+        // Somebody else has the Steam name.
+        let (bo_key, taken) = (key(3), standings("ann", 3));
+        let bo = SignIn { use_steam_name: true, ..sign_in(&bo_key, Some("Bo"), BO, Some(&taken)) };
+        let bo = all.link(&bo).unwrap();
+        assert_eq!((bo.identity.display_name.as_str(), bo.refused_name.as_deref()), ("Bo", Some("ann")));
     }
 
     #[test]

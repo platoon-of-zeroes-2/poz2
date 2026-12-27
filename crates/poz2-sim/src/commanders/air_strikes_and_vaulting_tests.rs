@@ -1233,8 +1233,14 @@ fn an_explicit_vault_order_goes_over_man_by_man() {
     // Milestone 85 (BUG-561): each man climbs the bags when he comes to them.
     let mut saw = None;
     let mut climbed = std::collections::BTreeMap::new();
+    let mut crossed = std::collections::BTreeMap::new();
     for t in 0..secs(15.0) {
         w.step();
+        for (i, (mx, mz)) in SimWorld::model_positions(&w.squads[&id]).into_iter().enumerate() {
+            if mz > 0.0 {
+                crossed.entry(i).or_insert(mx);
+            }
+        }
         saw = saw.or(w.squad_vault_state(id));
         let sq = &w.squads[&id];
         for i in 0..sq.models as usize {
@@ -1248,7 +1254,17 @@ fn an_explicit_vault_order_goes_over_man_by_man() {
     }
     let v = saw.expect("vaulted");
     assert!(v.from.1 < 0.0 && v.to.1 > 0.0, "{v:?}");
-    assert_eq!(climbed.len(), w.squads[&id].models as usize, "{climbed:?}");
+    // The outer men of the loose line come past the ends of the 6 m wall.
+    let half_len = w.sandbag_half_len(501);
+    assert_eq!(crossed.len(), w.squads[&id].models as usize, "{crossed:?}");
+    for (i, x) in &crossed {
+        assert_eq!(
+            climbed.contains_key(i),
+            x.abs() <= half_len,
+            "man {i} crossed at {x:.1}: {climbed:?}"
+        );
+    }
+    assert!(climbed.len() >= 4, "{climbed:?}");
     let when: std::collections::BTreeSet<_> = climbed.values().collect();
     assert!(when.len() >= 3, "not all at once: {climbed:?}");
     assert!(w.squads[&id].z > 0.0, "landed on the far side");

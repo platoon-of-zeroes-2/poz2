@@ -4528,6 +4528,9 @@ pub struct UnitRenderLibrary {
     pub cannon_muzzles: HashMap<UnitArtKind, CannonMuzzle>,
     /// The turret of each vehicle that has one, for its flight off a wreck.
     pub turrets: HashMap<UnitArtKind, TurretShape>,
+    /// Retail's burnt skin of a vehicle, by the healthy material it goes over
+    /// (`tank_wrecks.rs`).
+    pub(crate) wreck_skins: HashMap<AssetId<StandardMaterial>, Handle<Image>>,
     /// The part of a structure's mesh that goes over into the ground (`seated.rs`), by the
     /// mesh in `parts` or `looks` it was cut from.
     pub skirts: HashMap<AssetId<Mesh>, Handle<Mesh>>,
@@ -4565,6 +4568,7 @@ impl UnitRenderLibrary {
         let mut pintle_muzzles = HashMap::new();
         let mut cannon_muzzles = HashMap::new();
         let mut turrets = HashMap::new();
+        let mut wreck_skins = HashMap::new();
         let mut skirts = HashMap::new();
         let mut looks = HashMap::new();
         let mut soles = HashMap::new();
@@ -4596,6 +4600,9 @@ impl UnitRenderLibrary {
                 }
                 let std_mat = unit_standard_material(kind, mkey, set);
                 let mh = materials.add(std_mat);
+                if kind.is_armour() && let Some(skin) = gpu.wreck_skin(&model, m) {
+                    wreck_skins.insert(mh.id(), skin);
+                }
                 if has_tex && !is_winter_mat && summer_fallback.is_none() {
                     summer_fallback = Some(mh.clone());
                 }
@@ -4922,6 +4929,7 @@ impl UnitRenderLibrary {
             pintle_muzzles,
             cannon_muzzles,
             turrets,
+            wreck_skins,
             skirts,
             looks,
             soles,
@@ -5065,6 +5073,14 @@ impl UnitGpuTextures {
         let spec = m.specular_tex.as_deref().and_then(|t| self.resolve(t));
         let gloss = m.gloss_tex.as_deref().and_then(|t| self.resolve(t));
         (diffuse, normal, spec, gloss)
+    }
+
+    /// Retail's burnt skin for the material `m` of `model`.
+    fn wreck_skin(&self, model: &RgmModel, m: &poz2_art::RgmMaterial) -> Option<Handle<Image>> {
+        let healthy = self.material_paths(m).0?;
+        let skins: Vec<String> = model.materials.values().filter_map(|w| self.material_paths(w).0).collect();
+        let skin = crate::tank_wrecks::skin_of(&healthy, skins.iter().map(String::as_str))?;
+        self.color.get(skin).map(|(image, _)| image.clone())
     }
 
     fn material_set(&self, m: &poz2_art::RgmMaterial) -> UnitMaterialImages {
@@ -10590,9 +10606,11 @@ impl ExplosionFxLayer {
                 "data/art/fx/textures/rocket_fire.rgt",
                 "data/art/fx/textures/rocket_glow2.rgt",
             ],
+            // `fire_trails/rocket_trail_00` is a ribbon that repeats along its length, solid at
+            // both ends: on a puff of its own it is a block with cut edges. These are clouds.
             Self::RocketTrail => &[
-                "data/art/fx/textures/fire_trails/rocket_trail_00.rgt",
-                "data/art/fx/textures/smoke_trails/smoke_trail_00.rgt",
+                "data/art/fx/textures/smoke_clouds/smoke_thick_00.rgt",
+                "data/art/fx/textures/smoke_clouds/smoke_blast_hires.rgt",
             ],
             Self::Tracer => &[
                 "data/art/fx/textures/tracers/rifle_tracer_00.rgt",
@@ -10640,7 +10658,7 @@ impl ExplosionFxLayer {
                 let r = (u * u + v * v).sqrt();
                 let a = match self {
                     Self::Shockwave => (1.0 - ((r - 0.75) / 0.18).powi(2)).max(0.0),
-                    Self::Tracer | Self::RocketTrail | Self::ShellTrail => {
+                    Self::Tracer | Self::ShellTrail => {
                         (1.0 - u.abs()).max(0.0).powi(2) * (1.0 - v.abs().powi(4)).max(0.0)
                     }
                     _ => {
@@ -10669,6 +10687,22 @@ pub struct DecodedFxTexture {
     pub cell_aspect: f32,
 }
 
+/// Let the alpha of every cell run out before its edge, unevenly as a cloud's does, so no
+/// puff shows the square it is drawn on.
+fn feather_cells(rgba: &mut [u8], width: u32, height: u32, layout: FxSheetLayout) {
+    let (w, h) = (width as usize, height as usize);
+    let (cell_w, cell_h) = ((w / layout.cols.max(1) as usize).max(1), (h / layout.rows.max(1) as usize).max(1));
+    for (i, texel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = (i % w, i / w);
+        let u = ((x % cell_w) as f32 + 0.5) / cell_w as f32 * 2.0 - 1.0;
+        let v = ((y % cell_h) as f32 + 0.5) / cell_h as f32 * 2.0 - 1.0;
+        let turn = v.atan2(u) + (x / cell_w + 3 * (y / cell_h)) as f32;
+        let reach = 0.86 + 0.06 * (turn * 3.0).sin() + 0.05 * (turn * 5.0 + 1.3).sin();
+        let t = ((reach - (u * u + v * v).sqrt()) / 0.62).clamp(0.0, 1.0);
+        texel[3] = (f32::from(texel[3]) * t * t * (3.0 - 2.0 * t)).round() as u8;
+    }
+}
+
 /// Decode the first retail candidate of `layer` that `vfs` holds, sRGB with its alpha,
 /// mip-mapped and capped at 512² per cell on the GPU, with its sheet layout read off the
 /// pixels ([`detect_fx_sheet_layout`]); else the procedural stand-in (one cell).
@@ -10679,8 +10713,11 @@ pub fn decode_explosion_fx_texture(vfs: Option<&Vfs>, layer: ExplosionFxLayer) -
             if rgt.width == 0 || rgt.height == 0 || !crate::props::texture_is_gpu_safe(&rgt) {
                 return None;
             }
-            let rgba = rgt.decode_rgba8();
+            let mut rgba = rgt.decode_rgba8();
             let layout = detect_fx_sheet_layout(&rgba, rgt.width, rgt.height);
+            if layer == ExplosionFxLayer::RocketTrail {
+                feather_cells(&mut rgba, rgt.width, rgt.height, layout);
+            }
             let cell_aspect = layout.cell_aspect(rgt.width, rgt.height);
             let mut img = unit_image(
                 rgt.width,
@@ -12691,6 +12728,22 @@ mod m57_lane_c_units_tests {
 
     /// BUG-141 live: every dropped slot weapon lies on the ground as its retail pickup prop
     /// (LMG 42, Panzerschreck, BAR, Bazooka, PTRS, DP-28, Bren, PIAT, StG 44, flamethrower).
+    #[test]
+    fn a_feathered_puff_has_no_edge() {
+        let (w, h) = (64u32, 64u32);
+        let mut rgba = vec![255u8; (w * h * 4) as usize];
+        feather_cells(&mut rgba, w, h, FxSheetLayout::grid(2, 2));
+        let alpha = |x: usize, y: usize| rgba[(y * 64 + x) * 4 + 3];
+        for k in 0..64 {
+            for edge in [0, 31, 32, 63] {
+                assert!(alpha(edge, k) < 4 && alpha(k, edge) < 4, "cell edge at {edge}, {k}");
+            }
+        }
+        for (x, y) in [(16, 16), (48, 16), (16, 48), (48, 48)] {
+            assert!(alpha(x, y) > 240, "and is whole in its middle");
+        }
+    }
+
     #[test]
     fn bug141_live_dropped_weapons_load_their_retail_pickup_props() {
         use poz2_sim::SquadUpgrade as U;

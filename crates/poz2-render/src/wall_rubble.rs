@@ -5,6 +5,7 @@
 //! rolls off, and a low line of broken stone stays where it stood ([`WallRubble`]). The burst
 //! is for whoever sees the wall fall; the stones are there for whoever comes by later, after a
 //! replay seek too.
+use crate::ice_surface::SurfaceHeight;
 use super::*;
 use crate::debris_fx::{LUMPS, LumpGeometry, chance};
 use crate::props::PropMeshBounds;
@@ -57,7 +58,7 @@ pub(crate) fn wall_of(world: &SimWorld, bounds: Option<&PropMeshBounds>, id: u32
     if world.world_buildings.iter().any(|b| b.entity_id == id) {
         return None;
     }
-    let ground = |at: Vec2| world.height_at(at.x, at.y);
+    let ground = |at: Vec2| world.surface_at(at.x, at.y);
     let Some(b) = bounds.and_then(|b| b.by_entity.get(&id)) else {
         let along = Vec2::new(placed.basis_x[0], placed.basis_x[2]).normalize_or(Vec2::X);
         return Some(Wall { at: Vec2::new(placed.pos[0], placed.pos[2]), along, half_len: 1.5, half_depth: 0.2, height: 1.4, stone });
@@ -181,7 +182,7 @@ pub(crate) fn crumble_walls(
         if there.contains(&id) {
             continue;
         }
-        let ground = |p: Vec2| world.height_at(p.x, p.y) + crater_offset_at(craters.as_deref(), p.x, p.y);
+        let ground = |p: Vec2| world.dug_surface_at(p.x, p.y, crater_offset_at(craters.as_deref(), p.x, p.y));
         let origin = Vec3::new(wall.at.x, ground(wall.at), wall.at.y);
         commands.spawn((
             Mesh3d(meshes.add(rubble_mesh(&rubble_stones(&wall, id, ground), origin))),
@@ -205,7 +206,7 @@ fn spawn_crumble(commands: &mut Commands, shared: &SharedAssets, vfx: &mut Comba
     // Whatever hit it, a wall falls over its face, not along its length.
     let face = wall.along.perp() * if push.dot(wall.along.perp()) < 0.0 { -1.0 } else { 1.0 };
     let push = (push + face * 0.8).normalize_or(face);
-    let foot = |p: Vec2| world.height_at(p.x, p.y);
+    let foot = |p: Vec2| world.surface_at(p.x, p.y);
     let mat = shared.wall_stone_mat(wall.stone);
     let n = crumble_stones(wall);
     for i in 0..n {

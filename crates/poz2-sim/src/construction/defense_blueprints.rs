@@ -262,14 +262,13 @@ impl SimWorld {
             {
                 d.destroyed = true;
                 d.hp = 0.0;
-                crushed.push((d.id, d.x, d.z));
+                crushed.push(d.id);
             }
         }
-        for (id, x, z) in crushed {
+        for id in crushed {
             self.retail_placed.remove(&id);
             self.m46.unattended_secs.remove(&id);
             self.restore_defense_cover(id);
-            self.push_ticker(x, z, "CRUSHED!", TickerKind::Critical);
         }
     }
 }

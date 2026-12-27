@@ -12,6 +12,7 @@
 use std::collections::HashMap;
 use std::f32::consts::FRAC_PI_4;
 
+use crate::ice_surface::SurfaceHeight;
 use bevy::prelude::*;
 use bevy::render::primitives::Aabb;
 use bevy::transform::TransformSystem;
@@ -20,6 +21,7 @@ use poz2_sim::ShotEvent;
 use poz2_vfs::Vfs;
 
 use crate::anim::{self, SkeletonJoint};
+use crate::scouted::Known;
 use crate::structure_looks::{self, Dressed};
 use crate::units::{self, UnitArtKind, UnitRenderLibrary};
 use crate::{HmgMuzzle, SimPoseInterpolation, SimResource};
@@ -391,7 +393,7 @@ fn man_posts(
 ) {
     let Some(lib) = lib else { return };
     for (root, dressed, manned) in &structures {
-        let gun = dressed.machine_gun(&sim.world);
+        let gun = dressed.machine_gun(Known::of(&sim));
         match (gun, manned) {
             (None, Some(&Manned(gunner))) => {
                 commands.entity(gunner).despawn_recursive();
@@ -443,7 +445,7 @@ fn lay_guns(
     interp: Option<Res<SimPoseInterpolation>>,
     lib: Option<Res<UnitRenderLibrary>>,
     mut gunners: Query<(&mut Gunner, &mut Transform, &Parent), Without<SkeletonJoint>>,
-    structures: Query<&GlobalTransform>,
+    structures: Query<(&GlobalTransform, Option<&Dressed>)>,
     seen: Query<&ViewVisibility>,
     mut joints: Query<&mut Transform, With<SkeletonJoint>>,
     mut muzzles: ResMut<Muzzles>,
@@ -462,15 +464,17 @@ fn lay_guns(
         if let Some((_, ago)) = &mut gunner.target {
             *ago += secs;
         }
-        if news && let Some(shot) = world.last_shots.iter().find(|s| fired(gunner.fires_from, gunner.team, s)) {
+        let Ok((stands, dressed)) = structures.get(structure.get()) else { continue };
+        // What a gun does in the fog nobody sees.
+        let in_sight = dressed.is_none_or(|d| !d.stands_for.is_ghost(Known::of(&sim)));
+        if news && in_sight && let Some(shot) = world.last_shots.iter().find(|s| fired(gunner.fires_from, gunner.team, s)) {
             let (x, z) = shot.to;
-            gunner.target = Some((Vec3::new(x, world.height_at(x, z) + 1.0, z), 0.0));
+            gunner.target = Some((Vec3::new(x, world.surface_at(x, z) + 1.0, z), 0.0));
         }
         let target = gunner.target.filter(|(_, ago)| *ago < WATCHES_SECS);
 
         // Where the target is from the pintle.
-        let place = structures.get(structure.get()).map(|at| at.affine() * gunner.pintle.compute_affine());
-        let Ok(place) = place else { continue };
+        let place = stands.affine() * gunner.pintle.compute_affine();
         let want = target.map_or(Vec2::ZERO, |(at, _)| {
             let to = place.inverse().transform_point3(at);
             Vec2::new(to.x.atan2(-to.y), to.z.atan2(to.xy().length()).clamp(-REACH, REACH))

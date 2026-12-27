@@ -15,8 +15,10 @@
 //!   ([`keep_men_in_place`]).
 //! * **Retail sandbag walls (BUG-079).** Each wall is as long and as deep as the simbox
 //!   of the blueprint it stands for ([`retail_sandbag_half_extents`]): the German,
-//!   OKW and British fence piece 4.92 m by 1.44 m, the Soviet and US wall 9.6 m by 1.8 m,
-//!   and the heavy cover it lays runs the whole wall instead of a 2.8 m disc.
+//!   OKW and British fence piece 4.92 m by 1.44 m, the US wall 9.6 m by 1.8 m, and the
+//!   heavy cover it lays runs the whole wall instead of a 2.8 m disc.
+//! * **The Soviet wall fits one squad.** It is [`SOVIET_SANDBAG_LEN_M`] long, not the 9.6 m of
+//!   its retail simbox: six men side by side, a seventh in the second rank.
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
@@ -33,13 +35,21 @@ use crate::protocol::{FieldDefense, FieldDefenseKind};
 pub const FENCE_SANDBAG_HALF_LEN_M: f32 = 2.46;
 pub const FENCE_SANDBAG_HALF_DEPTH_M: f32 = 0.722_43;
 pub const FENCE_SANDBAG_HALF_HEIGHT_M: f32 = 1.002_84;
-/// Retail Soviet and US Forces sandbag wall simbox half extents (m):
+/// Retail Soviet and US Forces sandbag wall simbox half extents (m; the Soviet wall is built
+/// shorter, [`SOVIET_SANDBAG_LEN_M`]):
 /// `sand_bag_soviet__construction__mp` and `aef_sandbagwall_cover_specialization__construction__`
 /// `x 4.8, y 0.45, z 0.9` (offset `x -0.07, z -0.06`), placement `tp_structure`; mesh
 /// `sandbag_dirtwall_long_01.rgm`.
 pub const WALL_SANDBAG_HALF_LEN_M: f32 = 4.8;
 pub const WALL_SANDBAG_HALF_DEPTH_M: f32 = 0.9;
 pub const WALL_SANDBAG_HALF_HEIGHT_M: f32 = 0.45;
+/// Length (m) of one Soviet sandbag wall segment, whoever lays it (Conscripts or engineers):
+/// room for six men [`crate::COVER_LINE_SPACING_M`] apart. The cover line, the footprint and
+/// the drawn wall all take this length. A choice of this game: the retail simbox is
+/// [`WALL_SANDBAG_HALF_LEN_M`]. Its depth is the retail [`WALL_SANDBAG_HALF_DEPTH_M`].
+pub const SOVIET_SANDBAG_LEN_M: f32 = 6.0;
+/// Half of [`SOVIET_SANDBAG_LEN_M`].
+pub const SOVIET_SANDBAG_HALF_LEN_M: f32 = SOVIET_SANDBAG_LEN_M * 0.5;
 
 impl SimWorld {
     /// A move order onto the spot squad `id` already holds: an idle infantry squad settled
@@ -123,13 +133,14 @@ impl SimWorld {
             .is_some_and(|sq| sq.target_pos.is_none() && sq.waypoints.is_empty())
     }
 
-    /// Retail half extents `(length, depth)` of sandbag wall `d`: the simbox of the
-    /// blueprint it stands for (Conscript walls are the Soviet wall).
+    /// Half extents `(length, depth)` of sandbag wall `d`: the retail simbox of the blueprint
+    /// it stands for, and [`SOVIET_SANDBAG_HALF_LEN_M`] for the Soviet wall (Conscript walls
+    /// are that one).
     pub fn retail_sandbag_half_extents(&self, d: &FieldDefense) -> (f32, f32) {
-        if self.sandbag_is_conscript_wall(d.id) {
-            return (WALL_SANDBAG_HALF_LEN_M, WALL_SANDBAG_HALF_DEPTH_M);
-        }
         let ebp = self.defense_marker_ebp(d);
+        if self.sandbag_is_conscript_wall(d.id) || is_soviet_sandbag(&ebp) {
+            return (SOVIET_SANDBAG_HALF_LEN_M, WALL_SANDBAG_HALF_DEPTH_M);
+        }
         match self.stats.build_markers.get(&ebp) {
             Some(set) if set.half_x > 0.5 && set.half_z > 0.1 => {
                 let (len, depth) = if set.half_x >= set.half_z {
@@ -144,9 +155,16 @@ impl SimWorld {
     }
 }
 
+/// Whether blueprint `ebp` is the Soviet sandbag wall.
+pub fn is_soviet_sandbag(ebp: &str) -> bool {
+    ebp.starts_with("sand_bag_soviet")
+}
+
 /// Offline half extents `(length, depth)` of a sandbag blueprint (see the constants).
 pub fn sandbag_half_extents_for(ebp: &str) -> (f32, f32) {
-    if ebp.starts_with("sand_bag_soviet") || ebp.starts_with("aef_sandbagwall") {
+    if is_soviet_sandbag(ebp) {
+        (SOVIET_SANDBAG_HALF_LEN_M, WALL_SANDBAG_HALF_DEPTH_M)
+    } else if ebp.starts_with("aef_sandbagwall") {
         (WALL_SANDBAG_HALF_LEN_M, WALL_SANDBAG_HALF_DEPTH_M)
     } else {
         (FENCE_SANDBAG_HALF_LEN_M, FENCE_SANDBAG_HALF_DEPTH_M)

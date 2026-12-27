@@ -21,6 +21,7 @@
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
 use serde::{Deserialize, Serialize};
+use crate::vehicles::crew_veterancy::CrewVeterancy;
 use crate::{
     is_ambulance, kill_model_at, OrderKind, SIM_DT, SimWorld, Squad, SquadId, TickerKind,
     US_MEDIC_SQUAD, US_VEHICLE_CREW_SQUAD,
@@ -144,7 +145,10 @@ pub(crate) fn is_dedicated_vehicle_crew(sq: &Squad) -> bool {
 /// engine destroyed until repaired to full health (retail `vehicle_abandon` triggers
 /// `vehicle_destroy_engine`). A hull the killing hit emptied keeps
 /// [`ABANDONED_VEHICLE_HP_RATIO`] of its health.
+///
+/// Its veterancy, XP and kills go with the crew ([`crate::vehicles::crew_veterancy`]).
 pub(crate) fn abandon_in_place(sq: &mut Squad) {
+    CrewVeterancy::take_from(sq);
     if sq.model_hps.is_empty() {
         sq.model_hps
             .push((sq.hp_per_model * ABANDONED_VEHICLE_HP_RATIO).max(1.0));
@@ -236,12 +240,21 @@ impl SimWorld {
     /// hands over that many soldiers and keeps the rest. The hull changes hands to the
     /// crew's player (popcap moves with it) and takes orders and fires again; an engine
     /// destroyed by the abandonment stays destroyed until repaired to full health.
+    ///
+    /// A dedicated crew brings its veterancy, XP and kills; with any other squad the vehicle
+    /// starts at rank 0 ([`crate::vehicles::crew_veterancy`]).
     pub(crate) fn board_recrew(&mut self, crew_id: SquadId, vehicle_id: SquadId) {
         let Some(c) = self.squads.get(&crew_id) else {
             return;
         };
         let (new_owner, new_team, crew_pop, models) = (c.owner, c.team, c.popcap, c.models);
-        if is_dedicated_vehicle_crew(c) || models <= RECREW_TRANSFER_MODELS {
+        let dedicated = is_dedicated_vehicle_crew(c);
+        let earned = if dedicated {
+            CrewVeterancy::of(c)
+        } else {
+            CrewVeterancy::default()
+        };
+        if dedicated || models <= RECREW_TRANSFER_MODELS {
             // The crew climbs in: not a death (Milestone 35, [`SimWorld::last_recrewed_donor_ids`]).
             self.squads.remove(&crew_id);
             self.last_recrewed_donor_ids.push(crew_id);
@@ -278,6 +291,7 @@ impl SimWorld {
         };
         let (old_owner, v_pop) = (v.owner, v.popcap);
         v.abandoned_vehicle = false;
+        earned.give_to(v);
         v.ambulance_heal_active = is_ambulance(v);
         v.order = OrderKind::None;
         v.order_queue.clear();

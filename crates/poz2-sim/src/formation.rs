@@ -40,6 +40,9 @@ pub const FIELD_SANDBAG_HALF_DEPTH_M: f32 = crate::construction::sandbag_lines::
 pub const MAX_FORMATION_MODELS: usize = 8;
 /// Sampling step along a cover face; [`COVER_LINE_SPACING_M`] is a whole multiple of it.
 const LINE_SAMPLE_STEP_M: f32 = 0.3;
+/// Added to the pick order of a sample between the spots of a line that is just long enough
+/// for its men: such a sample is taken only when the spots are gone.
+const OFF_SPOT_ORDER: f32 = 20.0;
 /// Sampling step when walking a ray for blocked ground (m).
 const RAY_STEP_M: f32 = 0.25;
 /// Distance a clamped slot keeps from the first blocked sample (m).
@@ -161,6 +164,8 @@ struct HugLine {
     ox: f32,
     oz: f32,
     spans: Vec<(f32, f32, CoverLevel)>,
+    /// A sandbag wall.
+    bags: bool,
 }
 
 impl HugLine {
@@ -328,6 +333,7 @@ impl SimWorld {
             }
             elements.push(faces);
         }
+        let first_bags = elements.len();
         for def in defenses {
             if def.kind != FieldDefenseKind::Sandbags {
                 continue;
@@ -353,7 +359,7 @@ impl SimWorld {
 
         // 1. One face per element: the side the squad holds.
         let mut lines: Vec<HugLine> = Vec::new();
-        for faces in &elements {
+        for (e, faces) in elements.iter().enumerate() {
             // Signed distance of the side reference outside each face plane.
             let outside: Vec<f32> = faces
                 .iter()
@@ -389,6 +395,7 @@ impl SimWorld {
                 ox: face.ox,
                 oz: face.oz,
                 spans: vec![(-face.half_extent, face.half_extent, face.level)],
+                bags: e >= first_bags,
             });
         }
         // 2. Collinear pieces of one wall (stone wall sections, a bocage row, two sandbag
@@ -419,6 +426,15 @@ impl SimWorld {
                 a_c + COVER_LINE_SPACING_M * 0.5
             } else {
                 a_c
+            };
+            // Filled from the centre outward (0, one gap, two gaps ...) a line can seat one man
+            // less than it holds: five on a 6 m sandbag wall with room for six. Behind bags the
+            // window's own spots then come first.
+            let beside = |room: f32| (room / COVER_LINE_SPACING_M + 1e-3).floor() as usize;
+            let snug = line.bags && beside(hi - a_c) + beside(a_c - lo) + 1 < m;
+            let on_spot = |a: f32| {
+                let k = (a - (a_c - half_window)) / COVER_LINE_SPACING_M;
+                (k - k.round()).abs() < 0.05
             };
             let k_lo = ((lo - anchor) / LINE_SAMPLE_STEP_M).floor() as i32 - 1;
             let k_hi = ((hi - anchor) / LINE_SAMPLE_STEP_M).ceil() as i32 + 1;
@@ -454,7 +470,13 @@ impl SimWorld {
                     level,
                     over_yaw,
                     dist: dist_sq(px, pz, x, z).sqrt(),
-                    order: window_dist + (a - a_c).abs(),
+                    order: window_dist
+                        + (a - a_c).abs()
+                        + if snug && !on_spot(a) {
+                            OFF_SPOT_ORDER
+                        } else {
+                            0.0
+                        },
                 });
             }
         }

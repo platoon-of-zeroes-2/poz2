@@ -40,6 +40,9 @@ pub struct M26State {
 
 /// Squads that build and repair base buildings: every army's engineers (Combat Engineers,
 /// Pioneers, Rear Echelon, Sturmpioneers, Royal Engineers).
+///
+/// This is who works on a building site or a damaged building, for every army. Who has
+/// production buildings to place is [`SimWorld::squad_can_build_base_structures`].
 pub fn squad_can_build_building(sq: &Squad) -> bool {
     if sq.models == 0 || sq.role.is_vehicle() {
         return false;
@@ -53,6 +56,9 @@ pub fn squad_can_build_building(sq: &Squad) -> bool {
 /// Squads that can build (or help build) a `kind` field defense: engineers build all of
 /// them; line infantry (Conscripts, Grenadiers, Volksgrenadiers, Riflemen, Tommies,
 /// Panzerfusiliers) the sandbags, trenches and the faction-legal items their menu has.
+///
+/// This is who can lend a hand on a site, whatever the commander. What a squad's own menu
+/// lists is [`SimWorld::squad_buildable_defenses`].
 pub fn squad_can_build_defense(sq: &Squad, kind: FieldDefenseKind) -> bool {
     if sq.models == 0 || sq.role.is_vehicle() {
         return false;
@@ -80,9 +86,121 @@ pub fn squad_can_build_defense(sq: &Squad, kind: FieldDefenseKind) -> bool {
         })
 }
 
+/// Every field defense kind a squad's menu can list.
+const FIELD_DEFENSE_KINDS: [FieldDefenseKind; 14] = [
+    FieldDefenseKind::Sandbags,
+    FieldDefenseKind::BarbedWire,
+    FieldDefenseKind::LandMine,
+    FieldDefenseKind::TankTrap,
+    FieldDefenseKind::Bunker,
+    FieldDefenseKind::MortarPit,
+    FieldDefenseKind::Pak43,
+    FieldDefenseKind::SlitTrench,
+    FieldDefenseKind::Bofors,
+    FieldDefenseKind::SeventeenPounder,
+    FieldDefenseKind::TellerMine,
+    FieldDefenseKind::SMineField,
+    FieldDefenseKind::FuelCache,
+    FieldDefenseKind::MunitionsCache,
+];
+
+/// The base buildings an army's engineers can put up by hand, in tier order.
+const TIER_BUILDINGS: [BuildingKind; 4] = [
+    BuildingKind::Barracks,
+    BuildingKind::SupportDepot,
+    BuildingKind::MotorPool,
+    BuildingKind::TankDepot,
+];
+
 // ------------------------------------------------------------------ world
 
 impl SimWorld {
+    // ---------------------------------------------------------------- build menus
+
+    /// Whether `squad_id` may lay `kind` with what its owner's commander has unlocked so far:
+    /// the gate of [`SimCommand::BuildFieldDefense`] before research, price and place.
+    pub(crate) fn squad_lists_defense(&self, squad_id: SquadId, kind: FieldDefenseKind) -> bool {
+        let Some(sq) = self.squads.get(&squad_id) else {
+            return false;
+        };
+        let Some(player) = self.players.get(sq.owner as usize) else {
+            return false;
+        };
+        // A bunker or emplacement on the squad's own retail menu is that construction.
+        if let Some((_, unlocked)) = self.squad_emplacement_row(squad_id, kind) {
+            return unlocked;
+        }
+        // Retail `aef_sandbags` and `aef_mine_riflemen_mp` require the Riflemen Field
+        // Defenses commander passive: stock Riflemen build nothing at all.
+        if player.faction == Faction::UsForces
+            && sq.role == SquadRole::LineInfantry
+            && matches!(kind, FieldDefenseKind::Sandbags | FieldDefenseKind::LandMine)
+            && !self.riflemen_field_defenses(sq.owner)
+        {
+            return false;
+        }
+        // Milestone 53 (BUG-091): a bought commander upgrade opens exactly the retail rows
+        // of this builder's menu it unlocks (Soviet Advanced Fortifications: tank traps;
+        // Wehrmacht Defensive Fortifications: tank traps, slit trench), not a keyword
+        // match's bunker, tank traps and sandbags for every fortification-like upgrade.
+        // M69 (BUG-276): infantry menus count as the engineers' do.
+        FieldDefenseKind::can_build(player.faction, sq.role, player.commander, kind)
+            || self.m53_retail_row_unlocks(squad_id, kind)
+            || self.commander_field_defense(sq.owner, squad_id, kind)
+    }
+
+    /// The field defenses `squad_id`'s menu lists now. Those that still wait on research (the
+    /// British Bofors and 17-pounder) are in it, those that need a commander's ability only
+    /// once it is unlocked: US Forces Riflemen list none before Riflemen Field Defenses.
+    pub fn squad_buildable_defenses(&self, squad_id: SquadId) -> Vec<FieldDefenseKind> {
+        if !self.squads.get(&squad_id).is_some_and(|s| s.models > 0) {
+            return Vec::new();
+        }
+        FIELD_DEFENSE_KINDS
+            .into_iter()
+            .filter(|&kind| self.squad_lists_defense(squad_id, kind))
+            .collect()
+    }
+
+    /// Whether `squad_id` has any field defense or retail construction to build now. Show the
+    /// Field Defenses button only for a squad that has.
+    pub fn squad_can_build_defenses(&self, squad_id: SquadId) -> bool {
+        self.squads.get(&squad_id).is_some_and(|s| s.models > 0)
+            && (FIELD_DEFENSE_KINDS
+                .into_iter()
+                .any(|kind| self.squad_lists_defense(squad_id, kind))
+                || self
+                    .squad_retail_constructions(squad_id)
+                    .iter()
+                    .any(|v| v.unlocked && v.simulated))
+    }
+
+    /// The production buildings `squad_id` can put up by hand, in tier order, those still
+    /// locked behind a battle phase or an earlier tier included. Only Soviet Combat Engineers
+    /// and Wehrmacht Pioneers have any: the US Forces and the British order their command
+    /// posts at the headquarters, the Oberkommando West sets up supply trucks.
+    pub fn squad_buildable_base_structures(&self, squad_id: SquadId) -> Vec<BuildingKind> {
+        let Some(sq) = self.squads.get(&squad_id).filter(|s| squad_can_build_building(s)) else {
+            return Vec::new();
+        };
+        let Some(faction) = self.players.get(sq.owner as usize).map(|p| p.faction) else {
+            return Vec::new();
+        };
+        if !engineers_build_base_structures(faction) {
+            return Vec::new();
+        }
+        TIER_BUILDINGS
+            .into_iter()
+            .filter(|&kind| faction_builds(faction, kind))
+            .collect()
+    }
+
+    /// Whether `squad_id` has production buildings to put up. Show the Production Buildings
+    /// button only for a squad that has; Rear Echelon Troops never do.
+    pub fn squad_can_build_base_structures(&self, squad_id: SquadId) -> bool {
+        !self.squad_buildable_base_structures(squad_id).is_empty()
+    }
+
     // ---------------------------------------------------------------- commands
 
     /// Milestone 26 command gate: Attack Ground needs a weapon that can, super-heavy call-ins

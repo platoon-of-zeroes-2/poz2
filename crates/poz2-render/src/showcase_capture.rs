@@ -13,6 +13,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::ice_surface::SurfaceHeight;
 use bevy::prelude::*;
 use bevy::render::view::VisibilitySystems;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
@@ -507,7 +508,7 @@ fn direct(mut commands: Commands, showcase: Option<ResMut<Showcase>>, mut stage:
         return;
     }
     let Some(shot) = showcase.shots.get(showcase.at).cloned() else { return };
-    let ground = stage.sim.world.height_at(shot.focus.0, shot.focus.1);
+    let ground = stage.sim.world.surface_at(shot.focus.0, shot.focus.1);
     if let Ok((mut cam, mut transform, ..)) = stage.camera.get_single_mut() {
         cam.focus = Vec3::new(shot.focus.0, ground, shot.focus.1);
         (cam.distance, cam.yaw, cam.pitch) = (shot.distance, shot.yaw, shot.pitch);
@@ -689,7 +690,7 @@ fn describe(shot: &Shot, map: &str, stage: &Stage) -> String {
     if let Ok((_, _, camera, eye)) = stage.camera.get_single() {
         let size = camera.logical_viewport_size().unwrap_or_default();
         for squad in world.squads.values() {
-            let at = Vec3::new(squad.x, world.height_at(squad.x, squad.z) + 1.0, squad.z);
+            let at = Vec3::new(squad.x, world.surface_at(squad.x, squad.z) + 1.0, squad.z);
             let inside = camera.world_to_viewport(eye, at).is_ok_and(|p| {
                 p.x > 0.0 && p.y > 0.0 && p.x < size.x && p.y < size.y
             });

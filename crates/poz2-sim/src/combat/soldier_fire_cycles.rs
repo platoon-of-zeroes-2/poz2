@@ -57,6 +57,9 @@ pub struct M52State {
     /// Per-soldier weapon clocks by [`fire_key`].
     #[serde(default)]
     pub fire: BTreeMap<u64, ModelFireCycle>,
+    /// Hand-held AT launchers being aimed, by [`fire_key`] ([`crate::combat::handheld_at`]).
+    #[serde(default)]
+    pub launcher_aim: BTreeMap<u64, crate::combat::handheld_at::LauncherAim>,
     /// Lane D (BUG-081): the blast being resolved right now lays this weapon's retail
     /// `area_effect.suppression` bands through its cover table
     /// ([`crate::combat::suppression::blast_suppression_at`]). Set only around one blast.
@@ -252,11 +255,13 @@ impl SimWorld {
     /// Drop the clocks of squads that are gone.
     pub(crate) fn m52_prune(&mut self) {
         let squads = &self.squads;
-        self.m52.fire.retain(|k, _| {
+        let alive = |k: &u64| {
             squads
                 .get(&((k >> 8) as SquadId))
                 .is_some_and(|s| s.models > 0)
-        });
+        };
+        self.m52.fire.retain(|k, _| alive(k));
+        self.m52.launcher_aim.retain(|k, _| alive(k));
     }
 
     pub(crate) fn m52_hash_words(&self) -> Vec<u64> {
@@ -267,6 +272,11 @@ impl SimWorld {
             for (cd, m) in c.cooldowns.iter().zip(&c.mags) {
                 out.push(u64::from(cd.to_bits()) | u64::from(*m) << 32);
             }
+        }
+        for (k, a) in &self.m52.launcher_aim {
+            out.push(*k);
+            out.push(u64::from(a.aimed_secs.to_bits()));
+            out.push(a.last_aim_tick ^ a.engaged_until << 32);
         }
         out
     }

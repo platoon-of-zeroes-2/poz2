@@ -137,9 +137,10 @@ const HULL_HIT_UP_M: f32 = 1.25;
 /// How much larger than life the round is drawn (its art is already
 /// [`ordnance_models::ORDNANCE_DRAWN_SCALE`] times true size).
 const BODY_SCALE: f32 = 1.6;
-/// Metres between its puffs of smoke.
-const SMOKE_GAP_M: f32 = 1.1;
-const TRAIL_POINTS_PER_FRAME: usize = 5;
+/// Metres between its puffs of smoke: less than one is wide a moment after it is laid, so they
+/// run into each other and the trail has no links.
+const SMOKE_GAP_M: f32 = 0.5;
+const TRAIL_POINTS_PER_FRAME: usize = 10;
 
 /// Which part of a round's fireworks a drawn thing is.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
@@ -409,6 +410,8 @@ fn spawn_round(
         if round.rocket() {
             let tail = Vec3::Z * (len * 0.5 + 0.15);
             battle_fx::attach_rocket_flame(commands, fx, root, tail, Vec3::splat(BODY_SCALE), 1.1);
+            // The smoke it leaves is its own ([`lay_trail`]).
+            commands.entity(root).remove::<battle_fx::RocketTrailEmitter>();
         } else {
             let streak = if round == AtRound::HandGrenade { Vec2::new(0.08, 0.8) } else { Vec2::new(0.14, 1.7) };
             battle_fx::attach_round_glow(commands, fx, root, streak / BODY_SCALE);
@@ -549,6 +552,34 @@ pub(crate) fn fly_at_rounds(
     }
 }
 
+/// One wisp of the smoke a round leaves at `at`: where, how it moves and grows. No two are
+/// alike: thin ones that are gone at once and fat ones that hang, pushed a little off the
+/// line, drawn long or squat and turning either way.
+fn trail_wisp(round: AtRound, at: Vec3, dir: Vec3, mut r: impl FnMut() -> f32) -> (Vec3, PuffSpec) {
+    let (life, grown, opacity) = match round {
+        AtRound::Panzerfaust | AtRound::Panzerschreck | AtRound::Bazooka => (1.5, 1.35, 0.40),
+        AtRound::Piat | AtRound::RifleGrenade => (0.9, 0.70, 0.27),
+        AtRound::HandGrenade => (0.5, 0.36, 0.17),
+    };
+    let side = dir.cross(Vec3::Y).normalize_or(Vec3::X);
+    let up = side.cross(dir);
+    let turn = r() * std::f32::consts::TAU;
+    let off = side * turn.cos() + up * turn.sin();
+    // Squared: most are small, some are big.
+    let fat = 0.55 + 1.0 * r().powi(2);
+    let size = grown * fat;
+    let spec = PuffSpec::new(SmokeTone::CoolGray, life * (0.55 + 0.45 * fat) * (0.8 + 0.4 * r()), size * 0.34, size)
+        .vel(-dir * (0.4 + 0.9 * r()) + off * (0.15 + 0.45 * r()) + Vec3::Y * 0.15)
+        .drag(1.5)
+        .buoyancy(0.08 + 0.16 * r())
+        .opacity(opacity * (0.65 + 0.6 * r()))
+        .fade_in(0.10)
+        .turbulence(0.25 + 0.35 * r())
+        .spin((r() - 0.5) * 2.2)
+        .stretch(0.65 + 0.75 * r());
+    (at - dir * (0.35 + 0.3 * r()) + off * (grown * 0.13 * r()), spec)
+}
+
 /// A puff of the smoke a round leaves at `at`, and the sparks of its charge.
 fn lay_trail(
     commands: &mut Commands,
@@ -558,21 +589,10 @@ fn lay_trail(
     at: Vec3,
     dir: Vec3,
 ) {
-    let (life, grown, opacity) = match round {
-        AtRound::Panzerfaust | AtRound::Panzerschreck | AtRound::Bazooka => (1.3, 1.05, 0.62),
-        AtRound::Piat | AtRound::RifleGrenade => (0.8, 0.55, 0.42),
-        AtRound::HandGrenade => (0.5, 0.32, 0.28),
-    };
-    let spec = PuffSpec::new(SmokeTone::CoolGray, life, 0.18, grown)
-        .vel(-dir * 0.7 + Vec3::Y * 0.2)
-        .drag(1.6)
-        .buoyancy(0.16)
-        .opacity(opacity)
-        .fade_in(0.04)
-        .turbulence(0.3);
-    let puff = spawn_volumetric_puff(commands, shared, at - dir * 0.4, spec, vfx.next_f32());
+    let (from, spec) = trail_wisp(round, at, dir, || vfx.next_f32());
+    let puff = spawn_volumetric_puff(commands, shared, from, spec, vfx.next_f32());
     commands.entity(puff).insert(AtFx::Trail);
-    if round == AtRound::HandGrenade {
+    if round == AtRound::HandGrenade || vfx.next_f32() < 0.55 {
         return;
     }
     let off = Vec3::new(vfx.next_f32() - 0.5, vfx.next_f32() - 0.5, vfx.next_f32() - 0.5) * 3.0;
@@ -923,6 +943,27 @@ mod tests {
         assert_flown(&shots, round);
         // One order, one round.
         assert!((0..64).all(|_| film.frame(true).rounds.is_empty()));
+    }
+
+    #[test]
+    fn a_rocket_leaves_wisps_that_run_together_and_are_never_alike() {
+        let mut vfx = CombatVfxState::default();
+        let dir = Vec3::X;
+        let wisps: Vec<(Vec3, PuffSpec)> =
+            (0..200).map(|k| trail_wisp(AtRound::Bazooka, Vec3::X * (k as f32 * SMOKE_GAP_M), dir, || vfx.next_f32())).collect();
+        let span = |of: &dyn Fn(&(Vec3, PuffSpec)) -> f32| {
+            wisps.iter().map(of).fold((f32::MAX, f32::MIN), |(l, h), v| (l.min(v), h.max(v)))
+        };
+        let (small, big) = span(&|w| w.1.end_size);
+        assert!(big > small * 2.0, "sizes from {small} to {big}");
+        assert!(small > SMOKE_GAP_M, "the smallest of them reaches the next one");
+        let (low, high) = span(&|w| w.0.y);
+        assert!(high - low > 0.15 && high < 0.3 && low > -0.3, "off the line, but near it: {low} to {high}");
+        let (left, right) = span(&|w| w.1.spin);
+        assert!(left < -0.3 && right > 0.3, "they turn both ways");
+        let (squat, long) = span(&|w| w.1.stretch);
+        assert!(squat < 0.8 && long > 1.2);
+        assert!(wisps.iter().all(|w| w.1.end_size > w.1.start_size * 2.0 && w.1.opacity < 0.55), "thin, and spreading");
     }
 
     #[test]

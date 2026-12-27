@@ -19,6 +19,9 @@ pub(crate) mod ai_attack_move;
 pub mod ai_base_barrage;
 pub mod ai_capture_discipline;
 pub mod ai_construction;
+pub mod ai_crew_repair;
+#[cfg(test)]
+mod ai_crew_repair_tests;
 mod ai_danger_avoidance;
 pub(crate) mod ai_elite_micro;
 #[cfg(test)]
@@ -164,6 +167,9 @@ pub use vehicles::vehicle_criticals::{
     OPTICS_DAMAGED_SIGHT_M, RECREW_TRANSFER_MODELS, VEHICLE_ABANDON_CHANCE, VehicleCritical,
 };
 pub use combat::team_weapon_crews::{CrewShotEvent, RecrewTransfer};
+pub use visibility::building_memory::{
+    BuildingMemory, BuildingVisibility, Structure, StructureId, StructureKind, VisibleBuilding,
+};
 pub use visibility::static_vision::{
     BUILDING_VISION_M, CACHE_VISION_M, EMPLACEMENT_VISION_M, HQ_VISION_M, MG_NEST_VISION_M,
     MORTAR_EMPLACEMENT_VISION_M, POINT_VISION_M,
@@ -3160,6 +3166,10 @@ pub struct SimWorld {
     /// The wave defense under way ([`MatchRules::coop_survival`]).
     #[serde(default)]
     pub coop: coop_waves::CoopState,
+    /// The enemy buildings each team has scouted, as it last saw them
+    /// ([`SimWorld::visible_buildings_for_team`]).
+    #[serde(default)]
+    pub(crate) scouted_buildings: visibility::building_memory::ScoutedBuildings,
     /// Milestone 53 (BUG-087): the rounds each squad-weapon shot of [`Self::last_shots`]
     /// stands for this tick, and whether it is a follow-up of a burst already running.
     /// Cleared each tick.
@@ -3465,6 +3475,7 @@ impl SimWorld {
             coop: coop_waves::CoopState::default(),
             m71: ai_observed_team::M71State::default(),
             last_burst_rounds: Vec::new(),
+            scouted_buildings: Default::default(),
             scenario_script: None,
             fortified_defenses: BTreeSet::new(),
             attendants: Vec::new(),
@@ -8916,25 +8927,27 @@ impl SimWorld {
 
     /// The crew of a US Forces vehicle bails out as its retail `driver_squad_blueprint`
     /// ([`us_dismount_squad`]): WC54 ambulance -> 3 medics, everything else -> 4 vehicle crew
-    /// with M3 Grease Guns. The vehicle is left abandoned. Returns the new crew squad.
+    /// with M3 Grease Guns. The vehicle is left abandoned, at rank 0: its veterancy, XP and
+    /// kills go with the crew ([`vehicles::crew_veterancy`]). Returns the new crew squad.
     fn dismount_vehicle_crew(&mut self, player_id: PlayerId, squad_id: SquadId) -> Option<SquadId> {
         if !self.can_dismount_crew(player_id, squad_id) {
             return None;
         }
-        let (vx, vz, vyaw, stem, vet_level, vet_xp) = self.squads.get(&squad_id).map(|v| {
-            (
-                v.x,
-                v.z,
-                v.facing_yaw,
-                us_dismount_squad(v),
-                v.vet_level,
-                v.vet_xp,
-            )
-        })?;
+        let (vx, vz, vyaw, stem) = self
+            .squads
+            .get(&squad_id)
+            .map(|v| (v.x, v.z, v.facing_yaw, us_dismount_squad(v)))?;
         let bp = self.stats.dismount_blueprint(stem?)?;
         let crew_id = self.spawn_blueprint(player_id, bp)?;
         let (bx, bz) = (vx - vyaw.sin() * 4.0, vz - vyaw.cos() * 4.0);
+        // The crew keeps what it has earned; the empty vehicle starts over.
+        let earned = self
+            .squads
+            .get_mut(&squad_id)
+            .map(vehicles::crew_veterancy::CrewVeterancy::take_from)
+            .unwrap_or_default();
         if let Some(c) = self.squads.get_mut(&crew_id) {
+            earned.give_to(c);
             c.x = bx;
             c.z = bz;
             c.facing_yaw = vyaw;
@@ -8954,9 +8967,6 @@ impl SimWorld {
             v.focus_building = None;
             v.cur_speed = 0.0;
             v.capturing_point = None;
-            // The vehicle keeps its own veterancy for whoever re-crews it.
-            v.vet_level = vet_level;
-            v.vet_xp = vet_xp;
         }
         self.push_ticker(vx, vz, "CREW DISMOUNTED", TickerKind::Critical);
         Some(crew_id)
@@ -10627,6 +10637,8 @@ impl SimWorld {
         self.step_m57();
         // Nobody on foot ended the tick on the far side of a fence or wall (Milestone 60).
         self.step_m60();
+        // What each team now knows of the other side's buildings.
+        self.step_scouted_buildings();
 
         // Retail CoH2 victorypoint_ticker.scar: every 4.0 seconds (32 ticks at 8 Hz),
         // the trailing team loses (leader_vp - own_vp) tickets (4s / 2s / 1.33s per ticket).
@@ -10930,6 +10942,9 @@ impl SimWorld {
             mix_u64(&mut h, word);
         }
         for word in self.scenario_script.iter().flat_map(|script| script.hash_words()) {
+            mix_u64(&mut h, word);
+        }
+        for word in self.scouted_buildings_hash_words() {
             mix_u64(&mut h, word);
         }
         h
@@ -11978,7 +11993,7 @@ impl SimWorld {
             );
         }
         for (tank_id, v_mp, v_max, killed) in crush_credits {
-            if let Some(t) = self.squads.get_mut(&tank_id) {
+            if let Some(t) = self.squads.get_mut(&tank_id).filter(|t| !t.abandoned_vehicle) {
                 t.infantry_kills = t.infantry_kills.saturating_add(killed);
             }
             self.m49_note_crush(tank_id);
@@ -12311,6 +12326,10 @@ impl SimWorld {
 
     fn award_squad_vet_xp(&mut self, squad_id: SquadId, xp: f32) {
         if xp <= 0.0 {
+            return;
+        }
+        // Nobody is in an abandoned vehicle to learn anything.
+        if self.squads.get(&squad_id).is_some_and(|sq| sq.abandoned_vehicle) {
             return;
         }
         let owner = self.squads.get(&squad_id).map(|sq| sq.owner);
@@ -14046,7 +14065,7 @@ impl SimWorld {
         for (aid, vid, value, hostile, killed, _, _, _) in fire_vet {
             if killed > 0
                 && hostile
-                && let Some(att) = self.squads.get_mut(&aid)
+                && let Some(att) = self.squads.get_mut(&aid).filter(|a| !a.abandoned_vehicle)
             {
                 att.infantry_kills = att.infantry_kills.saturating_add(killed);
             }
@@ -14376,7 +14395,7 @@ impl SimWorld {
         }
         for (aid, _, _, _, _, is_veh, killed, _) in aoe_vet {
             if killed > 0
-                && let Some(att) = self.squads.get_mut(&aid)
+                && let Some(att) = self.squads.get_mut(&aid).filter(|a| !a.abandoned_vehicle)
             {
                 if is_veh {
                     att.vehicle_kills = att.vehicle_kills.saturating_add(killed);
@@ -15232,6 +15251,12 @@ impl SimWorld {
                             let Some(target) = self.building_target(fbid) else {
                                 continue;
                             };
+                            if !self.launcher_takes_aim(attacker_id, slot, &attacker.weapon) {
+                                continue;
+                            }
+                            if let Some(loaded) = self.launchers_loaded(attacker_id, slot) {
+                                attacker.models = attacker.models.min(loaded.max(1));
+                            }
                             let volley =
                                 self.structure_volley(&attacker, slot.is_some(), &target, rim);
                             let dmg = volley.damage;
@@ -15532,6 +15557,12 @@ impl SimWorld {
                 let dist = (dist_sq(attacker.x, attacker.z, target.x, target.z).sqrt()
                     - target.radius)
                     .max(0.0);
+                if !self.launcher_takes_aim(attacker_id, slot, &attacker.weapon) {
+                    continue;
+                }
+                if let Some(loaded) = self.launchers_loaded(attacker_id, slot) {
+                    attacker.models = attacker.models.min(loaded.max(1));
+                }
                 let volley = self.structure_volley(&attacker, slot.is_some(), &target, dist);
                 self.structure_shot_fired(attacker_id, slot, dist);
                 match pick {
@@ -15672,6 +15703,10 @@ impl SimWorld {
             if is_moving && attacker.weapon.disable_moving_firing {
                 continue;
             }
+            // A Bazooka, Panzerschreck or PIAT is raised and aimed before its first rocket.
+            if !self.launcher_takes_aim(attacker_id, slot, &attacker.weapon) {
+                continue;
+            }
 
             // Advance attacker's weapon cycle (real CoH2 cooldown + magazine reload + vet multipliers!)
             let at_reload = if attacker.role == SquadRole::AtGun
@@ -15808,6 +15843,8 @@ impl SimWorld {
                         * supp_cd_mult;
                 }
             }
+            let next_aim_secs = self.launcher_cycle_left(attacker_id, slot);
+            self.launcher_fired(attacker_id, slot, &attacker.weapon, next_aim_secs);
             // BUG-676: a tank gun's or AT gun's shell bursts on the wall of the first intact
             // house in its way instead of flying through it.
             if slot.is_none()
@@ -16686,7 +16723,7 @@ impl SimWorld {
             self.award_damage_xp(aid, vid, value, hostile);
         }
         for (aid, is_veh, count, ..) in kill_credits {
-            if let Some(att) = self.squads.get_mut(&aid) {
+            if let Some(att) = self.squads.get_mut(&aid).filter(|a| !a.abandoned_vehicle) {
                 if is_veh {
                     att.vehicle_kills = att.vehicle_kills.saturating_add(count);
                 } else {
@@ -17835,33 +17872,12 @@ impl SimWorld {
             }
             return;
         }
+        if !self.squad_lists_defense(squad_id, kind) {
+            return;
+        }
         let Some(player) = self.players.get(player_id as usize) else {
             return;
         };
-        // Milestone 53 (BUG-091): a bought commander upgrade opens exactly the retail rows
-        // of this builder's menu it unlocks (Soviet Advanced Fortifications: tank traps;
-        // Wehrmacht Defensive Fortifications: tank traps, slit trench), not a keyword
-        // match's bunker, tank traps and sandbags for every fortification-like upgrade.
-        // M69 (BUG-276): infantry menus count as the engineers' do.
-        let doctrine_fortifications = self.m53_retail_row_unlocks(squad_id, kind);
-        if !FieldDefenseKind::can_build(player.faction, role, player.commander, kind)
-            && !doctrine_fortifications
-            && !self.commander_field_defense(player_id, squad_id, kind)
-        {
-            return;
-        }
-        // Retail `aef_sandbags` and `aef_mine_riflemen_mp` require the Riflemen Field
-        // Defenses commander passive.
-        if player.faction == Faction::UsForces
-            && role == SquadRole::LineInfantry
-            && matches!(
-                kind,
-                FieldDefenseKind::Sandbags | FieldDefenseKind::LandMine
-            )
-            && !self.riflemen_field_defenses(player_id)
-        {
-            return;
-        }
         let tech_ok = match kind.required_tech() {
             Some(TechUpgrade::BritishPlatoonPost) => player.unlocked_platoon_post,
             Some(TechUpgrade::BritishCompanyPost) => player.unlocked_company_post,
@@ -19092,7 +19108,7 @@ impl SimWorld {
             }
             if kind == FieldDefenseKind::Sandbags {
                 // Milestone 52 (BUG-079): heavy cover runs the whole retail wall (4.92 m
-                // fence, 9.6 m Soviet and US wall), not a 2.8 m disc at its centre.
+                // fence, 9.6 m US wall, 6 m Soviet wall), not a 2.8 m disc at its centre.
                 let yaw = self
                     .field_defenses
                     .iter()

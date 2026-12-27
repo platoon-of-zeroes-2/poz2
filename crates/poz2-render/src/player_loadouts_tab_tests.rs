@@ -9,7 +9,7 @@ use crate::observer_hud::tests::{four_v_four, press};
 #[test]
 fn a_card_shows_the_equipped_loadout_and_the_pick() {
     let mut sim = four_v_four();
-    let cards = loadout_cards(&sim, None);
+    let cards = loadout_cards(&sim, None, ViewerMode::Spectator);
     assert_eq!(cards.each_ref().map(Vec::len), [4, 4]);
     // Seat 1, the enemy's first player, brings the Wehrmacht's three.
     let enemy = &cards[1][0];
@@ -21,9 +21,34 @@ fn a_card_shows_the_equipped_loadout_and_the_pick() {
     assert_eq!(enemy.bulletins, [None; 3]);
 
     sim.world.apply_commands(1, &[SimCommand::SelectRetailCommander { server_id: ids[2] }]);
-    let enemy = loadout_cards(&sim, None)[1][0].clone();
+    let enemy = loadout_cards(&sim, None, ViewerMode::Spectator)[1][0].clone();
     assert_eq!([0, 1, 2].map(|slot| enemy.is_active(slot)), [false, false, true]);
     assert_eq!(enemy.commander_line(), format!("Commander: {}", names[2]));
+}
+
+/// In a live match an enemy's card has the three they brought and not a word about which one
+/// they picked, or whether they did; an ally's says so.
+#[test]
+fn an_enemys_pick_of_commander_stays_secret_in_a_live_match() {
+    let mut sim = four_v_four();
+    let before = loadout_cards(&sim, None, ViewerMode::Player)[1].clone();
+    for pid in 0..8u8 {
+        let pick = sim.world.players[usize::from(pid)].faction.default_retail_commanders()[1];
+        sim.world.apply_commands(pid, &[SimCommand::SelectRetailCommander { server_id: pick }]);
+    }
+    let cards = loadout_cards(&sim, None, ViewerMode::Player);
+    assert_eq!(cards[1], before, "nothing about an enemy changed");
+    for enemy in &cards[1] {
+        assert_eq!((enemy.active, enemy.commander_line().as_str()), (None, ""));
+        assert!(enemy.commanders.iter().all(Option::is_some), "what they brought is no secret");
+        assert!((0..3).all(|slot| !enemy.is_active(slot)));
+    }
+    for ally in &cards[0] {
+        assert!(ally.is_active(1) && ally.commander_line().starts_with("Commander: "));
+    }
+    for mode in [ViewerMode::Replay, ViewerMode::Spectator] {
+        assert!(loadout_cards(&sim, None, mode).iter().flatten().all(|card| card.is_active(1)));
+    }
 }
 
 #[test]
@@ -32,7 +57,7 @@ fn bulletins_carry_their_name_and_effect() {
     let picks: Vec<_> =
         poz2_sim::protocol::RETAIL_BULLETINS.iter().filter(|b| b.factions.contains(&Faction::Soviet)).take(2).collect();
     sim.world.players[0].retail_bulletins = [Some(picks[0].server_id), None, Some(picks[1].server_id)];
-    let card = loadout_cards(&sim, None)[0][0].clone();
+    let card = loadout_cards(&sim, None, ViewerMode::Player)[0][0].clone();
     let shown = card.bulletins.map(|b| b.map(|b| (b.name, b.effect)));
     assert_eq!(shown, [Some((picks[0].name, picks[0].effect)), None, Some((picks[1].name, picks[1].effect))]);
     let cards = [vec![card], Vec::new()];
@@ -106,6 +131,7 @@ fn a_live_match_leaks_no_bank_army_or_production() {
     let enemy = &mut sim.world.players[1];
     (enemy.resources.manpower, enemy.resources.munitions, enemy.resources.fuel) = (7_771.0, 7_772.0, 7_773.0);
     (enemy.popcap_used, enemy.command_points) = (77, 9);
+    enemy.active_retail_commander = Some(enemy.faction.default_retail_commanders()[0]);
     enemy.faction_tech_research.insert(poz2_sim::FactionTech::BattlePhase1, 9.0);
     sim.world.squads.retain(|_, s| s.owner != 1);
     app.update();
@@ -137,7 +163,8 @@ fn the_tab_fits_and_highlights_the_pick_at_every_size() {
         assert!(window.min.x >= 0.0 && window.min.y >= 0.0, "{what}: {window:?}");
         assert!(window.max.x <= w / k && window.max.y <= h / k, "{what}: {window:?}");
         let mut cells = app.world_mut().query::<(&CommanderCell, &BackgroundColor)>();
-        assert_eq!(cells.iter(app.world()).filter(|(_, fill)| fill.0 == ACTIVE_BG).count(), 8, "{what}: one pick a player");
+        let lit = cells.iter(app.world()).filter(|(_, fill)| fill.0 == ACTIVE_BG).count();
+        assert_eq!(lit, 4, "{what}: one pick a player of the own team");
     }
 }
 

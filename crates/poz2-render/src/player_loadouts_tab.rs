@@ -1,13 +1,15 @@
 //! The Players tab: who is in the match and what they brought.
 //!
-//! For every player of both teams it shows the army, the three commanders and three intel
-//! bulletins they equipped, and the commander they went on to pick. Retail prints the
-//! loadouts on the loading screen, so they are fair to show in any match. In an online match a
+//! For every player of both teams it shows the army, and the three commanders and three intel
+//! bulletins they equipped. Retail prints the loadouts on the loading screen, so they are fair
+//! to show in any match. Which commander a player went on to pick shows for the viewer's own
+//! side, and for everybody in a replay or to a spectator. In an online match a
 //! rank badge stands beside each name, a click on the name opens the player's card, and a bar
 //! compares both teams.
 //!
-//! **What it must not show.** An enemy's bank, army and production are secret in a live
-//! match. [`LoadoutCard`] has no field for any of them, so this tab cannot leak them; the
+//! **What it must not show.** An enemy's bank, army, production and pick of commander are
+//! secret in a live match. [`LoadoutCard`] has no field for the first three and is told of the
+//! last only where the viewer may know it, so this tab cannot leak them; the
 //! caster overlay ([`crate::observer_hud`]) is where a replay or spectator sees those.
 
 use bevy::prelude::*;
@@ -90,14 +92,18 @@ pub struct LoadoutCard {
     pub faction: &'static str,
     /// The three they brought, in loadout order.
     pub commanders: [Option<CommanderBadge>; LOADOUT],
-    /// The one they picked.
+    /// The one they picked. `None` as well when the viewer may not know.
     pub active: Option<CommanderBadge>,
+    /// An enemy's pick is their secret until their abilities give it away.
+    pub secret_pick: bool,
     pub bulletins: [Option<BulletinBadge>; LOADOUT],
 }
 
 impl LoadoutCard {
-    fn read(sim: &SimResource, index: usize, replay: Option<&ReplayNames>) -> Self {
+    fn read(sim: &SimResource, index: usize, replay: Option<&ReplayNames>, sees_everything: bool) -> Self {
         let player = &sim.world.players[index];
+        let ours = sim.world.players.get(usize::from(sim.local_player_id)).is_some_and(|p| p.team == player.team);
+        let secret_pick = !ours && !sees_everything;
         let mut commanders =
             player.retail_commanders.map(|id| id.and_then(RetailCommander::by_server_id).map(CommanderBadge::from));
         if commanders.iter().all(Option::is_none) {
@@ -121,7 +127,8 @@ impl LoadoutCard {
             crest: faction_crest_symbol(player.faction, viewer_seat_is_ai(sim, index, replay)),
             faction: player.faction.display_name(),
             commanders,
-            active: commander_badge(player),
+            active: commander_badge(player).filter(|_| !secret_pick),
+            secret_pick,
             bulletins,
         }
     }
@@ -134,14 +141,17 @@ impl LoadoutCard {
     pub fn commander_line(&self) -> String {
         match self.active {
             Some(active) => format!("Commander: {}", active.name),
+            // Neither yes nor no.
+            None if self.secret_pick => String::new(),
             None => "Commander not picked yet".to_string(),
         }
     }
 }
 
-/// Every player's card, the local (or viewed) player's team first.
-pub fn loadout_cards(sim: &SimResource, replay: Option<&ReplayNames>) -> [Vec<LoadoutCard>; 2] {
-    seats_by_side(sim).map(|side| side.into_iter().map(|i| LoadoutCard::read(sim, i, replay)).collect())
+/// Every player's card, the local (or viewed) player's team first, as `mode` may see them.
+pub fn loadout_cards(sim: &SimResource, replay: Option<&ReplayNames>, mode: ViewerMode) -> [Vec<LoadoutCard>; 2] {
+    let all = mode.sees_everything();
+    seats_by_side(sim).map(|side| side.into_iter().map(|i| LoadoutCard::read(sim, i, replay, all)).collect())
 }
 
 // =======================================================================================
@@ -408,7 +418,7 @@ fn paint_loadouts_tab(
         bar.set_if_neq(OddsBar { mirrored });
     }
     let registry = registry.as_deref();
-    let cards = loadout_cards(&sim, (hud.mode == ViewerMode::Replay).then_some(&*names));
+    let cards = loadout_cards(&sim, (hud.mode == ViewerMode::Replay).then_some(&*names), hud.mode);
     let card = |side: u8, slot: u8| cards[usize::from(side)].get(usize::from(slot));
     for (at, mut node, mut border) in &mut card_q {
         let card = card(at.0, at.1);

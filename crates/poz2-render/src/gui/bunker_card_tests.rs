@@ -3,7 +3,7 @@
 use super::*;
 use poz2_sim::{ArmyStatsDb, MatchSetup, SIM_TICK_HZ, SimWorld};
 
-pub(super) fn world(faction: Faction) -> SimWorld {
+pub(crate) fn world(faction: Faction) -> SimWorld {
     let foe = if matches!(faction, Faction::Wehrmacht | Faction::Okw) { Faction::Soviet } else { Faction::Wehrmacht };
     let setup = MatchSetup { seed: 69, players: vec![(0, faction), (1, foe)] };
     let mut w = SimWorld::from_map_with_setup(crate::fog::tests::flat_map(), ArmyStatsDb::defaults(), &setup);
@@ -23,7 +23,7 @@ pub(super) fn step_secs(w: &mut SimWorld, secs: f32) {
 }
 
 /// Lock in a retail commander that carries doctrine row `key`.
-pub(super) fn commander(w: &mut SimWorld, key: &str) {
+pub(crate) fn commander(w: &mut SimWorld, key: &str) {
     let faction = w.players[0].faction;
     let id = faction
         .commander_roster()

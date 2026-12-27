@@ -737,6 +737,7 @@ struct LadderQuery {
     faction: Option<String>,
     search: Option<String>,
     name: Option<String>,
+    pubkey: Option<String>,
     limit: Option<usize>,
 }
 
@@ -790,14 +791,33 @@ async fn ladder_player(State(st): State<Shared>, headers: HeaderMap, peer: Peer,
     let answer = async {
         let ladder = reading(&st, &headers, peer.map(|p| p.0.0))?;
         let name: String = q.name.unwrap_or_default().trim().chars().take(ladder::MAX_NAME).collect();
-        if name.is_empty() {
-            return Err(error(StatusCode::BAD_REQUEST, "name is missing"));
+        let pubkey = q.pubkey.unwrap_or_default();
+        if !pubkey.is_empty() && !identity::valid_pubkey(&pubkey) {
+            return Err(error(StatusCode::BAD_REQUEST, "pubkey is 64 lower-case hex characters"));
+        }
+        if name.is_empty() && pubkey.is_empty() {
+            return Err(error(StatusCode::BAD_REQUEST, "name or pubkey is missing"));
         }
         let limit = q.limit.unwrap_or(20);
-        let found = blocking(move || Ok((ladder.player(&name)?, ladder.matches(Some(&name), None, limit)?, ladder.career(&name))));
-        let (ratings, matches, career) = found.await?;
+        // A key counts for more than a name: the player may have another name in the game now.
+        let found = blocking(move || {
+            let (name, career) = if pubkey.is_empty() {
+                let career = ladder.career(&name);
+                (Some(name), career)
+            } else {
+                ladder.by_key(&pubkey).map_or((None, None), |(name, career)| (Some(name), career))
+            };
+            let Some(name) = name.filter(|n| !n.is_empty()) else {
+                return Ok((None, Vec::new(), Vec::new(), career));
+            };
+            let (ratings, matches) = (ladder.player(&name)?, ladder.matches(Some(&name), None, limit)?);
+            Ok((Some(name), ratings, matches, career))
+        });
+        let (name, ratings, matches, career) = found.await?;
         let career = career.as_ref();
         Ok(json_no_store(json!({
+            // As the site spells it; as asked when the site does not know the player.
+            "name": career.map(|c| c.player.name.clone()).or_else(|| ratings.first().map(|r| r.name.clone())).or(name),
             "player": career.map(|c| &c.player),
             "ratings": ratings,
             "matches": matches,
@@ -880,6 +900,9 @@ fn link_problem(status: StatusCode, message: &str) -> Response {
     )
 }
 
+/// `=1` on `/auth/steam`: the player wants to go by their Steam name.
+const STEAM_NAME_FIELD: &str = "use_steam_name";
+
 /// `path` with the key and the name in its query.
 fn link_query(path: &str, pubkey: &str, name: Option<&str>) -> String {
     let name = name.map(|n| format!("&name={}", steam::encode(n))).unwrap_or_default();
@@ -903,16 +926,31 @@ async fn link_page(State(st): State<Shared>, uri: Uri) -> Response {
     let id = if identity::valid_pubkey(&pubkey) { identity::player_id(&pubkey) } else { None };
     let mut panel = String::from("  <div class=\"page-head\"><h1>Link your Steam account</h1></div>\n");
     if let Some(id) = &id {
-        let name_row = if name.is_some() { format!("<dt>Display name</dt><dd>{shown_name}</dd>") } else { String::new() };
+        // The Steam name is the default. A name chosen in the game is one more button; without
+        // one a player linked before keeps theirs.
+        let chosen = name.as_deref().filter(|n| identity::chosen_name(n, id));
+        let sign_in = escape_html(&link_query("/auth/steam", &pubkey, chosen));
+        let (name_row, buttons) = if chosen.is_some() {
+            (
+                format!("<dt>Name in the game</dt><dd>{shown_name}</dd>"),
+                format!(
+                    r#"<a class="btn btn-brass" href="{sign_in}&amp;{STEAM_NAME_FIELD}=1">Sign in and use my Steam name</a> <a class="btn btn-steel" href="{sign_in}">Sign in as {shown_name}</a>"#
+                ),
+            )
+        } else {
+            (
+                "<dt>Display name</dt><dd>Your Steam name, or the one you linked before</dd>".to_string(),
+                format!(r#"<a class="btn btn-brass" href="{sign_in}">Sign in through Steam</a>"#),
+            )
+        };
         panel.push_str(&format!(
             r#"  <section class="plate" aria-labelledby="key-title">
     <h2 class="plate-title" id="key-title"><span>Your player key</span></h2>
     <dl class="facts">{name_row}<dt>Player ID</dt><dd><code>{id}</code></dd></dl>
     <p class="link-warning"><strong>Only continue if this Player ID is the one your own game shows.</strong> Signing in ties your Steam account to this key and switches off any key you linked before. If somebody sent you this link, close the page.</p>
-    <div class="actions"><a class="btn btn-brass" href="{}">Sign in through Steam</a></div>
+    <div class="actions">{buttons}</div>
   </section>
-"#,
-            escape_html(&link_query("/auth/steam", &pubkey, name.as_deref()))
+"#
         ));
     }
     let problem = if id.is_none() && !typed.is_empty() {
@@ -945,7 +983,7 @@ async fn link_page(State(st): State<Shared>, uri: Uri) -> Response {
 {howto}{problem}    <form action="/link" method="get">
       <div class="grid">
         <label class="field wide"><span class="label">POZ2 Public Key (64-character hex)</span><input name="pubkey" value="{}" maxlength="80" required autocomplete="off" spellcheck="false" placeholder="Filled automatically when opened from inside POZ2"></label>
-        <label class="field wide"><span class="label">Display name <em>(optional)</em></span><input name="name" value="{shown_name}" maxlength="32" autocomplete="off"></label>
+        <label class="field wide"><span class="label">Display name <em>(optional; your Steam name if left empty)</em></span><input name="name" value="{shown_name}" maxlength="32" autocomplete="off"></label>
       </div>
       <div class="actions"><button class="btn {style}" type="submit">{button}</button></div>
     </form>
@@ -987,7 +1025,8 @@ async fn steam_start(State(st): State<Shared>, headers: HeaderMap, peer: Peer, u
     };
     let return_to = steam::return_to(&origin, &state);
     let to = steam::sign_in_url(&origin, &return_to);
-    let pending = Pending { pubkey_hex: pubkey.to_string(), name, return_to };
+    let use_steam_name = steam::single(&query, STEAM_NAME_FIELD) == Some("1");
+    let pending = Pending { pubkey_hex: pubkey.to_string(), name, use_steam_name, return_to };
     if !st.sign_ins.insert(state.clone(), pending, now) {
         return link_problem(StatusCode::SERVICE_UNAVAILABLE, "Too many people are signing in right now. Try again in a few minutes.");
     }
@@ -1069,6 +1108,7 @@ async fn steam_callback(State(st): State<Shared>, headers: HeaderMap, uri: Uri) 
         let sign_in = SignIn {
             pubkey_hex: &pending.pubkey_hex,
             name: pending.name.as_deref(),
+            use_steam_name: pending.use_steam_name,
             steam_id: &steam_id,
             standings: standings.as_ref(),
             recent_matches: &recent_matches,

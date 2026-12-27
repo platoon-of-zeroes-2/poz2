@@ -35,6 +35,7 @@ use crate::lobby::{
     button_hover_style, handle_lobby_ui_and_network, set_display, spawn_paper_header, unix_now,
 };
 use crate::postgame::clip_chars;
+use crate::site_ladder::{Coh2Match, merged, record_label};
 
 /// Players the leaderboard shows.
 const BOARD_ROWS: usize = 10;
@@ -91,7 +92,10 @@ pub struct SocialState {
     pub search: String,
     /// When the search was last typed in; `None` once it is on its way.
     search_typed: Option<Instant>,
+    /// What the panel lists: the server's players and those the community site adds.
     pub board: Vec<LadderStanding>,
+    /// The server's answer.
+    server_board: Vec<LadderStanding>,
     /// Whose matches are listed; `None` for everyone's.
     pub player: Option<String>,
     pub matches: Vec<MatchRecord>,
@@ -117,6 +121,7 @@ impl Default for SocialState {
             search: String::new(),
             search_typed: None,
             board: Vec::new(),
+            server_board: Vec::new(),
             player: None,
             matches: Vec::new(),
             board_asked: false,
@@ -260,7 +265,8 @@ pub(crate) fn link_lost(online: &mut OnlineState, why: &str) {
          lobby's Ranked panel. Everything else works without one.",
         online.matchmaker
     ));
-    online.social.board.clear();
+    online.social.server_board.clear();
+    merge_board(online);
     online.social.matches.clear();
     online.social.board_asked = false;
     online.social.matches_asked = false;
@@ -277,6 +283,7 @@ fn request_board(online: &mut OnlineState, lobby: &mut LobbyState) {
     ask_board(online);
     ask_matches(online);
     ask_own_card(online, lobby);
+    online.site.ask_own(lobby);
 }
 
 fn ask_board(online: &mut OnlineState) {
@@ -284,12 +291,31 @@ fn ask_board(online: &mut OnlineState) {
     let name = online.social.search.trim().to_string();
     online.social.search_typed = None;
     online.social.board_asked = true;
+    online.social.server_board.clear();
+    let origin = online.site.origin();
+    online.site.board.ask(origin.as_deref(), mode, None, &name, BOARD_ROWS);
     let msg = if name.is_empty() {
         DirectoryMsg::Leaderboard { mode, faction: None, limit }
     } else {
         DirectoryMsg::LadderSearch { mode, name, limit }
     };
     send_mm(online, msg);
+}
+
+/// List what the server and the community site have answered so far.
+pub(crate) fn merge_board(online: &mut OnlineState) {
+    let social = &mut online.social;
+    social.board = merged(&social.server_board, &online.site.board.rows, social.board_mode, BOARD_ROWS);
+}
+
+/// The CoH2 matches to list after the server's: those of the player picked, or this player's
+/// own while there are no others.
+fn coh2_matches<'a>(online: &'a OnlineState, lobby: &LobbyState) -> &'a [Coh2Match] {
+    let career = match &online.social.player {
+        Some(name) => online.site.career_of(name, lobby),
+        None => online.site.career.as_ref().filter(|_| online.social.matches.is_empty()),
+    };
+    career.map_or(&[], |c| &c.coh2_recent_matches)
 }
 
 fn ask_matches(online: &mut OnlineState) {
@@ -318,14 +344,16 @@ pub(crate) fn apply_message(online: &mut OnlineState, msg: DirectoryMsg) {
         DirectoryMsg::LeaderboardRows { mode, faction: None, rows }
             if mode == online.social.board_mode && online.social.search.trim().is_empty() =>
         {
-            online.social.board = rows;
+            online.social.server_board = rows;
             online.social.board_asked = false;
+            merge_board(online);
         }
         DirectoryMsg::LadderSearchRows { mode, name, rows }
             if mode == online.social.board_mode && name == online.social.search.trim() =>
         {
-            online.social.board = rows;
+            online.social.server_board = rows;
             online.social.board_asked = false;
+            merge_board(online);
         }
         DirectoryMsg::MatchHistoryRows { name, rows, .. } if name == online.social.player => {
             online.social.matches = rows;
@@ -472,10 +500,12 @@ fn board_cell(row: &LadderStanding, col: u8) -> String {
     match col {
         0 => row.position.to_string(),
         1 => clip_chars(&row.name, 22),
+        // Nobody knows the army of a CoH2 rank from another queue.
+        2 if row.faction.is_empty() => "Any".into(),
         2 => faction_label(&row.faction).into(),
         3 => row.rank.to_string(),
         4 => format!("{:.0}", row.elo),
-        _ => format!("{}W {}L", row.wins, row.losses),
+        _ => record_label(row),
     }
 }
 
@@ -501,6 +531,7 @@ fn social_text(online: &OnlineState, lobby: &LobbyState, live: &[(&BrowserRow, &
     let nothing = || (String::new(), PAPER);
     let member = |i: u8| social.party.as_ref().and_then(|p| Some((p, p.members.get(usize::from(i))?)));
     let record = |i: u8| social.matches.get(usize::from(i));
+    let coh2 = |i: u8| coh2_matches(online, lobby).get(usize::from(i).checked_sub(social.matches.len())?);
     match role {
         SocialText::PartyCode => (social.party.as_ref().map(|p| p.code.clone()).unwrap_or_default(), GO_EDGE),
         SocialText::TypedCode => {
@@ -533,10 +564,13 @@ fn social_text(online: &OnlineState, lobby: &LobbyState, live: &[(&BrowserRow, &
         }),
         SocialText::BoardStatus => {
             let line = match &social.offline {
+                Some(_) if !social.board.is_empty() => {
+                    format!("No poz2-server at {}: this is the community site's board.", online.matchmaker)
+                }
                 Some(why) => why.clone(),
-                None if online.dialing() => format!("Connecting to {}...", online.matchmaker),
+                None if online.dialing() && social.board.is_empty() => format!("Connecting to {}...", online.matchmaker),
                 None if !social.board.is_empty() => String::new(),
-                None if social.board_asked => "Asking for the leaderboard...".into(),
+                None if social.board_asked || online.site.board.waiting() => "Asking for the leaderboard...".into(),
                 None if social.search.trim().is_empty() => {
                     format!("Nobody has finished a {} automatch here yet.", social.board_mode.label())
                 }
@@ -544,10 +578,26 @@ fn social_text(online: &OnlineState, lobby: &LobbyState, live: &[(&BrowserRow, &
             };
             (line, MUTED)
         }
+        SocialText::MatchesTitle if social.player.is_none() && !coh2_matches(online, lobby).is_empty() => {
+            ("YOUR LATEST COH2 MATCHES".into(), BRASS)
+        }
         SocialText::MatchesTitle => (
             social.player.as_ref().map_or("RECENT MATCHES".into(), |name| format!("MATCHES OF {}", clip_chars(name, 24))),
             BRASS,
         ),
+        SocialText::MatchHead(i) if record(i).is_none() => coh2(i).map_or_else(nothing, |m| {
+            let line = [
+                format!("CoH2 {}", m.mode),
+                clip_chars(&m.map_name, 28),
+                clock(m.duration_secs),
+                ago(m.finished_epoch_secs, unix_now()),
+            ];
+            (line.join("  |  "), BRASS)
+        }),
+        SocialText::MatchWinners(i) if record(i).is_none() => coh2(i).map_or_else(nothing, |m| match m.won {
+            true => (format!("Won as {}", m.army), GOOD),
+            false => (format!("Lost as {}", m.army), MUTED),
+        }),
         SocialText::MatchHead(i) => record(i).map_or_else(nothing, |m| {
             let line = [
                 m.mode.label().to_string(),
@@ -566,6 +616,7 @@ fn social_text(online: &OnlineState, lobby: &LobbyState, live: &[(&BrowserRow, &
         SocialText::MatchesStatus => {
             let line = match () {
                 () if social.offline.is_some() || !social.matches.is_empty() => "",
+                () if !coh2_matches(online, lobby).is_empty() => "",
                 () if social.matches_asked => "Asking for matches...",
                 () => "No matches yet.",
             };
@@ -987,6 +1038,7 @@ fn apply_button(online: &mut OnlineState, lobby: &mut LobbyState, button: Social
         SocialButton::BoardRow(i) => {
             if let Some(row) = online.social.board.get(usize::from(i)).cloned() {
                 show_matches_of(online, Some(row.name.clone()));
+                online.site.refresh(&row.name, lobby);
                 look_up_card(online, row);
             }
         }
@@ -1165,7 +1217,7 @@ fn sync_sheets(
             SocialBlock::InParty => social.party.is_some(),
             SocialBlock::Member(i) => usize::from(i) < members,
             SocialBlock::Vetoes => social.leads() && !social.queued(),
-            SocialBlock::Match(i) => usize::from(i) < social.matches.len(),
+            SocialBlock::Match(i) => usize::from(i) < social.matches.len() + coh2_matches(&online, &lobby).len(),
             SocialBlock::Watch(i) => usize::from(i) < live.len(),
         };
         set_display(&mut node, shown);

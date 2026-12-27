@@ -12,6 +12,7 @@ use crate::ice_surface::SurfaceHeight;
 use crate::audio::GameSfx;
 use crate::camera::RtsCamera;
 use crate::keybinds::{KeyAction, KeybindConfig};
+use crate::scouted::Known;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BuildSubmenu {
@@ -48,6 +49,8 @@ pub enum PlacementMode {
 
 #[derive(Resource, Default)]
 pub struct PlayerControlState {
+    /// Squads on their way to the US Forces weapon rack.
+    pub(crate) rack_errands: crate::usf_rack::RackErrands,
     /// When true, the human player commands Team 0 (Soviets); when false, AI-0 drives Team 0.
     pub human_playing_team0: bool,
     pub mode: PlacementMode,
@@ -211,27 +214,32 @@ pub struct PlayerControlState {
     /// card and health bar show, never a production, rally, cancel or scuttle control
     /// ([`Self::selected_building`] stays the local player's own).
     pub inspected_allied_building: Option<u32>,
+    /// A teammate's squad or vehicle a left click inspects read-only, like
+    /// [`Self::inspected_enemy`].
+    pub inspected_ally: Option<SquadId>,
 }
 
 // ---------------------------------------------------------------------------------------
 // BUG-143: click an enemy squad, vehicle or building to inspect it (read-only).
 // ---------------------------------------------------------------------------------------
 
-/// What a left click inspects read-only: an enemy, or (M82) a teammate's base building.
+/// What a left click inspects read-only: an enemy, or something of a teammate's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnemyInspectTarget {
     Squad(SquadId),
     Building(BuildingId),
     /// M82: a teammate's base building or bunker (HP and status, no orders).
     AlliedBuilding(BuildingId),
+    /// A teammate's squad or vehicle.
+    AlliedSquad(SquadId),
 }
 
-/// Whether the HUD shows a read-only card (an enemy's, or a teammate's building) this
-/// frame.
+/// Whether the HUD shows a read-only card (an enemy's or a teammate's) this frame.
 pub fn enemy_inspection_active(ctrl: &PlayerControlState) -> bool {
     ctrl.inspected_enemy.is_some()
         || ctrl.inspected_enemy_building.is_some()
         || ctrl.inspected_allied_building.is_some()
+        || ctrl.inspected_ally.is_some()
 }
 
 /// Drop any read-only inspection (enemy or allied).
@@ -239,6 +247,19 @@ pub fn clear_enemy_inspection(ctrl: &mut PlayerControlState) {
     ctrl.inspected_enemy = None;
     ctrl.inspected_enemy_building = None;
     ctrl.inspected_allied_building = None;
+    ctrl.inspected_ally = None;
+}
+
+/// Whether squad `id` is a teammate's that `pid` may inspect: alive, on the battlefield and
+/// not riding in a transport. A team sees all of its own.
+pub fn allied_squad_inspectable(world: &poz2_sim::SimWorld, pid: poz2_sim::PlayerId, id: SquadId) -> bool {
+    let Some(team) = world.players.get(pid as usize).map(|p| p.team) else {
+        return false;
+    };
+    world
+        .squads
+        .get(&id)
+        .is_some_and(|s| s.team == team && s.owner != pid && s.models > 0 && squad_world_pickable(world, s))
 }
 
 /// Whether enemy squad `id` may be inspected by `pid` now: alive, on the battlefield, not
@@ -255,7 +276,8 @@ pub fn enemy_squad_inspectable(world: &poz2_sim::SimWorld, pid: poz2_sim::Player
     })
 }
 
-/// Whether enemy building `id` may be inspected by `pid` now: standing and in sight.
+/// Whether enemy building `id` may be inspected by `pid`: standing for all their team knows,
+/// in sight or as it was last seen.
 pub fn enemy_building_inspectable(
     world: &poz2_sim::SimWorld,
     pid: poz2_sim::PlayerId,
@@ -264,11 +286,8 @@ pub fn enemy_building_inspectable(
     let Some(team) = world.players.get(pid as usize).map(|p| p.team) else {
         return false;
     };
-    world.buildings.iter().any(|b| {
-        b.id == id
-            && b.hp > 0.0
-            && world.players.get(b.owner as usize).is_some_and(|o| o.team != team)
-            && world.is_point_visible_to_team(team, b.x, b.z)
+    Known::to_team(world, team).building(id).is_some_and(|b| {
+        b.hp > 0.0 && world.players.get(b.owner as usize).is_some_and(|o| o.team != team)
     })
 }
 
@@ -300,27 +319,27 @@ pub fn allied_building_click_pick(
     ray: Option<(Vec3, Vec3)>,
 ) -> Option<BuildingId> {
     let team = world.players.get(pid as usize).map(|p| p.team)?;
-    pick_building_where(world, ground, ray, |b| {
+    pick_building_where(world, &world.buildings, ground, ray, |b| {
         b.owner != pid && b.team == team && building_selectable(b)
     })
 }
 
-/// The building passing `keep` that a click picks: the one whose 3D pick volume the click
+/// The one of `buildings` passing `keep` that a click picks: the one whose 3D pick volume the click
 /// `ray` meets (of several close together, the one whose middle it passes nearest), else the
 /// one whose footprint the `ground` point is on or just beside, or for a building with no
 /// measured footprint within [`BUILDING_CLICK_GROUND_RADIUS_M`]. Volumes and centres are
 /// where the building is drawn ([`crate::building_draw_pose`]).
-fn pick_building_where(
+fn pick_building_where<'a>(
     world: &poz2_sim::SimWorld,
+    buildings: impl IntoIterator<Item = &'a poz2_sim::PlacedBuilding>,
     ground: Option<(f32, f32)>,
     ray: Option<(Vec3, Vec3)>,
     keep: impl Fn(&poz2_sim::PlacedBuilding) -> bool,
 ) -> Option<BuildingId> {
+    let buildings: Vec<_> = buildings.into_iter().filter(|b| keep(b)).collect();
     if let Some((origin, dir)) = ray {
-        let hits = world
-            .buildings
+        let hits = buildings
             .iter()
-            .filter(|b| keep(b))
             .filter_map(|b| ray_building_t(origin, dir, world, b).map(|t| (b, t)))
             .collect::<Vec<_>>();
         // Of buildings that stand into each other or side by side the one whose middle the ray
@@ -338,10 +357,8 @@ fn pick_building_where(
     }
     let (gx, gz) = ground?;
     // On a footprint first, then beside one, the nearest middle of each.
-    world
-        .buildings
+    buildings
         .iter()
-        .filter(|b| keep(b))
         .filter_map(|b| {
             let pose = crate::building_draw_pose(world, b);
             match crate::long_footprint(world, b) {
@@ -369,7 +386,7 @@ fn ray_offset_from_middle(origin: Vec3, dir: Vec3, world: &poz2_sim::SimWorld, b
     let (lo, hi, height) = pick_box(world, b);
     let pose = crate::building_draw_pose(world, b);
     let (x, z) = crate::building_frame_to_world(pose, (lo + hi) * 0.5);
-    let middle = Vec3::new(x, world.height_at(pose.0, pose.1) + height * 0.4, z);
+    let middle = Vec3::new(x, world.surface_at(pose.0, pose.1) + height * 0.4, z);
     let dir = dir.normalize_or_zero();
     let off = (middle - origin).reject_from_normalized(dir).length();
     off / (hi - lo).length().max(1.0)
@@ -384,13 +401,42 @@ pub fn enemy_inspect_pick(
     ray: Option<(Vec3, Vec3)>,
 ) -> Option<EnemyInspectTarget> {
     let world = &sim.world;
+    if let Some(id) = squad_under(sim, ground, ray, |id| enemy_squad_inspectable(world, pid, id)) {
+        return Some(EnemyInspectTarget::Squad(id));
+    }
+    let team = world.players.get(pid as usize)?.team;
+    let known = Known::to_team(world, team).buildings();
+    pick_building_where(world, known, ground, ray, |b| enemy_building_inspectable(world, pid, b.id))
+        .map(EnemyInspectTarget::Building)
+}
+
+/// What a left click that hits none of the player's own squads inspects: the enemy's or the
+/// teammate's squad or vehicle it lands on, whichever is nearer, else an enemy building.
+pub fn inspect_pick(
+    sim: &SimResource,
+    pid: poz2_sim::PlayerId,
+    ground: Option<(f32, f32)>,
+    ray: Option<(Vec3, Vec3)>,
+) -> Option<EnemyInspectTarget> {
+    let world = &sim.world;
+    let allied = |id| allied_squad_inspectable(world, pid, id);
+    match squad_under(sim, ground, ray, |id| allied(id) || enemy_squad_inspectable(world, pid, id)) {
+        Some(id) if allied(id) => Some(EnemyInspectTarget::AlliedSquad(id)),
+        _ => enemy_inspect_pick(sim, pid, ground, ray),
+    }
+}
+
+/// The squad passing `keep` that a click at `ground` / along `ray` lands on, scored like a pick
+/// of one's own.
+fn squad_under(
+    sim: &SimResource,
+    ground: Option<(f32, f32)>,
+    ray: Option<(Vec3, Vec3)>,
+    keep: impl Fn(SquadId) -> bool,
+) -> Option<SquadId> {
+    let world = &sim.world;
     let mut best: Option<(SquadId, u8, f32)> = None;
-    let mut ids: Vec<SquadId> = world
-        .squads
-        .keys()
-        .copied()
-        .filter(|&id| enemy_squad_inspectable(world, pid, id))
-        .collect();
+    let mut ids: Vec<SquadId> = world.squads.keys().copied().filter(|&id| keep(id)).collect();
     ids.sort_unstable();
     for id in ids {
         let sq = &world.squads[&id];
@@ -402,11 +448,7 @@ pub fn enemy_inspect_pick(
             best = Some((id, score.0, score.1));
         }
     }
-    if let Some((id, _, _)) = best {
-        return Some(EnemyInspectTarget::Squad(id));
-    }
-    pick_building_where(world, ground, ray, |b| enemy_building_inspectable(world, pid, b.id))
-        .map(EnemyInspectTarget::Building)
+    best.map(|(id, ..)| id)
 }
 
 /// Inspect `target` read-only: the friendly selection, building, defense and inspected
@@ -428,6 +470,7 @@ pub fn begin_enemy_inspection(ctrl: &mut PlayerControlState, target: EnemyInspec
         EnemyInspectTarget::Squad(id) => ctrl.inspected_enemy = Some(id),
         EnemyInspectTarget::Building(id) => ctrl.inspected_enemy_building = Some(id),
         EnemyInspectTarget::AlliedBuilding(id) => ctrl.inspected_allied_building = Some(id),
+        EnemyInspectTarget::AlliedSquad(id) => ctrl.inspected_ally = Some(id),
     }
 }
 
@@ -467,6 +510,9 @@ pub fn prune_enemy_inspection(world: &poz2_sim::SimWorld, pid: poz2_sim::PlayerI
         .is_some_and(|id| !allied_building_inspectable(world, pid, id))
     {
         ctrl.inspected_allied_building = None;
+    }
+    if ctrl.inspected_ally.is_some_and(|id| !allied_squad_inspectable(world, pid, id)) {
+        ctrl.inspected_ally = None;
     }
 }
 
@@ -1636,7 +1682,7 @@ fn vault_pick_box_entry(world: &poz2_sim::SimWorld, b: &VaultPickBox, origin: Ve
     let span = ray_slab(oa, da, -half_len, half_len, (0.0, f32::INFINITY))?;
     let span = ray_slab(on, dn, -half_depth, half_depth, span)?;
     // Ground under both ends and the middle, so a fence on a slope keeps its full height.
-    let ground = [-b.half_len, 0.0, b.half_len].map(|a| world.height_at(b.x + b.t.0 * a, b.z + b.t.1 * a));
+    let ground = [-b.half_len, 0.0, b.half_len].map(|a| world.surface_at(b.x + b.t.0 * a, b.z + b.t.1 * a));
     let lo = ground.iter().copied().fold(f32::INFINITY, f32::min) - VAULT_PICK_FOOT_M;
     let hi = ground.iter().copied().fold(f32::NEG_INFINITY, f32::max) + VAULT_RAIL_HEIGHT_M + VAULT_PICK_TOP_MARGIN_M;
     ray_slab(origin.y, dir.y, lo, hi, span).map(|(t0, _)| t0)
@@ -1794,10 +1840,12 @@ pub fn abandoned_vehicle_recrew_hover(
     x: f32,
     z: f32,
 ) -> Option<(f32, f32)> {
+    let team = world.players.get(pid as usize)?.team;
     world
         .squads
         .values()
         .filter(|v| v.models > 0 && v.role.is_vehicle() && v.abandoned_vehicle)
+        .filter(|v| world.is_squad_visible_to_team(v.id, team))
         .map(|v| (v.id, v.x, v.z, xz_dist_sq(v.x, v.z, x, z)))
         .filter(|&(_, _, _, d2)| d2 <= RECREW_CLICK_RADIUS_M * RECREW_CLICK_RADIUS_M)
         .filter(|&(vid, _, _, _)| selected.iter().any(|&c| world.can_recrew_vehicle(pid, c, vid)))
@@ -1819,7 +1867,7 @@ pub fn attack_abandoned_vehicle_order(
     let (target_id, tx, tz, _) = world
         .squads
         .values()
-        .filter(|v| v.team != team && v.models > 0 && v.role.is_vehicle() && v.abandoned_vehicle)
+        .filter(|v| v.role.is_vehicle() && v.abandoned_vehicle && enemy_seen_by(world, team, v))
         .map(|v| (v.id, v.x, v.z, xz_dist_sq(v.x, v.z, x, z)))
         .filter(|&(_, _, _, d2)| d2 <= RECREW_CLICK_RADIUS_M * RECREW_CLICK_RADIUS_M)
         .min_by(|a, b| a.3.total_cmp(&b.3).then(a.0.cmp(&b.0)))?;
@@ -1980,7 +2028,7 @@ pub fn enemy_vehicle_at(
     world
         .squads
         .values()
-        .filter(|s| s.team != team && s.models > 0 && s.role.is_vehicle())
+        .filter(|s| s.role.is_vehicle() && enemy_seen_by(world, team, s))
         .map(|s| (s.id, xz_dist_sq(s.x, s.z, x, z)))
         .filter(|&(_, d2)| d2 <= ENEMY_VEHICLE_HIT_RADIUS * ENEMY_VEHICLE_HIT_RADIUS)
         .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
@@ -2588,7 +2636,7 @@ fn ray_building_t(
     let (lo, hi, height) = pick_box(world, b);
     let (bx, bz, byaw) = crate::building_draw_pose(world, b);
     let rot = Quat::from_rotation_y(-byaw);
-    let o = rot * (origin - Vec3::new(bx, world.height_at(bx, bz), bz));
+    let o = rot * (origin - Vec3::new(bx, world.surface_at(bx, bz), bz));
     let d = rot * dir;
     let (min, max) = (Vec3::new(lo.x, -0.5, lo.y), Vec3::new(hi.x, height, hi.y));
     let mut t0 = 0.0f32;
@@ -2623,7 +2671,7 @@ pub fn building_click_pick(
     ground: Option<(f32, f32)>,
     ray: Option<(Vec3, Vec3)>,
 ) -> Option<BuildingId> {
-    pick_building_where(world, ground, ray, |b| b.owner == pid && building_selectable(b))
+    pick_building_where(world, &world.buildings, ground, ray, |b| b.owner == pid && building_selectable(b))
 }
 
 /// Select base building `bid` alone: squads, defenses and inspected objects drop out, so
@@ -3380,6 +3428,8 @@ pub enum KitAimOutcome {
     Pending,
     /// Fire this order and disarm.
     Fire(SimCommand),
+    /// Send these orders and disarm.
+    FireAll(Vec<SimCommand>),
     /// The click missed a valid target: stay armed.
     Miss,
     /// Milestone 55 (BUG-108): the aim point is inside the ability's retail minimum range:
@@ -3474,6 +3524,15 @@ pub fn kit_aim_step(
                     Some(cmd) => {
                         disarm_kit_ability(ctrl);
                         KitAimOutcome::Fire(cmd)
+                    }
+                    None => KitAimOutcome::Miss,
+                };
+            }
+            if crate::beacon_ghost::is_retreat_point(&stem) {
+                return match crate::beacon_ghost::retreat_point_commands(world, squad_id, x, z) {
+                    Some(cmds) => {
+                        disarm_kit_ability(ctrl);
+                        KitAimOutcome::FireAll(cmds)
                     }
                     None => KitAimOutcome::Miss,
                 };
@@ -3755,10 +3814,12 @@ fn recrew_order_for_click(
     click_x: f32,
     click_z: f32,
 ) -> Option<(f32, f32, Vec<SimCommand>)> {
+    let team = world.players.get(pid as usize)?.team;
     let vehicle = world
         .squads
         .values()
         .filter(|v| v.models > 0 && v.role.is_vehicle() && v.abandoned_vehicle)
+        .filter(|v| world.is_squad_visible_to_team(v.id, team))
         .map(|v| (v.id, v.x, v.z, xz_dist_sq(v.x, v.z, click_x, click_z)))
         .filter(|&(_, _, _, d2)| d2 <= RECREW_CLICK_RADIUS_M * RECREW_CLICK_RADIUS_M)
         .min_by(|a, b| a.3.total_cmp(&b.3).then(a.0.cmp(&b.0)))?;
@@ -3980,7 +4041,7 @@ pub fn british_rack_at_ray(
                 let dir_len2 = dir.length_squared();
                 if dir_len2 > 1e-6 {
                     let dir_n = dir / dir_len2.sqrt();
-                    let center = Vec3::new(site.x, world.height_at(site.x, site.z) + 1.1, site.z);
+                    let center = Vec3::new(site.x, world.surface_at(site.x, site.z) + 1.1, site.z);
                     let t = (center - origin).dot(dir_n).max(0.0);
                     let closest = origin + dir_n * t;
                     let rd2 = closest.distance_squared(center);
@@ -4305,6 +4366,36 @@ fn sample_hit_score(
                 best = Some((1, d2));
             }
     best
+}
+
+/// The enemy squad or vehicle a right click means, of those `viewer_team` sees: `(id, x, z)`
+/// and its hit score. One in the fog is not there to click: the order goes to the ground, and
+/// says nothing about who stands on it.
+fn enemy_squad_under_click(
+    sim: &SimResource,
+    viewer_team: poz2_sim::TeamId,
+    ground: Option<(f32, f32)>,
+    ray: Option<(Vec3, Vec3)>,
+) -> Option<(SquadId, f32, f32, u8, f32)> {
+    let mut best: Option<(SquadId, f32, f32, u8, f32)> = None;
+    for s in sim.world.squads.values() {
+        if !enemy_seen_by(&sim.world, viewer_team, s) {
+            continue;
+        }
+        let points = squad_sample_xz(s.x, s.z, s.models, &s.model_hps, &s.slot_offsets);
+        let Some(score) = sample_hit_score(sim, &points, enemy_squad_hit_radius(s.role), ground, ray) else {
+            continue;
+        };
+        if better_score(score, best.map(|(_, _, _, rank, d2)| (rank, d2))) {
+            best = Some((s.id, s.x, s.z, score.0, score.1));
+        }
+    }
+    best
+}
+
+/// Whether `s` is a living enemy of `viewer_team` in its sight (fog, smoke, camouflage).
+fn enemy_seen_by(world: &poz2_sim::SimWorld, viewer_team: poz2_sim::TeamId, s: &poz2_sim::Squad) -> bool {
+    s.team != viewer_team && s.models > 0 && world.is_squad_visible_to_team(s.id, viewer_team)
 }
 
 fn better_score(score: (u8, f32), best: Option<(u8, f32)>) -> bool {
@@ -5182,7 +5273,7 @@ pub fn builds_wide_sandbags(
 }
 
 /// Full length (m) of one sandbag piece `faction` lays: its blueprint's retail simbox
-/// (BUG-079). Wehrmacht, OKW and British fences are 4.92 m; Soviet and US walls 9.6 m.
+/// (BUG-079). Wehrmacht, OKW and British fences are 4.92 m, the Soviet wall 6 m, the US one 9.6 m.
 pub fn sandbag_piece_len(faction: poz2_sim::Faction) -> f32 {
     let ebp = poz2_sim::defense_marker_ebp(faction, FieldDefenseKind::Sandbags);
     2.0 * poz2_sim::construction::sandbag_lines::sandbag_half_extents_for(ebp).0
@@ -5202,8 +5293,7 @@ pub fn builder_sandbag_len(world: &poz2_sim::SimWorld, builder: Option<SquadId>)
 }
 
 /// Segments of a dragged defense line for `builder`. A sandbag line steps by the full
-/// length of the piece the builder lays (a Conscript's 9.6 m wall, a Soviet or US 9.6 m
-/// wall, a 4.92 m fence: [`builder_sandbag_len`]), so the sim's walls sit end to end
+/// length of the piece the builder lays (a Soviet 6 m wall, a US 9.6 m wall, a 4.92 m fence: [`builder_sandbag_len`]), so the sim's walls sit end to end
 /// with no gap and no doubled-up overlap; everything else uses
 /// [`compute_spline_defense_segments`].
 pub fn defense_line_segments(
@@ -5799,7 +5889,9 @@ pub fn handle_player_rts_input(
     replay: Option<Res<crate::lobby::ReplayPlaybackState>>,
     alerts: Option<Res<crate::gui::UnderAttackAlerts>>,
     pause_menu: Option<Res<crate::gui::PauseMenuState>>,
+    rack_badges: Option<Res<crate::usf_rack::RackBadgeRects>>,
 ) {
+    let rack_badge_at = |cursor: Option<Vec2>| rack_badges.as_deref().and_then(|b| b.at(cursor));
     // Watching a replay: the camera, selection and HUD stay live, but no order is sent.
     let replay_active = crate::gui::replay_playback_active(replay.as_deref());
     // Milestone 39 AI Copilot: the hotkey toggle and the AFK clock run in
@@ -6223,34 +6315,29 @@ pub fn handle_player_rts_input(
                 sim.issue_player_commands(&cmds);
             }
         }
-        if !hotkey_used && keybinds.just_pressed(KeyAction::PrimaryBuildMenu, &keys) {
-            let has_eng =
-                selected_has_role(&sim, &ctrl.selected, |role| role == SquadRole::Pioneer);
-            let builds = (sim.world.players.get(sim.local_player_id as usize))
-                .is_some_and(|p| crate::gui::engineers_build_base_structures(p.faction));
-            if has_eng && builds {
-                hotkey_used = true;
-                ctrl.build_submenu = if ctrl.build_submenu == BuildSubmenu::Primary {
-                    BuildSubmenu::None
-                } else {
-                    BuildSubmenu::Primary
-                };
-                sfx.send(GameSfx::UiClick);
-            }
+        if !hotkey_used
+            && keybinds.just_pressed(KeyAction::PrimaryBuildMenu, &keys)
+            && ctrl.selected.iter().any(|id| crate::gui::opens_production_buildings(&sim.world, *id))
+        {
+            hotkey_used = true;
+            ctrl.build_submenu = if ctrl.build_submenu == BuildSubmenu::Primary {
+                BuildSubmenu::None
+            } else {
+                BuildSubmenu::Primary
+            };
+            sfx.send(GameSfx::UiClick);
         }
-        if !hotkey_used && keybinds.just_pressed(KeyAction::SecondaryBuildMenu, &keys) {
-            let can_def = selected_has_role(&sim, &ctrl.selected, |role| {
-                matches!(role, SquadRole::Pioneer | SquadRole::LineInfantry)
-            });
-            if can_def {
-                hotkey_used = true;
-                ctrl.build_submenu = if ctrl.build_submenu == BuildSubmenu::Secondary {
-                    BuildSubmenu::None
-                } else {
-                    BuildSubmenu::Secondary
-                };
-                sfx.send(GameSfx::UiClick);
-            }
+        if !hotkey_used
+            && keybinds.just_pressed(KeyAction::SecondaryBuildMenu, &keys)
+            && ctrl.selected.iter().any(|id| crate::gui::opens_field_defenses(&sim.world, *id))
+        {
+            hotkey_used = true;
+            ctrl.build_submenu = if ctrl.build_submenu == BuildSubmenu::Secondary {
+                BuildSubmenu::None
+            } else {
+                BuildSubmenu::Secondary
+            };
+            sfx.send(GameSfx::UiClick);
         }
         if !hotkey_used
             && keybinds.just_pressed(KeyAction::ThrowGrenade, &keys)
@@ -6813,6 +6900,13 @@ pub fn handle_player_rts_input(
                 sim.issue_player_commands(&[cmd]);
                 return;
             }
+            KitAimOutcome::FireAll(cmds) => {
+                ctrl.human_playing_team0 = true;
+                sfx.send(GameSfx::EventCue);
+                ctrl.order_ping = cursor.map(|(x, z)| (x, z, 0.9, true));
+                sim.issue_player_commands(&cmds);
+                return;
+            }
             KitAimOutcome::Miss | KitAimOutcome::TooClose
                 if switch_to_clicked_squad(&sim, &mut ctrl, &mut sfx, click_ground, click_ray) =>
             {
@@ -7042,9 +7136,24 @@ pub fn handle_player_rts_input(
                         sim.issue_player_commands(&[cmd]);
                         return;
                     }
+                // A US Forces weapon rack, or the badge of a weapon over it, sends the squads
+                // that were selected to fetch it.
+                let badge = rack_badge_at(Some(end));
+                let own_squad = own_squad_under(&sim, local_pid, ground, ray);
+                let on_rack = badge.is_some()
+                    || own_squad.is_none() && crate::usf_rack::rack_under(&sim.world, local_pid, ground, ray);
+                let fetch = (on_rack && !shift && !replay_active)
+                    .then(|| crate::usf_rack::takers(&sim.world, local_pid, &prev_selected, badge))
+                    .flatten();
                 // Walk-on troops are not selectable until they cross onto the battlefield;
                 // a transport's passengers are picked through its panel (BUG-089).
-                if let Some(sid) = own_squad_under(&sim, local_pid, ground, ray) {
+                if let Some((gun, squads)) = fetch {
+                    ctrl.selected = prev_selected;
+                    ctrl.human_playing_team0 = true;
+                    let cmds = crate::usf_rack::pickup_commands(&sim.world, local_pid, gun, &squads, &mut ctrl.rack_errands);
+                    sim.issue_player_commands(&cmds);
+                    sfx.send(GameSfx::UiClick);
+                } else if let Some(sid) = own_squad {
                     ctrl.selected.insert(sid);
                     // Milestone 44: a double click on a squad selects every squad of the
                     // same type on screen.
@@ -7076,11 +7185,11 @@ pub fn handle_player_rts_input(
                         });
                     }
                 } else if let Some(target) = (!shift)
-                    .then(|| enemy_inspect_pick(&sim, local_pid, ground, ray))
+                    .then(|| inspect_pick(&sim, local_pid, ground, ray))
                     .flatten()
                 {
-                    // BUG-143: a visible enemy squad, vehicle or building opens its
-                    // read-only card; the friendly selection drops out.
+                    // BUG-143: a visible enemy squad, vehicle or building, or a teammate's
+                    // squad or vehicle, opens its read-only card; the selection drops out.
                     begin_enemy_inspection(&mut ctrl, target);
                     ctrl.last_select_click = None;
                     sfx.send(GameSfx::UiClick);
@@ -7262,7 +7371,16 @@ pub fn handle_player_rts_input(
             } else {
                 None
             };
-            if !demo_cmds.is_empty() {
+            let fetch = rack_badge_at(press_px)
+                .filter(|_| !rmb_dragged)
+                .and_then(|gun| crate::usf_rack::takers(&sim.world, local_pid, &ctrl.selected, Some(gun)));
+            if let Some((gun, squads)) = fetch {
+                // The badge of a weapon over the US Forces rack.
+                ctrl.human_playing_team0 = true;
+                let cmds = crate::usf_rack::pickup_commands(&sim.world, local_pid, gun, &squads, &mut ctrl.rack_errands);
+                sim.issue_player_commands(&cmds);
+                sfx.send(GameSfx::UiClick);
+            } else if !demo_cmds.is_empty() {
                 ctrl.human_playing_team0 = true;
                 sim.issue_player_commands(&demo_cmds);
                 ctrl.order_ping = Some((anchor.x, anchor.z, 0.9, true));
@@ -7405,47 +7523,17 @@ pub fn handle_player_rts_input(
                     && near_repair_building.is_none()
                     && near_repair_defense.is_none()
                 {
-                    let enemies: Vec<(SquadId, f32, f32, SquadRole, Vec<(f32, f32)>)> = sim
-                        .world
-                        .squads
-                        .values()
-                        .filter(|s| s.team != local_team && s.models > 0)
-                        .map(|s| {
-                            (
-                                s.id,
-                                s.x,
-                                s.z,
-                                s.role,
-                                squad_sample_xz(s.x, s.z, s.models, &s.model_hps, &s.slot_offsets),
-                            )
-                        })
-                        .collect();
-                    let mut best_squad: Option<(SquadId, f32, f32, u8, f32)> = None;
-                    for (id, x, z, role, points) in enemies {
-                        let Some(score) = sample_hit_score(
-                            &sim,
-                            &points,
-                            enemy_squad_hit_radius(role),
-                            ground,
-                            ray,
-                        ) else {
-                            continue;
-                        };
-                        if better_score(score, best_squad.map(|(_, _, _, rank, d2)| (rank, d2))) {
-                            best_squad = Some((id, x, z, score.0, score.1));
-                        }
-                    }
-                    let enemy_buildings: Vec<(u32, f32, f32)> = sim
-                        .world
-                        .buildings
-                        .iter()
+                    let best_squad = enemy_squad_under_click(&sim, local_team, ground, ray);
+                    let known = Known::to_team(&sim.world, local_team);
+                    let enemy_buildings: Vec<(u32, f32, f32)> = known
+                        .buildings()
+                        .into_iter()
                         .filter(|b| b.team != local_team && b.hp > 0.0)
                         .map(|b| (b.id, b.x, b.z))
                         .collect();
-                    let enemy_defenses: Vec<(f32, f32)> = sim
-                        .world
-                        .field_defenses
-                        .iter()
+                    let enemy_defenses: Vec<(f32, f32)> = known
+                        .defenses()
+                        .into_iter()
                         .filter(|d| d.team != local_team && !d.destroyed && d.hp > 0.0)
                         .map(|d| (d.x, d.z))
                         .collect();
@@ -7479,6 +7567,10 @@ pub fn handle_player_rts_input(
                     }
                     chosen.map(|(kind, x, z, _, _)| match kind {
                         HitKind::Squad(id) => StrikeTarget::Squad(id, x, z),
+                        // They go and see for themselves that a remembered one is gone.
+                        HitKind::Building(id) if !sim.world.buildings.iter().any(|b| b.id == id) => {
+                            StrikeTarget::Ground(x, z)
+                        }
                         HitKind::Building(id) => StrikeTarget::Building(id, x, z),
                         HitKind::Defense => StrikeTarget::Ground(x, z),
                     })
@@ -7593,7 +7685,7 @@ pub fn handle_player_rts_input(
                         .world
                         .points
                         .iter()
-                        .map(|p| (p.id, p.x, sim.world.height_at(p.x, p.z), p.z))
+                        .map(|p| (p.id, p.x, sim.world.surface_at(p.x, p.z), p.z))
                         .collect();
                     let (cx, cz) = ray
                         .and_then(|(o, d)| capture_flag_on_ray(&flags, o, d))
@@ -7668,6 +7760,18 @@ pub fn handle_player_rts_input(
                 } else {
                     None
                 };
+                // The US Forces rack, which holds every weapon of theirs.
+                let queueing = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+                let usf_pickup = (!dragged
+                    && !queueing
+                    && near_dropped_weapon.is_none()
+                    && near_damaged_tank.is_none()
+                    && near_repair_building.is_none()
+                    && near_repair_module.is_none()
+                    && near_enemy.is_none()
+                    && crate::usf_rack::rack_under(&sim.world, local_pid, ground, ray))
+                .then(|| crate::usf_rack::takers(&sim.world, local_pid, &ctrl.selected, None))
+                .flatten();
                 let mut cmds = Vec::new();
 
                 if let Some((vx, vz, recrew_cmds)) = recrew_order {
@@ -7740,6 +7844,14 @@ pub fn handle_player_rts_input(
                         }
                     }
                     ctrl.order_ping = Some((site.x, site.z, 0.9, true));
+                } else if let Some((gun, takers)) = usf_pickup {
+                    cmds = crate::usf_rack::pickup_commands(&sim.world, local_pid, gun, &takers, &mut ctrl.rack_errands);
+                    for sid in sel_ids {
+                        if !takers.contains(&sid) {
+                            cmds.push(ground_move_for_squad(&sim, sid, anchor.x, anchor.z, None));
+                        }
+                    }
+                    ctrl.order_ping = Some((anchor.x, anchor.z, 0.9, true));
                 } else if let Some((did, dx, dz)) = near_repair_defense {
                     cmds = build_assist_commands(
                         &sim.world,
@@ -9855,7 +9967,7 @@ mod milestone21_lane_b_input_tests {
         assert_eq!(clamp_order_target(&world, -127.0, 127.5), (-edge, edge));
     }
 
-    /// A Conscript's sandbag drag steps by the sim's full wide wall (9.6 m) so walls sit
+    /// A Conscript's sandbag drag steps by the sim's full wide wall (6 m) so walls sit
     /// end to end; an engineer's line keeps the ordinary spacing. Walk-on squads outside
     /// the battlefield are not selectable.
     #[test]
@@ -9868,7 +9980,8 @@ mod milestone21_lane_b_input_tests {
         let wide = 2.0 * poz2_sim::CONSCRIPT_SANDBAG_HALF_LEN_M;
         let bags = FieldDefenseKind::Sandbags;
         let segs = defense_line_segments(&world, bags, Some(con), (0.0, 0.0), (24.0, 0.0));
-        assert_eq!(segs.len(), 3, "{segs:?}");
+        assert_eq!(wide, poz2_sim::construction::sandbag_lines::SOVIET_SANDBAG_LEN_M);
+        assert_eq!(segs.len(), 4, "24 m of 6 m walls: {segs:?}");
         for w in segs.windows(2) {
             assert!(((w[1].0 - w[0].0) - wide).abs() < 1e-4, "{segs:?}");
         }
@@ -12887,6 +13000,39 @@ mod m57_lane_d_enemy_inspect_tests {
     }
 
     #[test]
+    fn a_right_click_finds_no_enemy_in_the_fog() {
+        let (mut w, _, seen, fogged) = field();
+        let tank = squad_at(&mut w, 1, SquadRole::LightTank, 0.0, 118.0);
+        let hull = squad_at(&mut w, 1, SquadRole::LightTank, 30.0, 118.0);
+        w.squads.get_mut(&hull).unwrap().abandoned_vehicle = true;
+        for id in [fogged, tank, hull] {
+            assert!(!w.is_squad_visible_to_team(id, 0), "under fog of war");
+        }
+        let selected: HashSet<SquadId> = w.squads.values().filter(|s| s.team == 0).map(|s| s.id).collect();
+        assert_eq!(enemy_vehicle_at(&w, 0, 0.0, 118.0), None);
+        assert!(attack_abandoned_vehicle_order(&w, 0, &selected, 30.0, 118.0).is_none());
+        let mut sim = sim_of(w);
+        let hit = |sim: &SimResource, x: f32, z: f32| {
+            let down = Some((Vec3::new(x, 60.0, z), Vec3::NEG_Y));
+            let by_ray = enemy_squad_under_click(sim, 0, None, down).map(|h| h.0);
+            assert_eq!(enemy_squad_under_click(sim, 0, Some((x, z)), None).map(|h| h.0), by_ray);
+            by_ray
+        };
+        assert_eq!(hit(&sim, 0.0, 115.0), None, "a squad in the fog");
+        assert_eq!(hit(&sim, 0.0, 118.0), None, "a tank in the fog");
+        assert_eq!(hit(&sim, 10.0, 0.0), Some(seen), "one in sight is still attacked");
+
+        // Driven into sight, the same tank and hull are targets.
+        for (id, x) in [(tank, 6.0), (hull, -8.0)] {
+            let s = sim.world.squads.get_mut(&id).unwrap();
+            (s.x, s.z) = (x, 8.0);
+        }
+        assert_eq!(hit(&sim, 6.0, 8.0), Some(tank));
+        assert_eq!(enemy_vehicle_at(&sim.world, 0, 6.0, 8.0), Some(tank));
+        assert!(attack_abandoned_vehicle_order(&sim.world, 0, &selected, -8.0, 8.0).is_some());
+    }
+
+    #[test]
     fn bug143_right_click_while_inspecting_sends_no_orders() {
         let (w, own, seen, _) = field();
         let mut ctrl = PlayerControlState::default();
@@ -12948,8 +13094,20 @@ mod m57_lane_d_enemy_inspect_tests {
         };
         let (bid, bx, bz) = enemy_hq;
         assert!(!enemy_building_inspectable(&w, 0, bid), "the enemy base sits in the fog");
-        squad_at(&mut w, 0, SquadRole::LineInfantry, bx - 12.0, bz);
+        let scout = squad_at(&mut w, 0, SquadRole::LineInfantry, bx - 12.0, bz);
+        w.step();
         assert!(enemy_building_inspectable(&w, 0, bid), "a friendly squad in sight");
+        // Back in the fog it can still be asked about, as it was last seen.
+        let mut left = w.clone();
+        let s = left.squads.get_mut(&scout).unwrap();
+        (s.x, s.z) = (-bx, -bz);
+        left.step();
+        assert!(!left.is_point_visible_to_team(0, bx, bz));
+        left.buildings.iter_mut().find(|b| b.id == bid).unwrap().hp *= 0.5;
+        assert!(enemy_building_inspectable(&left, 0, bid));
+        let ctrl = PlayerControlState { inspected_enemy_building: Some(bid), ..default() };
+        let card = crate::gui::inspected_enemy_building_card(&left, 0, &ctrl).expect("its card");
+        assert!(card.desc.contains("last seen") && card.hp_ratio > 0.99, "{} {}", card.desc, card.hp_ratio);
         let sim = sim_of(w);
         assert_eq!(
             enemy_inspect_pick(&sim, 0, Some((bx, bz)), None),

@@ -15,6 +15,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::ice_surface::SurfaceHeight;
 use bevy::prelude::*;
 use bevy::render::primitives::Aabb;
 use bevy::render::view::VisibilitySystems;
@@ -32,7 +33,7 @@ use crate::units::{UnitArtKind, UnitRenderLibrary, UnitSkeleton};
 use crate::{
     CombatVfxState, DroppedSlotItemVisual, DroppedWeaponVisual, FogShroudState, MapScopedEntity, RetailSetPieceAssets,
     SharedAssets, SimPoseInterpolation, SimResource, TerrainCraterDeform,
-    crater_offset_at, paradrop_cargo_position, pov_team, projectile_seen, soldier_ground_height,
+    crater_offset_at, paradrop_cargo_position, pov_team, projectile_seen,
     spawn_art_parts, spawn_chute_dome, spawn_ground_dust, supply_crate_pieces, visible_squad_ids,
 };
 
@@ -494,7 +495,7 @@ pub(crate) fn hang_canopies(
         if seen { Visibility::Visible } else { Visibility::Hidden }
     };
     let ground = |x: f32, z: f32| {
-        soldier_ground_height(world.height_at(x, z), crater_offset_at(craters.as_deref(), x, z), false)
+        world.dug_surface_at(x, z, crater_offset_at(craters.as_deref(), x, z))
     };
     for (entity, mut canopy, mut stands, mut visibility) in &mut canopies {
         let canopy = &mut *canopy;
@@ -575,7 +576,7 @@ pub(crate) fn sync_crates(
     let lead = interp.map_or(0.0, |i| i.ordnance_lead);
     let rig = lib.as_deref().zip(bank.as_deref()).and_then(|(lib, bank)| Rig::of(lib, bank));
     let ground = |x: f32, z: f32| {
-        soldier_ground_height(world.height_at(x, z), crater_offset_at(craters.as_deref(), x, z), false)
+        world.dug_surface_at(x, z, crater_offset_at(craters.as_deref(), x, z))
     };
     let seen = |c: &SupplyCrate| projectile_seen(world, pov_team(sim.fog_pov), c.owner_team, c.x, c.z);
     let shown = |c: &SupplyCrate| if seen(c) { Visibility::Visible } else { Visibility::Hidden };
@@ -630,14 +631,14 @@ pub(crate) fn sync_crates(
 /// A gun without its crew, and a weapon left lying, are on the ground as it is drawn. They stood
 /// on it as it was before the shells: the gun of a crew killed in a crater jumped up to hang
 /// over it.
-fn seat_lost_weapons(
+pub(crate) fn seat_lost_weapons(
     sim: Res<SimResource>,
     craters: Option<Res<TerrainCraterDeform>>,
     mut lost: Query<&mut Transform, Or<(With<DroppedWeaponVisual>, With<DroppedSlotItemVisual>)>>,
 ) {
     for mut stands in &mut lost {
         let Vec3 { x, z, .. } = stands.translation;
-        let y = soldier_ground_height(sim.world.height_at(x, z), crater_offset_at(craters.as_deref(), x, z), false);
+        let y = sim.world.dug_surface_at(x, z, crater_offset_at(craters.as_deref(), x, z));
         if stands.translation.y != y {
             stands.translation.y = y;
         }

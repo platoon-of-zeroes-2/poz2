@@ -17,9 +17,10 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 use poz2_art::{MeshPartKind, RgaArchive, RgaClip, RgmBone, RgmModel, RgmSubmesh, RgoAnimator, RgoRest};
-use poz2_sim::{BaseModule, BaseModuleKind, BaseModuleState, BuildingId, BuildingKind, BunkerUpgrade, FieldDefense, PlacedBuilding, SimWorld};
+use poz2_sim::{BaseModule, BaseModuleKind, BaseModuleState, BuildingId, BuildingKind, BunkerUpgrade, FieldDefense, PlacedBuilding, StructureId};
 use poz2_vfs::Vfs;
 
+use crate::scouted::Known;
 use crate::units::{self, UnitArtKind, UnitRenderLibrary};
 use crate::structure_flak::{self, Flak, FlakParts, Moves};
 use crate::{SimResource, construction};
@@ -415,7 +416,7 @@ fn same_place(a: &RgmSubmesh, b: &RgmSubmesh) -> bool {
 
 // --- Drawing ---------------------------------------------------------------------------------
 
-type Part = (Handle<Mesh>, Handle<StandardMaterial>);
+pub(crate) type Part = (Handle<Mesh>, Handle<StandardMaterial>);
 
 /// The parts of a structure on the graphics card.
 #[derive(Default)]
@@ -484,39 +485,60 @@ pub(crate) enum StandsFor {
 }
 
 impl StandsFor {
-    /// How it looks now; `None` if the simulation has it no more.
-    fn look(self, world: &SimWorld) -> Option<Look> {
+    /// How it looks to the viewer; `None` if there is no such thing for all they know.
+    fn look(self, known: Known) -> Option<Look> {
         Some(match self {
-            Self::Building(id) => building_look(world, world.buildings.iter().find(|b| b.id == id)?),
-            Self::Defense(id) => defense_look(world.field_defenses.iter().find(|d| d.id == id)?),
-            Self::Module(id) => module_look(world.base_modules.iter().find(|m| m.id == id)?),
+            Self::Building(id) => building_look(known, known.building(id)?),
+            Self::Defense(id) => defense_look(known.defense(id)?),
+            Self::Module(id) => {
+                let m = known.module(id)?;
+                let mut look = module_look(m);
+                // The commander's M1919A6 stands on a US Forces rack before Weapon Racks does.
+                if look.fit == Fit::Closed
+                    && m.kind == BaseModuleKind::UsfWeaponRack
+                    && known.sees_plans_of(m.owner)
+                    && crate::usf_rack::usf_rack(known.world, m.owner).is_some()
+                {
+                    look.fit = Fit::Stock;
+                }
+                look
+            }
+        })
+    }
+
+    /// Whether it is drawn as it was last seen, out of sight now.
+    pub fn is_ghost(self, known: Known) -> bool {
+        known.is_ghost(match self {
+            Self::Building(id) => StructureId::Building(id),
+            Self::Defense(id) => StructureId::Defense(id),
+            Self::Module(id) => StructureId::Module(id),
         })
     }
 
     /// How much of the work on it is done, 0 to 1.
-    pub fn done(self, world: &SimWorld) -> Option<f32> {
+    pub fn done(self, known: Known) -> Option<f32> {
         let done = match self {
-            Self::Building(id) => world.buildings.iter().find(|b| b.id == id)?.build_progress,
-            Self::Defense(id) => world.field_defenses.iter().find(|d| d.id == id)?.build_progress,
-            Self::Module(id) => world.base_modules.iter().find(|m| m.id == id)?.progress,
+            Self::Building(id) => known.building(id)?.build_progress,
+            Self::Defense(id) => known.defense(id)?.build_progress,
+            Self::Module(id) => known.module(id)?.progress,
         };
         Some(done.clamp(0.0, 1.0))
     }
 }
 
-fn building_look(world: &SimWorld, b: &PlacedBuilding) -> Look {
-    let is_ruin = |m: &BaseModule| m.building_id == Some(b.id) && m.state == BaseModuleState::Wrecked;
+fn building_look(known: Known, b: &PlacedBuilding) -> Look {
+    let is_ruin = |m: &&BaseModule| m.building_id == Some(b.id) && m.state == BaseModuleState::Wrecked;
     let wear = match b.is_complete() {
         _ if b.hp <= 0.0 => Wear::Wrecked,
         true => Wear::of(b.hp, b.max_hp),
         // What rises from its ruin is one until it is done.
-        false if b.kind == BuildingKind::Hq || world.base_modules.iter().any(is_ruin) => Wear::Wrecked,
+        false if b.kind == BuildingKind::Hq || known.modules().iter().any(is_ruin) => Wear::Wrecked,
         false => Wear::Whole,
     };
     let fit = match () {
         _ if wear == Wear::Whole && !b.is_complete() => Fit::Rising,
         // The bunkers of a base have their machine gun from the start.
-        _ if world.base_defense_kind(b.id).is_some() => Fit::Mg,
+        _ if b.kind == BuildingKind::BaseBunker => Fit::Mg,
         _ => Fit::Stock,
     };
     Look { wear, fit }
@@ -553,7 +575,7 @@ fn module_look(m: &BaseModule) -> Look {
 /// A drawn structure. Its parts are children of its entity.
 #[derive(Component)]
 pub(crate) struct Dressed {
-    stands_for: StandsFor,
+    pub stands_for: StandsFor,
     pub art: UnitArtKind,
     pub look: Look,
     /// Where the model's origin lies in the structure's frame.
@@ -579,7 +601,7 @@ impl Dressed {
     /// no such model is loaded.
     pub fn new(
         lib: &UnitRenderLibrary,
-        world: &SimWorld,
+        known: Known,
         art: UnitArtKind,
         stands_for: StandsFor,
         offset: Vec3,
@@ -587,7 +609,7 @@ impl Dressed {
         lib.parts.contains_key(&art).then(|| Self {
             stands_for,
             art,
-            look: stands_for.look(world).unwrap_or_default(),
+            look: stands_for.look(known).unwrap_or_default(),
             offset,
             has_ruin: lib.has_ruin(art),
             rises: if lib.plan(art).is_some() { Rises::Staged } else { Rises::Stretched },
@@ -605,17 +627,17 @@ impl Dressed {
 
     /// Where the simulation has the machine gun of this structure, and the team it fires for,
     /// while it has one that can fire.
-    pub fn machine_gun(&self, world: &SimWorld) -> Option<((f32, f32), u8)> {
+    pub fn machine_gun(&self, known: Known) -> Option<((f32, f32), u8)> {
         if self.look.fit != Fit::Mg || self.look.wear == Wear::Wrecked {
             return None;
         }
         match self.stands_for {
             StandsFor::Building(id) => {
-                let b = world.buildings.iter().find(|b| b.id == id && b.is_complete())?;
+                let b = known.building(id).filter(|b| b.is_complete())?;
                 Some(((b.x, b.z), b.team))
             }
             StandsFor::Defense(id) => {
-                let d = world.field_defenses.iter().find(|d| d.id == id && d.build_progress >= 1.0 && !d.destroyed)?;
+                let d = known.defense(id).filter(|d| d.build_progress >= 1.0 && !d.destroyed)?;
                 Some(((d.x, d.z), d.team))
             }
             StandsFor::Module(_) => None,
@@ -623,9 +645,9 @@ impl Dressed {
     }
 
     /// Where the simulation has the building this is, and its team.
-    pub fn stands_at(&self, world: &SimWorld) -> Option<((f32, f32), u8)> {
+    pub fn stands_at(&self, known: Known) -> Option<((f32, f32), u8)> {
         let StandsFor::Building(id) = self.stands_for else { return None };
-        world.buildings.iter().find(|b| b.id == id).map(|b| ((b.x, b.z), b.team))
+        known.building(id).map(|b| ((b.x, b.z), b.team))
     }
 
     /// Draws it under `root`.
@@ -670,20 +692,22 @@ impl Dressed {
 #[derive(Component)]
 pub(crate) struct StructurePart;
 
-/// Structures look as the simulation has them.
+/// Structures look as the viewer sees them, or last saw them.
 pub(crate) fn keep_up(
     mut commands: Commands,
     sim: Res<SimResource>,
     lib: Res<UnitRenderLibrary>,
     mut structures: Query<(Entity, &mut Dressed, Option<&Children>)>,
     parts: Query<(), With<StructurePart>>,
-    mut seen: Local<Option<u64>>,
+    mut seen: Local<Option<(u64, crate::FogPov)>>,
 ) {
-    if seen.replace(sim.world.tick) == Some(sim.world.tick) {
+    let now = (sim.world.tick, sim.fog_pov);
+    if seen.replace(now) == Some(now) {
         return;
     }
+    let known = Known::of(&sim);
     for (root, mut dressed, children) in &mut structures {
-        let Some(look) = dressed.stands_for.look(&sim.world) else { continue };
+        let Some(look) = dressed.stands_for.look(known) else { continue };
         // A gun has one look, once it is there.
         let changes = lib.looks.contains_key(&dressed.art) || dressed.rises == Rises::Last;
         if look == dressed.look || !changes {

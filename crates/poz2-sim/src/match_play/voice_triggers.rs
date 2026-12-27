@@ -454,7 +454,8 @@ impl SimWorld {
                     z: s.z,
                 });
             }
-            if s.vet_level > b.vet_level {
+            // A veteran crew climbing into an empty vehicle brings its rank, it earns none.
+            if s.vet_level > b.vet_level && !b.criticals[5] {
                 out.push(VoiceTriggerEvent::VetGained {
                     squad_id: id,
                     team: s.team,
@@ -575,8 +576,9 @@ impl SimWorld {
                     .filter(|(kid, k)| {
                         k.team != victim_team
                             && before.squads.get(kid).is_some_and(|b| {
-                                k.infantry_kills > b.infantry_kills
-                                    || k.vehicle_kills > b.vehicle_kills
+                                !b.criticals[5]
+                                    && (k.infantry_kills > b.infantry_kills
+                                        || k.vehicle_kills > b.vehicle_kills)
                             })
                     })
                     .min_by(|a, b| {

@@ -13,15 +13,15 @@ use crate::lobby::widgets::{row, set_text, text};
 use crate::lobby::{BRASS, GO_EDGE, MILITARY_BRASS, MUTED, PAPER, ROW_BG, STEEL_EDGE};
 
 /// The release [`HIGHLIGHTS`] are about.
-const RELEASE: &str = "v0.94.0";
+const RELEASE: &str = "v0.94.1";
 
 /// What a player notices, the best first: a headline and one plain sentence.
 const HIGHLIGHTS: [(&str, &str); 5] = [
-    ("A battlefield with depth", "Un-bleached lighting and SSAO contact shadows."),
-    ("Six-character room codes", "Short enough to read out loud, with native copy and paste."),
-    ("Better lobbies", "Guests pick their faction and switch teams; any player can cancel the 5 s start countdown."),
-    ("Updates from poz2.org", "The game keeps itself up to date, straight from the project's own site."),
-    ("40+ playtest fixes", "Multiplayer, balance, sound and interface fixes from your matches."),
+    ("3x smoother frame rates", "Fixed CPU worker thrashing for ~160 FPS at 4K High, with safe fullscreen switching."),
+    ("Fog-of-war building memory", "Enemy bases stay hidden until scouted, then freeze in their last-seen state."),
+    ("Richer wrecks & river ice", "Weathered tank wrecks with ammo cook-off flames and dark translucent river ice."),
+    ("USF racks, crews & HUD", "Physical base weapon racks, crew vet transfers, retreating '!' glow and allied inspection."),
+    ("Menu, audio & Windows trust", "Bevelled war-like menu buttons, Ctrl+M audio fix, Steam/CoH2 ladder sync and .exe icon."),
 ];
 
 /// One button of the link strip.
