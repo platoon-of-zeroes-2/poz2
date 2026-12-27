@@ -69,9 +69,9 @@ cargo run -p poz2-cli -- stats --markdown
 | --- | --- |
 | ![Battlefield, Lighting & SSAO](docs/screenshots/battlefield-houses.jpg) | ![Armor & Infantry Close-Up](docs/screenshots/units-closeup.jpg) |
 
-| Winter Battlefield — Oka River | Winter Battlefield — Nordwind |
+| Winter Urban Combat — City 17 | Winter Frontline — Nordwind |
 | --- | --- |
-| ![Winter Battlefield — Oka River](docs/screenshots/winter-okariver.jpg) | ![Winter Battlefield — Nordwind](docs/screenshots/winter-nordwind.jpg) |
+| ![Winter Urban Combat — City 17](docs/screenshots/winter-city17-streets.jpg) | ![Winter Frontline — Nordwind](docs/screenshots/winter-nordwind.jpg) |
 
 | Katyusha Rocket Salvo & HUD | Multiplayer & Skirmish Lobby |
 | --- | --- |
@@ -217,11 +217,13 @@ which build it is:
   warning.
 - Friend bundles carry the version in their names (`PlatoonOfZeroes2-Windows-x64-v0.65.0.zip`)
   and in `README-FIRST.txt`.
-- **Report Bug** (pause menu, and the lobby's bottom-right corner) opens the site named
-  by `bug_report_url` in `update.json` (or the self-hosted update server's report form),
-  with build, map and army filled in. Without one it opens a pre-filled GitHub issue
-  (version, commit, OS, map, faction and a short template). No player names, addresses,
-  tokens or file paths go into the link.
+- Official tagged builds also embed a 12-hex canonical source **tree stamp** (`Cargo.toml` + `crates/`) so identical builds published on `poz2.org` and GitHub Releases match seamlessly in multiplayer lobbies.
+- **Report Bug** (pause menu, and the lobby's bottom-right corner) opens `https://poz2.org/bugs` (or the site named by `bug_report_url` in `update.json`), with build, map and army filled in. Without one it opens a pre-filled GitHub issue (version, commit, OS, map, faction and a short template). No player names, addresses, tokens or file paths go into the link.
+
+## Code Signing Policy & Privacy
+
+- **Code Signing Policy:** Free Windows code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/) (application pending/active for official `platoon-of-zeroes-2/poz2` releases). Official signed Windows binaries are built exclusively from tagged commits on GitHub-hosted runners via [`.github/workflows/release.yml`](.github/workflows/release.yml) and approved by the project maintainers (`platoon-of-zeroes-2`). Release manifests are additionally verified client-side with an Ed25519 signature (`manifest.json.sig`).
+- **Privacy:** POZ2 collects zero telemetry, analytics, or advertising data. Multiplayer connections send only match/lobby state to the server or P2P host you join. Optional Steam account linking at `https://poz2.org/link` uses Steam OpenID 2.0 (POZ2 never sees your Steam password or private account details) and stores only your public Steam ID, Steam display name, country, and public CoH2 ladder standings/recent match history; the public ladder displays your display name, country, and standings, never your Steam ID.
 
 ## Legal
 
