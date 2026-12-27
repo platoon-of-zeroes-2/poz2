@@ -108,13 +108,16 @@ mod walk_motion;
 // Ordnance, aircraft, effects and sound
 mod air_drops;
 mod aircraft_flight;
+mod armor_strike_fx;
 mod audio;
 mod battle_fx;
 mod call_in_smoke;
+mod cannon_blast_fx;
 mod crush_debris;
 mod debris_fx;
 mod display_mode;
 mod facade_fill;
+mod hull_plates;
 mod leaflets;
 mod munition_meshes;
 mod munitions;
@@ -152,6 +155,8 @@ mod tread_marks;
 // Tests that cross modules, and audits of the installed game's art
 #[cfg(test)]
 mod aircraft_tests;
+#[cfg(test)]
+mod armored_combat_tests;
 #[cfg(test)]
 mod barrage_and_placement_tests;
 #[cfg(test)]
@@ -16049,13 +16054,15 @@ fn sync_combat_vfx(
     >,
     unit_lib: Option<Res<UnitRenderLibrary>>,
     surface: Option<Res<MapSurface>>,
-    (m43, drawn, m55fx, mut shake, house_mesh, nests): (
+    (m43, drawn, m55fx, mut shake, house_mesh, nests, options, hot): (
         Option<Res<M43VfxAssets>>,
         Option<Res<DrawnSoldierSpots>>,
         Option<Res<battle_fx::ExplosionFxAssets>>,
         Option<ResMut<battle_fx::CameraShake>>,
         Option<Res<props::PropMeshBounds>>,
         Option<Res<gunners::Muzzles>>,
+        Option<Res<GameOptions>>,
+        Option<Res<armor_strike_fx::HotFxAssets>>,
     ),
 ) {
     let dt = time.delta_secs().clamp(0.001, 0.06);
@@ -16121,6 +16128,24 @@ fn sync_combat_vfx(
         let mut hmg_budget = 6usize;
         let mut crew_sidearm_budget = 6usize;
         let shot_classes = sim.world.last_shot_ordnance_classes();
+        let hot = hot.map(|h| h.clone()).unwrap_or_default();
+        let quality = battle_fx::quality_of(options.as_deref());
+        let mut full_blasts = cannon_blast_fx::FULL_BLASTS_PER_TICK;
+        let mut blast_of = |world: &SimWorld, shot: &poz2_sim::ShotEvent, muzzle: Vec3, yaw: f32| {
+            let full = full_blasts > 0;
+            full_blasts = full_blasts.saturating_sub(1);
+            cannon_blast_fx::CannonBlast {
+                muzzle,
+                yaw,
+                ground: world.surface_at(muzzle.x, muzzle.z),
+                surface: surface
+                    .as_deref()
+                    .map_or(SurfaceMaterialKind::Grass, |s| s.material_at(world.map(), muzzle.x, muzzle.z)),
+                bore_mm: battle_fx::shot_bore_mm(world, shot),
+                k: cannon_smoke_scale(world, shot),
+                quality: if full { quality } else { graphics_presets::GraphicsQuality::Low },
+            }
+        };
         for (shot_idx, shot) in sim.world.last_shots.iter().enumerate() {
             let (fx, fz) = shot.from;
             let (tx, tz) = shot.to;
@@ -16185,13 +16210,15 @@ fn sync_combat_vfx(
                 if let Some((muzzle, yaw)) = at_gun_muzzle(&sim.world, shot, house_mesh.as_deref()) {
                     // BUG-172: sized to the gun's caliber (ZiS-3 76 mm = 1), one slim round.
                     let k = cannon_smoke_scale(&sim.world, shot);
-                    let ground = sim.world.surface_at(muzzle.x, muzzle.z);
-                    spawn_at_gun_muzzle_blast(&mut commands, &shared, &mut vfx_state, muzzle, yaw, ground, k);
+                    let blast = blast_of(&sim.world, shot, muzzle, yaw);
+                    cannon_blast_fx::spawn_cannon_blast(&mut commands, &shared, &hot, &mut vfx_state, &blast);
                     let target = Vec3::new(tx, sim.world.surface_at(tx, tz) + 1.0, tz);
                     // M68 BUG-257: a glowing steel-orange AP slug and its streak fly at a
                     // readable speed; the impact bursts when the drawn round arrives (the
                     // sim's hit has already landed, only its picture waits).
-                    spawn_at_gun_round_slug(&mut commands, &shared, muzzle, target, Some((*shot, dir_x, dir_z)));
+                    // `armor_strike_fx` draws what it does to a tank.
+                    let impact = (!armor_strike_fx::strikes_armor(&sim.world, shot)).then_some((*shot, dir_x, dir_z));
+                    spawn_at_gun_round_slug(&mut commands, &shared, muzzle, target, impact);
                     if let Some(fx) = m55fx.as_deref() {
                         let seed = vfx_state.next_f32();
                         battle_fx::spawn_at_gun_round_fx(&mut commands, fx, muzzle, target, k, seed);
@@ -16237,18 +16264,21 @@ fn sync_combat_vfx(
 
                 // Muzzle flash and propellant smoke sized to the gun (Milestone 35, JD: "smoke
                 // plumes from T-70 shots look too cartoony"): a T-70's 45 mm gives a crisp
-                // compact puff, an ISU-152 a heavy bank.
-                let k = if mounted.is_some() { MOUNTED_FLAK_SMOKE } else { cannon_smoke_scale(&sim.world, shot) };
-                spawn_cannon_muzzle_smoke(
-                    &mut commands,
-                    &shared,
-                    &mut vfx_state,
-                    muzzle_pos,
-                    Vec2::new(dir_x, dir_z),
-                    k,
-                );
+                // compact puff, an ISU-152 a heavy bank. An autocannon and a gun on a
+                // structure keep the small flash.
+                let blast = blast_of(&sim.world, shot, muzzle_pos, dir_x.atan2(dir_z));
+                if mounted.is_some() || blast.bore_mm <= cannon_blast_fx::SMALL_FLASH_BORE_MM {
+                    let k = if mounted.is_some() { MOUNTED_FLAK_SMOKE } else { blast.k };
+                    let ahead = Vec2::new(dir_x, dir_z);
+                    spawn_cannon_muzzle_smoke(&mut commands, &shared, &mut vfx_state, muzzle_pos, ahead, k);
+                } else {
+                    cannon_blast_fx::spawn_cannon_blast(&mut commands, &shared, &hot, &mut vfx_state, &blast);
+                }
 
-                spawn_cannon_impact(&mut commands, &shared, &mut vfx_state, &sim.world, shot, dir_x, dir_z);
+                // `armor_strike_fx` draws what it does to a tank, when the round gets there.
+                if !armor_strike_fx::strikes_armor(&sim.world, shot) {
+                    spawn_cannon_impact(&mut commands, &shared, &mut vfx_state, &sim.world, shot, dir_x, dir_z);
+                }
             } else if let Some(crew) = crew_sidearm_shot(&sim.world, shot_idx) {
                 // A team weapon's spare crewman fires his own rifle or pistol (Milestone 35):
                 // a small flash at his muzzle and one golden tracer, never an MG burst.
@@ -20923,10 +20953,6 @@ pub(crate) fn at_gun_barrel_tip(x: f32, z: f32, ground: f32, yaw: f32) -> Vec3 {
     Vec3::new(x + s * AT_GUN_MUZZLE_FORWARD_M, ground + AT_GUN_MUZZLE_HEIGHT_M, z + c * AT_GUN_MUZZLE_FORWARD_M)
 }
 
-/// The AT gun's forward blast cone: `(metres down the bore, fireball scale)`, widest at
-/// the muzzle brake and tapering away from it.
-pub(crate) const AT_GUN_BLAST_CONE: [(f32, f32); 5] = [(0.3, 1.25), (0.95, 1.05), (1.6, 0.82), (2.3, 0.6), (3.0, 0.4)];
-
 /// AT gun barrel tip: height above the ground and reach ahead of the carriage (m).
 const AT_GUN_MUZZLE_HEIGHT_M: f32 = 1.05;
 const AT_GUN_MUZZLE_FORWARD_M: f32 = 2.1;
@@ -20939,142 +20965,6 @@ pub(crate) fn muzzle_brake_jets(yaw: f32) -> [Vec2; 2] {
     let l = yaw + MUZZLE_BRAKE_VENT_RAD;
     let r = yaw - MUZZLE_BRAKE_VENT_RAD;
     [Vec2::new(l.sin(), l.cos()), Vec2::new(r.sin(), r.cos())]
-}
-
-/// BUG-172: the flash of an AT gun of caliber scale `k` (76 mm = 1): `(core (scale, life)
-/// pair, forward cone (metres down the bore, scale), side-jet scale)`. A crisp, short
-/// 76 mm blast cone about a metre across, not the run of 1.25-2 m glowing balls that read
-/// as cartoon blobs.
-pub(crate) fn at_gun_flash_profile(k: f32) -> ([(f32, f32); 2], Vec<(f32, f32)>, f32) {
-    let k = k.clamp(0.6, 1.4);
-    let core = [(0.85 * k, 0.07), (0.55 * k, 0.12)];
-    let cone = AT_GUN_BLAST_CONE
-        .iter()
-        .map(|&(along, scale)| (along * 0.8 * k, scale * 0.5 * k))
-        .collect();
-    (core, cone, 0.3 * k)
-}
-
-/// An AT gun's report: a bright core, a short forward flame cone, twin muzzle-brake flame
-/// jets, billowing grey gunsmoke pushed forward and to the sides, and a dust shockwave
-/// off the ground under the brake, all sized by caliber `k` (BUG-172).
-#[allow(clippy::too_many_arguments)]
-fn spawn_at_gun_muzzle_blast(
-    commands: &mut Commands,
-    shared: &SharedAssets,
-    vfx: &mut CombatVfxState,
-    muzzle: Vec3,
-    yaw: f32,
-    ground: f32,
-    k: f32,
-) {
-    let fwd = Vec3::new(yaw.sin(), 0.0, yaw.cos());
-    let (core, cone, jet) = at_gun_flash_profile(k);
-    // Orange-white core.
-    for (scale, life) in core {
-        commands.spawn((
-            Mesh3d(shared.vfx_sphere_mesh.clone()),
-            MeshMaterial3d(shared.mat_muzzle_flash.clone()),
-            Transform::from_translation(muzzle + fwd * 0.3).with_scale(Vec3::splat(scale)),
-            bevy::pbr::NotShadowCaster,
-            CombatVfxParticle {
-                vel: fwd * 7.0,
-                age: 0.0,
-                max_age: life,
-                start_scale: scale * 1.15,
-                end_scale: 0.1,
-                gravity: 0.0,
-                spin: 5.0,
-            },
-            MapScopedEntity,
-        ));
-    }
-    // Bright white-orange forward blast cone: a run of shrinking flames down the bore.
-    for (i, (along, scale)) in cone.iter().enumerate() {
-        commands.spawn((
-            Mesh3d(shared.vfx_sphere_mesh.clone()),
-            MeshMaterial3d(if i < 2 { shared.mat_muzzle_flash.clone() } else { shared.mat_impact_fire.clone() }),
-            Transform::from_translation(muzzle + fwd * *along).with_scale(Vec3::splat(*scale)),
-            bevy::pbr::NotShadowCaster,
-            CombatVfxParticle {
-                vel: fwd * (12.0 - i as f32 * 1.5),
-                age: 0.0,
-                max_age: 0.06 + i as f32 * 0.015,
-                start_scale: *scale,
-                end_scale: scale * 0.2,
-                gravity: 0.0,
-                spin: 0.0,
-            },
-            MapScopedEntity,
-        ));
-    }
-    // Twin side-vented flame jets.
-    for side_jet in muzzle_brake_jets(yaw) {
-        let d = Vec3::new(side_jet.x, 0.05, side_jet.y);
-        for i in 0..2usize {
-            commands.spawn((
-                Mesh3d(shared.vfx_sphere_mesh.clone()),
-                MeshMaterial3d(if i == 0 { shared.mat_muzzle_flash.clone() } else { shared.mat_impact_fire.clone() }),
-                Transform::from_translation(muzzle + d * (0.2 + i as f32 * 0.25)).with_scale(Vec3::splat(jet)),
-                bevy::pbr::NotShadowCaster,
-                CombatVfxParticle {
-                    vel: d * (9.0 - i as f32 * 2.0),
-                    age: 0.0,
-                    max_age: 0.07 + i as f32 * 0.03,
-                    start_scale: jet * (1.2 - 0.3 * i as f32),
-                    end_scale: 0.06,
-                    gravity: 0.0,
-                    spin: 0.0,
-                },
-                MapScopedEntity,
-            ));
-        }
-    }
-    // Thick grey-white gunsmoke: forward down the bore and out of both vents.
-    let side = muzzle_brake_jets(yaw);
-    for p in 0..6usize {
-        let dir = match p % 3 {
-            0 => fwd,
-            1 => Vec3::new(side[0].x, 0.0, side[0].y),
-            _ => Vec3::new(side[1].x, 0.0, side[1].y),
-        };
-        let speed = if p % 3 == 0 { 6.5 + p as f32 } else { 3.2 + p as f32 * 0.4 };
-        let spec = PuffSpec::new(SmokeTone::WarmGray, 1.8 + p as f32 * 0.35, 1.0, 3.8 + p as f32 * 0.3)
-            .vel(dir * speed + Vec3::Y * (0.8 + 0.25 * p as f32))
-            .buoyancy(0.35)
-            .drag(1.5)
-            .fade_in(0.05)
-            .opacity(0.9)
-            .turbulence(0.35)
-            .spin((vfx.next_f32() - 0.5) * 0.8);
-        spawn_volumetric_puff(commands, shared, muzzle, spec, vfx.next_f32());
-    }
-    // Dust shockwave kicked off the ground under the muzzle brake.
-    let under = Vec3::new(muzzle.x, ground, muzzle.z);
-    spawn_volumetric_puff_with_mesh(
-        commands,
-        shared,
-        shared.shockwave_mesh.clone(),
-        under + Vec3::Y * 0.15,
-        PuffSpec::new(SmokeTone::Dust, 0.45, 0.8, 6.5)
-            .fade_in(0.02)
-            .drag(0.0)
-            .turbulence(0.0)
-            .spin(0.0)
-            .opacity(0.8)
-            .flat(),
-        0.2,
-    );
-    for k in 0..5usize {
-        let a = yaw + (k as f32 - 2.0) * 0.7;
-        let spec = PuffSpec::new(SmokeTone::Dust, 1.4 + vfx.next_f32() * 0.6, 0.7, 2.6)
-            .vel(Vec3::new(a.sin() * 3.6, 0.7, a.cos() * 3.6))
-            .buoyancy(0.12)
-            .drag(1.6)
-            .fade_in(0.03)
-            .opacity(0.75);
-        spawn_volumetric_puff(commands, shared, under + Vec3::Y * 0.3, spec, vfx.next_f32());
-    }
 }
 
 /// A cannon shell's landing: a ricochet spark shower off armour it failed to
@@ -27076,7 +26966,7 @@ type CaptureTransientVfx<'w, 's> = Query<
     's,
     Entity,
     (
-        Or<(With<CombatVfxParticle>, With<TracerRound>, With<ParachuteFlare>)>,
+        Or<(With<CombatVfxParticle>, With<TracerRound>, With<ParachuteFlare>, With<armor_strike_fx::ArmorFx>)>,
         Without<RtsCamera>,
     ),
 >;
@@ -31604,7 +31494,7 @@ type ReplaySeekStaleFilter = Or<(
     With<TickerUi>,
     With<PointBadgeUi>,
     With<BattlefieldCorpse>,
-    Or<(With<DebrisChunk>, With<CombatVfxParticle>)>,
+    Or<(With<DebrisChunk>, With<CombatVfxParticle>, With<armor_strike_fx::ArmorFx>)>,
 )>;
 
 /// Take the replay's pending seek, restore the world to that tick, and clear the
@@ -47231,16 +47121,9 @@ mod m60_lane_c_render_tests {
     /// round one slim streak that flies with the AP shell, not two drifting tracers.
     #[test]
     fn bug172_at_gun_flash_and_round_are_tight_and_synchronised() {
-        let (core, cone, jet) = at_gun_flash_profile(1.0);
-        let biggest = core
-            .iter()
-            .map(|c| c.0)
-            .chain(cone.iter().map(|c| c.1))
-            .fold(0.0f32, f32::max);
-        let old = AT_GUN_BLAST_CONE.iter().map(|c| c.1).fold(0.0f32, f32::max);
-        assert!(biggest <= 0.9 && biggest < old, "flash {biggest} vs old {old}");
-        assert!(core.iter().all(|c| c.1 <= 0.15), "a crisp, short flash");
-        assert!(jet <= 0.35);
+        let [(cone, cone_secs), (jet, jet_secs)] = cannon_blast_fx::blast_flames(1.0);
+        assert!(cone <= 3.0 && jet < 0.6 * cone, "flames of {cone} and {jet} m");
+        assert!(cone_secs <= 0.15 && jet_secs <= 0.15, "a crisp, short flash");
         // M68 BUG-257: the retail streak flies with the glowing AP slug, at the slug's
         // readable speed (a little thicker than BUG-172's hairline, still no blob).
         assert_eq!(battle_fx::AT_GUN_ROUND_MPS, at_gun::AT_ROUND_DRAWN_MPS, "one speed for both");

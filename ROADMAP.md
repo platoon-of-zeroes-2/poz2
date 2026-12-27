@@ -6,7 +6,9 @@ Have a bug report or idea? Use the [Bug Report Form](https://poz2.org/bugs), ope
 
 ---
 
-## Live Now — `v0.95.1` (CoH3 Compact HUD, Pathfinder Beacon Ghost, Audio/Color Sliders, Tabbed Options & Crater Cover)
+## Live Now — `v0.95.2` (Tank Ricochet/Spark/Muzzle VFX, CoH3 Compact HUD, Options & Crater Cover)
+
+- **Tank Impact, Ricochet & Muzzle Blast VFX (`v0.95.2`):** Glowing flying deflected shell ricochets with smoke/ember tails & directional spark fans, explosive penetration bursts + blast soot + cooling molten armor glow anchored to exact loaded hull meshes, twin muzzle-brake side gas jets + ground dust/snow shockwaves, glowing tapered cannon tracers, and target-positioned ricochet/penetration hit audio
 
 - **HUD, Placement & Options Overhaul (`v0.95.1`):** Live-switchable **CoH3-style Compact HUD layout** (`Classic` | `Compact`), **USF Pathfinder Radio Beacon 3D placement ghost** (35 m reinforce + 15 m detection rings), independent **Music / Voice / SFX** volume sliders, live **Brightness (Gamma) / Contrast / Saturation** & **Colorblind Palette** controls, clean **Tabbed Options** (`Gameplay` · `Graphics` · `Audio` · `Profile`), and retail green-crater rarity (heavy bombs, demo charges & crashed aircraft only; howitzers/rockets dig yellow cover)
 - **Battlefield Cover, Parity & Fair Play (`v0.95.0`):** Dynamic yellow/green cover craters & smoking crashed aircraft wrecks, retail barbed-wire hard-blocking infantry (`BUG-685`), crisp **`1024×1024` High / 4K minimap** (`BUG-671`), deterministic **Replay Fair-Play Auditor** (`poz2 audit-replay` + Replay Studio UI), Ed25519 proof-of-key `/link`, reserved `"Commander"`, IPv4/IPv6 GeoIP, and Windows `.zip` + `SHA256SUMS` + SignPath CI workflow
@@ -16,9 +18,8 @@ Have a bug report or idea? Use the [Bug Report Form](https://poz2.org/bugs), ope
 
 ---
 
-## Next Up — `v0.95.2` & `v0.96.0` (Tank Impact/Ricochet VFX, AI Honing & Code Signing)
+## Next Up — `v0.96.0` (AI Honing, Code Signing & Playtest Polish)
 
-- **Tank Impact, Ricochet, Spark & Muzzle Blast VFX (`v0.95.2`):** Glowing flying shell ricochets off sloped armor, dense penetration spark showers + fireball/blast smoke + glowing armor impact scars, punchier cannon tracers, twin muzzle-brake side gas jets, and ground dust/snow shockwaves
 - **AI Honing Pass (Queued — Findings Saved in [`docs/plans/ai-honing-findings.md`](docs/plans/ai-honing-findings.md)):** Base reinforcement turnover (stopping manpower-starved base crowding), infantry-screened HMG objective sharing, proactive Soviet mortar flares & recon flights, and `BUG-719` follow-ups
 - **Code Signing ([plan](docs/plans/windows-code-signing-plan.md)):** Reapply to SignPath Foundation as GitHub/community traction grows (or evaluate Azure Trusted Signing), activating our ready-to-go GitHub Actions signing workflow
 - **Future Optional "POZ2 Evolved" Ruleset ([ideas](docs/plans/future-balance-mod-ideas.md)):** Heavy-crush tanks overrunning AT guns and optional CoH3-style branching Battlegroups alongside Classic CoH2 Parity

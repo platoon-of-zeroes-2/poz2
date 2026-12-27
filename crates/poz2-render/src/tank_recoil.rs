@@ -8,7 +8,7 @@
 use bevy::prelude::*;
 use poz2_sim::{ShotEvent, SimWorld, SquadId};
 
-use crate::{CombatVfxParticle, CombatVfxState, MapScopedEntity, MuzzleLightPool, SharedAssets, SimResource, SquadVisual};
+use crate::{SimResource, SquadVisual};
 
 /// Spring stiffness and damping of the hull (per second squared, per second): about 1.7
 /// swings a second, dying out within three.
@@ -114,41 +114,42 @@ pub(crate) struct HullBlow {
     pub(crate) dir: Vec2,
     /// Tipping speed it gives (rad/s).
     pub(crate) speed: f32,
-    pub(crate) penetrated: bool,
     /// Seconds until the drawn round gets there.
     pub(crate) after: f32,
-    /// Whether the viewer may see the spark.
-    pub(crate) seen: bool,
 }
 
-/// The vehicle a shot struck and how it rocks it, if it was such a round.
-pub(crate) fn hull_blow(world: &SimWorld, shot: &ShotEvent, viewer: Option<u8>) -> Option<HullBlow> {
-    if !shot.hit || !(shot.is_cannon || hollow_charge(shot)) {
-        return None;
-    }
-    let (from, to) = (Vec2::new(shot.from.0, shot.from.1), Vec2::new(shot.to.0, shot.to.1));
-    let struck = world
+/// The enemy vehicle standing where a shot ended.
+pub(crate) fn struck_vehicle<'a>(world: &'a SimWorld, shot: &ShotEvent) -> Option<&'a poz2_sim::Squad> {
+    let to = Vec2::new(shot.to.0, shot.to.1);
+    world
         .squads
         .values()
         .filter(|s| s.role.is_vehicle() && s.models > 0 && s.team != shot.team)
         .map(|s| (s, Vec2::new(s.x, s.z).distance(to)))
         .filter(|(_, d)| *d < STRUCK_WITHIN_M)
-        .min_by(|a, b| a.1.total_cmp(&b.1))?
-        .0;
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(s, _)| s)
+}
+
+/// The vehicle a shot struck and how it rocks it, if it was such a round.
+pub(crate) fn hull_blow(world: &SimWorld, shot: &ShotEvent) -> Option<HullBlow> {
+    if !shot.hit || !(shot.is_cannon || hollow_charge(shot)) {
+        return None;
+    }
+    let (from, to) = (Vec2::new(shot.from.0, shot.from.1), Vec2::new(shot.to.0, shot.to.1));
+    let struck = struck_vehicle(world, shot)?;
     let share = if shot.penetrated { 1.0 } else { DEFLECTED_SHARE };
     let towed = crate::at_gun_muzzle(world, shot, None).is_some();
     Some(HullBlow {
         squad: struck.id,
         dir: (to - from).normalize_or_zero(),
         speed: HIT_KICK * share * round_weight(world, shot) * hull_give(struck.hp_per_model),
-        penetrated: shot.penetrated,
         // A round that is drawn flying lands its blow when it gets there.
         after: match crate::handheld_at::launcher_round(shot) {
             Some(round) => round.flight_secs(from.distance(to)),
             None if towed => crate::at_gun::at_round_flight_secs(from.distance(to)),
             None => 0.0,
         },
-        seen: crate::shot_fx_seen(world, viewer, shot),
     })
 }
 
@@ -166,16 +167,12 @@ pub(crate) struct PendingBlows {
     blows: Vec<HullBlow>,
 }
 
-/// Rocks every hull a round strikes, with a flash and a shower of sparks off its plate.
+/// Rocks every hull a round strikes. `armor_strike_fx` draws what comes off the plate.
 pub(crate) fn rock_struck_hulls(
-    mut commands: Commands,
     time: Res<Time>,
     sim: Res<SimResource>,
-    shared: Option<Res<SharedAssets>>,
-    mut vfx: ResMut<CombatVfxState>,
-    mut lights: Option<ResMut<MuzzleLightPool>>,
     mut pending: Local<PendingBlows>,
-    mut hulls: Query<(&mut SquadVisual, &Transform)>,
+    mut hulls: Query<&mut SquadVisual>,
 ) {
     let world = &sim.world;
     for blow in &mut pending.blows {
@@ -183,57 +180,19 @@ pub(crate) fn rock_struck_hulls(
     }
     if pending.tick != Some(world.tick) {
         pending.tick = Some(world.tick);
-        let viewer = crate::pov_team(sim.fog_pov);
-        pending.blows.extend(world.last_shots.iter().filter_map(|s| hull_blow(world, s, viewer)));
+        pending.blows.extend(world.last_shots.iter().filter_map(|s| hull_blow(world, s)));
     }
     if pending.blows.iter().all(|b| b.after > 0.0) {
         return;
     }
     let landed: Vec<HullBlow> = pending.blows.iter().copied().filter(|b| b.after <= 0.0).collect();
     pending.blows.retain(|b| b.after > 0.0);
-    for (mut hull, tf) in &mut hulls {
+    for mut hull in &mut hulls {
         let id = hull.squad_id;
         for blow in landed.iter().filter(|b| b.squad == id) {
             let yaw = world.squads.get(&blow.squad).map_or(0.0, |s| s.facing_yaw);
             hull.rock.kick(yaw, blow.dir, blow.speed);
-            if let Some(shared) = shared.as_deref().filter(|_| blow.seen) {
-                let at = tf.translation + Vec3::new(-blow.dir.x * 1.9, 1.35, -blow.dir.y * 1.9);
-                spawn_plate_sparks(&mut commands, shared, &mut vfx, at, blow);
-                if let Some(pool) = lights.as_deref_mut() {
-                    pool.flash(at, 420_000.0, 11.0, 0.08);
-                }
-            }
         }
-    }
-}
-
-/// A round on steel: a white flash that is gone in a blink, and hot flecks thrown back off
-/// the plate. One that glances off throws more of them, onward along its flight.
-fn spawn_plate_sparks(commands: &mut Commands, shared: &SharedAssets, vfx: &mut CombatVfxState, at: Vec3, blow: &HullBlow) {
-    let mut fleck = |vel: Vec3, secs: f32, scale: f32, gravity: f32| {
-        commands.spawn((
-            Mesh3d(shared.vfx_sphere_mesh.clone()),
-            MeshMaterial3d(shared.mat_muzzle_flash.clone()),
-            Transform::from_translation(at).with_scale(Vec3::splat(scale)),
-            bevy::pbr::NotShadowCaster,
-            CombatVfxParticle {
-                vel,
-                age: 0.0,
-                max_age: secs,
-                start_scale: scale,
-                end_scale: scale * 0.15,
-                gravity,
-                spin: 0.0,
-            },
-            MapScopedEntity,
-        ));
-    };
-    fleck(Vec3::ZERO, 0.07, 0.95, 0.0);
-    let (count, along) = if blow.penetrated { (6, -5.0) } else { (10, 6.0) };
-    for _ in 0..count {
-        let spread = Vec3::new(vfx.next_f32() - 0.5, vfx.next_f32(), vfx.next_f32() - 0.5) * 7.0;
-        let vel = Vec3::new(blow.dir.x, 0.0, blow.dir.y) * along * (0.5 + vfx.next_f32()) + spread + Vec3::Y * 1.5;
-        fleck(vel, 0.22 + vfx.next_f32() * 0.25, 0.11, 14.0);
     }
 }
 
@@ -310,16 +269,16 @@ mod tests {
             sniper_kill: false,
             weapon_stem: poz2_sim::combat::weapon_stem::WeaponStem::EMPTY,
         };
-        let through = hull_blow(&w, &shot, None).expect("a blow");
+        let through = hull_blow(&w, &shot).expect("a blow");
         assert_eq!((through.squad, through.dir), (struck, Vec2::X));
         assert_eq!(through.after, 0.0);
-        let glanced = hull_blow(&w, &ShotEvent { penetrated: false, ..shot }, None).unwrap();
+        let glanced = hull_blow(&w, &ShotEvent { penetrated: false, ..shot }).unwrap();
         assert!(glanced.speed < through.speed && glanced.speed > 0.0);
-        assert_eq!(hull_blow(&w, &ShotEvent { hit: false, ..shot }, None), None, "a miss");
-        assert_eq!(hull_blow(&w, &ShotEvent { is_cannon: false, ..shot }, None), None, "small arms");
+        assert_eq!(hull_blow(&w, &ShotEvent { hit: false, ..shot }), None, "a miss");
+        assert_eq!(hull_blow(&w, &ShotEvent { is_cannon: false, ..shot }), None, "small arms");
         // A heavy hull takes it better.
         w.squads.get_mut(&struck).unwrap().hp_per_model = 1280.0;
-        assert!(hull_blow(&w, &shot, None).unwrap().speed < through.speed);
+        assert!(hull_blow(&w, &shot).unwrap().speed < through.speed);
         // Firing pushes the hull away from where its gun points, and less than a hit.
         let s = w.squads.get_mut(&gun).unwrap();
         s.turret_yaw = s.facing_yaw;

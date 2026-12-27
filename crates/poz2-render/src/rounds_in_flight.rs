@@ -812,30 +812,59 @@ impl ShellClass {
         }
     }
 
-    /// Colour, and how far it glows past it.
+    /// Colour, and how many times brighter than it the round burns.
     fn colour(self) -> (Color, f32) {
         match self {
-            Self::Autocannon => (Color::srgb(1.0, 0.33, 0.14), 7.0),
-            Self::LightGun => (Color::srgb(1.0, 0.76, 0.32), 6.0),
-            Self::TankGun => (Color::srgb(1.0, 0.95, 0.82), 9.0),
-            Self::Howitzer => (Color::srgb(0.95, 0.5, 0.22), 3.5),
+            Self::Autocannon => (Color::srgb(1.0, 0.36, 0.16), 3.4),
+            Self::LightGun => (Color::srgb(1.0, 0.76, 0.32), 3.6),
+            Self::TankGun => (Color::srgb(1.0, 0.92, 0.68), 4.4),
+            Self::Howitzer => (Color::srgb(1.0, 0.55, 0.22), 3.0),
         }
     }
 }
 
-/// One tracer material for each [`ShellClass`].
+/// An AT gun's round: fiery steel-orange, and how bright it burns.
+const AT_SLUG_COLOUR: (Color, f32) = (Color::srgb(1.0, 0.7, 0.34), 4.0);
+
+/// A shell in flight, one unit from nose to tail like the box it replaces and its wake
+/// behind it: a white-hot dart, a body in the colour of its bore and a glow that tapers away.
+pub(crate) fn shell_tracer_geometry() -> battle_fx::FxCardGeometry {
+    const HOT: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+    const BODY: [f32; 4] = [1.0, 0.82, 0.6, 0.95];
+    const WAKE: [f32; 4] = [1.0, 0.6, 0.35, 0.34];
+    let at = |z: f32| Vec3::Z * z;
+    let mut g = battle_fx::FxCardGeometry::default();
+    for side in [Vec3::X, Vec3::Y] {
+        // The wake first, so the body is blended over it.
+        g.kite(at(-0.1), at(0.35) + side * 0.03, at(TRACER_WAKE_END), at(0.35) - side * 0.03, BODY, WAKE, [1.0, 0.45, 0.2, 0.0]);
+        g.kite(at(-0.5), at(-0.28) + side * 0.035, at(0.5), at(-0.28) - side * 0.035, HOT, HOT, BODY);
+    }
+    g
+}
+
+/// Where the wake of a shell ends, in shell lengths behind its middle.
+const TRACER_WAKE_END: f32 = 1.7;
+
+/// One tracer material for each [`ShellClass`], and the shape and glow of the rounds.
+///
+/// The glow is in the base colour: an unlit material draws no emissive.
 #[derive(Resource)]
-pub(crate) struct ShellTracerMats([Handle<StandardMaterial>; 4]);
+pub(crate) struct ShellTracerMats([Handle<StandardMaterial>; 4], TracerLook);
+
+/// The mesh every shell in flight wears, and an AT gun's material for it.
+struct TracerLook {
+    mesh: Option<Handle<Mesh>>,
+    at_slug: Handle<StandardMaterial>,
+}
 
 impl FromWorld for ShellTracerMats {
     fn from_world(world: &mut World) -> Self {
+        let mesh = world.get_resource_mut::<Assets<Mesh>>().map(|mut m| m.add(shell_tracer_geometry().into_mesh()));
         let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
-        Self(ShellClass::ALL.map(|class| {
-            let (colour, glow) = class.colour();
-            let mut emissive = colour.to_linear() * glow;
-            emissive.alpha = 1.0;
-            materials.add(StandardMaterial { base_color: colour, emissive, unlit: true, ..default() })
-        }))
+        let mut burning = |(colour, glow): (Color, f32)| {
+            materials.add(crate::fx_card_material((colour.to_linear() * glow).with_alpha(1.0), AlphaMode::Blend))
+        };
+        Self(ShellClass::ALL.map(|class| burning(class.colour())), TracerLook { mesh, at_slug: burning(AT_SLUG_COLOUR) })
     }
 }
 
@@ -851,16 +880,29 @@ pub(crate) fn colour_shell_tracers(
     shared: Res<SharedAssets>,
     mats: Res<ShellTracerMats>,
     mut fresh: Query<
-        (Entity, &TracerRound, Option<&crate::AutocannonRound>, &mut MeshMaterial3d<StandardMaterial>),
+        (
+            Entity,
+            &TracerRound,
+            Option<&crate::AutocannonRound>,
+            &mut MeshMaterial3d<StandardMaterial>,
+            Option<&mut Mesh3d>,
+        ),
         (Added<TracerRound>, Without<AtRoundSlug>),
     >,
     mut ribbons: Query<(&mut ExplosionFxSprite, &Transform), Added<ExplosionFxSprite>>,
 ) {
-    for (entity, round, burst, mut mat) in &mut fresh {
+    for (entity, round, burst, mut mat, mesh) in &mut fresh {
         if mat.0 != shared.mat_tracer {
             continue;
         }
+        // Only once it is known for a shell: a stray round keeps the box.
+        let wear = |mesh: Option<Mut<Mesh3d>>| {
+            if let (Some(mut mesh), Some(shell)) = (mesh, &mats.1.mesh) {
+                mesh.0 = shell.clone();
+            }
+        };
         if let Some(crate::AutocannonRound(class)) = burst {
+            wear(mesh);
             mat.0 = mats.0[*class as usize].clone();
             commands.entity(entity).insert(ShellTracer(*class));
             continue;
@@ -876,6 +918,7 @@ pub(crate) fn colour_shell_tracers(
             continue;
         };
         let class = ShellClass::of_bore(battle_fx::shot_bore_mm(&sim.world, shot));
+        wear(mesh);
         mat.0 = mats.0[class as usize].clone();
         commands.entity(entity).insert(ShellTracer(class));
         for (mut ribbon, tf) in &mut ribbons {
@@ -887,6 +930,19 @@ pub(crate) fn colour_shell_tracers(
                 ribbon.start_size *= class.ribbon();
                 ribbon.end_size *= class.ribbon();
             }
+        }
+    }
+}
+
+/// Give an AT gun's round just fired the burning dart of a tank's shell in its own colour.
+pub(crate) fn dress_at_slugs(
+    mats: Res<ShellTracerMats>,
+    mut fresh: Query<(&mut MeshMaterial3d<StandardMaterial>, &mut Mesh3d), Added<AtRoundSlug>>,
+) {
+    for (mut mat, mut mesh) in &mut fresh {
+        mat.0 = mats.1.at_slug.clone();
+        if let Some(shell) = &mats.1.mesh {
+            mesh.0 = shell.clone();
         }
     }
 }

@@ -107,7 +107,7 @@ type MatchVisual = Or<(
     With<DebrisChunk>,
     With<CombatVfxParticle>,
     With<VolumetricPuff>,
-    With<ExplosionFxSprite>,
+    Or<(With<ExplosionFxSprite>, With<crate::armor_strike_fx::ArmorFx>)>,
 )>;
 
 /// Follow the lobby: when it opens over a match, stop the match and take its visuals off the

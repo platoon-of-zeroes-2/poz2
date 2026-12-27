@@ -3,6 +3,7 @@
 //! archives (BUG-299). The expected look is worked out here from the retail files alone, then
 //! compared with what the renderer's toggles show.
 
+use crate::hull_plates::{HullPlates, HullSide};
 use crate::vehicle_meshes::{self, DEFAULT_STATES_SET};
 use crate::units::{self, PreloadedUnitArt, ToggleCtx, UnitArtKind, VehiclePartMeta, VisualToggle};
 use poz2_art::RgoMeshSet;
@@ -432,4 +433,42 @@ fn bug299_undecided_variant_machines_fall_back_to_the_rgo_default() {
     vehicle_meshes::add_spawn_variant_states("panzer_iv_command_squad_mp", &mut vs.animator_states);
     assert!(shown(&vs), "the command tank spawns with the short one");
     assert!(vehicle_meshes::parse_rgo_defaults(b"not an rgo").is_empty());
+}
+
+/// Every fielded vehicle's armour is found on all four sides, on the metal a round flying in
+/// level at it meets first, so a hit never glows in the air in front of a hull.
+#[test]
+fn live_every_hulls_armour_is_measured_on_its_metal() {
+    let Some(vfs) = live_vfs() else { return };
+    let db = ArmyStatsDb::load_from_vfs(&vfs);
+    let mut seen = BTreeSet::new();
+    let mut wrong = Vec::new();
+    for (name, base) in live_vehicles(&db) {
+        let kind = UnitArtKind::for_squad_unit(base.origin_faction.code(), &base);
+        let Some(path) = units::retail_rgm_of(kind).filter(|p| units::is_ground_vehicle_rgm(p)) else { continue };
+        // A glider is wood and cloth, and a Goliath stands lower than the first row measured.
+        if ["glider", "goliath"].iter().any(|n| name.contains(n)) || !seen.insert(path) {
+            continue;
+        }
+        let mut art = PreloadedUnitArt::load_targets(&vfs, [(kind, path)]);
+        let model = art.models.remove(&kind).unwrap_or_else(|| panic!("{path} loads"));
+        let Some(plates) = HullPlates::of(&model.submeshes) else {
+            wrong.push(format!("{name}: no armour found"));
+            continue;
+        };
+        for side in HullSide::ALL {
+            match plates.near(side, 0.5, 0.5) {
+                Some(p) if p.normal.dot(side.faces()) >= 0.0 && p.at.is_finite() => {}
+                p => wrong.push(format!("{name} {side:?}: {p:?}")),
+            }
+        }
+    }
+    // The Panther's glacis slopes back far behind the front of its simbox (3.7 m).
+    let path = units::retail_rgm_of(UnitArtKind::GermanPanther).expect("a Panther");
+    let mut art = PreloadedUnitArt::load_targets(&vfs, [(UnitArtKind::GermanPanther, path)]);
+    let panther = HullPlates::of(&art.models.remove(&UnitArtKind::GermanPanther).unwrap().submeshes).unwrap();
+    let glacis = panther.near(HullSide::Front, 0.5, 0.5).unwrap();
+    assert!((2.8..3.4).contains(&glacis.at.z) && glacis.normal.y > 0.6, "{glacis:?}");
+    assert!(seen.len() > 40, "{} hulls", seen.len());
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

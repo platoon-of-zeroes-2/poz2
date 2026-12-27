@@ -261,6 +261,8 @@ struct RawAudioPools {
     artillery_incoming: Vec<Vec<u8>>,
     shell_ricochet: Vec<Vec<u8>>,
     shell_impact: Vec<Vec<u8>>,
+    /// A shell going through armour (retail `shell_impact_armor`): a heavy metal crunch.
+    armor_pierced: Vec<Vec<u8>>,
     explosion_grenade: Vec<Vec<u8>>,
     explosion_artillery: Vec<Vec<u8>>,
     fire_loop: Vec<Vec<u8>>,
@@ -494,11 +496,14 @@ impl PreloadedAudioBank {
         });
 
         // 3. Armor ricochets, impacts, grenades, artillery, and fire loops
-        load_matching(&mut pools.shell_ricochet, 4, &|p| {
+        load_matching(&mut pools.shell_ricochet, 7, &|p| {
             p.starts_with("data/sound/wav/impacts/shell_deflect_armor/")
         });
         load_matching(&mut pools.shell_impact, 4, &|p| {
             p.starts_with("data/sound/wav/impacts/he_shell_impacts/")
+        });
+        load_matching(&mut pools.armor_pierced, 7, &|p| {
+            p.starts_with("data/sound/wav/impacts/shell_impact_armor/")
         });
         load_matching(&mut pools.explosion_grenade, 4, &|p| {
             p.starts_with("data/sound/wav/explosions/grenade/explosion_grenade_sml_")
@@ -842,6 +847,7 @@ fn count_raw_clips(pools: &RawAudioPools) -> usize {
         + pools.artillery_incoming.len()
         + pools.shell_ricochet.len()
         + pools.shell_impact.len()
+        + pools.armor_pierced.len()
         + pools.explosion_grenade.len()
         + pools.explosion_artillery.len()
         + pools.fire_loop.len()
@@ -1239,6 +1245,7 @@ pub struct AudioBank {
     artillery_incoming: Vec<Handle<AudioSource>>,
     shell_ricochet: Vec<Handle<AudioSource>>,
     shell_impact: Vec<Handle<AudioSource>>,
+    armor_pierced: Vec<Handle<AudioSource>>,
     explosion_grenade: Vec<Handle<AudioSource>>,
     explosion_artillery: Vec<Handle<AudioSource>>,
     fire_loop: Vec<Handle<AudioSource>>,
@@ -1385,6 +1392,7 @@ impl AudioBank {
             artillery_incoming: up(&mut p.artillery_incoming),
             shell_ricochet: up(&mut p.shell_ricochet),
             shell_impact: up(&mut p.shell_impact),
+            armor_pierced: up(&mut p.armor_pierced),
             explosion_grenade: up(&mut p.explosion_grenade),
             explosion_artillery: up(&mut p.explosion_artillery),
             fire_loop: up(&mut p.fire_loop),
@@ -1694,7 +1702,7 @@ pub(crate) const MIX_SMOKE_WHISTLE_GAIN: f32 = 0.30;
 pub(crate) const MIX_FIELD_GUN_WHISTLE_GAIN: f32 = 0.76;
 /// Tank main guns: a punchy boom (AT guns: [`AT_GUN_GAIN`]).
 pub(crate) const MIX_TANK_CANNON_GAIN: f32 = 0.86;
-/// Shell impact or ricochet under a cannon report.
+/// A 76 mm shell's landing, by where it lands ([`shell_landing_gain`] sizes it to the bore).
 pub(crate) const MIX_SHELL_IMPACT_GAIN: f32 = 0.70;
 /// Unit speech: selection, orders, and the urgent shouts (retreat, grenade, IL-2).
 pub(crate) const MIX_UNIT_SELECT_GAIN: f32 = 0.82;
@@ -4320,6 +4328,7 @@ pub fn update_game_audio(
         for cue in cues {
             play_scape_cue(&mut commands, &mut director, &bank, ear, cue);
         }
+        play_shell_landings(&mut commands, &mut director, &bank, &sim.world, ear);
         let mut played_this_tick = 0usize;
         let mut hmg_starts = 0usize;
         // Cannons, AT guns and rocket launches first: a rifle volley earlier in
@@ -4510,20 +4519,6 @@ pub fn update_game_audio(
                     if shot.team == 0 || near_camera {
                         bump_combat(&mut director, 0.16);
                     }
-                    if shot.hit && atten > INAUDIBLE_GAIN {
-                        let impact_pool = if shot.penetrated {
-                            &bank.shell_impact
-                        } else {
-                            &bank.shell_ricochet
-                        };
-                        let ih = director.pick(impact_pool);
-                        play_at(
-                            &mut commands,
-                            ih,
-                            at_gun_report_gain(atten) * MIX_SHELL_IMPACT_GAIN * 0.8,
-                            pan,
-                        );
-                    }
                 }
             } else if shot.is_cannon
                 && role_opt == Some(SquadRole::RocketArtillery)
@@ -4553,16 +4548,6 @@ pub fn update_game_audio(
                     play_at(&mut commands, h, atten * MIX_TANK_CANNON_GAIN, pan);
                     director.cannon_cd = 0.22;
                     played_this_tick += 1;
-
-                    if shot.hit {
-                        let impact_pool = if shot.penetrated {
-                            &bank.shell_impact
-                        } else {
-                            &bank.shell_ricochet
-                        };
-                        let ih = director.pick(impact_pool);
-                        play_at(&mut commands, ih, atten * MIX_SHELL_IMPACT_GAIN, pan);
-                    }
                 }
                 // Tank coaxial / pintle MG while the main gun is shooting infantry.
                 if role_opt == Some(SquadRole::LightTank) && hmg_starts < 3 {
@@ -10768,6 +10753,89 @@ fn m38_unit_voice_pool<'a>(
     )
 }
 
+/// How a cannon round ends, for the ear.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShellLanding {
+    /// Off a plate it could not pierce: a ringing whine.
+    Deflected,
+    /// Through the armour: a heavy crunch of metal.
+    Pierced,
+    /// Into anything else: a high-explosive burst.
+    Burst,
+}
+
+/// Landings one tick plays, the loudest first.
+pub(crate) const MAX_SHELL_LANDINGS: usize = 8;
+/// How near a shot's end a wreck lies that its round may have made (m).
+const KILLED_HULL_WITHIN_M: f32 = 3.5;
+
+/// What `shot` does where it lands; `None` for a miss, small arms, flame or a rocket salvo.
+pub(crate) fn shell_landing(world: &SimWorld, shot: &ShotEvent) -> Option<ShellLanding> {
+    if !shot.is_cannon
+        || !shot.hit
+        || crate::shot_from_rocket_artillery(world, shot)
+        || crate::vehicle_flame_nozzle(world, shot).is_some()
+    {
+        return None;
+    }
+    // A round that kills has already turned its target into a wreck. Men fighting beside an
+    // old one are what was shot at, not the wreck.
+    let near = |x: f32, z: f32, within: f32| (x - shot.to.0).hypot(z - shot.to.1) < within;
+    let killed = || {
+        world.wrecks.iter().any(|w| near(w.x, w.z, KILLED_HULL_WITHIN_M))
+            && !world.squads.values().any(|s| s.team != shot.team && s.models > 0 && near(s.x, s.z, KILLED_HULL_WITHIN_M))
+    };
+    Some(match (crate::shot_hits_vehicle(world, shot), shot.penetrated) {
+        (true, false) => ShellLanding::Deflected,
+        (true, true) => ShellLanding::Pierced,
+        (false, true) if killed() => ShellLanding::Pierced,
+        _ => ShellLanding::Burst,
+    })
+}
+
+/// The clips of a landing. A bank with a pool missing borrows the nearest sound, so no
+/// landing falls silent.
+fn shell_landing_pool(bank: &AudioBank, landing: ShellLanding) -> &[Handle<AudioSource>] {
+    let (ring, crunch, burst) = (&bank.shell_ricochet, &bank.armor_pierced, &bank.shell_impact);
+    let [first, second, third] = match landing {
+        ShellLanding::Deflected => [ring, crunch, burst],
+        ShellLanding::Pierced => [crunch, burst, ring],
+        ShellLanding::Burst => [burst, crunch, ring],
+    };
+    or_pool(first, or_pool(second, third))
+}
+
+/// Loudness of a landing at the camera: a 20 mm round pings, a 122 mm one slams.
+pub(crate) fn shell_landing_gain(bore_mm: f32) -> f32 {
+    MIX_SHELL_IMPACT_GAIN * (bore_mm / 76.0).powf(0.45).clamp(0.5, 1.25)
+}
+
+/// Every cannon round that lands this tick is heard where it lands. This used to hang off
+/// the report of the gun: a gun held by its gate, over the tick's budget, out of earshot, or
+/// an autocannon, swallowed the ricochet or the hit with it.
+fn play_shell_landings(commands: &mut Commands, director: &mut AudioDirector, bank: &AudioBank, world: &SimWorld, ear: CameraEar) {
+    let mut landings: Vec<(f32, Bearing, ShellLanding)> = Vec::new();
+    for shot in &world.last_shots {
+        let Some(landing) = shell_landing(world, shot) else {
+            continue;
+        };
+        let shooter = emplacement_weapon(world, shot).map(|e| e.key).or_else(|| shot_shooter(world, shot).map(|s| s.id));
+        if ordnance::is_barrage_order(world, &director.seen_grenade_ids, shot, shooter) {
+            continue;
+        }
+        let Spot { gain, pan } = ear.locate(SoundRange::Medium, shot.to.0, shot.to.1);
+        if gain > INAUDIBLE_GAIN {
+            let bore = crate::battle_fx::shot_bore_mm(world, shot);
+            landings.push((gain * shell_landing_gain(bore), pan, landing));
+        }
+    }
+    landings.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (gain, pan, landing) in landings.into_iter().take(MAX_SHELL_LANDINGS) {
+        let clip = director.pick(shell_landing_pool(bank, landing));
+        play_at(commands, clip, gain, pan);
+    }
+}
+
 /// Play one shot through its own retail weapon bank (M38). `None` when the bank is empty
 /// (the legacy routing plays instead); otherwise whether a report actually started (a
 /// live per-gun or shared gate swallows the rest).
@@ -10857,15 +10925,6 @@ fn play_m38_shot(
             }
             director.at_gun_left.insert(gate_key, CANNON_GUN_GATE);
             director.cannon_cd = CANNON_GUN_GATE;
-            if shot.hit {
-                let impact = if shot.penetrated {
-                    &bank.shell_impact
-                } else {
-                    &bank.shell_ricochet
-                };
-                let ih = director.pick(impact);
-                play_at(commands, ih, atten * MIX_SHELL_IMPACT_GAIN, pan);
-            }
             true
         }
         WeaponFamily::Launcher => {
@@ -20157,6 +20216,135 @@ mod tests {
             sniper_kill: false,
             weapon_stem: poz2_sim::combat::weapon_stem::WeaponStem::new(stem),
         }
+    }
+
+    /// A tank at (0, 30) an enemy fires at from (0, 0), and its bank with one clip a pool.
+    fn armor_range() -> (poz2_sim::SimWorld, AudioBank, [Handle<AudioSource>; 3]) {
+        let mut w = m31_world();
+        w.squads.clear();
+        let tank = w.spawn_squad(1, SquadRole::LightTank).unwrap();
+        let s = w.squads.get_mut(&tank).unwrap();
+        (s.x, s.z) = (0.0, 30.0);
+        let clips = [1u128, 2, 3].map(|n| Handle::weak_from_u128(0xA2_0000 + n));
+        let mut bank = empty_bank();
+        let [ring, crunch, burst] = clips.clone();
+        (bank.shell_ricochet, bank.armor_pierced, bank.shell_impact) = (vec![ring], vec![crunch], vec![burst]);
+        (w, bank, clips)
+    }
+
+    /// The clips and gains the landings of this tick play, heard from over the target.
+    fn landings_heard(w: &poz2_sim::SimWorld, bank: &AudioBank, focus: Vec3) -> Vec<(Handle<AudioSource>, f32)> {
+        let mut world = World::new();
+        let mut queue = bevy::ecs::world::CommandQueue::default();
+        let mut director = AudioDirector::default();
+        play_shell_landings(&mut Commands::new(&mut queue, &world), &mut director, bank, w, CameraEar::at(focus));
+        queue.apply(&mut world);
+        let mut q = world.query::<(&AudioPlayer, &SpatialEmitter)>();
+        q.iter(&world).map(|(a, e)| (a.0.clone(), e.gain)).collect()
+    }
+
+    #[test]
+    fn a_deflection_rings_a_penetration_crunches_and_dirt_bursts() {
+        let (mut w, bank, [ring, crunch, burst]) = armor_range();
+        let over = Vec3::new(0.0, 0.0, 30.0);
+        let hit = ShotEvent { hit: true, ..m66_shot("m4a3_75mm_mp", (0.0, 0.0)) };
+        let mut heard = |shot: ShotEvent| {
+            w.last_shots = vec![shot];
+            let all = landings_heard(&w, &bank, over);
+            assert!(all.len() <= 1);
+            all.first().map(|(clip, _)| clip.clone())
+        };
+        assert_eq!(heard(hit), Some(ring.clone()));
+        assert_eq!(heard(ShotEvent { penetrated: true, ..hit }), Some(crunch.clone()));
+        assert_eq!(heard(ShotEvent { to: (30.0, 60.0), penetrated: true, ..hit }), Some(burst));
+        assert_eq!(heard(ShotEvent { hit: false, ..hit }), None, "a miss");
+        assert_eq!(heard(ShotEvent { is_cannon: false, ..hit }), None, "small arms");
+        // An autocannon rings too, only softer than a tank gun.
+        assert_eq!(heard(ShotEvent { weapon_stem: "sdkfz_222_20mm_mp".into(), ..hit }), Some(ring));
+        assert!(shell_landing_gain(20.0) < 0.75 * shell_landing_gain(76.0));
+        assert!(shell_landing_gain(122.0) > shell_landing_gain(76.0) && shell_landing_gain(152.0) < 1.0);
+
+        // The round that kills has left only a wreck where its target stood.
+        w.squads.clear();
+        w.wrecks.push(poz2_sim::TankWreck {
+            id: 1,
+            faction: Faction::Wehrmacht,
+            role: SquadRole::LightTank,
+            display_name: String::new(),
+            x: 0.5,
+            z: 30.0,
+            yaw: 0.0,
+            retail_squad: String::new(),
+        });
+        w.last_shots = vec![ShotEvent { penetrated: true, ..hit }];
+        assert_eq!(landings_heard(&w, &bank, over)[0].0, crunch);
+        // Men shot at beside that wreck are not armour.
+        let men = w.spawn_squad(1, SquadRole::LineInfantry).unwrap();
+        let s = w.squads.get_mut(&men).unwrap();
+        (s.x, s.z) = (0.0, 30.0);
+        assert_eq!(shell_landing(&w, &w.last_shots[0]), Some(ShellLanding::Burst));
+    }
+
+    /// Eight guns land in one tick, at a target on screen: each is heard, though the tick's
+    /// budget has room for three or four reports and the guns stand out of earshot.
+    #[test]
+    fn shells_that_land_together_are_all_heard_where_they_land() {
+        let (mut w, bank, [ring, crunch, _]) = armor_range();
+        let over = Vec3::new(0.0, 0.0, 30.0);
+        w.last_shots = (0..6)
+            .map(|i| ShotEvent {
+                hit: true,
+                penetrated: i % 2 == 0,
+                ..m66_shot("m4a3_75mm_mp", (i as f32 * 5.0, -120.0))
+            })
+            .collect();
+        let heard = landings_heard(&w, &bank, over);
+        let of = |clip: &Handle<AudioSource>| heard.iter().filter(|(c, _)| c == clip).count();
+        assert_eq!((of(&ring), of(&crunch)), (3, 3));
+        assert!(heard.iter().all(|(_, gain)| *gain > 0.4), "{heard:?}");
+        assert!(landings_heard(&w, &bank, Vec3::new(0.0, 0.0, 400.0)).is_empty(), "out of earshot");
+        let one = w.last_shots[0];
+        w.last_shots = vec![one; 30];
+        assert_eq!(landings_heard(&w, &bank, over).len(), MAX_SHELL_LANDINGS);
+
+        // The gun's report no longer carries the landing: it would sound twice.
+        let mut bank = bank;
+        bank.m38.clips.insert(M38Key::Weapon(WeaponSound::Gun75Sherman), vec![Handle::default()]);
+        let gun = WeaponRoute { sound: WeaponSound::Gun75Sherman, family: WeaponFamily::MediumGun };
+        let at = Spot { gain: 1.0, pan: 0.0.into() };
+        let report = run_commands(|c| {
+            play_m38_shot(c, &mut AudioDirector::default(), &bank, &one, gun, 1, at);
+        });
+        assert_eq!(report.len(), 1);
+    }
+
+    #[test]
+    fn a_landing_whose_clips_are_missing_borrows_the_nearest_sound() {
+        let (_, full, _) = armor_range();
+        for landing in [ShellLanding::Deflected, ShellLanding::Pierced, ShellLanding::Burst] {
+            for keep in 0..3 {
+                let mut bank = empty_bank();
+                let pools = [&mut bank.shell_ricochet, &mut bank.armor_pierced, &mut bank.shell_impact];
+                *pools.into_iter().nth(keep).unwrap() = full.shell_ricochet.clone();
+                assert!(!shell_landing_pool(&bank, landing).is_empty(), "{landing:?} with only pool {keep}");
+            }
+        }
+    }
+
+    /// The retail archives hold a whole set of each, and the armour clips are not the
+    /// high-explosive ones.
+    #[test]
+    fn the_retail_armour_clips_load() {
+        let Some(vfs) = retail_vfs() else {
+            eprintln!("skipping: CoH2 install not found");
+            return;
+        };
+        let clips = |dir: &str| {
+            let found = vfs.iter().filter(|e| e.vfs_path.starts_with(dir) && e.vfs_path.ends_with(".smf"));
+            found.filter(|e| vfs.read(&e.vfs_path).ok().and_then(|raw| decode_smf(&raw)).is_some()).count()
+        };
+        assert_eq!(clips("data/sound/wav/impacts/shell_deflect_armor/"), 7);
+        assert_eq!(clips("data/sound/wav/impacts/shell_impact_armor/"), 7);
     }
 
     /// BUG-231: the MG42 team (and every crew-served HMG) sits over the small arms,

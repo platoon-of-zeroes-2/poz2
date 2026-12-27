@@ -1007,7 +1007,7 @@ mod tests {
             assert_flown(&shots, round);
             assert_eq!(struck_vehicle(&w, &w.last_shots[0]), Some(tank));
             // The hull rocks when the round is there.
-            let blow = tank_recoil::hull_blow(&w, &w.last_shots[0], None).expect("a blow");
+            let blow = tank_recoil::hull_blow(&w, &w.last_shots[0]).expect("a blow");
             assert!((blow.after - round.flight_secs(TANK_Z)).abs() < 0.05, "{}", blow.after);
             let mut bullets = ecs(w, FogPov::Team0Blue);
             bevy::ecs::system::RunSystemOnce::run_system_once(&mut bullets, sync_combat_vfx).unwrap();

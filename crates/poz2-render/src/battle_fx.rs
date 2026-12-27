@@ -3122,7 +3122,7 @@ pub(crate) struct FxCardGeometry {
 
 impl FxCardGeometry {
     /// A kite `root -> a -> tip -> b`, hot at the root and gone at the tip.
-    fn kite(&mut self, root: Vec3, a: Vec3, tip: Vec3, b: Vec3, hot: [f32; 4], edge: [f32; 4], end: [f32; 4]) {
+    pub(crate) fn kite(&mut self, root: Vec3, a: Vec3, tip: Vec3, b: Vec3, hot: [f32; 4], edge: [f32; 4], end: [f32; 4]) {
         let base = self.positions.len() as u32;
         self.positions.extend([root, a, tip, b].map(|p| p.to_array()));
         self.colors.extend([hot, edge, end, edge]);
@@ -3238,7 +3238,7 @@ pub(crate) fn bore_rotation(dir: Vec3, roll: f32) -> Quat {
 }
 
 // =======================================================================================
-// Gun flashes that light the ground, and rounds that glance off
+// Gun flashes that light the ground
 // =======================================================================================
 
 /// What the guns light, colour and strike sparks from, and what tired engines cough up.
@@ -3246,19 +3246,33 @@ pub(crate) struct BattleFxPlugin;
 
 impl Plugin for BattleFxPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<crate::rounds_in_flight::ShellTracerMats>().add_systems(
+        let hot = armor_strike_fx::HotFxAssets::of(app.world_mut());
+        app.insert_resource(hot).init_resource::<crate::rounds_in_flight::ShellTracerMats>().add_systems(
             Update,
             (
                 tune_flash_lights.after(crate::emit_m43_shot_fx).before(crate::sync_muzzle_flash_lights),
-                strike_ricochet_sparks.after(sync_combat_vfx),
-                (crate::rounds_in_flight::colour_shell_tracers, crate::rounds_in_flight::shape_shell_tracers)
+                (
+                    armor_strike_fx::land_armor_strikes,
+                    armor_strike_fx::fly_deflected_slugs,
+                    armor_strike_fx::fly_hot_sparks,
+                    armor_strike_fx::hold_molten_hits,
+                )
+                    .chain()
+                    .after(sync_combat_vfx)
+                    .before(crate::animate_volumetric_puffs),
+                (
+                    crate::rounds_in_flight::colour_shell_tracers,
+                    crate::rounds_in_flight::shape_shell_tracers,
+                    crate::rounds_in_flight::dress_at_slugs,
+                )
                     .chain()
                     .after(sync_combat_vfx),
                 crate::debris_fx::emit_engine_wear
                     .after(sync_combat_vfx)
                     .before(crate::animate_volumetric_puffs),
             ),
-        );
+        )
+        .add_systems(Last, armor_strike_fx::cap_armor_fx);
     }
 }
 
@@ -3336,90 +3350,6 @@ pub(crate) fn tune_flash_lights(
             && crate::shot_fx_seen(world, viewer, shot)
         {
             pool.flash(gun.pos, HMG_FLASH_LUMENS, HMG_FLASH_RANGE_M, HMG_FLASH_SECS);
-        }
-    }
-}
-
-/// Spark streaks a shell strikes off armour it glances from.
-pub(crate) fn ricochet_sparks(quality: GraphicsQuality) -> usize {
-    match quality {
-        GraphicsQuality::Low => 4,
-        GraphicsQuality::Medium => 9,
-        GraphicsQuality::High => 16,
-    }
-}
-
-/// Half angle (radians) of the cone those sparks fly in.
-pub(crate) const RICOCHET_CONE: f32 = 0.55;
-
-/// The middle of the cone: on past the target and up, as the shell itself goes.
-pub(crate) fn ricochet_axis(shell_dir: Vec3) -> Vec3 {
-    (Vec3::new(shell_dir.x, 0.0, shell_dir.z).normalize_or(Vec3::Z) * 0.7 + Vec3::Y * 0.7).normalize()
-}
-
-/// A spark thrown from a glancing hit; the randoms are `0..1`.
-pub(crate) fn ricochet_spark_vel(shell_dir: Vec3, [spread, round, speed]: [f32; 3]) -> Vec3 {
-    let axis = ricochet_axis(shell_dir);
-    let (side, up) = axis.any_orthonormal_pair();
-    let (sin, cos) = (RICOCHET_CONE * spread.sqrt()).sin_cos();
-    let (s, c) = (TAU * round).sin_cos();
-    (axis * cos + (side * c + up * s) * sin) * (9.0 + 9.0 * speed)
-}
-
-/// A shell that hits armour and does not go through strikes a cone of bright sparks at the
-/// moment the drawn round gets there.
-pub(crate) fn strike_ricochet_sparks(
-    mut commands: Commands,
-    sim: Res<SimResource>,
-    shared: Res<SharedAssets>,
-    options: Option<Res<GameOptions>>,
-    mut last_tick: Local<u64>,
-) {
-    let world = &sim.world;
-    if *last_tick == world.tick {
-        return;
-    }
-    *last_tick = world.tick;
-    let viewer = crate::pov_team(sim.fog_pov);
-    let count = ricochet_sparks(quality_of(options.as_deref()));
-    for (i, shot) in world.last_shots.iter().enumerate() {
-        if !shot.is_cannon
-            || shot.penetrated
-            || !crate::shot_hits_vehicle(world, shot)
-            || crate::shot_from_rocket_artillery(world, shot)
-            || crate::vehicle_flame_nozzle(world, shot).is_some()
-            || !crate::shot_fx_seen(world, viewer, shot)
-        {
-            continue;
-        }
-        let at = Vec3::new(shot.to.0, world.surface_at(shot.to.0, shot.to.1) + 1.5, shot.to.1);
-        let (from, at_gun) = match crate::cannon_flash_point(world, shot) {
-            Some((muzzle, _, at_gun)) => (muzzle, at_gun),
-            None => (Vec3::new(shot.from.0, at.y, shot.from.1), false),
-        };
-        let flight = if at_gun {
-            crate::at_gun::at_round_flight_secs(from.distance(at))
-        } else {
-            (from.distance(at) / crate::AP_SHELL_SPEED_MPS).clamp(0.03, crate::AP_SHELL_MAX_S)
-        };
-        let size = (shot_bore_mm(world, shot) / 76.0).clamp(0.5, 1.5).sqrt();
-        let seed = (world.tick as u32).wrapping_mul(31).wrapping_add(i as u32);
-        for k in 0..count as u32 {
-            let rand = |n: u32| crate::debris_fx::chance(seed, k * 4 + n);
-            let vel = ricochet_spark_vel(at - from, [rand(0), rand(1), rand(2)]) * size;
-            let mut spark = crate::streak_particle_bundle(
-                &shared.spark_streak_mesh,
-                &shared.mat_impact_spark,
-                at,
-                vel,
-                (1.1 * size, 0.25),
-                0.2 + 0.25 * rand(3),
-                9.0,
-            );
-            // It waits, unseen, for the round to arrive.
-            spark.2.scale = Vec3::ZERO;
-            spark.4.age = -flight;
-            commands.spawn((spark, MapScopedEntity));
         }
     }
 }
@@ -3506,37 +3436,6 @@ mod gun_light_tests {
         }
         world.run_system_once(tune_flash_lights).unwrap();
         assert!(world.resource::<MuzzleLightPool>().slots.iter().flatten().all(|f| f.peak_lumens == 1.0e6));
-    }
-
-    #[test]
-    fn a_glancing_shell_throws_its_sparks_on_and_up_in_a_cone() {
-        let dir = Vec3::new(1.0, 0.1, 0.0);
-        let axis = ricochet_axis(dir);
-        assert!(axis.x > 0.5 && axis.y > 0.5);
-        for i in 0..200 {
-            let r = |n| crate::debris_fx::chance(i, n);
-            let v = ricochet_spark_vel(dir, [r(0), r(1), r(2)]);
-            assert!(v.normalize().dot(axis) >= RICOCHET_CONE.cos() - 1e-4, "{v}");
-            assert!((9.0 - 1e-3..=18.0 + 1e-3).contains(&v.length()));
-        }
-        assert!(ricochet_axis(Vec3::ZERO).is_finite());
-    }
-
-    #[test]
-    fn sparks_fly_off_a_bounce_only_and_wait_for_the_round() {
-        let sparks = |penetrated: bool, to: (f32, f32), quality| {
-            let mut w = duel();
-            w.last_shots = vec![ShotEvent { penetrated, ..shot((0.0, 0.0), to, "m4a3_75mm_mp", true) }];
-            let mut world = ecs(w, quality);
-            world.run_system_once(strike_ricochet_sparks).unwrap();
-            let all: Vec<f32> = world.query::<&CombatVfxParticle>().iter(&world).map(|p| p.age).collect();
-            assert!(all.iter().all(|&age| age < 0.0));
-            all.len()
-        };
-        assert_eq!(sparks(false, (30.0, 0.0), GraphicsQuality::High), ricochet_sparks(GraphicsQuality::High));
-        assert_eq!(sparks(false, (30.0, 0.0), GraphicsQuality::Low), ricochet_sparks(GraphicsQuality::Low));
-        assert_eq!(sparks(true, (30.0, 0.0), GraphicsQuality::High), 0, "it went through");
-        assert_eq!(sparks(false, (60.0, 40.0), GraphicsQuality::High), 0, "into the ground");
     }
 }
 

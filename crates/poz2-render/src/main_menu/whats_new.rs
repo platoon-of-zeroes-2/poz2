@@ -13,15 +13,15 @@ use crate::lobby::widgets::{row, set_text, text};
 use crate::lobby::{BRASS, GO_EDGE, MILITARY_BRASS, MUTED, PAPER, ROW_BG, STEEL_EDGE};
 
 /// The release [`HIGHLIGHTS`] are about.
-const RELEASE: &str = "v0.95.1";
+const RELEASE: &str = "v0.95.2";
 
 /// What a player notices, the best first: a headline and one plain sentence.
 const HIGHLIGHTS: [(&str, &str); 5] = [
-    ("Compact HUD layout (CoH3-style)", "Switch live in Options -> Graphics between Classic (CoH2) and Compact (CoH3)."),
-    ("Pathfinder Radio Beacon ghost", "Preview exact 35 m reinforce and 15 m detection rings before placing the beacon."),
-    ("Separate audio sliders", "Tune Master, Music, Voice and SFX independently, applying live mid-match."),
-    ("Picture & tabbed Options", "Live Brightness, Contrast, Saturation & Colorblind settings in a clean 4-tab menu."),
-    ("Retail crater rarity", "Only heavy bombs, demo charges and plane crashes dig green cover; artillery digs yellow."),
+    ("Flying tank shell ricochets", "Bounced AT and tank rounds deflect into the sky with glowing trails and spark fans."),
+    ("Explosive armor penetrations", "Penetrating hits burst with fire, soot, sparks and a cooling glow on the hull mesh."),
+    ("Muzzle blasts & glowing tracers", "50 mm+ cannons add twin brake jets, ground dust/snow rings and bright tapered tracers."),
+    ("Target-positioned hit audio", "Distinct metallic ricochet whines and AP crunches now play right at the struck hull."),
+    ("Compact HUD & Options (v0.95.1)", "Live CoH3 Compact HUD, Pathfinder beacon ghost, Music/Voice/SFX & picture sliders."),
 ];
 
 /// One button of the link strip.

@@ -4526,6 +4526,8 @@ pub struct UnitRenderLibrary {
     pub pintle_muzzles: HashMap<UnitArtKind, Vec<PintleMuzzle>>,
     /// Tip of each vehicle's main gun.
     pub cannon_muzzles: HashMap<UnitArtKind, CannonMuzzle>,
+    /// Where each vehicle's armour is, for what a round strikes off it.
+    pub(crate) plates: HashMap<UnitArtKind, crate::hull_plates::HullPlates>,
     /// The turret of each vehicle that has one, for its flight off a wreck.
     pub turrets: HashMap<UnitArtKind, TurretShape>,
     /// Retail's burnt skin of a vehicle, by the healthy material it goes over
@@ -4567,6 +4569,7 @@ impl UnitRenderLibrary {
         let mut stock_part_meta = HashMap::new();
         let mut pintle_muzzles = HashMap::new();
         let mut cannon_muzzles = HashMap::new();
+        let mut plates = HashMap::new();
         let mut turrets = HashMap::new();
         let mut wreck_skins = HashMap::new();
         let mut skirts = HashMap::new();
@@ -4716,6 +4719,9 @@ impl UnitRenderLibrary {
                 }
                 if let Some(tip) = cannon_muzzle_of(&model.submeshes) {
                     cannon_muzzles.insert(kind, tip);
+                }
+                if retail_rgm_of(kind).is_some_and(is_ground_vehicle_rgm) {
+                    plates.extend(crate::hull_plates::HullPlates::of(&model.submeshes).map(|p| (kind, p)));
                 }
                 if let Some(turret) = turret_shape_of(&model.submeshes) {
                     turrets.insert(kind, turret);
@@ -4928,6 +4934,7 @@ impl UnitRenderLibrary {
             stock_part_meta,
             pintle_muzzles,
             cannon_muzzles,
+            plates,
             turrets,
             wreck_skins,
             skirts,
