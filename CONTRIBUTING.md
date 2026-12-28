@@ -1,13 +1,13 @@
 # Contributing to Platoon of Zeroes 2 (`poz2`)
 
-Thanks for helping build **Platoon of Zeroes 2** — an open-source, clean-room Rust RTS engine (`GPL-3.0-or-later`) compatible with your own local copy of *Company of Heroes 2*.
+Thanks for helping build **Platoon of Zeroes 2** — an open-source Rust RTS engine (`GPL-3.0-or-later`) written from scratch compatible with your own local copy of *Company of Heroes 2*.
 
 ---
 
 ## 1. Golden Rules
 
-1. **Clean-room policy (non-negotiable):**
-   - **Never** commit copyrighted *Company of Heroes 2* game files (`.sga`, `.rgd`, `.rgm`, `.rga`, `.rgo`, `.sgb`, `.ucs`, `.gfx`, `.smf`, `.bsc`), extracted textures/audio/models, raw replays containing personal info, or reverse-engineered proprietary code.
+1. **Original code & no proprietary assets (non-negotiable):**
+   - **Never** commit copyrighted *Company of Heroes 2* game files (`.sga`, `.rgd`, `.rgm`, `.rga`, `.rgo`, `.sgb`, `.ucs`, `.gfx`, `.smf`, `.bsc`), extracted textures/audio/models, raw replays containing personal info, or copied proprietary code.
    - POZ2 reads game assets **live at runtime** from each player's own Steam installation.
 2. **Public hygiene:**
    - Never commit personal usernames, home-folder paths, private domains, LAN IPs, or secrets.
