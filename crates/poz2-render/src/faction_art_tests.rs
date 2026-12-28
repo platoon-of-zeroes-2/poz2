@@ -266,8 +266,8 @@ fn bug428_recrewing_an_abandoned_gun_is_not_announced() {
 }
 
 /// BUG-419: the Options modal sets the window mode (Windowed, Borderless Fullscreen,
-/// Fullscreen), saved with the other options; Extended Camera Zoom's off reads
-/// "Off (Classic)"; the modal's rows sit on an opaque slate, not the retail pillar art.
+/// Fullscreen), saved with the other options; retail's own camera height reads
+/// "Competitive"; the modal's rows sit on an opaque slate, not the retail pillar art.
 #[test]
 fn bug419_options_display_mode_and_classic_zoom_label() {
     use crate::lobby::{DisplayMode, GameOptions, OptionsRow};
@@ -311,8 +311,8 @@ fn bug419_options_display_mode_and_classic_zoom_label() {
     let _ = std::fs::remove_dir_all(&dir);
 
     let mut zoom = GameOptions::default();
-    zoom.extended_camera_zoom = false;
-    assert_eq!(zoom.value_text(OptionsRow::ExtendedCameraZoom), "Off (Classic)");
+    zoom.set_camera_zoom(crate::lobby::CameraZoom::Competitive);
+    assert_eq!(zoom.value_text(OptionsRow::ExtendedCameraZoom), "Competitive");
 
     // The longest value fits its box; the slate is opaque and inset from the frame.
     assert!(crate::gui::options_value_width(OptionsRow::DisplayMode) >= 21.0 * 7.0);

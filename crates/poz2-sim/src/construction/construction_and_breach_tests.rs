@@ -1,5 +1,6 @@
 //! Milestone 26 playtest polish, pass 1 (simulation): one or more focused tests per
 //! deliverable. Live-archive tests return early when no CoH2 install is mounted.
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 use crate::combat::abandoned_weapons::abandoned_weapon_attack_range;
 use crate::combat::aim_and_sight_buffs::{
@@ -90,7 +91,7 @@ fn building_spot(w: &SimWorld, pid: PlayerId, kind: BuildingKind) -> (f32, f32) 
     for r in [25.0f32, 32.0, 40.0, 50.0] {
         for i in 0..16 {
             let a = i as f32 * std::f32::consts::TAU / 16.0;
-            let (x, z) = (hx + a.sin() * r, hz + a.cos() * r);
+            let (x, z) = (hx + a.psin() * r, hz + a.pcos() * r);
             if w.can_place_building(x, z, kind) {
                 return (x, z);
             }
@@ -613,8 +614,8 @@ fn infantry_fires_in_a_wide_arc_on_the_move() {
     w.squads.get_mut(&id).unwrap().target_pos = Some((0.0, 30.0));
     let arc = infantry_fire_half_arc(&w.squads[&id]);
     assert!(
-        (arc.to_degrees() - 45.0).abs() < 0.01,
-        "forward ±45° cone on the move: {}",
+        (arc.to_degrees() - 90.0).abs() < 0.01,
+        "the rifle's retail ±90° on the move: {}",
         arc.to_degrees()
     );
 }

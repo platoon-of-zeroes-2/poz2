@@ -56,7 +56,7 @@ pub(crate) fn beacon_ghost_site(
     ctrl: &PlayerControlState,
     unit_lib: &UnitRenderLibrary,
 ) -> Option<PlacementGhostSite> {
-    let at = ctrl.hover_world?;
+    let at = input::aim_ground(world, ctrl)?;
     let valid = if let Some(major) = armed_major(ctrl) {
         retreat_point_commands(world, major, at.x, at.z).is_some()
     } else if ctrl.arm_radio_beacon {

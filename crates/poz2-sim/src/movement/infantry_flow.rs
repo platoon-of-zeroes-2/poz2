@@ -19,6 +19,7 @@
 //! * **Turning.** Soldiers turn at [`INFANTRY_TURN_RAD_PER_SEC`]; the ordered facing is
 //!   turned to after arrival, never snapped to.
 
+use poz2_map::portable_math::PortableMath;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -402,7 +403,7 @@ impl SimWorld {
         };
         let (dx, dz) = (x - from.0, z - from.1);
         let yaw = if dx * dx + dz * dz > 0.1 {
-            dx.atan2(dz)
+            dx.patan2(dz)
         } else {
             yaw
         };
@@ -451,7 +452,7 @@ impl SimWorld {
         yaw: f32,
     ) -> (u32, CoverLevel, bool) {
         let nearby = self.cover_neighbors(x, z);
-        let (fx, fz) = (yaw.sin() * 1.2, yaw.cos() * 1.2);
+        let (fx, fz) = (yaw.psin() * 1.2, yaw.pcos() * 1.2);
         let (mut sum, mut best, mut blocked) = (0u32, CoverLevel::Open, false);
         for &(px, pz) in seats {
             blocked |= self.nav.is_blocked_world_for(px, pz, NavAgent::Infantry);

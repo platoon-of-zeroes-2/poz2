@@ -13,6 +13,7 @@
 //!   walks the squad to the rack first ([`SimWorld::m82_start_rack_walk`]), the US Forces
 //!   rack's walk-up pickup. Neither is a field upgrade any more.
 
+use poz2_map::portable_math::PortableMath;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -335,12 +336,12 @@ impl SimWorld {
     /// Where a squad at `(sx, sz)` stands to take its weapon from `rack`.
     fn rack_approach(&self, rack: &BritishRackView, sx: f32, sz: f32) -> (f32, f32) {
         let (dx, dz) = (sx - rack.x, sz - rack.z);
-        let l = dx.hypot(dz);
+        let l = dx.phypot(dz);
         let (ux, uz) = if l > 0.1 {
             (dx / l, dz / l)
         } else {
             // Straight out of the rack's front.
-            (rack.yaw.sin(), rack.yaw.cos())
+            (rack.yaw.psin(), rack.yaw.pcos())
         };
         let spot = (
             rack.x + ux * BRITISH_RACK_APPROACH_M,
@@ -349,10 +350,10 @@ impl SimWorld {
         if self.nav.is_blocked_world(spot.0, spot.1) {
             // Round the rack to the first open side.
             for k in 1..8 {
-                let a = uz.atan2(ux) + k as f32 * std::f32::consts::FRAC_PI_4;
+                let a = uz.patan2(ux) + k as f32 * std::f32::consts::FRAC_PI_4;
                 let p = (
-                    rack.x + a.cos() * BRITISH_RACK_APPROACH_M,
-                    rack.z + a.sin() * BRITISH_RACK_APPROACH_M,
+                    rack.x + a.pcos() * BRITISH_RACK_APPROACH_M,
+                    rack.z + a.psin() * BRITISH_RACK_APPROACH_M,
                 );
                 if !self.nav.is_blocked_world(p.0, p.1) {
                     return p;

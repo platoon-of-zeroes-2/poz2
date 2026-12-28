@@ -6,6 +6,7 @@
 //!   and its retreat is over [`RETREAT_MUSTER_RADIUS_M`] from that spot, or once it is
 //!   [`RETREAT_HQ_RIM_M`] from the HQ's own wall (a squad coming home round the back).
 
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 
 // ---------------------------------------------------------------------------------------
@@ -46,7 +47,7 @@ impl SimWorld {
             .buildings
             .iter()
             .find(|b| b.owner == player_id && b.kind == BuildingKind::Hq)?;
-        let (fx, fz) = (hq.yaw.sin(), hq.yaw.cos());
+        let (fx, fz) = (hq.yaw.psin(), hq.yaw.pcos());
         let (rx, rz) = (fz, -fx);
         // Weapon racks are no obstacle to the nav grid: keep off their footprints here.
         let racks: Vec<(f32, f32, f32)> = self

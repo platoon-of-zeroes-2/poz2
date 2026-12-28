@@ -198,3 +198,21 @@ fn a_player_card_shows_the_coh2_standings_and_matches() {
         assert_eq!(flat_boxes(&mut app), Vec::<String>::new(), "{w}x{h}");
     }
 }
+
+/// A site that did not answer is asked again after a while, not every frame and not never.
+#[test]
+fn an_unanswered_question_rests_and_is_asked_again() {
+    let lobby = player("Anna");
+    let (origin, asked) = ladder_site();
+    let mut online = OnlineState::default();
+    online.site.origin = Some(origin);
+    online.site.others.insert("boris".into(), None);
+    online.site.failed.insert("boris".into(), Instant::now());
+    online.site.want("Boris", &lobby);
+    assert!(!online.site.is_asking("Boris"), "it has just failed");
+    let Some(long_ago) = Instant::now().checked_sub(ASK_AGAIN) else { return };
+    online.site.failed.insert("boris".into(), long_ago);
+    online.site.want("Boris", &lobby);
+    poll_until(&mut online, "an answer", |o| !o.site.is_asking("Boris"));
+    assert_eq!(asked.lock().unwrap().len(), 1);
+}

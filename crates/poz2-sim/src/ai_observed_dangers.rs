@@ -1,5 +1,11 @@
 //! What the AI sees of armour and artillery strikes.
 //!
+//! * **A barrage nobody has heard yet.** A gun or rocket launcher that is still turning,
+//!   raising its rails or laying gives nothing away: its target is a danger to the AI only
+//!   from the first round that leaves it, as it is to a player who hears the Walking Stuka
+//!   howl. The AI used to walk off the spot the moment the order was given. Off-map strikes
+//!   keep announcing themselves, with their flares and smoke, from the call.
+//!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
 use std::collections::BTreeMap;
@@ -37,7 +43,7 @@ pub fn squad_is_anti_tank(sq: &Squad) -> bool {
     ) || sq.max_penetration() >= ANTI_TANK_PEN_MIN
 }
 
-/// An enemy artillery strike the observer's team can see land or aim: shells will fall
+/// An enemy artillery strike the observer's team can see land: shells will fall
 /// inside `radius` of `(x, z)` for about `secs_left` more seconds (BUG-241).
 #[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct ArtilleryZone {
@@ -138,6 +144,8 @@ impl SimWorld {
             .barrages
             .iter()
             .filter(|b| b.team != team && b.shells_remaining > 0)
+            // Nothing is in the air yet.
+            .filter(|b| b.shells_remaining < b.shells_total)
         {
             let secs = b.next_shell_secs.max(0.0)
                 + b.interval_secs * (b.shells_remaining.saturating_sub(1)) as f32;
@@ -157,7 +165,7 @@ impl SimWorld {
             let Some(b) = sq.active_barrage.as_ref() else {
                 continue;
             };
-            if b.rockets_remaining == 0 {
+            if b.rockets_remaining == 0 || b.rockets_remaining >= b.rockets_total {
                 continue;
             }
             let secs = b.windup_remaining.max(0.0)
@@ -173,6 +181,7 @@ impl SimWorld {
 
         // Emplacement barrages (BUG-239): high-explosive and suppressive rounds, per gun.
         let mut by_gun: BTreeMap<u32, Vec<(f32, f32, f32, f32)>> = BTreeMap::new();
+        let mut heard: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
         for r in self.m66.rounds.iter().filter(|r| r.team != team) {
             let harmless = matches!(r.kind, RoundKind::MortarSmoke | RoundKind::MortarAutoHe);
             let Some(blast) = r
@@ -184,13 +193,17 @@ impl SimWorld {
             else {
                 continue;
             };
+            // In the air: what is left of its delay is all flight.
+            if r.delay_secs <= r.flight_secs {
+                heard.insert(r.defense_id);
+            }
             by_gun
                 .entry(r.defense_id)
                 .or_default()
                 .push((r.x, r.z, blast, r.delay_secs));
         }
-        for shells in by_gun.values() {
-            if shells.iter().any(|s| seen(s.0, s.1)) {
+        for (gun, shells) in &by_gun {
+            if heard.contains(gun) && shells.iter().any(|s| seen(s.0, s.1)) {
                 zones.push(zone_of(shells));
             }
         }

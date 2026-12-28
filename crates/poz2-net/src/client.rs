@@ -16,7 +16,7 @@ use poz2_sim::SimCommand;
 use crate::directory::DirectoryMsg;
 use crate::ping::PingMeter;
 use crate::protocol::{
-    ClientMsg, FrameBuf, ModSet, NetMessage, ServerMsg, TickBundle, from_payload, pump, to_payload, write_frame,
+    ClientMsg, FrameBuf, ModSet, NetMessage, ResyncMsg, ServerMsg, TickBundle, from_payload, pump, to_payload, write_frame,
 };
 use crate::session_proto::NetMsg;
 use crate::reject::{NO_ANSWER, NO_WELCOME, RejectKind};
@@ -34,11 +34,17 @@ struct Line {
     joined: AtomicBool,
     /// The host's latest refusal, if nothing but its answers to pings came after it.
     last_words: Mutex<Option<String>>,
+    /// What this client gets its seat back with.
+    token: Mutex<Option<String>>,
 }
 
 impl Line {
     fn last_words(&self) -> std::sync::MutexGuard<'_, Option<String>> {
         self.last_words.lock().unwrap_or_else(|err| err.into_inner())
+    }
+
+    fn token(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.token.lock().unwrap_or_else(|err| err.into_inner())
     }
 }
 
@@ -54,9 +60,60 @@ pub struct NetClient {
     stop: Arc<AtomicBool>,
     line: Arc<Line>,
     writer: Arc<Mutex<TcpStream>>,
-    incoming: Mutex<Receiver<ServerMsg>>,
+    incoming: Mutex<Inbox>,
     ping: Arc<PingMeter>,
     io_thread: Option<JoinHandle<()>>,
+    /// How this client joined, for [`Self::rejoin`].
+    joined_as: JoinedAs,
+}
+
+/// One thing the host said, in the order it came.
+#[derive(Debug, Clone)]
+enum Incoming {
+    Match(Box<ServerMsg>),
+    Resync(ResyncMsg),
+}
+
+/// What came in and has not been asked for yet.
+#[derive(Debug)]
+struct Inbox {
+    rx: Receiver<Incoming>,
+    messages: Vec<ServerMsg>,
+    resync: Vec<ResyncMsg>,
+}
+
+impl Inbox {
+    fn new(rx: Receiver<Incoming>) -> Self {
+        Self { rx, messages: Vec::new(), resync: Vec::new() }
+    }
+
+    /// Sort what came in. It stops behind a new world: the ticks that follow one are of no use
+    /// before it is loaded, so they wait until it has been taken.
+    fn sort(&mut self) {
+        while !self.resync.iter().any(|m| matches!(m, ResyncMsg::ResyncSnapshot { .. })) {
+            match self.rx.try_recv() {
+                Ok(Incoming::Match(msg)) => self.messages.push(*msg),
+                Ok(Incoming::Resync(msg)) => {
+                    if matches!(msg, ResyncMsg::ResyncSnapshot { .. }) {
+                        // They belong to the world that is thrown away.
+                        self.messages.retain(|m| !matches!(m, ServerMsg::TickAdvance(_)));
+                    }
+                    self.resync.push(msg);
+                }
+                Err(_) => break,
+            }
+        }
+    }
+}
+
+/// What a client told the host when it joined.
+#[derive(Debug, Clone)]
+struct JoinedAs {
+    addr: String,
+    player_name: String,
+    client_version: String,
+    mods: ModSet,
+    stats_hash: String,
 }
 
 impl NetClient {
@@ -115,6 +172,13 @@ impl NetClient {
         mods: ModSet,
         stats_hash: String,
     ) -> anyhow::Result<Self> {
+        let joined_as = JoinedAs {
+            addr: addr.to_string(),
+            player_name: player_name.to_string(),
+            client_version: client_version.clone(),
+            mods: mods.clone(),
+            stats_hash: stats_hash.clone(),
+        };
         let stream = dial(addr)?;
         stream.set_nodelay(true).context("tcp nodelay")?;
         stream
@@ -156,9 +220,10 @@ impl NetClient {
             stop,
             line,
             writer,
-            incoming: Mutex::new(rx),
+            incoming: Mutex::new(Inbox::new(rx)),
             ping,
             io_thread: Some(io_thread),
+            joined_as,
         })
     }
 
@@ -169,12 +234,19 @@ impl NetClient {
     #[must_use]
     pub fn poll_messages(&self) -> Vec<ServerMsg> {
         self.ping.polled(Instant::now());
-        let rx = self.incoming.lock().unwrap_or_else(|err| err.into_inner());
-        let mut out = Vec::new();
-        while let Ok(msg) = rx.try_recv() {
-            out.push(msg);
-        }
-        out
+        let mut inbox = self.incoming.lock().unwrap_or_else(|err| err.into_inner());
+        inbox.sort();
+        std::mem::take(&mut inbox.messages)
+    }
+
+    /// Non-blocking drain of what the host said about worlds out of step since the last call. Call
+    /// it before [`Self::poll_messages`]: once it returned a [`ResyncMsg::ResyncSnapshot`], the
+    /// ticks found there are the ones after its catch-up. They wait for it until then.
+    #[must_use]
+    pub fn poll_resync(&self) -> Vec<ResyncMsg> {
+        let mut inbox = self.incoming.lock().unwrap_or_else(|err| err.into_inner());
+        inbox.sort();
+        std::mem::take(&mut inbox.resync)
     }
 
     pub fn send(&self, msg: ClientMsg) -> anyhow::Result<()> {
@@ -191,6 +263,40 @@ impl NetClient {
             player_id: seat,
             commands: cmds,
         })
+    }
+
+    /// Tell the host what this player's world hashes to before the orders of `tick`. Call it for
+    /// every tick that brought a [`TickBundle::host_state_hash`], whether the two agree or not: the
+    /// host compares, stops the match when they differ and tells everybody
+    /// ([`ResyncMsg::DesyncAlert`]).
+    pub fn report_state_hash(&self, tick: u64, hash: u64) -> anyhow::Result<()> {
+        self.send(ClientMsg::StateHash { tick, hash })
+    }
+
+    /// Ask for the host's world in place of this player's ([`ResyncMsg::ResyncSnapshot`]).
+    pub fn request_resync(&self) -> anyhow::Result<()> {
+        self.send(ClientMsg::RequestResync)
+    }
+
+    /// The world of a [`ResyncMsg::ResyncSnapshot`] for `tick` is loaded and hashes to
+    /// `state_hash` here, before its catch-up is played.
+    pub fn ack_resync(&self, tick: u64, state_hash: u64) -> anyhow::Result<()> {
+        self.send(ClientMsg::ResyncAck { tick, state_hash })
+    }
+
+    /// The token that gets this player's seat back, once the host let them in.
+    pub fn rejoin_token(&self) -> Option<String> {
+        self.line.token().clone()
+    }
+
+    /// Join the same room again from the start, in the same seat, with nothing to type: the new
+    /// client gets a [`ServerMsg::RejoinCatchup`], or a [`ServerMsg::Welcome`] in the lobby. Let go
+    /// of this one afterwards; the host closes it anyway. Through a P2P room code this works while
+    /// its [`P2pTunnelGuest`](crate::p2p::P2pTunnelGuest) is held, which dials the host again when
+    /// it has to.
+    pub fn rejoin(&self) -> anyhow::Result<Self> {
+        let JoinedAs { addr, player_name, client_version, mods, stats_hash } = self.joined_as.clone();
+        Self::open(&addr, &player_name, self.rejoin_token(), client_version, mods, stats_hash)
     }
 
     /// Round trip to the host in milliseconds (`None` until the first answer).
@@ -267,6 +373,13 @@ struct TickGate {
 }
 
 impl TickGate {
+    /// A new world for the ticks before `tick`, and `catch_up`: every tick so far is in it, or
+    /// follows it.
+    fn restart(&mut self, tick: u64, catch_up: &[TickBundle]) {
+        self.open = true;
+        self.last = catch_up.last().map(|b| b.tick).or_else(|| tick.checked_sub(1));
+    }
+
     fn pass(&mut self, msg: ServerMsg, out: &mut Vec<ServerMsg>) {
         match msg {
             ServerMsg::TickAdvance(bundle) if !self.open => self.held.push(bundle),
@@ -320,7 +433,7 @@ struct Reader {
     ping: Arc<PingMeter>,
     /// This client's mods and stats hash.
     setup: (ModSet, String),
-    tx: mpsc::Sender<ServerMsg>,
+    tx: mpsc::Sender<Incoming>,
 }
 
 impl Reader {
@@ -360,6 +473,15 @@ impl Reader {
     fn take(&self, frame: &[u8], gate: &mut TickGate) -> bool {
         let msg = match from_payload(frame) {
             Ok(NetMessage::Server(ServerMsg::Pong { seq })) if self.ping.pong(seq, Instant::now()) => return true,
+            Ok(NetMessage::Resync(mut msg)) => {
+                if let ResyncMsg::ResyncSnapshot { tick, snapshot_bytes, catch_up, .. } = &mut msg {
+                    gate.restart(*tick, catch_up);
+                    if let Some(world) = crate::GamePeer::unpack_snapshot(snapshot_bytes) {
+                        *snapshot_bytes = world;
+                    }
+                }
+                return self.tx.send(Incoming::Resync(msg)).is_ok();
+            }
             Ok(NetMessage::Server(msg)) => msg,
             // Another kind of server answers in its own tongue. This is the wrong address.
             Ok(NetMessage::Session(NetMsg::Error { message }) | NetMessage::Directory(DirectoryMsg::Error { message })) => {
@@ -377,8 +499,9 @@ impl Reader {
             return false;
         }
         match &msg {
-            ServerMsg::Welcome { .. } | ServerMsg::RejoinCatchup { .. } => {
+            ServerMsg::Welcome { rejoin_token, .. } | ServerMsg::RejoinCatchup { rejoin_token, .. } => {
                 self.line.joined.store(true, Ordering::SeqCst);
+                *self.line.token() = Some(rejoin_token.clone());
                 *self.line.last_words() = None;
             }
             ServerMsg::Error { message } => *self.line.last_words() = Some(message.clone()),
@@ -386,13 +509,13 @@ impl Reader {
         }
         let mut ordered = Vec::new();
         gate.pass(msg, &mut ordered);
-        ordered.into_iter().all(|msg| self.tx.send(msg).is_ok())
+        ordered.into_iter().all(|msg| self.tx.send(Incoming::Match(Box::new(msg))).is_ok())
     }
 
     /// Tell the game what ends this connection.
     fn refused(&self, message: String) {
         *self.line.last_words() = Some(message.clone());
-        let _ = self.tx.send(ServerMsg::Error { message });
+        let _ = self.tx.send(Incoming::Match(Box::new(ServerMsg::Error { message })));
     }
 }
 

@@ -1,3 +1,4 @@
+use crate::portable_math::PortableMath;
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::{Mutex, OnceLock};
@@ -32,6 +33,7 @@ pub mod crush;
 pub mod holds;
 pub mod sight;
 pub mod large_props;
+pub mod portable_math;
 pub mod solids;
 pub mod vehicle_props;
 pub mod walls;
@@ -282,7 +284,7 @@ impl PlacedHull {
             if s > 0.01 { s } else { 1.0 }
         };
         Self {
-            yaw: e.basis_z[0].atan2(e.basis_z[2]),
+            yaw: e.basis_z[0].patan2(e.basis_z[2]),
             half_len: row.half_len * scale(&e.basis_x),
             half_width: row.half_width * scale(&e.basis_z),
         }
@@ -923,8 +925,8 @@ impl CoverGrid {
             // - If player dragged an explicit facing vector `F`, stand on the `-F` side looking `+F` over cover!
             // - Otherwise stand strictly on the side of the object where the player's cursor is!
             let side_sign = if has_explicit_facing {
-                let fx = yaw.sin();
-                let fz = yaw.cos();
+                let fx = yaw.psin();
+                let fz = yaw.pcos();
                 let dot_n = fx * obj.normal_x + fz * obj.normal_z;
                 if dot_n.abs() > 0.25 {
                     if dot_n > 0.0 { -1.0 } else { 1.0 }
@@ -972,7 +974,7 @@ impl CoverGrid {
             // Cover normal points FROM the player's side OVER the cover toward the far side!
             let look_x = -use_side_sign * nx;
             let look_z = -use_side_sign * nz;
-            let cover_yaw = look_x.atan2(look_z);
+            let cover_yaw = look_x.patan2(look_z);
 
             let stand_dist = half_d + 1.25;
             let spacing = 1.55f32;
@@ -1010,8 +1012,8 @@ impl CoverGrid {
             (1.6, 1.4),
             (0.0, 2.2),
         ];
-        let sin_y = yaw.sin();
-        let cos_y = yaw.cos();
+        let sin_y = yaw.psin();
+        let cos_y = yaw.pcos();
         let mut slots = Vec::with_capacity(count);
         for &(ox, oz) in default_offsets.iter().take(count) {
             let rx = ox * cos_y + oz * sin_y;
@@ -1411,7 +1413,7 @@ impl ScenarioMap {
                 .map(|e| {
                     let (x, z) = (e.pos[0], e.pos[2]);
                     // The marker's local +Z (third basis row) is the emplacement's firing facing.
-                    let yaw = e.basis_z[0].atan2(e.basis_z[2]);
+                    let yaw = e.basis_z[0].patan2(e.basis_z[2]);
                     let (nearest_start_idx, start_dist) = starts
                         .iter()
                         .enumerate()
@@ -1471,7 +1473,7 @@ impl ScenarioMap {
             .filter(|e| e.ebp_name.eq_ignore_ascii_case(MAP_ENTRY_POINT_MARKER))
             .map(|e| {
                 let (x, z) = (e.pos[0], e.pos[2]);
-                let yaw = e.basis_z[0].atan2(e.basis_z[2]);
+                let yaw = e.basis_z[0].patan2(e.basis_z[2]);
                 let (nearest_start_idx, start_dist) = starts
                     .iter()
                     .enumerate()
@@ -1552,10 +1554,10 @@ impl ScenarioMap {
         self.placed_entities
             .iter()
             .filter(|e| e.ebp_name.contains("starting_position"))
-            .map(|e| ((e.pos[0] - x).hypot(e.pos[2] - z), e))
+            .map(|e| ((e.pos[0] - x).phypot(e.pos[2] - z), e))
             .filter(|(d, _)| *d <= SAME_START_M)
             .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, e)| (-e.basis_z[0]).atan2(-e.basis_z[2]))
+            .map(|(_, e)| (-e.basis_z[0]).patan2(-e.basis_z[2]))
     }
 
     /// Starting positions grouped into the two opposing teams, each ordered by slot.
@@ -2523,7 +2525,7 @@ pub fn classify_cover_prop(ebp_name: &str, ebp_folder: Option<&str>) -> Option<C
     if let (Some(c), Some(clump)) = (class, clumps::dense_clump_prop(ebp_name)) {
         return Some(CoverClass {
             destructible: false,
-            radius_m: clump.half_x.hypot(clump.half_z) + CLUMP_COVER_SKIRT_M,
+            radius_m: clump.half_x.phypot(clump.half_z) + CLUMP_COVER_SKIRT_M,
             half_len: clump.half_x,
             half_depth: clump.half_z,
             ..c
@@ -2850,7 +2852,7 @@ fn stamp_clump_cover(
         clump.half_len + skirt,
         clump.half_depth + skirt,
     );
-    let reach = hl.hypot(hd);
+    let reach = hl.phypot(hd);
     let span = |c: f32, size: f32, cell: f32, n: usize| {
         let lo = ((c - reach + size * 0.5) / cell).floor().max(0.0) as usize;
         let hi = ((c + reach + size * 0.5) / cell).ceil().clamp(0.0, n as f32) as usize;
@@ -2919,7 +2921,7 @@ fn build_cover_grid(
         // drive. A wreck's cover line took the x axis like a wall's and lay across the hull,
         // so the spots "behind" it were inside the armour (BUG-640).
         let hull = retail_vehicle_prop(&ent.ebp_name).map(|row| PlacedHull::of(ent, row));
-        let (tx, tz) = hull.map_or((tx, tz), |h| h.yaw.sin_cos());
+        let (tx, tz) = hull.map_or((tx, tz), |h| h.yaw.psin_cos());
         let (nx, nz) = (-tz, tx);
         let (crush_tier, max_hp) = crush_profile_for_prop(&ent.ebp_name, folder);
         let blocks_infantry = is_heavy_hedgerow(&ent.ebp_name);
@@ -3323,13 +3325,13 @@ mod tests {
     #[test]
     fn entity_placement_conjugates_into_the_engine_frame() {
         let yaw = 0.6f32;
-        let (s, c) = yaw.sin_cos();
+        let (s, c) = yaw.psin_cos();
         let tilt = 0.15f32;
         // A yawed, slightly tilted and scaled relic basis (rows = local axes in world).
         let b = [
             [c * 1.2, 0.0, -s * 1.2],
-            [s * tilt.sin(), tilt.cos(), c * tilt.sin()],
-            [s * 0.9, -tilt.sin() * 0.9, c * 0.9],
+            [s * tilt.psin(), tilt.pcos(), c * tilt.psin()],
+            [s * 0.9, -tilt.psin() * 0.9, c * 0.9],
         ];
         let pos = [12.0, 3.5, -40.0];
         let (bx, by, bz, p) = relic_entity_to_engine(b[0], b[1], b[2], pos);
@@ -3353,7 +3355,7 @@ mod tests {
             }
         }
         // The facing the sim and renderer read stays local +Z; its yaw mirrors.
-        let engine_yaw = bz[0].atan2(bz[2]);
+        let engine_yaw = bz[0].patan2(bz[2]);
         assert!(
             (engine_yaw - (std::f32::consts::PI - yaw)).abs() < 1e-5,
             "{engine_yaw}"
@@ -4085,9 +4087,9 @@ mod tests {
         PlacedEntity {
             id,
             ebp_name: BASE_DEFENSE_MARKER.into(),
-            basis_x: [yaw.cos(), 0.0, -yaw.sin()],
+            basis_x: [yaw.pcos(), 0.0, -yaw.psin()],
             basis_y: [0.0, 1.0, 0.0],
-            basis_z: [yaw.sin(), 0.0, yaw.cos()],
+            basis_z: [yaw.psin(), 0.0, yaw.pcos()],
             pos: [x, 0.0, z],
         }
     }
@@ -4259,7 +4261,7 @@ mod tests {
                     d.start_dist
                 );
                 let (sx, sz) = starts[d.nearest_start_idx];
-                let (fx, fz) = (d.yaw.sin(), d.yaw.cos());
+                let (fx, fz) = (d.yaw.psin(), d.yaw.pcos());
                 let tc = (center.0 - sx, center.1 - sz);
                 let tl = (tc.0 * tc.0 + tc.1 * tc.1).sqrt().max(1e-3);
                 let front = (fx * tc.0 + fz * tc.1) / tl;
@@ -5233,7 +5235,7 @@ mod orientation_tests {
         for i in 0..BINS {
             for j in 0..BINS {
                 if joint[i][j] > 0.0 {
-                    mi += joint[i][j] * (joint[i][j] / (pa[i] * pb[j])).ln();
+                    mi += joint[i][j] * (joint[i][j] / (pa[i] * pb[j])).pln();
                 }
             }
         }
@@ -5354,7 +5356,7 @@ mod orientation_tests {
         let defs = map.authored_base_defenses();
         assert!(defs.len() >= 8);
         for d in defs {
-            let (fx, fz) = (d.yaw.sin(), d.yaw.cos());
+            let (fx, fz) = (d.yaw.psin(), d.yaw.pcos());
             assert!(
                 fx * -d.x + fz * -d.z > 0.0,
                 "marker {} at ({:.0}, {:.0}) faces yaw {:.2}, away from the centre",

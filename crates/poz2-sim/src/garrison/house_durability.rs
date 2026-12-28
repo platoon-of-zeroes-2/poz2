@@ -16,6 +16,7 @@
 //! each panel it reaches, never for more than a panel holds. `building_info` also says what
 //! does nothing: hits under `min_damage`, small arms (all but log and thatch), and flame
 //! against stone. Flame still heats stone toward its ignition threshold.
+use poz2_map::portable_math::PortableMath;
 use poz2_rgd::{RgdTable, RgdValue};
 use serde::{Deserialize, Serialize};
 
@@ -237,7 +238,7 @@ impl HousePanels {
 impl WorldBuilding {
     /// World `(x, z)` -> local footprint coordinates.
     fn world_to_local(&self, x: f32, z: f32) -> (f32, f32) {
-        let (s, c) = self.footprint_yaw.sin_cos();
+        let (s, c) = self.footprint_yaw.psin_cos();
         let (dx, dz) = (x - self.x, z - self.z);
         (dx * c + dz * s, -dx * s + dz * c)
     }

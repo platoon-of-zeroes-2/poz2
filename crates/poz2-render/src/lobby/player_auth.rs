@@ -51,14 +51,42 @@ fn needs_proof(msg: &DirectoryMsg) -> bool {
             | DirectoryMsg::PartyJoin { .. }
             | DirectoryMsg::PartyQueue { .. }
             | DirectoryMsg::PartyQueueAi { .. }
+            | DirectoryMsg::PartySearch { .. }
+            | DirectoryMsg::PartySearchWith { .. }
+            | DirectoryMsg::SearchAutomatch(_)
+            | DirectoryMsg::SearchAutomatchWith { .. }
+            | DirectoryMsg::InviteToParty { .. }
+            | DirectoryMsg::RespondPartyInvite { .. }
+    ) || about_friends(msg)
+}
+
+/// Messages about the friends list, which only a verified player has.
+fn about_friends(msg: &DirectoryMsg) -> bool {
+    matches!(
+        msg,
+        DirectoryMsg::AddFriend { .. }
+            | DirectoryMsg::RespondFriendRequest { .. }
+            | DirectoryMsg::RemoveFriend { .. }
+            | DirectoryMsg::QueryFriends
     )
+}
+
+/// Messages about friends and invitations. A refusal of one never ends a search.
+pub(super) fn is_social(msg: &DirectoryMsg) -> bool {
+    about_friends(msg) || matches!(msg, DirectoryMsg::InviteToParty { .. } | DirectoryMsg::RespondPartyInvite { .. })
 }
 
 /// Messages that start a search.
 pub(super) fn starts_search(msg: &DirectoryMsg) -> bool {
     matches!(
         msg,
-        DirectoryMsg::QueueAutomatch(_) | DirectoryMsg::PartyQueue { .. } | DirectoryMsg::PartyQueueAi { .. }
+        DirectoryMsg::QueueAutomatch(_)
+            | DirectoryMsg::SearchAutomatch(_)
+            | DirectoryMsg::SearchAutomatchWith { .. }
+            | DirectoryMsg::PartyQueue { .. }
+            | DirectoryMsg::PartyQueueAi { .. }
+            | DirectoryMsg::PartySearch { .. }
+            | DirectoryMsg::PartySearchWith { .. }
     )
 }
 
@@ -116,5 +144,47 @@ impl PlayerAuth {
 
     pub fn drop_search(&mut self) {
         self.held.retain(|msg| !starts_search(msg));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use poz2_net::{AutomatchSearch, PartyProfile, SearchOptions};
+
+    /// Everything that goes out under the player's name waits for the proof, and a cancelled
+    /// search takes only the searches back.
+    #[test]
+    fn the_new_searches_friends_and_invitations_wait_for_the_proof() {
+        let social = [
+            DirectoryMsg::AddFriend { target_name: "Ann".into() },
+            DirectoryMsg::RespondFriendRequest { requester_pubkey: "a".into(), accept: true },
+            DirectoryMsg::RemoveFriend { pubkey_hex: "a".into() },
+            DirectoryMsg::QueryFriends,
+            DirectoryMsg::InviteToParty { target_pubkey: "a".into(), profile: PartyProfile::default() },
+            DirectoryMsg::RespondPartyInvite { party_code: "A".into(), accept: true, profile: PartyProfile::default() },
+        ];
+        let options = SearchOptions { allow_spectators: false, ..SearchOptions::default() };
+        let searches = [
+            DirectoryMsg::SearchAutomatchWith { search: AutomatchSearch::default(), options: options.clone() },
+            DirectoryMsg::PartySearchWith {
+                vetoes: Vec::new(),
+                extra_modes: Vec::new(),
+                also_vs_ai: None,
+                vs_ai: None,
+                options,
+            },
+        ];
+        let mut auth = PlayerAuth::default();
+        auth.connected(true);
+        for msg in social.iter().chain(&searches) {
+            assert_eq!(auth.hold(msg.clone()), None, "{msg:?} waits");
+            assert_eq!(starts_search(msg), searches.contains(msg), "{msg:?}");
+            assert_eq!(is_social(msg), social.contains(msg), "{msg:?}");
+        }
+        auth.drop_search();
+        auth.finished(AuthState::Verified { steam_linked: false, global_elo: 0.0 });
+        assert_eq!(auth.release(), social);
+        assert!(auth.hold(DirectoryMsg::QueryFriends).is_some(), "nothing waits any more");
     }
 }

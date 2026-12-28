@@ -302,17 +302,18 @@ fn live_bug289_time_to_kill_follows_the_weapon_files() {
     const OPEN: (u8, (f32, f32)) = (0, (1.0, 1.0));
     const GREEN: (u8, (f32, f32)) = (2, (0.5, 0.5));
     let mut bad = Vec::new();
+    // Green cover from 12 m: within 10 m none counts.
     for (a, b, dist, (cells, mods)) in [
         ("conscript_squad_mp", "grenadier_squad_mp", 10.0, OPEN),
         ("conscript_squad_mp", "grenadier_squad_mp", 20.0, OPEN),
-        ("conscript_squad_mp", "grenadier_squad_mp", 10.0, GREEN),
+        ("conscript_squad_mp", "grenadier_squad_mp", 12.0, GREEN),
         ("grenadier_squad_mp", "conscript_squad_mp", 20.0, OPEN),
         ("grenadier_squad_mp", "conscript_squad_mp", 32.0, OPEN),
         ("riflemen_squad_mp", "grenadier_squad_mp", 20.0, OPEN),
-        ("riflemen_squad_mp", "grenadier_squad_mp", 10.0, GREEN),
+        ("riflemen_squad_mp", "grenadier_squad_mp", 12.0, GREEN),
         ("volksgrenadier_squad_mp", "riflemen_squad_mp", 20.0, OPEN),
         ("tommy_squad_mp", "grenadier_squad_mp", 20.0, OPEN),
-        ("shock_troops_mp", "grenadier_squad_mp", 10.0, GREEN),
+        ("shock_troops_mp", "grenadier_squad_mp", 12.0, GREEN),
         (
             "panzer_grenadier_squad_mp",
             "conscript_squad_mp",

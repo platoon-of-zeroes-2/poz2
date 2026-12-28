@@ -5,6 +5,7 @@
 //! These are read-only views of rules that live elsewhere, so the audit and a match can
 //! never disagree about them.
 
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 
 /// One door of a map house, as [`SimWorld::garrison_doors`] reports it.
@@ -134,7 +135,7 @@ impl SimWorld {
             }
         }
         let (hw, hd) = b.footprint_half_extents();
-        let radius = hw.hypot(hd) + GARRISON_WALL_REACH_M;
+        let radius = hw.phypot(hd) + GARRISON_WALL_REACH_M;
         self.nav
             .best_reach_cell(reach, (b.x, b.z), radius, |x, z| {
                 (stand(x, z) && b.footprint_contains(x, z, GARRISON_WALL_REACH_M))
@@ -209,10 +210,10 @@ impl SimWorld {
                     return None;
                 }
                 let (mut dx, mut dz) = (step.0 - door.0, step.1 - door.1);
-                if dx.hypot(dz) < 0.2 {
+                if dx.phypot(dz) < 0.2 {
                     (dx, dz) = (step.0 - b.x, step.1 - b.z);
                 }
-                let len = dx.hypot(dz).max(1e-3);
+                let len = dx.phypot(dz).max(1e-3);
                 (0..=12)
                     .map(|k| {
                         (

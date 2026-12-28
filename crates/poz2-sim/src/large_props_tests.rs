@@ -1,4 +1,5 @@
 //! BUG-677: railway cars and the other large cover props close the ground they stand on.
+use poz2_map::portable_math::PortableMath;
 use super::*;
 use crate::combat::veterancy_and_ballistics_tests::live;
 use crate::movement::solid_props_tests::ranked_pool;
@@ -8,7 +9,7 @@ use std::collections::BTreeMap;
 /// The flat test map with one flat car across the line between the two bases, laid along z.
 fn map_with_flat_car(yaw: f32) -> poz2_map::ScenarioMap {
     let mut map = gameplay_tests::test_map(false);
-    let (s, c) = yaw.sin_cos();
+    let (s, c) = yaw.psin_cos();
     let ent = PlacedEntity {
         id: 7001,
         ebp_name: "cargo_03".into(),
@@ -237,7 +238,7 @@ fn live_no_soldier_stands_in_a_large_prop_on_the_44_ranked_maps() {
                     }
                 }
             }
-            let r = f.half_len.hypot(f.half_depth).ceil() as i32 + 1;
+            let r = f.half_len.phypot(f.half_depth).ceil() as i32 + 1;
             for dz in -r..=r {
                 for dx in -r..=r {
                     let (x, z) = (f.x.floor() + 0.5 + dx as f32, f.z.floor() + 0.5 + dz as f32);
@@ -260,7 +261,7 @@ fn live_no_soldier_stands_in_a_large_prop_on_the_44_ranked_maps() {
             // has no side a man could stand on.
             let open = |p: f32| {
                 (0..24).any(|k| {
-                    let (s, c) = (k as f32 * std::f32::consts::TAU / 24.0).sin_cos();
+                    let (s, c) = (k as f32 * std::f32::consts::TAU / 24.0).psin_cos();
                     let (x, z) = (f.x + s * p, f.z + c * p);
                     on_map(x, z)
                         && !f.contains(x, z, 0.5)

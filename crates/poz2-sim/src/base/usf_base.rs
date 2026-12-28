@@ -12,6 +12,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
@@ -357,8 +358,8 @@ pub fn usf_inner_pad_alternates() -> impl Iterator<Item = (f32, f32)> {
     (0..12).map(|k| {
         let a = k as f32 * std::f32::consts::PI / 6.0;
         (
-            USF_INNER_PAD_RADIUS_M * a.cos(),
-            USF_INNER_PAD_RADIUS_M * a.sin(),
+            USF_INNER_PAD_RADIUS_M * a.pcos(),
+            USF_INNER_PAD_RADIUS_M * a.psin(),
         )
     })
 }
@@ -456,7 +457,7 @@ pub fn on_usf_base_ring(side: f32, forward: f32) -> bool {
         return false;
     }
     // Slot k spans k ± half a slot round from the forward axis; slot 0 is the gate.
-    let theta = side.atan2(forward);
+    let theta = side.patan2(forward);
     let slot = std::f32::consts::TAU / USF_BASE_RING_SLOTS as f32;
     theta.abs() > slot * 0.5
 }
@@ -483,7 +484,7 @@ impl SimWorld {
         else {
             return;
         };
-        let (fx, fz) = (hq_yaw.sin(), hq_yaw.cos());
+        let (fx, fz) = (hq_yaw.psin(), hq_yaw.pcos());
         let (rx, rz) = (fz, -fx);
         // 1. The ring is Heavy cover where it stands: every cover cell the wall passes
         //    through, sampled along the arc and across its depth.
@@ -496,7 +497,7 @@ impl SimWorld {
                     let theta = k as f32 * std::f32::consts::TAU / 720.0;
                     [-1.0f32, -0.5, 0.0, 0.5, 1.0].map(move |d| {
                         let rr = r + d * USF_BASE_RING_HALF_DEPTH_M * 0.95;
-                        (rr * theta.sin(), rr * theta.cos())
+                        (rr * theta.psin(), rr * theta.pcos())
                     })
                 })
                 .filter(|&(side, fwd)| on_usf_base_ring(side, fwd))
@@ -529,7 +530,7 @@ impl SimWorld {
                 continue;
             }
             // Facing out of the base, over the ring.
-            let yaw = (x - hx).atan2(z - hz);
+            let yaw = (x - hx).patan2(z - hz);
             taken.push((x, z, r));
             sites.push((x, z, yaw));
         }

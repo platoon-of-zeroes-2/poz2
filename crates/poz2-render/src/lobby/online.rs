@@ -1,22 +1,22 @@
 //! Online play in the Custom Match lobby.
 //!
-//! - **P2P room codes (BUG-440).** *Host Online (P2P)* hosts the ordinary LAN match and opens
+//! - **P2P room codes (BUG-440).** *Host Match* (private) hosts the ordinary LAN match and opens
 //!   an `iroh` endpoint in front of it ([`poz2_net::P2pTunnelHost`]); the lobby shows the
 //!   room code with a *Copy* button: six letters the matchmaker keeps for the room
 //!   ([`poz2_net::RoomCodeLease`]), or the whole `POZ2-...` ticket when it cannot be reached.
-//!   *Join Room Code* takes either from the address field (or the clipboard), dials the host
+//!   *Join* takes either from the address field (or the clipboard), dials the host
 //!   through NAT with no port forwarding ([`poz2_net::P2pTunnelGuest`]) and joins over the
 //!   tunnel as if on the LAN.
 //! - **Browse Matches (BUG-441).** A modal that asks every server of the optional community
 //!   directory, plus the server in the address box, for its match list
 //!   ([`poz2_net::query_matches`]) and filters it by mode, text and open seats, with ping
 //!   and build checks and a one-click Join.
-//! - **Automatch (BUG-442).** A panel to pick a queue, an army and up to three map vetoes,
-//!   then *Find Match*, against other players or with them against the AI; the matchmaker's
-//!   `MatchFound` joins its session through the lobby's dedicated-server path. When somebody
-//!   leaves that session's room, `MatchAborted` puts the others back into the queue. The
-//!   panel shows the ladder's Rank 1-20 leaderboard, and the lobby sidebar and the post-match
-//!   screens show the player's rank badge.
+//! - **Automatch (BUG-442).** The War Room ([`super::war_room`]) to pick match sizes, an army
+//!   for one side or both and up to three map vetoes, then *Find Match*, against other players,
+//!   the AI or whichever comes first; the matchmaker's `MatchFound` joins its session through
+//!   the lobby's dedicated-server path. When somebody leaves that session's room, `MatchAborted`
+//!   puts the others back into the queue. A search goes on behind every screen of the menu
+//!   ([`super::search_bar`]). The post-match screens show the player's rank badge.
 //! - **Host Match.** *Private* opens a P2P room only its code leads to; *Public* takes the
 //!   host seat of an empty lobby on a listed server, or lists a match hosted on this machine.
 //! - **Parties, leaderboards and Watch Live** are panels of their own
@@ -25,7 +25,7 @@
 //! Slow network work (relay handshakes, hole punching, server queries) runs on background
 //! threads; the frame loop only polls channels.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -34,14 +34,15 @@ use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 use poz2_net::{
-    AutomatchRequest, BrowserFilter, CommunityDirectory, DirectoryClient, DirectoryMsg, LADDER_FACTIONS, LadderChange,
-    LadderStanding, MatchListing, MatchStatus, MatchmakerConfig, MatchmakerServer, P2P_CONNECT_TIMEOUT, P2pNetwork,
-    P2pTunnelGuest, P2pTunnelHost, PlayerCard, QueueStatus, RoomCode, RoomCodeLease, TeamSize, faction_label, matchmaker_addr_for,
+    AutomatchRequest, AutomatchSearch, BrowserFilter, CommunityDirectory, DirectoryClient, DirectoryMsg, LADDER_FACTIONS, LadderChange,
+    LadderStanding, MatchListing, MatchStatus, MatchmakerConfig, MatchmakerServer, ModeQueueCount, P2P_CONNECT_TIMEOUT, P2pNetwork,
+    P2pTunnelGuest, P2pTunnelHost, PlayerCard, QueueStatus, RoomCode, RoomCodeLease, SearchOptions, SearchStatus, TeamSize, faction_label, matchmaker_addr_for,
     normalize_matchmaker_addr, rank_title, ranked_map_pool, session_addr_on,
 };
 use poz2_sim::AiLevel;
 
-use super::player_auth::{AuthState, PlayerAuth, starts_search};
+use super::friends_ui;
+use super::player_auth::{AuthState, PlayerAuth, is_social, starts_search};
 use super::{
     BRASS, BRASS_DIM, BUTTON_TEXT, FIELD_BG, GO, GO_EDGE, INK, LobbyState, MODAL_SCRIM, MUTED,
     NetMode, PANEL_BG, PAPER, PARCHMENT, PLATE_BG, ROW_BG, STEEL_EDGE, ai_level_tier, button_hover_style, host_match,
@@ -50,14 +51,14 @@ use super::{
 use crate::party_and_ladder::{self, Sheet, SocialState};
 use crate::player_cards::{MatchFoundAlert, PlayerCardRegistry, PlayerCardView};
 use crate::site_ladder::{SiteLadder, merged, record_label};
-use crate::ui_chrome::{Chrome, NoChrome, Plate};
+use crate::ui_chrome::{Chrome, NoChrome, Plate, Side, Tick};
 use widgets::row;
 
 /// Rows the Browse Matches list shows.
 pub const BROWSER_ROWS: usize = 10;
-/// Rows of the automatch leaderboard.
-pub const LEADER_ROWS: usize = 10;
-/// Map veto buttons (the largest ranked pool has 16 maps).
+/// Rows of the War Room's leaderboard.
+pub const LEADER_ROWS: usize = 5;
+/// Map veto buttons of one queue (the largest ranked pool has 16 maps).
 pub const VETO_BUTTONS: usize = 16;
 /// How long one server may take to answer the browser.
 const QUERY_TIMEOUT: Duration = Duration::from_secs(3);
@@ -67,10 +68,10 @@ pub const DIRECTORY_ENV: &str = "POZ2_SERVER_DIRECTORY";
 /// The AI levels with a name of their own; the stepper beside them reaches the rest.
 const AI_PRESETS: [(&str, u8); 5] = [("Easy", 4), ("Standard", 8), ("Hard", 12), ("Expert", 16), ("Brutal", 20)];
 
-const ALLIED_TINT: Color = Color::srgb(0.16, 0.25, 0.36);
-const AXIS_TINT: Color = Color::srgb(0.33, 0.15, 0.13);
 const GOOD: Color = Color::srgb(0.45, 0.86, 0.40);
 const BAD: Color = Color::srgb(0.97, 0.34, 0.27);
+const OFF_BG: Color = Color::srgb(0.10, 0.10, 0.10);
+pub(super) const STOP_BG: Color = Color::srgb(0.42, 0.12, 0.10);
 
 // ---------------------------------------------------------------------------------------
 // State
@@ -117,6 +118,8 @@ pub struct BrowseResult {
     pub asked: usize,
     /// The community directory's servers.
     pub servers: Vec<KnownServer>,
+    /// Who waits in the queues of each matchmaker that says so.
+    pub pulses: Vec<(String, Vec<ModeQueueCount>)>,
 }
 
 /// A server of the community directory, for the automatch panel's region line.
@@ -131,8 +134,8 @@ pub struct KnownServer {
 #[derive(Debug, Clone, PartialEq)]
 enum CardAsked {
     Own,
-    /// A row of the leaderboard.
-    Of(LadderStanding),
+    /// A player whose card is open, and the army to show on it.
+    Of { faction: String },
 }
 
 /// Milestone 78's online state (P2P room, browser, automatch).
@@ -189,12 +192,27 @@ pub struct OnlineState {
     pub host_status: String,
 
     pub automatch_open: bool,
+    /// The match size searched for, or the first of several: the one whose ladder is shown.
     pub am_mode: TeamSize,
-    /// Index into [`LADDER_FACTIONS`].
+    /// The sizes searched for beside [`Self::am_mode`].
+    pub am_extra_modes: Vec<TeamSize>,
+    /// Index into [`LADDER_FACTIONS`]: the army of the side the War Room looks at.
     pub am_faction: usize,
-    pub am_vetoes: Vec<String>,
+    /// The army kept for the other side; see [`Self::army_of`].
+    am_other_faction: usize,
+    /// Search as the other side too, and take whichever match comes first.
+    pub am_both_sides: bool,
+    /// The maps struck from each ranked queue, at most three of each. A queue is never blocked by
+    /// them: they are the wishes the draft goes by.
+    pub am_vetoes: BTreeMap<TeamSize, Vec<String>>,
+    /// The queue whose maps the War Room lists.
+    pub veto_tab: TeamSize,
+    /// Others may watch this player's automatches ([`super::GameOptions::allow_live_spectating`]).
+    pub allow_spectators: bool,
     pub am_client: Option<DirectoryClient>,
     pending_mm: Option<Pending<Result<DirectoryClient, String>>>,
+    /// The connection is being made without the player having asked for it.
+    quiet_dial: bool,
     /// Sent once the matchmaker connection is up.
     outbox: Vec<DirectoryMsg>,
     pub queue: Option<QueueStatus>,
@@ -204,9 +222,15 @@ pub struct OnlineState {
     pub am_ping_ms: Option<u32>,
     am_ping_sent: Option<(u32, Instant)>,
     pub am_status: String,
-    /// Search for a match against the AI, at this level.
+    /// Search for a match against the AI only, at [`Self::am_ai_level`].
     pub am_vs_ai: bool,
+    /// Search for players, and take a match against the AI when none come.
+    pub am_also_ai: bool,
     pub am_ai_level: u8,
+    /// Who waits in each queue, as the server last said. Empty when it does not say.
+    pub queue_pulse: Vec<ModeQueueCount>,
+    /// What the running search is for.
+    pub(crate) searching_for: SearchStatus,
     /// The running search is one against the AI.
     pub(crate) searching_vs_ai: bool,
     /// What became of a match that was called off, and whether that is good news.
@@ -218,6 +242,10 @@ pub struct OnlineState {
     room_called_off: bool,
     /// A match was found that the player has not been called to.
     match_found: bool,
+    /// The same news for the windows lying over the lobby ([`super::search_bar::answer_call`]).
+    pub(super) called_to_match: bool,
+    /// The match the queue found is being joined.
+    joining_found: bool,
     /// Who this player is to the matchmaker.
     pub auth: PlayerAuth,
     /// The local player's card, with their CoH2 rank.
@@ -226,6 +254,8 @@ pub struct OnlineState {
     cards_asked: VecDeque<CardAsked>,
     /// The card of a leaderboard player, to be opened.
     found_card: Option<PlayerCardView>,
+    /// What the server knows about a player whose card was opened.
+    card_news: Option<PlayerCardView>,
     /// What came of the last click on *Link Steam*.
     pub link_note: String,
     /// What the community site said about this player's Steam account last.
@@ -279,27 +309,39 @@ impl Default for OnlineState {
             host_status: String::new(),
             automatch_open: false,
             am_mode: TeamSize::OneVOne,
+            am_extra_modes: Vec::new(),
             am_faction: 0,
-            am_vetoes: Vec::new(),
+            am_other_faction: 1,
+            am_both_sides: false,
+            am_vetoes: BTreeMap::new(),
+            veto_tab: TeamSize::OneVOne,
+            allow_spectators: true,
             am_client: None,
             pending_mm: None,
+            quiet_dial: false,
             outbox: Vec::new(),
             queue: None,
             am_since: None,
             am_ping_ms: None,
             am_ping_sent: None,
-            am_status: "Pick a queue, an army and up to three maps to veto.".into(),
+            am_status: "Pick your match sizes, your armies and up to three maps to veto.".into(),
             am_vs_ai: false,
+            am_also_ai: false,
             am_ai_level: AiLevel::DEFAULT,
+            queue_pulse: Vec::new(),
+            searching_for: SearchStatus::default(),
             searching_vs_ai: false,
             am_notice: None,
             requeue_expected: false,
             room_called_off: false,
             match_found: false,
+            called_to_match: false,
+            joining_found: false,
             auth: PlayerAuth::default(),
             my_card: None,
             cards_asked: VecDeque::new(),
             found_card: None,
+            card_news: None,
             link_note: String::new(),
             link_status: None,
             link_watch: None,
@@ -316,6 +358,145 @@ impl Default for OnlineState {
 impl OnlineState {
     pub fn faction(&self) -> &'static str {
         LADDER_FACTIONS[self.am_faction.min(LADDER_FACTIONS.len() - 1)]
+    }
+
+    /// The army this player picked for a side.
+    pub fn army_of(&self, side: Side) -> usize {
+        let on = |i: &usize| Side::of(LADDER_FACTIONS[(*i).min(LADDER_FACTIONS.len() - 1)]) == side;
+        [self.am_faction, self.am_other_faction]
+            .into_iter()
+            .find(on)
+            .or_else(|| (0..LADDER_FACTIONS.len()).find(on))
+            .unwrap_or(0)
+    }
+
+    /// The side the War Room looks at: the first choice.
+    pub fn am_side(&self) -> Side {
+        Side::of(self.faction())
+    }
+
+    pub fn side_on(&self, side: Side) -> bool {
+        self.am_both_sides || side == self.am_side()
+    }
+
+    /// The armies searched with, the first choice first.
+    pub fn armies(&self) -> Vec<&'static str> {
+        let other = if self.am_side() == Side::Allies { Side::Axis } else { Side::Allies };
+        let mut armies = vec![self.faction()];
+        armies.extend(self.am_both_sides.then(|| LADDER_FACTIONS[self.army_of(other)]));
+        armies
+    }
+
+    /// The match sizes searched for, smallest first.
+    pub fn modes(&self) -> Vec<TeamSize> {
+        let on = |mode: &TeamSize| *mode == self.am_mode || self.am_extra_modes.contains(mode);
+        TeamSize::AUTOMATCH.into_iter().filter(on).collect()
+    }
+
+    /// The maps the queue looked at can land on.
+    pub fn veto_pool(&self) -> Vec<String> {
+        ranked_map_pool(self.veto_tab)
+    }
+
+    /// Say `line` where the War Room's status stands: a party has its own.
+    pub(crate) fn tell(&mut self, line: String) {
+        if self.social.party.is_some() {
+            self.social.party_status = line;
+        } else {
+            self.am_status = line;
+        }
+    }
+
+    /// The maps struck from `mode`'s queue.
+    pub fn vetoes_of(&self, mode: TeamSize) -> &[String] {
+        self.am_vetoes.get(&mode).map_or(&[], Vec::as_slice)
+    }
+
+    /// What a search says beside its queues and armies. The vetoes of a search in one queue fit
+    /// into the message every server knows; several queues need a list each.
+    pub(crate) fn search_options(&self) -> SearchOptions {
+        let modes = self.modes();
+        let apart = modes.len() > 1 && modes.iter().any(|mode| !self.vetoes_of(*mode).is_empty());
+        let lists = modes.iter().map(|mode| (*mode, self.vetoes_of(*mode).to_vec()));
+        SearchOptions {
+            mode_vetoes: if apart { lists.collect() } else { Vec::new() },
+            allow_spectators: self.allow_spectators,
+        }
+    }
+
+    /// Look at `side`, whose army becomes the first choice. The other keeps its army.
+    fn look_at_side(&mut self, side: Side) {
+        if side != self.am_side() {
+            let army = self.army_of(side);
+            self.am_other_faction = std::mem::replace(&mut self.am_faction, army);
+        }
+    }
+
+    /// Queue for `side` as well, or no longer. One side always stays.
+    fn toggle_side(&mut self, side: Side) {
+        if !self.side_on(side) {
+            self.am_both_sides = true;
+            self.look_at_side(side);
+        } else if self.am_both_sides {
+            self.look_at_side(if side == Side::Allies { Side::Axis } else { Side::Allies });
+            self.am_both_sides = false;
+        }
+    }
+
+    /// Take army `i` for its side, and search as that side.
+    fn choose_army(&mut self, i: usize) {
+        let Some(code) = LADDER_FACTIONS.get(i) else { return };
+        if !self.side_on(Side::of(code)) {
+            self.am_both_sides = true;
+        }
+        self.look_at_side(Side::of(code));
+        self.am_faction = i;
+    }
+
+    /// Search for `mode` too, or no longer. One size always stays.
+    fn toggle_mode(&mut self, mode: TeamSize) {
+        if let Some(at) = self.am_extra_modes.iter().position(|m| *m == mode) {
+            self.am_extra_modes.remove(at);
+        } else if mode != self.am_mode {
+            self.am_extra_modes.push(mode);
+            self.veto_tab = mode;
+        } else if let Some(next) = self.modes().into_iter().find(|m| *m != mode) {
+            self.am_extra_modes.retain(|m| *m != next);
+            self.am_mode = next;
+        }
+    }
+
+    /// The party of `size` searches for `mode` too, or no longer. The queue it is opened for is
+    /// the server's to change: the answer is the one to ask it for.
+    fn toggle_party_mode(&mut self, mode: TeamSize, size: usize) -> Option<TeamSize> {
+        if mode == self.am_mode {
+            return self.modes().into_iter().find(|m| *m != mode);
+        }
+        if mode == TeamSize::OneVOne || mode.per_team() < size {
+            self.tell(format!("A party of {size} does not play {}.", mode.label()));
+        } else {
+            self.toggle_mode(mode);
+        }
+        None
+    }
+
+    pub fn wants_ai(&self) -> bool {
+        self.am_vs_ai || self.am_also_ai
+    }
+
+    pub fn wants_players(&self) -> bool {
+        !self.am_vs_ai
+    }
+
+    /// Search for matches against players (`false`) or the AI (`true`) as well, or no longer.
+    /// One of the two always stays.
+    fn toggle_opponents(&mut self, ai: bool) {
+        let (mut players, mut computers) = (self.wants_players(), self.wants_ai());
+        let which = if ai { &mut computers } else { &mut players };
+        *which = !*which;
+        if players || computers {
+            (self.am_vs_ai, self.am_also_ai) = (!players, players && computers);
+        }
     }
 
     pub fn p2p_busy(&self) -> bool {
@@ -348,8 +529,19 @@ impl OnlineState {
         self.p2p_rejoin_token = None;
     }
 
+    /// The match browser's questions are out.
+    pub(super) fn is_browsing(&self) -> bool {
+        self.pending_browse.is_some()
+    }
+
     pub fn searching(&self) -> bool {
         self.queue.is_some() || self.am_since.is_some()
+    }
+
+    /// The queue found a match and its session is being joined; whether that still goes on, the
+    /// session's connection knows.
+    pub(super) fn joining_found_match(&self) -> bool {
+        self.joining_found
     }
 
     /// How long the running search has taken.
@@ -361,17 +553,28 @@ impl OnlineState {
         }
     }
 
-    /// `SEARCHING 2v2 AS OKW  1:07`, while a search runs.
+    /// `SEARCHING · 00:42 · 1v1, 2v2 · Soviet / Wehrmacht`, while a search runs.
     pub fn search_line(&self) -> Option<String> {
         let secs = self.search_time()?.as_secs();
-        Some(format!(
-            "SEARCHING {}{} AS {}   {}:{:02}",
-            self.am_mode.label(),
-            if self.searching_vs_ai { " VS. AI" } else { "" },
-            faction_label(self.faction()).to_uppercase(),
-            secs / 60,
-            secs % 60
-        ))
+        let time = format!("{:02}:{:02}", secs / 60, secs % 60);
+        Some(["SEARCHING".to_string(), time].into_iter().chain(self.search_terms()).collect::<Vec<_>>().join(" \u{b7} "))
+    }
+
+    /// What the running search is for: its sizes, its armies, and the AI if it is one of them.
+    fn search_terms(&self) -> Vec<String> {
+        let search = &self.searching_for;
+        let list = |of: Vec<&str>, by: &str| (!of.is_empty()).then(|| of.join(by));
+        let modes = match search.active_modes.is_empty() {
+            true => vec![self.am_mode.label()],
+            false => search.active_modes.iter().map(|m| m.label()).collect(),
+        };
+        let armies = match search.active_factions.is_empty() {
+            true => vec![faction_label(self.faction())],
+            false => search.active_factions.iter().map(|f| faction_label(f)).collect(),
+        };
+        let ai = self.searching_vs_ai.then(|| "vs. AI".to_string());
+        let ai = ai.or_else(|| search.vs_ai.map(|_| "players or AI".to_string()));
+        [list(modes, ", "), list(armies, " / "), ai].into_iter().flatten().collect()
     }
 
     /// The matchmaker's name, region and ping: `Community EU (Europe)  |  38 ms`.
@@ -394,7 +597,31 @@ impl OnlineState {
     /// The search can go on with computers in the seats of the missing teammates.
     pub(crate) fn can_launch_with_ai(&self) -> bool {
         let leads = self.social.party.as_ref().is_none_or(|p| p.is_leader());
-        self.queue.is_some() && self.searching_vs_ai && self.am_mode != TeamSize::OneVOne && leads
+        let modes = &self.searching_for.active_modes;
+        // Alone against the AI there is nobody to wait for, unless players are searched for too.
+        let team = self.am_mode != TeamSize::OneVOne || modes.iter().any(|m| *m != TeamSize::OneVOne);
+        let waits = self.searching_vs_ai && team || !self.searching_vs_ai && self.searching_for.vs_ai.is_some();
+        self.queue.is_some() && waits && leads
+    }
+
+    /// The player's Steam account is linked: there is nothing left to link.
+    pub(crate) fn steam_linked(&self) -> bool {
+        matches!(self.auth.state, AuthState::Verified { steam_linked: true, .. })
+            || self.my_card.as_ref().is_some_and(|c| c.steam_linked)
+            || self.link_status.as_ref().is_some_and(|s| s.steam_linked)
+    }
+
+    /// The best place and rating to show for this player: the ladder of the size and army looked
+    /// at, else the player's card, else their best ladder.
+    pub(crate) fn headline_standing(&self) -> (Option<u32>, Option<f64>, Option<u8>) {
+        if let Some(row) = self.my_standing() {
+            return (Some(row.position), Some(row.elo), Some(row.rank));
+        }
+        let best = self.best_standing();
+        let card = self.my_card.as_ref();
+        let place = card.and_then(|c| c.position.or(c.best_position)).or(best.map(|b| b.position));
+        let elo = card.map(|c| c.global_elo).filter(|elo| *elo > 0.0).or(best.map(|b| b.elo));
+        (place.filter(|p| *p > 0), elo, elo.map(poz2_net::rank_from_elo))
     }
 
     /// This player's Steam account is linked, by the word of the server or of the site.
@@ -480,20 +707,6 @@ impl OnlineState {
     pub fn best_standing(&self) -> Option<&LadderStanding> {
         self.standings.iter().max_by(|a, b| a.elo.total_cmp(&b.elo))
     }
-}
-
-/// `RANK 7 | Private | 1,183 Elo | 5W 3L` for a ladder row.
-pub fn rank_badge_text(row: &LadderStanding) -> String {
-    format!(
-        "RANK {} | {} | {:.0} Elo | {}W {}L ({} {})",
-        row.rank,
-        rank_title(row.rank),
-        row.elo,
-        row.wins,
-        row.losses,
-        row.mode.label(),
-        faction_label(&row.faction)
-    )
 }
 
 /// The post-match line for a ladder change: `RANK 6 ▲ (was 5) | +12 Elo | 1v1 USF`.
@@ -592,7 +805,7 @@ fn meant_as_code(text: &str) -> bool {
     RoomCode::looks_like_code(text) || super::is_room_code(text)
 }
 
-/// *Host Online (P2P)*: host the LAN match (if not already) and open a room in front of it.
+/// A private *Host Match*: host the LAN match (if not already) and open a room in front of it.
 /// A second click closes the room.
 pub fn host_p2p(online: &mut OnlineState, lobby: &mut LobbyState) {
     if online.p2p_busy() {
@@ -635,7 +848,7 @@ pub fn host_p2p(online: &mut OnlineState, lobby: &mut LobbyState) {
     }
 }
 
-/// *Join Room Code*: dial the room in the address field (or on the clipboard).
+/// Dial the room in the address field (or on the clipboard).
 pub fn join_p2p(online: &mut OnlineState, lobby: &mut LobbyState, clipboard: impl FnOnce() -> Option<String>) {
     if online.p2p_busy() {
         return;
@@ -656,7 +869,7 @@ pub fn join_p2p(online: &mut OnlineState, lobby: &mut LobbyState, clipboard: imp
             }
             None => {
                 online.p2p_status =
-                    "Type or paste (Ctrl+V) the host's room code into the address field, then Join Room Code."
+                    "Copy the host's room code, then Paste & Join on the main menu."
                         .into();
                 return;
             }
@@ -948,6 +1161,9 @@ pub fn run_browse(targets: Vec<(String, String)>, directory_error: Option<String
         let Ok((name, addr, answer)) = handle.join() else { continue };
         match answer {
             Ok((info, matches, ping_ms)) => {
+                if !info.queue_pulse.is_empty() {
+                    result.pulses.push((addr.clone(), info.queue_pulse.clone()));
+                }
                 let server_name = if info.name.trim().is_empty() { name.clone() } else { info.name.clone() };
                 result.rows.extend(matches.into_iter().map(|listing| BrowserRow {
                     server_name: server_name.clone(),
@@ -1017,6 +1233,11 @@ fn poll_browser(online: &mut OnlineState, lobby: &mut LobbyState) {
             online.pending_browse = None;
             online.rows = result.rows;
             online.servers = result.servers;
+            // Until the matchmaker connection brings live counts, the list's will do.
+            let asked = result.pulses.into_iter().find(|(addr, _)| addr.eq_ignore_ascii_case(&online.matchmaker));
+            if let Some((_, counts)) = asked.filter(|_| online.queue_pulse.is_empty()) {
+                online.queue_pulse = counts;
+            }
             let answered = result.asked.saturating_sub(result.failed.iter().filter(|(n, _)| n != "Community directory").count());
             online.browser_status = if result.asked == 0 {
                 "No servers to ask: set a server address, or a community directory (POZ2_SERVER_DIRECTORY).".into()
@@ -1073,8 +1294,10 @@ pub fn join_listing(online: &mut OnlineState, lobby: &mut LobbyState, index: usi
 /// Connect the automatch panel to the matchmaker beside the address box's server. A party
 /// lives on its connection, so nothing moves that while there is one.
 pub fn ensure_matchmaker(online: &mut OnlineState, lobby: &mut LobbyState) {
+    online.quiet_dial = false;
     lobby.fill_empty_server_addr();
-    if online.social.party.is_some() && online.am_client.as_ref().is_some_and(|c| c.is_connected()) {
+    let party = online.social.party.is_some() || online.social.friends.is_joining();
+    if party && online.am_client.as_ref().is_some_and(|c| c.is_connected()) {
         prove_identity(online, lobby);
         return;
     }
@@ -1088,6 +1311,7 @@ pub fn ensure_matchmaker(online: &mut OnlineState, lobby: &mut LobbyState) {
     }
     online.am_client = None;
     online.auth = PlayerAuth::default();
+    online.social.friends.forget();
     forget_sent_cards(online);
     online.am_ping_ms = None;
     online.am_ping_sent = None;
@@ -1101,6 +1325,26 @@ pub fn ensure_matchmaker(online: &mut OnlineState, lobby: &mut LobbyState) {
     }
 }
 
+/// Friends are on the server this player is connected to, wherever the address box points by now.
+/// Connect to the one beside it only without any.
+pub(crate) fn keep_matchmaker(online: &mut OnlineState, lobby: &mut LobbyState) {
+    if online.am_client.as_ref().is_some_and(|c| c.is_connected()) {
+        online.quiet_dial = false;
+        prove_identity(online, lobby);
+    } else {
+        ensure_matchmaker(online, lobby);
+    }
+}
+
+/// Connect in the background, for the friends list and invitations. A server that does not
+/// answer is not worth a word: the player has not asked for one.
+pub(crate) fn connect_quietly(online: &mut OnlineState, lobby: &mut LobbyState) {
+    if online.am_client.is_none() && online.pending_mm.is_none() {
+        ensure_matchmaker(online, lobby);
+        online.quiet_dial = true;
+    }
+}
+
 /// Prove the player's name to the connected matchmaker, if it asked and does not know it yet.
 fn prove_identity(online: &mut OnlineState, lobby: &LobbyState) {
     let client = online.am_client.as_ref().filter(|c| c.is_connected());
@@ -1111,6 +1355,9 @@ fn prove_identity(online: &mut OnlineState, lobby: &LobbyState) {
 
 /// Send `msg`, as soon as there is a connection and it may go out.
 pub(crate) fn send_mm(online: &mut OnlineState, msg: DirectoryMsg) {
+    if is_social(&msg) {
+        online.social.friends.asked(&msg);
+    }
     match &online.am_client {
         Some(client) if client.is_connected() => {
             let Some(msg) = online.auth.hold(msg) else { return };
@@ -1130,16 +1377,24 @@ pub(crate) fn ask_own_card(online: &mut OnlineState, lobby: &LobbyState) {
     send_mm(online, DirectoryMsg::GetPlayerCard { name, mode, faction });
 }
 
-/// Ask for the card of the player in `row` and open it when it comes.
-pub(crate) fn look_up_card(online: &mut OnlineState, row: LadderStanding) {
-    let (name, mode, faction) = (row.name.clone(), row.mode, Some(row.faction.clone()));
+/// Open the card of the player in `row` with what the row says. The server and the community
+/// site fill in the rest.
+pub(crate) fn look_up_card(online: &mut OnlineState, lobby: &LobbyState, row: &LadderStanding) {
+    online.found_card = Some(PlayerCardView::from_standing(row));
+    ask_about(online, lobby, &row.name, row.mode, &row.faction);
+}
+
+/// Bring what is known about the player called `name` up to date.
+pub(crate) fn ask_about(online: &mut OnlineState, lobby: &LobbyState, name: &str, mode: TeamSize, faction: &str) {
+    online.site.refresh(name, lobby);
     if online.am_client.is_none() && online.pending_mm.is_none() {
-        // No server to ask: the row is a card, and the community site fills it in.
-        online.found_card = Some(PlayerCardView::from_standing(&row));
         return;
     }
-    online.cards_asked.push_back(CardAsked::Of(row));
-    send_mm(online, DirectoryMsg::GetPlayerCard { name, mode, faction });
+    online.cards_asked.push_back(CardAsked::Of { faction: faction.to_string() });
+    let faction = Some(faction.to_string()).filter(|f| !f.is_empty());
+    send_mm(online, DirectoryMsg::GetPlayerCard { name: name.to_string(), mode, faction });
+    let limit = crate::site_ladder::CAREER_MATCHES;
+    send_mm(online, DirectoryMsg::MatchHistory { name: Some(name.to_string()), mode: None, limit });
 }
 
 /// The connection is gone: what was asked on it gets no answer, what waits to be sent does.
@@ -1152,9 +1407,9 @@ fn forget_sent_cards(online: &mut OnlineState) {
 fn card_arrived(online: &mut OnlineState, card: Option<PlayerCard>) {
     match online.cards_asked.pop_front() {
         Some(CardAsked::Own) => online.my_card = card,
-        Some(CardAsked::Of(row)) => {
-            let known = card.map(|card| PlayerCardView { faction: row.faction.clone(), ..PlayerCardView::from_card(&card) });
-            online.found_card = Some(known.unwrap_or_else(|| PlayerCardView::from_standing(&row)));
+        // Of a player the server has no card of, what is shown already stays.
+        Some(CardAsked::Of { faction }) => {
+            online.card_news = card.map(|card| PlayerCardView { faction, ..PlayerCardView::from_card(&card) });
         }
         None => {}
     }
@@ -1197,31 +1452,44 @@ pub fn find_match(online: &mut OnlineState, lobby: &mut LobbyState) {
         return;
     }
     ensure_matchmaker(online, lobby);
-    let req = AutomatchRequest {
-        name: lobby.player_name.clone(),
-        mode: online.am_mode,
-        faction: online.faction().to_string(),
-        vetoes: online.am_vetoes.clone(),
-        client_version: poz2_version::wire_version(),
-        stats_hash: lobby.stats_hash.clone(),
-        pubkey_hex: lobby.pubkey_hex(),
-        vs_ai: online.am_vs_ai,
-        ai_difficulty: online.am_ai_level,
-    };
-    send_mm(online, DirectoryMsg::QueueAutomatch(req));
+    send_mm(online, DirectoryMsg::search_with(wanted_search(online, lobby), online.search_options()));
     online.am_since = Some(Instant::now());
     search_begins(online);
-    online.am_status = format!(
-        "Searching for a {} match{} as {}...",
-        online.am_mode.label(),
-        if online.am_vs_ai { " against the AI" } else { "" },
-        faction_label(online.faction())
-    );
+    online.am_status = format!("Searching: {}...", online.search_terms().join(" \u{b7} "));
+}
+
+/// What the War Room is set to, as the matchmaker takes it.
+pub(crate) fn wanted_search(online: &OnlineState, lobby: &LobbyState) -> AutomatchSearch {
+    let armies = online.armies();
+    AutomatchSearch {
+        request: AutomatchRequest {
+            name: lobby.player_name.clone(),
+            mode: online.am_mode,
+            faction: online.faction().to_string(),
+            vetoes: online.vetoes_of(online.am_mode).to_vec(),
+            client_version: poz2_version::wire_version(),
+            stats_hash: lobby.stats_hash.clone(),
+            pubkey_hex: lobby.pubkey_hex(),
+            vs_ai: online.am_vs_ai,
+            ai_difficulty: online.am_ai_level,
+        },
+        extra_modes: online.modes().into_iter().filter(|mode| *mode != online.am_mode).collect(),
+        // One army is said by the request alone, which every server understands.
+        side_factions: if armies.len() > 1 { armies.iter().map(|a| a.to_string()).collect() } else { Vec::new() },
+        also_vs_ai: online.am_also_ai.then_some(online.am_ai_level),
+    }
 }
 
 /// The player starts a search of the kind the panel is set to.
 pub(crate) fn search_begins(online: &mut OnlineState) {
     online.searching_vs_ai = online.am_vs_ai;
+    let in_party = online.social.party.is_some();
+    online.searching_for = SearchStatus {
+        active_modes: online.modes(),
+        // A party plays on one side.
+        active_factions: online.armies().into_iter().take(if in_party { 1 } else { 2 }).map(str::to_string).collect(),
+        vs_ai: online.wants_ai().then_some(online.am_ai_level),
+    };
     online.am_notice = None;
     online.requeue_expected = false;
 }
@@ -1242,14 +1510,16 @@ pub fn cancel_match(online: &mut OnlineState) {
     online.am_status = "Search cancelled.".into();
 }
 
-/// Toggle a map veto (at most three, all from the queue's pool).
+/// Strike a map from the queue looked at, or take it back: at most three of each queue.
 pub fn toggle_veto(online: &mut OnlineState, map: &str) {
-    if let Some(i) = online.am_vetoes.iter().position(|v| v == map) {
-        online.am_vetoes.remove(i);
-    } else if online.am_vetoes.len() < poz2_net::MAX_VETOES_PER_PLAYER {
-        online.am_vetoes.push(map.to_string());
+    let mode = online.veto_tab;
+    let struck = online.am_vetoes.entry(mode).or_default();
+    if let Some(i) = struck.iter().position(|v| v == map) {
+        struck.remove(i);
+    } else if struck.len() < poz2_net::MAX_VETOES_PER_PLAYER {
+        struck.push(map.to_string());
     } else {
-        online.am_status = format!("At most {} vetoes: clear one first.", poz2_net::MAX_VETOES_PER_PLAYER);
+        online.tell(format!("At most {} vetoes in {}: clear one first.", poz2_net::MAX_VETOES_PER_PLAYER, mode.label()));
     }
 }
 
@@ -1264,6 +1534,12 @@ pub fn apply_mm_message(online: &mut OnlineState, lobby: &mut LobbyState, msg: D
             online.am_status = format!("{} in queue  |  within {:.0} Elo of yours", status.queued, status.search_range);
             online.queue = Some(status);
         }
+        DirectoryMsg::Searching(status) if online.searching() => {
+            online.searching_vs_ai = status.vs_ai.is_some() && online.am_vs_ai;
+            online.searching_for = status;
+        }
+        DirectoryMsg::Searching(_) => {}
+        DirectoryMsg::QueuePulse(counts) => online.queue_pulse = counts,
         // Only ever answers our own Cancel, which stopped the search already.
         DirectoryMsg::QueueLeft => {}
         DirectoryMsg::Pong { seq } => {
@@ -1275,13 +1551,15 @@ pub fn apply_mm_message(online: &mut OnlineState, lobby: &mut LobbyState, msg: D
             online.auth.challenged(nonce_hex);
             prove_identity(online, lobby);
         }
-        DirectoryMsg::AuthResult { ok, steam_linked, global_elo, message, .. } => {
+        DirectoryMsg::AuthResult { ok, verified, steam_linked, global_elo, message, .. } => {
             online.auth.finished(if ok {
                 AuthState::Verified { steam_linked, global_elo }
             } else {
                 AuthState::Failed(message)
             });
             ask_own_card(online, lobby);
+            // Only a proven key has friends; everybody else would be refused.
+            friends_ui::signed_in(online, verified);
         }
         DirectoryMsg::PlayerCard(card) => card_arrived(online, card),
         DirectoryMsg::MatchAborted { reason, dodgers, priority_requeue } => {
@@ -1292,10 +1570,18 @@ pub fn apply_mm_message(online: &mut OnlineState, lobby: &mut LobbyState, msg: D
             online.am_notice = None;
             online.requeue_expected = false;
             online.match_found = true;
+            online.called_to_match = true;
+            online.joining_found = true;
             // The match's room is part of the menu.
             lobby.open = true;
-            // The session keeps the army this seat queued with, so the loadout is that army's.
-            super::session_room::field_army(lobby, online.faction());
+            // The session keeps the army this seat was matched with, so the loadout is that army's.
+            let side = &roster[usize::from(team.min(1))];
+            let me = side.iter().find(|(name, _)| name.eq_ignore_ascii_case(&lobby.player_name));
+            let army = me.map_or(online.faction().to_string(), |(_, army)| army.clone());
+            super::session_room::field_army(lobby, &army);
+            // The match's lobby stands where the player was browsing.
+            online.automatch_open = false;
+            online.browser_open = false;
             // Names only: the enemy's armies show on the loading screen.
             let foes: Vec<&str> = roster[usize::from(1 - team.min(1))].iter().map(|(name, _)| name.as_str()).collect();
             // The address box keeps the server: its next matchmaker is not beside this session.
@@ -1332,6 +1618,18 @@ pub fn apply_mm_message(online: &mut OnlineState, lobby: &mut LobbyState, msg: D
             ask_own_card(online, lobby);
             party_and_ladder::results_changed(online);
         }
+        // A friend who is offline is no reason to stop looking for a match.
+        DirectoryMsg::Error { message }
+            if online.social.friends.is_answer(
+                &message,
+                online.queue.is_some(),
+                online.searching() && online.queue.is_none(),
+            ) =>
+        {
+            online.social.friends.refused(message);
+        }
+        // The search is sent again once the connection is back.
+        DirectoryMsg::Error { message } if online.social.friends.is_list_refusal(&message) => {}
         DirectoryMsg::Error { message } => {
             // What a member of a searching party may not do does not end the party's search.
             if !online.social.party.as_ref().is_some_and(|p| p.queued) {
@@ -1348,6 +1646,7 @@ pub fn apply_mm_message(online: &mut OnlineState, lobby: &mut LobbyState, msg: D
 /// and show the panel the search goes on in.
 fn match_called_off(online: &mut OnlineState, lobby: &mut LobbyState, reason: &str, dodgers: &[String], requeue: bool) {
     online.stop_search();
+    online.joining_found = false;
     lobby.pending_server_session = None;
     online.room_called_off = true;
     online.requeue_expected = requeue;
@@ -1361,12 +1660,8 @@ fn match_called_off(online: &mut OnlineState, lobby: &mut LobbyState, reason: &s
     online.am_status = if requeue { "Searching again..." } else { "Find a match when you are ready." }.into();
     online.am_notice = Some((notice, requeue));
     online.browser_open = false;
-    if online.social.party.is_some() {
-        online.social.open = Some(Sheet::Party);
-    } else {
-        online.social.open = None;
-        online.automatch_open = true;
-    }
+    online.social.open = None;
+    online.automatch_open = true;
 }
 
 /// Ask for the session at `addr`, whatever the address box says.
@@ -1418,16 +1713,25 @@ fn next_automatch_server(online: &mut OnlineState, lobby: &mut LobbyState) {
     request_ladder(online, lobby);
 }
 
-fn poll_automatch(online: &mut OnlineState, lobby: &mut LobbyState) {
+pub(super) fn poll_automatch(online: &mut OnlineState, lobby: &mut LobbyState) {
     if let Some(rx) = &online.pending_mm {
         match rx.try_recv() {
             Ok(Ok(client)) => {
                 online.pending_mm = None;
                 online.auth.connected(lobby.identity.is_some());
                 online.am_client = Some(client);
+                // The server answers with the counts now and with every change of them.
+                online.queue_pulse.clear();
+                send_mm(online, DirectoryMsg::QueryQueuePulse);
                 for msg in std::mem::take(&mut online.outbox) {
                     send_mm(online, msg);
                 }
+            }
+            // Nobody asked for this connection, so nobody has to hear that there is none.
+            Ok(Err(_)) if online.quiet_dial => {
+                online.pending_mm = None;
+                online.outbox.clear();
+                forget_sent_cards(online);
             }
             Ok(Err(err)) => {
                 online.pending_mm = None;
@@ -1435,7 +1739,7 @@ fn poll_automatch(online: &mut OnlineState, lobby: &mut LobbyState) {
                 forget_sent_cards(online);
                 online.stop_search();
                 online.am_status = format!(
-                    "No matchmaker at {} ({err}). Set the server address (Ranked panel) to a poz2-server.",
+                    "No matchmaker at {} ({err}). Set the server address in Custom Matches to a poz2-server.",
                     online.matchmaker
                 );
                 party_and_ladder::link_lost(online, "No server answered.");
@@ -1455,8 +1759,19 @@ fn poll_automatch(online: &mut OnlineState, lobby: &mut LobbyState) {
     if online.am_client.as_ref().is_some_and(|c| !c.is_connected()) {
         online.am_client = None;
         online.auth = PlayerAuth::default();
+        online.queue_pulse.clear();
         forget_sent_cards(online);
         online.requeue_expected = false;
+        // A server of before the friends lists hangs up when it is asked for one.
+        if online.social.friends.hung_up(&online.matchmaker) && online.social.party.is_none() {
+            if online.searching() {
+                find_match(online, lobby);
+            } else {
+                ensure_matchmaker(online, lobby);
+            }
+            return;
+        }
+        online.social.friends.forget();
         if online.searching() {
             online.stop_search();
             online.am_status = "Lost the matchmaker; search stopped.".into();
@@ -1472,8 +1787,8 @@ fn poll_automatch(online: &mut OnlineState, lobby: &mut LobbyState) {
 /// Buttons of the M78 controls.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum M78Button {
+    /// Close the room of the match hosted here, or open one.
     HostP2p,
-    JoinP2p,
     /// Join the room code or address on the clipboard.
     PasteJoin,
     CopyCode,
@@ -1492,7 +1807,11 @@ pub enum M78Button {
     BrowserRefresh,
     BrowserJoin(u8),
     AmMode(u8),
+    /// A size a party searches for beside its own.
+    AmAlso(u8),
     AmFaction(u8),
+    /// Show the maps of this size's queue.
+    AmVetoTab(u8),
     AmVeto(u8),
     AmFind,
     AmCancel,
@@ -1501,8 +1820,12 @@ pub enum M78Button {
     AmServer,
     /// Edit the queued army's commanders and bulletins.
     AmLoadout,
-    /// Search for a match against other players (`false`) or against the AI.
+    /// Search for matches against other players (`false`), against the AI (`true`), or both.
     AmOpponents(bool),
+    /// Search as this side too.
+    AmSide(Side),
+    /// Show this side's loadout and ladder.
+    AmTab(Side),
     /// Index into [`AI_PRESETS`].
     AmAiPreset(u8),
     AmAiLower,
@@ -1517,8 +1840,6 @@ pub enum M78Button {
 pub enum M78Text {
     RoomCode,
     P2pStatus,
-    LobbyRank,
-    HostP2pLabel,
     BrowserStatus,
     BrowserSearch,
     BrowserOpenOnly,
@@ -1526,7 +1847,22 @@ pub enum M78Text {
     AmStatus,
     AmTimer,
     AmServer,
-    AmLoadout,
+    /// The name of a commander or bulletin (`0..3`) of the army looked at, and a bulletin's effect.
+    AmCommander(u8),
+    AmBulletin(u8),
+    AmBulletinEffect(u8),
+    /// Whose loadout is shown.
+    AmArmyTitle,
+    /// `Selected: Soviet`.
+    AmSelected(Side),
+    AmFactionName(u8),
+    /// The big `#1` and the line under it.
+    AmPosition,
+    AmStanding,
+    /// `★ Name · Verified · #1 · 1,642 ELO`.
+    AmBadge,
+    /// Row by match size, column 0 Allies, 1 Axis, 2 Flex.
+    AmPulse { row: u8, col: u8 },
     HostStatus,
     AmVetoTitle,
     AmVeto(u8),
@@ -1626,27 +1962,40 @@ pub(crate) fn spawn_room_code(r: &mut ChildBuilder<'_>, min_height: f32, size: f
     });
 }
 
-/// The sidebar's online block: the P2P room and the rank badge.
-pub fn spawn_online_controls(col: &mut ChildBuilder<'_>) {
-    col.spawn(row(4.0)).with_children(|r| {
-        button(r, M78Button::HostP2p, "Host Online (P2P)", Some(M78Text::HostP2pLabel), Val::Percent(49.0), 32.0, 12.0, Color::srgb(0.14, 0.27, 0.34), STEEL_EDGE);
-        button(r, M78Button::JoinP2p, "Join Room Code", None, Val::Percent(49.0), 32.0, 12.0, Color::srgb(0.15, 0.25, 0.19), STEEL_EDGE);
+/// The room this lobby is reached by, for its host to read out or copy; it shows while there is
+/// one. Under it, how a room or a join goes.
+pub(super) fn spawn_lobby_room_code(col: &mut ChildBuilder<'_>) {
+    col.spawn((LobbyRoomCode, Node { display: Display::None, ..row(4.0) })).with_children(|r| {
+        spawn_room_code(r, 28.0, 13.0);
+        button(r, M78Button::CopyCode, "Copy", None, Val::Px(58.0), 28.0, 12.0, ROW_BG, BRASS);
+        button(r, M78Button::HostP2p, "Close Room", None, Val::Px(96.0), 28.0, 12.0, STOP_BG, GO_EDGE);
     });
-    col.spawn(row(4.0)).with_children(|r| {
-        spawn_room_code(r, 26.0, 12.0);
-        button(r, M78Button::CopyCode, "Copy", None, Val::Px(58.0), 26.0, 12.0, ROW_BG, BRASS);
-    });
-    text_node(col, "", 11.0, MUTED, Some(M78Text::P2pStatus), None);
-    text_node(col, "UNRANKED", 12.0, BRASS, Some(M78Text::LobbyRank), None);
+    text_node(col, "", 12.0, MUTED, Some(M78Text::P2pStatus), None);
 }
 
-/// Browse Matches and Automatch, pinned in the sidebar footer above Resume Match so they
-/// show without scrolling.
-pub fn spawn_online_footer(col: &mut ChildBuilder<'_>) {
-    col.spawn(row(4.0)).with_children(|r| {
-        button(r, M78Button::OpenBrowser, "Browse Matches", None, Val::Percent(49.0), 32.0, 12.0, ROW_BG, BRASS);
-        button(r, M78Button::OpenAutomatch, "Automatch", None, Val::Percent(49.0), 32.0, 12.0, BRASS_DIM, GO_EDGE);
+/// The room code in the Match Lobby.
+#[derive(Component)]
+pub struct LobbyRoomCode;
+
+/// Straight to a server or a host whose address one knows, and the captains' draft.
+fn spawn_direct_rows(m: &mut ChildBuilder<'_>) {
+    use super::{LobbyButton, LobbyTextRole, M41LobbyButton, M41LobbyText, plain_text, spawn_button, spawn_m41_button};
+    m.spawn(row(6.0)).with_children(|r| {
+        text_node(r, "DIRECT SERVER", 12.0, BRASS, None, Some(118.0));
+        let addr = Some(M41LobbyText::ServerAddr);
+        spawn_m41_button(r, M41LobbyButton::ServerAddr, addr, super::DEFAULT_SERVER_ADDR, Val::Px(250.0), 30.0, 12.0);
+        spawn_m41_button(r, M41LobbyButton::ServerConnect, None, "Connect", Val::Px(100.0), 30.0, 12.0);
+        spawn_m41_button(r, M41LobbyButton::ServerSelfHost, None, "Self-Host Server", Val::Px(150.0), 30.0, 12.0);
+        spawn_m41_button(r, M41LobbyButton::OpenDraft, None, "Captains Draft", Val::Px(150.0), 30.0, 12.0);
     });
+    m.spawn(row(6.0)).with_children(|r| {
+        text_node(r, "LAN OR ADDRESS", 12.0, BRASS, None, Some(118.0));
+        let addr = Some(LobbyTextRole::JoinAddr);
+        spawn_button(r, LobbyButton::JoinAddr, "", addr, Val::Px(250.0), 30.0, 12.0, FIELD_BG, STEEL_EDGE);
+        spawn_button(r, LobbyButton::Join, "Join", None, Val::Px(100.0), 30.0, 12.0, ROW_BG, STEEL_EDGE);
+        spawn_button(r, LobbyButton::Host, "Host on LAN", None, Val::Px(150.0), 30.0, 12.0, ROW_BG, STEEL_EDGE);
+    });
+    plain_text(m, "", 12.0, PAPER, LobbyTextRole::Status);
 }
 
 /// Whether *Host Match* lists the match for everyone or keeps it to its room code.
@@ -1655,10 +2004,83 @@ fn spawn_host_toggle(r: &mut ChildBuilder<'_>) {
     button(r, M78Button::HostPrivate, "Host Private", None, Val::Px(110.0), 36.0, 13.0, ROW_BG, STEEL_EDGE);
 }
 
-/// *vs. Players* or *vs. AI*.
+/// *vs. Players* and *vs. AI*: either or both.
 pub(crate) fn spawn_opponents(r: &mut ChildBuilder<'_>) {
     for (vs_ai, label) in [(false, "vs. Players"), (true, "vs. AI")] {
-        button(r, M78Button::AmOpponents(vs_ai), label, None, Val::Px(98.0), 32.0, 13.0, ROW_BG, STEEL_EDGE);
+        check_button(r, M78Button::AmOpponents(vs_ai), label, Val::Px(134.0), 38.0, 14.0);
+    }
+}
+
+/// The box of a [`check_button`]: its tick shows while the button is chosen.
+#[derive(Component)]
+pub(crate) struct CheckBox(M78Button);
+
+/// A button with a box that is ticked while it is on.
+pub(crate) fn check_button(r: &mut ChildBuilder<'_>, kind: M78Button, label: &str, width: Val, height: f32, size: f32) {
+    let node = Node {
+        width,
+        height: Val::Px(height),
+        flex_shrink: 0.0,
+        align_items: AlignItems::Center,
+        column_gap: Val::Px(9.0),
+        padding: UiRect::horizontal(Val::Px(10.0)),
+        overflow: Overflow::clip(),
+        ..default()
+    };
+    r.spawn((Button, kind, node, BackgroundColor(ROW_BG), BorderColor(STEEL_EDGE), FocusPolicy::Block)).with_children(|b| {
+        spawn_check_box(b, kind);
+        b.spawn((
+            Text::new(label),
+            TextFont { font_size: size, ..default() },
+            TextColor(BUTTON_TEXT),
+            TextLayout::new_with_linebreak(bevy::text::LineBreak::NoWrap),
+            FocusPolicy::Pass,
+            PickingBehavior::IGNORE,
+        ));
+    });
+}
+
+pub(crate) fn spawn_check_box(b: &mut ChildBuilder<'_>, kind: M78Button) {
+    b.spawn((
+        Node {
+            width: Val::Px(20.0),
+            height: Val::Px(20.0),
+            flex_shrink: 0.0,
+            border: UiRect::all(Val::Px(2.0)),
+            padding: UiRect::all(Val::Px(1.0)),
+            ..default()
+        },
+        NoChrome,
+        BackgroundColor(FIELD_BG),
+        BorderColor(BRASS),
+        FocusPolicy::Pass,
+        PickingBehavior::IGNORE,
+    ))
+    .with_children(|frame| {
+        let node = Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
+        frame.spawn((CheckBox(kind), Tick, node, Visibility::Hidden, FocusPolicy::Pass, PickingBehavior::IGNORE));
+    });
+}
+
+/// Whether the choice behind a War Room button is made.
+pub(crate) fn chosen(online: &OnlineState, b: M78Button) -> bool {
+    match b {
+        M78Button::AmMode(i) | M78Button::AmAlso(i) => {
+            TeamSize::AUTOMATCH.get(usize::from(i)).is_some_and(|m| online.modes().contains(m))
+        }
+        M78Button::AmVetoTab(i) => TeamSize::AUTOMATCH.get(usize::from(i)) == Some(&online.veto_tab),
+        M78Button::AmOpponents(true) => online.wants_ai(),
+        M78Button::AmOpponents(false) => online.wants_players(),
+        M78Button::AmSide(side) => online.side_on(side),
+        M78Button::AmTab(side) => side == online.am_side(),
+        M78Button::AmFaction(i) => {
+            let i = usize::from(i);
+            LADDER_FACTIONS.get(i).is_some_and(|code| {
+                let side = Side::of(code);
+                online.side_on(side) && online.army_of(side) == i
+            })
+        }
+        _ => false,
     }
 }
 
@@ -1675,7 +2097,7 @@ pub(crate) fn spawn_ai_level_row(parent: &mut ChildBuilder<'_>) {
 }
 
 pub(crate) fn spawn_launch_now(r: &mut ChildBuilder<'_>) {
-    let label = "LAUNCH NOW WITH AI TEAMMATES";
+    let label = "LAUNCH NOW WITH AI";
     button(r, M78Button::AmLaunchNow, label, None, Val::Px(300.0), 44.0, 14.0, GO, GO_EDGE);
 }
 
@@ -1757,7 +2179,7 @@ fn modal_scrim(root: &mut ChildBuilder<'_>, layer: M78Layer, width: f32, body: i
     });
 }
 
-/// The Browse Matches and Automatch modals, children of the lobby root.
+/// The Custom Matches window and the Automatch War Room, children of the lobby root.
 pub fn spawn_online_modals(root: &mut ChildBuilder<'_>) {
     modal_scrim(root, M78Layer::Browser, 1134.0, |m| {
         spawn_paper_header(m, "BROWSE MATCHES");
@@ -1819,12 +2241,13 @@ pub fn spawn_online_modals(root: &mut ChildBuilder<'_>) {
         text_node(m, "", 12.0, MUTED, Some(M78Text::BrowserStatus), None);
         text_node(
             m,
-            "Servers come from the address in the Ranked panel and an optional community directory (POZ2_SERVER_DIRECTORY or \"directory\" in server.json).",
+            "The list comes from the direct server below and an optional community directory (POZ2_SERVER_DIRECTORY or \"directory\" in server.json).",
             11.0,
             MUTED,
             None,
             None,
         );
+        spawn_direct_rows(m);
         m.spawn(row(6.0)).with_children(|r| {
             spawn_host_toggle(r);
             button(r, M78Button::HostMatch, "HOST MATCH", None, Val::Px(170.0), 36.0, 14.0, GO, GO_EDGE);
@@ -1834,113 +2257,7 @@ pub fn spawn_online_modals(root: &mut ChildBuilder<'_>) {
         });
     });
 
-    modal_scrim(root, M78Layer::Automatch, 1134.0, |m| {
-        spawn_paper_header(m, "AUTOMATCH");
-        m.spawn(Node {
-            width: Val::Percent(100.0),
-            flex_direction: FlexDirection::Row,
-            column_gap: Val::Px(14.0),
-            align_items: AlignItems::FlexStart,
-            ..default()
-        })
-        .with_children(|cols| {
-            cols.spawn(Node {
-                width: Val::Px(604.0),
-                flex_shrink: 0.0,
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(6.0),
-                ..default()
-            })
-            .with_children(|left| {
-                text_node(left, "Queue", 13.0, BRASS, None, None);
-                left.spawn(row(6.0)).with_children(|r| {
-                    for (i, mode) in TeamSize::AUTOMATCH.into_iter().enumerate() {
-                        button(r, M78Button::AmMode(i as u8), mode.label(), None, Val::Px(80.0), 32.0, 14.0, ROW_BG, STEEL_EDGE);
-                    }
-                    spawn_opponents(r);
-                });
-                spawn_ai_level_row(left);
-                text_node(left, "Army", 13.0, BRASS, None, None);
-                left.spawn(row(6.0)).with_children(|r| {
-                    for (i, code) in LADDER_FACTIONS.into_iter().enumerate() {
-                        let tint = if poz2_net::ladder::faction_is_allied(code) == Some(true) { ALLIED_TINT } else { AXIS_TINT };
-                        button(r, M78Button::AmFaction(i as u8), faction_label(code), None, Val::Px(104.0), 32.0, 13.0, tint, STEEL_EDGE);
-                    }
-                });
-                text_node(left, "Map vetoes", 13.0, BRASS, Some(M78Text::AmVetoTitle), None);
-                left.spawn(Node {
-                    width: Val::Percent(100.0),
-                    flex_direction: FlexDirection::Row,
-                    flex_wrap: FlexWrap::Wrap,
-                    column_gap: Val::Px(4.0),
-                    row_gap: Val::Px(4.0),
-                    ..default()
-                })
-                .with_children(|grid| {
-                    for i in 0..VETO_BUTTONS as u8 {
-                        button(grid, M78Button::AmVeto(i), "", Some(M78Text::AmVeto(i)), Val::Px(147.0), 28.0, 11.0, ROW_BG, STEEL_EDGE);
-                    }
-                });
-                text_node(left, "Loadout", 13.0, BRASS, None, None);
-                text_node(left, "", 12.0, PAPER, Some(M78Text::AmLoadout), None);
-                text_node(left, "", 12.0, MUTED, Some(M78Text::AmServer), None);
-                left.spawn(row(8.0)).with_children(|r| {
-                    button(r, M78Button::AmLoadout, "Edit Loadout", None, Val::Px(140.0), 32.0, 13.0, ROW_BG, BRASS);
-                    button(r, M78Button::AmServer, "Next Server", None, Val::Px(140.0), 32.0, 13.0, ROW_BG, STEEL_EDGE);
-                });
-                text_node(left, "", 20.0, GO_EDGE, Some(M78Text::AmTimer), None);
-                text_node(left, "", 14.0, GO_EDGE, Some(M78Text::AmNotice), None);
-                text_node(left, "", 13.0, PAPER, Some(M78Text::AmStatus), None);
-                left.spawn(row(8.0)).with_children(|r| {
-                    button(r, M78Button::AmFind, "FIND MATCH", None, Val::Px(220.0), 44.0, 17.0, GO, GO_EDGE);
-                    button(r, M78Button::AmCancel, "CANCEL SEARCH", None, Val::Px(220.0), 44.0, 17.0, Color::srgb(0.42, 0.12, 0.10), GO_EDGE);
-                    spawn_launch_now(r);
-                });
-            });
-            cols.spawn((
-                Node {
-                    flex_grow: 1.0,
-                    flex_basis: Val::Px(0.0),
-                    min_width: Val::Px(0.0),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(3.0),
-                    padding: UiRect::all(Val::Px(10.0)),
-                    border: UiRect::all(Val::Px(1.5)),
-                    ..default()
-                },
-                NoChrome,
-                BackgroundColor(ROW_BG),
-                BorderColor(BRASS),
-            ))
-            .with_children(|right| {
-                text_node(right, "YOU", 12.0, MUTED, None, None);
-                text_node(right, "", 13.0, MUTED, Some(M78Text::AmIdentity), None);
-                spawn_link_steam(right);
-                right.spawn(Node { height: Val::Px(6.0), ..default() });
-                text_node(right, "YOUR RANK", 12.0, MUTED, None, None);
-                text_node(right, "UNRANKED", 15.0, BRASS, Some(M78Text::AmRank), None);
-                right.spawn(Node { height: Val::Px(6.0), ..default() });
-                text_node(right, "LEADERBOARD", 12.0, MUTED, None, None);
-                for i in 0..LEADER_ROWS as u8 {
-                    text_node(right, "", 12.0, PAPER, Some(M78Text::AmLeader(i)), None);
-                }
-                right.spawn(Node { height: Val::Px(6.0), ..default() });
-                button(right, M78Button::AmRefresh, "Refresh Ladder", None, Val::Px(160.0), 28.0, 12.0, ROW_BG, BRASS);
-            });
-        });
-        m.spawn(row(6.0)).with_children(|r| {
-            text_node(
-                r,
-                "Allies meet Axis. The server pairs you by Elo on a map nobody vetoed; Rank 1-20 follows your Elo for each army and queue.",
-                11.0,
-                MUTED,
-                None,
-                Some(800.0),
-            );
-            r.spawn(Node { flex_grow: 1.0, ..default() });
-            button(r, M78Button::CloseAutomatch, "Close", None, Val::Px(140.0), 36.0, 14.0, PLATE_BG, STEEL_EDGE);
-        });
-    });
+    super::war_room::spawn_war_room(root);
 }
 
 /// The post-match rank badge (a child of the victory banner and the stats dossier).
@@ -1967,7 +2284,6 @@ pub fn spawn_postgame_rank_badge(parent: &mut ChildBuilder<'_>) {
 pub fn apply_online_button(online: &mut OnlineState, lobby: &mut LobbyState, button: M78Button) {
     match button {
         M78Button::HostP2p => host_p2p(online, lobby),
-        M78Button::JoinP2p => join_p2p(online, lobby, crate::startup::read_clipboard),
         M78Button::PasteJoin => paste_and_join(online, lobby, crate::startup::read_clipboard),
         M78Button::HostPublic => online.host_public = true,
         M78Button::HostPrivate => online.host_public = false,
@@ -1976,7 +2292,7 @@ pub fn apply_online_button(online: &mut OnlineState, lobby: &mut LobbyState, but
             online.p2p_status = match &online.room_code {
                 Some(code) if crate::startup::write_clipboard(code) => "Room code copied. Paste it to your friends.".into(),
                 Some(_) => "The clipboard cannot be reached here; read the code out instead.".into(),
-                None => "Host Online (P2P) first: it makes a room code.".into(),
+                None => "Host a match first: that makes a room code.".into(),
             };
         }
         M78Button::OpenBrowser => {
@@ -1986,12 +2302,11 @@ pub fn apply_online_button(online: &mut OnlineState, lobby: &mut LobbyState, but
             lobby.editing_join_addr = false;
             refresh_browser(online, lobby);
         }
-        // A party queues from its own panel.
-        M78Button::OpenAutomatch if online.social.party.is_some() => party_and_ladder::open_sheet(online, lobby, Sheet::Party),
         M78Button::OpenAutomatch => {
             online.social.open = None;
             online.automatch_open = true;
             online.browser_open = false;
+            online.veto_tab = online.am_mode;
             lobby.editing_join_addr = false;
             request_ladder(online, lobby);
             if online.servers.is_empty() {
@@ -2002,7 +2317,10 @@ pub fn apply_online_button(online: &mut OnlineState, lobby: &mut LobbyState, but
             online.browser_open = false;
             online.editing_search = false;
         }
-        M78Button::CloseAutomatch => online.automatch_open = false,
+        M78Button::CloseAutomatch => {
+            online.automatch_open = false;
+            online.social.typing = None;
+        }
         M78Button::BrowserMode(i) => {
             online.filter.mode = i.checked_sub(1).and_then(|m| TeamSize::AUTOMATCH.get(usize::from(m)).copied());
         }
@@ -2012,31 +2330,63 @@ pub fn apply_online_button(online: &mut OnlineState, lobby: &mut LobbyState, but
         M78Button::BrowserJoin(i) => {
             join_listing(online, lobby, usize::from(i));
         }
-        M78Button::AmMode(i) => {
-            if !online.searching()
-                && let Some(mode) = TeamSize::AUTOMATCH.get(usize::from(i)).copied()
-                && mode != online.am_mode
-            {
-                online.am_mode = mode;
-                online.am_vetoes.clear();
-                online.leaderboard.clear();
-                request_ladder(online, lobby);
+        M78Button::AmMode(i) | M78Button::AmAlso(i) => {
+            let Some(mode) = TeamSize::AUTOMATCH.get(usize::from(i)).copied().filter(|_| !online.searching()) else {
+                return;
+            };
+            if let Some(party) = &online.social.party {
+                let (leads, size) = (party.is_leader(), party.members.len());
+                if !leads {
+                    online.tell("Your party's leader picks the match sizes.".into());
+                } else if let Some(mode) = online.toggle_party_mode(mode, size) {
+                    send_mm(online, DirectoryMsg::PartyMode { mode });
+                }
+            } else {
+                let looked_at = online.am_mode;
+                online.toggle_mode(mode);
+                if online.am_mode != looked_at {
+                    online.leaderboard.clear();
+                    request_ladder(online, lobby);
+                }
+            }
+        }
+        M78Button::AmFaction(i) if online.social.party.is_some() => {
+            if let Some(code) = LADDER_FACTIONS.get(usize::from(i)).filter(|_| !online.searching()) {
+                send_mm(online, DirectoryMsg::PartyFaction { faction: code.to_string() });
+            }
+        }
+        // A party plays on one side.
+        M78Button::AmSide(side) if online.social.party.is_some() => {
+            if side != online.am_side() && !online.searching() {
+                let faction = LADDER_FACTIONS[online.army_of(side)].to_string();
+                send_mm(online, DirectoryMsg::PartyFaction { faction });
             }
         }
         M78Button::AmFaction(i) => {
-            if !online.searching() && usize::from(i) < LADDER_FACTIONS.len() && usize::from(i) != online.am_faction {
-                online.am_faction = usize::from(i);
-                online.leaderboard.clear();
-                request_ladder(online, lobby);
+            if !online.searching() {
+                change_army(online, lobby, |online| online.choose_army(usize::from(i)));
+            }
+        }
+        M78Button::AmSide(side) => {
+            if !online.searching() {
+                change_army(online, lobby, |online| online.toggle_side(side));
+            }
+        }
+        // Looking changes nothing about a running search.
+        M78Button::AmTab(side) => change_army(online, lobby, |online| online.look_at_side(side)),
+        M78Button::AmVetoTab(i) => {
+            if let Some(mode) = TeamSize::AUTOMATCH.get(usize::from(i)) {
+                online.veto_tab = *mode;
             }
         }
         M78Button::AmVeto(i) => {
             if !online.searching()
-                && let Some(map) = ranked_map_pool(online.am_mode).get(usize::from(i)).cloned()
+                && let Some(map) = online.veto_pool().get(usize::from(i)).cloned()
             {
                 toggle_veto(online, &map);
             }
         }
+        M78Button::AmFind if online.social.party.is_some() => party_and_ladder::find_party_match(online),
         M78Button::AmFind => {
             if !online.searching() {
                 find_match(online, lobby);
@@ -2045,7 +2395,7 @@ pub fn apply_online_button(online: &mut OnlineState, lobby: &mut LobbyState, but
         M78Button::AmCancel => cancel_match(online),
         M78Button::AmOpponents(vs_ai) => {
             if !online.searching() {
-                online.am_vs_ai = vs_ai;
+                online.toggle_opponents(vs_ai);
             }
         }
         M78Button::AmAiPreset(i) => {
@@ -2063,7 +2413,7 @@ pub fn apply_online_button(online: &mut OnlineState, lobby: &mut LobbyState, but
         M78Button::AmLaunchNow => {
             if online.can_launch_with_ai() {
                 send_mm(online, DirectoryMsg::LaunchVsAi);
-                online.am_status = "Filling your team with AI teammates...".into();
+                online.am_status = "Starting against the AI...".into();
             }
         }
         M78Button::LinkSteam => {
@@ -2078,6 +2428,16 @@ pub fn apply_online_button(online: &mut OnlineState, lobby: &mut LobbyState, but
             super::session_room::field_army(lobby, online.faction());
             super::open_loadout(lobby, 0);
         }
+    }
+}
+
+/// Change the armies searched with; the ladder shown follows the one looked at.
+fn change_army(online: &mut OnlineState, lobby: &mut LobbyState, change: impl FnOnce(&mut OnlineState)) {
+    let before = online.faction();
+    change(online);
+    if online.faction() != before {
+        online.leaderboard.clear();
+        request_ladder(online, lobby);
     }
 }
 
@@ -2108,7 +2468,11 @@ pub fn poll_online(
     bridge: Option<ResMut<crate::SessionPeerBridge>>,
     alert: Option<ResMut<MatchFoundAlert>>,
     cards: Option<ResMut<PlayerCardRegistry>>,
+    options: Option<Res<super::GameOptions>>,
 ) {
+    if let Some(allowed) = options.map(|o| o.allow_live_spectating).filter(|allowed| *allowed != online.allow_spectators) {
+        online.allow_spectators = allowed;
+    }
     let (online, lobby) = (&mut *online, &mut *lobby);
     poll_p2p(online, lobby);
     poll_browser(online, lobby);
@@ -2125,8 +2489,14 @@ pub fn poll_online(
     {
         bridge.detach();
     }
-    if let Some((card, mut cards)) = online.found_card.take().zip(cards) {
-        cards.show_looked_up(card);
+    let card_open = cards.as_ref().is_some_and(|cards| cards.inspected_player.is_some());
+    if let Some(mut cards) = cards {
+        if let Some(card) = online.found_card.take() {
+            cards.show_looked_up(card);
+        }
+        if let Some(card) = online.card_news.take() {
+            cards.learned(card);
+        }
     }
     if !lobby.open {
         typed.clear();
@@ -2141,7 +2511,9 @@ pub fn poll_online(
     {
         lobby.join_addr = text.trim().chars().filter(|c| !c.is_whitespace()).take(240).collect();
     }
-    if keys.just_pressed(KeyCode::Escape) {
+    // Escape leaves a field of the War Room before the War Room, and a player's card before both.
+    let busy = online.social.typing.is_some() || card_open;
+    if keys.just_pressed(KeyCode::Escape) && !busy {
         online.browser_open = false;
         online.automatch_open = false;
         online.editing_search = false;
@@ -2207,11 +2579,11 @@ fn browser_cell(row: &BrowserRow, col: u8) -> (String, Color) {
 }
 
 fn veto_label(online: &OnlineState, i: usize) -> Option<(String, bool)> {
-    let pool = ranked_map_pool(online.am_mode);
+    let pool = online.veto_pool();
     let map = pool.get(i)?;
-    let vetoed = online.am_vetoes.contains(map);
+    let vetoed = online.vetoes_of(online.veto_tab).contains(map);
     let title = map_stem_title(map);
-    Some((if vetoed { format!("VETO  {title}") } else { title }, vetoed))
+    Some((if vetoed { format!("X  {title}") } else { title }, vetoed))
 }
 
 /// Everything the M78 controls show.
@@ -2231,9 +2603,28 @@ pub fn sync_online_ui(
         &mut Node,
         (With<AiLevelRow>, Without<M78Layer>, Without<M78BrowserRow>, Without<M78Button>, Without<M78PostgameBadge>),
     >,
+    mut checks: Query<(&CheckBox, &mut Visibility)>,
+    mut room_codes: Query<
+        &mut Node,
+        (
+            With<LobbyRoomCode>,
+            Without<AiLevelRow>,
+            Without<M78Layer>,
+            Without<M78BrowserRow>,
+            Without<M78Button>,
+            Without<M78PostgameBadge>,
+        ),
+    >,
 ) {
+    for mut node in &mut room_codes {
+        set_display(&mut node, online.room_code.is_some() || online.pending_host.is_some());
+    }
+    for (check, mut shown) in &mut checks {
+        let want = if chosen(&online, check.0) { Visibility::Inherited } else { Visibility::Hidden };
+        shown.set_if_neq(want);
+    }
     for mut node in &mut ai_rows {
-        set_display(&mut node, online.am_vs_ai);
+        set_display(&mut node, online.wants_ai());
     }
     for (layer, mut node) in &mut layers {
         let shown = lobby.open
@@ -2250,7 +2641,7 @@ pub fn sync_online_ui(
     for mut node in &mut badges {
         set_display(&mut node, online.last_change.is_some());
     }
-    let pool = ranked_map_pool(online.am_mode);
+    let pool = online.veto_pool();
     for (b, mut bg, mut edge, mut node, interaction) in &mut buttons {
         let (fill, border, shown) = online_button_style(&online, &lobby, *b, &visible, pool.len());
         let (fill, border) = button_hover_style(fill, border, interaction.copied().unwrap_or(Interaction::None));
@@ -2269,6 +2660,17 @@ pub fn sync_online_ui(
     }
 }
 
+/// A checked choice in brass, an open one in plain steel; a running search keeps its choices.
+fn picked(online: &OnlineState, b: M78Button) -> (Color, Color, bool) {
+    let on = chosen(online, b);
+    let look = matches!(b, M78Button::AmTab(_));
+    match (on, online.searching() && !look) {
+        (true, _) => (BRASS_DIM, GO_EDGE, true),
+        (false, true) => (OFF_BG, STEEL_EDGE, true),
+        (false, false) => (ROW_BG, STEEL_EDGE, true),
+    }
+}
+
 fn online_button_style(
     online: &OnlineState,
     lobby: &LobbyState,
@@ -2278,17 +2680,7 @@ fn online_button_style(
 ) -> (Color, Color, bool) {
     let selected = |on: bool, base: Color| if on { (GO, GO_EDGE, true) } else { (base, STEEL_EDGE, true) };
     match b {
-        M78Button::HostP2p => {
-            if online.p2p_host.is_some() {
-                (Color::srgb(0.34, 0.16, 0.12), GO_EDGE, true)
-            } else {
-                (Color::srgb(0.14, 0.27, 0.34), STEEL_EDGE, true)
-            }
-        }
-        M78Button::JoinP2p => {
-            let busy = online.pending_guest.is_some();
-            (if busy { BRASS_DIM } else { Color::srgb(0.15, 0.25, 0.19) }, STEEL_EDGE, true)
-        }
+        M78Button::HostP2p => (STOP_BG, GO_EDGE, online.p2p_host.is_some()),
         M78Button::PasteJoin => {
             let busy = online.pending_guest.is_some();
             (if busy { BRASS_DIM } else { GO }, GO_EDGE, true)
@@ -2311,26 +2703,50 @@ fn online_button_style(
             let can = row.is_some_and(|r| r.compatible() && r.listing.joinable());
             (if can { GO } else { Color::srgb(0.10, 0.10, 0.10) }, if can { GO_EDGE } else { STEEL_EDGE }, row.is_some())
         }
-        M78Button::AmMode(i) => selected(TeamSize::AUTOMATCH.get(usize::from(i)) == Some(&online.am_mode), ROW_BG),
-        M78Button::AmFaction(i) => {
-            let code = LADDER_FACTIONS[usize::from(i).min(LADDER_FACTIONS.len() - 1)];
-            let tint = if poz2_net::ladder::faction_is_allied(code) == Some(true) { ALLIED_TINT } else { AXIS_TINT };
-            if usize::from(i) == online.am_faction { (tint, GO_EDGE, true) } else { (tint, STEEL_EDGE, true) }
+        M78Button::AmMode(i) => {
+            let size = online.social.party.as_ref().map_or(1, |party| party.members.len());
+            let fits = TeamSize::AUTOMATCH.get(usize::from(i)).is_some_and(|m| m.per_team() >= size);
+            let fits = fits && (i > 0 || online.social.party.is_none());
+            if fits { picked(online, b) } else { (OFF_BG, STEEL_EDGE, true) }
         }
+        M78Button::AmVetoTab(_) => {
+            if chosen(online, b) { (BRASS_DIM, GO_EDGE, true) } else { (ROW_BG, STEEL_EDGE, true) }
+        }
+        M78Button::AmAlso(i) => {
+            // A party's own size stands above; its leader adds larger ones here.
+            let shown = online.social.party.as_ref().is_none_or(|party| {
+                let mode = TeamSize::AUTOMATCH.get(usize::from(i));
+                party.is_leader() && mode.is_some_and(|m| *m != party.mode && m.per_team() >= party.members.len())
+            });
+            let (fill, edge, _) = picked(online, b);
+            (fill, edge, shown)
+        }
+        M78Button::AmSide(_) => picked(online, b),
+        M78Button::AmTab(_) => {
+            let (fill, edge, _) = picked(online, b);
+            (fill, edge, online.am_both_sides)
+        }
+        // The card of the army that is not chosen steps back.
+        M78Button::AmFaction(_) if chosen(online, b) => (BRASS_DIM, GO_EDGE, true),
+        M78Button::AmFaction(_) => (ROW_BG.with_alpha(0.5), STEEL_EDGE.with_alpha(0.5), true),
         M78Button::AmVeto(i) => {
             let shown = usize::from(i) < pool;
             let vetoed = veto_label(online, usize::from(i)).is_some_and(|(_, v)| v);
             if vetoed { (Color::srgb(0.36, 0.12, 0.10), BAD, shown) } else { (ROW_BG, STEEL_EDGE, shown) }
         }
+        // The party's leader starts its search, once everybody is ready.
+        M78Button::AmFind if online.social.party.is_some() => {
+            let party = online.social.party.as_ref();
+            let ready = party.is_some_and(|p| p.blocked.is_none());
+            let leads = party.is_some_and(|p| p.is_leader());
+            (if ready { GO } else { OFF_BG }, if ready { GO_EDGE } else { STEEL_EDGE }, leads && !online.searching())
+        }
         M78Button::AmFind => (GO, GO_EDGE, !online.searching() && !lobby.player_name.trim().is_empty()),
-        M78Button::AmCancel => (Color::srgb(0.42, 0.12, 0.10), GO_EDGE, online.searching()),
+        M78Button::AmCancel => (STOP_BG, GO_EDGE, online.searching()),
         M78Button::AmServer => (ROW_BG, STEEL_EDGE, online.servers.len() > 1 && !online.searching()),
         M78Button::AmLoadout => (ROW_BG, BRASS, !online.searching()),
         // While a search runs, only what it searches for stays.
-        M78Button::AmOpponents(vs_ai) => {
-            let (fill, edge, _) = selected(vs_ai == online.am_vs_ai, ROW_BG);
-            (fill, edge, vs_ai == online.am_vs_ai || !online.searching())
-        }
+        M78Button::AmOpponents(_) => picked(online, b),
         M78Button::AmAiPreset(i) => {
             let on = AI_PRESETS.get(usize::from(i)).is_some_and(|(_, level)| *level == online.am_ai_level);
             let (fill, edge, _) = selected(on, ROW_BG);
@@ -2338,9 +2754,9 @@ fn online_button_style(
         }
         M78Button::AmAiLower | M78Button::AmAiHigher => (ROW_BG, BRASS, !online.searching()),
         M78Button::AmLaunchNow => (GO, GO_EDGE, online.can_launch_with_ai()),
-        M78Button::LinkSteam => (ROW_BG, BRASS, lobby.identity.is_some()),
+        M78Button::LinkSteam | M78Button::AmRefresh => (ROW_BG, BRASS, lobby.identity.is_some() && !online.steam_linked()),
         M78Button::OpenAutomatch => (BRASS_DIM, GO_EDGE, true),
-        M78Button::OpenBrowser | M78Button::BrowserRefresh | M78Button::AmRefresh => (ROW_BG, BRASS, true),
+        M78Button::OpenBrowser | M78Button::BrowserRefresh => (ROW_BG, BRASS, true),
         M78Button::CloseBrowser | M78Button::CloseAutomatch => (PLATE_BG, STEEL_EDGE, true),
     }
 }
@@ -2352,21 +2768,10 @@ fn online_text(online: &OnlineState, lobby: &LobbyState, role: M78Text, visible:
             None if online.pending_host.is_some() => ("Opening room...".into(), MUTED),
             None => ("No online room".into(), MUTED),
         },
-        M78Text::HostP2pLabel => (
-            if online.p2p_host.is_some() { "Close Online Room" } else { "Host Online (P2P)" }.into(),
-            BUTTON_TEXT,
-        ),
         M78Text::P2pStatus => {
             let failed = online.refused.as_ref() == Some(&online.p2p_status);
             (online.p2p_status.clone(), if failed { BAD } else { MUTED })
         }
-        M78Text::LobbyRank => match online.best_standing() {
-            Some(row) => (rank_badge_text(row), BRASS),
-            None => match online.site.career.as_ref().and_then(|c| c.coh2_rank()) {
-                Some(rank) => (format!("CoH2 Rank {rank} | play Automatch to earn a rank here"), BRASS),
-                None => ("UNRANKED | play Automatch to earn a Rank 1-20".into(), MUTED),
-            },
-        },
         M78Text::BrowserStatus => (online.browser_status.clone(), MUTED),
         M78Text::BrowserSearch => {
             if online.editing_search {
@@ -2385,6 +2790,8 @@ fn online_text(online: &OnlineState, lobby: &LobbyState, role: M78Text, visible:
             Some(r) => browser_cell(r, col),
             None => (String::new(), PAPER),
         },
+        // In a party the leader waits for the others, and they for the leader.
+        M78Text::AmStatus if online.social.party.is_some() && !online.searching() => party_and_ladder::party_line(online),
         M78Text::AmStatus => (online.am_status.clone(), if online.searching() { BRASS } else { PAPER }),
         M78Text::AmNotice => match &online.am_notice {
             Some((notice, good)) => (notice.clone(), if *good { GO_EDGE } else { BAD }),
@@ -2394,20 +2801,70 @@ fn online_text(online: &OnlineState, lobby: &LobbyState, role: M78Text, visible:
             let level = online.am_ai_level;
             (format!("Level {level} ({})", ai_level_tier(level)), PAPER)
         }
+        // The badge says it all.
+        M78Text::AmIdentity if online.steam_linked() && online.automatch_open => (String::new(), GOOD),
         M78Text::AmIdentity if !online.link_note.is_empty() => (online.link_note.clone(), PAPER),
         M78Text::AmIdentity => online.identity_line(lobby),
         M78Text::AmTimer => (online.search_line().unwrap_or_default(), GO_EDGE),
         M78Text::AmServer => (format!("Server: {}", online.server_line()), MUTED),
-        M78Text::AmLoadout => (super::session_room::army_loadout_line(lobby, online.faction()), PAPER),
+        M78Text::AmCommander(i) => {
+            let name = super::session_room::army_commanders(lobby, online.faction()).into_iter().nth(usize::from(i));
+            name.map_or_else(|| ("No commander".into(), MUTED), |name| (name.into(), PAPER))
+        }
+        M78Text::AmBulletin(i) | M78Text::AmBulletinEffect(i) => {
+            let row = super::session_room::army_bulletins(lobby, online.faction()).into_iter().nth(usize::from(i));
+            match (role, row) {
+                (M78Text::AmBulletin(_), Some(row)) => (row.name.into(), PAPER),
+                (M78Text::AmBulletin(_), None) => ("No bulletin".into(), MUTED),
+                (_, row) => (row.map(|row| row.effect.to_string()).unwrap_or_default(), MUTED),
+            }
+        }
+        M78Text::AmArmyTitle => (format!("{} LOADOUT", faction_label(online.faction()).to_uppercase()), BRASS),
+        M78Text::AmSelected(side) => {
+            let army = faction_label(LADDER_FACTIONS[online.army_of(side)]);
+            if online.side_on(side) { (format!("Selected: {army}"), GO_EDGE) } else { ("Not searching".into(), MUTED) }
+        }
+        M78Text::AmFactionName(i) => {
+            let name = faction_label(LADDER_FACTIONS[usize::from(i).min(LADDER_FACTIONS.len() - 1)]);
+            (name.into(), if chosen(online, M78Button::AmFaction(i)) { GO_EDGE } else { MUTED })
+        }
+        M78Text::AmPosition => match online.headline_standing().0 {
+            Some(place) => (poz2_net::position_label(place), GO_EDGE),
+            None => ("UNRANKED".into(), MUTED),
+        },
+        M78Text::AmStanding => match online.headline_standing() {
+            (_, Some(elo), Some(level)) => (format!("{} ELO \u{b7} Lv {level}", widgets::thousands(elo)), PAPER),
+            _ => ("Play a match to enter the ladder.".into(), MUTED),
+        },
+        M78Text::AmBadge => {
+            if !online.steam_linked() {
+                return (String::new(), GOOD);
+            }
+            let (place, elo, _) = online.headline_standing();
+            let mut parts = vec![format!("\u{2605} {}", lobby.player_name.trim()), "Verified".into()];
+            parts.extend(place.map(poz2_net::position_label));
+            parts.extend(elo.map(|elo| format!("{} ELO", widgets::thousands(elo))));
+            (parts.join(" \u{b7} "), GOOD)
+        }
+        M78Text::AmPulse { row, col } => {
+            let mode = TeamSize::AUTOMATCH.get(usize::from(row)).copied().unwrap_or_default();
+            match online.queue_pulse.iter().find(|count| count.mode == mode) {
+                Some(count) => {
+                    let n = [count.allied, count.axis, count.flex][usize::from(col).min(2)];
+                    (n.to_string(), if n > 0 { GO_EDGE } else { MUTED })
+                }
+                None => ("-".into(), MUTED),
+            }
+        }
         // A server that did not answer is the lobby's news.
         M78Text::HostStatus if lobby.ranked.status.starts_with("Could not") => (lobby.ranked.status.clone(), BAD),
         M78Text::HostStatus => (online.host_status.clone(), PAPER),
         M78Text::AmVetoTitle => (
             format!(
-                "Map vetoes ({}/{}) from the {} pool",
-                online.am_vetoes.len(),
+                "{} MAP VETOES  {}/{}",
+                online.veto_tab.label(),
+                online.vetoes_of(online.veto_tab).len(),
                 poz2_net::MAX_VETOES_PER_PLAYER,
-                online.am_mode.label()
             ),
             BRASS,
         ),
@@ -2416,7 +2873,10 @@ fn online_text(online: &OnlineState, lobby: &LobbyState, role: M78Text, visible:
             None => (String::new(), BUTTON_TEXT),
         },
         M78Text::AmRank => match online.my_standing() {
-            Some(row) => (rank_badge_text(row), BRASS),
+            Some(row) => (
+                format!("{} {} \u{b7} {}", row.mode.label(), faction_label(&row.faction), record_label(row)),
+                BRASS,
+            ),
             None => {
                 let queue = format!("{} {}", online.am_mode.label(), faction_label(online.faction()));
                 match online.site.own_board(online.am_mode, online.faction()) {
@@ -2430,11 +2890,11 @@ fn online_text(online: &OnlineState, lobby: &LobbyState, role: M78Text, visible:
                 let me = r.name.eq_ignore_ascii_case(&lobby.player_name);
                 (
                     format!(
-                        "{:>2}. {}  |  Rank {}  |  {:.0}  |  {}",
-                        r.position,
+                        "{}  {}  \u{b7}  {} ELO  \u{b7}  Lv {}  \u{b7}  {}",
+                        poz2_net::position_label(r.position),
                         r.name,
+                        widgets::thousands(r.elo),
                         r.rank,
-                        r.elo,
                         record_label(&r)
                     ),
                     if me { BRASS } else { PAPER },
@@ -2493,8 +2953,9 @@ pub fn stage_automatch_demo(online: &mut OnlineState) {
     online.automatch_open = true;
     online.am_mode = TeamSize::OneVOne;
     online.am_faction = 2;
+    online.veto_tab = TeamSize::OneVOne;
     let pool = ranked_map_pool(TeamSize::OneVOne);
-    online.am_vetoes = pool.iter().take(2).cloned().collect();
+    online.am_vetoes = [(TeamSize::OneVOne, pool.iter().take(2).cloned().collect())].into();
     let standing = |position, name: &str, elo: f64, wins, losses| LadderStanding {
         position,
         name: name.into(),
@@ -2567,6 +3028,10 @@ pub fn close_online_sheets(online: &mut OnlineState) {
 mod automatch_tests;
 
 #[cfg(test)]
+#[path = "online_search_tests.rs"]
+mod search_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use poz2_net::{GameServer, MatchmakerConfig, MatchmakerServer, PrivateEloStore, SessionConfig};
@@ -2587,7 +3052,7 @@ mod tests {
         }
     }
 
-    /// BUG-440: Host Online (P2P) hosts the lobby and shows a room code; Join Room Code on
+    /// BUG-440: a private Host Match hosts the lobby and shows a room code; Join on
     /// another client takes the code from the clipboard and joins through the tunnel.
     #[test]
     fn m78_lobby_hosts_a_room_and_a_guest_joins_by_code() {
@@ -2754,7 +3219,7 @@ mod tests {
         assert_eq!(online.search_line(), None);
         online.am_since = Instant::now().checked_sub(Duration::from_secs(67));
         let line = online.search_line().unwrap();
-        assert!(line.starts_with("SEARCHING 1v1 AS ") && line.ends_with("1:07"), "{line}");
+        assert!(line == "SEARCHING \u{b7} 01:07 \u{b7} 1v1 \u{b7} Soviet", "{line}");
         assert_eq!(online_text(&online, &state, M78Text::AmTimer, &[]).0, line);
         cancel_match(&mut online);
         assert!(!online.searching() && online.search_line().is_none());
@@ -2860,16 +3325,26 @@ mod tests {
         for map in pool.iter().take(4) {
             toggle_veto(&mut online, map);
         }
-        assert_eq!(online.am_vetoes.len(), 3);
+        assert_eq!(online.vetoes_of(TeamSize::OneVOne).len(), 3);
         toggle_veto(&mut online, &pool[0]);
-        assert_eq!(online.am_vetoes.len(), 2);
+        assert_eq!(online.vetoes_of(TeamSize::OneVOne).len(), 2);
+        // Another size has three of its own, and says so to the server.
+        online.veto_tab = TeamSize::FourVFour;
+        assert_eq!(online.veto_pool(), ranked_map_pool(TeamSize::FourVFour));
+        for map in online.veto_pool().iter().take(3) {
+            toggle_veto(&mut online, map);
+        }
+        assert_eq!(online.vetoes_of(TeamSize::FourVFour).len(), 3);
+        assert_eq!(online.vetoes_of(TeamSize::OneVOne).len(), 2);
+        online.am_extra_modes = vec![TeamSize::FourVFour];
+        let told = online.search_options().mode_vetoes;
+        assert!(told.iter().any(|(mode, maps)| (*mode, maps.len()) == (TeamSize::FourVFour, 3)), "{told:?}");
         stage_ladder_result_demo(&mut online);
         let line = ladder_change_text(online.last_change.as_ref().unwrap());
         assert!(line.starts_with("RANK 8 (up from 7)"), "{line}");
         assert!(line.contains("+12 Elo"), "{line}");
         stage_automatch_demo(&mut online);
         assert!(online.my_standing().is_some());
-        assert!(rank_badge_text(online.my_standing().unwrap()).starts_with("RANK "));
     }
 
     /// BUG-442: the panel's Find Match queues on the server's matchmaker, a second player

@@ -1,4 +1,5 @@
 //! Milestone 80 track 2 gates (BUG-456 to BUG-460).
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 use crate::battlefield_terrain::TerrainBlastKind;
 use poz2_map::{CrushTier, PlacedEntity, ScenarioMap};
@@ -275,7 +276,7 @@ fn bug459_a_base_with_one_marker_gets_a_second_emplacement_facing_the_way_in() {
         .find(|b| b.owner == 0 && b.kind == BuildingKind::BaseBunker && b.x > p.hq_x)
         .expect("an emplacement in front of the HQ");
     assert!(
-        added.yaw.sin() > 0.5,
+        added.yaw.psin() > 0.5,
         "it faces the front, yaw {}",
         added.yaw
     );

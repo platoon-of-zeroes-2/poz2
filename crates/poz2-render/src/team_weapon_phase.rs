@@ -121,10 +121,12 @@ mod tests {
             }
         }
         assert!(was > 0.94, "{was}");
-        // A gun off the ground has no drill for it but takes a while all the same.
+        // A gun off the ground takes the drill of its own model, or a while without one.
         sq.retail_squad = "m1910_maxim_heavy_machine_gun_squad_mp".into();
         (sq.packup_timer_secs, sq.pickup_redeploy) = (0.5, true);
-        assert!((pack_progress(sq, 1.0).unwrap() - 0.5).abs() < 1e-3);
+        let drill = team_weapon_teardown_secs(sq);
+        assert!(drill >= 1.5, "{drill}");
+        assert!((pack_progress(sq, 1.0).unwrap() - (1.0 - 0.5 / drill)).abs() < 1e-3);
         sq.models = 0;
         assert_eq!(pack_progress(sq, 1.0), None);
     }

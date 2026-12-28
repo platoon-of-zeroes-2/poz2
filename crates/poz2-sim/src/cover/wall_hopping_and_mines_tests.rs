@@ -1,4 +1,5 @@
 //! Milestone 60, Lane A gates (BUG-165, 166, 168, 169, 170, 173, 174, 175, 177, 178).
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 
 fn put(w: &mut SimWorld, id: SquadId, x: f32, z: f32) {
@@ -173,8 +174,12 @@ fn walk_checked_near(
 /// and nobody ends up on the wrong side on the way.
 #[test]
 fn infantry_walk_round_a_tall_fence_never_through_it() {
-    for auto_vault in [false, true] {
-        let (map, half) = wall_map("fence_tall_01", 10.0, 9);
+    // Barbed wire on farm fence posts too, which retail lets them vault.
+    for (auto_vault, stem) in [false, true]
+        .into_iter()
+        .flat_map(|v| [(v, "fence_tall_01"), (v, "barbedwire_fence_l_01"), (v, "barbedwire_fence_s_01")])
+    {
+        let (map, half) = wall_map(stem, 10.0, 9);
         let mut w = world_on(map, Faction::Soviet, Faction::Wehrmacht);
         assert_eq!(w.nav.foot_walls().len(), 9);
         assert!(w.nav.foot_walls().iter().all(|p| !p.vaultable));
@@ -2738,7 +2743,7 @@ fn the_ai_wires_the_enemy_side_of_its_sandbags() {
     let len = (hx * hx + hz * hz).sqrt();
     let (ux, uz) = (-hx / len, -hz / len);
     let (sx, sz) = (hx + ux * 60.0, hz + uz * 60.0);
-    let home_yaw = (-ux).atan2(uz);
+    let home_yaw = (-ux).patan2(uz);
     let wall = sandbag_at(&mut w, 0, sx, sz, home_yaw);
     let engineers = squad(
         &mut w,

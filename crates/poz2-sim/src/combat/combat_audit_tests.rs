@@ -1,4 +1,5 @@
 //! Milestone 47: deep retail combat audit and JD's playtest fixes (see [`crate::garrison::garrison_facing`]).
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 use crate::abilities::satchel_charges::{satchel_structure_damage, RG42_FAR_DAMAGE_MULT};
 use crate::base::start_positions::resolve_team_start_slots;
@@ -522,8 +523,8 @@ fn a_set_up_mg_holds_fire_until_its_gun_points_at_the_enemy() {
     put(
         &mut w,
         enemy,
-        -60.0 + yaw.sin() * 20.0,
-        -40.0 + yaw.cos() * 20.0,
+        -60.0 + yaw.psin() * 20.0,
+        -40.0 + yaw.pcos() * 20.0,
     );
     hold_fire(&mut w, enemy);
     // The crew's sidearms may open up at once; the MG's own cycle starts only when it fires.
@@ -535,7 +536,7 @@ fn a_set_up_mg_holds_fire_until_its_gun_points_at_the_enemy() {
             break;
         }
         let sq = &w.squads[&mg];
-        let to = (w.squads[&enemy].x - sq.x).atan2(w.squads[&enemy].z - sq.z);
+        let to = (w.squads[&enemy].x - sq.x).patan2(w.squads[&enemy].z - sq.z);
         assert!(
             wrap_angle(to - sq.turret_yaw).abs() > 7.9f32.to_radians(),
             "aimed but silent at tick {t}"
@@ -545,7 +546,7 @@ fn a_set_up_mg_holds_fire_until_its_gun_points_at_the_enemy() {
     // 37 degrees to swing at 3.75 degrees a tick.
     assert!(first_shot >= 9, "first burst after {first_shot} ticks");
     let sq = &w.squads[&mg];
-    let to = (w.squads[&enemy].x - sq.x).atan2(w.squads[&enemy].z - sq.z);
+    let to = (w.squads[&enemy].x - sq.x).patan2(w.squads[&enemy].z - sq.z);
     assert!(
         wrap_angle(to - sq.turret_yaw).abs() <= 8.5f32.to_radians(),
         "gun on the enemy"
@@ -637,7 +638,7 @@ fn face_garrison_moves_the_gun_to_the_ordered_windows() {
     assert!(w.garrison_facing_order(mg).is_some());
     steps(&mut w, 0.5);
     let (yaw, _) = w.garrison_weapon_window(mg).expect("aimed west");
-    assert!(yaw.sin() < -0.9, "west window ({yaw})");
+    assert!(yaw.psin() < -0.9, "west window ({yaw})");
     // Re-face east with a right-drag on the house itself: the gun stays inside and is
     // carried across after the retail reposition time.
     w.apply_commands(
@@ -654,8 +655,8 @@ fn face_garrison_moves_the_gun_to_the_ordered_windows() {
     assert!(w.garrison_weapon_window(mg).unwrap().1, "carrying the gun");
     steps(&mut w, crate::garrison::garrison_windows::GARRISON_WINDOW_REPOSITION_SECS + 0.5);
     let (yaw, moving) = w.garrison_weapon_window(mg).unwrap();
-    assert!(!moving && yaw.sin() > 0.9, "east window ({yaw})");
-    assert!(w.squads[&mg].facing_yaw.sin() > 0.9 && w.squads[&mg].turret_yaw.sin() > 0.9);
+    assert!(!moving && yaw.psin() > 0.9, "east window ({yaw})");
+    assert!(w.squads[&mg].facing_yaw.psin() > 0.9 && w.squads[&mg].turret_yaw.psin() > 0.9);
     // An ungarrisoned squad ignores the order.
     let rifles = w.spawn_squad(0, SquadRole::LineInfantry).unwrap();
     w.apply_commands(
@@ -721,7 +722,7 @@ fn guards_firing_positions_go_prone_and_cannot_move() {
         sq.x,
         sq.z
     );
-    assert!(sq.facing_yaw.sin() > 0.9, "turned toward the click");
+    assert!(sq.facing_yaw.psin() > 0.9, "turned toward the click");
     assert!(sq.is_prone_firing_positions(), "a move does not end it");
     // Retreat still ends it.
     w.apply_commands(0, &[SimCommand::Retreat { squad_id: g }]);

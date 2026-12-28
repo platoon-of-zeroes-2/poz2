@@ -23,7 +23,7 @@ RESEARCH_DIR = Path(
     os.environ.get("POZ2_RESEARCH_DIR") or Path.home() / "data-home" / "ai-data"
 )
 DEFAULT_OUT = RESEARCH_DIR / "opencoh2-captures/retail/retail_runtime.json"
-DEFAULT_TRUTH = RESEARCH_DIR / "opencoh2-decompile/retail-truth-all-factions.json"
+DEFAULT_TRUTH = RESEARCH_DIR / "poz2-audit-cache/retail-truth-all-factions.json"
 APP_ID = "231430"
 HEIGHT_TOLERANCE_M = 0.01
 FACTIONS = ("soviet", "german", "aef", "west_german", "british", "all")

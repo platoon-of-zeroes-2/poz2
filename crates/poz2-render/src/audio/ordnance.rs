@@ -381,9 +381,9 @@ pub(crate) fn burst_sound(munition: Munition) -> BurstSound {
             0.76,
         ),
         M::Rocket280 => (
-            &[(C::ArtilleryClose, 0.76), (C::StereoImpact, 0.60), (C::DirtHeavy, 0.85)],
+            &[(C::Railway, 0.80), (C::StereoImpact, 0.74), (C::DirtHeavy, 0.85)],
             SoundRange::Far,
-            0.84,
+            0.90,
         ),
         M::HeavyArtillery => (
             &[(C::ArtilleryClose, 0.88), (C::ShellXl, 0.60), (C::DirtHeavy, 0.85)],
@@ -1072,13 +1072,13 @@ fn play_rocket_launch(
     let is_sturmtiger = [g.source_name.as_str(), retail].iter().any(|n| n.to_ascii_lowercase().contains("sturmtiger"));
     let named = if is_sturmtiger {
         // `wg_sturmtiger_380mm_rocket_fire.bsc`: the mortar's own blast, not a rail's whoosh.
-        Some(m38_weapon_pool(bank, WeaponSound::Mortar380Sturmtiger))
+        Some((m38_weapon_pool(bank, WeaponSound::Mortar380Sturmtiger), MIX_ROCKET_LAUNCH_GAIN))
     } else {
-        rocket_launch_scape(&g.source_name, retail).map(|s| bank.m38.pool(M38Key::Scape(s)))
+        rocket_launch_scape(&g.source_name, retail).map(|s| (bank.m38.pool(M38Key::Scape(s)), rocket_launch_gain(s)))
     }
-    .filter(|p| !p.is_empty());
+    .filter(|(p, _)| !p.is_empty());
     let (pool, gain) = match named {
-        Some(p) => (p, MIX_ROCKET_LAUNCH_GAIN),
+        Some(named) => named,
         None => (rocket_launch_pool(bank, faction), 0.95),
     };
     let h = director.pick(pool);
@@ -1110,6 +1110,8 @@ pub(crate) enum IncomingVoice {
     BombWhistle,
     /// A rocket from beyond the map.
     RocketScream,
+    /// A Walking Stuka's rocket: heard where it was fired, and again where it comes down.
+    WalkingStuka,
 }
 
 impl IncomingVoice {
@@ -1122,6 +1124,7 @@ impl IncomingVoice {
             Self::Siren => 8.4,
             Self::BombWhistle => 4.4,
             Self::RocketScream => 1.6,
+            Self::WalkingStuka => 1.8,
         }
     }
 }
@@ -1135,7 +1138,7 @@ pub(crate) struct IncomingCue {
 }
 
 /// The incoming sound of `g`, or `None` for rockets fired on the map (they scream from the
-/// launch), field guns (heard with their report) and what a strike plane fires.
+/// launch; a Walking Stuka's from both ends), field guns (heard with their report) and what a strike plane fires.
 pub(crate) fn incoming_cue(sim: &SimResource, g: &ActiveGrenade) -> Option<IncomingCue> {
     let world = &sim.world;
     let plan = RoundPlan::in_world(world, g)?;
@@ -1156,6 +1159,13 @@ pub(crate) fn incoming_cue(sim: &SimResource, g: &ActiveGrenade) -> Option<Incom
         m if m.is_aircraft_ordnance() => return None,
         Munition::Railway => IncomingVoice::Railway,
         m if m.is_rocket() => {
+            if !plan.flight.offmap && rocket_scream_scape(&g.source_name) == Scape::WalkingStukaScream {
+                return Some(IncomingCue {
+                    at: (lands - IncomingVoice::WalkingStuka.lead_secs()).max(0.0),
+                    lands,
+                    voice: IncomingVoice::WalkingStuka,
+                });
+            }
             if !plan.flight.offmap {
                 return None;
             }
@@ -1242,6 +1252,11 @@ fn play_incoming(
             or_pool(scape(Scape::WalkingStukaScream), scape(Scape::RocketTrail)),
             SoundRange::Far,
             MIX_ROCKET_SCREAM_GAIN,
+        ),
+        IncomingVoice::WalkingStuka => (
+            or_pool(scape(Scape::WalkingStukaScream), scape(Scape::RocketTrail)),
+            SoundRange::Far,
+            MIX_WALKING_STUKA_SCREAM_GAIN,
         ),
     };
     let at = ear.locate(range, x, z);

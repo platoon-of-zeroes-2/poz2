@@ -16,6 +16,7 @@
 //!
 //! Everything is read from the [`PlayerObservation`] in id order.
 
+use poz2_map::portable_math::PortableMath;
 use std::collections::BTreeMap;
 
 use crate::ai::TacticalAiController;
@@ -104,7 +105,7 @@ pub fn point_works(obs: &PlayerObservation, x: f32, z: f32) -> PointWorks {
         wire: at(CAP_WIRE_M),
         mine: at(CUTOFF_MINE_M),
         flare: at(CUTOFF_FLARE_M),
-        yaw: ax.atan2(-az),
+        yaw: ax.patan2(-az),
     }
 }
 
@@ -396,7 +397,7 @@ pub(crate) fn hold_or_push(
             squad_id: sq.id,
             x,
             z,
-            facing: Some((e.x - x).atan2(e.z - z)),
+            facing: Some((e.x - x).patan2(e.z - z)),
         });
         st.sheltering.insert(sq.id, obs.tick);
     }

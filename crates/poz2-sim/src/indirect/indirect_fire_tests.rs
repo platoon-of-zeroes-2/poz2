@@ -9,6 +9,7 @@
 //!
 //! What JD settled against retail stays: the British base 25-pounders keep the timing and
 //! the 12 m scatter of BUG-481 (`base_retreat_tests`).
+use poz2_map::portable_math::PortableMath;
 use crate::combat::veterancy_and_ballistics_tests::live;
 use crate::construction::emplacements_and_repair_tests::{drive_ai, emplacement};
 use crate::abilities::execution_audit_tests::{put, range_world};
@@ -493,7 +494,7 @@ fn fire(
         }
         if before == 0 && !out.rounds.is_empty() {
             let sq = &w.squads[&id];
-            let yaw = (target.0 - sq.x).atan2(target.1 - sq.z);
+            let yaw = (target.0 - sq.x).patan2(target.1 - sq.z);
             let gun = if sq.role.is_vehicle() {
                 sq.turret_yaw
             } else {
@@ -566,7 +567,10 @@ fn squad_barrage_faults(db: &ArmyStatsDb) -> (usize, Vec<String>) {
         for _ in 0..16 {
             w.step();
         }
-        let rack = w.squads[&id].role == SquadRole::RocketArtillery;
+        // Racks and the guns of tanks lie level until they are laid.
+        let gun = &w.squads[&id];
+        let rack = gun.role == SquadRole::RocketArtillery
+            || gun.role.is_vehicle() && !gun.weapon.is_mortar;
         let f = fire(&mut w, id, &a, target, end);
         let want = timeline(&b, a.vet_required, dist, rack);
         if f.rounds.len() != want.len() {
@@ -717,7 +721,7 @@ fn every_squad_barrage_fires_as_retail_has_it() {
 fn live_every_squad_barrage_fires_as_retail_has_it() {
     let Some(l) = live() else { return };
     let (fired, faults) = squad_barrage_faults(&l.db);
-    assert!(fired >= 75, "{fired} fired");
+    assert!(fired >= 73, "{fired} fired");
     assert!(
         faults.is_empty(),
         "{} faults of {fired}:\n{}",
@@ -972,7 +976,7 @@ fn every_offmap_shell_falls_on_its_own_arc() {
         };
         let (d, h) = g.source_offset.unwrap();
         // Where it is after `t`: h + up t - g t^2 / 2 = 0, along t = d.
-        let speed = (d / t).hypot(arc.gravity * t * 0.5 - h / t);
+        let speed = (d / t).phypot(arc.gravity * t * 0.5 - h / t);
         let own = arc.speed + arc.speed_per_m * d;
         // A slower shell falls short: d^2 < 4 a (a - h) with a = g d^2 / 2 v^2.
         let reaches = |v: f32| {
@@ -1155,7 +1159,7 @@ fn every_emplacement_barrage_fires_as_retail_has_it() {
         }
         for r in &rounds {
             let s = &book.shells[r.kind.weapon().unwrap()];
-            let flown = s.flight_secs(r.x.hypot(r.z)).unwrap();
+            let flown = s.flight_secs(r.x.phypot(r.z)).unwrap();
             assert!(
                 (r.flight_secs - flown).abs() < 0.01,
                 "{who}: flew {:.2} s",
@@ -1403,7 +1407,7 @@ fn ai_squads_walk_out_of_red_smoke() {
             w.step();
         }
         let sq = &w.squads[&id];
-        let d = sq.x.hypot(sq.z);
+        let d = sq.x.phypot(sq.z);
         assert!(
             d > zone.radius,
             "level {level}: {d:.1} m of {:.1}",

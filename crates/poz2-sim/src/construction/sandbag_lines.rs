@@ -17,8 +17,8 @@
 //!   of the blueprint it stands for ([`retail_sandbag_half_extents`]): the German,
 //!   OKW and British fence piece 4.92 m by 1.44 m, the US wall 9.6 m by 1.8 m, and the
 //!   heavy cover it lays runs the whole wall instead of a 2.8 m disc.
-//! * **The Soviet wall fits one squad.** It is [`SOVIET_SANDBAG_LEN_M`] long, not the 9.6 m of
-//!   its retail simbox: six men side by side, a seventh in the second rank.
+//! * **The Soviet wall fits one squad.** It has the 9.6 m of its retail simbox
+//!   ([`SOVIET_SANDBAG_LEN_M`]), as long as the US wall: six or seven men side by side.
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
@@ -35,8 +35,7 @@ use crate::protocol::{FieldDefense, FieldDefenseKind};
 pub const FENCE_SANDBAG_HALF_LEN_M: f32 = 2.46;
 pub const FENCE_SANDBAG_HALF_DEPTH_M: f32 = 0.722_43;
 pub const FENCE_SANDBAG_HALF_HEIGHT_M: f32 = 1.002_84;
-/// Retail Soviet and US Forces sandbag wall simbox half extents (m; the Soviet wall is built
-/// shorter, [`SOVIET_SANDBAG_LEN_M`]):
+/// Retail Soviet and US Forces sandbag wall simbox half extents (m):
 /// `sand_bag_soviet__construction__mp` and `aef_sandbagwall_cover_specialization__construction__`
 /// `x 4.8, y 0.45, z 0.9` (offset `x -0.07, z -0.06`), placement `tp_structure`; mesh
 /// `sandbag_dirtwall_long_01.rgm`.
@@ -44,10 +43,10 @@ pub const WALL_SANDBAG_HALF_LEN_M: f32 = 4.8;
 pub const WALL_SANDBAG_HALF_DEPTH_M: f32 = 0.9;
 pub const WALL_SANDBAG_HALF_HEIGHT_M: f32 = 0.45;
 /// Length (m) of one Soviet sandbag wall segment, whoever lays it (Conscripts or engineers):
-/// room for six men [`crate::COVER_LINE_SPACING_M`] apart. The cover line, the footprint and
-/// the drawn wall all take this length. A choice of this game: the retail simbox is
-/// [`WALL_SANDBAG_HALF_LEN_M`]. Its depth is the retail [`WALL_SANDBAG_HALF_DEPTH_M`].
-pub const SOVIET_SANDBAG_LEN_M: f32 = 6.0;
+/// the retail 9.6 m of `sand_bag_soviet__construction__mp`, room for seven men
+/// [`crate::COVER_LINE_SPACING_M`] apart. The cover line, the footprint and the drawn wall all
+/// take this length. Its depth is the retail [`WALL_SANDBAG_HALF_DEPTH_M`].
+pub const SOVIET_SANDBAG_LEN_M: f32 = WALL_SANDBAG_HALF_LEN_M * 2.0;
 /// Half of [`SOVIET_SANDBAG_LEN_M`].
 pub const SOVIET_SANDBAG_HALF_LEN_M: f32 = SOVIET_SANDBAG_LEN_M * 0.5;
 

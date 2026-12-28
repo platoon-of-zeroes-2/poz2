@@ -12,7 +12,7 @@ Nothing in this list has been started.
   for *all five factions and every unit*, not only the Soviet units he used.
   If the sim lacks a mechanic, show it as unavailable. Never invent an effect.
 - Retail lookups: `./target/release/poz2 ls --limit 5000 <query>` lists VFS
-  paths in about 100 ms. Decompiled specs and catalogs (outside git):
+  paths in about 100 ms. Parsed specs and catalogs (outside git):
   `~/data-home/ai-data/poz2-research/`. The ones that matter here
   are `commanders-catalog.json`, `bulletins-catalog.json`,
   `commanders-and-bulletins.md`, `construction-menus.md`, `ai-and-weapons-spec.md`,

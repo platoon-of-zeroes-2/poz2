@@ -7,12 +7,13 @@
 //!
 //! * [`Plate`] names a piece of chrome; [`Plate::spec`] says which retail sprite it is, how
 //!   much baked drop shadow to trim and where the slices run.
-//! * [`ChromeBank`] holds the decoded plates. Without an install every plate is drawn
+//! * [`forged`] draws the buttons, wells, sheets and dossier cards in code, sharp at 4K.
+//! * [`ChromeBank`] holds the plates. Without an install every plate is drawn
 //!   procedurally in the same dark gunmetal.
 //! * [`adopt_flat_boxes`] turns each bordered box the UI spawns into chrome, and
 //!   [`paint_chrome`] picks its plate and state. Gameplay code keeps writing
 //!   `BackgroundColor` / `BorderColor` as *meaning* (selected, locked, team colour); this
-//!   module reads those colours, hides them and draws the matching retail plate.
+//!   module reads those colours, hides them and draws the matching plate.
 //! * [`TextShadowPlugin`] gives light text the soft drop shadow retail bakes into its type.
 //!
 //! No retail pixel is stored in git: everything is decoded at run time.
@@ -27,6 +28,8 @@ use bevy::ui::UiSystem;
 use bevy::ui::widget::NodeImageMode;
 use poz2_art::{GfxIconAtlas, RgbaIcon};
 use poz2_vfs::Vfs;
+
+pub(crate) mod forged;
 
 // =======================================================================================
 // Plates
@@ -61,13 +64,28 @@ pub enum Plate {
     MapFrame,
     /// Hollow bright bezel around an icon.
     Bezel,
-    ButtonNeutral,
-    ButtonOver,
-    ButtonSelected,
-    /// The gold call-to-action button.
-    ButtonPrimary,
     /// Square command-card key.
     Tile,
+    // Drawn in code at 4K resolution, see [`forged`].
+    /// Dark brushed gunmetal: the plain button.
+    SteelMatte,
+    /// Gunmetal with a brass stripe down its left side: the second choice of a menu.
+    SteelStripe,
+    /// Brushed antique brass: the one button to press.
+    SteelBrass,
+    /// Brass-tinted steel in a two-pixel gold frame: what is chosen.
+    SteelLit,
+    /// The dark sheet a group of controls lies on.
+    SteelPanel,
+    /// The same sheet in the game's riveted steel frame: the large areas of a screen.
+    RivetedFrame,
+    /// The card of a commander or bulletin, by side, plain and equipped.
+    Dossier,
+    DossierOn,
+    DossierAllies,
+    DossierAlliesOn,
+    DossierAxis,
+    DossierAxisOn,
 }
 
 /// How a plate's pixels are changed after decoding.
@@ -76,8 +94,6 @@ pub enum Recolor {
     None,
     /// Luminance stretched to a bright neutral steel, so a tint shows its true colour.
     Steel,
-    /// Luminance mapped onto a dark-bronze to pale-gold ramp.
-    Gold,
 }
 
 /// Where a plate comes from and how it is sliced. All values are source pixels.
@@ -93,12 +109,12 @@ pub struct PlateSpec {
 }
 
 impl Plate {
-    pub const ALL: [Plate; 18] = [
+    /// The plates cut from the install's sprites.
+    pub const ALL: [Plate; 13] = [
         Plate::Window,
         Plate::Dialog,
         Plate::Panel,
         Plate::Card,
-        Plate::Well,
         Plate::Tooltip,
         Plate::Seat,
         Plate::Paper,
@@ -107,11 +123,25 @@ impl Plate {
         Plate::Ticker,
         Plate::MapFrame,
         Plate::Bezel,
-        Plate::ButtonNeutral,
-        Plate::ButtonOver,
-        Plate::ButtonSelected,
-        Plate::ButtonPrimary,
         Plate::Tile,
+    ];
+
+    /// The plates drawn in code, install or not. The retail well is a two-pixel weave: over a
+    /// card it became a black and grey checkerboard.
+    pub const FORGED: [Plate; 13] = [
+        Plate::Well,
+        Plate::SteelMatte,
+        Plate::SteelStripe,
+        Plate::SteelBrass,
+        Plate::SteelLit,
+        Plate::SteelPanel,
+        Plate::RivetedFrame,
+        Plate::Dossier,
+        Plate::DossierOn,
+        Plate::DossierAllies,
+        Plate::DossierAlliesOn,
+        Plate::DossierAxis,
+        Plate::DossierAxisOn,
     ];
 
     /// The retail sprite and slice lines of this plate. The numbers were measured on the
@@ -126,7 +156,6 @@ impl Plate {
             Plate::Dialog => spec("Dialogs_Structure_320x380", [12, 0, 12, 26], [32, 32, 32, 32]),
             Plate::Panel => spec("Multiplayer_Frame_Options", [4, 2, 4, 4], [24, 24, 24, 24]),
             Plate::Card => spec("GameList_PlayerSlotLocalGreyMini", [4, 2, 4, 3], [10, 10, 10, 10]),
-            Plate::Well => spec("COH2FrameStyles_ItemBackground", [0, 0, 0, 0], [8, 8, 8, 8]),
             Plate::Tooltip => spec("Tooltips_Tooltip_Title_560x44", [1, 1, 1, 2], [5, 5, 5, 5]),
             Plate::Seat => spec("COH2FrameStyles_Prestige_Player_Level0", [28, 29, 28, 35], [10, 8, 10, 8]),
             Plate::Paper => spec("Dialogs_Paper_1", [6, 3, 6, 0], [12, 12, 12, 8]),
@@ -140,21 +169,22 @@ impl Plate {
             Plate::Ticker => spec("COH2HUDStyles_VP_Frame_290x36", [10, 0, 11, 15], [6, 6, 6, 6]),
             Plate::MapFrame => spec("LoadingScreen_MapFrame", [7, 13, 8, 13], [16, 14, 16, 14]),
             Plate::Bezel => spec("COH2FrameStyles_ItemFrame", [4, 4, 4, 5], [6, 6, 6, 7]),
-            Plate::ButtonNeutral => {
-                spec("COH2ButtonStyles_Button_Horizontal_Neutral_190x32", [0, 0, 0, 0], [4, 4, 4, 4])
-            }
-            Plate::ButtonOver => spec("COH2ButtonStyles_Button_Horizontal_Over_190x32", [0, 0, 0, 0], [4, 4, 4, 4]),
-            Plate::ButtonSelected => {
-                spec("COH2ButtonStyles_Button_Horizontal_Selected_190x32", [0, 0, 0, 0], [4, 4, 4, 4])
-            }
-            Plate::ButtonPrimary => PlateSpec {
-                symbol: "COH2ButtonStyles_Button_Horizontal_Neutral_316x54",
-                trim: [0, 0, 0, 0],
-                inset: [6, 5, 6, 5],
-                recolor: Recolor::Gold,
-            },
             Plate::Tile => spec("COH2HUDStyles_Button_Frame_84x84", [4, 2, 4, 6], [9, 9, 9, 9]),
+            // No sprite of the game's: drawn by [`forged`].
+            _ => spec("", [0, 0, 0, 0], PROCEDURAL_INSET),
         }
+    }
+
+    pub(crate) const fn is_dossier(self) -> bool {
+        matches!(
+            self,
+            Plate::Dossier
+                | Plate::DossierOn
+                | Plate::DossierAllies
+                | Plate::DossierAlliesOn
+                | Plate::DossierAxis
+                | Plate::DossierAxisOn
+        )
     }
 
     /// Whether the middle is see-through (the plate frames something drawn under it).
@@ -234,25 +264,11 @@ fn recolor_icon(icon: &mut RgbaIcon, recolor: Recolor) {
             Recolor::None => return,
             // Retail's neutral button averages a quarter grey; lift it to three quarters.
             Recolor::Steel => [(luma * 1.5 + 0.34).min(1.0); 3],
-            Recolor::Gold => gold_ramp(luma),
         };
         for (c, v) in px.iter_mut().zip(rgb) {
             *c = (v * 255.0).round() as u8;
         }
     }
-}
-
-fn gold_ramp(luma: f32) -> [f32; 3] {
-    const STOPS: [(f32, [f32; 3]); 4] = [
-        (0.0, [0.10, 0.06, 0.02]),
-        (0.25, [0.58, 0.40, 0.13]),
-        (0.5, [0.86, 0.64, 0.24]),
-        (1.0, [1.0, 0.93, 0.68]),
-    ];
-    let hi = STOPS.iter().position(|s| luma <= s.0).unwrap_or(STOPS.len() - 1).max(1);
-    let (a, b) = (STOPS[hi - 1], STOPS[hi]);
-    let t = ((luma - a.0) / (b.0 - a.0)).clamp(0.0, 1.0);
-    std::array::from_fn(|i| a.1[i] + (b.1[i] - a.1[i]) * t)
 }
 
 /// `icon` with the area between the slice borders averaged down to [`COMPACT_MIDDLE`]
@@ -304,14 +320,11 @@ fn procedural_plate(plate: Plate) -> RgbaIcon {
     let base: [f32; 3] = match plate {
         Plate::Window | Plate::Dialog | Plate::Panel => [27.0, 33.0, 42.0],
         Plate::Card | Plate::Seat => [35.0, 42.0, 52.0],
-        Plate::Well | Plate::Tooltip | Plate::Ticker | Plate::Tile => [14.0, 17.0, 21.0],
+        Plate::Tooltip | Plate::Ticker | Plate::Tile => [14.0, 17.0, 21.0],
         Plate::Paper | Plate::PaperStrip => [218.0, 209.0, 186.0],
         Plate::Banner => [168.0, 170.0, 172.0],
         Plate::MapFrame | Plate::Bezel => [96.0, 102.0, 108.0],
-        Plate::ButtonNeutral => [62.0, 68.0, 76.0],
-        Plate::ButtonOver => [104.0, 46.0, 36.0],
-        Plate::ButtonSelected => [92.0, 60.0, 40.0],
-        Plate::ButtonPrimary => [158.0, 116.0, 44.0],
+        _ => [43.0, 49.0, 56.0],
     };
     let n = PROCEDURAL_SIZE;
     let mut rgba = Vec::with_capacity((n * n * 4) as usize);
@@ -509,46 +522,59 @@ pub fn paint_vignettes(
 /// The uploaded plates.
 #[derive(Resource, Default)]
 pub struct ChromeBank {
-    plates: HashMap<Plate, UploadedPlate>,
+    /// Each plate in its sizes, smallest first.
+    plates: HashMap<Plate, Vec<UploadedPlate>>,
     vignette: Handle<Image>,
+    tick: Handle<Image>,
+    arrow: Handle<Image>,
 }
 
 struct UploadedPlate {
-    full: Handle<Image>,
-    full_size: Vec2,
-    compact: Handle<Image>,
+    image: Handle<Image>,
+    /// The smallest box it is drawn on without shrinking its corners, in UI pixels.
+    fits: Vec2,
     slicer: TextureSlicer,
 }
 
 impl ChromeBank {
     pub fn upload(art: HashMap<Plate, PlateArt>, images: &mut Assets<Image>) -> Self {
-        let mut add = |icon: RgbaIcon| images.add(ui_texture(icon.width, icon.height, icon.rgba, false));
-        let plates = art
+        let mut add = |icon: RgbaIcon, inset: [u32; 4], texels_per_px: f32| {
+            let [left, top, right, bottom] = inset.map(|v| v as f32);
+            UploadedPlate {
+                fits: Vec2::new(icon.width as f32, icon.height as f32) / texels_per_px,
+                image: images.add(ui_texture(icon.width, icon.height, icon.rgba, false)),
+                slicer: TextureSlicer {
+                    border: BorderRect { left, right, top, bottom },
+                    center_scale_mode: SliceScaleMode::Stretch,
+                    sides_scale_mode: SliceScaleMode::Stretch,
+                    max_corner_scale: 1.0 / texels_per_px,
+                },
+            }
+        };
+        let mut plates: HashMap<_, _> = art
             .into_iter()
-            .map(|(plate, art)| {
-                let [left, top, right, bottom] = art.inset.map(|v| v as f32);
-                let uploaded = UploadedPlate {
-                    full_size: Vec2::new(art.full.width as f32, art.full.height as f32),
-                    full: add(art.full),
-                    compact: add(art.compact),
-                    slicer: TextureSlicer {
-                        border: BorderRect { left, right, top, bottom },
-                        center_scale_mode: SliceScaleMode::Stretch,
-                        sides_scale_mode: SliceScaleMode::Stretch,
-                        max_corner_scale: 1.0,
-                    },
-                };
-                (plate, uploaded)
-            })
+            .map(|(plate, art)| (plate, vec![add(art.compact, art.inset, 1.0), add(art.full, art.inset, 1.0)]))
             .collect();
-        Self { plates, vignette: images.add(vignette_texture()) }
+        for (plate, sheets) in forged::ladder() {
+            let sheets = sheets.iter().map(|s| add(s.icon.clone(), s.inset, forged::DPI as f32)).collect();
+            plates.insert(*plate, sheets);
+        }
+        let (tick, arrow) = (forged::tick(), forged::arrow());
+        Self {
+            plates,
+            vignette: images.add(vignette_texture()),
+            tick: images.add(ui_texture(tick.width, tick.height, tick.rgba, true)),
+            arrow: images.add(ui_texture(arrow.width, arrow.height, arrow.rgba, true)),
+        }
     }
 
-    /// The texture for `plate` on a box of `size` logical pixels.
+    /// The texture for `plate` on a box of `size` logical pixels: the largest that fits it.
     fn texture(&self, plate: Plate, size: Vec2) -> Option<(&Handle<Image>, &TextureSlicer)> {
-        let p = self.plates.get(&plate)?;
-        let handle = if size.cmpge(p.full_size).all() { &p.full } else { &p.compact };
-        Some((handle, &p.slicer))
+        let sizes = self.plates.get(&plate)?;
+        let fitting = sizes.iter().filter(|p| size.cmpge(p.fits).all());
+        let best = fitting.max_by(|a, b| a.fits.element_product().total_cmp(&b.fits.element_product()));
+        let best = best.or(sizes.first())?;
+        Some((&best.image, &best.slicer))
     }
 }
 
@@ -567,11 +593,45 @@ pub enum Chrome {
     /// A command-card key: square tile art with an icon on top.
     Tile,
     /// A pick slot holding a framed picture and a caption: dark when empty, warm when its
-    /// edge is lit, the retail red under the pointer.
-    Slot,
+    /// edge is lit.
+    Slot(Side),
+    /// A button of the main menu, whose rank says what it is made of.
+    Steel(Rank),
     /// A command-card tile that only informs: a recessed readout, not a key. It looks the
     /// same under the pointer and while pressed.
     Info,
+}
+
+/// Whose card a pick slot is: the colour of the strip along its top.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Side {
+    #[default]
+    Neutral,
+    Allies,
+    Axis,
+}
+
+impl Side {
+    pub fn of(faction_code: &str) -> Self {
+        match poz2_net::ladder::faction_is_allied(faction_code) {
+            Some(true) => Side::Allies,
+            Some(false) => Side::Axis,
+            None => Side::Neutral,
+        }
+    }
+}
+
+/// What a button of the main menu is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rank {
+    /// The one thing to do: brass.
+    Hero,
+    /// Another way to play: gunmetal with a brass stripe.
+    Play,
+    /// Everything else: plain gunmetal.
+    Utility,
+    /// Plain gunmetal that turns crimson under the pointer.
+    Quit,
 }
 
 /// A square picture of a taller sprite: shows the upper square (the face of a 3:4 commander
@@ -583,6 +643,32 @@ pub struct PortraitCrop;
 /// loaded, then a soft radial falloff.
 #[derive(Component, Debug, Clone, Copy, Default)]
 pub struct Vignette;
+
+/// Fills its node with a tick mark. The faces of the game have no such glyph.
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct Tick;
+
+/// Fills its node with an arrow.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct Arrow {
+    pub left: bool,
+}
+
+/// Draw each new [`Tick`] and [`Arrow`].
+pub fn paint_ticks(
+    mut commands: Commands,
+    bank: Option<Res<ChromeBank>>,
+    ticks: Query<Entity, Added<Tick>>,
+    arrows: Query<(Entity, &Arrow), Added<Arrow>>,
+) {
+    let Some(bank) = bank else { return };
+    for entity in &ticks {
+        commands.entity(entity).insert(ImageNode { image: bank.tick.clone(), ..default() });
+    }
+    for (entity, arrow) in &arrows {
+        commands.entity(entity).insert(ImageNode { image: bank.arrow.clone(), flip_x: arrow.left, ..default() });
+    }
+}
 
 /// Keeps a bordered node flat (bars, pips, cooldown sweeps, selection marquees).
 #[derive(Component, Debug, Clone, Copy, Default)]
@@ -661,39 +747,71 @@ fn is_gold(c: Color) -> bool {
     (28.0..62.0).contains(&h) && s > 0.45
 }
 
-/// The retail look of a push button whose flat style was `fill` / `edge`.
+/// Under the pointer steel catches a warm light; pressed it falls into the shade.
+fn pointer_tint(interaction: Interaction) -> Color {
+    match interaction {
+        Interaction::None => Color::WHITE,
+        Interaction::Hovered => Color::linear_rgb(1.75, 1.6, 1.3),
+        Interaction::Pressed => Color::linear_rgb(0.62, 0.6, 0.56),
+    }
+}
+
+fn times(a: Color, b: Color) -> Color {
+    let (a, b) = (a.to_linear(), b.to_linear());
+    Color::linear_rgb(a.red * b.red, a.green * b.green, a.blue * b.blue)
+}
+
+/// The tint that turns [`Plate::SteelMatte`] into brushed steel of colour `fill`.
+fn matte_tint(fill: Color) -> Color {
+    let [r, g, b] = forged::MATTE_MID;
+    let (fill, mid) = (fill.to_linear(), Color::srgb_u8(r, g, b).to_linear());
+    let part = |f: f32, m: f32| (f / m).clamp(0.25, 7.0);
+    Color::linear_rgb(part(fill.red, mid.red), part(fill.green, mid.green), part(fill.blue, mid.blue))
+}
+
+/// The look of a push button whose flat style was `fill` / `edge`.
 pub fn button_look(fill: Color, edge: Color, interaction: Interaction) -> Look {
     let (hue, sat, val) = hsv(fill);
-    let pressed = interaction == Interaction::Pressed;
-    let hovered = interaction == Interaction::Hovered;
     // Off-white fills are a lit filter tab with ink lettering.
     if val > 0.7 && sat < 0.4 && (25.0..70.0).contains(&hue) {
+        let pressed = interaction == Interaction::Pressed;
         return Look { plate: Plate::Paper, tint: if pressed { scaled(Color::WHITE, 0.85) } else { Color::WHITE } };
     }
+    let light = pointer_tint(interaction);
     // The near-black fill of text fields and locked cards.
     if val < 0.08 {
-        return Look { plate: Plate::Well, tint: if hovered { Color::srgb(1.6, 1.5, 1.3) } else { Color::WHITE } };
+        return Look { plate: Plate::Well, tint: times(light, lit_edge_tint(edge)) };
     }
-    let press = if pressed { 0.72 } else { 1.0 };
     if is_gold(fill) && val >= 0.45 && is_gold(edge) {
-        let k = if hovered { 1.18 } else { press };
-        return Look { plate: Plate::ButtonPrimary, tint: scaled(Color::WHITE, k) };
+        return Look { plate: Plate::SteelBrass, tint: light };
     }
     // Unavailable (a neutral near-black; idle steel keeps a blue cast): the plate stays,
     // unlit, and does not answer the pointer.
     if val < 0.14 && sat < 0.1 {
-        return Look { plate: Plate::ButtonNeutral, tint: Color::srgb(0.52, 0.52, 0.54) };
-    }
-    if hovered || pressed {
-        return Look { plate: Plate::ButtonOver, tint: scaled(Color::WHITE, if pressed { 0.72 } else { 1.12 }) };
+        return Look { plate: Plate::SteelMatte, tint: Color::srgb(0.52, 0.52, 0.54) };
     }
     if is_gold(fill) {
-        return Look { plate: Plate::ButtonSelected, tint: Color::srgb(1.25, 1.12, 0.95) };
+        return Look { plate: Plate::SteelLit, tint: light };
     }
     if sat > 0.42 {
-        return Look { plate: Plate::Banner, tint: scaled(hue_tint(fill, 0.85), (val * 1.25).clamp(0.34, 0.8)) };
+        return Look { plate: Plate::SteelMatte, tint: times(matte_tint(fill), light) };
     }
-    Look { plate: Plate::ButtonNeutral, tint: Color::WHITE }
+    Look { plate: Plate::SteelMatte, tint: light }
+}
+
+/// The look of a main menu button of this `rank`.
+pub fn steel_look(rank: Rank, interaction: Interaction) -> Look {
+    let plate = match rank {
+        Rank::Hero => Plate::SteelBrass,
+        Rank::Play => Plate::SteelStripe,
+        Rank::Utility | Rank::Quit => Plate::SteelMatte,
+    };
+    let tint = match (rank, interaction) {
+        (Rank::Quit, Interaction::Hovered) => matte_tint(Color::srgb(0.40, 0.13, 0.12)),
+        (Rank::Quit, Interaction::Pressed) => matte_tint(Color::srgb(0.27, 0.08, 0.08)),
+        _ => pointer_tint(interaction),
+    };
+    Look { plate, tint }
 }
 
 /// The retail look of a passive box of `size` logical pixels.
@@ -708,7 +826,7 @@ pub fn box_look(fill: Color, edge: Color, size: Vec2) -> Look {
     let plate = if size.x >= 600.0 && size.y >= 400.0 {
         Plate::Window
     } else if size.x >= 180.0 && size.y >= 120.0 {
-        Plate::Panel
+        Plate::SteelPanel
     } else if val < 0.08 {
         Plate::Well
     } else {
@@ -733,20 +851,20 @@ fn lit_edge_tint(edge: Color) -> Color {
     }
 }
 
-/// The look of a pick slot (commander and bulletin tiles, loadout cards).
-pub fn slot_look(edge: Color, interaction: Interaction) -> Look {
-    match interaction {
-        Interaction::Pressed => Look { plate: Plate::ButtonOver, tint: scaled(Color::WHITE, 0.72) },
-        Interaction::Hovered => Look { plate: Plate::ButtonOver, tint: Color::WHITE },
-        Interaction::None => {
-            let (_, sat, val) = hsv(edge);
-            if val > 0.8 && sat > 0.4 {
-                Look { plate: Plate::Card, tint: scaled(hue_tint(edge, 0.45), 1.7) }
-            } else {
-                Look { plate: Plate::Well, tint: Color::WHITE }
-            }
-        }
-    }
+/// The look of a pick slot (commander and bulletin tiles, loadout cards): a dossier card with
+/// its side's strip, framed in gold once equipped.
+pub fn slot_look(side: Side, edge: Color, interaction: Interaction) -> Look {
+    let (_, sat, val) = hsv(edge);
+    let equipped = val > 0.8 && sat > 0.4;
+    let plate = match (side, equipped) {
+        (Side::Neutral, false) => Plate::Dossier,
+        (Side::Neutral, true) => Plate::DossierOn,
+        (Side::Allies, false) => Plate::DossierAllies,
+        (Side::Allies, true) => Plate::DossierAlliesOn,
+        (Side::Axis, false) => Plate::DossierAxis,
+        (Side::Axis, true) => Plate::DossierAxisOn,
+    };
+    Look { plate, tint: pointer_tint(interaction) }
 }
 
 /// The look of a command-card key. A lit edge (active order, finished research) warms the
@@ -815,7 +933,8 @@ pub fn paint_chrome(
                 Look { plate, tint }
             }
             Chrome::Tile => tile_look(paint.fill, paint.edge, interaction),
-            Chrome::Slot => slot_look(paint.edge, interaction),
+            Chrome::Slot(side) => slot_look(side, paint.edge, interaction),
+            Chrome::Steel(rank) => steel_look(rank, interaction),
             Chrome::Info => info_look(paint.edge),
             Chrome::Auto if button => button_look(paint.fill, paint.edge, interaction),
             Chrome::Auto => box_look(paint.fill, paint.edge, size),
@@ -881,7 +1000,7 @@ impl Plugin for UiChromePlugin {
         }
         app.add_systems(
             PostUpdate,
-            ((adopt_flat_boxes, paint_vignettes, crop_portraits).before(UiSystem::Prepare), paint_chrome.after(UiSystem::Layout)),
+            ((adopt_flat_boxes, paint_vignettes, paint_ticks, crop_portraits).before(UiSystem::Prepare), paint_chrome.after(UiSystem::Layout)),
         );
     }
 }
@@ -896,15 +1015,20 @@ mod tests {
     #[test]
     fn m71_button_states_pick_distinct_plates() {
         let idle = button_look(STEEL, EDGE, Interaction::None);
-        assert_eq!(idle, Look { plate: Plate::ButtonNeutral, tint: Color::WHITE });
+        assert_eq!(idle, Look { plate: Plate::SteelMatte, tint: Color::WHITE });
         let over = button_look(STEEL, EDGE, Interaction::Hovered);
         let down = button_look(STEEL, EDGE, Interaction::Pressed);
-        assert_eq!((over.plate, down.plate), (Plate::ButtonOver, Plate::ButtonOver));
-        assert!(down.tint.luminance() < over.tint.luminance(), "pressed sinks");
+        assert_eq!((over.plate, down.plate), (Plate::SteelMatte, Plate::SteelMatte), "the same steel in another light");
+        assert!(over.tint.luminance() > idle.tint.luminance(), "lit under the pointer");
+        assert!(down.tint.luminance() < idle.tint.luminance() && idle.tint.luminance() < over.tint.luminance(), "pressed sinks");
         let amber = button_look(Color::srgb(0.52, 0.38, 0.12), Color::srgb(0.93, 0.74, 0.34), Interaction::None);
-        assert_eq!(amber.plate, Plate::ButtonPrimary);
+        assert_eq!(amber.plate, Plate::SteelBrass);
         let chosen = button_look(Color::srgba(0.42, 0.32, 0.12, 0.96), EDGE, Interaction::None);
-        assert_eq!(chosen.plate, Plate::ButtonSelected);
+        assert_eq!(chosen.plate, Plate::SteelLit);
+        // A stop button is crimson steel, not another sprite.
+        let stop = button_look(Color::srgb(0.42, 0.12, 0.10), EDGE, Interaction::None);
+        let tint = stop.tint.to_linear();
+        assert!(stop.plate == Plate::SteelMatte && tint.red > tint.green * 3.0, "{stop:?}");
         // A greyed button is dim and stays dim under the pointer.
         let dim = Color::srgba(0.12, 0.125, 0.13, 0.92);
         assert_eq!(button_look(dim, EDGE, Interaction::None), button_look(dim, EDGE, Interaction::Hovered));

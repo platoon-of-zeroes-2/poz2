@@ -6,6 +6,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use serde::{Deserialize, Serialize};
 use crate::{dist_sq, SIM_DT, SimWorld, SquadId, TeamId, TickerKind};
 
@@ -155,10 +156,10 @@ impl SimWorld {
         let (ur, ua) = (self.next_rand_f32(), self.next_rand_f32());
         let r = group_r * ur.sqrt();
         let a = ua * std::f32::consts::TAU;
-        let (cx, cz) = (x + r * a.sin(), z + r * a.cos());
+        let (cx, cz) = (x + r * a.psin(), z + r * a.pcos());
         // The plane flies in from the owner's base side.
-        let heading = (x - hx).atan2(z - hz);
-        let (fx, fz) = (heading.sin(), heading.cos());
+        let heading = (x - hx).patan2(z - hz);
+        let (fx, fz) = (heading.psin(), heading.pcos());
         let line = if near_beacon {
             PARADROP_BEACON_SPACING_M * (models.saturating_sub(1)) as f32
         } else {

@@ -19,6 +19,7 @@
 //! `xdg-open` on Linux and the BSDs, `open` on macOS, `cmd /C start "" "<url>"` on Windows.
 
 use std::io;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use bevy::prelude::*;
@@ -241,9 +242,27 @@ pub fn browser_command(url: &str) -> Command {
     }
 }
 
+/// The command that shows `folder` in this platform's file manager.
+pub fn folder_command(folder: &Path) -> Command {
+    let mut cmd = Command::new(if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    });
+    cmd.arg(folder);
+    cmd
+}
+
 /// Open `url` in the default browser without waiting for it.
 pub fn open_in_browser(url: &str) -> io::Result<()> {
-    let mut child = browser_command(url)
+    launch(browser_command(url))
+}
+
+/// Start `opener` and leave it to it.
+pub fn launch(mut opener: Command) -> io::Result<()> {
+    let mut child = opener
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -515,5 +534,8 @@ mod tests {
             let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
             assert_eq!(args, vec![url.to_string()], "the URL is one argument, untouched");
         }
+        let folder = Path::new("My Games/replays & more");
+        let args: Vec<_> = folder_command(folder).get_args().map(|a| a.to_owned()).collect();
+        assert_eq!(args, [folder.as_os_str()], "the folder is one argument, spaces and all");
     }
 }

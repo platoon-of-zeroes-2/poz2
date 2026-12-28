@@ -2,6 +2,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use crate::{SimWorld, Squad};
 
 // ---------------------------------------------------------------------------------------
@@ -39,6 +40,6 @@ impl SimWorld {
             .filter(|(d2, _)| *d2 <= t2)
             .filter(|(_, e)| self.is_squad_visible_to_team(e.id, sq.team))
             .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.id.cmp(&b.1.id)))
-            .map(|(_, e)| (e.x - sq.x).atan2(e.z - sq.z))
+            .map(|(_, e)| (e.x - sq.x).patan2(e.z - sq.z))
     }
 }

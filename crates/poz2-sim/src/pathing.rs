@@ -1,3 +1,4 @@
+use poz2_map::portable_math::PortableMath;
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, BinaryHeap};
 
@@ -115,6 +116,14 @@ fn nav_dir_index(dx: isize, dz: isize) -> usize {
         .iter()
         .position(|&(x, z, _)| x == dx && z == dz)
         .unwrap_or(0)
+}
+
+/// Barbed wire of any kind: strung on fence posts, coiled, or on trench stakes. Nobody vaults
+/// it. Retail gives two of its farm fences (`barbedwire_fence_l_01`, `_s_01`) a `vaultable_ext`
+/// all the same, so squads hopped some wire and walked round the rest that looks just like it.
+pub fn is_barbed_wire(ebp_name: &str) -> bool {
+    let stem = poz2_map::walls::prop_stem(ebp_name);
+    ["barbedwire", "barbed_wire", "spindle_wire"].iter().any(|w| stem.contains(w))
 }
 
 /// A retail wall piece on the map (Milestone 60, BUG-165): a fence, wall, gate or post
@@ -327,11 +336,6 @@ pub struct NavGrid {
     /// Empty until a map has one; a short vec reads as open to everyone.
     #[serde(default)]
     foot_only: Vec<bool>,
-    /// Milestone 87 (BUG-643): blocked cells under the rubble of a collapsed map house.
-    /// Medium and heavy tanks drive over them ([`Self::lay_house_rubble`]); nobody else
-    /// does. Empty until a house falls; a short vec reads as no rubble.
-    #[serde(default)]
-    house_rubble: Vec<bool>,
     /// Milestone 64c (BUG-219): the standing retail solid props. Each also has a piece in
     /// `foot_walls`, which is what holds a soldier out of its exact box.
     #[serde(default)]
@@ -536,7 +540,6 @@ impl NavGrid {
             foot_pocket: Vec::new(),
             pocket_exits: Vec::new(),
             foot_only: Vec::new(),
-            house_rubble: Vec::new(),
             solids: Vec::new(),
             built_wire: Vec::new(),
             cover_solids: std::collections::BTreeSet::new(),
@@ -598,7 +601,7 @@ impl NavGrid {
                 tangent_z: tz,
                 half_len: prop.half_len * sx,
                 half_depth: prop.half_depth * sz,
-                vaultable: prop.vaultable,
+                vaultable: prop.vaultable && !is_barbed_wire(&ent.ebp_name),
                 breakable: cover_ids.contains(&ent.id),
             });
         }
@@ -973,7 +976,7 @@ impl NavGrid {
         }
         let at = |k: f32| (from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k);
         // Half-metre samples: every wall the segment touches is listed in a sampled cell.
-        let len = (to.0 - from.0).hypot(to.1 - from.1);
+        let len = (to.0 - from.0).phypot(to.1 - from.1);
         let steps = (len / 0.5).ceil().max(1.0) as usize;
         let mut last = usize::MAX;
         let mut best: Option<(f32, u32)> = None;
@@ -1069,7 +1072,7 @@ impl NavGrid {
             return on;
         }
         // Half-metre samples: every wall the segment touches is listed in a sampled cell.
-        let steps = ((b.0 - a.0).hypot(b.1 - a.1) / 0.5).ceil().max(1.0);
+        let steps = ((b.0 - a.0).phypot(b.1 - a.1) / 0.5).ceil().max(1.0);
         for i in 0..=steps as usize {
             let t = i as f32 / steps;
             let (cx, cz) = self.world_to_cell(a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
@@ -1165,7 +1168,7 @@ impl NavGrid {
         // Every 30 cm outward, every 22.5 degrees round.
         let spots = (1..=14u8).flat_map(|ring| {
             (0..16u8).map(move |k| {
-                let (s, c) = (f32::from(k) * std::f32::consts::TAU / 16.0).sin_cos();
+                let (s, c) = (f32::from(k) * std::f32::consts::TAU / 16.0).psin_cos();
                 let r = f32::from(ring) * 0.3;
                 (at.0 + c * r, at.1 + s * r)
             })
@@ -1337,7 +1340,7 @@ impl NavGrid {
         let mut second = None;
         for ring in 2..=8u8 {
             for k in 0..16u8 {
-                let (s, c) = (f32::from(k) * std::f32::consts::TAU / 16.0).sin_cos();
+                let (s, c) = (f32::from(k) * std::f32::consts::TAU / 16.0).psin_cos();
                 let r = f32::from(ring) * 0.5;
                 let to = (at.0 + c * r, at.1 + s * r);
                 let (x, z) = self.world_to_cell(to.0, to.1);
@@ -1638,7 +1641,7 @@ impl NavGrid {
         let (w, h, pw, ph) = (self.width, self.height, self.playable_w, self.playable_h);
         for &(wx, wz, half_w, half_d, yaw) in obbs {
             let reach = (half_w * half_w + half_d * half_d).sqrt();
-            let (c, s) = (yaw.cos(), yaw.sin());
+            let (c, s) = (yaw.pcos(), yaw.psin());
             let (cx, cz) = self.world_to_cell(wx, wz);
             let cell_m = (pw / w as f32).max(0.25);
             let r = (reach / cell_m).ceil() as isize + 1;
@@ -1765,7 +1768,7 @@ impl NavGrid {
                     .fold(f32::INFINITY, f32::min)
             };
             let here = room(at);
-            if here >= HULL_SQUEEZE_M + hw.hypot(hh) {
+            if here >= HULL_SQUEEZE_M + hw.phypot(hh) {
                 continue;
             }
             let mut open = here >= HULL_SQUEEZE_M;
@@ -1801,7 +1804,7 @@ impl NavGrid {
         let cell = (self.playable_w / self.width as f32).max(self.playable_h / self.height as f32);
         for &(a, b) in gaps {
             let mid = ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5);
-            let reach = 0.5 * (b.0 - a.0).hypot(b.1 - a.1) + 1.5 * cell;
+            let reach = 0.5 * (b.0 - a.0).phypot(b.1 - a.1) + 1.5 * cell;
             for idx in self.cells_in_disc(mid.0, mid.1, reach) {
                 let (cx, cz) = (idx % self.width, idx / self.width);
                 let from = self.cell_to_world(cx, cz);
@@ -2123,12 +2126,12 @@ impl NavGrid {
                     continue;
                 }
                 let to = self.cell_to_world(nx as usize, nz as usize);
-                outside.push(((to.0 - at.0).hypot(to.1 - at.1), to));
+                outside.push(((to.0 - at.0).phypot(to.1 - at.1), to));
             }
         }
         outside.sort_by(|a, b| a.0.total_cmp(&b.0));
         let walkable = |to: (f32, f32)| {
-            let n = ((to.0 - at.0).hypot(to.1 - at.1) / 0.25).ceil() as i32;
+            let n = ((to.0 - at.0).phypot(to.1 - at.1) / 0.25).ceil() as i32;
             !self.foot_wall_crossed_pad(at, to, false, 0.05)
                 && (0..=n).all(|i| {
                     let t = i as f32 / n as f32;
@@ -2138,12 +2141,12 @@ impl NavGrid {
                     // A cell only a structure closes is open ground outside its rim.
                     let stamped = discs.iter().any(|d| {
                         let c = self.cell_to_world(px, pz);
-                        (c.0 - d.0).hypot(c.1 - d.1) <= d.2 + 0.05
+                        (c.0 - d.0).phypot(c.1 - d.1) <= d.2 + 0.05
                     });
                     (stamped || !self.blocked_idx(idx, agent))
                         && discs
                             .iter()
-                            .all(|d| (p.0 - d.0).hypot(p.1 - d.1) >= d.2 + room)
+                            .all(|d| (p.0 - d.0).phypot(p.1 - d.1) >= d.2 + room)
                 })
         };
         outside
@@ -2158,7 +2161,7 @@ impl NavGrid {
             return true;
         }
         if self.cells[idx] == CELL_BLOCKED {
-            return !self.drives_over_rubble(idx, agent);
+            return true;
         }
         // Milestone 62: a footbridge deck carries soldiers only.
         if !agent.is_infantry() && self.foot_only.get(idx).copied().unwrap_or(false) {
@@ -2262,10 +2265,6 @@ impl NavGrid {
                 nav.cells[idx] = CELL_BLOCKED;
                 nav.crush[idx] = CRUSH_NONE;
                 nav.hedge[idx] = false;
-                // A base structure raised on rubble is no rubble (BUG-643).
-                if let Some(r) = nav.house_rubble.get_mut(idx) {
-                    *r = false;
-                }
             } else if nav.cells[idx] == CELL_BLOCKED {
                 nav.cells[idx] = CELL_OPEN;
             }
@@ -2284,7 +2283,7 @@ impl NavGrid {
         blocked: bool,
     ) {
         let reach = (half_w * half_w + half_d * half_d).sqrt();
-        let (c, s) = (yaw.cos(), yaw.sin());
+        let (c, s) = (yaw.pcos(), yaw.psin());
         let (w, h, pw, ph) = (self.width, self.height, self.playable_w, self.playable_h);
         let (cx, cz) = self.world_to_cell(wx, wz);
         let cell_m = (pw / w as f32).max(0.25);
@@ -2316,40 +2315,6 @@ impl NavGrid {
         }
     }
 
-    /// Milestone 87 (BUG-643): a map house with half extents `half_w`, `half_d` has fallen
-    /// in at `(wx, wz)`. Its cells stay blocked, but a tank of medium or heavy crush class
-    /// drives over them. The rows of cells its walls only reach into are rubble too: the
-    /// compiled grid blocks those with the house, and they would fence the pile in.
-    pub fn lay_house_rubble(&mut self, wx: f32, wz: f32, half_w: f32, half_d: f32, yaw: f32) {
-        let (w, h) = (self.width, self.height);
-        let half_cell = 0.5 * (self.playable_w / w as f32).max(0.25);
-        let (hw, hd) = (half_w + half_cell, half_d + half_cell);
-        let reach = hw.hypot(hd);
-        let (c, s) = (yaw.cos(), yaw.sin());
-        let (c0, r0) = self.world_to_cell(wx - reach, wz - reach);
-        let (c1, r1) = self.world_to_cell(wx + reach, wz + reach);
-        self.house_rubble.resize(w * h, false);
-        for cz in r0..=r1 {
-            for cx in c0..=c1 {
-                let (px, pz) = self.cell_center(cx, cz);
-                let (ox, oz) = (px - wx, pz - wz);
-                let (lx, lz) = (ox * c + oz * s, oz * c - ox * s);
-                let idx = cz * w + cx;
-                if lx.abs() <= hw && lz.abs() <= hd && self.cells[idx] == CELL_BLOCKED {
-                    self.house_rubble[idx] = true;
-                }
-            }
-        }
-    }
-
-    /// `agent` drives over the house rubble on cell `idx`.
-    fn drives_over_rubble(&self, idx: usize, agent: NavAgent) -> bool {
-        self.house_rubble.get(idx).copied().unwrap_or(false)
-            && agent
-                .crush_tier()
-                .is_some_and(|class| class.rank() >= CrushTier::Medium.rank())
-    }
-
     /// Milestone 62 (BUG-180): open the deck of a bridge over ground the terrain blocks.
     ///
     /// The deck is the box centred on `(wx, wz)`, `half_len` along `(sin yaw, cos yaw)`.
@@ -2367,7 +2332,7 @@ impl NavGrid {
         half_width: f32,
         foot_only: bool,
     ) -> usize {
-        let (s, c) = yaw.sin_cos();
+        let (s, c) = yaw.psin_cos();
         let at =
             |along: f32, across: f32| (wx + s * along + c * across, wz + c * along - s * across);
         let cell_of = |nav: &Self, along: f32, across: f32| {
@@ -2437,7 +2402,7 @@ impl NavGrid {
         half_width: f32,
     ) -> Vec<(u32, u8, u8, bool)> {
         let reach = (half_len * half_len + half_width * half_width).sqrt();
-        let (s, c) = yaw.sin_cos();
+        let (s, c) = yaw.psin_cos();
         let (w, h, pw, ph) = (self.width, self.height, self.playable_w, self.playable_h);
         let (cx, cz) = self.world_to_cell(wx, wz);
         let cell_m = (pw / w as f32).max(0.25);
@@ -2929,7 +2894,7 @@ impl NavGrid {
         const BESIDE_M: f32 = 0.7;
         let vaulting = agent == NavAgent::InfantryVaulting;
         let open = |to: (f32, f32)| {
-            let n = ((to.0 - wx).hypot(to.1 - wz) / 0.5).ceil().max(1.0);
+            let n = ((to.0 - wx).phypot(to.1 - wz) / 0.5).ceil().max(1.0);
             !self.foot_wall_crossed_pad((wx, wz), to, vaulting, 0.05)
                 && (1..=n as i32).all(|i| {
                     let t = i as f32 / n;
@@ -2996,7 +2961,7 @@ impl NavGrid {
                 continue;
             }
             let idx = nz as usize * self.width + nx as usize;
-            if (self.cells[idx] == CELL_BLOCKED && !self.drives_over_rubble(idx, agent))
+            if self.cells[idx] == CELL_BLOCKED
                 || self.holes[idx]
                 || self.house_at(idx)
                 || self.solid_blocks(idx, agent)

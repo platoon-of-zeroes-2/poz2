@@ -6,7 +6,7 @@ use bevy::prelude::*;
 use poz2_art::{MeshPartKind, RgmSubmesh};
 use poz2_sim::{ShotEvent, SimWorld, Squad, SquadId, SquadRole, TankWreck};
 
-use crate::armor_strike_fx::{self, ArmorFx, DeflectedSlug, HotFxAssets, HotSpark, MoltenHit};
+use crate::armor_strike_fx::{self, ArmorFx, DeflectedSlug, HotFxAssets, HotSpark};
 use crate::battle_fx::ExplosionFxAssets;
 use crate::graphics_presets::GraphicsQuality::{self, High, Low, Medium};
 use crate::hull_plates::{HullPlates, HullSide};
@@ -90,7 +90,6 @@ impl Field {
                 armor_strike_fx::land_armor_strikes,
                 armor_strike_fx::fly_deflected_slugs,
                 armor_strike_fx::fly_hot_sparks,
-                armor_strike_fx::hold_molten_hits,
                 battle_fx::animate_explosion_fx_sprites,
                 crate::animate_volumetric_puffs,
                 armor_strike_fx::cap_armor_fx,
@@ -189,7 +188,7 @@ fn a_deflected_shell_flies_off_glowing_with_a_flash_and_a_fan_of_sparks() {
     field.land();
     assert!(field.count(ArmorFx::ContactFlash) >= 1);
     assert_eq!(field.count(ArmorFx::Slug), 1);
-    assert_eq!((field.count(ArmorFx::CoreFlash), field.count(ArmorFx::Burst), field.count(ArmorFx::Molten)), (0, 0, 0));
+    assert_eq!((field.count(ArmorFx::CoreFlash), field.count(ArmorFx::Burst)), (0, 0));
     assert_eq!(field.lights(), 1);
     let sparks = field.sparks();
     assert!((24..=40).contains(&sparks.len()), "{}", sparks.len());
@@ -265,7 +264,7 @@ fn a_spark_falls_bounces_and_cools_from_white_to_a_dark_ember() {
 // ---- A round that goes through ----------------------------------------------------------
 
 #[test]
-fn a_piercing_shell_bursts_smokes_and_leaves_a_glow_that_rides_the_hull() {
+fn a_piercing_shell_bursts_and_smokes_and_leaves_no_glow_on_the_hull() {
     let (mut field, _, hull) = Field::duel(SHERMAN, true, High);
     let camera = RtsCamera {
         focus: Vec3::new(30.0, 0.0, 0.0),
@@ -278,7 +277,7 @@ fn a_piercing_shell_bursts_smokes_and_leaves_a_glow_that_rides_the_hull() {
     };
     field.ecs.spawn((GlobalTransform::from(camera.compute_transform()), camera));
     field.land();
-    assert_eq!((field.count(ArmorFx::CoreFlash), field.count(ArmorFx::Molten)), (1, 1));
+    assert_eq!(field.count(ArmorFx::CoreFlash), 1);
     assert!(field.count(ArmorFx::Burst) >= 3 && field.count(ArmorFx::Smoke) >= 3);
     assert!(field.sprites(ExplosionFxLayer::Fireball) >= 1 && field.sprites(ExplosionFxLayer::Flash) >= 1);
     assert_eq!((field.count(ArmorFx::Slug), field.count(ArmorFx::ContactFlash)), (0, 0));
@@ -287,40 +286,20 @@ fn a_piercing_shell_bursts_smokes_and_leaves_a_glow_that_rides_the_hull() {
     assert!((20..=36).contains(&sparks.len()), "{}", sparks.len());
     assert_streaks(&sparks);
 
-    // The tank drives off, turning and pitching; the mark stays on the same spot of it.
-    let mark = |field: &mut Field| {
-        let mut q = field.ecs.query::<(&MoltenHit, &Transform)>();
-        q.iter(&field.ecs).map(|(m, t)| (*m, *t)).next()
-    };
-    let (first, _) = mark(&mut field).unwrap();
-    assert_eq!(first.hull, hull);
-    assert!((1.0..=1.8).contains(&first.life));
-    let mut shades = Vec::new();
-    for i in 0..45 {
-        let mut pose = field.ecs.get_mut::<Transform>(hull).unwrap();
-        pose.translation += Vec3::new(0.15, 0.01, 0.08);
-        pose.rotation *= Quat::from_euler(EulerRot::YXZ, 0.03, 0.002 * (i % 3) as f32, 0.0);
-        let pose = *pose;
+    // No red or orange disc rides the tank: its flames are over within half a second.
+    let flames: Vec<f32> = field
+        .ecs
+        .query::<(&ArmorFx, &crate::CombatVfxParticle)>()
+        .iter(&field.ecs)
+        .filter(|(p, _)| **p != ArmorFx::Spark)
+        .map(|(_, flame)| flame.max_age)
+        .collect();
+    assert!(!flames.is_empty() && flames.iter().all(|life| *life < 0.5), "{flames:?}");
+    for _ in 0..120 {
         field.step();
-        let (now, tf) = mark(&mut field).unwrap();
-        assert_eq!(now.local, first.local);
-        let hole = pose.transform_point(now.local);
-        assert!(tf.translation.distance(hole) <= armor_strike_fx::MOLTEN_LIFT_M + 1e-3, "it never trails the hull");
-        let shade = field.ecs.query_filtered::<&MeshMaterial3d<StandardMaterial>, With<MoltenHit>>().single(&field.ecs).id();
-        if shades.last() != Some(&shade) {
-            shades.push(shade);
-        }
     }
-    assert!(shades.len() >= 4, "it cools as it goes: {} shades", shades.len());
-
-    // It hides with a hull in the fog, and goes when the hull goes.
-    *field.ecs.get_mut::<Visibility>(hull).unwrap() = Visibility::Hidden;
-    field.step();
-    let shown = field.ecs.query_filtered::<&Visibility, With<MoltenHit>>().single(&field.ecs);
-    assert_eq!(*shown, Visibility::Hidden);
-    field.ecs.despawn(hull);
-    field.step();
-    assert!(mark(&mut field).is_none(), "nothing is left glowing in the air");
+    assert_eq!((field.count(ArmorFx::Spark), field.count(ArmorFx::Slug)), (0, 0));
+    assert!(field.ecs.get_entity(hull).is_ok());
 }
 
 #[test]
@@ -402,7 +381,6 @@ fn a_kill_bursts_harder_than_a_hit_and_paints_no_glow_on_the_wreck() {
     assert!(field.count(ArmorFx::Burst) > hit.count(ArmorFx::Burst));
     assert!(field.count(ArmorFx::Smoke) > hit.count(ArmorFx::Smoke));
     assert!(field.sprites(ExplosionFxLayer::Fireball) > hit.sprites(ExplosionFxLayer::Fireball));
-    assert_eq!(field.count(ArmorFx::Molten), 0);
 
     // The same round into the old wreck later is no new kill.
     for _ in 0..240 {
@@ -608,7 +586,7 @@ fn a_tank_battle_never_puts_more_in_the_air_than_its_quality_allows() {
             field.step();
             let sparks = field.count(ArmorFx::Spark);
             assert!(sparks <= limits.sparks, "{quality:?}: {sparks} sparks");
-            assert!(field.count(ArmorFx::Slug) <= limits.slugs && field.count(ArmorFx::Molten) <= limits.marks);
+            assert!(field.count(ArmorFx::Slug) <= limits.slugs);
             assert!(field.lights() <= if quality == Low { 0 } else { MAX_MUZZLE_LIGHTS });
             let puffs = field.ecs.query_filtered::<&ArmorFx, With<crate::VolumetricPuff>>().iter(&field.ecs).count();
             assert!(puffs <= limits.puffs, "{quality:?}: {puffs} puffs");
@@ -617,14 +595,14 @@ fn a_tank_battle_never_puts_more_in_the_air_than_its_quality_allows() {
         }
         assert!(most_sparks * 2 > limits.sparks, "{quality:?}: the battle does fill the air ({most_sparks})");
         // What is not capped by number lives a few frames: up to ten flash cards a shot.
-        let ceiling = limits.sparks + limits.slugs + limits.marks + limits.puffs + 16 * 10;
+        let ceiling = limits.sparks + limits.slugs + limits.puffs + 16 * 10;
         assert!(most <= ceiling, "{quality:?}: {most} pieces at once");
         // The guns fall silent and it all burns out.
         field.sim().last_shots.clear();
         for _ in 0..300 {
             field.step();
         }
-        let left = [ArmorFx::Spark, ArmorFx::Slug, ArmorFx::Molten, ArmorFx::Smoke].map(|p| field.count(p));
-        assert_eq!(left, [0; 4], "{quality:?}");
+        let left = [ArmorFx::Spark, ArmorFx::Slug, ArmorFx::Smoke].map(|p| field.count(p));
+        assert_eq!(left, [0; 3], "{quality:?}");
     }
 }

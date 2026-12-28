@@ -758,6 +758,8 @@ pub(crate) struct RocketTrailEmitter {
     /// Metres flown since the last sprite.
     pub carry_m: f32,
     pub last: Option<Vec3>,
+    /// Width of the smoke against an ordinary rocket's.
+    wide: f32,
 }
 
 /// Metres between a rocket's trail sprites. M85: laid by distance, not by time, so a fast
@@ -791,7 +793,7 @@ pub(crate) fn attach_rocket_flame(
         ))
         .id();
     commands.entity(root).add_child(flame);
-    commands.entity(root).insert(RocketTrailEmitter { carry_m: 0.0, last: None });
+    commands.entity(root).insert(RocketTrailEmitter { carry_m: 0.0, last: None, wide: (flame_m / 1.9).max(1.0) });
 }
 
 /// Puff a smoke-trail sprite behind every flying rocket.
@@ -821,7 +823,7 @@ pub(crate) fn emit_rocket_trails(
         let laid = crate::ordnance_flight::trail_points(from, pos, ROCKET_TRAIL_GAP_M, &mut em.carry_m, ROCKET_TRAIL_PER_FRAME);
         for at in laid {
             // No two alike, and none quite on the line: even beads read as links of a chain.
-            let fat = 0.7 + 0.7 * vfx.next_f32();
+            let fat = (0.7 + 0.7 * vfx.next_f32()) * em.wide;
             let mut puff =
                 ExplosionFxSprite::puff(ExplosionFxLayer::RocketTrail, (0.9 + 0.7 * vfx.next_f32()) * fat.sqrt(), 0.75 * fat, 3.2 * fat);
             let turn = vfx.next_f32() * TAU;
@@ -950,9 +952,16 @@ pub(crate) fn undo_camera_shake(mut shake: ResMut<CameraShake>, mut cams: Query<
 pub(crate) fn apply_camera_shake(
     time: Res<Time>,
     mut shake: ResMut<CameraShake>,
+    options: Option<Res<GameOptions>>,
     mut cams: Query<(&RtsCamera, &mut Transform)>,
 ) {
     let dt = time.delta_secs().clamp(0.0, 0.1);
+    let share = options.map_or(1.0, |o| o.screen_shake.share());
+    if share <= 0.0 {
+        shake.pending.clear();
+        shake.trauma = 0.0;
+        return;
+    }
     let Some((cam, mut tf)) = cams.iter_mut().next() else {
         shake.pending.clear();
         return;
@@ -961,7 +970,7 @@ pub(crate) fn apply_camera_shake(
     if shake.trauma <= 0.0 {
         return;
     }
-    let off = camera_shake_offset(shake.trauma, time.elapsed_secs());
+    let off = camera_shake_offset(shake.trauma, time.elapsed_secs()) * share;
     tf.translation += off;
     shake.applied = off;
 }
@@ -1386,8 +1395,9 @@ fn spawn_strike_plane(
     trim: Trim,
 ) {
     let (at, rot) = (snap.over(t), trim.rotation(snap.heading, snap.ground_speed()));
+    let on_map = crate::minimap::PlaneOnMap { team: snap.team };
     let root = commands
-        .spawn((Transform::from_xyz(at.x, trim.y, at.y).with_rotation(rot), Visibility::Visible, MapScopedEntity))
+        .spawn((Transform::from_xyz(at.x, trim.y, at.y).with_rotation(rot), Visibility::Visible, on_map, MapScopedEntity))
         .id();
     let (wing_x, nose_z) = spawn_plane_body(commands, shared, unit_lib, fx, snap.kind, root);
     commands.entity(root).insert(StrikeAircraftVisual {
@@ -1691,12 +1701,11 @@ pub(crate) fn sync_loiter_strikes(
         let [r, g, b] = player_color_rgb8(s.owner, s.team, sim.local_player_id, viewer.unwrap_or(s.team));
         let pulse = 0.55 + 0.35 * (t * 3.0).sin().abs();
         let col = Color::srgba(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, pulse);
-        // BUG-297: the base game's pulsing `ability_target_il2_sturmovik_pulse` circle over
-        // a faint fill in the caller's colour.
+        // BUG-297: the base game's pulsing `ability_target_il2_sturmovik_pulse` circle. Its
+        // edge alone: a fill lay over the fight like fog.
         let ground = |x: f32, z: f32| world.surface_at(x, z);
-        let (at, tint) = (Vec2::new(s.center_x, s.center_z), col.to_linear());
-        ink.fill(&ground, at, s.radius, [tint.red, tint.green, tint.blue], 0.3);
-        ink.barrage_ring(&ground, at, s.radius, ReticleTone::Strike, pulse);
+        ink.barrage_ring(&ground, Vec2::new(s.center_x, s.center_z), s.radius, ReticleTone::Strike, pulse);
+        draw_terrain_circle(&mut gizmos, world, s.center_x, s.center_z, s.radius, 0.35, 96, col.with_alpha(0.9));
         let sweep = loiter_sweep_radius(s.radius, t);
         if sweep > 2.0 {
             let fade = 1.0 - sweep / s.radius;
@@ -1769,7 +1778,10 @@ pub(crate) fn sync_loiter_strikes(
                 .spawn((Transform::from_translation(pos).with_rotation(rot), Visibility::Visible, MapScopedEntity))
                 .id();
             let (wing_x, nose_z) = spawn_plane_body(&mut commands, &shared, unit_lib.as_deref(), fx.as_deref(), kind, root);
-            commands.entity(root).insert(LoiterPlaneVisual { strike_id: l.id, index: k, pilot, t, wing_x, nose_z });
+            commands.entity(root).insert((
+                LoiterPlaneVisual { strike_id: l.id, index: k, pilot, t, wing_x, nose_z },
+                crate::minimap::PlaneOnMap { team: l.team },
+            ));
             wings.extend(Wing::both(me, pos, rot, wing_x, nose_z));
         }
     }
@@ -1970,6 +1982,8 @@ pub(crate) struct TurretBlowOff {
     pub rest: Transform,
     /// What it tumbles about, in its own frame.
     pub axis: Vec3,
+    /// Until it goes, it rides this hull, seated in it so.
+    pub rides: Option<(crate::wreck_run_out::RunOut, Transform)>,
 }
 
 /// Pose of a blown turret at `age`: on the hull (riding its first jolt) until the ammunition
@@ -1977,6 +1991,9 @@ pub(crate) struct TurretBlowOff {
 pub(crate) fn turret_blow_pose(b: &TurretBlowOff, age: f32) -> Transform {
     let t = age - b.delay;
     if t <= 0.0 {
+        if let Some((hull, seat)) = &b.rides {
+            return hull.pose(age) * *seat;
+        }
         let mut seated = b.from;
         seated.translation.y += hull_settle_lift(age);
         return seated;
@@ -1998,7 +2015,7 @@ pub(crate) fn turret_blow_pose(b: &TurretBlowOff, age: f32) -> Transform {
 #[derive(Component, Debug, Clone, Copy)]
 pub(crate) struct HullSettle {
     pub age: f32,
-    pub rest: Transform,
+    pub run: crate::wreck_run_out::RunOut,
 }
 
 /// Seconds a blown hull takes to settle.
@@ -2011,7 +2028,9 @@ pub(crate) fn hull_settle_lift(age: f32) -> f32 {
         return 0.0;
     }
     let u = age / HULL_SETTLE_SECS;
-    0.35 * (1.0 - u) * (u * PI * 2.5).cos().max(-0.4)
+    // Up within a few frames, not in one.
+    let kick = (age / 0.07).clamp(0.0, 1.0);
+    0.35 * kick * (1.0 - u) * (u * PI * 2.5).cos().max(-0.4)
 }
 
 /// Spawn the whole multi-stage tank destruction at `ground` (the wreck's foot). Its ammunition
@@ -2076,11 +2095,11 @@ pub(crate) fn animate_tank_destruction(
     for (ent, mut h, mut tf) in &mut hulls {
         h.age += dt;
         if h.age >= HULL_SETTLE_SECS {
-            *tf = h.rest;
+            *tf = h.run.rest;
             commands.entity(ent).remove::<HullSettle>();
             continue;
         }
-        tf.translation = h.rest.translation + Vec3::Y * hull_settle_lift(h.age);
+        *tf = h.run.pose(h.age);
     }
 }
 
@@ -2732,6 +2751,17 @@ pub(crate) mod m55_lane_b2_fx_tests {
         app.world_mut().run_system_once(undo_camera_shake).unwrap();
         let back = app.world().get::<Transform>(cam).unwrap().translation;
         assert!(back.distance(Vec3::new(0.0, 40.0, 30.0)) < 1e-4);
+        // Options > Screen Shake: off, the camera stands still; subtle, it barely moves.
+        let mut worst = |screen_shake| {
+            app.world_mut().insert_resource(GameOptions { screen_shake, ..default() });
+            app.world_mut().resource_mut::<CameraShake>().trauma = 0.0;
+            app.world_mut().resource_mut::<CameraShake>().push(Vec3::ZERO, 1.0);
+            app.update();
+            app.world().resource::<CameraShake>().applied.length()
+        };
+        let [off, subtle, full] = crate::lobby::ScreenShake::ALL.map(&mut worst);
+        assert_eq!(off, 0.0);
+        assert!(subtle > 0.0 && subtle < 0.5 * full, "{subtle} of {full}");
     }
 
     fn strike(kind: AircraftKind, heading: f32) -> ActiveDirectionalStrike {
@@ -3068,6 +3098,7 @@ mod m57_lane_c_fx_tests {
             from: Transform::from_xyz(0.0, 1.8, 0.0),
             rest: Transform::from_xyz(3.5, 0.4, 0.0),
             axis: Vec3::X,
+            rides: None,
         };
         assert_eq!(turret_blow_pose(&b, 0.2).translation.x, 0.0, "still seated before the cook-off");
         let mid = turret_blow_pose(&b, b.delay + b.flight * 0.5).translation;
@@ -3077,7 +3108,7 @@ mod m57_lane_c_fx_tests {
         for late in [0.01, 0.1, 5.0, 60.0] {
             assert_eq!(turret_blow_pose(&b, down + late), b.rest, "PT-36: it stays where it fell");
         }
-        assert!(hull_settle_lift(0.0) > 0.3, "kicked up by the blast");
+        assert!(hull_settle_lift(0.0) == 0.0 && hull_settle_lift(0.08) > 0.2, "kicked up by the blast");
         assert_eq!(hull_settle_lift(HULL_SETTLE_SECS), 0.0, "settled");
     }
 
@@ -3255,7 +3286,6 @@ impl Plugin for BattleFxPlugin {
                     armor_strike_fx::land_armor_strikes,
                     armor_strike_fx::fly_deflected_slugs,
                     armor_strike_fx::fly_hot_sparks,
-                    armor_strike_fx::hold_molten_hits,
                 )
                     .chain()
                     .after(sync_combat_vfx)

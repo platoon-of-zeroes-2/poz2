@@ -7,8 +7,12 @@
 //! - list the server's matches ([`MatchListing`]: room, title, host, map, mode, seats,
 //!   build, Open / In-Game), which the **Browse Matches** modal filters with
 //!   [`BrowserFilter`];
-//! - form a party of two to four and queue together, always on one team;
-//! - wait in the automatch queues and receive [`DirectoryMsg::MatchFound`];
+//! - form a party of two to four, by code or by invitation, and queue together, always on one
+//!   team;
+//! - keep a list of friends and see what they are doing ([`crate::friends`]);
+//! - wait in the automatch queues, several at once if they like, and receive
+//!   [`DirectoryMsg::MatchFound`];
+//! - see how many players wait in each queue ([`DirectoryMsg::QueryQueuePulse`]);
 //! - read the Rank 1-20 leaderboards, player standings and the latest results;
 //! - prove who they are ([`DirectoryMsg::AuthChallenge`]) and look at each other's
 //!   [`PlayerCard`];
@@ -21,10 +25,13 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::automatch::{AutomatchRequest, PartyView, QueueStatus};
+use crate::automatch::{
+    AutomatchRequest, AutomatchSearch, ModeQueueCount, PartyProfile, PartyView, QueueStatus, SearchOptions, SearchStatus,
+};
 use crate::draft::TeamSize;
+use crate::friends::{FriendEntry, FriendRequestView, FriendStatus};
 use crate::ladder::{LadderChange, LadderStanding, MatchRecord, PlayerCard};
-use crate::session::BroadcastInfo;
+use crate::session::{BroadcastInfo, SpectatorPolicy};
 use crate::session_proto::{HIDDEN_FACTION, SessionLobby, SessionPhase};
 
 /// Schema id of a community directory file.
@@ -85,8 +92,8 @@ pub struct MatchListing {
     pub kind: MatchKind,
     /// The session port to join on the same host.
     pub port: u16,
-    /// The running match as a spectator would find it (`None` outside a match, and from
-    /// servers that do not say).
+    /// The running match as a spectator would find it (`None` outside a match, when nobody may
+    /// watch it, and from servers that do not say).
     #[serde(default)]
     pub live: Option<LiveMatch>,
 }
@@ -150,7 +157,8 @@ impl MatchListing {
     pub fn with_broadcast(mut self, lobby: &SessionLobby, info: &BroadcastInfo) -> Self {
         let hz = if lobby.tick_hz == 0 { poz2_sim::SIM_TICK_HZ } else { lobby.tick_hz };
         let secs = |ticks: u64| (ticks / u64::from(hz)).min(u64::from(u32::MAX)) as u32;
-        self.live = (info.running && lobby.phase == SessionPhase::InMatch).then(|| LiveMatch {
+        let watchable = info.policy != SpectatorPolicy::Disabled;
+        self.live = (watchable && info.running && lobby.phase == SessionPhase::InMatch).then(|| LiveMatch {
             teams: [0u8, 1].map(|team| {
                 let seats = lobby.seats.iter().filter(|seat| seat.team.min(1) == team);
                 seats.map(|seat| (seat.name.clone(), seat.faction_code.clone())).collect()
@@ -191,6 +199,9 @@ pub struct ServerInfo {
     /// Players waiting per automatch queue (`"1v1"` to `"4v4"`).
     #[serde(default)]
     pub queued: Vec<(String, u32)>,
+    /// The same by side, a row for every queue. Empty from servers that do not say.
+    #[serde(default)]
+    pub queue_pulse: Vec<ModeQueueCount>,
 }
 
 /// Matchmaker messages (both directions).
@@ -201,7 +212,19 @@ pub enum DirectoryMsg {
     ListMatches,
     /// C→S. Join (or re-join with new choices) an automatch queue.
     QueueAutomatch(AutomatchRequest),
-    /// C→S. Leave the queue.
+    /// C→S. Like [`DirectoryMsg::QueueAutomatch`], for several queues, both sides or also the AI.
+    /// Servers before v0.96 hang up on it: send what [`DirectoryMsg::search`] makes.
+    SearchAutomatch(AutomatchSearch),
+    /// C→S. [`DirectoryMsg::SearchAutomatch`] with vetoes per queue or without spectators. On the
+    /// wire it is one flat object, the older one with more fields. Servers that do not know it hang
+    /// up: send what [`DirectoryMsg::search_with`] makes.
+    SearchAutomatchWith {
+        #[serde(flatten)]
+        search: AutomatchSearch,
+        #[serde(flatten)]
+        options: SearchOptions,
+    },
+    /// C→S. Leave every queue.
     CancelAutomatch,
     /// C→S. Top of a board; `faction` `None` is every army.
     Leaderboard {
@@ -264,6 +287,76 @@ pub enum DirectoryMsg {
         vetoes: Vec<String>,
         ai_difficulty: u8,
     },
+    /// C→S. Leader: queue the whole party in its own queue and in `extra_modes`, and with
+    /// `also_vs_ai` as in [`AutomatchSearch::also_vs_ai`]. Every queue must have room for the whole
+    /// party on one team.
+    PartySearch {
+        #[serde(default)]
+        vetoes: Vec<String>,
+        #[serde(default)]
+        extra_modes: Vec<TeamSize>,
+        #[serde(default)]
+        also_vs_ai: Option<u8>,
+    },
+    /// C→S. Leader: [`DirectoryMsg::PartySearch`] with [`SearchOptions`], which the leader chooses
+    /// for the whole party. The leader's vetoes are the party's.
+    PartySearchWith {
+        #[serde(default)]
+        vetoes: Vec<String>,
+        #[serde(default)]
+        extra_modes: Vec<TeamSize>,
+        #[serde(default)]
+        also_vs_ai: Option<u8>,
+        /// Only against the AI of this level, as with [`DirectoryMsg::PartyQueueAi`].
+        #[serde(default)]
+        vs_ai: Option<u8>,
+        #[serde(flatten)]
+        options: SearchOptions,
+    },
+    /// C→S. Ask a friend (or anybody whose key the sender knows) into the sender's party. Whoever is
+    /// in none gets a new one, made from `profile`, and leads it. Refused with an
+    /// [`DirectoryMsg::Error`] when the other one is offline or the party has no room.
+    InviteToParty {
+        target_pubkey: String,
+        #[serde(default)]
+        profile: PartyProfile,
+    },
+    /// S→C. `from_name` asks the receiver into their party. [`DirectoryMsg::PartyJoin`] with the
+    /// code works as well as the answer below.
+    PartyInviteReceived {
+        party_code: String,
+        from_name: String,
+        from_pubkey: String,
+        member_count: u8,
+        max_members: u8,
+    },
+    /// C→S. Take the invitation, which joins the party like [`DirectoryMsg::PartyJoin`], or turn it
+    /// down.
+    RespondPartyInvite {
+        party_code: String,
+        accept: bool,
+        #[serde(default)]
+        profile: PartyProfile,
+    },
+    /// S→C, to the party's leader.
+    PartyInviteDeclined { from_name: String },
+    /// C→S. Ask the verified player who holds `target_name` (case does not matter) to be friends.
+    /// Whoever has asked the sender already is a friend at once. Answered with a
+    /// [`DirectoryMsg::FriendsList`]. This and the other friend messages need a key the
+    /// connection has proved ([`DirectoryMsg::AuthProof`]).
+    AddFriend { target_name: String },
+    /// C→S. Answer the request of `requester_pubkey`. Both get their new list when it is accepted.
+    RespondFriendRequest { requester_pubkey: String, accept: bool },
+    /// C→S. End a friendship, for both. Both get their new list.
+    RemoveFriend { pubkey_hex: String },
+    /// C→S.
+    QueryFriends,
+    /// S→C.
+    FriendsList { friends: Vec<FriendEntry>, incoming_requests: Vec<FriendRequestView> },
+    /// S→C. Somebody has just asked the receiver to be friends.
+    FriendRequestReceived(FriendRequestView),
+    /// S→C. What a friend is doing now, whenever that changes.
+    FriendPresence { pubkey_hex: String, name: String, status: FriendStatus },
     /// C→S. The sender, or the party they lead, searches against the AI: start now, the AI takes
     /// the empty places.
     LaunchVsAi,
@@ -319,6 +412,13 @@ pub enum DirectoryMsg {
     MatchList { server: ServerInfo, matches: Vec<MatchListing> },
     /// S→C. Where the player stands in the queue (sent on join and every second).
     Queued(QueueStatus),
+    /// S→C. Follows every [`DirectoryMsg::Queued`]: all that the player searches for.
+    Searching(SearchStatus),
+    /// C→S. How many players wait in each queue? Ask once: the answer comes at once, and again
+    /// whenever it has changed, at most once a second, while the connection is open.
+    QueryQueuePulse,
+    /// S→C. A row for every queue.
+    QueuePulse(Vec<ModeQueueCount>),
     /// S→C. The player left the queue.
     QueueLeft,
     /// S→C. The automatcher made a match: join session `port` on this host.
@@ -371,6 +471,18 @@ pub enum DirectoryMsg {
     LadderUpdate(Vec<LadderChange>),
     /// S→C.
     Error { message: String },
+}
+
+impl DirectoryMsg {
+    /// The message that starts `search`: the one every server knows when it says enough.
+    pub fn search(search: AutomatchSearch) -> Self {
+        if search.is_plain() { Self::QueueAutomatch(search.request) } else { Self::SearchAutomatch(search) }
+    }
+
+    /// [`Self::search`] with `options`, which only make a difference when they are not the default.
+    pub fn search_with(search: AutomatchSearch, options: SearchOptions) -> Self {
+        if options == SearchOptions::default() { Self::search(search) } else { Self::SearchAutomatchWith { search, options } }
+    }
 }
 
 fn roster_without_armies<S: serde::Serializer>(
@@ -527,6 +639,75 @@ mod tests {
             panic!("another message came back");
         };
         assert_eq!(roster[1], vec![("Bob".to_string(), HIDDEN_FACTION.to_string())]);
+    }
+
+    #[test]
+    fn a_plain_search_stays_the_message_old_servers_know() {
+        let request = AutomatchRequest { name: "Ann".into(), faction: "soviet".into(), ..Default::default() };
+        let plain = DirectoryMsg::search(request.clone().into());
+        assert_eq!(plain, DirectoryMsg::QueueAutomatch(request.clone()));
+
+        let search = AutomatchSearch { extra_modes: vec![TeamSize::TwoVTwo], also_vs_ai: Some(7), ..request.clone().into() };
+        let wire = serde_json::to_value(DirectoryMsg::search(search.clone())).unwrap();
+        // One flat object: the old request with more fields.
+        let body = &wire["SearchAutomatch"];
+        assert_eq!((&body["name"], &body["extra_modes"][0]), (&"Ann".into(), &"TwoVTwo".into()));
+        assert_eq!(serde_json::from_value::<AutomatchRequest>(body.clone()).unwrap(), request);
+        assert_eq!(serde_json::from_value::<DirectoryMsg>(wire).unwrap(), DirectoryMsg::SearchAutomatch(search));
+        let old = serde_json::to_value(&request).unwrap();
+        assert_eq!(serde_json::from_value::<AutomatchSearch>(old).unwrap(), request.into());
+
+        let info: ServerInfo = serde_json::from_str(r#"{"name":"old","version":"1","queued":[["1v1",2]]}"#).unwrap();
+        assert!(info.queue_pulse.is_empty());
+    }
+
+    /// What a client says beyond the older messages is more fields of the same object, and every
+    /// one of them may be missing.
+    #[test]
+    fn search_options_travel_only_when_they_say_something() {
+        let request = AutomatchRequest { name: "Ann".into(), faction: "soviet".into(), ..Default::default() };
+        let search = AutomatchSearch { extra_modes: vec![TeamSize::TwoVTwo], ..request.clone().into() };
+        let plain = SearchOptions::default();
+        assert!(plain.allow_spectators);
+        assert_eq!(DirectoryMsg::search_with(request.clone().into(), plain.clone()), DirectoryMsg::QueueAutomatch(request));
+        assert_eq!(DirectoryMsg::search_with(search.clone(), plain.clone()), DirectoryMsg::SearchAutomatch(search.clone()));
+
+        let options = SearchOptions {
+            mode_vetoes: vec![(TeamSize::TwoVTwo, vec!["4p_semois".into()])],
+            allow_spectators: false,
+        };
+        let msg = DirectoryMsg::search_with(search.clone(), options.clone());
+        assert_eq!(msg, DirectoryMsg::SearchAutomatchWith { search: search.clone(), options });
+        let wire = serde_json::to_value(&msg).unwrap();
+        let body = &wire["SearchAutomatchWith"];
+        assert_eq!((&body["name"], &body["allow_spectators"]), (&"Ann".into(), &false.into()));
+        assert_eq!(body["mode_vetoes"], serde_json::json!([["TwoVTwo", ["4p_semois"]]]));
+        assert_eq!(serde_json::from_value::<AutomatchSearch>(body.clone()).unwrap(), search);
+        assert_eq!(serde_json::from_value::<DirectoryMsg>(wire).unwrap(), msg);
+
+        let read = |text: &str| serde_json::from_str::<DirectoryMsg>(text).unwrap();
+        assert_eq!(
+            read(r#"{"PartySearchWith":{}}"#),
+            DirectoryMsg::PartySearchWith {
+                vetoes: Vec::new(),
+                extra_modes: Vec::new(),
+                also_vs_ai: None,
+                vs_ai: None,
+                options: plain,
+            }
+        );
+        assert_eq!(
+            read(r#"{"InviteToParty":{"target_pubkey":"aa"}}"#),
+            DirectoryMsg::InviteToParty { target_pubkey: "aa".into(), profile: PartyProfile::default() }
+        );
+        assert_eq!(
+            read(r#"{"RespondPartyInvite":{"party_code":"K7M2QX","accept":true}}"#),
+            DirectoryMsg::RespondPartyInvite {
+                party_code: "K7M2QX".into(),
+                accept: true,
+                profile: PartyProfile::default(),
+            }
+        );
     }
 
     fn listing(title: &str, map: &str, mode: &str, status: MatchStatus) -> MatchListing {

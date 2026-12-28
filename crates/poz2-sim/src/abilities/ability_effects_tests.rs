@@ -430,6 +430,10 @@ fn prepare(l: &Live, stem: &str, a: &RetailAbilitySpec) -> Option<Scene> {
     let gates: Vec<String> = a.gates.iter().chain(&a.display_gates).cloned().collect();
     let id = s.caster;
     grant(&mut s.w, id, &gates);
+    // The Royal Engineers' plain Repair is the button of an army without Hammer.
+    if a.forbidden.iter().any(|f| f == "player:company_hammer_mp") {
+        s.w.players[0].building_techs.remove(&BuildingTech::BritishHammerSpec);
+    }
     let q = s.w.squads.get_mut(&id).unwrap();
     q.vet_level = q.vet_level.max(a.vet_required);
     if a.archetype == AbilityArchetype::HoldFire {

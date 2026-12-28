@@ -11,6 +11,10 @@
 //! which army on which map, for how long, who won and what it did to everyone's Elo. Both
 //! files hold player names as typed and nothing else about anybody.
 //!
+//! Two numbers must not be mixed up. A **position** is a place on a board: 1 is the player with
+//! the highest Elo there. A **rank** is a level from 1 to 20 that depends on the Elo alone, and
+//! many players can share one.
+//!
 //! [`rank_from_elo`] maps Elo onto the retail rank levels: **1** is a newcomer's bar and
 //! **20** the top of the ladder.
 //!
@@ -18,6 +22,7 @@
 //! games played, leaning on their imported CoH2 standing until ten games are in. A first game
 //! with another army, in another queue or in a new party starts from it.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::io::Write;
@@ -262,22 +267,38 @@ pub struct PlayerCard {
     pub best_team: Option<String>,
     /// Their rank level in CoH2, for a player who linked Steam.
     pub coh2_imported_rank: Option<u8>,
+    /// 1-based place on the board the card is about: this queue's, of one army or of all of them
+    /// (then the best of their armies). `None` before the first game there.
+    pub position: Option<u32>,
+    /// Their best place on any board of one queue and army, as [`LadderStore::best_standing`]
+    /// finds it. The army is left out: in a match room it would hint at the one they play.
+    pub best_position: Option<u32>,
+    /// The queue of that place (`"2v2"`), empty before the first game.
+    pub best_position_mode: String,
 }
 
 /// A row of a leaderboard or a rank lookup, as the wire carries it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LadderStanding {
-    /// 1-based place on this queue and army's board.
+    /// 1-based place, 1 for the highest Elo, on the board the row was asked from: the whole
+    /// queue's ([`LadderStore::leaderboard`] of all armies, [`LadderStore::search`]) or that of
+    /// this queue and army ([`LadderStore::leaderboard`] of one, [`LadderStore::standings_of`]).
+    /// Not to be confused with [`Self::rank`].
     pub position: u32,
     pub name: String,
     pub faction: String,
     pub mode: TeamSize,
     pub elo: f64,
-    /// [`rank_from_elo`] of [`Self::elo`].
+    /// The level 1..=20, [`rank_from_elo`] of [`Self::elo`]. Higher is better.
     pub rank: u8,
     pub wins: u32,
     pub losses: u32,
     pub streak: i32,
+}
+
+/// `#1` for the first place of a board.
+pub fn position_label(position: u32) -> String {
+    format!("#{position}")
 }
 
 /// What one finished automatch did to a player's row.
@@ -541,6 +562,8 @@ impl LadderStore {
         };
         let best = self.rows_of(name).filter(|e| e.games() > 0).max_by(|a, b| a.elo.total_cmp(&b.elo));
         let rank = rank_from_elo(mode_elo);
+        let played = rows.iter().filter(|e| e.games() > 0);
+        let best_standing = self.best_standing(name);
         PlayerCard {
             name: name.trim().to_string(),
             verified: identity.is_some(),
@@ -562,7 +585,32 @@ impl LadderStore {
                 .max_by(|a, b| a.elo.total_cmp(&b.elo))
                 .map(TeamRecord::label),
             coh2_imported_rank: identity.and_then(|i| i.coh2_imported_rank),
+            position: played.map(|e| self.place(e, faction.as_deref())).min(),
+            best_position: best_standing.as_ref().map(|s| s.position),
+            best_position_mode: best_standing.map(|s| s.mode.label().to_string()).unwrap_or_default(),
         }
+    }
+
+    /// Everybody who finished a game in `mode`, with one army or (`None`) any.
+    fn board<'a>(&'a self, mode: TeamSize, faction: Option<&'a str>) -> impl Iterator<Item = &'a LadderEntry> {
+        self.entries.values().filter(move |e| e.mode == mode && e.games() > 0 && faction.is_none_or(|f| e.faction == f))
+    }
+
+    /// The place of `entry` on its queue's board, of one army or (`None`) of all.
+    fn place(&self, entry: &LadderEntry, faction: Option<&str>) -> u32 {
+        self.board(entry.mode, faction).filter(|other| board_order(other, entry).is_lt()).count() as u32 + 1
+    }
+
+    /// 1-based place of `key` on the board of its queue and army. `None` before the first game.
+    pub fn position(&self, key: &LadderKey) -> Option<u32> {
+        self.entry(key).filter(|e| e.games() > 0).map(|e| self.place(e, Some(&e.faction)))
+    }
+
+    /// The row with which `name` stands highest on the board of its queue and army. Of equal
+    /// places, the one with the higher Elo.
+    pub fn best_standing(&self, name: &str) -> Option<LadderStanding> {
+        // Best Elo first, and `min_by_key` keeps the first of equals.
+        self.standings_of(name).into_iter().min_by_key(|row| row.position)
     }
 
     /// Whether `name` has any row here.
@@ -573,18 +621,8 @@ impl LadderStore {
     /// The board for `mode` (and one army, or all), best first; ties by more wins, then name.
     pub fn leaderboard(&self, mode: TeamSize, faction: Option<&str>, limit: usize) -> Vec<LadderStanding> {
         let faction = faction.and_then(normalize_faction);
-        let mut rows: Vec<&LadderEntry> = self
-            .entries
-            .values()
-            .filter(|e| e.mode == mode && e.games() > 0)
-            .filter(|e| faction.as_deref().is_none_or(|f| e.faction == f))
-            .collect();
-        rows.sort_by(|a, b| {
-            b.elo
-                .total_cmp(&a.elo)
-                .then(b.wins.cmp(&a.wins))
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        });
+        let mut rows: Vec<&LadderEntry> = self.board(mode, faction.as_deref()).collect();
+        rows.sort_by(|a, b| board_order(a, b));
         rows.into_iter()
             .take(limit)
             .enumerate()
@@ -599,15 +637,7 @@ impl LadderStore {
             .entries
             .values()
             .filter(|e| e.name.to_lowercase() == lower && e.games() > 0)
-            .map(|e| {
-                let place = self
-                    .entries
-                    .values()
-                    .filter(|o| o.mode == e.mode && o.faction == e.faction && o.games() > 0 && o.elo > e.elo)
-                    .count() as u32
-                    + 1;
-                standing(place, e)
-            })
+            .map(|e| standing(self.place(e, Some(&e.faction)), e))
             .collect();
         mine.sort_by(|a, b| b.elo.total_cmp(&a.elo));
         mine
@@ -774,6 +804,16 @@ impl MatchHistory {
     }
 }
 
+/// The order of a board: the higher Elo, then more wins, then the name. The army decides between
+/// two rows of one player, so that no two rows share a place.
+fn board_order(a: &LadderEntry, b: &LadderEntry) -> Ordering {
+    b.elo
+        .total_cmp(&a.elo)
+        .then(b.wins.cmp(&a.wins))
+        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        .then_with(|| a.faction.cmp(&b.faction))
+}
+
 fn standing(position: u32, e: &LadderEntry) -> LadderStanding {
     LadderStanding {
         position,
@@ -852,6 +892,49 @@ mod tests {
         assert_eq!(ladder.leaderboard(TeamSize::OneVOne, Some("german"), 10).len(), 1);
         // Standings are places on the player's own army board (Bo is the only Wehrmacht row).
         assert_eq!(ladder.standings_of("bo")[0].position, 1);
+    }
+
+    #[test]
+    fn a_position_is_one_place_for_one_row_on_every_board() {
+        let mut ladder = LadderStore::in_memory();
+        let mut add = |name: &str, faction: &str, mode, elo, wins| {
+            let key = LadderKey::new(name, faction, mode);
+            ladder.entries.insert(key.file_key(), LadderEntry { wins, ..LadderEntry::fresh(&key, elo) });
+        };
+        // Equal Elo: more wins, then the name.
+        add("Cid", "soviet", TeamSize::OneVOne, 1200.0, 3);
+        add("bo", "soviet", TeamSize::OneVOne, 1200.0, 3);
+        add("Ann", "soviet", TeamSize::OneVOne, 1200.0, 9);
+        add("Ann", "german", TeamSize::OneVOne, 1300.0, 1);
+        add("Dee", "german", TeamSize::OneVOne, 1400.0, 1);
+        add("Eve", "soviet", TeamSize::OneVOne, 1900.0, 0);
+        add("Cid", "okw", TeamSize::TwoVTwo, 800.0, 1);
+        let places = |rows: Vec<LadderStanding>| rows.into_iter().map(|r| (r.position, r.name)).collect::<Vec<_>>();
+        let named = |rows: &[(u32, &str)]| rows.iter().map(|(at, name)| (*at, name.to_string())).collect::<Vec<_>>();
+        let soviet = ladder.leaderboard(TeamSize::OneVOne, Some("soviet"), 10);
+        for row in &soviet {
+            let alone = ladder.standings_of(&row.name).into_iter().find(|r| (r.mode, &r.faction) == (row.mode, &row.faction));
+            assert_eq!(alone.as_ref(), Some(row), "a lookup and the board agree");
+            assert_eq!(ladder.position(&LadderKey::new(&row.name, "soviet", row.mode)), Some(row.position));
+        }
+        assert_eq!(places(soviet), named(&[(1, "Ann"), (2, "bo"), (3, "Cid")]), "nobody shares a place");
+        let all = ladder.leaderboard(TeamSize::OneVOne, None, 10);
+        assert_eq!(places(all), named(&[(1, "Dee"), (2, "Ann"), (3, "Ann"), (4, "bo"), (5, "Cid")]));
+        assert_eq!(ladder.position(&LadderKey::new("Eve", "soviet", TeamSize::OneVOne)), None, "no game yet");
+
+        // Ann leads the Soviets, and is second on the Wehrmacht's board with more Elo.
+        let best = ladder.best_standing("ann").unwrap();
+        assert_eq!((best.position, best.faction.as_str()), (1, "soviet"));
+        assert_eq!(ladder.best_standing("Eve"), None);
+        let card = |name, faction| ladder.player_card(name, TeamSize::OneVOne, faction, None);
+        assert_eq!((card("Ann", None).position, card("Ann", Some("okw")).position), (Some(2), None));
+        assert_eq!((card("Cid", Some("soviet")).position, card("Cid", None).position), (Some(3), Some(5)));
+        let cid = card("Cid", None);
+        assert_eq!((cid.best_position, cid.best_position_mode.as_str(), cid.rank), (Some(1), "2v2", 8));
+        assert_eq!((card("Eve", None).position, card("Eve", None).best_position), (None, None));
+        assert_eq!(position_label(1), "#1");
+        let old: PlayerCard = serde_json::from_str(r#"{"name":"Ann","rank":8}"#).unwrap();
+        assert_eq!((old.position, old.best_position), (None, None));
     }
 
     #[test]

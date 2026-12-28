@@ -1,5 +1,6 @@
 //! Milestone 29: regressions for the simulation faults the five-army soak harness
 //! (`poz2 soak-test`) caught. Each test names the soak finding it pins down.
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 use crate::movement::travel_progress::{guard_travel_progress, GuardAction};
 
@@ -341,7 +342,7 @@ fn engineers_stop_beside_a_site_whose_work_spot_is_blocked() {
         .map(|k| {
             let a = k as f32 / 64.0 * std::f32::consts::TAU;
             let mut r = 0.0f32;
-            while shape.rim_distance(-60.0 + a.sin() * r, 10.0 + a.cos() * r) < 0.01 && r < 30.0 {
+            while shape.rim_distance(-60.0 + a.psin() * r, 10.0 + a.pcos() * r) < 0.01 && r < 30.0 {
                 r += 0.25;
             }
             r

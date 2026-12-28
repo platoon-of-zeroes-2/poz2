@@ -9,6 +9,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use crate::{*, SimWorld, SquadId};
 
 /// `fighting_position_mp` `hold_ext/num_squad_slots`.
@@ -198,7 +199,7 @@ impl SimWorld {
         }
         self.m42.fighting_positions.remove(&did);
         if let Some(sq) = self.squads.get_mut(&squad_id) {
-            let (sx, sz) = (sq.facing_yaw.sin(), sq.facing_yaw.cos());
+            let (sx, sz) = (sq.facing_yaw.psin(), sq.facing_yaw.pcos());
             let (x, z) = (sq.x - sx * LEAVE_POSITION_STEP_M, sq.z - sz * LEAVE_POSITION_STEP_M);
             sq.order = crate::OrderKind::None;
             sq.waypoints = vec![(x, z)];

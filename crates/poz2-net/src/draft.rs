@@ -26,9 +26,10 @@ pub const DEFAULT_DRAFT_ELO: f64 = 1000.0;
 pub const BALANCE_TOLERANCE: f64 = 100.0;
 
 /// Team size of a ranked-rotation lobby.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize)]
 pub enum TeamSize {
     /// Milestone 78: the 1v1 automatch queue (ranked rotation drafts start at 2v2).
+    #[default]
     OneVOne,
     TwoVTwo,
     ThreeVThree,

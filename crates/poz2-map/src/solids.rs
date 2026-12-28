@@ -41,6 +41,7 @@
 //! row against the installed game. Regenerate the rows with
 //! `M64C_SOLID_TABLE=1 poz2 ranked-map-audit`.
 
+use crate::portable_math::PortableMath;
 use crate::{CrushTier, PlacedEntity};
 
 /// One retail solid prop.
@@ -104,7 +105,7 @@ impl SolidFootprint {
         let (a, c) = self.local(wx, wz);
         (a.abs() - self.half_len)
             .max(0.0)
-            .hypot((c.abs() - self.half_depth).max(0.0))
+            .phypot((c.abs() - self.half_depth).max(0.0))
     }
 }
 
@@ -118,7 +119,7 @@ impl RetailSolidProp {
     pub fn footprint(&self, ent: &PlacedEntity) -> SolidFootprint {
         let flat = |v: [f32; 3]| (v[0], v[2]);
         let unit = |(x, z): (f32, f32)| {
-            let n = x.hypot(z);
+            let n = x.phypot(z);
             (n > 0.01).then(|| (x / n, z / n))
         };
         let (bx, bz) = (flat(ent.basis_x), flat(ent.basis_z));

@@ -1,4 +1,5 @@
 //! Milestone 84 gates (BUG-472 to BUG-478).
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 
 fn steps(w: &mut SimWorld, n: usize) {
@@ -296,7 +297,7 @@ fn live_bug473_no_soldier_inside_a_map_wreck_on_all_44_maps() {
             else {
                 continue;
             };
-            let (s, c) = p.yaw.sin_cos();
+            let (s, c) = p.yaw.psin_cos();
             for (ax, az) in [(c, -s), (s, c), (-c, s), (-s, -c)] {
                 let r = p.half_width + 0.8;
                 let (gx, gz) = (p.x + ax * r, p.z + az * r);
@@ -554,7 +555,7 @@ fn bug477_moving_carrier_holds_fire_on_a_target_abeam() {
     for _ in 0..(6 * SIM_TICK_HZ) {
         w.step();
         let sq = &w.squads[&uc];
-        let to = (w.squads[&gren].x - sq.x).atan2(w.squads[&gren].z - sq.z);
+        let to = (w.squads[&gren].x - sq.x).patan2(w.squads[&gren].z - sq.z);
         if w.last_shots.iter().any(|s| s.team == 0) {
             let off = wrap_angle(to - sq.facing_yaw).abs().to_degrees();
             assert!(off <= 20.5, "fired {off:.1}° off the nose on the move");

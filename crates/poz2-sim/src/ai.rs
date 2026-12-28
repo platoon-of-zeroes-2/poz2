@@ -1,3 +1,4 @@
+use poz2_map::portable_math::PortableMath;
 use std::path::{Path, PathBuf};
 
 use poz2_map::CoverGrid;
@@ -464,8 +465,8 @@ impl TacticalAiController {
                 if r < 1.0 {
                     continue;
                 }
-                let x = cx + ang.cos() * r;
-                let z = cz + ang.sin() * r;
+                let x = cx + ang.pcos() * r;
+                let z = cz + ang.psin() * r;
                 consider(x, z, cell_at(x, z));
             }
         }
@@ -487,7 +488,7 @@ impl TacticalAiController {
             .filter(|o| !o.destructible && o.half_len >= 1.5)
             .filter_map(|o| {
                 let (dx, dz) = (o.x - enemy.0, o.z - enemy.1);
-                let d = dx.hypot(dz);
+                let d = dx.phypot(dz);
                 if d < 1.0 {
                     return None;
                 }
@@ -1150,6 +1151,7 @@ impl PlayerController for TacticalAiController {
         });
         self.m86.nets_off(obs, &mut cmds);
         self.keep_out_of_overwatch(obs, &mut cmds);
+        self.m85.guns_finish_turning(obs, &mut cmds);
         self.m85.note(obs, &cmds);
         cmds
     }
@@ -1608,7 +1610,7 @@ impl TacticalAiController {
                 squad_id: sq.id,
                 x,
                 z,
-                facing: Some((enemy.x - x).atan2(enemy.z - z)),
+                facing: Some((enemy.x - x).patan2(enemy.z - z)),
             });
         }
         if let Some(pt) = best_point(
@@ -1687,7 +1689,7 @@ impl TacticalAiController {
             (x, z)
         };
         taken.push((x, z));
-        let face = ax.atan2(az);
+        let face = ax.patan2(az);
         Some(move_facing(sq, x, z, face))
     }
 
@@ -1791,7 +1793,7 @@ impl TacticalAiController {
             if self.skill.seeks_cover
                 && let Some((cx, cz, _)) = self.best_cover(pt.x, pt.z, 8.5, None, None, taken)
             {
-                let face = (pt.x - cx).atan2(pt.z - cz);
+                let face = (pt.x - cx).patan2(pt.z - cz);
                 taken.push((cx, cz));
                 // Milestone 57 (BUG-133): level 15+ attack-moves to cover by a contested
                 // flag, so it stops and fights what it meets on the way.
@@ -1891,7 +1893,7 @@ impl TacticalAiController {
         let picked = self
             .best_cover(ox, oz, 14.0, Some((ex, ez)), sweet, taken)
             .or_else(|| self.best_cover(sq.x, sq.z, 14.0, Some((ex, ez)), None, taken));
-        let face = (ex - sq.x).atan2(ez - sq.z);
+        let face = (ex - sq.x).patan2(ez - sq.z);
         if let Some((x, z, level)) = picked {
             let better = match sq.cover {
                 CoverLevel::Heavy => dist < 12.0 || dist > 35.0,
@@ -1904,7 +1906,7 @@ impl TacticalAiController {
                     squad_id: sq.id,
                     x,
                     z,
-                    facing: Some((ex - x).atan2(ez - z)),
+                    facing: Some((ex - x).patan2(ez - z)),
                 });
             }
         } else if sq.cover == CoverLevel::Open && (dist < 16.0 || dist > 34.0) {
@@ -2704,7 +2706,11 @@ impl TacticalAiController {
 
         if self.skill.salvages && tick.saturating_sub(self.last_salvage_try) >= sec * 30 {
             // Recrew an unguarded abandoned gun, else salvage an unguarded wreck.
+            // Not before a player could have seen it fall.
             let recrew = obs.abandoned_weapons.iter().find_map(|w| {
+                if w.age_ticks < crate::combat::weapon_pickups::PICKUP_REACTION_TICKS {
+                    return None;
+                }
                 if enemy_is(obs, w.x, w.z, 28.0, 24, |_| true) {
                     return None;
                 }
@@ -2861,7 +2867,7 @@ impl TacticalAiController {
                         squad_id: s.id,
                         x,
                         z,
-                        facing: Some((tx - x).atan2(tz - z)),
+                        facing: Some((tx - x).patan2(tz - z)),
                     });
                 }
             }
@@ -2995,7 +3001,7 @@ impl TacticalAiController {
             (0..12)
                 .map(|k| {
                     let a = k as f32 * std::f32::consts::TAU / 12.0;
-                    (sx + a.sin() * 14.0, sz + a.cos() * 14.0)
+                    (sx + a.psin() * 14.0, sz + a.pcos() * 14.0)
                 })
                 .min_by(|a, b| {
                     self.influence
@@ -3831,14 +3837,14 @@ pub(crate) fn position_at_gun(
                 hz = bz;
             }
         }
-        let face = (enemy.x - hx).atan2(enemy.z - hz);
+        let face = (enemy.x - hx).patan2(enemy.z - hz);
         (hx, hz, face)
     } else if let Some(pt) = best_point(obs, sq.x, sq.z, 0.6, None, &[], lanes, true) {
         let (x, z) = fallback_toward_hq(pt.x, pt.z, obs.hq.0, obs.hq.1, 18.0);
-        let face = (pt.x - x).atan2(pt.z - z);
+        let face = (pt.x - x).patan2(pt.z - z);
         (x, z, face)
     } else {
-        let face = (obs.hq.0 - sq.x).atan2(obs.hq.1 - sq.z);
+        let face = (obs.hq.0 - sq.x).patan2(obs.hq.1 - sq.z);
         (sq.x, sq.z, face)
     };
     move_facing(sq, x, z, face)
@@ -3925,7 +3931,7 @@ pub(crate) fn hmg_setup_on_contact(
         squad_id: sq.id,
         x: sq.x,
         z: sq.z,
-        facing: Some((enemy.x - sq.x).atan2(enemy.z - sq.z)),
+        facing: Some((enemy.x - sq.x).patan2(enemy.z - sq.z)),
     })
 }
 
@@ -5034,7 +5040,7 @@ fn spiral_structure_sites(
 ) -> Vec<(f32, f32)> {
     let lateral = (player_id as f32 - team as f32) * 8.0;
     let (fx, fz) = base_front(hq);
-    let front = fz.atan2(fx);
+    let front = fz.patan2(fx);
     let mut out = Vec::new();
     for ring in 1..=6 {
         let radius = 14.0 * ring as f32;
@@ -5045,8 +5051,8 @@ fn spiral_structure_sites(
             let ang = front + step * std::f32::consts::TAU / spots as f32;
             let side = lateral * 0.5;
             out.push((
-                hq.0 + ang.cos() * radius + fz.abs() * side,
-                hq.1 + ang.sin() * radius + fx.abs() * side,
+                hq.0 + ang.pcos() * radius + fz.abs() * side,
+                hq.1 + ang.psin() * radius + fx.abs() * side,
             ));
         }
     }

@@ -2,6 +2,7 @@
 //! the stuck-retreat cancel, the garrison exit ring, off-map entry points on open ground,
 //! the impassable capture-point flag, and the off-map strike and drop target rules.
 
+use poz2_map::portable_math::PortableMath;
 use crate::protocol::AbilityResolution;
 use crate::*;
 
@@ -47,7 +48,7 @@ pub fn fan_out_slot(cx: f32, cz: f32, squad_id: SquadId, ring_m: f32) -> (f32, f
     } else {
         ring_m * 0.6
     };
-    (cx + angle.sin() * r, cz + angle.cos() * r)
+    (cx + angle.psin() * r, cz + angle.pcos() * r)
 }
 
 /// Why a targeted off-map ability refuses the clicked point.
@@ -123,8 +124,8 @@ impl SimWorld {
                     s.can_crush_infantry(),
                     s.x,
                     s.z,
-                    yaw.sin(),
-                    yaw.cos(),
+                    yaw.psin(),
+                    yaw.pcos(),
                     s.cur_speed,
                 )
             })
@@ -267,7 +268,7 @@ impl SimWorld {
             let r = b.radius + WORLD_BUILDING_EXIT_PAD + ring as f32 * GARRISON_EXIT_RING_STEP_M;
             for k in 0..GARRISON_EXIT_DIRECTIONS {
                 let a = k as f32 * std::f32::consts::TAU / GARRISON_EXIT_DIRECTIONS as f32;
-                let (x, z) = (b.x + a.sin() * r, b.z + a.cos() * r);
+                let (x, z) = (b.x + a.psin() * r, b.z + a.pcos() * r);
                 if open(x, z) {
                     return Some((x, z));
                 }
@@ -327,8 +328,8 @@ impl SimWorld {
             let ring_blocked = (0..8).any(|k| {
                 let a = k as f32 * std::f32::consts::FRAC_PI_4;
                 let (px, pz) = (
-                    x + a.sin() * OFFMAP_ENTRY_CLEARANCE_M,
-                    z + a.cos() * OFFMAP_ENTRY_CLEARANCE_M,
+                    x + a.psin() * OFFMAP_ENTRY_CLEARANCE_M,
+                    z + a.pcos() * OFFMAP_ENTRY_CLEARANCE_M,
                 );
                 px.abs() <= half_w && pz.abs() <= half_h && self.nav.is_blocked_world(px, pz)
             });

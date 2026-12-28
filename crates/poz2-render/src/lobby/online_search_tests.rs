@@ -1,0 +1,349 @@
+//! Searches in several queues for either side, what goes over the wire for them, and the War
+//! Room they are set up in.
+
+use std::sync::Arc;
+
+use poz2_net::{ModeQueueCount, SessionConfig};
+
+use super::*;
+use crate::lobby::friends_ui::tests::{stage_friends, stage_party};
+use crate::party_and_ladder::tests::{SIZES, check_layout, settle};
+use crate::ui_chrome::Plate;
+use crate::ui_chrome_tests::{overlap, plate_of, rect_of, ui_app, with};
+
+fn matchmaker() -> MatchmakerServer {
+    let cfg = MatchmakerConfig {
+        session_host: "127.0.0.1".into(),
+        session_template: SessionConfig { tick_hz: 0, ..SessionConfig::default() },
+        ..MatchmakerConfig::default()
+    };
+    MatchmakerServer::bind("127.0.0.1:0", cfg).unwrap()
+}
+
+/// A player without a key at a real matchmaker.
+fn lobby(mm: &MatchmakerServer) -> LobbyState {
+    let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
+    state.player_name = "Anna".into();
+    state.ranked.server_addr = format!("127.0.0.1:{}", mm.local_addr().port() - 1);
+    state
+}
+
+fn army(code: &str) -> u8 {
+    LADDER_FACTIONS.iter().position(|f| *f == code).unwrap() as u8
+}
+
+#[test]
+fn sizes_sides_and_opponents_each_keep_at_least_one() {
+    let mm = matchmaker();
+    let (mut online, mut state) = (OnlineState::default(), lobby(&mm));
+    let mut press = |online: &mut OnlineState, b| apply_online_button(online, &mut state, b);
+    assert_eq!(online.modes(), [TeamSize::OneVOne]);
+    press(&mut online, M78Button::AmMode(0));
+    assert_eq!(online.modes(), [TeamSize::OneVOne], "the last size stays");
+    press(&mut online, M78Button::AmMode(2));
+    press(&mut online, M78Button::AmMode(1));
+    assert_eq!(online.modes(), [TeamSize::OneVOne, TeamSize::TwoVTwo, TeamSize::ThreeVThree]);
+    press(&mut online, M78Button::AmMode(0));
+    assert_eq!(online.modes(), [TeamSize::TwoVTwo, TeamSize::ThreeVThree]);
+
+    assert_eq!(online.armies(), ["soviet"]);
+    press(&mut online, M78Button::AmSide(Side::Allies));
+    assert_eq!(online.armies(), ["soviet"], "the last side stays");
+    press(&mut online, M78Button::AmSide(Side::Axis));
+    assert!(online.side_on(Side::Allies) && online.side_on(Side::Axis));
+    // A card picks the army of its side, and leaves the other side's alone.
+    press(&mut online, M78Button::AmFaction(army("west_german")));
+    press(&mut online, M78Button::AmFaction(army("british")));
+    let mut armies = online.armies();
+    armies.sort_unstable();
+    assert_eq!(armies, ["british", "west_german"]);
+    press(&mut online, M78Button::AmSide(Side::Allies));
+    assert_eq!(online.armies(), ["west_german"]);
+
+    press(&mut online, M78Button::AmOpponents(false));
+    assert!(online.wants_players(), "somebody to play against stays");
+    press(&mut online, M78Button::AmOpponents(true));
+    assert!(online.wants_players() && online.wants_ai());
+    press(&mut online, M78Button::AmOpponents(false));
+    assert!(!online.wants_players() && online.am_vs_ai);
+}
+
+/// A search of one kind goes out in the words every server knows, a wider one in the new ones.
+#[test]
+fn a_wide_search_says_everything_and_a_plain_one_stays_plain() {
+    let mm = matchmaker();
+    let (mut online, mut state) = (OnlineState::default(), lobby(&mm));
+    let DirectoryMsg::QueueAutomatch(plain) = DirectoryMsg::search(wanted_search(&online, &state)) else {
+        panic!("one size and one side are an old search")
+    };
+    assert_eq!((plain.mode, plain.faction.as_str()), (TeamSize::OneVOne, "soviet"));
+
+    for b in [M78Button::AmMode(1), M78Button::AmSide(Side::Axis), M78Button::AmFaction(army("west_german")), M78Button::AmOpponents(true)] {
+        apply_online_button(&mut online, &mut state, b);
+    }
+    let DirectoryMsg::SearchAutomatch(wide) = DirectoryMsg::search(wanted_search(&online, &state)) else {
+        panic!("a wide search")
+    };
+    assert_eq!((wide.request.mode, wide.extra_modes.as_slice()), (TeamSize::OneVOne, &[TeamSize::TwoVTwo][..]));
+    let mut sides = wide.side_factions.clone();
+    sides.sort_unstable();
+    assert_eq!(sides, ["soviet", "west_german"]);
+    assert!(wide.side_factions.contains(&wide.request.faction));
+    assert_eq!((wide.request.vs_ai, wide.also_vs_ai), (false, Some(online.am_ai_level)));
+
+    // The server puts the player in all of those queues, and tells who waits in each.
+    apply_online_button(&mut online, &mut state, M78Button::AmFind);
+    let start = Instant::now();
+    let counted = |online: &OnlineState| online.queue_pulse.iter().filter(|c| c.flex == 1).count();
+    while online.queue.is_none() || online.searching_for.active_factions.len() < 2 || counted(&online) != 2 {
+        assert!(start.elapsed() < Duration::from_secs(20), "{} {:?}", online.am_status, online.queue_pulse);
+        poll_automatch(&mut online, &mut state);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(online.searching_for.active_modes, [TeamSize::OneVOne, TeamSize::TwoVTwo]);
+    let line = online.search_line().unwrap();
+    assert!(line.contains("1v1, 2v2") && line.contains("Soviet") && line.contains("OKW"), "{line}");
+    // Nothing about it changes while it runs, and looking at the other army is no change.
+    for b in [M78Button::AmMode(3), M78Button::AmSide(Side::Allies), M78Button::AmFaction(army("aef")), M78Button::AmTab(Side::Axis)] {
+        apply_online_button(&mut online, &mut state, b);
+    }
+    assert_eq!((online.modes().len(), online.armies().len(), online.faction()), (2, 2, "west_german"));
+    assert!(online.searching());
+}
+
+/// The War Room as the game runs it, with the wordiest maps of all four queues.
+fn war_room(w: f32, h: f32, online: OnlineState) -> App {
+    let mm = matchmaker();
+    let mut app = ui_app(w, h);
+    let mut state = lobby(&mm);
+    state.player_name = "Oberstleutnant Wolfgang Longname".into();
+    state.identity = Some(Arc::new(poz2_net::PlayerIdentity::generate().unwrap()));
+    app.insert_resource(state).insert_resource(online);
+    app.add_systems(Startup, |mut commands: Commands| {
+        let node = Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
+        commands.spawn(node).with_children(spawn_online_modals);
+    });
+    app.add_systems(
+        Update,
+        (
+            sync_online_ui,
+            crate::lobby::war_room::dress_war_room,
+            crate::party_and_ladder::sync_sheets,
+            crate::lobby::friends_ui::sync_friends,
+            crate::lobby::fit_lobby_button_labels,
+        )
+            .chain(),
+    );
+    settle(&mut app);
+    app
+}
+
+/// Four sizes, both sides, and every queue counted.
+fn full_search() -> OnlineState {
+    let mut online = OnlineState::default();
+    stage_automatch_demo(&mut online);
+    online.queue = None;
+    online.am_status = "Pick your sizes and armies, then find a match.".into();
+    online.am_extra_modes = TeamSize::AUTOMATCH[1..].to_vec();
+    online.am_both_sides = true;
+    online.am_other_faction = usize::from(army("west_german"));
+    online.veto_tab = TeamSize::FourVFour;
+    online.am_vetoes = [(TeamSize::FourVFour, online.veto_pool().into_iter().take(3).collect())].into();
+    online.queue_pulse = TeamSize::AUTOMATCH
+        .into_iter()
+        .zip(1..)
+        .map(|(mode, n)| ModeQueueCount { mode, allied: 10 * n, axis: 10 * n + 1, flex: 10 * n + 2 })
+        .collect();
+    online
+}
+
+fn link(online: &mut OnlineState) {
+    online.auth.finished(AuthState::Verified { steam_linked: true, global_elo: 1642.0 });
+    online.my_card = Some(PlayerCard { verified: true, steam_linked: true, global_elo: 1642.0, ..PlayerCard::default() });
+}
+
+fn button_of(app: &mut App, kind: M78Button) -> Entity {
+    let all = with::<M78Button>(app);
+    let here = |e: &Entity| app.world().get::<M78Button>(*e) == Some(&kind) && rect_of(app.world(), *e).is_some();
+    all.into_iter().find(here).unwrap_or_else(|| panic!("{kind:?} is not on screen"))
+}
+
+fn line_of(app: &mut App, role: M78Text) -> String {
+    let e = with::<M78Text>(app).into_iter().find(|e| app.world().get::<M78Text>(*e) == Some(&role)).expect("the line");
+    app.world().get::<Text>(e).unwrap().0.clone()
+}
+
+/// Three columns beside each other, everything inside the window and nothing over anything,
+/// before, during and after a search, linked or not.
+#[test]
+fn the_war_room_fits_every_window() {
+    for (w, h) in SIZES {
+        for (linked, friends, party) in [(false, 0, 0), (true, 30, 0), (true, 30, 4)] {
+            let mut online = full_search();
+            if linked {
+                link(&mut online);
+            }
+            stage_friends(&mut online, friends);
+            if party > 0 {
+                stage_party(&mut online, party);
+            }
+            let mut app = war_room(w, h, online);
+            let what = format!("{w}x{h}, linked {linked}, {friends} friends, party of {party}");
+            check_layout(&mut app, &what);
+            let columns = [M78Button::AmMode(0), M78Button::AmVeto(0), M78Button::AmFind].map(|b| {
+                let e = button_of(&mut app, b);
+                rect_of(app.world(), e).unwrap()
+            });
+            assert!(columns[0].max.x < columns[1].min.x && columns[1].max.x < columns[2].min.x, "{what}: {columns:?}");
+            for i in 0..3 {
+                for role in [M78Text::AmCommander(i), M78Text::AmBulletin(i)] {
+                    let line = line_of(&mut app, role);
+                    assert!(!line.is_empty() && !line.contains('\u{2026}') && !line.ends_with("..."), "{what}: {line:?}");
+                }
+            }
+            {
+                let mut online = app.world_mut().resource_mut::<OnlineState>();
+                online.am_since = Some(Instant::now());
+                search_begins(&mut online);
+                online.am_notice = Some(("Match aborted (Boris left) \u{2014} returned to priority queue, 0 Elo lost".into(), true));
+            }
+            check_layout(&mut app, &format!("{what}, searching"));
+        }
+    }
+}
+
+/// What is chosen cannot be mistaken: a gold card with a tick, named beside the side's box.
+#[test]
+fn the_chosen_armies_are_marked_and_named() {
+    let mut app = war_room(1920.0, 1080.0, full_search());
+    assert_eq!(line_of(&mut app, M78Text::AmSelected(Side::Allies)), "Selected: USF");
+    assert_eq!(line_of(&mut app, M78Text::AmSelected(Side::Axis)), "Selected: OKW");
+    for (i, code) in LADDER_FACTIONS.into_iter().enumerate() {
+        let kind = M78Button::AmFaction(i as u8);
+        let on = ["aef", "west_german"].contains(&code);
+        let card = button_of(&mut app, kind);
+        let want = match (Side::of(code), on) {
+            (Side::Allies, true) => Plate::DossierAlliesOn,
+            (Side::Allies, false) => Plate::DossierAllies,
+            (_, true) => Plate::DossierAxisOn,
+            (_, false) => Plate::DossierAxis,
+        };
+        assert_eq!(plate_of(&app, card), Some(want), "{code}");
+        let tick = with::<CheckBox>(&mut app).into_iter().find(|e| app.world().get::<CheckBox>(*e).unwrap().0 == kind).unwrap();
+        assert_eq!(app.world().get::<Visibility>(tick) != Some(&Visibility::Hidden), on, "{code}");
+    }
+    // One side off: its label says so, and the loadout needs no tabs.
+    let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
+    let mut online = app.world_mut().resource_mut::<OnlineState>();
+    apply_online_button(&mut online, &mut state, M78Button::AmSide(Side::Axis));
+    settle(&mut app);
+    assert_eq!(line_of(&mut app, M78Text::AmSelected(Side::Axis)), "Not searching");
+    for e in with::<M78Button>(&mut app) {
+        if matches!(app.world().get(e), Some(M78Button::AmTab(_))) {
+            assert_eq!(rect_of(app.world(), e), None);
+        }
+    }
+}
+
+/// Each size has its own ranked maps and its own three vetoes, one tab beside the other.
+#[test]
+fn every_size_has_a_tab_with_its_own_maps() {
+    let mut app = war_room(1920.0, 1080.0, OnlineState { automatch_open: true, ..OnlineState::default() });
+    let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
+    for (i, mode) in TeamSize::AUTOMATCH.into_iter().enumerate() {
+        let mut press = |app: &mut App, b| {
+            apply_online_button(&mut app.world_mut().resource_mut::<OnlineState>(), &mut state, b);
+            settle(app);
+        };
+        press(&mut app, M78Button::AmVetoTab(i as u8));
+        let maps = with::<M78Button>(&mut app)
+            .into_iter()
+            .filter(|e| matches!(app.world().get(*e), Some(M78Button::AmVeto(_))) && rect_of(app.world(), *e).is_some())
+            .count();
+        assert_eq!(maps, poz2_net::ranked_map_pool(mode).len(), "{mode:?}: exactly its pool");
+        for map in 0..=i as u8 {
+            press(&mut app, M78Button::AmVeto(map));
+        }
+        let title = line_of(&mut app, M78Text::AmVetoTitle);
+        assert_eq!(title, format!("{} MAP VETOES  {}/3", mode.label(), (i + 1).min(3)));
+    }
+    let online = app.world().resource::<OnlineState>();
+    assert_eq!(TeamSize::AUTOMATCH.map(|mode| online.vetoes_of(mode).len()), [1, 2, 3, 3], "each size keeps its own");
+}
+
+/// A card of the loadout says everything about what is on it while the pointer rests there.
+#[test]
+fn a_bulletin_explains_itself_under_the_pointer() {
+    use crate::lobby::hints::{Hint, HintSheet, show_hints};
+    use crate::lobby::war_room::{BOOK_HINT, WarCard};
+    for (w, h) in SIZES {
+        let mut app = war_room(w, h, full_search());
+        app.add_systems(PostUpdate, show_hints.after(bevy::ui::UiSystem::Stack));
+        settle(&mut app);
+        assert!(with::<HintSheet>(&mut app).is_empty());
+        let card = |app: &mut App, which| {
+            with::<WarCard>(app).into_iter().find(|e| app.world().get(*e) == Some(&WarCard(which))).unwrap()
+        };
+        let commander = card(&mut app, 0);
+        assert_eq!(app.world().get::<Hint>(commander), Some(&Hint::default()), "a commander has a card of their own");
+        let book = with::<Hint>(&mut app).into_iter().find(|e| app.world().get::<Hint>(*e).unwrap().body == BOOK_HINT);
+        for e in [card(&mut app, 3), card(&mut app, 5), book.expect("the Encyclopedia's button")] {
+            let said = app.world().get::<Hint>(e).unwrap().clone();
+            // Not whole frames: without a cursor there, Bevy's focus pass takes the hover away.
+            app.world_mut().entity_mut(e).insert(Interaction::Hovered);
+            (0..4).for_each(|_| app.world_mut().run_schedule(PostUpdate));
+            let sheet = with::<HintSheet>(&mut app)[0];
+            let texts = app.world().get::<Children>(sheet).unwrap().iter();
+            let lines: Vec<String> = texts.map(|t| app.world().get::<Text>(*t).unwrap().0.clone()).collect();
+            assert!(lines.contains(&said.body), "{lines:?}");
+            let (rect, control) = (rect_of(app.world(), sheet).unwrap(), rect_of(app.world(), e).unwrap());
+            let screen = Rect::from_corners(Vec2::ZERO, Vec2::new(w, h) / app.world().resource::<UiScale>().0);
+            assert!(screen.contains(rect.min) && screen.contains(rect.max), "{w}x{h}: {rect:?}");
+            assert!(!overlap(rect, control), "{w}x{h}: {rect:?} over {control:?}");
+            app.world_mut().entity_mut(e).insert(Interaction::None);
+            settle(&mut app);
+        }
+        assert!(with::<HintSheet>(&mut app).is_empty());
+    }
+}
+
+/// Who has linked Steam is shown a badge; the button is for everybody else.
+#[test]
+fn a_linked_player_sees_a_badge_and_no_link_button() {
+    let there = |app: &mut App, kind: M78Button| {
+        with::<M78Button>(app).into_iter().any(|e| app.world().get(e) == Some(&kind) && rect_of(app.world(), e).is_some())
+    };
+    let mut app = war_room(1920.0, 1080.0, full_search());
+    assert!(there(&mut app, M78Button::LinkSteam));
+    let mut online = full_search();
+    link(&mut online);
+    online.my_card.as_mut().unwrap().best_position = Some(1);
+    let mut app = war_room(1920.0, 1080.0, online);
+    assert!(!there(&mut app, M78Button::LinkSteam) && !there(&mut app, M78Button::AmRefresh));
+    let badge = line_of(&mut app, M78Text::AmBadge);
+    assert!(badge.starts_with("\u{2605} Oberstleutnant Wolfgang Longname \u{b7} Verified"), "{badge}");
+    assert!(badge.contains(" \u{b7} #") && badge.ends_with(" ELO"), "{badge}");
+}
+
+#[test]
+fn the_pulse_shows_every_queue_as_the_server_counts_it() {
+    let mut app = war_room(1920.0, 1080.0, full_search());
+    for (row, tens) in (0..4u8).zip([10, 20, 30, 40]) {
+        for col in 0..3u8 {
+            assert_eq!(line_of(&mut app, M78Text::AmPulse { row, col }), (tens + u32::from(col)).to_string());
+        }
+    }
+    let pulses: Vec<Rect> = with::<M78Text>(&mut app)
+        .into_iter()
+        .filter(|e| matches!(app.world().get(*e), Some(M78Text::AmPulse { .. })))
+        .filter_map(|e| rect_of(app.world(), e))
+        .collect();
+    assert_eq!(pulses.len(), 12);
+    for (i, a) in pulses.iter().enumerate() {
+        assert!(pulses[i + 1..].iter().all(|b| !overlap(*a, *b)));
+    }
+    // A server of before the count: nothing is made up.
+    app.world_mut().resource_mut::<OnlineState>().queue_pulse.clear();
+    settle(&mut app);
+    assert_eq!(line_of(&mut app, M78Text::AmPulse { row: 0, col: 0 }), "-");
+}

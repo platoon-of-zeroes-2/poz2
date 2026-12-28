@@ -15,6 +15,7 @@
 //! all of them vanish with their building. Retail soldier figures (`german_medic_mp`,
 //! `usf_medic_mp`, `brit_medic_mp`): 80 hit points, 3.0 m/s.
 
+use poz2_map::portable_math::PortableMath;
 use serde::{Deserialize, Serialize};
 
 use crate::protocol::{BuildingKind, BuildingTech, BunkerUpgrade, Faction, FieldDefenseKind};
@@ -130,15 +131,15 @@ impl BuildingAttendant {
 fn idle_post(home_x: f32, home_z: f32, slot: u8) -> (f32, f32) {
     let len = (home_x * home_x + home_z * home_z).sqrt();
     let base = if len > 0.5 {
-        (-home_x).atan2(-home_z)
+        (-home_x).patan2(-home_z)
     } else {
         std::f32::consts::FRAC_PI_2
     };
     let spread = 0.7 * (f32::from(slot) - (ATTENDANTS_PER_SOURCE as f32 - 1.0) * 0.5) * 2.0;
     let a = base + spread;
     (
-        home_x + a.sin() * ATTENDANT_IDLE_OFFSET_M,
-        home_z + a.cos() * ATTENDANT_IDLE_OFFSET_M,
+        home_x + a.psin() * ATTENDANT_IDLE_OFFSET_M,
+        home_z + a.pcos() * ATTENDANT_IDLE_OFFSET_M,
     )
 }
 
@@ -278,7 +279,7 @@ impl SimWorld {
                     home_z: w.z,
                     x,
                     z,
-                    facing_yaw: (x - w.x).atan2(z - w.z),
+                    facing_yaw: (x - w.x).patan2(z - w.z),
                     hp: ATTENDANT_MAX_HP,
                     max_hp: ATTENDANT_MAX_HP,
                     speed: ATTENDANT_SPEED * speed_mult,
@@ -353,7 +354,7 @@ impl SimWorld {
                     let (x, z) = idle_post(a.home_x, a.home_z, a.slot);
                     a.x = x;
                     a.z = z;
-                    a.facing_yaw = (x - a.home_x).atan2(z - a.home_z);
+                    a.facing_yaw = (x - a.home_x).patan2(z - a.home_z);
                     a.hp = a.max_hp;
                     a.alive = true;
                     a.respawn_secs = 0.0;
@@ -396,7 +397,7 @@ impl SimWorld {
                 a.z = nz;
                 a.cur_speed = speed;
                 if d > 0.05 && (speed > 0.0 || goal.is_some()) {
-                    a.facing_yaw = (gx - ax).atan2(gz - az);
+                    a.facing_yaw = (gx - ax).patan2(gz - az);
                 }
                 a.working = goal.is_some() && in_reach;
             }
@@ -429,20 +430,20 @@ impl SimWorld {
 
     /// One walking step toward the goal, steering round blocked ground and kept on the map.
     fn attendant_step(&self, ax: f32, az: f32, gx: f32, gz: f32, step: f32) -> (f32, f32) {
-        let heading = (gx - ax).atan2(gz - az);
+        let heading = (gx - ax).patan2(gz - az);
         let half_w = self.playable_width * 0.5 - 1.0;
         let half_h = self.playable_height * 0.5 - 1.0;
         let clamp = |x: f32, z: f32| (x.clamp(-half_w, half_w), z.clamp(-half_h, half_h));
         let start_blocked = self.nav.is_blocked_world(ax, az);
         for turn in [0.0f32, 0.6, -0.6, 1.2, -1.2] {
             let h = heading + turn;
-            let (x, z) = clamp(ax + h.sin() * step, az + h.cos() * step);
+            let (x, z) = clamp(ax + h.psin() * step, az + h.pcos() * step);
             // Leaving a building's own footprint is always allowed.
             if start_blocked || !self.nav.is_blocked_world(x, z) {
                 return (x, z);
             }
         }
-        clamp(ax + heading.sin() * step, az + heading.cos() * step)
+        clamp(ax + heading.psin() * step, az + heading.pcos() * step)
     }
 
     /// Kill an attendant: it lies where it fell until it respawns at home.

@@ -1,4 +1,5 @@
 //! Milestone 87 lane 2 gates (BUG-640 to BUG-643).
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 use crate::vehicles::tank_hulls::{Hull, SOLDIER_HULL_CLEARANCE_M};
 use crate::combat::gun_footprints::{gun_footprint, GunWalls};
@@ -82,7 +83,7 @@ fn closest_pair(spots: &[(f32, f32)]) -> f32 {
     let mut best = f32::MAX;
     for (i, a) in spots.iter().enumerate() {
         for b in &spots[i + 1..] {
-            best = best.min((a.0 - b.0).hypot(a.1 - b.1));
+            best = best.min((a.0 - b.0).phypot(a.1 - b.1));
         }
     }
     best
@@ -94,7 +95,7 @@ fn closest_pair(spots: &[(f32, f32)]) -> f32 {
 /// its cover line across the hull, and no cell of the grid blocked under it.
 fn map_with_stug(yaw: f32) -> ScenarioMap {
     let mut map = gameplay_tests::test_map(false);
-    let (s, c) = yaw.sin_cos();
+    let (s, c) = yaw.psin_cos();
     map.placed_entities.push(poz2_map::PlacedEntity {
         id: 8701,
         ebp_name: "map_object_stugiii_long".into(),
@@ -171,7 +172,7 @@ fn bug640_nobody_kneels_inside_a_wreck_whatever_its_heading() {
                     },
                     None => stug_box(yaw),
                 };
-                let (s, c) = yaw.sin_cos();
+                let (s, c) = yaw.psin_cos();
                 let goal = (s * along + c * across, c * along - s * across);
                 let id = spawn(
                     &mut w,
@@ -212,12 +213,12 @@ fn bug640_a_map_wreck_gives_cover_along_its_hull() {
             .iter()
             .find(|o| o.entity_id == 8701)
             .unwrap();
-        assert!((o.tangent_x - yaw.sin()).abs() < 1e-5 && (o.tangent_z - yaw.cos()).abs() < 1e-5);
+        assert!((o.tangent_x - yaw.psin()).abs() < 1e-5 && (o.tangent_z - yaw.pcos()).abs() < 1e-5);
         assert!((o.half_len - STUG.0).abs() < 1e-3 && (o.half_depth - STUG.1).abs() < 1e-3);
-        let (s, c) = yaw.sin_cos();
+        let (s, c) = yaw.psin_cos();
         // Behind its right side, looking over it.
         let (x, z) = (c * 2.5, -s * 2.5);
-        let slots = w.preview_formation(x, z, (-c).atan2(s), true, 4);
+        let slots = w.preview_formation(x, z, (-c).patan2(s), true, 4);
         let close = slots
             .iter()
             .filter(|p| {
@@ -290,7 +291,7 @@ fn live_bug640_every_map_wreck_keeps_men_out_of_its_turned_hull() {
                 half_len: p.half_len,
                 half_width: p.half_width,
             };
-            let (s, c) = p.yaw.sin_cos();
+            let (s, c) = p.yaw.psin_cos();
             let (l, a) = (p.half_len + 0.7, p.half_width + 0.7);
             for (along, across) in [(l, 0.0), (-l, 0.0), (0.0, a), (0.0, -a)] {
                 let (gx, gz) = (p.x + s * along + c * across, p.z + c * along - s * across);
@@ -345,11 +346,12 @@ fn bug641_a_routine_penetration_never_shocks_the_crew() {
     for hp in [0.39, 0.25, 0.1, 0.01] {
         for r in 0..20 {
             let r = r as f32 / 20.0;
-            w.roll_vehicle_criticals(tank, hp, true, [r, r]);
+            w.roll_vehicle_criticals(tank, hp, r);
         }
         assert_eq!(w.squads[&tank].crew_shocked_ticks, 0, "at {hp}");
     }
-    assert!(w.squads[&tank].main_gun_destroyed && w.squads[&tank].engine_destroyed);
+    assert!(w.squads[&tank].main_gun_destroyed);
+    assert!(!w.squads[&tank].engine_damaged && !w.squads[&tank].engine_destroyed);
     // The crit itself is still there for what really shocks a crew.
     assert!(w.apply_vehicle_critical(tank, crate::vehicles::vehicle_criticals::VehicleCritical::CrewShocked));
     assert_eq!(w.squads[&tank].crew_shocked_ticks, CREW_SHOCK_TICKS);
@@ -457,7 +459,7 @@ fn bug642_no_gun_sets_up_inside_a_building() {
                 }
                 let sq = &w.squads[&id];
                 assert!(ready, "{at}: never set up at ({:.1}, {:.1})", sq.x, sq.z);
-                let far = (sq.x - x).hypot(sq.z - z);
+                let far = (sq.x - x).phypot(sq.z - z);
                 assert!(far < 14.0, "{at}: {far:.1} m off");
                 if let Some(f) = facing {
                     let looks = sq.desired_facing.unwrap_or(sq.facing_yaw);
@@ -499,10 +501,10 @@ fn bug642_a_gun_in_the_open_stays_where_it_was_told() {
     go(&mut w, id, 0.0, -20.0, Some(0.0));
     steps(&mut w, 25.0);
     let sq = &w.squads[&id];
-    assert!((sq.x.hypot(sq.z + 20.0)) < 0.6 && sq.setup_progress >= 1.0);
+    assert!((sq.x.phypot(sq.z + 20.0)) < 0.6 && sq.setup_progress >= 1.0);
 }
 
-// ---- BUG-643: rubble --------------------------------------------------------------------
+// ---- rubble --------- --------------------------------------------------------------------
 
 /// Whether a `stem` sent from (0, -30) to (0, 30) goes over the pile at the origin.
 fn drives_over(w: &mut SimWorld, stem: &str) -> bool {
@@ -519,7 +521,7 @@ fn drives_over(w: &mut SimWorld, stem: &str) -> bool {
         }
     }
     let sq = &w.squads[&id];
-    let left = sq.x.hypot(sq.z - 30.0);
+    let left = sq.x.phypot(sq.z - 30.0);
     assert!(
         left < 4.0,
         "{stem} stops {left:.1} m short at ({:.1}, {:.1})",
@@ -531,12 +533,12 @@ fn drives_over(w: &mut SimWorld, stem: &str) -> bool {
 }
 
 #[test]
-fn bug643_tanks_drive_over_a_collapsed_house_and_round_a_standing_one() {
-    for (stem, tank) in [
-        ("panzer_iv_squad_mp", true),
-        ("tiger_squad_mp", true),
-        ("m20_utility_car_squad_mp", false),
-        ("grenadier_squad_mp", false),
+fn everyone_goes_round_a_collapsed_house_and_a_standing_one() {
+    for stem in [
+        "panzer_iv_squad_mp",
+        "tiger_squad_mp",
+        "m20_utility_car_squad_mp",
+        "grenadier_squad_mp",
     ] {
         let mut w = world(Faction::Soviet, Faction::Wehrmacht);
         // The compiled grid blocks the cells its walls reach into as well.
@@ -554,14 +556,13 @@ fn bug643_tanks_drive_over_a_collapsed_house_and_round_a_standing_one() {
         );
         w.collapse_world_building(8720, None);
         w.step();
-        assert_eq!(drives_over(&mut w, stem), tank, "{stem} and the rubble");
+        assert!(!drives_over(&mut w, stem), "{stem} goes round the rubble");
     }
 }
 
-/// Only the fallen house opens: ground shut for another reason, the house next door and a
-/// ruin that cannot be crushed stay shut for every tank.
+/// A fallen house stays shut to everybody, like the house next door.
 #[test]
-fn bug643_what_still_stands_beside_the_rubble_blocks() {
+fn a_fallen_house_blocks_every_agent() {
     let mut w = world(Faction::Soviet, Faction::Wehrmacht);
     w.world_buildings.push(house(8721, 0.0, 0.0, 6.0, 4.0, 0.0));
     w.world_buildings
@@ -574,26 +575,22 @@ fn bug643_what_still_stands_beside_the_rubble_blocks() {
     }
     w.collapse_world_building(8721, None);
     w.step();
-    for a in [NavAgent::Tracked, NavAgent::HeavyTracked] {
-        assert!(!shut(&w, 0.0, a), "{a:?} on the rubble");
-        assert!(shut(&w, 14.0, a), "{a:?} in the house next door");
-        assert!(shut(&w, -20.0, a), "{a:?} on shut ground");
-    }
     for a in [
         NavAgent::Infantry,
         NavAgent::Wheeled,
         NavAgent::LightTracked,
+        NavAgent::Tracked,
+        NavAgent::HeavyTracked,
     ] {
-        assert!(shut(&w, 0.0, a), "{a:?} on the rubble");
+        for x in [-20.0, 0.0, 14.0] {
+            assert!(shut(&w, x, a), "{a:?} at {x}");
+        }
     }
-    // A bunker raised on the pile is no rubble.
-    w.nav.set_obstacle_disc(0.0, 0.0, 2.6, true);
-    assert!(shut(&w, 0.0, NavAgent::HeavyTracked));
 }
 
-/// Live: on the ranked maps the houses that fall open to tanks and the ones that stand do not.
+/// Live: on the ranked maps neither the houses that fall nor the ones that stand let a tank in.
 #[test]
-fn live_bug643_fallen_houses_open_to_tanks_and_standing_ones_do_not() {
+fn live_fallen_houses_and_standing_ones_stay_shut_to_tanks() {
     let Some(lv) = crate::combat::veterancy_and_ballistics_tests::live() else {
         return;
     };
@@ -635,19 +632,14 @@ fn live_bug643_fallen_houses_open_to_tanks_and_standing_ones_do_not() {
                 }
             } else if !boxes.iter().any(|b| b.holds((x, z))) {
                 fallen += 1;
-                if !open(NavAgent::Tracked) || !open(NavAgent::HeavyTracked) {
-                    bad.push(format!("{name}: rubble at ({x:.0}, {z:.0}) is shut"));
-                }
-                if open(NavAgent::Wheeled) {
-                    bad.push(format!(
-                        "{name}: rubble at ({x:.0}, {z:.0}) is open to wheels"
-                    ));
+                if open(NavAgent::Tracked) || open(NavAgent::HeavyTracked) || open(NavAgent::Wheeled) {
+                    bad.push(format!("{name}: rubble at ({x:.0}, {z:.0}) is open"));
                 }
             }
         }
     }
     eprintln!(
-        "BUG-643 live: {fallen} houses felled, {ruins} solid ruins, {standing} left standing"
+        "rubble live: {fallen} houses felled, {ruins} solid ruins, {standing} left standing"
     );
     assert!(ruins > 0 && fallen > 100 && standing > 200);
     assert!(

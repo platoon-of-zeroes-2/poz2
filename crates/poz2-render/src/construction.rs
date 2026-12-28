@@ -558,7 +558,7 @@ mod tests {
         these.iter().filter(|t| !near(cell(t))).count()
     }
 
-    /// Retail shows 28 kinds of structure being built, and each of them ends as what stands
+    /// Retail shows 29 kinds of structure being built, and each of them ends as what stands
     /// there afterwards.
     #[test]
     fn m85_structures_are_built_in_retails_own_stages() {
@@ -566,7 +566,7 @@ mod tests {
         let Some(vfs) = retail() else { return };
         let all = all(&vfs);
         let kinds: Vec<K> = all.iter().map(|(kind, ..)| *kind).collect();
-        assert_eq!(kinds.len(), 28, "{kinds:?}");
+        assert_eq!(kinds.len(), 29, "{kinds:?}");
         // Nobody builds a headquarters, and what the US Forces have in their base stands there
         // from the start.
         let never = [
@@ -580,7 +580,7 @@ mod tests {
             assert!(from[0] == 0.0 && from.is_sorted_by(|a, b| a < b) && from[from.len() - 1] < 1.0, "{kind:?}: {from:?}");
             // Barbed wire is unrolled and a tank trap put together stroke by stroke.
             let by_work = stages.iter().flat_map(|s| s.moves.iter().flatten()).any(|m| m.by_work.is_some());
-            assert_eq!(by_work, matches!(kind, K::BarbedWire | K::TankTrap), "{kind:?}");
+            assert_eq!(by_work, matches!(kind, K::BarbedWire | K::OkwReinforcedWire | K::TankTrap), "{kind:?}");
 
             let whole = look_of(model, looks, Look::default());
             let end = plan.seen(stages.len() - 1, 1e3, 1.0);

@@ -36,6 +36,7 @@ DOMAIN_RE="wolf""-ops""\\.com"
 LAN_RE="192""\\.168\\."
 HOME_RE="/ho""me/"
 INFRA_RE="prox""mox|pct"" exec"
+LEGACY_CACHE_RE="open""coh2-de""compile|de""compile[-_ ]cache"
 LEGACY_BRAND_RE="open""coh2"
 RELIC_EXT_RE='\.(sga|rgd|rgm|rga|rgo|sgb|ucs|gfx|smf|bsc)$'
 
@@ -45,6 +46,7 @@ declare -a RULES=(
     "LAN address|$LAN_RE|"
     "home-folder path|$HOME_RE|"
     "private host/infra reference|$INFRA_RE|-i"
+    "misleading legacy cache name|$LEGACY_CACHE_RE|-i"
 )
 
 violations=0

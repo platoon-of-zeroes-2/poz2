@@ -6,8 +6,9 @@ Have a bug report or idea? Use the [Bug Report Form](https://poz2.org/bugs), ope
 
 ---
 
-## Live Now — `v0.95.2` (Tank Ricochet/Spark/Muzzle VFX, CoH3 Compact HUD, Options & Crater Cover)
+## Live Now — `v0.96.0` (4K War Room UI, Friends & Parties, Cross-OS Determinism & 60+ Playtest Fixes)
 
+- **4K UI, Social, Replays & Cross-OS Lockstep (`v0.96.0`):** Forged steel/brass 4K UI & WWII dossier cards, Full-Screen multi-mode/dual-side Automatch War Room with Live Queue Pulse & `#1` Ladder Position, Unified Match Lobby & Match Rules popout, In-Game Friends + Live Presence + 1-click Party Invites, per-size soft map vetoes, Watch Live opt-out, floating Encyclopedia, Resume from Replay faction takeover, bit-identical Linux↔Windows portable math + live Desync Modal & 1-click Resync/Rejoin, Under-Attack voice alerts, Fullscreen mouse/edge-pan fix, dynamic `1`–`9` roster sorting, 44-map minimap border audit, directional cover + 10 m negation, AT-gun reverse/cover/pack-up loop fix, KV-8 & infantry flamethrowers, OKW King Tiger call-in, Prioritize Vehicles, White Phosphorus, Salvage, CP XP pacing, partial building destruction, anti-tiling river ice, crimson blood, upright LMG bipods, and back-mounted flamethrower tanks
 - **Tank Impact, Ricochet & Muzzle Blast VFX (`v0.95.2`):** Glowing flying deflected shell ricochets with smoke/ember tails & directional spark fans, explosive penetration bursts + blast soot + cooling molten armor glow anchored to exact loaded hull meshes, twin muzzle-brake side gas jets + ground dust/snow shockwaves, glowing tapered cannon tracers, and target-positioned ricochet/penetration hit audio
 
 - **HUD, Placement & Options Overhaul (`v0.95.1`):** Live-switchable **CoH3-style Compact HUD layout** (`Classic` | `Compact`), **USF Pathfinder Radio Beacon 3D placement ghost** (35 m reinforce + 15 m detection rings), independent **Music / Voice / SFX** volume sliders, live **Brightness (Gamma) / Contrast / Saturation** & **Colorblind Palette** controls, clean **Tabbed Options** (`Gameplay` · `Graphics` · `Audio` · `Profile`), and retail green-crater rarity (heavy bombs, demo charges & crashed aircraft only; howitzers/rockets dig yellow cover)
@@ -18,11 +19,13 @@ Have a bug report or idea? Use the [Bug Report Form](https://poz2.org/bugs), ope
 
 ---
 
-## Next Up — `v0.96.0` (AI Honing, Code Signing & Playtest Polish)
+## Next Up — `v0.96.1` / `v0.97.0` (Behavioral Parity Engine, Contextual Grid Hotkeys & AI Honing)
 
-- **AI Honing Pass (Queued — Findings Saved in [`docs/plans/ai-honing-findings.md`](docs/plans/ai-honing-findings.md)):** Base reinforcement turnover (stopping manpower-starved base crowding), infantry-screened HMG objective sharing, proactive Soviet mortar flares & recon flights, and `BUG-719` follow-ups
+- **Laws of Physics & Faction-by-Faction Behavioral Parity Audits:** Automated live-execution combat & ability bench across all 5 factions (Soviets, Wehrmacht, OKW, US Forces, British Forces) to lock in a frozen 1:1 Classic CoH2 Parity baseline ("Phoenix Patch")
+- **True Contextual Unit-Grid Hotkeys:** Per-unit command-card `Q/W/E/R`, `A/S/D/F`, `Z/X/C/V` grid mapping alongside the WASD-camera preset
+- **AI Honing & Packaged Decision Model ([findings](docs/plans/ai-honing-findings.md), [plan](docs/plans/neural-decision-ai-plan.md)):** Base reinforcement turnover, infantry-screened HMG objective sharing, proactive Soviet mortar flares & recon flights, crater-camo ambush combos, and deterministic pure-Rust strategic decision modeling
 - **Code Signing ([plan](docs/plans/windows-code-signing-plan.md)):** Reapply to SignPath Foundation as GitHub/community traction grows (or evaluate Azure Trusted Signing), activating our ready-to-go GitHub Actions signing workflow
-- **Future Optional "POZ2 Evolved" Ruleset ([ideas](docs/plans/future-balance-mod-ideas.md)):** Heavy-crush tanks overrunning AT guns and optional CoH3-style branching Battlegroups alongside Classic CoH2 Parity
+- **Future Optional "POZ2 Evolved" Ruleset & Original Music ([ideas](docs/plans/future-balance-mod-ideas.md)):** Optional original WWII orchestral soundtrack pack, CoH3-style branching Battlegroups, heavy-crush tanks overrunning AT guns, and community-authored factions alongside Classic CoH2 Parity
 
 ---
 

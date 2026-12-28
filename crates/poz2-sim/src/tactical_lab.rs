@@ -20,6 +20,7 @@
 //! A share is kept as its two sums ([`Share`]), so pooling runs weighs every shot, tick and
 //! tank alike, and a share nothing happened for reads as "none", not as zero.
 
+use poz2_map::portable_math::PortableMath;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Mutex;
@@ -337,7 +338,7 @@ impl LabScenario {
     fn deal_out_points(&self, world: &mut SimWorld) {
         let hq: Vec<(f32, f32)> = world.players.iter().map(|p| (p.hq_x, p.hq_z)).collect();
         for p in &mut world.points {
-            let d = |i: usize| (p.x - hq[i].0).hypot(p.z - hq[i].1);
+            let d = |i: usize| (p.x - hq[i].0).phypot(p.z - hq[i].1);
             let nearer = d(1) - d(0);
             p.owner_team = match self.vp_holder {
                 Some(team) if p.kind == PointKind::Victory => Some(team),
@@ -380,7 +381,7 @@ fn ground(world: &SimWorld, pid: PlayerId, back: f32, side: f32) -> ((f32, f32),
     let foe = &world.players[usize::from(1 - pid)];
     let mid = ((own.hq_x + foe.hq_x) / 2.0, (own.hq_z + foe.hq_z) / 2.0);
     let (dx, dz) = (own.hq_x - mid.0, own.hq_z - mid.1);
-    let len = dx.hypot(dz).max(1.0);
+    let len = dx.phypot(dz).max(1.0);
     let (dx, dz) = (dx / len, dz / len);
     let at = (mid.0 + dx * back - dz * side, mid.1 + dz * back + dx * side);
     (at, (dx, dz))
@@ -403,7 +404,7 @@ fn place_work(world: &mut SimWorld, pid: PlayerId, work: &LabWork) {
         kind: work.kind,
         x,
         z,
-        yaw: (-dx).atan2(-dz),
+        yaw: (-dx).patan2(-dz),
         hp,
         max_hp: hp,
         build_progress: 1.0,
@@ -448,7 +449,7 @@ fn place_unit(
     } else {
         want
     };
-    let yaw = (-dx).atan2(-dz);
+    let yaw = (-dx).patan2(-dz);
     let sq = world.squads.get_mut(&id).expect("just spawned");
     (sq.x, sq.z) = at;
     sq.facing_yaw = yaw;
@@ -1947,7 +1948,7 @@ impl LabProbe {
     fn step_of(&self, sq: &Squad) -> Option<(f32, f32)> {
         let was = self.seen.get(&sq.id)?;
         let step = (sq.x - was.x, sq.z - was.z);
-        (step.0.hypot(step.1) >= REPOSITION_STEP_M).then_some(step)
+        (step.0.phypot(step.1) >= REPOSITION_STEP_M).then_some(step)
     }
 
     fn count_postures(&mut self, world: &SimWorld) {
@@ -1971,10 +1972,10 @@ impl LabProbe {
                 })
             {
                 let away = (sq.x - threat.x, sq.z - threat.z);
-                let len = away.0.hypot(away.1).max(0.1);
+                let len = away.0.phypot(away.1).max(0.1);
                 let speed_away = (step.0 * away.0 + step.1 * away.1) / len;
                 // Mostly away, not across.
-                if speed_away > 0.5 * step.0.hypot(step.1) {
+                if speed_away > 0.5 * step.0.phypot(step.1) {
                     let rear = is_rear_armor_hit(threat.x, threat.z, sq.x, sq.z, sq.facing_yaw);
                     self.out.front_toward_threat.count(!rear);
                 }

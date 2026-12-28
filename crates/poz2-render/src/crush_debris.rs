@@ -55,7 +55,7 @@ pub(crate) fn crush_burst(world: &SimWorld, e: &CrushEvent) -> Option<CrushBurst
         CrushKind::BarbedWire => b(C::Wire, 8, 4.5, 3.2, 0.35, 0.5, 2),
         // Cut strands drop where they hung; nothing rams them.
         CrushKind::WireCut => b(C::Wire, 5, 1.4, 1.6, 0.3, 0.6, 1),
-        CrushKind::Wreck => b(C::Plate, 10, 5.0, 4.2, 1.2, 0.9, 4),
+        CrushKind::Wreck => b(C::Plate, 16, 5.4, 5.0, 1.1, 0.9, 7),
         CrushKind::MapProp | CrushKind::SolidProp => {
             let ebp = crushed_prop_name(world, e.source_id).unwrap_or_default();
             if poz2_sim::vehicles::vehicle_crush::is_map_barbed_wire(ebp) {
@@ -131,6 +131,11 @@ pub(crate) fn sync_crush_bursts(
     mut commands: Commands,
     sim: Res<SimResource>,
     shared: Res<SharedAssets>,
+    (pieces, hot, options): (
+        Option<Res<tank_wrecks::WreckPieces>>,
+        Option<Res<armor_strike_fx::HotFxAssets>>,
+        Option<Res<GameOptions>>,
+    ),
     mut cursor: Local<CrushCursor>,
 ) {
     let world = &sim.world;
@@ -144,12 +149,40 @@ pub(crate) fn sync_crush_bursts(
             continue;
         }
         if let Some(burst) = crush_burst(world, e) {
-            spawn_crush_burst(&mut commands, &shared, world, e, burst);
+            spawn_crush_burst(&mut commands, &shared, pieces.as_deref(), world, e, burst);
+            if let Some(hot) = hot.as_deref().filter(|_| burst.chips == CrushChips::Plate) {
+                let sparks = match battle_fx::quality_of(options.as_deref()) {
+                    graphics_presets::GraphicsQuality::Low => 8,
+                    graphics_presets::GraphicsQuality::Medium => 16,
+                    graphics_presets::GraphicsQuality::High => 28,
+                };
+                let at = Vec3::new(e.x, world.surface_at(e.x, e.z), e.z);
+                let along = Vec3::new(e.yaw.sin(), 0.0, e.yaw.cos());
+                armor_strike_fx::scrape_sparks(&mut commands, &shared, hot, at, along, sparks, e.source_id ^ e.id as u32);
+            }
         }
     }
 }
 
-fn spawn_crush_burst(commands: &mut Commands, shared: &SharedAssets, world: &SimWorld, e: &CrushEvent, b: CrushBurst) {
+/// The part of a tank that flies as chip `k` of a crushed wreck; `None`: a shard of plate.
+fn scrap_piece(k: u32) -> Option<tank_wrecks::WreckPiece> {
+    use tank_wrecks::WreckPiece as P;
+    [Some(P::Plate), None, Some(P::RoadWheel), None, Some(P::HatchLid), None, Some(P::Plate), Some(P::Can)][k as usize % 8]
+}
+
+/// The army whose hull `e` broke, for the paint on its scrap.
+fn wreck_faction(world: &SimWorld, e: &CrushEvent) -> Faction {
+    world.last_crushed_wrecks.iter().find(|w| w.id == e.source_id).map_or(Faction::Wehrmacht, |w| w.faction)
+}
+
+fn spawn_crush_burst(
+    commands: &mut Commands,
+    shared: &SharedAssets,
+    pieces: Option<&tank_wrecks::WreckPieces>,
+    world: &SimWorld,
+    e: &CrushEvent,
+    b: CrushBurst,
+) {
     let at = Vec3::new(e.x, world.surface_at(e.x, e.z), e.z);
     let dir = Vec2::new(e.yaw.sin(), e.yaw.cos());
     let h = (e.id as u32).wrapping_mul(2654435761) ^ e.source_id;
@@ -171,11 +204,19 @@ fn spawn_crush_burst(commands: &mut Commands, shared: &SharedAssets, world: &Sim
         let long = matches!(b.chips, CrushChips::Splinters | CrushChips::Wire);
         let size = b.size * (0.7 + (k % 4) as f32 * 0.2);
         let scale = if long { Vec3::new(size * 0.45, size * 0.45, size * 2.2) } else { Vec3::splat(size) };
+        let scrap = (b.chips == CrushChips::Plate)
+            .then(|| pieces?.look_of(scrap_piece(k)?, wreck_faction(world, e)))
+            .flatten();
+        // Scrap is heavy: it lies a while before it is gone, a shard does not.
+        let (mesh, mat, scale, rest) = match scrap {
+            Some((mesh, paint)) => (mesh, paint, Vec3::splat(1.0 + (k % 3) as f32 * 0.12), 1.6),
+            None => (shared.debris_mesh.clone(), mat.clone(), scale, 0.0),
+        };
         commands.spawn((
-            Mesh3d(shared.debris_mesh.clone()),
-            MeshMaterial3d(mat.clone()),
+            Mesh3d(mesh),
+            MeshMaterial3d(mat),
             Transform::from_translation(from).with_scale(scale),
-            DebrisChunk { vel, spin: Vec3::new(4.2 + k as f32, 3.1, 2.7), ttl: 1.5 + (k % 3) as f32 * 0.2 },
+            DebrisChunk { vel, spin: Vec3::new(4.2 + k as f32, 3.1, 2.7), ttl: 1.5 + (k % 3) as f32 * 0.2 + rest },
             MapScopedEntity,
         ));
     }

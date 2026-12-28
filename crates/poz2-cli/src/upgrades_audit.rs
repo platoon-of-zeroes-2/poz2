@@ -20,9 +20,9 @@ use poz2_sim::stats::{LiveRetailCommander, decode_retail_commanders};
 use poz2_vfs::Vfs;
 use serde::Serialize;
 
-/// Default dump path. It lives in the local decompile cache, never in the git repo.
+/// Default dump path. It lives in the local audit cache, never in the git repo.
 pub const DEFAULT_OUT: &str =
-    "~/data-home/ai-data/opencoh2-decompile/retail-upgrades-audit.json";
+    "~/data-home/ai-data/poz2-audit-cache/retail-upgrades-audit.json";
 
 const SCHEMA: &str = "opencoh2.retail-upgrades-audit.v1";
 const FACTIONS: [&str; 5] = ["soviet", "german", "aef", "west_german", "british"];
@@ -2399,10 +2399,7 @@ mod tests {
         let sibling = repo_root()
             .parent()
             .expect("repo parent")
-            .join(format!(
-                "{}-decompile/retail-upgrades-audit.json",
-                repo_root().file_name().expect("repo name").to_string_lossy()
-            ));
+            .join("poz2-audit-cache/retail-upgrades-audit.json");
         assert!(
             !output_is_inside_repo(&sibling),
             "a sibling directory that starts with the repo name is not inside the repo"

@@ -3,6 +3,7 @@
 //! sit in a house and hide under a net. Rules of [`crate::ai_ladder`]; where trucks go is
 //! measured from 1,397 Oberkommando West players in replays.
 
+use poz2_map::portable_math::PortableMath;
 use crate::ai_ladder::{AiM86, Rule, SEC};
 use crate::ai_ladder_tactics::{Desk, dist, enemy_near, press_stem, toward};
 use crate::ai_snares_and_mines::retreats;
@@ -523,7 +524,7 @@ impl AiM86 {
         if !self.has(Rule::RakRaids) || !runs || sq.role != SquadRole::AtGun {
             return None;
         }
-        let closer = (x + face.sin() * RAK_CLOSER_M, z + face.cos() * RAK_CLOSER_M);
+        let closer = (x + face.psin() * RAK_CLOSER_M, z + face.pcos() * RAK_CLOSER_M);
         // Not ahead of everybody, and not into the arms of riflemen.
         let screened = obs.own_squads.iter().any(|s| {
             s.id != sq.id

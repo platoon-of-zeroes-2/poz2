@@ -70,8 +70,11 @@ pub struct SessionConfig {
     pub silence_ms: u64,
     /// How many ticks spectators are kept behind the running match, so that nobody can tell
     /// a player what the enemy is doing right now (default [`SPECTATOR_DELAY_TICKS`]). `0`
-    /// shows them the match as it happens.
+    /// shows them the match as it happens. [`SpectatorPolicy::Live`] sets it aside.
     pub spectator_delay_ticks: u64,
+    /// Whether anybody may watch, and how closely. The lobby host changes it with
+    /// [`NetMsg::SetSpectatorPolicy`].
+    pub spectator_policy: SpectatorPolicy,
     /// The stats hash every player has to announce, as ranked matches ask for
     /// ([`crate::ranked_stats_refusal`]). `None`, the default, only asks for the same stats
     /// as the players already seated.
@@ -82,6 +85,35 @@ pub struct SessionConfig {
     /// How long the players have to call off a start by the lobby host
     /// ([`NetMsg::ForceStart`]), when there are two or more of them. `0` starts at once.
     pub start_countdown_ms: u32,
+}
+
+/// Who may watch a match.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpectatorPolicy {
+    /// Spectators run [`SessionConfig::spectator_delay_ticks`] behind the players: two minutes,
+    /// unless the server was set up with another delay.
+    #[default]
+    Delayed2m,
+    /// Spectators see the match as it happens.
+    Live,
+    /// Nobody watches, and the match is not on the Watch Live list.
+    Disabled,
+}
+
+impl SessionConfig {
+    /// How many ticks spectators are kept behind under [`Self::spectator_policy`]. With nobody
+    /// watching there is nothing to hold back.
+    pub fn effective_spectator_delay(&self) -> u64 {
+        match self.spectator_policy {
+            SpectatorPolicy::Delayed2m => self.spectator_delay_ticks,
+            SpectatorPolicy::Live | SpectatorPolicy::Disabled => 0,
+        }
+    }
+
+    /// How many spectators are let in under [`Self::spectator_policy`].
+    pub fn effective_max_spectators(&self) -> usize {
+        if self.spectator_policy == SpectatorPolicy::Disabled { 0 } else { self.max_spectators }
+    }
 }
 
 /// The default [`SessionConfig::spectator_delay_ticks`]: two minutes of play.
@@ -169,6 +201,7 @@ impl Default for SessionConfig {
             automatch: None,
             silence_ms: 20_000,
             spectator_delay_ticks: SPECTATOR_DELAY_TICKS,
+            spectator_policy: SpectatorPolicy::default(),
             expected_stats_hash: None,
             map_sides: MapSides::Standard,
             start_countdown_ms: START_COUNTDOWN_MS,
@@ -399,10 +432,13 @@ pub struct BroadcastInfo {
     pub draining: bool,
     /// A new spectator can be let in.
     pub open: bool,
+    pub policy: SpectatorPolicy,
 }
 
 const HASH_LOG_KEEP: usize = 4096;
 const MAX_RESYNC_ATTEMPTS: u32 = 3;
+/// Longest a desync holds the match up for one player's resync.
+const DESYNC_PAUSE_MAX_MS: u64 = 60_000;
 const MAX_CATCHUP_TICKS_PER_UPDATE: u64 = 8;
 /// Largest catch-up put into one [`NetMsg::ResyncSnapshot`]; later ticks follow as ordinary
 /// [`NetMsg::Tick`] frames, so a long match never outgrows the frame limit.
@@ -434,7 +470,13 @@ pub struct SessionCore {
     pause_votes: BTreeSet<PlayerId>,
     /// When the open pause vote got its first vote.
     pause_vote_since_ms: u64,
+    /// Since when the match waits for desynced players. `None` when nobody is desynced, and when the
+    /// players had paused it already.
+    desync_pause_since_ms: Option<u64>,
     rules: poz2_sim::MatchRules,
+    /// The seats with an army in the match that was started last, as every game was told them;
+    /// empty in a lobby.
+    playing: Vec<PlayerId>,
     /// Milestone 47 Team Pick: each seat's claimed start on its team's side (secret from
     /// the other team until the match starts).
     start_picks: BTreeMap<PlayerId, usize>,
@@ -593,7 +635,9 @@ impl SessionCore {
             paused: false,
             pause_votes: BTreeSet::new(),
             pause_vote_since_ms: 0,
+            desync_pause_since_ms: None,
             rules,
+            playing: Vec::new(),
             start_picks: BTreeMap::new(),
             rematch_votes: BTreeMap::new(),
             result_votes: BTreeMap::new(),
@@ -671,6 +715,20 @@ impl SessionCore {
                 }
             })
             .collect();
+        // The seats that stayed out of the match open again for the next one.
+        core.playing = core.seats.iter().map(|seat| seat.view.player_id).collect();
+        for mut seat in Self::new(core.cfg.clone(), PrivateEloStore::in_memory()).seats {
+            let team_is_full = core.seats.iter().filter(|s| s.view.team == seat.view.team).count()
+                >= core.cfg.team_size.per_team();
+            if core.seat_index(seat.view.player_id).is_none() {
+                if team_is_full {
+                    seat.view.team = 1 - seat.view.team.min(1);
+                    seat.view.faction_code = default_faction(seat.view.team).to_string();
+                }
+                core.seats.push(seat);
+            }
+        }
+        core.seats.sort_by_key(|seat| seat.view.player_id);
         core.current_tick = seed.tick;
         core.history = seed
             .history
@@ -755,7 +813,12 @@ impl SessionCore {
             team_size: self.cfg.team_size,
             phase: self.phase,
             map: self.map.clone(),
-            seats: self.seats.iter().map(|seat| seat.view.clone()).collect(),
+            seats: self
+                .seats
+                .iter()
+                .filter(|seat| self.playing.is_empty() || self.playing.contains(&seat.view.player_id))
+                .map(|seat| seat.view.clone())
+                .collect(),
             lobby_host: self.lobby_host(),
             spectators: self
                 .conns
@@ -986,6 +1049,7 @@ impl SessionCore {
             }
         }
         self.reroute_from(conn);
+        self.settle_desync_pause();
     }
 
     /// Jobs that were waiting on this connection's snapshot go elsewhere.
@@ -1017,7 +1081,7 @@ impl SessionCore {
                 *heard = self.now_ms;
             }
         }
-        if self.cfg.silence_ms == 0 || self.paused {
+        if self.cfg.silence_ms == 0 || (self.paused && self.desync_pause_since_ms.is_none()) {
             return;
         }
         let silent: Vec<ConnId> = self
@@ -1080,6 +1144,7 @@ impl SessionCore {
             }
             self.route_job(i);
         }
+        self.end_overdue_desync_pause();
         let interval = self.cfg.hash_interval.max(1);
         let stale_before = self.current_tick.saturating_sub(STALE_ROUND_INTERVALS * interval);
         let stale: Vec<u64> = self.reports.range(..stale_before).map(|(t, _)| *t).collect();
@@ -1158,8 +1223,12 @@ impl SessionCore {
             .take(48)
             .collect();
         if spectator {
+            if self.cfg.spectator_policy == SpectatorPolicy::Disabled {
+                self.reject(conn, reject::SPECTATING_DISABLED);
+                return;
+            }
             let count = self.spectator_count();
-            if count >= self.cfg.max_spectators {
+            if count >= self.cfg.effective_max_spectators() {
                 self.reject(conn, "spectator seats are full");
                 return;
             }
@@ -1203,7 +1272,7 @@ impl SessionCore {
                     lobby: self.feed.lobby.clone().filter(|_| hiding).unwrap_or_else(|| self.spectator_lobby()),
                 },
             );
-            if self.cfg.spectator_delay_ticks > 0 {
+            if self.cfg.effective_spectator_delay() > 0 {
                 let notice = self.feed_notice();
                 self.send(vec![conn], notice);
             }
@@ -1530,6 +1599,9 @@ impl SessionCore {
                 lobby: self.lobby_for(conn),
             },
         );
+        if self.cfg.spectator_policy != SpectatorPolicy::default() {
+            self.tell_spectator_policy(conn);
+        }
     }
 
     fn free_seat(&mut self, index: usize) {
@@ -1635,7 +1707,7 @@ impl SessionCore {
         let is_host = self.lobby_host() == Some(pid);
         match msg {
             NetMsg::StartDraft { .. } | NetMsg::ForceStart | NetMsg::SetMatchRules { .. }
-            | NetMsg::SwitchTeam { .. } | NetMsg::SetMapSides { .. }
+            | NetMsg::SwitchTeam { .. } | NetMsg::SetMapSides { .. } | NetMsg::SetSpectatorPolicy(_)
                 if self.is_automatch() => {
                 self.error(conn, "the matchmaker sets this match up");
             }
@@ -1780,6 +1852,7 @@ impl SessionCore {
                 state_hash,
                 ok,
             } => self.resync_ack(conn, Some(index), tick, state_hash, ok),
+            NetMsg::RequestResync => self.request_resync(conn, index),
             NetMsg::TacticalPause { paused, .. } => {
                 if self.phase != SessionPhase::InMatch {
                     self.error(conn, "no match to pause");
@@ -1841,6 +1914,15 @@ impl SessionCore {
                         self.broadcast_lobby();
                         self.send_all_start_picks();
                     }
+                }
+            }
+            NetMsg::SetSpectatorPolicy(policy) => {
+                if !is_host {
+                    self.error(conn, "only the lobby host decides who may watch");
+                } else if self.phase != SessionPhase::Lobby {
+                    self.error(conn, "who may watch is locked once the draft or match starts");
+                } else if policy != self.cfg.spectator_policy {
+                    self.set_spectator_policy(policy);
                 }
             }
             NetMsg::ClaimStartSpot { spot_index } => self.claim_start_spot(conn, pid, index, spot_index),
@@ -2070,7 +2152,7 @@ impl SessionCore {
 
     fn start_match(&mut self) {
         self.countdown = None;
-        if self.cfg.spectator_delay_ticks > 0 && !self.hiding() {
+        if self.cfg.effective_spectator_delay() > 0 && !self.hiding() {
             self.feed.lobby = Some(self.spectator_lobby());
         }
         self.phase = SessionPhase::InMatch;
@@ -2086,6 +2168,7 @@ impl SessionCore {
         self.snapshot = None;
         self.jobs.clear();
         self.paused = false;
+        self.desync_pause_since_ms = None;
         self.pause_votes.clear();
         self.result_votes.clear();
         self.rematch_votes.clear();
@@ -2106,6 +2189,12 @@ impl SessionCore {
                 seat.since_ms = self.now_ms;
             }
         }
+        // An open seat has no army in the match. Told of one, every game would put one on the map
+        // for it, of that seat's stock faction and with nobody to play it, and count the armies
+        // after it one further on. (An automatch holds its seats for its players or the AI.)
+        let automatch = self.is_automatch();
+        let playing = self.seats.iter().filter(|seat| automatch || seat.view.status != SeatStatus::Open);
+        self.playing = playing.map(|seat| seat.view.player_id).collect();
         self.recompute_positions();
         self.reset_clock();
         // Milestone 47: the teams' secret start picks go out only now, in the match rules.
@@ -2173,6 +2262,7 @@ impl SessionCore {
 
     fn set_pause(&mut self, paused: bool, by: PlayerId) {
         self.paused = paused;
+        self.desync_pause_since_ms = None;
         self.pause_votes.clear();
         self.reset_clock();
         self.tell_all(NetMsg::TacticalPause { paused, by });
@@ -2329,7 +2419,10 @@ impl SessionCore {
     /// players are the seats in ascending id order. Picks of seats that changed team or
     /// clash with a teammate's are dropped (the sim gives them a free start).
     fn team_start_assignments(&self) -> Vec<(poz2_sim::PlayerId, usize)> {
-        let mut ids: Vec<PlayerId> = self.seats.iter().map(|s| s.view.player_id).collect();
+        let mut ids: Vec<PlayerId> = self.playing.clone();
+        if ids.is_empty() {
+            ids.extend(self.seats.iter().map(|s| s.view.player_id));
+        }
         ids.sort_unstable();
         let mut used: BTreeSet<(u8, usize)> = BTreeSet::new();
         let mut out = Vec::new();
@@ -2352,6 +2445,7 @@ impl SessionCore {
         self.rules.team_start_assignments.clear();
         self.sides_swapped ^= swap_sides;
         self.phase = SessionPhase::Lobby;
+        self.playing.clear();
         self.rematch_votes.clear();
         self.winning_team = None;
         for seat in &mut self.seats {
@@ -2545,6 +2639,10 @@ impl SessionCore {
             return;
         }
         self.forget_reports(&marked);
+        let names = marked.iter().filter_map(|pid| self.seat_index(*pid)).map(|i| self.seats[i].view.name.clone());
+        let names = names.collect();
+        self.tell_all(NetMsg::DesyncAlert { tick, players: marked.clone(), names });
+        self.pause_for_desync(marked[0]);
         for pid in marked {
             if let Some(conn) = self.seat_index(pid).and_then(|i| self.seats[i].conn) {
                 // A snapshot this peer promised would carry its diverged world.
@@ -2552,6 +2650,74 @@ impl SessionCore {
                 self.start_job(conn, ResyncReason::Desync);
             }
         }
+        self.recheck_rounds();
+    }
+
+    /// Nobody plays on in a match that is two matches. A pause the players called stays theirs.
+    fn pause_for_desync(&mut self, by: PlayerId) {
+        if !self.paused {
+            self.set_pause(true, by);
+            self.desync_pause_since_ms = Some(self.now_ms);
+        }
+    }
+
+    /// Whether a seat still waits for the match's world after a desync.
+    fn desynced_seats(&self) -> Vec<usize> {
+        (0..self.seats.len())
+            .filter(|&i| {
+                self.seats[i].view.status == SeatStatus::Resyncing
+                    && self.jobs.iter().any(|job| {
+                        job.reason == ResyncReason::Desync && Some(job.target) == self.seats[i].conn
+                    })
+            })
+            .collect()
+    }
+
+    /// Go on with the match once every desynced player is back in step or gone.
+    fn settle_desync_pause(&mut self) {
+        if self.phase != SessionPhase::InMatch
+            || self.desync_pause_since_ms.is_none()
+            || !self.desynced_seats().is_empty()
+        {
+            return;
+        }
+        self.tell_all(NetMsg::DesyncResolved { tick: self.current_tick });
+        let by = self.lobby_host().unwrap_or_default();
+        self.set_pause(false, by);
+    }
+
+    /// A game that cannot load the match's world does not hold the others up for ever: it is let
+    /// go, and may reconnect.
+    fn end_overdue_desync_pause(&mut self) {
+        let Some(since) = self.desync_pause_since_ms else {
+            return;
+        };
+        if self.now_ms.saturating_sub(since) < DESYNC_PAUSE_MAX_MS {
+            return;
+        }
+        let overdue: Vec<ConnId> = self.desynced_seats().into_iter().filter_map(|i| self.seats[i].conn).collect();
+        for conn in overdue {
+            self.drop_conn(conn, reject::RESYNC_OVERDUE);
+        }
+    }
+
+    /// A player asked for the match's world. Their own is as good as lost: it reports no more
+    /// hashes and serves nobody until it is replaced.
+    fn request_resync(&mut self, conn: ConnId, index: usize) {
+        if self.phase != SessionPhase::InMatch {
+            self.error(conn, "no match to resync with");
+            return;
+        }
+        if self.seats[index].view.status != SeatStatus::Connected || self.jobs.iter().any(|job| job.target == conn) {
+            return;
+        }
+        let pid = self.seats[index].view.player_id;
+        self.seats[index].view.status = SeatStatus::Resyncing;
+        self.seats[index].since_ms = self.now_ms;
+        self.broadcast_seat(index);
+        self.forget_reports(&[pid]);
+        self.reroute_from(conn);
+        self.start_job(conn, ResyncReason::Desync);
         self.recheck_rounds();
     }
 
@@ -2746,6 +2912,7 @@ impl SessionCore {
             tick,
             reason: job.reason,
         });
+        self.settle_desync_pause();
     }
 
     /// Mark a seat in sync and, if the AI held it, hand the army back through the lockstep.
@@ -2876,7 +3043,7 @@ impl SessionCore {
 
     /// Whether something is going on that spectators may not know yet.
     fn hiding(&self) -> bool {
-        self.cfg.spectator_delay_ticks > 0 && (self.phase == SessionPhase::InMatch || !self.feed.held.is_empty())
+        self.cfg.effective_spectator_delay() > 0 && (self.phase == SessionPhase::InMatch || !self.feed.held.is_empty())
     }
 
     /// Tell the players now, and the spectators when it is their turn.
@@ -2895,14 +3062,14 @@ impl SessionCore {
         self.feed.held.push_back((self.feed.clock, msg));
         if self.phase != SessionPhase::InMatch && self.cfg.tick_hz == 0 {
             // No clock runs here, and there is no match left to give away.
-            self.feed.clock += self.cfg.spectator_delay_ticks;
+            self.feed.clock += self.cfg.effective_spectator_delay();
         }
         self.release_held();
     }
 
     /// Send the spectators what has been held back long enough.
     fn release_held(&mut self) {
-        let delay = self.cfg.spectator_delay_ticks;
+        let delay = self.cfg.effective_spectator_delay();
         while self.feed.held.front().is_some_and(|(at, _)| at + delay <= self.feed.clock) {
             let Some((_, msg)) = self.feed.held.pop_front() else {
                 break;
@@ -2962,7 +3129,7 @@ impl SessionCore {
 
     /// How far behind spectators are and when their match begins.
     fn feed_notice(&self) -> NetMsg {
-        let delay = self.cfg.spectator_delay_ticks;
+        let delay = self.cfg.effective_spectator_delay();
         let starts_in_ticks = self
             .feed
             .held
@@ -2976,8 +3143,37 @@ impl SessionCore {
         }
     }
 
+    /// Only between matches: the players of a running one agreed to its policy.
+    fn set_spectator_policy(&mut self, policy: SpectatorPolicy) {
+        self.cfg.spectator_policy = policy;
+        // Without a delay, whatever was still held back of the last match comes out now.
+        self.release_held();
+        let players = self.player_conns();
+        for conn in players {
+            self.tell_spectator_policy(conn);
+        }
+        let watching = self.spectator_conns();
+        if policy == SpectatorPolicy::Disabled {
+            for conn in watching {
+                self.drop_conn(conn, reject::SPECTATING_DISABLED);
+            }
+        } else {
+            let notice = self.feed_notice();
+            self.send(watching, notice);
+        }
+    }
+
+    /// Tell the player on `conn` who may watch. A client on another build may not know the
+    /// message, and a peer hangs up on what it cannot read, so only this build is told.
+    fn tell_spectator_policy(&mut self, conn: ConnId) {
+        let build = self.seats.iter().find(|seat| seat.conn == Some(conn)).map(|seat| &seat.view.client_version);
+        if build.is_some_and(|build| poz2_version::builds_match(build, &poz2_version::wire_version())) {
+            self.send(vec![conn], NetMsg::SetSpectatorPolicy(self.cfg.spectator_policy));
+        }
+    }
+
     fn notify_spectators(&mut self) {
-        if self.cfg.spectator_delay_ticks > 0 {
+        if self.cfg.effective_spectator_delay() > 0 {
             let (to, msg) = (self.spectator_conns(), self.feed_notice());
             self.send(to, msg);
         }
@@ -2985,7 +3181,7 @@ impl SessionCore {
 
     /// A promoted host keeps the spectators as far behind as the old one did.
     fn seed_feed(&mut self) {
-        let delay = self.cfg.spectator_delay_ticks;
+        let delay = self.cfg.effective_spectator_delay();
         if delay == 0 {
             return;
         }
@@ -3008,10 +3204,11 @@ impl SessionCore {
                 SessionPhase::Lobby | SessionPhase::Drafting => 0,
                 SessionPhase::InMatch | SessionPhase::Finished => self.current_tick,
             },
-            delay_ticks: self.cfg.spectator_delay_ticks,
-            max_spectators: self.cfg.max_spectators as u32,
+            delay_ticks: self.cfg.effective_spectator_delay(),
+            max_spectators: self.cfg.effective_max_spectators() as u32,
             draining: !running && !self.feed.held.is_empty(),
-            open: running && !self.feed.incomplete && self.spectator_count() < self.cfg.max_spectators,
+            open: running && !self.feed.incomplete && self.spectator_count() < self.cfg.effective_max_spectators(),
+            policy: self.cfg.spectator_policy,
         }
     }
 

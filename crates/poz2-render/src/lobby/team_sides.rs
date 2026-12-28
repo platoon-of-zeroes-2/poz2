@@ -70,10 +70,17 @@ pub(super) fn new_seat_faction(lobby: &MatchLobbyConfig, team: u8) -> &'static s
     team_side(lobby, team).default_code(team)
 }
 
-/// Swap Sides: the two teams trade places. Offline every player moves to the mirrored seat
-/// with their army and CPU level. A host cannot reseat connected players two at a time, so
-/// there the armies trade places instead.
+/// Swap Sides: the local player fights from the other end of the map. Offline every player moves
+/// to the mirrored seat with their army and CPU level, and Team 2's seat is at the other end
+/// already: turning the map round as well would bring them back to where they were. A host
+/// cannot reseat connected players two at a time, so there the armies trade places and the map
+/// is turned round ([`poz2_net::MapSides`]). A session's server does the same to its map; there
+/// each player picks their own army.
 pub(super) fn swap_sides(state: &mut LobbyState) {
+    if state.session_view.is_some() {
+        session_view::swap_map_sides(state);
+        return;
+    }
     match &state.net {
         NetMode::Client { .. } => {
             state.status_text = "Only the host can swap sides.".into();
@@ -87,6 +94,8 @@ pub(super) fn swap_sides(state: &mut LobbyState) {
                 state.lobby.slots[a].team = state.lobby.slots[b].team;
                 state.lobby.slots[b].team = team;
             }
+            // The start shown is the start played: no coin toss after a choice.
+            state.lobby.map_sides_randomized = false;
             state.status_text = "The teams swapped sides.".into();
         }
         NetMode::Host(host) => {
@@ -102,13 +111,19 @@ pub(super) fn swap_sides(state: &mut LobbyState) {
                     host.update_slot(to, lobby.slots[from].faction_code.clone(), seat.team, seat.controller.clone());
                 }
             }
+            host.set_map_sides(map_sides(!lobby.swap_map_sides));
             pull_host_lobby(state);
-            state.status_text = "The teams swapped armies.".into();
+            state.status_text = "The teams swapped armies and map sides.".into();
         }
     }
     // Claimed starts belong to the side of the map the player just left.
     state.team_start_picks.clear();
     reconcile_loadout(state);
+}
+
+/// The setting that puts Team 1 at the map's second side, or at its first.
+pub(super) fn map_sides(swapped: bool) -> poz2_net::MapSides {
+    if swapped { poz2_net::MapSides::Swapped } else { poz2_net::MapSides::Standard }
 }
 
 /// The side of a drafted team, from the lobby seats of its players.

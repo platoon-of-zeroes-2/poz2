@@ -11,6 +11,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use serde::{Deserialize, Serialize};
 use crate::*;
 use crate::protocol::BuildingKind;
@@ -76,7 +77,14 @@ pub struct SwsDispatch {
     /// ... and the tick before which it is not sent on.
     #[serde(default)]
     pub waits_until: u64,
+    /// The way the headquarters is to face ([`SimCommand::SendSwsTruck`]). `None`: as the truck
+    /// comes in.
+    #[serde(default)]
+    pub yaw: Option<f32>,
 }
+
+/// A truck this near (rad) to the heading asked for sets up.
+const SWS_TURNED_RAD: f32 = 0.06;
 
 impl SimWorld {
     // ---- 3. OKW sWS trucks -------------------------------------------------------------
@@ -194,6 +202,7 @@ impl SimWorld {
             paid: (mp, fuel),
             stops: 0,
             waits_until: 0,
+            yaw: None,
         };
         // Milestone 85 (BUG-595): it comes out before the headquarters and drives to a site it
         // can get to from there. It used to stand before the first building half-tracks are
@@ -252,6 +261,101 @@ impl SimWorld {
         let label = if idle.is_some() { "sWS TRUCK DISPATCHED" } else { "sWS TRUCK CALLED" };
         self.push_ticker(out.0, out.1, label, TickerKind::Xp);
         Some(())
+    }
+
+    /// [`SimCommand::SendSwsTruck`]: truck `squad_id` drives to `at` (`x, z, yaw`) and sets up
+    /// there.
+    ///
+    /// The player's client used to send a plain move and give the set-up order itself once the
+    /// truck stood on its site. It took the next bend of the way for the way's end, so three
+    /// seconds into any drive round a corner it let the site go, and the truck parked there
+    /// until it was told again from nearer by.
+    pub(crate) fn send_sws_truck_to(
+        &mut self,
+        player_id: PlayerId,
+        squad_id: SquadId,
+        kind: BuildingKind,
+        at: (f32, f32, f32),
+    ) {
+        let (x, z, yaw) = at;
+        let Some((team, from)) = self
+            .squads
+            .get(&squad_id)
+            .filter(|s| s.owner == player_id && s.is_sws_truck() && s.models > 0 && !s.retreating)
+            .map(|s| (s.team, (s.x, s.z)))
+        else {
+            return;
+        };
+        if !SWS_HEADQUARTERS.contains(&kind) || !yaw.is_finite() {
+            return;
+        }
+        // A new site for a truck already sent: the old one is paid back first.
+        self.call_off_sent_sws_truck(player_id, squad_id);
+        if self.players[player_id as usize].faction != Faction::Okw
+            || self.has_structure_placed(player_id, kind)
+            || self.sws_dispatch_pending(player_id, kind)
+            || !self.building_unlocked(player_id, kind)
+        {
+            return;
+        }
+        if !self.point_in_team_supply(team, x, z) {
+            self.push_ticker(x, z, "MUST BE IN SUPPLIED TERRITORY", TickerKind::Bounce);
+            return;
+        }
+        if !self.can_place_building(x, z, kind)
+            || !self.nav.reach_from_for(from.0, from.1, SWS_AGENT).contains(x, z)
+        {
+            self.push_ticker(x, z, "CANNOT BUILD HERE", TickerKind::Bounce);
+            return;
+        }
+        let paid = building_cost_for_faction(Faction::Okw, kind);
+        if !self.afford_or_deny(player_id, paid.0, 0.0, paid.1, 0) {
+            return;
+        }
+        // Whatever else it was sent for is off.
+        self.release_sws_dispatch(squad_id);
+        let r = &mut self.players[player_id as usize].resources;
+        r.manpower -= paid.0;
+        r.fuel -= paid.1;
+        let d = SwsDispatch {
+            truck: squad_id,
+            owner: player_id,
+            kind,
+            x,
+            z,
+            paid,
+            stops: 0,
+            waits_until: 0,
+            yaw: Some(yaw),
+        };
+        self.send_sws_truck(&d);
+        self.m42.sws_dispatches.push(d);
+        self.push_ticker(from.0, from.1, "sWS TRUCK DISPATCHED", TickerKind::Xp);
+    }
+
+    /// The player orders truck `squad_id` somewhere else: the headquarters it was sent to set
+    /// up by [`SimCommand::SendSwsTruck`] is off, its price back.
+    pub(crate) fn call_off_sent_sws_truck(&mut self, player_id: PlayerId, squad_id: SquadId) {
+        let sent = |d: &SwsDispatch| {
+            d.truck == squad_id && d.owner == player_id && d.yaw.is_some()
+        };
+        if self.m42.sws_dispatches.iter().any(sent) {
+            self.release_sws_dispatch(squad_id);
+        }
+    }
+
+    /// Whether `d`'s truck, on its site, still has to turn to the heading asked for.
+    fn sws_truck_turns(&mut self, d: &SwsDispatch) -> bool {
+        let (Some(yaw), Some(sq)) = (d.yaw, self.squads.get_mut(&d.truck)) else {
+            return false;
+        };
+        if crate::wrap_angle(yaw - sq.facing_yaw).abs() <= SWS_TURNED_RAD {
+            return false;
+        }
+        sq.target_pos = None;
+        sq.waypoints.clear();
+        sq.desired_facing = Some(yaw);
+        true
     }
 
     /// Give `d`'s waiting order the truck the HQ just made, or give the price back when none
@@ -383,7 +487,11 @@ impl SimWorld {
                 keep.push(d);
                 continue;
             }
-            self.unpack_sws_truck(&d, yaw);
+            if self.sws_truck_turns(&d) {
+                keep.push(d);
+                continue;
+            }
+            self.unpack_sws_truck(&d, d.yaw.unwrap_or(yaw));
         }
         keep.append(&mut self.m42.sws_dispatches);
         self.m42.sws_dispatches = keep;
@@ -416,7 +524,7 @@ impl SimWorld {
             .flat_map(|ring| {
                 (0..12).map(move |k| (ring as f32 * 4.0, k as f32 * std::f32::consts::TAU / 12.0))
             })
-            .map(|(r, a)| (d.x + a.cos() * r, d.z + a.sin() * r))
+            .map(|(r, a)| (d.x + a.pcos() * r, d.z + a.psin() * r))
             .find(|&(x, z)| {
                 reach.contains(x, z)
                     && self.can_place_building(x, z, d.kind)

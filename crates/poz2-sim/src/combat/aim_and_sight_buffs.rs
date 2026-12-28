@@ -2,6 +2,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 
 /// Tracking (`su76_su85_zis3_53k_isu152_infantry_tracking_mp`): `sight_radius` x1.4 for 20 s.
@@ -73,7 +74,7 @@ impl SimWorld {
         }
         self.squad_focused_sight_cone(s)
             .is_some_and(|(yaw, half, range)| {
-                d2 <= range * range && wrap_angle((x - s.x).atan2(z - s.z) - yaw).abs() <= half
+                d2 <= range * range && wrap_angle((x - s.x).patan2(z - s.z) - yaw).abs() <= half
             })
     }
 

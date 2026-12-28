@@ -6,6 +6,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use crate::{dist_sq, SimWorld, WorldBuilding};
 
 // ------------------------------------------------------------------ explosives
@@ -39,7 +40,7 @@ pub fn satchel_structure_damage(gap: f32) -> f32 {
 /// Distance (m) from `(x, z)` to the house's footprint (`0` inside it).
 pub fn footprint_gap(b: &WorldBuilding, x: f32, z: f32) -> f32 {
     let (hw, hd) = b.footprint_half_extents();
-    let (s, c) = b.footprint_yaw.sin_cos();
+    let (s, c) = b.footprint_yaw.psin_cos();
     let (dx, dz) = (x - b.x, z - b.z);
     // Local axes: x along (cos, sin), z along (-sin, cos).
     let lx = dx * c + dz * s;

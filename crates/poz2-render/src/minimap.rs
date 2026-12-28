@@ -14,8 +14,11 @@ use crate::accessibility;
 use crate::audio::GameSfx;
 use crate::camera::RtsCamera;
 use crate::hud_layout::HudPart;
+use crate::gui::UiIconBank;
 use crate::hud_scale::FollowsMinimap;
+use crate::recon_planes::{ReconKind, ReconWatch};
 use crate::input::PlayerControlState;
+use crate::second_monitor_hud::{spawn_second_monitor_hint, spawn_second_monitor_hud, spawn_second_monitor_map};
 use crate::tactical_map_orders::{
     BadgeShape, BadgeState, MapPointer, SquadBadge, begin_map_frame, drive_map_pointer, order_legs, squad_badge,
 };
@@ -115,6 +118,8 @@ pub struct MinimapState {
     tactical_live: bool,
     /// M86: the sim tick whose shots and hits are in the lists above.
     recorded_tick: Option<u64>,
+    /// How far (rad, clockwise) the bezel's picture is turned.
+    turn: f32,
     /// The squads the last redraw showed: all that a click on the map may aim at.
     shown_squads: HashSet<SquadId>,
 }
@@ -144,6 +149,8 @@ struct MapCanvas {
     plates: [Plate; 2],
     last_frame: Vec<u8>,
     circular: bool,
+    /// How far the picture is turned on screen: its icons are drawn upright against it.
+    turn: f32,
 }
 
 /// A painted plate and the sector styles it was painted for.
@@ -153,13 +160,75 @@ struct Plate {
     rgba: Vec<u8>,
 }
 
-/// Pixels of the plate source. The retail `_mm_high.tga` covers the playable rect
-/// stretched to a square.
+/// Where the playable rect of `rect` metres lies on a retail picture of `size` texels, as parts
+/// of the picture: `[u, v, width, height]`.
+pub(crate) fn playable_on_picture(vfs_base: &str, size: (usize, usize), rect: (f32, f32)) -> Option<[f32; 4]> {
+    let (w, h) = (size.0 as f32, size.1 as f32);
+    let on = PlateRect::of(vfs_base, size.0, size.1, rect.0, rect.1);
+    (w > 0.0 && h > 0.0).then(|| [on.x0 / w, on.y0 / h, on.w / w, on.h / h])
+}
+
+/// Pixels of the plate source, and where in them the playable rect lies.
 #[derive(Clone)]
 struct PlateSource {
     width: usize,
     height: usize,
     rgba: Vec<u8>,
+    playable: PlateRect,
+}
+
+/// The playable rect inside a retail map picture, in source texels.
+///
+/// `_mm.tga` is a render of exactly the playable rect. The painted `_mm_high.tga` the game
+/// shows first is drawn to one scale both ways on a square sheet, so on a map that is not
+/// square the rect fills only the middle of it, and Relic's 1024-texel sheets keep a margin of
+/// 128 texels all round as well. Stretching the whole sheet over the rect put the painted map
+/// frame, the roads and the river up to a third of the map away from the units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PlateRect {
+    x0: f32,
+    y0: f32,
+    w: f32,
+    h: f32,
+}
+
+/// Side of the sheets with a margin, and the part of them the longer playable side fills.
+const FRAMED_SHEET: usize = 1024;
+const FRAMED_SHEET_FILL: f32 = 0.75;
+
+/// Painted sheets that show more ground than their map's playable rect, with the metres they
+/// span east to west and north to south. Measured by fitting each sheet to the same map's
+/// `_mm.tga`; the other sheets of the lineup fit the rule within a percent or two.
+const WIDER_SHEETS: &[(&str, (f32, f32))] =
+    &[("8p_lienne_forest", (512.0, 512.0)), ("4p_rails_and_metal", (608.0, 632.0))];
+
+impl PlateRect {
+    /// All of a picture.
+    fn whole(width: usize, height: usize) -> Self {
+        Self { x0: 0.0, y0: 0.0, w: width as f32, h: height as f32 }
+    }
+
+    /// The playable rect of `pw` × `ph` metres on the `width` × `height` picture of the map at
+    /// `vfs_base`.
+    fn of(vfs_base: &str, width: usize, height: usize, pw: f32, ph: f32) -> Self {
+        let whole = Self::whole(width, height);
+        let centred = |w: f32, h: f32| Self { x0: (whole.w - w) * 0.5, y0: (whole.h - h) * 0.5, w, h };
+        let stem = vfs_base.rsplit('/').next().unwrap_or(vfs_base);
+        if width == height
+            && let Some(&(_, (across, down))) = WIDER_SHEETS.iter().find(|(name, _)| *name == stem)
+        {
+            return centred(whole.w * pw / across, whole.h * ph / down);
+        }
+        let framed =
+            width == FRAMED_SHEET && height == FRAMED_SHEET && poz2_map::catalog::is_official_scenario_path(vfs_base);
+        let (across, down) = (whole.w / pw, whole.h / ph);
+        // A picture of the rect's own shape, give or take the rounding of its size to texels.
+        if !framed && (across / down - 1.0).abs() < 0.02 {
+            return whole;
+        }
+        let scale = across.min(down) * if framed { FRAMED_SHEET_FILL } else { 1.0 };
+        centred(pw * scale, ph * scale)
+    }
 }
 
 /// World-to-texture mapping. The playable rect keeps its aspect ratio and is centred;
@@ -270,6 +339,8 @@ pub(crate) struct SquadVitals {
     pub hp: f32,
     pub models: u32,
     pub suppression: f32,
+    /// The sim tick hostile fire last hurt or suppressed the squad.
+    pub damaged: Option<u64>,
 }
 
 impl SquadVitals {
@@ -278,7 +349,16 @@ impl SquadVitals {
             hp: sq.total_hp(),
             models: sq.models,
             suppression: sq.suppression,
+            damaged: sq.last_damaged_tick,
         }
+    }
+
+    /// `sq`, seen as `prev` a moment ago, is under enemy fire at `tick`. The simulation dates
+    /// every hostile hit; health compared alone missed the hits a medic healed at once, and
+    /// a machine gun that only suppressed left no combat date at all.
+    pub(crate) fn under_fire_since(self, prev: SquadVitals, sq: &poz2_sim::Squad, tick: u64, window: u64) -> bool {
+        let fresh_hit = self.damaged.is_some_and(|t| prev.damaged.is_none_or(|p| t > p) && tick.saturating_sub(t) <= window);
+        fresh_hit || (self.took_fire_since(prev) && in_recent_combat(sq, tick, window))
     }
 
     /// The squad lost health or a model, or gained suppression, since `prev`.
@@ -306,8 +386,7 @@ struct SquadAlert {
 }
 
 /// Compare every friendly squad with its last look and ping the minimap where one is
-/// taking fire: lost health or models, or gained suppression, while its
-/// `last_combat_tick` is recent. Pings within [`SQUAD_ALERT_MERGE_M`] of a live one feed
+/// taking fire ([`SquadVitals::under_fire_since`]). Pings within [`SQUAD_ALERT_MERGE_M`] of a live one feed
 /// it instead of stacking, so a big firefight reads as a few clean rings.
 fn record_squad_alerts(
     alerts: &mut Vec<SquadAlert>,
@@ -331,8 +410,7 @@ fn record_squad_alerts(
         let Some(prev) = vitals.insert(sq.id, cur) else {
             continue;
         };
-        if !cur.took_fire_since(prev) || !in_recent_combat(sq, world.tick, SQUAD_ALERT_COMBAT_TICKS)
-        {
+        if !cur.under_fire_since(prev, sq, world.tick, SQUAD_ALERT_COMBAT_TICKS) {
             continue;
         }
         let merge = SQUAD_ALERT_MERGE_M * SQUAD_ALERT_MERGE_M;
@@ -421,9 +499,6 @@ pub struct SecondMonitorTacMapRoot;
 #[derive(Component)]
 pub struct SecondMonitorTacMapImage;
 
-#[derive(Component)]
-pub struct SecondMonitorTacMapHeader;
-
 /// World markers the bezel must keep inside its circle: starts and capture points.
 fn map_markers(map: &ScenarioMap) -> Vec<(f32, f32)> {
     map.info.points.iter().map(|p| (p.x, p.y)).collect()
@@ -471,15 +546,20 @@ fn heightfield_plate(map: &ScenarioMap, pw: f32, ph: f32, n: usize) -> PlateSour
         width: n,
         height: n,
         rgba,
+        playable: PlateRect::whole(n, n),
     }
 }
 
-/// The retail plate, if there is one to use.
-fn retail_plate(minimap_rgba: Option<&RgbaImage>) -> Option<PlateSource> {
+/// The retail plate of the map at `vfs_base`, if there is one to use.
+fn retail_plate(vfs_base: &str, minimap_rgba: Option<&RgbaImage>, pw: f32, ph: f32) -> Option<PlateSource> {
     let img = minimap_rgba?;
     let (width, height) = (img.width as usize, img.height as usize);
-    (width > 0 && height > 0 && img.rgba.len() >= width * height * 4)
-        .then(|| PlateSource { width, height, rgba: img.rgba.clone() })
+    (width > 0 && height > 0 && img.rgba.len() >= width * height * 4).then(|| PlateSource {
+        width,
+        height,
+        rgba: img.rgba.clone(),
+        playable: PlateRect::of(vfs_base, width, height, pw, ph),
+    })
 }
 
 /// Bilinear sample of the plate at continuous source texel `(fx, fy)` (texel centres at +0.5).
@@ -519,7 +599,8 @@ fn build_base(layout: &MapLayout, src: &PlateSource) -> Vec<u8> {
             }
             let u = (wx + layout.pw * 0.5) / layout.pw;
             let v = (wz + layout.ph * 0.5) / layout.ph;
-            let rgb = sample_bilinear(src, u * src.width as f32, v * src.height as f32);
+            let rect = src.playable;
+            let rgb = sample_bilinear(src, rect.x0 + u * rect.w, rect.y0 + v * rect.h);
             // Keep the official tactical map crisp and well-lit so roads, buildings and rivers read.
             for c in 0..3 {
                 texel[c] = (rgb[c] * 0.98).round().clamp(0.0, 255.0) as u8;
@@ -544,6 +625,7 @@ impl MapCanvas {
             plates: Default::default(),
             last_frame: Vec::new(),
             circular,
+            turn: 0.0,
         }
     }
 
@@ -609,7 +691,7 @@ impl MapCanvas {
             buf: &mut buf,
             size: n,
         };
-        draw_scene(&mut canvas, &self.layout, scene);
+        draw_scene(&mut canvas, &self.layout, scene, -self.turn);
         buf
     }
 
@@ -634,7 +716,7 @@ pub fn init_minimap_state(
 ) -> MinimapState {
     let pw = map.info.playable_width.max(32.0);
     let ph = map.info.playable_height.max(32.0);
-    let retail = retail_plate(minimap_rgba);
+    let retail = retail_plate(&map.vfs_base, minimap_rgba, pw, ph);
     let from_heights = retail.is_none();
     let source = retail.unwrap_or_else(|| heightfield_plate(map, pw, ph, bezel_px));
     let markers = map_markers(map);
@@ -660,6 +742,7 @@ pub fn init_minimap_state(
         squad_vitals: HashMap::new(),
         tactical_live: false,
         recorded_tick: None,
+        turn: 0.0,
         shown_squads: HashSet::new(),
     }
 }
@@ -828,6 +911,7 @@ pub fn spawn_minimap_and_tacmap(
             ))
             .with_child((
                 ImageNode::new(mm.image_handle.clone()),
+                MinimapPicture,
                 Node {
                     width: Val::Percent(100.0),
                     height: Val::Percent(100.0),
@@ -910,7 +994,7 @@ pub fn spawn_minimap_and_tacmap(
             ));
         });
 
-    // 2. Centered full tactical map (Numpad 0): the unmasked 1024² tactical texture.
+    // 2. Centered full tactical map (` or Numpad 0): the unmasked 1024² tactical texture.
     commands
         .spawn((
             Node {
@@ -967,6 +1051,141 @@ pub fn spawn_minimap_and_tacmap(
         });
 }
 
+/// The live picture inside the bezel.
+#[derive(Component)]
+pub(crate) struct MinimapPicture;
+
+/// Turns the bezel's picture so that what the camera looks at is at its top (Options >
+/// Minimap Rotation), or back so that north is.
+pub(crate) fn turn_minimap(
+    options: Option<Res<crate::lobby::GameOptions>>,
+    cam_q: Query<&RtsCamera>,
+    mut mm: ResMut<MinimapState>,
+    mut pictures: Query<&mut Transform, With<MinimapPicture>>,
+) {
+    let turns = options.is_some_and(|o| o.minimap_turns);
+    let turn = cam_q.get_single().ok().filter(|_| turns).map_or(0.0, |cam| cam.yaw);
+    if mm.turn != turn {
+        mm.turn = turn;
+    }
+    // The layout only ever moves a node, so its turn stays.
+    let rotation = Quat::from_rotation_z(turn);
+    for mut tf in &mut pictures {
+        if tf.rotation != rotation {
+            tf.rotation = rotation;
+        }
+    }
+}
+
+/// `p` turned by `angle` (rad), clockwise where y runs down.
+fn turned(p: (f32, f32), angle: f32) -> (f32, f32) {
+    let (s, c) = angle.sin_cos();
+    (p.0 * c - p.1 * s, p.0 * s + p.1 * c)
+}
+
+/// The spot of a picture turned by `turn` that lies under `(u, v)` of its node.
+fn unturned_uv((u, v): (f32, f32), turn: f32) -> (f32, f32) {
+    let (x, y) = turned((u - 0.5, v - 0.5), -turn);
+    (x + 0.5, y + 0.5)
+}
+
+/// A plane in the sky, for the maps. Its `Transform` says where it is and heads.
+#[derive(Component, Debug, Clone, Copy)]
+pub(crate) struct PlaneOnMap {
+    pub team: u8,
+}
+
+/// A plane as a map draws it: over `at`, its nose along `heading` (world x and z).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PlaneMark {
+    at: (f32, f32),
+    heading: (f32, f32),
+    friendly: bool,
+}
+
+impl PlaneMark {
+    fn of(plane: &PlaneOnMap, tf: &Transform, local_team: u8) -> Self {
+        let nose = tf.rotation * Vec3::Z;
+        let heading = Vec2::new(nose.x, nose.z).normalize_or(Vec2::NEG_Y);
+        Self { at: (tf.translation.x, tf.translation.z), heading: heading.into(), friendly: plane.team == local_team }
+    }
+}
+
+/// Ground that planes circle over, as a map draws it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PatrolledGround {
+    at: (f32, f32),
+    radius: f32,
+    friendly: bool,
+}
+
+/// The strikes and the reconnaissance circling now, for the side that called them and for
+/// observers.
+fn patrolled_ground(world: &SimWorld, recon: &ReconWatch, viewer: Option<u8>, local_team: u8) -> Vec<PatrolledGround> {
+    let strikes = world.active_loiter_strikes().into_iter().map(|s| (s.team, (s.center_x, s.center_z), s.radius));
+    let looks = recon.calls().iter().filter(|c| c.kind == ReconKind::Circle).map(|c| (c.team, (c.x, c.z), c.radius));
+    strikes
+        .chain(looks)
+        .filter(|(team, ..)| viewer.is_none_or(|v| v == *team))
+        .map(|(team, at, radius)| PatrolledGround { at, radius, friendly: team == local_team })
+        .collect()
+}
+
+const PATROL_FRIENDLY_RGB: [u8; 3] = [120, 236, 255];
+const PATROL_ENEMY_RGB: [u8; 3] = [255, 120, 92];
+
+fn patrol_rgb(friendly: bool) -> [u8; 3] {
+    accessibility::side_rgb(friendly).unwrap_or(if friendly { PATROL_FRIENDLY_RGB } else { PATROL_ENEMY_RGB })
+}
+
+/// A plane seen from above: body, wings and tail.
+const PLANE_GLYPH: &[((f32, f32), (f32, f32))] =
+    &[((0.0, -5.5), (0.0, 4.5)), ((-5.5, -0.8), (5.5, -0.8)), ((-2.2, 4.2), (2.2, 4.2))];
+
+/// The strokes of `glyph` round `at`, `k` pixels a unit and turned by `angle`, `half * 2 + 1`
+/// pixels wide.
+fn draw_glyph(c: &mut Canvas, at: (f32, f32), glyph: &[((f32, f32), (f32, f32))], k: f32, angle: f32, half: i32, rgb: [u8; 3]) {
+    let on = |p: (f32, f32)| {
+        let (x, y) = turned(p, angle);
+        (at.0 + x * k, at.1 + y * k)
+    };
+    for &(a, b) in glyph {
+        stroke_wide(c, on(a), on(b), half, rgb);
+    }
+}
+
+/// What stands for a base building on the maps: its icon, about 3 units either way.
+fn building_glyph(kind: BuildingKind) -> &'static [((f32, f32), (f32, f32))] {
+    match kind {
+        // A flag.
+        BuildingKind::Hq => &[
+            ((-2.0, -3.2), (-2.0, 3.2)),
+            ((-2.0, -3.2), (2.6, -1.8)),
+            ((2.6, -1.8), (-2.0, -0.2)),
+        ],
+        // Crossed rifles.
+        BuildingKind::Barracks => &[((-2.4, -2.4), (2.4, 2.4)), ((2.4, -2.4), (-2.4, 2.4))],
+        // A gun on its wheel.
+        BuildingKind::SupportDepot => &[((-2.6, 1.2), (2.8, -1.8)), ((-0.8, 0.2), (-0.8, 2.6)), ((-2.0, 2.6), (0.6, 2.6))],
+        // A truck.
+        BuildingKind::MotorPool => &[
+            ((-2.8, -1.6), (1.0, -1.6)),
+            ((1.0, -1.6), (2.8, 0.4)),
+            ((-2.8, 1.0), (2.8, 1.0)),
+            ((-1.8, 2.4), (-1.2, 2.4)),
+            ((1.4, 2.4), (2.0, 2.4)),
+        ],
+        // A tank.
+        BuildingKind::TankDepot => &[
+            ((-2.8, 1.8), (2.8, 1.8)),
+            ((-2.4, 0.2), (2.4, 0.2)),
+            ((-1.2, -1.6), (1.0, -1.6)),
+            ((1.0, -1.6), (3.2, -2.2)),
+        ],
+        BuildingKind::BaseBunker => &[],
+    }
+}
+
 /// What a redraw shows, shared by the bezel minimap and the tactical map.
 struct Scene<'a> {
     world: &'a SimWorld,
@@ -999,6 +1218,9 @@ struct Scene<'a> {
     blips: &'a [(f32, f32)],
     /// Pulse of those blips, 0..1 from one sweep to the next.
     sweep: f32,
+    /// Planes in the sky, and the ground they circle over.
+    planes: &'a [PlaneMark],
+    patrols: &'a [PatrolledGround],
 }
 
 /// Seconds between two pulses of a radar blip.
@@ -1044,6 +1266,7 @@ pub fn update_minimap_texture(
     ctrl: Res<PlayerControlState>,
     pings: Option<Res<crate::chat_ping::TacticalPingState>>,
     overlays: (Option<Res<TypedPingBeacons>>, Option<Res<TelestratorState>>),
+    (planes, mut recon): (Query<(&PlaneOnMap, &Transform)>, Local<ReconWatch>),
     fog: Option<Res<crate::fog::FogShroudState>>,
     cam_q: Query<(&RtsCamera, Option<&Camera>)>,
     sec_win_q: Query<(), With<SecondMonitorTacMapWindow>>,
@@ -1062,6 +1285,7 @@ pub fn update_minimap_texture(
             .unwrap_or(0);
         let mm = &mut *mm;
         mm.recorded_tick = Some(sim.world.tick);
+        recon.update(&sim.world);
         record_combat_flashes(&mut mm.combat_flashes, &sim.world);
         record_squad_alerts(
             &mut mm.squad_alerts,
@@ -1170,7 +1394,12 @@ pub fn update_minimap_texture(
         .map(|b| b.visible_to(ping_viewer).copied().collect())
         .unwrap_or_default();
     let blips = viewer.map_or_else(Vec::new, |team| radar_blips(&sim.world, obs_pid(team), &visible_ids));
+    let patrols = patrolled_ground(&sim.world, &recon, viewer, local_team);
+    let mut planes: Vec<PlaneMark> = planes.iter().map(|(p, tf)| PlaneMark::of(p, tf, local_team)).collect();
+    planes.sort_by(|a, b| a.at.partial_cmp(&b.at).unwrap_or(std::cmp::Ordering::Equal));
     let scene = Scene {
+        planes: &planes,
+        patrols: &patrols,
         world: &sim.world,
         visible_ids: &visible_ids,
         viewer,
@@ -1203,6 +1432,7 @@ pub fn update_minimap_texture(
     present.extend_from_slice(&mm.tactical.territory.present);
     let styles = sector_styles(&sim.world, &present, viewer);
 
+    mm.minimap.turn = mm.turn;
     let frame = mm.minimap.render(&scene, &styles);
     mm.minimap.upload(frame, &mut images);
     if tactical_live {
@@ -1213,8 +1443,9 @@ pub fn update_minimap_texture(
 }
 
 /// Combat flashes, capture points, crates, buildings, squads, pings and the camera
-/// frustum, sized for the canvas (`layout.icon_scale`).
-fn draw_scene(c: &mut Canvas, layout: &MapLayout, scene: &Scene) {
+/// frustum, sized for the canvas (`layout.icon_scale`). Icons are turned by `upright`, so
+/// that they stand upright on a picture that is turned.
+fn draw_scene(c: &mut Canvas, layout: &MapLayout, scene: &Scene, upright: f32) {
     let k = layout.icon_scale();
     let s = |v: f32| ((v * k).round() as i32).max(1);
     let line = s(1.0);
@@ -1233,6 +1464,14 @@ fn draw_scene(c: &mut Canvas, layout: &MapLayout, scene: &Scene) {
         let (cx, cy) = to_px(flash.x, flash.z);
         let age = now_tick.saturating_sub(flash.tick) as f32;
         draw_combat_flash(c, cx, cy, age, flash.kind == 1, k);
+    }
+
+    // 1b. The ground planes circle over: a ring, and nothing over what is inside.
+    for p in scene.patrols {
+        let (cx, cy) = layout.world_to_px(p.at.0, p.at.1);
+        let r = p.radius * layout.scale;
+        blend_ring(c, cx, cy, r, 2.4 * k, [8, 10, 16], 0.75);
+        blend_ring(c, cx, cy, r, 1.3 * k, patrol_rgb(p.friendly), 0.7 + 0.3 * scene.select_pulse);
     }
 
     // 2. Capture-point icons.
@@ -1334,9 +1573,9 @@ fn draw_scene(c: &mut Canvas, layout: &MapLayout, scene: &Scene) {
         let (cx, cy) = to_px(b.x, b.z);
         let col = crate::player_color_rgb8(b.owner, b.team, scene.local_pid, scene.local_team);
         let r = s(match b.kind {
-            BuildingKind::Hq => 4.0,
+            BuildingKind::Hq => 5.0,
             BuildingKind::BaseBunker => 2.0,
-            _ => 3.0,
+            _ => 4.0,
         });
         draw_rect(
             c,
@@ -1347,6 +1586,7 @@ fn draw_scene(c: &mut Canvas, layout: &MapLayout, scene: &Scene) {
             [10, 12, 16],
         );
         draw_rect(c, cx - r, cy - r, cx + r, cy + r, col);
+        draw_glyph(c, (cx as f32, cy as f32), building_glyph(b.kind), k, upright, line / 2, [255, 255, 255]);
     }
 
     // 5. Fog-filtered squads. Infantry dots, armor diamonds, selection rings; on the
@@ -1367,19 +1607,33 @@ fn draw_scene(c: &mut Canvas, layout: &MapLayout, scene: &Scene) {
         }
         let (cx, cy) = to_px(sq.x, sq.z);
         let col = crate::player_color_rgb8(sq.owner, sq.team, scene.local_pid, scene.local_team);
-        let armor = sq.role == SquadRole::LightTank;
-        if armor {
-            let edge = [
-                col[0].saturating_add(95),
-                col[1].saturating_add(95),
-                col[2].saturating_add(95),
-            ];
-            draw_diamond(c, cx, cy, s(5.0), [8, 10, 16]);
-            draw_diamond(c, cx, cy, s(4.0), col);
-            draw_diamond_outline(c, cx, cy, s(4.0), line, edge);
-        } else {
-            draw_disc(c, cx, cy, s(3.0), [8, 10, 16]);
-            draw_disc(c, cx, cy, s(2.0), col);
+        let shape = squad_badge(world, sq, false).shape;
+        let armor = shape == BadgeShape::Vehicle;
+        match shape {
+            // Tanks are bigger than cars and half-tracks, and bright round the edge.
+            BadgeShape::Vehicle if sq.role.is_heavy_armor() => {
+                draw_diamond(c, cx, cy, s(5.5), [8, 10, 16]);
+                draw_diamond(c, cx, cy, s(4.5), col);
+                draw_diamond_outline(c, cx, cy, s(4.5), line, col.map(|v| v.saturating_add(95)));
+            }
+            BadgeShape::Vehicle => {
+                draw_diamond(c, cx, cy, s(4.5), [8, 10, 16]);
+                draw_diamond(c, cx, cy, s(3.5), col);
+            }
+            // A square with its barrel.
+            BadgeShape::TeamWeapon => {
+                draw_rect(c, cx - s(3.0), cy - s(3.0), cx + s(3.0), cy + s(3.0), [8, 10, 16]);
+                draw_rect(c, cx - s(2.0), cy - s(2.0), cx + s(2.0), cy + s(2.0), col);
+                draw_glyph(c, (cx as f32, cy as f32), &[((0.0, -2.0), (0.0, 1.4))], k, upright, line / 2, [240, 244, 248]);
+            }
+            BadgeShape::Infantry | BadgeShape::Builder => {
+                draw_disc(c, cx, cy, s(3.0), [8, 10, 16]);
+                draw_disc(c, cx, cy, s(2.0), col);
+                if shape == BadgeShape::Builder {
+                    let plus = &[((-1.2, 0.0), (1.2, 0.0)), ((0.0, -1.2), (0.0, 1.2))];
+                    draw_glyph(c, (cx as f32, cy as f32), plus, k, upright, 0, [240, 244, 248]);
+                }
+            }
         }
         if scene.selected.contains(&sq.id) {
             let grow = if scene.select_pulse > 0.55 { 1.0 } else { 0.0 };
@@ -1397,6 +1651,15 @@ fn draw_scene(c: &mut Canvas, layout: &MapLayout, scene: &Scene) {
     for &(x, z) in scene.blips {
         let (cx, cy) = layout.world_to_px(x, z);
         draw_radar_blip(c, cx, cy, scene.sweep, k);
+    }
+
+    // 5a'. Planes, over everything on the ground.
+    for p in scene.planes {
+        let at = layout.world_to_px(p.at.0, p.at.1);
+        // The glyph flies up the picture.
+        let angle = p.heading.0.atan2(-p.heading.1);
+        draw_glyph(c, at, PLANE_GLYPH, k, angle, line / 2 + s(1.0), [8, 10, 16]);
+        draw_glyph(c, at, PLANE_GLYPH, k, angle, line / 2, patrol_rgb(p.friendly));
     }
 
     // 5b. Pulsing red "squad under attack" rings over friendly squads taking fire.
@@ -1603,9 +1866,13 @@ pub fn handle_minimap_interactions(
     {
         tele.finish();
     }
-    if pause.as_deref().is_some_and(|p| p.input_frozen) {
+    let frozen = pause.as_deref().is_some_and(|p| p.input_frozen);
+    if frozen {
         ctrl.map_cursor = None;
         ctrl.map_drag = None;
+    }
+    if ctrl.map_pan.is_some() && (frozen || !mouse.any_pressed([MouseButton::Left, MouseButton::Middle])) {
+        ctrl.map_pan = None;
     }
     // A drag over either tactical map ends here, wherever the button came up.
     let map_busy = ctrl.map_cursor.is_some() || ctrl.map_drag.is_some();
@@ -1669,6 +1936,7 @@ pub fn handle_minimap_interactions(
         ) else {
             continue;
         };
+        let (u, v) = if tactical { (u, v) } else { unturned_uv((u, v), mm.turn) };
         // Same continuous mapping the texture uses, so a click on a drawn VP/HQ
         // is that point and not a neighbor texel.
         let layout = if tactical {
@@ -1695,10 +1963,15 @@ pub fn handle_minimap_interactions(
             }
             continue;
         }
-        if want_pan
-            && let Ok(mut cam) = cam_q.get_single_mut() {
+        if want_pan {
+            // A click goes there at once; a drag is followed smoothly by `update_rts_camera`.
+            if ctrl.map_pan.is_none()
+                && let Ok(mut cam) = cam_q.get_single_mut()
+            {
                 aim_camera_at_ground(&mut cam, &sim.world, wx, wz);
             }
+            pan_on_map(&mut ctrl, (wx, wz));
+        }
         if want_order {
             // The cursor is on this plate. Mark it busy before the order so
             // `handle_player_rts_input` (later in the same chain) does not also
@@ -1710,6 +1983,12 @@ pub fn handle_minimap_interactions(
             }
         }
     }
+}
+
+/// Whether `now` just became true; `was` remembers the last look.
+fn began(was: &mut bool, now: bool) -> bool {
+    let before = std::mem::replace(was, now);
+    now && !before
 }
 
 /// Manages a dedicated OS window for the live interactive Tactical Map so players can drag
@@ -1725,11 +2004,16 @@ pub fn handle_second_monitor_tacmap(
     mut sim: ResMut<SimResource>,
     mut ctrl: ResMut<PlayerControlState>,
     mut cam_q: Query<&mut RtsCamera>,
-    btn_q: Query<&Interaction, (Changed<Interaction>, With<SecondMonitorTacMapBtn>)>,
+    (btn_q, lobby, options, mut was_in_match): (
+        Query<&Interaction, (Changed<Interaction>, With<SecondMonitorTacMapBtn>)>,
+        Option<Res<crate::lobby::LobbyState>>,
+        Option<Res<crate::lobby::GameOptions>>,
+        Local<bool>,
+    ),
     sec_win_q: Query<(Entity, &Window), With<SecondMonitorTacMapWindow>>,
     sec_cam_q: Query<Entity, With<SecondMonitorTacMapCamera>>,
     sec_root_q: Query<Entity, With<SecondMonitorTacMapRoot>>,
-    mut sec_hdr_q: Query<&mut Text, With<SecondMonitorTacMapHeader>>,
+    icons: Option<Res<UiIconBank>>,
     sec_img_q: Query<(&ComputedNode, &GlobalTransform), With<SecondMonitorTacMapImage>>,
     mut sfx: EventWriter<GameSfx>,
     mut tele: Option<ResMut<TelestratorState>>,
@@ -1742,6 +2026,9 @@ pub fn handle_second_monitor_tacmap(
     }
 
     let existing_win = sec_win_q.get_single().ok();
+    // Options → Auto-Open 2nd Map: up with the match, once. Closed by hand it stays closed.
+    let in_match = lobby.is_some_and(|l| !l.open && !l.loading_visible);
+    toggle |= began(&mut was_in_match, in_match) && existing_win.is_none() && options.is_some_and(|o| o.auto_second_map);
     if toggle {
         if let Some((win_ent, _)) = existing_win {
             commands.entity(win_ent).despawn_recursive();
@@ -1795,26 +2082,9 @@ pub fn handle_second_monitor_tacmap(
                     SecondMonitorTacMapRoot,
                 ))
                 .with_children(|root| {
-                    root.spawn((
-                        Text::new("TACTICAL MAP (2ND MONITOR) — LMB: Select | RMB: Order Selected | MMB: Look | Alt+Drag: Draw | F9: Close"),
-                        TextFont {
-                            font_size: 13.0,
-                            ..default()
-                        },
-                        TextColor(Color::srgb(0.95, 0.88, 0.52)),
-                        SecondMonitorTacMapHeader,
-                    ));
-                    root.spawn((
-                        ImageNode::new(mm.tactical_handle.clone()),
-                        Node {
-                            width: Val::Percent(96.0),
-                            height: Val::Percent(92.0),
-                            border: UiRect::all(Val::Px(2.0)),
-                            ..default()
-                        },
-                        BorderColor(Color::srgba(0.55, 0.64, 0.72, 0.90)),
-                        SecondMonitorTacMapImage,
-                    ));
+                    spawn_second_monitor_hud(root, icons.as_deref().unwrap_or(&UiIconBank::default()));
+                    spawn_second_monitor_map(root, mm.tactical_handle.clone());
+                    spawn_second_monitor_hint(root);
                 });
         }
         return;
@@ -1826,27 +2096,6 @@ pub fn handle_second_monitor_tacmap(
         return;
     }
 
-    // Update live VP / resource header on the 2nd monitor (the local player's stock).
-    if let Ok(mut hdr) = sec_hdr_q.get_single_mut()
-        && let Some(me) = sim
-            .world
-            .players
-            .get(sim.local_player_id as usize)
-            .or_else(|| sim.world.players.first())
-    {
-        let pings = sim.world.last_tactical_pings.len();
-        set_neq!(hdr.0, format!(
-            "POZ2 TACTICAL MAP  |  VP Allies {} : {} Axis  |  MP {:.0}  Mun {:.0}  Fuel {:.0}  Pop {}/{}  |  LMB Select / RMB Order / MMB Look / Alt+Drag Draw{}",
-            sim.world.team_vp[0],
-            sim.world.team_vp[1],
-            me.resources.manpower,
-            me.resources.munitions,
-            me.resources.fuel,
-            me.popcap_used,
-            me.popcap_max,
-            if pings > 0 { "  |  PING!" } else { "" },
-        ));
-    }
     if mouse.just_released(MouseButton::Left)
         && let Some(tele) = tele.as_deref_mut()
     {
@@ -1856,41 +2105,17 @@ pub fn handle_second_monitor_tacmap(
     // Handle direct LMB camera-pan and RMB move/capture orders on the 2nd monitor window!
     if let Some((_, win)) = existing_win
         && let Some(cursor) = win.cursor_position() {
-            let laid_out = sec_img_q
+            // Nothing is under the cursor until the window's first layout.
+            let uv = sec_img_q
                 .get_single()
                 .ok()
-                .filter(|(computed, _)| computed.size().x > 1.0 && computed.size().y > 1.0);
-            let uv = if let Some((computed, gtf)) = laid_out {
-                // Physical center/size of the image node. Reject hits on the header.
-                node_cursor_uv(
-                    cursor,
-                    win.scale_factor(),
-                    ui_scale.0,
-                    win.physical_cursor_position(),
-                    computed,
-                    gtf,
-                    None,
-                )
-                .filter(|(u, v)| (0.0..=1.0).contains(u) && (0.0..=1.0).contains(v))
-            } else {
-                // Layout for a window opened this frame is not ready yet. The plate sits
-                // under the header: about [2%..98%] across and [6%..98%] down, in logical pixels.
-                let w = win.width().max(1.0);
-                let h = win.height().max(1.0);
-                let left = w * 0.02;
-                let top = h * 0.06;
-                let mw = (w * 0.96).max(1.0);
-                let mh = (h * 0.92).max(1.0);
-                if cursor.x < left || cursor.y < top || cursor.x > left + mw || cursor.y > top + mh
-                {
-                    None
-                } else {
-                    Some((
-                        ((cursor.x - left) / mw).clamp(0.0, 1.0),
-                        ((cursor.y - top) / mh).clamp(0.0, 1.0),
-                    ))
-                }
-            };
+                .filter(|(computed, _)| computed.size().x > 1.0 && computed.size().y > 1.0)
+                .and_then(|(computed, gtf)| {
+                    // Physical center/size of the image node. Reject hits on the header.
+                    let physical = win.physical_cursor_position();
+                    node_cursor_uv(cursor, win.scale_factor(), ui_scale.0, physical, computed, gtf, None)
+                })
+                .filter(|(u, v)| (0.0..=1.0).contains(u) && (0.0..=1.0).contains(v));
             if let Some((u, v)) = uv {
                 let (wx, wz) = mm.tactical.layout.uv_to_world(u, v);
                 let color = telestrator_color(sim.local_player_id);
@@ -2669,6 +2894,14 @@ pub(crate) fn aim_camera_at_ground(cam: &mut RtsCamera, world: &SimWorld, wx: f3
     cam.focus.x = wx;
     cam.focus.z = wz;
     cam.focus.y = world.surface_at(wx, wz);
+}
+
+/// The camera is dragged on a map: whatever else was moving it, or was being dragged, stops.
+pub(crate) fn pan_on_map(ctrl: &mut PlayerControlState, to: (f32, f32)) {
+    ctrl.map_pan = Some(to);
+    ctrl.camera_glide = None;
+    ctrl.drag_start = None;
+    ctrl.drag_current = None;
 }
 
 /// Cursor position inside a rect whose origin is the top-left. Unclamped.
@@ -3828,6 +4061,10 @@ pub fn cleanup_closed_second_monitor_tacmap(
 }
 
 #[cfg(test)]
+#[path = "minimap_plate_tests.rs"]
+mod plate_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -4238,6 +4475,7 @@ mod tests {
             width: w,
             height: h,
             rgba,
+            playable: PlateRect::whole(w, h),
         };
         let layout = MapLayout::fit(64, 256.0, 256.0);
         let base = build_base(&layout, &src);
@@ -4305,6 +4543,7 @@ mod tests {
                 0, 0, 0, 255, 255, 255, 255, 255, //
                 0, 0, 0, 255, 255, 255, 255, 255,
             ],
+            playable: PlateRect::whole(2, 2),
         };
         let base = build_base(&layout, &src);
         assert_eq!(base.len(), TACTICAL_TEX_SIZE * TACTICAL_TEX_SIZE * 4);
@@ -5060,9 +5299,11 @@ mod tests {
                 camera: None,
                 blips: &[],
                 sweep: 0.0,
+                planes: &[],
+                patrols: &[],
             };
             let mut buf = vec![0u8; SIZE * SIZE * 4];
-            draw_scene(&mut Canvas { buf: &mut buf, size: SIZE }, &layout, &scene);
+            draw_scene(&mut Canvas { buf: &mut buf, size: SIZE }, &layout, &scene, 0.0);
             let (px, py) = layout.world_to_px(x, z);
             rgb_at(&buf, SIZE, px.round() as usize, py.round() as usize) != [0, 0, 0]
         };
@@ -5077,6 +5318,59 @@ mod tests {
         world.step();
         assert!(!world.is_point_visible_to_team(0, x, z));
         assert!(shown(&world, Some(0)), "remembered");
+    }
+
+    /// A turned bezel: what the camera looks at is at its top, a click lands on what is drawn
+    /// under it, and planes and what they circle over are on it.
+    #[test]
+    fn a_turned_minimap_takes_clicks_where_it_shows_things() {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        for yaw in [0.0f32, 0.7, FRAC_PI_2, -2.2, PI] {
+            // The camera at `yaw` looks along (-sin, -cos) in world x and z.
+            let ahead = (-yaw.sin() * 0.3, -yaw.cos() * 0.3);
+            let shown = turned(ahead, yaw);
+            assert!(shown.0.abs() < 1e-5 && (shown.1 + 0.3).abs() < 1e-5, "{yaw}: ahead is up, got {shown:?}");
+            let (u, v) = unturned_uv((0.5 + shown.0, 0.5 + shown.1), yaw);
+            assert!((u - 0.5 - ahead.0).abs() < 1e-5 && (v - 0.5 - ahead.1).abs() < 1e-5, "{yaw}");
+        }
+        let mut world = World::new();
+        let picture = world.spawn((MinimapPicture, Transform::default())).id();
+        world.insert_resource(init_minimap_state(&crate::fog::tests::flat_map(), None, 256, &mut Assets::default()));
+        world.spawn(RtsCamera {
+            focus: Vec3::ZERO,
+            distance: 50.0,
+            yaw: 1.2,
+            pitch: 1.0,
+            bounds_half_x: 200.0,
+            bounds_half_z: 200.0,
+            base_elevation: 0.0,
+        });
+        let mut turn = |on: bool| {
+            world.insert_resource(crate::lobby::GameOptions { minimap_turns: on, ..default() });
+            bevy::ecs::system::RunSystemOnce::run_system_once(&mut world, turn_minimap).unwrap();
+            (world.resource::<MinimapState>().turn, world.get::<Transform>(picture).unwrap().rotation)
+        };
+        assert_eq!(turn(false), (0.0, Quat::IDENTITY), "north-up unless asked");
+        assert_eq!(turn(true), (1.2, Quat::from_rotation_z(1.2)));
+        assert_eq!(turn(false).0, 0.0);
+    }
+
+    #[test]
+    fn planes_and_what_they_circle_over_are_on_the_map() {
+        let plane = PlaneOnMap { team: 1 };
+        let east = Transform::from_xyz(12.0, 40.0, -6.0).with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
+        let mark = PlaneMark::of(&plane, &east, 0);
+        assert_eq!((mark.at, mark.friendly), ((12.0, -6.0), false));
+        assert!(mark.heading.0 > 0.999, "nose to the east");
+
+        let mut w = crate::m20_replay_tests::flat_world(85);
+        w.recon_reveals = vec![poz2_sim::ReconReveal { team: 0, x: 20.0, z: -10.0, radius: 75.0, remaining_secs: 60.0 }];
+        let mut recon = ReconWatch::default();
+        recon.update(&w);
+        let seen = |viewer| patrolled_ground(&w, &recon, viewer, 0);
+        assert_eq!(seen(Some(0)), [PatrolledGround { at: (20.0, -10.0), radius: 75.0, friendly: true }]);
+        assert_eq!(seen(None).len(), 1, "an observer sees it");
+        assert!(seen(Some(1)).is_empty(), "the enemy is not told");
     }
 
     /// M35: the sector blinks red while its red owner's point is decapped.
@@ -5519,6 +5813,15 @@ mod tests {
         assert!(world.get_entity(cam).is_err(), "camera gone");
         assert!(world.get_entity(root).is_err(), "root gone");
         assert!(world.get_entity(child).is_err(), "and its children");
+    }
+
+    /// The second map opens by itself when a match begins, and again for the next one.
+    #[test]
+    fn a_match_begins_once_until_the_player_is_back_in_the_lobby() {
+        let mut was = false;
+        let looks = [false, true, true, true, false, false, true, true];
+        let seen: Vec<bool> = looks.iter().map(|now| began(&mut was, *now)).collect();
+        assert_eq!(seen, [false, true, false, false, false, false, true, false]);
     }
 
     /// The new map systems build with disjoint queries.

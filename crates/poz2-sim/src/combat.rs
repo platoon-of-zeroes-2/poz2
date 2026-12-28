@@ -5,6 +5,8 @@ pub mod aim_and_sight_buffs;
 pub mod at_gun_handling;
 #[cfg(test)]
 pub(crate) mod at_guns_and_beacons_tests;
+#[cfg(test)]
+mod at_gun_battle_tests;
 pub mod attack_ground;
 pub mod attack_stance;
 #[cfg(test)]
@@ -20,6 +22,7 @@ pub(crate) mod combat_audit_tests;
 pub(crate) mod combat_matrix_tests;
 #[cfg(test)]
 pub(crate) mod contact_fire_tests;
+pub mod cover_shredding;
 pub mod defense_targeting;
 pub mod flamethrowers;
 #[cfg(test)]
@@ -27,8 +30,11 @@ pub(crate) mod focus_fire_and_recrew_tests;
 pub mod friendly_fire;
 pub mod gun_footprints;
 #[cfg(test)]
+mod gun_setup_loop_tests;
+#[cfg(test)]
 mod gun_crew_and_sniper_tests;
 pub mod handheld_at;
+mod mortar_laying;
 #[cfg(test)]
 mod handheld_at_cadence_tests;
 pub mod hmg_traverse;
@@ -44,6 +50,10 @@ mod planted_guns_tests;
 pub mod shot_blockers;
 pub mod situational_modifiers;
 #[cfg(test)]
+mod pickup_reaction_tests;
+#[cfg(test)]
+mod retail_unit_parity_tests;
+#[cfg(test)]
 pub(crate) mod situational_modifiers_tests;
 pub mod snipers;
 pub mod soldier_fire_cycles;
@@ -57,6 +67,7 @@ pub mod suppression;
 #[cfg(test)]
 pub(crate) mod suppression_and_grenade_tests;
 pub mod target_choice;
+pub mod turret_laying;
 pub mod team_weapon_crews;
 pub mod team_weapon_pack_up;
 #[cfg(test)]

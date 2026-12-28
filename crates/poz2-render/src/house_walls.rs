@@ -57,7 +57,8 @@ pub type HouseWallMaterial = ExtendedMaterial<StandardMaterial, HouseWallExt>;
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
 pub struct HouseWallExt {
     /// `HouseWallParams` of the shader: how much of the sheet's colour shows (1 on the outer
-    /// face of a wall, 0 on the inner), [`OPENING_BELOW`], [`PAINT_ROUGHNESS`], unused.
+    /// face of a wall, 0 on the inner), [`OPENING_BELOW`], [`PAINT_ROUGHNESS`], and how worn the
+    /// house is, 0 to 1 ([`crate::building_wear`]).
     #[uniform(100)]
     pub params: Vec4,
     /// The sheet's colour, and in alpha what a wall shows there ([`RgmDecalSheet`]).

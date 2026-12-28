@@ -1,6 +1,7 @@
 //! Playtest reports of v0.86.0 against retail: snares on every kind of vehicle (BUG-671 to
 //! 673), the Oberkommando's wire (BUG-675), houses that stop shells (BUG-676), garrisons
 //! that take their orders (BUG-678) and the base's Flak 38 (BUG-679).
+use poz2_map::portable_math::PortableMath;
 use super::vehicles::bulletins_and_crush_tests::built;
 use super::commanders::commander_cards_tests::{each, run};
 use super::abilities::execution_audit_tests::{army_of, grant, put, raise, range_world, spawn};
@@ -465,7 +466,7 @@ fn the_okw_base_flak_turns_all_the_way_round_and_is_called_so() {
             .retain(|b| b.kind != BuildingKind::BaseBunker || b.id == keep);
         let b = w.buildings.iter_mut().find(|b| b.id == keep).unwrap();
         (b.x, b.z) = (0.0, 0.0);
-        let (x, z) = (yaw.sin() * 20.0, yaw.cos() * 20.0);
+        let (x, z) = (yaw.psin() * 20.0, yaw.pcos() * 20.0);
         let foe = spawn(&mut w, &l, 1, "conscript_squad_mp", x, z, 0.0).unwrap();
         let hp = w.squads[&foe].total_hp();
         for _ in 0..10 * SIM_TICK_HZ {

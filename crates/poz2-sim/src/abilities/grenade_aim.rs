@@ -6,6 +6,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use crate::{dist_sq, Faction, SimWorld, Squad, SquadId};
 
 // =======================================================================================
@@ -78,7 +79,7 @@ impl Squad {
     /// can begin: the turn at a soldier's rate (a vehicle's crew throws from its hatch and a
     /// garrison from its window without one), then [`THROW_FIRE_AIM_SECS`].
     pub(crate) fn turn_to_throw(&mut self, target: (f32, f32)) -> f32 {
-        let yaw = (target.0 - self.x).atan2(target.1 - self.z);
+        let yaw = (target.0 - self.x).patan2(target.1 - self.z);
         let turn = if self.role.is_vehicle() || self.garrisoned_in.is_some() || self.boarded_in.is_some() {
             0.0
         } else {

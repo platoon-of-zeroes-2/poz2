@@ -2,6 +2,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use crate::{*, SimWorld};
 use crate::construction::emplacement_abilities::{EmplacementRound, RoundKind};
 
@@ -73,7 +74,7 @@ impl SimWorld {
         } else {
             aim
         };
-        sq.turret_yaw = (aim.0 - sx).atan2(aim.1 - sz);
+        sq.turret_yaw = (aim.0 - sx).patan2(aim.1 - sz);
         self.m66.rounds.push(EmplacementRound {
             defense_id: 0,
             owner,

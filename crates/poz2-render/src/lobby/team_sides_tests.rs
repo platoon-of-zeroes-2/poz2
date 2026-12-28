@@ -109,6 +109,97 @@ fn bug298_swap_sides_moves_both_teams_across() {
     assert_eq!(state.lobby.slots.iter().map(|s| s.player_id).collect::<Vec<_>>(), before.iter().map(|s| s.player_id).collect::<Vec<_>>());
 }
 
+/// The start pins follow Swap Sides to the other end of the map, offline and hosted, and back.
+#[test]
+fn swap_sides_moves_the_start_pins_to_the_other_end_of_the_map() {
+    let mut offline = lobby(4);
+    let mut hosted = lobby(4);
+    hosted.host_bind_addr = "127.0.0.1:0".into();
+    host_match(&mut hosted);
+    assert!(matches!(hosted.net, NetMode::Host(_)), "{}", hosted.status_text);
+    for (what, state) in [("offline", &mut offline), ("hosted", &mut hosted)] {
+        let before = state.local_start_side();
+        let me = state.lobby.slots[local_slot_index(state)].player_id;
+        for want in [1 - before, before] {
+            state.team_start_picks = vec![(me, 1)];
+            apply_button(state, LobbyButton::SwapSides);
+            assert_eq!(state.local_start_side(), want, "{what}: {}", state.status_text);
+            assert!(state.team_start_picks.is_empty(), "{what}: the claims belong to the old end");
+            assert!(!state.lobby.map_sides_randomized, "{what}: the side shown is the side played");
+        }
+    }
+    let NetMode::Host(host) = &hosted.net else { unreachable!() };
+    assert_eq!(host.lobby().swap_map_sides, hosted.lobby.swap_map_sides, "guests are told the same");
+}
+
+/// While starts are picked, the other team's are dim dots at the other end of the map: nothing
+/// to click, and they change ends with the sides.
+#[test]
+fn the_other_teams_starts_are_dots_on_the_other_half() {
+    let mut app = crate::ui_chrome_tests::lobby_app(1920.0, 1080.0);
+    app.add_systems(Update, (handle_m41_lobby_panels, sync_enemy_starts).chain().after(handle_lobby_ui_and_network));
+    {
+        let mut state = app.world_mut().resource_mut::<LobbyState>();
+        state.profiles.match_rules.team_start_pick = true;
+        let map_path = state.selected_map_path.clone();
+        state.start_spots = Some(StartSpotLayout {
+            map_path,
+            sides: [vec![(-10.0, -10.0), (10.0, -10.0)], vec![(-10.0, 10.0), (0.0, 10.0), (10.0, 10.0)]],
+            width: 40.0,
+            height: 40.0,
+            on_picture: [0.0, 0.0, 1.0, 1.0],
+        });
+    }
+    let dots = |app: &mut App| -> Vec<(f32, f32)> {
+        (0..4).for_each(|_| app.update());
+        let shown = crate::ui_chrome_tests::with::<EnemyStart>(app);
+        assert!(shown.iter().all(|e| app.world().get::<Button>(*e).is_none()));
+        shown
+            .into_iter()
+            .map(|e| app.world().get::<Node>(e).unwrap())
+            .filter(|n| n.display != Display::None)
+            .map(|n| match (n.left, n.top) {
+                (Val::Percent(u), Val::Percent(v)) => (u, v),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    };
+    assert_eq!(dots(&mut app), [(25.0, 75.0), (50.0, 75.0), (75.0, 75.0)]);
+    app.world_mut().resource_mut::<LobbyState>().lobby.swap_map_sides = true;
+    assert_eq!(dots(&mut app), [(25.0, 25.0), (75.0, 25.0)]);
+    app.world_mut().resource_mut::<LobbyState>().profiles.match_rules.team_start_pick = false;
+    assert_eq!(dots(&mut app), []);
+}
+
+/// Any army can be taken in any seat; only the start is refused, and says why.
+#[test]
+fn an_army_of_the_other_side_is_taken_and_only_start_is_blocked() {
+    for net in ["offline", "hosted"] {
+        let mut state = lobby(4);
+        add_cpu(&mut state, 0);
+        if net == "hosted" {
+            state.host_bind_addr = "127.0.0.1:0".into();
+            host_match(&mut state);
+        }
+        let me = local_slot_index(&state) as u8;
+        for faction in Faction::all() {
+            apply_button(&mut state, LobbyButton::Faction(me));
+            let option = Faction::all().iter().position(|f| *f == faction).unwrap() as u8;
+            assert!(button_style(&state, &[], LobbyButton::FactionPick(option)).2, "{net}: {faction:?} is on offer");
+            apply_button(&mut state, LobbyButton::FactionPick(option));
+            assert_eq!(local_faction(&state), faction, "{net}");
+            let clash = !faction.is_allies();
+            assert_eq!(match_pane::start_blocker(&state).is_some(), clash, "{net}: {faction:?}");
+            assert_eq!(role_text(&state, &[], LobbyTextRole::Blocker).0.is_empty(), !clash, "{net}: {faction:?}");
+            assert_ne!(button_style(&state, &[], LobbyButton::Start).0 == GO, clash, "{net}: {faction:?}");
+        }
+        set_army(&mut state, usize::from(me), Faction::Wehrmacht);
+        apply_button(&mut state, LobbyButton::Start);
+        assert!(state.pending_launch.is_none() && start_countdown::lan_countdown(&state).is_none(), "{net}");
+        assert!(state.status_text.starts_with("Cannot start: "), "{net}: {}", state.status_text);
+    }
+}
+
 /// A draft keeps a German captain's team on the Axis side of the table.
 #[test]
 fn bug298_a_draft_keeps_the_captains_side() {

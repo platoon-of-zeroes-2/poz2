@@ -6,6 +6,7 @@
 //! (`wild_hedge_*`, 350 HP) only give way to `crush_heavy` tanks, satchel charges, or
 //! enough cannon fire.
 
+use poz2_map::portable_math::PortableMath;
 use crate::garrison::house_footprints::HouseBox;
 use crate::*;
 use poz2_map::CrushTier;
@@ -327,9 +328,9 @@ impl SimWorld {
             let at = (sq.x, sq.z);
             let hull = self.m85_hull_of(sq);
             let (half_width, half_len) = self.vehicle_hull_half(sq);
-            let reach = half_width.hypot(half_len) + BUILDING_SCRAPE_MARGIN_M;
+            let reach = half_width.phypot(half_len) + BUILDING_SCRAPE_MARGIN_M;
             let way = if vehicles::vehicle_facing::drives_reversed(sq) { -1.0 } else { 1.0 };
-            let (fx, fz) = (sq.facing_yaw.sin() * way, sq.facing_yaw.cos() * way);
+            let (fx, fz) = (sq.facing_yaw.psin() * way, sq.facing_yaw.pcos() * way);
             let touched = houses.iter().filter(|h| h.near(at, reach)).find(|h| {
                 let into = h.away(at);
                 // One that drives along the wall, or away from it, does not rub.

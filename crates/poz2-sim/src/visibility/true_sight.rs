@@ -7,6 +7,7 @@
 //! house and is seen in it. Low cover is in no table: units see over it. Recon planes,
 //! flares and revealed areas look from above and ignore all of this.
 
+use poz2_map::portable_math::PortableMath;
 use crate::{SimWorld, TeamId, combat::shot_blockers::ShotBlocker};
 
 /// One thing that hides what is behind it: an oriented box.
@@ -149,8 +150,8 @@ impl SimWorld {
                 entity_id: b.entity_id,
                 x: b.x,
                 z: b.z,
-                tangent_x: b.footprint_yaw.cos(),
-                tangent_z: b.footprint_yaw.sin(),
+                tangent_x: b.footprint_yaw.pcos(),
+                tangent_z: b.footprint_yaw.psin(),
                 half_len,
                 half_depth,
             });

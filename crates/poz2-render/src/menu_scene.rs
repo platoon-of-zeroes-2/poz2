@@ -39,6 +39,8 @@ pub(crate) struct MenuScene {
     shown: Option<bool>,
     /// The menu stopped the clock, so Resume Match starts it again.
     stopped_the_clock: bool,
+    /// What the menu opened over was a replay.
+    was_replay: bool,
 }
 
 /// True while the battlefield is on screen: its models, effects and bars have work to do.
@@ -74,6 +76,7 @@ pub(crate) fn return_to_menu(
     }
     postgame.quit_to_lobby = false;
     postgame.reset();
+    scene.was_replay = playback.active;
     if playback.active {
         playback.stop();
         snapshots.clear();
@@ -116,7 +119,7 @@ type MatchVisual = Or<(
 #[allow(clippy::type_complexity)]
 pub(crate) fn sync_menu_scene(
     mut commands: Commands,
-    lobby: Res<LobbyState>,
+    mut lobby: ResMut<LobbyState>,
     mut sim: ResMut<SimResource>,
     mut ctrl: ResMut<PlayerControlState>,
     mut corpses: ResMut<CorpseTracker>,
@@ -131,6 +134,9 @@ pub(crate) fn sync_menu_scene(
     let before = scene.shown.replace(menu);
     if menu && before == Some(false) {
         stop_the_clock(&mut sim, &mut scene);
+        // Resume Match goes back to a match of one's own that nobody has won yet.
+        let replay = std::mem::take(&mut scene.was_replay);
+        lobby.match_behind = !replay && matches!(sim.active_net, NetMode::Offline) && sim.world.winner_team.is_none();
         for visual in &visuals {
             if let Some(entity) = commands.get_entity(visual) {
                 entity.despawn_recursive();

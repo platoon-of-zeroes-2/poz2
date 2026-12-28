@@ -1,5 +1,6 @@
 //! Guns mounted on structures: Bofors, flak emplacements and the OKW headquarters.
 
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 use crate::construction::retail_constructions::{FLAK_EMPLACEMENT_DAMAGE, FLAK_EMPLACEMENT_RANGE_M};
 
@@ -55,7 +56,7 @@ pub(crate) fn received_fire_mods(target: &Squad, weapon: &stats::WeaponStats) ->
 /// How far `target` walks while a shell is in the air for `secs`.
 pub(crate) fn walked_during_flight(target: &Squad, secs: f32) -> (f32, f32) {
     let d = target.cur_speed.max(0.0) * secs.clamp(0.0, 2.0);
-    (target.facing_yaw.sin() * d, target.facing_yaw.cos() * d)
+    (target.facing_yaw.psin() * d, target.facing_yaw.pcos() * d)
 }
 
 /// Average seconds between Bofors rounds: three bursts of 3.25 s at 2 rounds/s with

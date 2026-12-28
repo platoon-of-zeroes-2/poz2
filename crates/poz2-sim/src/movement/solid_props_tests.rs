@@ -2,6 +2,7 @@
 //!
 //! The `movement_blocker` boxes, map barbed wire, groves, boulders and ruins that retail
 //! closes the ground under and the sim used to walk and drive through.
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 use crate::pathing::FOOT_WALL_PAD_M;
 use poz2_map::{PlacedEntity, ScenarioMap};
@@ -849,7 +850,7 @@ fn a_solid_prop_stands_at_its_simbox_offset_and_heading() {
     );
     // Blueprint x along world +x, blueprint z along world +z; then the same turned a
     // quarter (x along +z, z along -x); then the first tipped 60 degrees about its x axis.
-    let (c, s) = (60.0f32.to_radians().cos(), 60.0f32.to_radians().sin());
+    let (c, s) = (60.0f32.to_radians().pcos(), 60.0f32.to_radians().psin());
     // (basis x, basis y, basis z, box centre off the placement, box heading)
     type Case = ([f32; 3], [f32; 3], [f32; 3], (f32, f32), (f32, f32));
     let cases: [Case; 3] = [

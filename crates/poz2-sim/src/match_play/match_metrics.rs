@@ -9,6 +9,7 @@
 //!
 //! Neither probe writes to the world. Call `on_tick` once after each [`SimWorld::step`].
 
+use poz2_map::portable_math::PortableMath;
 use std::collections::{BTreeMap, VecDeque};
 
 use crate::{
@@ -252,11 +253,11 @@ fn on_foot_in_field(world: &SimWorld, sq: &Squad) -> bool {
 }
 
 fn len(v: (f32, f32)) -> f32 {
-    v.0.hypot(v.1)
+    v.0.phypot(v.1)
 }
 
 fn turn_between(a: (f32, f32), b: (f32, f32)) -> f32 {
-    wrap_angle(a.0.atan2(a.1) - b.0.atan2(b.1)).abs()
+    wrap_angle(a.0.patan2(a.1) - b.0.patan2(b.1)).abs()
 }
 
 impl FlowProbe {
@@ -677,7 +678,8 @@ fn spending_kind(cmd: &crate::SimCommand) -> usize {
         | C::ResearchFactionTech { .. }
         | C::ResearchBuildingTech { .. }
         | C::CancelBuilding { .. }
-        | C::DeploySwsTruck { .. } => 2,
+        | C::DeploySwsTruck { .. }
+        | C::SendSwsTruck { .. } => 2,
         C::UpgradeSquad { .. }
         | C::UpgradeSquadCommander { .. }
         | C::PurchaseSquadKitUpgrade { .. } => 3,
@@ -1418,7 +1420,7 @@ impl BattleProbe {
                         .then(a.id.cmp(&b.id))
                 });
                 if let Some(o) = nearest {
-                    let yaw = (o.x - sq.x).atan2(o.z - sq.z);
+                    let yaw = (o.x - sq.x).patan2(o.z - sq.z);
                     c.gun_ticks += 1;
                     c.gun_facing += u64::from(
                         wrap_angle(yaw - sq.facing_yaw).abs()
@@ -1579,7 +1581,7 @@ pub fn trace_line(world: &SimWorld, id: SquadId) -> Option<String> {
                 sq.x + goal.0,
                 sq.z + goal.1,
                 len(step) / stride,
-                step.0.atan2(step.1).to_degrees()
+                step.0.patan2(step.1).to_degrees()
             )
         })
         .collect();
@@ -1833,7 +1835,7 @@ pub fn homecoming_audit(
     for iz in -n..=n {
         for ix in -n..=n {
             let (dx, dz) = (ix as f32 * HOME_LATTICE_M, iz as f32 * HOME_LATTICE_M);
-            let far = dx.hypot(dz);
+            let far = dx.phypot(dz);
             if far > HOME_FAR_M || (far > HOME_NEAR_M && (ix % 2 != 0 || iz % 2 != 0)) {
                 continue;
             }

@@ -539,8 +539,8 @@ impl SkyIblConfig {
     pub fn soldier_fill_light(&self) -> (DirectionalLight, Transform) {
         let sun_lux = RETAIL_SUN_LUX_PER_INTENSITY * self.sun_diffuse_intensity;
         let [r, g, b] = self.soldier_light.rgb;
-        // Warm the retail colour slightly toward the sun so it reads as bounce light.
-        let warm = Color::srgb_u8(r, g, b).mix(&Color::srgb(1.0, 0.86, 0.68), 0.25);
+        // Retail's fill is as orange as its sun; by day bounce light is nearly white.
+        let warm = Color::srgb_u8(r, g, b).mix(&Color::srgb(0.98, 0.96, 0.92), 0.45);
         let dir = retail_sun_direction(
             self.soldier_light.orbit_degrees,
             self.soldier_light.angle_degrees.max(8.0),

@@ -1,5 +1,6 @@
 //! Milestone 24 lane A: negative cover on open roads, spread-out squads that line up
 //! tightly behind cover, and soldiers who walk around things instead of through them.
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 use poz2_map::{COVER_CELL_HEAVY, TerrainSpline, TerrainSplinePoint};
 
@@ -598,7 +599,7 @@ fn live_city_17_squad_lines_up_along_a_concrete_wall() {
         if w.nav.is_blocked_world_for(cx, cz, NavAgent::Infantry) {
             continue;
         }
-        let slots = w.preview_formation(cx, cz, (-wall.normal_x).atan2(-wall.normal_z), false, 4);
+        let slots = w.preview_formation(cx, cz, (-wall.normal_x).patan2(-wall.normal_z), false, 4);
         let hugging = slots
             .iter()
             .filter(|s| s.level > 0 && s.cover_facing.is_some())

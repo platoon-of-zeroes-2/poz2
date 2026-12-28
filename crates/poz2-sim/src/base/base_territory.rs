@@ -2,6 +2,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use crate::{*, SimWorld};
 
 // ---- BUG-245: British emplacements stay in friendly territory -------------------------------
@@ -264,7 +265,7 @@ impl SimWorld {
             let spots = ((radius * std::f32::consts::TAU / 6.0).round() as usize).clamp(12, 72);
             for k in 0..spots {
                 let ang = k as f32 * std::f32::consts::TAU / spots as f32;
-                let (x, z) = (hx + ang.cos() * radius, hz + ang.sin() * radius);
+                let (x, z) = (hx + ang.pcos() * radius, hz + ang.psin() * radius);
                 if !self.point_in_player_base(player_id, x, z) || !foot.contains(x, z) {
                     continue;
                 }
@@ -386,7 +387,7 @@ pub(crate) fn base_site(w: &SimWorld, player_id: PlayerId, kind: BuildingKind) -
     for ring in 3..9 {
         for k in 0..16 {
             let (a, r) = (k as f32 * std::f32::consts::TAU / 16.0, ring as f32 * 4.0);
-            let (x, z) = (p.hq_x + a.cos() * r, p.hq_z + a.sin() * r);
+            let (x, z) = (p.hq_x + a.pcos() * r, p.hq_z + a.psin() * r);
             if w.base_building_placement_ok(player_id, kind, x, z) {
                 return (x, z);
             }

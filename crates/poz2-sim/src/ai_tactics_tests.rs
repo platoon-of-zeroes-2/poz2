@@ -1,5 +1,6 @@
 //! Milestone 86 tests: the named AI rules one by one. What each is worth over whole matches
 //! is measured with `poz2 ai-rubric` (`docs/bug-log.md`).
+use poz2_map::portable_math::PortableMath;
 use crate::ai_ladder::{
     AiM86, Card, Posture, RULES, Rule, RuleSet, SEC, SeenWork, gun_too_many, slips_of,
 };
@@ -475,8 +476,8 @@ fn a_gun_that_opens_up_is_not_turned_round_first() {
     let mut ai = TacticalAiController::new_with_level(0, 20);
     let mut gave = Vec::new();
     // 20 degrees off the axis, straight at the gun.
-    let (sin, cos) = 20f32.to_radians().sin_cos();
-    let heading = (-cos).atan2(-sin);
+    let (sin, cos) = 20f32.to_radians().psin_cos();
+    let heading = (-cos).patan2(-sin);
     let mut opened = false;
     for step in 0..60 {
         let away = 60.0 - 0.75 * step as f32;
@@ -609,6 +610,7 @@ fn nobody_shoots_after_a_tank_whose_wreck_lies_there() {
         role: SquadRole::LightTank,
         x: 48.0,
         z: 0.0,
+        age_ticks: u32::MAX,
     });
     assert_eq!(think(&mut ai, &obs), []);
 }
@@ -629,6 +631,7 @@ fn an_abandoned_gun_the_enemy_is_nearer_to_is_shot() {
         role: SquadRole::MachineGun,
         x: 30.0,
         z: 0.0,
+        age_ticks: 5 * crate::SIM_TICK_HZ,
     });
     assert_eq!(
         think(&mut playing(Rule::DenyWeapon), &obs),
@@ -1100,9 +1103,9 @@ fn the_strafe_comes_from_the_side_and_the_plane_looks_from_beside() {
         (15.0..=30.0).contains(&off),
         "recon {off} m beside the target"
     );
-    assert!(heading.sin().abs() < 0.1, "along the hull: {heading}");
+    assert!(heading.psin().abs() < 0.1, "along the hull: {heading}");
     assert!(
-        heading.cos() < 0.0,
+        heading.pcos() < 0.0,
         "in from the northern edge, which is nearer: {heading}"
     );
 }

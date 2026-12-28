@@ -9,6 +9,7 @@
 //! little over a metre apart. Work only advances within [`ENGINEER_WORK_RANGE_M`] of the
 //! rim (plus the squad's own spread).
 
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 
 /// Retail `soviet_repair_ability_mp` `ability_bag.range`: work reach from the target's
@@ -97,7 +98,7 @@ impl WorkShape {
             WorkShape::Disc { x, z, r } => {
                 let rr = r + gap;
                 let th = s / rr.max(1e-3);
-                let (sn, cs) = th.sin_cos();
+                let (sn, cs) = th.psin_cos();
                 ((x + rr * sn, z + rr * cs), (sn, cs))
             }
             WorkShape::Box {
@@ -157,7 +158,7 @@ impl WorkShape {
     fn nearest_param(&self, gap: f32, px: f32, pz: f32) -> f32 {
         match *self {
             WorkShape::Disc { x, z, r } => {
-                let mut th = (px - x).atan2(pz - z);
+                let mut th = (px - x).patan2(pz - z);
                 if th < 0.0 {
                     th += std::f32::consts::TAU;
                 }
@@ -242,7 +243,7 @@ pub fn work_layout(
         })
         .collect();
     let (cx, cz) = shape.centre();
-    let facing = (cx - stand.0).atan2(cz - stand.1);
+    let facing = (cx - stand.0).patan2(cz - stand.1);
     WorkLayout {
         stand,
         offsets,
@@ -379,7 +380,7 @@ impl SimWorld {
             if let Some(sq) = self.squads.get_mut(&sid) {
                 sq.target_pos = None;
                 sq.waypoints.clear();
-                sq.desired_facing = Some((cx - x).atan2(cz - z));
+                sq.desired_facing = Some((cx - x).patan2(cz - z));
                 set_formation_goal(sq, offsets);
             }
             return true;
@@ -640,7 +641,7 @@ impl SimWorld {
             if let Some(sq) = self.squads.get_mut(&sid) {
                 sq.target_pos = None;
                 sq.waypoints.clear();
-                sq.desired_facing = Some((cx - x).atan2(cz - z));
+                sq.desired_facing = Some((cx - x).patan2(cz - z));
                 set_formation_goal(sq, offsets);
             }
             return true;

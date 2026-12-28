@@ -176,12 +176,18 @@ fn left_and_right_clicks_on_the_rack_both_send_the_squad() {
 }
 
 #[test]
-fn badges_over_the_rack_name_each_weapon_and_its_price_and_can_be_clicked() {
+fn badges_over_the_rack_show_each_weapon_and_its_price_and_can_be_clicked() {
     let mut w = us();
     let mut app = App::new();
     app.add_plugins(MinimalPlugins).init_resource::<RackBadgeRects>();
     app.insert_resource(crate::m21_render_clarity_tests::sim_with(w.clone(), crate::FogPov::Team0Blue));
     app.add_systems(Update, sync_usf_rack_badges);
+    let mut bank = UiIconBank::default();
+    let pictures = [RackGun::Bar.silhouette(), RackGun::Bazooka.silhouette(), MUNITIONS_ICON];
+    for (i, name) in pictures.iter().enumerate() {
+        bank.handles.insert((*name).to_string(), Handle::weak_from_u128(i as u128 + 1));
+    }
+    app.insert_resource(bank);
     app.update();
     let count = |app: &mut App| app.world_mut().query::<&RackBadges>().iter(app.world()).count();
     assert_eq!(count(&mut app), 0, "nothing on the rack");
@@ -194,12 +200,14 @@ fn badges_over_the_rack_name_each_weapon_and_its_price_and_can_be_clicked() {
     assert_eq!(count(&mut app), 1);
     let world = app.world_mut();
     let texts: Vec<String> = world.query::<&Text>().iter(world).map(|t| t.0.clone()).collect();
-    for want in ["BAR", "60 MU", "BAZOOKA", "50 MU"] {
-        assert!(texts.iter().any(|t| t == want), "{want} in {texts:?}");
-    }
-    let red: Vec<RackGun> =
+    assert_eq!(texts, ["60", "50"], "the price is all the writing there is");
+    let shown = |world: &mut World, i: u128| {
+        world.query::<&ImageNode>().iter(world).filter(|n| n.image == Handle::weak_from_u128(i)).count()
+    };
+    assert_eq!([1, 2, 3].map(|i| shown(world, i)), [1, 1, 2], "each silhouette once, munitions beside both prices");
+    let red: Vec<f32> =
         world.query::<(&RackPrice, &TextColor)>().iter(world).filter(|(_, c)| c.0 == HUD_CRIMSON).map(|(p, _)| p.0).collect();
-    assert_eq!(red, [RackGun::Bar], "55 munitions buy a Bazooka and no BAR");
+    assert_eq!(red, [60.0], "55 munitions buy a Bazooka and no BAR");
 
     let guns = [RackGun::Bar, RackGun::Bazooka, RackGun::M1919];
     let places = RackBadgeRects(badge_rects(&guns, Vec2::new(500.0, 400.0)));
@@ -208,4 +216,30 @@ fn badges_over_the_rack_name_each_weapon_and_its_price_and_can_be_clicked() {
         assert!(r.max.y <= 400.0, "above the rack");
     }
     assert_eq!(places.at(Some(Vec2::new(500.0, 410.0))), None);
+}
+
+/// The pointer is the grabbing hand over a rack a selected squad can use, and only then.
+#[test]
+fn the_pointer_grabs_over_a_rack_only_with_a_squad_that_can_carry_something() {
+    use crate::gui::cursor::{CursorKind, cursor_context_from_world, select_cursor_kind};
+    let mut w = us();
+    research(&mut w);
+    let rack = usf_rack(&w, 0).unwrap();
+    let rifles = squad(&mut w, SquadRole::LineInfantry, rack.x + 40.0, rack.z);
+    let gunners = squad(&mut w, SquadRole::MachineGun, rack.x + 40.0, rack.z - 6.0);
+    let pointer = |ids: &[SquadId], x: f32| {
+        let mut ctrl = PlayerControlState::default();
+        ctrl.selected.extend(ids);
+        let mut app = crate::qol_tests::input_app(w.clone(), ctrl, (x, rack.z));
+        app.update();
+        let world = app.world();
+        select_cursor_kind(&cursor_context_from_world(world.resource(), world.resource(), None))
+    };
+    assert_eq!(pointer(&[rifles], rack.x), CursorKind::Recrew);
+    assert_eq!(pointer(&[rifles, gunners], rack.x), CursorKind::Recrew);
+    assert_ne!(pointer(&[gunners], rack.x), CursorKind::Recrew, "a gun crew takes nothing");
+    assert_ne!(pointer(&[], rack.x), CursorKind::Recrew, "nobody selected");
+    assert_ne!(pointer(&[rifles], rack.x + 12.0), CursorKind::Recrew, "beside it");
+    let on_badge = pickup_hover(&w, 0, &set(&[rifles]), None, None, Some(RackGun::Bazooka));
+    assert!(on_badge && !pickup_hover(&w, 0, &set(&[gunners]), None, None, Some(RackGun::Bazooka)));
 }

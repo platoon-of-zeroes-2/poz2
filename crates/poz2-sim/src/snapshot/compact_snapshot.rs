@@ -188,17 +188,19 @@ impl SimWorld {
         if crate::fnv1a(&raw) != sum {
             return Err("compact snapshot checksum mismatch".into());
         }
-        let scope = MapCodecScope::enter(MapCodec::Restore(Some(map)));
-        let mut dec = crate::snapshot::world_snapshot::codec::Decoder::new(&raw);
-        let world =
-            SimWorld::deserialize(&mut dec).map_err(|e| format!("compact snapshot: {e}"))?;
-        if !dec.is_empty() {
-            return Err("compact snapshot has trailing bytes".into());
-        }
-        if scope.restore_unused() {
-            return Err("compact snapshot carries no map field".into());
-        }
-        Ok(world)
+        crate::snapshot::world_snapshot::on_roomy_stack(move || {
+            let scope = MapCodecScope::enter(MapCodec::Restore(Some(map)));
+            let mut dec = crate::snapshot::world_snapshot::codec::Decoder::new(&raw);
+            let world =
+                SimWorld::deserialize(&mut dec).map_err(|e| format!("compact snapshot: {e}"))?;
+            if !dec.is_empty() {
+                return Err("compact snapshot has trailing bytes".into());
+            }
+            if scope.restore_unused() {
+                return Err("compact snapshot carries no map field".into());
+            }
+            Ok(Box::new(world))
+        })
     }
 }
 

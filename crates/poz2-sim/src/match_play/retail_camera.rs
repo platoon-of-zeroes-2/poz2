@@ -7,6 +7,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use std::collections::BTreeMap;
 
 // ---------------------------------------------------------------------------------------
@@ -102,6 +103,6 @@ impl RetailCameraConfig {
 /// `retail_dist_m` at the retail [`RETAIL_CAMERA_FOV_DEG`] (38 m retail is about 52 m at
 /// a 45° lens).
 pub fn camera_distance_for_fov(retail_dist_m: f32, render_vfov_deg: f32) -> f32 {
-    let half = |deg: f32| (deg.to_radians() * 0.5).tan().max(1e-4);
+    let half = |deg: f32| (deg.to_radians() * 0.5).ptan().max(1e-4);
     retail_dist_m * half(RETAIL_CAMERA_FOV_DEG) / half(render_vfov_deg)
 }

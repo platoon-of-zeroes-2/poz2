@@ -2,6 +2,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 // ---- grenade assaults (BUG-154) ----------------------------------------------------------
 
 /// Milestone 58 state: the grenade-assault volleys in the hand and in the air.
@@ -66,8 +67,8 @@ impl crate::SimWorld {
             let delay = VOLLEY_STAGGER_SECS * i as f32;
             let mut g = template.clone();
             g.id = id;
-            g.target_x = template.target_x + angle.sin() * VOLLEY_SPREAD_M;
-            g.target_z = template.target_z + angle.cos() * VOLLEY_SPREAD_M;
+            g.target_x = template.target_x + angle.psin() * VOLLEY_SPREAD_M;
+            g.target_z = template.target_z + angle.pcos() * VOLLEY_SPREAD_M;
             g.fuse_total = template.fuse_total + delay;
             g.fuse_remaining = template.fuse_remaining + delay;
             self.grenades.push(g);

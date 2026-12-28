@@ -14,6 +14,33 @@ use poz2_sim::{SimWorld, Squad, SquadId};
 
 use crate::{UnitArtKind, anim::SoldierClipId, air_drops::Jump, soldier_pose::BodyEase, walk_motion::{feet, same_men}, wrap_pi};
 
+/// Blood on the ground: what its texture is multiplied by, how much it hides of what is under it
+/// and how rough it is.
+///
+/// Retail's splatter is a dull brown (sRGB 59, 32, 18) that its own shader colours. Multiplied by
+/// a dark red it was all but black on snow, so the tint makes up for it: red well over one.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Blood {
+    pub tint: LinearRgba,
+    pub roughness: f32,
+}
+
+/// Under a man who was shot.
+pub(crate) const BLOOD: Blood = Blood { tint: LinearRgba::new(6.0, 0.30, 0.72, 0.96), roughness: 0.42 };
+
+/// Under a man an explosion killed: thinner, darker and soaked in.
+pub(crate) const BLAST_BLOOD: Blood = Blood { tint: LinearRgba::new(4.6, 0.30, 0.72, 0.90), roughness: 0.78 };
+
+pub(crate) fn blood_material(blood: Blood, splatter: Handle<Image>) -> StandardMaterial {
+    StandardMaterial {
+        base_color: blood.tint.into(),
+        base_color_texture: Some(splatter),
+        alpha_mode: AlphaMode::Blend,
+        perceptual_roughness: blood.roughness,
+        ..default()
+    }
+}
+
 /// A soldier gone from his squad since the last frame, as he was drawn in it.
 #[derive(Debug, Clone)]
 pub(crate) struct FallenMan {
@@ -157,6 +184,67 @@ mod tests {
             ease: BodyEase::default(),
             jump: None,
         }
+    }
+
+    /// How the two bloods look on sunlit snow and on snow in the shade, under the battlefield's
+    /// own tone curve and winter grade: the mean of the middle of the pool.
+    fn blood_on_snow() -> Option<[[[i32; 3]; 2]; 2]> {
+        const PX: u32 = 128;
+        let vfs = crate::building_texture_audit::modded_vfs()?;
+        let mut stage = crate::test_pictures::Stage::new(PX, PX, |_| {})?;
+        let world = stage.app.world_mut();
+        let splatter = {
+            let mut images = world.resource_mut::<Assets<Image>>();
+            crate::load_vfs_rgt_handle(&vfs, "data/art/fx/textures/blood/blood_big_splatter.rgt", &mut images)?
+        };
+        let camera = stage.look(Transform::from_xyz(0.0, 0.0, 5.0), 1.0, 1.0);
+        let world = stage.app.world_mut();
+        world.get_mut::<Camera>(camera).unwrap().hdr = true;
+        let grade = crate::sky_ibl::SkyIblConfig { snow_depth: 0.4, ..crate::sky_ibl::SkyIblConfig::langres_default() }.color_grading();
+        world.entity_mut(camera).insert((crate::sky_ibl::TONE_CURVE, grade));
+        let card = world.resource_mut::<Assets<Mesh>>().add(Rectangle::new(1.0, 1.0));
+        let mut shoot = |blood: Blood, light: f32| {
+            let world = stage.app.world_mut();
+            let mut mats = world.resource_mut::<Assets<StandardMaterial>>();
+            // Lit by hand: what falls on the snow falls on the blood.
+            let snow = mats.add(StandardMaterial {
+                base_color: LinearRgba::rgb(0.75 * light, 0.77 * light, 0.80 * light).into(),
+                unlit: true,
+                ..default()
+            });
+            let t = blood.tint;
+            let lit = Blood { tint: LinearRgba::new(t.red * light, t.green * light, t.blue * light, t.alpha), ..blood };
+            let red = mats.add(StandardMaterial { unlit: true, ..blood_material(lit, splatter.clone()) });
+            let cards = [(snow, 0.0), (red, 0.1)].map(|(mat, z)| {
+                world.spawn((Mesh3d(card.clone()), MeshMaterial3d(mat), Transform::from_xyz(0.0, 0.0, z))).id()
+            });
+            let picture = stage.shoot();
+            for card in cards {
+                stage.app.world_mut().despawn(card);
+            }
+            let mut seen: Vec<[i32; 3]> = (0..PX * PX).map(|i| picture.at(i % PX, i / PX)).collect();
+            seen.sort_by_key(|p| p[1]);
+            let pool = &seen[..seen.len() / 20];
+            [0, 1, 2].map(|i| pool.iter().map(|p| p[i]).sum::<i32>() / pool.len() as i32)
+        };
+        Some([BLOOD, BLAST_BLOOD].map(|blood| [0.93, 0.25].map(|light| shoot(blood, light))))
+    }
+
+    #[test]
+    fn blood_on_snow_is_deep_crimson_and_neither_black_nor_bright() {
+        let Some(seen) = blood_on_snow() else {
+            eprintln!("skipping: no install or no graphics card");
+            return;
+        };
+        println!("shot [sun, shade], blast [sun, shade]: {seen:?}");
+        let [[shot, shot_shade], [blast, blast_shade]] = seen;
+        assert!((95..=140).contains(&shot[0]), "deep, not bright: {shot:?}");
+        for (name, [r, g, b], times) in
+            [("shot", shot, 2.5), ("in the shade", shot_shade, 2.5), ("blast", blast, 1.6), ("blast in the shade", blast_shade, 1.6)]
+        {
+            assert!(r >= 30 && r as f32 > times * g.max(b) as f32, "{name}: red and not black: {r} {g} {b}");
+        }
+        assert!(blast[0] <= shot[0], "an explosion's is no brighter: {blast:?}, {shot:?}");
     }
 
     /// A blow from any side throws a man away from it, whichever way he faces.

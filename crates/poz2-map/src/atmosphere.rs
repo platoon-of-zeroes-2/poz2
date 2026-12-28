@@ -15,6 +15,7 @@
 //! [`crate::ScenarioMap::atmosphere`]) so `ScenarioMap { .. }` literals elsewhere keep
 //! compiling.
 
+use crate::portable_math::PortableMath;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
@@ -261,7 +262,7 @@ impl Atmosphere {
     pub fn sun_direction(&self) -> [f32; 3] {
         let az = self.sun_orbit_degrees.to_radians();
         let el = self.sun_angle_degrees.to_radians();
-        [el.cos() * az.cos(), el.sin(), el.cos() * az.sin()]
+        [el.pcos() * az.pcos(), el.psin(), el.pcos() * az.psin()]
     }
 
     /// Decode a raw v2048 "Atmosphere Data" payload (the `DATA DATA` chunk body, or a

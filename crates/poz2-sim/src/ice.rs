@@ -7,6 +7,7 @@
 //! whatever stands on it and blocks pathing until it refreezes. A heavy tank (retail
 //! `crush_ext/ice_damage` 170 and up) on badly cracked ice finishes it off under its weight.
 
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 
 /// Hitpoints of one 2 m ice cell.
@@ -20,11 +21,11 @@ pub const ICE_WEIGHT_DAMAGE_PER_SEC_FRACTION: f32 = 0.25;
 /// Retail `ice_damage` from which a vehicle is heavy enough to break cracked ice (heavy tanks).
 pub const ICE_HEAVY_WEIGHT: f32 = 170.0;
 /// Seconds an open-water hole stays open before it skins over as cracked ice.
-pub const ICE_REFREEZE_SECS: f32 = 30.0;
+pub const ICE_REFREEZE_SECS: f32 = 90.0;
 /// Seconds for skinned-over ice to thicken back to solid (from 30% to 60% hitpoints).
-pub const ICE_THICKEN_SECS: f32 = 20.0;
+pub const ICE_THICKEN_SECS: f32 = 45.0;
 /// Quiet seconds after the last blast before damaged ice starts to thicken again.
-pub const ICE_REGEN_DELAY_SECS: f32 = 5.0;
+pub const ICE_REGEN_DELAY_SECS: f32 = 15.0;
 /// Terrain this far under the local water plane counts as a basin (m).
 pub const ICE_BASIN_DEPTH_M: f32 = 0.3;
 
@@ -226,7 +227,7 @@ impl SimWorld {
                 let n = ((r * std::f32::consts::TAU / 2.0).ceil() as usize).max(6);
                 (0..n).any(|i| {
                     let a = i as f32 * std::f32::consts::TAU / n as f32;
-                    icy(x + a.sin() * r, z + a.cos() * r)
+                    icy(x + a.psin() * r, z + a.pcos() * r)
                 })
             })
     }

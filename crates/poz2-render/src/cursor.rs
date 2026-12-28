@@ -275,7 +275,7 @@ pub enum CursorKind {
     ReverseMove,
     /// Infantry selected, hovering a garrisonable building.
     Garrison,
-    /// Infantry selected, hovering a decrewed team weapon.
+    /// Infantry selected, hovering a decrewed team weapon, or a weapon rack they can use.
     Recrew,
     /// Infantry selected, hovering low cover they would vault.
     Vault,
@@ -284,8 +284,8 @@ pub enum CursorKind {
     CoverNegative,
     DeepSnow,
     DeepMud,
-    /// BUG-166: the pointer is off the playable map, where no order goes (retail
-    /// `cant_move`).
+    /// BUG-166: the pointer is off the playable map, where no order goes. Drawn as a red
+    /// no-entry sign ([`no_entry_sign`]) in place of the small retail `cant_move` arrow.
     CantMove,
 }
 
@@ -376,6 +376,9 @@ pub struct CursorContextInput {
     pub hover_garrison: bool,
     pub hover_recrew: bool,
     pub hover_vault: bool,
+    /// A weapon rack, or a badge over one, that a selected squad can take a weapon from
+    /// (retail `modal_pickup_slotitem`, the grabbing hand).
+    pub hover_rack: bool,
     /// An unfinished or damaged friendly building or field defense a selected squad can
     /// build, assist or repair (retail build / repair cursor).
     pub hover_build_site: bool,
@@ -410,8 +413,8 @@ pub fn select_cursor_kind(input: &CursorContextInput) -> CursorKind {
     if input.over_ui {
         return CursorKind::Default;
     }
-    // BUG-166: off the playable map a selection or an armed order has nowhere to go.
-    if input.off_map && (input.has_selection || input.modal != ModalCursor::None) {
+    // BUG-166: off the playable map no order goes anywhere.
+    if input.off_map {
         return CursorKind::CantMove;
     }
     // `A`-click on a downed team weapon shoots it: the red attack reticle.
@@ -439,7 +442,7 @@ pub fn select_cursor_kind(input: &CursorContextInput) -> CursorKind {
         ModalCursor::ReverseMove => return CursorKind::ReverseMove,
         ModalCursor::None => {}
     }
-    if input.has_selection && input.selection_has_infantry && input.hover_recrew {
+    if input.has_selection && input.selection_has_infantry && (input.hover_recrew || input.hover_rack) {
         return CursorKind::Recrew;
     }
     if input.hover_enemy {
@@ -585,6 +588,38 @@ fn frame_image(frame: CursorFrame) -> Image {
     )
 }
 
+/// Side of the no-entry sign (px).
+const NO_ENTRY_PX: u32 = 36;
+
+/// A red circle with a slash from upper left to lower right, edged in black so that it reads
+/// on snow and on the dark ground past the map.
+fn no_entry_sign() -> CursorFrame {
+    const SUB: u32 = 4;
+    let (mid, outer, stroke, edge) = (NO_ENTRY_PX as f32 * 0.5, 15.5f32, 4.6f32, 1.6f32);
+    // How far (px) a point lies inside the strokes; negative outside.
+    let depth = |x: f32, y: f32| {
+        let (x, y) = (x - mid, y - mid);
+        let r = x.hypot(y);
+        let ring = stroke * 0.5 - (r - (outer - stroke * 0.5)).abs();
+        let slash = (stroke * 0.5 - ((x - y) * std::f32::consts::FRAC_1_SQRT_2).abs()).min(outer - r);
+        ring.max(slash)
+    };
+    let mut rgba = Vec::with_capacity((NO_ENTRY_PX * NO_ENTRY_PX * 4) as usize);
+    for i in 0..NO_ENTRY_PX * NO_ENTRY_PX {
+        let (mut red, mut cover) = (0.0f32, 0.0f32);
+        for k in 0..SUB * SUB {
+            let at = |p: u32, q: u32| p as f32 + (q as f32 + 0.5) / SUB as f32;
+            let d = depth(at(i % NO_ENTRY_PX, k % SUB), at(i / NO_ENTRY_PX, k / SUB));
+            red += f32::from(d >= 0.0);
+            cover += f32::from(d >= -edge);
+        }
+        let share = red / cover.max(1.0);
+        let shade = |c: f32| (c * share).round() as u8;
+        rgba.extend([shade(235.0), shade(28.0), shade(24.0), (cover / (SUB * SUB) as f32 * 255.0).round() as u8]);
+    }
+    CursorFrame { width: NO_ENTRY_PX, height: NO_ENTRY_PX, rgba }
+}
+
 /// Decode the retail cursors from the VFS (every [`CursorKind`]).
 pub fn decode_retail_cursors(vfs: &Vfs) -> Vec<(CursorKind, DecodedCursor)> {
     let Ok(bytes) = vfs.read(CURSOR_LIST_PATH) else {
@@ -634,6 +669,16 @@ fn load_retail_cursor_bank(
         );
     }
     if !cursors.is_empty() {
+        let sign = no_entry_sign();
+        cursors.insert(
+            CursorKind::CantMove,
+            RetailCursorAnim {
+                hotspot: (sign.width / 2, sign.height / 2),
+                size: (sign.width, sign.height),
+                duration: 0.0,
+                frames: vec![images.add(frame_image(sign))],
+            },
+        );
         println!(
             "Loaded {} retail animated cursors from data/art/cursor: {}",
             cursors.len(),
@@ -698,13 +743,15 @@ pub(crate) fn cursor_context_from_world(
         selection_has_infantry,
         hover_recrew: ctrl.recrew_hover.is_some(),
         hover_vault: ctrl.vault_hover.is_some(),
+        hover_rack: ctrl.rack_hover,
         hover_cut_wire: ctrl.wire_hover == Some(crate::input::WireHover::Cut),
         ..default()
     };
+    input.off_map = ctrl.pointer_off_map;
     let Some(hit) = ctrl.hover_world else {
         return input;
     };
-    input.off_map = !crate::input::inside_playable(world, hit.x, hit.z);
+    input.off_map |= !crate::input::inside_playable(world, hit.x, hit.z);
     if input.off_map {
         return input;
     }
@@ -739,6 +786,13 @@ pub(crate) fn cursor_context_from_world(
         input.hover_enemy = known.buildings().into_iter().any(|b| {
             Some(b.team) != local_team && b.hp > 0.0 && (b.x - hit.x).powi(2) + (b.z - hit.z).powi(2) <= 16.0
         });
+    }
+    // The armed Salvage says at once whether what lies here can be taken apart.
+    if let Some((squad, stem, ..)) = &ctrl.arm_kit_ability
+        && crate::input::is_salvage_stem(stem)
+        && crate::input::salvage_aim_site(world, *squad, hit.x, hit.z).is_some()
+    {
+        input.modal = ModalCursor::Repair;
     }
     if input.modal == ModalCursor::None && !ctrl.selected.is_empty() {
         input.hover_build_site =
@@ -1526,10 +1580,42 @@ mod m60_lane_c_cursor_tests {
         let armed = CursorContextInput { off_map: true, modal: ModalCursor::AttackMove, ..Default::default() };
         assert_eq!(select_cursor_kind(&armed), CursorKind::CantMove);
         let idle = CursorContextInput { off_map: true, ..Default::default() };
-        assert_ne!(select_cursor_kind(&idle), CursorKind::CantMove, "nothing selected");
+        assert_eq!(select_cursor_kind(&idle), CursorKind::CantMove, "with nothing selected too");
         let on_ui = CursorContextInput { off_map: true, has_selection: true, over_ui: true, ..Default::default() };
         assert_eq!(select_cursor_kind(&on_ui), CursorKind::Default);
         let on_map = CursorContextInput { has_selection: true, ..Default::default() };
         assert_ne!(select_cursor_kind(&on_map), CursorKind::CantMove);
+    }
+
+    /// Past the edge of the ground and on the sky, where the pointer has no ground point.
+    #[test]
+    fn the_world_context_knows_the_edge_of_the_map() {
+        let sim = crate::m21_render_clarity_tests::sim_with(crate::m20_replay_tests::flat_world(3), crate::FogPov::Team0Blue);
+        let (hw, hh) = (sim.world.playable_width * 0.5, sim.world.playable_height * 0.5);
+        let kind = |x: f32, z: f32| {
+            let ctrl = PlayerControlState { hover_world: Some(Vec3::new(x, 0.0, z)), ..Default::default() };
+            select_cursor_kind(&cursor_context_from_world(&ctrl, &sim, None))
+        };
+        assert_ne!(kind(hw - 0.5, 0.0), CursorKind::CantMove);
+        assert_eq!(kind(hw + 0.5, 0.0), CursorKind::CantMove);
+        assert_eq!(kind(0.0, -hh - 0.5), CursorKind::CantMove);
+        let sky = PlayerControlState { pointer_off_map: true, ..Default::default() };
+        assert_eq!(select_cursor_kind(&cursor_context_from_world(&sky, &sim, None)), CursorKind::CantMove);
+    }
+
+    #[test]
+    fn the_no_entry_sign_is_a_red_ring_with_a_slash() {
+        let sign = no_entry_sign();
+        let px = |x: u32, y: u32| {
+            let i = ((y * sign.width + x) * 4) as usize;
+            [sign.rgba[i], sign.rgba[i + 1], sign.rgba[i + 2], sign.rgba[i + 3]]
+        };
+        let red = |c: [u8; 4]| c[0] > 200 && c[1] < 60 && c[3] == 255;
+        let mid = sign.width / 2;
+        assert!(red(px(mid, 5)) && red(px(mid, sign.height - 6)) && red(px(5, mid)), "the ring");
+        assert!(red(px(mid, mid)) && red(px(mid - 6, mid - 6)) && red(px(mid + 6, mid + 6)), "the slash");
+        assert_eq!(px(mid + 6, mid - 6)[3], 0, "open beside the slash");
+        assert_eq!(px(0, 0)[3], 0, "clear corners");
+        assert!(px(mid, 1)[3] > 200 && px(mid, 1)[0] < 60, "a dark edge: {:?}", px(mid, 1));
     }
 }

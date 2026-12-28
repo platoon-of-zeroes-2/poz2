@@ -44,7 +44,7 @@ use crate::protocol::{
 };
 use crate::reject::{self, RejectKind};
 use crate::server::GameServer;
-use crate::session::{ServerSeed, SessionConfig};
+use crate::session::{ServerSeed, SessionConfig, SpectatorPolicy};
 use crate::session_proto::{NetMsg, ResumePoint, SeatStatus, SessionLobby, SessionPhase};
 
 /// How a peer joins and how it behaves if the host dies.
@@ -311,6 +311,8 @@ pub struct GamePeer {
     player_id: Option<PlayerId>,
     token: Option<u64>,
     lobby: Option<SessionLobby>,
+    /// Who may watch, as the host last said.
+    spectator_policy: SpectatorPolicy,
     roster: Vec<(PlayerId, String)>,
     digests: Vec<(PlayerId, u64)>,
     history: Vec<TickBundle>,
@@ -356,6 +358,7 @@ impl GamePeer {
             session_id: None,
             player_id: None,
             lobby: None,
+            spectator_policy: SpectatorPolicy::default(),
             roster: Vec::new(),
             digests: Vec::new(),
             history: Vec::new(),
@@ -503,6 +506,12 @@ impl GamePeer {
         }
     }
 
+    /// Ask for the match's world in place of this player's: a [`NetMsg::ResyncSnapshot`] follows,
+    /// as after a desync the server found itself.
+    pub fn request_resync(&mut self) -> anyhow::Result<()> {
+        self.send(NetMsg::RequestResync)
+    }
+
     /// Answer a [`NetMsg::SnapshotRequest`] with the world at `tick`.
     pub fn provide_snapshot(&mut self, tick: u64, state_hash: u64, snapshot_bytes: Vec<u8>) {
         let _ = self.send(NetMsg::SnapshotOffer {
@@ -573,6 +582,7 @@ impl GamePeer {
             .context("no failover listener reserved")?;
         let mut session = self.cfg.failover_template.clone();
         session.host_player = self.player_id;
+        session.spectator_policy = self.spectator_policy;
         // Ticks this world never played are not part of the match that goes on here.
         self.history.retain(|bundle| bundle.tick <= tick);
         let elo = match &session.data_dir {
@@ -623,6 +633,11 @@ impl GamePeer {
 
     pub fn lobby(&self) -> Option<&SessionLobby> {
         self.lobby.as_ref()
+    }
+
+    /// Who may watch the session, as its host last said ([`NetMsg::SetSpectatorPolicy`]).
+    pub fn spectator_policy(&self) -> SpectatorPolicy {
+        self.spectator_policy
     }
 
     pub fn roster(&self) -> &[(PlayerId, String)] {
@@ -748,12 +763,15 @@ impl GamePeer {
                     self.token = Some(*reconnect_token);
                 }
                 self.lobby = Some(lobby.clone());
+                // Any other policy follows.
+                self.spectator_policy = SpectatorPolicy::default();
                 if self.failover.take().is_some() {
                     self.returns += 1;
                 }
                 self.new_host = false;
             }
             NetMsg::Lobby(lobby) => self.lobby = Some(lobby.clone()),
+            NetMsg::SetSpectatorPolicy(policy) => self.spectator_policy = *policy,
             NetMsg::MatchStart { lobby } => {
                 self.lobby = Some(lobby.clone());
                 self.history.clear();

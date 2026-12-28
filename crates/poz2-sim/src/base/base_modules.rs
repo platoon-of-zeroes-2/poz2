@@ -5,6 +5,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -255,8 +256,8 @@ impl SimWorld {
             .buildings
             .iter()
             .find(|b| b.owner == pid && b.kind == BuildingKind::Hq)
-            .map_or_else(|| (-hx).atan2(-hz), |b| b.yaw);
-        let (fx, fz) = (hq_yaw.sin(), hq_yaw.cos());
+            .map_or_else(|| (-hx).patan2(-hz), |b| b.yaw);
+        let (fx, fz) = (hq_yaw.psin(), hq_yaw.pcos());
         let (rx, rz) = (fz, -fx);
         let hw = self.playable_width * 0.47;
         let hh = self.playable_height * 0.47;

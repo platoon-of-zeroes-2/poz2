@@ -169,7 +169,9 @@ fn offline_kit_table_holds_all_163_retail_squads() {
     assert_eq!(kits.len(), 163);
     let abilities: usize = kits.values().map(|k| k.abilities.len()).sum();
     let upgrades: usize = kits.values().map(|k| k.upgrades.len()).sum();
-    assert_eq!(abilities, 895, "visible retail abilities");
+    // The KV-8 is not shown the Hull Down Release its retail file lists: it cannot dig in.
+    // Neither leFH 18 has the Direct Fire its file lists.
+    assert_eq!(abilities, 892, "visible retail abilities");
     // 123 retail rows plus the Firefly's Tulip upgrade the extractor misses (BUG-247, M66).
     // Milestone 72 (BUG-340) adds the 28 packages a vehicle carries on its own entity.
     assert_eq!(upgrades, 152, "visible retail upgrades");
@@ -229,7 +231,7 @@ fn live_kits_match_the_offline_table_and_the_audit_with_zero_extras() {
         return;
     };
     let path = std::path::Path::new(&home)
-        .join("data-home/ai-data/opencoh2-decompile/squad-kit-audit.json");
+        .join("data-home/ai-data/poz2-audit-cache/squad-kit-audit.json");
     let Ok(text) = std::fs::read_to_string(&path) else {
         return;
     };
@@ -251,6 +253,9 @@ fn live_kits_match_the_offline_table_and_the_audit_with_zero_extras() {
             .iter()
             .filter(|a| a["player_visible"].as_bool().unwrap_or(true))
             .map(|a| a["stem"].as_str().unwrap())
+            .filter(|a| !(sbps == "kv-8_mp" && *a == "german_hulldown_disable"))
+            .filter(|a| *a != crate::abilities::target_priority_toggles::LEFH_DIRECT_FIRE)
+            .map(|a| crate::abilities::target_priority_toggles::worded_for(sbps, a))
             .collect();
         let want_u: BTreeSet<&str> = row["retail"]["upgrades"]
             .as_array()

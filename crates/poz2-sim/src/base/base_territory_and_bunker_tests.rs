@@ -1,5 +1,6 @@
 //! Milestone 69 gates: JD's 2026-12-16 playtest (BUG-275..), sim side.
 //! Each test names the bug it pins down.
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 
 fn live_vfs() -> Option<poz2_vfs::Vfs> {
@@ -163,7 +164,7 @@ fn settled_men(
         spots[n] = w.squads[&v].slot_offsets[..n].to_vec();
     }
     let s = &w.squads[&v];
-    (spots, (s.x - LANE_X).hypot(s.z))
+    (spots, (s.x - LANE_X).phypot(s.z))
 }
 
 /// One gun against one squad that holds its fire, `range` m apart.
@@ -448,7 +449,7 @@ impl LiveShellGun {
                 let (x, z) = if hit {
                     (ax, az)
                 } else {
-                    let lat = (roll() * 2.0 - 1.0) * self.half_angle.tan() * dist;
+                    let lat = (roll() * 2.0 - 1.0) * self.half_angle.ptan() * dist;
                     (
                         ax + lat,
                         az + (roll() * 2.0 - 1.0) * self.depth_max.min(dist),
@@ -1529,8 +1530,8 @@ fn bunker_mg_fires_on_its_fixed_front_arc() {
             &mut w,
             1,
             "conscript_squad_mp",
-            a.sin() * dist,
-            a.cos() * dist,
+            a.psin() * dist,
+            a.pcos() * dist,
         );
         w.squads.get_mut(&foe).unwrap().hold_fire = true;
         let mut suppressed = 0.0f32;

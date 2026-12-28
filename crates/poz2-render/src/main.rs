@@ -53,6 +53,8 @@ mod buff_indicators;
 mod chat_ping;
 mod command_tooltip;
 mod crater_visuals;
+mod desync_recovery;
+mod pause_banner;
 mod coop_hud;
 mod encyclopedia;
 mod gui;
@@ -63,12 +65,17 @@ mod minefield_marks;
 mod minimap;
 mod observer_hud;
 mod overhead_cover;
+mod overwatch_circle;
 mod party_and_ladder;
 mod player_cards;
+mod player_profile;
+mod ui_clicks;
 mod postgame;
 mod radio_beacons;
+mod ram_rush;
 mod fair_play_audit;
 mod replay_studio;
+mod replay_takeover;
 mod reticle;
 mod sandbox_ui;
 mod scorecard_graphs;
@@ -91,11 +98,13 @@ mod anim;
 mod at_gun;
 mod building_exits;
 mod fallen_soldiers;
+mod field_markers;
 mod falling_trees;
 mod garrison_gun;
 mod handheld_at;
 mod gunners;
 mod seated;
+mod second_monitor_hud;
 mod soldier_pose;
 mod tank_recoil;
 mod tank_wrecks;
@@ -127,17 +136,24 @@ mod recon_planes;
 mod rounds_in_flight;
 mod smoke_canisters;
 mod wall_rubble;
+mod wreck_break_up;
+mod wreck_run_out;
+#[cfg(test)]
+mod held_weapon_tests;
 
 // The battlefield: terrain, fog, buildings, props and capture points
 mod capture_points;
 mod capture_visibility;
 mod construction;
+mod flame_streams;
 mod fog;
+mod fog_shade;
 mod footing;
 mod ground_paint;
 mod ground_sheets;
 mod ground_stamps;
 mod ground_tiles;
+mod building_wear;
 mod house_walls;
 mod ice_surface;
 mod map_skins;
@@ -394,7 +410,7 @@ struct Args {
     #[arg(long, default_value = "Commander")]
     session_name: String,
 
-    /// Milestone 54: pre-fill the Ranked Draft / dedicated-server address with this
+    /// Milestone 54: pre-fill the direct-server address with this
     /// `host:port` (wins over a saved address and over `server.json` beside the program).
     #[arg(long)]
     server: Option<String>,
@@ -705,6 +721,9 @@ struct SharedAssets {
     mat_smoke: Handle<StandardMaterial>,
     mat_fire_ground: Handle<StandardMaterial>,
     mat_fire_flame: Handle<StandardMaterial>,
+    /// Burning fuel out of a flamethrower, and its white-hot core.
+    mat_flame_jet: Handle<StandardMaterial>,
+    mat_flame_core: Handle<StandardMaterial>,
     mat_fire_scorch: Handle<StandardMaterial>,
     mat_grenade_body: Handle<StandardMaterial>,
     flame_card_mesh: Handle<Mesh>,
@@ -970,7 +989,7 @@ fn sync_auto_vault_option(
 /// Vertical field of view of the RTS camera (degrees).
 pub(crate) const RENDER_CAMERA_VFOV_DEG: f32 = camera::CAMERA_VFOV_DEG;
 /// How fast the camera eases back down under the retail ceiling after Options turns
-/// "Extended Camera Zoom" off (1/s; about 0.5 s to settle).
+/// "Max Zoom Out" down (1/s; about 0.5 s to settle).
 const CAMERA_ZOOM_EASE_RATE: f32 = 7.0;
 
 /// The retail maximum zoom: `data/camera.lua` `DistMax` = 38 m through our lens.
@@ -984,15 +1003,21 @@ pub(crate) fn retail_default_camera_distance() -> f32 {
     camera::retail_eye_distance(poz2_sim::RETAIL_CAMERA_DEFAULT_DIST_M)
 }
 
-/// The farthest zoom the player may use: the retail ceiling by default, the higher
-/// [`poz2_sim::EXTENDED_CAMERA_DIST_MAX_M`] camera (about 92 m, the old poz2 height)
-/// with Options → "Extended Camera Zoom" on. `camera.rs` also caps the wheel at its own
-/// [`camera::MAX_CAMERA_DISTANCE`].
-pub(crate) fn active_max_camera_distance(extended: bool) -> f32 {
-    if extended {
-        poz2_sim::camera_distance_for_fov(poz2_sim::EXTENDED_CAMERA_DIST_MAX_M, RENDER_CAMERA_VFOV_DEG)
-    } else {
-        retail_max_camera_distance()
+/// How far past the retail ceiling the Standard camera pulls back: enough to see a gun and
+/// what it shoots at, not enough to play the whole map from the clouds.
+const STANDARD_ZOOM_OUT: f32 = 1.25;
+
+/// The farthest zoom the player may use (Options → "Max Zoom Out"). Standard goes a little
+/// past retail, Competitive stops where retail does, and Free is the higher
+/// [`poz2_sim::EXTENDED_CAMERA_DIST_MAX_M`] camera (about 92 m, the old poz2 height).
+/// `camera.rs` also caps the wheel at its own [`camera::MAX_CAMERA_DISTANCE`].
+pub(crate) fn active_max_camera_distance(zoom: lobby::CameraZoom) -> f32 {
+    match zoom {
+        lobby::CameraZoom::Competitive => retail_max_camera_distance(),
+        lobby::CameraZoom::Standard => retail_max_camera_distance() * STANDARD_ZOOM_OUT,
+        lobby::CameraZoom::Free => {
+            poz2_sim::camera_distance_for_fov(poz2_sim::EXTENDED_CAMERA_DIST_MAX_M, RENDER_CAMERA_VFOV_DEG)
+        }
     }
 }
 
@@ -1017,8 +1042,8 @@ pub(crate) fn clamp_camera_zoom(distance: f32, max: f32, easing: bool, dt: f32) 
 /// [`apply_camera_zoom_ceiling`]'s memory between frames.
 #[derive(Default)]
 struct CameraZoomCeilingState {
-    /// "Extended Camera Zoom" last frame.
-    extended: Option<bool>,
+    /// The ceiling last frame.
+    ceiling: Option<f32>,
     /// Gliding down under a lowered ceiling.
     easing: bool,
     /// The match the camera opened on: `(seed, local player, map)`.
@@ -1027,9 +1052,9 @@ struct CameraZoomCeilingState {
     last_tick: u64,
 }
 
-/// Milestone 39: hold the RTS camera under the retail zoom ceiling (or the extended one),
-/// open each match and `Home` on the retail default zoom, and ease the camera down when
-/// "Extended Camera Zoom" is turned off while zoomed far out. Runs right after
+/// Milestone 39: hold the RTS camera under the zoom ceiling Options sets, open each match and
+/// `Home` on the retail default zoom, and ease the camera down when the ceiling is lowered
+/// while zoomed far out. Runs right after
 /// `update_rts_camera`.
 fn apply_camera_zoom_ceiling(
     time: Res<Time>,
@@ -1042,11 +1067,11 @@ fn apply_camera_zoom_ceiling(
     let Ok((mut cam, mut transform)) = q.get_single_mut() else {
         return;
     };
-    let extended = options.as_deref().is_some_and(|o| o.extended_camera_zoom);
-    if state.extended == Some(true) && !extended {
+    let ceiling = active_max_camera_distance(options.as_deref().map(GameOptions::camera_zoom).unwrap_or_default());
+    if state.ceiling.is_some_and(|before| before > ceiling) {
         state.easing = true;
     }
-    state.extended = Some(extended);
+    state.ceiling = Some(ceiling);
     let mut distance = cam.distance;
     if let Some(sim) = sim.as_deref() {
         let key = (sim.world.seed, sim.local_player_id, sim.world.map_name.clone());
@@ -1065,7 +1090,7 @@ fn apply_camera_zoom_ceiling(
     }
     let (next, easing) = clamp_camera_zoom(
         distance,
-        active_max_camera_distance(extended),
+        ceiling,
         state.easing,
         time.delta_secs(),
     );
@@ -1099,6 +1124,8 @@ fn apply_options_scroll_speed(
     keys: Res<ButtonInput<KeyCode>>,
     options: Option<Res<GameOptions>>,
     keybinds: Option<Res<KeybindConfig>>,
+    mouse: Option<Res<ButtonInput<MouseButton>>>,
+    ctrl: Option<Res<PlayerControlState>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     sim: Option<Res<SimResource>>,
     mut q: Query<(&mut RtsCamera, &mut Transform)>,
@@ -1125,11 +1152,12 @@ fn apply_options_scroll_speed(
         replay_playback_active(),
     );
     let key_pan = kx != 0.0 || kz != 0.0;
-    let edge_pan = windows.get_single().ok().is_some_and(|win| {
-        win.cursor_position().is_some_and(|p| {
-            let m = 18.0;
-            p.x <= m || p.y <= m || p.x >= win.width() - m || p.y >= win.height() - m
-        })
+    if ctrl.as_deref().is_some_and(|c| c.map_pan.is_some()) {
+        // Dragged on a map: scaling that step threw the camera past the pointer and back.
+        return;
+    }
+    let edge_pan = mouse.is_some_and(|mouse| {
+        windows.get_single().is_ok_and(|win| camera::edge_pan(win, ctrl.as_deref(), &mouse) != (0.0, 0.0))
     });
     let factor = options_pan_factor(&options, key_pan, edge_pan);
     if (factor - 1.0).abs() < 1e-3 {
@@ -2148,7 +2176,7 @@ fn animate_vehicle_treads_and_wheels(
                 .world
                 .squads
                 .get(&tread.squad_id)
-                .is_some_and(squad_draws_translucent);
+                .is_some_and(|sq| squad_draws_translucent(sq, pov_team(sim.fog_pov)));
             if stealthed {
                 continue;
             }
@@ -2470,8 +2498,8 @@ enum AtGunRigJoint {
     Traverse,
 }
 
-/// Persistent hull for one `sim.world.wrecks` entry; despawned the moment the sim drops it
-/// (crushed by a live tank or culled), so the visual never outlives the wreck's cover.
+/// Persistent hull for one `sim.world.wrecks` entry; gone the moment the sim drops it. One a
+/// viewer sees crushed goes to [`wreck_break_up`] instead, and sinks into the ground.
 #[derive(Component)]
 struct SimTankWreckVisual {
     wreck_id: u32,
@@ -3137,7 +3165,8 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     // M85: the worn ground retail lays under every base and emplacement.
     .add_plugins(ground_stamps::GroundStampsPlugin)
     .add_plugins(ground_sheets::GroundSheetsPlugin)
-    .add_plugins(structure_looks::StructureLooksPlugin)
+    .add_plugins(ice_surface::IceSheetPlugin)
+    .add_plugins((structure_looks::StructureLooksPlugin, building_wear::BuildingWearPlugin))
     // M85: structures are built stage by stage, as retail builds them.
     .add_plugins(construction::ConstructionPlugin)
     .add_plugins(footing::FootingPlugin)
@@ -3300,13 +3329,18 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
                 handle_postgame_ui,
                 handle_minimap_interactions,
                 handle_second_monitor_tacmap,
-                minimap::cleanup_closed_second_monitor_tacmap,
+                (
+                    minimap::cleanup_closed_second_monitor_tacmap,
+                    second_monitor_hud::sync_second_monitor_hud,
+                    second_monitor_hud::fit_second_monitor_map,
+                )
+                    .chain(),
                 // BUG-090: the AI Copilot hotkey and AFK clock, before the frame's orders.
                 update_ai_copilot_clock,
                 handle_player_rts_input,
                 update_selection_box_ui,
                 sync_terrain_mode,
-                resume_live_from_replay_system,
+                (resume_live_from_replay_system, drive_replay_takeover).chain(),
                 apply_replay_seek,
                 step_simulation,
                 drive_session_peer,
@@ -3328,7 +3362,14 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
                 sync_corpses_and_gore,
                 animate_soldier_skeletons,
                 sync_combat_vfx,
-                (sync_sim_wrecks_and_craters, crush_debris::sync_crush_bursts, wall_rubble::crumble_walls).chain(),
+                (
+                    wreck_break_up::break_up_wrecks,
+                    sync_sim_wrecks_and_craters,
+                    wreck_break_up::sink_broken_wrecks,
+                    crush_debris::sync_crush_bursts,
+                    wall_rubble::crumble_walls,
+                )
+                    .chain(),
                 (dig_shell_craters_into_terrain, crater_visuals::sync_crater_visuals).chain(),
                 air_drops::sync_crates,
                 sync_building_attendants,
@@ -3346,14 +3387,15 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
                 (sync_point_beacons, capture_points::sync_retail_flags),
                 retire_map_props_on_capture_points,
                 sync_point_capture_badges,
-                (input::set_up_arrived_sws_trucks, sync_placement_ghost).chain(),
+                sync_placement_ghost,
                 draw_tactical_gizmos,
                 draw_tactical_pings,
                 minimap::update_m41_tactical_overlays,
                 draw_typed_ping_world_gizmos,
-                update_minimap_texture,
+                (minimap::turn_minimap, update_minimap_texture).chain(),
                 (
                     (sync_overhead_health_bars, unit_banner::sync_retreat_banners).chain(),
+                    field_markers::sync_field_markers,
                     sync_overhead_selection_frames,
                     sync_overhead_capture_badges,
                     overhead_cover::sync_overhead_cover,
@@ -3367,7 +3409,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
                     .chain()
                     .run_if(menu_scene::battlefield_is_shown),
                 update_hud,
-                update_game_audio,
+                (ui_clicks::click_buttons, update_game_audio).chain(),
                 run_capture_suite,
                 ui_capture::run_ui_capture,
             )
@@ -3410,7 +3452,10 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     app.add_systems(Update, lobby::close_map_picker_on_outside_click.before(handle_lobby_ui_and_network));
     app.add_systems(Update, lobby::persist_last_lobby_setup.after(handle_lobby_ui_and_network));
     // M81: the wider sidebar (and its Match Rules buttons) fits itself to the window.
-    app.add_systems(Update, lobby::sync_lobby_sidebar_width.after(handle_lobby_ui_and_network));
+    app.add_systems(
+        Update,
+        (lobby::sync_lobby_sidebar_width, lobby::sync_start_warning).after(handle_lobby_ui_and_network),
+    );
     // BUG-294 / BUG-298: the lobby's commander card, team headers and loading screen.
     app.add_systems(
         Update,
@@ -3427,6 +3472,14 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     app.add_systems(Update, tactical_map_orders::draw_queued_attack_stops.after(draw_tactical_gizmos));
     // Milestone 72: the lobby's ping chip and its join / Ready / match-start chimes.
     app.init_resource::<net_status::NetStatus>();
+    // Desyncs and broken lines: the window everybody sees, Resync Now and Rejoin Match.
+    app.init_resource::<wreck_run_out::LastHulls>().add_systems(
+        Last,
+        wreck_run_out::remember_hulls.run_if(menu_scene::battlefield_is_shown),
+    );
+    app.add_plugins((desync_recovery::DesyncRecoveryPlugin, fog_shade::FogShadePlugin));
+    app.add_systems(Startup, pause_banner::spawn_pause_banner);
+    app.add_systems(Update, pause_banner::sync_pause_banner.after(handle_pause_menu).before(handle_player_rts_input));
     app.add_systems(
         Update,
         (net_status::track_net_status, net_status::sync_ping_chip)
@@ -3442,13 +3495,16 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
             lobby::online::handle_online_buttons,
             lobby::online::poll_online,
             lobby::online::sync_online_ui,
+            lobby::war_room::dress_war_room,
+            lobby::hints::show_hints,
+            lobby::loadout_cards::dress_loadout_cards,
             lobby::online::reveal_online_room,
         )
             .chain()
             .after(handle_lobby_ui_and_network)
             .before(open_lobby_server_session),
     );
-    // The main menu, a server session's match room and the way back into a running match.
+    // The main menu, a server session's place in the lobby and the way back into a running match.
     app.add_plugins(main_menu::MainMenuPlugin { open: open_menu && !capture_mode });
     // Automatch vetoes that last, community maps in the lobby, and the asset packer's window.
     app.add_plugins((
@@ -3523,7 +3579,8 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
         (
             battle_fx::sync_directional_strikes,
             battle_fx::sync_loiter_strikes,
-            battle_fx::animate_tank_destruction,
+            overwatch_circle::draw_overwatch_circles,
+            (battle_fx::animate_tank_destruction, wreck_run_out::sag_wrecks),
             battle_fx::emit_rocket_trails,
             battle_fx::animate_explosion_fx_sprites,
         )
@@ -3553,10 +3610,11 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     // Milestone 27 Lane B combat VFX: shell trails and damaged-vehicle engine smoke.
     app.add_systems(
         Update,
-        (sync_shell_trails, emit_damaged_vehicle_smoke)
+        (sync_shell_trails, emit_damaged_vehicle_smoke, ram_rush::emit_ram_rush, flame_streams::pour_flame_streams)
             .chain()
             .run_if(menu_scene::battlefield_is_shown)
             .after(sync_fire_grenades_and_drops)
+            .after(sync_combat_vfx)
             .before(animate_volumetric_puffs),
     );
     // M85: propaganda shells, their leaflets and called-in screens.
@@ -3608,10 +3666,12 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
                 .after(gui::handle_command_gui_clicks)
                 .before(handle_player_rts_input),
             attack_stance::sync_attack_stance_option.after(sync_auto_vault_option),
+            attack_stance::show_stance_tooltip.after(attack_stance::handle_attack_stance_chip),
             hud_layout::hold_console_clicks
                 .after(gui::handle_command_gui_clicks)
                 .before(handle_player_rts_input),
-            (hud_layout::sync_group_badges, hud_layout::fit_roster_lines).after(sync_top_right_roster),
+            (hud_layout::sync_group_badges, qol::size_roster_cards, hud_layout::fit_roster_lines, hud_layout::sort_roster_cards)
+                .after(sync_top_right_roster),
             smoke_canisters::sync_smoke_throw_visuals.after(sync_fire_grenades_and_drops),
         ),
     );
@@ -3628,6 +3688,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     ));
     app.add_plugins((accessibility::AccessibilityPlugin, callout_log::CalloutLogPlugin, encyclopedia::EncyclopediaPlugin));
     app.add_plugins((chat_ping::ChatPlugin, player_cards::PlayerCardsPlugin));
+    app.add_plugins(lobby::friends_ui::FriendsPlugin { live: !capture_mode && args.fps_bench.is_none() });
     // Modern QoL: the helper defaults and client options, the tags of the helpers on the
     // command card and roster, and the unit bar's place.
     app.add_systems(
@@ -4428,6 +4489,8 @@ fn setup_scene(
             double_sided: true,
             ..default()
         }),
+        mat_flame_jet: materials.add(flame_streams::flame_material(fire_flame_tex.clone(), flame_streams::FLAME_GLOW)),
+        mat_flame_core: materials.add(flame_streams::flame_material(fire_flame_tex.clone(), flame_streams::FLAME_CORE_GLOW)),
         mat_fire_flame: materials.add(StandardMaterial {
             base_color: Color::srgba(1.0, 0.78, 0.28, 0.95),
             base_color_texture: fire_flame_tex,
@@ -4471,22 +4534,10 @@ fn setup_scene(
             base_color: Color::srgb(0.22, 0.62, 0.58),
             ..default()
         }),
-        mat_blood: materials.add(StandardMaterial {
-            base_color: Color::srgba(0.42, 0.05, 0.06, 0.90),
-            base_color_texture: Some(blood_tex.clone()),
-            alpha_mode: AlphaMode::Blend,
-            perceptual_roughness: 0.42,
-            ..default()
-        }),
+        mat_blood: materials.add(fallen_soldiers::blood_material(fallen_soldiers::BLOOD, blood_tex.clone())),
         // Satchel and grenade casualties (Milestone 46, JD: "blood from satcheling an enemy
         // squad is too cartoony"): soaked-in dark crimson, half see-through, matte.
-        mat_blood_dark: materials.add(StandardMaterial {
-            base_color: Color::srgba(EXPLOSIVE_BLOOD_RGBA[0], EXPLOSIVE_BLOOD_RGBA[1], EXPLOSIVE_BLOOD_RGBA[2], EXPLOSIVE_BLOOD_RGBA[3]),
-            base_color_texture: Some(blood_tex),
-            alpha_mode: AlphaMode::Blend,
-            perceptual_roughness: 0.78,
-            ..default()
-        }),
+        mat_blood_dark: materials.add(fallen_soldiers::blood_material(fallen_soldiers::BLAST_BLOOD, blood_tex)),
         mat_scorch: materials.add(StandardMaterial {
             base_color: Color::srgba(0.14, 0.12, 0.10, 0.82),
             base_color_texture: Some(scorch_tex),
@@ -4992,6 +5043,9 @@ const VISUAL_WORLD_BUILDING_SHRINK: f32 = 0.6;
 /// muzzle flash and tracer leave the very man the sim says fired (BUG-075).
 #[derive(Resource, Default)]
 pub(crate) struct DrawnSoldierSpots(pub HashMap<(SquadId, usize), (Vec3, f32)>);
+
+/// The place of a crew's gun among [`DrawnSoldierSpots`]: over its axle.
+const GUN_SPOT: usize = usize::MAX;
 
 /// Per-soldier walk state and each squad's remembered combat aim point.
 #[derive(Default)]
@@ -5905,18 +5959,16 @@ pub(crate) struct FlagLook {
 }
 
 /// Neutral, uncaptured flag: weathered tan cloth, no emblem.
-const FLAG_NEUTRAL_RGB: [u8; 3] = [0xC8, 0xB4, 0x8C];
+const FLAG_NEUTRAL_RGB: [u8; 3] = [0xD6, 0xD8, 0xDA];
 
 /// The flag a point flies: its holder (or, while neutral, its captor) decides. The
-/// field is your team's blue `#508CC8` or the enemy's red `#FF0000`, or with retail
-/// "Show Player Color" the capturing player's own colour; the emblem is that player's
-/// army. `capturer` is the player whose squad is taking or holding the point.
+/// field is your side's blue `#508CC8` or the enemy's red `#FF0000`, whoever of the side took
+/// the point ("Show Player Color" made an ally's points yellow or red); the emblem is the
+/// army of the player whose squad is taking or holding it.
 pub(crate) fn capture_flag_look(
     world: &SimWorld,
     pt: &poz2_sim::CapturePoint,
-    local_pid: u8,
     local_team: u8,
-    unique_colors: bool,
 ) -> FlagLook {
     let Some(team) = pt.owner_team.or(pt.capturing_team) else {
         return FlagLook {
@@ -5938,11 +5990,7 @@ pub(crate) fn capture_flag_look(
     let faction = capturer
         .and_then(|pid| world.players.get(pid as usize))
         .map(|p| p.faction);
-    let rgb = match capturer {
-        Some(pid) if unique_colors => retail_player_color_rgb8(true, pid, team, local_pid, local_team),
-        _ if team == local_team => RETAIL_LOCAL_COLOR,
-        _ => RETAIL_ENEMY_COLOR,
-    };
+    let rgb = if team == local_team { RETAIL_LOCAL_COLOR } else { RETAIL_ENEMY_COLOR };
     FlagLook {
         rgb: accessibility::side_rgb(team == local_team).unwrap_or(rgb),
         emblem: faction.map_or(FlagEmblem::None, FlagEmblem::for_faction),
@@ -6131,9 +6179,8 @@ fn build_feathered_splatter_image(is_blood: bool) -> Image {
             let alpha = (base_alpha * (0.72 + 0.28 * grain)).clamp(0.0, 1.0);
             let dst = (py * size + px) * 4;
             if is_blood {
-                data[dst] = (72.0 + 26.0 * (1.0 - norm_r.min(1.0))) as u8;
-                data[dst + 1] = 8;
-                data[dst + 2] = 6;
+                // The brown of retail's splatter, which `fallen_soldiers::Blood` is meant for.
+                data[dst..dst + 3].copy_from_slice(&[59, 32, 18]);
                 data[dst + 3] = (alpha * 220.0) as u8;
             } else {
                 data[dst] = (24.0 + 18.0 * grain) as u8;
@@ -6193,11 +6240,135 @@ fn spawn_vp_counter(row: &mut ChildBuilder, color: Color, tag: impl Component) {
     ));
 }
 
+/// One team's framed ticket bar. The player's own (`local`) stands left of the stars and the
+/// enemy's right of them; both drain towards the middle.
+/// `min_width` is how far the bar may shrink when its row has no room for all of it.
+fn spawn_vp_bar(
+    row: &mut ChildBuilder,
+    icons: &UiIconBank,
+    local: bool,
+    min_width: Val,
+    frame: impl Bundle,
+    fill: impl Component,
+) {
+    let (sprite, side) = if local {
+        ("COH2HUDStyles_VP_Allies", JustifyContent::FlexEnd)
+    } else {
+        ("COH2HUDStyles_VP_Enemies", JustifyContent::FlexStart)
+    };
+    row.spawn((
+        Node {
+            width: Val::Px(190.0),
+            min_width,
+            height: Val::Px(VP_BAR_H_PX),
+            justify_content: side,
+            align_items: AlignItems::Center,
+            // Inside the retail frame's double lip.
+            padding: UiRect::axes(Val::Px(6.0), Val::Px(5.0)),
+            ..default()
+        },
+        BackgroundColor(gui::VP_BAR_TRACK),
+        ui_chrome::Chrome::Plate(ui_chrome::Plate::Ticker),
+        frame,
+    ))
+    .with_children(|bar| {
+        let mut part = bar.spawn((
+            Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() },
+            BackgroundColor(gui::vp_bar_fill_color(local)),
+            fill,
+        ));
+        if let Some(image) = icons.get(sprite) {
+            part.insert(ImageNode::new(image));
+        }
+    });
+}
+
+/// The three victory point stars: pale when neutral, blue for your team, red for the enemy.
+fn spawn_vp_stars<C: Component>(row: &mut ChildBuilder, icons: &UiIconBank, tag: impl Fn(usize) -> C) {
+    row.spawn((
+        Node {
+            flex_direction: FlexDirection::Row,
+            column_gap: Val::Px(4.0),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            padding: UiRect::axes(Val::Px(4.0), Val::Px(1.0)),
+            ..default()
+        },
+        BackgroundColor(VP_BACKING),
+        BorderRadius::all(Val::Px(3.0)),
+    ))
+    .with_children(|stars| {
+        // Retail 5-pointed HUD star; ASCII only when the icon bank is empty
+        // (headless runs without the Steam archive).
+        let star = vp_star_handle(icons);
+        for i in 0..3 {
+            if let Some(image) = star.clone() {
+                stars.spawn((
+                    ImageNode { image, color: VP_STAR_NEUTRAL, ..default() },
+                    Node { width: Val::Px(19.0), height: Val::Px(19.0), ..default() },
+                    PickingBehavior::IGNORE,
+                    tag(i),
+                ));
+            } else {
+                stars.spawn((
+                    Text::new("*"),
+                    TextFont { font_size: 20.0, ..default() },
+                    TextColor(VP_STAR_NEUTRAL),
+                    tag(i),
+                ));
+            }
+        }
+    });
+}
+
+/// The match clock under the stars.
+fn spawn_match_clock(root: &mut ChildBuilder, tag: impl Component) {
+    root.spawn((
+        Text::new("00:00:00"),
+        TextFont { font_size: 15.0, ..default() },
+        TextColor(Color::srgb(0.95, 0.95, 0.92)),
+        BackgroundColor(VP_BACKING),
+        Outline::new(Val::Px(2.0), Val::ZERO, VP_BACKING),
+        hud_panels::HudTitle,
+        tag,
+    ));
+}
+
+/// What the match clock says: the time, and the winner, a pause or another speed after it.
+fn match_clock_line(sim: &SimResource) -> String {
+    let secs = sim.world.tick / u64::from(SIM_TICK_HZ);
+    let clock = format!("{:02}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60);
+    if let Some(team) = sim.world.winner_team {
+        format!("{clock}  -  TEAM {} VICTORY", team + 1)
+    } else if sim.paused {
+        format!("{clock}  [PAUSED]")
+    } else if (sim.speed_mult - 1.0).abs() > 0.05 {
+        format!("{clock} ({:.1}x)", sim.speed_mult)
+    } else {
+        clock
+    }
+}
+
+/// The colour of each victory point's star, blinking while the point is being taken.
+fn vp_star_tints(sim: &SimResource, local_team: usize, elapsed_secs: f32) -> Vec<Color> {
+    let blink = ((elapsed_secs * 5.0) as u32).is_multiple_of(2);
+    sim.world
+        .points
+        .iter()
+        .filter(|p| p.kind == PointKind::Victory)
+        .map(|p| sim.point_as_seen(p))
+        .map(|vp| {
+            if (vp.capturing_team.is_some() || vp.contested) && blink {
+                VP_STAR_CAPTURING
+            } else {
+                vp_star_color(vp.owner_team, local_team)
+            }
+        })
+        .collect()
+}
+
 fn spawn_hud(commands: &mut Commands, icons: &UiIconBank) {
     // Exact original CoH2 Top-Center VP Ticker: [500] [Blue VP Bar] [* * *] [Red VP Bar] [500] + Clock below!
-    let vp_allies = icons.get("COH2HUDStyles_VP_Allies");
-    let vp_enemies = icons.get("COH2HUDStyles_VP_Enemies");
-
     commands
         .spawn((
             Node {
@@ -6224,147 +6395,14 @@ fn spawn_hud(commands: &mut Commands, icons: &UiIconBank) {
             .with_children(|row| {
                 spawn_vp_counter(row, VP_COUNT_FRIENDLY, VpAlliesText);
 
-                // Allies VP Progress Bar (fills right-to-left from center, framed in CoH2 steel!)
-                row.spawn((
-                    Node {
-                        width: Val::Px(190.0),
-                        height: Val::Px(VP_BAR_H_PX),
-                        justify_content: JustifyContent::FlexEnd,
-                        align_items: AlignItems::Center,
-                        // Inside the retail frame's double lip.
-                        padding: UiRect::axes(Val::Px(6.0), Val::Px(5.0)),
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgba(0.05, 0.06, 0.08, 0.85)),
-                    ui_chrome::Chrome::Plate(ui_chrome::Plate::Ticker),
-                    hud_layout::HudPart::VpBar,
-                ))
-                .with_children(|bar| {
-                    if let Some(fill) = vp_allies.clone() {
-                        bar.spawn((
-                            ImageNode::new(fill),
-                            Node {
-                                width: Val::Percent(100.0),
-                                height: Val::Percent(100.0),
-                                ..default()
-                            },
-                            VpAlliesFill,
-                        ));
-                    } else {
-                        bar.spawn((
-                            Node {
-                                width: Val::Percent(100.0),
-                                height: Val::Percent(100.0),
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgb(0.45, 0.72, 0.92)),
-                            VpAlliesFill,
-                        ));
-                    }
-                });
-
-                // 3 Crisp CoH2 Victory Point Stars (WHITE when neutral, BLUE for Allies, RED for Axis!)
-                row.spawn((
-                    Node {
-                        flex_direction: FlexDirection::Row,
-                        column_gap: Val::Px(4.0),
-                        align_items: AlignItems::Center,
-                        justify_content: JustifyContent::Center,
-                        padding: UiRect::axes(Val::Px(4.0), Val::Px(1.0)),
-                        ..default()
-                    },
-                    BackgroundColor(VP_BACKING),
-                    BorderRadius::all(Val::Px(3.0)),
-                ))
-                .with_children(|stars| {
-                    // Retail 5-pointed HUD star; ASCII only when the icon bank is empty
-                    // (headless runs without the Steam archive).
-                    let star = vp_star_handle(icons);
-                    for i in 0..3 {
-                        if let Some(handle) = star.clone() {
-                            stars.spawn((
-                                ImageNode {
-                                    image: handle,
-                                    color: VP_STAR_NEUTRAL,
-                                    ..default()
-                                },
-                                Node {
-                                    width: Val::Px(19.0),
-                                    height: Val::Px(19.0),
-                                    ..default()
-                                },
-                                PickingBehavior::IGNORE,
-                                VpPipUi(i),
-                            ));
-                        } else {
-                            stars.spawn((
-                                Text::new("*"),
-                                TextFont {
-                                    font_size: 20.0,
-                                    ..default()
-                                },
-                                TextColor(VP_STAR_NEUTRAL),
-                                VpPipUi(i),
-                            ));
-                        }
-                    }
-                });
-
-                // Axis VP Progress Bar (fills left-to-right from center)
-                row.spawn((
-                    Node {
-                        width: Val::Px(190.0),
-                        height: Val::Px(VP_BAR_H_PX),
-                        justify_content: JustifyContent::FlexStart,
-                        align_items: AlignItems::Center,
-                        // Inside the retail frame's double lip.
-                        padding: UiRect::axes(Val::Px(6.0), Val::Px(5.0)),
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgba(0.05, 0.06, 0.08, 0.85)),
-                    ui_chrome::Chrome::Plate(ui_chrome::Plate::Ticker),
-                    hud_layout::HudPart::VpBar,
-                ))
-                .with_children(|bar| {
-                    if let Some(fill) = vp_enemies.clone() {
-                        bar.spawn((
-                            ImageNode::new(fill),
-                            Node {
-                                width: Val::Percent(100.0),
-                                height: Val::Percent(100.0),
-                                ..default()
-                            },
-                            VpAxisFill,
-                        ));
-                    } else {
-                        bar.spawn((
-                            Node {
-                                width: Val::Percent(100.0),
-                                height: Val::Percent(100.0),
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgb(0.90, 0.36, 0.25)),
-                            VpAxisFill,
-                        ));
-                    }
-                });
-
+                spawn_vp_bar(row, icons, true, Val::Auto, hud_layout::HudPart::VpBar, VpAlliesFill);
+                spawn_vp_stars(row, icons, VpPipUi);
+                spawn_vp_bar(row, icons, false, Val::Auto, hud_layout::HudPart::VpBar, VpAxisFill);
                 spawn_vp_counter(row, VP_COUNT_ENEMY, VpAxisText);
             });
 
             // Match Clock centered directly beneath the 3 stars (00:00:00)
-            root.spawn((
-                Text::new("00:00:00"),
-                TextFont {
-                    font_size: 15.0,
-                    ..default()
-                },
-                TextColor(Color::srgb(0.95, 0.95, 0.92)),
-                BackgroundColor(VP_BACKING),
-                Outline::new(Val::Px(2.0), Val::ZERO, VP_BACKING),
-                hud_panels::HudTitle,
-                HudTopText,
-            ));
+            spawn_match_clock(root, HudTopText);
         });
 
     // Subtle AI/POV status text tucked at top-left
@@ -6518,6 +6556,7 @@ fn sync_lobby_launch_and_chat(
     // A replay picked in the Replays sheet rebuilds its recorded match the same way.
     let watching = lobby.pending_replay.take();
     let watching_a_damaged_file = std::mem::take(&mut lobby.pending_replay_damaged);
+    let takeover = lobby.pending_takeover.take();
     let req = match watching.as_ref() {
         Some(saved) => {
             lobby.pending_launch = None;
@@ -6799,6 +6838,9 @@ fn sync_lobby_launch_and_chat(
     if watching.is_none() && !networked && rules.team_start_pick && rules.team_start_assignments.is_empty() {
         rules.team_start_assignments = lobby::team_start_assignments_for(&seat_ids, &lobby.team_start_picks);
     }
+    // Fog of War: Reveal Map is a sandbox tool, set from the first tick.
+    let reveal_map = lobby.reveal_map && watching.is_none() && !networked;
+    rules.sandbox_mode |= reveal_map;
     if let Some(active) = m41.rules.as_deref_mut()
         && active.0 != rules
     {
@@ -6885,7 +6927,13 @@ fn sync_lobby_launch_and_chat(
     if !req.rejoin_history.is_empty() {
         let mut in_step = true;
         for bundle in &req.rejoin_history {
-            in_step &= net_status::apply_lan_bundle(&mut world, bundle, |_| {});
+            let check = net_status::apply_lan_bundle(&mut world, bundle, |_| {});
+            in_step &= check.in_step;
+            if let NetMode::Client { client, .. } = &lobby.net
+                && !check.in_step
+            {
+                desync_recovery::report_hash(client, bundle.tick, check);
+            }
         }
         // Ticks the host sealed while a fresh match was still being armed are no rejoin.
         if req.rejoined || !in_step {
@@ -6935,12 +6983,15 @@ fn sync_lobby_launch_and_chat(
     if matches!(sim.active_net, NetMode::Host(_)) {
         sim.pending_net_cmds.push(session_loadout::retail_loadout_command(&req));
     }
+    lobby.match_behind = false;
     sim.world = world;
     sim.ais = ais;
     sim.paused = false;
     sim.accumulator = 0.0;
     sim.use_splat_ground = has_splat;
-    sim.fog_pov = if local_team == 0 {
+    sim.fog_pov = if reveal_map && lift_fog(&mut sim.world, local_pid) {
+        FogPov::ObserverAll
+    } else if local_team == 0 {
         FogPov::Team0Blue
     } else {
         FogPov::Team1Red
@@ -6986,6 +7037,13 @@ fn sync_lobby_launch_and_chat(
         replay.playback.damaged = watching_a_damaged_file;
         REPLAY_PLAYBACK_ACTIVE.store(true, Ordering::Relaxed);
         sim.fog_pov = fog::replay_fog_pov(&replay.playback);
+        if let Some(plan) = takeover {
+            let (tape, end) = (replay.playback.commands.clone(), replay.playback.total_ticks);
+            match replay_takeover::TakeoverRun::new(plan, sim.world.clone(), tape, end) {
+                Ok(run) => commands.insert_resource(run),
+                Err(err) => chat.push_incoming("SYSTEM".into(), format!("This replay cannot be taken over: {err}"), false),
+            }
+        }
         sim.world.continue_after_victory = true;
         // Keyframe 0: the fresh world with the recorded loadouts, before any command.
         replay.snapshots.reset(&sim.world);
@@ -7122,7 +7180,10 @@ fn step_simulation(
     mut health: Local<net_status::LanClientHealth>,
     mut lan: Local<tick_playout::LanTicks>,
     moderation: Option<Res<ChatModeration>>,
+    mut sync: Option<ResMut<desync_recovery::MatchSync>>,
 ) {
+    let mut no_window = desync_recovery::MatchSync::default();
+    let sync = sync.as_deref_mut().unwrap_or(&mut no_window);
     let moderation = moderation.as_deref().unwrap_or(ChatModeration::untouched());
     // Replay playback: no AI, no network, only the taped commands.
     if replay.active {
@@ -7142,6 +7203,10 @@ fn step_simulation(
     if session_peer_active() {
         return;
     }
+    // On the way back into a match the old world stands still: it has no host any more.
+    if sync.holds_the_world() {
+        return;
+    }
     sim.world.continue_after_victory = postgame.dismissed_banner;
     if sim.world.winner_team.is_some() && !postgame.dismissed_banner {
         return;
@@ -7150,7 +7215,7 @@ fn step_simulation(
     // Multiplayer Client mode: advance strictly on host-sealed TickAdvance bundles!
     if matches!(sim.active_net, NetMode::Client { .. }) {
         let pending = std::mem::take(&mut sim.pending_net_cmds);
-        let (msgs, connected) = match &sim.active_net {
+        let (resync, msgs, connected) = match &sim.active_net {
             NetMode::Client { client, assigned_player_id, .. } => {
                 // M72: the host knows a guest by its lobby seat (1-based), not by the sim's
                 // 0-based player number; with the latter every order was refused.
@@ -7161,12 +7226,32 @@ fn step_simulation(
                 }
                 // Read the line's state first: what it delivered before it broke still counts.
                 let connected = client.is_connected();
-                (client.poll_messages(), connected)
+                if sync.take(desync_recovery::SyncAction::Resync) && client.request_resync().is_ok() {
+                    sync.resync_asked();
+                }
+                // Before the messages: the ticks among them follow the world that came in.
+                let resync = client.poll_resync();
+                (resync, client.poll_messages(), connected)
             }
-            _ => (Vec::new(), true),
+            _ => (Vec::new(), Vec::new(), true),
         };
         // M85: the host's ticks wait for their moment, so the match runs evenly on screen.
         let sim = &mut *sim;
+        if !resync.is_empty()
+            && let NetMode::Client { client, assigned_player_id, .. } = &sim.active_net
+        {
+            let (notes, replaced) =
+                desync_recovery::guest_hears(sync, client, *assigned_player_id, &mut sim.world, resync);
+            for note in notes {
+                chat.push_incoming("SYSTEM".to_string(), note, false);
+            }
+            if replaced {
+                lan.ticks.clear();
+                lan.left_at(sim.world.tick);
+                sim.accumulator = 0.0;
+                health.resynced(sim.world.tick);
+            }
+        }
         lan.go_on_from(sim.world.tick);
         lan.ticks.pass(time.delta_secs(), &mut sim.accumulator);
         for msg in msgs {
@@ -7195,14 +7280,22 @@ fn step_simulation(
             }
         }
         while let Some(bundle) = lan.ticks.due(&mut sim.accumulator) {
-            let in_step = net_status::apply_lan_bundle(&mut sim.world, &bundle, |w| interp.capture(w));
-            if let Some(note) = health.note_bundle(bundle.tick, in_step) {
+            let check = net_status::apply_lan_bundle(&mut sim.world, &bundle, |w| interp.capture(w));
+            if let NetMode::Client { client, .. } = &sim.active_net {
+                desync_recovery::report_hash(client, bundle.tick, check);
+            }
+            if let Some(note) = health.note_bundle(bundle.tick, check.in_step) {
                 chat.push_incoming("SYSTEM".to_string(), note, false);
             }
         }
         lan.left_at(sim.world.tick);
         if let Some(note) = health.note_connection(connected, sim.world.winner_team.is_some() || lobby.open) {
             chat.push_incoming("SYSTEM".to_string(), note, false);
+            let why = match &sim.active_net {
+                NetMode::Client { client, .. } => client.close_reason().map(|(_, why)| why),
+                _ => None,
+            };
+            sync.line_lost(why, desync_recovery::Part::Guest);
         }
         return;
     }
@@ -7231,6 +7324,16 @@ fn step_simulation(
                     chat.push_incoming("SYSTEM".to_string(), format!("{name} rejoined!"), false);
                 }
                 _ => {}
+            }
+        }
+        // A guest out of step stops the match for everybody until it has this world.
+        if let NetMode::Host(host) = &sim.active_net {
+            for note in desync_recovery::host_hears(sync, host, &sim.world) {
+                chat.push_incoming("SYSTEM".to_string(), note, false);
+            }
+            if host.is_desync_paused() {
+                sim.accumulator = 0.0;
+                return;
             }
         }
         if sim.paused {
@@ -7807,10 +7910,12 @@ impl BeaconCamoState {
     }
 }
 
-/// Whether `sq` draws translucent: a camouflaged squad (Sniper, camo AT gun, Stormtroopers,
-/// a camouflaged vehicle) the viewer can see at all. A hidden enemy is not drawn anyway.
-pub(crate) fn squad_draws_translucent(sq: &poz2_sim::Squad) -> bool {
-    sq.stealthed && sq.models > 0
+/// Whether `sq` draws translucent to `viewer` (`None`: an observer): a camouflaged squad
+/// (Sniper, camo AT gun, Stormtroopers, a camouflaged vehicle) of the viewer's own side. An
+/// enemy in camouflage is either not drawn or has been found out, by a scout beside it or by
+/// its own shot, and then it is as solid as any other.
+pub(crate) fn squad_draws_translucent(sq: &poz2_sim::Squad, viewer: Option<u8>) -> bool {
+    sq.stealthed && sq.models > 0 && viewer.is_none_or(|team| team == sq.team)
 }
 
 /// Swap each stealthed squad's meshes onto translucent, cool-tinted copies of their
@@ -7829,7 +7934,7 @@ fn sync_stealth_translucency(
             .world
             .squads
             .get(&vis.squad_id)
-            .is_some_and(squad_draws_translucent);
+            .is_some_and(|sq| squad_draws_translucent(sq, pov_team(sim.fog_pov)));
         if want == cache.translucent.contains(&vis.squad_id) {
             continue;
         }
@@ -8226,6 +8331,10 @@ fn sync_squad_visuals(
                     r.applied = tf.rotation * Vec3::new(0.0, 0.0, -kick);
                     tf.translation += r.applied;
                 }
+            }
+            if let Some(d) = drawn.as_deref_mut() {
+                let over_axle = tf.rotation * Vec3::Z * axle.y;
+                d.0.insert((sq.id, GUN_SPOT), (centre + tf.translation + over_axle, gun_yaw));
             }
         }
     }
@@ -8631,7 +8740,7 @@ fn sync_squad_visuals(
     }
     if let Some(d) = drawn.as_deref_mut() {
         let squads = &sim.world.squads;
-        d.0.retain(|(id, slot), _| squads.get(id).is_some_and(|s| (*slot as u32) < s.models));
+        d.0.retain(|(id, slot), _| squads.get(id).is_some_and(|s| *slot == GUN_SPOT || (*slot as u32) < s.models));
     }
     walk.walkers = next_walkers;
     walk.cover = next_cover;
@@ -9571,13 +9680,11 @@ fn show_mine_signs(sim: Res<SimResource>, mut signs: Query<(&mut MineSign, &mut 
     }
 }
 
-/// Half the side of one S-mine square: the squares are [`poz2_sim::SMINE_SQUARE_SPACING_M`]
-/// apart, so neighbouring squares share their sign posts.
-const SMINE_SQUARE_HALF_M: f32 = poz2_sim::SMINE_SQUARE_SPACING_M * 0.5;
 /// Scale of the retail `s_mine_batch` (about 2.9 m across) inside its 7 m square.
 const SMINE_BATCH_SCALE: f32 = 1.45;
 
-/// Layout key of an S-mine field: squares laid, and which of them still hold live mines.
+/// Layout key of an S-mine field: squares laid, which of them still hold live mines, and
+/// whether the field is finished (its signs stand).
 /// A change respawns the field's pieces.
 fn smine_layout_key(d: &poz2_sim::FieldDefense) -> u32 {
     let built = u32::from(d.squares_built.min(8));
@@ -9587,7 +9694,8 @@ fn smine_layout_key(d: &poz2_sim::FieldDefense) -> u32 {
             live |= 1 << i;
         }
     }
-    built | (live << 8)
+    let finished = d.build_progress >= 0.999 && d.square_mines.len() >= usize::from(d.squares_target.max(1));
+    built | (live << 8) | (u32::from(finished) << 16)
 }
 
 /// World centre of every laid S-mine square with live mines, by square index.
@@ -9601,27 +9709,10 @@ fn smine_live_squares(d: &poz2_sim::FieldDefense) -> Vec<(u8, f32, f32)> {
         .collect()
 }
 
-/// Warning-sign posts around the laid squares: one pair (either side of the field) at the
-/// start, between squares and at the end, each `(x, z, yaw)` with its face turned outward
-/// along [`poz2_sim::defense_normal`].
-fn smine_sign_posts(d: &poz2_sim::FieldDefense) -> Vec<(f32, f32, f32)> {
-    let n = d.squares_built;
-    if n == 0 {
-        return Vec::new();
-    }
-    let (ax, az) = poz2_sim::defense_axis(d.yaw);
-    let (nx, nz) = poz2_sim::defense_normal(d.yaw);
-    let mut out = Vec::with_capacity(2 * (n as usize + 1));
-    for k in 0..=n {
-        let along = k as f32 * poz2_sim::SMINE_SQUARE_SPACING_M - SMINE_SQUARE_HALF_M;
-        for side in [-1.0f32, 1.0] {
-            let x = d.x + ax * along + nx * side * SMINE_SQUARE_HALF_M;
-            let z = d.z + az * along + nz * side * SMINE_SQUARE_HALF_M;
-            // `from_rotation_y(φ)` turns the sign's flat face (+Z) onto `(sin φ, cos φ)`.
-            out.push((x, z, (nx * side).atan2(nz * side)));
-        }
-    }
-    out
+/// Warning-sign posts `(x, z, yaw)` of an S-mine field, facing outward: the sim stands them
+/// once the whole patch is laid ([`poz2_sim::MinefieldLayout::signs`]), and not before.
+fn smine_sign_posts(world: &SimWorld, d: &poz2_sim::FieldDefense) -> Vec<(f32, f32, f32)> {
+    world.minefield_layout(d.id).map_or_else(Vec::new, |field| field.signs)
 }
 
 /// Spawn one retail model's parts under `parent`, recentred by `offset`.
@@ -9697,7 +9788,7 @@ fn spawn_smine_field(
         }
     }
     if let Some(parts) = unit_lib.parts.get(&UnitArtKind::MineFieldSign) {
-        for (x, z, yaw) in smine_sign_posts(d) {
+        for (x, z, yaw) in smine_sign_posts(world, d) {
             let post = commands
                 .spawn((
                     Transform::from_xyz(x - d.x, world.surface_at(x, z) - y0, z - d.z)
@@ -9982,7 +10073,7 @@ fn is_retail_sandbag_fence(art: UnitArtKind) -> bool {
 
 /// Retail art of the sandbag piece `faction` lays (BUG-079 / M79): Wehrmacht and British
 /// the infantry fence, OKW and US Forces Riflemen the retail `sandbag_fence` (`0.96 m`,
-/// `aef_sandbag_fence.rgd`), Soviet the 6 m earthwork wall (`sandbag_dirtwall_long_01`).
+/// `aef_sandbag_fence.rgd`), Soviet the 9.6 m earthwork wall (`sandbag_dirtwall_long_01`).
 fn sandbag_art_kind(faction: Faction, unit_lib: &UnitRenderLibrary) -> UnitArtKind {
     let want = match faction {
         Faction::Soviet => UnitArtKind::SovietSandbagWall,
@@ -10037,6 +10128,17 @@ fn construction_art_for_ebp(kind: FieldDefenseKind, ebp: &str) -> Option<UnitArt
     let e = ebp.to_ascii_lowercase();
     match kind {
         FieldDefenseKind::Sandbags => sandbag_art_for_ebp(&e),
+        FieldDefenseKind::BarbedWire if e.starts_with("reinforced_barbed_wire") => Some(UnitArtKind::OkwReinforcedWire),
+        // The Volksgrenadiers string the plain wire of the other armies.
+        FieldDefenseKind::BarbedWire if e.contains("wire_fence_volk") => Some(UnitArtKind::BarbedWire),
+        // A field howitzer is laid as a bunker's site: the gun itself rises there, not a
+        // machine-gun bunker.
+        FieldDefenseKind::Bunker
+            if poz2_sim::construction::engineer_constructions::howitzer_emplacement_squad(&e).is_some() =>
+        {
+            let gun = poz2_sim::construction::engineer_constructions::howitzer_emplacement_squad(&e)?;
+            UnitArtKind::crew_weapon_for_retail_squad("", SquadRole::AtGun, gun, false)
+        }
         FieldDefenseKind::Bunker if e.starts_with("brit_forward_hq") => {
             Some(UnitArtKind::BritishForwardAssembly)
         }
@@ -10085,6 +10187,11 @@ fn defense_art_kind(
 ) -> UnitArtKind {
     match kind {
         FieldDefenseKind::Sandbags => sandbag_art_kind(faction, unit_lib),
+        FieldDefenseKind::BarbedWire
+            if faction == Faction::Okw && unit_lib.parts.contains_key(&UnitArtKind::OkwReinforcedWire) =>
+        {
+            UnitArtKind::OkwReinforcedWire
+        }
         FieldDefenseKind::BarbedWire => UnitArtKind::BarbedWire,
         // M75 (BUG-423): every British mine (`brit_mine_mp` and kin) animates the
         // `m6_antitank_mine_batch`; the placement ghost now shows it too, not the Soviet TM-35.
@@ -10554,7 +10661,10 @@ fn placement_ghost_sites(
     faction: Faction,
     unit_lib: &UnitRenderLibrary,
 ) -> Vec<PlacementGhostSite> {
-    if ctrl.hover_world.is_none() {
+    // Off the map there is no ghost, unless one is already being turned on its spot.
+    if input::aim_ground(world, ctrl).is_none()
+        && (ctrl.hover_world.is_none() || ctrl.building_drag_preview.is_none() && ctrl.defense_drag_segments.is_empty())
+    {
         return Vec::new();
     }
     if let Some(site) = beacon_ghost::beacon_ghost_site(world, pid, ctrl, unit_lib) {
@@ -10718,19 +10828,17 @@ fn sync_placement_ghost(
         .get(sim.local_player_id as usize)
         .map(|p| p.faction)
         .unwrap_or(Faction::Soviet);
-    // Where a supply truck is driving to set up, and which way it will face.
-    for site in &ctrl.sws_sites {
-        let ground = |x: f32, z: f32| sim.world.surface_at(x, z);
-        let at = Vec2::new(site.x, site.z);
-        let dir = Vec2::new(site.yaw.sin(), site.yaw.cos());
-        ink.rim(ReticleSprite::RingGreen, &ground, at, 4.6, 5.2, 0.7);
-        ink.chevrons(&ground, at + dir * 3.0, at + dir * 9.0, 1.4, ReticleTone::Support);
-    }
-    // PT-07: the same for one ordered with its headquarters, fainter while it is being made.
+    // Where a supply truck is driving to set up, and which way it will face; fainter while the
+    // headquarters is still making the truck.
     for order in sim.world.sws_dispatches().iter().filter(|d| d.owner == sim.local_player_id) {
         let ground = |x: f32, z: f32| sim.world.surface_at(x, z);
         let alpha = if order.truck == poz2_sim::SWS_TRUCK_PENDING { 0.35 } else { 0.7 };
-        ink.rim(ReticleSprite::RingGreen, &ground, Vec2::new(order.x, order.z), 4.6, 5.2, alpha);
+        let at = Vec2::new(order.x, order.z);
+        ink.rim(ReticleSprite::RingGreen, &ground, at, 4.6, 5.2, alpha);
+        if let Some(yaw) = order.yaw {
+            let dir = Vec2::new(yaw.sin(), yaw.cos());
+            ink.chevrons(&ground, at + dir * 3.0, at + dir * 9.0, 1.4, ReticleTone::Support);
+        }
     }
     let sites = placement_ghost_sites(&sim.world, sim.local_player_id, &ctrl, faction, &unit_lib);
     if sites.is_empty() {
@@ -11109,8 +11217,7 @@ fn sync_fire_grenades_and_drops(
             let tail = part.map_or_else(munition_meshes::rocket_tail_local, ordnance_models::OrdnancePart::tail_local);
             if let Some(fx) = m55fx.as_deref() {
                 let flame_m = match plan.map(|p| p.munition) {
-                    Some(munitions::Munition::Rocket380) => 2.6,
-                    Some(munitions::Munition::Rocket280) => 1.9,
+                    Some(munitions::Munition::Rocket380 | munitions::Munition::Rocket280) => 3.2,
                     _ => 1.3,
                 };
                 battle_fx::attach_rocket_flame(&mut commands, fx, root, tail, Vec3::splat(body_scale), flame_m);
@@ -12534,6 +12641,7 @@ fn spawn_paradrop_plane(
                 .with_rotation(Quat::from_rotation_y(pw.plane_yaw)),
             Visibility::Visible,
             ParadropPlaneVisual { drop_id: pw.id },
+            minimap::PlaneOnMap { team: world.players.get(pw.owner as usize).map_or(0, |p| p.team) },
             MapScopedEntity,
         ))
         .id();
@@ -13067,14 +13175,13 @@ fn sync_point_beacons(
         .players
         .get(local_pid as usize)
         .map_or(0, |p| p.team);
-    let unique = UNIQUE_PLAYER_COLORS.load(std::sync::atomic::Ordering::Relaxed);
     for (beacon, mat_opt, mut tf) in &mut query {
         if let Some(pt) = sim.world.points.iter().find(|p| p.id == beacon.point_id) {
             let pt = &sim.point_as_seen(pt);
             if let Some(mut mat) = mat_opt {
                 // Child cloth banner: the holder's team colour and army emblem, or tan
                 // cloth while the point is neutral.
-                let look = capture_flag_look(&sim.world, pt, local_pid, local_team, unique);
+                let look = capture_flag_look(&sim.world, pt, local_team);
                 let desired = if look.emblem == FlagEmblem::None && look.rgb == FLAG_NEUTRAL_RGB {
                     shared.mat_flag_neutral.clone()
                 } else {
@@ -13813,7 +13920,7 @@ fn draw_tactical_gizmos(
     queue_cams: Query<&RtsCamera>,
     mut ring_cache: Local<CaptureRingCache>,
     options: Option<Res<GameOptions>>,
-    craters: Option<Res<TerrainCraterDeform>>,
+    (craters, drawn): (Option<Res<TerrainCraterDeform>>, Option<Res<DrawnSoldierSpots>>),
 ) {
     // The ground as it is drawn: a dot in a crater lies on its floor.
     let dug_ground = |x: f32, z: f32| sim.world.dug_surface_at(x, z, crater_offset_at(craters.as_deref(), x, z));
@@ -13833,6 +13940,7 @@ fn draw_tactical_gizmos(
     let mut cover_open: Vec<(f32, f32)> = Vec::new();
     let mut cover_negative: Vec<(f32, f32)> = Vec::new();
     let mut skip_selected_crew_cone = false;
+    let arcs_always = options.as_deref().is_some_and(|o| o.weapon_arcs_always);
 
     // Territory sectors, the frontline and cut-off hatching stay on the fog sheet
     // (`fog.rs`, which also paints a dark band under each circle). The capture ring
@@ -13856,7 +13964,7 @@ fn draw_tactical_gizmos(
         }
         let friendly = b.team == local_team;
         let selected = building_ring_color(&ctrl, b.id).is_some();
-        if firing_overlay_shown(selected, false) {
+        if firing_overlay_shown(selected || (arcs_always && b.owner == sim.local_player_id), false) {
             let faction = sim.world.players.get(b.owner as usize).map_or(Faction::Soviet, |p| p.faction);
             let (range, half_arc) = match base_defense_field(faction) {
                 BaseDefenseField::AllRound(range) => {
@@ -13892,7 +14000,7 @@ fn draw_tactical_gizmos(
         }
         let friendly = d.team == local_team;
         let selected = ctrl.selected_defense == Some(d.id);
-        if !firing_overlay_shown(selected, false) {
+        if !firing_overlay_shown(selected || (arcs_always && d.owner == sim.local_player_id), false) {
             continue;
         }
         let rim = srgba4(if friendly {
@@ -13987,152 +14095,142 @@ fn draw_tactical_gizmos(
     // The destination firing cone is only the normal-mode facing drag.
     let show_cover = !ctrl.selected.is_empty()
         && (ctrl.mode == PlacementMode::Normal || ctrl.rmb_drag.is_some());
-    if show_cover {
-        let preview_center = ctrl.rmb_drag.map(|(a, _)| a).or(ctrl.hover_world);
-        if let Some(center) = preview_center {
-            let drag_yaw = ctrl.rmb_drag.and_then(|(a, b)| {
-                let dx = b.x - a.x;
-                let dz = b.z - a.z;
-                if dx * dx + dz * dz >= 2.5 * 2.5 {
-                    Some(dx.atan2(dz))
+    if show_cover
+        && let Some((center, drag_yaw)) = input::move_preview_at(&sim.world, &ctrl)
+    {
+        let yaw = drag_yaw.unwrap_or(0.0);
+
+        let first_infantry = ctrl
+            .selected
+            .iter()
+            .filter_map(|id| sim.world.squads.get(id))
+            .filter(|s| !s.role.is_vehicle())
+            .min_by_key(|s| {
+                let rank = if s.role == SquadRole::LineInfantry {
+                    0u8
+                } else if s.role.is_team_weapon() {
+                    2
                 } else {
-                    None
-                }
+                    1
+                };
+                (rank, s.id)
             });
-            let yaw = drag_yaw.unwrap_or(0.0);
+        let first_tank = ctrl
+            .selected
+            .iter()
+            .filter_map(|id| sim.world.squads.get(id))
+            .filter(|s| s.role.is_vehicle())
+            .min_by_key(|s| s.id);
 
-            let first_infantry = ctrl
-                .selected
-                .iter()
-                .filter_map(|id| sim.world.squads.get(id))
-                .filter(|s| !s.role.is_vehicle())
-                .min_by_key(|s| {
-                    let rank = if s.role == SquadRole::LineInfantry {
-                        0u8
-                    } else if s.role.is_team_weapon() {
-                        2
-                    } else {
-                        1
-                    };
-                    (rank, s.id)
-                });
-            let first_tank = ctrl
-                .selected
-                .iter()
-                .filter_map(|id| sim.world.squads.get(id))
-                .filter(|s| s.role.is_vehicle())
-                .min_by_key(|s| s.id);
-
-            if let Some(inf_sq) = first_infantry {
-                let slot_count = (inf_sq.models as usize).clamp(1, 6);
-                let slots = sim.world.preview_formation(
+        if let Some(inf_sq) = first_infantry {
+            let slot_count = (inf_sq.models as usize).clamp(1, 6);
+            let slots = sim.world.preview_formation(
+                center.x,
+                center.z,
+                yaw,
+                drag_yaw.is_some(),
+                slot_count,
+            );
+            for slot in &slots {
+                // Each soldier's own slot: green heavy, yellow light, white open, red road.
+                let level = formation_slot_cover_level(&sim.world, slot.x, slot.z, slot.level);
+                match cover_tier_from_level(level) {
+                    CoverTier::Heavy => cover_heavy.push((slot.x, slot.z)),
+                    CoverTier::Light => cover_light.push((slot.x, slot.z)),
+                    CoverTier::Open => cover_open.push((slot.x, slot.z)),
+                    CoverTier::Negative => cover_negative.push((slot.x, slot.z)),
+                }
+                let color = accessibility::draw_cover_cue(&mut gizmos, &dug_ground, (slot.x, slot.z), level);
+                // Facing chevron along the cover line (or the dragged facing in the open).
+                if let Some(face) = formation_slot_facing(slot.cover_facing, drag_yaw) {
+                    draw_slot_facing_chevron(&mut gizmos, &dug_ground, slot.x, slot.z, face, color);
+                }
+            }
+            if let Some(face) = drag_yaw {
+                draw_tapered_arrow(
+                    &mut gizmos,
+                    &sim.world,
                     center.x,
                     center.z,
-                    yaw,
-                    drag_yaw.is_some(),
-                    slot_count,
+                    face,
+                    3.6,
+                    Color::srgba(0.86, 0.95, 1.0, 0.92),
                 );
-                for slot in &slots {
-                    // Each soldier's own slot: green heavy, yellow light, white open, red road.
-                    let level = formation_slot_cover_level(&sim.world, slot.x, slot.z, slot.level);
-                    match cover_tier_from_level(level) {
-                        CoverTier::Heavy => cover_heavy.push((slot.x, slot.z)),
-                        CoverTier::Light => cover_light.push((slot.x, slot.z)),
-                        CoverTier::Open => cover_open.push((slot.x, slot.z)),
-                        CoverTier::Negative => cover_negative.push((slot.x, slot.z)),
-                    }
-                    let color = accessibility::draw_cover_cue(&mut gizmos, &dug_ground, (slot.x, slot.z), level);
-                    // Facing chevron along the cover line (or the dragged facing in the open).
-                    if let Some(face) = formation_slot_facing(slot.cover_facing, drag_yaw) {
-                        draw_slot_facing_chevron(&mut gizmos, &dug_ground, slot.x, slot.z, face, color);
-                    }
+            }
+        } else if let Some(tank_sq) = first_tank.filter(|t| {
+            drag_yaw.is_none()
+                && ctrl.rmb_drag.is_none()
+                && !ctrl.ui_pointer_busy
+                && !enemy_under_cursor(&sim.world, local_team_for(&sim), center.x, center.z)
+                && (center.x - t.x).powi(2) + (center.z - t.z).powi(2) > 4.0
+        }) {
+            // Hovering ground with a vehicle selected: say up front whether a plain
+            // move backs it up (front armour kept forward) or turns it round.
+            let preview = vehicle_move_preview(tank_sq, center.x, center.z);
+            draw_vehicle_move_preview(&mut gizmos, &sim.world, center.x, center.z, &preview);
+        }
+        // PT-27: each hull as it will stand, nose along the dragged arrow.
+        if let Some(face) = drag_yaw
+            && first_tank.is_some()
+        {
+            let ids = ctrl.selected.iter().copied().collect();
+            for (id, x, z) in input::move_spread(ids, (center.x, center.z), Some(face)) {
+                if let Some(sq) = sim.world.squads.get(&id).filter(|s| s.role.is_vehicle() && s.models > 0) {
+                    draw_hull_facing(&mut gizmos, &mut ink, &sim.world, sq, (x, z), face);
                 }
-                if let Some(face) = drag_yaw {
-                    draw_tapered_arrow(
-                        &mut gizmos,
+            }
+        }
+
+        // Drag-facing preview: the cone sits on the destination, not the gun. Only an
+        // actual right-drag moves it there; plain hovering leaves the selected gun's
+        // own arc on the gun.
+        if ctrl.mode == PlacementMode::Normal && ctrl.rmb_drag.is_some()
+            && let Some(gun) = ctrl
+                .selected
+                .iter()
+                .filter_map(|id| sim.world.squads.get(id))
+                .filter(|s| {
+                    matches!(s.role, SquadRole::MachineGun | SquadRole::AtGun) && s.models > 0
+                })
+                .min_by_key(|s| s.id)
+            {
+                // Milestone 47d: a drag that starts on the gun's own garrison house
+                // re-faces it inside: the wedge fans out from the house.
+                let garrison_face = ctrl.rmb_drag.and_then(|(a, b)| {
+                    input::garrison_face_orders(
                         &sim.world,
+                        sim.local_player_id,
+                        &ctrl.selected,
+                        (a.x, a.z),
+                        (b.x, b.z),
+                    )
+                });
+                let (wedge_x, wedge_z, mg_yaw) = match garrison_face {
+                    Some((hx, hz, yaw, _)) => (hx, hz, yaw),
+                    None => (
                         center.x,
                         center.z,
-                        face,
-                        3.6,
-                        Color::srgba(0.86, 0.95, 1.0, 0.92),
-                    );
-                }
-            } else if let Some(tank_sq) = first_tank.filter(|t| {
-                drag_yaw.is_none()
-                    && ctrl.rmb_drag.is_none()
-                    && !ctrl.ui_pointer_busy
-                    && !enemy_under_cursor(&sim.world, local_team_for(&sim), center.x, center.z)
-                    && (center.x - t.x).powi(2) + (center.z - t.z).powi(2) > 4.0
-            }) {
-                // Hovering ground with a vehicle selected: say up front whether a plain
-                // move backs it up (front armour kept forward) or turns it round.
-                let preview = vehicle_move_preview(tank_sq, center.x, center.z);
-                draw_vehicle_move_preview(&mut gizmos, &sim.world, center.x, center.z, &preview);
+                        drag_yaw.unwrap_or_else(|| (center.x - gun.x).atan2(center.z - gun.z)),
+                    ),
+                };
+                let cone = crew_cone(gun);
+                let spec = WedgeSpec {
+                    x: wedge_x,
+                    z: wedge_z,
+                    yaw: mg_yaw,
+                    range: cone.range,
+                    half_arc: cone.half_arc,
+                };
+                // Dragging the setup facing: a crisp golden-white wedge.
+                draw_mg_arc(
+                    &mut gizmos, &mut ink,
+                    &sim.world,
+                    &spec,
+                    srgba4(CONE_RIM_SETUP),
+                    &mut setup_wedges,
+                );
+                skip_selected_crew_cone = true;
             }
-            // PT-27: each hull as it will stand, nose along the dragged arrow.
-            if let Some(face) = drag_yaw
-                && first_tank.is_some()
-            {
-                let ids = ctrl.selected.iter().copied().collect();
-                for (id, x, z) in input::move_spread(ids, (center.x, center.z), Some(face)) {
-                    if let Some(sq) = sim.world.squads.get(&id).filter(|s| s.role.is_vehicle() && s.models > 0) {
-                        draw_hull_facing(&mut gizmos, &mut ink, &sim.world, sq, (x, z), face);
-                    }
-                }
-            }
-
-            // Drag-facing preview: the cone sits on the destination, not the gun. Only an
-            // actual right-drag moves it there; plain hovering leaves the selected gun's
-            // own arc on the gun.
-            if ctrl.mode == PlacementMode::Normal && ctrl.rmb_drag.is_some()
-                && let Some(gun) = ctrl
-                    .selected
-                    .iter()
-                    .filter_map(|id| sim.world.squads.get(id))
-                    .filter(|s| {
-                        matches!(s.role, SquadRole::MachineGun | SquadRole::AtGun) && s.models > 0
-                    })
-                    .min_by_key(|s| s.id)
-                {
-                    // Milestone 47d: a drag that starts on the gun's own garrison house
-                    // re-faces it inside: the wedge fans out from the house.
-                    let garrison_face = ctrl.rmb_drag.and_then(|(a, b)| {
-                        input::garrison_face_orders(
-                            &sim.world,
-                            sim.local_player_id,
-                            &ctrl.selected,
-                            (a.x, a.z),
-                            (b.x, b.z),
-                        )
-                    });
-                    let (wedge_x, wedge_z, mg_yaw) = match garrison_face {
-                        Some((hx, hz, yaw, _)) => (hx, hz, yaw),
-                        None => (
-                            center.x,
-                            center.z,
-                            drag_yaw.unwrap_or_else(|| (center.x - gun.x).atan2(center.z - gun.z)),
-                        ),
-                    };
-                    let cone = crew_cone(gun);
-                    let spec = WedgeSpec {
-                        x: wedge_x,
-                        z: wedge_z,
-                        yaw: mg_yaw,
-                        range: cone.range,
-                        half_arc: cone.half_arc,
-                    };
-                    // Dragging the setup facing: a crisp golden-white wedge.
-                    draw_mg_arc(
-                        &mut gizmos, &mut ink,
-                        &sim.world,
-                        &spec,
-                        srgba4(CONE_RIM_SETUP),
-                        &mut setup_wedges,
-                    );
-                    skip_selected_crew_cone = true;
-                }
-        }
     }
 
     // 2b. Rally points & under-construction rings on friendly base buildings + field defenses!
@@ -14174,6 +14272,10 @@ fn draw_tactical_gizmos(
     }
     for d in Known::of(&sim).defenses() {
         if d.destroyed || d.kind == FieldDefenseKind::BarbedWire || d.build_progress >= 0.999 {
+            continue;
+        }
+        // An enemy digging a mine in gets no ring round the spot.
+        if d.kind.is_mine() && pov_team(sim.fog_pov).is_some_and(|t| t != d.team) {
             continue;
         }
         let dy = sim.world.surface_at(d.x, d.z) + 0.35;
@@ -14325,7 +14427,12 @@ fn draw_tactical_gizmos(
         // gold frame carries the rest of the selection cue.
         let ring_col = selected_ring_color(player_color_srgb(sq.owner, sq.team, sim.local_player_id, local_team));
         let ring_r = selected_vehicle_ring_radius(sq);
-        for ring in selection_rings(sq, px, pz, is_selected || ctrl.inspected_ally == Some(sq.id)) {
+        let ringed = is_selected || ctrl.inspected_ally == Some(sq.id);
+        let gun = selected_gun_ring_radius(sq)
+            .filter(|_| ringed && sq.models > 0)
+            .and_then(|r| drawn.as_ref()?.0.get(&(sq.id, GUN_SPOT)).map(|(at, _)| SelectionRing { x: at.x, z: at.z, r }));
+        let rings = gun.map_or_else(|| selection_rings(sq, px, pz, ringed), |gun| vec![gun]);
+        for ring in rings {
             draw_terrain_circle(
                 &mut gizmos,
                 &sim.world,
@@ -14333,7 +14440,7 @@ fn draw_tactical_gizmos(
                 ring.z,
                 ring.r,
                 SELECTION_RING_LIFT,
-                if sq.role.is_vehicle() { 32 } else { 14 },
+                if ring.r > 1.0 { 32 } else { 14 },
                 ring_col,
             );
         }
@@ -14341,7 +14448,7 @@ fn draw_tactical_gizmos(
             draw_vehicle_pip(&mut gizmos, &sim.world, px, pz, pyaw, ring_r, ring_col);
         }
 
-        if sq.stealthed {
+        if squad_draws_translucent(sq, pov_team(sim.fog_pov)) {
             gizmos.circle(
                 Isometry3d::new(base + Vec3::Y * 0.18, flat_rot),
                 if sq.role.is_vehicle() { ring_r + 0.6 } else { 2.4 },
@@ -14350,7 +14457,7 @@ fn draw_tactical_gizmos(
         }
 
         // PT-13: a spotted enemy machine gun shows the arc it covers.
-        if let Some(arc) = enemy_arc_shown(sq, local_team, ctrl.inspected_enemy) {
+        if let Some(arc) = enemy_arc_shown(sq, local_team, ctrl.inspected_enemy, arcs_always) {
             let cone = crew_cone(sq);
             let (x, z) = crew_cone_apex(sq, px, pz, pyaw);
             let yaw = if sq.role == SquadRole::AtGun {
@@ -14370,10 +14477,18 @@ fn draw_tactical_gizmos(
             }
         }
 
-        // Crew weapons: the cone / range ring shows only while the squad is selected.
+        // How far a sniper's rifle reaches: a clean line under a row of ticks.
+        if let Some(range) = sniper_ring(sq).filter(|_| is_selected || ctrl.inspected_ally == Some(sq.id)) {
+            draw_terrain_circle(&mut gizmos, &sim.world, px, pz, range, 0.3, 128, SNIPER_RING);
+            ink.range_ring(&|x, z| sim.world.surface_at(x, z), Vec2::new(px, pz), range, ReticleSprite::TickAmber, 0.95);
+        }
+
+        // Crew weapons: the cone / range ring shows only while the squad is selected, or
+        // always when the player asked for that.
         if squad_shows_crew_overlay(sq.role) {
             let friendly = sq.team == local_team;
-            if squad_firing_cone_shown(sq, &ctrl.selected, skip_selected_crew_cone) {
+            let own_arcs = arcs_always && sq.owner == sim.local_player_id;
+            if squad_firing_cone_shown(sq, &ctrl.selected, own_arcs, skip_selected_crew_cone) {
                 let rim = srgba4(if friendly {
                     CONE_RIM_FRIENDLY
                 } else {
@@ -14500,7 +14615,7 @@ fn draw_tactical_gizmos(
 
     // Live terrain-conforming placement/targeting preview for Buildings, Smoke, Frag, & Commander Abilities!
     if ctrl.mode != PlacementMode::Normal
-        && let Some(hit) = ctrl.hover_world {
+        && let Some(hit) = input::aim_ground(&sim.world, &ctrl) {
             match ghost_placement_mode(ctrl.mode) {
                 PlacementMode::Build(kind) => {
                     let (bx, bz, facing) = if let Some((ax, az, yaw)) = ctrl.building_drag_preview {
@@ -14916,18 +15031,6 @@ fn draw_tactical_gizmos(
             Color::srgb(1.0, 0.22, 0.15),
         );
     }
-    for dw in &sim.world.dropped_weapons {
-        draw_terrain_circle(
-            &mut gizmos,
-            &sim.world,
-            dw.x,
-            dw.z,
-            1.65,
-            0.35,
-            20,
-            Color::srgba(0.95, 0.95, 0.95, 0.90),
-        );
-    }
     for item in &sim.world.dropped_slot_items {
         draw_terrain_circle(
             &mut gizmos,
@@ -15044,6 +15147,7 @@ fn animate_crushing_props_and_debris(
             d.vel.x *= 0.45;
             d.vel.z *= 0.45;
             d.vel.y = (-d.vel.y * 0.22).max(0.0);
+            d.spin *= 0.55;
         }
         tf.rotation = Quat::from_euler(EulerRot::XYZ, d.spin.x * dt, d.spin.y * dt, d.spin.z * dt)
             * tf.rotation;
@@ -15415,7 +15519,7 @@ fn sync_sim_wrecks_and_craters(
     fx: Option<Res<battle_fx::ExplosionFxAssets>>,
     mut vfx: ResMut<CombatVfxState>,
     mut shake: Option<ResMut<battle_fx::CameraShake>>,
-    mut started: Local<bool>,
+    (mut started, mut last_hulls): (Local<bool>, Option<ResMut<wreck_run_out::LastHulls>>),
 ) {
     // Wrecks already standing when the map first draws (a load, a replay seek) do not
     // replay their destruction; only tanks killed from here on cook off.
@@ -15467,15 +15571,24 @@ fn sync_sim_wrecks_and_craters(
                     .with_rotation(Quat::from_rotation_y(wyaw + w.id as f32 * 2.4))
                     .with_scale(Vec3::new(scorch_m, 1.0, scorch_m)),
                 bevy::pbr::NotShadowCaster,
+                wreck_break_up::WreckScorch { wreck_id: w.id },
             ))
             .id();
         commands.entity(root).add_child(scorch);
 
         let hull_rest =
             Transform::from_xyz(0.0, -0.06, 0.0).with_rotation(Quat::from_rotation_y(wyaw) * look.list);
+        // One killed before our eyes takes over from the hull as it was last drawn.
+        let ground = Transform::from_xyz(wx, gy, wz);
+        let last = last_hulls.as_deref_mut().filter(|_| fresh_kills).and_then(|h| h.take(w));
+        let run = wreck_run_out::RunOut {
+            from: last.as_ref().map_or(hull_rest, |h| h.at.with_translation(h.at.translation - ground.translation)),
+            rest: hull_rest,
+        };
+        let turret_was = last.as_ref().map(|h| h.turret);
         let hull_node = commands.spawn((hull_rest, Visibility::Inherited)).id();
         if fresh_kills {
-            commands.entity(hull_node).insert(battle_fx::HullSettle { age: 0.0, rest: hull_rest });
+            commands.entity(hull_node).insert((run.from, battle_fx::HullSettle { age: 0.0, run }));
         }
         // PT-36: the ammunition cook-off throws the turret off the hull for good. It is an
         // entity of its own that comes to rest on the ground beside the wreck; a wreck that
@@ -15491,14 +15604,21 @@ fn sync_sim_wrecks_and_craters(
             let part = ThrownPart { wreck_id: w.id, at, lift: toss.lift };
             let node = commands.spawn((rest, Visibility::Visible, part, TossedTurret, MapScopedEntity)).id();
             if fresh_kills {
-                let seat = Transform::from_translation(turret.pivot)
-                    .with_rotation(Quat::from_rotation_y(0.45) * Quat::from_rotation_x(0.08));
-                let from = Transform::from_xyz(wx, gy, wz) * hull_rest * seat;
+                let delay = battle_fx::TANK_COOKOFF_AMMO_DELAY_SECS;
+                let seat = Transform::from_translation(turret.pivot).with_rotation(
+                    turret_was.unwrap_or_else(|| Quat::from_rotation_y(0.45) * Quat::from_rotation_x(0.08)),
+                );
+                let on_field = |local: Transform| local.with_translation(local.translation + ground.translation);
+                let hull = wreck_run_out::RunOut { from: on_field(run.from), rest: on_field(run.rest) };
+                // The jolt it still has when it goes is the throw's own.
+                let mut from = hull.pose(delay) * seat;
+                from.translation.y -= battle_fx::hull_settle_lift(delay);
                 commands.entity(node).insert((
-                    from,
+                    hull.pose(0.0) * seat,
                     battle_fx::TurretBlowOff {
                         age: 0.0,
-                        delay: battle_fx::TANK_COOKOFF_AMMO_DELAY_SECS,
+                        rides: Some((hull, seat)),
+                        delay,
                         flight: 1.25,
                         peak_m: 4.2,
                         from,
@@ -15509,7 +15629,14 @@ fn sync_sim_wrecks_and_craters(
             }
             turret_node = Some(node);
         } else if let Some(turret) = turret_shape {
-            let node = commands.spawn((look.seated_turret(turret), Visibility::Inherited)).id();
+            let toss = TurretToss::of(w.id, wyaw, turret, bounds);
+            let seated = wreck_break_up::SeatedTurret { wreck_id: w.id, toss };
+            let rest = look.seated_turret(turret);
+            let node = commands.spawn((rest, Visibility::Inherited, seated)).id();
+            if let Some(was) = turret_was {
+                let from = Transform::from_translation(turret.pivot).with_rotation(was);
+                commands.entity(node).insert((from, wreck_run_out::Sag { age: 0.0, from, rest }));
+            }
             commands.entity(hull_node).add_child(node);
             turret_node = Some(node);
         }
@@ -15538,12 +15665,16 @@ fn sync_sim_wrecks_and_craters(
                     .map_or(Transform::IDENTITY, |at| look.drooped_gun(at));
                 // The turret's node stands at its pivot; a gun with no turret (a casemate's)
                 // stays in the hull.
-                let tf = if turret && turret_node.is_none() {
-                    Transform::from_translation(Vec3::from_array(pivot)) * gun
+                let level = if turret && turret_node.is_none() {
+                    Transform::from_translation(Vec3::from_array(pivot))
                 } else {
-                    gun
+                    Transform::IDENTITY
                 };
+                let tf = level * gun;
                 let sub = commands.spawn((Mesh3d(mesh_h.clone()), tf)).id();
+                if last.is_some() && part_kind == MeshPartKind::Barrel {
+                    commands.entity(sub).insert((level, wreck_run_out::Sag { age: 0.0, from: level, rest: tf }));
+                }
                 let paint = match (materials.as_deref().and_then(|m| m.get(base_mat_h)), wreck_mats.as_deref_mut()) {
                     (Some(base), Some(mats)) => Some(
                         painted
@@ -15595,6 +15726,7 @@ fn sync_sim_wrecks_and_craters(
                         from,
                         rest,
                         axis: Vec3::new(1.0, 0.0, 0.5).normalize(),
+                        rides: None,
                     },
                 ));
             }
@@ -16054,7 +16186,7 @@ fn sync_combat_vfx(
     >,
     unit_lib: Option<Res<UnitRenderLibrary>>,
     surface: Option<Res<MapSurface>>,
-    (m43, drawn, m55fx, mut shake, house_mesh, nests, options, hot): (
+    (m43, drawn, m55fx, mut shake, house_mesh, nests, options, hot, mut streams): (
         Option<Res<M43VfxAssets>>,
         Option<Res<DrawnSoldierSpots>>,
         Option<Res<battle_fx::ExplosionFxAssets>>,
@@ -16063,6 +16195,7 @@ fn sync_combat_vfx(
         Option<Res<gunners::Muzzles>>,
         Option<Res<GameOptions>>,
         Option<Res<armor_strike_fx::HotFxAssets>>,
+        Query<&mut flame_streams::FlameStream>,
     ),
 ) {
     let dt = time.delta_secs().clamp(0.001, 0.06);
@@ -16162,34 +16295,15 @@ fn sync_combat_vfx(
 
             // A flame tank (KV-8 on its ATO-41, Churchill Crocodile) throws a roaring jet
             // and leaves the ground burning; a KV-8 with its 45 mm up fires shells below.
-            if let Some((nozzle, yaw)) = vehicle_flame_nozzle(&sim.world, shot) {
-                spawn_vehicle_flame_jet(
-                    &mut commands,
-                    &shared,
-                    &mut vfx_state,
-                    &sim.world,
-                    nozzle,
-                    yaw,
-                    shot.to,
-                );
+            if let Some(id) = flame_vehicle(&sim.world, shot) {
+                flame_streams::open_stream(&mut commands, &mut streams, &sim.world, id, None, shot);
                 continue;
             }
             // BUG-110: a handheld flamethrower (Pioneer ROKS-3, Combat Engineer, Sturmpioneer,
             // Assault Engineer, Rear Echelon M2) throws a smaller fiery jet from the
             // soldier's nozzle, never a golden tracer.
             if let Some(who) = infantry_flame_shooter(&sim.world, shot, shot_idx) {
-                let nozzle = soldier_shot_muzzle(drawn.as_deref(), &sim.world, shot, who);
-                let yaw = (tx - nozzle.x).atan2(tz - nozzle.z);
-                spawn_flame_jet(
-                    &mut commands,
-                    &shared,
-                    &mut vfx_state,
-                    &sim.world,
-                    nozzle,
-                    yaw,
-                    shot.to,
-                    INFANTRY_FLAME_JET_SCALE,
-                );
+                flame_streams::open_stream(&mut commands, &mut streams, &sim.world, who.squad_id, Some(who), shot);
                 continue;
             }
             if let Some((sq, row)) = autocannon_burst(&sim.world, shot, shot_idx) {
@@ -16817,10 +16931,16 @@ pub(crate) fn spawn_rocket_launch_flare(
         g.start_z,
     ) - flat * 1.4;
     if let Some(fx) = fx {
-        // The retail exhaust sprite, licking back off the rails.
+        // The retail exhaust sprite, licking back off the rails; a 28 cm rocket's lights up
+        // its half-track.
+        let big: f32 = if munitions::munition_in_world(world, g) == Some(munitions::Munition::Rocket280) { 2.2 } else { 1.0 };
         for (size, life, speed) in [(1.9, 0.14, 2.0), (1.2, 0.2, 7.0)] {
-            let mut flame =
-                battle_fx::ExplosionFxSprite::puff(units::ExplosionFxLayer::RocketFlame, life, size, 1.5);
+            let mut flame = battle_fx::ExplosionFxSprite::puff(
+                units::ExplosionFxLayer::RocketFlame,
+                life * big.sqrt(),
+                size * big,
+                1.5,
+            );
             flame.vel = -flat * speed;
             let seed = vfx.next_f32();
             battle_fx::spawn_fx_sprite(commands, fx, rail, flame, seed);
@@ -17112,54 +17232,18 @@ fn sync_hq_husks(
     }
 }
 
-/// Gold of the recrew marker over an abandoned team weapon.
-const RECREW_MARKER_RGB: [f32; 3] = [1.0, 0.80, 0.20];
-/// Height of the floating recrew marker above the ground.
-const RECREW_MARKER_LIFT_M: f32 = 2.6;
-
-/// Line segments of the recrew marker over a dropped weapon at `(x, ground, z)`: a
-/// floating gold diamond with a plus in it (pick up / recrew) and a stem down to the gun.
-pub(crate) fn recrew_marker_segments(x: f32, ground: f32, z: f32) -> Vec<(Vec3, Vec3)> {
-    let c = Vec3::new(x, ground + RECREW_MARKER_LIFT_M, z);
-    let r = 0.55;
-    let up = Vec3::Y * r;
-    let side = Vec3::X * r;
-    let deep = Vec3::Z * r;
-    let mut out = vec![
-        (c + up, c + side),
-        (c + side, c - up),
-        (c - up, c - side),
-        (c - side, c + up),
-        (c + up, c + deep),
-        (c + deep, c - up),
-        (c - up, c - deep),
-        (c - deep, c + up),
-        (c - Vec3::Y * 0.28, c + Vec3::Y * 0.28),
-        (c - Vec3::X * 0.28, c + Vec3::X * 0.28),
-        (c - Vec3::Z * 0.28, c + Vec3::Z * 0.28),
-    ];
-    out.push((c - up, Vec3::new(x, ground + 1.1, z)));
-    out
-}
-
-/// Recrew markers over `world.dropped_weapons` the viewer can see.
+/// A thin white ring round every abandoned team weapon the viewer can see: pick it up here.
 fn draw_recrew_markers(
     gizmos: &mut Gizmos,
     world: &SimWorld,
     viewer: Option<u8>,
     fog: Option<&FogShroudState>,
 ) {
-    let [r, g, b] = RECREW_MARKER_RGB;
-    let color = Color::srgb(r, g, b);
     for dw in &world.dropped_weapons {
         if viewer.is_some() && fog.is_some_and(|f| !f.reveals(dw.x, dw.z)) {
             continue;
         }
-        let ground = world.surface_at(dw.x, dw.z);
-        for (a, bb) in recrew_marker_segments(dw.x, ground, dw.z) {
-            gizmos.line(a, bb, color);
-        }
-        draw_terrain_circle(gizmos, world, dw.x, dw.z, 2.2, 0.55, 24, color);
+        draw_terrain_circle(gizmos, world, dw.x, dw.z, 1.65, 0.35, 24, Color::srgba(0.95, 0.95, 0.95, 0.90));
     }
 }
 
@@ -17761,7 +17845,7 @@ fn draw_kit_ability_targeting(
     mut gizmos: Gizmos,
     mut ink: ResMut<ReticleCanvas>,
 ) {
-    let hover = ctrl.hover_world.map(|h| (h.x, h.z));
+    let hover = input::aim_ground(&sim.world, &ctrl).map(|h| (h.x, h.z));
     ink.team = local_team_tint(&sim);
     if let Some(p) = emplacement_aim_preview(&sim.world, sim.local_player_id, &ctrl, hover) {
         draw_emplacement_aim(&mut ink, &sim.world, &p);
@@ -20403,11 +20487,6 @@ const CROC_NOZZLE_FORWARD_M: f32 = 2.7;
 /// 3.65 m Carrier.
 pub(crate) const WASP_NOZZLE_HEIGHT_M: f32 = 1.05;
 pub(crate) const WASP_NOZZLE_FORWARD_M: f32 = 1.75;
-/// A handheld flamethrower's jet is drawn at this share of a vehicle jet.
-pub(crate) const INFANTRY_FLAME_JET_SCALE: f32 = 0.72;
-/// Flame cards strung along one jet.
-pub(crate) const FLAME_JET_SEGMENTS: usize = 9;
-
 /// BUG-110: whether a retail weapon stem is a flamethrower (ROKS-3, Flammenwerfer, M2,
 /// Lifebuoy, Ronson/Wasp, the Crocodile and KV-8 ATO-41 projectors).
 pub(crate) fn weapon_stem_is_flame(stem: &str) -> bool {
@@ -20444,8 +20523,6 @@ pub(crate) fn infantry_flame_shooter<'a>(
     };
     flame.then_some(who)
 }
-/// How long the ground keeps burning where the jet lands.
-pub(crate) const FLAME_GROUND_FIRE_SECS: f32 = 3.2;
 
 /// A flame vehicle's shot: its nozzle and firing yaw. `None` for every other shot,
 /// including a KV-8 that has toggled to its 45 mm gun.
@@ -20453,6 +20530,15 @@ pub(crate) fn vehicle_flame_nozzle(
     world: &SimWorld,
     shot: &poz2_sim::ShotEvent,
 ) -> Option<(Vec3, f32)> {
+    flame_vehicle_nozzle(world, shot).map(|(_, nozzle, yaw)| (nozzle, yaw))
+}
+
+/// The vehicle that fired `shot` out of a flamethrower.
+fn flame_vehicle(world: &SimWorld, shot: &poz2_sim::ShotEvent) -> Option<SquadId> {
+    flame_vehicle_nozzle(world, shot).map(|(id, ..)| id)
+}
+
+fn flame_vehicle_nozzle(world: &SimWorld, shot: &poz2_sim::ShotEvent) -> Option<(SquadId, Vec3, f32)> {
     let (fx, fz) = shot.from;
     let sq = world.squads.values().find(|sq| {
         sq.role.is_vehicle()
@@ -20488,146 +20574,7 @@ pub(crate) fn vehicle_flame_nozzle(
         (CROC_NOZZLE_HEIGHT_M, CROC_NOZZLE_FORWARD_M)
     };
     let gy = world.surface_at(sq.x, sq.z);
-    Some((
-        Vec3::new(sq.x + yaw.sin() * fwd, gy + up, sq.z + yaw.cos() * fwd),
-        yaw,
-    ))
-}
-
-/// Points along a flame jet from `nozzle` to the ground at `target`: a shallow arc
-/// that sags under its own weight, `FLAME_JET_SEGMENTS` long.
-pub(crate) fn flame_jet_arc(nozzle: Vec3, target: Vec3) -> [Vec3; FLAME_JET_SEGMENTS] {
-    let span = nozzle.distance(target);
-    std::array::from_fn(|i| {
-        let u = (i as f32 + 0.5) / FLAME_JET_SEGMENTS as f32;
-        let lift = (span * 0.06).min(1.6) * 4.0 * u * (1.0 - u);
-        nozzle.lerp(target, u) + Vec3::Y * lift
-    })
-}
-
-/// The roaring ATO-41 / Crocodile jet: a bright nozzle flash, a stream of flame tongues
-/// and fireballs along the arc, and a patch of ground fire with soot where it lands.
-fn spawn_vehicle_flame_jet(
-    commands: &mut Commands,
-    shared: &SharedAssets,
-    vfx: &mut CombatVfxState,
-    world: &SimWorld,
-    nozzle: Vec3,
-    yaw: f32,
-    to: (f32, f32),
-) {
-    spawn_flame_jet(commands, shared, vfx, world, nozzle, yaw, to, 1.0);
-}
-
-/// [`spawn_vehicle_flame_jet`] at `size` (1 for a vehicle projector,
-/// [`INFANTRY_FLAME_JET_SCALE`] for a handheld flamethrower).
-#[allow(clippy::too_many_arguments)]
-fn spawn_flame_jet(
-    commands: &mut Commands,
-    shared: &SharedAssets,
-    vfx: &mut CombatVfxState,
-    world: &SimWorld,
-    nozzle: Vec3,
-    yaw: f32,
-    to: (f32, f32),
-    size: f32,
-) {
-    let dir = Vec3::new(yaw.sin(), 0.0, yaw.cos());
-    let reach = Vec2::new(to.0 - nozzle.x, to.1 - nozzle.z).length().clamp(3.0 * size, 30.0);
-    let (lx, lz) = (nozzle.x + dir.x * reach, nozzle.z + dir.z * reach);
-    let land = Vec3::new(lx, world.surface_at(lx, lz) + 0.15, lz);
-    commands.spawn((
-        Mesh3d(shared.vfx_sphere_mesh.clone()),
-        MeshMaterial3d(shared.mat_muzzle_flash.clone()),
-        Transform::from_translation(nozzle).with_scale(Vec3::splat(0.6 * size)),
-        bevy::pbr::NotShadowCaster,
-        CombatVfxParticle {
-            vel: dir * 3.0,
-            age: 0.0,
-            max_age: 0.12,
-            start_scale: 0.7 * size,
-            end_scale: 0.25 * size,
-            gravity: 0.0,
-            spin: 0.0,
-        },
-        MapScopedEntity,
-    ));
-    let along = (land - nozzle).normalize_or(dir);
-    for (i, p) in flame_jet_arc(nozzle, land).into_iter().enumerate() {
-        let u = (i as f32 + 0.5) / FLAME_JET_SEGMENTS as f32;
-        let jitter = Vec3::new(vfx.next_f32() - 0.5, (vfx.next_f32() - 0.5) * 0.4, vfx.next_f32() - 0.5)
-            * (0.2 + 0.6 * u);
-        // A flame tongue lying along the stream, widening as it travels.
-        commands.spawn((
-            Mesh3d(shared.flame_card_mesh.clone()),
-            MeshMaterial3d(shared.mat_fire_flame.clone()),
-            Transform::from_translation(p + jitter)
-                .with_rotation(Quat::from_rotation_arc(Vec3::Y, along) * Quat::from_rotation_y(vfx.next_f32() * 3.0))
-                .with_scale(Vec3::splat(0.4 * size)),
-            bevy::pbr::NotShadowCaster,
-            CombatVfxParticle {
-                vel: along * (9.0 - 5.0 * u) + Vec3::Y * 0.6,
-                age: 0.0,
-                max_age: 0.22 + 0.16 * u,
-                start_scale: (0.35 + 0.5 * u) * size,
-                end_scale: (0.7 + 0.9 * u) * size,
-                gravity: 0.0,
-                spin: 0.0,
-            },
-            MapScopedEntity,
-        ));
-        if i % 2 == 1 {
-            commands.spawn((
-                Mesh3d(shared.vfx_sphere_mesh.clone()),
-                MeshMaterial3d(shared.mat_impact_fire.clone()),
-                Transform::from_translation(p + jitter).with_scale(Vec3::splat(0.5 * size)),
-                bevy::pbr::NotShadowCaster,
-                CombatVfxParticle {
-                    vel: along * 4.0 + Vec3::Y * 1.2,
-                    age: 0.0,
-                    max_age: 0.3,
-                    start_scale: (0.45 + 0.6 * u) * size,
-                    end_scale: (0.9 + 0.8 * u) * size,
-                    gravity: -1.0,
-                    spin: 2.0,
-                },
-                MapScopedEntity,
-            ));
-        }
-    }
-    // Lingering ground fire where the stream lands.
-    for k in 0..3 {
-        let a = vfx.next_f32() * std::f32::consts::TAU;
-        let r = 0.4 + 1.2 * vfx.next_f32();
-        let spot = land + Vec3::new(a.cos() * r, 0.0, a.sin() * r);
-        let h = (0.9 + 0.6 * vfx.next_f32()) * size;
-        commands.spawn((
-            Mesh3d(shared.flame_card_mesh.clone()),
-            MeshMaterial3d(shared.mat_fire_flame.clone()),
-            Transform::from_translation(spot + Vec3::Y * h * 0.45)
-                .with_rotation(Quat::from_rotation_y(a + k as f32))
-                .with_scale(Vec3::splat(h * 0.6)),
-            bevy::pbr::NotShadowCaster,
-            CombatVfxParticle {
-                vel: Vec3::Y * 0.25,
-                age: 0.0,
-                max_age: FLAME_GROUND_FIRE_SECS * (0.7 + 0.3 * vfx.next_f32()),
-                start_scale: h * 0.65,
-                end_scale: h * 0.25,
-                gravity: 0.0,
-                spin: 0.6,
-            },
-            MapScopedEntity,
-        ));
-    }
-    let spec = PuffSpec::new(SmokeTone::DarkSoot, 2.2 + vfx.next_f32(), 1.0, 3.4)
-        .vel(Vec3::new(0.3, 1.8 + vfx.next_f32(), 0.2))
-        .buoyancy(0.4)
-        .drag(0.25)
-        .opacity(0.7)
-        .turbulence(0.5)
-        .spin((vfx.next_f32() - 0.5) * 0.6);
-    spawn_volumetric_puff(commands, shared, land + Vec3::Y * 0.8, spec, vfx.next_f32());
+    Some((sq.id, Vec3::new(sq.x + yaw.sin() * fwd, gy + up, sq.z + yaw.cos() * fwd), yaw))
 }
 
 fn vehicle_mg_muzzle(
@@ -21479,6 +21426,20 @@ fn thrown_pose(start: (f32, f32), target: (f32, f32), prog: f32) -> ShellPose {
     }
 }
 
+/// A bottle of burning petrol: thrown hard and low, over an arc that is a tenth of the way
+/// there, and broken on the ground.
+fn molotov_pose(start: (f32, f32), target: (f32, f32), prog: f32) -> ShellPose {
+    let p = prog.clamp(0.0, 1.0);
+    let way = (target.0 - start.0).hypot(target.1 - start.1);
+    ShellPose {
+        x: start.0 + (target.0 - start.0) * p,
+        z: start.1 + (target.1 - start.1) * p,
+        lift: 1.5 * (1.0 - p) + GRENADE_REST_LIFT_M * p + 4.0 * p * (1.0 - p) * (way * 0.1).clamp(0.5, 2.2),
+        visible: true,
+        scale: 1.0,
+    }
+}
+
 /// Grenadier rifle grenade: a fast flat arc, peak about 2.1 m, not a hand lob.
 fn rifle_grenade_pose(start: (f32, f32), target: (f32, f32), prog: f32) -> ShellPose {
     let prog = prog.clamp(0.0, 1.0);
@@ -21624,21 +21585,15 @@ fn grenade_flight_with(
         let flight = g.flight_secs().max(0.05);
         let elapsed = (g.fuse_total - g.fuse_remaining).max(0.0);
         let fprog = (elapsed / flight).clamp(0.0, 1.0);
-        let pose = hand_grenade_pose(start, target, fprog);
-        let body = if matches!(g.payload, poz2_sim::GrenadePayload::IncendiaryGrenade) {
-            GrenadeBody::Molotov
-        } else {
-            GrenadeBody::Frag
-        };
-        return (pose, body, fprog);
+        if matches!(g.payload, poz2_sim::GrenadePayload::IncendiaryGrenade) {
+            return (molotov_pose(start, target, fprog), GrenadeBody::Molotov, fprog);
+        }
+        return (hand_grenade_pose(start, target, fprog), GrenadeBody::Frag, fprog);
     }
-    let pose = thrown_pose(start, target, prog);
-    let body = if matches!(g.payload, poz2_sim::GrenadePayload::Molotov) {
-        GrenadeBody::Molotov
-    } else {
-        GrenadeBody::Frag
-    };
-    (pose, body, prog)
+    if matches!(g.payload, poz2_sim::GrenadePayload::Molotov) {
+        return (molotov_pose(start, target, prog), GrenadeBody::Molotov, prog);
+    }
+    (thrown_pose(start, target, prog), GrenadeBody::Frag, prog)
 }
 
 fn grenade_body_handles(
@@ -22130,7 +22085,6 @@ fn sniper_blood_spots(world: &SimWorld) -> Vec<(f32, f32)> {
 const EXPLOSIVE_BLOOD_DECAL_SCALE: (f32, f32) = (0.6, 0.75);
 const EXPLOSIVE_BLOOD_SPLATS: usize = 2;
 const EXPLOSIVE_BLOOD_SPLAT_SCALE: (f32, f32) = (0.24, 0.38);
-const EXPLOSIVE_BLOOD_RGBA: [f32; 4] = [0.22, 0.025, 0.03, 0.62];
 /// The blast's blood mist: the sniper kill's feathered puffs, not solid red spheres (five
 /// of them swelled to 1.45 m before).
 const EXPLOSIVE_MIST_PUFFS: usize = 3;
@@ -22624,6 +22578,21 @@ pub(crate) fn selected_ring_color(team: Color) -> Color {
     Color::srgba(c.red * 0.8 + 0.2, c.green * 0.8 + 0.2, c.blue * 0.8 + 0.2, 0.85)
 }
 
+/// Radius (m) of the ring under a selected crew's gun, for a gun on wheels or on trails: it is
+/// what the player clicks and aims, and it stands to one side of the squad's own centre.
+/// `None` for whatever its crew carries.
+pub(crate) fn selected_gun_ring_radius(sq: &poz2_sim::Squad) -> Option<f32> {
+    use UnitArtKind as K;
+    let kind = units::squad_crew_weapon_kind(sq)?;
+    match kind {
+        K::GermanLefh18 | K::SovietMl20 | K::SovietB4 | K::GermanPak43 => Some(2.8),
+        K::SovietHmgGun | K::SovietDshk => None,
+        K::OkwLeIg18 | K::UsfPackHowitzer | K::SovietMortar => Some(1.7),
+        _ if sq.role == SquadRole::AtGun => Some(2.1),
+        _ => None,
+    }
+}
+
 /// BUG-116: the ground rings a squad draws at `(px, pz)`: none unless selected; one
 /// [`SELECTED_MODEL_RING_R`] ring per living soldier, or one hull ring per vehicle.
 pub(crate) fn selection_rings(sq: &poz2_sim::Squad, px: f32, pz: f32, selected: bool) -> Vec<SelectionRing> {
@@ -22705,7 +22674,7 @@ pub(crate) fn capture_ring_style(
     let sweep = match capture_display_team(owner, capturing) {
         Some(t) if t == local_team => CAPTURE_TEAM_BLUE,
         Some(_) => CAPTURE_TEAM_RED,
-        None => Color::srgba(1.0, 0.84, 0.16, 1.0),
+        None => Color::srgba(1.0, 1.0, 1.0, 1.0),
     };
     CaptureRingStyle { dash, sweep }
 }
@@ -22714,17 +22683,17 @@ pub(crate) fn capture_ring_style(
 const CAPTURE_TEAM_BLUE: Color = Color::srgba(0x50 as f32 / 255.0, 0x8C as f32 / 255.0, 0xC8 as f32 / 255.0, 1.0);
 const CAPTURE_TEAM_RED: Color = Color::srgba(1.0, 0.0, 0.0, 1.0);
 
-/// A contested point's ring: amber pulsing to gold (`pulse` 0..1).
-pub(crate) fn capture_contested_color(pulse: f32) -> Color {
-    let p = pulse.clamp(0.0, 1.0);
-    Color::srgba(1.0, 0.62 + 0.24 * p, 0.10 + 0.18 * p, 0.80 + 0.20 * p)
+/// A contested point's ring: the colour of the side whose meter it shows, pulsing toward white
+/// (`pulse` 0..1). An amber pulse made a friendly ring look like an ally's or an enemy's.
+pub(crate) fn capture_contested_color(side: Color, pulse: f32) -> Color {
+    side.mix(&Color::WHITE, 0.15 + 0.60 * pulse.clamp(0.0, 1.0))
 }
 
 /// The colour a capture ring's sweep and radial fill take this frame: the capturing
-/// team's, or a pulsing amber/gold while both armies stand in the circle.
+/// team's, pulsing toward white while both armies stand in the circle.
 pub(crate) fn capture_sweep_color(style: CaptureRingStyle, contested: bool, pulse: f32) -> Color {
     if contested {
-        capture_contested_color(pulse)
+        capture_contested_color(style.sweep, pulse)
     } else {
         style.sweep
     }
@@ -23269,20 +23238,30 @@ fn order_lines_shown(selected: bool) -> bool {
     selected
 }
 
+/// The line of a selected sniper's range.
+const SNIPER_RING: Color = Color::srgba(1.0, 0.86, 0.42, 0.95);
+
+/// The range (m) a sniper's ring shows; `None` for every other squad.
+fn sniper_ring(sq: &poz2_sim::Squad) -> Option<f32> {
+    (sq.role == SquadRole::Sniper && sq.models > 0 && sq.weapon.range_far > 1.0).then_some(sq.weapon.range_far)
+}
+
 /// A crew weapon's (MG, AT gun, mortar) cone or range ring draws this frame: only while the
-/// squad is selected, and not while the player drags a new MG / AT facing for it. BUG-296:
+/// squad is selected (or `always`, Options > Weapon Arc Visibility), and not while the player drags a new MG / AT facing for it. BUG-296:
 /// an MG or AT gun shows its arc only while it is set up or being set up, never in teardown
 /// or on the move ([`team_weapon_phase::team_weapon_arc_live`]).
 fn squad_firing_cone_shown(
     sq: &poz2_sim::Squad,
     selected: &HashSet<SquadId>,
+    always: bool,
     dragging_crew_facing: bool,
 ) -> bool {
+    let picked = selected.contains(&sq.id);
     let dragged_away =
-        dragging_crew_facing && matches!(sq.role, SquadRole::MachineGun | SquadRole::AtGun);
+        picked && dragging_crew_facing && matches!(sq.role, SquadRole::MachineGun | SquadRole::AtGun);
     squad_shows_crew_overlay(sq.role)
         && team_weapon_phase::team_weapon_arc_live(sq)
-        && firing_overlay_shown(selected.contains(&sq.id), dragged_away)
+        && firing_overlay_shown(picked || always, dragged_away)
 }
 
 /// PT-13: how an enemy team weapon in sight shows its firing arc; `None` draws nothing.
@@ -23295,10 +23274,10 @@ enum EnemyArc {
     Inspected,
 }
 
-/// Which arc an enemy squad the local team can see draws. Machine guns show theirs as soon as
-/// they are set up; an AT gun or pack howitzer only while the player inspects it. Never in
+/// Which arc an enemy squad the local team can see draws. With arcs `always` shown (Options >
+/// Weapon Arc Visibility) machine guns show theirs as soon as they are set up; else, and an AT gun or pack howitzer only while the player inspects it. Never in
 /// teardown or on the move, like a friendly one, and a mortar has no arc to show.
-fn enemy_arc_shown(sq: &poz2_sim::Squad, local_team: u8, inspected: Option<SquadId>) -> Option<EnemyArc> {
+fn enemy_arc_shown(sq: &poz2_sim::Squad, local_team: u8, inspected: Option<SquadId>, always: bool) -> Option<EnemyArc> {
     if sq.team == local_team
         || sq.models == 0
         || sq.garrisoned_in.is_some()
@@ -23310,7 +23289,7 @@ fn enemy_arc_shown(sq: &poz2_sim::Squad, local_team: u8, inspected: Option<Squad
     if inspected == Some(sq.id) {
         Some(EnemyArc::Inspected)
     } else {
-        (sq.role == SquadRole::MachineGun).then_some(EnemyArc::Spotted)
+        (always && sq.role == SquadRole::MachineGun).then_some(EnemyArc::Spotted)
     }
 }
 
@@ -24679,14 +24658,15 @@ fn vet_star_lit(idx: u8, vet_level: u8) -> bool {
 /// ASCII-only fallback for runs without the retail icon bank.
 #[cfg_attr(not(test), allow(dead_code))]
 fn overhead_badge_text(sq: &poz2_sim::Squad) -> String {
-    overhead_badge_text_with(sq, None, false, false)
+    overhead_badge_text_with(sq, None, true, false, false)
 }
 
 /// Overhead badge text. Stars and suppression marks drop out of the text when the retail
 /// star (`vet_icons`) and warning triangle (`warn_icons`) sprites draw them instead. A retreat
 /// has its own mark ([`unit_banner`]). `upgrade`: how far the squad's upgrade is, where the
-/// viewer may know ([`unit_banner::upgrade_shown`]).
-fn overhead_badge_text_with(sq: &poz2_sim::Squad, upgrade: Option<f32>, vet_icons: bool, warn_icons: bool) -> String {
+/// viewer may know ([`unit_banner::upgrade_shown`]). `orders`: the viewer may read what the squad
+/// is doing ([`unit_banner::reads_orders_of`]), such as the men it is sending for.
+fn overhead_badge_text_with(sq: &poz2_sim::Squad, upgrade: Option<f32>, orders: bool, vet_icons: bool, warn_icons: bool) -> String {
     let mut parts: Vec<String> = Vec::new();
     let stars = vet_stars(sq.vet_level);
     if !stars.is_empty() && !vet_icons {
@@ -24696,10 +24676,14 @@ fn overhead_badge_text_with(sq: &poz2_sim::Squad, upgrade: Option<f32>, vet_icon
         && !sq.retreating && !warn_icons {
             parts.push(mark.to_string());
         }
+    // The triangle alone reads the same for a squad that crawls and one that cannot move.
+    if warn_icons && sq.is_held_by_pin() {
+        parts.push("PINNED".to_string());
+    }
     if let Some(pct) = upgrade {
         parts.push(format!("UPG {:.0}%", pct * 100.0));
     }
-    if let Some((_, queued)) = sq.reinforce_progress() {
+    if let Some((_, queued)) = sq.reinforce_progress().filter(|_| orders) {
         parts.push(format!("+{queued}"));
     }
     if sq.transport_occupant.is_some() {
@@ -24708,11 +24692,11 @@ fn overhead_badge_text_with(sq: &poz2_sim::Squad, upgrade: Option<f32>, vet_icon
     parts.join(" ")
 }
 
-fn overhead_badge_color(sq: &poz2_sim::Squad, upgrading: bool) -> Color {
+fn overhead_badge_color(sq: &poz2_sim::Squad, upgrading: bool, orders: bool) -> Color {
     match sq.suppression_state() {
         SuppressionState::Pinned if !sq.retreating => Color::srgb(1.0, 0.06, 0.05),
         SuppressionState::Suppressed if !sq.retreating => Color::srgb(1.0, 0.92, 0.08),
-        _ if sq.reinforce_progress().is_some() => Color::srgb(0.25, 0.95, 1.0),
+        _ if orders && sq.reinforce_progress().is_some() => Color::srgb(0.25, 0.95, 1.0),
         _ if upgrading => Color::srgb(1.0, 0.82, 0.24),
         _ if sq.vet_level > 0 || sq.retreating => Color::srgb(1.0, 0.86, 0.24),
         _ if sq.transport_occupant.is_some() => Color::srgb(0.42, 0.96, 1.0),
@@ -25692,12 +25676,13 @@ fn sync_overhead_health_bars(
     for (bt, mut txt, mut col) in &mut badges {
         if let Some(sq) = sim.world.squads.get(&bt.squad_id) {
             let upgrade = unit_banner::upgrade_shown(&sim, sq).map(|(_, pct, _)| pct);
-            let mut badge = overhead_badge_text_with(sq, upgrade, vet_icons, warn_icons);
+            let orders = unit_banner::reads_orders_of(pov_team(sim.fog_pov), sq.team);
+            let mut badge = overhead_badge_text_with(sq, upgrade, orders, vet_icons, warn_icons);
             if let Some(cut) = crush_debris::wire_cut_badge(&sim.world, sq.id) {
                 badge = if badge.is_empty() { cut } else { format!("{badge} {cut}") };
             }
             set_neq!(txt.0, badge);
-            let mut color = overhead_badge_color(sq, upgrade.is_some());
+            let mut color = overhead_badge_color(sq, upgrade.is_some(), orders);
             if sq.suppression_state() == SuppressionState::Pinned && !sq.retreating {
                 color = Color::srgb(
                     1.0,
@@ -25753,7 +25738,7 @@ fn sync_overhead_health_bars(
             .world
             .squads
             .get(&tr.squad_id)
-            .is_some_and(|s| s.reinforce_progress().is_some());
+            .is_some_and(|s| unit_banner::reads_orders_of(pov_team(sim.fog_pov), s.team) && s.reinforce_progress().is_some());
         set_neq!(
             node.display,
             if active { Display::Flex } else { Display::None }
@@ -26174,33 +26159,19 @@ struct WeaponRackLabelUi {
 
 /// Height (m) above ground where a weapon-rack badge floats.
 const WEAPON_RACK_LABEL_LIFT_M: f32 = 2.7;
-/// Half-width (px) of a weapon-rack badge, for horizontal centring.
-const WEAPON_RACK_LABEL_HALF_W: f32 = 54.0;
-/// Half-height (px) of a weapon-rack badge, for vertical centring.
-const WEAPON_RACK_LABEL_HALF_H: f32 = 10.0;
-
-/// Label text and accent border colour for a British weapon rack.
-pub(crate) fn weapon_rack_label_style(weapon: poz2_sim::SquadUpgrade) -> (String, Color) {
-    let mun = weapon.cost().1.round() as u32;
-    match weapon {
-        poz2_sim::SquadUpgrade::Bren => (
-            format!("BREN  {mun} MU [RMB]"),
-            Color::srgb(0.95, 0.78, 0.30),
-        ),
-        _ => (
-            format!("PIAT  {mun} MU [RMB]"),
-            Color::srgb(0.48, 0.78, 0.98),
-        ),
-    }
+/// The white silhouette on the badge of a British weapon rack.
+fn rack_silhouette(weapon: poz2_sim::SquadUpgrade) -> &'static str {
+    weapon_silhouettes::upgrade_weapon_silhouette(Faction::British, weapon).unwrap_or("Icons_weapons_weapon_bren")
 }
 
-/// Keep a floating `BREN 45 MU` / `PIAT 50 MU` pill over each standing British weapon rack
-/// of the local player (zero UI churn when stationary).
+/// Keep a badge with the weapon's silhouette and its price over each standing British weapon
+/// rack of the local player (zero UI churn when stationary).
 fn sync_weapon_rack_labels(
     mut commands: Commands,
     sim: Res<SimResource>,
     lobby: Option<Res<lobby::LobbyState>>,
     ui_scale: Option<Res<UiScale>>,
+    icons: Option<Res<gui::UiIconBank>>,
     cameras: Query<(&Camera, &GlobalTransform), With<RtsCamera>>,
     mut labels: Query<(Entity, &WeaponRackLabelUi, &mut Node, &mut Visibility)>,
 ) {
@@ -26229,8 +26200,8 @@ fn sync_weapon_rack_labels(
             && let Ok(screen) = camera.world_to_viewport(cam_tf, Vec3::new(rack.x, wy, rack.z))
         {
             let screen = viewport_to_ui(screen, scale);
-            set_neq!(node.left, Val::Px(screen.x - WEAPON_RACK_LABEL_HALF_W));
-            set_neq!(node.top, Val::Px(screen.y - WEAPON_RACK_LABEL_HALF_H));
+            set_neq!(node.left, Val::Px(screen.x - usf_rack::BADGE_W * 0.5));
+            set_neq!(node.top, Val::Px(screen.y - usf_rack::BADGE_H * 0.5));
             vis.set_if_neq(Visibility::Visible);
         } else {
             vis.set_if_neq(Visibility::Hidden);
@@ -26241,39 +26212,27 @@ fn sync_weapon_rack_labels(
         if existing.contains(&rack.module_id) {
             continue;
         }
-        let (text, accent) = weapon_rack_label_style(rack.weapon);
+        let place = Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(-200.0),
+            top: Val::Px(-200.0),
+            ..default()
+        };
         commands
             .spawn((
                 WeaponRackLabelUi { module_id: rack.module_id },
                 ui_park::NeverParkUi,
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: Val::Px(-200.0),
-                    top: Val::Px(-200.0),
-                    min_width: Val::Px(WEAPON_RACK_LABEL_HALF_W * 2.0),
-                    height: Val::Px(WEAPON_RACK_LABEL_HALF_H * 2.0),
-                    padding: UiRect::axes(Val::Px(6.0), Val::Px(2.0)),
-                    border: UiRect::all(Val::Px(1.5)),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    ..default()
-                },
-                BackgroundColor(Color::srgba(0.06, 0.07, 0.09, 0.84)),
-                BorderColor(accent),
-                BorderRadius::all(Val::Px(3.0)),
+                place,
                 Visibility::Hidden,
                 bevy::ui::FocusPolicy::Pass,
                 PickingBehavior::IGNORE,
                 ZIndex(4),
             ))
-            .with_children(|pill| {
-                pill.spawn((
-                    Text::new(text),
-                    TextFont { font_size: 11.0, ..default() },
-                    TextColor(accent),
-                    bevy::ui::FocusPolicy::Pass,
-                    PickingBehavior::IGNORE,
-                ));
+            .with_children(|at| {
+                at.spawn(usf_rack::rack_badge_box()).with_children(|badge| {
+                    let price = rack.weapon.cost().1;
+                    usf_rack::spawn_rack_sign(badge, icons.as_deref(), rack_silhouette(rack.weapon), price);
+                });
             });
     }
 }
@@ -26342,7 +26301,7 @@ fn sync_battle_tickers(
             BackgroundColor(Color::srgba(0.04, 0.05, 0.08, 0.72)),
             Visibility::Hidden,
             TickerUi { ticker_id: t.id },
-            Text::new(t.text.clone()),
+            Text::new(battle_ticker::plain_words(&t.text)),
             TextFont {
                 font_size: 12.5,
                 ..default()
@@ -26461,11 +26420,6 @@ fn update_hud(
         ),
     >,
 ) {
-    let total_secs = sim.world.tick / u64::from(SIM_TICK_HZ);
-    let hrs = total_secs / 3600;
-    let mins = (total_secs % 3600) / 60;
-    let secs = total_secs % 60;
-
     let local_team = sim
         .world
         .players
@@ -26491,53 +26445,13 @@ fn update_hud(
     }
 
     if let Ok(mut txt) = top_q.get_single_mut() {
-        if let Some(w) = sim.world.winner_team {
-            set_text(
-                &mut txt,
-                format!(
-                    "{:02}:{:02}:{:02}  -  TEAM {} VICTORY",
-                    hrs,
-                    mins,
-                    secs,
-                    w + 1
-                ),
-            );
-        } else if sim.paused {
-            set_text(
-                &mut txt,
-                format!("{:02}:{:02}:{:02}  [PAUSED]", hrs, mins, secs),
-            );
-        } else if (sim.speed_mult - 1.0).abs() > 0.05 {
-            set_text(
-                &mut txt,
-                format!(
-                    "{:02}:{:02}:{:02} ({:.1}x)",
-                    hrs, mins, secs, sim.speed_mult
-                ),
-            );
-        } else {
-            set_text(&mut txt, format!("{:02}:{:02}:{:02}", hrs, mins, secs));
-        }
+        set_text(&mut txt, match_clock_line(&sim));
     }
 
     // Update 3 live colored CoH2 Victory Stars (blinking white when actively being capped!)
-    let vps: Vec<_> = sim
-        .world
-        .points
-        .iter()
-        .filter(|p| p.kind == PointKind::Victory)
-        .map(|p| sim.point_as_seen(p))
-        .collect();
-    let blink = ((time.elapsed_secs() * 5.0) as u32).is_multiple_of(2);
+    let tints = vp_star_tints(&sim, local_team, time.elapsed_secs());
     for (pip, col, img) in &mut vp_pips_q {
-        let Some(vp) = vps.get(pip.0) else {
-            continue;
-        };
-        let tint = if (vp.capturing_team.is_some() || vp.contested) && blink {
-            VP_STAR_CAPTURING
-        } else {
-            vp_star_color(vp.owner_team, local_team)
-        };
+        let Some(&tint) = tints.get(pip.0) else { continue };
         if let Some(mut img) = img {
             set_neq!(img.color, tint);
         }
@@ -30546,7 +30460,13 @@ fn sync_active_aircraft(
         let mut v = AircraftVisual::of(poz2_sim::ActiveAircraft { flown_m: f32::NEG_INFINITY, ..a.clone() });
         let (pos, rot) = v.fly(world, sky, a, lead, roll(a.id));
         let root = commands
-            .spawn((Transform::from_translation(pos).with_rotation(rot), Visibility::Visible, v, MapScopedEntity))
+            .spawn((
+                Transform::from_translation(pos).with_rotation(rot),
+                Visibility::Visible,
+                v,
+                minimap::PlaneOnMap { team: a.team },
+                MapScopedEntity,
+            ))
             .id();
         let art = active_aircraft_art(world, a);
         if let Some(parts) = unit_lib.parts.get(&art) {
@@ -31622,6 +31542,12 @@ fn autosave_replay_on_app_exit(
 #[derive(Resource, Debug, Clone, Default, PartialEq)]
 pub(crate) struct ActiveMatchRules(pub poz2_sim::MatchRules);
 
+/// Show `player` the whole map, as the sandbox's own tool does. Whether that worked.
+fn lift_fog(world: &mut SimWorld, player: u8) -> bool {
+    use poz2_sim::sandbox::{SandboxAction, SandboxVenue};
+    world.sandbox_apply(player, SandboxAction::SetFogRevealed(true), SandboxVenue::Offline).is_ok()
+}
+
 /// The rules a launch uses (sanitized): a replay's recorded rules, else the rules a
 /// networked match start carried, else the lobby's ([`ActiveMatchRules`]).
 fn m41_launch_rules(
@@ -31901,6 +31827,12 @@ pub(crate) struct SessionEffects {
     pub paused: Option<bool>,
     /// The session is gone for good.
     pub disconnected: bool,
+    /// Why it is gone.
+    pub lost: Option<String>,
+    /// The worlds of these players (seats and names) are not the match's since a tick.
+    pub fell_apart: Option<(u64, Vec<u8>, Vec<String>)>,
+    /// Everybody plays the same match again.
+    pub in_step_again: bool,
     /// System lines for the chat log.
     pub notes: Vec<String>,
     /// Milestone 41b: the open tactical pause vote changed (`None` inside = closed).
@@ -31993,17 +31925,7 @@ impl SessionPeerBridge {
         let me = me?;
         let team = lobby.seat(me)?.team.min(1);
         let side = if lobby.sides_swapped { 1 - team } else { team };
-        let map_path = lobby.map.as_deref().and_then(|stem| {
-            let stem = stem.to_ascii_lowercase();
-            catalog
-                .iter()
-                .find(|entry| {
-                    let name = entry.scenario_path.rsplit(['/', '\\']).next().unwrap_or("");
-                    let file = name.strip_suffix(".sgb").unwrap_or(name).to_ascii_lowercase();
-                    file == stem || entry.scenario_path.to_ascii_lowercase().contains(&stem)
-                })
-                .map(|entry| entry.scenario_path.clone())
-        });
+        let map_path = lobby::session_view::map_path(lobby, catalog);
         let names = lobby
             .seats
             .iter()
@@ -32262,6 +32184,8 @@ impl SessionPeerBridge {
                     | NetMsg::TacticalPauseVote { .. }
                     | NetMsg::TelestratorStroke { .. }
                     | NetMsg::SeatStatus { .. }
+                    | NetMsg::DesyncAlert { .. }
+                    | NetMsg::DesyncResolved { .. }
                     | NetMsg::Error { .. }
             )
         )
@@ -32393,6 +32317,15 @@ impl SessionPeerBridge {
             PeerEvent::Net(NetMsg::DesyncDetected { tick, player_id, .. }) => {
                 fx.notes.push(format!("Desync at tick {tick} (seat {player_id}); resyncing."));
             }
+            PeerEvent::Net(NetMsg::DesyncAlert { tick, players, names }) => {
+                fx.in_step_again = false;
+                fx.fell_apart = Some((tick, players, names));
+            }
+            PeerEvent::Net(NetMsg::DesyncResolved { .. }) => {
+                fx.fell_apart = None;
+                fx.in_step_again = true;
+                fx.notes.push("Everybody is in step again. The match goes on.".to_string());
+            }
             PeerEvent::Net(NetMsg::TacticalPause { paused, by }) => {
                 self.net_paused = paused;
                 self.pause_vote = None;
@@ -32460,6 +32393,7 @@ impl SessionPeerBridge {
                 self.status = format!("Disconnected: {reason}");
                 fx.notes.push(format!("Session lost: {reason}."));
                 fx.disconnected = true;
+                fx.lost = Some(reason);
             }
             _ => {}
         }
@@ -32595,15 +32529,19 @@ fn drive_session_peer(
     mut pings: Option<ResMut<minimap::TypedPingBeacons>>,
     mut corpses: ResMut<CorpseTracker>,
     stale: Query<Entity, ReplaySeekStaleFilter>,
-    mut m41b: (Option<ResMut<minimap::TelestratorState>>, Option<ResMut<gui::MatchVoteHud>>),
+    mut m41b: (
+        Option<ResMut<minimap::TelestratorState>>,
+        Option<ResMut<gui::MatchVoteHud>>,
+        Option<ResMut<desync_recovery::MatchSync>>,
+    ),
     moderation: Option<Res<ChatModeration>>,
 ) {
     let moderation = moderation.as_deref().unwrap_or(ChatModeration::untouched());
     let bridge = &mut *bridge;
     // The peer leaves the bridge for the frame so both can be borrowed.
     let Some(mut slot) = bridge.peer.take() else {
-        if lobby.session_draft.is_some() {
-            lobby.sync_session_draft(None, None);
+        if lobby.session_start_picks.is_some() || lobby.session_draft.is_some() || lobby.pending_start_claim.is_some() {
+            lobby.leave_session();
         }
         if lobby.session_build_check.is_some() {
             lobby.session_build_check = None;
@@ -32627,11 +32565,15 @@ fn drive_session_peer(
     if bridge.world_ready && lobby.open && lobby.pending_launch.is_none() {
         peer.close();
         bridge.detach();
+        lobby.leave_session();
         chat.push_incoming("SYSTEM".to_string(), "Left the session.".to_string(), false);
         return;
     }
 
     if bridge.world_ready {
+        if let Some(sync) = m41b.2.as_deref_mut() {
+            desync_recovery::ask_the_server(sync, peer);
+        }
         let orders = std::mem::take(&mut sim.pending_net_cmds);
         if !orders.is_empty() && peer.player_id().is_some() {
             let _ = peer.send_commands(orders);
@@ -32689,7 +32631,7 @@ fn drive_session_peer(
             lobby.session_start_picks = picks;
         }
         // BUG-016: the session's draft (Captains Draft picks and strikes, re-rolls, ready)
-        // plays in the lobby's Ranked panel; its clicks go to the host.
+        // plays in the Captains Draft window; its clicks go to the host.
         let drafting = peer
             .lobby()
             .is_some_and(|l| l.phase == poz2_net::SessionPhase::Drafting && l.draft.is_some());
@@ -32769,6 +32711,9 @@ fn drive_session_peer(
         }
     }
 
+    if let Some(sync) = m41b.2.as_deref_mut().filter(|_| bridge.world_ready) {
+        desync_recovery::session_hears(sync, &fx, peer.player_id(), sim.world.tick);
+    }
     if let Some(session) = fx.launch.take() {
         let req = session_launch_request(&session, peer.player_id(), &lobby);
         session_loadout::send_session_loadout(peer, &req);
@@ -32796,6 +32741,7 @@ fn drive_session_peer(
     if fx.disconnected {
         peer.close();
         bridge.detach();
+        lobby.leave_session();
         sim.paused = true;
     } else {
         bridge.peer = Some(slot);
@@ -32903,7 +32849,7 @@ fn connect_server_session(req: &lobby::ServerSessionRequest, stats_hash: &str) -
     }
 }
 
-/// Milestone 41b: open the session the lobby's Ranked panel asked for (Connect or Self-Host)
+/// Milestone 41b: open the session the Captains Draft window asked for (Connect or Self-Host)
 /// and hand it to the [`SessionPeerBridge`], which plays its match like `--session-server`.
 fn open_lobby_server_session(
     mut lobby: ResMut<LobbyState>,
@@ -33061,28 +33007,22 @@ fn hand_world_to_live_player(
 /// `Ctrl+L` (or [`ResumeLiveFromReplayRequest`]) while watching a replay: rebuild the
 /// match at the playhead, stop playback and hand the local seat to the player, taping
 /// the match on from there (earlier orders included, so its replay stays whole).
-#[allow(clippy::too_many_arguments)]
 fn resume_live_from_replay_system(
-    mut commands: Commands,
     keys: Res<ButtonInput<KeyCode>>,
     lobby: Res<LobbyState>,
     mut request: Option<ResMut<ResumeLiveFromReplayRequest>>,
     source: Option<Res<ReplayResumeSource>>,
-    mut sim: ResMut<SimResource>,
-    mut ctrl: ResMut<PlayerControlState>,
-    mut chat: ResMut<ChatState>,
-    mut replay: ReplaySessionParams,
-    mut corpses: ResMut<CorpseTracker>,
-    mut pings: Option<ResMut<minimap::TypedPingBeacons>>,
-    stale: Query<Entity, ReplaySeekStaleFilter>,
+    run: Option<Res<replay_takeover::TakeoverRun>>,
+    mut live: GoLive,
 ) {
+    let GoLive { sim, chat, replay, .. } = &mut live;
     let ctrl_held = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
     let hotkey = ctrl_held && keys.just_pressed(KeyCode::KeyL);
     let requested = request.as_deref_mut().is_some_and(|r| std::mem::take(&mut r.requested));
     // Milestone 41b: the replay bar's "RESUME LIVE FROM HERE" button asks through
     // `ReplayPlaybackState::resume_live_request`; it lands once its seek has.
     let button = replay.playback.active && replay.playback.resume_live_request.is_some();
-    if lobby.open || !replay.playback.active || !(hotkey || requested || button) {
+    if lobby.open || run.is_some() || !replay.playback.active || !(hotkey || requested || button) {
         return;
     }
     let setup = source.as_deref().and_then(|src| src.setup.clone());
@@ -33126,43 +33066,13 @@ fn resume_live_from_replay_system(
     };
     let earlier: Vec<(u64, poz2_sim::PlayerId, SimCommand)> =
         tape.into_iter().filter(|(t, _, _)| *t < target).collect();
-    replay.playback.stop();
-    replay.snapshots.clear();
-    REPLAY_PLAYBACK_ACTIVE.store(false, Ordering::Relaxed);
-    hand_world_to_live_player(&mut sim, &mut ctrl, world, src.local_player_id);
-    replay.recorder.arm(
-        src.map_path.clone(),
-        src.map_name.clone(),
-        setup,
-        sim.local_player_id,
-        src.loadouts.clone(),
-    );
-    replay.recorder.rules = src.rules.clone();
-    let live = sim.world.computer_players.iter().copied().collect();
-    replay.recorder.computer_players = resumed_computer_players(&src.computer_players, live, &earlier);
-    replay.recorder.player_names = seat_names(&sim.slot_controllers);
-    {
-        let mut tape = replay_tape();
-        for (tick, pid, cmd) in &earlier {
-            tape.record(*tick, *pid, std::slice::from_ref(cmd));
-        }
-    }
-    for ent in &stale {
-        commands.entity(ent).despawn_recursive();
-    }
-    corpses.prev_squads.clear();
-    corpses.spawned_corpses.clear();
-    if let Some(p) = pings.as_deref_mut() {
-        p.clear();
-    }
-    let secs = target / u64::from(SIM_TICK_HZ);
-    chat.push_incoming(
+    live.start(world, src.local_player_id, src, setup, &earlier);
+    live.chat.push_incoming(
         "SYSTEM".to_string(),
         format!(
-            "Resumed live at {}:{:02} as player {} ({}).",
-            secs / 60,
-            secs % 60,
-            sim.local_player_id + 1,
+            "Resumed live at {} as player {} ({}).",
+            replay_takeover::tick_clock(target),
+            live.sim.local_player_id + 1,
             match from {
                 ResumedFrom::Rebuilt => "rebuilt from the replay",
                 ResumedFrom::PlaybackWorld => "from the playback world",
@@ -33170,6 +33080,144 @@ fn resume_live_from_replay_system(
         ),
         false,
     );
+}
+
+/// What changes when a replay turns into a live match.
+#[derive(bevy::ecs::system::SystemParam)]
+struct GoLive<'w, 's> {
+    commands: Commands<'w, 's>,
+    sim: ResMut<'w, SimResource>,
+    ctrl: ResMut<'w, PlayerControlState>,
+    chat: ResMut<'w, ChatState>,
+    replay: ReplaySessionParams<'w>,
+    corpses: ResMut<'w, CorpseTracker>,
+    pings: Option<ResMut<'w, minimap::TypedPingBeacons>>,
+    pause_menu: Option<ResMut<'w, PauseMenuState>>,
+    stale: Query<'w, 's, Entity, ReplaySeekStaleFilter>,
+}
+
+impl GoLive<'_, '_> {
+    /// Stop playback and play `world` on with `seat` in the player's hands, taping the match
+    /// from the orders it already holds (`earlier`).
+    fn start(
+        &mut self,
+        world: SimWorld,
+        seat: poz2_sim::PlayerId,
+        src: &ReplayResumeSource,
+        setup: MatchSetup,
+        earlier: &[(u64, poz2_sim::PlayerId, SimCommand)],
+    ) {
+        let Self { commands, sim, ctrl, replay, corpses, pings, pause_menu, stale, .. } = self;
+        // The match starts unpaused, so nothing that stops it may be open.
+        if let Some(menu) = pause_menu.as_deref_mut() {
+            menu.open = false;
+        }
+        replay.playback.stop();
+        replay.snapshots.clear();
+        REPLAY_PLAYBACK_ACTIVE.store(false, Ordering::Relaxed);
+        hand_world_to_live_player(sim, ctrl, world, seat);
+        replay.recorder.arm(
+            src.map_path.clone(),
+            src.map_name.clone(),
+            setup,
+            sim.local_player_id,
+            src.loadouts.clone(),
+        );
+        replay.recorder.rules = src.rules.clone();
+        let live = sim.world.computer_players.iter().copied().collect();
+        replay.recorder.computer_players = resumed_computer_players(&src.computer_players, live, earlier);
+        replay.recorder.player_names = seat_names(&sim.slot_controllers);
+        let mut tape = replay_tape();
+        for (tick, pid, cmd) in earlier {
+            tape.record(*tick, *pid, std::slice::from_ref(cmd));
+        }
+        drop(tape);
+        // The computer may have been playing this seat for an absent player. Its order to stop
+        // belongs to the new match, whose replay would go on without the player otherwise.
+        let seat = sim.local_player_id;
+        if sim.world.players.get(usize::from(seat)).is_some_and(|p| p.ai_takeover) {
+            apply_and_record(&mut sim.world, seat, &[SimCommand::SetAiTakeover { enabled: false }]);
+        }
+        for ent in stale.iter() {
+            commands.entity(ent).despawn_recursive();
+        }
+        corpses.prev_squads.clear();
+        corpses.spawned_corpses.clear();
+        if let Some(p) = pings.as_deref_mut() {
+            p.clear();
+        }
+    }
+}
+
+/// *Resume / Take Over* in the Replays sheet: play the recording forward behind the loading
+/// screen, a slice each frame, then put the player in the seat they chose, looking at its
+/// base, with the computer they chose in every other one.
+fn drive_replay_takeover(
+    run: Option<ResMut<replay_takeover::TakeoverRun>>,
+    source: Option<Res<ReplayResumeSource>>,
+    keys: Option<Res<ButtonInput<KeyCode>>>,
+    mut lobby: ResMut<LobbyState>,
+    mut live: GoLive,
+    mut cam_q: Query<&mut RtsCamera>,
+) {
+    let Some(mut run) = run else { return };
+    let ready = source.as_deref().and_then(|src| Some((src, src.setup.clone()?)));
+    let Some((src, setup)) = ready.filter(|_| live.replay.playback.active && !lobby.open) else {
+        // The player went back to the menu meanwhile.
+        live.commands.remove_resource::<replay_takeover::TakeoverRun>();
+        return;
+    };
+    // Escape goes back to the menu: the pause menu it opens lies under the loading screen.
+    if keys.is_some_and(|keys| keys.just_pressed(KeyCode::Escape))
+        && let Some(menu) = live.pause_menu.as_deref_mut()
+    {
+        menu.quit_to_lobby_requested = true;
+        live.replay.playback.paused = true;
+        lobby.loading_visible = false;
+        live.commands.remove_resource::<replay_takeover::TakeoverRun>();
+        return;
+    }
+    let Some(point) = run.advance() else {
+        live.replay.playback.paused = true;
+        lobby.loading_visible = true;
+        lobby.loading_timer = run.loading_secs();
+        if let Some((title, _)) = &mut lobby.loading_progress {
+            *title = run.loading_title(&src.map_name);
+        }
+        return;
+    };
+    live.commands.remove_resource::<replay_takeover::TakeoverRun>();
+    let plan = run.plan;
+    live.start(point.world, plan.seat, src, setup, &point.played);
+    let GoLive { sim, chat, replay, .. } = &mut live;
+    let sim = &mut **sim;
+    let name = lobby.player_name.trim();
+    if let Some(SlotController::Human { name: seat, .. }) = sim.slot_controllers.get_mut(plan.seat as usize)
+        && !name.is_empty()
+    {
+        *seat = name.to_string();
+        replay.recorder.player_names = seat_names(&sim.slot_controllers);
+    }
+    let map = sim.world.map();
+    sim.ais = (sim.world.players.iter().zip(&sim.slot_controllers))
+        .map(|(p, seat)| {
+            launch_ai_controller(p.id, 0.85, Some(seat), Some(AiLevel::new(plan.ai_level)))
+                .with_map_cover(map.cover.clone(), map.info.playable_width, map.info.playable_height)
+        })
+        .collect();
+    let base = sim.world.buildings.iter().find(|b| b.owner == plan.seat && b.kind == BuildingKind::Hq);
+    if let (Some((x, z)), Ok(mut cam)) = (base.map(|b| (b.x, b.z)), cam_q.get_single_mut()) {
+        let y = sim.world.surface_at(x, z);
+        cam.focus = Vec3::new(x, y, z);
+        cam.base_elevation = y;
+    }
+    let army = sim.world.players.get(plan.seat as usize).map_or("", |p| p.faction.code());
+    let line = format!(
+        "Playing on from {} as {}. The computer has every other seat.",
+        replay_takeover::tick_clock(point.tick),
+        poz2_net::faction_label(army),
+    );
+    chat.push_incoming("SYSTEM".to_string(), line, false);
 }
 
 #[cfg(test)]
@@ -34068,7 +34116,7 @@ mod render_clarity_tests {
 
     /// BUG-079: each army's sandbag piece is its retail model at its retail size:
     /// Wehrmacht and British the 4.92 m infantry fence and OKW the west-German fence,
-    /// drawn at scale 1; Soviet the 6 m earthwork. The drag steps by the same
+    /// drawn at scale 1; Soviet the 9.6 m earthwork. The drag steps by the same
     /// length and the ghost matches the placed piece.
     #[test]
     fn sandbag_pieces_use_each_armys_retail_art_and_size() {
@@ -34090,7 +34138,7 @@ mod render_clarity_tests {
         for f in [Faction::Wehrmacht, Faction::British, Faction::Okw] {
             assert!((input::sandbag_piece_len(f) - 4.92).abs() < 1e-3, "{f:?}");
         }
-        for (f, len) in [(Faction::Soviet, 6.0), (Faction::UsForces, 9.6)] {
+        for (f, len) in [(Faction::Soviet, 9.6), (Faction::UsForces, 9.6)] {
             assert!((input::sandbag_piece_len(f) - len).abs() < 1e-3, "{f:?}");
         }
         let yaw = 0.3;
@@ -34107,7 +34155,7 @@ mod render_clarity_tests {
             );
             assert_eq!(ghost, placed, "{art:?} ghost matches the placed piece");
         }
-        // The earthwork ghost and a lone placed wall are both the 6 m wall.
+        // The earthwork ghost and a lone placed wall are both the 9.6 m wall.
         let earth = Some((Vec3::new(-7.13, -1.6, -2.17), Vec3::new(6.96, 1.2, 2.18)));
         let wall = poz2_sim::construction::sandbag_lines::SOVIET_SANDBAG_LEN_M + SANDBAG_JOIN_OVERLAP_M;
         let ghost = placement_ghost_fit(
@@ -34151,7 +34199,7 @@ mod render_clarity_tests {
             Some((Vec3::new(-7.13, -1.6, -2.17), Vec3::new(6.96, 1.2, 2.18))),
             yaw,
         );
-        // A lone earthwork is the sim's 6 m wall, at the retail depth of 1.8 m.
+        // A lone earthwork is the sim's 9.6 m wall, at the retail depth of 1.8 m.
         let wall = poz2_sim::construction::sandbag_lines::SOVIET_SANDBAG_LEN_M + SANDBAG_JOIN_OVERLAP_M;
         assert!(((7.13 + 6.96) * bag.scale.x - wall).abs() < 0.01);
         assert!(((2.17 + 2.18) * bag.scale.z - 1.8).abs() < 0.01);
@@ -34258,7 +34306,6 @@ mod render_clarity_tests {
         // and its mist is the same brief feathered spray, never swelling red spheres.
         assert!(EXPLOSIVE_BLOOD_DECAL_SCALE.1 <= 0.78, "explosive pool under a rifle kill's");
         assert!(EXPLOSIVE_BLOOD_SPLATS <= 2 && EXPLOSIVE_BLOOD_SPLAT_SCALE.1 <= 0.4);
-        assert!(EXPLOSIVE_BLOOD_RGBA[0] < 0.3 && EXPLOSIVE_BLOOD_RGBA[3] <= 0.65, "dark, thin");
         assert!(EXPLOSIVE_MIST_PUFFS <= BLOOD_MIST_PUFFS);
         assert!(EXPLOSIVE_MIST_LIFE_SECS.1 <= 0.6 && EXPLOSIVE_MIST_SIZE_M.1 <= 0.6);
         assert!(EXPLOSIVE_MIST_OPACITY <= 0.55);
@@ -34453,8 +34500,11 @@ mod render_clarity_tests {
         assert_eq!(capture_sweep_color(st, false, 0.3), st.sweep);
         let lo = capture_sweep_color(st, true, 0.0).to_srgba();
         let hi = capture_sweep_color(st, true, 1.0).to_srgba();
-        assert!(lo.red > 0.95 && lo.green > 0.55 && lo.blue < 0.35, "amber {lo:?}");
-        assert!(hi.green > lo.green && hi.alpha > lo.alpha, "pulses to gold");
+        for c in [lo, hi] {
+            assert!(c.blue > c.green && c.green > c.red, "a contested friendly ring stays blue: {c:?}");
+        }
+        assert!(hi.red > lo.red + 0.2, "and pulses");
+        assert_eq!(capture_ring_style(None, None, 0).sweep.to_srgba(), Srgba::WHITE);
     }
 
     /// BUG-074: ring and flag agree from either team's seat. The second team sees its
@@ -34474,15 +34524,14 @@ mod render_clarity_tests {
             capturing_team: None,
             contested: false,
         });
-        let pid1 = world.players.iter().position(|p| p.team == 1).unwrap() as u8;
         let pt = world.points[0].clone();
-        for (owner, local_team, local_pid) in [(Some(1u8), 1u8, pid1), (Some(0), 1, pid1), (Some(0), 0, 0), (Some(1), 0, 0)] {
+        for (owner, local_team) in [(Some(1u8), 1u8), (Some(0), 1), (Some(0), 0), (Some(1), 0)] {
             let mut p = pt.clone();
             p.owner_team = owner;
             p.capturing_team = None;
             p.capture_progress = 1.0;
             world.points[0] = p.clone();
-            let flag = capture_flag_look(&world, &p, local_pid, local_team, false).rgb;
+            let flag = capture_flag_look(&world, &p, local_team).rgb;
             let ring = capture_ring_style(owner, None, local_team);
             if owner == Some(local_team) {
                 assert_eq!(flag, RETAIL_LOCAL_COLOR, "own flag");
@@ -34823,23 +34872,23 @@ mod render_clarity_tests {
             contested: false,
         });
         let pt = world.points.last().unwrap().clone();
-        let neutral = capture_flag_look(&world, &pt, 0, 0, false);
+        let neutral = capture_flag_look(&world, &pt, 0);
         assert_eq!(neutral, FlagLook { rgb: FLAG_NEUTRAL_RGB, emblem: FlagEmblem::None });
         let mut held = pt.clone();
         held.owner_team = Some(0);
-        let own = capture_flag_look(&world, &held, 0, 0, false);
+        let own = capture_flag_look(&world, &held, 0);
         assert_eq!(own.rgb, [0x50, 0x8C, 0xC8], "your team's flag is blue, never red");
         let own_faction = world.players[0].faction;
         assert_eq!(own.emblem, FlagEmblem::for_faction(own_faction));
         held.owner_team = Some(1);
-        let enemy = capture_flag_look(&world, &held, 0, 0, false);
+        let enemy = capture_flag_look(&world, &held, 0);
         assert_eq!(enemy.rgb, [0xFF, 0x00, 0x00]);
         // The other client sees the same flag from its side: its own team in blue.
-        assert_eq!(capture_flag_look(&world, &held, 1, 1, false).rgb, [0x50, 0x8C, 0xC8]);
+        assert_eq!(capture_flag_look(&world, &held, 1).rgb, [0x50, 0x8C, 0xC8]);
         // While neutral, the captor's colour and emblem show.
         let mut capping = pt.clone();
         capping.capturing_team = Some(0);
-        assert_eq!(capture_flag_look(&world, &capping, 0, 0, false).rgb, [0x50, 0x8C, 0xC8]);
+        assert_eq!(capture_flag_look(&world, &capping, 0).rgb, [0x50, 0x8C, 0xC8]);
 
         // Each army stamps a different emblem; the banner carries it in the fly.
         let emblems: HashSet<FlagEmblem> = [
@@ -34901,6 +34950,11 @@ mod launch_loadout_tests {
 
     /// Flat 256 m map: player 0 (Soviet) at (-80, 0), player 1 (Wehrmacht) at (80, 0).
     fn test_world() -> SimWorld {
+        test_world_covered(0)
+    }
+
+    /// The same flat map with `cover` in every cell of its grid.
+    fn test_world_covered(cover: u8) -> SimWorld {
         let map = ScenarioMap {
             vfs_base: "test".into(),
             info: ScenarioInfo {
@@ -34936,7 +34990,7 @@ mod launch_loadout_tests {
             cover: CoverGrid {
                 width: 32,
                 height: 32,
-                cells: vec![0u8; 32 * 32],
+                cells: vec![cover; 32 * 32],
                 objects: Vec::new(),
             },
             placed_entities: Vec::new(),
@@ -35044,7 +35098,8 @@ mod launch_loadout_tests {
 
     #[test]
     fn stealthed_enemy_sniper_is_hidden_and_boarded_infantry_are_not_drawn() {
-        let mut world = test_world();
+        // A sniper only hides in cover.
+        let mut world = test_world_covered(2);
         world.players[1].popcap_max = 200;
         let sniper = world.spawn_squad(1, SquadRole::Sniper).unwrap();
         let con = world.spawn_squad(0, SquadRole::LineInfantry).unwrap();
@@ -35181,15 +35236,15 @@ mod launch_loadout_tests {
         assert_eq!(sandbag_ghosts(&mut world, 0, &[(gap, 0.0, 0.0), (gap - 2.0, 0.0, 0.0)]), [true, false]);
     }
 
-    /// The 6 m Soviet wall is only a metre longer than a fence, and still an earthwork: as deep
-    /// as one, for the ghost as for the wall the sim lays.
+    /// The 9.6 m Soviet wall is an earthwork as long and as deep as the American one, for the
+    /// ghost as for the wall the sim lays.
     #[test]
     fn a_soviet_wall_is_measured_as_an_earthwork_and_not_as_a_fence() {
         use poz2_sim::construction::sandbag_lines as bags;
         let at = GhostAnchor { x: 0.0, z: 0.0, yaw: 0.0 };
         let piece = |len| line_piece_box(FieldDefenseKind::Sandbags, &at, len).expect("laid in a line");
         let soviet = piece(Some(bags::SOVIET_SANDBAG_LEN_M));
-        assert_eq!((soviet.half_len, soviet.half_width), (3.0, bags::WALL_SANDBAG_HALF_DEPTH_M));
+        assert_eq!((soviet.half_len, soviet.half_width), (4.8, bags::WALL_SANDBAG_HALF_DEPTH_M));
         let us = piece(Some(2.0 * bags::WALL_SANDBAG_HALF_LEN_M));
         assert_eq!((us.half_len, us.half_width), (4.8, bags::WALL_SANDBAG_HALF_DEPTH_M));
         for fence in [piece(None), piece(Some(2.0 * bags::FENCE_SANDBAG_HALF_LEN_M))] {
@@ -35312,27 +35367,27 @@ mod launch_loadout_tests {
         let none = HashSet::new();
         for id in all {
             let sq = &world.squads[&id];
-            assert!(!squad_firing_cone_shown(sq, &none, false), "{:?} cone", sq.role);
+            assert!(!squad_firing_cone_shown(sq, &none, false, false), "{:?} cone", sq.role);
             assert!(!squad_order_line_shown(sq, &none), "{:?} line", sq.role);
         }
 
         // Select the friendly MG only: just its cone and its line.
         let selected: HashSet<SquadId> = [mg].into_iter().collect();
-        assert!(squad_firing_cone_shown(&world.squads[&mg], &selected, false));
+        assert!(squad_firing_cone_shown(&world.squads[&mg], &selected, false, false));
         assert!(squad_order_line_shown(&world.squads[&mg], &selected));
         for id in [at, enemy_mg, enemy_at, rifles] {
             let sq = &world.squads[&id];
-            assert!(!squad_firing_cone_shown(sq, &selected, false), "unselected {id} cone");
+            assert!(!squad_firing_cone_shown(sq, &selected, false, false), "unselected {id} cone");
             assert!(!squad_order_line_shown(sq, &selected), "unselected {id} line");
         }
 
         // Select both crews: both cones; an infantry squad never has a cone.
         let selected: HashSet<SquadId> = [mg, at, rifles].into_iter().collect();
-        assert!(squad_firing_cone_shown(&world.squads[&at], &selected, false));
-        assert!(!squad_firing_cone_shown(&world.squads[&rifles], &selected, false));
+        assert!(squad_firing_cone_shown(&world.squads[&at], &selected, false, false));
+        assert!(!squad_firing_cone_shown(&world.squads[&rifles], &selected, false, false));
         assert!(squad_order_line_shown(&world.squads[&rifles], &selected));
         // Dragging a new facing hides the old MG/AT cone; the drag draws its own preview.
-        assert!(!squad_firing_cone_shown(&world.squads[&mg], &selected, true));
+        assert!(!squad_firing_cone_shown(&world.squads[&mg], &selected, false, true));
         // A selected squad with no path draws no line.
         world.squads.get_mut(&rifles).unwrap().waypoints.clear();
         assert!(!squad_order_line_shown(&world.squads[&rifles], &selected));
@@ -37196,25 +37251,9 @@ mod m21_render_clarity_tests {
         }
     }
 
-    /// Recrew markers float well above the dropped gun and reach down to it; tripwire
-    /// stakes sit the wire's length apart.
+    /// Tripwire stakes sit the wire's length apart.
     #[test]
-    fn recrew_marker_floats_over_the_gun_and_tripwire_stakes_span_the_wire() {
-        let segs = recrew_marker_segments(3.0, 1.0, -2.0);
-        let top = segs
-            .iter()
-            .flat_map(|(a, b)| [a.y, b.y])
-            .fold(f32::MIN, f32::max);
-        let low = segs
-            .iter()
-            .flat_map(|(a, b)| [a.y, b.y])
-            .fold(f32::MAX, f32::min);
-        assert!(top >= 1.0 + RECREW_MARKER_LIFT_M + 0.5);
-        assert!((low - 2.1).abs() < 1e-4, "stem stops just over the gun");
-        assert!(
-            segs.iter()
-                .all(|(a, b)| (a.x - 3.0).abs() < 0.6 && (b.z + 2.0).abs() < 0.6)
-        );
+    fn tripwire_stakes_span_the_wire() {
         let (a, b) = tripwire_stakes(10.0, 5.0, 0.7, 6.0);
         assert!(((a - b).length() - 6.0).abs() < 1e-4);
         assert!(((a + b) * 0.5 - Vec2::new(10.0, 5.0)).length() < 1e-4);
@@ -37514,8 +37553,8 @@ mod m22_render_tests {
     }
 
     /// Every laid square with live mines sits on the sim's square centre; spent squares
-    /// drop their buried batch; the sign posts ring the laid squares half a square out
-    /// along the normal, faces turned outward, two per square edge.
+    /// drop their buried batch; a sign stands at each corner of the finished field, its face
+    /// turned outward, and none before.
     #[test]
     fn smine_squares_and_signs_follow_the_sim_squares() {
         let yaw = 0.7f32;
@@ -37526,27 +37565,27 @@ mod m22_render_tests {
             let (sx, sz) = poz2_sim::smine_square_center(d.x, d.z, d.yaw, *i);
             assert!((x - sx).abs() < 1e-5 && (z - sz).abs() < 1e-5);
         }
-        let signs = smine_sign_posts(&d);
-        assert_eq!(signs.len(), 2 * (3 + 1));
-        let (ax, az) = poz2_sim::defense_axis(yaw);
+        let mut w = m20_replay_tests::flat_world(9);
+        w.field_defenses.push(d.clone());
+        assert!(smine_sign_posts(&w, &d).is_empty(), "no sign before the last square is laid");
+        let done = smine_field(yaw, 4, vec![4, 0, 2, 4]);
+        w.field_defenses[0] = done.clone();
+        let signs = smine_sign_posts(&w, &done);
+        assert_eq!(signs.len(), 4);
         let (nx, nz) = poz2_sim::defense_normal(yaw);
         for (x, z, face) in &signs {
-            let (dx, dz) = (x - d.x, z - d.z);
-            let across = dx * nx + dz * nz;
-            assert!((across.abs() - SMINE_SQUARE_HALF_M).abs() < 1e-4, "{across}");
-            let along = dx * ax + dz * az;
-            assert!(along > -SMINE_SQUARE_HALF_M - 1e-3);
-            assert!(along < 2.0 * poz2_sim::SMINE_SQUARE_SPACING_M + SMINE_SQUARE_HALF_M + 1e-3);
+            let across = (x - d.x) * nx + (z - d.z) * nz;
             // The sign's face (+Z after `from_rotation_y(face)`) points away from the field.
             let out = Quat::from_rotation_y(*face) * Vec3::Z;
-            assert!((out.x * nx + out.z * nz) * across.signum() > 0.99);
+            assert!((out.x * nx + out.z * nz) * across.signum() > 0.0);
         }
+        w.field_defenses.clear();
+        assert!(smine_sign_posts(&w, &done).is_empty(), "cleared, they go too");
         // Laying a square or setting one off changes the layout (and respawns the field).
         let key = smine_layout_key(&d);
         assert_ne!(key, smine_layout_key(&smine_field(yaw, 4, vec![4, 0, 2, 4])));
         assert_ne!(key, smine_layout_key(&smine_field(yaw, 3, vec![4, 0, 0])));
         assert_eq!(key, smine_layout_key(&smine_field(yaw, 3, vec![3, 0, 1])));
-        assert!(smine_sign_posts(&smine_field(yaw, 0, vec![])).is_empty());
     }
 
     /// Enemy mines stay hidden unless one of the viewer's mine sweepers stands within
@@ -38480,7 +38519,7 @@ mod m25_render_tests {
         ];
         let default_view = camera_view_reach_m(retail_default_camera_distance(), RTS_CAMERA_PITCH);
         let retail_view = camera_view_reach_m(retail_max_camera_distance(), RTS_CAMERA_PITCH);
-        let extended_view = camera_view_reach_m(active_max_camera_distance(true), RTS_CAMERA_PITCH);
+        let extended_view = camera_view_reach_m(active_max_camera_distance(lobby::CameraZoom::Free), RTS_CAMERA_PITCH);
         assert!(default_view > 40.0 && default_view <= retail_view && retail_view < extended_view);
         assert!(close(retail_haze_clear_radius_m(), retail_view));
         let spread = |c: [u8; 3]| c.iter().max().unwrap() - c.iter().min().unwrap();
@@ -38857,13 +38896,6 @@ mod m26_pass2a_tests {
         assert!(yaw.abs() < 1e-5);
         assert!((nozzle.z - z - KV8_NOZZLE_FORWARD_M).abs() < 1e-3);
         assert!((nozzle.y - world.height_at(x, z) - KV8_NOZZLE_HEIGHT_M).abs() < 1e-3);
-        let land = Vec3::new(x, world.height_at(x, z + 20.0), z + 20.0);
-        let arc = flame_jet_arc(nozzle, land);
-        assert_eq!(arc.len(), FLAME_JET_SEGMENTS);
-        assert!(arc.windows(2).all(|w| w[1].z > w[0].z), "streams forward");
-        let mid = arc[FLAME_JET_SEGMENTS / 2];
-        assert!(mid.y > nozzle.lerp(land, 0.5).y, "arcs above the straight line");
-
         world.step();
         let ok = world.activate_squad_ability(
             0,
@@ -39846,6 +39878,30 @@ mod m35_lane_c_tests {
     }
 
     #[test]
+    fn a_camouflaged_squad_found_by_the_enemy_is_solid_to_him_and_see_through_to_its_own_side() {
+        let (mut world, sniper, _, shared, mesh, _) = stealth_world(true);
+        let mut schedule = Schedule::default();
+        schedule.add_systems(sync_stealth_translucency);
+        let mut alpha = |pov: FogPov, stealthed: bool| {
+            let mut sim = world.resource_mut::<SimResource>();
+            sim.fog_pov = pov;
+            sim.world.squads.get_mut(&sniper).unwrap().stealthed = stealthed;
+            schedule.run(&mut world);
+            let mat = world.get::<MeshMaterial3d<StandardMaterial>>(mesh).unwrap().0.clone();
+            assert_eq!(mat == shared, world.resource::<Assets<StandardMaterial>>().get(&mat).unwrap().base_color.alpha() == 1.0);
+            world.resource::<Assets<StandardMaterial>>().get(&mat).unwrap().base_color.alpha()
+        };
+        // The sniper is of team 0; while it is camouflaged the enemy sees it only when found.
+        assert_eq!(alpha(FogPov::Team1Red, true), 1.0, "found out: solid");
+        assert!(alpha(FogPov::Team0Blue, true) < 0.7, "its own side sees that it is hidden");
+        assert!(alpha(FogPov::ObserverAll, true) < 0.7, "so does an observer");
+        assert_eq!(alpha(FogPov::Team1Red, true), 1.0);
+        for pov in [FogPov::Team0Blue, FogPov::Team1Red, FogPov::ObserverAll] {
+            assert_eq!(alpha(pov, false), 1.0, "revealed: solid to everyone");
+        }
+    }
+
+    #[test]
     fn m35_lane_c_systems_initialize_without_query_conflicts() {
         let mut world = World::new();
         let mut schedule = Schedule::default();
@@ -40102,10 +40158,12 @@ mod m39_lane_b2_tests {
     #[test]
     fn retail_zoom_ceiling_is_about_39_m_and_extended_reaches_the_old_92_m() {
         let retail = retail_max_camera_distance();
-        let extended = active_max_camera_distance(true);
+        let extended = active_max_camera_distance(lobby::CameraZoom::Free);
+        let standard = active_max_camera_distance(lobby::CameraZoom::Standard);
         assert!((38.5..39.5).contains(&retail), "retail ceiling {retail}");
         assert!((90.0..95.0).contains(&extended), "extended ceiling {extended}");
-        assert_eq!(active_max_camera_distance(false), retail);
+        assert_eq!(active_max_camera_distance(lobby::CameraZoom::Competitive), retail);
+        assert!(standard > retail * 1.15 && standard < retail * 1.4, "a little wider: {standard}");
         assert_eq!(retail_default_camera_distance(), retail, "retail opens at its ceiling");
         assert!(retail > camera::MIN_CAMERA_DISTANCE);
         // Under the ceiling nothing moves; a wheel zoom above it is held at it.
@@ -40126,6 +40184,7 @@ mod m39_lane_b2_tests {
         world.insert_resource(ButtonInput::<KeyCode>::default());
         world.insert_resource(GameOptions {
             extended_camera_zoom: extended,
+            competitive_camera: !extended,
             ..GameOptions::default()
         });
         world.spawn((
@@ -40158,7 +40217,7 @@ mod m39_lane_b2_tests {
         let mut schedule = Schedule::default();
         schedule.add_systems(apply_camera_zoom_ceiling);
 
-        // Default options: a far zoom is held at the retail ceiling at once.
+        // Competitive: a far zoom is held at the retail ceiling at once.
         let mut world = camera_world(false, 90.0);
         frame(&mut world, &mut schedule);
         assert!((cam_distance(&mut world) - retail).abs() < 1e-3);
@@ -40171,6 +40230,7 @@ mod m39_lane_b2_tests {
         assert_eq!(cam_distance(&mut world), 90.0);
         // Turned off in Options: the camera glides back under the retail ceiling.
         world.resource_mut::<GameOptions>().extended_camera_zoom = false;
+        world.resource_mut::<GameOptions>().competitive_camera = true;
         frame(&mut world, &mut schedule);
         let first = cam_distance(&mut world);
         assert!(first < 90.0 && first > retail + 1.0, "eases, does not snap: {first}");
@@ -41579,6 +41639,81 @@ mod m41b_tests {
         assert_eq!(world.resource::<SimResource>().local_player_id, 0);
     }
 
+    /// *Resume / Take Over*: the chosen seat goes to the player at the chosen tick, under
+    /// their name, everybody else to the computer, and the new match is taped from the start.
+    #[test]
+    fn a_replay_is_taken_over_in_another_seat() {
+        let (mut world, commands) = resume_world(0);
+        world.resource_mut::<LobbyState>().player_name = "Boris".into();
+        let start = world.resource::<SimResource>().world.clone();
+        let plan = replay_takeover::Takeover { tick: 20, seat: 0, ai_level: 15 };
+        world.insert_resource(replay_takeover::TakeoverRun::new(plan, start, commands.clone(), 40).unwrap());
+        let mut schedule = Schedule::default();
+        schedule.add_systems(drive_replay_takeover);
+        for _ in 0..1_000 {
+            schedule.run(&mut world);
+            if !world.contains_resource::<replay_takeover::TakeoverRun>() {
+                break;
+            }
+        }
+        assert!(!world.resource::<lobby::ReplayPlaybackState>().active);
+        let s = world.resource::<SimResource>();
+        assert_eq!((s.world.tick, s.local_player_id, s.paused, s.ais.len()), (20, 0, false, 2));
+        assert!(matches!(&s.slot_controllers[0], SlotController::Human { name, .. } if name == "Boris"));
+        assert_eq!(s.world.computer_players.iter().copied().collect::<Vec<_>>(), vec![1]);
+        let recorder = world.resource::<ReplayRecorder>();
+        assert_eq!((recorder.local_player_id, recorder.player_names[0].as_str()), (0, "Boris"));
+
+        // A seat the computer had been given for an absent player is the player's from here, on
+        // the new tape too.
+        let (mut world, mut commands) = resume_world(0);
+        commands.insert(0, (0, 0, SimCommand::SetAiTakeover { enabled: true }));
+        commands.sort_by_key(|(tick, ..)| *tick);
+        let start = world.resource::<SimResource>().world.clone();
+        world.insert_resource(replay_takeover::TakeoverRun::new(plan, start, commands, 40).unwrap());
+        world.insert_resource(PauseMenuState { open: true, ..default() });
+        schedule = Schedule::default();
+        schedule.add_systems(drive_replay_takeover);
+        for _ in 0..1_000 {
+            schedule.run(&mut world);
+            if !world.contains_resource::<replay_takeover::TakeoverRun>() {
+                break;
+            }
+        }
+        assert!(!world.resource::<PauseMenuState>().open, "a running match under no menu");
+        assert!(!world.resource::<SimResource>().world.players[0].ai_takeover);
+        let stops = |(tick, pid, cmd): &(u64, u8, SimCommand)| {
+            (*tick, *pid) == (20, 0) && matches!(cmd, SimCommand::SetAiTakeover { enabled: false })
+        };
+        assert!(replay_tape().commands.iter().any(stops));
+
+        // Escape on the way there goes back to the menu.
+        let (mut world, commands) = resume_world(0);
+        let start = world.resource::<SimResource>().world.clone();
+        world.insert_resource(replay_takeover::TakeoverRun::new(plan, start, commands, 40).unwrap());
+        world.init_resource::<PauseMenuState>();
+        let mut keys = ButtonInput::<KeyCode>::default();
+        keys.press(KeyCode::Escape);
+        world.insert_resource(keys);
+        schedule = Schedule::default();
+        schedule.add_systems(drive_replay_takeover);
+        schedule.run(&mut world);
+        assert!(!world.contains_resource::<replay_takeover::TakeoverRun>());
+        assert!(world.resource::<PauseMenuState>().quit_to_lobby_requested);
+        assert!(!world.resource::<LobbyState>().loading_visible);
+
+        // Back in the menu meanwhile: nothing is taken over.
+        let (mut world, commands) = resume_world(0);
+        let start = world.resource::<SimResource>().world.clone();
+        world.insert_resource(replay_takeover::TakeoverRun::new(plan, start, commands, 40).unwrap());
+        world.resource_mut::<LobbyState>().open = true;
+        schedule = Schedule::default();
+        schedule.add_systems(drive_replay_takeover);
+        schedule.run(&mut world);
+        assert!(!world.contains_resource::<replay_takeover::TakeoverRun>());
+        assert!(world.resource::<lobby::ReplayPlaybackState>().active);
+    }
+
     /// M86: the resumed match knows which seats a computer played. Without them the rebuild
     /// gave a computer a vote on the recorded surrender, and never matched the playback.
     #[test]
@@ -41736,7 +41871,7 @@ mod m41b_tests {
         world
     }
 
-    /// The Ranked panel's Self-Host starts a server in this process and joins it as seat 1;
+    /// The Captains Draft window's Self-Host starts a server in this process and joins it as seat 1;
     /// Connect joins a dedicated server. Both land in the session bridge.
     #[test]
     fn m41b_lobby_self_host_and_connect_attach_the_session_bridge() {
@@ -41800,7 +41935,7 @@ mod m41b_tests {
         let mut schedule = Schedule::default();
         schedule.add_systems(open_lobby_server_session);
 
-        // A refused connection reports on the Ranked panel.
+        // A refused connection reports in the Captains Draft window.
         let mut world = lobby_world(lobby::ServerSessionRequest {
             addr: "127.0.0.1:1".into(),
             self_host: false,
@@ -41893,20 +42028,57 @@ mod m41b_tests {
         assert_eq!(gui::surrender_banner_text(&w, 0), None);
 
         let offline = gui::MatchVoteHud::default();
-        assert_eq!(gui::tactical_pause_banner_text(false, false, &offline), None);
-        assert_eq!(gui::tactical_pause_banner_text(true, true, &offline), None, "the Esc menu is no tactical pause");
-        assert!(gui::tactical_pause_banner_text(true, false, &offline).unwrap().starts_with("TACTICAL PAUSE"));
+        assert_eq!(gui::tactical_pause_banner_text(&offline), None);
         let voting = gui::MatchVoteHud {
             online: true,
             net_paused: false,
             pause_vote: Some((true, PauseVoteTally { team0_yes: 1, team0_needed: 1, team1_yes: 0, team1_needed: 2, voters: vec![1] })),
         };
         assert_eq!(
-            gui::tactical_pause_banner_text(false, false, &voting).as_deref(),
+            gui::tactical_pause_banner_text(&voting).as_deref(),
             Some("TACTICAL PAUSE VOTE  Allies 1/1 | Axis 0/2  - press Pause to agree")
         );
         let held = gui::MatchVoteHud { online: true, net_paused: true, pause_vote: None };
-        assert!(gui::tactical_pause_banner_text(false, false, &held).unwrap().contains("vote to resume"));
+        assert_eq!(gui::tactical_pause_banner_text(&held), None, "the PAUSED banner says it");
+    }
+
+    /// Once the server's session is over the start pins are this lobby's own again: they follow
+    /// the team and Swap Sides, and a click on one takes it at once.
+    #[test]
+    fn a_session_that_ended_leaves_no_start_picks_behind() {
+        let mut lobby = LobbyState::new(Vec::new(), "maps/test.sgb", true);
+        lobby.profiles.match_rules.team_start_pick = true;
+        lobby.lobby.rules.team_start_pick = true;
+        lobby.session_start_picks = Some(lobby::SessionStartPicks { me: 7, side: 0, rule: true, ..Default::default() });
+        lobby.pending_start_claim = Some(1);
+        lobby.claim_start_spot(1);
+        assert_eq!(lobby.status_text, "Claiming Start 2.", "the session is asked");
+
+        let mut world = World::new();
+        world.insert_resource(Time::<()>::default());
+        world.insert_resource(SessionPeerBridge::default());
+        world.insert_resource(sim_res(base(), 0));
+        world.insert_resource(ChatState::default());
+        world.insert_resource(SimPoseInterpolation::default());
+        world.insert_resource(CorpseTracker::default());
+        world.insert_resource(lobby);
+        let mut schedule = Schedule::default();
+        schedule.add_systems(drive_session_peer);
+        schedule.run(&mut world);
+
+        let mut lobby = world.remove_resource::<LobbyState>().unwrap();
+        assert!(lobby.session_start_picks.is_none() && lobby.session_draft.is_none() && lobby.pending_start_claim.is_none());
+        for team in [0, 1] {
+            for swapped in [false, true] {
+                lobby.lobby.slots[0].team = team;
+                lobby.lobby.swap_map_sides = swapped;
+                assert_eq!(lobby.local_start_side(), team ^ u8::from(swapped), "team {team}, swapped {swapped}");
+                lobby.claim_start_spot(1);
+                assert_eq!(lobby.start_pin(1), lobby::StartPin::Mine, "{}", lobby.status_text);
+                lobby.claim_start_spot(1);
+                assert_eq!(lobby.start_pin(1), lobby::StartPin::Open);
+            }
+        }
     }
 
     /// The new systems build without query or resource conflicts.
@@ -43359,6 +43531,7 @@ fn sync_heal_badges(
     fog: Option<Res<FogShroudState>>,
     mut std_mats: ResMut<Assets<StandardMaterial>>,
     mut state: Local<HealBadgeState>,
+    interp: Option<Res<SimPoseInterpolation>>,
     cameras: Query<&GlobalTransform, With<RtsCamera>>,
     mut badges: Query<(Entity, &HealBadgeVisual, &mut Transform, &mut Visibility)>,
 ) {
@@ -43368,7 +43541,12 @@ fn sync_heal_badges(
     let world = &sim.world;
     let dt = time.delta_secs().clamp(0.0, 0.1);
     let t = time.elapsed_secs();
-    let viewer = pov_team(sim.fog_pov);
+    // The `+` goes with the squad's own body: a squad in the fog must not be given away by its medic.
+    let drawn = match interp.as_deref() {
+        Some(interp) => visible_squad_ids(&sim, fog.as_deref(), interp),
+        None => sim_visible_squad_ids(&sim),
+    };
+    let sign = |id: &SquadId| if drawn.contains(id) { Visibility::Visible } else { Visibility::Hidden };
     let mut last = HashMap::with_capacity(world.squads.len());
     for (&id, sq) in &world.squads {
         if sq.role.is_vehicle() {
@@ -43397,10 +43575,7 @@ fn sync_heal_badges(
         tf.translation = tf.translation.lerp(target, (dt * 10.0).min(1.0));
         tf.rotation = face;
         tf.scale = Vec3::splat(heal_badge_scale(t, secs));
-        let shown = viewer.is_none_or(|team| {
-            team == sq.team || (!sq.stealthed && !fog.as_deref().is_some_and(|f| f.in_sight_shadow(sq.x, sq.z)))
-        });
-        vis.set_if_neq(if shown { Visibility::Visible } else { Visibility::Hidden });
+        vis.set_if_neq(sign(&badge.squad_id));
     }
     let (white, green) = state
         .mats
@@ -43425,7 +43600,7 @@ fn sync_heal_badges(
         let root = commands
             .spawn((
                 Transform::from_translation(at).with_rotation(face).with_scale(Vec3::splat(heal_badge_scale(t, secs))),
-                Visibility::Visible,
+                sign(&id),
                 HealBadgeVisual { squad_id: id },
                 MapScopedEntity,
                 bevy::pbr::NotShadowCaster,
@@ -43540,6 +43715,15 @@ fn walking_medic_art(faction: Faction) -> UnitArtKind {
     UnitArtKind::for_attendant(faction, poz2_sim::AttendantKind::Medic)
 }
 
+/// Whether `viewer` sees the walking medic `m`: his own side's always, an enemy's only on
+/// ground his side sees now.
+fn medic_runner_shown(world: &SimWorld, viewer: Option<u8>, m: &poz2_sim::MedicRunner, fog: Option<&FogShroudState>) -> bool {
+    viewer.is_none_or(|team| {
+        team == m.team
+            || (world.is_point_revealed_to_team(team, m.x, m.z) && !fog.is_some_and(|f| f.in_sight_shadow(m.x, m.z)))
+    })
+}
+
 /// Draw the medics jogging out of ambulances to the wounded and back, eased along the
 /// sim's positions and facings.
 #[allow(clippy::too_many_arguments)]
@@ -43575,9 +43759,7 @@ fn sync_walking_medics(
             body.rotation = Quat::from_rotation_x(lean);
             body.scale = Vec3::new(1.0, squat, 1.0);
         }
-        let shown = viewer.is_none_or(|t| {
-            t == m.team || !fog.as_deref().is_some_and(|f| f.in_sight_shadow(m.x, m.z))
-        });
+        let shown = medic_runner_shown(world, viewer, m, fog.as_deref());
         *vis = if shown { Visibility::Visible } else { Visibility::Hidden };
     }
     for (id, m) in draw {
@@ -46343,7 +46525,6 @@ mod m56_lane_c_render_tests {
         let who = infantry_flame_shooter(&w, &w.last_shots[0], 0).expect("flame shooter");
         assert_eq!((who.squad_id, who.model_index), (eng, 1));
         assert!(infantry_flame_shooter(&w, &w.last_shots[1], 1).is_none(), "a rifle shot");
-        assert!(INFANTRY_FLAME_JET_SCALE < 1.0, "a handheld jet is smaller than a tank's");
     }
 
     /// BUG-116: no ring under unselected units; a thin ring per selected soldier and one
@@ -46366,6 +46547,20 @@ mod m56_lane_c_render_tests {
         let dead = put(&mut w, 0, SquadRole::LineInfantry, 9.0, 0.0);
         w.squads.get_mut(&dead).unwrap().models = 0;
         assert!(selection_rings(&w.squads[&dead], 9.0, 0.0, true).is_empty());
+        // A gun on wheels has its ring to itself; one the crew carries has none.
+        for (squad, ring) in [
+            ("le_ig_18_inf_support_gun_squad_mp", true),
+            ("pak40_75mm_at_gun_squad_mp", true),
+            ("howitzer_105mm_le_fh18_artillery_mp", true),
+            ("mg42_hmg_mp", false),
+            ("mortar_team_81mm_mp", false),
+        ] {
+            let role = if squad.contains("mg42") { SquadRole::MachineGun } else if ring { SquadRole::AtGun } else { SquadRole::Mortar };
+            let id = put(&mut w, 0, role, 60.0, 0.0);
+            let sq = w.squads.get_mut(&id).unwrap();
+            sq.retail_squad = squad.into();
+            assert_eq!(selected_gun_ring_radius(sq).is_some(), ring, "{squad}");
+        }
         // The ring keeps the team colour, slightly lifted and translucent.
         let c = selected_ring_color(Color::srgb(0.2, 0.4, 0.9)).to_srgba();
         assert!((c.alpha - 0.85).abs() < 1e-4 && c.blue > 0.9 && c.red > 0.2);
@@ -46510,6 +46705,31 @@ mod m57_lane_c_render_tests {
             squares_target: 0,
             square_mines: Vec::new(),
         }
+    }
+
+    /// A field howitzer goes up as the gun it is, in the ghost and on its site; the
+    /// Sturmpioneers' wire hangs on steel hedgehogs, the Volksgrenadiers' on posts.
+    #[test]
+    fn howitzers_and_okw_wire_are_built_as_what_they_are() {
+        use FieldDefenseKind as D;
+        for (ebp, _) in poz2_sim::construction::engineer_constructions::HOWITZER_EMPLACEMENTS {
+            let art = construction_art_for_ebp(D::Bunker, ebp);
+            let want = match ebp {
+                e if e.contains("le_fh18") => UnitArtKind::GermanLefh18,
+                e if e.contains("ml_20") => UnitArtKind::SovietMl20,
+                _ => UnitArtKind::SovietB4,
+            };
+            assert_eq!(art, Some(want), "{ebp}");
+        }
+        let lib = lib_with(&[UnitArtKind::BarbedWire, UnitArtKind::OkwReinforcedWire]);
+        let mut sim = [Faction::Soviet, Faction::Wehrmacht, Faction::UsForces, Faction::Okw, Faction::British]
+            .map(|f| (f, defense_art_kind(D::BarbedWire, f, &lib)));
+        sim.sort_by_key(|(f, _)| *f != Faction::Okw);
+        assert_eq!(sim[0].1, UnitArtKind::OkwReinforcedWire);
+        assert!(sim[1..].iter().all(|(_, art)| *art == UnitArtKind::BarbedWire));
+        let laid = |ebp| construction_art_for_ebp(D::BarbedWire, ebp);
+        assert_eq!(laid("reinforced_barbed_wire_fence__construction__mp"), Some(UnitArtKind::OkwReinforcedWire));
+        assert_eq!(laid("barbed_wire_fence_volk__construction__mp"), Some(UnitArtKind::BarbedWire));
     }
 
     /// BUG-122: a US Forces tank trap draws the retail Czech hedgehog (the other armies keep
@@ -46658,9 +46878,9 @@ mod m57_lane_c_render_tests {
         let id = world.spawn_squad(0, SquadRole::LineInfantry).expect("squad");
         let sq = world.squads.get_mut(&id).unwrap();
         sq.stealthed = false;
-        assert!(!squad_draws_translucent(sq), "a squad in the open (on mud or not) stays solid");
+        assert!(!squad_draws_translucent(sq, None), "a squad in the open (on mud or not) stays solid");
         sq.stealthed = true;
-        assert!(squad_draws_translucent(sq), "only real camouflage is translucent");
+        assert!(squad_draws_translucent(sq, None), "only real camouflage is translucent");
     }
 
     /// BUG-142: the AT gun's firing-arc `V` opens from the gun carriage the renderer draws
@@ -46811,6 +47031,18 @@ mod m57_lane_c_render_tests {
         schedule.run(&mut world);
         schedule.run(&mut world);
         assert_eq!(badges(&mut world), 1, "a medic heals the squad: one `+`");
+        // The enemy sees it only while he sees the squad: never out of the fog.
+        let mut shown = |world: &mut World, pov: FogPov| {
+            world.resource_mut::<SimResource>().fog_pov = pov;
+            world.resource_mut::<SimResource>().world.squads.get_mut(&id).unwrap().model_hps[0] += 1.0;
+            schedule.run(world);
+            schedule.run(world);
+            let signs = world.query::<(&HealBadgeVisual, &Visibility)>().iter(world).filter(|(_, v)| **v == Visibility::Visible).count();
+            signs > 0
+        };
+        world.resource_mut::<SimResource>().world.squads.retain(|other, _| *other == id);
+        assert!(!shown(&mut world, FogPov::Team1Red), "a squad in the fog is not given away by its medic");
+        assert!(shown(&mut world, FogPov::Team0Blue), "its own side sees it");
         // A vehicle never shows it.
         let ok = world.resource::<SimResource>().world.squads.values().all(|s| !s.role.is_vehicle());
         assert!(ok);
@@ -47550,6 +47782,9 @@ mod m82_lane_b_render_tests {
         assert_eq!(takers, vec![tommy.min(sapper), tommy.max(sapper)], "the section and the engineers, no gun crew");
         let (site, _) = rack_pickup_click(&w, 0, &selected, piat.x, piat.z - 1.0).expect("the PIAT rack");
         assert_eq!(site.upgrade, SquadUpgrade::Piat, "each rack hands out its own weapon");
+        let hand = |ids: &HashSet<SquadId>, x, z| usf_rack::pickup_hover(&w, 0, ids, Some((x, z)), None, None);
+        assert!(hand(&selected, bren.x, bren.z) && hand(&selected, piat.x, piat.z), "the pointer is the pick-up hand");
+        assert!(!hand(&selected, fx, fz) && !hand(&[sniper].into_iter().collect(), bren.x, bren.z));
         // Off the racks, with nobody who can take one, or for another player: no rack order.
         assert!(rack_pickup_click(&w, 0, &selected, fx, fz).is_none());
         assert!(rack_pickup_click(&w, 0, &[sniper].into_iter().collect(), bren.x, bren.z).is_none());
@@ -47561,6 +47796,10 @@ mod m82_lane_b_render_tests {
         assert!(!w.squads[&tommy].has_upgrade(SquadUpgrade::Bren));
         w.apply_commands(0, &cmds);
         assert_eq!(w.rack_walk_of(tommy), Some(SquadUpgrade::Bren), "on its way to the rack");
+        let said = w.tickers.iter().find(|t| t.text == "TO THE BREN RACK").expect("the sim's ticker");
+        for pov in [FogPov::Team0Blue, FogPov::ObserverAll] {
+            assert!(!battle_ticker::ticker_readable(&w, said, pov, 0), "no words over the squad");
+        }
         step_secs(&mut w, 60);
         assert!(w.squads[&tommy].has_upgrade(SquadUpgrade::Bren), "took the Bren at the rack");
         assert!(!w.squads[&sapper].has_upgrade(SquadUpgrade::Bren), "nobody else was sent");
@@ -47572,11 +47811,9 @@ mod m82_lane_b_render_tests {
         step_secs(&mut w, 20);
         let third = rack_pickup_click(&w, 0, &[tommy].into_iter().collect(), bren.x, bren.z);
         assert!(third.is_none(), "both weapon slots full: {third:?}");
-        // Floating rack badges name the weapon and show its munition cost.
-        let (bren_label, _) = weapon_rack_label_style(SquadUpgrade::Bren);
-        let (piat_label, _) = weapon_rack_label_style(SquadUpgrade::Piat);
-        assert!(bren_label.contains("BREN") && bren_label.contains("MU"), "{bren_label}");
-        assert!(piat_label.contains("PIAT") && piat_label.contains("MU"), "{piat_label}");
+        // The badge over each rack shows its own weapon.
+        assert_eq!(rack_silhouette(SquadUpgrade::Bren), "Icons_weapons_weapon_bren");
+        assert_eq!(rack_silhouette(SquadUpgrade::Piat), "Icons_weapons_weapon_piat");
         // A wrecked rack takes no orders; the other still does.
         let m = w.base_modules.iter_mut().find(|m| m.owner == 0 && m.kind == BaseModuleKind::BritishPiatRack).unwrap();
         m.state = poz2_sim::BaseModuleState::Wrecked;

@@ -344,14 +344,15 @@ impl RoundPlan {
         (!self.flight.offmap).then_some(self.flight.wait_secs)
     }
 
-    /// Drawn size of the body against its mesh (an 81 mm bomb, a 105 mm shell, a 28 cm
-    /// rocket and a 500 lb bomb are 1).
+    /// Drawn size of the body against its mesh (an 81 mm bomb, a 105 mm shell and a
+    /// 500 lb bomb are 1).
     pub(crate) fn body_scale(&self) -> f32 {
         match (self.body, self.munition) {
             (RoundBody::MortarBomb, Munition::MortarHeavy | Munition::HeavyHe) => 1.4,
             (RoundBody::SuperHeavyShell, Munition::Railway) => 1.9,
             (RoundBody::SuperHeavyShell, _) => 1.5,
-            (RoundBody::Rocket, Munition::Rocket380) => 1.35,
+            // Larger than life, to be followed all the way.
+            (RoundBody::Rocket, Munition::Rocket280 | Munition::Rocket380) => 1.35,
             (RoundBody::Bomb, Munition::Bomblet) => 0.35,
             (RoundBody::Bomb, Munition::Bomb) => 0.75,
             _ => 1.0,

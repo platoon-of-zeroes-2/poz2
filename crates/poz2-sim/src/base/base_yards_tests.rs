@@ -1,5 +1,6 @@
 //! Milestone 85 gates: the US Forces and British bases against the two retail base stamps
 //! (BUG-521 to BUG-524).
+use poz2_map::portable_math::PortableMath;
 use crate::movement::infantry_gait_tests::{gap, go, men, stand, steps, world};
 use crate::*;
 use crate::base::base_modules::BaseModuleKind as K;
@@ -33,7 +34,7 @@ fn stamp(lv: &combat::veterancy_and_ballistics_tests::Live, name: &str) -> Vec<S
         out.push(Stamped {
             ebp: ebp.rsplit('/').next().unwrap_or(&ebp).to_string(),
             at: (m(9), -m(11)),
-            yaw: m(6).atan2(-m(8)),
+            yaw: m(6).patan2(-m(8)),
         });
     }
     out
@@ -150,7 +151,7 @@ fn live_bug522_the_us_yard_follows_the_retail_stamp() {
             s.at
         );
         assert!(
-            turned(ours.0.atan2(ours.1), s.at.0.atan2(s.at.1), 25.0),
+            turned(ours.0.patan2(ours.1), s.at.0.patan2(s.at.1), 25.0),
             "{kind:?}"
         );
     }
@@ -345,8 +346,8 @@ fn bug523_the_british_posts_open_on_their_yard() {
         w.m85_come_out(id, bid);
         let sq = &w.squads[&id];
         let (dx, dz) = (sq.x - hx, sq.z - hz);
-        let side = dx * front.cos() - dz * front.sin();
-        let fwd = dx * front.sin() + dz * front.cos();
+        let side = dx * front.pcos() - dz * front.psin();
+        let fwd = dx * front.psin() + dz * front.pcos();
         assert!(
             side.abs() < 8.0 && (2.0..11.0).contains(&fwd),
             "{kind:?}: ({side:.1}, {fwd:.1})"
@@ -385,8 +386,8 @@ fn bug616_a_post_without_its_pad_leaves_the_other_one_alone() {
         let (x, z) = pad(&w, blocked);
         w.building_rubbles.push(BuildingRubble {
             id: 77,
-            x: x + at.0.sin() * at.1,
-            z: z + at.0.cos() * at.1,
+            x: x + at.0.psin() * at.1,
+            z: z + at.0.pcos() * at.1,
             yaw: 0.0,
             radius: 5.0,
             faction: None,
@@ -443,7 +444,7 @@ fn bug616_a_posts_own_wings_do_not_hide_its_yard() {
     for b in &posts {
         let (yaw, _) = w.m85_door(b);
         let out = building_obstacle_radius(b.kind) + 3.0;
-        let at = (b.x + yaw.sin() * out, b.z + yaw.cos() * out);
+        let at = (b.x + yaw.psin() * out, b.z + yaw.pcos() * out);
         let spot = w.m85_drive_out((b.x, b.z), at, crate::pathing::NavAgent::Wheeled);
         let room = w
             .vehicle_footprints()

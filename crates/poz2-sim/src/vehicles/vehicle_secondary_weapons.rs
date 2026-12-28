@@ -6,6 +6,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use poz2_rgd::{RgdTable, RgdValue};
 use poz2_vfs::Vfs;
 use serde::{Deserialize, Serialize};
@@ -562,6 +563,7 @@ impl SimWorld {
         }
         let tank = a.clone();
         let vet = tank.vet_mods();
+        let vehicles_only = tank.prioritize_vehicles && tank.supports_prioritize_vehicles();
         let mut fired_any = false;
         for i in 0..tank.secondary_weapons.len() {
             let sw = &tank.secondary_weapons[i];
@@ -594,11 +596,16 @@ impl SimWorld {
                 if small_arms && t.role.is_vehicle() && t.armor_front > sw.weapon.pen_near * 4.0 {
                     continue;
                 }
+                // The Crocodile's 75 mm sits beside its flamethrower: Prioritize Vehicles is
+                // about the cannon wherever it is mounted.
+                if vehicles_only && sw.weapon.is_cannon && !t.role.is_vehicle() {
+                    continue;
+                }
                 let d2 = dist_sq(tank.x, tank.z, t.x, t.z);
                 if d2 > range * range || best.is_some_and(|(_, bd)| d2 >= bd) {
                     continue;
                 }
-                let yaw = (t.x - tank.x).atan2(t.z - tank.z);
+                let yaw = (t.x - tank.x).patan2(t.z - tank.z);
                 if !sw.in_arc(tank.facing_yaw, tank.turret_yaw, yaw) {
                     continue;
                 }

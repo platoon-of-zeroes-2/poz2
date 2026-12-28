@@ -7,7 +7,7 @@ use poz2_sim::{CoverLevel, OrderKind, SquadId, SuppressionState, VAULT_COVER_SEC
 use poz2_vfs::Vfs;
 
 use crate::SimResource;
-use crate::units::{UnitArtKind, UnitRenderLibrary};
+use crate::units::{HeldJoint, UnitArtKind, UnitRenderLibrary};
 
 /// The clip ids by the name the M55 brief uses (`AnimClipId::Vault`).
 #[cfg(test)]
@@ -466,6 +466,20 @@ fn rgm_bone_rest_rotation(vfs: &Vfs, rgm: &str, bone: &str) -> Option<Quat> {
         .map(|b| Quat::from_array(b.local_rot).normalize())
 }
 
+/// A flamethrower clip moves the wand on a joint of its own that no soldier has: carry its path
+/// over to his `rifle_bone`, where [`attach_held_weapon`] hangs the wand.
+fn with_wand_in_hand(mut clip: RgaClip) -> RgaClip {
+    if !clip.channels.contains_key("rifle_bone")
+        && let Some(mut wand) = clip.channels.get("ax_acs_gun_bone").cloned()
+    {
+        for q in &mut wand.rotations {
+            *q = (Quat::from_array(*q).normalize() * crate::units::GRIP_ROLL.inverse()).to_array();
+        }
+        clip.channels.insert("rifle_bone".into(), wand);
+    }
+    clip
+}
+
 /// Load every [`RETAIL_ACTION_CLIPS`] entry the archives hold into `clips`, and [`CARRY_POSE`].
 fn load_action_clips(vfs: &Vfs, clips: &mut HashMap<SoldierClipId, RgaClip>) {
     let all = || RETAIL_ACTION_CLIPS.iter().chain([&CARRY_POSE]);
@@ -498,7 +512,7 @@ fn load_action_clips(vfs: &Vfs, clips: &mut HashMap<SoldierClipId, RgaClip>) {
                     });
                     remap_crew_clip(raw, prefix, parent)
                 }
-                None => raw.clone(),
+                None => with_wand_in_hand(raw.clone()),
             };
             if !clip.channels.is_empty() {
                 clips.insert(entry.id, clip);
@@ -1290,11 +1304,9 @@ pub fn spawn_skinned_soldier_parts(
     // directly to the soldier's animated `rifle_bone` joint! `sync_held_slot_weapons`
     // swaps it for the slot weapon the sim hands this soldier (Milestone 37).
     let held_kind = art_kind.rifle_for_infantry();
-    let rifle_bone = unit_lib.skeletons.get(&art_kind).and_then(|skel| skel.rifle_bone_index);
-    let held_meshes = match (rifle_bone.and_then(|i| joint_entities.get(i)), held_kind) {
-        (Some(&rb_ent), Some(kind)) => attach_held_weapon(commands, member_node, rb_ent, kind, unit_lib),
-        _ => Vec::new(),
-    };
+    let held_meshes = held_kind.map_or_else(Vec::new, |kind| {
+        attach_held_weapon(commands, member_node, (art_kind, &joint_entities), kind, unit_lib)
+    });
     commands.entity(member_node).insert(HeldWeapon {
         kind: held_kind,
         meshes: held_meshes,
@@ -3489,24 +3501,36 @@ pub struct HeldWeapon {
 #[derive(Component)]
 pub struct HeldWeaponMesh;
 
-/// Bind the retail handheld `kind` to the soldier's `rifle_bone` joint `rb_ent`.
-/// Returns the spawned mesh entities (children of `member_node`).
+/// Put the retail handheld `kind` in the hands of the soldier `member_node`, drawn as `body` on
+/// `joints`, and what belongs to it on his back. Returns the spawned mesh entities (children of
+/// `member_node`).
 pub fn attach_held_weapon(
     commands: &mut Commands,
     member_node: Entity,
-    rb_ent: Entity,
+    (body, joints): (UnitArtKind, &[Entity]),
     kind: UnitArtKind,
     unit_lib: &UnitRenderLibrary,
 ) -> Vec<Entity> {
+    let Some(skel) = unit_lib.skeletons.get(&body) else {
+        return Vec::new();
+    };
+    let Some(hands) = skel.rifle_bone_index.and_then(|i| joints.get(i)).copied() else {
+        return Vec::new();
+    };
+    let body_joint = |name: &str| skel.bone_keys.iter().position(|k| k == name).and_then(|i| joints.get(i)).copied();
     let Some(rifle_meshes) = unit_lib.rifle_parts.get(&kind) else {
         return Vec::new();
     };
     let mut out = Vec::with_capacity(rifle_meshes.len());
     for rp in rifle_meshes {
         let joints: Vec<Entity> = rp
-            .palette_uses_rifle_bone
+            .palette
             .iter()
-            .map(|&use_rb| if use_rb { rb_ent } else { member_node })
+            .map(|joint| match joint {
+                HeldJoint::Soldier => member_node,
+                HeldJoint::Hands => hands,
+                HeldJoint::Body(name) => body_joint(name).unwrap_or(hands),
+            })
             .collect();
         let r_sub = commands
             .spawn((
@@ -3564,20 +3588,16 @@ pub fn sync_held_slot_weapons(
         if want == held.kind {
             continue;
         }
-        let Some(rb_ent) = unit_lib
-            .skeletons
-            .get(&root.art_kind)
-            .and_then(|s| s.rifle_bone_index)
-            .and_then(|i| root.joint_entities.get(i))
-            .copied()
-        else {
+        if unit_lib.skeletons.get(&root.art_kind).is_none_or(|s| s.rifle_bone_index.is_none()) {
             continue;
-        };
+        }
         for e in held.meshes.drain(..) {
             commands.entity(e).despawn_recursive();
         }
         held.meshes = match want {
-            Some(kind) => attach_held_weapon(&mut commands, member, rb_ent, kind, &unit_lib),
+            Some(kind) => {
+                attach_held_weapon(&mut commands, member, (root.art_kind, &root.joint_entities), kind, &unit_lib)
+            }
             None => Vec::new(),
         };
         held.kind = want;

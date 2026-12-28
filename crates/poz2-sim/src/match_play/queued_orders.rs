@@ -7,6 +7,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -78,7 +79,7 @@ impl SimWorld {
                     .map(|s| {
                         let (dx, dz) = (x - s.x, z - s.z);
                         if dx * dx + dz * dz > 0.01 {
-                            dx.atan2(dz)
+                            dx.patan2(dz)
                         } else {
                             s.facing_yaw
                         }
@@ -141,10 +142,8 @@ impl SimWorld {
                 .find(|b| b.id == *building_id)
                 .map(|b| (b.x, b.z)),
             SimCommand::SalvageWreck { wreck_id, .. } => self
-                .wrecks
-                .iter()
-                .find(|w| w.id == *wreck_id)
-                .map(|w| (w.x, w.z)),
+                .salvage_site(*wreck_id, 0.0, 0.0)
+                .map(|w| (w.0, w.1)),
             SimCommand::RepairBridge {
                 squad_id,
                 bridge_id,

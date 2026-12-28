@@ -8,6 +8,9 @@
 //! ([`fielded_dps_against`], the sim's own firing cycle), against infantry and against a
 //! typical medium tank, and the chance to penetrate each class of armor. "Typical" is the
 //! median of the vehicles in the same data.
+//!
+//! Opened from the Automatch War Room or during a search it is a smaller window that leaves the
+//! screen behind it lit and in use ([`Encyclopedia::floats`]).
 
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::input::mouse::MouseWheel;
@@ -22,12 +25,12 @@ use poz2_sim::{Faction, RetailCommander, SquadRole, UnitVariant, retail_roster};
 use crate::SimResource;
 use crate::accessibility::Health;
 use crate::gui::UiIconBank;
+use crate::lobby::online::OnlineState;
 use crate::lobby::widgets::{button, row, text};
 use crate::lobby::{
     BRASS, BRASS_DIM, FIELD_BG, GO_EDGE, GUNMETAL_PANEL, LobbyState, MILITARY_BRASS, MUTED, PANEL_BG, PAPER, ROW_BG,
     STEEL_EDGE, button_hover_style, set_display,
 };
-use crate::main_menu::MainMenu;
 use crate::postgame::clip_chars;
 
 pub(crate) const ARMIES: [(Faction, &str); 5] = [
@@ -38,8 +41,14 @@ pub(crate) const ARMIES: [(Faction, &str); 5] = [
     (Faction::British, "BRITISH"),
 ];
 const BANDS: [&str; 3] = ["Near", "Mid", "Far"];
-/// Rows of the list on screen at once.
+/// Rows of the list on screen at once: in the whole window, and in the floating one.
 const LIST_ROWS: usize = 15;
+const FLOATING_ROWS: usize = 10;
+/// Width and height of the window, whole and floating, px.
+const BOOK_SIZE: (f32, f32) = (1264.0, 816.0);
+const FLOATING_SIZE: (f32, f32) = (1060.0, 650.0);
+/// How far a notch of the wheel moves a card that is longer than its window, px.
+const CARD_NOTCH: f32 = 60.0;
 const SEARCH_CHARS: usize = 24;
 
 // ---------------------------------------------------------------------------------------
@@ -420,6 +429,8 @@ pub(crate) struct Encyclopedia {
     selected: usize,
     /// The first row of the list on screen.
     scroll: usize,
+    /// The small window over a War Room or a search that goes on.
+    floats: bool,
 }
 
 impl Default for Encyclopedia {
@@ -432,11 +443,34 @@ impl Default for Encyclopedia {
             search: String::new(),
             selected: 0,
             scroll: 0,
+            floats: false,
         }
     }
 }
 
 impl Encyclopedia {
+    pub(crate) fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub(crate) fn set_open(&mut self, open: bool) {
+        self.open = open;
+    }
+
+    /// Open it, `floating` over what the player is doing.
+    pub(crate) fn open(&mut self, floating: bool) {
+        (self.open, self.floats) = (true, floating);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn floats(&self) -> bool {
+        self.open && self.floats
+    }
+
+    fn rows(&self) -> usize {
+        if self.floats { FLOATING_ROWS } else { LIST_ROWS }
+    }
+
     /// Back to the top of a list that is no longer the same.
     fn relist(&mut self) {
         (self.selected, self.scroll) = (0, 0);
@@ -462,7 +496,7 @@ impl Encyclopedia {
     }
 
     fn scroll_by(&mut self, rows: i32, count: usize) {
-        self.scroll = self.scroll.saturating_add_signed(rows as isize).min(count.saturating_sub(LIST_ROWS));
+        self.scroll = self.scroll.saturating_add_signed(rows as isize).min(count.saturating_sub(self.rows()));
     }
 
     fn press(&mut self, button: BookButton, count: usize) {
@@ -487,8 +521,8 @@ impl Encyclopedia {
                 self.search.clear();
                 self.relist();
             }
-            BookButton::Up => self.scroll_by(-(LIST_ROWS as i32), count),
-            BookButton::Down => self.scroll_by(LIST_ROWS as i32, count),
+            BookButton::Up => self.scroll_by(-(self.rows() as i32), count),
+            BookButton::Down => self.scroll_by(self.rows() as i32, count),
         }
     }
 
@@ -553,6 +587,9 @@ struct BookSlate;
 #[derive(Component)]
 struct DetailCard;
 
+/// Over the screen behind the whole window.
+const SHADE: Color = Color::srgba(0.02, 0.02, 0.025, 0.90);
+
 /// Width of the steel frame that shows round [`BookSlate`], px.
 const BOOK_FRAME_PX: f32 = 12.0;
 
@@ -566,7 +603,12 @@ impl Plugin for EncyclopediaPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Encyclopedia>()
             .add_systems(Startup, spawn_book)
-            .add_systems(Update, (press_book_buttons, type_search, show_book).chain());
+            .add_systems(
+                Update,
+                (close_book_on_escape, press_book_buttons, type_search, show_book)
+                    .chain()
+                    .before(crate::lobby::online::poll_online),
+            );
     }
 }
 
@@ -587,7 +629,7 @@ fn spawn_book(mut commands: Commands) {
                 align_items: AlignItems::Center,
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.02, 0.02, 0.025, 0.90)),
+            BackgroundColor(SHADE),
             FocusPolicy::Block,
             GlobalZIndex(210),
         ))
@@ -595,10 +637,11 @@ fn spawn_book(mut commands: Commands) {
             screen
                 .spawn((
                     BookBody,
+                    FocusPolicy::Block,
                     Node {
-                        width: Val::Px(1264.0),
+                        width: Val::Px(BOOK_SIZE.0),
                         max_width: Val::Percent(98.5),
-                        height: Val::Px(816.0),
+                        height: Val::Px(BOOK_SIZE.1),
                         max_height: Val::Percent(98.5),
                         padding: UiRect::all(Val::Px(BOOK_FRAME_PX)),
                         border: UiRect::all(Val::Px(2.0)),
@@ -637,27 +680,41 @@ fn spawn_book(mut commands: Commands) {
         });
 }
 
+/// Escape closes the book and not the War Room under it. A player's card over both goes first.
+fn close_book_on_escape(
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    cards: Option<Res<crate::player_cards::PlayerCardRegistry>>,
+    mut book: ResMut<Encyclopedia>,
+) {
+    let covered = cards.is_some_and(|cards| cards.inspected_player.is_some());
+    if book.open && !covered && keys.just_pressed(KeyCode::Escape) {
+        book.open = false;
+        keys.clear_just_pressed(KeyCode::Escape);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn press_book_buttons(
     pressed: Query<(&Interaction, &BookButton), Changed<Interaction>>,
-    keys: Res<ButtonInput<KeyCode>>,
     mut wheel: EventReader<MouseWheel>,
-    menu: Option<Res<MainMenu>>,
     lobby: Option<Res<LobbyState>>,
+    online: Option<Res<OnlineState>>,
     sim: Option<Res<SimResource>>,
+    mut cards: Query<(&Interaction, &mut ScrollPosition), With<DetailCard>>,
     mut book: ResMut<Encyclopedia>,
 ) {
     let turned: f32 = wheel.read().map(|e| e.y).sum();
-    let on_menu = menu.is_none_or(|m| m.shown) && lobby.is_none_or(|l| l.open && !l.loading_visible);
+    let on_menu = lobby.is_none_or(|l| l.open && !l.loading_visible);
     let Some(sim) = sim else { return };
     let clicked = pressed.iter().find(|(i, _)| **i == Interaction::Pressed).map(|(_, b)| *b);
     if !book.open {
         if on_menu && clicked == Some(BookButton::Open) {
-            book.open = true;
+            book.open(online.is_some_and(|online| online.automatch_open || online.searching()));
         }
         return;
     }
     // A match that starts by itself (an invitation, the queue) is not kept waiting behind it.
-    if !on_menu || keys.just_pressed(KeyCode::Escape) {
+    if !on_menu {
         book.open = false;
         return;
     }
@@ -668,15 +725,25 @@ fn press_book_buttons(
     if let Some(button) = clicked {
         book.press(button, count);
     }
-    if turned != 0.0 {
+    if let Some((_, mut card)) = cards.iter_mut().find(|(over, _)| turned != 0.0 && **over != Interaction::None) {
+        // The layout stops it at the last line.
+        card.offset_y = (card.offset_y - turned.signum() * CARD_NOTCH).max(0.0);
+    } else if turned != 0.0 {
         book.scroll_by(-(turned.signum() as i32) * 3, count);
     }
 }
 
-fn type_search(mut typed: EventReader<KeyboardInput>, keys: Res<ButtonInput<KeyCode>>, mut book: ResMut<Encyclopedia>) {
+fn type_search(
+    mut typed: EventReader<KeyboardInput>,
+    keys: Res<ButtonInput<KeyCode>>,
+    online: Option<Res<OnlineState>>,
+    mut book: ResMut<Encyclopedia>,
+) {
     let shortcut = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::AltLeft]);
+    // A field of the War Room under the floating window has the keys.
+    let taken = online.is_some_and(|online| online.social.typing.is_some());
     for event in typed.read() {
-        if book.open && event.state.is_pressed() && !shortcut {
+        if book.open && !taken && event.state.is_pressed() && !shortcut {
             book.type_key(&event.logical_key);
         }
     }
@@ -686,19 +753,30 @@ fn button_colors(book: &Encyclopedia, button: BookButton) -> (Color, Color) {
     if book.is_on(button) { (BRASS_DIM, GO_EDGE) } else { (ROW_BG, BRASS) }
 }
 
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn show_book(
     mut commands: Commands,
     book: Res<Encyclopedia>,
     sim: Option<Res<SimResource>>,
     icons: Option<Res<UiIconBank>>,
-    mut screens: Query<&mut Node, With<BookScreen>>,
+    mut screens: Query<(&mut Node, &mut BackgroundColor, &mut FocusPolicy), (With<BookScreen>, Without<BookButton>)>,
+    mut bodies: Query<&mut Node, (With<BookBody>, Without<BookScreen>)>,
     slates: Query<Entity, With<BookSlate>>,
     mut buttons: Query<(&BookButton, &Interaction, &mut BackgroundColor, &mut BorderColor)>,
     mut shown: Local<Option<Encyclopedia>>,
     mut targets: Local<Option<Targets>>,
 ) {
-    for mut node in &mut screens {
+    for (mut node, mut shade, mut focus) in &mut screens {
         set_display(&mut node, book.open);
+        // What lies behind the floating window stays lit and can be clicked.
+        shade.set_if_neq(BackgroundColor(if book.floats { Color::NONE } else { SHADE }));
+        focus.set_if_neq(if book.floats { FocusPolicy::Pass } else { FocusPolicy::Block });
+    }
+    let (width, height) = if book.floats { FLOATING_SIZE } else { BOOK_SIZE };
+    for mut node in &mut bodies {
+        if (node.width, node.height) != (Val::Px(width), Val::Px(height)) {
+            (node.width, node.height) = (Val::Px(width), Val::Px(height));
+        }
     }
     for (kind, interaction, mut bg, mut edge) in &mut buttons {
         let (fill, border) = button_colors(&book, *kind);
@@ -778,12 +856,14 @@ fn spawn_page(p: &mut ChildBuilder, book: &Encyclopedia, stats: &ArmyStatsDb, ta
         });
         r.spawn((
             DetailCard,
+            Interaction::default(),
+            ScrollPosition::default(),
             Node {
                 flex_grow: 1.0,
                 flex_basis: Val::Px(0.0),
                 padding: UiRect::all(Val::Px(14.0)),
                 border: UiRect::all(Val::Px(1.5)),
-                overflow: Overflow::clip(),
+                overflow: Overflow::scroll_y(),
                 ..column(10.0)
             },
             crate::ui_chrome::NoChrome,
@@ -826,14 +906,14 @@ fn spawn_search(list: &mut ChildBuilder, book: &Encyclopedia) {
 
 fn spawn_list(list: &mut ChildBuilder, book: &Encyclopedia, names: &[&str]) {
     list.spawn(Node { flex_grow: 1.0, ..column(3.0) }).with_children(|rows| {
-        for (at, name) in names.iter().enumerate().skip(book.scroll).take(LIST_ROWS) {
+        for (at, name) in names.iter().enumerate().skip(book.scroll).take(book.rows()) {
             let kind = BookButton::Entry(at);
             let (fill, edge) = button_colors(book, kind);
             button(rows, kind, &clip_chars(name, 40), (), Val::Px(320.0), 26.0, 13.0, fill, edge);
         }
     });
     list.spawn(Node { align_items: AlignItems::Center, flex_shrink: 0.0, ..row(8.0) }).with_children(|r| {
-        let last = (book.scroll + LIST_ROWS).min(names.len());
+        let last = (book.scroll + book.rows()).min(names.len());
         let first = if names.is_empty() { 0 } else { book.scroll + 1 };
         for (kind, label) in [(BookButton::Up, "UP"), (BookButton::Down, "DOWN")] {
             let (fill, edge) = button_colors(book, kind);
@@ -1222,7 +1302,6 @@ mod tests {
         world.squads.clear();
         app.insert_resource(crate::gui::m31_lane_c_hud_tests::sim_resource(world))
             .insert_resource(LobbyState::new(Vec::new(), "maps/test.sgb", true))
-            .insert_resource(MainMenu { shown: true })
             .add_plugins(EncyclopediaPlugin);
         settle(&mut app);
         app
@@ -1314,6 +1393,58 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// Over a War Room or a search it is a smaller window, everything in it in its place, and a
+    /// card too long for it can be read by turning the wheel over it. The screen behind stays
+    /// lit, and Escape closes the book alone.
+    #[test]
+    fn it_floats_over_a_search() {
+        let stats = ArmyStatsDb::defaults();
+        for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0), (3840.0, 2160.0)] {
+            let mut app = book_app(w, h, stats.clone());
+            let mut online = OnlineState::default();
+            online.automatch_open = true;
+            app.insert_resource(online);
+            app.world_mut().spawn((Button, BookButton::Open, Node { width: Val::Px(9.0), height: Val::Px(9.0), ..default() }));
+            settle(&mut app);
+            click(&mut app, BookButton::Open);
+            assert!(app.world().resource::<Encyclopedia>().floats());
+            let body = with::<BookBody>(&mut app)[0];
+            let body = rect_of(app.world(), body).unwrap();
+            let k = app.world().resource::<UiScale>().0;
+            assert!(body.width() * body.height() < 0.62 * (w / k) * (h / k), "{w}x{h}: {body:?} leaves the War Room in view");
+            let screen = with::<BookScreen>(&mut app)[0];
+            assert_eq!(app.world().get::<BackgroundColor>(screen).unwrap().0, Color::NONE);
+            assert_eq!(app.world().get::<FocusPolicy>(screen), Some(&FocusPolicy::Pass));
+            for tab in [Tab::Units, Tab::Commanders] {
+                turn_to(&mut app, |b| (b.tab, b.selected) = (tab, 0));
+                let (page, card) = (with::<BookSlate>(&mut app)[0], with::<DetailCard>(&mut app)[0]);
+                let (page, card) = (rect_of(app.world(), page).unwrap(), rect_of(app.world(), card).unwrap());
+                assert!(page.contains(card.min) && page.contains(card.max), "{w}x{h}: {card:?}");
+                for e in with::<Button>(&mut app) {
+                    let Some(rect) = rect_of(app.world(), e).filter(|r| r.width() > 10.0) else { continue };
+                    assert!(page.contains(rect.min) && page.contains(rect.max), "{w}x{h} {tab:?}: {rect:?} in {page:?}");
+                }
+            }
+            let card = with::<DetailCard>(&mut app)[0];
+            app.world_mut().entity_mut(card).insert(Interaction::Hovered);
+            app.world_mut().send_event(MouseWheel {
+                unit: bevy::input::mouse::MouseScrollUnit::Line,
+                x: 0.0,
+                y: -1.0,
+                window: Entity::PLACEHOLDER,
+            });
+            app.world_mut().run_schedule(Update);
+            assert_eq!(app.world().resource::<Encyclopedia>().scroll, 0, "the list stays");
+            assert_eq!(app.world().get::<ScrollPosition>(card).unwrap().offset_y, CARD_NOTCH);
+            crate::observer_hud::tests::press(&mut app, &[KeyCode::Escape]);
+            assert!(!on_screen(&mut app) && app.world().resource::<OnlineState>().automatch_open);
+            // From the bare menu it is the whole window.
+            app.insert_resource(OnlineState::default());
+            click(&mut app, BookButton::Open);
+            assert!(on_screen(&mut app) && !app.world().resource::<Encyclopedia>().floats());
         }
     }
 

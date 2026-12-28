@@ -2,6 +2,7 @@
 //! camouflage, the Jaeger Command Squad, the grenade audit, retail upgrade times, the
 //! directional smoke run, US Forces and British base modules, infantry pass-through and
 //! capture fan-out, the shared line-defense axis and the retail command-point curve.
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 
 fn duel(f0: Faction, f1: Faction) -> SimWorld {
@@ -361,13 +362,13 @@ fn mines_carry_the_retail_numbers_and_builders() {
     assert_eq!(TELLER_MINE_DAMAGE, 400.0);
     assert_eq!(
         FieldDefenseKind::SMineField.cost(),
-        (0.0, 60.0, 0.0),
-        "15 MU x 4 segments"
+        (0.0, 15.0, 0.0),
+        "15 MU for the patch"
     );
     assert_eq!(
         FieldDefenseKind::SMineField.build_secs(),
-        40.0,
-        "10 s per segment"
+        10.0,
+        "10 s for the patch"
     );
     assert_eq!(
         (SMINE_MINES_PER_SQUARE, SMINE_DAMAGE, SMINE_SQUARE_SPACING_M),
@@ -467,7 +468,7 @@ fn s_mine_squares_are_laid_one_after_another() {
         }],
     );
     let id = w.field_defenses.last().unwrap().id;
-    assert_eq!(mun0 - w.players[0].resources.munitions, 60.0);
+    assert_eq!(mun0 - w.players[0].resources.munitions, SMINE_FIELD_COST_MUN);
     assert_eq!(defense(&w, id).squares_target, 4);
     let mut seen = Vec::new();
     for _ in 0..(60 * SIM_TICK_HZ) {
@@ -487,79 +488,56 @@ fn s_mine_squares_are_laid_one_after_another() {
     );
 }
 
+/// Cancelled or left half laid, an S-mine field is gone at once with its squares and markers,
+/// and the whole price comes back, for the Pioneers and for the Sturmpioneers.
 #[test]
-fn cancelling_an_s_mine_field_refunds_only_the_unlaid_squares() {
-    let mut w = duel(Faction::Wehrmacht, Faction::Soviet);
-    let pioneer = w.spawn_squad(0, SquadRole::Pioneer).unwrap();
-    put(&mut w, pioneer, -40.0, 0.0);
-    w.apply_commands(
-        0,
-        &[SimCommand::BuildFieldDefense {
-            squad_id: pioneer,
-            kind: FieldDefenseKind::SMineField,
-            x: -40.0,
-            z: 2.0,
-            yaw: 0.0,
-        }],
-    );
-    let id = w.field_defenses.last().unwrap().id;
-    while defense(&w, id).squares_built < 2 {
-        w.step();
+fn an_s_mine_field_called_off_leaves_nothing_behind() {
+    for (army, by_row) in [(Faction::Wehrmacht, false), (Faction::Okw, true)] {
+        for cancel in [true, false] {
+            let mut w = duel(army, Faction::Soviet);
+            let pioneer = w.spawn_squad(0, SquadRole::Pioneer).unwrap();
+            put(&mut w, pioneer, -40.0, 0.0);
+            let (x, z, yaw) = (-40.0, 2.0, 0.0);
+            if by_row {
+                w.players[0].doctrine_unlocks.insert("attrib/commander_ability/west_german/commander/passive/heavy_fortifications.rgd".into());
+            }
+            let mun0 = w.players[0].resources.munitions;
+            let order = if by_row {
+                let ebp = "mine_field_westgerman_mp".to_string();
+                SimCommand::BuildRetailConstruction { squad_id: pioneer, ebp, x, z, yaw }
+            } else {
+                SimCommand::BuildFieldDefense {
+                    squad_id: pioneer,
+                    kind: FieldDefenseKind::SMineField,
+                    x,
+                    z,
+                    yaw,
+                }
+            };
+            w.apply_commands(0, &[order]);
+            let id = w.field_defenses.last().expect("a site").id;
+            assert_eq!(mun0 - w.players[0].resources.munitions, SMINE_FIELD_COST_MUN, "{army:?}");
+            while defense(&w, id).squares_built < 2 {
+                w.step();
+            }
+            let layout = w.minefield_layout(id).unwrap();
+            assert!(!layout.complete && layout.signs.is_empty(), "no signs yet");
+            assert!(layout.squares.iter().all(|s| !s.armed), "no live mines yet");
+            let mun = w.players[0].resources.munitions;
+            if cancel {
+                w.apply_commands(0, &[SimCommand::CancelFieldDefense { defense_id: id }]);
+            } else {
+                let away = SimCommand::Move { squad_id: pioneer, x: -60.0, z: 0.0, facing: None };
+                w.apply_commands(0, &[away]);
+                w.step();
+            }
+            let back = w.players[0].resources.munitions - mun;
+            assert!((back - SMINE_FIELD_COST_MUN).abs() < 0.1, "{army:?} {cancel}: {back}");
+            assert!(w.field_defenses.iter().all(|d| d.id != id));
+            assert!(w.minefield_layout(id).is_none() && w.minefields_known_to(0).is_empty());
+            assert_ne!(w.squads[&pioneer].order, OrderKind::ConstructDefense(id), "{army:?} {cancel}");
+        }
     }
-    let mun = w.players[0].resources.munitions;
-    w.apply_commands(0, &[SimCommand::CancelFieldDefense { defense_id: id }]);
-    assert_eq!(
-        w.players[0].resources.munitions - mun,
-        2.0 * SMINE_SQUARE_COST_MUN
-    );
-    let d = defense(&w, id);
-    assert!(!d.destroyed, "the two laid squares stay");
-    assert_eq!(
-        (d.squares_built, d.squares_target, d.square_mines.len()),
-        (2, 2, 2)
-    );
-    assert_eq!(d.build_progress, 1.0);
-}
-
-#[test]
-fn an_interrupted_s_mine_field_keeps_its_squares_and_refunds_the_rest() {
-    let mut w = duel(Faction::Wehrmacht, Faction::Soviet);
-    let pioneer = w.spawn_squad(0, SquadRole::Pioneer).unwrap();
-    put(&mut w, pioneer, -40.0, 0.0);
-    w.apply_commands(
-        0,
-        &[SimCommand::BuildFieldDefense {
-            squad_id: pioneer,
-            kind: FieldDefenseKind::SMineField,
-            x: -40.0,
-            z: 2.0,
-            yaw: 0.0,
-        }],
-    );
-    let id = w.field_defenses.last().unwrap().id;
-    while defense(&w, id).squares_built < 1 {
-        w.step();
-    }
-    let mun = w.players[0].resources.munitions;
-    // The engineers walk away mid-field.
-    w.apply_commands(
-        0,
-        &[SimCommand::Move {
-            squad_id: pioneer,
-            x: -60.0,
-            z: 0.0,
-            facing: None,
-        }],
-    );
-    w.step();
-    let refund = w.players[0].resources.munitions - mun;
-    assert!(
-        (refund - 3.0 * SMINE_SQUARE_COST_MUN).abs() < 0.1,
-        "{refund}"
-    );
-    let d = defense(&w, id);
-    assert_eq!((d.squares_built, d.squares_target), (1, 1));
-    assert!(!d.destroyed);
 }
 
 #[test]
@@ -1315,7 +1293,7 @@ fn defense_axis_follows_the_render_yaw_convention() {
         (-2.0, 1.0),
         (1.0, -3.0),
     ] {
-        let yaw = dz.atan2(dx);
+        let yaw = dz.patan2(dx);
         let (ax, az) = defense_axis(yaw);
         let len = (dx * dx + dz * dz).sqrt();
         assert!(

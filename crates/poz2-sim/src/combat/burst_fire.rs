@@ -281,6 +281,18 @@ impl SimWorld {
             });
             false
         });
+        // A round that flies at a target gone behind a house bursts on the house.
+        for b in &mut due {
+            let at = crate::behavioral_parity::AimedAt::Open;
+            let wall = b
+                .source
+                .squad_id
+                .and_then(|id| self.squads.get(&id))
+                .and_then(|gun| self.house_wall_on_line(gun, (b.x, b.z), at));
+            if let Some((x, z)) = wall {
+                (b.x, b.z, b.direct) = (x, z, None);
+            }
+        }
         due
     }
 
@@ -328,10 +340,12 @@ impl SimWorld {
 
 /// BUG-412: rounds a vehicle cannon's burst streams over its retail burst duration, or
 /// `None` for a single-shot gun (or an MG, whose shot event already stands for a burst). The
-/// M5's Quad .50 streams its 35 rounds too: four barrels firing for two seconds.
+/// M5's Quad .50 streams its 35 rounds too: four barrels firing for two seconds. So does the
+/// KV-8's jet, a round a second for as long as it plays.
 pub fn vehicle_burst(attacker: &Squad, rounds: u32) -> Option<u32> {
     (attacker.role.is_vehicle()
         && (attacker.weapon.is_cannon
+            || crate::combat::flamethrowers::fires_tank_flame(attacker)
             || attacker.weapon.weapon_stem == crate::combat::situational_modifiers::QUAD_FIFTY)
         && !attacker.weapon.is_mortar
         && attacker.weapon.rounds_per_burst > 1

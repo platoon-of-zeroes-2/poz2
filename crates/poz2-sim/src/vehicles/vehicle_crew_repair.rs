@@ -9,6 +9,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 
 /// `vehicle_crew_auto_repair` `area_info/radius`.
@@ -118,7 +119,7 @@ impl SimWorld {
                 .map(|t| (t.x, t.z))
                 .unwrap_or((cx, cz));
             if let Some(c) = self.squads.get_mut(&cid) {
-                c.facing_yaw = (tx - cx).atan2(tz - cz);
+                c.facing_yaw = (tx - cx).patan2(tz - cz);
             }
             if let Some((x, z)) = done {
                 self.push_ticker(x, z, "VEHICLE REPAIRED!", TickerKind::Xp);

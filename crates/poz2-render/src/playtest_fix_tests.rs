@@ -64,10 +64,13 @@ fn a_spotted_machine_gun_shows_its_arc_once_it_is_set_up() {
         let sq = w.squads.get_mut(&id).unwrap();
         (sq.setup_progress, sq.packup_timer_secs) = (1.0, 0.0);
     }
-    let arc = |w: &SimWorld, id: SquadId, clicked| enemy_arc_shown(&w.squads[&id], 0, clicked);
+    let arc = |w: &SimWorld, id: SquadId, clicked| enemy_arc_shown(&w.squads[&id], 0, clicked, true);
+    let quiet = |w: &SimWorld, id: SquadId, clicked| enemy_arc_shown(&w.squads[&id], 0, clicked, false);
+    assert_eq!(quiet(&w, mg, None), None, "\"Selected Only\": nothing until it is clicked");
+    assert_eq!(quiet(&w, mg, Some(mg)), Some(EnemyArc::Inspected));
     assert_eq!(arc(&w, mg, None), Some(EnemyArc::Spotted));
     assert_eq!(arc(&w, mg, Some(mg)), Some(EnemyArc::Inspected));
-    assert_eq!(enemy_arc_shown(&w.squads[&mg], 1, None), None, "an own gun has its own cone");
+    assert_eq!(enemy_arc_shown(&w.squads[&mg], 1, None, true), None, "an own gun has its own cone");
     assert_eq!((arc(&w, at, None), arc(&w, at, Some(at))), (None, Some(EnemyArc::Inspected)));
     assert_eq!(arc(&w, men, Some(men)), None);
     w.squads.get_mut(&mg).unwrap().packup_timer_secs = 1.0;

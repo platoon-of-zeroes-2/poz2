@@ -1,4 +1,5 @@
 //! Milestone 79 lane A (BUG-444 to BUG-455): one or more tests per playtest fix.
+use poz2_map::portable_math::PortableMath;
 use crate::gameplay_tests::{place, test_map, test_world};
 use crate::*;
 use crate::abilities::at_snares::{snare_deflection_damage_mult, SNARE_DEFLECTION_DAMAGE};
@@ -482,7 +483,7 @@ fn m79_optics_damage_is_temporary_and_only_from_special_hits() {
     let tank = w.spawn_squad(1, SquadRole::LightTank).unwrap();
     place(&mut w, tank, 60.0, 40.0);
     for roll in [0.0, 0.16, 0.18, 0.5] {
-        w.roll_vehicle_criticals(tank, 0.1, false, [0.9, roll]);
+        w.roll_vehicle_criticals(tank, 0.1, roll);
         assert!(!w.squads[&tank].optics_damaged, "a routine penetration roll {roll}");
         assert_eq!(w.squads[&tank].crew_shocked_ticks, 0, "nor shocks the crew");
     }
@@ -822,7 +823,7 @@ fn m79_ai_at_gun_stays_behind_the_front_facing_the_threat() {
         "the gun stays behind the grenadiers: ({x:.1}, {z:.1})"
     );
     let face = facing.expect("faces the threat");
-    let want = (40.0 - x).atan2(0.0 - z);
+    let want = (40.0 - x).patan2(0.0 - z);
     assert!(wrap_angle(face - want).abs() < 0.2);
 }
 
@@ -851,7 +852,7 @@ fn m79_usf_base_ring_is_green_cover_with_three_inner_pillboxes() {
         .iter()
         .find(|b| b.owner == 0 && b.kind == BuildingKind::Hq)
         .unwrap();
-    let (fx, fz) = (hq.yaw.sin(), hq.yaw.cos());
+    let (fx, fz) = (hq.yaw.psin(), hq.yaw.pcos());
     let (rx, rz) = (fz, -fx);
     let at = |side: f32, fwd: f32| (hx + rx * side + fx * fwd, hz + rz * side + fz * fwd);
     let r = crate::base::usf_base::USF_BASE_RING_RADIUS_M;

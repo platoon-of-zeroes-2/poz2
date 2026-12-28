@@ -4,6 +4,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use serde::{Deserialize, Serialize};
 use crate::*;
 
@@ -124,7 +125,7 @@ impl SimWorld {
         if !row.is_smoke_plane_run() && crate::commanders::directional_air_strikes::doctrine_directional_air_strike(row).is_some() {
             let (dx, dz) = (end.0 - start.0, end.1 - start.1);
             if dx * dx + dz * dz >= 1.0 {
-                self.m55_call_directional(player_id, slot, start, dx.atan2(dz));
+                self.m55_call_directional(player_id, slot, start, dx.patan2(dz));
             } else {
                 self.use_retail_commander_ability(player_id, slot, start.0, start.1);
             }
@@ -205,7 +206,7 @@ impl SimWorld {
             end_z: end.1,
             x: 0.0,
             z: 0.0,
-            yaw: dx.atan2(dz),
+            yaw: dx.patan2(dz),
             flown_m: -SMOKE_PLANE_APPROACH_M,
             speed_mps: SMOKE_PLANE_SPEED_MPS,
             sight_radius_m: SMOKE_PLANE_SIGHT_M,
@@ -247,7 +248,7 @@ impl SimWorld {
                 a.drops_done += 1;
             }
             // The forward sight cone, as its inscribed circle ahead of the plane.
-            let (fx, fz) = (a.yaw.sin(), a.yaw.cos());
+            let (fx, fz) = (a.yaw.psin(), a.yaw.pcos());
             sight.push((
                 a.team,
                 x + fx * SMOKE_PLANE_SIGHT_AHEAD_M,

@@ -25,7 +25,7 @@ use serde::Serialize;
 pub const DEFAULT_REPLAY_DIR: &str = "~/data-home/ai-data/opencoh2-replays/playback";
 pub const DEFAULT_OUT_DIR: &str = "~/data-home/ai-data/opencoh2-replays";
 const TRUTH_JSON: &str =
-    "~/data-home/ai-data/opencoh2-decompile/retail-truth-all-factions.json";
+    "~/data-home/ai-data/poz2-audit-cache/retail-truth-all-factions.json";
 const TICK_HZ: f64 = 8.0;
 const STEAM64_BASE: u64 = 76561197960265728;
 const OPENING_STEPS: usize = 10;

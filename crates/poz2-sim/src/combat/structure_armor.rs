@@ -513,7 +513,7 @@ impl SimWorld {
     }
 
     /// An explosion hurts the base buildings and field defenses it reaches. Mines have
-    /// their own rule (`m60_blast_on_mines`).
+    /// their own rule (`m60_blast_on_mines`). Returns the teams that lost something.
     #[allow(clippy::too_many_arguments, reason = "one blast, flat")]
     pub(crate) fn blast_structures(
         &mut self,
@@ -523,7 +523,8 @@ impl SimWorld {
         max_dmg: f32,
         aoe: &AoeProfile,
         source: Option<&DamageSource>,
-    ) {
+    ) -> std::collections::BTreeSet<crate::TeamId> {
+        let mut hurt = std::collections::BTreeSet::new();
         let (damage, shell) = match self.m70.blast_shell.take() {
             Some(s) => (s.damage, s.profile),
             None => (
@@ -535,7 +536,7 @@ impl SimWorld {
             ),
         };
         if damage <= 0.0 {
-            return;
+            return hurt;
         }
         let heavy = source.is_some_and(|s| heavy_artillery(&s.name));
         let team = source.and_then(|s| self.players.get(s.player as usize).map(|p| p.team));
@@ -551,31 +552,41 @@ impl SimWorld {
             .buildings
             .iter()
             .filter(|b| b.hp > 0.0)
-            .map(|b| (b.id, share(b.team), self.target_of_building(b)))
+            .map(|b| (b.id, b.team, self.target_of_building(b)))
             .filter(|(_, _, t)| near(t))
             .collect();
         let hits: Vec<(BuildingId, f32)> = buildings
             .iter()
-            .map(|(id, ff, t)| {
+            .map(|(id, owner, t)| {
                 (
                     *id,
-                    ff * self.blast_on_structure(*id, t, x, z, radius, damage, aoe, &shell, heavy),
+                    share(*owner) * self.blast_on_structure(*id, t, x, z, radius, damage, aoe, &shell, heavy),
                 )
             })
             .collect();
+        hurt.extend(
+            hits.iter()
+                .zip(&buildings)
+                .filter(|(h, _)| h.1 > 0.0)
+                .map(|(_, b)| b.1),
+        );
         self.apply_building_damage(&hits);
         let defenses: Vec<_> = self
             .field_defenses
             .iter()
             .filter(|d| !d.destroyed && !d.kind.is_mine())
-            .map(|d| (d.id, share(d.team), self.target_of_defense(d)))
+            .map(|d| (d.id, d.team, self.target_of_defense(d)))
             .filter(|(_, _, t)| near(t))
             .collect();
-        for (id, ff, t) in defenses {
-            let dmg =
-                ff * self.blast_on_structure(id, &t, x, z, radius, damage, aoe, &shell, heavy);
+        for (id, owner, t) in defenses {
+            let dmg = share(owner)
+                * self.blast_on_structure(id, &t, x, z, radius, damage, aoe, &shell, heavy);
+            if dmg > 0.0 {
+                hurt.insert(owner);
+            }
             self.damage_field_defense(id, dmg);
         }
+        hurt
     }
 
     /// `(heavy cover, hold)`: what an indirect shell of `source` deals soldiers behind green

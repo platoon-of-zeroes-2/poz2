@@ -12,6 +12,8 @@ pub(crate) const SUPERSEDED: &str =
 pub(crate) const ROOM_CLOSED: &str = "room closed: the host closed this room";
 /// Told to a player whose seat the host gave to the AI, closed or cut off with a smaller map.
 pub(crate) const SEAT_TAKEN: &str = "seat closed: the host closed your seat in this room";
+/// Told to a spectator of a match with [`crate::SpectatorPolicy::Disabled`].
+pub(crate) const SPECTATING_DISABLED: &str = "Spectating is disabled for this match.";
 /// Told to a connection beyond the host's limit.
 pub(crate) const HOST_BUSY: &str = "host busy: too many connections are open already, try again in a moment";
 /// Told to a connection that never said hello.
@@ -20,6 +22,10 @@ pub(crate) const NO_HELLO: &str = "connection timed out: your game never said he
 pub(crate) const SILENT: &str = "connection timed out: the host heard nothing from you";
 /// Told to a player whose world would not agree with the match, again and again.
 pub(crate) const RESYNC_FAILED: &str = "resync failed three times";
+/// Told to a player whose game is out of step and could not be brought back.
+pub(crate) const OUT_OF_STEP: &str = "out of step: your game no longer matched the host's; rejoin to come back into the match";
+/// Told to a player the others waited for long enough while their game was being resynced.
+pub(crate) const RESYNC_OVERDUE: &str = "connection timed out: your game did not load the match in time";
 /// Told to a player who comes back to a match with more to replay than fits down the line.
 pub(crate) const TOO_LONG: &str = "rejoin refused: this match has run too long to be replayed to a returning player";
 /// What a client tells itself when the line closed without a word.
@@ -77,7 +83,7 @@ pub enum RejectKind {
 impl RejectKind {
     /// The kind of a host's message.
     pub fn of(message: &str) -> Self {
-        const STARTS: [(&str, RejectKind); 23] = [
+        const STARTS: [(&str, RejectKind); 24] = [
             ("version mismatch", RejectKind::VersionMismatch),
             ("mod mismatch", RejectKind::SetupMismatch),
             ("stats mismatch", RejectKind::SetupMismatch),
@@ -94,6 +100,7 @@ impl RejectKind {
             ("this match was called off", RejectKind::Closed),
             ("the match was called off", RejectKind::Closed),
             ("seat closed", RejectKind::Closed),
+            ("spectating is disabled", RejectKind::Closed),
             ("host busy", RejectKind::Busy),
             ("no answer", RejectKind::Unreachable),
             ("host unreachable", RejectKind::Unreachable),
@@ -142,6 +149,7 @@ mod tests {
             (SUPERSEDED, RejectKind::Superseded, true),
             (ROOM_CLOSED, RejectKind::Closed, true),
             (SEAT_TAKEN, RejectKind::Closed, true),
+            (SPECTATING_DISABLED, RejectKind::Closed, true),
             (HOST_BUSY, RejectKind::Busy, false),
             (NO_HELLO, RejectKind::TimedOut, false),
             (SILENT, RejectKind::TimedOut, false),

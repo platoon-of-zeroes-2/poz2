@@ -43,6 +43,13 @@ pub fn base_building_reinforce_radius(faction: crate::Faction, kind: crate::Buil
 /// in supply with a Battlegroup HQ upgrade.
 pub const BATTLEGROUP_HQ_REINFORCE_M: f32 = 25.0;
 
+/// How much longer the infantry of a player with a forward retreat point waits for each
+/// replacement, wherever it stands: `base_building_retreat_point_mp`,
+/// `forward_hq_retreat_point_mp`, `glider_retreat_point_mp` and `officer_retreat_point_mp`
+/// all put `squad_reinforce_time` x1.75 on every infantry squad the player owns, for as long
+/// as the point is on.
+pub const FORWARD_RETREAT_REINFORCE_TIME: f32 = 1.75;
+
 /// Transports that reinforce, by `sbps` stem (live `spawner_ext/reinforce_radius` of the
 /// hull): Sd.Kfz. 250 15 m, OKW Opel Blitz 25 m, every other 20 m. Half-tracks that do
 /// not reinforce in retail are listed at 0 (M15A1, M21 mortar, 250/7 mortar, 251/17,
@@ -154,6 +161,23 @@ impl SimWorld {
     /// ([`Self::has_forward_retreat`]) at the moment.
     pub fn forward_retreat_enabled(&self, player_id: PlayerId) -> bool {
         self.has_forward_retreat(player_id) && !self.m66.forward_retreat_off.contains(&player_id)
+    }
+
+    /// Whether `player_id` pays for a forward retreat point now ([`FORWARD_RETREAT_REINFORCE_TIME`]):
+    /// a Battlegroup HQ, Forward Assembly, glider or Major takes retreating squads.
+    pub fn forward_retreat_slows_reinforcement(&self, player_id: PlayerId) -> bool {
+        !self.okw_retreat_points(player_id).is_empty()
+            || !self.forward_assembly_retreat_points(player_id).is_empty()
+            || !self.officer_retreat_points(player_id).is_empty()
+    }
+
+    /// What multiplies the seconds each replacement for `sq` takes: bulletins, commander
+    /// cards and the price of a forward retreat point. The order for the first soldier and the
+    /// queue behind it both use it; the first used to miss the commander cards.
+    pub(crate) fn squad_reinforce_time_factor(&self, sq: &Squad) -> f32 {
+        let slowed = !sq.role.is_vehicle() && self.forward_retreat_slows_reinforcement(sq.owner);
+        self.reinforce_time_mult(sq.owner, &sq.retail_squad) / self.m72_reinforce_speed(sq)
+            * if slowed { FORWARD_RETREAT_REINFORCE_TIME } else { 1.0 }
     }
 
     pub(crate) fn set_forward_retreat(&mut self, player_id: PlayerId, enabled: bool) {

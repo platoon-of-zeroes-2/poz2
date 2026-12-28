@@ -3,6 +3,7 @@
 //! * **Doors (BUG-629, BUG-630).** A squad leaves a house through one door, a man every
 //!   `hold_ext/unload_seconds`, and not through a door shut by barbed wire.
 
+use poz2_map::portable_math::PortableMath;
 use serde::{Deserialize, Serialize};
 use crate::{dist_sq, FieldDefenseKind, SIM_DT, SimWorld, SquadId, TickerKind, WorldBuilding};
 use crate::vehicles::vehicle_crush::GroundBox;
@@ -15,7 +16,7 @@ pub(crate) fn door_spot(i: usize) -> (f32, f32) {
     let ring = 1 + (i - 1) / 6;
     let turn = (i - 1) as f32 * std::f32::consts::TAU / 6.0;
     let r = ring as f32 * DOOR_SPACING_M;
-    (turn.sin() * r, turn.cos() * r)
+    (turn.psin() * r, turn.pcos() * r)
 }
 
 /// A squad on its way out of a house: its men stand in the doorway until the last is out.
@@ -60,7 +61,7 @@ impl SimWorld {
     /// BUG-630: the doors of `b` (as [`WorldBuilding::door_positions`]) nobody comes out of,
     /// because barbed wire lies across the step.
     pub fn wired_doors(&self, b: &WorldBuilding) -> Vec<bool> {
-        let reach = b.half_w.hypot(b.half_d).max(b.radius) + 6.0;
+        let reach = b.half_w.phypot(b.half_d).max(b.radius) + 6.0;
         let wires: Vec<GroundBox> = self
             .m86_wires()
             .into_iter()

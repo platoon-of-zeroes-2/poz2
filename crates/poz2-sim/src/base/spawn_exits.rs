@@ -15,6 +15,7 @@
 //! **Out of a house or a vehicle** a squad steps shoulder to shoulder, on the ground before the
 //! door or behind the tail, and spreads out from there ([`SimWorld::m85_step_out`]).
 
+use poz2_map::portable_math::PortableMath;
 use crate::formation::rotate_local;
 use crate::garrison::house_footprints::HouseBox;
 use crate::vehicles::tank_hulls::{Hull, SOLDIER_HULL_CLEARANCE_M};
@@ -61,7 +62,7 @@ fn way_out_spots((x, z): (f32, f32)) -> impl Iterator<Item = (f32, f32)> {
         (0..turns).map(move |k| {
             let a = k as f32 * std::f32::consts::TAU / 16.0;
             let r = ring as f32 * 0.75;
-            (x + a.sin() * r, z + a.cos() * r)
+            (x + a.psin() * r, z + a.pcos() * r)
         })
     })
 }
@@ -74,7 +75,7 @@ impl SimWorld {
         let good = |p: (f32, f32)| {
             discs
                 .iter()
-                .all(|d| (p.0 - d.0).hypot(p.1 - d.1) >= d.2 + SQUEEZE_M)
+                .all(|d| (p.0 - d.0).phypot(p.1 - d.1) >= d.2 + SQUEEZE_M)
                 && self.nav.leads_somewhere(p.0, p.1)
         };
         way_out_spots((x, z)).find(|&p| good(p)).unwrap_or((x, z))
@@ -98,7 +99,7 @@ impl SimWorld {
         let (hw, hh) = (self.playable_width * 0.49, self.playable_height * 0.49);
         let sees_door = |p: (f32, f32)| {
             discs.iter().all(|d| {
-                (door.0 - d.0).hypot(door.1 - d.1) <= d.2 + 1.0
+                (door.0 - d.0).phypot(door.1 - d.1) <= d.2 + 1.0
                     || segment_disc_hit(door.0, door.1, p.0, p.1, d.0, d.1, d.2 + 1.0).is_none()
             })
         };
@@ -110,7 +111,7 @@ impl SimWorld {
                     && p.1.abs() <= hh
                     && discs
                         .iter()
-                        .all(|d| (p.0 - d.0).hypot(p.1 - d.1) >= d.2 + room)
+                        .all(|d| (p.0 - d.0).phypot(p.1 - d.1) >= d.2 + room)
                     && (!in_sight || sees_door(p))
                     && self.nav.drives_off(p, agent, &mut shut)
             });
@@ -151,7 +152,7 @@ impl SimWorld {
         let at = (b.x + dx, b.z + dz);
         if sq.role.is_vehicle() {
             let at = self.m85_drive_out((b.x, b.z), at, sq.nav_agent());
-            Some((at, (at.0 - b.x).atan2(at.1 - b.z)))
+            Some((at, (at.0 - b.x).patan2(at.1 - b.z)))
         } else {
             Some((self.m85_way_out(at), yaw))
         }
@@ -287,13 +288,13 @@ impl SimWorld {
         };
         let spots: Vec<(f32, f32)> = {
             let stands = self.m85_ground_round(at, OUT_REACH_M, hull);
-            let out = (at.0 - from.0).atan2(at.1 - from.1);
+            let out = (at.0 - from.0).patan2(at.1 - from.1);
             // The first men straight on, the others to both sides of them.
             let ring = |n: i32| {
                 let sixth = std::f32::consts::TAU / (6 * n) as f32;
                 (0..6 * n).map(move |k| {
                     let side = if k % 2 == 0 { -(k / 2) } else { k / 2 + 1 };
-                    let (s, c) = (out + side as f32 * sixth).sin_cos();
+                    let (s, c) = (out + side as f32 * sixth).psin_cos();
                     let r = n as f32 * apart;
                     (at.0 + s * r, at.1 + c * r)
                 })
@@ -355,7 +356,7 @@ impl SimWorld {
 /// How far (m) squad `sid` comes out to the side of a door that leaves it `play` metres, so
 /// that two in a row do not stand on one spot.
 fn aside(sid: SquadId, play: f32) -> f32 {
-    (sid as f32 * 1.7).sin() * play
+    (sid as f32 * 1.7).psin() * play
 }
 
 /// Stand `sq` at `at`, looking along `facing`, with its formation turned to match. Returns its

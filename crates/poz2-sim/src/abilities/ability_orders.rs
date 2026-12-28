@@ -19,6 +19,7 @@
 //!
 //! Every delay, radius and amount is the ability's own in `AttribArchive.sga`.
 
+use poz2_map::portable_math::PortableMath;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -36,6 +37,8 @@ use crate::{
 /// makes a medkit (+0.5 for 20 s) mend one 80-health soldier. The archive names no unit.
 pub const REGEN_PER_SEC: f32 = SIM_TICK_HZ as f32;
 
+/// How near a wreck or an empty weapon the salvage click may land (m).
+const SALVAGE_CLICK_M: f32 = 10.0;
 /// Seconds without fighting the retail healing auras ask for (`in_combat_since` 10).
 const AURA_CALM_SECS: u64 = 10;
 /// `tommy_medic_healing_aura_mp`, `ambulance_healing_aura_mp`: +0.25.
@@ -196,6 +199,18 @@ pub enum Act {
     },
 }
 
+/// What a capture-point trap cost the squad laying it (`refundable`, `can_interrupt`): given
+/// back, and the recharge with it, unless the trap was finished (`can_prevent_refund`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TrapPrice {
+    pub stem: String,
+    pub mp: f32,
+    pub mun: f32,
+    pub fuel: f32,
+    /// Seconds the planting takes, for its progress bar.
+    pub plant_secs: f32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DelayedAct {
     pub act: Act,
@@ -234,6 +249,8 @@ pub struct Casualty {
 pub struct M72State {
     pub traps: Vec<PointTrap>,
     pub acts: Vec<DelayedAct>,
+    /// What the squads still laying a trap paid for it.
+    pub trap_prices: BTreeMap<SquadId, TrapPrice>,
     pub heals: Vec<HealArea>,
     /// Captains supervising a base building (`captain_supervise`: production x4).
     pub supervising: BTreeMap<SquadId, BuildingId>,
@@ -578,7 +595,7 @@ impl SimWorld {
                 let to = if stem.ends_with("unset") {
                     yaw
                 } else {
-                    (aim.0 - x).atan2(aim.1 - z)
+                    (aim.0 - x).patan2(aim.1 - z)
                 };
                 if let Some(sq) = self.squads.get_mut(&squad_id) {
                     sq.facing_yaw = to;
@@ -619,6 +636,16 @@ impl SimWorld {
             sq.cur_speed = 0.0;
         }
         let by = (stays || act == Act::Scuttle).then_some(squad_id);
+        if matches!(act, Act::Trap(..)) && secs > 0.0 {
+            let price = TrapPrice {
+                stem: spec.stem.clone(),
+                mp: spec.cost_mp,
+                mun: spec.cost_mun,
+                fuel: spec.cost_fuel,
+                plant_secs: secs,
+            };
+            self.m72.trap_prices.insert(squad_id, price);
+        }
         let act = DelayedAct {
             act,
             owner,
@@ -724,6 +751,9 @@ impl SimWorld {
         };
         self.explosions.push(boom);
         self.last_explosions.push(boom);
+        // A charge that size tears a hole deep enough for green cover, like a demolition's.
+        let (r, depth) = crate::indirect::craters::heavy_crater_size(radius);
+        self.add_crater(x, z, r, depth, true);
         self.cleanup_dead_squads(dead);
     }
 
@@ -751,8 +781,8 @@ impl SimWorld {
                     act: Act::Propaganda { first: i == 0 },
                     owner,
                     team,
-                    x: aim.0 + r * a.sin(),
-                    z: aim.1 + r * a.cos(),
+                    x: aim.0 + r * a.psin(),
+                    z: aim.1 + r * a.pcos(),
                     secs,
                     by: None,
                 });
@@ -773,15 +803,9 @@ impl SimWorld {
     ) -> bool {
         let close = |x: f32, z: f32| dist_sq(x, z, aim.0, aim.1);
         if spec.stem.contains("salvage") {
-            let wreck = self
-                .wrecks
-                .iter()
-                .map(|w| (close(w.x, w.z), w.id))
-                .filter(|w| w.0 <= 100.0)
-                .min_by(|a, b| a.0.total_cmp(&b.0))
-                .map(|w| w.1);
-            let Some(wreck_id) = wreck else {
-                self.push_ticker(aim.0, aim.1, "NEEDS A WRECK", TickerKind::Bounce);
+            let found = self.salvage_near(squad_id, aim.0, aim.1, SALVAGE_CLICK_M);
+            let Some((wreck_id, ..)) = found else {
+                self.push_ticker(aim.0, aim.1, "NEEDS A WRECK OR AN EMPTY WEAPON", TickerKind::Bounce);
                 return false;
             };
             return self.pay_kit_ability(squad_id, spec) && {
@@ -831,6 +855,54 @@ impl SimWorld {
         true
     }
 
+    /// A trap given up before it was finished: its price comes back and the squad may start
+    /// again at once.
+    fn refund_trap(&mut self, by: SquadId, owner: PlayerId) {
+        let Some(price) = self.m72.trap_prices.remove(&by) else {
+            return;
+        };
+        if let Some(p) = self.players.get_mut(owner as usize) {
+            p.resources.manpower += price.mp;
+            p.resources.munitions += price.mun;
+            p.resources.fuel += price.fuel;
+        }
+        if let Some(state) = self.m23.squads.get_mut(&by) {
+            state.ability_cooldowns.remove(&price.stem);
+        }
+    }
+
+    /// Another order takes `squad_id` off the trap it is laying. Pressing the same button
+    /// again (`stem`) does not.
+    pub(crate) fn call_off_trap(&mut self, player: PlayerId, squad_id: SquadId, stem: Option<&str>) {
+        let price = self.m72.trap_prices.get(&squad_id);
+        if price.is_none_or(|p| stem == Some(p.stem.as_str())) {
+            return;
+        }
+        let laying = |a: &DelayedAct| {
+            a.by == Some(squad_id) && a.owner == player && matches!(a.act, Act::Trap(..))
+        };
+        let Some(i) = self.m72.acts.iter().position(laying) else {
+            return;
+        };
+        let a = self.m72.acts.remove(i);
+        self.push_ticker(a.x, a.z, "INTERRUPTED", TickerKind::Bounce);
+        self.refund_trap(squad_id, a.owner);
+    }
+
+    /// The capture-point trap `squad_id` is laying: where, and how far along (0 to 1).
+    pub fn trap_being_laid(&self, squad_id: SquadId) -> Option<(f32, f32, f32)> {
+        let price = self.m72.trap_prices.get(&squad_id)?;
+        let mut acts = self.m72.acts.iter();
+        let a = acts.find(|a| a.by == Some(squad_id) && matches!(a.act, Act::Trap(..)))?;
+        let done = 1.0 - a.secs / price.plant_secs.max(SIM_DT);
+        Some((a.x, a.z, done.clamp(0.0, 1.0)))
+    }
+
+    /// The finished traps under strategic points that `team` laid, for its own markers.
+    pub fn point_traps_of(&self, team: TeamId) -> impl Iterator<Item = &PointTrap> {
+        self.m72.traps.iter().filter(move |t| t.team == team)
+    }
+
     /// Per tick: work under way, traps, healing, casualties.
     pub(crate) fn step_m72_orders(&mut self) {
         self.m72_note_casualties();
@@ -851,7 +923,7 @@ impl SimWorld {
                         && (s.target_pos.is_none() || a.act == Act::Scuttle)
                 });
                 if !there {
-                    lost.push((a.x, a.z));
+                    lost.push((a.x, a.z, by, a.owner, matches!(a.act, Act::Trap(..))));
                     return false;
                 }
             }
@@ -862,10 +934,16 @@ impl SimWorld {
             a.secs > 0.0
         });
         self.m72.acts = acts;
-        for (x, z) in lost {
+        for (x, z, by, owner, trap) in lost {
             self.push_ticker(x, z, "INTERRUPTED", TickerKind::Bounce);
+            if trap {
+                self.refund_trap(by, owner);
+            }
         }
         for a in done {
+            if let (Act::Trap(..), Some(by)) = (&a.act, a.by) {
+                self.m72.trap_prices.remove(&by);
+            }
             self.m72_finish(a);
         }
         self.m72_step_traps();
@@ -1281,6 +1359,10 @@ impl SimWorld {
         for a in &m.acts {
             mix_u64(h, f(a.secs) ^ f(a.x) << 32);
             mix_u64(h, f(a.z) ^ u64::from(a.by.unwrap_or(0)) << 32);
+        }
+        for (by, p) in &m.trap_prices {
+            mix_u64(h, crate::fnv1a(p.stem.as_bytes()) ^ u64::from(*by));
+            mix_u64(h, f(p.mun) ^ f(p.mp + p.fuel) << 32);
         }
         for a in &m.heals {
             mix_u64(h, f(a.secs) ^ f(a.x) << 32);

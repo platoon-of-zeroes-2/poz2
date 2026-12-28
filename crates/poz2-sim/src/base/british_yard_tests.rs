@@ -1,5 +1,6 @@
 //! Milestone 83 lane B gates (BUG-470, BUG-471): the British base faces the enemy with its
 //! racks and guns in front, and the racks hand out their weapons end to end.
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 use crate::match_play::voice_triggers::{ResourceDeniedKind, VoiceTriggerEvent};
 
@@ -50,7 +51,7 @@ fn hq_forward(w: &SimWorld, pid: PlayerId) -> (f32, f32, f32, f32) {
         .iter()
         .find(|b| b.owner == pid && b.kind == BuildingKind::Hq)
         .expect("an HQ");
-    (hq.x, hq.z, hq.yaw.sin(), hq.yaw.cos())
+    (hq.x, hq.z, hq.yaw.psin(), hq.yaw.pcos())
 }
 
 fn upgrade(w: &mut SimWorld, id: SquadId, up: SquadUpgrade) {
@@ -195,7 +196,7 @@ fn live_bug470_every_hq_faces_the_enemy_on_all_44_maps() {
             let (hx, hz, fx, fz) = hq_forward(&w, p.id);
             let authored = w.map.start_front(hx, hz).expect("an authored start");
             assert!(
-                (authored.sin() - fx).abs() + (authored.cos() - fz).abs() < 1e-4,
+                (authored.psin() - fx).abs() + (authored.pcos() - fz).abs() < 1e-4,
                 "{name}"
             );
             let enemies: Vec<(f32, f32)> = w
@@ -210,7 +211,7 @@ fn live_bug470_every_hq_faces_the_enemy_on_all_44_maps() {
                 .fold((0.0, 0.0), |a, e| (a.0 + e.0 / k, a.1 + e.1 / k));
             let to = |x: f32, z: f32| {
                 let (dx, dz) = (x - hx, z - hz);
-                let l = dx.hypot(dz).max(1e-3);
+                let l = dx.phypot(dz).max(1e-3);
                 (dx * fx + dz * fz) / l
             };
             let (centre, enemy) = (to(0.0, 0.0), to(ex, ez));
@@ -277,7 +278,7 @@ fn bug471_a_section_takes_a_second_bren_while_a_slot_is_free() {
 fn bug471_a_squad_just_out_past_the_old_reach_still_takes_its_weapon() {
     let mut w = open_world();
     let piat = w.british_weapon_rack(0, SquadUpgrade::Piat).unwrap();
-    let (fx, fz) = (piat.yaw.sin(), piat.yaw.cos());
+    let (fx, fz) = (piat.yaw.psin(), piat.yaw.pcos());
     let a = squad(
         &mut w,
         SquadRole::LineInfantry,

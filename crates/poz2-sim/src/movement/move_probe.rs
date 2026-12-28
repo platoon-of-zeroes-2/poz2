@@ -2,6 +2,7 @@
 //!
 //! [`walk`] orders one squad to a point and follows its centre and its soldiers until
 //! everyone has stood still, so a test can put numbers on "janky".
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 
 /// What one walk looked like.
@@ -74,12 +75,12 @@ pub(crate) fn follow(w: &mut SimWorld, id: SquadId) -> WalkStats {
         let sq = &w.squads[&id];
         let turn = wrap_angle(sq.facing_yaw - before.facing_yaw).abs();
         let (dx, dz) = (sq.x - before.x, sq.z - before.z);
-        let made = dx.hypot(dz);
+        let made = dx.phypot(dz);
         st.lost_ticks += sq
             .slot_offsets
             .iter()
             .take(sq.models as usize)
-            .filter(|o| o.0.hypot(o.1) > 12.0)
+            .filter(|o| o.0.phypot(o.1) > 12.0)
             .count() as u32;
         if before.target_pos.is_some() {
             st.ticks += 1;
@@ -90,7 +91,7 @@ pub(crate) fn follow(w: &mut SimWorld, id: SquadId) -> WalkStats {
             if tick > 12 && left > 2.5 {
                 st.max_turn = st.max_turn.max(turn);
                 if made > 0.05 {
-                    let dir = dx.atan2(dz);
+                    let dir = dx.patan2(dz);
                     if let Some(l) = last_dir {
                         let bend = wrap_angle(dir - l).abs();
                         st.max_bend = st.max_bend.max(bend);
@@ -249,8 +250,8 @@ fn bug456_a_squad_rounds_a_waypoint_at_full_pace() {
         if tick < 6 || dist_sq(sq.x, sq.z, end.0, end.1) < 6.0 {
             continue;
         }
-        slowest = slowest.min(dx.hypot(dz) / (pace * SIM_DT));
-        let dir = dx.atan2(dz);
+        slowest = slowest.min(dx.phypot(dz) / (pace * SIM_DT));
+        let dir = dx.patan2(dz);
         if let Some(l) = last {
             bend = bend.max(wrap_angle(dir - l).abs());
         }

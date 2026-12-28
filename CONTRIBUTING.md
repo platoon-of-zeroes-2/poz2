@@ -1,57 +1,101 @@
-# Contributing to Platoon of Zeroes 2
+# Contributing to Platoon of Zeroes 2 (`poz2`)
 
-Thanks for your interest in contributing to **Platoon of Zeroes 2 (POZ2)**!
+Thanks for helping build **Platoon of Zeroes 2** — an open-source, clean-room Rust RTS engine (`GPL-3.0-or-later`) compatible with your own local copy of *Company of Heroes 2*.
 
-## License
+---
 
-POZ2 is licensed under the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)** — see [LICENSE](LICENSE). All contributions are submitted under the same license.
+## 1. Golden Rules
 
-## Clean-Room & Asset Policy
+1. **Clean-room policy (non-negotiable):**
+   - **Never** commit copyrighted *Company of Heroes 2* game files (`.sga`, `.rgd`, `.rgm`, `.rga`, `.rgo`, `.sgb`, `.ucs`, `.gfx`, `.smf`, `.bsc`), extracted textures/audio/models, raw replays containing personal info, or reverse-engineered proprietary code.
+   - POZ2 reads game assets **live at runtime** from each player's own Steam installation.
+2. **Public hygiene:**
+   - Never commit personal usernames, home-folder paths, private domains, LAN IPs, or secrets.
+   - Always run `./scripts/public-hygiene-check.sh` before opening a PR (CI enforces this automatically).
+3. **Cross-OS lockstep determinism (`poz2-sim` & `poz2-map`):**
+   - Multiplayer runs deterministic lockstep across **Linux and Windows**.
+   - Never use platform-dependent `std` transcendental math (`sin`, `cos`, `sin_cos`, `atan2`, `hypot`, `exp`, `ln`, `powf`, etc.) inside `poz2-sim` or `poz2-map` — always use `poz2_map::portable_math` (`clippy.toml` enforces this!).
+   - Never iterate `HashMap`/`HashSet` in ways that affect simulation order (use `BTreeMap`/`BTreeSet` or sort deterministically).
+4. **Domain naming:**
+   - Name new files and modules by domain/feature (e.g. `turret_laying.rs`, `desync_recovery.rs`), never by milestone numbers (`m<N>*`).
+5. **License:**
+   - All contributions are licensed under **`GPL-3.0-or-later`** (see [LICENSE](LICENSE)).
 
-- **Never commit copyrighted game files** (`.sga`, `.rgd`, `.sgb`, `.ucs`, textures, audio, models, or binaries from *Company of Heroes 2*).
-- Run `./scripts/public-hygiene-check.sh` before opening a PR to verify no proprietary assets or local machine paths slipped in.
+---
 
-## Workspace Layout
+## 2. Local Setup (Windows & Linux)
 
-POZ2 is a Rust workspace (`Cargo.toml`) split into focused crates:
+### Prerequisites
+- [Rust (stable)](https://rustup.rs/) — Edition 2024
+- Git & GitHub CLI (`gh`)
+- Your own legal Steam copy of *Company of Heroes 2* (only needed to run the graphical client and local retail-asset tests; all core simulation, networking, replay, and web crates build and test **without** CoH2 installed).
+- **Linux additional system packages (Debian/Ubuntu):**
+  ```bash
+  sudo apt-get install -y pkg-config libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
+  ```
 
-| Crate | Responsibility |
-| --- | --- |
-| `poz2-vfs` | `.sga` archive reader and virtual filesystem |
-| `poz2-chunky` | Relic Chunky binary container parser |
-| `poz2-rgd` | `.rgd` attribute / game-data parser |
-| `poz2-art` | Models, textures, animations, and material loaders |
-| `poz2-map` | `.sgb` / `.sga` map loading, terrain, cover, and pathing grids |
-| `poz2-sim` | Pure-Rust deterministic 8 Hz simulation and AI (zero Bevy dependency) |
-| `poz2-replay` | Deterministic replay recording, scrubbing, and playback |
-| `poz2-net` | Lockstep networking, P2P (`iroh`), and dedicated server (`poz2-server`) |
-| `poz2-render` | Bevy 0.15 / wgpu client, HUD, audio, VFX, and input (`poz2-client`) |
-| `poz2-cli` | Headless CLI tools (`soak-test`, `info`, `maps`, `stats`, release signing) |
-| `poz2-web` | Optional self-hosted update & telemetry server |
-| `poz2-version` | Compile-time version and commit metadata |
-
-## Code Organization Convention
-
-- **Organize by domain, not by milestone.** The cleanup of milestone-named files (`m21.rs`, `m70_*.rs`, `ai_m85.rs`, etc.) from early rapid iteration is complete: no such file remains under `crates/`. `poz2-sim` is split into domain folders (`combat`, `garrison`, `cover`, `vehicles`, `indirect`, `base`, `abilities`, `construction`, `commanders`, `movement`, `squads`, `visibility`, `match_play`, `snapshot`) and `ai_*` modules.
-- **Do not add new `m<N>*` milestone-named source or test files.** Place new logic and tests in the appropriate domain module.
-
-## Running Checks Locally
-
+### Clone & Build
 ```bash
-# Public hygiene check (no Relic assets or private paths)
-./scripts/public-hygiene-check.sh
+git clone https://github.com/platoon-of-zeroes-2/poz2.git
+cd poz2
 
-# Lint
+# Fast compile & lint check (works with or without CoH2 installed)
 cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy -p poz2-net --features p2p --all-targets -- -D warnings
 
-# Unit & integration tests (offline tests run without CoH2 installed;
-# tests marked live_* use your local CoH2 install if present)
-cargo test --workspace
-
-# Headless determinism soak check (requires local CoH2 install)
-cargo run --release -p poz2-cli -- soak-test --verify-determinism --verify-replay
+# Run the client (auto-detects your Steam CoH2 install, or pass --coh2-dir)
+cargo run --release -p poz2-render --bin poz2-client
 ```
 
-## Where to Start
+> **Note on retail-asset tests:** Roughly 4,700+ unit tests run anywhere with zero game files. A subset of parity/rendering tests inspect your local Steam CoH2 archives (`AttribArchive.sga`, maps, meshes) — those run locally on developer machines with CoH2 installed and are skipped on GitHub's cloud runners.
 
-Check [ROADMAP.md](ROADMAP.md), [docs/unit-stats.md](docs/unit-stats.md) (for how live unit stats and combat formulas work), [docs/modding.md](docs/modding.md) (for native mod packs and custom factions), and the [Issues tab](https://github.com/platoon-of-zeroes-2/poz2/issues) for open bugs, rendering/VFX polish, AI improvements, and domain-refactor tasks.
+---
+
+## 3. Pull Request Workflow
+
+`main` is protected by branch rulesets — all changes land via **small, focused Pull Requests**:
+
+1. Branch from up-to-date `main`:
+   ```bash
+   git checkout main && git pull
+   git checkout -b fix/short-topic-name
+   ```
+2. Keep each PR focused on **one bug, one feature, or one faction audit** so reviews are fast and two contributors never collide.
+3. Run checks locally before pushing:
+   ```bash
+   bash scripts/public-hygiene-check.sh
+   cargo clippy --workspace --all-targets -- -D warnings
+   cargo clippy -p poz2-net --features p2p --all-targets -- -D warnings
+   cargo test -p poz2-sim -p poz2-map -p poz2-net --features p2p
+   cargo run --release -p poz2-cli -- soak-test --full --verify-determinism --verify-replay
+   ```
+4. Open a PR targeting `main` and fill out the PR checklist. GitHub Actions automatically verifies:
+   - Public-export hygiene
+   - Linux `clippy` (including `portable_math` determinism lints) and asset-free tests
+   - Windows MSVC compile check
+   - **Cross-OS Linux vs. Windows lockstep determinism** (exact 64-bit state-hash comparison)
+
+---
+
+## 4. Workspace Map
+
+| Crate | Purpose |
+| --- | --- |
+| `crates/poz2-sim` | Pure-Rust deterministic battle simulation, unit stats, combat physics & AI (zero Bevy dependency) |
+| `crates/poz2-map` | Map loader, navgrid/cover solids & portable cross-OS math (`portable_math`) |
+| `crates/poz2-net` | Lockstep multiplayer protocol, LAN/P2P host, session server, matchmaker, friends & ladder |
+| `crates/poz2-render` | Bevy 0.15 3D renderer, HUD, Lobby, War Room, audio & input (`poz2-client`) |
+| `crates/poz2-replay` | `.pz2rec` replay format, scrubbing, highlights & fair-play auditing |
+| `crates/poz2-web` | Public website (`poz2.org`), Steam OpenID linking, ladder & release manifest service |
+| `crates/poz2-cli` | Headless soak tests, AI benchmarks, replay tools & local retail parity audits |
+| `crates/poz2-art` / `poz2-vfs` / `poz2-rgd` / `poz2-chunky` | Read-only runtime parsers for local `.sga` / `.rgd` / `.rgm` / `.gfx` files |
+
+---
+
+## 5. How to Coordinate Parity & Feature Work
+
+- **Check open [Issues](https://github.com/platoon-of-zeroes-2/poz2/issues)** before starting — parity work is organized into:
+  1. **Laws of Physics** (shared global rules: directional cover, retreat buffs, pinning, indirect scatter/reveal, vehicle penetration/turrets, CP XP).
+  2. **Faction-by-Faction Behavioral Parity** (Soviets, Wehrmacht, OKW, US Forces, British Forces) — independent per-faction checklists so multiple contributors (and AI coding agents) can work in parallel without merge conflicts.
+- **Classic Parity ("Phoenix Patch") first:** Default gameplay aims for accurate 1:1 *Company of Heroes 2* behavior. Creative balance changes, Battlegroups, and new community factions belong in [`docs/plans/future-balance-mod-ideas.md`](docs/plans/future-balance-mod-ideas.md) and future optional rulesets/mods.
+- **Using AI coding agents?** Totally welcome — just make sure your agent follows the golden rules above, verifies every fix with real behavioral tests (not just static table checks), and passes all CI gates before opening a PR.

@@ -93,7 +93,7 @@ const SHROUD_DEPTH_BIAS: f32 = 8.0;
 const FOG_ALPHA: f32 = 0.88;
 const SHROUD_RGB: [u8; 3] = [3, 6, 11];
 /// Subtle cool-blue rim tint right on the vision frontier for a crisp CoH2 fog edge.
-const EDGE_RGB: [u8; 3] = [32, 48, 72];
+const EDGE_RGB: [u8; 3] = [38, 43, 50];
 /// Soft rim of every sight circle: full clear inside `radius - FEATHER_M`, full fog at
 /// `radius`, a smoothstep between. 3.5 m reads as a soft, anti-aliased edge.
 const FEATHER_M: f32 = 3.5;
@@ -205,6 +205,9 @@ pub struct FogShroudState {
     pub image_handle: Handle<Image>,
     /// The sheet's material. Touched on every upload, see [`upload`].
     pub material_handle: Handle<StandardMaterial>,
+    /// Height of the sheet over the playable map ([`sheet_height_grid`]), for the shade on what
+    /// stands through it ([`crate::fog_shade`]).
+    pub(crate) sheet_heights: Handle<Image>,
     /// M82: texture, material and mesh of the ground-hugging territory line sheet.
     territory_image: Handle<Image>,
     territory_material: Handle<StandardMaterial>,
@@ -306,6 +309,11 @@ impl FogShroudState {
         }
     }
 
+    /// Metres the sheet covers, centred on the origin.
+    pub(crate) fn playable_size(&self) -> Vec2 {
+        Vec2::new(self.playable_width, self.playable_height)
+    }
+
     /// M87: whether the sheet shows the ground at `(x, z)` lit this frame, read from the
     /// very opacities on screen. Whatever a team sees in the open must be drawn there:
     /// the sim forgets ground between two frames, the sheet takes [`LINGER_SECS`] to
@@ -360,6 +368,7 @@ impl FogShroudState {
         Self {
             image_handle,
             material_handle,
+            sheet_heights: Handle::default(),
             territory_image: Handle::default(),
             territory_material: Handle::default(),
             territory_mesh: Handle::default(),
@@ -535,6 +544,8 @@ pub fn spawn_fog_shroud_over_ice(
         image_handle,
         material,
     );
+    let heights = sheet_height_grid(&surface, playable_width, playable_height);
+    state.sheet_heights = images.add(crate::fog_shade::height_image(&heights, MESH_SEGMENTS + 1));
     state.territory_image = territory_image;
     state.territory_material = territory_material;
     state.territory_mesh = territory_mesh;
@@ -3021,6 +3032,19 @@ fn build_shroud_mesh(
 /// cut under a bank, a wall of a pit or the water of a pool (M82).
 fn shroud_vertex_height(surface: &SurfaceGrid, wx: f32, wz: f32, step_x: f32, step_z: f32) -> f32 {
     surface.max_in(wx - step_x, wz - step_z, wx + step_x, wz + step_z) + SHROUD_LIFT
+}
+
+/// The sheet's height at its vertices over the playable map, row by row from the north-west
+/// corner.
+fn sheet_height_grid(surface: &SurfaceGrid, playable_width: f32, playable_height: f32) -> Vec<f32> {
+    let (step_x, step_z) = (playable_width / MESH_SEGMENTS as f32, playable_height / MESH_SEGMENTS as f32);
+    (0..=MESH_SEGMENTS)
+        .flat_map(|iz| (0..=MESH_SEGMENTS).map(move |ix| (ix, iz)))
+        .map(|(ix, iz)| {
+            let (x, z) = (ix as f32 * step_x - playable_width * 0.5, iz as f32 * step_z - playable_height * 0.5);
+            shroud_vertex_height(surface, x, z, step_x, step_z)
+        })
+        .collect()
 }
 
 fn build_shroud_mesh_over(

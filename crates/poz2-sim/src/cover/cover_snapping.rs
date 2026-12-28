@@ -8,6 +8,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 use crate::construction::bridges::MapBridge;
 use crate::vehicles::vehicle_wrecks::{box_distance, hull_local, WRECK_COVER_RIM_M};
@@ -88,11 +89,11 @@ impl SimWorld {
                 let a = a.clamp(-hl, hl);
                 let c = side
                     * (hw + COVER_HUG_GAP_M.max(crate::vehicles::tank_hulls::SOLDIER_HULL_CLEARANCE_M + 0.05));
-                let (s, co) = w.yaw.sin_cos();
+                let (s, co) = w.yaw.psin_cos();
                 px = w.x + a * s + c * co;
                 pz = w.z + a * co - c * s;
                 // Look across the hull, away from this side.
-                face = (-side * co).atan2(side * s);
+                face = (-side * co).patan2(side * s);
             }
             // BUG-473 (M84): nobody stands inside a hull, a map wreck's included.
             // BUG-640 (M87): nor in a man who has his place already.

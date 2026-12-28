@@ -31,6 +31,7 @@
 //! is 15 m long and was one disc of 4 m, and through the US Forces posts until their officer
 //! was called, though those stand from the start.
 
+use poz2_map::portable_math::PortableMath;
 use crate::base::base_modules::{BaseModule, BaseModuleKind, BaseModuleState};
 use crate::{
     BuildingKind, Faction, PlacedBuilding, PlayerId, SimWorld, building_obstacle_radius,
@@ -62,7 +63,7 @@ impl SimWorld {
     /// BUG-521: the way a base founded at `(x, z)` looks: as its start on the map does, or to
     /// the middle of a map whose starts say nothing.
     pub(crate) fn m85_front_of_start(&self, x: f32, z: f32) -> f32 {
-        self.map.start_front(x, z).unwrap_or_else(|| (-x).atan2(-z))
+        self.map.start_front(x, z).unwrap_or_else(|| (-x).patan2(-z))
     }
 
     fn is_british_post(&self, b: &PlacedBuilding) -> bool {
@@ -207,7 +208,7 @@ impl SimWorld {
             return ahead;
         };
         let front = self.base_front(b.owner);
-        let side = (b.x - p.hq_x) * front.cos() - (b.z - p.hq_z) * front.sin();
+        let side = (b.x - p.hq_x) * front.pcos() - (b.z - p.hq_z) * front.psin();
         // Straight across from the Platoon Post; from the Company Post past the corner of the
         // headquarters, which stands beside its door.
         let (turn, play) = match b.kind {

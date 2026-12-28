@@ -322,6 +322,20 @@ pub enum ClientMsg {
         player_id: u8,
         commands: Vec<SimCommand>,
     },
+    /// The hash of the sender's world before the orders of `tick`, for a tick the host sent a
+    /// [`TickBundle::host_state_hash`] with.
+    StateHash {
+        tick: u64,
+        hash: u64,
+    },
+    /// Send me the host's world: mine is wrong. Answered with [`ResyncMsg::ResyncSnapshot`].
+    RequestResync,
+    /// The world of a [`ResyncMsg::ResyncSnapshot`] is loaded and hashes to `state_hash` here,
+    /// before its catch-up.
+    ResyncAck {
+        tick: u64,
+        state_hash: u64,
+    },
     Ping {
         seq: u32,
     },
@@ -373,7 +387,38 @@ pub enum ServerMsg {
     },
 }
 
-/// One framed JSON payload. Clients send [`NetMessage::Client`]; the host sends [`NetMessage::Server`].
+/// Messages the host writes to clients whose match is no longer its own, and to those who wait
+/// for them ([`crate::NetClient::poll_resync`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ResyncMsg {
+    /// The worlds of `players` (lobby seats, called `names`) are not the host's any more since
+    /// `tick` at the latest. Sent to everybody, and the match waits until
+    /// [`ResyncMsg::DesyncResolved`]. Whoever is named asks for the host's world with
+    /// [`ClientMsg::RequestResync`].
+    DesyncAlert {
+        tick: u64,
+        players: Vec<u8>,
+        names: Vec<String>,
+    },
+    /// The host's world before the orders of `tick`, and the ticks from there on: throw the old
+    /// world and its waiting ticks away, load this one, answer [`ClientMsg::ResyncAck`] and play
+    /// `catch_up`.
+    ResyncSnapshot {
+        tick: u64,
+        state_hash: u64,
+        #[serde(with = "crate::session_proto::b64")]
+        snapshot_bytes: Vec<u8>,
+        #[serde(default)]
+        catch_up: Vec<TickBundle>,
+    },
+    /// Everybody plays the same match again, and it goes on.
+    DesyncResolved {
+        tick: u64,
+    },
+}
+
+/// One framed JSON payload. Clients send [`NetMessage::Client`]; the host sends [`NetMessage::Server`]
+/// and [`NetMessage::Resync`].
 /// Milestone 40 session servers and peers ([`crate::GameServer`], [`crate::GamePeer`]) speak
 /// [`NetMessage::Session`] in both directions.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -381,6 +426,7 @@ pub enum ServerMsg {
 pub enum NetMessage {
     Client(ClientMsg),
     Server(ServerMsg),
+    Resync(ResyncMsg),
     Session(crate::session_proto::NetMsg),
     /// Milestone 78: match browser, automatch queue and ladder ([`crate::matchmaker`]).
     Directory(crate::directory::DirectoryMsg),

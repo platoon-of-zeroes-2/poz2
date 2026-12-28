@@ -46,6 +46,10 @@ pub struct M70State {
     /// ([`SimWorld::shell_cover_mults`]); `None` for a grenade or a charge.
     #[serde(skip)]
     pub(crate) blast_cover: Option<(f32, f32)>,
+    /// The mortar, howitzer or launcher whose shell is bursting now
+    /// ([`SimWorld::reveal_shelling`]).
+    #[serde(skip)]
+    pub(crate) shelling: Option<crate::indirect::shelling_reveal::ShellPiece>,
 }
 
 /// Seconds into a match during which [`crate::SimCommand::SetRetailLoadout`] is accepted: long

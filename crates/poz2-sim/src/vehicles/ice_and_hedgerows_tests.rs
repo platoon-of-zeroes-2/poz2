@@ -1,6 +1,7 @@
 //! Milestone 20 lane A: opposing team starts, retail crush tiers and hedgerows, building
 //! corner scrapes and fire, breakable winter ice, the Kübelwagen's capture rate and
 //! camouflage, and the City 17 / Langres / Red Ball Express pathing audit.
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 
 // ---- helpers ------------------------------------------------------------------------
@@ -1037,7 +1038,7 @@ fn heavy_tank_breaks_badly_cracked_ice() {
             let i = cz * g.width + cx;
             g.hp[i] = ICE_CELL_HP * 0.25;
             g.cells[i] = IceCellState::CrackedIce;
-            g.refreeze_secs[i] = 30.0;
+            g.refreeze_secs[i] = ICE_REGEN_DELAY_SECS;
         }
     }
     let mut seen = BTreeSet::new();
@@ -1076,9 +1077,23 @@ fn holes_refreeze() {
         IceCellState::SolidIce,
         "thick again"
     );
-    // Total 45-60 s from shattering to solid.
-    let total = ICE_REFREEZE_SECS + ICE_THICKEN_SECS;
-    assert!((45.0..=60.0).contains(&total));
+    // Two and a quarter minutes from shattering to solid: a hole is an obstacle to fight
+    // round, not a pause.
+    assert_eq!(ICE_REFREEZE_SECS + ICE_THICKEN_SECS, 135.0);
+}
+
+/// Cracked ice thickens only after [`ICE_REGEN_DELAY_SECS`] without another blast.
+#[test]
+fn damaged_ice_waits_before_it_thickens() {
+    let mut w = icy_world();
+    w.damage_ice_near(0.0, 50.0, 2.0, ICE_CELL_HP * 0.5, None);
+    let hp = |w: &SimWorld| w.ice.as_ref().unwrap().hp_at_world(0.0, 50.0);
+    let hurt = hp(&w);
+    assert!(hurt > 0.0 && hurt < ICE_CELL_HP);
+    steps(&mut w, ICE_REGEN_DELAY_SECS - 1.0);
+    assert_eq!(hp(&w), hurt);
+    steps(&mut w, 3.0);
+    assert!(hp(&w) > hurt);
 }
 
 #[test]
@@ -1228,7 +1243,7 @@ fn audit_paths_from_starts_to_points_and_garrison_exits() {
                     // leaves by `garrison_connected_exit`, not by this last resort.
                     let open_sides = (0..64)
                         .filter(|i| {
-                            let (s, c) = (*i as f32 / 64.0 * std::f32::consts::TAU).sin_cos();
+                            let (s, c) = (*i as f32 / 64.0 * std::f32::consts::TAU).psin_cos();
                             (4..14).any(|r| inf.contains(b.x + s * r as f32, b.z + c * r as f32))
                         })
                         .count();

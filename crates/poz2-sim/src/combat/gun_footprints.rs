@@ -2,10 +2,15 @@
 //!
 //! - BUG-642: a team weapon does not set up while its gun reaches into a building. The crew
 //!   wheels it to the nearest clear ground first ([`SimWorld::m87_wheel_guns_clear`]).
+//! - A gun that is down, or going down, is not lifted again because of a wall: it was clear
+//!   when it went down. Where nothing fits the way it is told to look, the crew remembers
+//!   what it settled for ([`GunPost`]) and does not try again each time it is told.
 
+use poz2_map::portable_math::PortableMath;
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_3, FRAC_PI_6};
 
-use crate::{SIM_DT, SimWorld, Squad, SquadId, SquadRole};
+use serde::{Deserialize, Serialize};
+use crate::{SIM_DT, SIM_TICK_HZ, SimWorld, Squad, SquadId, SquadRole, wrap_angle};
 use crate::garrison::house_footprints::HouseBox;
 use crate::pathing::{NavAgent, NavGrid};
 
@@ -82,6 +87,58 @@ const GUN_WALL_GAP_M: f32 = 0.15;
 /// A gun this much farther (m) from its ordered spot than the nearest clear ground is there.
 const SHOVED_HOLD_SLACK_M: f32 = 1.5;
 
+/// A crew that has shoved its gun about for this long (ticks) sets it up where it stands.
+const SHOVE_TICKS: u16 = 12 * SIM_TICK_HZ as u16;
+/// The gun has left its post this far (m) from it, and an order to within this of where it
+/// was told to stand is the same one again.
+const POST_M: f32 = 1.5;
+/// Two directions within this (rad) are the same one.
+const SAME_WAY_RAD: f32 = crate::movement::infantry_gait::CREW_HOLDS_RAD;
+
+/// Where a gun among walls was told to stand and look, and what its crew settled for.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct GunPost {
+    /// Where it was sent, and which way it was told to look there (rad).
+    pub told: (f32, f32),
+    pub asked: f32,
+    /// Where it stands and looks instead.
+    pub at: (f32, f32),
+    pub laid: f32,
+    /// How long the crew has been shoving it about.
+    pub shoved_ticks: u16,
+    /// No ground near it is clear: it goes down where it stands, wall or no wall.
+    pub boxed_in: bool,
+}
+
+/// The last times a crew took its gun up of its own accord, and what it settled for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct GunCrewMemory {
+    #[serde(default)]
+    pub post: Option<GunPost>,
+    /// When it last took the gun up to turn it where it stands, ...
+    #[serde(default)]
+    pub turned_tick: Option<u64>,
+    /// ... and the squad it did so for, if it was for one to shoot.
+    #[serde(default)]
+    pub turned_for: Option<SquadId>,
+    /// The squad it was last told to shoot, and since when.
+    #[serde(default)]
+    pub told: Option<(SquadId, u64)>,
+    /// How often it was sent round to yet another squad before it had its gun down.
+    #[serde(default)]
+    pub changes: u8,
+    /// Since when that squad is out of its range.
+    #[serde(default)]
+    pub out_of_range_tick: Option<u64>,
+    /// The order to shoot that squad came as a change of plan, not as one of two given by
+    /// turns: the crew turns to it at once.
+    #[serde(default)]
+    pub told_plainly: bool,
+    /// How long (ticks) nobody has laid this vehicle's turret.
+    #[serde(default)]
+    pub turret_idle_ticks: u16,
+}
+
 /// What a gun may not reach into: intact houses and base structures.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct GunWalls {
@@ -93,11 +150,11 @@ pub(crate) struct GunWalls {
 impl GunWalls {
     /// Whether a gun with footprint `f` at `at`, looking along `yaw`, reaches into one.
     pub(crate) fn clip(&self, f: GunFootprint, at: (f32, f32), yaw: f32) -> bool {
-        let (s, c) = yaw.sin_cos();
+        let (s, c) = yaw.psin_cos();
         let mid = 0.5 * (f.front - f.back);
         let centre = (at.0 + s * mid, at.1 + c * mid);
         let (hl, hw) = (0.5 * (f.front + f.back), f.half_width);
-        let near = hl.hypot(hw) + GUN_WALL_GAP_M;
+        let near = hl.phypot(hw) + GUN_WALL_GAP_M;
         let corners = [(hl, hw), (hl, -hw), (-hl, -hw), (-hl, hw)]
             .map(|(a, b)| (centre.0 + s * a + c * b, centre.1 + c * a - s * b));
         self.houses
@@ -107,7 +164,7 @@ impl GunWalls {
             || self.discs.iter().any(|&(x, z, r)| {
                 let (dx, dz) = (x - centre.0, z - centre.1);
                 let (a, b) = (dx * s + dz * c, dx * c - dz * s);
-                (a.abs() - hl).max(0.0).hypot((b.abs() - hw).max(0.0)) < r
+                (a.abs() - hl).max(0.0).phypot((b.abs() - hw).max(0.0)) < r
             })
     }
 }
@@ -147,6 +204,7 @@ fn stands_to_set_up(sq: &Squad) -> bool {
 /// while it still turns to where it is to look.
 pub(crate) fn gun_waits(sq: &Squad, walls: &GunWalls) -> bool {
     stands_to_set_up(sq)
+        && !sq.gun_crew.post.is_some_and(|p| p.boxed_in)
         && gun_footprint(&sq.retail_squad, sq.role).is_some_and(|f| {
             [Some(sq.facing_yaw), sq.desired_facing]
                 .into_iter()
@@ -155,9 +213,11 @@ pub(crate) fn gun_waits(sq: &Squad, walls: &GunWalls) -> bool {
         })
 }
 
-/// Whether the weapon of `sq`, set up where it stands, would reach into a building.
-pub(crate) fn gun_clips(sq: &Squad, walls: &GunWalls) -> bool {
+/// Whether the weapon of `sq`, not yet down, would reach into a building where it stands.
+fn gun_clips(sq: &Squad, walls: &GunWalls) -> bool {
     stands_to_set_up(sq)
+        && sq.setup_progress <= 0.0
+        && !sq.gun_crew.post.is_some_and(|p| p.boxed_in)
         && gun_footprint(&sq.retail_squad, sq.role).is_some_and(|f| {
             walls.clip(f, (sq.x, sq.z), sq.desired_facing.unwrap_or(sq.facing_yaw))
         })
@@ -174,7 +234,7 @@ fn clear_gun_spot(
 ) -> Option<(f32, f32)> {
     let open = |p: (f32, f32)| !nav.is_blocked_world_for(p.0, p.1, NavAgent::Infantry);
     let reached = |p: (f32, f32)| {
-        let n = (p.0 - at.0).hypot(p.1 - at.1).ceil().max(1.0) as i32;
+        let n = (p.0 - at.0).phypot(p.1 - at.1).ceil().max(1.0) as i32;
         let on = |i: i32| {
             let t = i as f32 / n as f32;
             (at.0 + (p.0 - at.0) * t, at.1 + (p.1 - at.1) * t)
@@ -190,8 +250,32 @@ fn clear_gun_spot(
     };
     (1..=(SHOVE_MAX_M / 0.25) as i32)
         .flat_map(|k| (0..24).map(move |t| (k as f32 * 0.25, yaw + t as f32 * 0.2618)))
-        .map(|(d, turn)| (at.0 + d * turn.sin(), at.1 + d * turn.cos()))
+        .map(|(d, turn)| (at.0 + d * turn.psin(), at.1 + d * turn.pcos()))
         .find(|&p| !walls.clip(f, p, yaw) && open(p) && reached(p))
+}
+
+/// The ways a boxed-in gun may look instead, beside the one it was told: the nearest first.
+const TURNS: [f32; 7] = [
+    0.0, FRAC_PI_6, -FRAC_PI_6, FRAC_PI_3, -FRAC_PI_3, FRAC_PI_2, -FRAC_PI_2,
+];
+
+/// A gun told again to look where nothing fits keeps looking the way it settled for, and one
+/// that has left its post forgets it.
+fn keep_post(sq: &mut Squad) {
+    let Some(post) = sq.gun_crew.post else {
+        return;
+    };
+    let off = (sq.x - post.at.0).phypot(sq.z - post.at.1);
+    let same = |yaw: f32, way: f32| wrap_angle(yaw - way).abs() <= SAME_WAY_RAD;
+    if !stands_to_set_up(sq)
+        || off > POST_M
+        || sq.desired_facing.is_some_and(|f| !same(f, post.asked) && !same(f, post.laid))
+    {
+        sq.gun_crew.post = None;
+    } else if sq.desired_facing.is_some_and(|f| !same(f, post.laid)) {
+        // Down already, or on its way round to there.
+        sq.desired_facing = (!same(sq.facing_yaw, post.laid)).then_some(post.laid);
+    }
 }
 
 impl SimWorld {
@@ -214,10 +298,15 @@ impl SimWorld {
     }
 
     /// BUG-642: a crew told to set up where its gun would reach into a building shoves it to
-    /// the nearest clear ground and sets it up there, still looking the way it was told. A
-    /// gun already down lifts its trails first. Until it is clear it does not set up
-    /// (`step_movement` asks [`gun_waits`]).
+    /// the nearest clear ground and sets it up there, still looking the way it was told. Until
+    /// it is clear it does not set up (`step_movement` asks [`gun_waits`]).
+    ///
+    /// A gun that is down stays down. It used to be taken up for every wall its barrel came
+    /// to touch: when a friend nudged it, when a mortar swung round to its next target, or
+    /// because it was told once more to look where there was no room. It went down again
+    /// beside the wall and up again, for as long as the cause lasted.
     pub(crate) fn m87_wheel_guns_clear(&mut self, walls: &GunWalls) {
+        self.squads.values_mut().for_each(keep_post);
         let ids: Vec<SquadId> = self
             .squads
             .values()
@@ -228,7 +317,6 @@ impl SimWorld {
             let Some(sq) = self.squads.get_mut(&id) else {
                 continue;
             };
-            crate::combat::team_weapon_pack_up::begin_team_weapon_pack_up(sq);
             if sq.packup_timer_secs > 0.0 || sq.is_pinned() {
                 continue;
             }
@@ -237,25 +325,36 @@ impl SimWorld {
             };
             let yaw = sq.desired_facing.unwrap_or(sq.facing_yaw);
             let at = (sq.x, sq.z);
+            let post = sq.gun_crew.post.get_or_insert(GunPost {
+                told: at,
+                asked: yaw,
+                at,
+                laid: yaw,
+                shoved_ticks: 0,
+                boxed_in: false,
+            });
+            post.shoved_ticks += 1;
             // Boxed in for the way it looks: it looks along the nearest way that fits.
-            let turns = [
-                0.0, FRAC_PI_6, -FRAC_PI_6, FRAC_PI_3, -FRAC_PI_3, FRAC_PI_2, -FRAC_PI_2,
-            ];
-            let Some((turn, to)) = turns
+            let spot = TURNS
                 .into_iter()
                 .find_map(|t| Some((t, clear_gun_spot(&self.nav, walls, f, at, yaw + t)?)))
-            else {
+                .filter(|_| post.shoved_ticks <= SHOVE_TICKS);
+            let Some((turn, to)) = spot else {
+                // Nor any other way, or it gets nowhere: here, then.
+                post.boxed_in = true;
                 continue;
             };
             if turn != 0.0 {
-                sq.desired_facing = Some(crate::wrap_angle(yaw + turn));
+                post.laid = wrap_angle(yaw + turn);
+                sq.desired_facing = Some(post.laid);
             }
-            let left = (to.0 - at.0).hypot(to.1 - at.1);
+            let left = (to.0 - at.0).phypot(to.1 - at.1);
             let step = (sq.speed * SHOVE_PACE * SIM_DT).min(left);
             let k = step / left.max(1e-4);
             let by = ((to.0 - at.0) * k, (to.1 - at.1) * k);
             sq.x += by.0;
             sq.z += by.1;
+            post.at = (sq.x, sq.z);
             // The men walk after it; they are not carried.
             for o in &mut sq.slot_offsets {
                 o.0 -= by.0;
@@ -273,7 +372,7 @@ impl SimWorld {
         (x, z): (f32, f32),
         facing: Option<f32>,
     ) -> bool {
-        let far = (sq.x - x).hypot(sq.z - z);
+        let far = (sq.x - x).phypot(sq.z - z);
         if !stands_to_set_up(sq) || far > SHOVE_MAX_M {
             return false;
         }
@@ -287,8 +386,15 @@ impl SimWorld {
         for h in &walls.houses {
             at = h.outside(at);
         }
+        // Sent back to where there was no room for it.
+        if sq.gun_crew.post.is_some_and(|p| {
+            (p.told.0 - at.0).phypot(p.told.1 - at.1) <= POST_M
+                && facing.is_none_or(|f| wrap_angle(f - p.asked).abs() <= SAME_WAY_RAD)
+        }) {
+            return true;
+        }
         walls.clip(f, at, yaw)
             && clear_gun_spot(&self.nav, &walls, f, at, yaw)
-                .is_some_and(|p| far <= (p.0 - x).hypot(p.1 - z) + SHOVED_HOLD_SLACK_M)
+                .is_some_and(|p| far <= (p.0 - x).phypot(p.1 - z) + SHOVED_HOLD_SLACK_M)
     }
 }

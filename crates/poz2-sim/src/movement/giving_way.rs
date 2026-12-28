@@ -17,6 +17,7 @@
 //! **Standing.** A vehicle that stands is a thing to walk round, like a wreck: nobody takes his
 //! place in it ([`SimWorld::m85_parked_hulls_near`]).
 
+use poz2_map::portable_math::PortableMath;
 use crate::vehicles::tank_hulls::{Hull, SOLDIER_HULL_CLEARANCE_M};
 use crate::{
     brakes_in, curve_pace, dist_sq, wrap_angle, BESIDE_GOAL_M, LIGHT_VEHICLE_SIDESTEP_MIN_SPEED,
@@ -100,7 +101,7 @@ pub(crate) fn course(sq: &Squad) -> Vec<((f32, f32), (f32, f32))> {
     let top = sq.speed * hurt(crate::vehicles::vehicle_criticals::ENGINE_DAMAGED_SPEED_MULT) * if back { 0.78 } else { 1.0 };
     let top = top.max(sq.cur_speed);
     let heading = |yaw: f32, back: bool| {
-        let (s, c) = yaw.sin_cos();
+        let (s, c) = yaw.psin_cos();
         if back { (-s, -c) } else { (s, c) }
     };
     let (mut at, mut yaw, mut speed) = ((sq.x, sq.z), sq.facing_yaw, sq.cur_speed);
@@ -125,19 +126,19 @@ pub(crate) fn course(sq: &Squad) -> Vec<((f32, f32), (f32, f32))> {
             continue;
         };
         let (dx, dz) = (to.0 - at.0, to.1 - at.1);
-        let dist = dx.hypot(dz);
+        let dist = dx.phypot(dz);
         let last = next + 1 == way.len();
         let turned = if back { std::f32::consts::PI } else { 0.0 };
-        let off = wrap_angle(dx.atan2(dz) + turned - yaw);
+        let off = wrap_angle(dx.patan2(dz) + turned - yaw);
         turns = match (wheeled, turns) {
             // A goal inside its turning circle: it backs and fills.
             (true, false) => {
                 let end = way[way.len() - 1];
-                let near = (end.0 - at.0).hypot(end.1 - at.1) < 18.0;
+                let near = (end.0 - at.0).phypot(end.1 - at.1) < 18.0;
                 let dir = heading(yaw, back);
                 let r = (speed / sq.rotation_rate_rad.max(0.05)).max(WHEELED_TURN_RADIUS_M);
                 let (on, beside) = (dx * dir.0 + dz * dir.1, (dx * dir.1 - dz * dir.0).abs());
-                near && off.abs() > THREE_POINT_TURN_RAD && on.hypot(beside - r) < r
+                near && off.abs() > THREE_POINT_TURN_RAD && on.phypot(beside - r) < r
             }
             (true, true) => off.abs() > 0.40,
             (false, on) => {
@@ -185,8 +186,8 @@ pub(crate) fn course(sq: &Squad) -> Vec<((f32, f32), (f32, f32))> {
                 most = most.min(curve_pace(wheeled, rate, off.abs(), dist));
             }
             let turns_there = |next: &(f32, f32)| {
-                let on = (next.0 - to.0).atan2(next.1 - to.1);
-                !wheeled && wrap_angle(on - dx.atan2(dz)).abs() > PIVOT_ENTER
+                let on = (next.0 - to.0).patan2(next.1 - to.1);
+                !wheeled && wrap_angle(on - dx.patan2(dz)).abs() > PIVOT_ENTER
             };
             if way.get(next + 1).is_some_and(turns_there) {
                 most = most.min(brakes_in(dist, decel));
@@ -230,7 +231,7 @@ impl Lane {
         let course = course(sq);
         let gets_on = |k: usize| {
             let (a, b) = (course[k - 1].0, course[k].0);
-            (b.0 - a.0).hypot(b.1 - a.1) > 0.06
+            (b.0 - a.0).phypot(b.1 - a.1) > 0.06
         };
         let poses: Vec<Pose> = course
             .iter()
@@ -241,13 +242,13 @@ impl Lane {
                 moves: course.len() > 1 && gets_on(k.max(1)),
             })
             .collect();
-        let far = |p: &Pose| (p.at.0 - sq.x).hypot(p.at.1 - sq.z);
+        let far = |p: &Pose| (p.at.0 - sq.x).phypot(p.at.1 - sq.z);
         Self {
             team: sq.team,
             crusher: sq.can_crush_infantry(),
             hull: half.0,
             nose: half.1,
-            reach: poses.iter().map(far).fold(0.0, f32::max) + half.0.hypot(half.1),
+            reach: poses.iter().map(far).fold(0.0, f32::max) + half.0.phypot(half.1),
             poses,
         }
     }
@@ -291,7 +292,7 @@ impl Man {
     fn after(&self, plan: &Plan, k: usize) -> (f32, f32) {
         // He gathers pace, and turns, no faster than he can.
         let lag = |from: (f32, f32), to: (f32, f32)| {
-            let change = (to.0 - from.0).hypot(to.1 - from.1);
+            let change = (to.0 - from.0).phypot(to.1 - from.1);
             0.5 * change / (crate::movement::infantry_gait::GATHER_STRIDES * self.stride)
         };
         let first = (k.min(plan.ticks) as f32 - lag(self.last, plan.step)).max(0.0);
@@ -299,7 +300,7 @@ impl Man {
             self.at.0 + plan.step.0 * first,
             self.at.1 + plan.step.1 * first,
         );
-        let want = self.want.0.hypot(self.want.1);
+        let want = self.want.0.phypot(self.want.1);
         if !plan.goes_on || want < STANDS_M || k <= plan.ticks {
             return at;
         }
@@ -312,11 +313,11 @@ impl Man {
     /// nothing, the hurry and the change of step.
     fn cost(&self, plan: &Plan, free: (f32, f32)) -> f32 {
         let end = self.after(plan, AHEAD_TICKS);
-        let behind = (end.0 - free.0).hypot(end.1 - free.1);
-        let pace = plan.step.0.hypot(plan.step.1);
+        let behind = (end.0 - free.0).phypot(end.1 - free.1);
+        let pace = plan.step.0.phypot(plan.step.1);
         let walked = pace * plan.ticks as f32;
         let hurried = (pace - self.stride).max(0.0) * plan.ticks as f32;
-        let change = (plan.step.0 - self.last.0).hypot(plan.step.1 - self.last.1);
+        let change = (plan.step.0 - self.last.0).phypot(plan.step.1 - self.last.1);
         (behind + DETOUR_COST * walked + HURRY_COST * hurried + CHANGE_COST * change) / self.stride
     }
 
@@ -362,11 +363,11 @@ pub(crate) fn make_way(
     let (danger, first) = man.danger(&goes_on, lanes, f32::MAX);
     let soon = |k: &usize| {
         let there = man.after(&goes_on, *k);
-        let way = (there.0 - man.at.0).hypot(there.1 - man.at.1);
+        let way = (there.0 - man.at.0).phypot(there.1 - man.at.1);
         *k <= WARN_TICKS && way <= WARN_M
     };
     first.filter(soon)?;
-    let want = man.want.0.hypot(man.want.1);
+    let want = man.want.0.phypot(man.want.1);
     let walks = want >= STANDS_M;
     // The directions count from the one he means to go in, or from across the vehicle's way.
     let ahead = if walks {
@@ -377,7 +378,7 @@ pub(crate) fn make_way(
     };
     let mut steps = vec![(0.0, 0.0)];
     for k in 0..DIRECTIONS {
-        let (s, c) = (k as f32 * std::f32::consts::TAU / DIRECTIONS as f32).sin_cos();
+        let (s, c) = (k as f32 * std::f32::consts::TAU / DIRECTIONS as f32).psin_cos();
         let dir = (ahead.0 * c - ahead.1 * s, ahead.0 * s + ahead.1 * c);
         for pace in PACES {
             // He slows down on his way; aside he steps briskly.
@@ -463,7 +464,7 @@ impl SimWorld {
             .filter(|s| on_the_field(s) && !drives(s))
             .filter(|s| {
                 let (a, b) = self.vehicle_hull_half(s);
-                let r = reach + a.hypot(b);
+                let r = reach + a.phypot(b);
                 dist_sq(x, z, s.x, s.z) <= r * r
             })
             .map(|s| self.m85_hull_of(s))
@@ -479,7 +480,7 @@ pub(crate) fn lanes_of<'a>(lanes: &'a [Lane], sq: &Squad) -> Vec<&'a Lane> {
         return Vec::new();
     }
     let men = sq.slot_offsets.iter().take(sq.models as usize);
-    let wide = men.map(|o| o.0.hypot(o.1)).fold(0.0f32, f32::max) + 6.0;
+    let wide = men.map(|o| o.0.phypot(o.1)).fold(0.0f32, f32::max) + 6.0;
     lanes
         .iter()
         .filter(|l| !(l.crusher && l.team != sq.team))
@@ -499,7 +500,7 @@ pub(crate) fn waits(lanes: &[&Lane], sq: &Squad, pace: f32) -> bool {
         return false;
     };
     let lanes: Vec<&Lane> = lanes.iter().copied().filter(|l| l.poses[0].moves).collect();
-    let leg = (next.0 - at.0).hypot(next.1 - at.1);
+    let leg = (next.0 - at.0).phypot(next.1 - at.1);
     if lanes.is_empty() || leg < 1e-3 {
         return false;
     }

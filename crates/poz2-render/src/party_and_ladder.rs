@@ -1,11 +1,14 @@
 //! Playing as a party, the leaderboards, and watching live matches.
 //!
-//! Three panels open from the main menu, all over the matchmaker connection and server list
+//! Four panels open from the main menu, all over the matchmaker connection and server list
 //! of [`crate::lobby::online`]:
 //!
 //! - **Party.** Two to four friends share a six-character code, pick their armies, say they
 //!   are ready, and the leader queues them for 2v2, 3v3 or 4v4. The server keeps them on one
-//!   team. The party stays together after the match.
+//!   team. The party stays together after the match. The War Room has a strip with the same
+//!   party in it ([`crate::lobby::friends_ui`]).
+//! - **Friends.** Everybody on the friends list, what they are doing, and an invitation a click
+//!   away.
 //! - **Leaderboards.** The best players of a queue, a search by name, and the latest matches,
 //!   everyone's or one player's. Without a server the panel says so and the rest of the game
 //!   goes on.
@@ -21,14 +24,15 @@ use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 use poz2_net::{
     DirectoryMsg, LADDER_FACTIONS, LadderStanding, LiveMatch, MAX_PARTY, MatchRecord, PARTY_CODE_LEN, PartyMember,
-    PartyView, TeamSize, faction_label, normalize_party_code, session_addr_on,
+    PartyView, SearchOptions, TeamSize, faction_label, normalize_party_code, position_label, session_addr_on,
 };
 
 use crate::lobby::online::{
-    BrowserRow, M78Button, M78Text, OnlineState, VETO_BUTTONS, ask_own_card, ensure_matchmaker, look_up_card,
+    BrowserRow, M78Button, M78Text, OnlineState, VETO_BUTTONS, ask_own_card, ensure_matchmaker, keep_matchmaker, look_up_card,
     map_title, refresh_browser, request_session, search_begins, send_mm, spawn_ai_level_row, spawn_launch_now,
-    spawn_link_steam, spawn_opponents,
+    check_button, spawn_link_steam, spawn_opponents,
 };
+use crate::lobby::friends_ui::{self, FriendsState};
 use crate::lobby::widgets::{button, row, set_color, set_text, text};
 use crate::lobby::{
     BRASS, BRASS_DIM, FIELD_BG, GO, GO_EDGE, LobbyState, MUTED, PANEL_BG, PAPER, ROW_BG, STEEL_EDGE,
@@ -43,7 +47,7 @@ const BOARD_ROWS: usize = 10;
 const MATCH_ROWS: usize = 5;
 /// Matches the Watch Live list shows.
 const WATCH_ROWS: usize = 8;
-/// Over the main menu and the match room, with the other online panels.
+/// Over the main menu and the lobby, with the other online panels.
 const SHEET_Z: i32 = 209;
 /// A search goes out once the player stops typing.
 const SEARCH_PAUSE: Duration = Duration::from_millis(300);
@@ -63,6 +67,7 @@ const LIVE_RED: Color = Color::srgb(0.97, 0.34, 0.27);
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sheet {
     Party,
+    Friends,
     Ladder,
     Watch,
 }
@@ -72,6 +77,7 @@ pub enum Sheet {
 pub enum Field {
     PartyCode,
     PlayerName,
+    FriendName,
 }
 
 /// What the three panels know. Part of [`OnlineState`].
@@ -87,6 +93,7 @@ pub struct SocialState {
     pub new_party_mode: TeamSize,
     /// A party code typed by hand.
     pub code: String,
+    pub(crate) friends: FriendsState,
 
     pub board_mode: TeamSize,
     pub search: String,
@@ -96,8 +103,7 @@ pub struct SocialState {
     pub board: Vec<LadderStanding>,
     /// The server's answer.
     server_board: Vec<LadderStanding>,
-    /// Whose matches are listed; `None` for everyone's.
-    pub player: Option<String>,
+    /// The latest matches here, everyone's.
     pub matches: Vec<MatchRecord>,
     /// The server has not answered these yet.
     board_asked: bool,
@@ -117,12 +123,12 @@ impl Default for SocialState {
             party_status: String::new(),
             new_party_mode: TeamSize::TwoVTwo,
             code: String::new(),
+            friends: FriendsState::default(),
             board_mode: TeamSize::OneVOne,
             search: String::new(),
             search_typed: None,
             board: Vec::new(),
             server_board: Vec::new(),
-            player: None,
             matches: Vec::new(),
             board_asked: false,
             matches_asked: false,
@@ -155,6 +161,7 @@ pub(crate) fn open_sheet(online: &mut OnlineState, lobby: &mut LobbyState, sheet
     lobby.editing_join_addr = false;
     match sheet {
         Sheet::Party => ensure_matchmaker(online, lobby),
+        Sheet::Friends => keep_matchmaker(online, lobby),
         Sheet::Ladder => request_board(online, lobby),
         Sheet::Watch => refresh_browser(online, lobby),
     }
@@ -235,8 +242,11 @@ fn party_changed(online: &mut OnlineState, view: PartyView) {
     // The automatch panel's queue and army follow: they name the search and the loadout.
     if online.am_mode != view.mode {
         online.am_mode = view.mode;
-        online.am_vetoes.clear();
+        online.veto_tab = view.mode;
     }
+    online.am_both_sides = false;
+    // Only queues the whole party fits into on one team, and larger than its own.
+    online.am_extra_modes.retain(|m| *m != view.mode && m.per_team() >= view.members.len());
     if let Some(army) = view.members.get(view.you).and_then(|me| LADDER_FACTIONS.iter().position(|f| *f == me.faction)) {
         online.am_faction = army;
     }
@@ -262,7 +272,7 @@ pub(crate) fn link_lost(online: &mut OnlineState, why: &str) {
     };
     online.social.offline = Some(format!(
         "{why} Leaderboards and match history come from a poz2-server; none is at {}. Set its address in the \
-         lobby's Ranked panel. Everything else works without one.",
+         Custom Matches window, under Direct Server. Everything else works without one.",
         online.matchmaker
     ));
     online.social.server_board.clear();
@@ -308,20 +318,15 @@ pub(crate) fn merge_board(online: &mut OnlineState) {
     social.board = merged(&social.server_board, &online.site.board.rows, social.board_mode, BOARD_ROWS);
 }
 
-/// The CoH2 matches to list after the server's: those of the player picked, or this player's
-/// own while there are no others.
-fn coh2_matches<'a>(online: &'a OnlineState, lobby: &LobbyState) -> &'a [Coh2Match] {
-    let career = match &online.social.player {
-        Some(name) => online.site.career_of(name, lobby),
-        None => online.site.career.as_ref().filter(|_| online.social.matches.is_empty()),
-    };
+/// This player's own CoH2 matches, listed while there are no others.
+fn coh2_matches(online: &OnlineState) -> &[Coh2Match] {
+    let career = online.site.career.as_ref().filter(|_| online.social.matches.is_empty());
     career.map_or(&[], |c| &c.coh2_recent_matches)
 }
 
 fn ask_matches(online: &mut OnlineState) {
     online.social.matches_asked = true;
-    let name = online.social.player.clone();
-    send_mm(online, DirectoryMsg::MatchHistory { name, mode: None, limit: MATCH_ROWS as u32 });
+    send_mm(online, DirectoryMsg::MatchHistory { name: None, mode: None, limit: MATCH_ROWS as u32 });
 }
 
 /// A match this player was in has been rated.
@@ -355,11 +360,13 @@ pub(crate) fn apply_message(online: &mut OnlineState, msg: DirectoryMsg) {
             online.social.board_asked = false;
             merge_board(online);
         }
-        DirectoryMsg::MatchHistoryRows { name, rows, .. } if name == online.social.player => {
+        DirectoryMsg::MatchHistoryRows { name: None, rows, .. } => {
             online.social.matches = rows;
             online.social.matches_asked = false;
         }
-        _ => {}
+        // For the card of that player.
+        DirectoryMsg::MatchHistoryRows { name: Some(name), rows, .. } => online.site.server_listed(&name, &rows),
+        other => friends_ui::apply_message(online, other),
     }
 }
 
@@ -417,12 +424,12 @@ pub(crate) fn min_sec(secs: u64) -> String {
     format!("{}m {:02}s", secs / 60, secs % 60)
 }
 
-fn clock(secs: u32) -> String {
+pub(crate) fn clock(secs: u32) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
 }
 
 /// `3 h ago`.
-fn ago(then: u64, now: u64) -> String {
+pub(crate) fn ago(then: u64, now: u64) -> String {
     match now.saturating_sub(then) {
         s if s < 60 => "just now".into(),
         s if s < 3_600 => format!("{} min ago", s / 60),
@@ -454,7 +461,11 @@ fn live_side(live: &LiveMatch, team: usize) -> String {
 
 /// Texts the panels fill in.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
-enum SocialText {
+pub(crate) enum SocialText {
+    /// `PARTY  2/4`.
+    PartyCount,
+    /// Everybody in the party on one line, or how to get into one.
+    PartyMembers,
     PartyCode,
     TypedCode,
     MemberName(u8),
@@ -482,7 +493,30 @@ fn field_text(value: &str, typing: bool, hint: &str) -> (String, Color) {
     }
 }
 
-fn party_line(online: &OnlineState) -> (String, Color) {
+/// `Ann leads \u{b7} Ben is ready \u{b7} Cid is not ready`.
+fn members_line(online: &OnlineState) -> (String, Color) {
+    let social = &online.social;
+    let Some(party) = &social.party else {
+        let line = if social.party_status.is_empty() {
+            "Invite a friend below, or open a party and send its code."
+        } else {
+            &social.party_status
+        };
+        return (line.to_string(), PAPER);
+    };
+    let most = if party.members.len() > 2 { 12 } else { 20 };
+    let of = |(i, m): (usize, &PartyMember)| {
+        let name = clip_chars(&m.name, most);
+        match (i, m.ready) {
+            (0, _) => format!("{name} leads"),
+            (_, true) => format!("{name} ready"),
+            (_, false) => format!("{name} not ready"),
+        }
+    };
+    (party.members.iter().enumerate().map(of).collect::<Vec<_>>().join(" \u{b7} "), PAPER)
+}
+
+pub(crate) fn party_line(online: &OnlineState) -> (String, Color) {
     let social = &online.social;
     let Some(party) = &social.party else { return (social.party_status.clone(), PAPER) };
     if party.queued {
@@ -498,14 +532,13 @@ fn party_line(online: &OnlineState) -> (String, Color) {
 
 fn board_cell(row: &LadderStanding, col: u8) -> String {
     match col {
-        0 => row.position.to_string(),
+        0 => position_label(row.position),
         1 => clip_chars(&row.name, 22),
-        // Nobody knows the army of a CoH2 rank from another queue.
-        2 if row.faction.is_empty() => "Any".into(),
-        2 => faction_label(&row.faction).into(),
+        2 => format!("{:.0}", row.elo),
         3 => row.rank.to_string(),
-        4 => format!("{:.0}", row.elo),
-        _ => record_label(row),
+        4 => record_label(row),
+        _ if row.streak == 0 => "-".into(),
+        _ => format!("{:+}", row.streak),
     }
 }
 
@@ -531,11 +564,15 @@ fn social_text(online: &OnlineState, lobby: &LobbyState, live: &[(&BrowserRow, &
     let nothing = || (String::new(), PAPER);
     let member = |i: u8| social.party.as_ref().and_then(|p| Some((p, p.members.get(usize::from(i))?)));
     let record = |i: u8| social.matches.get(usize::from(i));
-    let coh2 = |i: u8| coh2_matches(online, lobby).get(usize::from(i).checked_sub(social.matches.len())?);
+    let coh2 = |i: u8| coh2_matches(online).get(usize::from(i).checked_sub(social.matches.len())?);
     match role {
+        SocialText::PartyCount => {
+            (format!("PARTY  {}/{MAX_PARTY}", social.party.as_ref().map_or(1, |p| p.members.len())), BRASS)
+        }
+        SocialText::PartyMembers => members_line(online),
         SocialText::PartyCode => (social.party.as_ref().map(|p| p.code.clone()).unwrap_or_default(), GO_EDGE),
         SocialText::TypedCode => {
-            field_text(&social.code, social.typing == Some(Field::PartyCode), "or type the code here")
+            field_text(&social.code, social.typing == Some(Field::PartyCode), "Type a code...")
         }
         SocialText::MemberName(i) => member(i).map_or_else(nothing, |(party, m)| {
             let mut name = clip_chars(&m.name, 24);
@@ -578,13 +615,10 @@ fn social_text(online: &OnlineState, lobby: &LobbyState, live: &[(&BrowserRow, &
             };
             (line, MUTED)
         }
-        SocialText::MatchesTitle if social.player.is_none() && !coh2_matches(online, lobby).is_empty() => {
+        SocialText::MatchesTitle if !coh2_matches(online).is_empty() => {
             ("YOUR LATEST COH2 MATCHES".into(), BRASS)
         }
-        SocialText::MatchesTitle => (
-            social.player.as_ref().map_or("RECENT MATCHES".into(), |name| format!("MATCHES OF {}", clip_chars(name, 24))),
-            BRASS,
-        ),
+        SocialText::MatchesTitle => ("RECENT MATCHES".into(), BRASS),
         SocialText::MatchHead(i) if record(i).is_none() => coh2(i).map_or_else(nothing, |m| {
             let line = [
                 format!("CoH2 {}", m.mode),
@@ -616,7 +650,7 @@ fn social_text(online: &OnlineState, lobby: &LobbyState, live: &[(&BrowserRow, &
         SocialText::MatchesStatus => {
             let line = match () {
                 () if social.offline.is_some() || !social.matches.is_empty() => "",
-                () if !coh2_matches(online, lobby).is_empty() => "",
+                () if !coh2_matches(online).is_empty() => "",
                 () if social.matches_asked => "Asking for matches...",
                 () => "No matches yet.",
             };
@@ -648,6 +682,8 @@ pub(crate) enum SocialButton {
     PartyCreate,
     PartyPaste,
     PartyType,
+    /// Join by the code typed in, or else by the one on the clipboard.
+    PartyJoin,
     PartyCopy,
     PartyKick(u8),
     PartyReady,
@@ -660,14 +696,13 @@ pub(crate) enum SocialButton {
     BoardSearch,
     BoardRefresh,
     BoardRow(u8),
-    AllMatches,
     WatchRefresh,
     Watch(u8),
 }
 
 /// Parts of a panel that come and go.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
-enum SocialBlock {
+pub(crate) enum SocialBlock {
     NoParty,
     InParty,
     Member(u8),
@@ -677,7 +712,7 @@ enum SocialBlock {
 }
 
 const BOARD_COLS: [(&str, f32); 6] =
-    [("#", 34.0), ("Player", 176.0), ("Army", 82.0), ("Rank", 40.0), ("Elo", 46.0), ("Record", 86.0)];
+    [("Pos", 52.0), ("Player", 180.0), ("ELO", 50.0), ("Level", 42.0), ("W-L", 90.0), ("Streak", 50.0)];
 const WATCH_COLS: [(&str, f32); 6] = [
     ("Server", 126.0),
     ("Match", 150.0),
@@ -739,7 +774,7 @@ fn sheet(commands: &mut Commands, which: Sheet, title: &str, width: f32, body: i
 }
 
 /// A field to click and type in.
-fn text_field(p: &mut ChildBuilder<'_>, kind: SocialButton, role: SocialText, width: f32, height: f32) {
+pub(crate) fn text_field(p: &mut ChildBuilder<'_>, kind: SocialButton, role: SocialText, width: f32, height: f32) {
     p.spawn((
         Button,
         kind,
@@ -832,7 +867,20 @@ fn spawn_party_sheet(m: &mut ChildBuilder<'_>) {
                 spawn_opponents(r);
                 spawn_ai_level_row(r);
             });
-            text(v, "", 13.0, BRASS, None, M78Text::AmVetoTitle);
+            // The leader's: the larger queues to wait in as well.
+            v.spawn(row(4.0)).with_children(|r| {
+                for (i, mode) in TeamSize::AUTOMATCH.into_iter().enumerate() {
+                    let label = format!("Also {}", mode.label());
+                    check_button(r, M78Button::AmAlso(i as u8), &label, Val::Px(134.0), 32.0, 14.0);
+                }
+            });
+            v.spawn(row(4.0)).with_children(|r| {
+                text(r, "", 13.0, BRASS, Some(190.0), M78Text::AmVetoTitle);
+                for (i, mode) in TeamSize::AUTOMATCH.into_iter().enumerate() {
+                    let tab = M78Button::AmVetoTab(i as u8);
+                    button(r, tab, mode.label(), (), Val::Px(70.0), 26.0, 13.0, ROW_BG, STEEL_EDGE);
+                }
+            });
             v.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: Val::Px(4.0), row_gap: Val::Px(4.0), ..default() })
                 .with_children(|grid| {
                     for i in 0..VETO_BUTTONS as u8 {
@@ -854,6 +902,7 @@ fn spawn_party_sheet(m: &mut ChildBuilder<'_>) {
         plain(r, SocialButton::PartyLeave, "Leave Party", 130.0, 36.0, 14.0);
         plain(r, SocialButton::PartyDisband, "Disband", 110.0, 36.0, 14.0);
         r.spawn(grow());
+        button(r, SocialButton::Open(Sheet::Friends), "Friends", (), Val::Px(110.0), 36.0, 14.0, ROW_BG, BRASS);
         plain(r, SocialButton::Close, "Close", 120.0, 36.0, 14.0);
     });
     text(m, "", 12.0, MUTED, None, M78Text::AmServer);
@@ -893,8 +942,6 @@ fn spawn_ladder_sheet(m: &mut ChildBuilder<'_>) {
         cols.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(6.0), ..grow() }).with_children(|right| {
             right.spawn(Node { min_height: Val::Px(26.0), ..row(8.0) }).with_children(|head| {
                 text(head, "", 14.0, BRASS, None, SocialText::MatchesTitle);
-                head.spawn(grow());
-                plain(head, SocialButton::AllMatches, "All matches", 110.0, 26.0, 12.0);
             });
             for i in 0..MATCH_ROWS as u8 {
                 right
@@ -918,7 +965,7 @@ fn spawn_ladder_sheet(m: &mut ChildBuilder<'_>) {
         });
     });
     m.spawn(row(6.0)).with_children(|r| {
-        text(r, "Click a player for their card and matches. The place counts every army.", 12.0, MUTED, None, ());
+        text(r, "Click a player for their card, their record and their matches. Positions count every army; the level is 1 to 20.", 12.0, MUTED, None, ());
         r.spawn(grow());
         plain(r, SocialButton::Close, "Close", 120.0, 36.0, 14.0);
     });
@@ -955,6 +1002,7 @@ fn spawn_watch_sheet(m: &mut ChildBuilder<'_>) {
 
 fn spawn_sheets(mut commands: Commands) {
     sheet(&mut commands, Sheet::Party, "PARTY", 900.0, spawn_party_sheet);
+    sheet(&mut commands, Sheet::Friends, "FRIENDS", 720.0, friends_ui::spawn_friends_sheet);
     sheet(&mut commands, Sheet::Ladder, "LEADERBOARDS & MATCH HISTORY", 1180.0, spawn_ladder_sheet);
     sheet(&mut commands, Sheet::Watch, "WATCH LIVE", 1240.0, spawn_watch_sheet);
 }
@@ -990,6 +1038,11 @@ fn apply_button(online: &mut OnlineState, lobby: &mut LobbyState, button: Social
             join_party(online, lobby, text.as_deref());
         }
         SocialButton::PartyType => online.social.typing = Some(Field::PartyCode),
+        SocialButton::PartyJoin => {
+            let typed = Some(online.social.code.clone()).filter(|code| !code.trim().is_empty());
+            let code = typed.or_else(crate::startup::read_clipboard);
+            join_party(online, lobby, code.as_deref());
+        }
         SocialButton::PartyCopy => {
             let Some(code) = online.social.party.as_ref().map(|p| p.code.clone()) else { return };
             online.social.party_status = if crate::startup::write_clipboard(&code) {
@@ -1009,17 +1062,7 @@ fn apply_button(online: &mut OnlineState, lobby: &mut LobbyState, button: Social
                 send_mm(online, DirectoryMsg::PartyReady { ready });
             }
         }
-        SocialButton::PartyFind => {
-            let vetoes = online.am_vetoes.clone();
-            let ai_difficulty = online.am_ai_level;
-            search_begins(online);
-            let find = if online.am_vs_ai {
-                DirectoryMsg::PartyQueueAi { vetoes, ai_difficulty }
-            } else {
-                DirectoryMsg::PartyQueue { vetoes }
-            };
-            send_mm(online, find);
-        }
+        SocialButton::PartyFind => find_party_match(online),
         SocialButton::PartyCancel => crate::lobby::online::cancel_match(online),
         SocialButton::PartyLeave => send_mm(online, DirectoryMsg::PartyLeave),
         SocialButton::PartyDisband => send_mm(online, DirectoryMsg::PartyDisband),
@@ -1037,24 +1080,15 @@ fn apply_button(online: &mut OnlineState, lobby: &mut LobbyState, button: Social
         }
         SocialButton::BoardRow(i) => {
             if let Some(row) = online.social.board.get(usize::from(i)).cloned() {
-                show_matches_of(online, Some(row.name.clone()));
-                online.site.refresh(&row.name, lobby);
-                look_up_card(online, row);
+                look_up_card(online, lobby, &row);
             }
         }
-        SocialButton::AllMatches => show_matches_of(online, None),
         SocialButton::WatchRefresh => {
             online.social.watch_status.clear();
             refresh_browser(online, lobby);
         }
         SocialButton::Watch(i) => watch(online, lobby, usize::from(i)),
     }
-}
-
-fn show_matches_of(online: &mut OnlineState, player: Option<String>) {
-    online.social.player = player;
-    online.social.matches.clear();
-    ask_matches(online);
 }
 
 fn handle_social_buttons(
@@ -1077,7 +1111,7 @@ fn type_into_sheets(
     keys: Res<ButtonInput<KeyCode>>,
     mut typed: EventReader<KeyboardInput>,
 ) {
-    if !lobby.open || online.social.open.is_none() {
+    if !lobby.open || (online.social.open.is_none() && !online.automatch_open) {
         typed.clear();
         if online.social.typing.is_some() {
             online.social.typing = None;
@@ -1099,6 +1133,7 @@ fn type_into_sheets(
     let (value, most) = match field {
         Field::PartyCode => (&mut online.social.code, PARTY_CODE_LEN + 1),
         Field::PlayerName => (&mut online.social.search, 32),
+        Field::FriendName => (&mut online.social.friends.typed, 32),
     };
     let before = value.clone();
     for event in typed.read().filter(|e| e.state == ButtonState::Pressed) {
@@ -1117,19 +1152,24 @@ fn type_into_sheets(
     }
     if *value != before {
         *value = value.chars().filter(|c| !c.is_control()).take(most).collect();
-        if field == Field::PartyCode {
-            value.make_ascii_uppercase();
-        } else {
-            online.social.search_typed = Some(Instant::now());
+        match field {
+            Field::PartyCode => value.make_ascii_uppercase(),
+            Field::PlayerName => online.social.search_typed = Some(Instant::now()),
+            Field::FriendName => {}
         }
     }
     if enter {
         online.social.typing = None;
-        if field == Field::PartyCode {
-            let code = online.social.code.clone();
-            join_party(online, &mut lobby, Some(&code));
-        } else {
-            ask_board(online);
+        match field {
+            Field::PartyCode => {
+                let code = online.social.code.clone();
+                join_party(online, &mut lobby, Some(&code));
+            }
+            Field::PlayerName => ask_board(online),
+            Field::FriendName => {
+                let name = online.social.friends.typed.clone();
+                friends_ui::add_friend(online, &mut lobby, &name);
+            }
         }
     }
     send_paused_search(online);
@@ -1141,6 +1181,44 @@ fn send_paused_search(online: &mut OnlineState) {
     }
 }
 
+/// Start the search of the party this player leads, or say what is in its way.
+pub(crate) fn find_party_match(online: &mut OnlineState) {
+    let Some(party) = online.social.party.as_ref().filter(|p| !p.queued) else { return };
+    let why_not = match (party.is_leader(), &party.blocked) {
+        (false, _) => Some(format!("{} leads the party and starts its search.", party.members[0].name)),
+        (true, blocked) => blocked.clone(),
+    };
+    if let Some(why) = why_not {
+        online.social.party_status.clear();
+        online.tell(why);
+        return;
+    }
+    let find = party_search(online);
+    search_begins(online);
+    send_mm(online, find);
+}
+
+/// The leader's search as the party's panel is set. A plain one goes out in the words every
+/// server knows.
+fn party_search(online: &OnlineState) -> DirectoryMsg {
+    let vetoes = online.vetoes_of(online.am_mode).to_vec();
+    let extra_modes: Vec<TeamSize> = online.modes().into_iter().filter(|mode| *mode != online.am_mode).collect();
+    let also_vs_ai = online.am_also_ai.then_some(online.am_ai_level);
+    let options = online.search_options();
+    if options != SearchOptions::default() {
+        let vs_ai = online.am_vs_ai.then_some(online.am_ai_level);
+        // Against the AI alone there is one queue, the party's own.
+        let (extra_modes, also_vs_ai) = if vs_ai.is_some() { (Vec::new(), None) } else { (extra_modes, also_vs_ai) };
+        DirectoryMsg::PartySearchWith { vetoes, extra_modes, also_vs_ai, vs_ai, options }
+    } else if online.am_vs_ai {
+        DirectoryMsg::PartyQueueAi { vetoes, ai_difficulty: online.am_ai_level }
+    } else if extra_modes.is_empty() && also_vs_ai.is_none() {
+        DirectoryMsg::PartyQueue { vetoes }
+    } else {
+        DirectoryMsg::PartySearch { vetoes, extra_modes, also_vs_ai }
+    }
+}
+
 /// Fill, edge, and whether the button is there at all.
 fn button_look(online: &OnlineState, live: &[(&BrowserRow, &LiveMatch)], b: SocialButton) -> (Color, Color, bool) {
     let social = &online.social;
@@ -1149,7 +1227,6 @@ fn button_look(online: &OnlineState, live: &[(&BrowserRow, &LiveMatch)], b: Soci
     let go = |can: bool, shown: bool| if can { (GO, GO_EDGE, shown) } else { (OFF_BG, STEEL_EDGE, shown) };
     let waiting = online.dialing();
     match b {
-        SocialButton::Open(Sheet::Party) => (BRASS_DIM, GO_EDGE, true),
         SocialButton::Open(_) => (ROW_BG, BRASS, true),
         SocialButton::PartyMode(i) => {
             let current = social.party.as_ref().map_or(social.new_party_mode, |p| p.mode);
@@ -1158,8 +1235,14 @@ fn button_look(online: &OnlineState, live: &[(&BrowserRow, &LiveMatch)], b: Soci
             pick(on, on || social.party.is_none() || leads && !queued)
         }
         SocialButton::PartyArmy(i) => pick(usize::from(i) == online.am_faction, true),
-        SocialButton::PartyCreate | SocialButton::PartyPaste => (if waiting { BRASS_DIM } else { GO }, GO_EDGE, true),
-        SocialButton::PartyType => (FIELD_BG, if social.typing == Some(Field::PartyCode) { BRASS } else { STEEL_EDGE }, true),
+        SocialButton::PartyCreate | SocialButton::PartyPaste => {
+            (if waiting { BRASS_DIM } else { GO }, GO_EDGE, social.party.is_none())
+        }
+        SocialButton::PartyJoin => (ROW_BG, BRASS, social.party.is_none()),
+        SocialButton::PartyType => {
+            let edge = if social.typing == Some(Field::PartyCode) { BRASS } else { STEEL_EDGE };
+            (FIELD_BG, edge, social.party.is_none())
+        }
         SocialButton::PartyKick(i) => (ROW_BG, STEEL_EDGE, leads && i > 0),
         SocialButton::PartyReady => {
             let ready = social.me().is_some_and(|m| m.ready);
@@ -1171,22 +1254,17 @@ fn button_look(online: &OnlineState, live: &[(&BrowserRow, &LiveMatch)], b: Soci
         SocialButton::PartyCancel => (STOP_BG, GO_EDGE, leads && queued),
         SocialButton::PartyLeave => (ROW_BG, STEEL_EDGE, social.party.is_some()),
         SocialButton::PartyDisband => (ROW_BG, STEEL_EDGE, leads),
-        SocialButton::PartyCopy => (ROW_BG, BRASS, true),
+        SocialButton::PartyCopy => (ROW_BG, BRASS, social.party.is_some()),
         SocialButton::BoardMode(i) => pick(TeamSize::AUTOMATCH.get(usize::from(i)) == Some(&social.board_mode), true),
         SocialButton::BoardSearch => (FIELD_BG, if social.typing == Some(Field::PlayerName) { BRASS } else { STEEL_EDGE }, true),
-        SocialButton::BoardRow(i) => {
-            let row = social.board.get(usize::from(i));
-            let picked = row.is_some() && row.map(|r| &r.name) == social.player.as_ref();
-            (ROW_BG, if picked { GO_EDGE } else { STEEL_EDGE }, row.is_some())
-        }
-        SocialButton::AllMatches => (ROW_BG, STEEL_EDGE, social.player.is_some()),
+        SocialButton::BoardRow(i) => (ROW_BG, STEEL_EDGE, social.board.get(usize::from(i)).is_some()),
         SocialButton::Watch(i) => go(live.get(usize::from(i)).is_some_and(|(row, _)| can_watch(row)), true),
         SocialButton::Close | SocialButton::BoardRefresh | SocialButton::WatchRefresh => (ROW_BG, STEEL_EDGE, true),
     }
 }
 
 #[allow(clippy::type_complexity)]
-fn sync_sheets(
+pub(crate) fn sync_sheets(
     online: Res<OnlineState>,
     lobby: Res<LobbyState>,
     mut sheets: Query<(&Sheet, &mut Node), (Without<SocialButton>, Without<SocialBlock>)>,
@@ -1207,7 +1285,7 @@ fn sync_sheets(
         edge.set_if_neq(BorderColor(border));
         set_display(&mut node, shown);
     }
-    if social.open.is_none() {
+    if social.open.is_none() && !online.automatch_open {
         return;
     }
     let members = social.party.as_ref().map_or(0, |p| p.members.len());
@@ -1217,7 +1295,7 @@ fn sync_sheets(
             SocialBlock::InParty => social.party.is_some(),
             SocialBlock::Member(i) => usize::from(i) < members,
             SocialBlock::Vetoes => social.leads() && !social.queued(),
-            SocialBlock::Match(i) => usize::from(i) < social.matches.len() + coh2_matches(&online, &lobby).len(),
+            SocialBlock::Match(i) => usize::from(i) < social.matches.len() + coh2_matches(&online).len(),
             SocialBlock::Watch(i) => usize::from(i) < live.len(),
         };
         set_display(&mut node, shown);
@@ -1457,7 +1535,7 @@ pub(crate) mod tests {
                 party_changed(&mut online(&mut app), view);
                 let mut maps = poz2_net::ranked_map_pool(TeamSize::FourVFour);
                 maps.sort_by_key(|map| std::cmp::Reverse(map.len()));
-                online(&mut app).am_vetoes = maps.into_iter().take(3).collect();
+                online(&mut app).am_vetoes.insert(TeamSize::FourVFour, maps.into_iter().take(3).collect());
                 online(&mut app).matchmaker = "community-matchmaker.example.org:7780".into();
                 online(&mut app).am_vs_ai = true;
                 online(&mut app).searching_vs_ai = true;
@@ -1472,7 +1550,6 @@ pub(crate) mod tests {
             state.social.open = Some(Sheet::Ladder);
             state.social.board = (0..BOARD_ROWS as u32).map(standing).collect();
             state.social.matches = (0..MATCH_ROWS as u64).map(record).collect();
-            state.social.player = Some(LONG.into());
             state.social.search = LONG.into();
             check_layout(&mut app, &format!("{w}x{h} full ladder"));
 
@@ -1515,7 +1592,7 @@ pub(crate) mod tests {
         }
         assert!(visible(&mut app, SocialButton::PartyReady).is_some());
         assert!(online(&mut app).searching());
-        assert!(labels(&mut app).iter().any(|t| t.starts_with("SEARCHING 4v4 AS OKW")), "{:?}", labels(&mut app));
+        assert!(labels(&mut app).iter().any(|t| t.starts_with("SEARCHING \u{b7} ") && t.ends_with("4v4 \u{b7} OKW")), "{:?}", labels(&mut app));
 
         apply_message(&mut online(&mut app), DirectoryMsg::PartyClosed { reason: "The leader closed the party.".into() });
         settle(&mut app);
@@ -1549,6 +1626,7 @@ pub(crate) mod tests {
             DirectoryMsg::LeaderboardRows { mode, faction: None, rows: rows.clone() },
             DirectoryMsg::LadderSearchRows { mode, name: "an".into(), rows: rows.clone() },
             DirectoryMsg::LadderSearchRows { mode: TeamSize::FourVFour, name: "ann".into(), rows: rows.clone() },
+            // Of the player on a card, not the list's.
             DirectoryMsg::MatchHistoryRows { name: Some("Ann".into()), mode: None, rows: vec![record(1)] },
         ] {
             apply_message(&mut online, late);

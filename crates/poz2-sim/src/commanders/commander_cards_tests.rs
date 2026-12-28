@@ -588,6 +588,11 @@ fn live_m72_card_numbers_match_the_archive() {
         );
     }
     for e in card::ARMY_EFFECTS {
+        // A playtest decision, not the archive's number: see `VALIANT_ASSAULT_SECS`.
+        if e.key == "valiant_assault" {
+            assert_eq!(e.secs, card::VALIANT_ASSAULT_SECS);
+            continue;
+        }
         let root = bag_of(e.key, e.ability);
         // The modifiers may outlive the ability's own clock (For Mother Russia: 60 of 45 s).
         let retail = if holds(&root, "duration", e.secs) {

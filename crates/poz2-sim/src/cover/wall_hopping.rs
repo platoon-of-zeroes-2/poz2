@@ -2,6 +2,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -85,6 +86,9 @@ pub struct M60State {
     /// BUG-168: the house each flame squad is burning out and the tick of its last volley.
     #[serde(default)]
     pub flame_on_house: BTreeMap<SquadId, (u32, u64)>,
+    /// Rounds of tank flamethrower bursts still to land.
+    #[serde(default)]
+    pub flame_rounds: Vec<crate::combat::flamethrowers::FlameRound>,
     /// BUG-169: enemy mines each team knows about, by team and field-defense id.
     #[serde(default)]
     pub remembered_enemy_mines: BTreeMap<TeamId, BTreeMap<u32, RememberedMine>>,
@@ -214,6 +218,10 @@ impl SimWorld {
                 u64::from(*id) ^ (u64::from(*bid) << 24) ^ (*tick << 40) ^ 0x60c0_0000_0000_0000,
             );
         }
+        for r in &self.m60.flame_rounds {
+            out.push(u64::from(r.squad_id) << 32 | u64::from(r.target_id));
+            out.push(r.tick << 1 | u64::from(r.on_target));
+        }
         for (team, mines) in &self.m60.remembered_enemy_mines {
             for (id, m) in mines {
                 out.push(
@@ -333,7 +341,7 @@ impl SimWorld {
         {
             return Some(at);
         }
-        let gap = |a: (f32, f32), b: (f32, f32)| (b.0 - a.0).hypot(b.1 - a.1);
+        let gap = |a: (f32, f32), b: (f32, f32)| (b.0 - a.0).phypot(b.1 - a.1);
         let left = gap(hit, t);
         let dir = (
             (t.0 - hit.0) / left.max(1e-3),
@@ -368,7 +376,7 @@ impl SimWorld {
         wall: &crate::pathing::FootWall,
         hit: (f32, f32),
     ) -> Option<Landing> {
-        let gap = |a: (f32, f32), b: (f32, f32)| (b.0 - a.0).hypot(b.1 - a.1);
+        let gap = |a: (f32, f32), b: (f32, f32)| (b.0 - a.0).phypot(b.1 - a.1);
         let nearer = |at: (f32, f32)| gap(at, t) + LANDING_GAIN_M < gap(p, t);
         let beyond = |at: (f32, f32)| (at.0 - t.0) * (t.0 - p.0) + (at.1 - t.1) * (t.1 - p.1) > 0.0;
         let walks_on = |at: (f32, f32)| self.nav.leg_clear_for(at, t, NavAgent::Infantry);

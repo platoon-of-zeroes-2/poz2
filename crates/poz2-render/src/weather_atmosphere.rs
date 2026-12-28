@@ -53,7 +53,13 @@ pub(crate) struct MapMood {
     pub warmth: f32,
     /// Cloud, falling weather, winter.
     pub overcast: f32,
+    /// A sun well over the horizon: broad day, whose light is nearly white.
+    pub daylight: f32,
 }
+
+/// Share of the sun's colour that broad day washes out. Retail's midday suns are cream to
+/// orange, and its tone map takes that back; ours shows it, and every map looked like sunset.
+const DAYLIGHT_WHITE: f32 = 0.55;
 
 impl MapMood {
     pub(crate) fn of(atmo: &RetailAtmosphere, weather: &WeatherHints) -> Self {
@@ -69,14 +75,21 @@ impl MapMood {
         let [r, _, b] = atmo.sun_diffuse_rgb.map(f32::from);
         let golden = ((r - b) / 60.0).clamp(0.0, 1.0);
         let low = ((55.0 - atmo.sun_angle_degrees) / 25.0).clamp(0.0, 1.0);
-        Self { warmth: golden * low * (1.0 - overcast), overcast }
+        let daylight = ((atmo.sun_angle_degrees - 12.0) / 12.0).clamp(0.0, 1.0);
+        Self { warmth: golden * low * (1.0 - overcast) * (1.0 - 0.7 * daylight), overcast, daylight }
     }
 
-    /// The sun's colour, a few hundredths warmer or cooler than the map's own.
+    /// The sun's colour: nearly white by day, the map's own when it stands low, and either a few
+    /// hundredths cooler under cloud.
     pub(crate) fn sun(self, rgb: [u8; 3]) -> Color {
         let (w, o) = (self.warmth, self.overcast);
         let tint = [1.0 + 0.03 * w - 0.05 * o, 1.0 - 0.01 * o, 1.0 - 0.06 * w + 0.03 * o];
-        let [r, g, b]: [f32; 3] = std::array::from_fn(|i| (f32::from(rgb[i]) / 255.0 * tint[i]).min(1.0));
+        let own = rgb.map(|c| f32::from(c) / 255.0);
+        // To a white as bright as the colour, so the day gets no darker or lighter.
+        let white = 0.2126 * own[0] + 0.7152 * own[1] + 0.0722 * own[2];
+        let share = DAYLIGHT_WHITE * self.daylight;
+        let [r, g, b]: [f32; 3] =
+            std::array::from_fn(|i| ((own[i] + (white - own[i]) * share) * tint[i]).min(1.0));
         Color::srgb(r, g, b)
     }
 
@@ -355,18 +368,30 @@ mod tests {
     #[test]
     fn a_low_golden_sun_is_warmer_and_a_winter_sky_cooler_but_only_just() {
         let clear = MapMood::of(&RetailAtmosphere::LANGRES, &WeatherHints::default());
-        assert!(clear.warmth > 0.5 && clear.overcast < 0.05, "{clear:?}");
+        assert!(clear.daylight == 1.0 && clear.warmth < 0.3 && clear.overcast < 0.05, "{clear:?}");
+        let evening = MapMood::of(
+            &RetailAtmosphere { sun_angle_degrees: 11.0, ..RetailAtmosphere::LANGRES },
+            &WeatherHints::default(),
+        );
+        assert!(evening.warmth > 0.5 && evening.daylight == 0.0, "{evening:?}");
         let winter = RetailAtmosphere { snow_depth: 0.3, sun_diffuse_intensity: 0.9, ..RetailAtmosphere::LANGRES };
         let snow = MapMood::of(&winter, &weather(WeatherKind::Snowfall, 0.8));
         assert!(snow.overcast > 0.8 && snow.warmth < 0.2, "{snow:?}");
 
         let rgb = [0xE0, 0xD8, 0xC0];
         let channels = |c: Color| c.to_srgba().to_f32_array_no_alpha();
-        let (own, warm, cool) = (rgb.map(|c| f32::from(c) / 255.0), channels(clear.sun(rgb)), channels(snow.sun(rgb)));
+        let (own, warm, cool) = (rgb.map(|c| f32::from(c) / 255.0), channels(evening.sun(rgb)), channels(snow.sun(rgb)));
         assert!(warm[0] / warm[2] > own[0] / own[2] && cool[0] / cool[2] < own[0] / own[2]);
         for i in 0..3 {
-            assert!((warm[i] - own[i]).abs() < 0.07 && (cool[i] - own[i]).abs() < 0.07);
+            assert!((warm[i] - own[i]).abs() < 0.07 && (cool[i] - own[i]).abs() < 0.1);
         }
+        // Midday on a map with an orange sun: less than half of the orange is left, and the
+        // sun is as bright as before.
+        let orange = RetailAtmosphere::LANGRES.sun_diffuse_rgb;
+        let day = channels(clear.sun(orange));
+        let own = orange.map(|c| f32::from(c) / 255.0);
+        assert!(day[0] - day[2] < 0.55 * (own[0] - own[2]), "{day:?} of {own:?}");
+        assert!((day[1] - own[1]).abs() < 0.03, "{day:?} of {own:?}");
     }
 
     #[test]
@@ -375,12 +400,12 @@ mod tests {
             fog_away_sun_end: 900.0,
             ..RetailAtmosphere::LANGRES
         });
-        let (sunny, grey) = (MapMood { warmth: 1.0, overcast: 0.0 }.haze(base), MapMood { warmth: 0.0, overcast: 1.0 }.haze(base));
+        let (sunny, grey) = (MapMood { warmth: 1.0, overcast: 0.0, daylight: 0.0 }.haze(base), MapMood { warmth: 0.0, overcast: 1.0, daylight: 0.0 }.haze(base));
         assert!(grey.opacity > sunny.opacity && grey.end < sunny.end);
         assert!(sunny.sun_glow > base.sun_glow && base.sun_glow > grey.sun_glow);
         assert_eq!((grey.start, sunny.start), (base.start, base.start));
         assert!(grey.end - grey.start >= RETAIL_HAZE_MIN_RAMP_M);
-        assert_eq!(MapMood { warmth: 0.0, overcast: 0.0 }.haze(base), base);
+        assert_eq!(MapMood { warmth: 0.0, overcast: 0.0, daylight: 0.0 }.haze(base), base);
     }
 
     #[test]

@@ -1,4 +1,5 @@
 //! BUG-286: thick hedges, tall props and houses hide what stands behind them.
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 use crate::combat::veterancy_and_ballistics_tests::live;
 use crate::vehicles::bulletins_and_crush_tests::{add_prop, clear_field, field, world};
@@ -354,12 +355,12 @@ fn live_bug286_real_maps_hide_squads_behind_their_houses_and_hedges() {
         let reach = w.map.info.playable_width * 0.5;
         for i in 0..20_000u32 {
             let t = i as f32 / 20_000.0;
-            let (x, z) = ((t * 97.0).sin() * reach, (t * 61.0).cos() * reach);
+            let (x, z) = ((t * 97.0).psin() * reach, (t * 61.0).pcos() * reach);
             blocked += usize::from(w.terrain_blocks_sight(
                 x,
                 z,
-                x + 35.0 * (i as f32).sin(),
-                z + 35.0 * (i as f32).cos(),
+                x + 35.0 * (i as f32).psin(),
+                z + 35.0 * (i as f32).pcos(),
             ));
         }
         let per = start.elapsed().as_secs_f64() * 1e6 / 20_000.0;

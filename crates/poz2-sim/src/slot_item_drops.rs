@@ -243,8 +243,11 @@ impl crate::SimWorld {
                 let Some(w) = wi.map(|j| &mut sq.slot_weapons[j]) else {
                     break;
                 };
+                // The squad's only one of its kind is handed on for as long as a man is left
+                // to take it: a bought LMG 42 is lost with the squad, not with one Grenadier.
+                let last = w.carriers == 1;
                 let falls = r_drop < retail_drop_rate(&w.weapon.weapon_stem);
-                if !falls && !overloaded {
+                if !overloaded && (last || !falls) {
                     continue;
                 }
                 w.carriers = w.carriers.saturating_sub(1);
@@ -274,12 +277,7 @@ impl crate::SimWorld {
             }
             sq.weapon_slots_used = slots_before.saturating_sub(lost.min(255) as u8);
             let (x, z) = (sq.x, sq.z);
-            // A replacement bought before may be bought again.
-            if let Some(state) = self.m23.squads.get_mut(&id) {
-                state
-                    .installed_kit_upgrades
-                    .retain(|s| !crate::abilities::kit_upgrade_visibility::is_replacement_stem(s));
-            }
+            self.weapon_package_for_sale_again(id);
             if fallen.is_empty() {
                 self.push_ticker(x, z, "WEAPON LOST", TickerKind::Critical);
             }
@@ -289,45 +287,30 @@ impl crate::SimWorld {
         }
     }
 
-    /// The handheld weapons without a slot weapon entry fall the same way: each lost soldier
-    /// was the carrier with a chance of one in the squad's strength.
-    pub(crate) fn step_slot_item_losses(
-        &mut self,
-        before: &std::collections::BTreeMap<SquadId, u32>,
-    ) {
-        let mut drops: Vec<(SquadId, SquadUpgrade, f32, f32)> = Vec::new();
-        for (&sid, &prev) in before {
-            let Some(sq) = self.squads.get(&sid) else {
-                continue;
-            };
-            if sq.models == 0
-                || sq.models >= prev
-                || matches!(
-                    sq.order,
-                    crate::OrderKind::RecrewWeapon(_) | crate::OrderKind::Merge(_)
-                )
-            {
-                continue;
-            }
-            let mut carried = sq.unslotted_droppable_weapons();
-            for lost in 0..(prev - sq.models) {
-                let Some(&up) = carried.last() else {
-                    break;
-                };
-                let holder = det_roll(self.tick, sid, 0x2800 + lost * 2)
-                    < carried.len() as f32 / (prev - lost) as f32;
-                let rate = sq.slot_weapon_drop_rate(up);
-                if holder && det_roll(self.tick, sid, 0x2801 + lost * 2) < rate {
-                    carried.pop();
-                    drops.push((sid, up, sq.x, sq.z));
-                }
-            }
+    /// Squad `id` lost a weapon: a replacement bought before may be bought again, and so may a
+    /// package none of whose weapons is left. Both cost their full price.
+    pub(crate) fn weapon_package_for_sale_again(&mut self, id: SquadId) {
+        let Some(sq) = self.squads.get(&id) else {
+            return;
+        };
+        let gone = |stem: &String| {
+            crate::abilities::kit_upgrade_visibility::is_replacement_stem(stem)
+                || self.squad_kit(sq).and_then(|k| k.upgrade(stem)).is_some_and(|u| {
+                    retail_drop_rate(&u.weapon_stem) > 0.0
+                        && !sq.slot_weapons.iter().any(|w| w.weapon.weapon_stem == u.weapon_stem)
+                })
+        };
+        let gone: Vec<String> = self
+            .m23
+            .squads
+            .get(&id)
+            .map(|s| s.installed_kit_upgrades.iter().filter(|s| gone(s)).cloned().collect())
+            .unwrap_or_default();
+        if let Some(state) = self.m23.squads.get_mut(&id) {
+            state.installed_kit_upgrades.retain(|s| !gone.contains(s));
         }
-        for (sid, up, x, z) in drops {
-            if let Some(sq) = self.squads.get_mut(&sid) {
-                crate::lose_one_slot_weapon(sq, up);
-            }
-            self.drop_slot_item(up, x, z);
+        if let Some(sq) = self.squads.get_mut(&id) {
+            sq.installed_upgrades.retain(|s| !gone.contains(s));
         }
     }
 }

@@ -1,7 +1,7 @@
 //! The asset packer's window: copy the CoH2 files POZ2 reads into a compact folder (34 GB
 //! become about 9.5 GB) without a command line.
 //!
-//! It opens from the main menu and from the "Locate Company of Heroes 2" screen. The work is
+//! It opens from Options and from the "Locate Company of Heroes 2" screen. The work is
 //! [`poz2_vfs::asset_packer`]'s, with all its refusals, on a thread of its own that mounts
 //! the retail files afresh: a mod in play must not get into the pack. Once a pack has been
 //! checked, the next start of the game plays from it. The original is never touched; the
@@ -32,6 +32,8 @@ use crate::main_menu::MainMenu;
 pub(crate) const PACK_BUTTON_LABEL: &str = "Compact CoH2 Assets (34 GB -> ~9.5 GB)";
 /// The pack's folder when the picked one has something in it, and in the data folder.
 const PACK_FOLDER: &str = "compact-assets";
+/// Over the Options window (236), which opens it.
+const PACKER_Z: i32 = 239;
 const ERROR_TEXT: Color = Color::srgb(1.0, 0.56, 0.48);
 
 // ---------------------------------------------------------------------------------------
@@ -293,7 +295,7 @@ impl AssetPacker {
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PackerButton {
-    /// On the main menu.
+    /// In Options, on the Graphics tab.
     Open,
     Start,
     Choose,
@@ -377,15 +379,15 @@ impl Plugin for AssetPackerPlugin {
             .add_systems(
                 Update,
                 (press_packer_buttons, take_picked_folder, follow_pack, show_packer_screen, show_menu_corner_buttons)
-                    .chain(),
+                    .chain()
+                    // Escape closes this window, and leaves the Options under it open: they look
+                    // whether it is there first.
+                    .after(crate::gui::handle_options_modal),
             );
     }
 }
 
-fn spawn_packer_screen(mut commands: Commands, menu: Option<Res<MainMenu>>) {
-    if menu.is_some() {
-        spawn_menu_corner_button(&mut commands, 1, PackerButton::Open, "COMPACT ASSETS");
-    }
+fn spawn_packer_screen(mut commands: Commands) {
     commands
         .spawn((
             PackerScreen,
@@ -400,7 +402,7 @@ fn spawn_packer_screen(mut commands: Commands, menu: Option<Res<MainMenu>>) {
             },
             BackgroundColor(Color::srgba(0.02, 0.02, 0.025, 0.82)),
             FocusPolicy::Block,
-            GlobalZIndex(210),
+            GlobalZIndex(PACKER_Z),
         ))
         .with_children(|screen| {
             screen.spawn((
@@ -827,6 +829,18 @@ mod tests {
         assert!(lines(&mut app).contains("already plays from a compact folder"));
     }
 
+    /// The way in is on the Graphics tab of Options, and on the setup screen of a player who has
+    /// no game folder yet.
+    #[test]
+    fn the_main_menu_has_no_button_for_the_compact_assets() {
+        let folder = Folder::new("menu");
+        let mut app = app(&folder, 1280.0, 720.0);
+        let text = lines(&mut app).to_ascii_lowercase();
+        assert!(text.contains("options"), "the main menu is up: {text}");
+        assert!(!text.contains("compact coh2") && !text.contains("assets"), "{text}");
+        assert!(with::<PackerButton>(&mut app).is_empty());
+    }
+
     #[test]
     fn a_cancelled_pack_goes_away_and_can_be_started_again() {
         let folder = Folder::new("cancel");
@@ -894,7 +908,7 @@ mod tests {
     }
 
     #[test]
-    fn the_window_and_the_menu_corner_fit_every_window() {
+    fn the_window_fits_every_window() {
         let folder = Folder::new("fit");
         for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0), (3840.0, 2160.0)] {
             let mut app = app(&folder, w, h);
@@ -909,7 +923,6 @@ mod tests {
                 assert!(screen.contains(rect.min) && screen.contains(rect.max), "{w}x{h}: {rect:?}");
                 assert!(menu[i + 1..].iter().all(|b| !overlap(*rect, *b)), "{w}x{h}: {rect:?}");
             }
-            assert!(with::<MenuCornerButton>(&mut app).iter().all(|e| rect_of(app.world(), *e).is_some()));
 
             open(&mut app, &folder);
             let running = Job {
@@ -949,9 +962,6 @@ mod tests {
                 assert_eq!(cut_texts(&mut app), Vec::<String>::new(), "{w}x{h}");
             }
             app.world_mut().resource_mut::<AssetPacker>().step = Step::Closed;
-            app.world_mut().resource_mut::<MainMenu>().shown = false;
-            settle(&mut app);
-            assert!(with::<MenuCornerButton>(&mut app).iter().all(|e| rect_of(app.world(), *e).is_none()));
         }
     }
 }

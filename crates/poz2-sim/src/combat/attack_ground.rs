@@ -4,6 +4,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use crate::{*, SimWorld, Squad};
 use crate::vehicles::vehicle_facing::aim_vehicle_gun;
 
@@ -120,9 +121,12 @@ pub fn attack_ground_range(sq: &Squad) -> f32 {
     }
 }
 
-/// Weapon an attack-ground shot uses: a hand-held AT slot weapon when the squad carries
-/// one (its rifles do not shoot the ground), else the primary weapon.
+/// Weapon an attack-ground shot uses: the flamethrower or a hand-held AT slot weapon when the
+/// squad carries one (its rifles do not shoot the ground), else the primary weapon.
 pub(crate) fn attack_ground_weapon(sq: &Squad) -> WeaponStats {
+    if let Some(w) = crate::combat::flamethrowers::portable_flamethrower(sq) {
+        return w.clone();
+    }
     if !sq.role.is_vehicle()
         && sq.weapon.pen_near < 60.0
         && let Some(sw) = sq
@@ -171,12 +175,11 @@ impl SimWorld {
         let (x, z) = if !squad_fires_flame(attacker) && attack_ground_is_explosive(attacker) {
             let (x, z) = self.hedgerow_burst(attacker, x, z).unwrap_or((x, z));
             // BUG-676: ... or on the first standing house.
-            self.house_wall_on_line(attacker, (x, z), None)
-                .unwrap_or((x, z))
+            self.shell_stops_at(attacker, (x, z), crate::behavioral_parity::AimedAt::Open)
         } else {
             (x, z)
         };
-        let yaw = (x - attacker.x).atan2(z - attacker.z);
+        let yaw = (x - attacker.x).patan2(z - attacker.z);
         // Vehicles lay the gun first (turret traverse, casemate pivot); nothing snaps.
         if attacker.role.is_vehicle() {
             let aimed = self
@@ -187,8 +190,27 @@ impl SimWorld {
                 return;
             }
         } else if let Some(sq) = self.squads.get_mut(&aid) {
-            sq.facing_yaw = yaw;
-            sq.turret_yaw = yaw;
+            let half_arc = crate::crewed_weapon_half_arc(sq);
+            match sq.role {
+                // A gun that is down does not slew round on its trails or tripod: the crew has
+                // turned it (`prepare_special_orders`), or walls keep it from looking there.
+                SquadRole::MachineGun | SquadRole::AtGun
+                    if !sq.weapon.is_mortar && sq.garrisoned_in.is_none() =>
+                {
+                    let laid = if sq.role == SquadRole::AtGun {
+                        crate::combat::at_gun_handling::traverse_at_gun_barrel(sq, yaw, half_arc)
+                    } else {
+                        crate::combat::hmg_traverse::traverse_hmg(sq, yaw, half_arc)
+                    };
+                    if !laid {
+                        return;
+                    }
+                }
+                _ => {
+                    sq.facing_yaw = yaw;
+                    sq.turret_yaw = yaw;
+                }
+            }
         }
         let weapon = attack_ground_weapon(attacker);
         let flame = squad_fires_flame(attacker);
@@ -211,10 +233,20 @@ impl SimWorld {
         if let Some(sq) = self.squads.get_mut(&aid) {
             sq.shot_cooldown = reload;
             sq.last_combat_tick = Some(self.tick);
-            sq.firing_reveal_ticks = FIRING_REVEAL_TICKS;
+            // A mortar's own fire does not give it away, wherever it is told to drop it.
+            if !weapon.is_mortar {
+                sq.firing_reveal_ticks = FIRING_REVEAL_TICKS;
+            }
         }
         self.ground_launcher_fired(aid, reload);
-        let dmg = if weapon.is_cannon || weapon.is_mortar || weapon.pen_near >= 60.0 {
+        self.shred_cover_on_the_way(
+            attacker,
+            (x, z),
+            crate::combat::cover_shredding::blast_reach(attacker),
+        );
+        // One man works the flamethrower, whatever the squad's rifles are.
+        let portable = crate::combat::flamethrowers::is_portable_flamethrower(attacker, &weapon);
+        let dmg = if portable || weapon.is_cannon || weapon.is_mortar || weapon.pen_near >= 60.0 {
             weapon.damage
         } else {
             weapon.damage * attacker.models.max(1) as f32 * 0.65
@@ -310,7 +342,12 @@ impl SimWorld {
                 penetrated: false,
                 is_sniper: false,
                 sniper_kill: false,
-                weapon_stem: crate::combat::weapon_stem::WeaponStem::EMPTY,
+                // The jet is drawn from the weapon's own effects.
+                weapon_stem: if flame {
+                    crate::combat::weapon_stem::shot_stem(&weapon)
+                } else {
+                    crate::combat::weapon_stem::WeaponStem::EMPTY
+                },
             });
         }
 
@@ -397,8 +434,17 @@ impl SimWorld {
             let burnt = self.flame_on_house(hid, dmg);
             self.note_house_breach(hid, attacker.x, attacker.z, burnt, Some(&source));
             self.apply_world_structure_damage(hid, burnt, Some(&source));
+            // A portable one leaves no burning ground to light the house: its bursts do.
+            if portable {
+                let heat = self.m60_flame_volley_on_house(aid, hid);
+                self.heat_building(hid, heat, Some(&source));
+            }
         }
 
+        if portable {
+            self.flame_bursts_at((x, z), &weapon, weapon.damage, &source);
+            return;
+        }
         if flame {
             let ttl = (MOLOTOV_FIRE_TICKS / 2).max(8);
             self.spawn_fire_zone(x, z, radius, team, ttl, MOLOTOV_FIRE_DPS, &source);

@@ -52,14 +52,17 @@ pub(super) fn commander_of_button(state: &LobbyState, button: LobbyButton) -> Op
     Some((row, format!("{}  |  {what}", row.faction.display_name())))
 }
 
-/// Show the commander card for the chip, loadout slot or picker card under the pointer,
-/// in the half of the window the pointer is not in.
+/// Show the commander card for the chip, loadout slot, picker card or War Room card under the
+/// pointer, in the half of the window the pointer is not in.
+#[allow(clippy::too_many_arguments)]
 pub fn sync_lobby_commander_card(
     lobby: Res<LobbyState>,
     sim: Option<Res<crate::SimResource>>,
     icons: Option<Res<UiIconBank>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     hover_q: Query<(&Interaction, &LobbyButton)>,
+    online: Option<Res<online::OnlineState>>,
+    war_q: Query<(&Interaction, &war_room::WarCard)>,
     mut card_q: Query<&mut Node, With<LobbyCommanderCard>>,
     mut parts: CommanderCardParts,
     mut shown: Local<Option<(u32, String)>>,
@@ -72,7 +75,13 @@ pub fn sync_lobby_commander_card(
                 .filter(|(i, _)| matches!(**i, Interaction::Hovered | Interaction::Pressed))
                 .find_map(|(_, button)| commander_of_button(&lobby, *button))
         })
-        .flatten();
+        .flatten()
+        .or_else(|| {
+            let online = online.as_deref().filter(|online| online.automatch_open && lobby.open)?;
+            let (_, on) = war_q.iter().find(|(i, _)| **i != Interaction::None)?;
+            let row = war_room::commander_on(&lobby, online, *on)?;
+            Some((row, format!("{}  |  Slot {} of your loadout", row.faction.display_name(), on.0 + 1)))
+        });
     set_display(&mut card, hovered.is_some());
     let Some((row, subtitle)) = hovered else {
         *shown = None;

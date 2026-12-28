@@ -14,6 +14,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -46,6 +47,25 @@ pub const OFFMAP_WP_GUNS_OFF_SECS: f32 = 1.0;
 /// Slowest a burning soldier walks (fraction of his speed): the engine never stops a
 /// squad outright with a speed modifier.
 pub const OFFMAP_WP_MIN_SPEED_FRAC: f32 = 0.25;
+
+/// White phosphorus wears a soldier down to this share of his health and no further: its
+/// `damage` action causes no criticals, so nobody dies of it.
+pub const WP_HEALTH_FLOOR_FRAC: f32 = 0.05;
+
+/// `dmg` to each soldier in `models`, down to the floor. Returns the health removed.
+pub(crate) fn wear_down_models(sq: &mut crate::Squad, models: &[usize], dmg: f32) -> f32 {
+    let floor = sq.hp_per_model * WP_HEALTH_FLOOR_FRAC;
+    let mut removed = 0.0;
+    for &i in models {
+        if let Some(hp) = sq.model_hps.get_mut(i) {
+            let cut = dmg.min(*hp - floor).max(0.0);
+            *hp -= cut;
+            removed += cut;
+        }
+    }
+    sq.current_model_hp = sq.model_hps.last().copied().unwrap_or(0.0);
+    removed
+}
 
 /// What a non-lethal off-map shell leaves where it lands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +132,10 @@ pub struct M50State {
     /// the retail `revert_multiplier` / `revert_max` escalation inside `combat_reset_time`.
     #[serde(default)]
     pub camo_breaks: BTreeMap<SquadId, (u64, f32)>,
+    /// The last tick a squad whose camouflage outlasts its cover stood in some
+    /// ([`crate::visibility::cover_camouflage`]).
+    #[serde(default)]
+    pub last_in_cover: BTreeMap<SquadId, u64>,
     /// USF Major retreat points (`officer_retreat_point_mp`): Major squad -> point.
     #[serde(default)]
     pub retreat_points: BTreeMap<SquadId, OfficerRetreatPoint>,
@@ -124,6 +148,7 @@ impl M50State {
             && self.wp_slowed.is_empty()
             && self.wp_guns_off.is_empty()
             && self.camo_breaks.is_empty()
+            && self.last_in_cover.is_empty()
             && self.retreat_points.is_empty()
     }
 }
@@ -156,8 +181,8 @@ impl SimWorld {
             let r = group.radius.max(0.0) * self.next_rand_f32().sqrt();
             let a = self.next_rand_f32() * std::f32::consts::TAU;
             self.m50.pending_screens.push(PendingScreenShell {
-                x: x + r * a.sin(),
-                z: z + r * a.cos(),
+                x: x + r * a.psin(),
+                z: z + r * a.pcos(),
                 secs: fire.max(SIM_DT) + flight,
                 kind,
                 team,
@@ -251,10 +276,14 @@ impl SimWorld {
             if sq.retreating {
                 continue;
             }
-            if burns
-                .iter()
-                .any(|&(_, bx, bz, _)| crate::dist_sq(sq.x, sq.z, bx, bz) <= r2)
-            {
+            // One man in the burn slows them all: a squad walks at the pace of its slowest.
+            let caught = burns.iter().any(|&(_, bx, bz, _)| {
+                (0..sq.model_hps.len()).any(|i| {
+                    let (x, z) = crate::model_world_pos(sq, i);
+                    crate::dist_sq(x, z, bx, bz) <= r2
+                })
+            });
+            if caught {
                 self.m50.wp_slowed.insert(sq.id, OFFMAP_WP_SLOW_SECS);
             }
         }
@@ -279,6 +308,9 @@ impl SimWorld {
         for (id, (tick, secs)) in &self.m50.camo_breaks {
             out.push(u64::from(*id) << 32 | u64::from(secs.to_bits()));
             out.push(*tick);
+        }
+        for (id, tick) in &self.m50.last_in_cover {
+            out.push(u64::from(*id) << 32 | *tick);
         }
         for (id, p) in &self.m50.retreat_points {
             out.push(u64::from(*id) << 32 | u64::from(p.owner));

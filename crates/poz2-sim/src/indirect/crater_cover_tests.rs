@@ -1,4 +1,5 @@
 //! Craters are cover: what digs one, how good it is, from where it covers, who uses it.
+use poz2_map::portable_math::PortableMath;
 use crate::ai_observed_field::CRATER_SEEN_M;
 use crate::vehicles::bulletins_and_crush_tests::{clear_field, field, world};
 use crate::*;
@@ -25,7 +26,7 @@ fn cover_all_round(w: &mut SimWorld, at: (f32, f32)) -> Vec<CoverLevel> {
     let sq = w.squads.remove(&id).unwrap();
     (0..16u8)
         .map(|k| {
-            let (s, c) = (f32::from(k) * std::f32::consts::TAU / 16.0).sin_cos();
+            let (s, c) = (f32::from(k) * std::f32::consts::TAU / 16.0).psin_cos();
             w.effective_cover_against(&sq, at.0 + s * 30.0, at.1 + c * 30.0).0
         })
         .collect()
@@ -143,7 +144,7 @@ fn craters_only_ever_better_the_cover() {
     w.add_demolition_crater(AT.0, AT.1);
     for k in 0..12u8 {
         let k = f32::from(k);
-        let at = (AT.0 + (k * 0.9).sin() * k * 0.4, AT.1 + (k * 0.9).cos() * k * 0.4);
+        let at = (AT.0 + (k * 0.9).psin() * k * 0.4, AT.1 + (k * 0.9).pcos() * k * 0.4);
         blast(&mut w, "GrW 34 Mortar Team", 4.0, 80.0, at);
         assert_eq!(w.cover_at(AT.0, AT.1), CoverLevel::Heavy);
         assert_eq!(w.cover_at(AT.0 + 4.9, AT.1), CoverLevel::Heavy, "to its rim");
@@ -212,7 +213,7 @@ fn the_oldest_yellow_craters_go_first() {
 fn craters_replay_and_survive_a_snapshot() {
     let shell = |w: &mut SimWorld, n: u8| {
         let k = f32::from(n);
-        let at = (AT.0 + (k * 2.1).sin() * 14.0, AT.1 + (k * 1.7).cos() * 14.0);
+        let at = (AT.0 + (k * 2.1).psin() * 14.0, AT.1 + (k * 1.7).pcos() * 14.0);
         let (name, radius, damage) = if n.is_multiple_of(5) {
             ("ML-20 152mm Gun-Howitzer", 8.0, 200.0)
         } else {
@@ -273,7 +274,7 @@ fn a_squad_sent_into_a_crater_kneels_inside_it() {
         let men = sq.slot_offsets.iter().take(sq.models as usize);
         let men: Vec<(f32, f32)> = men.map(|o| (sq.x + o.0, sq.z + o.1)).collect();
         for m in &men {
-            let off = (m.0 - c.x).hypot(m.1 - c.z);
+            let off = (m.0 - c.x).phypot(m.1 - c.z);
             assert!(off <= c.radius + 0.05, "{name}: a man {off:.1} m out: {men:?}");
         }
         assert_eq!(sq.cover, cover, "{name}");

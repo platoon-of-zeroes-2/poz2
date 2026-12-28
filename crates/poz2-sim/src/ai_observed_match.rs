@@ -1,5 +1,6 @@
 //! What the AI is told about its guns, barrages, fires, arms racks and healing.
 
+use poz2_map::portable_math::PortableMath;
 use crate::{
     dist_sq, wrap_angle, BuildingKind, BunkerUpgrade, Faction, FactionTech, FieldDefenseKind,
     PlayerId, SIM_TICK_HZ, SimCommand, SimWorld, SquadId, SquadRole, SquadUpgrade,
@@ -110,7 +111,8 @@ pub struct HullPose {
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GunPose {
     pub squad: SquadId,
-    /// Where it looks, or is turning to (`atan2(dx, dz)`), and half the arc it covers (rad).
+    /// Where it looks, or is turning to (`atan2(dx, dz)`), and half the arc it covers (rad):
+    /// all round for a mortar or an infantry gun.
     pub facing: f32,
     pub half_arc: f32,
     /// 1 ready to fire, 0 packed up.
@@ -248,7 +250,11 @@ impl SimWorld {
                 .map(|s| GunPose {
                     squad: s.id,
                     facing: s.desired_facing.unwrap_or(s.facing_yaw),
-                    half_arc: crate::crewed_weapon_half_arc(s),
+                    half_arc: if crate::combat::at_gun_handling::lobs_its_shells(s) {
+                        std::f32::consts::PI
+                    } else {
+                        crate::crewed_weapon_half_arc(s)
+                    },
                     setup: s.setup_progress,
                     retreats: crate::squad_can_manually_retreat(s),
                 })
@@ -482,7 +488,7 @@ impl SimWorld {
             .buildings
             .iter()
             .find(|b| b.owner == player && b.kind == BuildingKind::Hq)?;
-        let (fx, fz) = (hq.yaw.sin(), hq.yaw.cos());
+        let (fx, fz) = (hq.yaw.psin(), hq.yaw.pcos());
         let discs = self.structure_footprints();
         let radius = crate::building_obstacle_radius(BuildingKind::BaseBunker);
         let infantry = crate::NavAgent::Infantry;
@@ -494,7 +500,7 @@ impl SimWorld {
                 !crate::motion_blocked(&self.nav, &discs, x, z, radius + 2.5, infantry)
                     && (0..12).all(|i| {
                         let a = i as f32 * std::f32::consts::TAU / 12.0;
-                        let (px, pz) = (x + a.sin() * (radius + 1.5), z + a.cos() * (radius + 1.5));
+                        let (px, pz) = (x + a.psin() * (radius + 1.5), z + a.pcos() * (radius + 1.5));
                         !self.nav.is_blocked_world_for(px, pz, infantry)
                     })
                     && !self

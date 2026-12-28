@@ -240,6 +240,7 @@ impl SimWorld {
         }
         for t in &p.building_techs {
             out.insert(t.retail_blueprint().to_string());
+            out.extend(specialization_upgrade(*t).map(str::to_string));
         }
         for path in &p.doctrine_unlocks {
             out.insert(path_stem(path).to_string());
@@ -351,10 +352,17 @@ impl SimWorld {
         }
         for f in forbidden {
             if let Some(up) = f.strip_prefix("squad:") {
-                let counter = up.contains("counter_barrage") || up.contains("counter_battery");
+                // Retail's counter barrage stance excludes the ordered barrage. The stance of a
+                // built howitzer ([`EMPLACEMENT_COUNTER_BATTERY_STEM`]) is the sim's own and
+                // does not: it locked the leFH 18, ML-20 and B-4 barrages for good, with a
+                // badge that asked for research.
+                let counter = (up.contains("counter_barrage") || up.contains("counter_battery"))
+                    && self.m23.counter_battery.get(&sq.id).is_some_and(|stance| {
+                        stance != crate::construction::engineer_constructions::EMPLACEMENT_COUNTER_BATTERY_STEM
+                    });
                 if installed(up)
                     || toggled(up)
-                    || (counter && self.m23.counter_battery.contains_key(&sq.id))
+                    || counter
                 {
                     return Err(GateFail::Exclusive);
                 }
@@ -384,7 +392,30 @@ impl SimWorld {
         if a.is_passive {
             return false;
         }
-        self.display_gates_met(sq, &a.display_gates)
+        self.display_gates_met(sq, &a.display_gates) && !self.ability_replaced(sq, a)
+    }
+
+    /// Whether an upgrade the player owns takes `a` off the card and puts another button in its
+    /// place: with Hammer the Royal Engineers' Repair gives way to the one that also tunes up a
+    /// tank (`required_player_upgrade` absent, `reason display`), and Thorough Salvage does the
+    /// same to the Sturmpioneers' Salvage.
+    fn ability_replaced(&self, sq: &Squad, a: &RetailAbilitySpec) -> bool {
+        if !a.forbidden.iter().any(|f| f.starts_with("player:")) {
+            return false;
+        }
+        let owned = self.player_retail_upgrades(sq.owner);
+        self.squad_kit(sq).is_some_and(|kit| {
+            a.forbidden
+                .iter()
+                .filter(|f| f.strip_prefix("player:").is_some_and(|up| owned.contains(up)))
+                .any(|f| {
+                    kit.abilities.iter().any(|o| {
+                        o.stem != a.stem
+                            && o.ui_pos_raw == a.ui_pos_raw
+                            && o.display_gates.as_slice() == std::slice::from_ref(f)
+                    })
+                })
+        })
     }
 
     /// Whether kit upgrade `u` is on `sq`'s card (Milestone 57, BUG-121): its retail
@@ -413,7 +444,17 @@ impl SimWorld {
                 });
                 let stance =
                     up.ends_with("activated") || up.ends_with("_active") || up.ends_with("_is_on");
-                if stance {
+                if up.starts_with("hulldown") {
+                    // Hull Down Release shows only on a tank that is dug in: a KV-8 on its
+                    // 45 mm gun or a tank holding fire is not.
+                    fitted
+                        || state.is_some_and(|s| {
+                            s.active_toggles
+                                .iter()
+                                .chain(s.active_buffs.keys())
+                                .any(|k| k.contains("hulldown"))
+                        })
+                } else if stance {
                     // The marker's own toggle is not named; any running stance counts.
                     fitted
                         || state.is_some_and(|s| {
@@ -422,7 +463,7 @@ impl SimWorld {
                                     .keys()
                                     .any(|k| !crate::commanders::commander_cards::is_army_key(k))
                         })
-                } else if kit.is_some_and(|k| k.upgrade(up).is_some()) {
+                } else if up == TUNED_UP_MARKER || kit.is_some_and(|k| k.upgrade(up).is_some()) {
                     fitted
                 } else {
                     crate::construction::field_defense_art::spawn_marker_met(sq, up, fitted).unwrap_or(true)
@@ -551,11 +592,27 @@ impl SimWorld {
     }
 }
 
+/// The marker the Royal Engineers leave on a tank they tuned up. Only Hammer
+/// (`company_hammer_mp`) lets them: Emergency War Speed shows on a British tank with either of
+/// the two, so without Hammer it is not on the card of a Churchill, which comes with Anvil.
+const TUNED_UP_MARKER: &str = "can_tune_up_mp";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GateFail {
     Commander,
     Tech,
     Exclusive,
+}
+
+/// The upgrade a British company specialization gives the army besides the one it is bought
+/// as: units ask for this one. It used to be unknown here, and what nobody can grant counts as
+/// met, so every British tank had Emergency War Speed, with Anvil or with nothing.
+fn specialization_upgrade(t: crate::protocol::BuildingTech) -> Option<&'static str> {
+    match t {
+        crate::protocol::BuildingTech::BritishHammerSpec => Some("company_hammer_mp"),
+        crate::protocol::BuildingTech::BritishAnvilSpec => Some("company_anvil_mp"),
+        _ => None,
+    }
 }
 
 /// Whether the sim can grant this retail player upgrade: commander abilities, faction and
@@ -576,6 +633,7 @@ pub fn sim_models_player_upgrade(name: &str) -> bool {
             }
             for t in crate::protocol::BuildingTech::ALL {
                 set.insert(t.retail_blueprint().to_string());
+                set.extend(specialization_upgrade(t).map(str::to_string));
             }
             for flag in [
                 "base_conscript_molotov_unlock_mp",

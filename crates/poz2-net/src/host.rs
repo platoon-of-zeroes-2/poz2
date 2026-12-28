@@ -31,6 +31,10 @@ use crate::sides::{MapSides, army_for_side, clean_picks, team_is_allied};
 use crate::start_countdown::{Attendee, MIN_PLAYERS, START_COUNTDOWN_MS, StartCountdown, cancelled_by};
 use crate::stats_check::{clean_hash, stats_conflict};
 
+#[path = "host_desync.rs"]
+mod desync;
+pub use desync::DesyncEvent;
+
 /// Most connections at once.
 const MAX_CONNS: usize = 64;
 /// Largest history put into one [`ServerMsg::RejoinCatchup`]; later ticks follow it as
@@ -87,6 +91,7 @@ pub struct NetHost {
     stop: Arc<AtomicBool>,
     shared: Arc<Shared>,
     events: Mutex<Receiver<HostEvent>>,
+    desyncs: Mutex<Receiver<DesyncEvent>>,
     accept_thread: Option<JoinHandle<()>>,
     local_addr: SocketAddr,
 }
@@ -95,14 +100,21 @@ struct Shared {
     stop: Arc<AtomicBool>,
     inner: Mutex<Inner>,
     events: Sender<HostEvent>,
+    desyncs: Sender<DesyncEvent>,
     started: Instant,
     joins: Mutex<Vec<JoinHandle<()>>>,
 }
+
+/// How many players who left the lobby are remembered ([`Inner::left`]).
+const MAX_LEFT: usize = 64;
 
 struct Inner {
     lobby: MatchLobbyConfig,
     /// Stable rejoin tokens for human seats, keyed by `player_id`.
     tokens: BTreeMap<u8, String>,
+    /// The seats players left before the match started, by their old rejoin tokens: whoever
+    /// comes back is given the same one if it is still open.
+    left: BTreeMap<String, u8>,
     /// Seat of every sim player, fixed when the match starts ([`MatchLobbyConfig::sim_seats`]).
     sim_seats: Vec<u8>,
     /// Commands for the next seal, by sim player.
@@ -119,6 +131,8 @@ struct Inner {
     countdown: Option<StartCountdown>,
     /// How long [`NetHost::begin_start`] gives them.
     countdown_ms: u32,
+    /// Guests whose world differs from the host's, and the world to give them.
+    resync: desync::Resync,
 }
 
 struct Conn {
@@ -150,6 +164,7 @@ impl NetHost {
         let local_addr = listener.local_addr().context("read listener address")?;
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
+        let (desyncs_tx, desyncs) = mpsc::channel();
         let mut lobby = initial_lobby;
         if lobby.map_sides_randomized {
             lobby.set_map_sides(MapSides::Random);
@@ -157,6 +172,7 @@ impl NetHost {
         let mut inner = Inner {
             lobby,
             tokens: BTreeMap::new(),
+            left: BTreeMap::new(),
             sim_seats: Vec::new(),
             pending: BTreeMap::new(),
             pending_bytes: BTreeMap::new(),
@@ -167,6 +183,7 @@ impl NetHost {
             next_conn_id: 0,
             countdown: None,
             countdown_ms: START_COUNTDOWN_MS,
+            resync: desync::Resync::default(),
         };
         inner.lobby.launch_countdown_ms = None;
         stamp_local_builds(&mut inner);
@@ -174,6 +191,7 @@ impl NetHost {
             stop: Arc::clone(&stop),
             inner: Mutex::new(inner),
             events: tx,
+            desyncs: desyncs_tx,
             started: Instant::now(),
             joins: Mutex::new(Vec::new()),
         });
@@ -186,6 +204,7 @@ impl NetHost {
             stop,
             shared,
             events: Mutex::new(rx),
+            desyncs: Mutex::new(desyncs),
             accept_thread: Some(accept_thread),
             local_addr,
         })
@@ -577,6 +596,7 @@ fn launch(shared: &Shared, inner: &mut Inner) {
     inner.end_countdown();
     inner.lobby.started = true;
     inner.sim_seats = inner.lobby.sim_seats();
+    inner.left.clear();
     inner.settle_starts();
     // A match starts with an empty tape, whatever was played on this host before.
     inner.pending.clear();
@@ -584,6 +604,7 @@ fn launch(shared: &Shared, inner: &mut Inner) {
     inner.history.clear();
     inner.history_bytes = 0;
     inner.current_tick = 0;
+    inner.resync.clear();
     let _ = shared.events.send(HostEvent::MatchStarted);
     inner.broadcast(ServerMsg::MatchStarted { lobby: inner.lobby.clone() });
 }
@@ -746,7 +767,12 @@ fn conn_loop(shared: Arc<Shared>, conn_id: u64, mut reader: TcpStream) {
                             handle_client(&shared, conn_id, msg);
                         }
                         // A session player's or server browser's hello: this is no such host.
-                        Ok(NetMessage::Server(_) | NetMessage::Session(_) | NetMessage::Directory(_)) => {
+                        Ok(
+                            NetMessage::Server(_)
+                            | NetMessage::Resync(_)
+                            | NetMessage::Session(_)
+                            | NetMessage::Directory(_),
+                        ) => {
                             reply_err(&shared, conn_id, "expected a client message: this is a LAN or P2P room");
                             if !joined {
                                 fatal = true;
@@ -818,6 +844,21 @@ fn handle_client(shared: &Shared, conn_id: u64, msg: ClientMsg) {
             player_id,
             commands,
         } => handle_commands(shared, conn_id, player_id, commands),
+        ClientMsg::StateHash { tick, hash } => {
+            let mut inner = shared.lock();
+            if let Some(seat) = inner.seat_of(conn_id).filter(|_| inner.lobby.started) {
+                desync::state_hash(shared, &mut inner, seat, tick, hash);
+            }
+        }
+        ClientMsg::RequestResync => {
+            own_seat(shared, conn_id, |inner, seat| desync::request(shared, inner, seat).map(|()| false));
+        }
+        ClientMsg::ResyncAck { tick, state_hash } => {
+            let mut inner = shared.lock();
+            if let Some(seat) = inner.seat_of(conn_id) {
+                desync::acknowledge(shared, &mut inner, seat, tick, state_hash);
+            }
+        }
         ClientMsg::Ping { seq } => {
             shared.lock().send_to(conn_id, ServerMsg::Pong { seq });
         }
@@ -871,7 +912,11 @@ fn handle_hello(
         inner.send_to(conn_id, ServerMsg::Error { message: "already joined this match".into() });
         return;
     }
-    let refused = if let Some(token) = rejoin_token.filter(|token| !token.is_empty()) {
+    // A player who left this lobby holds no seat any more: they join it like anybody else.
+    let old_seat = rejoin_token.as_ref().filter(|_| !inner.lobby.started).and_then(|token| inner.left.get(token).copied());
+    let preferred_slot = old_seat.or(preferred_slot);
+    let rejoin_token = rejoin_token.filter(|token| !token.is_empty() && old_seat.is_none());
+    let refused = if let Some(token) = rejoin_token {
         // Copy the id out before mutating `inner`. A match scrutinee would keep the token map borrowed.
         let resumed = inner
             .tokens
@@ -935,6 +980,8 @@ fn accept_player(
     // The newest connection of a player counts. The one it replaces has to hear why: a client
     // that only sees its line go dead comes back, pushes this one out, and the two never stop.
     inner.let_go(player_id, reject::SUPERSEDED);
+    // Whoever comes back builds the match anew.
+    desync::left(shared, inner, player_id);
 
     if let Some(slot) = inner
         .lobby
@@ -1294,8 +1341,11 @@ fn handle_commands(shared: &Shared, conn_id: u64, player_id: u8, commands: Vec<S
 }
 
 fn on_disconnect(shared: &Shared, conn_id: u64) {
-    let mut inner = shared.lock();
-    let inner = &mut *inner;
+    hang_up(shared, &mut shared.lock(), conn_id);
+}
+
+/// Close a connection. The seat of a running match waits for its player.
+fn hang_up(shared: &Shared, inner: &mut Inner, conn_id: u64) {
     let Some(pos) = inner.conns.iter().position(|conn| conn.id == conn_id) else {
         return;
     };
@@ -1305,18 +1355,19 @@ fn on_disconnect(shared: &Shared, conn_id: u64) {
     let Some(player_id) = conn.player_id else {
         return;
     };
-    if let Some(slot) = inner
-        .lobby
-        .slots
-        .iter_mut()
-        .find(|slot| slot.player_id == player_id)
-        && let SlotController::Human { connected, .. } = &mut slot.controller
-    {
-        *connected = false;
-        slot.ready = false;
+    if inner.lobby.started {
+        // The army fights on, and its seat waits for the player.
+        if let Some(slot) = inner.lobby.slots.iter_mut().find(|slot| slot.player_id == player_id)
+            && let SlotController::Human { connected, .. } = &mut slot.controller
+        {
+            *connected = false;
+            slot.ready = false;
+        }
+    } else {
+        inner.free_seat(player_id);
     }
-    // The seat waits for its player; the start does not.
     inner.drop_pick(player_id);
+    desync::left(shared, inner, player_id);
     let name = conn.name;
     let _ = shared.events.send(HostEvent::PlayerDisconnected { player_id, name: name.clone() });
     inner.broadcast(ServerMsg::PlayerStatus {
@@ -1333,7 +1384,11 @@ fn reply_err(shared: &Shared, conn_id: u64, message: impl Into<String>) {
 }
 
 fn deliver(outbox: &Outbox, msg: ServerMsg) {
-    if let Ok(payload) = to_payload(&NetMessage::Server(msg)) {
+    deliver_frame(outbox, &NetMessage::Server(msg));
+}
+
+fn deliver_frame(outbox: &Outbox, frame: &NetMessage) {
+    if let Ok(payload) = to_payload(frame) {
         outbox.push(Arc::new(payload));
     }
 }
@@ -1363,6 +1418,25 @@ impl Inner {
         if let Some(conn_id) = self.conns.iter().find(|conn| conn.player_id == Some(player_id)).map(|conn| conn.id) {
             self.refuse(conn_id, message.to_string());
         }
+    }
+
+    /// The guest in seat `player_id` left the lobby: the seat is open at once, or the match would
+    /// start with an army nobody plays. Every other seat keeps its number, team and army.
+    fn free_seat(&mut self, player_id: u8) {
+        if let Some(token) = self.tokens.remove(&player_id) {
+            self.left.insert(token, player_id);
+            while self.left.len() > MAX_LEFT {
+                self.left.pop_first();
+            }
+        }
+        let Some(slot) = self.lobby.slots.iter_mut().find(|slot| slot.player_id == player_id) else {
+            return;
+        };
+        slot.controller = SlotController::Empty;
+        slot.ready = false;
+        slot.client_version.clear();
+        slot.commanders.clear();
+        slot.bulletins.clear();
     }
 
     /// The seat is played at this machine: `Err` when a guest holds it, or nobody.
@@ -1452,7 +1526,11 @@ impl Inner {
     /// Send to everyone who has joined. A connection that has not said `Hello` yet gets no
     /// broadcasts: a tick sealed before its catch-up is in the catch-up's history already.
     fn broadcast(&self, msg: ServerMsg) {
-        let Ok(payload) = to_payload(&NetMessage::Server(msg)) else {
+        self.broadcast_frame(&NetMessage::Server(msg));
+    }
+
+    fn broadcast_frame(&self, frame: &NetMessage) {
+        let Ok(payload) = to_payload(frame) else {
             return;
         };
         let payload = Arc::new(payload);

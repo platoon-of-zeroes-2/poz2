@@ -820,6 +820,7 @@ async fn ladder_player(State(st): State<Shared>, headers: HeaderMap, peer: Peer,
             // As the site spells it; as asked when the site does not know the player.
             "name": career.map(|c| c.player.name.clone()).or_else(|| ratings.first().map(|r| r.name.clone())).or(name),
             "player": career.map(|c| &c.player),
+            "best_position": ladder::BestPosition::of(&ratings),
             "ratings": ratings,
             "matches": matches,
             "coh2_boards": career.map_or(&[][..], |c| &c.boards),

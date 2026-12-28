@@ -1,6 +1,6 @@
 //! The main menu: the first screen, and the way to every kind of match.
 //!
-//! The left column leads to Skirmish, Automatch, Custom Matches, Replays, Mods, the
+//! The left column leads to Automatch, Skirmish, Custom Matches, Replays, Mods, the
 //! Encyclopedia, Options and Quit. The middle says what is new and links to the community
 //! ([`whats_new`]). The right column gets friends into one game: host with a
 //! room code to copy, or paste a friend's code and join. A match that was left while it still
@@ -18,16 +18,18 @@ use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 use poz2_net::SlotController;
 
-use self::steel::{light_steel_buttons, steel_button, steel_panel};
+use self::steel::{light_steel_buttons, ranked_button, steel_button, steel_panel};
 use self::whats_new::{LinkOpener, handle_community_links, paint_community_links, spawn_whats_new};
 use crate::encyclopedia::BookButton;
 use crate::keybinds::KeybindOpenButton;
 use crate::lobby::online::{M78Button, M78Text, OnlineState, cancel_match, reveal_online_room, spawn_room_code};
 use crate::lobby::profile_setup::{ProfileSetup, drive_profile_setup, spawn_profile_setup, sync_profile_ui};
 use crate::lobby::rejoin::{RejoinState, drive_rejoin, feed_held_events, remember_live_match};
-use crate::lobby::session_room::{
-    SessionRoom, handle_room_buttons, preview_session_map, publish_session_loadout, spawn_session_room, sync_session_room,
-};
+use crate::lobby::search_bar::{answer_call, make_room, press_bar_buttons, spawn_search_bar, sync_search_bar};
+use crate::lobby::seat_names::sync_seat_names;
+use crate::replay_takeover::{press_takeover_buttons, show_replay_details};
+use crate::lobby::session_room::{SessionRoom, publish_session_loadout};
+use crate::lobby::session_view::{sync_session_panels, sync_session_view};
 use crate::lobby::start_countdown::{handle_countdown_button, spawn_countdown_bar, sync_countdown_bar};
 use crate::lobby::widgets::{button, row, set_text, text};
 use crate::lobby::{
@@ -36,8 +38,9 @@ use crate::lobby::{
     set_display, spawn_atmosphere, spawn_paper_header, unix_now,
 };
 use crate::party_and_ladder::{Sheet, SocialButton};
+use crate::ui_chrome::Rank;
 
-/// Over the lobby (200), under the match room (204) and every sheet.
+/// Over the lobby (200), under every sheet.
 const MENU_Z: i32 = 203;
 const NAV_W: f32 = 340.0;
 const NAV_BUTTON_H: f32 = 58.0;
@@ -86,7 +89,6 @@ pub(crate) struct MenuSheetButton;
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MenuPanel {
     Rejoin,
-    Search,
     Lobby,
 }
 
@@ -102,20 +104,23 @@ impl Plugin for MainMenuPlugin {
             .init_resource::<SessionRoom>()
             .init_resource::<ProfileSetup>()
             .init_resource::<LinkOpener>()
-            .add_systems(Startup, (spawn_main_menu, spawn_session_room, spawn_profile_setup, spawn_countdown_bar))
+            .add_systems(Startup, (spawn_main_menu, spawn_search_bar, spawn_profile_setup, spawn_countdown_bar))
             .add_systems(
                 Update,
                 (
                     handle_menu_buttons,
-                    handle_room_buttons,
+                    press_bar_buttons,
                     handle_countdown_button,
                     crate::lobby::online::list_self_hosted_match,
                     drive_rejoin,
+                    sync_session_view,
+                    answer_call,
                     publish_session_loadout,
-                    preview_session_map,
-                    sync_session_room,
+                    (sync_session_panels, sync_seat_names).chain(),
+                    (press_takeover_buttons, show_replay_details).chain(),
                     sync_countdown_bar,
                     sync_main_menu,
+                    sync_search_bar,
                     drive_profile_setup,
                     sync_profile_ui,
                 )
@@ -126,7 +131,8 @@ impl Plugin for MainMenuPlugin {
             )
             .add_systems(
                 Update,
-                (handle_community_links, paint_community_links, light_steel_buttons).after(handle_menu_buttons),
+                (handle_community_links, paint_community_links, light_steel_buttons, make_room.after(sync_search_bar))
+                    .after(handle_menu_buttons),
             )
             .add_systems(
                 Update,
@@ -219,27 +225,27 @@ fn spawn_navigation(body: &mut ChildBuilder<'_>) {
         panel(nav, STEEL_EDGE, (), |p| {
             let full = Val::Percent(100.0);
             let (h, big) = (NAV_BUTTON_H, 22.0);
-            steel_button(p, MenuButton::Skirmish, "SKIRMISH", full, h, big, GO, GO_EDGE);
-            steel_button(p, M78Button::OpenAutomatch, "AUTOMATCH", full, h, big, BRASS_DIM, GO_EDGE);
-            steel_button(p, M78Button::OpenBrowser, "CUSTOM MATCHES", full, h, big, ROW_BG, BRASS);
+            ranked_button(p, M78Button::OpenAutomatch, "AUTOMATCH", full, h, 24.0, Rank::Hero);
+            ranked_button(p, MenuButton::Skirmish, "SKIRMISH", full, h, big, Rank::Play);
+            ranked_button(p, M78Button::OpenBrowser, "CUSTOM MATCHES", full, h, big, Rank::Play);
             let half = Val::Px((NAV_W - 32.0 - 10.0) / 2.0);
             p.spawn(row(10.0)).with_children(|r| {
-                steel_button(r, SocialButton::Open(Sheet::Party), "PARTY", half, h, 18.0, BRASS_DIM, GO_EDGE);
-                steel_button(r, SocialButton::Open(Sheet::Ladder), "LADDER", half, h, 18.0, ROW_BG, BRASS);
+                ranked_button(r, SocialButton::Open(Sheet::Party), "PARTY", half, h, 16.0, Rank::Utility);
+                ranked_button(r, SocialButton::Open(Sheet::Ladder), "LADDER", half, h, 16.0, Rank::Utility);
             });
             p.spawn(row(10.0)).with_children(|r| {
-                steel_button(r, SocialButton::Open(Sheet::Watch), "WATCH LIVE", half, h, 18.0, ROW_BG, BRASS);
-                steel_button(r, LobbyButton::OpenReplays, "REPLAYS", half, h, 18.0, ROW_BG, BRASS);
+                ranked_button(r, SocialButton::Open(Sheet::Watch), "WATCH LIVE", half, h, 16.0, Rank::Utility);
+                ranked_button(r, LobbyButton::OpenReplays, "REPLAYS", half, h, 16.0, Rank::Utility);
             });
             p.spawn(row(10.0)).with_children(|r| {
-                steel_button(r, LobbyButton::OpenMods, "MODS", half, h, 18.0, ROW_BG, BRASS);
-                steel_button(r, BookButton::Open, "ENCYCLOPEDIA", half, h, 15.0, ROW_BG, BRASS);
+                ranked_button(r, LobbyButton::OpenMods, "MODS", half, h, 16.0, Rank::Utility);
+                ranked_button(r, BookButton::Open, "ENCYCLOPEDIA", half, h, 16.0, Rank::Utility);
             });
             p.spawn(row(10.0)).with_children(|r| {
-                steel_button(r, (OptionsOpenButton, MenuSheetButton), "OPTIONS", half, h, 18.0, ROW_BG, BRASS);
-                steel_button(r, (KeybindOpenButton, MenuSheetButton), "HOTKEYS", half, h, 18.0, ROW_BG, BRASS);
+                ranked_button(r, (OptionsOpenButton, MenuSheetButton), "OPTIONS", half, h, 16.0, Rank::Utility);
+                ranked_button(r, (KeybindOpenButton, MenuSheetButton), "HOTKEYS", half, h, 16.0, Rank::Utility);
             });
-            steel_button(p, MenuButton::Quit, "QUIT", full, h, 18.0, ROW_BG, STEEL_EDGE);
+            ranked_button(p, MenuButton::Quit, "QUIT", full, h, 18.0, Rank::Quit);
         });
     });
 }
@@ -257,16 +263,6 @@ fn spawn_hub(body: &mut ChildBuilder<'_>) {
                 });
                 text(p, "", 13.0, MUTED, None, MenuText::RejoinStatus);
             });
-            panel(hub, GO_EDGE, MenuPanel::Search, |p| {
-                p.spawn(row(10.0)).with_children(|r| {
-                    r.spawn(Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), ..column(4.0) })
-                        .with_children(|lines| {
-                            text(lines, "", 20.0, GO_EDGE, None, M78Text::AmTimer);
-                            text(lines, "", 13.0, MUTED, None, M78Text::AmServer);
-                        });
-                    steel_button(r, M78Button::AmCancel, "CANCEL SEARCH", Val::Px(190.0), 48.0, 16.0, ROW_BG, GO_EDGE);
-                });
-            });
             panel(hub, STEEL_EDGE, (), spawn_friends);
         });
 }
@@ -274,7 +270,10 @@ fn spawn_hub(body: &mut ChildBuilder<'_>) {
 /// Host and copy the code, or paste one and join.
 fn spawn_friends(p: &mut ChildBuilder<'_>) {
     spawn_paper_header(p, "PLAY WITH FRIENDS");
-    text(p, "INVITE", 16.0, BRASS, None, ());
+    p.spawn(Node { justify_content: JustifyContent::SpaceBetween, ..row(8.0) }).with_children(|r| {
+        text(r, "INVITE", 16.0, BRASS, None, ());
+        steel_button(r, SocialButton::Open(Sheet::Friends), "FRIENDS LIST", Val::Px(150.0), 28.0, 13.0, ROW_BG, BRASS);
+    });
     text(p, "Host a match and send your friends the room code. No port forwarding needed.", 13.0, PAPER, None, ());
     p.spawn(row(8.0)).with_children(|r| {
         for (kind, label) in [(M78Button::HostPublic, "Host Public"), (M78Button::HostPrivate, "Host Private")] {
@@ -352,15 +351,14 @@ pub(crate) struct Seen {
     open: bool,
 }
 
-/// What the menu shows, and when it steps aside: for a joined friend's lobby, for the lobby
-/// behind a match room, and once a match starts.
+/// What the menu shows, and when it steps aside: for a joined friend's lobby and once a match
+/// starts. ([`sync_session_view`] opens the lobby of a server's match.)
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(crate) fn sync_main_menu(
     mut menu: ResMut<MainMenu>,
     lobby: Res<LobbyState>,
     online: Res<OnlineState>,
     rejoin: Res<RejoinState>,
-    room: Res<SessionRoom>,
     mut seen: Local<Seen>,
     mut roots: Query<&mut Node, (With<MainMenuRoot>, Without<MenuPanel>)>,
     mut panels: Query<(&MenuPanel, &mut Node)>,
@@ -377,7 +375,7 @@ pub(crate) fn sync_main_menu(
     // A connection alone is no seat: until the host lets the player in, how the join goes is told
     // here.
     let joined = matches!(&lobby.net, NetMode::Client { client, .. } if client.has_joined());
-    if menu.shown && ((joined && !seen.joined) || room.minimized() || (seen.open && !lobby.open)) {
+    if menu.shown && ((joined && !seen.joined) || (seen.open && !lobby.open)) {
         menu.shown = false;
     }
     *seen = Seen { joined, open: lobby.open };
@@ -396,7 +394,12 @@ pub(crate) fn sync_main_menu(
         let (fill, border) = button_hover_style(fill, border, *interaction);
         bg.set_if_neq(BackgroundColor(fill));
         edge.set_if_neq(BorderColor(border));
-        set_display(&mut node, *kind != MenuButton::Rejoin || offer.is_some());
+        set_display(&mut node, match kind {
+            MenuButton::Rejoin => offer.is_some(),
+            // A server's match is left with its own button.
+            MenuButton::Home => lobby.session_view.is_none(),
+            _ => true,
+        });
     }
     if !shown {
         return;
@@ -410,7 +413,6 @@ pub(crate) fn sync_main_menu(
     for (panel, mut node) in &mut panels {
         let on = match panel {
             MenuPanel::Rejoin => offer.is_some() || !rejoin.status.is_empty(),
-            MenuPanel::Search => online.searching(),
             MenuPanel::Lobby => hosted.is_some(),
         };
         set_display(&mut node, on);
@@ -436,14 +438,16 @@ mod tests {
     use super::*;
     use crate::SessionPeerBridge;
     use crate::lobby::rejoin::tests_support::offered;
-    use crate::ui_chrome_tests::{cut_texts, flat_boxes, overlap, rect_of, shown, ui_app, with};
+    use crate::lobby::search_bar::{BarButton, SEARCH_BAR_H, SearchBar};
+    use crate::ui_chrome_tests::{cut_texts, flat_boxes, overlap, plate_of, rect_of, shown, ui_app, with};
     use crate::lobby::profile_setup::ProfileSetupRoot;
-    use super::steel::{SteelButton, SteelCaption, SteelLip, SteelRivet, SteelSlate};
+    use super::steel::{SteelButton, SteelCaption};
     use super::whats_new::{CommunityLink, LinkNote, WhatsNewPanel};
     use crate::ui_chrome::{Chrome, Plate};
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
 
+    const SCREENS: [(f32, f32); 4] = [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0), (3840.0, 2160.0)];
     const WINDOWS: [(f32, f32); 3] = [(1280.0, 720.0), (1920.0, 1080.0), (3840.0, 2160.0)];
 
     fn menu_app(w: f32, h: f32) -> App {
@@ -455,18 +459,20 @@ mod tests {
             .insert_resource(MainMenu { shown: true })
             .init_resource::<OnlineState>()
             .init_resource::<RejoinState>()
-            .init_resource::<SessionRoom>()
             .init_resource::<SessionPeerBridge>()
             .insert_resource(LinkOpener(Box::new(|_| Ok(()))))
             .add_event::<AppExit>()
-            .add_systems(Startup, spawn_main_menu)
+            .add_systems(Startup, (spawn_main_menu, spawn_search_bar))
             .add_systems(
                 Update,
                 (
                     crate::lobby::online::handle_online_buttons,
                     crate::lobby::online::sync_online_ui,
                     handle_menu_buttons,
+                    press_bar_buttons,
                     sync_main_menu,
+                    sync_search_bar,
+                    make_room,
                     handle_community_links,
                     paint_community_links,
                     light_steel_buttons,
@@ -492,6 +498,12 @@ mod tests {
         app.world_mut().run_schedule(Update);
         app.world_mut().entity_mut(found).insert(Interaction::None);
         settle(app);
+    }
+
+    /// Automatch, at the top of the column.
+    fn nav_first(app: &mut App) -> Rect {
+        let found = with::<M78Button>(app).into_iter().find(|e| app.world().get(*e) == Some(&M78Button::OpenAutomatch));
+        rect_of(app.world(), found.expect("Automatch")).expect("on screen")
     }
 
     fn menu_shown(app: &mut App) -> bool {
@@ -543,8 +555,8 @@ mod tests {
             app.world_mut().resource_mut::<LobbyState>().player_name = "Oberstleutnant Longname".into();
             let mut online = app.world_mut().resource_mut::<OnlineState>();
             online.room_code = Some(format!("POZ2-{}", "K7QX".repeat(24)));
-            online.p2p_status = "Copy the host's room code (POZ2-...) or paste it into the address field (Ctrl+V), \
-                then Join Room Code."
+            online.p2p_status = "The lookup server does not answer, so the short code cannot be read; ask your friend \
+                for the long one (POZ2-...)."
                 .into();
             online.host_status = "Hosting on this machine (ports 7777 and 7778). Players find it at your address; \
                 from outside your network use a private room code."
@@ -557,7 +569,7 @@ mod tests {
                     assert!(rect_of(app.world(), e).is_some(), "{w}x{h}: every block shows");
                 }
             }
-            assert_eq!(check_layout(&mut app, w, h, "full"), bare + 4, "{w}x{h}: rejoin, dismiss, cancel, copy");
+            assert_eq!(check_layout(&mut app, w, h, "full"), bare + 6, "{w}x{h}: rejoin, dismiss, copy, the search bar's three");
         }
     }
 
@@ -634,7 +646,7 @@ mod tests {
                 let e = with::<MenuButton>(app).into_iter().find(|e| app.world().get(*e) == Some(&kind)).unwrap();
                 rect_of(app.world(), e).unwrap()
             };
-            let (first, last) = (place(&mut app, MenuButton::Skirmish), place(&mut app, MenuButton::Quit));
+            let (first, last) = (nav_first(&mut app), place(&mut app, MenuButton::Quit));
             assert!(first.max.x < news.min.x, "{w}x{h}: beside the navigation");
             assert!(news.min.y <= first.min.y && last.max.y <= news.max.y, "{w}x{h}: as tall as the navigation");
 
@@ -684,73 +696,155 @@ mod tests {
         }
     }
 
-    /// Every button is a retail plate, dark and heavy, whose edges are drawn at the window's
-    /// own resolution: a rim, a bevel as broad as the screen asks and rivets.
+    /// One rank, one plate, whatever a painter writes: brass for Automatch alone, a stripe on the
+    /// other ways to play, and the same matte steel on everything else. All of them are drawn in
+    /// code, sharp at 4K, and none is a retail sprite with rivets.
     #[test]
-    fn the_menu_buttons_are_bevelled_steel_with_sharp_edges() {
-        for (w, h) in WINDOWS {
+    fn the_menu_buttons_wear_the_steel_of_their_rank() {
+        for (w, h) in SCREENS {
             let mut app = menu_app(w, h);
-            let buttons = with::<Button>(&mut app);
-            for &e in &buttons {
+            // Party is lit in the online painter's colours; the plate does not follow.
+            settle(&mut app);
+            let mut ranks: Vec<(String, Rank)> = Vec::new();
+            for e in with::<SteelButton>(&mut app) {
                 let world = app.world();
-                assert!(world.get::<SteelButton>(e).is_some());
-                assert_eq!(world.get::<Chrome>(e), Some(&Chrome::Auto), "the plate of its state");
-                let Some(plate) = rect_of(world, e) else { continue };
                 let parts = world.get::<Children>(e).unwrap();
-                let lips = |lip| parts.iter().filter(move |p| world.get::<SteelLip>(**p) == Some(&lip));
-                assert_eq!((lips(SteelLip::Upper).count(), lips(SteelLip::Lower).count()), (2, 2));
-                for part in parts.iter().filter(|p| world.get::<SteelCaption>(**p).is_none()) {
-                    assert!(world.get::<ImageNode>(*part).is_none(), "no sprite on an edge");
-                    assert_eq!(world.get::<FocusPolicy>(*part), Some(&FocusPolicy::Pass));
-                    if let Some(rect) = rect_of(world, *part) {
-                        // A pixel of the window, however few of the layout's that is.
-                        let plate = plate.inflate(1.3);
-                        assert!(plate.contains(rect.min) && plate.contains(rect.max), "{w}x{h}: {plate:?} {rect:?}");
-                    }
-                }
-                let caption = parts.iter().find(|p| world.get::<SteelCaption>(**p).is_some()).unwrap();
-                let caption = rect_of(world, *caption).expect("its caption");
-                for rivet in parts.iter().filter(|p| world.get::<SteelRivet>(**p).is_some()) {
-                    let rivet = rect_of(world, *rivet).expect("a rivet");
-                    assert!(!overlap(rivet, caption), "{w}x{h}: a rivet in the caption: {rivet:?} {caption:?}");
+                assert_eq!(parts.len(), 1, "a caption and nothing else: no rivets, no seams");
+                assert!(world.get::<SteelCaption>(parts[0]).is_some());
+                assert_eq!(world.get::<Node>(e).unwrap().border, UiRect::DEFAULT, "the plate has its own edge");
+                if let Some(Chrome::Steel(rank)) = world.get::<Chrome>(e) {
+                    ranks.push((world.get::<Text>(parts[0]).unwrap().0.clone(), *rank));
                 }
             }
-            let skirmish = buttons.into_iter().find(|e| app.world().get(*e) == Some(&MenuButton::Skirmish)).unwrap();
-            let lip = |app: &App, which| {
-                let parts = app.world().get::<Children>(skirmish).unwrap();
-                let lip = parts.iter().find(|e| app.world().get::<SteelLip>(**e) == Some(&which)).unwrap();
-                app.world().get::<BackgroundColor>(*lip).unwrap().0
-            };
-            let (lit, shaded) = (lip(&app, SteelLip::Upper), lip(&app, SteelLip::Lower));
-            assert!(lit.to_srgba().red > 0.9 && shaded.to_srgba().red < 0.1, "light from above");
-            for (interaction, upper) in [(Interaction::Pressed, shaded), (Interaction::None, lit)] {
-                app.world_mut().entity_mut(skirmish).insert(interaction);
-                app.world_mut().run_schedule(Update);
-                assert_eq!(lip(&app, SteelLip::Upper), upper, "{interaction:?}");
+            let of = |rank| ranks.iter().filter(|(_, r)| *r == rank).map(|(name, _)| name.as_str()).collect::<Vec<_>>();
+            assert_eq!(of(Rank::Hero), ["AUTOMATCH"]);
+            assert_eq!(of(Rank::Play), ["SKIRMISH", "CUSTOM MATCHES"]);
+            let rest = ["PARTY", "LADDER", "WATCH LIVE", "REPLAYS", "MODS", "ENCYCLOPEDIA", "OPTIONS", "HOTKEYS"];
+            assert_eq!(of(Rank::Utility), rest);
+            assert_eq!(of(Rank::Quit), ["QUIT"]);
+            for e in with::<SteelButton>(&mut app) {
+                let plate = plate_of(&app, e);
+                assert!(plate.is_none_or(|plate| Plate::FORGED.contains(&plate)), "{plate:?} is a stretched sprite");
             }
         }
     }
 
-    /// The frames of the panels are the riveted retail plate, whose bright middle seam lies
-    /// under a dark slate and never behind text.
     #[test]
-    fn the_menu_panels_have_a_riveted_frame_round_a_dark_slate() {
+    fn the_brass_button_glows_and_quit_reddens_only_under_the_pointer() {
+        let mut app = menu_app(1920.0, 1080.0);
+        let hero = with::<M78Button>(&mut app).into_iter().find(|e| app.world().get(*e) == Some(&M78Button::OpenAutomatch));
+        let hero = hero.unwrap();
+        let glow = |app: &App| app.world().get::<BoxShadow>(hero).unwrap().color;
+        assert_eq!(glow(&app).alpha(), 0.0);
+        app.world_mut().entity_mut(hero).insert(Interaction::Hovered);
+        app.world_mut().run_schedule(Update);
+        assert!(glow(&app).alpha() > 0.2, "warm light round the brass");
+        app.world_mut().entity_mut(hero).insert(Interaction::None);
+        app.world_mut().run_schedule(Update);
+        assert_eq!(glow(&app).alpha(), 0.0);
+    }
+
+    #[test]
+    fn the_menu_panels_are_dark_sheets_in_riveted_frames() {
         for (w, h) in WINDOWS {
             let mut app = menu_app(w, h);
-            let slates = with::<SteelSlate>(&mut app);
-            assert!(slates.len() >= 4, "the title, the buttons, the news and the friends");
-            for slate in slates {
-                let world = app.world();
-                let frame = world.get::<Parent>(slate).unwrap().get();
-                let (Some(sheet), Some(outer)) = (rect_of(world, slate), rect_of(world, frame)) else { continue };
-                assert_eq!(world.get::<Chrome>(frame), Some(&Chrome::Plate(Plate::Panel)));
-                assert_eq!(world.get::<Children>(frame).unwrap()[0], slate, "everything else lies on it");
-                for gap in [sheet.min - outer.min, outer.max - sheet.max] {
-                    assert!((gap - Vec2::splat(8.0)).abs().max_element() < 2.5, "{w}x{h}: {gap}");
-                }
-                let fill = world.get::<BackgroundColor>(slate).unwrap().0.to_srgba();
-                assert!(fill.red.max(fill.green).max(fill.blue) < 0.1 && fill.alpha > 0.95, "{fill:?}");
+            let sheets = with::<Chrome>(&mut app);
+            let sheets = sheets.into_iter().filter(|e| app.world().get(*e) == Some(&Chrome::Plate(Plate::RivetedFrame)));
+            assert!(sheets.count() >= 4, "{w}x{h}: the title, the buttons, the news and the friends");
+        }
+    }
+
+    /// The bar says what is searched for, and the windows of the menu begin under it.
+    #[test]
+    fn the_search_bar_lies_on_top_and_pushes_the_menu_down() {
+        for (w, h) in SCREENS {
+            let mut app = menu_app(w, h);
+            let before = nav_first(&mut app);
+            let bar = with::<SearchBar>(&mut app)[0];
+            assert!(rect_of(app.world(), bar).is_none(), "nothing to tell");
+            {
+                let mut online = app.world_mut().resource_mut::<OnlineState>();
+                online.am_since = Some(Instant::now());
+                online.am_both_sides = true;
+                online.am_extra_modes = poz2_net::TeamSize::AUTOMATCH.to_vec();
+                online.am_also_ai = true;
             }
+            settle(&mut app);
+            let bar = rect_of(app.world(), bar).expect("the bar shows");
+            assert!(bar.min.y < 0.5 && (bar.height() - SEARCH_BAR_H).abs() < 1.0, "{w}x{h}: {bar:?}");
+            check_layout(&mut app, w, h, "searching");
+            for e in with::<Button>(&mut app) {
+                let in_bar = app.world().get::<BarButton>(e).is_some() || app.world().get(e) == Some(&M78Button::AmCancel);
+                let Some(rect) = rect_of(app.world(), e) else { continue };
+                assert_eq!(overlap(rect, bar), in_bar, "{w}x{h}: {rect:?}");
+            }
+            click(&mut app, M78Button::AmCancel);
+            assert!(!app.world().resource::<OnlineState>().searching());
+            settle(&mut app);
+            assert_eq!(nav_first(&mut app), before, "{w}x{h}: everything back in its place");
+        }
+    }
+
+    /// The Encyclopedia, the ladder and the War Room come and go over a running search; the found
+    /// match puts all of them away, and only it ends the search.
+    #[test]
+    fn a_search_goes_on_behind_the_encyclopedia_until_the_match_is_found() {
+        use crate::encyclopedia::{Encyclopedia, EncyclopediaPlugin};
+        use crate::lobby::online::apply_mm_message;
+        use crate::party_and_ladder::Sheet;
+        for (w, h) in SCREENS {
+            let mut app = ui_app(w, h);
+            app.insert_resource(crate::gui::m31_lane_c_hud_tests::sim_resource(crate::m20_replay_tests::flat_world(91)));
+            app.add_plugins(EncyclopediaPlugin);
+            let mut app = with_menu(app);
+            app.add_systems(Update, crate::lobby::search_bar::answer_call);
+            app.world_mut().resource_mut::<OnlineState>().am_since = Some(Instant::now());
+            settle(&mut app);
+            let searching = |app: &App| app.world().resource::<OnlineState>().searching();
+            let bar = |app: &mut App| {
+                let bar = with::<SearchBar>(app)[0];
+                rect_of(app.world(), bar)
+            };
+            let reading = |app: &App| app.world().resource::<Encyclopedia>().is_open();
+
+            click(&mut app, BarButton::Encyclopedia);
+            assert!(reading(&app) && searching(&app), "{w}x{h}");
+            let strip = bar(&mut app).expect("the bar stays over the book");
+            for e in with::<BookButton>(&mut app) {
+                let Some(rect) = rect_of(app.world(), e) else { continue };
+                assert!(!overlap(rect, strip), "{w}x{h}: {rect:?} under the bar");
+                assert!(rect.max.y <= h / app.world().resource::<UiScale>().0, "{w}x{h}: {rect:?} pushed out");
+            }
+
+            click(&mut app, BarButton::Automatch);
+            assert!(!reading(&app) && searching(&app) && app.world().resource::<OnlineState>().automatch_open);
+            {
+                let mut online = app.world_mut().resource_mut::<OnlineState>();
+                online.automatch_open = false;
+                online.social.open = Some(Sheet::Ladder);
+            }
+            settle(&mut app);
+            assert!(searching(&app) && bar(&mut app).is_some(), "{w}x{h}: the ladder is no reason to stop");
+            click(&mut app, BarButton::Encyclopedia);
+            assert!(app.world().resource::<OnlineState>().social.open.is_none() && reading(&app));
+
+            let found = poz2_net::DirectoryMsg::MatchFound {
+                room_id: "00aa".into(),
+                mode: poz2_net::TeamSize::OneVOne,
+                map: "2p_coh2_crossing_in_the_woods".into(),
+                port: 7777,
+                team: 0,
+                roster: [vec![("Anna".into(), "hidden".into())], vec![("Boris".into(), "hidden".into())]],
+                team_elo: [1000.0; 2],
+            };
+            app.world_mut().resource_scope(|world, mut online: Mut<OnlineState>| {
+                apply_mm_message(&mut online, &mut world.resource_mut::<LobbyState>(), found);
+            });
+            settle(&mut app);
+            assert!(!searching(&app) && !reading(&app), "{w}x{h}: the book closes");
+            assert!(!app.world().resource::<OnlineState>().automatch_open);
+            let lobby = app.world().resource::<LobbyState>();
+            assert!(lobby.open && lobby.pending_server_session.is_some(), "{w}x{h}: on the way into its lobby");
         }
     }
 

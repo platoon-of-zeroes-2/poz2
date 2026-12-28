@@ -5,7 +5,7 @@ The catalog is the commander export kept outside git (decoded from the installed
 `AttribArchive.sga`):
 
     python3 -I tools/doctrine-table/gen_doctrine_table.py \
-        ~/data-home/ai-data/opencoh2-decompile/commanders-catalog.json \
+        ~/data-home/ai-data/poz2-audit-cache/commanders-catalog.json \
         crates/poz2-sim/src/doctrine_table.rs
 
 The table holds the reference graph of every commander ability the 67 retail multiplayer

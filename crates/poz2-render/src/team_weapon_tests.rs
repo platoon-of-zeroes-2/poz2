@@ -49,13 +49,13 @@ fn bug296_firing_arc_shows_only_for_drag_setup_and_set_up() {
     for base in teams {
         let n = base.retail_squad.clone();
         let sel: HashSet<SquadId> = [base.id].into_iter().collect();
-        let shown = |sq: &poz2_sim::Squad| squad_firing_cone_shown(sq, &sel, false);
+        let shown = |sq: &poz2_sim::Squad| squad_firing_cone_shown(sq, &sel, false, false);
 
         // Set up.
         assert_eq!(team_weapon_phase::team_weapon_phase(&base), Phase::SetUp, "{n}");
         assert!(shown(&base), "{n}: set up");
         // Drag preview: the arc at the cursor replaces the one on the gun.
-        assert!(!squad_firing_cone_shown(&base, &sel, true), "{n}: the drag draws its own arc");
+        assert!(!squad_firing_cone_shown(&base, &sel, false, true), "{n}: the drag draws its own arc");
 
         // Setting up, from its first moment to its last.
         for p in [0.0, 0.1, 0.5, 0.95] {
@@ -89,7 +89,7 @@ fn bug296_firing_arc_shows_only_for_drag_setup_and_set_up() {
         for sq in [walk, coast, flee] {
             assert_eq!(team_weapon_phase::team_weapon_phase(&sq), Phase::Mobile, "{n}");
             assert!(!shown(&sq), "{n}: on the move");
-            assert!(!squad_firing_cone_shown(&sq, &sel, true), "{n}: only the drag preview");
+            assert!(!squad_firing_cone_shown(&sq, &sel, false, true), "{n}: only the drag preview");
         }
     }
 
@@ -116,14 +116,14 @@ fn bug296_arc_follows_a_real_move_order() {
     w.squads.get_mut(&id).unwrap().setup_progress = 1.0;
     let sel: HashSet<SquadId> = [id].into_iter().collect();
     let (x, z) = (w.squads[&id].x, w.squads[&id].z);
-    assert!(squad_firing_cone_shown(&w.squads[&id], &sel, false));
+    assert!(squad_firing_cone_shown(&w.squads[&id], &sel, false, false));
     w.apply_commands(1, &[SimCommand::Move { squad_id: id, x: x + 6.0, z: z + 6.0, facing: None }]);
     let mut phases = vec![Phase::SetUp];
     for _ in 0..400 {
         let sq = &w.squads[&id];
         let p = team_weapon_phase::team_weapon_phase(sq);
         assert_eq!(
-            squad_firing_cone_shown(sq, &sel, false),
+            squad_firing_cone_shown(sq, &sel, false, false),
             matches!(p, Phase::SetUp | Phase::SettingUp),
             "{p:?}"
         );
@@ -263,6 +263,27 @@ fn bug295_each_weapon_upgrade_shows_one_silhouette() {
     // Two different weapons are two rows of one tray.
     arm(&mut us, "m9_bazooka_mp", Some(SquadUpgrade::Bazooka));
     assert_eq!(weapon_silhouettes::squad_weapon_silhouettes(&us, Faction::UsForces).len(), 2);
+}
+
+/// The KV-8 looks like a KV-1, so its banner says what it is, with either gun up.
+#[test]
+fn a_kv_8_wears_a_flamethrower_on_its_banner_and_a_kv_1_does_not() {
+    use poz2_sim::vehicles::kv8_weapons::{kv8_45mm_weapon, kv8_flamethrower_weapon};
+    let tank = |stem: &str, name: &str| {
+        let mut sq = team_weapon(SquadRole::LightTank, Faction::Soviet, "");
+        sq.slot_weapons.clear();
+        (sq.retail_squad, sq.display_name) = (stem.into(), name.into());
+        sq
+    };
+    let mut kv8 = tank("kv-8_mp", "KV-8");
+    for gun in [kv8_flamethrower_weapon(), kv8_45mm_weapon()] {
+        kv8.weapon = gun;
+        let badge = weapon_silhouettes::squad_weapon_silhouettes(&kv8, Faction::Soviet);
+        assert_eq!(badge, [weapon_silhouettes::KV8_FLAMETHROWER_ICON]);
+    }
+    assert!(weapon_silhouettes::RETAIL_WEAPON_SILHOUETTES.contains(&weapon_silhouettes::KV8_FLAMETHROWER_ICON));
+    let kv1 = tank("kv-1_mp", "KV-1");
+    assert!(weapon_silhouettes::squad_weapon_silhouettes(&kv1, Faction::Soviet).is_empty());
 }
 
 /// BUG-295 end to end: every armed squad's banner has exactly one tray, a child of its

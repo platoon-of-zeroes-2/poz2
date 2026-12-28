@@ -13,6 +13,7 @@
 //! - Pathfinder radio beacons ([`RadioBeacon`], `airborne_beacon_mp`).
 //! - Fog-of-war linger bubbles ([`FowLinger`]).
 
+use poz2_map::portable_math::PortableMath;
 use serde::{Deserialize, Serialize};
 
 use crate::protocol::{
@@ -448,7 +449,7 @@ impl SimWorld {
             // The whole footprint on passable ground.
             let ring_blocked = (0..8).any(|k| {
                 let a = k as f32 * std::f32::consts::FRAC_PI_4;
-                self.nav.is_blocked_world(x + a.sin() * r, z + a.cos() * r)
+                self.nav.is_blocked_world(x + a.psin() * r, z + a.pcos() * r)
             });
             if ring_blocked {
                 continue;
@@ -457,9 +458,9 @@ impl SimWorld {
                 continue;
             }
             let yaw = if x.abs() + z.abs() > 0.5 {
-                (-x).atan2(-z)
+                (-x).patan2(-z)
             } else {
-                fx.atan2(fz)
+                fx.patan2(fz)
             };
             out.push((x, z, yaw));
         }
@@ -579,7 +580,7 @@ impl SimWorld {
             .find(|b| b.owner == player_id && b.kind == BuildingKind::Hq)
             .map(|b| b.yaw)
             .unwrap_or(0.0);
-        let (fx, fz) = (hq_yaw.sin(), hq_yaw.cos());
+        let (fx, fz) = (hq_yaw.psin(), hq_yaw.pcos());
         let (rx, rz) = (fz, -fx);
         let hw = self.playable_width * 0.46;
         let hh = self.playable_height * 0.46;
@@ -870,7 +871,7 @@ impl SimWorld {
                 } else {
                     c.x += dx / d * budget;
                     c.z += dz / d * budget;
-                    c.yaw = dx.atan2(dz);
+                    c.yaw = dx.patan2(dz);
                     budget = 0.0;
                 }
             }
@@ -990,7 +991,7 @@ impl SimWorld {
             .or_else(|| roster_unit(retail_squad).map(|u| self.stats.roster_blueprint(u).weapon));
         let (ex, ez) = self.offmap_entry_point(player_id);
         let plane_yaw = if dist_sq(ex, ez, x, z) > 0.25 {
-            (x - ex).atan2(z - ez)
+            (x - ex).patan2(z - ez)
         } else {
             0.0
         };
@@ -1124,7 +1125,7 @@ impl SimWorld {
         let id = self.next_fx_id;
         self.next_fx_id += 1;
         let yaw = if dist_sq(sx, sz, x, z) > 0.25 {
-            (x - sx).atan2(z - sz)
+            (x - sx).patan2(z - sz)
         } else {
             0.0
         };

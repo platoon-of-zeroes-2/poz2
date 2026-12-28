@@ -4,6 +4,7 @@
 //! The pass-by slide in `step_vehicle_travel` only answers oncoming and crossing hulls. A column
 //! sent to the same place drove its noses into the tails before it, and the separation push
 //! then shoved whoever stood there out of his firing position.
+use poz2_map::portable_math::PortableMath;
 use crate::{SquadId, TeamId};
 
 /// Another vehicle seen at the start of the tick, for right-hand pass-by steering.
@@ -56,7 +57,7 @@ impl Driver {
         &'a self,
         others: &'a [VehNear],
     ) -> impl Iterator<Item = (&'a VehNear, f32, f32)> {
-        let (sin, cos) = self.way.sin_cos();
+        let (sin, cos) = self.way.psin_cos();
         others
             .iter()
             .filter(|o| o.id != self.id && o.team == self.team)
@@ -80,7 +81,7 @@ impl Driver {
         else {
             return 0.0;
         };
-        let (sin, cos) = self.way.sin_cos();
+        let (sin, cos) = self.way.psin_cos();
         let spot = |side: f32| {
             let across = lat + side * PASS_M;
             let at = (
@@ -97,17 +98,17 @@ impl Driver {
             .find(|(_, at)| {
                 !shut(*at)
                     && !others.iter().any(|o| {
-                        o.id != self.id && o.parked && (o.x - at.0).hypot(o.z - at.1) < LANE_M
+                        o.id != self.id && o.parked && (o.x - at.0).phypot(o.z - at.1) < LANE_M
                     })
             })
             .map_or(0.0, |(across, _)| {
-                across.atan2(along).clamp(-SWERVE_RAD, SWERVE_RAD)
+                across.patan2(along).clamp(-SWERVE_RAD, SWERVE_RAD)
             })
     }
 
     /// The most (m/s) it drives behind a friend who goes the same way.
     pub(crate) fn pace(&self, others: &[VehNear]) -> f32 {
-        let (sin, cos) = self.way.sin_cos();
+        let (sin, cos) = self.way.psin_cos();
         self.friends(others)
             .filter(|(o, along, lat)| {
                 !o.parked

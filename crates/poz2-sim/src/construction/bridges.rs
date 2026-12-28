@@ -9,6 +9,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use serde::{Deserialize, Serialize};
 use crate::*;
 use crate::cover::cover_snapping::nearer_end;
@@ -95,7 +96,7 @@ impl MapBridge {
 
     /// The two bank ends of the span.
     pub fn ends(&self) -> [(f32, f32); 2] {
-        let (s, c) = self.yaw.sin_cos();
+        let (s, c) = self.yaw.psin_cos();
         [
             (self.x + s * self.half_len, self.z + c * self.half_len),
             (self.x - s * self.half_len, self.z - c * self.half_len),
@@ -123,7 +124,7 @@ pub(crate) fn gather_map_bridges(placed: &[poz2_map::PlacedEntity]) -> Vec<MapBr
         };
         let flat_len = |v: [f32; 3]| (v[0] * v[0] + v[2] * v[2]).sqrt();
         let (along, across) = (flat_len(ent.basis_x), flat_len(ent.basis_z));
-        let yaw = ent.basis_x[0].atan2(ent.basis_x[2]);
+        let yaw = ent.basis_x[0].patan2(ent.basis_x[2]);
         out.push(MapBridge {
             id: out.len() as u32 + 1,
             entity_id: ent.id,
@@ -251,7 +252,7 @@ impl SimWorld {
             self.remove_wreck(id, "WRECK LOST");
         }
         for k in [-0.6f32, 0.0, 0.6] {
-            let (s, c) = b.yaw.sin_cos();
+            let (s, c) = b.yaw.psin_cos();
             self.explosions.push(ExplosionEvent {
                 x: b.x + s * b.half_len * k,
                 z: b.z + c * b.half_len * k,

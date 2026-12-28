@@ -90,7 +90,12 @@ pub(crate) fn apply_display_mode(
     }
 }
 
-/// How the pointer is held. On a full screen with another monitor beside it the pointer runs
+/// Frames a window keeps its size and mode before the pointer is held in it again. A hold
+/// asked for while the system is still switching the screen is refused, or takes the old size.
+const SETTLE_FRAMES: u32 = 12;
+
+/// How the pointer is held, never [`CursorGrabMode::Locked`]: a pointer pinned to one spot
+/// plays no strategy game. On a full screen with another monitor beside it the pointer runs
 /// off the edge that should scroll the map, so a match holds it. Not in the menus, not once the
 /// player has gone to another program, and not while a second window of the game (the tactical
 /// map) is there to be reached.
@@ -105,19 +110,89 @@ fn cursor_grab(mode: WindowMode, focused: bool, playing: bool, windows: usize) -
 }
 
 /// Hold or let go of the pointer as [`cursor_grab`] says.
+///
+/// On Windows not through the window: winit holds a hidden pointer on the one pixel in the
+/// middle of it, and the game hides the system's pointer to draw the retail one. That was the
+/// mouse stuck in the middle of a full screen. [`clip_pointer`] fences it in there instead.
 pub(crate) fn hold_cursor_in_fullscreen(
     lobby: Option<Res<LobbyState>>,
     pause: Option<Res<PauseMenuState>>,
     all: Query<(), With<Window>>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
+    mut settling: Local<(Option<(WindowMode, UVec2)>, u32)>,
+    mut fenced: Local<bool>,
 ) {
     let Ok(mut window) = windows.get_single_mut() else { return };
+    let now = (window.mode, window.resolution.physical_size());
+    let (seen, frames) = &mut *settling;
+    if seen.replace(now) == Some(now) {
+        *frames = frames.saturating_add(1);
+    } else {
+        *frames = 0;
+    }
     let playing = lobby.is_some_and(|l| !l.open) && pause.is_none_or(|p| !p.open);
-    let grab = cursor_grab(window.mode, window.focused, playing, all.iter().len());
+    let mut grab = cursor_grab(window.mode, window.focused, playing, all.iter().len());
+    if *frames < SETTLE_FRAMES {
+        grab = CursorGrabMode::None;
+    }
+    if cfg!(windows) {
+        let fence = grab == CursorGrabMode::Confined;
+        if fence || *fenced {
+            clip_pointer(fence);
+        }
+        *fenced = fence;
+        grab = CursorGrabMode::None;
+    }
     if window.cursor_options.grab_mode != grab {
         window.cursor_options.grab_mode = grab;
     }
 }
+
+/// Fence the pointer into the game's window, or take the fence down. Called every frame it
+/// stands: the system drops it when another program comes to the front, and winit when the
+/// pointer enters the window.
+#[cfg(windows)]
+fn clip_pointer(fence: bool) {
+    use core::ffi::c_void;
+    #[repr(C)]
+    #[derive(Clone, Copy, PartialEq, Default)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetForegroundWindow() -> *mut c_void;
+        fn GetClientRect(hwnd: *mut c_void, rect: *mut Rect) -> i32;
+        fn MapWindowPoints(from: *mut c_void, to: *mut c_void, points: *mut Rect, count: u32) -> i32;
+        fn GetClipCursor(rect: *mut Rect) -> i32;
+        fn ClipCursor(rect: *const Rect) -> i32;
+    }
+    // SAFETY: plain calls on this thread; every pointer is null where that is allowed or a
+    // `Rect` that outlives the call. A `RECT` is two `POINT`s, as `MapWindowPoints` documents.
+    unsafe {
+        if !fence {
+            ClipCursor(std::ptr::null());
+            return;
+        }
+        // The caller checked that the game has the focus.
+        let window = GetForegroundWindow();
+        let (mut area, mut now) = (Rect::default(), Rect::default());
+        if window.is_null() || GetClientRect(window, &mut area) == 0 {
+            return;
+        }
+        MapWindowPoints(window, std::ptr::null_mut(), &mut area, 2);
+        // Setting it again each frame would flood the window with mouse moves.
+        if area.right > area.left && area.bottom > area.top && (GetClipCursor(&mut now) == 0 || now != area) {
+            ClipCursor(&area);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn clip_pointer(_: bool) {}
 
 #[cfg(test)]
 mod tests {
@@ -189,6 +264,12 @@ mod tests {
             assert_eq!(cursor_grab(mode, true, true, 2), CursorGrabMode::None, "the tactical map has its own window");
         }
         assert_eq!(cursor_grab(WindowMode::Windowed, true, true, 1), CursorGrabMode::None);
+        for mode in [WindowMode::Windowed, BORDERLESS, exclusive(1)] {
+            for bits in 0..8u32 {
+                let grab = cursor_grab(mode, bits & 1 != 0, bits & 2 != 0, if bits & 4 != 0 { 2 } else { 1 });
+                assert_ne!(grab, CursorGrabMode::Locked);
+            }
+        }
     }
 
     /// The real systems, from a window on the second monitor to exclusive fullscreen and back.
@@ -237,7 +318,12 @@ mod tests {
         app.world_mut().get_mut::<Window>(window).unwrap().resolution.set(3840.0, 2160.0);
         app.update();
         let want = WindowMode::Fullscreen(MonitorSelection::Entity(second));
-        assert_eq!(state(&app), (want, CursorGrabMode::Confined, scale(3840.0, 2160.0)));
+        assert_eq!(state(&app), (want, CursorGrabMode::None, scale(3840.0, 2160.0)), "not while the screen switches");
+        for _ in 0..SETTLE_FRAMES {
+            app.update();
+        }
+        let held = if cfg!(windows) { CursorGrabMode::None } else { CursorGrabMode::Confined };
+        assert_eq!(state(&app), (want, held, scale(3840.0, 2160.0)));
 
         // Another option leaves the mode alone, even with the monitor list in flux.
         app.world_mut().entity_mut(second).despawn();

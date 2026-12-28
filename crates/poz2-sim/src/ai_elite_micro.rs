@@ -28,6 +28,7 @@
 //! the team sees now and the public map, and every loop runs in id order, so the same
 //! observation always gives the same orders.
 
+use poz2_map::portable_math::PortableMath;
 use crate::ai_snares_and_mines::{clear_orders, retreats};
 use crate::ai_observed_enemies::{RetreatPointKind, SeenEnemy, StrafeLane, StructureTag, UnitTag};
 use crate::{ObservedSquad, PlayerObservation, SIM_TICK_HZ, SimCommand, SquadRole, dist_sq};
@@ -203,7 +204,7 @@ pub fn retreat_lead_point(obs: &PlayerObservation, e: &SeenEnemy, lead_secs: f32
         .and_then(|(rx, rz)| unit(rx - e.x, rz - e.z).map(|u| (u, dist(e.x, e.z, rx, rz))))
     {
         Some(d) => d,
-        None => ((e.heading.sin(), e.heading.cos()), f32::MAX),
+        None => ((e.heading.psin(), e.heading.pcos()), f32::MAX),
     };
     let speed = if e.speed > 0.5 {
         e.speed
@@ -383,7 +384,7 @@ pub fn crush_target<'a>(obs: &'a PlayerObservation, sq: &ObservedSquad) -> Optio
 /// The point [`CRUSH_OVERSHOOT_M`] past `e` on the line from tank `sq`: the tank keeps
 /// crush speed through the squad instead of braking on top of it.
 pub fn crush_waypoint(obs: &PlayerObservation, sq: &ObservedSquad, e: &SeenEnemy) -> (f32, f32) {
-    let (ux, uz) = unit(e.x - sq.x, e.z - sq.z).unwrap_or((e.heading.sin(), e.heading.cos()));
+    let (ux, uz) = unit(e.x - sq.x, e.z - sq.z).unwrap_or((e.heading.psin(), e.heading.pcos()));
     on_map(
         obs,
         e.x + ux * CRUSH_OVERSHOOT_M,
@@ -868,7 +869,7 @@ pub fn cas_lines(obs: &PlayerObservation, target: &SeenEnemy) -> ((f32, f32), f3
     let (hw, hh) = obs.map_half_extent;
     let room = |heading: f32| {
         // How far back along the heading the map ends.
-        let (dx, dz) = (-heading.sin(), -heading.cos());
+        let (dx, dz) = (-heading.psin(), -heading.pcos());
         let x = if dx.abs() > 0.01 {
             (hw * dx.signum() - target.x) / dx
         } else {

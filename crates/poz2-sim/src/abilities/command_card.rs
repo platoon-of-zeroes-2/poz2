@@ -381,6 +381,13 @@ impl SimWorld {
                 CommandCardAction::new(0, CommandCardActionKind::AttackGround, reason),
             );
         }
+        if !vehicle && crate::combat::at_gun_handling::can_reverse_move(sq) {
+            let reason = arriving.or_else(|| sq.retreating.then_some("Retreating"));
+            place(
+                &mut card,
+                CommandCardAction::new(0, CommandCardActionKind::ReverseMove, reason),
+            );
+        }
         if kit.is_none() {
             if matches!(
                 sq.role,

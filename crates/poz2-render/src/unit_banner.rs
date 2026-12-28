@@ -34,10 +34,17 @@ pub(crate) struct RetreatGlow {
     layer: usize,
 }
 
+/// Whether `viewer` may read the running orders of `team`: upgrades, reinforcements, timed
+/// abilities. Their own side's and their allies' are theirs to know, an observer reads
+/// everybody's, and an enemy never does, however well he sees the squad.
+pub(crate) fn reads_orders_of(viewer: Option<u8>, team: u8) -> bool {
+    viewer.is_none_or(|v| v == team)
+}
+
 /// The upgrade `sq` is fitting, if the viewer may know: their own side's, or everybody's for an
 /// observer.
 pub(crate) fn upgrade_shown(sim: &SimResource, sq: &Squad) -> Option<(SquadUpgrade, f32, f32)> {
-    pov_team(sim.fog_pov).is_none_or(|team| team == sq.team).then(|| gui::upgrade_in_progress(&sim.world, sq))?
+    reads_orders_of(pov_team(sim.fog_pov), sq.team).then(|| gui::upgrade_in_progress(&sim.world, sq))?
 }
 
 /// The symbol on the shield of `sq`, which fights for `faction`.

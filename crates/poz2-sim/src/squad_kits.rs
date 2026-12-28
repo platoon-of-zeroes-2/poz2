@@ -146,6 +146,9 @@ impl AbilityArchetype {
         if crate::stats::retail_at_snare(&s).is_some() {
             return Self::AtGrenade;
         }
+        if s == crate::abilities::target_priority_toggles::HEAVY_HOLD_FIRE {
+            return Self::HoldFire;
+        }
         match key {
             "hold_fire" => Self::HoldFire,
             "stance_toggle" => Self::StanceToggle,
@@ -576,6 +579,7 @@ fn offline_table_static() -> &'static SquadKitTable {
             kits.into_iter()
                 .map(|mut k| {
                     crate::abilities::firefly_tulips::patch_retail_kit(&mut k);
+                    crate::abilities::target_priority_toggles::correct_target_toggles(&mut k);
                     (k.sbps.clone(), k)
                 })
                 .collect(),
@@ -714,6 +718,7 @@ pub fn extract_squad_kits(
     for target in &targets {
         if let Some(mut kit) = extract_kit(&mut ctx, target) {
             crate::abilities::firefly_tulips::patch_retail_kit(&mut kit);
+            crate::abilities::target_priority_toggles::correct_target_toggles(&mut kit);
             out.insert(kit.sbps.clone(), kit);
         }
     }
@@ -1066,6 +1071,7 @@ fn extract_kit(ctx: &mut Ctx<'_>, target: &Target) -> Option<RetailSquadKit> {
             upgrades.push(spec);
         }
     }
+    abilities.retain(|a| !withheld_from_kit(&target.stem, &a.stem));
     abilities.sort_by(|a, b| a.ui_pos_raw.cmp(&b.ui_pos_raw).then(a.stem.cmp(&b.stem)));
     upgrades.sort_by(|a, b| a.ui_pos_raw.cmp(&b.ui_pos_raw).then(a.stem.cmp(&b.stem)));
     let slots = num(&doc, "squad_item_slot_ext/num_slots").unwrap_or(0.0);
@@ -1076,6 +1082,13 @@ fn extract_kit(ctx: &mut Ctx<'_>, target: &Target) -> Option<RetailSquadKit> {
         upgrades,
         faction: fcode.to_string(),
     })
+}
+
+/// Abilities a retail file lists on a unit that can never use them. The KV-8 names
+/// `german_hulldown_disable`, but nothing digs a KV-8 in: only the KV-1 has
+/// `kv1_hulldown_mp`, and Ostheer pioneers dig in their own armor.
+fn withheld_from_kit(sbps: &str, ability: &str) -> bool {
+    sbps == "kv-8_mp" && ability.contains("hulldown")
 }
 
 fn ui_pos_raw(value: Option<&Value>) -> u32 {
@@ -2061,7 +2074,7 @@ pub fn faction_code(f: Faction) -> &'static str {
     }
 }
 
-fn faction_of_code(code: &str) -> Option<Faction> {
+pub(crate) fn faction_of_code(code: &str) -> Option<Faction> {
     match code {
         "soviet" => Some(Faction::Soviet),
         "german" => Some(Faction::Wehrmacht),

@@ -6,11 +6,14 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use crate::{dist_sq, *, OrderKind, Squad};
 
-/// Infantry walking under an order fire only inside a forward ±45° cone (never to the
-/// sides or behind); standing still they keep the ±43° aim arc and turn to face targets.
-pub const MOVING_FIRE_HALF_ARC_RAD: f32 = std::f32::consts::FRAC_PI_4;
+/// Infantry walking under an order fires as far round as its weapon tracks: retail
+/// `tracking/normal` ±90° for rifles and submachine guns (never behind). A ±45° cone used to
+/// silence a squad that ran across an enemy's front. Standing still it keeps the ±43° aim arc
+/// and turns to face its target.
+pub const MOVING_FIRE_HALF_ARC_RAD: f32 = std::f32::consts::FRAC_PI_2;
 pub const STANDING_FIRE_HALF_ARC_RAD: f32 = 0.75;
 /// A tank's coaxial MG fires only within ±6° of the turret, a hull MG within ±18° of the hull.
 pub const COAX_MG_HALF_ARC_RAD: f32 = 0.105;
@@ -36,7 +39,7 @@ pub fn vehicle_will_auto_reverse(sq: &Squad, dest_x: f32, dest_z: f32) -> bool {
 pub(crate) fn auto_reverse_rule(sq: &Squad, fx: f32, fz: f32) -> bool {
     let (fdx, fdz) = (fx - sq.x, fz - sq.z);
     let final_dist = (fdx * fdx + fdz * fdz).sqrt();
-    let rear_delta = wrap_angle(fdx.atan2(fdz) - wrap_angle(sq.facing_yaw + std::f32::consts::PI));
+    let rear_delta = wrap_angle(fdx.patan2(fdz) - wrap_angle(sq.facing_yaw + std::f32::consts::PI));
     final_dist <= backs_up_m(sq) && rear_delta.abs() < AUTO_REVERSE_REAR_HALF_ARC_RAD
 }
 
@@ -85,11 +88,25 @@ pub fn tank_mg_can_bear(sq: &Squad, yaw_to_target: f32) -> bool {
     }
 }
 
+/// Retail `tracking/normal/max_right` (rad) of the weapon `stem` where it is not ±90°.
+fn moving_fire_half_arc(stem: &str) -> f32 {
+    let has = |s: &str| stem.contains(s);
+    if has("panzer_grenadier_mp40") || has("panzerfusilier_mp44") || has("shock_troops_mosin") {
+        100.0f32.to_radians()
+    } else if has("bar_30_06") {
+        80.0f32.to_radians()
+    } else if has("weapon_crew") || has("pistol") || has("elite_grenadier_mp44") || has("gewehr_42") {
+        60.0f32.to_radians()
+    } else {
+        MOVING_FIRE_HALF_ARC_RAD
+    }
+}
+
 /// Aim half arc (rad) an infantry squad fires inside: wider while walking under an order.
 pub fn infantry_fire_half_arc(sq: &Squad) -> f32 {
     let moving = sq.target_pos.is_some() || !sq.waypoints.is_empty();
     if moving && !sq.retreating && !sq.weapon.disable_moving_firing {
-        MOVING_FIRE_HALF_ARC_RAD
+        moving_fire_half_arc(&sq.weapon.weapon_stem)
     } else {
         STANDING_FIRE_HALF_ARC_RAD
     }
@@ -117,6 +134,7 @@ pub(crate) fn face_or_turn(sq: &mut Squad, yaw: f32) {
 /// rate until the target is inside that arc.
 pub(crate) fn aim_vehicle_gun(sq: &mut Squad, yaw: f32) -> bool {
     let traverse = sq.turret_traverse_rad_per_sec();
+    sq.gun_crew.turret_idle_ticks = 0;
     if let Some(half) = vehicle_casemate_half_arc_rad(sq) {
         let rel = wrap_angle(yaw - sq.facing_yaw);
         if matches!(sq.order, OrderKind::AttackSquad(_)) {
@@ -154,15 +172,18 @@ impl SimWorld {
     /// base module it can see and reach.
     pub(crate) fn at_gun_structure_in_reach(&self, sq: &Squad, range: f32) -> bool {
         let r2 = range * range;
-        let ok = |x: f32, z: f32| {
+        use crate::behavioral_parity::AimedAt;
+        let ok = |x: f32, z: f32, what: AimedAt| {
             dist_sq(sq.x, sq.z, x, z) <= r2
+                && crate::combat::at_gun_handling::gun_bears_on(sq, x, z)
                 && !self.line_blocked_by_smoke(sq.x, sq.z, x, z)
                 && !self.hedgerow_blocks_direct_fire(sq, x, z)
+                && self.house_wall_on_line(sq, (x, z), what).is_none()
                 && self.is_point_visible_to_team(sq.team, x, z)
         };
         self.buildings
             .iter()
-            .any(|b| b.team != sq.team && b.hp > 0.0 && ok(b.x, b.z))
+            .any(|b| b.team != sq.team && b.hp > 0.0 && ok(b.x, b.z, AimedAt::Building(b.id)))
             || self.field_defenses.iter().any(|d| {
                 !d.destroyed
                     && d.team != sq.team
@@ -170,11 +191,11 @@ impl SimWorld {
                     && !d.kind.is_mine()
                     // Milestone 47: neutral sandbags, wire and tank traps are no target.
                     && !crate::combat::defense_targeting::is_neutral_defense(d, d.kind == FieldDefenseKind::SlitTrench)
-                    && ok(d.x, d.z)
+                    && ok(d.x, d.z, AimedAt::Open)
             })
             || self
                 .nearest_enemy_base_module(sq.team, sq.x, sq.z, range)
-                .is_some_and(|(_, _, mx, mz)| ok(mx, mz))
+                .is_some_and(|(_, _, mx, mz)| ok(mx, mz, AimedAt::Open))
     }
 }
 
@@ -203,7 +224,7 @@ pub(crate) fn latched_auto_reverse(sq: &mut Squad, to: (f32, f32), goal: (f32, f
     if same(sq.nav_progress.forward) {
         return false;
     }
-    let (s, c) = sq.facing_yaw.sin_cos();
+    let (s, c) = sq.facing_yaw.psin_cos();
     let begins_behind = (to.0 - sq.x) * s + (to.1 - sq.z) * c < 0.0;
     if begins_behind && crate::vehicles::vehicle_facing::auto_reverse_rule(sq, fx, fz) {
         sq.nav_progress.forward = None;

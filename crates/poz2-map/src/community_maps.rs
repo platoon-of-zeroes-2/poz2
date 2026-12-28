@@ -14,6 +14,7 @@
 //! prints: two players hold the same map exactly when it is equal. It does not depend on the
 //! file's name or place, so a Workshop download matches a copy sent by hand.
 
+use crate::portable_math::PortableMath;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::File;
@@ -730,7 +731,7 @@ fn check_layout(map: &mut CommunityMap, info: &ScenarioInfo) {
                 format!("{at} is {margin:.0} m from the edge; a base needs {START_BUBBLE_RADIUS_M:.0} m"),
             );
         }
-        if starts[..i].iter().any(|o| (o.x - s.x).hypot(o.z - s.z) < 1.0) {
+        if starts[..i].iter().any(|o| (o.x - s.x).phypot(o.z - s.z) < 1.0) {
             map.issue(Error, format!("{at} lies on another start"));
         }
     }

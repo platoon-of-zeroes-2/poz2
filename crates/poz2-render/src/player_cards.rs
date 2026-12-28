@@ -3,20 +3,23 @@
 //! [`PlayerCardRegistry`] holds one [`PlayerCardView`] per seat, by `player_id`, as the session's
 //! lobby describes them ([`show_session_cards`]). From it come the short badge beside a name
 //! ([`compact_badge_text`]), the bar with both teams' chances ([`spawn_odds_bar`]), the card
-//! window ([`PlayerNameLink`] opens it on a click) and `current_match.json`, which a stream
+//! window ([`PlayerNameLink`] opens it on a click, and [`crate::player_profile`] is the longer
+//! read behind it) and `current_match.json`, which a stream
 //! overlay can read when the player switches the export on.
 //!
 //! [`MatchFoundAlert`] calls a player who is in another window: a chime, and the taskbar entry
 //! asks for attention.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 use bevy::window::PrimaryWindow;
 use bevy::winit::WinitWindows;
-use poz2_net::{LadderStanding, MAX_RANK_LEVEL, PlayerCard, SessionLobby, SessionSeat, SlotController, faction_label, rank_title};
+use poz2_net::{
+    LadderStanding, MAX_RANK_LEVEL, PlayerCard, SessionLobby, SessionSeat, SlotController, faction_label, position_label, rank_title,
+};
 use poz2_sim::Faction;
 use serde::Serialize;
 
@@ -24,18 +27,20 @@ use crate::audio::{AudioBank, AudioDirector, play_match_found_chime};
 use crate::SessionPeerBridge;
 use crate::chat_ping::{ChatModeration, ChatState, mute_key, write_json_atomically};
 use crate::input::{PlayerControlState, claim_ui_pointer};
-use crate::lobby::online::OnlineState;
-use crate::lobby::widgets::{button, row, set_text, text};
+use crate::lobby::friends_ui::add_friend;
+use crate::lobby::online::{OnlineState, ask_about};
+use crate::lobby::widgets::{button, row, set_text, text, thousands};
 use crate::lobby::{
     BRASS, FIELD_BG, GO_EDGE, GUNMETAL_PANEL, LobbyState, MILITARY_BRASS, MUTED, PANEL_BG, PAPER, ROW_BG, STEEL_EDGE,
     button_hover_style, set_display,
 };
+use crate::player_profile::{MatchPlayerName, ProfileView, press_profile_buttons, scroll_profile, show_profile};
 use crate::postgame::clip_chars;
 use crate::site_ladder::{Career, coh2_match_title};
 use crate::ui_chrome::NoChrome;
 
 /// Over the lobby, its sheets, the Tab overlay, Options (236) and the loading screen (240).
-const CARD_Z: i32 = 242;
+pub(crate) const CARD_Z: i32 = 242;
 const CARD_W: f32 = 420.0;
 /// The file a stream overlay reads, in the POZ2 data folder.
 const EXPORT_FILE: &str = "current_match.json";
@@ -73,6 +78,11 @@ pub struct PlayerCardView {
     pub best_team: Option<String>,
     /// The rank the player brought from Company of Heroes 2.
     pub coh2_imported_rank: Option<u8>,
+    /// 1-based place on the board of the queue being played.
+    pub position: Option<u32>,
+    /// Their best place on any board, and which queue's it is.
+    pub best_position: Option<u32>,
+    pub best_position_mode: String,
 }
 
 impl PlayerCardView {
@@ -110,6 +120,9 @@ impl PlayerCardView {
             best_mode: card.best_mode.clone(),
             best_team: card.best_team.clone(),
             coh2_imported_rank: card.coh2_imported_rank,
+            position: card.position,
+            best_position: card.best_position,
+            best_position_mode: card.best_position_mode.clone(),
         }
     }
 
@@ -121,13 +134,34 @@ impl PlayerCardView {
             wins: row.wins,
             losses: row.losses,
             streak: row.streak,
+            position: (row.position > 0).then_some(row.position),
             ..Self::new(row.name.clone(), row.faction.clone(), 0)
         }
     }
 
+    /// Whether more is known than a name.
+    pub(crate) fn is_known(&self) -> bool {
+        self.verified || self.rank > 0 || self.rating().is_some()
+    }
+
     /// With what the community site knows about the player.
-    fn with_career(mut self, career: Option<&Career>) -> Self {
-        let Some(career) = career.filter(|c| c.verified()) else { return self };
+    pub(crate) fn with_career(mut self, career: Option<&Career>) -> Self {
+        let Some(career) = career else { return self };
+        // The site lists their ratings best first.
+        if let Some(best) = career.ratings.first().filter(|_| self.rating().is_none()) {
+            self.mode_elo = best.elo;
+            self.global_elo = best.global_elo;
+            (self.rank, self.streak) = (best.rank, best.streak);
+            (self.wins, self.losses) = (best.wins, best.losses);
+        }
+        let place = career.ratings.iter().filter(|r| r.position > 0).min_by_key(|r| r.position);
+        if let Some(place) = place.filter(|_| self.position.is_none() && self.best_position.is_none()) {
+            self.best_position = Some(place.position);
+            self.best_position_mode.clone_from(&place.mode);
+        }
+        if !career.verified() {
+            return self;
+        }
         self.verified = true;
         self.steam_linked = true;
         self.country_code = self.country_code.or_else(|| career.country_code().map(str::to_string));
@@ -182,6 +216,9 @@ pub struct PlayerCardRegistry {
     pub inspected_player: Option<String>,
     /// Somebody from the leaderboard, who sits in no seat here.
     looked_up: Option<PlayerCardView>,
+    /// The open card is of somebody in a seat, whom the server has not verified: they go by a
+    /// name the community site knows, which is no proof of who they are.
+    name_only: bool,
 }
 
 impl PlayerCardRegistry {
@@ -213,8 +250,39 @@ impl PlayerCardRegistry {
 
     /// Open the card of a player from the leaderboard.
     pub fn show_looked_up(&mut self, card: PlayerCardView) {
+        self.name_only = false;
         self.inspected_player = Some(card.name.clone());
         self.looked_up = Some(card);
+    }
+
+    /// Open the card of the player called `name`, whoever they are.
+    pub fn show_named(&mut self, name: &str) {
+        let card = self.card_named(name).cloned();
+        self.show_looked_up(card.unwrap_or_else(|| PlayerCardView::new(name.trim(), "", 0)));
+    }
+
+    /// Open the card of whoever sits in a seat under `name`. Only the server, or being that
+    /// player (`me`), makes them the verified player of that name.
+    fn show_seated(&mut self, name: &str, me: bool) {
+        let proven = me || self.card_named(name).is_some_and(|card| card.verified);
+        self.show_named(name);
+        self.name_only = !proven;
+    }
+
+    /// The open card with what the community site knows about its player.
+    pub(crate) fn inspected_with(&self, career: Option<&Career>) -> Option<PlayerCardView> {
+        let mut card = self.inspected_card()?.clone().with_career(career);
+        card.verified &= !self.name_only;
+        card.steam_linked &= !self.name_only;
+        Some(card)
+    }
+
+    /// The server told more about a player whose card was opened. It changes in place, and a
+    /// card closed in the meantime stays closed.
+    pub(crate) fn learned(&mut self, card: PlayerCardView) {
+        let Some(shown) = self.looked_up.as_mut().filter(|c| mute_key(&c.name) == mute_key(&card.name)) else { return };
+        let faction = if card.faction.is_empty() { std::mem::take(&mut shown.faction) } else { card.faction.clone() };
+        *shown = PlayerCardView { faction, team: shown.team, ..card };
     }
 
     /// The card of the player called `name` in this match or room.
@@ -232,8 +300,9 @@ impl PlayerCardRegistry {
     /// The card whose window is open.
     pub fn inspected_card(&self) -> Option<&PlayerCardView> {
         let name = self.inspected_player.as_deref()?;
-        let looked_up = || self.looked_up.as_ref().filter(|card| mute_key(&card.name) == mute_key(name));
-        self.card_named(name).or_else(looked_up)
+        let seated = self.card_named(name);
+        let looked_up = self.looked_up.as_ref().filter(|card| mute_key(&card.name) == mute_key(name));
+        seated.filter(|card| card.is_known()).or(looked_up).or(seated)
     }
 
     fn average(&mut self) {
@@ -269,12 +338,23 @@ fn show_session_cards(
 pub(crate) struct PlayerNameLink(pub String);
 
 fn open_clicked_cards(
-    links: Query<(&PlayerNameLink, &Interaction), Changed<Interaction>>,
+    links: Query<(&PlayerNameLink, &Interaction, Has<MatchPlayerName>), Changed<Interaction>>,
     mut registry: ResMut<PlayerCardRegistry>,
+    online: Option<ResMut<OnlineState>>,
+    lobby: Option<Res<LobbyState>>,
 ) {
-    let clicked = links.iter().find(|(_, interaction)| **interaction == Interaction::Pressed);
-    if let Some((link, _)) = clicked.filter(|(link, _)| registry.card_named(&link.0).is_some()) {
-        registry.inspected_player = Some(link.0.clone());
+    let mut clicked = links.iter().filter(|(_, interaction, _)| **interaction == Interaction::Pressed);
+    let Some((PlayerNameLink(name), _, played)) = clicked.find(|(link, ..)| !link.0.trim().is_empty()) else { return };
+    if played {
+        // From the list of an automatch, whose players were proven.
+        registry.show_named(name);
+    } else {
+        let me = lobby.as_ref().is_some_and(|lobby| mute_key(&lobby.player_name) == mute_key(name));
+        registry.show_seated(name, me);
+    }
+    if let (Some(mut online), Some(lobby)) = (online, lobby) {
+        let (mode, army) = (online.am_mode, registry.card_named(name).map(|card| card.faction.clone()));
+        ask_about(&mut online, &lobby, name, mode, &army.unwrap_or_default());
     }
 }
 
@@ -366,16 +446,34 @@ pub(crate) fn sync_odds_bars(
 #[derive(Component)]
 pub struct PlayerCardPopup;
 
-/// The card itself. Its contents are rebuilt when they change.
+/// The card itself.
 #[derive(Component)]
-struct CardBody;
+pub(crate) struct CardBody;
+
+/// The parts of the card that change. Each is rebuilt by itself, and only when what it says
+/// changes: the card stays as it is on screen while more about the player comes in.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+enum CardPart {
+    /// Name, country and army.
+    Who,
+    Standing,
+    Coh2,
+    Odds,
+}
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
-enum CardButton {
+pub(crate) enum CardButton {
     Close,
+    /// The longer read: every standing and match.
+    Stats,
+    AddFriend,
     /// Mute or unmute the player on the card.
     Mute,
 }
+
+/// The caption of a [`CardButton`] that has more than one.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+struct CardLabel(CardButton);
 
 fn elo_text(elo: f64) -> String {
     if elo.is_finite() && elo > 0.0 { format!("{elo:.0}") } else { "Unrated".into() }
@@ -384,8 +482,22 @@ fn elo_text(elo: f64) -> String {
 fn rank_text(rank: u8) -> String {
     match rank.min(MAX_RANK_LEVEL) {
         0 => "Unranked".into(),
-        rank => format!("Rank {rank}  {}", rank_title(rank)),
+        rank => format!("Level {rank}  {}", rank_title(rank)),
     }
+}
+
+/// `#1 · 1,642 ELO · Lv 15`: the place in the queue being played, or else the best one
+/// anywhere. Without what nobody knows.
+pub(crate) fn standing_line(card: &PlayerCardView) -> String {
+    let place = match (card.position, card.best_position) {
+        (Some(place), _) => Some(position_label(place)),
+        (None, Some(best)) => Some(format!("{} {}", position_label(best), card.best_position_mode).trim_end().to_string()),
+        (None, None) => None,
+    };
+    let elo = card.rating().map(|elo| format!("{} ELO", thousands(elo)));
+    let level = (card.rank > 0).then(|| format!("Lv {}", card.rank.min(MAX_RANK_LEVEL)));
+    let parts: Vec<String> = [place, elo, level].into_iter().flatten().collect();
+    if parts.is_empty() { "Unranked".into() } else { parts.join(" \u{b7} ") }
 }
 
 fn record_text(card: &PlayerCardView) -> String {
@@ -415,7 +527,11 @@ fn card_rows(card: &PlayerCardView) -> Vec<(&'static str, String)> {
     ];
     if card.best_rank > 0 {
         let mode = if card.best_mode.is_empty() { String::new() } else { format!(" in {}", card.best_mode) };
-        rows.push(("Best rank", format!("{}{mode}", rank_text(card.best_rank))));
+        rows.push(("Best level", format!("{}{mode}", rank_text(card.best_rank))));
+    }
+    if let Some(best) = card.best_position {
+        let mode = if card.best_position_mode.is_empty() { String::new() } else { format!(" in {}", card.best_position_mode) };
+        rows.push(("Best position", format!("{}{mode}", position_label(best))));
     }
     rows.extend(card.best_team.clone().map(|team| ("Best team", clip_chars(&team, 36))));
     rows.extend(card.coh2_imported_rank.map(|rank| ("CoH2 rank", format!("{rank} (imported)"))));
@@ -441,43 +557,119 @@ fn spawn_card_popup(mut commands: Commands) {
             GlobalZIndex(CARD_Z),
         ))
         .with_children(|screen| {
-            screen.spawn((
-                CardBody,
-                // Takes the clicks on the card, which would close it on the screen behind.
-                Interaction::default(),
-                Node {
-                    width: Val::Px(CARD_W),
-                    max_width: Val::Percent(96.0),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(8.0),
-                    padding: UiRect::all(Val::Px(16.0)),
-                    border: UiRect::all(Val::Px(2.0)),
-                    ..default()
-                },
-                NoChrome,
-                BackgroundColor(GUNMETAL_PANEL),
-                BorderColor(MILITARY_BRASS),
-                FocusPolicy::Block,
-            ));
+            screen
+                .spawn((
+                    CardBody,
+                    // Takes the clicks on the card, which would close it on the screen behind.
+                    Interaction::default(),
+                    Node {
+                        width: Val::Px(CARD_W),
+                        max_width: Val::Percent(96.0),
+                        flex_direction: FlexDirection::Column,
+                        row_gap: Val::Px(8.0),
+                        padding: UiRect::all(Val::Px(16.0)),
+                        border: UiRect::all(Val::Px(2.0)),
+                        ..default()
+                    },
+                    NoChrome,
+                    BackgroundColor(GUNMETAL_PANEL),
+                    BorderColor(MILITARY_BRASS),
+                    FocusPolicy::Block,
+                ))
+                .with_children(|body| {
+                    body.spawn(Node { align_items: AlignItems::FlexStart, ..row(8.0) }).with_children(|head| {
+                        head.spawn((CardPart::Who, Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), ..part_node() }));
+                        button(head, CardButton::Close, "X", (), Val::Px(30.0), 26.0, 14.0, ROW_BG, STEEL_EDGE);
+                    });
+                    body.spawn((CardPart::Standing, part_node()));
+                    body.spawn((CardPart::Coh2, Node { min_height: Val::Px(COH2_H), ..part_node() }));
+                    body.spawn((CardPart::Odds, part_node()));
+                    let full = Val::Percent(100.0);
+                    button(body, CardButton::Stats, "ADVANCED STATS", (), full, 34.0, 15.0, ROW_BG, GO_EDGE);
+                    body.spawn(row(8.0)).with_children(|r| {
+                        for (kind, label) in [(CardButton::AddFriend, "Add Friend"), (CardButton::Mute, "Mute Player")] {
+                            let half = Val::Px((CARD_W - 36.0 - 8.0) * 0.5);
+                            button(r, kind, label, CardLabel(kind), half, 30.0, 14.0, FIELD_BG, BRASS);
+                        }
+                    });
+                });
+            crate::player_profile::spawn_profile(screen);
         });
 }
 
-/// Everything the card window shows. It is rebuilt when any of it changes.
+fn part_node() -> Node {
+    Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(8.0), flex_shrink: 0.0, ..default() }
+}
+
+/// What the community site has to say on the card.
+#[derive(Clone, Debug, Default, PartialEq)]
+enum Coh2Shown {
+    #[default]
+    Asking,
+    Nothing,
+    /// Standings as queue and army, and the line beside; matches won or lost.
+    Record(Vec<(String, String)>, Vec<(bool, String)>),
+}
+
+impl Coh2Shown {
+    fn new(career: Option<&Career>, asking: bool) -> Self {
+        let boards: Vec<_> = career.map_or_else(Vec::new, |career| {
+            let best = career.best_boards().into_iter().take(CARD_BOARDS);
+            best.map(|board| (format!("{} {}", board.mode, board.army), board.line())).collect()
+        });
+        let matches: Vec<_> = career.map_or_else(Vec::new, |career| {
+            let latest = career.coh2_recent_matches.iter().take(CARD_MATCHES);
+            latest.map(|played| (played.won, coh2_match_title(played))).collect()
+        });
+        match (boards.is_empty() && matches.is_empty(), asking) {
+            (false, _) => Self::Record(boards, matches),
+            (true, true) => Self::Asking,
+            (true, false) => Self::Nothing,
+        }
+    }
+}
+
+/// Everything the card window shows.
 #[derive(Clone, PartialEq)]
 struct CardShown {
     card: PlayerCardView,
-    career: Option<Career>,
-    muted: bool,
+    coh2: Coh2Shown,
     team_avg_elo: [Option<f64>; 2],
     win_prob_pct: Option<f64>,
 }
 
-fn spawn_card(body: &mut ChildBuilder, shown: &CardShown) {
-    let card = &shown.card;
-    body.spawn(Node { justify_content: JustifyContent::SpaceBetween, ..row(8.0) }).with_children(|head| {
-        text(head, &clip_chars(&card.name, 24), 22.0, BRASS, None, ());
-        button(head, CardButton::Close, "X", (), Val::Px(30.0), 26.0, 14.0, ROW_BG, STEEL_EDGE);
-    });
+impl CardShown {
+    /// Whether `part` says the same of `other`.
+    fn same(&self, other: &Self, part: CardPart) -> bool {
+        match part {
+            CardPart::Who | CardPart::Standing => self.card == other.card,
+            CardPart::Coh2 => self.coh2 == other.coh2,
+            CardPart::Odds => {
+                let odds = |s: &Self| (s.team_avg_elo, s.win_prob_pct, s.card.team);
+                odds(self) == odds(other)
+            }
+        }
+    }
+}
+
+fn spawn_part(part: CardPart, body: &mut ChildBuilder, shown: &CardShown) {
+    match part {
+        CardPart::Who => spawn_who(body, &shown.card),
+        CardPart::Standing => spawn_standing(body, &shown.card),
+        CardPart::Coh2 => spawn_coh2_record(body, &shown.coh2),
+        CardPart::Odds => {
+            if let ([Some(a), Some(b)], Some(pct)) = (shown.team_avg_elo, shown.win_prob_pct) {
+                // From this player's side.
+                let (own, other, pct) = if shown.card.team == 0 { (a, b, pct) } else { (b, a, 100.0 - pct) };
+                let line = format!("Team average {own:.0} against {other:.0}: {pct:.0}% to win");
+                text(body, &line, 12.0, MUTED, None, ());
+            }
+        }
+    }
+}
+
+fn spawn_who(body: &mut ChildBuilder, card: &PlayerCardView) {
+    text(body, &clip_chars(&card.name, 24), 22.0, BRASS, None, ());
     body.spawn(row(10.0)).with_children(|tags| {
         let (mark, tint) = if card.verified { ("\u{2605} Verified", GO_EDGE) } else { ("Not verified", MUTED) };
         text(tags, mark, 13.0, tint, None, ());
@@ -492,7 +684,11 @@ fn spawn_card(body: &mut ChildBuilder, shown: &CardShown) {
             text(tags, faction_label(&card.faction), 13.0, MUTED, None, ());
         }
     });
-    text(body, &rank_text(card.rank), 18.0, PAPER, None, ());
+}
+
+fn spawn_standing(body: &mut ChildBuilder, card: &PlayerCardView) {
+    text(body, &standing_line(card), 18.0, PAPER, None, ());
+    text(body, &rank_text(card.rank), 13.0, MUTED, None, ());
     body.spawn((
         Node {
             flex_direction: FlexDirection::Column,
@@ -513,46 +709,41 @@ fn spawn_card(body: &mut ChildBuilder, shown: &CardShown) {
             });
         }
     });
-    if let Some(career) = &shown.career {
-        spawn_coh2_record(body, career);
-    }
-    if let ([Some(a), Some(b)], Some(pct)) = (shown.team_avg_elo, shown.win_prob_pct) {
-        // From this player's side.
-        let (own, other, pct) = if card.team == 0 { (a, b, pct) } else { (b, a, 100.0 - pct) };
-        let line = format!("Team average {own:.0} against {other:.0}: {pct:.0}% to win");
-        text(body, &line, 12.0, MUTED, None, ());
-    }
-    let label = if shown.muted { "Unmute Player" } else { "Mute Player" };
-    let edge = if shown.muted { GO_EDGE } else { BRASS };
-    button(body, CardButton::Mute, label, (), Val::Percent(100.0), 30.0, 14.0, FIELD_BG, edge);
 }
 
 /// Standings and matches of a player's CoH2 career the card has room for.
 const CARD_BOARDS: usize = 4;
 const CARD_MATCHES: usize = 3;
+/// The room all of them take. It is kept from the start, so the card does not grow under the
+/// pointer when the answer comes.
+const COH2_H: f32 = 176.0;
 
 /// What the player did in Company of Heroes 2, as the community site knows it.
-fn spawn_coh2_record(body: &mut ChildBuilder, career: &Career) {
-    let boards = career.best_boards();
+fn spawn_coh2_record(body: &mut ChildBuilder, shown: &Coh2Shown) {
+    let (boards, matches) = match shown {
+        Coh2Shown::Asking => return text(body, "Asking the community site for their record...", 13.0, MUTED, None, ()),
+        Coh2Shown::Nothing => return text(body, "No Company of Heroes 2 record is known.", 13.0, MUTED, None, ()),
+        Coh2Shown::Record(boards, matches) => (boards, matches),
+    };
     if !boards.is_empty() {
         text(body, "COH2 STANDINGS", 13.0, BRASS, None, ());
         body.spawn(coh2_list()).with_children(|list| {
-            for board in boards.into_iter().take(CARD_BOARDS) {
-                list.spawn(row(8.0)).with_children(|line| {
-                    text(line, &format!("{} {}", board.mode, board.army), 12.0, MUTED, Some(110.0), ());
-                    text(line, &board.line(), 12.0, PAPER, None, ());
+            for (queue, line) in boards {
+                list.spawn(row(8.0)).with_children(|r| {
+                    text(r, queue, 12.0, MUTED, Some(110.0), ());
+                    text(r, line, 12.0, PAPER, None, ());
                 });
             }
         });
     }
-    if !career.coh2_recent_matches.is_empty() {
+    if !matches.is_empty() {
         text(body, "LATEST COH2 MATCHES", 13.0, BRASS, None, ());
         body.spawn(coh2_list()).with_children(|list| {
-            for played in career.coh2_recent_matches.iter().take(CARD_MATCHES) {
-                let (result, tint) = if played.won { ("Won", GO_EDGE) } else { ("Lost", MUTED) };
-                list.spawn(row(8.0)).with_children(|line| {
-                    text(line, result, 12.0, tint, Some(34.0), ());
-                    text(line, &coh2_match_title(played), 12.0, PAPER, None, ());
+            for (won, title) in matches {
+                let (result, tint) = if *won { ("Won", GO_EDGE) } else { ("Lost", MUTED) };
+                list.spawn(row(8.0)).with_children(|r| {
+                    text(r, result, 12.0, tint, Some(34.0), ());
+                    text(r, title, 12.0, PAPER, None, ());
                 });
             }
         });
@@ -564,23 +755,30 @@ fn coh2_list() -> Node {
 }
 
 /// Escape closes the card and nothing behind it, so this takes the key before the menus read
-/// it. A chat line being typed is cancelled first.
+/// it: first the longer read, back to the card, then the card. A chat line being typed is
+/// cancelled first.
 fn close_card_on_escape(
     mut registry: ResMut<PlayerCardRegistry>,
+    mut profile: ResMut<ProfileView>,
     chat: Option<Res<ChatState>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
 ) {
     let typing = chat.is_some_and(|c| c.typing);
     if keys.just_pressed(KeyCode::Escape) && !typing && registry.inspected_card().is_some() {
-        registry.inspected_player = None;
+        if !std::mem::take(&mut profile.open) {
+            registry.inspected_player = None;
+        }
         keys.clear_just_pressed(KeyCode::Escape);
     }
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn press_card_buttons(
     mut registry: ResMut<PlayerCardRegistry>,
+    mut profile: ResMut<ProfileView>,
     mut moderation: ResMut<ChatModeration>,
+    mut online: Option<ResMut<OnlineState>>,
+    mut lobby: Option<ResMut<LobbyState>>,
     mut ctrl: Option<ResMut<PlayerControlState>>,
     pressed: Query<(&Interaction, Option<&CardButton>), (Changed<Interaction>, Or<(With<CardButton>, With<PlayerCardPopup>)>)>,
 ) {
@@ -592,6 +790,12 @@ fn press_card_buttons(
     match kind {
         // The dimmed screen round the card.
         None | Some(CardButton::Close) => registry.inspected_player = None,
+        Some(CardButton::Stats) => profile.show(&name),
+        Some(CardButton::AddFriend) => {
+            if let (Some(online), Some(lobby)) = (online.as_deref_mut(), lobby.as_deref_mut()) {
+                add_friend(online, lobby, &name);
+            }
+        }
         Some(CardButton::Mute) => {
             if !moderation.unmute(&name) {
                 moderation.mute(&name);
@@ -600,51 +804,80 @@ fn press_card_buttons(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn show_card(
     mut commands: Commands,
     registry: Res<PlayerCardRegistry>,
-    online: Option<ResMut<OnlineState>>,
+    profile: Res<ProfileView>,
+    mut online: Option<ResMut<OnlineState>>,
     lobby: Option<Res<LobbyState>>,
     moderation: Res<ChatModeration>,
-    mut popups: Query<&mut Node, With<PlayerCardPopup>>,
-    bodies: Query<Entity, With<CardBody>>,
-    mut buttons: Query<(&CardButton, &Interaction, &mut BorderColor, &mut BackgroundColor)>,
+    mut popups: Query<&mut Node, (With<PlayerCardPopup>, Without<CardBody>, Without<CardButton>)>,
+    mut bodies: Query<&mut Node, (With<CardBody>, Without<CardButton>)>,
+    parts: Query<(Entity, &CardPart)>,
+    mut buttons: Query<(&CardButton, &Interaction, &mut Node, &mut BorderColor, &mut BackgroundColor)>,
+    mut labels: Query<(&CardLabel, &mut Text)>,
     mut shown: Local<Option<CardShown>>,
 ) {
     let inspected = registry.inspected_card();
+    for mut node in &mut popups {
+        set_display(&mut node, inspected.is_some());
+    }
+    for mut node in &mut bodies {
+        set_display(&mut node, !profile.open);
+    }
+    let Some(card) = inspected else {
+        *shown = None;
+        return;
+    };
     // The community site fills in what the server does not know.
-    let career = inspected.zip(online).zip(lobby).and_then(|((card, mut online), lobby)| {
-        online.site.want(&card.name, &lobby);
-        online.site.career_of(&card.name, &lobby).cloned()
-    });
-    let want = inspected.map(|card| CardShown {
-        muted: moderation.is_muted(&card.name),
-        card: card.clone().with_career(career.as_ref()),
-        career: career.clone(),
+    let site = online.as_mut().map(|online| &mut online.bypass_change_detection().site).zip(lobby.as_deref());
+    let want = |career: Option<&Career>, asking| CardShown {
+        card: registry.inspected_with(career).unwrap_or_default(),
+        coh2: Coh2Shown::new(career, asking),
         team_avg_elo: registry.team_avg_elo,
         win_prob_pct: registry.win_prob_pct,
-    });
-    for mut node in &mut popups {
-        set_display(&mut node, want.is_some());
+    };
+    let want = match site {
+        Some((site, lobby)) => {
+            site.want(&card.name, lobby);
+            want(site.career_of(&card.name, lobby), site.is_asking(&card.name))
+        }
+        None => want(None, false),
+    };
+    for (entity, part) in &parts {
+        if !shown.as_ref().is_some_and(|before| before.same(&want, *part)) {
+            commands.entity(entity).despawn_descendants().with_children(|body| spawn_part(*part, body, &want));
+        }
     }
-    let muted = want.as_ref().is_some_and(|w| w.muted);
-    for (kind, interaction, mut edge, mut bg) in &mut buttons {
-        let (fill, border) = match kind {
-            CardButton::Close => (ROW_BG, STEEL_EDGE),
-            CardButton::Mute => (FIELD_BG, if muted { GO_EDGE } else { BRASS }),
+
+    let muted = moderation.is_muted(&card.name);
+    let me = lobby.is_some_and(|lobby| mute_key(&lobby.player_name) == mute_key(&card.name));
+    let friend = online.as_ref().is_some_and(|online| online.social.friends.is_friend(&card.name));
+    let asked = online.as_ref().is_some_and(|online| online.social.friends.has_asked(&card.name));
+    for (kind, interaction, mut node, mut edge, mut bg) in &mut buttons {
+        let (fill, border, there) = match kind {
+            CardButton::Close => (ROW_BG, STEEL_EDGE, true),
+            CardButton::Stats => (ROW_BG, GO_EDGE, true),
+            CardButton::AddFriend => (FIELD_BG, if friend { STEEL_EDGE } else { BRASS }, online.is_some() && !me),
+            CardButton::Mute => (FIELD_BG, if muted { GO_EDGE } else { BRASS }, true),
         };
+        set_display(&mut node, there);
         let (fill, border) = button_hover_style(fill, border, *interaction);
         bg.set_if_neq(BackgroundColor(fill));
         edge.set_if_neq(BorderColor(border));
     }
-    if *shown == want {
-        return;
+    for (CardLabel(kind), mut label) in &mut labels {
+        let caption = match kind {
+            CardButton::AddFriend if friend => "Your Friend",
+            CardButton::AddFriend if asked => "Request Sent",
+            CardButton::AddFriend => "Add Friend",
+            _ if muted => "Unmute Player",
+            _ => "Mute Player",
+        };
+        set_text(&mut label, caption.into());
     }
-    if let (Some(want), Ok(body)) = (&want, bodies.get_single()) {
-        commands.entity(body).despawn_descendants().with_children(|body| spawn_card(body, want));
-    }
-    *shown = want;
+    *shown = Some(want);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -734,6 +967,11 @@ fn export_current_match(
     }
 }
 
+/// Where `current_match.json` is written.
+pub(crate) fn export_path() -> Option<PathBuf> {
+    poz2_vfs::poz2_data_dir().map(|dir| dir.join(EXPORT_FILE))
+}
+
 fn write_export(dir: &Path, export: &MatchExport) -> std::io::Result<()> {
     write_json_atomically(&dir.join(EXPORT_FILE), export)
 }
@@ -799,12 +1037,15 @@ impl Plugin for PlayerCardsPlugin {
         app.init_resource::<PlayerCardRegistry>()
             .init_resource::<MatchFoundAlert>()
             .init_resource::<ChatModeration>()
+            .init_resource::<ProfileView>()
+            .add_event::<bevy::input::mouse::MouseWheel>()
             .add_systems(Startup, spawn_card_popup)
             .add_systems(PreUpdate, close_card_on_escape.after(bevy::input::InputSystem))
             .add_systems(
                 Update,
                 (
-                    (press_card_buttons, show_card)
+                    // The card steps aside in the frame its longer read opens.
+                    (press_card_buttons, press_profile_buttons, scroll_profile, show_profile, show_card)
                         .chain()
                         .after(crate::gui::handle_command_gui_clicks)
                         .before(crate::input::handle_player_rts_input),
@@ -838,6 +1079,9 @@ mod tests {
             best_mode: "2v2".into(),
             best_team: Some("Anna + Boris".into()),
             coh2_imported_rank: Some(12),
+            position: Some(3),
+            best_position: Some(1),
+            best_position_mode: "2v2".into(),
             ..PlayerCardView::new("Anna", "soviet", 0)
         }
     }
@@ -883,13 +1127,34 @@ mod tests {
         assert_eq!(value("Mode ELO"), Some("1612"));
         assert_eq!(value("Record"), Some("60 W / 40 L (60%)"));
         assert_eq!(value("Streak"), Some("3 wins"));
-        assert_eq!(value("Best rank"), Some("Rank 16  Lieutenant in 2v2"));
+        assert_eq!(value("Best level"), Some("Level 16  Lieutenant in 2v2"));
+        assert_eq!(value("Best position"), Some("#1 in 2v2"));
         assert_eq!(value("CoH2 rank"), Some("12 (imported)"));
         let rows = card_rows(&PlayerCardView { streak: -1, ..PlayerCardView::default() });
         assert_eq!(rows[0].1, "Unrated");
         assert_eq!(rows[2].1, "No matches yet");
         assert_eq!(rows[3].1, "1 loss");
         assert_eq!(rows.len(), 4, "nothing made up for the rest");
+    }
+
+    #[test]
+    fn the_place_on_the_board_leads_the_card() {
+        assert_eq!(standing_line(&anna()), "#3 \u{b7} 1,612 ELO \u{b7} Lv 14");
+        let elsewhere = PlayerCardView { position: None, ..anna() };
+        assert_eq!(standing_line(&elsewhere), "#1 2v2 \u{b7} 1,612 ELO \u{b7} Lv 14");
+        assert_eq!(standing_line(&PlayerCardView::default()), "Unranked");
+        let row = LadderStanding {
+            position: 2,
+            name: "Anna".into(),
+            faction: "soviet".into(),
+            mode: poz2_net::TeamSize::OneVOne,
+            elo: 1642.0,
+            rank: 15,
+            wins: 3,
+            losses: 1,
+            streak: 2,
+        };
+        assert_eq!(standing_line(&PlayerCardView::from_standing(&row)), "#2 \u{b7} 1,642 ELO \u{b7} Lv 15");
     }
 
     fn card_app(w: f32, h: f32) -> App {
@@ -990,9 +1255,12 @@ mod tests {
         let link = |app: &mut App, name: &str| {
             app.world_mut().spawn((Node::default(), PlayerNameLink(name.into()), Interaction::default())).id()
         };
-        let (known, unknown) = (link(&mut app, "Anna"), link(&mut app, "CPU 1"));
-        press(&mut app, unknown);
-        assert!(!is_open(&mut app));
+        let (known, stranger, nobody) = (link(&mut app, "Anna"), link(&mut app, "Zoe"), link(&mut app, ""));
+        press(&mut app, nobody);
+        assert!(!is_open(&mut app), "an open seat or a computer");
+        press(&mut app, stranger);
+        assert!(is_open(&mut app), "a player nothing is known about yet");
+        assert_eq!(app.world().resource::<PlayerCardRegistry>().inspected_card().unwrap().name, "Zoe");
         press(&mut app, known);
         assert!(is_open(&mut app));
         app.world_mut().resource_mut::<LobbyState>().open = true;
@@ -1000,6 +1268,27 @@ mod tests {
         app.update();
         assert!(!is_open(&mut app), "back in the menu");
         assert!(app.world().resource::<PlayerCardRegistry>().card_named("Anna").is_none());
+    }
+
+    /// Whoever sits in a seat may call themselves what they like: the site's record of that name
+    /// does not make them the player who proved it. The server's word does.
+    #[test]
+    fn a_name_in_a_seat_is_no_verified_player() {
+        let career: Career =
+            serde_json::from_str(r#"{"name": "Anna", "player": {"name": "Anna", "verified": true}}"#).unwrap();
+        assert!(career.verified());
+        let mut cards = PlayerCardRegistry::default();
+        cards.show_seated("Anna", false);
+        cards.learned(PlayerCardView { verified: true, rank: 14, ..PlayerCardView::new("Anna", "", 0) });
+        let card = cards.inspected_with(Some(&career)).unwrap();
+        assert_eq!((card.verified, card.steam_linked, card.rank), (false, false, 14));
+        cards.show_seated("Anna", true);
+        assert!(cards.inspected_with(Some(&career)).unwrap().verified, "it is this player");
+        cards.show_named("Anna");
+        assert!(cards.inspected_with(Some(&career)).unwrap().verified, "from the ladder");
+        cards.set_card(0, PlayerCardView { verified: true, ..PlayerCardView::new("Anna", "", 0) });
+        cards.show_seated("Anna", false);
+        assert!(cards.inspected_with(None).unwrap().verified, "the server says so");
     }
 
     #[test]

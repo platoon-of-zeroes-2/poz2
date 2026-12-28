@@ -1,5 +1,6 @@
 //! Milestone 31 lane A: garrison doors, window firing positions, glass, the under-attack
 //! tick, the Maxim's bursts, grenade ground fuses and the stock M5 Half-track.
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 use crate::garrison::house_breaches::{BREACH_NORTH, BREACH_SOUTH};
 
@@ -333,7 +334,7 @@ fn garrison_shots_leave_through_facing_windows_and_break_each_pane_once() {
             .iter()
             .find(|w| dist_sq(w.x, w.z, s.from.0, s.from.1) < 1e-4)
             .expect("from a window");
-        let bearing = (s.to.0 - win.x).atan2(s.to.1 - win.z);
+        let bearing = (s.to.0 - win.x).patan2(s.to.1 - win.z);
         assert!(
             garrison::garrison_windows::angle_gap(bearing, win.yaw) <= limit + 1e-3,
             "window faces the target"

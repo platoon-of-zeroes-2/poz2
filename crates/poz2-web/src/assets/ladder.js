@@ -11,6 +11,20 @@
     return e;
   }
   function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+  // "#1": the place on a board. The rank level (1 to 20) is written "Lv 15 Lieutenant".
+  function place(position) {
+    return el("span", "place" + (position <= 3 ? " place-" + position : ""), "#" + position);
+  }
+  // As poz2_net::rank_title has them.
+  function levelTitle(level) {
+    if (level <= 3) return "Recruit";
+    if (level <= 7) return "Private";
+    if (level <= 10) return "Corporal";
+    if (level <= 13) return "Sergeant";
+    if (level <= 16) return "Lieutenant";
+    if (level <= 18) return "Captain";
+    return level === 19 ? "Major" : "Colonel";
+  }
   function signed(n) { return n > 0 ? "+" + n : String(n); }
 
   var params = new URLSearchParams(location.search);
@@ -107,7 +121,9 @@
         tr.addEventListener("click", function (ev) {
           if (!ev.target.closest("button")) showPlayer(row.name);
         });
-        tr.appendChild(el("td", "num", row.position));
+        var at = el("td", "num");
+        at.appendChild(place(row.position));
+        tr.appendChild(at);
         var who = el("td", "who");
         who.appendChild(playerButton(row.name));
         badges(row).forEach(function (b) { who.appendChild(b); });
@@ -115,6 +131,7 @@
         tr.appendChild(el("td", null, row.army));
         var rank = el("td");
         rank.appendChild(el("span", "rank", row.rank));
+        rank.title = levelTitle(row.rank);
         tr.appendChild(rank);
         tr.appendChild(el("td", "num elo", row.elo));
         tr.appendChild(el("td", "num", globalElo(row)));
@@ -242,6 +259,10 @@
       clear(box);
       var about = $("player-badges");
       clear(about);
+      if (data.best_position) {
+        about.appendChild(place(data.best_position.position));
+        about.appendChild(el("span", null, "in " + data.best_position.mode + " " + data.best_position.army));
+      }
       if (data.ratings.length) {
         badges(data.ratings[0]).forEach(function (b) { about.appendChild(b); });
         if (globalElo(data.ratings[0])) about.appendChild(el("span", "elo", "Global Elo " + globalElo(data.ratings[0])));
@@ -253,10 +274,13 @@
         var card = el("div", "card");
         var head = el("div", "card-head");
         head.appendChild(el("span", "card-id", row.mode + " " + row.army));
-        head.appendChild(el("span", "rank", row.rank));
-        head.appendChild(el("span", "elo", row.elo + " Elo"));
         card.appendChild(head);
-        card.appendChild(el("p", "card-meta", "#" + row.position + " of its board, " + row.wins + " won, " + row.losses + " lost"));
+        var line = el("p", "standing");
+        line.appendChild(place(row.position));
+        line.appendChild(el("span", "elo", row.elo.toLocaleString("en-US") + " ELO"));
+        line.appendChild(el("span", null, "Lv " + row.rank + " " + levelTitle(row.rank)));
+        card.appendChild(line);
+        card.appendChild(el("p", "card-meta", row.wins + " won, " + row.losses + " lost"));
         box.appendChild(card);
       });
       if (!data.ratings.length) {

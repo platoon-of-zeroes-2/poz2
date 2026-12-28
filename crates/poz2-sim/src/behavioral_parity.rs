@@ -182,8 +182,9 @@ impl FieldDefense {
 
 // ------------------------------------------------------------------ BUG-676: houses stop shells
 
-/// Half the width of the target a gun may still see past a house's corner (m).
-const CORNER_SLACK_M: f32 = 1.0;
+/// How deep in a house's footprint a target may stand and still be shot at past its wall (m):
+/// a man pressed to the plaster, not one on the far side of the room.
+const WALL_HUG_M: f32 = 1.5;
 /// How far behind the face of the wall a stopped shell bursts (m).
 const WALL_BURST_DEPTH_M: f32 = 0.1;
 
@@ -198,63 +199,144 @@ fn stopped_by_houses(gun: &Squad) -> bool {
         && !crate::combat::shot_blockers::ignores_shot_blocking(gun)
 }
 
+/// What a shot is aimed at, when that is itself a structure: its own walls do not stop it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum AimedAt {
+    #[default]
+    Open,
+    /// The garrison of a map house, or the house.
+    House(u32),
+    /// A base building.
+    Building(crate::BuildingId),
+}
+
+impl AimedAt {
+    /// The house `target` sits in, if any.
+    pub(crate) fn squad(target: &Squad) -> Self {
+        target.garrisoned_in.map_or(Self::Open, Self::House)
+    }
+}
+
 impl SimWorld {
-    /// Where a shell of `gun` at `target` strikes the first intact house in its way. `None`:
-    /// a clear line to the target's middle or either flank, or a gun no house stops.
+    /// Where a shell of `gun` at `target` strikes the first standing building in its way.
+    /// `None`: a clear line to the target's middle, or a gun no house stops.
     pub(crate) fn house_wall_before(&self, gun: &Squad, target: &Squad) -> Option<(f32, f32)> {
-        if !stopped_by_houses(gun) {
-            return None;
-        }
-        let wall = self.house_wall_on_line(gun, (target.x, target.z), target.garrisoned_in)?;
-        let (dx, dz) = (target.x - gun.x, target.z - gun.z);
-        let len = (dx * dx + dz * dz).sqrt().max(0.01);
-        let (sx, sz) = (-dz / len * CORNER_SLACK_M, dx / len * CORNER_SLACK_M);
-        [(sx, sz), (-sx, -sz)]
-            .iter()
-            .all(|(ox, oz)| {
-                self.house_wall_on_line(gun, (target.x + ox, target.z + oz), target.garrisoned_in)
-                    .is_some()
-            })
-            .then_some(wall)
+        self.house_wall_on_line(gun, (target.x, target.z), AimedAt::squad(target))
     }
 
-    /// The wall of the first intact house on the line from `gun` to `at`, a hand's breadth
-    /// inside it. The gun's own house, `aimed_at`, and a house `at` lies in do not count.
+    /// The wall of the first standing building (a map house or a finished base building of
+    /// either side, retail `is_shot_blocking`) on the line from `gun` to `at`, a hand's breadth
+    /// inside it. What the gun stands in, what it is `aimed_at`, and a wall `at` is pressed
+    /// against from outside do not count.
     pub(crate) fn house_wall_on_line(
         &self,
         gun: &Squad,
         at: (f32, f32),
-        aimed_at: Option<u32>,
+        aimed_at: AimedAt,
     ) -> Option<(f32, f32)> {
         if !stopped_by_houses(gun) {
             return None;
         }
-        let (dx, dz) = (at.0 - gun.x, at.1 - gun.z);
+        self.wall_between((gun.x, gun.z), gun.garrisoned_in, at, aimed_at)
+    }
+
+    /// [`Self::house_wall_on_line`] from any point, for the guns of emplacements.
+    pub(crate) fn wall_between(
+        &self,
+        from: (f32, f32),
+        own_house: Option<u32>,
+        at: (f32, f32),
+        aimed_at: AimedAt,
+    ) -> Option<(f32, f32)> {
+        let (gx, gz) = from;
+        let (dx, dz) = (at.0 - gx, at.1 - gz);
         let len = (dx * dx + dz * dz).sqrt();
         if len < 0.5 {
             return None;
         }
+        // First point of the line, in metres from the gun, that `inside` holds.
+        let steps = (len / 0.25).ceil() as u32;
+        let entry = |inside: &dyn Fn(f32, f32) -> bool| {
+            (0..=steps)
+                .map(|i| i as f32 / steps as f32)
+                .find(|f| inside(gx + dx * f, gz + dz * f))
+                .map(|f| f * len)
+        };
         let mut first = f32::MAX;
         for b in &self.world_buildings {
             if b.destroyed
-                || Some(b.id) == aimed_at
-                || Some(b.id) == gun.garrisoned_in
-                || !crate::garrison::house_breaches::segment_crosses_footprint(b, gun.x, gun.z, at.0, at.1)
-                || b.footprint_contains(gun.x, gun.z, 0.0)
-                || b.footprint_contains(at.0, at.1, 0.0)
+                || aimed_at == AimedAt::House(b.id)
+                || Some(b.id) == own_house
+                || !crate::garrison::house_breaches::segment_crosses_footprint(
+                    b, gx, gz, at.0, at.1,
+                )
+                || b.footprint_contains(gx, gz, 0.0)
             {
                 continue;
             }
-            let steps = (len / 0.25).ceil() as u32;
-            let hit = (0..=steps)
-                .map(|i| i as f32 / steps as f32)
-                .find(|f| b.footprint_contains(gun.x + dx * f, gun.z + dz * f, 0.0));
-            first = first.min(hit.map_or(f32::MAX, |f| f * len));
+            let Some(hit) = entry(&|x, z| b.footprint_contains(x, z, 0.0)) else {
+                continue;
+            };
+            if b.footprint_contains(at.0, at.1, 0.0) && len - hit <= WALL_HUG_M {
+                continue;
+            }
+            first = first.min(hit);
+        }
+        for b in &self.buildings {
+            let r = crate::building_obstacle_radius(b.kind);
+            if b.hp <= 0.0
+                || !b.is_complete()
+                || aimed_at == AimedAt::Building(b.id)
+                || crate::dist_sq(b.x, b.z, gx, gz) <= r * r
+            {
+                continue;
+            }
+            // The disc's near edge on the line.
+            let along = ((b.x - gx) * dx + (b.z - gz) * dz) / len;
+            let off2 = crate::dist_sq(b.x, b.z, gx, gz) - along * along;
+            if off2 >= r * r {
+                continue;
+            }
+            let hit = along - (r * r - off2).sqrt();
+            let hugs = crate::dist_sq(b.x, b.z, at.0, at.1) <= r * r && len - hit <= WALL_HUG_M;
+            if hit < 0.0 || hit >= len || hugs {
+                continue;
+            }
+            first = first.min(hit);
         }
         (first < f32::MAX).then(|| {
             let f = (first + WALL_BURST_DEPTH_M) / len;
-            (gun.x + dx * f, gun.z + dz * f)
+            (gx + dx * f, gz + dz * f)
         })
+    }
+
+    /// Where a shell of `gun` that flies toward `at` comes down: there, or on the first
+    /// standing building in between.
+    pub(crate) fn shell_stops_at(
+        &self,
+        gun: &Squad,
+        at: (f32, f32),
+        aimed_at: AimedAt,
+    ) -> (f32, f32) {
+        self.house_wall_on_line(gun, at, aimed_at).unwrap_or(at)
+    }
+
+    /// Burst a shell of `gun` on the building wall at `wall` at once (an ability's shot).
+    pub(crate) fn burst_on_wall(&mut self, gun: &Squad, wall: (f32, f32)) {
+        let (shot, blast) = shell_on_wall(gun, wall);
+        self.last_shots.push(shot);
+        self.note_blast_shell(&gun.weapon);
+        self.apply_aoe_blast_hit(
+            blast.x,
+            blast.z,
+            blast.radius,
+            blast.damage,
+            0.0,
+            Some(&blast.source),
+            blast.structure,
+            gun.weapon.aoe,
+            None,
+        );
     }
 }
 

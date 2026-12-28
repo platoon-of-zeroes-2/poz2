@@ -1,5 +1,5 @@
 //! The US Forces weapon rack beside the headquarters: which weapons it holds, the badges with
-//! their prices over it, and what a click on it with squads selected orders. The sim hands the
+//! their prices over it (the British racks have the same, [`spawn_rack_sign`]), and what a click on it with squads selected orders. The sim hands the
 //! weapons out ([`SimCommand::UpgradeSquad`], [`SimCommand::UpgradeSquadCommander`]) to a squad
 //! near the rack; a squad farther off walks there first ([`RackErrand`]).
 
@@ -25,14 +25,6 @@ pub(crate) enum RackGun {
 }
 
 impl RackGun {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Bar => "BAR",
-            Self::Bazooka => "BAZOOKA",
-            Self::M1919 => "M1919A6",
-        }
-    }
-
     pub(crate) fn munitions(self) -> f32 {
         match self {
             Self::Bar => SquadUpgrade::Bar.cost().1,
@@ -41,11 +33,12 @@ impl RackGun {
         }
     }
 
-    fn icon(self) -> &'static str {
+    /// The white silhouette on its badge.
+    fn silhouette(self) -> &'static str {
         match self {
-            Self::Bar => "Icons_upgrades_icon_upgrade_aef_m1918a2_browning",
-            Self::Bazooka => "Icons_upgrades_icon_upgrade_aef_m9_bazooka",
-            Self::M1919 => "Icons_upgrades_icon_upgrade_aef_m1919a6",
+            Self::Bar => "Icons_weapons_weapon_m1918a2_browning",
+            Self::Bazooka => "Icons_weapons_weapon_m9_bazooka",
+            Self::M1919 => "Icons_weapons_weapon_m1919a6",
         }
     }
 
@@ -236,14 +229,31 @@ pub(crate) fn rack_under(world: &SimWorld, pid: PlayerId, ground: Option<(f32, f
     on_ground || on_body
 }
 
+/// Whether a right click where the pointer is would send one of `selected` for a weapon, off a
+/// US Forces rack or its badge, or off a British rack: the pointer is then the pick-up hand.
+pub(crate) fn pickup_hover(
+    world: &SimWorld,
+    pid: PlayerId,
+    selected: &HashSet<SquadId>,
+    ground: Option<(f32, f32)>,
+    ray: Option<(Vec3, Vec3)>,
+    badge: Option<RackGun>,
+) -> bool {
+    if badge.is_some() || rack_under(world, pid, ground, ray) {
+        return takers(world, pid, selected, badge).is_some();
+    }
+    let (x, z) = ground.unwrap_or((f32::INFINITY, f32::INFINITY));
+    crate::input::rack_pickup_click_ray(world, pid, selected, x, z, ray).is_some()
+}
+
 // ---------------------------------------------------------------------------------------
 // The badges
 // ---------------------------------------------------------------------------------------
 
 /// Height (m) above the ground of the lowest badge.
 const BADGE_LIFT_M: f32 = 2.9;
-const BADGE_W: f32 = 118.0;
-const BADGE_H: f32 = 22.0;
+pub(crate) const BADGE_W: f32 = 104.0;
+pub(crate) const BADGE_H: f32 = 22.0;
 const BADGE_GAP: f32 = 2.0;
 const MUNITIONS_GOLD: Color = Color::srgb(0.95, 0.78, 0.30);
 
@@ -253,9 +263,54 @@ pub(crate) struct RackBadges {
     guns: Vec<RackGun>,
 }
 
-/// The price on a badge; red while the player is short of munitions.
+/// The price (munitions) on a badge; red while the player is short of it.
 #[derive(Component)]
-pub(crate) struct RackPrice(RackGun);
+pub(crate) struct RackPrice(f32);
+
+/// The retail munitions symbol of the resource bar.
+const MUNITIONS_ICON: &str = "ResourceDisplay_Resource_Munitions_56x56";
+
+/// What stands on a badge over a weapon rack: the weapon's white silhouette, its price and the
+/// munitions symbol. An install without the pictures reads the weapon's short name instead.
+pub(crate) fn spawn_rack_sign(badge: &mut ChildBuilder, icons: Option<&UiIconBank>, silhouette: &str, munitions: f32) {
+    let quiet = || (bevy::ui::FocusPolicy::Pass, PickingBehavior::IGNORE);
+    let text = |s: String, size: f32, color| (Text::new(s), TextFont { font_size: size, ..default() }, TextColor(color));
+    let picture = |w: f32, h: f32| Node { width: Val::Px(w), height: Val::Px(h), flex_shrink: 0.0, ..default() };
+    match icons.and_then(|bank| crate::banner_weapon_icon(bank, silhouette)) {
+        // The silhouettes are 48 x 16 pictures: drawn one to one they stay sharp.
+        Some(icon) => badge.spawn((ImageNode::new(icon), picture(48.0, 16.0), quiet())),
+        None => {
+            let tag = crate::weapon_silhouettes::silhouette_short_tag(silhouette);
+            badge.spawn((text(tag, 11.0, Color::WHITE), quiet()))
+        }
+    };
+    let right = Node { margin: UiRect::left(Val::Auto), ..default() };
+    badge.spawn((RackPrice(munitions), text(format!("{munitions:.0}"), 13.0, MUNITIONS_GOLD), right, quiet()));
+    if let Some(icon) = icons.and_then(|bank| bank.get(MUNITIONS_ICON)) {
+        badge.spawn((ImageNode::new(icon), picture(18.0, 18.0), quiet()));
+    }
+}
+
+/// The node of a badge, and what it is drawn on.
+pub(crate) fn rack_badge_box() -> impl Bundle {
+    (
+        Node {
+            width: Val::Px(BADGE_W),
+            height: Val::Px(BADGE_H),
+            flex_shrink: 0.0,
+            padding: UiRect::horizontal(Val::Px(4.0)),
+            border: UiRect::all(Val::Px(1.0)),
+            column_gap: Val::Px(4.0),
+            align_items: AlignItems::Center,
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.06, 0.07, 0.09, 0.84)),
+        BorderColor(MUNITIONS_GOLD.with_alpha(0.55)),
+        BorderRadius::all(Val::Px(2.0)),
+        bevy::ui::FocusPolicy::Pass,
+        PickingBehavior::IGNORE,
+    )
+}
 
 /// Where the badges are drawn, in window pixels, for the clicks on them.
 #[derive(Resource, Default)]
@@ -321,7 +376,7 @@ pub(crate) fn sync_usf_rack_badges(
     }
     let munitions = sim.world.players.get(sim.local_player_id as usize).map_or(0.0, |p| p.resources.munitions);
     for (price, mut color) in &mut prices {
-        let want = if munitions >= price.0.munitions() { MUNITIONS_GOLD } else { HUD_CRIMSON };
+        let want = if munitions >= price.0 { MUNITIONS_GOLD } else { HUD_CRIMSON };
         if color.0 != want {
             color.0 = want;
         }
@@ -342,17 +397,6 @@ fn spawn_badges(commands: &mut Commands, icons: Option<&UiIconBank>, guns: Vec<R
         row_gap: Val::Px(BADGE_GAP),
         ..default()
     };
-    let badge = || Node {
-        width: Val::Px(BADGE_W),
-        height: Val::Px(BADGE_H),
-        flex_shrink: 0.0,
-        padding: UiRect::horizontal(Val::Px(4.0)),
-        border: UiRect::all(Val::Px(1.0)),
-        column_gap: Val::Px(4.0),
-        align_items: AlignItems::Center,
-        ..default()
-    };
-    let text = |s: String, color| (Text::new(s), TextFont { font_size: 11.0, ..default() }, TextColor(color));
     let mut root = commands.spawn((
         RackBadges { guns: guns.clone() },
         crate::ui_park::NeverParkUi,
@@ -363,24 +407,7 @@ fn spawn_badges(commands: &mut Commands, icons: Option<&UiIconBank>, guns: Vec<R
     ));
     root.with_children(|column| {
         for gun in guns {
-            column
-                .spawn((
-                    badge(),
-                    BackgroundColor(Color::srgba(0.06, 0.07, 0.09, 0.84)),
-                    BorderColor(MUNITIONS_GOLD.with_alpha(0.55)),
-                    BorderRadius::all(Val::Px(2.0)),
-                    quiet(),
-                ))
-                .with_children(|row| {
-                    if let Some(icon) = icons.and_then(|bank| bank.get(gun.icon())) {
-                        let square = Node { width: Val::Px(17.0), height: Val::Px(17.0), ..default() };
-                        row.spawn((ImageNode::new(icon), square, quiet()));
-                    }
-                    row.spawn((text(gun.label().into(), Color::srgb(0.92, 0.92, 0.88)), quiet()));
-                    let right = Node { margin: UiRect::left(Val::Auto), ..default() };
-                    let price = format!("{:.0} MU", gun.munitions());
-                    row.spawn((RackPrice(gun), text(price, MUNITIONS_GOLD), right, quiet()));
-                });
+            column.spawn(rack_badge_box()).with_children(|badge| spawn_rack_sign(badge, icons, gun.silhouette(), gun.munitions()));
         }
     });
 }

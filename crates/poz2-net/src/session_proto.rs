@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::draft::{DraftAction, DraftMode, DraftState, TeamSize};
 use crate::ladder::PlayerCard;
 use crate::protocol::TickBundle;
+use crate::session::SpectatorPolicy;
 use crate::sides::{MapSides, clean_picks};
 
 /// How a lobby seat is currently driven.
@@ -404,6 +405,11 @@ pub enum NetMsg {
     /// ([`SessionLobby::sides_swapped`]); [`MapSides::Random`] leaves it to the coin of
     /// this lobby's `session_id`. Claimed starts are void when the sides change.
     SetMapSides { sides: MapSides },
+    /// C→S, in the lobby: the lobby host decides whether anybody may watch, and how closely.
+    /// Turning it off sends the spectators away. S→C, to the players: what applies, on every change
+    /// and after a [`NetMsg::Welcome`] unless it is the default. A server older than the message
+    /// hangs up on it, so send it only to one on the same build.
+    SetSpectatorPolicy(SpectatorPolicy),
     /// C→S. Milestone 47 Team Pick starts ([`poz2_sim::MatchRules::team_start_pick`]):
     /// claim start `spot_index` (`0..per_team`) of your team's side of the map, in the
     /// lobby or draft. A start has one owner: a teammate's claim stands. Claiming the one you
@@ -486,6 +492,20 @@ pub enum NetMsg {
         expected: u64,
         got: u64,
     },
+    /// S→C, to everybody, right after the [`NetMsg::DesyncDetected`]s of a hash round: the worlds of
+    /// `players` (called `names`) are not the match's any more, and the match is paused until they
+    /// are ([`NetMsg::DesyncResolved`]). Their resync is on its way by itself.
+    DesyncAlert {
+        tick: u64,
+        players: Vec<PlayerId>,
+        names: Vec<String>,
+    },
+    /// S→C. Everybody plays the same match again, or is gone; a pause that was only for this ends
+    /// with the [`NetMsg::TacticalPause`] that follows.
+    DesyncResolved { tick: u64 },
+    /// C→S. This player's world is wrong, or looks it: send the match's
+    /// ([`NetMsg::ResyncSnapshot`]). Ignored while one is on its way.
+    RequestResync,
     /// S→C. Seat connection state changed.
     SeatStatus {
         player_id: PlayerId,

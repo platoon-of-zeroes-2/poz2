@@ -1,3 +1,4 @@
+use poz2_map::portable_math::PortableMath;
 use serde::{Deserialize, Serialize};
 
 use crate::{CoverLevel, PlayerId, PointId, PointKind, Resources, SquadId, TeamId};
@@ -1183,7 +1184,7 @@ pub enum BuildingTech {
     /// 25 s): the building repairs damaged OKW vehicles within 22 m.
     OkwRepairPioneers,
     /// OKW Schwerer Panzer HQ "Panzer Authorization" (`panzer_authorization_upgrade_mp`,
-    /// 100 MP / 30 F, 15 s): unlocks the King Tiger.
+    /// 100 MP / 30 F, 15 s): unlocks the Panzer IV Ausf. J, the Jagdpanzer IV and the Panther.
     OkwPanzerAuthorization,
     /// British HQ "Platoon Command Post" (`tech_structure_1_mp`, 180 MP / 30 F, 17.5 s).
     BritishPlatoonPost,
@@ -1626,7 +1627,9 @@ impl BuildingTech {
             T::OkwRepairPioneers => {
                 "The Mechanized Regiment Headquarters repairs damaged vehicles within 22 m."
             }
-            T::OkwPanzerAuthorization => "Unlocks the King Tiger.",
+            T::OkwPanzerAuthorization => {
+                "Unlocks the Panzer IV Ausf. J, the Jagdpanzer IV and the Panther."
+            }
             T::BritishPlatoonPost => {
                 "Raises the Platoon Command Post: Royal Engineers, Vickers, Universal Carrier."
             }
@@ -1703,13 +1706,12 @@ impl BuildingTech {
                 "sdkfz_251_20_ir_searchlight_halftrack_squad_mp",
             ],
             // Archive `squad_requirement_ext`: the Pz IV J, Jagdpanzer IV and Panther need
-            // `panzer_authorization_upgrade_mp`; the King Tiger needs `building_2`, which
-            // that research grants (`upgrade_add building_2`).
+            // `panzer_authorization_upgrade_mp`. The King Tiger is a call-in with a rule of
+            // its own ([`crate::base::king_tiger_call_in`]).
             T::OkwPanzerAuthorization => &[
                 "panzer_iv_ausf_j_battle_group_mp",
                 "jagdpanzer_tank_destroyer_squad_mp",
                 "panther_ausf_g_squad_mp",
-                "king_tiger_squad_mp",
             ],
             T::BritishAecRequisition => &["aec_armoured_car_squad_mp"],
             // BUG-464 (M82, JD's rule; retail trains them from the HQ truck at Tier 0).
@@ -1794,7 +1796,7 @@ pub fn building_techs(faction: Faction, kind: BuildingKind) -> Vec<BuildingTech>
 }
 
 /// The base research a retail roster unit needs besides its building and [`FactionTech`]
-/// (M5A1 Stuart: Mechanized Platoon; King Tiger: Panzer Authorization).
+/// (M5A1 Stuart: Mechanized Platoon; Panther: Panzer Authorization).
 pub fn roster_unit_building_tech(sbps: &str) -> Option<BuildingTech> {
     BuildingTech::ALL
         .into_iter()
@@ -2562,6 +2564,22 @@ pub const RETAIL_ROSTER: &[RetailRosterUnit] = &[
         build_secs: 25.0,
         models: 0,
     },
+    // Called in, not trained ([`crate::base::king_tiger_call_in`]).
+    RetailRosterUnit {
+        faction: Faction::Okw,
+        sbps: "king_tiger_squad_mp",
+        sbps_path: "attrib/sbps/races/west_german/vehicles/king_tiger_squad/king_tiger_squad_mp.rgd",
+        name: "King Tiger Heavy Tank",
+        role: SquadRole::LightTank,
+        building: BuildingKind::Hq,
+        requires: None,
+        manpower: 720.0,
+        munitions: 0.0,
+        fuel: 270.0,
+        popcap: 23,
+        build_secs: 90.0,
+        models: 0,
+    },
     // sWS Supply Half-Track (`sws_halftrack_squad_mp`): `ebps sws_halftrack_mp`
     // `cost_ext` 70 MP, 15 fuel, 15 s, no population. Its `construct_infantry_barracks`,
     // `construct_armored_infantry_command` and `construct_tank_command` abilities deploy
@@ -3084,6 +3102,9 @@ pub struct ObservedSalvage {
     pub role: SquadRole,
     pub x: f32,
     pub z: f32,
+    /// Ticks since the weapon fell; `u32::MAX` for a wreck, whose age nobody asks for.
+    #[serde(default)]
+    pub age_ticks: u32,
 }
 
 /// Long (tangent) axis of a line field defense (sandbags, wire, S-mine squares) laid with
@@ -3094,7 +3115,7 @@ pub struct ObservedSalvage {
 /// (`Quat::from_rotation_y(-yaw)` on a mesh long in X), the sim's cover test and the vault
 /// over a wall all use this one axis, so a diagonal wall is the same diagonal everywhere.
 pub fn defense_axis(yaw: f32) -> (f32, f32) {
-    (yaw.cos(), yaw.sin())
+    (yaw.pcos(), yaw.psin())
 }
 
 /// Outward normal of a line field defense: [`defense_axis`] turned a quarter turn,
@@ -3152,11 +3173,7 @@ impl FieldDefenseKind {
             Self::SeventeenPounder => (400.0, 0.0, 75.0),
             Self::FuelCache | Self::MunitionsCache => (crate::RESOURCE_CACHE_COST_MP, 0.0, 0.0),
             Self::TellerMine => (0.0, crate::TELLER_MINE_COST_MUN, 0.0),
-            Self::SMineField => (
-                0.0,
-                crate::SMINE_SQUARE_COST_MUN * crate::SMINE_FIELD_SQUARES as f32,
-                0.0,
-            ),
+            Self::SMineField => (0.0, crate::SMINE_FIELD_COST_MUN, 0.0),
         }
     }
 
@@ -3213,7 +3230,7 @@ impl FieldDefenseKind {
             Self::SeventeenPounder => 41.6,
             Self::FuelCache | Self::MunitionsCache => crate::RESOURCE_CACHE_BUILD_SECS,
             Self::TellerMine => crate::TELLER_MINE_BUILD_SECS,
-            Self::SMineField => crate::SMINE_SQUARE_BUILD_SECS * crate::SMINE_FIELD_SQUARES as f32,
+            Self::SMineField => crate::SMINE_FIELD_BUILD_SECS,
         }
     }
 
@@ -6671,6 +6688,16 @@ pub enum SimCommand {
         squad_id: SquadId,
         kind: BuildingKind,
     },
+    /// An sWS Supply Half-Track drives to `(x, z)`, turns to `yaw` and sets up there as `kind`.
+    /// The headquarters' price is paid at the order and given back when the truck is ordered
+    /// away. The sim sees the whole way through: one order is enough.
+    SendSwsTruck {
+        squad_id: SquadId,
+        kind: BuildingKind,
+        x: f32,
+        z: f32,
+        yaw: f32,
+    },
     /// Same as [`SimCommand::SetRallyPoint`]: newly produced squads from this building walk
     /// to `(x, z)`.
     SetBuildingRally {
@@ -7097,6 +7124,7 @@ impl SimCommand {
             | Self::ToggleVehicleCamo { squad_id }
             | Self::ToggleVehicleDetection { squad_id }
             | Self::DeploySwsTruck { squad_id, .. }
+            | Self::SendSwsTruck { squad_id, .. }
             | Self::CancelReinforce { squad_id }
             | Self::VaultCover { squad_id, .. }
             | Self::PlantTripwireFlare { squad_id, .. }

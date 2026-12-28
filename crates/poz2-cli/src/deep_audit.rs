@@ -33,9 +33,9 @@ use poz2_vfs::{Vfs, VfsSource};
 use serde::Serialize;
 use serde_json::Value;
 
-/// Default report path: the local decompile cache, never the git repo.
+/// Default report path: the local audit cache, never the git repo.
 pub const DEFAULT_OUT: &str =
-    "~/data-home/ai-data/opencoh2-decompile/retail-deep-audit.json";
+    "~/data-home/ai-data/poz2-audit-cache/retail-deep-audit.json";
 
 const SCHEMA: &str = "opencoh2.retail-deep-audit.v1";
 /// Steam build this audit was written against.
@@ -3698,10 +3698,7 @@ mod tests {
         let sibling = repo_root()
             .parent()
             .expect("repo parent")
-            .join(format!(
-                "{}-decompile/retail-deep-audit.json",
-                repo_root().file_name().expect("repo name").to_string_lossy()
-            ));
+            .join("poz2-audit-cache/retail-deep-audit.json");
         assert!(!output_is_inside_repo(&sibling));
     }
 

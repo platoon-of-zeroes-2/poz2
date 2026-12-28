@@ -457,6 +457,9 @@ pub enum UnitArtKind {
     /// BUG-122: the US Forces Czech hedgehog (`aef_tank_trap__construction__mp`, retail
     /// `environment/objects/defenses/metal/hedgehog_03`).
     UsfHedgehogTankTrap,
+    /// OKW's Reinforced Steel Barricade (`reinforced_barbed_wire_fence_mp`): wire on small
+    /// steel hedgehogs, `west_german/structures/reinforced_wire`.
+    OkwReinforcedWire,
     /// BUG-141: a dropped slot weapon lying on the ground, drawn with the retail pickup
     /// prop of its `attrib/ebps/gameplay/props` item (`data/art/gameplay/props/<n>`).
     PickupMg42,
@@ -556,8 +559,9 @@ pub enum UnitArtKind {
 }
 
 /// Milestone 57 kinds, loaded beside the rest ([`m57_retail_rgm`]).
-pub(crate) const M57_RETAIL_KINDS: [UnitArtKind; 11] = [
+pub(crate) const M57_RETAIL_KINDS: [UnitArtKind; 12] = [
     UnitArtKind::UsfHedgehogTankTrap,
+    UnitArtKind::OkwReinforcedWire,
     UnitArtKind::PickupMg42,
     UnitArtKind::PickupPanzerschreck,
     UnitArtKind::PickupBar,
@@ -579,6 +583,7 @@ pub(crate) fn m57_retail_rgm(kind: UnitArtKind) -> Option<&'static str> {
     use UnitArtKind as K;
     Some(match kind {
         K::UsfHedgehogTankTrap => poz2_sim::construction::field_defense_art::HEDGEHOG_TANK_TRAP_RGM,
+        K::OkwReinforcedWire => "data/art/armies/west_german/structures/reinforced_wire/reinforced_wire.rgm",
         K::PickupMg42 => "data/art/gameplay/props/axis_mg42/axis_mg42.rgm",
         K::PickupPanzerschreck => "data/art/gameplay/props/axis_panzerschrek/axis_panzerschrek.rgm",
         K::PickupBar => "data/art/gameplay/props/rifle_m1918a2_browning/rifle_m1918a2_browning.rgm",
@@ -2829,6 +2834,7 @@ impl UnitArtKind {
                 | Self::RallyFlag
                 | Self::DemoCharge
                 | Self::BarbedWire
+                | Self::OkwReinforcedWire
                 | Self::LandMine
                 | Self::TankTrap
                 | Self::UsfHedgehogTankTrap
@@ -3253,6 +3259,7 @@ impl UnitArtKind {
             | Self::BritishPitSmall
             | Self::BritishPitLarge => 0.05,
             Self::BarbedWire
+            | Self::OkwReinforcedWire
             | Self::M6MineBatch
             | Self::M7LightMine
             | Self::LandMine
@@ -4490,15 +4497,24 @@ pub struct SubmeshSkinData {
     pub palette_to_skel: Vec<Option<usize>>,
 }
 
-/// One handheld rifle submesh pre-transformed so every non-identity palette bone binds directly
-/// to a soldier's animated `"rifle_bone"` joint.
+/// What a bone of a handheld's palette rides on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeldJoint {
+    /// The soldier's own node (`"identity"`).
+    Soldier,
+    /// The weapon in his hands: his animated `rifle_bone`.
+    Hands,
+    /// This joint of his body: the fuel tank of a flamethrower is strapped to his back.
+    Body(String),
+}
+
+/// One handheld submesh with the soldier's joint each of its palette bones is bound to.
 #[derive(Debug, Clone)]
 pub struct RiflePartData {
     pub mesh: Handle<Mesh>,
     pub material: Handle<StandardMaterial>,
     pub inverse_bindposes: Handle<SkinnedMeshInverseBindposes>,
-    /// `true` = bind to soldier's `rifle_bone`, `false` = bind to `member_node` (`"identity"`).
-    pub palette_uses_rifle_bone: Vec<bool>,
+    pub palette: Vec<HeldJoint>,
 }
 
 #[derive(Resource, Default)]
@@ -4667,11 +4683,7 @@ impl UnitRenderLibrary {
             // For handheld faction rifles, compute each bone's local offset relative to `rifle_bone`
             // so every submesh can bind cleanly to the soldier's single animated `rifle_bone` joint!
             let is_rifle = kind.is_rifle();
-            let rifle_rel_mats: HashMap<String, Mat4> = if is_rifle {
-                build_rifle_bone_relative_mats(&model.bones)
-            } else {
-                HashMap::new()
-            };
+            let held_rig = is_rifle.then(|| HeldRig::of(&model.bones));
             let anchor_ground = kind.anchors_to_ground();
             let ground_shift = upload_ground_shift(kind, &model.submeshes);
             // The whole, stock look of a structure first, then what only its others draw.
@@ -4784,7 +4796,7 @@ impl UnitRenderLibrary {
                     .unwrap_or_else(|| fallback.clone());
                 let wants_tangents = normal_mapped.contains(&mat_key);
 
-                if is_rifle
+                if let Some(rig) = &held_rig
                     && !sub.bone_palette.is_empty()
                     && sub.joint_indices.len() == vert_count
                     && sub.joint_weights.len() == vert_count
@@ -4798,18 +4810,11 @@ impl UnitRenderLibrary {
                         VertexAttributeValues::Float32x4(sub.joint_weights),
                     );
                     let mut mats = Vec::with_capacity(sub.bone_palette.len());
-                    let mut uses_rb = Vec::with_capacity(sub.bone_palette.len());
+                    let mut palette = Vec::with_capacity(sub.bone_palette.len());
                     for pb in &sub.bone_palette {
-                        let key = pb.name.to_ascii_lowercase();
-                        let inv_b = Mat4::from_cols_array_2d(&pb.inv_bind_cols);
-                        if key == "identity" {
-                            mats.push(inv_b);
-                            uses_rb.push(false);
-                        } else {
-                            let rel = rifle_rel_mats.get(&key).copied().unwrap_or(Mat4::IDENTITY);
-                            mats.push(rel * inv_b);
-                            uses_rb.push(true);
-                        }
+                        let (joint, rel) = rig.bind(&pb.name);
+                        mats.push(rel * Mat4::from_cols_array_2d(&pb.inv_bind_cols));
+                        palette.push(joint);
                     }
                     mesh.insert_indices(Indices::U32(sub.indices));
                     if wants_tangents {
@@ -4821,7 +4826,7 @@ impl UnitRenderLibrary {
                         mesh: mesh_h,
                         material: mat_h,
                         inverse_bindposes: ib_h,
-                        palette_uses_rifle_bone: uses_rb,
+                        palette,
                     });
                     continue;
                 }
@@ -5812,39 +5817,71 @@ const WEAPON_GRIP_BONES: &[&str] = &[
     "pistol_bone",
 ];
 
-/// Compute each bone's transform relative to the weapon's grip joint.
-fn build_rifle_bone_relative_mats(bones: &[RgmBone]) -> HashMap<String, Mat4> {
-    let mut world_mats = Vec::with_capacity(bones.len());
-    for b in bones {
-        let local = Mat4::from_rotation_translation(
-            Quat::from_xyzw(
-                b.local_rot[0],
-                b.local_rot[1],
-                b.local_rot[2],
-                b.local_rot[3],
-            )
-            .normalize(),
-            Vec3::from_array(b.local_pos),
-        );
-        let w = if b.parent >= 0 && (b.parent as usize) < world_mats.len() {
-            world_mats[b.parent as usize] * local
-        } else {
-            local
-        };
-        world_mats.push(w);
+/// Grip joints whose own up points down where a rifle's points up. A machine gun hung on the
+/// soldier's `rifle_bone` as it is lay on its back, the bipod in the air.
+const UPSIDE_DOWN_GRIPS: &[&str] = &["lmg_gun_bone", "ax_acs_gun_bone"];
+
+/// Where a grip of [`UPSIDE_DOWN_GRIPS`] is in the frame of a rifle's: half a turn about the
+/// barrel, which both point along `+X`.
+pub(crate) const GRIP_ROLL: Quat = Quat::from_xyzw(1.0, 0.0, 0.0, 0.0);
+
+/// The joint a pack is strapped to.
+const PACK_JOINT: &str = "metarig_ribcage";
+
+/// How the bones of a handheld's model are bound to the soldier who carries it.
+pub(crate) struct HeldRig {
+    /// Every bone at rest, in the model's space.
+    rest: HashMap<String, Mat4>,
+    /// From the model's space into that of the soldier's `rifle_bone`.
+    to_hands: Mat4,
+    /// From the model's space into that of the soldier's [`PACK_JOINT`].
+    to_pack: Option<Mat4>,
+}
+
+impl HeldRig {
+    pub(crate) fn of(bones: &[RgmBone]) -> Self {
+        let mut worlds: Vec<Mat4> = Vec::with_capacity(bones.len());
+        for b in bones {
+            let local =
+                Mat4::from_rotation_translation(Quat::from_array(b.local_rot).normalize(), Vec3::from_array(b.local_pos));
+            let up = usize::try_from(b.parent).ok().and_then(|p| worlds.get(p)).copied();
+            worlds.push(up.map_or(local, |up| up * local));
+        }
+        let grip = WEAPON_GRIP_BONES
+            .iter()
+            .find_map(|&grip| Some((grip, bones.iter().position(|b| b.name.eq_ignore_ascii_case(grip))?)));
+        let to_hands = grip
+            .map(|(name, i)| {
+                let roll = if UPSIDE_DOWN_GRIPS.contains(&name) { GRIP_ROLL } else { Quat::IDENTITY };
+                Mat4::from_quat(roll) * worlds[i].inverse()
+            })
+            .filter(|m| m.is_finite())
+            .unwrap_or(Mat4::IDENTITY);
+        let to_pack = bone_mat(bones, &worlds, PACK_JOINT).map(|m| m.inverse()).filter(|m| m.is_finite());
+        let rest = bones.iter().map(|b| b.name.to_ascii_lowercase()).zip(worlds).collect();
+        Self { rest, to_hands, to_pack }
     }
-    let grip_idx = WEAPON_GRIP_BONES
-        .iter()
-        .find_map(|grip| bones.iter().position(|b| b.name.eq_ignore_ascii_case(grip)));
-    let inv_rb = grip_idx
-        .map(|i| world_mats[i].inverse())
-        .filter(|m| m.is_finite())
-        .unwrap_or(Mat4::IDENTITY);
-    let mut out = HashMap::with_capacity(bones.len());
-    for (i, b) in bones.iter().enumerate() {
-        out.insert(b.name.to_ascii_lowercase(), inv_rb * world_mats[i]);
+
+    /// What `bone` of the weapon rides on, and where it is at rest in that joint's space.
+    pub(crate) fn bind(&self, bone: &str) -> (HeldJoint, Mat4) {
+        let key = bone.to_ascii_lowercase();
+        if key == "identity" {
+            return (HeldJoint::Soldier, Mat4::IDENTITY);
+        }
+        // Skinned to the body's own bones: what he wears.
+        if key.starts_with("metarig_") {
+            return (HeldJoint::Body(key), Mat4::IDENTITY);
+        }
+        let rest = self.rest.get(&key).copied();
+        // The hose of a flamethrower leaves the tank with its first two joints and ends in the
+        // wand with the others.
+        if matches!(key.as_str(), "ax_acs_anchor_bone" | "ax_acs_bone01" | "ax_acs_bone02")
+            && let (Some(rest), Some(to_pack)) = (rest, self.to_pack)
+        {
+            return (HeldJoint::Body(PACK_JOINT.into()), to_pack * rest);
+        }
+        (HeldJoint::Hands, rest.map_or(Mat4::IDENTITY, |rest| self.to_hands * rest))
     }
-    out
 }
 
 /// Foundation may sink this far into the terrain so a slope does not leave a gap.
@@ -9773,6 +9810,7 @@ pub(crate) fn parse_vehicle_rgm(
     )?;
     model.submeshes.retain(|s| !is_wreck_material(&s.material_name));
     crate::vehicle_meshes::name_unmerged_toggle_parts(&mut model, &keys);
+    seat_turret_pieces(&mut model);
     Ok(model)
 }
 
@@ -9859,6 +9897,50 @@ pub(crate) fn abp_model_names_in(text: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// Puts what an upgrade hangs on the turret onto the turret: the plates round the Panzer IV's,
+/// the Firefly's rockets. Their strips are named for the upgrade and hold pieces of the hull
+/// too, so the parser takes the lot for hull, and the turret turned inside its own skirts. The
+/// bone each piece is bound to tells them apart.
+fn seat_turret_pieces(model: &mut RgmModel) {
+    let Some(pivot) = model.submeshes.iter().find(|s| s.part_kind == MeshPartKind::Turret).map(|s| s.pivot) else {
+        return;
+    };
+    let on_turret: std::collections::HashSet<String> = (0..model.bones.len())
+        .filter(|&i| bone_rides_turret(&model.bones, i))
+        .map(|i| model.bones[i].name.to_ascii_lowercase())
+        .collect();
+    let mut seated = Vec::new();
+    for sub in &mut model.submeshes {
+        if sub.part_kind != MeshPartKind::Body || !sub.name.starts_with("rgo:") {
+            continue;
+        }
+        let rides = |v: u32| {
+            let (Some(joints), Some(weights)) = (sub.joint_indices.get(v as usize), sub.joint_weights.get(v as usize))
+            else {
+                return false;
+            };
+            let most = (0..4).max_by(|&a, &b| weights[a].total_cmp(&weights[b])).unwrap_or(0);
+            let bone = sub.bone_palette.get(joints[most] as usize);
+            bone.is_some_and(|b| on_turret.contains(&b.name.to_ascii_lowercase()))
+        };
+        let (turret, hull): (Vec<&[u32]>, Vec<&[u32]>) = sub.indices.as_chunks::<3>().0.iter().map(|t| t.as_slice()).partition(|t| t.iter().all(|&v| rides(v)));
+        if turret.is_empty() {
+            continue;
+        }
+        let mut piece = crate::at_gun::compact_submesh(sub, &turret.concat(), sub.name.clone());
+        piece.part_kind = MeshPartKind::Turret;
+        piece.pivot = pivot;
+        for p in &mut piece.positions {
+            *p = (Vec3::from_array(*p) - Vec3::from_array(pivot)).to_array();
+        }
+        let hull = hull.concat();
+        sub.indices = hull;
+        seated.push(piece);
+    }
+    model.submeshes.retain(|s| !s.indices.is_empty());
+    model.submeshes.extend(seated);
 }
 
 /// Whether bone `i` or one of its ancestors is a turret bone.
@@ -11490,6 +11572,21 @@ mod m37_visual_tests {
                 assert!(toggle.visible(&ctx(&vs)), "{path}: shown with its pintle");
             }
         }
+        // So do the plates round its turret, and those along the hull stay on the hull.
+        let pz = load_hull(&vfs, UnitArtKind::GermanTank, PZ4).unwrap();
+        let plates = |kind: MeshPartKind| -> Vec<Vec3> {
+            pz.model
+                .submeshes
+                .iter()
+                .filter(|s| s.name == "rgo:healthy_armor" && s.part_kind == kind)
+                .flat_map(|s| s.indices.iter().map(move |&i| Vec3::from_array(s.positions[i as usize]) + Vec3::from_array(s.pivot)))
+                .collect()
+        };
+        let (round, along) = (plates(MeshPartKind::Turret), plates(MeshPartKind::Body));
+        let low = |ps: &[Vec3]| ps.iter().map(|p| p.y).fold(f32::MAX, f32::min);
+        let high = |ps: &[Vec3]| ps.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+        assert!(low(&round) > 1.7 && high(&round) > 2.4, "round the turret: {} to {}", low(&round), high(&round));
+        assert!(low(&along) < 0.8 && high(&along) < 2.1, "along the tracks: {} to {}", low(&along), high(&along));
         // The Panzer IV's MG42 traverses with the turret.
         let pz = load_hull(&vfs, UnitArtKind::GermanTank, PZ4).unwrap();
         assert!(pz
@@ -12765,7 +12862,7 @@ mod m57_lane_c_units_tests {
             return;
         };
         let mut art = PreloadedUnitArt::load_targets(&vfs, M57_RETAIL_KINDS.map(|k| (k, retail_path(k))));
-        let pickups = &M57_RETAIL_KINDS[1..];
+        let pickups = &M57_RETAIL_KINDS[2..];
         for &k in pickups {
             let verts: usize = art
                 .models

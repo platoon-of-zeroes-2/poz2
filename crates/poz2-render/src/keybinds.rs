@@ -123,7 +123,7 @@ pub enum KeyAction {
     /// `F1`-`F5` select bases, `F6`-`F8` are debug views, `F9` the second-monitor
     /// tactical map and `F10` the menu).
     ToggleAiTakeover,
-    /// Second chord of [`Self::ToggleTacticalMap`], free by default. Bound to `Tab` it takes
+    /// Second chord of [`Self::ToggleTacticalMap`], retail's Numpad 0 by default. Bound to `Tab` it takes
     /// the key from Cycle Sub-Selection, and with it the Team Status overlay's hold.
     ToggleTacticalMapAlt,
     /// Next idle engineer or pioneer squad, beside the other two idle keys.
@@ -415,7 +415,9 @@ impl KeyAction {
             KeyAction::PingCapture => ("KeyC", true, false, false),
             KeyAction::PingAttack => ("KeyA", true, false, false),
             KeyAction::PingDefend => ("KeyD", true, false, false),
-            KeyAction::ToggleTacticalMap => ("Numpad0", false, false, false),
+            // Beside the 1 key, under the hand that is on the grid. Retail's own Numpad 0 is
+            // the second key: many keyboards have none.
+            KeyAction::ToggleTacticalMap => ("Backquote", false, false, false),
             KeyAction::NextIdleVehicle => ("Slash", false, false, true),
             KeyAction::NextIdleInfantry => ("Period", false, false, true),
             KeyAction::AllVehicles => ("Slash", true, false, false),
@@ -460,7 +462,7 @@ impl KeyAction {
             KeyAction::PauseGame => ("Pause", false, false, false),
             KeyAction::ToggleMenu => ("F10", false, false, false),
             KeyAction::ToggleAiTakeover => ("F11", false, false, false),
-            KeyAction::ToggleTacticalMapAlt => (UNBOUND_KEY, false, false, false),
+            KeyAction::ToggleTacticalMapAlt => ("Numpad0", false, false, false),
             KeyAction::NextIdleBuilder => ("Comma", false, false, true),
             // Not Ctrl+F5..F8: F6-F8 are debug views read as raw keys, whatever is held.
             KeyAction::CameraSpot1 => ("Numpad1", false, false, false),
@@ -712,7 +714,21 @@ fn merge_with_defaults(
     for (action, chord) in preset_bindings(preset) {
         loaded.entry(action).or_insert(chord);
     }
+    reach_the_tactical_map(&mut loaded);
     loaded
+}
+
+/// A file from when the tactical map had only Numpad 0 gets the key beside the 1 as well,
+/// unless the player has put something else there.
+fn reach_the_tactical_map(loaded: &mut BTreeMap<KeyAction, KeyChord>) {
+    let (main, second) = (KeyAction::ToggleTacticalMap, KeyAction::ToggleTacticalMapAlt);
+    let (new, old) = (main.default_chord(), second.default_chord());
+    let only_the_old_key = loaded.get(&main) == Some(&old)
+        && loaded.get(&second).is_none_or(|c| *c == KeyChord::unbound() || *c == old);
+    if only_the_old_key && !loaded.values().any(|c| *c == new) {
+        loaded.insert(main, new);
+        loaded.insert(second, old);
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1966,7 +1982,7 @@ mod tests {
             (KeyAction::PingCapture, "KeyC", true, false, false),
             (KeyAction::PingAttack, "KeyA", true, false, false),
             (KeyAction::PingDefend, "KeyD", true, false, false),
-            (KeyAction::ToggleTacticalMap, "Numpad0", false, false, false),
+            (KeyAction::ToggleTacticalMap, "Backquote", false, false, false),
             (KeyAction::NextIdleVehicle, "Slash", false, false, true),
             (KeyAction::NextIdleInfantry, "Period", false, false, true),
             (KeyAction::AllVehicles, "Slash", true, false, false),
@@ -1991,7 +2007,7 @@ mod tests {
             (KeyAction::PauseGame, "Pause", false, false, false),
             (KeyAction::ToggleMenu, "F10", false, false, false),
             (KeyAction::ToggleAiTakeover, "F11", false, false, false),
-            (KeyAction::ToggleTacticalMapAlt, UNBOUND_KEY, false, false, false),
+            (KeyAction::ToggleTacticalMapAlt, "Numpad0", false, false, false),
             (KeyAction::NextIdleBuilder, "Comma", false, false, true),
             (KeyAction::CameraSpot1, "Numpad1", false, false, false),
             (KeyAction::CameraSpot2, "Numpad2", false, false, false),
@@ -2067,10 +2083,10 @@ mod tests {
         let tab = keys_down(&[KeyCode::Tab]);
         assert!(!cfg.just_pressed(KeyAction::ToggleTacticalMapAlt, &tab));
         let moved = cfg.rebind(KeyAction::ToggleTacticalMapAlt, bare("Tab"));
-        assert_eq!(moved, Some((KeyAction::CycleSubSelection, KeyChord::unbound())));
+        assert_eq!(moved, Some((KeyAction::CycleSubSelection, bare("Numpad0"))), "the two trade keys");
         assert!(cfg.just_pressed(KeyAction::ToggleTacticalMapAlt, &tab));
         assert!(!cfg.held(KeyAction::CycleSubSelection, &tab), "the Team Status overlay lets go of Tab");
-        assert!(cfg.just_pressed(KeyAction::ToggleTacticalMap, &keys_down(&[KeyCode::Numpad0])));
+        assert!(cfg.just_pressed(KeyAction::ToggleTacticalMap, &keys_down(&[KeyCode::Backquote])));
     }
 
     #[test]
@@ -2147,10 +2163,7 @@ mod tests {
         let cfg = KeybindConfig::default();
         for action in KeyAction::ALL {
             let chord = chord(&cfg.bindings, action);
-            let Some(code) = key_to_code(&chord.key) else {
-                assert_eq!(action, KeyAction::ToggleTacticalMapAlt, "the one key left to the player");
-                continue;
-            };
+            let code = key_to_code(&chord.key).expect("every action has a key");
             let mut held = vec![code];
             if chord.ctrl {
                 held.push(KeyCode::ControlLeft);
@@ -2187,7 +2200,8 @@ mod tests {
         assert_eq!(cfg.label(KeyAction::AllVehicles), "Ctrl+/");
         assert_eq!(cfg.label(KeyAction::AllChat), "Shift+Enter");
         assert_eq!(cfg.label(KeyAction::TeamChat), "Enter");
-        assert_eq!(cfg.label(KeyAction::ToggleTacticalMap), "Numpad 0");
+        assert_eq!(cfg.label(KeyAction::ToggleTacticalMap), "`");
+        assert_eq!(cfg.label(KeyAction::ToggleTacticalMapAlt), "Numpad 0");
         assert_eq!(cfg.label(KeyAction::PauseGame), "Pause");
         assert_eq!(cfg.label(KeyAction::SelectHq), "F1");
         assert_eq!(cfg.label(KeyAction::ToggleMenu), "F10");
@@ -2266,7 +2280,19 @@ mod tests {
         assert!(chord(&merged, KeyAction::AttackMove).shift);
         assert_eq!(chord(&merged, KeyAction::Stop).key, "KeyS");
         assert_eq!(chord(&merged, KeyAction::PauseGame).key, "Pause");
-        assert_eq!(chord(&merged, KeyAction::ToggleTacticalMap).key, "Numpad0");
+        assert_eq!(chord(&merged, KeyAction::ToggleTacticalMap).key, "Backquote");
+        // A file from before the second key: Numpad 0 stays, and the new key joins it.
+        let numpad = r#""ToggleTacticalMap": {"key": "Numpad0", "ctrl": false, "shift": false, "alt": false}"#;
+        let old = bindings_from_json(&format!(r#"{{"bindings": {{{numpad}}}}}"#)).unwrap();
+        assert_eq!(chord(&old, KeyAction::ToggleTacticalMap).key, "Backquote");
+        assert_eq!(chord(&old, KeyAction::ToggleTacticalMapAlt).key, "Numpad0");
+        // Not over a choice of the player's own.
+        let taken = format!(
+            r#"{{"bindings": {{{numpad}, "SelectHq": {{"key": "Backquote", "ctrl": false, "shift": false, "alt": false}}}}}}"#
+        );
+        let taken = bindings_from_json(&taken).unwrap();
+        assert_eq!(chord(&taken, KeyAction::ToggleTacticalMap).key, "Numpad0");
+        assert_eq!(chord(&taken, KeyAction::SelectHq).key, "Backquote");
 
         assert!(bindings_from_json("{").is_err());
         assert!(bindings_from_json(

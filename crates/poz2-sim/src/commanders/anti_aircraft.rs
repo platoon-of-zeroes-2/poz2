@@ -2,6 +2,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use serde::{Deserialize, Serialize};
 use crate::*;
 use crate::construction::retail_constructions::ConstructionRuntime;
@@ -122,8 +123,8 @@ impl SimWorld {
             self.playable_width * 0.5 - 4.0,
             self.playable_height * 0.5 - 4.0,
         );
-        let x = (plane.x + plane.yaw.sin() * glide).clamp(-hw, hw);
-        let z = (plane.z + plane.yaw.cos() * glide).clamp(-hh, hh);
+        let x = (plane.x + plane.yaw.psin() * glide).clamp(-hw, hw);
+        let z = (plane.z + plane.yaw.pcos() * glide).clamp(-hh, hh);
         // The crash blast: full damage at the centre, 0.15 at 3 m, 0.05 at 4.5 m.
         let shooter = credit.unwrap_or_else(|| {
             self.players
@@ -313,7 +314,7 @@ impl SimWorld {
             {
                 crate::vehicles::vehicle_facing::aim_vehicle_gun(
                     sq,
-                    (to.0 - from.0).atan2(to.1 - from.1),
+                    (to.0 - from.0).patan2(to.1 - from.1),
                 );
             }
             self.damage_aircraft(aircraft_id, dps * SIM_DT, Some(owner));

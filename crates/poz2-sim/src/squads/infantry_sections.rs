@@ -8,7 +8,8 @@
 //!   ([`crate::construction::construction_rates::retail_builder_rate`]): four Pioneers raise it in 11.7 s, two in 22.8 s.
 //! * **Infantry Sections (BUG-476).** Retail `tommy_squad_mp` (`_flame`, `_recon`,
 //!   `_tank_hunter`) `squad_action_apply_ext`: out of light, heavy and garrison cover the
-//!   rifle (`hardpoint_01`) cools down x1.2 and reloads x1.4; in cover the soldiers take
+//!   gun on `hardpoint_01` (the rifle, and the Bren or PIAT that replaces it: their
+//!   `slot_item/hardpoint` is 1 too) cools down x1.2 and reloads x1.4; in cover the soldiers take
 //!   x0.938 received accuracy (`tommy_squad_mp`, `_tank_hunter`). The Assault Section
 //!   upgrade drops both. Before M84 the sim applied neither.
 //!
@@ -71,7 +72,7 @@ impl SimWorld {
         sq.cover != CoverLevel::Open || sq.garrisoned_in.is_some()
     }
 
-    /// BUG-476: `(cooldown, reload)` multipliers of `sq`'s primary weapon from the Infantry
+    /// BUG-476: `(cooldown, reload)` multipliers of the guns `sq`'s men hold from the Infantry
     /// Section's retail cover rule (1.0 for everyone else, and in cover).
     pub fn section_fire_mults(&self, sq: &Squad) -> (f32, f32) {
         match self.m84_section_stem(sq) {

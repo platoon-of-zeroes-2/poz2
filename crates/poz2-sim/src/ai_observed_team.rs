@@ -12,6 +12,7 @@
 //!
 //! Fog of war holds: [`M71Observation::spotted`] only counts enemies the team sees itself.
 
+use poz2_map::portable_math::PortableMath;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -190,7 +191,7 @@ fn spot_before_end(route: &[(f32, f32)], back: f32) -> Option<(f32, f32, f32)> {
             return Some((
                 b.0 + (a.0 - b.0) * t,
                 b.1 + (a.1 - b.1) * t,
-                (b.1 - a.1).atan2(b.0 - a.0),
+                (b.1 - a.1).patan2(b.0 - a.0),
             ));
         }
         left -= len;
@@ -202,14 +203,17 @@ impl SimWorld {
     /// BUG-317: a squad that stopped to fight on an attack-move stands for
     /// [`ATTACK_HOLD_TICKS`] after its last enemy left its range. With the enemy right at the
     /// edge, a Sherman behind a friendly Cromwell drove up, stopped and was nudged back out
-    /// of range three times a second.
+    /// of range three times a second. A gun crew, which has to pack up first, waits longer
+    /// ([`crate::combat::team_weapon_pack_up::GUN_HOLD_TICKS`]).
     pub(crate) fn keep_attack_move_holds(&mut self, holds: &mut BTreeSet<SquadId>) {
         let now = self.tick;
         let squads = &self.squads;
         // A hull still rolling to its stop finishes that first.
         self.m71.held.retain(|id, t| {
             let gone = now.saturating_sub(*t);
+            let crew = squads.get(id).is_some_and(|s| s.role.is_team_weapon());
             gone < ATTACK_HOLD_TICKS
+                || crew && gone < crate::combat::team_weapon_pack_up::GUN_HOLD_TICKS
                 || gone < 4 * ATTACK_HOLD_TICKS
                     && squads
                         .get(id)

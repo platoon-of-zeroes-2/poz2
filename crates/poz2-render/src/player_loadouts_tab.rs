@@ -198,6 +198,7 @@ fn spawn_loadouts_tab(mut commands: Commands) {
     commands
         .spawn((
             LoadoutsRoot,
+            crate::ui_clicks::ClicksLikeAWindow,
             Node {
                 position_type: PositionType::Absolute,
                 width: Val::Percent(100.0),

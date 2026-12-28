@@ -476,7 +476,7 @@ impl UnitRenderLibrary {
 }
 
 /// What in the simulation a drawn structure stands for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum StandsFor {
     Building(BuildingId),
     Defense(u32),
@@ -486,7 +486,7 @@ pub(crate) enum StandsFor {
 
 impl StandsFor {
     /// How it looks to the viewer; `None` if there is no such thing for all they know.
-    fn look(self, known: Known) -> Option<Look> {
+    pub(crate) fn look(self, known: Known) -> Option<Look> {
         Some(match self {
             Self::Building(id) => building_look(known, known.building(id)?),
             Self::Defense(id) => defense_look(known.defense(id)?),
@@ -782,6 +782,7 @@ mod tests {
             (K::BritishBuilding1, 13_200),
             (K::BritishBuilding2, 17_800),
             (K::BarbedWire, 220),
+            (K::OkwReinforcedWire, 400),
             (K::MineFieldSign, 30),
         ];
         let no_ruin = [

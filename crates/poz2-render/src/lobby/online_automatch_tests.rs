@@ -122,6 +122,8 @@ fn messages_under_the_players_name_wait_and_others_do_not() {
         queue(),
         DirectoryMsg::PartyQueue { vetoes: Vec::new() },
         DirectoryMsg::PartyQueueAi { vetoes: Vec::new(), ai_difficulty: 4 },
+        DirectoryMsg::SearchAutomatch(AutomatchSearch::default()),
+        DirectoryMsg::PartySearch { vetoes: Vec::new(), extra_modes: vec![TeamSize::FourVFour], also_vs_ai: None },
     ];
     for msg in named {
         assert!(auth.hold(msg).is_none());
@@ -129,10 +131,17 @@ fn messages_under_the_players_name_wait_and_others_do_not() {
     assert!(auth.hold(DirectoryMsg::Ping { seq: 1 }).is_some());
     assert!(auth.release().is_empty(), "the proof is on its way");
     auth.finished(AuthState::Failed("that name belongs to somebody else".into()));
-    assert_eq!(auth.release().len(), 3, "a refusal ends the wait as well");
+    assert_eq!(auth.release().len(), 5, "a refusal ends the wait as well");
 
     auth.connected(true);
-    assert!(auth.hold(queue()).is_none());
+    let wide = DirectoryMsg::SearchAutomatch(AutomatchSearch {
+        extra_modes: vec![TeamSize::TwoVTwo],
+        ..AutomatchSearch::default()
+    });
+    let party = DirectoryMsg::PartySearch { vetoes: Vec::new(), extra_modes: Vec::new(), also_vs_ai: Some(8) };
+    for msg in [queue(), wide, party] {
+        assert!(auth.hold(msg).is_none());
+    }
     auth.drop_search();
     auth.finished(AuthState::Verified { steam_linked: false, global_elo: 0.0 });
     assert!(auth.release().is_empty(), "a cancelled search is not sent");
@@ -147,7 +156,9 @@ fn a_match_against_the_ai_launches_with_computers_at_the_chosen_level() {
     assert_eq!(online.am_ai_level, 10);
     let press = |online: &mut OnlineState, state: &mut LobbyState, b| apply_online_button(online, state, b);
     press(&mut online, &mut state, M78Button::AmMode(1));
+    press(&mut online, &mut state, M78Button::AmMode(0));
     press(&mut online, &mut state, M78Button::AmOpponents(true));
+    press(&mut online, &mut state, M78Button::AmOpponents(false));
     press(&mut online, &mut state, M78Button::AmAiPreset(3));
     press(&mut online, &mut state, M78Button::AmAiHigher);
     assert_eq!((online.am_mode, online.am_ai_level), (TeamSize::TwoVTwo, 17));
@@ -157,7 +168,7 @@ fn a_match_against_the_ai_launches_with_computers_at_the_chosen_level() {
     press(&mut online, &mut state, M78Button::AmOpponents(false));
     press(&mut online, &mut state, M78Button::AmAiLower);
     assert_eq!((online.am_vs_ai, online.am_ai_level), (true, 17), "a running search keeps its settings");
-    assert!(online.search_line().unwrap().contains("VS. AI"));
+    assert!(online.search_line().unwrap().contains("vs. AI"));
     press(&mut online, &mut state, M78Button::AmLaunchNow);
     poll_until(&mut online, &mut state, |_, state| state.pending_server_session.is_some());
 
@@ -270,8 +281,8 @@ fn a_cancel_after_an_aborted_match_ends_the_search() {
     assert!(!online.searching() && online.am_notice.is_none());
 }
 
-/// Cards come back in the order they were asked for; a player the server has no card of is
-/// shown with their row of the board.
+/// A click opens the card at once with what the row says; a player the server has no card of
+/// keeps it, and an answer that comes after the card was closed does not open it again.
 #[test]
 fn a_ladder_player_opens_with_their_card_or_their_row() {
     let mm = matchmaker();
@@ -288,14 +299,24 @@ fn a_ladder_player_opens_with_their_card_or_their_row() {
         streak: 2,
     };
     request_ladder(&mut online, &mut state);
-    look_up_card(&mut online, row("Boris"));
+    look_up_card(&mut online, &state, &row("Boris"));
     let mut app = online_app(online, state);
+    app.update();
     let opened = |app: &App| app.world().resource::<PlayerCardRegistry>().inspected_player.clone();
-    update_until(&mut app, |app| opened(app).as_deref() == Some("Boris"));
+    assert_eq!(opened(&app).as_deref(), Some("Boris"), "without waiting for the server");
+    update_until(&mut app, |app| app.world().resource::<OnlineState>().cards_asked.is_empty());
+    app.update();
     let registry = app.world().resource::<PlayerCardRegistry>();
     let card = registry.inspected_card().unwrap();
     assert_eq!((card.name.as_str(), card.faction.as_str()), ("Boris", "german"));
-    assert!(app.world().resource::<OnlineState>().cards_asked.is_empty());
+    app.world_mut().resource_mut::<PlayerCardRegistry>().inspected_player = None;
+    app.world_mut().resource_mut::<OnlineState>().card_news = Some(PlayerCardView { rank: 13, ..PlayerCardView::new("boris", "", 0) });
+    app.update();
+    assert_eq!(opened(&app), None);
+    app.world_mut().resource_mut::<PlayerCardRegistry>().inspected_player = Some("Boris".into());
+    let registry = app.world().resource::<PlayerCardRegistry>();
+    let card = registry.inspected_card().unwrap();
+    assert_eq!((card.rank, card.faction.as_str()), (13, "german"), "learned in place");
 }
 
 #[test]
@@ -344,7 +365,17 @@ fn the_automatch_panel_fits_every_window() {
             let node = Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
             commands.spawn(node).with_children(spawn_online_modals);
         });
-        app.add_systems(Update, (sync_online_ui, crate::lobby::fit_lobby_button_labels).chain());
+        app.add_systems(
+            Update,
+            (
+                sync_online_ui,
+                crate::lobby::war_room::dress_war_room,
+                crate::party_and_ladder::sync_sheets,
+                crate::lobby::friends_ui::sync_friends,
+                crate::lobby::fit_lobby_button_labels,
+            )
+                .chain(),
+        );
         settle(&mut app);
         for (vs_ai, notice) in [(false, false), (true, false), (true, true)] {
             let mut online = app.world_mut().resource_mut::<OnlineState>();
@@ -360,25 +391,25 @@ fn the_automatch_panel_fits_every_window() {
     }
 }
 
-/// The bright middle seam of the steel plate stood behind "Queue", "Army" and "Map vetoes" as
-/// a white stripe: the frame stays, everything is written on a dark slate in it.
+/// The bright middle seam of a steel plate shows through text as a white stripe: the frame stays,
+/// everything is written on a dark slate in it.
 #[test]
-fn no_steel_plate_lies_behind_the_automatch_panel() {
-    use crate::party_and_ladder::tests::settle;
+fn no_steel_plate_lies_behind_the_custom_matches() {
+    use crate::party_and_ladder::tests::{SIZES, check_layout};
     use crate::ui_chrome::{Chrome, ChromePaint, NoChrome, Plate};
     use crate::ui_chrome_tests::{rect_of, ui_app, with};
     let mm = matchmaker();
-    for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0), (3840.0, 2160.0)] {
+    for (w, h) in SIZES {
         let mut app = ui_app(w, h);
         let mut online = OnlineState::default();
-        stage_automatch_demo(&mut online);
+        stage_browser_demo(&mut online);
         app.insert_resource(player(&mm, "Anna")).insert_resource(online);
         app.add_systems(Startup, |mut commands: Commands| {
             let node = Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
             commands.spawn(node).with_children(spawn_online_modals);
         });
-        app.add_systems(Update, sync_online_ui);
-        settle(&mut app);
+        app.add_systems(Update, (sync_online_ui, crate::lobby::fit_lobby_button_labels).chain());
+        check_layout(&mut app, &format!("{w}x{h} Custom Matches"));
         let world_has = |app: &App, e| app.world().get::<OnlineSlate>(e).is_some();
         let slate = with::<OnlineSlate>(&mut app)
             .into_iter()

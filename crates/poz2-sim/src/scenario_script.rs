@@ -280,6 +280,7 @@ impl SimWorld {
 
 #[cfg(test)]
 mod tests {
+    use poz2_map::portable_math::PortableMath;
     use poz2_vfs::{ScenarioFile, ScenarioRule};
 
     use super::*;
@@ -398,7 +399,7 @@ mod tests {
         step(&mut world, 1);
         let new = world.squads.values().find(|s| !plain.squads.contains_key(&s.id)).unwrap();
         assert_eq!((new.owner, new.retail_squad.as_str()), (1, "riflemen_squad_mp"), "a short name, any army");
-        assert!((new.x - 30.0).hypot(new.z + 20.0) < 1.0, "{}, {}", new.x, new.z);
+        assert!((new.x - 30.0).phypot(new.z + 20.0) < 1.0, "{}, {}", new.x, new.z);
         step(&mut world, 1);
         let gained = world.players[1].resources.munitions - plain.players[1].resources.munitions;
         assert!((gained - 20.0).abs() < 1e-3, "{gained}");

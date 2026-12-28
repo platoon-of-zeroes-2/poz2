@@ -2,6 +2,7 @@
 //! Molotov flame splash, fog-of-war fire rules, Conscript tripwire flares, sandbags and
 //! 7-man rules, vaulting, AT guns, the Katyusha, commander tanks at the Tank Depot,
 //! walk-on call-ins, order clamping, one squad per building and the retail HMG arcs.
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 use crate::abilities::tripwire_flares::TRIPWIRE_FLARE_REVEAL_SECS;
 use crate::match_play::order_rules::COMMAND_CLAMP_INSET_M;
@@ -410,7 +411,7 @@ fn nothing_fires_into_the_fog_but_attack_ground() {
 }
 
 #[test]
-fn mortar_fire_reveals_neither_shooter_nor_target() {
+fn mortar_fire_reveals_the_shooter_only_when_it_hurts_somebody() {
     let mut w = duel(Faction::Soviet, Faction::Wehrmacht);
     let mortar = w.spawn_squad(0, SquadRole::Mortar).unwrap();
     put(&mut w, mortar, 0.0, -40.0);
@@ -418,17 +419,20 @@ fn mortar_fire_reveals_neither_shooter_nor_target() {
     let foe = w.spawn_squad(1, SquadRole::LineInfantry).unwrap();
     put(&mut w, foe, 0.0, -100.0);
     w.squads.get_mut(&foe).unwrap().hold_fire = true;
+    let hp0 = hp_of(&w, foe);
     let mut fired = false;
     for _ in 0..(12 * SIM_TICK_HZ) {
         w.step();
         fired |= !w.grenades.is_empty();
-        assert_eq!(w.squads[&mortar].firing_reveal_ticks, 0);
+        // v0.96: a shell that hurts somebody shows who fired it (`shelling_reveal`).
+        let hurt = hp_of(&w, foe) < hp0;
+        let shown = w.squads[&mortar].firing_reveal_ticks > 0;
+        assert!(hurt || !shown, "firing alone shows nothing");
+        if !hurt {
+            assert!(!w.is_squad_visible_to_team(mortar, 1), "the mortar stays hidden");
+        }
     }
     assert!(fired, "the mortar fired");
-    assert!(
-        !w.is_squad_visible_to_team(mortar, 1),
-        "the mortar stays hidden"
-    );
     assert!(!w.retail_reveal_at(0, 0.0, -100.0), "the shell lit nothing");
 }
 
@@ -672,7 +676,7 @@ fn conscript_sandbags_are_six_metres_long() {
         };
         assert_eq!(half, want, "wall at x {x}");
     }
-    assert!((CONSCRIPT_SANDBAG_HALF_LEN_M * 2.0 - 6.0).abs() < 1e-4);
+    assert!((CONSCRIPT_SANDBAG_HALF_LEN_M * 2.0 - 9.6).abs() < 1e-4);
 }
 
 #[test]
@@ -1151,8 +1155,8 @@ fn hmg_arcs_follow_retail_tracking() {
     put(
         &mut w,
         foe,
-        30.0 * 55f32.to_radians().sin(),
-        30.0 * 55f32.to_radians().cos(),
+        30.0 * 55f32.to_radians().psin(),
+        30.0 * 55f32.to_radians().pcos(),
     );
     {
         let sq = w.squads.get_mut(&mg42).unwrap();

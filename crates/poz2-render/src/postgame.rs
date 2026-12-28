@@ -1715,7 +1715,7 @@ fn player_line_colors(sim: &SimResource) -> Vec<[u8; 3]> {
 }
 
 /// Exact retail Scaleform `GraphContent::setGraphLabels` floor-and-step scaling
-/// decompiled from `coh2ui.gfx`:
+/// parsed from `coh2ui.gfx`:
 /// - `GT_ArmyValue` (0): floor 2000, step 1000
 /// - `GT_ResourceFloat` (1): floor 3000, step 1500
 /// - `PointsHeld` (2): floor 10, step 2

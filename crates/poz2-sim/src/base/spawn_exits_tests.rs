@@ -1,5 +1,6 @@
 //! Milestone 85 gates: what a base trains gets out of it, or into it by road (BUG-497 to
 //! BUG-500).
+use poz2_map::portable_math::PortableMath;
 use crate::movement::infantry_gait_tests::{gap, go, homeward, live_world, men, stand, steps, world};
 use crate::*;
 use crate::base::spawn_exits::comes_by_road;
@@ -92,7 +93,7 @@ fn bug499_infantry_comes_out_of_the_door_and_guns_come_by_road() {
     let mut w = world(Faction::Soviet, Faction::Wehrmacht);
     let (id, hq) = train(&mut w, 0, SquadRole::LineInfantry);
     let sq = &w.squads[&id];
-    let ahead = |p: (f32, f32)| (p.0 - hq.x) * hq.yaw.sin() + (p.1 - hq.z) * hq.yaw.cos();
+    let ahead = |p: (f32, f32)| (p.0 - hq.x) * hq.yaw.psin() + (p.1 - hq.z) * hq.yaw.pcos();
     let rim = building_obstacle_radius(hq.kind);
     assert!(
         ahead((sq.x, sq.z)) > rim + 1.0,
@@ -195,7 +196,7 @@ fn bug601_what_comes_in_comes_at_one_pace() {
                 w.nav.set_obstacle_rect(ex, ez, 3.0, 3.0, 0.0, true);
             }
             let id = w.spawn_squad(0, role).expect("spawn");
-            let len = ex.hypot(ez);
+            let len = ex.phypot(ez);
             let goal = (ex - ex / len * 60.0, ez - ez / len * 60.0);
             if w.squads[&id].role.is_vehicle() {
                 w.route_offmap_vehicle_arrival(id, 0, goal.0, goal.1);
@@ -292,7 +293,7 @@ fn bug525_a_car_nose_in_against_a_corner_backs_out() {
         let yaw = std::f32::consts::FRAC_PI_4 + turn;
         let at = (cx - half - 0.05, cz + half - 0.7);
         assert!(!w.nav.is_blocked_world(at.0, at.1));
-        let ahead = (at.0 + yaw.sin() * 2.0, at.1 + yaw.cos() * 2.0);
+        let ahead = (at.0 + yaw.psin() * 2.0, at.1 + yaw.pcos() * 2.0);
         assert!(!w.nav.is_blocked_world(ahead.0, ahead.1), "past the corner");
         let car = stand(&mut w, 0, SquadRole::ScoutVehicle, at, yaw);
         go(&mut w, car, cx - 45.0, cz - 45.0, None);

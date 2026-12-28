@@ -39,8 +39,9 @@ use crate::graphics_presets::{FpsCap, GraphicsQuality};
 use crate::gui::UiIconBank;
 use crate::hud_layout::HudLayout;
 use crate::hud_scale::{HudScale, MinimapSize, step_choice};
+use crate::replay_takeover::Takeover;
 use crate::typography::{BodyText, PaperText};
-use crate::ui_chrome::{Chrome, Plate, Vignette};
+use crate::ui_chrome::{Arrow, Chrome, NoChrome, Plate, Side, Vignette, forged::FRAME_PX};
 use poz2_replay::oc2rec;
 use poz2_replay::scrub::Scrubber;
 use poz2_vfs::{ModKind, ModOrigin, ModRecord};
@@ -51,8 +52,12 @@ use crate::keybinds::KeybindOpenButton;
 
 mod commander_card;
 mod hidden_armies;
+pub(crate) mod match_pane;
+pub(crate) mod match_rules_sheet;
 mod loading_screen;
+pub(crate) mod loadout_cards;
 pub(crate) mod profile_setup;
+pub(crate) mod seat_names;
 mod seats;
 pub(crate) mod start_countdown;
 mod team_sides;
@@ -63,11 +68,18 @@ pub(crate) mod last_setup;
 pub(crate) mod rejoin;
 pub(crate) mod session_room;
 pub(crate) mod widgets;
+pub(crate) mod friends_ui;
+pub(crate) mod hints;
+pub(crate) mod war_room;
+pub(crate) mod search_bar;
+pub(crate) mod session_view;
+pub use match_pane::sync_start_warning;
 pub use team_panels::sync_team_panel_look;
 pub use last_setup::{SavedLobbySetup, default_last_lobby_path, persist_last_lobby_setup};
 #[cfg(test)]
 mod team_sides_tests;
 use team_sides::TeamSide;
+use loadout_cards::spawn_loadout_card;
 pub(crate) use loading_screen::LOADING_ICONS;
 pub use commander_card::sync_lobby_commander_card;
 pub use loading_screen::{LoadingMatch, sync_loading_screen};
@@ -83,6 +95,8 @@ const REPLAY_ROWS: usize = 96;
 /// Rows on one mods-modal page. Eight keeps a long Workshop list inside the frame.
 const MODS_PAGE_SIZE: usize = 8;
 const MAX_SLOTS: usize = 8;
+/// The arrow in the corner of a seat's card.
+const SWITCH_ARROW_PX: f32 = 30.0;
 /// Commander cards in the one scrolling page. Soviet and Wehrmacht each field 20.
 const COMMANDER_SLOTS: usize = 21;
 /// Bulletin cards reserved in each tier section. The fullest section is Soviet support (31).
@@ -110,19 +124,6 @@ const PANEL_SCROLL_GAP: f32 = 6.0;
 const PANEL_SCROLL_TAIL: f32 = 26.0;
 /// Gap between the rows of the generals dropdown.
 const ARCHETYPE_SCROLL_GAP: f32 = 3.0;
-/// Commander cards and intel-bulletin cards share this box. Long copy clips;
-/// the hover detail bar keeps the full line.
-const LOADOUT_CARD_W: f32 = 138.0;
-const LOADOUT_CARD_H: f32 = 168.0;
-const LOADOUT_CARD_PAD: f32 = 6.0;
-/// Height of the picture on a picker card. Its width follows the sprite: commander
-/// portraits are 3:4, bulletin icons square.
-const LOADOUT_CARD_PORTRAIT: f32 = 72.0;
-/// Two lines of the 11px title (`font_size * 1.2 * 2`, rounded up).
-const LOADOUT_CARD_TITLE_H: f32 = 28.0;
-/// Two lines of the 10px summary. Anything past that clips.
-const LOADOUT_CARD_SUMMARY_H: f32 = 26.0;
-
 /// One bulletin section, early infantry through late heavy armor.
 struct BulletinTier {
     title: &'static str,
@@ -184,11 +185,10 @@ const CHIP_LABEL_LINES: usize = 2;
 const CHIP_FONT: f32 = 11.0;
 /// Characters on one chip line, counting the ellipsis. Two lines stay inside [`CHIP_LABEL_H`].
 const CHIP_LINE_CHARS: usize = 16;
+const CHIP_NARROW_CHARS: usize = 11;
 /// Steel bezel around a framed picture.
 const PICTURE_FRAME_PAD: f32 = 4.0;
-/// Characters on an equipped-slot button (120px, 11px font) so the label stays on one line.
-const EQUIPPED_SLOT_CHARS: usize = 16;
-const LOADING_SECS: f32 = 1.2;
+pub(crate) const LOADING_SECS: f32 = 1.2;
 
 // BUG-144: the retail CoH2 match menu palette: dark gunmetal slate panels (`#12161c`,
 // `#1b212a`), weathered steel borders (`#3a4554`), warm military brass (`#c89b3c`) for
@@ -288,12 +288,8 @@ pub struct LobbyLabelFit {
 
 /// Width of the "VS" divider between the two rosters.
 const VERSUS_DIVIDER_W: f32 = 28.0;
-/// Fixed width of the right sidebar. M81: 344 px left "Orders & Camera While Paused"
-/// 24 px short of its `Off` button and squeezed every rule value into 118 px; the
-/// sidebar is a quarter wider, taken from the roster columns' spare room. M82: wider
-/// again by the Match Rules panel's new side margins ([`RULES_INNER_PAD_X`]), so no
-/// label or value button gave up a pixel for them.
-pub const LOBBY_SIDEBAR_W: f32 = 432.0 + 2.0 * RULES_INNER_PAD_X;
+/// Width of the right sidebar where the window has room.
+pub const LOBBY_SIDEBAR_W: f32 = 460.0;
 /// The sidebar's width (near enough) before M81, and still its width where the window is too narrow
 /// for the wide one (4:3 at 1024x768, about 1205 logical px): the two roster columns
 /// come first.
@@ -309,73 +305,38 @@ pub fn lobby_sidebar_width(logical_w: f32) -> f32 {
     (logical_w - LOBBY_ROSTERS_KEEP_W).clamp(LOBBY_SIDEBAR_NARROW_W, LOBBY_SIDEBAR_W)
 }
 
-/// How far a sidebar `sidebar_w` wide is from the narrow one (0) to the wide one (1).
-fn sidebar_wideness(sidebar_w: f32) -> f32 {
-    ((sidebar_w - LOBBY_SIDEBAR_NARROW_W) / (LOBBY_SIDEBAR_W - LOBBY_SIDEBAR_NARROW_W)).clamp(0.0, 1.0)
-}
-
-/// Width of a Match Rules value button in a sidebar `sidebar_w` wide: [`RULE_VALUE_W`]
-/// in the full sidebar, [`RULE_VALUE_NARROW_W`] in the narrow one.
-pub fn rule_value_width(sidebar_w: f32) -> f32 {
-    RULE_VALUE_NARROW_W + (RULE_VALUE_W - RULE_VALUE_NARROW_W) * sidebar_wideness(sidebar_w)
-}
-
-/// Font of a Match Rules label in a sidebar `sidebar_w` wide: [`RULE_LABEL_FONT`] in the
-/// full sidebar, the 11 px it had before M81 in the narrow one.
-pub fn rule_label_font(sidebar_w: f32) -> f32 {
-    RULE_LABEL_NARROW_FONT + (RULE_LABEL_FONT - RULE_LABEL_NARROW_FONT) * sidebar_wideness(sidebar_w)
-}
-
-/// M82: the Match Rules panel's side margin in a sidebar `sidebar_w` wide:
-/// [`RULES_INNER_PAD_X`] in the full sidebar, none in the narrow 4:3 one (which has no
-/// pixel to spare: its longest label already ends 6 px short of its button).
-pub fn rules_inner_pad_x(sidebar_w: f32) -> f32 {
-    RULES_INNER_PAD_X * sidebar_wideness(sidebar_w)
-}
-
-/// Whether `button` is a Match Rules value button (sized by [`rule_value_width`]).
-fn is_rule_value_button(button: &M41LobbyButton) -> bool {
-    matches!(button, M41LobbyButton::Rule(_) | M41LobbyButton::TransferTaxEdit)
-}
-
-/// M81: fit the sidebar and its Match Rules value buttons to the window
-/// ([`lobby_sidebar_width`]).
+/// M81: fit the sidebar and its map to the window ([`lobby_sidebar_width`],
+/// [`match_pane::map_size`]).
+#[allow(clippy::type_complexity)]
 pub fn sync_lobby_sidebar_width(
     lobby: Option<Res<LobbyState>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     ui_scale: Option<Res<UiScale>>,
     mut sidebars: Query<&mut Node, With<LobbySidebar>>,
-    mut values: Query<(&M41LobbyButton, &mut Node), Without<LobbySidebar>>,
-    mut labels: Query<&mut TextFont, With<LobbyRuleLabel>>,
-    mut panels: Query<&mut Node, (With<LobbyRulesPanel>, Without<LobbySidebar>, Without<M41LobbyButton>)>,
+    mut frames: Query<(&LobbyMapFrame, &mut Node, &Children), Without<LobbySidebar>>,
+    mut pictures: Query<&mut Node, (With<LobbyMinimapImage>, Without<LobbySidebar>, Without<LobbyMapFrame>)>,
 ) {
-    if !lobby.is_some_and(|lobby| lobby.open) {
-        return;
-    }
+    let Some(lobby) = lobby.filter(|lobby| lobby.open) else { return };
     let Some(window) = windows.iter().next() else { return };
     let scale = ui_scale.map_or(1.0, |scale| scale.0).max(0.01);
     let sidebar_w = lobby_sidebar_width(window.width() / scale);
+    let resize = |node: &mut Mut<Node>, width: Val, height: Option<Val>| {
+        if node.width != width || height.is_some_and(|h| node.height != h) {
+            node.width = width;
+            node.height = height.unwrap_or(node.height);
+        }
+    };
     for mut node in &mut sidebars {
-        if node.width != Val::Px(sidebar_w) {
-            node.width = Val::Px(sidebar_w);
-        }
+        resize(&mut node, Val::Px(sidebar_w), None);
     }
-    let value_w = Val::Px(rule_value_width(sidebar_w));
-    for (button, mut node) in &mut values {
-        if is_rule_value_button(button) && node.width != value_w {
-            node.width = value_w;
-        }
-    }
-    let font = rule_label_font(sidebar_w);
-    for mut label in &mut labels {
-        if label.font_size != font {
-            label.font_size = font;
-        }
-    }
-    let padding = rules_panel_padding(sidebar_w);
-    for mut node in &mut panels {
-        if node.padding != padding {
-            node.padding = padding;
+    let map = match_pane::map_size(sidebar_w, window.height() / scale, lobby.session_view.is_some());
+    let outer = Val::Px(map + 2.0 * MAP_FRAME_PAD);
+    for (_, mut node, inside) in frames.iter_mut().filter(|(frame, ..)| frame.sidebar) {
+        resize(&mut node, outer, Some(outer));
+        for part in inside {
+            if let Ok(mut picture) = pictures.get_mut(*part) {
+                resize(&mut picture, Val::Px(map), Some(Val::Px(map)));
+            }
         }
     }
 }
@@ -387,13 +348,8 @@ pub const LOBBY_PANEL_BORDER: f32 = 2.0;
 pub const LOBBY_BUTTON_PAD_X: f32 = 8.0;
 /// Smallest font the label fitter will use.
 pub const LOBBY_LABEL_MIN_FONT: f32 = 8.5;
-/// Minimap edge in the sidebar.
-const LOBBY_MINIMAP_PX: f32 = 232.0;
-/// Width of the value button in a Match Rules row (M81: 118 px, "Annihilation" and
-/// "High (1.5x)" edge to edge).
+/// Width of the value button in a Match Rules row.
 pub const RULE_VALUE_W: f32 = 152.0;
-/// Its width in the narrow sidebar of a 4:3 window.
-pub const RULE_VALUE_NARROW_W: f32 = 104.0;
 /// Height of a Match Rules value button.
 pub const RULE_VALUE_H: f32 = 26.0;
 /// Font of a Match Rules value.
@@ -1032,12 +988,14 @@ pub struct GameOptions {
     /// Where the camera looks when a match opens: `true` (the default) faces the
     /// battlefield from your base, `false` is classic fixed north. A per-client
     /// presentation choice: never sent to the sim or the other players. Kept in step with
-    /// the lobby's camera button (`UserProfileStore::camera_face_battlefield`).
+    /// the player's profile (`UserProfileStore::camera_face_battlefield`).
     pub face_battlefield_camera: bool,
-    /// Allow zooming higher than retail `data/camera.lua` max distance (`false` = retail default).
+    /// [`CameraZoom::Free`]: zoom out far past retail's `data/camera.lua` maximum.
     pub extended_camera_zoom: bool,
-    /// Seconds of player inactivity before AI Copilot auto-takes over (`0` = Off; `60`,
-    /// `120`, `300`). BUG-090: one minute is the shortest; a saved `1..60` loads as `60`.
+    /// [`CameraZoom::Competitive`]: stop zooming out where retail does. Free wins over it.
+    pub competitive_camera: bool,
+    /// Seconds of player inactivity before AI Copilot auto-takes over (`0` = Off, else at
+    /// least [`Self::AFK_AI_TAKEOVER_MIN_SECS`]).
     pub afk_ai_takeover_secs: u32,
     /// Use distinct Attack / Defend / Help / Danger pings instead of only the classic retail ping.
     pub distinct_tactical_pings: bool,
@@ -1049,12 +1007,12 @@ pub struct GameOptions {
     pub auto_vault: bool,
     /// M75 (BUG-419): how the game window fills the screen (`Windowed` by default).
     pub display_mode: DisplayMode,
-    /// M75b (BUG-414): the attack stance this player's squads follow unless a squad has
-    /// its own (Classic by default, as in retail). Sent to the sim as
-    /// `SimCommand::SetAttackStance` at match start and on every change.
+    /// The attack stance of every unit whose kind has none in
+    /// [`Self::class_attack_stances`]. Always Classic, as in retail: an older file with
+    /// another one gives it to each kind of unit when it loads ([`Self::clamped`]).
     pub attack_stance: AttackStance,
-    /// The kinds of unit with a default stance of their own; the others follow
-    /// [`Self::attack_stance`]. Sent as `SimCommand::SetClassAttackStance`, like it.
+    /// The kinds of unit whose default stance is not Classic. Sent as
+    /// `SimCommand::SetClassAttackStance` at match start and on every change.
     pub class_attack_stances: BTreeMap<StanceUnitClass, AttackStance>,
     /// Squads reinforce by themselves at a reinforcement point unless a squad is set
     /// otherwise. Sent to the sim as `SimCommand::SetAutoReinforceDefault`; a host can
@@ -1078,6 +1036,84 @@ pub struct GameOptions {
     /// Ambient occlusion: soft contact shade under and between things. Drawn at the High
     /// graphics quality only ([`crate::ambient_occlusion`]).
     pub ssao_enabled: bool,
+    /// Others may watch this player's Automatch games while they are played. A custom room's
+    /// host says it for the room.
+    #[serde(default = "default_true")]
+    pub allow_live_spectating: bool,
+    /// Music during a match. The menus keep theirs either way.
+    #[serde(default = "default_true")]
+    pub in_match_music: bool,
+    /// How much explosions and cannon shake the camera.
+    #[serde(default)]
+    pub screen_shake: ScreenShake,
+    /// The minimap turns with the camera, what is ahead at the top. Off, north is.
+    #[serde(default)]
+    pub minimap_turns: bool,
+    /// Bigger cards in the unit roster.
+    #[serde(default)]
+    pub large_roster_cards: bool,
+    /// Every crew weapon and tank destroyer of the player shows its firing arc, not the
+    /// selected ones alone.
+    #[serde(default)]
+    pub weapon_arcs_always: bool,
+    /// The second-monitor map opens by itself when a match begins.
+    #[serde(default)]
+    pub auto_second_map: bool,
+}
+
+/// How far the camera may zoom out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CameraZoom {
+    /// A little past retail.
+    #[default]
+    Standard,
+    /// As high as the camera goes.
+    Free,
+    /// Retail's own ceiling.
+    Competitive,
+}
+
+impl CameraZoom {
+    pub const ALL: [Self; 3] = [Self::Standard, Self::Free, Self::Competitive];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Standard => "Standard",
+            Self::Free => "Free Zoom",
+            Self::Competitive => "Competitive",
+        }
+    }
+}
+
+/// How much the camera shakes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ScreenShake {
+    Off,
+    /// A nudge from the heaviest blasts.
+    #[default]
+    Subtle,
+    Full,
+}
+
+impl ScreenShake {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Subtle, Self::Full];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Subtle => "Subtle",
+            Self::Full => "Full",
+        }
+    }
+
+    /// Share of the shake that is left.
+    pub fn share(self) -> f32 {
+        match self {
+            Self::Off => 0.0,
+            Self::Subtle => 0.3,
+            Self::Full => 1.0,
+        }
+    }
 }
 
 impl Default for GameOptions {
@@ -1101,6 +1137,7 @@ impl Default for GameOptions {
             color_saturation: 1.0,
             face_battlefield_camera: true,
             extended_camera_zoom: false,
+            competitive_camera: false,
             afk_ai_takeover_secs: 60,
             distinct_tactical_pings: false,
             auto_vault: false,
@@ -1116,6 +1153,13 @@ impl Default for GameOptions {
             unit_bar_position: crate::qol::UnitBarPosition::TopRight,
             show_targeting_line: false,
             ssao_enabled: true,
+            allow_live_spectating: true,
+            in_match_music: true,
+            screen_shake: ScreenShake::Subtle,
+            minimap_turns: false,
+            large_roster_cards: false,
+            weapon_arcs_always: false,
+            auto_second_map: false,
         }
     }
 }
@@ -1227,7 +1271,7 @@ pub enum OptionsRow {
     CameraFacing,
     /// Milestone 39: zoom past retail `data/camera.lua` `DistMax` (`Off (Classic)` / `On (Extended)`).
     ExtendedCameraZoom,
-    /// Milestone 39: idle seconds before the AI Copilot takes the army (`Off` / 1 min / 2 min / 5 min, BUG-090).
+    /// Idle seconds before the AI Copilot takes the army: Off, or 30 s and more.
     AfkAiTakeover,
     /// Milestone 39: typed Attack / Defend / Help / Danger pings (`Off (Classic)` / `On (Typed)`).
     DistinctTacticalPings,
@@ -1235,10 +1279,8 @@ pub enum OptionsRow {
     AutoVault,
     /// M75 (BUG-419): Windowed / Borderless Fullscreen / Fullscreen (Graphics tab).
     DisplayMode,
-    /// M75b (BUG-414): the player's default attack stance (Classic / Smart close-in /
-    /// No fog chase / Stand ground).
-    DefaultAttackStance,
-    /// The default stance of one kind of unit (`Global default`, or one of the four).
+    /// The default stance of one kind of unit (Classic / Smart close-in / No fog chase /
+    /// Stand ground).
     ClassAttackStance(StanceUnitClass),
     /// Squads reinforce by themselves (`Off` / `On`).
     AutoReinforce,
@@ -1256,19 +1298,35 @@ pub enum OptionsRow {
     TargetingLine,
     /// Ambient occlusion (`Off` / `On`), at the High graphics quality.
     AmbientOcclusion,
+    /// Others may watch this player's Automatch games live (`Off` / `On`).
+    AllowLiveSpectating,
+    /// Music while a match is played (`Off` / `On`).
+    InMatchMusic,
+    /// How much explosions and cannon shake the camera.
+    ScreenShake,
+    /// Whether the minimap turns with the camera (`North-up` / `Turns with camera`).
+    MinimapRotation,
+    /// The size of the unit roster's cards (`Normal` / `Large`).
+    RosterCardSize,
+    /// Whose firing arcs are drawn (`Selected only` / `Always`).
+    WeaponArcs,
+    /// Open the second-monitor map by itself in a match (`Off` / `On`).
+    AutoSecondMap,
 }
 
 impl OptionsRow {
     /// Every row, tab after tab ([`OptionsRow::tab`]), each tab's rows in the order they are
     /// listed.
-    pub const ALL: [OptionsRow; 38] = [
+    pub const ALL: [OptionsRow; 44] = [
         OptionsRow::MasterVolume,
         OptionsRow::MusicVolume,
         OptionsRow::VoiceVolume,
         OptionsRow::SfxVolume,
+        OptionsRow::InMatchMusic,
         OptionsRow::DisplayMode,
         OptionsRow::GraphicsQuality,
         OptionsRow::AmbientOcclusion,
+        OptionsRow::ScreenShake,
         OptionsRow::FpsCap,
         OptionsRow::Brightness,
         OptionsRow::Contrast,
@@ -1276,41 +1334,51 @@ impl OptionsRow {
         OptionsRow::HudLayout,
         OptionsRow::HudScale,
         OptionsRow::MinimapSize,
+        OptionsRow::MinimapRotation,
         OptionsRow::UnitBarPosition,
+        OptionsRow::RosterCardSize,
         OptionsRow::UniquePlayerColors,
-        OptionsRow::MouseScrollSpeed,
-        OptionsRow::KeyScrollSpeed,
         OptionsRow::CameraFacing,
         OptionsRow::ExtendedCameraZoom,
+        OptionsRow::ExpandedTooltips,
+        OptionsRow::TargetingLine,
+        OptionsRow::ResourceWarnings,
+        OptionsRow::XpKickers,
+        OptionsRow::MouseScrollSpeed,
+        OptionsRow::KeyScrollSpeed,
+        OptionsRow::WeaponArcs,
+        OptionsRow::AutoSecondMap,
         OptionsRow::AfkAiTakeover,
         OptionsRow::DistinctTacticalPings,
         OptionsRow::AutoVault,
         OptionsRow::AutoReinforce,
         OptionsRow::AutoRepair,
-        OptionsRow::DefaultAttackStance,
+        OptionsRow::SmartReverse,
+        OptionsRow::OfflineTacticalPause,
         OptionsRow::ClassAttackStance(StanceUnitClass::Infantry),
         OptionsRow::ClassAttackStance(StanceUnitClass::TeamWeapon),
         OptionsRow::ClassAttackStance(StanceUnitClass::LightVehicle),
         OptionsRow::ClassAttackStance(StanceUnitClass::Tank),
         OptionsRow::ClassAttackStance(StanceUnitClass::TankDestroyer),
         OptionsRow::ClassAttackStance(StanceUnitClass::IndirectFire),
-        OptionsRow::SmartReverse,
-        OptionsRow::OfflineTacticalPause,
-        OptionsRow::ExpandedTooltips,
-        OptionsRow::TargetingLine,
-        OptionsRow::ResourceWarnings,
-        OptionsRow::XpKickers,
+        OptionsRow::AllowLiveSpectating,
     ];
 
     /// The tab of the Options window a row is on.
     pub fn tab(self) -> OptionsTab {
         match self {
-            OptionsRow::MasterVolume | OptionsRow::MusicVolume | OptionsRow::VoiceVolume | OptionsRow::SfxVolume => {
-                OptionsTab::Audio
-            }
+            OptionsRow::MasterVolume
+            | OptionsRow::MusicVolume
+            | OptionsRow::VoiceVolume
+            | OptionsRow::SfxVolume
+            | OptionsRow::InMatchMusic => OptionsTab::Audio,
+            OptionsRow::AllowLiveSpectating => OptionsTab::Profile,
             OptionsRow::DisplayMode
             | OptionsRow::GraphicsQuality
             | OptionsRow::AmbientOcclusion
+            | OptionsRow::ScreenShake
+            | OptionsRow::MinimapRotation
+            | OptionsRow::RosterCardSize
             | OptionsRow::FpsCap
             | OptionsRow::Brightness
             | OptionsRow::Contrast
@@ -1319,24 +1387,25 @@ impl OptionsRow {
             | OptionsRow::HudScale
             | OptionsRow::MinimapSize
             | OptionsRow::UnitBarPosition
-            | OptionsRow::UniquePlayerColors => OptionsTab::Graphics,
-            OptionsRow::MouseScrollSpeed
-            | OptionsRow::KeyScrollSpeed
+            | OptionsRow::UniquePlayerColors
             | OptionsRow::CameraFacing
             | OptionsRow::ExtendedCameraZoom
+            | OptionsRow::ExpandedTooltips
+            | OptionsRow::TargetingLine
+            | OptionsRow::ResourceWarnings
+            | OptionsRow::XpKickers => OptionsTab::Graphics,
+            OptionsRow::MouseScrollSpeed
+            | OptionsRow::KeyScrollSpeed
+            | OptionsRow::WeaponArcs
+            | OptionsRow::AutoSecondMap
             | OptionsRow::AfkAiTakeover
             | OptionsRow::DistinctTacticalPings
             | OptionsRow::AutoVault
             | OptionsRow::AutoReinforce
             | OptionsRow::AutoRepair
-            | OptionsRow::DefaultAttackStance
             | OptionsRow::ClassAttackStance(_)
             | OptionsRow::SmartReverse
-            | OptionsRow::OfflineTacticalPause
-            | OptionsRow::ExpandedTooltips
-            | OptionsRow::TargetingLine
-            | OptionsRow::ResourceWarnings
-            | OptionsRow::XpKickers => OptionsTab::Gameplay,
+            | OptionsRow::OfflineTacticalPause => OptionsTab::Gameplay,
         }
     }
 
@@ -1361,12 +1430,11 @@ impl OptionsRow {
             OptionsRow::Saturation => "Color Saturation",
             OptionsRow::HudLayout => "HUD Layout",
             OptionsRow::CameraFacing => "Default Camera Facing",
-            OptionsRow::ExtendedCameraZoom => "Extended Camera Zoom",
+            OptionsRow::ExtendedCameraZoom => "Max Zoom Out",
             OptionsRow::AfkAiTakeover => "AFK AI Auto-Takeover",
             OptionsRow::DistinctTacticalPings => "Distinct Tactical Pings",
             OptionsRow::AutoVault => "Auto-Vault",
             OptionsRow::DisplayMode => "Display Mode",
-            OptionsRow::DefaultAttackStance => "Default Attack Stance",
             OptionsRow::ClassAttackStance(class) => match class {
                 StanceUnitClass::Infantry => "Stance: Infantry",
                 StanceUnitClass::TeamWeapon => "Stance: Team Weapons",
@@ -1383,6 +1451,13 @@ impl OptionsRow {
             OptionsRow::UnitBarPosition => "Unit Bar Position",
             OptionsRow::TargetingLine => "Show Targeting Line",
             OptionsRow::AmbientOcclusion => "Ambient Occlusion (SSAO)",
+            OptionsRow::AllowLiveSpectating => "Allow Live Spectating (Watch Live)",
+            OptionsRow::InMatchMusic => "In-Match Music",
+            OptionsRow::ScreenShake => "Screen Shake",
+            OptionsRow::MinimapRotation => "Minimap Rotation",
+            OptionsRow::RosterCardSize => "Roster Card Size",
+            OptionsRow::WeaponArcs => "Weapon Arc Visibility",
+            OptionsRow::AutoSecondMap => "Auto-Open 2nd Monitor Map",
         }
     }
 
@@ -1406,6 +1481,13 @@ impl OptionsRow {
                 | OptionsRow::UnitBarPosition
                 | OptionsRow::TargetingLine
                 | OptionsRow::AmbientOcclusion
+                | OptionsRow::AllowLiveSpectating
+                | OptionsRow::InMatchMusic
+                | OptionsRow::ScreenShake
+                | OptionsRow::MinimapRotation
+                | OptionsRow::RosterCardSize
+                | OptionsRow::WeaponArcs
+                | OptionsRow::AutoSecondMap
         )
     }
 }
@@ -1424,30 +1506,27 @@ impl GameOptions {
     pub const SATURATION_REACH: f32 = 0.3;
     /// One notch of the brightness, contrast and saturation sliders.
     pub const GRADE_STEP: f32 = 0.05;
-    /// The AFK AI Auto-Takeover choices, in seconds (`0` = Off), stepped by `<` and `>`:
-    /// Off / 1 min / 2 min / 5 min. BUG-090 (JD: "Move minimum to 1 min") dropped `30 s`.
-    pub const AFK_AI_TAKEOVER_STEPS: [u32; 4] = [0, 60, 120, 300];
-    /// BUG-090: the shortest AFK timeout (s); any saved value below it (but not Off) rises to it.
-    pub const AFK_AI_TAKEOVER_MIN_SECS: u32 = 60;
+    /// The AFK AI Auto-Takeover times with a button of their own, in seconds (`0` = Off). Any
+    /// other can be typed or stepped to.
+    pub const AFK_AI_TAKEOVER_PRESETS: [u32; 4] = [0, 60, 120, 180];
+    /// The shortest and longest AFK timeout (s).
+    pub const AFK_AI_TAKEOVER_MIN_SECS: u32 = 30;
+    pub const AFK_AI_TAKEOVER_MAX_SECS: u32 = 3600;
+    /// One notch of the AFK timeout (s).
+    pub const AFK_AI_TAKEOVER_STEP_SECS: u32 = 15;
 
-    /// The AFK step for `secs` (a hand-edited or older file may hold any number): `0` stays
-    /// Off, anything in `1..=60` (the old `30 s` choice included) becomes one minute, and
-    /// longer values snap to the nearest choice.
-    pub fn snap_afk_secs(secs: u32) -> u32 {
-        if secs == 0 {
-            return 0;
+    /// A typed or hand-edited AFK timeout as the game takes it: `0` is Off, anything else
+    /// lies between the shortest and the longest.
+    pub fn clamp_afk_secs(secs: u32) -> u32 {
+        match secs {
+            0 => 0,
+            _ => secs.clamp(Self::AFK_AI_TAKEOVER_MIN_SECS, Self::AFK_AI_TAKEOVER_MAX_SECS),
         }
-        let secs = secs.max(Self::AFK_AI_TAKEOVER_MIN_SECS);
-        Self::AFK_AI_TAKEOVER_STEPS
-            .into_iter()
-            .filter(|&step| step > 0)
-            .min_by_key(|step| step.abs_diff(secs))
-            .unwrap_or(Self::AFK_AI_TAKEOVER_MIN_SECS)
     }
 
     /// The AFK idle timeout in seconds, or `None` when the auto-takeover is Off.
     pub fn afk_takeover_timeout_secs(&self) -> Option<f32> {
-        match Self::snap_afk_secs(self.afk_ai_takeover_secs) {
+        match Self::clamp_afk_secs(self.afk_ai_takeover_secs) {
             0 => None,
             secs => Some(secs as f32),
         }
@@ -1481,7 +1560,16 @@ impl GameOptions {
         ] {
             *value = fix(*value, 1.0 - reach, 1.0 + reach, 1.0);
         }
-        self.afk_ai_takeover_secs = Self::snap_afk_secs(self.afk_ai_takeover_secs);
+        self.afk_ai_takeover_secs = Self::clamp_afk_secs(self.afk_ai_takeover_secs);
+        // There is no stance for all units at once any more: an older file's goes to every
+        // kind of unit that had none of its own.
+        if self.attack_stance != AttackStance::Classic {
+            for class in StanceUnitClass::ALL {
+                self.class_attack_stances.entry(class).or_insert(self.attack_stance);
+            }
+            self.attack_stance = AttackStance::Classic;
+        }
+        self.class_attack_stances.retain(|_, stance| *stance != AttackStance::Classic);
         self
     }
 
@@ -1542,7 +1630,7 @@ impl GameOptions {
                 self.face_battlefield_camera = !self.face_battlefield_camera;
             }
             OptionsRow::ExtendedCameraZoom => {
-                self.extended_camera_zoom = !self.extended_camera_zoom;
+                self.set_camera_zoom(step_choice(&CameraZoom::ALL, self.camera_zoom(), 1, true));
             }
             OptionsRow::DistinctTacticalPings => {
                 self.distinct_tactical_pings = !self.distinct_tactical_pings;
@@ -1565,9 +1653,14 @@ impl GameOptions {
             }
             OptionsRow::TargetingLine => self.show_targeting_line = !self.show_targeting_line,
             OptionsRow::AmbientOcclusion => self.ssao_enabled = !self.ssao_enabled,
-            // A click on the AFK value cycles Off -> 1 min -> 2 min -> 5 min -> Off.
-            OptionsRow::AfkAiTakeover => self.step_afk(1, true),
-            // ...and on Display Mode cycles Windowed -> Borderless -> Fullscreen -> Windowed.
+            OptionsRow::AllowLiveSpectating => self.allow_live_spectating = !self.allow_live_spectating,
+            OptionsRow::InMatchMusic => self.in_match_music = !self.in_match_music,
+            OptionsRow::ScreenShake => self.screen_shake = step_choice(&ScreenShake::ALL, self.screen_shake, 1, true),
+            OptionsRow::MinimapRotation => self.minimap_turns = !self.minimap_turns,
+            OptionsRow::RosterCardSize => self.large_roster_cards = !self.large_roster_cards,
+            OptionsRow::WeaponArcs => self.weapon_arcs_always = !self.weapon_arcs_always,
+            OptionsRow::AutoSecondMap => self.auto_second_map = !self.auto_second_map,
+            // A click on Display Mode cycles Windowed -> Borderless -> Fullscreen -> Windowed.
             OptionsRow::DisplayMode => self.display_mode = self.display_mode.step(1, true),
             // ...as do the HUD, minimap and graphics choices.
             OptionsRow::HudScale => self.hud_scale = step_choice(&HudScale::ALL, self.hud_scale, 1, true),
@@ -1576,34 +1669,54 @@ impl GameOptions {
                 self.graphics_quality = step_choice(&GraphicsQuality::ALL, self.graphics_quality, 1, true);
             }
             OptionsRow::FpsCap => self.fps_cap = step_choice(&FpsCap::ALL, self.fps_cap, 1, true),
-            // ...and on Default Attack Stance cycles all four and wraps.
-            OptionsRow::DefaultAttackStance => self.attack_stance = step_attack_stance(self.attack_stance, 1, true),
             OptionsRow::ClassAttackStance(class) => self.step_class_stance(class, 1, true),
             _ => {}
         }
     }
 
-    /// Step the default stance of `class`: `Global default`, then the four stances.
+    /// The default stance of `class`.
+    fn class_stance(&self, class: StanceUnitClass) -> AttackStance {
+        self.class_attack_stances.get(&class).copied().unwrap_or(self.attack_stance)
+    }
+
+    /// Step the default stance of `class` through the four stances.
     fn step_class_stance(&mut self, class: StanceUnitClass, steps: i32, wrap: bool) {
-        let choices: Vec<Option<AttackStance>> =
-            std::iter::once(None).chain(AttackStance::ALL.into_iter().map(Some)).collect();
-        let now = self.class_attack_stances.get(&class).copied();
-        match step_choice(&choices, now, steps, wrap) {
-            Some(stance) => self.class_attack_stances.insert(class, stance),
-            None => self.class_attack_stances.remove(&class),
+        match step_attack_stance(self.class_stance(class), steps, wrap) {
+            AttackStance::Classic => self.class_attack_stances.remove(&class),
+            stance => self.class_attack_stances.insert(class, stance),
         };
     }
 
-    /// Step the AFK choice by `steps`; `wrap` cycles past either end.
-    fn step_afk(&mut self, steps: i32, wrap: bool) {
-        let all = Self::AFK_AI_TAKEOVER_STEPS;
-        let n = all.len() as i32;
-        let cur = all
-            .iter()
-            .position(|s| *s == Self::snap_afk_secs(self.afk_ai_takeover_secs))
-            .unwrap_or(1) as i32;
-        let next = if wrap { (cur + steps).rem_euclid(n) } else { (cur + steps).clamp(0, n - 1) };
-        self.afk_ai_takeover_secs = all[next as usize];
+    /// How far out the camera may go.
+    pub fn camera_zoom(&self) -> CameraZoom {
+        match (self.extended_camera_zoom, self.competitive_camera) {
+            (true, _) => CameraZoom::Free,
+            (false, true) => CameraZoom::Competitive,
+            (false, false) => CameraZoom::Standard,
+        }
+    }
+
+    pub fn set_camera_zoom(&mut self, zoom: CameraZoom) {
+        self.extended_camera_zoom = zoom == CameraZoom::Free;
+        self.competitive_camera = zoom == CameraZoom::Competitive;
+    }
+
+    /// Every kind of unit fights as in retail again.
+    pub fn reset_stances(&mut self) {
+        self.attack_stance = AttackStance::Classic;
+        self.class_attack_stances.clear();
+    }
+
+    /// Step the AFK timeout by `steps` notches. Under the shortest is Off, and up from Off
+    /// is the shortest.
+    fn step_afk(&mut self, steps: i32) {
+        let (min, notch) = (Self::AFK_AI_TAKEOVER_MIN_SECS as i32, Self::AFK_AI_TAKEOVER_STEP_SECS as i32);
+        let next = match Self::clamp_afk_secs(self.afk_ai_takeover_secs) as i32 {
+            0 if steps > 0 => min + (steps - 1) * notch,
+            0 => 0,
+            now => now + steps * notch,
+        };
+        self.afk_ai_takeover_secs = if next < min { 0 } else { Self::clamp_afk_secs(next as u32) };
     }
 
     /// Step a slider row by `steps` notches (negative steps down); toggles flip instead.
@@ -1627,11 +1740,8 @@ impl GameOptions {
             OptionsRow::Brightness => self.brightness_gamma += Self::GRADE_STEP * s,
             OptionsRow::Contrast => self.color_contrast += Self::GRADE_STEP * s,
             OptionsRow::Saturation => self.color_saturation += Self::GRADE_STEP * s,
-            OptionsRow::AfkAiTakeover => self.step_afk(steps, false),
+            OptionsRow::AfkAiTakeover => self.step_afk(steps),
             OptionsRow::DisplayMode => self.display_mode = self.display_mode.step(steps, false),
-            OptionsRow::DefaultAttackStance => {
-                self.attack_stance = step_attack_stance(self.attack_stance, steps, false);
-            }
             OptionsRow::ClassAttackStance(class) => self.step_class_stance(class, steps, false),
             toggle => {
                 if steps != 0 {
@@ -1685,16 +1795,10 @@ impl GameOptions {
                 "Classic (North)"
             }
             .to_string(),
-            OptionsRow::ExtendedCameraZoom => if self.extended_camera_zoom {
-                "On (Extended)"
-            } else {
-                // M75 (BUG-419, JD): "Classic", like Camera Facing and Tactical Pings.
-                "Off (Classic)"
-            }
-            .to_string(),
-            OptionsRow::AfkAiTakeover => match Self::snap_afk_secs(self.afk_ai_takeover_secs) {
+            OptionsRow::ExtendedCameraZoom => self.camera_zoom().label().to_string(),
+            OptionsRow::AfkAiTakeover => match Self::clamp_afk_secs(self.afk_ai_takeover_secs) {
                 0 => "Off".to_string(),
-                secs => format!("{} min", secs / 60),
+                secs => format!("{secs} s"),
             },
             OptionsRow::DistinctTacticalPings => if self.distinct_tactical_pings {
                 "On (Typed)"
@@ -1704,10 +1808,14 @@ impl GameOptions {
             .to_string(),
             OptionsRow::AutoVault => on_off(self.auto_vault),
             OptionsRow::DisplayMode => self.display_mode.label().to_string(),
-            OptionsRow::DefaultAttackStance => self.attack_stance.label().to_string(),
-            OptionsRow::ClassAttackStance(class) => {
-                self.class_attack_stances.get(&class).map_or("Global default", |s| s.label()).to_string()
-            }
+            OptionsRow::ClassAttackStance(class) => self.class_stance(class).label().to_string(),
+            OptionsRow::AllowLiveSpectating => on_off(self.allow_live_spectating),
+            OptionsRow::InMatchMusic => on_off(self.in_match_music),
+            OptionsRow::ScreenShake => self.screen_shake.label().to_string(),
+            OptionsRow::MinimapRotation => if self.minimap_turns { "Turns with Camera" } else { "North-up" }.to_string(),
+            OptionsRow::RosterCardSize => if self.large_roster_cards { "Large" } else { "Normal" }.to_string(),
+            OptionsRow::WeaponArcs => if self.weapon_arcs_always { "Always Show" } else { "Selected Only" }.to_string(),
+            OptionsRow::AutoSecondMap => on_off(self.auto_second_map),
             OptionsRow::AutoReinforce => on_off(self.auto_reinforce_default),
             OptionsRow::AutoRepair => on_off(self.auto_repair_default),
             OptionsRow::SmartReverse => on_off(self.smart_short_reverse),
@@ -1799,12 +1907,35 @@ pub struct SavedReplayEntry {
     pub total_ticks: u64,
     /// The file is damaged; `total_ticks` is as far as it still plays.
     pub damaged: bool,
+    pub map_path: String,
+    /// The build that recorded it, empty when unknown.
+    pub build: String,
+    /// By seat; empty when unknown.
+    pub player_names: Vec<String>,
+    /// `None` for a match that was left, or when unknown.
+    pub winner: Option<TeamId>,
+    pub rules: poz2_sim::MatchRules,
+    pub computer_players: Vec<PlayerId>,
+    /// The seat of whoever recorded it.
+    pub local_player_id: PlayerId,
 }
 
 impl SavedReplayEntry {
     /// Match length in whole seconds of game time.
     pub fn duration_secs(&self) -> u64 {
         self.total_ticks / u64::from(SIM_TICK_HZ.max(1))
+    }
+
+    /// `2v2`, or `3 v 1` for uneven teams.
+    pub fn mode(&self) -> String {
+        let side = |team: TeamId| self.players.iter().filter(|(t, _)| *t == team).count();
+        let (one, two) = (side(0), side(1));
+        if one == two { format!("{one}v{two}") } else { format!("{one} v {two}") }
+    }
+
+    /// The rules it was played by, in one line.
+    pub fn rules_line(&self) -> String {
+        match_rules_sheet::rules_line(&self.rules)
     }
 
     /// `[Auto]` for a rolling autosave, `[Saved]` for a renamed, protected replay, `[Cut]`
@@ -2193,6 +2324,18 @@ struct SavedReplayHeader {
     setup: oc2rec::ReplaySetup,
     #[serde(default)]
     total_ticks: u64,
+    #[serde(default)]
+    build: String,
+    #[serde(default)]
+    player_names: Vec<String>,
+    #[serde(default)]
+    winner: Option<TeamId>,
+    #[serde(default)]
+    rules: poz2_sim::MatchRules,
+    #[serde(default)]
+    computer_players: Vec<PlayerId>,
+    #[serde(default)]
+    local_player_id: PlayerId,
 }
 
 impl From<SavedReplay> for SavedReplayHeader {
@@ -2206,6 +2349,12 @@ impl From<SavedReplay> for SavedReplayHeader {
             map_path: r.map_path,
             setup: r.setup,
             total_ticks: r.total_ticks,
+            build: r.build,
+            player_names: r.player_names,
+            winner: r.winner,
+            rules: r.rules,
+            computer_players: r.computer_players,
+            local_player_id: r.local_player_id,
         }
     }
 }
@@ -2343,7 +2492,7 @@ pub fn list_saved_replays_in(dir: &Path) -> Vec<SavedReplayEntry> {
                 return None;
             }
             let map_name = if header.map_name.is_empty() {
-                header.map_path
+                header.map_path.clone()
             } else {
                 header.map_name
             };
@@ -2356,6 +2505,13 @@ pub fn list_saved_replays_in(dir: &Path) -> Vec<SavedReplayEntry> {
                 players: header.setup.players,
                 total_ticks: header.total_ticks,
                 damaged,
+                map_path: header.map_path,
+                build: header.build,
+                player_names: header.player_names,
+                winner: header.winner,
+                rules: header.rules,
+                computer_players: header.computer_players,
+                local_player_id: header.local_player_id,
             })
         })
         .collect();
@@ -2599,6 +2755,8 @@ pub struct LobbyState {
     text_edit: Option<TextEditTarget>,
     /// Characters typed into [`Self::text_edit`].
     text_buffer: String,
+    /// The old name in [`Self::text_buffer`] is selected: the first letter typed replaces it.
+    text_selected: bool,
     /// Show community, mod and test maps in the map browser as well as the official ones.
     pub show_community_maps: bool,
     /// Show only maps in the official automatch lineup (`MapCatalogEntry::is_automatch`).
@@ -2622,6 +2780,10 @@ pub struct LobbyState {
     pub pending_replay: Option<SavedReplay>,
     /// [`Self::pending_replay`] is what could be read of a damaged file.
     pub pending_replay_damaged: bool,
+    /// The moment and seat being chosen in the Replays sheet to play on from.
+    pub takeover: Option<Takeover>,
+    /// [`Self::pending_replay`] is not to be watched but played on from here.
+    pub pending_takeover: Option<Takeover>,
     /// Milestone 41: the Ranked Rotation Team & Map Draft and dedicated-server panel.
     pub ranked: RankedDraftPanel,
     /// Milestone 41: a dedicated `poz2-server` session to open (connect or self-host).
@@ -2641,8 +2803,8 @@ pub struct LobbyState {
     /// takes it with [`LobbyState::take_start_claim`].
     pub pending_start_claim: Option<usize>,
     /// BUG-016: the local seat in a session's running draft, set by `main.rs` from the
-    /// session lobby ([`LobbyState::sync_session_draft`]). While set, the Ranked Draft
-    /// panel shows the session's draft and its buttons send [`poz2_net::NetMsg::Draft`].
+    /// session lobby ([`LobbyState::sync_session_draft`]). While set, the Captains
+    /// Draft window shows the session's draft and its buttons send [`poz2_net::NetMsg::Draft`].
     pub session_draft: Option<SessionDraftSeat>,
     /// BUG-016: draft actions waiting to go to the session host; `main.rs` takes them with
     /// [`LobbyState::take_session_draft_actions`].
@@ -2673,6 +2835,17 @@ pub struct LobbyState {
     /// The local seat's own army while an online match borrows the seat for another
     /// ([`session_room::field_army`]).
     army_before_online: Option<String>,
+    /// The `poz2-server` session this lobby is the room of, while it gathers its players.
+    pub(crate) session_view: Option<session_view::SessionView>,
+    /// The Match Rules sheet is open.
+    pub(crate) rules_open: bool,
+    /// Offline matches start with the fog of war lifted.
+    pub(crate) reveal_map: bool,
+    /// Who may watch the matches hosted from here on a server.
+    pub(crate) watch_policy: poz2_net::SpectatorPolicy,
+    /// An offline match that nobody has won stands still behind the menu
+    /// ([`crate::menu_scene`]).
+    pub(crate) match_behind: bool,
     /// This installation's player key. `None` when the data folder cannot keep one, and in unit
     /// tests.
     pub identity: Option<std::sync::Arc<poz2_net::PlayerIdentity>>,
@@ -2696,6 +2869,9 @@ pub struct StartSpotLayout {
     pub sides: [Vec<(f32, f32)>; 2],
     pub width: f32,
     pub height: f32,
+    /// Where the playable rect lies on the lobby's picture of the map, `[u, v, width, height]`
+    /// as parts of the picture: all of it, but for a few long maps on a square sheet.
+    pub on_picture: [f32; 4],
 }
 
 impl StartSpotLayout {
@@ -2704,11 +2880,18 @@ impl StartSpotLayout {
         let base = map_path.strip_suffix(".sgb").unwrap_or(map_path);
         let bytes = vfs.read(&format!("{base}.info")).ok()?;
         let info = poz2_map::parse_info_lua(&String::from_utf8_lossy(&bytes));
+        let (width, height) = (info.playable_width.max(1.0), info.playable_height.max(1.0));
+        // Width and height stand in bytes 12 to 15 of a TGA.
+        let on_picture = vfs.read(&format!("{base}_mm.tga")).ok().and_then(|tga| {
+            let side = |at: usize| Some(usize::from(u16::from_le_bytes([*tga.get(at)?, *tga.get(at + 1)?])));
+            crate::minimap::playable_on_picture(base, (side(12)?, side(14)?), (width, height))
+        });
         Some(Self {
             map_path: map_path.to_string(),
             sides: poz2_map::team_start_groups(&info.points),
-            width: info.playable_width.max(1.0),
-            height: info.playable_height.max(1.0),
+            width,
+            height,
+            on_picture: on_picture.unwrap_or(WHOLE_PICTURE),
         })
     }
 
@@ -2716,12 +2899,16 @@ impl StartSpotLayout {
     /// the top (engine `-Z`), the same orientation as the in-game minimap.
     pub fn uv(&self, side: u8, index: usize) -> Option<(f32, f32)> {
         let &(x, z) = self.sides.get(usize::from(side.min(1)))?.get(index)?;
+        let [u0, v0, across, down] = self.on_picture;
         Some((
-            ((x + self.width * 0.5) / self.width).clamp(0.0, 1.0),
-            ((z + self.height * 0.5) / self.height).clamp(0.0, 1.0),
+            (u0 + (x / self.width + 0.5) * across).clamp(0.0, 1.0),
+            (v0 + (z / self.height + 0.5) * down).clamp(0.0, 1.0),
         ))
     }
 }
+
+/// [`StartSpotLayout::on_picture`] of a picture that shows the playable rect and nothing else.
+const WHOLE_PICTURE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
 /// Milestone 47d: what a dedicated-server session told this seat about Team Pick starts.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -2784,7 +2971,7 @@ impl LobbyState {
     /// client is loading or playing.
     fn hosted_elsewhere(&self) -> bool {
         let session = || !self.open && self.loading_match.as_ref().is_some_and(|m| m.session);
-        matches!(self.net, NetMode::Client { .. }) || session()
+        matches!(self.net, NetMode::Client { .. }) || self.session_view.is_some() || session()
     }
 
     /// BUG-028: the skill level of CPU seat `seat`: a client shows the level the host sent
@@ -2801,7 +2988,7 @@ impl LobbyState {
     /// BUG-028: copy the saved CPU skill levels onto the lobby's CPU seats and, when
     /// hosting a LAN game, onto the `NetHost` lobby every client sees.
     pub fn sync_seat_ai_levels(&mut self) {
-        if matches!(self.net, NetMode::Client { .. }) {
+        if self.hosted_elsewhere() {
             return;
         }
         for idx in 0..self.lobby.slots.len() {
@@ -2833,7 +3020,7 @@ impl LobbyState {
     /// BUG-726: copy the picked generals onto the lobby's CPU seats and, when hosting a LAN
     /// game, onto the `NetHost` lobby every guest sees.
     pub fn sync_seat_personas(&mut self) {
-        if matches!(self.net, NetMode::Client { .. }) {
+        if self.hosted_elsewhere() {
             return;
         }
         for (idx, seat) in self.lobby.slots.iter_mut().enumerate() {
@@ -2981,6 +3168,7 @@ impl LobbyState {
             loadout_faction: None,
             text_edit: None,
             text_buffer: String::new(),
+            text_selected: false,
             show_community_maps: false,
             show_automatch_maps: false,
             fixed_seed: false,
@@ -2991,6 +3179,8 @@ impl LobbyState {
             replay_selected: None,
             pending_replay: None,
             pending_replay_damaged: false,
+            takeover: None,
+            pending_takeover: None,
             ranked: RankedDraftPanel::default(),
             pending_server_session: None,
             tax_edit: None,
@@ -3006,6 +3196,11 @@ impl LobbyState {
             last_lobby_path: None,
             last_lobby_saved: None,
             army_before_online: None,
+            session_view: None,
+            rules_open: false,
+            reveal_map: false,
+            watch_policy: poz2_net::SpectatorPolicy::default(),
+            match_behind: false,
             host_seat: None,
             loadout_told: None,
             join_refusal: None,
@@ -3074,7 +3269,7 @@ impl LobbyState {
         self.ranked.server_addr = addr;
         if self.ranked.friend_server.is_some() {
             self.status_text = format!(
-                "Server ready: {}. Press \"Connect to Server\" to join.",
+                "Server ready: {}. Custom Matches leads there.",
                 self.ranked.server_addr
             );
         }
@@ -3174,8 +3369,15 @@ pub enum LobbyButton {
     Host,
     Join,
     JoinAddr,
-    Rejoin,
+    /// Back to the offline match behind the menu.
     Resume,
+    /// Give the seat in a server's room up.
+    LeaveRoom,
+    /// The host of a server's room opens the draft of teams and map.
+    StartDraft,
+    OpenRules,
+    CloseRules,
+    ResetRules,
     /// Remove a non-local seat back to Open.
     Remove(u8),
     /// Fill the first open seat on this team (`0` Team 1, `1` Team 2) with a tactical CPU.
@@ -3243,8 +3445,8 @@ pub enum LobbyButton {
     /// Type a custom name for the highlighted replay. Enter (or a second click) saves.
     ReplayRename,
     ReplayDelete,
-    /// Flip the opening camera between facing the battlefield and fixed north.
-    ToggleCameraStart,
+    /// Shows the replays folder in the system's file manager.
+    ReplayFolder,
     /// Switch to the next saved loadout profile.
     ProfileCycle,
     /// Type a name and keep the current loadouts as a new profile.
@@ -3258,12 +3460,17 @@ pub enum LobbyTextRole {
     MapLine(u8),
     Page,
     MapTitle,
-    Team(u8),
     Faction(u8),
     Controller(u8),
-    Presence(u8),
+    /// Under a player's name in an online lobby: rank, connection and readiness.
+    SeatLine(u8),
     Start,
-    HostLine,
+    /// What keeps the match from starting, over the Start button.
+    Blocker,
+    /// Part `n` of the line that sums the match rules up.
+    RulesPart(u8),
+    /// Who sets the rules, in the Match Rules sheet.
+    RulesOwner,
     JoinAddr,
     Status,
     PlayerName(u8),
@@ -3329,8 +3536,6 @@ pub enum LobbyTextRole {
     ReplaysSummary,
     /// The rename field under the replays list.
     ReplayRenameText,
-    /// `Camera: Face Battlefield` / `Camera: Fixed North`.
-    CameraStart,
     /// `Profile: <name>` in the loadout picker.
     ProfileName,
     /// `Save Profile As` or the name being typed.
@@ -3358,6 +3563,7 @@ pub enum LobbyOverlayLayer {
     ArchetypeMenu,
     LoadoutContextMenu,
     ReplaysModal,
+    RulesSheet,
 }
 
 /// ON/OFF pill on a mods row. Not a button: the row behind it takes the click.
@@ -3399,10 +3605,6 @@ struct LoadoutCommanderPane;
 /// One bulletin tier section, in progression order.
 #[derive(Component, Clone, Copy)]
 struct LoadoutTierPane(u8);
-
-/// Gold corner behind `SLOT n` on an equipped picker card.
-#[derive(Component, Clone, Copy)]
-struct LoadoutMarkPlate(u8);
 
 /// The scrolling list inside the personality dropdown.
 #[derive(Component)]
@@ -3677,17 +3879,6 @@ struct LobbyPaneUi<'w, 's> {
         ),
         (Without<LoadoutPickerScroll>, Without<ArchetypeListScroll>),
     >,
-    pub mark_q: Query<
-        'w,
-        's,
-        (&'static LoadoutMarkPlate, &'static mut BackgroundColor),
-        (
-            Without<LobbyButton>,
-            Without<FactionBadge>,
-            Without<BrassCartridge>,
-            Without<ModBadge>,
-        ),
-    >,
     pub wheel: EventReader<'w, 's, MouseWheel>,
     pub mouse: Res<'w, ButtonInput<MouseButton>>,
     /// Where each scroll list sits on screen, for wheel hit tests ([`ListScroll::Sidebar`]).
@@ -3757,6 +3948,7 @@ pub fn spawn_lobby_overlay(commands: &mut Commands, state: &LobbyState, icons: &
             ))
             .with_children(|frame| {
                 spawn_title_banner(frame);
+                session_view::spawn_session_banner(frame);
                 frame
                     .spawn((Node {
                         width: Val::Percent(100.0),
@@ -3775,17 +3967,19 @@ pub fn spawn_lobby_overlay(commands: &mut Commands, state: &LobbyState, icons: &
                     .with_children(|body| {
                         // BUG-144: retail CoH2's Custom Game layout. Left: the two rosters,
                         // Team 1 against Team 2; right: the map preview,
-                        // the match rules and the Start button at the bottom.
+                        // the match rules in a line and the Start button at the bottom.
                         // Seat order is the one `resize_slots` already uses (team = index % 2),
                         // so Team 1 owns 0,2,4,6 and Team 2 owns 1,3,5,7. A 1v1 puts the local
                         // commander on the left and the CPU on the right; a 4v4 fills four rows.
-                        body.spawn((LobbyRosterArea, roster_area_node()))
-                            .with_children(|rosters| {
+                        body.spawn(left_side_node()).with_children(|left| {
+                            left.spawn((LobbyRosterArea, roster_area_node())).with_children(|rosters| {
                                 spawn_team_column(rosters, 0, team_sides::team_side(&state.lobby, 0));
                                 spawn_versus_divider(rosters);
                                 spawn_team_column(rosters, 1, team_sides::team_side(&state.lobby, 1));
                             });
-                        spawn_center_column(body);
+                            match_pane::spawn_utility_bar(left);
+                        });
+                        match_pane::spawn_match_pane(body);
                     });
             });
             spawn_version_banner(root);
@@ -3798,6 +3992,7 @@ pub fn spawn_lobby_overlay(commands: &mut Commands, state: &LobbyState, icons: &
             spawn_loadout_context_menu(root);
             spawn_faction_modal(root, icons);
             spawn_archetype_menu(root);
+            match_rules_sheet::spawn_rules_sheet(root);
             spawn_m41_draft_modal(root);
         });
     commander_card::spawn_lobby_commander_card(commands);
@@ -4116,6 +4311,7 @@ pub fn handle_lobby_ui_and_network(
                 lobby.open && lobby.loadout_open && lobby.loadout_context.is_some()
             }
             LobbyOverlayLayer::ReplaysModal => lobby.open && lobby.replays_modal_open,
+            LobbyOverlayLayer::RulesSheet => lobby.open && lobby.rules_open,
         };
         set_display(&mut node, shown);
     }
@@ -4146,7 +4342,7 @@ pub fn handle_lobby_ui_and_network(
     }
     sync_loadout_panes(&mut ui.plates.panes, &lobby);
     for (row, mut node) in &mut ui.row_q {
-        let shown = slot_active(&lobby, row.0 as usize);
+        let shown = slot_active(&lobby, row.0 as usize) || session_view::open_seat(&lobby, row.0 as usize);
         set_display(&mut node, shown);
     }
     for (chip, mut node) in &mut ui.chip_q {
@@ -4281,11 +4477,12 @@ fn spawn_title_banner(root: &mut ChildBuilder<'_>) {
             },))
             .with_children(|title| {
                 label(title, poz2_version::PRODUCT_BANNER, 22.0, MILITARY_BRASS);
-                label(title, "CUSTOM GAME  \u{2022}  ONLINE & SKIRMISH", 12.0, MUTED);
+                label(title, "MATCH LOBBY", 12.0, MUTED);
             });
         crate::net_status::spawn_ping_chip(banner);
-        session_room::spawn_room_opener(banner);
         crate::main_menu::spawn_home_button(banner);
+        // In a server's room: the way out of it, in the same place.
+        spawn_button(banner, LobbyButton::LeaveRoom, "LEAVE", None, Val::Px(130.0), 36.0, 14.0, AXIS, STEEL_EDGE);
     });
 }
 
@@ -4356,6 +4553,16 @@ fn spawn_team_header(parent: &mut ChildBuilder<'_>, team: u8, side: TeamSide) {
 
 fn spawn_team_column(root: &mut ChildBuilder<'_>, team: u8, side: TeamSide) {
     root.spawn((
+        team_frame_node(),
+        Chrome::Plate(Plate::RivetedFrame),
+        BackgroundColor(PANEL_BG),
+        BorderColor(STEEL_EDGE),
+    ))
+    .with_children(|frame| spawn_team_panel(frame, team, side));
+}
+
+fn spawn_team_panel(frame: &mut ChildBuilder<'_>, team: u8, side: TeamSide) {
+    frame.spawn((
         LobbyRosterColumn(team),
         ListScroll::Roster(team),
         team_column_node(),
@@ -4363,7 +4570,6 @@ fn spawn_team_column(root: &mut ChildBuilder<'_>, team: u8, side: TeamSide) {
         // retail frame sprite stretched over the whole column.
         crate::ui_chrome::NoChrome,
         BackgroundColor(team_panels::team_panel_base(side)),
-        BorderColor(STEEL_EDGE),
     ))
     .with_children(|col| {
         spawn_team_header(col, team, side);
@@ -4427,6 +4633,10 @@ fn spawn_player_card(col: &mut ChildBuilder<'_>, slot: u8) {
     ))
     .with_children(|card| {
         card.spawn(row_node(8.0)).with_children(|line| {
+            // It points at the other team, from the corner nearest to it.
+            if slot % 2 == 1 {
+                spawn_switch_arrow(line, slot);
+            }
             spawn_picture(line, SeatCrest(slot), 52.0);
             line.spawn((Node {
                 flex_grow: 1.0,
@@ -4453,8 +4663,12 @@ fn spawn_player_card(col: &mut ChildBuilder<'_>, slot: u8) {
                     .with_children(|badge| {
                         plain_text(badge, "SOV", 11.0, PAPER, LobbyTextRole::FactionBadge(slot));
                     });
-                    plain_text(info, "", 16.0, PAPER, LobbyTextRole::PlayerName(slot));
+                    seat_names::spawn_seat_name(info, slot);
+                    plain_text(info, "", 11.0, MUTED, LobbyTextRole::SeatLine(slot));
                 });
+            if slot.is_multiple_of(2) {
+                spawn_switch_arrow(line, slot);
+            }
         });
         card.spawn(row_node(4.0)).with_children(|line| {
             spawn_button(
@@ -4504,18 +4718,6 @@ fn spawn_player_card(col: &mut ChildBuilder<'_>, slot: u8) {
                 BRASS,
             );
         });
-        // A person's seat has no general; it can change teams.
-        spawn_button(
-            card,
-            LobbyButton::Team(slot),
-            "Switch Team",
-            Some(LobbyTextRole::Team(slot)),
-            Val::Percent(100.0),
-            26.0,
-            12.0,
-            ROW_BG,
-            BRASS,
-        );
         // Milestone 45b: the CPU seat's zero-cheat skill, `-` / `Lvl N (tier)` / `+`.
         card.spawn(row_node(4.0)).with_children(|line| {
             spawn_button(
@@ -4578,6 +4780,36 @@ fn spawn_player_card(col: &mut ChildBuilder<'_>, slot: u8) {
     });
 }
 
+/// The small arrow that sends seat `slot` to the other team.
+fn spawn_switch_arrow(line: &mut ChildBuilder<'_>, slot: u8) {
+    line.spawn((
+        Button,
+        LobbyButton::Team(slot),
+        Node {
+            width: Val::Px(SWITCH_ARROW_PX),
+            height: Val::Px(SWITCH_ARROW_PX),
+            flex_shrink: 0.0,
+            align_self: AlignSelf::FlexStart,
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            border: UiRect::all(Val::Px(1.5)),
+            overflow: Overflow::clip(),
+            ..default()
+        },
+        BackgroundColor(ROW_BG),
+        BorderColor(BRASS),
+        FocusPolicy::Block,
+    ))
+    .with_children(|b| {
+        b.spawn((
+            Arrow { left: slot % 2 == 1 },
+            Node { width: Val::Px(18.0), height: Val::Px(18.0), ..default() },
+            FocusPolicy::Pass,
+            PickingBehavior::IGNORE,
+        ));
+    });
+}
+
 fn spawn_loadout_tile(parent: &mut ChildBuilder<'_>, slot: u8, which: u8) {
     let commander = which < 3;
     let (outer, picture) =
@@ -4588,7 +4820,7 @@ fn spawn_loadout_tile(parent: &mut ChildBuilder<'_>, slot: u8, which: u8) {
         .spawn((
             Button,
             LobbyButton::LoadoutChip { slot, which },
-            Chrome::Slot,
+            Chrome::Slot(Side::Neutral),
             Node {
                 flex_grow: 1.0,
                 flex_shrink: 1.0,
@@ -4675,236 +4907,6 @@ fn spawn_loadout_detail(parent: &mut ChildBuilder<'_>, role: LobbyTextRole) {
         });
 }
 
-fn spawn_center_column(root: &mut ChildBuilder<'_>) {
-    // BUG-144: the retail Custom Game sidebar. Map preview and title on top, the match
-    // rules under them, the menu buttons and network controls, then the brass Start
-    // button anchored at the bottom right.
-    root.spawn((
-        LobbySidebar,
-        center_column_node(),
-        BackgroundColor(PANEL_BG),
-        BorderColor(STEEL_EDGE),
-    ))
-    .with_children(|col| {
-        parchment_header(col, "CUSTOM MATCH");
-        spawn_parchment_block(col, LobbyTextRole::MapTitle, 16.0);
-        spawn_minimap_with(col, false, LOBBY_MINIMAP_PX, true);
-        // BUG-269: everything between the map preview and the footer scrolls, so a long
-        // rejoin status can never push Resume or Start out of the sidebar.
-        col.spawn((ListScroll::Sidebar, ScrollPosition::default(), sidebar_scroll_node())).with_children(|col| {
-            // Milestone 41: clickable Match Rules (victory, resources, starts, Allied
-            // Logistics). Retail CoH2 shows no match seed: every launch rolls a fresh one
-            // (`launch_local_or_host`); `LobbyState::fixed_seed` keeps a set one.
-            spawn_match_rules_block(col);
-            col.spawn(row_node(4.0)).with_children(|row| {
-                spawn_button(
-                    row,
-                    LobbyButton::OpenMap,
-                    "Select Map",
-                    None,
-                    Val::Percent(32.0),
-                    36.0,
-                    13.0,
-                    ROW_BG,
-                    BRASS,
-                );
-                spawn_button(
-                    row,
-                    LobbyButton::SwapSides,
-                    "Swap Sides",
-                    None,
-                    Val::Percent(32.0),
-                    36.0,
-                    13.0,
-                    ROW_BG,
-                    BRASS,
-                );
-                spawn_button(
-                    row,
-                    LobbyButton::OpenMods,
-                    "Mods",
-                    Some(LobbyTextRole::ModsButton),
-                    Val::Percent(32.0),
-                    36.0,
-                    13.0,
-                    PLATE_BG,
-                    BRASS,
-                );
-            });
-            col.spawn(row_node(4.0)).with_children(|row| {
-                spawn_hotkeys_button(row);
-                spawn_options_button(row);
-                spawn_button(
-                    row,
-                    LobbyButton::OpenReplays,
-                    "Replays",
-                    None,
-                    Val::Percent(32.0),
-                    32.0,
-                    13.0,
-                    ROW_BG,
-                    BRASS,
-                );
-            });
-            spawn_button(
-                col,
-                LobbyButton::ToggleCameraStart,
-                "Camera: Face Battlefield",
-                Some(LobbyTextRole::CameraStart),
-                Val::Percent(100.0),
-                30.0,
-                12.0,
-                ROW_BG,
-                STEEL_EDGE,
-            );
-            // Online play: host, join, rejoin and the address field.
-            col.spawn(row_node(4.0)).with_children(|mode| {
-                spawn_button(
-                    mode,
-                    LobbyButton::Host,
-                    "Host Match",
-                    None,
-                    Val::Percent(36.0),
-                    34.0,
-                    12.0,
-                    Color::srgb(0.15, 0.24, 0.33),
-                    STEEL_EDGE,
-                );
-                spawn_button(
-                    mode,
-                    LobbyButton::Join,
-                    "Join Match",
-                    None,
-                    Val::Percent(36.0),
-                    34.0,
-                    12.0,
-                    Color::srgb(0.15, 0.22, 0.18),
-                    STEEL_EDGE,
-                );
-                spawn_button(
-                    mode,
-                    LobbyButton::Rejoin,
-                    "Rejoin",
-                    None,
-                    Val::Percent(25.0),
-                    30.0,
-                    12.0,
-                    BRASS_DIM,
-                    GO_EDGE,
-                );
-            });
-            spawn_button(
-                col,
-                LobbyButton::JoinAddr,
-                "127.0.0.1:17777",
-                Some(LobbyTextRole::JoinAddr),
-                Val::Percent(100.0),
-                28.0,
-                13.0,
-                FIELD_BG,
-                STEEL_EDGE,
-            );
-            plain_text(col, "", 12.0, MUTED, LobbyTextRole::HostLine);
-            plain_text(col, "", 13.0, PAPER, LobbyTextRole::Status);
-            // M78: P2P room codes, Browse Matches, Automatch and the rank badge.
-            online::spawn_online_controls(col);
-            spawn_panel_scroll_tail(col);
-        });
-        spawn_stats_badge(col);
-        // BUG-225 / BUG-269: Resume Match sits just above Start, both pinned to the bottom.
-        col.spawn((LobbySidebarFooter, sidebar_footer_node())).with_children(|col| {
-            online::spawn_online_footer(col);
-            spawn_button(
-                col,
-                LobbyButton::Resume,
-                "Resume Match",
-                None,
-                Val::Percent(100.0),
-                36.0,
-                13.0,
-                ROW_BG,
-                STEEL_EDGE,
-            );
-            col.spawn((
-                Button,
-                LobbyButton::Start,
-                Node {
-                    width: Val::Percent(100.0),
-                    height: Val::Px(54.0),
-                    flex_shrink: 0.0,
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    border: UiRect::all(Val::Px(2.0)),
-                    padding: UiRect::axes(Val::Px(LOBBY_BUTTON_PAD_X), Val::Px(0.0)),
-                    overflow: Overflow::clip(),
-                    ..default()
-                },
-                BackgroundColor(GO),
-                BorderColor(GO_EDGE),
-                FocusPolicy::Block,
-            ))
-            .with_children(|btn| {
-                spawn_centered_caption(
-                    btn,
-                    "START MATCH",
-                    20.0,
-                    Color::WHITE,
-                    Some(LobbyTextRole::Start),
-                );
-            });
-        });
-    });
-}
-
-fn spawn_hotkeys_button(parent: &mut ChildBuilder<'_>) {
-    parent
-        .spawn((
-            Button,
-            KeybindOpenButton,
-            Node {
-                width: Val::Percent(32.0),
-                height: Val::Px(32.0),
-                overflow: Overflow::clip(),
-                flex_shrink: 0.0,
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                border: UiRect::all(Val::Px(1.5)),
-                ..default()
-            },
-            BackgroundColor(PLATE_BG),
-            BorderColor(BRASS),
-            FocusPolicy::Block,
-        ))
-        .with_children(|inner| {
-            spawn_centered_caption(inner, "Hotkeys", 13.0, BUTTON_TEXT, None);
-        });
-}
-
-/// Lobby `Options` button: opens the retail Options modal shared with the pause menu.
-fn spawn_options_button(parent: &mut ChildBuilder<'_>) {
-    parent
-        .spawn((
-            Button,
-            OptionsOpenButton,
-            Node {
-                width: Val::Percent(32.0),
-                height: Val::Px(32.0),
-                overflow: Overflow::clip(),
-                flex_shrink: 0.0,
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                border: UiRect::all(Val::Px(1.5)),
-                ..default()
-            },
-            BackgroundColor(PLATE_BG),
-            BorderColor(BRASS),
-            FocusPolicy::Block,
-        ))
-        .with_children(|inner| {
-            spawn_centered_caption(inner, "Options", 13.0, BUTTON_TEXT, None);
-        });
-}
-
 fn spawn_minimap(parent: &mut ChildBuilder<'_>, draft: bool, size: f32) {
     spawn_minimap_with(parent, draft, size, false);
 }
@@ -4912,10 +4914,17 @@ fn spawn_minimap(parent: &mut ChildBuilder<'_>, draft: bool, size: f32) {
 /// Wood-and-steel border of the retail map frame around the preview.
 const MAP_FRAME_PAD: f32 = 16.0;
 
+/// The frame of a map preview; the sidebar's follows the window ([`match_pane::map_size`]).
+#[derive(Component)]
+pub struct LobbyMapFrame {
+    sidebar: bool,
+}
+
 /// The lobby minimap frame; `start_spots` lays the Team Pick start markers over it.
 fn spawn_minimap_with(parent: &mut ChildBuilder<'_>, draft: bool, size: f32, start_spots: bool) {
     parent
         .spawn((
+            LobbyMapFrame { sidebar: start_spots },
             Chrome::Plate(Plate::MapFrame),
             Node {
                 width: Val::Px(size + 2.0 * MAP_FRAME_PAD),
@@ -4947,6 +4956,7 @@ fn spawn_minimap_with(parent: &mut ChildBuilder<'_>, draft: bool, size: f32, sta
             ))
             .with_children(|image| {
                 if start_spots {
+                    spawn_enemy_starts(image);
                     spawn_start_spot_markers(image);
                 }
             });
@@ -5328,16 +5338,16 @@ fn spawn_replays_modal(root: &mut ChildBuilder<'_>) {
         scrim
             .spawn((
                 Node {
-                    width: Val::Px(880.0),
-                    max_width: Val::Percent(92.0),
-                    height: Val::Percent(84.0),
+                    width: Val::Px(1180.0),
+                    max_width: Val::Percent(94.0),
+                    height: Val::Percent(91.0),
                     flex_direction: FlexDirection::Column,
                     align_items: AlignItems::Stretch,
-                    padding: UiRect::all(Val::Px(12.0)),
-                    border: UiRect::all(Val::Px(2.0)),
+                    padding: UiRect::all(Val::Px(FRAME_PX + 10.0)),
                     row_gap: Val::Px(6.0),
                     ..default()
                 },
+                Chrome::Plate(Plate::RivetedFrame),
                 BackgroundColor(PANEL_BG),
                 BorderColor(STEEL_EDGE),
             ))
@@ -5345,49 +5355,62 @@ fn spawn_replays_modal(root: &mut ChildBuilder<'_>) {
                 spawn_paper_header(modal, "REPLAYS");
                 plain_text(modal, "", 12.0, MUTED, LobbyTextRole::ReplaysSummary);
                 modal
-                    .spawn((
-                        ListScroll::Replays,
-                        ScrollPosition::default(),
-                        Node {
-                            width: Val::Percent(100.0),
-                            flex_grow: 1.0,
-                            flex_shrink: 1.0,
-                            min_height: Val::Px(0.0),
-                            flex_direction: FlexDirection::Column,
-                            align_items: AlignItems::Stretch,
-                            overflow: Overflow::scroll_y(),
-                            row_gap: Val::Px(LOADOUT_SCROLL_GAP),
-                            ..default()
-                        },
-                    ))
-                    .with_children(|list| {
-                        for row in 0..REPLAY_ROWS as u8 {
-                            spawn_button(
-                                list,
-                                LobbyButton::ReplayRow(row),
-                                "",
-                                Some(LobbyTextRole::ReplayLine(row)),
-                                Val::Percent(100.0),
-                                28.0,
-                                12.0,
-                                ROW_BG,
-                                STEEL_EDGE,
-                            );
-                        }
+                    .spawn(Node {
+                        width: Val::Percent(100.0),
+                        flex_grow: 1.0,
+                        flex_basis: Val::Px(0.0),
+                        min_height: Val::Px(0.0),
+                        column_gap: Val::Px(10.0),
+                        ..default()
+                    })
+                    .with_children(|panes| {
+                        panes
+                            .spawn((
+                                ListScroll::Replays,
+                                ScrollPosition::default(),
+                                Node {
+                                    flex_grow: 1.0,
+                                    flex_basis: Val::Px(0.0),
+                                    min_width: Val::Px(0.0),
+                                    min_height: Val::Px(0.0),
+                                    flex_direction: FlexDirection::Column,
+                                    align_items: AlignItems::Stretch,
+                                    overflow: Overflow::scroll_y(),
+                                    row_gap: Val::Px(LOADOUT_SCROLL_GAP),
+                                    ..default()
+                                },
+                            ))
+                            .with_children(|list| {
+                                for row in 0..REPLAY_ROWS as u8 {
+                                    spawn_button(
+                                        list,
+                                        LobbyButton::ReplayRow(row),
+                                        "",
+                                        Some(LobbyTextRole::ReplayLine(row)),
+                                        Val::Percent(100.0),
+                                        28.0,
+                                        13.0,
+                                        ROW_BG,
+                                        STEEL_EDGE,
+                                    );
+                                }
+                            });
+                        crate::replay_takeover::spawn_replay_details(panes);
                     });
                 plain_text(modal, "", 13.0, BRASS, LobbyTextRole::ReplayRenameText);
                 modal.spawn(row_node(6.0)).with_children(|actions| {
                     for (button, caption) in [
-                        (LobbyButton::ReplayWatch, "Watch"),
                         (LobbyButton::ReplayRename, "Rename"),
                         (LobbyButton::ReplayDelete, "Delete"),
+                        (LobbyButton::ReplayFolder, "Open Replays Folder"),
                     ] {
+                        let width = if button == LobbyButton::ReplayFolder { 210.0 } else { 140.0 };
                         spawn_button(
                             actions,
                             button,
                             caption,
                             None,
-                            Val::Px(140.0),
+                            Val::Px(width),
                             36.0,
                             14.0,
                             ROW_BG,
@@ -5544,7 +5567,7 @@ fn spawn_loadout_modal(root: &mut ChildBuilder<'_>) {
                             LobbyButton::EquippedSlot(which),
                             "",
                             Some(LobbyTextRole::EquippedSlotText(which)),
-                            Val::Px(120.0),
+                            Val::Percent(16.0),
                             32.0,
                             11.0,
                             FIELD_BG,
@@ -5910,32 +5933,9 @@ fn loadout_card_grid_node() -> Node {
         flex_direction: FlexDirection::Row,
         flex_wrap: FlexWrap::Wrap,
         align_content: AlignContent::FlexStart,
-        align_items: AlignItems::FlexStart,
-        column_gap: Val::Px(6.0),
-        row_gap: Val::Px(6.0),
-        ..default()
-    }
-}
-
-/// Same width and height for every commander card and every bulletin card.
-fn loadout_card_node() -> Node {
-    Node {
-        width: Val::Px(LOADOUT_CARD_W),
-        height: Val::Px(LOADOUT_CARD_H),
-        min_width: Val::Px(LOADOUT_CARD_W),
-        max_width: Val::Px(LOADOUT_CARD_W),
-        min_height: Val::Px(LOADOUT_CARD_H),
-        max_height: Val::Px(LOADOUT_CARD_H),
-        flex_grow: 0.0,
-        flex_shrink: 0.0,
-        flex_basis: Val::Px(LOADOUT_CARD_W),
-        overflow: Overflow::clip(),
-        flex_direction: FlexDirection::Column,
-        justify_content: JustifyContent::FlexStart,
-        align_items: AlignItems::Center,
-        padding: UiRect::all(Val::Px(LOADOUT_CARD_PAD)),
-        border: UiRect::all(Val::Px(2.0)),
-        row_gap: Val::Px(4.0),
+        align_items: AlignItems::Stretch,
+        column_gap: Val::Px(8.0),
+        row_gap: Val::Px(8.0),
         ..default()
     }
 }
@@ -5990,94 +5990,6 @@ fn spawn_loadout_scroll_rail(parent: &mut ChildBuilder<'_>) {
                 BRASS,
             );
         });
-}
-
-fn spawn_loadout_card(parent: &mut ChildBuilder<'_>, index: u8) {
-    parent
-        .spawn((
-            Button,
-            LobbyButton::LoadoutCard(index),
-            Chrome::Slot,
-            loadout_card_node(),
-            BackgroundColor(ROW_BG),
-            BorderColor(STEEL_EDGE),
-            FocusPolicy::Block,
-        ))
-        .with_children(|card| {
-            // `SLOT n` stands beside the portrait, never over it; unequipped it is empty and
-            // the portrait sits centred.
-            card.spawn((
-                Node {
-                    align_self: AlignSelf::Center,
-                    align_items: AlignItems::FlexStart,
-                    column_gap: Val::Px(3.0),
-                    flex_shrink: 0.0,
-                    ..default()
-                },
-                FocusPolicy::Pass,
-            ))
-            .with_children(|row| {
-                spawn_framed_picture(row, LoadoutArt::Card(index), LOADOUT_CARD_PORTRAIT);
-                row.spawn((
-                    LoadoutMarkPlate(index),
-                    Node { height: Val::Px(17.0), align_items: AlignItems::Center, ..default() },
-                    BackgroundColor(Color::srgba(0.10, 0.08, 0.02, 0.0)),
-                    FocusPolicy::Pass,
-                ))
-                .with_children(|badge| {
-                    plain_text(badge, "", 11.0, GOLD, LobbyTextRole::LoadoutMark(index));
-                });
-            });
-            spawn_card_caption(
-                card,
-                11.0,
-                LOADOUT_CARD_TITLE_H,
-                PAPER,
-                LobbyTextRole::LoadoutCardTitle(index),
-            );
-            spawn_card_caption(
-                card,
-                10.0,
-                LOADOUT_CARD_SUMMARY_H,
-                BRASS,
-                LobbyTextRole::LoadoutCardSummary(index),
-            );
-        });
-}
-
-/// Fixed two-line caption. Extra lines clip. The full string stays on the entity
-/// so the hover detail bar can show it.
-fn spawn_card_caption(
-    parent: &mut ChildBuilder<'_>,
-    size: f32,
-    height: f32,
-    color: Color,
-    role: LobbyTextRole,
-) {
-    parent.spawn((
-        Text::new(""),
-        TextFont {
-            font_size: size,
-            ..default()
-        },
-        TextLayout::new(JustifyText::Center, LineBreak::WordBoundary),
-        TextColor(color),
-        role,
-        Node {
-            width: Val::Percent(100.0),
-            height: Val::Px(height),
-            min_height: Val::Px(height),
-            max_height: Val::Px(height),
-            overflow: Overflow::clip(),
-            flex_shrink: 0.0,
-            flex_grow: 0.0,
-            justify_content: JustifyContent::Center,
-            align_items: AlignItems::Center,
-            ..default()
-        },
-        FocusPolicy::Pass,
-        PickingBehavior::IGNORE,
-    ));
 }
 
 fn spawn_bulletin_tier(parent: &mut ChildBuilder<'_>, tier: u8) {
@@ -6352,13 +6264,29 @@ fn spawn_filter_row(
     });
 }
 
-/// BUG-144: the left side of the body, Team 1 | VS | Team 2.
-fn roster_area_node() -> Node {
+/// The left side of the body: the rosters over the utility bar.
+fn left_side_node() -> Node {
     Node {
         flex_grow: 1.0,
         flex_shrink: 1.0,
         flex_basis: Val::Px(0.0),
+        min_width: Val::Px(0.0),
         height: Val::Percent(100.0),
+        flex_direction: FlexDirection::Column,
+        align_items: AlignItems::Stretch,
+        row_gap: Val::Px(8.0),
+        ..default()
+    }
+}
+
+/// BUG-144: Team 1 | VS | Team 2.
+fn roster_area_node() -> Node {
+    Node {
+        width: Val::Percent(100.0),
+        flex_grow: 1.0,
+        flex_shrink: 1.0,
+        flex_basis: Val::Px(0.0),
+        min_height: Val::Px(0.0),
         flex_direction: FlexDirection::Row,
         align_items: AlignItems::Stretch,
         column_gap: Val::Px(8.0),
@@ -6366,17 +6294,27 @@ fn roster_area_node() -> Node {
     }
 }
 
-fn team_column_node() -> Node {
+/// The riveted frame round a roster column.
+fn team_frame_node() -> Node {
     Node {
         flex_grow: 1.0,
         flex_shrink: 1.0,
         flex_basis: Val::Px(0.0),
         max_width: Val::Px(440.0),
         height: Val::Percent(100.0),
+        padding: UiRect::all(Val::Px(FRAME_PX)),
+        ..default()
+    }
+}
+
+/// The column in its frame. Together they take the room of the sidebar's border and padding.
+fn team_column_node() -> Node {
+    Node {
+        width: Val::Percent(100.0),
+        height: Val::Percent(100.0),
         flex_direction: FlexDirection::Column,
         align_items: AlignItems::Stretch,
-        padding: UiRect::all(Val::Px(LOBBY_PANEL_PAD)),
-        border: UiRect::all(Val::Px(LOBBY_PANEL_BORDER)),
+        padding: UiRect::all(Val::Px(LOBBY_PANEL_BORDER + LOBBY_PANEL_PAD - FRAME_PX)),
         row_gap: Val::Px(PANEL_SCROLL_GAP),
         overflow: Overflow::scroll_y(),
         ..default()
@@ -6430,26 +6368,6 @@ fn sidebar_footer_node() -> Node {
         row_gap: Val::Px(6.0),
         ..default()
     }
-}
-
-fn parchment_header(parent: &mut ChildBuilder<'_>, text: &str) {
-    parent
-        .spawn((
-            Node {
-                width: Val::Percent(100.0),
-                height: Val::Px(30.0),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                border: UiRect::all(Val::Px(1.5)),
-                ..default()
-            },
-            // BUG-144: section headers are gunmetal strips with brass lettering.
-            BackgroundColor(GUNMETAL_DEEP),
-            BorderColor(BRASS_DIM),
-        ))
-        .with_children(|bar| {
-            label(bar, text, 15.0, BRASS);
-        });
 }
 
 fn row_node(gap: f32) -> Node {
@@ -6725,6 +6643,7 @@ fn apply_button(state: &mut LobbyState, button: LobbyButton) {
         LobbyButton::Controller(slot) => edit_slot(state, slot as usize, SlotEdit::Controller),
         LobbyButton::Remove(slot) => remove_slot(state, slot as usize),
         LobbyButton::AddCpu(team) => add_cpu(state, team),
+        LobbyButton::OpenMap if !may_change_map(state) => state.status_text = "Only the host can change the map.".into(),
         LobbyButton::OpenMap => {
             state.draft_map_path = state.selected_map_path.clone();
             state.map_modal_open = true;
@@ -6736,6 +6655,7 @@ fn apply_button(state: &mut LobbyState, button: LobbyButton) {
         }
         LobbyButton::MapAccept => accept_draft_map(state),
         LobbyButton::MapCancel => close_map_picker(state),
+        LobbyButton::OpenMods if state.hosted_elsewhere() => state.status_text = match_pane::hosts_mods(state),
         LobbyButton::OpenMods => {
             state.mods_modal_open = !state.mods_modal_open;
             if state.mods_modal_open {
@@ -6785,7 +6705,14 @@ fn apply_button(state: &mut LobbyState, button: LobbyButton) {
             state.editing_join_addr = true;
             state.status_text = "Type the host IP:port. Backspace edits, Enter confirms.".into();
         }
-        LobbyButton::Rejoin => rejoin_last(state),
+        LobbyButton::LeaveRoom => session_view::leave(state),
+        LobbyButton::StartDraft => session_view::start_draft(state),
+        LobbyButton::OpenRules => {
+            close_lobby_sheets(state);
+            state.rules_open = true;
+        }
+        LobbyButton::CloseRules => match_rules_sheet::close(state),
+        LobbyButton::ResetRules => match_rules_sheet::reset(state),
         LobbyButton::Resume => {
             state.open = false;
             state.editing_join_addr = false;
@@ -6809,11 +6736,13 @@ fn apply_button(state: &mut LobbyState, button: LobbyButton) {
         LobbyButton::OpenReplays => open_replays(state),
         LobbyButton::CloseReplays => {
             state.replays_modal_open = false;
+            state.takeover = None;
             state.text_edit = None;
         }
         LobbyButton::ReplayRow(row) => {
             if (row as usize) < state.replay_entries.len() {
                 state.replay_selected = Some(row as usize);
+                state.takeover = None;
             }
         }
         LobbyButton::ReplayWatch => watch_selected_replay(state),
@@ -6822,6 +6751,7 @@ fn apply_button(state: &mut LobbyState, button: LobbyButton) {
                 commit_text_edit(state);
             } else if let Some(entry) = selected_replay(state) {
                 state.text_buffer = entry.name.clone();
+                state.text_selected = true;
                 state.text_edit = Some(TextEditTarget::ReplayName);
                 state.status_text = "Type a name. Enter saves it; Escape cancels.".into();
             } else {
@@ -6829,19 +6759,34 @@ fn apply_button(state: &mut LobbyState, button: LobbyButton) {
             }
         }
         LobbyButton::ReplayDelete => delete_selected_replay(state),
-        LobbyButton::ToggleCameraStart => toggle_camera_start(state),
+        LobbyButton::ReplayFolder => {
+            let shown = replays_folder(state)
+                .and_then(|dir| Ok(crate::bug_report::launch(crate::bug_report::folder_command(&dir)).map(|()| dir)?));
+            state.status_text = match shown {
+                Ok(dir) => format!("Opened {}", dir.display()),
+                Err(err) => format!("Could not open the replays folder ({err:#})."),
+            };
+        }
         LobbyButton::ProfileCycle => cycle_profile(state),
         LobbyButton::ProfileSaveAs => {
             if state.text_edit == Some(TextEditTarget::ProfileName) {
                 commit_text_edit(state);
             } else {
                 state.text_buffer = state.profiles.suggested_profile_name();
+                state.text_selected = true;
                 state.text_edit = Some(TextEditTarget::ProfileName);
                 state.status_text =
                     "Name the profile. Enter saves every army's loadout; Escape cancels.".into();
             }
         }
     }
+}
+
+/// The folder the replays are kept in, made first if no match has been recorded yet.
+fn replays_folder(state: &LobbyState) -> anyhow::Result<PathBuf> {
+    let dir = state.replays_dir.clone().ok_or_else(|| anyhow::anyhow!("there is no replay folder"))?;
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
 }
 
 /// Refresh the replay list and open the Replays sheet over the lobby.
@@ -6855,9 +6800,17 @@ fn open_replays(state: &mut LobbyState) {
     refresh_replays(state);
 }
 
+/// The Replays sheet over the files in `dir`.
+#[cfg(test)]
+pub(crate) fn open_replays_in(state: &mut LobbyState, dir: PathBuf) {
+    state.replays_dir = Some(dir);
+    open_replays(state);
+}
+
 /// Re-read the replay folder, keeping the highlighted file when it is still there.
 fn refresh_replays(state: &mut LobbyState) {
     let keep = selected_replay(state).map(|entry| entry.path.clone());
+    state.takeover = None;
     state.replay_entries = state
         .replays_dir
         .as_deref()
@@ -6872,7 +6825,7 @@ fn refresh_replays(state: &mut LobbyState) {
         });
 }
 
-fn selected_replay(state: &LobbyState) -> Option<&SavedReplayEntry> {
+pub(crate) fn selected_replay(state: &LobbyState) -> Option<&SavedReplayEntry> {
     state
         .replay_selected
         .and_then(|index| state.replay_entries.get(index))
@@ -6896,6 +6849,15 @@ fn watch_selected_replay(state: &mut LobbyState) {
             state.replays_modal_open = false;
         }
         Err(err) => state.status_text = format!("Could not open {} ({err}).", entry.name),
+    }
+}
+
+/// Load the highlighted replay to play on from `plan` instead of watching it.
+pub(crate) fn take_over_selected_replay(state: &mut LobbyState, plan: Takeover) {
+    watch_selected_replay(state);
+    if state.pending_replay.is_some() {
+        state.pending_takeover = Some(plan);
+        state.takeover = None;
     }
 }
 
@@ -6958,11 +6920,18 @@ fn type_text_edit(state: &mut LobbyState, ev: &bevy::input::keyboard::KeyboardIn
         state.text_edit = None;
         state.text_buffer.clear();
     } else if erase {
+        state.text_selected = false;
         pop_char(&mut state.text_buffer);
-    } else if let Key::Space = &ev.logical_key {
-        push_name_text(&mut state.text_buffer, " ");
-    } else if let Key::Character(text) = &ev.logical_key {
-        push_name_text(&mut state.text_buffer, text.as_str());
+    } else {
+        let text = match &ev.logical_key {
+            Key::Space => " ",
+            Key::Character(text) => text.as_str(),
+            _ => return,
+        };
+        if std::mem::take(&mut state.text_selected) {
+            state.text_buffer.clear();
+        }
+        push_name_text(&mut state.text_buffer, text);
     }
 }
 
@@ -6990,6 +6959,8 @@ pub(crate) fn close_lobby_sheets(state: &mut LobbyState) {
     state.archetype_menu_slot = None;
     state.ranked.open = false;
     state.ranked.editing_server_addr = false;
+    state.rules_open = false;
+    state.tax_edit = None;
 }
 
 /// Escape closes the topmost sheet: slot menu, personality list, army picker, loadout, mods, map.
@@ -6997,6 +6968,10 @@ fn dismiss_escape(lobby: &mut LobbyState) {
     if lobby.text_edit.is_some() {
         lobby.text_edit = None;
         lobby.text_buffer.clear();
+    } else if lobby.tax_edit.is_some() {
+        lobby.tax_edit = None;
+    } else if lobby.rules_open {
+        lobby.rules_open = false;
     } else if lobby.ranked.editing_server_addr {
         lobby.ranked.editing_server_addr = false;
     } else if lobby.ranked.open {
@@ -7011,6 +6986,8 @@ fn dismiss_escape(lobby: &mut LobbyState) {
         lobby.loadout_open = false;
     } else if lobby.mods_modal_open {
         lobby.mods_modal_open = false;
+    } else if lobby.replays_modal_open && lobby.takeover.is_some() {
+        lobby.takeover = None;
     } else if lobby.replays_modal_open {
         lobby.replays_modal_open = false;
     } else if lobby.map_modal_open {
@@ -7053,6 +7030,7 @@ pub fn update_lobby_hover_hint(
             }
             LobbyButton::ArchetypeOption(index) => archetype_option_tooltip(&lobby, *index),
             LobbyButton::Archetype(slot) => seat_general_tooltip(&lobby, *slot),
+            LobbyButton::Team(slot) => Some(seats::switch_label(&lobby, usize::from(*slot))),
             _ => None,
         });
     if lobby.hover_hint != hint {
@@ -7610,6 +7588,9 @@ fn guest_ready(state: &LobbyState) -> Option<bool> {
 }
 
 fn launch_local_or_host(state: &mut LobbyState) {
+    if state.session_view.is_some() {
+        return session_view::press_main_button(state);
+    }
     // While the seconds to the match run, the button is everybody's way out of it.
     if start_countdown::lan_countdown(state).is_some() {
         if !start_countdown::is_double_click(state.start_pressed_at) {
@@ -7626,7 +7607,7 @@ fn launch_local_or_host(state: &mut LobbyState) {
         state.status_text = format!("Cannot start: {why}");
         return;
     }
-    if matches!(state.net, NetMode::Host(_))
+    if !matches!(state.net, NetMode::Client { .. })
         && let Some(why) = seats::line_up_problem(state)
     {
         state.status_text = format!("Cannot start: {why}.");
@@ -7781,7 +7762,7 @@ pub(crate) fn is_room_code(text: &str) -> bool {
     poz2_net::RoomCodeInput::parse(text).is_ok()
 }
 
-fn rejoin_last(state: &mut LobbyState) {
+pub(crate) fn rejoin_last(state: &mut LobbyState) {
     let Some(saved) = state.saved_rejoin.clone() else {
         state.status_text = "No saved match to rejoin.".into();
         return;
@@ -7803,8 +7784,13 @@ fn rejoin_last(state: &mut LobbyState) {
     join_match(state, Some(saved.rejoin_token));
 }
 
+/// The map is this player's to choose: a server's room draws or drafts it.
+fn may_change_map(state: &LobbyState) -> bool {
+    !matches!(state.net, NetMode::Client { .. }) && state.session_view.is_none()
+}
+
 fn select_map(state: &mut LobbyState, path: String, max_players: usize, display_name: &str) {
-    if matches!(state.net, NetMode::Client { .. }) {
+    if !may_change_map(state) {
         state.status_text = "Only the host can change the map.".into();
         return;
     }
@@ -7842,6 +7828,13 @@ enum SlotEdit {
 }
 
 fn edit_slot(state: &mut LobbyState, idx: usize, edit: SlotEdit) {
+    if state.session_view.is_some() {
+        match edit {
+            SlotEdit::Faction(army) if idx == local_slot_index(state) => session_view::choose_army(state, army.code()),
+            _ => state.status_text = "Only your own seat can be edited.".into(),
+        }
+        return;
+    }
     let Some(mut slot) = state.lobby.slots.get(idx).cloned() else {
         return;
     };
@@ -7968,14 +7961,11 @@ impl MatchRuleField {
         MatchRuleField::QolHelpers,
     ];
 
-    /// The first rule under the "Advanced Match Settings" heading.
-    pub const FIRST_ADVANCED: MatchRuleField = MatchRuleField::OrdersWhilePaused;
-
     pub fn label(self) -> &'static str {
         match self {
-            MatchRuleField::VictoryMode => "Victory",
-            MatchRuleField::Resources => "Resources",
-            MatchRuleField::StartPositions => "Start Positions",
+            MatchRuleField::VictoryMode => "Win Condition",
+            MatchRuleField::Resources => "Starting Resources & Income",
+            MatchRuleField::StartPositions => "Starting Positions",
             MatchRuleField::ResourceTransfers => "Resource Transfers",
             MatchRuleField::TransferTax => "Transfer Tax",
             MatchRuleField::UnitTransfers => "Unit Transfers",
@@ -7987,8 +7977,10 @@ impl MatchRuleField {
     }
 }
 
+/// Heading over the rules most hosts look at.
+pub const STANDARD_HEADING: &str = "STANDARD MATCH RULES";
 /// Heading over the rules a casual host never needs to touch.
-pub const ADVANCED_RULES_HEADING: &str = "ADVANCED MATCH SETTINGS";
+pub const ADVANCED_RULES_HEADING: &str = "ADVANCED MATCH RULES";
 /// What the QoL rule covers, under its row.
 pub const QOL_RULE_NOTE: &str = "Auto-Reinforce / Auto-Repair, for every player";
 
@@ -8074,7 +8066,7 @@ pub fn match_rule_value_text(rules: &poz2_sim::MatchRules, field: MatchRuleField
         },
         MatchRuleField::StartPositions if rules.team_start_pick => "Team Pick".to_string(),
         MatchRuleField::StartPositions => match rules.starting_positions {
-            StartingPositions::Fixed => "Fixed".to_string(),
+            StartingPositions::Fixed => "Standard".to_string(),
             StartingPositions::Random => "Random".to_string(),
         },
         MatchRuleField::ResourceTransfers => on_off(rules.allow_resource_transfer),
@@ -8185,7 +8177,7 @@ impl RankedDraftPanel {
     }
 }
 
-/// BUG-016: the Ranked panel's status line for a session draft: whose pick or strike it is.
+/// BUG-016: the Captains Draft window's status line for a session draft: whose pick or strike it is.
 pub fn session_draft_turn_text(draft: &poz2_net::DraftState, me: Option<PlayerId>) -> String {
     let name = |id: PlayerId| {
         draft
@@ -8238,13 +8230,27 @@ impl LobbyState {
     /// [`poz2_sim::SimWorld::from_map_with_rules`].
     pub fn active_match_rules(&self) -> poz2_sim::MatchRules {
         let rules = &self.profiles.match_rules;
-        if matches!(self.net, NetMode::Offline) { rules.sanitized() } else { rules.for_network() }
+        let offline = matches!(self.net, NetMode::Offline) && self.session_view.is_none();
+        if offline { rules.sanitized() } else { rules.for_network() }
+    }
+
+    /// Whether the match rules are this player's to set.
+    pub(crate) fn sets_rules(&self) -> bool {
+        match &self.session_view {
+            Some(view) => view.sets_rules(),
+            None => !matches!(self.net, NetMode::Client { .. }),
+        }
+    }
+
+    /// The rules of the match in this lobby, whoever set them.
+    pub(crate) fn shown_rules(&self) -> poz2_sim::MatchRules {
+        if self.sets_rules() { self.active_match_rules() } else { self.lobby.rules.clone() }
     }
 
     /// Replace the match rules and save them with the profile. Clients cannot: the host
     /// owns the rules.
     pub fn set_match_rules(&mut self, rules: poz2_sim::MatchRules) -> bool {
-        if matches!(self.net, NetMode::Client { .. }) {
+        if !self.sets_rules() {
             self.status_text = "The host sets the match rules.".into();
             return false;
         }
@@ -8512,7 +8518,7 @@ impl LobbyState {
     }
 
     /// BUG-016: mirror a session's running draft (`main.rs` passes the session lobby and
-    /// the local seat every frame) into the Ranked Draft panel, opening it when the draft
+    /// the local seat every frame) into the Captains Draft window, opening it when the draft
     /// starts; clear it when the draft ends or the session closes.
     pub fn sync_session_draft(&mut self, session: Option<&poz2_net::SessionLobby>, me: Option<PlayerId>) {
         let drafting = session.filter(|l| l.phase == poz2_net::SessionPhase::Drafting);
@@ -8856,15 +8862,14 @@ impl LobbyState {
             M41LobbyButton::ServerConnect => {
                 self.request_server_connect();
             }
-            M41LobbyButton::QuickConnect => {
-                self.ranked.open = true;
-                self.request_server_connect();
-            }
+            M41LobbyButton::MapSides => match_rules_sheet::cycle_map_sides(self),
+            M41LobbyButton::Spectating => match_rules_sheet::cycle_watch_policy(self),
+            M41LobbyButton::Fog => self.reveal_map = !self.reveal_map,
             M41LobbyButton::ServerSelfHost => self.request_self_host_server(),
             M41LobbyButton::TransferTaxEdit => {
                 if self.tax_edit.is_some() {
                     self.commit_tax_edit();
-                } else if matches!(self.net, NetMode::Client { .. }) {
+                } else if !self.sets_rules() {
                     self.status_text = "The host sets the match rules.".into();
                 } else {
                     self.tax_edit = Some(String::new());
@@ -9014,6 +9019,16 @@ impl LobbyState {
         self.status_text = format!("You start at Start {}.", spot + 1);
     }
 
+    /// The server's session is over: its starts and draft go with it, so that this lobby's own
+    /// team and Swap Sides decide where the start pins are, and a click on one claims it here.
+    pub fn leave_session(&mut self) {
+        self.session_start_picks = None;
+        self.pending_start_claim = None;
+        if self.session_draft.is_some() {
+            self.sync_session_draft(None, None);
+        }
+    }
+
     /// Milestone 47d: the start spot the local seat asked to claim in a session, once.
     pub fn take_start_claim(&mut self) -> Option<usize> {
         self.pending_start_claim.take()
@@ -9074,9 +9089,12 @@ impl LobbyState {
 
     /// Text of one Milestone 41 lobby label.
     pub fn m41_text(&self, role: M41LobbyText) -> String {
-        let rules = &self.profiles.match_rules;
+        let rules = &self.shown_rules();
         let draft = self.ranked.draft.as_ref();
         match role {
+            M41LobbyText::MapSides => match_rules_sheet::map_sides(self).1.to_string(),
+            M41LobbyText::Spectating => match_rules_sheet::watch_text(self).to_string(),
+            M41LobbyText::Fog => (if self.reveal_map { "Reveal Map" } else { "Standard" }).to_string(),
             M41LobbyText::RuleValue(field) => match_rule_value_text(rules, field),
             M41LobbyText::DraftMode => format!("Mode: {}", draft_mode_label(self.ranked.mode)),
             M41LobbyText::DraftSize => format!("Ranked {}", self.ranked.size.label()),
@@ -9168,12 +9186,11 @@ impl LobbyState {
                     self.ranked.server_addr.clone()
                 }
             }
-            M41LobbyText::QuickConnect => format!("Connect to Server ({})", self.ranked.server_addr),
         }
     }
 
     /// Whether a Milestone 41 button is shown.
-    fn m41_button_shown(&self, button: M41LobbyButton) -> bool {
+    pub(crate) fn m41_button_shown(&self, button: M41LobbyButton) -> bool {
         let draft = self.ranked.draft.as_ref();
         match button {
             M41LobbyButton::DraftSeat { team, row } => {
@@ -9192,15 +9209,17 @@ impl LobbyState {
             M41LobbyButton::StartSpot(k) => {
                 self.team_pick_active() && usize::from(k) < self.own_side_start_count()
             }
-            M41LobbyButton::Rule(MatchRuleField::Extra(rule)) => rule.shown(&self.net),
+            M41LobbyButton::Rule(MatchRuleField::Extra(rule)) => rule.shown(&self.net) && (self.session_view.is_none() || rule != crate::coop_hud::ExtraRule::Sandbox),
+            M41LobbyButton::Fog => matches!(self.net, NetMode::Offline) && self.session_view.is_none(),
             _ => true,
         }
     }
 
     /// Whether a Milestone 41 button shows its highlight.
     fn m41_button_on(&self, button: M41LobbyButton) -> bool {
-        let rules = &self.profiles.match_rules;
+        let rules = &self.shown_rules();
         match button {
+            M41LobbyButton::Fog => self.reveal_map,
             M41LobbyButton::Rule(MatchRuleField::ResourceTransfers) => rules.allow_resource_transfer,
             M41LobbyButton::Rule(MatchRuleField::UnitTransfers) => rules.allow_unit_transfer,
             M41LobbyButton::Rule(MatchRuleField::OrdersWhilePaused) => rules.allow_orders_while_paused,
@@ -9262,6 +9281,8 @@ fn map_stem_title(stem: &str) -> String {
         .trim_start_matches(|c: char| c.is_ascii_digit())
         .trim_start_matches(['p', '_'])
         .trim_start_matches('_');
+    // Every retail map of the last years carries the game's name.
+    let core = core.strip_prefix("coh2_").unwrap_or(core);
     let core = if core.is_empty() { stem } else { core };
     core.split('_')
         .filter(|w| !w.is_empty())
@@ -9284,7 +9305,7 @@ const DRAFT_TEAM_ROWS: u8 = 4;
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum M41LobbyButton {
     Rule(MatchRuleField),
-    /// Toggle the Ranked Draft & Server panel.
+    /// Toggle the Captains Draft panel.
     OpenDraft,
     CloseDraft,
     DraftMode,
@@ -9302,9 +9323,12 @@ pub enum M41LobbyButton {
     ServerAddr,
     ServerConnect,
     ServerSelfHost,
-    /// Milestone 54: the main menu's one-click "Connect to Server" (opens the draft panel
-    /// and connects to the pre-filled address).
-    QuickConnect,
+    /// Which end of the map Team 1 starts on.
+    MapSides,
+    /// Who may watch the match on a server.
+    Spectating,
+    /// The fog of war of an offline match.
+    Fog,
     /// Milestone 47d: the typed transfer-tax field beside the Transfer Tax selector.
     TransferTaxEdit,
     /// Milestone 47d: Team Pick start marker `n` of the local team's side on the minimap.
@@ -9326,8 +9350,9 @@ pub enum M41LobbyText {
     DraftUnpicked(u8),
     DraftMap(u8),
     ServerAddr,
-    /// Milestone 54: the "Connect to Server" button's label.
-    QuickConnect,
+    MapSides,
+    Spectating,
+    Fog,
     /// One-line rules summary on the loading screen.
     RulesSummary,
     /// Milestone 47d: the typed transfer-tax field (`25%`, or the digits being typed).
@@ -9336,7 +9361,7 @@ pub enum M41LobbyText {
     StartSpot(u8),
 }
 
-/// Root of the Ranked Draft & Server modal.
+/// Root of the Captains Draft modal.
 #[derive(Component)]
 pub struct M41DraftModal;
 
@@ -9388,102 +9413,7 @@ fn spawn_m41_button(
         });
 }
 
-/// The center column's Match Rules block: six selectors and the draft panel button.
-fn spawn_match_rules_block(col: &mut ChildBuilder<'_>) {
-    // BUG-144: one rule per row, a clipped label on the left and a fixed-width value
-    // button on the right, on a dark gunmetal panel. The old two-per-row parchment grid
-    // squeezed an 86 px button and a label into ~137 px, so "Resource Transfers",
-    // "Start Positions", "Unit Transfers" and "Transfer Tax" ran over their neighbours.
-    col.spawn((
-        LobbyRulesPanel,
-        Node {
-            width: Val::Percent(100.0),
-            flex_direction: FlexDirection::Column,
-            align_items: AlignItems::Stretch,
-            // M82: the heading, every rule row and the two wide buttons stand a clear
-            // margin off the steel frame, left and right.
-            padding: rules_panel_padding(LOBBY_SIDEBAR_W),
-            border: UiRect::all(Val::Px(RULES_BORDER)),
-            row_gap: Val::Px(RULE_ROW_SPACING),
-            flex_shrink: 0.0,
-            ..default()
-        },
-        BackgroundColor(GUNMETAL_DEEP),
-        BorderColor(STEEL_EDGE),
-    ))
-    .with_children(|rules| {
-        label(rules, "MATCH RULES", 13.0, BRASS);
-        for field in MatchRuleField::ALL {
-            if field == MatchRuleField::FIRST_ADVANCED {
-                label(rules, ADVANCED_RULES_HEADING, 13.0, BRASS);
-            }
-            spawn_rule_row(rules, field.label(), |row| {
-                spawn_m41_button(
-                    row,
-                    M41LobbyButton::Rule(field),
-                    Some(M41LobbyText::RuleValue(field)),
-                    "",
-                    Val::Px(RULE_VALUE_W),
-                    RULE_VALUE_H,
-                    RULE_VALUE_FONT,
-                );
-            });
-            // Milestone 47d: type any whole-percent transfer tax, 0-50. M82: the typed
-            // field sits directly under the Transfer Tax selector, so the two tax
-            // controls read as one group (it stood at the foot of the list, three
-            // unrelated rules below).
-            if field == MatchRuleField::TransferTax {
-                spawn_rule_row(rules, CUSTOM_TAX_LABEL, |row| {
-                    spawn_m41_button(
-                        row,
-                        M41LobbyButton::TransferTaxEdit,
-                        Some(M41LobbyText::TransferTaxEdit),
-                        "",
-                        Val::Px(RULE_VALUE_W),
-                        RULE_VALUE_H,
-                        RULE_VALUE_FONT,
-                    );
-                });
-            }
-        }
-        label(rules, QOL_RULE_NOTE, 11.0, MUTED);
-        spawn_m41_button(
-            rules,
-            M41LobbyButton::OpenDraft,
-            None,
-            "Ranked Draft & Server",
-            Val::Percent(100.0),
-            28.0,
-            12.0,
-        );
-        // Milestone 54: the friend path, one click from the main menu.
-        spawn_m41_button(
-            rules,
-            M41LobbyButton::QuickConnect,
-            Some(M41LobbyText::QuickConnect),
-            "Connect to Server",
-            Val::Percent(100.0),
-            30.0,
-            12.0,
-        );
-    });
-}
-
-/// Padding and border of the Match Rules panel.
-const RULES_PAD: f32 = 10.0;
-const RULES_BORDER: f32 = 1.5;
-/// M82: extra margin left and right inside the Match Rules panel. The steel frame the
-/// chrome draws on the panel covers about 8 px of its 11.5 px border and padding, so
-/// "MATCH RULES", "Victory", "Resources" and the value buttons stood 3 px off the frame.
-pub const RULES_INNER_PAD_X: f32 = 14.0;
-
-/// Padding of the Match Rules panel in a sidebar `sidebar_w` wide: [`RULES_PAD`] all
-/// round plus the side margin ([`rules_inner_pad_x`]).
-fn rules_panel_padding(sidebar_w: f32) -> UiRect {
-    UiRect::axes(Val::Px(RULES_PAD + rules_inner_pad_x(sidebar_w)), Val::Px(RULES_PAD))
-}
-
-/// The Match Rules panel (its side margin follows the sidebar: [`rules_inner_pad_x`]).
+/// The Match Rules sheet's frame ([`match_rules_sheet`]).
 #[derive(Component)]
 pub struct LobbyRulesPanel;
 /// Gap between a rule's label and its value button. M81: 6 px let the longest label
@@ -9491,14 +9421,8 @@ pub struct LobbyRulesPanel;
 const RULE_ROW_GAP: f32 = 18.0;
 /// Space between two Match Rules rows.
 const RULE_ROW_SPACING: f32 = 5.0;
-/// Clear space (px) the longest rule label keeps before its row's gap: with
-/// [`RULE_ROW_GAP`], the breathing room between any label and its value button.
-#[cfg(test)]
-pub const RULE_LABEL_CLEARANCE: f32 = 12.0;
 /// Font of a rule's label.
 pub const RULE_LABEL_FONT: f32 = 12.0;
-/// And in the narrow sidebar of a 4:3 window.
-pub const RULE_LABEL_NARROW_FONT: f32 = 11.0;
 /// The typed-tax row's label (was "Custom Transfer Tax (type 0-50%)", 278 px of row in
 /// a 274 px panel).
 pub const CUSTOM_TAX_LABEL: &str = "Custom Tax (0-50%)";
@@ -9550,7 +9474,7 @@ fn spawn_rule_row(
 #[derive(Component)]
 pub struct LobbyRuleRow;
 
-/// A Match Rules row's label (its font follows the sidebar: [`rule_label_font`]).
+/// A Match Rules row's label.
 #[derive(Component)]
 pub struct LobbyRuleLabel;
 
@@ -9718,17 +9642,73 @@ impl StartPin {
 
 /// Put Team Pick marker `k` over its start on the lobby minimap (only when it moved).
 fn place_start_spot(lobby: &LobbyState, k: u8, node: &mut Mut<Node>) {
-    let Some((u, v)) = lobby
-        .start_spots
-        .as_ref()
-        .and_then(|layout| layout.uv(lobby.local_start_side(), usize::from(k)))
-    else {
-        return;
-    };
+    place_on_side(lobby, lobby.local_start_side(), k, node);
+}
+
+/// Put `node` over start `k` of `side` of the map.
+fn place_on_side(lobby: &LobbyState, side: u8, k: u8, node: &mut Mut<Node>) {
+    let spot = lobby.start_spots.as_ref().and_then(|layout| layout.uv(side, usize::from(k)));
+    let Some((u, v)) = spot else { return };
     let (left, top) = (Val::Percent(u * 100.0), Val::Percent(v * 100.0));
     if node.left != left || node.top != top {
         node.left = left;
         node.top = top;
+    }
+}
+
+/// A dim red dot on a start of the other team, so that the two halves of the map are told
+/// apart at a glance. Nothing to click, and without a number: who starts where over there is
+/// not known.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct EnemyStart(u8);
+
+const ENEMY_START_HALF: f32 = 5.0;
+const ENEMY_START_ALPHA: f32 = 0.55;
+
+fn spawn_enemy_starts(image: &mut ChildBuilder<'_>) {
+    for k in 0..MAX_START_SPOTS {
+        image.spawn((
+            EnemyStart(k),
+            NoChrome,
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Px(ENEMY_START_HALF * 2.0),
+                height: Val::Px(ENEMY_START_HALF * 2.0),
+                margin: UiRect {
+                    left: Val::Px(-ENEMY_START_HALF),
+                    top: Val::Px(-ENEMY_START_HALF),
+                    ..default()
+                },
+                border: UiRect::all(Val::Px(1.0)),
+                display: Display::None,
+                ..default()
+            },
+            BackgroundColor(StartPin::Taken.color(false).with_alpha(ENEMY_START_ALPHA)),
+            BorderColor(START_PIN_INK.with_alpha(ENEMY_START_ALPHA)),
+            BorderRadius::all(Val::Px(ENEMY_START_HALF)),
+            FocusPolicy::Pass,
+            PickingBehavior::IGNORE,
+            ZIndex(START_PIN_Z.0 - 1),
+        ));
+    }
+}
+
+/// Keep the [`EnemyStart`] dots on the side the local team does not start on, while the pins of
+/// its own side are up.
+pub(crate) fn sync_enemy_starts(
+    lobby: Option<Res<LobbyState>>,
+    mut dots: Query<(&EnemyStart, &mut Node, &mut BackgroundColor)>,
+) {
+    let Some(lobby) = lobby.filter(|l| l.open) else { return };
+    let side = 1 - lobby.local_start_side();
+    let starts = lobby.start_spots.as_ref().map_or(0, |layout| layout.sides[usize::from(side)].len());
+    let picking = lobby.team_pick_active();
+    // A colorblind palette's own hue, as the pins have.
+    let tint = BackgroundColor(StartPin::Taken.color(false).with_alpha(ENEMY_START_ALPHA));
+    for (dot, mut node, mut color) in &mut dots {
+        set_display(&mut node, picking && usize::from(dot.0) < starts);
+        place_on_side(&lobby, side, dot.0, &mut node);
+        color.set_if_neq(tint);
     }
 }
 
@@ -9810,6 +9790,7 @@ fn sync_start_spots(state: &mut LobbyState, vfs: Option<&crate::VfsResource>) {
         sides: [Vec::new(), Vec::new()],
         width: 1.0,
         height: 1.0,
+        on_picture: WHOLE_PICTURE,
     }));
 }
 
@@ -9827,7 +9808,7 @@ fn type_server_addr(state: &mut LobbyState, ev: &bevy::input::keyboard::Keyboard
         }
 }
 
-/// Milestone 41 lobby controls: the Match Rules selectors and the Ranked Draft & Server
+/// Milestone 41 lobby controls: the Match Rules selectors and the Captains Draft
 /// modal. Runs after [`handle_lobby_ui_and_network`] (registered by
 /// [`crate::gui::M26HudPlugin`]).
 #[allow(clippy::type_complexity)]
@@ -9859,7 +9840,7 @@ pub fn handle_m41_lobby_panels(
             lobby.apply_m41_button(button);
         }
     }
-    if lobby.open && lobby.ranked.open && lobby.ranked.editing_server_addr {
+    if lobby.open && lobby.ranked.editing_server_addr {
         for ev in char_ev.read() {
             if ev.state.is_pressed() {
                 type_server_addr(&mut lobby, ev);
@@ -10176,6 +10157,10 @@ fn open_faction_picker(state: &mut LobbyState, slot: u8) {
     );
     if foreign_seat {
         state.status_text = "Only your own slot can be edited.".into();
+        return;
+    }
+    if let Some(why) = session_view::army_is_settled(state, idx) {
+        state.status_text = why.into();
         return;
     }
     if hidden_armies::army_hidden(state, idx) {
@@ -10698,15 +10683,6 @@ fn toggle_mod_row(state: &mut LobbyState, row: u8) {
     state.status_text = format!("{name} {}.", if enabled { "enabled" } else { "disabled" });
 }
 
-fn mods_button_label(state: &LobbyState) -> String {
-    let active = state.enabled_mod_ids().len() + state.lobby.active_mods.len();
-    if active == 0 {
-        "Mods".to_string()
-    } else {
-        format!("Mods ({active})")
-    }
-}
-
 fn mods_summary(state: &LobbyState) -> String {
     let active = state.enabled_mod_ids().len();
     format!(
@@ -10826,6 +10802,12 @@ fn button_style(
             )
         }
         LobbyButton::Team(slot) => (ROW_BG, BRASS, seats::may_switch_team(state, slot as usize)),
+        LobbyButton::LeaveRoom => (AXIS, STEEL_EDGE, state.session_view.is_some()),
+        LobbyButton::StartDraft => (ROW_BG, BRASS, session_view::may_draft(state)),
+        LobbyButton::Resume => (ROW_BG, BRASS, match_pane::may_resume(state)),
+        LobbyButton::OpenMap => (ROW_BG, BRASS, may_change_map(state)),
+        LobbyButton::OpenRules => (ROW_BG, BRASS, true),
+        LobbyButton::ResetRules => (ROW_BG, STEEL_EDGE, state.sets_rules()),
         LobbyButton::Faction(slot) => {
             let code = state
                 .lobby
@@ -10843,7 +10825,7 @@ fn button_style(
         }
         LobbyButton::Controller(slot) => {
             let shown = slot_active(state, slot as usize) && !is_local_human(state, slot as usize);
-            (ROW_BG, STEEL_EDGE, shown)
+            (ROW_BG, STEEL_EDGE, shown && state.session_view.is_none())
         }
         LobbyButton::Archetype(slot) => {
             let shown = state
@@ -10851,18 +10833,18 @@ fn button_style(
                 .slots
                 .get(slot as usize)
                 .is_some_and(|seat| seat_is_ai(&seat.controller));
-            (ROW_BG, BRASS, shown)
+            (ROW_BG, BRASS, shown && state.session_view.is_none())
         }
-        LobbyButton::AiLevel(slot) => (ROW_BG, BRASS, seat_is_tactical_cpu(state, slot)),
+        LobbyButton::AiLevel(slot) => (ROW_BG, BRASS, seat_is_tactical_cpu(state, slot) && state.session_view.is_none()),
         LobbyButton::AiLevelDown(slot) | LobbyButton::AiLevelUp(slot) => {
-            (ROW_BG, BRASS_DIM, seat_is_tactical_cpu(state, slot))
+            (ROW_BG, BRASS_DIM, seat_is_tactical_cpu(state, slot) && state.session_view.is_none())
         }
         LobbyButton::Remove(slot) => {
             let shown = slot_active(state, slot as usize) && !is_local_human(state, slot as usize);
-            (Color::srgb(0.42, 0.12, 0.10), STEEL_EDGE, shown)
+            (Color::srgb(0.42, 0.12, 0.10), STEEL_EDGE, shown && state.session_view.is_none())
         }
         LobbyButton::AddCpu(team) => (ROW_BG, BRASS_DIM, add_cpu_visible(state, team)),
-        LobbyButton::SwapSides => (ROW_BG, BRASS, !matches!(state.net, NetMode::Client { .. })),
+        LobbyButton::SwapSides => (ROW_BG, BRASS, state.sets_rules()),
         LobbyButton::FactionPick(index) => {
             let faction = Faction::all().get(index as usize).copied();
             let on = faction.is_some() && faction == picker_faction(state);
@@ -10961,9 +10943,14 @@ fn button_style(
         LobbyButton::Start if start_countdown::lan_countdown(state).is_some() => {
             (start_countdown::CANCEL_BG, GO_EDGE, true)
         }
+        LobbyButton::Start if state.session_view.is_some() => {
+            let look = state.session_view.as_ref().map(|view| session_view::main_button(view).look());
+            let (bg, edge) = look.unwrap_or((GO, GO_EDGE));
+            (bg, edge, true)
+        }
         LobbyButton::Start => {
-            let no_match = || matches!(state.net, NetMode::Host(_)) && seats::line_up_problem(state).is_some();
-            if state.build_check().is_mismatch() || no_match() {
+            let guest = matches!(state.net, NetMode::Client { .. });
+            if state.build_check().is_mismatch() || (!guest && seats::line_up_problem(state).is_some()) {
                 // Milestone 65: red while a player runs another build, or the armies do not
                 // make a match (Start refuses).
                 (CRIMSON_BAR, VERSION_RED_EDGE, true)
@@ -10976,14 +10963,6 @@ fn button_style(
                 };
                 (bg, GO_EDGE, true)
             }
-        }
-        LobbyButton::Rejoin => {
-            let bg = if state.saved_rejoin.is_some() {
-                Color::srgb(0.46, 0.32, 0.10)
-            } else {
-                DIM
-            };
-            (bg, GO_EDGE, true)
         }
         LobbyButton::JoinAddr => {
             let edge = if state.editing_join_addr {
@@ -11026,6 +11005,7 @@ fn button_style(
             let ready = selected_replay(state).is_some();
             (if ready { ROW_BG } else { DIM }, BRASS, true)
         }
+        LobbyButton::ReplayFolder => (ROW_BG, BRASS, state.replays_dir.is_some()),
         LobbyButton::ReplayRename => {
             let typing = state.text_edit == Some(TextEditTarget::ReplayName);
             let ready = selected_replay(state).is_some();
@@ -11048,10 +11028,6 @@ fn button_style(
                 if typing { GOLD } else { STEEL_EDGE },
                 true,
             )
-        }
-        LobbyButton::ToggleCameraStart => {
-            let face = state.camera_face_battlefield();
-            (ROW_BG, if face { GOLD } else { STEEL_EDGE }, true)
         }
         _ => (ROW_BG, STEEL_EDGE, true),
     }
@@ -11076,8 +11052,10 @@ fn role_text(
                 (String::new(), PAPER)
             }
         }
+        LobbyTextRole::MapTitle if state.session_view.as_ref().is_some_and(|view| view.map_open()) => {
+            ("Map to be drawn".to_string(), INK)
+        }
         LobbyTextRole::MapTitle => (selected_title(state), INK),
-        LobbyTextRole::Team(slot) => (seats::switch_label(state, slot as usize), PAPER),
         LobbyTextRole::Faction(slot) if hidden_armies::army_hidden(state, slot as usize) => {
             (hidden_armies::HIDDEN_LABEL.to_string(), MUTED)
         }
@@ -11099,39 +11077,27 @@ fn role_text(
                 .unwrap_or("Open");
             (label.to_string(), PAPER)
         }
-        LobbyTextRole::Presence(slot) => {
-            let controller = state
-                .lobby
-                .slots
-                .get(slot as usize)
-                .map(|seat| &seat.controller);
-            match controller {
-                Some(SlotController::Human { connected: true, .. })
-                    if state.lobby.slots.get(slot as usize).is_some_and(|seat| seat.ready) =>
-                {
-                    ("READY".to_string(), ONLINE)
-                }
-                Some(controller) => (
-                    presence_label(controller).to_string(),
-                    presence_color(controller),
-                ),
-                None => ("EMPTY".to_string(), OFFLINE),
-            }
-        }
+        LobbyTextRole::SeatLine(slot) => seat_line(state, slot as usize),
+        LobbyTextRole::Blocker => (match_pane::start_blocker(state).unwrap_or_default(), PAPER),
+        LobbyTextRole::RulesPart(n) => match_rules_sheet::summary_part(state, usize::from(n)),
+        LobbyTextRole::RulesOwner => (match_rules_sheet::owner_line(state).to_string(), MUTED),
         LobbyTextRole::Start if start_countdown::lan_countdown(state).is_some() => {
             (start_countdown::CANCEL_LABEL.to_string(), BUTTON_TEXT)
+        }
+        LobbyTextRole::Start if state.session_view.is_some() => {
+            let label = state.session_view.as_ref().map_or("", |view| session_view::main_button(view).label());
+            (label.to_string(), BUTTON_TEXT)
         }
         LobbyTextRole::Start => (
             match (&state.net, guest_ready(state)) {
                 (NetMode::Client { .. }, Some(false)) => "Ready Up",
                 (NetMode::Client { .. }, Some(true)) => "Ready [x]",
                 (NetMode::Client { .. }, None) => "Waiting for Host",
-                _ => "Start Game",
+                _ => "START MATCH",
             }
             .to_string(),
             BUTTON_TEXT,
         ),
-        LobbyTextRole::HostLine => (host_line(state), PAPER),
         LobbyTextRole::JoinAddr => {
             let text = if state.editing_join_addr {
                 format!("{}_", state.join_addr)
@@ -11186,10 +11152,10 @@ fn role_text(
         LobbyTextRole::FactionPickerTitle => (faction_picker_title(state), BRASS),
         LobbyTextRole::LoadoutCardTitle(index) => card_title(state, index),
         LobbyTextRole::LoadoutCardSummary(index) => card_summary(state, index),
-        LobbyTextRole::LoadoutMark(index) => match card_slot_number(state, index) {
-            Some(slot) => (format!("SLOT {slot}"), GOLD),
-            None => (String::new(), MUTED),
-        },
+        LobbyTextRole::LoadoutMark(index) => {
+            let (text, color, _) = loadout_cards::card_badge(state, index);
+            (text, color)
+        }
         LobbyTextRole::TeamTitle(team) => (team_sides::team_title(team, hidden_armies::shown_team_side(state, team)), PAPER),
         LobbyTextRole::TeamRelation(team) => {
             let own = state.lobby.slots.get(local_slot_index(state)).is_some_and(|s| s.team == team);
@@ -11212,7 +11178,7 @@ fn role_text(
             (format!("{pct}%"), INK)
         }
         LobbyTextRole::LoadingRules => (loading_rules(state), INK),
-        LobbyTextRole::ModsButton => (mods_button_label(state), BUTTON_TEXT),
+        LobbyTextRole::ModsButton => (match_pane::mods_label(state), BUTTON_TEXT),
         LobbyTextRole::Archetype(slot) => (archetype_label(state, slot), PAPER),
         LobbyTextRole::AiLevel(slot) => (ai_level_label(state, slot), PAPER),
         LobbyTextRole::ModsSummary => (mods_summary(state), MODS_IVORY),
@@ -11248,15 +11214,15 @@ fn role_text(
         LobbyTextRole::ReplaysSummary => (replays_summary(state), MUTED),
         LobbyTextRole::ReplayRenameText => match state.text_edit {
             Some(TextEditTarget::ReplayName) => (
-                format!(
-                    "New name: {}_   (Enter saves, Escape cancels)",
-                    state.text_buffer
-                ),
-                BRASS,
+                if state.text_selected {
+                    format!("New name: [{}]   (type to replace it, Backspace to edit it, Escape cancels)", state.text_buffer)
+                } else {
+                    format!("New name: {}_   (Enter saves, Escape cancels)", state.text_buffer)
+                },
+                GOLD,
             ),
             _ => (String::new(), MUTED),
         },
-        LobbyTextRole::CameraStart => (camera_start_label(state).to_string(), BUTTON_TEXT),
         LobbyTextRole::ProfileName => {
             let names = state.profiles.profile_names();
             let index = names
@@ -11292,17 +11258,8 @@ fn map_count_line(state: &LobbyState, shown: usize) -> String {
     }
 }
 
-/// `[Auto]  Red Ball Express  |  Soviet + US Forces vs Wehrmacht + OKW  |  23:14  |  name`.
+/// `[Auto]  Red Ball Express  |  2v2  |  23:14  |  name`; the armies are on the details card.
 fn replay_line(entry: &SavedReplayEntry) -> String {
-    let side = |team: TeamId| {
-        entry
-            .players
-            .iter()
-            .filter(|(t, _)| *t == team)
-            .map(|(_, faction)| faction_label(faction.code()))
-            .collect::<Vec<_>>()
-            .join(" + ")
-    };
     let secs = entry.duration_secs();
     let length = if secs >= 3600 {
         format!("{}:{:02}:{:02}", secs / 3600, (secs / 60) % 60, secs % 60)
@@ -11310,11 +11267,10 @@ fn replay_line(entry: &SavedReplayEntry) -> String {
         format!("{}:{:02}", secs / 60, secs % 60)
     };
     format!(
-        "{}  {}  |  {} vs {}  |  {}  |  {}",
+        "{}  {}  |  {}  |  {}  |  {}",
         entry.tag(),
         clip(&entry.map_name, 26),
-        side(0),
-        side(1),
+        entry.mode(),
         length,
         clip(&entry.name, 30),
     )
@@ -11354,52 +11310,15 @@ fn selected_title(state: &LobbyState) -> String {
     }
 }
 
-fn host_line(state: &LobbyState) -> String {
-    match &state.net {
-        NetMode::Host(host) => {
-            let addr = host
-                .local_addr()
-                .map(|socket| socket.to_string())
-                .unwrap_or_else(|_| state.host_bind_addr.clone());
-            format!("Listening {addr}   |   {}", connected_names(&state.lobby))
-        }
-        NetMode::Client { .. } => format!("Joining {}", state.join_addr),
-        NetMode::Offline => format!("Bind {}", state.host_bind_addr),
-    }
-}
-
-fn connected_names(lobby: &MatchLobbyConfig) -> String {
-    let names: Vec<String> = lobby
-        .slots
-        .iter()
-        .filter_map(|slot| match &slot.controller {
-            SlotController::Human {
-                name,
-                connected: true,
-            } => Some(if name.is_empty() {
-                format!("P{}", slot.player_id)
-            } else {
-                name.clone()
-            }),
-            _ => None,
-        })
-        .collect();
-    if names.is_empty() {
-        "online: none".to_string()
-    } else {
-        format!("online: {}", names.join(", "))
-    }
-}
-
 fn status_banner(state: &LobbyState) -> String {
     let link = match &state.net {
-        NetMode::Offline => "OFFLINE".to_string(),
+        NetMode::Offline => String::new(),
         NetMode::Host(host) => {
             let addr = host
                 .local_addr()
                 .map(|socket| socket.to_string())
                 .unwrap_or_else(|_| state.host_bind_addr.clone());
-            format!("HOST {addr}")
+            format!("HOST {addr}\n")
         }
         NetMode::Client {
             client,
@@ -11415,7 +11334,7 @@ fn status_banner(state: &LobbyState) -> String {
                 .map(|id| id.to_string())
                 .unwrap_or_else(|| "-".to_string());
             let token = rejoin_token.as_deref().unwrap_or("-");
-            format!("CLIENT {link}  |  slot {slot}  |  token {token}")
+            format!("CLIENT {link}  |  slot {slot}  |  token {token}\n")
         }
     };
     let armed = state.pending_launch.as_ref().map(|launch| {
@@ -11428,10 +11347,9 @@ fn status_banner(state: &LobbyState) -> String {
         )
     });
     let status = state.hover_hint.unwrap_or(state.status_text.as_str());
-    let line_up = seats::line_up_problem(state).filter(|_| matches!(state.net, NetMode::Host(_) | NetMode::Client { .. }));
-    let line_up = line_up.map(|why| format!("CANNOT START: {why}.\n")).unwrap_or_default();
+    let room = state.session_view.as_ref().map(|view| view.status() + "\n").unwrap_or_default();
     let stats = state.non_standard_stats_note().map(|note| note + "\n").unwrap_or_default();
-    format!("{link}\n{line_up}{}{}{stats}{status}", armed.unwrap_or_default(), crate::mod_manager::lobby_note(&state.lobby))
+    format!("{link}{room}{}{}{stats}{status}", armed.unwrap_or_default(), crate::mod_manager::lobby_note(&state.lobby))
 }
 
 /// Fold Latin-1 umlauts and accents so Bevy's built-in font does not draw a missing-glyph box.
@@ -11469,6 +11387,8 @@ fn sanitize_display_name(s: &str) -> String {
                 out.push('"')
             }
             '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}' => out.push('\''),
+            // The signs the game's own lines use: a verified mark, a separator, an ellipsis.
+            '\u{2605}' | '\u{b7}' | '\u{2026}' => out.push(ch),
             other if other.is_ascii() => out.push(other),
             _ => {}
         }
@@ -11480,11 +11400,17 @@ fn clip(text: &str, max_chars: usize) -> String {
     ellipsize_chars(text, max_chars)
 }
 
-/// One or two lines that fit a player-card chip. Each line is at most [`CHIP_LINE_CHARS`].
+/// One or two lines that fit a player-card chip: broken early where the whole name still fits,
+/// since the tiles of a small window are narrow, and never longer than [`CHIP_LINE_CHARS`].
 fn chip_label(text: &str) -> String {
+    let narrow = chip_lines(text, CHIP_NARROW_CHARS);
+    if narrow.contains("...") { chip_lines(text, CHIP_LINE_CHARS) } else { narrow }
+}
+
+fn chip_lines(text: &str, line_chars: usize) -> String {
     let words: Vec<String> = text
         .split_whitespace()
-        .map(|word| ellipsize_chars(word, CHIP_LINE_CHARS))
+        .map(|word| ellipsize_chars(word, line_chars))
         .collect();
     if words.is_empty() {
         return String::new();
@@ -11497,7 +11423,7 @@ fn chip_label(text: &str) -> String {
         let last_line = lines.len() + 1 == CHIP_LABEL_LINES;
         while index < words.len() {
             let candidate = format!("{line} {}", words[index]);
-            if candidate.chars().count() <= CHIP_LINE_CHARS {
+            if candidate.chars().count() <= line_chars {
                 line = candidate;
                 index += 1;
                 continue;
@@ -11507,7 +11433,7 @@ fn chip_label(text: &str) -> String {
                     .chain(words[index..].iter().map(String::as_str))
                     .collect::<Vec<_>>()
                     .join(" ");
-                line = ellipsize_chars(&rest, CHIP_LINE_CHARS);
+                line = ellipsize_chars(&rest, line_chars);
                 index = words.len();
             }
             break;
@@ -11518,7 +11444,7 @@ fn chip_label(text: &str) -> String {
     debug_assert!(
         lines
             .iter()
-            .all(|line| line.chars().count() <= CHIP_LINE_CHARS)
+            .all(|line| line.chars().count() <= line_chars)
     );
     lines.join("\n")
 }
@@ -11575,6 +11501,11 @@ fn slot_active(state: &LobbyState, idx: usize) -> bool {
 }
 
 fn local_slot_index(state: &LobbyState) -> usize {
+    if let Some(view) = &state.session_view {
+        // A spectator has no seat: none of them is their own.
+        let own = view.me.and_then(|me| state.lobby.slots.iter().position(|slot| slot.player_id == me));
+        return own.unwrap_or(state.lobby.slots.len());
+    }
     match &state.net {
         NetMode::Client {
             assigned_player_id: Some(id),
@@ -11630,7 +11561,7 @@ fn slot_code(state: &LobbyState, slot: u8) -> &str {
 }
 
 fn add_cpu_visible(state: &LobbyState, team: u8) -> bool {
-    if matches!(state.net, NetMode::Client { .. }) {
+    if state.hosted_elsewhere() {
         return false;
     }
     (0..4u8).map(|row| team_seat(team, row)).any(|idx| {
@@ -11680,7 +11611,7 @@ fn assign_controller(state: &mut LobbyState, idx: usize, controller: SlotControl
     let Some(mut slot) = state.lobby.slots.get(idx).cloned() else {
         return false;
     };
-    if matches!(state.net, NetMode::Client { .. }) {
+    if state.hosted_elsewhere() {
         state.status_text = "Only the host can add or remove players.".into();
         return false;
     }
@@ -12122,7 +12053,7 @@ fn save_profile_as(state: &mut LobbyState, name: &str) {
     }
 }
 
-/// Keep the Options row "Default Camera Facing" and the lobby's camera button in step.
+/// Keep the Options row "Default Camera Facing" and the player's profile in step.
 /// When the options were just loaded (`options_added`) the lobby's saved choice wins (it
 /// is the older, per-profile setting); when the player changed the Options row
 /// (`options_changed`) the lobby follows it; otherwise the options follow the lobby.
@@ -12147,22 +12078,6 @@ pub fn reconcile_camera_facing(
     }
 }
 
-fn toggle_camera_start(state: &mut LobbyState) {
-    state.profiles.camera_face_battlefield = !state.profiles.camera_face_battlefield;
-    persist_profiles(state);
-    state.status_text = format!("{}.", camera_start_label(state));
-}
-
-fn camera_start_label(state: &LobbyState) -> &'static str {
-    if state.camera_face_battlefield() {
-        "Camera: Face Battlefield"
-    } else {
-        "Camera: Fixed North"
-    }
-}
-
-/// The first equippable retail bulletins for `faction`, up to three. Used when the lobby
-/// is created so the player card shows that army's real rows immediately.
 fn default_retail_bulletins(faction: Faction) -> [Option<u32>; 3] {
     let mut slots = [None, None, None];
     for (slot, row) in faction
@@ -12393,14 +12308,6 @@ fn sync_loadout_panes(panes: &mut LobbyPaneUi, state: &LobbyState) {
         let shown = state.loadout_tab == 1 && count > 0;
         set_display(&mut node, shown);
     }
-    for (plate, mut color) in &mut panes.mark_q {
-        let on = card_slot_number(state, plate.0).is_some();
-        color.set_if_neq(BackgroundColor(if on {
-            Color::srgb(0.42, 0.32, 0.08)
-        } else {
-            Color::srgba(0.0, 0.0, 0.0, 0.0)
-        }));
-    }
 }
 
 /// Show or hide a UI node, touching it only when the display actually changes.
@@ -12461,6 +12368,17 @@ fn lobby_minimap_path(
         }
     }
     catalog_minimap.map(str::to_string)
+}
+
+/// The picture of the map at `scenario`, when the install has one.
+pub(crate) fn scenario_minimap(
+    state: &LobbyState,
+    vfs: &crate::VfsResource,
+    images: &mut Assets<Image>,
+    scenario: &str,
+) -> Option<Handle<Image>> {
+    let listed = catalog_entry(state, scenario).and_then(|entry| entry.minimap_path.as_deref());
+    load_minimap_handle(vfs, images, &lobby_minimap_path(&vfs.vfs, scenario, listed)?)
 }
 
 fn sync_minimap_cache(
@@ -12656,7 +12574,22 @@ fn player_name_text(state: &LobbyState, slot: u8) -> (String, Color) {
         SlotController::LlmAi { .. } => "CPU - LLM".to_string(),
         SlotController::Empty => "Open".to_string(),
     };
-    (name, PAPER)
+    (name + session_view::name_suffix(state, slot as usize), PAPER)
+}
+
+/// The line under a player's name: nothing to say of a seat in a match of one's own.
+fn seat_line(state: &LobbyState, idx: usize) -> (String, Color) {
+    if state.session_view.is_some() {
+        return session_view::seat_line(state, idx);
+    }
+    match state.lobby.slots.get(idx) {
+        Some(seat) if !matches!(state.net, NetMode::Offline) => match &seat.controller {
+            SlotController::Human { connected: true, .. } if seat.ready => ("READY".to_string(), ONLINE),
+            SlotController::Human { .. } => (presence_label(&seat.controller).to_string(), presence_color(&seat.controller)),
+            _ => (String::new(), MUTED),
+        },
+        _ => (String::new(), MUTED),
+    }
 }
 
 fn chip_filled(state: &LobbyState, which: u8) -> bool {
@@ -12673,10 +12606,9 @@ fn chip_text(state: &LobbyState, which: u8) -> (String, Color) {
     (chip_label(&label), color)
 }
 
-/// One line for the picker's equipped-slot buttons. Those buttons are wider than a chip.
+/// The whole name, for the picker's equipped-slot buttons.
 fn equipped_slot_text(state: &LobbyState, which: u8) -> (String, Color) {
-    let (label, color) = slot_face(state, which);
-    (clip(&label, EQUIPPED_SLOT_CHARS), color)
+    slot_face(state, which)
 }
 
 fn slot_face(state: &LobbyState, which: u8) -> (String, Color) {
@@ -12965,7 +12897,7 @@ fn card_summary(state: &LobbyState, index: u8) -> (String, Color) {
                 (commander_blurb(row), MUTED)
             } else {
                 (
-                    format!("LOCKED | {}/5 abilities in sim", row.available_slots()),
+                    format!("{} of 5 abilities work in this build", row.available_slots()),
                     LOCKED_TEXT,
                 )
             }
@@ -12973,9 +12905,9 @@ fn card_summary(state: &LobbyState, index: u8) -> (String, Color) {
         Some(LoadoutEntry::RetailBulletin(row, support)) => {
             let effect = roster_text(row.effect);
             match (support.lock_reason(), support.inert_reason()) {
-                (None, None) => (format!("Supported | {effect}"), BRASS),
-                (None, Some(why)) => (format!("No effect here | {why} | {effect}"), MUTED),
-                (Some(reason), _) => (format!("Unavailable | {reason} | {effect}"), LOCKED_TEXT),
+                (None, None) => (effect, BRASS),
+                (None, Some(why)) => (format!("{effect}\n{why}"), MUTED),
+                (Some(reason), _) => (format!("{effect}\n{reason}"), LOCKED_TEXT),
             }
         }
         None => (String::new(), MUTED),
@@ -13243,6 +13175,10 @@ mod tests {
         nudge_seed(&mut state, 1);
         assert_eq!(state.lobby.seed, seed + 1);
         launch_local_or_host(&mut state);
+        assert!(state.pending_launch.is_none(), "two Allied armies do not fight each other");
+        assert!(state.status_text.starts_with("Cannot start: "), "{}", state.status_text);
+        edit_slot(&mut state, 1, SlotEdit::Faction(Faction::Okw));
+        launch_local_or_host(&mut state);
         let launch = state.pending_launch.expect("launch");
         assert_eq!(launch.map_path, "maps/test.sgb");
         assert!(launch.rejoin_history.is_empty());
@@ -13328,6 +13264,7 @@ mod tests {
 
         let armed_commanders = state.local_commanders;
         let armed_retail = state.local_retail_bulletins;
+        edit_slot(&mut state, 1, SlotEdit::Faction(Faction::Soviet));
         launch_local_or_host(&mut state);
         let launch = state.pending_launch.expect("launch");
         assert_eq!(launch.local_commanders, armed_commanders);
@@ -13444,7 +13381,7 @@ mod tests {
         assert!(!fresh.mods_modal_open);
         assert_eq!(fresh.mods_page, 0);
         assert!(fresh.enabled_mod_ids().is_empty());
-        assert_eq!(mods_button_label(&fresh), "Mods");
+        assert_eq!(match_pane::mods_label(&fresh), "MODS");
         assert_eq!(mods_page_count(0), 1);
 
         let mut mods = vec![
@@ -13524,7 +13461,7 @@ mod tests {
                 "mixed-pack".to_string(),
             ]
         );
-        assert_eq!(mods_button_label(&state), "Mods (3)");
+        assert_eq!(match_pane::mods_label(&state), "MODS (3)");
         assert_eq!(mods_page_count(35), 5);
         assert_eq!(mods_page_count(8), 1);
         assert_eq!(mods_page_count(9), 2);
@@ -13598,7 +13535,7 @@ mod tests {
         apply_button(&mut state, LobbyButton::ModRow(0));
         assert!(state.mod_registry.mods[8].manifest.enabled);
         assert!(state.enabled_mod_ids().contains(&"extra-08".to_string()));
-        assert_eq!(mods_button_label(&state), "Mods (4)");
+        assert_eq!(match_pane::mods_label(&state), "MODS (4)");
 
         state.mods_page = 4;
         apply_button(&mut state, LobbyButton::ModRow(0));
@@ -13963,7 +13900,7 @@ mod tests {
                 if let Some(why) = support.inert_reason() {
                     inert += 1;
                     let effect = roster_text(row.effect);
-                    assert_eq!(card_summary(&state, index).0, format!("No effect here | {why} | {effect}"));
+                    assert_eq!(card_summary(&state, index).0, format!("{effect}\n{why}"));
                     if !card_equipped(&state, index) {
                         apply_button(&mut state, LobbyButton::LoadoutCard(index));
                     }
@@ -14027,7 +13964,7 @@ mod tests {
         assert_eq!(card_title(&state, index), (roster_text(a.name), PAPER));
         assert_eq!(
             card_summary(&state, index),
-            (format!("Supported | {}", roster_text(a.effect)), BRASS)
+            (roster_text(a.effect), BRASS)
         );
         assert_eq!(
             loadout_art_tint(&state, LoadoutArt::Card(index)),
@@ -14036,7 +13973,7 @@ mod tests {
         assert!(card_equipped(&state, index));
         assert_eq!(
             role_text(&state, &[], LobbyTextRole::LoadoutMark(index)).0,
-            "SLOT 1"
+            "Equipped - Slot 1"
         );
         let (bg, edge, _) = button_style(&state, &[], LobbyButton::LoadoutCard(index));
         assert_eq!(edge, GOLD);
@@ -14206,24 +14143,16 @@ mod tests {
                 let (label, _) = chip_text(&state, which);
                 assert_label_bounds(&label);
                 let (equipped, _) = equipped_slot_text(&state, which);
-                assert!(
-                    equipped.chars().count() <= EQUIPPED_SLOT_CHARS,
-                    "{equipped}"
-                );
-                assert!(!equipped.contains('\n'));
                 let detail = slot_detail(&state, which);
                 let retail_name = roster_text(state.local_commanders[which as usize].retail().name);
                 assert!(detail.contains(&retail_name), "{detail}");
+                assert_eq!(equipped, retail_name, "the whole name");
             }
             for which in 3..6u8 {
                 let (label, _) = chip_text(&state, which);
                 assert_label_bounds(&label);
                 let (equipped, _) = equipped_slot_text(&state, which);
-                assert!(
-                    equipped.chars().count() <= EQUIPPED_SLOT_CHARS,
-                    "{equipped}"
-                );
-                assert!(!equipped.contains('\n'));
+                assert!(!equipped.contains(['\n', '\u{2026}']), "{equipped}");
                 for guessed in GUESSED_BULLETIN_LABELS {
                     assert_ne!(label, *guessed);
                 }
@@ -14790,7 +14719,7 @@ mod tests {
         );
         assert_eq!(
             role_text(&state, &[], LobbyTextRole::LoadoutMark(3)).0,
-            "SLOT 1"
+            "Equipped - Slot 1"
         );
         open_loadout_context(&mut state, 3);
         apply_button(&mut state, LobbyButton::LoadoutContextUnequip);
@@ -14834,7 +14763,7 @@ mod tests {
         );
         assert_eq!(
             role_text(&state, &[], LobbyTextRole::LoadoutMark(index)).0,
-            "SLOT 1"
+            "Equipped - Slot 1"
         );
         open_loadout_context(&mut state, index);
         apply_button(&mut state, LobbyButton::LoadoutContextSlot(2));
@@ -15075,42 +15004,6 @@ mod tests {
         assert_eq!(scroll.flex_shrink, 1.0);
     }
 
-    #[test]
-    fn commander_and_bulletin_cards_share_one_clipped_size() {
-        let mut app = App::new();
-        app.add_plugins(MinimalPlugins);
-        {
-            let mut commands = app.world_mut().commands();
-            commands.spawn(Node::default()).with_children(|parent| {
-                spawn_loadout_card(parent, 0);
-                spawn_bulletin_tier(parent, 0);
-            });
-        }
-        app.world_mut().flush();
-        let expected = loadout_card_node();
-        let mut cards = app.world_mut().query::<(&LobbyButton, &Node)>();
-        let mut seen = 0usize;
-        let mut commander = false;
-        let mut bulletin = false;
-        let bulletin_index = bulletin_card_index(0, 0);
-        for (button, node) in cards.iter(app.world()) {
-            let LobbyButton::LoadoutCard(index) = *button else {
-                continue;
-            };
-            assert_eq!(node.width, Val::Px(LOADOUT_CARD_W), "card {index}");
-            assert_eq!(node.height, Val::Px(LOADOUT_CARD_H), "card {index}");
-            assert_eq!(node.flex_shrink, 0.0, "card {index}");
-            assert_eq!(node.overflow, Overflow::clip(), "card {index}");
-            assert_eq!(node, &expected, "card {index}");
-            commander |= index == 0;
-            bulletin |= index == bulletin_index;
-            seen += 1;
-        }
-        assert!(commander, "commander card 0");
-        assert!(bulletin, "bulletin card in tier 0");
-        assert_eq!(seen, 1 + TIER_SLOTS);
-    }
-
     // ----- Milestone 19: profiles, replays, AI filter, map picker, camera setting -----
 
     /// A fresh, empty folder under the system temp dir (never inside the repo).
@@ -15277,6 +15170,7 @@ mod tests {
         }
         // The launch carries the saved picks.
         set_local_army(&mut fresh, Faction::Okw);
+        edit_slot(&mut fresh, 1, SlotEdit::Faction(Faction::Soviet));
         launch_local_or_host(&mut fresh);
         let launch = fresh.pending_launch.take().expect("launch");
         assert_eq!(
@@ -15436,18 +15330,12 @@ mod tests {
         assert!(state.text_edit.is_none());
         assert_eq!(state.profiles.profile_names().len(), 2);
 
-        // Camera preference: default on, toggled off, saved, reloaded.
+        // Camera preference: default on, switched off in the Options window, saved, reloaded.
         assert!(state.camera_face_battlefield());
-        assert_eq!(
-            role_text(&state, &[], LobbyTextRole::CameraStart).0,
-            "Camera: Face Battlefield"
-        );
-        apply_button(&mut state, LobbyButton::ToggleCameraStart);
+        let mut options = GameOptions::default();
+        options.toggle(OptionsRow::CameraFacing);
+        assert_eq!(reconcile_camera_facing(&mut state, &mut options, false, true), (true, false));
         assert!(!state.camera_face_battlefield());
-        assert_eq!(
-            role_text(&state, &[], LobbyTextRole::CameraStart).0,
-            "Camera: Fixed North"
-        );
         let mut reopened = LobbyState::new(Vec::new(), "maps/test.sgb", true);
         reopened.use_profile_file(Some(path.clone()));
         assert!(!reopened.camera_face_battlefield());
@@ -15608,10 +15496,8 @@ mod tests {
         assert_eq!(row.tag(), "[Auto]");
         let line = replay_line(row);
         assert!(line.starts_with("[Auto]  Red Ball Express"), "{line}");
-        assert!(
-            line.contains("Soviet + US Forces vs Wehrmacht + OKW"),
-            "{line}"
-        );
+        // The armies are on the details card beside the list.
+        assert!(line.contains("|  2v2  |"), "{line}");
         assert!(line.contains("12:34"), "{line}");
         // Legacy `.oc2rec` replays from v0.85.0 and earlier are still listed and readable.
         let legacy_path = dir.join("legacy_match.oc2rec");
@@ -15780,7 +15666,8 @@ mod tests {
         apply_button(&mut state, LobbyButton::ReplayRow(2));
         apply_button(&mut state, LobbyButton::ReplayRename);
         assert_eq!(state.text_edit, Some(TextEditTarget::ReplayName));
-        clear_text(&mut state);
+        // The field has the focus at once, with the old name selected: typing replaces it.
+        assert!(role_text(&state, &[], LobbyTextRole::ReplayRenameText).0.contains("Langreskaya]"));
         type_text(&mut state, "First Win");
         assert!(
             role_text(&state, &[], LobbyTextRole::ReplayRenameText)
@@ -15795,8 +15682,13 @@ mod tests {
         assert!(replay_line(renamed).starts_with("[Saved]"));
         assert!(dir.join("First_Win.pz2rec").exists());
 
-        // Escape cancels a rename before it closes the sheet.
+        // Backspace edits the old name instead.
         apply_button(&mut state, LobbyButton::ReplayRename);
+        type_text_edit(&mut state, &key_event(KeyCode::Backspace, Key::Backspace));
+        assert_eq!(state.text_buffer, "First Wi");
+        type_text(&mut state, "n");
+        assert_eq!(state.text_buffer, "First Win");
+        // Escape cancels a rename before it closes the sheet.
         dismiss_escape(&mut state);
         assert!(state.text_edit.is_none() && state.replays_modal_open);
         dismiss_escape(&mut state);
@@ -15810,6 +15702,15 @@ mod tests {
         assert!(!doomed.exists());
         assert_eq!(state.replay_entries.len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
+
+        // The folder button makes the folder when no match was recorded yet, and leaves the
+        // sheet without a button where there is no folder to show.
+        assert!(!dir.exists());
+        assert_eq!(replays_folder(&state).unwrap(), dir);
+        assert!(dir.is_dir() && button_style(&state, &[], LobbyButton::ReplayFolder).2);
+        let _ = std::fs::remove_dir_all(&dir);
+        state.replays_dir = None;
+        assert!(replays_folder(&state).is_err() && !button_style(&state, &[], LobbyButton::ReplayFolder).2);
     }
 
     /// No community player's name reaches the lobby: the list holds the curated generals only,
@@ -16368,13 +16269,15 @@ mod m25_options_tests {
             hud_layout: HudLayout::Compact,
             face_battlefield_camera: false,
             extended_camera_zoom: true,
+            competitive_camera: false,
             afk_ai_takeover_secs: 120,
             distinct_tactical_pings: true,
             auto_vault: true,
             show_targeting_line: true,
             ssao_enabled: !GameOptions::default().ssao_enabled,
             display_mode: DisplayMode::BorderlessFullscreen,
-            attack_stance: AttackStance::StandGround,
+            allow_live_spectating: false,
+            in_match_music: false,
             class_attack_stances: BTreeMap::from([
                 (StanceUnitClass::Infantry, AttackStance::SmartCloseIn),
                 (StanceUnitClass::TankDestroyer, AttackStance::NoFowChase),
@@ -16501,6 +16404,21 @@ mod m25_options_tests {
         assert_eq!(OptionsRow::CameraFacing.label(), "Default Camera Facing");
     }
 
+    /// The camera's facing is the player's, not the match's: it has its row in Options under
+    /// Graphics, is kept in options.json, and the lobby has no button for it.
+    #[test]
+    fn camera_facing_lives_in_the_graphics_options_and_is_kept() {
+        assert_eq!(OptionsRow::CameraFacing.tab(), OptionsTab::Graphics);
+        let dir = std::env::temp_dir().join(format!("poz2-camera-options-{}", std::process::id()));
+        let path = dir.join("options.json");
+        let mut options = GameOptions::default();
+        options.toggle(OptionsRow::CameraFacing);
+        options.save_to(&path).unwrap();
+        assert!(!GameOptions::load_from(&path).face_battlefield_camera);
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(MatchRuleField::ALL.iter().all(|rule| !rule.label().contains("Camera Fac")));
+    }
+
     #[test]
     fn camera_facing_option_flips_between_battlefield_and_classic_north() {
         let mut o = GameOptions::default();
@@ -16512,7 +16430,7 @@ mod m25_options_tests {
     }
 
     #[test]
-    fn camera_facing_option_stays_in_step_with_the_lobby_button() {
+    fn camera_facing_option_stays_in_step_with_the_profile() {
         let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
         let mut o = GameOptions::default();
         // Startup: the lobby's saved profile wins over freshly loaded options.
@@ -16524,8 +16442,8 @@ mod m25_options_tests {
         o.toggle(OptionsRow::CameraFacing);
         assert_eq!(reconcile_camera_facing(&mut state, &mut o, false, true), (true, false));
         assert!(state.camera_face_battlefield());
-        // The lobby button changed: the options follow.
-        toggle_camera_start(&mut state);
+        // Another profile came in: the options follow.
+        state.profiles.camera_face_battlefield = false;
         assert_eq!(reconcile_camera_facing(&mut state, &mut o, false, false), (false, true));
         assert!(!o.face_battlefield_camera);
     }
@@ -16616,13 +16534,13 @@ mod m39_lane_b1_options_tests {
     }
 
     #[test]
-    fn m39_defaults_are_retail_zoom_sixty_second_afk_and_classic_pings() {
+    fn m39_defaults_are_standard_zoom_sixty_second_afk_and_classic_pings() {
         let o = GameOptions::default();
         assert!(!o.extended_camera_zoom);
         assert_eq!(o.afk_ai_takeover_secs, 60);
         assert!(!o.distinct_tactical_pings);
-        assert_eq!(o.value_text(OptionsRow::ExtendedCameraZoom), "Off (Classic)");
-        assert_eq!(o.value_text(OptionsRow::AfkAiTakeover), "1 min");
+        assert_eq!(o.value_text(OptionsRow::ExtendedCameraZoom), "Standard");
+        assert_eq!(o.value_text(OptionsRow::AfkAiTakeover), "60 s");
         assert_eq!(o.value_text(OptionsRow::DistinctTacticalPings), "Off (Classic)");
         assert_eq!(o.afk_takeover_timeout_secs(), Some(60.0));
     }
@@ -16638,10 +16556,10 @@ mod m39_lane_b1_options_tests {
         }
         // Each row once, and the rows of a tab together.
         let tabs: Vec<OptionsTab> = OptionsRow::ALL.iter().map(|row| row.tab()).collect();
-        assert_eq!(tabs.chunk_by(|a, b| a == b).count(), 3, "{tabs:?}");
+        assert_eq!(tabs.chunk_by(|a, b| a == b).count(), 4, "{tabs:?}");
         let rows: std::collections::HashSet<_> = OptionsRow::ALL.into_iter().collect();
         assert_eq!(rows.len(), OptionsRow::ALL.len());
-        assert_eq!(OptionsRow::ExtendedCameraZoom.label(), "Extended Camera Zoom");
+        assert_eq!(OptionsRow::ExtendedCameraZoom.label(), "Max Zoom Out");
         assert_eq!(OptionsRow::AfkAiTakeover.label(), "AFK AI Auto-Takeover");
         assert_eq!(OptionsRow::DistinctTacticalPings.label(), "Distinct Tactical Pings");
         assert!(OptionsRow::ExtendedCameraZoom.is_toggle());
@@ -16650,39 +16568,66 @@ mod m39_lane_b1_options_tests {
     }
 
     #[test]
-    fn m39_toggles_cycle_and_afk_steps_through_its_four_choices() {
+    fn toggles_flip_and_the_afk_time_steps_by_a_quarter_minute() {
         let mut o = GameOptions::default();
         o.toggle(OptionsRow::ExtendedCameraZoom);
         assert!(o.extended_camera_zoom);
-        assert_eq!(o.value_text(OptionsRow::ExtendedCameraZoom), "On (Extended)");
+        assert_eq!(o.value_text(OptionsRow::ExtendedCameraZoom), "Free Zoom");
+        o.toggle(OptionsRow::ExtendedCameraZoom);
+        assert_eq!((o.extended_camera_zoom, o.camera_zoom()), (false, CameraZoom::Competitive));
+        o.toggle(OptionsRow::ExtendedCameraZoom);
+        assert_eq!(o.camera_zoom(), CameraZoom::Standard);
         o.nudge(OptionsRow::DistinctTacticalPings, 1);
         assert!(o.distinct_tactical_pings);
         assert_eq!(o.value_text(OptionsRow::DistinctTacticalPings), "On (Typed)");
 
-        // `>` from 1 min: 2 min, 5 min, then it stays at the top.
         o.nudge(OptionsRow::AfkAiTakeover, 1);
-        assert_eq!(o.afk_ai_takeover_secs, 120);
-        o.nudge(OptionsRow::AfkAiTakeover, 1);
-        assert_eq!(o.afk_ai_takeover_secs, 300);
-        assert_eq!(o.value_text(OptionsRow::AfkAiTakeover), "5 min");
-        o.nudge(OptionsRow::AfkAiTakeover, 1);
-        assert_eq!(o.afk_ai_takeover_secs, 300);
-        // `<` walks down to Off (no 30 s stop, BUG-090) and stays there.
-        for want in [120, 60, 0, 0] {
+        assert_eq!((o.afk_ai_takeover_secs, o.value_text(OptionsRow::AfkAiTakeover).as_str()), (75, "75 s"));
+        // Down to the shortest, then Off, and it stays there.
+        for want in [60, 45, 30, 0, 0] {
             o.nudge(OptionsRow::AfkAiTakeover, -1);
             assert_eq!(o.afk_ai_takeover_secs, want);
         }
         assert_eq!(o.value_text(OptionsRow::AfkAiTakeover), "Off");
         assert_eq!(o.afk_takeover_timeout_secs(), None);
-        // A click on the value cycles and wraps: Off -> 1 min -> 2 min -> 5 min -> Off.
-        for want in [60, 120, 300, 0] {
-            o.toggle(OptionsRow::AfkAiTakeover);
-            assert_eq!(o.afk_ai_takeover_secs, want);
+        o.nudge(OptionsRow::AfkAiTakeover, 1);
+        assert_eq!(o.afk_ai_takeover_secs, 30, "up from Off is the shortest");
+        o.nudge(OptionsRow::AfkAiTakeover, 10_000);
+        assert_eq!(o.afk_ai_takeover_secs, GameOptions::AFK_AI_TAKEOVER_MAX_SECS);
+    }
+
+    /// Both newer switches are on for a file that has never heard of them, and an older
+    /// file's stance for all units becomes each kind's.
+    #[test]
+    fn an_older_file_keeps_its_stances_and_gets_the_newer_switches() {
+        let path = temp_options("older_stance");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"attack_stance": "StandGround", "class_attack_stances": {"Tank": "Classic", "Infantry": "NoFowChase"}}"#,
+        )
+        .unwrap();
+        let mut o = GameOptions::load_from(&path);
+        assert!(o.allow_live_spectating && o.in_match_music);
+        assert_eq!(o.attack_stance, AttackStance::Classic);
+        let stance = |o: &GameOptions, class| o.value_text(OptionsRow::ClassAttackStance(class));
+        assert_eq!(stance(&o, StanceUnitClass::Tank), "Classic");
+        assert_eq!(stance(&o, StanceUnitClass::Infantry), "No fog chase");
+        assert_eq!(stance(&o, StanceUnitClass::IndirectFire), "Stand ground");
+        o.reset_stances();
+        assert!(StanceUnitClass::ALL.iter().all(|c| stance(&o, *c) == "Classic"));
+        for row in [OptionsRow::AllowLiveSpectating, OptionsRow::InMatchMusic] {
+            assert_eq!(o.value_text(row), "On");
+            o.toggle(row);
+            assert_eq!(o.value_text(row), "Off");
         }
+        o.save_to(&path).unwrap();
+        assert_eq!(GameOptions::load_from(&path), o);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
-    fn m39_options_round_trip_and_odd_afk_values_snap_to_a_choice() {
+    fn m39_options_round_trip_and_odd_afk_values_are_kept() {
         let path = temp_options("roundtrip");
         let saved = GameOptions {
             extended_camera_zoom: true,
@@ -16692,10 +16637,9 @@ mod m39_lane_b1_options_tests {
         };
         saved.save_to(&path).expect("save");
         assert_eq!(GameOptions::load_from(&path), saved);
-        // A hand-edited 100 s snaps to the nearest offered choice (120 s).
         std::fs::write(&path, r#"{"afk_ai_takeover_secs": 100}"#).unwrap();
         let odd = GameOptions::load_from(&path);
-        assert_eq!(odd.afk_ai_takeover_secs, 120);
+        assert_eq!(odd.afk_ai_takeover_secs, 100, "any time is as good as a preset");
         assert!(!odd.extended_camera_zoom, "missing keys keep their defaults");
         // An older options.json without the M39 keys loads the M39 defaults.
         std::fs::write(&path, r#"{"hud_scale": 1.0}"#).unwrap();
@@ -16706,30 +16650,17 @@ mod m39_lane_b1_options_tests {
     }
 
     #[test]
-    fn bug090_afk_minimum_is_one_minute_and_old_short_values_rise_to_it() {
-        assert_eq!(GameOptions::AFK_AI_TAKEOVER_STEPS, [0, 60, 120, 300]);
-        assert_eq!(GameOptions::AFK_AI_TAKEOVER_MIN_SECS, 60);
-        // Off stays Off; every saved 1..=60 (the old 30 s choice too) becomes 1 min.
-        assert_eq!(GameOptions::snap_afk_secs(0), 0);
-        for secs in [1, 5, 10, 29, 30, 31, 45, 59, 60] {
-            assert_eq!(GameOptions::snap_afk_secs(secs), 60, "{secs}");
+    fn an_afk_time_is_half_a_minute_or_more() {
+        assert_eq!(GameOptions::AFK_AI_TAKEOVER_PRESETS, [0, 60, 120, 180]);
+        for (typed, kept) in [(0, 0), (1, 30), (29, 30), (30, 30), (31, 31), (90, 90), (99_999, 3600)] {
+            assert_eq!(GameOptions::clamp_afk_secs(typed), kept, "{typed}");
         }
-        assert_eq!(GameOptions::snap_afk_secs(89), 60);
-        assert_eq!(GameOptions::snap_afk_secs(100), 120);
-        assert_eq!(GameOptions::snap_afk_secs(250), 300);
-        assert_eq!(GameOptions::snap_afk_secs(10_000), 300);
-        // A saved options.json holding the removed 30 s loads as one minute.
-        let path = temp_options("bug090");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, r#"{"afk_ai_takeover_secs": 30}"#).unwrap();
-        let o = GameOptions::load_from(&path);
-        assert_eq!(o.afk_ai_takeover_secs, 60);
-        assert_eq!(o.afk_takeover_timeout_secs(), Some(60.0));
-        assert_eq!(o.value_text(OptionsRow::AfkAiTakeover), "1 min");
-        // Even an unclamped struct never times out sooner than a minute.
+        for preset in GameOptions::AFK_AI_TAKEOVER_PRESETS {
+            assert_eq!(GameOptions::clamp_afk_secs(preset), preset);
+        }
+        // Even an unclamped struct never times out sooner.
         let raw = GameOptions { afk_ai_takeover_secs: 15, ..GameOptions::default() };
-        assert_eq!(raw.afk_takeover_timeout_secs(), Some(60.0));
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        assert_eq!(raw.afk_takeover_timeout_secs(), Some(30.0));
     }
 }
 
@@ -16775,7 +16706,7 @@ mod m41_lobby_tests {
         let want = [
             (MatchRuleField::VictoryMode, "500 VP"),
             (MatchRuleField::Resources, "Standard"),
-            (MatchRuleField::StartPositions, "Fixed"),
+            (MatchRuleField::StartPositions, "Standard"),
             (MatchRuleField::ResourceTransfers, "Off"),
             (MatchRuleField::TransferTax, "15%"),
             (MatchRuleField::UnitTransfers, "Off"),
@@ -16980,7 +16911,7 @@ mod m41_lobby_tests {
     }
 
     #[test]
-    fn m54_server_json_prefills_the_address_and_quick_connect_joins_it() {
+    fn m54_server_json_prefills_the_address_and_connect_joins_it() {
         use crate::startup::ServerAddrSource;
         // No server.json, no --server: the server this build came with.
         let mut state = LobbyState::new(Vec::new(), "x.sgb", true);
@@ -16990,15 +16921,13 @@ mod m41_lobby_tests {
         let mut state = LobbyState::new(Vec::new(), "x.sgb", true);
         assert_eq!(state.prefill_server_addr_from(None, None, None), None);
         assert_eq!(state.ranked.server_addr, DEFAULT_SERVER_ADDR);
-        // server.json fills the field, and the main menu's button names it.
+        // server.json fills the field.
         let mut state = LobbyState::new(Vec::new(), "x.sgb", true);
         assert_eq!(state.prefill_server_addr(None, Some("friends.example:7777")), Some(ServerAddrSource::ServerJson));
         assert_eq!(state.ranked.server_addr, "friends.example:7777");
-        assert_eq!(state.m41_text(M41LobbyText::QuickConnect), "Connect to Server (friends.example:7777)");
         assert!(state.status_text.contains("friends.example:7777"));
-        // One click: the draft panel opens and the connect request is queued.
-        state.apply_m41_button(M41LobbyButton::QuickConnect);
-        assert!(state.ranked.open);
+        // One click in Custom Matches: the connect request is queued.
+        state.apply_m41_button(M41LobbyButton::ServerConnect);
         let req = state.take_server_session_request().expect("quick connect request");
         assert_eq!(req.addr, "friends.example:7777");
         assert!(!req.self_host);
@@ -17247,7 +17176,8 @@ mod m41_lobby_tests {
             .commands()
             .spawn(Node::default())
             .with_children(|root| {
-                spawn_match_rules_block(root);
+                match_rules_sheet::spawn_rules_sheet(root);
+                spawn_m41_button(root, M41LobbyButton::OpenDraft, None, "Draft", Val::Px(100.0), 30.0, 12.0);
                 spawn_m41_draft_modal(root);
             });
         app.add_systems(Update, handle_m41_lobby_panels);
@@ -17336,6 +17266,7 @@ mod m47d_lobby_tests {
             sides: [vec![(-100.0, -50.0), (-100.0, 50.0)], vec![(100.0, -50.0), (100.0, 50.0)]],
             width: 400.0,
             height: 400.0,
+            on_picture: WHOLE_PICTURE,
         });
         state
     }
@@ -17481,7 +17412,7 @@ mod m47d_lobby_tests {
     fn start_positions_cycle_fixed_random_team_pick() {
         let mut state = LobbyState::new(Vec::new(), "x.sgb", true);
         let text = |s: &LobbyState| s.m41_text(M41LobbyText::RuleValue(MatchRuleField::StartPositions));
-        assert_eq!(text(&state), "Fixed");
+        assert_eq!(text(&state), "Standard");
         state.cycle_match_rule(MatchRuleField::StartPositions);
         assert_eq!(text(&state), "Random");
         assert!(!state.team_pick_active());
@@ -17492,7 +17423,7 @@ mod m47d_lobby_tests {
         assert_eq!(rules.starting_positions, poz2_sim::StartingPositions::Fixed);
         assert!(state.team_pick_active());
         state.cycle_match_rule(MatchRuleField::StartPositions);
-        assert_eq!(text(&state), "Fixed");
+        assert_eq!(text(&state), "Standard");
         assert!(!state.active_match_rules().team_start_pick);
     }
 
@@ -17687,6 +17618,14 @@ mod m47d_lobby_tests {
                 }
             }
         }
+        // The pictures of these three are square sheets with the long map in the middle.
+        for stem in ["4p_road_to_kharkov", "4p_trois_pont", "6p_lazenrath_ambush"] {
+            let layout = StartSpotLayout::load(&vfs, &format!("data/scenarios/mp/{stem}/{stem}.sgb"));
+            let Some(StartSpotLayout { width, height, on_picture: [_, _, across, down], .. }) = layout else {
+                panic!("{stem}: no start spots");
+            };
+            assert!((across / down - width / height).abs() < 0.01, "{stem}: {across} x {down} of the picture");
+        }
         assert_eq!(checked, 44, "all 44 ranked maps checked");
         assert!(missing_mm.is_empty(), "maps without _mm.tga: {missing_mm:#?}");
         assert!(oob_spots.is_empty(), "out-of-bounds start bubbles: {oob_spots:#?}");
@@ -17864,7 +17803,7 @@ mod m51_net_lobby_tests {
         poll_until(&mut guest, "own ready flag", |s| guest_ready(s) == Some(true));
         assert_eq!(role_text(&guest, &[], LobbyTextRole::Start).0, "Ready [x]");
         poll_until(&mut host_state, "the guest's ready flag", |s| s.lobby.slots[1].ready);
-        assert_eq!(role_text(&host_state, &[], LobbyTextRole::Presence(1)).0, "READY");
+        assert_eq!(role_text(&host_state, &[], LobbyTextRole::SeatLine(1)).0, "READY");
 
         no_countdown(&host_state);
         launch_local_or_host(&mut host_state);
@@ -18423,23 +18362,6 @@ mod bug144_lobby_layout_tests {
         let sidebar_w = lobby_sidebar_width(viewport);
         let sidebar = single::<LobbySidebar>(world);
         world.get_mut::<Node>(sidebar).unwrap().width = Val::Px(sidebar_w);
-        let values: Vec<Entity> = world
-            .query::<(Entity, &M41LobbyButton)>()
-            .iter(world)
-            .filter(|(_, button)| is_rule_value_button(button))
-            .map(|(e, _)| e)
-            .collect();
-        for value in values {
-            world.get_mut::<Node>(value).unwrap().width = Val::Px(rule_value_width(sidebar_w));
-        }
-        let labels: Vec<Entity> = world.query_filtered::<Entity, With<LobbyRuleLabel>>().iter(world).collect();
-        for label in labels {
-            world.get_mut::<TextFont>(label).unwrap().font_size = rule_label_font(sidebar_w);
-        }
-        let panels: Vec<Entity> = world.query_filtered::<Entity, With<LobbyRulesPanel>>().iter(world).collect();
-        for panel in panels {
-            world.get_mut::<Node>(panel).unwrap().padding = rules_panel_padding(sidebar_w);
-        }
         let mut lay = Layout::default();
         resolve(world, root, viewport, &mut lay);
         lay
@@ -18495,38 +18417,11 @@ mod bug144_lobby_layout_tests {
                 LobbyTextRole::AiLevel(_) => (1..=20u8)
                     .map(|l| format!("Lvl {l} ({})", ai_level_tier(l)))
                     .collect(),
-                LobbyTextRole::ModsButton => vec!["Mods".into(), "Mods (99)".into()],
-                LobbyTextRole::Team(_) => vec!["Switch to Team 2".into(), "Move to Team 2".into()],
-                LobbyTextRole::CameraStart => {
-                    vec!["Camera: Face Battlefield".into(), "Camera: Fixed North".into()]
-                }
-                LobbyTextRole::JoinAddr => vec![
-                    "127.0.0.1:17777_".into(),
-                    "poz2.friends.example.net:17777_".into(),
-                    "[2001:db8:85a3::8a2e:370:7334]:17777_".into(),
-                ],
+                LobbyTextRole::ModsButton => vec!["MODS".into(), "MODS (99)".into()],
                 LobbyTextRole::Start => {
-                    ["Start Game", "Ready Up", "Ready [x]", "Waiting for Host", "START MATCH"].map(String::from).to_vec()
+                    ["START MATCH", "Ready Up", "Ready [x]", "Waiting for Host", "CANCEL START", "NOT READY"].map(String::from).to_vec()
                 }
                 other => panic!("no worst-case labels for lobby button role {other:?}"),
-            };
-            return Some(values);
-        }
-        if let Some(role) = world.get::<M41LobbyText>(text) {
-            let values: Vec<String> = match role {
-                M41LobbyText::RuleValue(_) => [
-                    "250 VP", "500 VP", "1000 VP", "Annihilation", "Standard", "High (1.5x)",
-                    "Fixed", "Random", "Team Pick", "On", "Off", "50%",
-                ]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-                M41LobbyText::TransferTaxEdit => vec!["50|%".into(), "50% ...".into()],
-                M41LobbyText::QuickConnect => vec![
-                    "Connect to Server (127.0.0.1:17777)".into(),
-                    "Connect to Server (poz2.friends.example:17777)".into(),
-                ],
-                other => panic!("no worst-case labels for Match Rules role {other:?}"),
             };
             return Some(values);
         }
@@ -18591,12 +18486,13 @@ mod bug144_lobby_layout_tests {
         let area = single::<LobbyRosterArea>(&mut world);
         let sidebar = single::<LobbySidebar>(&mut world);
         // Rosters then sidebar, side by side in one row.
-        let body = world.get::<Parent>(area).unwrap().get();
+        let left = world.get::<Parent>(area).unwrap().get();
+        let body = world.get::<Parent>(left).unwrap().get();
         assert_eq!(world.get::<Parent>(sidebar).unwrap().get(), body);
         assert_eq!(world.get::<Node>(body).unwrap().flex_direction, FlexDirection::Row);
         let order = children_of(&world, body);
         let pos = |e| order.iter().position(|x| *x == e).unwrap();
-        assert!(pos(area) < pos(sidebar), "rosters left, sidebar right");
+        assert!(pos(left) < pos(sidebar), "rosters left, sidebar right");
         // Team 1 | VS | Team 2.
         let mut columns: Vec<(Entity, u8)> = world
             .query::<(Entity, &LobbyRosterColumn)>()
@@ -18607,7 +18503,11 @@ mod bug144_lobby_layout_tests {
         assert_eq!(columns.iter().map(|c| c.1).collect::<Vec<_>>(), vec![0, 1]);
         let roster = children_of(&world, area);
         assert_eq!(roster.len(), 3);
-        assert_eq!((roster[0], roster[2]), (columns[0].0, columns[1].0));
+        // Each column stands in its own riveted frame.
+        for (frame, (column, _)) in [roster[0], roster[2]].into_iter().zip(&columns) {
+            assert_eq!(world.get::<Chrome>(frame), Some(&Chrome::Plate(Plate::RivetedFrame)));
+            assert_eq!(children_of(&world, frame), [*column]);
+        }
         // Team headers in the team colours.
         let headers: Vec<(u8, Color)> = world
             .query::<(&LobbyTeamHeader, &BackgroundColor)>()
@@ -18619,8 +18519,8 @@ mod bug144_lobby_layout_tests {
             let want = if team == 0 { ALLIES } else { AXIS };
             assert_eq!(bg.to_srgba().with_alpha(1.0), want.to_srgba());
         }
-        // Sidebar order: map preview, the scrolling middle with Match Rules, then the
-        // pinned footer holding Resume Match over Start (BUG-225, BUG-269).
+        // Sidebar order: the map's name and Change Map, the map, the rules in one line, what
+        // scrolls, and the pinned footer with Start (BUG-225, BUG-269).
         let side = children_of(&world, sidebar);
         let holds = |world: &World, root: Entity, hit: &dyn Fn(Entity) -> bool| {
             let mut stack = vec![root];
@@ -18632,44 +18532,87 @@ mod bug144_lobby_layout_tests {
             }
             false
         };
-        let minimap = side
-            .iter()
-            .position(|e| holds(&world, *e, &|x| world.get::<LobbyMinimapImage>(x).is_some()))
-            .expect("minimap in the sidebar");
-        let middle = side
-            .iter()
-            .position(|e| world.get::<ListScroll>(*e) == Some(&ListScroll::Sidebar))
-            .expect("the sidebar's scrolling middle");
+        let place = |what: &str, hit: &dyn Fn(Entity) -> bool| {
+            side.iter().position(|e| holds(&world, *e, hit)).unwrap_or_else(|| panic!("{what} in the sidebar"))
+        };
+        let is_button = |x: Entity, want: LobbyButton| world.get::<LobbyButton>(x) == Some(&want);
+        let order = [
+            place("Change Map", &|x| is_button(x, LobbyButton::OpenMap)),
+            place("the map", &|x| world.get::<LobbyMinimapImage>(x).is_some()),
+            place("Match Rules", &|x| is_button(x, LobbyButton::OpenRules)),
+            place("the scrolling middle", &|x| world.get::<ListScroll>(x) == Some(&ListScroll::Sidebar)),
+            place("the footer", &|x| world.get::<LobbySidebarFooter>(x).is_some()),
+        ];
+        assert!(order.is_sorted() && order[0] == 0, "{order:?}");
         assert!(
-            holds(&world, side[middle], &|x| world.get::<LobbyRuleRow>(x).is_some()),
-            "Match Rules scroll with the middle"
+            !side.iter().any(|e| holds(&world, *e, &|x| world.get::<LobbyRuleRow>(x).is_some())),
+            "the rules themselves have a sheet of their own"
         );
-        let footer = side
-            .iter()
-            .position(|e| world.get::<LobbySidebarFooter>(*e).is_some())
-            .expect("the sidebar's footer");
-        assert!(minimap < middle && middle < footer);
+        let [_, map, _, middle, footer] = order;
+        for fixed in [0, map, order[2]] {
+            assert_eq!(world.get::<Node>(side[fixed]).unwrap().flex_shrink, 0.0, "part {fixed} is squeezed");
+        }
         assert_eq!(footer + 1, side.len(), "the footer is the sidebar's last child (BUG-225)");
         let mid_node = world.get::<Node>(side[middle]).unwrap();
         assert!(mid_node.flex_grow > 0.0, "the middle fills the sidebar, pushing the footer down");
         assert_eq!(mid_node.overflow, Overflow::scroll_y());
         assert_eq!(world.get::<Node>(side[footer]).unwrap().flex_shrink, 0.0);
         let foot = children_of(&world, side[footer]);
-        let buttons: Vec<Option<&LobbyButton>> =
-            foot.iter().map(|e| world.get::<LobbyButton>(*e)).collect();
+        assert!(world.get::<match_pane::LobbyStartWarning>(foot[0]).is_some(), "the warning stands over Start");
+        let buttons: Vec<Option<&LobbyButton>> = foot[1..].iter().map(|e| world.get::<LobbyButton>(*e)).collect();
         assert_eq!(
             buttons,
-            vec![None, Some(&LobbyButton::Resume), Some(&LobbyButton::Start)],
-            "M78's Browse Matches / Automatch row, then Resume Match right above Start, the last control (BUG-225)"
+            [LobbyButton::Resume, LobbyButton::StartDraft, LobbyButton::Start].each_ref().map(Some),
+            "Start is the last control (BUG-225)"
         );
-        let online: Vec<online::M78Button> = children_of(&world, foot[0])
-            .iter()
-            .filter_map(|e| world.get::<online::M78Button>(*e).copied())
-            .collect();
-        assert_eq!(online, vec![online::M78Button::OpenBrowser, online::M78Button::OpenAutomatch]);
-        let start_node = world.get::<Node>(foot[2]).unwrap();
+        let start_node = world.get::<Node>(foot[3]).unwrap();
         assert_eq!(start_node.width, Val::Percent(100.0));
         assert!(px(start_node.height) >= 50.0, "Start is the bold primary button");
+    }
+
+    /// The lobby is for this match: the ways to other matches are on the main menu, and the
+    /// ones by address in the Custom Matches window.
+    #[test]
+    fn the_match_lobby_holds_nothing_but_the_match() {
+        use online::{M78Button, M78Layer};
+        let mut world = spawn_menu();
+        let mut shown = Vec::new();
+        let mut stack = vec![single::<LobbyRosterArea>(&mut world), single::<LobbySidebar>(&mut world)];
+        stack[0] = world.get::<Parent>(stack[0]).unwrap().get();
+        while let Some(e) = stack.pop() {
+            shown.push(e);
+            stack.extend(children_of(&world, e));
+        }
+        for e in &shown {
+            let lobby = world.get::<LobbyButton>(*e);
+            assert!(!matches!(lobby, Some(LobbyButton::Host | LobbyButton::Join | LobbyButton::JoinAddr | LobbyButton::OpenReplays)));
+            let online = world.get::<M78Button>(*e);
+            assert!(online.is_none_or(|b| matches!(b, M78Button::CopyCode | M78Button::HostP2p)), "{online:?}");
+            // The start pins on the map are the only ones of the older panels left.
+            let m41 = world.get::<M41LobbyButton>(*e);
+            assert!(m41.is_none_or(|b| matches!(b, M41LobbyButton::StartSpot(_))), "{m41:?}");
+        }
+        let bar = single::<match_pane::LobbyUtilityBar>(&mut world);
+        let captions: Vec<String> = children_of(&world, bar)
+            .iter()
+            .map(|b| world.get::<Text>(children_of(&world, *b)[0]).unwrap().0.clone())
+            .collect();
+        assert_eq!(captions, ["OPTIONS", "HOTKEYS", "MODS", "SWAP SIDES"]);
+
+        let layers: Vec<(Entity, M78Layer)> = world.query::<(Entity, &M78Layer)>().iter(&world).map(|(e, l)| (e, *l)).collect();
+        let browser = layers.iter().find(|(_, layer)| *layer == M78Layer::Browser).unwrap().0;
+        let (mut stack, mut found, mut servers) = (vec![browser], Vec::new(), Vec::new());
+        while let Some(e) = stack.pop() {
+            found.extend(world.get::<LobbyButton>(e).copied());
+            servers.extend(world.get::<M41LobbyButton>(e).copied());
+            stack.extend(children_of(&world, e));
+        }
+        for wanted in [LobbyButton::Host, LobbyButton::Join, LobbyButton::JoinAddr] {
+            assert!(found.contains(&wanted), "{wanted:?}");
+        }
+        for wanted in [M41LobbyButton::ServerAddr, M41LobbyButton::ServerConnect, M41LobbyButton::ServerSelfHost, M41LobbyButton::OpenDraft] {
+            assert!(servers.contains(&wanted), "{wanted:?}");
+        }
     }
 
     #[test]
@@ -18682,12 +18625,14 @@ mod bug144_lobby_layout_tests {
             LobbyButton::Resume,
             LobbyButton::Host,
             LobbyButton::Join,
-            LobbyButton::Rejoin,
             LobbyButton::JoinAddr,
             LobbyButton::OpenMap,
             LobbyButton::OpenMods,
-            LobbyButton::OpenReplays,
-            LobbyButton::ToggleCameraStart,
+            LobbyButton::OpenRules,
+            LobbyButton::ResetRules,
+            LobbyButton::CloseRules,
+            LobbyButton::SwapSides,
+            LobbyButton::LeaveRoom,
             LobbyButton::AddCpu(0),
             LobbyButton::AddCpu(1),
         ] {
@@ -18695,6 +18640,7 @@ mod bug144_lobby_layout_tests {
         }
         for slot in 0..8u8 {
             for wanted in [
+                LobbyButton::Team(slot),
                 LobbyButton::Faction(slot),
                 LobbyButton::Controller(slot),
                 LobbyButton::Remove(slot),
@@ -18713,8 +18659,9 @@ mod bug144_lobby_layout_tests {
         }
         for wanted in [
             M41LobbyButton::TransferTaxEdit,
+            M41LobbyButton::MapSides,
+            M41LobbyButton::Fog,
             M41LobbyButton::OpenDraft,
-            M41LobbyButton::QuickConnect,
         ] {
             assert!(m41.contains(&wanted), "{wanted:?} lost its button");
         }
@@ -18769,7 +18716,9 @@ mod bug144_lobby_layout_tests {
         }
         for (name, viewport) in window_widths() {
             let lay = layout_at(&mut world, viewport);
-            let bad: Vec<_> = lay.overflows.iter().filter(|(e, _, _)| menu.contains(e)).collect();
+            // The map takes its size from the window, see `sync_lobby_sidebar_width`.
+            let sized = |e: &Entity| world.get::<LobbyMapFrame>(*e).is_some();
+            let bad: Vec<_> = lay.overflows.iter().filter(|(e, _, _)| menu.contains(e) && !sized(e)).collect();
             assert!(bad.is_empty(), "{name} ({viewport:.0} px): rows overflow: {bad:?}");
             assert_eq!(lay.outer[&sidebar], lobby_sidebar_width(viewport), "{name}: sidebar width");
             // M81: the wide sidebar everywhere but the 4:3 window.
@@ -18856,152 +18805,6 @@ mod bug144_lobby_layout_tests {
             assert!(problems.is_empty(), "{name} ({viewport:.0} px):\n{}", problems.join("\n"));
         }
         assert!(checked > 100, "only {checked} labels checked");
-    }
-
-    /// M81: the Match Rules panel has room to breathe. Every rule's label keeps clear
-    /// space before its value button, every value fits its button with a margin, and the
-    /// rows hold their widths at 1080p, 1440p and 4K (and every HUD Scale).
-    #[test]
-    fn m81_match_rules_rows_have_breathing_room_at_1080p_1440p_and_4k() {
-        let labels: Vec<&str> =
-            MatchRuleField::ALL.iter().map(|field| field.label()).chain([CUSTOM_TAX_LABEL]).collect();
-        let longest = labels.iter().map(|text| label_width_px(text, RULE_LABEL_FONT)).fold(0.0, f32::max);
-        // The panel's own arithmetic: sidebar, less its chrome and the rules panel's.
-        let rules_inner = LOBBY_SIDEBAR_W
-            - 2.0 * (LOBBY_PANEL_PAD + LOBBY_PANEL_BORDER)
-            - 2.0 * (RULES_PAD + RULES_INNER_PAD_X + RULES_BORDER);
-        let cell = rules_inner - RULE_VALUE_W - RULE_ROW_GAP;
-        assert!(cell - longest >= RULE_LABEL_CLEARANCE, "longest label {longest} px in a {cell} px cell");
-        // Before M81 (a 344 px sidebar, 118 px buttons, 6 px of padding and of gap, 11 px
-        // labels) the longest label ended a few pixels short of its button.
-        let old_cell = 344.0 - 2.0 * (LOBBY_PANEL_PAD + LOBBY_PANEL_BORDER) - 2.0 * (6.0 + RULES_BORDER) - 118.0 - 6.0;
-        let old_longest = labels.iter().map(|text| label_width_px(text, 11.0)).fold(0.0, f32::max);
-        let (was, now) = (old_cell - old_longest + 6.0, cell - longest + RULE_ROW_GAP);
-        assert!(now >= was + 20.0 && now >= 30.0, "label to button: was {was} px, now {now} px");
-        assert!(RULE_ROW_SPACING >= 4.0 && RULES_PAD >= 10.0 && RULE_VALUE_H >= 26.0);
-
-        // Every value a rule can show fits its button with room on both sides.
-        let mut values: Vec<String> = Vec::new();
-        let mut rules = poz2_sim::MatchRules::default();
-        for field in MatchRuleField::ALL {
-            // Each rule cycles through its values and comes round again.
-            for _ in 0..12 {
-                values.push(match_rule_value_text(&rules, field));
-                cycle_match_rule(&mut rules, field);
-            }
-        }
-        values.extend(["Annihilation", "High (1.5x)", "Team Pick", "Standard", "1000 VP", "50%"].map(String::from));
-        for value in &values {
-            let w = label_width_px(value, RULE_VALUE_FONT);
-            assert!(w + 28.0 <= RULE_VALUE_W, "value {value:?} is {w} px in a {RULE_VALUE_W} px button");
-        }
-        // The width follows the window, smoothly between the two.
-        assert_eq!(lobby_sidebar_width(1920.0), LOBBY_SIDEBAR_W);
-        assert_eq!(lobby_sidebar_width(800.0), LOBBY_SIDEBAR_NARROW_W);
-        let between = lobby_sidebar_width(1250.0);
-        assert!(between > LOBBY_SIDEBAR_NARROW_W && between < LOBBY_SIDEBAR_W, "{between}");
-        assert!(rule_value_width(between) > RULE_VALUE_NARROW_W && rule_value_width(between) < RULE_VALUE_W);
-        assert!(values.iter().any(|v| v == "Annihilation") && values.iter().any(|v| v == "On"));
-
-        // The spawned menu, resolved at each window size.
-        let mut world = spawn_menu();
-        let sidebar = single::<LobbySidebar>(&mut world);
-        let area = single::<LobbyRosterArea>(&mut world);
-        let rows: Vec<Entity> = world.query_filtered::<Entity, With<LobbyRuleRow>>().iter(&world).collect();
-        assert_eq!(rows.len(), MatchRuleField::ALL.len() + 1, "one row per rule and the typed tax");
-        for (name, viewport) in window_widths() {
-            let lay = layout_at(&mut world, viewport);
-            // 720p, 1080p, 1440p and 4K (every HUD Scale) get the wide sidebar; only the
-            // 4:3 window, where the rosters need the room, keeps the old width.
-            let wide = name != "1024x768";
-            let sidebar_w = if wide { LOBBY_SIDEBAR_W } else { LOBBY_SIDEBAR_NARROW_W };
-            assert_eq!(lay.outer[&sidebar], sidebar_w, "{name}");
-            assert_eq!(lobby_sidebar_width(viewport), sidebar_w, "{name}");
-            let value_w = if wide { RULE_VALUE_W } else { RULE_VALUE_NARROW_W };
-            assert_eq!(rule_value_width(sidebar_w), value_w, "{name}");
-            // The narrow sidebar gives up the wide one's side margins with its width.
-            let row_w = rules_inner - (LOBBY_SIDEBAR_W - sidebar_w) + 2.0 * (RULES_INNER_PAD_X - rules_inner_pad_x(sidebar_w));
-            for &row in &rows {
-                let kids = children_of(&world, row);
-                let [label_cell, button] = kids[..] else { panic!("{name}: a rule row is a label and a button") };
-                assert_eq!(px(world.get::<Node>(row).unwrap().column_gap), RULE_ROW_GAP);
-                assert!((lay.outer[&row] - row_w).abs() < 0.5, "{name}: row {} px", lay.outer[&row]);
-                assert!((lay.outer[&button] - value_w).abs() < 0.5, "{name}: button {} px", lay.outer[&button]);
-                assert_eq!(px(world.get::<Node>(button).unwrap().height), RULE_VALUE_H);
-                let text = children_of(&world, label_cell)[0];
-                let spawned = world.get::<Text>(text).unwrap().0.clone();
-                let font = world.get::<TextFont>(text).unwrap().font_size;
-                assert_eq!(font, if wide { RULE_LABEL_FONT } else { RULE_LABEL_NARROW_FONT }, "{name}");
-                assert!(world.get::<LobbyRuleLabel>(text).is_some());
-                let free = lay.outer[&label_cell] - label_width_px(&spawned, font);
-                // The 4:3 window keeps the fit it had before M81; every other has room.
-                let clearance = if wide { RULE_LABEL_CLEARANCE } else { 4.0 };
-                assert!(free >= clearance, "{name}: {spawned:?} has {free} px to spare");
-            }
-            // The wider sidebar does not starve the rosters: both team columns keep
-            // well over half the menu.
-            assert!(lay.outer[&area] >= 1.5 * sidebar_w, "{name}: rosters {} px", lay.outer[&area]);
-        }
-    }
-
-    /// M82: "MATCH RULES", every rule label and every value button stand a clear margin
-    /// off the panel's steel frame (they hugged it: the frame art covers most of the old
-    /// 11.5 px), and the typed Custom Tax field sits directly under the Transfer Tax
-    /// selector instead of three unrelated rules further down.
-    #[test]
-    fn m82_match_rules_keep_a_side_margin_and_the_tax_controls_sit_together() {
-        let mut world = spawn_menu();
-        let panel = single::<LobbyRulesPanel>(&mut world);
-        let node = world.get::<Node>(panel).unwrap();
-        assert!(RULES_INNER_PAD_X >= 14.0);
-        assert_eq!(px(node.padding.left), RULES_PAD + RULES_INNER_PAD_X);
-        assert_eq!(node.padding.left, node.padding.right, "the same margin both sides");
-        assert_eq!((px(node.padding.top), px(node.padding.bottom)), (RULES_PAD, RULES_PAD));
-
-        // The heading and the rows are the panel's own children, so its padding insets
-        // them all; the rows keep their order with the two tax controls adjacent.
-        let kids = children_of(&world, panel);
-        let heading = kids
-            .iter()
-            .copied()
-            .find(|e| world.get::<Text>(*e).is_some_and(|t| t.0 == "MATCH RULES"))
-            .expect("the MATCH RULES heading is a child of the padded panel");
-        let rows: Vec<Entity> = kids.iter().copied().filter(|e| world.get::<LobbyRuleRow>(*e).is_some()).collect();
-        assert_eq!(rows.len(), MatchRuleField::ALL.len() + 1);
-        fn caption(world: &World, row: Entity) -> String {
-            let cell = children_of(world, row)[0];
-            world.get::<Text>(children_of(world, cell)[0]).unwrap().0.clone()
-        }
-        let captions: Vec<String> = rows.iter().map(|row| caption(&world, *row)).collect();
-        let tax = captions.iter().position(|c| c == "Transfer Tax").expect("Transfer Tax row");
-        assert_eq!(captions[tax + 1], CUSTOM_TAX_LABEL, "Custom Tax directly under Transfer Tax: {captions:?}");
-        let button_of = |row: Entity| *world.get::<M41LobbyButton>(children_of(&world, row)[1]).unwrap();
-        assert_eq!(button_of(rows[tax]), M41LobbyButton::Rule(MatchRuleField::TransferTax));
-        assert_eq!(button_of(rows[tax + 1]), M41LobbyButton::TransferTaxEdit);
-        // The other rules keep their order around the tax pair.
-        let others: Vec<&str> = captions.iter().map(String::as_str).filter(|c| *c != CUSTOM_TAX_LABEL).collect();
-        let expected: Vec<&str> = MatchRuleField::ALL.iter().map(|f| f.label()).collect();
-        assert_eq!(others, expected);
-
-        for (name, viewport) in window_widths() {
-            let lay = layout_at(&mut world, viewport);
-            let wide = name != "1024x768";
-            // Frame edge to content, each side: the border, the padding and the margin.
-            let inset = (lay.outer[&panel] - lay.inner[&panel]) / 2.0;
-            let want = RULES_BORDER + RULES_PAD + if wide { RULES_INNER_PAD_X } else { 0.0 };
-            assert!((inset - want).abs() < 0.01, "{name}: content {inset} px off the frame, want {want}");
-            assert!(lay.outer[&heading] <= lay.inner[&panel] + 0.5, "{name}: heading inside the margin");
-            for &row in &rows {
-                // A row spans the padded content box exactly: its label starts, and its
-                // value button ends, `inset` px inside the frame.
-                assert!((lay.outer[&row] - lay.inner[&panel]).abs() < 0.5, "{name}: {}", caption(&world, row));
-            }
-            assert!(lay.overflows.iter().all(|(e, ..)| !rows.contains(e) && *e != panel), "{name}: a rule row overflows");
-        }
-        // The margin did not come out of the labels or the buttons: the sidebar grew by it.
-        assert_eq!(LOBBY_SIDEBAR_W, 432.0 + 2.0 * RULES_INNER_PAD_X);
-        assert_eq!(rules_inner_pad_x(LOBBY_SIDEBAR_W), RULES_INNER_PAD_X);
-        assert_eq!(rules_inner_pad_x(LOBBY_SIDEBAR_NARROW_W), 0.0);
     }
 
     /// M81: the Map Picker has no Confirm step. A click on a map makes it the match's map
@@ -19111,27 +18914,6 @@ mod bug144_lobby_layout_tests {
         for line in MAP_PICKER_HINT.lines() {
             assert!(label_width_px(line, 12.0) <= 120.0, "{line:?}");
         }
-    }
-
-    #[test]
-    fn bug144_old_overflowing_labels_now_fit() {
-        // The four labels that overran the old two-per-row Match Rules grid, in their new
-        // one-per-row cells (sidebar content less the value button and gap).
-        let rules_inner = LOBBY_SIDEBAR_W
-            - 2.0 * (LOBBY_PANEL_PAD + LOBBY_PANEL_BORDER)
-            - 2.0 * (RULES_PAD + RULES_INNER_PAD_X + RULES_BORDER);
-        let cell = rules_inner - RULE_VALUE_W - RULE_ROW_GAP;
-        for field in MatchRuleField::ALL {
-            assert!(
-                label_width_px(field.label(), RULE_LABEL_FONT) <= cell,
-                "{} overflows its {cell}px cell",
-                field.label()
-            );
-        }
-        assert!(label_width_px(CUSTOM_TAX_LABEL, RULE_LABEL_FONT) <= cell);
-        // In the old grid: a 137px cell less an 86px button.
-        let old_cell = 137.0 - 86.0;
-        assert!(label_width_px("Resource Transfers", 10.0) > old_cell);
     }
 
     #[test]
@@ -19278,19 +19060,24 @@ mod bug269_sidebar_layout_tests {
         app.world_mut().flush();
         let status = role_entity(&mut app, LobbyTextRole::Status);
         app.world_mut().get_mut::<Text>(status).unwrap().0 = REJOIN_STATUS.into();
+        app.insert_resource(state);
+        app.add_systems(Update, sync_lobby_sidebar_width);
         for _ in 0..3 {
             app.update();
         }
         app
     }
 
+    /// The text of `role` in the sidebar: the status line is in the Custom Matches window too.
     fn role_entity(app: &mut App, role: LobbyTextRole) -> Entity {
-        app.world_mut()
-            .query::<(Entity, &LobbyTextRole)>()
-            .iter(app.world())
-            .find(|(_, r)| **r == role)
-            .map(|(e, _)| e)
-            .expect("role spawned")
+        let mut stack = vec![marked::<LobbySidebar>(app)];
+        while let Some(e) = stack.pop() {
+            if app.world().get::<LobbyTextRole>(e) == Some(&role) {
+                return e;
+            }
+            stack.extend(app.world().get::<Children>(e).into_iter().flatten());
+        }
+        panic!("{role:?} is not in the sidebar")
     }
 
     fn button_entity(app: &mut App, button: LobbyButton) -> Entity {
@@ -19328,9 +19115,13 @@ mod bug269_sidebar_layout_tests {
     #[test]
     fn m81_wide_sidebar_rules_and_map_picker_in_bevys_own_layout() {
         use bevy::input::{ButtonState, mouse::MouseButtonInput};
-        for (w, h, wide) in
-            [(1920.0, 1080.0, true), (2560.0, 1440.0, true), (3840.0, 2160.0, true), (1024.0, 768.0, false)]
-        {
+        for (w, h, wide) in [
+            (1280.0, 720.0, true),
+            (1920.0, 1080.0, true),
+            (2560.0, 1440.0, true),
+            (3840.0, 2160.0, true),
+            (1024.0, 768.0, false),
+        ] {
             let mut app = laid_out_lobby(w, h);
             app.insert_resource(LobbyState::new(Vec::new(), "maps/test.sgb", true));
             app.add_systems(Update, (sync_lobby_sidebar_width, close_map_picker_on_outside_click));
@@ -19339,10 +19130,21 @@ mod bug269_sidebar_layout_tests {
                 .world_mut()
                 .query::<(Entity, &M41LobbyButton)>()
                 .iter(app.world())
-                .filter(|(_, button)| is_rule_value_button(button))
+                .filter(|(_, button)| {
+                    use M41LobbyButton::{Fog, MapSides, Rule, Spectating, TransferTaxEdit};
+                    matches!(button, Rule(_) | MapSides | Spectating | Fog | TransferTaxEdit)
+                })
                 .map(|(e, _)| e)
                 .collect();
-            assert_eq!(values.len(), MatchRuleField::ALL.len() + 1);
+            assert_eq!(values.len(), MatchRuleField::ALL.len() + 4, "every rule, the typed tax, the sides, the spectators and the fog");
+            let rules_layer = app
+                .world_mut()
+                .query::<(Entity, &LobbyOverlayLayer)>()
+                .iter(app.world())
+                .find(|(_, layer)| matches!(layer, LobbyOverlayLayer::RulesSheet))
+                .map(|(e, _)| e)
+                .unwrap();
+            app.world_mut().get_mut::<Node>(rules_layer).unwrap().display = Display::Flex;
             for &button in &values {
                 let text = app.world().get::<Children>(button).unwrap()[0];
                 app.world_mut().get_mut::<Text>(text).unwrap().0 = "Annihilation".into();
@@ -19356,6 +19158,9 @@ mod bug269_sidebar_layout_tests {
             let want = if wide { LOBBY_SIDEBAR_W } else { LOBBY_SIDEBAR_NARROW_W };
             assert!((side.width() / ui - want).abs() < 1.0, "{w}x{h}: sidebar {} px", side.width() / ui);
             assert!(strictly_inside(side, Rect::new(0.0, 0.0, w, h)), "{w}x{h}: sidebar {side:?}");
+            let sheet = marked::<LobbyRulesPanel>(&mut app);
+            let sheet = rect(&app, sheet);
+            assert!(strictly_inside(sheet, Rect::new(0.0, 0.0, w, h)), "{w}x{h}: rules sheet {sheet:?}");
 
             let rows: Vec<Entity> =
                 app.world_mut().query_filtered::<Entity, With<LobbyRuleRow>>().iter(app.world()).collect();
@@ -19366,33 +19171,32 @@ mod bug269_sidebar_layout_tests {
                 let label = app.world().get::<Children>(cell).unwrap()[0];
                 let caption = app.world().get::<Text>(label).unwrap().0.clone();
                 let (label_box, button_box) = (rect(&app, label), rect(&app, button));
-                // Drawn text to button: the row's gap, and (wide) clear space besides.
-                // (This headless app draws Bevy's built-in face, wider than the game's
-                // PT Serif that `RULE_LABEL_CLEARANCE` is measured in.)
-                // On the 4:3 window the label's cell (which clips it) is what is weighed:
-                // the built-in face overruns the cell the game's own face fits.
-                let label_end = if wide { label_box.max.x } else { rect(&app, cell).max.x };
-                let room = (button_box.min.x - label_end) / ui;
-                let least = if wide { RULE_ROW_GAP + 6.0 } else { RULE_ROW_GAP };
-                assert!(room >= least - 0.5, "{w}x{h}: {caption:?} is {room} px from its button");
-                assert!(label_box.width() > 10.0 && label_box.min.x >= side.min.x, "{w}x{h}: {caption:?}");
-                assert!(button_box.max.x <= side.max.x + 0.5, "{w}x{h}: {caption:?} button leaves the sidebar");
-                let want = if wide { RULE_VALUE_W } else { RULE_VALUE_NARROW_W };
-                assert!((button_box.width() / ui - want).abs() < 1.0, "{w}x{h}: button {}", button_box.width() / ui);
+                // Drawn text to button: the row's gap, and clear space besides. (This headless
+                // app draws Bevy's built-in face, wider than the game's PT Serif.)
+                let room = (button_box.min.x - label_box.max.x.max(rect(&app, cell).min.x)) / ui;
+                assert!(room >= RULE_ROW_GAP - 0.5, "{w}x{h}: {caption:?} is {room} px from its button");
+                assert!(label_box.width() > 10.0 && label_box.min.x >= sheet.min.x, "{w}x{h}: {caption:?}");
+                assert!(button_box.max.x <= sheet.max.x + 0.5, "{w}x{h}: {caption:?} button leaves the sheet");
+                assert!((button_box.width() / ui - RULE_VALUE_W).abs() < 1.0, "{w}x{h}: button {}", button_box.width() / ui);
                 // The value's text inside its button, with a margin each side (wide).
                 let value = rect(&app, app.world().get::<Children>(button).unwrap()[0]);
                 let margin = (value.min.x - button_box.min.x).min(button_box.max.x - value.max.x) / ui;
-                assert!(margin >= if wide { 12.0 } else { 4.0 }, "{w}x{h}: {caption:?} value margin {margin} px");
+                assert!(margin >= 12.0, "{w}x{h}: {caption:?} value margin {margin} px");
                 // Rows do not touch: each button is shorter than the row pitch.
                 // (Within a physical pixel's rounding at this UI scale.)
                 assert!((button_box.height() / ui - RULE_VALUE_H).abs() <= 1.0 / ui + 0.1, "{w}x{h}: {caption:?} button {} px tall", button_box.height() / ui);
             }
-            // Rule rows are stacked with space between them.
-            let mut tops: Vec<f32> = values.iter().map(|b| rect(&app, *b).min.y / ui).collect();
-            tops.sort_by(f32::total_cmp);
-            for pair in tops.windows(2) {
-                assert!(pair[1] - pair[0] >= RULE_VALUE_H + RULE_ROW_SPACING - 1.0 / ui, "{w}x{h}: rows {pair:?}");
+            // In each of the two columns the rows are stacked with space between them.
+            let mut places: Vec<(i32, f32)> =
+                values.iter().map(|b| rect(&app, *b)).map(|r| (r.min.x.round() as i32, r.min.y / ui)).collect();
+            places.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+            let standard = places.iter().filter(|(x, _)| *x == places[0].0).count();
+            assert_eq!(standard, match_rules_sheet::STANDARD_RULES.len() + 1, "{w}x{h}: the short column");
+            for pair in places.windows(2).filter(|pair| pair[0].0 == pair[1].0) {
+                assert!(pair[1].1 - pair[0].1 >= RULE_VALUE_H + RULE_ROW_SPACING - 1.0 / ui, "{w}x{h}: rows {pair:?}");
             }
+            app.world_mut().get_mut::<Node>(rules_layer).unwrap().display = Display::None;
+            app.update();
 
             // --- The Map Picker: open it, as `OpenMap` and the layer sync do.
             let layer = app
@@ -19483,10 +19287,18 @@ mod bug269_sidebar_layout_tests {
         let status = role_entity(&mut app, LobbyTextRole::Status);
         let pinned = rect(&app, start);
         let view = rect(&app, middle);
-        assert!(
-            rect(&app, status).max.y > view.max.y,
-            "at 720p the status starts below the fold, so the middle must scroll"
-        );
+        let seen = |app: &App| {
+            let shown = rect(app, status);
+            shown.max.y <= view.max.y + 1.0 && shown.min.y >= view.min.y - 1.0
+        };
+        assert!(seen(&app), "a rejoin notice has room at 720p: {:?} in {view:?}", rect(&app, status));
+        // More than there is room for scrolls.
+        let long = format!("{}\nthe last line", [REJOIN_STATUS; 4].join("\n"));
+        app.world_mut().get_mut::<Text>(status).unwrap().0 = long;
+        for _ in 0..2 {
+            app.update();
+        }
+        assert!(rect(&app, status).max.y > view.max.y);
         // Scroll far past the end: layout clamps to the content, which ends at the status.
         app.world_mut().get_mut::<ScrollPosition>(middle).unwrap().offset_y = 10_000.0;
         for _ in 0..2 {
@@ -19494,11 +19306,8 @@ mod bug269_sidebar_layout_tests {
         }
         let offset = app.world().get::<ScrollPosition>(middle).unwrap().offset_y;
         assert!(offset > 0.0 && offset < 10_000.0, "clamped offset {offset}");
-        let shown = rect(&app, status);
-        assert!(
-            shown.max.y <= view.max.y + 1.0 && shown.min.y >= view.min.y - 1.0,
-            "scrolled status {shown:?} still outside the middle {view:?}"
-        );
+        let end = rect(&app, status).max.y;
+        assert!(end <= view.max.y + 1.0 && end >= view.min.y, "the last line at {end} is outside the middle {view:?}");
         assert_eq!(rect(&app, start), pinned, "the footer never scrolls");
     }
 
@@ -19512,6 +19321,9 @@ mod bug269_sidebar_layout_tests {
         for _ in 0..cpus {
             add_cpu(&mut state, 0);
             add_cpu(&mut state, 1);
+        }
+        if cpus > 0 {
+            state.status_text = [REJOIN_STATUS; 4].join("\n");
         }
         app.insert_resource(state);
         app.add_systems(Update, (handle_lobby_ui_and_network, sync_team_panel_look).chain());

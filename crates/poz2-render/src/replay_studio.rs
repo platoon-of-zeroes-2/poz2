@@ -1108,6 +1108,7 @@ fn spawn_studio(mut commands: Commands) {
     commands
         .spawn((
             StudioPanel,
+            crate::ui_clicks::ClicksLikeAWindow,
             StudioBox::Panel,
             Interaction::default(),
             FocusPolicy::Block,

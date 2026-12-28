@@ -6,6 +6,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use serde::{Deserialize, Serialize};
 use crate::{dist_sq, SIM_DT, SimWorld};
 use crate::abilities::squad_kit_barrages::ActiveKitBarrage;
@@ -62,7 +63,7 @@ pub fn arc_solution(arc: &ArtilleryArc, dist: f32) -> (f32, f32) {
         v += ((need - v) / step).ceil() * step;
     }
     let s = (g * d / (v * v)).clamp(0.0, 1.0);
-    let low = s.asin();
+    let low = s.pasin();
     let theta = if arc.high_angle {
         (std::f32::consts::PI - low) * 0.5
     } else {
@@ -77,7 +78,7 @@ pub fn arc_apex_m(arc: &ArtilleryArc, dist: f32) -> f32 {
     if arc.gravity <= 0.01 {
         return 0.0;
     }
-    let vy = v * theta.sin();
+    let vy = v * theta.psin();
     vy * vy / (2.0 * arc.gravity)
 }
 

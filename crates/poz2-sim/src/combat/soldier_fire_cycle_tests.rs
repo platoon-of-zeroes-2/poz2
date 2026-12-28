@@ -1,4 +1,5 @@
 //! Milestone 52: JD's playtest fixes (BUG-073, BUG-075, BUG-077, BUG-079).
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 use crate::combat::soldier_fire_cycles::ShotShooter;
 
@@ -485,7 +486,7 @@ fn base_bunker_waits_for_sight() {
     let mut spot = None;
     for d in [41.0f32, 40.0, 39.0, 38.0] {
         for da in [0.0f32, 0.3, -0.3, 0.6, -0.6, 0.9, -0.9] {
-            let (x, z) = (bx + (byaw + da).sin() * d, bz + (byaw + da).cos() * d);
+            let (x, z) = (bx + (byaw + da).psin() * d, bz + (byaw + da).pcos() * d);
             let id = dummy(&mut w, 1, SquadRole::LineInfantry, x, z);
             let hidden = !w.is_squad_visible_to_team(id, 0);
             w.squads.remove(&id);
@@ -771,7 +772,7 @@ fn sandbag(faction: Faction, id: u32, x: f32, z: f32, yaw: f32) -> FieldDefense 
 }
 
 /// Each army's sandbag wall is as long and as deep as its retail simbox: the German, OKW
-/// and British fence 4.92 m x 1.44 m, the US wall 9.6 m x 1.8 m. The Soviet wall is 6 m long.
+/// and British fence 4.92 m x 1.44 m, the Soviet and US wall 9.6 m x 1.8 m.
 #[test]
 fn sandbag_walls_have_their_retail_extents() {
     let mut w = world(Faction::Wehrmacht, Faction::Soviet);
@@ -779,7 +780,7 @@ fn sandbag_walls_have_their_retail_extents() {
         (Faction::Wehrmacht, 2.46, 0.72243),
         (Faction::Okw, 2.46, 0.72243),
         (Faction::British, 2.46, 0.72243),
-        (Faction::Soviet, 3.0, 0.9),
+        (Faction::Soviet, 4.8, 0.9),
         (Faction::UsForces, 4.8, 0.9),
     ];
     for (i, (f, len, depth)) in expect.into_iter().enumerate() {
@@ -882,18 +883,18 @@ fn sandbag_cover_runs_the_whole_wall() {
     w.field_defenses
         .push(sandbag(Faction::Soviet, 7, 41.0, 41.0, 0.0));
     let (len, depth) = (w.sandbag_half_len(7), w.sandbag_half_depth(7));
-    assert!((len - 3.0).abs() < 1e-3);
+    assert!((len - 4.8).abs() < 1e-3);
     w.stamp_heavy_cover_strip(41.0, 41.0, 0.0, len, depth + construction::sandbag_lines::SANDBAG_COVER_REACH_M);
     let (ax, az) = protocol::defense_axis(0.0);
     let (nx, nz) = protocol::defense_normal(0.0);
-    for a in [-2.8f32, -1.5, 0.0, 1.5, 2.8] {
+    for a in [-4.6f32, -2.3, 0.0, 2.3, 4.6] {
         for c in [-2.2f32, 0.0, 2.2] {
             let (x, z) = (41.0 + ax * a + nx * c, 41.0 + az * a + nz * c);
             assert_eq!(w.cover_at(x, z), CoverLevel::Heavy, "along {a} across {c}");
         }
     }
     assert_ne!(
-        w.cover_at(41.0 + ax * 8.0, 41.0 + az * 8.0),
+        w.cover_at(41.0 + ax * 9.8, 41.0 + az * 9.8),
         CoverLevel::Heavy,
         "past the end"
     );

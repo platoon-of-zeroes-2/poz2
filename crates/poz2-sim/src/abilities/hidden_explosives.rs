@@ -8,6 +8,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -346,7 +347,7 @@ impl SimWorld {
             sq.waypoints.clear();
             sq.target_pos = None;
             sq.cur_speed = 0.0;
-            sq.turret_yaw = (cx - sx).atan2(cz - sz);
+            sq.turret_yaw = (cx - sx).patan2(cz - sz);
             if !ready {
                 continue;
             }

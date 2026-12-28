@@ -195,7 +195,7 @@ pub(crate) fn capture_ring(owner: Option<u8>, meter_team: Option<u8>, local_team
     let side = |team: Option<u8>| team.and_then(|t| side_color(t == local_team));
     Some(CaptureRingStyle {
         dash: side(owner).map_or(crate::CAPTURE_DASH_NEUTRAL, |c| c.with_alpha(0.88)),
-        sweep: side(meter_team).unwrap_or(Color::srgb(1.0, 0.84, 0.16)),
+        sweep: side(meter_team).unwrap_or(Color::WHITE),
     })
 }
 

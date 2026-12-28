@@ -13,15 +13,15 @@ use crate::lobby::widgets::{row, set_text, text};
 use crate::lobby::{BRASS, GO_EDGE, MILITARY_BRASS, MUTED, PAPER, ROW_BG, STEEL_EDGE};
 
 /// The release [`HIGHLIGHTS`] are about.
-const RELEASE: &str = "v0.95.2";
+const RELEASE: &str = "v0.96.0";
 
 /// What a player notices, the best first: a headline and one plain sentence.
 const HIGHLIGHTS: [(&str, &str); 5] = [
-    ("Flying tank shell ricochets", "Bounced AT and tank rounds deflect into the sky with glowing trails and spark fans."),
-    ("Explosive armor penetrations", "Penetrating hits burst with fire, soot, sparks and a cooling glow on the hull mesh."),
-    ("Muzzle blasts & glowing tracers", "50 mm+ cannons add twin brake jets, ground dust/snow rings and bright tapered tracers."),
-    ("Target-positioned hit audio", "Distinct metallic ricochet whines and AP crunches now play right at the struck hull."),
-    ("Compact HUD & Options (v0.95.1)", "Live CoH3 Compact HUD, Pathfinder beacon ghost, Music/Voice/SFX & picture sliders."),
+    ("4K War Room & Unified Lobby", "Multi-mode Automatch, live queue pulse, #1 ladder ranks and Match Rules popout."),
+    ("Friends, Parties & Watch Live", "In-game Friends list, live presence, 1-click party invites and per-size vetoes."),
+    ("Cross-OS Lockstep & Resync", "Bit-identical Linux/Windows math, live Desync modal with 1-click Resync and PAUSED."),
+    ("Resume from Replay Takeover", "Preview replays, jump to any time, take over any faction and open the folder."),
+    ("60+ Combat, Audio & 3D Fixes", "Under-attack alerts, 1-9 roster sort, King Tiger, AT reverse, wrecks and ice."),
 ];
 
 /// One button of the link strip.

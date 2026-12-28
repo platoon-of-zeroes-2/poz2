@@ -335,6 +335,76 @@ pub(crate) fn step(app: &mut App, ticks: usize) {
     }
 }
 
+/// A right click at the middle of the window, the pointer sliding `slip` px before it is let go.
+fn right_click(app: &mut App, slip: f32) {
+    let mid = Vec2::new(640.0, 360.0);
+    let point = |app: &mut App, at: Vec2| {
+        let mut windows = app.world_mut().query_filtered::<&mut Window, With<PrimaryWindow>>();
+        windows.single_mut(app.world_mut()).set_cursor_position(Some(at));
+    };
+    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Right);
+    app.update();
+    point(app, mid + Vec2::X * slip);
+    let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+    mouse.clear();
+    mouse.release(MouseButton::Right);
+    app.update();
+    point(app, mid);
+}
+
+fn squads(app: &App) -> &std::collections::BTreeMap<SquadId, poz2_sim::Squad> {
+    &app.world().resource::<SimResource>().world.squads
+}
+
+#[test]
+fn a_right_click_on_an_enemy_is_an_attack_though_the_hand_slips_or_a_gun_lies_there() {
+    for (slip, dropped) in [(0.0, false), (25.0, false), (0.0, true)] {
+        let mut w = world();
+        let own = squad(&mut w, 0, SquadRole::LineInfantry, 0.0, 0.0);
+        let foe = squad(&mut w, 1, SquadRole::LightTank, 14.0, 0.0);
+        w.step();
+        if dropped {
+            w.dropped_weapons.push(poz2_sim::DroppedWeapon {
+                id: 1,
+                role: SquadRole::MachineGun,
+                faction: poz2_sim::Faction::Wehrmacht,
+                x: 15.5,
+                z: 0.0,
+                hp: 120.0,
+                max_hp: 120.0,
+                yaw: 0.0,
+                display_name: "MG42".into(),
+                weapon: None,
+                retail_squad: String::new(),
+            });
+        }
+        let at = (w.squads[&foe].x, w.squads[&foe].z);
+        let mut app = input_app(w, select(&[own]), at);
+        right_click(&mut app, slip);
+        let sq = &squads(&app)[&own];
+        assert_eq!(sq.order, OrderKind::AttackSquad(foe), "slip {slip}, dropped {dropped}");
+    }
+}
+
+#[test]
+fn a_mixed_group_right_clicked_on_a_hurt_tank_sends_the_ones_who_can_to_mend_it() {
+    let mut w = world();
+    let engineers = squad(&mut w, 0, SquadRole::Pioneer, 0.0, 0.0);
+    let rifles = squad(&mut w, 0, SquadRole::LineInfantry, 0.0, 5.0);
+    let tank = squad(&mut w, 0, SquadRole::LightTank, 14.0, 0.0);
+    let hull = w.squads.get_mut(&tank).unwrap();
+    hull.current_model_hp *= 0.4;
+    let left = hull.current_model_hp;
+    hull.model_hps.fill(left);
+    let hurt = w.squads[&tank].total_hp();
+    let mut app = input_app(w, select(&[engineers, rifles, tank]), (14.0, 0.0));
+    right_click(&mut app, 0.0);
+    assert_eq!(squads(&app)[&engineers].order, OrderKind::RepairVehicle(tank));
+    assert_ne!(squads(&app)[&rifles].order, OrderKind::RepairVehicle(tank));
+    step(&mut app, 120);
+    assert!(squads(&app)[&tank].total_hp() > hurt, "it is being mended");
+}
+
 #[test]
 fn a_right_click_with_the_house_selected_sends_the_garrison_out() {
     let (w, id, ctrl) = garrison();
@@ -433,6 +503,59 @@ fn the_unit_bar_follows_the_option() {
     app.world_mut().resource_mut::<GameOptions>().unit_bar_position = UnitBarPosition::TopRight;
     app.update();
     assert_eq!(node(&app), UnitBarPosition::TopRight.node());
+}
+
+#[test]
+fn large_roster_cards_grow_as_a_whole_and_shrink_back() {
+    let mut app = App::new();
+    app.insert_resource(GameOptions::default()).add_systems(Update, size_roster_cards);
+    let px = |w: f32, h: f32| Node { width: Val::Px(w), height: Val::Px(h), ..default() };
+    let count = app.world_mut().spawn((px(10.0, 8.0), TextFont { font_size: 10.0, ..default() })).id();
+    let card = app.world_mut().spawn((GuiAction::SelectSquad(1), px(44.0, 76.0))).add_child(count).id();
+    let other = app.world_mut().spawn((GuiAction::Stop, px(57.0, 57.0))).id();
+    let widths = |app: &App| {
+        let w = |e| match app.world().get::<Node>(e).unwrap().width {
+            Val::Px(p) => p.round(),
+            v => panic!("{v:?}"),
+        };
+        (w(card), w(count), w(other), app.world().get::<TextFont>(count).unwrap().font_size.round())
+    };
+    app.update();
+    assert_eq!(widths(&app), (44.0, 10.0, 57.0, 10.0));
+    app.world_mut().resource_mut::<GameOptions>().large_roster_cards = true;
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(widths(&app), (59.0, 14.0, 57.0, 14.0), "once, not every frame, and no other tile");
+    app.world_mut().resource_mut::<GameOptions>().large_roster_cards = false;
+    app.update();
+    assert_eq!(widths(&app), (44.0, 10.0, 57.0, 10.0));
+}
+
+#[test]
+fn a_double_click_on_a_card_takes_every_squad_of_its_kind() {
+    use crate::gui::handle_command_gui_clicks;
+    let mut w = world();
+    let line = [(-40.0, 0.0), (60.0, 30.0)].map(|(x, z)| squad(&mut w, 0, SquadRole::LineInfantry, x, z));
+    squad(&mut w, 0, SquadRole::MachineGun, -30.0, 0.0);
+    squad(&mut w, 1, SquadRole::LineInfantry, -30.0, 9.0);
+    let mut app = crate::gui::bunker_card_tests::hud_app(&w, PlayerControlState::default());
+    app.add_event::<crate::audio::GameSfx>()
+        .init_resource::<Time>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .add_systems(Update, handle_command_gui_clicks);
+    let card = app.world_mut().spawn((Button, Node::default(), GuiAction::SelectSquad(line[0]))).id();
+    let mut taken = Vec::new();
+    for _ in 0..2 {
+        app.world_mut().entity_mut(card).insert(Interaction::Pressed);
+        app.update();
+        let mut ids: Vec<_> = app.world().resource::<PlayerControlState>().selected.iter().copied().collect();
+        ids.sort_unstable();
+        taken.push(ids);
+        app.world_mut().entity_mut(card).insert(Interaction::None);
+        app.update();
+    }
+    assert_eq!(taken, [vec![line[0]], line.to_vec()]);
 }
 
 #[test]

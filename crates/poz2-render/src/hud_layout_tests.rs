@@ -1,6 +1,7 @@
 use poz2_sim::{Faction, SquadRole};
 
 use super::*;
+use crate::SimResource;
 use crate::gui::{
     CommanderAbilitiesRow, CommanderModalState, CommanderPickerRow, EventFeedContainer, TooltipBox,
     sync_command_card_context, sync_hud_faction_rebuild, sync_top_right_roster, update_resource_and_portrait_hud,
@@ -48,7 +49,7 @@ fn hud(w: f32, h: f32, options: GameOptions) -> App {
             sync_command_card_context,
             sync_top_right_roster,
             apply_deferred,
-            (place_unit_bar, sync_group_badges, fit_roster_lines, crate::command_tooltip::place_hover_tooltip),
+            (place_unit_bar, sync_group_badges, sort_roster_cards, fit_roster_lines, crate::command_tooltip::place_hover_tooltip),
         )
             .chain(),
     );
@@ -154,6 +155,50 @@ fn blocks(app: &mut App, layout: HudLayout) -> Vec<(&'static str, Vec<Rect>)> {
         ("call-ins", vec![call_ins]),
         ("ticker", vec![ticker]),
     ]
+}
+
+/// The British have a tab for their forward base after the Company Command Post, in either
+/// layout: dark until one stands, bright from then on.
+#[test]
+fn the_fob_tab_lights_up_with_a_forward_assembly() {
+    for layout in HudLayout::ALL {
+        let mut app = hud(1280.0, 720.0, options(layout, HudScale::default(), MinimapSize::default()));
+        let fob = |app: &mut App| {
+            let tabs = with::<GuiAction>(app);
+            tabs.into_iter().find(|e| app.world().get::<GuiAction>(*e) == Some(&GuiAction::SelectForwardBase))
+        };
+        assert_eq!(fob(&mut app), None, "{layout:?}: no such tab for the Soviets");
+        app.world_mut().resource_mut::<SimResource>().world.players[0].faction = Faction::British;
+        settle(&mut app);
+        let tab = fob(&mut app).expect("the tab");
+        let strip = app.world().get::<Parent>(tab).unwrap().get();
+        assert_eq!(app.world().get::<Children>(strip).unwrap().iter().position(|e| *e == tab), Some(3), "{layout:?}");
+        let (rect, room) = (rect_of(app.world(), tab).unwrap(), rect_of(app.world(), strip).unwrap());
+        assert!(room.contains(rect.min) && rect.max.x <= room.max.x + 0.5, "{layout:?}: {rect:?} in {room:?}");
+        // Its hotkey, drawn in the colour of the tab's state.
+        let key = |app: &mut App| {
+            let parts = app.world().get::<Children>(tab).unwrap().to_vec();
+            let text = parts.into_iter().find(|e| app.world().get::<Text>(*e).is_some_and(|t| t.0 == "F4")).unwrap();
+            app.world().get::<TextColor>(text).unwrap().0
+        };
+        let dark = key(&mut app);
+        {
+            let world = &mut app.world_mut().resource_mut::<SimResource>().world;
+            world.players[0].unlocked_platoon_post = true;
+            world.players[0].resources.manpower = 5_000.0;
+            let sapper = world.spawn_squad(0, SquadRole::Pioneer).unwrap();
+            let at = (world.squads[&sapper].x, world.squads[&sapper].z);
+            let ebp = "brit_forward_hq_mp".to_string();
+            world.apply_commands(
+                0,
+                &[poz2_sim::SimCommand::BuildRetailConstruction { squad_id: sapper, ebp, x: at.0, z: at.1, yaw: 0.0 }],
+            );
+            world.field_defenses.last_mut().expect("laid out").build_progress = 1.0;
+        }
+        settle(&mut app);
+        assert_ne!(key(&mut app), dark, "{layout:?}");
+        assert_eq!(cut_texts(&mut app).into_iter().filter(|t| t.contains("FOB")).count(), 0);
+    }
 }
 
 /// The five blocks stay apart and on the screen on every monitor, whatever the HUD's scale
@@ -469,4 +514,104 @@ fn the_cam_button_levels_the_camera_and_leaves_it_where_it_is() {
     app.update();
     let want = (crate::camera::DEFAULT_CAMERA_PITCH, crate::camera::DEFAULT_CAMERA_DISTANCE);
     assert_eq!(view(&mut app), (12.0, -7.0, 0.0, want.0, want.1));
+}
+
+/// The Team Status panel's text keeps off its riveted frame, and the panel off the minimap.
+#[test]
+fn the_team_status_panel_keeps_its_text_off_the_frame() {
+    use crate::gui::{M41HudText, TeamOverlayPanel, sync_m41_hud};
+    for layout in [HudLayout::Classic, HudLayout::Compact] {
+        for (w, h) in SCREENS {
+            let mut app = hud(w, h, options(layout, HudScale::Auto, MinimapSize::Standard));
+            app.add_event::<crate::audio::GameSfx>().add_systems(Update, sync_m41_hud);
+            let mut ctrl = app.world_mut().resource_mut::<PlayerControlState>();
+            (ctrl.team_overlay.pinned, ctrl.team_overlay.visible) = (true, true);
+            settle(&mut app);
+            let what = format!("{layout:?} {w}x{h}");
+            let panel = with::<TeamOverlayPanel>(&mut app)[0];
+            let frame = rect_of(app.world(), panel).expect("the panel");
+            let mut lines = 0;
+            for text in with::<M41HudText>(&mut app) {
+                if !under(app.world(), text, panel) {
+                    continue;
+                }
+                let Some(rect) = rect_of(app.world(), text) else { continue };
+                lines += 1;
+                let line = &app.world().get::<Text>(text).unwrap().0;
+                let (dx, dy) = (22.0, 20.0);
+                assert!(rect.min.x >= frame.min.x + dx && rect.max.x <= frame.max.x - dx, "{what}: {line} {rect:?} {frame:?}");
+                assert!(rect.min.y >= frame.min.y + dy && rect.max.y <= frame.max.y - dy, "{what}: {line} {rect:?} {frame:?}");
+            }
+            assert!(lines >= 10, "{what}: the header, four players and the note: {lines}");
+            let cut = cut_texts(&mut app);
+            assert!(cut.is_empty(), "{what}: {cut:?}");
+            for map in with::<MinimapInteractive>(&mut app) {
+                if let Some(map) = rect_of(app.world(), map) {
+                    assert!(!overlap(frame, map), "{what}: {frame:?} lies on the minimap {map:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Both rows of both layouts, as they stand on the screen from left to right.
+#[test]
+fn the_roster_stands_in_the_order_of_the_control_groups() {
+    let (w, h) = SCREENS[1];
+    for layout in [HudLayout::Classic, HudLayout::Compact] {
+        let mut app = hud(w, h, options(layout, HudScale::Auto, MinimapSize::default()));
+        let army = |app: &App, vehicles: bool| {
+            let sim = app.world().resource::<SimResource>();
+            let mut ids: Vec<_> = sim
+                .world
+                .squads
+                .values()
+                .filter(|s| s.owner == 0 && s.role.is_vehicle() == vehicles)
+                .map(|s| s.id)
+                .collect();
+            ids.sort_unstable();
+            ids
+        };
+        let (foot, tanks) = (army(&app, false), army(&app, true));
+        let group = |app: &mut App, number: u8, ids: &[poz2_sim::SquadId]| {
+            app.world_mut().resource_mut::<PlayerControlState>().control_groups.insert(number, ids.iter().copied().collect());
+        };
+        // The row's cards by where they stand: line by line, each from the left.
+        let shown = |app: &mut App, of: &[poz2_sim::SquadId]| {
+            let mut cards: Vec<(i32, i32, poz2_sim::SquadId)> = with::<RosterEntryUi>(app)
+                .into_iter()
+                .filter_map(|e| {
+                    let id = app.world().get::<RosterEntryUi>(e)?.squad_id;
+                    let at = rect_of(app.world(), e)?.center();
+                    of.contains(&id).then_some((at.y as i32, at.x as i32, id))
+                })
+                .collect();
+            // Compact grows upwards: its first line is the lowest.
+            cards.sort_by_key(|(y, x, _)| (if layout == HudLayout::Compact { -y } else { *y }, *x));
+            cards.into_iter().map(|(.., id)| id).collect::<Vec<_>>()
+        };
+        let order = |all: &[poz2_sim::SquadId], first: &[usize]| {
+            let grouped: Vec<_> = first.iter().map(|&i| all[i]).collect();
+            grouped.iter().copied().chain(all.iter().copied().filter(|id| !grouped.contains(id))).collect::<Vec<_>>()
+        };
+        app.world_mut().resource_mut::<PlayerControlState>().control_groups.clear();
+        settle(&mut app);
+        assert_eq!(shown(&mut app, &foot), foot, "{layout:?}: no groups, as they were built");
+
+        // 0 comes after 9; a group with both kinds sorts each in its own row.
+        group(&mut app, 0, &[foot[0]]);
+        group(&mut app, 9, &[foot[1]]);
+        group(&mut app, 2, &[foot[6], foot[4], tanks[3]]);
+        group(&mut app, 1, &[foot[7], tanks[2]]);
+        app.update();
+        assert_eq!(shown(&mut app, &foot), order(&foot, &[7, 4, 6, 1, 0]), "{layout:?}: on the very next frame");
+        assert_eq!(shown(&mut app, &tanks), order(&tanks, &[2, 3]), "{layout:?}");
+
+        // Assigned anew, and taken away.
+        group(&mut app, 1, &[foot[3]]);
+        app.world_mut().resource_mut::<PlayerControlState>().control_groups.remove(&2);
+        app.update();
+        assert_eq!(shown(&mut app, &foot), order(&foot, &[3, 1, 0]), "{layout:?}");
+        assert_eq!(shown(&mut app, &tanks), tanks, "{layout:?}");
+    }
 }

@@ -22,9 +22,9 @@ use poz2_sim::stats::{
 use poz2_vfs::Vfs;
 use serde::Serialize;
 
-/// Default dump path. It lives in the local decompile cache, never in the git repo.
+/// Default dump path. It lives in the local audit cache, never in the git repo.
 pub const DEFAULT_TRUTH_OUT: &str =
-    "~/data-home/ai-data/opencoh2-decompile/retail-truth-all-factions.json";
+    "~/data-home/ai-data/poz2-audit-cache/retail-truth-all-factions.json";
 
 const SCHEMA: &str = "opencoh2.retail-truth.v1";
 const AUDIO_KEYS: [&str; 5] = [
@@ -1975,10 +1975,7 @@ mod tests {
         let sibling = repo_root()
             .parent()
             .expect("repo parent")
-            .join(format!(
-                "{}-decompile/retail-truth-all-factions.json",
-                repo_root().file_name().expect("repo name").to_string_lossy()
-            ));
+            .join("poz2-audit-cache/retail-truth-all-factions.json");
         assert!(
             !output_is_inside_repo(&sibling),
             "a sibling folder that starts with the repo name is not inside the repo"

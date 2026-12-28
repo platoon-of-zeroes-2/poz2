@@ -6,6 +6,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use crate::{PlayerId, SimWorld, Squad};
 use crate::protocol::{
     BuildingKind, CommanderSquadUpgrade, Faction, RetailRosterUnit, SquadRole, SquadUpgrade,
@@ -19,7 +20,8 @@ pub const SOVIET_TEAM_WEAPON_CREW: u32 = 6;
 /// simbox half extent `x 2.46` (a 4.92 m piece; Milestone 52, BUG-079, was 2.4). Walls
 /// take their own blueprint's simbox ([`SimWorld::sandbag_half_len`]).
 pub const SANDBAG_HALF_LEN_M: f32 = crate::construction::sandbag_lines::FENCE_SANDBAG_HALF_LEN_M;
-/// Conscript sandbags are the Soviet wall: a 6 m segment, room for a six-man squad.
+/// Conscript sandbags are the Soviet wall: a 9.6 m segment, room for a whole squad
+/// side by side.
 pub const CONSCRIPT_SANDBAG_HALF_LEN_M: f32 = crate::construction::sandbag_lines::SOVIET_SANDBAG_HALF_LEN_M;
 
 /// Commander tanks Soviet players train at the Tank Depot once unlocked. Retail does the
@@ -224,7 +226,7 @@ impl SimWorld {
                 while sq.slot_offsets.len() < sq.max_models as usize {
                     let i = sq.slot_offsets.len() as f32;
                     sq.slot_offsets
-                        .push(((i * 2.4).sin() * 1.8, (i * 2.4).cos() * 1.8));
+                        .push(((i * 2.4).psin() * 1.8, (i * 2.4).pcos() * 1.8));
                 }
             }
             if sq.has_seven_man && seven_man_conscript(sq) {

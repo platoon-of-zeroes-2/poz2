@@ -5,6 +5,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use serde::{Deserialize, Serialize};
 use crate::{SimWorld, Squad};
 use crate::combat::at_gun_handling::squad_at_gun_retail;
@@ -16,10 +17,13 @@ use crate::combat::at_gun_handling::squad_at_gun_retail;
 /// Whether `sq`'s gun fires through shot-blocking props, walls and hedgerows: retail
 /// `weapon_bag/behaviour/ignore_shot_blocking`, true only for the PaK 43
 /// (`pak43_88mm_atg_mp`) among direct-fire guns. Kept on purpose (JD): the PaK 43 shoots
-/// through hedgerows and buildings in range.
+/// through hedgerows and buildings in range. The ISU-152's concrete-piercing round, an
+/// ability's shell, has it too.
 pub fn ignores_shot_blocking(sq: &Squad) -> bool {
     let w = sq.weapon.weapon_stem.to_ascii_lowercase();
-    w.starts_with("pak43") || squad_at_gun_retail(sq).is_some_and(|g| g.ignores_shot_blocking)
+    w.starts_with("pak43")
+        || w == "isu152_ml-20s_152mm_howitzer_gun_piercing_shot_mp"
+        || squad_at_gun_retail(sq).is_some_and(|g| g.ignores_shot_blocking)
 }
 
 /// One placed prop or wall piece that stops shots (`line_of_sight_ext/is_shot_blocking`).
@@ -39,7 +43,7 @@ impl ShotBlocker {
     /// target standing inside the box itself is not blocked by it.
     pub fn crosses(&self, x0: f32, z0: f32, x1: f32, z1: f32) -> bool {
         // Broad phase: the box's bounding circle against the segment's bounding box.
-        let r = self.half_len.hypot(self.half_depth);
+        let r = self.half_len.phypot(self.half_depth);
         if self.x + r < x0.min(x1)
             || self.x - r > x0.max(x1)
             || self.z + r < z0.min(z1)

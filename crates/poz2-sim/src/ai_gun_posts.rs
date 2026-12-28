@@ -7,6 +7,7 @@
 //!   it is left to get home, and comes back at full strength (BUG-539) and mended
 //!   ([`AiM85::healing`], BUG-538).
 
+use poz2_map::portable_math::PortableMath;
 use crate::{dist_sq, wrap_angle, ObservedSquad, PlayerObservation, SimCommand, SquadRole};
 use crate::ai_capture_discipline::own;
 use crate::ai_infantry_contact::{back_from, foes_on_foot, help_against, HOME_GROUND_M};
@@ -18,14 +19,15 @@ const IN_SIGHT_TICKS: u64 = SEC;
 /// A machine gun answers infantry this near (m), an AT gun vehicles this near.
 const MG_CONTACT_M: f32 = 42.0;
 const AT_CONTACT_M: f32 = 56.0;
-/// A gun is not turned again for this long: setting it up takes most of that.
-const TURN_AGAIN_TICKS: u64 = 4 * SEC;
+/// A gun is not turned again for this long: packing up, turning and setting up takes most of
+/// that. (At four seconds it was turned again the moment it was ready to fire.)
+const TURN_AGAIN_TICKS: u64 = 10 * SEC;
 /// A gun sent to a post keeps a post near it (m) for this long.
 const POST_TICKS: u64 = 20 * SEC;
 const POST_NEAR_M: f32 = 16.0;
 
 pub(crate) fn bearing(from: (f32, f32), to: (f32, f32)) -> f32 {
-    (to.0 - from.0).atan2(to.1 - from.1)
+    (to.0 - from.0).patan2(to.1 - from.1)
 }
 
 impl AiM85 {
@@ -123,7 +125,10 @@ impl AiM85 {
             return false;
         };
         let d = dist_sq(*x, *z, sq.x, sq.z).sqrt();
-        let looks = wrap_angle(face - pose.facing).abs() <= pose.half_arc * 0.7;
+        // A gun that shoots all round is never turned for its target. An infantry gun, whose
+        // crew has to pack up for that, was turned three times in seven seconds.
+        let looks = pose.half_arc >= std::f32::consts::PI
+            || wrap_angle(face - pose.facing).abs() <= pose.half_arc * 0.7;
         let fresh = self
             .posted
             .get(&sq.id)
@@ -133,6 +138,44 @@ impl AiM85 {
         }
         self.posted.insert(sq.id, obs.tick);
         false
+    }
+
+    /// A gun turned where it stands gets its shots off before it is turned again, whichever
+    /// rule asks. Its post, the enemy beside it and the fight further off each wanted it to
+    /// look another way, and between them it was never set up.
+    pub(crate) fn guns_finish_turning(
+        &mut self,
+        obs: &PlayerObservation,
+        cmds: &mut Vec<SimCommand>,
+    ) {
+        /// A move this short (m) only turns the gun.
+        const TURNS_ON_THE_SPOT_M: f32 = crate::movement::infantry_gait::CREW_HOLDS_M;
+        self.turned.retain(|id, _| own(obs, *id).is_some());
+        cmds.retain(|c| {
+            let SimCommand::Move {
+                squad_id,
+                x,
+                z,
+                facing: Some(_),
+            } = c
+            else {
+                return true;
+            };
+            let stands = obs.m85.guns.iter().any(|g| g.squad == *squad_id)
+                && own(obs, *squad_id).is_some_and(|s| {
+                    s.role.is_team_weapon()
+                        && dist_sq(*x, *z, s.x, s.z) <= TURNS_ON_THE_SPOT_M * TURNS_ON_THE_SPOT_M
+                });
+            if !stands {
+                return true;
+            }
+            let last = self.turned.get(squad_id).copied();
+            if last.is_some_and(|t| t < obs.tick && obs.tick - t < TURN_AGAIN_TICKS) {
+                return false;
+            }
+            self.turned.insert(*squad_id, obs.tick);
+            true
+        });
     }
 
     /// BUG-535: a squad that is losing its fight goes home while it still can.
@@ -254,13 +297,13 @@ impl AiM85 {
                     || sq.models * 2 <= sq.max_models)
             {
                 let (dx, dz) = (sq.x - obs.hq.0, sq.z - obs.hq.1);
-                let k = GUN_HOME_M / dx.hypot(dz);
+                let k = GUN_HOME_M / dx.phypot(dz);
                 clear_orders(cmds, sq.id);
                 cmds.push(SimCommand::Move {
                     squad_id: sq.id,
                     x: obs.hq.0 + dx * k,
                     z: obs.hq.1 + dz * k,
-                    facing: Some(dx.atan2(dz)),
+                    facing: Some(dx.patan2(dz)),
                 });
                 self.went_back.insert(sq.id, obs.tick);
                 continue;
@@ -281,7 +324,7 @@ impl AiM85 {
                     squad_id: sq.id,
                     x,
                     z,
-                    facing: Some((e.x - x).atan2(e.z - z)),
+                    facing: Some((e.x - x).patan2(e.z - z)),
                 });
                 self.went_back.insert(sq.id, obs.tick);
             } else if since.is_some_and(|t| t < GUN_STAYS_TICKS) {

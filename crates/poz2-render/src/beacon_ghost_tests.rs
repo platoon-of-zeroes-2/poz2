@@ -76,7 +76,8 @@ fn the_ghost_turns_red_where_the_point_cannot_stand() {
     let hq = w.buildings.iter().find(|b| b.owner == 0).map(|b| (b.x, b.z)).unwrap();
     for bad in [hq, (w.playable_width, 0.0)] {
         let mut ctrl = armed(major, bad);
-        assert!(!site(&w, &ctrl).unwrap().valid, "{bad:?}");
+        let ghost = site(&w, &ctrl);
+        assert_eq!(ghost.map(|g| g.valid), (bad == hq).then_some(false), "red on the building, none off the map: {bad:?}");
         let out = kit_aim_step(&w, 0, &mut ctrl, true, true, false, false, Some(bad));
         assert!(out == KitAimOutcome::Miss && ctrl.arm_kit_ability.is_some(), "still armed: {out:?}");
     }
@@ -94,7 +95,7 @@ fn pathfinders_see_their_radio_beacon_before_they_plant_it() {
     let ghost = site(&w, &ctrl).expect("a ghost");
     assert_eq!(ghost.valid, w.can_place_radio_beacon(0, id, -20.0, 0.0));
     ctrl.hover_world = Some(Vec3::new(w.playable_width, 0.0, 0.0));
-    assert!(!site(&w, &ctrl).unwrap().valid, "off the map");
+    assert!(site(&w, &ctrl).is_none(), "nothing is drawn off the map");
 }
 
 /// A click on the card's button puts the beacon under the cursor, a second one puts it away.

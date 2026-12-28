@@ -2,6 +2,7 @@
 //!
 //! Live tests read the installed game (`/mnt/games/.../Company of Heroes 2`, patch
 //! 4.0.24336.0) and return early when it is not mounted; the offline tests always run.
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 use crate::combat::friendly_fire::{
     banded_friendly_fire_override, DEMOLITION_FRIENDLY_FIRE, FriendlyFireBands,
@@ -525,7 +526,7 @@ fn the_directional_drag_and_a_plain_click_both_fly_the_strike() {
         .cloned()
         .expect("strike");
     let (hx, hz) = (w.players[0].hq_x, w.players[0].hq_z);
-    assert!((s.heading_rad - (0.0 - hx).atan2(0.0 - hz)).abs() < 1e-4);
+    assert!((s.heading_rad - (0.0 - hx).patan2(0.0 - hz)).abs() < 1e-4);
 }
 
 #[test]

@@ -7,6 +7,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use crate::{
     dist_sq, FieldDefense, PlayerId, SIM_DT, ShotEvent, SimWorld, Squad, SquadId, TeamId,
     TickerKind,
@@ -201,7 +202,7 @@ impl SimWorld {
             sq.waypoints.clear();
             sq.target_pos = None;
             sq.cur_speed = 0.0;
-            sq.turret_yaw = (dx - sx).atan2(dz - sz);
+            sq.turret_yaw = (dx - sx).patan2(dz - sz);
             if !ready {
                 continue;
             }
@@ -212,6 +213,9 @@ impl SimWorld {
                 continue;
             };
             if w.is_mortar {
+                if !self.mortar_lays_on(sid, target.x, target.z) {
+                    continue;
+                }
                 self.lob_shell_at(&gunner, sid, target.x, target.z);
                 let cycle = self.squads.get(&sid).map_or(2.5, |s| s.shot_cooldown);
                 self.m55.defense_attack_cd.insert(sid, cycle);

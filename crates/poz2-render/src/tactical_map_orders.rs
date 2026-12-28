@@ -1,4 +1,4 @@
-//! Playing from the tactical map: what the mouse does over the open `Numpad 0` map and the
+//! Playing from the tactical map: what the mouse does over the open tactical map and the
 //! second-monitor one, and what the map says about squads and their queued orders.
 //!
 //! Left click or drag selects, right click orders (attack, capture, move, Shift queues),
@@ -78,6 +78,7 @@ fn drop_other_selections(ctrl: &mut PlayerControlState) {
     ctrl.selected_defense = None;
     ctrl.selected_beacon = None;
     ctrl.selected_abandoned_weapon = None;
+    ctrl.selected_wreck = None;
     ctrl.selected_house = None;
     clear_enemy_inspection(ctrl);
 }
@@ -186,7 +187,7 @@ pub fn right_click(
         role: lead.role,
         name: lead.display_name.clone(),
         is_mortar: lead.weapon.is_mortar,
-        retail_squad: lead.retail_squad.clone(),
+        retail_squad: crate::audio::voice_stem(lead).to_string(),
     };
     let team = lead.team;
     // The squads go and see for themselves that a remembered building is gone.
@@ -267,7 +268,7 @@ fn selection_sound(world: &SimWorld, ctrl: &PlayerControlState) -> Option<GameSf
         role: sq.role,
         name: sq.display_name.clone(),
         is_mortar: sq.weapon.is_mortar,
-        retail_squad: sq.retail_squad.clone(),
+        retail_squad: crate::audio::voice_stem(sq).to_string(),
     })
 }
 
@@ -282,10 +283,12 @@ pub fn drive_map_pointer(
 ) -> Option<GameSfx> {
     ctrl.map_cursor = Some(aim_point(&sim.world, ctrl, ptr));
     if mouse.pressed(MouseButton::Middle) {
-        ctrl.camera_glide = None;
-        if let Some(cam) = cam {
+        if ctrl.map_pan.is_none()
+            && let Some(cam) = cam
+        {
             crate::minimap::aim_camera_at_ground(cam, &sim.world, ptr.at.0, ptr.at.1);
         }
+        crate::minimap::pan_on_map(ctrl, ptr.at);
     }
     if click_is_armed(ctrl) {
         // `handle_player_rts_input` takes this frame's clicks, the right one to cancel.
@@ -929,5 +932,55 @@ mod tests {
         }
         assert!((m.camera().z - 40.0).abs() < 1.0, "it arrives: {}", m.camera().z);
         assert!(m.ctrl().camera_glide.is_none());
+    }
+
+    /// A drag over many frames, on the tactical map (middle button) and on the minimap (left):
+    /// the camera goes one way, whatever else was moving it, and nothing gets selected.
+    #[test]
+    fn a_drag_on_a_map_carries_the_camera_without_a_shake() {
+        use bevy::input::mouse::{MouseMotion, MouseWheel};
+        for button in [MouseButton::Middle, MouseButton::Left] {
+            let mut w = world();
+            squad_at(&mut w, 0, SquadRole::LineInfantry, 0.0, 0.0);
+            let mut m = Match::new(w, &[]);
+            m.0.add_event::<MouseMotion>().add_event::<MouseWheel>().add_systems(
+                Update,
+                crate::camera::update_rts_camera.after(crate::input::handle_player_rts_input),
+            );
+            m.frame();
+            m.0.world_mut().resource_mut::<PlayerControlState>().camera_glide = Some(crate::input::CameraGlide::to(-60.0, 0.0));
+            m.0.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(button);
+            let start = -30.0;
+            let mut last = None;
+            for step in 0..40 {
+                let x = start + step as f32 * 1.5;
+                if button == MouseButton::Middle {
+                    m.at(x, 0.0);
+                } else {
+                    // The minimap's half of `handle_minimap_interactions`: no armed clicks there.
+                    let ctrl = &mut *m.0.world_mut().resource_mut::<PlayerControlState>();
+                    ctrl.ui_pointer_busy = true;
+                    crate::minimap::pan_on_map(ctrl, (x, 0.0));
+                    if step == 0 {
+                        // The press itself jumps.
+                        let mut cams = m.0.world_mut().query::<&mut RtsCamera>();
+                        cams.single_mut(m.0.world_mut()).focus.x = x;
+                    }
+                }
+                // The hand's own motion must not drag the camera the other way.
+                m.0.world_mut().send_event(MouseMotion { delta: Vec2::new(3.0, 0.0) });
+                std::thread::sleep(std::time::Duration::from_millis(4));
+                m.frame();
+                let now = m.camera().x;
+                assert!(now <= x + 0.01, "{button:?}: never past the pointer ({now} of {x})");
+                if let Some(last) = last.filter(|_| step > 1) {
+                    assert!(now >= last, "{button:?}: {last} then {now}");
+                }
+                last = Some(now);
+                assert!(m.ctrl().camera_glide.is_none() && m.ctrl().drag_start.is_none());
+            }
+            assert!(m.selected().is_empty());
+            assert!(last.unwrap() > start + 10.0, "{button:?}: it follows ({last:?})");
+        }
     }
 }

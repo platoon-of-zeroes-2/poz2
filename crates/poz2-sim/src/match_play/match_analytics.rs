@@ -198,7 +198,9 @@ impl SimWorld {
             SimCommand::Produce { .. }
             | SimCommand::ProduceVariant { .. }
             | SimCommand::ProduceRetail { .. } => self.m77_queued_unit_entry(player_id, books)?,
-            SimCommand::BuildStructure { kind, .. } | SimCommand::DeploySwsTruck { kind, .. } => {
+            SimCommand::BuildStructure { kind, .. }
+            | SimCommand::DeploySwsTruck { kind, .. }
+            | SimCommand::SendSwsTruck { kind, .. } => {
                 BuildOrderEntry {
                     building: Some(*kind),
                     ..entry(

@@ -350,7 +350,13 @@ pub(crate) fn sync_recon_calls(
         let mut v = ReconPlaneVisual::new(c.key, route, over);
         let (pos, rot) = v.fly(world, sky, t, over);
         let root = commands
-            .spawn((Transform::from_translation(pos).with_rotation(rot), Visibility::Visible, v, MapScopedEntity))
+            .spawn((
+                Transform::from_translation(pos).with_rotation(rot),
+                Visibility::Visible,
+                v,
+                crate::minimap::PlaneOnMap { team: c.team },
+                MapScopedEntity,
+            ))
             .id();
         battle_fx::spawn_plane_body(&mut commands, &shared, unit_lib.as_deref(), fx.as_deref(), plane.kind, root);
     }

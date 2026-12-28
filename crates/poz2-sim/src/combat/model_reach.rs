@@ -7,6 +7,7 @@
 //!   ([`engage_d2`]); a shot at a squad whose centre is out of range lands only on the
 //!   men in range. A squad caps only with a soldier inside the circle.
 
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 
 // ---------------------------------------------------------------------------------------
@@ -30,7 +31,7 @@ pub(crate) fn blast_model_pos(sq: &Squad, i: usize) -> (f32, f32) {
             .slot_offsets
             .iter()
             .take(sq.model_hps.len())
-            .any(|&(ox, oz)| ox.hypot(oz) >= GARRISON_BLAST_NEAR_M);
+            .any(|&(ox, oz)| ox.phypot(oz) >= GARRISON_BLAST_NEAR_M);
         if spread && sq.slot_offsets.len() >= sq.model_hps.len() {
             let (ox, oz) = sq.slot_offsets[i];
             return (sq.x + ox, sq.z + oz);
@@ -38,7 +39,7 @@ pub(crate) fn blast_model_pos(sq: &Squad, i: usize) -> (f32, f32) {
         let n = sq.model_hps.len().max(1) as f32;
         let a = i as f32 * std::f32::consts::TAU / n + 0.37;
         let r = GARRISON_BLAST_NEAR_M + GARRISON_BLAST_STEP_M * (i % 4) as f32;
-        return (sq.x + a.sin() * r, sq.z + a.cos() * r);
+        return (sq.x + a.psin() * r, sq.z + a.pcos() * r);
     }
     crate::model_world_pos(sq, i)
 }

@@ -1,6 +1,7 @@
 //! Milestone 85 gates: vehicles get where they are sent (BUG-594, 596, 597), whatever stands
 //! about, OKW's supply trucks to a site they can reach (BUG-595), and a tank that turns beside
 //! a house stays off it (BUG-599).
+use poz2_map::portable_math::PortableMath;
 use crate::movement::infantry_gait_tests::{gap, live_world, set_down, stand, steps, world};
 use crate::movement::infantry_way_finding_tests::{bare, Dice};
 use crate::*;
@@ -26,9 +27,9 @@ fn put_post(w: &mut SimWorld, at: (f32, f32), kind: BuildingKind) -> f32 {
 fn put_hedge(w: &mut SimWorld, a: (f32, f32), b: (f32, f32)) {
     let (dx, dz) = (b.0 - a.0, b.1 - a.1);
     let mid = (0.5 * (a.0 + b.0), 0.5 * (a.1 + b.1));
-    let long = 0.5 * dx.hypot(dz);
+    let long = 0.5 * dx.phypot(dz);
     w.nav
-        .set_obstacle_rect(mid.0, mid.1, long, 0.8, dz.atan2(dx), true);
+        .set_obstacle_rect(mid.0, mid.1, long, 0.8, dz.patan2(dx), true);
 }
 
 /// Vehicle `id` is sent to `to`, tail first if it goes `back`.
@@ -80,7 +81,7 @@ fn lot(seed: u64) -> (SimWorld, Dice) {
             entity_id: id,
             x,
             z,
-            radius: half_w.hypot(half_d),
+            radius: half_w.phypot(half_d),
             hp: 1000.0,
             max_hp: 1000.0,
             num_slots: 12,
@@ -236,7 +237,7 @@ fn trips(seed: u64, mut see: impl FnMut(&SimWorld, usize, SquadId, (f32, f32))) 
         let steps: Vec<(f32, f32)> = track
             .windows(2)
             .map(|s| (s[1].0 - s[0].0, s[1].1 - s[0].1))
-            .filter(|s| s.0.hypot(s.1) > 0.03)
+            .filter(|s| s.0.phypot(s.1) > 0.03)
             .collect();
         let about = |s: &&[(f32, f32)]| s[0].0 * s[1].0 + s[0].1 * s[1].1 < 0.0;
         trip.turns = steps.windows(2).filter(about).count();
@@ -764,7 +765,7 @@ fn bug593_a_vehicle_brakes_before_it_turns() {
                 w.step();
                 let sq = &w.squads[&id];
                 let v = ((sq.x - was.0) / SIM_DT, (sq.z - was.1) / SIM_DT);
-                let could = (brakes + last.0.hypot(last.1) * turns) * SIM_DT + 1.0;
+                let could = (brakes + last.0.phypot(last.1) * turns) * SIM_DT + 1.0;
                 assert!(
                     gap(v, last) <= could,
                     "{role:?} {way:?} {back}: tick {k}, from {last:?} to {v:?} m/s"

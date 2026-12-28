@@ -1,5 +1,6 @@
 //! Milestone 27 lane A: retail `build_sync` touch markers and the vehicle repair rim.
 //! Live-archive tests return early when no CoH2 install is mounted.
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 use crate::construction::construction_markers::*;
 
@@ -310,7 +311,7 @@ fn engineers_walk_onto_their_barracks_build_sync_markers() {
     // The men face the building.
     let sq = &w.squads[&eng];
     let b = w.buildings.iter().find(|b| b.id == bid).unwrap();
-    let want = (b.x - sq.x).atan2(b.z - sq.z);
+    let want = (b.x - sq.x).patan2(b.z - sq.z);
     let turn = wrap_angle(sq.desired_facing.unwrap_or(sq.facing_yaw) - want);
     assert!(turn.abs() < 0.05, "facing the barracks ({turn})");
     let before = progress(&w);
@@ -624,7 +625,7 @@ fn engineers_repair_a_t34_from_within_two_metres_of_its_hull() {
         );
     }
     let sq = &w.squads[&eng];
-    let want = (t.x - sq.x).atan2(t.z - sq.z);
+    let want = (t.x - sq.x).patan2(t.z - sq.z);
     let turn = wrap_angle(sq.desired_facing.unwrap_or(sq.facing_yaw) - want);
     assert!(turn.abs() < 0.05, "facing the hull ({turn})");
     assert!(

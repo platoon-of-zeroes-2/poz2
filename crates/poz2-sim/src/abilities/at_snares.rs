@@ -11,6 +11,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use crate::{*, PlayerId, SimWorld, Squad, SquadRole};
 
 // =======================================================================================
@@ -45,6 +46,37 @@ impl SimWorld {
         kit.abilities
             .iter()
             .any(|a| a.stem.eq_ignore_ascii_case(snare.ability))
+    }
+
+    /// Squad `squad_id` threw a snare. The card's button and the quick order are one weapon with
+    /// one `recharge_time`: whichever threw, both wait it out.
+    pub(crate) fn snare_recharges(&mut self, squad_id: SquadId, recharge_secs: f32) {
+        let Some(sq) = self.squads.get(&squad_id) else {
+            return;
+        };
+        let stems: Vec<String> = self
+            .squad_kit(sq)
+            .into_iter()
+            .flat_map(|k| k.abilities.iter())
+            .filter(|a| self.is_snare_ability(sq, a))
+            .map(|a| a.stem.clone())
+            .collect();
+        let state = self.m23.squads.entry(squad_id).or_default();
+        for stem in stems {
+            state.ability_cooldowns.insert(stem, recharge_secs);
+        }
+        if let Some(sq) = self.squads.get_mut(&squad_id) {
+            sq.at_grenade_cooldown_ticks = secs_to_cooldown_ticks(recharge_secs);
+        }
+    }
+
+    /// Whether `a` is `sq`'s AT snare, filed as an AT grenade or under its army's name for it.
+    pub(crate) fn is_snare_ability(&self, sq: &Squad, a: &crate::squad_kits::RetailAbilitySpec) -> bool {
+        a.archetype == crate::squad_kits::AbilityArchetype::AtGrenade
+            || self.players.get(sq.owner as usize).is_some_and(|p| {
+                let snare = crate::stats::retail_at_snare_for_squad(p.faction, &sq.retail_squad);
+                a.stem.eq_ignore_ascii_case(snare.ability)
+            })
     }
 
     /// Munitions `player_id` pays for an AT snare (retail 25, less with the bulletin).
@@ -108,6 +140,16 @@ impl SimWorld {
             crate::Faction::Soviet => p.unlocked_at_grenade,
         }
     }
+}
+
+/// Retail `trigger_critical_action/remove_at_health` of every snare's `vehicle_damage_engine_snare`:
+/// the engine stays damaged on a vehicle left with this share of its health or less. The hit
+/// itself counts, so a 400-health car is lamed by its first snare.
+pub const SNARE_ENGINE_HEALTH: f32 = 0.75;
+
+/// Whether a snare that left a vehicle at `hp_ratio` of its health damages the engine.
+pub fn snares_engine(hp_ratio: f32) -> bool {
+    hp_ratio <= SNARE_ENGINE_HEALTH + 1e-3
 }
 
 // ---- BUG-244: throw wind-ups -----------------------------------------------------------------
@@ -309,7 +351,7 @@ impl SimWorld {
         sq.waypoints.clear();
         sq.target_pos = None;
         sq.cur_speed = 0.0;
-        crate::vehicles::vehicle_facing::face_or_turn(sq, (aim.0 - sq.x).atan2(aim.1 - sq.z));
+        crate::vehicles::vehicle_facing::face_or_turn(sq, (aim.0 - sq.x).patan2(aim.1 - sq.z));
         sq.pending_snare = Some(PendingSnare {
             target_squad,
             x: aim.0,

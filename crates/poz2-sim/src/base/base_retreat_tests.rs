@@ -1,5 +1,6 @@
 //! Milestone 84b gates (BUG-479, BUG-481): retreats that end in the open base yard, and the
 //! 25-pounder base barrage at its retail pace.
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 
 fn steps(w: &mut SimWorld, n: usize) {
@@ -57,7 +58,7 @@ fn hq_frame(w: &SimWorld, pid: PlayerId) -> ((f32, f32), (f32, f32), (f32, f32))
         .iter()
         .find(|b| b.owner == pid && b.kind == BuildingKind::Hq)
         .expect("an HQ");
-    let (fx, fz) = (hq.yaw.sin(), hq.yaw.cos());
+    let (fx, fz) = (hq.yaw.psin(), hq.yaw.pcos());
     ((hq.x, hq.z), (fx, fz), (fz, -fx))
 }
 
@@ -310,7 +311,7 @@ fn bug481_barrage_smokes_first_and_fires_shell_by_shell() {
     assert_eq!(shells.len(), 9);
     for s in &shells {
         assert!((3.5..=4.5).contains(&s.flight), "flight {:.2} s", s.flight);
-        assert!(s.target.0.hypot(s.target.1) <= 12.01, "scatter: {:?}", s.target);
+        assert!(s.target.0.phypot(s.target.1) <= 12.01, "scatter: {:?}", s.target);
         assert!(guns.contains(&s.from), "fired from a post's gun: {:?}", s.from);
     }
     for g in &guns {
@@ -336,7 +337,7 @@ fn bug481_scatter_fills_a_twelve_metre_circle() {
         w.m22.artillery_cd.clear();
         w.m84.base_rounds.clear();
         call_he(&mut w, 0.0, 0.0);
-        miss.extend(w.m84.base_rounds.iter().map(|r| r.target.0.hypot(r.target.1)));
+        miss.extend(w.m84.base_rounds.iter().map(|r| r.target.0.phypot(r.target.1)));
     }
     let mean = miss.iter().sum::<f32>() / miss.len() as f32;
     let max = miss.iter().copied().fold(0.0, f32::max);

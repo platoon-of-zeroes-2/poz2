@@ -538,6 +538,8 @@ pub(crate) fn fit_roster_lines(
     parts: Query<(Entity, &HudPart)>,
     rows: Query<Entity, Or<(With<TopRightInfantryRoster>, With<TopRightVehicleRoster>)>>,
 ) {
+    let card = ROSTER_CARD_PX
+        * if options.as_ref().is_some_and(|o| o.large_roster_cards) { crate::qol::LARGE_ROSTER_CARD } else { 1.0 };
     let (layout, place) = options.map_or_else(Default::default, |o| (o.hud_layout, o.unit_bar_position));
     let (wrap, justify, gap) = match layout {
         HudLayout::Classic => (FlexWrap::Wrap, JustifyContent::FlexEnd, 6.0),
@@ -556,7 +558,7 @@ pub(crate) fn fit_roster_lines(
             (true, _) => Val::Percent(100.0),
             (false, 0) => Val::Auto,
             // A little to spare, or rounding sends the last card to a line of its own.
-            (false, n) => Val::Px(n as f32 * (ROSTER_CARD_PX + ROSTER_CARD_GAP_PX) - ROSTER_CARD_GAP_PX + 1.0),
+            (false, n) => Val::Px(n as f32 * (card + ROSTER_CARD_GAP_PX) - ROSTER_CARD_GAP_PX + 1.0),
         };
         if *node != want {
             *node = want;
@@ -581,6 +583,28 @@ fn group_of(ctrl: &PlayerControlState, squad: poz2_sim::SquadId) -> Option<u8> {
         .filter(|(_, squads)| squads.contains(&squad))
         .map(|(number, _)| *number)
         .min_by_key(|number| (*number + 9) % 10)
+}
+
+/// Where a squad stands in its row of the roster: control group 1 on the left, then 2 to 9 and
+/// 0, then the squads in no group, each in the order they were built.
+fn roster_place(ctrl: &PlayerControlState, squad: poz2_sim::SquadId) -> (u8, poz2_sim::SquadId) {
+    (group_of(ctrl, squad).map_or(10, |number| (number + 9) % 10), squad)
+}
+
+/// Puts the cards of both roster rows, in either layout, in the order of [`roster_place`].
+#[allow(clippy::type_complexity)]
+pub(crate) fn sort_roster_cards(
+    ctrl: Res<PlayerControlState>,
+    mut rows: Query<&mut Children, Or<(With<TopRightInfantryRoster>, With<TopRightVehicleRoster>)>>,
+    cards: Query<&RosterEntryUi>,
+) {
+    let place = |card: &Entity| cards.get(*card).map_or((u8::MAX, 0), |entry| roster_place(&ctrl, entry.squad_id));
+    for mut row in &mut rows {
+        // Only a row out of order is written to: that lays the HUD out again.
+        if !row.is_sorted_by_key(place) {
+            row.sort_by_key(place);
+        }
+    }
 }
 
 /// Compact's roster cards carry the number of their control group.

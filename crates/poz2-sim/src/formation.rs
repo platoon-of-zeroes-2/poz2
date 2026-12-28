@@ -12,6 +12,7 @@
 //!   along walls ([`ease_slots_collision_aware`]); a moving squad steers sideways around
 //!   other squads and vehicles in its way ([`sidestep_dir`]). Nothing snaps or warps.
 
+use poz2_map::portable_math::PortableMath;
 use std::cell::Cell;
 
 use crate::*;
@@ -109,7 +110,7 @@ pub fn open_skirmish_world(count: usize, yaw: f32) -> Vec<(f32, f32)> {
 
 /// Local `(right, forward)` offset to world `(dx, dz)` for a squad facing `yaw`.
 pub fn rotate_local(off: (f32, f32), yaw: f32) -> (f32, f32) {
-    let (s, c) = yaw.sin_cos();
+    let (s, c) = yaw.psin_cos();
     (off.0 * c + off.1 * s, -off.0 * s + off.1 * c)
 }
 
@@ -281,7 +282,7 @@ impl SimWorld {
         defenses: &[CoverDefense],
         discs: &[(f32, f32, f32)],
     ) -> Vec<HugCandidate> {
-        let (fx, fz) = (yaw.sin(), yaw.cos());
+        let (fx, fz) = (yaw.psin(), yaw.pcos());
         // BUG-229 (M66): standing barbed wire nearby; no man is lined up in it.
         let wires: Vec<(f32, f32, f32)> = self
             .field_defenses
@@ -407,7 +408,7 @@ impl SimWorld {
         for line in &lines {
             let lo = line.spans.iter().map(|s| s.0).fold(f32::MAX, f32::min) - 0.15;
             let hi = line.spans.iter().map(|s| s.1).fold(f32::MIN, f32::max) + 0.15;
-            let over_yaw = (-line.ox).atan2(-line.oz);
+            let over_yaw = (-line.ox).patan2(-line.oz);
             // The men this line holds, and the centre of their window: on the click, slid
             // just enough that the whole window stays on the cover.
             let fit = ((hi - lo) / COVER_LINE_SPACING_M + 1e-3).floor() as usize + 1;
@@ -578,13 +579,13 @@ pub(crate) fn soldier_step(
         return Some(to);
     }
     let (dx, dz) = (to.0 - from.0, to.1 - from.1);
-    let len = dx.hypot(dz);
+    let len = dx.phypot(dz);
     if len < 1e-4 {
         return None;
     }
-    let was = last.0.hypot(last.1).max(1e-4);
+    let was = last.0.phypot(last.1).max(1e-4);
     let turned = |deg: f32| {
-        let (s, c) = deg.to_radians().sin_cos();
+        let (s, c) = deg.to_radians().psin_cos();
         (from.0 + dx * c - dz * s, from.1 + dx * s + dz * c)
     };
     let mut ways = [
@@ -736,7 +737,7 @@ pub(crate) fn ease_slots_collision_aware(
         sq.slot_offsets.push((places[i].0 - c.0, places[i].1 - c.1));
     }
     let dc = (c.0 - prev_centre.0, c.1 - prev_centre.1);
-    let marched = dc.0.hypot(dc.1);
+    let marched = dc.0.phypot(dc.1);
     // What the men keep up with: a slot that moves with the squad, or a spot on the ground.
     let (carry, left) = match drill {
         Drill::Arrive(_) => ((0.0, 0.0), gait::route_left(sq)),
@@ -756,7 +757,7 @@ pub(crate) fn ease_slots_collision_aware(
             .take(men)
             .map(|(o, p)| {
                 let at = (prev_centre.0 + o.0 + carry.0, prev_centre.1 + o.1 + carry.1);
-                (p.0 - at.0).hypot(p.1 - at.1)
+                (p.0 - at.0).phypot(p.1 - at.1)
             })
             .collect(),
     );
@@ -774,7 +775,7 @@ pub(crate) fn ease_slots_collision_aware(
         let last = steps[i];
         let stuck = stuck_secs[i];
         let off = (goal_w.0 - old_w.0 - carry.0, goal_w.1 - old_w.1 - carry.1);
-        let d = off.0.hypot(off.1);
+        let d = off.0.phypot(off.1);
         // The longest step he may make: he hurries when he is behind his place, and when his
         // way to where he will stand is longer than what is left of the squad's.
         let top = if arriving {
@@ -792,7 +793,7 @@ pub(crate) fn ease_slots_collision_aware(
         };
         // A man on a way of his own gathers pace like everyone else.
         let run = |most: f32| {
-            let gathered = last.0.hypot(last.1) + gait::GATHER_STRIDES * stride.max(marched);
+            let gathered = last.0.phypot(last.1) + gait::GATHER_STRIDES * stride.max(marched);
             most.min(gathered)
         };
         // Milestone 85 (BUG-571): he climbs over a wreck that shuts the only way on.
@@ -902,8 +903,8 @@ pub(crate) fn ease_slots_collision_aware(
                     .unwrap_or(old_w)
             });
             // Headway: nearer his slot by a fifth of a stride, or in it.
-            let before = (goal_w.0 - old_w.0).hypot(goal_w.1 - old_w.1);
-            let after = (goal_w.0 - new_w.0).hypot(goal_w.1 - new_w.1);
+            let before = (goal_w.0 - old_w.0).phypot(goal_w.1 - old_w.1);
+            let after = (goal_w.0 - new_w.0).phypot(goal_w.1 - new_w.1);
             let on_wreck = |p: (f32, f32)| (ground.on_wreck)(p.0, p.1);
             if aside.is_some() {
                 // Held up, not hung up.

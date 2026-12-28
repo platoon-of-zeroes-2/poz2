@@ -357,7 +357,7 @@ impl SimWorld {
     }
 
     /// Whether `player_id` may field the retail squad `sbps` as far as base research goes
-    /// (Stuart: Mechanized Platoon; King Tiger: Panzer Authorization; Comet: Hammer; ...).
+    /// (Stuart: Mechanized Platoon; Panther: Panzer Authorization; Comet: Hammer; ...).
     pub fn sbps_tech_unlocked(&self, player_id: PlayerId, sbps: &str) -> bool {
         roster_unit_building_tech(sbps).is_none_or(|t| self.has_building_tech(player_id, t))
     }

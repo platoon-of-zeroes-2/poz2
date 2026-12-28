@@ -16,6 +16,23 @@ pub const SNAPSHOT_MAGIC: &[u8; 8] = b"OC2SNAP\0";
 /// Snapshot layout version; bumped when the codec (not the world) changes.
 pub const SNAPSHOT_VERSION: u32 = 1;
 
+/// Runs `read` on a thread of its own. Reading a world puts several copies of it on the stack,
+/// more than a caller's thread may have left: Windows gives the main thread 1 MiB.
+pub(crate) fn on_roomy_stack(
+    read: impl FnOnce() -> Result<Box<SimWorld>, String> + Send,
+) -> Result<SimWorld, String> {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("snapshot".into())
+            .stack_size(16 << 20)
+            .spawn_scoped(scope, read)
+            .map_err(|e| format!("snapshot: no thread to read it on: {e}"))?
+            .join()
+            .map_err(|_| "snapshot: reading it failed".to_string())?
+    })
+    .map(|world| *world)
+}
+
 impl SimWorld {
     /// The whole deterministic simulation state as bytes: tick, RNG, players, squads,
     /// buildings, points, defenses, charges, rules, transfer offers, AI takeover, map
@@ -57,12 +74,14 @@ impl SimWorld {
         if sum != crate::fnv1a(&bytes[20..]) {
             return Err("snapshot checksum mismatch".into());
         }
-        let mut dec = codec::Decoder::new(&bytes[20..]);
-        let world = SimWorld::deserialize(&mut dec).map_err(|e| format!("snapshot: {e}"))?;
-        if !dec.is_empty() {
-            return Err("snapshot has trailing bytes".into());
-        }
-        Ok(world)
+        on_roomy_stack(|| {
+            let mut dec = codec::Decoder::new(&bytes[20..]);
+            let world = SimWorld::deserialize(&mut dec).map_err(|e| format!("snapshot: {e}"))?;
+            if !dec.is_empty() {
+                return Err("snapshot has trailing bytes".into());
+            }
+            Ok(Box::new(world))
+        })
     }
 
     /// Replay `commands` (`(tick, player, command)`, applied at `tick` before that tick's

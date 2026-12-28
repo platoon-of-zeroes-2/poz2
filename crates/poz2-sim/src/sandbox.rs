@@ -9,6 +9,7 @@
 //! The inspector ([`SimWorld::matchup`]) reads the same numbers the combat step rolls with:
 //! the weapon's range curves, veterancy, cover, suppression, movement and facing armor.
 
+use poz2_map::portable_math::PortableMath;
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
@@ -553,7 +554,7 @@ impl SimWorld {
                 };
                 let angle = slot as f32 / (ring * 6) as f32 * std::f32::consts::TAU;
                 let r = room * ring as f32 * 1.05;
-                self.clamp_to_playable(at.0 + angle.sin() * r, at.1 + angle.cos() * r)
+                self.clamp_to_playable(at.0 + angle.psin() * r, at.1 + angle.pcos() * r)
             })
             .find(|&(x, z)| !taken(x, z))
             .unwrap_or(at)
@@ -566,7 +567,7 @@ impl SimWorld {
             .iter()
             .filter(|p| p.team != team)
             .min_by(|a, b| dist_sq(a.hq_x, a.hq_z, at.0, at.1).total_cmp(&dist_sq(b.hq_x, b.hq_z, at.0, at.1)))
-            .map_or(0.0, |p| (p.hq_x - at.0).atan2(p.hq_z - at.1))
+            .map_or(0.0, |p| (p.hq_x - at.0).patan2(p.hq_z - at.1))
     }
 
     /// Take a squad away as if it had never been there: no wreck, no dropped gun, no loss
@@ -784,7 +785,7 @@ pub fn heal_fully(sq: &mut Squad) {
     sq.model_hps = vec![sq.hp_per_model; sq.models as usize];
     while sq.slot_offsets.len() < sq.models as usize {
         let k = sq.slot_offsets.len() as f32;
-        sq.slot_offsets.push(((k * 1.3).sin() * 1.6, (k * 1.3).cos() * 1.6));
+        sq.slot_offsets.push(((k * 1.3).psin() * 1.6, (k * 1.3).pcos() * 1.6));
     }
     sq.current_model_hp = sq.hp_per_model;
     sq.reinforce_queue = 0;

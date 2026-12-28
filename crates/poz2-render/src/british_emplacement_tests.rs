@@ -283,6 +283,52 @@ fn forward_assembly_upgrades_send_once_and_exclude_each_other() {
     assert!(input::forward_assembly_target(&w, 0, Some(pit)).is_none());
 }
 
+/// F4 takes a British player to their forward bases, one after another; with none standing, and
+/// for an army that has none, it does nothing.
+#[test]
+fn f4_selects_the_forward_bases_in_turn() {
+    let mut app = App::new();
+    app.insert_resource(Time::<()>::default())
+        .insert_resource(ButtonInput::<KeyCode>::default())
+        .insert_resource(ButtonInput::<MouseButton>::default())
+        .insert_resource(crate::gui::m31_lane_c_hud_tests::sim_resource(brit_world()))
+        .insert_resource(PlayerControlState::default())
+        .insert_resource(KeybindConfig::default())
+        .insert_resource(LobbyState::new(Vec::new(), "test.sgb", false))
+        .add_event::<GameSfx>()
+        .add_systems(Update, input::handle_player_rts_input);
+    let press = |app: &mut App| {
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.reset_all();
+        keys.press(KeyCode::F4);
+        app.update();
+        app.world().resource::<PlayerControlState>().selected_defense
+    };
+    assert_eq!(press(&mut app), None);
+    let mut sim = app.world_mut().resource_mut::<SimResource>();
+    let first = forward_assembly(&mut sim.world, -60.0, 10.0);
+    let second = forward_assembly(&mut sim.world, -60.0, -30.0);
+    emplacement(&mut sim.world, FieldDefenseKind::MortarPit, -60.0, 40.0);
+    app.world_mut().resource_mut::<PlayerControlState>().selected_building = Some(1);
+    assert_eq!([press(&mut app), press(&mut app), press(&mut app)], [Some(first), Some(second), Some(first)]);
+    assert_eq!(app.world().resource::<PlayerControlState>().selected_building, None);
+    // F1 takes the card back to the Headquarters.
+    let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+    keys.reset_all();
+    keys.press(KeyCode::F1);
+    app.update();
+    let ctrl = app.world().resource::<PlayerControlState>();
+    assert_eq!(ctrl.selected_defense, None);
+    let world = &app.world().resource::<SimResource>().world;
+    let chosen = world.buildings.iter().find(|b| Some(b.id) == ctrl.selected_building).expect("a building");
+    assert_eq!((chosen.owner, chosen.kind), (0, poz2_sim::BuildingKind::Hq));
+    // One still going up is not to be had yet.
+    let mut sim = app.world_mut().resource_mut::<SimResource>();
+    sim.world.field_defenses.iter_mut().find(|d| d.id == second).unwrap().build_progress = 0.4;
+    assert_eq!(press(&mut app), Some(first));
+    assert_eq!(input::forward_bases(&app.world().resource::<SimResource>().world, 1).count(), 0, "the enemy has none");
+}
+
 // ---- BUG-245: territory ------------------------------------------------------------------
 
 /// A mortar pit (or a retail Forward Assembly) ghosts red in enemy territory and the HUD

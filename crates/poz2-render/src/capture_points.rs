@@ -992,9 +992,7 @@ pub(crate) fn sync_retail_flags(
 ) {
     let Some(art) = &shared.point_art else { return };
     let (now, dt) = (time.elapsed_secs(), time.delta_secs().clamp(0.0, 0.1));
-    let local_pid = sim.local_player_id;
-    let local_team = sim.world.players.get(local_pid as usize).map_or(0, |p| p.team);
-    let unique = crate::UNIQUE_PLAYER_COLORS.load(std::sync::atomic::Ordering::Relaxed);
+    let local_team = sim.world.players.get(sim.local_player_id as usize).map_or(0, |p| p.team);
     for (mut flag, mut mesh, mut material, mut at) in &mut flags {
         let Some(pt) = sim.world.points.iter().find(|p| p.id == flag.point_id) else { continue };
         let pt = &sim.point_as_seen(pt);
@@ -1007,7 +1005,7 @@ pub(crate) fn sync_retail_flags(
         }
         let mut want = cloth.material.clone();
         if side != FlagSide::Neutral {
-            let look = crate::capture_flag_look(&sim.world, pt, local_pid, local_team, unique);
+            let look = crate::capture_flag_look(&sim.world, pt, local_team);
             let key = (look.rgb, look.emblem, side, flag.kind == PointKind::Victory);
             let banner = dyed.entry(key).or_insert_with(|| {
                 let ((w, h, atlas), uv) = (cloth.atlas.clone(), cloth.uv);

@@ -33,6 +33,7 @@ use anyhow::{Context, Result, bail};
 use poz2_art::GfxIconAtlas;
 use poz2_map::{CoverGrid, Heightfield, MapPoint, ScenarioInfo, ScenarioMap};
 use poz2_rgd::{KeyDictionary, RgdFile, UcsTable};
+use poz2_sim::abilities::target_priority_toggles;
 use poz2_sim::{
     AbilityArchetype, ArmyStatsDb, BuildingTech, COMMANDER_T4_ROSTER, CommanderId, Faction,
     FactionTech, FieldDefenseKind, MatchSetup, RETAIL_DOCTRINE_ABILITIES, RETAIL_ROSTER,
@@ -42,9 +43,9 @@ use poz2_vfs::Vfs;
 use serde::Serialize;
 use serde_json::Value;
 
-/// Default report path: the local decompile cache, never the git repo.
+/// Default report path: the local audit cache, never the git repo.
 pub const DEFAULT_OUT: &str =
-    "~/data-home/ai-data/opencoh2-decompile/squad-kit-audit.json";
+    "~/data-home/ai-data/poz2-audit-cache/squad-kit-audit.json";
 
 const SCHEMA: &str = "opencoh2.squad-kit-audit.v2";
 
@@ -993,6 +994,25 @@ fn audit_squad(
         recrewable: loadout.iter().any(|l| l.recrew_max_squad_size.is_some()),
         loadout,
     };
+
+    // Retail's kv-8_mp blueprint carries an orphan German Hull Down disable toggle
+    // with no matching enable ability; POZ2 intentionally removes Hull Down from KV-8.
+    if target.stem == "kv-8_mp" {
+        for a in &mut abilities {
+            if a.stem == "german_hulldown_disable" {
+                a.player_visible = false;
+            }
+        }
+    }
+
+    // The leFH 18 leaves its rank 5 Direct Fire off, on purpose.
+    abilities.retain(|a| a.stem != target_priority_toggles::LEFH_DIRECT_FIRE);
+
+    // The Jagdpanzer IV's and Jagdtiger's Free Fire toggle is worded as the Prioritize Vehicles
+    // button of the other OKW tanks, on purpose.
+    for a in &mut abilities {
+        a.stem = target_priority_toggles::worded_for(target.stem.as_str(), &a.stem).to_string();
+    }
 
     sort_by_position(&mut abilities, |a| (a.ui_position, a.stem.clone()));
     sort_by_position(&mut upgrades, |u| (u.ui_position, u.stem.clone()));
@@ -4834,7 +4854,7 @@ mod tests {
     /// Stage 3's permanent hard zero-drift gate: every playable multiplayer squad's live
     /// POZ2 kit equals its retail card in JD's Steam install, mortar barrages keep the
     /// retail cadence, and the high-profile regressions stay fixed. Writes the report to
-    /// the decompile cache. Skips only when no Company of Heroes 2 install is found.
+    /// the audit cache. Skips only when no Company of Heroes 2 install is found.
     #[test]
     fn zero_drift_across_all_163_playable_squads() {
         let Ok(dir) = poz2_vfs::discover_coh2_install(None) else {

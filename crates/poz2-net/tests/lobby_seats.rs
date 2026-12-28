@@ -564,3 +564,132 @@ fn a_session_loadout_is_shown_to_the_own_team_until_the_start() {
     players[0].peer.send(NetMsg::ForceStart).unwrap();
     all_see(&mut players, "the start", |p| ids(p) == full);
 }
+
+// ---- a player who leaves before the start ----------------------------------------------
+
+/// Three players in a 2v2: the first two Allies in Team 1, the third the Axis in Team 2.
+fn two_allies_and_an_enemy() -> (GameServer, Vec<Player>) {
+    let (server, mut players) = session(3, MapSides::Standard);
+    let ids: Vec<u8> = players.iter().map(Player::id).collect();
+    for (who, team) in [(2, 1), (1, 0)] {
+        if server.lobby().seat(ids[who]).unwrap().team != team {
+            players[who].peer.send(NetMsg::SwitchTeam { player_id: Some(ids[who]) }).unwrap();
+            until("the other team", || server.lobby().seat(ids[who]).unwrap().team == team);
+        }
+    }
+    for (player, code) in players.iter_mut().zip(["soviet", "british", "german"]) {
+        player.army(code);
+    }
+    until("the armies", || {
+        let lobby = server.lobby();
+        let army = |id: u8| lobby.seat(id).unwrap().faction_code.clone();
+        ids.iter().map(|id| army(*id)).eq(["soviet", "british", "german"])
+    });
+    (server, players)
+}
+
+/// The first player leaves; everybody else learns that the seat is open.
+fn first_leaves(server: &GameServer, players: &mut Vec<Player>) {
+    let first = players[0].id();
+    players.remove(0).peer.close();
+    all_see(players, "the empty seat", |p| {
+        let seat = p.peer.lobby().and_then(|l| l.seat(first).cloned()).unwrap();
+        seat.status == SeatStatus::Open && seat.name.is_empty()
+    });
+    assert_eq!(server.lobby().lobby_host, Some(players[0].id()));
+}
+
+/// Player 1 (Soviet) leaves the lobby, Player 2 (British) launches: nobody plays for Player 1,
+/// and Player 2 keeps the seat number, the team and the British.
+#[test]
+fn who_leaves_a_session_lobby_is_not_in_the_match_and_the_others_keep_their_armies() {
+    let (server, mut players) = two_allies_and_an_enemy();
+    let (second, third) = (players[1].id(), players[2].id());
+    first_leaves(&server, &mut players);
+    players[0].peer.send(NetMsg::ForceStart).unwrap();
+    all_see(&mut players, "the start", |p| p.peer.lobby().is_some_and(|l| l.phase == SessionPhase::InMatch));
+
+    // The games put an army on the map for every seat they are told of.
+    let told: Vec<_> = players.iter().map(|p| p.peer.lobby().unwrap().clone()).chain([server.lobby()]).collect();
+    for lobby in told {
+        let armies: Vec<_> = lobby.seats.iter().map(|s| (s.player_id, s.team, s.faction_code.as_str())).collect();
+        assert_eq!(armies, [(second, 0, "british"), (third, 1, "german")]);
+    }
+    assert_eq!((players[0].id(), players[1].id()), (second, third));
+}
+
+/// The starts of Team Pick go by the armies that play, not by the seats that stayed open.
+#[test]
+fn a_session_start_pick_follows_its_player_past_an_open_seat() {
+    let (server, mut players) = two_allies_and_an_enemy();
+    let second = players[1].id();
+    players[1].peer.send(NetMsg::ClaimStartSpot { spot_index: 1 }).unwrap();
+    until("the pick", || {
+        players[1].pump();
+        players[1].picks == [(second, 1)]
+    });
+    first_leaves(&server, &mut players);
+    players[0].peer.send(NetMsg::ForceStart).unwrap();
+    until("the start", || server.phase() == SessionPhase::InMatch);
+    assert_eq!(server.lobby().rules.team_start_assignments, [(0, 1)]);
+}
+
+#[test]
+fn a_lan_guest_who_leaves_before_the_start_leaves_no_army_behind() {
+    let mut lobby = room(1);
+    // A room with nobody at its own machine: guests take seats 1 and 2.
+    lobby.slots[0].controller = SlotController::Empty;
+    let host = NetHost::bind("127.0.0.1:0", lobby).unwrap();
+    let ann = Guest::join(&host, "ann");
+    let mut bob = Guest::join(&host, "bob");
+    assert_eq!((ann.seat, bob.seat), (1, 2));
+    ann.client.send(ann.army(1, "soviet")).unwrap();
+    bob.client.send(bob.army(2, "british")).unwrap();
+    bob.sees("both armies", |lobby| {
+        seat(lobby, 1).faction_code == "soviet" && seat(lobby, 2).faction_code == "british"
+    });
+    drop(ann);
+    bob.sees("the empty seat", |lobby| seat(lobby, 1).controller == SlotController::Empty);
+    host.start_match().unwrap();
+    bob.sees("the start", |lobby| lobby.started);
+    assert_eq!(bob.lobby.sim_seats(), [2]);
+    let own = seat(&bob.lobby, 2);
+    assert_eq!((own.team, own.faction_code.as_str()), (0, "british"));
+    assert_eq!(own.controller, SlotController::Human { name: "bob".into(), connected: true });
+}
+
+/// Whoever comes back to a lobby they left joins it anew, in the old seat while it is open.
+#[test]
+fn a_lan_guest_comes_back_to_the_lobby_they_left() {
+    let host = NetHost::bind("127.0.0.1:0", room(1)).unwrap();
+    let addr = host.local_addr().unwrap().to_string();
+    let _ann = Guest::join(&host, "ann");
+    let welcome = |client: &NetClient| {
+        let mut got = None;
+        until("a welcome", || {
+            for msg in client.poll_messages() {
+                if let ServerMsg::Welcome { assigned_player_id, rejoin_token, .. } = msg {
+                    got = Some((assigned_player_id, rejoin_token));
+                }
+            }
+            got.is_some()
+        });
+        got.unwrap()
+    };
+    let bob = NetClient::connect(&addr, "bob", None).unwrap();
+    let (old, token) = welcome(&bob);
+    assert_eq!(old, 3);
+    drop(bob);
+    until("the empty seat", || seat(&host.lobby(), 3).controller == SlotController::Empty);
+    let bob = NetClient::connect(&addr, "bob", Some(token.clone())).unwrap();
+    let (again, fresh) = welcome(&bob);
+    assert_eq!(again, 3);
+    assert_ne!(fresh, token);
+    drop(bob);
+    until("the empty seat", || seat(&host.lobby(), 3).controller == SlotController::Empty);
+    // Somebody else took it meanwhile: the next one it is.
+    let cat = Guest::join(&host, "cat");
+    assert_eq!(cat.seat, 3);
+    let bob = NetClient::connect(&addr, "bob", Some(fresh)).unwrap();
+    assert_eq!(welcome(&bob).0, 4);
+}

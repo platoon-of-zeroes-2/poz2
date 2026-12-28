@@ -501,7 +501,7 @@ enum Commands {
     Mods,
     /// Dump all-5-faction retail squad, building, commander, and bulletin truth as JSON.
     ///
-    /// The file is written outside the git repo. The default path is the local decompile cache.
+    /// The file is written outside the git repo. The default path is the local audit cache.
     #[command(name = "export-truth")]
     ExportTruth {
         /// Output JSON path (parent directories are created). Refuses paths inside the git repo.

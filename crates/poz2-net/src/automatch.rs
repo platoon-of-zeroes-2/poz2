@@ -7,7 +7,8 @@
 //! [`AutomatchConfig::base_range`] and widens the longer the anchor waits. Teams are always
 //! Allies against Axis unless the server opts into a mirror fallback for players who have
 //! waited [`AutomatchConfig::mirror_after_ms`]. The map is drawn from the queue's pool
-//! without any map a matched player struck (if every map is struck, the least-struck one).
+//! without any map a matched player struck for that queue ([`SearchOptions::mode_vetoes`]). If
+//! every map is struck it is the least-struck one: a veto never keeps a match from being made.
 //!
 //! Friends queue as a party ([`PartyBook`]): two to four players who found each other with a
 //! short code. The queue only ever places a party as a whole, so its players are always on one
@@ -23,10 +24,17 @@
 //! Players whose match was called off by somebody else come back to the front
 //! ([`AutomatchQueue::requeue`]).
 //!
+//! One search may cover several queues, one army of each side and the AI at once
+//! ([`AutomatchSearch`]). Each combination is an entry ([`QueuedPlayer`]) of its own, with the
+//! Elo of that army and queue. The entries of one connection stand and fall together: the first
+//! that makes a match takes all of them out ([`AutomatchPairing::tickets`]), and so does leaving.
+//! A key, a name and a connection each hold one search, so nobody can meet themselves.
+//! [`AutomatchQueue::pulse`] tells how many players wait where.
+//!
 //! The matchmaker ([`crate::matchmaker`]) owns the sockets and the clock; this core only
 //! takes `now_ms` and connection ids, so every rule is unit-testable without timing races.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use poz2_sim::AiLevel;
 use serde::{Deserialize, Serialize};
@@ -86,6 +94,170 @@ impl Default for AutomatchRequest {
     }
 }
 
+/// A search in several queues, on both sides, and against the AI, all at once. On the wire it is
+/// an [`AutomatchRequest`] with more fields; without them it means the same.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct AutomatchSearch {
+    /// Its `mode` and `faction` are the first choice: what [`QueueStatus`] reports on.
+    #[serde(flatten)]
+    pub request: AutomatchRequest,
+    /// Queues to search beside [`AutomatchRequest::mode`].
+    #[serde(default)]
+    pub extra_modes: Vec<TeamSize>,
+    /// At most one Allied and one Axis army, in any order. Empty: [`AutomatchRequest::faction`].
+    #[serde(default)]
+    pub side_factions: Vec<String>,
+    /// Beside the search for players: once it has gone on for
+    /// [`AutomatchConfig::vs_ai_fill_ms`], or on [`crate::DirectoryMsg::LaunchVsAi`], take a match
+    /// against the AI of this level. Without effect when [`AutomatchRequest::vs_ai`] is set.
+    #[serde(default)]
+    pub also_vs_ai: Option<u8>,
+}
+
+/// What a search asks for beyond its queues and armies. It travels beside an [`AutomatchSearch`]
+/// ([`crate::DirectoryMsg::SearchAutomatchWith`]) or a party's search
+/// ([`crate::DirectoryMsg::PartySearchWith`]); left out, every field means what older clients get.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchOptions {
+    /// Map vetoes per queue, at most [`MAX_VETOES_PER_PLAYER`] each. A queue without an entry
+    /// goes by [`AutomatchRequest::vetoes`]; one with an empty entry strikes nothing.
+    #[serde(default)]
+    pub mode_vetoes: Vec<(TeamSize, Vec<String>)>,
+    /// Whether the match may be watched. One player who says no is enough to keep it off the
+    /// Watch Live list and to turn spectators away.
+    #[serde(default = "default_true")]
+    pub allow_spectators: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for SearchOptions {
+    fn default() -> Self {
+        Self { mode_vetoes: Vec::new(), allow_spectators: true }
+    }
+}
+
+impl SearchOptions {
+    /// The vetoes chosen for `mode` alone, checked against its pool. `None` without an entry.
+    fn vetoes_for(&self, mode: TeamSize) -> Result<Option<Vec<String>>, String> {
+        let mut entries = self.mode_vetoes.iter().filter(|(of, _)| *of == mode).peekable();
+        if entries.peek().is_none() {
+            return Ok(None);
+        }
+        clean_vetoes(mode, entries.flat_map(|(_, maps)| maps)).map(Some)
+    }
+}
+
+/// `maps` as the queue `mode` keeps them: each once, all of its pool, no more than one player may
+/// strike.
+fn clean_vetoes<'a>(mode: TeamSize, maps: impl IntoIterator<Item = &'a String>) -> Result<Vec<String>, String> {
+    let pool = ranked_map_pool(mode);
+    let mut vetoes: Vec<String> = Vec::new();
+    for map in maps {
+        let map = map.trim().to_ascii_lowercase();
+        if !pool.contains(&map) {
+            return Err(format!("{map} is not in the {} map pool", mode.label()));
+        }
+        if !vetoes.contains(&map) {
+            vetoes.push(map);
+        }
+    }
+    if vetoes.len() > MAX_VETOES_PER_PLAYER {
+        return Err(format!("at most {MAX_VETOES_PER_PLAYER} map vetoes for {}", mode.label()));
+    }
+    Ok(vetoes)
+}
+
+impl From<AutomatchRequest> for AutomatchSearch {
+    fn from(request: AutomatchRequest) -> Self {
+        Self { request, ..Default::default() }
+    }
+}
+
+impl AutomatchSearch {
+    /// Whether an [`AutomatchRequest`] cannot say the same.
+    pub fn is_plain(&self) -> bool {
+        self.extra_modes.is_empty() && self.side_factions.is_empty() && self.also_vs_ai.is_none()
+    }
+
+    /// Every queue searched, the first choice first.
+    pub fn modes(&self) -> Vec<TeamSize> {
+        let mut modes = vec![self.request.mode];
+        for mode in &self.extra_modes {
+            if !modes.contains(mode) {
+                modes.push(*mode);
+            }
+        }
+        modes
+    }
+
+    /// The army for each side searched, the first choice first.
+    pub fn factions(&self) -> Result<Vec<String>, String> {
+        if self.side_factions.is_empty() {
+            return Ok(vec![self.request.faction.clone()]);
+        }
+        let mut armies: Vec<String> = Vec::new();
+        for text in &self.side_factions {
+            let army = normalize_faction(text).ok_or_else(|| format!("unknown army '{text}'"))?;
+            if armies.contains(&army) {
+                continue;
+            }
+            if armies.iter().any(|a| faction_is_allied(a) == faction_is_allied(&army)) {
+                return Err("pick at most one Allied and one Axis army".into());
+            }
+            armies.push(army);
+        }
+        // The army named in `faction` leads if it is one of them.
+        let first = normalize_faction(&self.request.faction);
+        armies.sort_by_key(|army| Some(army) != first.as_ref());
+        Ok(armies)
+    }
+
+    /// One plain request per queue and army, for [`AutomatchQueue::enqueue_options`]. Each map
+    /// veto goes to the queues whose pool has that map.
+    pub fn options(&self) -> Result<Vec<AutomatchRequest>, String> {
+        self.options_with(&SearchOptions::default())
+    }
+
+    /// [`Self::options`], with the queues of [`SearchOptions::mode_vetoes`] going by their own
+    /// vetoes. A list for a queue that is not searched is checked like the others and not used.
+    pub fn options_with(&self, extra: &SearchOptions) -> Result<Vec<AutomatchRequest>, String> {
+        let mut own_vetoes = BTreeMap::new();
+        for mode in TeamSize::AUTOMATCH {
+            if let Some(vetoes) = extra.vetoes_for(mode)? {
+                own_vetoes.insert(mode, vetoes);
+            }
+        }
+        let (modes, factions) = (self.modes(), self.factions()?);
+        let pools: Vec<Vec<String>> = modes.iter().map(|mode| ranked_map_pool(*mode)).collect();
+        let vetoes: Vec<String> = self.request.vetoes.iter().map(|v| v.trim().to_ascii_lowercase()).collect();
+        if let Some(stray) = vetoes.iter().find(|v| !pools.iter().any(|pool| pool.contains(v))) {
+            let queues: Vec<&str> = modes.iter().map(|mode| mode.label()).collect();
+            return Err(format!("{stray} is not in the {} map pool", queues.join(" or ")));
+        }
+        let mut out = Vec::new();
+        for (mode, pool) in modes.iter().zip(&pools) {
+            let shared = || vetoes.iter().filter(|v| pool.contains(v)).cloned().collect();
+            let struck = own_vetoes.remove(mode).unwrap_or_else(shared);
+            for faction in &factions {
+                out.push(AutomatchRequest {
+                    mode: *mode,
+                    faction: faction.clone(),
+                    vetoes: struck.clone(),
+                    ..self.request.clone()
+                });
+            }
+        }
+        if let Some(level) = self.also_vs_ai.filter(|_| !self.request.vs_ai) {
+            let against_ai = |r: &AutomatchRequest| AutomatchRequest { vs_ai: true, ai_difficulty: level, ..r.clone() };
+            out.extend(out.iter().map(against_ai).collect::<Vec<_>>());
+        }
+        Ok(out)
+    }
+}
+
 /// Matching knobs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AutomatchConfig {
@@ -103,7 +275,8 @@ pub struct AutomatchConfig {
     /// Whoever comes back after another player's dodge is served as if they had waited this
     /// much longer. It does not widen their search.
     pub priority_boost_ms: u64,
-    /// How long a team against the AI waits for more players.
+    /// How long a team against the AI waits for more players, and how long
+    /// [`AutomatchSearch::also_vs_ai`] waits for a match against players.
     pub vs_ai_fill_ms: u64,
 }
 
@@ -121,7 +294,7 @@ impl Default for AutomatchConfig {
     }
 }
 
-/// A player waiting in a queue.
+/// A player waiting in a queue: one queue and army of their search.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QueuedPlayer {
     pub conn: u64,
@@ -130,6 +303,7 @@ pub struct QueuedPlayer {
     /// Normalized ladder faction code.
     pub faction: String,
     pub allied: bool,
+    /// The maps the player strikes in this queue.
     pub vetoes: Vec<String>,
     /// Ladder Elo for this army and queue when the player joined.
     pub elo: f64,
@@ -152,6 +326,13 @@ pub struct QueuedPlayer {
     /// See [`AutomatchConfig::priority_boost_ms`].
     #[serde(default)]
     pub priority_ms: u64,
+    /// The same search also looks for players ([`AutomatchSearch::also_vs_ai`]): this entry
+    /// against the AI does not count before this time. `0` for every other entry.
+    #[serde(default)]
+    pub ai_opens_ms: u64,
+    /// See [`SearchOptions::allow_spectators`].
+    #[serde(default = "default_true")]
+    pub allow_spectators: bool,
 }
 
 impl QueuedPlayer {
@@ -160,13 +341,20 @@ impl QueuedPlayer {
         (self.since_ms as i64 - self.priority_ms as i64, self.conn)
     }
 
+    /// Whether `other` is this player: the same name or the same proven key.
+    fn is_player(&self, other: &QueuedPlayer) -> bool {
+        let key = |p: &QueuedPlayer| p.pubkey_hex.as_ref().map(|key| key.to_ascii_lowercase());
+        self.name.eq_ignore_ascii_case(&other.name) || key(self).is_some_and(|mine| key(other) == Some(mine))
+    }
+
     /// Whether the two can share a match: the same build and the same stats.
     fn plays_like(&self, other: &QueuedPlayer) -> bool {
         poz2_version::builds_match(&self.client_version, &other.client_version) && self.stats_hash == other.stats_hash
     }
 }
 
-/// Where a waiting player stands.
+/// Where a waiting player stands in the queue of their first choice. [`SearchStatus`] has the
+/// whole search.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QueueStatus {
     pub mode: TeamSize,
@@ -180,6 +368,45 @@ pub struct QueueStatus {
     pub search_range: f64,
 }
 
+/// Everything a waiting player searches for.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SearchStatus {
+    /// Smallest first.
+    #[serde(default)]
+    pub active_modes: Vec<TeamSize>,
+    /// Ladder codes ([`crate::faction_label`]), the first choice first.
+    #[serde(default)]
+    pub active_factions: Vec<String>,
+    /// The level of the AI the player would also, or only, play against.
+    #[serde(default)]
+    pub vs_ai: Option<u8>,
+}
+
+/// How many players wait for other players in one queue, by the sides they would take. Nobody is
+/// counted twice here: `allied + axis + flex` players wait in this queue. Whoever searches several
+/// queues is in the count of each, so the queues' totals do not add up to a number of players.
+///
+/// Searches against the AI are left out ([`AutomatchSearch::also_vs_ai`] still counts, for its
+/// search for players). So is any word on ratings, builds and stats, which may keep two of the
+/// players counted from meeting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ModeQueueCount {
+    pub mode: TeamSize,
+    /// Allies only.
+    pub allied: u32,
+    /// Axis only.
+    pub axis: u32,
+    /// Either side.
+    #[serde(default)]
+    pub flex: u32,
+}
+
+impl ModeQueueCount {
+    pub fn total(&self) -> u32 {
+        self.allied + self.axis + self.flex
+    }
+}
+
 /// Two teams the queue put together.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AutomatchPairing {
@@ -191,6 +418,9 @@ pub struct AutomatchPairing {
     pub teams: [Vec<QueuedPlayer>; 2],
     /// The level of the AI that takes every place left.
     pub ai_difficulty: Option<u8>,
+    /// Every entry the matched players had, those of this match included: all have left the
+    /// queues, and [`AutomatchQueue::requeue`] takes them back.
+    pub tickets: Vec<QueuedPlayer>,
 }
 
 impl AutomatchPairing {
@@ -211,6 +441,11 @@ impl AutomatchPairing {
 
     pub fn players(&self) -> impl Iterator<Item = &QueuedPlayer> {
         self.teams.iter().flatten()
+    }
+
+    /// Whether nobody in it minds being watched ([`SearchOptions::allow_spectators`]).
+    pub fn allows_spectators(&self) -> bool {
+        self.players().all(|p| p.allow_spectators)
     }
 
     /// The parties in this match, numbered from 1.
@@ -240,6 +475,11 @@ struct Group {
 impl Group {
     fn first(&self) -> &QueuedPlayer {
         &self.players[0]
+    }
+
+    /// Whose group it is. Two groups with one id are the same people, on different sides.
+    fn id(&self) -> u64 {
+        self.first().conn
     }
 }
 
@@ -271,6 +511,57 @@ fn closest_fit<'a>(groups: &[&'a Group], slots: usize, elo: f64) -> Option<Vec<&
     best.pop().flatten().map(|(_, picked)| picked)
 }
 
+/// Groups for the `free` places beside an anchor, out of `mates`, and for the `n` places against
+/// it, out of `foes`, closest to `elo` in all. Whoever is in both lists plays on one side only.
+fn fit_teams<'a>(
+    mates: &[&'a Group],
+    foes: &[&'a Group],
+    free: usize,
+    n: usize,
+    elo: f64,
+) -> Option<(Vec<&'a Group>, Vec<&'a Group>)> {
+    let (own, other) = (closest_fit(mates, free, elo)?, closest_fit(foes, n, elo)?);
+    if !own.iter().any(|g| other.iter().any(|o| o.id() == g.id())) {
+        return Some((own, other));
+    }
+    // The best teams share somebody: fill both together.
+    let mut people: Vec<[Option<&Group>; 2]> = Vec::new();
+    let mut at: BTreeMap<u64, usize> = BTreeMap::new();
+    for (side, groups) in [mates, foes].into_iter().enumerate() {
+        for &group in groups {
+            let i = *at.entry(group.id()).or_insert_with(|| {
+                people.push([None, None]);
+                people.len() - 1
+            });
+            people[i][side] = Some(group);
+        }
+    }
+    // `best[a][b]` fills `a` places of the own team and `b` of the other.
+    type Fit<'a> = Option<(f64, [Vec<&'a Group>; 2])>;
+    let mut best: Vec<Vec<Fit>> = vec![vec![None; n + 1]; free + 1];
+    best[0][0] = Some((0.0, [Vec::new(), Vec::new()]));
+    for sides in people {
+        for a in (0..=free).rev() {
+            for b in (0..=n).rev() {
+                for (side, group) in sides.iter().enumerate() {
+                    let Some(group) = *group else { continue };
+                    let size = group.players.len();
+                    let (from_a, from_b) = if side == 0 { (a.checked_sub(size), Some(b)) } else { (Some(a), b.checked_sub(size)) };
+                    let (Some(from_a), Some(from_b)) = (from_a, from_b) else { continue };
+                    let Some((before, picked)) = &best[from_a][from_b] else { continue };
+                    let total = before + (group.elo - elo).abs() * size as f64;
+                    if best[a][b].as_ref().is_none_or(|(old, _)| total < *old) {
+                        let mut picked = picked.clone();
+                        picked[side].push(group);
+                        best[a][b] = Some((total, picked));
+                    }
+                }
+            }
+        }
+    }
+    best.pop()?.pop()?.map(|(_, [own, other])| (own, other))
+}
+
 fn players_of(groups: &[&Group]) -> Vec<QueuedPlayer> {
     groups.iter().flat_map(|g| g.players.iter().cloned()).collect()
 }
@@ -298,7 +589,7 @@ impl AutomatchQueue {
 
     /// Players waiting in all queues.
     pub fn len(&self) -> usize {
-        self.waiting.len()
+        self.conns().len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -307,66 +598,93 @@ impl AutomatchQueue {
 
     /// Players waiting per queue for other players.
     pub fn counts(&self) -> BTreeMap<TeamSize, u32> {
-        let mut out = BTreeMap::new();
+        self.pulse().into_iter().filter(|q| q.total() > 0).map(|q| (q.mode, q.total())).collect()
+    }
+
+    /// Who waits where, a row for each of the four queues, the empty ones too.
+    pub fn pulse(&self) -> Vec<ModeQueueCount> {
+        // Per queue and player: would they play Allies, would they play Axis.
+        let mut sides: BTreeMap<(TeamSize, u64), [bool; 2]> = BTreeMap::new();
         for p in self.waiting.iter().filter(|p| p.ai_difficulty.is_none()) {
-            *out.entry(p.mode).or_insert(0) += 1;
+            sides.entry((p.mode, p.conn)).or_default()[usize::from(!p.allied)] = true;
         }
-        out
+        let count = |mode, wanted| sides.iter().filter(|((m, _), s)| *m == mode && **s == wanted).count() as u32;
+        let row = |mode| ModeQueueCount {
+            mode,
+            allied: count(mode, [true, false]),
+            axis: count(mode, [false, true]),
+            flex: count(mode, [true, true]),
+        };
+        TeamSize::AUTOMATCH.map(row).to_vec()
     }
 
     /// Join (or re-join with new choices). `elo` is the player's ladder Elo for that army
     /// and queue. Unknown armies, too many strikes or maps outside the pool are refused.
     pub fn enqueue(&mut self, conn: u64, req: AutomatchRequest, elo: f64, now_ms: u64) -> Result<QueueStatus, String> {
-        let ticket = self.ticket(conn, req, elo, now_ms, None)?;
-        // One ticket per connection and per name.
+        self.enqueue_options(conn, vec![(req, elo)], now_ms)
+    }
+
+    /// Join with every option of one search ([`AutomatchSearch::options`]), each with the ladder
+    /// Elo of its army and queue. Either all of them get in or none.
+    pub fn enqueue_options(
+        &mut self,
+        conn: u64,
+        options: Vec<(AutomatchRequest, f64)>,
+        now_ms: u64,
+    ) -> Result<QueueStatus, String> {
+        let tickets = self.tickets(options.into_iter().map(|(req, elo)| (conn, req, elo)).collect(), now_ms, None)?;
+        // One search per connection, per name and per key.
         self.cancel(conn);
-        self.drop_name(&ticket.name)?;
-        self.waiting.push(ticket);
+        self.drop_rival(&tickets[0])?;
+        self.waiting.extend(tickets);
         self.status(conn, now_ms).ok_or_else(|| "queue error".into())
     }
 
-    /// Queue a whole party, `(connection, request, ladder Elo)` per member. Either all of
-    /// them get in or none.
+    /// Queue a whole party, `(connection, request, ladder Elo)` per member, or several of a member
+    /// who searches in several queues; all members search in the same ones. Either all of them get
+    /// in or none.
     pub fn enqueue_party(
         &mut self,
         code: &str,
         members: Vec<(u64, AutomatchRequest, f64)>,
         now_ms: u64,
     ) -> Result<(), String> {
-        let tickets = members
-            .into_iter()
-            .map(|(conn, req, elo)| self.ticket(conn, req, elo, now_ms, Some(code.to_string())))
-            .collect::<Result<Vec<_>, _>>()?;
-        let Some(first) = tickets.first() else {
-            return Err("the party is empty".into());
-        };
-        if tickets.len() > first.mode.per_team() {
-            return Err(format!("{} players do not fit into one {} team", tickets.len(), first.mode.label()));
+        let tickets = self.tickets(members, now_ms, Some(code))?;
+        let first = &tickets[0];
+        let conns: BTreeSet<u64> = tickets.iter().map(|t| t.conn).collect();
+        if let Some(small) = tickets.iter().find(|t| conns.len() > t.mode.per_team()) {
+            return Err(format!("{} players do not fit into one {} team", conns.len(), small.mode.label()));
         }
-        if tickets.iter().any(|t| t.mode != first.mode || t.allied != first.allied) {
+        if tickets.iter().any(|t| t.allied != first.allied) {
             return Err("a party fights on one side: all Allies or all Axis".into());
+        }
+        let queues = |conn: u64| -> BTreeSet<(TeamSize, Option<u8>)> {
+            tickets.iter().filter(|t| t.conn == conn).map(|t| (t.mode, t.ai_difficulty)).collect()
+        };
+        if conns.iter().any(|conn| queues(*conn) != queues(first.conn)) {
+            return Err("a party searches in the same queues".into());
         }
         if tickets.iter().any(|t| !t.plays_like(first)) {
             return Err("the party's players run different POZ2 builds or unit stats".into());
         }
-        for ticket in &tickets {
-            self.cancel(ticket.conn);
+        for conn in conns {
+            self.cancel(conn);
         }
         for ticket in &tickets {
-            self.drop_name(&ticket.name)?;
+            self.drop_rival(ticket)?;
         }
         self.waiting.extend(tickets);
         Ok(())
     }
 
     /// Put players back whose match was called off through no fault of theirs, all of `tickets`
-    /// or none. They keep the time they waited and come first.
+    /// ([`AutomatchPairing::tickets`]) or none. They keep the time they waited and come first.
     pub fn requeue(&mut self, mut tickets: Vec<QueuedPlayer>) -> Result<(), String> {
         for ticket in &tickets {
             if self.is_queued(ticket.conn) {
                 return Err("searching again already".into());
             }
-            if self.waiting.iter().any(|p| p.name.eq_ignore_ascii_case(&ticket.name)) {
+            if self.waiting.iter().any(|p| p.is_player(ticket)) {
                 return Err(format!("somebody called {} is waiting already", ticket.name));
             }
         }
@@ -377,10 +695,27 @@ impl AutomatchQueue {
         Ok(())
     }
 
+    /// After [`Self::requeue`]: a search that would also take the AI looks for players first
+    /// again, for as long as at its start.
+    pub fn restart_ai_wait(&mut self, conn: u64, now_ms: u64) {
+        let opens = now_ms.saturating_add(self.cfg.vs_ai_fill_ms);
+        self.with_group(conn, |p| {
+            if p.ai_opens_ms > 0 {
+                p.ai_opens_ms = opens;
+            }
+        });
+    }
+
     /// Move `conn`, and the party it queued with, to the front.
     pub fn prioritize(&mut self, conn: u64) {
         let boost = self.cfg.priority_boost_ms;
         self.with_group(conn, |p| p.priority_ms = boost);
+    }
+
+    /// `conn`, and the party it queued with, will not be watched in this search
+    /// ([`SearchOptions::allow_spectators`]).
+    pub fn forbid_spectators(&mut self, conn: u64) {
+        self.with_group(conn, |p| p.allow_spectators = false);
     }
 
     /// Start `conn`'s match against the AI without waiting for more players. `false` when it is
@@ -401,15 +736,42 @@ impl AutomatchQueue {
             .for_each(change);
     }
 
-    /// Withdraw the ticket of whoever queued alone as `name`. A stranger who picks the name of
-    /// a waiting party's member does not take the party out of the queue.
-    fn drop_name(&mut self, name: &str) -> Result<(), String> {
-        let same = |p: &QueuedPlayer| p.name.eq_ignore_ascii_case(name);
-        if self.waiting.iter().any(|p| same(p) && p.party.is_some()) {
-            return Err(format!("somebody called {name} is waiting with a party already"));
+    /// Withdraw the search of whoever queued alone with the name or the key of `ticket`. A
+    /// stranger who picks the name of a waiting party's member does not take the party out of the
+    /// queue.
+    fn drop_rival(&mut self, ticket: &QueuedPlayer) -> Result<(), String> {
+        if let Some(rival) = self.waiting.iter().find(|p| p.is_player(ticket) && p.party.is_some()) {
+            return Err(format!("somebody called {} is waiting with a party already", rival.name));
         }
-        self.waiting.retain(|p| !same(p));
+        self.waiting.retain(|p| !p.is_player(ticket));
         Ok(())
+    }
+
+    /// The entries for `(connection, request, ladder Elo)` each, at least one.
+    fn tickets(
+        &self,
+        options: Vec<(u64, AutomatchRequest, f64)>,
+        now_ms: u64,
+        party: Option<&str>,
+    ) -> Result<Vec<QueuedPlayer>, String> {
+        let mut tickets = options
+            .into_iter()
+            .map(|(conn, req, elo)| self.ticket(conn, req, elo, now_ms, party.map(str::to_string)))
+            .collect::<Result<Vec<_>, _>>()?;
+        if tickets.is_empty() {
+            return Err("nobody searches for anything".into());
+        }
+        let mut seen = BTreeSet::new();
+        if !tickets.iter().all(|t| seen.insert((t.conn, t.mode, t.allied, t.ai_difficulty.is_some()))) {
+            return Err("pick one army per side".into());
+        }
+        if tickets.iter().any(|t| t.ai_difficulty.is_none()) {
+            for ticket in tickets.iter_mut().filter(|t| t.ai_difficulty.is_some()) {
+                // At least 1: 0 says that nothing else is searched for.
+                ticket.ai_opens_ms = now_ms.saturating_add(self.cfg.vs_ai_fill_ms).max(1);
+            }
+        }
+        Ok(tickets)
     }
 
     fn ticket(
@@ -423,20 +785,7 @@ impl AutomatchQueue {
         let name = player_name(&req.name)?;
         let faction = normalize_faction(&req.faction).ok_or_else(|| format!("unknown army '{}'", req.faction))?;
         let allied = faction_is_allied(&faction).unwrap_or(true);
-        let pool = ranked_map_pool(req.mode);
-        let mut vetoes: Vec<String> = Vec::new();
-        for v in req.vetoes {
-            let v = v.trim().to_ascii_lowercase();
-            if !pool.contains(&v) {
-                return Err(format!("{v} is not in the {} map pool", req.mode.label()));
-            }
-            if !vetoes.contains(&v) {
-                vetoes.push(v);
-            }
-        }
-        if vetoes.len() > MAX_VETOES_PER_PLAYER {
-            return Err(format!("at most {MAX_VETOES_PER_PLAYER} map vetoes"));
-        }
+        let vetoes = clean_vetoes(req.mode, &req.vetoes)?;
         Ok(QueuedPlayer {
             conn,
             name,
@@ -453,10 +802,12 @@ impl AutomatchQueue {
             ai_difficulty: req.vs_ai.then(|| AiLevel::new(req.ai_difficulty).get()),
             launch_now: false,
             priority_ms: 0,
+            ai_opens_ms: 0,
+            allow_spectators: true,
         })
     }
 
-    /// Leave the queue, with the whole party if the player queued with one. `true` if the
+    /// Leave every queue, with the whole party if the player queued with one. `true` if the
     /// connection was waiting.
     pub fn cancel(&mut self, conn: u64) -> bool {
         let Some(me) = self.waiting.iter().find(|p| p.conn == conn) else {
@@ -473,7 +824,7 @@ impl AutomatchQueue {
 
     /// Connections waiting right now.
     pub fn conns(&self) -> Vec<u64> {
-        self.waiting.iter().map(|p| p.conn).collect()
+        self.waiting.iter().map(|p| p.conn).collect::<BTreeSet<_>>().into_iter().collect()
     }
 
     pub fn search_range(&self, waited_ms: u64) -> f64 {
@@ -488,6 +839,8 @@ impl AutomatchQueue {
             .filter(|p| p.mode == me.mode && p.ai_difficulty.is_some() == me.ai_difficulty.is_some())
             .collect();
         same.sort_by_key(|p| p.turn());
+        // The two sides of one player stand next to each other.
+        same.dedup_by_key(|p| p.conn);
         let position = same.iter().position(|p| p.conn == conn).map_or(0, |i| i + 1) as u32;
         let waited_ms = now_ms.saturating_sub(me.since_ms);
         Some(QueueStatus {
@@ -500,14 +853,37 @@ impl AutomatchQueue {
         })
     }
 
-    /// Form every match the queues allow now, oldest waiting players first.
+    /// Everything `conn` searches for.
+    pub fn search_status(&self, conn: u64) -> Option<SearchStatus> {
+        let mut status = SearchStatus::default();
+        for p in self.waiting.iter().filter(|p| p.conn == conn) {
+            if !status.active_modes.contains(&p.mode) {
+                status.active_modes.push(p.mode);
+            }
+            if !status.active_factions.contains(&p.faction) {
+                status.active_factions.push(p.faction.clone());
+            }
+            status.vs_ai = status.vs_ai.or(p.ai_difficulty);
+        }
+        status.active_modes.sort();
+        (!status.active_modes.is_empty()).then_some(status)
+    }
+
+    /// Form every match the queues allow now, oldest waiting players first. Whoever is matched
+    /// leaves every queue they waited in before the next match is made.
     pub fn try_match(&mut self, now_ms: u64) -> Vec<AutomatchPairing> {
         let mut out = Vec::new();
-        for mode in TeamSize::AUTOMATCH {
-            while let Some(pairing) = self.match_one(mode, now_ms).or_else(|| self.match_vs_ai(mode, now_ms)) {
-                let gone: Vec<u64> = pairing.teams.iter().flatten().map(|p| p.conn).collect();
-                self.waiting.retain(|p| !gone.contains(&p.conn));
-                out.push(pairing);
+        // Matches between players come first: some of them would also take the AI.
+        for against_ai in [false, true] {
+            for mode in TeamSize::AUTOMATCH {
+                while let Some(mut pairing) =
+                    if against_ai { self.match_vs_ai(mode, now_ms) } else { self.match_one(mode, now_ms) }
+                {
+                    let matched: BTreeSet<u64> = pairing.players().map(|p| p.conn).collect();
+                    (pairing.tickets, self.waiting) =
+                        std::mem::take(&mut self.waiting).into_iter().partition(|p| matched.contains(&p.conn));
+                    out.push(pairing);
+                }
             }
         }
         out
@@ -530,6 +906,7 @@ impl AutomatchQueue {
                 .enumerate()
                 .filter(|&(i, g)| {
                     i != at
+                        && g.id() != anchor.id()
                         && g.first().plays_like(anchor.first())
                         && (g.elo - anchor.elo).abs() <= range
                 })
@@ -543,9 +920,7 @@ impl AutomatchQueue {
             let allied = anchor.first().allied;
             // Regular: Allies against Axis.
             let (mates, foes): (Vec<&Group>, Vec<&Group>) = near.iter().partition(|g| g.first().allied == allied);
-            if let Some(mut own) = closest_fit(&mates, free, anchor.elo)
-                && let Some(other) = closest_fit(&foes, n, anchor.elo)
-            {
+            if let Some((mut own, other)) = fit_teams(&mates, &foes, free, n, anchor.elo) {
                 own.insert(0, anchor);
                 if (team_elo(&own) - team_elo(&other)).abs() <= range {
                     let (own, other) = (players_of(&own), players_of(&other));
@@ -554,10 +929,13 @@ impl AutomatchQueue {
                 }
             }
             // Mirror fallback for long waits, when the server allows it.
-            if self.cfg.mirror_after_ms.is_some_and(|after| waited >= after)
-                && let Some(teams) = mirror_teams(anchor, &near, n, range)
-            {
-                return Some(self.finish_pairing(mode, teams));
+            if self.cfg.mirror_after_ms.is_some_and(|after| waited >= after) {
+                // Whoever would play both sides comes once, with the closer army.
+                let mut seen = BTreeSet::new();
+                near.retain(|g| seen.insert(g.id()));
+                if let Some(teams) = mirror_teams(anchor, &near, n, range) {
+                    return Some(self.finish_pairing(mode, teams));
+                }
             }
         }
         None
@@ -565,8 +943,8 @@ impl AutomatchQueue {
 
     /// A team that is ready to meet the AI: full, or done waiting.
     fn match_vs_ai(&mut self, mode: TeamSize, now_ms: u64) -> Option<AutomatchPairing> {
-        let mut queue: Vec<QueuedPlayer> =
-            self.waiting.iter().filter(|p| p.mode == mode && p.ai_difficulty.is_some()).cloned().collect();
+        let open = |p: &QueuedPlayer| p.ai_difficulty.is_some() && (p.launch_now || now_ms >= p.ai_opens_ms);
+        let mut queue: Vec<QueuedPlayer> = self.waiting.iter().filter(|p| p.mode == mode && open(p)).cloned().collect();
         queue.sort_by_key(QueuedPlayer::turn);
         let groups = self.groups(queue);
         let team = groups.iter().enumerate().find_map(|(at, anchor)| {
@@ -590,11 +968,12 @@ impl AutomatchQueue {
         Some(AutomatchPairing { ai_difficulty, ..pairing })
     }
 
-    /// `queue` (longest wait first) as the groups that must stay together.
+    /// `queue` (longest wait first) as the groups that must stay together, one per side.
     fn groups(&self, queue: Vec<QueuedPlayer>) -> Vec<Group> {
         let mut groups: Vec<Group> = Vec::new();
         for p in queue {
-            match groups.iter_mut().find(|g| p.party.is_some() && g.first().party == p.party) {
+            let same = |g: &Group| p.party.is_some() && g.first().party == p.party && g.first().allied == p.allied;
+            match groups.iter_mut().find(|g| same(g)) {
                 Some(group) => group.players.push(p),
                 None => groups.push(Group { players: vec![p], elo: 0.0 }),
             }
@@ -611,7 +990,7 @@ impl AutomatchQueue {
         let seed = self.rng;
         let vetoes: Vec<&String> = teams.iter().flatten().flat_map(|p| p.vetoes.iter()).collect();
         let map = pick_unvetoed_map(mode, &vetoes, seed);
-        AutomatchPairing { mode, map, seed, teams, ai_difficulty: None }
+        AutomatchPairing { mode, map, seed, teams, ai_difficulty: None, tickets: Vec::new() }
     }
 }
 
@@ -706,6 +1085,27 @@ impl PartyView {
     }
 }
 
+/// What a party has to know about somebody who gets into one through an invitation
+/// ([`crate::DirectoryMsg::InviteToParty`], [`crate::DirectoryMsg::RespondPartyInvite`]): what
+/// [`crate::DirectoryMsg::PartyCreate`] and [`crate::DirectoryMsg::PartyJoin`] carry. The game should fill all of it
+/// in; without a name or an army the matchmaker takes the verified name and an army of the party's side.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PartyProfile {
+    #[serde(default)]
+    pub name: String,
+    /// The queue of a party that is opened by the invitation; at least 2v2.
+    #[serde(default)]
+    pub mode: TeamSize,
+    #[serde(default)]
+    pub faction: String,
+    /// As in [`AutomatchRequest::client_version`] and [`AutomatchRequest::stats_hash`]: a party plays
+    /// on one build with the same stats.
+    #[serde(default)]
+    pub client_version: String,
+    #[serde(default)]
+    pub stats_hash: String,
+}
+
 #[derive(Debug, Clone)]
 struct Member {
     conn: u64,
@@ -769,6 +1169,11 @@ impl PartyBook {
     /// Connections of the party's members, the leader's first.
     pub fn conns(&self, code: &str) -> Vec<u64> {
         self.parties.get(code).map(|p| p.members.iter().map(|m| m.conn).collect()).unwrap_or_default()
+    }
+
+    /// How many players are in the party, and whether it is in the queue.
+    pub fn state_of(&self, code: &str) -> Option<(usize, bool)> {
+        self.parties.get(code).map(|party| (party.members.len(), party.queued))
     }
 
     pub fn view_for(&self, conn: u64) -> Option<PartyView> {
@@ -1151,6 +1556,95 @@ mod tests {
         assert!(pool.contains(&map) && map != pool[0]);
     }
 
+    #[test]
+    fn a_full_4v4_forms_even_when_the_vetoes_cover_the_whole_pool() {
+        let pool = ranked_map_pool(FourVFour);
+        assert!(pool.len() <= 8 * MAX_VETOES_PER_PLAYER, "eight players can strike all of it");
+        for seed in 0..20 {
+            let mut q = AutomatchQueue::new(AutomatchConfig::default(), seed);
+            let mut strikes: BTreeMap<String, usize> = pool.iter().map(|map| (map.clone(), 0)).collect();
+            for conn in 0..8 {
+                let own: Vec<String> = (0..3).map(|i| pool[(conn * 3 + i) % pool.len()].clone()).collect();
+                own.iter().for_each(|map| *strikes.get_mut(map).unwrap() += 1);
+                let name = format!("p{conn}");
+                let search = wide(&name, &[FourVFour], &[if conn % 2 == 0 { "soviet" } else { "okw" }]);
+                let extra = SearchOptions { mode_vetoes: vec![(FourVFour, own)], ..Default::default() };
+                let options = search.options_with(&extra).unwrap().into_iter().map(|r| (r, 1000.0)).collect();
+                q.enqueue_options(conn as u64, options, 0).unwrap();
+            }
+            let fewest = *strikes.values().min().unwrap();
+            assert!(fewest > 0, "every map is struck");
+            let made = q.try_match(1);
+            assert_eq!((made.len(), made[0].players().count()), (1, 8));
+            assert_eq!(strikes[&made[0].map], fewest, "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn each_queue_goes_by_its_own_vetoes() {
+        let (small, big) = (ranked_map_pool(OneVOne), ranked_map_pool(FourVFour));
+        let mut search = wide("Ann", &[OneVOne, FourVFour, TwoVTwo], &["soviet"]);
+        search.request.vetoes = vec![small[0].clone()];
+        search.also_vs_ai = Some(3);
+        let extra = SearchOptions {
+            mode_vetoes: vec![
+                (OneVOne, vec![format!(" {} ", small[1].to_uppercase()), small[1].clone(), small[2].clone()]),
+                (FourVFour, big[..3].to_vec()),
+                (ThreeVThree, Vec::new()),
+            ],
+            ..Default::default()
+        };
+        for option in search.options_with(&extra).unwrap() {
+            let wanted = match option.mode {
+                OneVOne => small[1..3].to_vec(),
+                FourVFour => big[..3].to_vec(),
+                // No entry: the list older clients send.
+                _ => search.request.vetoes.iter().filter(|v| ranked_map_pool(option.mode).contains(v)).cloned().collect(),
+            };
+            assert_eq!(option.vetoes, wanted, "{:?}, AI {}", option.mode, option.vs_ai);
+        }
+        // An empty entry strikes nothing, whatever the older list says.
+        let none = SearchOptions { mode_vetoes: vec![(OneVOne, Vec::new())], ..Default::default() };
+        assert!(search.options_with(&none).unwrap()[0].vetoes.is_empty());
+        assert_eq!(search.options_with(&SearchOptions::default()), search.options());
+
+        for (mode, maps, why) in [
+            (OneVOne, small[..4].to_vec(), "at most 3 map vetoes for 1v1"),
+            (TwoVTwo, vec!["8p_la_gleize".to_string()], "not in the 2v2 map pool"),
+            (ThreeVThree, vec!["nowhere".to_string()], "not in the 3v3 map pool"),
+        ] {
+            let bad = SearchOptions { mode_vetoes: vec![(mode, maps)], ..Default::default() };
+            assert!(search.options_with(&bad).unwrap_err().contains(why), "{why}");
+        }
+        // Two lists for one queue are one list.
+        let split = SearchOptions {
+            mode_vetoes: vec![(OneVOne, small[..2].to_vec()), (OneVOne, small[2..4].to_vec())],
+            ..Default::default()
+        };
+        assert!(search.options_with(&split).is_err());
+    }
+
+    #[test]
+    fn one_player_who_will_not_be_watched_decides_for_the_match() {
+        let mut q = AutomatchQueue::new(AutomatchConfig::default(), 1);
+        party(&mut q, "P", 1, TwoVTwo, &["soviet", "aef"], 1000.0, 0);
+        q.enqueue(5, req("X", TwoVTwo, "okw", &[]), 1000.0, 0).unwrap();
+        q.enqueue(6, req("Y", TwoVTwo, "okw", &[]), 1000.0, 0).unwrap();
+        let mut open = q.clone();
+        assert!(open.try_match(1)[0].allows_spectators());
+        q.forbid_spectators(1);
+        let made = q.try_match(1).remove(0);
+        assert!(!made.allows_spectators());
+        assert_eq!(made.players().filter(|p| !p.allow_spectators).count(), 2, "the party, nobody else");
+        // Whoever comes back after a dodge has not changed their mind.
+        q.requeue(made.tickets.iter().filter(|t| t.party.is_some()).cloned().collect()).unwrap();
+        assert!(q.waiting.iter().all(|p| !p.allow_spectators));
+
+        let mut old = serde_json::to_value(&made.tickets[0]).unwrap();
+        old.as_object_mut().unwrap().remove("allow_spectators");
+        assert!(serde_json::from_value::<QueuedPlayer>(old).unwrap().allow_spectators);
+    }
+
     fn party(q: &mut AutomatchQueue, code: &str, first: u64, mode: TeamSize, armies: &[&str], elo: f64, now: u64) {
         let members = armies
             .iter()
@@ -1310,6 +1804,257 @@ mod tests {
             assert!(q.enqueue_party("A", members.collect(), 0).is_err());
             assert!(q.is_empty(), "all or none");
         }
+    }
+
+    use TeamSize::{FourVFour, OneVOne, ThreeVThree, TwoVTwo};
+
+    fn wide(name: &str, modes: &[TeamSize], armies: &[&str]) -> AutomatchSearch {
+        AutomatchSearch {
+            request: req(name, modes[0], armies[0], &[]),
+            extra_modes: modes[1..].to_vec(),
+            side_factions: armies.iter().map(|a| a.to_string()).collect(),
+            also_vs_ai: None,
+        }
+    }
+
+    /// Queue `search` with one rating for all of it.
+    fn join(q: &mut AutomatchQueue, conn: u64, search: &AutomatchSearch, elo: f64, now: u64) -> QueueStatus {
+        let options = search.options().unwrap().into_iter().map(|r| (r, elo)).collect();
+        q.enqueue_options(conn, options, now).unwrap()
+    }
+
+    fn count(mode: TeamSize, allied: u32, axis: u32, flex: u32) -> ModeQueueCount {
+        ModeQueueCount { mode, allied, axis, flex }
+    }
+
+    #[test]
+    fn a_search_spells_out_its_queues_and_armies() {
+        let mut search = wide("Ann", &[TwoVTwo, OneVOne, TwoVTwo], &["OKW", "usf", "west_german"]);
+        search.request.faction = "aef".into();
+        let own = ranked_map_pool(OneVOne).into_iter().find(|m| !ranked_map_pool(TwoVTwo).contains(m)).unwrap();
+        search.request.vetoes = vec![format!(" {} ", own.to_uppercase())];
+        let options = search.options().unwrap();
+        let seen: Vec<_> = options.iter().map(|r| (r.mode, r.faction.as_str(), r.vetoes.len(), r.vs_ai)).collect();
+        assert_eq!(
+            seen,
+            [(TwoVTwo, "aef", 0, false), (TwoVTwo, "west_german", 0, false), (OneVOne, "aef", 1, false), (OneVOne, "west_german", 1, false)],
+            "each once, the first choice first, a veto where the map is"
+        );
+        if let Some(map) = ranked_map_pool(TwoVTwo).into_iter().find(|m| ranked_map_pool(ThreeVThree).contains(m)) {
+            let mut both = wide("Ann", &[TwoVTwo, ThreeVThree], &["aef"]);
+            both.request.vetoes = vec![map];
+            assert!(both.options().unwrap().iter().all(|r| r.vetoes.len() == 1), "a shared map is struck in both");
+        }
+        assert!(wide("Ann", &[OneVOne], &["soviet", "british"]).options().unwrap_err().contains("one Allied"));
+        assert!(wide("Ann", &[OneVOne], &["soviet", "martians"]).options().is_err());
+        search.request.vetoes = vec!["8p_la_gleize".into()];
+        assert!(search.options().unwrap_err().contains("2v2 or 1v1"));
+        let ai = AutomatchSearch { also_vs_ai: Some(4), ..wide("Ann", &[OneVOne, FourVFour], &["soviet"]) }.options().unwrap();
+        assert_eq!(ai.iter().filter(|r| r.vs_ai && r.ai_difficulty == 4).count(), 2);
+        let mut only = AutomatchSearch { also_vs_ai: Some(4), ..vs_ai("Ann", OneVOne, "soviet", 9).into() };
+        assert_eq!(only.options().unwrap().len(), 1, "it is against the AI already");
+        only.also_vs_ai = None;
+        assert_eq!(only.options().unwrap(), [only.request]);
+    }
+
+    #[test]
+    fn the_first_match_takes_a_player_out_of_every_queue() {
+        let mut q = AutomatchQueue::new(AutomatchConfig::default(), 1);
+        let status = join(&mut q, 1, &wide("Ann", &[OneVOne, TwoVTwo, FourVFour], &["soviet", "german"]), 1000.0, 0);
+        assert_eq!((status.mode, status.faction.as_str(), status.position, status.queued), (OneVOne, "soviet", 1, 1));
+        assert_eq!((q.len(), q.conns(), q.waiting.len()), (1, vec![1], 6), "one player with six entries");
+        let search = q.search_status(1).unwrap();
+        assert_eq!((search.active_modes, search.active_factions), (vec![OneVOne, TwoVTwo, FourVFour], vec!["soviet".into(), "german".into()]));
+        assert!(q.try_match(3_600_000).is_empty(), "nobody meets themselves");
+
+        // Everybody could play everything; still each player is in one match.
+        for conn in 2..=5 {
+            join(&mut q, conn, &wide(&format!("p{conn}"), &[TwoVTwo, OneVOne], &["okw", "aef"]), 1000.0, conn);
+        }
+        let made = q.try_match(10);
+        let mut matched: Vec<u64> = made.iter().flat_map(|p| p.players().map(|x| x.conn)).collect();
+        matched.sort();
+        assert_eq!((made.len(), matched), (2, vec![1, 2, 3, 4]));
+        assert_eq!(made[0].tickets.len(), 6 + 4, "what they had is handed back");
+        assert_eq!((q.conns(), q.waiting.len()), (vec![5], 4));
+        assert!(q.cancel(5) && q.is_empty() && !q.is_queued(5) && q.search_status(5).is_none());
+    }
+
+    #[test]
+    fn each_queue_and_army_goes_by_its_own_elo() {
+        let mut q = AutomatchQueue::new(AutomatchConfig::default(), 1);
+        let elo = |r: &AutomatchRequest| match (r.mode, r.faction.as_str()) {
+            (OneVOne, "soviet") => 1000.0,
+            (OneVOne, _) => 1500.0,
+            _ => 2000.0,
+        };
+        let options = wide("Ann", &[OneVOne, TwoVTwo], &["soviet", "german"]).options().unwrap();
+        q.enqueue_options(1, options.into_iter().map(|r| (r.clone(), elo(&r))).collect(), 0).unwrap();
+        q.enqueue(2, req("Bo", OneVOne, "german", &[]), 1450.0, 0).unwrap();
+        assert!(q.try_match(1).is_empty(), "Ann is no match for Bo as Soviet");
+        q.enqueue(3, req("Cid", OneVOne, "british", &[]), 1450.0, 0).unwrap();
+        // Ann as Wehrmacht or Bo: both suit Cid.
+        let p = q.try_match(1).remove(0);
+        assert_eq!(p.teams[0][0].name, "Cid");
+        q.cancel(1);
+        q.cancel(2);
+        let options = wide("Ann", &[OneVOne], &["soviet", "german"]).options().unwrap();
+        q.enqueue_options(1, options.into_iter().map(|r| (r.clone(), elo(&r))).collect(), 0).unwrap();
+        q.enqueue(3, req("Cid", OneVOne, "british", &[]), 1450.0, 0).unwrap();
+        let p = q.try_match(1).remove(0);
+        assert_eq!((p.teams[1][0].faction.as_str(), p.teams[1][0].elo), ("german", 1500.0));
+    }
+
+    #[test]
+    fn one_person_has_one_search_whatever_they_call_themselves() {
+        let mirror = AutomatchConfig { mirror_after_ms: Some(0), ..AutomatchConfig::default() };
+        let key = |search: AutomatchSearch, key: &str| -> AutomatchSearch {
+            AutomatchSearch { request: AutomatchRequest { pubkey_hex: Some(key.into()), ..search.request.clone() }, ..search }
+        };
+        let mut q = AutomatchQueue::new(mirror, 1);
+        join(&mut q, 1, &key(wide("Ann", &[OneVOne, TwoVTwo], &["soviet", "german"]), "ab"), 1000.0, 0);
+        assert!(q.try_match(600_000).is_empty(), "not in a mirror match either");
+        join(&mut q, 2, &key(wide("Other", &[OneVOne], &["german"]), "AB"), 1000.0, 0);
+        assert_eq!(q.conns(), [2], "the newest search of a key counts");
+        join(&mut q, 3, &wide("OTHER", &[TwoVTwo], &["german"]), 1000.0, 0);
+        assert_eq!(q.conns(), [3], "and that of a name");
+
+        // Two flexible players make a mirror match no smaller: 2v2 needs four people.
+        join(&mut q, 4, &wide("Bo", &[TwoVTwo], &["german", "soviet"]), 1000.0, 0);
+        join(&mut q, 5, &wide("Cid", &[TwoVTwo], &["german", "aef"]), 1000.0, 0);
+        assert!(q.try_match(600_000).is_empty());
+        party(&mut q, "P", 10, FourVFour, &["soviet", "aef"], 1000.0, 0);
+        let rival = key(wide("P0", &[OneVOne], &["soviet"]), "cd").options().unwrap().remove(0);
+        assert!(q.enqueue(6, rival, 1000.0, 0).is_err(), "not out of a party");
+    }
+
+    #[test]
+    fn a_player_for_either_side_goes_where_they_are_needed() {
+        // Flex is closest to Ann, but only with Flex on the other side is there a match.
+        let mut q = AutomatchQueue::new(AutomatchConfig::default(), 1);
+        q.enqueue(1, req("Ann", TwoVTwo, "soviet", &[]), 1000.0, 0).unwrap();
+        q.enqueue(2, req("Mate", TwoVTwo, "aef", &[]), 1060.0, 1).unwrap();
+        join(&mut q, 3, &wide("Flex", &[TwoVTwo], &["soviet", "german"]), 1000.0, 2);
+        q.enqueue(4, req("Foe", TwoVTwo, "okw", &[]), 1050.0, 3).unwrap();
+        let made = q.try_match(5);
+        let names = |t: usize| made[0].teams[t].iter().map(|p| p.name.as_str()).collect::<BTreeSet<_>>();
+        assert_eq!((names(0), names(1)), (["Ann", "Mate"].into(), ["Flex", "Foe"].into()));
+
+        // Whoever is waiting: a match is made exactly when there can be one.
+        let mut roll = 7u64;
+        let mut next = |n: u64| {
+            roll = splitmix64(roll);
+            roll % n
+        };
+        for round in 0..400 {
+            let mode = [OneVOne, TwoVTwo, ThreeVThree, FourVFour][next(4) as usize];
+            let mut q = AutomatchQueue::new(AutomatchConfig::default(), round);
+            let mut people = [0usize; 3];
+            for conn in 0..next(12) {
+                let kind = next(3) as usize;
+                people[kind] += 1;
+                let armies: &[&str] = [&["soviet"][..], &["okw"], &["german", "british"]][kind];
+                join(&mut q, conn, &wide(&format!("p{conn}"), &[mode], armies), 1000.0 + next(100) as f64, next(5));
+            }
+            let (n, [allied, axis, flex]) = (mode.per_team(), people);
+            let row = q.pulse().into_iter().find(|c| c.mode == mode).unwrap();
+            assert_eq!(row, count(mode, allied as u32, axis as u32, flex as u32));
+            assert_eq!(row.total() as usize, q.len());
+            let possible = n.saturating_sub(allied) + n.saturating_sub(axis) <= flex;
+            let made = q.try_match(60_000);
+            assert_eq!(!made.is_empty(), possible, "round {round}: {mode:?} with {people:?}");
+            let conns: Vec<u64> = made.iter().flat_map(|p| p.players().map(|x| x.conn)).collect();
+            assert_eq!(conns.iter().collect::<BTreeSet<_>>().len(), conns.len(), "nobody plays twice");
+            for p in &made {
+                assert_eq!(p.teams.each_ref().map(Vec::len), [n; 2]);
+                assert!(p.teams[0].iter().all(|x| x.allied) && p.teams[1].iter().all(|x| !x.allied));
+            }
+        }
+    }
+
+    #[test]
+    fn the_pulse_counts_people_by_the_sides_they_would_take() {
+        let mut q = AutomatchQueue::new(AutomatchConfig::default(), 1);
+        assert_eq!(q.pulse(), TeamSize::AUTOMATCH.map(|m| count(m, 0, 0, 0)));
+        assert!(q.counts().is_empty());
+        join(&mut q, 1, &wide("Ann", &[ThreeVThree, FourVFour], &["soviet", "german"]), 1000.0, 0);
+        join(&mut q, 2, &wide("Bo", &[ThreeVThree], &["okw"]), 1000.0, 0);
+        party(&mut q, "P", 10, FourVFour, &["soviet", "aef"], 1000.0, 0);
+        q.enqueue(3, vs_ai("Cid", FourVFour, "soviet", 5), 1000.0, 0).unwrap();
+        join(&mut q, 4, &AutomatchSearch { also_vs_ai: Some(5), ..wide("Dee", &[FourVFour], &["okw"]) }, 1000.0, 0);
+        assert_eq!(
+            q.pulse(),
+            [count(OneVOne, 0, 0, 0), count(TwoVTwo, 0, 0, 0), count(ThreeVThree, 0, 1, 1), count(FourVFour, 2, 1, 1)]
+        );
+        assert_eq!(q.counts(), [(ThreeVThree, 2), (FourVFour, 4)].into());
+        assert_eq!(q.status(1, 0).unwrap().queued, 2);
+    }
+
+    #[test]
+    fn a_party_searches_in_several_queues_as_one() {
+        let members = |modes: &[&[TeamSize]], armies: &[&str]| -> Vec<(u64, AutomatchRequest, f64)> {
+            let all = modes.iter().zip(armies).enumerate();
+            all.flat_map(|(i, (modes, army))| {
+                let options = wide(&format!("P{i}"), modes, &[army]).options().unwrap();
+                options.into_iter().map(move |r| (10 + i as u64, r, 1000.0))
+            })
+            .collect()
+        };
+        let mut q = AutomatchQueue::new(AutomatchConfig::default(), 1);
+        let (both, small): (&[TeamSize], &[TeamSize]) = (&[TwoVTwo, ThreeVThree], &[TwoVTwo, OneVOne]);
+        for (bad, why) in [
+            (members(&[both, &[TwoVTwo]], &["soviet", "aef"]), "same queues"),
+            (members(&[small, small], &["soviet", "aef"]), "do not fit"),
+            (members(&[both, both], &["soviet", "okw"]), "one side"),
+        ] {
+            assert!(q.enqueue_party("P", bad, 0).unwrap_err().contains(why), "{why}");
+            assert!(q.is_empty(), "all or none");
+        }
+        q.enqueue_party("P", members(&[both, both], &["soviet", "aef"]), 0).unwrap();
+        assert_eq!((q.len(), q.search_status(11).unwrap().active_modes), (2, both.to_vec()));
+        for conn in 1..=4 {
+            q.enqueue(conn, req(&format!("s{conn}"), ThreeVThree, if conn < 4 { "okw" } else { "british" }, &[]), 1000.0, 1).unwrap();
+        }
+        let made = q.try_match(5);
+        assert_eq!((made.len(), made[0].mode, sides(&made[0], "P")), (1, ThreeVThree, vec![0, 0]));
+        assert!(q.is_empty(), "the party is out of 2v2 too");
+        q.requeue(made[0].tickets.iter().filter(|t| t.party.is_some()).cloned().collect()).unwrap();
+        assert_eq!(q.search_status(10).unwrap().active_modes, both);
+        assert!(q.cancel(11) && q.is_empty(), "one member's cancel ends all of it");
+    }
+
+    #[test]
+    fn the_ai_steps_in_only_when_no_player_comes() {
+        let fill = AutomatchConfig::default().vs_ai_fill_ms;
+        let search = |name: &str| AutomatchSearch { also_vs_ai: Some(8), ..wide(name, &[OneVOne, TwoVTwo], &["soviet", "okw"]) };
+        let mut q = AutomatchQueue::new(AutomatchConfig::default(), 1);
+        join(&mut q, 1, &search("Ann"), 1000.0, 0);
+        assert_eq!(q.search_status(1).unwrap().vs_ai, Some(8));
+        assert!(q.try_match(fill - 1).is_empty(), "even a 1v1 waits for a player first");
+        let made = q.try_match(fill);
+        assert_eq!((made.len(), made[0].ai_difficulty, made[0].mode), (1, Some(8), OneVOne));
+        assert!(q.is_empty(), "no longer looking for players");
+
+        // At the same moment, a player goes before the AI, in any queue.
+        join(&mut q, 1, &search("Ann"), 1000.0, 0);
+        for (conn, army) in [(2, "aef"), (3, "okw"), (4, "okw")] {
+            q.enqueue(conn, req(&format!("s{conn}"), TwoVTwo, army, &[]), 1000.0, 0).unwrap();
+        }
+        let made = q.try_match(fill);
+        assert_eq!((made.len(), made[0].ai_difficulty, made[0].mode), (1, None, TwoVTwo));
+
+        // Called off long after: back to every queue, and the AI waits its turn again.
+        q.requeue(made[0].tickets.iter().filter(|t| t.conn == 1).cloned().collect()).unwrap();
+        q.restart_ai_wait(1, 90_000);
+        assert_eq!(q.search_status(1).unwrap().active_modes, [OneVOne, TwoVTwo]);
+        assert!(q.try_match(90_000 + fill - 1).is_empty());
+        assert!(q.launch_vs_ai(1));
+        assert_eq!(q.try_match(90_001)[0].ai_difficulty, Some(8), "or at once, on request");
+
+        // Whoever wants only the AI does not pull a player out of the search for players.
+        q.enqueue(5, vs_ai("Eve", TwoVTwo, "soviet", 8), 1000.0, 0).unwrap();
+        join(&mut q, 1, &search("Ann"), 1000.0, 5_000);
+        assert_eq!(q.try_match(fill)[0].players().count(), 1);
     }
 
     #[test]

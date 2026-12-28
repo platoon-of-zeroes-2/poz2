@@ -12,6 +12,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use crate::combat::ordnance_classes::OrdnanceClass;
 use crate::*;
 
@@ -57,13 +58,13 @@ pub fn crater_floor_profile(r: f32, radius: f32, dug_depth: f32) -> f32 {
     }
     let t = r / radius;
     let bowl = if t < 1.0 {
-        -dug_depth * (1.0 - t * t).powf(1.5)
+        -dug_depth * (1.0 - t * t).ppowf(1.5)
     } else {
         0.0
     };
     let u = (t - 1.0) / CRATER_FLOOR_LIP_WIDTH;
     let lip = if u.abs() < 3.0 {
-        CRATER_FLOOR_LIP_FRACTION * dug_depth * (-u * u).exp()
+        CRATER_FLOOR_LIP_FRACTION * dug_depth * (-u * u).pexp()
     } else {
         0.0
     };
@@ -80,7 +81,7 @@ fn crater_floor_soft_cap(x: f32, knee: f32, cap: f32) -> f32 {
     if x <= knee {
         x
     } else {
-        knee + (cap - knee) * ((x - knee) / (cap - knee)).tanh()
+        knee + (cap - knee) * ((x - knee) / (cap - knee)).ptanh()
     }
 }
 

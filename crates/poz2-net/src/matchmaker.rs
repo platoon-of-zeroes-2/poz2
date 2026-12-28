@@ -10,6 +10,9 @@
 //!   fresh port with an [`AutomatchPlan`] (preset map, reserved seats, auto start), and each
 //!   matched player is told [`DirectoryMsg::MatchFound`]. The players then join that session
 //!   with the ordinary [`crate::GamePeer`].
+//!   One search may cover several queues and both sides ([`AutomatchSearch`]). Clients that ask
+//!   ([`DirectoryMsg::QueryQueuePulse`]) are told how many players wait where, and told again when
+//!   that changes.
 //!   Matched players first meet in the session's room
 //!   ([`MatchmakerConfig::automatch_countdown_ms`]). Whoever leaves it calls the match off and
 //!   pays with Elo, never with waiting time; the others go back to the front of the queue
@@ -20,6 +23,9 @@
 //!   name ([`IdentityStore`]): nobody else can queue under it.
 //! - **Parties.** Friends find each other with a party code and queue as one ([`PartyBook`]).
 //!   Whoever disconnects leaves the party and takes it out of the queue.
+//!   They can also ask each other in directly ([`DirectoryMsg::InviteToParty`]).
+//! - **Friends.** Verified players keep a list of friends ([`FriendStore`]) and are told when one
+//!   of them comes, goes, searches or plays, within a second.
 //! - **Room codes.** A P2P host gets a six-character code for its room's ticket
 //!   ([`crate::room_registry`]). No game goes through here.
 //! - **Ladder.** When an automatch session reports its result, the [`LadderStore`] in the
@@ -27,12 +33,14 @@
 //!   atomically and sends [`DirectoryMsg::LadderUpdate`] to the players still connected. The
 //!   result itself goes into the [`MatchHistory`] beside it.
 //! - **Watch Live.** The list says which matches can be watched and how far behind their
-//!   spectators are; a finished session stays open until its spectators have seen the end.
+//!   spectators are; a finished session stays open until its spectators have seen the end. A
+//!   match with a player who does not want to be watched ([`SearchOptions::allow_spectators`]) is
+//!   not listed as one to watch and lets nobody in.
 //!
 //! [`DirectoryClient`] is the client side: one connection with a reader thread, polled from
 //! the Bevy frame loop without blocking. [`query_matches`] is the one-shot browser query.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,12 +53,17 @@ use anyhow::{Context, anyhow};
 use poz2_sim::stats_hash::short_hash;
 
 use crate::automatch::{
-    AutomatchConfig, AutomatchPairing, AutomatchQueue, AutomatchRequest, PartyBook, QueuedPlayer, player_name,
+    AutomatchConfig, AutomatchPairing, AutomatchQueue, AutomatchRequest, AutomatchSearch, MAX_PARTY, ModeQueueCount,
+    PartyBook, PartyProfile, QueuedPlayer, SearchOptions, normalize_party_code, player_name,
 };
 use crate::directory::{DirectoryMsg, MatchKind, MatchListing, ServerInfo};
 use crate::elo::PrivateEloStore;
+use crate::draft::TeamSize;
+use crate::friends::{FriendEntry, FriendRequestView, FriendStatus, FriendStore, RequestOutcome};
 use crate::geoip::GeoIp;
-use crate::identity::{IdentityRecord, IdentityStore, PlayerIdentity, new_challenge, normalize_pubkey, verify_challenge};
+use crate::identity::{
+    IdentityRecord, IdentityStore, PlayerIdentity, new_challenge, normalize_pubkey, player_id_of, verify_challenge,
+};
 use crate::ladder::{
     LADDER_FACTIONS, LadderChange, LadderKey, LadderStore, MatchHistory, MatchPlayer, MatchRecord, RatedPlayer,
     faction_is_allied,
@@ -61,7 +74,7 @@ use crate::protocol::{
 };
 use crate::room_registry::RoomRegistry;
 use crate::server::{GameServer, SessionWatch};
-use crate::session::{AUTOMATCH_COUNTDOWN_MS, AutomatchPlan, ReservedSeat, ServerEvent, SessionConfig};
+use crate::session::{AUTOMATCH_COUNTDOWN_MS, AutomatchPlan, ReservedSeat, ServerEvent, SessionConfig, SpectatorPolicy};
 use crate::session_proto::{SeatStatus, SessionPhase};
 use crate::stats_check::{clean_hash, ranked_stats_refusal};
 
@@ -90,8 +103,8 @@ pub struct MatchmakerConfig {
     pub server_name: String,
     /// Title of the server's custom lobby.
     pub custom_title: String,
-    /// Where `ladder.json`, `match_history.json` and `identities.json` live; `None` keeps them
-    /// in memory (tests).
+    /// Where `ladder.json`, `match_history.json`, `identities.json` and `friends.json` live;
+    /// `None` keeps them in memory (tests).
     pub data_dir: Option<PathBuf>,
     /// Address automatch sessions bind (`"0.0.0.0"` on a server, `"127.0.0.1"` in tests).
     pub session_host: String,
@@ -148,6 +161,10 @@ struct Visitor {
     attempts: u8,
     /// The key this client proved.
     pubkey: Option<String>,
+    /// The queue counts this client was last sent. `None` until it asks for them.
+    pulse: Option<Vec<ModeQueueCount>>,
+    /// Codes of the parties this client was asked into and has not answered.
+    invites: BTreeSet<String>,
 }
 
 struct LiveAutomatch {
@@ -170,6 +187,10 @@ struct State {
     ladder: LadderStore,
     history: MatchHistory,
     identities: IdentityStore,
+    friends: FriendStore,
+    /// What every verified player was doing when their friends were last told. Whoever is not in it
+    /// is offline.
+    presence: BTreeMap<String, FriendStatus>,
     /// The latest trouble with `identities.json`, so that it is logged once.
     identity_trouble: Option<String>,
     /// Players (in lower case) whose next search comes first, and until when.
@@ -219,6 +240,127 @@ impl State {
 
     fn pubkey_of(&self, conn: u64) -> Option<String> {
         self.conns.get(&conn)?.pubkey.clone()
+    }
+
+    /// The connections that proved `key`.
+    fn conns_of(&self, key: &str) -> Vec<u64> {
+        self.conns.iter().filter(|(_, v)| v.pubkey.as_deref() == Some(key)).map(|(conn, _)| *conn).collect()
+    }
+
+    fn send_to_key(&self, key: &str, msg: &DirectoryMsg) {
+        for conn in self.conns_of(key) {
+            self.send(conn, msg.clone());
+        }
+    }
+
+    /// The key and the name of the verified player on `conn`. `Err` is what to tell anybody else who
+    /// wants `what`.
+    fn verified_player(&mut self, conn: u64, what: &str) -> Result<(String, String), String> {
+        self.refresh_identities();
+        let signed_in = self.pubkey_of(conn).and_then(|key| {
+            let record = self.identities.get(&key).filter(|record| !record.revoked)?;
+            Some(record.claimed_name().to_string()).filter(|name| !name.is_empty()).map(|name| (key, name))
+        });
+        signed_in.ok_or_else(|| {
+            format!("{what} needs a verified player. Pick a player name of your own and connect to the server again.")
+        })
+    }
+
+    /// The name `key` holds now, or something to call them by.
+    fn name_of(&self, key: &str) -> String {
+        let name = self.identities.get(key).map(IdentityRecord::claimed_name).filter(|name| !name.is_empty());
+        name.map_or_else(|| format!("Player {}", player_id_of(key).unwrap_or_default()), str::to_string)
+    }
+
+    /// What every verified player who is around is doing.
+    fn presence_now(&self) -> BTreeMap<String, FriendStatus> {
+        let searching: BTreeSet<u64> = self.queue.conns().into_iter().collect();
+        let mut seen: BTreeMap<String, FriendStatus> = BTreeMap::new();
+        for (conn, visitor) in &self.conns {
+            if let Some(key) = &visitor.pubkey {
+                let status = if searching.contains(conn) { FriendStatus::InQueue } else { FriendStatus::InMenu };
+                let known = seen.entry(key.clone()).or_default();
+                *known = status.max(*known);
+            }
+        }
+        let seated = |status| matches!(status, SeatStatus::Connected | SeatStatus::Resyncing);
+        for live in self.matches.iter().filter(|m| m.called_off_ms.is_none() && m.finished_ms.is_none()) {
+            let lobby = live.server.lobby();
+            for p in live.pairing.players() {
+                let playing = lobby.seats.iter().any(|s| seated(s.status) && s.name.eq_ignore_ascii_case(&p.name));
+                let on_the_way = !live.started && self.conns.contains_key(&p.conn);
+                if let Some(key) = p.pubkey_hex.as_ref().filter(|_| playing || on_the_way) {
+                    seen.insert(key.clone(), FriendStatus::InMatch);
+                }
+            }
+        }
+        // A custom session knows names only, so they count just for players who are here as well.
+        for lobby in self.custom.iter().filter(|w| !w.is_closed()).map(SessionWatch::lobby) {
+            if lobby.phase != SessionPhase::InMatch {
+                continue;
+            }
+            for seat in lobby.seats.iter().filter(|s| seated(s.status) && s.ai_difficulty.is_none()) {
+                let owner = self.identities.owner_of(&seat.name).map(|owner| owner.pubkey_hex.to_ascii_lowercase());
+                if let Some(status) = owner.and_then(|key| seen.get_mut(&key)) {
+                    *status = FriendStatus::InMatch;
+                }
+            }
+        }
+        seen
+    }
+
+    /// Tell everybody whose friends came, went or took up something else since the last time.
+    fn tell_presence(&mut self) {
+        let now = self.presence_now();
+        let before = std::mem::replace(&mut self.presence, now);
+        let doing = |book: &BTreeMap<String, FriendStatus>, key: &str| book.get(key).copied().unwrap_or_default();
+        let keys: BTreeSet<&String> = before.keys().chain(self.presence.keys()).collect();
+        for key in keys {
+            let status = doing(&self.presence, key);
+            if status == doing(&before, key) {
+                continue;
+            }
+            let mut friends = self.friends.friends_of(key).filter(|friend| self.presence.contains_key(*friend)).peekable();
+            if friends.peek().is_some() {
+                let msg = DirectoryMsg::FriendPresence { pubkey_hex: key.clone(), name: self.name_of(key), status };
+                friends.for_each(|friend| self.send_to_key(friend, &msg));
+            }
+        }
+    }
+
+    fn friends_list(&self, key: &str, presence: &BTreeMap<String, FriendStatus>) -> DirectoryMsg {
+        let entry = |friend: &str| FriendEntry {
+            pubkey_hex: friend.to_string(),
+            name: self.name_of(friend),
+            verified: self.identities.get(friend).is_some_and(|record| !record.revoked),
+            status: presence.get(friend).copied().unwrap_or_default(),
+        };
+        let mut friends: Vec<FriendEntry> = self.friends.friends_of(key).map(entry).collect();
+        friends.sort_by_cached_key(|friend| friend.name.to_lowercase());
+        let requests = self.friends.requests_to(key).iter();
+        let incoming_requests = requests.map(|r| self.request_view(&r.from, r.created_unix)).collect();
+        DirectoryMsg::FriendsList { friends, incoming_requests }
+    }
+
+    fn request_view(&self, from: &str, created_unix: u64) -> FriendRequestView {
+        FriendRequestView { from_pubkey_hex: from.to_string(), from_name: self.name_of(from), created_unix }
+    }
+
+    /// Send each of `keys` their list of friends, if they are here.
+    fn tell_friends(&self, keys: &[&str]) {
+        let presence = self.presence_now();
+        for key in keys {
+            self.send_to_key(key, &self.friends_list(key, &presence));
+        }
+    }
+
+    /// What came of a change to the book of friends, with trouble writing it logged and put into
+    /// words for the player.
+    fn friends_saved<T>(&mut self, result: anyhow::Result<T>) -> Result<T, String> {
+        result.map_err(|err| {
+            self.log.push(format!("friends not saved: {err:#}"));
+            "The server could not save your friends list. Try again later.".to_string()
+        })
     }
 
     /// Send `conn` a new challenge, unless it has used up its attempts.
@@ -280,6 +422,26 @@ impl State {
         if let Some(status) = self.queue.status(conn, now) {
             self.send(conn, DirectoryMsg::Queued(status));
         }
+        if let Some(search) = self.queue.search_status(conn) {
+            self.send(conn, DirectoryMsg::Searching(search));
+        }
+    }
+
+    /// Send the queue counts to every client that asked for them and has seen others last.
+    fn tell_pulse(&mut self) {
+        let pulse = self.queue.pulse();
+        let behind = |v: &Visitor| v.pulse.as_ref().is_some_and(|seen| *seen != pulse);
+        let conns: Vec<u64> = self.conns.iter().filter(|(_, v)| behind(v)).map(|(conn, _)| *conn).collect();
+        for conn in conns {
+            self.send_pulse(conn, pulse.clone());
+        }
+    }
+
+    fn send_pulse(&mut self, conn: u64, pulse: Vec<ModeQueueCount>) {
+        if let Some(visitor) = self.conns.get_mut(&conn) {
+            visitor.pulse = Some(pulse.clone());
+            self.send(conn, DirectoryMsg::QueuePulse(pulse));
+        }
     }
 
     /// Show every member of the party how it stands.
@@ -332,6 +494,7 @@ impl MatchmakerServer {
             Some(dir) => (LadderStore::load_in(dir)?, MatchHistory::load_in(dir)?, IdentityStore::load_in(dir)?),
             None => (LadderStore::in_memory(), MatchHistory::in_memory(), IdentityStore::in_memory()),
         };
+        let friends = cfg.data_dir.as_deref().map_or_else(|| Ok(FriendStore::in_memory()), FriendStore::load_in)?;
         let seed = crate::session::entropy();
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
@@ -341,6 +504,8 @@ impl MatchmakerServer {
                 ladder,
                 history,
                 identities,
+                friends,
+                presence: BTreeMap::new(),
                 identity_trouble: None,
                 let_down: BTreeMap::new(),
                 conns: BTreeMap::new(),
@@ -389,6 +554,11 @@ impl MatchmakerServer {
     /// A copy of the book of verified players.
     pub fn identities(&self) -> IdentityStore {
         self.shared.lock().identities.clone()
+    }
+
+    /// A copy of the book of friends.
+    pub fn friends(&self) -> FriendStore {
+        self.shared.lock().friends.clone()
     }
 
     /// Players waiting in all queues.
@@ -480,7 +650,8 @@ fn attach(shared: &Arc<Shared>, stream: TcpStream, country: Option<String>) -> a
         let mut state = shared.lock();
         state.next_conn += 1;
         let conn = state.next_conn;
-        state.conns.insert(conn, Visitor { outbox, country, nonce: None, attempts: 0, pubkey: None });
+        let invites = BTreeSet::new();
+        state.conns.insert(conn, Visitor { outbox, country, nonce: None, attempts: 0, pubkey: None, pulse: None, invites });
         state.challenge(conn);
         conn
     };
@@ -548,29 +719,23 @@ fn handle(cfg: &MatchmakerConfig, state: &mut State, conn: u64, msg: DirectoryMs
                     .into_iter()
                     .map(|(mode, n)| (mode.label().to_string(), n))
                     .collect(),
+                queue_pulse: state.queue.pulse(),
             };
             let matches = listings(cfg, state);
             state.send(conn, DirectoryMsg::MatchList { server, matches });
         }
-        DirectoryMsg::QueueAutomatch(_) if state.parties.code_of(conn).is_some() => {
+        DirectoryMsg::QueueAutomatch(_) | DirectoryMsg::SearchAutomatch(_) | DirectoryMsg::SearchAutomatchWith { .. }
+            if state.parties.code_of(conn).is_some() =>
+        {
             let message = "you are in a party: its leader starts the search, or leave it first".into();
             state.send(conn, DirectoryMsg::Error { message });
         }
-        DirectoryMsg::QueueAutomatch(req) => {
-            let name = req.name.clone();
-            let queued = check_stats(cfg, state, &name, &req.stats_hash)
-                .and_then(|()| state.check_name(conn, &name))
-                .and_then(|()| {
-                    let (req, elo) = state.rate(conn, req);
-                    state.queue.enqueue(conn, req, elo, now)
-                });
-            match queued {
-                Ok(_) => {
-                    state.use_priority(conn, &name, now);
-                    state.tell_queue_status(conn, now);
-                }
-                Err(message) => state.send(conn, DirectoryMsg::Error { message }),
-            }
+        DirectoryMsg::QueueAutomatch(req) => search(cfg, state, conn, &req.into(), &SearchOptions::default(), now),
+        DirectoryMsg::SearchAutomatch(wanted) => search(cfg, state, conn, &wanted, &SearchOptions::default(), now),
+        DirectoryMsg::SearchAutomatchWith { search: wanted, options } => search(cfg, state, conn, &wanted, &options, now),
+        DirectoryMsg::QueryQueuePulse => {
+            let pulse = state.queue.pulse();
+            state.send_pulse(conn, pulse);
         }
         DirectoryMsg::LaunchVsAi => {
             let alone = state.parties.code_of(conn).is_none();
@@ -615,8 +780,20 @@ fn handle(cfg: &MatchmakerConfig, state: &mut State, conn: u64, msg: DirectoryMs
         | DirectoryMsg::PartyFaction { .. }
         | DirectoryMsg::PartyReady { .. }
         | DirectoryMsg::PartyQueue { .. }
-        | DirectoryMsg::PartyQueueAi { .. } => {
+        | DirectoryMsg::PartyQueueAi { .. }
+        | DirectoryMsg::PartySearch { .. }
+        | DirectoryMsg::PartySearchWith { .. }
+        | DirectoryMsg::InviteToParty { .. }
+        | DirectoryMsg::RespondPartyInvite { .. } => {
             if let Err(message) = handle_party(cfg, state, conn, msg, now) {
+                state.send(conn, DirectoryMsg::Error { message });
+            }
+        }
+        DirectoryMsg::AddFriend { .. }
+        | DirectoryMsg::RespondFriendRequest { .. }
+        | DirectoryMsg::RemoveFriend { .. }
+        | DirectoryMsg::QueryFriends => {
+            if let Err(message) = handle_friends(state, conn, msg) {
                 state.send(conn, DirectoryMsg::Error { message });
             }
         }
@@ -659,6 +836,35 @@ fn handle(cfg: &MatchmakerConfig, state: &mut State, conn: u64, msg: DirectoryMs
                 message: "the matchmaker does not take that message".into(),
             },
         ),
+    }
+}
+
+/// `conn` searches alone.
+fn search(
+    cfg: &MatchmakerConfig,
+    state: &mut State,
+    conn: u64,
+    wanted: &AutomatchSearch,
+    extra: &SearchOptions,
+    now: u64,
+) {
+    let name = wanted.request.name.clone();
+    let queued = check_stats(cfg, state, &name, &wanted.request.stats_hash)
+        .and_then(|()| state.check_name(conn, &name))
+        .and_then(|()| wanted.options_with(extra))
+        .and_then(|options| {
+            let rated = options.into_iter().map(|req| state.rate(conn, req)).collect();
+            state.queue.enqueue_options(conn, rated, now)
+        });
+    match queued {
+        Ok(_) => {
+            if !extra.allow_spectators {
+                state.queue.forbid_spectators(conn);
+            }
+            state.use_priority(conn, &name, now);
+            state.tell_queue_status(conn, now);
+        }
+        Err(message) => state.send(conn, DirectoryMsg::Error { message }),
     }
 }
 
@@ -732,16 +938,20 @@ fn handle_party(
 ) -> Result<(), String> {
     match msg {
         DirectoryMsg::PartyCreate { name, mode, faction, client_version, stats_hash } => {
-            check_stats(cfg, state, &name, &stats_hash)?;
-            state.check_name(conn, &name)?;
-            state.parties.create(conn, &name, mode, &faction, &client_version, &stats_hash)?;
-            stop_solo_search(state, conn);
+            open_party(cfg, state, conn, &PartyProfile { name, mode, faction, client_version, stats_hash })?;
         }
         DirectoryMsg::PartyJoin { code, name, faction, client_version, stats_hash } => {
-            check_stats(cfg, state, &name, &stats_hash)?;
-            state.check_name(conn, &name)?;
-            state.parties.join(conn, &code, &name, &faction, &client_version, &stats_hash)?;
-            stop_solo_search(state, conn);
+            let mode = TeamSize::default();
+            join_party(cfg, state, conn, &code, &PartyProfile { name, mode, faction, client_version, stats_hash })?;
+        }
+        DirectoryMsg::InviteToParty { target_pubkey, profile } => invite(cfg, state, conn, &target_pubkey, profile)?,
+        DirectoryMsg::RespondPartyInvite { party_code, accept, profile } => {
+            let code = normalize_party_code(&party_code).ok_or("that is not a party code")?;
+            if !accept {
+                decline_invite(state, conn, &code);
+                return Ok(());
+            }
+            accept_invite(cfg, state, conn, &code, profile)?;
         }
         DirectoryMsg::PartyLeave => {
             state.leave_party(conn);
@@ -774,9 +984,29 @@ fn handle_party(
             }
             state.parties.set_ready(conn, ready)?;
         }
-        DirectoryMsg::PartyQueue { vetoes } => queue_party(state, conn, &vetoes, None, now)?,
+        DirectoryMsg::PartyQueue { vetoes } => {
+            queue_party(state, conn, &vetoes, &SearchOptions::default(), AutomatchSearch::from, now)?;
+        }
         DirectoryMsg::PartyQueueAi { vetoes, ai_difficulty } => {
-            queue_party(state, conn, &vetoes, Some(ai_difficulty), now)?;
+            let wanted = |req| AutomatchRequest { vs_ai: true, ai_difficulty, ..req }.into();
+            queue_party(state, conn, &vetoes, &SearchOptions::default(), wanted, now)?;
+        }
+        DirectoryMsg::PartySearch { vetoes, extra_modes, also_vs_ai } => {
+            let options = SearchOptions::default();
+            let msg = DirectoryMsg::PartySearchWith { vetoes, extra_modes, also_vs_ai, vs_ai: None, options };
+            return handle_party(cfg, state, conn, msg, now);
+        }
+        DirectoryMsg::PartySearchWith { vetoes, extra_modes, also_vs_ai, vs_ai, options } => {
+            let wanted = |req: AutomatchRequest| AutomatchSearch {
+                request: match vs_ai {
+                    Some(ai_difficulty) => AutomatchRequest { vs_ai: true, ai_difficulty, ..req },
+                    None => req,
+                },
+                extra_modes: extra_modes.clone(),
+                also_vs_ai,
+                ..Default::default()
+            };
+            queue_party(state, conn, &vetoes, &options, wanted, now)?;
         }
         _ => {}
     }
@@ -786,27 +1016,198 @@ fn handle_party(
     Ok(())
 }
 
-/// `conn` starts the search of the party it leads, against the AI with `ai_difficulty`.
+/// `conn` opens a party and stops searching alone. Returns the party's code.
+fn open_party(cfg: &MatchmakerConfig, state: &mut State, conn: u64, who: &PartyProfile) -> Result<String, String> {
+    check_stats(cfg, state, &who.name, &who.stats_hash)?;
+    state.check_name(conn, &who.name)?;
+    let code = state.parties.create(conn, &who.name, who.mode, &who.faction, &who.client_version, &who.stats_hash)?;
+    stop_solo_search(state, conn);
+    Ok(code)
+}
+
+/// `conn` joins the party `code` and stops searching alone.
+fn join_party(
+    cfg: &MatchmakerConfig,
+    state: &mut State,
+    conn: u64,
+    code: &str,
+    who: &PartyProfile,
+) -> Result<(), String> {
+    check_stats(cfg, state, &who.name, &who.stats_hash)?;
+    state.check_name(conn, &who.name)?;
+    state.parties.join(conn, code, &who.name, &who.faction, &who.client_version, &who.stats_hash)?;
+    stop_solo_search(state, conn);
+    Ok(())
+}
+
+/// `conn` asks the player with the key `target` into its party, which is opened if there is none.
+/// Nothing is opened for an invitation that cannot be sent.
+fn invite(
+    cfg: &MatchmakerConfig,
+    state: &mut State,
+    conn: u64,
+    target: &str,
+    mut profile: PartyProfile,
+) -> Result<(), String> {
+    let (from_pubkey, from_name) = state.verified_player(conn, "Inviting somebody")?;
+    let target = normalize_pubkey(target).ok_or("That is not a player key.")?;
+    if target == from_pubkey {
+        return Err("You cannot invite yourself.".into());
+    }
+    let there = state.conns_of(&target);
+    if there.is_empty() {
+        return Err(format!("{} is offline.", state.name_of(&target)));
+    }
+    let code = match state.parties.code_of(conn) {
+        Some(code) => {
+            let (members, queued) = state.parties.state_of(&code).unwrap_or_default();
+            if state.parties.conns(&code).iter().any(|member| there.contains(member)) {
+                return Err(format!("{} is in your party already.", state.name_of(&target)));
+            }
+            if members >= MAX_PARTY {
+                return Err(format!("Your party is full ({members}/{MAX_PARTY})."));
+            }
+            if queued {
+                return Err("Your party is in the queue. Stop the search before you invite somebody.".into());
+            }
+            code
+        }
+        None => {
+            if profile.name.trim().is_empty() {
+                profile.name.clone_from(&from_name);
+            }
+            if profile.faction.trim().is_empty() {
+                profile.faction = LADDER_FACTIONS[0].to_string();
+            }
+            profile.mode = profile.mode.max(TeamSize::TwoVTwo);
+            open_party(cfg, state, conn, &profile)?
+        }
+    };
+    let (members, _) = state.parties.state_of(&code).unwrap_or_default();
+    for conn in there {
+        if let Some(visitor) = state.conns.get_mut(&conn) {
+            // Parties that are gone need no answer.
+            visitor.invites.retain(|code| state.parties.state_of(code).is_some());
+            visitor.invites.insert(code.clone());
+        }
+        let msg = DirectoryMsg::PartyInviteReceived {
+            party_code: code.clone(),
+            from_name: from_name.clone(),
+            from_pubkey: from_pubkey.clone(),
+            member_count: members as u8,
+            max_members: MAX_PARTY as u8,
+        };
+        state.send(conn, msg);
+    }
+    Ok(())
+}
+
+fn accept_invite(
+    cfg: &MatchmakerConfig,
+    state: &mut State,
+    conn: u64,
+    code: &str,
+    mut profile: PartyProfile,
+) -> Result<(), String> {
+    if profile.name.trim().is_empty() {
+        profile.name = state.verified_player(conn, "Joining a party without a name")?.1;
+    }
+    let leader = state.parties.conns(code).first().and_then(|leader| state.parties.view_for(*leader));
+    if let Some(view) = leader.filter(|_| profile.faction.trim().is_empty()) {
+        profile.faction.clone_from(&view.members[0].faction);
+    }
+    join_party(cfg, state, conn, code, &profile)?;
+    if let Some(visitor) = state.conns.get_mut(&conn) {
+        visitor.invites.remove(code);
+    }
+    Ok(())
+}
+
+/// Tell the party's leader, unless `conn` was never asked or has answered.
+fn decline_invite(state: &mut State, conn: u64, code: &str) {
+    let Some(visitor) = state.conns.get_mut(&conn).filter(|visitor| visitor.invites.contains(code)) else {
+        return;
+    };
+    visitor.invites.remove(code);
+    let from_name = state.pubkey_of(conn).map(|key| state.name_of(&key)).unwrap_or_default();
+    if let Some(leader) = state.parties.conns(code).first() {
+        state.send(*leader, DirectoryMsg::PartyInviteDeclined { from_name });
+    }
+}
+
+/// The friend messages. `Err` is what to tell the sender.
+fn handle_friends(state: &mut State, conn: u64, msg: DirectoryMsg) -> Result<(), String> {
+    let (me, _) = state.verified_player(conn, "A friends list")?;
+    match msg {
+        DirectoryMsg::AddFriend { target_name } => {
+            let name = player_name(&target_name).map_err(|_| "Type the name of a player first.")?;
+            let target = state.identities.owner_of(&name).map(|owner| owner.pubkey_hex.to_ascii_lowercase());
+            let target = target.ok_or_else(|| {
+                format!("No verified player is called \"{name}\". They have to connect to this server under that name first.")
+            })?;
+            let now_unix = unix_now();
+            let asked = state.friends.request(&me, &target, now_unix);
+            match state.friends_saved(asked)?? {
+                RequestOutcome::Asked => {
+                    let request = state.request_view(&me, now_unix);
+                    state.send_to_key(&target, &DirectoryMsg::FriendRequestReceived(request));
+                    state.tell_friends(&[&me]);
+                }
+                RequestOutcome::Unchanged => state.tell_friends(&[&me]),
+                RequestOutcome::Accepted => state.tell_friends(&[&me, &target]),
+            }
+        }
+        DirectoryMsg::RespondFriendRequest { requester_pubkey, accept } => {
+            let requester = normalize_pubkey(&requester_pubkey).ok_or("That is not a player key.")?;
+            let answered = state.friends.respond(&me, &requester, accept);
+            state.friends_saved(answered)??;
+            let both = [me.as_str(), &requester];
+            state.tell_friends(if accept { &both } else { &both[..1] });
+        }
+        DirectoryMsg::RemoveFriend { pubkey_hex } => {
+            let friend = normalize_pubkey(&pubkey_hex).ok_or("That is not a player key.")?;
+            let removed = state.friends.remove(&me, &friend);
+            let removed = state.friends_saved(removed)?;
+            let both = [me.as_str(), &friend];
+            state.tell_friends(if removed { &both } else { &both[..1] });
+        }
+        _ => state.send(conn, state.friends_list(&me, &state.presence_now())),
+    }
+    Ok(())
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_secs())
+}
+
+/// `conn` starts the search of the party it leads. `wanted` makes a member's search out of their
+/// request for the party's own queue. `extra` is the leader's choice.
 fn queue_party(
     state: &mut State,
     conn: u64,
     vetoes: &[String],
-    ai_difficulty: Option<u8>,
+    extra: &SearchOptions,
+    wanted: impl Fn(AutomatchRequest) -> AutomatchSearch,
     now: u64,
 ) -> Result<(), String> {
     let (code, tickets) = state.parties.tickets(conn, vetoes)?;
     let mut rated = Vec::new();
-    for (member, mut req) in tickets {
+    let mut names = Vec::new();
+    for (member, req) in tickets {
         // Somebody may have claimed the name since its bearer joined the party.
         state.check_name(member, &req.name)?;
-        if let Some(level) = ai_difficulty {
-            (req.vs_ai, req.ai_difficulty) = (true, level);
+        names.push((member, req.name.clone()));
+        // Like the other vetoes, those per queue count once, for the leader.
+        let options = if member == conn { wanted(req).options_with(extra)? } else { wanted(req).options()? };
+        for option in options {
+            let (req, elo) = state.rate(member, option);
+            rated.push((member, req, elo));
         }
-        let (req, elo) = state.rate(member, req);
-        rated.push((member, req, elo));
     }
-    let names: Vec<(u64, String)> = rated.iter().map(|(member, req, _)| (*member, req.name.clone())).collect();
     state.queue.enqueue_party(&code, rated, now)?;
+    if !extra.allow_spectators {
+        state.queue.forbid_spectators(conn);
+    }
     state.parties.set_queued(&code, true, false);
     for (member, name) in &names {
         state.use_priority(*member, name, now);
@@ -852,6 +1253,8 @@ fn tick(cfg: &MatchmakerConfig, state: &mut State, now: u64) {
         for conn in state.queue.conns() {
             state.tell_queue_status(conn, now);
         }
+        state.tell_pulse();
+        state.tell_presence();
     }
     let mut results = Vec::new();
     let mut called_off = Vec::new();
@@ -912,7 +1315,7 @@ fn tick(cfg: &MatchmakerConfig, state: &mut State, now: u64) {
                     map: pairing.map.clone(),
                     duration_secs: (ticks / u64::from(hz)).min(u64::from(u32::MAX)) as u32,
                     winning_team,
-                    ended_unix: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_secs()),
+                    ended_unix: unix_now(),
                     players: history_players(&pairing, &changes),
                 };
                 if let Err(err) = state.history.push(record) {
@@ -1021,7 +1424,7 @@ fn call_off(state: &mut State, pairing: &AutomatchPairing, dodgers: &[String], n
         }
     }
     for group in groups {
-        if requeue(state, &group) {
+        if requeue(state, pairing, &group, now) {
             for p in &group {
                 state.tell_queue_status(p.conn, now);
             }
@@ -1036,26 +1439,32 @@ fn call_off(state: &mut State, pairing: &AutomatchPairing, dodgers: &[String], n
     }
 }
 
-/// Put one player or one whole party back into the queue, if they are as they were.
-fn requeue(state: &mut State, group: &[QueuedPlayer]) -> bool {
+/// Put one player or one whole party of `pairing` back into every queue they waited in, if they
+/// are as they were.
+fn requeue(state: &mut State, pairing: &AutomatchPairing, group: &[QueuedPlayer], now: u64) -> bool {
     let conns: Vec<u64> = group.iter().map(|p| p.conn).collect();
     if !conns.iter().all(|conn| state.conns.contains_key(conn)) {
         return false;
     }
-    match &group[0].party {
+    let tickets = pairing.tickets.iter().filter(|t| conns.contains(&t.conn)).cloned().collect();
+    let back = match &group[0].party {
         Some(code) => {
             if !state.parties.resume_search(code, &conns) {
                 return false;
             }
-            if state.queue.requeue(group.to_vec()).is_err() {
+            let back = state.queue.requeue(tickets).is_ok();
+            if !back {
                 state.parties.set_queued(code, false, true);
-                return false;
             }
-            true
+            back
         }
         // Somebody who joined a party meanwhile searches with it.
-        None => state.parties.code_of(conns[0]).is_none() && state.queue.requeue(group.to_vec()).is_ok(),
+        None => state.parties.code_of(conns[0]).is_none() && state.queue.requeue(tickets).is_ok(),
+    };
+    if back {
+        state.queue.restart_ai_wait(conns[0], now);
     }
+    back
 }
 
 /// The seats of a match: the matched players with their cards, and the AI in every other one.
@@ -1126,8 +1535,12 @@ fn open_automatch(cfg: &MatchmakerConfig, state: &mut State, pairing: AutomatchP
         // There is time to pick starts.
         rules = rules.with_team_pick();
     }
+    // One player who does not want to be watched is enough. A server may also allow no spectators at
+    // all, but it cannot show a ranked match as it happens.
+    let watched = pairing.allows_spectators() && cfg.session_template.spectator_policy != SpectatorPolicy::Disabled;
     let session = SessionConfig {
         team_size: pairing.mode,
+        spectator_policy: if watched { SpectatorPolicy::Delayed2m } else { SpectatorPolicy::Disabled },
         automatch: Some(plan),
         rules,
         save_replays: cfg.session_template.save_replays && cfg.data_dir.is_some(),

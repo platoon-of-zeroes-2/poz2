@@ -6,6 +6,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use crate::{dist_sq, BuildingKind, SimWorld, TeamId};
 use crate::protocol::FieldDefenseKind;
 
@@ -79,7 +80,7 @@ impl SimWorld {
                     && crate::base::bunker_upgrades::defense_vision_m(d).is_some_and(|r| ground(d.x, d.z, r))
             })
             || self.active_aircraft.iter().any(|a| {
-                let (fx, fz) = (a.yaw.sin(), a.yaw.cos());
+                let (fx, fz) = (a.yaw.psin(), a.yaw.pcos());
                 let (cx, cz) = (
                     a.x + fx * crate::SMOKE_PLANE_SIGHT_AHEAD_M,
                     a.z + fz * crate::SMOKE_PLANE_SIGHT_AHEAD_M,

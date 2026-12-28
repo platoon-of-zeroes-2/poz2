@@ -3,7 +3,8 @@
 //! A round that glances off leaves a white-gold contact flash, a fan of hot sparks and the
 //! shell itself, still glowing, thrown up and aside on an arc with embers and a thread of
 //! smoke behind it. One that goes through leaves a white-hot core, tongues of flame off the
-//! plate, soot, a shower of sparks and a molten mark that cools on the hull while it drives.
+//! plate, soot and a shower of sparks. Nothing of it stays on the hull: a glowing hole that rode
+//! along read as a red circle painted on every damaged tank.
 //!
 //! Each strike waits for the drawn round to arrive and is placed on the hull as it stands
 //! then. Everything draws shared meshes and materials; [`cap_armor_fx`] bounds how much is in
@@ -23,7 +24,7 @@ use crate::ice_surface::SurfaceHeight;
 use crate::ordnance_flight::trail_points;
 use crate::units::{ExplosionFxLayer, UnitRenderLibrary};
 use crate::{
-    CombatVfxParticle, GameOptions, MapScopedEntity, MuzzleLightPool, PuffSpec, RtsCamera, SharedAssets, SimResource, SmokeTone,
+    CombatVfxParticle, GameOptions, MapScopedEntity, MuzzleLightPool, PuffSpec, SharedAssets, SimResource, SmokeTone,
     SquadVisual, VolumetricPuff, fx_card_material, muzzle_flash_bundle, spawn_volumetric_puff,
 };
 
@@ -35,8 +36,6 @@ use crate::{
 /// Past white, so they bloom.
 pub(crate) const SPARK_HEAT: [[f32; 3]; 5] =
     [[4.2, 3.7, 2.4], [4.0, 2.7, 0.95], [3.3, 1.35, 0.25], [1.5, 0.28, 0.05], [0.42, 0.08, 0.03]];
-/// Shades a molten mark cools through.
-const MOLTEN_STEPS: usize = 10;
 
 /// The meshes and materials every armour strike and cannon blast shares.
 #[derive(Resource, Clone, Default)]
@@ -47,8 +46,6 @@ pub(crate) struct HotFxAssets {
     /// A tongue of flame one unit long, down `-Z`.
     pub(crate) tongue_mesh: Handle<Mesh>,
     pub(crate) flame: Handle<StandardMaterial>,
-    molten_mesh: Handle<Mesh>,
-    molten: [Handle<StandardMaterial>; MOLTEN_STEPS],
 }
 
 impl HotFxAssets {
@@ -58,13 +55,8 @@ impl HotFxAssets {
             heat: SPARK_HEAT.map(|c| card(c, 1.0)),
             slug: card([4.4, 2.5, 0.85], 1.0),
             flame: card([3.3, 1.9, 0.75], 1.0),
-            molten: std::array::from_fn(|i| {
-                let (colour, alpha) = molten_shade(i as f32 / (MOLTEN_STEPS - 1) as f32);
-                card(colour, alpha)
-            }),
             slug_mesh: meshes.add(slug_geometry().into_mesh()),
             tongue_mesh: meshes.add(flame_tongue_geometry().into_mesh()),
-            molten_mesh: meshes.add(molten_geometry().into_mesh()),
         }
     }
 
@@ -74,18 +66,6 @@ impl HotFxAssets {
             Self::build(&mut meshes, &mut world.resource_mut::<Assets<StandardMaterial>>())
         })
     }
-}
-
-/// Glow and opacity of a molten mark `u` of the way through cooling: white-hot, cherry
-/// orange, then a dull red that fades into the plate.
-pub(crate) fn molten_shade(u: f32) -> ([f32; 3], f32) {
-    const LADDER: [(f32, [f32; 3], f32); 4] =
-        [(0.0, [4.4, 3.4, 1.9], 1.0), (0.22, [3.9, 1.35, 0.3], 1.0), (0.6, [2.2, 0.42, 0.07], 0.9), (1.0, [0.5, 0.06, 0.02], 0.0)];
-    let u = u.clamp(0.0, 1.0);
-    let hi = LADDER.iter().position(|s| s.0 >= u).unwrap_or(LADDER.len() - 1).max(1);
-    let (a, b) = (LADDER[hi - 1], LADDER[hi]);
-    let t = (u - a.0) / (b.0 - a.0);
-    (std::array::from_fn(|i| a.1[i] + (b.1[i] - a.1[i]) * t), a.2 + (b.2 - a.2) * t)
 }
 
 /// A spindle one unit long along Z: the shell as a glowing lump of steel, solid from any side.
@@ -120,26 +100,6 @@ fn flame_tongue_geometry() -> FxCardGeometry {
     g
 }
 
-/// The molten mark: a ragged disc of radius about 1 facing `+Z`, hot in the middle and
-/// clear at the rim.
-fn molten_geometry() -> FxCardGeometry {
-    const POINTS: usize = 14;
-    let mut g = FxCardGeometry::default();
-    g.positions.push([0.0; 3]);
-    g.colors.push([1.0, 1.0, 0.9, 1.0]);
-    for k in 0..POINTS {
-        let (s, c) = (k as f32 / POINTS as f32 * TAU).sin_cos();
-        let reach = 0.72 + 0.5 * chance(41, k as u32);
-        for (r, colour) in [(0.42, [1.0, 0.72, 0.42, 0.9]), (reach, [0.9, 0.3, 0.12, 0.0])] {
-            g.positions.push([c * r, s * r, 0.0]);
-            g.colors.push(colour);
-        }
-        let (a, b) = (1 + 2 * k as u32, 1 + 2 * ((k + 1) % POINTS) as u32);
-        g.indices.extend([0, a, b, a, a + 1, b + 1, a, b + 1, b]);
-    }
-    g
-}
-
 // ---------------------------------------------------------------------------------------
 // How much of it each graphics quality draws
 // ---------------------------------------------------------------------------------------
@@ -149,7 +109,6 @@ fn molten_geometry() -> FxCardGeometry {
 pub(crate) struct ArmorFxLimits {
     pub(crate) sparks: usize,
     pub(crate) slugs: usize,
-    pub(crate) marks: usize,
     /// Puffs of the strikes and the cannon blasts together.
     pub(crate) puffs: usize,
     /// Strikes a frame drawn in full; the rest show a flash and a few sparks.
@@ -160,9 +119,9 @@ pub(crate) struct ArmorFxLimits {
 
 pub(crate) fn armor_fx_limits(quality: GraphicsQuality) -> ArmorFxLimits {
     match quality {
-        GraphicsQuality::Low => ArmorFxLimits { sparks: 48, slugs: 3, marks: 4, puffs: 60, full_strikes: 2, lights: 0 },
-        GraphicsQuality::Medium => ArmorFxLimits { sparks: 160, slugs: 6, marks: 10, puffs: 160, full_strikes: 5, lights: 1 },
-        GraphicsQuality::High => ArmorFxLimits { sparks: 420, slugs: 12, marks: 20, puffs: 280, full_strikes: 10, lights: 2 },
+        GraphicsQuality::Low => ArmorFxLimits { sparks: 48, slugs: 3, puffs: 60, full_strikes: 2, lights: 0 },
+        GraphicsQuality::Medium => ArmorFxLimits { sparks: 160, slugs: 6, puffs: 160, full_strikes: 5, lights: 1 },
+        GraphicsQuality::High => ArmorFxLimits { sparks: 420, slugs: 12, puffs: 280, full_strikes: 10, lights: 2 },
     }
 }
 
@@ -357,7 +316,6 @@ pub(crate) enum ArmorFx {
     Smoke,
     Spark,
     Slug,
-    Molten,
     MuzzleCone,
     BrakeJet,
     BarrelSmoke,
@@ -411,6 +369,32 @@ fn spawn_spark(commands: &mut Commands, shared: &SharedAssets, hot: &HotFxAssets
         ArmorFx::Spark,
         MapScopedEntity,
     ));
+}
+
+/// Sparks off steel ground under steel at `at` (on the ground), thrown out low along the hull
+/// that drives over it, heading `along`.
+pub(crate) fn scrape_sparks(
+    commands: &mut Commands,
+    shared: &SharedAssets,
+    hot: &HotFxAssets,
+    at: Vec3,
+    along: Vec3,
+    count: usize,
+    seed: u32,
+) {
+    let mut h = seed | 1;
+    let mut roll = || {
+        h = h.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (h >> 16) as f32 / 65_535.0
+    };
+    for _ in 0..count {
+        let round = roll() * std::f32::consts::TAU;
+        let out = Vec3::new(round.cos(), 0.0, round.sin());
+        let vel = out * (3.0 + 5.0 * roll()) + along * 2.5 + Vec3::Y * (2.0 + 4.5 * roll());
+        let from = at + out * (0.6 + 0.9 * roll()) + Vec3::Y * (0.3 + 0.7 * roll());
+        let spark = HotSpark::new(vel, 0.45 + 0.5 * roll(), 0.22 + 0.2 * roll(), 12.0, at.y + 0.03);
+        spawn_spark(commands, shared, hot, from, spark);
+    }
 }
 
 /// Fly, bounce, cool and retire every spark.
@@ -566,59 +550,6 @@ pub(crate) fn fly_deflected_slugs(
             }
         }
         slug.carry = carry;
-    }
-}
-
-/// The glowing hole a round left: fixed in the hull's own frame, so it drives, turns and
-/// rocks with it.
-#[derive(Component, Debug, Clone, Copy)]
-pub(crate) struct MoltenHit {
-    pub(crate) hull: Entity,
-    pub(crate) local: Vec3,
-    age: f32,
-    pub(crate) life: f32,
-    size: f32,
-    step: usize,
-}
-
-/// How far (m) toward the camera a molten mark is drawn from its hole, so the plate round it
-/// does not cut it.
-pub(crate) const MOLTEN_LIFT_M: f32 = 0.3;
-
-/// Keep every molten mark on its hull, facing the camera, cooling. One whose hull is gone
-/// goes with it; one whose hull is hidden in the fog hides.
-#[allow(clippy::type_complexity)]
-pub(crate) fn hold_molten_hits(
-    mut commands: Commands,
-    time: Res<Time>,
-    hot: Option<Res<HotFxAssets>>,
-    cams: Query<&GlobalTransform, With<RtsCamera>>,
-    hulls: Query<(&Transform, Option<&Visibility>), (With<SquadVisual>, Without<MoltenHit>)>,
-    mut marks: Query<(Entity, &mut MoltenHit, &mut Transform, &mut Visibility, &mut MeshMaterial3d<StandardMaterial>)>,
-) {
-    let cam = cams.iter().next().map(GlobalTransform::compute_transform);
-    for (entity, mut mark, mut tf, mut shown, mut mat) in &mut marks {
-        mark.age += time.delta_secs();
-        let Some((hull, hull_shown)) = hulls.get(mark.hull).ok().filter(|_| mark.age < mark.life) else {
-            commands.entity(entity).despawn_recursive();
-            continue;
-        };
-        let at = hull.transform_point(mark.local);
-        tf.translation = at;
-        if let Some(cam) = cam {
-            tf.translation += (cam.translation - at).normalize_or_zero() * MOLTEN_LIFT_M;
-            tf.rotation = cam.rotation;
-        }
-        shown.set_if_neq(hull_shown.copied().unwrap_or_default());
-        let u = mark.age / mark.life;
-        tf.scale = Vec3::splat(mark.size * (1.0 - 0.3 * u));
-        let step = ((u * MOLTEN_STEPS as f32) as usize).min(MOLTEN_STEPS - 1);
-        if step != mark.step {
-            mark.step = step;
-            if let Some(hot) = hot.as_deref() {
-                mat.0 = hot.molten[step].clone();
-            }
-        }
     }
 }
 
@@ -850,7 +781,7 @@ pub(crate) fn land_armor_strikes(
     // Volleys that land together share the sparks, so the last tank struck gets its own.
     let share = (limits.sparks / landed.len()).max(3);
     for (i, strike) in landed.iter().enumerate() {
-        let (pose, half, plates, mark_on) = match strike.struck {
+        let (pose, half, plates) = match strike.struck {
             StruckArmor::Hull(id) => {
                 let Some(squad) = world.squads.get(&id) else {
                     continue;
@@ -861,9 +792,9 @@ pub(crate) fn land_armor_strikes(
                     |(_, _, tf)| *tf,
                 );
                 let plates = unit_lib.as_deref().and_then(|l| l.plates.get(&crate::squad_art_kind(world, squad)));
-                (pose, world.vehicle_hull_half(squad), plates, drawn.map(|(e, ..)| e))
+                (pose, world.vehicle_hull_half(squad), plates)
             }
-            StruckArmor::Wreck { x, z, yaw } => (standing(world, x, z, yaw), WRECK_HALF_M, None, None),
+            StruckArmor::Wreck { x, z, yaw } => (standing(world, x, z, yaw), WRECK_HALF_M, None),
         };
         let to_hull = pose.compute_affine().inverse();
         let aim = to_hull.transform_point3(Vec3::new(strike.at.x, pose.translation.y, strike.at.y));
@@ -889,21 +820,6 @@ pub(crate) fn land_armor_strikes(
         };
         if strike.through {
             spawn_penetration(&mut commands, &shared, &hot, fx.as_deref(), &hit);
-            if let Some(hull) = mark_on {
-                let big = ((strike.bore_mm - 20.0) / 102.0).clamp(0.0, 1.0);
-                let mark = MoltenHit { hull, local: plate.at, age: 0.0, life: 1.0 + 0.8 * big, size: 0.42 * k, step: 0 };
-                commands.spawn((
-                    Mesh3d(hot.molten_mesh.clone()),
-                    MeshMaterial3d(hot.molten[0].clone()),
-                    Transform::from_translation(hit.at).with_scale(Vec3::splat(mark.size)),
-                    Visibility::default(),
-                    bevy::pbr::NotShadowCaster,
-                    bevy::pbr::NotShadowReceiver,
-                    mark,
-                    ArmorFx::Molten,
-                    MapScopedEntity,
-                ));
-            }
         } else {
             spawn_deflection(&mut commands, &shared, &hot, &hit);
         }
@@ -922,14 +838,13 @@ fn standing(world: &SimWorld, x: f32, z: f32, yaw: f32) -> Transform {
     Transform::from_xyz(x, world.surface_at(x, z), z).with_rotation(Quat::from_rotation_y(yaw))
 }
 
-/// Hold the sparks, shells, marks and smoke to the graphics quality's numbers: the ones
+/// Hold the sparks, shells and smoke to the graphics quality's numbers: the ones
 /// nearest their end go first.
 pub(crate) fn cap_armor_fx(
     mut commands: Commands,
     options: Option<Res<GameOptions>>,
     sparks: Query<(Entity, &HotSpark)>,
     slugs: Query<(Entity, &DeflectedSlug)>,
-    marks: Query<(Entity, &MoltenHit)>,
     puffs: Query<(Entity, &VolumetricPuff), With<ArmorFx>>,
 ) {
     let limits = armor_fx_limits(battle_fx::quality_of(options.as_deref()));
@@ -939,9 +854,6 @@ pub(crate) fn cap_armor_fx(
     }
     if slugs.iter().len() > limits.slugs {
         gone.extend(over_cap(slugs.iter().map(|(e, s)| (e, s.age / s.life)).collect(), limits.slugs));
-    }
-    if marks.iter().len() > limits.marks {
-        gone.extend(over_cap(marks.iter().map(|(e, m)| (e, m.age / m.life)).collect(), limits.marks));
     }
     if puffs.iter().len() > limits.puffs {
         gone.extend(over_cap(puffs.iter().map(|(e, p)| (e, p.age / p.spec.max_age)).collect(), limits.puffs));

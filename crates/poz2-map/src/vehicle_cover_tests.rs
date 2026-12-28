@@ -1,5 +1,6 @@
 //! The cover of a wreck or parked vehicle the map places lies along the outside of its
 //! turned hull, the box the sim keeps soldiers out of, never across it (BUG-640).
+use crate::portable_math::PortableMath;
 use super::*;
 
 /// What the sim keeps between a hull and a soldier's centre
@@ -9,7 +10,7 @@ const SIDE_M: f32 = 128.0;
 
 /// `ebp_name` at `(x, z)`, turned by `yaw` and scaled by `scale`.
 fn placed(id: u32, ebp_name: &str, (x, z): (f32, f32), yaw: f32, scale: f32) -> PlacedEntity {
-    let (s, c) = yaw.sin_cos();
+    let (s, c) = yaw.psin_cos();
     PlacedEntity {
         id,
         ebp_name: ebp_name.into(),
@@ -33,7 +34,7 @@ fn cover_of(placed: &[PlacedEntity]) -> CoverGrid {
 
 /// `(along, across)` of `(x, z)` in the frame of a hull at `at` heading `yaw`.
 fn hull_local(at: (f32, f32), yaw: f32, x: f32, z: f32) -> (f32, f32) {
-    let (s, c) = yaw.sin_cos();
+    let (s, c) = yaw.psin_cos();
     let (dx, dz) = (x - at.0, z - at.1);
     (dx * s + dz * c, dx * c - dz * s)
 }
@@ -53,7 +54,7 @@ fn a_wrecks_cover_line_is_its_turned_hull() {
                     panic!("one cover object, got {:?}", grid.objects);
                 };
                 let what = format!("{name} yaw {yaw} scale {scale}: {o:?}");
-                let (s, c) = yaw.sin_cos();
+                let (s, c) = yaw.psin_cos();
                 // Along the hull, not across it, with the normal out of its flank.
                 assert!((o.tangent_x - s).abs() < 1e-5, "{what}");
                 assert!((o.tangent_z - c).abs() < 1e-5, "{what}");
@@ -73,7 +74,7 @@ fn nobody_in_a_wrecks_cover_stands_in_its_hull() {
     let (hl, hw) = (row.half_len, row.half_width);
     for yaw in YAWS {
         let grid = cover_of(&[placed(7, name, at, yaw, 1.0)]);
-        let (s, c) = yaw.sin_cos();
+        let (s, c) = yaw.psin_cos();
         // From both flanks, both ends and a corner.
         for (along, across) in [
             (0.0, hw + 1.0),
@@ -122,7 +123,7 @@ fn live_every_map_wrecks_cover_is_the_hull_the_sim_reads() {
             hulls += 1;
             assert_eq!(
                 (o.tangent_x, o.tangent_z, o.half_len, o.half_depth),
-                (p.yaw.sin(), p.yaw.cos(), p.half_len, p.half_width),
+                (p.yaw.psin(), p.yaw.pcos(), p.half_len, p.half_width),
                 "{}: {} {}",
                 m.scenario_path,
                 p.ebp_name,
@@ -139,5 +140,5 @@ fn a_wall_still_runs_along_its_own_x_axis() {
     let yaw = 0.6f32;
     let grid = cover_of(&[placed(8, "sandbag_wall_01", (0.0, 0.0), yaw, 1.0)]);
     let o = grid.objects.first().expect("sandbags give cover");
-    assert!((o.tangent_x - yaw.cos()).abs() < 1e-5 && (o.tangent_z + yaw.sin()).abs() < 1e-5);
+    assert!((o.tangent_x - yaw.pcos()).abs() < 1e-5 && (o.tangent_z + yaw.psin()).abs() < 1e-5);
 }

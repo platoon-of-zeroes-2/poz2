@@ -145,7 +145,7 @@ impl Munition {
             Self::Railway => s("shell_railway_artillery", 5.0, 1.0, 11.0, [6, 9, 6, 9, 5], true, 24, 0.0),
             Self::Airburst => s("airburst", 1.8, 0.2, 12.0, [3, 0, 0, 5, 5], false, 0, 9.0),
             Self::Rocket => s("rocket_nebelwerfer", 1.75, 0.1, 8.0, [2, 3, 2, 3, 3], false, 4, 0.0),
-            Self::Rocket280 => s("280mm_rocket", 2.8, 0.36, 22.5, [4, 5, 4, 6, 4], true, 12, 0.0),
+            Self::Rocket280 => s("280mm_rocket", 3.9, 0.55, 22.5, [6, 7, 5, 7, 6], true, 16, 0.0),
             Self::Rocket380 => s("380mm_rocket", 4.4, 0.8, 30.0, [6, 8, 5, 8, 6], true, 20, 0.0),
             Self::AircraftRocket => s("shell_heavy_he", 1.4, 0.08, 10.0, [2, 3, 1, 2, 3], false, 4, 0.0),
             Self::Bomb => s("shell_artillery", 3.1, 0.35, 9.0, [4, 6, 4, 6, 3], true, 12, 0.0),
@@ -670,8 +670,14 @@ pub(crate) fn munition_fx_recipe(munition: Munition, snow: bool) -> ExplosionFxR
         0.0,
         lift + (0.8 * k).min(3.2),
     )];
-    let fire_life = if munition == Munition::Incendiary { 1.0 } else { 0.32 + 0.12 * k };
+    // The big rockets carry oil as much as explosive.
+    let oil = matches!(munition, Munition::Rocket280 | Munition::Rocket380);
+    let fire_life = if munition == Munition::Incendiary || oil { 1.0 } else { 0.32 + 0.12 * k };
     layers.push(layer(L::Fireball, spec.fire, 1.35 * k, 2.0, fire_life, 1.4 + 0.6 * k, 0.9 * k, 0.0, 0.0, lift + 0.7 * k));
+    if oil {
+        // A skirt of fire racing out along the ground behind the shockwave.
+        layers.push(layer(L::Fireball, 6, 0.85 * k, 2.2, 0.55, 0.6, 3.4 * k, 0.04, 0.0, 0.25 * k));
+    }
     layers.push(layer(ground, spec.crown, 1.15 * k, 2.6, 1.0 + 0.25 * k, 4.2 * k.sqrt(), 2.2 * k, 0.02, 5.0, 0.35));
     if !snow {
         // M87: crumbs and grit flying through the crown, sharp where the cloud is soft.
@@ -798,10 +804,9 @@ mod tests {
             Munition::MortarHeavy,
             Munition::Rocket,
             Munition::Artillery,
-            Munition::Rocket280,
             Munition::HeavyArtillery,
+            Munition::Rocket280,
             Munition::Rocket380,
-            Munition::Railway,
         ];
         for pair in ladder.windows(2) {
             let (a, b) = (munition_fx_recipe(pair[0], false), munition_fx_recipe(pair[1], false));
@@ -809,6 +814,13 @@ mod tests {
             assert!(b.sprite_count() >= a.sprite_count(), "{:?} vs {:?}", pair[0], pair[1]);
             assert!(b.flash_scale >= a.flash_scale && b.shake >= a.shake - 0.1);
         }
+        let (rocket, railway) = (munition_fx_recipe(Munition::Rocket380, false), munition_fx_recipe(Munition::Railway, false));
+        assert!(railway.max_size_m() > rocket.max_size_m() && railway.shake > rocket.shake);
+        let fire = |m: Munition| -> usize {
+            let r = munition_fx_recipe(m, false);
+            r.layers.iter().filter(|l| l.layer == ExplosionFxLayer::Fireball).map(|l| l.count).sum()
+        };
+        assert!(fire(Munition::Rocket280) >= 2 * fire(Munition::HeavyArtillery), "a Walking Stuka burns");
         let k = |m: Munition| m.spec().scale;
         assert!(k(Munition::Artillery) > 1.8 * k(Munition::Mortar), "a 105 mm is no mortar bomb");
         assert!(k(Munition::HeavyArtillery) > 1.25 * k(Munition::Artillery), "a 203 mm outsizes a 105 mm");

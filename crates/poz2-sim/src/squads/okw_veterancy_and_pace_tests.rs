@@ -543,14 +543,13 @@ fn luchs_live_autocannon_cadence() {
     assert_eq!(kubel.vet_ranks.len(), 5);
 }
 
-/// 5. Panzer Authorization gates the Pz IV J, Jagdpanzer IV, Panther and King Tiger.
+/// 5. Panzer Authorization gates the Pz IV J, Jagdpanzer IV and Panther.
 #[test]
 fn panzer_authorization_gates_okw_armor() {
     let gated = [
         "panzer_iv_ausf_j_battle_group_mp",
         "jagdpanzer_tank_destroyer_squad_mp",
         "panther_ausf_g_squad_mp",
-        "king_tiger_squad_mp",
     ];
     for sbps in gated {
         assert_eq!(

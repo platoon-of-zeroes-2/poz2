@@ -10,11 +10,12 @@
 //!   does for one in three; and its cover line lay across the hull instead of along it, so
 //!   the slots behind that line were inside the armour. Every wreck is now the turned box
 //!   of its retail simbox, the map's own like a battle wreck.
-//! - BUG-643: medium and heavy tanks drive over the rubble of a collapsed house
-//!   ([`crate::pathing::NavGrid::lay_house_rubble`]).
+//! - A collapsed house stays shut to every vehicle, tanks included (retail houses keep their
+//!   place in the pathfinding when they die). Tanks used to drive over the rubble (BUG-643).
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use poz2_map::ScenarioMap;
 use crate::{dist_sq, *, SimWorld};
 use crate::pathing::{segment_in_box, NavAgent, NavGrid};
@@ -74,7 +75,7 @@ impl Hull {
                 half_len,
                 half_width,
             } => {
-                let (s, c) = yaw.sin_cos();
+                let (s, c) = yaw.psin_cos();
                 let (a, b) = (half_len + clear, half_width + clear);
                 [(a, b), (a, -b), (-a, -b), (-a, b)]
                     .map(|(a, b)| (x + s * a + c * b, z + c * a - s * b))
@@ -105,7 +106,7 @@ impl Hull {
                 half_len,
                 half_width,
             } => {
-                let (s, c) = yaw.sin_cos();
+                let (s, c) = yaw.psin_cos();
                 let local = |p: (f32, f32)| {
                     let (dx, dz) = (p.0 - x, p.1 - z);
                     (dx * s + dz * c, dx * c - dz * s)
@@ -133,7 +134,7 @@ impl Hull {
                 half_width,
             } => {
                 let (dx, dz) = (px - x, pz - z);
-                let (s, c) = yaw.sin_cos();
+                let (s, c) = yaw.psin_cos();
                 let a = dx * s + dz * c;
                 let b = dx * c - dz * s;
                 a.abs() < half_len + clear && b.abs() < half_width + clear
@@ -197,7 +198,7 @@ pub(crate) fn nearest_free(
 ) -> Option<(f32, f32)> {
     let (hx, hz) = hull.centre();
     let away = if dist_sq(px, pz, hx, hz) > 1e-6 {
-        (px - hx).atan2(pz - hz)
+        (px - hx).patan2(pz - hz)
     } else {
         0.0
     };
@@ -218,7 +219,7 @@ pub(crate) fn nearest_free(
             -2.2,
             std::f32::consts::PI,
         ] {
-            let (s, c) = (away + turn).sin_cos();
+            let (s, c) = (away + turn).psin_cos();
             let at = (px + s * d, pz + c * d);
             if free(at) {
                 return Some(at);
@@ -254,7 +255,7 @@ impl SimWorld {
                 entity_id,
                 x: f.x,
                 z: f.z,
-                yaw: f.tangent_x.atan2(f.tangent_z),
+                yaw: f.tangent_x.patan2(f.tangent_z),
                 half_len: f.half_len,
                 half_width: f.half_depth,
             });
@@ -309,7 +310,7 @@ impl SimWorld {
             .iter()
             .filter_map(move |w| {
                 let (half_len, half_width) = wreck_hull_half_extents(w);
-                let r = reach + half_len.hypot(half_width);
+                let r = reach + half_len.phypot(half_width);
                 (dist_sq(x, z, w.x, w.z) <= r * r).then_some(Hull::Box {
                     x: w.x,
                     z: w.z,
@@ -330,7 +331,7 @@ impl SimWorld {
             if self.destroyed_props.contains(&p.entity_id) {
                 continue;
             }
-            let span = p.half_len.hypot(p.half_width) + cell;
+            let span = p.half_len.phypot(p.half_width) + cell;
             let r = reach + span;
             if dist_sq(x, z, p.x, p.z) > r * r {
                 continue;
@@ -427,7 +428,7 @@ pub(crate) fn lay_vehicle_cover_along_hulls(map: &mut ScenarioMap) {
         let Some(p) = by_id.get(&o.entity_id) else {
             continue;
         };
-        let (s, c) = p.yaw.sin_cos();
+        let (s, c) = p.yaw.psin_cos();
         (o.tangent_x, o.tangent_z) = (s, c);
         (o.normal_x, o.normal_z) = (-c, s);
         (o.half_len, o.half_depth) = (p.half_len, p.half_width);
@@ -444,7 +445,7 @@ pub(crate) fn out_of_hulls(
     let clear = SOLDIER_HULL_CLEARANCE_M;
     (1..=(FAR_PUSH_MAX_M / 0.25) as i32)
         .flat_map(|k| (0..24).map(move |t| (k as f32 * 0.25, t as f32 * 0.2618)))
-        .map(|(d, turn)| (px + d * turn.sin(), pz + d * turn.cos()))
+        .map(|(d, turn)| (px + d * turn.psin(), pz + d * turn.pcos()))
         .find(|&(x, z)| {
             !hulls.iter().any(|h| h.clips(x, z, clear))
                 && !nav.is_blocked_world_for(x, z, NavAgent::Infantry)
@@ -489,7 +490,7 @@ impl SimWorld {
         self.m84_map_hull_props()
             .iter()
             .filter(|p| {
-                let r = reach + p.half_len.hypot(p.half_width);
+                let r = reach + p.half_len.phypot(p.half_width);
                 dist_sq(x, z, p.x, p.z) <= r * r && !self.destroyed_props.contains(&p.entity_id)
             })
             .map(|p| Hull::Box {

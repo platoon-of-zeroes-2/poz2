@@ -324,7 +324,7 @@ fn m71_lobby_is_chromed_and_nothing_overlaps() {
             shown
         };
         // M75 BUG-420: the team panels are chrome-free steel with a sharp grain tiled
-        // 1:1, not the retail frame sprite stretched over 440 px.
+        // 1:1, in a riveted frame drawn in code and not a retail sprite stretched over 440 px.
         let columns = with::<LobbyRosterColumn>(&mut app);
         assert!(!columns.is_empty(), "{name}: no roster column");
         for e in columns {
@@ -332,9 +332,11 @@ fn m71_lobby_is_chromed_and_nothing_overlaps() {
             assert!(app.world().get::<NoChrome>(e).is_some(), "{name}: roster column opts out of chrome");
             let image = app.world().get::<ImageNode>(e).expect("roster column grain");
             assert!(matches!(image.image_mode, NodeImageMode::Tiled { .. }), "{name}: grain tiles");
+            let frame = app.world().get::<Parent>(e).unwrap().get();
+            assert_eq!(plate_of(&app, frame), Some(Plate::RivetedFrame), "{name}: the column's frame");
         }
         let sidebar = with::<LobbySidebar>(&mut app);
-        expect(&mut app, sidebar, Plate::Panel, "sidebar");
+        expect(&mut app, sidebar, Plate::RivetedFrame, "sidebar");
         let headers = with::<LobbyTeamHeader>(&mut app);
         expect(&mut app, headers, Plate::Banner, "team header");
         let seats = with::<LobbySlotRow>(&mut app);

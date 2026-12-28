@@ -6,9 +6,10 @@
 use std::f32::consts::TAU;
 
 use bevy::asset::RenderAssetUsages;
+use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
 use bevy::render::mesh::{Indices, PrimitiveTopology};
-use bevy::render::render_resource::{Extent3d, Face, TextureDimension, TextureFormat};
+use bevy::render::render_resource::{AsBindGroup, Extent3d, Face, ShaderRef, TextureDimension, TextureFormat};
 use poz2_sim::{IceCellState, SimWorld};
 
 use crate::props::{MipMode, attach_mip_chain, normal_image_rg8, repeating_sampler};
@@ -275,6 +276,72 @@ pub(crate) fn ice_snow_material(images: &mut Assets<Image>) -> StandardMaterial 
 }
 
 // ---------------------------------------------------------------------------------------
+// The sheet's own shader
+// ---------------------------------------------------------------------------------------
+
+const ICE_SHEET_SHADER: Handle<Shader> = Handle::weak_from_u128(0x960A_11D0_0525_4C3E_9B7F_61D2_A4E8_3301);
+const ICE_SHEET_WGSL: &str = include_str!("ice_sheet.wgsl");
+
+/// The three layers the ice tile is laid in: metres to the tile, and how far it is turned
+/// (radians). One tile laid square every 8 m drew its own grid over a wide river.
+pub(crate) const ICE_LAYERS: [[f32; 2]; 3] = [[8.3, 0.31], [13.7, 1.52], [5.9, 2.48]];
+/// The way the wind blows over the river (radians from +X), as it left the snow.
+const WIND: f32 = 0.46;
+
+/// The clear ice of a frozen river: [`terrain::ice_sheet_material`](crate::terrain::ice_sheet_material)
+/// laid in layers, with pressure cracks and pockets of air inside it and snow blown over it.
+pub type IceSheetMaterial = ExtendedMaterial<StandardMaterial, IceSheetExt>;
+
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+pub struct IceSheetExt {
+    /// `IceSheetParams` of the shader: the layers' tile sizes, and how far the wind is turned.
+    #[uniform(100)]
+    pub tiles: Vec4,
+    /// How far each layer is turned; unused.
+    #[uniform(100)]
+    pub turns: Vec4,
+}
+
+impl Default for IceSheetExt {
+    fn default() -> Self {
+        let [a, b, c] = ICE_LAYERS;
+        Self { tiles: Vec4::new(a[0], b[0], c[0], WIND), turns: Vec4::new(a[1], b[1], c[1], 0.0) }
+    }
+}
+
+impl MaterialExtension for IceSheetExt {
+    fn fragment_shader() -> ShaderRef {
+        ICE_SHEET_SHADER.into()
+    }
+}
+
+/// Registers the ice material and its shader. Add after `DefaultPlugins`.
+pub(crate) struct IceSheetPlugin;
+
+impl Plugin for IceSheetPlugin {
+    fn build(&self, app: &mut App) {
+        let mut shaders = app.world_mut().resource_mut::<Assets<Shader>>();
+        shaders.insert(ICE_SHEET_SHADER.id(), Shader::from_wgsl(ICE_SHEET_WGSL, "ice_sheet.wgsl"));
+        app.add_plugins(MaterialPlugin::<IceSheetMaterial>::default()).add_systems(Update, clear_the_ice);
+    }
+}
+
+/// A fresh sheet is drawn with the ice's own shader over the maps it was made with.
+#[allow(clippy::type_complexity)]
+fn clear_the_ice(
+    mut commands: Commands,
+    plain: Res<Assets<StandardMaterial>>,
+    mut clear: ResMut<Assets<IceSheetMaterial>>,
+    sheets: Query<(Entity, &MeshMaterial3d<StandardMaterial>), With<crate::terrain::IceSheetVisual>>,
+) {
+    for (sheet, on) in &sheets {
+        let Some(base) = plain.get(&on.0).cloned() else { continue };
+        let material = clear.add(IceSheetMaterial { base, extension: IceSheetExt::default() });
+        commands.entity(sheet).remove::<MeshMaterial3d<StandardMaterial>>().insert(MeshMaterial3d(material));
+    }
+}
+
+// ---------------------------------------------------------------------------------------
 // Damaged ice
 // ---------------------------------------------------------------------------------------
 
@@ -288,10 +355,136 @@ const WALL_TOP: [f32; 4] = [0.20, 0.33, 0.38, 1.0];
 const WALL_FOOT: [f32; 4] = [0.02, 0.05, 0.065, 1.0];
 /// Veins lie this far over the sheet, clear of its own surface.
 const VEIN_LIFT_M: f32 = 0.012;
-/// How far the ice still reaches into the cell of a hole, least and most.
-const LIP_M: [f32; 2] = [0.06, 0.42];
-/// Points along one side of a hole.
-const LIP_POINTS: usize = 7;
+/// How wide the broken lip of a hole is, least and most.
+const LIP_M: [f32; 2] = [0.05, 0.34];
+/// The lip lies over the snow and under the veins.
+const LIP_LIFT_M: f32 = 0.010;
+/// A cell beside a hole is cut in this many pieces each way, a quarter of a metre: the size of
+/// the bites out of the rim.
+const CARVE: usize = 8;
+
+/// Smooth noise over the ground, about a metre to the feature, 0 to 1.
+fn grit(at: Vec2, salt: u32) -> f32 {
+    let base = at.floor();
+    let (x, y) = (base.x as i32, base.y as i32);
+    let t = at - base;
+    let (tx, ty) = (smooth(0.0, 1.0, t.x), smooth(0.0, 1.0, t.y));
+    let top = hash(x, y, salt).lerp(hash(x + 1, y, salt), tx);
+    let bottom = hash(x, y + 1, salt).lerp(hash(x + 1, y + 1, salt), tx);
+    top.lerp(bottom, ty)
+}
+
+/// Where the ice is open. The simulation breaks square cells; drawn square, a shelled river
+/// was a chessboard. Between the middles of the cells the hole fades evenly from 1 (open) to 0
+/// (ice), and its edge runs where that is one half: straight along a row of open cells, round
+/// at every corner, and one ragged bank for cells that touch. A little noise bites into it.
+pub(crate) struct IceHoles<'a, F> {
+    layout: &'a IceSheetLayout,
+    is_hole: F,
+}
+
+/// A cell cut along the edge of a hole.
+#[derive(Default)]
+pub(crate) struct Carved {
+    /// The ice left of it, in convex pieces that run the way the cell's corners do.
+    pub ice: Vec<Vec<Vec2>>,
+    /// The edge of the hole inside it, piece by piece.
+    pub rim: Vec<(Vec2, Vec2)>,
+}
+
+impl<'a, F: Fn(usize) -> bool> IceHoles<'a, F> {
+    pub(crate) fn new(layout: &'a IceSheetLayout, is_hole: F) -> Self {
+        Self { layout, is_hole }
+    }
+
+    fn hole_at(&self, col: i32, row: i32) -> bool {
+        let inside = col >= 0 && row >= 0 && col < self.layout.cols as i32 && row < self.layout.rows as i32;
+        inside && {
+            let i = self.layout.index(col as usize, row as usize);
+            self.layout.is_drawn(i) && (self.is_hole)(i)
+        }
+    }
+
+    /// Whether a hole reaches into the cell, or may.
+    pub(crate) fn touches(&self, index: usize) -> bool {
+        let (col, row) = ((index % self.layout.cols) as i32, (index / self.layout.cols) as i32);
+        (-1..=1).any(|dr| (-1..=1).any(|dc| self.hole_at(col + dc, row + dr)))
+    }
+
+    /// How open the ice is at a place, 0 to 1, before anything bites into it.
+    fn spread(&self, at: Vec2) -> f32 {
+        let cell = (at - Vec2::new(self.layout.origin_x, self.layout.origin_z)) / self.layout.cell_m - 0.5;
+        let base = cell.floor();
+        let (col, row, t) = (base.x as i32, base.y as i32, cell - base);
+        let hole = |dc: i32, dr: i32| f32::from(u8::from(self.hole_at(col + dc, row + dr)));
+        hole(0, 0).lerp(hole(1, 0), t.x).lerp(hole(0, 1).lerp(hole(1, 1), t.x), t.y)
+    }
+
+    /// The same with its edge broken up: over one half is water.
+    pub(crate) fn openness(&self, at: Vec2) -> f32 {
+        let spread = self.spread(at);
+        // The middle of a hole is water and the middle of a sound cell ice, whatever the noise.
+        let near_edge = (spread * (1.0 - spread) * 4.0).clamp(0.0, 1.0);
+        spread + near_edge * ((grit(at * 1.1, 141) - 0.5) * 0.26 + (grit(at * 3.1, 142) - 0.5) * 0.16)
+    }
+
+    pub(crate) fn is_open(&self, at: Vec2) -> bool {
+        self.openness(at) > 0.5
+    }
+
+    /// The way from the edge of the hole onto the ice.
+    fn onto_ice(&self, at: Vec2) -> Vec2 {
+        const STEP: f32 = 0.2;
+        let across = |by: Vec2| self.spread(at - by) - self.spread(at + by);
+        Vec2::new(across(Vec2::X * STEP), across(Vec2::Y * STEP)).normalize_or(Vec2::X)
+    }
+
+    /// Cut a cell along the edge of the hole.
+    pub(crate) fn carve(&self, index: usize) -> Carved {
+        let layout = self.layout;
+        let corner = Vec2::new(
+            layout.origin_x + (index % layout.cols) as f32 * layout.cell_m,
+            layout.origin_z + (index / layout.cols) as f32 * layout.cell_m,
+        );
+        let step = layout.cell_m / CARVE as f32;
+        let at = |i: usize, j: usize| corner + Vec2::new(i as f32, j as f32) * step;
+        let open: Vec<f32> = (0..(CARVE + 1) * (CARVE + 1)).map(|k| self.openness(at(k % (CARVE + 1), k / (CARVE + 1)))).collect();
+        let mut out = Carved::default();
+        for j in 0..CARVE {
+            for i in 0..CARVE {
+                let round = [(0, 0), (1, 0), (1, 1), (0, 1)].map(|(di, dj)| (at(i + di, j + dj), open[(j + dj) * (CARVE + 1) + i + di]));
+                let mut piece = Vec::with_capacity(6);
+                let mut left = None;
+                let mut entered = None;
+                for k in 0..4 {
+                    let ((a, va), (b, vb)) = (round[k], round[(k + 1) % 4]);
+                    if va <= 0.5 {
+                        piece.push(a);
+                    }
+                    if (va <= 0.5) == (vb <= 0.5) {
+                        continue;
+                    }
+                    let edge = a.lerp(b, (0.5 - va) / (vb - va));
+                    piece.push(edge);
+                    if va <= 0.5 {
+                        left = Some(edge);
+                    } else if let Some(from) = left.take() {
+                        out.rim.push((from, edge));
+                    } else {
+                        entered = Some(edge);
+                    }
+                }
+                if let (Some(from), Some(to)) = (left, entered) {
+                    out.rim.push((from, to));
+                }
+                if piece.len() >= 3 {
+                    out.ice.push(piece);
+                }
+            }
+        }
+        out
+    }
+}
 
 /// The fractures of a sheet: a flat mesh over its cracked cells and round its holes.
 #[derive(Default)]
@@ -344,7 +537,7 @@ impl Fractures {
 }
 
 /// The veins of every cracked cell and the broken rim of every hole. Cracks meet across the
-/// sides of neighbouring cells; a hole has a rim only where ice is left beside it. `worn` is
+/// sides of neighbouring cells; the rim of a hole follows its rounded edge ([`IceHoles`]). `worn` is
 /// how far gone a cracked cell is ([`crate::terrain::ice_wear`]): first a few thin lines run
 /// out from the blow, then they open and splinter, then a ring breaks loose.
 pub(crate) fn build_ice_fracture_mesh(
@@ -356,19 +549,13 @@ pub(crate) fn build_ice_fracture_mesh(
     let size = layout.cell_m;
     for index in (0..layout.plane.len()).filter(|&i| layout.is_drawn(i)) {
         let state = look(index);
-        let Some(surface) = layout.surface_y(index).filter(|_| state != IceCellLook::Solid) else {
+        let Some(surface) = layout.surface_y(index).filter(|_| state == IceCellLook::Cracked) else {
             continue;
         };
         let (col, row) = ((index % layout.cols) as i32, (index / layout.cols) as i32);
         let corner = Vec3::new(layout.origin_x + col as f32 * size, surface, layout.origin_z + row as f32 * size);
-        // Its sides: the neighbour over each, where the side starts and which way it runs, and
-        // the way into the cell.
-        let sides = [
-            ([col, row - 1], Vec3::ZERO, Vec3::X, Vec3::Z),
-            ([col, row + 1], Vec3::Z * size, Vec3::X, Vec3::NEG_Z),
-            ([col - 1, row], Vec3::ZERO, Vec3::Z, Vec3::X),
-            ([col + 1, row], Vec3::X * size, Vec3::Z, Vec3::NEG_X),
-        ];
+        // Its sides: where each starts and which way it runs.
+        let sides = [(Vec3::ZERO, Vec3::X), (Vec3::Z * size, Vec3::X), (Vec3::ZERO, Vec3::Z), (Vec3::X * size, Vec3::Z)];
         // A side is numbered the same from both of its cells, so what crosses it meets.
         let numbered = |k: usize| match k {
             0 => (col, row, 0),
@@ -376,14 +563,14 @@ pub(crate) fn build_ice_fracture_mesh(
             2 => (col, row, 1),
             _ => (col + 1, row, 1),
         };
-        if state == IceCellLook::Cracked {
+        {
             let lift = Vec3::Y * VEIN_LIFT_M;
             let r = |salt| hash(col, row, salt);
             let wear = worn(index);
             let open = [0.55, 0.85, 1.2][usize::from(wear.min(2))];
             let middle = corner + lift + Vec3::new(0.3 + 0.4 * r(51), 0.0, 0.3 + 0.4 * r(52)) * size;
             let mut stops = [Vec3::ZERO; 4];
-            for (k, (_, start, along, _)) in sides.into_iter().enumerate() {
+            for (k, (start, along)) in sides.into_iter().enumerate() {
                 let (sx, sy, way) = numbered(k);
                 let t = 0.2 + 0.6 * hash(sx, sy, 60 + way);
                 let edge = corner + lift + start + along * (t * size);
@@ -407,26 +594,32 @@ pub(crate) fn build_ice_fracture_mesh(
                 let inside = corner + lift + Vec3::new(size, 0.0, size);
                 out.crack((stops[a] + stops[b]) * 0.5, tip.clamp(corner + lift, inside), [0.035, 0.008], k as u32 + 7);
             }
-            continue;
         }
-        for (k, ([ncol, nrow], start, along, inward)) in sides.into_iter().enumerate() {
-            let inside = ncol >= 0 && nrow >= 0 && ncol < layout.cols as i32 && nrow < layout.rows as i32;
-            let beside = inside.then(|| layout.index(ncol as usize, nrow as usize));
-            if beside.is_some_and(|i| layout.is_drawn(i) && look(i) == IceCellLook::Hole) {
-                continue;
-            }
-            let rim = |i: usize| {
-                let t = i as f32 / (LIP_POINTS - 1) as f32;
-                let reach = LIP_M[0] + (LIP_M[1] - LIP_M[0]) * hash(col * 4 + k as i32, row * 16 + i as i32, 100);
-                let edge = corner + start + along * (t * size);
-                (edge, edge + inward * reach)
+    }
+    // The rim of the holes: the broken lip on the ice, its thickness going down into the water,
+    // and here and there a crack that runs on into the sheet.
+    let holes = IceHoles::new(layout, |i| look(i) == IceCellLook::Hole);
+    let down = Vec3::NEG_Y * ICE_HOLE_DROP_M;
+    for index in (0..layout.plane.len()).filter(|&i| layout.is_drawn(i) && holes.touches(i)) {
+        let Some(surface) = layout.surface_y(index) else { continue };
+        for (a, b) in holes.carve(index).rim {
+            let lifted = |p: Vec2, lift: f32| Vec3::new(p.x, surface + lift, p.y);
+            // Both pieces of the rim that meet at a point ask for it, so they meet.
+            let lip = |p: Vec2| {
+                let width = LIP_M[0] + (LIP_M[1] - LIP_M[0]) * grit(p * 2.3, 100);
+                lifted(p + holes.onto_ice(p) * width, LIP_LIFT_M)
             };
-            let down = Vec3::NEG_Y * ICE_HOLE_DROP_M;
-            for i in 0..LIP_POINTS - 1 {
-                let ((edge_a, lip_a), (edge_b, lip_b)) = (rim(i), rim(i + 1));
-                out.quad([edge_a, lip_a, lip_b, edge_b], Vec3::Y, [LIP; 4]);
-                let foot = [WALL_TOP, WALL_FOOT, WALL_FOOT, WALL_TOP];
-                out.quad([lip_a, lip_a + down, lip_b + down, lip_b], inward, foot);
+            let (edge_a, edge_b) = (lifted(a, LIP_LIFT_M), lifted(b, LIP_LIFT_M));
+            out.quad([edge_a, lip(a), lip(b), edge_b], Vec3::Y, [LIP; 4]);
+            let into = -holes.onto_ice((a + b) * 0.5);
+            let foot = [WALL_TOP, WALL_FOOT, WALL_FOOT, WALL_TOP];
+            out.quad([edge_a, edge_a + down, edge_b + down, edge_b], Vec3::new(into.x, 0.0, into.y), foot);
+            let salt = (hash((a.x * 50.0) as i32, (a.y * 50.0) as i32, 131) * 1.0e4) as u32;
+            if salt < 1_600 {
+                let far = a - into.rotate(Vec2::from_angle((salt as f32 / 1_600.0 - 0.5) * 1.1)) * (0.45 + 0.75 * grit(a, 132));
+                if !holes.is_open(far) && layout.cell_at(far.x, far.y).is_some_and(|i| layout.is_drawn(i)) {
+                    out.crack(lifted(a, VEIN_LIFT_M), lifted(far, VEIN_LIFT_M), [0.055, 0.008], salt);
+                }
             }
         }
     }
@@ -542,22 +735,221 @@ mod tests {
         }
     }
 
+    fn holed<'a>(layout: &'a IceSheetLayout, holes: &'a [usize]) -> IceHoles<'a, impl Fn(usize) -> bool + 'a> {
+        IceHoles::new(layout, |i| holes.contains(&i))
+    }
+
     #[test]
-    fn a_hole_has_a_rim_against_the_ice_and_none_against_another_hole() {
-        let layout = pond(4);
-        let rim = |holes: &[usize]| {
-            build_ice_fracture_mesh(&layout, |i| if holes.contains(&i) { IceCellLook::Hole } else { IceCellLook::Solid }, |_| 0)
+    fn one_broken_cell_is_a_round_hole_and_not_a_square() {
+        // The middle of cell 12 of a pond of five by five is (5, 5).
+        let layout = pond(5);
+        let holes = holed(&layout, &[12]);
+        let middle = Vec2::splat(5.0);
+        assert!(holes.is_open(middle) && !holes.is_open(Vec2::new(7.0, 5.0)));
+        // From the middle out to the edge, all the way round.
+        let reach = |a: f32| {
+            let out = Vec2::from_angle(a);
+            (0..200).map(|k| k as f32 * 0.01).find(|r| !holes.is_open(middle + out * *r)).expect("an edge")
         };
-        let one = rim(&[5]);
-        let side = one.count_vertices() / 4;
-        assert!(side > 0);
-        assert_eq!(rim(&[5, 6]).count_vertices(), side * 6, "eight sides less the two between them");
-        let (at, _) = vertices(&one);
+        let reaches: Vec<f32> = (0..64).map(|k| reach(k as f32 / 64.0 * TAU)).collect();
+        let (near, far) = reaches.iter().fold((f32::MAX, 0.0f32), |(n, f), r| (n.min(*r), f.max(*r)));
+        assert!(far < 1.3, "no corner of the square is left: {far} (a corner is 1.41 m out)");
+        assert!(near > 0.45, "and it is a hole: {near}");
+        assert!(far - near > 0.1, "ragged");
+        let turn = |k: usize| (reaches[k] - reaches[(k + 1) % 64]).abs();
+        assert!((0..64).all(|k| turn(k) < 0.25), "one unbroken line");
+    }
+
+    #[test]
+    fn broken_cells_that_touch_are_one_hole_with_a_straight_bank() {
+        let layout = pond(7);
+        // Cells 23, 24 and 25: their middles at x 5, 7 and 9, all at z 7.
+        let holes = holed(&layout, &[23, 24, 25]);
+        for k in 0..=40 {
+            assert!(holes.is_open(Vec2::new(5.0 + k as f32 * 0.1, 7.0)), "open from end to end");
+        }
+        // Over the middle cell the bank keeps close to the side of the cells, z 6.
+        for k in 0..=20 {
+            let x = 6.0 + k as f32 * 0.1;
+            let bank = (0..200).map(|j| 7.0 - j as f32 * 0.01).find(|&z| !holes.is_open(Vec2::new(x, z))).unwrap();
+            assert!((bank - 6.0).abs() < 0.5, "at {x}: {bank}");
+        }
+        // Cells that meet at a corner only stay a passage of ice or join; nothing far away opens.
+        assert!((0..49).filter(|&i| !holes.touches(i)).all(|i| {
+            let (x, z) = layout.cell_center(i);
+            !holes.is_open(Vec2::new(x, z)) && holes.carve(i).rim.is_empty()
+        }));
+    }
+
+    #[test]
+    fn a_hole_has_one_closed_rim_that_goes_down_to_the_water() {
+        let layout = pond(5);
+        let holes = holed(&layout, &[12]);
+        let mut ends: Vec<Vec2> = Vec::new();
+        let (mut ice, mut rim) = (0.0f32, 0.0f32);
+        for i in 0..25 {
+            let carved = holes.carve(i);
+            for (a, b) in &carved.rim {
+                ends.extend([*a, *b]);
+                rim += a.distance(*b);
+            }
+            for piece in &carved.ice {
+                ice += (1..piece.len() - 1).map(|k| (piece[k] - piece[0]).perp_dot(piece[k + 1] - piece[0]) * 0.5).sum::<f32>();
+            }
+        }
+        for end in &ends {
+            assert_eq!(ends.iter().filter(|e| e.distance(*end) < 1.0e-4).count(), 2, "the rim is open at {end}");
+        }
+        assert!((3.0..8.0).contains(&rim), "{rim} m round");
+        assert!((100.0 - ice) > 1.0 && (100.0 - ice) < 4.0, "{} m2 open of a cell of four", 100.0 - ice);
+
+        let look = |i: usize| if i == 12 { IceCellLook::Hole } else { IceCellLook::Solid };
+        let (at, colors) = vertices(&build_ice_fracture_mesh(&layout, look, |_| 0));
         let surface = 1.0 + ICE_SURFACE_LIFT_M;
         let (low, high) = at.iter().fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p[1]), h.max(p[1])));
-        assert!((high - surface).abs() < 1e-5 && (low - (surface - ICE_HOLE_DROP_M)).abs() < 1e-5);
-        assert!(at.iter().all(|p| (2.0..=4.0).contains(&p[0]) && (2.0..=4.0).contains(&p[2])));
+        assert!(high < surface + 0.03 && (low - (surface - ICE_HOLE_DROP_M)).abs() < 0.02, "{low}..{high}");
+        assert!(colors.contains(&LIP) && colors.contains(&WALL_FOOT));
+        assert_eq!(build_ice_fracture_mesh(&layout, |_| IceCellLook::Hole, |_| 0).count_vertices() % 4, 0);
     }
+
+    #[test]
+    fn the_ice_shader_compiles_for_dx12_and_vulkan() {
+        use naga::back::{hlsl, spv};
+        use naga::valid::{Capabilities, ValidationFlags, Validator};
+        let src = crate::terrain::m43_tests::preprocess(&format!("{BEVY_STUBS}\n{ICE_SHEET_WGSL}"), &["VERTEX_COLORS"]);
+        let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+        let info = Validator::new(ValidationFlags::all(), Capabilities::default())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("naga validation failed: {e:?}"));
+        for model in [hlsl::ShaderModel::V5_1, hlsl::ShaderModel::V6_0] {
+            let options = hlsl::Options { shader_model: model, ..Default::default() };
+            let mut out = String::new();
+            let reflection = hlsl::Writer::new(&mut out, &options).write(&module, &info, None).expect("HLSL");
+            assert_eq!(reflection.entry_point_names.len(), 1);
+        }
+        spv::write_vec(&module, &info, &spv::Options::default(), None).expect("SPIR-V");
+        // Three layers whose sizes share no multiple under a kilometre, each turned its own way.
+        let [a, b, c] = ICE_LAYERS;
+        for (one, two) in [(a, b), (b, c), (a, c)] {
+            let turned = (one[1] - two[1]).rem_euclid(std::f32::consts::FRAC_PI_2);
+            assert!(turned > 0.2 && turned < 1.37, "{turned}");
+            let ratio = one[0] / two[0];
+            assert!((1..=12).all(|k| (ratio * k as f32).fract().min(1.0 - (ratio * k as f32).fract()) > 0.01), "{ratio}");
+        }
+    }
+
+    /// Bevy's own renderer draws 48 m of bare river from above, with a hole in it: the ice is
+    /// neither flat nor black, shows no tile a second time, and the hole is dark water.
+    #[test]
+    fn bare_ice_never_shows_its_tile_twice() {
+        use crate::test_pictures::Stage;
+        const PX: u32 = 256;
+        const WIDE: f32 = 48.0;
+        let Some(mut stage) = Stage::new(PX, PX, |app| {
+            app.add_plugins(IceSheetPlugin);
+        }) else {
+            return;
+        };
+        let world = stage.app.world_mut();
+        world.insert_resource(AmbientLight { color: Color::WHITE, brightness: 2_500.0 });
+        let mut layout = pond(24);
+        (layout.origin_x, layout.origin_z) = (-24.0, -24.0);
+        let hole = layout.cell_at(1.0, 1.0).unwrap();
+        let mesh = crate::terrain::build_ice_sheet_mesh(&layout, |i| if i == hole { IceCellLook::Hole } else { IceCellLook::Solid });
+        let mesh = world.resource_mut::<Assets<Mesh>>().add(mesh);
+        let base = {
+            let mut images = world.resource_mut::<Assets<Image>>();
+            crate::terrain::ice_sheet_material(&mut images)
+        };
+        let ice = world.resource_mut::<Assets<IceSheetMaterial>>().add(IceSheetMaterial { base, extension: IceSheetExt::default() });
+        world.spawn((Mesh3d(mesh), MeshMaterial3d(ice), Transform::IDENTITY));
+        stage.look(Transform::from_xyz(0.0, 30.0, 0.0).looking_at(Vec3::ZERO, Vec3::NEG_Z), WIDE, WIDE);
+        let picture = stage.shoot();
+        let light = |x: u32, y: u32| picture.at(x, y).iter().sum::<i32>() as f32 / 3.0;
+        let n = PX as usize;
+        let all: Vec<f32> = (0..n * n).map(|i| light((i % n) as u32, (i / n) as u32)).collect();
+        let mean = all.iter().sum::<f32>() / all.len() as f32;
+        let spread = (all.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / all.len() as f32).sqrt();
+        println!("mean {mean:.1}, spread {spread:.1}");
+        assert!((20.0..200.0).contains(&mean) && spread > 5.0, "mean {mean}, spread {spread}");
+        // What is left of the river's broad light and dark is taken out first: a tile that
+        // repeats does so in its detail.
+        let detail = |x: usize, y: usize| {
+            let r = 6;
+            let (x0, x1, y0, y1) = (x.saturating_sub(r), (x + r).min(n - 1), y.saturating_sub(r), (y + r).min(n - 1));
+            let near = (y0..=y1).flat_map(|b| (x0..=x1).map(move |a| (a, b))).map(|(a, b)| all[b * n + a]).sum::<f32>();
+            all[y * n + x] - near / ((x1 - x0 + 1) * (y1 - y0 + 1)) as f32
+        };
+        let detail: Vec<f32> = (0..n * n).map(|i| detail(i % n, i / n)).collect();
+        let alike = |dx: usize, dy: usize| {
+            let (mut ab, mut aa, mut bb) = (0.0f32, 0.0f32, 0.0f32);
+            for y in 0..n - dy {
+                for x in 0..n - dx {
+                    let (a, b) = (detail[y * n + x], detail[(y + dy) * n + x + dx]);
+                    (ab, aa, bb) = (ab + a * b, aa + a * a, bb + b * b);
+                }
+            }
+            ab / (aa * bb).sqrt().max(1.0e-6)
+        };
+        // Every shift from 4 m to 28 m along both ways and across.
+        let most = (21..150).flat_map(|d| [(d, 0), (0, d), (d, d)]).map(|(dx, dy)| alike(dx, dy)).fold(0.0f32, f32::max);
+        println!("most alike {most:.3}");
+        assert!(most < 0.45, "the ice repeats: {most}");
+        let at = |x: f32, z: f32| light(((x + WIDE / 2.0) / WIDE * PX as f32) as u32, ((z + WIDE / 2.0) / WIDE * PX as f32) as u32);
+        assert!(at(1.0, 1.0) < mean * 0.85, "open water {} in ice of {mean}", at(1.0, 1.0));
+    }
+
+    /// The bevy_pbr 0.15 items `ice_sheet.wgsl` imports.
+    const BEVY_STUBS: &str = r#"
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) world_position: vec4<f32>,
+    @location(1) world_normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(4) world_tangent: vec4<f32>,
+    @location(5) color: vec4<f32>,
+}
+struct FragmentOutput {
+    @location(0) color: vec4<f32>,
+}
+struct StandardMaterial {
+    base_color: vec4<f32>,
+    perceptual_roughness: f32,
+    metallic: f32,
+    flags: u32,
+}
+struct PbrInput {
+    material: StandardMaterial,
+    world_position: vec4<f32>,
+    world_normal: vec3<f32>,
+    N: vec3<f32>,
+}
+struct View {
+    clip_from_world: mat4x4<f32>,
+    world_position: vec3<f32>,
+    mip_bias: f32,
+}
+@group(0) @binding(0) var<uniform> view: View;
+@group(2) @binding(1) var base_color_texture: texture_2d<f32>;
+@group(2) @binding(2) var base_color_sampler: sampler;
+@group(2) @binding(5) var metallic_roughness_texture: texture_2d<f32>;
+@group(2) @binding(6) var metallic_roughness_sampler: sampler;
+@group(2) @binding(9) var normal_map_texture: texture_2d<f32>;
+@group(2) @binding(10) var normal_map_sampler: sampler;
+fn pbr_input_from_standard_material(in: VertexOutput, is_front: bool) -> PbrInput {
+    var p: PbrInput;
+    p.world_position = in.world_position;
+    p.world_normal = in.world_normal;
+    p.N = in.world_normal;
+    return p;
+}
+fn apply_pbr_lighting(in: PbrInput) -> vec4<f32> {
+    return in.material.base_color;
+}
+fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32>) -> vec4<f32> {
+    return input_color;
+}
+"#;
 
     /// A tank, a soldier or a wreck on ice stands on it, wherever its bed lies.
     #[test]

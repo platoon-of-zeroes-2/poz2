@@ -120,6 +120,6 @@ mod tests {
         let neutral = world_with(None, Some(1), 0.5);
         let pt = point_as_seen(&neutral, &neutral.points[0], Some(0));
         assert_eq!(crate::capture_points::FlagSide::of(&pt, 0), crate::capture_points::FlagSide::Neutral);
-        assert_eq!(crate::capture_flag_look(&neutral, &pt, 0, 0, false).emblem, crate::FlagEmblem::None);
+        assert_eq!(crate::capture_flag_look(&neutral, &pt, 0).emblem, crate::FlagEmblem::None);
     }
 }

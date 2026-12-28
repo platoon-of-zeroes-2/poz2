@@ -21,6 +21,7 @@ pub mod default_server;
 pub mod directory;
 pub mod draft;
 mod elo;
+pub mod friends;
 pub mod geoip;
 mod host;
 pub mod identity;
@@ -44,8 +45,9 @@ mod start_countdown;
 mod stats_check;
 
 pub use automatch::{
-    AutomatchConfig, AutomatchPairing, AutomatchQueue, AutomatchRequest, MAX_PARTY, PARTY_CODE_LEN, PartyBook,
-    PartyMember, PartyView, QueueStatus, QueuedPlayer, normalize_party_code,
+    AutomatchConfig, AutomatchPairing, AutomatchQueue, AutomatchRequest, AutomatchSearch, MAX_PARTY, ModeQueueCount,
+    PARTY_CODE_LEN, PartyBook, PartyMember, PartyProfile, PartyView, QueueStatus, QueuedPlayer, SearchOptions,
+    SearchStatus, normalize_party_code,
 };
 pub use chat::{CHAT_BURST, CHAT_WINDOW_MS, MAX_CHAT_CHARS};
 pub use client::NetClient;
@@ -55,12 +57,15 @@ pub use directory::{
     BrowserFilter, CommunityDirectory, CommunityServer, DirectoryMsg, LiveMatch, MatchKind, MatchListing, MatchStatus,
     ServerInfo, matchmaker_addr_for, normalize_matchmaker_addr, session_addr_on,
 };
+pub use friends::{
+    FriendEntry, FriendRequestView, FriendStatus, FriendStore, MAX_FRIEND_REQUESTS, MAX_FRIENDS, RequestOutcome,
+};
 pub use geoip::GeoIp;
 pub use identity::{IdentityRecord, IdentityStore, PlayerIdentity};
 pub use ladder::{
     DODGE_ELO_PENALTY, LADDER_FACTIONS, LadderChange, LadderEntry, LadderKey, LadderStanding, LadderStore,
     MAX_RANK_LEVEL, MatchHistory, MatchPlayer, MatchRecord, PlayerCard, RatedPlayer, TeamRecord, faction_is_allied,
-    faction_label, normalize_faction, rank_from_elo, rank_title, team_win_probability,
+    faction_label, normalize_faction, position_label, rank_from_elo, rank_title, team_win_probability,
 };
 pub use matchmaker::{DirectoryClient, MatchmakerConfig, MatchmakerServer, query_matches};
 pub use draft::{
@@ -68,11 +73,11 @@ pub use draft::{
     MAX_VETOES_PER_PLAYER, TeamSize, ranked_map_pool,
 };
 pub use elo::{ELO_K, ELO_START, EloChange, EloEntry, PrivateEloStore, default_data_dir};
-pub use host::{HostEvent, NetHost};
+pub use host::{DesyncEvent, HostEvent, NetHost};
 pub use peer::{GamePeer, PeerConfig, PeerEvent};
 pub use protocol::{
-    ClientMsg, LobbySlot, MAX_FRAME_BYTES, MAX_PLAYER_TICK_BYTES, MatchLobbyConfig, ModSet, NetMessage, ServerMsg,
-    SlotController, TickBundle, default_ai_level,
+    ClientMsg, LobbySlot, MAX_FRAME_BYTES, MAX_PLAYER_TICK_BYTES, MatchLobbyConfig, ModSet, NetMessage, ResyncMsg,
+    ServerMsg, SlotController, TickBundle, default_ai_level,
 };
 #[cfg(feature = "p2p")]
 pub use p2p::{P2P_ALPN, P2P_CONNECT_TIMEOUT, P2pNetwork, P2pStats, P2pTunnelGuest, P2pTunnelHost};
@@ -85,7 +90,7 @@ pub use release_sync::{HostReleaseOffer, OfferTrust, local_release_offer};
 pub use server::{GameServer, SessionWatch};
 pub use session::{
     AutomatchPlan, BroadcastInfo, ConnId, Outbound, ReplayArchive, ReservedSeat, SPECTATOR_DELAY_TICKS, ServerEvent,
-    ServerSeed, SessionConfig, SessionCore,
+    ServerSeed, SessionConfig, SessionCore, SpectatorPolicy,
 };
 pub use session_proto::{
     NetMsg, PauseVoteTally, ResumePoint, ResyncBase, ResyncReason, SeatStatus, SessionLobby,

@@ -5,6 +5,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use serde::{Deserialize, Serialize};
 use crate::{
     dist_sq, wrap_angle, ActiveGrenade, GrenadePayload, PlayerId, SIM_DT, SimWorld, SquadRole,
@@ -217,7 +218,7 @@ impl SimWorld {
                     .filter(|p| l.elapsed_secs >= p.arrive_secs && l.elapsed_secs < p.leave_secs)
                     .map(|p| {
                         let r = radius * 0.8;
-                        let (px, pz) = (l.x + r * p.orbit.sin(), l.z + r * p.orbit.cos());
+                        let (px, pz) = (l.x + r * p.orbit.psin(), l.z + r * p.orbit.pcos());
                         // Flying counter-clockwise: the heading is the orbit tangent.
                         (px, pz, wrap_angle(p.orbit + std::f32::consts::FRAC_PI_2))
                     })
@@ -293,8 +294,8 @@ impl SimWorld {
                     (
                         s.x,
                         s.z,
-                        s.facing_yaw.sin() * s.cur_speed,
-                        s.facing_yaw.cos() * s.cur_speed,
+                        s.facing_yaw.psin() * s.cur_speed,
+                        s.facing_yaw.pcos() * s.cur_speed,
                     )
                 });
             let Some((tx, tz, vx, vz)) = target else {
@@ -310,7 +311,7 @@ impl SimWorld {
             let (px, pz) = {
                 let p = &self.m57.loiters[li].planes[pi];
                 let r = spec.radius_m * 0.8;
-                (cx + r * p.orbit.sin(), cz + r * p.orbit.cos())
+                (cx + r * p.orbit.psin(), cz + r * p.orbit.pcos())
             };
             for k in 0..spec.rockets_per_pass {
                 let lead = spec.rocket_flight_secs + k as f32 * spec.rocket_gap_secs;

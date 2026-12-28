@@ -12,6 +12,7 @@
 //!
 //! The AI reads only [`crate::PlayerObservation`].
 
+use poz2_map::portable_math::PortableMath;
 use crate::ai_snares_and_mines::{clear_orders, inner, retreats};
 use crate::ai_observed_dangers::{is_tank_role, ArtilleryZone};
 use crate::{ObservedEnemy, ObservedSquad, PlayerObservation, SIM_TICK_HZ, SimCommand, dist_sq};
@@ -158,7 +159,7 @@ fn artillery_exit(obs: &PlayerObservation, sq: &ObservedSquad, zone: &ArtilleryZ
     };
     let step = (zone.radius + ARTILLERY_CLEAR_M - d).max(least);
     for deg in [0.0f32, 45.0, -45.0, 90.0, -90.0, 135.0, -135.0] {
-        let (s, c) = deg.to_radians().sin_cos();
+        let (s, c) = deg.to_radians().psin_cos();
         let (dx, dz) = (ux * c - uz * s, ux * s + uz * c);
         // Leaving sideways or back past the centre is a longer walk.
         let reach = if deg.abs() > 1.0 {
@@ -310,7 +311,7 @@ fn withdraw_spot(
     ]
     .into_iter()
     .find_map(|deg| {
-        let (s, c) = deg.to_radians().sin_cos();
+        let (s, c) = deg.to_radians().psin_cos();
         let (x, z) = on_map(
             obs,
             sq.x + (ux * c - uz * s) * step,
@@ -435,7 +436,7 @@ fn tank_orders(st: &mut AiM66, obs: &PlayerObservation, cmds: &mut Vec<SimComman
             squad_id: id,
             x,
             z,
-            facing: Some((t.x - x).atan2(t.z - z)),
+            facing: Some((t.x - x).patan2(t.z - z)),
         });
         st.withdrawals.retain(|w| w.0 != id);
         st.withdrawals.push((id, tick, (x, z)));

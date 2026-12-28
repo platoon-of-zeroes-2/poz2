@@ -4,6 +4,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use serde::{Deserialize, Serialize};
 use crate::{dist_sq, PlayerId, SimWorld, Squad, SquadId};
 use crate::protocol::{FieldDefenseKind, SquadRole};
@@ -173,7 +174,7 @@ impl SimWorld {
         let (Some(o), Some(step)) = (place, sq.gait.steps.get(model)) else {
             return Some(0.0);
         };
-        let len = step.0.hypot(step.1);
+        let len = step.0.phypot(step.1);
         if len < 0.05 {
             return Some(0.0);
         }
@@ -183,7 +184,7 @@ impl SimWorld {
         let map_wall = self
             .nav
             .vaultable_wall_crossed(back, ahead)
-            .map(|(_, hit)| (hit.0 - back.0).hypot(hit.1 - back.1) / (2.0 * CLIMB_REACH_M));
+            .map(|(_, hit)| (hit.0 - back.0).phypot(hit.1 - back.1) / (2.0 * CLIMB_REACH_M));
         let bags = || {
             let walls = self.walls();
             let crossed = walls.iter().filter_map(|w| w.crossing(back, ahead));

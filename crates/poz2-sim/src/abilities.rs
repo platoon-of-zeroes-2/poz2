@@ -13,6 +13,7 @@ pub(crate) mod execution_audit_tests;
 pub mod firefly_tulips;
 pub mod grenade_aim;
 pub mod grenade_volleys;
+pub mod hatch_grenades;
 pub mod hidden_explosives;
 pub mod kit_upgrade_visibility;
 pub mod radio_beacons;
@@ -23,6 +24,7 @@ pub mod squad_kit_barrages;
 pub mod squad_kit_card;
 #[cfg(test)]
 pub(crate) mod squad_kit_tests;
+pub mod target_priority_toggles;
 pub(crate) mod target_weak_point;
 pub(crate) mod tripwire_flares;
 pub mod upgrade_effects;

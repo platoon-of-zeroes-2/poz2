@@ -2,6 +2,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 
 /// [`WorldBuilding::breached_faces`] bits: wall faces by the world direction they face.
@@ -28,7 +29,7 @@ pub fn entity_footprint_yaw(ent: &poz2_map::PlacedEntity) -> f32 {
     if bx[0].abs() + bx[2].abs() < 1e-5 {
         0.0
     } else {
-        bx[2].atan2(bx[0])
+        bx[2].patan2(bx[0])
     }
 }
 
@@ -38,7 +39,7 @@ impl WorldBuilding {
     pub fn footprint_contains(&self, x: f32, z: f32, margin: f32) -> bool {
         let (hw, hd) = self.footprint_half_extents();
         let (dx, dz) = (x - self.x, z - self.z);
-        let (c, s) = (self.footprint_yaw.cos(), self.footprint_yaw.sin());
+        let (c, s) = (self.footprint_yaw.pcos(), self.footprint_yaw.psin());
         // Local x axis = (cos, sin) in world (x, z); local z axis = (-sin, cos).
         let lx = dx * c + dz * s;
         let lz = -dx * s + dz * c;

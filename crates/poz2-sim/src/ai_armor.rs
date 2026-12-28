@@ -19,6 +19,7 @@
 //! Everything is read from the [`PlayerObservation`] in id order: the same observation always
 //! gives the same orders, and nothing hidden by the fog is used.
 
+use poz2_map::portable_math::PortableMath;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -748,14 +749,14 @@ impl TacticalAiController {
         // Where he will be when it gets there; from the side if the straight way is covered.
         let his = obs.m68b.enemy(e.squad_id).map_or(place(e), |s| {
             let run = (s.speed * 1.5).min(12.0);
-            (s.x + s.heading.sin() * run, s.z + s.heading.cos() * run)
+            (s.x + s.heading.psin() * run, s.z + s.heading.pcos() * run)
         });
-        let way = (here.0 - his.0).atan2(here.1 - his.1);
+        let way = (here.0 - his.0).patan2(here.1 - his.1);
         let spot = HUNT_SIDES
             .iter()
             .map(|turn| {
                 let to = way + turn;
-                (his.0 + to.sin() * want, his.1 + to.cos() * want)
+                (his.0 + to.psin() * want, his.1 + to.pcos() * want)
             })
             .find(|at| !covered(*at));
         match spot {

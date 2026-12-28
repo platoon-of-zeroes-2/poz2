@@ -55,6 +55,7 @@
 //! [`SITE_REACH_SAMPLES`] points round its rim that the owner's infantry can walk to from
 //! the HQ (and tracked vehicles too, for the vehicle buildings, whose tanks must drive out).
 
+use poz2_map::portable_math::PortableMath;
 use serde::{Deserialize, Serialize};
 
 use crate::pathing::{NavAgent, NavGrid};
@@ -713,7 +714,7 @@ pub(crate) fn guard_travel_progress_with(
     // just before it was done, turned back 170° and had its order dropped before that. (Its
     // tail, if it drives backwards: BUG-596.)
     let turning = sq.hull_pivoting && {
-        let to = (goal.0 - sq.x).atan2(goal.1 - sq.z);
+        let to = (goal.0 - sq.x).patan2(goal.1 - sq.z);
         let tail = if crate::vehicles::vehicle_facing::drives_reversed(sq) {
             std::f32::consts::PI
         } else {
@@ -902,7 +903,7 @@ impl crate::SimWorld {
         let rim: Vec<(f32, f32)> = (0..SITE_REACH_SAMPLES)
             .map(|k| {
                 let a = k as f32 * std::f32::consts::TAU / SITE_REACH_SAMPLES as f32;
-                (x + a.cos() * r, z + a.sin() * r)
+                (x + a.pcos() * r, z + a.psin() * r)
             })
             .collect();
         let mut agents = vec![NavAgent::Infantry];

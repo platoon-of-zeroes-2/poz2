@@ -1,8 +1,10 @@
 //! Attack stances (BUG-414). A stance chip beside the selected unit's name shows the selected
 //! squads' `SimWorld::effective_attack_stance` and cycles it
 //! (`SimCommand::SetSquadAttackStance`); a right click hands the selection back to the
-//! player's defaults. Options sets those: one for every unit (`SimCommand::SetAttackStance`)
-//! and one for each kind of unit (`SimCommand::SetClassAttackStance`), sent like Auto-Vault.
+//! player's defaults. Options sets those for each kind of unit
+//! (`SimCommand::SetClassAttackStance`), sent like Auto-Vault; a kind without one is Classic.
+//! What the four stances do ([`STANCE_GUIDE`]) stands under those rows and in the chip's
+//! tooltip.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -11,6 +13,31 @@ use poz2_sim::{AttackStance, PlayerId, SimCommand, SimWorld, SquadId, StanceUnit
 
 use crate::SimResource;
 use crate::input::PlayerControlState;
+
+/// What each stance does, in a sentence a new player understands.
+pub const STANCE_GUIDE: [(AttackStance, &str); 4] = [
+    (
+        AttackStance::Classic,
+        "Retail CoH2: fires in range, moves up if out of range, chases retreating targets.",
+    ),
+    (AttackStance::SmartCloseIn, "Advances to the weapon's best mid-range, then holds and fires."),
+    (AttackStance::NoFowChase, "Like Classic, but stops instead of chasing enemies into fog of war."),
+    (AttackStance::StandGround, "Never moves for attack orders: fires only when already in range."),
+];
+
+/// The guide, a line for each stance.
+pub(crate) fn spawn_stance_guide(p: &mut ChildBuilder<'_>) {
+    for (stance, what) in STANCE_GUIDE {
+        let font = TextFont { font_size: 12.0, ..default() };
+        p.spawn((
+            Text::new(format!("{}: ", stance.label())),
+            font.clone(),
+            TextColor(Color::srgb(0.95, 0.86, 0.55)),
+            PickingBehavior::IGNORE,
+        ))
+        .with_child((TextSpan::new(what), font, TextColor(Color::srgb(0.84, 0.85, 0.84))));
+    }
+}
 
 /// The stance after `stance` in [`AttackStance::ALL`] (wrapping).
 pub fn next_attack_stance(stance: AttackStance) -> AttackStance {
@@ -79,8 +106,7 @@ pub fn stance_reset_commands(world: &SimWorld, squads: &[SquadId]) -> Vec<SimCom
 /// Ticks (8 Hz) before an unanswered `SetAttackStance` is sent again.
 pub const ATTACK_STANCE_RESEND_TICKS: u64 = 24;
 
-/// The `SimCommand::SetAttackStance` the local seat needs so the sim matches Options →
-/// Default Attack Stance, or `None` when it already does (Classic, the default, sends
+/// The `SimCommand::SetAttackStance` the local seat needs so the sim follows `want`, or `None` when it already does (Classic, the default, sends
 /// nothing). `last_sent` is the last `(stance, tick)` sent; it is not repeated until
 /// [`ATTACK_STANCE_RESEND_TICKS`] pass, and a new match (the tick ran backwards) forgets it.
 pub fn attack_stance_sync_command(
@@ -107,7 +133,7 @@ pub fn attack_stance_sync_command(
 pub type SentClassStances = Option<(BTreeMap<StanceUnitClass, AttackStance>, u64)>;
 
 /// The `SimCommand::SetClassAttackStance`s the local seat needs so the sim's per-class
-/// defaults match Options; one Options leaves on `Global default` is cleared. They are
+/// defaults match Options; one Options leaves on Classic is cleared. They are
 /// repeated as [`attack_stance_sync_command`] is.
 pub fn class_stance_sync_commands(
     world: &SimWorld,
@@ -162,6 +188,62 @@ pub struct AttackStanceChip;
 /// The chip's caption.
 #[derive(Component)]
 pub struct AttackStanceChipText;
+
+/// The guide over the chip while the pointer is on it.
+#[derive(Component)]
+pub(crate) struct StanceTooltip;
+
+/// Width (px) of the tooltip.
+const STANCE_TOOLTIP_W: f32 = 380.0;
+
+/// The [`STANCE_GUIDE`] over the hovered chip, clear of the window's edges.
+pub(crate) fn show_stance_tooltip(
+    mut commands: Commands,
+    scale: Res<UiScale>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    chips: Query<(&Interaction, &Node, &ComputedNode, &GlobalTransform), With<AttackStanceChip>>,
+    shown: Query<Entity, With<StanceTooltip>>,
+) {
+    let hovered = chips.iter().find(|(i, node, ..)| **i != Interaction::None && node.display != Display::None);
+    let Some(((_, _, chip, at), window)) = hovered.zip(windows.get_single().ok()) else {
+        shown.iter().for_each(|e| commands.entity(e).despawn_recursive());
+        return;
+    };
+    if !shown.is_empty() {
+        return;
+    }
+    let screen = window.size() / scale.0;
+    let rect = Rect::from_center_size(at.translation().truncate(), chip.size());
+    let rect = Rect { min: rect.min * chip.inverse_scale_factor(), max: rect.max * chip.inverse_scale_factor() };
+    commands
+        .spawn((
+            StanceTooltip,
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(rect.min.x.min(screen.x - STANCE_TOOLTIP_W - 6.0).max(6.0)),
+                bottom: Val::Px((screen.y - rect.min.y + 6.0).max(6.0)),
+                width: Val::Px(STANCE_TOOLTIP_W),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(4.0),
+                padding: UiRect::axes(Val::Px(10.0), Val::Px(8.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.05, 0.06, 0.07, 0.97)),
+            BorderColor(Color::srgba(0.78, 0.66, 0.36, 0.9)),
+            GlobalZIndex(crate::command_tooltip::COMMAND_TOOLTIP_Z),
+            PickingBehavior::IGNORE,
+        ))
+        .with_children(|p| {
+            spawn_stance_guide(p);
+            p.spawn((
+                Text::new("Click: next stance. Right-click: back to the default in Options."),
+                TextFont { font_size: 11.0, ..default() },
+                TextColor(Color::srgb(0.66, 0.68, 0.68)),
+                PickingBehavior::IGNORE,
+            ));
+        });
+}
 
 /// Chip colours: idle, hovered.
 const STANCE_CHIP_BG: Color = Color::srgba(0.10, 0.12, 0.14, 0.92);
@@ -294,18 +376,39 @@ pub(crate) mod tests {
         let enemy = w.spawn_squad(1, SquadRole::LineInfantry).expect("enemy");
         assert!(stance_selection(&w, 0, &HashSet::from([enemy])).is_empty());
         assert!(stance_chip_text(&w, &[]).is_none());
+    }
 
-        // Options: the default steps without wrapping on the arrows, wraps on a click.
-        let mut o = crate::lobby::GameOptions::default();
-        let row = crate::lobby::OptionsRow::DefaultAttackStance;
-        assert!(crate::lobby::OptionsRow::ALL.contains(&row));
-        assert_eq!(o.value_text(row), "Classic");
-        o.nudge(row, -1);
-        assert_eq!(o.attack_stance, AttackStance::Classic);
-        o.nudge(row, 9);
-        assert_eq!(o.attack_stance, AttackStance::StandGround);
-        o.toggle(row);
-        assert_eq!(o.attack_stance, AttackStance::Classic);
+    /// The tooltip over the chip explains all four stances and stays in the window.
+    #[test]
+    fn the_chip_explains_the_stances_on_hover() {
+        use crate::ui_chrome_tests::{rect_of, spawn_screen, ui_app, with};
+        assert_eq!(STANCE_GUIDE.map(|(stance, _)| stance), AttackStance::ALL);
+        for (w, h) in [(1280.0, 720.0), (3840.0, 2160.0)] {
+            let mut app = ui_app(w, h);
+            app.add_systems(Update, show_stance_tooltip);
+            spawn_screen(&mut app, |commands, _| {
+                let corner = Node {
+                    position_type: PositionType::Absolute,
+                    right: Val::Px(4.0),
+                    bottom: Val::Px(200.0),
+                    ..default()
+                };
+                commands.spawn(corner).with_children(spawn_attack_stance_chip);
+            });
+            let chip = with::<AttackStanceChip>(&mut app)[0];
+            app.world_mut().get_mut::<Node>(chip).unwrap().display = Display::Flex;
+            (0..3).for_each(|_| app.update());
+            assert!(with::<StanceTooltip>(&mut app).is_empty());
+            app.world_mut().entity_mut(chip).insert(Interaction::Hovered);
+            app.world_mut().run_schedule(Update);
+            let tip = with::<StanceTooltip>(&mut app)[0];
+            // Laid out, without the focus pass that finds no cursor on the chip.
+            (0..2).for_each(|_| app.world_mut().run_schedule(PostUpdate));
+            let k = 1.0 / app.world().resource::<UiScale>().0;
+            let (tip, chip) = (rect_of(app.world(), tip).unwrap(), rect_of(app.world(), chip).unwrap());
+            assert!(Rect::new(0.0, 0.0, w * k, h * k).contains(tip.min) && tip.max.x <= w * k, "{w}x{h}: {tip:?}");
+            assert!(tip.max.y <= chip.min.y, "{w}x{h}: {tip:?} over {chip:?}");
+        }
     }
 
     /// A squad follows its own stance, else its kind's default, else the player's, and the
@@ -326,18 +429,18 @@ pub(crate) mod tests {
         assert_eq!(stance_chip_text(&w, &[id]).as_deref(), Some("STANCE: Stand ground (class)"));
     }
 
-    /// Options: each kind of unit steps through `Global default` and the four stances, and
-    /// what is chosen reaches the sim once.
+    /// Options: each kind of unit steps through the four stances, and what is chosen reaches
+    /// the sim once.
     #[test]
     fn class_defaults_from_options_reach_the_sim_once_and_clear_again() {
         use crate::lobby::{GameOptions, OptionsRow};
         let row = OptionsRow::ClassAttackStance(StanceUnitClass::Tank);
         assert!(StanceUnitClass::ALL.iter().all(|c| OptionsRow::ALL.contains(&OptionsRow::ClassAttackStance(*c))));
         let mut o = GameOptions::default();
-        assert_eq!(o.value_text(row), "Global default");
+        assert_eq!(o.value_text(row), "Classic");
         o.nudge(row, -1);
         assert!(o.class_attack_stances.is_empty(), "the arrows do not wrap");
-        o.nudge(row, 2);
+        o.nudge(row, 1);
         assert_eq!(o.value_text(row), "Smart close-in");
         assert_eq!(o.attack_stance, AttackStance::Classic);
 
@@ -351,13 +454,13 @@ pub(crate) mod tests {
         assert_eq!(w.players[0].class_attack_stances, want);
         assert!(class_stance_sync_commands(&w, 0, &want, &None).is_empty());
         assert!(class_stance_sync_commands(&w, 9, &want, &None).is_empty(), "no such seat");
-        // Back to the global default, even right after the first was sent.
+        // Back to Classic, even right after the first was sent.
         o.nudge(row, -9);
-        assert_eq!(o.value_text(row), "Global default");
+        assert_eq!(o.value_text(row), "Classic");
         let sent = Some((want, w.tick));
         assert_eq!(class_stance_sync_commands(&w, 0, &o.class_attack_stances, &sent), [tank(None)]);
-        // A click cycles all five.
-        for _ in 0..5 {
+        // A click cycles all four.
+        for _ in 0..4 {
             o.toggle(row);
         }
         assert_eq!(o, GameOptions::default());

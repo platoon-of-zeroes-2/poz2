@@ -3,6 +3,7 @@
 //! men hung; squads come out of houses and vehicles on their feet (BUG-588) and keep their places
 //! round a tank they mend (BUG-592); vehicles roll to a stop (BUG-585), and men let them by and
 //! walk round them (BUG-586, 587).
+use poz2_map::portable_math::PortableMath;
 use crate::movement::infantry_gait_tests::{gap, go, live_world, men, set_down, stand, steps, world};
 use crate::*;
 use crate::garrison::house_footprints::HouseBox;
@@ -126,7 +127,7 @@ impl Yard {
                     continue;
                 }
                 let to = z as usize * n + x as usize;
-                let far = cm as f32 * 0.01 + YARD_CELL_M * (di as f32).hypot(dj as f32);
+                let far = cm as f32 * 0.01 + YARD_CELL_M * (di as f32).phypot(dj as f32);
                 if open[to] && far + 0.02 < ways.left[to] {
                     ways.left[to] = far;
                     heap.push((std::cmp::Reverse((far * 100.0) as u32), to));
@@ -178,8 +179,8 @@ pub(crate) fn strewn(seed: u64) -> (SimWorld, Yard, Dice) {
                 entity_id: 100 + k as u32,
                 x,
                 z,
-                tangent_x: yaw.cos(),
-                tangent_z: yaw.sin(),
+                tangent_x: yaw.pcos(),
+                tangent_z: yaw.psin(),
                 half_len: if long {
                     dice.between(1.0, 6.0)
                 } else {
@@ -320,7 +321,7 @@ pub(crate) fn walks_home(seed: u64) -> Vec<Walk> {
             let now = (sq.x + o.0, sq.z + o.1);
             let step = (now.0 - walk.stands.0, now.1 - walk.stands.1);
             let was = last[walk.man];
-            let (a, b) = (step.0.hypot(step.1), was.0.hypot(was.1));
+            let (a, b) = (step.0.phypot(step.1), was.0.phypot(was.1));
             walk.walked += a;
             if a > 0.06 && b > 0.06 && step.0 * was.0 + step.1 * was.1 < -0.5 * a * b {
                 walk.turns += 1;
@@ -416,8 +417,8 @@ fn piece(id: u32, (x, z): (f32, f32), yaw: f32, half: (f32, f32)) -> FootWall {
         entity_id: id,
         x,
         z,
-        tangent_x: yaw.cos(),
-        tangent_z: yaw.sin(),
+        tangent_x: yaw.pcos(),
+        tangent_z: yaw.psin(),
         half_len: half.0,
         half_depth: half.1,
         vaultable: false,
@@ -543,7 +544,7 @@ impl Back {
             .map(|s| (s[1].0 - s[0].0, s[1].1 - s[0].1))
             .collect();
         let about = |s: &[(f32, f32)]| {
-            let (a, b) = (s[0].0.hypot(s[0].1), s[1].0.hypot(s[1].1));
+            let (a, b) = (s[0].0.phypot(s[0].1), s[1].0.phypot(s[1].1));
             a > 0.06 && b > 0.06 && s[0].0 * s[1].0 + s[0].1 * s[1].1 < -0.5 * a * b
         };
         steps.windows(2).filter(|s| about(s)).count()
@@ -637,7 +638,7 @@ fn bug567_a_man_goes_round_a_wreck_once() {
         put_wreck(&mut w, (0.0, 0.0), yaw);
         let id = grenadiers(&mut w, (0.0, -9.0));
         for k in 0..12 {
-            let (s, c) = (k as f32 * std::f32::consts::TAU / 12.0).sin_cos();
+            let (s, c) = (k as f32 * std::f32::consts::TAU / 12.0).psin_cos();
             set_down(&mut w, id, (-9.0 * s, -9.0 * c), 0.0);
             steps(&mut w, SIM_TICK_HZ as usize);
             let back = way_back(&mut w, id, (5.0 * s, 5.0 * c), 10);
@@ -744,7 +745,8 @@ fn bug571_a_wreck_in_the_only_gap_is_climbed() {
     }
 }
 
-/// Under fire the men crawl like their squad. They ran on to where they were to stand.
+/// Under fire the men crawl like their squad, and lie still with it once pinned. They ran on
+/// to where they were to stand.
 #[test]
 fn bug572_men_under_fire_are_no_faster_than_their_squad() {
     for (suppression, pace) in [(0.5, SUPPRESSED_SPEED_MULT), (1.0, PINNED_SPEED_MULT)] {
@@ -783,7 +785,7 @@ fn bug572_men_under_fire_are_no_faster_than_their_squad() {
         }
         let made = gap(men(&w, id)[0], back) / (2.0 * w.squads[&id].speed);
         assert!(
-            (0.5 * pace..1.1 * pace).contains(&made),
+            (0.5 * pace..=1.1 * pace).contains(&made),
             "{suppression}: {made:.2} of his pace"
         );
     }
@@ -800,7 +802,7 @@ fn bug573_a_post_by_his_side_holds_nobody() {
             w.nav.set_foot_walls(vec![post]);
             let id = grenadiers(&mut w, (x, z - 9.0));
             for k in 0..16 {
-                let (s, c) = (k as f32 * std::f32::consts::TAU / 16.0).sin_cos();
+                let (s, c) = (k as f32 * std::f32::consts::TAU / 16.0).psin_cos();
                 // As near as he may stand to it.
                 let from = (0..40)
                     .map(|d| 0.4 + d as f32 * 0.05)
@@ -886,7 +888,7 @@ fn bug600_out_from_between_a_wreck_and_a_building() {
             let gap_at = |z: f32, w: &mut SimWorld| {
                 w.wrecks[0].z = z;
                 let hulls = w.m84_wreck_hulls_near(0.0, 0.0, 40.0);
-                let rim = (0..720).map(|k| (k as f32 * 0.5).to_radians().sin_cos());
+                let rim = (0..720).map(|k| (k as f32 * 0.5).to_radians().psin_cos());
                 let hit = |c: f32| {
                     let mut rim = rim.clone();
                     rim.any(|(s, t)| hulls[0].clips(wall * s, wall * t, c))
@@ -898,7 +900,7 @@ fn bug600_out_from_between_a_wreck_and_a_building() {
             let id = grenadiers(&mut w, (side, z + 9.0));
             let hulls = w.m84_wreck_hulls_near(0.0, 0.0, 40.0);
             for k in -4..=4 {
-                let (s, c) = (k as f32 * 0.12).sin_cos();
+                let (s, c) = (k as f32 * 0.12).psin_cos();
                 let from = ((wall + 0.5 * room) * s, (wall + 0.5 * room) * c);
                 if !hulls[0].clips(from.0, from.1, 0.45) {
                     continue;
@@ -1388,8 +1390,8 @@ fn bug590_over_the_joint_of_a_fence() {
         let what = format!("a joint of {joint} m, {tilt}");
         let half = 12.0;
         let end = 0.5 * joint;
-        let left = (-end - half * tilt.cos(), -half * tilt.sin());
-        let right = (end + half * tilt.cos(), -half * tilt.sin());
+        let left = (-end - half * tilt.pcos(), -half * tilt.psin());
+        let right = (end + half * tilt.pcos(), -half * tilt.psin());
         let walls = [
             piece(1, left, tilt, (half, 0.13)),
             piece(2, right, -tilt, (half, 0.13)),
@@ -1488,7 +1490,7 @@ fn strewn_walls(seed: u64) -> (SimWorld, SquadId, Vec<FootWall>, Errand, (f32, f
     for _ in 0..dice.of(4) {
         let (a, r) = (dice.between(0.0, TAU), dice.between(2.5, 6.5));
         let half = (dice.between(1.0, 3.0), dice.between(1.0, 3.0));
-        let (at, yaw) = ((a.cos() * r, a.sin() * r), dice.between(0.0, PI));
+        let (at, yaw) = ((a.pcos() * r, a.psin() * r), dice.between(0.0, PI));
         w.nav
             .set_obstacle_rect(at.0, at.1, half.0, half.1, yaw, true);
     }
@@ -1506,7 +1508,7 @@ fn strewn_walls(seed: u64) -> (SimWorld, SquadId, Vec<FootWall>, Errand, (f32, f
     w.nav.set_foot_walls(walls.clone());
     w.apply_commands(0, &[SimCommand::SetAutoVault { enabled: true }]);
     let (a, r) = (dice.between(0.0, TAU), dice.between(10.0, 14.0));
-    let from = (a.cos() * r, a.sin() * r);
+    let from = (a.pcos() * r, a.psin() * r);
     let id = stand(&mut w, 0, SquadRole::LineInfantry, from, 0.0);
     steps(&mut w, 4);
     let errand = [Errand::Among, Errand::Among, Errand::Beyond, Errand::Home][dice.of(4)];
@@ -1514,7 +1516,7 @@ fn strewn_walls(seed: u64) -> (SimWorld, SquadId, Vec<FootWall>, Errand, (f32, f
         dice.spot(3.0)
     } else {
         let (a, r) = (a + PI + dice.between(-1.0, 1.0), dice.between(10.0, 14.0));
-        (a.cos() * r, a.sin() * r)
+        (a.pcos() * r, a.psin() * r)
     };
     (w, id, walls, errand, to, dice.of(4))
 }
@@ -1705,7 +1707,7 @@ fn bug621_strewn_sandbags() {
             w.field_defenses.push(bags(700 + k, at, yaw));
         }
         let (a, r) = (dice.between(0.0, TAU), dice.between(11.0, 15.0));
-        set_down(&mut w, id, (a.cos() * r, a.sin() * r), 0.0);
+        set_down(&mut w, id, (a.pcos() * r, a.psin() * r), 0.0);
         steps(&mut w, 4);
         assert_eq!(dice.of(2), 0, "{seed}: sent among them");
         let to = dice.spot(4.0);
@@ -1724,12 +1726,12 @@ fn bug621_the_bags_turn_nobody_away() {
     // Home is at the far end of the map from here.
     let (mut w, id) = over_walls(Vec::new());
     let home = (w.players[0].hq_x, w.players[0].hq_z);
-    let far = home.0.hypot(home.1);
+    let far = home.0.phypot(home.1);
     let to_home = (home.0 / far, home.1 / far);
     let at = |d: f32| (to_home.0 * d, to_home.1 * d);
     set_down(&mut w, id, at(-6.0), 0.0);
     steps(&mut w, 8);
-    let across = to_home.1.atan2(to_home.0) + std::f32::consts::FRAC_PI_2;
+    let across = to_home.1.patan2(to_home.0) + std::f32::consts::FRAC_PI_2;
     w.field_defenses.push(bags(700, (0.0, 0.0), across));
     w.apply_commands(0, &[SimCommand::Retreat { squad_id: id }]);
     let mut aside: f32 = 0.0;
@@ -2119,7 +2121,7 @@ fn bug592_who_mends_a_tank_keeps_his_place() {
         let tank = stand(&mut w, 0, SquadRole::LightTank, (0.0, 0.0), yaw);
         let (wide, long) = w.vehicle_hull_half(&w.squads[&tank]);
         let half = (4.0, 5.0);
-        let reach = wide * yaw.cos().abs() + long * yaw.sin().abs();
+        let reach = wide * yaw.pcos().abs() + long * yaw.psin().abs();
         put_house(&mut w, (reach + room + half.0, 0.0), half);
         for (z, side) in [(-9.0, "before"), (0.0, "beside"), (9.0, "behind")] {
             let at = format!("{room} m beside it, at {k}/12, from {side}");
@@ -2185,7 +2187,7 @@ fn bug585_vehicles_roll_to_a_stop() {
             let mut w = bare(None);
             let id = stand(&mut w, 0, role, (0.0, 0.0), 0.0);
             steps(&mut w, 8);
-            let (s, c) = (k as f32 * std::f32::consts::TAU / 8.0).sin_cos();
+            let (s, c) = (k as f32 * std::f32::consts::TAU / 8.0).psin_cos();
             let goal = (dist * s, dist * c);
             let at = format!("{role:?}, {dist} m at {k}/8");
             go(&mut w, id, goal.0, goal.1, None);
@@ -2262,7 +2264,7 @@ fn watch(w: &mut SimWorld, id: SquadId, car: SquadId, ticks: usize) -> Seen {
         let now = men(w, id);
         assert_eq!(now.len(), home.len(), "a man fell");
         let hull = w.m85_hull_of(&w.squads[&car]);
-        let (s, c) = w.squads[&car].facing_yaw.sin_cos();
+        let (s, c) = w.squads[&car].facing_yaw.psin_cos();
         let moved = (w.squads[&car].x - car_was.0, w.squads[&car].z - car_was.1);
         seen.slid = seen.slid.max((moved.0 * c - moved.1 * s).abs());
         for i in 0..now.len() {
@@ -2276,7 +2278,7 @@ fn watch(w: &mut SimWorld, id: SquadId, car: SquadId, ticks: usize) -> Seen {
             }
             let sq = &w.squads[&id];
             seen.strung = seen.strung.max(gap(now[i], (sq.x, sq.z)));
-            if step.0.hypot(step.1) > 0.05 {
+            if step.0.phypot(step.1) > 0.05 {
                 turns[i] += usize::from(step.0 * last[i].0 + step.1 * last[i].1 < 0.0);
                 last[i] = step;
             }
@@ -2348,7 +2350,7 @@ fn bug586_men_foresee_where_a_vehicle_will_be() {
                 let mut w = bare(None);
                 let id = stand(&mut w, 0, role, (0.0, 0.0), 0.0);
                 steps(&mut w, 8);
-                let (x, z) = (k as f32 * std::f32::consts::TAU / 8.0).sin_cos();
+                let (x, z) = (k as f32 * std::f32::consts::TAU / 8.0).psin_cos();
                 let (x, z) = (dist * x, dist * z);
                 if back {
                     w.apply_commands(0, &[SimCommand::ReverseMove { squad_id: id, x, z }]);
@@ -2577,7 +2579,7 @@ fn traffic(seed: u64) -> Traffic {
                 let off = gap(p, c);
                 seen.strung = seen.strung.max(off);
                 // He stands, and his squad is gone or goes.
-                let stands = step.0.hypot(step.1) < 0.06 && (marched > 0.1 || off > 5.0);
+                let stands = step.0.phypot(step.1) < 0.06 && (marched > 0.1 || off > 5.0);
                 left[n][i] = if stands { left[n][i] + 1 } else { 0 };
                 seen.left = seen.left.max(left[n][i]);
                 for car in [all[2].0, all[3].0] {
@@ -2588,7 +2590,7 @@ fn traffic(seed: u64) -> Traffic {
         }
         for (k, car) in [all[2].0, all[3].0].into_iter().enumerate() {
             let sq = &w.squads[&car];
-            let (s, c) = sq.facing_yaw.sin_cos();
+            let (s, c) = sq.facing_yaw.psin_cos();
             let moved = (sq.x - cars_were[k].0, sq.z - cars_were[k].1);
             seen.slid = seen.slid.max((moved.0 * c - moved.1 * s).abs());
         }

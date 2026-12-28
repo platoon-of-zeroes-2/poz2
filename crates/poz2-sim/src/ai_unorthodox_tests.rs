@@ -936,7 +936,8 @@ fn play(
     (probe.finish(&world), ais[0].m86.acted.clone())
 }
 
-/// Nothing here is a matter of luck: each trick is played by the real AI in the real sim.
+/// Each trick is played by the real AI in the real sim. The rarest, an ambush, comes up in one
+/// run of thirty, so there are that many seeds to find it in.
 #[test]
 fn every_trick_happens_in_its_preset() {
     let stats = ArmyStatsDb::defaults();
@@ -945,7 +946,7 @@ fn every_trick_happens_in_its_preset() {
             let stats = &stats;
             threads.spawn(move || {
                 let presets = scenarios_named(key);
-                let done = (1..=8u64).any(|seed| {
+                let done = (1..=32u64).any(|seed| {
                     presets.iter().any(|s| {
                         let (_, acts) = play(s, stats, seed, &[rule], Some(rule));
                         acts.get(rule as usize).is_some_and(|n| *n > 0)

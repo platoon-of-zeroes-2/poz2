@@ -25,7 +25,7 @@ use serde::Serialize;
 
 /// Default report path. It lives next to the retail truth dump, outside the git repo.
 pub const DEFAULT_REPORT_OUT: &str =
-    "~/data-home/ai-data/opencoh2-decompile/parity-audit-report.json";
+    "~/data-home/ai-data/poz2-audit-cache/parity-audit-report.json";
 
 const SCHEMA: &str = "opencoh2.parity-audit.v1";
 const COST_TOL: f64 = 0.51;
@@ -1653,10 +1653,7 @@ mod tests {
         let sibling = repo_root()
             .parent()
             .expect("repo parent")
-            .join(format!(
-                "{}-decompile/parity-audit-report.json",
-                repo_root().file_name().expect("repo name").to_string_lossy()
-            ));
+            .join("poz2-audit-cache/parity-audit-report.json");
         assert!(
             !output_is_inside_repo(&sibling),
             "a sibling folder that starts with the repo name is not inside the repo"

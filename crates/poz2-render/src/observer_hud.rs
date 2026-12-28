@@ -130,7 +130,7 @@ impl LiveFeed {
         badge
     }
 
-    /// The same for the chat, which the match room shows as well.
+    /// The same for the chat, which the lobby shows as well.
     pub fn note(&self) -> String {
         let time = |ticks: u64| min_sec(ticks.div_ceil(u64::from(SIM_TICK_HZ)));
         let mut note = format!("You watch {} behind the players.", time(self.delay_ticks));

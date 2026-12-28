@@ -10,6 +10,7 @@
 //!
 //! Flares, spies and radio intercepts have no plane and stay a [`ReconReveal`] at the target.
 
+use poz2_map::portable_math::PortableMath;
 use serde::{Deserialize, Serialize};
 use crate::doctrine::DoctrineAbility;
 use crate::match_play::queued_orders::mix_u64;
@@ -52,7 +53,7 @@ impl ReconFlight {
     /// Fly `a` on by `metres`: down its line, and round its target while laps are left.
     pub(crate) fn advance(&mut self, a: &mut ActiveAircraft, metres: f32) {
         let mut go = metres;
-        let heading = (a.end_x - a.start_x).atan2(a.end_z - a.start_z);
+        let heading = (a.end_x - a.start_x).patan2(a.end_z - a.start_z);
         if let Some(o) = &mut self.orbit
             && o.left > 0.0
             && a.flown_m + go >= o.joins_at_m
@@ -66,8 +67,8 @@ impl ReconFlight {
             if o.left > 0.0 {
                 let side = heading + o.turned - std::f32::consts::FRAC_PI_2;
                 a.yaw = crate::wrap_angle(heading + o.turned);
-                a.x = o.x + side.sin() * o.radius_m;
-                a.z = o.z + side.cos() * o.radius_m;
+                a.x = o.x + side.psin() * o.radius_m;
+                a.z = o.z + side.pcos() * o.radius_m;
                 return;
             }
         }
@@ -119,15 +120,15 @@ impl SimWorld {
             .get(player_id as usize)
             .map_or((0, 0.0, 0.0), |p| (p.team, p.hq_x, p.hq_z));
         let (dx, dz) = (x - hx, z - hz);
-        let d = dx.hypot(dz);
+        let d = dx.phypot(dz);
         let (ux, uz) = if d > 1.0 { (dx / d, dz / d) } else { (0.0, 1.0) };
-        let yaw = ux.atan2(uz);
+        let yaw = ux.patan2(uz);
         let orbit_m = loiter_secs.map(|_| radius * LOITER_ORBIT_SHARE);
         let sees = radius - orbit_m.unwrap_or(0.0);
         // The line passes the target, or touches its circle.
         let side = yaw - std::f32::consts::FRAC_PI_2;
         let off = orbit_m.unwrap_or(0.0);
-        let (cx, cz) = (x + side.sin() * off, z + side.cos() * off);
+        let (cx, cz) = (x + side.psin() * off, z + side.pcos() * off);
         let (hw, hh) = (self.playable_width * 0.5, self.playable_height * 0.5);
         // Metres from the target to the border along a direction, and out of sight of it.
         let reach = |ux: f32, uz: f32| {

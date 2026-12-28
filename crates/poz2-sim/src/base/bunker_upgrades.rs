@@ -1,5 +1,6 @@
 //! MG42, Medic Station and Command Post bunker upgrades.
 
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 use crate::combat::structure_guns::received_fire_mods;
 
@@ -337,7 +338,7 @@ impl SimWorld {
             (d.id, d.owner, d.team, d.faction, d.x, d.z, d.yaw);
         let gun = bunker_gun(faction);
         let in_arc = |sq: &Squad| {
-            let off = (sq.x - x).atan2(sq.z - z) - yaw;
+            let off = (sq.x - x).patan2(sq.z - z) - yaw;
             let off = (off + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
                 - std::f32::consts::PI;
             off.abs() <= BUNKER_MG_HALF_ARC

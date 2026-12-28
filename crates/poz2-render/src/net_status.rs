@@ -321,17 +321,27 @@ pub fn sync_ping_chip(
 // The host's ticks on a LAN guest
 // ---------------------------------------------------------------------------------------
 
+/// How a guest's world compared with the host's before the orders of a tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TickCheck {
+    /// The two were the same, or the tick brought no hash to compare.
+    pub in_step: bool,
+    /// What this world hashed to, if the tick brought a hash: the host wants to know.
+    pub own_hash: Option<u64>,
+}
+
 /// Apply one sealed LAN tick and step. `before_step` sees the world with the tick's orders
-/// applied. Returns whether this world still matched the host's, whose hash was taken before
-/// the tick's orders.
-pub fn apply_lan_bundle(world: &mut SimWorld, bundle: &TickBundle, before_step: impl FnOnce(&SimWorld)) -> bool {
-    let in_step = bundle.host_state_hash.is_none_or(|hash| hash == world.state_hash());
+/// applied. Returns how this world compared with the host's, whose hash was taken before the
+/// tick's orders.
+pub fn apply_lan_bundle(world: &mut SimWorld, bundle: &TickBundle, before_step: impl FnOnce(&SimWorld)) -> TickCheck {
+    let own_hash = bundle.host_state_hash.map(|_| world.state_hash());
+    let check = TickCheck { in_step: own_hash == bundle.host_state_hash, own_hash };
     for (pid, cmds) in &bundle.player_commands {
         apply_and_record(world, *pid, cmds);
     }
     before_step(world);
     world.step();
-    in_step
+    check
 }
 
 /// Says each thing that went wrong with a LAN guest's match once.
@@ -354,7 +364,13 @@ impl LanClientHealth {
             return None;
         }
         self.out_of_sync = true;
-        Some(format!("OUT OF SYNC with the host at tick {tick}. Leave to the menu and press Rejoin to repair it."))
+        Some(format!("OUT OF SYNC with the host at tick {tick}. Press Resync Now to repair it."))
+    }
+
+    /// The host's world is loaded: the next difference is a new one.
+    pub fn resynced(&mut self, tick: u64) {
+        self.last_tick = tick;
+        self.out_of_sync = false;
     }
 
     /// The chat line when the connection to the host breaks during a match.
@@ -367,7 +383,7 @@ impl LanClientHealth {
             return None;
         }
         self.line_lost = true;
-        Some("Connection to the host lost. Leave to the menu and press Rejoin to return to this match.".to_string())
+        Some("Connection to the host lost. Press Rejoin Match to return to this match.".to_string())
     }
 }
 

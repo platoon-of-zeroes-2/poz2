@@ -19,6 +19,7 @@
 //! Everything is read from the [`PlayerObservation`] in id order: the same observation always
 //! gives the same orders, and nothing hidden by the fog is used.
 
+use poz2_map::portable_math::PortableMath;
 use crate::ai_snares_and_mines::{clear_orders, retreats};
 use crate::ai_tactics::role_power;
 use crate::ai_observed_team::{MineSide, MineSpot, MineTarget};
@@ -82,7 +83,7 @@ impl FrontAxis {
         };
         let (origin, foe) = (centre(true)?, centre(false)?);
         let (dx, dz) = (foe.0 - origin.0, foe.1 - origin.1);
-        let l = dx.hypot(dz);
+        let l = dx.phypot(dz);
         if l < 1.0 {
             return None;
         }

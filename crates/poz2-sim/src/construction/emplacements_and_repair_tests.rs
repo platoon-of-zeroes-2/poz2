@@ -1248,8 +1248,16 @@ fn ai_squads_walk_out_of_a_seen_barrage() {
             }],
         );
         let team = w.players[1].team;
-        let zones = w.seen_artillery_zones(team);
-        assert_eq!(zones.len(), 1, "the barrage is seen: {zones:?}");
+        assert!(w.seen_artillery_zones(team).is_empty(), "nothing has been fired yet");
+        let mut zones = Vec::new();
+        for _ in 0..4 * SIM_TICK_HZ {
+            w.step();
+            zones = w.seen_artillery_zones(team);
+            if !zones.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(zones.len(), 1, "the barrage is heard: {zones:?}");
         let zone = zones[0];
         assert!(zone.covers(0.0, 20.0, 0.0));
         let mut ais = [

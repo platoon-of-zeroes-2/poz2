@@ -38,6 +38,7 @@
 //! (`2-4_langres_winter.scar` -> `MP_BlizzardInit`) returns at once when
 //! `Game_ColdTechDisabled()`, and `8p_nordwind.scar` imports none. Competitive multiplayer
 //! has no blizzards or cold deaths, so the sim carries none.
+use poz2_map::portable_math::PortableMath;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -501,7 +502,7 @@ pub fn vehicle_damage_stage(sq: &Squad) -> u8 {
 /// `(lx, lz)` of a model turned by `Quat::from_rotation_y(yaw)` (buildings and point
 /// defenses) into a world offset.
 fn rotate_point(lx: f32, lz: f32, yaw: f32) -> (f32, f32) {
-    let (s, c) = yaw.sin_cos();
+    let (s, c) = yaw.psin_cos();
     (lx * c + lz * s, -lx * s + lz * c)
 }
 
@@ -579,7 +580,7 @@ impl SimWorld {
     /// The hull of vehicle squad `sq` as a footprint: its simbox turned by its facing.
     pub fn vehicle_work_shape(&self, sq: &Squad) -> WorkShape {
         let (hx, hz) = self.vehicle_hull_half(sq);
-        let (s, c) = sq.facing_yaw.sin_cos();
+        let (s, c) = sq.facing_yaw.psin_cos();
         WorkShape::Box {
             x: sq.x,
             z: sq.z,
@@ -610,7 +611,7 @@ impl SimWorld {
                         from_markers: true,
                     },
                     Some(set) if set.half_x > 0.0 && set.half_z > 0.0 => {
-                        let (s, c) = b.yaw.sin_cos();
+                        let (s, c) = b.yaw.psin_cos();
                         let (ox, oz) = place((set.offset_x, set.offset_z));
                         let shape = WorkShape::Box {
                             x: ox,
@@ -941,8 +942,8 @@ mod tests {
         // `Quat::from_rotation_y(θ)` maps +X to (cos θ, -sin θ) and +Z to (sin θ, cos θ).
         let t = 0.7f32;
         let (x, z) = rotate_point(1.0, 0.0, t);
-        assert!((x - t.cos()).abs() < 1e-6 && (z + t.sin()).abs() < 1e-6);
+        assert!((x - t.pcos()).abs() < 1e-6 && (z + t.psin()).abs() < 1e-6);
         let (x, z) = rotate_point(0.0, 1.0, t);
-        assert!((x - t.sin()).abs() < 1e-6 && (z - t.cos()).abs() < 1e-6);
+        assert!((x - t.psin()).abs() < 1e-6 && (z - t.pcos()).abs() < 1e-6);
     }
 }

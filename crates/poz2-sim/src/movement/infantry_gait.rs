@@ -28,6 +28,7 @@
 //!   and swept its outer men round with it. `follower_move_slop` 1 m: a man that near his
 //!   place does not hurry for it.
 
+use poz2_map::portable_math::PortableMath;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 use serde::{Deserialize, Serialize};
@@ -191,12 +192,12 @@ pub(crate) fn step(
     top: f32,
 ) -> (f32, f32) {
     let want = wanted(squad, off, stride, top);
-    let d = off.0.hypot(off.1);
-    let carried = squad.0.hypot(squad.1);
+    let d = off.0.phypot(off.1);
+    let carried = squad.0.phypot(squad.1);
     let pace = stride.max(carried).max(0.02);
     let check = CHECK_STRIDES * pace;
     let near = d > IN_PLACE_M && d <= check.min(top);
-    if near && carried <= 0.05 * pace && last.0.hypot(last.1) <= check * 1.2 {
+    if near && carried <= 0.05 * pace && last.0.phypot(last.1) <= check * 1.2 {
         // The squad stands and the slot is a step away.
         return off;
     }
@@ -205,8 +206,8 @@ pub(crate) fn step(
 
 /// The step he would make if he could change his pace at will.
 pub(crate) fn wanted(squad: (f32, f32), off: (f32, f32), stride: f32, top: f32) -> (f32, f32) {
-    let d = off.0.hypot(off.1);
-    let carried = squad.0.hypot(squad.1);
+    let d = off.0.phypot(off.1);
+    let carried = squad.0.phypot(squad.1);
     let pace = stride.max(carried).max(0.02);
     if d <= IN_PLACE_M {
         // In his place: he keeps step with the squad.
@@ -224,7 +225,7 @@ pub(crate) fn wanted(squad: (f32, f32), off: (f32, f32), stride: f32, top: f32) 
             want = (want.0 - dir.0 * along, want.1 - dir.1 * along);
         }
     }
-    let l = want.0.hypot(want.1);
+    let l = want.0.phypot(want.1);
     if l > top {
         want = (want.0 / l * top, want.1 / l * top);
     }
@@ -234,8 +235,8 @@ pub(crate) fn wanted(squad: (f32, f32), off: (f32, f32), stride: f32, top: f32) 
 /// `want`, changed from the `last` step by no more than a man can.
 pub(crate) fn ease_into(last: (f32, f32), want: (f32, f32), pace: f32) -> (f32, f32) {
     let (dx, dz) = (want.0 - last.0, want.1 - last.1);
-    let change = dx.hypot(dz);
-    let slowing = want.0.hypot(want.1) < last.0.hypot(last.1);
+    let change = dx.phypot(dz);
+    let slowing = want.0.phypot(want.1) < last.0.phypot(last.1);
     let most = pace
         * if slowing {
             CHECK_STRIDES
@@ -255,7 +256,7 @@ pub(crate) fn route_left(sq: &Squad) -> f32 {
     let mut left = 0.0;
     let direct = sq.target_pos.filter(|_| sq.waypoints.is_empty());
     for next in sq.waypoints.iter().copied().chain(direct) {
-        left += (next.0 - at.0).hypot(next.1 - at.1);
+        left += (next.0 - at.0).phypot(next.1 - at.1);
         at = next;
     }
     left
@@ -282,7 +283,7 @@ pub(crate) fn way_ahead(sq: &Squad, len: f32) -> Vec<(f32, f32)> {
     for next in legs.chain(direct) {
         let at = way[way.len() - 1];
         let (dx, dz) = (next.0 - at.0, next.1 - at.1);
-        let leg = dx.hypot(dz);
+        let leg = dx.phypot(dz);
         if leg < 1e-3 {
             continue;
         }
@@ -302,7 +303,7 @@ fn along(way: impl Iterator<Item = (f32, f32)>, mut s: f32) -> Option<(f32, f32)
     for next in way {
         if let Some(from) = at {
             let (dx, dz) = (next.0 - from.0, next.1 - from.1);
-            let leg = dx.hypot(dz);
+            let leg = dx.phypot(dz);
             if leg >= s && leg > 1e-4 {
                 return Some((from.0 + dx / leg * s, from.1 + dz / leg * s));
             }
@@ -324,7 +325,7 @@ pub(crate) fn march_places(
     blocked: &dyn Fn(f32, f32) -> bool,
 ) -> Vec<(f32, f32)> {
     let c = (sq.x, sq.z);
-    let far = |p: &(f32, f32)| (p.0 - c.0).hypot(p.1 - c.1) >= TRAIL_STEP_M;
+    let far = |p: &(f32, f32)| (p.0 - c.0).phypot(p.1 - c.1) >= TRAIL_STEP_M;
     if sq.gait.trail.last().is_none_or(far) {
         sq.gait.trail.push(c);
         if sq.gait.trail.len() > TRAIL_POINTS {
@@ -374,8 +375,8 @@ pub(crate) fn wedge_yaw(sq: &mut Squad) -> f32 {
         .copied()
         .chain(sq.target_pos)
         .map(|(x, z)| (x - sq.x, z - sq.z))
-        .find(|(dx, dz)| dx.hypot(*dz) > 1.5)
-        .map_or(sq.facing_yaw, |(dx, dz)| dx.atan2(dz));
+        .find(|(dx, dz)| dx.phypot(*dz) > 1.5)
+        .map_or(sq.facing_yaw, |(dx, dz)| dx.patan2(dz));
     let now = match sq.gait.yaw {
         // About turn: the men form up anew for the new way (`movement::infantry_flow::drill`
         // hands the slots out again), rather than swing round like a gate.
@@ -407,7 +408,7 @@ pub(crate) fn elbow_room(
         let crowded = |p: (f32, f32)| {
             taken
                 .iter()
-                .find(|q| (q.0 - p.0).hypot(q.1 - p.1) < ELBOW_ROOM_M)
+                .find(|q| (q.0 - p.0).phypot(q.1 - p.1) < ELBOW_ROOM_M)
                 .copied()
         };
         let at = rest[0];
@@ -418,7 +419,7 @@ pub(crate) fn elbow_room(
         let away = if at == mate {
             i as f32 * 2.4
         } else {
-            (at.0 - mate.0).atan2(at.1 - mate.1)
+            (at.0 - mate.0).patan2(at.1 - mate.1)
         };
         let beside = [1.0f32, 1.5, 2.2, 3.0].into_iter().find_map(|k| {
             (0..12).find_map(|n| {
@@ -426,7 +427,7 @@ pub(crate) fn elbow_room(
                 let side = if n % 2 == 0 { 1.0 } else { -1.0 };
                 let a = away + side * turn.floor() * std::f32::consts::FRAC_PI_6;
                 let r = ELBOW_ROOM_M * 1.05 * k;
-                let p = (mate.0 + a.sin() * r, mate.1 + a.cos() * r);
+                let p = (mate.0 + a.psin() * r, mate.1 + a.pcos() * r);
                 (crowded(p).is_none() && free(mate, p)).then_some(p)
             })
         });
@@ -452,10 +453,10 @@ pub(crate) fn round_corner(nav: &NavGrid, a: (f32, f32), b: (f32, f32), foot: Na
     let mut at = a;
     let mut way = 0.0;
     for p in path {
-        way += (p.0 - at.0).hypot(p.1 - at.1);
+        way += (p.0 - at.0).phypot(p.1 - at.1);
         at = p;
     }
-    way <= (b.0 - a.0).hypot(b.1 - a.1) * CORNER_DETOUR + CORNER_SLACK_M
+    way <= (b.0 - a.0).phypot(b.1 - a.1) * CORNER_DETOUR + CORNER_SLACK_M
 }
 
 /// A soldier keeps this far (m) from the edge of the map. His squad may be sent up to two
@@ -518,9 +519,9 @@ impl InTheWay<'_> {
                 let far = h.corners(SOLDIER_HULL_CLEARANCE_M);
                 far.iter().map(|c| gap(*c, h.centre())).fold(0.0, f32::max)
             }
-            Self::Wall(w) => (w.half_len + FOOT_WALL_PAD_M).hypot(w.half_depth + FOOT_WALL_PAD_M),
+            Self::Wall(w) => (w.half_len + FOOT_WALL_PAD_M).phypot(w.half_depth + FOOT_WALL_PAD_M),
             Self::Disc(_, _, r) => r,
-            Self::House(h) => h.half.0.hypot(h.half.1),
+            Self::House(h) => h.half.0.phypot(h.half.1),
         }
     }
 
@@ -574,10 +575,10 @@ impl InTheWay<'_> {
             Self::Disc(x, z, r) => {
                 // The straight way from one to the next stays outside.
                 let half = std::f32::consts::PI / DISC_CORNERS as f32;
-                let ring = (r + 0.5 * WIDER_M) / half.cos();
+                let ring = (r + 0.5 * WIDER_M) / half.pcos();
                 (0..DISC_CORNERS)
                     .map(|k| {
-                        let (s, c) = (2.0 * half * k as f32).sin_cos();
+                        let (s, c) = (2.0 * half * k as f32).psin_cos();
                         (x + ring * s, z + ring * c)
                     })
                     .collect()
@@ -587,7 +588,7 @@ impl InTheWay<'_> {
 }
 
 fn gap(p: (f32, f32), q: (f32, f32)) -> f32 {
-    (q.0 - p.0).hypot(q.1 - p.1)
+    (q.0 - p.0).phypot(q.1 - p.1)
 }
 
 /// How far (m) `p` lies from the straight way `a → b`.
@@ -1151,7 +1152,7 @@ impl PartialOrd for Leg {
 fn turning(a: (f32, f32), last: (f32, f32)) -> impl Fn((f32, f32)) -> f32 {
     move |p| {
         let (dx, dz) = (p.0 - a.0, p.1 - a.1);
-        let (was, len) = (last.0.hypot(last.1), dx.hypot(dz));
+        let (was, len) = (last.0.phypot(last.1), dx.phypot(dz));
         if was < 0.005 || len < HERE_M {
             return 0.0;
         }
@@ -1174,13 +1175,13 @@ pub(crate) fn beside(discs: &[(f32, f32, f32)], centre: (f32, f32), at: (f32, f3
     let Some(d) = discs.iter().find(holds) else {
         return at;
     };
-    let seen = |p: (f32, f32)| (p.0 - d.0).atan2(p.1 - d.1);
+    let seen = |p: (f32, f32)| (p.0 - d.0).patan2(p.1 - d.1);
     let (own, mut turn) = (seen(centre), wrap_angle(seen(at) - seen(centre)));
     if d.2 > FAR_SIDE_M {
         let side = std::f32::consts::FRAC_PI_2;
         turn = turn.clamp(-side, side);
     }
-    let ((s, c), ring) = ((own + turn).sin_cos(), reach(d) + RIM_M);
+    let ((s, c), ring) = ((own + turn).psin_cos(), reach(d) + RIM_M);
     (d.0 + ring * s, d.1 + ring * c)
 }
 
@@ -1209,7 +1210,7 @@ pub(crate) fn open_ground(
             let r = ring as f32 * OPEN_STEP_M;
             (0..16)
                 .map(|k| {
-                    let (s, c) = (k as f32 * std::f32::consts::TAU / 16.0).sin_cos();
+                    let (s, c) = (k as f32 * std::f32::consts::TAU / 16.0).psin_cos();
                     (at.0 + r * s, at.1 + r * c)
                 })
                 .filter(|&p| !blocked(p.0, p.1) && !wall_between(at, p))
@@ -1236,17 +1237,17 @@ pub(crate) fn way_out(
     foot: NavAgent,
     stand: impl Fn((f32, f32)) -> bool,
 ) -> Option<(f32, f32)> {
-    let gap = |d: &(f32, f32, f32), p: (f32, f32)| (d.0 - p.0).hypot(d.1 - p.1);
+    let gap = |d: &(f32, f32, f32), p: (f32, f32)| (d.0 - p.0).phypot(d.1 - p.1);
     let reach = |d: &(f32, f32, f32)| d.2 + crate::STRUCTURE_MODEL_CLEARANCE;
     let deep = |d: &(f32, f32, f32)| reach(d) - gap(d, at);
     let over = discs
         .iter()
         .filter(|d| deep(d) > FOUNDED_OVER_M)
         .max_by(|a, b| deep(a).total_cmp(&deep(b)))?;
-    let own = (at.0 - over.0).atan2(at.1 - over.1);
+    let own = (at.0 - over.0).patan2(at.1 - over.1);
     let ring = reach(over) + 0.02;
     let spot = |turn: f32| {
-        let (s, c) = (own + turn).sin_cos();
+        let (s, c) = (own + turn).psin_cos();
         (over.0 + ring * s, over.1 + ring * c)
     };
     let free = |p: &(f32, f32)| {
@@ -1265,7 +1266,7 @@ pub(crate) fn way_out(
 /// single look only knows the walls near its two ends.
 fn walls_between(nav: &NavGrid, a: (f32, f32), b: (f32, f32), foot: NavAgent) -> bool {
     let vaulting = foot == NavAgent::InfantryVaulting;
-    let n = (b.0 - a.0).hypot(b.1 - a.1).ceil().max(1.0);
+    let n = (b.0 - a.0).phypot(b.1 - a.1).ceil().max(1.0);
     let at = |i: f32| (a.0 + (b.0 - a.0) * i / n, a.1 + (b.1 - a.1) * i / n);
     (0..n as i32).any(|i| nav.foot_step_crosses_for(at(i as f32), at(i as f32 + 1.0), vaulting))
 }
@@ -1285,7 +1286,7 @@ impl SimWorld {
     /// BUG-491: the hulls near each squad on foot; squads without any are left out.
     pub(crate) fn m85_hulls_by_squad(&self) -> BTreeMap<SquadId, NearHulls> {
         let widest = |offs: &[(f32, f32)], men: usize| {
-            let far = offs.iter().take(men).map(|o| o.0.hypot(o.1));
+            let far = offs.iter().take(men).map(|o| o.0.phypot(o.1));
             far.fold(0.0f32, f32::max)
         };
         self.squads
@@ -1348,11 +1349,11 @@ const VACANT_REACH_M: f32 = 3.0;
 /// BUG-488: where round the squad's middle the next man to join takes slot `i`: the slot's
 /// own seat when that is near enough, otherwise a spot close by.
 pub(crate) fn vacant_place(i: usize, seat: Option<(f32, f32)>) -> (f32, f32) {
-    seat.filter(|s| s.0.hypot(s.1) <= VACANT_REACH_M)
+    seat.filter(|s| s.0.phypot(s.1) <= VACANT_REACH_M)
         .unwrap_or_else(|| {
             // Round the middle by the golden angle: no two of them on one spot.
             let a = i as f32 * 2.4;
-            (1.4 * a.sin(), 1.4 * a.cos())
+            (1.4 * a.psin(), 1.4 * a.pcos())
         })
 }
 
@@ -1378,7 +1379,7 @@ fn close_pairs(
                     let apart = ar + br + within;
                     let (dx, dz) = (bx - ax, bz - az);
                     let near = dx.abs() < apart && dz.abs() < apart;
-                    let gap = near.then(|| dx.hypot(dz) - ar - br)?;
+                    let gap = near.then(|| dx.phypot(dz) - ar - br)?;
                     (gap < within).then_some((i, k, gap))
                 })
         })
@@ -1496,7 +1497,7 @@ const CREW_SPOTS_M: [(f32, f32); 6] = [
 const CREW_SPACING_M: f32 = 1.0;
 /// A crew this close (m) to where it is ordered, looking within this (rad) of where it is
 /// told to look, is there already.
-const CREW_HOLDS_M: f32 = 1.0;
+pub(crate) const CREW_HOLDS_M: f32 = 1.0;
 pub(crate) const CREW_HOLDS_RAD: f32 = 0.25;
 /// A gun turned by more than this (rad) takes its crew round with it; up to there they keep
 /// their seats.
@@ -1521,17 +1522,11 @@ pub(crate) fn goes_nowhere(sq: &mut Squad, end: (f32, f32), facing: Option<f32>)
         && sq.target_pos.is_none()
         && sq.waypoints.is_empty()
         && !sq.retreating;
-    if !standing || (sq.x - end.0).hypot(sq.z - end.1) > CREW_HOLDS_M {
+    if !standing || (sq.x - end.0).phypot(sq.z - end.1) > CREW_HOLDS_M {
         return false;
     }
     if let Some(f) = facing {
-        // A gun that is set up is packed before it turns, as by any other order. The same
-        // order again, every second, does not pack it anew.
-        let looks = sq.desired_facing.unwrap_or(sq.facing_yaw);
-        let turns = |from: f32| wrap_angle(f - from).abs() > CREW_HOLDS_RAD;
-        if sq.role.is_team_weapon() && turns(looks) && turns(sq.facing_yaw) {
-            crate::combat::team_weapon_pack_up::begin_team_weapon_pack_up(sq);
-        }
+        // A gun that is set up is packed before it turns (`step_movement`).
         sq.desired_facing = Some(f);
     }
     order_spent(sq);
@@ -1554,15 +1549,14 @@ pub(crate) fn crew_stays_put(sq: &mut Squad, (x, z): (f32, f32), facing: Option<
         && !sq.retreating
         && sq.garrisoned_in.is_none()
         && sq.boarded_in.is_none();
-    if !standing || (sq.x - x).hypot(sq.z - z) > CREW_HOLDS_M {
+    if !standing || (sq.x - x).phypot(sq.z - z) > CREW_HOLDS_M {
         return false;
     }
     let looks = sq.desired_facing.unwrap_or(sq.facing_yaw);
     if let Some(f) = facing.filter(|f| wrap_angle(f - looks).abs() > CREW_HOLDS_RAD) {
-        if wrap_angle(f - sq.facing_yaw).abs() > CREW_HOLDS_RAD {
-            crate::combat::team_weapon_pack_up::begin_team_weapon_pack_up(sq);
-        }
+        // `step_movement` packs the gun up first, when it has to.
         sq.desired_facing = Some(f);
+        sq.gun_crew.turned_for = None;
         sq.cover_facing = None;
     }
     order_spent(sq);
@@ -1600,7 +1594,7 @@ impl SimWorld {
         yaw: f32,
         mut seats: Vec<(f32, f32)>,
     ) -> Vec<(f32, f32)> {
-        let near = |p: (f32, f32)| (p.0 - x).hypot(p.1 - z) <= CREW_REACH_M;
+        let near = |p: (f32, f32)| (p.0 - x).phypot(p.1 - z) <= CREW_REACH_M;
         if seats.iter().all(|&p| near(p)) {
             return seats;
         }
@@ -1618,7 +1612,7 @@ impl SimWorld {
                 seats
                     .iter()
                     .enumerate()
-                    .all(|(k, p)| k == i || (p.0 - s.0).hypot(p.1 - s.1) >= CREW_SPACING_M)
+                    .all(|(k, p)| k == i || (p.0 - s.0).phypot(p.1 - s.1) >= CREW_SPACING_M)
             });
             seats[i] = match free {
                 Some(k) => spots.remove(k),

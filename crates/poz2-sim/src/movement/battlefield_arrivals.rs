@@ -6,6 +6,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use crate::{dist_sq, SIM_DT, SimWorld, Squad, SquadId};
 
 /// Walk-on call-ins appear `speed * WALK_ON_LEAD_SECS` (3 s, Milestone 39; 4.5 s and up
@@ -88,7 +89,7 @@ impl SimWorld {
         let push = (push / step).round() * step;
         sq.x = ex + nx * push;
         sq.z = ez + nz * push;
-        sq.facing_yaw = (-nx).atan2(-nz);
+        sq.facing_yaw = (-nx).patan2(-nz);
         sq.turret_yaw = sq.facing_yaw;
         let mut waypoints = std::mem::take(&mut sq.waypoints);
         if waypoints.is_empty()
@@ -192,7 +193,7 @@ impl SimWorld {
                 let (dx, dz) = (entry.0 - from.0, entry.1 - from.1);
                 sq.x += dx / d * step;
                 sq.z += dz / d * step;
-                crate::vehicles::vehicle_facing::face_or_turn(sq, dx.atan2(dz));
+                crate::vehicles::vehicle_facing::face_or_turn(sq, dx.patan2(dz));
                 sq.turret_yaw = sq.facing_yaw;
                 sq.cur_speed = sq.speed;
                 sq.waypoints = std::iter::once(entry)

@@ -4,6 +4,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use crate::{SimWorld, Squad, WorldBuilding};
 
 // ---------------------------------------------------------------------------------------
@@ -53,7 +54,7 @@ impl SimWorld {
             }
             let span = (long - short).max(0.0);
             let n = ((2.0 * span) / short.max(0.5)).ceil() as usize + 1;
-            let (s, c) = wb.footprint_yaw.sin_cos();
+            let (s, c) = wb.footprint_yaw.psin_cos();
             for i in 0..n {
                 let t = if n == 1 {
                     0.0
@@ -135,7 +136,7 @@ impl HouseBox {
         Self {
             id: b.id,
             at: (b.x, b.z),
-            turn: b.footprint_yaw.sin_cos(),
+            turn: b.footprint_yaw.psin_cos(),
             half: (hw + HOUSE_NAV_MARGIN_M, hd + HOUSE_NAV_MARGIN_M),
         }
     }
@@ -166,7 +167,7 @@ impl HouseBox {
         if ox.max(oz) <= 0.0 {
             ox.max(oz)
         } else {
-            ox.max(0.0).hypot(oz.max(0.0))
+            ox.max(0.0).phypot(oz.max(0.0))
         }
     }
 
@@ -184,7 +185,7 @@ impl HouseBox {
         } else {
             (0.0, 1.0)
         };
-        let far = dx.hypot(dz).max(1e-6);
+        let far = dx.phypot(dz).max(1e-6);
         let (dx, dz) = (dx.copysign(x) / far, dz.copysign(z) / far);
         let (s, c) = self.turn;
         (dx * c - dz * s, dx * s + dz * c)
@@ -192,7 +193,7 @@ impl HouseBox {
 
     /// It lies within `reach` metres of `p`, or a little farther.
     pub(crate) fn near(&self, p: (f32, f32), reach: f32) -> bool {
-        (self.at.0 - p.0).hypot(self.at.1 - p.1) < reach + self.half.0.hypot(self.half.1)
+        (self.at.0 - p.0).phypot(self.at.1 - p.1) < reach + self.half.0.phypot(self.half.1)
     }
 
     /// The straight way `a → b` leads through it.

@@ -88,6 +88,8 @@ impl SimWorld {
         sq.mag_remaining = sq.weapon.mag_size;
         sq.shot_cooldown = sq.shot_cooldown.max(1.0);
         self.m26.kv8_stash.insert(squad_id, prev);
+        // The jet of a burst still playing goes out with the switch.
+        self.m53.bursts.retain(|b| b.squad_id != squad_id);
         if gun_up {
             self.m26.kv8_gun_up.remove(&squad_id);
         } else {

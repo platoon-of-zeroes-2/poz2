@@ -126,6 +126,15 @@ pub const LUCHS_CAMO: CamoProfile = camo(15.0, 45.0, 10.0, 15.0);
 /// Pathfinders (`pathfinder_recon_mp`, `pathfinder_ir_mp` `camouflage_ext`, BUG-262):
 /// revert 3 s, x2 per break up to 30 s, combat reset 16 s, detection radius 1 m.
 pub const PATHFINDER_CAMO: CamoProfile = camo(3.0, 30.0, 16.0, 1.0);
+/// Jäger Light Infantry (`jaeger_light_infantry_recon`) and Fallschirmjäger
+/// (`fallschirmjager_mp`).
+pub const JAEGER_CAMO: CamoProfile = camo(1.5, 25.0, 5.0, 4.0);
+/// Stormtroopers (`stormtroopers_mp`) and partisans (`partisan_troops_squad_mp`).
+pub const STORMTROOPER_CAMO: CamoProfile = camo(10.0, 20.0, 10.0, 4.0);
+/// Partisans with submachine guns or a Panzerschreck (`partisan_troops_smg`, `_antitank`).
+pub const PARTISAN_CAMO: CamoProfile = camo(6.0, 20.0, 10.0, 1.0);
+/// Goliath (`goliath_mp`), `camouflage_type` `tp_mine`.
+pub const GOLIATH_CAMO: CamoProfile = camo(1.5, 10.0, 10.0, 10.0);
 /// Longest `combat_reset_time` above: a break older than this escalates nothing.
 const CAMO_BREAK_MEMORY_SECS: f32 = 16.0;
 
@@ -134,6 +143,13 @@ pub const RETAIL_CAMO_BY_SBPS: &[(&str, CamoProfile)] = &[
     ("sniper_squad_mp", SNIPER_CAMO),
     ("sniper_team_mp", SNIPER_CAMO),
     ("sniper_british_squad_mp", SNIPER_CAMO),
+    ("jaeger_light_infantry_recon_squad_mp", JAEGER_CAMO),
+    ("fallschirmjager_squad_mp", JAEGER_CAMO),
+    ("stormtrooper_squad_mp", STORMTROOPER_CAMO),
+    ("partisans_squad_mp", STORMTROOPER_CAMO),
+    ("partisans_smg_mp", PARTISAN_CAMO),
+    ("partisans_panzerschreck_mp", PARTISAN_CAMO),
+    (crate::visibility::cover_camouflage::GOLIATH, GOLIATH_CAMO),
     ("commando_squad_mp", COMMANDO_CAMO),
     ("infiltration_commando_squad_mp", COMMANDO_CAMO),
     ("commando_squad_piat_mp", COMMANDO_PIAT_CAMO),
@@ -175,6 +191,11 @@ pub fn squad_camo_profile(sq: &Squad) -> Option<CamoProfile> {
 /// How close `seer` must be to see the camouflaged `target` (m).
 pub fn camo_detection_reach(seer: &Squad, target: &Squad) -> f32 {
     let own = squad_camo_profile(target).map_or(0.0, |p| p.detection_radius);
+    // Hidden like a mine, not like a soldier: a minesweeper finds it from afar.
+    if target.retail_squad == crate::visibility::cover_camouflage::GOLIATH {
+        use crate::visibility::cover_camouflage::SWEEPER_MINE_DETECTION_M;
+        return if seer.has_minesweeper { own.max(SWEEPER_MINE_DETECTION_M) } else { own };
+    }
     squad_camo_detection_radius(seer).max(own)
 }
 

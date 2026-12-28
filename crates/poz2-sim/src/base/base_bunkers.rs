@@ -12,6 +12,7 @@
 //! Added ones stand in the HQ's own sector on dry, open ground beside the route, never on
 //! it, and face out along it.
 
+use poz2_map::portable_math::PortableMath;
 use crate::{
     BaseDefenseKind, BuildingKind, NavAgent, PlacedBuilding, PlayerId, SimWorld,
     building_obstacle_radius, dist_sq, wrap_angle,
@@ -149,7 +150,7 @@ impl SimWorld {
             .iter()
             .filter(|&&(lx, lz)| {
                 dist_sq(x, z, lx, lz) <= range * range
-                    && wrap_angle((lx - x).atan2(lz - z) - yaw).abs() <= half_arc
+                    && wrap_angle((lx - x).patan2(lz - z) - yaw).abs() <= half_arc
                     // Hedgerows are sight blockers too.
                     && !self.sight_blocker_between(x, z, lx, lz)
             })
@@ -240,7 +241,7 @@ impl SimWorld {
         );
         let r = building_obstacle_radius(BuildingKind::BaseBunker);
         let hq_sector = self.sector_at(hx, hz);
-        let bearing = (approach.gate.0 - hx).atan2(approach.gate.1 - hz);
+        let bearing = (approach.gate.0 - hx).patan2(approach.gate.1 - hz);
         // It aims down the far half of the approach, away from the HQ.
         let Some(&aim) = approach.lane.last() else {
             return false;
@@ -297,10 +298,10 @@ impl SimWorld {
             let d = 21.0 + ring as f32 * 2.0;
             for step in -spread..=spread {
                 let a = bearing + step as f32 * 0.07;
-                let (x, z) = (hx + a.sin() * d, hz + a.cos() * d);
-                let yaw = (aim.0 - x).atan2(aim.1 - z);
+                let (x, z) = (hx + a.psin() * d, hz + a.pcos() * d);
+                let yaw = (aim.0 - x).patan2(aim.1 - z);
                 // Outward: never back over its own HQ.
-                if wrap_angle(yaw - (x - hx).atan2(z - hz)).abs() > std::f32::consts::FRAC_PI_2 {
+                if wrap_angle(yaw - (x - hx).patan2(z - hz)).abs() > std::f32::consts::FRAC_PI_2 {
                     continue;
                 }
                 let lane_gap = all
@@ -334,7 +335,7 @@ impl SimWorld {
             && !self.negative_cover_at(x, z)
             && (0..8).all(|k| {
                 let a = k as f32 * std::f32::consts::FRAC_PI_4;
-                let (ex, ez) = (x + a.sin() * (r + 0.4), z + a.cos() * (r + 0.4));
+                let (ex, ez) = (x + a.psin() * (r + 0.4), z + a.pcos() * (r + 0.4));
                 !self.nav.is_blocked_world(ex, ez)
                     && self.map.water_class_at(ex, ez) == poz2_map::WaterDepthClass::Dry
             })

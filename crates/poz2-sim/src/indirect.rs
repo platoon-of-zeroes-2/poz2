@@ -15,3 +15,6 @@ pub mod retail_barrages;
 mod silent_barrage_tests;
 pub mod shell_arcs;
 pub mod shell_flight;
+pub mod shelling_reveal;
+#[cfg(test)]
+mod shelling_reveal_tests;

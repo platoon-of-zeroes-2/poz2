@@ -9,6 +9,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use serde::{Deserialize, Serialize};
 use crate::{wrap_angle, SIM_DT, Squad, SquadRole};
 
@@ -23,6 +24,14 @@ pub const AT_GUN_PIVOT_BEFORE_MOVE_RAD: f32 = 30.0 * std::f32::consts::PI / 180.
 pub const AT_GUN_FIRE_CONE_DEG: f32 = 5.0;
 /// `75mm_pak_40_mp` `tracking/speed_horizontal` (deg/s), for guns the archive gave none.
 pub const AT_GUN_DEFAULT_TRAVERSE_DEG: f32 = 14.0;
+
+/// Whether `sq` carries out a Reverse Move: a vehicle, or a gun on a carriage its crew can
+/// pull back by the trail with the shield toward the enemy. The PaK 43 cannot be moved.
+pub fn can_reverse_move(sq: &Squad) -> bool {
+    sq.role.is_vehicle()
+        || crate::behavioral_parity::rolls_on_carriage(sq)
+            && squad_at_gun_retail(sq).is_none_or(|g| g.speed > 0.0)
+}
 
 /// Whether a moving towed gun this far (`yaw_delta`, rad) off its path must pivot first.
 pub fn at_gun_must_pivot(yaw_delta: f32) -> bool {
@@ -271,15 +280,15 @@ pub fn at_gun_traverse_deg(sq: &Squad) -> f32 {
     }
 }
 
-/// `raketenwerfer43_88mm_wg_mp` `aim/ready_aim_time` 0.125 and `fire_aim_time` 0.375 (s): the
-/// Raketenwerfer has no trails to drop, so this is all that stands between its 0.75 s setup
-/// and its rocket. Without it the gun fired as it rolled to a stop (PT-21).
-pub const RAKETENWERFER_AIM_SECS: f32 = 0.5;
+/// `aim/ready_aim_time`, `fire_aim_time` and `fire/wind_up` of an anti-tank gun (s): 0.125 +
+/// 0.375 + 0 for the Raketenwerfer (`raketenwerfer43_88mm_wg_mp`), 0.125 + 0.19 + 0.25 for the
+/// PaK 40 (`75mm_pak_40_mp`). Without it a gun fired on the very tick it stood (PT-21).
+pub const AT_GUN_AIM_SECS: f32 = 0.5;
 
 /// The gun has just been set up: its crew takes aim before the first shot.
 pub fn take_aim_after_setup(sq: &mut Squad) {
-    if sq.role == SquadRole::AtGun && crate::combat::captured_weapons::is_raketenwerfer(sq) {
-        sq.shot_cooldown = sq.shot_cooldown.max(RAKETENWERFER_AIM_SECS);
+    if sq.role == SquadRole::AtGun {
+        sq.shot_cooldown = sq.shot_cooldown.max(AT_GUN_AIM_SECS);
     }
 }
 
@@ -395,11 +404,79 @@ pub fn traverse_at_gun_barrel(sq: &mut Squad, to_target_yaw: f32, half_arc: f32)
     wrap_angle(to_target_yaw - sq.turret_yaw).abs() <= crate::combat::at_gun_handling::AT_GUN_FIRE_CONE_DEG.to_radians()
 }
 
+/// An anti-tank gun out in the open: its carriage gives the direction, its barrel only the
+/// last few degrees ([`traverse_at_gun_barrel`]).
+pub(crate) fn lays_by_carriage(sq: &Squad) -> bool {
+    sq.role == SquadRole::AtGun
+        && !sq.weapon.is_mortar
+        && sq.garrisoned_in.is_none()
+        && sq.boarded_in.is_none()
+}
+
+/// Whether `(x, z)` lies in the cone `sq` covers without turning its carriage. Anything but
+/// an anti-tank gun looks where it likes.
+pub(crate) fn gun_bears_on(sq: &Squad, x: f32, z: f32) -> bool {
+    !lays_by_carriage(sq)
+        || wrap_angle((x - sq.x).patan2(z - sq.z) - sq.facing_yaw).abs()
+            <= crate::crewed_weapon_half_arc(sq)
+}
+
+/// Lay anti-tank gun `sq` on a structure at `yaw`: the barrel inside its cone; outside it the
+/// crew packs up and turns the carriage at its retail rate first (not again at once, should
+/// walls keep it from looking there). `true` once it points there.
+pub(crate) fn lay_gun_on(sq: &mut Squad, yaw: f32, tick: u64) -> bool {
+    let half_arc = crate::crewed_weapon_half_arc(sq);
+    if wrap_angle(yaw - sq.facing_yaw).abs() <= half_arc {
+        return traverse_at_gun_barrel(sq, yaw, half_arc);
+    }
+    let again = crate::combat::team_weapon_pack_up::TURN_AGAIN_TICKS;
+    if sq.target_pos.is_none()
+        && sq
+            .gun_crew
+            .turned_tick
+            .is_none_or(|t| tick.saturating_sub(t) >= again)
+    {
+        sq.desired_facing = Some(yaw);
+        sq.gun_crew.turned_tick = Some(tick);
+        sq.gun_crew.turned_for = None;
+    }
+    false
+}
+
+/// Whether a team weapon is a mortar, an infantry gun or a howitzer: it shoots all round.
+pub fn lobs_its_shells(sq: &Squad) -> bool {
+    sq.role == SquadRole::Mortar || sq.role.is_team_weapon() && sq.weapon.is_mortar
+}
+
+/// A mortar on a baseplate: it fires all round, and its crew turns the tube with the plate
+/// down. The 120 mm mortar rolls on wheels but fires off a plate like the others; the infantry
+/// guns that fight as mortars have to turn their carriage.
+///
+/// The weapon tells, not the role: the Soviet 120 mm fills the machine guns' role.
+pub fn turns_on_its_baseplate(sq: &Squad) -> bool {
+    lobs_its_shells(sq)
+        && (!crate::behavioral_parity::rolls_on_carriage(sq) || sq.retail_squad.contains("hm-120"))
+}
+
+/// Whether a team weapon is still on its way round to where it is to look, further off than
+/// it can turn once it is down: it does not go down before. A machine gun used to go down
+/// half-way, was taken up again to turn on, and so up to five times for one order.
+pub fn gun_still_turns(sq: &Squad) -> bool {
+    sq.desired_facing.is_some_and(|face| {
+        crate::behavioral_parity::rolls_on_carriage(sq)
+            || !turns_on_its_baseplate(sq)
+                && wrap_angle(face - sq.facing_yaw).abs()
+                    > crate::movement::infantry_gait::CREW_HOLDS_RAD
+    })
+}
+
 /// Whether a team weapon asked to face `yaw_delta` (rad) off its carriage or tripod must pack
 /// up first: it is (partly) set up and the turn is more than [`AT_GUN_CARRIAGE_EPS_RAD`], or,
-/// for a tripod or a baseplate, more than the crew shuffles round with it down.
+/// for a tripod, more than the crew shuffles round with it down. A mortar never does
+/// ([`turns_on_its_baseplate`]).
 pub fn at_gun_must_lift_trails_to_pivot(sq: &Squad, yaw_delta: f32) -> bool {
     sq.role.is_team_weapon()
+        && !turns_on_its_baseplate(sq)
         && sq.setup_progress > 0.0
         && sq.packup_timer_secs <= 0.0
         && yaw_delta.abs()

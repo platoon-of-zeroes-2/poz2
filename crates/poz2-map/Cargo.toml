@@ -6,6 +6,8 @@ license.workspace = true
 
 [dependencies]
 byteorder.workspace = true
+# Pure Rust maths, the same on Linux and Windows (`portable_math`).
+libm = "0.2"
 poz2-chunky.workspace = true
 poz2-vfs.workspace = true
 serde.workspace = true

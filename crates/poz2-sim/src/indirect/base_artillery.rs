@@ -11,6 +11,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use serde::{Deserialize, Serialize};
 use crate::{dist_sq, *, BuildingKind, BuildingTech, Faction, PlayerId, Squad, SquadRole};
 use crate::base::base_modules::BaseModuleKind;
@@ -146,7 +147,7 @@ impl SimWorld {
                 continue;
             };
             // Building frame: +x right, +z forward along the yaw (`sin`, `cos`).
-            let (fx, fz) = (b.yaw.sin(), b.yaw.cos());
+            let (fx, fz) = (b.yaw.psin(), b.yaw.pcos());
             let (rx, rz) = (fz, -fx);
             out.push(BritishBaseGun {
                 building_id: b.id,
@@ -711,7 +712,7 @@ impl SimWorld {
     fn m84_scatter(&mut self, (x, z): (f32, f32), radius: f32) -> (f32, f32) {
         let r = radius * self.next_rand_f32().sqrt();
         let a = self.next_rand_f32() * std::f32::consts::TAU;
-        (x + r * a.sin(), z + r * a.cos())
+        (x + r * a.psin(), z + r * a.pcos())
     }
 
     /// Red smoke on `target` now, and the rounds of a paid 25-pounder call queued on their

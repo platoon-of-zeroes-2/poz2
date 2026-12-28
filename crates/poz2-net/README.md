@@ -22,7 +22,10 @@ Both use the same frame: a 4-byte big-endian length, then one JSON `NetMessage`
   in-sync players reported a tick, the majority hash wins (a tie goes to the group with the
   lowest player id). A peer that disagrees gets `DesyncDetected`, the server asks a healthy
   peer for a snapshot (`SnapshotRequest` / `SnapshotOffer`) and sends the peer
-  `ResyncSnapshot { tick, state_hash, snapshot_bytes, catch_up }`. The match never stops.
+  `ResyncSnapshot { tick, state_hash, snapshot_bytes, catch_up }`. Everybody gets
+  `DesyncAlert { tick, players, names }` and the match pauses (`TacticalPause`) until
+  `DesyncResolved`, for a minute at most: whoever has not loaded the world by then is let go and
+  may reconnect. A player may ask for a fresh world at any time (`RequestResync`).
 * **Reconnect.** `Welcome` carries a `reconnect_token: u64`. If a player's stream drops, the
   seat goes `Disconnected`; after the grace window (5 s) the server seals
   `SimCommand::SetAiTakeover { enabled: true }` for that player, so every sim hands the army
@@ -67,6 +70,30 @@ again by itself is pointless.
 * A catch-up is cut into frames of 8 MiB at most. A LAN match with more than 48 MiB of orders
   cannot be rejoined, and the player is told.
 
+## Desyncs on a LAN or P2P host
+
+The host's world is the right one. `TickBundle::host_state_hash` is its hash before the tick's
+orders, and the guest's game answers each with `NetClient::report_state_hash(tick, own_hash)`.
+
+1. The first hash that differs: every guest gets `ResyncMsg::DesyncAlert { tick, players, names }`
+   (`NetClient::poll_resync`) and the hosting game `DesyncEvent::Detected`
+   (`NetHost::poll_desync_events`). The hosting game seals no tick while
+   `NetHost::is_desync_paused()`.
+2. `DesyncEvent::SnapshotWanted`: the hosting game calls
+   `NetHost::provide_resync_snapshot(tick, hash, bytes)` with its present world.
+3. The guest calls `NetClient::request_resync()`, gets `ResyncMsg::ResyncSnapshot`, drops its world
+   and the ticks it has waiting, loads the new one, calls `ack_resync(tick, hash)` and plays
+   `catch_up`.
+4. When nobody is out of step any more: `ResyncMsg::DesyncResolved` and
+   `DesyncEvent::Resolved`. The match goes on.
+
+`NetClient::rejoin()` joins the same seat again from scratch, with nothing to type, and
+`NetHost::drop_desynced_players()` goes on without a guest who cannot be helped.
+
+Lockstep needs the same arithmetic on every machine. The sine of the system's maths library is not
+the same on Linux and Windows, so `poz2-sim` and `poz2-map` use `poz2_map::portable_math`, and
+their `clippy.toml` forbids the system's.
+
 ## Seats, sides and starts
 
 Both lobbies follow the same rules. The left column is `ClientMsg` (LAN, P2P), the right one
@@ -86,6 +113,8 @@ Both lobbies follow the same rules. The left column is `ClientMsg` (LAN, P2P), t
   is on the other one.
 * **Allies against Axis.** A match with both sides on one team, or one side on both, does not
   start, and everybody is told why. Automatch checks its own pairs.
+* **Ready** is for the others to see. The host starts without waiting for it (`ForceStart`,
+  `NetHost::begin_start`).
 * **Starts** have one owner each. A team mate's claim stands; claiming one's own again frees it.
   Leaving, switching teams, another map and other map sides free it too. A LAN host shows the
   claims in `MatchLobbyConfig::start_picks` and turns them into
@@ -115,7 +144,12 @@ Both lobbies follow the same rules. The left column is `ClientMsg` (LAN, P2P), t
   `SetEloVisibility { public: true }`.
 * `RequestRematch { swap_sides }`: same seats, teams, factions, commanders and bulletins.
   `swap_sides` flips the start positions. A ready check follows.
-* Spectators (`Hello { spectator: true }`) get a snapshot, then live ticks.
+* Spectators (`Hello { spectator: true }`) get a snapshot, then ticks. `SpectatorPolicy` says who
+  may watch: `Delayed2m` (the default: behind by `SessionConfig::spectator_delay_ticks`, two
+  minutes unless the server says otherwise), `Live` (no delay) or `Disabled`. The lobby host sets
+  it before the start with `SetSpectatorPolicy`, and the players are told with the same message.
+  Under `Disabled` spectators are refused with "Spectating is disabled for this match." and the
+  match has no `MatchListing::live`. The LAN and P2P lobby has no spectators.
 * `Chat { text, team_only }`: a team line reaches the players of the sender's team and nobody
   else, in every phase; spectators only have the chat for everybody. Lines are stripped of
   control characters and cut at 240 characters. More than five in five seconds are dropped,
@@ -176,6 +210,12 @@ Forward or expose that port too. It speaks the same length-prefixed JSON frames
   player who waited N seconds face their own side. A match opens its own session (ports
   from `--session-ports LOW-HIGH`, any free port by default) with the seats reserved for the
   matched players.
+* **More to say about a search** (`SearchAutomatchWith`, `PartySearchWith`): `SearchOptions` adds
+  `mode_vetoes`, up to three maps for each queue (a queue without an entry goes by the older
+  `vetoes`), and `allow_spectators`. Vetoes are soft: when they cover the whole pool, one of the
+  least vetoed maps is played. One player who does not allow spectators is enough to run the match
+  under `SpectatorPolicy::Disabled`; a party goes by its leader's options.
+  `DirectoryMsg::search_with` picks the oldest message that says all of it.
 * **The room.** Matched players first meet in their session's lobby
   (`SessionLobby::is_automatch`) for 30 seconds (`--automatch-countdown-secs N`; 0 starts as
   soon as all have joined). They talk, see each other's `PlayerCard` and pick starts
@@ -200,6 +240,16 @@ Forward or expose that port too. It speaks the same length-prefixed JSON frames
   the key in the session `Hello` too (`PeerConfig::pubkey_hex`); their seat is held for it.
   The book is `<data-dir>/identities.json` (`poz2.identities.v1`). `poz2-web` writes it as
   well, and the server takes changes in while it runs.
+* **Friends** (`AddFriend`, `RespondFriendRequest`, `RemoveFriend`, `QueryFriends`): for verified
+  players only, by key, in `<data-dir>/friends.json` (`poz2.friends.v1`). At most 200 friends and
+  50 open requests to one player. Asking twice changes nothing, and two players who ask each other
+  are friends. `FriendsList` answers every change; `FriendRequestReceived` and `FriendPresence`
+  (`Offline`, `InMenu`, `InQueue`, `InMatch`) come by themselves, the latter within about a second.
+  `InMatch` covers this server's automatches and its custom room.
+* **Party invitations** (`InviteToParty`): to any verified player who is online, friend or not.
+  Whoever has no party gets one. The other side sees `PartyInviteReceived` and answers with
+  `RespondPartyInvite`; accepting is the same as `PartyJoin` with the code, and refusing sends the
+  leader `PartyInviteDeclined`. Party codes work as before.
 * **Player cards** (`GetPlayerCard`, `SessionSeat::card`): rank, record, global Elo, best
   premade team, CoH2 rank and country. The country is that of the linked Steam
   account, else that of the address, which needs `--geoip-csv <file>`: `first,last,CC` rows
@@ -293,7 +343,8 @@ need the feature), `tests/matchmaker.rs` (automatch pairing on an unvetoed map, 
 ladder surviving a restart, the browser list), `tests/automatch_room.rs` and
 `tests/matched_players.rs` (countdown, dodges, names, cards, the AI), `tests/team_chat.rs`,
 `tests/rejoin_loops.rs` and `tests/refusals.rs` (coming back, and being told why not),
-`tests/lobby_seats.rs` (armies, teams, starts, loadouts, map sides), `tests/room_codes.rs`, and `tests/loopback.rs`, which drives real
-TCP peers on 127.0.0.1 through 2v2 and 4v4 relay, spectator catch-up, disconnect / AI
+`tests/lobby_seats.rs` (armies, teams, starts, loadouts, map sides), `tests/friends.rs` (friends,
+presence, party invitations), `tests/spectator_policy.rs` (who may watch), `tests/room_codes.rs`,
+and `tests/loopback.rs`, which drives real TCP peers on 127.0.0.1 through 2v2 and 4v4 relay, spectator catch-up, disconnect / AI
 takeover / handback, desync recovery, dedicated and client-host failover, both draft modes,
 Elo, pause and rematch.

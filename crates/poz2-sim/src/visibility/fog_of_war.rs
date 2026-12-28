@@ -17,6 +17,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use serde::{Deserialize, Serialize};
 use crate::{SimWorld, TeamId};
 
@@ -158,8 +159,8 @@ impl SimWorld {
             if a.team == team && a.sight_radius_m > 0.0 {
                 let ahead = crate::SMOKE_PLANE_SIGHT_AHEAD_M;
                 push(
-                    a.x + a.yaw.sin() * ahead,
-                    a.z + a.yaw.cos() * ahead,
+                    a.x + a.yaw.psin() * ahead,
+                    a.z + a.yaw.pcos() * ahead,
                     a.sight_radius_m,
                     SightSource::Aircraft,
                     false,

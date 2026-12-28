@@ -5,6 +5,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use std::collections::BTreeSet;
 
 use poz2_rgd::{RgdTable, RgdValue};
@@ -253,7 +254,7 @@ impl Squad {
     /// from where the squad stands, as [`crate::SimWorld::fire_live_secondaries`] picks it.
     pub(crate) fn secondary_reaches(&self, enemy: &Squad) -> bool {
         let d2 = dist_sq(self.x, self.z, enemy.x, enemy.z);
-        let yaw = (enemy.x - self.x).atan2(enemy.z - self.z);
+        let yaw = (enemy.x - self.x).patan2(enemy.z - self.z);
         let bounces = |sw: &VehicleSecondaryWeapon| {
             let hull = enemy.role.is_vehicle() && enemy.armor_front > sw.weapon.pen_near * 4.0;
             sw.is_small_arms() && hull

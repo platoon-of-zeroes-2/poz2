@@ -6,6 +6,7 @@
 //!   BUG-598), and do something with a turn before the next one ([`AiM85::turns_again`],
 //!   BUG-602).
 
+use poz2_map::portable_math::PortableMath;
 use crate::{
     dist_sq, wrap_angle, BuildingKind, BuildingTech, Faction, ObservedEnemy, ObservedSquad,
     PlayerObservation, SimCommand, SquadId, SquadRole,
@@ -185,7 +186,7 @@ pub(crate) fn way_home(
     let last = before
         .filter(|b| gap(here, *b) > 4.0)
         .map(|b| bearing(here, b));
-    let ahead = |way: f32, d: f32| (here.0 + way.sin() * d, here.1 + way.cos() * d);
+    let ahead = |way: f32, d: f32| (here.0 + way.psin() * d, here.1 + way.pcos() * d);
     let exposed = |way: f32| -> f32 {
         let near =
             |&(x, z, r): &(f32, f32, f32), d: f32| (1.0 - gap(ahead(way, d), (x, z)) / r).max(0.0);

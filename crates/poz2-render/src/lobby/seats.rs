@@ -10,6 +10,9 @@ use super::*;
 
 /// What a host's seat is found by: the `player_id` it had when the port was opened.
 pub(super) fn own_seat_id(state: &LobbyState) -> Option<u8> {
+    if let Some(view) = &state.session_view {
+        return view.me;
+    }
     match &state.net {
         NetMode::Client { assigned_player_id, .. } => *assigned_player_id,
         NetMode::Host(_) => state.host_seat,
@@ -35,20 +38,30 @@ fn place_across(state: &LobbyState, idx: usize) -> Option<usize> {
 /// and any player's when hosting.
 pub(super) fn may_switch_team(state: &LobbyState, idx: usize) -> bool {
     let Some(seat) = state.lobby.slots.get(idx) else { return false };
+    if let Some(view) = &state.session_view {
+        return session_view::may_switch_team(view, seat);
+    }
     let human = matches!(seat.controller, SlotController::Human { .. });
     let own = is_local_human(state, idx) && (own_seat_id(state).is_some() || matches!(state.net, NetMode::Offline));
     human && !state.lobby.started && (own || matches!(state.net, NetMode::Host(_)))
 }
 
-/// The button's words: `Switch to Team 2` on the player's own seat, `Move to Team 2` elsewhere.
-pub(super) fn switch_label(state: &LobbyState, idx: usize) -> String {
-    let verb = if is_local_human(state, idx) { "Switch" } else { "Move" };
-    let to = state.lobby.slots.get(idx).map_or(2, |s| 2 - s.team.min(1));
-    format!("{verb} to Team {to}")
+/// What the arrow in the corner of seat `idx`'s card does, for the status line under the pointer.
+pub(super) fn switch_label(state: &LobbyState, idx: usize) -> &'static str {
+    let to_first = state.lobby.slots.get(idx).is_some_and(|seat| seat.team != 0);
+    match (is_local_human(state, idx), to_first) {
+        (true, false) => "Switch to Team 2",
+        (true, true) => "Switch to Team 1",
+        (false, false) => "Move this player to Team 2",
+        (false, true) => "Move this player to Team 1",
+    }
 }
 
 /// Switch Team: move the player of seat `idx` across.
 pub(super) fn switch_team(state: &mut LobbyState, idx: usize) {
+    if state.session_view.is_some() {
+        return session_view::switch_team(state, idx);
+    }
     let Some(seat) = state.lobby.slots.get(idx).cloned() else { return };
     if !may_switch_team(state, idx) {
         state.status_text = "Only your own seat can change teams; the host can move everyone.".into();
@@ -99,10 +112,17 @@ fn switch_offline(state: &mut LobbyState, from: usize) -> Result<(), String> {
 }
 
 /// What keeps the match from starting whatever the network says: the armies on a team, or a
-/// team with nobody in it.
+/// team with nobody in it. The waves of an offline wave defense need no enemy players.
 pub(super) fn line_up_problem(state: &LobbyState) -> Option<String> {
+    if state.session_view.as_ref().is_some_and(|view| view.session.is_automatch) {
+        return None;
+    }
     if let Some(why) = state.lobby.army_conflict() {
         return Some(why);
+    }
+    let waves = matches!(state.net, NetMode::Offline) && state.active_match_rules().coop_survival.is_some();
+    if waves || state.session_view.is_some() {
+        return None;
     }
     let on = |team: u8| {
         (0..state.lobby.slots.len()).filter(|i| state.lobby.slots[*i].team == team && slot_active(state, *i)).count()
@@ -346,7 +366,7 @@ mod tests {
 
         // The host sends Bob back, then changes teams too and still knows its own seat.
         let bobs = host.lobby.slots.iter().position(|s| Some(s.player_id) == own_seat_id(&guest)).unwrap();
-        assert_eq!(switch_label(&host, bobs), format!("Move to Team {}", 1 + from));
+        assert_eq!(switch_label(&host, bobs), format!("Move this player to Team {}", 1 + from));
         apply_button(&mut host, LobbyButton::Team(bobs as u8));
         assert_eq!(team_of(&host, "Bob"), Some(from), "{}", host.status_text);
         let own = own_place(&host);
@@ -377,7 +397,7 @@ mod tests {
         pull_host_lobby(&mut host);
         if host.lobby.slots[3].faction_code == "british" {
             assert!(line_up_problem(&host).unwrap().contains("both teams have Allied armies"));
-            assert!(status_banner(&host).contains("CANNOT START"), "{}", status_banner(&host));
+            assert!(match_pane::start_blocker(&host).unwrap().starts_with("CANNOT START: "));
         }
         // Whatever the host lobby lets through, the start does not.
         host.lobby.slots[3].faction_code = "british".into();

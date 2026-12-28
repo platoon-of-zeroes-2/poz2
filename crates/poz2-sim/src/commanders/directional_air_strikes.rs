@@ -11,6 +11,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -417,7 +418,7 @@ pub struct ActiveDirectionalStrike {
 
 impl ActiveDirectionalStrike {
     fn dir(&self) -> (f32, f32) {
-        (self.heading_rad.sin(), self.heading_rad.cos())
+        (self.heading_rad.psin(), self.heading_rad.pcos())
     }
 
     /// Where the guns open up (`lead_in` before the target along the heading).
@@ -673,7 +674,7 @@ impl SimWorld {
             if dx * dx + dz * dz < 1.0 {
                 0.0
             } else {
-                dx.atan2(dz)
+                dx.patan2(dz)
             }
         });
         self.launch_directional_strike(player_id, &spec, name, (x, z), heading);
@@ -733,7 +734,7 @@ impl SimWorld {
         heading: f32,
     ) {
         let team = self.players.get(player_id as usize).map_or(0, |p| p.team);
-        let (dx, dz) = (heading.sin(), heading.cos());
+        let (dx, dz) = (heading.psin(), heading.pcos());
         let total = spec.total_rounds();
         let impacts = total.clamp(1, MAX_STRIKE_IMPACTS);
         let per_impact_damage = spec.damage * total as f32 / impacts as f32;
@@ -748,7 +749,7 @@ impl SimWorld {
             let t_attack = spec.attack_time_secs * u;
             let along = -spec.lead_in_m + len * u;
             // The aim sways across the line; two wing guns land either side of it.
-            let sway = spec.sway_width_m * (std::f32::consts::TAU * spec.sway_hz * t_attack).sin();
+            let sway = spec.sway_width_m * (std::f32::consts::TAU * spec.sway_hz * t_attack).psin();
             let gun = if spec.guns >= 2 {
                 if i % 2 == 0 { -0.6 } else { 0.6 }
             } else {

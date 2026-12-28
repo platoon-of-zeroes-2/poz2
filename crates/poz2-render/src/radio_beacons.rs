@@ -48,6 +48,7 @@ pub fn select_beacon(ctrl: &mut PlayerControlState, id: u32) {
     ctrl.selected_building = None;
     ctrl.selected_defense = None;
     ctrl.selected_abandoned_weapon = None;
+    ctrl.selected_wreck = None;
     ctrl.selected_house = None;
     ctrl.arm_radio_beacon = false;
     ctrl.arm_building_rally = false;

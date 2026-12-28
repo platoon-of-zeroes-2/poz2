@@ -24,6 +24,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::combat::snipers::is_sniper_rifle;
 use crate::combat::soldier_fire_cycles::{FIRE_READY_EPS, fire_key, per_soldier_shooters, tick_cycle};
 use crate::stats::WeaponStats;
 use crate::{SIM_DT, SimWorld, Squad, SquadId};
@@ -45,6 +46,9 @@ pub struct LauncherAim {
     /// Until this tick the squad is still in the engagement of its last rocket: the reload
     /// cycle it waited out already holds the next aim.
     pub engaged_until: u64,
+    /// Last tick it fired.
+    #[serde(default)]
+    pub fired_tick: Option<u64>,
 }
 
 /// Whether `w` is a hand-held rocket or bomb launcher (Bazooka, Panzerschreck, PIAT).
@@ -74,17 +78,25 @@ pub(crate) fn ground_slot(sq: &Squad) -> Option<usize> {
 
 impl SimWorld {
     /// Hold weapon `slot` of squad `id` on its target for this tick; `true` once it may fire.
-    /// Always `true` for anything but an infantry squad's launcher. Call it only when the
-    /// weapon is loaded, in range and bearing.
+    /// Always `true` for anything but an infantry squad's launcher or a sniper's rifle. Call it
+    /// only when the weapon is loaded, in range and bearing.
     pub(crate) fn launcher_takes_aim(
         &mut self,
         id: SquadId,
         slot: Option<usize>,
         w: &WeaponStats,
     ) -> bool {
-        if !is_handheld_launcher(w) || !self.squads.get(&id).is_some_and(|s| s.role.is_infantry()) {
+        if !(is_handheld_launcher(w) || is_sniper_rifle(w))
+            || !self.squads.get(&id).is_some_and(|s| s.role.is_infantry())
+        {
             return true;
         }
+        self.holds_aim(id, slot, first_aim_secs(w))
+    }
+
+    /// Hold weapon `slot` of squad `id` on its target for this tick; `true` once it has been
+    /// there for `secs`, or is still in the engagement of its last shot.
+    pub(crate) fn holds_aim(&mut self, id: SquadId, slot: Option<usize>, secs: f32) -> bool {
         let tick = self.tick;
         let aim = self.m52.launcher_aim.entry(fire_key(id, slot)).or_default();
         if tick <= aim.engaged_until {
@@ -94,7 +106,7 @@ impl SimWorld {
             aim.aimed_secs = 0.0;
         }
         aim.last_aim_tick = tick;
-        if aim.aimed_secs + 1e-4 >= first_aim_secs(w) {
+        if aim.aimed_secs + 1e-4 >= secs {
             return true;
         }
         aim.aimed_secs += SIM_DT;
@@ -109,14 +121,28 @@ impl SimWorld {
         w: &WeaponStats,
         cycle_secs: f32,
     ) {
-        if !is_handheld_launcher(w) {
-            return;
+        if is_handheld_launcher(w) || is_sniper_rifle(w) {
+            self.aimed_shot_fired(id, slot, cycle_secs);
         }
+    }
+
+    /// Weapon `slot` of squad `id` fired; its next shot, aim and all, is `cycle_secs` away.
+    pub(crate) fn aimed_shot_fired(&mut self, id: SquadId, slot: Option<usize>, cycle_secs: f32) {
         let ticks = (cycle_secs.max(0.0) / SIM_DT).ceil() as u64;
         let until = self.tick + ticks + AIM_GRACE_TICKS;
         let aim = self.m52.launcher_aim.entry(fire_key(id, slot)).or_default();
         aim.engaged_until = aim.engaged_until.max(until);
         aim.aimed_secs = 0.0;
+        aim.fired_tick = Some(self.tick);
+    }
+
+    /// Weapon `slot` of squad `id` came off its target (the squad walked, the tube swings round):
+    /// it is raised and aimed anew before the next shot.
+    pub(crate) fn lose_aim(&mut self, id: SquadId, slot: Option<usize>) {
+        if let Some(aim) = self.m52.launcher_aim.get_mut(&fire_key(id, slot)) {
+            aim.aimed_secs = 0.0;
+            aim.engaged_until = 0;
+        }
     }
 
     /// Seconds until the last of weapon `slot`'s soldiers on squad `id` has reloaded and aimed.

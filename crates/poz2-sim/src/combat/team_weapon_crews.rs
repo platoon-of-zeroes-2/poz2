@@ -8,6 +8,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use serde::{Deserialize, Serialize};
 use crate::{det_roll, dist_sq, DamageSource, SIM_DT, ShotEvent, SimWorld, Squad, SquadId};
 use crate::combat::pinned_infantry::{pinned_too_long_mult, target_suppression_mods};
@@ -223,7 +224,7 @@ impl SimWorld {
                 continue;
             };
             let target = self.squads[&tid].clone();
-            let yaw = (target.x - sq.x).atan2(target.z - sq.z);
+            let yaw = (target.x - sq.x).patan2(target.z - sq.z);
             if let Some(s) = self.squads.get_mut(&id) {
                 s.crew_aim_yaw = Some(yaw);
             }
@@ -405,7 +406,8 @@ pub fn team_weapon_teardown_secs(sq: &Squad) -> f32 {
 /// Least time a machine-gun crew takes to lift its gun (s). The Maxim and the M2HB author
 /// `teardown/duration` 0 and leave the pack-up to the crew's animation, which the sim does
 /// not wait for: without a floor their gun stood up, turned and rolled off within one tick.
-pub const MIN_HMG_TEARDOWN_SECS: f32 = 1.0;
+/// The Maxim's own campaign file (`maxim_m1910_hmg`) times the same pack-up at 1.5 s.
+pub const MIN_HMG_TEARDOWN_SECS: f32 = 1.5;
 
 /// The crew of a team weapon just picked up off the ground: the gun is not set up, so it
 /// packs up first and then deploys (`setup_progress` restarts from 0 once the pack-up is

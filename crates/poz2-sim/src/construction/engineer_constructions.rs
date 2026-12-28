@@ -10,9 +10,9 @@
 //!    ML-20 `ml_20_152mm_barrage_ability_mp`: 9 x 200, 8 m, 35-250 m, 70 s; leFH
 //!    `howitzer_105mm_barrage_ability_mp`: 10 x 160, 8 m, 35-250 m, 70 s). The gun stays on
 //!    its emplacement; a wiped crew leaves the usual abandoned team weapon that any infantry
-//!    can recrew, and a recrewed gun is held on the emplacement again. Built guns answer enemy
-//!    barrages (counter-battery) until [`crate::SimCommand::ToggleEmplacementCounterBattery`]
-//!    switches it off.
+//!    can recrew, and a recrewed gun is held on the emplacement again. A built gun waits
+//!    for its orders, as in retail; [`crate::SimCommand::ToggleEmplacementCounterBattery`]
+//!    has it answer enemy barrages, which spends the barrage its crew would be ordered to fire.
 //! *  **Airborne Rally Point** (`soviet_rally_point_airbourne_mp`, 240 hp, 100 MP / 15 fuel,
 //!    90 s): `spawner_ext/reinforce_radius` 20 m, `repair_station_ext` medics (`medic_mp`,
 //!    30 m) and the `airbourne_retreat_point_mp` retreat point (`initial_delay_time` 10 s):
@@ -332,10 +332,6 @@ impl SimWorld {
                 sq.retail_squad = site.sbps.clone();
             }
         }
-        // Built guns answer enemy barrages until switched off.
-        self.m23
-            .counter_battery
-            .insert(id, EMPLACEMENT_COUNTER_BATTERY_STEM.to_string());
         let name = self
             .squads
             .get(&id)

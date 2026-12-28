@@ -8,6 +8,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use serde::{Deserialize, Serialize};
 use crate::*;
 
@@ -178,7 +179,7 @@ impl SimWorld {
             let step = (MEDIC_RUNNER_SPEED * SIM_DT).min(d);
             run.x += (gx - run.x) / d * step;
             run.z += (gz - run.z) / d * step;
-            run.facing_yaw = (gx - run.x).atan2(gz - run.z);
+            run.facing_yaw = (gx - run.x).patan2(gz - run.z);
             run.cur_speed = MEDIC_RUNNER_SPEED;
             run.state = if goal.is_some() {
                 MedicRunnerState::Jogging

@@ -153,6 +153,7 @@ fn a_kubelwagen_in_detection_mode_shows_infantry_on_its_owners_minimap() {
     let car = unit(&mut w, 0, KUBEL, (0.0, 0.0), 0);
     let near = unit(&mut w, 1, MEN, (0.0, 70.0), 0);
     let sniper = unit(&mut w, 1, SNIPER, (60.0, 0.0), 0);
+    w.add_crater(60.0, 0.0, 3.0, 0.5, false);
     unit(&mut w, 1, MEN, (0.0, 90.0), 0);
     unit(&mut w, 1, T34, (0.0, -60.0), 0);
     unit(&mut w, 2, MEN, (0.0, 20.0), 0);

@@ -45,13 +45,29 @@ pub(crate) fn button(
     bg: Color,
     edge: Color,
 ) {
+    button_as_high(parent, kind, label, role, width, Val::Px(height), size, bg, edge);
+}
+
+/// [`button`] with a height that need not be in pixels.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn button_as_high(
+    parent: &mut ChildBuilder<'_>,
+    kind: impl Bundle,
+    label: &str,
+    role: impl Bundle,
+    width: Val,
+    height: Val,
+    size: f32,
+    bg: Color,
+    edge: Color,
+) {
     parent
         .spawn((
             Button,
             kind,
             Node {
                 width,
-                height: Val::Px(height),
+                height,
                 flex_shrink: 0.0,
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
@@ -101,4 +117,17 @@ pub(crate) fn set_color(color: &mut Mut<TextColor>, want: Color) {
     if color.0 != want {
         color.0 = want;
     }
+}
+
+/// `1,642`, rounded.
+pub(crate) fn thousands(value: f64) -> String {
+    let digits = format!("{:.0}", value.max(0.0));
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }

@@ -3,6 +3,7 @@
 //! Ranks 16 to 20 get a strategy (four per army, picked from a seed) and human-style micro
 //! on top of rank 15. They get nothing a human does not have: the same resources, income,
 //! popcap, unit stats and fog of war.
+use poz2_map::portable_math::PortableMath;
 use std::collections::BTreeSet;
 
 use super::ai_elite::*;
@@ -1263,7 +1264,7 @@ fn mg_scene() -> (PlayerObservation, ThreatMark) {
         kind: ThreatKind::MachineGun,
         x: 40.0,
         z: 0.0,
-        aim: (-40.0f32).atan2(0.0),
+        aim: (-40.0f32).patan2(0.0),
         seen_tick: obs.tick,
     };
     (obs, mark)
@@ -1369,7 +1370,7 @@ fn an_own_mg_that_is_not_shooting_the_enemy_in_its_reach_turns_onto_it() {
             "L{level} MG moved instead of turning"
         );
         assert!(
-            angle_diff(f, (0.0f32).atan2(-25.0)).abs() < 0.05,
+            angle_diff(f, (0.0f32).patan2(-25.0)).abs() < 0.05,
             "L{level} MG faces {f:.2}"
         );
         // It is not turned again every think.
@@ -1416,7 +1417,7 @@ fn an_own_at_gun_turns_onto_the_vehicle_it_is_not_shooting() {
             })
             .unwrap_or_else(|| panic!("L{level} AT gun did not turn: {cmds:?}"));
         assert!(
-            angle_diff(f, (30.0f32).atan2(20.0)).abs() < 0.05,
+            angle_diff(f, (30.0f32).patan2(20.0)).abs() < 0.05,
             "L{level} AT gun faces {f:.2}"
         );
     }

@@ -2,6 +2,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use crate::{building_obstacle_radius, BuildingKind, SimWorld};
 use crate::pathing::NavAgent;
 
@@ -46,7 +47,7 @@ impl SimWorld {
         }
         (0..BUILD_SITE_GROUND_SAMPLES).all(|k| {
             let a = k as f32 * std::f32::consts::TAU / BUILD_SITE_GROUND_SAMPLES as f32;
-            !blocked(x + a.sin() * r, z + a.cos() * r)
+            !blocked(x + a.psin() * r, z + a.pcos() * r)
         })
     }
 }

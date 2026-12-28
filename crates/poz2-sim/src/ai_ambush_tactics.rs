@@ -9,6 +9,7 @@
 //! * **Volleys** ([`Rule::GunVolley`]): two anti-tank guns open fire on a tank when both reach
 //!   it, not one after the other.
 
+use poz2_map::portable_math::PortableMath;
 use crate::ai_capture_discipline::own;
 use crate::ai_ladder::{AiM86, Rule, SEC};
 use crate::ai_ladder_tactics::{Desk, bearing, dist, press};
@@ -152,8 +153,8 @@ impl AiM86 {
             let secs = ago as f32 / SEC as f32;
             let run = t.speed * (secs + 2.0).min(4.0);
             let at = (
-                t.at.0 + t.heading.sin() * run,
-                t.at.1 + t.heading.cos() * run,
+                t.at.0 + t.heading.psin() * run,
+                t.at.1 + t.heading.pcos() * run,
             );
             let lost = (SEC..8 * SEC).contains(&ago) && obs.m68b.enemy(*id).is_none();
             (lost && t.hp < 0.95 && covered(at)).then_some(at)

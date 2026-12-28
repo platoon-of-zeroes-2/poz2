@@ -1,5 +1,6 @@
 //! Milestone 85 tests: the AI rules of BUG-527 to BUG-558, one by one. What they are worth
 //! together is measured over whole matches (`poz2 gameplay-bench`, `docs/bug-log.md`).
+use poz2_map::portable_math::PortableMath;
 use std::collections::BTreeMap;
 
 use crate::{
@@ -599,7 +600,7 @@ fn bug534_a_gun_in_contact_stays_and_turns_to_the_enemy() {
     // It is not turned again before it is set up, and stays all the while.
     assert_eq!(m85.gun_in_contact(&later(&obs, 2), &gun), Some(None));
     assert!(matches!(
-        m85.gun_in_contact(&later(&obs, 5), &gun),
+        m85.gun_in_contact(&later(&obs, 11), &gun),
         Some(Some(_))
     ));
     // Vehicles are the anti-tank gun's business, and riflemen are not.
@@ -642,6 +643,37 @@ fn bug534_a_gun_keeps_its_post() {
         !m85.on_post(&later(&obs, 22), &gun, &post(60.0, 0.0)),
         "a post far away is another matter"
     );
+}
+
+/// Whichever rules want a gun to look another way where it stands, it is turned once and then
+/// left to shoot. A move to somewhere else goes through.
+#[test]
+fn a_gun_is_not_turned_by_one_rule_after_the_other() {
+    let mut obs = bare(Faction::Wehrmacht);
+    obs.own_squads = vec![squad(10, SquadRole::MachineGun, 0.0, 0.0)];
+    obs.m85.guns = vec![pose(10, 0.0)];
+    let mut m85 = AiM85::default();
+    let mut passes = |secs: u64, x: f32, yaw: f32| {
+        let mut cmds = vec![SimCommand::Move { squad_id: 10, x, z: 0.0, facing: Some(yaw) }];
+        m85.guns_finish_turning(&later(&obs, secs), &mut cmds);
+        !cmds.is_empty()
+    };
+    assert!(passes(0, 0.0, 1.5));
+    assert!(!passes(2, 0.0, -1.5));
+    assert!(passes(3, 30.0, -1.5), "off to another post");
+    assert!(!passes(9, 0.0, 0.0));
+    assert!(passes(10, 0.0, 0.0));
+}
+
+/// An infantry gun shoots all round: its crew is not made to take it up for that.
+#[test]
+fn an_infantry_gun_is_not_turned_for_its_target() {
+    let mut obs = bare(Faction::Okw);
+    obs.own_squads = vec![squad(10, SquadRole::Mortar, 0.0, 0.0)];
+    obs.m85.guns = vec![GunPose { half_arc: std::f32::consts::PI, ..pose(10, 0.0) }];
+    let gun = obs.own_squads[0].clone();
+    let cmd = SimCommand::Move { squad_id: 10, x: 0.0, z: 0.0, facing: Some(3.0) };
+    assert!(AiM85::default().on_post(&obs, &gun, &cmd));
 }
 
 #[test]
@@ -1433,7 +1465,7 @@ fn bug608_a_gun_with_riflemen_before_it_and_no_friends_goes_back() {
         assert!(gap(to, (30.0, 0.0)) > 48.0 && to.0 < 0.0, "{role:?} {to:?}");
         assert_eq!(cmds.len(), 1, "and not to its post: {cmds:?}");
         assert!(
-            matches!(cmds[0], SimCommand::Move { facing: Some(f), .. } if f.sin() > 0.9),
+            matches!(cmds[0], SimCommand::Move { facing: Some(f), .. } if f.psin() > 0.9),
             "it looks at them from there: {cmds:?}"
         );
         let stays = |change: &dyn Fn(&mut PlayerObservation)| {
@@ -1759,7 +1791,7 @@ fn bug610_the_upper_levels_step_out_of_fires_too() {
         }];
         let round = (0..24).map(|k| k as f32 * std::f32::consts::TAU / 24.0);
         tank.m85.fires = round
-            .flat_map(|a| [6.0, 9.0, 12.0].map(|d| fire(d * a.sin(), d * a.cos())))
+            .flat_map(|a| [6.0, 9.0, 12.0].map(|d| fire(d * a.psin(), d * a.pcos())))
             .collect();
         if n >= 16 {
             assert!(sent(&tank).is_some(), "level {n}: the tank stays");

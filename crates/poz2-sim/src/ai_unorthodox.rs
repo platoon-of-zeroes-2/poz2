@@ -15,6 +15,7 @@
 //! Everything is read from the [`PlayerObservation`] in id order: the same observation always
 //! gives the same orders, and nothing hidden by the fog is used.
 
+use poz2_map::portable_math::PortableMath;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -295,7 +296,7 @@ impl SimWorld {
         let rays = eyes.iter().flat_map(|p| {
             (0..OPEN_RAYS).map(move |k| {
                 let a = k as f32 * std::f32::consts::TAU / OPEN_RAYS as f32;
-                (*p, (a.sin(), a.cos()))
+                (*p, (a.psin(), a.pcos()))
             })
         });
         let free: usize = rays
@@ -596,7 +597,7 @@ impl AiM86 {
                 jobs.push(WireJob {
                     key: 90_000 + g.building_id * 4 + i as u32,
                     at: o.step,
-                    yaw: dx.atan2(-dz),
+                    yaw: dx.patan2(-dz),
                 });
             }
         }
@@ -635,7 +636,7 @@ fn wall_jobs(obs: &PlayerObservation, points: &[At], foe: At) -> Vec<WireJob> {
             jobs.push(WireJob {
                 key: 200_000 + c.id % 1_000_000,
                 at: (c.x + nx * WIRE_OFF_WALL_M, c.z + nz * WIRE_OFF_WALL_M),
-                yaw: nx.atan2(-nz),
+                yaw: nx.patan2(-nz),
             });
         }
     }
@@ -659,7 +660,7 @@ fn mine_jobs(obs: &PlayerObservation, foe: At) -> Vec<WireJob> {
             jobs.push(WireJob {
                 key: 2_000_000 + cell * 2 + i as u32,
                 at,
-                yaw: way.0.atan2(-way.1),
+                yaw: way.0.patan2(-way.1),
             });
         }
     }

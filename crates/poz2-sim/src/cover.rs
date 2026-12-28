@@ -8,6 +8,8 @@ pub mod cover_snapping;
 pub(crate) mod cover_vaulting;
 pub(crate) mod directional_cover;
 #[cfg(test)]
+mod directional_cover_tests;
+#[cfg(test)]
 pub(crate) mod hedgerows_and_at_guns_tests;
 pub mod tank_trap_cover;
 pub mod wall_hopping;

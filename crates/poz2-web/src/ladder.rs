@@ -6,6 +6,12 @@
 //! them, armies, ratings and results, and from `identities.json` whether a name is verified,
 //! its country, its CoH2 rank and its imported CoH2 record. Nothing else in the files can reach
 //! the page.
+//!
+//! A **position** is a place on a board, 1 for the highest Elo. A **rank** is a level from 1 to 20
+//! that depends on the Elo alone. The pages call them `#1` and `Lv 15`.
+//!
+//! How many players wait in the automatch queues is not in these files: the game asks the
+//! matchmaker itself (`queue_pulse` of its server info).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
@@ -143,13 +149,14 @@ struct PlayedBy {
 /// One line of a leaderboard.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Row {
-    /// 1-based place on the board asked for.
+    /// 1-based place on the board asked for: the whole queue's, or that of one army in it.
     pub position: usize,
     pub name: String,
     pub faction: String,
     pub army: &'static str,
     pub mode: Mode,
     pub elo: i64,
+    /// The level 1 to 20 for this Elo, not a place.
     pub rank: u8,
     pub wins: u32,
     pub losses: u32,
@@ -167,6 +174,23 @@ pub struct Row {
     /// standings start them at, `army` the one they play best there ([`ANY_ARMY`] when CoH2
     /// knows none in this queue).
     pub coh2_seed: bool,
+}
+
+/// The highest place a player holds on the board of one queue and army.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BestPosition {
+    pub position: usize,
+    pub mode: Mode,
+    pub faction: String,
+    pub army: &'static str,
+}
+
+impl BestPosition {
+    /// Of a player's [`Ladder::player`] rows. Of equal places, the one with the higher Elo.
+    pub fn of(ratings: &[Row]) -> Option<Self> {
+        let best = ratings.iter().min_by_key(|row| (row.position, std::cmp::Reverse(row.elo)))?;
+        Some(Self { position: best.position, mode: best.mode, faction: best.faction.clone(), army: best.army })
+    }
 }
 
 /// A player with a linked Steam account, whether or not they have a rating here.
@@ -470,6 +494,8 @@ impl<'a> People<'a> {
     }
 }
 
+/// Who has played `mode` here, in the order of `poz2_net::LadderStore`: the higher Elo, then more
+/// wins, then the name, then the army.
 fn places(file: &LadderFile, people: &People, mode: Mode, army: Option<&str>) -> Vec<Row> {
     let mut entries: Vec<&Entry> = file
         .entries
@@ -477,7 +503,11 @@ fn places(file: &LadderFile, people: &People, mode: Mode, army: Option<&str>) ->
         .filter(|e| e.mode == mode && e.wins + e.losses > 0 && army.is_none_or(|a| e.faction == a))
         .collect();
     entries.sort_by(|a, b| {
-        b.elo.total_cmp(&a.elo).then(b.wins.cmp(&a.wins)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        b.elo
+            .total_cmp(&a.elo)
+            .then(b.wins.cmp(&a.wins))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.faction.cmp(&b.faction))
     });
     let rows = entries.into_iter().enumerate().map(|(i, e)| {
         let key = name_key(&e.name);
@@ -714,6 +744,13 @@ mod tests {
         let rows = ann["ratings"].as_array().unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!((rows[0]["mode"].as_str(), rows[0]["position"].as_u64()), (Some("1v1"), Some(1)), "best Soviet");
+        assert_eq!(
+            ann["best_position"],
+            serde_json::json!({ "position": 1, "mode": "1v1", "faction": "soviet", "army": "Soviet" }),
+            "first on both boards: the one with more Elo"
+        );
+        let joanna = json(&app, "/api/ladder/player?name=Joanna").await;
+        assert_eq!((&joanna["ratings"][0]["position"], &joanna["best_position"]["position"]), (&2.into(), &2.into()));
         let matches = ann["matches"].as_array().unwrap();
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0]["map"], "Rails And Metal");
@@ -721,12 +758,31 @@ mod tests {
         assert_eq!(matches[0]["players"][0]["elo_change"], 12);
         assert_eq!(get(&app, "/api/ladder/player?name=").await.0, StatusCode::BAD_REQUEST);
         let nobody = json(&app, "/api/ladder/player?name=nobody").await;
-        assert!(nobody["ratings"].as_array().unwrap().is_empty());
+        assert!(nobody["ratings"].as_array().unwrap().is_empty() && nobody["best_position"].is_null());
 
         let recent = json(&app, "/api/matches").await;
         let modes: Vec<&str> = recent["matches"].as_array().unwrap().iter().map(|m| m["mode"].as_str().unwrap()).collect();
         assert_eq!(modes, ["2v2", "1v1"], "newest first");
         assert_eq!(json(&app, "/api/matches?mode=1v1").await["matches"].as_array().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn equal_elo_is_placed_by_wins_then_name() {
+        let root = temp_root();
+        let entry = |name: &str, wins: u32| {
+            serde_json::json!({ "name": name, "faction": "soviet", "mode": "OneVOne", "elo": 1200.0, "wins": wins, "losses": 0 })
+        };
+        let ladder = serde_json::json!({ "entries": { "1": entry("cid", 3), "2": entry("Bo", 3), "3": entry("Dee", 9) } });
+        std::fs::write(root.join("ladder.json"), ladder.to_string()).unwrap();
+        let app = app(&root, AppConfig::default());
+        let board = json(&app, "/api/ladder?mode=1v1").await;
+        for (i, name) in ["Dee", "Bo", "cid"].into_iter().enumerate() {
+            let row = &board["rows"][i];
+            assert_eq!((&row["name"], &row["position"]), (&name.into(), &(i + 1).into()));
+            let alone = json(&app, &format!("/api/ladder/player?name={name}")).await;
+            assert_eq!(alone["ratings"][0]["position"], i + 1, "{name}");
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -792,6 +848,9 @@ mod tests {
         assert!(!page.contains("<script>") && !page.contains("style=") && !page.contains("onclick"), "the policy forbids it");
         let (_, _, script) = get(&with, "/ladder.js").await;
         assert!(!script.contains("innerHTML"));
+        // The place comes first, and is not called a rank.
+        assert!(page.contains(r#"<thead><tr><th scope="col" title="Place on this board, by Elo">Position</th>"#));
+        assert!(script.contains("place(row.position)") && script.contains("data.best_position"));
         let without = crate::router(Store::open(root.join("bugs")).unwrap(), AppConfig::default());
         for uri in ["/ladder", "/api/ladder?mode=1v1", "/api/ladder/player?name=a", "/api/matches"] {
             assert_eq!(get(&without, uri).await.0, StatusCode::NOT_FOUND, "{uri}");

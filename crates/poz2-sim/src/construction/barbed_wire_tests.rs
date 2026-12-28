@@ -1,5 +1,6 @@
 //! Finished barbed wire stops everyone on foot (BUG-685): they go round it, cut it, or walk
 //! through where it was cut, crushed or blown up. Nobody who builds it is left inside it.
+use poz2_map::portable_math::PortableMath;
 use crate::vehicles::bulletins_and_crush_tests::{built, clear_field, field, world};
 use crate::*;
 
@@ -151,14 +152,14 @@ fn a_retreat_leads_round_wire() {
     clear_field(&mut w, &[id]);
     let hq = (w.players[0].hq_x, w.players[0].hq_z);
     // Across the straight way home, five metres on.
-    let len = (hq.0 - LANE_X).hypot(hq.1 - 20.0);
+    let len = (hq.0 - LANE_X).phypot(hq.1 - 20.0);
     let (ux, uz) = ((hq.0 - LANE_X) / len, (hq.1 - 20.0) / len);
     for i in 0..5u8 {
         let k = (f32::from(i) - 2.0) * PIECE_M;
         let (x, z) = (LANE_X + ux * 6.0 - uz * k, 20.0 + uz * 6.0 + ux * k);
         let id = FIRST_ID + u32::from(i);
         let mut d = built(id, Faction::Wehrmacht, FieldDefenseKind::BarbedWire, x, z);
-        d.yaw = (-uz).atan2(ux);
+        d.yaw = (-uz).patan2(ux);
         let (ax, az) = crate::protocol::defense_axis(d.yaw);
         if (ax * ux + az * uz).abs() > 0.1 {
             d.yaw = -d.yaw;
@@ -277,7 +278,7 @@ fn the_builders_of_wire_are_not_trapped_by_it() {
                 let was = men(&w, id);
                 w.step();
                 for (a, b) in was.iter().zip(men(&w, id)) {
-                    let step = (a.0 - b.0).hypot(a.1 - b.1);
+                    let step = (a.0 - b.0).phypot(a.1 - b.1);
                     assert!(step < 1.0, "{who}: a man jumped {step:.2} m");
                 }
                 let up = w.field_defenses.last().is_some_and(|d| d.build_progress >= 0.999);
@@ -321,7 +322,7 @@ fn a_line_of_wire_leaves_its_builders_on_their_side() {
         let was = men(&w, id);
         w.step();
         for (a, b) in was.iter().zip(men(&w, id)) {
-            assert!((a.0 - b.0).hypot(a.1 - b.1) < 1.0, "a man jumped");
+            assert!((a.0 - b.0).phypot(a.1 - b.1) < 1.0, "a man jumped");
         }
         ticks += 1;
         assert!(ticks < 240 * SIM_TICK_HZ, "the line gets built");
@@ -343,7 +344,7 @@ fn a_squad_standing_where_wire_goes_up_walks_out_of_it() {
         let was = men(&w, id);
         w.step();
         for (a, b) in was.iter().zip(men(&w, id)) {
-            assert!((a.0 - b.0).hypot(a.1 - b.1) < 1.0, "a man jumped");
+            assert!((a.0 - b.0).phypot(a.1 - b.1) < 1.0, "a man jumped");
         }
     }
     for p in men(&w, id) {

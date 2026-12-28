@@ -10,9 +10,10 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
 
-use poz2_net::{LadderStanding, TeamSize, normalize_faction};
-use serde::Deserialize;
+use poz2_net::{LadderStanding, MatchRecord, TeamSize, normalize_faction};
+use serde::{Deserialize, Deserializer};
 use serde::de::DeserializeOwned;
 
 use crate::bug_report::encode_uri_component;
@@ -23,6 +24,12 @@ use crate::postgame::clip_chars;
 
 /// No answer is longer than this.
 const ANSWER_LIMIT: u64 = 256 * 1024;
+/// Matches asked for with a player's record.
+pub(crate) const CAREER_MATCHES: u32 = 40;
+/// Players the site is asked about at the same time.
+const ASKS_AT_ONCE: usize = 4;
+/// How long a question the site did not answer rests.
+const ASK_AGAIN: Duration = Duration::from_secs(60);
 
 /// A question on its way to the site, off the frame loop.
 pub(crate) struct Ask<T>(Mutex<Receiver<Option<T>>>);
@@ -60,6 +67,7 @@ pub(crate) struct Coh2Board {
     pub leaderboard_rank: Option<u32>,
     pub wins: u32,
     pub losses: u32,
+    pub drops: u32,
 }
 
 impl Coh2Board {
@@ -87,6 +95,86 @@ pub(crate) struct Coh2Match {
     pub duration_secs: u32,
 }
 
+/// What a player earned here with one army in one queue.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub(crate) struct Rating {
+    /// 1-based place among the players of that army and queue.
+    pub position: u32,
+    pub faction: String,
+    pub mode: String,
+    pub elo: f64,
+    pub rank: u8,
+    pub wins: u32,
+    pub losses: u32,
+    pub streak: i32,
+    pub global_elo: f64,
+}
+
+/// A finished automatch.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub(crate) struct SiteMatch {
+    pub mode: String,
+    pub map: String,
+    pub duration_secs: u32,
+    pub winning_team: u8,
+    /// Seconds since 1970, UTC.
+    #[serde(rename = "ended_at", deserialize_with = "epoch")]
+    pub ended_unix: u64,
+    pub players: Vec<SiteMatchPlayer>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub(crate) struct SiteMatchPlayer {
+    pub name: String,
+    pub faction: String,
+    pub team: u8,
+    pub elo: f64,
+    pub elo_change: f64,
+}
+
+impl SiteMatch {
+    pub fn player(&self, name: &str) -> Option<&SiteMatchPlayer> {
+        self.players.iter().find(|p| p.name.trim().eq_ignore_ascii_case(name.trim()))
+    }
+
+    /// The same match as `poz2-server` tells of it.
+    fn from_record(record: &MatchRecord) -> Self {
+        let player = |p: &poz2_net::MatchPlayer| SiteMatchPlayer {
+            name: p.name.clone(),
+            faction: p.faction.clone(),
+            team: p.team,
+            elo: p.new_elo,
+            elo_change: p.new_elo - p.old_elo,
+        };
+        Self {
+            mode: record.mode.label().into(),
+            map: crate::lobby::online::map_title(&record.map),
+            duration_secs: record.duration_secs,
+            winning_team: record.winning_team,
+            ended_unix: record.ended_unix,
+            players: record.players.iter().map(player).collect(),
+        }
+    }
+}
+
+fn epoch<'de, D: Deserializer<'de>>(from: D) -> Result<u64, D::Error> {
+    Ok(epoch_of(&String::deserialize(from)?).unwrap_or(0))
+}
+
+/// Seconds since 1970 of `2000-02-29T00:00:00Z`, the one form the site writes.
+fn epoch_of(utc: &str) -> Option<u64> {
+    let part = |at: std::ops::Range<usize>| utc.get(at)?.parse::<i64>().ok();
+    let (year, month, day) = (part(0..4)?, part(5..7)?, part(8..10)?);
+    let secs = part(11..13)? * 3_600 + part(14..16)? * 60 + part(17..19)?;
+    // Counted from a March, so that a leap day is the last of its year.
+    let (y, m) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
+    let days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + day - 1 - 719_468;
+    u64::try_from(days * 86_400 + secs).ok()
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 struct LinkedPlayer {
@@ -102,6 +190,10 @@ struct LinkedPlayer {
 pub(crate) struct Career {
     pub name: Option<String>,
     player: Option<LinkedPlayer>,
+    /// Best first.
+    pub ratings: Vec<Rating>,
+    /// Newest first.
+    pub matches: Vec<SiteMatch>,
     pub coh2_boards: Vec<Coh2Board>,
     pub coh2_recent_matches: Vec<Coh2Match>,
 }
@@ -243,9 +335,15 @@ pub(crate) struct SiteLadder {
     own: Option<Ask<Career>>,
     /// The local player.
     pub career: Option<Career>,
-    asking: Option<(String, Ask<Career>)>,
+    asking: Vec<(String, Ask<Career>)>,
     /// Others who were looked at, by lower-case name. `None`: the site did not say.
     others: BTreeMap<String, Option<Career>>,
+    /// When the site last gave no answer about a player.
+    failed: BTreeMap<String, Instant>,
+    /// The matches `poz2-server` keeps of the player looked at last.
+    server_matches: Option<(String, Vec<SiteMatch>)>,
+    /// Counts the answers, so that who shows them can tell when there is news.
+    pub news: u32,
 }
 
 impl SiteLadder {
@@ -270,27 +368,64 @@ impl SiteLadder {
         self.others.get(&name.trim().to_lowercase())?.as_ref()
     }
 
-    /// Ask about the player called `name`, unless the site was asked before.
+    /// Ask about the player called `name`, unless the site has told, or failed to a moment ago.
     pub fn want(&mut self, name: &str, lobby: &LobbyState) {
         if is_me(name, lobby) && self.career.is_some() {
             return;
         }
         let key = name.trim().to_lowercase();
-        if key.is_empty() || self.others.contains_key(&key) || self.asking.as_ref().is_some_and(|(k, _)| *k == key) {
+        let known = match self.others.get(&key) {
+            Some(Some(_)) => true,
+            Some(None) => self.failed.get(&key).is_none_or(|at| at.elapsed() < ASK_AGAIN),
+            None => false,
+        };
+        // Whoever wants to know asks every frame; a full room takes its turn.
+        if !known && self.asking.len() < ASKS_AT_ONCE {
+            self.ask_about(name);
+        }
+    }
+
+    fn ask_about(&mut self, name: &str) {
+        let key = name.trim().to_lowercase();
+        if key.is_empty() || self.is_asking(name) {
             return;
         }
         match self.origin().and_then(|origin| Ask::get(career_of_name(&origin, name))) {
-            Some(ask) => self.asking = Some((key, ask)),
+            Some(ask) => self.asking.push((key, ask)),
             None => {
-                self.others.insert(key, None);
+                self.failed.insert(key.clone(), Instant::now());
+                self.others.entry(key).or_insert(None);
             }
         }
     }
 
-    /// Ask again about the player called `name`.
+    /// The answer about the player called `name` is on its way.
+    pub fn is_asking(&self, name: &str) -> bool {
+        let key = name.trim().to_lowercase();
+        self.asking.iter().any(|(asked, _)| *asked == key)
+    }
+
+    /// `poz2-server` listed the matches of the player called `name`.
+    pub fn server_listed(&mut self, name: &str, rows: &[MatchRecord]) {
+        self.server_matches = Some((name.trim().to_lowercase(), rows.iter().map(SiteMatch::from_record).collect()));
+        self.news += 1;
+    }
+
+    /// The finished automatches of the player called `name`, newest first: the site's list, or
+    /// the server's where the site has none.
+    pub fn matches_of(&self, name: &str, lobby: &LobbyState) -> &[SiteMatch] {
+        let career = self.career_of(name, lobby).map(|c| c.matches.as_slice()).filter(|m| !m.is_empty());
+        let key = name.trim().to_lowercase();
+        let server = self.server_matches.as_ref().filter(|(of, _)| *of == key).map(|(_, rows)| rows.as_slice());
+        career.or(server).unwrap_or_default()
+    }
+
+    /// Ask again about the player called `name`. What is known of them stays until the answer.
     pub fn refresh(&mut self, name: &str, lobby: &LobbyState) {
-        self.others.remove(&name.trim().to_lowercase());
-        self.want(name, lobby);
+        if is_me(name, lobby) && self.career.is_some() {
+            return self.ask_own(lobby);
+        }
+        self.ask_about(name);
     }
 
     /// The local player's record in `mode` with `faction`'s army, for a player without a rating here.
@@ -304,11 +439,11 @@ fn is_me(name: &str, lobby: &LobbyState) -> bool {
 }
 
 pub(crate) fn career_of_key(origin: &str, pubkey_hex: &str) -> String {
-    format!("{origin}/api/ladder/player?pubkey={pubkey_hex}&limit=5")
+    format!("{origin}/api/ladder/player?pubkey={pubkey_hex}&limit={CAREER_MATCHES}")
 }
 
 pub(crate) fn career_of_name(origin: &str, name: &str) -> String {
-    format!("{origin}/api/ladder/player?name={}&limit=5", encode_uri_component(name.trim()))
+    format!("{origin}/api/ladder/player?name={}&limit={CAREER_MATCHES}", encode_uri_component(name.trim()))
 }
 
 /// Take in what the site answered.
@@ -322,12 +457,29 @@ pub(crate) fn poll_site(online: &mut OnlineState) {
         // A site that does not answer now said nothing about what it said before.
         if answer.is_some() {
             online.site.career = answer;
+            online.site.news += 1;
         }
     }
-    if let Some(answer) = online.site.asking.as_mut().and_then(|(_, ask)| ask.poll())
-        && let Some((key, _)) = online.site.asking.take()
-    {
-        online.site.others.insert(key, answer);
+    let site = &mut online.site;
+    let mut answers = Vec::new();
+    site.asking.retain_mut(|(key, ask)| match ask.poll() {
+        Some(answer) => {
+            answers.push((std::mem::take(key), answer));
+            false
+        }
+        None => true,
+    });
+    for (key, answer) in answers {
+        if answer.is_some() {
+            site.failed.remove(&key);
+        } else {
+            site.failed.insert(key.clone(), Instant::now());
+        }
+        // No answer now says nothing about an earlier one.
+        if answer.is_some() || !site.others.contains_key(&key) {
+            site.others.insert(key, answer);
+        }
+        site.news += 1;
     }
 }
 

@@ -16,6 +16,7 @@
 //! shortens the short side of the depth scatter, and that a creeping barrage's sections
 //! take equal slices of its box from the click along the drag.
 
+use poz2_map::portable_math::PortableMath;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -413,7 +414,7 @@ impl RetailShell {
             .min(self.scatter_distance_max.max(0.0))
             * fog(self.fow_distance_mult);
         let short = (1.0 - self.scatter_distance_offset).clamp(0.0, 1.0);
-        (dist * half.tan(), depth * short, depth)
+        (dist * half.ptan(), depth * short, depth)
     }
 
     /// Seconds the round flies to a point `dist` m away on its retail arc; `None` when it has
@@ -774,7 +775,9 @@ impl SimWorld {
             &self.stats.indirect,
             sq.vet_level,
             dist,
-            sq.role == SquadRole::RocketArtillery,
+            // A tank's gun lies level like a rack does: the Brummbär's first bunker buster
+            // left the barrel the tick it was ordered.
+            sq.role == SquadRole::RocketArtillery || sq.role.is_vehicle() && !sq.weapon.is_mortar,
             sq.bulletin_mods.barrage_reload.max(0.05),
         )?;
         plan.archetype = archetype;
@@ -989,7 +992,7 @@ impl SimWorld {
         for _ in 0..fires {
             let r = burn.scatter * self.next_rand_f32().sqrt();
             let a = self.next_rand_f32() * std::f32::consts::TAU;
-            let (x, z) = (at.0 + r * a.sin(), at.1 + r * a.cos());
+            let (x, z) = (at.0 + r * a.psin(), at.1 + r * a.pcos());
             self.spawn_fire_zone(x, z, burn.radius, team, ticks, dps, source);
         }
     }
@@ -1285,7 +1288,11 @@ impl SimWorld {
             (FieldDefenseKind::MortarPit, SquadRole::LineInfantry)
         };
         let source = DamageSource::labeled(round.owner, gun.display_name(faction), role, !bofors);
+        self.m70.shelling = (!bofors).then_some(
+            crate::indirect::shelling_reveal::ShellPiece::Emplacement(round.defense_id),
+        );
         self.m85_burst(weapon, (round.x, round.z), &source);
+        self.m70.shelling = None;
     }
 }
 
@@ -1314,7 +1321,7 @@ pub(crate) fn shell_payload(shell: &RetailShell) -> GrenadePayload {
 /// A turret (`facing_angle` 360) turns alone. A hull turns at its retail rate, a crew swings
 /// its gun round as `step_movement` does ([`crate::team_weapon_pivot_rad`]).
 fn lay_gun(sq: &mut Squad, target: (f32, f32), facing_deg: f32) -> bool {
-    let yaw = (target.0 - sq.x).atan2(target.1 - sq.z);
+    let yaw = (target.0 - sq.x).patan2(target.1 - sq.z);
     if sq.role.is_vehicle() {
         if facing_deg >= TURRET_ONLY_FACING_DEG && sq.turret_traverse_rad_per_sec() > 0.0 {
             return crate::vehicles::vehicle_facing::aim_vehicle_gun(sq, yaw);

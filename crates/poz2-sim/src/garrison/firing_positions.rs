@@ -6,6 +6,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use crate::{dist_sq, Squad};
 
 impl Squad {
@@ -34,7 +35,7 @@ pub fn hold_prone_squad(sq: &mut Squad) {
     if let Some((x, z)) = dest
         && dist_sq(sq.x, sq.z, x, z) > 0.25
     {
-        let yaw = (x - sq.x).atan2(z - sq.z);
+        let yaw = (x - sq.x).patan2(z - sq.z);
         sq.facing_yaw = yaw;
         sq.turret_yaw = yaw;
     }

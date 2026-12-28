@@ -29,6 +29,7 @@
 //!
 //! Nothing here reads anything but the observation.
 
+use poz2_map::portable_math::PortableMath;
 use super::{
     TacticalAiController, TechStep, count_with_queue, fallback_toward_hq, is_anti_tank, pop_ok,
     role_unlocked_by_buildings, unit_cost,
@@ -1679,7 +1680,7 @@ pub fn dodge_exit(obs: &PlayerObservation, sq: &ObservedSquad, dirs: usize) -> O
     let mut best: Option<(f32, f32, f32)> = None;
     for k in 0..dirs.max(4) {
         let a = k as f32 * std::f32::consts::TAU / dirs.max(4) as f32;
-        let (dx, dz) = (a.sin(), a.cos());
+        let (dx, dz) = (a.psin(), a.pcos());
         for step in [4.0f32, 6.0, 8.0, 10.0, 13.0, 16.0] {
             let (x, z) = (sq.x + dx * step, sq.z + dz * step);
             if inside(obs, x, z) != (x, z) {
@@ -2265,7 +2266,7 @@ impl TacticalAiController {
             let Some(e) = self.elite.as_mut() else {
                 return;
             };
-            let want = (foe.x - sq.x).atan2(foe.z - sq.z);
+            let want = (foe.x - sq.x).patan2(foe.z - sq.z);
             let d = dist(sq.x, sq.z, foe.x, foe.z);
             let known = e.refaced.iter().find(|r| r.0 == sq.id).map(|r| r.1);
             // A gun set up some way this AI did not order: it is on target if it is in a
@@ -2288,7 +2289,7 @@ impl TacticalAiController {
             } else {
                 (sq.x, sq.z)
             };
-            let facing = (foe.x - x).atan2(foe.z - z);
+            let facing = (foe.x - x).patan2(foe.z - z);
             cmds.push(SimCommand::Move {
                 squad_id: sq.id,
                 x,
@@ -2334,12 +2335,12 @@ impl TacticalAiController {
                 handled.push(sq.id);
                 continue;
             }
-            let bearing = (sq.x - mark.x).atan2(sq.z - mark.z);
+            let bearing = (sq.x - mark.x).patan2(sq.z - mark.z);
             let off = angle_diff(bearing, mark.aim);
             let side = if off >= 0.0 { 1.0 } else { -1.0 };
             let a = mark.aim + side * (mark.kind.half_arc() + t.arc_margin + 0.15);
             let r = dist(sq.x, sq.z, mark.x, mark.z).max(20.0);
-            let (x, z) = inside(obs, mark.x + a.sin() * r, mark.z + a.cos() * r);
+            let (x, z) = inside(obs, mark.x + a.psin() * r, mark.z + a.pcos() * r);
             cmds.push(SimCommand::Move {
                 squad_id: sq.id,
                 x,
@@ -2404,7 +2405,7 @@ impl TacticalAiController {
         });
         let spot = |side: f32| {
             let a = mark.aim + side * (mark.kind.half_arc() + t.arc_margin + 0.5);
-            inside(obs, mark.x + a.sin() * 17.0, mark.z + a.cos() * 17.0)
+            inside(obs, mark.x + a.psin() * 17.0, mark.z + a.pcos() * 17.0)
         };
         let mut sides: Vec<f32> = vec![1.0, -1.0];
         let mut sent = 0;

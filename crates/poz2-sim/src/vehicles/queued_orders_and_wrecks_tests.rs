@@ -1,6 +1,7 @@
 //! Milestone 44 lane A: shift-queued typed orders, wrecks as heavy cover with crush classes
 //! and salvage, per-model cover snapping and garrison window switching, Sherman HE/AP,
 //! vehicle smoke, Hold Position, automatic mine disarming, and bridges.
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 use crate::construction::bridges::{retail_bridge, BRIDGE_RECEIVED_DAMAGE_MULT, RETAIL_BRIDGES};
 use crate::construction::mine_sweeping::MINE_DISARM_RANGE_M;
@@ -429,6 +430,48 @@ fn wreck_crush_classes_follow_the_retail_hulls() {
     assert!(has_wreck(&w, 9003));
 }
 
+/// The card of a clicked wreck: name, army and health, full before the first blast, worn
+/// after it, the same in a loaded game, and gone with the hull.
+#[test]
+fn a_wreck_card_reads_its_name_and_health() {
+    let mut w = world(Faction::Soviet, Faction::Wehrmacht);
+    wreck(&mut w, 9005, "m4a3_sherman_squad_mp", 0.0, -40.0, 0.0);
+    let hull = w.wrecks.iter().find(|x| x.id == 9005).unwrap().clone();
+    let card = w.wreck_card(9005).expect("a card");
+    assert_eq!((card.id, card.hp, card.max_hp), (9005, 270.0, 270.0));
+    assert_eq!((card.faction, card.role), (hull.faction, hull.role));
+    assert_eq!(card.retail_squad, "m4a3_sherman_squad_mp");
+    assert!(!card.name.is_empty());
+
+    w.damage_wrecks_near(0.0, -40.0, 3.0, 160.0, false);
+    let worn = w.wreck_card(9005).unwrap();
+    assert_eq!((worn.hp, worn.max_hp), (110.0, 270.0));
+    let back = SimWorld::from_snapshot_bytes(&w.snapshot_bytes().unwrap()).unwrap();
+    assert_eq!(back.wreck_card(9005), Some(worn));
+
+    // A hull saved without a display name still reads as something.
+    w.wrecks.iter_mut().find(|x| x.id == 9005).unwrap().display_name.clear();
+    assert_eq!(w.wreck_card(9005).unwrap().name, "m4a3 sherman squad");
+
+    w.damage_wrecks_near(0.0, -40.0, 3.0, 160.0, false);
+    assert_eq!(w.wreck_card(9005), None);
+}
+
+/// A tank shot dead in play leaves a hull whose card names the tank.
+#[test]
+fn a_tank_killed_in_play_leaves_a_named_wreck_with_health() {
+    let mut w = world(Faction::UsForces, Faction::Wehrmacht);
+    let tank = spawn(&mut w, 0, "m4a3_sherman_squad_mp");
+    put(&mut w, tank, 0.0, -40.0);
+    let name = w.squads[&tank].display_name.clone();
+    w.squads.get_mut(&tank).unwrap().models = 0;
+    w.cleanup_dead_squads(vec![tank]);
+    let id = w.wrecks.first().expect("a hull").id;
+    let card = w.wreck_card(id).unwrap();
+    assert_eq!(card.name, name);
+    assert!(card.max_hp > 0.0 && card.hp == card.max_hp);
+}
+
 #[test]
 fn heavy_blasts_break_a_wreck_and_light_ones_bounce_off() {
     let mut w = world(Faction::Soviet, Faction::Wehrmacht);
@@ -566,7 +609,7 @@ fn soldiers_beside_a_wreck_snap_against_the_hull_and_look_over_it() {
         if (x - (WRECK_HULL_HALF_WIDTH_M + COVER_HUG_GAP_M)).abs() < 0.05 {
             hugging += 1;
             // Looking west across the hull.
-            assert!(yaw.sin() < -0.9, "faces over the hull (yaw {yaw})");
+            assert!(yaw.psin() < -0.9, "faces over the hull (yaw {yaw})");
         }
     }
     assert!(
@@ -606,7 +649,7 @@ fn a_garrisoned_hmg_takes_two_seconds_to_switch_to_a_window_on_another_wall() {
     hold_fire(&mut w, east);
     steps(&mut w, 1.0);
     let (yaw, moving) = w.garrison_weapon_window(mg).expect("aimed");
-    assert!(!moving && yaw.sin() > 0.9, "east window first ({yaw})");
+    assert!(!moving && yaw.psin() > 0.9, "east window first ({yaw})");
     // The east threat goes; a west one shows up.
     w.squads.get_mut(&east).unwrap().models = 0;
     w.squads.remove(&east);
@@ -628,7 +671,7 @@ fn a_garrisoned_hmg_takes_two_seconds_to_switch_to_a_window_on_another_wall() {
     steps(&mut w, 0.75);
     let (yaw, moving) = w.garrison_weapon_window(mg).unwrap();
     assert!(
-        !moving && yaw.sin() < -0.9,
+        !moving && yaw.psin() < -0.9,
         "set up at the west window ({yaw})"
     );
 

@@ -30,6 +30,7 @@ use crate::lobby::{GameOptions, LobbyState};
 
 static SMART_REVERSE: AtomicBool = AtomicBool::new(true);
 static EXPANDED_TOOLTIPS: AtomicBool = AtomicBool::new(true);
+static LARGE_ROSTER_CARDS: AtomicBool = AtomicBool::new(false);
 
 /// Options → Smart Short Reverse: a short move order behind a vehicle backs it up.
 pub fn smart_reverse() -> bool {
@@ -46,7 +47,16 @@ pub(crate) fn mirror_client_options(options: Option<Res<GameOptions>>) {
     if let Some(o) = options.filter(|o| o.is_changed()) {
         SMART_REVERSE.store(o.smart_short_reverse, Ordering::Relaxed);
         EXPANDED_TOOLTIPS.store(o.expanded_tooltips, Ordering::Relaxed);
+        LARGE_ROSTER_CARDS.store(o.large_roster_cards, Ordering::Relaxed);
     }
+}
+
+/// How much bigger than normal a Large roster card is.
+pub(crate) const LARGE_ROSTER_CARD: f32 = 1.35;
+
+/// Options → Roster Card Size, as a factor on every length of a card.
+pub(crate) fn roster_card_scale() -> f32 {
+    if LARGE_ROSTER_CARDS.load(Ordering::Relaxed) { LARGE_ROSTER_CARD } else { 1.0 }
 }
 
 /// Whether hand orders may be given while the match is paused: the match rule allows it, or
@@ -484,6 +494,67 @@ pub(crate) fn place_unit_bar(
     for mut node in &mut bars {
         if *node != want {
             *node = want.clone();
+        }
+    }
+}
+
+/// The size a roster card (or a queued squad's tile beside it) is drawn at; none is 1.
+#[derive(Component)]
+pub(crate) struct CardScale(f32);
+
+/// Grow the roster's cards, and the queue tiles that share their row, to the size Options
+/// asks for. A card is built at normal size; every length inside it follows from there.
+#[allow(clippy::type_complexity)]
+pub(crate) fn size_roster_cards(
+    mut commands: Commands,
+    options: Option<Res<GameOptions>>,
+    cards: Query<(Entity, Option<&CardScale>, &GuiAction)>,
+    children: Query<&Children>,
+    mut nodes: Query<&mut Node>,
+    mut fonts: Query<&mut TextFont>,
+) {
+    let want = if options.is_some_and(|o| o.large_roster_cards) { LARGE_ROSTER_CARD } else { 1.0 };
+    for (card, now, action) in &cards {
+        if !matches!(action, GuiAction::SelectSquad(_) | GuiAction::CancelGlobalTraining(_)) {
+            continue;
+        }
+        let k = want / now.map_or(1.0, |s| s.0);
+        if (k - 1.0).abs() < 1e-4 {
+            continue;
+        }
+        commands.entity(card).insert(CardScale(want));
+        for piece in std::iter::once(card).chain(children.iter_descendants(card)) {
+            if let Ok(mut node) = nodes.get_mut(piece) {
+                scale_node(&mut node, k);
+            }
+            if let Ok(mut font) = fonts.get_mut(piece) {
+                font.font_size *= k;
+            }
+        }
+    }
+}
+
+fn scale_node(node: &mut Node, k: f32) {
+    let px = |v: &mut Val| {
+        if let Val::Px(p) = v {
+            *p *= k;
+        }
+    };
+    for v in [
+        &mut node.left,
+        &mut node.right,
+        &mut node.top,
+        &mut node.bottom,
+        &mut node.width,
+        &mut node.height,
+        &mut node.row_gap,
+        &mut node.column_gap,
+    ] {
+        px(v);
+    }
+    for r in [&mut node.margin, &mut node.padding] {
+        for v in [&mut r.left, &mut r.right, &mut r.top, &mut r.bottom] {
+            px(v);
         }
     }
 }

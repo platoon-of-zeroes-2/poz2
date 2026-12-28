@@ -1,4 +1,5 @@
 //! Regression tests for the playtest of 2026-12-26 (`docs/plans/playtest-2026-12-26-bugs.md`).
+use poz2_map::portable_math::PortableMath;
 use crate::abilities::execution_audit_tests::{put, range_world, spawn};
 use crate::combat::veterancy_and_ballistics_tests::{live, Live};
 use crate::movement::infantry_gait_tests::live_world;
@@ -80,7 +81,7 @@ fn every_house_lets_its_garrison_out() {
                 let yaw = bid as f32 * 2.4 + order as f32;
                 // A step from the wall, and well away.
                 let far = r + if order == 1 { 1.0 } else { 8.0 };
-                let (x, z) = (bx + yaw.sin() * far, bz + yaw.cos() * far);
+                let (x, z) = (bx + yaw.psin() * far, bz + yaw.pcos() * far);
                 let cmd = match order {
                     2 => SimCommand::Ungarrison { squad_id: id },
                     3 => SimCommand::Move { squad_id: id, x, z, facing: Some(yaw) },

@@ -4,6 +4,7 @@
 //!
 //! The live tests skip when no CoH2 install is found. The `#[ignore]` ones are audit tools:
 //! `cargo test -p poz2-sim report_live_drifts -- --ignored --nocapture` prints every drift.
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 use poz2_rgd::{RgdFile, RgdTable, RgdValue};
 
@@ -1399,7 +1400,7 @@ fn stacked_craters_level_off_above_two_point_three_metres() {
     // Twelve demolition charges around one spot, each far enough apart not to merge.
     for i in 0..12 {
         let a = i as f32 * std::f32::consts::TAU / 12.0;
-        w.add_demolition_crater(30.0 + a.cos() * 2.0, 30.0 + a.sin() * 2.0);
+        w.add_demolition_crater(30.0 + a.pcos() * 2.0, 30.0 + a.psin() * 2.0);
     }
     assert!(w.craters.len() >= 12);
     let off = w.crater_depth_offset_at(30.0, 30.0);

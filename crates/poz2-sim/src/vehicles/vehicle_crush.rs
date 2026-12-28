@@ -5,6 +5,7 @@
 //! a `crush_ext` class. A vehicle of the class or above drives over the entity and breaks
 //! it; one below is stopped. The values here are live `AttribArchive.sga` 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use std::collections::BTreeMap;
 
 use poz2_map::CrushTier;
@@ -85,7 +86,7 @@ impl GroundBox {
     /// The hull of `sq`.
     pub fn hull(sq: &Squad) -> Self {
         let (half_len, half_width) = hull_half_extents(sq.crush_tier().unwrap_or(CrushTier::Light));
-        let (ax, az) = sq.facing_yaw.sin_cos();
+        let (ax, az) = sq.facing_yaw.psin_cos();
         Self {
             x: sq.x,
             z: sq.z,
@@ -391,7 +392,7 @@ impl SimWorld {
                     && hull.touches(&shape)
             });
             if let Some((by, hull, _)) = by {
-                crushed.push((d.id, d.kind, d.x, d.z, *by, hull.ax.atan2(hull.az), tier));
+                crushed.push((d.id, d.kind, d.x, d.z, *by, hull.ax.patan2(hull.az), tier));
             }
         }
         for (id, kind, x, z, by, yaw, tier) in crushed {
@@ -445,7 +446,7 @@ impl SimWorld {
                 .iter()
                 .find(|(id, hull)| hull.touches(&shape) && self.vehicle_crushes_wreck(*id, w));
             if let Some(&(by, hull)) = by {
-                gone.push((i, by, hull.ax.atan2(hull.az)));
+                gone.push((i, by, hull.ax.patan2(hull.az)));
             }
         }
         for (i, by, yaw) in gone.into_iter().rev() {
@@ -771,7 +772,7 @@ impl SimWorld {
             }
             if let Some(sq) = self.squads.get_mut(&sid) {
                 sq.shot_cooldown = sq.shot_cooldown.max(0.5);
-                sq.desired_facing = Some((shape.x - x).atan2(shape.z - z));
+                sq.desired_facing = Some((shape.x - x).patan2(shape.z - z));
             }
             let j = self.m70.wire_cuts.get_mut(&sid).expect("job");
             j.cutting = true;
@@ -838,7 +839,7 @@ const WHEELED_CRUSH_RADIUS_M: f32 = 2.4;
 
 /// The hull `w` leaves, at the size of its own retail `wrecked_*` model.
 pub(crate) fn wreck_box(w: &crate::TankWreck) -> GroundBox {
-    let (ax, az) = w.yaw.sin_cos();
+    let (ax, az) = w.yaw.psin_cos();
     let (half_len, half_width) = crate::vehicles::tank_hulls::wreck_hull_half_extents(w);
     GroundBox {
         x: w.x,

@@ -1,5 +1,6 @@
 //! How the AI's vehicles stand in a fight: a tank whose gun suffers on the move stops once it
 //! has a clear shot, and several of them stand side by side, not one behind the other.
+use poz2_map::portable_math::PortableMath;
 use serde::{Deserialize, Serialize};
 
 use crate::ai_ladder::SEC;
@@ -107,9 +108,9 @@ impl TacticalAiController {
         let aside = |m: f32| {
             let centre = foe.unwrap_or(obs.hq);
             let (dx, dz) = (spot.0 - centre.0, spot.1 - centre.1);
-            let r = dx.hypot(dz).max(1.0);
+            let r = dx.phypot(dz).max(1.0);
             let turn = (m / r).clamp(-1.2, 1.2);
-            let (sin, cos) = turn.sin_cos();
+            let (sin, cos) = turn.psin_cos();
             (centre.0 + dx * cos - dz * sin, centre.1 + dx * sin + dz * cos)
         };
         // Of two places as far aside the one on its own side.

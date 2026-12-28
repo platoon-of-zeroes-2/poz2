@@ -2,6 +2,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 // ---------------------------------------------------------------------------------------
 // BUG-263: the AI finishes or cancels half-built caches
 // ---------------------------------------------------------------------------------------
@@ -125,11 +126,11 @@ pub fn ai_sandbag_axis(obs: &crate::PlayerObservation, x: f32, z: f32) -> (f32, 
         )
     };
     let (dx, dz) = (tx - x, tz - z);
-    let l = dx.hypot(dz);
+    let l = dx.phypot(dz);
     if l < 1.0 {
         // Standing on the enemy HQ estimate: face away from our own HQ.
         let (hx, hz) = (x - obs.hq.0, z - obs.hq.1);
-        let hl = hx.hypot(hz).max(1e-3);
+        let hl = hx.phypot(hz).max(1e-3);
         (hx / hl, hz / hl)
     } else {
         (dx / l, dz / l)

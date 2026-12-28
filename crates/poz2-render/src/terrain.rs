@@ -5465,7 +5465,8 @@ pub fn ice_look_tint(look: IceCellLook, depth_m: f32, wx: f32, wz: f32) -> [f32;
             let wet = 0.50 + 0.12 * value_noise(wx * 1.3, wz * 1.3);
             [r * wet, g * wet, b * (wet + 0.03), a]
         }
-        IceCellLook::Hole => [0.05, 0.10, 0.13, 1.0],
+        // No alpha: the shader keeps frost, cracks and snow off open water.
+        IceCellLook::Hole => [0.05, 0.10, 0.13, 0.0],
     }
 }
 
@@ -5493,7 +5494,8 @@ pub fn build_ice_snow_mesh(layout: &IceSheetLayout, look: impl Fn(usize) -> IceC
     let mut colors: Vec<[f32; 4]> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
     let mut shared: HashMap<(usize, usize, u32), u32> = HashMap::new();
-    for index in (0..layout.plane.len()).filter(|&i| layout.is_drawn(i) && look(i) != IceCellLook::Hole) {
+    let holes = crate::ice_surface::IceHoles::new(layout, |i| look(i) == IceCellLook::Hole);
+    for index in (0..layout.plane.len()).filter(|&i| layout.is_drawn(i)) {
         let Some(surface) = layout.surface_y(index) else { continue };
         let y = surface + SNOW_LIFT_M;
         let (col, row) = (index % layout.cols, index / layout.cols);
@@ -5507,6 +5509,21 @@ pub fn build_ice_snow_mesh(layout: &IceSheetLayout, look: impl Fn(usize) -> IceC
             (cc, cr, x, z, ice_snow_cover(ice_corner_depth(layout, cc, cr), x, z) * left)
         });
         if corners.iter().all(|c| c.4 < 0.01) {
+            continue;
+        }
+        if holes.touches(index) {
+            // Along the edge of a hole it lies on what is left of the ice.
+            let cover = corners.map(|c| c.4);
+            for piece in holes.carve(index).ice {
+                let first = positions.len() as u32;
+                for p in &piece {
+                    let share = (*p - Vec2::new(corners[0].2, corners[0].3)) / layout.cell_m;
+                    positions.push([p.x, y, p.y]);
+                    uvs.push([p.x / crate::ice_surface::SNOW_TILE_M, p.y / crate::ice_surface::SNOW_TILE_M]);
+                    colors.push([1.0, 1.0, 1.0, between_corners(cover, share)]);
+                }
+                indices.extend((1..piece.len() as u32 - 1).flat_map(|k| [first, first + k + 1, first + k]));
+            }
             continue;
         }
         let [a, b, c, d] = corners.map(|(cc, cr, x, z, cover)| {
@@ -5530,6 +5547,13 @@ pub fn build_ice_snow_mesh(layout: &IceSheetLayout, look: impl Fn(usize) -> IceC
         .with_inserted_indices(Indices::U32(indices))
 }
 
+/// What the corners of a cell (in the order (0, 0), (1, 0), (1, 1), (0, 1)) come to at `share`
+/// of the way across it.
+fn between_corners(corners: [f32; 4], share: Vec2) -> f32 {
+    let [a, b, c, d] = corners;
+    a.lerp(b, share.x).lerp(d.lerp(c, share.x), share.y)
+}
+
 fn smooth01(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -5550,6 +5574,7 @@ pub fn build_ice_sheet_mesh(layout: &IceSheetLayout, look: impl Fn(usize) -> Ice
     // Shared solid corners, keyed by grid corner and the plane height's bits
     // (two basins at different planes never weld).
     let mut shared: HashMap<(usize, usize, u32), u32> = HashMap::with_capacity(drawn * 2);
+    let holes = crate::ice_surface::IceHoles::new(layout, |i| look(i) == IceCellLook::Hole);
     for index in 0..layout.plane.len() {
         if !layout.is_drawn(index) {
             continue;
@@ -5558,12 +5583,40 @@ pub fn build_ice_sheet_mesh(layout: &IceSheetLayout, look: impl Fn(usize) -> Ice
             continue;
         };
         let cell_look = look(index);
-        let y = if cell_look == IceCellLook::Hole {
-            surface - ICE_HOLE_DROP_M
-        } else {
-            surface
-        };
         let (col, row) = (index % layout.cols, index / layout.cols);
+        // Beside a hole and in it, the ice is cut along the hole's rounded edge, over water
+        // that lies a little lower.
+        let carved = holes.touches(index).then(|| holes.carve(index)).filter(|c| !c.rim.is_empty() || c.ice.is_empty());
+        if let Some(carved) = carved {
+            let corner = Vec2::new(layout.origin_x + col as f32 * layout.cell_m, layout.origin_z + row as f32 * layout.cell_m);
+            let ends = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y].map(|share| corner + share * layout.cell_m);
+            let water = ice_look_tint(IceCellLook::Hole, 0.0, corner.x, corner.y);
+            let tints = [(0usize, 0usize), (1, 0), (1, 1), (0, 1)].map(|(dc, dr)| {
+                let (cc, cr) = (col + dc, row + dr);
+                let at = ends[0] + Vec2::new(dc as f32, dr as f32) * layout.cell_m;
+                let sound = cells_at_corner(layout, cc, cr).any(|i| layout.is_drawn(i) && look(i) == IceCellLook::Solid);
+                let as_look = if cell_look == IceCellLook::Cracked && !sound { IceCellLook::Cracked } else { IceCellLook::Solid };
+                ice_look_tint(as_look, ice_corner_depth(layout, cc, cr), at.x, at.y)
+            });
+            let mut piece = |points: &[Vec2], y: f32, tint: &dyn Fn(Vec2) -> [f32; 4]| {
+                let first = positions.len() as u32;
+                for p in points {
+                    positions.push([p.x, y, p.y]);
+                    uvs.push([p.x / 8.0, p.y / 8.0]);
+                    colors.push(tint(*p));
+                }
+                indices.extend((1..points.len() as u32 - 1).flat_map(|k| [first, first + k + 1, first + k]));
+            };
+            piece(&ends, surface - ICE_HOLE_DROP_M, &|_| water);
+            for ice in &carved.ice {
+                piece(ice, surface, &|p| {
+                    let share = (p - corner) / layout.cell_m;
+                    std::array::from_fn(|k| between_corners(tints.map(|t| t[k]), share))
+                });
+            }
+            continue;
+        }
+        let y = surface;
         let mut corner_ids = [0u32; 4];
         for (k, (dc, dr)) in [(0usize, 0usize), (1, 0), (1, 1), (0, 1)]
             .into_iter()
@@ -8672,7 +8725,14 @@ mod m20_ice_tests {
             mesh.indices().map_or(0, |i| i.len() / 6)
         };
         assert!(quads(IceCellLook::Solid) > 0 && quads(IceCellLook::Solid) <= layout.frozen_count());
-        assert_eq!(quads(IceCellLook::Hole), 0);
+        // Every cell broken: only the corners the round holes leave on the bank carry any.
+        let broken = build_ice_snow_mesh(&layout, |_| IceCellLook::Hole);
+        let holes = crate::ice_surface::IceHoles::new(&layout, |_| true);
+        let Some(bevy::render::mesh::VertexAttributeValues::Float32x3(at)) = broken.attribute(Mesh::ATTRIBUTE_POSITION) else {
+            panic!("positions");
+        };
+        assert!(at.iter().all(|p| holes.openness(Vec2::new(p[0], p[2])) < 0.65), "none over the water");
+        assert!(!at.iter().any(|p| p[0].abs() < 3.0 && p[2].abs() < 3.0), "nor in the middle of it");
         let most = |look: IceCellLook| {
             let mesh = build_ice_snow_mesh(&layout, |_| look);
             let Some(bevy::render::mesh::VertexAttributeValues::Float32x4(c)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR) else {
@@ -8712,17 +8772,20 @@ mod m20_ice_tests {
         });
         assert_eq!(mesh.asset_usage, RenderAssetUsages::RENDER_WORLD);
         let frozen = layout.frozen_count();
-        // Solid cells weld their corners: far fewer than four vertices per cell,
-        // the hole keeps four of its own.
-        let verts = mesh.count_vertices();
+        // Solid cells weld their corners: far fewer than four vertices per cell. Only the
+        // cells round the hole are cut fine.
+        let whole = build_ice_sheet_mesh(&layout, |_| IceCellLook::Solid);
+        let verts = whole.count_vertices();
         assert!(
             verts < frozen * 2 && verts > frozen,
             "verts {verts} for {frozen} cells"
         );
+        assert_eq!(whole.indices().unwrap().len(), frozen * 6);
+        assert!(mesh.count_vertices() < verts + 9 * 8 * 8 * 5);
         let Some(Indices::U32(idx)) = mesh.indices() else {
             panic!("u32 indices");
         };
-        assert_eq!(idx.len(), frozen * 6);
+        assert!(idx.len() > frozen * 6);
         let Some(bevy::render::mesh::VertexAttributeValues::Float32x3(pos)) =
             mesh.attribute(Mesh::ATTRIBUTE_POSITION)
         else {
@@ -8737,7 +8800,7 @@ mod m20_ice_tests {
             ];
             let ab = Vec3::from(b) - Vec3::from(a);
             let ac = Vec3::from(c) - Vec3::from(a);
-            assert!(ab.cross(ac).y > 0.0);
+            assert!(ab.cross(ac).y > -1.0e-6);
         }
         let surface = -0.3 + ICE_SURFACE_LIFT_M;
         let lowest = pos.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);

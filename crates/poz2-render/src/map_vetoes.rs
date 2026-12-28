@@ -1,9 +1,9 @@
 //! Which maps the player's matches can land on: the ranked maps struck from Automatch, and
 //! the community maps found on this machine.
 //!
-//! **Vetoes.** The Automatch panel forgets its vetoes at every queue change and at exit.
-//! [`MapVetoes`] keeps them per queue in `map_vetoes.json`, puts them back, and has a panel
-//! of its own on the main menu. No queue ever holds more than
+//! **Vetoes.** Every match size has up to three of its own. [`MapVetoes`] keeps them in
+//! `map_vetoes.json` and in step with the War Room's, and has a panel of its own on the main
+//! menu. No queue ever holds more than
 //! [`poz2_net::MAX_VETOES_PER_PLAYER`]: the matchmaker refuses a ticket with more.
 //!
 //! **Community maps.** At the start a background thread looks for map archives
@@ -133,24 +133,22 @@ impl MapVetoes {
     }
 }
 
-/// Fill the Automatch panel with the saved vetoes when it shows another queue, and keep what
-/// the player strikes there.
-fn sync_with_automatch(
-    mut vetoes: ResMut<MapVetoes>,
-    mut online: ResMut<OnlineState>,
-    mut filled: Local<Option<TeamSize>>,
-) {
-    let mode = online.am_mode;
-    if online.am_vetoes == vetoes.of(mode) {
-        *filled = Some(mode);
-    } else if online.searching() {
-        // The ticket is out with the vetoes it has.
-    } else if *filled == Some(mode) {
-        let maps = online.am_vetoes.clone();
-        vetoes.set(mode, &maps);
-    } else {
-        online.am_vetoes = vetoes.of(mode).to_vec();
-        *filled = Some(mode);
+/// Fill the War Room with the saved vetoes once, and keep what the player strikes there.
+fn sync_with_automatch(mut vetoes: ResMut<MapVetoes>, mut online: ResMut<OnlineState>, mut filled: Local<bool>) {
+    if !*filled {
+        *filled = true;
+        if !vetoes.by_mode.is_empty() {
+            online.am_vetoes = vetoes.by_mode.clone();
+        }
+        return;
+    }
+    let changed: Vec<TeamSize> =
+        TeamSize::AUTOMATCH.into_iter().filter(|mode| vetoes.of(*mode) != online.vetoes_of(*mode)).collect();
+    for mode in changed {
+        vetoes.set(mode, online.vetoes_of(mode));
+        // Without what no queue takes.
+        let kept = vetoes.of(mode).to_vec();
+        online.am_vetoes.insert(mode, kept);
     }
 }
 
@@ -159,8 +157,8 @@ fn sync_with_automatch(
 // ---------------------------------------------------------------------------------------
 
 #[derive(Resource)]
-struct VetoPanel {
-    open: bool,
+pub(crate) struct VetoPanel {
+    pub(crate) open: bool,
     mode: TeamSize,
     notice: String,
 }
@@ -283,7 +281,7 @@ fn press_veto_buttons(
         }
         let mode = panel.mode;
         let edit = matches!(kind, VetoButton::Map(_) | VetoButton::Clear);
-        if edit && mode == online.am_mode && online.searching() {
+        if edit && online.modes().contains(&mode) && online.searching() {
             panel.notice = "Cancel the running search to change its vetoes.".into();
             continue;
         }
@@ -302,8 +300,8 @@ fn press_veto_buttons(
             }
             VetoButton::Clear => vetoes.set(mode, &[]),
         }
-        if edit && mode == online.am_mode {
-            online.am_vetoes = vetoes.of(mode).to_vec();
+        if edit {
+            online.am_vetoes.insert(mode, vetoes.of(mode).to_vec());
         }
     }
 }
@@ -354,7 +352,7 @@ fn spawn_veto_panel(p: &mut ChildBuilder<'_>, view: &VetoView, left: usize) {
     text(p, "AUTOMATCH MAP VETOES", 20.0, MILITARY_BRASS, None, ());
     text(
         p,
-        "Strike the maps you never want to be sent to. They are kept for each queue.",
+        "Strike up to three maps of each match size. Vetoes are wishes: they never keep you from a match.",
         13.0,
         PAPER,
         None,
@@ -596,7 +594,7 @@ mod tests {
     }
 
     #[test]
-    fn the_automatch_panel_gets_its_vetoes_back_at_every_queue_change() {
+    fn the_war_room_keeps_three_vetoes_of_each_size() {
         let mut app = app(1920.0, 1080.0);
         let (one, four) = (ranked_map_pool(ONE), ranked_map_pool(FOUR));
         let online = |app: &mut App, f: &dyn Fn(&mut OnlineState)| {
@@ -604,20 +602,17 @@ mod tests {
             app.update();
             app.world().resource::<OnlineState>().am_vetoes.clone()
         };
-        // Struck in the Automatch panel itself.
-        online(&mut app, &|o| o.am_vetoes = vec![one[0].clone()]);
+        // Struck in the War Room itself, in two sizes.
+        online(&mut app, &|o| drop(o.am_vetoes.insert(ONE, one[..3].to_vec())));
+        online(&mut app, &|o| drop(o.am_vetoes.insert(FOUR, four[1..4].to_vec())));
+        assert_eq!(app.world().resource::<MapVetoes>().of(ONE), &one[..3]);
+        assert_eq!(app.world().resource::<MapVetoes>().of(FOUR), &four[1..4]);
+        // Another queue changes nothing, and what no queue takes is dropped in both places.
+        let kept = online(&mut app, &|o| o.am_mode = FOUR);
+        assert_eq!((kept[&ONE].len(), kept[&FOUR].len()), (3, 3));
+        let kept = online(&mut app, &|o| drop(o.am_vetoes.insert(ONE, vec!["gone".into(), one[0].clone()])));
+        assert_eq!(kept[&ONE], [one[0].clone()]);
         assert_eq!(app.world().resource::<MapVetoes>().of(ONE), [one[0].clone()]);
-        // What that panel does when the player picks another queue, and comes back.
-        let change = |mode: TeamSize| {
-            move |o: &mut OnlineState| {
-                o.am_mode = mode;
-                o.am_vetoes.clear();
-            }
-        };
-        assert!(online(&mut app, &change(FOUR)).is_empty());
-        online(&mut app, &|o| o.am_vetoes = vec![four[1].clone()]);
-        assert_eq!(online(&mut app, &change(ONE)), [one[0].clone()]);
-        assert_eq!(online(&mut app, &change(FOUR)), [four[1].clone()]);
     }
 
     #[test]
@@ -629,7 +624,7 @@ mod tests {
             click(&mut app, &VetoButton::Map(map.clone()));
         }
         assert_eq!(app.world().resource::<MapVetoes>().of(ONE), &pool[..MAX_VETOES_PER_PLAYER]);
-        assert_eq!(app.world().resource::<OnlineState>().am_vetoes, &pool[..MAX_VETOES_PER_PLAYER]);
+        assert_eq!(app.world().resource::<OnlineState>().vetoes_of(ONE), &pool[..MAX_VETOES_PER_PLAYER]);
         assert!(app.world().resource::<VetoPanel>().notice.contains("At most"));
 
         app.world_mut().resource_mut::<OnlineState>().am_since = Some(std::time::Instant::now());
@@ -637,11 +632,12 @@ mod tests {
         assert_eq!(app.world().resource::<MapVetoes>().of(ONE).len(), MAX_VETOES_PER_PLAYER, "a search is on");
         app.world_mut().resource_mut::<OnlineState>().am_since = None;
         click(&mut app, &VetoButton::Clear);
-        assert!(app.world().resource::<OnlineState>().am_vetoes.is_empty());
+        assert!(app.world().resource::<OnlineState>().vetoes_of(ONE).is_empty());
         click(&mut app, &VetoButton::Mode(FOUR));
         click(&mut app, &VetoButton::Map(ranked_map_pool(FOUR)[0].clone()));
         assert_eq!(app.world().resource::<MapVetoes>().of(FOUR).len(), 1);
-        assert!(app.world().resource::<OnlineState>().am_vetoes.is_empty(), "another queue's");
+        assert!(app.world().resource::<OnlineState>().vetoes_of(ONE).is_empty(), "another queue's");
+        assert_eq!(app.world().resource::<OnlineState>().vetoes_of(FOUR).len(), 1);
         click(&mut app, &VetoButton::Close);
         let screen = with::<VetoScreen>(&mut app)[0];
         assert!(rect_of(app.world(), screen).is_none());

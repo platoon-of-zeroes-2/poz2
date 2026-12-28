@@ -209,12 +209,12 @@ impl GfxIconAtlas {
         })
     }
 
-    /// Number of decompiled `DefineSprite` UI screens/widgets in `coh2ui.gfx`.
+    /// Number of parsed `DefineSprite` UI screens/widgets in `coh2ui.gfx`.
     pub fn sprite_count(&self) -> usize {
         self.sprites.len()
     }
 
-    /// Look up a named `DefineSprite`'s decompiled frame-1 child placements (with resolved symbol names).
+    /// Look up a named `DefineSprite`'s parsed frame-1 child placements (with resolved symbol names).
     pub fn sprite_layout(&self, name: &str) -> Option<GfxSpriteLayout> {
         let &cid = self.symbols.get(name)?;
         let (frame_count, raw_placements) = self.sprites.get(&cid)?;

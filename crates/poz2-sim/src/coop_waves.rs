@@ -19,6 +19,7 @@
 //! replays agree without a single extra message, and a match without the rule neither runs
 //! nor hashes any of it.
 
+use poz2_map::portable_math::PortableMath;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
@@ -609,9 +610,9 @@ impl SimWorld {
         }
         // The squads of a wave fan out over sixty degrees of the way they come.
         let fan = ((id % 7) as f32 - 3.0) * 0.17;
-        let bearing = (x - target.x).atan2(z - target.z) + fan;
+        let bearing = (x - target.x).patan2(z - target.z) + fan;
         let (tx, tz) =
-            self.clamp_to_playable(target.x + bearing.sin() * stand_off, target.z + bearing.cos() * stand_off);
+            self.clamp_to_playable(target.x + bearing.psin() * stand_off, target.z + bearing.pcos() * stand_off);
         self.bake_house_nav();
         self.apply_each_command(owner, &[SimCommand::AttackMove { squad_id: id, x: tx, z: tz }]);
     }

@@ -18,6 +18,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use std::collections::BTreeMap;
 
 use poz2_rgd::{RgdTable, RgdValue};
@@ -115,13 +116,13 @@ impl ArtilleryArc {
             v += ((need - v) / step).ceil() * step;
         }
         let s = (g * d / (v * v)).clamp(0.0, 1.0);
-        let low = s.asin();
+        let low = s.pasin();
         let theta = if self.high_angle {
             (std::f32::consts::PI - low) * 0.5
         } else {
             low * 0.5
         };
-        2.0 * v * theta.sin() / g
+        2.0 * v * theta.psin() / g
     }
 
     /// Seconds a shell takes to come down on a point from `height` m above it and `dist` m to

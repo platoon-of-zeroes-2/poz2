@@ -2,6 +2,7 @@
 //! package and every bunker and Forward Assembly upgrade is bought in a live [`SimWorld`]
 //! beside a twin that buys nothing; what differs is what the player paid for. The Centaur,
 //! the trucks' Goliaths and the British post prices are read off the archive here too.
+use poz2_map::portable_math::PortableMath;
 use crate::commanders::commander_cards_tests::num;
 use crate::abilities::execution_audit_tests::{army_of, put, range_world, spawn, traits};
 use crate::*;
@@ -101,8 +102,8 @@ fn base(l: &Live, tech: BuildingTech) -> (SimWorld, Vec<(String, SquadId)>) {
             l,
             0,
             stem,
-            centre.0 + 14.0 * a.sin(),
-            centre.1 + 14.0 * a.cos(),
+            centre.0 + 14.0 * a.psin(),
+            centre.1 + 14.0 * a.pcos(),
             0.0,
         ) else {
             continue;

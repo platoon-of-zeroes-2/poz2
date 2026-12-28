@@ -15,7 +15,7 @@ pub const DEFAULT_CAMERA_DISTANCE: f32 = 38.94;
 /// Closest wheel zoom. The eye stays 12 m above the ground ([`settle_camera_focus`]),
 /// which on flat ground at the default pitch is about this distance.
 pub const MIN_CAMERA_DISTANCE: f32 = 20.0;
-/// Farthest wheel zoom, with "Extended Camera Zoom" on.
+/// Farthest wheel zoom, with "Max Zoom Out" on Free.
 pub const MAX_CAMERA_DISTANCE: f32 = 92.0;
 /// Pitch after `Home` or a Backspace tilt reset: retail's `DefaultDeclination` of 40°.
 pub const DEFAULT_CAMERA_PITCH: f32 = 40.0 * std::f32::consts::PI / 180.0;
@@ -220,6 +220,60 @@ pub fn camera_faces_battlefield(
         .map(|o| o.face_battlefield_camera)
         .or_else(|| lobby.map(|l| l.camera_face_battlefield()))
         .unwrap_or(true)
+}
+
+/// How close to the window's edge (logical px) the pointer scrolls the map.
+const EDGE_PAN_PX: f32 = 18.0;
+/// The same over a HUD panel: only the outermost pixels, so a panel that touches the edge of
+/// the screen does not stop the scrolling and its buttons do not start it.
+const EDGE_PAN_OVER_HUD_PX: f32 = 3.0;
+
+/// `(right, forward)`, each -1, 0 or 1: where a pointer at `at` in a window of `size` (both in
+/// logical px, so the band is as wide on a scaled display) scrolls the map.
+pub(crate) fn edge_pan_axes(at: Vec2, size: Vec2, over_hud: bool) -> (f32, f32) {
+    if at.cmplt(Vec2::ZERO).any() || at.cmpgt(size).any() {
+        return (0.0, 0.0);
+    }
+    let band = if over_hud { EDGE_PAN_OVER_HUD_PX } else { EDGE_PAN_PX };
+    // The last pixel of a 1920 px window is 1919: count from its far side.
+    let toward = |p: f32, len: f32| {
+        if p <= band {
+            -1.0
+        } else if p >= len - 1.0 - band {
+            1.0
+        } else {
+            0.0
+        }
+    };
+    (toward(at.x, size.x), -toward(at.y, size.y))
+}
+
+/// The screen-edge scrolling of this frame. None while the camera is dragged on a map, nor
+/// while a button is held on the HUD.
+pub(crate) fn edge_pan(
+    window: &Window,
+    ctrl: Option<&crate::input::PlayerControlState>,
+    mouse: &ButtonInput<MouseButton>,
+) -> (f32, f32) {
+    let over_hud = ctrl.is_some_and(|c| c.ui_pointer_busy);
+    let dragging = ctrl.is_some_and(|c| c.map_pan.is_some())
+        || mouse.pressed(MouseButton::Middle)
+        || (over_hud && mouse.any_pressed([MouseButton::Left, MouseButton::Right]));
+    match window.cursor_position() {
+        Some(at) if !dragging => edge_pan_axes(at, Vec2::new(window.width(), window.height()), over_hud),
+        _ => (0.0, 0.0),
+    }
+}
+
+/// How fast the camera closes in on the point held on a map (per second).
+const MAP_PAN_RATE: f32 = 16.0;
+
+/// One frame of the camera following the point `to` held on the minimap or a tactical map. A
+/// pixel there is a metre or two of ground: set outright, every pixel of a drag was a jolt.
+/// Never past the point, however long the frame.
+pub(crate) fn follow_map_pan(focus: Vec3, to: (f32, f32), dt: f32) -> Vec3 {
+    let by = 1.0 - (-dt.max(0.0) * MAP_PAN_RATE).exp();
+    Vec3::new(focus.x + (to.0 - focus.x) * by, focus.y, focus.z + (to.1 - focus.z) * by)
 }
 
 /// What the camera remembers between frames: the match whose opening shot it has
@@ -450,28 +504,18 @@ pub fn update_rts_camera(
     let (pan_right, pan_forward) = keyboard_pan_axes(keybinds.as_deref(), &keys, arrows_scrub);
     let mut pan = forward * pan_forward + right * pan_right;
 
-    // Authentic CoH2 screen-edge mouse scrolling (when cursor is within 18px of window edge!)
-    if !ui_busy && !mouse_buttons.pressed(MouseButton::Middle)
-        && let Ok(win) = windows.get_single()
-            && let Some(pos) = win.cursor_position() {
-                let margin = 18.0;
-                let w = win.width();
-                let h = win.height();
-                if pos.x >= 0.0 && pos.x <= w && pos.y >= 0.0 && pos.y <= h {
-                    if pos.x <= margin {
-                        pan -= right;
-                    } else if pos.x >= w - margin {
-                        pan += right;
-                    }
-                    if pos.y <= margin {
-                        pan += forward;
-                    } else if pos.y >= h - margin {
-                        pan -= forward;
-                    }
-                }
-            }
+    // Retail screen-edge scrolling.
+    if let Ok(win) = windows.get_single() {
+        let (edge_right, edge_forward) = edge_pan(win, ctrl.as_deref(), &mouse_buttons);
+        pan += right * edge_right + forward * edge_forward;
+    }
 
-    if pan.length_squared() > 0.0 {
+    // Held on the minimap or a tactical map, the camera goes where the pointer is and nowhere
+    // else: the keys, the screen edge and the middle-button drag each pulled it back.
+    let map_pan = ctrl.as_deref().and_then(|c| c.map_pan);
+    if let Some(to) = map_pan {
+        cam.focus = follow_map_pan(cam.focus, to, dt);
+    } else if pan.length_squared() > 0.0 {
         cam.focus += pan.normalize() * pan_speed * dt;
     }
 
@@ -484,7 +528,7 @@ pub fn update_rts_camera(
         if alt_held {
             cam.yaw -= mouse_delta.x * 0.0055;
             cam.pitch = (cam.pitch + mouse_delta.y * 0.0045).clamp(CAMERA_PITCH_RANGE.0, CAMERA_PITCH_RANGE.1);
-        } else if mouse_buttons.pressed(MouseButton::Middle) {
+        } else if map_pan.is_none() && mouse_buttons.pressed(MouseButton::Middle) {
             let drag_scale = cam.distance * 0.0022;
             cam.focus -= right * mouse_delta.x * drag_scale;
             cam.focus += forward * mouse_delta.y * drag_scale;
@@ -532,6 +576,51 @@ pub fn update_rts_camera(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_edge_of_the_window_scrolls_at_any_display_scale() {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let (w, h) = (2560.0 / scale, 1440.0 / scale);
+            let size = Vec2::new(w, h);
+            // The outermost pixel the pointer reaches, and the inner side of the band.
+            let last = 1.0 / scale;
+            for inset in [0.0, last, EDGE_PAN_PX - 1.0] {
+                let far = |len: f32| len - last - inset;
+                assert_eq!(edge_pan_axes(Vec2::new(inset, h / 2.0), size, false), (-1.0, 0.0));
+                assert_eq!(edge_pan_axes(Vec2::new(far(w), h / 2.0), size, false), (1.0, 0.0));
+                assert_eq!(edge_pan_axes(Vec2::new(w / 2.0, inset), size, false), (0.0, 1.0));
+                assert_eq!(edge_pan_axes(Vec2::new(w / 2.0, far(h)), size, false), (0.0, -1.0));
+                assert_eq!(edge_pan_axes(Vec2::new(inset, inset), size, false), (-1.0, 1.0));
+                assert_eq!(edge_pan_axes(Vec2::new(far(w), far(h)), size, false), (1.0, -1.0));
+            }
+            assert_eq!(edge_pan_axes(size * 0.5, size, false), (0.0, 0.0));
+            assert_eq!(edge_pan_axes(Vec2::new(EDGE_PAN_PX + 2.0, h / 2.0), size, false), (0.0, 0.0));
+            // Over a HUD panel only the very edge.
+            assert_eq!(edge_pan_axes(Vec2::new(w / 2.0, h - last), size, true), (0.0, -1.0));
+            assert_eq!(edge_pan_axes(Vec2::new(w / 2.0, h - 10.0), size, true), (0.0, 0.0));
+            assert_eq!(edge_pan_axes(Vec2::new(-1.0, h / 2.0), size, false), (0.0, 0.0), "outside");
+        }
+    }
+
+    #[test]
+    fn the_camera_follows_a_drag_on_a_map_without_ever_turning_back() {
+        let mut focus = Vec3::new(-50.0, 3.0, 20.0);
+        let mut last = focus.x;
+        for frame in 0..120 {
+            // The pointer moves one map pixel (1.7 m) every third frame, frames of uneven length.
+            let to = -50.0 + 1.7 * (frame / 3) as f32;
+            let dt = if frame % 7 == 0 { 0.05 } else { 1.0 / 60.0 };
+            focus = follow_map_pan(focus, (to, 20.0), dt);
+            assert!(focus.x >= last && focus.x <= to + 1e-3, "{last} {} {to}", focus.x);
+            assert!(focus.x - last < 1.7 * 1.5, "no jolt: {}", focus.x - last);
+            assert_eq!(focus.z, 20.0);
+            last = focus.x;
+        }
+        for _ in 0..40 {
+            focus = follow_map_pan(focus, (17.0, 20.0), 1.0 / 60.0);
+        }
+        assert!((focus.x - 17.0).abs() < 0.01);
+    }
 
     /// Horizontal forward of a camera at `yaw`: the ground direction it looks along.
     fn camera_forward(yaw: f32) -> Vec2 {

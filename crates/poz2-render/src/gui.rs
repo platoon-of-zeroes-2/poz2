@@ -12,6 +12,10 @@ use poz2_sim::{
     RetailRosterUnit, SimCommand, SimEventKind, SquadId, SquadRole, SquadUpgrade, TechUpgrade,
     UnitVariant, building_cost_for_faction, cp_xp_required, faction_has_hq_medics,
 };
+use poz2_sim::base::king_tiger_call_in::{
+    KingTigerBlock, KING_TIGER, KING_TIGER_HEADQUARTERS, KING_TIGER_RECHARGE_SECS,
+};
+use poz2_sim::base::reinforcement_points::FORWARD_RETREAT_REINFORCE_TIME;
 use poz2_vfs::Vfs;
 
 use crate::accessibility::{self, AccessibilitySettings, ColorPalette, Health, PaletteValueText};
@@ -1372,6 +1376,8 @@ pub enum GuiAction {
     SelectSquad(SquadId),
     JumpToEvent(u32),
     SelectBaseTab,
+    /// The British FOB tab: a Forward Assembly or Glider Headquarters.
+    SelectForwardBase,
     HoverVetStars,
     HoverKillCount,
     /// Cancel the queued unit at this index in the focused building (100% refund).
@@ -1716,6 +1722,20 @@ pub fn local_income_per_min(world: &poz2_sim::SimWorld, pid: poz2_sim::PlayerId)
     world.income_per_min(team)
 }
 
+/// What the resource bar says of a player: manpower, munitions and fuel with their income a
+/// minute, and the population used of the population allowed.
+pub(crate) fn resource_lines(world: &poz2_sim::SimWorld, pid: poz2_sim::PlayerId) -> [String; 4] {
+    let player = world.players.get(pid as usize).unwrap_or(&world.players[0]);
+    let (manpower, munitions, fuel) = local_income_per_min(world, pid);
+    let stock = &player.resources;
+    [
+        format!("{:.0} +{:.0}", stock.manpower, manpower),
+        format!("{:.0} +{:.0}", stock.munitions, munitions),
+        format!("{:.0} +{:.0}", stock.fuel, fuel),
+        format!("{}/{}", player.popcap_used, player.popcap_max),
+    ]
+}
+
 /// Horizontal strip of installed weapon/upgrade emblems on the selected unit card.
 #[derive(Component)]
 pub struct SelectedUpgradeEmblemsRow;
@@ -1814,6 +1834,7 @@ pub struct RosterUpgradeTag {
 /// `F1`-`F5` building-tab chrome. `hq` is always built.
 #[derive(Component, Clone, Copy)]
 pub struct BuildingTabState {
+    /// `None` on the FOB tab ([`fob_tab`]), whose posts are no base buildings.
     kind: Option<BuildingKind>,
     hq: bool,
 }
@@ -2670,34 +2691,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                                 PickingBehavior::IGNORE,
                             ));
                         }
-                        spawn_inline_resource(
-                            bar,
-                            icons.get("ResourceDisplay_Resource_Manpower_56x56"),
-                            "400 +270",
-                            HUD_GOLD,
-                            ResMpText,
-                        );
-                        spawn_inline_resource(
-                            bar,
-                            icons.get("ResourceDisplay_Resource_Munitions_56x56"),
-                            "60 +18",
-                            HUD_RED,
-                            ResMunText,
-                        );
-                        spawn_inline_resource(
-                            bar,
-                            icons.get("ResourceDisplay_Resource_Fuel_56x56"),
-                            "30 +12",
-                            HUD_GREEN,
-                            ResFuelText,
-                        );
-                        spawn_inline_resource(
-                            bar,
-                            icons.get("ResourceDisplay_Resource_Popcap_56x56"),
-                            "5/100",
-                            HUD_GOLD,
-                            ResPopText,
-                        );
+                        spawn_resource_readouts(bar, icons, ResMpText, ResMunText, ResFuelText, ResPopText);
                     });
             });
 
@@ -3688,7 +3682,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                 // the pause menu's business: no tab here does it.
                 // M75 (BUG-422): the army's own tabs in F-key order (`base_tabs`): British
                 // field HQ / T1 (Platoon) / T2 (Company), not five generic tiers.
-                let quick_tabs: Vec<(&str, &str, GuiAction, Option<BuildingKind>, bool)> =
+                let mut quick_tabs: Vec<(&str, &str, GuiAction, Option<BuildingKind>, bool)> =
                     base_tabs(player_faction)
                         .into_iter()
                         .enumerate()
@@ -3701,6 +3695,9 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                             (BASE_TAB_HOTKEYS[i], caption, act, Some(kind), kind == BuildingKind::Hq)
                         })
                         .collect();
+                if let Some(i) = fob_tab(player_faction) {
+                    quick_tabs.push((BASE_TAB_HOTKEYS[i], "FOB", GuiAction::SelectForwardBase, None, false));
+                }
                 for (hotkey, caption, act, kind, hq) in quick_tabs {
                     let state = BuildingTabState { kind, hq };
                     let initial = if hq {
@@ -3913,7 +3910,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                     let mut used = (shown + techs.len()).min(4);
                     for unit in poz2_sim::retail_roster(player_faction) {
                         let (overflow, hotkey) = retail_slot(unit);
-                        if !overflow || used >= 4 {
+                        if !overflow || used >= 4 || unit.sbps == KING_TIGER {
                             continue;
                         }
                         grid_tile!(
@@ -3969,6 +3966,16 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                     ..default()
                 })
                 .with_children(|row| {
+                    if let Some(unit) = poz2_sim::roster_unit(KING_TIGER).filter(|u| u.faction == player_faction) {
+                        grid_tile!(
+                            row,
+                            icons.get(retail_card_icon(unit)),
+                            KING_TIGER_HOTKEY,
+                            "",
+                            GuiAction::ProduceRetail(unit.sbps),
+                            57.0,
+                        );
+                    }
                     for tech in card_row_techs(player_faction) {
                         grid_tile!(
                             row,
@@ -4899,6 +4906,22 @@ pub fn sync_hud_faction_rebuild(
     commands.insert_resource(SpawnedHudLayout(layout));
 }
 
+/// Manpower, munitions, fuel and population, each beside its retail icon.
+pub(crate) fn spawn_resource_readouts(
+    bar: &mut ChildBuilder,
+    icons: &UiIconBank,
+    manpower: impl Component,
+    munitions: impl Component,
+    fuel: impl Component,
+    popcap: impl Component,
+) {
+    let icon = |name: &str| icons.get(&format!("ResourceDisplay_Resource_{name}_56x56"));
+    spawn_inline_resource(bar, icon("Manpower"), "400 +270", HUD_GOLD, manpower);
+    spawn_inline_resource(bar, icon("Munitions"), "60 +18", HUD_RED, munitions);
+    spawn_inline_resource(bar, icon("Fuel"), "30 +12", HUD_GREEN, fuel);
+    spawn_inline_resource(bar, icon("Popcap"), "5/100", HUD_GOLD, popcap);
+}
+
 fn spawn_inline_resource<M: Component>(
     parent: &mut ChildBuilder,
     icon: Option<Handle<Image>>,
@@ -5077,6 +5100,7 @@ fn spawn_coh2_grid_tile_inner(
             },
             BackgroundColor(Color::srgba(0.09, 0.11, 0.14, 0.96)),
             BorderColor(Color::srgba(0.48, 0.54, 0.60, 0.88)),
+            switch_glow(false, 0.0),
             Chrome::Tile,
             action,
         ))
@@ -6899,7 +6923,9 @@ pub fn sync_top_right_roster(
             .map(|sq| (sq.vet_level, squad_vet_star_slots(sq)))
             .unwrap_or((0, 3));
         let shown = vet.min(slots);
+        let big = crate::qol::roster_card_scale();
         let (star_px, gap_px) = roster_star_layout(shown);
+        let (star_px, gap_px) = (star_px * big, gap_px * big);
         if node.width != Val::Px(star_px) {
             node.width = Val::Px(star_px);
             set_neq!(node.height, Val::Px(star_px));
@@ -6934,9 +6960,10 @@ pub fn sync_top_right_roster(
             .and_then(|name| Some((icons.get(name)?, roster_status_icon_px(name))));
         match status {
             Some((h, (w_px, h_px))) => {
+                let big = crate::qol::roster_card_scale();
                 set_neq!(img.image, h);
-                set_neq!(node.width, Val::Px(w_px));
-                set_neq!(node.height, Val::Px(h_px));
+                set_neq!(node.width, Val::Px(w_px * big));
+                set_neq!(node.height, Val::Px(h_px * big));
                 set_neq!(node.display, Display::Flex);
             }
             None => set_neq!(node.display, Display::None),
@@ -7341,19 +7368,19 @@ pub fn update_resource_and_portrait_hud(
         .players
         .get(local_pid as usize)
         .unwrap_or(&sim.world.players[0]);
-    let (mp_rate, mun_rate, fuel_rate) = local_income_per_min(&sim.world, local_pid);
+    let [manpower, munitions, fuel, popcap] = resource_lines(&sim.world, local_pid);
 
     if let Ok(mut t) = mp_q.get_single_mut() {
-        set_neq!(t.0, format!("{:.0} +{:.0}", p0.resources.manpower, mp_rate));
+        set_neq!(t.0, manpower);
     }
     if let Ok(mut t) = mun_q.get_single_mut() {
-        set_neq!(t.0, format!("{:.0} +{:.0}", p0.resources.munitions, mun_rate));
+        set_neq!(t.0, munitions);
     }
     if let Ok(mut t) = fuel_q.get_single_mut() {
-        set_neq!(t.0, format!("{:.0} +{:.0}", p0.resources.fuel, fuel_rate));
+        set_neq!(t.0, fuel);
     }
     if let Ok(mut t) = pop_q.get_single_mut() {
-        set_neq!(t.0, format!("{}/{}", p0.popcap_used, p0.popcap_max));
+        set_neq!(t.0, popcap);
     }
 
     // BUG-143: an inspected enemy or ally fills the same card (portrait, stars, health),
@@ -9148,7 +9175,7 @@ fn field_defense_placement_note(kind: FieldDefenseKind) -> &'static str {
             "Click the ground to place the mine."
         }
         FieldDefenseKind::SMineField => {
-            "Click to anchor the field, drag to lay its four squares along the line."
+            "Click to anchor the field, drag to turn it. Its warning signs go up when it is finished."
         }
         FieldDefenseKind::FuelCache | FieldDefenseKind::MunitionsCache => CACHE_PLACEMENT_NOTE,
     }
@@ -9170,14 +9197,13 @@ fn resource_cache_stat_line(kind: FieldDefenseKind) -> String {
     )
 }
 
-/// Stat line of an S-mine field tile: the field's total and its per-square refund.
+/// Stat line of an S-mine field tile: one price for the whole patch.
 fn smine_field_stat_line() -> String {
     format!(
-        "{:.0} Mun ({:.0} Mun x {} squares) | anti-infantry only | {:.0} Mun refunded per unbuilt square",
-        poz2_sim::SMINE_SQUARE_COST_MUN * poz2_sim::SMINE_FIELD_SQUARES as f32,
-        poz2_sim::SMINE_SQUARE_COST_MUN,
+        "{:.0} Mun | {:.0} s | {} squares | anti-infantry only",
+        poz2_sim::SMINE_FIELD_COST_MUN,
+        poz2_sim::SMINE_FIELD_BUILD_SECS,
         poz2_sim::SMINE_FIELD_SQUARES,
-        poz2_sim::SMINE_SQUARE_COST_MUN,
     )
 }
 
@@ -9293,6 +9319,8 @@ struct SquadAbilityProfile {
     /// The manual Retreat order applies (`crate::input::manual_retreat_allowed`): every
     /// infantry squad and team weapon except the wheeled AT guns.
     manual_retreat: bool,
+    /// It carries out a Reverse Move: a vehicle, or a gun its crew can pull back.
+    can_reverse: bool,
 }
 
 /// `SquadAbilityProfile::field_toggles`: crewed WC54 ambulance (heal toggle).
@@ -9797,6 +9825,7 @@ fn profile_from_squad(faction: Faction, squad: &poz2_sim::Squad) -> SquadAbility
         kit_driven: false,
         kit_rack_pickups: 0,
         manual_retreat: crate::input::manual_retreat_allowed(squad),
+        can_reverse: poz2_sim::combat::at_gun_handling::can_reverse_move(squad),
     }
 }
 
@@ -10901,6 +10930,12 @@ pub fn base_tabs(faction: Faction) -> Vec<(BuildingKind, &'static str)> {
     .collect()
 }
 
+/// Which base tab and hotkey (`F1` = 0) selects a forward base: the one after the Company
+/// Command Post for the British, who alone build them.
+pub fn fob_tab(faction: Faction) -> Option<usize> {
+    (faction == Faction::British).then(|| base_tabs(faction).len())
+}
+
 /// The building the `index`-th base hotkey (`F1` = 0) selects for `faction`.
 pub fn base_tab_building(faction: Faction, index: usize) -> Option<BuildingKind> {
     base_tabs(faction).get(index).map(|t| t.0)
@@ -11089,7 +11124,7 @@ fn faction_tech_affordability(
 
 /// `(sbps, card icon, portrait, overhead symbol)` of every retail roster unit, from each
 /// squad's `ui_ext` (`icon_name`, `portrait_icon_summer`, `symbol_icon_name`).
-const RETAIL_UNIT_ICONS: [(&str, &str, &str, &str); 46] = [
+const RETAIL_UNIT_ICONS: [(&str, &str, &str, &str); 47] = [
     (
         "pioneer_squad_mp",
         "Icons_units_unit_german_pioneer",
@@ -11209,6 +11244,12 @@ const RETAIL_UNIT_ICONS: [(&str, &str, &str, &str); 46] = [
         "Icons_units_unit_west_german_mg34_hmg",
         "Icons_portraits_unit_west_german_hmg_crew_s",
         "Icons_symbols_unit_german_m1910_hmg_symbol",
+    ),
+    (
+        KING_TIGER,
+        "Icons_vehicles_vehicle_west_german_king_tiger",
+        "Icons_portraits_vehicle_west_german_king_tiger_s_portrait",
+        "Icons_symbols_vehicle_west_german_king_tiger_symbol",
     ),
     (
         "sws_halftrack_squad_mp",
@@ -11464,10 +11505,15 @@ fn retail_unit_for_squad(
 
 /// Grid slot of a roster unit: its position among its building's units. The first four
 /// sit on row 1 (`Q W E R`); a fifth (OKW HQ MG34) continues on row 2 after the HQ's
-/// faction tech tiles.
+/// faction tech tiles. The King Tiger is called in, not trained: it stands on row 3, clear
+/// of the MG34, the sWS truck and the commander units of row 2.
 fn retail_slot(unit: &RetailRosterUnit) -> (bool, &'static str) {
+    if unit.sbps == KING_TIGER {
+        return (true, KING_TIGER_HOTKEY);
+    }
     let idx = poz2_sim::building_roster(unit.faction, unit.building)
         .iter()
+        .filter(|u| u.sbps != KING_TIGER)
         .position(|u| u.sbps == unit.sbps)
         .unwrap_or(0);
     if idx < PRODUCTION_HOTKEYS.len() {
@@ -11548,6 +11594,35 @@ fn commander_builds_on(
         .collect()
 }
 
+/// Row-3 key of the King Tiger on the OKW headquarters card, which has no research of its own.
+const KING_TIGER_HOTKEY: &str = "Z";
+
+/// Badge tag and tooltip line of what still keeps `pid` from calling the King Tiger.
+fn king_tiger_lock(world: &poz2_sim::SimWorld, pid: poz2_sim::PlayerId) -> Option<(String, String)> {
+    Some(match world.king_tiger_block(pid)? {
+        KingTigerBlock::NotOffered => ("Locked".into(), "Only the Oberkommando West can call it.".into()),
+        KingTigerBlock::NeedsHeadquarters(_) => {
+            let missing: Vec<&str> = KING_TIGER_HEADQUARTERS
+                .into_iter()
+                .filter(|&kind| !world.has_building(pid, kind))
+                .map(|kind| poz2_sim::building_display_name(Faction::Okw, kind))
+                .collect();
+            let up = KING_TIGER_HEADQUARTERS.len() - missing.len();
+            (
+                format!("{up}/{} HQ", KING_TIGER_HEADQUARTERS.len()),
+                format!("Requires all three truck headquarters. Still missing: {}.", missing.join(", ")),
+            )
+        }
+        KingTigerBlock::SuperHeavyInField => {
+            ("MAX 1".into(), "You already have a super-heavy tank in the field.".into())
+        }
+        KingTigerBlock::Recharging(secs) => {
+            let secs = secs.ceil();
+            (format!("{secs:.0}s"), format!("Ready again in {secs:.0} s."))
+        }
+    })
+}
+
 /// Badge tag and tooltip line of a commander unit's (BUG-278) or an OKW unit's unmet
 /// requirement.
 fn commander_build_lock(
@@ -11556,6 +11631,9 @@ fn commander_build_lock(
     sbps: &str,
 ) -> Option<(String, String)> {
     use poz2_sim::CommanderBuildBlock as Block;
+    if sbps == KING_TIGER {
+        return king_tiger_lock(world, pid);
+    }
     let unit = poz2_sim::roster_unit(sbps)?;
     // PT-07: the MG34 waits on a truck headquarters, and the trucks come one at a time.
     if poz2_sim::construction::okw_supply_trucks::needs_truck_headquarters(unit.faction, unit.role) && !world.has_truck_headquarters(pid) {
@@ -11746,17 +11824,18 @@ fn retail_produce_tooltip(
         req.push(format!("{OFFICER_CAP_LINE}: this officer is already in the field or in training."));
     }
     req.extend(commander_build_lock(world, pid, sbps).map(|(_, line)| line));
-    let req = if req.is_empty() {
+    let called_in = sbps == KING_TIGER;
+    let req = if called_in && req.is_empty() {
+        format!("Drives on from the map edge at once. Ready again {KING_TIGER_RECHARGE_SECS:.0} s after it is lost.")
+    } else if req.is_empty() {
         format!("Trained at the {home}.")
     } else {
         req.join(" ")
     };
     let cost = short_cost_label(bp.cost_mp, bp.cost_mun, bp.cost_fuel);
-    let mut body = format!(
-        "{cost} / {} Pop / {:.0}s\n{req}",
-        bp.popcap,
-        roster_train_secs(&bp)
-    );
+    // A call-in is not trained, so it has no build time to show.
+    let time = if called_in { "Call-in".to_string() } else { format!("{:.0}s", roster_train_secs(&bp)) };
+    let mut body = format!("{cost} / {} Pop / {time}\n{req}", bp.popcap);
     let help = if bp.help_text.is_empty() {
         &bp.brief_text
     } else {
@@ -12441,6 +12520,10 @@ pub fn doctrine_reticle(world: &poz2_sim::SimWorld, pid: u8, slot: u8) -> (f32, 
     // BUG-140: a loitering strike shows the whole circle its planes patrol (P-47 Rocket
     // Strike: retail `ui_reticule_radius_max` 50 m).
     if let Some(r) = crate::input::loiter_slot_radius(world, pid, slot) {
+        return (r, LOITER_RETICLE_COLOR);
+    }
+    // Guns that watch an area show all the ground they watch (Anti-Tank Overwatch: 50 m).
+    if let Some(r) = crate::overwatch_circle::overwatch_slot_radius(world, pid, slot) {
         return (r, LOITER_RETICLE_COLOR);
     }
     let effect = world
@@ -13951,9 +14034,7 @@ fn selection_exposes_legacy(
         GuiAction::Reinforce => squads
             .iter()
             .any(|squad| active(squad) && !squad.role.is_vehicle()),
-        GuiAction::ReverseMove => squads.iter().any(|squad| {
-            active(squad) && (squad.role.is_vehicle() || squad.role == SquadRole::AtGun)
-        }),
+        GuiAction::ReverseMove => squads.iter().any(|squad| active(squad) && squad.can_reverse),
         GuiAction::RepairVehicle => squads
             .iter()
             .any(|squad| active(squad) && (squad.role == SquadRole::Pioneer || squad.extra_repair)),
@@ -14171,6 +14252,7 @@ pub fn kit_card_abilities(world: &poz2_sim::SimWorld, squad_id: SquadId) -> Vec<
         .into_iter()
         .zip(kit.buttons())
         .filter(|(view, _)| !(sherman_switch && view.spec.stem.starts_with("sherman_ammo_switch")))
+        .filter(|(view, _)| minesweeper_tile(&view.spec.stem).is_none_or(|out| out == sq.has_minesweeper))
         .filter_map(|(mut view, button)| {
             // BUG-132 / M57 Lane A: only variants whose retail `usage_and_display` gates
             // are met reach the card (a stock M4A3 Sherman has no dozer blade, so its
@@ -14270,31 +14352,103 @@ pub fn entity_upgrade_retail_hotkey(stem: &str) -> Option<&'static str> {
     }
 }
 
-/// BUG-086: the grid slot each upgrade tile of `card` answers to: an entity upgrade's
-/// retail key ([`entity_upgrade_retail_hotkey`]) while the squad's fixed 4x3 card leaves
-/// that slot empty (a card button always keeps its own key), else none.
+/// The grid letter retail prints on a squad upgrade (`ui_info/hotkey_name`), for the ones
+/// whose letter is on the 4x3 grid. Retail's `W` of the light machine guns and assault
+/// rifles is Stop on this card, so those always take a free slot instead.
+fn upgrade_retail_key(stem: &str) -> Option<&'static str> {
+    entity_upgrade_retail_hotkey(stem).or_else(|| {
+        Some(match stem {
+            "partisan_assault_package_mp" => "E",
+            "penal_battalion_flamethrower_package_mp" | "sdkfz_251_halftrack_flammpanzerwagen_upgrade_mp" => "F",
+            "re_minesweeper_upgrade_mp" | "volks_repair_upgrade_mp" => "Z",
+            "assault_pioneer_combat_upgrade" => "X",
+            "panzerfusilier_g43" | "urban_assault_armor_upgrade" => "C",
+            "volks_stg44_upgrade"
+            | "waffen_infrared_stg44"
+            | "stormtrooper_antitank_package_mp"
+            | "tommy_assault_package_upgrade_mp" => "V",
+            _ if stem.contains("bazooka_upgrade") => "X",
+            _ if stem.contains("thompson_sub_machine_gun_upgrade") => "V",
+            _ => return None,
+        })
+    })
+}
+
+/// Where an upgrade with no key of its own goes: `E` first, which every rifle squad's card
+/// leaves free, so the Grenadiers' LMG 42 is always `E`.
+const UPGRADE_KEY_SLOTS: [usize; 12] = [2, 6, 10, 11, 9, 8, 7, 5, 3, 4, 0, 1];
+
+/// The grid slot each upgrade tile of `card` answers to. A card button always keeps its own
+/// key; an upgrade takes the letter retail gives it while the squad's fixed 4x3 card leaves
+/// that slot empty, else the first free slot of [`UPGRADE_KEY_SLOTS`]. None while the `[B]`
+/// card is open, whose tiles own the grid then.
 pub fn kit_upgrade_letters(
     world: &poz2_sim::SimWorld,
     pid: poz2_sim::PlayerId,
     ctrl: &PlayerControlState,
     card: &KitCard,
 ) -> Vec<Option<usize>> {
-    if card.upgrades.iter().all(|u| entity_upgrade_retail_hotkey(&u.spec.stem).is_none()) {
+    if card.upgrades.is_empty() || ctrl.build_submenu != BuildSubmenu::None {
         return vec![None; card.upgrades.len()];
     }
-    let plan = fixed_card_plan(world, pid, ctrl, card);
-    let mut taken: Vec<usize> = Vec::new();
-    card.upgrades
+    let mut taken = fixed_card_plan(world, pid, ctrl, card).map(|s| s.is_some());
+    let mut letters: Vec<Option<usize>> = card
+        .upgrades
         .iter()
         .map(|u| {
-            let slot = entity_upgrade_retail_hotkey(&u.spec.stem).and_then(retail_grid_slot)?;
-            if plan[slot].is_some() || taken.contains(&slot) {
-                return None;
-            }
-            taken.push(slot);
-            Some(slot)
+            let slot = upgrade_retail_key(&u.spec.stem).and_then(retail_grid_slot)?;
+            (!std::mem::replace(&mut taken[slot], true)).then_some(slot)
         })
-        .collect()
+        .collect();
+    for letter in letters.iter_mut().filter(|l| l.is_none()) {
+        *letter = UPGRADE_KEY_SLOTS.into_iter().find(|s| !std::mem::replace(&mut taken[*s], true));
+    }
+    letters
+}
+
+/// `title` with the key its tile answers to: the mnemonic at its end gives way to `key`.
+fn title_with_key(title: &str, key: &str) -> String {
+    let bare = match title.rfind(" [") {
+        Some(at) if title.ends_with(']') => &title[..at],
+        _ => title,
+    };
+    format!("{bare} [{key}]")
+}
+
+/// The tooltip of a grid tile names the key printed on that tile. The titles carry fixed
+/// mnemonics (`Sandbags [E]`), while the keys follow the slot a tile landed on and the
+/// player's own bindings.
+pub fn name_the_tile_key_in_its_tooltip(
+    modal: Option<Res<CommanderModalState>>,
+    keys: Query<(&TileHotkeyText, &TileRetailLetter, &Text, &Parent), Without<TooltipTitleText>>,
+    nodes: Query<(&Node, Option<&Parent>)>,
+    mut titles: Query<&mut Text, With<TooltipTitleText>>,
+) {
+    let Some(hovered) = modal.and_then(|m| m.hovered_action) else {
+        return;
+    };
+    let laid_out = |mut e: Entity| {
+        while let Ok((node, parent)) = nodes.get(e) {
+            if node.display == Display::None || node.width == Val::Px(0.0) {
+                return false;
+            }
+            let Some(parent) = parent else { break };
+            e = parent.get();
+        }
+        true
+    };
+    let key = keys
+        .iter()
+        .find(|(tag, letter, text, tile)| {
+            tag.0 == hovered && letter.0.is_some() && !text.0.is_empty() && laid_out(tile.get())
+        })
+        .map(|(_, _, text, _)| text.0.clone());
+    if let (Some(key), Ok(mut title)) = (key, titles.get_single_mut())
+        && !title.0.is_empty()
+    {
+        let named = title_with_key(&title.0, &key);
+        set_neq!(title.0, named);
+    }
 }
 
 /// BUG-086: upgrade buttons retail lists on the squad's vehicle (`ebps`
@@ -15027,15 +15181,13 @@ fn kit_ability_active(
             // on (AT guns spawn prioritizing vehicles): light the tile from the flag.
             let sq = world.squads.get(&squad_id);
             match tile.view.spec.archetype {
-                poz2_sim::AbilityArchetype::Prioritize => {
-                    // AT guns word it the other way round: "Free Fire" is on while the
-                    // gun is not prioritizing vehicles.
-                    let free_fire = tile.view.spec.stem.contains("free_fire");
-                    sq.is_some_and(|s| s.prioritize_vehicles != free_fire)
-                }
+                // AT guns word the button the other way round ("Free Fire"). Lit always means
+                // the same thing here: this squad goes for vehicles first.
+                poz2_sim::AbilityArchetype::Prioritize => sq.is_some_and(|s| s.prioritize_vehicles),
                 poz2_sim::AbilityArchetype::HoldFire => sq.is_some_and(|s| s.hold_fire),
                 _ => {
-                    tile.view.active_toggle
+                    minesweeper_tile(&tile.view.spec.stem)
+                        .unwrap_or(tile.view.active_toggle)
                         || kit_tile_armed(ctrl, squad_id, &tile.view.spec.stem)
                 }
             }
@@ -15055,12 +15207,40 @@ pub fn kit_field_toggle_state(
     index: usize,
 ) -> Option<(GuiAction, bool)> {
     let (squad_id, tile) = (card.squad?, card.abilities.get(index)?);
+    if tile.view.spec.archetype == poz2_sim::AbilityArchetype::Prioritize {
+        let on = world.squads.get(&squad_id)?.prioritize_vehicles;
+        return Some((GuiAction::TogglePrioritizeVehicles, on));
+    }
     match kit_legacy_bridge(world, pid, ctrl, squad_id, &tile.view.spec)? {
         GuiAction::ToggleAmbulanceHeal => Some((
             GuiAction::ToggleAmbulanceHeal,
             field_toggle_on(world, pid, ctrl, GuiAction::ToggleAmbulanceHeal).unwrap_or(false),
         )),
         _ => None,
+    }
+}
+
+/// The Sturmpioneers' detector is two retail buttons on one slot: "Activate" while it is on
+/// their backs, "Put Away" while it is in their hands. `Some(whether the detector is out)`
+/// for either one; the card shows only the one that does something.
+fn minesweeper_tile(stem: &str) -> Option<bool> {
+    match stem {
+        "minesweeper_deploy_mp" => Some(false),
+        "minesweeper_put_away_mp" => Some(true),
+        _ => None,
+    }
+}
+
+/// Glow round a command tile. Only Prioritize Vehicles has one, while it is on: it breathes
+/// slowly, so the state reads from the corner of an eye.
+fn switch_glow(on: bool, secs: f32) -> BoxShadow {
+    let breath = 0.5 + 0.5 * (secs * 2.6).sin();
+    BoxShadow {
+        color: if on { TOGGLE_ON_COLOR.with_alpha(0.45 + 0.45 * breath) } else { Color::NONE },
+        x_offset: Val::ZERO,
+        y_offset: Val::ZERO,
+        spread_radius: Val::Px(2.0),
+        blur_radius: Val::Px(7.0),
     }
 }
 
@@ -15265,8 +15445,15 @@ fn kit_tile_tooltip(
             if s.range_max > 0.0 {
                 lines.push(format!("Range: {:.0} m", s.range_max));
             }
+            if s.archetype == poz2_sim::AbilityArchetype::Prioritize {
+                lines.push("ON: left to itself, fires at vehicles only.".to_string());
+                lines.push("OFF: fires at whatever is in range.".to_string());
+                lines.push("Click to switch.".to_string());
+                return Some(("Prioritize Vehicles".to_string(), lines.join("\n")));
+            }
             lines.push(
                 match s.target_mode {
+                    _ if crate::input::is_salvage_stem(&s.stem) => "Click a wreck or a weapon without a crew.",
                     M::Instant => "Click to use.",
                     M::Toggle if t.view.active_toggle => "On. Click to switch off.",
                     M::Toggle => "Click to switch on.",
@@ -16552,9 +16739,14 @@ fn better_info_tooltip_body(
             } else {
                 ("OFF", "Squads retreat to the Headquarters.\nClick to let them retreat to the forward point.")
             };
+            let price = if world.forward_retreat_slows_reinforcement(local_pid) {
+                format!("\nWhile it is on, reinforcing takes {FORWARD_RETREAT_REINFORCE_TIME} times as long.")
+            } else {
+                format!("\nSwitched on, it makes reinforcing take {FORWARD_RETREAT_REINFORCE_TIME} times as long.")
+            };
             Some((
                 format!("Forward Retreat [{key}] ({state})"),
-                format!("{effect}\nSquads reinforce at the forward point either way."),
+                format!("{effect}\nSquads reinforce at the forward point either way.{price}"),
             ))
         }
         GuiAction::ResearchBuildingTech(tech) => {
@@ -17055,7 +17247,7 @@ fn better_info_tooltip_body(
         }
         GuiAction::ReverseMove => Some((
             "Reverse Drive [U]".to_string(),
-            "Reverses selected vehicles toward the destination while keeping thick frontal armor pointed toward the enemy."
+            "Reverses selected vehicles toward the destination while keeping thick frontal armor pointed toward the enemy. The crew of an anti-tank gun pulls it back with the shield to the front."
                 .to_string(),
         )),
         GuiAction::RepairVehicle => {
@@ -17415,6 +17607,15 @@ fn better_info_tooltip_body(
             "Switches the bottom-right 4x3 grid to base unit production & tech buildings. F2-F4 light up once that building is constructed."
                 .to_string(),
         )),
+        GuiAction::SelectForwardBase => {
+            let posts = crate::input::forward_bases(world, local_pid).count();
+            let line = match posts {
+                0 => "Lights up once a Forward Assembly is built or a Glider Headquarters has landed.",
+                1 => "Selects your forward base.",
+                _ => "Selects your forward base; again for the next one.",
+            };
+            Some(("Forward Operating Base [F4]".to_string(), line.to_string()))
+        }
         GuiAction::ResearchTech(upgrade) => {
             let p = world.players.get(local_pid as usize)?;
             let (mp, mun, fuel) = upgrade.cost_for_faction(p.faction);
@@ -17598,6 +17799,7 @@ pub fn handle_command_gui_clicks(
             Option<&BuildingTabButton>,
             &mut BackgroundColor,
             &mut BorderColor,
+            Option<&mut BoxShadow>,
         ),
         With<Button>,
     >,
@@ -17781,7 +17983,7 @@ pub fn handle_command_gui_clicks(
         })
         .collect();
 
-    for (entity, interaction, &action, children, tab_mark, mut bg, mut border) in &mut interaction_q
+    for (entity, interaction, &action, children, tab_mark, mut bg, mut border, glow) in &mut interaction_q
     {
         if hud_button_claims_pointer(*interaction, physical_cursor, node_geom.get(entity).ok()) {
             ui_hovered = true;
@@ -18382,6 +18584,10 @@ pub fn handle_command_gui_clicks(
             GuiAction::SelectSquad(sid) => (true, ctrl.selected.contains(&sid), false),
             GuiAction::JumpToEvent(_) => (true, false, false),
             GuiAction::SelectBaseTab => (true, modal.force_base_card, false),
+            GuiAction::SelectForwardBase => {
+                let mut posts = crate::input::forward_bases(&sim.world, local_pid).peekable();
+                (posts.peek().is_some(), posts.any(|id| ctrl.selected_defense == Some(id)), false)
+            }
             GuiAction::HoverVetStars | GuiAction::HoverKillCount => (true, false, false),
             GuiAction::ActivateKitAbility(i) => (
                 kit_ability_enabled(&kit_card, i),
@@ -18468,7 +18674,20 @@ pub fn handle_command_gui_clicks(
                     Interaction::None => BackgroundColor(Color::srgba(0.09, 0.11, 0.14, 0.96)),
                 }
             });
-            set_neq!(*border, if active {
+            let prioritizing = active
+                && match action {
+                    GuiAction::TogglePrioritizeVehicles => true,
+                    GuiAction::ActivateKitAbility(i) => kit_card.abilities.get(i).is_some_and(|t| {
+                        t.view.spec.archetype == poz2_sim::AbilityArchetype::Prioritize
+                    }),
+                    _ => false,
+                };
+            if let Some(mut glow) = glow {
+                set_neq!(*glow, switch_glow(prioritizing, time.elapsed_secs()));
+            }
+            set_neq!(*border, if prioritizing {
+                BorderColor(TOGGLE_ON_COLOR)
+            } else if active {
                 BorderColor(Color::srgb(0.98, 0.85, 0.35))
             } else if built {
                 BorderColor(Color::srgb(0.32, 0.85, 0.42))
@@ -18530,7 +18749,7 @@ pub fn handle_command_gui_clicks(
                 }
                 GuiAction::PurchaseKitUpgrade(i) => {
                     if let Some(cmd) = kit_upgrade_click(&kit_card, i) {
-                        sfx.send(GameSfx::EventCue);
+                        sfx.send(GameSfx::ResearchStarted);
                         sim.issue_player_commands(&[cmd]);
                     }
                 }
@@ -18598,7 +18817,7 @@ pub fn handle_command_gui_clicks(
                 }
                 GuiAction::UpgradeBunker(upgrade) => {
                     if let Some(defense_id) = ctrl.selected_defense {
-                        sfx.send(GameSfx::EventCue);
+                        sfx.send(GameSfx::ResearchStarted);
                         sim.issue_player_commands(&[SimCommand::UpgradeBunker {
                             defense_id,
                             upgrade,
@@ -18664,14 +18883,14 @@ pub fn handle_command_gui_clicks(
                     sim.issue_player_commands(&[SimCommand::SetForwardRetreat { enabled }]);
                 }
                 GuiAction::ResearchBuildingTech(tech) => {
-                    sfx.send(GameSfx::EventCue);
+                    sfx.send(GameSfx::ResearchStarted);
                     sim.issue_player_commands(&[SimCommand::ResearchBuildingTech { tech }]);
                 }
                 GuiAction::UpgradeSquadCommander(upgrade) => {
                     if let Some(squad_id) =
                         commander_upgrade_squad(&sim.world, local_pid, &ctrl, upgrade).map(|s| s.id)
                     {
-                        sfx.send(GameSfx::EventCue);
+                        sfx.send(GameSfx::ResearchStarted);
                         sim.issue_player_commands(&[SimCommand::UpgradeSquadCommander {
                             squad_id,
                             upgrade,
@@ -18800,7 +19019,7 @@ pub fn handle_command_gui_clicks(
                     if let Some(cmd) =
                         crate::input::second_mortar_command(&sim.world, local_pid, ctrl.selected_defense)
                     {
-                        sfx.send(GameSfx::EventCue);
+                        sfx.send(GameSfx::ResearchStarted);
                         sim.issue_player_commands(&[cmd]);
                     }
                 }
@@ -18808,7 +19027,7 @@ pub fn handle_command_gui_clicks(
                     if let Some(cmd) =
                         crate::input::assembly_repair_command(&sim.world, local_pid, ctrl.selected_defense)
                     {
-                        sfx.send(GameSfx::EventCue);
+                        sfx.send(GameSfx::ResearchStarted);
                         sim.issue_player_commands(&[cmd]);
                     }
                 }
@@ -18819,7 +19038,7 @@ pub fn handle_command_gui_clicks(
                         ctrl.selected_defense,
                         up,
                     ) {
-                        sfx.send(GameSfx::EventCue);
+                        sfx.send(GameSfx::ResearchStarted);
                         sim.issue_player_commands(&[cmd]);
                     }
                 }
@@ -18852,7 +19071,7 @@ pub fn handle_command_gui_clicks(
                     }]);
                 }
                 GuiAction::ResearchFactionTech(tech) => {
-                    sfx.send(GameSfx::EventCue);
+                    sfx.send(GameSfx::ResearchStarted);
                     sim.issue_player_commands(&[SimCommand::ResearchFactionTech { tech }]);
                 }
                 GuiAction::Reinforce => {
@@ -18903,7 +19122,7 @@ pub fn handle_command_gui_clicks(
                     sim.issue_player_commands(&cmds);
                 }
                 GuiAction::SquadUpgrade(upgrade) => {
-                    sfx.send(GameSfx::EventCue);
+                    sfx.send(GameSfx::ResearchStarted);
                     let ids = if upgrade == SquadUpgrade::SevenMan {
                         seven_man_ids.clone()
                     } else {
@@ -19109,8 +19328,10 @@ pub fn handle_command_gui_clicks(
                 }
                 GuiAction::SelectSquad(sid) => {
                     let now = time.elapsed_secs_f64();
-                    if is_card_double_click(*last_card_click, sid, now) {
-                        // Double-click on a squad card centres the camera on that squad.
+                    let double = is_card_double_click(*last_card_click, sid, now);
+                    if double {
+                        // Double-click on a squad card centres the camera on that squad and
+                        // selects every squad of its kind, wherever it stands.
                         if let (Some(sq), Ok(mut cam)) =
                             (sim.world.squads.get(&sid), cam_q.get_single_mut())
                         {
@@ -19123,6 +19344,9 @@ pub fn handle_command_gui_clicks(
                     }
                     ctrl.selected.clear();
                     ctrl.selected.insert(sid);
+                    if double {
+                        ctrl.selected.extend(crate::input::same_type_squads_in_view(&sim.world, local_pid, sid, |_, _| true));
+                    }
                     ctrl.selected_building = None;
                     ctrl.selected_defense = None;
                     ctrl.selected_beacon = None;
@@ -19137,7 +19361,7 @@ pub fn handle_command_gui_clicks(
                             role: sq.role,
                             name: sq.display_name.clone(),
                             is_mortar: sq.weapon.is_mortar,
-                            retail_squad: sq.retail_squad.clone(),
+                            retail_squad: crate::audio::voice_stem(sq).to_string(),
                         });
                     } else {
                         ctrl.build_submenu = BuildSubmenu::None;
@@ -19162,9 +19386,15 @@ pub fn handle_command_gui_clicks(
                         })
                         .map(|building| building.id);
                 }
+                GuiAction::SelectForwardBase => {
+                    if crate::input::select_forward_base(&sim.world, local_pid, &mut ctrl) {
+                        sfx.send(GameSfx::UiClick);
+                        modal.force_base_card = false;
+                    }
+                }
                 GuiAction::HoverVetStars | GuiAction::HoverKillCount => {}
                 GuiAction::ResearchTech(upgrade) => {
-                    sfx.send(GameSfx::EventCue);
+                    sfx.send(GameSfx::ResearchStarted);
                     sim.issue_player_commands(&[SimCommand::ResearchUpgrade { upgrade }]);
                 }
                 GuiAction::Ungarrison => {
@@ -19295,7 +19525,13 @@ fn building_tab_flags(
     selected_kind: Option<BuildingKind>,
     placing: Option<BuildingKind>,
     base_card: bool,
+    selected_defense: Option<u32>,
 ) -> (bool, bool) {
+    if tab.kind.is_none() && !tab.hq {
+        let mut posts = crate::input::forward_bases(world, player).peekable();
+        let built = posts.peek().is_some();
+        return (posts.any(|id| selected_defense == Some(id)), built);
+    }
     let constructed = tab.hq
         || tab
             .kind
@@ -19700,7 +19936,7 @@ pub fn sync_command_card_context(
     mut training: TrainingStripChrome,
     mut badges: TileStateBadges,
 ) {
-    if !ctrl.selected.is_empty() {
+    if !ctrl.selected.is_empty() || ctrl.selected_defense.is_some() {
         modal.force_base_card = false;
     }
     let local_pid = sim.local_player_id;
@@ -20033,7 +20269,8 @@ pub fn sync_command_card_context(
 
     // Research row: hide one steel filler per research tile the focused card shows.
     let research_shown = if desired == CommandGridMode::Base {
-        card_row_techs_on(local_fac, active_bldg_kind).len()
+        let king_tiger = local_fac == Faction::Okw && active_bldg_kind == BuildingKind::Hq;
+        card_row_techs_on(local_fac, active_bldg_kind).len() + usize::from(king_tiger)
     } else {
         0
     };
@@ -20177,7 +20414,7 @@ pub fn sync_command_card_context(
         };
         let keyed = match tag.0 {
             GuiAction::ActivateKitAbility(i) => Some(kit_letters.get(i).copied().flatten()),
-            // BUG-086: the M5's Quad .50 tile takes its retail key when the card leaves it free.
+            // An upgrade tile answers to a key the squad's card leaves free.
             GuiAction::PurchaseKitUpgrade(i) => Some(upgrade_letters.get(i).copied().flatten()),
             _ => None,
         };
@@ -20247,8 +20484,14 @@ pub fn sync_command_card_context(
                 }
                 _ => None,
             };
-            let (label, color) = match toggle {
-                Some((_, on)) => {
+            let switch = toggle.map(|(_, on)| on).or_else(|| match tag.0 {
+                GuiAction::ActivateKitAbility(i) => {
+                    kit_card.abilities.get(i).and_then(|t| minesweeper_tile(&t.view.spec.stem))
+                }
+                _ => None,
+            });
+            let (label, color) = match switch {
+                Some(on) => {
                     let (l, c) = field_toggle_badge(on);
                     (l, Some(c))
                 }
@@ -21152,6 +21395,7 @@ pub fn sync_command_card_context(
             selected_kind,
             placing,
             base_card,
+            ctrl.selected_defense,
         );
         let sym = if active {
             tab_active.clone()
@@ -21174,6 +21418,7 @@ pub fn sync_command_card_context(
             selected_kind,
             placing,
             base_card,
+            ctrl.selected_defense,
         );
         set_neq!(color.0, if active {
             HUD_GOLD_BRIGHT
@@ -21436,6 +21681,7 @@ fn gui_action_allowed_in_replay(action: GuiAction) -> bool {
         GuiAction::SelectSquad(_)
             | GuiAction::JumpToEvent(_)
             | GuiAction::SelectBaseTab
+            | GuiAction::SelectForwardBase
             | GuiAction::HoverVetStars
             | GuiAction::HoverKillCount
             | GuiAction::HoverCommandPoints
@@ -21548,6 +21794,7 @@ fn spawn_replay_and_target_overlays(commands: &mut Commands, icons: &UiIconBank)
             BorderColor(Color::srgba(0.48, 0.52, 0.58, 0.94)),
             Interaction::default(),
             ReplayControlsBar,
+            crate::ui_clicks::ClicksLikeAWindow,
             FactionHudRoot,
         ))
         .with_children(|bar| {
@@ -22440,25 +22687,15 @@ pub struct MatchVoteHud {
     pub pause_vote: Option<(bool, poz2_net::PauseVoteTally)>,
 }
 
-/// Top-centre tactical pause banner text: the open session vote with each team's tally,
-/// or "TACTICAL PAUSE" while the match is held outside the pause menu.
-pub fn tactical_pause_banner_text(paused: bool, menu_open: bool, hud: &MatchVoteHud) -> Option<String> {
-    if let Some((target, tally)) = hud.pause_vote.as_ref().filter(|(_, t)| !t.voters.is_empty()) {
-        return Some(format!(
-            "{} VOTE  {}  - press Pause to agree",
-            if *target { "TACTICAL PAUSE" } else { "RESUME" },
-            tally.label()
-        ));
-    }
-    let paused = if hud.online { hud.net_paused } else { paused };
-    if !paused || menu_open {
-        return None;
-    }
-    Some(if hud.online {
-        "TACTICAL PAUSE  - press Pause to vote to resume (half of each team)".to_string()
-    } else {
-        "TACTICAL PAUSE  - press Pause to resume".to_string()
-    })
+/// Top-centre banner text of the session's open pause vote, with each team's tally. The pause
+/// itself is told by [`crate::pause_banner`].
+pub fn tactical_pause_banner_text(hud: &MatchVoteHud) -> Option<String> {
+    let (target, tally) = hud.pause_vote.as_ref().filter(|(_, t)| !t.voters.is_empty())?;
+    Some(format!(
+        "{} VOTE  {}  - press Pause to agree",
+        if *target { "TACTICAL PAUSE" } else { "RESUME" },
+        tally.label()
+    ))
 }
 
 /// Top-centre surrender banner text for the local player's team:
@@ -22587,7 +22824,6 @@ pub fn spawn_match_vote_banners(commands: &mut Commands) {
 #[allow(clippy::type_complexity)]
 pub fn sync_match_vote_banners(
     sim: Res<SimResource>,
-    pause_menu: Res<PauseMenuState>,
     lobby: Option<Res<crate::lobby::LobbyState>>,
     replay: Option<Res<crate::lobby::ReplayPlaybackState>>,
     hud: Option<Res<MatchVoteHud>>,
@@ -22600,7 +22836,7 @@ pub fn sync_match_vote_banners(
     let default_hud = MatchVoteHud::default();
     let hud = hud.as_deref().unwrap_or(&default_hud);
     let pause_text = in_match
-        .then(|| tactical_pause_banner_text(sim.paused, pause_menu.open, hud))
+        .then(|| tactical_pause_banner_text(hud))
         .flatten();
     for (mut node, children) in &mut pause_q {
         let want = if pause_text.is_some() { Display::Flex } else { Display::None };
@@ -22663,6 +22899,10 @@ pub struct OptionsModalState {
     pub open: bool,
     /// The tab on top; the window opens on the one it was closed on.
     pub tab: OptionsTab,
+    /// The AFK time being typed, in seconds.
+    pub typed_afk: Option<String>,
+    /// What came of `Copy Path`, until the next click.
+    pub(crate) copied: Option<bool>,
 }
 
 /// Root of the Options modal overlay.
@@ -22687,6 +22927,14 @@ pub enum OptionsModalBtn {
     ProfanityFilter,
     /// Write `current_match.json` for stream overlays ([`crate::player_cards`]).
     ExportMatchStats,
+    /// Put the path of `current_match.json` on the clipboard.
+    CopyExportPath,
+    /// Type the AFK time.
+    TypeAfk,
+    /// Take an AFK time (s) at once.
+    AfkPreset(u32),
+    /// Every kind of unit's default stance is Classic again.
+    ResetStances,
     /// Retail "Reset to defaults".
     ResetDefaults,
     Close,
@@ -22714,6 +22962,10 @@ pub fn apply_options_button(options: &mut crate::lobby::GameOptions, btn: Option
         OptionsModalBtn::PrevPalette | OptionsModalBtn::NextPalette => {}
         // Kept in `ChatModeration`; see `apply_chat_option_button`.
         OptionsModalBtn::ProfanityFilter | OptionsModalBtn::ExportMatchStats => {}
+        // Kept in `OptionsModalState`.
+        OptionsModalBtn::CopyExportPath | OptionsModalBtn::TypeAfk => {}
+        OptionsModalBtn::AfkPreset(secs) => options.afk_ai_takeover_secs = secs,
+        OptionsModalBtn::ResetStances => options.reset_stances(),
         OptionsModalBtn::ResetDefaults => *options = crate::lobby::GameOptions::default(),
         OptionsModalBtn::Close => return true,
     }
@@ -22830,6 +23082,31 @@ enum OptionsLine {
     Palette,
     /// A chat setting, kept in its own file.
     Chat(&'static str, OptionsModalBtn),
+    /// The AFK times with a button of their own.
+    AfkPresets,
+    /// Where `current_match.json` is written.
+    ExportPath,
+    ResetStances,
+    /// What the four attack stances do; it takes the rest of its column.
+    StanceGuide,
+    /// The asset packer's window ([`crate::asset_packer_ui`]).
+    CompactAssets,
+}
+
+/// The lines of `tab` in its columns: few get one with room beside them, more are split
+/// evenly, and Gameplay's stances stand together in the second.
+fn options_columns(tab: OptionsTab) -> Vec<Vec<OptionsLine>> {
+    let mut lines = options_lines(tab);
+    let split = match tab {
+        OptionsTab::Gameplay => lines
+            .iter()
+            .position(|l| matches!(l, OptionsLine::Row(crate::lobby::OptionsRow::ClassAttackStance(_))))
+            .unwrap_or(lines.len()),
+        _ if lines.len() > 6 => lines.len().div_ceil(2),
+        _ => return vec![lines],
+    };
+    let second = lines.split_off(split);
+    vec![lines, second]
 }
 
 /// The lines of `tab`, top to bottom and then the next column.
@@ -22842,12 +23119,20 @@ fn options_lines(tab: OptionsTab) -> Vec<OptionsLine> {
         OptionsTab::Graphics => {
             let at = lines.iter().position(|l| *l == OptionsLine::Row(OptionsRow::Saturation));
             lines.insert(at.map_or(0, |at| at + 1), OptionsLine::Palette);
+            lines.push(OptionsLine::CompactAssets);
         }
-        OptionsTab::Gameplay => lines.extend([
-            OptionsLine::Chat("Profanity Filter", OptionsModalBtn::ProfanityFilter),
-            OptionsLine::Chat("Export Match Stats JSON", OptionsModalBtn::ExportMatchStats),
-        ]),
-        OptionsTab::Audio | OptionsTab::Profile => {}
+        OptionsTab::Gameplay => {
+            let after = |lines: &[OptionsLine], row| {
+                lines.iter().position(|l| *l == OptionsLine::Row(row)).map_or(lines.len(), |at| at + 1)
+            };
+            let export = OptionsLine::Chat("Export Match Stats JSON", OptionsModalBtn::ExportMatchStats);
+            lines.insert(after(&lines, OptionsRow::AfkAiTakeover), OptionsLine::AfkPresets);
+            lines.extend([OptionsLine::ResetStances, OptionsLine::StanceGuide, export, OptionsLine::ExportPath]);
+        }
+        OptionsTab::Profile => {
+            lines.push(OptionsLine::Chat("Profanity Filter (Chat)", OptionsModalBtn::ProfanityFilter));
+        }
+        OptionsTab::Audio => {}
     }
     lines
 }
@@ -22856,8 +23141,8 @@ fn options_lines(tab: OptionsTab) -> Vec<OptionsLine> {
 pub fn options_value_width(row: crate::lobby::OptionsRow) -> f32 {
     match row {
         crate::lobby::OptionsRow::DisplayMode => 168.0,
-        // M75b: "Smart close-in" / "Stand ground"; "Global default".
-        crate::lobby::OptionsRow::DefaultAttackStance | crate::lobby::OptionsRow::ClassAttackStance(_) => 120.0,
+        // "Smart close-in" / "Stand ground".
+        crate::lobby::OptionsRow::ClassAttackStance(_) => 120.0,
         // "Low / Performance"; "Unlimited" and "Extra Large".
         crate::lobby::OptionsRow::GraphicsQuality => 136.0,
         crate::lobby::OptionsRow::FpsCap | crate::lobby::OptionsRow::MinimapSize => 90.0,
@@ -22986,9 +23271,8 @@ pub fn spawn_options_modal(commands: &mut Commands, options: &crate::lobby::Game
 
 /// One tab's page: its lines in one or two columns, or the player's profile.
 fn spawn_options_page(pages: &mut ChildBuilder, options: &crate::lobby::GameOptions, tab: OptionsTab) {
-    let lines = options_lines(tab);
-    // Few lines get one column with room beside them; more are split evenly.
-    let columns = if lines.len() > 6 { 2 } else { 1 };
+    let columns = options_columns(tab);
+    let alone = columns.len() == 1;
     pages
         .spawn((
             OptionsPage(tab),
@@ -23003,11 +23287,15 @@ fn spawn_options_page(pages: &mut ChildBuilder, options: &crate::lobby::GameOpti
         ))
         .with_children(|page| {
             if tab == OptionsTab::Profile {
-                crate::lobby::profile_setup::spawn_options_profile(page);
+                crate::lobby::profile_setup::spawn_options_profile(page, |rows| {
+                    for line in columns.iter().flatten() {
+                        spawn_options_line(rows, options, *line);
+                    }
+                });
                 return;
             }
-            for lines in lines.chunks(lines.len().div_ceil(columns)) {
-                let (grow, width) = if columns == 1 { (0.0, Val::Px(560.0)) } else { (1.0, Val::Px(0.0)) };
+            for lines in &columns {
+                let (grow, width) = if alone { (0.0, Val::Px(560.0)) } else { (1.0, Val::Px(0.0)) };
                 page.spawn((
                     OptionsColumn,
                     Node {
@@ -23020,16 +23308,13 @@ fn spawn_options_page(pages: &mut ChildBuilder, options: &crate::lobby::GameOpti
                 ))
                 .with_children(|column| {
                     for line in lines {
-                        match *line {
-                            OptionsLine::Row(row) => spawn_options_row(column, options, row),
-                            OptionsLine::Palette => spawn_palette_row(column),
-                            OptionsLine::Chat(label, btn) => spawn_chat_option_row(column, label, btn),
-                        }
+                        spawn_options_line(column, options, *line);
                     }
                     if tab == OptionsTab::Audio {
                         for (i, note) in [
                             "Music, voice and effects play under the master volume.",
                             "Ctrl+M mutes all sound, N the music of a match.",
+                            "In-Match Music Off leaves the menus' music alone.",
                         ]
                         .into_iter()
                         .enumerate()
@@ -23047,7 +23332,107 @@ fn spawn_options_page(pages: &mut ChildBuilder, options: &crate::lobby::GameOpti
         });
 }
 
-/// One row of the Options modal: its label, then a toggle button or `<` value `>`.
+fn spawn_options_line(column: &mut ChildBuilder, options: &crate::lobby::GameOptions, line: OptionsLine) {
+    match line {
+        OptionsLine::Row(row) => spawn_options_row(column, options, row),
+        OptionsLine::Palette => spawn_palette_row(column),
+        OptionsLine::Chat(label, btn) => spawn_chat_option_row(column, label, btn),
+        OptionsLine::AfkPresets => {
+            options_row_node(column).with_children(|line| {
+                options_note(line, "Quick picks (30 s or more)", 13.0, Node { flex_grow: 1.0, ..default() });
+                for secs in crate::lobby::GameOptions::AFK_AI_TAKEOVER_PRESETS {
+                    let label = if secs == 0 { "Off".to_string() } else { format!("{secs}s") };
+                    spawn_options_small_button(line, OptionsModalBtn::AfkPreset(secs), &label, 52.0);
+                }
+            });
+        }
+        OptionsLine::ExportPath => {
+            let path = crate::player_cards::export_path().map(|path| path.display().to_string());
+            options_row_node(column).with_children(|line| {
+                line.spawn((
+                    Text::new(path.unwrap_or_else(|| "No folder for POZ2's files was found.".into())),
+                    TextFont { font_size: 10.0, ..default() },
+                    // A path has no spaces to break at.
+                    TextLayout::new_with_linebreak(bevy::text::LineBreak::AnyCharacter),
+                    TextColor(OPTIONS_NOTE),
+                    Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), ..default() },
+                ));
+                spawn_options_small_button(line, OptionsModalBtn::CopyExportPath, COPY_PATH, 92.0);
+            });
+        }
+        OptionsLine::ResetStances => {
+            options_row_node(column).with_children(|line| {
+                line.spawn(Node { flex_grow: 1.0, ..default() });
+                spawn_options_small_button(line, OptionsModalBtn::ResetStances, "Reset All to Classic", 184.0);
+            });
+        }
+        OptionsLine::StanceGuide => {
+            column
+                .spawn(Node {
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(3.0),
+                    margin: UiRect::top(Val::Px(4.0)),
+                    ..default()
+                })
+                .with_children(crate::attack_stance::spawn_stance_guide);
+        }
+        OptionsLine::CompactAssets => {
+            options_row_node(column).with_children(|line| {
+                options_label(line, "Compact CoH2 Assets");
+                line.spawn((
+                    Button,
+                    crate::asset_packer_ui::PackerButton::Open,
+                    Node {
+                        width: Val::Px(OPTIONS_TOGGLE_W_PX),
+                        height: Val::Px(OPTIONS_ROW_PX.0),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        border: UiRect::all(Val::Px(1.0)),
+                        ..default()
+                    },
+                    BackgroundColor(OPTIONS_BTN_BG),
+                    BorderColor(OPTIONS_EDGE),
+                ))
+                .with_child((
+                    Text::new("Compact Assets..."),
+                    TextFont { font_size: 14.0, ..default() },
+                    TextColor(HUD_GOLD),
+                    PickingBehavior::IGNORE,
+                ));
+            });
+        }
+    }
+}
+
+const OPTIONS_NOTE: Color = Color::srgb(0.72, 0.74, 0.74);
+const COPY_PATH: &str = "Copy Path";
+
+/// The box of one line of an Options page.
+fn options_row_node<'a>(column: &'a mut ChildBuilder<'_>) -> bevy::ecs::system::EntityCommands<'a> {
+    column.spawn(Node {
+        flex_direction: FlexDirection::Row,
+        align_items: AlignItems::Center,
+        column_gap: Val::Px(6.0),
+        height: Val::Px(OPTIONS_ROW_PX.0),
+        ..default()
+    })
+}
+
+fn options_note(parent: &mut ChildBuilder<'_>, note: &str, size: f32, node: Node) {
+    parent.spawn((Text::new(note), TextFont { font_size: size, ..default() }, TextColor(OPTIONS_NOTE), node));
+}
+
+fn options_label(line: &mut ChildBuilder<'_>, label: &str) {
+    line.spawn((
+        Text::new(label),
+        TextFont { font_size: 14.0, ..default() },
+        TextColor(Color::srgb(0.92, 0.92, 0.90)),
+        Node { flex_grow: 1.0, ..default() },
+    ));
+}
+
+/// One row of the Options modal: its label, then a toggle button or `<` value `>`. The AFK
+/// time's value is a button too: a click on it takes a typed number.
 fn spawn_options_row(
     panel: &mut ChildBuilder,
     options: &crate::lobby::GameOptions,
@@ -23101,6 +23486,24 @@ fn spawn_options_row(
                     BorderColor(Color::srgba(0.58, 0.64, 0.70, 0.85)),
                 ))
                 .with_child(value);
+            } else if row == crate::lobby::OptionsRow::AfkAiTakeover {
+                spawn_options_small_button(line, OptionsModalBtn::Dec(row), "-15s", 46.0);
+                line.spawn((
+                    Button,
+                    OptionsModalBtn::TypeAfk,
+                    Node {
+                        width: Val::Px(74.0),
+                        height: Val::Px(OPTIONS_ROW_PX.0),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        border: UiRect::all(Val::Px(1.0)),
+                        ..default()
+                    },
+                    BackgroundColor(OPTIONS_BTN_BG),
+                    BorderColor(OPTIONS_EDGE),
+                ))
+                .with_child(value);
+                spawn_options_small_button(line, OptionsModalBtn::Inc(row), "+15s", 46.0);
             } else {
                 let dec = OptionsModalBtn::Dec(row);
                 spawn_options_small_button(line, dec, "<", 26.0);
@@ -23187,10 +23590,50 @@ fn spawn_chat_option_row(panel: &mut ChildBuilder, label: &str, btn: OptionsModa
         });
 }
 
+/// The digit a key types.
+fn typed_digit(key: KeyCode) -> Option<char> {
+    const DIGITS: [(KeyCode, KeyCode); 10] = [
+        (KeyCode::Digit0, KeyCode::Numpad0),
+        (KeyCode::Digit1, KeyCode::Numpad1),
+        (KeyCode::Digit2, KeyCode::Numpad2),
+        (KeyCode::Digit3, KeyCode::Numpad3),
+        (KeyCode::Digit4, KeyCode::Numpad4),
+        (KeyCode::Digit5, KeyCode::Numpad5),
+        (KeyCode::Digit6, KeyCode::Numpad6),
+        (KeyCode::Digit7, KeyCode::Numpad7),
+        (KeyCode::Digit8, KeyCode::Numpad8),
+        (KeyCode::Digit9, KeyCode::Numpad9),
+    ];
+    let at = DIGITS.iter().position(|(row, pad)| key == *row || key == *pad)?;
+    char::from_digit(at as u32, 10)
+}
+
+/// Take what the keyboard typed into the AFK time. Returns the time (s) it makes on Enter.
+fn type_afk(typed: &mut Option<String>, keys: &ButtonInput<KeyCode>) -> Option<u32> {
+    let text = typed.as_mut()?;
+    for key in keys.get_just_pressed() {
+        if *key == KeyCode::Backspace {
+            text.pop();
+        } else if let Some(digit) = typed_digit(*key).filter(|_| text.len() < 4) {
+            text.push(digit);
+        }
+    }
+    if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::NumpadEnter) {
+        return take_typed_afk(typed);
+    }
+    None
+}
+
+/// The AFK time (s) that was typed; typing ends.
+fn take_typed_afk(typed: &mut Option<String>) -> Option<u32> {
+    let secs = typed.take()?.parse().ok()?;
+    Some(crate::lobby::GameOptions::clamp_afk_secs(secs))
+}
+
 /// Open, drive and close the Options modal. Every change is saved to `options.json`.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn handle_options_modal(
-    keys: Res<ButtonInput<KeyCode>>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
     mut options: ResMut<crate::lobby::GameOptions>,
     mut modal: ResMut<OptionsModalState>,
     mut ctrl: ResMut<PlayerControlState>,
@@ -23207,7 +23650,14 @@ pub fn handle_options_modal(
     mut palette_q: Query<&mut Text, (With<PaletteValueText>, Without<OptionsValueText>)>,
     mut accessibility: Option<ResMut<AccessibilitySettings>>,
     mut chat_settings: Option<ResMut<ChatModeration>>,
-    mut chat_q: Query<(&ChatOptionText, &mut Text), (Without<OptionsValueText>, Without<PaletteValueText>)>,
+    (mut chat_q, mut caption_q, packer): (
+        Query<(&ChatOptionText, &mut Text), (Without<OptionsValueText>, Without<PaletteValueText>)>,
+        Query<
+            (&Parent, &mut Text),
+            (Without<OptionsValueText>, Without<PaletteValueText>, Without<ChatOptionText>),
+        >,
+        Option<Res<crate::asset_packer_ui::AssetPacker>>,
+    ),
 ) {
     if open_q.iter().any(|i| *i == Interaction::Pressed) && !modal.open {
         modal.open = true;
@@ -23217,8 +23667,9 @@ pub fn handle_options_modal(
         }
         sfx.send(GameSfx::UiClick);
     }
-    if modal.open && keys.just_pressed(KeyCode::Escape) {
-        modal.open = false;
+    // Escape leaves the typing first, and a window over this one takes it.
+    if modal.open && keys.just_pressed(KeyCode::Escape) && !packer.is_some_and(|p| p.is_open()) {
+        modal.open = modal.typed_afk.take().is_some();
     }
     if let Ok(mut node) = root_q.get_single_mut() {
         let display = if modal.open { Display::Flex } else { Display::None };
@@ -23226,17 +23677,48 @@ pub fn handle_options_modal(
             node.display = display;
         }
     }
+    let mut changed = false;
     if !modal.open {
+        // Closing the window keeps what was typed.
+        if modal.typed_afk.is_some()
+            && let Some(secs) = take_typed_afk(&mut modal.typed_afk)
+        {
+            options.afk_ai_takeover_secs = secs;
+            options.save();
+        }
         return;
     }
     ctrl.ui_pointer_busy = true;
-    let mut changed = false;
+    if modal.typed_afk.is_some() {
+        if let Some(secs) = type_afk(&mut modal.typed_afk, &keys) {
+            changed = options.afk_ai_takeover_secs != secs;
+            options.afk_ai_takeover_secs = secs;
+        }
+        // The Enter that ends the typing does not open the chat line too.
+        keys.clear_just_pressed(KeyCode::Enter);
+        keys.clear_just_pressed(KeyCode::NumpadEnter);
+    }
     // One action per frame, on the press edge (a held click must not repeat).
     if let Some((_, &btn)) = press_q.iter().find(|(i, _)| **i == Interaction::Pressed) {
         sfx.send(GameSfx::UiClick);
         let before = options.clone();
-        if let OptionsModalBtn::Tab(tab) = btn {
-            modal.tab = tab;
+        modal.copied = None;
+        if btn != OptionsModalBtn::TypeAfk
+            && let Some(secs) = take_typed_afk(&mut modal.typed_afk)
+        {
+            options.afk_ai_takeover_secs = secs;
+        }
+        match btn {
+            OptionsModalBtn::Tab(tab) => modal.tab = tab,
+            OptionsModalBtn::TypeAfk => {
+                modal.typed_afk.get_or_insert_default();
+            }
+            OptionsModalBtn::CopyExportPath => {
+                let path = crate::player_cards::export_path();
+                modal.copied =
+                    Some(path.is_some_and(|path| crate::startup::write_clipboard(&path.display().to_string())));
+            }
+            _ => {}
         }
         if let Some(settings) = accessibility.as_mut() {
             apply_palette_button(settings, btn);
@@ -23247,7 +23729,7 @@ pub fn handle_options_modal(
         if apply_options_button(&mut options, btn) {
             modal.open = false;
         }
-        changed = *options != before;
+        changed |= *options != before;
     }
     if changed {
         options.save();
@@ -23266,8 +23748,22 @@ pub fn handle_options_modal(
             Interaction::None => OPTIONS_BTN_BG,
         }));
     }
+    let caption = match modal.copied {
+        None => COPY_PATH,
+        Some(true) => "Copied",
+        Some(false) => "Not copied",
+    };
+    for (parent, mut text) in &mut caption_q {
+        let copies = btn_q.get(parent.get()).is_ok_and(|(_, btn, _)| *btn == OptionsModalBtn::CopyExportPath);
+        if copies && text.0 != caption {
+            text.0 = caption.to_string();
+        }
+    }
     for (row, mut text) in &mut value_q {
-        let want = options.value_text(row.0);
+        let want = match &modal.typed_afk {
+            Some(typed) if row.0 == crate::lobby::OptionsRow::AfkAiTakeover => format!("{typed}_"),
+            _ => options.value_text(row.0),
+        };
         if text.0 != want {
             text.0 = want;
         }
@@ -25158,6 +25654,7 @@ mod command_card_ability_tests {
             kit_driven: false,
             kit_rack_pickups: 0,
             manual_retreat: !role.is_vehicle(),
+            can_reverse: role.is_vehicle() || role == SquadRole::AtGun,
         }
     }
 
@@ -25789,10 +26286,13 @@ mod hud_production_tests {
                 BuildingKind::TankDepot,
             ] {
                 let units = poz2_sim::building_roster(faction, kind);
-                assert!(units.len() <= 6, "{faction:?} {kind:?}");
+                assert!(units.len() <= 7, "{faction:?} {kind:?}");
                 for (i, unit) in units.iter().enumerate() {
                     let (overflow, key) = retail_slot(unit);
                     assert_eq!(overflow, i >= 4, "{}", unit.sbps);
+                    if unit.sbps == KING_TIGER {
+                        assert_eq!(key, KING_TIGER_HOTKEY);
+                    }
                     if i < 4 {
                         assert_eq!(key, PRODUCTION_HOTKEYS[i], "{}", unit.sbps);
                     }
@@ -26129,6 +26629,7 @@ mod hud_production_tests {
             kit_driven: false,
             kit_rack_pickups: 0,
             manual_retreat: !role.is_vehicle(),
+            can_reverse: role.is_vehicle() || role == SquadRole::AtGun,
         }
     }
 
@@ -29594,9 +30095,10 @@ mod m15_w2_retail_tech_hud_tests {
         );
     }
 
-    /// OKW HQ trains five units: four on Q W E R and the MG34 on row 2 (A).
+    /// OKW HQ trains six units: four on Q W E R, the MG34 and the sWS on row 2 (A, S). The
+    /// King Tiger it calls in stands on row 3 (Z).
     #[test]
-    fn okw_hq_shows_its_five_units_and_no_foreign_research() {
+    fn okw_hq_shows_its_units_and_no_foreign_research() {
         let app = spawn_hud(Faction::Okw);
         let w = app.world();
         let grid = tiles_under(w, root_with::<CommandGridBase>(w));
@@ -29606,6 +30108,7 @@ mod m15_w2_retail_tech_hud_tests {
             ("kubelwagen_squad_mp", "E"),
             ("raketenwerfer43_88mm_puppchen_antitank_gun_squad_mp", "R"),
             ("mg34_heavy_machine_gun_squad_mp", "A"),
+            (KING_TIGER, "Z"),
             ("sws_halftrack_squad_mp", "S"),
         ];
         assert_eq!(hq_units(Faction::Okw), want.map(|(s, _)| s).to_vec());
@@ -29646,6 +30149,39 @@ mod m15_w2_retail_tech_hud_tests {
                 );
             }
         }
+    }
+
+    /// The King Tiger is a call-in: its tile names the headquarters still missing, then the
+    /// tank already in the field, then its recharge, and never a build time.
+    #[test]
+    fn the_king_tiger_tile_says_what_it_waits_on() {
+        let mut w = world_with_faction(Faction::Okw);
+        let r = &mut w.players[0].resources;
+        (r.manpower, r.munitions, r.fuel) = (5000.0, 5000.0, 5000.0);
+        w.players[0].popcap_max = 100;
+        let ctrl = PlayerControlState::default();
+        let tile = GuiAction::ProduceRetail(KING_TIGER);
+        let badge = |w: &poz2_sim::SimWorld| retail_produce_label(w, 0, KING_TIGER).0;
+        let body = |w: &poz2_sim::SimWorld| retail_produce_tooltip(w, 0, KING_TIGER).unwrap().1;
+        assert_eq!(badge(&w), "0/3 HQ");
+        assert!(tile_lock_reason(&w, 0, &ctrl, tile).is_some(), "a padlock");
+        for kind in KING_TIGER_HEADQUARTERS {
+            assert!(body(&w).contains(poz2_sim::building_display_name(Faction::Okw, kind)), "{}", body(&w));
+            let mut b = w.buildings.iter().find(|b| b.owner == 0).unwrap().clone();
+            (b.id, b.kind, b.build_progress) = (900 + kind as u32, kind, 1.0);
+            w.buildings.push(b);
+        }
+        assert_eq!(tile_lock_reason(&w, 0, &ctrl, tile), None);
+        assert_eq!(badge(&w), "720/270");
+        let first = body(&w).lines().next().unwrap().to_string();
+        assert!(first.contains("23 Pop") && first.ends_with("Call-in"), "{first}");
+        assert_eq!(retail_produce_affordability(&w, 0, KING_TIGER), ActionAffordability::Ready);
+        w.apply_commands(0, &[poz2_sim::SimCommand::ProduceRetail { sbps: KING_TIGER.into() }]);
+        assert_eq!(badge(&w), "MAX 1");
+        assert!(body(&w).contains("super-heavy"));
+        let tank = *w.squads.iter().find(|(_, s)| s.retail_squad == KING_TIGER).expect("it drives on").0;
+        w.squads.remove(&tank);
+        assert_eq!(badge(&w), "180s");
     }
 
     /// OKW and US Forces have three tiers: no F5 tab and no `[V]` T4 tile. The British
@@ -30284,42 +30820,18 @@ mod milestone16_upgrades_and_icons_tests {
         assert!(role_tech_missing(&w, 0, SquadRole::AssaultGun).is_none());
         assert!(defense_tech_missing(&w, 0, FieldDefenseKind::Bofors).is_none());
 
-        // Heavy call-ins: King Tiger behind Panzer Authorization, Churchill behind Anvil.
-        for (fac, ab, tech) in [
-            (
-                Faction::Okw,
-                CommanderAbilityKind::CallInKingTiger,
-                BuildingTech::OkwPanzerAuthorization,
-            ),
-            (
-                Faction::British,
-                CommanderAbilityKind::CallInChurchill,
-                BuildingTech::BritishAnvilSpec,
-            ),
-        ] {
-            let mut w = world_with_faction(fac);
-            w.players[0].command_points = 99;
-            w.players[0].resources.manpower = 5000.0;
-            w.players[0].resources.munitions = 5000.0;
-            w.players[0].resources.fuel = 5000.0;
-            assert_eq!(
-                commander_call_in_tech_missing(&w, 0, ab),
-                Some(tech),
-                "{ab:?}"
-            );
-            assert_eq!(
-                commander_ability_affordability(&w, 0, ab, true),
-                ActionAffordability::LockedOrCooldown,
-                "{ab:?}"
-            );
-            w.players[0].building_techs.insert(tech);
-            assert_eq!(commander_call_in_tech_missing(&w, 0, ab), None);
-            assert_eq!(
-                commander_ability_affordability(&w, 0, ab, true),
-                ActionAffordability::Ready,
-                "{ab:?}"
-            );
-        }
+        // Heavy call-in: Churchill behind Anvil. (The King Tiger waits on the three truck
+        // headquarters instead: `the_king_tiger_tile_says_what_it_waits_on`.)
+        let (ab, tech) = (CommanderAbilityKind::CallInChurchill, BuildingTech::BritishAnvilSpec);
+        let mut w = world_with_faction(Faction::British);
+        w.players[0].command_points = 99;
+        let r = &mut w.players[0].resources;
+        (r.manpower, r.munitions, r.fuel) = (5000.0, 5000.0, 5000.0);
+        assert_eq!(commander_call_in_tech_missing(&w, 0, ab), Some(tech));
+        assert_eq!(commander_ability_affordability(&w, 0, ab, true), ActionAffordability::LockedOrCooldown);
+        w.players[0].building_techs.insert(tech);
+        assert_eq!(commander_call_in_tech_missing(&w, 0, ab), None);
+        assert_eq!(commander_ability_affordability(&w, 0, ab, true), ActionAffordability::Ready);
         // Hammer's Comet is a research-gated unit too.
         assert_eq!(
             poz2_sim::roster_unit_building_tech("comet_tank_squad_mp"),
@@ -32791,7 +33303,7 @@ mod milestone22_lane_a_gui_tests {
         assert_eq!(field_defense_cost_badge(FieldDefenseKind::FuelCache), "250");
         assert_eq!(field_defense_cost_badge(FieldDefenseKind::MunitionsCache), "250");
         assert_eq!(field_defense_cost_badge(FieldDefenseKind::TellerMine), "50M");
-        assert_eq!(field_defense_cost_badge(FieldDefenseKind::SMineField), "60M");
+        assert_eq!(field_defense_cost_badge(FieldDefenseKind::SMineField), "15M");
     }
 
     /// Cache, Teller and S-mine tooltips carry the retail numbers from the sim.
@@ -32828,14 +33340,13 @@ mod milestone22_lane_a_gui_tests {
 
         let (title, body) = tip(FieldDefenseKind::SMineField);
         assert!(title.starts_with("S-Mine Field") && title.ends_with("[S]"), "{title}");
-        assert!(body.contains("60 Mun (15 Mun x 4 squares)"), "{body}");
+        assert!(body.starts_with("15 Mun | 10 s | 4 squares"), "{body}");
         assert!(body.contains("anti-infantry"), "{body}");
-        assert!(body.contains("15 Mun refunded per unbuilt square"), "{body}");
 
         // The sim's own numbers back the text.
         assert_eq!(poz2_sim::RESOURCE_CACHE_COST_MP, 250.0);
         assert_eq!(poz2_sim::TELLER_MINE_COST_MUN, 50.0);
-        assert_eq!(poz2_sim::SMINE_SQUARE_COST_MUN, 15.0);
+        assert_eq!(poz2_sim::SMINE_FIELD_COST_MUN, 15.0);
         assert_eq!(poz2_sim::SMINE_FIELD_SQUARES, 4);
     }
 
@@ -36470,6 +36981,21 @@ pub fn abandoned_weapon_card(dw: &poz2_sim::DroppedWeapon) -> WorldObjectCard {
     }
 }
 
+/// Card of a destroyed tank: whose it was and how much of the hull is left.
+fn wreck_info_card(wreck: &poz2_sim::WreckCard) -> WorldObjectCard {
+    let portrait = squad_retail_icons(wreck.faction, &wreck.retail_squad, &wreck.name)
+        .map(|icons| icons.1)
+        .unwrap_or_else(|| portrait_symbol_for_squad(wreck.faction, wreck.role, &wreck.name, false));
+    WorldObjectCard {
+        title: format!("{} (Destroyed)", wreck.name),
+        desc: "Wrecked vehicle. Gives heavy cover until it is broken up.".to_string(),
+        stats: hp_of_max(wreck.hp, wreck.max_hp),
+        hint: "Explosives, or a vehicle heavy enough to crush it, clear it away. Engineers who can salvage take it apart on a right-click.".to_string(),
+        hp_ratio: (wreck.hp / wreck.max_hp.max(1.0)).clamp(0.0, 1.0),
+        portrait,
+    }
+}
+
 /// Readable name of an ambient house from its map entity blueprint
 /// (`.../house_rural_02_mp` -> `House Rural`).
 pub fn house_display_name(world: &poz2_sim::SimWorld, wb: &poz2_sim::WorldBuilding) -> String {
@@ -36847,6 +37373,9 @@ pub fn selected_world_object_card(
         && let Some(dw) = world.dropped_weapons.iter().find(|d| d.id == id) {
             return Some(abandoned_weapon_card(dw));
         }
+    if let Some(card) = ctrl.selected_wreck.and_then(|id| world.wreck_card(id)) {
+        return Some(wreck_info_card(&card));
+    }
     if let Some(card) = inspected_enemy_building_card(world, local_pid, ctrl) {
         return Some(card);
     }
@@ -36879,6 +37408,8 @@ pub enum OverheadBarTarget {
     Setup(SquadId),
     /// A downed team weapon's HP.
     AbandonedWeapon(u32),
+    /// What is left of the selected tank wreck.
+    Wreck(u32),
     /// An ambient house's HP.
     House(u32),
 }
@@ -36945,6 +37476,14 @@ pub fn overhead_bars(
             ));
         }
     }
+    if let Some(id) = ctrl.selected_wreck
+        && let Some(card) = world.wreck_card(id)
+        && let Some(w) = world.wrecks.iter().find(|w| w.id == id)
+    {
+        let r = (card.hp / card.max_hp.max(1.0)).clamp(0.0, 1.0);
+        let at = Vec3::new(w.x, world.surface_at(w.x, w.z) + 3.4, w.z);
+        out.push((OverheadBarTarget::Wreck(id), at, r, hp_fill_color(r)));
+    }
     for wb in &world.world_buildings {
         if wb.destroyed {
             continue;
@@ -36976,6 +37515,7 @@ fn overhead_bar_size(target: OverheadBarTarget) -> (f32, f32) {
     match target {
         OverheadBarTarget::Setup(_) => (46.0, 6.0),
         OverheadBarTarget::AbandonedWeapon(_) => (52.0, 7.0),
+        OverheadBarTarget::Wreck(_) => (64.0, 8.0),
         OverheadBarTarget::House(_) => (84.0, 9.0),
     }
 }
@@ -39429,6 +39969,13 @@ const OFFER_TOASTS: u8 = 3;
 #[derive(Component)]
 pub struct M41HudRoot;
 
+/// Room between the Team Status panel's edge and its text: the riveted steel's rails and
+/// corner rivets take the first ten pixels.
+const TEAM_OVERLAY_PADDING: UiRect =
+    UiRect { left: Val::Px(24.0), right: Val::Px(24.0), top: Val::Px(20.0), bottom: Val::Px(20.0) };
+/// The panel is as wide as its rows of buttons need and no wider; longer lines wrap.
+const TEAM_OVERLAY_W: f32 = 398.0;
+
 /// The Team Status overlay panel.
 #[derive(Component)]
 pub struct TeamOverlayPanel;
@@ -39531,10 +40078,10 @@ fn spawn_m41_hud(commands: &mut Commands) {
             root.spawn((
                 TeamOverlayPanel,
                 Node {
-                    width: Val::Px(470.0),
+                    width: Val::Px(TEAM_OVERLAY_W),
                     flex_direction: FlexDirection::Column,
                     row_gap: Val::Px(4.0),
-                    padding: UiRect::all(Val::Px(6.0)),
+                    padding: TEAM_OVERLAY_PADDING,
                     border: UiRect::all(Val::Px(1.0)),
                     display: Display::None,
                     ..default()
@@ -40110,10 +40657,12 @@ impl Plugin for M26HudPlugin {
                     .after(handle_command_gui_clicks)
                     .before(crate::input::handle_player_rts_input),
             )
-            // Milestone 41: lobby Match Rules and the Ranked Draft & Server modal.
+            // Milestone 41: lobby Match Rules and the Captains Draft window.
             .add_systems(
                 Update,
-                crate::lobby::handle_m41_lobby_panels.after(crate::lobby::handle_lobby_ui_and_network),
+                (crate::lobby::handle_m41_lobby_panels, crate::lobby::sync_enemy_starts)
+                    .chain()
+                    .after(crate::lobby::handle_lobby_ui_and_network),
             )
             // BUG-144: shrink any lobby button label that would overflow its button, after
             // the lobby and Match Rules systems write this frame's text.
@@ -40126,7 +40675,13 @@ impl Plugin for M26HudPlugin {
             // Milestone 39 Lane B1: the fixed audited 4x3 squad card and the AI Copilot banner.
             .add_systems(
                 Update,
-                (sync_fixed_command_card, sync_info_tile_chrome, sync_build_menu_pages, sync_ai_copilot_banner)
+                (
+                    sync_fixed_command_card,
+                    sync_info_tile_chrome,
+                    sync_build_menu_pages,
+                    name_the_tile_key_in_its_tooltip,
+                    sync_ai_copilot_banner,
+                )
                     .chain()
                     .after(sync_command_card_context)
                     .run_if(hud_due),
@@ -42953,16 +43508,20 @@ pub fn fixed_card_plan(
 }
 
 /// Place the HUD-only tiles (`extras`, in spawn order) into the free slots of `plan`.
-/// Returns each extra's slot, `None` when the card is full.
+/// The slots whose keys the upgrade tiles use (`keyed`) go last. Returns each extra's slot,
+/// `None` when the card is full.
 pub fn fixed_card_place_extras(
     plan: &[Option<FixedCardSlot>; poz2_sim::abilities::command_card::COMMAND_CARD_SLOTS],
     extras: &[GuiAction],
+    keyed: &[usize],
 ) -> Vec<Option<usize>> {
     let mut taken: [bool; poz2_sim::abilities::command_card::COMMAND_CARD_SLOTS] = std::array::from_fn(|i| plan[i].is_some());
     extras
         .iter()
         .map(|_| {
-            let slot = FIXED_CARD_FALLBACK_SLOTS.iter().copied().find(|s| !taken[*s])?;
+            let free = |s: &usize| !taken[*s];
+            let mut slots = FIXED_CARD_FALLBACK_SLOTS.into_iter().filter(free);
+            let slot = slots.clone().find(|s| !keyed.contains(s)).or_else(|| slots.next())?;
             taken[slot] = true;
             Some(slot)
         })
@@ -43147,7 +43706,8 @@ pub fn sync_fixed_command_card(
         }
     }
     let extra_actions: Vec<GuiAction> = extras.iter().map(|(_, a)| *a).collect();
-    for ((e, _), slot) in extras.iter().zip(fixed_card_place_extras(&plan, &extra_actions)) {
+    let upgrade_keys: Vec<usize> = kit_upgrade_letters(&sim.world, pid, &ctrl, &kit).into_iter().flatten().collect();
+    for ((e, _), slot) in extras.iter().zip(fixed_card_place_extras(&plan, &extra_actions, &upgrade_keys)) {
         assign.push((*e, slot, false));
     }
 
@@ -43198,7 +43758,9 @@ pub fn sync_fixed_command_card(
         // M73: an information icon answers no key, so it shows none.
         let informs = matches!(action, GuiAction::ActivateKitAbility(i)
             if kit.abilities.get(i).is_some_and(KitAbilityTile::is_info));
-        let (key, label) = if informs { (None, String::new()) } else { (Some(slot), label) };
+        // Nor does an extra that had to sit on the slot whose key an upgrade tile answers to.
+        let lent = !audited && upgrade_keys.contains(&slot);
+        let (key, label) = if informs || lent { (None, String::new()) } else { (Some(slot), label) };
         for kid in kids.iter() {
             if let Ok((mut letter, mut text)) = letters.get_mut(*kid) {
                 if letter.0 != key {
@@ -43530,11 +44092,11 @@ mod m39_lane_b1_card_tests {
         let plan: [Option<FixedCardSlot>; COMMAND_CARD_SLOTS] = std::array::from_fn(|i| {
             (i <= 4).then_some(FixedCardSlot { action: GuiAction::Stop, enabled: true, disabled_reason: None })
         });
-        let got = fixed_card_place_extras(&plan, &[GuiAction::Smoke, GuiAction::Grenade, GuiAction::Oorah]);
+        let got = fixed_card_place_extras(&plan, &[GuiAction::Smoke, GuiAction::Grenade, GuiAction::Oorah], &[]);
         assert_eq!(got, vec![Some(7), Some(5), Some(6)]);
         let full: [Option<FixedCardSlot>; COMMAND_CARD_SLOTS] =
             std::array::from_fn(|_| Some(FixedCardSlot { action: GuiAction::Stop, enabled: true, disabled_reason: None }));
-        assert_eq!(fixed_card_place_extras(&full, &[GuiAction::Smoke]), vec![None]);
+        assert_eq!(fixed_card_place_extras(&full, &[GuiAction::Smoke], &[]), vec![None]);
         use poz2_sim::abilities::command_card::CommandCardActionKind as K;
         let kit = KitCard::default();
         assert_eq!(fixed_card_gui_action(&K::BuildMenu, true, &kit), Some(GuiAction::OpenPrimaryBuild));
@@ -44897,6 +45459,59 @@ mod m57_lane_d_hud_tests {
     }
 
     #[test]
+    fn prioritize_vehicles_reads_the_same_way_on_every_squad() {
+        let mut w = usf();
+        // The tank's button is worded Prioritize Vehicles, the AT gun's Free Fire.
+        for (stem, starts) in [("m4a3_sherman_squad_mp", false), ("m1_57mm_at_gun_squad_mp", true)] {
+            let id = roster(&mut w, 0, stem);
+            let mut ctrl = PlayerControlState::default();
+            ctrl.selected.insert(id);
+            for on in [starts, !starts] {
+                w.squads.get_mut(&id).unwrap().prioritize_vehicles = on;
+                let card = KitCard::of(&w, 0, &ctrl);
+                let i = card
+                    .abilities
+                    .iter()
+                    .position(|t| t.view.spec.archetype == poz2_sim::AbilityArchetype::Prioritize)
+                    .expect(stem);
+                assert_eq!(
+                    kit_field_toggle_state(&w, 0, &ctrl, &card, i),
+                    Some((GuiAction::TogglePrioritizeVehicles, on)),
+                    "{stem}"
+                );
+                assert_eq!(kit_ability_active(&w, 0, &ctrl, &card, i), on, "{stem}");
+                let tip = kit_tile_tooltip(&ctrl, &card, GuiAction::ActivateKitAbility(i)).unwrap();
+                assert_eq!(tip.0, "Prioritize Vehicles");
+            }
+        }
+        assert_eq!(switch_glow(false, 3.0).color, Color::NONE);
+        assert!((0..40).all(|t| switch_glow(true, t as f32 * 0.1).color.alpha() > 0.4), "never fades out");
+    }
+
+    #[test]
+    fn the_sturmpioneers_show_one_detector_button_that_says_whether_it_is_out() {
+        let mut w = crate::m20_replay_tests::flat_world(23);
+        w.players[0].faction = poz2_sim::Faction::Okw;
+        let id = roster(&mut w, 0, "assault_pioneer_squad_mp");
+        let tiles = |w: &poz2_sim::SimWorld| -> Vec<bool> {
+            kit_card_abilities(w, id).iter().filter_map(|t| minesweeper_tile(&t.view.spec.stem)).collect()
+        };
+        assert!(tiles(&w).is_empty(), "no detector before the package");
+        w.players[0].resources.munitions = 500.0;
+        w.points.iter_mut().for_each(|p| p.owner_team = Some(0));
+        assert!(w.purchase_squad_kit_upgrade(0, id, "assault_pioneer_repair_upgrade"));
+        for _ in 0..40 * poz2_sim::SIM_TICK_HZ {
+            w.step();
+        }
+        for out in [true, false, true] {
+            w.squads.get_mut(&id).unwrap().has_minesweeper = out;
+            assert_eq!(tiles(&w), [out]);
+            let shown = crate::weapon_silhouettes::squad_weapon_silhouettes(&w.squads[&id], poz2_sim::Faction::Okw);
+            assert_eq!(shown.contains(&"Icons_weapons_weapon_minesweeper"), out);
+        }
+    }
+
+    #[test]
     fn bug131_usf_infantry_at_the_standing_rack_see_bar_and_bazooka() {
         // A real match setup, so the US Forces base (and its rack pad) is laid out.
         let mut w = poz2_sim::SimWorld::from_map_with_setup(
@@ -46115,6 +46730,8 @@ mod build_menu_gate_tests;
 
 #[cfg(test)]
 pub(crate) mod bunker_card_tests;
+#[cfg(test)]
+mod card_key_tests;
 
 #[cfg(test)]
 mod order_card_tests;
@@ -46197,7 +46814,12 @@ mod colorblind_palette_tests {
         match btn {
             OptionsModalBtn::Dec(row) | OptionsModalBtn::Inc(row) | OptionsModalBtn::Toggle(row) => Some(row.tab()),
             OptionsModalBtn::PrevPalette | OptionsModalBtn::NextPalette => Some(OptionsTab::Graphics),
-            OptionsModalBtn::ProfanityFilter | OptionsModalBtn::ExportMatchStats => Some(OptionsTab::Gameplay),
+            OptionsModalBtn::ExportMatchStats
+            | OptionsModalBtn::CopyExportPath
+            | OptionsModalBtn::TypeAfk
+            | OptionsModalBtn::AfkPreset(_)
+            | OptionsModalBtn::ResetStances => Some(OptionsTab::Gameplay),
+            OptionsModalBtn::ProfanityFilter => Some(OptionsTab::Profile),
             OptionsModalBtn::Tab(_) | OptionsModalBtn::ResetDefaults | OptionsModalBtn::Close => None,
         }
     }
@@ -46263,8 +46885,57 @@ mod colorblind_palette_tests {
         }
         assert_eq!(lines.iter().filter(|l| **l == OptionsLine::Palette).count(), 1);
         for tab in OptionsTab::ALL {
-            assert!(options_lines(tab).len() <= 2 * OPTIONS_COLUMN_ROWS, "{tab:?}");
+            let columns = options_columns(tab);
+            assert_eq!(columns.concat(), options_lines(tab));
+            assert!(columns.iter().all(|c| c.len() <= OPTIONS_COLUMN_ROWS), "{tab:?}: {columns:?}");
         }
+        assert!(lines.contains(&OptionsLine::CompactAssets), "the asset packer opens from here");
+    }
+
+    /// The AFK time takes a preset, a step and any typed number, never less than half a
+    /// minute; Escape ends the typing and not the window.
+    #[test]
+    fn the_afk_time_can_be_typed() {
+        let mut app = options_app(1920.0, 1080.0);
+        let secs = |app: &App| app.world().resource::<crate::lobby::GameOptions>().afk_ai_takeover_secs;
+        let key = |app: &mut App, key| {
+            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(key);
+            app.world_mut().run_schedule(Update);
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.release(key);
+            keys.clear();
+        };
+        let shown = |app: &mut App| {
+            let world = app.world_mut();
+            let mut texts = world.query::<(&OptionsValueText, &Text)>();
+            let afk = texts.iter(world).find(|(row, _)| row.0 == crate::lobby::OptionsRow::AfkAiTakeover);
+            afk.unwrap().1.0.clone()
+        };
+        press(&mut app, OptionsModalBtn::AfkPreset(180));
+        assert_eq!((secs(&app), shown(&mut app).as_str()), (180, "180 s"));
+        press(&mut app, OptionsModalBtn::TypeAfk);
+        for k in [KeyCode::Digit9, KeyCode::Numpad5, KeyCode::KeyA] {
+            key(&mut app, k);
+        }
+        assert_eq!((secs(&app), shown(&mut app).as_str()), (180, "95_"));
+        // The Enter is spent: the chat line, which is asked next, does not open.
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Enter);
+        app.world_mut().run_schedule(Update);
+        assert!(!app.world().resource::<ButtonInput<KeyCode>>().just_pressed(KeyCode::Enter));
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
+        assert_eq!((secs(&app), shown(&mut app).as_str()), (95, "95 s"));
+        // Too short is the shortest; a click elsewhere takes it as Enter does.
+        press(&mut app, OptionsModalBtn::TypeAfk);
+        key(&mut app, KeyCode::Digit7);
+        press(&mut app, OptionsModalBtn::ResetStances);
+        assert_eq!(secs(&app), 30);
+        press(&mut app, OptionsModalBtn::TypeAfk);
+        key(&mut app, KeyCode::Digit0);
+        key(&mut app, KeyCode::Escape);
+        assert!(app.world().resource::<OptionsModalState>().open, "only the typing ended");
+        assert_eq!(secs(&app), 30);
+        key(&mut app, KeyCode::Escape);
+        assert!(!app.world().resource::<OptionsModalState>().open);
     }
 
     /// The longest words a row can show are readable, in both columns.

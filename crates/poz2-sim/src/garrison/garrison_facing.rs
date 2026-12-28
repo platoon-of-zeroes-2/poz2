@@ -6,6 +6,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -57,7 +58,7 @@ impl SimWorld {
             .world_buildings
             .iter()
             .find(|b| b.id == bid && !b.destroyed)?;
-        let (tx, tz) = (b.x + yaw.sin() * 60.0, b.z + yaw.cos() * 60.0);
+        let (tx, tz) = (b.x + yaw.psin() * 60.0, b.z + yaw.pcos() * 60.0);
         b.windows_facing(tx, tz)
             .first()
             .map(|w| w.yaw)

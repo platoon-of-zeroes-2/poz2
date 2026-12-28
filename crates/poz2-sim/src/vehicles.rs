@@ -12,6 +12,8 @@ pub mod howitzer_motor_carriage;
 #[cfg(test)]
 pub(crate) mod ice_and_hedgerows_tests;
 pub mod kv8_weapons;
+#[cfg(test)]
+mod kv8_weapons_tests;
 pub mod quad_halftrack;
 #[cfg(test)]
 mod quad_halftrack_tests;

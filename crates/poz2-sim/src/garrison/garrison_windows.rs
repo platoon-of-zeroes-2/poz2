@@ -32,6 +32,7 @@
 //! - **Blasts**: explosives that hit a house shatter the windows facing the blast.
 //! - **Facing windows**: the weapon crew of a garrison moves to the window that bears.
 
+use poz2_map::portable_math::PortableMath;
 use poz2_rgd::{RgdTable, RgdValue};
 use serde::{Deserialize, Serialize};
 use crate::*;
@@ -104,7 +105,7 @@ impl GarrisonWindow {
 
     /// Unit outward normal `(x, z)`.
     pub fn normal(&self) -> (f32, f32) {
-        self.yaw.sin_cos()
+        self.yaw.psin_cos()
     }
 }
 
@@ -202,7 +203,7 @@ pub fn decode_garrison_markers(root: &RgdTable) -> GarrisonMarkers {
             .get_by_hash(KEY_TRANSFORM_M12)
             .and_then(num)
             .unwrap_or(0.0);
-        let len = nx.hypot(nz);
+        let len = nx.phypot(nz);
         let slot = (len > 0.5).then(|| GarrisonSlotMarker {
             pos: [-x, y.max(0.0), z],
             out: (nx / len, nz / len),
@@ -257,7 +258,7 @@ pub(crate) fn ports_facing(windows: &[GarrisonWindow], tx: f32, tz: f32) -> Vec<
     let mut facing: Vec<(f32, GarrisonWindow)> = windows
         .iter()
         .filter_map(|w| {
-            let gap = angle_gap((tx - w.x).atan2(tz - w.z), w.yaw);
+            let gap = angle_gap((tx - w.x).patan2(tz - w.z), w.yaw);
             (gap <= limit).then_some((gap, *w))
         })
         .collect();
@@ -268,13 +269,13 @@ pub(crate) fn ports_facing(windows: &[GarrisonWindow], tx: f32, tz: f32) -> Vec<
 impl WorldBuilding {
     /// Local footprint coordinates -> world `(x, z)`.
     fn local_to_world(&self, lx: f32, lz: f32) -> (f32, f32) {
-        let (s, c) = self.footprint_yaw.sin_cos();
+        let (s, c) = self.footprint_yaw.psin_cos();
         (self.x + lx * c - lz * s, self.z + lx * s + lz * c)
     }
 
     /// Local direction -> world direction.
     fn local_dir_to_world(&self, dx: f32, dz: f32) -> (f32, f32) {
-        let (s, c) = self.footprint_yaw.sin_cos();
+        let (s, c) = self.footprint_yaw.psin_cos();
         (dx * c - dz * s, dx * s + dz * c)
     }
 
@@ -338,7 +339,7 @@ impl WorldBuilding {
             x,
             y_offset: y,
             z,
-            yaw: wx.atan2(wz),
+            yaw: wx.patan2(wz),
             face: face_of_normal(wx, wz),
             slot: slot as u8,
             authored,
@@ -520,12 +521,12 @@ impl WorldBuilding {
             (-hw - m, -hd - m),
             (hw + m, -hd - m),
         ];
-        let (s, c) = self.footprint_yaw.sin_cos();
+        let (s, c) = self.footprint_yaw.psin_cos();
         let to_local = |p: (f32, f32)| {
             let (dx, dz) = (p.0 - self.x, p.1 - self.z);
             (dx * c + dz * s, -dx * s + dz * c)
         };
-        let ang = |p: (f32, f32)| p.1.atan2(p.0).rem_euclid(std::f32::consts::TAU);
+        let ang = |p: (f32, f32)| p.1.patan2(p.0).rem_euclid(std::f32::consts::TAU);
         let (a0, a1) = (ang(to_local(from)), ang(to_local(to)));
         let corner_angles: Vec<f32> = corners_local.iter().map(|&p| ang(p)).collect();
         let ccw_gap = |a: f32, b: f32| (b - a).rem_euclid(std::f32::consts::TAU);
@@ -755,7 +756,7 @@ impl SimWorld {
                 let mut f: Vec<(f32, u8)> = windows
                     .iter()
                     .filter_map(|w| {
-                        let gap = angle_gap((tx - w.x).atan2(tz - w.z), w.yaw);
+                        let gap = angle_gap((tx - w.x).patan2(tz - w.z), w.yaw);
                         (gap <= limit).then_some((gap, w.slot))
                     })
                     .collect();

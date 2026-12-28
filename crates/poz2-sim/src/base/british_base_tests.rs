@@ -1,4 +1,5 @@
 //! Milestone 82 lane C gates (BUG-462 to BUG-469).
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 
 fn open_world(f0: Faction, f1: Faction) -> SimWorld {
@@ -189,7 +190,7 @@ pub(crate) fn house_entry_survey(
         for k in 0..8 {
             let a = k as f32 * std::f32::consts::TAU / 8.0;
             let d = r + 14.0;
-            let (x, z) = (bx + a.sin() * d, bz + a.cos() * d);
+            let (x, z) = (bx + a.psin() * d, bz + a.pcos() * d);
             // A spawn walled off from the house (no reachable ground beside it) is no
             // order a player could give.
             if base.nav.is_blocked_world(x, z) || base.garrison_board_spot(bid, (x, z)).is_none() {
@@ -267,7 +268,7 @@ pub(crate) fn house_entry_survey(
                 let reach_cells = (0..40)
                     .filter(|k| {
                         let a = *k as f32 * 0.157;
-                        rr.contains(bx + a.sin() * 60.0, bz + a.cos() * 60.0)
+                        rr.contains(bx + a.psin() * 60.0, bz + a.pcos() * 60.0)
                     })
                     .count();
                 fails.push(format!(
@@ -311,7 +312,7 @@ fn hq_frame(w: &SimWorld, pid: PlayerId) -> impl Fn(f32, f32) -> (f32, f32) + us
         .find(|b| b.owner == pid && b.kind == BuildingKind::Hq)
         .expect("an HQ")
         .clone();
-    let (fx, fz) = (hq.yaw.sin(), hq.yaw.cos());
+    let (fx, fz) = (hq.yaw.psin(), hq.yaw.pcos());
     let (rx, rz) = (fz, -fx);
     move |x: f32, z: f32| {
         let (dx, dz) = (x - hq.x, z - hq.z);
@@ -362,7 +363,7 @@ fn british_layout_gaps(w: &SimWorld, pid: PlayerId) -> Vec<String> {
     // BUG-523 (M85): between the two posts.
     for m in [&bren, &piat] {
         let (side, fwd) = frame(m.x, m.z);
-        if fwd < hq_r + rack_r || side.hypot(fwd) > 20.0 {
+        if fwd < hq_r + rack_r || side.phypot(fwd) > 20.0 {
             gaps.push(format!(
                 "{:?} not in the HQ's front yard: side {side:.1} fwd {fwd:.1}",
                 m.kind
@@ -554,7 +555,7 @@ fn bug463_each_rack_hands_out_its_own_weapon_and_squads_walk_to_it() {
             .iter()
             .find(|b| b.owner == 0 && b.kind == BuildingKind::Hq)
             .unwrap();
-        (hq.yaw.sin(), hq.yaw.cos())
+        (hq.yaw.psin(), hq.yaw.pcos())
     };
     let front = (hx + frame_fwd.0 * 32.0, hz + frame_fwd.1 * 32.0);
     let a = squad(&mut w, 0, SquadRole::LineInfantry, front.0, front.1);
@@ -786,7 +787,7 @@ fn bug466_a_frag_into_a_house_wounds_but_does_not_wipe() {
     let at: Vec<f32> = (0..sq.model_hps.len())
         .map(|i| {
             let (x, z) = crate::combat::model_reach::blast_model_pos(&sq, i);
-            x.hypot(z)
+            x.phypot(z)
         })
         .collect();
     assert!(

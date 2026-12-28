@@ -1,6 +1,7 @@
 //! Milestone 42 lane A: howitzer emplacements and the Airborne Rally Point, British Brace and
 //! fighting positions, OKW sWS trucks, US vehicle-crew repairs, retail construction rates,
 //! walking medics, heavy craters and plane-crash pits.
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 use crate::commanders::anti_aircraft::{
     AIRCRAFT_HP, PLANE_CRASH_DAMAGE, PLANE_CRASH_GLIDE_SECS, PLANE_CRASH_PIT_DEPTH_M,
@@ -254,10 +255,7 @@ fn build_howitzer(
     assert_eq!(g.retail_squad, howitzer_emplacement_squad(ebp).unwrap());
     assert!(g.models > 0, "crewed");
     assert!(dist_sq(g.x, g.z, -40.0, 30.0) < 0.01, "on its emplacement");
-    assert!(
-        w.emplacement_counter_battery_on(gun),
-        "counter-battery on when fielded"
-    );
+    assert!(!w.emplacement_counter_battery_on(gun), "it waits for its orders");
     put(&mut w, eng, -80.0, 30.0);
     (w, gun, paid)
 }
@@ -382,13 +380,14 @@ fn ml20_and_both_lefh_emplacements_field_their_crewed_guns() {
 }
 
 #[test]
-fn a_built_howitzer_answers_enemy_barrages_until_switched_off() {
+fn a_built_howitzer_answers_enemy_barrages_once_told_to() {
     let (mut w, gun, _) = build_howitzer(
         Faction::Wehrmacht,
         "pioneer_squad_mp",
         "howitzer_105mm_emplacement",
         "howitzer_105mm_le_fh18_mp",
     );
+    w.apply_commands(0, &[SimCommand::ToggleEmplacementCounterBattery { squad_id: gun }]);
     // A Soviet ML-20 fires from 120 m away: the leFH answers on its position.
     let ml20 = spawn(&mut w, 1, "m1937_152mm_ml_20_artillery_mp");
     put(&mut w, ml20, 80.0, 30.0);
@@ -1140,7 +1139,7 @@ fn a_plane_shot_down_digs_a_heavy_cover_crash_pit_and_smokes() {
     // A Soviet squad under the glide path takes the crash.
     let victim = w.spawn_squad(1, SquadRole::LineInfantry).unwrap();
     let glide = SMOKE_PLANE_SPEED_MPS * PLANE_CRASH_GLIDE_SECS;
-    let (cx, cz) = (px + yaw.sin() * glide, pz + yaw.cos() * glide);
+    let (cx, cz) = (px + yaw.psin() * glide, pz + yaw.pcos() * glide);
     put(&mut w, victim, cx, cz);
     let hp0 = hp(&w, victim);
     assert!(

@@ -15,6 +15,7 @@
 //!   scouted [`EnemyIntel`] counter book, grenade [`dodge_point`]s and front-armor
 //!   [`kite_point`]s.
 
+use poz2_map::portable_math::PortableMath;
 use crate::{
     ObservedHazard, ObservedSquad, PlayerObservation, PointKind, SIM_TICK_HZ, SquadRole, TeamId,
     dist_sq,
@@ -248,7 +249,7 @@ impl ThreatMark {
         if d2 < 9.0 || self.kind.half_arc() >= std::f32::consts::PI {
             return true;
         }
-        angle_diff((x - self.x).atan2(z - self.z), self.aim).abs() <= self.kind.half_arc()
+        angle_diff((x - self.x).patan2(z - self.z), self.aim).abs() <= self.kind.half_arc()
     }
 }
 
@@ -475,7 +476,7 @@ impl InfluenceMap {
         for ring in [20.0f32, 30.0] {
             for k in 0..16 {
                 let a = k as f32 * std::f32::consts::TAU / 16.0;
-                let (wx, wz) = (tx + a.sin() * ring, tz + a.cos() * ring);
+                let (wx, wz) = (tx + a.psin() * ring, tz + a.pcos() * ring);
                 if !self.inside(wx, wz) {
                     continue;
                 }
@@ -503,7 +504,7 @@ impl InfluenceMap {
             if off <= t.kind.half_arc() + 0.3 {
                 continue;
             }
-            let (x, z) = (t.x + a.sin() * dist, t.z + a.cos() * dist);
+            let (x, z) = (t.x + a.psin() * dist, t.z + a.pcos() * dist);
             if !self.inside(x, z) {
                 continue;
             }
@@ -516,7 +517,7 @@ impl InfluenceMap {
         best.map_or_else(
             || {
                 let a = t.aim + std::f32::consts::PI;
-                (t.x + a.sin() * dist, t.z + a.cos() * dist)
+                (t.x + a.psin() * dist, t.z + a.pcos() * dist)
             },
             |b| (b.1, b.2),
         )
@@ -559,7 +560,7 @@ fn aim_toward_friends(obs: &PlayerObservation, x: f32, z: f32) -> f32 {
         })
         .filter(|s| dist_sq(s.x, s.z, x, z) <= 70.0 * 70.0)
         .map_or(obs.hq, |s| (s.x, s.z));
-    (target.0 - x).atan2(target.1 - z)
+    (target.0 - x).patan2(target.1 - z)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -833,24 +834,24 @@ pub fn kite_point(
 ) -> (f32, f32) {
     let (ax, az) = (tx - ex, tz - ez);
     let al = (ax * ax + az * az).sqrt().max(0.1);
-    let away = (ax / al).atan2(az / al);
+    let away = (ax / al).patan2(az / al);
     let dir = match help {
         Some((hx, hz)) if dist_sq(hx, hz, tx, tz) > 4.0 => {
-            let to_help = (hx - tx).atan2(hz - tz);
+            let to_help = (hx - tx).patan2(hz - tz);
             let bend = angle_diff(to_help, away).clamp(-max_bend, max_bend);
             away + bend
         }
         _ => away,
     };
-    (tx + dir.sin() * dist, tz + dir.cos() * dist)
+    (tx + dir.psin() * dist, tz + dir.pcos() * dist)
 }
 
 /// Whether reversing from `(tx, tz)` to `(px, pz)` keeps the threat at `(ex, ez)` within
 /// `cone` radians of straight ahead (the front armor faces it).
 pub fn keeps_front_to(tx: f32, tz: f32, px: f32, pz: f32, ex: f32, ez: f32, cone: f32) -> bool {
     // Reversing toward p means the nose points from p back through the tank.
-    let nose = (tx - px).atan2(tz - pz);
-    let to_threat = (ex - tx).atan2(ez - tz);
+    let nose = (tx - px).patan2(tz - pz);
+    let to_threat = (ex - tx).patan2(ez - tz);
     angle_diff(nose, to_threat).abs() <= cone
 }
 

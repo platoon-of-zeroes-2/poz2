@@ -5,6 +5,7 @@
 //!
 //! The `live_` test reads the retail numbers from `AttribArchive.sga` and skips when no
 //! CoH2 install is found.
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 use poz2_map::TerrainSpline;
 use poz2_map::TerrainSplinePoint;
@@ -263,7 +264,7 @@ fn optics_damaged_cuts_sight_to_twelve_metres_until_fully_repaired() {
 
     // BUG-450 (M79): a routine penetration never damages the optics, whatever it rolls.
     let other = w.spawn_squad(1, SquadRole::LightTank).unwrap();
-    w.roll_vehicle_criticals(other, 0.3, false, [0.9, 0.9]);
+    w.roll_vehicle_criticals(other, 0.3, 0.9);
     assert!(!w.squads[&other].optics_damaged);
     assert_eq!(w.squads[&other].crew_shocked_ticks, 0);
 
@@ -280,14 +281,14 @@ fn optics_damaged_cuts_sight_to_twelve_metres_until_fully_repaired() {
 fn retail_main_gun_band_is_twenty_percent_at_ten_in_a_hundred() {
     let mut w = world();
     let tank = w.spawn_squad(1, SquadRole::LightTank).unwrap();
-    w.roll_vehicle_criticals(tank, 0.21, false, [0.0, 0.9]);
+    w.roll_vehicle_criticals(tank, 0.21, 0.0);
     assert!(!w.squads[&tank].main_gun_destroyed, "above the 0.2 band");
-    w.roll_vehicle_criticals(tank, 0.20, false, [0.11, 0.9]);
+    w.roll_vehicle_criticals(tank, 0.20, 0.11);
     assert!(
         !w.squads[&tank].main_gun_destroyed,
         "weight 10 of 100 misses at 0.11"
     );
-    w.roll_vehicle_criticals(tank, 0.20, false, [0.09, 0.9]);
+    w.roll_vehicle_criticals(tank, 0.20, 0.09);
     assert!(w.squads[&tank].main_gun_destroyed);
 }
 
@@ -501,7 +502,7 @@ fn a_flanking_machine_gun_shreds_a_squad_its_sandbags_protect_from_the_front() {
         w.field_defenses.push(sandbag(900, 0.0, 0.0, 0.0));
         let mg = w.spawn_squad(0, SquadRole::MachineGun).unwrap();
         put(&mut w, mg, attacker.0, attacker.1);
-        let yaw = (0.0 - attacker.0).atan2(0.0 - attacker.1);
+        let yaw = (0.0 - attacker.0).patan2(0.0 - attacker.1);
         {
             let m = w.squads.get_mut(&mg).unwrap();
             m.facing_yaw = yaw;
@@ -567,7 +568,7 @@ fn craters_shelter_from_every_direction() {
     let (s, d) = (w.squads[&shell].clone(), w.squads[&deep].clone());
     for k in 0..8 {
         let ang = k as f32 * std::f32::consts::FRAC_PI_4;
-        let (dx, dz) = (ang.sin() * 30.0, ang.cos() * 30.0);
+        let (dx, dz) = (ang.psin() * 30.0, ang.pcos() * 30.0);
         assert_eq!(
             w.effective_cover_against(&s, dx, dz),
             (CoverLevel::Light, false),

@@ -203,10 +203,12 @@ fn m72_a_guest_is_told_when_its_world_differs() {
     let mut world = crate::m20_replay_tests::flat_world(72);
     let hash = world.state_hash();
     let tick = |host_state_hash| TickBundle { tick: 0, player_commands: Vec::new(), host_state_hash };
-    assert!(apply_lan_bundle(&mut world.clone(), &tick(Some(hash)), |_| {}));
-    assert!(apply_lan_bundle(&mut world.clone(), &tick(None), |_| {}));
+    let same = TickCheck { in_step: true, own_hash: Some(hash) };
+    assert_eq!(apply_lan_bundle(&mut world.clone(), &tick(Some(hash)), |_| {}), same);
+    assert_eq!(apply_lan_bundle(&mut world.clone(), &tick(None), |_| {}), TickCheck { own_hash: None, ..same });
     let mut seen = None;
-    assert!(!apply_lan_bundle(&mut world, &tick(Some(hash ^ 1)), |w| seen = Some(w.tick)));
+    let other = apply_lan_bundle(&mut world, &tick(Some(hash ^ 1)), |w| seen = Some(w.tick));
+    assert_eq!(other, TickCheck { in_step: false, own_hash: Some(hash) });
     assert_eq!((seen, world.tick), (Some(0), 1), "the pose snapshot is taken before the step");
 }
 

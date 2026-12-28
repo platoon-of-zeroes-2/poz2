@@ -1,5 +1,6 @@
 //! Squads that turn round and round, and those walking the long way.
 
+use poz2_map::portable_math::PortableMath;
 use crate::{dist_sq, ObservedSquad, OrderKind, PlayerObservation, SimCommand};
 use crate::ai_capture_discipline::own;
 use crate::ai_objectives::{AiM85, SEC};
@@ -40,12 +41,12 @@ fn way_of(obs: &PlayerObservation, sq: &ObservedSquad, cmd: &SimCommand) -> Opti
         _ => return None,
     };
     let (dx, dz) = (x - sq.x, z - sq.z);
-    let d = dx.hypot(dz);
+    let d = dx.phypot(dz);
     (d >= HEADING_MIN_M).then(|| (dx / d, dz / d))
 }
 
 pub(crate) fn turns_round(was: (f32, f32), now: (f32, f32)) -> bool {
-    was.0 * now.0 + was.1 * now.1 < TURN_RAD.cos()
+    was.0 * now.0 + was.1 * now.1 < TURN_RAD.pcos()
 }
 
 /// BUG-551: nobody walks to and fro between two rules. Each new pair of them that disagreed

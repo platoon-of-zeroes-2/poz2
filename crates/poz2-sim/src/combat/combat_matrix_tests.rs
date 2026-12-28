@@ -184,7 +184,8 @@ fn live_m72_matrix_small_arms_by_target_state() {
     let classes = [
         ("rifle", "conscript_squad_mp", false, 15.0),
         ("rifle", "volksgrenadier_squad_mp", false, 15.0),
-        ("submachine gun", "shock_troops_mp", false, 8.0),
+        // Past the 10 m within which no cover counts.
+        ("submachine gun", "shock_troops_mp", false, 12.0),
         (
             "heavy machine gun",
             "mg42_heavy_machine_gun_squad_mp",
@@ -198,7 +199,7 @@ fn live_m72_matrix_small_arms_by_target_state() {
             25.0,
         ),
         ("car machine gun", "m3a1_scout_car_squad_mp", false, 20.0),
-        ("vehicle flamethrower", "kv-8_mp", false, 20.0),
+        // The KV-8's flame burns everyone near and the ground under them: `kv8_weapons_tests`.
         ("tank machine guns", "panzer_iv_squad_mp", true, 20.0),
         ("tank machine guns", "t_34_76_squad_mp", true, 20.0),
     ];
@@ -236,12 +237,7 @@ fn live_m72_matrix_small_arms_by_target_state() {
                 .sum::<f32>()
         };
         let mut row = format!("{class:18} {stem:42}");
-        // A flamethrower's few long bursts need a longer look.
-        let secs = if class == "vehicle flamethrower" {
-            900.0
-        } else {
-            160.0
-        };
+        let secs = 160.0;
         let open = fire(&l, stem, foe, State::Open, dist, secs, mounts, 0);
         for state in STATES {
             // A crew that must set up does not fire on the move, and vehicles are not shaken.

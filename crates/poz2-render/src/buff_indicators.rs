@@ -443,7 +443,7 @@ pub(crate) fn sync_buff_indicators(
     let mut want: HashMap<BuffSlot, (SquadBuff, String, f32)> = HashMap::new();
     let card = card_squad(&ctrl);
     for sq in world.squads.values() {
-        if sq.models == 0 || viewer.is_some_and(|t| t != sq.team) {
+        if sq.models == 0 || !crate::unit_banner::reads_orders_of(viewer, sq.team) {
             continue;
         }
         let on_card = card == Some(sq.id);
@@ -660,5 +660,47 @@ mod tests {
         world.resource_mut::<SimResource>().world.m23.squads.clear();
         world.run_system_once(sync_buff_indicators).unwrap();
         assert!(shown(&mut world).is_empty());
+    }
+
+    /// The squads whose timed badge `pov` sees over the field.
+    fn badges(w: &SimWorld, pov: crate::FogPov) -> Vec<SquadId> {
+        let mut world = World::new();
+        world.insert_resource(crate::m21_render_clarity_tests::sim_with(w.clone(), pov));
+        world.init_resource::<crate::SimPoseInterpolation>();
+        world.init_resource::<PlayerControlState>();
+        world.insert_resource(UiIconBank { handles: HashMap::new() });
+        for &id in w.squads.keys() {
+            world.spawn((Node { display: Display::None, ..default() }, BuffSlot { squad: Some(id), slot: 0 }));
+        }
+        world.run_system_once(sync_buff_indicators).unwrap();
+        let mut lit: Vec<SquadId> =
+            world.query::<(&BuffSlot, &Node)>().iter(&world).filter(|(_, n)| n.display == Display::Flex).filter_map(|(at, _)| at.squad).collect();
+        lit.sort_unstable();
+        lit
+    }
+
+    #[test]
+    fn a_running_ability_is_read_by_its_own_side_and_observers_only() {
+        let mut w = crate::m20_replay_tests::flat_world(4);
+        w.squads.clear();
+        let own = w.spawn_squad(0, SquadRole::LineInfantry).expect("squad");
+        let foe = w.players.iter().find(|p| p.team == 1).expect("an enemy player").id;
+        let enemy = w.spawn_squad(foe, SquadRole::LineInfantry).expect("squad");
+        for id in [own, enemy] {
+            give(&mut w, id, "assault_officer_inspiration", Some(9.0));
+        }
+        let place = |w: &mut SimWorld, id: SquadId, x: f32| {
+            let sq = w.squads.get_mut(&id).unwrap();
+            (sq.x, sq.z) = (x, 0.0);
+        };
+        let team = |t| if t == 0 { crate::FogPov::Team0Blue } else { crate::FogPov::Team1Red };
+        place(&mut w, own, 0.0);
+        for (x, spotted) in [(12.0, true), (110.0, false)] {
+            place(&mut w, enemy, x);
+            assert_eq!(w.is_squad_visible_to_team(enemy, 0), spotted, "the scene at {x} m");
+            assert_eq!(badges(&w, team(0)), [own], "own squad and allies, never the enemy at {x} m");
+            assert_eq!(badges(&w, team(1)), [enemy], "and the other side the same");
+            assert_eq!(badges(&w, crate::FogPov::ObserverAll), [own, enemy], "an observer reads both");
+        }
     }
 }

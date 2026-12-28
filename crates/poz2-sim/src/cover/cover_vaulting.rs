@@ -2,6 +2,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use crate::{dist_sq, is_crewed_weapon, PlayerId, SIM_DT, SimWorld, Squad, SquadId};
 use crate::protocol::FieldDefenseKind;
 
@@ -50,7 +51,7 @@ fn take_off(sq: &mut Squad, to: (f32, f32), route: Vec<(f32, f32)>) -> Vault {
     sq.waypoints = if route.is_empty() { vec![to] } else { route };
     sq.target_pos = sq.waypoints.first().copied();
     sq.vault_timer = secs;
-    sq.facing_yaw = (to.0 - from.0).atan2(to.1 - from.1);
+    sq.facing_yaw = (to.0 - from.0).patan2(to.1 - from.1);
     Vault {
         from,
         to,
@@ -181,6 +182,10 @@ impl SimWorld {
         let near_start =
             |px: f32, pz: f32| dist_sq(px, pz, from.0, from.1) <= VAULT_COVER_REACH_M.powi(2);
         let objects = &self.map.cover.objects;
+        let wire = |id: u32| {
+            let e = self.map.placed_entities.iter().find(|e| e.id == id);
+            e.is_some_and(|e| crate::pathing::is_barbed_wire(&e.ebp_name))
+        };
         for i in 0..=samples {
             let t = i as f32 / samples as f32;
             let (px, pz) = (from.0 + dx * t, from.1 + dz * t);
@@ -192,6 +197,7 @@ impl SimWorld {
                     let (ox, oz) = (px - o.x, pz - o.z);
                     (ox * o.tangent_x + oz * o.tangent_z).abs() <= o.half_len + 0.2
                         && (ox * o.normal_x + oz * o.normal_z).abs() <= o.half_depth + 0.4
+                        && !wire(o.entity_id)
                 }
             });
             let sandbag = self.field_defenses.iter().any(|d| {

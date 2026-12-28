@@ -683,9 +683,9 @@ fn the_house_a_squad_garrisons_stays_open_to_it() {
 // ---- 11. Moving fire ---------------------------------------------------------------------
 
 #[test]
-fn infantry_fire_only_forward_on_the_move() {
-    assert!((vehicles::vehicle_facing::MOVING_FIRE_HALF_ARC_RAD - std::f32::consts::FRAC_PI_4).abs() < 1e-6);
-    const { assert!(vehicles::vehicle_facing::MOVING_FIRE_HALF_ARC_RAD < std::f32::consts::FRAC_PI_2) };
+fn infantry_never_fires_behind_itself_on_the_move() {
+    // Retail `tracking/normal` ±90° of the Kar98k, the Mosin and the Lee-Enfield.
+    assert_eq!(vehicles::vehicle_facing::MOVING_FIRE_HALF_ARC_RAD, std::f32::consts::FRAC_PI_2);
 }
 
 // ---- 12. Decrewed guns -------------------------------------------------------------------

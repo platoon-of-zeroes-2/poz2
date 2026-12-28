@@ -56,6 +56,9 @@ pub fn lobby_chime_clip(chime: LobbyChime) -> &'static str {
 pub enum GameSfx {
     UiClick,
     EventCue,
+    /// A technology, Battle Phase or upgrade was just ordered: retail's short, crisp
+    /// `upgrade_commence` confirmation, so the click is heard to have been taken.
+    ResearchStarted,
     /// Attack-here / map ping. Crisp UI chime, not a unit bark.
     MapPing,
     /// M72: someone joined, left, readied up, or the match starts.
@@ -270,6 +273,7 @@ struct RawAudioPools {
     t34_engine: Vec<Vec<u8>>,
     ui_click: Vec<Vec<u8>>,
     ui_event: Vec<Vec<u8>>,
+    ui_research: Vec<Vec<u8>>,
     ui_ping: Vec<Vec<u8>>,
     ui_train: Vec<Vec<u8>>,
     /// The retail lobby's own clips, one per [`LobbyChime::ALL`] entry that has one.
@@ -542,6 +546,7 @@ impl PreloadedAudioBank {
         load_matching(&mut pools.ui_event, 2, &|p| {
             p.ends_with("event_notification_generic.smf") || p.ends_with("unit_reveal_v2.smf")
         });
+        load_matching(&mut pools.ui_research, 2, &is_research_started_clip);
         load_matching(&mut pools.ui_ping, 1, &|p| {
             p.ends_with("ui/in_game/attack_here_ping.smf")
         });
@@ -855,6 +860,7 @@ fn count_raw_clips(pools: &RawAudioPools) -> usize {
         + pools.t34_engine.len()
         + pools.ui_click.len()
         + pools.ui_event.len()
+        + pools.ui_research.len()
         + pools.ui_ping.len()
         + pools.ui_train.len()
         + pools.ui_lobby.len()
@@ -1253,6 +1259,8 @@ pub struct AudioBank {
     t34_engine: Vec<Handle<AudioSource>>,
     ui_click: Vec<Handle<AudioSource>>,
     ui_event: Vec<Handle<AudioSource>>,
+    /// Retail `upgrade_commence`, played when a technology is ordered.
+    ui_research: Vec<Handle<AudioSource>>,
     ui_ping: Vec<Handle<AudioSource>>,
     ui_train: Vec<Handle<AudioSource>>,
     ui_lobby: HashMap<LobbyChime, Handle<AudioSource>>,
@@ -1400,6 +1408,7 @@ impl AudioBank {
             t34_engine: up(&mut p.t34_engine),
             ui_click: up(&mut p.ui_click),
             ui_event: up(&mut p.ui_event),
+            ui_research: up(&mut p.ui_research),
             ui_ping: up(&mut p.ui_ping),
             ui_train: up(&mut p.ui_train),
             ui_lobby: std::mem::take(&mut p.ui_lobby)
@@ -1528,6 +1537,8 @@ impl AudioBank {
 pub struct AudioDirector {
     pub muted: bool,
     pub music_enabled: bool,
+    /// Until the next button click may sound.
+    click_cd: f32,
     rng: u64,
     last_sim_tick: u64,
     last_ticker_id: u32,
@@ -1586,8 +1597,7 @@ pub struct AudioDirector {
     clock: f32,
     /// Each local squad's health, models and suppression at the last tick (M31).
     under_fire_vitals: HashMap<u32, crate::minimap::SquadVitals>,
-    under_fire_next_global: f32,
-    under_fire_next_squad: HashMap<u32, f32>,
+    under_fire_calls: voice_alerts::UnderFireCalls,
     glass_cd: f32,
     /// Phase of the damaged-engine knock and the gap to its next backfire pop.
     engine_phase: f32,
@@ -1607,6 +1617,7 @@ impl Default for AudioDirector {
         Self {
             muted: false,
             music_enabled: true,
+            click_cd: 0.0,
             rng: 0x9e37_79b9_7f4a_7c15,
             last_sim_tick: 0,
             last_ticker_id: 0,
@@ -1650,8 +1661,7 @@ impl Default for AudioDirector {
             molotov_cd: 0.0,
             clock: 0.0,
             under_fire_vitals: HashMap::new(),
-            under_fire_next_global: 0.0,
-            under_fire_next_squad: HashMap::new(),
+            under_fire_calls: voice_alerts::UnderFireCalls::default(),
             glass_cd: 0.0,
             engine_phase: 0.0,
             engine_sputter_cd: 0.0,
@@ -1785,6 +1795,10 @@ pub(crate) enum SoundRange {
     /// Small arms, SMGs, MGs, foley and small impacts: present on screen, silent past
     /// 68 m.
     Near,
+    /// An StG 44's report: as present as any small arm up close, then a long even fade.
+    /// Retail lets it carry to about 107 m; on the [`Self::Near`] curve it dropped away
+    /// within a few metres of 50 m and was gone at 68 m.
+    AssaultRifle,
     /// Tank cannons, AT guns, engines, grenades, glass and crushes: silent past 95 m.
     Medium,
     /// A sniper rifle's crack (BUG-113). Full nearby, still a sharp report past 100 m,
@@ -1809,7 +1823,7 @@ pub(crate) struct RangeCurve {
 
 impl SoundRange {
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 4] = [Self::Near, Self::Medium, Self::SniperCrack, Self::Far];
+    pub(crate) const ALL: [Self; 5] = [Self::Near, Self::AssaultRifle, Self::Medium, Self::SniperCrack, Self::Far];
 
     pub(crate) const fn curve(self) -> RangeCurve {
         match self {
@@ -1819,6 +1833,13 @@ impl SoundRange {
                 rolloff_m: 55.0,
                 rolloff_floor: 0.15,
                 edge_m: 68.0,
+            },
+            Self::AssaultRifle => RangeCurve {
+                presence_m: 22.0,
+                presence_floor: 0.80,
+                rolloff_m: 70.0,
+                rolloff_floor: 0.15,
+                edge_m: 107.0,
             },
             Self::Medium => RangeCurve {
                 presence_m: 28.0,
@@ -1850,7 +1871,7 @@ impl SoundRange {
     /// Engines follow it through [`CameraEar::engine_zoom`]; cannons, the sniper
     /// crack and artillery do not.
     fn zoom_scaled(self) -> bool {
-        matches!(self, Self::Near)
+        matches!(self, Self::Near | Self::AssaultRifle)
     }
 }
 
@@ -2173,6 +2194,28 @@ fn play_voice(commands: &mut Commands, handle: Option<Handle<AudioSource>>, volu
     play_flat(commands, handle, volume, AudioBus::Voice);
 }
 
+/// An "under attack" call. Every other voice is held down while one is on the air
+/// ([`level_flat_sounds`]).
+#[derive(Component, Debug, Clone, Copy)]
+pub(crate) struct AttackAlertVoice;
+
+/// How far the other voices are held down under an [`AttackAlertVoice`].
+pub(crate) const UNDER_ALERT_DUCK: f32 = 0.35;
+
+/// Speak an under-attack call, or ring the chime that opens it.
+fn play_attack_alert(commands: &mut Commands, handle: Option<Handle<AudioSource>>, volume: f32) {
+    if let Some(h) = handle {
+        let gain = volume.clamp(0.01, 1.0);
+        commands.spawn((
+            AudioPlayer::new(h),
+            PlaybackSettings::DESPAWN.with_volume(Volume::new(gain)),
+            FlatSound(gain),
+            AudioBus::Voice,
+            AttackAlertVoice,
+        ));
+    }
+}
+
 fn play_flat(commands: &mut Commands, handle: Option<Handle<AudioSource>>, volume: f32, bus: AudioBus) {
     if volume <= 0.01 {
         return;
@@ -2194,12 +2237,17 @@ fn play_flat(commands: &mut Commands, handle: Option<Handle<AudioSource>>, volum
 pub(crate) fn level_flat_sounds(
     options: Option<Res<crate::GameOptions>>,
     master: Option<Res<GlobalVolume>>,
-    mut sounds: Query<(&FlatSound, &AudioBus, &mut PlaybackSettings, Option<&AudioSink>)>,
+    alerts: Query<(), With<AttackAlertVoice>>,
+    mut was_alert: Local<bool>,
+    mut sounds: Query<(&FlatSound, &AudioBus, &mut PlaybackSettings, Option<&AudioSink>, Has<AttackAlertVoice>)>,
 ) {
-    let moved = options.as_ref().is_some_and(|o| o.is_changed()) || master.as_ref().is_some_and(|m| m.is_changed());
+    let alert = !alerts.is_empty();
+    let turned = std::mem::replace(&mut *was_alert, alert) != alert;
+    let moved = turned || options.as_ref().is_some_and(|o| o.is_changed()) || master.as_ref().is_some_and(|m| m.is_changed());
     let master = master.map_or(1.0, |m| m.volume.get());
-    for (sound, bus, mut settings, sink) in &mut sounds {
-        let level = sound.0 * options.as_ref().map_or(1.0, |o| o.bus_volume(*bus));
+    for (sound, bus, mut settings, sink, is_alert) in &mut sounds {
+        let duck = if alert && !is_alert && *bus == AudioBus::Voice { UNDER_ALERT_DUCK } else { 1.0 };
+        let level = sound.0 * duck * options.as_ref().map_or(1.0, |o| o.bus_volume(*bus));
         match sink {
             // Bevy applies the master volume as a sound starts, and only then.
             Some(sink) if moved && *bus != AudioBus::Music => sink.set_volume(looping_volume(level, master)),
@@ -4017,6 +4065,16 @@ fn leave_battlefield_sound(
     note_world_without_playing(director, sim);
 }
 
+/// Whether the music rests: everything is muted, it was switched off, or Options leave a match
+/// without it. The menus keep theirs then.
+fn music_is_off(director: &AudioDirector, in_menu: bool, options: Option<&crate::GameOptions>) -> bool {
+    let wanted_here = in_menu || options.is_none_or(|o| o.in_match_music);
+    director.muted || !director.music_enabled || !wanted_here
+}
+
+/// The shortest time between two button clicks.
+const CLICK_GAP_SECS: f32 = 0.06;
+
 #[allow(clippy::too_many_arguments)]
 pub fn update_game_audio(
     mut commands: Commands,
@@ -4047,6 +4105,7 @@ pub fn update_game_audio(
     let dt = time.delta_secs();
     let bus = |bus| global_volume.volume.get() * options.as_ref().map_or(1.0, |o| o.bus_volume(bus));
     let (music, sfx) = (bus(AudioBus::Music), bus(AudioBus::Sfx));
+    director.click_cd = (director.click_cd - dt).max(0.0);
     director.voice_cd = (director.voice_cd - dt).max(0.0);
     director.rifle_cd = (director.rifle_cd - dt).max(0.0);
     director.sniper_cd = (director.sniper_cd - dt).max(0.0);
@@ -4095,16 +4154,12 @@ pub fn update_game_audio(
     if !typing && !in_menu && keys.just_pressed(KeyCode::KeyN) {
         director.music_enabled = !director.music_enabled;
     }
-    let paused = director.muted || !director.music_enabled;
+    let paused = music_is_off(&director, in_menu, options.as_deref());
     for sink in ambient_q.iter().chain(&combat_q) {
         set_music_transport(paused, sink);
     }
 
-    let music_gate = if director.muted || !director.music_enabled {
-        0.0
-    } else {
-        1.0
-    };
+    let music_gate = if paused { 0.0 } else { 1.0 };
     let blend = director.combat_intensity.clamp(0.0, 1.0);
     let ambient_vol = music_gate * MIX_MUSIC_AMBIENT_GAIN * (1.0 - blend * 0.78);
     let combat_vol = music_gate * MIX_MUSIC_COMBAT_GAIN * blend;
@@ -4161,13 +4216,20 @@ pub fn update_game_audio(
     let mut order = if speech_faction.is_some() { take_order_note() } else { None };
     for ev in sfx_events.read() {
         match ev {
+            // One press asked for twice (`crate::ui_clicks` and the button itself) clicks once.
+            GameSfx::UiClick if director.click_cd > 0.0 => {}
             GameSfx::UiClick => {
+                director.click_cd = CLICK_GAP_SECS;
                 let h = director.pick(&bank.ui_click);
                 play_one_shot(&mut commands, h, 0.36);
             }
             GameSfx::EventCue => {
                 let h = director.pick(&bank.ui_event);
                 play_one_shot(&mut commands, h, 0.45);
+            }
+            GameSfx::ResearchStarted => {
+                let h = director.pick(&bank.ui_research).or_else(|| director.pick(&bank.ui_event));
+                play_one_shot(&mut commands, h, RESEARCH_STARTED_GAIN);
             }
             GameSfx::MapPing => {
                 let h = director.pick(&bank.ui_ping);
@@ -4195,7 +4257,7 @@ pub fn update_game_audio(
                 is_mortar,
                 retail_squad,
             } => {
-                // M38: the fourth quick click on one squad earns its annoyed line.
+                // M38: a long run of quick clicks on one squad earns its annoyed line.
                 let clock = director.clock;
                 let click_key = format!("{retail_squad}|{name}");
                 if director.m38.clicks.click(&click_key, clock) {
@@ -4412,6 +4474,7 @@ pub fn update_game_audio(
             // report carries like the artillery it is.
             let range = match m38_route {
                 Some(r) if is_howitzer_sound(r.sound) => SoundRange::Far,
+                Some(r) if r.sound == WeaponSound::Stg44 => SoundRange::AssaultRifle,
                 _ => shot_range(shot.is_cannon, role_opt, m38_route.map(|r| r.family)),
             };
             let Spot { gain: atten, pan } = ear.locate(range, shot.from.0, shot.from.1);
@@ -4530,10 +4593,10 @@ pub fn update_game_audio(
                     // M38b: the Walking Stuka, Nebelwerfer and Land Mattress fire their
                     // own retail launches; Katyusha, Panzerwerfer and Calliope keep M21's.
                     let named = rocket_launch_scape(shooter_name, shooter_retail)
-                    .map(|s| bank.m38.pool(M38Key::Scape(s)))
-                    .filter(|p| !p.is_empty());
+                        .map(|s| (bank.m38.pool(M38Key::Scape(s)), rocket_launch_gain(s)))
+                        .filter(|(p, _)| !p.is_empty());
                     let (pool, gain) = match named {
-                        Some(p) => (p, MIX_ROCKET_LAUNCH_GAIN),
+                        Some(named) => named,
                         None => (rocket_launch_pool(&bank, faction), 0.95),
                     };
                     let h = director.pick(pool);
@@ -4882,7 +4945,7 @@ fn suppression_speaker(world: &SimWorld, local: u8, squad: &Squad) -> Option<(Fa
     let speaker = speaker_for_squad(
         faction,
         squad.role,
-        &squad.retail_squad,
+        voice_stem(squad),
         &squad.display_name,
         false,
     );
@@ -6459,7 +6522,9 @@ pub(crate) const MIX_GLASS_GAIN: f32 = 0.72;
 const UI_WARNING_CHIME: &str = "data/sound/wav/ui/in_game/warning_01.smf";
 pub(crate) const MIX_ALERT_CHIME_GAIN: f32 = 0.30;
 /// Under-fire speech at the top of the unit-speech band, so a flank is never missed.
-pub(crate) const MIX_UNDER_FIRE_VOICE_GAIN: f32 = 0.88;
+pub(crate) const MIX_UNDER_FIRE_VOICE_GAIN: f32 = 0.92;
+/// The warning chime that opens it: over the gunfire, under the line.
+pub(crate) const MIX_UNDER_FIRE_CHIME_GAIN: f32 = 0.55;
 /// Retail tank backfire pops and the T-34's gear grinds: the labored engine of a
 /// vehicle with `engine_damaged` set.
 const ENGINE_BACKFIRE_PREFIX: &str =
@@ -6700,15 +6765,10 @@ fn team_hmg_voice<'a>(bank: &'a AudioBank, faction: Faction, kind: HmgKind) -> H
     }
 }
 
-/// Under-fire alert throttles: one call every [`UNDER_FIRE_GLOBAL_SECS`] across the
-/// army, and one per squad every [`UNDER_FIRE_SQUAD_SECS`].
-pub(crate) const UNDER_FIRE_GLOBAL_SECS: f32 = 12.0;
-pub(crate) const UNDER_FIRE_SQUAD_SECS: f32 = 25.0;
-/// A squad counts as under attack only while its `last_combat_tick` is this recent.
+/// A squad counts as under attack only while its last hit is this recent.
 const UNDER_FIRE_COMBAT_TICKS: u64 = 3 * poz2_sim::SIM_TICK_HZ as u64;
 
-/// Local-player squads that started taking fire since the last look: lost health or a
-/// model, or gained suppression, while in recent combat. `vitals` keeps each squad's
+/// Local-player squads that took enemy fire since the last look. `vitals` keeps each squad's
 /// last look; a squad seen for the first time is only recorded.
 pub(crate) fn squads_newly_under_fire(
     vitals: &mut HashMap<u32, crate::minimap::SquadVitals>,
@@ -6728,34 +6788,12 @@ pub(crate) fn squads_newly_under_fire(
         }
         let cur = crate::minimap::SquadVitals::of(sq);
         if let Some(prev) = vitals.insert(sq.id, cur)
-            && cur.took_fire_since(prev)
-            && crate::minimap::in_recent_combat(sq, world.tick, UNDER_FIRE_COMBAT_TICKS)
+            && cur.under_fire_since(prev, sq, world.tick, UNDER_FIRE_COMBAT_TICKS)
         {
             hit.push(sq.id);
         }
     }
     hit
-}
-
-/// The squad whose under-fire call may play now, if any, and the throttles it sets:
-/// nothing until [`UNDER_FIRE_GLOBAL_SECS`] after the last call, and a squad that
-/// called within [`UNDER_FIRE_SQUAD_SECS`] lets the next one speak instead.
-pub(crate) fn admit_under_fire(
-    next_global: &mut f32,
-    next_squad: &mut HashMap<u32, f32>,
-    hit: &[u32],
-    now: f32,
-) -> Option<u32> {
-    if hit.is_empty() || now < *next_global {
-        return None;
-    }
-    let id = *hit
-        .iter()
-        .find(|id| next_squad.get(id).is_none_or(|&t| now >= t))?;
-    *next_global = now + UNDER_FIRE_GLOBAL_SECS;
-    next_squad.insert(id, now + UNDER_FIRE_SQUAD_SECS);
-    next_squad.retain(|_, t| *t > now);
-    Some(id)
 }
 
 /// Seed the under-fire watch without speaking (muted, or the first look at a match).
@@ -6765,6 +6803,7 @@ fn note_under_fire_without_playing(director: &mut AudioDirector, sim: &SimResour
         &sim.world,
         sim.local_player_id,
     );
+    director.under_fire_calls.clear();
 }
 
 /// How near a squad a burst passes to be one fired at it.
@@ -6790,19 +6829,25 @@ fn observe_under_fire(
     sim: &SimResource,
     ear: CameraEar,
 ) {
-    let mut hit = squads_newly_under_fire(
+    let hit = squads_newly_under_fire(
         &mut director.under_fire_vitals,
         &sim.world,
         sim.local_player_id,
     );
     let now = director.clock;
-    let mut next_global = director.under_fire_next_global;
-    let mut next_squad = std::mem::take(&mut director.under_fire_next_squad);
+    for id in hit {
+        if let Some(sq) = sim.world.squads.get(&id) {
+            director.under_fire_calls.hit(id, (sq.x, sq.z), now);
+        }
+    }
+    if director.m38.gate.urgent_speaking(now) {
+        // "Grenade!" is on the air: the call waits, it is not lost.
+        return;
+    }
+    let alive = |id: u32| sim.world.squads.get(&id).is_some_and(|s| s.models > 0);
+    director.under_fire_calls.forget_dead(alive);
     let unseen = |id| voice_alerts::squad_unseen(&sim.world, ear, id);
-    let admitted =
-        voice_alerts::admit_unseen_first(&mut next_global, &mut next_squad, &mut hit, unseen, now);
-    director.under_fire_next_global = next_global;
-    director.under_fire_next_squad = next_squad;
+    let admitted = director.under_fire_calls.next(unseen, now);
     let Some(id) = admitted else {
         return;
     };
@@ -6821,10 +6866,14 @@ fn observe_under_fire(
         or_pool(&bank.m31.under_fire_inf[i], &bank.m31.under_fire_tank[i])
     };
     let chime = director.pick(&bank.m31.alert_chime);
-    play_voice(commands, chime, MIX_ALERT_CHIME_GAIN);
     let voice = director.pick(pool);
-    play_voice(commands, voice, MIX_UNDER_FIRE_VOICE_GAIN);
+    // An install without this army's lines still rings, as loud as the line would be.
+    let chime_gain = if voice.is_some() { MIX_UNDER_FIRE_CHIME_GAIN } else { MIX_UNDER_FIRE_VOICE_GAIN };
+    play_attack_alert(commands, chime, chime_gain);
+    play_attack_alert(commands, voice, MIX_UNDER_FIRE_VOICE_GAIN);
+    // Replies and battle chatter keep quiet until the call is over.
     director.voice_cd = director.voice_cd.max(1.6);
+    director.chatter_cd = director.chatter_cd.max(2.5);
 }
 
 /// Gain for a glass break `dist` metres from the camera focus.
@@ -6950,6 +6999,8 @@ pub(crate) enum Speaker {
     XbOsttruppen,
     XbSniper,
     XbOfficer,
+    /// Grenadiers and Panzergrenadiers with the Jaeger Light Infantry package.
+    XbJaeger,
     XbMg42Team,
     XbMortarTeam,
     XbAtCrew,
@@ -6975,6 +7026,9 @@ pub(crate) enum Speaker {
     WbFallschirm,
     WbObersoldaten,
     WbFusilier,
+    /// The OKW's Jaeger Light Infantry. Retail has them speak the Ostheer Jaegers' clips
+    /// ([`Speaker::clip_code`]).
+    WbJaeger,
     WbOfficer,
     WbWeaponCrew,
     WbLightVehicle,
@@ -6994,7 +7048,7 @@ pub(crate) enum Speaker {
 }
 
 impl Speaker {
-    pub(crate) const ALL: [Self; 58] = {
+    pub(crate) const ALL: [Self; 60] = {
         use Speaker as S;
         [
             S::SbConscript,
@@ -7014,6 +7068,7 @@ impl Speaker {
             S::XbOsttruppen,
             S::XbSniper,
             S::XbOfficer,
+            S::XbJaeger,
             S::XbMg42Team,
             S::XbMortarTeam,
             S::XbAtCrew,
@@ -7039,6 +7094,7 @@ impl Speaker {
             S::WbFallschirm,
             S::WbObersoldaten,
             S::WbFusilier,
+            S::WbJaeger,
             S::WbOfficer,
             S::WbWeaponCrew,
             S::WbLightVehicle,
@@ -7058,7 +7114,7 @@ impl Speaker {
         ]
     };
 
-    /// The retail file-name prefix (`<race>_<speaker>`) of every clip this cast speaks.
+    /// This cast's race and speaker code (`<race>_<speaker>`).
     pub(crate) fn code(self) -> &'static str {
         use Speaker as S;
         match self {
@@ -7079,6 +7135,7 @@ impl Speaker {
             S::XbOsttruppen => "xb_otr",
             S::XbSniper => "xb_snx",
             S::XbOfficer => "xb_ofc",
+            S::XbJaeger => "xb_jgr",
             S::XbMg42Team => "xb_m42",
             S::XbMortarTeam => "xb_mrt",
             S::XbAtCrew => "xb_ant",
@@ -7104,6 +7161,7 @@ impl Speaker {
             S::WbFallschirm => "wb_fal",
             S::WbObersoldaten => "wb_hgd",
             S::WbFusilier => "wb_pfu",
+            S::WbJaeger => "wb_jgr",
             S::WbOfficer => "wb_ofc",
             S::WbWeaponCrew => "wb_wpc",
             S::WbLightVehicle => "wb_lvh",
@@ -7123,7 +7181,16 @@ impl Speaker {
         }
     }
 
-    /// The army that speaks these lines, from the clip race prefix.
+    /// The retail file-name prefix of every clip this cast speaks: its own code, but for the
+    /// OKW's Jaegers, whose lines retail files with the Ostheer's.
+    pub(crate) fn clip_code(self) -> &'static str {
+        match self {
+            Speaker::WbJaeger => Speaker::XbJaeger.code(),
+            cast => cast.code(),
+        }
+    }
+
+    /// The army that speaks these lines, from the code's race prefix.
     pub(crate) fn faction(self) -> Faction {
         race_faction(self.code()).expect("speaker code has a race prefix")
     }
@@ -7212,6 +7279,20 @@ fn m38_engineer_speaker(faction: Faction) -> Speaker {
         Faction::UsForces => Speaker::AbEngineer,
         Faction::Okw => Speaker::WbPioneer,
         Faction::British => Speaker::CbSapper,
+    }
+}
+
+/// How the Jaeger Light Infantry are named, in a blueprint and in English.
+const JAEGER_TOKENS: &[&str] = &["jaeger_light", "jaeger light"];
+
+/// The blueprint `squad`'s voice is picked by: its own, but for a squad fitted with the
+/// Jaeger Light Infantry package, which keeps the blueprint it was trained as and speaks as
+/// the Jaegers it now is.
+pub(crate) fn voice_stem(squad: &Squad) -> &str {
+    if squad.commander_upgrades.contains(&poz2_sim::CommanderSquadUpgrade::JaegerG43) {
+        "jaeger_light_infantry"
+    } else {
+        &squad.retail_squad
     }
 }
 
@@ -7328,6 +7409,8 @@ pub(crate) fn speaker_for_squad(
                 S::XbSniper
             } else if has(&["officer"]) {
                 S::XbOfficer
+            } else if has(JAEGER_TOKENS) {
+                S::XbJaeger
             } else if role == R::Pioneer || has(&["pioneer"]) {
                 S::XbPioneer
             } else if mortar {
@@ -7374,6 +7457,8 @@ pub(crate) fn speaker_for_squad(
                 S::WbFusilier
             } else if has(&["officer"]) {
                 S::WbOfficer
+            } else if has(JAEGER_TOKENS) {
+                S::WbJaeger
             } else if role == R::Pioneer || has(&["pioneer"]) {
                 S::WbPioneer
             } else if mortar || direct_crew {
@@ -9249,8 +9334,17 @@ fn m38_cap(key: M38Key) -> usize {
     }
 }
 
+/// The casts that speak the clips of each retail file-name prefix.
+fn speakers_by_clip_code() -> HashMap<&'static str, Vec<Speaker>> {
+    let mut casts: HashMap<_, Vec<_>> = HashMap::new();
+    for speaker in Speaker::ALL {
+        casts.entry(speaker.clip_code()).or_default().push(speaker);
+    }
+    casts
+}
+
 /// The M38 pools a retail archive path belongs to (usually none, at most a few).
-fn m38_keys_for_path(p: &str, speakers: &HashMap<&'static str, Speaker>, out: &mut Vec<M38Key>) {
+fn m38_keys_for_path(p: &str, speakers: &HashMap<&'static str, Vec<Speaker>>, out: &mut Vec<M38Key>) {
     out.clear();
     if gameplay_speech_path(p) {
         let name = p.rsplit('/').next().unwrap_or("");
@@ -9263,8 +9357,8 @@ fn m38_keys_for_path(p: &str, speakers: &HashMap<&'static str, Speaker>, out: &m
         if name.as_bytes().get(6) != Some(&b'_') {
             return;
         }
-        if let Some(&speaker) = speakers.get(code) {
-            for line in VoiceLine::ALL {
+        if let Some(casts) = speakers.get(code) {
+            for (&speaker, line) in casts.iter().flat_map(|s| VoiceLine::ALL.into_iter().map(move |l| (s, l))) {
                 let Some(tags) = line.tags(speaker) else {
                     continue;
                 };
@@ -9356,8 +9450,7 @@ struct RawM38Pools {
 impl RawM38Pools {
     /// One pass over the archive listing, then one read per chosen clip.
     fn load(vfs: &Vfs, all_smf: &[String]) -> Self {
-        let speakers: HashMap<&'static str, Speaker> =
-            Speaker::ALL.iter().map(|s| (s.code(), *s)).collect();
+        let speakers = speakers_by_clip_code();
         let mut chosen: HashMap<M38Key, Vec<&str>> = HashMap::new();
         let mut keys = Vec::new();
         for p in all_smf {
@@ -9614,7 +9707,7 @@ pub(crate) fn squad_speaker(world: &SimWorld, squad: &Squad) -> Option<Speaker> 
     Some(speaker_for_squad(
         owner_faction(world, squad.owner)?,
         squad.role,
-        &squad.retail_squad,
+        voice_stem(squad),
         &squad.display_name,
         false,
     ))
@@ -9893,7 +9986,7 @@ fn order_reply_pool<'a>(bank: &'a AudioBank, world: &SimWorld, note: OrderNote) 
         return &[];
     };
     let mortar = squad.weapon.is_mortar;
-    let cast = speaker_for_squad(faction, squad.role, &squad.retail_squad, &squad.display_name, mortar);
+    let cast = speaker_for_squad(faction, squad.role, voice_stem(squad), &squad.display_name, mortar);
     for speaker in [cast, cast.base()] {
         for &line in note.voice.lines() {
             let own = bank.m38.pool(M38Key::Voice(speaker, line));
@@ -9905,7 +9998,7 @@ fn order_reply_pool<'a>(bank: &'a AudioBank, world: &SimWorld, note: OrderNote) 
     if note.voice == OrderVoice::Retreat {
         return shout_pool(bank, faction, Shout::Retreat);
     }
-    m38_unit_voice_pool(bank, faction, squad.role, &squad.retail_squad, &squad.display_name, mortar, true)
+    m38_unit_voice_pool(bank, faction, squad.role, voice_stem(squad), &squad.display_name, mortar, true)
 }
 
 /// How the local player hears one sim voice trigger. `None` when it is not theirs to
@@ -10215,6 +10308,11 @@ impl M38VoiceGate {
         self.next.get(&kind).is_some_and(|&t| clock < t)
     }
 
+    /// Whether an urgent shout is still being spoken at `clock`.
+    pub(crate) fn urgent_speaking(&self, clock: f32) -> bool {
+        clock < self.urgent_next
+    }
+
     /// Whether `kind` may speak now. Urgent alerts ignore the unit-speech clock
     /// (`voice_cd`) and the tactical gap; tactical barks wait for both.
     pub(crate) fn allows(&self, kind: TriggerKind, clock: f32, voice_cd: f32) -> bool {
@@ -10242,10 +10340,20 @@ impl M38VoiceGate {
     }
 }
 
+/// Loudness of the confirmation a technology order gets: over the click under it, below the
+/// voices.
+const RESEARCH_STARTED_GAIN: f32 = 0.60;
+
+/// The clips of retail's `upgrade_commence` cue.
+fn is_research_started_clip(path: &str) -> bool {
+    ["ui/in_game/upgrade_commence.smf", "ui/in_game/upgrade_commence_03.smf"].iter().any(|clip| path.ends_with(clip))
+}
+
 /// Clicks on one squad inside this many seconds count as one burst.
 pub(crate) const ANNOYED_CLICK_WINDOW: f32 = 1.2;
-/// The click that earns the annoyed line.
-pub(crate) const ANNOYED_CLICKS: u32 = 4;
+/// The click that earns the annoyed line. Well past a double click, a control-group tap and
+/// the few clicks it takes to pick a squad out of a crowd.
+pub(crate) const ANNOYED_CLICKS: u32 = 8;
 
 /// Repeated-click tracker for the annoyed (`sla`) line.
 #[derive(Default)]
@@ -11356,6 +11464,10 @@ pub(crate) const MIX_FLAK_GAIN: f32 = 0.56;
 pub(crate) const MIX_PLANE_CRASH_GAIN: f32 = 0.80;
 /// Walking Stuka, Nebelwerfer and Land Mattress launches.
 pub(crate) const MIX_ROCKET_LAUNCH_GAIN: f32 = 0.78;
+/// The Walking Stuka is the sound one runs from: its launches and its howl carry over
+/// everything else on the field.
+pub(crate) const MIX_WALKING_STUKA_LAUNCH_GAIN: f32 = 1.0;
+pub(crate) const MIX_WALKING_STUKA_SCREAM_GAIN: f32 = 0.98;
 /// The screaming rocket tracer over a salvo.
 pub(crate) const MIX_ROCKET_SCREAM_GAIN: f32 = 0.70;
 /// Squad howitzers (ML-20, B-4, leFH 18, Priest, 25-pounder) leaving the barrel.
@@ -11559,6 +11671,15 @@ pub(crate) fn strafe_scape(kind: PlaneKind) -> Option<Scape> {
         PlaneKind::Il2 => Some(Scape::StrafeDshk),
         PlaneKind::Transport => None,
     }
+}
+
+/// How loud the launch and the scream of a rocket launcher are.
+pub(crate) fn rocket_launch_gain(launch: Scape) -> f32 {
+    if launch == Scape::WalkingStukaLaunch { MIX_WALKING_STUKA_LAUNCH_GAIN } else { MIX_ROCKET_LAUNCH_GAIN }
+}
+
+pub(crate) fn rocket_scream_gain(scream: Scape) -> f32 {
+    if scream == Scape::WalkingStukaScream { MIX_WALKING_STUKA_SCREAM_GAIN } else { MIX_ROCKET_SCREAM_GAIN }
 }
 
 /// The named launch of a rocket launcher, or `None` to keep the M21 Katyusha/Calliope bank.
@@ -12416,7 +12537,7 @@ fn play_scape_launch(
             play_timed(
                 commands,
                 h,
-                at.gain * MIX_ROCKET_SCREAM_GAIN,
+                at.gain * rocket_scream_gain(scream),
                 g.fuse_total.clamp(0.8, 3.5),
                 at.pan,
             );
@@ -13457,10 +13578,10 @@ mod tests {
                     for p in paths {
                         let name = p.rsplit('/').next().unwrap();
                         assert!(
-                            name.starts_with(&format!("{}_", speaker.code())),
+                            name.starts_with(&format!("{}_", speaker.clip_code())),
                             "{key:?}: {p}"
                         );
-                        assert_eq!(race_faction(name), Some(speaker.faction()), "{p}");
+                        assert_eq!(race_faction(name), race_faction(speaker.clip_code()), "{p}");
                         if speaker.faction() == Faction::British {
                             assert!(!name.starts_with("sb_"), "{p}");
                             assert!(!p.contains("/soviet/"), "{p}");
@@ -15177,10 +15298,9 @@ mod tests {
         assert_ne!(shot_shooter(&w, &shot(10.2)).map(|s| s.id), Some(enemy));
     }
 
-    /// A local squad losing health in combat triggers one under-fire call; the next
-    /// waits 12 s across the army and 25 s for the same squad.
+    /// A local squad losing health in combat, or only suppressed, is under fire.
     #[test]
-    fn under_fire_alerts_detect_hits_and_throttle_globally_and_per_squad() {
+    fn under_fire_alerts_detect_hits_healed_wounds_and_suppression() {
         let mut w = m31_world();
         let a = w.spawn_squad(0, SquadRole::LineInfantry).unwrap();
         let b = w.spawn_squad(0, SquadRole::LineInfantry).unwrap();
@@ -15208,37 +15328,76 @@ mod tests {
             squads_newly_under_fire(&mut vitals, &w, local).is_empty(),
             "no new hit"
         );
-        let (mut next_global, mut next_squad) = (0.0f32, HashMap::new());
-        assert_eq!(
-            admit_under_fire(&mut next_global, &mut next_squad, &[a], 1.0),
-            Some(a)
-        );
-        // 5 s later another squad is hit: still inside the army-wide 12 s.
-        assert_eq!(
-            admit_under_fire(&mut next_global, &mut next_squad, &[b], 6.0),
-            None
-        );
-        // 14 s: b may speak; a (hit again) is still inside its own 25 s.
-        assert_eq!(
-            admit_under_fire(&mut next_global, &mut next_squad, &[a, b], 14.0),
-            Some(b)
-        );
-        assert_eq!(
-            admit_under_fire(&mut next_global, &mut next_squad, &[a], 20.0),
-            None
-        );
-        assert_eq!(
-            admit_under_fire(&mut next_global, &mut next_squad, &[a], 26.5),
-            Some(a)
-        );
+        // A medic heals the wound at once: still a hit.
+        w.squads.get_mut(&a).unwrap().last_damaged_tick = Some(w.tick);
+        assert_eq!(squads_newly_under_fire(&mut vitals, &w, local), vec![a]);
         // Suppression alone counts.
         let tick = w.tick;
         {
             let sq = w.squads.get_mut(&b).unwrap();
             sq.suppression += 0.3;
-            sq.last_combat_tick = Some(tick);
+            sq.last_damaged_tick = Some(tick);
         }
         assert_eq!(squads_newly_under_fire(&mut vitals, &w, local), vec![b]);
+    }
+
+    /// The whole way from a hit to the speakers: every squad under fire is heard, the one
+    /// off the screen first, over a held-down reply, and a squad that dies is not needed.
+    #[test]
+    fn a_hit_squad_is_heard_before_it_is_lost() {
+        let mut world = sounding_world();
+        let mut bank = empty_bank();
+        for i in 0..5 {
+            bank.m31.under_fire_inf[i] = vec![Handle::default()];
+        }
+        world.insert_resource(bank);
+        let (near, far) = {
+            let mut sim = world.resource_mut::<SimResource>();
+            let local = sim.local_player_id;
+            let near = sim.world.spawn_squad(local, SquadRole::LineInfantry).unwrap();
+            let far = sim.world.spawn_squad(local, SquadRole::LineInfantry).unwrap();
+            put(&mut sim.world, near, 0.0, 0.0);
+            put(&mut sim.world, far, 90.0, 0.0);
+            sim.world.tick += 1;
+            (near, far)
+        };
+        world.spawn(RtsCamera {
+            focus: Vec3::ZERO,
+            distance: 40.0,
+            yaw: 0.0,
+            pitch: 0.9,
+            bounds_half_x: 128.0,
+            bounds_half_z: 128.0,
+            base_elevation: 0.0,
+        });
+        world.resource_mut::<Time>().advance_by(std::time::Duration::from_millis(125));
+        hear(&mut world, &[]);
+        // A call is the chime and the voice.
+        let calls = |world: &mut World| world.query::<&AttackAlertVoice>().iter(world).count() / 2;
+        assert_eq!(calls(&mut world), 0, "calm");
+        for id in [near, far] {
+            let mut sim = world.resource_mut::<SimResource>();
+            let tick = sim.world.tick + 1;
+            sim.world.tick = tick;
+            sim.world.squads.get_mut(&id).unwrap().last_damaged_tick = Some(tick);
+        }
+        hear(&mut world, &[]);
+        assert_eq!(calls(&mut world), 1);
+        assert!(world.resource::<AudioDirector>().under_fire_calls.called(far), "off the screen first");
+        // Not another shot: the squad in view is still reported, in its turn.
+        for _ in 0..30 {
+            world.resource_mut::<SimResource>().world.tick += 1;
+            world.resource_mut::<Time>().advance_by(std::time::Duration::from_millis(125));
+            hear(&mut world, &[]);
+        }
+        assert_eq!(calls(&mut world), 2);
+        assert!(world.resource::<AudioDirector>().under_fire_calls.called(near));
+        // An order's reply gives way to the call.
+        use bevy::ecs::system::RunSystemOnce;
+        let reply = world.spawn((PlaybackSettings::DESPAWN, FlatSound(0.8), AudioBus::Voice)).id();
+        world.run_system_once(level_flat_sounds).unwrap();
+        let level = world.get::<PlaybackSettings>(reply).unwrap().volume.get();
+        assert!((level - 0.8 * UNDER_ALERT_DUCK).abs() < 1e-4, "{level}");
     }
 
     /// Glass breaks are spatial: full gain at the camera, fading with distance, and
@@ -16386,7 +16545,7 @@ mod tests {
     }
 
     /// Urgent alerts cut through the unit-speech clock; tactical barks wait for it, for
-    /// the shared tactical gap and for their own cooldown; the fourth quick click on one
+    /// the shared tactical gap and for their own cooldown; the eighth quick click on one
     /// squad earns the annoyed line.
     #[test]
     fn m38_voice_trigger_gate_respects_priority_and_cooldowns() {
@@ -16445,28 +16604,26 @@ mod tests {
             assert!(k.cooldown() >= M38_TACTICAL_GAP, "{k:?} spams");
         }
 
+        // Clicks a quarter of a second apart, from `at`: which of them annoy the squad.
+        const SQUAD: &str = "conscript_squad_mp|Conscripts";
+        let run = |clicks: &mut ClickSpam, at: f32, n: u32| -> Vec<u32> {
+            (1..=n).filter(|i| clicks.click(SQUAD, at + *i as f32 * 0.25)).collect()
+        };
         let mut clicks = ClickSpam::default();
-        assert!(!clicks.click("conscript_squad_mp|Conscripts", 1.0));
-        assert!(!clicks.click("conscript_squad_mp|Conscripts", 1.3));
-        assert!(!clicks.click("conscript_squad_mp|Conscripts", 1.6));
-        assert!(clicks.click("conscript_squad_mp|Conscripts", 1.9));
+        assert!((7..=8).contains(&ANNOYED_CLICKS));
+        assert_eq!(run(&mut clicks, 0.0, 8), [8], "seven quick clicks are answered as ever");
         // Slow clicks, or another squad, start over.
         let mut slow = ClickSpam::default();
-        for i in 0..6 {
+        for i in 0..12 {
             assert!(!slow.click("a", i as f32 * (ANNOYED_CLICK_WINDOW + 0.1)));
         }
         let mut mixed = ClickSpam::default();
-        for (i, k) in ["a", "a", "b", "a", "a"].iter().enumerate() {
+        for (i, k) in ["a", "a", "a", "a", "b", "a", "a", "a", "a"].iter().enumerate() {
             assert!(!mixed.click(k, i as f32 * 0.2), "{i}");
         }
         // Once annoyed, the squad keeps quiet a while before the next one.
-        for i in 0..4 {
-            assert!(!clicks.click("conscript_squad_mp|Conscripts", 2.0 + i as f32 * 0.2));
-        }
-        let later: Vec<bool> = (0..4)
-            .map(|i| clicks.click("conscript_squad_mp|Conscripts", 6.0 + i as f32 * 0.2))
-            .collect();
-        assert_eq!(later, [false, false, false, true]);
+        assert_eq!(run(&mut clicks, 2.0, 8), [0u32; 0], "inside the quiet spell");
+        assert_eq!(run(&mut clicks, 10.0, 8), [8]);
     }
 
     /// Every `VoiceTriggerEvent` variant routes, for every army, to that army's right
@@ -17089,8 +17246,7 @@ mod tests {
 
     /// The voice lines a retail clip name lands in (no archive needed).
     fn voice_lines_for(name: &str) -> Vec<(Speaker, VoiceLine)> {
-        let speakers: HashMap<&'static str, Speaker> =
-            Speaker::ALL.iter().map(|s| (s.code(), *s)).collect();
+        let speakers = speakers_by_clip_code();
         let mut keys = Vec::new();
         m38_keys_for_path(
             &format!("data/sound/wav/speech/gameplay/test/{name}.smf"),
@@ -17290,7 +17446,7 @@ mod tests {
             for p in paths {
                 let name = p.rsplit('/').next().unwrap();
                 let rest = name
-                    .strip_prefix(&format!("{}_", s.code()))
+                    .strip_prefix(&format!("{}_", s.clip_code()))
                     .unwrap_or_else(|| panic!("{key:?}: {p}"));
                 assert!(tags.iter().any(|t| rest.starts_with(t)), "{key:?}: {p}");
                 if let Some(event) = line.event_tag() {
@@ -17381,7 +17537,7 @@ mod tests {
                 M38Key::Voice(s, _) => {
                     for p in paths {
                         let name = p.rsplit('/').next().unwrap();
-                        assert!(name.starts_with(&format!("{}_", s.code())), "{key:?}: {p}");
+                        assert!(name.starts_with(&format!("{}_", s.clip_code())), "{key:?}: {p}");
                         assert!(gameplay_speech_path(p), "{p}");
                     }
                 }
@@ -17843,6 +17999,11 @@ mod tests {
             assert!(g < 1.0);
         }
         assert!(MIX_STUKA_SIREN_GAIN > MIX_AIR_FLYBY_GAIN);
+        // One sound is meant to stand over all of it.
+        assert!(rocket_launch_gain(Scape::WalkingStukaLaunch) > quietest_speech);
+        assert!(rocket_scream_gain(Scape::WalkingStukaScream) > quietest_speech);
+        assert_eq!(rocket_launch_gain(Scape::NebelLaunch), MIX_ROCKET_LAUNCH_GAIN);
+        assert_eq!(rocket_scream_gain(Scape::RocketTrail), MIX_ROCKET_SCREAM_GAIN);
         assert!(MIX_DESTRUCTION_GAIN > MIX_SCAPE_FOLEY_GAIN);
     }
 
@@ -18617,6 +18778,127 @@ mod tests {
     }
 
     #[test]
+    fn a_match_without_music_leaves_the_menus_theirs() {
+        let mut director = AudioDirector::default();
+        let quiet = crate::GameOptions { in_match_music: false, ..Default::default() };
+        let playing = crate::GameOptions::default();
+        assert!(playing.in_match_music);
+        for (options, in_match, in_menu) in [(None, false, false), (Some(&playing), false, false), (Some(&quiet), true, false)] {
+            assert_eq!(music_is_off(&director, false, options), in_match);
+            assert_eq!(music_is_off(&director, true, options), in_menu);
+        }
+        director.muted = true;
+        assert!(music_is_off(&director, true, Some(&playing)));
+    }
+
+    /// Ordering a technology sounds retail's own confirmation, and an install without that
+    /// clip still answers with the event cue.
+    #[test]
+    fn a_technology_order_is_confirmed_with_a_sound_of_its_own() {
+        let mut assets = Assets::<AudioSource>::default();
+        let mut clip = || assets.add(AudioSource { bytes: Vec::new().into() });
+        let (research, event) = (clip(), clip());
+        let heard = |bank: AudioBank| {
+            let mut world = sounding_world();
+            world.insert_resource(bank);
+            world.send_event(GameSfx::ResearchStarted);
+            hear(&mut world, &[]);
+            let mut sounds = world.query::<(&AudioPlayer, &PlaybackSettings)>();
+            sounds.iter(&world).map(|(a, p)| (a.0.clone(), p.volume.get())).collect::<Vec<_>>()
+        };
+        let mut bank = empty_bank();
+        bank.ui_event = vec![event.clone()];
+        assert_eq!(heard(bank), [(event.clone(), RESEARCH_STARTED_GAIN)]);
+        let mut bank = empty_bank();
+        bank.ui_event = vec![event];
+        bank.ui_research = vec![research.clone()];
+        assert_eq!(heard(bank), [(research, RESEARCH_STARTED_GAIN)]);
+        let clips = ["upgrade_commence.smf", "upgrade_commence_03.smf", "unit_upgrade_01.smf", "upgrade_complete.smf"];
+        let ours = clips.map(|c| is_research_started_clip(&format!("data/sound/wav/ui/in_game/{c}")));
+        assert_eq!(ours, [true, true, false, false]);
+        let Some(vfs) = retail_vfs() else {
+            eprintln!("skipping: CoH2 install not found");
+            return;
+        };
+        let found: Vec<_> = vfs.iter().map(|e| &e.vfs_path).filter(|p| is_research_started_clip(p)).collect();
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found.iter().all(|p| vfs.read(p).ok().and_then(|raw| decode_smf(&raw)).is_some()), "{found:?}");
+    }
+
+    /// An StG 44 fades away over distance instead of dropping out: it is a small arm up
+    /// close, still there where a rifle has gone, and no metre of the way is a step.
+    #[test]
+    fn an_stg_44_fades_evenly_into_the_distance() {
+        let ear = CameraEar::at(Vec3::ZERO);
+        let stg = |d: f32| ear.gain(SoundRange::AssaultRifle, d, 0.0);
+        let rifle = |d: f32| ear.gain(SoundRange::Near, d, 0.0);
+        for d in 0..=22 {
+            assert_eq!(stg(d as f32), rifle(d as f32), "{d} m");
+        }
+        assert!(rifle(70.0) == 0.0 && stg(70.0) > 0.14, "{}", stg(70.0));
+        assert_eq!(stg(107.0), 0.0);
+        let steepest = |curve: &dyn Fn(f32) -> f32| (0..100).map(|d| curve(d as f32) - curve(d as f32 + 1.0)).fold(0.0, f32::max);
+        assert!(steepest(&stg) < steepest(&rifle) * 0.85, "{} against {}", steepest(&stg), steepest(&rifle));
+    }
+
+    /// The Jaeger Light Infantry answer as Jaegers in both German armies: the OKW's recon
+    /// squad, and Grenadiers and Panzergrenadiers once they carry the package.
+    #[test]
+    fn jaeger_light_infantry_never_answer_as_grenadiers() {
+        let mut w = crate::attack_stance::tests::world();
+        w.players[0].faction = Faction::Wehrmacht;
+        let id = *w.squads.iter().find(|(_, s)| s.owner == 0).unwrap().0;
+        for (stem, role, before) in [
+            ("grenadier_squad_mp", SquadRole::LineInfantry, Speaker::XbGrenadier),
+            ("panzer_grenadier_squad_mp", SquadRole::EliteInfantry, Speaker::XbPanzerGrenadier),
+        ] {
+            let sq = w.squads.get_mut(&id).unwrap();
+            (sq.retail_squad, sq.display_name, sq.role) = (stem.into(), String::new(), role);
+            sq.commander_upgrades.clear();
+            assert_eq!(squad_speaker(&w, &w.squads[&id]), Some(before));
+            w.squads.get_mut(&id).unwrap().commander_upgrades.push(poz2_sim::CommanderSquadUpgrade::JaegerG43);
+            let sq = &w.squads[&id];
+            assert_eq!(squad_speaker(&w, sq), Some(Speaker::XbJaeger), "{stem}");
+            assert_eq!(suppression_speaker(&w, 0, sq), Some((Faction::Wehrmacht, Speaker::XbJaeger)));
+        }
+        for role in [SquadRole::Sniper, SquadRole::EliteInfantry, SquadRole::LineInfantry] {
+            let cast = speaker_for_squad(Faction::Okw, role, "jaeger_light_infantry_recon_squad_mp", "", false);
+            assert_eq!(cast, Speaker::WbJaeger);
+        }
+        assert_eq!(
+            voice_lines_for("xb_jgr_sel_genge0_nt_s_1"),
+            [(Speaker::XbJaeger, VoiceLine::Select), (Speaker::WbJaeger, VoiceLine::Select)]
+        );
+        for jaeger in [Speaker::XbJaeger, Speaker::WbJaeger] {
+            for line in [VoiceLine::Select, VoiceLine::Order, VoiceLine::Annoyed] {
+                let keys = m38_voice_keys(jaeger, line);
+                assert_eq!(keys[0], M38Key::Voice(jaeger, line));
+                assert!(line != VoiceLine::Annoyed || !keys.contains(&M38Key::Voice(jaeger.base(), VoiceLine::Select)));
+            }
+        }
+    }
+
+    /// However many places ask for the click of one press, it sounds once; the next press does
+    /// again.
+    #[test]
+    fn a_press_clicks_once() {
+        let mut world = sounding_world();
+        let mut bank = empty_bank();
+        bank.ui_click = vec![Handle::default()];
+        world.insert_resource(bank);
+        let mut press = |after: f32| {
+            let before = world.query::<&AudioPlayer>().iter(&world).count();
+            world.resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(after));
+            world.send_event(GameSfx::UiClick);
+            world.send_event(GameSfx::UiClick);
+            hear(&mut world, &[]);
+            world.resource_mut::<Events<GameSfx>>().clear();
+            world.query::<&AudioPlayer>().iter(&world).count() - before
+        };
+        assert_eq!([press(0.0), press(0.016), press(0.2)], [1, 0, 1]);
+    }
+
+    #[test]
     fn the_next_match_is_heard_from_its_first_ticker_to_its_result() {
         let mut world = sounding_world();
         world.resource_mut::<SimResource>().world.tick = 9_000;
@@ -19147,6 +19429,13 @@ mod tests {
         })
     }
 
+    /// Whether clip `name` is one of `faction`'s own: by its race prefix, or as a line of the
+    /// OKW's Jaegers, the one cast retail files under the other German army.
+    fn files_with(name: &str, faction: Faction) -> bool {
+        race_faction(name) == Some(faction)
+            || (faction == Faction::Okw && name.starts_with(Speaker::WbJaeger.clip_code()))
+    }
+
     impl LiveSpeechBank {
         /// Archive paths behind a pool's handles. A clip that is not speech maps to none.
         fn paths(&self, pool: &[Handle<AudioSource>]) -> Vec<String> {
@@ -19167,11 +19456,7 @@ mod tests {
             let paths = self.paths(pool);
             for p in &paths {
                 let name = p.rsplit('/').next().unwrap();
-                assert_eq!(
-                    race_faction(name),
-                    Some(faction),
-                    "BUG-134 {faction:?} {what}: {p}"
-                );
+                assert!(files_with(name, faction), "BUG-134 {faction:?} {what}: {p}");
                 if faction != Faction::Soviet {
                     assert!(!name.starts_with("sb_"), "BUG-134 {faction:?} {what}: {p}");
                     assert!(!p.contains("/soviet/"), "BUG-134 {faction:?} {what}: {p}");
@@ -19530,7 +19815,7 @@ mod tests {
                         let pool = trigger_voice_pool(&live.bank, v);
                         for p in live.paths(pool) {
                             let name = p.rsplit('/').next().unwrap();
-                            assert_eq!(race_faction(name), Some(faction), "{faction:?} {role:?} {:?}: {p}", route.kind);
+                            assert!(files_with(name, faction), "{faction:?} {role:?} {:?}: {p}", route.kind);
                             checked += 1;
                         }
                         if !pool.is_empty() {

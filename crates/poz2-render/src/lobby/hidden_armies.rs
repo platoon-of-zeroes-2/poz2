@@ -17,10 +17,13 @@ pub(super) const HIDDEN_BADGE: &str = "?";
 /// Seat `idx` belongs to a player of the other team in an online lobby whose match has not
 /// started. CPU seats and open seats are the host's to set up and stay in view.
 pub(super) fn army_hidden(state: &LobbyState, idx: usize) -> bool {
+    let Some(seat) = state.lobby.slots.get(idx) else { return false };
+    if state.session_view.is_some() {
+        return session_view::army_withheld(state, idx);
+    }
     if matches!(state.net, NetMode::Offline) || state.lobby.started {
         return false;
     }
-    let Some(seat) = state.lobby.slots.get(idx) else { return false };
     let me = match &state.net {
         // Not seated yet: nobody's teammate.
         NetMode::Client { assigned_player_id: None, .. } => None,

@@ -14,6 +14,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -687,9 +688,6 @@ impl SimWorld {
                 path
             };
             sq.target_pos = sq.waypoints.first().copied();
-            if is_crewed_weapon(sq.role) {
-                crate::combat::team_weapon_pack_up::begin_team_weapon_pack_up(sq);
-            }
         }
     }
 
@@ -722,6 +720,9 @@ impl SimWorld {
         let state = self.m23.squads.entry(squad_id).or_default();
         if recharge > 0.0 {
             state.ability_cooldowns.insert(spec.stem.clone(), recharge);
+        }
+        if self.squads.get(&squad_id).is_some_and(|sq| self.is_snare_ability(sq, spec)) {
+            self.snare_recharges(squad_id, recharge);
         }
         // M75 (BUG-410): retail `shared_timer` partners recharge with it.
         self.m75_share_cooldown(squad_id, &spec.stem, recharge);
@@ -1308,10 +1309,9 @@ impl SimWorld {
                             }
                             continue;
                         }
-                        let before = self.squads.get(&t).map_or(1.0, |v| v.hp_ratio());
                         let dead = self.hurt_and_record(t, dmg, &source);
                         if let Some(v) = self.squads.get_mut(&t)
-                            && (before < 0.75 || v.hp_ratio() < 0.75)
+                            && crate::abilities::at_snares::snares_engine(v.hp_ratio())
                         {
                             v.engine_damaged = true;
                             v.engine_damaged_ticks = v.engine_damaged_ticks.max(ENGINE_SNARE_TICKS);
@@ -1466,9 +1466,9 @@ impl SimWorld {
                 if let Some(strike) = crate::commanders::directional_air_strikes::directional_air_strike(&spec.stem).copied() {
                     let heading = match end {
                         Some(e) if dist_sq(aim.0, aim.1, e.0, e.1) >= 1.0 => {
-                            (e.0 - aim.0).atan2(e.1 - aim.1)
+                            (e.0 - aim.0).patan2(e.1 - aim.1)
                         }
-                        _ if dist_sq(sx, sz, aim.0, aim.1) >= 1.0 => (aim.0 - sx).atan2(aim.1 - sz),
+                        _ if dist_sq(sx, sz, aim.0, aim.1) >= 1.0 => (aim.0 - sx).patan2(aim.1 - sz),
                         _ => 0.0,
                     };
                     let name = if spec.display_name.is_empty() {
@@ -2328,6 +2328,12 @@ pub(crate) fn kit_grenade_payload(spec: &RetailAbilitySpec) -> (GrenadePayload, 
             GrenadePayload::Blast,
             SOVIET_FRAG_WINDUP_SECS,
             SOVIET_FRAG_FUSE_SECS,
+        ),
+        // The Churchill crew's grenade (`churchill_crew_grenades`) lies 1.5 s, out of a hatch.
+        _ if key.contains("churchill_crew") => (
+            GrenadePayload::Blast,
+            ALLIED_FRAG_WINDUP_SECS,
+            crate::abilities::hatch_grenades::HATCH_GRENADE_FUSE_SECS,
         ),
         _ if key.contains("paratrooper_mk2") || key.contains("ranger_mk2") => (
             GrenadePayload::Blast,

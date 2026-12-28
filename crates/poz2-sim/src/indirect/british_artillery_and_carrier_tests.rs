@@ -3,6 +3,7 @@
 //! Live tests read the installed game (`/mnt/games/.../Company of Heroes 2`, patch
 //! 4.0.24336.0, `AttribArchive.sga`) and return early when it is not mounted; the offline
 //! tests always run.
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 use crate::combat::flamethrowers::{
     sapper_flamethrower, tommy_flamethrower, SAPPER_FLAMETHROWER_WEAPON,
@@ -1359,7 +1360,7 @@ fn bug118_a_rotated_house_is_baked_onto_the_grid_and_reopens_when_destroyed() {
     let mut w = offline_world(Faction::Wehrmacht, Faction::Soviet);
     w.world_buildings.push(house(9001, 0.0, 0.0, 8.0, 4.0, 0.6));
     w.bake_house_nav();
-    let (c, s) = (0.6f32.cos(), 0.6f32.sin());
+    let (c, s) = (0.6f32.pcos(), 0.6f32.psin());
     // Along the rotated long axis, 7 m out: inside. Along the short axis 7 m: outside.
     assert!(w.nav.is_house_world(7.0 * c, 7.0 * s));
     assert!(
@@ -1476,7 +1477,7 @@ fn bug118_live_maps_no_squad_walks_through_a_house() {
         for (i, b) in houses.iter().enumerate() {
             // Along the house, or across it where a hedge or another house is in the way.
             let (hw, hd) = b.footprint_half_extents();
-            let (c, s) = (b.footprint_yaw.cos(), b.footprint_yaw.sin());
+            let (c, s) = (b.footprint_yaw.pcos(), b.footprint_yaw.psin());
             let open = |p: (f32, f32)| !w.nav.is_blocked_world_for(p.0, p.1, NavAgent::Infantry);
             let ways = [(c, s, hw + 12.0), (-s, c, hd + 12.0)];
             let Some((from, to)) = ways

@@ -52,11 +52,11 @@ mod tests {
     #[test]
     fn research_prefix_follows_the_override() {
         let got = expand_with(
-            "~/data-home/ai-data/opencoh2-decompile/a.json",
+            "~/data-home/ai-data/poz2-audit-cache/a.json",
             Some("/srv/research".into()),
             Some("/users/friend".into()),
         );
-        assert_eq!(got, PathBuf::from("/srv/research/opencoh2-decompile/a.json"));
+        assert_eq!(got, PathBuf::from("/srv/research/poz2-audit-cache/a.json"));
     }
 
     #[test]

@@ -23,6 +23,7 @@ pub mod building_exits;
 pub mod bunker_upgrades;
 pub mod commander_roster;
 pub mod forward_assembly;
+pub mod king_tiger_call_in;
 pub mod rally_points;
 pub mod reinforcement_points;
 pub mod spawn_exits;

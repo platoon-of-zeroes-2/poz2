@@ -29,7 +29,7 @@ use crate::main_menu::MainMenu;
 
 /// The name of a player who never picked one.
 pub(crate) const DEFAULT_PLAYER_NAME: &str = "Commander";
-/// Over the menu (203) and the match room, under the Options window (236).
+/// Over the menu (203) and the lobby, under the Options window (236).
 const SETUP_Z: i32 = 206;
 /// The linked account is asked for this often, for this long after the page was opened.
 const ASK_EVERY: Duration = Duration::from_secs(5);
@@ -41,7 +41,7 @@ const AGAIN_LINKED: Duration = Duration::from_secs(600);
 const AGAIN_UNLINKED: Duration = Duration::from_secs(60);
 const AGAIN_FAILED: Duration = Duration::from_secs(20);
 
-fn is_default_name(name: &str) -> bool {
+pub(crate) fn is_default_name(name: &str) -> bool {
     name.trim().is_empty() || name.trim().eq_ignore_ascii_case(DEFAULT_PLAYER_NAME)
 }
 
@@ -282,6 +282,8 @@ pub(crate) enum ProfileHost {
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProfileButton {
     Name,
+    /// Opens the community site's page: links the account, or once it is linked asks for the
+    /// CoH2 rank again.
     LinkSteam,
     /// Save & Continue.
     Save,
@@ -294,7 +296,11 @@ pub(crate) enum ProfileText {
     Link,
     /// What is wrong with the name.
     Note,
+    /// The caption of [`ProfileButton::LinkSteam`] in Options.
+    LinkButton,
 }
+
+const LINK_CAPTION: &str = "LINK STEAM ACCOUNT";
 
 #[derive(Component)]
 pub(crate) struct ProfileSetupRoot;
@@ -369,8 +375,9 @@ pub(crate) fn spawn_profile_setup(mut commands: Commands) {
         });
 }
 
-/// The Profile tab of the Options window: the name, the Steam link and what it is worth.
-pub(crate) fn spawn_options_profile(page: &mut ChildBuilder<'_>) {
+/// The Profile tab of the Options window: the name, the Steam link and what it is worth, and
+/// `rows`, the switches that go with them.
+pub(crate) fn spawn_options_profile(page: &mut ChildBuilder<'_>, rows: impl FnOnce(&mut ChildBuilder<'_>)) {
     let host = ProfileHost::Options;
     let full = Val::Percent(100.0);
     page.spawn(Node {
@@ -383,11 +390,14 @@ pub(crate) fn spawn_options_profile(page: &mut ChildBuilder<'_>) {
         text(p, "DISPLAY NAME", 15.0, BRASS, None, ());
         text(p, "What other players see. A match under way keeps the name it started with.", 13.0, PAPER, None, ());
         button(p, (ProfileButton::Name, host), "", (ProfileText::Name, host), full, 44.0, 18.0, ROW_BG, BRASS);
-        p.spawn(Node { height: Val::Px(12.0), ..default() });
+        p.spawn(Node { height: Val::Px(6.0), ..default() });
         text(p, "STEAM ACCOUNT", 15.0, BRASS, None, ());
         text(p, "Imports your CoH2 rank and reserves your name.", 13.0, PAPER, None, ());
-        button(p, (ProfileButton::LinkSteam, host), "LINK STEAM ACCOUNT", (), full, 44.0, 17.0, ROW_BG, BRASS);
+        let caption = (ProfileText::LinkButton, host);
+        button(p, (ProfileButton::LinkSteam, host), LINK_CAPTION, caption, full, 44.0, 17.0, ROW_BG, BRASS);
         text(p, "", 13.0, MUTED, None, (ProfileText::Link, host));
+        p.spawn(Node { height: Val::Px(6.0), ..default() });
+        rows(p);
     });
 }
 
@@ -494,6 +504,8 @@ pub(crate) fn sync_profile_ui(
             ProfileText::Name => (lobby.player_name.clone(), BUTTON_TEXT),
             ProfileText::Link => link_line(&online, &lobby),
             ProfileText::Note => (setup.note.to_string(), BRASS),
+            ProfileText::LinkButton if online.steam_linked() => ("REFRESH COH2 RANK / RELINK".into(), BUTTON_TEXT),
+            ProfileText::LinkButton => (LINK_CAPTION.into(), BUTTON_TEXT),
         };
         set_text(&mut label, line);
         set_color(&mut color, want);

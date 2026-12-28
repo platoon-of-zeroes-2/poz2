@@ -8,6 +8,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use poz2_rgd::{RgdTable, RgdValue};
 use poz2_vfs::Vfs;
 use serde::{Deserialize, Serialize};
@@ -954,7 +955,7 @@ impl crate::SimWorld {
             for fuse in self.m48_fire_times(g, duration) {
                 let r = g.radius.max(0.0) * self.next_rand_f32().sqrt();
                 let a = self.next_rand_f32() * std::f32::consts::TAU;
-                let (tx, tz) = (x + r * a.sin(), z + r * a.cos());
+                let (tx, tz) = (x + r * a.psin(), z + r * a.pcos());
                 let id = self.next_fx_id;
                 self.next_fx_id += 1;
                 wave.push(id);

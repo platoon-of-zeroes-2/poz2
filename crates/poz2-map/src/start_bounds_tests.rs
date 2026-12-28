@@ -1,5 +1,6 @@
 //! Milestone 82 (BUG-465): every start bubble of the 44 ranked maps sits inside the
 //! playable border. Returns early when the install is not mounted.
+use crate::portable_math::PortableMath;
 use super::*;
 use crate::catalog::RETAIL_AUTOMATCH_LINEUP;
 
@@ -74,7 +75,7 @@ fn m82_probe_start_bubbles() {
                 let ok = (0..n)
                     .filter(|k| {
                         let a = *k as f32 * std::f32::consts::TAU / n as f32;
-                        im.is_passable_world(x + a.sin() * r, z + a.cos() * r, pw, ph)
+                        im.is_passable_world(x + a.psin() * r, z + a.pcos() * r, pw, ph)
                     })
                     .count();
                 shares.push(ok * 100 / n);
@@ -111,7 +112,7 @@ fn live_bug465_every_start_bubble_is_inside_the_playable_rect() {
             let open = (0..n)
                 .filter(|k| {
                     let t = *k as f32 * std::f32::consts::TAU / n as f32;
-                    im.is_passable_world(x + t.sin() * 10.0, z + t.cos() * 10.0, pw, ph)
+                    im.is_passable_world(x + t.psin() * 10.0, z + t.pcos() * 10.0, pw, ph)
                 })
                 .count();
             if open * 10 < n * 9 {

@@ -1,5 +1,6 @@
 //! Milestone 85 gates: how men walk (BUG-483 to BUG-496), measured on four retail maps, and
 //! that every squad finds its way home.
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 use crate::match_play::match_metrics::{
     ai_with_terrain, homecoming_audit, march_audit_with, FlowCounts, FlowProbe,
@@ -91,7 +92,7 @@ pub(crate) fn men(w: &SimWorld, id: SquadId) -> Vec<(f32, f32)> {
 }
 
 pub(crate) fn gap(a: (f32, f32), b: (f32, f32)) -> f32 {
-    (a.0 - b.0).hypot(a.1 - b.1)
+    (a.0 - b.0).phypot(a.1 - b.1)
 }
 
 pub(crate) fn go(w: &mut SimWorld, id: SquadId, x: f32, z: f32, facing: Option<f32>) {
@@ -186,7 +187,7 @@ fn marches_are_smooth_with(query: &str, auto_vault: bool) {
         for sq in w.squads.values() {
             hops += u32::from(w.is_vaulting(sq.id));
             let places = sq.slot_goal_offsets.iter().take(sq.models as usize);
-            farthest = places.map(|o| o.0.hypot(o.1)).fold(farthest, f32::max);
+            farthest = places.map(|o| o.0.phypot(o.1)).fold(farthest, f32::max);
         }
     });
     assert!(r.orders >= 30, "{query}: only {} orders walked", r.orders);
@@ -280,7 +281,7 @@ fn bug485_a_man_at_a_wall_does_not_hop_to_and_fro() {
         let (mut at, mut last, mut turns) = ((0.0f32, 0.0f32), (0.0f32, 0.0f32), 0);
         for _ in 0..80 {
             let (dx, dz) = (slot.0 - at.0, slot.1 - at.1);
-            let d = dx.hypot(dz);
+            let d = dx.phypot(dz);
             let s = 0.375f32.min(d);
             let to = (at.0 + dx / d * s, at.1 + dz / d * s);
             let next = formation::soldier_step(at, to, last, &wall).unwrap_or(at);
@@ -444,7 +445,7 @@ fn bug490_a_squad_goes_straight_along_an_obstacle() {
     let mut sideways = 0.0;
     for _ in 0..200 {
         let (dx, dz) = (to.0 - sq.x, to.1 - sq.z);
-        let d = dx.hypot(dz);
+        let d = dx.phypot(dz);
         let (fx, fz) = (dx / d, dz / d);
         let was = (sq.x, sq.z);
         let next = (sq.x + fx * 0.375, sq.z + fz * 0.375);
@@ -680,7 +681,7 @@ fn bug487_a_gun_told_to_stay_stays() {
                     far <= movement::infantry_gait::CREW_REACH_M + 0.3,
                     "{case}: a man {far:.1} m away"
                 );
-                let (sin, cos) = sq.facing_yaw.sin_cos();
+                let (sin, cos) = sq.facing_yaw.psin_cos();
                 let ahead = (m.0 - at.0) * sin + (m.1 - at.1) * cos;
                 assert!(
                     x < 50.0 || turn == 0.5 || ahead < 1.5,
@@ -1103,7 +1104,7 @@ fn bug532_who_takes_a_flag_stands_in_its_circle() {
             ..Default::default()
         });
     }
-    let yaw = out.0.atan2(out.1);
+    let yaw = out.0.patan2(out.1);
     let seats = w.preview_formation(spot.0, spot.1, yaw, false, 4);
     assert!(
         seats
@@ -1162,7 +1163,7 @@ fn bug488_replacements_join_their_squad() {
         w.step();
         let sq = &w.squads[&id];
         for (i, o) in sq.slot_offsets.iter().enumerate() {
-            let far = o.0.hypot(o.1);
+            let far = o.0.phypot(o.1);
             assert!(
                 far < 9.0,
                 "tick {t}: place {i} lies {far:.0} m from the squad"
@@ -1462,7 +1463,7 @@ fn bug548_us_riflemen_take_a_second_bar_while_a_slot_is_free() {
     let (hx, hz) = (w.players[0].hq_x, w.players[0].hq_z);
     let spot = (0..16)
         .flat_map(|k| (2..8).map(move |r| (k as f32 * 0.4, 3.0 * r as f32)))
-        .map(|(a, r)| (hx + r * a.sin(), hz + r * a.cos()))
+        .map(|(a, r)| (hx + r * a.psin(), hz + r * a.pcos()))
         .find(|s| w.weapon_racks_in_reach(0, s.0, s.1))
         .expect("racks in the yard");
     let fetch = |w: &mut SimWorld, id: SquadId, up: SquadUpgrade| {
@@ -1715,7 +1716,7 @@ fn bug561_every_man_climbs_the_wall_himself() {
             let what = format!("{army:?} {role:?}, {slant}");
             let mut w = world(army, Faction::Wehrmacht);
             let mut fence = wall(0.0, 0.0, 30.0);
-            (fence.tangent_x, fence.tangent_z) = (slant.cos(), slant.sin());
+            (fence.tangent_x, fence.tangent_z) = (slant.pcos(), slant.psin());
             w.nav.set_foot_walls(vec![fence]);
             w.apply_commands(0, &[SimCommand::SetAutoVault { enabled: true }]);
             let id = stand(&mut w, 0, role, (0.0, -14.0), 0.0);

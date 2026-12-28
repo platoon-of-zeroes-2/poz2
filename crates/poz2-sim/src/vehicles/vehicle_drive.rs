@@ -17,6 +17,7 @@
 //! And a car looks along its curve before it drives it ([`HullGround::curve_shut`]): where
 //! something stands on it, it backs and fills.
 
+use poz2_map::portable_math::PortableMath;
 use crate::garrison::house_footprints::HouseBox;
 use crate::pathing::{NavAgent, NavGrid};
 use crate::{
@@ -73,14 +74,14 @@ impl Solid {
     pub(crate) fn reach(&self, k: usize) -> Disc {
         self.discs.get(k).copied().unwrap_or_else(|| {
             let h = &self.houses[k - self.discs.len()];
-            (h.at.0, h.at.1, h.half.0.hypot(h.half.1))
+            (h.at.0, h.at.1, h.half.0.phypot(h.half.1))
         })
     }
 
     /// How far (m) `p` is from the `k`th; negative within it.
     pub(crate) fn gap(&self, k: usize, p: Point) -> f32 {
         match self.discs.get(k) {
-            Some(d) => (p.0 - d.0).hypot(p.1 - d.1) - d.2,
+            Some(d) => (p.0 - d.0).phypot(p.1 - d.1) - d.2,
             None => self.houses[k - self.discs.len()].gap(p),
         }
     }
@@ -122,7 +123,7 @@ impl Solid {
             let (x, z) = match self.discs.get(k) {
                 Some(d) => {
                     let (x, z) = (p.0 - d.0, p.1 - d.1);
-                    let far = x.hypot(z).max(1e-3);
+                    let far = x.phypot(z).max(1e-3);
                     (x / far, z / far)
                 }
                 None => self.houses[k - self.discs.len()].away(p),
@@ -142,7 +143,7 @@ fn cut(rings: &[Disc], a: Point, b: Point) -> f32 {
     rings
         .iter()
         .map(|&(x, z, r)| {
-            let gap = |p: Point| (p.0 - x).hypot(p.1 - z);
+            let gap = |p: Point| (p.0 - x).phypot(p.1 - z);
             let t = (((x - a.0) * dx + (z - a.1) * dz) / len2).clamp(0.0, 1.0);
             let ends = gap(a).min(gap(b)).min(r + STRUCTURE_VEHICLE_CLEARANCE);
             ends - gap((a.0 + dx * t, a.1 + dz * t))
@@ -229,12 +230,12 @@ impl<'a> HullGround<'a> {
         let most = STEP_M / radius;
         let mut at = from;
         for _ in 0..(std::f32::consts::PI * radius / STEP_M) as u32 {
-            let off = wrap_angle((to.0 - at.0).atan2(to.1 - at.1) - yaw);
+            let off = wrap_angle((to.0 - at.0).patan2(to.1 - at.1) - yaw);
             if off.abs() < WHEELED_CURVE_RAD {
                 return false;
             }
             yaw += off.clamp(-most, most);
-            let (x, z) = yaw.sin_cos();
+            let (x, z) = yaw.psin_cos();
             let next = (at.0 + x * STEP_M, at.1 + z * STEP_M);
             if self.shut(at, next) {
                 return true;
@@ -266,7 +267,7 @@ impl<'a> HullGround<'a> {
             return Some(to);
         }
         let by = (to.0 - from.0, to.1 - from.1);
-        let len = by.0.hypot(by.1);
+        let len = by.0.phypot(by.1);
         if len < 1e-4 {
             return None;
         }
@@ -285,7 +286,7 @@ impl<'a> HullGround<'a> {
         };
         let gets_on = |p: &Point| {
             let (x, z) = (p.0 - from.0, p.1 - from.1);
-            x * by.0 + z * by.1 >= GETS_ON * len * len && x.hypot(z) <= 1.5 * len
+            x * by.0 + z * by.1 >= GETS_ON * len * len && x.phypot(z) <= 1.5 * len
         };
         let along = [rim, (to.0, from.1), (from.0, to.1)]
             .into_iter()
@@ -313,7 +314,7 @@ impl<'a> HullGround<'a> {
         TURNS
             .into_iter()
             .map(|turn| {
-                let ((s, c), far) = (turn.sin_cos(), len.max(0.25));
+                let ((s, c), far) = (turn.psin_cos(), len.max(0.25));
                 let (x, z) = (on.0 * c + on.1 * s, on.1 * c - on.0 * s);
                 (from.0 + x * far, from.1 + z * far)
             })
@@ -377,7 +378,7 @@ pub(crate) fn route_round(
             let round = || {
                 (1..=8).flat_map(move |k| {
                     (0..16).map(move |a| {
-                        let (s, c) = (a as f32 * std::f32::consts::TAU / 16.0).sin_cos();
+                        let (s, c) = (a as f32 * std::f32::consts::TAU / 16.0).psin_cos();
                         let far = LOOK_ROUND_M * k as f32 / 8.0;
                         (p.0 + s * far, p.1 + c * far)
                     })
@@ -509,7 +510,7 @@ pub(crate) fn stands_on_its_way(
     if !on(sq, to) || sq.cur_speed > rolls {
         return false;
     }
-    let off = wrap_angle((to.0 - sq.x).atan2(to.1 - sq.z) - sq.facing_yaw).abs();
+    let off = wrap_angle((to.0 - sq.x).patan2(to.1 - sq.z) - sq.facing_yaw).abs();
     off.min(std::f32::consts::PI - off) > aligned
 }
 
@@ -517,7 +518,7 @@ pub(crate) fn stands_on_its_way(
 /// [`ASIDE_M`] aside.
 pub(crate) fn walled(nav: &NavGrid, agent: NavAgent, from: Point, to: Point) -> bool {
     let (dx, dz) = (to.0 - from.0, to.1 - from.1);
-    let len = dx.hypot(dz);
+    let len = dx.phypot(dz);
     let (ox, oz) = (dz / len.max(1e-3), -dx / len.max(1e-3));
     [0.0, ASIDE_M, -ASIDE_M].into_iter().all(|off| {
         (1..len.floor() as usize).any(|m| {

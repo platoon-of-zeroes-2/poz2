@@ -1,11 +1,18 @@
 //! Walls and sandbags shelter from one side only, and the formation cover preview.
 //!
+//! No cover but a house, a trench or a fighting position helps at point-blank range
+//! ([`POINT_BLANK_RANGE_M`]), and a set-up anti-tank gun's shield is heavy cover for its crew
+//! against fire from the front ([`behind_gun_shield`]).
+//!
 //! Flanking a sandbag or wall negates its cover; the HUD draws the per-model preview while the
 //! player right-click-drags.
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
-use crate::{cover_from_u8, cover_max, dist_sq, wrap_angle, CoverLevel, SimWorld, Squad, SquadId};
+use poz2_map::portable_math::PortableMath;
+use crate::{
+    CoverLevel, SimWorld, Squad, SquadId, SquadRole, cover_from_u8, cover_max, dist_sq, wrap_angle,
+};
 use crate::protocol::{self, FieldDefenseKind};
 
 /// Linear cover stops protecting once the shooter is more than 75 degrees off the wall's
@@ -29,6 +36,30 @@ const COVER_SCAN_RADIUS_M: f32 = 16.0;
 /// Ring radius sampled to tell area cover (all round) from a wall edge (one side) (m).
 const AREA_PROBE_RADIUS_M: f32 = 1.6;
 
+/// A squad just outside its cover's band still belongs to a wall this much farther off (m).
+const NEAR_COVER_SLACK_M: f32 = 1.5;
+/// Retail `tuning.rgd` `combat.point_blank_range` (m): fire from this near ignores cover.
+pub const POINT_BLANK_RANGE_M: f32 = 10.0;
+/// Half the front a gun shield covers (rad). Retail marks the gun's cover
+/// `is_cover_directional` and leaves the angle to the engine; +-50 degrees is a sim estimate.
+pub const GUN_SHIELD_HALF_ARC_RAD: f32 = 50.0 * std::f32::consts::PI / 180.0;
+
+/// Whether the crew of `gun` has the gun's shield between itself and `(ax, az)`. Retail
+/// `obj_cover_ext` of every wheeled AT gun (`m1_57mm_antitank_gun_mp`, `m1942_zis-3_76mm`,
+/// `6_pounder`, `pak40`, `pak43`, ...): `cover_type` `tp_zz_team_weapon_heavy`, whose rows
+/// are heavy cover's, `is_cover_directional` true. The Raketenwerfer has none. On the move
+/// or packing up, the crew is not behind it.
+pub fn behind_gun_shield(gun: &Squad, ax: f32, az: f32) -> bool {
+    gun.role == SquadRole::AtGun
+        && !gun.weapon.is_mortar
+        && gun.setup_progress >= 1.0
+        && gun.models > 0
+        && !gun.retreating
+        && !crate::combat::captured_weapons::is_raketenwerfer(gun)
+        && wrap_angle((ax - gun.x).patan2(az - gun.z) - gun.facing_yaw).abs()
+            <= GUN_SHIELD_HALF_ARC_RAD
+}
+
 /// A linear cover source near a defender: a sandbag line or a map wall, fence or hedge.
 struct LinearCover {
     pub(crate) x: f32,
@@ -46,10 +77,17 @@ impl LinearCover {
     /// `None` when `(px, pz)` is not behind this cover; else whether it shelters that
     /// soldier from a shooter at `(ax, az)`.
     fn shelters(&self, px: f32, pz: f32, ax: f32, az: f32) -> Option<bool> {
+        self.shelters_within(px, pz, ax, az, 0.0)
+    }
+
+    /// [`Self::shelters`] for a soldier up to `slack` metres outside the cover's band.
+    fn shelters_within(&self, px: f32, pz: f32, ax: f32, az: f32, slack: f32) -> Option<bool> {
         let (ox, oz) = (px - self.x, pz - self.z);
         let along = ox * self.tx + oz * self.tz;
         let side = ox * self.nx + oz * self.nz;
-        if along.abs() > self.half_len + LINEAR_COVER_END_PAD_M || side.abs() > self.band {
+        if along.abs() > self.half_len + LINEAR_COVER_END_PAD_M + slack
+            || side.abs() > self.band + slack
+        {
             return None;
         }
         let a_side = (ax - self.x) * self.nx + (az - self.z) * self.nz;
@@ -93,10 +131,14 @@ impl SimWorld {
     /// - Grid cover with one open side (a wall edge with no cover object) protects toward
     ///   shooters on its covered side (`dot > 0.2`); grid cover all round is area cover.
     ///
-    /// The best soldier decides, as for [`Squad::cover`]. Garrisoned and boarded squads keep
-    /// their own cover; vehicles and retreating squads have none. Where no cover source lies
-    /// under any soldier (a snap just outside a cover cell) it falls back to `defender.cover`
-    /// with the old +-88 deg `cover_facing` check.
+    /// - A set-up AT gun's shield is Heavy cover from the front ([`behind_gun_shield`]).
+    /// - None of these helps against a shooter within [`POINT_BLANK_RANGE_M`].
+    ///
+    /// The best soldier decides, as for [`Squad::cover`], but a wall the squad straddles
+    /// counts only for the side most of its men are on. Garrisoned, boarded and dug-in squads
+    /// keep their own cover at any range; vehicles and retreating squads have none. Where no
+    /// cover source lies under any soldier (a snap just outside a cover cell) the wall beside
+    /// the squad decides, and failing that `defender.cover` within +-88 deg of `cover_facing`.
     pub fn effective_cover_against(
         &self,
         defender: &Squad,
@@ -113,6 +155,15 @@ impl SimWorld {
         }
         if defender.role.is_vehicle() || defender.retreating || defender.models == 0 {
             return (CoverLevel::Open, false);
+        }
+        if dist_sq(defender.x, defender.z, attacker_x, attacker_z)
+            <= POINT_BLANK_RANGE_M * POINT_BLANK_RANGE_M
+            && !self.in_dug_trench(defender)
+        {
+            return (CoverLevel::Open, defender.negative_cover);
+        }
+        if behind_gun_shield(defender, attacker_x, attacker_z) {
+            return (CoverLevel::Heavy, false);
         }
         let (pw, ph) = (self.playable_width, self.playable_height);
         let mut linear: Vec<LinearCover> = Vec::new();
@@ -179,6 +230,8 @@ impl SimWorld {
         let grid_level = |x: f32, z: f32| self.map.cover.cover_at_world(x, z, pw, ph);
         let mut found = false;
         let mut best = CoverLevel::Open;
+        // Men a wall or hull stands in front of, men it does not, and the best such cover.
+        let (mut sheltered, mut turned, mut wall) = (0u32, 0u32, CoverLevel::Open);
         for &(px, pz) in &positions {
             // Omnidirectional: craters, slit trenches, tank traps.
             for c in &self.craters {
@@ -203,22 +256,32 @@ impl SimWorld {
             if let Some(shelters) = self.m44_wreck_shelter(px, pz, attacker_x, attacker_z) {
                 found = true;
                 if shelters {
-                    best = cover_max(best, CoverLevel::Heavy);
+                    sheltered += 1;
+                    wall = cover_max(wall, CoverLevel::Heavy);
+                } else {
+                    turned += 1;
                 }
                 continue;
             }
             // Directional: sandbags, walls, fences, hedges.
             let mut on_linear = false;
+            let mut behind = false;
             for l in &linear {
                 if let Some(shelters) = l.shelters(px, pz, attacker_x, attacker_z) {
                     found = true;
                     on_linear = true;
                     if shelters {
-                        best = cover_max(best, l.level);
+                        behind = true;
+                        wall = cover_max(wall, l.level);
                     }
                 }
             }
             if on_linear {
+                if behind {
+                    sheltered += 1;
+                } else {
+                    turned += 1;
+                }
                 continue;
             }
             // Grid cover with no cover object: area cover, unless one side is open.
@@ -231,7 +294,7 @@ impl SimWorld {
             let (mut sx, mut sz, mut covered) = (0.0f32, 0.0f32, 0u32);
             for k in 0..8 {
                 let ang = k as f32 * std::f32::consts::FRAC_PI_4;
-                let (dx, dz) = (ang.sin(), ang.cos());
+                let (dx, dz) = (ang.psin(), ang.pcos());
                 let q = grid_level(px + dx * AREA_PROBE_RADIUS_M, pz + dz * AREA_PROBE_RADIUS_M);
                 if q == 1 || q == 2 {
                     sx += dx;
@@ -251,10 +314,29 @@ impl SimWorld {
             }
         }
 
+        if sheltered >= turned {
+            best = cover_max(best, wall);
+        }
+
         if !found {
+            // The cover it snapped to lies a step off: its own side of that wall decides, not
+            // the way the men happen to look (they turn to whoever shoots at them).
+            let beside: Vec<bool> = linear
+                .iter()
+                .filter_map(|l| {
+                    l.shelters_within(
+                        defender.x,
+                        defender.z,
+                        attacker_x,
+                        attacker_z,
+                        NEAR_COVER_SLACK_M,
+                    )
+                })
+                .collect();
             let protects = match defender.cover_facing {
+                _ if !beside.is_empty() => beside.contains(&true),
                 Some(face) => {
-                    let incoming = (attacker_x - defender.x).atan2(attacker_z - defender.z);
+                    let incoming = (attacker_x - defender.x).patan2(attacker_z - defender.z);
                     wrap_angle(incoming - face).abs() <= 1.54
                 }
                 None => true,
@@ -270,6 +352,24 @@ impl SimWorld {
             && (defender.negative_cover
                 || positions.iter().any(|&(x, z)| self.negative_cover_at(x, z)));
         (best, negative)
+    }
+
+    /// Whether a finished slit trench is under any of `sq`'s men: a hold in the ground, not a
+    /// thing to crouch behind, so it shelters at point-blank range too.
+    fn in_dug_trench(&self, sq: &Squad) -> bool {
+        self.field_defenses.iter().any(|d| {
+            d.kind == FieldDefenseKind::SlitTrench
+                && !d.destroyed
+                && d.build_progress >= 0.999
+                && (0..sq.model_hps.len().max(1)).any(|i| {
+                    let (x, z) = if i < sq.model_hps.len() {
+                        crate::model_world_pos(sq, i)
+                    } else {
+                        (sq.x, sq.z)
+                    };
+                    dist_sq(x, z, d.x, d.z) <= AREA_DEFENSE_RADIUS_M * AREA_DEFENSE_RADIUS_M
+                })
+        })
     }
 
     /// Per-model destinations a [`crate::SimCommand::Move`] of `squad_id` to
@@ -307,7 +407,7 @@ impl SimWorld {
         let yaw = facing_yaw.unwrap_or_else(|| {
             let (dx, dz) = (x - sq.x, z - sq.z);
             if dx * dx + dz * dz > 0.1 {
-                dx.atan2(dz)
+                dx.patan2(dz)
             } else {
                 sq.facing_yaw
             }

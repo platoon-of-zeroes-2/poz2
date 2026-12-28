@@ -1,10 +1,14 @@
 //! Teller mines and S-mine fields.
 //!
-//! - Teller mines (vehicles only) and S-mine fields (infantry only, four squares laid one
-//!   after another, unbuilt squares refunded).
+//! - Teller mines (vehicles only) and S-mine fields (infantry only).
+//! - One order lays one patch of four squares for [`SMINE_FIELD_COST_MUN`] in
+//!   [`SMINE_FIELD_BUILD_SECS`], Pioneers and Sturmpioneers alike. The Pioneers used to pay
+//!   for each square and take four times as long. Its mines arm and its signs go up when the
+//!   whole patch is laid; one called off before that leaves nothing behind and is paid back.
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 use crate::protocol::{FieldDefenseKind, SquadRole};
 
@@ -27,9 +31,14 @@ pub const MINE_ARM_SECS: f32 = 2.5;
 
 /// Segments ("squares") one S-mine field order lays.
 pub const SMINE_FIELD_SQUARES: u8 = 4;
-/// `mine_field_mp` price per segment placed: 15 MU (a four-segment field is 60 MU up front).
+/// Price of one patch: `mine_field_mp` and `mine_field_westgerman_mp` `cost_ext` 15 MU.
+/// (Retail's field drag pays it for every segment. Here one order is one patch.)
+pub const SMINE_FIELD_COST_MUN: f32 = 15.0;
+/// Both blueprints' `cost_ext/time_cost/time_seconds` 10, for the patch as well.
+pub const SMINE_FIELD_BUILD_SECS: f32 = 10.0;
+/// `mine_field_mp` `cost_ext` munitions as retail lists them, per segment.
 pub const SMINE_SQUARE_COST_MUN: f32 = 15.0;
-/// `mine_field_mp` `cost_ext/time_cost/time_seconds` 10 per segment.
+/// `mine_field_mp` `cost_ext/time_cost/time_seconds` as retail lists it, per segment.
 pub const SMINE_SQUARE_BUILD_SECS: f32 = 10.0;
 /// `field_placement_info/replace_count` 4 `mine_field_mine_mp` per segment.
 pub const SMINE_MINES_PER_SQUARE: u8 = 4;
@@ -97,7 +106,7 @@ pub struct MinefieldLayout {
     /// Corners of the laid and planned ground, in order round it.
     pub perimeter: [(f32, f32); 4],
     /// Warning signs (retail `border_entity mine_field_border_mp`) round the ground laid so
-    /// far, `(x, z, yaw)`, each looking outward. Empty before the first segment is laid.
+    /// far, `(x, z, yaw)`, each looking outward. Empty until the whole patch is laid.
     pub signs: Vec<(f32, f32, f32)>,
     /// Every segment is laid.
     pub complete: bool,
@@ -138,7 +147,8 @@ impl SimWorld {
             })
             .collect();
         let mut signs = Vec::new();
-        if laid > 0 {
+        let complete = d.build_progress >= 0.999 && laid >= total;
+        if complete {
             // One at each corner, looking out over it.
             let corners = smine_corners(d, laid);
             let mid = (
@@ -147,7 +157,7 @@ impl SimWorld {
             );
             signs = corners
                 .iter()
-                .map(|c| (c.0, c.1, (c.0 - mid.0).atan2(c.1 - mid.1)))
+                .map(|c| (c.0, c.1, (c.0 - mid.0).patan2(c.1 - mid.1)))
                 .collect();
         }
         Some(MinefieldLayout {
@@ -158,7 +168,7 @@ impl SimWorld {
             squares,
             perimeter: smine_corners(d, total),
             signs,
-            complete: laid >= total,
+            complete,
         })
     }
 
@@ -200,7 +210,7 @@ impl SimWorld {
                 FieldDefenseKind::TellerMine if d.build_progress >= 0.999 => {
                     self.m22.mine_armed_at.entry((d.id, 0)).or_insert(at);
                 }
-                FieldDefenseKind::SMineField => {
+                FieldDefenseKind::SMineField if d.build_progress >= 0.999 => {
                     for i in 0..d.square_mines.len() as u8 {
                         self.m22.mine_armed_at.entry((d.id, i)).or_insert(at);
                     }
@@ -292,10 +302,10 @@ impl SimWorld {
     }
 
     /// Squares laid so far follow the build progress. A field nobody is laying any more
-    /// (its engineers took another order or died) keeps the squares it has and refunds the
-    /// rest: [`SMINE_SQUARE_COST_MUN`] for each square never laid.
+    /// (its engineers took another order or died) is called off
+    /// ([`Self::call_off_smine_field`]).
     fn settle_smine_fields(&mut self) {
-        let mut refunds: Vec<(PlayerId, f32, f32, f32)> = Vec::new();
+        let mut abandoned: Vec<(PlayerId, u32)> = Vec::new();
         let builders: std::collections::BTreeSet<u32> = self
             .squads
             .values()
@@ -320,33 +330,32 @@ impl SimWorld {
             if d.build_progress >= 0.999 || builders.contains(&d.id) {
                 continue;
             }
-            // Abandoned: keep what is laid, refund the rest.
-            let k = d.squares_built;
-            let refund = SMINE_SQUARE_COST_MUN * f32::from(target.saturating_sub(k));
-            refunds.push((d.owner, d.x, d.z, refund));
-            d.squares_target = k;
-            if k == 0 {
-                d.destroyed = true;
-                d.hp = 0.0;
-            } else {
-                d.build_progress = 1.0;
-                d.hp = d.max_hp;
-            }
+            abandoned.push((d.owner, d.id));
         }
-        for (owner, x, z, refund) in refunds {
-            if refund <= 0.0 {
-                continue;
-            }
-            if let Some(p) = self.players.get_mut(owner as usize) {
-                p.resources.munitions += refund;
-            }
-            self.push_ticker(
-                x,
-                z,
-                format!("MINEFIELD STOPPED +{refund:.0} MUN"),
-                TickerKind::Bounce,
-            );
+        for (owner, id) in abandoned {
+            self.call_off_smine_field(owner, id);
         }
+    }
+
+    /// Take up the unfinished S-mine field `defense_id` of `player_id`, cancelled or left by
+    /// its engineers: all of it goes at once, squares and markers, and the price comes back
+    /// (retail `cancel_refund_percentage` 100). `false` when there is no such field.
+    pub(crate) fn call_off_smine_field(&mut self, player_id: PlayerId, defense_id: u32) -> bool {
+        let unfinished = self.field_defenses.iter().any(|d| {
+            d.id == defense_id
+                && d.owner == player_id
+                && !d.destroyed
+                && d.kind == FieldDefenseKind::SMineField
+                && d.build_progress < 0.999
+        });
+        if !unfinished {
+            return false;
+        }
+        self.m26_cancel_field_defense(player_id, defense_id);
+        self.field_defenses.retain(|d| d.id != defense_id);
+        self.m22.mine_armed_at.retain(|&(id, _), _| id != defense_id);
+        self.m22.smine_spent.retain(|&(id, _, _)| id != defense_id);
+        true
     }
 
     /// Enemy infantry on a laid square sets off one of its S-mines (vehicles never do).
@@ -508,50 +517,5 @@ impl SimWorld {
             d.hp = 0.0;
         }
         Some(at)
-    }
-
-    /// Price back for cancelling an unfinished S-mine field: only the squares not laid yet.
-    /// The laid squares stay on the ground.
-    pub(crate) fn cancel_smine_field(&mut self, player_id: PlayerId, defense_id: u32) -> bool {
-        let Some(d) = self.field_defenses.iter_mut().find(|d| {
-            d.id == defense_id
-                && d.owner == player_id
-                && !d.destroyed
-                && d.kind == FieldDefenseKind::SMineField
-                && d.build_progress < 0.999
-        }) else {
-            return false;
-        };
-        let target = d.squares_target.max(1);
-        let k = d.square_mines.len().min(target as usize) as u8;
-        let refund = SMINE_SQUARE_COST_MUN * f32::from(target.saturating_sub(k));
-        d.squares_target = k;
-        d.squares_built = k;
-        if k == 0 {
-            d.destroyed = true;
-            d.hp = 0.0;
-        } else {
-            d.build_progress = 1.0;
-            d.hp = d.max_hp;
-        }
-        let (x, z) = (d.x, d.z);
-        if let Some(p) = self.players.get_mut(player_id as usize) {
-            p.resources.munitions += refund;
-        }
-        for sq in self.squads.values_mut() {
-            if sq.owner == player_id && sq.order == OrderKind::ConstructDefense(defense_id) {
-                sq.order = OrderKind::None;
-                sq.waypoints.clear();
-                sq.target_pos = None;
-                sq.cur_speed = 0.0;
-            }
-        }
-        self.push_ticker(
-            x,
-            z,
-            format!("CANCELLED +{refund:.0} MUN"),
-            TickerKind::Bounce,
-        );
-        true
     }
 }

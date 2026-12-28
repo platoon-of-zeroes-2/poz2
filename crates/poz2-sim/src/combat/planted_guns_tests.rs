@@ -1,4 +1,5 @@
 //! A gun that has gone down stays where it went down.
+use poz2_map::portable_math::PortableMath;
 use crate::abilities::execution_audit_tests::{range_world, spawn};
 use crate::combat::at_gun_handling::gun_is_planted;
 use crate::combat::veterancy_and_ballistics_tests::live;
@@ -101,7 +102,7 @@ fn a_passing_tank_does_not_move_a_deployed_field_gun() {
             w.step();
             let s = &w.squads[&gun];
             assert_eq!((s.x, s.z), at, "{stem} moved at tick {t}");
-            let off = (s.slot_offsets[0].0 - man.0).hypot(s.slot_offsets[0].1 - man.1);
+            let off = (s.slot_offsets[0].0 - man.0).phypot(s.slot_offsets[0].1 - man.1);
             assert!(off < 0.3, "{stem}: its gunner left it by {off} m at tick {t}");
         }
         assert!(w.squads[&tank].z > 30.0, "the tank got by");

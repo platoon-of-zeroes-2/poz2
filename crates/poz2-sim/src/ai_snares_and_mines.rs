@@ -19,6 +19,7 @@
 //!
 //! The AI reads only [`crate::PlayerObservation`]: remembered mines, never hidden ones.
 
+use poz2_map::portable_math::PortableMath;
 use crate::ai_observed_field::{ObservedMine, ObservedSandbag};
 use crate::{
     FieldDefenseKind, ObservedSquad, OrderKind, PlayerObservation, SIM_TICK_HZ, SimCommand, dist_sq,
@@ -439,7 +440,7 @@ fn mine_orders(
 /// Unit vector from sandbag wall `sb` toward the enemy: the wall's facing, turned away
 /// from the observer's own HQ if a wall was laid facing home.
 pub(crate) fn sandbag_enemy_side(obs: &PlayerObservation, sb: &ObservedSandbag) -> (f32, f32) {
-    let (ax, az) = (sb.yaw.sin(), -sb.yaw.cos());
+    let (ax, az) = (sb.yaw.psin(), -sb.yaw.pcos());
     if ax * (sb.x - obs.hq.0) + az * (sb.z - obs.hq.1) < 0.0 {
         (-ax, -az)
     } else {
@@ -546,7 +547,7 @@ fn wire_orders(
             kind: FieldDefenseKind::BarbedWire,
             x: wx,
             z: wz,
-            yaw: ax.atan2(-az),
+            yaw: ax.patan2(-az),
         });
         taken.push(id);
         st.wire_tries.retain(|t| t.0 != sb.id);
@@ -714,7 +715,7 @@ fn range_orders(
             squad_id: id,
             x,
             z,
-            facing: Some((e.x - x).atan2(e.z - z)),
+            facing: Some((e.x - x).patan2(e.z - z)),
         });
         st.fall_backs.retain(|f| f.0 != id);
         st.fall_backs.push((id, tick));

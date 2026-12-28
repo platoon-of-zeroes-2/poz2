@@ -1,6 +1,7 @@
 //! One Soviet sandbag wall gives a whole Conscript squad green cover.
 use crate::construction::sandbag_lines::{
     SANDBAG_COVER_REACH_M, SOVIET_SANDBAG_HALF_LEN_M, SOVIET_SANDBAG_LEN_M, WALL_SANDBAG_HALF_DEPTH_M,
+    WALL_SANDBAG_HALF_LEN_M,
 };
 use crate::*;
 
@@ -99,7 +100,7 @@ fn six_conscripts_stand_in_green_cover_behind_one_wall() {
     }
 }
 
-/// The seventh man of an upgraded squad kneels in the second rank, in the same cover.
+/// The seventh man of an upgraded squad kneels in the front rank with the others.
 #[test]
 fn the_seventh_conscript_is_covered_too() {
     let mut w = world(ArmyStatsDb::defaults());
@@ -130,13 +131,14 @@ fn the_seventh_conscript_is_covered_too() {
     let dots = w.preview_formation(WALL_X, WALL_Z + 2.0, std::f32::consts::PI, false, 7);
     let line = WALL_Z + WALL_SANDBAG_HALF_DEPTH_M + COVER_HUG_GAP_M;
     let front = dots.iter().filter(|d| (d.z - line).abs() < 0.05).count();
-    assert_eq!((dots.len(), front), (7, 6), "{dots:?}");
+    assert_eq!((dots.len(), front), (7, 7), "{dots:?}");
     assert!(dots.iter().all(|d| d.level == 2), "{dots:?}");
 }
 
 #[test]
-fn a_wall_is_six_metres_and_conscripts_and_engineers_lay_the_same() {
-    assert_eq!(SOVIET_SANDBAG_LEN_M, 6.0);
+fn a_wall_has_its_retail_length_and_conscripts_and_engineers_lay_the_same() {
+    assert_eq!(SOVIET_SANDBAG_LEN_M, 9.6);
+    assert_eq!(SOVIET_SANDBAG_HALF_LEN_M, WALL_SANDBAG_HALF_LEN_M);
     assert_eq!(SOVIET_SANDBAG_HALF_LEN_M * 2.0, SOVIET_SANDBAG_LEN_M);
     assert_eq!(CONSCRIPT_SANDBAG_HALF_LEN_M, SOVIET_SANDBAG_HALF_LEN_M);
     assert_eq!(

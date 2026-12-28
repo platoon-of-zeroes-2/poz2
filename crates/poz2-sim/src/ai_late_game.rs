@@ -14,6 +14,7 @@
 //! Everything is read from the [`PlayerObservation`] in id order: the same observation always
 //! gives the same orders, and nothing hidden by the fog is used.
 
+use poz2_map::portable_math::PortableMath;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -344,7 +345,7 @@ impl TacticalAiController {
             .map(|e| gap(place(e), here))
             .fold(f32::MAX, f32::min);
         let turned = |at: At| {
-            let to = (at.0 - here.0).atan2(at.1 - here.1);
+            let to = (at.0 - here.0).patan2(at.1 - here.1);
             crate::wrap_angle(to - digger.heading).abs()
         };
         let flank = seen_foes(obs, 2)
@@ -454,7 +455,7 @@ impl TacticalAiController {
             let out = z.radius + OUT_BY_M;
             let exit = (0..16)
                 .map(|k| k as f32 * std::f32::consts::TAU / 16.0)
-                .map(|a| (z.x + a.sin() * out, z.z + a.cos() * out))
+                .map(|a| (z.x + a.psin() * out, z.z + a.pcos() * out))
                 .filter(|p| {
                     let (hx, hz) = obs.map_half_extent;
                     hx < 10.0 || p.0.abs() < hx - 6.0 && p.1.abs() < hz - 6.0
@@ -480,7 +481,7 @@ impl TacticalAiController {
                 }
                 let hull = obs.m85.hulls.iter().find(|h| h.squad == sq.id);
                 let back = hull.is_some_and(|h| {
-                    let way = (to.0 - here.0).atan2(to.1 - here.1);
+                    let way = (to.0 - here.0).patan2(to.1 - here.1);
                     crate::wrap_angle(way - h.nose).abs() > 1.7
                 });
                 let post = Post::Drive {
@@ -635,7 +636,7 @@ impl TacticalAiController {
                 squad_id: id,
                 x,
                 z: y,
-                facing: Some((middle.0 - x).atan2(middle.1 - y)),
+                facing: Some((middle.0 - x).patan2(middle.1 - y)),
             });
             reserved.push(id);
             self.m86
@@ -704,7 +705,7 @@ impl TacticalAiController {
             );
             let hull = obs.m85.hulls.iter().find(|p| p.squad == sq.id);
             let back = hull.is_some_and(|p| {
-                let way = (to.0 - here.0).atan2(to.1 - here.1);
+                let way = (to.0 - here.0).patan2(to.1 - here.1);
                 crate::wrap_angle(way - p.nose).abs() > 2.0
             });
             self.m86.count(Rule::BatteryGuard);

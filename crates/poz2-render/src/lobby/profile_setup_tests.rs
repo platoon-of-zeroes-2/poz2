@@ -313,7 +313,7 @@ fn the_options_window_edits_the_name_and_shows_the_link() {
         lobby.set_player_name(LONG);
         app.insert_resource(lobby)
             .insert_resource(MainMenu { shown: true })
-            .insert_resource(OptionsModalState { open: true, tab: super::super::OptionsTab::Profile })
+            .insert_resource(OptionsModalState { open: true, tab: super::super::OptionsTab::Profile, ..default() })
             .init_resource::<OnlineState>()
             .init_resource::<ProfileSetup>()
             .add_systems(Update, (drive_profile_setup, sync_profile_ui, fit_lobby_button_labels).chain());

@@ -13,6 +13,7 @@
 //! hash already know it. Its modifiers join the squad upgrades' in
 //! [`crate::Squad::upgrade_mods`].
 
+use poz2_map::portable_math::PortableMath;
 use crate::abilities::squad_kit_actions::{ActiveKitBuff, KitBuffProfile};
 use crate::abilities::upgrade_effects::UpgradeModifier;
 use crate::squad_kits::{AbilityArchetype, RetailAbilitySpec};
@@ -1280,10 +1281,19 @@ impl SimWorld {
         };
         let (x, z, team) = (sq.x, sq.z, sq.team);
         let source = DamageSource::from_squad(sq);
-        let yaw = (aim.0 - x).atan2(aim.1 - z);
+        let yaw = (aim.0 - x).patan2(aim.1 - z);
         for _ in 0..s.line {
             let spread = (self.next_rand_f32() * 2.0 - 1.0) * w.scatter_angle_deg.to_radians();
-            let (dx, dz) = ((yaw + spread).sin(), (yaw + spread).cos());
+            let (dx, dz) = ((yaw + spread).psin(), (yaw + spread).pcos());
+            // The Pershing's HVAP goes through houses (retail `ignore_shot_blocking`); the
+            // Firefly's rockets burst on the first.
+            let far = (x + dx * w.range_far, z + dz * w.range_far);
+            let wall = if w.weapon_stem.contains("piercing") {
+                None
+            } else {
+                self.wall_between((x, z), None, far, crate::behavioral_parity::AimedAt::Open)
+            };
+            let reach = wall.map_or(w.range_far, |p| dist_sq(p.0, p.1, x, z).sqrt());
             // Distance down the line of every enemy whose hull or ranks it crosses.
             let mut struck: Vec<(f32, SquadId)> = self
                 .squads
@@ -1302,11 +1312,11 @@ impl SimWorld {
                     } else {
                         LINE_RANKS_M
                     };
-                    (along > 0.0 && along <= w.range_far && off <= half).then_some((along, t.id))
+                    (along > 0.0 && along <= reach && off <= half).then_some((along, t.id))
                 })
                 .collect();
             struck.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-            let end = (x + dx * w.range_far, z + dz * w.range_far);
+            let end = wall.unwrap_or(far);
             let mut penetrated = false;
             let mut dead = Vec::new();
             for &(d, id) in &struck {
@@ -1411,8 +1421,8 @@ impl SimWorld {
             });
         let to = target.filter(|_| s.line == 0).map_or(aim, |t| (t.1, t.2));
         if let Some(sq) = self.squads.get_mut(&squad_id) {
-            crate::vehicles::vehicle_facing::face_or_turn(sq, (to.0 - x).atan2(to.1 - z));
-            sq.turret_yaw = (to.0 - x).atan2(to.1 - z);
+            crate::vehicles::vehicle_facing::face_or_turn(sq, (to.0 - x).patan2(to.1 - z));
+            sq.turret_yaw = (to.0 - x).patan2(to.1 - z);
             // The round fired was the one in the breech: `force_reload_action`.
             sq.shot_cooldown = sq.shot_cooldown.max(reload);
             sq.firing_reveal_ticks = crate::FIRING_REVEAL_TICKS;
@@ -1421,6 +1431,22 @@ impl SimWorld {
         if s.line > 0 {
             self.m72_line_shot(squad_id, s, &w, aim);
             return;
+        }
+        // A special shell bursts on the house in its way like any other.
+        if !s.snipe
+            && let Some(mut gun) = self.squads.get(&squad_id).cloned()
+        {
+            gun.weapon = w.clone();
+            gun.weapon.is_cannon = true;
+            let what = target
+                .and_then(|t| self.squads.get(&t.0))
+                .map_or(crate::behavioral_parity::AimedAt::Open, |t| {
+                    crate::behavioral_parity::AimedAt::squad(t)
+                });
+            if let Some(wall) = self.house_wall_on_line(&gun, to, what) {
+                self.burst_on_wall(&gun, wall);
+                return;
+            }
         }
         let mut penetrated = true;
         if let Some((id, tx, tz, vehicle, yaw, front, rear, hp)) = target {

@@ -1,6 +1,5 @@
 # Build artifacts
 /target
-Cargo.lock
 
 # Never commit extracted game assets, archives, or local configs
 *.sga

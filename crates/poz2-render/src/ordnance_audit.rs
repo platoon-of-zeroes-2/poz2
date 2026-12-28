@@ -445,6 +445,11 @@ fn hunts_targets(live: &LiveGame, row: &poz2_sim::DoctrineAbility) -> bool {
 /// field the squad or the sim refuses the order.
 fn show_ability(live: &LiveGame, sbps: &str, folder: &str, a: &RetailAbilitySpec) -> Option<Show> {
     let mut w = range_world(&live.db, army_of(folder)?);
+    // The heavy mortar barrages wait on Anvil or Hammer.
+    if w.players[0].faction == Faction::British {
+        use poz2_sim::BuildingTech as T;
+        w.players[0].building_techs.extend([T::BritishAnvilSpec, T::BritishHammerSpec]);
+    }
     let id = w.spawn_blueprint(0, live.db.retail_unit_blueprint(sbps).cloned()?)?;
     let sq = w.squads.get_mut(&id)?;
     (sq.x, sq.z) = (-30.0, -20.0);
@@ -580,7 +585,7 @@ fn m85_every_indirect_weapon_is_seen_and_heard() {
     for (sbps, folder, a) in indirect_abilities(&live.db) {
         let name = format!("{sbps} {}", a.stem);
         let Some(s) = show_ability(live, &sbps, &folder, &a) else {
-            refused.push(name);
+            refused.push(format!("{name} (needs {:?}, not {:?})", a.gates, a.forbidden));
             continue;
         };
         shown += 1;
@@ -590,7 +595,8 @@ fn m85_every_indirect_weapon_is_seen_and_heard() {
         }
     }
     assert!(wrong.is_empty(), "{} faults:\n{}", wrong.len(), wrong.join("\n"));
-    assert!(shown >= 83, "only {shown} abilities ran; refused: {refused:?}");
+    // The pit's two white phosphorus barrages wait on its commander's Improved Fortification.
+    assert!(shown >= 81, "only {shown} abilities ran; refused: {refused:?}");
 }
 
 /// Every commander card that strikes from off the map: marked in red until its last blast,

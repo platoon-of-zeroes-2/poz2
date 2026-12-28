@@ -5,6 +5,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use serde::{Deserialize, Serialize};
 use crate::{*, SimWorld, SquadId};
 use crate::squad_kits::{AbilityArchetype, RetailAbilitySpec, RetailSquadKit};
@@ -474,7 +475,7 @@ impl SimWorld {
                 sq.waypoints.clear();
                 sq.target_pos = None;
                 sq.cur_speed = 0.0;
-                crate::vehicles::vehicle_facing::face_or_turn(sq, (b.target.0 - sx).atan2(b.target.1 - sz));
+                crate::vehicles::vehicle_facing::face_or_turn(sq, (b.target.0 - sx).patan2(b.target.1 - sz));
                 sq.turret_yaw = sq.facing_yaw;
             }
             b.next_shell_secs -= SIM_DT;
@@ -496,7 +497,7 @@ impl SimWorld {
                 let scatter = crate::combat::attack_ground::barrage_scatter_at(1.0, shot, b.scatter_ratio, max);
                 let r = scatter * self.next_rand_f32().sqrt();
                 let a = self.next_rand_f32() * std::f32::consts::TAU;
-                let impact = (aim.0 + a.sin() * r, aim.1 + a.cos() * r);
+                let impact = (aim.0 + a.psin() * r, aim.1 + a.pcos() * r);
                 let d = dist_sq(sx, sz, impact.0, impact.1).sqrt();
                 // Milestone 53 (BUG-093): a gun's flat HE shell flies its retail arc.
                 let flight = self.m53_kit_shell_flight(b, d).unwrap_or_else(|| {

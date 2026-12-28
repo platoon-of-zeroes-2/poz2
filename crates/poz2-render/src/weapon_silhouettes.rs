@@ -165,6 +165,9 @@ pub fn weapon_name_silhouette(name: &str) -> Option<&'static str> {
     })
 }
 
+/// Retail's own silhouette of the KV-8's flamethrower.
+pub const KV8_FLAMETHROWER_ICON: &str = "Icons_weapons_weapon_kv_8_flamethrower";
+
 /// The weapon silhouettes a squad's banner shows: one per equipped slot weapon (upgrade
 /// or pickup), then any weapon upgrade not yet in a slot (a minesweeper or flamethrower
 /// kit), in order, at most [`OVERHEAD_WEAPON_SLOTS`]. BUG-295: one per weapon, so an
@@ -179,6 +182,16 @@ pub fn squad_weapon_silhouettes(sq: &poz2_sim::Squad, faction: Faction) -> Vec<&
             out.push(i);
         }
     };
+    // A KV-8 and a KV-1 are the same tank to look at; what sets the KV-8 apart is its
+    // flamethrower, so its banner always carries one, whichever of its guns is up.
+    if poz2_sim::vehicles::kv8_weapons::is_kv8(sq) {
+        push(Some(KV8_FLAMETHROWER_ICON));
+    }
+    // The detector changes what the squad can do right now (it walks slower and finds mines),
+    // so it is never the one that drops off a full tray.
+    if sq.has_minesweeper {
+        push(upgrade_weapon_silhouette(faction, SquadUpgrade::MineSweeper));
+    }
     for sw in &sq.slot_weapons {
         // M79: built-in stock entity weapons (e.g. a stock USF Captain's Thompson) carry
         // `fixed: true` with no upgrade or commander upgrade; overhead weapon silhouettes

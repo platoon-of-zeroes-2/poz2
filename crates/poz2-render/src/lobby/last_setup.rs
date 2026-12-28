@@ -393,6 +393,7 @@ impl LobbyState {
             && self.pending_replay.is_none()
             && self.pending_server_session.is_none()
             && self.session_draft.is_none()
+            && self.session_view.is_none()
             && !self.loading_visible
     }
 

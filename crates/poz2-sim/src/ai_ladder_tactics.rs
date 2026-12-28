@@ -2,6 +2,7 @@
 //! observation, gives its orders and takes the squads it used off the list of the rules that
 //! come after it.
 
+use poz2_map::portable_math::PortableMath;
 use crate::ai_ladder::{AiM86, Card, Hold, Rule, SEC, SeenWork};
 use crate::ai_snares_and_mines::{clear_orders, inner, retreats};
 use crate::ai_capture_discipline::{fights_on_foot, own};
@@ -65,7 +66,7 @@ pub(crate) fn toward(from: (f32, f32), to: (f32, f32), d: f32) -> (f32, f32) {
 }
 
 pub(crate) fn bearing(from: (f32, f32), to: (f32, f32)) -> f32 {
-    (to.0 - from.0).atan2(to.1 - from.1)
+    (to.0 - from.0).patan2(to.1 - from.1)
 }
 
 /// Press the button.
@@ -332,8 +333,8 @@ impl AiM86 {
                 let secs = obs.tick.saturating_sub(t.seen) as f32 / SEC as f32 + 0.6;
                 let run = t.speed * secs;
                 let at = (
-                    t.at.0 + t.heading.sin() * run,
-                    t.at.1 + t.heading.cos() * run,
+                    t.at.0 + t.heading.psin() * run,
+                    t.at.1 + t.heading.pcos() * run,
                 );
                 (*id, at)
             })
@@ -1456,7 +1457,7 @@ impl AiM86 {
                         kind: FieldDefenseKind::BarbedWire,
                         x: ahead.0,
                         z: ahead.1,
-                        yaw: ax.atan2(-az),
+                        yaw: ax.patan2(-az),
                     },
                 );
                 self.note(Rule::Wire, 50_000 + p.id, obs.tick);

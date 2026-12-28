@@ -1,6 +1,6 @@
 //! The five seconds between the host's Start and the match ([`poz2_net::START_COUNTDOWN_MS`]).
 //!
-//! A bar over the lobby, the match room and every sheet counts them down for everybody, with a
+//! A bar over the lobby, the menu and every sheet counts them down for everybody, with a
 //! button to call the start off. The big Start button does the same while the bar is there.
 //! Afterwards the bar says for a moment who it was.
 //!
@@ -252,7 +252,7 @@ mod tests {
     #[test]
     fn everybodys_start_button_is_the_way_out_of_the_countdown() {
         let (mut host, mut guest) = host_and_guest();
-        assert_eq!((start_label(&host).as_str(), start_label(&guest).as_str()), ("Start Game", "Ready Up"));
+        assert_eq!((start_label(&host).as_str(), start_label(&guest).as_str()), ("START MATCH", "Ready Up"));
         apply_button(&mut host, LobbyButton::Start);
         assert!(host.pending_launch.is_none(), "nobody is thrown into a match at once");
         apply_button(&mut host, LobbyButton::Start);
@@ -269,7 +269,7 @@ mod tests {
             assert_eq!(state.status_text, "Start cancelled by Bob.");
             assert!(state.pending_launch.is_none());
         }
-        assert_eq!((start_label(&host).as_str(), start_label(&guest).as_str()), ("Start Game", "Ready Up"));
+        assert_eq!((start_label(&host).as_str(), start_label(&guest).as_str()), ("START MATCH", "Ready Up"));
 
         // The host's own change of mind.
         apply_button(&mut host, LobbyButton::Start);

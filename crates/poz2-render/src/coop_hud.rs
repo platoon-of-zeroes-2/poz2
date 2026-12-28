@@ -8,7 +8,7 @@ use poz2_sim::coop_waves::{CoopDifficulty, CoopStatus, CoopSurvival, VICTORY_WAV
 
 use crate::SimResource;
 use crate::gui::{AiCopilotBanner, ReplayControlsBar};
-use crate::lobby::{LobbyRuleRow, LobbyState, M41LobbyButton, MatchRuleField, NetMode};
+use crate::lobby::{LobbyRuleRow, LobbyState, M41LobbyButton, NetMode};
 use crate::observer_hud::{in_match, set_text, spawn_line};
 use crate::ui_chrome::{Chrome, Plate};
 
@@ -85,7 +85,7 @@ impl ExtraRule {
     }
 }
 
-/// Take the whole row of a rule the lobby does not offer off the panel, name and all: the lobby
+/// Take the whole row of a rule the lobby does not offer off the sheet, name and all: the lobby
 /// itself only hides the row's button.
 fn sync_extra_rule_rows(
     lobby: Option<Res<LobbyState>>,
@@ -94,9 +94,8 @@ fn sync_extra_rule_rows(
 ) {
     let Some(lobby) = lobby else { return };
     for (button, row) in &buttons {
-        let M41LobbyButton::Rule(MatchRuleField::Extra(rule)) = button else { continue };
         let Ok(mut node) = rows.get_mut(row.get()) else { continue };
-        let display = if rule.shown(&lobby.net) { Display::Flex } else { Display::None };
+        let display = if lobby.m41_button_shown(*button) { Display::Flex } else { Display::None };
         if node.display != display {
             node.display = display;
         }
@@ -338,6 +337,7 @@ mod tests {
         use crate::ui_chrome_tests::lobby_app;
         let mut app = lobby_app(1920.0, 1080.0);
         app.add_systems(Update, sync_extra_rule_rows);
+        app.world_mut().resource_mut::<LobbyState>().rules_open = true;
         let labels = |app: &mut App| -> Vec<(String, Rect)> {
             for _ in 0..3 {
                 app.update();
@@ -355,9 +355,14 @@ mod tests {
             found
         };
         let top = |labels: &[(String, Rect)], name: &str| labels.iter().find(|(t, _)| t == name).map(|(_, r)| r.min.y);
+        let sheet_h = |app: &mut App| {
+            let sheet = with::<crate::lobby::LobbyRulesPanel>(app)[0];
+            rect_of(app.world(), sheet).expect("the rules sheet").height()
+        };
         let sandbox = ExtraRule::Sandbox.label();
         let offline = labels(&mut app);
         assert!(top(&offline, sandbox).is_some(), "{offline:?}");
+        let full = sheet_h(&mut app);
 
         let seats = app.world().resource::<LobbyState>().lobby.clone();
         let host = poz2_net::NetHost::bind("127.0.0.1:0", seats).expect("a loopback host");
@@ -367,10 +372,8 @@ mod tests {
         for rule in [ExtraRule::CoopWaves, ExtraRule::WavesToWin] {
             assert!(top(&hosted, rule.label()).is_some(), "{rule:?}");
         }
-        let gap = |labels: &[(String, Rect)]| {
-            top(labels, "Resources").unwrap() - top(labels, ExtraRule::WavesToWin.label()).unwrap()
-        };
-        assert!(gap(&hosted) < gap(&offline) * 0.6, "no hole is left: {} of {}", gap(&hosted), gap(&offline));
+        let closed_up = sheet_h(&mut app);
+        assert!(closed_up < full, "no hole is left: {closed_up} of {full}");
 
         app.world_mut().resource_mut::<LobbyState>().net = NetMode::Offline;
         assert_eq!(labels(&mut app).len(), offline.len());

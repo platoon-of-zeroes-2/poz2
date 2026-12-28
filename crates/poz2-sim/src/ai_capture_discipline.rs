@@ -17,6 +17,7 @@
 //! Everything is read from the [`PlayerObservation`] in id order: the same observation always
 //! gives the same orders, and nothing hidden by the fog is used.
 
+use poz2_map::portable_math::PortableMath;
 use std::collections::BTreeMap;
 
 use crate::ai::TacticalAiController;
@@ -568,7 +569,7 @@ fn close_in_or_take_cover(
                 squad_id: sq.id,
                 x,
                 z,
-                facing: Some((e.x - x).atan2(e.z - z)),
+                facing: Some((e.x - x).patan2(e.z - z)),
             }
         };
         clear_orders(cmds, sq.id);
@@ -665,7 +666,7 @@ fn something_to_do(
             squad_id: sq.id,
             x,
             z,
-            facing: Some((face.0 - x).atan2(face.1 - z)),
+            facing: Some((face.0 - x).patan2(face.1 - z)),
         };
         (dist_sq(x, z, sq.x, sq.z) > 4.0).then_some((cmd, (x, z)))
     };

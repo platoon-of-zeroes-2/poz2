@@ -10,8 +10,7 @@ use bevy::prelude::*;
 use poz2_sim::{SimWorld, VoiceTriggerEvent};
 
 use crate::audio::{
-    CameraEar, TriggerKind, TriggerRoute, TriggerVoice, UNDER_FIRE_GLOBAL_SECS, VoiceLine,
-    admit_under_fire, squad_speaker,
+    CameraEar, TriggerKind, TriggerRoute, TriggerVoice, VoiceLine, squad_speaker,
 };
 use crate::camera::{CAMERA_VFOV_DEG, DEFAULT_CAMERA_PITCH};
 
@@ -136,31 +135,100 @@ impl AlertQueue {
 /// How loud a pinned squad out of sight counts against those near the camera: behind a
 /// fight on screen, ahead of one at the edge of hearing.
 pub(crate) const UNSEEN_PIN_SCORE: f32 = 0.35;
-/// A squad attacked out of sight may call this soon after the army's last call, instead of
-/// [`UNDER_FIRE_GLOBAL_SECS`].
-pub(crate) const UNSEEN_FIRE_GAP_SECS: f32 = 5.0;
+/// Seconds between two under-attack calls of one running fight.
+pub(crate) const UNDER_FIRE_GLOBAL_SECS: f32 = 3.5;
+/// Seconds before the same squad calls again.
+pub(crate) const UNDER_FIRE_SQUAD_SECS: f32 = 10.0;
+/// The shortest gap between any two calls: about one spoken line. A squad out of sight, or
+/// a fight that breaks out somewhere else, waits only this long.
+pub(crate) const UNDER_FIRE_LINE_SECS: f32 = 1.5;
+/// How long a hit is still worth reporting while another line is being spoken. Longer than
+/// [`UNDER_FIRE_GLOBAL_SECS`], so no squad's warning is lost to the wait.
+const UNDER_FIRE_NEWS_SECS: f32 = 5.0;
+/// A squad unhurt for this long is newly engaged when it is hit again.
+const UNDER_FIRE_CALM_SECS: f32 = 10.0;
+/// Fights closer than this are one.
+const UNDER_FIRE_FIGHT_M: f32 = 25.0;
 
-/// [`admit_under_fire`], with the squads the player cannot see first: they are who the
-/// alert is for.
-pub(crate) fn admit_unseen_first(
-    next_global: &mut f32,
-    next_squad: &mut HashMap<u32, f32>,
-    hit: &mut Vec<u32>,
-    unseen: impl Fn(u32) -> bool,
-    now: f32,
-) -> Option<u32> {
-    hit.sort_by_key(|&id| !unseen(id));
-    if let Some(id) = admit_under_fire(next_global, next_squad, hit, now) {
-        return Some(id);
+#[derive(Clone, Copy, Debug)]
+struct UnderFire {
+    last_hit: f32,
+    place: (f32, f32),
+    /// Its fight had just begun at the hit still to be reported.
+    newly: bool,
+    /// The hit has not been spoken about.
+    waiting: bool,
+    called: Option<f32>,
+}
+
+/// Who is under attack and still to be warned about. A hit during another call waits here
+/// for its turn; before, it was dropped, and a squad could be lost without a word.
+#[derive(Default)]
+pub(crate) struct UnderFireCalls {
+    squads: HashMap<u32, UnderFire>,
+    last_call: Option<(f32, (f32, f32))>,
+}
+
+impl UnderFireCalls {
+    /// Squad `id` was hit at `place`.
+    pub(crate) fn hit(&mut self, id: u32, place: (f32, f32), now: f32) {
+        let prev = self.squads.get(&id).copied();
+        let calm = prev.is_none_or(|p| now - p.last_hit >= UNDER_FIRE_CALM_SECS);
+        self.squads.insert(id, UnderFire {
+            last_hit: now,
+            place,
+            newly: calm || prev.is_some_and(|p| p.waiting && p.newly),
+            waiting: true,
+            called: prev.and_then(|p| p.called),
+        });
     }
-    if now < *next_global - UNDER_FIRE_GLOBAL_SECS + UNSEEN_FIRE_GAP_SECS {
-        return None;
+
+    /// The squad that calls out now, if any: those out of sight first, then those whose
+    /// fight has just begun, then whoever has waited longest since a call.
+    pub(crate) fn next(&mut self, unseen: impl Fn(u32) -> bool, now: f32) -> Option<u32> {
+        self.squads.retain(|_, s| now - s.last_hit < UNDER_FIRE_CALM_SECS || s.called.is_some_and(|t| now - t < UNDER_FIRE_SQUAD_SECS));
+        let since = self.last_call.map_or(f32::MAX, |(at, _)| now - at);
+        if since < UNDER_FIRE_LINE_SECS {
+            return None;
+        }
+        let elsewhere = |s: &UnderFire| {
+            self.last_call.is_none_or(|(_, (x, z))| (s.place.0 - x).hypot(s.place.1 - z) > UNDER_FIRE_FIGHT_M)
+        };
+        let id = self
+            .squads
+            .iter()
+            .filter(|(_, s)| s.waiting && now - s.last_hit <= UNDER_FIRE_NEWS_SECS)
+            .filter(|(_, s)| s.called.is_none_or(|t| now - t >= UNDER_FIRE_SQUAD_SECS))
+            .map(|(&id, s)| (id, s, unseen(id)))
+            .filter(|(_, s, unseen)| since >= UNDER_FIRE_GLOBAL_SECS || *unseen || (s.newly && elsewhere(s)))
+            .min_by(|(a, sa, ua), (b, sb, ub)| {
+                let called = |s: &UnderFire| s.called.unwrap_or(f32::MIN);
+                (!ua, !sa.newly)
+                    .cmp(&(!ub, !sb.newly))
+                    .then(called(sa).total_cmp(&called(sb)))
+                    .then(a.cmp(b))
+            })
+            .map(|(id, ..)| id)?;
+        let s = self.squads.get_mut(&id)?;
+        (s.waiting, s.newly, s.called) = (false, false, Some(now));
+        self.last_call = Some((now, s.place));
+        Some(id)
     }
-    hit.retain(|&id| unseen(id));
-    let mut early = now;
-    let id = admit_under_fire(&mut early, next_squad, hit, now)?;
-    *next_global = early;
-    Some(id)
+
+    /// Squads lost before their turn have their own line.
+    pub(crate) fn forget_dead(&mut self, alive: impl Fn(u32) -> bool) {
+        self.squads.retain(|&id, _| alive(id));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn called(&self, id: u32) -> bool {
+        self.squads.get(&id).is_some_and(|s| s.called.is_some())
+    }
+
+    /// Forget the hits still waiting: nobody was listening.
+    pub(crate) fn clear(&mut self) {
+        *self = Self::default();
+    }
 }
 
 /// Whether squad `id` stands where the player is not looking.
@@ -332,18 +400,44 @@ mod tests {
     }
 
     #[test]
-    fn a_squad_attacked_out_of_sight_calls_first_and_sooner() {
-        let (mut global, mut squads) = (0.0, HashMap::new());
-        let unseen = |id: u32| id == 2;
-        let mut admit = |hit: &[u32], now: f32| {
-            admit_unseen_first(&mut global, &mut squads, &mut hit.to_vec(), unseen, now)
-        };
-        assert_eq!(admit(&[1, 2], 1.0), Some(2));
-        assert_eq!(admit(&[1], 7.0), None, "in view: the army-wide wait holds");
-        assert_eq!(admit(&[1], 13.5), Some(1));
-        assert_eq!(admit(&[2], 16.0), None, "too soon even out of sight");
-        assert_eq!(admit(&[2], 19.0), None, "its own wait");
-        assert_eq!(admit(&[2], 27.0), Some(2));
+    fn a_hit_during_another_call_is_reported_when_its_turn_comes() {
+        let mut calls = UnderFireCalls::default();
+        let seen = |_: u32| false;
+        calls.hit(1, (0.0, 0.0), 1.0);
+        calls.hit(2, (5.0, 0.0), 1.0);
+        assert_eq!(calls.next(seen, 1.0), Some(1));
+        // One bullet, then nothing more: squad 2 still speaks, once.
+        assert_eq!(calls.next(seen, 3.0), None, "the same fight waits its turn");
+        assert_eq!(calls.next(seen, 1.0 + UNDER_FIRE_GLOBAL_SECS), Some(2));
+        assert_eq!(calls.next(seen, 8.5), None, "said already");
+        // Fire that goes on is called again after the squad's own wait, not before.
+        calls.hit(1, (0.0, 0.0), 10.5);
+        assert_eq!(calls.next(seen, 10.5), None);
+        assert_eq!(calls.next(seen, 1.0 + UNDER_FIRE_SQUAD_SECS), Some(1));
+        // A stale hit is no longer news.
+        calls.hit(3, (0.0, 0.0), 11.5);
+        assert_eq!(calls.next(seen, 11.5 + UNDER_FIRE_NEWS_SECS + 0.1), None);
+    }
+
+    #[test]
+    fn squads_out_of_sight_and_new_fights_do_not_wait_for_the_army() {
+        let mut calls = UnderFireCalls::default();
+        let unseen = |id: u32| id >= 10;
+        for id in [1, 2, 10] {
+            calls.hit(id, (0.0, 0.0), 1.0);
+        }
+        assert_eq!(calls.next(unseen, 1.0), Some(10), "out of sight goes first");
+        calls.hit(11, (0.0, 0.0), 1.2);
+        assert_eq!(calls.next(unseen, 1.2), None, "two lines never talk over each other");
+        assert_eq!(calls.next(unseen, 1.0 + UNDER_FIRE_LINE_SECS), Some(11));
+        // On screen: the fight already called waits, a new one across the map does not.
+        calls.hit(3, (80.0, 0.0), 2.6);
+        assert_eq!(calls.next(unseen, 2.5 + UNDER_FIRE_LINE_SECS), Some(3));
+        // Back where the first fight began, squad 1 has not been heard yet.
+        assert_eq!(calls.next(unseen, 5.6), Some(1));
+        assert_eq!(calls.next(unseen, 5.6 + UNDER_FIRE_GLOBAL_SECS), None, "squad 2's one hit is old news by now");
+        calls.clear();
+        assert_eq!(calls.next(unseen, 30.0), None);
     }
 
     #[test]

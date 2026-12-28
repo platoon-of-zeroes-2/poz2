@@ -10,6 +10,7 @@
 //!   about a squad cannot turn it round for ever; a grenade is thrown at what the squad
 //!   reaches from where it stands ([`GrenadeThrow`], BUG-555).
 
+use poz2_map::portable_math::PortableMath;
 use std::collections::BTreeMap;
 
 use crate::{
@@ -69,7 +70,7 @@ pub(crate) fn contact_order(
             squad_id: sq.id,
             x,
             z,
-            facing: Some((e.x - x).atan2(e.z - z)),
+            facing: Some((e.x - x).patan2(e.z - z)),
         };
         return (go, true);
     }
@@ -237,9 +238,9 @@ pub(crate) fn help_against(obs: &PlayerObservation, sq: &ObservedSquad, e: &Obse
 pub(crate) fn back_from(obs: &PlayerObservation, sq: &ObservedSquad, e: &ObservedEnemy, d: f32) -> (f32, f32) {
     let (ax, az) = ((sq.x - e.x) / d.max(0.5), (sq.z - e.z) / d.max(0.5));
     let (hx, hz) = (obs.hq.0 - sq.x, obs.hq.1 - sq.z);
-    let h = hx.hypot(hz).max(1.0);
+    let h = hx.phypot(hz).max(1.0);
     let (vx, vz) = (ax + 0.8 * hx / h, az + 0.8 * hz / h);
-    let v = vx.hypot(vz).max(0.1);
+    let v = vx.phypot(vz).max(0.1);
     let (x, z) = (sq.x + vx / v * STEP_BACK_M, sq.z + vz / v * STEP_BACK_M);
     let (mx, mz) = obs.map_half_extent;
     let within = |v: f32, h: f32| {
@@ -478,7 +479,7 @@ impl TacticalAiController {
         for k in 0..12 {
             let a = k as f32 * std::f32::consts::TAU / 12.0;
             for step in [3.0f32, 4.0, 5.0, 6.0, 7.0, 8.0, 10.0, 12.0] {
-                let (x, z) = (sq.x + a.sin() * step, sq.z + a.cos() * step);
+                let (x, z) = (sq.x + a.psin() * step, sq.z + a.pcos() * step);
                 if mx > 10.0 && (x.abs() > mx - 4.0 || z.abs() > mz - 4.0) {
                     break;
                 }

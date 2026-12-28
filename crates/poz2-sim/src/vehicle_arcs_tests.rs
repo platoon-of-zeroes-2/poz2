@@ -1,5 +1,6 @@
 //! BUG-674: every gun a vehicle mounts lays as far to either side as its retail weapon file
 //! says, and the vehicle's machine guns fire inside that arc and nowhere else.
+use poz2_map::portable_math::PortableMath;
 use super::commanders::commander_cards_tests::each;
 use super::abilities::execution_audit_tests::{army_of, foe_of, put, range_world, spawn};
 use super::*;
@@ -120,7 +121,7 @@ fn a_kubelwagen_does_not_shoot_out_of_its_side_window() {
             let c = &w.squads[&car];
             for s in w.last_shots.iter().filter(|s| s.team == 0) {
                 shots += 1;
-                let yaw = (s.to.0 - s.from.0).atan2(s.to.1 - s.from.1);
+                let yaw = (s.to.0 - s.from.0).patan2(s.to.1 - s.from.1);
                 worst = worst.max(wrap_angle(yaw - c.facing_yaw).abs().to_degrees());
             }
             if drive && c.z > -5.0 {
@@ -174,7 +175,7 @@ fn live_secondary_guns_fire_inside_their_arc_and_range_only() {
                 let dist = range * 0.6;
                 let mut w = range_world(&l.db, army, 2);
                 let id = spawn(&mut w, &l, 0, stem, 0.0, 0.0, 0.0).unwrap();
-                let (x, z) = (yaw.sin() * dist, yaw.cos() * dist);
+                let (x, z) = (yaw.psin() * dist, yaw.pcos() * dist);
                 let mark = spawn(&mut w, &l, 1, foe, x, z, 0.0).unwrap();
                 for _ in 0..24 {
                     // Neither hull nor turret turns to help, and the target lives.

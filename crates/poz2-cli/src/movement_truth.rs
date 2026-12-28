@@ -26,9 +26,9 @@ use serde::Serialize;
 use crate::truth_extract::{self, BuildingTruth};
 
 pub const DEFAULT_MOVEMENT_OUT: &str =
-    "~/data-home/ai-data/opencoh2-decompile/retail-movement-truth.json";
+    "~/data-home/ai-data/poz2-audit-cache/retail-movement-truth.json";
 pub const DEFAULT_TECH_OUT: &str =
-    "~/data-home/ai-data/opencoh2-decompile/retail-5faction-tech-truth.json";
+    "~/data-home/ai-data/poz2-audit-cache/retail-5faction-tech-truth.json";
 
 const MOVEMENT_SCHEMA: &str = "opencoh2.retail-movement-truth.v1";
 const TECH_SCHEMA: &str = "opencoh2.retail-5faction-tech-truth.v1";

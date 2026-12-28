@@ -1,5 +1,6 @@
 //! Milestone 68 lane A gates: JD's 2026-12-14 playtest (BUG-250..270), sim, map and AI side.
 //! Each test names the bug it pins down.
+use poz2_map::portable_math::PortableMath;
 use crate::*;
 
 /// The flat test map on a 2 m nav grid (128 x 128 cells over 256 m).
@@ -202,8 +203,8 @@ fn set_up_at_gun_traverses_barrel_only_inside_its_cone() {
         &mut w,
         1,
         SquadRole::LightTank,
-        30.0 * a.sin(),
-        30.0 * a.cos(),
+        30.0 * a.psin(),
+        30.0 * a.pcos(),
     );
     let mut fired = false;
     for _ in 0..(4 * SIM_TICK_HZ) {
@@ -692,7 +693,7 @@ fn pathfinders_camouflage_in_cover_and_show_inside_detection_radius() {
 
 // ---- BUG-253: cover behind tank traps --------------------------------------------------
 
-fn finished_defense(
+pub(crate) fn finished_defense(
     w: &mut SimWorld,
     owner: PlayerId,
     kind: FieldDefenseKind,
@@ -1088,7 +1089,7 @@ fn sandbag_scene(level: u8, enemy_near: bool) -> (SimWorld, (f32, f32), Vec<SimC
         .points
         .iter()
         .filter(|p| p.kind == PointKind::Victory)
-        .min_by(|a, b| (a.x.hypot(a.z)).total_cmp(&b.x.hypot(b.z)))
+        .min_by(|a, b| (a.x.phypot(a.z)).total_cmp(&b.x.phypot(b.z)))
         .map(|p| (p.x, p.z, p.id))
         .expect("a victory point");
     for p in w.points.iter_mut().filter(|p| p.id == vid) {
@@ -1123,7 +1124,7 @@ fn ai_sandbags_face_the_front_with_wire_first() {
         let (hx, hz) = (w.players[0].hq_x, w.players[0].hq_z);
         let (fx, fz) = {
             let (dx, dz) = (-hx - vx, -hz - vz);
-            let l = dx.hypot(dz);
+            let l = dx.phypot(dz);
             (dx / l, dz / l)
         };
         let builds: Vec<(usize, FieldDefenseKind, f32, f32, f32)> = cmds
@@ -1207,7 +1208,7 @@ fn a_wheeled_car_arcs_forward_unless_the_goal_is_inside_its_turning_circle() {
             "the test needs a wheeled car"
         );
         put(&mut w, car, 0.0, -20.0);
-        let goal = (dist * angle.sin(), -20.0 + dist * angle.cos());
+        let goal = (dist * angle.psin(), -20.0 + dist * angle.pcos());
         w.apply_commands(
             0,
             &[SimCommand::Move {
@@ -1226,7 +1227,7 @@ fn a_wheeled_car_arcs_forward_unless_the_goal_is_inside_its_turning_circle() {
             };
             w.step();
             let sq = &w.squads[&car];
-            if (sq.x - x0) * yaw0.sin() + (sq.z - z0) * yaw0.cos() < -0.01 {
+            if (sq.x - x0) * yaw0.psin() + (sq.z - z0) * yaw0.pcos() < -0.01 {
                 backed += 1;
             }
             if sq.target_pos.is_none() && sq.waypoints.is_empty() {

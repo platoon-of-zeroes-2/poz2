@@ -177,6 +177,7 @@ impl SimWorld {
             | SimCommand::AttackMove { x, z, .. }
             | SimCommand::ReverseMove { x, z, .. }
             | SimCommand::BuildStructure { x, z, .. }
+            | SimCommand::SendSwsTruck { x, z, .. }
             | SimCommand::BuildFieldDefense { x, z, .. }
             | SimCommand::SetRallyPoint { x, z, .. }
             | SimCommand::SetBuildingRally { x, z, .. }
@@ -373,6 +374,7 @@ pub fn command_points_finite(cmd: &crate::SimCommand) -> bool {
             x, z, heading_rad, ..
         } => ok(&[*x, *z, *heading_rad]),
         C::BuildStructure { x, z, .. }
+        | C::SendSwsTruck { x, z, .. }
         | C::AttackMove { x, z, .. }
         | C::AttackGround { x, z, .. }
         | C::ReverseMove { x, z, .. }

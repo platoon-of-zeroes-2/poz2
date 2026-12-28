@@ -14,6 +14,7 @@
 //! [`crate::Squad::upgrade_mods`], which [`crate::Squad::vet_mods`] folds into the
 //! veterancy modifiers every shot already reads.
 
+use poz2_map::portable_math::PortableMath;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -590,7 +591,7 @@ fn add_soldiers(sq: &mut Squad, n: u8) {
         while sq.slot_offsets.len() < sq.models as usize {
             let k = sq.slot_offsets.len() as f32;
             sq.slot_offsets
-                .push(((k * 1.3).sin() * 1.6, (k * 1.3).cos() * 1.6));
+                .push(((k * 1.3).psin() * 1.6, (k * 1.3).pcos() * 1.6));
         }
     }
     sq.current_model_hp = sq.model_hps.last().copied().unwrap_or(sq.hp_per_model);

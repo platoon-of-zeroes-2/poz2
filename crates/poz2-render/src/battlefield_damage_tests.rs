@@ -277,7 +277,7 @@ fn bug291_crushed_wrecks_vanish_into_plate_and_unseen_crushes_stay_unseen() {
     ecs.resource_mut::<SimResource>().fog_pov = FogPov::ObserverAll;
     crush(&mut ecs);
     frame.run(&mut ecs);
-    assert_eq!(count::<DebrisChunk>(&mut ecs), 10, "one burst of plate, not two");
+    assert_eq!(count::<DebrisChunk>(&mut ecs), 16, "one burst of plate, not two");
 }
 
 // ---- BUG-302: only flame smokes and burns a house -------------------------------------

@@ -26,6 +26,7 @@
 //!
 //! The live tests in `commanders/commander_cards_tests.rs` read the numbers back from the installed game.
 
+use poz2_map::portable_math::PortableMath;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -431,6 +432,11 @@ const fn army(
 const CHARGE: &[crate::abilities::ability_effects::Mod] = &[(ACC, false, 1.15), (RECV_ACC, false, 0.9)];
 const FASTER: &[crate::abilities::ability_effects::Mod] = &[(POSTURE, true, 1.0)];
 
+/// Seconds Valiant Assault lasts. The archive disagrees with itself: `duration_time` is 45,
+/// `apply_modifiers_action/duration` is 60 and the card's own words say 30. The full 60 kept a
+/// whole army sprinting for a minute, so the shorter burst players know from the game is used.
+pub(crate) const VALIANT_ASSAULT_SECS: f32 = 25.0;
+
 pub const ARMY_EFFECTS: &[ArmyEffect] = &[
     ArmyEffect {
         key: "combined_arms",
@@ -550,7 +556,7 @@ pub const ARMY_EFFECTS: &[ArmyEffect] = &[
     ArmyEffect {
         key: "valiant_assault",
         ability: "valiant_assault",
-        secs: 60.0,
+        secs: VALIANT_ASSAULT_SECS,
         parts: &[
             army(Who::Infantry, When::Always, true, CHARGE),
             army(Who::Infantry, When::Calm(5.0), true, FASTER),
@@ -1565,7 +1571,7 @@ impl SimWorld {
         true
     }
 
-    fn m72_start_card(&mut self, player: PlayerId, key: &str, secs: f32) {
+    pub(crate) fn m72_start_card(&mut self, player: PlayerId, key: &str, secs: f32) {
         // A second cast of an order renews it; only the blitzes stack.
         if !key.ends_with("_blitz") {
             self.m72
@@ -1820,8 +1826,8 @@ impl SimWorld {
                         self,
                         act,
                         3.0 + 12.0 * f32::from(i),
-                        px - x + 5.0 * a.sin(),
-                        pz - z + 5.0 * a.cos(),
+                        px - x + 5.0 * a.psin(),
+                        pz - z + 5.0 * a.pcos(),
                     );
                 }
             }
@@ -2074,8 +2080,8 @@ impl SimWorld {
         plane.attacks_left = plane.attacks_left.saturating_sub(1);
         plane.next_attack_secs += s.gap;
         let r = plan.radius * 0.8;
-        let (px, pz) = (cx + r * orbit.sin(), cz + r * orbit.cos());
-        let heading = (tx - px).atan2(tz - pz);
+        let (px, pz) = (cx + r * orbit.psin(), cz + r * orbit.pcos());
+        let heading = (tx - px).patan2(tz - pz);
         self.m55_lay_rounds(owner, &s.pass(plan.ability), &name, (tx, tz), heading);
     }
 
