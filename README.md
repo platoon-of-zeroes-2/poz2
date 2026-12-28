@@ -10,7 +10,7 @@ reads the game's data at runtime from your own installation of *Company of Heroe
 nothing from the game is stored in this repository or in any release package.
 
 > **Open Beta — Playtesters & Contributors Wanted!**
-> Grab the latest single-file Windows (`.exe`) or Linux build directly from **[poz2.org](https://poz2.org)** (or [GitHub Releases](https://github.com/platoon-of-zeroes-2/poz2/releases/latest)) and play using your existing Steam copy of Company of Heroes 2. Join the community on **[Fluxer (Primary)](https://fluxer.gg/FIZtK81A)** or **[Discord (Bridged)](https://discord.gg/UrXw6WAsKr)**, and see **[ROADMAP.md](ROADMAP.md)** for what's in progress — bug reports and PRs are very welcome!
+> Grab the latest single-file Windows (`.exe`) or Linux build directly from **[poz2.org](https://poz2.org)** (or [GitHub Releases](https://github.com/platoon-of-zeroes/poz2/releases/latest)) and play using your existing Steam copy of Company of Heroes 2. Join the community on **[Fluxer (Primary)](https://fluxer.gg/FIZtK81A)** or **[Discord (Bridged)](https://discord.gg/UrXw6WAsKr)**, and see **[ROADMAP.md](ROADMAP.md)** for what's in progress — bug reports and PRs are very welcome!
 
 ## What's Working vs. What's Missing
 
@@ -35,7 +35,7 @@ replacement for the retail game.
 | **Retail mods & scripts** | No SCAR scripting, so retail game modes and win-condition mods do not run |
 | **Custom factions** | Mod packs can describe them, but no lobby entry or build menu lets you play them yet, and no building trains a mod's new squads |
 | **Looks** | Visuals, animations and shaders are still behind the retail Essence Engine and being worked on |
-| **Playtesting** | Testing by real players in 1v1 to 4v4 matches is still under way. Expect bugs and balance issues, and please [report them](https://github.com/platoon-of-zeroes-2/poz2/issues) |
+| **Playtesting** | Testing by real players in 1v1 to 4v4 matches is still under way. Expect bugs and balance issues, and please [report them](https://github.com/platoon-of-zeroes/poz2/issues) |
 
 ## Quick Start
 
@@ -139,7 +139,7 @@ arguments; `--no-update` turns the check off. It asks, in order:
 
 1. a self-hosted update server, when `update.json` names one (`url` and `token`; the
    bundle script writes it from `~/.config/poz2/update-token` and `--update-url`);
-2. the project's GitHub Releases (`github_repo`, default `platoon-of-zeroes-2/poz2`),
+2. the project's GitHub Releases (`github_repo`, default `platoon-of-zeroes/poz2`),
    only when the build carries a release public key or `allow_unsigned` is set.
 
 `update.json` keys, all optional: `url`, `token`, `github_repo`, `bug_report_url`,
@@ -222,7 +222,7 @@ which build it is:
 
 ## Code Signing Policy & Privacy
 
-- **Code Signing Policy:** Free Windows code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/) (application pending/active for official `platoon-of-zeroes-2/poz2` releases). Official signed Windows binaries are built exclusively from tagged commits on GitHub-hosted runners via [`.github/workflows/release.yml`](.github/workflows/release.yml) and approved by the project maintainers (`platoon-of-zeroes-2`). Release manifests are additionally verified client-side with an Ed25519 signature (`manifest.json.sig`).
+- **Code Signing Policy:** Free Windows code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/) (application pending/active for official `platoon-of-zeroes/poz2` releases). Official signed Windows binaries are built exclusively from tagged commits on GitHub-hosted runners via [`.github/workflows/release.yml`](.github/workflows/release.yml) and approved by the project maintainers (`platoon-of-zeroes-2`). Release manifests are additionally verified client-side with an Ed25519 signature (`manifest.json.sig`).
 - **Privacy:** POZ2 collects zero telemetry, analytics, or advertising data. Multiplayer connections send only match/lobby state to the server or P2P host you join. Optional Steam account linking at `https://poz2.org/link` uses Steam OpenID 2.0 (POZ2 never sees your Steam password or private account details) and stores only your public Steam ID, Steam display name, country, and public CoH2 ladder standings/recent match history; the public ladder displays your display name, country, and standings, never your Steam ID.
 
 ## Legal
