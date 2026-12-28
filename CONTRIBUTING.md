@@ -36,7 +36,7 @@ Thanks for helping build **Platoon of Zeroes 2** — an open-source, clean-room 
 
 ### Clone & Build
 ```bash
-git clone https://github.com/platoon-of-zeroes-2/poz2.git
+git clone https://github.com/platoon-of-zeroes/poz2.git
 cd poz2
 
 # Fast compile & lint check (works with or without CoH2 installed)
@@ -94,7 +94,7 @@ cargo run --release -p poz2-render --bin poz2-client
 
 ## 5. How to Coordinate Parity & Feature Work
 
-- **Check open [Issues](https://github.com/platoon-of-zeroes-2/poz2/issues)** before starting — parity work is organized into:
+- **Check open [Issues](https://github.com/platoon-of-zeroes/poz2/issues)** before starting — parity work is organized into:
   1. **Laws of Physics** (shared global rules: directional cover, retreat buffs, pinning, indirect scatter/reveal, vehicle penetration/turrets, CP XP).
   2. **Faction-by-Faction Behavioral Parity** (Soviets, Wehrmacht, OKW, US Forces, British Forces) — independent per-faction checklists so multiple contributors (and AI coding agents) can work in parallel without merge conflicts.
 - **Classic Parity ("Phoenix Patch") first:** Default gameplay aims for accurate 1:1 *Company of Heroes 2* behavior. Creative balance changes, Battlegroups, and new community factions belong in [`docs/plans/future-balance-mod-ideas.md`](docs/plans/future-balance-mod-ideas.md) and future optional rulesets/mods.
