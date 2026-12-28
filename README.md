@@ -11,6 +11,8 @@ nothing from the game is stored in this repository or in any release package.
 
 > **Open Beta — Playtesters & Contributors Wanted!**
 > Grab the latest single-file Windows (`.exe`) or Linux build directly from **[poz2.org](https://poz2.org)** (or [GitHub Releases](https://github.com/platoon-of-zeroes/poz2/releases/latest)) and play using your existing Steam copy of Company of Heroes 2. Join the community on **[Fluxer (Primary)](https://fluxer.gg/FIZtK81A)** or **[Discord (Bridged)](https://discord.gg/UrXw6WAsKr)**, and see **[ROADMAP.md](ROADMAP.md)** for what's in progress — bug reports and PRs are very welcome!
+>
+> **Dedicated Server (`poz2-server`):** Self-host with `docker pull ghcr.io/platoon-of-zeroes/poz2-server:latest` — see **[docs/hosting-a-server.md](docs/hosting-a-server.md)** for setup, ports, and regional/redundant community hosting (NA, EU, East Asia).
 
 ## What's Working vs. What's Missing
 
