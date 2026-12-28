@@ -24,7 +24,7 @@ description = "Platoon of Zeroes 2: from-scratch open-source engine compatible w
 
 [workspace.dependencies]
 anyhow = "1.0"
-bevy = { version = "0.15", default-features = false, features = [
+bevy = { version = "0.20", default-features = false, features = [
     "bevy_asset",
     "bevy_audio",
     "bevy_color",
