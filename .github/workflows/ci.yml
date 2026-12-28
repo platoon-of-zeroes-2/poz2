@@ -31,7 +31,7 @@ jobs:
     name: Public-export hygiene
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Verify no personal data, private hosts, or game assets
         run: bash scripts/public-hygiene-check.sh
 
@@ -45,7 +45,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -64,7 +64,7 @@ jobs:
           cargo run --release -p poz2-cli -- soak-test --only langres,minsk_pocket --full --seed 42 --verify-determinism --verify-replay | tee soak-linux.txt
           grep -E '^(langres|minsk_pocket)\b' soak-linux.txt | awk '{print $1, $(NF-1)}' > linux-hashes.txt
           cat linux-hashes.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-determinism-hashes
           path: linux-hashes.txt
@@ -74,7 +74,7 @@ jobs:
     needs: hygiene
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Check Windows client & workspace
@@ -89,7 +89,7 @@ jobs:
           }
           [System.IO.File]::WriteAllText("$PWD/windows-hashes.txt", ($lines -join "`n") + "`n")
           Get-Content windows-hashes.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-determinism-hashes
           path: windows-hashes.txt
@@ -99,11 +99,11 @@ jobs:
     needs: [linux, windows]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: linux-determinism-hashes
           path: hashes
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: windows-determinism-hashes
           path: hashes

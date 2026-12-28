@@ -54,7 +54,7 @@ jobs:
     name: Public-export hygiene
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: No personal data, private hosts or game files in git
         run: bash scripts/public-hygiene-check.sh
 
@@ -70,7 +70,7 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             build-essential ca-certificates curl git pkg-config zip \
             libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build release binaries
@@ -79,7 +79,7 @@ jobs:
           export RUSTFLAGS="--remap-path-prefix $PWD=. --remap-path-prefix $HOME=~"
           cargo build --release --bin poz2-client --bin poz2-server --bin poz2
           ./target/release/poz2-client --version
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-bin
           path: |
@@ -97,7 +97,7 @@ jobs:
       # SignPath checks that this very run built the files it is asked to sign.
       actions: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build release binaries
@@ -113,7 +113,7 @@ jobs:
           if ($info.ProductName -ne 'Platoon of Zeroes 2') { throw 'poz2-client.exe has no VERSIONINFO' }
       - name: Upload the programs as built
         id: windows-bin
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: windows-bin
           path: |
@@ -145,7 +145,7 @@ jobs:
           }
       - name: Upload the signed programs
         if: ${{ vars.SIGNPATH_ENABLED == 'true' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: windows-bin-signed
           path: |
@@ -161,7 +161,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Version and tag
         id: meta
         run: |
@@ -173,17 +173,17 @@ jobs:
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "commit=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
           echo "tree_stamp=$(git ls-tree --full-tree HEAD Cargo.toml crates | git hash-object --stdin | cut -c1-12)" >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: linux-bin
           path: linux-bin
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: windows-bin
           path: windows-bin
       - name: The signed Windows programs take the place of the unsigned ones
         if: ${{ vars.SIGNPATH_ENABLED == 'true' }}
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: windows-bin-signed
           path: windows-bin
@@ -271,7 +271,7 @@ jobs:
           } > SHA256SUMS
           mv SHA256SUMS release/SHA256SUMS
           cat release/SHA256SUMS
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: PlatoonOfZeroes2-release
           path: |
@@ -292,7 +292,7 @@ jobs:
           fi
       - name: Publish the GitHub release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           name: Platoon of Zeroes 2 v${{ steps.meta.outputs.version }}
           body_path: release/RELEASE_NOTES.md
