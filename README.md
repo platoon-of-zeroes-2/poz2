@@ -199,6 +199,10 @@ custom factions, without touching the engine or the game's files. Turn them on u
 cannot be picked in a match yet. Guide: [docs/modding.md](docs/modding.md),
 example: [mods/examples/sample-balance-mod](mods/examples/sample-balance-mod).
 
+## Dedicated Server & Community Hosting
+
+Want to run a private clan/LAN server — or help host a **Europe**, **East Asia**, or **redundant North America** community server? Official lightweight Docker images (`ghcr.io/platoon-of-zeroes/poz2-server`) require no GPU and no game files. See **[docs/hosting-a-server.md](docs/hosting-a-server.md)** for one-command Docker setup and how to reach out about regional community hosting.
+
 ## Versions (Milestone 65)
 
 The workspace version in `Cargo.toml` follows `0.<milestone>.<patch>`: Milestone 65 is
