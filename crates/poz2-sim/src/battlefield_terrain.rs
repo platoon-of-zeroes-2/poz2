@@ -9,7 +9,18 @@
 use poz2_map::portable_math::PortableMath;
 use crate::garrison::house_footprints::HouseBox;
 use crate::*;
+use crate::abilities::ability_orders::BlastArmor;
+use crate::combat::structure_armor::band;
 use poz2_map::CrushTier;
+
+/// A shell as the map's cover props take it: its damage before falloff, its area effect, and
+/// what it does to armor.
+pub(crate) struct PropBlast {
+    pub damage: f32,
+    pub radius: f32,
+    pub aoe: stats::AoeProfile,
+    pub armor: BlastArmor,
+}
 
 /// A crushing vehicle flattens props whose centre line is this close to its hull centre (m).
 pub const CRUSH_PROP_RADIUS_M: f32 = 3.2;
@@ -218,12 +229,13 @@ impl SimWorld {
         std::sync::Arc::make_mut(&mut self.map)
     }
 
-    /// Whether any cover object's centre line or centre lies within `radius` of `(x, z)`.
+    /// Whether any cover object's footprint lies within `radius` of `(x, z)`.
     fn cover_objects_within(&self, x: f32, z: f32, radius: f32) -> bool {
-        let r2 = radius * radius;
-        self.map.cover.objects.iter().any(|o| {
-            o.distance_to_line(x, z) <= radius || (o.x - x).powi(2) + (o.z - z).powi(2) <= r2
-        })
+        self.map
+            .cover
+            .objects
+            .iter()
+            .any(|o| o.distance_to_box(x, z) <= radius)
     }
 
     fn count_hedgerows_near(&self, x: f32, z: f32, radius: f32) -> usize {
@@ -233,6 +245,52 @@ impl SimWorld {
             .iter()
             .filter(|o| o.is_heavy_hedgerow() && o.distance_to_line(x, z) <= radius)
             .count()
+    }
+
+    /// Wear the map's cover props down with `shell` going off at `(x, z)`: each takes the
+    /// shell's damage at its own distance, against its own retail armor, and goes at the
+    /// share of its hitpoints where retail's `world_object_destroy` critical kills it.
+    fn shell_map_cover(
+        &mut self,
+        x: f32,
+        z: f32,
+        shell: &PropBlast,
+    ) -> poz2_map::CoverDamageReport {
+        let near: BTreeSet<u32> = self
+            .map
+            .cover
+            .objects
+            .iter()
+            .filter(|o| o.destructible && o.distance_to_box(x, z) <= shell.radius)
+            .map(|o| o.entity_id)
+            .collect();
+        if near.is_empty() {
+            return Default::default();
+        }
+        let traits: BTreeMap<u32, poz2_map::PropDurability> = self
+            .map
+            .placed_entities
+            .iter()
+            .filter(|e| near.contains(&e.id))
+            .filter_map(|e| Some((e.id, poz2_map::retail_prop_durability(&e.ebp_name)?)))
+            .collect();
+        let (tick, pw, ph) = (self.tick, self.playable_width, self.playable_height);
+        let salt = 0x7600_0000 ^ x.to_bits() ^ z.to_bits().rotate_left(13);
+        self.map_mut()
+            .cover
+            .wear_objects_near(x, z, shell.radius, pw, ph, |o, gap| {
+                let prop = traits.get(&o.entity_id).copied().unwrap_or_default();
+                let pen = band(shell.armor.pen, &shell.aoe, gap, shell.radius);
+                let ratio = penetration_ratio(pen, prop.armor);
+                let through = shot_penetrates(det_roll(tick, o.entity_id, salt), ratio);
+                let share = if through { 1.0 } else { shell.armor.chip };
+                let dealt = shell.damage * shell.aoe.falloff(gap, shell.radius) * share;
+                if dealt > 0.0 && o.hp - dealt <= o.max_hp * prop.break_share {
+                    o.hp
+                } else {
+                    dealt
+                }
+            })
     }
 
     /// A blast at `(x, z)` hits the terrain: map props ([`TerrainBlastKind`]) and, on
@@ -247,17 +305,43 @@ impl SimWorld {
         kind: TerrainBlastKind,
         source: Option<&DamageSource>,
     ) {
+        self.terrain_blast_with(x, z, radius, damage, kind, source, None);
+    }
+
+    /// [`Self::terrain_blast`], with the `shell` as cover props take it. Without one every
+    /// prop in reach loses the full `damage`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn terrain_blast_with(
+        &mut self,
+        x: f32,
+        z: f32,
+        radius: f32,
+        damage: f32,
+        kind: TerrainBlastKind,
+        source: Option<&DamageSource>,
+        shell: Option<PropBlast>,
+    ) {
         let (pw, ph) = (self.playable_width, self.playable_height);
-        let hedges_before = self.count_hedgerows_near(x, z, radius.max(DEMOLITION_BREACH_RADIUS_M));
-        let reach = (radius * 0.9).max(DEMOLITION_BREACH_RADIUS_M);
-        let mut gone = if self.cover_objects_within(x, z, reach) {
-            self.map_mut()
+        let reach = (radius * 0.9)
+            .max(DEMOLITION_BREACH_RADIUS_M)
+            .max(shell.as_ref().map_or(0.0, |s| s.radius));
+        let hedges: BTreeSet<u32> = self
+            .map
+            .cover
+            .objects
+            .iter()
+            .filter(|o| o.is_heavy_hedgerow() && o.distance_to_box(x, z) <= reach)
+            .map(|o| o.entity_id)
+            .collect();
+        let worn = match &shell {
+            Some(shell) => self.shell_map_cover(x, z, shell),
+            None if self.cover_objects_within(x, z, radius * 0.9) => self
+                .map_mut()
                 .cover
-                .damage_objects_near(x, z, radius * 0.9, damage, pw, ph)
-                .destroyed
-        } else {
-            Vec::new()
+                .damage_objects_near(x, z, radius * 0.9, damage, pw, ph),
+            None => Default::default(),
         };
+        let mut gone = worn.destroyed;
         if kind == TerrainBlastKind::Demolition && self.cover_objects_within(x, z, reach) {
             gone.extend(self.map_mut().cover.breach_objects_near(
                 x,
@@ -268,10 +352,10 @@ impl SimWorld {
             ));
         }
         if !gone.is_empty() {
-            let reach = radius.max(DEMOLITION_BREACH_RADIUS_M);
+            let reach = radius.max(DEMOLITION_BREACH_RADIUS_M).max(worn.reach);
             self.nav
                 .restamp_cover_near(&self.map.cover.objects, x, z, reach);
-            if hedges_before > self.count_hedgerows_near(x, z, reach) {
+            if gone.iter().any(|id| hedges.contains(id)) {
                 self.push_ticker(x, z, "HEDGEROW BREACHED!", TickerKind::Critical);
             }
             self.destroyed_props.extend(gone);

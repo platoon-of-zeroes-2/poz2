@@ -463,6 +463,10 @@ pub struct M55State {
     /// Retail friendly-fire bands of an air strike's rounds, by grenade id (BUG-103).
     #[serde(default)]
     pub grenade_ff: BTreeMap<u32, FriendlyFireBands>,
+    /// The plane that carries each round it has yet to release, and the seconds the round is on
+    /// its way once it has, by grenade id.
+    #[serde(default)]
+    pub plane_rounds: BTreeMap<u32, (u32, f32)>,
     /// Players who switched auto-vault on (BUG-105; off when absent).
     #[serde(default)]
     pub auto_vault: BTreeMap<PlayerId, bool>,
@@ -526,6 +530,7 @@ impl SimWorld {
         let live: std::collections::BTreeSet<u32> = self.grenades.iter().map(|g| g.id).collect();
         self.m55.grenade_classes.retain(|id, _| live.contains(id));
         self.m55.grenade_ff.retain(|id, _| live.contains(id));
+        self.m55.plane_rounds.retain(|id, _| live.contains(id));
         let alive = |w: &SimWorld, id: &SquadId| w.squads.get(id).is_some_and(|s| s.models > 0);
         let ids: Vec<SquadId> = self.m55.pending_vaults.keys().copied().collect();
         for id in ids {
@@ -692,10 +697,16 @@ impl SimWorld {
         heading: f32,
     ) -> u32 {
         let team = self.players.get(player_id as usize).map_or(0, |p| p.team);
+        let first_round = self.grenades.len();
         self.m55_lay_rounds(player_id, spec, name, target, heading);
         let first = spec.first_impact_secs();
         let id = self.next_fx_id;
         self.next_fx_id += 1;
+        self.load_plane_rounds(
+            id,
+            first_round,
+            crate::commanders::aircraft_in_flight::STRIKE_ROUND_FLIGHT_SECS,
+        );
         self.m55.strikes.push(ActiveDirectionalStrike {
             id,
             owner: player_id,

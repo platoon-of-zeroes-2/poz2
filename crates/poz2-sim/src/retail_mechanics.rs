@@ -6,8 +6,8 @@
 //! - US Forces command posts raised from the HQ ([`BuildingTech::UsfActivatePlatoon`] and
 //!   its siblings) and the one-of-each officer cap.
 //! - Cancelling research and squad upgrades for a full refund.
-//! - Team-weapon decrew: the gun drops as a neutral recrewable weapon, the last crewman runs
-//!   off the map ([`FleeingCrewman`]).
+//! - Team-weapon decrew: the gun drops as a neutral recrewable weapon, the survivors run off
+//!   the map ([`FleeingCrewman`], [`crate::combat::fleeing_crew`]).
 //! - Rubble that keeps a destroyed structure's footprint blocked ([`BuildingRubble`]).
 //! - US Airborne paradropped .50 cal and 57 mm guns ([`ParadropWeapon`]).
 //! - Pathfinder radio beacons ([`RadioBeacon`], `airborne_beacon_mp`).
@@ -109,7 +109,7 @@ pub const PARADROP_AT_GUN_SQUAD: &str = "m1_57mm_at_gun_squad_mp";
 
 // ---- Decrewed team weapons ----
 
-/// Run speed of the last crewman of a wiped team weapon (m/s).
+/// Run speed of a man who has left his gun (m/s).
 pub const FLEEING_CREW_SPEED: f32 = 4.2;
 /// The crewman is gone after this long even if his route is blocked (s).
 pub const FLEEING_CREW_MAX_SECS: f32 = 60.0;
@@ -204,8 +204,9 @@ impl BaseDefenseKind {
     }
 }
 
-/// The last crewman of a wiped team weapon, running for the map edge. Not a squad: it
-/// cannot be selected, ordered or shot, and it disappears when it gets there.
+/// A survivor of a decrewed team weapon, running for the nearest map edge. Not a squad: he
+/// cannot be selected or ordered, and he disappears when he gets there. The enemy may shoot
+/// him ([`crate::SimWorld::fleeing_crewman_hp`]).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FleeingCrewman {
     pub id: u32,
@@ -369,11 +370,7 @@ impl SimWorld {
     /// building (the HQ included), intact map house and the `taken` sites.
     fn base_defense_site_clear(&self, x: f32, z: f32, taken: &[(f32, f32, f32)]) -> bool {
         let r = building_obstacle_radius(BuildingKind::BaseBunker);
-        let (hw, hh) = (
-            self.playable_width * 0.5 - r,
-            self.playable_height * 0.5 - r,
-        );
-        if x.abs() > hw || z.abs() > hh {
+        if !self.playable_bounds().inset(r).contains(x, z) {
             return false;
         }
         if self.nav.is_blocked_world(x, z) {
@@ -397,24 +394,34 @@ impl SimWorld {
         })
     }
 
-    /// Milestone 80 (BUG-459): whether an authored `bunker_marker` site can be used. The map
-    /// author stood it there, so only what really overlaps counts: retail pairs markers
-    /// 5.5 m apart, and a house blocks by its walls, not by its bounding circle.
-    pub(crate) fn authored_site_clear(&self, x: f32, z: f32, taken: &[(f32, f32, f32)]) -> bool {
+    /// Whether an authored `bunker_marker` can take its emplacement. The map author stood it
+    /// there on ground the caller read as passable, so only what really overlaps counts:
+    /// retail pairs markers 5.5 m apart, sets them on the painted border, and a house blocks
+    /// by its walls, not by its bounding circle.
+    fn authored_marker_stands(&self, x: f32, z: f32) -> bool {
         let r = building_obstacle_radius(BuildingKind::BaseBunker);
-        let gap = |ox: f32, oz: f32, min: f32| dist_sq(x, z, ox, oz) >= min * min;
-        x.abs() <= self.playable_width * 0.5 - r
-            && z.abs() <= self.playable_height * 0.5 - r
+        self.whole_map_bounds().inset(r).contains(x, z) && self.emplacement_fits_between(x, z)
+    }
+
+    /// The same for a site the sim picks itself: also inside the border, on open ground.
+    pub(crate) fn picked_site_clear(&self, x: f32, z: f32) -> bool {
+        let r = building_obstacle_radius(BuildingKind::BaseBunker);
+        self.playable_bounds().inset(r).contains(x, z)
             && !self.nav.is_blocked_world(x, z)
-            && self.buildings.iter().all(|b| {
-                let spare = if b.kind == BuildingKind::BaseBunker { 0.0 } else { 1.0 };
-                gap(b.x, b.z, building_obstacle_radius(b.kind) + r + spare)
-            })
-            && taken.iter().all(|&(tx, tz, _)| gap(tx, tz, 2.0 * r))
-            && !self
-                .world_buildings
-                .iter()
-                .any(|wb| !wb.destroyed && wb.footprint_contains(x, z, r))
+            && self.emplacement_fits_between(x, z)
+    }
+
+    /// Clear of every building's disc and every standing house's walls.
+    fn emplacement_fits_between(&self, x: f32, z: f32) -> bool {
+        let r = building_obstacle_radius(BuildingKind::BaseBunker);
+        self.buildings.iter().all(|b| {
+            let spare = if b.kind == BuildingKind::BaseBunker { 0.0 } else { 1.0 };
+            let min = building_obstacle_radius(b.kind) + r + spare;
+            dist_sq(x, z, b.x, b.z) >= min * min
+        }) && !self
+            .world_buildings
+            .iter()
+            .any(|wb| !wb.destroyed && wb.footprint_contains(x, z, r))
     }
 
     pub(crate) fn sector_at(&self, x: f32, z: f32) -> Option<u8> {
@@ -462,58 +469,103 @@ impl SimWorld {
             } else {
                 fx.patan2(fz)
             };
-            out.push((x, z, yaw));
+            if self.added_defense_site_ok(p.team, (x, z, yaw)) {
+                out.push((x, z, yaw));
+            }
         }
         out
     }
 
-    /// Lay `pid`'s starting base emplacements: one on each of the map's authored
-    /// `bunker_marker`s for that start (passable and clear of the HQ and buildings), or the
-    /// checked fallback sites when there are none.
-    pub(crate) fn place_starting_base_defenses(&mut self, pid: PlayerId) {
-        let Some((hx, hz, team, faction)) = self
+    /// Every passable authored `bunker_marker` with the player it goes to: the one whose HQ is
+    /// nearest among the seats on the marker's side of the map. An empty seat's markers go to
+    /// the ally beside it.
+    fn authored_base_defense_seats(&self) -> Vec<(PlayerId, poz2_map::AuthoredBaseDefense)> {
+        const MAX: f32 = poz2_map::BASE_DEFENSE_MARKER_MAX_DIST_M;
+        let starts = self.map.starting_positions();
+        let sides = self.map.team_starting_positions();
+        let same = |a: (f32, f32), b: (f32, f32)| dist_sq(a.0, a.1, b.0, b.1) < 1.0;
+        let mut out: Vec<(PlayerId, poz2_map::AuthoredBaseDefense)> = Vec::new();
+        for d in self.map.authored_base_defenses() {
+            if !d.passable {
+                continue;
+            }
+            let Some(&start) = starts.get(d.nearest_start_idx) else {
+                continue;
+            };
+            let Some(side) = sides.iter().find(|s| s.iter().any(|&at| same(at, start))) else {
+                continue;
+            };
+            let seat = self
+                .players
+                .iter()
+                .filter(|p| side.iter().any(|&at| same(at, (p.hq_x, p.hq_z))))
+                .map(|p| (dist_sq(d.x, d.z, p.hq_x, p.hq_z), p.id))
+                .filter(|&(far, _)| far <= MAX * MAX)
+                .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            if let Some((_, pid)) = seat {
+                out.push((pid, d));
+            }
+        }
+        out.sort_by_key(|(pid, d)| (*pid, d.nearest_start_idx, d.entity_id));
+        out
+    }
+
+    /// Stand one emplacement on each authored `bunker_marker`, as retail does: its
+    /// `army_bag/starting_buildings` entry of key `bunker` is one building a marker.
+    /// Returns, by team, whether it got any; such a team's layout is the map author's and
+    /// nothing is added to it.
+    pub(crate) fn place_authored_base_defenses(&mut self) -> [bool; 2] {
+        let mut teams = [false; 2];
+        for (pid, d) in self.authored_base_defense_seats() {
+            if self.authored_marker_stands(d.x, d.z) {
+                self.push_base_defense(pid, (d.x, d.z, d.yaw));
+                teams[usize::from(self.players[pid as usize].team.min(1))] = true;
+            }
+        }
+        teams
+    }
+
+    /// The checked fallback sites, for a team whose side of the map has no usable marker.
+    pub(crate) fn place_fallback_base_defenses(&mut self, pid: PlayerId) {
+        for site in self.fallback_base_defense_sites(pid) {
+            self.push_base_defense(pid, site);
+        }
+    }
+
+    /// Stand `pid`'s army's base emplacement at `(x, z)` facing `yaw`, finished.
+    pub(crate) fn push_base_defense(&mut self, pid: PlayerId, (x, z, yaw): (f32, f32, f32)) {
+        let Some((team, faction)) = self
             .players
             .get(pid as usize)
-            .map(|p| (p.hq_x, p.hq_z, p.team, p.faction))
+            .map(|p| (p.team, p.faction))
         else {
             return;
         };
-        let mut sites: Vec<(f32, f32, f32)> = Vec::new();
-        for m in self.map.authored_base_defenses_near(hx, hz) {
-            if self.authored_site_clear(m.x, m.z, &sites) {
-                sites.push((m.x, m.z, m.yaw));
-            }
-        }
-        if sites.is_empty() {
-            sites = self.fallback_base_defense_sites(pid);
-        }
         let hp = BaseDefenseKind::for_faction(faction).max_hp();
-        for (x, z, yaw) in sites {
-            let id = self.next_building_id;
-            self.next_building_id += 1;
-            self.buildings.push(PlacedBuilding {
-                id,
-                owner: pid,
-                team,
-                kind: BuildingKind::BaseBunker,
-                x,
-                z,
-                yaw,
-                hp,
-                max_hp: hp,
-                fire_cooldown: 0.0,
-                build_progress: 1.0,
-                build_time_secs: 0.0,
-                rally_point: None,
-                production_queue: Vec::new(),
-            });
-            self.nav.set_obstacle_disc(
-                x,
-                z,
-                building_obstacle_radius(BuildingKind::BaseBunker),
-                true,
-            );
-        }
+        let id = self.next_building_id;
+        self.next_building_id += 1;
+        self.buildings.push(PlacedBuilding {
+            id,
+            owner: pid,
+            team,
+            kind: BuildingKind::BaseBunker,
+            x,
+            z,
+            yaw,
+            hp,
+            max_hp: hp,
+            fire_cooldown: 0.0,
+            build_progress: 1.0,
+            build_time_secs: 0.0,
+            rally_point: None,
+            production_queue: Vec::new(),
+        });
+        self.nav.set_obstacle_disc(
+            x,
+            z,
+            building_obstacle_radius(BuildingKind::BaseBunker),
+            true,
+        );
     }
 
     // ------------------------------------------------------------------
@@ -521,10 +573,10 @@ impl SimWorld {
     // ------------------------------------------------------------------
 
     /// Whether `player_id` already has its one `sbps` officer (alive or in a production
-    /// queue). Always false for a squad that is not a US Forces officer. A dead officer
-    /// frees the slot again.
+    /// queue). Always false for a squad that is neither a US Forces officer nor the British
+    /// one. A dead officer frees the slot again.
     pub fn officer_cap_reached(&self, player_id: PlayerId, sbps: &str) -> bool {
-        if !is_usf_officer(sbps) {
+        if !is_usf_officer(sbps) && sbps != crate::base::british_company_tanks::BRITISH_OFFICER {
             return false;
         }
         let alive = self
@@ -582,13 +634,9 @@ impl SimWorld {
             .unwrap_or(0.0);
         let (fx, fz) = (hq_yaw.psin(), hq_yaw.pcos());
         let (rx, rz) = (fz, -fx);
-        let hw = self.playable_width * 0.46;
-        let hh = self.playable_height * 0.46;
+        let yard = self.playable_bounds_share(0.46);
         let at = |side: f32, fwd: f32| {
-            (
-                (hx + rx * side + fx * fwd).clamp(-hw, hw),
-                (hz + rz * side + fz * fwd).clamp(-hh, hh),
-            )
+            yard.clamp(hx + rx * side + fx * fwd, hz + rz * side + fz * fwd)
         };
         // The post rises on its own base pad (m22 base modules), else beside the HQ.
         let site = self
@@ -793,90 +841,6 @@ impl SimWorld {
         let (x, z) = (sq.x, sq.z);
         self.refund(player_id, refund);
         self.push_ticker(x, z, "UPGRADE CANCELLED", TickerKind::Bounce);
-    }
-
-    // ------------------------------------------------------------------
-    // 5. Team-weapon decrew
-    // ------------------------------------------------------------------
-
-    /// A crewed team weapon down to its last soldier: the gun drops where it stands as a
-    /// neutral recrewable weapon (keeping its army, role and retail squad), the survivor
-    /// runs off the map, and the squad counts as wiped (popcap freed).
-    pub(crate) fn step_team_weapon_decrew(&mut self) {
-        let doomed: Vec<SquadId> = self
-            .squads
-            .values()
-            .filter(|sq| {
-                sq.role.is_team_weapon()
-                    && sq.models == 1
-                    && sq.max_models > 1
-                    && sq.garrisoned_in.is_none()
-                    && sq.boarded_in.is_none()
-            })
-            .map(|sq| sq.id)
-            .collect();
-        for sid in doomed {
-            let Some((owner, team, faction, x, z, yaw)) = self
-                .squads
-                .get(&sid)
-                .map(|s| (s.owner, s.team, s.origin_faction, s.x, s.z, s.facing_yaw))
-            else {
-                continue;
-            };
-            let (exit_x, exit_z) = self.offmap_entry_point(owner);
-            let waypoints = self.nav.find_path_for(x, z, exit_x, exit_z, false);
-            let id = self.next_fx_id;
-            self.next_fx_id += 1;
-            self.fleeing_crew.push(FleeingCrewman {
-                id,
-                owner,
-                team,
-                faction,
-                x,
-                z,
-                yaw,
-                exit_x,
-                exit_z,
-                waypoints,
-                remaining_secs: FLEEING_CREW_MAX_SECS,
-            });
-            if let Some(sq) = self.squads.get_mut(&sid) {
-                sq.models = 0;
-                sq.model_hps.clear();
-                sq.current_model_hp = 0.0;
-            }
-            self.push_ticker(x, z, "WEAPON ABANDONED!", TickerKind::Critical);
-            // Drops the gun (with its retail squad) and frees the popcap.
-            self.cleanup_dead_squads(vec![sid]);
-        }
-    }
-
-    fn step_fleeing_crew(&mut self) {
-        for c in &mut self.fleeing_crew {
-            c.remaining_secs -= SIM_DT;
-            let mut budget = FLEEING_CREW_SPEED * SIM_DT;
-            while budget > 0.0 {
-                let (tx, tz) = c.waypoints.first().copied().unwrap_or((c.exit_x, c.exit_z));
-                let (dx, dz) = (tx - c.x, tz - c.z);
-                let d = (dx * dx + dz * dz).sqrt();
-                if d <= budget {
-                    c.x = tx;
-                    c.z = tz;
-                    budget -= d;
-                    if c.waypoints.is_empty() {
-                        c.remaining_secs = 0.0;
-                        break;
-                    }
-                    c.waypoints.remove(0);
-                } else {
-                    c.x += dx / d * budget;
-                    c.z += dz / d * budget;
-                    c.yaw = dx.patan2(dz);
-                    budget = 0.0;
-                }
-            }
-        }
-        self.fleeing_crew.retain(|c| c.remaining_secs > 0.0);
     }
 
     // ------------------------------------------------------------------
@@ -1085,14 +1049,12 @@ impl SimWorld {
         let Some(sq) = self.squads.get(&squad_id) else {
             return false;
         };
-        let (hw, hh) = (self.playable_width * 0.5, self.playable_height * 0.5);
         sq.owner == player_id
             && sq.models > 0
             && !sq.retreating
             && sq.boarded_in.is_none()
             && is_pathfinder(sq)
-            && x.abs() <= hw
-            && z.abs() <= hh
+            && self.is_inside_playable(x, z)
             && !self.nav.is_blocked_world(x, z)
             && self.radio_beacon_recharge_secs(squad_id) <= 0.0
             && !self.beacon_limit_reached(player_id)
@@ -1326,6 +1288,7 @@ impl SimWorld {
                 .iter()
                 .any(|r| r.team == team && dist_sq(r.x, r.z, x, z) <= r.radius * r.radius)
             || self.retail_reveal_with_los(team, x, z)
+            || self.fleeing_crew_sees(team, x, z)
             || self.static_vision_reaches(team, x, z)
     }
 
@@ -1386,7 +1349,7 @@ impl SimWorld {
     // Per tick and hash
     // ------------------------------------------------------------------
 
-    /// Per tick (after [`SimWorld::step_team_weapon_decrew`]): fleeing crews, paradrops, radio beacons, emplacement rubble, fog
+    /// Per tick (after `SimWorld::step_team_weapon_decrew`): fleeing crews, paradrops, radio beacons, emplacement rubble, fog
     /// linger, and the refunds of finished upgrades.
     pub(crate) fn step_retail_mechanics(&mut self) {
         self.step_fleeing_crew();
@@ -1455,6 +1418,9 @@ impl SimWorld {
             mix(h, c.id as u64);
             mix(h, c.x.to_bits() as u64 | (c.z.to_bits() as u64) << 32);
             mix(h, c.remaining_secs.to_bits() as u64);
+        }
+        for (id, v) in &self.fleeing_crew_vitals {
+            mix(h, u64::from(*id) | (v.hp.to_bits() as u64) << 32);
         }
         for l in &self.fow_lingers {
             mix(h, l.team as u64);

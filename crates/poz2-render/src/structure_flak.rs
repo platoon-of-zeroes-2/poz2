@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use crate::ice_surface::SurfaceHeight;
+use crate::minimap::PlaneOnMap;
 use bevy::prelude::*;
 use bevy::transform::TransformSystem;
 use poz2_art::{RgmBone, RgmSubmesh};
@@ -297,18 +298,12 @@ fn cranked(laid: Vec2, want: Vec2, secs: f32) -> Vec2 {
     )
 }
 
-/// The enemy planes of `team` as they are drawn.
-type Planes<'w, 's> = (
-    Query<'w, 's, (&'static crate::AircraftVisual, &'static GlobalTransform)>,
-    Query<'w, 's, (&'static crate::battle_fx::LoiterPlaneVisual, &'static GlobalTransform)>,
-);
+/// Every plane as it is drawn, whatever it flies for: the guns fire at strikes, patrols, smoke and
+/// recon planes and transports alike (`SimWorld::aircraft_in_flight`).
+type Planes<'w, 's> = Query<'w, 's, (&'static PlaneOnMap, &'static GlobalTransform)>;
 
-fn enemy_planes((runs, loiters): &Planes, world: &SimWorld, team: u8) -> Vec<Vec3> {
-    let runs = runs.iter().filter(|(plane, _)| plane.team() != team).map(|(_, at)| at.translation());
-    let strikes = world.active_loiter_strikes();
-    let theirs = |id: u32| strikes.iter().any(|l| l.id == id && l.team != team);
-    let loiters = loiters.iter().filter(|(plane, _)| theirs(plane.strike_id)).map(|(_, at)| at.translation());
-    runs.chain(loiters).collect()
+fn enemy_planes(planes: &Planes, team: u8) -> Vec<Vec3> {
+    planes.iter().filter(|(plane, _)| plane.team != team).map(|(_, at)| at.translation()).collect()
 }
 
 /// Turns every mounted gun to what its structure fires at or, when that has nothing to do on
@@ -337,7 +332,7 @@ pub(crate) fn lay_flak(
         let place = place.affine() * bevy::math::Affine3A::from_translation(gun.origin);
         let into = place.inverse();
         let ring_at = place.transform_point3(gun.carriage.ring);
-        let planes = enemy_planes(&planes, world, team);
+        let planes = enemy_planes(&planes, team);
         let nearest = |to: Vec3, within: f32| {
             let off = |p: &Vec3| p.xz().distance(to.xz());
             planes.iter().copied().filter(|p| off(p) < within).min_by(|a, b| off(a).total_cmp(&off(b)))
@@ -529,6 +524,7 @@ mod tests {
                 is_sniper: false,
                 sniper_kill: false,
                 weapon_stem: poz2_sim::combat::weapon_stem::WeaponStem::EMPTY,
+                ..Default::default()
             };
             let world = &mut app.world_mut().resource_mut::<SimResource>().into_inner().world;
             world.tick += 1;
@@ -560,26 +556,9 @@ mod tests {
 
         // A plane over it: it looks up at that by itself, and a shot at it goes there.
         let over = Vec3::new(from.0 + 15.0, 40.0, from.1 + 10.0);
-        let plane = poz2_sim::ActiveAircraft {
-            id: 1,
-            owner: 1,
-            team: 1,
-            mission: poz2_sim::AircraftMission::SmokeRun,
-            start_x: 0.0,
-            start_z: 0.0,
-            end_x: 10.0,
-            end_z: 0.0,
-            x: over.x,
-            z: over.z,
-            yaw: 0.0,
-            flown_m: 0.0,
-            speed_mps: 0.0,
-            sight_radius_m: 10.0,
-            drops_done: 0,
-            drops_total: 0,
-            name: String::new(),
-        };
-        app.world_mut().spawn((crate::AircraftVisual::of(plane), Transform::from_translation(over)));
+        // One of its own side nearer by is none of its business.
+        app.world_mut().spawn((PlaneOnMap { team: 0 }, Transform::from_translation(over - Vec3::new(14.0, 0.0, 4.0))));
+        app.world_mut().spawn((PlaneOnMap { team: 1 }, Transform::from_translation(over)));
         app.world_mut().resource_mut::<SimResource>().into_inner().world.last_shots.clear();
         (0..((WATCHES_SECS + 3.0) / FRAME_SECS) as usize).for_each(|_| app.update());
         let up = |app: &mut App| {

@@ -395,9 +395,9 @@ fn audit_map(stem: &str, vfs: &poz2_vfs::Vfs, db: &ArmyStatsDb, tally: &mut Tall
     audit_supply(stem, &mut w, tally);
 }
 
-/// All 44 automatch maps: water, houses, territory and a five-army base build.
+/// All automatch maps: water, houses, territory and a five-army base build.
 #[test]
-fn m73_forty_four_map_structural_torture_suite() {
+fn ranked_map_structural_torture_suite() {
     let Some(lv) = crate::combat::veterancy_and_ballistics_tests::live() else {
         return;
     };
@@ -434,8 +434,8 @@ fn m73_forty_four_map_structural_torture_suite() {
         RETAIL_AUTOMATCH_LINEUP.len(),
         "every automatch map loaded"
     );
-    // 1514 with the small thatched cottages (`poz2_map::CLOSED_HOUSES`).
-    assert!(tally.houses >= 1477, "houses {}", tally.houses);
+    // 1308, the small thatched cottages (`poz2_map::CLOSED_HOUSES`) included.
+    assert!(tally.houses >= 1300, "houses {}", tally.houses);
     assert_eq!(
         tally.base_sites,
         tally.starts * 16,

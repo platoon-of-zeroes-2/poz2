@@ -264,6 +264,8 @@ fn m62_named_body_and_weapon_fixes() {
         Some(K::GermanLuftwaffeGuard)
     );
     assert_eq!(retail_slot_body("terror_officer_squad_mp", K::OkwSturmOffizier, 2), Some(K::OkwOber));
+    assert_eq!(retail_slot_body("air_support_officer_squad_mp", K::BritishOfficer, 0), Some(K::BritishOfficer));
+    assert_eq!(retail_slot_body("air_support_officer_squad_mp", K::BritishOfficer, 3), Some(K::BritishOfficerGuard));
     assert_eq!(crate::commissar_slot_kind("commissar_commander_squad_mp", 2), K::SovietCommissarGuard);
     assert_eq!(retail_slot_body("commissar_squad_mp", K::SovietPenal, 1), None, "commissar slots stay in BUG-176's table");
     assert_eq!(retail_slot_body("partisans_smg_mp", K::SovietPartisanSmg, 1), Some(K::SovietPartisanSmgB));

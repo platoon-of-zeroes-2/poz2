@@ -490,6 +490,7 @@ fn grenade_dodge_starts_at_level_ten() {
         radius: 5.0,
         secs_left: 1.5,
         satchel: false,
+        shell: false,
     }];
     let clear = |x: f32, z: f32| {
         let h = &obs.incoming_hazards[0];

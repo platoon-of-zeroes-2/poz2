@@ -92,9 +92,20 @@ pub enum SolidVerdict {
     OddFlags([bool; 3]),
 }
 
-/// The solid-table verdict for one `attrib/ebps/environment/**` or `attrib/ebps/gameplay/**`
-/// blueprint: `None` when it does not close the ground (`impass_ext/land` unset), else its
-/// row or the rule that already covers it. `folder` is the blueprint's art folder
+/// Whether the solid table answers for the blueprint at `vfs_path`: all of
+/// `attrib/ebps/environment/**` and `attrib/ebps/gameplay/**`, and the one prop of
+/// `attrib/ebps/props/` that stands on a ranked map. The rest of that folder are the crates
+/// that commanders and transports drop, which the sim keeps as supply crates.
+pub fn in_solid_table_scope(vfs_path: &str) -> bool {
+    vfs_path.ends_with(".rgd")
+        && (vfs_path.starts_with("attrib/ebps/environment/")
+            || vfs_path.starts_with("attrib/ebps/gameplay/")
+            || vfs_path == "attrib/ebps/props/supply_drop_medical_supplies.rgd")
+}
+
+/// The solid-table verdict for one blueprint [`in_solid_table_scope`]: `None` when it does
+/// not close the ground (`impass_ext/land` unset), else its row or the rule that already
+/// covers it. `folder` is the blueprint's art folder
 /// ([`poz2_map::EbpFolderIndex::folder_of`]).
 ///
 /// The crush tier is the `impass_ext` flag ladder (`light_crush`, `medium_crush`,

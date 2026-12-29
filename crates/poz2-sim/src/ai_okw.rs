@@ -106,7 +106,7 @@ impl SimWorld {
         let Some(kind) = kind else {
             return Vec::new();
         };
-        let half = (self.playable_width * 0.5, self.playable_height * 0.5);
+        let half = self.playable_bounds();
         let radius = building_obstacle_radius(kind);
         let blocked = self.placement_obstacles();
         let steps = (TRUCK_FAR_M / TRUCK_GRID_M) as i32;

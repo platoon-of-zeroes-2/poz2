@@ -88,6 +88,21 @@ fn every_new_option_flips_and_is_saved() {
     assert_eq!(back.unit_bar_position, UnitBarPosition::Bottom);
 }
 
+/// Each layout keeps a place of its own for the unit bar, and both offer both.
+#[test]
+fn playtest_fix_the_unit_bar_moves_in_either_layout() {
+    use crate::hud_layout::HudLayout;
+    let mut o = GameOptions { hud_layout: HudLayout::Compact, ..Default::default() };
+    assert_eq!(o.unit_bar(), UnitBarPosition::Bottom, "between the corners until asked");
+    o.toggle(OptionsRow::UnitBarPosition);
+    assert_eq!(o.unit_bar(), UnitBarPosition::TopRight);
+    assert_eq!(o.value_text(OptionsRow::UnitBarPosition), UnitBarPosition::TopRight.label());
+    o.toggle(OptionsRow::UnitBarPosition);
+    assert_eq!((o.unit_bar(), o.unit_bar_position), (UnitBarPosition::Bottom, UnitBarPosition::TopRight));
+    // The Classic bottom bar stands against the command card, not on the event feed.
+    assert_eq!(UnitBarPosition::Bottom.node().justify_content, JustifyContent::FlexEnd);
+}
+
 #[test]
 fn the_host_rule_is_on_by_default_and_named_when_off() {
     let field = MatchRuleField::QolHelpers;

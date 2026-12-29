@@ -183,18 +183,18 @@ fn summary_line(state: &LobbyState) -> (String, usize) {
 #[test]
 fn one_line_sums_the_rules_up_and_reset_takes_them_back() {
     let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
-    assert_eq!(summary_line(&state), ("VP 500 | Standard Res | Standard Start | Fog ON".into(), 0));
+    assert_eq!(summary_line(&state), ("VP 500 | Standard Res | Team Pick | Fog ON".into(), 0));
     state.cycle_match_rule(MatchRuleField::VictoryMode);
     state.cycle_match_rule(MatchRuleField::Resources);
     state.cycle_match_rule(MatchRuleField::UnitTransfers);
     state.apply_m41_button(M41LobbyButton::Fog);
     state.apply_m41_button(M41LobbyButton::MapSides);
-    assert_eq!(summary_line(&state), ("VP 1000 | High Res | Standard Start | Fog OFF | +1".into(), 4));
+    assert_eq!(summary_line(&state), ("VP 1000 | High Res | Team Pick | Fog OFF | +1".into(), 4));
     assert_eq!(match_rules_sheet::map_sides(&state).0, MapSides::Standard, "after the coin toss");
     apply_button(&mut state, LobbyButton::ResetRules);
-    assert_eq!(summary_line(&state), ("VP 500 | Standard Res | Standard Start | Fog ON".into(), 0));
+    assert_eq!(summary_line(&state), ("VP 500 | Standard Res | Team Pick | Fog ON".into(), 0));
     assert_eq!(match_rules_sheet::map_sides(&state).0, MapSides::Random);
-    assert_eq!(state.active_match_rules(), poz2_sim::MatchRules::default());
+    assert_eq!(state.active_match_rules(), poz2_sim::MatchRules::lobby_default());
 }
 
 /// The side of the map goes round its three settings, and the pins and the launch follow.

@@ -578,7 +578,7 @@ fn live_all_163_squads_fit_the_fixed_4x3_card() {
         v.sort();
         v
     };
-    assert_eq!(stems.len(), 167);
+    assert_eq!(stems.len(), 170);
     let mut audited = 0;
     let mut census: BTreeMap<String, usize> = BTreeMap::new();
     let mut moved = Vec::new();
@@ -728,7 +728,7 @@ fn live_all_163_squads_fit_the_fixed_4x3_card() {
         "M39 command card: {} buttons moved off a shared retail position: {moved:?}",
         moved.len()
     );
-    assert_eq!(audited, 167, "every playable squad fielded");
+    assert_eq!(audited, 170, "every playable squad fielded");
 }
 
 // ---------------------------------------------------------------------------------------
@@ -789,15 +789,15 @@ fn walk_on_times(
     } else {
         w.route_offmap_infantry_arrival(id, 0, dest.0, dest.1);
     }
-    let (hw, hh) = (w.playable_width * 0.5, w.playable_height * 0.5);
+    let bounds = w.playable_bounds();
     let sq = &w.squads[&id];
-    let outside = (sq.x.abs() - hw).max(sq.z.abs() - hh);
+    let outside = bounds.edges_from(sq.x, sq.z).iter().fold(f32::MIN, |o, e| o.max(-e.0));
     let (mut cross, mut arrive) = (f32::NAN, f32::NAN);
     for t in 1..=(90 * SIM_TICK_HZ) {
         w.step();
         let Some(sq) = w.squads.get(&id) else { break };
         let secs = t as f32 * SIM_DT;
-        if cross.is_nan() && sq.x.abs() <= hw && sq.z.abs() <= hh {
+        if cross.is_nan() && bounds.contains(sq.x, sq.z) {
             cross = secs;
         }
         if dist_sq(sq.x, sq.z, dest.0, dest.1) <= 6.0 * 6.0 {
@@ -880,7 +880,7 @@ fn live_walk_on_times_on_four_retail_maps() {
             assert!(cross <= 4.0, "{query} {stem}: {cross} s to cross in");
             rows.push(format!(
                 "{query} {stem} speed {speed:.1}: HQ ({hx:.0},{hz:.0}) {:.0} m from its nearest edge; entry→HQ {:.0} m; out {outside:.1} m (was {before_out:.1}); edge in {cross:.1} s (was ~{:.1} s); at rally {arrive:.1} s ({:.0} m from entry)",
-                (w.playable_width * 0.5 - hx.abs()).min(w.playable_height * 0.5 - hz.abs()),
+                w.playable_bounds().edges_from(hx, hz).iter().fold(f32::MAX, |d, e| d.min(e.0)),
                 dist_sq(ex, ez, hx, hz).sqrt(),
                 before_out / speed.max(2.0),
                 dist_sq(ex, ez, rally.0, rally.1).sqrt(),

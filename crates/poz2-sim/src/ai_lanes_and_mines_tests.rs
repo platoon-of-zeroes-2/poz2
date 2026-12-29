@@ -1204,6 +1204,7 @@ fn bug316_a_suppressed_squad_waits_a_strike_out_at_its_exit() {
             z: 0.0,
             radius: 10.0,
             secs_left: 10.0,
+                    unmarked: None,
         }];
         let out = think(&obs);
         let [SimCommand::Move { x, z, .. }] = out[..] else {
@@ -1319,6 +1320,7 @@ fn bug316_nobody_just_out_of_a_strike_is_led_back_across_it() {
         z: 0.0,
         radius: 10.0,
         secs_left: 10.0,
+                    unmarked: None,
     }];
     let out = think(&obs, beyond());
     let [SimCommand::Move { x, z, .. }] = out[..] else {
@@ -1460,6 +1462,7 @@ fn bug321_a_squad_between_a_strafe_and_a_strike_takes_one_way_out() {
         z: 0.0,
         radius: 10.0,
         secs_left: 10.0,
+                    unmarked: None,
     };
     let mut w = vehicles::bulletins_and_crush_tests::world(Faction::Soviet, Faction::Wehrmacht);
     let id = w.spawn_squad(0, SquadRole::RocketArtillery).unwrap();
@@ -1519,6 +1522,7 @@ fn bug322_an_armored_car_is_out_of_a_strike_in_seconds() {
         z: 0.0,
         radius: 10.0,
         secs_left: 10.0,
+                    unmarked: None,
     };
     let mut obs = w.observe(0);
     obs.m66.artillery = vec![strike];

@@ -1082,8 +1082,12 @@ impl SimWorld {
             .iter()
             .filter(|d| !d.destroyed && d.hp > 0.0 && d.build_progress >= 0.999)
             .filter_map(|d| {
-                // BUG-277 (M69): the Command Post reinforces, the Medic Station does not.
-                if d.kind == FieldDefenseKind::Bunker && d.bunker_upgrade == BunkerUpgrade::Command
+                // BUG-277 (M69): the Command Post reinforces, the Medic Station does not. It
+                // goes on when its ground is cut off or lost (issue #96): retail asks for
+                // supplied ground to buy `bunker_command_mp` (`required_in_territory`), and
+                // `bunker_mp` `spawner_ext` has no `reinforce_requirements`.
+                if d.kind == FieldDefenseKind::Bunker
+                    && d.bunker_upgrade.has(BunkerUpgrade::Command)
                 {
                     let r = crate::base::bunker_upgrades::COMMAND_BUNKER_REINFORCE_M;
                     return Some((d.team, d.x, d.z, r * r));
@@ -1392,6 +1396,8 @@ impl SimWorld {
                 &source,
             );
             self.last_shots.push(ShotEvent {
+                shooter_id: None,
+                hardpoint: Some(1),
                 from: (x, z),
                 to: (tx, tz),
                 team,

@@ -340,3 +340,43 @@ fn a_spectator_finds_the_match_and_sees_it_to_the_end() {
         thread::sleep(Duration::from_millis(10));
     }
 }
+
+/// Two friends ready for either side wait once on each, take the side that fills first with the
+/// army they named for it, and are out of the queue for the other.
+#[test]
+fn two_friends_on_both_sides_take_the_match_that_pops_first() {
+    let mm = matchmaker(None, by_hand());
+    let addr = mm.local_addr().to_string();
+    let mut friends = [Player::new(&addr, "Ann"), Player::new(&addr, "Bob")];
+    let code = friends[0].create(TeamSize::TwoVTwo, "soviet");
+    friends[1].join(&code, "aef");
+    friends[1].party("welcome", |v| v.members.len() == 2);
+    friends[1].send(DirectoryMsg::PartyBothSides { both_sides: true });
+    assert!(friends[1].error().contains("leader"));
+    friends[0].send(DirectoryMsg::PartyBothSides { both_sides: true });
+    let view = friends[0].party("both sides", |v| v.both_sides);
+    assert!(view.blocked.unwrap().contains("Axis army"));
+    for (friend, army) in friends.iter().zip(["german", "okw"]) {
+        friend.send(DirectoryMsg::PartyAltFaction { faction: Some(army.into()) });
+    }
+    friends[1].send(DirectoryMsg::PartyReady { ready: true });
+    let view = friends[0].party("ready party", |v| v.blocked.is_none());
+    assert_eq!(view.members[1].alt_faction.as_deref(), Some("west_german"));
+    friends[0].send(DirectoryMsg::PartySearch { vetoes: Vec::new(), extra_modes: Vec::new(), also_vs_ai: None });
+    for friend in &mut friends {
+        friend.party("search", |v| v.queued);
+        let sides = |m: &DirectoryMsg| matches!(m, DirectoryMsg::Searching(s) if s.active_factions.len() == 2);
+        friend.wait("search on both sides", sides);
+    }
+    assert_eq!(mm.queued(), 2, "each friend counts once");
+
+    let mut foes = [Player::new(&addr, "S1"), Player::new(&addr, "S2")];
+    for (foe, army) in foes.iter().zip(["soviet", "british"]) {
+        foe.queue(TeamSize::TwoVTwo, army);
+    }
+    let found = friends[0].found();
+    assert_eq!((found.team, friends[1].found().team, foes[0].found().team), (1, 1, 0));
+    let own: Vec<&str> = found.roster[1].iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(own, ["Ann", "Bob"]);
+    assert_eq!(mm.queued(), 0, "nobody waits for the Allied side any more");
+}

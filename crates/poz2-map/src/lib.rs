@@ -33,6 +33,7 @@ pub mod crush;
 pub mod holds;
 pub mod sight;
 pub mod large_props;
+pub mod playable_frame;
 pub mod portable_math;
 pub mod solids;
 pub mod vehicle_props;
@@ -58,13 +59,15 @@ pub use community_maps::{
 pub use cover_table::{RETAIL_PROP_COVER, retail_cover_level};
 pub use crush::{
     CrushTier, HEDGEROW_HP, HEDGEROW_SIMBOX, RETAIL_PROP_CRUSH, crush_profile_for_prop,
-    hedgerow_footprint, is_heavy_hedgerow, retail_crush_profile,
+    PropDurability, RetailPropRow, hedgerow_footprint, is_heavy_hedgerow, retail_crush_profile,
+    retail_prop_durability,
 };
 pub use holds::{CLOSED_HOUSES, RETAIL_HOLDS, is_retail_hold, retail_hold};
 pub use sight::{
     RETAIL_HOUSES_SEEN_THROUGH, RETAIL_SIGHT_BLOCKERS, house_blocks_sight, retail_sight_blocker,
 };
 pub use large_props::{RETAIL_LARGE_COVER_PROPS, large_cover_footprint, large_cover_prop};
+pub use playable_frame::{PlayableBounds, RETAIL_PLAYABLE_FRAMES, retail_playable_frame};
 pub use solids::{RETAIL_SOLID_PROPS, RetailSolidProp, SolidFootprint, retail_solid_prop};
 pub use vehicle_props::{
     RETAIL_VEHICLE_PROPS, RetailVehicleProp, VehiclePropGroup, retail_vehicle_prop,
@@ -454,10 +457,9 @@ pub struct CoverObject {
     pub level: u8,
     /// Lightest vehicle crush class that drives through it (retail `impass_ext`).
     pub crush_tier: CrushTier,
-    /// Remaining hitpoints. Blasts and cannon shells chip `Heavy` and `Uncrushable`
-    /// props down; at 0 the prop breaks open.
+    /// Remaining hitpoints. Blasts and cannon shells wear them down; at 0 the prop breaks.
     pub hp: f32,
-    /// Retail `health_ext/hitpoints`.
+    /// Retail `health_ext/hitpoints`; 0 for one that cannot be destroyed.
     pub max_hp: f32,
     /// A hedgerow segment ([`is_heavy_hedgerow`]): infantry cannot walk through it.
     pub blocks_infantry: bool,
@@ -501,15 +503,27 @@ impl CoverObject {
         let pz = self.z + self.tangent_z * along;
         ((wx - px).powi(2) + (wz - pz).powi(2)).sqrt()
     }
+
+    /// Distance from `(wx, wz)` to this object's footprint (m), 0 inside it.
+    pub fn distance_to_box(&self, wx: f32, wz: f32) -> f32 {
+        let (dx, dz) = (wx - self.x, wz - self.z);
+        let along = (dx * self.tangent_x + dz * self.tangent_z).abs() - self.half_len;
+        let across = (dz * self.tangent_x - dx * self.tangent_z).abs() - self.half_depth;
+        let (along, across) = (along.max(0.0), across.max(0.0));
+        (along * along + across * across).sqrt()
+    }
 }
 
-/// Result of [`CoverGrid::damage_objects_near`].
+/// Result of [`CoverGrid::wear_objects_near`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CoverDamageReport {
     /// SGB entity ids of props that broke (despawn them).
     pub destroyed: Vec<u32>,
     /// `(entity_id, hp left)` of props that took damage and still stand.
     pub damaged: Vec<(u32, f32)>,
+    /// How far from the hit (m) the ground of a broken prop can lie: a long one reaches out
+    /// of the blast that broke it.
+    pub reach: f32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -640,10 +654,46 @@ impl CoverGrid {
         })
     }
 
-    /// A blast or shell hits `(wx, wz)`. `Light` and `Medium` props whose centre is within
-    /// `radius_m` break outright (as [`Self::destroy_objects_near`]). `Heavy` and
-    /// `Uncrushable` props whose centre line is within `radius_m` lose `damage` hitpoints
-    /// and break at 0, so two to four anti-tank shells open a hedgerow.
+    /// Every destructible prop whose box is within `radius_m` of `(wx, wz)` loses the
+    /// hitpoints `damage(prop, gap in metres)` answers, whatever its crush tier, and breaks
+    /// at 0. A prop with no `max_hp` is invincible in retail and never breaks.
+    pub fn wear_objects_near(
+        &mut self,
+        wx: f32,
+        wz: f32,
+        radius_m: f32,
+        playable_w: f32,
+        playable_h: f32,
+        mut damage: impl FnMut(&CoverObject, f32) -> f32,
+    ) -> CoverDamageReport {
+        let mut report = CoverDamageReport::default();
+        for obj in &mut self.objects {
+            if !obj.destructible || obj.max_hp <= 0.0 {
+                continue;
+            }
+            let gap = obj.distance_to_box(wx, wz);
+            if gap > radius_m {
+                continue;
+            }
+            let dealt = damage(obj, gap);
+            if dealt <= 0.0 {
+                continue;
+            }
+            obj.hp = (obj.hp - dealt).max(0.0);
+            if obj.hp > 0.0 {
+                report.damaged.push((obj.entity_id, obj.hp));
+            } else {
+                let far = gap + 2.0 * (obj.half_len + obj.half_depth);
+                report.reach = report.reach.max(far);
+            }
+        }
+        report.destroyed = self.remove_objects_where(playable_w, playable_h, |obj| {
+            obj.max_hp > 0.0 && obj.hp <= 0.0
+        });
+        report
+    }
+
+    /// [`Self::wear_objects_near`] with the same `damage` for every prop in reach.
     pub fn damage_objects_near(
         &mut self,
         wx: f32,
@@ -653,27 +703,7 @@ impl CoverGrid {
         playable_w: f32,
         playable_h: f32,
     ) -> CoverDamageReport {
-        let r2 = radius_m * radius_m;
-        let mut report = CoverDamageReport::default();
-        for obj in &mut self.objects {
-            if !obj.destructible || obj.crush_tier < CrushTier::Heavy {
-                continue;
-            }
-            if obj.distance_to_line(wx, wz) <= radius_m && damage > 0.0 {
-                obj.hp = (obj.hp - damage).max(0.0);
-                if obj.hp > 0.0 {
-                    report.damaged.push((obj.entity_id, obj.hp));
-                }
-            }
-        }
-        report.destroyed = self.remove_objects_where(playable_w, playable_h, |obj| {
-            if obj.crush_tier >= CrushTier::Heavy {
-                obj.hp <= 0.0
-            } else {
-                (obj.x - wx).powi(2) + (obj.z - wz).powi(2) <= r2
-            }
-        });
-        report
+        self.wear_objects_near(wx, wz, radius_m, playable_w, playable_h, |_, _| damage)
     }
 
     /// A demolition or satchel charge goes off at `(wx, wz)`: every destructible prop whose
@@ -687,7 +717,7 @@ impl CoverGrid {
         playable_h: f32,
     ) -> Vec<u32> {
         self.remove_objects_where(playable_w, playable_h, |obj| {
-            obj.distance_to_line(wx, wz) <= radius_m
+            obj.max_hp > 0.0 && obj.distance_to_line(wx, wz) <= radius_m
         })
     }
 
@@ -1576,7 +1606,7 @@ impl ScenarioMap {
 
     /// Milestone 82 (BUG-465): the smallest distance (m) from any start to the playable
     /// rect's border. A base (HQ, its attached posts, racks and yard) needs
-    /// [`START_BUBBLE_RADIUS_M`] round its start; every ranked map leaves at least 31 m.
+    /// [`START_BUBBLE_RADIUS_M`] round its start.
     pub fn start_bubble_margin(&self) -> f32 {
         let (hw, hh) = (
             self.info.playable_width * 0.5,
@@ -4714,6 +4744,30 @@ mod tests {
     }
 
     #[test]
+    fn a_shell_wears_a_prop_by_the_distance_to_its_footprint() {
+        let boat = CoverObject {
+            entity_id: 7,
+            half_len: 12.0,
+            half_depth: 2.0,
+            hp: 100.0,
+            max_hp: 100.0,
+            ..Default::default()
+        };
+        assert_eq!(boat.distance_to_box(11.0, 1.0), 0.0);
+        assert!((boat.distance_to_box(15.0, 6.0) - 5.0).abs() < 1e-5);
+        let rock = CoverObject { entity_id: 8, x: 13.0, max_hp: 0.0, hp: 0.0, ..boat.clone() };
+        let mut grid = CoverGrid { width: 0, height: 0, cells: Vec::new(), objects: vec![boat, rock] };
+        let near = grid.wear_objects_near(13.0, 0.0, 4.0, 100.0, 100.0, |_, gap| 60.0 - gap);
+        assert_eq!(near.damaged, vec![(7, 41.0)], "one metre off its bow");
+        assert!(near.destroyed.is_empty());
+        let gone = grid.wear_objects_near(13.0, 0.0, 4.0, 100.0, 100.0, |_, _| 60.0);
+        assert_eq!(gone.destroyed, vec![7]);
+        assert!(gone.reach >= 25.0, "its stern lies {} m off", gone.reach);
+        assert_eq!(grid.objects.len(), 1, "nothing breaks a prop without hitpoints");
+        assert!(grid.breach_objects_near(13.0, 0.0, 4.0, 100.0, 100.0).is_empty());
+    }
+
+    #[test]
     fn crush_tiers_follow_retail_impass_ext() {
         assert!(CrushTier::Light.crushed_by(CrushTier::Light));
         assert!(!CrushTier::Medium.crushed_by(CrushTier::Light));
@@ -4786,7 +4840,7 @@ mod tests {
         );
     }
 
-    /// The first block's cell values as the 44 ranked maps hold them: open ground, the four
+    /// The first block's cell values as the ranked maps hold them: open ground, the four
     /// `impass_ext` flag ladders with and without the no-building bit, and terrain.
     #[test]
     fn compiled_cells_read_as_the_crush_tier_they_stop() {

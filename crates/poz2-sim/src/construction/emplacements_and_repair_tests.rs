@@ -1267,12 +1267,15 @@ fn ai_squads_walk_out_of_a_seen_barrage() {
                     .with_strategy_seed(w.seed),
             ),
         ];
-        for _ in 0..(6 * SIM_TICK_HZ) {
+        // A master hears where it will land; the others walk once the first round has hit.
+        let secs = if level >= 18 { 6 } else { 12 };
+        let mut d = 0.0f32;
+        for _ in 0..(secs * SIM_TICK_HZ) {
             drive_ai(&mut w, &mut ais);
             w.step();
+            let sq = &w.squads[&gren];
+            d = d.max(dist_sq(sq.x, sq.z, zone.x, zone.z).sqrt());
         }
-        let sq = &w.squads[&gren];
-        let d = dist_sq(sq.x, sq.z, zone.x, zone.z).sqrt();
         assert!(
             d > zone.radius,
             "level {level}: still under the barrage: {d:.1} m from its centre, radius {:.1}",

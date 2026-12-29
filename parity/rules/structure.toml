@@ -1,0 +1,247 @@
+# What the structural checks need to know about POZ2's side. Names of code symbols only.
+# When a symbol named here is gone, the check says so instead of passing.
+
+# --- what counts as reading a field -------------------------------------------------
+
+[evidence]
+# Functions that name fields without the running game using them: checks called only by tests
+# and the command line, and lists of words that sort abilities.
+not_readers = [
+    "classify_ability",
+    "decode_retail_bulletin_effects",
+    "decode_retail_commanders",
+    "decode_retail_unit",
+    "in_solid_table_scope",
+    "live_commander_construction_unlocks",
+    "load_retail_construct_rate",
+    "retail_solid_verdict",
+]
+
+# --- upgrades held in a one-of-N slot ----------------------------------------------
+
+[[one_of]]
+name = "bunker"
+enum = "BunkerUpgrade"
+crate = "poz2-sim"
+# The line that refuses a second upgrade. If it goes, the slot is no longer exclusive.
+gate = 'bunker_upgrade\s*==\s*BunkerUpgrade::None'
+offers = "bunker_upgrade_choices"
+holders = ["bunker_mp"]
+variants = { bunker_mg42_addition_mp = "Mg", bunker_medic_station_mp = "Medic", bunker_command_mp = "Command" }
+
+[[one_of]]
+name = "forward-assembly"
+enum = "ForwardAssemblyUpgrade"
+crate = "poz2-sim"
+gate = 'pub upgrade:\s*Option<ForwardAssemblyUpgrade>'
+holders = ["brit_forward_hq_mp", "brit_forward_hq_commander_mp"]
+variants = { fwd_hq_retreat_mp = "RetreatPoint", advanced_assembly_research_medics_mp = "MedicStation" }
+
+# Where a requirement tree is flattened into lists of needed and forbidden names.
+[flattener]
+function = "walk_requirements"
+# The code that decides whether the flat lists are met: one owned upgrade of several is enough.
+judge = "gates_status"
+crate = "poz2-sim"
+
+# --- abilities aimed with a direction -------------------------------------------------
+
+[directional]
+table = "DIRECTIONAL_AIR_STRIKES"
+crate = "poz2-sim"
+
+[[directional.aimed]]
+match = "*creeping*"
+symbol = 'BarrageCreeping\s*=>\s*M::DirectionalLine'
+kit_only = true
+how = "drawn as a line from the target point"
+
+[[directional.aimed]]
+match = "stuka_smoke_bomb*"
+symbol = 'fn is_smoke_plane_run'
+named = true
+how = "smoke run along the drag"
+
+# --- hardpoints ------------------------------------------------------------------------
+
+[hardpoints]
+crate = "poz2-sim"
+file = "vehicles/vehicle_secondary_weapons.rs"
+struct = "VehicleSecondaryWeapon"
+classifier = "classify"
+dummy = "is_dummy_weapon_stem"
+# Retail hardpoint field -> words that would name it in the struct.
+keeps = { parent_hardpoint = ["parent"], origin = ["origin", "muzzle", "offset"], heading = ["heading"] }
+# Mounts the sim turns with the turret.
+turret_mounts = ["Coaxial"]
+
+# --- vehicle crush class ------------------------------------------------------------------
+
+[crush]
+function = "retail_vehicle_crush_tier"
+crate = "poz2-sim"
+
+# --- shared recharge --------------------------------------------------------------------------
+
+[shared_timers]
+table = "SHARED_ABILITY_TIMERS"
+crate = "poz2-sim"
+
+# --- hand-typed copies of the global tuning file ------------------------------------------------
+
+[[constant]]
+retail = "combat/point_blank_range"
+poz2 = "POINT_BLANK_RANGE_M"
+
+[[constant]]
+retail = "reward/deal_damage_xp_multiplier"
+poz2 = "DEAL_DAMAGE_XP_MULT"
+
+[[constant]]
+retail = "reward/take_damage_xp_multiplier"
+poz2 = "TAKE_DAMAGE_XP_MULT"
+
+[[constant]]
+retail = "reward/resource_multiplier/fuel"
+poz2 = "XP_PER_FUEL"
+
+[[constant]]
+retail = "reward/resource_multiplier/manpower"
+poz2 = "XP_PER_MANPOWER"
+
+[[constant]]
+retail = "command_point_system/command_point_cost_table/command_point_01"
+poz2 = "CP_XP_PER_POINT"
+
+[[constant]]
+retail = "building_info/build_decrease"
+poz2 = "RETAIL_BUILD_DECREASE"
+
+[[constant]]
+retail = "combat/attacker_fow_area_reveal_radius"
+poz2 = "EMPLACEMENT_REVEAL_M"
+
+[[constant]]
+retail = "ui/hp_fade_begin_distance"
+poz2 = "HP_FADE_BEGIN_DISTANCE"
+
+[[constant]]
+retail = "ui/hp_fade_end_distance"
+poz2 = "HP_FADE_END_DISTANCE"
+
+# --- text -------------------------------------------------------------------------------------------
+
+[text]
+crate = "poz2-sim"
+stats_file = "poz2-sim/src/stats.rs"
+roster_function = "build_extended_roster"
+role_function = "role_for_sbps"
+
+# --- target choice and suppression ----------------------------------------------------------------
+
+[target_choice]
+file = "combat/target_choice.rs"
+
+[suppression]
+immune_role = "AtGun"
+name_list = "UNSUPPRESSED_GUN_SQUADS"
+
+[capture]
+site = "step_capture_points"
+
+# --- building blocks ---------------------------------------------------------------------------------
+
+[interpreters]
+# A loader steps over these by name and does nothing with them.
+stepped_over = ["add_aura", "ui_unit_modifier_action", "scar_function_call"]
+# Carried out by a function that knows the block by its fields, not by its name.
+by_shape = { artillery_attack = "collect_artillery" }
+
+# --- differences that other code already covers --------------------------------------------------------
+#
+# check    a check of checks.py, or the name of an embedded table
+# symbol   what covers them; when it is gone the names count again
+
+[[covered]]
+check = "capture"
+names = ["kubelwagen_squad_mp"]
+symbol = "KUBELWAGEN_CAPTURE_RATE"
+
+[[covered]]
+check = "capture"
+names = ["air_support_officer_squad_mp"]
+symbol = "OFFICER_CAPTURE_RATE"
+
+[[covered]]
+check = "suppression"
+names = ["flak_emplacement", "flak_emplacement_base"]
+symbol = "flak_emplacement_gun"
+why = "built as a structure"
+
+[[covered]]
+check = "suppression"
+names = ["raketenwerfer43_88mm_puppchen_antitank_gun_squad_mp"]
+symbol = "seal_at_gun"
+
+[[covered]]
+check = "RETAIL_WITHDRAW_ONLY_TEAM_WEAPONS"
+names = ["flak_emplacement", "flak_emplacement_base"]
+symbol = "flak_emplacement_gun"
+why = "built as a structure"
+
+[[covered]]
+check = "RETAIL_SUPPLY_UPGRADES"
+names = ["bunker_command_mp", "bunker_medic_station_mp", "bunker_mg42_addition_mp"]
+symbol = "bunker_upgrade_available"
+
+[[covered]]
+check = "RETAIL_SUPPLY_UPGRADES"
+names = ["concrete_bunker_mg42_mp", "concrete_bunker_repair_station_mp"]
+symbol = "concrete_bunker_commander_mp"
+why = "fitted while the bunker is built, never bought"
+
+[[covered]]
+check = "RETAIL_CAMO_BY_SBPS"
+names = ["pathfinder_squad_mp", "pathfinder_squad_recon_mp"]
+symbol = "PATHFINDER_CAMO"
+
+[[covered]]
+check = "RETAIL_CAMO_BY_SBPS"
+names = ["grenadier_squad_mp", "panzer_grenadier_squad_mp", "mg42_heavy_machine_gun_squad_mp"]
+symbol = "ambush_camouflage"
+
+[[covered]]
+check = "RETAIL_WRECKS"
+names = ["m4a3_sherman_mp"]
+symbol = "fallback hull"
+why = "the hull used when a vehicle has no wreck row; do not delete it"
+
+[[covered]]
+check = "RETAIL_SQUAD_POP_BUILD"
+names = [
+    "brit_17_pounder_at_gun_squad_commander_mp",
+    "brit_17_pounder_at_gun_squad_mp",
+    "brit_3_inch_mortar_team_commander_mp",
+    "brit_bofors_40mm_autocannon_squad_commander_mp",
+    "brit_bofors_40mm_autocannon_squad_mp",
+    "flak_emplacement",
+    "flak_emplacement_base",
+    "pak43_88mm_at_gun_squad_westgerman_mp",
+]
+symbol = "SeventeenPounder"
+why = "emplacements are built as structures, not fielded as squads"
+
+[[covered]]
+check = "RETAIL_SQUAD_ASSETS"
+names = [
+    "brit_17_pounder_at_gun_squad_commander_mp",
+    "brit_17_pounder_at_gun_squad_mp",
+    "brit_3_inch_mortar_team_commander_mp",
+    "brit_bofors_40mm_autocannon_squad_commander_mp",
+    "brit_bofors_40mm_autocannon_squad_mp",
+    "flak_emplacement",
+    "flak_emplacement_base",
+    "pak43_88mm_at_gun_squad_westgerman_mp",
+]
+symbol = "SeventeenPounder"
+why = "emplacements are built as structures, not fielded as squads"

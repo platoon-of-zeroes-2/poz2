@@ -287,13 +287,9 @@ impl SimWorld {
         }
     }
 
-    /// Point `(x, z)` pulled 2 m inside the playable rect.
+    /// Point `(x, z)` pulled 2 m inside the battlefield ([`Self::playable_bounds`]).
     pub fn clamp_to_playable(&self, x: f32, z: f32) -> (f32, f32) {
-        let hw = (self.playable_width * 0.5 - match_play::order_rules::COMMAND_CLAMP_INSET_M).max(0.0);
-        let hh = (self.playable_height * 0.5 - match_play::order_rules::COMMAND_CLAMP_INSET_M).max(0.0);
-        let cx = if x.is_finite() { x.clamp(-hw, hw) } else { x };
-        let cz = if z.is_finite() { z.clamp(-hh, hh) } else { z };
-        (cx, cz)
+        self.playable_bounds().inset(match_play::order_rules::COMMAND_CLAMP_INSET_M).clamp(x, z)
     }
 
     // ---------------------------------------------------------------- 1. cancel

@@ -541,6 +541,7 @@ fn the_last_seconds_of_a_decap_are_stood_through() {
         radius: 6.0,
         secs_left: 1.5,
         satchel: false,
+            shell: false,
     };
     obs.incoming_hazards.push(shell);
     assert!(!stays(&obs), "not under a shell");

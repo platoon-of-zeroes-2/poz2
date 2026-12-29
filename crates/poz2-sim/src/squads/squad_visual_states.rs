@@ -190,6 +190,10 @@ pub struct RetailVisualProfile {
     /// as installed from the moment it spawns.
     #[serde(default)]
     pub spawn_upgrades: Vec<String>,
+    /// Retail `combat_ext/hardpoints` index (from 1) of the squad's main gun, when it is not
+    /// the first: the Sd.Kfz. 251's and M15A1's first hardpoint holds a dummy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_hardpoint: Option<u8>,
 }
 
 impl RetailVisualProfile {
@@ -264,7 +268,7 @@ impl Squad {
                 self.secondary_fitted(sw)
                     && d2 <= sw.weapon.range_far.max(1.0).powi(2)
                     && !bounces(sw)
-                    && sw.in_arc(self.facing_yaw, self.turret_yaw, yaw)
+                    && self.secondary_bears(sw, yaw)
             })
     }
 
@@ -451,7 +455,7 @@ pub(crate) fn decode_visual_profile(
         if !seen.insert(u.clone()) {
             continue;
         }
-        let Some(up) = decode_upgrade(vfs, idx, u, race, primary_hp) else {
+        let Some(up) = decode_upgrade(vfs, idx, u, race, primary_hp, ebps_root) else {
             continue;
         };
         for s in up.states {

@@ -5,8 +5,9 @@
 //! middle of the dark, and at the edge of sight half a sandbag wall lit and half of it black.
 //! This pass goes over the finished solid scene once, before anything see-through is drawn,
 //! works out from the depth where every pixel lies, and gives what stands over the sheet the
-//! shade the sheet has there. It is a little lighter than on the ground, so a dark hull in the
-//! fog still shows, and grey rather than blue, so a red flag stays red.
+//! shade the sheet has there: as dark as the ground, from the sheet up (issue #85: the top of
+//! a sandbag wall, a few centimetres over the sheet, stayed bright), and grey rather than
+//! blue, so a red flag stays red.
 //!
 //! It reads the sheet's own texture, so the two always agree, and does nothing for an observer.
 
@@ -35,11 +36,11 @@ use crate::fog::FogShroudState;
 const SHADER: Handle<Shader> = Handle::weak_from_u128(0x6f0c_52b1_9a7e_4d38_b2d4_0e61_77c3_518a);
 const WGSL: &str = include_str!("fog_shade.wgsl");
 
-/// Share of the sheet's opacity on what stands over it: 70 % of the light goes, against the
-/// ground's 88 %.
-const OBJECT_SHARE: f32 = 0.80;
-/// Metres over the sheet by which the shade is there in full.
-const RISE_M: f32 = 0.30;
+/// Share of the sheet's opacity on what stands over it: the same as the ground's.
+const OBJECT_SHARE: f32 = 1.0;
+/// Metres under the sheet over which the shade comes in. It is there in full at the sheet, so
+/// no height goes without; the overlap is thin enough not to show as a darker line.
+const RISE_M: f32 = 0.05;
 
 pub(crate) use layout::FogShade;
 
@@ -55,7 +56,7 @@ mod layout {
         pub size: Vec2,
         /// Share of the sheet's own opacity.
         pub share: f32,
-        /// Metres over the sheet by which the shade is there in full.
+        /// Metres under the sheet over which the shade comes in.
         pub rise: f32,
     }
 }
@@ -275,9 +276,10 @@ mod tests {
     use super::*;
     use crate::test_pictures::Stage;
 
-    /// Posts of two metres and slabs under the sheet, half of the map dark: a post in the dark
-    /// loses most of its light and keeps its colour, one in sight none, and what the sheet
-    /// covers is left to the sheet. With and without multisampling.
+    /// Posts of two metres, a wall whose top is just over the sheet and a slab under it, half
+    /// of the map dark: the post and the wall in the dark lose the same share of their light
+    /// (issue #85) and keep their colour, a post in sight loses none, and what the sheet covers
+    /// is left to the sheet. With and without multisampling.
     #[test]
     fn what_stands_over_the_sheet_goes_dark_with_the_ground_round_it() {
         const W: u32 = 256;
@@ -302,7 +304,10 @@ mod tests {
         });
         let post = world.resource_mut::<Assets<Mesh>>().add(Cuboid::new(3.0, 2.0, 3.0));
         let slab = world.resource_mut::<Assets<Mesh>>().add(Cuboid::new(3.0, 0.2, 3.0));
-        for (mesh, x, z, y) in [(&post, -12.0, -4.0, 1.0), (&post, 12.0, -4.0, 1.0), (&slab, -12.0, 4.0, 0.1)] {
+        // The wall's top is at 0.52 m, two centimetres over the sheet.
+        let spots =
+            [(&post, -12.0, -4.0, 1.0), (&post, 12.0, -4.0, 1.0), (&slab, -12.0, 4.0, 0.1), (&slab, -4.0, 4.0, 0.42)];
+        for (mesh, x, z, y) in spots {
             world.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(red.clone()), Transform::from_xyz(x, y, z)));
         }
         let camera = stage.look(Transform::from_xyz(0.0, 30.0, 0.0).looking_at(Vec3::ZERO, Vec3::NEG_Z), 32.0, 16.0);
@@ -315,10 +320,11 @@ mod tests {
                 FogShade { size: Vec2::splat(32.0), share: OBJECT_SHARE, rise: RISE_M },
             ));
             let p = stage.shoot();
-            let (dark, lit, under) = (p.at(32, 32), p.at(224, 32), p.at(32, 96));
+            let (dark, lit, under, wall) = (p.at(32, 32), p.at(224, 32), p.at(32, 96), p.at(96, 96));
             assert!(lit[0] > 220, "{msaa:?}: in sight nothing changes: {lit:?}");
             assert!(under[0].abs_diff(lit[0]) <= 1, "{msaa:?}: the sheet's own business: {under:?}");
-            assert!((90..=150).contains(&dark[0]), "{msaa:?}: dark, not black: {dark:?}");
+            assert!((60..=110).contains(&dark[0]), "{msaa:?}: dark, not black: {dark:?}");
+            assert!(wall[0].abs_diff(dark[0]) <= 2, "{msaa:?}: just over the sheet is as dark: {wall:?} {dark:?}");
             assert!(dark[0] > 2 * dark[2], "{msaa:?}: and still red: {dark:?}");
         }
     }

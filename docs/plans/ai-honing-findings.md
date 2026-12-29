@@ -25,7 +25,7 @@ Built a read-only `DisciplineProbe` (`match_play/field_discipline.rs`) and fast 
 - **Finding:** Baseline AI fires **0 Soviet mortar flares per match**.
 - **Remaining work when resumed:**
   1. Finish tuning `ai_gun_screen.rs` objective sharing so HMG screening improves both survival and match strength.
-  2. Add proactive **Soviet mortar flare** usage (`82mm` / `120mm` Vet 1 flare) into fogged choke points and contested VPs before pushing.
+  2. Add proactive **Soviet mortar flare** usage (`PM-41 82mm` Vet 1 flare; `HM-38 120mm` Vet 1 is Delayed Fuse) into fogged choke points and contested VPs before pushing.
   3. Wire **recon call-in planes**, **Wehrmacht Pioneers** (extended sight), and **cheap screening/probe squads** (Conscripts, Pioneers, Rear Echelons, Sturmpioneers) to lead advances before committing HMGs or armor.
   4. Catch AI up with `v0.94`–`v0.95` mechanics: OKW Forward Retreat toggle (`PT-09`), hard-blocking barbed wire cutting (`BUG-685`), dynamic crater cover (`v0.95.0`), and `BUG-719` (`second-barrage` frequency + Soviet Defensive Tactics Anti-Tank Overwatch munitions reservation).
 

@@ -122,7 +122,7 @@ pub struct SessionLobby {
     pub session_id: u64,
     pub team_size: TeamSize,
     pub phase: SessionPhase,
-    /// Ranked scenario stem, such as `"4p_semois"`.
+    /// Ranked scenario stem, such as `"4p_vaux_farmlands"`.
     #[serde(default)]
     pub map: Option<String>,
     pub seats: Vec<SessionSeat>,

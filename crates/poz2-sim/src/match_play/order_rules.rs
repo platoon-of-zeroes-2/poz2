@@ -6,6 +6,7 @@
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
+use poz2_map::portable_math::PortableMath;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{PlayerId, SIM_DT, SimWorld, Squad, SquadId, TickerKind};
@@ -21,6 +22,8 @@ use crate::squads::soviet_army_rules::{lays_wide_sandbags, seven_man_blocked};
 pub const GARRISON_SIGHT_BONUS_M: f32 = 12.0;
 /// Player orders land at least this far inside the playable edge (m).
 pub const COMMAND_CLAMP_INSET_M: f32 = 2.0;
+/// How far from the first click the second one of an aircraft's bearing is put (m).
+const BEARING_ARM_M: f32 = 20.0;
 
 /// Lane A's private per-match state.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -143,16 +146,8 @@ impl SimWorld {
         {
             return None;
         }
-        let hw = (self.playable_width * 0.5 - COMMAND_CLAMP_INSET_M).max(0.0);
-        let hh = (self.playable_height * 0.5 - COMMAND_CLAMP_INSET_M).max(0.0);
-        let cl = |x: &mut f32, z: &mut f32| {
-            if x.is_finite() {
-                *x = x.clamp(-hw, hw);
-            }
-            if z.is_finite() {
-                *z = z.clamp(-hh, hh);
-            }
-        };
+        let bounds = self.playable_bounds().inset(COMMAND_CLAMP_INSET_M);
+        let cl = |x: &mut f32, z: &mut f32| (*x, *z) = bounds.clamp(*x, *z);
         let mut out = cmd.clone();
         // Milestone 60 (BUG-166): a target that is not a number is no order at all.
         if !crate::match_play::order_rules::command_points_finite(&out) {
@@ -203,10 +198,22 @@ impl SimWorld {
                 cl(start_x, start_z);
                 cl(end_x, end_z);
             }
-            SimCommand::ActivateSquadAbility { target_x, target_z, end_x, end_z, .. } => {
+            SimCommand::ActivateSquadAbility {
+                target_x, target_z, end_x, end_z, ability_stem, ..
+            } => {
+                let flown = crate::commanders::recon_flights::is_directional_recon(ability_stem)
+                    || crate::commanders::directional_air_strikes::directional_air_strike(ability_stem).is_some();
+                let tail = (*target_x, *target_z);
                 cl(target_x, target_z);
                 if let (Some(ex), Some(ez)) = (end_x.as_mut(), end_z.as_mut()) {
-                    cl(ex, ez);
+                    match crate::commanders::recon_flights::bearing(tail, (*ex, *ez)) {
+                        // An aircraft's second click is a bearing: clamping it would bend it.
+                        Some(yaw) if flown => {
+                            *ex = *target_x + yaw.psin() * BEARING_ARM_M;
+                            *ez = *target_z + yaw.pcos() * BEARING_ARM_M;
+                        }
+                        _ => cl(ex, ez),
+                    }
                 }
             }
             SimCommand::QueueOrder {

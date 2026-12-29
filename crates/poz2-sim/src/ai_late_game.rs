@@ -457,8 +457,7 @@ impl TacticalAiController {
                 .map(|k| k as f32 * std::f32::consts::TAU / 16.0)
                 .map(|a| (z.x + a.psin() * out, z.z + a.pcos() * out))
                 .filter(|p| {
-                    let (hx, hz) = obs.map_half_extent;
-                    hx < 10.0 || p.0.abs() < hx - 6.0 && p.1.abs() < hz - 6.0
+                    obs.map_half_extent.0 < 10.0 || obs.battlefield().inset(6.0).contains(p.0, p.1)
                 })
                 .map(|p| {
                     let foes = seen_foes(obs, 5)

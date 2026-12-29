@@ -81,6 +81,7 @@ impl AiM85 {
             };
             match o.upgrade {
                 U::Mg42Lmg | U::Stg44 | U::Bar | U::Bren | U::Dp28 => line,
+                U::SevenMan if self.late_men => 1.2,
                 U::SevenMan | U::QuadFifty => 0.8,
                 U::Ptrs | U::Panzerschreck | U::Bazooka | U::Piat => {
                     if armor > hunters {

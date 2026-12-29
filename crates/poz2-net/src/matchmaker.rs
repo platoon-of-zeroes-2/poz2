@@ -23,6 +23,8 @@
 //!   name ([`IdentityStore`]): nobody else can queue under it.
 //! - **Parties.** Friends find each other with a party code and queue as one ([`PartyBook`]).
 //!   Whoever disconnects leaves the party and takes it out of the queue.
+//!   A party may search for both sides at once ([`PartyBook::set_both_sides`]); it plays on the
+//!   one that finds a match first, and its search for the other ends there.
 //!   They can also ask each other in directly ([`DirectoryMsg::InviteToParty`]).
 //! - **Friends.** Verified players keep a list of friends ([`FriendStore`]) and are told when one
 //!   of them comes, goes, searches or plays, within a second.
@@ -778,6 +780,8 @@ fn handle(cfg: &MatchmakerConfig, state: &mut State, conn: u64, msg: DirectoryMs
         | DirectoryMsg::PartyKick { .. }
         | DirectoryMsg::PartyMode { .. }
         | DirectoryMsg::PartyFaction { .. }
+        | DirectoryMsg::PartyBothSides { .. }
+        | DirectoryMsg::PartyAltFaction { .. }
         | DirectoryMsg::PartyReady { .. }
         | DirectoryMsg::PartyQueue { .. }
         | DirectoryMsg::PartyQueueAi { .. }
@@ -978,6 +982,8 @@ fn handle_party(
         }
         DirectoryMsg::PartyMode { mode } => state.parties.set_mode(conn, mode)?,
         DirectoryMsg::PartyFaction { faction } => state.parties.set_faction(conn, &faction)?,
+        DirectoryMsg::PartyBothSides { both_sides } => state.parties.set_both_sides(conn, both_sides)?,
+        DirectoryMsg::PartyAltFaction { faction } => state.parties.set_alt_faction(conn, faction.as_deref())?,
         DirectoryMsg::PartyReady { ready } => {
             if !ready && let Some(code) = state.parties.code_of(conn) {
                 state.stop_party_search(&code);
@@ -1181,7 +1187,8 @@ fn unix_now() -> u64 {
 }
 
 /// `conn` starts the search of the party it leads. `wanted` makes a member's search out of their
-/// request for the party's own queue. `extra` is the leader's choice.
+/// request for the party's own queue; the armies are the party's
+/// ([`AutomatchSearch::side_factions`]). `extra` is the leader's choice.
 fn queue_party(
     state: &mut State,
     conn: u64,
@@ -1193,12 +1200,14 @@ fn queue_party(
     let (code, tickets) = state.parties.tickets(conn, vetoes)?;
     let mut rated = Vec::new();
     let mut names = Vec::new();
-    for (member, req) in tickets {
+    for (member, own) in tickets {
+        let req = own.request;
         // Somebody may have claimed the name since its bearer joined the party.
         state.check_name(member, &req.name)?;
         names.push((member, req.name.clone()));
         // Like the other vetoes, those per queue count once, for the leader.
-        let options = if member == conn { wanted(req).options_with(extra)? } else { wanted(req).options()? };
+        let search = AutomatchSearch { side_factions: own.side_factions, ..wanted(req) };
+        let options = if member == conn { search.options_with(extra)? } else { search.options()? };
         for option in options {
             let (req, elo) = state.rate(member, option);
             rated.push((member, req, elo));

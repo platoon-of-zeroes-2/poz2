@@ -225,7 +225,7 @@ fn bug601_what_comes_in_comes_at_one_pace() {
 }
 
 /// Everything a full base trains comes to it and gets out of it again: a sample of the audit
-/// `poz2 movement-bench --homecoming <army> --full-base` runs over all 44 ranked maps. Before
+/// `poz2 movement-bench --homecoming <army> --full-base` runs over all ranked maps. Before
 /// Milestone 85 308 of 19,264 never did: cars and tanks in a gap narrower than themselves, a
 /// Captain between his post and the headquarters.
 #[test]

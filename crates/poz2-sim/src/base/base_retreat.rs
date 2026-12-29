@@ -68,10 +68,9 @@ impl SimWorld {
             .fold(MUSTER_FORWARD_M, f32::max);
         let mut discs = self.structure_footprints();
         discs.extend(racks);
-        let (half_w, half_h) = (self.playable_width * 0.49, self.playable_height * 0.49);
+        let bounds = self.playable_bounds_share(0.49);
         let clear = |x: f32, z: f32| {
-            x.abs() <= half_w
-                && z.abs() <= half_h
+            bounds.contains(x, z)
                 && !motion_blocked(&self.nav, &discs, x, z, MUSTER_CLEARANCE_M, NavAgent::Infantry)
         };
         let taken = |x: f32, z: f32| {

@@ -429,6 +429,80 @@ pub(crate) fn explosion_fx_recipe(class: OrdnanceClass, radius: f32, snow: bool)
     ExplosionFxRecipe { class, layers, debris, flash_scale: s.clamp(0.5, 3.0), shake, debris_scale: s }
 }
 
+/// Whether a burst is a light or medium HE shell's: the 75 and 76 mm guns, a tank's round.
+pub(crate) fn is_light_he(munition: Option<crate::munitions::Munition>, class: OrdnanceClass) -> bool {
+    use crate::munitions::Munition as M;
+    munition.map_or(class == OrdnanceClass::CannonShell, |m| matches!(m, M::Shell75 | M::LightArtillery))
+}
+
+/// Issue #82: a light HE shell throws up earth, not light. The near-white flash card becomes a
+/// small amber core that is gone in a few frames, the fireball a short lick inside the dirt,
+/// and what goes up depends on the ground (`surface`) and on the shell (`seed`, 0..1): a tall
+/// jet, a wide crown or a low rolling cloud, never the same picture twice in a row.
+pub(crate) fn earth_burst(recipe: &mut ExplosionFxRecipe, surface: SurfaceMaterialKind, seed: f32) {
+    use ExplosionFxLayer as L;
+    use SurfaceMaterialKind as S;
+    let pick = |salt: f32| (seed * 97.31 + salt * 0.618).fract();
+    let vary = |salt: f32, lo: f32, hi: f32| lo + (hi - lo) * pick(salt);
+    // How high, how wide and how smoky this one is.
+    let (tall, wide, smoky) = match (pick(1.0) * 3.0) as u32 {
+        0 => (1.35, 0.75, 0.9),
+        1 => (0.8, 1.4, 1.0),
+        _ => (0.65, 1.1, 1.35),
+    };
+    // Wet ground flies in lumps and smokes little; stone gives dust and chips, no soil.
+    let (soil, smoke, clods) = match surface {
+        S::Mud => (1.35, 0.75, 1.5),
+        S::Stone => (0.6, 1.2, 0.8),
+        S::Snow => (0.8, 0.85, 1.0),
+        _ => (1.0, 1.0, 1.2),
+    };
+    let mut under_snow = None;
+    for (i, l) in recipe.layers.iter_mut().enumerate() {
+        let salt = 2.0 + i as f32 * 3.0;
+        let size = vary(salt, 0.85, 1.2);
+        match l.layer {
+            L::Flash => {
+                l.layer = L::Fireball;
+                l.size_m *= 0.42;
+                l.grow = 1.3;
+                l.life_secs = 0.07;
+            }
+            L::Fireball => {
+                l.count = l.count.min(1);
+                l.size_m *= 0.6 * size;
+                l.life_secs = 0.16;
+            }
+            L::DirtBlast | L::SnowBlast => {
+                if l.layer == L::SnowBlast && under_snow.is_none() {
+                    // The frozen earth from under the snow, darker, in the middle of it.
+                    under_snow = Some(FxLayerSpec { layer: L::DirtBlast, count: 1, size_m: l.size_m * 0.7, ..*l });
+                }
+                l.count += usize::from(pick(salt + 1.0) > 0.5);
+                l.size_m *= size;
+                l.rise_mps *= tall * vary(salt + 2.0, 0.9, 1.15);
+                l.spread_mps *= wide;
+            }
+            L::SoilSpray => {
+                l.count += usize::from(soil > 1.2);
+                l.size_m *= soil * size;
+                l.rise_mps *= tall;
+                l.spread_mps *= wide;
+            }
+            L::SmokeCloud => {
+                l.count = (l.count + usize::from(smoky > 1.2)).max(1);
+                l.size_m *= smoke * smoky * size;
+                l.life_secs *= vary(salt + 1.0, 0.7, 1.05);
+            }
+            L::Sparks => l.count = l.count.min(1),
+            _ => {}
+        }
+    }
+    recipe.layers.extend(under_snow);
+    recipe.debris = ((recipe.debris.max(5) as f32) * clods * vary(50.0, 0.8, 1.3)).round() as usize;
+    recipe.flash_scale *= 0.6;
+}
+
 /// The sim's class of the fresh blast at `(x, z)` (from `last_explosion_classes`), or a
 /// class read off its radius when the sim did not note it.
 pub(crate) fn explosion_class_at(classes: &[ClassifiedExplosion], x: f32, z: f32, radius: f32) -> OrdnanceClass {
@@ -3401,6 +3475,7 @@ mod gun_light_tests {
             is_sniper: false,
             sniper_kill: false,
             weapon_stem: stem.into(),
+            ..Default::default()
         }
     }
 

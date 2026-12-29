@@ -1,4 +1,4 @@
-//! Milestone 62, Wave 2A gates: movement faults the 44-map audit and the 4v4 soaks caught
+//! Milestone 62, Wave 2A gates: movement faults the ranked map audit and the 4v4 soaks caught
 //! (BUG-195, 196, 199, 200). Each test names the soak finding it pins down.
 use crate::*;
 use crate::movement::travel_progress::{guard_travel_progress, GuardAction};
@@ -134,6 +134,35 @@ fn a_squad_in_a_fence_margin_beside_a_flag_ring_steps_out_at_an_angle() {
         dist_sq(sq.x, sq.z, flag.0, flag.1) >= ring * ring,
         "it did not step into the flag's ring"
     );
+}
+
+/// Road to Arnhem and Wolfheze: a man a hand's breadth off the middle of his cell walks a
+/// first leg that is clear from where he stands, not only from that middle.
+#[test]
+fn a_route_is_clear_from_where_the_man_stands_near_the_middle_of_his_cell() {
+    let mut w = world(Faction::Wehrmacht, Faction::Soviet);
+    let (middle, from) = ((1.0, 1.0), (1.23, 1.13));
+    let goal = (43.0, -47.0);
+    let foot = NavAgent::Infantry;
+    let mut clipped = 0;
+    // The end of a trench wall, slid a little at a time over the straight way.
+    for k in 0..40 {
+        w.nav.set_foot_walls(vec![FootWall {
+            entity_id: 1,
+            x: 28.0 + k as f32 * 0.05,
+            z: -28.9,
+            tangent_x: 0.52,
+            tangent_z: -0.854,
+            half_len: 2.31,
+            half_depth: 0.16,
+            vaultable: true,
+            breakable: false,
+        }]);
+        let route = w.nav.find_path_for(from.0, from.1, goal.0, goal.1, foot);
+        assert!(w.nav.leg_clear_for(from, route[0], foot), "wall {k}: {route:?}");
+        clipped += usize::from(route[0] == middle);
+    }
+    assert!(clipped > 0, "the wall never stood between him and a way clear from the middle");
 }
 
 /// BUG-195 / BUG-196 (Steppes, a Kübelwagen nose-in against a house; AEC armoured cars

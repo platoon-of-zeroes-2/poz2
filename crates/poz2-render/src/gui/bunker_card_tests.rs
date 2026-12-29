@@ -199,7 +199,8 @@ fn grenadiers_see_and_build_the_bunker() {
 // ---- BUG-277 -------------------------------------------------------------------------
 
 /// A Wehrmacht bunker shows its three upgrades at 60 munitions, the progress of the one
-/// bought, then DONE, with the other two locked.
+/// bought, then DONE. A machine gun locks the other two; a Medic Station and a Command Post
+/// lock only the machine gun, and the second of them can still be bought (issue #96).
 #[test]
 fn bunker_card_shows_all_three_upgrades_through_every_state() {
     const ALL: [BunkerUpgrade; 3] = [BunkerUpgrade::Mg, BunkerUpgrade::Medic, BunkerUpgrade::Command];
@@ -237,12 +238,27 @@ fn bunker_card_shows_all_three_upgrades_through_every_state() {
         assert_eq!(badge(&tiles, GuiAction::UpgradeBunker(bought)), Some("DONE"), "{bought:?}");
         for up in others {
             let tile = GuiAction::UpgradeBunker(up);
-            assert_eq!(badge(&tiles, tile), Some("Locked"), "{up:?} after {bought:?}");
-            assert_eq!(gui_action_affordability(&w, 0, &ctrl(), tile), ActionAffordability::LockedOrCooldown);
+            let barred = up == BunkerUpgrade::Mg || bought == BunkerUpgrade::Mg;
+            let (want_badge, want) = if barred {
+                ("Locked", ActionAffordability::LockedOrCooldown)
+            } else {
+                ("60M", ActionAffordability::Ready)
+            };
+            assert_eq!(badge(&tiles, tile), Some(want_badge), "{up:?} after {bought:?}");
+            assert_eq!(gui_action_affordability(&w, 0, &ctrl(), tile), want, "{up:?} after {bought:?}");
+            let (_, body) = build_better_info_tooltip(&w, 0, &ctrl(), tile).expect("tooltip");
+            assert_eq!(body.contains("Unavailable"), barred, "{up:?} after {bought:?}: {body}");
+            if !barred {
+                w.apply_commands(0, &[SimCommand::UpgradeBunker { defense_id: id, upgrade: up }]);
+                step_secs(&mut w, 20.5);
+                let tiles = hud_tiles(&w, ctrl());
+                assert_eq!(badge(&tiles, GuiAction::UpgradeBunker(up)), Some("DONE"), "both stand");
+                assert_eq!(badge(&tiles, GuiAction::UpgradeBunker(bought)), Some("DONE"), "both stand");
+            }
         }
         let d = w.field_defenses.iter().find(|d| d.id == id).unwrap();
         let (_, state, _, _) = field_defense_info_lines_in(&w, d);
-        assert!(state.starts_with(bunker_upgrade_name(Faction::Wehrmacht, bought)), "{state}");
+        assert!(state.contains(bunker_upgrade_name(Faction::Wehrmacht, bought)), "{state}");
     }
 }
 

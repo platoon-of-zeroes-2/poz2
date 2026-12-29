@@ -137,13 +137,12 @@ impl SimWorld {
         taken: &[(f32, f32, f32)],
         exclude: Option<u32>,
     ) -> bool {
-        let (hw, hh) = (self.playable_width * 0.5, self.playable_height * 0.5);
+        let bounds = self.playable_bounds();
         let on_open_ground = discs.iter().all(|&(x, z, r)| {
             let margin = r + crate::protocol::BUILDING_EDGE_MARGIN_M;
             x.is_finite()
                 && z.is_finite()
-                && x.abs() <= hw - margin
-                && z.abs() <= hh - margin
+                && bounds.edges_from(x, z).iter().all(|(gap, _)| *gap >= margin)
                 && !self.nav.is_blocked_world(x, z)
                 && self.ground_clear_round(x, z, r)
         });

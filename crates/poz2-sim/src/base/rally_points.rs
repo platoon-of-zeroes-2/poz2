@@ -23,9 +23,7 @@ impl SimWorld {
         if !x.is_finite() || !z.is_finite() {
             return false;
         }
-        let half_w = (self.playable_width * 0.5 - 1.0).max(1.0);
-        let half_h = (self.playable_height * 0.5 - 1.0).max(1.0);
-        let (x, z) = (x.clamp(-half_w, half_w), z.clamp(-half_h, half_h));
+        let (x, z) = self.playable_bounds().inset(1.0).clamp(x, z);
         let Some(b) = self
             .buildings
             .iter_mut()

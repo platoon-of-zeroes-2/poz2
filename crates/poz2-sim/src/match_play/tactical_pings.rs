@@ -57,15 +57,15 @@ impl SimWorld {
             return false;
         }
         recent.push(tick);
-        let (hw, hh) = (self.playable_width * 0.5, self.playable_height * 0.5);
+        let (x, z) = self.whole_map_bounds().clamp(x, z);
         let team = self.player_team(player);
         self.m40.pending_pings.push(TacticalPingEvent {
             tick,
             player,
             team,
             kind,
-            x: x.clamp(-hw, hw),
-            z: z.clamp(-hh, hh),
+            x,
+            z,
         });
         true
     }

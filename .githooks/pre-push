@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Lightweight pre-push hook for POZ2: catches broken builds and Clippy warnings
+# locally before pushing to GitHub Actions (fast time-to-certainty).
+# Skip in an emergency with: POZ2_SKIP_PREPUSH=1 git push ...
+set -euo pipefail
+
+if [ "${POZ2_SKIP_PREPUSH:-0}" = "1" ]; then
+    echo "pre-push: skipped (POZ2_SKIP_PREPUSH=1)"
+    exit 0
+fi
+
+ROOT="$(git rev-parse --show-toplevel)"
+
+# Only run Rust checks if cargo is installed and any commit being pushed touches Rust/build files.
+if ! command -v cargo >/dev/null 2>&1; then
+    exit 0
+fi
+
+# Check if any tracked Rust/Cargo files changed compared to the upstream or HEAD~1.
+UPSTREAM="$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || true)"
+if [ -n "${UPSTREAM}" ]; then
+    CHANGED="$(git diff --name-only "${UPSTREAM}..HEAD" 2>/dev/null || true)"
+else
+    CHANGED="$(git diff --name-only HEAD~1..HEAD 2>/dev/null || echo 'Cargo.toml')"
+fi
+
+if ! echo "${CHANGED}" | grep -Eq '^(crates/|Cargo\.toml$|Cargo\.lock$|rust-toolchain|\.cargo/)'; then
+    echo "pre-push: no Rust changes detected; skipping Clippy."
+    exit 0
+fi
+
+run_cmd() {
+    if [ -x "${HOME}/gh/ai/bin/hub-heavy" ]; then
+        "${HOME}/gh/ai/bin/hub-heavy" run -- "$@"
+    else
+        "$@"
+    fi
+}
+
+echo "pre-push: running local Clippy gate..."
+(
+    cd "${ROOT}"
+    run_cmd cargo clippy --workspace --all-targets -- -D warnings
+    run_cmd cargo clippy -p poz2-net --features p2p --all-targets -- -D warnings
+)

@@ -4,6 +4,7 @@ pub mod ai_takeover;
 pub mod allied_logistics;
 #[cfg(test)]
 pub(crate) mod command_card_and_camera_tests;
+pub mod field_discipline;
 pub mod map_audit;
 #[cfg(test)]
 pub(crate) mod map_audit_regression_tests;

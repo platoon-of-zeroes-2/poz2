@@ -166,6 +166,18 @@ impl AiM86 {
         if self.has(Rule::Camo) {
             self.camouflage(obs, d);
         }
+        if self.has(Rule::AmbushSteal) {
+            self.infiltrate(obs, d);
+        }
+        if self.has(Rule::ForwardRetreat) {
+            self.forward_retreat(obs, d);
+        }
+        if self.has(Rule::GrabWeapons) {
+            self.grab_weapons(obs, d);
+        }
+        if self.has(Rule::LateMerge) {
+            self.merge_ranks(obs, d);
+        }
         let holds = [
             Rule::GunAmbush,
             Rule::Camo,
@@ -218,6 +230,9 @@ impl AiM86 {
         if self.has(Rule::SpotterFlares) {
             self.flare_for_guns(obs, d);
         }
+        if self.has(Rule::ProbeFlares) {
+            self.probe(obs, m85, d);
+        }
         if self.has(Rule::Flares) {
             self.flares(obs, d);
         }
@@ -229,6 +244,9 @@ impl AiM86 {
         }
         if self.has(Rule::WireTraps) {
             self.wire_traps(obs, d);
+        }
+        if self.has(Rule::WireCut) {
+            self.cut_wire(obs, d);
         }
     }
 
@@ -502,6 +520,9 @@ impl AiM86 {
         let mut fire: Vec<(SquadId, SquadId)> = Vec::new();
         let mut wait: Vec<(SquadId, SquadId)> = Vec::new();
         for sq in &obs.own_squads {
+            if self.raiding(sq.id) {
+                continue;
+            }
             if let Some(over) = self.holds.get(&sq.id).and_then(|h| h.over) {
                 if holding(sq.id) {
                     d.cmds.push(SimCommand::ToggleHoldFire { squad_id: sq.id });
@@ -816,6 +837,21 @@ impl AiM86 {
             .collect()
     }
 
+    /// The same for a card that a gun on the move may play too: it stops for it.
+    pub(crate) fn at_hand(&self, obs: &PlayerObservation, kinds: &[A], d: &Desk) -> Vec<Card> {
+        (obs.m85.m86.hand.iter())
+            .filter(|c| kinds.contains(&c.kind))
+            .filter(|c| matches!(c.aim, Aim::GroundPoint | Aim::BuildingOrGround))
+            .filter(|c| own(obs, c.squad).is_some_and(|s| d.free(s) && Self::could_stop(obs, s)))
+            .cloned()
+            .collect()
+    }
+
+    /// A gun that stands or walks, and is not at a barrage.
+    fn could_stop(obs: &PlayerObservation, s: &ObservedSquad) -> bool {
+        !s.retreating && !s.garrisoned && !obs.m85.m86.craft.barraging.contains(&s.id)
+    }
+
     pub(crate) fn reaches(obs: &PlayerObservation, c: &Card, at: (f32, f32)) -> bool {
         own(obs, c.squad).is_some_and(|s| {
             let away = dist((s.x, s.z), at);
@@ -902,13 +938,17 @@ impl AiM86 {
             A::BarrageDelayedFuse,
             A::Airburst,
         ];
+        // BUG-719: one in a hundred matches saw a second barrage. The gun that had just fired
+        // was on its way to its next post before anything was worth the higher bars.
+        let chain = self.has(Rule::ChainBarrage);
+        let wait = if chain { 1.0 } else { 5.0 };
         let cards: Vec<Card> = self
             .cards(obs, &KINDS)
             .filter(|(c, s)| {
                 d.free(s)
-                    && s.idle
+                    && (s.idle || chain && Self::could_stop(obs, s))
                     && c.aim.replaces_order()
-                    && obs.m68b.kit(s.id).is_some_and(|k| k.barrage_cd > 5.0)
+                    && obs.m68b.kit(s.id).is_some_and(|k| k.barrage_cd > wait)
             })
             .map(|(c, _)| c.clone())
             .collect();
@@ -916,7 +956,8 @@ impl AiM86 {
             let Some(sq) = own(obs, c.squad).filter(|s| d.free(s)) else {
                 continue;
             };
-            if c.munitions > 0.0 && c.munitions + 40.0 > d.munitions {
+            let spare = if chain { 20.0 } else { 40.0 };
+            if c.munitions > 0.0 && c.munitions + spare > d.munitions {
                 continue;
             }
             let reach = |x: f32, z: f32| {
@@ -931,8 +972,11 @@ impl AiM86 {
                 m if m <= 25.0 => 1.4,
                 _ => 1.9,
             };
-            if worth < bar {
+            if worth < if chain { bar * 0.75 } else { bar } {
                 continue;
+            }
+            if chain {
+                self.count(Rule::ChainBarrage);
             }
             let (start, end) = if c.kind == A::BarrageCreeping {
                 let here = (sq.x, sq.z);

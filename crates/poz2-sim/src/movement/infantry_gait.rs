@@ -98,6 +98,14 @@ pub struct Gait {
     /// The side the squad steps to round the units in its way: 1 right, -1 left, 0 neither.
     #[serde(default)]
     pub veer: f32,
+    /// How far (m, world frame) the marching wedge has dropped back behind friends on the same
+    /// route ([`SimWorld::wedges_apart`](crate::SimWorld)).
+    #[serde(default)]
+    pub behind: (f32, f32),
+    /// Where each man of a standing squad stands or walks to (m from its middle): his seat, or
+    /// the ground beside it where a wall or a mate is in the way. Solved anew every tick.
+    #[serde(default)]
+    pub places: Vec<(f32, f32)>,
     /// When the squad, standing, last set out for the spot of its attack-move or for the
     /// target of its attack, and on how many ticks in a row it has.
     #[serde(default)]
@@ -138,6 +146,15 @@ impl Gait {
         self.yaw = None;
         self.reach.clear();
         self.trail.clear();
+        self.behind = (0.0, 0.0);
+    }
+
+    /// The wedge drops back, or closes up, one pace toward `want`; how far back it is now.
+    pub(crate) fn fall_back(&mut self, want: (f32, f32)) -> (f32, f32) {
+        let (dx, dz) = (want.0 - self.behind.0, want.1 - self.behind.1);
+        let k = (crate::movement::elbow_floor::WEDGE_EASE_M / dx.phypot(dz).max(1e-6)).min(1.0);
+        self.behind = (self.behind.0 + dx * k, self.behind.1 + dz * k);
+        self.behind
     }
 }
 
@@ -334,6 +351,13 @@ pub(crate) fn march_places(
     }
     let way = way_ahead(sq, LOOK_AHEAD_M);
     let track = [CUT_OFF_FROM_M, LOOK_AHEAD_M].map(|s| along(way.iter().copied(), s).unwrap_or(c));
+    // A squad that has only just set off has no track to file along yet: the file stands
+    // straight behind it, not all of its men on one spot (issue #93).
+    let tail = sq.gait.trail.first().copied().unwrap_or(c);
+    let behind = way.get(1).map_or(tail, |&a| {
+        let k = offs.len() as f32 * FILE_SPACING_M / (a.0 - c.0).phypot(a.1 - c.1).max(1e-3);
+        (tail.0 - (a.0 - c.0) * k, tail.1 - (a.1 - c.1) * k)
+    });
     let n = offs.len();
     sq.gait.reach.resize(n, 1.0);
     (0..n)
@@ -345,7 +369,11 @@ pub(crate) fn march_places(
                 along(way.iter().copied(), s)
             } else {
                 let back = sq.gait.trail.iter().rev().copied();
-                along(std::iter::once(c).chain(back), -s)
+                let on_track = along(std::iter::once(c).chain(back.clone()), -s);
+                let straight = along(std::iter::once(c).chain(back).chain([behind]), -s);
+                straight
+                    .filter(|p| !blocked(p.0, p.1) && on_track.is_some_and(|t| open(t, *p)))
+                    .or(on_track)
             }
             .unwrap_or(c);
             let (fx, fz) = (file.0 - c.0, file.1 - c.1);
@@ -392,7 +420,7 @@ pub(crate) fn wedge_yaw(sq: &mut Squad) -> f32 {
 }
 
 /// Nearer to a squadmate than this (m) a man stands in him: a soldier is half a metre broad.
-const ELBOW_ROOM_M: f32 = 0.7;
+pub(crate) const ELBOW_ROOM_M: f32 = 0.7;
 
 /// BUG-493: no two of the first `men` places are one. A seat behind a wall or in a wreck is
 /// pulled back to the last ground a man can reach, and several of them often to the same
@@ -463,14 +491,14 @@ pub(crate) fn round_corner(nav: &NavGrid, a: (f32, f32), b: (f32, f32), foot: Na
 /// metres from it.
 const MAP_EDGE_M: f32 = 0.5;
 
-/// Whether `(x, z)` is off a map of `pw` by `ph` metres for a soldier.
+/// Whether `(x, z)` is off the battlefield `bounds` for a soldier.
 ///
 /// BUG-569: it used to be a hundredth of the map's width, 4.8 m on Semois. A squad may walk
 /// there and the planner leads it there, so a gun crew that rounded the corner of a warehouse
 /// three metres from the edge stood at the corner, its gun 25 m away, until each man in turn
 /// had been stuck for long enough to push on regardless.
-pub(crate) fn off_the_map(pw: f32, ph: f32, x: f32, z: f32) -> bool {
-    x.abs() > pw * 0.5 - MAP_EDGE_M || z.abs() > ph * 0.5 - MAP_EDGE_M
+pub(crate) fn off_the_map(bounds: &poz2_map::PlayableBounds, x: f32, z: f32) -> bool {
+    !bounds.inset(MAP_EDGE_M).contains(x, z)
 }
 
 /// A man goes round a thing this much wider (m) than he has to. More of it would shut the
@@ -673,8 +701,8 @@ pub(crate) struct Surroundings<'a> {
     pub discs: &'a [(f32, f32, f32)],
     pub houses: &'a [HouseBox],
     pub foot: NavAgent,
-    /// Width and height (m) of the map.
-    pub map: (f32, f32),
+    /// The battlefield.
+    pub map: poz2_map::PlayableBounds,
 }
 
 impl<'a> Surroundings<'a> {
@@ -766,7 +794,7 @@ impl<'a> Surroundings<'a> {
     /// A man can stand at `p`.
     fn free(&self, near: &[InTheWay<'a>], p: (f32, f32)) -> bool {
         !near.iter().any(|t| t.holds(p))
-            && !off_the_map(self.map.0, self.map.1, p.0, p.1)
+            && !off_the_map(&self.map, p.0, p.1)
             && !crate::soldier_nav_blocked_for(self.nav, self.discs, p.0, p.1, self.foot)
     }
 
@@ -824,7 +852,7 @@ impl<'a> Surroundings<'a> {
                 break;
             };
             for p in corners {
-                if off_the_map(self.map.0, self.map.1, p.0, p.1) {
+                if off_the_map(&self.map, p.0, p.1) {
                     continue;
                 }
                 let before = things.len() + cells.len();

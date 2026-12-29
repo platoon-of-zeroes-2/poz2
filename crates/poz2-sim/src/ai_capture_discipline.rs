@@ -548,18 +548,7 @@ fn close_in_or_take_cover(
                 .or_else(|| ai.m80_behind_sight_blocker(sq, (e.x, e.z), COVER_REACH_M))
                 .unwrap_or_else(|| {
                     let (ux, uz) = ((sq.x - e.x) / d, (sq.z - e.z) / d);
-                    let (hx, hz) = obs.map_half_extent;
-                    let clamp = |v: f32, h: f32| {
-                        if h > 10.0 {
-                            v.clamp(5.0 - h, h - 5.0)
-                        } else {
-                            v
-                        }
-                    };
-                    (
-                        clamp(e.x + ux * BREAK_OFF_M, hx),
-                        clamp(e.z + uz * BREAK_OFF_M, hz),
-                    )
+                    obs.kept_on_map((e.x + ux * BREAK_OFF_M, e.z + uz * BREAK_OFF_M), 5.0)
                 });
             if dist_sq(x, z, sq.x, sq.z) < 4.0 {
                 continue;

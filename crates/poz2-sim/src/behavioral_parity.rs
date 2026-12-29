@@ -345,6 +345,8 @@ impl SimWorld {
 pub(crate) fn shell_on_wall(gun: &Squad, at: (f32, f32)) -> (ShotEvent, CannonBlast) {
     let w = &gun.weapon;
     let shot = ShotEvent {
+        shooter_id: Some(gun.id),
+        hardpoint: Some(gun.main_hardpoint()),
         from: (gun.x, gun.z),
         to: at,
         team: gun.team,

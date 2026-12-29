@@ -42,7 +42,9 @@ impl ForwardAssemblyUpgrade {
         match upgrade {
             crate::BunkerUpgrade::Mg => Some(Self::RetreatPoint),
             crate::BunkerUpgrade::Medic => Some(Self::MedicStation),
-            crate::BunkerUpgrade::Command | crate::BunkerUpgrade::None => None,
+            crate::BunkerUpgrade::Command
+            | crate::BunkerUpgrade::MedicCommand
+            | crate::BunkerUpgrade::None => None,
         }
     }
 }

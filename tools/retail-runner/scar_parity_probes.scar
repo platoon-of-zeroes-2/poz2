@@ -1,0 +1,3852 @@
+-- Parity probes for an attended Company of Heroes 2 -dev skirmish.
+--
+-- Paste this into the console (Ctrl+Shift+~ or Alt+Shift+~). On Linux the
+-- game sees the disk through Proton's Z: drive:
+--
+--   dofile("Z:/<checkout>/tools/retail-runner/scar_parity_probes.scar")
+--
+-- When a match is already going the file starts all six probes. Set
+-- g_poz2_parity_autorun = false first to load it without starting. Then:
+--
+--   Parity_RunAll()            every probe in order
+--   Parity_Run("suppression")  one probe
+--   Parity_Skip()              end the current case, Parity_Skip("probe") the probe
+--   Parity_Status()            where the run is and how long is left
+--   Parity_Reset()             stop and remove everything this script spawned
+--   Parity_Help()              this list
+--
+-- Results are POZ2_PARITY_JSON:{...} lines in warnings.log, one JSON object
+-- per line, and POZ2_PARITY_DONE when a run ends. parse_parity_probes.py reads
+-- them. The game empties warnings.log at every start, so parse before the next.
+-- If g_poz2_parity_out holds a file path the same lines are also added there.
+--
+-- Rules this file keeps: a case that did not set up as intended is logged as
+-- invalid, never as a result. A value that was not measured is null, never
+-- zero. Only squads and entities this script spawned are destroyed.
+-- The file shares nothing with scar_auto_audit.scar. Run one at a time.
+
+g_poz2_parity = g_poz2_parity or {}
+
+local P = g_poz2_parity
+local NULL = {}
+local ARRAY = {}
+local SCHEMA = "poz2.parity-probe.v1"
+local INTERVAL = 0.125
+local CHUNK_CHARS = 620
+local LINE_CHARS = 850
+local PROBES = { "suppression", "point_blank", "target_priority", "capture", "bunker_upgrades", "barrage" }
+
+-- Distances and times below are choices of this probe, not game data.
+local SUPPRESSION_RANGE = 25
+local FIRE_LIMIT = 25
+local RECOVERY_LIMIT = 40
+local BLANK_WINDOW = 10
+local BLANK_REPEATS = 4
+local START_CLEARANCE = 85
+-- Halfway between the 9 m and the 11 m case. Every shooter and target pair of
+-- a case has to stay on one side of it.
+local BLANK_LIMIT = 10
+local WALL_AHEAD = 1
+local WALL_HALF = 4
+
+------------------------------------------------------------------------------
+-- Logging
+------------------------------------------------------------------------------
+
+local function say(message)
+    print("[poz2 parity] " .. tostring(message))
+end
+
+local function escape_json(text)
+    local out = {}
+    local i = 1
+    local n = string.len(text)
+    while i <= n do
+        local ch = string.sub(text, i, i)
+        local byte = string.byte(ch)
+        if ch == '"' then
+            out[#out + 1] = '\\"'
+        elseif ch == "\\" then
+            out[#out + 1] = "\\\\"
+        elseif byte < 32 or byte > 126 then
+            out[#out + 1] = string.format("\\u%04x", byte)
+        else
+            out[#out + 1] = ch
+        end
+        i = i + 1
+    end
+    return table.concat(out)
+end
+
+local function encode_number(value)
+    if value ~= value or value == math.huge or value == -math.huge then
+        return "null"
+    end
+    if value == math.floor(value) and math.abs(value) < 1e14 then
+        return string.format("%.0f", value)
+    end
+    local text = string.format("%.3f", value)
+    text = string.gsub(text, "0+$", "")
+    text = string.gsub(text, "%.$", "")
+    if text == "-0" then
+        text = "0"
+    end
+    return text
+end
+
+local encode
+encode = function(value)
+    if value == nil or value == NULL then
+        return "null"
+    end
+    local kind = type(value)
+    if kind == "boolean" then
+        return value and "true" or "false"
+    end
+    if kind == "number" then
+        return encode_number(value)
+    end
+    if kind == "string" then
+        return '"' .. escape_json(value) .. '"'
+    end
+    if kind == "table" then
+        local parts = {}
+        if getmetatable(value) == ARRAY then
+            for i = 1, #value do
+                parts[i] = encode(value[i])
+            end
+            return "[" .. table.concat(parts, ",") .. "]"
+        end
+        local keys = {}
+        for key, _ in pairs(value) do
+            if type(key) == "string" then
+                keys[#keys + 1] = key
+            end
+        end
+        table.sort(keys)
+        for i = 1, #keys do
+            parts[i] = '"' .. escape_json(keys[i]) .. '":' .. encode(value[keys[i]])
+        end
+        return "{" .. table.concat(parts, ",") .. "}"
+    end
+    return '"' .. escape_json(tostring(value)) .. '"'
+end
+
+local function list(items)
+    return setmetatable(items or {}, ARRAY)
+end
+
+-- A missing number becomes an explicit null.
+local function num(value)
+    if type(value) ~= "number" then
+        return NULL
+    end
+    return value
+end
+
+local function known(value)
+    if value == nil then
+        return NULL
+    end
+    return value
+end
+
+local function write_line(line)
+    print(line)
+    local path = g_poz2_parity_out
+    if type(path) == "string" and path ~= "" and type(io) == "table" and type(io.open) == "function" then
+        pcall(function()
+            local file = io.open(path, "a")
+            if file ~= nil then
+                file:write(line .. "\n")
+                file:close()
+            end
+        end)
+    end
+end
+
+-- The fixed keys go first so that a line the game cut short still says what
+-- it belonged to.
+local HEAD = { "schema", "run", "probe", "case", "kind", "t", "sample_interval_s", "rep", "attempt", "status", "reason" }
+local ALWAYS = 7
+local IS_HEAD = {}
+for i = 1, #HEAD do
+    IS_HEAD[HEAD[i]] = true
+end
+
+local function emit(kind, probe, case, fields)
+    local head = {
+        schema = SCHEMA,
+        run = P.run_id or "none",
+        probe = probe,
+        case = case,
+        kind = kind,
+        t = num(P.now),
+        sample_interval_s = num(P.sample_interval or INTERVAL),
+    }
+    fields = fields or {}
+    local start = {}
+    for i = 1, #HEAD do
+        local value = head[HEAD[i]]
+        if i > ALWAYS then
+            value = fields[HEAD[i]]
+        end
+        if value ~= nil then
+            start[#start + 1] = '"' .. HEAD[i] .. '":' .. encode(value)
+        end
+    end
+    start = table.concat(start, ",")
+    local keys = {}
+    for key, _ in pairs(fields) do
+        if not IS_HEAD[key] then
+            keys[#keys + 1] = key
+        end
+    end
+    table.sort(keys)
+    -- The game may cut very long lines, so a long record becomes several
+    -- lines with the same head, numbered piece of pieces.
+    local pieces = { "" }
+    for i = 1, #keys do
+        local text = ',"' .. escape_json(keys[i]) .. '":' .. encode(fields[keys[i]])
+        local last = pieces[#pieces]
+        if last ~= "" and string.len(start) + string.len(last) + string.len(text) > LINE_CHARS then
+            pieces[#pieces + 1] = text
+        else
+            pieces[#pieces] = last .. text
+        end
+    end
+    for i = 1, #pieces do
+        local count = ""
+        if #pieces > 1 then
+            count = ',"piece":' .. i .. ',"pieces":' .. #pieces
+        end
+        write_line("POZ2_PARITY_JSON:{" .. start .. count .. pieces[i] .. "}")
+    end
+end
+
+-- A long series is split over several lines, numbered part of parts.
+local function emit_series(c, name, columns, rows)
+    local chunks = {}
+    local current = {}
+    local size = 0
+    for i = 1, #rows do
+        local text = encode(list(rows[i]))
+        if size + string.len(text) > CHUNK_CHARS and #current > 0 then
+            chunks[#chunks + 1] = current
+            current = {}
+            size = 0
+        end
+        current[#current + 1] = rows[i]
+        size = size + string.len(text) + 1
+    end
+    chunks[#chunks + 1] = current
+    for i = 1, #chunks do
+        local out = {}
+        for k = 1, #chunks[i] do
+            out[k] = list(chunks[i][k])
+        end
+        emit("series", c.probe, c.case, {
+            rep = c.rep,
+            attempt = c.attempt,
+            series = name,
+            part = i,
+            parts = #chunks,
+            columns = list(columns),
+            rows = list(out),
+        })
+    end
+end
+
+------------------------------------------------------------------------------
+-- Calling the game
+------------------------------------------------------------------------------
+
+local function has(name)
+    return type(_G[name]) == "function"
+end
+
+local function note_api(name, problem, detail)
+    P.api_notes = P.api_notes or {}
+    local key = name .. ":" .. problem
+    if P.api_notes[key] then
+        P.api_notes[key] = P.api_notes[key] + 1
+        return
+    end
+    P.api_notes[key] = 1
+    local where = P.current
+    emit("api", where and where.probe or "session", where and where.case or "api", {
+        api = name,
+        problem = problem,
+        detail = string.sub(tostring(detail or ""), 1, 200),
+    })
+end
+
+-- Returns ok, value. A missing or failing function is logged once per run.
+local function try(name, ...)
+    local fn = _G[name]
+    if type(fn) ~= "function" then
+        note_api(name, "missing")
+        return false, nil
+    end
+    local ok, value, second = pcall(fn, ...)
+    if not ok then
+        note_api(name, "error", value)
+        return false, nil
+    end
+    return true, value, second
+end
+
+local function call(name, ...)
+    local _, value = try(name, ...)
+    return value
+end
+
+local function number_of(name, ...)
+    local value = call(name, ...)
+    if type(value) == "number" then
+        return value
+    end
+    return nil
+end
+
+-- true, false, or nil when the game gave no answer. Some calls return 0 or 1.
+local function flag_of(name, ...)
+    local ok, value = try(name, ...)
+    if not ok then
+        return nil
+    end
+    if type(value) == "number" then
+        return value ~= 0
+    end
+    if type(value) == "boolean" then
+        return value
+    end
+    return nil
+end
+
+local function constant(name)
+    local value = _G[name]
+    if value == nil then
+        note_api(name, "missing_constant")
+    end
+    return value
+end
+
+-- Ends the current case. The step runner catches this.
+local function bail(status, reason)
+    error({ poz2 = true, status = status, reason = reason }, 0)
+end
+
+------------------------------------------------------------------------------
+-- Clock and geometry
+------------------------------------------------------------------------------
+
+local function read_clock()
+    P.ticks = (P.ticks or 0) + 1
+    local value = nil
+    if P.clock_source ~= "ticks" then
+        value = number_of("World_GetGameTime")
+    end
+    if value == nil then
+        if P.clock_source ~= "ticks" then
+            P.clock_source = "ticks"
+            P.tick_base = (P.now or 0) - (P.ticks - 1) * INTERVAL
+        end
+        return P.tick_base + P.ticks * INTERVAL
+    end
+    P.clock_source = "World_GetGameTime"
+    return value
+end
+
+local function pos_xyz(pos)
+    local function field(name)
+        local ok, value = pcall(function()
+            return pos[name]
+        end)
+        if ok and type(value) == "number" then
+            return value
+        end
+        return nil
+    end
+    if pos == nil then
+        return nil, nil, nil
+    end
+    return field("x"), field("y"), field("z")
+end
+
+local function height_at(x, z)
+    return number_of("World_GetHeightAt", x, z)
+end
+
+local function scar_pos(x, z)
+    local y = height_at(x, z) or 0
+    if has("World_Pos") then
+        local pos = call("World_Pos", x, y, z)
+        if pos ~= nil then
+            return pos
+        end
+    end
+    local pos = call("Util_ScarPos", x, z, y)
+    if pos == nil then
+        bail("error", "no_position_api")
+    end
+    return pos
+end
+
+local function dist(ax, az, bx, bz)
+    if ax == nil or az == nil or bx == nil or bz == nil then
+        return nil
+    end
+    return math.sqrt((ax - bx) * (ax - bx) + (az - bz) * (az - bz))
+end
+
+-- A place on the test ground: metres forward along the fire line, metres to
+-- the side.
+local function at(forward, side)
+    local s = P.site
+    if s == nil then
+        bail("error", "no_test_site")
+    end
+    return s.x + s.ax * forward - s.az * side, s.z + s.az * forward + s.ax * side
+end
+
+local function group_items(kind, group, limit)
+    local out = {}
+    if group == nil then
+        return out
+    end
+    local count = number_of(kind .. "Group_CountSpawned", group) or 0
+    local getter = kind == "S" and "SGroup_GetSpawnedSquadAt" or "EGroup_GetSpawnedEntityAt"
+    for i = 1, math.min(count, limit or 500) do
+        local item = call(getter, group, i)
+        if item ~= nil then
+            out[#out + 1] = item
+        end
+    end
+    return out
+end
+
+local function each_player(fn)
+    local count = number_of("World_GetPlayerCount") or 0
+    for i = 1, count do
+        local player = call("World_GetPlayerAt", i)
+        if player ~= nil then
+            fn(player, i)
+        end
+    end
+end
+
+------------------------------------------------------------------------------
+-- Spawning and cleaning up
+------------------------------------------------------------------------------
+
+-- Group names are reused from scene to scene. A scene's own spawns are always
+-- destroyed before the counter starts again.
+local function fresh_group(kind)
+    P.group_seq = (P.group_seq or 0) + 1
+    local name = "poz2_parity_" .. string.lower(kind) .. "_" .. tostring(P.group_seq)
+    local group = call(kind .. "Group_CreateIfNotFound", name)
+    if group == nil then
+        bail("error", "no_group")
+    end
+    try(kind .. "Group_Clear", group)
+    return group
+end
+
+local function scratch_group(kind, name)
+    local group = call(kind .. "Group_CreateIfNotFound", "poz2_parity_tmp_" .. name)
+    if group ~= nil then
+        try(kind .. "Group_Clear", group)
+    end
+    return group
+end
+
+local BP_CALL = {
+    squad = "BP_GetSquadBlueprint",
+    entity = "BP_GetEntityBlueprint",
+    ability = "BP_GetAbilityBlueprint",
+    upgrade = "BP_GetUpgradeBlueprint",
+}
+
+local function find_blueprint(kind, stem)
+    P.blueprints = P.blueprints or {}
+    local key = kind .. ":" .. stem
+    if P.blueprints[key] == nil then
+        P.blueprints[key] = call(BP_CALL[kind], stem)
+    end
+    return P.blueprints[key]
+end
+
+local function blueprint(kind, stem)
+    local bp = find_blueprint(kind, stem)
+    if bp == nil then
+        bail("error", "blueprint_missing:" .. stem)
+    end
+    return bp
+end
+
+local function squad_ok(u)
+    if u == nil or u.gone then
+        return false
+    end
+    if u.id ~= nil and has("Squad_IsValid") and flag_of("Squad_IsValid", u.id) == false then
+        return false
+    end
+    local count = number_of("Squad_Count", u.squad)
+    return count == nil or count > 0
+end
+
+local function entity_ok(e)
+    if e == nil or e.gone then
+        return false
+    end
+    if e.id ~= nil and has("Entity_IsValid") and flag_of("Entity_IsValid", e.id) == false then
+        return false
+    end
+    return true
+end
+
+local function destroy_unit(u)
+    if u == nil or u.gone then
+        return
+    end
+    if u.squad ~= nil then
+        if squad_ok(u) then
+            local ok = try("Squad_Destroy", u.squad)
+            if not ok then
+                try("SGroup_DestroyAllSquads", u.sg)
+            end
+        end
+        try("SGroup_Clear", u.sg)
+    else
+        if entity_ok(u) then
+            local ok = try("Entity_Destroy", u.entity)
+            if not ok then
+                try("EGroup_DestroyAllEntities", u.eg)
+            end
+        end
+        try("EGroup_Clear", u.eg)
+    end
+    u.gone = true
+end
+
+local function clean_scene()
+    local scene = P.scene
+    P.scene = nil
+    if scene ~= nil then
+        for i = #scene.spawned, 1, -1 do
+            destroy_unit(scene.spawned[i])
+        end
+    end
+    P.group_seq = 0
+end
+
+local function new_scene(key)
+    clean_scene()
+    P.scene = { key = key, spawned = {} }
+    return P.scene
+end
+
+local function keep(u)
+    if P.scene == nil then
+        new_scene("loose")
+    end
+    P.scene.spawned[#P.scene.spawned + 1] = u
+    return u
+end
+
+local function spawn_squad(stem, player, x, z, tx, tz)
+    local bp = blueprint("squad", stem)
+    if player == nil then
+        bail("error", "no_player")
+    end
+    local sg = fresh_group("S")
+    local squad = call("Squad_CreateAndSpawnToward", bp, player, 0, scar_pos(x, z), scar_pos(tx, tz))
+    if squad == nil then
+        bail("error", "spawn_failed:" .. stem)
+    end
+    local u = keep({ squad = squad, sg = sg, stem = stem, player = player })
+    u.id = number_of("Squad_GetGameID", squad)
+    try("SGroup_Add", sg, squad)
+    return u
+end
+
+-- owner nil means a neutral environment object.
+local function spawn_entity(stem, owner, x, z, tx, tz)
+    local bp = blueprint("entity", stem)
+    local eg = fresh_group("E")
+    local entity = nil
+    if owner == nil then
+        entity = call("Entity_CreateENV", bp, scar_pos(x, z), scar_pos(tx, tz))
+    else
+        entity = call("Entity_Create", bp, owner, scar_pos(x, z), scar_pos(tx, tz))
+    end
+    if entity == nil then
+        bail("error", "spawn_failed:" .. stem)
+    end
+    local u = keep({ entity = entity, eg = eg, stem = stem, player = owner })
+    u.id = number_of("Entity_GetGameID", entity)
+    if owner ~= nil then
+        try("Entity_Spawn", entity)
+        if flag_of("Entity_IsBuilding", entity) then
+            try("Entity_ForceConstruct", entity)
+        end
+    end
+    try("EGroup_Add", eg, entity)
+    return u
+end
+
+local function models_of(u)
+    local out = {}
+    local count = number_of("Squad_Count", u.squad) or 0
+    for i = 0, count - 1 do
+        local entity = call("Squad_EntityAt", u.squad, i)
+        if entity ~= nil then
+            out[#out + 1] = entity
+        end
+    end
+    return out
+end
+
+local function unit_xz(u)
+    local pos
+    if u.squad ~= nil then
+        pos = call("Squad_GetPosition", u.squad)
+    else
+        pos = call("Entity_GetPosition", u.entity)
+    end
+    local x, _, z = pos_xyz(pos)
+    return x, z
+end
+
+-- Keeps a squad from wandering. A target also stops answering fire.
+local function hold_still(u)
+    try("Squad_SetReactionPlan", u.squad, "empty-plan")
+    try("Squad_SetRetaliationPlan", u.squad, "empty-plan")
+end
+
+local HARDPOINTS = { "hardpoint_01", "hardpoint_02", "hardpoint_03", "hardpoint_04" }
+local FIRST_WEAPON = { "hardpoint_01" }
+
+-- Stops a unit's weapons from picking targets by themselves, or lets them
+-- again. The game counts these calls, so each "off" needs exactly one "on".
+local function auto_fire(u, hardpoints, on)
+    for i = 1, #hardpoints do
+        try("SGroup_SetAutoTargetting", u.sg, hardpoints[i], on)
+    end
+end
+
+-- An armed target stands still but fights back.
+local function make_target(u, vehicle, armed)
+    if not armed and has("SGroup_DisableCombatPlans") then
+        try("SGroup_DisableCombatPlans", u.sg)
+    else
+        hold_still(u)
+    end
+    try("Squad_SetPinnedPlan", u.squad, "empty-plan")
+    if not armed then
+        auto_fire(u, HARDPOINTS, false)
+    end
+    -- Damage still counts, but no model can fall below a sliver of health.
+    try("SGroup_SetInvulnerable", u.sg, 0.05, 0)
+    if vehicle then
+        try("SGroup_SetInvulnerableToCritical", u.sg, true)
+    end
+end
+
+-- Puts the models of a squad on a line across the fire line.
+local function line_up(u, x, z, fx, fz, spacing)
+    local models = models_of(u)
+    local dx, dz = fx - x, fz - z
+    local length = math.max(0.001, math.sqrt(dx * dx + dz * dz))
+    dx, dz = dx / length, dz / length
+    for i = 1, #models do
+        local side = (i - (#models + 1) / 2) * spacing
+        try("Entity_SetPosition", models[i], scar_pos(x - dz * side, z + dx * side))
+    end
+    try("Squad_FacePosition", u.squad, scar_pos(fx, fz))
+end
+
+-- Health tracking: the drop since the last tick, then refilled to full.
+local function track(u)
+    u.models = {}
+    local models = models_of(u)
+    for i = 1, #models do
+        local top = number_of("Entity_GetHealthMax", models[i])
+        try("Entity_SetHealth", models[i], 1.0)
+        u.models[i] = {
+            entity = models[i],
+            id = number_of("Entity_GetGameID", models[i]),
+            top = top,
+            last = number_of("Entity_GetHealth", models[i]),
+        }
+    end
+    u.model_count = #models
+    u.clipped = 0
+    u.top = 0
+    for i = 1, #u.models do
+        if u.models[i].top == nil or u.models[i].last == nil then
+            bail("error", "health_not_readable")
+        end
+        u.top = u.top + u.models[i].top
+    end
+    if u.model_count == 0 then
+        bail("invalid", "no_models")
+    end
+end
+
+local function check_alive(u, label)
+    if not squad_ok(u) then
+        bail("invalid", label .. "_lost")
+    end
+    if u.model_count ~= nil then
+        local count = number_of("Squad_Count", u.squad)
+        if count ~= nil and count < u.model_count then
+            bail("invalid", label .. "_lost_a_model")
+        end
+        if count ~= nil and count > u.model_count then
+            bail("invalid", label .. "_reinforced")
+        end
+    end
+    if flag_of("Squad_IsRetreating", u.squad) then
+        bail("invalid", label .. "_retreated")
+    end
+end
+
+local function take_damage(u, label)
+    check_alive(u, label)
+    local total = 0
+    for i = 1, #u.models do
+        local m = u.models[i]
+        if m.id ~= nil and has("Entity_IsValid") and flag_of("Entity_IsValid", m.id) == false then
+            bail("invalid", label .. "_lost_a_model")
+        end
+        local hp = number_of("Entity_GetHealth", m.entity)
+        if hp == nil then
+            bail("error", "health_not_readable")
+        end
+        if hp <= 0 then
+            bail("invalid", label .. "_lost_a_model")
+        end
+        if hp < m.last - 0.001 then
+            total = total + (m.last - hp)
+            if hp <= m.top * 0.06 then
+                u.clipped = u.clipped + 1
+            end
+            try("Entity_SetHealth", m.entity, 1.0)
+            m.last = number_of("Entity_GetHealth", m.entity) or hp
+        else
+            m.last = hp
+        end
+    end
+    return total
+end
+
+local function ranks(u)
+    return number_of("Squad_GetVeterancyRank", u.squad)
+end
+
+local function pair_distances(a, b)
+    local low, high, sum, n = nil, nil, 0, 0
+    local others = {}
+    local mb = models_of(b)
+    for i = 1, #mb do
+        local x, _, z = pos_xyz(call("Entity_GetPosition", mb[i]))
+        others[i] = { x = x, z = z }
+    end
+    local ma = models_of(a)
+    for i = 1, #ma do
+        local x, _, z = pos_xyz(call("Entity_GetPosition", ma[i]))
+        for k = 1, #others do
+            local d = dist(x, z, others[k].x, others[k].z)
+            if d ~= nil then
+                low = math.min(low or d, d)
+                high = math.max(high or d, d)
+                sum = sum + d
+                n = n + 1
+            end
+        end
+    end
+    if n == 0 then
+        return { min = NULL, mean = NULL, max = NULL }
+    end
+    return { min = low, mean = sum / n, max = high }
+end
+
+local function cover_level(u)
+    return number_of("Squad_GetCoverLevel", u.squad)
+end
+
+local COVER_NAME = { [-1] = "negative", [0] = "none", [1] = "light", [2] = "heavy" }
+
+------------------------------------------------------------------------------
+-- Cases and steps
+------------------------------------------------------------------------------
+
+-- A case is a list of steps. A step is called every tick and returns true when
+-- it is finished. c.elapsed is the time since the step began.
+
+local function pause(seconds)
+    return function(c)
+        return c.elapsed >= seconds
+    end
+end
+
+local function add_case(probe, case, rep, limit, estimate, steps, extra)
+    local c = { probe = probe, case = case, rep = rep, limit = limit, estimate = estimate, steps = steps }
+    for key, value in pairs(extra or {}) do
+        c[key] = value
+    end
+    P.queue[#P.queue + 1] = c
+    return c
+end
+
+local function result(c, status, reason, fields)
+    local out = {}
+    for key, value in pairs(c.info or {}) do
+        out[key] = value
+    end
+    for key, value in pairs(fields or {}) do
+        out[key] = value
+    end
+    out.rep = c.rep
+    out.attempt = c.attempt
+    out.status = status
+    out.reason = known(reason)
+    out.duration_s = num(P.now - (c.began or P.now))
+    out.clock = P.clock_source
+    emit("case", c.probe, c.case, out)
+    P.tally = P.tally or {}
+    P.tally[status] = (P.tally[status] or 0) + 1
+end
+
+local function finish_case(c, status, reason)
+    if c.closed then
+        return
+    end
+    c.closed = true
+    if c.on_end ~= nil then
+        local ok, message = pcall(c.on_end, c, status, reason)
+        if not ok then
+            note_api("on_end", "error", type(message) == "table" and message.reason or message)
+        end
+    end
+    if not c.silent then
+        result(c, status, reason, c.out)
+    end
+    if status ~= "ok" then
+        say(c.probe .. " " .. c.case .. " #" .. tostring(c.rep) .. ": " .. status .. " (" .. tostring(reason) .. ")")
+    end
+    if status ~= "ok" or not c.keep_scene then
+        clean_scene()
+    end
+    P.current = nil
+end
+
+local function restart_case(c)
+    c.step = 1
+    c.step_began = P.now
+    c.elapsed = 0
+    c.info = nil
+    c.out = nil
+    c.attempt = c.attempt + 1
+    clean_scene()
+end
+
+local function step_case(c)
+    if P.now - c.began > c.limit then
+        finish_case(c, "timeout", "case_time_limit_at_step_" .. tostring(c.step))
+        return
+    end
+    c.elapsed = P.now - c.step_began
+    local ok, value = pcall(c.steps[c.step], c)
+    if not ok then
+        if type(value) == "table" and value.poz2 then
+            if value.status == "restart" then
+                if c.attempt < 3 then
+                    restart_case(c)
+                    return
+                end
+                finish_case(c, "invalid", value.reason)
+                return
+            end
+            finish_case(c, value.status, value.reason)
+        else
+            finish_case(c, "error", "script:" .. string.sub(tostring(value), 1, 160))
+        end
+        return
+    end
+    if value then
+        c.step = c.step + 1
+        c.step_began = P.now
+        c.elapsed = 0
+        if c.steps[c.step] == nil then
+            finish_case(c, "ok", nil)
+        end
+    end
+end
+
+------------------------------------------------------------------------------
+-- Session setup and test ground
+------------------------------------------------------------------------------
+
+local function find_players()
+    P.me, P.foe = nil, nil
+    each_player(function(player)
+        if P.me == nil and flag_of("Player_IsHuman", player) then
+            P.me = player
+        end
+    end)
+    if P.me == nil then
+        P.me = call("World_GetPlayerAt", 1)
+    end
+    local my_team = P.me ~= nil and number_of("Player_GetTeam", P.me) or nil
+    each_player(function(player)
+        if P.foe == nil and player ~= P.me and flag_of("Player_IsHuman", player) ~= true then
+            if my_team == nil or number_of("Player_GetTeam", player) ~= my_team then
+                P.foe = player
+            end
+        end
+    end)
+end
+
+local function grant()
+    each_player(function(player)
+        for _, name in ipairs({ "RT_Manpower", "RT_Munition", "RT_Fuel" }) do
+            local kind = constant(name)
+            if kind ~= nil then
+                try("Player_SetResource", player, kind, 5000)
+            end
+        end
+        try("Player_SetPopCapOverride", player, 500)
+    end)
+end
+
+local function session_setup(c)
+    find_players()
+    if P.me == nil or P.foe == nil then
+        bail("error", "needs_one_human_and_one_ai_enemy")
+    end
+    if not has("AI_EnableAll") or not try("AI_EnableAll", false) then
+        each_player(function(player)
+            if flag_of("Player_IsHuman", player) ~= true then
+                try("AI_Enable", player, false)
+            end
+        end)
+    end
+    try("FOW_RevealAll")
+    grant()
+    -- Veterancy would change accuracy between repeats.
+    if P.xp_mods == nil then
+        P.xp_mods = {}
+        for _, player in ipairs({ P.me, P.foe }) do
+            local ok, mod = try("Modify_PlayerExperienceReceived", player, 0)
+            if ok and mod ~= nil then
+                P.xp_mods[#P.xp_mods + 1] = mod
+            end
+        end
+    end
+    P.starts = {}
+    each_player(function(player)
+        local x, _, z = pos_xyz(call("Player_GetStartingPosition", player))
+        if x ~= nil then
+            P.starts[#P.starts + 1] = { x = x, z = z, mine = player == P.me, foe = player == P.foe }
+        end
+    end)
+    c.info = {
+        my_race = known(call("Player_GetRaceName", P.me)),
+        enemy_race = known(call("Player_GetRaceName", P.foe)),
+        players = num(number_of("World_GetPlayerCount")),
+        winter_map = known(flag_of("World_IsWinterMap")),
+        xp_blocked = #P.xp_mods == 2,
+    }
+    return true
+end
+
+-- Checks how fine the game clock is and how often the script really runs.
+local function clock_check(c)
+    c.gaps = c.gaps or {}
+    if c.last_now ~= nil then
+        c.gaps[#c.gaps + 1] = P.now - c.last_now
+    end
+    c.last_now = P.now
+    if #c.gaps < 32 then
+        return false
+    end
+    local still, sum = 0, 0
+    for i = 1, #c.gaps do
+        sum = sum + c.gaps[i]
+        if c.gaps[i] <= 0 then
+            still = still + 1
+        end
+    end
+    local gaps = {}
+    for i = 1, #c.gaps do
+        gaps[i] = c.gaps[i]
+    end
+    table.sort(gaps)
+    c.info.clock_stalls = still
+    c.info.clock_gap_min_s = gaps[1]
+    c.info.clock_gap_median_s = gaps[16]
+    c.info.clock_gap_max_s = gaps[#gaps]
+    c.info.interval_asked_s = INTERVAL
+    if still > 4 then
+        -- The game clock moves in coarse steps. Count ticks instead.
+        P.clock_source = "ticks"
+        P.tick_base = P.now - P.ticks * INTERVAL
+        P.sample_interval = INTERVAL
+        c.info.clock_switched_to_ticks = true
+        c.info.mean_gap_before_switch_s = sum / #c.gaps
+        c.began = P.now
+        c.step_began = P.now
+    else
+        P.sample_interval = sum / #c.gaps
+    end
+    return true
+end
+
+local function add_block(blocks, x, z)
+    if x == nil or z == nil then
+        return
+    end
+    local key = math.floor(x / 8) .. ":" .. math.floor(z / 8)
+    blocks[key] = blocks[key] or {}
+    local cell = blocks[key]
+    cell[#cell + 1] = { x = x, z = z }
+end
+
+local function site_gather(c)
+    if c.blocks == nil then
+        c.blocks = {}
+        c.block_count = 0
+        c.kinds = {}
+        c.eg = scratch_group("E", "neutral")
+        c.width = number_of("World_GetWidth")
+        c.length = number_of("World_GetLength")
+        if c.eg ~= nil and c.width ~= nil and c.length ~= nil then
+            try("World_GetNeutralEntitiesNearPoint", c.eg, scar_pos(0, 0), (c.width + c.length) / 2)
+            c.total = number_of("EGroup_CountSpawned", c.eg) or 0
+        else
+            c.total = 0
+        end
+        c.index = 0
+        local points = scratch_group("E", "points")
+        if points ~= nil then
+            try("World_GetStrategyPoints", points, true)
+            for _, entity in ipairs(group_items("E", points, 200)) do
+                local x, _, z = pos_xyz(call("Entity_GetPosition", entity))
+                add_block(c.blocks, x, z)
+            end
+        end
+        each_player(function(player)
+            for _, entity in ipairs(group_items("E", call("Player_GetEntities", player), 200)) do
+                local x, _, z = pos_xyz(call("Entity_GetPosition", entity))
+                add_block(c.blocks, x, z)
+            end
+        end)
+        return false
+    end
+    local stop = math.min(c.total, c.index + 400)
+    while c.index < stop do
+        c.index = c.index + 1
+        local entity = call("EGroup_GetSpawnedEntityAt", c.eg, c.index)
+        if entity ~= nil then
+            local bp = call("Entity_GetBlueprint", entity)
+            local name = bp ~= nil and call("BP_GetName", bp) or nil
+            local solid = name ~= nil and c.kinds[name] or nil
+            if solid == nil then
+                solid = (bp ~= nil and flag_of("Entity_IsEBPObjCover", bp) == true)
+                    or flag_of("Entity_IsBuilding", entity) == true
+                if name ~= nil then
+                    c.kinds[name] = solid
+                end
+            end
+            if solid then
+                local x, _, z = pos_xyz(call("Entity_GetPosition", entity))
+                add_block(c.blocks, x, z)
+                c.block_count = c.block_count + 1
+            end
+        end
+    end
+    if c.index < c.total then
+        return false
+    end
+    if c.eg ~= nil then
+        try("EGroup_Clear", c.eg)
+    end
+    P.blocks = c.blocks
+    return true
+end
+
+local function clearance(blocks, x, z, cap)
+    local best = cap
+    local cx, cz = math.floor(x / 8), math.floor(z / 8)
+    local reach = math.ceil(cap / 8)
+    for ring = 0, reach do
+        if (ring - 1) * 8 > best then
+            break
+        end
+        for i = -ring, ring do
+            for k = -ring, ring do
+                if math.abs(i) == ring or math.abs(k) == ring then
+                    local cell = blocks[(cx + i) .. ":" .. (cz + k)]
+                    if cell ~= nil then
+                        for n = 1, #cell do
+                            best = math.min(best, dist(x, z, cell[n].x, cell[n].z))
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+local function height_range(x, z)
+    local low, high = nil, nil
+    for i = -2, 2 do
+        for k = -2, 2 do
+            local h = height_at(x + i * 7, z + k * 7)
+            if h ~= nil then
+                low = math.min(low or h, h)
+                high = math.max(high or h, h)
+            end
+        end
+    end
+    if low == nil then
+        return nil
+    end
+    return high - low
+end
+
+local function site_score(c)
+    if c.grid == nil then
+        c.grid = {}
+        c.found = {}
+        c.at = 0
+        if c.width ~= nil and c.length ~= nil then
+            local x = -c.width / 2 + 36
+            while x <= c.width / 2 - 36 do
+                local z = -c.length / 2 + 36
+                while z <= c.length / 2 - 36 do
+                    local far = true
+                    for i = 1, #P.starts do
+                        if dist(x, z, P.starts[i].x, P.starts[i].z) < START_CLEARANCE then
+                            far = false
+                        end
+                    end
+                    if far then
+                        c.grid[#c.grid + 1] = { x = x, z = z }
+                    end
+                    z = z + 6
+                end
+                x = x + 6
+            end
+        end
+        return false
+    end
+    local stop = math.min(#c.grid, c.at + 60)
+    while c.at < stop do
+        c.at = c.at + 1
+        local g = c.grid[c.at]
+        g.clear = clearance(c.blocks, g.x, g.z, 44)
+        if g.clear >= 9 then
+            g.range = height_range(g.x, g.z)
+            g.score = g.clear - 2 * math.max(0, (g.range or 3) - 1.5)
+            c.found[#c.found + 1] = g
+        end
+    end
+    if c.at < #c.grid then
+        return false
+    end
+    table.sort(c.found, function(a, b)
+        return a.score > b.score
+    end)
+    P.sites = {}
+    for i = 1, #c.found do
+        local apart = true
+        for k = 1, #P.sites do
+            if dist(c.found[i].x, c.found[i].z, P.sites[k].x, P.sites[k].z) < 14 then
+                apart = false
+            end
+        end
+        if apart and #P.sites < 10 then
+            P.sites[#P.sites + 1] = c.found[i]
+        end
+    end
+    if #P.sites == 0 and #P.starts >= 2 then
+        -- No survey was possible. Halfway between the bases is a guess, and
+        -- the ground test below still has to accept it.
+        P.sites[1] = {
+            x = (P.starts[1].x + P.starts[2].x) / 2,
+            z = (P.starts[1].z + P.starts[2].z) / 2,
+        }
+    end
+    for i = 1, #P.sites do
+        -- The fire line points at the middle of the map, where there is room
+        -- for the long shots of the barrage probe.
+        local s = P.sites[i]
+        local d = math.sqrt(s.x * s.x + s.z * s.z)
+        if d < 1 then
+            s.ax, s.az = 1, 0
+        else
+            s.ax, s.az = -s.x / d, -s.z / d
+        end
+    end
+    P.site_index = 0
+    return true
+end
+
+local function use_next_site()
+    P.site_index = (P.site_index or 0) + 1
+    P.site = P.sites ~= nil and P.sites[P.site_index] or nil
+    P.tank_spots, P.tank_control = nil, nil
+    return P.site ~= nil
+end
+
+local function ground_info()
+    local s = P.site
+    return {
+        site_x = s.x,
+        site_z = s.z,
+        clearance_m = num(s.clear),
+        height_range_m = num(s.range),
+        -- The tank probe reaches 27 m from the middle.
+        quality = (s.clear ~= nil and s.clear >= 30) and "good" or "poor",
+    }
+end
+
+-- Two rifle squads must stand where they were put, in no cover.
+local function site_test(c)
+    if c.testers == nil then
+        if not use_next_site() then
+            bail("invalid", c.site_problem or "no_open_flat_ground_found")
+        end
+        new_scene("site")
+        c.testers = {}
+        c.tested_at = P.now
+        for i, forward in ipairs({ 12.5, -12.5 }) do
+            local x, z = at(forward, 0)
+            local tx, tz = at(-forward, 0)
+            local ok, message = pcall(spawn_squad, "riflemen_squad_mp", i == 1 and P.foe or P.me, x, z, tx, tz)
+            if not ok then
+                c.site_problem = type(message) == "table" and message.reason or tostring(message)
+                clean_scene()
+                c.testers = nil
+                return false
+            end
+            make_target(message)
+            message.wx, message.wz = x, z
+            c.testers[i] = message
+        end
+        return false
+    end
+    if P.now - c.tested_at < 1.5 then
+        return false
+    end
+    local good = true
+    local levels = {}
+    for i = 1, 2 do
+        local u = c.testers[i]
+        local x, z = unit_xz(u)
+        local off = dist(x, z, u.wx, u.wz)
+        local level = squad_ok(u) and cover_level(u) or nil
+        levels[i] = num(level)
+        if off == nil or off > 4 or (level ~= nil and level ~= 0) then
+            good = false
+        end
+    end
+    clean_scene()
+    c.testers = nil
+    if not good then
+        return false
+    end
+    local s = P.site
+    c.info = ground_info()
+    c.info.cover_levels = list(levels)
+    c.info.sites_tried = P.site_index
+    c.info.neutral_entities = num(c.total)
+    c.info.blocking_objects = num(c.block_count)
+    try("Camera_MoveTo", scar_pos(s.x, s.z), false)
+    say("Test ground found. Clear radius about " .. tostring(math.floor(s.clear or 0)) .. " m, " .. c.info.quality .. ".")
+    return true
+end
+
+local function queue_session()
+    add_case("session", "setup", 1, 30, 5, { session_setup, clock_check })
+    if P.site == nil then
+        add_case("session", "test_ground", 1, 90, 25, {
+            site_gather,
+            site_score,
+            site_test,
+        }, {
+            on_end = function(_, status)
+                if status ~= "ok" then
+                    P.site = nil
+                end
+            end,
+        })
+    else
+        add_case("session", "test_ground", 1, 5, 0.5, {
+            function(c)
+                c.info = ground_info()
+                c.info.how = "kept_from_an_earlier_run"
+                return true
+            end,
+        })
+    end
+end
+
+------------------------------------------------------------------------------
+-- Cover
+------------------------------------------------------------------------------
+
+-- Pieces and spacing make one wall without gaps that reaches past WALL_HALF on
+-- both sides of its middle.
+local COVER = {
+    heavy = {
+        level = 2,
+        choices = {
+            { stem = "wg_sandbag_fence_mp", owned = true, pieces = 2, spacing = 4.5 },
+            { stem = "sandbag_wall_02", pieces = 5, spacing = 2.1 },
+            { stem = "aef_sandbag_fence", owned = true, pieces = 2, spacing = 4.5 },
+            { stem = "sandbag_wall_01", pieces = 5, spacing = 2 },
+            { stem = "british_sandbag_fence_mp", owned = true, pieces = 2, spacing = 4.5 },
+        },
+    },
+    light = {
+        level = 1,
+        choices = {
+            { stem = "old_wood_fence", pieces = 3, spacing = 3 },
+            { stem = "fence_long_01", pieces = 3, spacing = 3 },
+            { stem = "fieldfence_01", pieces = 3, spacing = 3 },
+            { stem = "fence_long_02", pieces = 3, spacing = 3 },
+        },
+    },
+}
+
+local function drop_wall(c)
+    for i = 1, #(c.wall or {}) do
+        destroy_unit(c.wall[i])
+    end
+    c.wall = {}
+end
+
+-- The game's cover level says how good the cover is, not which way it faces.
+-- So every model must also stand behind the wall as seen from the shooter, and
+-- not past its ends. Returns the problem or nil, and the measured places.
+local function wall_problem(c, u)
+    local d = dist(c.tx, c.tz, c.sx, c.sz)
+    local dx, dz = (c.sx - c.tx) / d, (c.sz - c.tz) / d
+    local front, widest = nil, nil
+    for _, entity in ipairs(models_of(u)) do
+        local x, _, z = pos_xyz(call("Entity_GetPosition", entity))
+        if x == nil or z == nil then
+            return "model_position_not_readable"
+        end
+        local ahead = (x - c.tx) * dx + (z - c.tz) * dz
+        local side = math.abs((z - c.tz) * dx - (x - c.tx) * dz)
+        front = math.max(front or ahead, ahead)
+        widest = math.max(widest or side, side)
+    end
+    if front == nil then
+        return "model_position_not_readable"
+    end
+    local behind = WALL_AHEAD - front
+    if behind < 0.2 then
+        return "a_model_not_behind_the_wall", behind, widest
+    end
+    if widest > WALL_HALF then
+        return "a_model_past_the_end_of_the_wall", behind, widest
+    end
+    return nil, behind, widest
+end
+
+-- Builds the cover between target and shooter, one metre in front of the
+-- target, and waits until the game itself reports the wanted cover level.
+-- (x, z) is the target's place, (sx, sz) the shooter's.
+local function take_cover(kind, target_of, spacing)
+    return function(c)
+        local u = target_of(c)
+        local x, z, sx, sz = c.tx, c.tz, c.sx, c.sz
+        if c.cover_state == nil then
+            P.cover_pick = P.cover_pick or {}
+            c.cover_state = "place"
+            c.cover_tries = 0
+            c.cover_choice = P.cover_pick[kind] or 1
+        end
+        check_alive(u, "target")
+        local setup = COVER[kind]
+        if c.cover_state == "place" then
+            if setup ~= nil then
+                drop_wall(c)
+                local choice = setup.choices[c.cover_choice]
+                local d = dist(x, z, sx, sz)
+                local dx, dz = (sx - x) / d, (sz - z) / d
+                local built, why = pcall(function()
+                    for i = 1, choice.pieces do
+                        local side = (i - (choice.pieces + 1) / 2) * choice.spacing
+                        local wx, wz = x + dx * WALL_AHEAD - dz * side, z + dz * WALL_AHEAD + dx * side
+                        local piece = spawn_entity(choice.stem, choice.owned and P.foe or nil, wx, wz, wx + dx * 10, wz + dz * 10)
+                        try("EGroup_SetInvulnerable", piece.eg, true, 0)
+                        c.wall[#c.wall + 1] = piece
+                    end
+                end)
+                if not built then
+                    c.cover_problem = type(why) == "table" and why.reason or tostring(why)
+                    c.cover_state = "next"
+                    return false
+                end
+            end
+            line_up(u, x, z, sx, sz, spacing)
+            c.cover_state = "settle"
+            c.cover_since = P.now
+            return false
+        end
+        local level = cover_level(u)
+        local wanted = setup ~= nil and setup.level or 0
+        c.info = c.info or {}
+        c.info.cover_wanted = kind
+        c.info.cover_level = num(level)
+        c.info.cover_reported = level ~= nil and (COVER_NAME[level] or tostring(level)) or NULL
+        c.info.cover_entity = setup ~= nil and setup.choices[c.cover_choice] ~= nil
+            and setup.choices[c.cover_choice].stem or NULL
+        if c.cover_state ~= "next" and P.now - c.cover_since < (c.cover_state == "moving" and 3 or 1.5) then
+            return false
+        end
+        if c.cover_state ~= "next" then
+            if level == nil then
+                -- Measured anyway, but closed as invalid at the end.
+                c.cover_unverified = true
+                return true
+            end
+            local problem = nil
+            if setup ~= nil and level == wanted then
+                local behind, widest
+                problem, behind, widest = wall_problem(c, u)
+                c.info.nearest_model_behind_wall_m = num(behind)
+                c.info.widest_model_from_wall_middle_m = num(widest)
+                c.cover_problem = problem
+            end
+            if level == wanted and problem == nil then
+                c.info.cover_method = c.cover_state == "moving" and "ordered_into_cover" or "placed_behind"
+                P.cover_pick[kind] = c.cover_choice
+                return true
+            end
+            if setup == nil then
+                -- Craters or clutter: use another test ground and start over.
+                if use_next_site() then
+                    local moved = ground_info()
+                    moved.status, moved.reason = "ok", NULL
+                    moved.how = "moved_during_the_run"
+                    emit("case", "session", "test_ground", moved)
+                    bail("restart", "ground_gives_cover")
+                end
+                P.site_index = 0
+                use_next_site()
+                bail("invalid", "ground_gives_cover")
+            end
+            if c.cover_state == "settle" then
+                try("Cmd_Move", u.sg, scar_pos(x, z), false, nil, scar_pos(sx, sz), nil, nil, 3)
+                c.cover_state = "moving"
+                c.cover_since = P.now
+                return false
+            end
+        end
+        c.cover_tries = c.cover_tries + 1
+        if c.cover_tries >= #setup.choices then
+            c.info.cover_problem = known(c.cover_problem)
+            bail("invalid", "cover_not_taken")
+        end
+        c.cover_choice = c.cover_choice % #setup.choices + 1
+        c.cover_state = "place"
+        return false
+    end
+end
+
+local function close_cover(c, u)
+    local level = cover_level(u)
+    c.out.cover_level_end = num(level)
+    if c.cover_unverified then
+        bail("invalid", "cover_unverified")
+    end
+    if c.info ~= nil and level ~= nil and level ~= c.info.cover_level then
+        bail("invalid", "cover_changed_during_case")
+    end
+    if c.info ~= nil and COVER[c.info.cover_wanted] ~= nil then
+        local problem, behind = wall_problem(c, u)
+        c.out.nearest_model_behind_wall_end_m = num(behind)
+        if problem ~= nil then
+            bail("invalid", problem)
+        end
+    end
+end
+
+------------------------------------------------------------------------------
+-- Probe 1: suppression
+------------------------------------------------------------------------------
+
+local MACHINE_GUNS = {
+    { "mg42", "mg42_heavy_machine_gun_squad_mp" },
+    { "maxim", "m1910_maxim_heavy_machine_gun_squad_mp" },
+    { "m2hb", "m2hb_50cal_hmg_squad_mp" },
+    { "mg34", "mg34_heavy_machine_gun_squad_mp" },
+    { "vickers", "british_machine_gun_squad_mp" },
+}
+
+local function suppression_sample(c)
+    local s = c.s
+    take_damage(s.target, "target")
+    local value = number_of("Squad_GetSuppression", s.target.squad)
+    local yellow = flag_of("Squad_IsSuppressed", s.target.squad)
+    local red = flag_of("Squad_IsPinned", s.target.squad)
+    if yellow == nil and red == nil then
+        bail("error", "suppression_state_not_readable")
+    end
+    local state = red and 2 or (yellow and 1 or 0)
+    s.rows[#s.rows + 1] = { P.now - s.ordered, value or NULL, state }
+    return value, state
+end
+
+local function suppression_steps(stem, cover)
+    local half = SUPPRESSION_RANGE / 2
+    return {
+        function(c)
+            new_scene(c.case .. c.rep)
+            c.tx, c.tz = at(half, 0)
+            c.sx, c.sz = at(-half, 0)
+            c.s = { rows = {} }
+            c.wall = {}
+            c.cover_state = nil
+            c.s.target = spawn_squad("riflemen_squad_mp", P.foe, c.tx, c.tz, c.sx, c.sz)
+            make_target(c.s.target)
+            return true
+        end,
+        pause(0.5),
+        take_cover(cover, function(c) return c.s.target end, 1),
+        function(c)
+            c.s.gun = spawn_squad(stem, P.me, c.sx, c.sz, c.tx, c.tz)
+            hold_still(c.s.gun)
+            if not P.gun_at_once then
+                auto_fire(c.s.gun, FIRST_WEAPON, false)
+            end
+            try("Cmd_InstantSetupTeamWeapon", c.s.gun.sg, false)
+            track(c.s.target)
+            return true
+        end,
+        -- One quiet second for the setup. If the gun fires in it all the same,
+        -- this and every later case gives the order as soon as the gun stands
+        -- there, so that nothing comes before the clock.
+        function(c)
+            if P.gun_at_once then
+                return true
+            end
+            local value = number_of("Squad_GetSuppression", c.s.target.squad)
+            if take_damage(c.s.target, "target") > 0 or (value ~= nil and value > 0.001) then
+                P.gun_at_once = true
+                bail("restart", "gun_fired_before_order")
+            end
+            return c.elapsed >= 1
+        end,
+        function(c)
+            local s = c.s
+            s.baseline = number_of("Squad_GetSuppression", s.target.squad)
+            if s.baseline ~= nil and s.baseline > 0.001 then
+                P.gun_at_once = true
+                bail("restart", "suppressed_before_order")
+            end
+            s.ordered = P.now
+            c.info.order_timing = P.gun_at_once and "at_spawn" or "after_a_held_second"
+            c.info.gun = stem
+            c.info.range_m = SUPPRESSION_RANGE
+            c.info.range_measured_m = pair_distances(s.gun, s.target)
+            c.info.target_protection = "health refilled every tick, floor at five percent"
+            c.info.suppression_before_order = num(s.baseline)
+            c.info.gun_vet = num(ranks(s.gun))
+            if not P.gun_at_once then
+                auto_fire(s.gun, FIRST_WEAPON, true)
+            end
+            if not try("Cmd_Attack", s.gun.sg, s.target.sg, false, true) then
+                bail("error", "attack_order_failed")
+            end
+            return true
+        end,
+        -- Fire until pinned, or until the time is up.
+        function(c)
+            local s = c.s
+            if not squad_ok(s.gun) then
+                bail("invalid", "gun_lost")
+            end
+            local value, state = suppression_sample(c)
+            if s.first_fire == nil and flag_of("Squad_IsAttacking", s.gun.squad, 0.25) then
+                s.first_fire = P.now
+            end
+            if s.first_rise == nil and value ~= nil and value > (s.baseline or 0) + 0.001 then
+                s.first_rise = P.now
+            end
+            if s.yellow == nil and state >= 1 then
+                s.yellow, s.yellow_value = P.now, value
+            end
+            if s.red == nil and state == 2 then
+                s.red, s.red_value = P.now, value
+            end
+            if s.red ~= nil then
+                return P.now - s.red >= 1
+            end
+            if c.elapsed >= 9 and s.first_fire == nil and s.first_rise == nil then
+                bail("invalid", "gun_never_fired")
+            end
+            return c.elapsed >= FIRE_LIMIT
+        end,
+        -- Cease fire by taking the gun away. It cannot fire a last burst.
+        function(c)
+            local s = c.s
+            s.cease = P.now
+            s.cease_value = number_of("Squad_GetSuppression", s.target.squad)
+            destroy_unit(s.gun)
+            return true
+        end,
+        function(c)
+            local s = c.s
+            local value, state = suppression_sample(c)
+            if s.red ~= nil and s.off_red == nil and state < 2 then
+                s.off_red = P.now
+            end
+            if s.yellow ~= nil and s.normal == nil and state == 0 then
+                s.normal = P.now
+            end
+            if s.zero == nil and value ~= nil and value <= 0.001 then
+                s.zero = P.now
+            end
+            if s.normal ~= nil and s.zero == nil and P.now - s.normal > 6 then
+                return true
+            end
+            return (state == 0 and (s.zero ~= nil or value == nil)) or c.elapsed >= RECOVERY_LIMIT
+        end,
+        function(c)
+            local s = c.s
+            local start = s.first_rise or s.first_fire
+            local function span(a, b)
+                if a == nil or b == nil then
+                    return NULL
+                end
+                return b - a
+            end
+            local missing = {}
+            for _, name in ipairs({ "yellow", "red", "off_red", "normal", "zero" }) do
+                if s[name] == nil then
+                    missing[#missing + 1] = name
+                end
+            end
+            c.out = {
+                order_to_first_fire_s = span(s.ordered, s.first_fire),
+                order_to_first_rise_s = span(s.ordered, s.first_rise),
+                time_zero = s.first_rise ~= nil and "first_suppression_rise" or "first_fire_seen",
+                to_suppressed_s = span(start, s.yellow),
+                to_pinned_s = span(start, s.red),
+                order_to_suppressed_s = span(s.ordered, s.yellow),
+                order_to_pinned_s = span(s.ordered, s.red),
+                suppression_at_suppressed = num(s.yellow_value),
+                suppression_at_pinned = num(s.red_value),
+                suppression_at_cease = num(s.cease_value),
+                cease_after_order_s = span(s.ordered, s.cease),
+                cease_to_unpinned_s = span(s.cease, s.off_red),
+                unpinned_to_normal_s = span(s.off_red, s.normal),
+                cease_to_normal_s = span(s.cease, s.normal),
+                cease_to_zero_s = span(s.cease, s.zero),
+                fire_limit_s = FIRE_LIMIT,
+                recovery_limit_s = RECOVERY_LIMIT,
+                not_reached = list(missing),
+                health_floor_hits = s.target.clipped,
+            }
+            if s.first_rise == nil and s.yellow == nil then
+                bail("invalid", "suppression_never_rose")
+            end
+            close_cover(c, s.target)
+            return true
+        end,
+    }
+end
+
+local function send_suppression_curve(c)
+    if c.s ~= nil and #c.s.rows > 0 then
+        emit_series(c, "suppression", { "t", "value", "state" }, c.s.rows)
+    end
+end
+
+local function queue_suppression()
+    for rep = 1, 2 do
+        for _, gun in ipairs(MACHINE_GUNS) do
+            for _, cover in ipairs({ "open", "light", "heavy" }) do
+                add_case("suppression", gun[1] .. "." .. cover, rep, 130, 27,
+                    suppression_steps(gun[2], cover), { on_end = send_suppression_curve })
+            end
+        end
+    end
+end
+
+------------------------------------------------------------------------------
+-- Probe 2: point blank
+------------------------------------------------------------------------------
+
+local BLANK_CASES = {
+    { "open", 5 }, { "heavy", 5 },
+    { "open", 9 }, { "heavy", 9 },
+    { "open", 11 }, { "heavy", 11 },
+    { "open", 15 }, { "heavy", 15 },
+    { "garrison", 5 }, { "garrison_control", 5 },
+    { "garrison", 11 }, { "garrison_control", 11 },
+}
+
+local HOUSES = { "brick01_1x1_01", "plaster03_1x1_shed_01", "ardenes_plaster03_1x1_shed_01", "wood01_shed_1x1x1_01" }
+
+-- Half the depth of the small houses above. The measured distances go into
+-- every record, so this only has to be about right. A garrison case is compared
+-- with open ground at the distance that was measured for it, not with the open
+-- case of the same name.
+local HOUSE_HALF_DEPTH = 3
+
+local function garrison_step(c)
+    local scene = P.scene
+    if c.house_state == nil then
+        c.house_choice = P.house_pick or 1
+        c.house_tries = 0
+        c.house_state = "place"
+    end
+    check_alive(scene.target, "target")
+    if c.house_state == "place" then
+        destroy_unit(scene.house)
+        local ok, value = pcall(spawn_entity, HOUSES[c.house_choice], nil, c.tx, c.tz, c.sx, c.sz)
+        if ok then
+            scene.house = value
+            try("EGroup_SetInvulnerable", value.eg, true, 0)
+            try("Cmd_Garrison", scene.target.sg, value.eg, false, false, true)
+            c.house_since = P.now
+            c.house_state = "wait"
+            return false
+        end
+        c.house_problem = type(value) == "table" and value.reason or tostring(value)
+    else
+        local inside = flag_of("Squad_IsInHoldEntity", scene.target.squad)
+        if inside then
+            P.house_pick = c.house_choice
+            c.info = c.info or {}
+            c.info.cover_wanted = "garrison"
+            c.info.cover_reported = "garrison"
+            c.info.cover_level = num(cover_level(scene.target))
+            c.info.cover_entity = scene.house.stem
+            return P.now - c.house_since > 1.5
+        end
+        if inside == nil and not has("Squad_IsInHoldEntity") then
+            bail("invalid", "garrison_unverified")
+        end
+        if P.now - c.house_since < 3 then
+            return false
+        end
+    end
+    c.house_tries = c.house_tries + 1
+    if c.house_tries >= #HOUSES then
+        c.info = { cover_wanted = "garrison", cover_problem = known(c.house_problem) }
+        bail("invalid", "garrison_not_taken")
+    end
+    c.house_choice = c.house_choice % #HOUSES + 1
+    c.house_state = "place"
+    return false
+end
+
+-- The distances from every shooter to every target model. The place of a man
+-- inside a house may not be readable, and then the middle of the house counts.
+local function blank_distances(scene, c)
+    local d = pair_distances(scene.shooter, scene.target)
+    c.info.distance_from = "every_model_pair"
+    if scene.house == nil then
+        return d
+    end
+    local hx, hz = unit_xz(scene.house)
+    local low, high, sum, n = nil, nil, 0, 0
+    for _, entity in ipairs(models_of(scene.shooter)) do
+        local x, _, z = pos_xyz(call("Entity_GetPosition", entity))
+        local far = dist(x, z, hx, hz)
+        if far ~= nil then
+            low, high = math.min(low or far, far), math.max(high or far, far)
+            sum, n = sum + far, n + 1
+        end
+    end
+    if n > 0 and (type(d.mean) ~= "number" or math.abs(d.mean - sum / n) > 4) then
+        c.info.distance_from = "middle_of_the_house"
+        return { min = low, mean = sum / n, max = high }
+    end
+    return d
+end
+
+-- The 9 m and 11 m cases stand on two sides of a limit, so no pair may be on
+-- the other side. A house spreads its men, so there the mean has to do.
+local function distance_problem(d, range, wanted, by_mean, slack)
+    if type(d.mean) ~= "number" then
+        return "distance_not_readable"
+    end
+    local low, high = d.min, d.max
+    if by_mean then
+        low, high = d.mean, d.mean
+    end
+    if (range < BLANK_LIMIT and high >= BLANK_LIMIT) or (range > BLANK_LIMIT and low <= BLANK_LIMIT) then
+        return "wrong_side_of_the_limit"
+    end
+    if math.abs(d.mean - wanted) > slack then
+        return "wrong_distance"
+    end
+    return nil
+end
+
+-- When the squads spread too far for the limit, later tries at this range
+-- stand half a metre further on the right side.
+local function shift_range(range)
+    P.blank_shift = P.blank_shift or {}
+    local step = range < BLANK_LIMIT and -0.5 or 0.5
+    local shift = (P.blank_shift[range] or 0) + step
+    if math.abs(shift) <= 1.5 then
+        P.blank_shift[range] = shift
+    end
+end
+
+local function blank_steps(cover, range)
+    local garrison = cover == "garrison"
+    local control = cover == "garrison_control"
+    local ground = control and "open" or cover
+    local by_mean, slack = garrison or control, garrison and 4 or 1.5
+    local key = "blank." .. cover .. "." .. range
+    local cover_step = not garrison and take_cover(ground, function() return P.scene.target end, 1) or nil
+    return {
+        -- The same two squads serve every repeat of a case.
+        function(c)
+            if garrison then
+                c.gap = range + HOUSE_HALF_DEPTH
+            elseif control then
+                c.gap = P.garrison_distance ~= nil and P.garrison_distance[range] or nil
+                if c.gap == nil then
+                    bail("invalid", "no_garrison_distance_to_copy")
+                end
+            else
+                c.gap = range + (P.blank_shift ~= nil and P.blank_shift[range] or 0)
+            end
+            c.tx, c.tz = at(c.gap / 2, 0)
+            c.sx, c.sz = at(-c.gap / 2, 0)
+            c.stopped, c.house_order = nil, nil
+            local scene = P.scene
+            c.reused = scene ~= nil and scene.key == key and scene.ready
+                and squad_ok(scene.target) and squad_ok(scene.shooter)
+            if c.reused then
+                c.gap = scene.gap
+                c.info = scene.info
+                c.cover_unverified = scene.unverified
+                return true
+            end
+            scene = new_scene(key)
+            scene.gap = c.gap
+            c.wall = {}
+            c.cover_state = nil
+            c.house_state = nil
+            scene.target = spawn_squad("riflemen_squad_mp", P.foe, c.tx, c.tz, c.sx, c.sz)
+            make_target(scene.target)
+            return true
+        end,
+        function(c)
+            return c.reused or c.elapsed >= 0.5
+        end,
+        function(c)
+            if c.reused then
+                return true
+            end
+            if cover_step ~= nil then
+                return cover_step(c)
+            end
+            return garrison_step(c)
+        end,
+        function(c)
+            local scene = P.scene
+            if not c.reused then
+                -- Measure from where the target really stands, and keep the
+                -- shooters close together so that all pairs are about as far.
+                local x, z = unit_xz(scene.target)
+                if not garrison and x ~= nil and z ~= nil then
+                    local dx, dz = (c.sx - c.tx) / c.gap, (c.sz - c.tz) / c.gap
+                    local ahead = (x - c.tx) * dx + (z - c.tz) * dz
+                    if math.abs(ahead) <= 3 then
+                        c.sx, c.sz = c.sx + dx * ahead, c.sz + dz * ahead
+                    end
+                end
+                scene.shooter = spawn_squad("riflemen_squad_mp", P.me, c.sx, c.sz, c.tx, c.tz)
+                hold_still(scene.shooter)
+                line_up(scene.shooter, c.sx, c.sz, c.tx, c.tz, 0.6)
+                try("SGroup_SetInvulnerable", scene.shooter.sg, true, 0)
+                scene.unverified = c.cover_unverified
+            end
+            return true
+        end,
+        -- Quiet time, so that one repeat does not run into the next.
+        function(c)
+            if not c.stopped then
+                c.stopped = true
+                try("Cmd_Stop", P.scene.shooter.sg)
+            end
+            return c.elapsed >= 1.5
+        end,
+        function(c)
+            local scene = P.scene
+            check_alive(scene.target, "target")
+            check_alive(scene.shooter, "shooter")
+            track(scene.target)
+            scene.shooter.model_count = number_of("Squad_Count", scene.shooter.squad)
+            c.info = c.info or {}
+            c.info.wanted_range_m = range
+            c.info.placed_range_m = c.gap
+            c.info.range_from = garrison and "middle_of_the_house" or "model_lines"
+            c.info.limit_between_cases_m = BLANK_LIMIT
+            c.distances = blank_distances(scene, c)
+            local problem = distance_problem(c.distances, range, c.gap, by_mean, slack)
+            if problem ~= nil then
+                c.info.distance_start_m = c.distances
+                if garrison then
+                    bail("invalid", problem)
+                end
+                if not control then
+                    shift_range(range)
+                end
+                bail("restart", problem)
+            end
+            c.vet = { ranks(scene.target), ranks(scene.shooter) }
+            c.ax0, c.az0 = unit_xz(scene.shooter)
+            c.bx0, c.bz0 = unit_xz(scene.target)
+            c.shooter_cover = cover_level(scene.shooter)
+            c.hits, c.damage, c.attack_ticks, c.window_ticks = {}, 0, 0, 0
+            c.ordered = P.now
+            local target = scene.target.sg
+            if not try("Cmd_Attack", scene.shooter.sg, target, false, true) then
+                bail("error", "attack_order_failed")
+            end
+            return true
+        end,
+        -- The window opens when the shooters open fire.
+        function(c)
+            local scene = P.scene
+            local drop = take_damage(scene.target, "target")
+            check_alive(scene.shooter, "shooter")
+            local firing = flag_of("Squad_IsAttacking", scene.shooter.squad, 0.25)
+            if drop > 0 or firing then
+                c.opened = P.now
+                if drop > 0 then
+                    c.damage = drop
+                    c.hits[1] = { 0, drop }
+                end
+                return true
+            end
+            if c.elapsed > 3.5 and scene.house ~= nil and not c.house_order then
+                c.house_order = true
+                try("Cmd_Attack", scene.shooter.sg, scene.house.eg, false, true)
+            end
+            if c.elapsed > 7 then
+                bail("invalid", "shooter_never_fired")
+            end
+            return false
+        end,
+        function(c)
+            local scene = P.scene
+            local drop = take_damage(scene.target, "target")
+            check_alive(scene.shooter, "shooter")
+            c.window_ticks = c.window_ticks + 1
+            if drop > 0 then
+                c.damage = c.damage + drop
+                c.hits[#c.hits + 1] = { P.now - c.opened, drop }
+            end
+            if flag_of("Squad_IsAttacking", scene.shooter.squad, 0.25) then
+                c.attack_ticks = c.attack_ticks + 1
+            end
+            return P.now - c.opened >= BLANK_WINDOW
+        end,
+        function(c)
+            local scene = P.scene
+            local window = P.now - c.opened
+            local ax, az = unit_xz(scene.shooter)
+            local bx, bz = unit_xz(scene.target)
+            local shift = dist(ax, az, c.ax0, c.az0)
+            local target_shift = dist(bx, bz, c.bx0, c.bz0)
+            local distances_end = blank_distances(scene, c)
+            c.out = {
+                window_s = window,
+                order_to_fire_s = c.opened - c.ordered,
+                damage = c.damage,
+                damage_per_s = c.damage / window,
+                target_health_max = scene.target.top,
+                damage_share = c.damage / scene.target.top,
+                hit_ticks = #c.hits,
+                attacking_share = c.window_ticks > 0 and c.attack_ticks / c.window_ticks or NULL,
+                health_floor_hits = scene.target.clipped,
+                distance_start_m = c.distances,
+                distance_end_m = distances_end,
+                shooter_moved_m = num(shift),
+                target_moved_m = num(target_shift),
+                shooter_cover_level = num(c.shooter_cover),
+                shooter_vet = num(ranks(scene.shooter)),
+                target_vet = num(ranks(scene.target)),
+                attacked_via = c.house_order and "house" or "squad",
+            }
+            scene.info = c.info
+            if c.vet[1] ~= ranks(scene.target) or c.vet[2] ~= ranks(scene.shooter) then
+                bail("invalid", "veterancy_changed")
+            end
+            if (shift or 0) > 1.5 or (target_shift or 0) > 1.5 then
+                bail("invalid", "a_squad_moved")
+            end
+            if c.shooter_cover ~= nil and c.shooter_cover ~= 0 then
+                bail("invalid", "shooter_in_cover")
+            end
+            if scene.house ~= nil then
+                if flag_of("Squad_IsInHoldEntity", scene.target.squad) == false then
+                    bail("invalid", "target_left_the_house")
+                end
+            else
+                close_cover(c, scene.target)
+            end
+            local problem = distance_problem(distances_end, range, c.gap, by_mean, slack)
+            if problem ~= nil then
+                if not garrison and not control then
+                    shift_range(range)
+                end
+                bail("invalid", problem .. "_at_the_end")
+            end
+            if garrison then
+                P.garrison_distance = P.garrison_distance or {}
+                P.garrison_distance[range] = c.distances.mean
+            end
+            scene.ready = true
+            return true
+        end,
+    }
+end
+
+local function send_hits(c)
+    if c.hits ~= nil and #c.hits > 0 then
+        emit_series(c, "hits", { "t", "damage" }, c.hits)
+    end
+end
+
+local function queue_point_blank()
+    P.garrison_distance = {}
+    for _, item in ipairs(BLANK_CASES) do
+        for rep = 1, BLANK_REPEATS do
+            add_case("point_blank", item[1] .. "." .. item[2] .. "m", rep, 60, 13.5,
+                blank_steps(item[1], item[2]), { keep_scene = true, on_end = send_hits })
+        end
+    end
+end
+
+------------------------------------------------------------------------------
+-- Probe 3: which target a tank keeps
+------------------------------------------------------------------------------
+
+local TANKS = {
+    { name = "panzer_iv", stem = "panzer_iv_squad_mp", enemy = "t_34_76_squad_mp" },
+    { name = "t_34_76", stem = "t_34_76_squad_mp", enemy = "panzer_iv_squad_mp" },
+}
+local TANK_WEAPONS = {
+    { "main_gun", "hardpoint_01" },
+    { "coaxial", "hardpoint_02" },
+    { "hull_mg", "hardpoint_03" },
+}
+-- Where the enemy tank may appear, forward and to the side. The spot with the
+-- most room is used.
+local ENEMY_SPOTS = {
+    front = { { 18, 9 }, { 18, -9 } },
+    flank = { { -8, 26 }, { -8, -26 } },
+}
+
+-- What the game says the tank is aiming at: infantry, tank, both, none, or nil
+-- when neither call works.
+local function read_target(c)
+    local scene = P.scene
+    local infantry, tank, answered = false, false, false
+    local group = scratch_group("S", "targets")
+    if group ~= nil and has("Squad_GetAttackTargets") and has("SGroup_ContainsSquad") then
+        if try("Squad_GetAttackTargets", scene.tank.squad, group) then
+            answered = true
+            infantry = scene.infantry ~= nil and flag_of("SGroup_ContainsSquad", group, scene.infantry.id) == true
+            if scene.enemy ~= nil then
+                tank = flag_of("SGroup_ContainsSquad", group, scene.enemy.id) == true
+            end
+        end
+    end
+    if has("SquadQuery_GetAnySquadCombatTarget") then
+        local ok, squad = try("SquadQuery_GetAnySquadCombatTarget", scene.tank.squad)
+        if ok then
+            answered = true
+            local id = squad ~= nil and number_of("Squad_GetGameID", squad) or nil
+            if id ~= nil and scene.infantry ~= nil and id == scene.infantry.id then
+                infantry = true
+            elseif id ~= nil and scene.enemy ~= nil and id == scene.enemy.id then
+                tank = true
+            end
+        end
+    end
+    if not answered then
+        return nil
+    end
+    c.target_api = true
+    if infantry and tank then
+        return "both"
+    end
+    return infantry and "infantry" or (tank and "tank" or "none")
+end
+
+local function tank_sample(c)
+    local scene = P.scene
+    if not squad_ok(scene.tank) then
+        bail("invalid", "tank_lost")
+    end
+    local infantry_drop = scene.infantry ~= nil and take_damage(scene.infantry, "infantry") or 0
+    local tank_drop = scene.enemy ~= nil and take_damage(scene.enemy, "enemy_tank") or 0
+    if infantry_drop > 0 or tank_drop > 0 then
+        c.hits[#c.hits + 1] = { P.now - c.ordered, infantry_drop, tank_drop }
+    end
+    local target = read_target(c)
+    if target ~= c.last_target then
+        c.changes[#c.changes + 1] = list({ P.now - c.ordered, known(target) })
+        c.last_target = target
+    end
+    return infantry_drop, tank_drop, target
+end
+
+-- Both sides are armed, as in a match, since a harmless target may rank lower.
+-- Nothing can be lost: the tank takes no damage and the targets are refilled.
+local function tank_scene(c, tank, with_infantry)
+    local scene = new_scene(c.case .. c.rep)
+    local x, z = at(-8, 0)
+    local ix, iz = at(12, 0)
+    c.info = { tank = tank.stem }
+    if with_infantry then
+        scene.infantry = spawn_squad("riflemen_squad_mp", P.foe, ix, iz, x, z)
+        make_target(scene.infantry, false, true)
+        c.info.infantry_range_m = 20
+        c.info.infantry_armed = true
+    end
+    scene.tank = spawn_squad(tank.stem, P.me, x, z, ix, iz)
+    hold_still(scene.tank)
+    try("SGroup_SetInvulnerable", scene.tank.sg, true, 0)
+    try("SGroup_SetInvulnerableToCritical", scene.tank.sg, true)
+    c.hits, c.changes, c.last_target, c.target_api = {}, {}, nil, nil
+end
+
+local function enemy_spot(side)
+    P.tank_spots = P.tank_spots or {}
+    if P.tank_spots[side] == nil then
+        local best = nil
+        for _, spot in ipairs(ENEMY_SPOTS[side]) do
+            local x, z = at(spot[1], spot[2])
+            local room = clearance(P.blocks or {}, x, z, 12)
+            if best == nil or room > best.room then
+                best = { x = x, z = z, room = room }
+            end
+        end
+        P.tank_spots[side] = best
+    end
+    return P.tank_spots[side]
+end
+
+local function place_enemy(c, tank, side)
+    local scene = P.scene
+    local spot = enemy_spot(side)
+    c.info.enemy_side = side
+    c.info.enemy_tank = tank.enemy
+    c.info.enemy_armed = true
+    c.info.enemy_spot_clear_m = P.blocks ~= nil and spot.room or NULL
+    if spot.room < 4 then
+        bail("invalid", "no_room_for_the_enemy_tank")
+    end
+    local tx, tz = at(-8, 0)
+    local enemy = spawn_squad(tank.enemy, P.foe, spot.x, spot.z, tx, tz)
+    make_target(enemy, true, true)
+    track(enemy)
+    scene.enemy = enemy
+    c.appeared = P.now
+end
+
+-- Reads where the two tanks really are. Checked at the start and at the end.
+local function check_enemy_place(c, side)
+    local spot = enemy_spot(side)
+    local x, z = unit_xz(P.scene.enemy)
+    local tx, tz = unit_xz(P.scene.tank)
+    local off = dist(x, z, spot.x, spot.z)
+    c.info.enemy_off_spot_m = num(off)
+    c.info.enemy_range_m = num(dist(x, z, tx, tz))
+    if off == nil then
+        bail("invalid", "enemy_tank_position_not_readable")
+    end
+    if off > 3 then
+        bail("invalid", "enemy_tank_not_on_its_spot")
+    end
+end
+
+-- Changes weapons and makes sure the game changed something. The calls answer
+-- with a list of what they changed, which is empty when they found no weapon.
+local function change_weapons(changes)
+    return function(c)
+        c.changed = c.changed or {}
+        local open = false
+        for i, change in ipairs(changes) do
+            if c.changed[i] == nil then
+                local ok, mods = try(change[1], P.scene.tank.sg, change[2], change[3])
+                if not ok then
+                    bail("error", "weapon_switch_failed")
+                end
+                if type(mods) == "table" and #mods > 0 then
+                    c.changed[i] = #mods
+                    c.info["changes_on_" .. change[2]] = #mods
+                else
+                    open = true
+                end
+            end
+        end
+        if open and c.elapsed > 2 then
+            bail("invalid", "weapon_switch_changed_nothing")
+        end
+        return not open
+    end
+end
+
+local function control_key(tank, side)
+    return tank.name .. "." .. side
+end
+
+-- The enemy tank alone, on the same spot. Only a side where the tank does
+-- engage it can show that the tank preferred the infantry.
+local function control_steps(tank, side)
+    return {
+        function(c)
+            tank_scene(c, tank, false)
+            c.info.mode = "enemy_tank_alone"
+            c.ordered = P.now
+            return true
+        end,
+        pause(0.5),
+        function(c)
+            place_enemy(c, tank, side)
+            return true
+        end,
+        pause(0.25),
+        function(c)
+            if not c.placed then
+                check_enemy_place(c, side)
+                c.placed = true
+            end
+            local _, drop, target = tank_sample(c)
+            if drop > 0 or target == "tank" then
+                c.engaged = P.now
+                return true
+            end
+            return P.now - c.appeared >= 12
+        end,
+        function(c)
+            P.tank_control = P.tank_control or {}
+            P.tank_control[control_key(tank, side)] = c.engaged ~= nil
+            c.out = {
+                target_source = c.target_api and "game_target_query" or "inferred_from_damage",
+                engaged_after_s = c.engaged ~= nil and c.engaged - c.appeared or NULL,
+            }
+            if c.engaged == nil then
+                bail("invalid", "enemy_tank_never_engaged")
+            end
+            return true
+        end,
+    }
+end
+
+local function priority_steps(tank, side, mode)
+    return {
+        function(c)
+            if P.tank_control == nil or P.tank_control[control_key(tank, side)] ~= true then
+                c.info = { mode = mode, enemy_side = side }
+                bail("invalid", "side_control_not_passed")
+            end
+            tank_scene(c, tank, true)
+            c.info.mode = mode
+            c.info.target_query_covers = mode == "main_gun" and "main_gun" or "all_weapons_together"
+            return true
+        end,
+        pause(0.5),
+        mode == "main_gun" and change_weapons({
+            { "Modify_WeaponEnabled", "hardpoint_02", false },
+            { "Modify_WeaponEnabled", "hardpoint_03", false },
+        }) or pause(0),
+        function(c)
+            track(P.scene.infantry)
+            c.info.infantry_cover_level = num(cover_level(P.scene.infantry))
+            c.ordered = P.now
+            if mode == "ordered" and not try("Cmd_Attack", P.scene.tank.sg, P.scene.infantry.sg, false, true) then
+                bail("error", "attack_order_failed")
+            end
+            return true
+        end,
+        -- Three seconds of fire on the infantry come first.
+        function(c)
+            local drop, _, target = tank_sample(c)
+            if c.engaged == nil and (drop > 0 or target == "infantry") then
+                c.engaged = P.now
+            end
+            if c.engaged == nil and c.elapsed > 8 then
+                bail("invalid", "infantry_never_engaged")
+            end
+            return c.engaged ~= nil and P.now - c.engaged >= 3
+        end,
+        function(c)
+            c.before = c.last_target
+            place_enemy(c, tank, side)
+            c.infantry_after, c.tank_after = 0, 0
+            c.seen_ticks = { infantry = 0, both = 0, tank = 0, none = 0 }
+            return true
+        end,
+        function(c)
+            if not c.placed and c.elapsed >= 0.25 then
+                check_enemy_place(c, side)
+                c.placed = true
+            end
+            local infantry_drop, tank_drop, target = tank_sample(c)
+            if target ~= nil then
+                c.seen_ticks[target] = c.seen_ticks[target] + 1
+            end
+            if target == "both" then
+                c.both_at = c.both_at or P.now
+            end
+            -- One tick of the tank alone may only be a gap between two bursts
+            -- at the infantry, so a switch has to last half a second.
+            if target == "tank" then
+                c.alone_since = c.alone_since or P.now
+                if c.switched == nil and P.now - c.alone_since >= 0.5 then
+                    c.switched = c.alone_since
+                end
+            else
+                c.alone_since = nil
+            end
+            if tank_drop > 0 then
+                c.tank_after = c.tank_after + tank_drop
+                c.tank_hit = c.tank_hit or P.now
+            end
+            if infantry_drop > 0 then
+                c.infantry_after = c.infantry_after + infantry_drop
+                c.infantry_last = P.now
+            end
+            return c.elapsed >= 12
+        end,
+        function(c)
+            local outcome = nil
+            if c.target_api then
+                if c.switched ~= nil then
+                    outcome = "switched"
+                elseif c.seen_ticks.both > 0 or c.seen_ticks.tank > 0 or c.tank_hit ~= nil then
+                    outcome = "split"
+                elseif c.seen_ticks.infantry > 0 or c.infantry_after > 0 then
+                    outcome = "held"
+                end
+            elseif c.tank_hit ~= nil then
+                outcome = c.infantry_last ~= nil and c.infantry_last > c.tank_hit and "split" or "switched"
+            elseif c.infantry_after > 0 then
+                outcome = "held"
+            end
+            c.out = {
+                target_source = c.target_api and "game_target_query" or "inferred_from_damage",
+                target_before = known(c.before),
+                target_at_end = known(c.last_target),
+                target_changes = list(c.changes),
+                outcome = known(outcome),
+                ticks_by_target = c.target_api and c.seen_ticks or NULL,
+                split_after_s = c.both_at ~= nil and c.both_at - c.appeared or NULL,
+                switch_after_s = c.switched ~= nil and c.switched - c.appeared or NULL,
+                first_damage_on_tank_after_s = c.tank_hit ~= nil and c.tank_hit - c.appeared or NULL,
+                last_damage_on_infantry_after_s = c.infantry_last ~= nil and c.infantry_last - c.appeared or NULL,
+                infantry_damage_after = c.infantry_after,
+                tank_damage_after = c.tank_after,
+                watched_s = P.now - c.appeared,
+                appeared_at_s = c.appeared - c.ordered,
+                weapon_source = mode == "main_gun" and "inferred_other_weapons_switched_off" or "inferred_from_damage_size",
+                note = "no documented call names the weapon that fired. A tank whose hits do no damage shows only in the target query",
+            }
+            check_enemy_place(c, side)
+            if outcome == nil then
+                bail("invalid", "no_target_seen")
+            end
+            return true
+        end,
+    }
+end
+
+-- One weapon at a time shows whether it fires at infantry and what its damage
+-- looks like. The coaxial gun sits on the main gun's mount, so switching the
+-- main gun off may silence it too. A second case therefore leaves the main gun
+-- on and takes its damage away instead.
+local function weapon_steps(tank, weapon, harmless_main_gun)
+    local changes = {}
+    for _, other in ipairs(TANK_WEAPONS) do
+        if harmless_main_gun and other[1] == "main_gun" then
+            changes[#changes + 1] = { "Modify_WeaponDamage", other[2], 0.001 }
+        elseif other[2] ~= weapon[2] then
+            changes[#changes + 1] = { "Modify_WeaponEnabled", other[2], false }
+        end
+    end
+    -- Damage below this in one tick is what is left of the main gun.
+    local floor = harmless_main_gun and 1 or 0
+    return {
+        function(c)
+            tank_scene(c, tank, true)
+            c.info.mode = "one_weapon"
+            c.info.weapon = weapon[1]
+            c.info.hardpoint = weapon[2]
+            c.info.main_gun = harmless_main_gun and "on_without_damage" or (weapon[1] == "main_gun" and "on" or "off")
+            return true
+        end,
+        pause(0.5),
+        change_weapons(changes),
+        -- Shells and bursts from before the change have to land first.
+        pause(1),
+        function(c)
+            track(P.scene.infantry)
+            c.ordered = P.now
+            c.total, c.attack_seen, c.weapon_hits = 0, false, 0
+            return try("Cmd_Attack", P.scene.tank.sg, P.scene.infantry.sg, false, true)
+                or bail("error", "attack_order_failed")
+        end,
+        function(c)
+            local drop = tank_sample(c)
+            if drop > floor then
+                c.total = c.total + drop
+                c.weapon_hits = c.weapon_hits + 1
+                c.first = c.first or P.now
+            end
+            if flag_of("Squad_IsAttacking", P.scene.tank.squad, 0.25) then
+                c.attack_seen = true
+            end
+            return c.elapsed >= 10
+        end,
+        function(c)
+            c.out = {
+                weapon_source = "inferred_other_weapons_switched_off",
+                damage_seen = c.weapon_hits > 0,
+                -- With the main gun on, this says nothing about the coaxial gun.
+                attack_seen = harmless_main_gun and NULL or c.attack_seen,
+                first_damage_after_s = c.first ~= nil and c.first - c.ordered or NULL,
+                damage = c.total,
+                hit_ticks = c.weapon_hits,
+                damage_floor_per_tick = floor,
+                watched_s = P.now - c.ordered,
+            }
+            return true
+        end,
+    }
+end
+
+local function send_tank_hits(c)
+    if c.hits ~= nil and #c.hits > 0 then
+        emit_series(c, "hits", { "t", "infantry_damage", "tank_damage" }, c.hits)
+    end
+end
+
+local function queue_target_priority()
+    P.tank_control = nil
+    for _, tank in ipairs(TANKS) do
+        for _, side in ipairs({ "front", "flank" }) do
+            add_case("target_priority", tank.name .. ".control." .. side, 1, 30, 5,
+                control_steps(tank, side), { on_end = send_tank_hits })
+        end
+    end
+    -- Without an order is the question itself, so that comes twice.
+    for rep = 1, 2 do
+        for _, tank in ipairs(TANKS) do
+            for _, mode in ipairs({ "auto", "main_gun", "ordered" }) do
+                for _, side in ipairs({ "front", "flank" }) do
+                    if rep == 1 or mode ~= "ordered" then
+                        add_case("target_priority", tank.name .. "." .. mode .. "." .. side, rep, 45, 17,
+                            priority_steps(tank, side, mode), { on_end = send_tank_hits })
+                    end
+                end
+            end
+        end
+    end
+    for _, tank in ipairs(TANKS) do
+        for _, weapon in ipairs(TANK_WEAPONS) do
+            add_case("target_priority", tank.name .. ".only_" .. weapon[1], 1, 30, 12,
+                weapon_steps(tank, weapon, false), { on_end = send_tank_hits })
+        end
+        add_case("target_priority", tank.name .. ".only_coaxial_main_gun_harmless", 1, 30, 12,
+            weapon_steps(tank, TANK_WEAPONS[2], true), { on_end = send_tank_hits })
+    end
+end
+
+------------------------------------------------------------------------------
+-- Probe 4: capture
+------------------------------------------------------------------------------
+
+local CAPTURE_SQUADS = {
+    { "standard", "grenadier_squad_mp" },
+    { "infantry_section", "tommy_squad_mp" },
+    { "royal_engineers", "sapper_squad_mp" },
+    { "british_officer", "air_support_officer_squad_mp" },
+}
+local POINT_STEMS = { "territory_point_mp", "territory_fuel_point_mp", "territory_munitions_point_mp" }
+
+local function stem_of(entity)
+    local bp = call("Entity_GetBlueprint", entity)
+    local name = bp ~= nil and call("BP_GetName", bp) or nil
+    if type(name) ~= "string" then
+        return nil
+    end
+    name = string.gsub(string.lower(name), "\\", "/")
+    name = string.gsub(name, "^.*/", "")
+    name = string.gsub(name, "%.%w+$", "")
+    return name
+end
+
+-- By blueprint first, since the form of the name is not documented.
+local function is_kind(entity, stem)
+    local wanted = find_blueprint("entity", stem)
+    if wanted ~= nil and call("Entity_GetBlueprint", entity) == wanted then
+        return true
+    end
+    return stem_of(entity) == stem
+end
+
+local function pick_point()
+    if P.point ~= nil then
+        return
+    end
+    local group = scratch_group("E", "points")
+    if group == nil or not try("World_GetStrategyPoints", group, false) then
+        bail("error", "strategic_points_not_readable")
+    end
+    local best = nil
+    for _, entity in ipairs(group_items("E", group, 200)) do
+        local x, _, z = pos_xyz(call("Entity_GetPosition", entity))
+        local stem, rank = nil, nil
+        for i = 1, #POINT_STEMS do
+            if rank == nil and is_kind(entity, POINT_STEMS[i]) then
+                stem, rank = POINT_STEMS[i], i
+            end
+        end
+        if x ~= nil and rank ~= nil then
+            local near = 1e9
+            for i = 1, #(P.starts or {}) do
+                near = math.min(near, dist(x, z, P.starts[i].x, P.starts[i].z))
+            end
+            local score = math.min(near, 110) - rank * 200
+            if best == nil or score > best.score then
+                best = { entity = entity, x = x, z = z, stem = stem, score = score, near = near }
+            end
+        end
+    end
+    if best == nil then
+        bail("error", "no_territory_point_found")
+    end
+    if flag_of("Entity_IsStrategicPointCapturedBy", best.entity, P.me) then
+        best.owner = P.me
+    elseif flag_of("Entity_IsStrategicPointCapturedBy", best.entity, P.foe) then
+        best.owner = P.foe
+    end
+    P.point = best
+end
+
+local function restore_point()
+    local point = P.point
+    P.point = nil
+    if point == nil then
+        return
+    end
+    if point.owner ~= nil then
+        try("Entity_InstantCaptureStrategicPoint", point.entity, point.owner)
+    else
+        try("Entity_SetStrategicPointNeutral", point.entity)
+    end
+end
+
+-- Time at which the curve crossed a level, between two samples.
+local function crossing(rows, level)
+    for i = 2, #rows do
+        local a, b = rows[i - 1], rows[i]
+        if a[2] < level and b[2] >= level then
+            return a[1] + (b[1] - a[1]) * (level - a[2]) / (b[2] - a[2])
+        end
+    end
+    return nil
+end
+
+local function capture_steps(name, stem)
+    return {
+        function()
+            new_scene("capture")
+            pick_point()
+            try("Camera_MoveTo", scar_pos(P.point.x, P.point.z), false)
+            if not try("Entity_InstantCaptureStrategicPoint", P.point.entity, P.foe) then
+                bail("error", "point_reset_failed")
+            end
+            return true
+        end,
+        function(c)
+            local progress = number_of("Player_GetStrategicPointCaptureProgress", P.me, P.point.entity)
+            if progress == nil then
+                bail("error", "capture_progress_not_readable")
+            end
+            if progress <= -0.99 and c.elapsed >= 1 then
+                return true
+            end
+            if c.elapsed > 4 then
+                bail("invalid", "point_did_not_reset_to_enemy")
+            end
+            return false
+        end,
+        function(c)
+            local x, z = P.point.x, P.point.z
+            c.unit = spawn_squad(stem, P.me, x + 3, z, x, z)
+            c.models = number_of("Squad_Count", c.unit.squad)
+            c.spawned = P.now
+            c.rows = {}
+            c.group = fresh_group("E")
+            try("EGroup_Add", c.group, P.point.entity)
+            c.info = {
+                squad = stem,
+                models = num(c.models),
+                point = P.point.stem,
+                point_to_nearest_base_m = P.point.near,
+                start_state = "full_enemy",
+            }
+            c.order = "none_standing_in_ring"
+            if P.capture_needs_order then
+                c.order = "Cmd_MoveToThenCapture"
+                try("Cmd_MoveToThenCapture", c.unit.sg, c.group, false)
+            end
+            return true
+        end,
+        function(c)
+            if not squad_ok(c.unit) then
+                bail("invalid", "capturing_squad_lost")
+            end
+            local count = number_of("Squad_Count", c.unit.squad)
+            if count ~= nil and c.models ~= nil and count ~= c.models then
+                bail("invalid", "capturing_squad_changed_size")
+            end
+            if flag_of("Player_HasCapturingSquadNearStrategicPoint", P.foe, P.point.entity) then
+                bail("invalid", "enemy_near_the_point")
+            end
+            local progress = number_of("Player_GetStrategicPointCaptureProgress", P.me, P.point.entity)
+            if progress == nil then
+                bail("error", "capture_progress_not_readable")
+            end
+            c.rows[#c.rows + 1] = { P.now - c.spawned, progress }
+            if c.moving == nil and progress > -0.985 then
+                c.moving = P.now
+            end
+            if c.moving == nil then
+                if c.elapsed > 4 and c.order == "none_standing_in_ring" then
+                    c.order = "Cmd_MoveToThenCapture"
+                    P.capture_needs_order = true
+                    try("Cmd_MoveToThenCapture", c.unit.sg, c.group, false)
+                elseif c.elapsed > 10 and c.order == "Cmd_MoveToThenCapture" then
+                    c.order = "Command_SquadEntity"
+                    local command = constant("SCMD_Capture")
+                    if command ~= nil then
+                        try("Command_SquadEntity", P.me, c.unit.sg, command, c.group, false)
+                    end
+                elseif c.elapsed > 20 then
+                    bail("invalid", "capture_never_started")
+                end
+            end
+            if progress >= 0.999 then
+                return true
+            end
+            if c.elapsed > 80 then
+                bail("timeout", "capture_not_finished")
+            end
+            return false
+        end,
+        function(c)
+            -- The middle of each half, so that rounding at the ends of the
+            -- curve and at the change of owner does not count.
+            local a, b = crossing(c.rows, -0.95), crossing(c.rows, -0.05)
+            local d, e = crossing(c.rows, 0.05), crossing(c.rows, 0.95)
+            local zero = crossing(c.rows, 0)
+            local revert = a ~= nil and b ~= nil and b > a and 0.9 / (b - a) or nil
+            local capture = d ~= nil and e ~= nil and e > d and 0.9 / (e - d) or nil
+            local start = c.moving - c.spawned
+            local last = c.rows[#c.rows][1]
+            c.out = {
+                capture_order = c.order,
+                started_after_s = start,
+                revert_s = zero ~= nil and zero - start or NULL,
+                capture_s = zero ~= nil and last - zero or NULL,
+                full_s = last - start,
+                revert_rate_per_s = num(revert),
+                capture_rate_per_s = num(capture),
+            }
+            P.capture_base = P.capture_base or {}
+            if name == "standard" then
+                P.capture_base[c.rep] = { revert = revert, capture = capture }
+            end
+            local base = P.capture_base[c.rep]
+            if base ~= nil then
+                c.out.revert_ratio_to_standard = revert and base.revert and revert / base.revert or NULL
+                c.out.capture_ratio_to_standard = capture and base.capture and capture / base.capture or NULL
+            else
+                c.out.revert_ratio_to_standard = NULL
+                c.out.capture_ratio_to_standard = NULL
+            end
+            if revert == nil and capture == nil then
+                bail("invalid", "curve_too_coarse")
+            end
+            return true
+        end,
+    }
+end
+
+local function send_capture_curve(c)
+    if c.rows == nil then
+        return
+    end
+    local rows, last = {}, nil
+    for i = 1, #c.rows do
+        if last == nil or i == #c.rows or c.rows[i][1] - last >= 0.45 then
+            rows[#rows + 1] = c.rows[i]
+            last = c.rows[i][1]
+        end
+    end
+    if #rows > 0 then
+        emit_series(c, "progress", { "t", "progress" }, rows)
+    end
+end
+
+local function queue_capture()
+    P.capture_base = {}
+    for rep = 1, 2 do
+        for _, squad in ipairs(CAPTURE_SQUADS) do
+            add_case("capture", squad[1], rep, 100, 31,
+                capture_steps(squad[1], squad[2]), { on_end = send_capture_curve })
+        end
+    end
+end
+
+------------------------------------------------------------------------------
+-- Probe 5: bunker upgrades
+------------------------------------------------------------------------------
+
+local BUNKER_UPGRADES = {
+    medic = "bunker_medic_station_mp",
+    command = "bunker_command_mp",
+    mg42 = "bunker_mg42_addition_mp",
+}
+local BUNKER_ORDERS = {
+    { "medic_then_command", "medic", "command" },
+    { "command_then_medic", "command", "medic" },
+    { "medic_then_mg42", "medic", "mg42" },
+    { "mg42_then_medic", "mg42", "medic" },
+    { "mg42_then_command", "mg42", "command" },
+}
+-- An upgrade ordered outside supply must be refused if orders keep to the
+-- game's requirements. This is the check on the method itself.
+local BUNKER_CONTROL = "control_outside_supply"
+-- The game may not show an upgrade in the bunker's queue, so an empty queue is
+-- no refusal. Only an upgrade that is still not there after this long is one.
+local UPGRADE_WAIT = 30
+
+local function supplied(x, z)
+    local ok, value = try("World_IsInSupply", P.me, scar_pos(x, z))
+    if ok and type(value) == "boolean" then
+        return value
+    end
+    return nil
+end
+
+local function near_start(mine)
+    for i = 1, #(P.starts or {}) do
+        if P.starts[i].mine == mine then
+            return P.starts[i]
+        end
+    end
+    return nil
+end
+
+local function bunker_spots(count)
+    local home, away = near_start(true), near_start(false)
+    if home == nil then
+        bail("error", "no_base_position")
+    end
+    local spots = {}
+    local blocks = P.blocks or {}
+    local toward = away or { x = 0, z = 0 }
+    local base = math.atan2(toward.z - home.z, toward.x - home.x)
+    for need = 9, 5, -2 do
+        for ring = 28, 68, 8 do
+            for turn = 0, 23 do
+                local sign = turn % 2 == 0 and 1 or -1
+                local angle = base + sign * math.ceil(turn / 2) * math.pi / 12
+                local x, z = home.x + math.cos(angle) * ring, home.z + math.sin(angle) * ring
+                local good = #spots < count and clearance(blocks, x, z, need) >= need
+                for i = 1, #spots do
+                    if good and dist(x, z, spots[i].x, spots[i].z) < 13 then
+                        good = false
+                    end
+                end
+                if good and supplied(x, z) and flag_of("World_IsPointInPlayerTerritory", P.me, scar_pos(x, z)) ~= false then
+                    local range = height_range(x, z)
+                    if range == nil or range < 5 then
+                        spots[#spots + 1] = { x = x, z = z, tx = toward.x, tz = toward.z }
+                    end
+                end
+            end
+        end
+    end
+    return spots
+end
+
+local function has_upgrade(b, name)
+    return flag_of("Entity_HasUpgrade", b.unit.entity, blueprint("upgrade", BUNKER_UPGRADES[name]))
+end
+
+local function queue_size(b)
+    return number_of("Entity_GetProductionQueueSize", b.unit.entity)
+end
+
+-- A player's order: it takes its build time and its price, and the last two
+-- arguments are instant and queued.
+local function order_upgrade(b, name)
+    grant()
+    local bp = blueprint("upgrade", BUNKER_UPGRADES[name])
+    b.path = "Command_EntityUpgrade, instant off"
+    if has("Command_EntityUpgrade") then
+        return try("Command_EntityUpgrade", P.me, b.unit.eg, bp, false, false)
+    end
+    b.path = "Cmd_Upgrade, instant off"
+    return try("Cmd_Upgrade", b.unit.eg, bp, 1, false)
+end
+
+local function close_bunker(b, status, reason)
+    if b.state == "closed" then
+        return
+    end
+    b.state = "closed"
+    b.status, b.reason = status, reason
+    if b.unit ~= nil and entity_ok(b.unit) then
+        b.end_first = has_upgrade(b, b.first)
+        if b.second ~= nil then
+            b.end_second = has_upgrade(b, b.second)
+        end
+        b.end_queue = queue_size(b)
+    end
+    b.closed_at = P.now
+end
+
+local function step_bunker(b)
+    if b.state == "closed" then
+        return
+    end
+    if not entity_ok(b.unit) or flag_of("Entity_IsAlive", b.unit.entity) == false then
+        close_bunker(b, "invalid", "bunker_lost")
+        return
+    end
+    local age = P.now - (b.since or P.now)
+    if b.state == "wait" then
+        if P.now >= b.start_at then
+            b.supplied = supplied(b.x, b.z)
+            b.since = P.now
+            if not order_upgrade(b, b.first) then
+                close_bunker(b, "error", "upgrade_order_failed")
+                return
+            end
+            b.state = "first"
+        end
+    elseif b.state == "first" then
+        local size = queue_size(b)
+        if size ~= nil and size > 0 then
+            b.first_queued = true
+        end
+        local done = has_upgrade(b, b.first)
+        if done == nil then
+            close_bunker(b, "error", "upgrade_state_not_readable")
+        elseif done then
+            b.first_took = age
+            if b.second == nil then
+                close_bunker(b, "ok", nil)
+                return
+            end
+            b.state = "gap"
+            b.since = P.now
+        elseif not b.first_queued and age > UPGRADE_WAIT then
+            if b.second == nil then
+                close_bunker(b, "ok", nil)
+            else
+                close_bunker(b, "invalid", "first_upgrade_never_completed")
+            end
+        elseif age > 45 then
+            close_bunker(b, "timeout", "first_upgrade_not_finished")
+        end
+    elseif b.state == "gap" then
+        if age >= 1 then
+            b.since = P.now
+            if not order_upgrade(b, b.second) then
+                close_bunker(b, "error", "upgrade_order_failed")
+                return
+            end
+            b.state = "second"
+        end
+    elseif b.state == "second" then
+        local size = queue_size(b)
+        if size ~= nil and size > 0 and not b.second_queued then
+            b.second_queued = true
+            local item = call("Entity_GetProductionQueueItem", b.unit.entity, 0)
+            b.second_item = item ~= nil and call("BP_GetName", item) or nil
+        end
+        if has_upgrade(b, b.second) then
+            b.second_took = age
+            close_bunker(b, "ok", nil)
+        elseif not b.second_queued and age > UPGRADE_WAIT then
+            close_bunker(b, "ok", nil)
+        elseif age > 45 then
+            close_bunker(b, "timeout", "second_upgrade_not_finished")
+        end
+    end
+end
+
+local function send_bunkers(c, status, reason)
+    local control = c.bunkers ~= nil and c.bunkers[BUNKER_CONTROL] or nil
+    local respects = nil
+    if control ~= nil and control.status == "ok" and control.supplied == false then
+        respects = control.end_first == false and not control.first_queued
+    end
+    for i = 1, #c.members do
+        local name = c.members[i]
+        local b = c.bunkers ~= nil and c.bunkers[name] or nil
+        local member = { probe = c.probe, case = name, rep = 1, attempt = c.attempt, began = c.began }
+        if b == nil or b.status == nil then
+            result(member, status == "ok" and "error" or status, reason or "not_run", {})
+        else
+            local accepted = nil
+            if b.second ~= nil and b.status == "ok" then
+                accepted = b.end_second == true
+            end
+            local verdict, why = b.status, b.reason
+            if name ~= BUNKER_CONTROL and verdict == "ok" and respects == false then
+                verdict, why = "invalid", "order_path_ignored_requirements"
+            end
+            if name == BUNKER_CONTROL and verdict == "ok" and b.supplied ~= false then
+                verdict, why = "invalid", "control_was_in_supply"
+            end
+            result(member, verdict, why, {
+                first = BUNKER_UPGRADES[b.first],
+                second = b.second ~= nil and BUNKER_UPGRADES[b.second] or NULL,
+                order_path = known(b.path),
+                instant = false,
+                path_respects_requirements = known(respects),
+                respects_requirements_shown_by = respects ~= nil and BUNKER_CONTROL or "not_shown",
+                in_supply = known(b.supplied),
+                first_entered_queue = b.first_queued == true,
+                first_completed_s = num(b.first_took),
+                second_entered_queue = b.second_queued == true,
+                second_queue_item = known(b.second_item),
+                second_completed_s = num(b.second_took),
+                second_accepted = known(accepted),
+                has_first_at_end = known(b.end_first),
+                has_second_at_end = known(b.end_second),
+                queue_size_at_end = num(b.end_queue),
+                queue_shows_upgrades = b.first_queued == true or b.second_queued == true,
+                refusal_wait_s = UPGRADE_WAIT,
+                owner_race = known(call("Player_GetRaceName", P.me)),
+            })
+        end
+    end
+end
+
+local function bunker_steps()
+    return {
+        function(c)
+            new_scene("bunkers")
+            c.bunkers = {}
+            for name in pairs(BUNKER_UPGRADES) do
+                blueprint("upgrade", BUNKER_UPGRADES[name])
+            end
+            local spots = bunker_spots(#BUNKER_ORDERS)
+            if #spots == 0 then
+                bail("invalid", "no_supplied_ground_near_base")
+            end
+            for i = 1, #BUNKER_ORDERS do
+                local order = BUNKER_ORDERS[i]
+                local b = { first = order[2], second = order[3], state = "wait", start_at = P.now + 1.5 + i * 0.5 }
+                c.bunkers[order[1]] = b
+                local spot = spots[i]
+                if spot == nil then
+                    b.state, b.status, b.reason = "closed", "error", "no_room_near_base"
+                else
+                    b.x, b.z = spot.x, spot.z
+                    b.unit = spawn_entity("bunker_mp", P.me, spot.x, spot.z, spot.tx, spot.tz)
+                end
+            end
+            local b = { first = "medic", state = "wait", start_at = P.now + 1.5 }
+            c.bunkers[BUNKER_CONTROL] = b
+            local built, why = pcall(function()
+                b.x, b.z = at(0, 0)
+                b.unit = spawn_entity("bunker_mp", P.me, b.x, b.z, b.x + 10, b.z)
+            end)
+            if not built then
+                b.state, b.status = "closed", "error"
+                b.reason = type(why) == "table" and why.reason or tostring(why)
+            end
+            local home = spots[1]
+            try("Camera_MoveTo", scar_pos(home.x, home.z), false)
+            return true
+        end,
+        function(c)
+            local open = false
+            for i = 1, #c.members do
+                local b = c.bunkers[c.members[i]]
+                step_bunker(b)
+                if b.state ~= "closed" then
+                    open = true
+                end
+            end
+            return not open
+        end,
+    }
+end
+
+local function queue_bunkers()
+    local members = {}
+    for i = 1, #BUNKER_ORDERS do
+        members[i] = BUNKER_ORDERS[i][1]
+    end
+    members[#members + 1] = BUNKER_CONTROL
+    -- The bunkers work side by side, so this is one queue entry that logs one
+    -- record for each of its members.
+    add_case("bunker_upgrades", "all_orders", 1, 130, 70, bunker_steps(), {
+        members = members,
+        silent = true,
+        on_end = send_bunkers,
+    })
+end
+
+------------------------------------------------------------------------------
+-- Probe 6: barrage
+------------------------------------------------------------------------------
+
+-- Orders are tried from left to right. "squad" is accepted when any model owns
+-- the ability, "entity" only takes the models that own it. "player" asks the
+-- person at the keyboard. A directional barrage gets no direction from "squad",
+-- and no documented call can give a squad one.
+local GUNS = {
+    {
+        name = "walking_stuka",
+        stem = "sdkfz_251_wurfrahmen_40_halftrack_squad_mp",
+        ability = "walking_stuka_rocket_barrage_creeping_mp",
+        shell = "walking_stuka_rocket_mp",
+        range = 75,
+        directional = true,
+        orders = { "squad", "player" },
+    },
+    {
+        name = "katyusha",
+        stem = "katyusha_bm-13n_squad_mp",
+        ability = "kaytusha_rocket_truck_barrage_mp",
+        shell = "katyusha_rocket_mp",
+        range = 75,
+        orders = { "squad", "player" },
+    },
+    {
+        name = "mortar_81mm",
+        stem = "mortar_team_81mm_mp",
+        ability = "mortar_team_mortar_barrage_mp",
+        shell = "grw_34_81mm_mortar_round_mp",
+        range = 50,
+        orders = { "squad", "entity", "player" },
+    },
+}
+local QUIET_BEFORE_BARRAGE = 5
+local PLAYER_WAIT = 45
+local BARRAGE_LIMIT = 60
+
+local function describe_args(...)
+    local out = {}
+    for i = 1, math.min(select("#", ...), 6) do
+        local value = select(i, ...)
+        local kind = type(value)
+        if kind == "number" or kind == "string" or kind == "boolean" then
+            out[i] = kind .. ":" .. string.sub(tostring(value), 1, 40)
+        else
+            out[i] = kind
+        end
+    end
+    return table.concat(out, " ")
+end
+
+local function hear(list_name, ...)
+    local watch = P.watch
+    if watch == nil then
+        return
+    end
+    local times = watch[list_name]
+    local clock = P.clock_source == "World_GetGameTime" and number_of("World_GetGameTime") or P.now
+    times[#times + 1] = (clock or P.now) - watch.ordered
+    if watch[list_name .. "_args"] == nil then
+        watch[list_name .. "_args"] = describe_args(...)
+    end
+end
+
+-- The game knows a callback by its global name, so listeners go away through
+-- the functions that hold those names now.
+local function stop_listening()
+    local watch = P.watch
+    P.watch = nil
+    if watch == nil then
+        return
+    end
+    for i = 1, #(watch.heard or {}) do
+        try("Rule_RemoveEntityEvent", Parity_OnProjectileFired, watch.heard[i])
+    end
+    if watch.global then
+        try("Rule_RemoveGlobalEvent", Parity_OnProjectileLanded)
+    end
+    if watch.abilities then
+        try("Rule_RemoveGlobalEvent", Parity_OnAbility)
+    end
+end
+
+-- Take the listeners of an earlier load away before their functions are
+-- replaced below. After that nothing could remove them.
+stop_listening()
+
+-- The game calls these. What it passes for projectiles is not documented, so
+-- the first call's arguments are logged and nothing depends on them.
+function Parity_OnProjectileFired(...)
+    pcall(hear, "fired_event", ...)
+end
+
+function Parity_OnProjectileLanded(...)
+    pcall(hear, "landed_event", ...)
+end
+
+function Parity_OnAbility(_, ability)
+    local watch = P.watch
+    if watch == nil or watch.ability_bp == nil or ability == nil then
+        return
+    end
+    if ability == watch.ability_bp
+        or (watch.ability_name ~= nil and call("BP_GetName", ability) == watch.ability_name) then
+        watch.ability_event = true
+    end
+end
+
+local function start_listening(c, gun)
+    local fired = constant("GE_ProjectileFired")
+    local landed = constant("GE_ProjectileLanded")
+    P.watch = {
+        ordered = P.now,
+        fired_event = {}, landed_event = {},
+        seen = {}, launch_poll = {}, gone_poll = {},
+        launch_count = {}, gone_count = {}, last_count = 0,
+        heard = {},
+        ability_bp = find_blueprint("ability", gun.ability),
+    }
+    if P.watch.ability_bp ~= nil then
+        P.watch.ability_name = call("BP_GetName", P.watch.ability_bp)
+    end
+    local executed = constant("GE_AbilityExecuted")
+    if executed ~= nil then
+        P.watch.abilities = try("Rule_AddGlobalEvent", Parity_OnAbility, executed)
+    end
+    if fired ~= nil then
+        for _, entity in ipairs(models_of(c.gun)) do
+            if try("Rule_AddEntityEvent", Parity_OnProjectileFired, entity, fired) then
+                P.watch.heard[#P.watch.heard + 1] = entity
+            end
+        end
+    end
+    if landed ~= nil then
+        P.watch.global = try("Rule_AddGlobalEvent", Parity_OnProjectileLanded, landed)
+    end
+    P.watch.shell_bp = find_blueprint("entity", gun.shell)
+end
+
+-- Looks for the shells themselves in the air, by their ids and by count.
+local function poll_shells(c, gun)
+    local watch = P.watch
+    local t = P.now - watch.ordered
+    local mx, mz = (c.sx + c.tx) / 2, (c.sz + c.tz) / 2
+    local group = scratch_group("E", "shells")
+    local owner = constant("OT_Player")
+    if group ~= nil and owner ~= nil then
+        if try("World_GetEntitiesNearPoint", P.me, group, scar_pos(mx, mz), 150, owner) then
+            local now = {}
+            for _, entity in ipairs(group_items("E", group, 200)) do
+                local id = number_of("Entity_GetGameID", entity)
+                if id ~= nil then
+                    if watch.seen[id] == nil then
+                        local shell = is_kind(entity, gun.shell)
+                        watch.seen[id] = shell and "air" or "other"
+                        if shell then
+                            watch.launch_poll[#watch.launch_poll + 1] = t
+                        end
+                    end
+                    now[id] = true
+                end
+            end
+            for id, state in pairs(watch.seen) do
+                if state == "air" and not now[id] then
+                    watch.seen[id] = "landed"
+                    watch.gone_poll[#watch.gone_poll + 1] = t
+                end
+            end
+        end
+    end
+    if watch.shell_bp ~= nil then
+        local count = number_of("World_GetNumEntitiesNearPoint", watch.shell_bp, scar_pos(mx, mz), 150)
+        if count ~= nil then
+            for _ = watch.last_count + 1, count do
+                watch.launch_count[#watch.launch_count + 1] = t
+            end
+            for _ = count + 1, watch.last_count do
+                watch.gone_count[#watch.gone_count + 1] = t
+            end
+            watch.last_count = count
+        end
+    end
+end
+
+-- Returns true only when the game took the order.
+local function give_barrage(c, gun, how)
+    local ability = blueprint("ability", gun.ability)
+    local pos = scar_pos(c.tx, c.tz)
+    if how == "player" then
+        try("Camera_MoveTo", scar_pos(c.sx, c.sz), false)
+        say("YOUR TURN: select the " .. gun.name .. " in view and order its barrage on the group of squads. "
+            .. tostring(PLAYER_WAIT) .. " seconds. Parity_Skip() goes on without it.")
+        return true
+    end
+    if how == "squad" then
+        return try("Command_SquadPosAbility", P.me, c.gun.sg, pos, ability, true, false)
+    end
+    -- One model without the ability makes the game refuse the whole group.
+    local group, owners = fresh_group("E"), 0
+    for _, entity in ipairs(models_of(c.gun)) do
+        if flag_of("Entity_HasAbility", entity, ability) then
+            try("EGroup_Add", group, entity)
+            owners = owners + 1
+        end
+    end
+    if owners == 0 then
+        return false
+    end
+    return try("Command_EntityPosAbility", P.me, group, pos, ability, true, false)
+end
+
+local function rounded(times)
+    local out = {}
+    for i = 1, math.min(#times, 60) do
+        out[i] = times[i]
+    end
+    return list(out)
+end
+
+local function gaps_of(times)
+    local out = {}
+    for i = 2, #times do
+        out[i - 1] = times[i] - times[i - 1]
+    end
+    return list(out)
+end
+
+-- Everything that shows a shell: events, shells in the air, hits on the grid.
+local function shell_signs(c)
+    local watch = P.watch
+    return #watch.fired_event + #watch.landed_event + #watch.launch_poll + #watch.gone_poll
+        + #watch.launch_count + #watch.gone_count + #c.hit_times
+end
+
+local function watch_shells(c, gun)
+    local watch = P.watch
+    if not squad_ok(c.gun) then
+        bail("invalid", "gun_lost")
+    end
+    poll_shells(c, gun)
+    local drop = 0
+    for i = 1, #c.grid do
+        local u = c.grid[i]
+        if not u.dead then
+            local ok, value = pcall(take_damage, u, "grid")
+            if not ok then
+                u.dead = true
+                c.grid_lost = (c.grid_lost or 0) + 1
+            elseif value > 0 then
+                drop = drop + value
+                c.hits[#c.hits + 1] = { P.now - watch.ordered, i, value }
+            end
+        end
+    end
+    if drop > 0 then
+        c.hit_times[#c.hit_times + 1] = P.now - watch.ordered
+    end
+    if flag_of("Squad_IsDoingAbility", c.gun.squad, find_blueprint("ability", gun.ability)) then
+        c.busy_at = P.now
+        c.ability_seen = c.ability_seen or "Squad_IsDoingAbility"
+    end
+    if watch.ability_event then
+        c.ability_seen = c.ability_seen or "GE_AbilityExecuted"
+    end
+    if c.ability_seen ~= nil then
+        c.ability_at = c.ability_at or P.now
+    end
+end
+
+local function barrage_steps(gun)
+    return {
+        function(c)
+            stop_listening()
+            new_scene(c.case .. c.rep)
+            c.sx, c.sz = at(-10, 0)
+            c.tx, c.tz = at(-10 + gun.range, 0)
+            c.grid, c.hits, c.hit_times, c.orders = {}, {}, {}, {}
+            c.grid_lost, c.busy_at, c.worked = nil, nil, nil
+            c.ability_seen, c.ability_at = nil, nil
+            c.standing, c.last_sign, c.first_sign, c.accepted, c.cut = nil, nil, nil, 0, nil
+            blueprint("ability", gun.ability)
+            P.grid_off = P.grid_off or {}
+            for i = -1, 1 do
+                for k = -1, 1 do
+                    -- A target that will not spawn costs one square, not the case.
+                    if not P.grid_off[gun.name] then
+                        local x, z = at(-10 + gun.range + i * 9, k * 7)
+                        local ok, u = pcall(spawn_squad, "conscript_squad_mp", P.foe, x, z, c.sx, c.sz)
+                        if ok then
+                            make_target(u)
+                            c.grid[#c.grid + 1] = u
+                        end
+                    end
+                end
+            end
+            c.gun = spawn_squad(gun.stem, P.me, c.sx, c.sz, c.tx, c.tz)
+            hold_still(c.gun)
+            -- The first weapon is the one that fires by itself. The barrage
+            -- comes from another one.
+            auto_fire(c.gun, FIRST_WEAPON, false)
+            try("SGroup_SetInvulnerable", c.gun.sg, true, 0)
+            try("Cmd_InstantSetupTeamWeapon", c.gun.sg, false)
+            local mx, mz = at(-10 + gun.range * 0.6, 0)
+            try("Camera_MoveTo", scar_pos(mx, mz), false)
+            c.info = {
+                unit = gun.stem,
+                ability = gun.ability,
+                range_m = gun.range,
+                target_squads = #c.grid,
+                target_grid = P.grid_off[gun.name] and "left_out_after_early_shells" or "nine_squads",
+                automatic_fire = "asked_to_stop",
+                quiet_before_order_s = QUIET_BEFORE_BARRAGE,
+            }
+            return true
+        end,
+        -- A second try first lets the shells of the one before come down.
+        function(c)
+            return c.elapsed >= (c.attempt > 1 and 8 or 0.5)
+        end,
+        function(c)
+            for i = 1, #c.grid do
+                if not pcall(track, c.grid[i]) then
+                    c.grid[i].dead = true
+                end
+            end
+            start_listening(c, gun)
+            return true
+        end,
+        -- No shell may fly before the order. If one does, the gun fires by
+        -- itself, and the next tries leave it nothing to fire at.
+        function(c)
+            watch_shells(c, gun)
+            if shell_signs(c) > 0 or c.ability_seen ~= nil then
+                P.grid_off[gun.name] = true
+                stop_listening()
+                bail("restart", "shells_before_the_order")
+            end
+            if c.elapsed < QUIET_BEFORE_BARRAGE then
+                return false
+            end
+            c.order_index, c.signs = 0, 0
+            return true
+        end,
+        function(c)
+            local watch = P.watch
+            watch_shells(c, gun)
+            local signs = shell_signs(c)
+            if c.standing == nil then
+                c.order_index = c.order_index + 1
+                local how = gun.orders[c.order_index]
+                if how == nil then
+                    c.out = {
+                        orders_tried = list(c.orders),
+                        orders_taken = c.accepted,
+                    }
+                    bail("invalid", c.accepted > 0 and "no_shells_seen" or "no_order_accepted")
+                end
+                -- Times count from the last order the game took, and the
+                -- ability has to be seen again after it.
+                watch.ordered = P.now
+                watch.ability_event = nil
+                c.order_at = P.now
+                c.ability_seen, c.ability_at, c.busy_at = nil, nil, nil
+                local ok = give_barrage(c, gun, how)
+                c.orders[#c.orders + 1] = how .. (ok and "" or " refused")
+                if ok then
+                    c.accepted = c.accepted + 1
+                    c.standing = how
+                end
+                return false
+            end
+            if signs > c.signs then
+                c.signs = signs
+                c.last_sign = P.now
+                c.first_sign = c.first_sign or P.now
+                c.worked = c.worked or c.standing
+            end
+            if c.last_sign == nil then
+                -- Ten seconds for the ability to begin, twenty from there to
+                -- the first shell.
+                local since, wait = c.order_at, c.standing == "player" and PLAYER_WAIT or 10
+                if c.ability_at ~= nil then
+                    since, wait = c.ability_at, 20
+                end
+                if P.now - since > wait then
+                    c.orders[#c.orders] = c.standing .. (c.ability_seen ~= nil and " began without shells" or " without effect")
+                    c.standing = nil
+                end
+                return false
+            end
+            if P.now - c.first_sign > BARRAGE_LIMIT then
+                c.cut = true
+                return true
+            end
+            if c.busy_at ~= nil and P.now - c.busy_at < 1 then
+                return false
+            end
+            -- The ability is over. Wait for the last shell to come down, or
+            -- for a long silence when that cannot be seen.
+            local launched = math.max(#watch.fired_event, #watch.launch_poll, #watch.launch_count)
+            local landed = math.max(#watch.landed_event, #watch.gone_poll, #watch.gone_count)
+            if c.busy_at ~= nil and launched > 0 and landed >= launched and P.now - c.last_sign > 2 then
+                return true
+            end
+            return P.now - c.last_sign > 10
+        end,
+        function(c)
+            local watch = P.watch
+            local blind = gun.directional and c.worked ~= "player" or false
+            local launch = {
+                { "GE_ProjectileFired", watch.fired_event },
+                { "shell_ids_in_the_air", watch.launch_poll },
+                { "shell_count_in_the_air", watch.launch_count },
+            }
+            local impact = {
+                { "GE_ProjectileLanded", watch.landed_event },
+                { "shell_ids_in_the_air", watch.gone_poll },
+                { "shell_count_in_the_air", watch.gone_count },
+            }
+            if not blind then
+                impact[#impact + 1] = { "health_drops_on_target_grid", c.hit_times }
+            end
+            local function best(choices)
+                for i = 1, #choices do
+                    if #choices[i][2] > 0 then
+                        return choices[i][1], choices[i][2]
+                    end
+                end
+                return nil, {}
+            end
+            local launch_method, launch_times = best(launch)
+            local impact_method, impact_times = best(impact)
+            c.out = {
+                launch_method = known(launch_method),
+                launches = launch_method ~= nil and #launch_times or NULL,
+                launch_times_s = rounded(launch_times),
+                launch_gaps_s = gaps_of(launch_times),
+                impact_method = known(impact_method),
+                impacts = impact_method ~= nil and #impact_times or NULL,
+                orders_tried = list(c.orders),
+                orders_taken = c.accepted,
+                worked_order = known(c.worked),
+                ability_seen_by = known(c.ability_seen),
+                -- Without a direction the line of shells may point anywhere
+                -- and only part of it may fire.
+                direction_given = not gun.directional and "not_needed" or (blind and "no" or "by_player"),
+                grid_hits_usable = not blind and #c.grid > 0,
+                shell_count_may_be_low = blind,
+                grid_squads_lost = c.grid_lost or 0,
+                counts = {
+                    fired_event = #watch.fired_event,
+                    landed_event = #watch.landed_event,
+                    ids_launched = #watch.launch_poll,
+                    ids_gone = #watch.gone_poll,
+                    count_rises = #watch.launch_count,
+                    count_drops = #watch.gone_count,
+                    grid_hit_ticks = #c.hit_times,
+                },
+            }
+            c.impact_times = impact_times
+            c.event_args = {
+                fired = known(watch.fired_event_args),
+                landed = known(watch.landed_event_args),
+            }
+            if c.ability_seen == nil then
+                bail("invalid", "ability_never_seen")
+            end
+            if c.cut then
+                bail("timeout", "barrage_not_finished")
+            end
+            return true
+        end,
+    }
+end
+
+local function send_barrage(c)
+    if c.impact_times ~= nil then
+        local rows = {}
+        for i = 1, #c.impact_times do
+            rows[i] = { i, c.impact_times[i], i > 1 and c.impact_times[i] - c.impact_times[i - 1] or NULL }
+        end
+        if #rows > 0 then
+            emit_series(c, "impacts", { "n", "t", "gap" }, rows)
+        end
+        emit("note", c.probe, c.case, { rep = c.rep, attempt = c.attempt, event_arguments = c.event_args })
+    end
+    if c.hits ~= nil and #c.hits > 0 then
+        emit_series(c, "grid_hits", { "t", "square", "damage" }, c.hits)
+    end
+    stop_listening()
+end
+
+local function queue_barrage()
+    for rep = 1, 2 do
+        for _, gun in ipairs(GUNS) do
+            add_case("barrage", gun.name, rep, 170, 35, barrage_steps(gun), { on_end = send_barrage })
+        end
+    end
+end
+
+------------------------------------------------------------------------------
+-- Running
+------------------------------------------------------------------------------
+
+local QUEUE = {
+    suppression = queue_suppression,
+    point_blank = queue_point_blank,
+    target_priority = queue_target_priority,
+    capture = queue_capture,
+    bunker_upgrades = queue_bunkers,
+    barrage = queue_barrage,
+}
+
+local function remaining()
+    local total = 0
+    for i = P.position or 1, #(P.queue or {}) do
+        total = total + P.queue[i].estimate
+    end
+    return total
+end
+
+-- Says which cases will come, so that the reader can name the ones that never
+-- did.
+local function emit_plan(probe)
+    local cases, chars = {}, 0
+    local function flush()
+        if #cases > 0 then
+            emit("plan", probe, "plan", { expected = list(cases) })
+        end
+        cases, chars = {}, 0
+    end
+    for i = 1, #P.queue do
+        local c = P.queue[i]
+        if c.probe == probe then
+            for _, name in ipairs(c.members or { c.case }) do
+                cases[#cases + 1] = name .. "#" .. c.rep
+                chars = chars + string.len(name) + 5
+                if chars > 550 then
+                    flush()
+                end
+            end
+        end
+    end
+    flush()
+end
+
+local function drop_rule()
+    if P.rule_fn ~= nil then
+        if has("Rule_Remove") then
+            pcall(Rule_Remove, P.rule_fn)
+        end
+        P.rule_fn = nil
+    end
+end
+
+local function stop_run()
+    P.running = false
+    P.current = nil
+    stop_listening()
+    clean_scene()
+    restore_point()
+    for i = 1, #(P.xp_mods or {}) do
+        try("Modifier_Remove", P.xp_mods[i])
+    end
+    P.xp_mods = nil
+    drop_rule()
+end
+
+local function finish_run()
+    stop_run()
+    local notes = {}
+    for key, count in pairs(P.api_notes or {}) do
+        notes[#notes + 1] = key .. " x" .. tostring(count)
+    end
+    table.sort(notes)
+    while #notes > 12 do
+        table.remove(notes)
+    end
+    local tally = P.tally or {}
+    emit("done", "session", "done", {
+        ok = tally.ok or 0,
+        invalid = tally.invalid or 0,
+        timeout = tally.timeout or 0,
+        error = tally.error or 0,
+        skipped = tally.skipped or 0,
+        seconds = P.now - (P.run_began or P.now),
+        api_problems = list(notes),
+    })
+    write_line("POZ2_PARITY_DONE " .. tostring(P.run_id))
+    say("Finished. " .. tostring(tally.ok or 0) .. " cases measured, "
+        .. tostring((tally.invalid or 0) + (tally.timeout or 0) + (tally.error or 0)) .. " not usable, "
+        .. tostring(tally.skipped or 0) .. " skipped. Run the parser before starting the game again.")
+end
+
+local function start_next()
+    local c = P.queue[P.position]
+    if c == nil then
+        finish_run()
+        return
+    end
+    if c.probe ~= P.last_probe then
+        P.last_probe = c.probe
+        clean_scene()
+        if c.probe ~= "session" then
+            grant()
+            if P.site ~= nil then
+                pcall(function()
+                    try("Camera_MoveTo", scar_pos(P.site.x, P.site.z), false)
+                end)
+            end
+            emit("probe_start", c.probe, "start", { estimated_left_s = remaining() })
+            say("Probe " .. c.probe .. ". About " .. tostring(math.ceil(remaining() / 60)) .. " minutes left in this run.")
+        end
+    end
+    P.position = P.position + 1
+    P.current = c
+    c.step = 1
+    c.attempt = 1
+    c.began = P.now
+    c.step_began = P.now
+    c.elapsed = 0
+    if c.case ~= "setup" and (P.me == nil or P.foe == nil) then
+        finish_case(c, "error", "no_players")
+    end
+end
+
+local function tick()
+    P.now = read_clock()
+    if P.skip_probe ~= nil then
+        local probe = P.skip_probe
+        P.skip_probe = nil
+        if P.current ~= nil and P.current.probe == probe then
+            finish_case(P.current, "skipped", "skipped_by_player")
+        end
+        while P.queue[P.position] ~= nil and P.queue[P.position].probe == probe do
+            local c = P.queue[P.position]
+            P.position = P.position + 1
+            c.attempt, c.began = 1, P.now
+            for _, name in ipairs(c.members or { c.case }) do
+                result({ probe = c.probe, case = name, rep = c.rep, attempt = 1 }, "skipped", "skipped_by_player")
+            end
+        end
+    end
+    if P.skip_case then
+        P.skip_case = false
+        if P.current ~= nil then
+            finish_case(P.current, "skipped", "skipped_by_player")
+        end
+    end
+    if P.current == nil then
+        start_next()
+    end
+    if P.current ~= nil then
+        step_case(P.current)
+    end
+end
+
+-- Take the rule of an earlier load away before its function is replaced.
+drop_rule()
+P.running = false
+
+function Parity_Tick()
+    if not P.running or P.ticking then
+        return
+    end
+    P.ticking = true
+    local ok, message = pcall(tick)
+    P.ticking = false
+    if not ok then
+        local text = type(message) == "table" and tostring(message.reason) or tostring(message)
+        say("Tick problem: " .. text)
+        note_api("tick", "error", text)
+        if P.current ~= nil then
+            local c = P.current
+            P.current = nil
+            if not c.closed then
+                c.closed = true
+                pcall(result, c, "error", "tick:" .. string.sub(text, 1, 160))
+            end
+        end
+    end
+end
+
+local function world_is_ready()
+    local count = 0
+    if has("World_GetPlayerCount") then
+        local ok, value = pcall(World_GetPlayerCount)
+        if ok and type(value) == "number" then
+            count = value
+        end
+    end
+    return count > 0
+end
+
+local function start_run(names)
+    stop_run()
+    P.run_count = (P.run_count or 0) + 1
+    P.api_notes, P.tally, P.blueprints = {}, {}, {}
+    P.ticks, P.clock_source, P.tick_base, P.sample_interval = 0, nil, nil, nil
+    P.skip_case, P.skip_probe, P.last_probe = false, nil, nil
+    P.now = P.now or 0
+    P.run_id = "pending"
+    P.now = read_clock()
+    P.run_began = P.now
+    local stamp = 0
+    if has("World_GetRand") then
+        local ok, value = pcall(World_GetRand, 1000, 9999)
+        if ok and type(value) == "number" then
+            stamp = value
+        end
+    end
+    P.run_id = string.format("r%d-%d-%d", P.run_count, math.floor(P.now * 8), stamp)
+    P.queue, P.position = {}, 1
+    queue_session()
+    for i = 1, #names do
+        QUEUE[names[i]]()
+    end
+    emit("run_start", "session", "start", {
+        probes = list(names),
+        cases = #P.queue,
+        estimated_s = remaining(),
+        lua = tostring(_VERSION),
+    })
+    for i = 1, #names do
+        emit_plan(names[i])
+    end
+    P.rule_fn = Parity_Tick
+    local started = try("Rule_AddInterval", Parity_Tick, INTERVAL)
+    if not started then
+        P.rule_fn = nil
+        say("The game refused the timer rule, so nothing can run.")
+        emit("done", "session", "done", { ok = 0, api_problems = list({ "Rule_AddInterval" }) })
+        write_line("POZ2_PARITY_DONE " .. P.run_id)
+        return
+    end
+    P.running = true
+    say("Run " .. P.run_id .. " started. About " .. tostring(math.ceil(remaining() / 60))
+        .. " minutes at normal speed. Leave the units alone.")
+end
+
+function Parity_RunAll()
+    local names = {}
+    for i = 1, #PROBES do
+        names[i] = PROBES[i]
+    end
+    start_run(names)
+end
+
+function Parity_Run(name)
+    if type(name) ~= "string" or QUEUE[name] == nil then
+        say("Unknown probe. Use one of: " .. table.concat(PROBES, ", "))
+        return
+    end
+    start_run({ name })
+end
+
+-- The skip takes effect at the next tick, inside the run.
+function Parity_Skip(what)
+    if not P.running then
+        say("Nothing is running.")
+        return
+    end
+    if what == "probe" then
+        if P.last_probe == nil or P.last_probe == "session" then
+            say("The setup cannot be skipped as a whole.")
+            return
+        end
+        P.skip_probe = P.last_probe
+        say("Skipping the rest of " .. P.last_probe .. ".")
+        return
+    end
+    P.skip_case = true
+    say("Skipping this case.")
+end
+
+function Parity_Status()
+    if not P.running then
+        say("Nothing is running. Parity_Help() lists the commands.")
+        return
+    end
+    local c = P.current
+    local tally = P.tally or {}
+    say("Run " .. tostring(P.run_id) .. ": " .. (c ~= nil and (c.probe .. " " .. c.case .. " #" .. tostring(c.rep)) or "between cases")
+        .. ", entry " .. tostring((P.position or 1) - 1) .. " of " .. tostring(#P.queue)
+        .. ", " .. tostring(tally.ok or 0) .. " ok, "
+        .. tostring((tally.invalid or 0) + (tally.timeout or 0) + (tally.error or 0)) .. " not usable, about "
+        .. tostring(math.ceil(remaining() / 60)) .. " minutes left.")
+end
+
+function Parity_Reset()
+    local was = P.running
+    stop_run()
+    P.queue, P.position = {}, 1
+    P.site, P.sites, P.site_index, P.blocks = nil, nil, nil, nil
+    P.cover_pick, P.house_pick, P.capture_needs_order = nil, nil, nil
+    P.gun_at_once, P.blank_shift, P.grid_off = nil, nil, nil
+    P.tank_spots, P.tank_control = nil, nil
+    if was then
+        emit("reset", "session", "reset", {})
+    end
+    say("Stopped and cleaned up. Parity_RunAll() starts again.")
+end
+
+function Parity_Help()
+    say("Parity_RunAll() runs every probe in order.")
+    say("Parity_Run(\"name\") runs one: " .. table.concat(PROBES, ", "))
+    say("Parity_Skip() ends this case, Parity_Skip(\"probe\") ends this probe.")
+    say("Parity_Status() says where it is. Parity_Reset() stops and cleans up.")
+end
+
+function Parity_AutoStart()
+    if g_poz2_parity_autorun ~= false then
+        Parity_RunAll()
+    end
+end
+
+if world_is_ready() then
+    Parity_Help()
+    Parity_AutoStart()
+elseif type(Scar_AddInit) == "function" then
+    Scar_AddInit(Parity_AutoStart)
+else
+    say("No match is running yet. Load this file again from inside a match.")
+end

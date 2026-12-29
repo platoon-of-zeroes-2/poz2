@@ -1200,7 +1200,7 @@ fn switch_team(inner: &mut Inner, player_id: u8) -> Result<(), String> {
             *at != from && *at != to && slot.controller != SlotController::Empty
         });
         let rest: Vec<(u8, &str)> = rest.map(|(_, slot)| (slot.team, slot.faction_code.as_str())).collect();
-        [team, new_team].map(|team| team_is_allied(rest.iter().copied(), team))
+        [team, new_team].map(|team| team_is_allied(rest.iter().copied(), team, 0))
     };
     for (at, allied) in [(from, sides[0]), (to, sides[1])] {
         let slot = &mut slots[at];

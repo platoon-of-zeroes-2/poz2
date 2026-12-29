@@ -705,6 +705,7 @@ fn grenade_at(x: f32, z: f32, satchel: bool) -> ObservedHazard {
         radius: if satchel { 7.0 } else { 5.0 },
         secs_left: 2.5,
         satchel,
+        shell: false,
     }
 }
 
@@ -850,6 +851,7 @@ fn a_dodge_never_steps_into_a_second_blast_or_off_the_map() {
             radius: 5.0,
             secs_left: 2.0,
             satchel: false,
+            shell: false,
         },
         ObservedHazard {
             x: -9.0,
@@ -859,6 +861,7 @@ fn a_dodge_never_steps_into_a_second_blast_or_off_the_map() {
             radius: 5.0,
             secs_left: 2.0,
             satchel: false,
+            shell: false,
         },
         ObservedHazard {
             x: 0.0,
@@ -868,6 +871,7 @@ fn a_dodge_never_steps_into_a_second_blast_or_off_the_map() {
             radius: 5.0,
             secs_left: 2.0,
             satchel: false,
+            shell: false,
         },
     ];
     for dirs in [6usize, 8, 12, 16] {

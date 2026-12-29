@@ -67,12 +67,13 @@ pub(crate) struct TrailSmoke {
 /// Most smoke puffs one round leaves in a frame.
 const TRAIL_PUFFS_PER_FRAME: usize = 8;
 
-/// A mortar bomb leaves a faint thread, a howitzer shell a ribbon, a super-heavy a rope.
+/// A mortar bomb leaves a faint thread, a howitzer shell a ribbon, a super-heavy a rope. A
+/// 75 mm shell is a small, quick, clean round and leaves next to nothing (issue #81).
 pub(crate) fn trail_smoke(body: RoundBody, offmap: bool) -> TrailSmoke {
     let s = |gap_m, life_secs, start_m, end_m, opacity| TrailSmoke { gap_m, life_secs, start_m, end_m, opacity };
     let mut t = match body {
         RoundBody::MortarBomb => s(1.1, 1.1, 0.14, 0.62, 0.42),
-        RoundBody::LightShell => s(1.3, 1.15, 0.17, 0.75, 0.42),
+        RoundBody::LightShell => s(2.4, 0.5, 0.06, 0.26, 0.2),
         RoundBody::HeavyShell | RoundBody::Rocket => s(1.5, 1.2, 0.24, 1.15, 0.42),
         RoundBody::SuperHeavyShell => s(1.9, 1.7, 0.42, 2.1, 0.5),
         RoundBody::Bomb => s(2.6, 0.7, 0.16, 0.6, 0.2),
@@ -88,7 +89,7 @@ pub(crate) fn trail_smoke(body: RoundBody, offmap: bool) -> TrailSmoke {
 fn streak_len_m(body: RoundBody, offmap: bool) -> f32 {
     let len = match body {
         RoundBody::MortarBomb => 2.4,
-        RoundBody::LightShell => 2.8,
+        RoundBody::LightShell => 1.3,
         RoundBody::HeavyShell | RoundBody::Rocket => 4.5,
         RoundBody::SuperHeavyShell => 6.0,
         RoundBody::Bomb => 1.4,
@@ -96,11 +97,12 @@ fn streak_len_m(body: RoundBody, offmap: bool) -> f32 {
     if offmap { len * 1.4 } else { len }
 }
 
-/// Size of the glowing base behind a round; a bomb and a finned mortar bomb barely glow.
+/// Size of the glowing base behind a round; a bomb and a finned mortar bomb barely glow, and
+/// a light shell shows only the spot of its tracer.
 fn base_glow(body: RoundBody) -> Option<Vec3> {
     match body {
         RoundBody::MortarBomb => Some(Vec3::new(0.05, 0.05, 0.34)),
-        RoundBody::LightShell => Some(Vec3::new(0.045, 0.045, 0.8)),
+        RoundBody::LightShell => Some(Vec3::new(0.03, 0.03, 0.2)),
         RoundBody::HeavyShell | RoundBody::Rocket => Some(Vec3::new(0.06, 0.06, 1.0)),
         RoundBody::SuperHeavyShell => Some(Vec3::new(0.09, 0.09, 1.3)),
         RoundBody::Bomb => None,
@@ -108,14 +110,14 @@ fn base_glow(body: RoundBody) -> Option<Vec3> {
 }
 
 /// Width and length (m) of the glowing streak that marks a lobbed round's arc from the
-/// tactical camera; an aircraft's bomb falls dark, a rocket has its flame.
+/// tactical camera; an aircraft's bomb falls dark, a rocket has its flame, and a light shell
+/// only its tracer: the streak read as a fireball crossing the map (issue #81).
 fn arc_glow_m(body: RoundBody) -> Option<Vec2> {
     match body {
         RoundBody::MortarBomb => Some(Vec2::new(0.18, 2.2)),
-        RoundBody::LightShell => Some(Vec2::new(0.16, 2.0)),
         RoundBody::HeavyShell => Some(Vec2::new(0.24, 3.2)),
         RoundBody::SuperHeavyShell => Some(Vec2::new(0.36, 4.6)),
-        RoundBody::Bomb | RoundBody::Rocket => None,
+        RoundBody::LightShell | RoundBody::Bomb | RoundBody::Rocket => None,
     }
 }
 
@@ -1090,11 +1092,25 @@ mod tests {
         for w in ladder.windows(2) {
             let (a, b) = (tube_report(w[0]), tube_report(w[1]));
             assert!(b.flash_m > a.flash_m && b.puff_m > a.puff_m && b.puffs >= a.puffs && b.lumens > a.lumens, "{w:?}");
+        }
+        for w in [RoundBody::MortarBomb, RoundBody::HeavyShell, RoundBody::SuperHeavyShell].windows(2) {
             let (s, t) = (trail_smoke(w[0], false), trail_smoke(w[1], false));
             assert!(t.end_m > s.end_m && t.opacity >= s.opacity, "{w:?}");
         }
         assert!(tube_report(RoundBody::MortarBomb).dust == 0.0 && tube_report(RoundBody::HeavyShell).dust > 0.0);
         assert!(trail_smoke(RoundBody::HeavyShell, true).gap_m > trail_smoke(RoundBody::HeavyShell, false).gap_m);
+    }
+
+    /// Issue #81: an SU-76's shell is a crisp dark round with the spot of a tracer, not a
+    /// ball of fire with a tail.
+    #[test]
+    fn a_light_shell_flies_clean() {
+        let (light, heavy) = (RoundBody::LightShell, RoundBody::HeavyShell);
+        assert_eq!(arc_glow_m(light), None, "no glowing arc");
+        assert!(base_glow(light).is_some_and(|g| g.z <= 0.3), "a short tracer core");
+        let (thin, thick) = (trail_smoke(light, false), trail_smoke(heavy, false));
+        assert!(thin.end_m * 3.0 < thick.end_m && thin.opacity * 2.0 <= thick.opacity && thin.life_secs < 0.6, "{thin:?}");
+        assert!(streak_len_m(light, false) * 2.0 < streak_len_m(heavy, false));
     }
 
     #[test]
@@ -1137,6 +1153,7 @@ mod tests {
             is_sniper: false,
             sniper_kill: false,
             weapon_stem: "sdkfz_222_20mm_mp".into(),
+            ..Default::default()
         }];
         let mut world = World::new();
         world.insert_resource(crate::m21_render_clarity_tests::sim_with(w, crate::FogPov::ObserverAll));

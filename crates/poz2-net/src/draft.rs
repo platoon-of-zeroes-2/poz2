@@ -627,9 +627,10 @@ mod tests {
 
     #[test]
     fn ranked_pools_match_the_retail_lineup_counts() {
-        assert_eq!(ranked_map_pool(TeamSize::TwoVTwo).len(), 15);
-        assert_eq!(ranked_map_pool(TeamSize::ThreeVThree).len(), 16);
-        assert_eq!(ranked_map_pool(TeamSize::FourVFour).len(), 13);
+        assert_eq!(ranked_map_pool(TeamSize::OneVOne).len(), 13);
+        assert_eq!(ranked_map_pool(TeamSize::TwoVTwo).len(), 14);
+        assert_eq!(ranked_map_pool(TeamSize::ThreeVThree).len(), 9);
+        assert_eq!(ranked_map_pool(TeamSize::FourVFour).len(), 15);
         assert!(ranked_map_pool(TeamSize::FourVFour).contains(&"8p_redball_express".to_string()));
         assert_eq!(TeamSize::parse("3V3"), Some(TeamSize::ThreeVThree));
     }

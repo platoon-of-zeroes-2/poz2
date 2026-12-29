@@ -18,6 +18,9 @@ mod hq_flak_tests;
 pub mod loiter_strikes;
 pub mod offmap_screens;
 pub mod paradrops;
+pub mod aircraft_in_flight;
+#[cfg(test)]
+mod anti_aircraft_tests;
 pub mod recon_flights;
 #[cfg(test)]
 mod recon_flights_tests;

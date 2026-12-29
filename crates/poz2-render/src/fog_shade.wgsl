@@ -7,7 +7,7 @@ struct FogShade {
     size: vec2<f32>,
     // Share of the sheet's own opacity.
     share: f32,
-    // Metres over the sheet by which the shade is there in full.
+    // Metres under the sheet over which the shade comes in.
     rise: f32,
 }
 
@@ -50,8 +50,8 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let world = h.xyz / h.w;
     let at = world.xz / shade.size + 0.5;
     let fog = textureSampleLevel(mask, mask_sampler, clamp(at, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).a;
-    // Whatever lies under the sheet has its shade from the sheet.
-    let over = smoothstep(0.0, shade.rise, world.y - sheet_height(at));
+    // Whatever lies under the sheet has its shade from the sheet; everything over it has it here.
+    let over = smoothstep(-shade.rise, 0.0, world.y - sheet_height(at));
     let a = fog * over * shade.share;
     if a <= 0.002 {
         discard;

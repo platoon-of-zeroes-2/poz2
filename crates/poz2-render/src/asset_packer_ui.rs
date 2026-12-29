@@ -26,7 +26,6 @@ use crate::lobby::{
     BRASS, FIELD_BG, GO, GO_EDGE, GUNMETAL_PANEL, LobbyState, MILITARY_BRASS, MUTED, PAPER, ROW_BG, STEEL_EDGE,
     button_hover_style, set_display,
 };
-use crate::main_menu::MainMenu;
 
 /// The caption of every way into this window.
 pub(crate) const PACK_BUTTON_LABEL: &str = "Compact CoH2 Assets (34 GB -> ~9.5 GB)";
@@ -331,41 +330,6 @@ enum Page {
     Failed(String),
 }
 
-/// A small button in the bottom left corner of the main menu, `place` from the left.
-#[derive(Component)]
-pub(crate) struct MenuCornerButton;
-
-pub(crate) fn spawn_menu_corner_button(commands: &mut Commands, place: u8, kind: impl Bundle, label: &str) {
-    const WIDTH: f32 = 150.0;
-    commands
-        .spawn((
-            MenuCornerButton,
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Percent(3.0),
-                bottom: Val::Px(2.0),
-                margin: UiRect::left(Val::Px((WIDTH + 8.0) * f32::from(place))),
-                display: Display::None,
-                ..default()
-            },
-            // The menu's own level, and after it.
-            GlobalZIndex(203),
-            ZIndex(1),
-        ))
-        .with_children(|p| button(p, kind, label, (), Val::Px(WIDTH), 22.0, 12.0, ROW_BG, BRASS));
-}
-
-fn show_menu_corner_buttons(
-    menu: Option<Res<MainMenu>>,
-    lobby: Option<Res<LobbyState>>,
-    mut corners: Query<&mut Node, With<MenuCornerButton>>,
-) {
-    let on = menu.is_some_and(|m| m.shown) && lobby.is_some_and(|l| l.open);
-    for mut node in &mut corners {
-        set_display(&mut node, on);
-    }
-}
-
 pub(crate) struct AssetPackerPlugin {
     /// Offer the player's data folder, and set a finished pack as the game folder. Off in
     /// capture runs; tests never do.
@@ -378,7 +342,7 @@ impl Plugin for AssetPackerPlugin {
             .add_systems(Startup, spawn_packer_screen)
             .add_systems(
                 Update,
-                (press_packer_buttons, take_picked_folder, follow_pack, show_packer_screen, show_menu_corner_buttons)
+                (press_packer_buttons, take_picked_folder, follow_pack, show_packer_screen)
                     .chain()
                     // Escape closes this window, and leaves the Options under it open: they look
                     // whether it is there first.
@@ -773,8 +737,8 @@ pub(crate) mod tests_support {
 mod tests {
     use super::tests_support::{Folder, press, settle, wait_for_pack};
     use super::*;
-    use crate::main_menu::spawn_main_menu;
-    use crate::ui_chrome_tests::{cut_texts, overlap, rect_of, ui_app, with};
+    use crate::main_menu::{MainMenu, spawn_main_menu};
+    use crate::ui_chrome_tests::{cut_texts, rect_of, ui_app, with};
     use poz2_vfs::steam::{COH2_PATH_FILE_NAME, saved_coh2_dir_from_profiles};
 
     fn app(folder: &Folder, w: f32, h: f32) -> App {
@@ -914,16 +878,6 @@ mod tests {
             let mut app = app(&folder, w, h);
             let k = 1.0 / app.world().resource::<UiScale>().0;
             let screen = Rect::new(0.0, 0.0, w * k, h * k);
-            let rects = |app: &mut App| -> Vec<Rect> {
-                with::<Button>(app).into_iter().filter_map(|e| rect_of(app.world(), e)).collect()
-            };
-            // On the bare menu: clear of its other buttons.
-            let menu = rects(&mut app);
-            for (i, rect) in menu.iter().enumerate() {
-                assert!(screen.contains(rect.min) && screen.contains(rect.max), "{w}x{h}: {rect:?}");
-                assert!(menu[i + 1..].iter().all(|b| !overlap(*rect, *b)), "{w}x{h}: {rect:?}");
-            }
-
             open(&mut app, &folder);
             let running = Job {
                 progress: Arc::new(Mutex::new(Progress {

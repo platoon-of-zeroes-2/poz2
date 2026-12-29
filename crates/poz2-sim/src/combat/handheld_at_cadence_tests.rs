@@ -237,3 +237,21 @@ fn a_new_target_after_a_lull_is_aimed_at_again() {
     let waited = (r.w.tick - from) as f32 * SIM_DT;
     assert!(waited >= FIRST_AIM_SECS, "fired {waited} s after sighting");
 }
+
+/// Issue #98: a rocket fired at the ground is no more a shot of the squad's rifles than one
+/// fired at a tank: it names its squad and no hardpoint.
+#[test]
+fn issue98_a_launcher_fired_at_the_ground_names_no_hardpoint() {
+    let mut r = range(LAUNCHERS[0].0, 1, ArmyStatsDb::defaults());
+    let squad_id = r.shooter;
+    r.order(SimCommand::AttackGround { squad_id, x: 0.0, z: -45.0 });
+    let mut seen = 0;
+    for _ in 0..10 * SIM_TICK_HZ {
+        r.w.step();
+        for s in r.w.last_shots.iter().filter(|s| s.shooter_id == Some(squad_id)) {
+            assert_eq!(s.hardpoint, None);
+            seen += 1;
+        }
+    }
+    assert!(seen > 0);
+}

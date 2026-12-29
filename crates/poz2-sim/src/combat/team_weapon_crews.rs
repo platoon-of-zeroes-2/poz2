@@ -281,6 +281,8 @@ impl SimWorld {
                     .get(crew_model_index as usize)
                     .map_or((sq.x, sq.z), |o| (sq.x + o.0, sq.z + o.1));
                 shots.push(ShotEvent {
+                    shooter_id: Some(id),
+                    hardpoint: None,
                     from,
                     to: (target.x, target.z),
                     team: sq.team,

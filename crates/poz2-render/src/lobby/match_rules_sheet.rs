@@ -124,7 +124,7 @@ pub(super) fn close(state: &mut LobbyState) {
 /// Back to the rules of a retail match.
 pub(super) fn reset(state: &mut LobbyState) {
     state.tax_edit = None;
-    if !state.set_match_rules(MatchRules::default()) {
+    if !state.set_match_rules(MatchRules::lobby_default()) {
         return;
     }
     let sides = if state.session_view.is_some() { MapSides::Standard } else { MapSides::Random };
@@ -261,7 +261,7 @@ fn other_changes(rules: &MatchRules) -> usize {
 /// The parts of `VP 500 \u{b7} Standard Res \u{b7} Standard Start \u{b7} Fog ON \u{b7} +2`, and whether each
 /// differs from a standard match.
 pub(super) fn summary(state: &LobbyState) -> Vec<(String, bool)> {
-    let (rules, standard) = (state.shown_rules(), MatchRules::default());
+    let (rules, standard) = (state.shown_rules(), MatchRules::lobby_default());
     let points = match rules.victory_mode {
         VictoryMode::VictoryPoints(n) => format!("VP {n}"),
         VictoryMode::Annihilation => "Annihilation".into(),
@@ -271,7 +271,7 @@ pub(super) fn summary(state: &LobbyState) -> Vec<(String, bool)> {
         picked if rules.team_start_pick => picked.to_string(),
         order => format!("{order} Start"),
     };
-    let moved = rules.team_start_pick || rules.starting_positions != standard.starting_positions;
+    let moved = (rules.team_start_pick, rules.starting_positions) != (standard.team_start_pick, standard.starting_positions);
     let fog = if state.reveal_map && state.m41_button_shown(M41LobbyButton::Fog) { ("Fog OFF", true) } else { ("Fog ON", false) };
     let mut parts = vec![
         (points, rules.victory_mode != standard.victory_mode),

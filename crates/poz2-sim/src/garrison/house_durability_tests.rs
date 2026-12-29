@@ -138,8 +138,10 @@ fn bug301_ranked_map_houses_have_the_live_panel_health() {
     let want = [
         ("boat_m_01", 200.0, 25.0),
         ("boat_stalingrad", 200.0, 25.0),
+        ("buried_bunker", 700.0, 35.0),
         ("german_bunker", 1200.0, 35.0),
-        ("watchtower", 10.0, 10.0),
+        ("industrial_tank_03", 800.0, 35.0),
+        ("pantherturm", 700.0, 35.0),
         ("windmill_01", 2000.0, 0.0),
         ("wooden_bunker_01", 600.0, 35.0),
         ("wooden_guardpost_01", 1000.0, 0.0),

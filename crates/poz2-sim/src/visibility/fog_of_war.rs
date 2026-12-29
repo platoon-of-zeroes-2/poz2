@@ -65,8 +65,8 @@ impl SimWorld {
     }
 
     /// Every sight circle of `team`: squads (their effective sight), HQs, base buildings,
-    /// owned points, caches and emplacements, recon, linger bubbles, radio beacons, aircraft
-    /// and burning flares. The fog shroud clears these; hedgerows and smoke still cut ground
+    /// owned points, caches and emplacements, recon, linger bubbles, fleeing gun crews, radio
+    /// beacons, aircraft and burning flares. The fog shroud clears these; hedgerows and smoke still cut ground
     /// sight ([`Self::is_point_revealed_to_team`] is exact).
     pub fn team_sight_circles(&self, team: TeamId) -> Vec<SightCircle> {
         let mut out = Vec::new();
@@ -142,6 +142,17 @@ impl SimWorld {
         for l in &self.fow_lingers {
             if l.team == team {
                 push(l.x, l.z, l.radius, SightSource::Linger, true);
+            }
+        }
+        for c in &self.fleeing_crew {
+            if c.team == team {
+                push(
+                    c.x,
+                    c.z,
+                    crate::combat::fleeing_crew::FLEEING_CREW_SIGHT_M,
+                    SightSource::Squad,
+                    true,
+                );
             }
         }
         for b in &self.radio_beacons {

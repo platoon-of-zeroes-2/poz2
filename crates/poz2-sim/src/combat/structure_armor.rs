@@ -264,7 +264,7 @@ pub(crate) fn band(v: [f32; 3], aoe: &AoeProfile, d: f32, radius: f32) -> f32 {
 }
 
 /// Blast penetration of `w`, or half its shell's where the blueprint was not decoded.
-fn weapon_aoe_penetration(w: &WeaponStats) -> [f32; 3] {
+pub(crate) fn weapon_aoe_penetration(w: &WeaponStats) -> [f32; 3] {
     let p = w.structure.aoe_penetration;
     if p.iter().any(|v| *v > 0.0) {
         p

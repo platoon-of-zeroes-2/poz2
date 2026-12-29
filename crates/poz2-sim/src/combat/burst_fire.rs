@@ -17,6 +17,7 @@
 
 use std::collections::BTreeMap;
 
+use poz2_map::portable_math::PortableMath;
 use serde::{Deserialize, Serialize};
 use crate::{PlayerId, SIM_DT, ShotEvent, SimWorld, Squad, SquadId, SquadRole, TeamId};
 use crate::combat::weapon_stem::WeaponStem;
@@ -126,6 +127,9 @@ pub struct BurstStream {
     pub ticks: u32,
     /// The next tick of the burst to fire (1 after the opening shot).
     pub next_tick: u32,
+    /// Retail hardpoint of the gun that fires it ([`ShotEvent::hardpoint`]).
+    #[serde(default)]
+    pub hardpoint: Option<u8>,
 }
 
 /// Rounds a `rounds`-round burst over `ticks` ticks fires on tick `k` (the first tick fires
@@ -155,6 +159,7 @@ impl BurstStream {
         weapon_stem: WeaponStem,
         rounds_in_burst: u32,
         burst_secs: f32,
+        hardpoint: Option<u8>,
     ) -> (u32, Option<Self>) {
         let rounds = rounds_in_burst.max(1);
         let ticks = burst_ticks(burst_secs);
@@ -172,6 +177,7 @@ impl BurstStream {
             rounds_in_burst: rounds,
             ticks,
             next_tick: 1,
+            hardpoint,
         });
         (first, stream)
     }
@@ -202,6 +208,23 @@ impl SimWorld {
                 b.next_tick = b.ticks;
                 continue;
             };
+            // A coaxial, hull or pintle gun falls silent with its crew, and when its target
+            // leaves its arc.
+            let secondary = b
+                .hardpoint
+                .filter(|_| b.slot.is_none())
+                .and_then(|h| sq.secondary_weapons.iter().find(|g| g.hardpoint == h));
+            if let Some(gun) = secondary {
+                let yaw = (target.x - sq.x).patan2(target.z - sq.z);
+                if sq.abandoned_vehicle
+                    || sq.crew_shocked_ticks > 0
+                    || sq.secondaries_disarmed()
+                    || !sq.secondary_bears(gun, yaw)
+                {
+                    b.next_tick = b.ticks;
+                    continue;
+                }
+            }
             let rounds = burst_share(b.rounds_in_burst, b.ticks, k);
             if rounds == 0 {
                 continue;
@@ -216,6 +239,8 @@ impl SimWorld {
             let to = (target.x, target.z);
             let shot_index = self.last_shots.len();
             self.last_shots.push(ShotEvent {
+                shooter_id: Some(b.squad_id),
+                hardpoint: b.hardpoint,
                 from,
                 to,
                 team: b.team,
@@ -226,12 +251,15 @@ impl SimWorld {
                 sniper_kill: false,
                 weapon_stem: b.weapon_stem,
             });
-            self.last_shot_shooters.push(crate::combat::soldier_fire_cycles::ShotShooter {
-                shot_index,
-                squad_id: b.squad_id,
-                model_index: b.model_index,
-                slot: b.slot,
-            });
+            // The named soldier's (or main gun's) weapon; a secondary is named by its hardpoint.
+            if secondary.is_none() {
+                self.last_shot_shooters.push(crate::combat::soldier_fire_cycles::ShotShooter {
+                    shot_index,
+                    squad_id: b.squad_id,
+                    model_index: b.model_index,
+                    slot: b.slot,
+                });
+            }
             self.last_burst_rounds.push(BurstRound {
                 shot_index,
                 squad_id: b.squad_id,
@@ -300,7 +328,10 @@ impl SimWorld {
     pub(crate) fn m53_open_bursts(&mut self, new: Vec<BurstStream>) {
         for b in new {
             self.m53.bursts.retain(|o| {
-                !(o.squad_id == b.squad_id && o.model_index == b.model_index && o.slot == b.slot)
+                !(o.squad_id == b.squad_id
+                    && o.model_index == b.model_index
+                    && o.slot == b.slot
+                    && o.hardpoint == b.hardpoint)
             });
             self.m53.bursts.push(b);
         }
@@ -321,7 +352,11 @@ impl SimWorld {
             out.push(
                 u64::from(b.target_id) << 32 | u64::from(b.next_tick) << 16 | u64::from(b.ticks),
             );
-            out.push(u64::from(b.rounds_in_burst) | u64::from(b.slot.unwrap_or(255)) << 32);
+            out.push(
+                u64::from(b.rounds_in_burst)
+                    | u64::from(b.slot.unwrap_or(255)) << 32
+                    | u64::from(b.hardpoint.unwrap_or(0)) << 40,
+            );
         }
         for r in &self.m53.late_rounds {
             out.push(r.tick << 32 | u64::from(r.squad_id));

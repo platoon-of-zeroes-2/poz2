@@ -568,7 +568,16 @@ fn a_tank_saving_its_shells_turns_its_coaxial_gun_on_infantry() {
     let (mut coax, mut shells) = (0, 0);
     for _ in 0..15 * SIM_TICK_HZ {
         w.step();
-        coax += w.last_shots.iter().filter(|s| s.weapon_stem.as_str().contains("coaxial_vehicle_turret")).count();
+        // One row a tick for as long as a burst lasts (issue #98): its first is the burst.
+        coax += w
+            .last_shots
+            .iter()
+            .enumerate()
+            .filter(|(i, s)| {
+                s.weapon_stem.as_str().contains("coaxial_vehicle_turret")
+                    && !w.last_burst_rounds.iter().any(|r| r.shot_index == *i && r.follow_up)
+            })
+            .count();
         shells += w.last_shots.iter().filter(|s| s.team == 0 && s.is_cannon).count();
         heal(&mut w, men);
     }

@@ -56,6 +56,8 @@ struct PlayedMatch {
     /// The ranked map, or nothing for the open field.
     map: Option<String>,
     players: Vec<(TeamId, Faction)>,
+    /// The lobby's rules: they set where everybody starts.
+    rules: MatchRules,
     ticks: u64,
     commands: Vec<RecordedCommand>,
     /// The state hash at the start of every tick from 0 to `ticks`.
@@ -222,7 +224,7 @@ fn check(
         player_names: Vec::new(),
         winner: None,
         player_loadouts: Vec::new(),
-        rules: MatchRules::default(),
+        rules: played.rules.clone(),
         computer_players: Vec::new(),
         commands: played.commands.clone(),
     };
@@ -383,15 +385,15 @@ mod tests {
         }
     }
 
-    fn chaotic_match(players: Vec<(TeamId, Faction)>, ticks: u64) -> (PlayedMatch, ScenarioMap) {
+    fn chaotic_match(players: Vec<(TeamId, Faction)>, rules: MatchRules, ticks: u64) -> (PlayedMatch, ScenarioMap) {
         let map = field(players.len());
         let setup = poz2_sim::MatchSetup { seed: 7, players: players.clone() };
         let mut world =
-            SimWorld::from_map_with_rules(map.clone(), ArmyStatsDb::defaults(), &setup, &MatchRules::default());
+            SimWorld::from_map_with_rules(map.clone(), ArmyStatsDb::defaults(), &setup, &rules);
         world.continue_after_victory = true;
         let (commands, hashes) = play_on(world, Vec::new(), ticks);
         let mode = format!("{0}v{0}", players.len() / 2);
-        (PlayedMatch { mode, seed: 7, map: None, players, ticks, commands, hashes }, map)
+        (PlayedMatch { mode, seed: 7, map: None, players, rules, ticks, commands, hashes }, map)
     }
 
     fn check_in_a_folder(name: &str, played: &PlayedMatch, map: &ScenarioMap) -> Result<Checked> {
@@ -407,8 +409,11 @@ mod tests {
         use Faction::{British, Okw, Soviet, UsForces, Wehrmacht};
         let two = vec![(0, UsForces), (0, British), (1, Okw), (1, Wehrmacht)];
         let four = [(0, Soviet), (0, UsForces), (0, British), (0, Soviet), (1, Okw), (1, Wehrmacht), (1, Okw), (1, Wehrmacht)];
-        for (name, players, ticks) in [("2v2", two, 480), ("4v4", four.to_vec(), 240)] {
-            let (played, map) = chaotic_match(players, ticks);
+        for (name, players, rules, ticks) in [
+            ("2v2", two, MatchRules::default(), 480),
+            ("4v4", four.to_vec(), MatchRules::lobby_default(), 240),
+        ] {
+            let (played, map) = chaotic_match(players, rules, ticks);
             let takeovers = played.commands.iter().filter(|c| matches!(c.2, SimCommand::SetAiTakeover { .. })).count();
             assert!(takeovers > 50, "{takeovers} takeovers");
             let checked = check_in_a_folder(name, &played, &map).unwrap_or_else(|why| panic!("{name}: {why:#}"));
@@ -420,7 +425,7 @@ mod tests {
     #[test]
     fn a_replay_that_plays_otherwise_is_noticed() {
         let players = vec![(0, Faction::Soviet), (0, Faction::British), (1, Faction::Okw), (1, Faction::Wehrmacht)];
-        let (mut played, map) = chaotic_match(players, 120);
+        let (mut played, map) = chaotic_match(players, MatchRules::default(), 120);
         let at = played.commands.iter().position(|c| matches!(c.2, SimCommand::SetAiTakeover { .. })).unwrap();
         played.commands.remove(at);
         let why = check_in_a_folder("teeth", &played, &map).unwrap_err().to_string();

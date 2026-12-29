@@ -192,6 +192,7 @@ struct SquadPatch {
     display_name: Option<String>,
     help_text: Option<String>,
     brief_text: Option<String>,
+    extra_text: Option<String>,
     cost_mp: Option<StatChange>,
     cost_mun: Option<StatChange>,
     cost_fuel: Option<StatChange>,
@@ -356,10 +357,15 @@ impl Patcher<'_> {
     fn squad(&mut self, bp: &mut UnitBlueprintStats, p: &SquadPatch) -> FieldResult {
         const POSITIVE: (f64, f64) = (0.01, MAX_AMOUNT);
         const ANY: (f64, f64) = (0.0, MAX_AMOUNT);
+        // A pack that rewrites the help does not mean the game's own second line under it.
+        if p.help_text.is_some() {
+            bp.extra_text.clear();
+        }
         for (slot, text) in [
             (&mut bp.display_name, &p.display_name),
             (&mut bp.help_text, &p.help_text),
             (&mut bp.brief_text, &p.brief_text),
+            (&mut bp.extra_text, &p.extra_text),
         ] {
             if let Some(text) = text {
                 slot.clone_from(text);

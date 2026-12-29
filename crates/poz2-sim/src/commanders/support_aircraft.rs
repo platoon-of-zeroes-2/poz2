@@ -105,8 +105,8 @@ impl SimWorld {
     // 7. Directional smoke runs
     // -----------------------------------------------------------------------------------
 
-    /// Slot `slot` of `player_id`'s commander aimed along `start -> end`. Only smoke runs are
-    /// directional; any other slot falls back to its point-target use at `end`.
+    /// Slot `slot` of `player_id`'s commander aimed along `start -> end`: smoke runs, air
+    /// strikes and recon sweeps. Any other slot falls back to its point-target use at `end`.
     pub(crate) fn use_directional_commander_ability(
         &mut self,
         player_id: PlayerId,
@@ -120,9 +120,11 @@ impl SimWorld {
         let Some(row) = commander.doctrine().get(slot as usize).copied() else {
             return;
         };
-        // Milestone 55 (BUG-096): a directional air strike flies the drag, centred on the
-        // click; a drag under 1 m comes in from the caster's base.
-        if !row.is_smoke_plane_run() && crate::commanders::directional_air_strikes::doctrine_directional_air_strike(row).is_some() {
+        // Milestone 55 (BUG-096): a directional air strike or recon sweep flies the drag,
+        // over the click; a drag under 1 m comes in from the caster's base.
+        let flies_the_drag = crate::commanders::directional_air_strikes::doctrine_directional_air_strike(row).is_some()
+            || crate::commanders::recon_flights::is_directional_recon_card(row);
+        if !row.is_smoke_plane_run() && flies_the_drag {
             let (dx, dz) = (end.0 - start.0, end.1 - start.1);
             if dx * dx + dz * dz >= 1.0 {
                 self.m55_call_directional(player_id, slot, start, dx.patan2(dz));

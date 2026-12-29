@@ -28,7 +28,7 @@ use poz2_net::{
 };
 
 use crate::lobby::online::{
-    BrowserRow, M78Button, M78Text, OnlineState, VETO_BUTTONS, ask_own_card, ensure_matchmaker, keep_matchmaker, look_up_card,
+    BrowserRow, M78Button, M78Text, OnlineState, VETO_BUTTONS, ask_own_card, chosen, ensure_matchmaker, keep_matchmaker, look_up_card,
     map_title, refresh_browser, request_session, search_begins, send_mm, spawn_ai_level_row, spawn_launch_now,
     check_button, spawn_link_steam, spawn_opponents,
 };
@@ -40,6 +40,7 @@ use crate::lobby::{
 };
 use crate::postgame::clip_chars;
 use crate::site_ladder::{Coh2Match, merged, record_label};
+use crate::ui_chrome::Side;
 
 /// Players the leaderboard shows.
 const BOARD_ROWS: usize = 10;
@@ -244,11 +245,17 @@ fn party_changed(online: &mut OnlineState, view: PartyView) {
         online.am_mode = view.mode;
         online.veto_tab = view.mode;
     }
-    online.am_both_sides = false;
     // Only queues the whole party fits into on one team, and larger than its own.
     online.am_extra_modes.retain(|m| *m != view.mode && m.per_team() >= view.members.len());
-    if let Some(army) = view.members.get(view.you).and_then(|me| LADDER_FACTIONS.iter().position(|f| *f == me.faction)) {
-        online.am_faction = army;
+    if let Some(me) = view.members.get(view.you) {
+        online.follow_party(&me.faction, me.alt_faction.as_deref(), view.both_sides);
+        // The search now needs an army for the other side as well: the one kept for it, until
+        // the player picks another.
+        let asked = online.social.party.as_ref().is_some_and(|p| p.code == view.code && p.both_sides);
+        if view.both_sides && !asked && me.alt_faction.is_none() {
+            let faction = LADDER_FACTIONS[online.army_of(other_side(Side::of(&me.faction)))].to_string();
+            send_mm(online, DirectoryMsg::PartyAltFaction { faction: Some(faction) });
+        }
     }
     if !view.queued {
         online.stop_search();
@@ -256,10 +263,63 @@ fn party_changed(online: &mut OnlineState, view: PartyView) {
         online.am_since = Some(Instant::now());
         // Only the leader knows what the party searches for: the server does not say.
         online.searching_vs_ai &= view.is_leader();
+        if !view.is_leader() {
+            online.searching_for.active_factions = online.armies().into_iter().map(str::to_string).collect();
+        }
         online.am_status = format!("Searching for a {} match...", view.mode.label());
     }
     online.social.new_party_mode = view.mode;
     online.social.party = Some(view);
+}
+
+fn other_side(side: Side) -> Side {
+    if side == Side::Allies { Side::Axis } else { Side::Allies }
+}
+
+/// Take army `i` in the party. In a search for both sides every member has one for each, else
+/// an army of the other side is a move over to it.
+pub(crate) fn choose_party_army(online: &mut OnlineState, i: usize) {
+    let Some(code) = LADDER_FACTIONS.get(i) else { return };
+    let Some((party, me)) = online.social.party.as_ref().zip(online.social.me()) else { return };
+    let (faction, side) = (code.to_string(), Side::of(code));
+    let msg = if party.both_sides && side != Side::of(&me.faction) {
+        DirectoryMsg::PartyAltFaction { faction: Some(faction) }
+    } else {
+        DirectoryMsg::PartyFaction { faction }
+    };
+    if party.both_sides {
+        online.look_at_side(side);
+    }
+    send_mm(online, msg);
+}
+
+/// *Search as Allies* or *Search as Axis* in the party. Its leader has it search for `side` too,
+/// or no longer; one side always stays. A member of a party on one side moves over to `side`.
+pub(crate) fn toggle_party_side(online: &mut OnlineState, side: Side) {
+    let Some((party, me)) = online.social.party.as_ref().zip(online.social.me()) else { return };
+    let (leads, both, mine) = (party.is_leader(), party.both_sides, Side::of(&me.faction));
+    let army = |side: Side| LADDER_FACTIONS[online.army_of(side)].to_string();
+    match (leads, both) {
+        (true, false) if side != mine => {
+            let faction = Some(army(side));
+            send_mm(online, DirectoryMsg::PartyAltFaction { faction });
+            send_mm(online, DirectoryMsg::PartyBothSides { both_sides: true });
+        }
+        (true, true) => {
+            // The leader stays on the side that is left.
+            if side == mine {
+                let faction = army(other_side(side));
+                send_mm(online, DirectoryMsg::PartyFaction { faction });
+            }
+            send_mm(online, DirectoryMsg::PartyBothSides { both_sides: false });
+        }
+        (false, false) if side != mine => {
+            let faction = army(side);
+            send_mm(online, DirectoryMsg::PartyFaction { faction });
+        }
+        (false, true) => online.tell("Your party's leader decides which sides it searches for.".into()),
+        _ => {}
+    }
 }
 
 /// The matchmaker connection could not be made or has ended, and any party with it.
@@ -584,7 +644,11 @@ fn social_text(online: &OnlineState, lobby: &LobbyState, live: &[(&BrowserRow, &
             }
             (name, if usize::from(i) == party.you { BRASS } else { PAPER })
         }),
-        SocialText::MemberArmy(i) => member(i).map_or_else(nothing, |(_, m)| (faction_label(&m.faction).into(), PAPER)),
+        SocialText::MemberArmy(i) => member(i).map_or_else(nothing, |(party, m)| {
+            let alt = m.alt_faction.as_deref().filter(|_| party.both_sides);
+            let armies = [Some(m.faction.as_str()), alt].into_iter().flatten().map(faction_label).collect::<Vec<_>>();
+            (armies.join(" / "), PAPER)
+        }),
         // The leader is ready by starting the search.
         SocialText::MemberReady(0) if member(0).is_some() => ("LEADS".into(), GOOD),
         SocialText::MemberReady(i) => {
@@ -854,7 +918,7 @@ fn spawn_party_sheet(m: &mut ChildBuilder<'_>) {
             p.spawn((list_row(38.0), BackgroundColor(ROW_BG), BorderColor(STEEL_EDGE), SocialBlock::Member(i)))
                 .with_children(|line| {
                     text(line, "", 15.0, PAPER, Some(360.0), SocialText::MemberName(i));
-                    text(line, "", 14.0, PAPER, Some(120.0), SocialText::MemberArmy(i));
+                    text(line, "", 14.0, PAPER, Some(190.0), SocialText::MemberArmy(i));
                     text(line, "", 13.0, MUTED, Some(110.0), SocialText::MemberReady(i));
                     line.spawn(grow());
                     plain(line, SocialButton::PartyKick(i), "Remove", 90.0, 28.0, 12.0);
@@ -867,8 +931,11 @@ fn spawn_party_sheet(m: &mut ChildBuilder<'_>) {
                 spawn_opponents(r);
                 spawn_ai_level_row(r);
             });
-            // The leader's: the larger queues to wait in as well.
+            // The leader's: the sides to search for, and the larger queues to wait in as well.
             v.spawn(row(4.0)).with_children(|r| {
+                for (side, label) in [(Side::Allies, "As Allies"), (Side::Axis, "As Axis")] {
+                    check_button(r, M78Button::AmSide(side), label, Val::Px(134.0), 32.0, 14.0);
+                }
                 for (i, mode) in TeamSize::AUTOMATCH.into_iter().enumerate() {
                     let label = format!("Also {}", mode.label());
                     check_button(r, M78Button::AmAlso(i as u8), &label, Val::Px(134.0), 32.0, 14.0);
@@ -1025,9 +1092,8 @@ fn apply_button(online: &mut OnlineState, lobby: &mut LobbyState, button: Social
             }
         }
         SocialButton::PartyArmy(i) => {
-            let Some(code) = LADDER_FACTIONS.get(usize::from(i)) else { return };
             if online.social.party.is_some() {
-                send_mm(online, DirectoryMsg::PartyFaction { faction: code.to_string() });
+                choose_party_army(online, usize::from(i));
             } else if !online.searching() {
                 online.am_faction = usize::from(i);
             }
@@ -1234,6 +1300,8 @@ fn button_look(online: &OnlineState, live: &[(&BrowserRow, &LiveMatch)], b: Soci
             // Members read which queue it is; only the leader can change it.
             pick(on, on || social.party.is_none() || leads && !queued)
         }
+        // A party that searches for both sides has an army for each.
+        SocialButton::PartyArmy(i) if social.party.is_some() => pick(chosen(online, M78Button::AmFaction(i)), true),
         SocialButton::PartyArmy(i) => pick(usize::from(i) == online.am_faction, true),
         SocialButton::PartyCreate | SocialButton::PartyPaste => {
             (if waiting { BRASS_DIM } else { GO }, GO_EDGE, social.party.is_none())
@@ -1438,11 +1506,13 @@ pub(crate) mod tests {
         let member = |i: usize| PartyMember {
             name: format!("{} {i}", &LONG[..30]),
             faction: ["german", "west_german"][i % 2].into(),
+            alt_faction: None,
             ready: i > 0,
         };
         PartyView {
             code: "WMQ8KW".into(),
             mode: TeamSize::FourVFour,
+            both_sides: false,
             members: (0..size).map(member).collect(),
             you,
             queued,
@@ -1450,6 +1520,15 @@ pub(crate) mod tests {
                 format!("{LONG} and {LONG} are on different sides. Pick all Allies or all Axis.")
             }),
         }
+    }
+
+    /// `view` searching as Allies and as Axis, with the longest army names.
+    fn both_sides(mut view: PartyView) -> PartyView {
+        view.both_sides = true;
+        for m in &mut view.members {
+            m.alt_faction = Some("british".into());
+        }
+        view
     }
 
     fn standing(i: u32) -> LadderStanding {
@@ -1531,6 +1610,8 @@ pub(crate) mod tests {
                 ("member", party(4, 3, false)),
                 ("searching", party(4, 0, true)),
                 ("alone", party(1, 0, false)),
+                ("both sides", both_sides(party(4, 0, false))),
+                ("member of both sides", both_sides(party(4, 3, true))),
             ] {
                 party_changed(&mut online(&mut app), view);
                 let mut maps = poz2_net::ranked_map_pool(TeamSize::FourVFour);
@@ -1741,6 +1822,85 @@ pub(crate) mod tests {
         assert_eq!(asked[0].addr, asked[1].addr);
         assert!(asked.iter().all(|r| !r.spectator));
         drop(rivals);
+    }
+
+    fn tick_side(app: &mut App, side: Side) {
+        let button = M78Button::AmSide(side);
+        let all = with::<M78Button>(app);
+        let found = all
+            .into_iter()
+            .find(|e| app.world().get::<M78Button>(*e) == Some(&button) && rect_of(app.world(), *e).is_some())
+            .unwrap_or_else(|| panic!("{side:?} is not on screen"));
+        app.world_mut().entity_mut(found).insert(Interaction::Pressed);
+        app.world_mut().run_schedule(Update);
+        app.world_mut().entity_mut(found).insert(Interaction::None);
+        settle(app);
+    }
+
+    /// The leader has the party search as Allies and as Axis: every member then names an army
+    /// for each side, the row shows both, and the search is for both. A member has no say in it.
+    #[test]
+    fn a_party_searches_for_both_sides() {
+        let mm = matchmaker();
+        let (mut ann, mut ben) = (sheet_app(1920.0, 1080.0), sheet_app(1920.0, 1080.0));
+        for (app, name) in [(&mut ann, "Ann"), (&mut ben, "Ben")] {
+            set_server(app, &mm, name);
+            online(app).social.open = Some(Sheet::Party);
+            settle(app);
+        }
+        click(&mut ann, SocialButton::PartyCreate);
+        run_until(&mut ann, "the party opens", |app| online(app).social.party.is_some());
+        let code = online(&mut ann).social.party.as_ref().unwrap().code.clone();
+        ben.world_mut().resource_scope(|world, mut lobby: Mut<LobbyState>| {
+            join_party(&mut world.resource_mut::<OnlineState>(), &mut lobby, Some(&code));
+        });
+        run_until(&mut ben, "Ben is in", |app| online(app).social.party.is_some());
+        let armies = |app: &mut App| -> Vec<(String, Option<String>)> {
+            let state = online(app);
+            state.social.party.as_ref().unwrap().members.iter().map(|m| (m.faction.clone(), m.alt_faction.clone())).collect()
+        };
+        let both = |app: &mut App| online(app).social.party.as_ref().is_some_and(|p| p.both_sides);
+
+        tick_side(&mut ann, Side::Axis);
+        run_until(&mut ben, "both sides for Ben", both);
+        // Ben never picked: the army he keeps for the other side is sent for him.
+        let pair = ("soviet".to_string(), Some("german".to_string()));
+        for app in [&mut ann, &mut ben] {
+            run_until(app, "an army for each side", |app| armies(app) == [pair.clone(), pair.clone()]);
+            assert!(online(app).side_on(Side::Allies) && online(app).side_on(Side::Axis));
+            let row = format!("{} / {}", faction_label("soviet"), faction_label("german"));
+            assert_eq!(labels(app).iter().filter(|t| **t == row).count(), 2, "{:?}", labels(app));
+        }
+        // Another Axis army is his second choice, not a move over to the Axis.
+        let okw = LADDER_FACTIONS.iter().position(|f| *f == "west_german").unwrap();
+        click(&mut ben, SocialButton::PartyArmy(okw as u8));
+        run_until(&mut ben, "his other army", |app| {
+            armies(app)[1] == ("soviet".to_string(), Some("west_german".to_string()))
+        });
+        // The leader decides, whatever a member ticks in the War Room.
+        toggle_party_side(&mut online(&mut ben), Side::Allies);
+        assert!(online(&mut ben).social.party_status.contains("leader decides"));
+        assert!(both(&mut ben));
+
+        click(&mut ben, SocialButton::PartyReady);
+        run_until(&mut ann, "Ben is ready", |app| online(app).social.party.as_ref().is_some_and(|p| p.blocked.is_none()));
+        click(&mut ann, SocialButton::PartyFind);
+        for (app, axis) in [(&mut ann, "german"), (&mut ben, "west_german")] {
+            run_until(app, "the search", |app| online(app).searching());
+            let mut sought = online(app).searching_for.active_factions.clone();
+            sought.sort();
+            let mut want = vec![axis.to_string(), "soviet".to_string()];
+            want.sort();
+            assert_eq!(sought, want);
+        }
+        click(&mut ann, SocialButton::PartyCancel);
+        run_until(&mut ann, "the search ends", |app| !online(app).searching());
+
+        // Without the Allies the party plays the Axis, and the leader with it.
+        tick_side(&mut ann, Side::Allies);
+        run_until(&mut ann, "one side", |app| !online(app).social.party.as_ref().unwrap().both_sides);
+        assert_eq!(armies(&mut ann)[0].0, "german");
+        assert!(online(&mut ann).side_on(Side::Axis) && !online(&mut ann).side_on(Side::Allies));
     }
 
     /// The leader's search against the AI is the party's, and computers may fill the team.

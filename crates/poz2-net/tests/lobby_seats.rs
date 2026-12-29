@@ -5,9 +5,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use poz2_net::{
+    ArmySides,
     ClientMsg, GamePeer, GameServer, LobbySlot, MapSides, MatchLobbyConfig, NetClient, NetHost, NetMsg, PeerConfig,
     PeerEvent, PrivateEloStore, SeatStatus, ServerMsg, SessionConfig, SessionPhase, SlotController, TeamSize,
-    default_ai_level, map_sides_swapped,
+    SessionCore, default_ai_level, map_sides_swapped,
 };
 use poz2_sim::MatchRules;
 
@@ -692,4 +693,46 @@ fn a_lan_guest_comes_back_to_the_lobby_they_left() {
     assert_eq!(cat.seat, 3);
     let bob = NetClient::connect(&addr, "bob", Some(fresh)).unwrap();
     assert_eq!(welcome(&bob).0, 4);
+}
+
+/// Issue #63: a coin says which team is the Allies, so the first to join is not always one. An
+/// army somebody picks counts for more, and the others fit in.
+#[test]
+fn issue63_the_first_player_of_a_lobby_is_not_always_an_ally() {
+    let mut seen = [false; 2];
+    for round in 0..64 {
+        let cfg = SessionConfig { army_sides: ArmySides::Random, tick_hz: 0, ..SessionConfig::default() };
+        let mut core = SessionCore::new(cfg, PrivateEloStore::in_memory());
+        let allies = ArmySides::Random.allies_team(core.session_id());
+        let join = |core: &mut SessionCore, conn: u64| {
+            core.on_connect(conn, 0);
+            let hello = format!(r#"{{"Hello":{{"name":"p{conn}"}}}}"#);
+            core.on_message(conn, serde_json::from_str(&hello).unwrap(), 0);
+        };
+        let sides = |core: &SessionCore| -> Vec<(u8, bool)> {
+            let seats = core.lobby().seats;
+            let there = seats.iter().filter(|s| s.status == SeatStatus::Connected);
+            there.map(|s| (s.team, ["soviet", "aef", "british"].contains(&s.faction_code.as_str()))).collect()
+        };
+        join(&mut core, 1);
+        join(&mut core, 2);
+        assert_eq!(sides(&core), [(0, allies == 0), (1, allies == 1)], "round {round}");
+        assert!(core.rules().is_team_pick(), "a new lobby has Team Pick starts");
+        seen[usize::from(allies)] = true;
+
+        // Both leave, the first comes back and wants the other side: the second makes way.
+        core.on_disconnect(1, 0);
+        core.on_disconnect(2, 0);
+        join(&mut core, 3);
+        let first = core.lobby().seats.into_iter().find(|s| s.status == SeatStatus::Connected).unwrap();
+        let wants = if first.faction_code == "soviet" { "german" } else { "british" };
+        let pick = NetMsg::SetLoadout { faction_code: Some(wants.into()), commanders: None, bulletins: None };
+        core.on_message(3, pick, 0);
+        join(&mut core, 4);
+        let now = sides(&core);
+        assert_eq!(now.len(), 2);
+        assert_ne!(now[0].1, now[1].1, "round {round}: Allies against Axis");
+        assert_eq!(now.iter().find(|s| s.0 == first.team).unwrap().1, wants == "british");
+    }
+    assert_eq!(seen, [true; 2], "both ways in 64 lobbies");
 }

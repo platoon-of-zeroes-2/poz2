@@ -151,6 +151,7 @@ pub(crate) fn publish_session_loadout(
         let idle = lobby.open
             && !online.automatch_open
             && !online.searching()
+            && !lobby.loadout_open
             && lobby.pending_server_session.is_none()
             && lobby.pending_launch.is_none();
         if idle && lobby.army_before_online.is_some() {

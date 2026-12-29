@@ -668,9 +668,9 @@ fn bug087_burst_helpers_share_every_round() {
     }
     assert_eq!(burst_ticks(2.0), 16);
     assert_eq!(burst_ticks(0.0), 1);
-    let (first, rest) = BurstStream::open(1, 0, None, 2, 0, WeaponStem::default(), 1, 2.0);
+    let (first, rest) = BurstStream::open(1, 0, None, 2, 0, WeaponStem::default(), 1, 2.0, Some(1));
     assert_eq!((first, rest), (1, None), "a single shot opens no stream");
-    let (first, rest) = BurstStream::open(1, 0, None, 2, 0, WeaponStem::default(), 16, 2.0);
+    let (first, rest) = BurstStream::open(1, 0, None, 2, 0, WeaponStem::default(), 16, 2.0, Some(1));
     assert_eq!(first, 1);
     assert_eq!(rest.unwrap().ticks, 16);
 }

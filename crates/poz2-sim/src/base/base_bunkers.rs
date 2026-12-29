@@ -1,20 +1,20 @@
-//! Milestone 80 track 2 (BUG-459): every main base is guarded on the ways into it.
+//! Milestone 80 track 2 (BUG-459): a main base the map gives no emplacement is guarded on
+//! the ways into it.
 //!
-//! A starting position gets one emplacement per authored `bunker_marker`. Two things left
-//! bases open: a marker within 6.2 m of another (retail pairs them 5.5 to 6.1 m apart) or
-//! near a house's bounding circle was dropped, and on the team maps retail gives many
-//! starts a single marker, which guards one side.
+//! A team gets one emplacement per authored `bunker_marker` on its side, as retail does, and
+//! nothing else: the map author's layout stands as it is (issue #88: added ones used to
+//! crowd authored pairs and aim into them). Every ranked map authors markers for both sides.
 //!
-//! After the authored emplacements stand, the sim plans the routes into each base (from
-//! the nearest enemy HQs, on foot and by tank, and from the nearest capture points), groups them where
-//! they come within [`APPROACH_GATE_M`] of the HQ, and adds an emplacement where a base has
-//! fewer than [`MIN_BASE_DEFENSES`] or a main approach no friendly emplacement can fire on.
-//! Added ones stand in the HQ's own sector on dry, open ground beside the route, never on
-//! it, and face out along it.
+//! On a side with none, the sim plans the routes into each base (from the nearest enemy HQs,
+//! on foot and by tank, and from the nearest capture points), groups them where they come
+//! within [`APPROACH_GATE_M`] of the HQ, and adds an emplacement where a base has fewer than
+//! [`MIN_BASE_DEFENSES`] or a main approach no friendly emplacement can fire on. Added ones
+//! stand in the HQ's own sector on dry, open ground beside the route, never on it, face out
+//! along it, and keep [`ADDED_DEFENSE_SPACING_M`] from every allied emplacement.
 
 use poz2_map::portable_math::PortableMath;
 use crate::{
-    BaseDefenseKind, BuildingKind, NavAgent, PlacedBuilding, PlayerId, SimWorld,
+    BaseDefenseKind, BuildingKind, NavAgent, PlayerId, SimWorld,
     building_obstacle_radius, dist_sq, wrap_angle,
 };
 
@@ -32,6 +32,26 @@ pub const MAX_ADDED_BASE_DEFENSES: usize = 3;
 pub const APPROACH_COVER_SHARE: f32 = 0.5;
 /// Share of all routes that makes an approach a main one without an enemy HQ behind it.
 pub const MAIN_APPROACH_SHARE: f32 = 0.2;
+
+/// Least distance (m) from a site the sim picks to every allied emplacement. Retail's data
+/// has none to read: its base emplacements carry `spacing_distance` 0.
+pub const ADDED_DEFENSE_SPACING_M: f32 = 14.0;
+/// Least distance (m) from a site the sim picks to every allied HQ.
+pub const ADDED_DEFENSE_HQ_GAP_M: f32 = 17.5;
+/// Two emplacements nearer than this, each with the other inside
+/// [`FACING_PAIR_HALF_ANGLE`] of its front, aim into each other.
+pub const FACING_PAIR_M: f32 = 20.0;
+pub const FACING_PAIR_HALF_ANGLE: f32 = std::f32::consts::FRAC_PI_4;
+
+/// Whether two emplacements `(x, z, yaw)` stand close together and aim into each other.
+pub fn emplacements_face_each_other(a: (f32, f32, f32), b: (f32, f32, f32)) -> bool {
+    let off = |from: (f32, f32, f32), to: (f32, f32, f32)| {
+        wrap_angle((to.0 - from.0).patan2(to.1 - from.1) - from.2).abs()
+    };
+    dist_sq(a.0, a.1, b.0, b.1) < FACING_PAIR_M * FACING_PAIR_M
+        && off(a, b) <= FACING_PAIR_HALF_ANGLE
+        && off(b, a) <= FACING_PAIR_HALF_ANGLE
+}
 
 /// Routes planned into a base: from the nearest enemy HQs and the nearest capture points.
 const ROUTED_ENEMY_HQS: usize = 2;
@@ -189,6 +209,41 @@ impl SimWorld {
             .count()
     }
 
+    /// Whether a site the sim picks for `team` keeps its distance from every allied
+    /// emplacement and HQ and does not aim into a neighbour.
+    pub(crate) fn added_defense_site_ok(&self, team: u8, site: (f32, f32, f32)) -> bool {
+        self.buildings
+            .iter()
+            .filter(|b| b.team == team && b.hp > 0.0)
+            .all(|b| {
+                let min = match b.kind {
+                    BuildingKind::BaseBunker => ADDED_DEFENSE_SPACING_M,
+                    BuildingKind::Hq => ADDED_DEFENSE_HQ_GAP_M,
+                    _ => return true,
+                };
+                dist_sq(site.0, site.1, b.x, b.z) >= min * min
+                    && (b.kind == BuildingKind::Hq
+                        || !emplacements_face_each_other(site, (b.x, b.z, b.yaw)))
+            })
+    }
+
+    /// Emplacements of `pid`'s team that stand round its base, an ally's included: two HQs
+    /// side by side share them.
+    fn base_defenses_round(&self, pid: PlayerId) -> usize {
+        let Some(p) = self.players.get(pid as usize) else {
+            return 0;
+        };
+        self.buildings
+            .iter()
+            .filter(|b| {
+                b.team == p.team
+                    && b.kind == BuildingKind::BaseBunker
+                    && !self.m79_is_usf_inner_pillbox(b)
+                    && dist_sq(b.x, b.z, p.hq_x, p.hq_z) <= APPROACH_FAR_M * APPROACH_FAR_M
+            })
+            .count()
+    }
+
     /// Add the emplacements `pid`'s base is short of. Runs once every base is laid out.
     pub(crate) fn m80_supplement_base_defenses(&mut self, pid: PlayerId) {
         if self.players.get(pid as usize).is_none() {
@@ -209,7 +264,7 @@ impl SimWorld {
                 .collect();
             let wanted = if !open.is_empty() {
                 open
-            } else if self.outer_base_defenses(pid) < MIN_BASE_DEFENSES {
+            } else if self.base_defenses_round(pid) < MIN_BASE_DEFENSES {
                 (0..approaches.len()).collect()
             } else {
                 break;
@@ -233,13 +288,8 @@ impl SimWorld {
         all: &[BaseApproach],
     ) -> bool {
         let p = &self.players[pid as usize];
-        let (hx, hz, team, kind) = (
-            p.hq_x,
-            p.hq_z,
-            p.team,
-            BaseDefenseKind::for_faction(p.faction),
-        );
-        let r = building_obstacle_radius(BuildingKind::BaseBunker);
+        let (hx, hz) = (p.hq_x, p.hq_z);
+        let kind = BaseDefenseKind::for_faction(p.faction);
         let hq_sector = self.sector_at(hx, hz);
         let bearing = (approach.gate.0 - hx).patan2(approach.gate.1 - hz);
         // It aims down the far half of the approach, away from the HQ.
@@ -252,29 +302,10 @@ impl SimWorld {
             .find_map(|(sector, spread)| {
                 self.best_emplacement_site(pid, kind, approach, all, sector, (bearing, spread), aim)
             });
-        let Some((x, z, yaw)) = site else {
+        let Some(site) = site else {
             return false;
         };
-        let hp = kind.max_hp();
-        let id = self.next_building_id;
-        self.next_building_id += 1;
-        self.buildings.push(PlacedBuilding {
-            id,
-            owner: pid,
-            team,
-            kind: BuildingKind::BaseBunker,
-            x,
-            z,
-            yaw,
-            hp,
-            max_hp: hp,
-            fire_cooldown: 0.0,
-            build_progress: 1.0,
-            build_time_secs: 0.0,
-            rally_point: None,
-            production_queue: Vec::new(),
-        });
-        self.nav.set_obstacle_disc(x, z, r, true);
+        self.push_base_defense(pid, site);
         true
     }
 
@@ -310,7 +341,9 @@ impl SimWorld {
                     .map(|&(lx, lz)| dist_sq(x, z, lx, lz))
                     .fold(f32::MAX, f32::min)
                     .sqrt();
-                if lane_gap < r + ROUTE_CLEARANCE_M || !self.emplacement_ground_ok(x, z, r, sector)
+                if lane_gap < r + ROUTE_CLEARANCE_M
+                    || !self.added_defense_site_ok(p.team, (x, z, yaw))
+                    || !self.emplacement_ground_ok(x, z, r, sector)
                 {
                     continue;
                 }
@@ -330,7 +363,7 @@ impl SimWorld {
 
     /// Dry, open, off the road, in the HQ's sector, clear of buildings and module pads.
     fn emplacement_ground_ok(&self, x: f32, z: f32, r: f32, hq_sector: Option<u8>) -> bool {
-        self.authored_site_clear(x, z, &[])
+        self.picked_site_clear(x, z)
             && (hq_sector.is_none() || self.sector_at(x, z) == hq_sector)
             && !self.negative_cover_at(x, z)
             && (0..8).all(|k| {

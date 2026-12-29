@@ -591,7 +591,12 @@ pub struct SavedRejoinInfo {
 // ---------------------------------------------------------------------------
 
 /// Schema version written into `profiles.json`.
-pub const PROFILE_FILE_VERSION: u32 = 1;
+///
+/// 2 (issue #63): custom games start on Team Pick. A file of version 1 holds the old classic
+/// default for everyone, so [`UserProfileStore::normalize`] moves it over once.
+pub const PROFILE_FILE_VERSION: u32 = 2;
+/// The first version whose saved starting positions are the player's own choice.
+const TEAM_PICK_DEFAULT_VERSION: u32 = 2;
 /// Profile created on first start and auto-loaded afterwards.
 pub const DEFAULT_PROFILE_NAME: &str = "Default";
 /// Environment override for the profile file (tests and portable installs).
@@ -624,8 +629,9 @@ impl LoadoutProfile {
     }
 }
 
+/// The version of a file that does not say: the first.
 fn profile_file_version() -> u32 {
-    PROFILE_FILE_VERSION
+    1
 }
 
 fn default_profile_name() -> String {
@@ -681,8 +687,8 @@ pub struct UserProfileStore {
     pub camera_face_battlefield: bool,
     /// Milestone 41: the custom-match rules the lobby last used (victory mode, resource
     /// rate, starting positions and the "Allied Logistics" flags). Older files have none
-    /// and load standard competitive rules.
-    #[serde(default)]
+    /// and load the lobby's own defaults.
+    #[serde(default = "poz2_sim::MatchRules::lobby_default")]
     pub match_rules: poz2_sim::MatchRules,
     /// Milestone 45b: the skill level (1-20) a CPU seat plays at when it has no level of
     /// its own: the level picked last. Older files load the default, 10.
@@ -717,7 +723,7 @@ impl Default for UserProfileStore {
             active_profile: DEFAULT_PROFILE_NAME.to_string(),
             profiles: vec![LoadoutProfile::named(DEFAULT_PROFILE_NAME)],
             camera_face_battlefield: true,
-            match_rules: poz2_sim::MatchRules::default(),
+            match_rules: poz2_sim::MatchRules::lobby_default(),
             cpu_ai_level: AiLevel::DEFAULT,
             seat_ai_levels: BTreeMap::new(),
             coh2_dir: None,
@@ -762,6 +768,12 @@ impl UserProfileStore {
 
     /// At least one profile, unique names, and an active name that exists.
     fn normalize(&mut self) {
+        // Random starts were picked by hand and stay; the classic default was not.
+        if self.version < TEAM_PICK_DEFAULT_VERSION
+            && self.match_rules.starting_positions == poz2_sim::StartingPositions::Fixed
+        {
+            self.match_rules = std::mem::take(&mut self.match_rules).with_team_pick();
+        }
         self.version = PROFILE_FILE_VERSION;
         self.player_name = self.player_name.take().map(|n| clean_name(&n)).filter(|n| !n.is_empty());
         self.steam_name = self.steam_name.take().map(|n| clean_name(&n)).filter(|n| !n.is_empty());
@@ -1031,6 +1043,8 @@ pub struct GameOptions {
     pub hud_layout: HudLayout,
     /// Where the unit roster stands in the classic layout.
     pub unit_bar_position: crate::qol::UnitBarPosition,
+    /// The same in the compact layout, which has it between the corners by default.
+    pub compact_unit_bar_position: crate::qol::UnitBarPosition,
     /// The line along the ground from a selected squad to the enemy it is firing at.
     pub show_targeting_line: bool,
     /// Ambient occlusion: soft contact shade under and between things. Drawn at the High
@@ -1059,6 +1073,9 @@ pub struct GameOptions {
     /// The second-monitor map opens by itself when a match begins.
     #[serde(default)]
     pub auto_second_map: bool,
+    /// The wallpaper of the main menu: `auto` for another one at each launch, or the slug of
+    /// a pinned one ([`crate::menu_themes`]).
+    pub menu_theme: String,
 }
 
 /// How far the camera may zoom out.
@@ -1151,6 +1168,7 @@ impl Default for GameOptions {
             expanded_tooltips: true,
             hud_layout: HudLayout::Classic,
             unit_bar_position: crate::qol::UnitBarPosition::TopRight,
+            compact_unit_bar_position: crate::qol::UnitBarPosition::Bottom,
             show_targeting_line: false,
             ssao_enabled: true,
             allow_live_spectating: true,
@@ -1160,6 +1178,7 @@ impl Default for GameOptions {
             large_roster_cards: false,
             weapon_arcs_always: false,
             auto_second_map: false,
+            menu_theme: crate::menu_themes::AUTO.to_string(),
         }
     }
 }
@@ -1532,6 +1551,14 @@ impl GameOptions {
         }
     }
 
+    /// Where the unit roster stands in the layout that is on.
+    pub fn unit_bar(&self) -> crate::qol::UnitBarPosition {
+        match self.hud_layout {
+            HudLayout::Classic => self.unit_bar_position,
+            HudLayout::Compact => self.compact_unit_bar_position,
+        }
+    }
+
     /// Every value pulled back into its retail range (a hand-edited file may hold anything).
     pub fn clamped(mut self) -> Self {
         let fix = |v: f32, lo: f32, hi: f32, default: f32| {
@@ -1561,6 +1588,7 @@ impl GameOptions {
             *value = fix(*value, 1.0 - reach, 1.0 + reach, 1.0);
         }
         self.afk_ai_takeover_secs = Self::clamp_afk_secs(self.afk_ai_takeover_secs);
+        self.menu_theme = crate::menu_themes::valid_choice(&self.menu_theme);
         // There is no stance for all units at once any more: an older file's goes to every
         // kind of unit that had none of its own.
         if self.attack_stance != AttackStance::Classic {
@@ -1646,10 +1674,12 @@ impl GameOptions {
             }
             OptionsRow::ExpandedTooltips => self.expanded_tooltips = !self.expanded_tooltips,
             OptionsRow::HudLayout => self.hud_layout = step_choice(&HudLayout::ALL, self.hud_layout, 1, true),
-            // The compact layout has one place for the roster.
-            OptionsRow::UnitBarPosition if self.hud_layout == HudLayout::Compact => {}
             OptionsRow::UnitBarPosition => {
-                self.unit_bar_position = self.unit_bar_position.other();
+                let place = match self.hud_layout {
+                    HudLayout::Classic => &mut self.unit_bar_position,
+                    HudLayout::Compact => &mut self.compact_unit_bar_position,
+                };
+                *place = place.other();
             }
             OptionsRow::TargetingLine => self.show_targeting_line = !self.show_targeting_line,
             OptionsRow::AmbientOcclusion => self.ssao_enabled = !self.ssao_enabled,
@@ -1823,10 +1853,7 @@ impl GameOptions {
             OptionsRow::ExpandedTooltips => {
                 if self.expanded_tooltips { "Expanded" } else { "Compact (Classic)" }.to_string()
             }
-            OptionsRow::UnitBarPosition => match self.hud_layout {
-                HudLayout::Classic => self.unit_bar_position.label().to_string(),
-                HudLayout::Compact => "Classic layout only".to_string(),
-            },
+            OptionsRow::UnitBarPosition => self.unit_bar().label().to_string(),
             OptionsRow::TargetingLine => on_off(self.show_targeting_line),
             OptionsRow::AmbientOcclusion => match (self.ssao_enabled, self.graphics_quality) {
                 (true, GraphicsQuality::High) => "On".to_string(),
@@ -3400,6 +3427,8 @@ pub enum LobbyButton {
     /// Equipped slot along the top of the loadout picker. `0..3` commanders, `3..6` bulletins.
     EquippedSlot(u8),
     LoadoutTab(u8),
+    /// Whose commanders and bulletins the window shows: an index into [`Faction::all`].
+    LoadoutArmy(u8),
     LoadoutCard(u8),
     LoadoutPrev,
     LoadoutNext,
@@ -5649,6 +5678,12 @@ fn spawn_loadout_modal(root: &mut ChildBuilder<'_>) {
                                 ROW_BG,
                                 STEEL_EDGE,
                             );
+                            label(side, "ARMY", 12.0, BRASS);
+                            for (index, faction) in Faction::all().into_iter().enumerate() {
+                                let army = LobbyButton::LoadoutArmy(index as u8);
+                                let (name, full) = (poz2_net::ladder::faction_label(faction.code()), Val::Percent(100.0));
+                                spawn_button(side, army, name, None, full, 28.0, 13.0, ROW_BG, STEEL_EDGE);
+                            }
                         });
                         body.spawn(loadout_list_column_node())
                             .with_children(|column| {
@@ -6685,6 +6720,7 @@ fn apply_button(state: &mut LobbyState, button: LobbyButton) {
             set_loadout_tab(state, if which < 3 { 0 } else { 1 });
         }
         LobbyButton::LoadoutTab(tab) => set_loadout_tab(state, tab),
+        LobbyButton::LoadoutArmy(index) => show_loadout_army(state, index),
         LobbyButton::LoadoutCard(index) => pick_loadout_card(state, index),
         LobbyButton::LoadoutPrev
         | LobbyButton::LoadoutNext
@@ -9277,10 +9313,22 @@ fn draft_phase_label(d: &poz2_net::DraftState) -> String {
 
 /// `2p_langres` / `langres` -> `Langres`.
 fn map_stem_title(stem: &str) -> String {
-    let core = stem
-        .trim_start_matches(|c: char| c.is_ascii_digit())
-        .trim_start_matches(['p', '_'])
-        .trim_start_matches('_');
+    match stem {
+        "crossroadswx" => return "Crossroads Winter".to_string(),
+        "highwaybaku" => return "Highway to Baku".to_string(),
+        "roadtoarnhem" => return "Road to Arnhem".to_string(),
+        "aod" => return "Alliance of Defiance".to_string(),
+        _ => {}
+    }
+    let after_digits = stem.trim_start_matches(|c: char| c.is_ascii_digit());
+    let core = if after_digits.len() < stem.len() {
+        after_digits
+            .strip_prefix(['p', 'P'])
+            .unwrap_or(after_digits)
+            .trim_start_matches(['_', '-'])
+    } else {
+        stem
+    };
     // Every retail map of the last years carries the game's name.
     let core = core.strip_prefix("coh2_").unwrap_or(core);
     let core = if core.is_empty() { stem } else { core };
@@ -10885,6 +10933,12 @@ fn button_style(
                 true,
             )
         }
+        LobbyButton::LoadoutArmy(index) => {
+            let on = Faction::all().get(usize::from(index)) == Some(&local_faction(state));
+            // In a room the seat's army is the one that is played.
+            let shown = on || matches!(state.net, NetMode::Offline) && state.session_view.is_none();
+            (if on { BRASS_DIM } else { ROW_BG }, if on { GOLD } else { STEEL_EDGE }, shown)
+        }
         LobbyButton::LoadoutCard(index) => {
             let entry = card_entry(state, index);
             let shown = entry.is_some();
@@ -11630,7 +11684,7 @@ fn assign_controller(state: &mut LobbyState, idx: usize, controller: SlotControl
     true
 }
 
-fn open_loadout(state: &mut LobbyState, which: u8) {
+pub(crate) fn open_loadout(state: &mut LobbyState, which: u8) {
     state.loadout_focus = which.min(5);
     state.loadout_tab = if which < 3 { 0 } else { 1 };
     state.loadout_page = 0;
@@ -11642,6 +11696,15 @@ fn open_loadout(state: &mut LobbyState, which: u8) {
     state.replays_modal_open = false;
     state.faction_picker_slot = None;
     state.archetype_menu_slot = None;
+}
+
+/// Turn the open loadout window to another army. The seat plays its own again once the window
+/// is closed ([`session_room::publish_session_loadout`]).
+fn show_loadout_army(state: &mut LobbyState, index: u8) {
+    let Some(faction) = Faction::all().get(usize::from(index)).copied() else { return };
+    session_room::field_army(state, faction.code());
+    let slot = if state.loadout_tab == 0 { 0 } else { 3 };
+    open_loadout(state, slot);
 }
 
 /// Equip or unequip the card at `index` on the open page. Locked cards only explain why.
@@ -14531,6 +14594,28 @@ mod tests {
         assert!((12..=15).contains(&COPILOT_AI_LEVEL), "a competent copilot");
     }
 
+    /// The loadout window turns to any of the five armies and keeps the tab that is open; the
+    /// seat's own army is only lent.
+    #[test]
+    fn playtest_fix_the_loadout_window_shows_any_army() {
+        let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
+        let own = local_faction(&state);
+        open_loadout(&mut state, 0);
+        apply_button(&mut state, LobbyButton::LoadoutTab(1));
+        for (index, faction) in Faction::all().into_iter().enumerate() {
+            apply_button(&mut state, LobbyButton::LoadoutArmy(index as u8));
+            assert_eq!(local_faction(&state), faction);
+            assert!(state.loadout_open && state.loadout_tab == 1, "{faction:?}");
+            assert!(state.local_retail_commanders.iter().all(|id| {
+                RetailCommander::by_server_id(*id).is_none_or(|row| row.faction == faction)
+            }));
+        }
+        let lent = state.army_before_online.clone();
+        let moved = own != Faction::all()[4];
+        assert_eq!(lent.is_some(), moved, "the seat's own army is kept for when the window closes");
+        assert!(lent.is_none_or(|code| Faction::from_code(&code) == Some(own)));
+    }
+
     #[test]
     fn bulletin_tiers_run_infantry_through_heavy_armor() {
         assert_eq!(bulletin_tier_index("infantry"), 0);
@@ -15903,8 +15988,8 @@ mod tests {
                 true,
             ),
             entry(
-                "data/scenarios/mp/4p_semois/4p_semois.sgb",
-                "Semois",
+                "data/scenarios/mp/4p_vaux_farmlands/4p_vaux_farmlands.sgb",
+                "Vaux Farmlands",
                 4,
                 false,
             ),
@@ -15914,11 +15999,18 @@ mod tests {
                 8,
                 false,
             ),
-            // Official but not in the ranked lineup.
+            // Played by eight, and ranked in the 3v3 pool as well.
             entry(
-                "data/scenarios/mp/2p_vilshanka/2p_vilshanka.sgb",
-                "Vilshanka",
-                2,
+                "data/scenarios/mp/8p_whiteball_express/8p_whiteball_express.sgb",
+                "Whiteball Express",
+                8,
+                true,
+            ),
+            // Official, but it left the ranked lineup.
+            entry(
+                "data/scenarios/mp/4p_semois/4p_semois.sgb",
+                "Semois",
+                4,
                 false,
             ),
             entry(
@@ -15943,8 +16035,9 @@ mod tests {
             [
                 "Crossing in the Woods",
                 "Faymonville Approach",
-                "Semois",
+                "Vaux Farmlands",
                 "La Gleize",
+                "Whiteball Express",
                 "Red Ball Express"
             ],
             "test catalog assumption: the lineup check in poz2-map"
@@ -15956,10 +16049,10 @@ mod tests {
         );
         state.show_community_maps = true;
         assert!(!state.show_automatch_maps, "off by default");
-        assert_eq!(filtered_maps(&state).len(), 6);
+        assert_eq!(filtered_maps(&state).len(), 7);
         assert_eq!(
             sanitize_display_name(&role_text(&state, &[], LobbyTextRole::AutomatchMaps).0),
-            "Automatch (5)"
+            "Automatch (6)"
         );
 
         apply_button(&mut state, LobbyButton::ToggleAutomatchMaps);
@@ -15974,16 +16067,17 @@ mod tests {
             [
                 "Crossing in the Woods",
                 "Faymonville Approach",
-                "Semois",
+                "Vaux Farmlands",
                 "La Gleize",
+                "Whiteball Express",
                 "Red Ball Express"
             ]
         );
         assert_eq!(
             sanitize_display_name(&role_text(&state, &[], LobbyTextRole::AutomatchMaps).0),
-            "+ Automatch (5)"
+            "+ Automatch (6)"
         );
-        assert!(map_count_line(&state, 5).starts_with("5 automatch maps"));
+        assert!(map_count_line(&state, 6).starts_with("6 automatch maps"));
 
         // A size tab becomes that ranked queue while Automatch is on.
         apply_button(&mut state, LobbyButton::Players(2));
@@ -15991,58 +16085,49 @@ mod tests {
             .iter()
             .map(|e| e.display_name.clone())
             .collect();
-        // By ranked bracket, not player count: the four-player Semois is a 1v1 ladder map.
-        assert_eq!(
-            one_v_one,
-            ["Crossing in the Woods", "Faymonville Approach", "Semois"]
-        );
-        assert_eq!(automatch_map_count(&state), 3);
-        // 2v2 queue: the two-player Crossing in the Woods plays there too.
+        assert_eq!(one_v_one, ["Crossing in the Woods", "Faymonville Approach"]);
+        assert_eq!(automatch_map_count(&state), 2);
+        // 2v2 queue: Semois has room for four as well, but is not ranked.
         apply_button(&mut state, LobbyButton::Players(4));
         let two_v_two: Vec<String> = filtered_maps(&state)
             .iter()
             .map(|e| e.display_name.clone())
             .collect();
-        assert_eq!(two_v_two, ["Crossing in the Woods", "Semois"]);
-        // Automatch + 4v4: Red Ball Express and La Gleize.
+        assert_eq!(two_v_two, ["Vaux Farmlands"]);
+        // Automatch + 4v4: La Gleize and the two Express maps.
         apply_button(&mut state, LobbyButton::Players(8));
         let four_v_four: Vec<String> = filtered_maps(&state)
             .iter()
             .map(|e| e.display_name.clone())
             .collect();
-        assert_eq!(four_v_four, ["La Gleize", "Red Ball Express"]);
+        assert_eq!(four_v_four, ["La Gleize", "Whiteball Express", "Red Ball Express"]);
         assert_eq!(
             sanitize_display_name(&role_text(&state, &[], LobbyTextRole::AutomatchMaps).0),
-            "+ Automatch (2)"
+            "+ Automatch (3)"
         );
         apply_button(&mut state, LobbyButton::Players(6));
-        assert_eq!(filtered_maps(&state).len(), 1, "La Gleize is in the 3v3 queue");
+        // By ranked bracket, not player count.
+        assert_eq!(filtered_maps(&state).len(), 1, "the eight-player Whiteball Express is in the 3v3 queue");
         assert_eq!(automatch_map_count(&state), 1);
 
         // Climate composes too.
         apply_button(&mut state, LobbyButton::Players(0));
         state.filter_winter = Some(true);
-        assert_eq!(automatch_map_count(&state), 1);
+        assert_eq!(automatch_map_count(&state), 2);
         assert_eq!(filtered_maps(&state)[0].display_name, "Faymonville Approach");
         state.filter_winter = None;
 
         // Toggling off restores the whole list, and size tabs go back to player counts.
         apply_button(&mut state, LobbyButton::ToggleAutomatchMaps);
         assert!(!state.show_automatch_maps);
-        assert_eq!(filtered_maps(&state).len(), 6);
+        assert_eq!(filtered_maps(&state).len(), 7);
         apply_button(&mut state, LobbyButton::Players(8));
-        assert_eq!(filtered_maps(&state).len(), 2, "La Gleize and Red Ball Express");
+        assert_eq!(filtered_maps(&state).len(), 3, "La Gleize and the two Express maps");
     }
 
     #[test]
     fn automatch_and_4v4_list_red_ball_and_whiteball_express() {
         let mut catalog = automatch_test_catalog();
-        catalog.push(entry(
-            "data/scenarios/mp/8p_whiteball_express/8p_whiteball_express.sgb",
-            "Whiteball Express",
-            8,
-            true,
-        ));
         catalog.push(entry(
             "data/scenarios/mp/8p_tundra/8p_tundra.sgb",
             "Tundra",
@@ -16701,12 +16786,12 @@ mod m41_lobby_tests {
     #[test]
     fn m41_match_rules_cycle_through_the_lobby_choices_and_summarize() {
         let mut state = LobbyState::new(Vec::new(), "x.sgb", true);
-        assert_eq!(state.active_match_rules(), MatchRules::default());
+        assert_eq!(state.active_match_rules(), MatchRules::lobby_default());
         let text = |s: &LobbyState, f| s.m41_text(M41LobbyText::RuleValue(f));
         let want = [
             (MatchRuleField::VictoryMode, "500 VP"),
             (MatchRuleField::Resources, "Standard"),
-            (MatchRuleField::StartPositions, "Standard"),
+            (MatchRuleField::StartPositions, "Team Pick"),
             (MatchRuleField::ResourceTransfers, "Off"),
             (MatchRuleField::TransferTax, "15%"),
             (MatchRuleField::UnitTransfers, "Off"),
@@ -16719,6 +16804,8 @@ mod m41_lobby_tests {
             assert_eq!(text(&state, MatchRuleField::VictoryMode), value);
         }
         state.cycle_match_rule(MatchRuleField::Resources);
+        // Team Pick -> Standard -> Random.
+        state.cycle_match_rule(MatchRuleField::StartPositions);
         state.cycle_match_rule(MatchRuleField::StartPositions);
         state.cycle_match_rule(MatchRuleField::ResourceTransfers);
         state.cycle_match_rule(MatchRuleField::UnitTransfers);
@@ -16761,7 +16848,23 @@ mod m41_lobby_tests {
         store.save_to(&path).expect("save");
         assert_eq!(UserProfileStore::load_from(&path).match_rules, store.match_rules);
         std::fs::write(&path, r#"{"active_profile":"Default","profiles":[{"name":"Default"}]}"#).unwrap();
-        assert_eq!(UserProfileStore::load_from(&path).match_rules, MatchRules::default());
+        assert_eq!(UserProfileStore::load_from(&path).match_rules, MatchRules::lobby_default());
+        // Issue #63: a version 1 file moves to Team Pick once and keeps every other rule; its
+        // Random starts stay, and so does Standard once a version 2 file says so.
+        let load = |json: &str| {
+            std::fs::write(&path, json).unwrap();
+            UserProfileStore::load_from(&path)
+        };
+        let old = load(r#"{"version":1,"match_rules":{"allow_unit_transfer":true}}"#);
+        assert_eq!(old.version, PROFILE_FILE_VERSION);
+        assert!(old.match_rules.team_start_pick && old.match_rules.allow_unit_transfer);
+        let random = load(r#"{"version":1,"match_rules":{"starting_positions":"Random"}}"#);
+        assert_eq!(random.match_rules.starting_positions, StartingPositions::Random);
+        assert!(!random.match_rules.team_start_pick, "a hand-picked choice stays");
+        let mut classic = old.clone();
+        classic.match_rules.team_start_pick = false;
+        classic.save_to(&path).expect("save");
+        assert!(!UserProfileStore::load_from(&path).match_rules.team_start_pick, "the choice sticks");
         std::fs::write(
             &path,
             r#"{"profiles":[{"name":"Default"}],"match_rules":{"resource_transfer_tax_pct":90}}"#,
@@ -17412,6 +17515,8 @@ mod m47d_lobby_tests {
     fn start_positions_cycle_fixed_random_team_pick() {
         let mut state = LobbyState::new(Vec::new(), "x.sgb", true);
         let text = |s: &LobbyState| s.m41_text(M41LobbyText::RuleValue(MatchRuleField::StartPositions));
+        assert_eq!(text(&state), "Team Pick", "a new lobby starts on Team Pick (issue #63)");
+        state.cycle_match_rule(MatchRuleField::StartPositions);
         assert_eq!(text(&state), "Standard");
         state.cycle_match_rule(MatchRuleField::StartPositions);
         assert_eq!(text(&state), "Random");
@@ -17431,6 +17536,7 @@ mod m47d_lobby_tests {
     fn team_pick_markers_show_only_the_own_side_and_a_teammates_start_is_not_taken() {
         let mut state = two_v_two();
         // Not Team Pick: no markers, and a click explains why.
+        state.cycle_match_rule(MatchRuleField::StartPositions);
         assert!(!state.m41_button_shown(M41LobbyButton::StartSpot(0)));
         state.claim_start_spot(1);
         assert!(state.team_start_picks.is_empty());
@@ -17479,8 +17585,7 @@ mod m47d_lobby_tests {
     #[test]
     fn a_click_on_your_own_start_gives_it_back() {
         let mut state = two_v_two();
-        state.cycle_match_rule(MatchRuleField::StartPositions);
-        state.cycle_match_rule(MatchRuleField::StartPositions);
+        assert!(state.team_pick_active(), "a new lobby's starts are picked");
         let pins = |s: &LobbyState| [s.start_pin(0), s.start_pin(1)];
         assert_eq!(pins(&state), [StartPin::Open, StartPin::Open]);
         // Every start of the side is taken: the local player's and the teammate's.
@@ -17519,8 +17624,7 @@ mod m47d_lobby_tests {
 
         let mut state = two_v_two();
         state.open = true;
-        state.cycle_match_rule(MatchRuleField::StartPositions);
-        state.cycle_match_rule(MatchRuleField::StartPositions);
+        assert!(state.team_pick_active(), "a new lobby's starts are picked");
         state.team_start_picks = vec![(2, 0), (1, 1)];
         let mut app = App::new();
         app.add_plugins(MinimalPlugins).add_event::<KeyboardInput>().insert_resource(state);
@@ -17559,8 +17663,7 @@ mod m47d_lobby_tests {
     #[test]
     fn a_session_claim_goes_to_the_server_and_shows_only_the_own_team() {
         let mut state = two_v_two();
-        state.cycle_match_rule(MatchRuleField::StartPositions);
-        state.cycle_match_rule(MatchRuleField::StartPositions);
+        assert!(state.team_pick_active(), "a new lobby's starts are picked");
         state.session_start_picks = Some(SessionStartPicks {
             me: 7,
             side: 1,
@@ -17581,7 +17684,7 @@ mod m47d_lobby_tests {
     }
 
     #[test]
-    fn live_m82_all_44_ranked_maps_use_exact_playable_minimap_for_start_bubbles() {
+    fn live_m82_all_50_ranked_maps_use_exact_playable_minimap_for_start_bubbles() {
         let Ok(dir) = poz2_vfs::discover_coh2_install(None) else {
             return;
         };
@@ -17626,7 +17729,7 @@ mod m47d_lobby_tests {
             };
             assert!((across / down - width / height).abs() < 0.01, "{stem}: {across} x {down} of the picture");
         }
-        assert_eq!(checked, 44, "all 44 ranked maps checked");
+        assert_eq!(checked, 50, "all 50 ranked maps checked");
         assert!(missing_mm.is_empty(), "maps without _mm.tga: {missing_mm:#?}");
         assert!(oob_spots.is_empty(), "out-of-bounds start bubbles: {oob_spots:#?}");
     }

@@ -389,18 +389,7 @@ impl SimWorld {
             return Vec::new();
         };
         // The same clamp the command gate applies to a Move.
-        let hw = (self.playable_width * 0.5 - crate::match_play::order_rules::COMMAND_CLAMP_INSET_M).max(0.0);
-        let hh = (self.playable_height * 0.5 - crate::match_play::order_rules::COMMAND_CLAMP_INSET_M).max(0.0);
-        let x = if dest_x.is_finite() {
-            dest_x.clamp(-hw, hw)
-        } else {
-            dest_x
-        };
-        let z = if dest_z.is_finite() {
-            dest_z.clamp(-hh, hh)
-        } else {
-            dest_z
-        };
+        let (x, z) = self.clamp_to_playable(dest_x, dest_z);
         if sq.role.is_vehicle() {
             return vec![(x, z, CoverLevel::Open, false)];
         }

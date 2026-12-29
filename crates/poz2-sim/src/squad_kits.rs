@@ -661,7 +661,9 @@ pub fn offline_ability_target_mode(stem: &str) -> Option<AbilityTargetMode> {
 /// targeted and barrage abilities do, instant and toggle abilities do not. Unknown stems
 /// fall back to the command's own aim (a target squad or a drag end).
 pub fn ability_stem_replaces_order(stem: &str, has_target_squad: bool, has_line: bool) -> bool {
-    match offline_ability_target_mode(stem) {
+    let mode = offline_ability_target_mode(stem)
+        .or_else(|| crate::abilities::ability_orders::target_mode(stem));
+    match mode {
         Some(mode) => mode.replaces_order(),
         None => has_target_squad || has_line,
     }

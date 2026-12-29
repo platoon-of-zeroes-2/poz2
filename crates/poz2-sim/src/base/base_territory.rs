@@ -246,7 +246,7 @@ impl SimWorld {
         };
         let (hx, hz) = (p.hq_x, p.hq_z);
         let okw = p.faction == Faction::Okw;
-        let half = (self.playable_width * 0.5, self.playable_height * 0.5);
+        let half = self.playable_bounds();
         let near: Vec<PlacementObstacle> = self
             .placement_obstacles()
             .into_iter()

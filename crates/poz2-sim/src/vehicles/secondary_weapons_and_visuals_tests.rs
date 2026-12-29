@@ -23,7 +23,7 @@ fn playable_stems(l: &Live) -> Vec<String> {
     clippy::type_complexity,
     reason = "tuple result, destructured at its few call sites"
 )]
-fn body_entity(l: &Live, stem: &str) -> Option<(u32, RgdTable, Vec<(u32, RgdTable, String)>)> {
+pub(crate) fn body_entity(l: &Live, stem: &str) -> Option<(u32, RgdTable, Vec<(u32, RgdTable, String)>)> {
     let sbps = l.rgd(l.sbps.get(stem)?);
     let list = sbps
         .root
@@ -294,7 +294,9 @@ fn primary_drifts(l: &Live, stem: &str) -> Vec<String> {
     let dummy = retail
         .as_deref()
         .is_some_and(crate::vehicles::vehicle_secondary_weapons::is_dummy_weapon_stem);
-    if dummy && bp.weapon.damage <= 0.0 {
+    // The "gun" of the infrared half-track is its lamp.
+    let lamp = retail.as_deref() == Some("infrared_searchlight_mp");
+    if (dummy || lamp) && bp.weapon.damage <= 0.0 {
         return Vec::new();
     }
     if ws.is_empty() {
@@ -513,7 +515,7 @@ fn steps(w: &mut SimWorld, n: u32) {
 fn every_playable_squad_matches_the_archive() {
     let Some(l) = live() else { return };
     let stems = playable_stems(&l);
-    assert_eq!(stems.len(), 167, "playable squads");
+    assert_eq!(stems.len(), 170, "playable squads");
     let mut drifts = Vec::new();
     let (mut vet_tables, mut secondaries) = (0usize, 0usize);
     for stem in &stems {
@@ -825,6 +827,7 @@ fn shots_name_their_retail_weapon() {
         is_sniper: false,
         sniper_kill: false,
         weapon_stem: WeaponStem::new("panzerschreck_54_atw_mp"),
+        ..Default::default()
     };
     let json = serde_json::to_string(&shot).unwrap();
     assert!(

@@ -553,62 +553,51 @@ fn a_set_up_mg_holds_fire_until_its_gun_points_at_the_enemy() {
     );
 }
 
+/// Issue #78: a machine gun suppresses the squad beside its target whether its team sees that
+/// squad or not.
 #[test]
-fn hmg_nearby_suppression_never_reaches_a_squad_hidden_in_fog() {
-    // Control: a neighbour in plain sight is suppressed alongside the target; hidden behind
-    // smoke it is not.
+fn issue78_hmg_nearby_suppression_reaches_a_squad_hidden_in_fog() {
     let run = |smoke: bool| -> (f32, f32) {
         let mut w = world(Faction::Wehrmacht, Faction::Soviet);
+        w.squads.clear();
         let mg = w.spawn_squad(0, SquadRole::MachineGun).unwrap();
-        put(&mut w, mg, -60.0, -40.0);
+        put(&mut w, mg, 20.0, -30.0);
         let r = w.squads[&mg].weapon.nearby_suppression_radius;
         let target = w.spawn_squad(1, SquadRole::LineInfantry).unwrap();
-        put(&mut w, target, -60.0, -15.0);
+        put(&mut w, target, 20.0, -5.0);
         let side = w.spawn_squad(1, SquadRole::LineInfantry).unwrap();
         let off = (r * 0.6).max(1.0);
-        put(&mut w, side, -60.0 + off, -15.0 - 0.5);
+        put(&mut w, side, 20.0 + off, -5.5);
         for id in [target, side] {
             hold_fire(&mut w, id);
-            w.squads.get_mut(&id).unwrap().model_hps = vec![100_000.0; 4];
+            w.squads.get_mut(&id).unwrap().model_hps.fill(100_000.0);
         }
-        {
-            let sq = w.squads.get_mut(&mg).unwrap();
-            sq.facing_yaw = 0.0;
-            sq.turret_yaw = 0.0;
-        }
-        w.squads.get_mut(&mg).unwrap().focus_target = Some(target);
+        let sq = w.squads.get_mut(&mg).unwrap();
+        (sq.facing_yaw, sq.turret_yaw) = (0.0, 0.0);
+        sq.focus_target = Some(target);
         if smoke {
             w.smoke_clouds.push(SmokeCloud {
                 id: 99,
-                x: -60.0 + off,
-                z: -15.5,
+                x: 20.0 + off,
+                z: -5.5,
                 radius: (off * 0.7).max(0.6),
                 remaining_secs: 60.0,
             });
         }
-        let mut hidden_ok = true;
+        let mut most = (0.0f32, 0.0f32);
         for _ in 0..(6 * SIM_TICK_HZ) {
             w.step();
-            if smoke && w.is_squad_visible_to_team(side, 0) {
-                hidden_ok = false;
-            }
+            assert!(!smoke || !w.is_squad_visible_to_team(side, 0), "the smoke hides it");
+            most.0 = most.0.max(w.squads[&target].suppression);
+            most.1 = most.1.max(w.squads[&side].suppression);
         }
-        if !hidden_ok {
-            return (w.squads[&target].suppression, -1.0);
-        }
-        (w.squads[&target].suppression, w.squads[&side].suppression)
+        most
     };
     let (_, seen) = run(false);
-    let (target_supp, hidden) = run(true);
-    if hidden < 0.0 {
-        // The smoke did not hide the neighbour on this map: nothing to check.
-        return;
-    }
-    assert!(target_supp > 0.0, "the target is suppressed");
-    assert_eq!(
-        hidden, 0.0,
-        "the hidden neighbour takes no suppression (seen one took {seen})"
-    );
+    let (target, hidden) = run(true);
+    assert!(target > 0.0 && seen > 0.0, "{target} {seen}");
+    assert!(hidden > 0.0, "the hidden neighbour takes its share (seen one took {seen})");
+    assert!(hidden < target, "a share: {hidden} of {target}");
 }
 
 // ---- 6. garrison facing ---------------------------------------------------------------

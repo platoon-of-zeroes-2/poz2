@@ -246,7 +246,7 @@ impl SimWorld {
     /// A soldier cannot stand at `(x, z)`: off the map, a building, cliff, water hole or
     /// hedgerow cell, or inside a base structure footprint.
     pub(crate) fn soldier_spot_blocked(&self, x: f32, z: f32, discs: &[(f32, f32, f32)]) -> bool {
-        crate::movement::infantry_gait::off_the_map(self.playable_width, self.playable_height, x, z)
+        crate::movement::infantry_gait::off_the_map(&self.playable_bounds(), x, z)
             || soldier_motion_blocked(&self.nav, discs, x, z)
     }
 
@@ -647,6 +647,9 @@ pub(crate) struct Footing<'a> {
     pub round_corner: &'a dyn Fn((f32, f32), (f32, f32)) -> bool,
     /// The share of their pace the men make: less than 1 under fire or in wire.
     pub pace: f32,
+    /// How far their wedge is to march off the squad's middle, behind friends on the same route
+    /// ([`SimWorld::wedges_apart`](crate::SimWorld)).
+    pub behind: (f32, f32),
 }
 
 /// Walk every soldier toward his place as a collision-aware agent.
@@ -726,7 +729,15 @@ pub(crate) fn ease_slots_collision_aware(
     let places = match &drill {
         Drill::Form => round(sq, c),
         Drill::Arrive(end) => round(sq, *end),
-        Drill::March(offs) => gait::march_places(sq, offs, ground.lane_open, ground.goal_blocked),
+        Drill::March(offs) => {
+            let (x, z) = sq.gait.fall_back(ground.behind);
+            let offs: Vec<(f32, f32)> = offs.iter().map(|o| (o.0 + x, o.1 + z)).collect();
+            gait::march_places(sq, &offs, ground.lane_open, ground.goal_blocked)
+        }
+    };
+    sq.gait.places = match &drill {
+        Drill::Form => places.iter().map(|p| (p.0 - c.0, p.1 - c.1)).collect(),
+        _ => Vec::new(),
     };
     // One walking stride this tick (m), and what is left of it under fire. (BUG-572: the men
     // of a pinned squad ran on to where they were to stand, six metres ahead of it.)

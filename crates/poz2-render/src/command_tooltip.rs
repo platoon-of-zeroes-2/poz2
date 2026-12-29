@@ -1,5 +1,5 @@
 //! Where the HUD's hover tooltip sits: above the F1-F5 tier tab strip (BUG-255), and above the
-//! call-in bar for what is hovered there, at the other end of the screen.
+//! call-in bar or the veterancy stars for what is hovered there, away from the command card.
 
 use bevy::prelude::*;
 
@@ -78,31 +78,47 @@ pub fn call_in_tooltip_place(bar_left: f32, x: f32, canvas_width: f32) -> (f32, 
     (left, COMMAND_DECK_TOP_PX + COMMAND_TOOLTIP_GAP_PX)
 }
 
-/// Put the hover tooltip over what is hovered: the call-in bar, or else the command card.
-#[allow(clippy::type_complexity)]
+/// The tooltip's `left` and `bottom` (px) right above `target`, never past the screen's edges.
+fn tooltip_above(target: Rect, canvas: Vec2) -> (f32, f32) {
+    let most = (canvas.x - COMMAND_TOOLTIP_W - COMMAND_TOOLTIP_RIGHT).max(COMMAND_TOOLTIP_RIGHT);
+    let left = (target.center().x - COMMAND_TOOLTIP_W * 0.5).clamp(COMMAND_TOOLTIP_RIGHT, most);
+    (left, canvas.y - target.min.y + COMMAND_TOOLTIP_GAP_PX)
+}
+
+/// Put the hover tooltip over what is hovered: the veterancy stars, the call-in bar, or else
+/// the command card.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(crate) fn place_hover_tooltip(
     modal: Res<CommanderModalState>,
     options: Option<Res<crate::lobby::GameOptions>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     ui_scale: Option<Res<UiScale>>,
     deck: Query<(&Node, &FollowsMinimap), Without<TooltipBox>>,
+    tiles: Query<(&GuiAction, &ComputedNode, &GlobalTransform)>,
     mut tooltip: Query<&mut Node, With<TooltipBox>>,
 ) {
     let canvas = match (windows.get_single(), ui_scale) {
-        (Ok(window), Some(scale)) => window.width() / scale.0.max(0.01),
-        _ => f32::INFINITY,
+        (Ok(window), Some(scale)) => window.size() / scale.0.max(0.01),
+        _ => Vec2::INFINITY,
     };
+    let stars = modal.hovered_action.filter(|a| *a == GuiAction::HoverVetStars && canvas.is_finite());
+    let stars = stars.and_then(|_| tiles.iter().find(|(action, ..)| **action == GuiAction::HoverVetStars));
     let bar_left = deck.iter().find_map(|(node, follows)| match (follows, node.left) {
         (FollowsMinimap::StartsAt, Val::Px(left)) => Some(left),
         _ => None,
     });
     let over_bar = modal.hovered_action.and_then(call_in_bar_x).zip(bar_left);
     let compact = options.is_some_and(|o| o.hud_layout == HudLayout::Compact);
-    let (left, right, bottom) = if compact {
+    let (left, right, bottom) = if let Some((_, node, at)) = stars {
+        let px = node.inverse_scale_factor();
+        let stars = Rect::from_center_size(at.translation().truncate() * px, node.size() * px);
+        let (left, bottom) = tooltip_above(stars, canvas);
+        (Val::Px(left), Val::Auto, bottom)
+    } else if compact {
         // Left of the call-ins and over the console: clear of whichever is hovered.
         (Val::Auto, Val::Px(hud_layout::CALL_INS_W + hud_layout::GAP), hud_layout::CONSOLE_TOP_PX + COMMAND_TOOLTIP_GAP_PX)
     } else if let Some((x, bar_left)) = over_bar {
-        let (left, bottom) = call_in_tooltip_place(bar_left, x, canvas);
+        let (left, bottom) = call_in_tooltip_place(bar_left, x, canvas.x);
         (Val::Px(left), Val::Auto, bottom)
     } else {
         (Val::Auto, Val::Px(COMMAND_TOOLTIP_RIGHT), command_tooltip_bottom_px())
@@ -216,7 +232,18 @@ mod tests {
                     assert!(tip.min.x >= 0.0 && tip.min.y >= 0.0 && tip.max.x <= screen.x, "{at}: off the screen");
                 }
                 // And back over the command card for its own tiles.
-                assert_eq!(hover(&mut app, Some(GuiAction::HoverVetStars)), right);
+                assert_eq!(hover(&mut app, Some(GuiAction::HoverKillCount)), right);
+                // The veterancy stars are on the unit's card, and so is what they say.
+                let tip = hover(&mut app, Some(GuiAction::HoverVetStars));
+                let stars = with::<GuiAction>(&mut app)
+                    .into_iter()
+                    .find(|e| app.world().get::<GuiAction>(*e) == Some(&GuiAction::HoverVetStars))
+                    .and_then(|e| rect_of(app.world(), e))
+                    .expect("the stars show");
+                let at = format!("{w}x{h} {size:?}: {tip:?} for the stars at {stars:?}");
+                assert!(tip.max.y <= stars.min.y && tip.max.y > stars.min.y - 20.0, "{at}");
+                assert!(tip.min.x < stars.center().x && tip.max.x > stars.center().x, "{at}");
+                assert!(tip.min.x >= 0.0 && tip.min.y >= 0.0 && tip.max.x <= screen.x, "{at}: off the screen");
             }
         }
         // However far right the bar is, the tooltip stays on the screen.

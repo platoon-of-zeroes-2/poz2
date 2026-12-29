@@ -314,6 +314,7 @@ mod tests {
             is_sniper: false,
             sniper_kill: false,
             weapon_stem: Default::default(),
+            ..Default::default()
         };
         w.last_shots.push(shot(false, (12.0, 6.0)));
         assert!(blow(&w, at).unwrap().distance(Vec2::Y) < 1.0e-5, "that shot went by");

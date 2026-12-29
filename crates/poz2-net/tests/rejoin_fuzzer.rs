@@ -1529,6 +1529,7 @@ fn write_match(dir: &str, case: &Case, ground: &Ground, played: &Played) {
         "seed": case.seed,
         "map": ground.houses.is_some().then_some(&ground.name),
         "players": players,
+        "rules": played.start.rules,
         "ticks": played.stats.ticks,
         "commands": commands,
         "hashes": played.truth.values().collect::<Vec<_>>(),

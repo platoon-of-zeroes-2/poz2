@@ -941,8 +941,7 @@ fn paint_observer_hud(
     }
     // The unit cards' place at the top right is taken by the second team.
     let at_top = options.is_none_or(|o| {
-        o.hud_layout == crate::hud_layout::HudLayout::Classic
-            && o.unit_bar_position == crate::qol::UnitBarPosition::TopRight
+        o.unit_bar() == crate::qol::UnitBarPosition::TopRight
     });
     let roster = if view.is_some() && at_top { Visibility::Hidden } else { Visibility::Inherited };
     for mut visibility in &mut roster_q {

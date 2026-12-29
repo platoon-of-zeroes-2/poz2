@@ -11,6 +11,7 @@ use poz2_rgd::{RgdTable, RgdValue};
 use poz2_vfs::Vfs;
 use serde::{Deserialize, Serialize};
 use crate::{dist_sq, wrap_angle, CoverLevel, DamageSource, ShotEvent, SimWorld, SquadId};
+use crate::combat::burst_fire::{BurstRound, BurstStream};
 use crate::combat::weapon_stem::WeaponStem;
 use crate::squads::squad_visual_states::{
     spawn_upgrade_stems, upgrade_root, walk_animator_states, AnimatorState, PintleVisualKind,
@@ -120,6 +121,65 @@ pub struct VehicleSecondaryWeapon {
     /// Rounds (shots or bursts) left before a reload.
     #[serde(default)]
     pub mag_remaining: u32,
+    /// The hardpoint it hangs on (retail `parent_hardpoint`, from 1): it turns with that gun.
+    /// `None` when it sits on the hull itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<u8>,
+    /// Where this gun last laid, off the hull's nose (rad). Set only while another gun hangs
+    /// on it (the Crocodile's 75 mm turret carries its coaxial machine gun).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub laid_yaw: Option<f32>,
+}
+
+impl crate::Squad {
+    /// Retail `combat_ext/hardpoints` index (from 1) of the squad's main gun.
+    pub fn main_hardpoint(&self) -> u8 {
+        self.retail_visuals.main_hardpoint.unwrap_or(1)
+    }
+
+    /// The hardpoint a shot of the main weapon (`None`) or of handheld slot weapon `slot`
+    /// leaves from. A soldier's slot weapon has none of its own; a vehicle's (the Universal
+    /// Carrier's Vickers K) is its second gun.
+    pub fn slot_hardpoint(&self, slot: Option<usize>) -> Option<u8> {
+        match slot {
+            None => Some(self.main_hardpoint()),
+            Some(_) => self.role.is_vehicle().then(|| self.main_hardpoint() + 1),
+        }
+    }
+
+    /// Whether secondary `sw` can lay on a target at world yaw `yaw`.
+    pub fn secondary_bears(&self, sw: &VehicleSecondaryWeapon, yaw: f32) -> bool {
+        match self.secondary_parent_yaw(sw) {
+            Some(parent) => sw.in_arc_on(parent, yaw),
+            None => sw.in_arc(self.facing_yaw, self.turret_yaw, yaw),
+        }
+    }
+
+    /// The yaw of what secondary `sw` hangs on: the turret, or another secondary's gun.
+    /// `None` when it hangs on the hull (or its parent is not known).
+    fn secondary_parent_yaw(&self, sw: &VehicleSecondaryWeapon) -> Option<f32> {
+        let parent = sw.parent?;
+        if parent == self.main_hardpoint() {
+            return Some(self.turret_yaw);
+        }
+        let gun = self.secondary_weapons.iter().find(|g| g.hardpoint == parent)?;
+        Some(self.facing_yaw + gun.laid_yaw.unwrap_or(0.0))
+    }
+}
+
+/// Retail `parent_hardpoint` of hardpoint `hardpoint` (from 1) of an entity.
+fn retail_parent_hardpoint(ebps: &RgdTable, hardpoint: u8) -> Option<u8> {
+    let list = ebps
+        .get_path(&["combat_ext", "hardpoints"])
+        .and_then(RgdValue::as_table)?;
+    let parent = list
+        .entries
+        .get(usize::from(hardpoint).checked_sub(1)?)?
+        .value
+        .as_table()?
+        .get("parent_hardpoint")
+        .and_then(RgdValue::as_f32)?;
+    (parent >= 1.0).then(|| parent.round() as u8)
 }
 
 impl VehicleSecondaryWeapon {
@@ -164,7 +224,10 @@ pub(crate) fn decode_hardpoint_secondaries(
             primary_hp,
             None,
         ) {
-            out.push(sw);
+            out.push(VehicleSecondaryWeapon {
+                parent: retail_parent_hardpoint(ebps_root, *hp_num),
+                ..sw
+            });
         }
     }
     let Some(hardpoints) = ebps_root
@@ -203,7 +266,10 @@ pub(crate) fn decode_hardpoint_secondaries(
             continue;
         };
         if let Some(sw) = decode_secondary(vfs, idx, &stem, hp_num, parent, primary_hp, None) {
-            out.push(sw);
+            out.push(VehicleSecondaryWeapon {
+                parent: retail_parent_hardpoint(ebps_root, hp_num),
+                ..sw
+            });
         }
     }
     out
@@ -253,6 +319,8 @@ fn decode_secondary(
         required_upgrade,
         cooldown_secs: 0.0,
         mag_remaining: mag,
+        parent: None,
+        laid_yaw: None,
     })
 }
 
@@ -437,6 +505,7 @@ pub(crate) fn decode_upgrade(
     upgrade: &str,
     race: &str,
     primary_hp: u8,
+    ebps_root: Option<&RgdTable>,
 ) -> Option<UpgradeVisualsAndWeapons> {
     let root = upgrade_root(vfs, idx, upgrade, race)?;
     let actions = root
@@ -506,6 +575,9 @@ pub(crate) fn decode_upgrade(
             Some(upgrade.to_string()),
         ));
     }
+    for sw in &mut weapons {
+        sw.parent = ebps_root.and_then(|e| retail_parent_hardpoint(e, sw.hardpoint));
+    }
     Some(UpgradeVisualsAndWeapons {
         weapons,
         states,
@@ -534,9 +606,26 @@ pub(crate) type DamageEvent = (
 pub const SECONDARY_SILENCED_SECS: f32 = 100.0;
 
 impl SimWorld {
+    /// The hardpoint of squad `id` that mounts weapon `stem`: its main gun or a secondary.
+    /// `None` for an ability's own round that no hardpoint lists.
+    pub(crate) fn hardpoint_of(&self, id: SquadId, stem: &str) -> Option<u8> {
+        let sq = self.squads.get(&id)?;
+        if sq.weapon.weapon_stem.eq_ignore_ascii_case(stem) {
+            return Some(sq.main_hardpoint());
+        }
+        sq.secondary_weapons
+            .iter()
+            .find(|g| g.weapon_stem.eq_ignore_ascii_case(stem))
+            .map(|g| g.hardpoint)
+    }
+
     /// Fire each fitted live secondary weapon of `attacker_id` that is ready, at the
     /// nearest visible enemy inside its range and arc. `false` when the squad has no live
     /// secondaries (the legacy generic coax profile then runs).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the lists `step_combat` collects its shots, bursts and damage in"
+    )]
     pub(crate) fn fire_live_secondaries(
         &mut self,
         attacker_id: SquadId,
@@ -544,6 +633,8 @@ impl SimWorld {
         damage_events: &mut Vec<DamageEvent>,
         blasts: &mut Vec<crate::combat::structure_guns::CannonBlast>,
         flame_heat: &mut Vec<(u32, f32, DamageSource)>,
+        burst_rows: &mut Vec<BurstRound>,
+        new_bursts: &mut Vec<BurstStream>,
     ) -> bool {
         let Some(a) = self.squads.get(&attacker_id) else {
             return false;
@@ -579,12 +670,21 @@ impl SimWorld {
                 w.cooldown_secs = (w.cooldown_secs - crate::SIM_DT).max(0.0);
                 w.cooldown_secs <= 0.0
             };
-            if !ready {
+            // Whether another gun turns with this one: it then lays while it loads, and on what
+            // it does not shoot at, or the machine gun beside a silent cannon would look where
+            // the cannon fired last.
+            let carries = tank
+                .secondary_weapons
+                .iter()
+                .any(|g| g.parent == Some(sw.hardpoint) && g.hardpoint != sw.hardpoint);
+            if !ready && !carries {
                 continue;
             }
             let range = sw.weapon.range_far.max(1.0);
             let small_arms = sw.is_small_arms();
             let mut best: Option<(SquadId, f32)> = None;
+            // The nearest one it only looks at: `(distance squared, yaw)`.
+            let mut watched: Option<(f32, f32)> = None;
             for t in self.squads.values() {
                 if t.team == tank.team
                     || t.models == 0
@@ -598,15 +698,14 @@ impl SimWorld {
                 }
                 // The Crocodile's 75 mm sits beside its flamethrower: Prioritize Vehicles is
                 // about the cannon wherever it is mounted.
-                if vehicles_only && sw.weapon.is_cannon && !t.role.is_vehicle() {
-                    continue;
-                }
+                let spared = vehicles_only && sw.weapon.is_cannon && !t.role.is_vehicle();
                 let d2 = dist_sq(tank.x, tank.z, t.x, t.z);
-                if d2 > range * range || best.is_some_and(|(_, bd)| d2 >= bd) {
+                let nearest = if spared { watched.map(|w| w.0) } else { best.map(|b| b.1) };
+                if d2 > range * range || nearest.is_some_and(|bd| d2 >= bd) {
                     continue;
                 }
                 let yaw = (t.x - tank.x).patan2(t.z - tank.z);
-                if !sw.in_arc(tank.facing_yaw, tank.turret_yaw, yaw) {
+                if !tank.secondary_bears(sw, yaw) {
                     continue;
                 }
                 if !self.is_squad_visible_to_team(t.id, tank.team)
@@ -616,9 +715,22 @@ impl SimWorld {
                 {
                     continue;
                 }
-                best = Some((t.id, d2));
+                if spared {
+                    watched = Some((d2, yaw));
+                } else {
+                    best = Some((t.id, d2));
+                }
             }
-            let Some((tid, d2)) = best else {
+            let Some((tid, d2)) = best.filter(|_| ready) else {
+                let at = best.and_then(|(id, _)| self.squads.get(&id));
+                let yaw = at
+                    .map(|t| (t.x - tank.x).patan2(t.z - tank.z))
+                    .or(watched.map(|w| w.1));
+                if let Some(yaw) = yaw.filter(|_| carries)
+                    && let Some(m) = self.squads.get_mut(&attacker_id)
+                {
+                    m.secondary_weapons[i].laid_yaw = Some(wrap_angle(yaw - tank.facing_yaw));
+                }
                 continue;
             };
             let dist = d2.sqrt();
@@ -739,7 +851,33 @@ impl SimWorld {
                 }
             }
             let shot_idx = shots.len();
+            // A machine gun's burst streams its rounds over its retail duration, one shot
+            // event a tick like a soldier's: a tank's 3 s coaxial burst was one flash.
+            if !w.is_cannon && !flame && !bursts {
+                let (first, stream) = BurstStream::open(
+                    attacker_id,
+                    0,
+                    None,
+                    tid,
+                    tank.team,
+                    WeaponStem::new(&sw.weapon_stem),
+                    rounds,
+                    w.burst_secs(dist, moving),
+                    Some(sw.hardpoint),
+                );
+                burst_rows.push(BurstRound {
+                    shot_index: shot_idx,
+                    squad_id: attacker_id,
+                    model_index: 0,
+                    rounds: first,
+                    rounds_in_burst: stream.as_ref().map_or(first, |b| b.rounds_in_burst),
+                    follow_up: false,
+                });
+                new_bursts.extend(stream);
+            }
             shots.push(ShotEvent {
+                shooter_id: Some(attacker_id),
+                hardpoint: Some(sw.hardpoint),
                 from: (tank.x, tank.z),
                 to: (tx, tz),
                 team: tank.team,
@@ -764,16 +902,15 @@ impl SimWorld {
                 }
                 house => self.small_arms_on_house(house, w.damage, total),
             };
+            let add = tank
+                .upgrade_mods
+                .as_ref()
+                .map_or(0.0, |m| m.live.secondary_suppression_add);
+            let supp_round = (w.suppression_per_shot + add) * vet.suppression_mult;
             let supp = if target_vehicle {
                 0.0
             } else {
-                let add = tank
-                    .upgrade_mods
-                    .as_ref()
-                    .map_or(0.0, |m| m.live.secondary_suppression_add);
-                let per_round = (w.suppression_per_shot + add)
-                    * vet.suppression_mult
-                    * row.suppression_multiplier;
+                let per_round = supp_round * row.suppression_multiplier;
                 // Milestone 72 (BUG-378): a yellow squad takes half of each further round
                 // and a red one a tenth, as from every other gun. A tank's machine guns used
                 // to lay it all and kept a squad pinned for good.
@@ -797,12 +934,38 @@ impl SimWorld {
                     Some(shot_idx),
                 ));
             }
+            // The M15A1's .50 cals suppress beside their target like any machine gun (issue
+            // #78). Ordinary coaxial and hull guns author no suppression at all.
+            let burst = crate::combat::suppression::SuppressionBurst {
+                weapon: w,
+                per_round: supp_round,
+                rounds,
+                team: tank.team,
+                from: (tank.x, tank.z),
+            };
+            for (near_id, near_supp) in self.nearby_suppression(&burst, (tx, tz), &[tid]) {
+                damage_events.push((
+                    attacker_id,
+                    near_id,
+                    0.0,
+                    near_supp,
+                    0.0,
+                    DamageSource::from_squad(&tank),
+                    Vec::new(),
+                    false,
+                    None,
+                ));
+            }
             // Next cycle: burst + cooldown; the shot that empties the magazine reloads
             // instead of cooling down (Milestone 48: it added both, so a single-shot
             // secondary cannon such as the Crocodile's 75 mm waited out two reloads, and a
             // fresh gun reloaded after its first burst).
             if let Some(m) = self.squads.get_mut(&attacker_id) {
+                let laid = wrap_angle((tx - tank.x).patan2(tz - tank.z) - tank.facing_yaw);
                 let mw = &mut m.secondary_weapons[i];
+                if carries {
+                    mw.laid_yaw = Some(laid);
+                }
                 mw.cooldown_secs = crate::combat::weapon_cycle::next_secondary_cycle(
                     w,
                     &mut mw.mag_remaining,

@@ -102,6 +102,9 @@ fn structure_gun(
         target_pinned_acc_mult: 0.25,
         target_suppressed_supp_mult: 0.5,
         target_pinned_supp_mult: 0.1,
+        // Shared by the flak guns; `live_structure_guns_nearby_suppression_matches` checks it.
+        nearby_suppression_radius: 15.0,
+        nearby_suppression_mult: 0.8,
         ..Default::default()
     };
     w.aoe = stats::AoeProfile {
@@ -135,6 +138,7 @@ pub(crate) fn bofors_gun() -> stats::WeaponStats {
     w.cover_table.light = stats::CoverMods::new(0.5, 1.0, 1.0);
     w.cover_table.garrison = stats::CoverMods::new(0.4, 0.2, 0.0);
     w.target_suppressed_supp_mult = 1.0;
+    w.nearby_suppression_mult = 1.0;
     w
 }
 
@@ -212,6 +216,17 @@ impl SimWorld {
             if let Some(sq) = self.squads.get_mut(&tid) {
                 sq.receive_suppression(supp, tick);
             }
+        }
+        if let Some(team) = self.players.get(source.player as usize).map(|p| p.team) {
+            let burst = combat::suppression::SuppressionBurst {
+                weapon: gun,
+                per_round: gun.suppression_per_shot,
+                rounds,
+                team,
+                from,
+            };
+            let beside = self.nearby_suppression(&burst, (target.x, target.z), &[tid]);
+            self.receive_suppression_hits(beside);
         }
         let roll = self.next_rand_f32();
         let aimed_at = model_world_pos(&target, focused_hit_model_index(&target.model_hps, roll));

@@ -182,10 +182,10 @@ fn bug479_every_army_stops_short_of_its_hq() {
     }
 }
 
-/// Live: on every British base of the 44 ranked maps, with both racks up, a section that
+/// Live: on every British base of the ranked maps, with both racks up, a section that
 /// marched up to 45 m out into the field gets home and out of its retreat, clear of the racks.
 #[test]
-fn live_bug479_retreats_finish_on_all_44_maps() {
+fn live_bug479_retreats_finish_on_all_ranked_maps() {
     let Some(lv) = crate::combat::veterancy_and_ballistics_tests::live() else {
         return;
     };
@@ -193,7 +193,7 @@ fn live_bug479_retreats_finish_on_all_44_maps() {
         .into_iter()
         .filter(|m| m.is_automatch())
         .collect();
-    assert_eq!(pool.len(), 44);
+    assert_eq!(pool.len(), poz2_map::RETAIL_AUTOMATCH_LINEUP.len());
     let (mut bases, mut mustered, mut bad) = (0, 0, Vec::new());
     for m in &pool {
         let map = ScenarioMap::load_from_vfs(&lv.vfs, &m.scenario_path).expect("load map");

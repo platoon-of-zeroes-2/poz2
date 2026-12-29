@@ -5,7 +5,6 @@
 
 use super::match_rules_sheet::SUMMARY_PARTS;
 use super::*;
-use crate::ui_chrome::Rank;
 
 /// Border of the map preview's frame, both sides, and of the pane round it.
 const PANE_EXTRA_W: f32 = 2.0 * (MAP_FRAME_PAD + LOBBY_PANEL_PAD + LOBBY_PANEL_BORDER);
@@ -147,7 +146,7 @@ fn utility(bar: &mut ChildBuilder<'_>, kind: impl Bundle, label: &str, role: imp
             overflow: Overflow::clip(),
             ..default()
         },
-        Chrome::Steel(Rank::Utility),
+        Chrome::Steel,
         BackgroundColor(ROW_BG),
         BorderColor(STEEL_EDGE),
         FocusPolicy::Block,

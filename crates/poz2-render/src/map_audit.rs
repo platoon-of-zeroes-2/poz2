@@ -1,4 +1,4 @@
-//! One audit of all 44 shipped maps, shared by every live map test.
+//! One audit of all 50 ranked maps, shared by every live map test.
 //!
 //! [`audit`] walks each map once, several maps at a time, and parses each blueprint's
 //! `.rgm` once for all of them, so every test here reads one finished report.
@@ -49,6 +49,8 @@ pub(crate) struct MapReport {
     pub clerestory: usize,
     /// Open boats, whose soldiers stand on the deck.
     pub decks: usize,
+    /// Slots in an open fighting trench.
+    pub trenches: usize,
     pub overlays: usize,
     pub layers: usize,
     /// Blueprints with nothing to draw, why, and how many are placed.
@@ -158,14 +160,16 @@ impl Shared<'_> {
         let sky = crate::sky_ibl::SkyIblConfig::for_map(map);
         let sun = a.sun_diffuse_colour;
         let checks = [
-            // As decoded from the `.sgb`.
-            ("sun brightness", a.sun_diffuse_intensity, 0.5, 3.2),
+            // As decoded from the `.sgb`. The bounds hold retail's extremes: the overcast West
+            // Wall has the faintest and highest sun (0.4 at 83 degrees) and the nearest end of
+            // its fog (72 m).
+            ("sun brightness", a.sun_diffuse_intensity, 0.35, 3.2),
             ("sun colour", f32::from(sun.r.max(sun.g).max(sun.b)), 48.0, 255.0),
-            ("sun height", a.sun_angle_degrees, 20.0, 75.0),
+            ("sun height", a.sun_angle_degrees, 20.0, 88.0),
             ("ambient", a.ambient_scale, 0.1, 4.0),
             ("fog start", a.fog_away_sun_start, 0.0, 1_000.0),
             ("fog depth", a.fog_away_sun_end - a.fog_away_sun_start, 40.0, 1_500.0),
-            ("fog end", a.fog_away_sun_end, 100.0, 2_000.0),
+            ("fog end", a.fog_away_sun_end, 60.0, 2_000.0),
             ("exposure", a.exposure, 0.2, 1.5),
             // As drawn.
             ("drawn ambient", lit.ambient_scale, 0.45, 2.4),
@@ -311,6 +315,9 @@ impl Shared<'_> {
                 for lean in [0.0, 1.0] {
                     let chest =
                         crate::garrison_figure_pose(&wall, bounds.transform.translation.y, lean, 0.0, 0.0).translation;
+                    if lean == 0.0 && w.authored && open_above(&tris, chest) && dug_in(&tris, chest) {
+                        r.trenches += 1;
+                    }
                     if let Some(why) = outside_reason(&tris, chest, &wall, &bounds) {
                         r.outside.push(format!(
                             "{} at {:.0},{:.0} slot {} floor {:.2} lean {lean} authored {}: {why}",
@@ -322,6 +329,25 @@ impl Shared<'_> {
             }
         }
     }
+}
+
+/// Whether nothing is over `chest`. Cast beside it too: a ray up the exact ridge of a roof slips
+/// through its seam.
+fn open_above(tris: &[[Vec3; 3]], chest: Vec3) -> bool {
+    [Vec3::ZERO, Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z]
+        .iter()
+        .all(|o| ray_hit(tris, chest + *o * 0.02, Vec3::Y, 80.0).is_none())
+}
+
+/// Whether the man with his chest at `chest` stands in a fighting trench: the cover ends at his
+/// waist, and at his shins the trench has a wall on every side. On a roof or in a yard the
+/// ground is a whole chest height below him instead. The buried bunker is built like this: most
+/// of its retail slot markers lie under the dome, the others in the gun trench before it, 1.0 m
+/// below its rim.
+fn dug_in(tris: &[[Vec3; 3]], chest: Vec3) -> bool {
+    let shins = chest - Vec3::Y * (crate::units::GARRISON_SOLDIER_CHEST_M - 0.3);
+    ray_hit(tris, chest, Vec3::NEG_Y, 0.5).is_some()
+        && [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z].iter().all(|d| ray_hit(tris, shins, *d, 6.0).is_some())
 }
 
 /// Why the soldier of `wall`, with his chest at `chest`, is not inside the house.
@@ -343,8 +369,10 @@ fn outside_reason(
         let aboard = x > x0 && x < x1 && z > z0 && z < z1 && feet.is_some_and(|f| f.abs() < 0.15);
         return (!aboard).then(|| format!("off the deck: feet {feet:?} m into it"));
     }
-    // Cast beside him too: a ray up the exact ridge of a roof slips through its seam.
-    if [Vec3::ZERO, n, -n, t, -t].iter().all(|o| ray_hit(tris, chest + *o * 0.02, Vec3::Y, reach).is_none()) {
+    if open_above(tris, chest) {
+        if wall.authored && dug_in(tris, chest) {
+            return None;
+        }
         return Some("nothing above him: on a roof or in the yard".into());
     }
     // An open frame (a guard post, a windmill's gallery) has a roof and no walls.
@@ -363,7 +391,7 @@ fn outside_reason(
     }
 }
 
-/// The finished report of all 44 maps, or `None` without the game installed.
+/// The finished report of all 50 maps, or `None` without the game installed.
 pub(crate) fn audit() -> Option<&'static Audit> {
     static AUDIT: OnceLock<Option<Audit>> = OnceLock::new();
     AUDIT
@@ -429,7 +457,7 @@ impl Audit {
     }
 }
 
-/// BUG-300 on all 44 maps: every soldier of every garrison slot, with the walls whole or
+/// BUG-300 on all 50 maps: every soldier of every garrison slot, with the walls whole or
 /// blown open, at rest and leaning out to fire, is inside the drawn house.
 #[test]
 fn m73_every_garrison_slot_on_every_map_is_inside_its_house() {
@@ -437,16 +465,19 @@ fn m73_every_garrison_slot_on_every_map_is_inside_its_house() {
     let (houses, slots) = (a.sum(|m| m.houses), a.sum(|m| m.slots));
     eprintln!("{} maps, {houses} houses, {slots} slots, {} house blueprints", a.maps.len(), a.house_prints.len());
     a.none("slots outside", |m| &m.outside);
-    assert_eq!(a.maps.len(), 44);
-    assert!(houses >= 1_500 && slots >= 23_000, "{houses} houses, {slots} slots");
+    assert_eq!(a.maps.len(), RETAIL_AUTOMATCH_LINEUP.len());
+    assert!(houses >= 1_250 && slots >= 17_000, "{houses} houses, {slots} slots");
     let kinds = |k: &str| a.house_prints.iter().filter(|s| s.contains(k)).count();
     assert!(kinds("church") >= 5, "{} churches", kinds("church"));
     assert!(kinds("corner") + kinds("3sided") >= 2, "L-shaped and three-sided houses");
     assert!(a.sum(|m| m.clerestory) > 0, "a church with a clerestory");
-    assert_eq!(a.sum(|m| m.decks), 2, "the open boats of Road to Kharkov and Angermuende");
+    // The open boats of Road to Kharkov, Angermuende and Mill Road, and the Pantherturms of
+    // Bayeux and Bocage, which are too low for a man to stand in.
+    assert_eq!(a.sum(|m| m.decks), 5);
+    assert_eq!(a.sum(|m| m.trenches), 4, "the gun trench of the buried bunker on Road to Arnhem");
 }
 
-/// BUG-136 on all 44 maps: no road, mud ribbon or splat hovers over the terrain.
+/// BUG-136 on all 50 maps: no road, mud ribbon or splat hovers over the terrain.
 #[test]
 fn m73_every_overlay_on_every_map_lies_on_the_ground() {
     let Some(a) = report("overlays") else { return };
@@ -456,7 +487,7 @@ fn m73_every_overlay_on_every_map_lies_on_the_ground() {
     assert!(overlays >= 90_000, "{overlays} overlays");
 }
 
-/// Every placed prop of all 44 maps has a model to draw, and stands on something.
+/// Every placed prop of all 50 maps has a model to draw, and stands on something.
 #[test]
 fn m73_every_prop_on_every_map_has_a_model_and_stands_on_something() {
     let Some(a) = report("props") else { return };
@@ -466,8 +497,8 @@ fn m73_every_prop_on_every_map_has_a_model_and_stands_on_something() {
     for (ebp, (why, n)) in a.maps.iter().flat_map(|m| &m.undrawn) {
         *undrawn.entry((ebp, why)).or_default() += n;
     }
-    // A World Builder helper, and a blueprint retail ships no model for.
-    let known = BTreeMap::from([(("build_block_01", "helper"), 48), (("track_planks", "missing"), 2)]);
+    // A blueprint retail ships no model for.
+    let known = BTreeMap::from([(("track_planks", "missing"), 2)]);
     assert_eq!(undrawn, known);
     a.none("floating props", |m| &m.floating_props);
     assert!(drawn >= 125_000, "{drawn} props");
@@ -485,17 +516,26 @@ fn m73_every_river_is_drawn_whole_and_every_base_stays_dry() {
     a.none("starts in the water", |m| &m.drowned);
     eprintln!("{} flooded cells", a.sum(|m| m.water_cells));
     for (name, least) in [
+        ("4p_coh2_okariver_frontline", 6_000),
+        // The harbour joins its mark outside the playable square.
+        ("8p_nordwind", 3_500),
+        ("8p_redball_express", 650),
+    ] {
+        let m = a.maps.iter().find(|m| m.name == name).expect("a ranked map");
+        assert!(m.water_cells >= least, "{name}: {} of {least} cells", m.water_cells);
+    }
+    // Hard cases that left the ranked pool and are still in the map list.
+    let vfs = live_vfs().expect("installed, as the report is there");
+    for (name, least) in [
         // Cut at 8,000 cells, in the middle of the river.
         ("4_6_rostov", 13_000),
         // The mark lies outside the playable square.
         ("2p_arnhem_checkpoint", 2_000),
-        // The harbour joins its mark outside it.
-        ("8p_nordwind", 3_500),
-        ("8p_redball_express", 650),
         ("4p_trois_pont", 2_500),
     ] {
-        let m = a.maps.iter().find(|m| m.name == name).expect("a shipped map");
-        assert!(m.water_cells >= least, "{name}: {} of {least} cells", m.water_cells);
+        let map = ScenarioMap::load_from_vfs(&vfs, name).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let cells: usize = crate::terrain::flood_water_cells(&map).basins.iter().map(|(_, cells)| cells.len()).sum();
+        assert!(cells >= least, "{name}: {cells} of {least} cells");
     }
 }
 
@@ -507,7 +547,7 @@ fn m73_every_texture_on_every_map_loads() {
     assert!(a.untextured.is_empty(), "props without their texture: {:#?}", a.untextured);
 }
 
-/// No pitch-black, whited-out or NaN light on any of the 44 maps.
+/// No pitch-black, whited-out or NaN light on any of the 50 maps.
 #[test]
 fn m73_every_map_has_sane_light_fog_and_sky() {
     let Some(a) = report("light") else { return };

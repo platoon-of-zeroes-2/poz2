@@ -1,7 +1,8 @@
 //! The planes and flares behind a call that only lifts the fog.
 //!
-//! The sim keeps a reconnaissance call as a lit circle ([`ReconReveal`]), so a P-47 Recon Run
-//! uncovered the map with an empty sky over it. Retail flies the army's own fighter: once
+//! Most reconnaissance calls are flown by the sim ([`SimWorld::recon_flight`]), whose planes are
+//! drawn with the others it flies. What it keeps as a lit circle ([`ReconReveal`]) or as a mark on
+//! a vehicle has no plane of its own there, and gets one here. Retail flies the army's own fighter: once
 //! across for the short looks (`aerial_superiority_recon_plane`, the Major's run), round and
 //! round for a minute for the loiters (`il-2_recon`, `recon_plane`, `recon_loiter`), and over
 //! a marked or a command vehicle wherever that drives (`follow_target`). Early Warning is no

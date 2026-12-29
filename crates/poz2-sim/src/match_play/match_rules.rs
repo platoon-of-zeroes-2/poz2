@@ -205,6 +205,14 @@ impl MatchRules {
         self.team_start_pick || !self.team_start_assignments.is_empty()
     }
 
+    /// What a new lobby starts with (issue #63): the standard rules, with Team Pick starts.
+    ///
+    /// [`Default`] stays the classic rules: it is what a replay, a save or a payload without
+    /// the field means.
+    pub fn lobby_default() -> Self {
+        Self::default().with_team_pick()
+    }
+
     /// These rules with Team Pick starts on.
     pub fn with_team_pick(mut self) -> Self {
         self.team_start_pick = true;

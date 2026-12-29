@@ -81,7 +81,7 @@ pub fn loiter_strike(ability: &str) -> Option<&'static LoiterStrikeSpec> {
 }
 
 /// Circle radius (m), aircraft and orbit speed (m/s) of a loitering strike.
-fn circle_of(ability: &str) -> Option<(f32, AircraftKind, f32)> {
+pub(crate) fn circle_of(ability: &str) -> Option<(f32, AircraftKind, f32)> {
     if let Some(s) = loiter_strike(ability) {
         return Some((s.radius_m, s.aircraft, s.orbit_speed_mps));
     }
@@ -110,6 +110,24 @@ pub struct LoiterPlane {
     pub next_attack_secs: f32,
     /// Orbit angle (rad) around the centre.
     pub orbit: f32,
+}
+
+impl LoiterPlane {
+    /// Whether it is over the circle `elapsed_secs` into the strike.
+    pub(crate) fn over_target(&self, elapsed_secs: f32) -> bool {
+        elapsed_secs >= self.arrive_secs && elapsed_secs < self.leave_secs
+    }
+
+    /// `(x, z, heading)` on the circle of `radius` metres about `centre`.
+    pub(crate) fn position(&self, centre: (f32, f32), radius: f32) -> (f32, f32, f32) {
+        let r = radius * 0.8;
+        (
+            centre.0 + r * self.orbit.psin(),
+            centre.1 + r * self.orbit.pcos(),
+            // Flying counter-clockwise: the heading is the orbit tangent.
+            wrap_angle(self.orbit + std::f32::consts::FRAC_PI_2),
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -215,13 +233,8 @@ impl SimWorld {
                 let planes = l
                     .planes
                     .iter()
-                    .filter(|p| l.elapsed_secs >= p.arrive_secs && l.elapsed_secs < p.leave_secs)
-                    .map(|p| {
-                        let r = radius * 0.8;
-                        let (px, pz) = (l.x + r * p.orbit.psin(), l.z + r * p.orbit.pcos());
-                        // Flying counter-clockwise: the heading is the orbit tangent.
-                        (px, pz, wrap_angle(p.orbit + std::f32::consts::FRAC_PI_2))
-                    })
+                    .filter(|p| p.over_target(l.elapsed_secs))
+                    .map(|p| p.position((l.x, l.z), radius))
                     .collect();
                 Some(LoiterStrikeView {
                     id: l.id,
@@ -313,6 +326,7 @@ impl SimWorld {
                 let r = spec.radius_m * 0.8;
                 (cx + r * p.orbit.psin(), cz + r * p.orbit.pcos())
             };
+            let first = self.grenades.len();
             for k in 0..spec.rockets_per_pass {
                 let lead = spec.rocket_flight_secs + k as f32 * spec.rocket_gap_secs;
                 let (sx, sz) = (
@@ -342,6 +356,7 @@ impl SimWorld {
                 });
                 self.m57.loiter_rockets.insert(id);
             }
+            self.load_loiter_rounds(li, pi, first, spec.rocket_flight_secs);
         }
         self.m57
             .loiters

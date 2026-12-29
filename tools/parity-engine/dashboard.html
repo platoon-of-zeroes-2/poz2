@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>POZ2 parity drift</title>
+<style>
+:root{color-scheme:dark;--bg:#14161a;--panel:#1b1e24;--line:#2c313a;--text:#e4e6ea;--dim:#99a1ae;--accent:#7fb2e5;
+--s:#7cc48f;--m:#e0b45c;--h:#e08a7a}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif}
+header,main{max-width:1180px;margin:0 auto;padding:0 20px}
+header{padding-top:28px}
+h1{font-size:24px;margin:0 0 4px}
+h2{font-size:18px;margin:32px 0 10px}
+.dim{color:var(--dim)}
+code,pre,.id{font-family:ui-monospace,"Cascadia Mono",Menlo,monospace;font-size:13px}
+#filters{position:sticky;top:0;z-index:2;background:var(--bg);border-bottom:1px solid var(--line);margin-top:18px}
+#filters>div{max-width:1180px;margin:0 auto;padding:12px 20px;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+input[type=search],select,button{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:6px;
+padding:7px 10px;font:inherit}
+input[type=search]{flex:1 1 260px;min-width:0}
+select{max-width:230px}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.toggle{cursor:pointer}
+.toggle[aria-pressed=true]{border-color:currentColor;font-weight:600}
+.toggle[aria-pressed=false]{color:var(--dim)}
+.S{color:var(--s)}.M{color:var(--m)}.H{color:var(--h)}
+details.cluster{border:1px solid var(--line);border-radius:8px;margin:8px 0;background:var(--panel)}
+details.cluster>summary{display:grid;grid-template-columns:44px 1fr auto auto;gap:12px;align-items:baseline;padding:11px 14px;cursor:pointer;list-style:none}
+summary::-webkit-details-marker{display:none}
+.num{font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
+.cluster .body{border-top:1px solid var(--line);padding:4px 14px 12px}
+details.finding{border-bottom:1px solid var(--line);padding:10px 0}
+details.finding:last-child{border-bottom:0}
+details.finding>summary{cursor:pointer;list-style:none;display:grid;grid-template-columns:1fr auto;gap:4px 16px}
+.finding .id{color:var(--dim);overflow-wrap:anywhere}
+.finding dl{display:grid;grid-template-columns:110px minmax(0,1fr);gap:6px 14px;margin:12px 0 4px}
+dt{color:var(--dim)}dd{margin:0;overflow-wrap:anywhere}
+pre{margin:0;max-height:340px;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:10px;white-space:pre-wrap}
+#empty{padding:40px 0}
+@media(max-width:640px){details.cluster>summary{grid-template-columns:32px 1fr auto}.wide{display:none}.finding dl{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header><h1>POZ2 parity drift</h1><div class="dim" id="meta"></div></header>
+<div id="filters"><div>
+<input type="search" id="q" placeholder="Search units, fields, statements" aria-label="Search findings">
+<span id="fix" role="group" aria-label="Fix class"></span>
+<select id="class" aria-label="Kind of check"></select>
+<select id="exposure" aria-label="Exposure"></select>
+<select id="cluster" aria-label="Root cause"></select>
+<button id="reset" type="button">Clear</button>
+<span class="dim" id="count" role="status"></span>
+</div></div>
+<main id="list"></main>
+<script>
+const report = /*REPORT*/null;
+const FIX = {S: "Safe to fix unattended", M: "Fix and flag for review", H: "Report only, a person decides"};
+const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
+const $ = id => document.getElementById(id);
+const text = v => v == null || v === "" ? "" : typeof v === "string" ? v : JSON.stringify(v, null, 1);
+const m = report.meta;
+$("meta").textContent = `${m.findings} findings in ${report.clusters.length} root causes. Game build ${m.game_build || "unknown"}, POZ2 ${m.poz2_commit}, made ${m.generated.replace("T", " ").slice(0, 16)} UTC.`;
+report.findings.forEach(f => f.hay = JSON.stringify([f.id, f.cluster, f.statement, f.affected, f.retail, f.poz2]).toLowerCase());
+const on = new Set(Object.keys(FIX));
+for (const k of Object.keys(FIX)) {
+  const b = el("button", {type: "button", className: `toggle ${k}`, textContent: `${k} ${m.findings_by_fix_class[k]}`, title: FIX[k]});
+  b.setAttribute("aria-pressed", "true");
+  b.onclick = () => { on.has(k) ? on.delete(k) : on.add(k); b.setAttribute("aria-pressed", on.has(k)); draw(); };
+  $("fix").append(b, " ");
+}
+const fill = (id, all, items) => $(id).append(new Option(all, ""), ...items.map(([v, t]) => new Option(t, v)));
+const uniq = key => [...new Set(report.findings.map(f => f[key]))].sort().map(v => [v, v.replaceAll("_", " ")]);
+fill("class", "All checks", uniq("class"));
+fill("exposure", "All exposure", uniq("exposure"));
+fill("cluster", "All root causes", report.clusters.map(c => [c.id, c.title]).sort((a, b) => a[1].localeCompare(b[1])));
+function finding(f) {
+  const d = el("details", {className: "finding"},
+    el("summary", {}, el("span", {textContent: f.statement}), el("span", {className: "num", textContent: f.score.toFixed(2)}),
+      el("span", {className: "id", textContent: f.id})));
+  d.addEventListener("toggle", () => {
+    if (!d.open || d.dataset.full) return;
+    d.dataset.full = 1;
+    const dl = el("dl");
+    const row = (k, v, pre) => { if (text(v)) dl.append(el("dt", {textContent: k}), el("dd", {}, pre ? el("pre", {textContent: text(v)}) : text(v))); };
+    row("Fix class", `${f.fix_class}: ${FIX[f.fix_class]}`);
+    row("Weight", `${f.exposure.replaceAll("_", " ")}, ${f.severity}, confidence ${f.confidence}`);
+    row("Retail file", f.retail.file); row("Retail field", f.retail.path); row("Retail", f.retail.value, true);
+    row("POZ2", f.poz2.site); row("POZ2 has", f.poz2.value, true);
+    row(`Affected (${f.affected_count})`, f.affected.join(", ") + (f.affected_count > f.affected.length ? " and more" : ""));
+    d.append(dl);
+  });
+  return d;
+}
+function draw() {
+  const words = $("q").value.toLowerCase().split(/\s+/).filter(Boolean);
+  const pick = id => $(id).value;
+  const hits = report.findings.filter(f => on.has(f.fix_class) && (!pick("class") || f.class === pick("class"))
+    && (!pick("exposure") || f.exposure === pick("exposure")) && (!pick("cluster") || f.cluster === pick("cluster"))
+    && words.every(w => f.hay.includes(w)));
+  $("count").textContent = `${hits.length} shown`;
+  const list = $("list"); list.textContent = "";
+  for (const fix of Object.keys(FIX)) {
+    const groups = report.clusters.map(c => [c, hits.filter(f => f.cluster === c.id && f.fix_class === fix)]).filter(g => g[1].length);
+    if (!groups.length) continue;
+    list.append(el("h2", {}, el("span", {className: fix, textContent: `${fix}  `}), FIX[fix]));
+    for (const [c, items] of groups) {
+      const body = el("div", {className: "body"});
+      const box = el("details", {className: "cluster"}, el("summary", {},
+        el("span", {className: "dim num", textContent: `#${c.rank}`}), el("strong", {textContent: c.title}),
+        el("span", {className: "dim num wide", textContent: `${items.length} finding${items.length > 1 ? "s" : ""}`}),
+        el("span", {className: "num", textContent: c.priority.toFixed(2), title: "Priority"})), body);
+      const open = () => { if (!body.firstChild) { if (c.note) body.append(el("p", {className: "dim", textContent: c.note})); body.append(...items.map(finding)); } };
+      box.addEventListener("toggle", () => box.open && open());
+      if (groups.length < 3 || (words.length && hits.length < 25)) { box.open = true; open(); }
+      list.append(box);
+    }
+  }
+  if (!hits.length) list.append(el("p", {id: "empty", className: "dim", textContent: "Nothing matches. Clear the filters to see everything."}));
+}
+let wait; $("q").oninput = () => { clearTimeout(wait); wait = setTimeout(draw, 120); };
+for (const id of ["class", "exposure", "cluster"]) $(id).onchange = draw;
+$("reset").onclick = () => { $("q").value = ""; for (const id of ["class", "exposure", "cluster"]) $(id).value = "";
+  Object.keys(FIX).forEach(k => on.add(k)); document.querySelectorAll(".toggle").forEach(b => b.setAttribute("aria-pressed", "true")); draw(); };
+draw();
+</script>
+</body>
+</html>

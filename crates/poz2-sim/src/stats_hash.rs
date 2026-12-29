@@ -27,10 +27,18 @@ use crate::ArmyStatsDb;
 /// 4.0.24336.0. `the_installed_game_has_the_official_stats` checks it against an install; it
 /// has to be taken anew (`poz2 stats --hash`) when the loader reads or stores more than before.
 pub const OFFICIAL_VANILLA_STATS_HASH: &str =
-    "703189c12d078c0db2609659525af563df671c2ae5461321d0e7744816f1eece";
+    "6a049b11ee467bea962cae91e75bef253f62078c00717c38f4f4dd0efea206b6";
 
 /// Names and descriptions out of the game's `.ucs` text.
-const DISPLAY_TEXT_FIELDS: [&str; 5] = ["display_name", "help_text", "brief_text", "description", "label"];
+const DISPLAY_TEXT_FIELDS: [&str; 7] = [
+    "display_name",
+    "help_text",
+    "brief_text",
+    "extra_text",
+    "ui_texts",
+    "description",
+    "label",
+];
 
 /// How much the loader read, which says nothing about what it read.
 const LOAD_COUNTER_FIELDS: [&str; 2] = ["ucs_loaded", "rgds_loaded"];
@@ -410,6 +418,10 @@ mod tests {
         let mut stats = ArmyStatsDb::defaults();
         stats.german_tiger.display_name = "Tigre I".into();
         stats.german_tiger.help_text = "Char lourd".into();
+        stats.german_tiger.extra_text = "Contre les chars".into();
+        stats.ui_texts = std::sync::Arc::new(
+            [("ability:frag".to_string(), crate::ui_text::UiText::default())].into(),
+        );
         stats.ucs_loaded += 7;
         stats.rgds_loaded += 7;
         assert_eq!(stats.content_hash(), ArmyStatsDb::defaults().content_hash());

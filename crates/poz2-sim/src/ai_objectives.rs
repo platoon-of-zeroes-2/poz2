@@ -23,6 +23,7 @@ use crate::{
 };
 use crate::ai::TechStep;
 use crate::ai_capture_discipline::own;
+use crate::ai_gun_screen::{GUARD_A_GUN, JOIN_A_GUN};
 use crate::ai_route_memory::{Heading, WayRound};
 use crate::ai_tactics::{role_power, supply_lines};
 use crate::ai_team_lanes::{FrontAxis, LanePlan};
@@ -86,12 +87,17 @@ struct Ground {
     pub(crate) foe: f32,
     /// Own squads around it or on their way there, with their strength.
     help: Vec<(u32, f32)>,
+    /// Machine guns among them that need somebody before them
+    /// ([`crate::ai_ladder::Rule::GunScreen`]): they fight along, but do not make a crowd.
+    lone_guns: Vec<u32>,
     /// A teammate's infantry stands on it.
     pub(crate) mate: bool,
     /// Holding it pays: its sector touches the supplied ground.
     linked: bool,
     /// How far it lies toward the enemy's bases: 0 at the own base, 1 at theirs.
     depth: f32,
+    /// What the decision model makes of it ([`crate::ai_decision_model`]): a factor.
+    lean: f32,
 }
 
 /// What the Milestone 85 rules remember between two thinks.
@@ -100,6 +106,8 @@ pub struct AiM85 {
     /// The point each squad was last sent to, and when ([`AiM85::note`]).
     pub(crate) errands: BTreeMap<u32, (PointId, u64)>,
     ground: Vec<Ground>,
+    /// The decision model's factor for each point of the observation; empty without it.
+    pub(crate) leans: Vec<f32>,
     /// What a unit of fuel, a unit of munitions and a victory point are worth now.
     pub(crate) want: Want,
     /// When each gun was last turned to an enemy, and when it was last sent to a post.
@@ -150,6 +158,13 @@ pub struct AiM85 {
     /// Milestone 86: officers count as line squads.
     pub(crate) officers: bool,
     pub(crate) clock: Clock,
+    /// Seven-man Conscript squads come before other weapons
+    /// ([`crate::ai_ladder::Rule::LateMerge`]).
+    pub(crate) late_men: bool,
+    /// Machine guns want infantry before them ([`crate::ai_ladder::Rule::GunScreen`]).
+    pub(crate) guns_want_company: bool,
+    /// The points they were sent to.
+    pub(crate) gun_points: Vec<PointId>,
 }
 
 /// How much more a victory point is worth to take, and to guard, than on an even score.
@@ -301,9 +316,10 @@ impl AiM85 {
         self.ground = obs
             .points
             .iter()
-            .map(|p| {
+            .enumerate()
+            .map(|(k, p)| {
                 let near = |x: f32, z: f32, r2: f32| dist_sq(x, z, p.x, p.z) <= r2;
-                let help = obs
+                let help: Vec<(u32, f32)> = obs
                     .own_squads
                     .iter()
                     .filter(|s| s.models > 0 && !s.retreating && !s.ambulance)
@@ -313,7 +329,11 @@ impl AiM85 {
                     })
                     .map(|s| (s.id, strength(s)))
                     .collect();
+                let out = self.guns_want_company
+                    && crate::ai_gun_screen::out_front(obs, (p.x, p.z));
+                let gun = |id: u32| own(obs, id).is_some_and(|s| s.role == SquadRole::MachineGun);
                 Ground {
+                    lone_guns: (help.iter().map(|h| h.0).filter(|id| out && gun(*id))).collect(),
                     id: p.id,
                     kind: p.kind,
                     at: (p.x, p.z),
@@ -339,6 +359,7 @@ impl AiM85 {
                     depth: axis.map_or(0.5, |a| {
                         (a.along(p.x, p.z) / foe_base.max(1.0)).clamp(0.0, 1.0)
                     }),
+                    lean: self.leans.get(k).copied().unwrap_or(1.0),
                 }
             })
             .collect();
@@ -373,6 +394,16 @@ impl AiM85 {
     /// What point `g` is worth to `sq` for every second it costs, given the points other
     /// squads were `claimed` for in this very think.
     fn rate(&self, g: &Ground, sq: &ObservedSquad, claimed: &[PointId], extra_m: f32) -> f32 {
+        g.lean * self.plain_rate(g, sq, claimed, extra_m)
+    }
+
+    fn plain_rate(
+        &self,
+        g: &Ground,
+        sq: &ObservedSquad,
+        claimed: &[PointId],
+        extra_m: f32,
+    ) -> f32 {
         let w = self.want;
         let (fuel, munitions, victory) = match g.kind {
             PointKind::Fuel => (7.0, 0.0, 0.0),
@@ -391,7 +422,7 @@ impl AiM85 {
         let booked = claimed.iter().filter(|c| **c == g.id).count();
         let (mut count, mut friends) = (booked, booked as f32);
         for h in others {
-            count += 1;
+            count += usize::from(!g.lone_guns.contains(&h.0));
             friends += h.1;
         }
         let secs = (d * DETOUR + extra_m) / WALK_MPS + FUSS_SECS;
@@ -403,7 +434,8 @@ impl AiM85 {
                 _ => 0.0,
             };
             return if count == 0 && !g.mate {
-                guard / (1.0 + (d + extra_m) / GUARD_REACH_M)
+                let gun = if g.lone_guns.is_empty() { 1.0 } else { GUARD_A_GUN };
+                gun * guard / (1.0 + (d + extra_m) / GUARD_REACH_M)
             } else {
                 0.0
             };
@@ -430,6 +462,9 @@ impl AiM85 {
             if friends >= g.foe * ENOUGH_FRIENDS {
                 rate *= ENOUGH_WORTH;
             }
+        }
+        if count == 0 && self.gun_points.contains(&g.id) {
+            rate *= JOIN_A_GUN;
         }
         if sq.role == SquadRole::Pioneer {
             // Engineers take what lies on the own side.

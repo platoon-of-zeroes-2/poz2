@@ -34,6 +34,7 @@ fn shot(from: (f32, f32), to: (f32, f32), stem: &str, penetrated: bool) -> ShotE
         is_sniper: false,
         sniper_kill: false,
         weapon_stem: stem.into(),
+        ..Default::default()
     }
 }
 

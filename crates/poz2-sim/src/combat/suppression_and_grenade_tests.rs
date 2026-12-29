@@ -1131,3 +1131,158 @@ fn cover_speeds_in_combat_recovery() {
         assert!(near(d, per_sec, 1e-6), "{cover:?}: {d}");
     }
 }
+
+// ---- issue #78: suppression beside the target ----------------------------------------------
+
+/// The most suppression each of `ids` reaches in `secs`, nobody dying of it.
+fn worst(w: &mut SimWorld, ids: &[SquadId], secs: u32) -> Vec<f32> {
+    let mut out = vec![0.0f32; ids.len()];
+    for _ in 0..secs * SIM_TICK_HZ {
+        w.step();
+        for (most, id) in out.iter_mut().zip(ids) {
+            *most = most.max(w.squads[id].suppression);
+        }
+    }
+    out
+}
+
+/// A machine gun on a vehicle suppresses the squads beside the one it fires at, as far out and
+/// as hard as its weapon says.
+#[test]
+fn issue78_a_vehicle_machine_gun_suppresses_beside_its_target() {
+    use crate::vehicles::vehicle_secondary_weapons::{SecondaryMount, VehicleSecondaryWeapon};
+    let run = |amount: f32| {
+        let mut w = world_with(ArmyStatsDb::defaults(), Faction::UsForces, Faction::Wehrmacht);
+        w.squads.clear();
+        let car = squad(&mut w, 0, SquadRole::LightTank, 0.0, -60.0);
+        let hit = target(&mut w, 1, SquadRole::LineInfantry, 0.0, -45.0);
+        let near = target(&mut w, 1, SquadRole::LineInfantry, 6.0, -43.0);
+        let far = target(&mut w, 1, SquadRole::LineInfantry, 14.0, -43.0);
+        let sq = w.squads.get_mut(&car).unwrap();
+        // Its own gun stays out of it.
+        (sq.weapon.damage, sq.weapon.aoe_radius) = (0.0, 0.0);
+        sq.weapon.suppression_per_shot = 0.0;
+        sq.shot_cooldown = 1.0e6;
+        sq.secondary_weapons = vec![VehicleSecondaryWeapon {
+            hardpoint: 2,
+            mount: SecondaryMount::Pintle,
+            weapon_stem: String::new(),
+            weapon: stats::WeaponStats {
+                damage: 1.0,
+                range_far: 35.0,
+                mag_size: 30,
+                suppression_per_shot: amount,
+                nearby_suppression_radius: 10.0,
+                nearby_suppression_mult: 0.8,
+                ..Default::default()
+            },
+            required_upgrade: None,
+            cooldown_secs: 0.0,
+            mag_remaining: 30,
+            parent: None,
+            laid_yaw: None,
+        }];
+        worst(&mut w, &[hit, near, far], 3)
+    };
+    let got = run(0.02);
+    assert!(got[0] > 0.0 && got[1] > 0.0, "{got:?}");
+    assert!(got[1] < got[0], "a share: {got:?}");
+    assert_eq!(got[2], 0.0, "out of its reach");
+    assert_eq!(run(0.0), [0.0; 3], "a gun that does not suppress");
+}
+
+/// Men beside a vehicle a machine gun fires at are suppressed; the vehicle, a gun crew of the
+/// kind retail never suppresses and a squad on the run are not.
+#[test]
+fn issue78_suppression_beside_a_vehicle_spares_whoever_is_immune() {
+    let mut w = world_with(ArmyStatsDb::defaults(), Faction::Wehrmacht, Faction::Soviet);
+    w.squads.clear();
+    let gun = squad(&mut w, 0, SquadRole::MachineGun, 0.0, -60.0);
+    let car = target(&mut w, 1, SquadRole::ScoutVehicle, 0.0, -40.0);
+    let men = target(&mut w, 1, SquadRole::LineInfantry, 5.0, -40.0);
+    let crew = target(&mut w, 1, SquadRole::AtGun, -5.0, -40.0);
+    let runs = target(&mut w, 1, SquadRole::LineInfantry, 0.0, -35.0);
+    let sq = w.squads.get_mut(&gun).unwrap();
+    sq.setup_progress = 1.0;
+    sq.focus_target = Some(car);
+    let ids = [car, men, crew, runs];
+    let mut most = [0.0f32; 4];
+    for _ in 0..8 * SIM_TICK_HZ {
+        // It stands where it is: only its retreat counts.
+        w.squads.get_mut(&runs).unwrap().retreating = true;
+        put(&mut w, runs, 0.0, -35.0);
+        w.squads.get_mut(&runs).unwrap().retreating = true;
+        w.step();
+        for (m, id) in most.iter_mut().zip(ids) {
+            *m = m.max(w.squads.get(&id).map_or(0.0, |s| s.suppression));
+        }
+    }
+    assert!(most[1] > 0.0, "{most:?}");
+    assert_eq!((most[0], most[2], most[3]), (0.0, 0.0, 0.0), "{most:?}");
+}
+
+/// Attack Ground with a gun that suppresses lays its share on a squad near the point, seen or
+/// not; one with a shell that suppresses nobody lays none.
+#[test]
+fn live_issue78_attack_ground_suppresses_beside_the_point() {
+    use crate::abilities::execution_audit_tests::{put, range_world, spawn};
+    let Some(l) = live() else { return };
+    let run = |army: Faction, stem: &str, foe: &str| {
+        let mut w = range_world(&l.db, army, 78);
+        let gun = spawn(&mut w, &l, 0, stem, 0.0, -20.0, 0.0).unwrap();
+        let men = spawn(&mut w, &l, 1, foe, 8.0, 5.0, 0.0).unwrap();
+        // Only the gun it aims at the ground.
+        w.squads.get_mut(&gun).unwrap().secondary_weapons.clear();
+        w.smoke_clouds.push(SmokeCloud { id: 99, x: 8.0, z: 5.0, radius: 5.0, remaining_secs: 60.0 });
+        w.apply_commands(0, &[SimCommand::AttackGround { squad_id: gun, x: 0.0, z: 5.0 }]);
+        let mut most = 0.0f32;
+        for _ in 0..10 * SIM_TICK_HZ {
+            put(&mut w, men, 8.0, 5.0, 0.0);
+            let s = w.squads.get_mut(&men).unwrap();
+            s.hold_fire = true;
+            s.model_hps.fill(1.0e6);
+            w.step();
+            assert!(!w.is_squad_visible_to_team(men, 0), "{stem}: the smoke hides it");
+            most = most.max(w.squads[&men].suppression);
+        }
+        most
+    };
+    let flak = "sdkfz_251_17_flak_halftrack_squad_mp";
+    assert!(run(Faction::Okw, flak, "conscript_squad_mp") > 0.0, "{flak}");
+    let tank = "m4a3_sherman_squad_mp";
+    assert_eq!(run(Faction::UsForces, tank, "grenadier_squad_mp"), 0.0, "{tank}");
+}
+
+/// The .50 cal of an M15A1 suppresses the squad beside its target.
+#[test]
+fn live_issue78_the_m15s_machine_guns_suppress_beside_their_target() {
+    use crate::abilities::execution_audit_tests::{put, range_world, spawn};
+    let Some(l) = live() else { return };
+    let mut w = range_world(&l.db, Faction::UsForces, 79);
+    let stem = "m15a1_aa_halftrack_squad_mp";
+    let car = spawn(&mut w, &l, 0, stem, 0.0, -20.0, 0.0).unwrap();
+    let guns = &w.squads[&car].secondary_weapons;
+    let fifty = guns
+        .iter()
+        .find(|g| g.weapon.suppression_per_shot > 0.0 && g.weapon.nearby_suppression_radius > 0.0)
+        .unwrap_or_else(|| panic!("{stem}: {:?}", guns.iter().map(|g| &g.weapon_stem).collect::<Vec<_>>()))
+        .clone();
+    let beside = fifty.weapon.nearby_suppression_radius * 0.6;
+    let sq = w.squads.get_mut(&car).unwrap();
+    sq.secondary_weapons = vec![fifty];
+    let hit = spawn(&mut w, &l, 1, "grenadier_squad_mp", 0.0, 0.0, 0.0).unwrap();
+    let men = spawn(&mut w, &l, 1, "grenadier_squad_mp", beside, 1.0, 0.0).unwrap();
+    let mut most = 0.0f32;
+    for _ in 0..10 * SIM_TICK_HZ {
+        w.squads.get_mut(&car).unwrap().shot_cooldown = 1.0e6;
+        for (id, x, z) in [(hit, 0.0, 0.0), (men, beside, 1.0)] {
+            put(&mut w, id, x, z, 0.0);
+            let s = w.squads.get_mut(&id).unwrap();
+            s.hold_fire = true;
+            s.model_hps.fill(1.0e6);
+        }
+        w.step();
+        most = most.max(w.squads[&men].suppression);
+    }
+    assert!(most > 0.0);
+}

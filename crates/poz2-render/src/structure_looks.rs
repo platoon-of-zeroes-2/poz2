@@ -552,7 +552,7 @@ fn defense_look(d: &FieldDefense) -> Look {
         BunkerUpgrade::None => Fit::Stock,
         BunkerUpgrade::Mg => Fit::Mg,
         BunkerUpgrade::Medic => Fit::Medic,
-        BunkerUpgrade::Command => Fit::Command,
+        BunkerUpgrade::Command | BunkerUpgrade::MedicCommand => Fit::Command,
     };
     Look { wear: Wear::of(d.hp, d.max_hp), fit }
 }

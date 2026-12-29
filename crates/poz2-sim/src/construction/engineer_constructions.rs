@@ -110,11 +110,15 @@ pub struct M42State {
     pub sws_dispatches: Vec<SwsDispatch>,
     pub ambulance_runners: Vec<MedicRunner>,
     pub next_runner_id: u32,
-    /// Hit points of aircraft that took fire, by [`crate::ActiveAircraft::id`].
+    /// Hit points of aircraft that took fire, by
+    /// [`crate::commanders::aircraft_in_flight::AircraftInFlight::id`].
     pub aircraft_hp: BTreeMap<u32, f32>,
     /// Who last hit each aircraft.
     pub aircraft_last_hit: BTreeMap<u32, PlayerId>,
     pub next_crash_id: u32,
+    /// The plane each crash site is of, by crash id.
+    #[serde(default)]
+    pub crash_planes: BTreeMap<u32, u32>,
     /// This tick's fire at aircraft.
     #[serde(skip)]
     pub(crate) aa_shots: Vec<crate::commanders::anti_aircraft::AntiAircraftShot>,

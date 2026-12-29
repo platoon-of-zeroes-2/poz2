@@ -930,6 +930,8 @@ impl SimWorld {
         }
         if rocket {
             self.last_shots.push(ShotEvent {
+                shooter_id: Some(gun.squad),
+                hardpoint: None,
                 from: gun.from,
                 to: impact,
                 team: gun.team,
@@ -1142,6 +1144,13 @@ impl SimWorld {
             );
             for held in [sq.reverse_latch, sq.nav_progress.forward] {
                 mix_u64(h, held.map_or(0, at));
+            }
+            mix_u64(h, at(sq.gait.behind));
+            // Where a gun that carries another one is laid decides what the other can fire at.
+            for gun in &sq.secondary_weapons {
+                if let Some(yaw) = gun.laid_yaw {
+                    mix_u64(h, u64::from(gun.hardpoint) << 32 | f(yaw));
+                }
             }
         }
     }

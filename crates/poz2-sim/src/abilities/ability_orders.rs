@@ -27,6 +27,9 @@ use serde::{Deserialize, Serialize};
 use crate::indirect::base_artillery::BaseArtilleryMode;
 use crate::match_play::queued_orders::mix_u64;
 use crate::commanders::commander_cards::{CardState, CrateKind};
+use crate::commanders::recon_flights::{
+    self, P47_RECON_LANE_M, ReconAim, STUKA_RECON_LANE_M, TYPHOON_RECON_SIGHT_M, UHU_RECON_STEM,
+};
 use crate::squad_kits::{AbilityArchetype, AbilityTargetMode, RetailAbilitySpec};
 use crate::{
     BuildingId, BuildingKind, DamageSource, FieldDefenseKind, PlayerId, PointId, PointKind,
@@ -87,6 +90,13 @@ pub const STURMTIGER_EMPTY: &str = "ability_lock_out_sturmtiger_not_reloaded";
 pub const STURMTIGER_ROCKET: &str = "sturmtiger_380mm_rocket_attack";
 pub const STURMTIGER_RELOAD: &str = "sturmtiger_380mm_rocket_reload";
 
+/// The British officer's Heroic Charge: he sends another infantry squad of his player's
+/// forward (`target_special_validation`: infantry, own, not himself, no team weapon).
+pub const HEROIC_CHARGE: &str = "heroic_charge_mp";
+
+/// The Pathfinders' Setup Beacon ([`crate::SimCommand::PlaceRadioBeacon`]).
+pub(crate) const PLANT_BEACON: &str = "pathfinder_plant_beacon";
+
 impl SimWorld {
     /// Firing the Sturmtiger's rocket leaves its tube empty until the crew reloads it.
     pub(crate) fn m72_tube_fired(&mut self, squad_id: SquadId, stem: &str) {
@@ -99,6 +109,9 @@ impl SimWorld {
     }
 }
 
+/// The Sd.Kfz. 251/20's searchlight sweep.
+pub(crate) const UHU_DETECTION_STEM: &str = "detection_ir_half_track_mp";
+
 /// Abilities that switch a unit's `extended_sight` on: `(ability, radius, finds vehicles)`;
 /// the others find infantry. What they find is seen through the fog.
 pub const DETECTORS: &[(&str, f32, bool)] = &[
@@ -107,6 +120,8 @@ pub const DETECTORS: &[(&str, f32, bool)] = &[
     ("tommy_tank_detection_mp", 90.0, true),
     ("partisan_tank_detection_mp", 80.0, true),
     ("scout_car_halftrack_infantry_awareness_mp", 70.0, false),
+    (UHU_DETECTION_STEM, 90.0, false),
+    (UHU_DETECTION_STEM, 90.0, true),
 ];
 
 /// Abilities the keyword rules aim wrongly: retail `ability_bag/target`.
@@ -115,13 +130,15 @@ pub(crate) fn target_mode(stem: &str) -> Option<AbilityTargetMode> {
         "luftwaffe_officer_recon_mp"
         | "major_quick_recon_run"
         | "major_quick_recon_run_improved"
+        | "officer_recon_sweep"
+        | UHU_RECON_STEM
         | "scout_car_221_drop_medpack"
         | "drop_medpack_ability_half_track_mp"
         | "assault_pioneer_drop_medpack_ability_mp"
         | "isu152_concrete_piercing_round_mp"
         | "pershing_hvap_piercing_shot_ability" => AbilityTargetMode::GroundPoint,
         "terror_officer_force_retreat" => AbilityTargetMode::EnemyUnit,
-        "m3_equip_piat" | "m3_equip_vickers" => AbilityTargetMode::FriendlyUnit,
+        "m3_equip_piat" | "m3_equip_vickers" | HEROIC_CHARGE => AbilityTargetMode::FriendlyUnit,
         _ => return None,
     })
 }
@@ -233,6 +250,9 @@ pub struct HealArea {
     pub z: f32,
     pub radius: f32,
     pub secs: f32,
+    /// It ends when its squad moves off (`move_enable_modifier`).
+    #[serde(default)]
+    pub stationary: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -305,6 +325,7 @@ impl SimWorld {
         spec: &RetailAbilitySpec,
         aim: (f32, f32),
         target_squad: Option<SquadId>,
+        end: Option<(f32, f32)>,
     ) -> Option<bool> {
         let sq = self.squads.get(&squad_id)?;
         let (owner, team, x, z, yaw) = (sq.owner, sq.team, sq.x, sq.z, sq.facing_yaw);
@@ -538,17 +559,30 @@ impl SimWorld {
             }
             "luftwaffe_officer_recon_mp"
             | "major_quick_recon_run"
-            | "major_quick_recon_run_improved" => {
+            | "major_quick_recon_run_improved"
+            | "officer_recon_sweep"
+            | UHU_RECON_STEM => {
                 if !self.pay_kit_ability(squad_id, spec) {
                     return Some(false);
                 }
-                // The plane looks down its lane for its pass, or circles 75 m for 8 s.
+                // The Stuka, P-47 or Typhoon looks down its lane for its pass; the improved run's
+                // second P-47 circles 75 m for 8 s.
+                let lane = match stem {
+                    "luftwaffe_officer_recon_mp" | UHU_RECON_STEM => STUKA_RECON_LANE_M,
+                    "officer_recon_sweep" => TYPHOON_RECON_SIGHT_M,
+                    _ => P47_RECON_LANE_M,
+                };
                 let (radius, loiter) = if stem.ends_with("improved") {
                     (75.0, Some(8.0))
                 } else {
-                    (40.0, None)
+                    (lane, None)
                 };
-                self.launch_recon(owner, aim, radius, loiter, spec.display_name.clone());
+                // Flown from the click toward the second one (issue #87).
+                let aim = ReconAim {
+                    at: aim,
+                    heading: end.and_then(|nose| recon_flights::bearing(aim, nose)),
+                };
+                self.launch_recon(owner, aim, radius, lane, loiter, spec.display_name.clone());
                 Some(true)
             }
             "soviet_commissar_medic_timed_area_heal_mp" | "brit_medic_tommy_timed_area_heal_mp" => {
@@ -562,6 +596,27 @@ impl SimWorld {
                     z,
                     radius: 10.0,
                     secs: 30.0,
+                    stationary: false,
+                });
+                Some(true)
+            }
+            // The British medics' station (`medic_healing_aura_mp`, 15 m, 30 s): they stay put.
+            "medic_area_heal" => {
+                if !self.pay_kit_ability(squad_id, spec) {
+                    return Some(false);
+                }
+                if let Some(sq) = self.squads.get_mut(&squad_id) {
+                    sq.target_pos = None;
+                    sq.waypoints.clear();
+                }
+                self.m72.heals.push(HealArea {
+                    on: Some(squad_id),
+                    team,
+                    x,
+                    z,
+                    radius: 15.0,
+                    secs: 30.0,
+                    stationary: true,
                 });
                 Some(true)
             }
@@ -965,7 +1020,7 @@ impl SimWorld {
             })
         });
         self.m72.supervising = posts;
-        // The spotter plane circles its command vehicle: `loiter_area_radius` 70.
+        // The spotter plane keeps within 70 m of its command vehicle and sees 100 m all round.
         let mut planes = std::mem::take(&mut self.m72.spotter_planes);
         planes.retain(|id, secs| {
             *secs -= SIM_DT;
@@ -976,7 +1031,7 @@ impl SimWorld {
                 team: s.team,
                 x: s.x,
                 z: s.z,
-                radius: 70.0,
+                radius: TYPHOON_RECON_SIGHT_M,
                 remaining_secs: SIM_DT * 1.5,
             });
             *secs > 0.0
@@ -1106,6 +1161,7 @@ impl SimWorld {
                     z: a.z,
                     radius: 10.0,
                     secs: 30.0,
+                    stationary: false,
                 });
             }
             Act::Crate { munitions, fuel } => {
@@ -1251,6 +1307,9 @@ impl SimWorld {
                 let Some(s) = self.squads.get(&on).filter(|s| s.models > 0) else {
                     return false;
                 };
+                if a.stationary && (s.target_pos.is_some() || s.retreating) {
+                    return false;
+                }
                 (a.x, a.z) = (s.x, s.z);
             }
             a.secs -= SIM_DT;

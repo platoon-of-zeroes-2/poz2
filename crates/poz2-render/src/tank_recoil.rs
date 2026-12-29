@@ -268,6 +268,7 @@ mod tests {
             is_sniper: false,
             sniper_kill: false,
             weapon_stem: poz2_sim::combat::weapon_stem::WeaponStem::EMPTY,
+            ..Default::default()
         };
         let through = hull_blow(&w, &shot).expect("a blow");
         assert_eq!((through.squad, through.dir), (struck, Vec2::X));

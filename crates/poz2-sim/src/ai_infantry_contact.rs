@@ -242,15 +242,7 @@ pub(crate) fn back_from(obs: &PlayerObservation, sq: &ObservedSquad, e: &Observe
     let (vx, vz) = (ax + 0.8 * hx / h, az + 0.8 * hz / h);
     let v = vx.phypot(vz).max(0.1);
     let (x, z) = (sq.x + vx / v * STEP_BACK_M, sq.z + vz / v * STEP_BACK_M);
-    let (mx, mz) = obs.map_half_extent;
-    let within = |v: f32, h: f32| {
-        if h > 10.0 {
-            v.clamp(5.0 - h, h - 5.0)
-        } else {
-            v
-        }
-    };
-    (within(x, mx), within(z, mz))
+    obs.kept_on_map((x, z), 5.0)
 }
 
 // ---------------------------------------------------------------------------- BUG-558
@@ -474,13 +466,13 @@ impl TacticalAiController {
             .map(|e| (dist_sq(e.x, e.z, sq.x, sq.z), e))
             .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.squad_id.cmp(&b.1.squad_id)))
             .map(|f| (f.1.x, f.1.z));
-        let (mx, mz) = obs.map_half_extent;
+        let room = (obs.map_half_extent.0 > 10.0).then(|| obs.battlefield().inset(4.0));
         let mut best: Option<(f32, (f32, f32))> = None;
         for k in 0..12 {
             let a = k as f32 * std::f32::consts::TAU / 12.0;
             for step in [3.0f32, 4.0, 5.0, 6.0, 7.0, 8.0, 10.0, 12.0] {
                 let (x, z) = (sq.x + a.psin() * step, sq.z + a.pcos() * step);
-                if mx > 10.0 && (x.abs() > mx - 4.0 || z.abs() > mz - 4.0) {
+                if room.is_some_and(|b| !b.contains(x, z)) {
                     break;
                 }
                 if !clear(x, z) {

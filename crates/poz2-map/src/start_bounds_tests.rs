@@ -1,4 +1,4 @@
-//! Milestone 82 (BUG-465): every start bubble of the 44 ranked maps sits inside the
+//! Milestone 82 (BUG-465): every start bubble of the ranked maps sits inside the
 //! playable border. Returns early when the install is not mounted.
 use crate::portable_math::PortableMath;
 use super::*;
@@ -86,7 +86,7 @@ fn m82_probe_start_bubbles() {
     }
 }
 
-/// BUG-465: every start of the 44 ranked maps (Moscow Outskirts included) has a base's worth
+/// BUG-465: every start of the ranked maps (Moscow Outskirts included) has a base's worth
 /// of ground inside the playable border, open ground round it, and both teams their starts.
 #[test]
 fn live_bug465_every_start_bubble_is_inside_the_playable_rect() {
@@ -122,11 +122,11 @@ fn live_bug465_every_start_bubble_is_inside_the_playable_rect() {
             }
         }
     }
-    assert_eq!(seen, 44);
+    assert_eq!(seen, RETAIL_AUTOMATCH_LINEUP.len());
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
-/// Moscow Outskirts by name: both layouts' starts sit well inside the border.
+/// Moscow Outskirts by name: its starts sit well inside the border.
 #[test]
 fn live_bug465_moscow_outskirts_starts_are_inside() {
     let Some(vfs) = mount() else { return };

@@ -595,8 +595,8 @@ pub enum Chrome {
     /// A pick slot holding a framed picture and a caption: dark when empty, warm when its
     /// edge is lit.
     Slot(Side),
-    /// A button of the main menu, whose rank says what it is made of.
-    Steel(Rank),
+    /// Plain gunmetal, whatever colours its painter gives it.
+    Steel,
     /// A command-card tile that only informs: a recessed readout, not a key. It looks the
     /// same under the pointer and while pressed.
     Info,
@@ -619,19 +619,6 @@ impl Side {
             None => Side::Neutral,
         }
     }
-}
-
-/// What a button of the main menu is for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Rank {
-    /// The one thing to do: brass.
-    Hero,
-    /// Another way to play: gunmetal with a brass stripe.
-    Play,
-    /// Everything else: plain gunmetal.
-    Utility,
-    /// Plain gunmetal that turns crimson under the pointer.
-    Quit,
 }
 
 /// A square picture of a taller sprite: shows the upper square (the face of a 3:4 commander
@@ -799,21 +786,6 @@ pub fn button_look(fill: Color, edge: Color, interaction: Interaction) -> Look {
     Look { plate: Plate::SteelMatte, tint: light }
 }
 
-/// The look of a main menu button of this `rank`.
-pub fn steel_look(rank: Rank, interaction: Interaction) -> Look {
-    let plate = match rank {
-        Rank::Hero => Plate::SteelBrass,
-        Rank::Play => Plate::SteelStripe,
-        Rank::Utility | Rank::Quit => Plate::SteelMatte,
-    };
-    let tint = match (rank, interaction) {
-        (Rank::Quit, Interaction::Hovered) => matte_tint(Color::srgb(0.40, 0.13, 0.12)),
-        (Rank::Quit, Interaction::Pressed) => matte_tint(Color::srgb(0.27, 0.08, 0.08)),
-        _ => pointer_tint(interaction),
-    };
-    Look { plate, tint }
-}
-
 /// The retail look of a passive box of `size` logical pixels.
 pub fn box_look(fill: Color, edge: Color, size: Vec2) -> Look {
     let (hue, sat, val) = hsv(fill);
@@ -934,7 +906,7 @@ pub fn paint_chrome(
             }
             Chrome::Tile => tile_look(paint.fill, paint.edge, interaction),
             Chrome::Slot(side) => slot_look(side, paint.edge, interaction),
-            Chrome::Steel(rank) => steel_look(rank, interaction),
+            Chrome::Steel => Look { plate: Plate::SteelMatte, tint: pointer_tint(interaction) },
             Chrome::Info => info_look(paint.edge),
             Chrome::Auto if button => button_look(paint.fill, paint.edge, interaction),
             Chrome::Auto => box_look(paint.fill, paint.edge, size),

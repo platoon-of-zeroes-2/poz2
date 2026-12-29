@@ -25,7 +25,6 @@ use crate::SessionPeerBridge;
 use crate::encyclopedia::Encyclopedia;
 use crate::gui::OptionsModalState;
 use crate::keybinds::KeybindConfig;
-use crate::map_vetoes::VetoPanel;
 use crate::player_cards::PlayerCardRegistry;
 use crate::player_loadouts_tab::LoadoutsTab;
 use crate::ui_chrome::NoChrome;
@@ -188,7 +187,6 @@ pub(crate) struct OpenSheets<'w> {
     book: Option<ResMut<'w, Encyclopedia>>,
     options: Option<ResMut<'w, OptionsModalState>>,
     keys: Option<ResMut<'w, KeybindConfig>>,
-    vetoes: Option<ResMut<'w, VetoPanel>>,
     loadouts: Option<ResMut<'w, LoadoutsTab>>,
     cards: Option<ResMut<'w, PlayerCardRegistry>>,
 }
@@ -204,9 +202,6 @@ impl OpenSheets<'_> {
         if let Some(keys) = self.keys.as_deref_mut().filter(|keys| keys.modal_open) {
             keys.modal_open = false;
             keys.listening_for = None;
-        }
-        if let Some(vetoes) = self.vetoes.as_deref_mut().filter(|vetoes| vetoes.open) {
-            vetoes.open = false;
         }
         if let Some(loadouts) = self.loadouts.as_deref_mut().filter(|loadouts| loadouts.open) {
             loadouts.open = false;

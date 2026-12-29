@@ -987,6 +987,7 @@ mod tests {
             is_sniper: false,
             sniper_kill: false,
             weapon_stem: WeaponStem::new(stem),
+            ..Default::default()
         }
     }
 

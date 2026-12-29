@@ -1376,8 +1376,9 @@ fn attack_ground_on_a_structure_deals_the_full_shell() {
     w.field_defenses.last_mut().unwrap().max_hp = 1000.0;
     w.field_defenses.last_mut().unwrap().hp = 1000.0;
     let mortar = unit(&mut w, 0, SquadRole::Mortar, 0.0, 0.0);
-    let shooter = w.squads[&mortar].clone();
-    w.m26_fire_attack_ground(&shooter, 0.0, 30.0);
+    w.apply_commands(0, &[SimCommand::AttackGround { squad_id: mortar, x: 0.0, z: 30.0 }]);
+    // Laying, aiming and the flight come first, and shells scatter: a few of them.
+    steps(&mut w, 40.0);
     let hp1 = w.field_defenses.iter().find(|d| d.id == 8830).unwrap().hp;
     assert!(hp1 < 1000.0, "the bunker took the shell: {hp1}");
 }

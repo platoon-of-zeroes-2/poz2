@@ -1194,38 +1194,16 @@ fn anti_aircraft_fire_brings_planes_down() {
         w.squads.get_mut(&aa).unwrap().has_quad_fifty = true;
         assert!(SimWorld::squad_fires_anti_aircraft(&w.squads[&aa]));
     }
-    // A fresh 1000 hp Stuka crossing at 50 m/s takes fire but gets through one pass.
-    let plane = w.launch_smoke_run(0, (-40.0, 0.0), (40.0, 0.0), "Smoke Bombs".into());
-    let mut lowest = AIRCRAFT_HP;
-    for _ in 0..(30 * SIM_TICK_HZ) {
-        w.step();
-        if !w.active_aircraft.iter().any(|a| a.id == plane) {
-            break;
+    // Four of them over the drop zone seldom let a Stuka through.
+    let mut down = 0;
+    for _ in 0..10 {
+        let plane = w.launch_smoke_run(0, (-40.0, 0.0), (40.0, 0.0), "Smoke Bombs".into());
+        while w.active_aircraft.iter().any(|a| a.id == plane) {
+            w.step();
         }
-        lowest = lowest.min(w.aircraft_hp(plane));
+        down += usize::from(w.plane_crash_of(plane).is_some());
     }
-    assert!(
-        lowest < AIRCRAFT_HP - 50.0,
-        "the AA guns hit the plane: {lowest} hp left"
-    );
-    assert!(
-        w.plane_crashes.is_empty(),
-        "one pass of four quads does not down a Stuka"
-    );
-
-    // A damaged plane on its next pass is brought down.
-    let plane = w.launch_smoke_run(0, (-40.0, 0.0), (40.0, 0.0), "Smoke Bombs".into());
-    w.step();
-    w.damage_aircraft(plane, AIRCRAFT_HP - 60.0, Some(1));
-    let mut down = false;
-    for _ in 0..(30 * SIM_TICK_HZ) {
-        w.step();
-        if !w.plane_crashes.is_empty() {
-            down = true;
-            break;
-        }
-    }
-    assert!(down, "the AA guns brought it down");
+    assert!((6..=10).contains(&down), "{down} of 10 planes shot down");
 
     // A Flak emplacement under the track fires too.
     let mut w = world(Faction::Soviet, Faction::Okw);

@@ -5,6 +5,8 @@ use super::commanders::commander_cards_tests::each;
 use super::abilities::execution_audit_tests::{army_of, foe_of, put, range_world, spawn};
 use super::*;
 use crate::combat::veterancy_and_ballistics_tests::{live, Live};
+use crate::vehicles::secondary_weapons_and_visuals_tests::body_entity;
+use crate::vehicles::vehicle_secondary_weapons::SecondaryMount;
 use crate::vehicle_arcs::{main_gun_half_arc_deg, retail_gun_arc_deg};
 use poz2_rgd::RgdValue;
 
@@ -162,6 +164,8 @@ fn live_secondary_guns_fire_inside_their_arc_and_range_only() {
             // matter; a machine gun fires on its own.
             let mg = [
                 "mg34", "mg42", "30cal", "50cal", "dt_", "besa", "vickers", "bren", "dshk",
+                // The Soviet bow and coaxial guns have no maker in their names.
+                "coaxial", "coaxil", "vehicle_hull", "hull_gun",
             ]
             .iter()
             .any(|k| gun.weapon_stem.contains(k));
@@ -187,8 +191,11 @@ fn live_secondary_guns_fire_inside_their_arc_and_range_only() {
                     m.hp_per_model = 1.0e6;
                     m.model_hps.fill(1.0e6);
                     let sq = &w.squads[&id];
-                    let inside = sq.secondary_weapons[gi].in_arc(sq.facing_yaw, sq.turret_yaw, yaw);
+                    let before = sq.secondary_bears(&sq.secondary_weapons[gi], yaw);
                     w.step();
+                    // A gun on another gun turns with it, within the tick.
+                    let sq = &w.squads[&id];
+                    let inside = before || sq.secondary_bears(&sq.secondary_weapons[gi], yaw);
                     let fired = w
                         .last_shots
                         .iter()
@@ -210,4 +217,236 @@ fn live_secondary_guns_fire_inside_their_arc_and_range_only() {
     .flatten()
     .collect();
     assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+// ---- issue #98: both machine guns, and whose shot it was -----------------------------------
+
+/// A T-34/76 fires its coaxial and its bow gun together at infantry ahead of it, and each
+/// burst goes out round by round for as long as retail says it lasts.
+#[test]
+fn live_issue98_a_t34_fires_its_coaxial_and_hull_guns_together() {
+    let Some(l) = live() else { return };
+    let mut w = range_world(&l.db, Faction::Soviet, 98);
+    let tank = spawn(&mut w, &l, 0, "t_34_76_squad_mp", 0.0, 0.0, 0.0).unwrap();
+    let men = spawn(&mut w, &l, 1, "volksgrenadier_squad_mp", 0.0, 18.0, 0.0).unwrap();
+    let guns: Vec<(u8, SecondaryMount)> =
+        w.squads[&tank].secondary_weapons.iter().map(|g| (g.hardpoint, g.mount)).collect();
+    let of = |mount| guns.iter().find(|g| g.1 == mount).unwrap_or_else(|| panic!("{guns:?}")).0;
+    let (coax, hull) = (of(SecondaryMount::Coaxial), of(SecondaryMount::Hull));
+    let (mut together, mut late) = (false, BTreeMap::<u8, u32>::new());
+    let mut sums = BTreeMap::<u8, (u32, u32)>::new();
+    for _ in 0..12 * SIM_TICK_HZ {
+        put(&mut w, tank, 0.0, 0.0, 0.0);
+        put(&mut w, men, 0.0, 18.0, 0.0);
+        let m = w.squads.get_mut(&men).unwrap();
+        m.hold_fire = true;
+        m.model_hps.fill(1.0e6);
+        w.step();
+        let mut now = BTreeSet::new();
+        for (i, s) in w.last_shots.iter().enumerate() {
+            let Some(hp) = s.hardpoint.filter(|hp| s.shooter_id == Some(tank) && (*hp == coax || *hp == hull))
+            else {
+                continue;
+            };
+            now.insert(hp);
+            let r = w.last_burst_rounds.iter().find(|r| r.shot_index == i).expect("its rounds");
+            if r.follow_up {
+                assert!(!s.hit, "damage is dealt once, with the first row");
+                *late.entry(hp).or_default() += 1;
+                sums.get_mut(&hp).unwrap().0 += r.rounds;
+            } else {
+                if let Some((sum, burst)) = sums.insert(hp, (r.rounds, r.rounds_in_burst)) {
+                    assert_eq!(sum, burst, "hardpoint {hp}: a whole burst");
+                }
+            }
+        }
+        together |= now.len() == 2;
+    }
+    assert!(together, "never at once");
+    assert!(late.len() == 2 && late.values().all(|n| *n > 4), "{late:?}");
+}
+
+/// Every shot a vehicle fires names the vehicle and the hardpoint of the gun that fired it.
+#[test]
+fn live_issue98_every_vehicle_shot_names_its_shooter_and_hardpoint() {
+    let Some(l) = live() else { return };
+    let stems = vehicles(&l);
+    let results: Vec<(usize, Vec<String>)> = each(&stems, |stem| {
+        let mut out = Vec::new();
+        let army = army_of(&l.db, stem);
+        let foe = if foe_of(army) == Faction::Soviet { "conscript_squad_mp" } else { "grenadier_squad_mp" };
+        let mut w = range_world(&l.db, army, 3);
+        let Some(id) = spawn(&mut w, &l, 0, stem, 0.0, 0.0, 0.0) else {
+            return (0, out);
+        };
+        if !w.squads[&id].role.is_vehicle() {
+            return (0, out);
+        }
+        let men = spawn(&mut w, &l, 1, foe, 0.0, 18.0, 0.0).unwrap();
+        let mut shots = 0;
+        for _ in 0..8 * SIM_TICK_HZ {
+            put(&mut w, men, 0.0, 18.0, 0.0);
+            let m = w.squads.get_mut(&men).unwrap();
+            m.hold_fire = true;
+            m.model_hps.fill(1.0e6);
+            w.step();
+            let sq = &w.squads[&id];
+            for s in w.last_shots.iter().filter(|s| s.team == 0) {
+                shots += 1;
+                let gun = s.hardpoint.and_then(|hp| {
+                    if hp == sq.main_hardpoint() {
+                        return Some(sq.weapon.weapon_stem.as_str());
+                    }
+                    sq.secondary_weapons
+                        .iter()
+                        .find(|g| g.hardpoint == hp && g.weapon_stem == s.weapon_stem.as_str())
+                        .map(|g| g.weapon_stem.as_str())
+                        .or_else(|| {
+                            (hp == sq.main_hardpoint() + 1)
+                                .then(|| sq.slot_weapons.first().map(|g| g.weapon.weapon_stem.as_str()))?
+                        })
+                });
+                if s.shooter_id != Some(id) || gun != Some(s.weapon_stem.as_str()) {
+                    out.push(format!(
+                        "{stem}: {} by {:?} at {:?}, which holds {gun:?}",
+                        s.weapon_stem.as_str(), s.shooter_id, s.hardpoint
+                    ));
+                }
+            }
+        }
+        out.dedup();
+        out.truncate(3);
+        (shots, out)
+    });
+    let armed = results.iter().filter(|r| r.0 > 0).count();
+    let faults: Vec<&String> = results.iter().flat_map(|r| &r.1).collect();
+    assert!(faults.is_empty(), "{faults:#?}");
+    assert!(armed > 50, "only {armed} vehicles fired");
+}
+
+/// Each secondary hangs on the hardpoint retail's `parent_hardpoint` names.
+#[test]
+fn live_issue98_secondaries_hang_on_their_retail_hardpoint() {
+    let Some(l) = live() else { return };
+    let mut checked = 0;
+    for stem in vehicles(&l) {
+        let Some(bp) = l.try_blueprint(&stem) else { continue };
+        let Some((_, body, _)) = body_entity(&l, &stem) else { continue };
+        let Some(list) = body.get_path(&["combat_ext", "hardpoints"]).and_then(RgdValue::as_table) else {
+            continue;
+        };
+        for g in bp.secondary_weapons.iter().filter(|g| g.required_upgrade.is_none()) {
+            let raw = list.entries[usize::from(g.hardpoint) - 1]
+                .value
+                .as_table()
+                .and_then(|t| t.get("parent_hardpoint"))
+                .and_then(|v| v.as_f32())
+                .filter(|p| *p >= 1.0)
+                .map(|p| p as u8);
+            assert_eq!(g.parent, raw, "{stem} {}", g.weapon_stem);
+            checked += 1;
+        }
+    }
+    assert!(checked > 60, "{checked}");
+}
+
+/// The Crocodile's coaxial machine gun turns with the 75 mm it hangs on, not with the bow
+/// flamethrower.
+#[test]
+fn live_issue98_the_crocodiles_coaxial_gun_follows_its_75mm() {
+    let Some(l) = live() else { return };
+    let mut w = range_world(&l.db, Faction::British, 5);
+    let tank = spawn(&mut w, &l, 0, "churchill_crocodile_mp", 0.0, 0.0, 0.0).unwrap();
+    let men = spawn(&mut w, &l, 1, "grenadier_squad_mp", 20.0, 0.0, 0.0).unwrap();
+    let coax = w.squads[&tank]
+        .secondary_weapons
+        .iter()
+        .find(|g| g.parent.is_some_and(|p| p != w.squads[&tank].main_hardpoint()))
+        .expect("a gun on another gun")
+        .hardpoint;
+    let mut fired = false;
+    for _ in 0..15 * SIM_TICK_HZ {
+        put(&mut w, tank, 0.0, 0.0, 0.0);
+        put(&mut w, men, 20.0, 0.0, 0.0);
+        let m = w.squads.get_mut(&men).unwrap();
+        m.hold_fire = true;
+        m.model_hps.fill(1.0e6);
+        w.step();
+        fired |= w.last_shots.iter().any(|s| s.shooter_id == Some(tank) && s.hardpoint == Some(coax));
+    }
+    assert!(fired, "at an enemy on its beam");
+}
+
+/// A shot saved before it named its shooter still loads.
+#[test]
+fn issue98_an_older_shot_loads_without_its_shooter() {
+    let shot = ShotEvent {
+        shooter_id: Some(7),
+        hardpoint: Some(2),
+        ..Default::default()
+    };
+    let mut json = serde_json::to_value(shot).unwrap();
+    let back: ShotEvent = serde_json::from_value(json.clone()).unwrap();
+    assert_eq!((back.shooter_id, back.hardpoint), (Some(7), Some(2)));
+    let map = json.as_object_mut().unwrap();
+    map.remove("shooter_id");
+    map.remove("hardpoint");
+    let old: ShotEvent = serde_json::from_value(json).unwrap();
+    assert_eq!((old.shooter_id, old.hardpoint), (None, None));
+}
+
+/// With Prioritize Vehicles on the 75 mm fires at no infantry, and while it loads at nobody:
+/// it lays on them all the same, and the coaxial gun that hangs on it goes on firing.
+#[test]
+fn live_issue98_a_held_or_empty_cannon_still_lays_its_coaxial_gun() {
+    let Some(l) = live() else { return };
+    let mut last = None;
+    for held in [true, false] {
+        let mut w = range_world(&l.db, Faction::British, 6);
+        let tank = spawn(&mut w, &l, 0, "churchill_crocodile_mp", 0.0, 0.0, 0.0).unwrap();
+        let men = spawn(&mut w, &l, 1, "grenadier_squad_mp", 0.0, 20.0, 0.0).unwrap();
+        let sq = w.squads.get_mut(&tank).unwrap();
+        assert!(sq.supports_prioritize_vehicles());
+        sq.prioritize_vehicles = held;
+        let (coax, cannon) = sq
+            .secondary_weapons
+            .iter()
+            .find_map(|g| Some((g.hardpoint, g.parent.filter(|p| *p != sq.main_hardpoint())?)))
+            .expect("a gun on another gun");
+        // It shot at something behind it last.
+        let gun = sq.secondary_weapons.iter_mut().find(|g| g.hardpoint == cannon).unwrap();
+        gun.laid_yaw = Some(std::f32::consts::PI);
+        if !held {
+            gun.cooldown_secs = 60.0;
+        }
+        let (mut spoke, mut shells) = (false, 0);
+        for _ in 0..8 * SIM_TICK_HZ {
+            put(&mut w, tank, 0.0, 0.0, 0.0);
+            put(&mut w, men, 0.0, 20.0, 0.0);
+            let m = w.squads.get_mut(&men).unwrap();
+            m.hold_fire = true;
+            m.model_hps.fill(1.0e6);
+            w.step();
+            let by = |hp| {
+                w.last_shots
+                    .iter()
+                    .filter(|s| s.shooter_id == Some(tank) && s.hardpoint == Some(hp))
+                    .count()
+            };
+            spoke |= by(coax) > 0;
+            shells += by(cannon);
+        }
+        assert!(spoke, "the coaxial gun, held {held}");
+        assert_eq!(shells, 0, "the cannon, held {held}");
+        last = Some((w, tank, cannon));
+    }
+    let (w, tank, cannon) = last.unwrap();
+    // Where it is laid is part of the state two machines compare.
+    let mut other = w.clone();
+    let gun = |w: &mut SimWorld| {
+        let sq = w.squads.get_mut(&tank).unwrap();
+        sq.secondary_weapons.iter_mut().find(|g| g.hardpoint == cannon).unwrap().laid_yaw = Some(1.5);
+    };
+    gun(&mut other);
+    assert_ne!(w.state_hash(), other.state_hash());
 }

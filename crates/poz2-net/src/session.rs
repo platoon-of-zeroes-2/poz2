@@ -29,7 +29,7 @@ use crate::session_proto::{
     SessionPhase, SessionSeat, TELESTRATOR_MAX_POINTS, token_digest,
 };
 use crate::reject;
-use crate::sides::{MapSides, army_for_side, team_is_allied};
+use crate::sides::{ArmySides, MapSides, army_for_side, stock_faction, team_is_allied};
 use crate::start_countdown::{Attendee, MIN_PLAYERS, START_COUNTDOWN_MS, StartCountdown, cancelled_by};
 use crate::stats_check::{clean_hash, ranked_stats_refusal, stats_conflict};
 
@@ -82,6 +82,9 @@ pub struct SessionConfig {
     /// Which end of the map each team starts from in the first match. [`MapSides::Random`] asks
     /// the coin of the new lobby's session id.
     pub map_sides: MapSides,
+    /// Which team is the Allies until somebody picks an army. An automatch has its armies
+    /// from its players and does not ask.
+    pub army_sides: ArmySides,
     /// How long the players have to call off a start by the lobby host
     /// ([`NetMsg::ForceStart`]), when there are two or more of them. `0` starts at once.
     pub start_countdown_ms: u32,
@@ -196,7 +199,7 @@ impl Default for SessionConfig {
             host_player: None,
             data_dir: None,
             save_replays: false,
-            rules: poz2_sim::MatchRules::default(),
+            rules: poz2_sim::MatchRules::lobby_default(),
             host_pause_override: false,
             automatch: None,
             silence_ms: 20_000,
@@ -204,6 +207,7 @@ impl Default for SessionConfig {
             spectator_policy: SpectatorPolicy::default(),
             expected_stats_hash: None,
             map_sides: MapSides::Standard,
+            army_sides: ArmySides::AlliesFirst,
             start_countdown_ms: START_COUNTDOWN_MS,
         }
     }
@@ -466,6 +470,8 @@ pub struct SessionCore {
     match_id: u64,
     seed: u64,
     sides_swapped: bool,
+    /// The team that is the Allies as long as no army says otherwise.
+    allies_team: u8,
     paused: bool,
     pause_votes: BTreeSet<PlayerId>,
     /// When the open pause vote got its first vote.
@@ -546,13 +552,12 @@ fn clean_labels(list: Vec<String>) -> Vec<String> {
     list.iter().take(MAX_LOADOUT_ENTRIES).map(|entry| clean_label(entry, MAX_LOADOUT_CHARS)).collect()
 }
 
-fn default_faction(team: u8) -> &'static str {
-    if team == 0 { "soviet" } else { "german" }
-}
-
 impl SessionCore {
     /// Fresh lobby with `team_size.seats()` open seats (player ids `1..=seats`).
     pub fn new(cfg: SessionConfig, elo: PrivateEloStore) -> Self {
+        // Public, so it must not reveal the generator behind the draft's coin flips.
+        let session_id = entropy();
+        let allies_team = if cfg.automatch.is_some() { 0 } else { cfg.army_sides.allies_team(session_id) };
         let seats = (0..cfg.team_size.seats())
             .map(|index| {
                 let team = (index % 2) as u8;
@@ -562,7 +567,7 @@ impl SessionCore {
                         name: String::new(),
                         team,
                         start_position: 0,
-                        faction_code: default_faction(team).to_string(),
+                        faction_code: stock_faction(team, allies_team).to_string(),
                         commanders: Vec::new(),
                         bulletins: Vec::new(),
                         status: SeatStatus::Open,
@@ -618,8 +623,6 @@ impl SessionCore {
         let mut rules = cfg.rules.sanitized();
         // Start picks travel only through `ClaimStartSpot`: the lobby is public to both teams.
         rules.team_start_assignments.clear();
-        // Public, so it must not reveal the generator behind the draft's coin flips.
-        let session_id = entropy();
         let sides_swapped = cfg.map_sides.swapped(session_id);
         let mut core = Self {
             cfg,
@@ -632,6 +635,7 @@ impl SessionCore {
             match_id: 0,
             seed: 0,
             sides_swapped,
+            allies_team,
             paused: false,
             pause_votes: BTreeSet::new(),
             pause_vote_since_ms: 0,
@@ -715,6 +719,9 @@ impl SessionCore {
                 }
             })
             .collect();
+        // Another host tossed its own coin; the armies say how that one fell.
+        let armies = core.seats.iter().map(|seat| (seat.view.team, seat.view.faction_code.as_str()));
+        core.allies_team = u8::from(!team_is_allied(armies, 0, 0));
         // The seats that stayed out of the match open again for the next one.
         core.playing = core.seats.iter().map(|seat| seat.view.player_id).collect();
         for mut seat in Self::new(core.cfg.clone(), PrivateEloStore::in_memory()).seats {
@@ -723,7 +730,9 @@ impl SessionCore {
             if core.seat_index(seat.view.player_id).is_none() {
                 if team_is_full {
                     seat.view.team = 1 - seat.view.team.min(1);
-                    seat.view.faction_code = default_faction(seat.view.team).to_string();
+                }
+                if core.cfg.automatch.is_none() {
+                    seat.view.faction_code = stock_faction(seat.view.team, core.allies_team).to_string();
                 }
                 core.seats.push(seat);
             }
@@ -1608,10 +1617,11 @@ impl SessionCore {
         let team = self.seats[index].view.team;
         // Milestone 78: an automatch seat stays reserved for its queued player and army.
         let reserved = self.cfg.automatch.is_some();
+        let allies_team = self.allies_team;
         let seat = &mut self.seats[index];
         if !reserved {
             seat.view.name.clear();
-            seat.view.faction_code = default_faction(team).to_string();
+            seat.view.faction_code = stock_faction(team, allies_team).to_string();
         }
         seat.view.status = SeatStatus::Open;
         seat.view.ready = false;
@@ -1638,7 +1648,7 @@ impl SessionCore {
         let allied = {
             let others = self.seats.iter().filter(|s| s.view.status != SeatStatus::Open && s.view.player_id != own);
             let armies = others.map(|seat| (seat.view.team, seat.view.faction_code.as_str()));
-            team_is_allied(armies, self.seats[index].view.team)
+            team_is_allied(armies, self.seats[index].view.team, self.allies_team)
         };
         let seat = &mut self.seats[index].view;
         let army = army_for_side(&seat.faction_code, allied);
@@ -1673,7 +1683,8 @@ impl SessionCore {
             let seat = self.seats[i].view.player_id;
             self.start_picks.remove(&seat);
             if self.seats[i].view.status == SeatStatus::Open {
-                self.seats[i].view.faction_code = default_faction(self.seats[i].view.team).to_string();
+                self.seats[i].view.faction_code =
+                    stock_faction(self.seats[i].view.team, self.allies_team).to_string();
             } else {
                 self.fit_army(i);
             }
@@ -2058,6 +2069,7 @@ impl SessionCore {
         let mut fresh: Vec<usize> = Vec::new();
         self.map.clone_from(&draft.map);
         let mut left: Vec<u8> = Vec::new();
+        let allies_team = self.allies_team;
         for (index, seat) in self.seats.iter_mut().enumerate() {
             let pid = seat.view.player_id;
             if let Some(team) = teams.iter().position(|t| t.contains(&pid)) {
@@ -2066,7 +2078,7 @@ impl SessionCore {
                     left.push(seat.view.team);
                     fresh.push(index);
                     seat.view.team = team;
-                    seat.view.faction_code = default_faction(team).to_string();
+                    seat.view.faction_code = stock_faction(team, allies_team).to_string();
                     // The old army's picks mean nothing to the new one.
                     seat.view.commanders.clear();
                     seat.view.bulletins.clear();
@@ -2199,7 +2211,11 @@ impl SessionCore {
         self.reset_clock();
         // Milestone 47: the teams' secret start picks go out only now, in the match rules.
         if self.rules.is_team_pick() {
-            self.rules.team_start_assignments = self.team_start_assignments();
+            let mut picks = self.team_start_assignments();
+            if automatch {
+                self.fill_start_picks(&mut picks);
+            }
+            self.rules.team_start_assignments = picks;
         }
         let lobby = self.lobby();
         self.tell_all(NetMsg::MatchStart { lobby });
@@ -2413,6 +2429,27 @@ impl SessionCore {
         if !picks.is_empty() {
             self.send(vec![conn], NetMsg::TeamStartPicks { team, picks });
         }
+    }
+
+    /// Issue #63: every automatch seat that let the countdown run out without a start gets the
+    /// lowest one its team has left, in seat order. The sim would put it there anyway
+    /// (`poz2_sim`'s `resolve_team_start_slots`); so the match and its replay say who starts where.
+    fn fill_start_picks(&self, picks: &mut Vec<(poz2_sim::PlayerId, usize)>) {
+        let mut ids = self.playing.clone();
+        ids.sort_unstable();
+        let teams: Vec<Option<u8>> =
+            ids.iter().map(|pid| self.seat_index(*pid).map(|i| self.seats[i].view.team)).collect();
+        let team = |sim: poz2_sim::PlayerId| teams.get(usize::from(sim)).copied().flatten();
+        for sim in (0..ids.len()).map(|sim| sim as poz2_sim::PlayerId) {
+            if picks.iter().any(|(p, _)| *p == sim) {
+                continue;
+            }
+            let taken = |spot: usize| picks.iter().any(|&(p, s)| s == spot && team(p) == team(sim));
+            if let Some(spot) = (0..self.cfg.team_size.per_team()).find(|&spot| !taken(spot)) {
+                picks.push((sim, spot));
+            }
+        }
+        picks.sort_unstable();
     }
 
     /// The finished Team Pick assignments for the sim: `(sim player, spot)`, where sim
@@ -3898,7 +3935,7 @@ mod tests {
         };
         core.on_message(2, NetMsg::SetMatchRules { rules: rules.clone() }, 1);
         assert!(!errors_to(&core.drain_outbound(), 2).is_empty());
-        assert_eq!(core.rules(), &poz2_sim::MatchRules::default());
+        assert_eq!(core.rules(), &poz2_sim::MatchRules::lobby_default());
         core.on_message(1, NetMsg::SetMatchRules { rules: rules.clone() }, 1);
         assert_eq!(core.rules(), &rules.sanitized(), "sanitized: tax capped");
         assert_eq!(core.lobby().rules.resource_transfer_tax_pct, 50);
@@ -4117,7 +4154,8 @@ mod m47_tests {
 
     #[test]
     fn picks_are_refused_without_team_pick_and_the_host_cannot_inject_them() {
-        let mut core = SessionCore::new(cfg(), PrivateEloStore::in_memory());
+        let classic = SessionConfig { rules: poz2_sim::MatchRules::default(), ..cfg() };
+        let mut core = SessionCore::new(classic, PrivateEloStore::in_memory());
         let p1 = join(&mut core, 1);
         join(&mut core, 2);
         core.drain_outbound();

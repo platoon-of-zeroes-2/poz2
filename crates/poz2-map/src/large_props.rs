@@ -14,7 +14,7 @@
 //! `walkable_surface_ext`: soldiers climb on it in retail too, so it is not here.
 //!
 //! `poz2-sim/src/large_props_tests.rs` checks the table against the installed game and
-//! every placed one against the compiled grid of the 44 ranked maps.
+//! every placed one against the compiled grid of the ranked maps.
 
 use crate::{CrushTier, PlacedEntity, RetailSolidProp, SolidFootprint};
 

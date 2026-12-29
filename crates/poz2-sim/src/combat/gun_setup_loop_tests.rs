@@ -430,3 +430,165 @@ fn friends_do_not_unsettle_a_gun_beside_a_house() {
         }
     }
 }
+
+// ---- two guns on one spot (issue #93) -------------------------------------------------------
+
+/// Corners of the ground the gun of squad `id` stands on, and its middle.
+fn ground(w: &SimWorld, id: SquadId) -> ([(f32, f32); 4], (f32, f32)) {
+    let sq = &w.squads[&id];
+    let f = combat::gun_footprints::gun_footprint(&sq.retail_squad, sq.role).expect("a gun");
+    let (s, c) = sq.facing_yaw.psin_cos();
+    let at = |a: f32, b: f32| (sq.x + s * a + c * b, sq.z + c * a - s * b);
+    let (a0, a1, b) = (-f.back, f.front, f.half_width);
+    ([at(a0, -b), at(a0, b), at(a1, b), at(a1, -b)], (sq.x, sq.z))
+}
+
+/// Every gun of `ids` is down and none of them stands on another's ground.
+fn all_clear(w: &SimWorld, ids: &[SquadId], case: &str) {
+    for (n, &a) in ids.iter().enumerate() {
+        assert!(w.squads[&a].setup_progress >= 1.0, "{case}: gun {n} never went down");
+        for &b in &ids[..n] {
+            let ((box_a, at_a), (box_b, at_b)) = (ground(w, a), ground(w, b));
+            let apart = (at_a.0 - at_b.0).phypot(at_a.1 - at_b.1);
+            assert!(apart > 2.25, "{case}: middles {apart:.2} m apart");
+            // Some edge of one of them has all of the other beyond it.
+            let split = [(&box_a, &box_b), (&box_b, &box_a)].into_iter().any(|(p, q)| {
+                (0..4).any(|i| {
+                    let (u, v) = (p[i], p[(i + 1) % 4]);
+                    let side = |r: (f32, f32)| (v.0 - u.0) * (r.1 - u.1) - (v.1 - u.1) * (r.0 - u.0);
+                    let own = side(p[(i + 2) % 4]).signum();
+                    q.iter().all(|&r| side(r) * own < 0.0)
+                })
+            });
+            assert!(split, "{case}: {box_a:?} on {box_b:?}");
+        }
+    }
+}
+
+fn fresh_gun(w: &mut SimWorld, stem: (PlayerId, &str), x: f32, z: f32) -> SquadId {
+    let id = gun(w, stem, x, z, 0.0);
+    w.squads.get_mut(&id).unwrap().setup_progress = 0.0;
+    id
+}
+
+/// Two guns of a kind, and three, told to go to one point set up side by side.
+#[test]
+fn issue93_guns_sent_to_one_point_set_up_side_by_side() {
+    for stem in GUNS {
+        for from in [&[(-14.0, 0.0), (14.0, 0.0)][..], &[(-14.0, 0.0), (14.0, 0.0), (0.0, -14.0)][..]] {
+            let mut w = field();
+            let ids: Vec<SquadId> =
+                from.iter().map(|&(x, z)| fresh_gun(&mut w, stem, x, z)).collect();
+            for &id in &ids {
+                order(&mut w, id, face(id, (0.0, 0.0), 0.3));
+            }
+            watch(&mut w, ids[0], 40, |_, _| {});
+            let case = format!("{stem:?} x{}", ids.len());
+            all_clear(&w, &ids, &case);
+            // They stay there, however often they are told again.
+            let at: Vec<_> = ids.iter().map(|id| (w.squads[id].x, w.squads[id].z)).collect();
+            let last = ids[ids.len() - 1];
+            let t = watch(&mut w, last, 30, |w, n| {
+                if each_second(n) {
+                    for &id in &ids {
+                        order(w, id, face(id, (0.0, 0.0), 0.3));
+                    }
+                }
+            });
+            assert_eq!((t.ups, t.ready), (0, t.ticks), "{case}: {t:?}");
+            for (id, was) in ids.iter().zip(at) {
+                assert_eq!((w.squads[id].x, w.squads[id].z), was, "{case}: moved");
+            }
+            all_clear(&w, &ids, &case);
+        }
+    }
+}
+
+/// A gun that is down stays where it is when another is sent onto it; the other comes to
+/// stand beside it, and has the spot once the first has left.
+#[test]
+fn issue93_the_gun_that_is_down_keeps_its_ground() {
+    for stem in GUNS {
+        let mut w = field();
+        let first = gun(&mut w, stem, 0.0, 0.0, 0.0);
+        let second = fresh_gun(&mut w, stem, 0.0, -16.0);
+        order(&mut w, second, face(second, (0.0, 0.0), 0.0));
+        let t = watch(&mut w, first, 40, |_, _| {});
+        assert_eq!((t.ups, t.ready), (0, t.ticks), "{stem:?}: {t:?}");
+        assert_eq!((w.squads[&first].x, w.squads[&first].z), (0.0, 0.0), "{stem:?}");
+        all_clear(&w, &[first, second], &format!("{stem:?}"));
+        let (x, z) = (w.squads[&second].x, w.squads[&second].z);
+        assert!(x.abs() > z.abs(), "{stem:?}: beside it, not at ({x:.1}, {z:.1})");
+
+        order(&mut w, first, face(first, (0.0, 30.0), 0.0));
+        watch(&mut w, first, 30, |_, _| {});
+        order(&mut w, second, face(second, (0.0, 0.0), 0.0));
+        watch(&mut w, second, 30, |_, _| {});
+        let s = &w.squads[&second];
+        assert!(s.x.phypot(s.z) < 0.6, "{stem:?}: ({:.1}, {:.1})", s.x, s.z);
+        assert!(s.setup_progress >= 1.0, "{stem:?}");
+    }
+}
+
+/// With a house beside the spot both keep clear of it as well as of each other.
+#[test]
+fn issue93_two_guns_beside_a_house_clear_it_and_each_other() {
+    for stem in GUNS {
+        let mut w = field();
+        house(&mut w, 9606, 7.0, 0.0, 4.0, 6.0);
+        let ids = [fresh_gun(&mut w, stem, 0.0, -14.0), fresh_gun(&mut w, stem, -2.0, -14.0)];
+        for id in ids {
+            order(&mut w, id, face(id, (1.5, 0.0), 0.0));
+        }
+        watch(&mut w, ids[0], 45, |_, _| {});
+        all_clear(&w, &ids, &format!("{stem:?}"));
+        for id in ids {
+            assert!(ground(&w, id).0.iter().all(|c| c.0 < 3.0 || c.1.abs() > 6.0), "{stem:?}");
+        }
+    }
+}
+
+/// Riflemen who crowd a gun that is down step aside; it is not shoved.
+#[test]
+fn issue93_nobody_shoves_a_gun_that_is_down() {
+    for stem in GUNS {
+        let mut w = field();
+        let id = gun(&mut w, stem, 0.0, 0.0, 0.0);
+        let mate = w.spawn_squad(stem.0, SquadRole::LineInfantry).unwrap();
+        put(&mut w, mate, 0.4, 0.3, 0.0);
+        let t = watch(&mut w, id, 20, |_, _| {});
+        assert_eq!((t.ups, t.ready), (0, t.ticks), "{stem:?}: {t:?}");
+        assert_eq!((w.squads[&id].x, w.squads[&id].z), (0.0, 0.0), "{stem:?}");
+    }
+}
+
+/// A machine gun walked into a trench stands where the trench says: a gun beside the trench
+/// does not keep it from setting up.
+#[test]
+fn issue93_a_gun_beside_a_trench_does_not_hold_up_the_one_in_it() {
+    let mut w = field();
+    w.rules.walk_in_trenches = true;
+    let at_gun = gun(&mut w, (1, "pak40_75mm_at_gun_squad_mp"), 0.0, 3.0, 0.0);
+    let trench = crate::base::base_territory_and_bunker_tests::finished_defense(
+        &mut w,
+        1,
+        FieldDefenseKind::SlitTrench,
+        0.0,
+        0.0,
+        0.0,
+    );
+    let mg = gun(&mut w, MACHINE_GUNS[1], 0.0, 0.0, 0.0);
+    w.squads.get_mut(&mg).unwrap().setup_progress = 0.0;
+    for id in [at_gun, mg] {
+        w.squads.get_mut(&id).unwrap().hold_fire = true;
+    }
+    let mut ready = None;
+    for n in 0..12 * SIM_TICK_HZ {
+        w.step();
+        if ready.is_none() && w.squads[&mg].setup_progress >= 1.0 {
+            ready = Some(n);
+        }
+    }
+    assert_eq!(w.m42.fighting_positions.get(&trench), Some(&mg), "it is in the trench");
+    assert!(ready.is_some_and(|n| n < 6 * SIM_TICK_HZ), "{ready:?}");
+}

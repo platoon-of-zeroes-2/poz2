@@ -1590,15 +1590,21 @@ mod m60_lane_c_cursor_tests {
     /// Past the edge of the ground and on the sky, where the pointer has no ground point.
     #[test]
     fn the_world_context_knows_the_edge_of_the_map() {
-        let sim = crate::m21_render_clarity_tests::sim_with(crate::m20_replay_tests::flat_world(3), crate::FogPov::Team0Blue);
-        let (hw, hh) = (sim.world.playable_width * 0.5, sim.world.playable_height * 0.5);
+        let mut world = crate::m20_replay_tests::flat_world(3);
+        // The painted frame, off the middle of the map as on most of retail's.
+        let b = poz2_map::PlayableBounds { min_x: -70.0, max_x: 50.0, min_z: -30.0, max_z: 90.0 };
+        world.playable_frame = Some(b);
+        let sim = crate::m21_render_clarity_tests::sim_with(world, crate::FogPov::Team0Blue);
         let kind = |x: f32, z: f32| {
             let ctrl = PlayerControlState { hover_world: Some(Vec3::new(x, 0.0, z)), ..Default::default() };
             select_cursor_kind(&cursor_context_from_world(&ctrl, &sim, None))
         };
-        assert_ne!(kind(hw - 0.5, 0.0), CursorKind::CantMove);
-        assert_eq!(kind(hw + 0.5, 0.0), CursorKind::CantMove);
-        assert_eq!(kind(0.0, -hh - 0.5), CursorKind::CantMove);
+        for (x, z) in [(b.max_x - 0.5, 0.0), (b.min_x + 0.5, 0.0), (0.0, b.min_z + 0.5), (0.0, b.max_z - 0.5)] {
+            assert_ne!(kind(x, z), CursorKind::CantMove, "({x}, {z})");
+        }
+        for (x, z) in [(b.max_x + 0.5, 0.0), (b.min_x - 0.5, 0.0), (0.0, b.min_z - 0.5), (0.0, b.max_z + 0.5)] {
+            assert_eq!(kind(x, z), CursorKind::CantMove, "({x}, {z})");
+        }
         let sky = PlayerControlState { pointer_off_map: true, ..Default::default() };
         assert_eq!(select_cursor_kind(&cursor_context_from_world(&sky, &sim, None)), CursorKind::CantMove);
     }

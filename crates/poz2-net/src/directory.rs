@@ -274,6 +274,16 @@ pub enum DirectoryMsg {
     PartyMode { mode: TeamSize },
     /// C→S. The sender's army.
     PartyFaction { faction: String },
+    /// C→S. Leader: search for both sides at once, each member with one Allied and one Axis army
+    /// ([`PartyView::both_sides`]), or for the side of [`DirectoryMsg::PartyFaction`] alone. The
+    /// members are asked for their ready again. A matchmaker older than v0.96.1 does not know this
+    /// message or the next.
+    PartyBothSides { both_sides: bool },
+    /// C→S. The sender's army for the other side than [`DirectoryMsg::PartyFaction`]'s, or none.
+    PartyAltFaction {
+        #[serde(default)]
+        faction: Option<String>,
+    },
     /// C→S. The sender's ready check. Taking it back also takes the party out of the queue.
     PartyReady { ready: bool },
     /// C→S. Leader: queue the whole party ([`DirectoryMsg::CancelAutomatch`] ends it).
@@ -673,7 +683,7 @@ mod tests {
         assert_eq!(DirectoryMsg::search_with(search.clone(), plain.clone()), DirectoryMsg::SearchAutomatch(search.clone()));
 
         let options = SearchOptions {
-            mode_vetoes: vec![(TeamSize::TwoVTwo, vec!["4p_semois".into()])],
+            mode_vetoes: vec![(TeamSize::TwoVTwo, vec!["4p_vaux_farmlands".into()])],
             allow_spectators: false,
         };
         let msg = DirectoryMsg::search_with(search.clone(), options.clone());
@@ -681,7 +691,7 @@ mod tests {
         let wire = serde_json::to_value(&msg).unwrap();
         let body = &wire["SearchAutomatchWith"];
         assert_eq!((&body["name"], &body["allow_spectators"]), (&"Ann".into(), &false.into()));
-        assert_eq!(body["mode_vetoes"], serde_json::json!([["TwoVTwo", ["4p_semois"]]]));
+        assert_eq!(body["mode_vetoes"], serde_json::json!([["TwoVTwo", ["4p_vaux_farmlands"]]]));
         assert_eq!(serde_json::from_value::<AutomatchSearch>(body.clone()).unwrap(), search);
         assert_eq!(serde_json::from_value::<DirectoryMsg>(wire).unwrap(), msg);
 

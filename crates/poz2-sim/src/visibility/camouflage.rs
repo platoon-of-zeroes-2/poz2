@@ -69,12 +69,13 @@ pub fn squad_camo_detection_radius(seer: &Squad) -> f32 {
         );
     // Milestone 63 (BUG-214): a rank's retail `detect_global_camouflage_radius` addition
     // (M20 Utility Car Vet 3: +10 m).
-    let vet = if seer.vet_level > 0 || seer.upgrade_mods.is_some() {
-        seer.vet_mods().detect_camo_add
+    let (mult, add) = if seer.vet_level > 0 || seer.upgrade_mods.is_some() {
+        let m = seer.vet_mods();
+        (m.detect_camo_mult, m.detect_camo_add)
     } else {
-        0.0
+        (1.0, 0.0)
     };
-    seer.camo_detection_radius().map_or(base, |r| r.max(base)) + vet
+    seer.camo_detection_radius().map_or(base, |r| r.max(base)) * mult + add
 }
 
 /// Retail `camouflage_ext` of a camouflaged unit.

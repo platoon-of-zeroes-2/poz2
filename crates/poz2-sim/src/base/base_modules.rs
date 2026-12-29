@@ -259,13 +259,9 @@ impl SimWorld {
             .map_or_else(|| (-hx).patan2(-hz), |b| b.yaw);
         let (fx, fz) = (hq_yaw.psin(), hq_yaw.pcos());
         let (rx, rz) = (fz, -fx);
-        let hw = self.playable_width * 0.47;
-        let hh = self.playable_height * 0.47;
+        let yard = self.playable_bounds_share(0.47);
         let at = |side: f32, fwd: f32| {
-            (
-                (hx + rx * side + fx * fwd).clamp(-hw, hw),
-                (hz + rz * side + fz * fwd).clamp(-hh, hh),
-            )
+            yard.clamp(hx + rx * side + fx * fwd, hz + rz * side + fz * fwd)
         };
         let mut taken: Vec<(f32, f32)> = Vec::new();
         let mut taken_usf: Vec<(f32, f32, f32)> = Vec::new();

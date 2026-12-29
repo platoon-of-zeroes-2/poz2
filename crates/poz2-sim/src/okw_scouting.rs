@@ -9,6 +9,9 @@
 //!   `extended_sight` on: "Enemy units, even while camouflaged, are visible on the mini-map",
 //!   infantry within 80 m. A dot on the owner's minimap, not a view of the ground: nobody can
 //!   shoot at it for that, and his team mates do not see it.
+//! * **The Sd.Kfz. 251/20 "Uhu"** has the same sense switched on for good, within 90 m and for
+//!   vehicles too. Its 15-munitions sweep (`detection_ir_half_track_mp`) shows them on the
+//!   ground as well ([`crate::abilities::ability_orders::DETECTORS`]).
 
 use crate::visibility::camouflage::CamoProfile;
 use crate::combat::captured_weapons::is_raketenwerfer;
@@ -41,7 +44,13 @@ pub const KUBELWAGEN_DETECTION_VET: u8 = 1;
 /// `kubelwagen_type_82_mp` `sight_ext/extended_sight_radius` (m).
 pub const KUBELWAGEN_CONTACT_RADIUS_M: f32 = 80.0;
 
-/// Enemy infantry a Kubelwagen in Detection Mode shows on its owner's minimap.
+/// The infrared searchlight half-track.
+pub const UHU_SBPS: &str = "sdkfz_251_20_ir_searchlight_halftrack_squad_mp";
+/// `halftrack_sdkfz_251_20_ir_searchlight_mp` `sight_ext/extended_sight_radius` (m).
+pub const UHU_CONTACT_RADIUS_M: f32 = 90.0;
+
+/// An enemy a Kubelwagen in Detection Mode or an infrared half-track shows on its owner's
+/// minimap.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MinimapContact {
     /// Whose minimap.
@@ -112,15 +121,23 @@ impl SimWorld {
                 }))
     }
 
-    /// The enemy infantry on the minimap of `player`, by squad id: what his Kubelwagens in
-    /// Detection Mode find within 80 m, camouflaged or not. Those who sit in a building or a
-    /// vehicle do not show.
+    /// The enemies on the minimap of `player`, by squad id: the infantry his Kubelwagens in
+    /// Detection Mode find within 80 m and everything his infrared half-tracks find within
+    /// 90 m, camouflaged or not. Those who sit in a building or a vehicle do not show.
     pub fn minimap_contacts(&self, player: PlayerId) -> Vec<MinimapContact> {
-        let cars: Vec<(f32, f32)> = self
+        // Where each looks from, how far, and whether it finds vehicles.
+        let cars: Vec<(f32, f32, f32, bool)> = self
             .squads
             .values()
-            .filter(|s| s.owner == player && self.detects(s))
-            .map(|s| (s.x, s.z))
+            .filter(|s| s.owner == player && s.models > 0)
+            .filter_map(|s| {
+                if s.retail_squad == UHU_SBPS {
+                    Some((s.x, s.z, UHU_CONTACT_RADIUS_M, true))
+                } else {
+                    self.detects(s)
+                        .then_some((s.x, s.z, KUBELWAGEN_CONTACT_RADIUS_M, false))
+                }
+            })
             .collect();
         let Some(team) = self.players.get(player as usize).map(|p| p.team) else {
             return Vec::new();
@@ -128,12 +145,16 @@ impl SimWorld {
         if cars.is_empty() {
             return Vec::new();
         }
-        let reach = KUBELWAGEN_CONTACT_RADIUS_M * KUBELWAGEN_CONTACT_RADIUS_M;
         self.squads
             .values()
-            .filter(|t| t.team != team && t.models > 0 && !t.role.is_vehicle())
+            .filter(|t| t.team != team && t.models > 0)
             .filter(|t| t.boarded_in.is_none() && t.garrisoned_in.is_none())
-            .filter(|t| cars.iter().any(|c| dist_sq(c.0, c.1, t.x, t.z) <= reach))
+            .filter(|t| {
+                cars.iter().any(|&(x, z, reach, vehicles)| {
+                    (vehicles || !t.role.is_vehicle())
+                        && dist_sq(x, z, t.x, t.z) <= reach * reach
+                })
+            })
             .map(|t| MinimapContact {
                 owner: player,
                 x: t.x,

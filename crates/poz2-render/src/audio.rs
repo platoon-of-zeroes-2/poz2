@@ -3005,9 +3005,12 @@ fn pin_voice_pool(bank: &AudioBank, faction: Faction) -> &[Handle<AudioSource>] 
     }
 }
 
-fn burst_gate_key(squad_id: Option<u32>, x: f32, z: f32) -> u32 {
+/// The gun a shot's report is gated on. `mount` is the hardpoint of a vehicle's gun
+/// (issue #98): its coaxial, hull and pintle guns each fire their own bursts, and one never
+/// silences another.
+fn burst_gate_key(squad_id: Option<u32>, mount: Option<u8>, x: f32, z: f32) -> u32 {
     if let Some(id) = squad_id {
-        return id & 0x7fff_ffff;
+        return (id.wrapping_mul(16) | u32::from(mount.unwrap_or(0) & 15)) & 0x1fff_ffff;
     }
     let qx = (x * 2.0) as i32 as u32;
     let qz = (z * 2.0) as i32 as u32;
@@ -4441,6 +4444,7 @@ pub fn update_game_audio(
                 ),
                 (None, None) => (None, "", None, None),
             };
+            let mount = shooter.filter(|sq| sq.role.is_vehicle()).and(shot.hardpoint);
             // M85: a barrage's rounds are each heard as they leave, not all at the order.
             if ordnance::is_barrage_order(&sim.world, &director.seen_grenade_ids, shot, shooter_id) {
                 continue;
@@ -4506,7 +4510,7 @@ pub fn update_game_audio(
                 if over_budget {
                     m38_handled = !m38_weapon_pool(&bank, route.sound).is_empty();
                 } else {
-                    let key = burst_gate_key(shooter_id, shot.from.0, shot.from.1);
+                    let key = burst_gate_key(shooter_id, mount, shot.from.0, shot.from.1);
                     if let Some(played) = play_m38_shot(
                         &mut commands,
                         &mut director,
@@ -4539,7 +4543,7 @@ pub fn update_game_audio(
                 Some(SquadRole::ScoutVehicle | SquadRole::Halftrack)
             ) {
                 if hmg_starts < 4 {
-                    let key = burst_gate_key(shooter_id, shot.from.0, shot.from.1);
+                    let key = burst_gate_key(shooter_id, mount, shot.from.0, shot.from.1);
                     if start_hmg_burst(
                         &mut commands,
                         &mut director,
@@ -4567,7 +4571,7 @@ pub fn update_game_audio(
                     Some(EmplacementWeapon::Gun(k)) => k,
                     _ => at_gun_kind(faction, shooter_name),
                 };
-                let key = burst_gate_key(shooter_id, shot.from.0, shot.from.1);
+                let key = burst_gate_key(shooter_id, mount, shot.from.0, shot.from.1);
                 if play_at_gun_report(
                     &mut commands,
                     &mut director,
@@ -4612,15 +4616,16 @@ pub fn update_game_audio(
                     director.cannon_cd = 0.22;
                     played_this_tick += 1;
                 }
-                // Tank coaxial / pintle MG while the main gun is shooting infantry.
-                if role_opt == Some(SquadRole::LightTank) && hmg_starts < 3 {
+                // Tank coaxial / pintle MG while the main gun is shooting infantry, for a shot
+                // that names nobody: a tank's own machine guns are shots of their own.
+                if shot.shooter_id.is_none() && role_opt == Some(SquadRole::LightTank) && hmg_starts < 3 {
                     let soft = sim.world.squads.values().any(|s| {
                         s.team != shot.team
                             && s.role != SquadRole::LightTank
                             && dist_sq_fn((s.x, s.z), shot.to) < 25.0
                     });
                     if soft {
-                        let key = burst_gate_key(shooter_id, shot.from.0, shot.from.1);
+                        let key = burst_gate_key(shooter_id, mount, shot.from.0, shot.from.1);
                         // The coaxial MG is a small arm: it carries the Near range.
                         let coax = ear.gain(SoundRange::Near, shot.from.0, shot.from.1);
                         if start_hmg_burst(
@@ -4684,7 +4689,7 @@ pub fn update_game_audio(
                         // cars starting in the same tick never silence an HMG team.
                         let cap = if team_weapon { 6 } else { 3 };
                         if hmg_starts < cap {
-                            let key = burst_gate_key(shooter_id, shot.from.0, shot.from.1);
+                            let key = burst_gate_key(shooter_id, mount, shot.from.0, shot.from.1);
                             if start_hmg_burst(
                                 &mut commands,
                                 &mut director,
@@ -6151,6 +6156,7 @@ pub(crate) fn speech_bank_for_squad(
             Some(
                 K::OkwSwsHalftrack
                 | K::OkwFlakHalftrack
+                | K::OkwIrHalftrack
                 | K::GermanScoutCar
                 | K::GermanHalftrack
                 | K::GermanOpelBlitz,
@@ -6309,7 +6315,12 @@ pub(crate) const GARRISON_SHOT_SLACK_M: f32 = 1.5;
 /// id order within 2 m, so a Maxim (or a ZiS-3) standing next to an older friendly
 /// squad, the conscripts or engineers built before it, had its shots credited to that
 /// squad and played a rifle crack (or a tank cannon) instead of its own report.
+///
+/// A shot that names its squad (issue #98) is that squad's; the search is for the others.
 pub(crate) fn shot_shooter<'a>(world: &'a SimWorld, shot: &ShotEvent) -> Option<&'a Squad> {
+    if let Some(sq) = shot.shooter_id.and_then(|id| world.squads.get(&id)) {
+        return Some(sq);
+    }
     let mut best: Option<(&Squad, f32)> = None;
     for sq in world.squads.values() {
         if sq.team != shot.team || sq.models == 0 {
@@ -8125,6 +8136,8 @@ pub(crate) enum WeaponSound {
     M1919,
     Dshk,
     M2hb,
+    /// Issue #86: the M17 Quad .50 of the M5 half-track (`vehicle_quad_50cal_fire.bsc`).
+    Quad50,
     Vickers,
     /// M62: the Vickers K (`uk_vickers_k_lmg_fire.bsc`, `vehicle_vickers_lmg_fire.bsc`):
     /// the infantry LMG and the tank pintle, not the Vickers HMG's water-cooled loop.
@@ -8624,6 +8637,9 @@ pub(crate) fn weapon_route_for_stem(
     if has(&["dshk"]) {
         return r(W::Dshk, F::Hmg);
     }
+    if has(&["quad_50_cal"]) {
+        return r(W::Quad50, F::Hmg);
+    }
     if has(&["m2hb", "50cal"]) {
         return r(W::M2hb, F::Hmg);
     }
@@ -8702,7 +8718,7 @@ pub(crate) fn weapon_route_for_stem(
 
 /// Retail clip prefixes (under `data/sound/wav/`) of each new weapon bank, and how many
 /// to keep. Banks already loaded by earlier milestones are not loaded twice.
-const WEAPON_PREFIXES: [(WeaponSound, &str, usize); 63] = {
+const WEAPON_PREFIXES: [(WeaponSound, &str, usize); 64] = {
     use WeaponSound as W;
     [
         (
@@ -8898,6 +8914,11 @@ const WEAPON_PREFIXES: [(WeaponSound, &str, usize); 63] = {
         (
             W::Dshk,
             "weapons/dshk_38_50_cal/dshk38_50cal_shots/dshk_28_50_cal_shot_100ms_lp_",
+            2,
+        ),
+        (
+            W::Quad50,
+            "weapons/dshk_38_50_cal/dshk38_50cal_shots/dshk_38_50_cal_dual_shot__50ms_lp_",
             2,
         ),
         (W::Fg42, "weapons/west_german/fg_42/fg_42_fire_66ms_lp_", 2),
@@ -9203,7 +9224,7 @@ pub(crate) fn vehicle_engine(
         Some(K::OkwLuchs) => (E::Luchs, C::LightTank),
         Some(K::OkwPuma | K::GermanScoutCar) => (E::Puma, C::HalftrackArmoredCar),
         Some(K::OkwKubelwagen) => (E::SmallGas, C::LightWheeled),
-        Some(K::OkwSwsHalftrack | K::OkwFlakHalftrack | K::GermanHalftrack | K::GermanSdkfz250) => {
+        Some(K::OkwSwsHalftrack | K::OkwFlakHalftrack | K::OkwIrHalftrack | K::GermanHalftrack | K::GermanSdkfz250) => {
             (E::GasV6V8, C::HalftrackArmoredCar)
         }
         Some(K::GermanOpelBlitz) => (E::GasV6V8, C::LightWheeled),
@@ -11866,6 +11887,8 @@ struct ScapeTrack {
     planes: HashMap<u32, PlaneTrack>,
     /// Paradrops in the air: released yet, and where they land.
     paradrops: HashMap<u32, (bool, f32, f32)>,
+    /// Transports with paratroopers.
+    troop_planes: HashSet<u32>,
     smoke: HashSet<u32>,
     flares: HashSet<u32>,
     /// Map houses: destroyed, breached faces.
@@ -12147,6 +12170,14 @@ pub(crate) fn observe_soundscape(
         st.emit(&mut cues, ScapeGate::Crate, clock, ScapeCue::CrateLand { x, z });
     }
     st.track.paradrops = drops;
+
+    // Paratroopers: the transport passes.
+    let troop_planes: HashSet<u32> = world.troop_planes().iter().map(|t| t.id).collect();
+    let flown = std::mem::replace(&mut st.track.troop_planes, troop_planes);
+    for t in world.troop_planes().iter().filter(|t| !flown.contains(&t.id)) {
+        let cue = ScapeCue::Flyby { kind: PlaneKind::Transport, x: t.x, z: t.z };
+        st.emit(&mut cues, ScapeGate::Flyby, clock, cue);
+    }
 
     // ---- Smoke and flares ----
     let mut smoke = HashSet::new();
@@ -13175,6 +13206,19 @@ mod tests {
         );
         // No stem: the display name still finds the line.
         assert_eq!(soviet(SquadRole::LightTank, "", "T-70M"), "t70");
+    }
+
+    /// Issues #86 and #98: each gun of a vehicle fires its own bursts, and the Quad .50 has
+    /// the report of its four barrels.
+    #[test]
+    fn playtest_fix_vehicle_guns_sound_for_themselves() {
+        let keys: std::collections::BTreeSet<u32> =
+            [None, Some(2), Some(3), Some(4)].map(|hp| burst_gate_key(Some(7), hp, 0.0, 0.0)).into();
+        assert_eq!(keys.len(), 4, "coax, hull and pintle never silence each other");
+        assert_ne!(burst_gate_key(Some(7), Some(2), 0.0, 0.0), burst_gate_key(Some(8), Some(2), 0.0, 0.0));
+        assert_eq!(burst_gate_key(Some(7), Some(2), 0.0, 0.0), burst_gate_key(Some(7), Some(2), 9.0, 9.0), "it moves");
+        let quad = weapon_route_for_stem(poz2_sim::combat::situational_modifiers::QUAD_FIFTY, Faction::Soviet, "").expect("a route");
+        assert_eq!(quad.sound, WeaponSound::Quad50);
     }
 
     /// M26: the SU-85 announces itself, never as a T-34, and every army routes
@@ -14993,6 +15037,7 @@ mod tests {
             is_sniper: false,
             sniper_kill: false,
             weapon_stem: Default::default(),
+            ..Default::default()
         };
         assert!(emplacement_at_gun(&w, &rifle).is_none());
         let enemy = ShotEvent {
@@ -15283,6 +15328,7 @@ mod tests {
             is_sniper: false,
             sniper_kill: false,
             weapon_stem: poz2_sim::combat::weapon_stem::WeaponStem::EMPTY,
+            ..Default::default()
         };
         assert_eq!(shot_shooter(&w, &shot(10.45)).map(|s| s.id), Some(b));
         assert_eq!(shot_shooter(&w, &shot(10.05)).map(|s| s.id), Some(a));
@@ -20019,6 +20065,7 @@ mod tests {
             is_sniper: false,
             sniper_kill: false,
             weapon_stem: Default::default(),
+            ..Default::default()
         }
     }
 
@@ -20500,6 +20547,7 @@ mod tests {
             is_sniper: false,
             sniper_kill: false,
             weapon_stem: poz2_sim::combat::weapon_stem::WeaponStem::new(stem),
+            ..Default::default()
         }
     }
 

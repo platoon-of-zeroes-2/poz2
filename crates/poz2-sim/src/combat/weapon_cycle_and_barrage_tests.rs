@@ -266,7 +266,7 @@ fn dump_m48_raw_weapon() {
 #[test]
 fn every_playable_weapon_fires_at_the_retail_rate() {
     let Some(l) = live() else { return };
-    assert_eq!(playable_stems(&l).len(), 167, "playable squads");
+    assert_eq!(playable_stems(&l).len(), 170, "playable squads");
     let (drifts, audited) = all_weapon_drifts(&l);
     eprintln!("M48 fire-rate gate: {audited} weapons");
     assert!(audited >= 480, "weapons audited: {audited}");

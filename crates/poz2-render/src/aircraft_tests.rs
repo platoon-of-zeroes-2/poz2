@@ -479,3 +479,117 @@ fn m85_every_gun_of_an_air_plan_is_known() {
         }
     }
 }
+
+fn transport(w: &SimWorld, id: u32, owner: poz2_sim::PlayerId, (x, z): (f32, f32)) -> poz2_sim::commanders::aircraft_in_flight::TroopPlane {
+    let team = w.players[usize::from(owner)].team;
+    poz2_sim::commanders::aircraft_in_flight::TroopPlane { id, owner, team, x, z, yaw: 0.7, plane_progress: 0.0, aboard: None, popcap: 0 }
+}
+
+/// Issue #34: paratroopers jumped out of an empty sky. Their transport flies over the drop point
+/// without a jolt, in the airframe of its army, and is gone when it is away or shot down.
+#[test]
+fn a_transport_brings_the_paratroopers() {
+    assert_eq!(transport_art(Faction::UsForces), UnitArtKind::UsfC47Plane);
+    assert_eq!(transport_art(Faction::Okw), UnitArtKind::GermanJu52Plane);
+    let mut w = flat_world(85);
+    let mut plane = transport(&w, 900, 0, (30.0, -20.0));
+    plane.owner = 1;
+    plane.team = 1;
+    w.m57.troop_planes = vec![plane, transport(&w, 901, 0, (-60.0, 0.0))];
+    let mut world = client(w);
+    world.insert_resource(RetailSetPieceAssets::default());
+    world.resource_mut::<SimResource>().paused = false;
+    let mut each = Schedule::default();
+    each.add_systems(sync_paradrop_weapons);
+    let mut last: Option<Vec3> = None;
+    let mut nearest = f32::MAX;
+    let mut frames = 0;
+    let secs = poz2_sim::PARADROP_PLANE_SECS + 1.0;
+    for frame in 1..=(secs * FPS as f32) as u32 {
+        let into = frame % (FPS / SIM_TICK_HZ);
+        if into == 0 {
+            let w = &mut world.resource_mut::<SimResource>().world;
+            w.step();
+            // The guns got the other one.
+            if w.tick == 16 {
+                w.m57.troop_planes.retain(|t| t.id != 901);
+            }
+        }
+        world.resource_mut::<SimPoseInterpolation>().ordnance_lead = into as f32 / FPS as f32;
+        each.run(&mut world);
+        let tick = world.resource::<SimResource>().world.tick;
+        let drawn: HashMap<u32, (Vec3, u8)> = world
+            .query::<(&ParadropPlaneVisual, &Transform, &minimap::PlaneOnMap)>()
+            .iter(&world)
+            .map(|(v, t, on)| (v.drop_id, (t.translation, on.team)))
+            .collect();
+        assert_eq!(drawn.contains_key(&901), tick < 16, "tick {tick}");
+        let flies = world.resource::<SimResource>().world.troop_planes().iter().any(|t| t.id == 900);
+        assert_eq!(drawn.contains_key(&900), flies, "tick {tick}");
+        let Some((at, team)) = drawn.get(&900).copied() else { continue };
+        assert_eq!(team, 1, "on the maps as its owner's");
+        if let Some(last) = last {
+            let speed = at.distance(last) * FPS as f32;
+            assert!((speed - 40.0).abs() < 1.0, "{speed} m/s in frame {frame}");
+        }
+        last = Some(at);
+        frames += 1;
+        nearest = nearest.min((at.x - 30.0).hypot(at.z + 20.0));
+    }
+    assert!(frames > 7 * FPS && nearest < 1.0, "{frames} frames, {nearest} m from the drop point");
+}
+
+/// The guns of a structure look for planes among those on the maps: every plane the simulation
+/// has in the air is there, for its own side, about where the simulation has it.
+#[test]
+fn every_plane_in_the_air_is_drawn_for_the_guns() {
+    use poz2_sim::commanders::aircraft_in_flight::FlightMission as M;
+    let strike = &poz2_sim::commanders::directional_air_strikes::DIRECTIONAL_AIR_STRIKES[0];
+    let mut w = with_targets();
+    w.launch_directional_strike(0, strike, strike.ability, (0.0, 0.0), 0.6);
+    w.execute_doctrine(0, card("straffing_run"), 0.0, 0.0);
+    w.launch_smoke_run(1, (0.0, 0.0), (60.0, 20.0), "Stuka Smoke Run".into());
+    w.launch_recon_flight(0, (20.0, 10.0), 75.0, 60.0, "Recon".into());
+    w.m57.troop_planes.push(transport(&w, 900, 1, (30.0, -20.0)));
+    let mut world = client(w);
+    world.insert_resource(RetailSetPieceAssets::default());
+    world.resource_mut::<SimResource>().paused = false;
+    let mut each = Schedule::default();
+    each.add_systems(
+        (
+            battle_fx::sync_directional_strikes,
+            battle_fx::sync_loiter_strikes,
+            recon_planes::sync_recon_calls,
+            sync_active_aircraft,
+            sync_paradrop_weapons,
+        )
+            .chain(),
+    );
+    let mut met: HashSet<String> = HashSet::new();
+    for _ in 0..(SIM_TICK_HZ * 12) {
+        world.resource_mut::<SimResource>().world.step();
+        world.resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(SIM_DT));
+        each.run(&mut world);
+        let drawn: Vec<(u8, Vec2)> = world
+            .query::<(&minimap::PlaneOnMap, &Transform)>()
+            .iter(&world)
+            .map(|(on, t)| (on.team, t.translation.xz()))
+            .collect();
+        for a in world.resource::<SimResource>().world.aircraft_in_flight() {
+            let at = Vec2::new(a.x, a.z);
+            // A strike is listed from the call on, long before anybody can see it.
+            if at.length() > 150.0 {
+                continue;
+            }
+            let off = drawn.iter().filter(|d| d.0 == a.team).map(|d| d.1.distance(at)).fold(f32::MAX, f32::min);
+            // The picture times a strike by its rounds, up to a second from the simulation's own
+            // spot, and gives a loitering plane a pilot who flies wide for his next pass.
+            let near = if a.mission == M::Loiter { 200.0 } else { 40.0 };
+            assert!(off < near, "{:?} {} is {off} m from any plane drawn", a.mission, a.name);
+            met.insert(format!("{:?}", a.mission));
+        }
+    }
+    for m in [M::ReconOrSmoke, M::Loiter, M::Strike, M::TroopDrop] {
+        assert!(met.contains(&format!("{m:?}")), "no {m:?} in {met:?}");
+    }
+}

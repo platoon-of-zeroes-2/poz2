@@ -95,6 +95,9 @@ pub struct VetRankModifiers {
     /// Retail `detect_global_camouflage_radius` `addition` (m; M20 Utility Car Vet 3: +10).
     #[serde(default)]
     pub detect_camo_add: f32,
+    /// ... and its `multiplication` (the infrared half-track's sweep: 1.5).
+    #[serde(default = "one_f32")]
+    pub detect_camo_mult: f32,
     /// Retail `received_experience_squad_modifier` of a squad upgrade (Milestone 72).
     #[serde(default = "one_f32")]
     pub received_xp_mult: f32,
@@ -274,6 +277,7 @@ impl Default for VetRankModifiers {
             capture_revert_rate_mult: 1.0,
             damage_add: 0.0,
             detect_camo_add: 0.0,
+            detect_camo_mult: 1.0,
             received_xp_mult: 1.0,
             ability_mods: Vec::new(),
             live: LiveModifiers::default(),
@@ -316,6 +320,7 @@ impl VetRankModifiers {
         self.capture_revert_rate_mult *= other.capture_revert_rate_mult;
         self.damage_add += other.damage_add;
         self.detect_camo_add += other.detect_camo_add;
+        self.detect_camo_mult *= other.detect_camo_mult;
         self.received_xp_mult *= other.received_xp_mult;
         self.live.combine(&other.live);
         for m in &other.ability_mods {
@@ -1246,8 +1251,8 @@ impl WeaponStats {
     }
 }
 
-/// Clamp a shot distance into `[range_min, range_max]` before the near/mid/far curve.
-/// Retail `FUN_141462930` does `dist = min(dist, range.max)` then `dist = max(dist, range.min)`.
+/// Clamp a shot distance into `[range_min, range_max]` before the near/mid/far curve
+/// (`dist = min(dist, range.max)` then `dist = max(dist, range.min)`).
 /// One retail infantry anti-tank snare: the ability, the weapon its accessory slot item
 /// fires, and the numbers (`AttribArchive.sga`: `attrib/abilities/**/<ability>.rgd`
 /// `ability_bag.range/cost/recharge_time` → `accessory_weapon_item` →
@@ -1491,7 +1496,7 @@ pub fn clamp_shot_distance(dist: f32, range_min: f32, range_max: f32) -> f32 {
     dist.clamp(lo, hi)
 }
 
-/// Retail range-breakpoint fixups (`FUN_14145b400` / `FUN_14145e580`).
+/// Weapon range-breakpoint normalization.
 /// `far < near` becomes `far = near`. `mid < 0` (the `-1` sentinel) becomes `(near + far) * 0.5`.
 pub fn fixup_distance_breakpoints(near: f32, mid: f32, far: f32) -> (f32, f32, f32) {
     let mut far = far;
@@ -1583,6 +1588,9 @@ pub struct UnitBlueprintStats {
     pub display_name: String,
     pub help_text: String,
     pub brief_text: String,
+    /// Retail `extra_text`: the line under the help, what the squad is good against.
+    #[serde(default)]
+    pub extra_text: String,
     pub role: SquadRole,
     pub models: u32,
     pub hp_per_model: f32,
@@ -1762,6 +1770,15 @@ impl UnitBlueprintStats {
     }
 }
 
+impl UnitBlueprintStats {
+    /// Drop the words that came with a copied blueprint: they describe another squad.
+    pub(crate) fn forget_texts(&mut self) {
+        self.help_text.clear();
+        self.brief_text.clear();
+        self.extra_text.clear();
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ArmyStatsDb {
     // Core Soviet & Ostheer units
@@ -1839,6 +1856,9 @@ pub struct ArmyStatsDb {
     /// [`ArmyStatsDb::load_from_vfs`], the embedded table otherwise.
     #[serde(with = "crate::snapshot::serde_shared::serde_arc")]
     pub retail_constructions: crate::construction::retail_constructions::RetailConstructionTable,
+    /// The game's words for abilities, upgrades and constructions; empty offline.
+    #[serde(default, with = "crate::snapshot::serde_shared::serde_arc")]
+    pub ui_texts: crate::ui_text::UiTextTable,
     /// Retail `build_sync` construction markers by entity blueprint stem (Milestone 27):
     /// read live by [`ArmyStatsDb::load_from_vfs`], the embedded table otherwise.
     #[serde(with = "crate::snapshot::serde_shared::serde_arc")]
@@ -2325,6 +2345,7 @@ impl ArmyStatsDb {
         // 10. Retail engineer constructions.
         db.retail_constructions =
             crate::construction::retail_constructions::load_retail_constructions_from_vfs(vfs, &ucs);
+        db.ui_texts = crate::ui_text::load_ui_texts(vfs, &idx, &ucs, &db);
         // 11. Retail construction touch markers and vehicle hulls (Milestone 27).
         let markers =
             crate::construction::construction_markers::load_build_markers_from_vfs(vfs, &db.retail_constructions);
@@ -2521,6 +2542,7 @@ impl ArmyStatsDb {
             let transport = matches!(bp.role, SquadRole::Halftrack | SquadRole::ScoutVehicle);
             if let Some(i) = u.promoted_primary.filter(|_| transport) {
                 let sw = bp.secondary_weapons.remove(i);
+                bp.retail_visuals.main_hardpoint = Some(sw.hardpoint);
                 let mut w = sw.weapon;
                 // A promoted transport MG keeps the vehicle-weapon cycle rules, not a shell's.
                 w.is_cannon = w.pen_near >= 10.0;
@@ -3061,6 +3083,7 @@ impl ArmyStatsDb {
                     None => {
                         let mut bp = self.get_for_faction(faction, role).clone();
                         bp.display_name = row.name.to_string();
+                        bp.forget_texts();
                         bp
                     }
                 };
@@ -3371,6 +3394,7 @@ impl ArmyStatsDb {
                 display_name: "Combat Engineer Squad".into(),
                 help_text: String::new(),
                 brief_text: String::new(),
+                extra_text: String::new(),
                 role: SquadRole::Pioneer,
                 models: 4,
                 hp_per_model: 80.0,
@@ -3425,6 +3449,7 @@ impl ArmyStatsDb {
                 display_name: "Conscript Squad".into(),
                 help_text: String::new(),
                 brief_text: String::new(),
+                extra_text: String::new(),
                 role: SquadRole::LineInfantry,
                 models: 6,
                 hp_per_model: 80.0,
@@ -3491,6 +3516,7 @@ impl ArmyStatsDb {
                 display_name: "M1910 Maxim Heavy Machine Gun".into(),
                 help_text: String::new(),
                 brief_text: String::new(),
+                extra_text: String::new(),
                 role: SquadRole::MachineGun,
                 models: 6,
                 hp_per_model: 80.0,
@@ -3551,6 +3577,7 @@ impl ArmyStatsDb {
                 display_name: "T-34/76 Medium Tank".into(),
                 help_text: String::new(),
                 brief_text: String::new(),
+                extra_text: String::new(),
                 role: SquadRole::LightTank,
                 models: 1,
                 hp_per_model: 640.0,
@@ -3605,6 +3632,7 @@ impl ArmyStatsDb {
                 display_name: "Pioneer Squad".into(),
                 help_text: String::new(),
                 brief_text: String::new(),
+                extra_text: String::new(),
                 role: SquadRole::Pioneer,
                 models: 4,
                 hp_per_model: 80.0,
@@ -3659,6 +3687,7 @@ impl ArmyStatsDb {
                 display_name: "Grenadier Squad".into(),
                 help_text: String::new(),
                 brief_text: String::new(),
+                extra_text: String::new(),
                 role: SquadRole::LineInfantry,
                 models: 4,
                 hp_per_model: 80.0,
@@ -3723,6 +3752,7 @@ impl ArmyStatsDb {
                 display_name: "MG42 Heavy Machine Gun".into(),
                 help_text: String::new(),
                 brief_text: String::new(),
+                extra_text: String::new(),
                 role: SquadRole::MachineGun,
                 models: 4,
                 hp_per_model: 80.0,
@@ -3781,6 +3811,7 @@ impl ArmyStatsDb {
                 display_name: "Panzer IV Medium Tank".into(),
                 help_text: String::new(),
                 brief_text: String::new(),
+                extra_text: String::new(),
                 role: SquadRole::LightTank,
                 models: 1,
                 hp_per_model: 640.0,
@@ -3851,6 +3882,7 @@ impl ArmyStatsDb {
                 display_name: "Guards Rifle Infantry".into(),
                 help_text: String::new(),
                 brief_text: String::new(),
+                extra_text: String::new(),
                 role: SquadRole::LineInfantry,
                 models: 6,
                 hp_per_model: 80.0,
@@ -3910,6 +3942,7 @@ impl ArmyStatsDb {
                 display_name: "Shock Troops".into(),
                 help_text: String::new(),
                 brief_text: String::new(),
+                extra_text: String::new(),
                 role: SquadRole::LineInfantry,
                 models: 6,
                 hp_per_model: 80.0,
@@ -3964,7 +3997,8 @@ impl ArmyStatsDb {
                 display_name: "HM-38 120mm Mortar Squad".into(),
                 help_text: "Heavy long-range mortar team effective against dug-in infantry and team weapons.".into(),
                 brief_text: "Indirect fire support. High explosive blast.".into(),
-                role: SquadRole::MachineGun,
+                extra_text: String::new(),
+                role: SquadRole::Mortar,
                 models: 5,
                 hp_per_model: 80.0,
                 armor_front: 1.0,
@@ -4018,6 +4052,7 @@ impl ArmyStatsDb {
                 display_name: "T-34/85 Medium Tank".into(),
                 help_text: String::new(),
                 brief_text: String::new(),
+                extra_text: String::new(),
                 role: SquadRole::LightTank,
                 models: 1,
                 hp_per_model: 800.0,
@@ -4072,6 +4107,7 @@ impl ArmyStatsDb {
                 display_name: "KV-8 Flamethrower Tank".into(),
                 help_text: String::new(),
                 brief_text: String::new(),
+                extra_text: String::new(),
                 role: SquadRole::LightTank,
                 models: 1,
                 hp_per_model: 960.0,
@@ -4128,6 +4164,7 @@ impl ArmyStatsDb {
                 display_name: "KV-1 Heavy Tank".into(),
                 help_text: String::new(),
                 brief_text: String::new(),
+                extra_text: String::new(),
                 role: SquadRole::LightTank,
                 models: 1,
                 hp_per_model: 960.0,
@@ -4182,6 +4219,7 @@ impl ArmyStatsDb {
                 display_name: "IS-2 Heavy Tank".into(),
                 help_text: String::new(),
                 brief_text: String::new(),
+                extra_text: String::new(),
                 role: SquadRole::LightTank,
                 models: 1,
                 hp_per_model: 1040.0,
@@ -4572,6 +4610,7 @@ impl ArmyStatsDb {
             dismount_squads: HashMap::new(),
             squad_kits: crate::squad_kits::offline_squad_kits(),
             retail_constructions: crate::construction::retail_constructions::offline_retail_constructions(),
+            ui_texts: Default::default(),
             build_markers: crate::construction::construction_markers::offline_build_markers(),
             vehicle_hulls: crate::construction::construction_markers::offline_vehicle_hulls(),
             live_slot_weapons: None,
@@ -5362,6 +5401,7 @@ fn roster_fallback(
     let mut bp = db.get_for_faction(unit.faction, base_role).clone();
     bp.role = unit.role;
     bp.display_name = unit.name.to_string();
+    bp.forget_texts();
     bp.retail_squad = unit.sbps.to_string();
     reprice_to_roster(&mut bp, unit);
     bp.build_time_secs = unit.build_secs;
@@ -5415,8 +5455,9 @@ fn roster_fallback(
             bp.weapon.reload_secs = 5.0;
             bp.weapon.aoe_radius = 2.0;
             bp.hp_per_model = 640.0;
-            bp.armor_front = 160.0;
-            bp.armor_rear = 80.0;
+            bp.armor_front = 110.0;
+            bp.armor_rear = 55.0;
+            bp.target_size = 22.0;
         }
         "brummbar_squad_mp" => {
             bp.help_text = "Sturmpanzer IV assault gun: its 15 cm howitzer levels infantry \
@@ -5428,14 +5469,18 @@ fn roster_fallback(
                 "15 cm StuH 43",
                 160.0,
                 35.0,
-                (90.0, 85.0, 80.0),
-                7.0,
+                (140.0, 120.0, 100.0),
+                8.25,
             );
-            bp.weapon.aoe_radius = 4.0;
+            (bp.weapon.acc_near, bp.weapon.acc_mid, bp.weapon.acc_far) = (0.05, 0.0375, 0.025);
+            bp.weapon.reload_secs = 8.25;
+            bp.weapon.aoe_radius = 6.0;
             bp.hp_per_model = 800.0;
-            bp.armor_front = 200.0;
-            bp.armor_rear = 100.0;
-            bp.speed = bp.speed.min(4.5);
+            bp.armor_front = 260.0;
+            bp.armor_rear = 105.0;
+            bp.target_size = 22.0;
+            bp.speed = 5.7;
+            bp.vision_radius = 35.0;
         }
         "sdkfz_251_17_flak_halftrack_squad_mp" => {
             bp.help_text =
@@ -5454,6 +5499,36 @@ fn roster_fallback(
             bp.armor_front = 20.0;
             bp.armor_rear = 10.0;
         }
+        "sdkfz_251_20_ir_searchlight_halftrack_squad_mp" => {
+            bp.help_text = "SdKfz 251/20 with an infrared searchlight: finds camouflaged enemies \
+                            and shows what is near on the minimap. Unarmed."
+                .into();
+            bp.brief_text = "Reconnaissance half-track.".into();
+            bp.weapon = m5_unarmed_weapon();
+            bp.weapon.name = "Unarmed".into();
+            bp.hp_per_model = 320.0;
+            bp.armor_front = 11.0;
+            bp.armor_rear = 5.5;
+            bp.target_size = 20.0;
+            bp.speed = 6.0;
+            bp.vision_radius = 35.0;
+        }
+        "brit_medic_squad_mp" => {
+            bp.help_text = "Three medics with pistols who heal the infantry around them.".into();
+            bp.brief_text = "Heals infantry.".into();
+            // `brit_medic_pistol_mp`.
+            gun(
+                &mut bp.weapon,
+                "Medic Pistol",
+                5.0,
+                35.0,
+                (1.0, 1.0, 1.0),
+                0.75,
+            );
+            (bp.weapon.acc_near, bp.weapon.acc_mid, bp.weapon.acc_far) = (0.6, 0.4, 0.2);
+            bp.hp_per_model = 80.0;
+            bp.vision_radius = 35.0;
+        }
         "panzer_ii_luchs_squad_mp" => {
             bp.help_text = "Fast light tank with a 2 cm KwK 38 autocannon. Hunts infantry and \
                             scout vehicles."
@@ -5464,13 +5539,14 @@ fn roster_fallback(
                 "2 cm KwK 38",
                 16.0,
                 40.0,
-                (20.0, 15.0, 10.0),
+                (20.0, 20.0, 20.0),
                 0.4,
             );
-            bp.hp_per_model = 320.0;
-            bp.armor_front = 35.0;
-            bp.armor_rear = 20.0;
-            bp.speed = bp.speed.max(7.0);
+            bp.hp_per_model = 400.0;
+            bp.armor_front = 55.0;
+            bp.armor_rear = 35.0;
+            bp.target_size = 18.0;
+            bp.speed = 6.7;
         }
         "armored_car_sdkfz_234_squad_mp" => {
             bp.help_text = "SdKfz 234 Puma heavy armored car with a 5 cm KwK 39: fast light \
@@ -5482,13 +5558,18 @@ fn roster_fallback(
                 "5 cm KwK 39",
                 120.0,
                 50.0,
-                (90.0, 80.0, 70.0),
-                3.2,
+                (160.0, 120.0, 80.0),
+                3.85,
             );
+            (bp.weapon.acc_near, bp.weapon.acc_mid, bp.weapon.acc_far) = (0.05, 0.0375, 0.025);
+            (bp.weapon.reload_secs, bp.weapon.mag_size) = (3.85, 1);
             bp.weapon.is_cannon = true;
-            bp.hp_per_model = 320.0;
-            bp.armor_front = 45.0;
-            bp.armor_rear = 25.0;
+            bp.hp_per_model = 400.0;
+            bp.armor_front = 25.0;
+            bp.armor_rear = 12.5;
+            bp.target_size = 18.0;
+            bp.speed = 7.2;
+            bp.vision_radius = 42.0;
         }
         "m5a1_stuart_squad_mp" => {
             bp.help_text = "M5A1 Stuart light tank with a 37mm M6 gun. Fast; hunts light \
@@ -5500,13 +5581,15 @@ fn roster_fallback(
                 "37mm M6",
                 80.0,
                 40.0,
-                (70.0, 60.0, 50.0),
-                2.6,
+                (75.0, 60.0, 55.0),
+                3.65,
             );
-            bp.hp_per_model = 320.0;
-            bp.armor_front = 70.0;
-            bp.armor_rear = 35.0;
-            bp.speed = bp.speed.max(6.5);
+            bp.weapon.reload_secs = 3.65;
+            bp.hp_per_model = 400.0;
+            bp.armor_front = 80.0;
+            bp.armor_rear = 50.0;
+            bp.target_size = 19.0;
+            bp.speed = 7.0;
         }
         "m8a1_hmc_squad_mp" => {
             bp.help_text = "M8A1 Howitzer Motor Carriage: a 75mm howitzer on a Stuart hull.".into();
@@ -5516,13 +5599,17 @@ fn roster_fallback(
                 "75mm M3 Howitzer",
                 100.0,
                 50.0,
-                (40.0, 35.0, 30.0),
-                5.0,
+                (40.0, 40.0, 40.0),
+                3.575,
             );
-            bp.weapon.aoe_radius = 3.0;
-            bp.hp_per_model = 320.0;
-            bp.armor_front = 60.0;
-            bp.armor_rear = 30.0;
+            (bp.weapon.acc_near, bp.weapon.acc_mid, bp.weapon.acc_far) = (0.05, 0.0375, 0.025);
+            bp.weapon.reload_secs = 3.575;
+            bp.weapon.aoe_radius = 4.0;
+            bp.hp_per_model = 400.0;
+            bp.armor_front = 70.0;
+            bp.armor_rear = 50.0;
+            bp.target_size = 19.0;
+            bp.vision_radius = 35.0;
         }
         "m1_75mm_pack_howitzer_squad_mp" => {
             bp.help_text = "M1 75mm Pack Howitzer: indirect fire support from the Company \
@@ -5627,6 +5714,56 @@ pub fn extended_roster_sbps(faction: Faction, role: SquadRole) -> Option<&'stati
     })
 }
 
+/// Hull and gun of an assault gun or tank destroyer, for a game without the archive: what
+/// its `ebps` and `weapon` files say (`AttribArchive.sga`, patch 4.0.24336.0).
+struct ArmorRow {
+    sbps: &'static str,
+    /// Front and rear armor, target size, metres a second, sight.
+    hull: (f32, f32, f32, f32, f32),
+    gun: &'static str,
+    damage: f32,
+    /// Near, middle and far: metres, accuracy per point of target size, penetration.
+    range: (f32, f32, f32),
+    accuracy: (f32, f32, f32),
+    penetration: (f32, f32, f32),
+    reload: f32,
+    /// Seconds of wind-up before the shot and of wind-down after it.
+    wind: (f32, f32),
+}
+
+/// These ten shared one hull (140 / 60, or 220 / 80 for the tank destroyers) and the SU-76's
+/// or SU-85's gun until the behavioral parity audit; the Jagdpanzer IV met the SU-76 with 40
+/// damage and 90 points of front armor too few.
+#[rustfmt::skip]
+const ARMOR_ROWS: [ArmorRow; 10] = [
+    ArmorRow { sbps: "su-76m_mp", hull: (70.0, 35.0, 20.0, 6.3, 35.0), gun: "ZiS-3 76mm Assault Gun", damage: 120.0, range: (15.0, 37.5, 60.0), accuracy: (0.05, 0.04, 0.0375), penetration: (180.0, 170.0, 160.0), reload: 4.15, wind: (0.0, 0.875) },
+    ArmorRow { sbps: "su-85_mp", hull: (140.0, 70.0, 18.0, 5.7, 35.0), gun: "D-5S 85mm High-Velocity AT Gun", damage: 160.0, range: (15.0, 37.5, 60.0), accuracy: (0.055, 0.045, 0.04), penetration: (240.0, 230.0, 220.0), reload: 5.4, wind: (0.0, 0.0) },
+    ArmorRow { sbps: "stug_iii_squad_mp", hull: (140.0, 70.0, 17.0, 6.0, 35.0), gun: "7.5 cm StuK 40", damage: 160.0, range: (12.5, 31.25, 50.0), accuracy: (0.06, 0.05, 0.04), penetration: (200.0, 185.0, 170.0), reload: 5.0, wind: (0.0, 0.0) },
+    ArmorRow { sbps: "panther_squad_mp", hull: (260.0, 90.0, 24.0, 6.6, 35.0), gun: "7.5 cm KwK 42", damage: 160.0, range: (12.5, 25.0, 50.0), accuracy: (0.065, 0.05, 0.04), penetration: (260.0, 240.0, 220.0), reload: 5.4, wind: (0.0, 1.0) },
+    ArmorRow { sbps: "m10_tank_destroyer_squad_mp", hull: (120.0, 57.5, 22.0, 7.0, 35.0), gun: "3 inch M7", damage: 160.0, range: (12.5, 31.25, 50.0), accuracy: (0.06, 0.05, 0.03), penetration: (180.0, 160.0, 140.0), reload: 4.25, wind: (0.6, 0.75) },
+    ArmorRow { sbps: "m36_tank_destroyer_squad_mp", hull: (110.0, 60.0, 24.0, 6.5, 35.0), gun: "90mm M3", damage: 160.0, range: (15.0, 30.0, 60.0), accuracy: (0.05, 0.045, 0.035), penetration: (260.0, 240.0, 220.0), reload: 4.675, wind: (0.5, 1.125) },
+    ArmorRow { sbps: "jagdpanzer_tank_destroyer_squad_mp", hull: (230.0, 80.0, 17.0, 5.5, 45.0), gun: "7.5 cm Pak 42", damage: 160.0, range: (15.0, 30.0, 60.0), accuracy: (0.06, 0.05, 0.04), penetration: (200.0, 185.0, 170.0), reload: 4.75, wind: (0.0, 0.0) },
+    ArmorRow { sbps: "panther_ausf_g_squad_mp", hull: (260.0, 90.0, 24.0, 6.6, 35.0), gun: "7.5 cm KwK 42", damage: 160.0, range: (12.5, 25.0, 50.0), accuracy: (0.065, 0.05, 0.04), penetration: (260.0, 240.0, 220.0), reload: 5.4, wind: (0.0, 1.0) },
+    ArmorRow { sbps: "aec_armoured_car_squad_mp", hull: (55.0, 12.5, 18.0, 7.2, 42.0), gun: "QF 75mm", damage: 120.0, range: (10.0, 30.0, 40.0), accuracy: (0.05, 0.0375, 0.03125), penetration: (120.0, 100.0, 80.0), reload: 3.85, wind: (0.0, 0.0) },
+    ArmorRow { sbps: "sherman_firefly_squad_mp", hull: (160.0, 95.0, 23.0, 5.3, 35.0), gun: "QF 17-pounder", damage: 200.0, range: (15.0, 45.0, 60.0), accuracy: (0.06, 0.05, 0.04), penetration: (260.0, 240.0, 210.0), reload: 8.0, wind: (0.0, 0.0) },
+];
+
+impl ArmorRow {
+    fn put_on(&self, bp: &mut UnitBlueprintStats) {
+        (bp.armor_front, bp.armor_rear, bp.target_size, bp.speed, bp.vision_radius) = self.hull;
+        let w = &mut bp.weapon;
+        w.name = self.gun.to_string();
+        w.damage = self.damage;
+        (w.range_near, w.range_mid, w.range_far) = self.range;
+        (w.acc_near, w.acc_mid, w.acc_far) = self.accuracy;
+        (w.pen_near, w.pen_mid, w.pen_far) = self.penetration;
+        // One shell a cycle, as the archive loader gives it.
+        (w.cooldown_secs, w.reload_secs, w.mag_size) = (self.reload, self.reload, 1);
+        (w.wind_up_secs, w.wind_down_secs) = self.wind;
+        (w.aim_time_secs, w.aoe_radius) = (0.125, 0.5);
+    }
+}
+
 fn build_extended_roster() -> HashMap<(Faction, SquadRole), UnitBlueprintStats> {
     let mut map = HashMap::new();
     let mk_unit = |role: SquadRole,
@@ -5646,6 +5783,7 @@ fn build_extended_roster() -> HashMap<(Faction, SquadRole), UnitBlueprintStats> 
         display_name: name.to_string(),
         help_text: help.to_string(),
         brief_text: help.to_string(),
+        extra_text: String::new(),
         models,
         hp_per_model: hp,
         armor_front,
@@ -5793,7 +5931,7 @@ fn build_extended_roster() -> HashMap<(Faction, SquadRole), UnitBlueprintStats> 
         false,
         false,
     );
-    let mortar_82 = mk_weapon(
+    let mut mortar_82 = mk_weapon(
         "PM-41 82mm Mortar",
         80.0,
         18.0,
@@ -5811,6 +5949,9 @@ fn build_extended_roster() -> HashMap<(Faction, SquadRole), UnitBlueprintStats> 
         true,
         true,
     );
+    // `pm41_82mm_mortar_mp`: two seconds of wind-up before every shell and 7.5 s of reload
+    // after it, here split between the reload and the cooldown.
+    (mortar_82.wind_up_secs, mortar_82.cooldown_secs) = (2.125, 2.3);
     let su76_gun = mk_weapon(
         "ZiS-3 76mm Assault Gun",
         120.0,
@@ -6250,6 +6391,13 @@ fn build_extended_roster() -> HashMap<(Faction, SquadRole), UnitBlueprintStats> 
             ),
         );
     }
+    for (&(faction, role), bp) in &mut map {
+        if let Some(row) = extended_roster_sbps(faction, role)
+            .and_then(|sbps| ARMOR_ROWS.iter().find(|r| r.sbps == sbps))
+        {
+            row.put_on(bp);
+        }
+    }
     map
 }
 
@@ -6327,7 +6475,15 @@ impl RgdPathIndex {
 
     /// The `attrib/abilities/**` file with this stem, preferring `race`'s folder.
     pub(crate) fn ability(&self, stem: &str, race: &str) -> Option<&str> {
-        let paths = self.abilities.get(stem)?;
+        Self::of_race(self.abilities.get(stem)?, race)
+    }
+
+    /// The `attrib/upgrade/**` file with this stem, preferring `race`'s folder.
+    pub(crate) fn upgrade(&self, stem: &str, race: &str) -> Option<&str> {
+        Self::of_race(self.upgrades.get(stem)?, race)
+    }
+
+    fn of_race<'a>(paths: &'a [String], race: &str) -> Option<&'a str> {
         paths
             .iter()
             .find(|p| p.split('/').nth(2) == Some(race))
@@ -6453,6 +6609,7 @@ fn rifle_squad(
         display_name: display_name.into(),
         help_text: String::new(),
         brief_text: String::new(),
+        extra_text: String::new(),
         role,
         models,
         hp_per_model: 80.0,
@@ -6525,6 +6682,7 @@ fn hmg_fallback(
         display_name: display_name.into(),
         help_text: String::new(),
         brief_text: String::new(),
+        extra_text: String::new(),
         role: SquadRole::MachineGun,
         models,
         hp_per_model: 80.0,
@@ -6602,6 +6760,7 @@ fn tank_fallback(
         display_name: display_name.into(),
         help_text: String::new(),
         brief_text: String::new(),
+        extra_text: String::new(),
         role: SquadRole::LightTank,
         models: 1,
         hp_per_model: hp,
@@ -6669,6 +6828,7 @@ fn at_gun_fallback(
         display_name: display_name.into(),
         help_text: String::new(),
         brief_text: String::new(),
+        extra_text: String::new(),
         role: SquadRole::AtGun,
         models: 4,
         hp_per_model: 80.0,
@@ -6916,6 +7076,7 @@ fn decode_m36_unit(
         }
     }
     visuals.spawn_upgrades = spawn_upgrades;
+    visuals.main_hardpoint = (primary_hp != 1).then_some(primary_hp);
     Some(M36Unit {
         secondaries,
         visuals,
@@ -6936,23 +7097,19 @@ fn patch_unit_from_sbps(
         return false;
     };
 
-    // 1. Official localized squad name, help_text & brief_text from squad_ui_ext
-    if let Some(ui_ext) = sbps.root.get("squad_ui_ext").and_then(RgdValue::as_table) {
-        if let Some(name) = find_ucs_string(ui_ext, ucs, "screen_name")
-            && !name.is_empty()
-        {
+    // 1. The squad's own words: a text the game leaves blank is blank here, not the text of
+    //    the blueprint this one was copied from (issue #68). Only a name is never blanked.
+    if !ucs.is_empty() && sbps.root.get("squad_ui_ext").is_some() {
+        // `attrib/sbps/races/<race>/`
+        let race = sbps_path.split('/').nth(3).unwrap_or_default();
+        let text = |key| crate::ui_text::squad_field(&sbps.root, race, ucs, key);
+        let name = text("screen_name");
+        if !name.is_empty() {
             dst.display_name = name;
         }
-        if let Some(help) = find_ucs_string(ui_ext, ucs, "help_text")
-            && !help.is_empty()
-        {
-            dst.help_text = help;
-        }
-        if let Some(brief) = find_ucs_string(ui_ext, ucs, "brief_text")
-            && !brief.is_empty()
-        {
-            dst.brief_text = brief;
-        }
+        dst.help_text = text("help_text");
+        dst.brief_text = text("brief_text");
+        dst.extra_text = text("extra_text");
     }
 
     // 2. Squad base population (added to sum of entity populations)
@@ -8677,23 +8834,7 @@ fn find_required_command_points(tbl: &RgdTable) -> Option<u32> {
     None
 }
 
-fn find_ucs_string(tbl: &RgdTable, ucs: &UcsTable, key: &str) -> Option<String> {
-    if let Some(v) = tbl.get(key)
-        && let Some(s) = resolve_ucs_val(ucs, v)
-    {
-        return Some(s);
-    }
-    for e in &tbl.entries {
-        if let Some(sub) = e.value.as_table()
-            && let Some(found) = find_ucs_string(sub, ucs, key)
-        {
-            return Some(found);
-        }
-    }
-    None
-}
-
-/// Retail near/mid/far sample (`FUN_14145f370` / `FUN_14145f620`).
+/// Near/mid/far piecewise linear interpolation sample.
 /// `d < 0` is 0. Then close, then far, then the mid→far lerp, then the close→mid lerp.
 fn interp3(
     d: f32,
@@ -10472,12 +10613,13 @@ mod retail_bulletin_effect_tests {
                 // barrage reload and thirteen more unit identities. No mechanic is missing;
                 // what stays inert names a unit the sim does not field. Milestone 72: the
                 // Centaur is fielded (BUG-146) and the vehicles' own packages are on the card
-                // (BUG-340).
+                // (BUG-340). The behavioral parity audit fields the British Assault Officer, #55
+                // the infrared half-track.
                 (Faction::Soviet, 108, 107, 1, 0, 0),
                 (Faction::Wehrmacht, 103, 102, 0, 1, 0),
                 (Faction::UsForces, 71, 70, 1, 0, 0),
-                (Faction::Okw, 58, 56, 0, 2, 0),
-                (Faction::British, 40, 37, 2, 1, 0),
+                (Faction::Okw, 58, 57, 0, 1, 0),
+                (Faction::British, 40, 38, 2, 0, 0),
             ]
         );
         // Unique retail bulletins some army can equip: 191 of 320 before the doctrine

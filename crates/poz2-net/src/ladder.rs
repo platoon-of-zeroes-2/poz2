@@ -73,18 +73,33 @@ pub fn rank_from_elo(elo: f64) -> u8 {
     (level as u8).clamp(1, MAX_RANK_LEVEL)
 }
 
-/// Short rank title shown under the badge.
+/// The retail names of the twenty rank levels, the lowest first (UCS 11035034 to 11035053).
+pub const RANK_TITLES: [&str; MAX_RANK_LEVEL as usize] = [
+    "Private",
+    "Senior Private",
+    "Corporal",
+    "Senior Corporal",
+    "Junior Sergeant",
+    "Sergeant",
+    "Senior Sergeant",
+    "Master Sergeant",
+    "Sergeant Major",
+    "Warrant Officer",
+    "Senior Warrant Officer",
+    "Junior Lieutenant",
+    "Lieutenant",
+    "Senior Lieutenant",
+    "Captain",
+    "Senior Captain",
+    "Major",
+    "Lieutenant Colonel",
+    "Colonel",
+    "Brigadier General",
+];
+
+/// The rank title shown under the badge. A level outside 1 to 20 takes the nearest one's.
 pub fn rank_title(level: u8) -> &'static str {
-    match level {
-        0..=3 => "Recruit",
-        4..=7 => "Private",
-        8..=10 => "Corporal",
-        11..=13 => "Sergeant",
-        14..=16 => "Lieutenant",
-        17..=18 => "Captain",
-        19 => "Major",
-        _ => "Colonel",
-    }
+    RANK_TITLES[usize::from(level.clamp(1, MAX_RANK_LEVEL) - 1)]
 }
 
 /// The five retail armies and the side each fights on.
@@ -852,8 +867,26 @@ mod tests {
             assert!(r >= last, "rank never drops as Elo rises");
             last = r;
         }
-        assert_eq!(rank_title(1), "Recruit");
-        assert_eq!(rank_title(20), "Colonel");
+    }
+
+    #[test]
+    fn every_rank_level_has_its_retail_title() {
+        let titles: Vec<&str> = (1..=MAX_RANK_LEVEL).map(rank_title).collect();
+        assert_eq!(titles, RANK_TITLES);
+        for (level, title) in [
+            (1, "Private"),
+            (5, "Junior Sergeant"),
+            (10, "Warrant Officer"),
+            (15, "Captain"),
+            (20, "Brigadier General"),
+        ] {
+            assert_eq!(rank_title(level), title);
+        }
+        assert_eq!((rank_title(0), rank_title(99)), ("Private", "Brigadier General"));
+        let mut once = titles.clone();
+        once.sort_unstable();
+        once.dedup();
+        assert_eq!(once.len(), 20, "no two levels share a title");
     }
 
     #[test]

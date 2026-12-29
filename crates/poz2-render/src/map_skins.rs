@@ -183,7 +183,7 @@ mod tests {
             println!("{name:44} skins {skins:?} snow {snow:.2}: {dressed} kinds of prop wear it, {plain} have no version");
         }
         let of = |stem: &str| rows.iter().find(|r| r.0.contains(stem)).map(|r| r.1.clone());
-        for (stem, skin) in [("4p_semois_winter", "winter"), ("4p_rzhev_frontline", "winter"), ("6p_port_of_hamburg", "germany"), ("(2-4)_compound", "germany")] {
+        for (stem, skin) in [("8p_la_gleize", "winter"), ("6p_rzhev_frontline", "winter"), ("6p_port_of_hamburg", "germany"), ("8p_lorch_assault", "germany")] {
             assert_eq!(of(stem).unwrap_or_else(|| panic!("{stem} is a ranked map")), [skin], "{stem}");
         }
         if let Some(skins) = of("4p_rails_and_metal") {

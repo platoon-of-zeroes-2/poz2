@@ -36,6 +36,10 @@ pub struct M69State {
     /// Bunker upgrades under way, by field defense id.
     #[serde(default)]
     pub(crate) bunker_research: BTreeMap<u32, BunkerResearch>,
+    /// Paid for and waiting for the one under way, by field defense id. One is enough: only
+    /// the Medic Station and the Command Post go together.
+    #[serde(default)]
+    pub(crate) bunker_queue: BTreeMap<u32, BunkerUpgrade>,
     /// Bursts left in each bunker machine gun's belt.
     #[serde(default)]
     pub(crate) bunker_belts: BTreeMap<u32, u32>,
@@ -90,7 +94,11 @@ pub fn defense_vision_m(d: &FieldDefense) -> Option<f32> {
         base + match (d.bunker_upgrade, d.faction) {
             (BunkerUpgrade::None, _) => 0.0,
             (BunkerUpgrade::Mg, Faction::UsForces)
-            | (BunkerUpgrade::Medic | BunkerUpgrade::Command, _) => BUNKER_SUPPORT_SIGHT_BONUS_M,
+            // Both author the same bonus as `exclusive`: together they still give it once.
+            | (
+                BunkerUpgrade::Medic | BunkerUpgrade::Command | BunkerUpgrade::MedicCommand,
+                _,
+            ) => BUNKER_SUPPORT_SIGHT_BONUS_M,
             (BunkerUpgrade::Mg, _) => BUNKER_MG_SIGHT_BONUS_M,
         },
     )
@@ -206,31 +214,77 @@ impl SimWorld {
         }
     }
 
-    /// Whether bunker `id` of `player_id` is free to start `upgrade` (its price aside): it
-    /// offers it, stands finished in connected friendly ground and has no other upgrade
-    /// fitted or under way. The three exclude each other.
+    /// What bunker `id` holds with what is under way and waiting (retail counts a queued
+    /// upgrade too: `include_queued`).
+    fn bunker_committed(&self, id: u32) -> BunkerUpgrade {
+        let fitted = self
+            .field_defenses
+            .iter()
+            .find(|d| d.id == id)
+            .map_or(BunkerUpgrade::None, |d| d.bunker_upgrade);
+        let work = self.m69.bunker_research.get(&id).map(|r| r.upgrade);
+        let next = self.m69.bunker_queue.get(&id).copied();
+        fitted
+            .with(work.unwrap_or_default())
+            .with(next.unwrap_or_default())
+    }
+
+    /// Where upgrade `up` of bunker `id` stands, for its own card tile: fitted (`done`), under
+    /// way (`progress`), waiting (`up`, 0) or shut out (the upgrade that rules it out, 0).
+    /// `upgrade` is [`BunkerUpgrade::None`] when it can still be bought.
+    pub fn bunker_upgrade_state(&self, id: u32, up: BunkerUpgrade) -> BunkerUpgradeStatus {
+        let state = |upgrade, progress, done| BunkerUpgradeStatus {
+            upgrade,
+            progress,
+            done,
+        };
+        let fitted = self.field_defenses.iter().find(|d| d.id == id);
+        if fitted.is_some_and(|d| d.bunker_upgrade.has(up)) {
+            return state(up, 1.0, true);
+        }
+        if let Some(r) = self.m69.bunker_research.get(&id).filter(|r| r.upgrade == up) {
+            let progress = (1.0 - r.remaining_secs / BUNKER_UPGRADE_SECS).clamp(0.0, 1.0);
+            return state(up, progress, false);
+        }
+        let committed = self.bunker_committed(id);
+        if committed.has(up) {
+            return state(up, 0.0, false);
+        }
+        match up.barred_by().iter().find(|&&b| committed.has(b)) {
+            Some(&by) => state(by, 0.0, false),
+            None => state(BunkerUpgrade::None, 0.0, false),
+        }
+    }
+
+    /// Whether bunker `id` of `player_id` is free to take `upgrade` (its price aside): it
+    /// offers it, stands finished in connected friendly ground, and neither has it nor holds
+    /// one that rules it out ([`BunkerUpgrade::barred_by`]), work under way included. The
+    /// ground counts when it is bought, never later: retail keeps `required_in_territory` on
+    /// the upgrade, not on what the upgrade does.
     pub fn bunker_upgrade_available(
         &self,
         player_id: PlayerId,
         id: u32,
         upgrade: BunkerUpgrade,
     ) -> bool {
+        let has = self.bunker_committed(id);
         self.bunker_upgrades_offered(id).contains(&upgrade)
-            && !self.m69.bunker_research.contains_key(&id)
+            && !has.has(upgrade)
+            && !upgrade.barred_by().iter().any(|&b| has.has(b))
             && self.field_defenses.iter().any(|d| {
                 d.id == id
                     && d.owner == player_id
                     && !d.destroyed
                     && d.hp > 0.0
                     && d.build_progress >= 0.999
-                    && d.bunker_upgrade == BunkerUpgrade::None
                     && self
                         .territory_block(player_id, base::base_territory::TerritoryRule::FriendlySupplied, d.x, d.z)
                         .is_none()
             })
     }
 
-    /// Pay for `upgrade` and start its 20 s of work. Returns whether it started.
+    /// Pay for `upgrade` and start its 20 s of work, or have it wait for the one under way.
+    /// Returns whether it was taken.
     pub(crate) fn start_bunker_upgrade(
         &mut self,
         player_id: PlayerId,
@@ -254,6 +308,10 @@ impl SimWorld {
             return false;
         }
         purse.munitions -= BUNKER_UPGRADE_COST_MUN;
+        if self.m69.bunker_research.contains_key(&id) {
+            self.m69.bunker_queue.insert(id, upgrade);
+            return true;
+        }
         self.m69.bunker_research.insert(
             id,
             BunkerResearch {
@@ -279,6 +337,7 @@ impl SimWorld {
         self.m69
             .bunker_research
             .retain(|id, _| standing.contains(id));
+        self.m69.bunker_queue.retain(|id, _| standing.contains(id));
         self.m69.bunker_belts.retain(|id, _| standing.contains(id));
         for r in self.m69.bunker_research.values_mut() {
             r.remaining_secs -= SIM_DT;
@@ -292,17 +351,26 @@ impl SimWorld {
             .collect();
         for (id, upgrade) in done {
             self.m69.bunker_research.remove(&id);
+            if let Some(next) = self.m69.bunker_queue.remove(&id) {
+                self.m69.bunker_research.insert(
+                    id,
+                    BunkerResearch {
+                        upgrade: next,
+                        remaining_secs: BUNKER_UPGRADE_SECS,
+                    },
+                );
+            }
             let Some(d) = self.field_defenses.iter_mut().find(|d| d.id == id) else {
                 continue;
             };
-            d.bunker_upgrade = upgrade;
+            d.bunker_upgrade = d.bunker_upgrade.with(upgrade);
             d.fire_cd = 0.0;
             let (x, z) = (d.x, d.z);
             let label = match upgrade {
                 BunkerUpgrade::Mg => "MG BUNKER READY!",
                 BunkerUpgrade::Medic => "MEDIC STATION READY!",
                 BunkerUpgrade::Command => "COMMAND POST READY!",
-                BunkerUpgrade::None => continue,
+                BunkerUpgrade::None | BunkerUpgrade::MedicCommand => continue,
             };
             self.push_ticker(x, z, label, TickerKind::Xp);
         }
@@ -316,6 +384,11 @@ impl SimWorld {
                 ^ (u64::from(r.remaining_secs.to_bits()) << 20)
                 ^ 0x6901
         });
+        let queue = self
+            .m69
+            .bunker_queue
+            .iter()
+            .map(|(id, u)| u64::from(*id) ^ ((*u as u64) << 56) ^ 0x6904_0000);
         let belts = self
             .m69
             .bunker_belts
@@ -326,7 +399,7 @@ impl SimWorld {
             .sws_called
             .iter()
             .map(|&p| u64::from(p) ^ 0x6903_0000);
-        research.chain(belts).chain(sws).collect()
+        research.chain(queue).chain(belts).chain(sws).collect()
     }
 
     /// One burst of the machine gun in bunker `self.field_defenses[i]` at the nearest enemy
@@ -369,41 +442,18 @@ impl SimWorld {
         if self.has_bulletin(owner, IntelBulletinId::MgSuppression) {
             per_round *= 1.08;
         }
-        let supp: Vec<(SquadId, f32)> = self
-            .squads
-            .values()
-            .filter(|s| {
-                s.team != team && s.models > 0 && !s.role.is_vehicle() && s.boarded_in.is_none()
-            })
-            .filter_map(|s| {
-                let near = if s.id == tid {
-                    1.0
-                } else if dist_sq(s.x, s.z, target.x, target.z)
-                    <= gun.nearby_suppression_radius.powi(2)
-                    && self.is_squad_visible_to_team(s.id, team)
-                {
-                    gun.nearby_suppression_mult
-                } else {
-                    return None;
-                };
-                let (cover, negative) = self.effective_cover_against(s, x, z);
-                let m = gun
-                    .received_cover_mods_on(s.garrisoned_in.is_some(), cover, negative)
-                    .2;
-                Some((
-                    s.id,
-                    combat::suppression::burst_suppression_on(s, &gun, per_round * near * m, rounds),
-                ))
-            })
-            .collect();
-        let tick = self.tick;
-        for (sid, amount) in supp {
-            if amount > 0.0
-                && let Some(s) = self.squads.get_mut(&sid)
-            {
-                s.receive_suppression(amount, tick);
-            }
+        let burst = combat::suppression::SuppressionBurst {
+            weapon: &gun,
+            per_round,
+            rounds,
+            team,
+            from: (x, z),
+        };
+        let mut supp = self.nearby_suppression(&burst, (target.x, target.z), &[tid]);
+        if !target.role.is_vehicle() {
+            supp.push((tid, self.suppression_share_on(&burst, &target, 1.0)));
         }
+        self.receive_suppression_hits(supp);
         let (cover, negative) = self.effective_cover_against(&target, x, z);
         let (cov_acc, cov_dmg, _) =
             gun.received_cover_mods_on(target.garrisoned_in.is_some(), cover, negative);
@@ -446,6 +496,8 @@ impl SimWorld {
             combat::weapon_cycle::next_secondary_cycle(&gun, &mut belt, dist, false, 1.0, 1.0);
         self.m69.bunker_belts.insert(id, belt);
         Some(ShotEvent {
+            shooter_id: None,
+            hardpoint: Some(1),
             from: (x, z),
             to: (target.x, target.z),
             team,

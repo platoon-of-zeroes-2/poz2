@@ -75,7 +75,7 @@ fn the_churchill_crews_grenade_is_retails() {
     let s = w.squads.get_mut(&tank).unwrap();
     s.vet_level = 1;
     s.hold_fire = true;
-    let men = [0.5_f32, 2.0, 3.2, 4.1];
+    let men = [0.5_f32, 2.0, 3.2, 4.3];
     let friend = spawn(&mut w, &l, 0, "tommy_squad_mp", 0.0, 12.0, 0.0).unwrap();
     let foe = spawn(&mut w, &l, 1, "grenadier_squad_mp", 0.0, 12.0, 0.0).unwrap();
     let before = w.players[0].resources.munitions;

@@ -102,6 +102,19 @@ fn centaur_comet_and_churchill_have_their_own_keys() {
     }
 }
 
+/// The Platoon Command Post: the medics on `R`, the Assault Officer on row 2 behind the base
+/// guns. They shared `R`, so the keyboard could only ever train one of the two.
+#[test]
+fn the_medics_and_the_assault_officer_have_their_own_keys() {
+    let mut w = world(Faction::British);
+    let post = stand(&mut w, BuildingKind::Barracks);
+    let tiles = hud_tiles(&w, building_selected(post));
+    let key = |sbps| tiles.iter().find(|t| t.0 == GuiAction::ProduceRetail(sbps)).and_then(|t| t.2);
+    assert_eq!(key("brit_medic_squad_mp"), retail_grid_slot("R"), "{tiles:?}");
+    assert_eq!(key("air_support_officer_squad_mp"), retail_grid_slot("S"), "{tiles:?}");
+    assert!(key_clashes(&w, post).is_empty(), "{:?}", key_clashes(&w, post));
+}
+
 /// BUG-350: the Goliath tile stands on all four OKW headquarters once Early Warning unlocks
 /// it, prices and counts on each, trains from a truck without the main headquarters, and
 /// stays off every card before.
@@ -270,7 +283,7 @@ fn information_icons_do_not_pose_as_keys() {
             icons.insert(stem.clone());
             assert_eq!(kit_ability_click(&w, 0, &ctrl, &card, i), KitAbilityClick::Refused, "{stem}");
             assert!(!kit_ability_enabled(&card, i) && letters[i].is_none(), "{stem}");
-            let (_, body) = kit_tile_tooltip(&ctrl, &card, GuiAction::ActivateKitAbility(i)).unwrap();
+            let (_, body) = kit_tile_tooltip(&w.stats, &ctrl, &card, GuiAction::ActivateKitAbility(i)).unwrap();
             assert!(body.contains("nothing to click") && !body.contains("Click to"), "{stem}: {body}");
         }
         // The live HUD repaints the pooled tiles, and back for a squad without icons.

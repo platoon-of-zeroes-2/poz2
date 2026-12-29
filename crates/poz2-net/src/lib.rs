@@ -96,7 +96,7 @@ pub use session_proto::{
     NetMsg, PauseVoteTally, ResumePoint, ResyncBase, ResyncReason, SeatStatus, SessionLobby,
     SessionPhase, SessionSeat, TELESTRATOR_MAX_POINTS, token_digest,
 };
-pub use sides::{MAX_LOADOUT_PICKS, MapSides, army_conflict, map_sides_swapped};
+pub use sides::{ArmySides, MAX_LOADOUT_PICKS, MapSides, army_conflict, map_sides_swapped};
 pub use start_countdown::START_COUNTDOWN_MS;
 pub use stats_check::{RANKED_STATS_REFUSAL, ranked_stats_refusal, stats_agree, stats_are_non_standard, stats_conflict};
 

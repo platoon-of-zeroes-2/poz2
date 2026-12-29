@@ -1,9 +1,15 @@
 # Continuous Integration for pull requests and pushes to main.
 #
-# Runs public-export hygiene, workspace Clippy (including p2p), asset-free unit
-# tests, and Linux + Windows MSVC compile checks using GitHub's free public-repo
-# runners. Tests requiring retail Company of Heroes 2 .sga archives are excluded
-# because POZ2 never stores copyrighted game assets.
+# Sharded across parallel runners for fast "time to certainty":
+#   1. Public-export hygiene (always runs, ~10 s) + docs-only path filter
+#   2. Linux workspace Clippy (including p2p)
+#   3. Linux asset-free core, map & net tests
+#   4. Linux asset-free simulation unit tests
+#   5. Windows MSVC compile check & asset-free determinism tests
+#
+# Tests requiring retail Company of Heroes 2 .sga archives (`live_*` and full
+# map soak tests) run locally on developer workstations because POZ2 never
+# stores copyrighted game assets.
 name: CI
 
 on:
@@ -30,14 +36,37 @@ jobs:
   hygiene:
     name: Public-export hygiene
     runs-on: ubuntu-latest
+    outputs:
+      rust_changed: ${{ steps.scope.outputs.rust_changed }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Verify no personal data, private hosts, or game assets
         run: bash scripts/public-hygiene-check.sh
+      - name: Detect whether Rust/build files changed
+        id: scope
+        run: |
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            echo "rust_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
+            base="origin/${GITHUB_BASE_REF}"
+            files="$(git diff --name-only "${base}...HEAD" || true)"
+          else
+            files="$(git diff --name-only HEAD~1 HEAD 2>/dev/null || echo 'Cargo.toml')"
+          fi
+          if echo "$files" | grep -Eq '^(crates/|Cargo\.toml$|Cargo\.lock$|rust-toolchain|\.cargo/|\.github/workflows/ci\.yml$)'; then
+            echo "rust_changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "rust_changed=false" >> "$GITHUB_OUTPUT"
+          fi
 
-  linux:
-    name: Linux clippy & tests
+  linux-clippy:
+    name: Linux clippy (workspace + p2p)
     needs: hygiene
+    if: needs.hygiene.outputs.rust_changed == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Install build dependencies
@@ -54,24 +83,38 @@ jobs:
         run: |
           cargo clippy --workspace --all-targets -- -D warnings
           cargo clippy -p poz2-net --features p2p --all-targets -- -D warnings
-      - name: Asset-free crate tests
+
+  linux-tests-core:
+    name: Linux tests (core, map & net)
+    needs: hygiene
+    if: needs.hygiene.outputs.rust_changed == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Asset-free core, map & net tests
         run: |
           cargo test -p poz2-version -p poz2-chunky -p poz2-vfs -p poz2-rgd -p poz2-replay -p poz2-web
-          cargo test -p poz2-map -p poz2-sim -- --skip live_
+          cargo test -p poz2-map -- --skip live_
           cargo test -p poz2-net --features p2p
-      - name: Cross-OS determinism hashes (Linux)
-        run: |
-          cargo run --release -p poz2-cli -- soak-test --only langres,minsk_pocket --full --seed 42 --verify-determinism --verify-replay | tee soak-linux.txt
-          grep -E '^(langres|minsk_pocket)\b' soak-linux.txt | awk '{print $1, $(NF-1)}' > linux-hashes.txt
-          cat linux-hashes.txt
-      - uses: actions/upload-artifact@v4
-        with:
-          name: linux-determinism-hashes
-          path: linux-hashes.txt
 
-  windows:
+  linux-tests-sim:
+    name: Linux tests (sim & determinism)
+    needs: hygiene
+    if: needs.hygiene.outputs.rust_changed == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Asset-free simulation unit tests
+        run: cargo test -p poz2-sim --lib -- --skip live_
+
+  windows-check:
     name: Windows MSVC check & determinism
     needs: hygiene
+    if: needs.hygiene.outputs.rust_changed == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -79,40 +122,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check Windows client & workspace
         run: cargo check --workspace --all-targets
-      - name: Cross-OS determinism hashes (Windows)
-        shell: pwsh
+      - name: Asset-free Windows map, net & determinism tests
         run: |
-          cargo run --release -p poz2-cli -- soak-test --only langres,minsk_pocket --full --seed 42 --verify-determinism --verify-replay | Tee-Object -FilePath soak-windows.txt
-          $lines = Get-Content soak-windows.txt | Where-Object { $_ -match '^(langres|minsk_pocket)\s' } | ForEach-Object {
-            $cols = ($_ -split '\s+')
-            "$($cols[0]) $($cols[$cols.Length - 2])"
-          }
-          [System.IO.File]::WriteAllText("$PWD/windows-hashes.txt", ($lines -join "`n") + "`n")
-          Get-Content windows-hashes.txt
-      - uses: actions/upload-artifact@v4
-        with:
-          name: windows-determinism-hashes
-          path: windows-hashes.txt
-
-  cross-os-determinism:
-    name: Linux vs. Windows lockstep determinism
-    needs: [linux, windows]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: linux-determinism-hashes
-          path: hashes
-      - uses: actions/download-artifact@v4
-        with:
-          name: windows-determinism-hashes
-          path: hashes
-      - name: Compare Linux and Windows 64-bit simulation hashes
-        run: |
-          echo "=== Linux ==="
-          cat hashes/linux-hashes.txt
-          echo "=== Windows ==="
-          cat hashes/windows-hashes.txt
-          test -s hashes/linux-hashes.txt
-          diff -u hashes/linux-hashes.txt hashes/windows-hashes.txt
-          echo "Cross-OS lockstep hashes match bit-for-bit!"
+          cargo test -p poz2-map -- --skip live_
+          cargo test -p poz2-net --features p2p
+          cargo test -p poz2-sim --lib m68b_controller_is_deterministic

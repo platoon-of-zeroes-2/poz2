@@ -135,11 +135,9 @@ impl SimWorld {
         }
         let discs = self.structure_footprints();
         let nav = &self.nav;
-        let half_w = self.playable_width * 0.49;
-        let half_h = self.playable_height * 0.49;
+        let bounds = self.playable_bounds_share(0.49);
         let open = |x: f32, z: f32| {
-            x.abs() <= half_w
-                && z.abs() <= half_h
+            bounds.contains(x, z)
                 && !motion_blocked(nav, &discs, x, z, 0.5, NavAgent::Infantry)
         };
         // Room to run `dist` m along `dir` from `(x, z)`.
@@ -251,12 +249,10 @@ impl SimWorld {
     pub(crate) fn garrison_exit_point(&self, bid: u32) -> Option<(f32, f32)> {
         let b = self.world_buildings.iter().find(|b| b.id == bid)?;
         let discs = self.structure_footprints();
-        let half_w = self.playable_width * 0.49;
-        let half_h = self.playable_height * 0.49;
+        let bounds = self.playable_bounds_share(0.49);
         let first = (b.x, b.z + b.radius + WORLD_BUILDING_EXIT_PAD);
         let open = |x: f32, z: f32| {
-            x.abs() <= half_w
-                && z.abs() <= half_h
+            bounds.contains(x, z)
                 && !motion_blocked(&self.nav, &discs, x, z, 0.5, NavAgent::Infantry)
                 && !self.world_buildings.iter().any(|wb| {
                     !wb.destroyed
@@ -298,25 +294,31 @@ impl SimWorld {
         })
     }
 
+    /// The line off-map arrivals come in at: 4 m inside the battlefield
+    /// ([`Self::playable_bounds`]), less on a very small one.
+    pub(crate) fn offmap_entry_bounds(&self) -> poz2_map::PlayableBounds {
+        let b = self.playable_bounds();
+        let least = (b.max_x - b.min_x).min(b.max_z - b.min_z);
+        b.inset(4.0f32.min(least * 0.05))
+    }
+
     /// An off-map entry point on the map edge behind `player_id`'s HQ that is passable, clear
     /// of buildings, rubble and structures, and connected to the HQ by ground. Edges are tried
     /// nearest first, each from the point level with the HQ outwards.
     pub(crate) fn find_offmap_entry_point(&self, player_id: PlayerId) -> Option<(f32, f32)> {
         let p = self.players.get(player_id as usize)?;
         let (hx, hz) = (p.hq_x, p.hq_z);
-        let half_w = self.playable_width * 0.5;
-        let half_h = self.playable_height * 0.5;
-        let margin = 4.0f32.min(half_w * 0.1).min(half_h * 0.1);
-        let max_x = (half_w - margin).max(1.0);
-        let max_z = (half_h - margin).max(1.0);
-        let cx = hx.clamp(-max_x, max_x);
-        let cz = hz.clamp(-max_z, max_z);
-        // (fixed coordinate is x?, fixed value, start along the edge, edge extent, distance)
+        let bounds = self.playable_bounds();
+        let edge = self.offmap_entry_bounds();
+        let (cx, cz) = edge.clamp(hx, hz);
+        let (rows, cols) = ((edge.min_z, edge.max_z), (edge.min_x, edge.max_x));
+        let [west, east, north, south] = bounds.edges_from(hx, hz);
+        // (fixed coordinate is x?, fixed value, start along the edge, edge ends, distance)
         let mut edges = [
-            (true, -max_x, cz, max_z, (hx + half_w).abs()),
-            (true, max_x, cz, max_z, (half_w - hx).abs()),
-            (false, -max_z, cx, max_x, (hz + half_h).abs()),
-            (false, max_z, cx, max_x, (half_h - hz).abs()),
+            (true, edge.min_x, cz, rows, west.0.abs()),
+            (true, edge.max_x, cz, rows, east.0.abs()),
+            (false, edge.min_z, cx, cols, north.0.abs()),
+            (false, edge.max_z, cx, cols, south.0.abs()),
         ];
         edges.sort_by(|a, b| a.4.total_cmp(&b.4));
         let reach = self.arrival_reach(player_id);
@@ -331,7 +333,7 @@ impl SimWorld {
                     x + a.psin() * OFFMAP_ENTRY_CLEARANCE_M,
                     z + a.pcos() * OFFMAP_ENTRY_CLEARANCE_M,
                 );
-                px.abs() <= half_w && pz.abs() <= half_h && self.nav.is_blocked_world(px, pz)
+                bounds.contains(px, pz) && self.nav.is_blocked_world(px, pz)
             });
             !ring_blocked
                 && !self.nav.is_blocked_world(x, z)
@@ -340,14 +342,14 @@ impl SimWorld {
                     dist_sq(x, z, dx, dz) < rr * rr
                 })
         };
-        for (fixed_x, fixed, start, extent, _) in edges {
-            let steps = (extent * 2.0 / OFFMAP_EDGE_STEP_M).ceil() as i32;
+        for (fixed_x, fixed, start, (first, last), _) in edges {
+            let steps = ((last - first) / OFFMAP_EDGE_STEP_M).ceil() as i32;
             for k in 0..=steps {
                 // 0, +1, -1, +2, -2, ... steps away from the point level with the HQ.
                 let n = (k + 1) / 2;
                 let sign = if k % 2 == 1 { 1.0 } else { -1.0 };
                 let along = start + sign * n as f32 * OFFMAP_EDGE_STEP_M;
-                if along.abs() > extent {
+                if along < first || along > last {
                     continue;
                 }
                 let (x, z) = if fixed_x {

@@ -924,7 +924,7 @@ fn bug600_out_from_between_a_wreck_and_a_building() {
             discs: &w.structure_footprints(),
             houses: &[],
             foot: NavAgent::Infantry,
-            map: (256.0, 256.0),
+            map: (128.0, 128.0).into(),
         };
         let at = (0.0, near - deep);
         let out = around.exit(at, false).expect("a way out");

@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Fast (< 1 s) pre-commit hook for POZ2:
+#   1. Blocking public-export hygiene check (no personal data, private hosts, or game assets)
+#   2. Advisory Data-Driven First lint on staged Rust additions (reports without blocking)
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+
+if [ -f "${ROOT}/scripts/public-hygiene-check.sh" ]; then
+    bash "${ROOT}/scripts/public-hygiene-check.sh"
+fi
+
+if [ -x "${ROOT}/scripts/data-driven-lint.sh" ]; then
+    if ! git diff --cached --quiet -- 'crates/*.rs' 'crates/**/*.rs' 2>/dev/null; then
+        git diff --cached -U0 -- 'crates/' | bash "${ROOT}/scripts/data-driven-lint.sh" --diff - || true
+    fi
+fi

@@ -113,71 +113,74 @@ const AM_2: u8 = 2;
 const AM_3: u8 = 4;
 const AM_4: u8 = 8;
 
-/// The final ranked automatch map pool of retail CoH2 4.0.24336.0.
+/// The final ranked automatch map pools of retail CoH2 4.0.24336.0 (#38).
 ///
-/// Built from two sources. The base is `data/game/automatchmaps.lua` in the live
-/// install (254 rows, the 2015 lineup): only `matchTypeID` 1 to 4 are the ranked
-/// player-versus-player queues; 0 is the custom-game list and 5 to 16 are the
-/// versus-AI queues, so those rows are left out (28 maps). On top come the maps the
-/// later ladder pools added (Red Ball Express, Whiteball Express, Nordwind, General
-/// Mud, Port of Hamburg, Hill 400, City 17 Winter, Eindhoven Country, Poltava
-/// Station, Arnhem Checkpoint, Vilshanka, Nexus, Alliance of Defiance). Every stem
-/// was checked against JD's live `MPScenarios.sga` (2026-12-08), so each one is a
-/// real installed scenario file; retail spells some of them oddly
-/// (`4p_einhoven_country`, `aod`, `(2-4)_compound` for Poltava Station).
+/// `data/game/automatchmaps.lua` in the install is the 2015 rotation; the servers changed the
+/// pools many times after it, and the install holds no later list. These are the pools as the
+/// ladder is played today, taken from the `autoMatch` flags of the open-source ladder
+/// statistics site coh2stats (`packages/web/src/coh/maps.ts`, kept against live match
+/// statistics, read 2026-12-28). Every stem is an official scenario of the installed
+/// `MPScenarios.sga`; retail spells some of them oddly (`4p_einhoven_country`, `aod`).
 ///
 /// Each entry is the scenario file stem (lower case, as it sits under
 /// `data/scenarios/mp/`) and a bit mask of its brackets (1v1 = 1, 2v2 = 2,
-/// 3v3 = 4, 4v4 = 8). 44 maps: 14 in 1v1, 15 in 2v2, 16 in 3v3, 13 in 4v4.
+/// 3v3 = 4, 4v4 = 8). 50 maps: 13 in 1v1, 14 in 2v2, 9 in 3v3, 15 in 4v4 (Whiteball Express is
+/// in both of the last two).
 pub const RETAIL_AUTOMATCH_LINEUP: &[(&str, u8)] = &[
     // 1v1
-    ("2p_coh2_resistance", AM_1),
-    ("2p_crossing_in_the_woods", AM_1 | AM_2),
-    ("2p_faymonville_approach", AM_1),
-    ("2p_kholodnaya_ferma_battlefield", AM_1),
-    ("2p_kholodnaya_ferma_spring_frontline", AM_1),
-    ("2p_la_gleize_breakout", AM_1),
-    ("4p_minsk_pocket_frontline", AM_1 | AM_2),
-    ("4p_road_to_kharkov", AM_1 | AM_2),
-    ("4p_semois", AM_1 | AM_2),
-    ("4p_semois_winter", AM_1 | AM_2),
+    ("ploiesti", AM_1),
+    ("2p_crossing_in_the_woods", AM_1),
+    ("bocage", AM_1),
     ("langres", AM_1),
-    ("2p_arnhem_checkpoint", AM_1),
-    ("vilshanka", AM_1),
     ("nexus", AM_1),
+    ("vilshanka", AM_1),
+    ("2p_bayeux", AM_1),
+    ("2p_faymonville_approach", AM_1),
+    ("2p_kholodnaya_ferma_spring_frontline", AM_1),
+    ("amilly_fields", AM_1),
+    ("crossroadswx", AM_1),
+    ("mill_road", AM_1),
+    ("crossroads", AM_1),
     // 2v2
-    ("4p_hurtgen_forest", AM_2),
-    ("4p_moscow_outskirts_fall_frontline", AM_2),
-    ("4p_moscow_outskirts_frontline", AM_2),
-    ("4p_rails_and_metal", AM_2),
-    ("4p_rzhev_frontline", AM_2 | AM_3),
-    ("4p_trois_pont", AM_2),
     ("4p_vaux_farmlands", AM_2),
-    ("6p_ettelbruck_station", AM_2 | AM_3),
-    ("4p_einhoven_country", AM_2),
+    ("4p_fields_of_winnekendonk", AM_2),
+    ("4p_minsk_pocket_frontline", AM_2),
+    ("4p_moscow_outskirts_fall_frontline", AM_2),
+    ("4p_dreux_scout", AM_2),
+    ("4p_elst_outskirts", AM_2),
+    ("4p_road_to_kharkov", AM_2),
+    ("wolfheze", AM_2),
+    ("4p_rails_and_metal", AM_2),
+    ("4p_belgorod", AM_2),
+    ("4p_crossing_in_the_woods", AM_2),
     ("aod", AM_2),
+    ("4p_einhoven_country", AM_2),
+    ("highwaybaku", AM_2),
     // 3v3
-    ("4_6_rostov", AM_3 | AM_4),
+    ("8p_whiteball_express", AM_3 | AM_4),
+    ("6p_across_the_rhine", AM_3),
+    ("6p_fields_of_winnekendonk", AM_3),
+    ("6p_port_of_hamburg", AM_3),
+    ("6p_rzhev_frontline", AM_3),
     ("4p_coh2_okariver_frontline", AM_3),
     ("6p_angermuende", AM_3),
-    ("6p_lazenrath_ambush", AM_3 | AM_4),
-    ("8p_coh2_city_17_spring_frontline", AM_3 | AM_4),
-    ("8p_coh2_thesteppes_frontline", AM_3 | AM_4),
-    ("8p_la_gleize", AM_3 | AM_4),
-    ("8p_lienne_forest", AM_3 | AM_4),
-    ("anotherstalingrad", AM_3),
-    ("(2-4)_compound", AM_3),
-    ("6p_general_mud", AM_3),
-    ("6p_port_of_hamburg", AM_3),
+    ("6p_ettelbruck_station", AM_3),
     ("6p_hill_400", AM_3),
-    ("8p_coh2_city_17_winter_battlefield", AM_3 | AM_4),
     // 4v4
     ("8p_redball_express", AM_4),
-    ("8p_whiteball_express", AM_4),
-    ("8p_nordwind", AM_4),
+    ("8p_west_wall", AM_4),
     ("8p_general_mud", AM_4),
-    ("8p_port_of_hamburg", AM_4),
+    ("8p_lorch_assault", AM_4),
+    ("8p_la_gleize", AM_4),
+    ("8p_coh2_city_17_spring_frontline", AM_4),
+    ("8p_coh2_thesteppes_frontline", AM_4),
     ("8p_hill_400", AM_4),
+    ("8p_lazenrath_ambush", AM_4),
+    ("8p_nordwind", AM_4),
+    ("8p_essen_steelworks", AM_4),
+    ("8p_lienne_forest", AM_4),
+    ("roadtoarnhem", AM_4),
+    ("8p_port_of_hamburg", AM_4),
 ];
 
 fn scenario_stem(path: &str) -> String {
@@ -209,7 +212,7 @@ pub fn automatch_brackets(path: &str) -> Vec<AutomatchBracket> {
 }
 
 /// Official CoH2 ranked automatch lineup check: the scenario appears in at least one
-/// of the 1v1, 2v2, 3v3 or 4v4 queues of retail `automatchmaps.lua`.
+/// of the 1v1, 2v2, 3v3 or 4v4 pools ([`RETAIL_AUTOMATCH_LINEUP`]).
 pub fn is_automatch_scenario_path(path: &str) -> bool {
     !automatch_brackets(path).is_empty()
 }
@@ -1074,8 +1077,8 @@ mod tests {
             .iter()
             .map(|b| automatch_lineup(*b).len())
             .collect();
-        assert_eq!(counts, vec![14, 15, 16, 13], "1v1/2v2/3v3/4v4 pool sizes");
-        assert_eq!(RETAIL_AUTOMATCH_LINEUP.len(), 44);
+        assert_eq!(counts, vec![13, 14, 9, 15], "1v1/2v2/3v3/4v4 pool sizes");
+        assert_eq!(RETAIL_AUTOMATCH_LINEUP.len(), 50);
         assert!(RETAIL_AUTOMATCH_LINEUP.iter().all(|(_, mask)| *mask != 0));
         let stems: std::collections::BTreeSet<&str> =
             RETAIL_AUTOMATCH_LINEUP.iter().map(|(n, _)| *n).collect();
@@ -1091,49 +1094,14 @@ mod tests {
             automatch_brackets(&langres.scenario_path),
             vec![AutomatchBracket::OneVOne]
         );
-        let ettel = "data/scenarios/mp/6p_ettelbruck_station/6p_ettelbruck_station.sgb";
+        let whiteball = "data/scenarios/mp/8p_whiteball_express/8p_whiteball_express.sgb";
         assert_eq!(
-            automatch_brackets(ettel),
-            vec![AutomatchBracket::TwoVTwo, AutomatchBracket::ThreeVThree]
+            automatch_brackets(whiteball),
+            vec![AutomatchBracket::ThreeVThree, AutomatchBracket::FourVFour]
         );
         let city17 = "data/scenarios/mp/8p_city_17_spring_frontline_primary/8p_coh2_city_17_spring_frontline.sgb";
-        assert!(is_automatch_scenario_path(city17));
-        assert!(automatch_brackets(city17).contains(&AutomatchBracket::FourVFour));
-        assert!(is_automatch_scenario_path("4P_Road_to_Kharkov"));
-
-        // The later ladder maps: Red Ball and Whiteball Express are 4v4 queue maps.
-        let four = automatch_lineup(AutomatchBracket::FourVFour);
-        for stem in [
-            "8p_redball_express",
-            "8p_whiteball_express",
-            "8p_nordwind",
-            "8p_general_mud",
-            "8p_port_of_hamburg",
-            "8p_hill_400",
-            "8p_coh2_city_17_winter_battlefield",
-        ] {
-            assert!(four.contains(&stem), "{stem} in 4v4");
-        }
-        assert_eq!(
-            automatch_brackets("data/scenarios/mp/8p_redball_express/8p_redball_express.sgb"),
-            vec![AutomatchBracket::FourVFour]
-        );
-        assert_eq!(
-            automatch_brackets("data/scenarios/mp/8p_whiteball_express/8p_whiteball_express.sgb"),
-            vec![AutomatchBracket::FourVFour]
-        );
-        assert!(automatch_brackets(
-            "data/scenarios/mp/8p_city_17_winter_battlefield_primary/8p_coh2_city_17_winter_battlefield.sgb"
-        )
-        .contains(&AutomatchBracket::ThreeVThree));
-        assert!(automatch_lineup(AutomatchBracket::TwoVTwo).contains(&"aod"));
-        assert!(automatch_lineup(AutomatchBracket::TwoVTwo).contains(&"4p_einhoven_country"));
-        for stem in ["2p_arnhem_checkpoint", "vilshanka", "nexus"] {
-            assert!(
-                automatch_lineup(AutomatchBracket::OneVOne).contains(&stem),
-                "{stem}"
-            );
-        }
+        assert_eq!(automatch_brackets(city17), vec![AutomatchBracket::FourVFour]);
+        assert_eq!(automatch_brackets("4P_Road_to_Kharkov"), vec![AutomatchBracket::TwoVTwo]);
         assert!(is_automatch_scenario_path(
             "data/scenarios/mp/4p_alliance of defiance/aod.sgb"
         ));
@@ -1143,6 +1111,11 @@ mod tests {
             "data/scenarios/mp/6p_hill_331/6p_hill_331.sgb",
             "data/scenarios/mp/2p_sturzdorf/2p_sturzdorf.sgb",
             "data/scenarios/mp/8p_tundra/8p_tundra.sgb",
+            // In the 2015 rotation, out of the final one.
+            "data/scenarios/mp/8p_stalingrad/anotherstalingrad.sgb",
+            "4p_semois",
+            "4_6_rostov",
+            "8p_coh2_city_17_winter_battlefield",
             // Tooling copies of lineup maps never count.
             "data/scenarios/mp/4p_road_to_kharkov/4p_road_to_kharkov_ai_battle.sgb",
             "data/scenarios/mp/community/4p_semois/4p_semois.sgb",
@@ -1158,55 +1131,31 @@ mod tests {
         assert_eq!(AutomatchBracket::FourVFour.label(), "4v4");
     }
 
-    /// The retail 2015 `data/game/automatchmaps.lua` in JD's live install is part of the
-    /// baked pool (every row, every bracket), and every pool stem resolves to exactly one
-    /// installed official scenario in `MPScenarios.sga`.
+    /// Maps the final rotation holds, by pool.
     #[test]
-    fn installed_automatch_lua_matches_the_baked_lineup() {
+    fn the_final_pools() {
+        for (bracket, stem) in [
+            (AutomatchBracket::OneVOne, "crossroads"),
+            (AutomatchBracket::OneVOne, "2p_kholodnaya_ferma_spring_frontline"),
+            (AutomatchBracket::TwoVTwo, "aod"),
+            (AutomatchBracket::TwoVTwo, "4p_einhoven_country"),
+            (AutomatchBracket::ThreeVThree, "6p_ettelbruck_station"),
+            (AutomatchBracket::FourVFour, "8p_redball_express"),
+        ] {
+            assert!(automatch_lineup(bracket).contains(&stem), "{stem}");
+        }
+    }
+
+    /// Every pool stem resolves to exactly one official scenario of the installed
+    /// `MPScenarios.sga`, seated for its largest bracket.
+    #[test]
+    fn live_every_pool_map_is_installed_once() {
         let Ok(dir) = poz2_vfs::discover_coh2_install(None) else {
             return;
         };
         let Ok(vfs) = poz2_vfs::Vfs::mount(&dir, "english") else {
             return;
         };
-        let Ok(bytes) = vfs.read("data/game/automatchmaps.lua") else {
-            return;
-        };
-        let text = String::from_utf8_lossy(&bytes);
-        let mut live: std::collections::BTreeMap<String, u8> = Default::default();
-        let mut rows = 0;
-        for block in text.split('{').skip(1) {
-            let field = |key: &str| -> Option<String> {
-                let at = block.find(key)?;
-                let rest = block[at + key.len()..].trim_start().strip_prefix('=')?;
-                let end = rest.find(',').unwrap_or(rest.len());
-                Some(rest[..end].trim().trim_matches('"').to_string())
-            };
-            let (Some(mt), Some(name)) = (field("matchTypeID"), field("name")) else {
-                continue;
-            };
-            rows += 1;
-            let Some(bracket) = mt
-                .parse()
-                .ok()
-                .and_then(AutomatchBracket::from_match_type_id)
-            else {
-                continue;
-            };
-            *live.entry(name.to_ascii_lowercase()).or_default() |=
-                1u8 << (bracket.match_type_id() - 1);
-        }
-        assert_eq!(rows, 254, "automatchmaps.lua rows");
-        assert_eq!(live.len(), 28, "the 2015 file's ranked maps");
-        let baked: std::collections::BTreeMap<String, u8> = RETAIL_AUTOMATCH_LINEUP
-            .iter()
-            .map(|(n, m)| (n.to_string(), *m))
-            .collect();
-        for (stem, mask) in &live {
-            let have = baked.get(stem).copied().unwrap_or(0);
-            assert_eq!(have & mask, *mask, "{stem}: lua brackets kept in the pool");
-        }
-
         let official = scan_official_mp_maps(&vfs, None);
         let automatch: Vec<_> = official.iter().filter(|r| r.is_automatch()).collect();
         for (stem, _) in RETAIL_AUTOMATCH_LINEUP {
@@ -1232,15 +1181,18 @@ mod tests {
         let has = |suffix: &str| automatch.iter().any(|r| r.scenario_path.ends_with(suffix));
         assert!(has("/(2-4)_langres/langres.sgb"));
         assert!(has("/2p_faymonville_approach/2p_faymonville_approach.sgb"));
-        assert!(has("/8p_stalingrad/anotherstalingrad.sgb"));
         assert!(has("/8p_redball_express/8p_redball_express.sgb"));
         assert!(has("/8p_whiteball_express/8p_whiteball_express.sgb"));
+        for row in &automatch {
+            let widest = automatch_brackets(&row.scenario_path).last().map_or(0, |b| b.match_type_id());
+            assert!(row.max_players >= widest * 2, "{}", row.scenario_path);
+        }
         let four_v_four: Vec<&str> = automatch
             .iter()
             .filter(|r| automatch_brackets(&r.scenario_path).contains(&AutomatchBracket::FourVFour))
             .map(|r| r.display_name.as_str())
             .collect();
-        assert_eq!(four_v_four.len(), 13, "{four_v_four:?}");
+        assert_eq!(four_v_four.len(), 15, "{four_v_four:?}");
         // Without the UCS table the names come from the file stems.
         assert!(four_v_four.contains(&"Redball Express"), "{four_v_four:?}");
         assert!(

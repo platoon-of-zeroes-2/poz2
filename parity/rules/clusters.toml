@@ -1,0 +1,305 @@
+# Root causes the drift report groups findings under.
+#
+# severity   combat | availability | interface | text | cosmetic
+# fix_class  S  safe to fix unattended: a one-to-one retail read, a regenerated table, text from UCS
+#            M  fix and flag: changes behaviour, needs a test and a review
+#            H  report only: shifts combat broadly, needs engine semantics, or is ambiguous
+#
+# Titles and notes describe the rule, never a retail value.
+
+[severity]
+combat = 1.0
+availability = 0.8
+interface = 0.5
+text = 0.4
+cosmetic = 0.25
+
+[confidence]
+exact = 1.0      # a value or a structure that does not match
+unread = 0.6     # a varying field with no reader found in the source text
+suspect = 0.4    # a lead: the match between the two sides is itself a guess
+
+# --- structure ---------------------------------------------------------------
+
+[cluster.upgrade-requirement-graphs]
+title = "Upgrade requirement trees flattened into one-of-N choices"
+severity = "availability"
+fix_class = "M"
+note = "Evaluate the retail requirement tree for each upgrade. Upgrades that do not exclude each other must be able to stand on one structure."
+
+[cluster.directional-ability-targeting]
+title = "Abilities aimed with a direction in retail, not in POZ2"
+severity = "availability"
+fix_class = "M"
+note = "Read the target type and the direction requirement of each ability and drive the order from them."
+
+[cluster.vehicle-hardpoints]
+title = "Vehicle hardpoints reduced to a mount guessed from the weapon's name"
+severity = "combat"
+fix_class = "M"
+note = "Keep each hardpoint's parent, origin and heading. A weapon whose parent is the turret turns with the turret, whatever it is called."
+
+[cluster.upgrade-weapon-swaps]
+title = "Upgrades that change a vehicle's weapons"
+severity = "combat"
+fix_class = "M"
+note = "Apply add_weapon, remove_weapon and slot_item_add on the hardpoint retail names, together with the model state that shows it."
+
+[cluster.shared-ability-timers]
+title = "Abilities that share one recharge"
+severity = "combat"
+fix_class = "M"
+note = "Read ability_bag/shared_timer instead of listing squads by hand."
+
+[cluster.vehicle-crush-class]
+title = "Vehicle crush class decided by name"
+severity = "combat"
+fix_class = "S"
+note = "Read crush_ext/default_crush_mode instead of matching parts of a name."
+
+# --- props -------------------------------------------------------------------
+
+[cluster.map-prop-durability]
+title = "Map props ignore their hit points and armor"
+severity = "combat"
+fix_class = "M"
+note = "Light and medium props break outright in a blast. Retail gives each one hit points and armor."
+
+[cluster.map-prop-cover-flags]
+title = "Cover objects without direction, shoot-through or special cover types"
+severity = "combat"
+fix_class = "M"
+note = "The cover table stores a level only. Retail also says whether the cover has a side, lets shots through, or is a trench, bunker or garrison type."
+
+[cluster.map-prop-behaviour]
+title = "Other map prop behaviour nothing reads"
+severity = "availability"
+fix_class = "M"
+
+[cluster.buildings-and-garrisons]
+title = "Garrison rules: loading, windows, exits, occupant protection"
+severity = "combat"
+fix_class = "M"
+
+# --- combat fields -----------------------------------------------------------
+
+[cluster.tuning-rgd-unread]
+title = "The global tuning file is never loaded"
+severity = "combat"
+fix_class = "M"
+note = "Every global constant is either typed by hand or missing. Load the file once and read constants from it."
+
+[cluster.squad-suppression]
+title = "Suppression and pinning thresholds per squad"
+severity = "combat"
+fix_class = "H"
+note = "POZ2 uses one set of thresholds. Retail sets them, and the recovery rate in each cover type, on every squad."
+
+[cluster.weapon-suppressed-fire]
+title = "How a weapon fires while its crew is suppressed or pinned"
+severity = "combat"
+fix_class = "H"
+
+[cluster.target-priority]
+title = "Target choice: priority weights on weapons and targets"
+severity = "combat"
+fix_class = "H"
+
+[cluster.capture-rates]
+title = "Capture and revert speed per squad"
+severity = "combat"
+fix_class = "M"
+note = "Read squad_capture_strategic_point_ext instead of typing the exceptions."
+
+[cluster.camouflage]
+title = "Camouflage: who has it, when it breaks and who detects it"
+severity = "combat"
+fix_class = "M"
+
+[cluster.weapon-setup-teardown]
+title = "Setup and teardown of crewed weapons"
+severity = "combat"
+fix_class = "M"
+
+[cluster.weapon-behaviour]
+title = "Weapon behaviour switches nothing reads"
+severity = "combat"
+fix_class = "M"
+
+[cluster.weapon-area-and-scatter]
+title = "Blast, scatter, deflection and burn details"
+severity = "combat"
+fix_class = "M"
+
+[cluster.weapon-tracking]
+title = "Gun traverse and elevation"
+severity = "combat"
+fix_class = "M"
+
+[cluster.weapon-cover-tables]
+title = "Cover types a weapon distinguishes and POZ2 does not"
+severity = "combat"
+fix_class = "H"
+
+[cluster.vehicle-criticals]
+title = "Vehicle criticals: which ones, how likely, from which weapon"
+severity = "combat"
+fix_class = "H"
+
+[cluster.vehicle-movement]
+title = "Vehicle and infantry movement profile"
+severity = "combat"
+fix_class = "M"
+
+[cluster.vehicle-crews]
+title = "Crews, abandonment and recrewing"
+severity = "combat"
+fix_class = "M"
+
+[cluster.team-weapons]
+title = "Team weapon crews and abandoned guns"
+severity = "combat"
+fix_class = "M"
+
+[cluster.aircraft-flight]
+title = "Aircraft flight, attack runs and losses"
+severity = "combat"
+fix_class = "M"
+
+[cluster.entity-cover-table]
+title = "What each cover type does to the entity standing in it"
+severity = "combat"
+fix_class = "H"
+
+[cluster.entity-health]
+title = "Health rules besides hit points and front armor"
+severity = "combat"
+fix_class = "M"
+
+[cluster.sight-and-detection]
+title = "Sight cones, extended sight and shot blocking"
+severity = "combat"
+fix_class = "M"
+
+[cluster.squad-behaviour]
+title = "Squad stance, reaction, vaulting, retreat and formation"
+severity = "combat"
+fix_class = "H"
+
+[cluster.squad-veterancy]
+title = "Experience and veterancy rewards"
+severity = "combat"
+fix_class = "M"
+
+[cluster.mines-and-demolitions]
+title = "Mines, demolition charges and defusing"
+severity = "combat"
+fix_class = "M"
+
+[cluster.economy-and-supply]
+title = "Resources, supply and territory"
+severity = "combat"
+fix_class = "M"
+
+[cluster.construction-rules]
+title = "Construction: placement, builders and stages"
+severity = "availability"
+fix_class = "M"
+
+[cluster.reinforcement]
+title = "Reinforcement cost, time and place"
+severity = "combat"
+fix_class = "M"
+
+[cluster.repair-and-healing]
+title = "Repair stations, auras and healing"
+severity = "combat"
+fix_class = "M"
+
+[cluster.item-slots]
+title = "Upgrade and weapon slots"
+severity = "availability"
+fix_class = "M"
+
+[cluster.upgrade-limits]
+title = "How many of an upgrade a squad, structure or player may hold"
+severity = "availability"
+fix_class = "S"
+
+[cluster.ability-rules]
+title = "Ability casting rules nothing reads"
+severity = "availability"
+fix_class = "M"
+
+[cluster.army-economy]
+title = "Army-wide limits, caps and starting state"
+severity = "combat"
+fix_class = "M"
+
+# --- building blocks ----------------------------------------------------------
+
+[cluster.unhandled-actions]
+title = "Action types POZ2 does not carry out"
+severity = "combat"
+fix_class = "M"
+
+[cluster.unhandled-requirements]
+title = "Requirement types POZ2 does not evaluate"
+severity = "availability"
+fix_class = "M"
+
+[cluster.unhandled-modifiers]
+title = "Modifier types POZ2 does not apply"
+severity = "combat"
+fix_class = "M"
+
+# --- tables --------------------------------------------------------------------
+
+[cluster.stale-retail-tables]
+title = "Embedded tables that no longer match the archive"
+severity = "combat"
+fix_class = "S"
+note = "Regenerate the table with a command that is named in its header."
+
+[cluster.incomplete-retail-tables]
+title = "Embedded tables that leave out blueprints in play"
+severity = "combat"
+fix_class = "S"
+
+# --- interface, text, looks ----------------------------------------------------
+
+[cluster.role-keyed-text]
+title = "Names and descriptions written per role, not per blueprint"
+severity = "text"
+fix_class = "S"
+note = "A unit whose role was borrowed from another unit shows that unit's text. Look the text up by the blueprint's own string id."
+
+[cluster.hardcoded-text]
+title = "Player-visible text written in the source instead of read from the string file"
+severity = "text"
+fix_class = "S"
+
+[cluster.interface-text]
+title = "Tooltip lines and hotkeys nothing reads"
+severity = "text"
+fix_class = "S"
+
+[cluster.interface-layout]
+title = "Cursors, reticles, grouping and minimap fields"
+severity = "interface"
+fix_class = "S"
+
+[cluster.speech-codes]
+title = "Voice lines not tied to the field that triggers them"
+severity = "cosmetic"
+fix_class = "M"
+
+[cluster.weapon-presentation]
+title = "Tracers, muzzle effects and gun animation chosen by POZ2's own rules"
+severity = "cosmetic"
+fix_class = "M"
+
+[cluster.entity-presentation]
+title = "Models, markers, decals and ambient looks"
+severity = "cosmetic"
+fix_class = "M"

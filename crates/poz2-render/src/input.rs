@@ -139,6 +139,10 @@ pub struct PlayerControlState {
     pub air_strike_drag_start: Option<(f32, f32)>,
     /// Directional air strike aim: the live cursor point while the left button is held.
     pub air_strike_drag_end: Option<(f32, f32)>,
+    /// A recon arrow's first click is down (issue #87): the next click is its nose. The tail
+    /// is [`Self::air_strike_drag_start`] for a commander card, [`Self::kit_drag_start`] for a
+    /// squad's ability.
+    pub recon_tail_set: bool,
     /// Milestone 55 (BUG-108): the cursor is inside the aimed barrage's minimum range (the
     /// reticle turns red and the HUD says "Inside minimum range").
     pub min_range_hover: bool,
@@ -1298,11 +1302,10 @@ pub struct VaultTarget {
     pub land_z: f32,
 }
 
-/// `true` when `(x, z)` lies on the playable battlefield (walk-on troops start outside it).
+/// `true` when `(x, z)` lies on the playable battlefield (walk-on troops start outside it):
+/// inside the frame painted on the map, which is seldom centred on it.
 pub fn inside_playable(world: &poz2_sim::SimWorld, x: f32, z: f32) -> bool {
-    let hw = world.playable_width * 0.5;
-    let hh = world.playable_height * 0.5;
-    x.abs() <= hw && z.abs() <= hh
+    world.is_inside_playable(x, z)
 }
 
 /// A squad the player may select and order: not a walk-on call-in still entering the
@@ -1478,13 +1481,9 @@ pub(crate) fn move_preview_at(world: &poz2_sim::SimWorld, ctrl: &PlayerControlSt
 /// exactly where the squad will stop).
 pub fn clamp_order_target(world: &poz2_sim::SimWorld, x: f32, z: f32) -> (f32, f32) {
     let (x, z) = world.clamp_to_playable(x, z);
-    let hw = (world.playable_width * 0.5 - MAP_EDGE_ORDER_MARGIN_M).max(0.0);
-    let hh = (world.playable_height * 0.5 - MAP_EDGE_ORDER_MARGIN_M).max(0.0);
     // Non-finite input (a ray that missed) still lands on the map.
-    (
-        if x.is_finite() { x } else { 0.0 }.clamp(-hw, hw),
-        if z.is_finite() { z } else { 0.0 }.clamp(-hh, hh),
-    )
+    let on_map = |v: f32| if v.is_finite() { v } else { 0.0 };
+    world.playable_bounds().inset(MAP_EDGE_ORDER_MARGIN_M).clamp(on_map(x), on_map(z))
 }
 
 /// Can this squad vault: living, standing infantry (not a team weapon), not retreating,
@@ -2388,6 +2387,82 @@ pub fn air_strike_aim_step(
 }
 
 // ---------------------------------------------------------------------------------------
+// Issue #87: recon sweeps, aimed as an arrow
+// ---------------------------------------------------------------------------------------
+
+/// One frame of laying an arrow on the ground: drag it from tail to nose, or click the tail
+/// and then the nose, as in retail. `tail`, `nose` and `tail_set` are the state between
+/// frames; the finished arrow comes back once, `(tail, nose)`.
+fn arrow_aim_step(
+    (tail, nose, tail_set): (&mut Option<(f32, f32)>, &mut Option<(f32, f32)>, &mut bool),
+    (left_pressed, left_held, left_released): (bool, bool, bool),
+    cursor: Option<(f32, f32)>,
+) -> Option<((f32, f32), (f32, f32))> {
+    *tail_set &= tail.is_some();
+    if let Some(c) = cursor {
+        if left_pressed && !*tail_set {
+            *tail = Some(c);
+        }
+        if tail.is_some() && (left_pressed || left_held || left_released || *tail_set) {
+            *nose = Some(c);
+        }
+    }
+    if !left_released {
+        return None;
+    }
+    let from = (*tail)?;
+    let to = nose.unwrap_or(from);
+    if !*tail_set && air_strike_drag_heading(from, Some(to)).is_none() {
+        *tail_set = true;
+        return None;
+    }
+    (*tail, *nose, *tail_set) = (None, None, false);
+    Some((from, to))
+}
+
+/// The bearing of a recon arrow, for the preview and the order: along the arrow, or the way
+/// the sim flies a call without one.
+pub fn recon_heading(
+    world: &poz2_sim::SimWorld,
+    pid: poz2_sim::PlayerId,
+    tail: (f32, f32),
+    nose: Option<(f32, f32)>,
+) -> f32 {
+    air_strike_drag_heading(tail, nose).unwrap_or_else(|| world.recon_call_path(pid, tail, None).heading)
+}
+
+/// One frame of aiming the recon sweep in commander slot `slot`.
+pub fn recon_aim_step(
+    world: &poz2_sim::SimWorld,
+    pid: poz2_sim::PlayerId,
+    ctrl: &mut PlayerControlState,
+    slot: u8,
+    buttons: (bool, bool, bool),
+    cursor: Option<(f32, f32)>,
+) -> AirStrikeAimOutcome {
+    let was_set = ctrl.recon_tail_set;
+    let state = (&mut ctrl.air_strike_drag_start, &mut ctrl.air_strike_drag_end, &mut ctrl.recon_tail_set);
+    let laid = arrow_aim_step(state, buttons, cursor);
+    // A tail where the plane may not be called is refused at once, not after the second click.
+    let new_tail = ctrl.air_strike_drag_start.filter(|_| ctrl.recon_tail_set && !was_set);
+    if let Some(tail) = laid.map(|(tail, _)| tail).or(new_tail)
+        && let Some(block) = offmap_target_block(world, pid, PlacementMode::RetailCommanderAbility(slot), tail.0, tail.1)
+    {
+        (ctrl.air_strike_drag_start, ctrl.air_strike_drag_end, ctrl.recon_tail_set) = (None, None, false);
+        return AirStrikeAimOutcome::Blocked(block);
+    }
+    let Some((tail, nose)) = laid else {
+        return AirStrikeAimOutcome::Pending;
+    };
+    AirStrikeAimOutcome::Fire(SimCommand::CallOffMapDirectional {
+        slot,
+        x: tail.0,
+        z: tail.1,
+        heading_rad: recon_heading(world, pid, tail, Some(nose)),
+    })
+}
+
+// ---------------------------------------------------------------------------------------
 // Milestone 55 (BUG-106): Attack-Move on a field defense
 // ---------------------------------------------------------------------------------------
 
@@ -3126,6 +3201,7 @@ fn clear_placement_preview(ctrl: &mut PlayerControlState) {
     ctrl.smoke_run_drag_end = None;
     ctrl.air_strike_drag_start = None;
     ctrl.air_strike_drag_end = None;
+    ctrl.recon_tail_set = false;
 }
 
 /// BUG-225: the Match Rule "Allow Orders & Camera While Paused" is Off (M75b: a lobby
@@ -3277,6 +3353,7 @@ pub fn disarm_kit_ability(ctrl: &mut PlayerControlState) {
     ctrl.arm_kit_ability = None;
     ctrl.kit_drag_start = None;
     ctrl.kit_drag_end = None;
+    ctrl.recon_tail_set = false;
 }
 
 /// Arm a retail kit ability: every other armed click ability and placement mode drops.
@@ -3293,6 +3370,12 @@ pub fn arm_kit_ability(
     ctrl.build_submenu = BuildSubmenu::None;
     disarm_click_abilities(ctrl);
     let (mode, aoe_radius) = loiter_aim(&stem, mode, aoe_radius);
+    // Issue #87: a recon sweep is aimed as an arrow, whatever its kit row says.
+    let mode = if poz2_sim::commanders::recon_flights::is_directional_recon(&stem) {
+        poz2_sim::AbilityTargetMode::DirectionalLine
+    } else {
+        mode
+    };
     ctrl.arm_kit_ability = Some((squad_id, stem, mode, range_max, aoe_radius));
 }
 
@@ -3508,6 +3591,22 @@ pub fn kit_aim_step(
         return KitAimOutcome::Cancel;
     };
     match mode {
+        M::DirectionalLine if poz2_sim::commanders::recon_flights::is_directional_recon(&stem) => {
+            let state = (&mut ctrl.kit_drag_start, &mut ctrl.kit_drag_end, &mut ctrl.recon_tail_set);
+            let Some((tail, nose)) = arrow_aim_step(state, (left_pressed, left_held, left_released), cursor) else {
+                return KitAimOutcome::Pending;
+            };
+            if kit_aim_inside_min_range(world, squad_id, &stem, tail) {
+                return KitAimOutcome::TooClose;
+            }
+            // Two clicks on one spot leave the bearing to the sim.
+            let cmd = match air_strike_drag_heading(tail, Some(nose)) {
+                Some(_) => kit_line_command(squad_id, &stem, tail, nose),
+                None => kit_ground_command(squad_id, &stem, tail.0, tail.1),
+            };
+            disarm_kit_ability(ctrl);
+            KitAimOutcome::Fire(cmd)
+        }
         M::DirectionalLine => {
             if left_pressed {
                 if let Some(c) = cursor {
@@ -5731,6 +5830,7 @@ fn handle_smoke_run_aim(
 /// Milestone 55 (BUG-096): click-drag a directional air strike. Press sets the target (the
 /// corridor's centre), the drag sets the flight heading, release sends
 /// `SimCommand::CallOffMapDirectional`. A refused target flashes the reason and stays armed.
+/// A recon sweep is aimed the same way, or with two clicks ([`recon_aim_step`]).
 fn handle_directional_air_strike_aim(
     mouse: &ButtonInput<MouseButton>,
     world_hit: Option<Vec3>,
@@ -5741,16 +5841,17 @@ fn handle_directional_air_strike_aim(
 ) {
     let cursor = world_hit.map(|hit| (hit.x, hit.z));
     let pid = sim.local_player_id;
-    match air_strike_aim_step(
-        &sim.world,
-        pid,
-        ctrl,
-        slot,
+    let (pressed, held, released) = (
         mouse.just_pressed(MouseButton::Left),
         mouse.pressed(MouseButton::Left),
         mouse.just_released(MouseButton::Left),
-        cursor,
-    ) {
+    );
+    let outcome = if sim.world.ability_is_directional_recon(pid, slot) {
+        recon_aim_step(&sim.world, pid, ctrl, slot, (pressed, held, released), cursor)
+    } else {
+        air_strike_aim_step(&sim.world, pid, ctrl, slot, pressed, held, released, cursor)
+    };
+    match outcome {
         AirStrikeAimOutcome::Pending => {}
         AirStrikeAimOutcome::Blocked(block) => {
             ctrl.target_block_flash = Some((block, TARGET_BLOCK_FLASH_SECS));
@@ -6678,10 +6779,13 @@ pub fn handle_player_rts_input(
             && loiter_slot_radius(&sim.world, local_pid, slot).is_none()
         {
             // Milestone 55 (BUG-096): a directional air strike is aimed by click-drag.
-            if sim.world.ability_is_directional_air_strike(local_pid, slot).is_some() {
+            // Issue #87: and so is a recon sweep.
+            if sim.world.ability_is_directional_air_strike(local_pid, slot).is_some()
+                || sim.world.ability_is_directional_recon(local_pid, slot)
+            {
                 let mode = ctrl.mode;
                 handle_directional_air_strike_aim(&mouse, world_hit, &mut sim, &mut ctrl, &mut sfx, slot);
-                if plain_release && ctrl.mode == mode {
+                if plain_release && ctrl.mode == mode && !ctrl.recon_tail_set {
                     switch_to_clicked_squad(&sim, &mut ctrl, &mut sfx, click_ground, click_ray);
                 }
                 return;
@@ -10159,6 +10263,26 @@ mod milestone21_lane_b_input_tests {
         assert_eq!(clamp_order_target(&world, -127.0, 127.5), (-edge, edge));
     }
 
+    /// Issue #33: retail paints the frame off the middle of most maps, so one side of the ground
+    /// took orders the squads could not follow and the other refused good ones.
+    #[test]
+    fn orders_go_by_the_painted_frame_and_not_by_the_middle_of_the_map() {
+        let mut world = flat_world();
+        world.playable_frame = Some(poz2_map::PlayableBounds { min_x: -100.0, max_x: 60.0, min_z: -40.0, max_z: 120.0 });
+        for (x, z, inside) in
+            [(-99.0, 0.0, true), (99.0, 0.0, false), (61.0, 0.0, false), (0.0, 119.0, true), (0.0, -41.0, false)]
+        {
+            assert_eq!(inside_playable(&world, x, z), inside, "({x}, {z})");
+        }
+        let m = MAP_EDGE_ORDER_MARGIN_M;
+        assert_eq!(clamp_order_target(&world, 500.0, -500.0), (60.0 - m, -40.0 + m));
+        assert_eq!(clamp_order_target(&world, -500.0, 500.0), (-100.0 + m, 120.0 - m));
+        assert_eq!(clamp_order_target(&world, f32::NAN, f32::INFINITY), (0.0, 0.0));
+        // Middle of the map outside the frame: the nearest spot that is in it.
+        world.playable_frame = Some(poz2_map::PlayableBounds { min_x: 20.0, max_x: 60.0, min_z: -40.0, max_z: 120.0 });
+        assert_eq!(clamp_order_target(&world, f32::NAN, 5.0), (20.0 + m, 5.0));
+    }
+
     /// A Conscript's sandbag drag steps by the sim's full wide wall (6 m) so walls sit
     /// end to end; an engineer's line keeps the ordinary spacing. Walk-on squads outside
     /// the battlefield are not selectable.
@@ -12895,6 +13019,87 @@ mod m55_lane_b2_input_tests {
         // Nothing is sent without a press, and a release alone does nothing.
         let mut idle = PlayerControlState::default();
         assert_eq!(air_strike_aim_step(&w, 0, &mut idle, slot, false, false, true, Some((1.0, 1.0))), AirStrikeAimOutcome::Pending);
+    }
+
+    /// A world whose player 0 has a commander with a recon sweep, and its slot.
+    fn recon_world() -> (poz2_sim::SimWorld, u8) {
+        let (row, slot) = poz2_sim::protocol::RETAIL_COMMANDERS
+            .iter()
+            .find_map(|c| {
+                let slot = c.doctrine().iter().position(|r| poz2_sim::commanders::recon_flights::is_directional_recon_card(r))?;
+                Some((c, slot as u8))
+            })
+            .expect("a commander with a recon sweep");
+        let foe = if row.faction == Faction::Soviet { Faction::Wehrmacht } else { Faction::Soviet };
+        let mut w = flat_world(row.faction, foe);
+        w.set_player_retail_commanders(0, [Some(row.server_id), None, None]);
+        w.apply_commands(0, &[SimCommand::SelectRetailCommander { server_id: row.server_id }]);
+        w.players[0].command_points = 30;
+        (w, slot)
+    }
+
+    /// Issue #87: a recon sweep flies along its arrow, dragged or clicked tail then nose.
+    #[test]
+    fn a_recon_sweep_is_aimed_by_a_drag_or_by_two_clicks() {
+        const DOWN: (bool, bool, bool) = (true, true, false);
+        const UP: (bool, bool, bool) = (false, false, true);
+        const IDLE: (bool, bool, bool) = (false, false, false);
+        let (mut w, slot) = recon_world();
+        assert!(w.ability_is_directional_recon(0, slot));
+        let eyes = w.spawn_squad(0, SquadRole::LineInfantry).unwrap();
+        put(&mut w, eyes, 0.0, 0.0);
+        let fired = |o: AirStrikeAimOutcome| match o {
+            AirStrikeAimOutcome::Fire(SimCommand::CallOffMapDirectional { slot: s, x, z, heading_rad }) => {
+                assert_eq!((s, x, z), (slot, 0.0, 0.0), "over the tail");
+                heading_rad
+            }
+            other => panic!("expected a directional call, got {other:?}"),
+        };
+        let mut ctrl = PlayerControlState::default();
+        let step = |ctrl: &mut PlayerControlState, b, at| recon_aim_step(&w, 0, ctrl, slot, b, Some(at));
+        // Dragged east.
+        assert_eq!(step(&mut ctrl, DOWN, (0.0, 0.0)), AirStrikeAimOutcome::Pending);
+        assert!((fired(step(&mut ctrl, UP, (20.0, 0.0))) - FRAC_PI_2).abs() < 1e-4);
+        assert!(ctrl.air_strike_drag_start.is_none() && !ctrl.recon_tail_set, "the arrow is used up");
+        // Two clicks: the first sets the tail, the nose follows the cursor to the second.
+        step(&mut ctrl, DOWN, (0.0, 0.0));
+        assert_eq!(step(&mut ctrl, UP, (0.0, 0.5)), AirStrikeAimOutcome::Pending);
+        assert!(ctrl.recon_tail_set);
+        step(&mut ctrl, IDLE, (0.0, 12.0));
+        assert_eq!((ctrl.air_strike_drag_start, ctrl.air_strike_drag_end), (Some((0.0, 0.0)), Some((0.0, 12.0))));
+        step(&mut ctrl, DOWN, (0.0, 30.0));
+        assert!(fired(step(&mut ctrl, UP, (0.0, 30.0))).abs() < 1e-4, "due north");
+        // Both on one spot: the sim's own bearing.
+        for b in [DOWN, UP, DOWN] {
+            step(&mut ctrl, b, (0.0, 0.0));
+        }
+        let own = w.recon_call_path(0, (0.0, 0.0), None).heading;
+        assert!((fired(recon_aim_step(&w, 0, &mut ctrl, slot, UP, Some((0.0, 0.0)))) - own).abs() < 1e-4);
+        // The previewed lane runs along the arrow, from border to border.
+        let lane = crate::recon_lane(&w, 0, (0.0, 0.0), Some((20.0, 0.0)), 50.0);
+        let path = w.recon_call_path(0, (0.0, 0.0), Some(FRAC_PI_2));
+        let (a, b) = lane.start_end();
+        assert!((a.x - path.edge_in.0).abs() < 0.1 && (b.x - path.edge_out.0).abs() < 0.1 && b.x > a.x, "{a} {b}");
+    }
+
+    /// And so is a squad's: `end` is the nose.
+    #[test]
+    fn a_squads_recon_sweep_sends_the_nose_of_its_arrow() {
+        let mut w = flat_world(Faction::UsForces, Faction::Wehrmacht);
+        let own = w.spawn_squad(0, SquadRole::LineInfantry).unwrap();
+        let stem = "major_quick_recon_run";
+        let mut ctrl = PlayerControlState { selected: vec![own].into_iter().collect(), ..Default::default() };
+        arm_kit_ability(&mut ctrl, own, stem.into(), poz2_sim::AbilityTargetMode::GroundPoint, 0.0, 50.0);
+        let click = |ctrl: &mut PlayerControlState, at| {
+            kit_aim_step(&w, 0, ctrl, true, true, false, false, Some(at));
+            kit_aim_step(&w, 0, ctrl, false, false, true, false, Some(at))
+        };
+        assert_eq!(click(&mut ctrl, (0.0, 30.0)), KitAimOutcome::Pending, "the tail");
+        assert_eq!(
+            click(&mut ctrl, (25.0, 30.0)),
+            KitAimOutcome::Fire(kit_line_command(own, stem, (0.0, 30.0), (25.0, 30.0)))
+        );
+        assert!(ctrl.arm_kit_ability.is_none() && !ctrl.recon_tail_set);
     }
 
     #[test]

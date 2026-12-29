@@ -51,6 +51,10 @@ pub struct ArtilleryZone {
     pub z: f32,
     pub radius: f32,
     pub secs_left: f32,
+    /// Fired by guns on the map, which mark no target: seconds until the first of the rounds
+    /// in the air bursts. Until then there is nothing but the sound of them.
+    #[serde(default)]
+    pub unmarked: Option<f32>,
 }
 
 impl ArtilleryZone {
@@ -96,6 +100,13 @@ impl SimWorld {
     pub fn seen_artillery_zones(&self, team: crate::TeamId) -> Vec<ArtilleryZone> {
         let seen = |x: f32, z: f32| self.is_point_visible_to_team(team, x, z);
         let mut zones: Vec<ArtilleryZone> = Vec::new();
+        let first_burst = |squad: crate::SquadId| {
+            (self.grenades.iter())
+                .filter(|g| g.source_squad == Some(squad) && g.fuse_remaining > 0.0)
+                .map(|g| g.fuse_remaining)
+                .min_by(f32::total_cmp)
+                .unwrap_or(0.0)
+        };
 
         // Off-map shells (commander barrages and kit off-map calls): no firing squad.
         // Grouped by caller and call name, then by distance to the group's first shell.
@@ -149,9 +160,10 @@ impl SimWorld {
         {
             let secs = b.next_shell_secs.max(0.0)
                 + b.interval_secs * (b.shells_remaining.saturating_sub(1)) as f32;
-            if let Some(z) = line_zone(b.target, b.creep_end, b.radius + b.scatter, secs + 2.0)
+            if let Some(mut z) = line_zone(b.target, b.creep_end, b.radius + b.scatter, secs + 2.0)
                 && (seen(b.target.0, b.target.1) || b.creep_end.is_some_and(|e| seen(e.0, e.1)))
             {
+                z.unmarked = Some(first_burst(b.squad_id));
                 zones.push(z);
             }
         }
@@ -172,16 +184,17 @@ impl SimWorld {
                 + b.next_rocket_secs.max(0.0)
                 + b.interval_secs * (b.rockets_remaining.saturating_sub(1)) as f32;
             let target = (b.target_x, b.target_z);
-            if let Some(z) = line_zone(target, b.creep_end, b.radius + b.scatter, secs + 2.0)
+            if let Some(mut z) = line_zone(target, b.creep_end, b.radius + b.scatter, secs + 2.0)
                 && (seen(target.0, target.1) || b.creep_end.is_some_and(|e| seen(e.0, e.1)))
             {
+                z.unmarked = Some(first_burst(sq.id));
                 zones.push(z);
             }
         }
 
         // Emplacement barrages (BUG-239): high-explosive and suppressive rounds, per gun.
         let mut by_gun: BTreeMap<u32, Vec<(f32, f32, f32, f32)>> = BTreeMap::new();
-        let mut heard: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+        let mut heard: BTreeMap<u32, f32> = BTreeMap::new();
         for r in self.m66.rounds.iter().filter(|r| r.team != team) {
             let harmless = matches!(r.kind, RoundKind::MortarSmoke | RoundKind::MortarAutoHe);
             let Some(blast) = r
@@ -195,7 +208,8 @@ impl SimWorld {
             };
             // In the air: what is left of its delay is all flight.
             if r.delay_secs <= r.flight_secs {
-                heard.insert(r.defense_id);
+                let first = heard.entry(r.defense_id).or_insert(r.delay_secs);
+                *first = first.min(r.delay_secs);
             }
             by_gun
                 .entry(r.defense_id)
@@ -203,8 +217,13 @@ impl SimWorld {
                 .push((r.x, r.z, blast, r.delay_secs));
         }
         for (gun, shells) in &by_gun {
-            if heard.contains(gun) && shells.iter().any(|s| seen(s.0, s.1)) {
-                zones.push(zone_of(shells));
+            if let Some(&first) = heard.get(gun)
+                && shells.iter().any(|s| seen(s.0, s.1))
+            {
+                zones.push(ArtilleryZone {
+                    unmarked: Some(first.max(0.0)),
+                    ..zone_of(shells)
+                });
             }
         }
 
@@ -221,6 +240,7 @@ impl SimWorld {
                     z: s.z,
                     radius: crate::indirect::base_artillery::SIGNAL_SMOKE_ZONE_M,
                     secs_left: s.secs_left,
+                    unmarked: None,
                 });
             }
         }
@@ -248,6 +268,7 @@ impl SimWorld {
                     z: a.1 + (b.1 - a.1) * t,
                     radius: radius.max(ARTILLERY_ZONE_MIN_RADIUS_M),
                     secs_left: secs,
+                    unmarked: None,
                 });
             }
         }
@@ -270,6 +291,7 @@ fn zone_of(shells: &[(f32, f32, f32, f32)]) -> ArtilleryZone {
         z: cz,
         radius: radius.max(ARTILLERY_ZONE_MIN_RADIUS_M),
         secs_left,
+        unmarked: None,
     }
 }
 
@@ -292,5 +314,6 @@ fn line_zone(
         z,
         radius: (half + spread).max(ARTILLERY_ZONE_MIN_RADIUS_M),
         secs_left,
+        unmarked: None,
     })
 }

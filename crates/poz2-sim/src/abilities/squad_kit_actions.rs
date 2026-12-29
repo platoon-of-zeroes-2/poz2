@@ -189,6 +189,9 @@ pub struct PendingKitAbility {
     pub stem: String,
     pub target: (f32, f32),
     pub target_squad: Option<SquadId>,
+    /// The second click of a directional ability.
+    #[serde(default)]
+    pub end: Option<(f32, f32)>,
     pub range: f32,
     /// Seconds until the walk may be planned again after a unit target that drove on.
     #[serde(default)]
@@ -545,6 +548,12 @@ impl SimWorld {
         if spec.stem.contains("merge") && !spec.stem.contains("emergency") {
             return self.m26_merge_ability(player_id, squad_id, target, target_squad);
         }
+        // The Pathfinders' beacon is a thing they build, not a stance.
+        if spec.stem == crate::abilities::ability_orders::PLANT_BEACON {
+            let planted = self.radio_beacons.len();
+            self.place_radio_beacon(player_id, squad_id, target.0, target.1);
+            return self.radio_beacons.len() > planted;
+        }
         // A toggle that is on switches off for free.
         let is_toggle = spec.target_mode == AbilityTargetMode::Toggle;
         if is_toggle && self.ability_is_on(sq, &spec) {
@@ -606,6 +615,7 @@ impl SimWorld {
         ) {
             let team = sq.team;
             let want_enemy = spec.target_mode != AbilityTargetMode::FriendlyUnit;
+            let charge = spec.stem == crate::abilities::ability_orders::HEROIC_CHARGE;
             // BUG-671: a snare clicked beside the hull takes the vehicle under the cursor.
             if spec.target_mode == AbilityTargetMode::EnemyVehicle
                 && !target_squad
@@ -620,9 +630,17 @@ impl SimWorld {
                 .filter(|t| {
                     spec.target_mode != AbilityTargetMode::EnemyVehicle || t.role.is_vehicle()
                 })
+                .filter(|t| {
+                    !charge
+                        || (t.id != squad_id
+                            && t.owner == player_id
+                            && t.role.is_infantry()
+                            && !t.role.is_team_weapon())
+                })
                 .map(|t| (t.id, t.x, t.z));
             match pick {
                 Some((_, tx, tz)) => aim = (tx, tz),
+                None if charge => return false,
                 None if spec.target_mode == AbilityTargetMode::FriendlyUnit => {
                     // Heal / repair with no unit: the squad itself.
                     aim = (sx, sz);
@@ -655,6 +673,7 @@ impl SimWorld {
                         stem: spec.stem.clone(),
                         target: aim,
                         target_squad,
+                        end,
                         range: spec.range_max,
                         replan_secs: crate::behavioral_parity::CHASE_REPLAN_SECS,
                         stalls: 0,
@@ -891,7 +910,7 @@ impl SimWorld {
         let (sx, sz, owner, team, is_vehicle) =
             (sq.x, sq.z, sq.owner, sq.team, sq.role.is_vehicle());
         let is_toggle = spec.target_mode == AbilityTargetMode::Toggle;
-        if let Some(taken) = self.m72_order(squad_id, spec, aim, target_squad) {
+        if let Some(taken) = self.m72_order(squad_id, spec, aim, target_squad, end) {
             return taken;
         }
         if !self.pay_kit_ability(squad_id, spec) {
@@ -2059,7 +2078,7 @@ impl SimWorld {
                         .get(&id)
                         .is_some_and(|s| self.ability_lock(s, &spec).is_none())
                 {
-                    self.execute_kit_ability(id, &spec, target, p.target_squad, None);
+                    self.execute_kit_ability(id, &spec, target, p.target_squad, p.end);
                 }
             } else {
                 self.chase_ability_target(id);
@@ -2182,6 +2201,9 @@ impl SimWorld {
         for (id, p) in &self.m23.pending_abilities {
             mix(u64::from(*id));
             mix(s(&p.stem));
+            if let Some((x, z)) = p.end {
+                mix(u64::from(x.to_bits()) | u64::from(z.to_bits()) << 32);
+            }
         }
         for id in self.m23.counter_battery.keys() {
             mix(u64::from(*id));

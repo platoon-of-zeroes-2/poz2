@@ -96,7 +96,7 @@ impl SimWorld {
         agent: NavAgent,
     ) -> (f32, f32) {
         let discs = self.vehicle_footprints();
-        let (hw, hh) = (self.playable_width * 0.49, self.playable_height * 0.49);
+        let bounds = self.playable_bounds_share(0.49);
         let sees_door = |p: (f32, f32)| {
             discs.iter().all(|d| {
                 (door.0 - d.0).phypot(door.1 - d.1) <= d.2 + 1.0
@@ -107,8 +107,7 @@ impl SimWorld {
         for (room, in_sight) in [(DRIVE_OUT_ROOM_M, true), (least, true), (least, false)] {
             let mut shut = std::collections::BTreeSet::new();
             let spot = way_out_spots((x, z)).find(|&p| {
-                p.0.abs() <= hw
-                    && p.1.abs() <= hh
+                bounds.contains(p.0, p.1)
                     && discs
                         .iter()
                         .all(|d| (p.0 - d.0).phypot(p.1 - d.1) >= d.2 + room)
@@ -253,7 +252,7 @@ impl SimWorld {
         hulls.extend(self.m85_parked_hulls_near(at.0, at.1, reach));
         hulls.extend(hull.cloned());
         move |p| {
-            !off_the_map(self.playable_width, self.playable_height, p.0, p.1)
+            !off_the_map(&self.playable_bounds(), p.0, p.1)
                 && !crate::soldier_nav_blocked_for(&self.nav, &discs, p.0, p.1, NavAgent::Infantry)
                 && !self.nav.foot_wall_crossed_pad(at, p, false, 0.05)
                 && discs.iter().all(|&(x, z, r)| {

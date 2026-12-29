@@ -243,17 +243,7 @@ impl TacticalAiController {
         self.m85.fought.extend(fighting.map(|s| (s.id, tick)));
         let at = |s: &ObservedSquad| (s.x, s.z);
         let gap = |a: (f32, f32), b: (f32, f32)| dist_sq(a.0, a.1, b.0, b.1).sqrt();
-        let (mx, mz) = obs.map_half_extent;
-        let within = |(x, z): (f32, f32)| {
-            let clip = |v: f32, h: f32| {
-                if h > 10.0 {
-                    v.clamp(6.0 - h, h - 6.0)
-                } else {
-                    v
-                }
-            };
-            (clip(x, mx), clip(z, mz))
-        };
+        let within = |p: (f32, f32)| obs.kept_on_map(p, 6.0);
         for sq in &obs.own_squads {
             if !sq.role.is_vehicle()
                 || sq.role.is_team_weapon()
@@ -686,20 +676,12 @@ impl TacticalAiController {
                 }
                 Post::Drive { to, back, face } => (to, back, face),
             };
-        let (mx, mz) = obs.map_half_extent;
-        let clip = |v: f32, h: f32| {
-            if h > 10.0 {
-                v.clamp(6.0 - h, h - 6.0)
-            } else {
-                v
-            }
-        };
         // Into a firing position: one of its own.
         let to = match face {
             Some(foe) if !back => self.abreast(obs, sq, to, Some(foe)),
             _ => to,
         };
-        let to = (clip(to.0, mx), clip(to.1, mz));
+        let to = obs.kept_on_map(to, 6.0);
         let fresh = self.m85.driven.get(&sq.id).is_some_and(|d| {
             tick.saturating_sub(d.at) < 6 * SEC
                 && d.back == back

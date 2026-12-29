@@ -645,25 +645,33 @@ pub(crate) fn seat_lost_weapons(
     }
 }
 
+/// How far a drop's plane is on its way ([`poz2_sim::ParadropWeapon::plane_progress`] or
+/// [`poz2_sim::commanders::aircraft_in_flight::TroopPlane::plane_progress`]) as drawn `alpha`
+/// (`0..=1`) of the way into the next tick.
+pub fn plane_render_progress(progress: f32, alpha: f32) -> f32 {
+    // Never cross a threshold the sim has not: the plane goes on the sim's own tick, so a drawn
+    // value at exactly 1 would flicker it for a frame.
+    if progress < 1.0 {
+        let step = poz2_sim::SIM_DT * alpha.clamp(0.0, 1.0);
+        (progress + step / poz2_sim::PARADROP_PLANE_SECS).min(PARADROP_DRAWN_PROGRESS_MAX)
+    } else {
+        progress
+    }
+}
+
 /// The paradrop's plane progress and parachute seconds left as drawn this frame: the sim
 /// values advanced `alpha` (`0..=1`) of the way into the next 8 Hz tick at the sim's own
 /// rates, so the C-47 and the swinging gun glide instead of stepping every 125 ms. The gun
 /// reaches the ground exactly when the sim lands it.
 pub fn paradrop_render_progress(pw: &poz2_sim::ParadropWeapon, alpha: f32) -> (f32, f32) {
     let step = poz2_sim::SIM_DT * alpha.clamp(0.0, 1.0);
-    // Never cross a threshold the sim has not: the visuals despawn on the sim's own tick,
-    // so a drawn value at exactly 1 (or 0) would flicker the plane (or gun) for a frame.
-    let plane = if pw.plane_progress < 1.0 {
-        (pw.plane_progress + step / poz2_sim::PARADROP_PLANE_SECS).min(PARADROP_DRAWN_PROGRESS_MAX)
-    } else {
-        pw.plane_progress
-    };
+    // The gun, like its plane, goes on the sim's own tick: never drawn at exactly 0 before that.
     let fall = if pw.released() && pw.fall_remaining > 0.0 {
         (pw.fall_remaining - step).max(PARADROP_DRAWN_FALL_MIN_S)
     } else {
         pw.fall_remaining
     };
-    (plane, fall)
+    (plane_render_progress(pw.plane_progress, alpha), fall)
 }
 
 /// Highest plane progress drawn while the sim's plane is still on its way.

@@ -109,6 +109,11 @@ pub(crate) struct FriendsState {
 }
 
 impl FriendsState {
+    /// The friends who are not offline.
+    pub(crate) fn online_count(&self) -> usize {
+        self.friends.iter().filter(|friend| friend.status != FriendStatus::Offline).count()
+    }
+
     /// `msg` is on its way.
     pub(super) fn asked(&mut self, msg: &DirectoryMsg) {
         self.asked = Some(Instant::now());

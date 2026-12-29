@@ -12,7 +12,9 @@
 //!
 //! Friends queue as a party ([`PartyBook`]): two to four players who found each other with a
 //! short code. The queue only ever places a party as a whole, so its players are always on one
-//! team, and players who queued alone fill the places it leaves. A party plays a little better
+//! team, and players who queued alone fill the places it leaves. A party may search for both sides
+//! ([`PartyBook::set_both_sides`]): every member then names an Allied and an Axis army, the party
+//! waits once on each side, and the first match takes both entries out. A party plays a little better
 //! than the mean of its ratings, so it is matched as if it had
 //! [`AutomatchConfig::party_bonus`] more Elo per friend; the ladder itself knows nothing of
 //! that.
@@ -641,8 +643,8 @@ impl AutomatchQueue {
     }
 
     /// Queue a whole party, `(connection, request, ladder Elo)` per member, or several of a member
-    /// who searches in several queues; all members search in the same ones. Either all of them get
-    /// in or none.
+    /// who searches in several queues or on both sides; all members search the same queues for the
+    /// same sides. Either all of them get in or none.
     pub fn enqueue_party(
         &mut self,
         code: &str,
@@ -655,11 +657,14 @@ impl AutomatchQueue {
         if let Some(small) = tickets.iter().find(|t| conns.len() > t.mode.per_team()) {
             return Err(format!("{} players do not fit into one {} team", conns.len(), small.mode.label()));
         }
-        if tickets.iter().any(|t| t.allied != first.allied) {
-            return Err("a party fights on one side: all Allies or all Axis".into());
+        let sides = |conn: u64| -> BTreeSet<bool> {
+            tickets.iter().filter(|t| t.conn == conn).map(|t| t.allied).collect()
+        };
+        if conns.iter().any(|conn| sides(*conn) != sides(first.conn)) {
+            return Err("a party fights on one side: all Allies, all Axis, or everybody ready for both".into());
         }
-        let queues = |conn: u64| -> BTreeSet<(TeamSize, Option<u8>)> {
-            tickets.iter().filter(|t| t.conn == conn).map(|t| (t.mode, t.ai_difficulty)).collect()
+        let queues = |conn: u64| -> BTreeSet<(TeamSize, Option<u8>, bool)> {
+            tickets.iter().filter(|t| t.conn == conn).map(|t| (t.mode, t.ai_difficulty, t.allied)).collect()
         };
         if conns.iter().any(|conn| queues(*conn) != queues(first.conn)) {
             return Err("a party searches in the same queues".into());
@@ -982,6 +987,15 @@ impl AutomatchQueue {
             group.elo =
                 mean(group.players.iter().map(|p| p.elo)) + self.cfg.party_bonus * (group.players.len() - 1) as f64;
         }
+        // Issue #63: whoever plays either side has a group for each, one after the other. A coin
+        // says which is tried first, not the order in which the client named its armies. It
+        // falls anew with every match made, not with every look at the queue.
+        for at in 1..groups.len() {
+            let id = groups[at].id();
+            if groups[at - 1].id() == id && splitmix64(self.rng ^ splitmix64(id)) >> 63 == 1 {
+                groups.swap(at - 1, at);
+            }
+        }
         groups
     }
 
@@ -1062,6 +1076,9 @@ pub struct PartyMember {
     /// Normalized ladder faction code.
     pub faction: String,
     pub ready: bool,
+    /// The army for the other side ([`PartyView::both_sides`]), a normalized ladder code too.
+    #[serde(default)]
+    pub alt_faction: Option<String>,
 }
 
 /// A party as one of its members sees it.
@@ -1077,6 +1094,10 @@ pub struct PartyView {
     /// What still keeps the leader from queueing.
     #[serde(default)]
     pub blocked: Option<String>,
+    /// The party searches for Allies and Axis at once. Every member then needs a
+    /// [`PartyMember::alt_faction`].
+    #[serde(default)]
+    pub both_sides: bool,
 }
 
 impl PartyView {
@@ -1120,6 +1141,7 @@ struct Party {
     /// In the order they joined; the first one leads.
     members: Vec<Member>,
     queued: bool,
+    both_sides: bool,
 }
 
 impl Party {
@@ -1132,7 +1154,12 @@ impl Party {
             return Some(format!("The party is too big for {}.", self.mode.label()));
         }
         let allied = |m: &Member| faction_is_allied(&m.seen.faction);
-        if let Some(odd) = self.members[1..].iter().find(|m| allied(m) != allied(&self.members[0])) {
+        if self.both_sides {
+            if let Some(m) = self.members.iter().find(|m| m.seen.alt_faction.is_none()) {
+                let missing = if allied(m) == Some(true) { "an Axis" } else { "an Allied" };
+                return Some(format!("{} has not picked {missing} army.", m.seen.name));
+            }
+        } else if let Some(odd) = self.members[1..].iter().find(|m| allied(m) != allied(&self.members[0])) {
             return Some(format!(
                 "{} and {} are on different sides. Pick all Allies or all Axis.",
                 self.members[0].seen.name, odd.seen.name
@@ -1186,6 +1213,7 @@ impl PartyBook {
                 you,
                 queued: party.queued,
                 blocked: party.blocked(),
+                both_sides: party.both_sides,
             })
         })
     }
@@ -1218,7 +1246,7 @@ impl PartyBook {
                 break code;
             }
         };
-        self.parties.insert(code.clone(), Party { mode, members: vec![leader], queued: false });
+        self.parties.insert(code.clone(), Party { mode, members: vec![leader], queued: false, both_sides: false });
         Ok(code)
     }
 
@@ -1313,7 +1341,43 @@ impl PartyBook {
         Ok(())
     }
 
-    /// Pick the sender's army. The ready check starts over for them.
+    /// Leader: search for both sides at once, or for one. Everybody agreed to the other way, so
+    /// the ready check starts over.
+    pub fn set_both_sides(&mut self, conn: u64, both_sides: bool) -> Result<(), String> {
+        let (_, party) = self.led_by(conn)?;
+        if party.queued {
+            return Err(IN_QUEUE.into());
+        }
+        if party.both_sides != both_sides {
+            party.both_sides = both_sides;
+            for m in &mut party.members {
+                m.seen.ready = false;
+            }
+        }
+        Ok(())
+    }
+
+    /// Pick the sender's army for the side their [`PartyMember::faction`] is not on, or none.
+    pub fn set_alt_faction(&mut self, conn: u64, faction: Option<&str>) -> Result<(), String> {
+        let faction = faction
+            .map(|text| normalize_faction(text).ok_or_else(|| format!("unknown army '{text}'")))
+            .transpose()?;
+        let (party, me) = self.member_mut(conn)?;
+        if party.queued {
+            return Err(IN_QUEUE.into());
+        }
+        let both_sides = party.both_sides;
+        let me = &mut party.members[me].seen;
+        if faction.as_ref().is_some_and(|f| faction_is_allied(f) == faction_is_allied(&me.faction)) {
+            return Err("pick one Allied and one Axis army".into());
+        }
+        me.ready &= !both_sides || me.alt_faction == faction;
+        me.alt_faction = faction;
+        Ok(())
+    }
+
+    /// Pick the sender's army. The ready check starts over for them. Whoever has an army for the
+    /// other side too and moves over to that side keeps their old one for the side they left.
     pub fn set_faction(&mut self, conn: u64, faction: &str) -> Result<(), String> {
         let faction = normalize_faction(faction).ok_or_else(|| format!("unknown army '{faction}'"))?;
         let (party, me) = self.member_mut(conn)?;
@@ -1322,7 +1386,11 @@ impl PartyBook {
         }
         let me = &mut party.members[me].seen;
         me.ready &= me.faction == faction;
-        me.faction = faction;
+        let old = std::mem::replace(&mut me.faction, faction);
+        let same_side = |a: &str, b: &str| faction_is_allied(a) == faction_is_allied(b);
+        if me.alt_faction.as_ref().is_some_and(|alt| same_side(alt, &me.faction)) {
+            me.alt_faction = Some(old);
+        }
         Ok(())
     }
 
@@ -1334,9 +1402,10 @@ impl PartyBook {
         Ok(())
     }
 
-    /// Leader: what [`AutomatchQueue::enqueue_party`] needs, without the ratings. The map
-    /// vetoes are the leader's.
-    pub fn tickets(&mut self, conn: u64, vetoes: &[String]) -> Result<(String, Vec<(u64, AutomatchRequest)>), String> {
+    /// Leader: what [`AutomatchQueue::enqueue_party`] needs, without the ratings: every member's
+    /// search in the party's own queue, with [`AutomatchSearch::side_factions`] when it is for
+    /// both sides. The map vetoes are the leader's.
+    pub fn tickets(&mut self, conn: u64, vetoes: &[String]) -> Result<(String, Vec<(u64, AutomatchSearch)>), String> {
         let (code, party) = self.led_by(conn)?;
         if party.queued {
             return Err(IN_QUEUE.into());
@@ -1344,7 +1413,7 @@ impl PartyBook {
         if let Some(why) = party.blocked() {
             return Err(why);
         }
-        let mode = party.mode;
+        let (mode, both_sides) = (party.mode, party.both_sides);
         let tickets = party.members.iter().enumerate().map(|(i, m)| {
             let request = AutomatchRequest {
                 name: m.seen.name.clone(),
@@ -1355,7 +1424,9 @@ impl PartyBook {
                 stats_hash: m.stats_hash.clone(),
                 ..Default::default()
             };
-            (m.conn, request)
+            let alt = m.seen.alt_faction.iter().filter(|_| both_sides);
+            let side_factions = alt.flat_map(|alt| [m.seen.faction.clone(), alt.clone()]).collect();
+            (m.conn, AutomatchSearch { request, side_factions, ..Default::default() })
         });
         Ok((code, tickets.collect()))
     }
@@ -1420,6 +1491,7 @@ fn member(conn: u64, name: &str, faction: &str, client_version: &str, stats_hash
             name: player_name(name)?,
             faction: normalize_faction(faction).ok_or_else(|| format!("unknown army '{faction}'"))?,
             ready: false,
+            alt_faction: None,
         },
     })
 }
@@ -1857,6 +1929,31 @@ mod tests {
         assert_eq!(only.options().unwrap(), [only.request]);
     }
 
+    /// Issue #63: two players who would play either side get the Allies half of the time each,
+    /// however they list their armies; whoever wants one army gets it.
+    #[test]
+    fn issue63_a_coin_gives_out_the_sides_nobody_asked_for() {
+        for armies in [["soviet", "german"], ["german", "soviet"]] {
+            let first_is_allied = (0..2000u64)
+                .filter(|&seed| {
+                    let mut q = AutomatchQueue::new(AutomatchConfig::default(), seed);
+                    join(&mut q, 1, &wide("Ann", &[OneVOne], &armies), 1000.0, 0);
+                    join(&mut q, 2, &wide("Bo", &[OneVOne], &armies), 1000.0, 0);
+                    let pair = q.try_match(1).remove(0);
+                    assert!(pair.teams[0][0].allied && !pair.teams[1][0].allied);
+                    pair.teams[0][0].conn == 1
+                })
+                .count();
+            assert!((900..1100).contains(&first_is_allied), "{armies:?}: {first_is_allied} of 2000");
+        }
+        for seed in 0..64 {
+            let mut q = AutomatchQueue::new(AutomatchConfig::default(), seed);
+            join(&mut q, 1, &wide("Ann", &[OneVOne], &["german", "soviet"]), 1000.0, 0);
+            join(&mut q, 2, &wide("Bo", &[OneVOne], &["soviet"]), 1000.0, 0);
+            assert_eq!(q.try_match(1).remove(0).teams[0][0].conn, 2, "Bo asked for the Soviets");
+        }
+    }
+
     #[test]
     fn the_first_match_takes_a_player_out_of_every_queue() {
         let mut q = AutomatchQueue::new(AutomatchConfig::default(), 1);
@@ -2023,6 +2120,140 @@ mod tests {
         assert!(q.cancel(11) && q.is_empty(), "one member's cancel ends all of it");
     }
 
+    /// A 2v2 party of two who play either side, `(Allied army, Axis army)` each.
+    fn flexible_party(q: &mut AutomatchQueue, modes: &[TeamSize], armies: &[(&str, &str)], now: u64) {
+        let members = armies.iter().enumerate().flat_map(|(i, (allied, axis))| {
+            let options = wide(&format!("P{i}"), modes, &[allied, axis]).options().unwrap();
+            options.into_iter().map(move |r| (10 + i as u64, r, 1000.0))
+        });
+        q.enqueue_party("P", members.collect(), now).unwrap();
+    }
+
+    #[test]
+    fn a_party_on_both_sides_plays_whichever_pops_first() {
+        for (foes, team, armies) in [("okw", 0, ["soviet", "aef"]), ("british", 1, ["german", "west_german"])] {
+            let mut q = AutomatchQueue::new(AutomatchConfig::default(), 1);
+            flexible_party(&mut q, &[TwoVTwo], &[("soviet", "german"), ("aef", "okw")], 0);
+            assert_eq!((q.len(), q.waiting.len()), (2, 4), "two players, an entry each per side");
+            let row = q.pulse().into_iter().find(|r| r.mode == TwoVTwo).unwrap();
+            assert_eq!((row.allied, row.axis, row.flex), (0, 0, 2));
+            assert!(q.try_match(1).is_empty(), "it never meets itself");
+            q.enqueue(1, req("s1", TwoVTwo, foes, &[]), 1000.0, 1).unwrap();
+            assert!(q.try_match(2).is_empty(), "nor is it split to fill the other team");
+            q.enqueue(2, req("s2", TwoVTwo, foes, &[]), 1000.0, 2).unwrap();
+            let made = q.try_match(3);
+            assert_eq!(made.len(), 1);
+            assert_eq!(sides(&made[0], "P"), [team, team]);
+            let played: Vec<&str> = made[0].teams[team].iter().map(|p| p.faction.as_str()).collect();
+            assert_eq!(played, armies, "everybody with their army of that side");
+            assert!(q.is_empty(), "the search for the other side is over");
+            assert_eq!(made[0].tickets.iter().filter(|t| t.party.is_some()).count(), 4);
+
+            // The match falls through: the party is back on both sides.
+            q.requeue(made[0].tickets.iter().filter(|t| t.party.is_some()).cloned().collect()).unwrap();
+            assert_eq!(q.search_status(10).unwrap().active_factions.len(), 2);
+            let others = if team == 0 { "soviet" } else { "german" };
+            for conn in 3..=4 {
+                q.enqueue(conn, req(&format!("s{conn}"), TwoVTwo, others, &[]), 1000.0, 4).unwrap();
+            }
+            assert_eq!(sides(&q.try_match(5)[0], "P"), [1 - team; 2]);
+            assert!(q.is_empty());
+        }
+    }
+
+    /// Only one match comes of it when both sides could pop in the same tick, or in two queues.
+    #[test]
+    fn a_party_on_both_sides_is_matched_once() {
+        let mut q = AutomatchQueue::new(AutomatchConfig::default(), 1);
+        flexible_party(&mut q, &[TwoVTwo, ThreeVThree], &[("soviet", "german"), ("aef", "okw")], 0);
+        assert_eq!(q.waiting.len(), 8);
+        for (conn, army) in [(1, "okw"), (2, "german"), (3, "soviet"), (4, "aef")] {
+            q.enqueue(conn, req(&format!("s{conn}"), TwoVTwo, army, &[]), 1000.0, 1).unwrap();
+        }
+        let made = q.try_match(2);
+        assert_eq!(made.iter().filter(|m| !sides(m, "P").is_empty()).count(), 1);
+        assert_eq!((made.len(), q.len()), (1, 2), "the two left over have nobody to play");
+        assert!(q.waiting.iter().all(|p| p.party.is_none()));
+    }
+
+    #[test]
+    fn two_parties_on_both_sides_meet_and_one_member_ends_the_search() {
+        let mut q = AutomatchQueue::new(AutomatchConfig::default(), 1);
+        flexible_party(&mut q, &[TwoVTwo], &[("soviet", "german"), ("aef", "okw")], 0);
+        assert!(q.cancel(11) && q.is_empty(), "both sides, both members");
+        flexible_party(&mut q, &[TwoVTwo], &[("soviet", "german"), ("aef", "okw")], 0);
+        let other = [(20, "british", "okw"), (21, "soviet", "german")].into_iter().flat_map(|(conn, allied, axis)| {
+            let options = wide(&format!("Q{conn}"), &[TwoVTwo], &[allied, axis]).options().unwrap();
+            options.into_iter().map(move |r| (conn, r, 1000.0))
+        });
+        q.enqueue_party("Q", other.collect(), 0).unwrap();
+        let made = q.try_match(1);
+        assert_eq!(made.len(), 1);
+        let (p, other) = (sides(&made[0], "P"), sides(&made[0], "Q"));
+        assert!(p[0] == p[1] && other[0] == other[1] && p[0] != other[0]);
+        assert!(made[0].teams[0].iter().all(|x| x.allied) && made[0].teams[1].iter().all(|x| !x.allied));
+        assert!(q.is_empty());
+    }
+
+    #[test]
+    fn a_party_on_both_sides_needs_everybody_on_both() {
+        let mut q = AutomatchQueue::new(AutomatchConfig::default(), 1);
+        let mut members = Vec::new();
+        for (conn, armies) in [(10, &["soviet", "german"][..]), (11, &["aef"][..])] {
+            let options = wide(&format!("P{conn}"), &[TwoVTwo], armies).options().unwrap();
+            members.extend(options.into_iter().map(|r| (conn, r, 1000.0)));
+        }
+        assert!(q.enqueue_party("P", members, 0).unwrap_err().contains("one side"));
+        assert!(q.is_empty());
+    }
+
+    #[test]
+    fn a_party_book_keeps_an_army_for_each_side() {
+        let mut book = PartyBook::new(3);
+        let code = book.create(1, "Ann", TeamSize::TwoVTwo, "soviet", "1", "").unwrap();
+        // They would be on different sides, but for the search on both.
+        book.join(2, &code, "Bob", "okw", "1", "").unwrap();
+        book.set_ready(2, true).unwrap();
+        assert!(book.set_both_sides(2, true).is_err(), "only the leader");
+        book.set_both_sides(1, true).unwrap();
+        let view = book.view_for(2).unwrap();
+        assert!(view.both_sides && !view.members[1].ready, "Bob agreed to something else");
+        assert!(view.blocked.unwrap().contains("Ann has not picked an Axis army"));
+        assert!(book.set_alt_faction(1, Some("aef")).is_err(), "the same side");
+        assert!(book.set_alt_faction(1, Some("martians")).is_err());
+        book.set_alt_faction(1, Some("Ostheer")).unwrap();
+        assert!(book.view_for(1).unwrap().blocked.unwrap().contains("Bob has not picked an Allied army"));
+        book.set_alt_faction(2, Some("USF")).unwrap();
+        assert!(book.tickets(1, &[]).unwrap_err().contains("Waiting for Bob"));
+        book.set_ready(2, true).unwrap();
+        let (_, tickets) = book.tickets(1, &[]).unwrap();
+        let armies: Vec<Vec<String>> = tickets.iter().map(|(_, s)| s.factions().unwrap()).collect();
+        assert_eq!(armies, [["soviet", "german"], ["west_german", "aef"]], "the first choice first");
+
+        // Another army for the other side is something else to agree to, and one that is on the
+        // other side trades places.
+        book.set_alt_faction(2, Some("british")).unwrap();
+        assert!(!book.view_for(2).unwrap().members[1].ready);
+        book.set_faction(2, "aef").unwrap();
+        let bob = book.view_for(2).unwrap().members[1].clone();
+        assert_eq!((bob.faction.as_str(), bob.alt_faction.as_deref()), ("aef", Some("west_german")));
+
+        book.set_queued(&code, true, false);
+        assert!(book.set_alt_faction(2, None).is_err() && book.set_both_sides(1, false).is_err());
+        book.set_queued(&code, false, true);
+        book.set_both_sides(1, false).unwrap();
+        book.set_ready(2, true).unwrap();
+        let (_, tickets) = book.tickets(1, &[]).unwrap();
+        assert!(tickets.iter().all(|(_, s)| s.is_plain()), "one side: the armies kept aside do not count");
+    }
+
+    #[test]
+    fn what_older_clients_say_of_a_party_still_reads() {
+        let old = r#"{"code":"K7M2QX","mode":"TwoVTwo","members":[{"name":"Ann","faction":"soviet","ready":true}],"you":0,"queued":false}"#;
+        let view: PartyView = serde_json::from_str(old).unwrap();
+        assert!(!view.both_sides && view.members[0].alt_faction.is_none());
+    }
+
     #[test]
     fn the_ai_steps_in_only_when_no_player_comes() {
         let fill = AutomatchConfig::default().vs_ai_fill_ms;
@@ -2075,7 +2306,7 @@ mod tests {
         assert!(book.tickets(1, &[]).unwrap_err().contains("Waiting for Bob"));
         book.set_ready(2, true).unwrap();
         let (_, tickets) = book.tickets(1, &["x".into()]).unwrap();
-        assert_eq!(tickets.iter().map(|(c, r)| (*c, r.faction.as_str(), r.vetoes.len())).collect::<Vec<_>>(), [(1, "aef", 1), (2, "soviet", 0)]);
+        assert_eq!(tickets.iter().map(|(c, s)| (*c, s.request.faction.as_str(), s.request.vetoes.len())).collect::<Vec<_>>(), [(1, "aef", 1), (2, "soviet", 0)]);
         book.set_queued(&code, true, false);
         assert!(book.join(3, &code, "Cid", "soviet", "1", "").is_err() && book.set_faction(1, "british").is_err());
         book.set_ready(2, false).unwrap();

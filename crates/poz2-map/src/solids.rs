@@ -4,12 +4,15 @@
 //! Every `attrib/ebps/environment/**` and `attrib/ebps/gameplay/**` blueprint with
 //! `impass_ext/land = true` blocks the ground under its simbox. The game stamps that box
 //! into the map it paths on: the first block of a scenario's compiled `WLDI/IMPS` grid
-//! ([`crate::decode_compiled_impass`]) holds it for every placed prop of the 44 ranked maps.
+//! ([`crate::decode_compiled_impass`]) holds it for every placed prop of the ranked maps.
 //! This table lists the 195 such blueprints the sim knows by no other rule: not a wall
 //! piece ([`crate::walls`], `wall_ext` or `vaultable_ext`), not a house (`hold_ext`), not a
 //! capture point (`strategic_point_ext`) and not a cover prop
 //! ([`crate::classify_cover_prop`]); one more, `building_facade_01_death`, has an empty
-//! simbox and blocks nothing. They are tree groves, boulders, ruins, tanks and silos,
+//! simbox and blocks nothing. With them goes the one crate of `attrib/ebps/props/` that
+//! stands on a ranked map (`supply_drop_medical_supplies`, Mill Road).
+//!
+//! They are tree groves, boulders, ruins, tanks and silos,
 //! barbed wire, lamp posts, and the map maker's invisible `movement_blocker` boxes.
 //!
 //! **Who is stopped** follows the `impass_ext` crush flags, the same ladder as
@@ -31,7 +34,7 @@
 //! `entity_blueprint_ext/simbox`: half extents `scale/x` and `scale/z`, centred at
 //! `offset` from the placement, turned by the placement's heading (its local z axis laid
 //! flat). A tilted boulder still stamps its upright box. Checked against the compiled grid
-//! on all 44 ranked maps: every 1 m cell whose centre lies in a box is blocked there.
+//! on all ranked maps: every 1 m cell whose centre lies in a box is blocked there.
 //!
 //! **What opens it again**: a vehicle whose crush class reaches the tier drives it flat; a
 //! blast wears down `hp` (retail `health_ext/hitpoints`, 0 when the prop is invincible,
@@ -120,7 +123,7 @@ impl RetailSolidProp {
         let flat = |v: [f32; 3]| (v[0], v[2]);
         let unit = |(x, z): (f32, f32)| {
             let n = x.phypot(z);
-            (n > 0.01).then(|| (x / n, z / n))
+            (n > 0.01).then_some((x / n, z / n))
         };
         let (bx, bz) = (flat(ent.basis_x), flat(ent.basis_z));
         // Forward along local z; a placement stood on end falls back to its x axis.
@@ -2350,6 +2353,18 @@ pub const RETAIL_SOLID_PROPS: &[RetailSolidRow] = &[
         0.152,
         CrushTier::Light,
         50.0,
+        false,
+        false,
+    ),
+    (
+        "supply_drop_medical_supplies",
+        0.934,
+        0.939,
+        -0.011,
+        -0.155,
+        0.725,
+        CrushTier::Uncrushable,
+        320.0,
         false,
         false,
     ),

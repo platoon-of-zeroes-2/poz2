@@ -273,8 +273,19 @@ impl VehicleSecondaryWeapon {
 
     /// Whether a target at world yaw `yaw` lies inside the arc.
     pub fn in_arc(&self, hull_yaw: f32, turret_yaw: f32, yaw: f32) -> bool {
+        self.takes_in(self.arc_center(hull_yaw, turret_yaw), yaw)
+    }
+
+    /// The same for a gun that hangs on another one (retail `parent_hardpoint`) laid at world
+    /// yaw `parent_yaw`. A rear gun faces back from it.
+    pub(crate) fn in_arc_on(&self, parent_yaw: f32, yaw: f32) -> bool {
+        let back = if self.mount == SecondaryMount::RearTurret { PI } else { 0.0 };
+        self.takes_in(parent_yaw + back, yaw)
+    }
+
+    fn takes_in(&self, center: f32, yaw: f32) -> bool {
         let (left, right) = self.arc_rad();
-        let off = wrap_angle(yaw - self.arc_center(hull_yaw, turret_yaw));
+        let off = wrap_angle(yaw - center);
         off >= -left - 1e-4 && off <= right + 1e-4
     }
 }

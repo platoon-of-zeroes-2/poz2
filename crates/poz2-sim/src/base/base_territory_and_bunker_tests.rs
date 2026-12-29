@@ -70,7 +70,7 @@ fn blueprint(db: &ArmyStatsDb, sbps: &str) -> Option<UnitBlueprintStats> {
 }
 
 /// A finished field defense of `owner`, dropped straight onto the map.
-fn finished_defense(
+pub(crate) fn finished_defense(
     w: &mut SimWorld,
     owner: PlayerId,
     kind: FieldDefenseKind,
@@ -783,6 +783,16 @@ fn live_building_flak_guns_match() {
             "{stem} suppression"
         );
         same(
+            "radius beside the target",
+            gun.nearby_suppression_radius,
+            &["suppression", "nearby_suppression_radius"],
+        );
+        same(
+            "share beside the target",
+            gun.nearby_suppression_mult,
+            &["suppression", "nearby_suppression_multiplier"],
+        );
+        same(
             "scatter angle",
             gun.scatter_angle_deg,
             &["scatter", "angle_scatter"],
@@ -1306,6 +1316,7 @@ fn a_squad_led_back_into_a_barrage_waits_outside_until_it_ends() {
         z: 0.0,
         radius: 10.0,
         secs_left: 12.0,
+                    unmarked: None,
     };
     obs.m66.artillery = vec![strike];
     let at = |obs: &mut PlayerObservation, x: f32| {
@@ -1423,54 +1434,288 @@ fn plain_and_mg_bunkers_neither_heal_nor_reinforce() {
     }
 }
 
+fn upgrade_order(id: u32, up: BunkerUpgrade) -> [SimCommand; 1] {
+    [SimCommand::UpgradeBunker {
+        defense_id: id,
+        upgrade: up,
+    }]
+}
+
+const BUNKER_UPGRADES: [BunkerUpgrade; 3] = [
+    BunkerUpgrade::Mg,
+    BunkerUpgrade::Medic,
+    BunkerUpgrade::Command,
+];
+
 #[test]
-fn bunker_upgrades_cost_60_munitions_take_20_seconds_and_exclude_each_other() {
-    const ALL: [BunkerUpgrade; 3] = [
-        BunkerUpgrade::Mg,
-        BunkerUpgrade::Medic,
-        BunkerUpgrade::Command,
-    ];
-    for first in ALL {
+fn bunker_upgrades_cost_60_munitions_and_take_20_seconds() {
+    for first in BUNKER_UPGRADES {
         let (mut w, id) = upgraded_bunker(BunkerUpgrade::None);
         let mun = w.players[0].resources.munitions;
-        let order = |up| {
-            [SimCommand::UpgradeBunker {
-                defense_id: id,
-                upgrade: up,
-            }]
-        };
-        w.apply_commands(1, &order(first));
-        assert!(
-            !w.bunker_upgrade_status(id).done && w.bunker_upgrade_status(id).progress == 0.0,
+        w.apply_commands(1, &upgrade_order(id, first));
+        assert_eq!(
+            w.bunker_upgrade_state(id, first).upgrade,
+            BunkerUpgrade::None,
             "not the enemy's"
         );
-        w.apply_commands(0, &order(first));
+        w.apply_commands(0, &upgrade_order(id, first));
         assert_eq!(mun - w.players[0].resources.munitions, 60.0);
-        let before = w.state_hash();
-        // While it is under way and once it is done, every upgrade is refused and unpaid.
-        for phase in 0..2 {
-            for other in ALL {
-                assert!(!w.bunker_upgrade_available(0, id, other));
-                let mun = w.players[0].resources.munitions;
-                w.apply_commands(0, &order(other));
+        run(&mut w, 19.0);
+        let st = w.bunker_upgrade_state(id, first);
+        assert!(!st.done && st.upgrade == first && st.progress > 0.93, "{st:?}");
+        run(&mut w, 1.25);
+        let st = w.bunker_upgrade_state(id, first);
+        assert!(st.done && st.upgrade == first, "{st:?}");
+    }
+}
+
+/// Issue #96: the machine gun rules out the other two and either of them rules it out, from
+/// the moment one is paid for. A refused order costs nothing.
+#[test]
+fn issue96_the_mg42_excludes_the_medic_and_command_posts_and_they_exclude_it() {
+    use BunkerUpgrade::{Command, Medic, Mg};
+    for first in BUNKER_UPGRADES {
+        let (mut w, id) = upgraded_bunker(BunkerUpgrade::None);
+        w.apply_commands(0, &upgrade_order(id, first));
+        for phase in ["under way", "fitted"] {
+            for other in BUNKER_UPGRADES {
+                let goes = other != first && other != Mg && first != Mg;
                 assert_eq!(
-                    w.players[0].resources.munitions, mun,
-                    "{first:?} then {other:?}"
+                    w.bunker_upgrade_available(0, id, other),
+                    goes,
+                    "{first:?} {phase}, then {other:?}"
                 );
+                if !goes {
+                    let (mun, hash) = (w.players[0].resources.munitions, w.state_hash());
+                    w.apply_commands(0, &upgrade_order(id, other));
+                    assert_eq!(w.players[0].resources.munitions, mun);
+                    assert_eq!(w.state_hash(), hash, "{first:?} {phase}, then {other:?}");
+                }
+                // The card names what stands in the way.
+                if other != first && !goes {
+                    assert_eq!(w.bunker_upgrade_state(id, other).upgrade, first);
+                }
             }
-            if phase == 0 {
-                assert_eq!(w.state_hash(), before, "refused orders change nothing");
-                run(&mut w, 19.0);
-                let st = w.bunker_upgrade_status(id);
-                assert!(
-                    !st.done && st.upgrade == first && st.progress > 0.93,
-                    "{st:?}"
-                );
-                run(&mut w, 1.25);
-                let st = w.bunker_upgrade_status(id);
-                assert!(st.done && st.upgrade == first, "{st:?}");
+            run(&mut w, base::bunker_upgrades::BUNKER_UPGRADE_SECS + 0.25);
+        }
+    }
+    // Waiting its turn counts too.
+    let (mut w, id) = upgraded_bunker(BunkerUpgrade::None);
+    for up in [Medic, Command] {
+        w.apply_commands(0, &upgrade_order(id, up));
+    }
+    let mun = w.players[0].resources.munitions;
+    for up in BUNKER_UPGRADES {
+        w.apply_commands(0, &upgrade_order(id, up));
+    }
+    assert_eq!(w.players[0].resources.munitions, mun);
+}
+
+/// Issue #96: a Medic Station and a Command Post share one bunker, in either order, and both
+/// work.
+#[test]
+fn issue96_medic_station_and_command_post_share_a_bunker() {
+    use BunkerUpgrade::{Command, Medic, MedicCommand};
+    for (first, second) in [(Medic, Command), (Command, Medic)] {
+        let (mut w, id) = upgraded_bunker(first);
+        let sight = |w: &SimWorld| {
+            base::bunker_upgrades::defense_vision_m(
+                w.field_defenses.iter().find(|d| d.id == id).unwrap(),
+            )
+        };
+        let one = sight(&w);
+        let mun = w.players[0].resources.munitions;
+        w.apply_commands(0, &upgrade_order(id, second));
+        assert_eq!(mun - w.players[0].resources.munitions, 60.0);
+        // The first keeps working while the second is put in.
+        assert!(w.bunker_upgrade_state(id, first).done);
+        run(&mut w, 20.25);
+        let d = w.field_defenses.iter().find(|d| d.id == id).unwrap();
+        assert_eq!(d.bunker_upgrade, MedicCommand);
+        for up in [first, second] {
+            assert!(w.bunker_upgrade_state(id, up).done, "{up:?}");
+        }
+        assert_eq!(sight(&w), one, "the sight bonus counts once");
+        assert!(w.can_reinforce_at(0, 24.5, 0.0) && !w.can_reinforce_at(0, 25.5, 0.0));
+        assert_eq!(
+            w.attendants_of(AttendantSource::FieldDefense(id)).count(),
+            3,
+            "its medics"
+        );
+        let sq = spawn_stem(&mut w, 0, "grenadier_squad_mp", 12.0, 0.0);
+        let s = w.squads.get_mut(&sq).unwrap();
+        s.model_hps.iter_mut().for_each(|hp| *hp *= 0.4);
+        kill_model_at(s, 0);
+        s.models = s.model_hps.len() as u32;
+        let (men, hp) = (s.models, s.total_hp() / s.models as f32);
+        run(&mut w, 12.0);
+        let s = &w.squads[&sq];
+        assert!(s.total_hp() / s.models as f32 > hp + 1.0, "heals");
+        w.apply_commands(0, &[SimCommand::Reinforce { squad_id: sq }]);
+        run(&mut w, 30.0);
+        assert!(w.squads[&sq].models > men, "reinforces");
+    }
+}
+
+/// Issue #96: ordered together, the second waits for the first; a lost bunker loses both.
+#[test]
+fn issue96_the_second_bunker_upgrade_waits_for_the_first() {
+    use BunkerUpgrade::{Command, Medic, MedicCommand};
+    let (mut w, id) = upgraded_bunker(BunkerUpgrade::None);
+    let mun = w.players[0].resources.munitions;
+    for up in [Medic, Command] {
+        w.apply_commands(0, &upgrade_order(id, up));
+    }
+    assert_eq!(mun - w.players[0].resources.munitions, 120.0);
+    let mut lost = w.clone();
+    run(&mut w, 20.25);
+    assert!(w.bunker_upgrade_state(id, Medic).done);
+    let st = w.bunker_upgrade_state(id, Command);
+    assert!(!st.done && st.upgrade == Command && st.progress < 0.1, "{st:?}");
+    run(&mut w, 20.25);
+    let fitted = |w: &SimWorld| w.field_defenses.iter().find(|d| d.id == id).unwrap().bunker_upgrade;
+    assert_eq!(fitted(&w), MedicCommand);
+
+    lost.field_defenses.iter_mut().find(|d| d.id == id).unwrap().destroyed = true;
+    run(&mut lost, 1.0);
+    assert!(lost.m69.bunker_research.is_empty() && lost.m69.bunker_queue.is_empty());
+}
+
+/// Issue #96: a Command Post keeps reinforcing when its ground is cut off from the base, or
+/// lost outright. Retail asks for supplied ground when the upgrade is bought, never after.
+#[test]
+fn issue96_a_cut_off_command_post_still_reinforces() {
+    let mut w = split_world(Faction::Wehrmacht);
+    w.squads.clear();
+    w.sector_adj = BTreeMap::from([(1, vec![3]), (3, vec![1, 4]), (4, vec![3, 2]), (2, vec![4])]);
+    let hold = |w: &mut SimWorld, sector: u8, team: TeamId| {
+        let p = w.points.iter_mut().rev().find(|p| p.sector_id == sector).unwrap();
+        p.owner_team = Some(team);
+        w.recompute_supply();
+    };
+    hold(&mut w, 3, 0);
+    hold(&mut w, 4, 0);
+    let x = -forward_x(&w);
+    let id = finished_defense(&mut w, 0, FieldDefenseKind::Bunker, x, 20.0, 0.0);
+    w.apply_commands(0, &upgrade_order(id, BunkerUpgrade::Command));
+    run(&mut w, 20.25);
+    assert!(w.bunker_upgrade_state(id, BunkerUpgrade::Command).done);
+    let sq = spawn_stem(&mut w, 0, "grenadier_squad_mp", x + 8.0, 20.0);
+    for lost in [3u8, 4] {
+        hold(&mut w, lost, 1);
+        assert!(!w.is_sector_supplied(0, 4), "cut off");
+        assert!(!w.bunker_upgrade_available(0, id, BunkerUpgrade::Medic), "nothing new here");
+        assert!(w.can_reinforce_at(0, x + 8.0, 20.0), "sector {lost} lost");
+        let s = w.squads.get_mut(&sq).unwrap();
+        kill_model_at(s, 0);
+        s.models = s.model_hps.len() as u32;
+        let men = s.models;
+        w.apply_commands(0, &[SimCommand::Reinforce { squad_id: sq }]);
+        run(&mut w, 15.0);
+        assert!(w.squads[&sq].models > men, "sector {lost} lost");
+    }
+}
+
+/// Issue #96: a Command Post is no forward retreat point, so replacements take their usual
+/// time beside it; retail's x1.75 belongs to the retreat points.
+#[test]
+fn issue96_a_command_post_does_not_slow_reinforcement() {
+    let factor = |up| {
+        let (mut w, _) = upgraded_bunker(up);
+        let sq = spawn_stem(&mut w, 0, "grenadier_squad_mp", 12.0, 0.0);
+        w.squad_reinforce_time_factor(&w.squads[&sq])
+    };
+    assert_eq!(factor(BunkerUpgrade::Command), factor(BunkerUpgrade::None));
+    assert_eq!(base::reinforcement_points::FORWARD_RETREAT_REINFORCE_TIME, 1.75);
+}
+
+#[test]
+fn issue96_the_state_hash_and_a_save_cover_both_bunker_upgrades() {
+    let (w, id) = upgraded_bunker(BunkerUpgrade::Medic);
+    let mut both = w.clone();
+    both.field_defenses.iter_mut().find(|d| d.id == id).unwrap().bunker_upgrade =
+        BunkerUpgrade::MedicCommand;
+    assert_ne!(w.state_hash(), both.state_hash());
+    let mut waits = w.clone();
+    waits.m69.bunker_queue.insert(id, BunkerUpgrade::Command);
+    assert_ne!(w.state_hash(), waits.state_hash());
+    let text = serde_json::to_string(&BunkerUpgrade::MedicCommand).unwrap();
+    assert_eq!(
+        serde_json::from_str::<BunkerUpgrade>(&text).unwrap(),
+        BunkerUpgrade::MedicCommand
+    );
+    // A save from before there was a queue.
+    let old: base::bunker_upgrades::M69State = serde_json::from_str("{}").unwrap();
+    assert!(old.bunker_queue.is_empty());
+}
+
+/// Issue #96: which bunker upgrade shuts out which, from the installed game's upgrades.
+#[test]
+fn live_bunker_upgrade_trees_match() {
+    let Some(vfs) = live_vfs() else { return };
+    /// Every string under `t` in or below an entry named `within`.
+    fn names(t: &poz2_rgd::RgdTable, within: u32, inside: bool, out: &mut BTreeSet<String>) {
+        for e in &t.entries {
+            let inside = inside || e.key_hash == within;
+            if let Some(sub) = e.value.as_table() {
+                names(sub, within, inside, out);
+            } else if let Some(s) = e.value.as_str().filter(|_| inside) {
+                out.insert(s.rsplit(['/', '\\']).next().unwrap_or(s).to_ascii_lowercase());
             }
         }
+    }
+    let stems = [
+        (BunkerUpgrade::Mg, "bunker_mg42_addition_mp"),
+        (BunkerUpgrade::Medic, "bunker_medic_station_mp"),
+        (BunkerUpgrade::Command, "bunker_command_mp"),
+    ];
+    for (up, stem) in stems {
+        let rgd = live_rgd(&vfs, "attrib/upgrade/", stem);
+        let mut found = BTreeSet::new();
+        names(&rgd.root, poz2_rgd::rgd_key_hash("required_not"), false, &mut found);
+        let barred: Vec<BunkerUpgrade> = stems
+            .iter()
+            .filter(|(_, s)| found.contains(*s) && *s != stem)
+            .map(|(u, _)| *u)
+            .collect();
+        assert_eq!(barred, up.barred_by(), "{stem}: {found:?}");
+    }
+}
+
+/// Issue #78: how far beside its target each structure's gun suppresses, and what share, from
+/// the installed game. The base emplacements borrow the block of a gun with the same one.
+#[test]
+fn live_structure_guns_nearby_suppression_matches() {
+    use base::bunker_upgrades::bunker_gun;
+    use combat::structure_guns::{bofors_gun, flak_emplacement_gun, okw_hq_flak_gun};
+    let Some(vfs) = live_vfs() else { return };
+    for (stem, gun) in [
+        ("bofor_emplacement_40mm_autocannon", bofors_gun()),
+        ("base_building_flak_20mm_flak38", okw_hq_flak_gun()),
+        ("flak_emplacement_20mm", flak_emplacement_gun()),
+        ("flak_emplacement_base_20mm", flak_emplacement_gun()),
+        ("bunker_mg42_mp", bunker_gun(Faction::Wehrmacht)),
+        ("m2hb_50cal_fighting_position_mp", bunker_gun(Faction::UsForces)),
+        ("dshk38_bunker_emplacement_mp", bunker_gun(Faction::Soviet)),
+        ("aef_base_m2hb_50cal_mp", bunker_gun(Faction::UsForces)),
+        ("bunker_vickers_hmg_mp", bunker_gun(Faction::Wehrmacht)),
+    ] {
+        let rgd = live_rgd(&vfs, "attrib/weapon/", stem);
+        let f = |key: &str| {
+            rgd.root
+                .get_path(&["weapon_bag", "suppression", key])
+                .and_then(poz2_rgd::RgdValue::as_f32)
+                .unwrap_or_else(|| panic!("{stem} {key}"))
+        };
+        let got = (gun.nearby_suppression_radius, gun.nearby_suppression_mult);
+        let want = (
+            f("nearby_suppression_radius"),
+            f("nearby_suppression_multiplier"),
+        );
+        assert!(
+            (got.0 - want.0).abs() < 1e-4 && (got.1 - want.1).abs() < 1e-4,
+            "{stem}: {got:?}, live {want:?}"
+        );
     }
 }
 

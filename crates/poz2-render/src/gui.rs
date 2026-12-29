@@ -589,6 +589,7 @@ pub const ICON_SYMBOLS: &[&str] = &[
     "Icons_vehicles_vehicle_west_german_kubelwagen",
     "Icons_vehicles_vehicle_west_german_ig18_infantry_support_gun",
     "Icons_vehicles_vehicle_west_german_halftrack_251_flak",
+    "Icons_vehicles_vehicle_west_german_halftrack_251_infrared",
     "Icons_vehicles_vehicle_west_german_halftrack_sws",
     "Icons_vehicles_vehicle_west_german_jagdpanzer",
     "Icons_vehicles_vehicle_west_german_panther",
@@ -598,6 +599,7 @@ pub const ICON_SYMBOLS: &[&str] = &[
     "Icons_portraits_vehicle_west_german_kubelwagon_s_portrait",
     "Icons_portraits_vehicle_west_german_ig18_infantry_support_gun_s_portrait",
     "Icons_portraits_vehicle_west_german_halftrack_251_flak_s_portrait",
+    "Icons_portraits_vehicle_west_german_halftrack_251_infrared_s_portrait",
     "Icons_portraits_vehicle_west_german_halftrack_sws_s_portrait",
     "Icons_portraits_vehicle_west_german_jagdpanzer_s_portrait",
     "Icons_portraits_vehicle_west_german_panther_s_portrait",
@@ -607,6 +609,7 @@ pub const ICON_SYMBOLS: &[&str] = &[
     "Icons_symbols_vehicle_west_german_kubelwagen_symbol",
     "Icons_symbols_vehicle_west_german_ig18_infantry_support_gun_symbol",
     "Icons_symbols_vehicle_west_german_halftrack_251_flak_symbol",
+    "Icons_symbols_vehicle_west_german_halftrack_251_infrared_symbol",
     "Icons_symbols_vehicle_west_german_halftrack_sws_symbol",
     "Icons_symbols_vehicle_west_german_jagdpanzer_symbol",
     "Icons_symbols_vehicle_west_german_panther_symbol",
@@ -921,7 +924,7 @@ fn bunker_upgrade_icon(faction: Faction, up: BunkerUpgrade) -> &'static str {
     match up {
         BunkerUpgrade::Mg if faction == Faction::UsForces => FIGHTING_POSITION_MG_ICON,
         BunkerUpgrade::Mg | BunkerUpgrade::None => BUNKER_MG42_ICON,
-        BunkerUpgrade::Medic => BUNKER_MEDIC_ICON,
+        BunkerUpgrade::Medic | BunkerUpgrade::MedicCommand => BUNKER_MEDIC_ICON,
         BunkerUpgrade::Command => BUNKER_COMMAND_ICON,
     }
 }
@@ -933,6 +936,7 @@ fn bunker_upgrade_name(faction: Faction, up: BunkerUpgrade) -> &'static str {
         BunkerUpgrade::Mg => "MG42 Heavy Machine Gun",
         BunkerUpgrade::Medic => "Medic Station",
         BunkerUpgrade::Command => "Command Post",
+        BunkerUpgrade::MedicCommand => "Medic Station and Command Post",
         BunkerUpgrade::None => "Bunker",
     }
 }
@@ -945,11 +949,14 @@ fn bunker_upgrade_desc(up: BunkerUpgrade) -> &'static str {
         }
         BunkerUpgrade::Medic => "Three medics heal injured infantry within 20 m. Does not reinforce.",
         BunkerUpgrade::Command => "Infantry within 25 m can reinforce. Does not heal.",
-        BunkerUpgrade::None => "Takes one upgrade: machine gun, Medic Station or Command Post.",
+        BunkerUpgrade::MedicCommand => {
+            "Three medics heal injured infantry within 20 m, and infantry within 25 m can reinforce."
+        }
+        BunkerUpgrade::None => "Takes a machine gun, or a Medic Station and a Command Post.",
     }
 }
 
-/// The local player's selected bunker, with its upgrade state, when it offers `up`.
+/// The local player's selected bunker, with how `up` stands on it, when it offers `up`.
 fn bunker_upgrade_tile(
     world: &poz2_sim::SimWorld,
     pid: poz2_sim::PlayerId,
@@ -960,7 +967,7 @@ fn bunker_upgrade_tile(
     world
         .bunker_upgrades_offered(d.id)
         .contains(&up)
-        .then(|| (d.clone(), world.bunker_upgrade_status(d.id)))
+        .then(|| (d.clone(), world.bunker_upgrade_state(d.id, up)))
 }
 
 /// BUG-228: the Forward Assembly's Retreat Point tile.
@@ -3798,14 +3805,19 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                         );
                     }
                     // BUG-236 (M66b): the British Company Command Post's specialization tanks,
-                    // the Comet (Hammer) and the Churchill (Anvil), after the post's own role
-                    // tiles; sync shows the one the player's specialization unlocks.
+                    // the Comet (Hammer) and the Churchill (Anvil), and the Platoon Command
+                    // Post's medics, after the post's own role tiles; sync shows the ones the
+                    // player may train. The Assault Officer continues on row 2.
                     if player_faction == Faction::British {
                         for unit in poz2_sim::base::british_company_tanks::BRITISH_SPEC_ROSTER {
+                            let (overflow, hotkey) = british_spec_slot(unit);
+                            if overflow {
+                                continue;
+                            }
                             grid_tile!(
                                 row,
                                 icons.get(retail_card_icon(unit)),
-                                british_spec_hotkey(unit.sbps),
+                                hotkey,
                                 "",
                                 GuiAction::ProduceRetail(unit.sbps),
                                 57.0,
@@ -3938,6 +3950,21 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                             );
                         }
                         used = used.max(BASE_ARTILLERY_MODES.len());
+                        // The Platoon Command Post's fifth unit, the Assault Officer.
+                        for unit in poz2_sim::base::british_company_tanks::BRITISH_SPEC_ROSTER {
+                            let (overflow, hotkey) = british_spec_slot(unit);
+                            if !overflow {
+                                continue;
+                            }
+                            grid_tile!(
+                                row,
+                                icons.get(retail_card_icon(unit)),
+                                hotkey,
+                                "",
+                                GuiAction::ProduceRetail(unit.sbps),
+                                57.0,
+                            );
+                        }
                     }
                     // BUG-278 (M69): commander units this army trains at a base building. Sync
                     // shows the ones the locked-in commander unlocked on their own card.
@@ -11124,7 +11151,7 @@ fn faction_tech_affordability(
 
 /// `(sbps, card icon, portrait, overhead symbol)` of every retail roster unit, from each
 /// squad's `ui_ext` (`icon_name`, `portrait_icon_summer`, `symbol_icon_name`).
-const RETAIL_UNIT_ICONS: [(&str, &str, &str, &str); 47] = [
+const RETAIL_UNIT_ICONS: [(&str, &str, &str, &str); 48] = [
     (
         "pioneer_squad_mp",
         "Icons_units_unit_german_pioneer",
@@ -11268,6 +11295,12 @@ const RETAIL_UNIT_ICONS: [(&str, &str, &str, &str); 47] = [
         "Icons_vehicles_vehicle_west_german_halftrack_251_flak",
         "Icons_portraits_vehicle_west_german_halftrack_251_flak_s_portrait",
         "Icons_symbols_vehicle_west_german_halftrack_251_flak_symbol",
+    ),
+    (
+        "sdkfz_251_20_ir_searchlight_halftrack_squad_mp",
+        "Icons_vehicles_vehicle_west_german_halftrack_251_infrared",
+        "Icons_portraits_vehicle_west_german_halftrack_251_infrared_s_portrait",
+        "Icons_symbols_vehicle_west_german_halftrack_251_infrared_symbol",
     ),
     (
         "panzer_ii_luchs_squad_mp",
@@ -11540,13 +11573,34 @@ fn commander_row_taken(faction: Faction, focus: BuildingKind) -> usize {
     }
 }
 
-/// M73: row-1 key of a British Company Command Post specialization tank: the Centaur every
-/// post trains stands after the post's own tanks, the Comet or the Churchill (Hammer and
-/// Anvil exclude each other) after the Centaur. All three shared `E` before.
-fn british_spec_hotkey(sbps: &str) -> &'static str {
-    let stock = card_roster(Faction::British, BuildingKind::MotorPool).len();
-    let slot = stock + usize::from(sbps != "centaur_aa_mk2_squad_mp");
-    PRODUCTION_HOTKEYS[slot.min(PRODUCTION_HOTKEYS.len() - 1)]
+/// Row and key of a unit of the British specialization roster on its own post's card, after
+/// the post's stock tiles: `true` is row 2. On the Company Command Post the Centaur comes
+/// first, then the Comet or the Churchill (Hammer and Anvil exclude each other). The Platoon
+/// Command Post has one free key on row 1: the medics take it, as retail lists them before
+/// the Assault Officer (`spawner_ext` positions 11 and 13), and the officer continues on row 2
+/// behind the base guns, like any building's fifth unit ([`retail_slot`]).
+fn british_spec_slot(unit: &RetailRosterUnit) -> (bool, &'static str) {
+    use poz2_sim::base::british_company_tanks::BRITISH_MEDICS;
+    let first = matches!(unit.sbps, "centaur_aa_mk2_squad_mp" | BRITISH_MEDICS);
+    let place = usize::from(!first);
+    let slot = card_roster(Faction::British, unit.building).len() + place;
+    match PRODUCTION_HOTKEYS.get(slot) {
+        Some(key) => (false, key),
+        None => {
+            let taken = commander_row_taken(Faction::British, unit.building);
+            let at = taken + slot - PRODUCTION_HOTKEYS.len();
+            (true, HQ_TECH_HOTKEYS[at.min(HQ_TECH_HOTKEYS.len() - 1)])
+        }
+    }
+}
+
+/// How many specialization units `pid`'s `focus` card shows on row 2 now.
+fn british_spec_row_two(world: &poz2_sim::SimWorld, pid: poz2_sim::PlayerId, focus: BuildingKind) -> usize {
+    world
+        .british_company_post_spec_units(pid)
+        .iter()
+        .filter(|u| u.building == focus && british_spec_slot(u).0)
+        .count()
 }
 
 /// Row-2 key a commander unit's tile spawns with (BUG-278): after the tiles its card already
@@ -11836,14 +11890,9 @@ fn retail_produce_tooltip(
     // A call-in is not trained, so it has no build time to show.
     let time = if called_in { "Call-in".to_string() } else { format!("{:.0}s", roster_train_secs(&bp)) };
     let mut body = format!("{cost} / {} Pop / {time}\n{req}", bp.popcap);
-    let help = if bp.help_text.is_empty() {
-        &bp.brief_text
-    } else {
-        &bp.help_text
-    };
-    if !help.is_empty() {
+    for words in unit_words(&bp) {
         body.push('\n');
-        body.push_str(help);
+        body.push_str(&words);
     }
     if unit.sbps.contains("ambulance") {
         body.push_str(&format!(
@@ -12418,6 +12467,9 @@ pub fn usf_weapon_rack_card_line(world: &poz2_sim::SimWorld, owner: poz2_sim::Pl
 /// Aim hint of a directional smoke bombing run (`stuka_smoke_bomb`, `stuka_smoke_bomb_okw`).
 pub const SMOKE_RUN_AIM_LINE: &str =
     "Click and drag to aim the flight path; the plane may fly over the fog of war.";
+
+/// Aim hint of a recon sweep (issue #87).
+pub const RECON_AIM_LINE: &str = "Click where the plane flies over, then where it flies to; or drag the arrow.";
 
 /// Commander-bar badge of an unlocked Soviet T4 doctrine tank.
 pub const T4_DEPOT_UNLOCKED_LABEL: &str = "UNLOCKED";
@@ -14737,7 +14789,11 @@ fn retail_mine_target_line(ebp: &str) -> Option<&'static str> {
 
 /// Tooltip of retail construction tile `slot`: name, exact retail price, build time, hit
 /// points and what it does.
-fn retail_build_tooltip(card: &RetailBuildCard, slot: usize) -> Option<(String, String)> {
+fn retail_build_tooltip(
+    stats: &poz2_sim::stats::ArmyStatsDb,
+    card: &RetailBuildCard,
+    slot: usize,
+) -> Option<(String, String)> {
     use poz2_sim::{ConstructionRuntime as R, MineVehicleCritical as C};
     let view = card.entries.get(slot)?;
     let mut lines = Vec::new();
@@ -14747,6 +14803,7 @@ fn retail_build_tooltip(card: &RetailBuildCard, slot: usize) -> Option<(String, 
         if cost.is_empty() { "Free".to_string() } else { cost }
     ));
     lines.push(format!("Build time: {:.0}s", view.build_secs));
+    lines.extend(game_words(stats.construction_text(&view.spec.ebp)));
     match poz2_sim::construction_runtime(&view.spec.ebp) {
         R::Mine(profile) => {
             if let Some(line) = retail_mine_target_line(&view.spec.ebp) {
@@ -15408,9 +15465,50 @@ fn kit_tile_progress(card: &KitCard, action: GuiAction) -> Option<(f32, String)>
     }
 }
 
-/// Tooltip of a kit tile: the UCS name, the price, recharge or install time, how to aim
-/// it and why it is locked.
+/// What the game says of the field defence `kind` as the selected engineers put it up.
+fn selected_construction_words(
+    world: &poz2_sim::SimWorld,
+    ctrl: &PlayerControlState,
+    kind: FieldDefenseKind,
+) -> Vec<String> {
+    let built = ctrl
+        .selected
+        .iter()
+        .flat_map(|id| world.squad_retail_constructions(*id))
+        .find(|view| retail_construction_field_kind(&view.spec.ebp) == Some(kind));
+    built.map(|view| game_words(world.stats.construction_text(&view.spec.ebp))).unwrap_or_default()
+}
+
+/// What the game says of a squad: its help (or, for the few without, its brief) and the line
+/// under it on what it is good against.
+pub(crate) fn unit_words(bp: &poz2_sim::stats::UnitBlueprintStats) -> Vec<String> {
+    let help = if bp.help_text.trim().is_empty() { &bp.brief_text } else { &bp.help_text };
+    join_words([help, &bp.extra_text])
+}
+
+/// What the game itself says of a thing (issue #68), a paragraph each for its `help_text` and
+/// `extra_text`; empty with no game installed.
+pub(crate) fn game_words(text: Option<&poz2_sim::ui_text::UiText>) -> Vec<String> {
+    let Some(text) = text else { return Vec::new() };
+    join_words([&text.help_text, &text.extra_text])
+}
+
+/// The texts that say something, each once.
+pub(crate) fn join_words<'a>(texts: impl IntoIterator<Item = &'a String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for text in texts {
+        let text = text.trim();
+        if !text.is_empty() && !out.iter().any(|said| said.contains(text)) {
+            out.push(text.to_string());
+        }
+    }
+    out
+}
+
+/// Tooltip of a kit tile: the UCS name, the price, recharge or install time, what the game
+/// says of it, how to aim it and why it is locked.
 fn kit_tile_tooltip(
+    stats: &poz2_sim::stats::ArmyStatsDb,
     ctrl: &PlayerControlState,
     card: &KitCard,
     action: GuiAction,
@@ -15429,6 +15527,7 @@ fn kit_tile_tooltip(
             let t = card.abilities.get(i)?;
             let s = &t.view.spec;
             if t.is_info() {
+                lines.extend(game_words(stats.ability_text(&s.stem)));
                 lines.push("Always in effect. There is nothing to click.".to_string());
                 if let Some(r) = t.view.locked_reason {
                     lines.push(kit_ability_lock_line(r, t.view.cooldown_remaining_secs));
@@ -15451,9 +15550,11 @@ fn kit_tile_tooltip(
                 lines.push("Click to switch.".to_string());
                 return Some(("Prioritize Vehicles".to_string(), lines.join("\n")));
             }
+            lines.extend(game_words(stats.ability_text(&s.stem)));
             lines.push(
                 match s.target_mode {
                     _ if crate::input::is_salvage_stem(&s.stem) => "Click a wreck or a weapon without a crew.",
+                    _ if poz2_sim::commanders::recon_flights::is_directional_recon(&s.stem) => RECON_AIM_LINE,
                     M::Instant => "Click to use.",
                     M::Toggle if t.view.active_toggle => "On. Click to switch off.",
                     M::Toggle => "Click to switch on.",
@@ -15490,6 +15591,7 @@ fn kit_tile_tooltip(
             if s.time_secs > 0.0 {
                 lines.push(format!("Install time: {:.0}s", s.time_secs));
             }
+            lines.extend(game_words(stats.upgrade_text(&s.stem)));
             if let Some(key) = entity_upgrade_retail_hotkey(&s.stem) {
                 lines.push(entity_upgrade_tooltip_line(&s.stem).to_string());
                 lines.push(format!("Hotkey: {key}"));
@@ -16562,10 +16664,10 @@ fn better_info_tooltip_body(
         .unwrap_or(Faction::Soviet);
     match action {
         GuiAction::ActivateKitAbility(_) | GuiAction::PurchaseKitUpgrade(_) => {
-            kit_tile_tooltip(ctrl, &KitCard::of(world, local_pid, ctrl), action)
+            kit_tile_tooltip(stats, ctrl, &KitCard::of(world, local_pid, ctrl), action)
         }
         GuiAction::BuildRetailConstruction(i) => {
-            retail_build_tooltip(&RetailBuildCard::of(world, local_pid, ctrl), i)
+            retail_build_tooltip(stats, &RetailBuildCard::of(world, local_pid, ctrl), i)
         }
         GuiAction::PickRetailCommander(slot) => {
             let id = world
@@ -16724,7 +16826,7 @@ fn better_info_tooltip_body(
                 u.cost_mp,
                 u.cost_fuel,
                 u.popcap,
-                u.help_text,
+                unit_words(u).join("\n"),
                 crate::qol::stat_block(u)
             );
             Some((u.display_name.clone(), body))
@@ -17038,7 +17140,7 @@ fn better_info_tooltip_body(
             } else if !world.bunker_upgrade_available(local_pid, d.id, up) {
                 "Needs connected friendly territory.".to_string()
             } else if world.bunker_upgrades_offered(d.id).len() > 1 {
-                "Click to install. A bunker takes only one upgrade.".to_string()
+                "Click to install. A Medic Station and a Command Post share a bunker; a machine gun takes it alone.".to_string()
             } else {
                 "Click to install.".to_string()
             };
@@ -17105,7 +17207,7 @@ fn better_info_tooltip_body(
                 FieldDefenseKind::BarbedWire => "Severely slows enemy infantry. Crushable by tanks.",
                 FieldDefenseKind::LandMine => "Hidden explosive trap: deals heavy blast damage and snares vehicles.",
                 FieldDefenseKind::TankTrap => "Blocks enemy vehicles and provides Heavy Cover.",
-                FieldDefenseKind::Bunker => "Fortified bunker, fighting position, or MG pit. Once built it takes one upgrade, 60 munitions each: a machine gun or, on a Wehrmacht bunker, a Medic Station or Command Post.",
+                FieldDefenseKind::Bunker => "Fortified bunker, fighting position, or MG pit. Once built it takes a machine gun or, on a Wehrmacht bunker, a Medic Station and a Command Post, 60 munitions each.",
                 FieldDefenseKind::MortarPit => "Emplacement: automatic indirect mortar fire out to 85 m, blind inside 25 m.",
                 FieldDefenseKind::Pak43 => "Commander emplacement: heavy 88mm anti-tank gun.",
                 FieldDefenseKind::SlitTrench => "Free trench dug by Tommies and Royal Engineers: heavy cover.",
@@ -17150,6 +17252,10 @@ fn better_info_tooltip_body(
                 desc,
                 field_defense_placement_note(kind)
             );
+            for words in selected_construction_words(world, ctrl, kind) {
+                body.push('\n');
+                body.push_str(&words);
+            }
             if let Some(tech) = defense_tech_missing(world, local_pid, kind) {
                 body.push('\n');
                 body.push_str(&building_tech_requirement_line(tech));
@@ -17549,7 +17655,7 @@ fn better_info_tooltip_body(
                     u.popcap,
                     u.build_time_secs,
                     if ready { "built" } else { "not built" },
-                    u.help_text,
+                    unit_words(&u).join("\n"),
                     crate::qol::stat_block(&u)
                 ),
             ))
@@ -20286,9 +20392,10 @@ pub fn sync_command_card_context(
             Display::None
         });
     }
-    // Row 2: one steel filler fewer per commander unit the focused card shows (BUG-278).
+    // Row 2: one steel filler fewer per commander or fifth unit the focused card shows (BUG-278).
     let commander_shown = if desired == CommandGridMode::Base {
         commander_builds_on(&sim.world, local_pid, active_bldg_kind).len()
+            + british_spec_row_two(&sim.world, local_pid, active_bldg_kind)
     } else {
         0
     };
@@ -33979,7 +34086,7 @@ mod m23_kit_card_tests {
                 kit_ability_enabled(&card, i),
                 kit_ability_active(w, 0, &ctrl, &card, i),
                 kit_tile_progress(&card, GuiAction::ActivateKitAbility(i)),
-                kit_tile_tooltip(&ctrl, &card, GuiAction::ActivateKitAbility(i)).map(|(_, t)| t),
+                kit_tile_tooltip(&w.stats, &ctrl, &card, GuiAction::ActivateKitAbility(i)).map(|(_, t)| t),
                 card.abilities[i].view.clone(),
             )
         };
@@ -34690,14 +34797,14 @@ mod m25_retail_build_tests {
         assert_eq!((pmd6.cost_mp, pmd6.cost_mun, pmd6.cost_fuel), (0.0, 7.0, 0.0));
         assert_eq!(pmd6.spec.icon_name, "Icons_commander_cmdr_german_mine_pmd6");
         assert_eq!(retail_build_cost_label(pmd6), "7M");
-        let (name, body) = retail_build_tooltip(&card, slot("anti_personnel_mines")).unwrap();
+        let (name, body) = retail_build_tooltip(&w.stats, &card, slot("anti_personnel_mines")).unwrap();
         assert_eq!(name, "PMD-6 Anti-Personnel Mine");
         assert!(body.contains("Cost: 7M"), "{body}");
         assert!(body.contains("Build time: 10s"), "{body}");
         assert!(body.contains("infantry only"), "{body}");
         let pmd6m = &card.entries[slot("light_anti_vehicle_mines")];
         assert_eq!(retail_build_cost_label(pmd6m), "10M");
-        let (_, body) = retail_build_tooltip(&card, slot("light_anti_vehicle_mines")).unwrap();
+        let (_, body) = retail_build_tooltip(&w.stats, &card, slot("light_anti_vehicle_mines")).unwrap();
         assert!(body.contains("vehicles only"), "{body}");
         assert!(body.contains("half for 8s"), "{body}");
         assert_eq!(
@@ -44946,7 +45053,7 @@ mod m53_lane_c_hud_tests {
         assert_eq!(u.spec.icon_name, M5_QUAD_ICON);
         assert_eq!((u.spec.cost_mun, u.spec.time_secs), (90.0, 30.0));
         assert_eq!(kit_upgrade_letters(&w, 0, &ctrl, &card), vec![retail_grid_slot("F")]);
-        let (title, body) = kit_tile_tooltip(&ctrl, &card, GuiAction::PurchaseKitUpgrade(i)).expect("tooltip");
+        let (title, body) = kit_tile_tooltip(&w.stats, &ctrl, &card, GuiAction::PurchaseKitUpgrade(i)).expect("tooltip");
         assert_eq!(title, "Anti-air Package");
         assert!(body.contains("Cost: 90") && body.contains("Install time: 30s"), "{body}");
         assert!(body.contains(M5_QUAD_TOOLTIP_LINE) && body.contains("Hotkey: F"), "{body}");
@@ -45313,7 +45420,7 @@ mod m56_lane_c_gui_tests {
             ..Default::default()
         };
         let wasp_i = card.upgrades.iter().position(|u| u.spec.stem == UC_WASP_STEM).expect("Wasp tile");
-        let (title, body) = kit_tile_tooltip(&ctrl, &card, GuiAction::PurchaseKitUpgrade(wasp_i)).expect("tooltip");
+        let (title, body) = kit_tile_tooltip(&w.stats, &ctrl, &card, GuiAction::PurchaseKitUpgrade(wasp_i)).expect("tooltip");
         assert!(!title.is_empty());
         assert!(body.contains("Cost: 75") && body.contains("Install time: 20s"), "{body}");
         assert!(body.contains(UC_WASP_TOOLTIP_LINE) && body.contains("Hotkey: V"), "{body}");
@@ -45480,7 +45587,7 @@ mod m57_lane_d_hud_tests {
                     "{stem}"
                 );
                 assert_eq!(kit_ability_active(&w, 0, &ctrl, &card, i), on, "{stem}");
-                let tip = kit_tile_tooltip(&ctrl, &card, GuiAction::ActivateKitAbility(i)).unwrap();
+                let tip = kit_tile_tooltip(&w.stats, &ctrl, &card, GuiAction::ActivateKitAbility(i)).unwrap();
                 assert_eq!(tip.0, "Prioritize Vehicles");
             }
         }

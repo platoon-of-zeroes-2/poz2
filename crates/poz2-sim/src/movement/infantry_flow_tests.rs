@@ -180,11 +180,11 @@ fn live_bug460_clump_boxes_are_retails() {
 }
 
 // ---------------------------------------------------------------------------------------
-// BUG-459: base emplacements on all 44 maps
+// BUG-459: base emplacements on all ranked maps
 // ---------------------------------------------------------------------------------------
 
-/// `map` with every start taken, the British on every seat, and what its bases lack.
-fn base_gaps(map: ScenarioMap, name: &str, faction: Faction) -> (usize, Vec<String>) {
+/// `map` with every start taken by `faction`.
+fn full_house(map: ScenarioMap, faction: Faction) -> SimWorld {
     let starts = map.team_starting_positions();
     let n = starts[0].len().min(starts[1].len());
     let players: Vec<(u8, Faction)> = (0..n * 2).map(|i| ((i % 2) as u8, faction)).collect();
@@ -194,10 +194,21 @@ fn base_gaps(map: ScenarioMap, name: &str, faction: Faction) -> (usize, Vec<Stri
         &MatchSetup { seed: 80, players },
     );
     w.refresh_sight_block_cache();
+    w
+}
+
+/// `map` with every start taken by `faction`, and what its bases lack.
+fn base_gaps(map: ScenarioMap, name: &str, faction: Faction) -> (usize, Vec<String>) {
+    let w = full_house(map, faction);
     let mut gaps = Vec::new();
     for p in &w.players {
+        // A side whose emplacements the map author placed is guarded as retail guards it;
+        // only the ones the sim lays out itself have to cover every way in.
+        let authored = w.players.iter().filter(|a| a.team == p.team).any(|a| {
+            !w.map.authored_base_defenses_near(a.hq_x, a.hq_z).is_empty()
+        });
         let own = w.outer_base_defenses(p.id);
-        if own < crate::base::base_bunkers::MIN_BASE_DEFENSES {
+        if !authored && own < crate::base::base_bunkers::MIN_BASE_DEFENSES {
             gaps.push(format!("{name} player {}: {own} emplacement(s)", p.id));
         }
         let markers = w.map.authored_base_defenses_near(p.hq_x, p.hq_z);
@@ -227,7 +238,7 @@ fn base_gaps(map: ScenarioMap, name: &str, faction: Faction) -> (usize, Vec<Stri
         }
         for a in approaches
             .iter()
-            .filter(|a| !w.base_approach_covered(p.id, a))
+            .filter(|a| !authored && !w.base_approach_covered(p.id, a))
         {
             gaps.push(format!(
                 "{name} player {}: nothing guards the way in at {:?} ({} routes)",
@@ -253,9 +264,10 @@ fn base_gaps(map: ScenarioMap, name: &str, faction: Faction) -> (usize, Vec<Stri
     (w.players.len(), gaps)
 }
 
-/// A base whose only marker looks away from the front gets an emplacement on the way in.
+/// A side with a marker keeps to it, even one that looks away from the front; a side with
+/// none gets emplacements on its ways in.
 #[test]
-fn bug459_a_base_with_one_marker_gets_a_second_emplacement_facing_the_way_in() {
+fn issue88_only_a_side_without_markers_gets_added_emplacements() {
     let mut map = gameplay_tests::test_map(false);
     map.vfs_base = "data/scenarios/mp/m80_one_marker".into();
     // The start is at (-80, 0); the marker stands behind it, facing off the map.
@@ -266,26 +278,192 @@ fn bug459_a_base_with_one_marker_gets_a_second_emplacement_facing_the_way_in() {
     let mut w = world_of(map, Faction::British, Faction::Wehrmacht);
     w.refresh_sight_block_cache();
     let p = w.players[0].clone();
-    assert!(w.outer_base_defenses(0) >= 2);
-    let approaches = w.base_approaches(0);
+    let own: Vec<&PlacedBuilding> = emplacements(&w).filter(|b| b.owner == 0).collect();
+    assert_eq!(own.len(), 1);
+    assert!(own[0].x < p.hq_x && own[0].yaw.psin() < -0.9, "on its marker");
+    assert!(w.outer_base_defenses(1) >= 2);
+    let approaches = w.base_approaches(1);
     assert!(!approaches.is_empty());
-    assert!(approaches.iter().all(|a| w.base_approach_covered(0, a)));
-    let added = w
-        .buildings
-        .iter()
-        .find(|b| b.owner == 0 && b.kind == BuildingKind::BaseBunker && b.x > p.hq_x)
-        .expect("an emplacement in front of the HQ");
-    assert!(
-        added.yaw.psin() > 0.5,
-        "it faces the front, yaw {}",
-        added.yaw
-    );
+    assert!(approaches.iter().all(|a| w.base_approach_covered(1, a)));
 }
 
-/// Every start of the 44 ranked maps has two or more emplacements, one of which fires on
-/// each main way into the base.
+/// The emplacements that guard bases, without the pillboxes inside a US Forces ring.
+fn emplacements(w: &SimWorld) -> impl Iterator<Item = &PlacedBuilding> {
+    w.buildings
+        .iter()
+        .filter(|b| b.kind == BuildingKind::BaseBunker && !w.m79_is_usf_inner_pillbox(b))
+}
+
+/// One of the two nests retail's own base stamp stands in the gates of a US Forces ring.
+fn stamped_nest(w: &SimWorld, b: &PlacedBuilding) -> bool {
+    use crate::base::usf_base::{USF_INNER_PILLBOX_SITES, USF_STAMPED_PILLBOXES};
+    let p = &w.players[b.owner as usize];
+    let (fx, fz) = w.base_front(b.owner).psin_cos();
+    let (dx, dz) = (b.x - p.hq_x, b.z - p.hq_z);
+    let at = (dx * fz - dz * fx, dx * fx + dz * fz);
+    w.m79_is_usf_inner_pillbox(b)
+        && USF_INNER_PILLBOX_SITES[..USF_STAMPED_PILLBOXES]
+            .iter()
+            .any(|s| dist_sq(s.0, s.1, at.0, at.1) < 0.01)
+}
+
+/// Allied emplacements of `w` that overlap one another or an HQ, or aim into each other.
+fn crowded_emplacements(w: &SimWorld) -> Vec<String> {
+    let r = |k| building_obstacle_radius(k);
+    let mut found = Vec::new();
+    for (i, a) in w.buildings.iter().enumerate() {
+        for b in &w.buildings[i + 1..] {
+            let pair = [a.kind, b.kind];
+            if a.team != b.team
+                || !pair.contains(&BuildingKind::BaseBunker)
+                || !pair.iter().all(|k| matches!(k, BuildingKind::BaseBunker | BuildingKind::Hq))
+            {
+                continue;
+            }
+            let gap = dist_sq(a.x, a.z, b.x, b.z).sqrt();
+            if gap < r(a.kind) + r(b.kind) - 1e-3 {
+                found.push(format!("{} and {} overlap at {gap:.2} m", a.id, b.id));
+            }
+            // Retail's stamp puts a US nest where some markers look: that is its layout.
+            if pair == [BuildingKind::BaseBunker; 2]
+                && !stamped_nest(w, a)
+                && !stamped_nest(w, b)
+                && crate::base::base_bunkers::emplacements_face_each_other(
+                    (a.x, a.z, a.yaw),
+                    (b.x, b.z, b.yaw),
+                )
+            {
+                found.push(format!("{} and {} aim into each other", a.id, b.id));
+            }
+        }
+    }
+    found
+}
+
 #[test]
-fn live_bug459_every_base_on_all_44_maps_is_guarded() {
+fn issue88_a_facing_pair_is_two_that_aim_into_each_other() {
+    use crate::base::base_bunkers::emplacements_face_each_other as facing;
+    let half = std::f32::consts::FRAC_PI_2;
+    let a = (0.0, 0.0, half);
+    assert!(facing(a, (8.0, 0.0, -half)), "nose to nose");
+    assert!(facing(a, (8.0, 2.0, -half - 0.3)));
+    assert!(!facing(a, (8.0, 0.0, half)), "one behind the other");
+    assert!(!facing((0.0, 0.0, -half), (8.0, 0.0, half)), "back to back");
+    assert!(!facing(a, (8.0, 0.0, 0.0)), "at right angles");
+    assert!(!facing(a, (25.0, 0.0, -half)), "too far off to matter");
+}
+
+/// Two HQs side by side on a map with no markers: what the sim adds keeps its distance.
+#[test]
+fn issue88_added_emplacements_of_neighbours_keep_apart() {
+    use crate::base::base_bunkers::{ADDED_DEFENSE_HQ_GAP_M, ADDED_DEFENSE_SPACING_M};
+    let mut map = gameplay_tests::test_map(false);
+    map.vfs_base = "data/scenarios/mp/issue88_no_markers".into();
+    map.info.points.retain(|p| p.ebp_name != "starting_position");
+    for (owner_id, x, y) in [(0, -80.0, -18.0), (1, -80.0, 18.0), (2, 80.0, -18.0), (3, 80.0, 18.0)] {
+        map.info.points.push(poz2_map::MapPoint {
+            x,
+            y,
+            owner_id,
+            ebp_name: "starting_position".into(),
+        });
+    }
+    let players = (0..4u8).map(|i| (i % 2, Faction::British)).collect();
+    let w = SimWorld::from_map_with_setup(
+        map,
+        ArmyStatsDb::defaults(),
+        &MatchSetup { seed: 88, players },
+    );
+    assert!(emplacements(&w).count() >= 2);
+    assert_eq!(crowded_emplacements(&w), Vec::<String>::new());
+    let all: Vec<&PlacedBuilding> = emplacements(&w).collect();
+    for (i, a) in all.iter().enumerate() {
+        for b in all[i + 1..].iter().filter(|b| b.team == a.team) {
+            assert!(dist_sq(a.x, a.z, b.x, b.z).sqrt() >= ADDED_DEFENSE_SPACING_M - 1e-3);
+        }
+        for p in w.players.iter().filter(|p| p.team == a.team) {
+            assert!(dist_sq(a.x, a.z, p.hq_x, p.hq_z).sqrt() >= ADDED_DEFENSE_HQ_GAP_M - 1e-3);
+        }
+    }
+}
+
+const ARMIES: [Faction; 5] = [
+    Faction::British,
+    Faction::Soviet,
+    Faction::UsForces,
+    Faction::Wehrmacht,
+    Faction::Okw,
+];
+
+/// Road to Kharkov, 2v2: the four emplacements its author placed, two a side, and no other.
+#[test]
+fn live_issue88_kharkov_has_only_its_authored_emplacements() {
+    let Some(lv) = crate::combat::veterancy_and_ballistics_tests::live() else {
+        return;
+    };
+    let map = ScenarioMap::load_from_vfs(&lv.vfs, "4p_road_to_kharkov").expect("load map");
+    let markers = map.authored_base_defenses();
+    assert_eq!(markers.len(), 4);
+    for f in ARMIES {
+        let w = full_house(map.clone(), f);
+        assert_eq!(crowded_emplacements(&w), Vec::<String>::new(), "{f:?}");
+        for team in 0..2 {
+            assert_eq!(emplacements(&w).filter(|b| b.team == team).count(), 2, "{f:?}");
+        }
+        for b in emplacements(&w) {
+            assert!(
+                markers.iter().any(|m| dist_sq(m.x, m.z, b.x, b.z) < 0.01
+                    && wrap_angle(m.yaw - b.yaw).abs() < 1e-3),
+                "{f:?}: ({:.1}, {:.1}) is on no marker",
+                b.x,
+                b.z
+            );
+        }
+    }
+    // A lone player gets the markers on his side of the map, whichever start he has.
+    let players = vec![(0, Faction::British), (1, Faction::British)];
+    let duel = SimWorld::from_map_with_setup(
+        map,
+        ArmyStatsDb::defaults(),
+        &MatchSetup { seed: 88, players },
+    );
+    assert_eq!([0, 1].map(|p| duel.outer_base_defenses(p)), [2, 2]);
+}
+
+/// On every ranked map each emplacement stands on an authored marker, and none overlaps an
+/// ally's or an HQ or aims into its neighbour.
+#[test]
+fn live_issue88_ranked_maps_have_no_overlapping_or_facing_emplacements() {
+    let Some(lv) = crate::combat::veterancy_and_ballistics_tests::live() else {
+        return;
+    };
+    let pool = crate::movement::solid_props_tests::ranked_pool(&lv.vfs);
+    assert_eq!(pool.len(), poz2_map::RETAIL_AUTOMATCH_LINEUP.len());
+    let mut found = Vec::new();
+    let mut stand = [0usize; 3];
+    for (path, stem, ..) in &pool {
+        let map = ScenarioMap::load_from_vfs(&lv.vfs, path).expect("load map");
+        let markers = map.authored_base_defenses();
+        for (i, f) in [Faction::British, Faction::Okw, Faction::UsForces].into_iter().enumerate() {
+            let w = full_house(map.clone(), f);
+            found.extend(crowded_emplacements(&w).iter().map(|e| format!("{stem} {f:?}: {e}")));
+            for b in emplacements(&w) {
+                stand[i] += 1;
+                if !markers.iter().any(|m| dist_sq(m.x, m.z, b.x, b.z) < 0.01) {
+                    found.push(format!("{stem} {f:?}: {} is on no marker", b.id));
+                }
+            }
+        }
+    }
+    assert!(found.is_empty(), "{found:#?}");
+    // Of 525 markers three lie on closed ground and one overlaps its neighbour.
+    assert_eq!(stand, [521; 3]);
+}
+
+/// Every start of the ranked maps has a way in, a road to every enemy, and no emplacement of
+/// the sim's own on closed or flooded ground.
+#[test]
+fn live_bug459_every_base_on_all_ranked_maps_is_reachable() {
     let Some(lv) = crate::combat::veterancy_and_ballistics_tests::live() else {
         return;
     };
@@ -293,7 +471,7 @@ fn live_bug459_every_base_on_all_44_maps_is_guarded() {
         .into_iter()
         .filter(|m| m.is_automatch())
         .collect();
-    assert_eq!(pool.len(), 44);
+    assert_eq!(pool.len(), poz2_map::RETAIL_AUTOMATCH_LINEUP.len());
     let (mut bases, mut gaps) = (0, Vec::new());
     for m in &pool {
         let map = ScenarioMap::load_from_vfs(&lv.vfs, &m.scenario_path).expect("load map");
@@ -303,7 +481,7 @@ fn live_bug459_every_base_on_all_44_maps_is_guarded() {
         gaps.extend(g);
     }
     assert!(gaps.is_empty(), "{bases} bases: {gaps:#?}");
-    assert_eq!(bases, 224, "bases audited");
+    assert_eq!(bases, 250, "bases audited");
 }
 
 /// Crossing in the Woods, both layouts, every army: the 4-player one authors a single
@@ -532,6 +710,7 @@ fn bug458_mortal_danger_lifts_the_hold() {
         radius: 6.0,
         secs_left: 2.0,
         satchel: false,
+        shell: false,
     });
     assert!(crate::ai_capture_discipline::holders(&obs).is_empty());
 }

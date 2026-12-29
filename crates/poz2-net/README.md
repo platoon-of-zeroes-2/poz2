@@ -123,6 +123,13 @@ Both lobbies follow the same rules. The left column is `ClientMsg` (LAN, P2P), t
   (session). Everybody sees the result in the lobby, as `swap_map_sides` or `sides_swapped`.
   `poz2-server --map-sides random|standard|swapped` sets it for new lobbies, and `random` is
   the default there.
+* **Who is the Allies.** Until somebody picks an army, `ArmySides` says which team is the Allies:
+  `Random` flips a second coin from the `session_id`, independent of the map's. The seats'
+  `faction_code` shows the result. `poz2-server --army-sides random|allies-first|axis-first` sets
+  it for new lobbies, and `random` is the default there. Anybody can still pick an army of either
+  side; the others fit in.
+* **Team Pick is on in a new lobby** (`MatchRules::lobby_default`). `MatchRules::default()` stays
+  the classic rules, as older replays and payloads without the field mean them.
 * **Secrets.** Every change goes to everybody in the room at once, but each player gets their own
   view: until the start, the other team's armies, loadouts and claimed starts are left out. A
   hosting game shows its player `NetHost::lobby_for(player_id)`.
@@ -220,7 +227,8 @@ Forward or expose that port too. It speaks the same length-prefixed JSON frames
   (`SessionLobby::is_automatch`) for 30 seconds (`--automatch-countdown-secs N`; 0 starts as
   soon as all have joined). They talk, see each other's `PlayerCard` and pick starts
   (`ClaimStartSpot`). The match starts once everyone is there and either all are ready or
-  `automatch_countdown_ms` has run out. Whoever leaves the room, or does not come within a
+  `automatch_countdown_ms` has run out. A player without a start by then gets the lowest one the
+  team has left, and `rules.team_start_assignments` of `MatchStart` names everybody's. Whoever leaves the room, or does not come within a
   minute, calls the match off and loses 15 Elo (never below 100). There is no other penalty
   and no waiting time for anybody. The others get `MatchAborted { priority_requeue: true }`
   and are back at the front of the queue, a party only as a whole; those who cannot be put

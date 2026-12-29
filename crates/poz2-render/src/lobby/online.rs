@@ -425,10 +425,28 @@ impl OnlineState {
     }
 
     /// Look at `side`, whose army becomes the first choice. The other keeps its army.
-    fn look_at_side(&mut self, side: Side) {
+    pub(crate) fn look_at_side(&mut self, side: Side) {
         if side != self.am_side() {
             let army = self.army_of(side);
             self.am_other_faction = std::mem::replace(&mut self.am_faction, army);
+        }
+    }
+
+    /// What the party's server says this player has picked: an army, and one for the other side
+    /// too. A party that searches for both leaves the War Room at the side it looks at.
+    pub(crate) fn follow_party(&mut self, army: &str, other: Option<&str>, both_sides: bool) {
+        let looked_at = self.am_side();
+        let index = |code: &str| LADDER_FACTIONS.iter().position(|f| *f == code);
+        if let Some(army) = index(army) {
+            self.look_at_side(Side::of(LADDER_FACTIONS[army]));
+            self.am_faction = army;
+        }
+        if let Some(other) = other.and_then(index) {
+            self.am_other_faction = other;
+        }
+        self.am_both_sides = both_sides;
+        if both_sides {
+            self.look_at_side(looked_at);
         }
     }
 
@@ -1483,11 +1501,9 @@ pub(crate) fn wanted_search(online: &OnlineState, lobby: &LobbyState) -> Automat
 /// The player starts a search of the kind the panel is set to.
 pub(crate) fn search_begins(online: &mut OnlineState) {
     online.searching_vs_ai = online.am_vs_ai;
-    let in_party = online.social.party.is_some();
     online.searching_for = SearchStatus {
         active_modes: online.modes(),
-        // A party plays on one side.
-        active_factions: online.armies().into_iter().take(if in_party { 1 } else { 2 }).map(str::to_string).collect(),
+        active_factions: online.armies().into_iter().map(str::to_string).collect(),
         vs_ai: online.wants_ai().then_some(online.am_ai_level),
     };
     online.am_notice = None;
@@ -2351,15 +2367,13 @@ pub fn apply_online_button(online: &mut OnlineState, lobby: &mut LobbyState, but
             }
         }
         M78Button::AmFaction(i) if online.social.party.is_some() => {
-            if let Some(code) = LADDER_FACTIONS.get(usize::from(i)).filter(|_| !online.searching()) {
-                send_mm(online, DirectoryMsg::PartyFaction { faction: code.to_string() });
+            if !online.searching() {
+                party_and_ladder::choose_party_army(online, usize::from(i));
             }
         }
-        // A party plays on one side.
         M78Button::AmSide(side) if online.social.party.is_some() => {
-            if side != online.am_side() && !online.searching() {
-                let faction = LADDER_FACTIONS[online.army_of(side)].to_string();
-                send_mm(online, DirectoryMsg::PartyFaction { faction });
+            if !online.searching() {
+                party_and_ladder::toggle_party_side(online, side);
             }
         }
         M78Button::AmFaction(i) => {

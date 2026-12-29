@@ -132,11 +132,7 @@ pub(crate) fn drop_orders_into(
 
 /// Keep `(x, z)` on the map (2 m inside its edge), when the map size is known.
 fn on_map(obs: &PlayerObservation, x: f32, z: f32) -> (f32, f32) {
-    let (hw, hh) = obs.map_half_extent;
-    if hw <= 2.0 || hh <= 2.0 {
-        return (x, z);
-    }
-    (x.clamp(-hw + 2.0, hw - 2.0), z.clamp(-hh + 2.0, hh - 2.0))
+    obs.kept_on_map((x, z), 2.0)
 }
 
 // ---------------------------------------------------------------------------- BUG-241

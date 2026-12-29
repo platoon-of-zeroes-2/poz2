@@ -187,7 +187,7 @@ impl Unit {
         }
     }
 
-    pub(super) fn command(self) -> SimCommand {
+    pub(crate) fn command(self) -> SimCommand {
         match self {
             Self::Role(role) => SimCommand::Produce { role },
             Self::Variant(variant) => SimCommand::ProduceVariant { variant },
@@ -1189,11 +1189,7 @@ fn dist(ax: f32, az: f32, bx: f32, bz: f32) -> f32 {
 
 /// Clamp a point inside the playable map with a margin.
 fn inside(obs: &PlayerObservation, x: f32, z: f32) -> (f32, f32) {
-    let (hw, hh) = obs.map_half_extent;
-    if hw <= 8.0 || hh <= 8.0 {
-        return (x, z);
-    }
-    (x.clamp(-hw + 6.0, hw - 6.0), z.clamp(-hh + 6.0, hh - 6.0))
+    obs.kept_on_map((x, z), 6.0)
 }
 
 // ---------------------------------------------------------------------------------------

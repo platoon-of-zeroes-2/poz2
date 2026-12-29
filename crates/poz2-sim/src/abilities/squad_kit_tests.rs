@@ -22,10 +22,13 @@ fn regenerate_offline_kit_table() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/retail_squad_kits.json");
     let mut kits = (*db.squad_kits).clone();
     // The renderer's art table pins the embedded table at 163 rows.
+    kits.remove("air_support_officer_squad_mp");
     kits.remove("comet_tank_squad_mp");
     kits.remove("centaur_aa_mk2_squad_mp");
     kits.remove("pathfinder_squad_recon_mp");
     kits.remove("tommy_squad_assault_mp");
+    kits.remove("brit_medic_squad_mp");
+    kits.remove("sdkfz_251_20_ir_searchlight_halftrack_squad_mp");
     std::fs::write(path, offline_table_json(&kits)).unwrap();
     eprintln!("wrote {} kits to {path}", db.squad_kits.len());
 }
@@ -197,10 +200,12 @@ fn live_kits_match_the_offline_table_and_the_audit_with_zero_extras() {
     // The 163 of the embedded table plus the Comet, which the British Company Post trains
     // (BUG-289, M70: it had no live card and the Cromwell's stats), and the Centaur
     // (BUG-146, M72). Two commander cards fielded the wrong squad or none until M72: the
-    // I&R Pathfinders (BUG-372) and the Assault Sections (BUG-363).
+    // I&R Pathfinders (BUG-372) and the Assault Sections (BUG-363). The Assault Officer of
+    // the Platoon Command Post joined with the behavioral parity audit, the British medics and
+    // the infrared half-track after it.
     assert_eq!(
         db.squad_kits.len(),
-        167,
+        170,
         "live kits for every playable squad"
     );
     let live_only = [
@@ -208,6 +213,9 @@ fn live_kits_match_the_offline_table_and_the_audit_with_zero_extras() {
         "centaur_aa_mk2_squad_mp",
         "pathfinder_squad_recon_mp",
         "tommy_squad_assault_mp",
+        "air_support_officer_squad_mp",
+        "brit_medic_squad_mp",
+        "sdkfz_251_20_ir_searchlight_halftrack_squad_mp",
     ];
     for sbps in live_only {
         assert!(!db.squad_kits[sbps].abilities.is_empty(), "{sbps}");
@@ -237,9 +245,9 @@ fn live_kits_match_the_offline_table_and_the_audit_with_zero_extras() {
     };
     let audit: serde_json::Value = serde_json::from_str(&text).unwrap();
     let rows = audit["squads"].as_array().unwrap();
-    // 163 in an audit written before the Comet had a card, 167 with the four.
+    // 163 in an audit written before the Comet had a card, 168 with the five.
     assert!(
-        (163..=167).contains(&rows.len()),
+        (163..=168).contains(&rows.len()),
         "{} audited squads",
         rows.len()
     );
@@ -1348,4 +1356,71 @@ fn prioritize_vehicles_and_vehicle_smoke_need_the_card() {
     if !has_smoke {
         assert_eq!(w.smoke_clouds.len(), smoke, "no vehicle smoke on the card");
     }
+}
+
+// =======================================================================================
+// Issue #87: the bearing of an officer's recon sweep
+// =======================================================================================
+
+const RECON_OFFICER: &str = "assault_officer_squad_luftwaffe_variant_mp";
+
+fn recon_sweep(id: SquadId, at: (f32, f32), nose: Option<(f32, f32)>) -> SimCommand {
+    SimCommand::ActivateSquadAbility {
+        squad_id: id,
+        ability_stem: "luftwaffe_officer_recon_mp".into(),
+        target_x: at.0,
+        target_z: at.1,
+        target_squad: None,
+        end_x: nose.map(|n| n.0),
+        end_z: nose.map(|n| n.1),
+    }
+}
+
+#[test]
+fn an_officers_recon_flies_the_bearing_it_is_given() {
+    use poz2_map::portable_math::PortableMath;
+    let call = |nose: Option<(f32, f32)>| {
+        let mut w = duel(Faction::Wehrmacht, Faction::Soviet);
+        let id = kit_squad(&mut w, 0, SquadRole::LineInfantry, RECON_OFFICER, 0.0, 0.0);
+        w.apply_commands(0, &[recon_sweep(id, (20.0, 0.0), nose)]);
+        assert_eq!(w.active_aircraft.len(), 1);
+        (w.active_aircraft[0].yaw, w.players[0].hq_x, w.players[0].hq_z)
+    };
+    assert!(wrap_angle(call(Some((20.0, -30.0))).0 - std::f32::consts::PI).abs() < 1e-4);
+    let (yaw, hx, hz) = call(None);
+    assert!((yaw - (20.0 - hx).patan2(-hz)).abs() < 1e-4, "from the base");
+}
+
+#[test]
+fn an_officer_who_walks_into_range_keeps_the_bearing() {
+    let march = |nose: (f32, f32)| {
+        let mut w = duel(Faction::Wehrmacht, Faction::Soviet);
+        let id = kit_squad(&mut w, 0, SquadRole::LineInfantry, RECON_OFFICER, -60.0, 40.0);
+        w.apply_commands(0, &[recon_sweep(id, (35.0, 40.0), Some(nose))]);
+        assert!(w.active_aircraft.is_empty(), "out of reach yet");
+        steps(&mut w, 1.0);
+        w
+    };
+    let (south, east) = (march((35.0, 0.0)), march((90.0, 40.0)));
+    assert_ne!(south.state_hash(), east.state_hash(), "the bearing is match state");
+    // It survives a save on the way.
+    let mut w = SimWorld::from_snapshot_bytes(&south.snapshot_bytes().unwrap()).unwrap();
+    for _ in 0..40 * SIM_TICK_HZ {
+        w.step();
+        if let Some(a) = w.active_aircraft.first() {
+            assert!(wrap_angle(a.yaw - std::f32::consts::PI).abs() < 1e-4, "{}", a.yaw);
+            return;
+        }
+    }
+    panic!("the plane never came");
+}
+
+#[test]
+fn a_second_click_off_the_map_does_not_bend_the_bearing() {
+    let mut w = duel(Faction::Wehrmacht, Faction::Soviet);
+    let edge = w.playable_width * 0.5 - 10.0;
+    let id = kit_squad(&mut w, 0, SquadRole::LineInfantry, RECON_OFFICER, edge - 20.0, 0.0);
+    w.apply_commands(0, &[recon_sweep(id, (edge, 0.0), Some((edge + 60.0, 60.0)))]);
+    let yaw = w.active_aircraft[0].yaw;
+    assert!((yaw - std::f32::consts::FRAC_PI_4).abs() < 1e-3, "{yaw}");
 }

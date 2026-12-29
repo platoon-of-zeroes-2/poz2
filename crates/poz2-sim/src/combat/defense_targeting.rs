@@ -235,6 +235,8 @@ impl SimWorld {
             let cycle = self.squads.get(&sid).map_or(0.5, |s| s.shot_cooldown);
             self.m55.defense_attack_cd.insert(sid, cycle);
             self.last_shots.push(ShotEvent {
+                shooter_id: Some(sid),
+                hardpoint: Some(gunner.main_hardpoint()),
                 from: (sx, sz),
                 to: (dx, dz),
                 team,

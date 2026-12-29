@@ -279,6 +279,7 @@ mod tests {
             is_sniper: false,
             sniper_kill: false,
             weapon_stem: poz2_sim::combat::weapon_stem::WeaponStem::EMPTY,
+            ..Default::default()
         };
         let mut ecs = World::new();
         ecs.insert_resource(sim_with(world, FogPov::ObserverAll));

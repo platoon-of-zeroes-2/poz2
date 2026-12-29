@@ -447,7 +447,7 @@ impl SimWorld {
                         }
                     } else if d.kind == FieldDefenseKind::Bunker {
                         let medic = BunkerUpgrade::Medic;
-                        if self.bunker_upgrade_status(d.id).upgrade == medic
+                        if self.bunker_upgrade_state(d.id, medic).upgrade == medic
                             || (d.build_progress < 0.999
                                 && self.bunker_upgrades_offered(d.id).contains(&medic))
                         {

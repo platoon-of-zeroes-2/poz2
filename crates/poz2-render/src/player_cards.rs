@@ -1127,7 +1127,7 @@ mod tests {
         assert_eq!(value("Mode ELO"), Some("1612"));
         assert_eq!(value("Record"), Some("60 W / 40 L (60%)"));
         assert_eq!(value("Streak"), Some("3 wins"));
-        assert_eq!(value("Best level"), Some("Level 16  Lieutenant in 2v2"));
+        assert_eq!(value("Best level"), Some("Level 16  Senior Captain in 2v2"));
         assert_eq!(value("Best position"), Some("#1 in 2v2"));
         assert_eq!(value("CoH2 rank"), Some("12 (imported)"));
         let rows = card_rows(&PlayerCardView { streak: -1, ..PlayerCardView::default() });

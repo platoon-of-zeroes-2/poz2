@@ -1,4 +1,4 @@
-//! The panel in the middle of the main menu: what the latest release brought, and the links to
+//! The card *What's New* opens on the main menu: what the latest release brought, and the links to
 //! the community.
 //!
 //! **For a new release** change [`RELEASE`] and [`HIGHLIGHTS`] below; nothing else here depends
@@ -7,21 +7,19 @@
 
 use bevy::prelude::*;
 
-use super::steel::{steel_button_in, steel_panel};
-use super::{NAV_H, column};
+use super::flat::{ACCENT, FAINT, IVORY, Look, TEXT, flat_button, hairline};
 use crate::lobby::widgets::{row, set_text, text};
-use crate::lobby::{BRASS, GO_EDGE, MILITARY_BRASS, MUTED, PAPER, ROW_BG, STEEL_EDGE};
 
 /// The release [`HIGHLIGHTS`] are about.
-const RELEASE: &str = "v0.96.0";
+const RELEASE: &str = "v0.96.1";
 
 /// What a player notices, the best first: a headline and one plain sentence.
 const HIGHLIGHTS: [(&str, &str); 5] = [
-    ("4K War Room & Unified Lobby", "Multi-mode Automatch, live queue pulse, #1 ladder ranks and Match Rules popout."),
-    ("Friends, Parties & Watch Live", "In-game Friends list, live presence, 1-click party invites and per-size vetoes."),
-    ("Cross-OS Lockstep & Resync", "Bit-identical Linux/Windows math, live Desync modal with 1-click Resync and PAUSED."),
-    ("Resume from Replay Takeover", "Preview replays, jump to any time, take over any faction and open the folder."),
-    ("60+ Combat, Audio & 3D Fixes", "Under-attack alerts, 1-9 roster sort, King Tiger, AT reverse, wrecks and ice."),
+    ("A New Main Menu", "Seventeen wallpapers of both fronts, a slim menu, and your loadouts one click away."),
+    ("The Game's Own Words", "Units, abilities and upgrades are described in the original texts everywhere."),
+    ("Quad .50 & Vehicle Guns", "Every machine gun of a vehicle flashes, fires tracers and sounds for itself."),
+    ("Aimed Recon Sweeps", "Drag or click twice to choose the way a reconnaissance plane flies."),
+    ("Cleaner Battlefield", "Fewer circles on the ground, even fog on buildings and earthier explosions."),
 ];
 
 /// One button of the link strip.
@@ -69,70 +67,29 @@ impl Default for LinkOpener {
     }
 }
 
-#[derive(Component)]
-pub(crate) struct WhatsNewPanel;
-
 /// What became of the last click on a link.
 #[derive(Component)]
 pub(crate) struct LinkNote;
 
-pub(super) fn spawn_whats_new(body: &mut ChildBuilder<'_>) {
-    let node = Node {
-        flex_grow: 1.0,
-        flex_basis: Val::Px(0.0),
-        min_width: Val::Px(0.0),
-        // As tall as the navigation beside it, with the links at the bottom.
-        min_height: Val::Px(NAV_H),
-        padding: UiRect::all(Val::Px(16.0)),
-        overflow: Overflow::clip(),
-        ..column(12.0)
-    };
-    steel_panel(body, node, STEEL_EDGE, WhatsNewPanel, |p| {
-        p.spawn(Node { justify_content: JustifyContent::SpaceBetween, ..row(12.0) }).with_children(|head| {
-            text(head, "WHAT'S NEW", 24.0, MILITARY_BRASS, None, ());
-            text(head, RELEASE, 18.0, PAPER, None, ());
-        });
-        rule(p);
-        for (title, line) in HIGHLIGHTS {
-            p.spawn(Node { align_items: AlignItems::FlexStart, ..row(12.0) }).with_children(|item| {
-                item.spawn((
-                    Node {
-                        width: Val::Px(8.0),
-                        height: Val::Px(8.0),
-                        margin: UiRect::top(Val::Px(7.0)),
-                        flex_shrink: 0.0,
-                        ..default()
-                    },
-                    BackgroundColor(MILITARY_BRASS),
-                ));
-                item.spawn(Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), ..column(2.0) })
-                    .with_children(|lines| {
-                        text(lines, title, 17.0, PAPER, None, ());
-                        text(lines, line, 13.0, MUTED, None, ());
-                    });
-            });
-        }
-        p.spawn(Node { flex_grow: 1.0, ..default() });
-        rule(p);
-        text(p, "COMMUNITY", 16.0, BRASS, None, ());
-        p.spawn(row(5.0)).with_children(|strip| {
-            for link in CommunityLink::ALL {
-                // Each as wide as its caption asks for, and an even share of what is left.
-                let node = Node { flex_grow: 1.0, min_width: Val::Px(0.0), ..default() };
-                let edge = if link == CommunityLink::Website { GO_EDGE } else { BRASS };
-                steel_button_in(strip, link, link.label(), node, 40.0, 12.0, ROW_BG, edge);
-            }
-        });
-        text(p, "Links open in your web browser.", 12.0, MUTED, None, LinkNote);
+pub(super) fn spawn_whats_new(p: &mut ChildBuilder<'_>) {
+    p.spawn(Node { justify_content: JustifyContent::SpaceBetween, ..row(12.0) }).with_children(|head| {
+        text(head, "WHAT'S NEW", 20.0, IVORY, None, ());
+        text(head, RELEASE, 14.0, FAINT, None, ());
     });
-}
-
-/// A brass hairline across the panel.
-fn rule(parent: &mut ChildBuilder<'_>) {
-    parent.spawn((
-        Node { width: Val::Percent(100.0), height: Val::Px(2.0), flex_shrink: 0.0, ..default() },
-        BackgroundColor(MILITARY_BRASS.with_alpha(0.45)),
-    ));
+    hairline(p);
+    for (title, line) in HIGHLIGHTS {
+        p.spawn(super::column(2.0)).with_children(|item| {
+            text(item, title, 15.0, ACCENT, None, ());
+            text(item, line, 13.0, TEXT, None, ());
+        });
+    }
+    hairline(p);
+    p.spawn(row(6.0)).with_children(|strip| {
+        for link in CommunityLink::ALL {
+            flat_button(strip, link, link.label(), Look::Chip, Val::Percent(18.8), 34.0, 11.0, ());
+        }
+    });
+    text(p, "Links open in your web browser.", 12.0, FAINT, None, LinkNote);
 }
 
 pub(crate) fn handle_community_links(
@@ -152,19 +109,6 @@ pub(crate) fn handle_community_links(
         for mut label in &mut status {
             set_text(&mut label, line.clone());
         }
-    }
-}
-
-/// The strip answers the pointer like the rest of the menu.
-#[allow(clippy::type_complexity)]
-pub(crate) fn paint_community_links(
-    mut links: Query<(&CommunityLink, &Interaction, &mut BackgroundColor, &mut BorderColor), Changed<Interaction>>,
-) {
-    for (link, interaction, mut bg, mut edge) in &mut links {
-        let idle = if *link == CommunityLink::Website { GO_EDGE } else { BRASS };
-        let (fill, border) = crate::lobby::button_hover_style(ROW_BG, idle, *interaction);
-        bg.set_if_neq(BackgroundColor(fill));
-        edge.set_if_neq(BorderColor(border));
     }
 }
 

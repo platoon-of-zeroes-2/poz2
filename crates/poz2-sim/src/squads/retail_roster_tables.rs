@@ -21,6 +21,7 @@ use crate::stats::WeaponStats;
 pub const RETAIL_SQUAD_POP_BUILD: &[(&str, u32, f32)] = &[
     ("aec_armoured_car_squad_mp", 6, 60.0),
     ("aef_halftrack_squad_mp", 5, 30.0),
+    ("air_support_officer_squad_mp", 8, 28.0),
     ("armored_car_sdkfz_234_squad_mp", 7, 40.0),
     ("assault_engineer_squad_mp", 7, 25.0),
     ("assault_grenadier_squad_mp", 6, 30.0),
@@ -30,6 +31,7 @@ pub const RETAIL_SQUAD_POP_BUILD: &[(&str, u32, f32)] = &[
     ("brit_3_inch_mortar_team_mp", 8, 90.0),
     ("brit_6_pounder_at_gun_squad_mp", 7, 28.0),
     ("brit_land_mattress_launcher_squad_mp", 10, 39.0),
+    ("brit_medic_squad_mp", 2, 21.0),
     ("british_machine_gun_squad_mp", 7, 32.0),
     ("brummbar_squad_mp", 14, 55.0),
     ("captain_squad_mp", 8, 27.000000476837158),
@@ -156,6 +158,7 @@ pub const RETAIL_SQUAD_POP_BUILD: &[(&str, u32, f32)] = &[
     ("scout_car_sdkfz221_mp", 4, 40.0),
     ("scoutcar_sdkfz222_mp", 4, 30.0),
     ("sdkfz_251_17_flak_halftrack_squad_mp", 6, 45.0),
+    ("sdkfz_251_20_ir_searchlight_halftrack_squad_mp", 3, 30.0),
     ("sdkfz_251_halftrack_squad_mp", 5, 30.0),
     ("sdkfz_251_halftrack_squad_mp_2", 5, 30.0),
     ("sdkfz_251_wurfrahmen_40_halftrack_squad_mp", 12, 60.0),
@@ -715,6 +718,7 @@ pub const RETAIL_SUPPLY_UPGRADES: &[&str] = &[
     "usf_m5_halftrack_72k_aa_gun_package_mp",
     "vehicles_optics",
     "vickers_k_lmg_mp",
+    "vickers_k_lmg_officer_1_mp",
     "vickers_k_lmg_rebuy_1_mp",
     "wc51_top_gunner_mp",
 ];

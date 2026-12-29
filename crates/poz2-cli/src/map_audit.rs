@@ -1,4 +1,4 @@
-//! `poz2 ranked-map-audit`: load every scenario of the retail ranked pool (44 maps,
+//! `poz2 ranked-map-audit`: load every scenario of the retail ranked pool (50 maps,
 //! 1v1 to 4v4) from the installed game and ask of each one what a match asks.
 //!
 //! Per map, with every start position seated:
@@ -1332,15 +1332,15 @@ pub fn bridge_axes(vfs: &Vfs) -> anyhow::Result<()> {
 /// them ([`poz2_sim::movement::solid_props::retail_solid_verdict`]), sorted by stem; what was left out and
 /// why goes to stderr.
 fn solid_table(vfs: &Vfs) {
-    use poz2_sim::movement::solid_props::{retail_solid_verdict, solid_row_source, SolidVerdict};
+    use poz2_sim::movement::solid_props::{
+        in_solid_table_scope, retail_solid_verdict, solid_row_source, SolidVerdict,
+    };
     let folders = poz2_map::EbpFolderIndex::build(vfs);
     let mut rows: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut skipped: BTreeMap<&str, usize> = BTreeMap::new();
     for e in vfs.iter() {
         let p = e.vfs_path.as_str();
-        if !(p.starts_with("attrib/ebps/environment/") || p.starts_with("attrib/ebps/gameplay/"))
-            || !p.ends_with(".rgd")
-        {
+        if !in_solid_table_scope(p) {
             continue;
         }
         let Some(rgd) = vfs.read(p).ok().and_then(|b| RgdFile::parse(&b).ok()) else {
@@ -1372,6 +1372,42 @@ fn solid_table(vfs: &Vfs) {
     eprintln!("{n} rows; left to other rules: {skipped:?}");
 }
 
+/// Print the source rows of [`poz2_map::RETAIL_PROP_CRUSH`] as the installed game has them
+/// ([`poz2_sim::movement::prop_durability::retail_prop_facts`]), sorted by stem.
+fn prop_crush_table(vfs: &Vfs) {
+    use poz2_sim::movement::prop_durability::{
+        in_prop_table_scope, prop_row_source, retail_prop_facts,
+    };
+    let folders = poz2_map::EbpFolderIndex::build(vfs);
+    // Maps name a prop by its file stem: of blueprints that share one, the first path counts.
+    let mut rows: BTreeMap<String, (String, String)> = BTreeMap::new();
+    for e in vfs.iter() {
+        let p = e.vfs_path.as_str();
+        if !in_prop_table_scope(p) {
+            continue;
+        }
+        let Some(rgd) = vfs.read(p).ok().and_then(|b| RgdFile::parse(&b).ok()) else {
+            continue;
+        };
+        let stem = poz2_map::walls::prop_stem(p);
+        let Some(facts) = retail_prop_facts(&stem, &rgd.root, folders.folder_of(&stem)) else {
+            continue;
+        };
+        let row = (p.to_string(), prop_row_source(&stem, &facts));
+        match rows.get_mut(&stem) {
+            Some(old) if old.0 <= row.0 => {}
+            Some(old) => *old = row,
+            None => {
+                rows.insert(stem, row);
+            }
+        }
+    }
+    for (_, row) in rows.values() {
+        println!("{row}");
+    }
+    eprintln!("{} rows", rows.len());
+}
+
 /// Audit the whole ranked pool, or the maps whose stem contains `only`.
 pub fn run(
     vfs: &Vfs,
@@ -1392,6 +1428,11 @@ pub fn run(
     // installed game instead of auditing.
     if std::env::var_os("M64C_SOLID_TABLE").is_some() {
         solid_table(vfs);
+        return Ok(true);
+    }
+    // `PROP_CRUSH_TABLE=1`: the same for `poz2_map::RETAIL_PROP_CRUSH`.
+    if std::env::var_os("PROP_CRUSH_TABLE").is_some() {
+        prop_crush_table(vfs);
         return Ok(true);
     }
     if let Some((x, z, r)) = picture {
@@ -1764,8 +1805,8 @@ mod tests {
         let only = std::env::var("M62_AUDIT_ONLY").ok();
         assert_eq!(
             ranked_pool(&vfs).len(),
-            44,
-            "the retail ranked pool is 44 maps"
+            poz2_map::RETAIL_AUTOMATCH_LINEUP.len(),
+            "every map of the ranked pool is installed"
         );
         let clean =
             run(&vfs, &stats, only.as_deref(), true, None, None, false).expect("the audit ran");

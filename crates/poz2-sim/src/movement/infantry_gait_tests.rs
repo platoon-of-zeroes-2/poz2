@@ -917,6 +917,8 @@ fn bug618_machine_guns_count_and_held_fire_does_not() {
                 required_upgrade: None,
                 cooldown_secs: 0.0,
                 mag_remaining: 30,
+                parent: None,
+                laid_yaw: None,
             }];
         }
         steps(&mut w, 8);
@@ -963,6 +965,8 @@ fn bug618_nobody_stops_for_an_enemy_behind_smoke() {
         required_upgrade: None,
         cooldown_secs: 0.0,
         mag_remaining: 30,
+        parent: None,
+        laid_yaw: None,
     }];
     sq.order = OrderKind::AttackMove { x: 0.0, z: -40.0 };
     steps(&mut w, 2);

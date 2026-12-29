@@ -39,6 +39,21 @@ fn duel_rules(rules: &MatchRules) -> SimWorld {
 }
 
 /// A 2v2: players 0 and 1 on team 0, 2 and 3 on team 1.
+/// Issue #63: a new lobby has Team Pick starts. Until somebody picks, everybody stands where the
+/// classic rules put them; and rules written down without the field still mean those.
+#[test]
+fn issue63_a_new_lobby_picks_starts_and_an_old_replay_does_not() {
+    let lobby = MatchRules::lobby_default();
+    assert!(lobby.is_team_pick() && lobby.team_start_assignments.is_empty());
+    let homes = |rules: &MatchRules| -> Vec<(f32, f32)> {
+        two_v_two(rules).players.iter().map(|p| (p.hq_x, p.hq_z)).collect()
+    };
+    assert_eq!(homes(&lobby), homes(&MatchRules::default()));
+    let old: MatchRules = serde_json::from_str("{}").unwrap();
+    assert!(!old.is_team_pick());
+    assert_eq!(old, MatchRules::default());
+}
+
 fn two_v_two(rules: &MatchRules) -> SimWorld {
     let mut w = SimWorld::from_map_with_rules(
         gameplay_tests::test_map(false),
@@ -1250,13 +1265,8 @@ fn live_map_entry_points_on_four_retail_maps() {
             inside.iter().copied().fold(f32::NEG_INFINITY, f32::max)
         );
         for p in &w.players {
-            // City 17's border is walled off from every base: no clear border entry there,
-            // so the nearest border line is the yardstick.
-            let edge_d = match w.find_offmap_entry_point(p.id) {
-                Some(edge) => dist_sq(edge.0, edge.1, p.hq_x, p.hq_z).sqrt(),
-                None => (w.playable_width * 0.5 - p.hq_x.abs())
-                    .min(w.playable_height * 0.5 - p.hq_z.abs()),
-            };
+            let edge = w.find_offmap_entry_point(p.id).expect("a way in over the frame");
+            let edge_d = dist_sq(edge.0, edge.1, p.hq_x, p.hq_z).sqrt();
             let marker = w.nearest_authored_entry_point(p.id);
             let chosen = w.offmap_entry_point(p.id);
             let chosen_d = dist_sq(chosen.0, chosen.1, p.hq_x, p.hq_z).sqrt();
@@ -1285,23 +1295,18 @@ fn live_map_entry_points_on_four_retail_maps() {
         }
     }
     eprintln!("M40 arrival sites (marker, border) per map: {used:?}");
-    assert_eq!(
-        used["8p_coh2_city_17_spring_frontline"],
-        (8, 0),
-        "every City 17 start uses its inner marker"
-    );
+    // #33: the markers that looked to stand inside City 17 and eastern Langres are just past
+    // the painted frame, where retail's arrivals come from. The frame itself is nearer.
+    assert_eq!(used["8p_coh2_city_17_spring_frontline"], (0, 8));
     assert_eq!(
         used["2p_minsk_pocket_frontline"].0, 0,
         "Minsk Pocket's markers sit on the border"
     );
-    assert!(
-        used["(2-4)_langres/langres"].0 >= 1,
-        "eastern Langres uses its inner marker"
-    );
+    assert_eq!(used["(2-4)_langres/langres"].0, 0);
 }
 
 #[test]
-fn live_city_17_call_ins_arrive_sooner_from_the_retail_marker() {
+fn live_city_17_call_ins_come_in_over_the_frame() {
     let Some(l) = live() else { return };
     let map =
         poz2_map::ScenarioMap::load_from_vfs(&l.vfs, "8p_coh2_city_17_spring_frontline").unwrap();
@@ -1309,14 +1314,11 @@ fn live_city_17_call_ins_arrive_sooner_from_the_retail_marker() {
     let mut w = SimWorld::from_map_with_setup(map, l.db.clone(), &s);
     let rally = w.default_call_in_rally(0, false);
     let id = w.spawn_squad(0, SquadRole::LineInfantry).unwrap();
-    assert!(
-        w.find_offmap_entry_point(0).is_none(),
-        "City 17's border is walled off from the base"
-    );
     let (hx, hz) = (w.players[0].hq_x, w.players[0].hq_z);
-    let border = (w.playable_width * 0.5 - hx.abs()).min(w.playable_height * 0.5 - hz.abs());
-    let marker = w.offmap_entry_point(0);
-    assert!(w.is_authored_entry_point(marker.0, marker.1));
+    let entry = w.offmap_entry_point(0);
+    assert!(w.is_inside_playable(entry.0, entry.1));
+    let frame = w.playable_bounds().edges_from(entry.0, entry.1);
+    assert!(frame.iter().any(|e| e.0 < 5.0), "at the frame: {frame:?}");
     w.route_offmap_infantry_arrival(id, 0, rally.0, rally.1);
     let mut arrive = None;
     for t in 1..=(90 * SIM_TICK_HZ) {
@@ -1329,9 +1331,9 @@ fn live_city_17_call_ins_arrive_sooner_from_the_retail_marker() {
     }
     let arrive = arrive.expect("the call-in reaches its rally");
     eprintln!(
-        "M40 City 17 call-in: marker {:.1} m from the HQ (nearest border {border:.1} m), {:.1} m from the rally; at rally in {arrive:.1} s",
-        dist_sq(marker.0, marker.1, hx, hz).sqrt(),
-        dist_sq(marker.0, marker.1, rally.0, rally.1).sqrt(),
+        "M40 City 17 call-in: entry {:.1} m from the HQ, {:.1} m from the rally; at rally in {arrive:.1} s",
+        dist_sq(entry.0, entry.1, hx, hz).sqrt(),
+        dist_sq(entry.0, entry.1, rally.0, rally.1).sqrt(),
     );
     assert!(arrive < 60.0, "{arrive}");
 }

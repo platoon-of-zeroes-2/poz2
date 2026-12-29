@@ -21,12 +21,15 @@ pub const ATTACK_GROUND_VEHICLE_REACH_M: f32 = 1.2;
 
 /// Whether `sq` may Attack Ground: cannons (tanks, assault guns, tank destroyers, AT guns),
 /// mortars and rocket artillery, flamethrowers, and infantry carrying hand-held AT (PTRS,
-/// Bazooka, Panzerschreck, PIAT). Small arms, machine guns and snipers may not.
+/// Bazooka, Panzerschreck, PIAT). Small arms, machine guns and snipers may not. A mortar may
+/// whatever its role says: the HM-38 was listed among the machine guns and refused.
 pub fn squad_can_attack_ground(sq: &Squad) -> bool {
     if sq.models == 0 {
         return false;
     }
-    if sq.role == SquadRole::Sniper || sq.role == SquadRole::MachineGun {
+    if sq.role == SquadRole::Sniper
+        || (sq.role == SquadRole::MachineGun && !sq.weapon.is_mortar)
+    {
         return false;
     }
     if sq.role.is_vehicle() {
@@ -107,6 +110,9 @@ pub fn barrage_scatter_at(base_scatter: f32, distance: f32, ratio: f32, max: f32
 
 // ------------------------------------------------------------------ attack ground
 
+/// How far from its squad's centre a man may stand and still be looked for in a blast (m).
+const SQUAD_SPREAD_M: f32 = 6.0;
+
 /// How far beyond its range a squad still fires at the ground (m): it stops at the edge.
 pub(crate) const ATTACK_GROUND_RANGE_SLACK_M: f32 = 1.0;
 
@@ -160,6 +166,19 @@ impl SimWorld {
         if dist_sq(attacker.x, attacker.z, x, z).sqrt()
             > attack_ground_weapon(attacker).range_far + ATTACK_GROUND_RANGE_SLACK_M
         {
+            return;
+        }
+        // A tube lays, aims and lobs a shell that flies and scatters, as it does at a squad. It
+        // used to burst on the very point the tick it was told to, however near.
+        if attacker.weapon.is_mortar {
+            if self.m55_refuse_inside_min_range(aid, None, x, z) {
+                if let Some(sq) = self.squads.get_mut(&aid) {
+                    sq.order = OrderKind::None;
+                    sq.desired_facing = None;
+                }
+            } else if self.mortar_lays_on(aid, x, z) {
+                self.lob_shell_at(attacker, aid, x, z);
+            }
             return;
         }
         // A Bazooka, Panzerschreck or PIAT is loaded and aimed before it fires at the ground too,
@@ -251,6 +270,17 @@ impl SimWorld {
         } else {
             weapon.damage * attacker.models.max(1) as f32 * 0.65
         };
+        // The hardpoint it leaves from: a launcher or flamethrower a man carries has none.
+        let carried = attacker
+            .slot_weapons
+            .iter()
+            .position(|s| {
+                portable
+                    && s.carriers > 0
+                    && crate::combat::flamethrowers::is_portable_flamethrower(attacker, &s.weapon)
+            })
+            .or(slot);
+        let hardpoint = attacker.slot_hardpoint(carried);
         let radius = if flame {
             3.0
         } else if weapon.aoe_radius > 0.0 {
@@ -319,6 +349,8 @@ impl SimWorld {
                     },
                 );
                 self.last_shots.push(ShotEvent {
+                    shooter_id: Some(attacker.id),
+                    hardpoint,
                     from: (attacker.x, attacker.z),
                     to: (vx, vz),
                     team,
@@ -334,6 +366,8 @@ impl SimWorld {
         }
         if hit_vehicle.is_none() {
             self.last_shots.push(ShotEvent {
+                shooter_id: Some(attacker.id),
+                hardpoint,
                 from: (attacker.x, attacker.z),
                 to: (x, z),
                 team,
@@ -441,6 +475,40 @@ impl SimWorld {
             }
         }
 
+        // A burst on the ground suppresses like one at a squad there: whoever has a man inside
+        // the shell's blast takes it all, the squads beside the point their share (issue #78).
+        if !flame {
+            let burst = crate::combat::suppression::SuppressionBurst {
+                weapon: &weapon,
+                per_round: weapon.suppression_per_shot * attacker.vet_mods().suppression_mult,
+                rounds: weapon.rounds_in_burst(shot_dist, false),
+                team,
+                from: (attacker.x, attacker.z),
+            };
+            if burst.per_round > 0.0 {
+                let reach = weapon.aoe_radius.max(1.0);
+                let struck: Vec<(SquadId, f32)> = self
+                    .squads
+                    .values()
+                    .filter(|s| {
+                        s.team != team
+                            && s.models > 0
+                            && s.boarded_in.is_none()
+                            && !s.role.is_vehicle()
+                            && (0..s.models as usize).any(|i| {
+                                let (mx, mz) = crate::combat::model_reach::blast_model_pos(s, i);
+                                dist_sq(mx, mz, x, z) <= reach * reach
+                            })
+                    })
+                    .map(|s| (s.id, self.suppression_share_on(&burst, s, 1.0)))
+                    .collect();
+                let skip: Vec<SquadId> = struck.iter().map(|s| s.0).collect();
+                let mut hits = self.nearby_suppression(&burst, (x, z), &skip);
+                hits.extend(struck);
+                self.receive_suppression_hits(hits);
+            }
+        }
+
         if portable {
             self.flame_bursts_at((x, z), &weapon, weapon.damage, &source);
             return;
@@ -454,7 +522,11 @@ impl SimWorld {
             return;
         }
         // Splash on everything else near the impact (the hit vehicle already took its shell).
-        let ids: Vec<(SquadId, f32)> = self
+        // Every man takes it at his own distance through the shell's own bands, as he does
+        // from a shell meant for somebody: the whole squad used to take the full damage
+        // anywhere in the blast, so any tank gun killed a sniper 4 m from where it burst.
+        let bands = if weapon.aoe_radius > 0.0 { weapon.aoe_radius } else { radius };
+        let ids: Vec<(SquadId, bool)> = self
             .squads
             .values()
             .filter(|s| {
@@ -463,32 +535,45 @@ impl SimWorld {
                     && Some(s.id) != hit_vehicle
                     && s.boarded_in.is_none()
             })
-            .filter(|s| dist_sq(s.x, s.z, x, z) <= radius * radius)
-            .map(|s| {
-                let scale = if s.role.is_vehicle() {
-                    0.25
-                } else {
-                    1.0
-                };
-                (s.id, dmg * scale)
+            .map(|s| (s, s.role.is_vehicle()))
+            .filter(|(s, hull)| {
+                let reach = if *hull { radius } else { radius + SQUAD_SPREAD_M };
+                dist_sq(s.x, s.z, x, z) <= reach * reach
             })
+            .map(|(s, hull)| (s.id, hull))
             .collect();
         let mut dead = Vec::new();
-        for (id, applied) in ids {
-            if self.hurt_and_record(id, applied, &source) {
+        for (id, hull) in ids {
+            let wiped = if hull {
+                self.hurt_and_record(id, dmg * 0.25, &source)
+            } else {
+                self.blast_and_record(id, x, z, bands, dmg, &weapon.aoe, &source)
+            };
+            if wiped {
                 dead.push(id);
             }
         }
         self.cleanup_dead_squads(dead);
-        self.blast_attendants(x, z, radius, dmg, Some(team));
+        self.blast_attendants((x, z), bands, dmg, &weapon.aoe, Some(team));
+        self.blast_fleeing_crew((x, z), bands, dmg, &weapon.aoe, Some(team), Some(&source));
         // Shells chip hedgerows and walls open and crack winter ice; big ones crater.
-        self.terrain_blast(
+        let shell = crate::battlefield_terrain::PropBlast {
+            damage: weapon.damage,
+            radius: bands,
+            aoe: weapon.aoe,
+            armor: crate::abilities::ability_orders::BlastArmor {
+                pen: crate::combat::structure_armor::weapon_aoe_penetration(&weapon),
+                chip: weapon.deflection_damage_multiplier,
+            },
+        };
+        self.terrain_blast_with(
             x,
             z,
             radius,
             dmg,
             TerrainBlastKind::Explosive,
             Some(&source),
+            Some(shell),
         );
         self.blast_crater(x, z, radius, dmg, &source.name);
         let boom = ExplosionEvent {

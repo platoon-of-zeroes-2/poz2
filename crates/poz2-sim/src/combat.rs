@@ -25,6 +25,9 @@ pub(crate) mod contact_fire_tests;
 pub mod cover_shredding;
 pub mod defense_targeting;
 pub mod flamethrowers;
+pub mod fleeing_crew;
+#[cfg(test)]
+mod fleeing_crew_tests;
 #[cfg(test)]
 pub(crate) mod focus_fire_and_recrew_tests;
 pub mod friendly_fire;

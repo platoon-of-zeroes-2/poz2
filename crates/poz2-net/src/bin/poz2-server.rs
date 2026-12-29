@@ -23,7 +23,7 @@ use std::time::Duration;
 use anyhow::Context;
 use clap::Parser;
 use poz2_net::{
-    AutomatchConfig, GameServer, GeoIp, MapSides, MatchmakerConfig, MatchmakerServer, PrivateEloStore, ServerEvent, SessionConfig,
+    ArmySides, AutomatchConfig, GameServer, GeoIp, MapSides, MatchmakerConfig, MatchmakerServer, PrivateEloStore, ServerEvent, SessionConfig,
     SessionPhase, TeamSize, matchmaker_addr_for,
 };
 use poz2_sim::stats_hash::{OFFICIAL_VANILLA_STATS_HASH, short_hash};
@@ -72,6 +72,10 @@ struct Args {
     /// `standard` and `swapped` are always the same. The lobby host can still change it.
     #[arg(long, default_value = "random", value_parser = parse_map_sides)]
     map_sides: MapSides,
+    /// Which team is the Allies until somebody picks an army: `random` flips a coin for every
+    /// new lobby, `allies-first` and `axis-first` are always the same.
+    #[arg(long, default_value = "random", value_parser = parse_army_sides)]
+    army_sides: ArmySides,
     /// Milestone 78: the server's name in the match browser.
     #[arg(long, default_value = "POZ2 server")]
     name: String,
@@ -151,6 +155,15 @@ fn parse_map_sides(text: &str) -> Result<MapSides, String> {
     }
 }
 
+fn parse_army_sides(text: &str) -> Result<ArmySides, String> {
+    match text.to_ascii_lowercase().as_str() {
+        "random" => Ok(ArmySides::Random),
+        "allies-first" => Ok(ArmySides::AlliesFirst),
+        "axis-first" => Ok(ArmySides::AxisFirst),
+        _ => Err("expected random, allies-first or axis-first".into()),
+    }
+}
+
 /// The server's data folder when `--data-dir` is not given: `/var/lib/poz2` on Linux
 /// (falling back to an existing legacy `/var/lib/opencoh2` while no `/var/lib/poz2`
 /// exists), `<POZ2 data folder>\server` on Windows.
@@ -188,6 +201,7 @@ fn main() -> anyhow::Result<()> {
         save_replays: args.save_replays,
         host_pause_override: args.host_pause_override,
         map_sides: args.map_sides,
+        army_sides: args.army_sides,
         spectator_delay_ticks: args.spectator_delay_secs.saturating_mul(u64::from(args.tick_hz.max(1))),
         ..SessionConfig::default()
     };
@@ -369,6 +383,15 @@ mod tests {
         assert_eq!(parse(&[]).unwrap().map_sides, MapSides::Random);
         assert_eq!(parse(&["--map-sides", "standard"]).unwrap().map_sides, MapSides::Standard);
         assert!(parse(&["--map-sides", "north"]).is_err());
+    }
+
+    #[test]
+    fn a_coin_decides_who_is_the_allies_unless_told_otherwise() {
+        let parse = |args: &[&str]| Args::try_parse_from(std::iter::once(&"poz2-server").chain(args));
+        assert_eq!(parse(&[]).unwrap().army_sides, ArmySides::Random);
+        assert_eq!(parse(&["--army-sides", "axis-first"]).unwrap().army_sides, ArmySides::AxisFirst);
+        assert_eq!(parse(&["--army-sides", "Allies-First"]).unwrap().army_sides, ArmySides::AlliesFirst);
+        assert!(parse(&["--army-sides", "german"]).is_err());
     }
 
     #[test]

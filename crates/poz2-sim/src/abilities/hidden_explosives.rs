@@ -354,6 +354,7 @@ impl SimWorld {
             let dist = d2.sqrt();
             let flame = squad_fires_flame(sq);
             let w = sq.weapon.clone();
+            let hardpoint = Some(sq.main_hardpoint());
             let reload_share = if w.mag_size > 1 {
                 w.reload_secs / w.mag_size as f32
             } else {
@@ -374,6 +375,8 @@ impl SimWorld {
             let penetrated =
                 hit && shot_penetrates(det_roll(self.tick, sid, 0xdc3a ^ cid), pen_ratio);
             self.last_shots.push(ShotEvent {
+                shooter_id: Some(sid),
+                hardpoint,
                 from: (sx, sz),
                 to: (cx, cz),
                 team,

@@ -85,6 +85,24 @@ pub enum Rule {
     Pincer,
     HeavyPick,
     BlindOverwatch,
+    RefillInTurn,
+    GoShort,
+    GunScreen,
+    FairEars,
+    ProbeFlares,
+    AmbushSteal,
+    ArmyMix,
+    GunAnswer,
+    BlobRockets,
+    GrabWeapons,
+    SkeletonCrew,
+    LateMerge,
+    LeadThrow,
+    ForwardRetreat,
+    WireCut,
+    OverwatchFirst,
+    ChainBarrage,
+    DecisionModel,
 }
 
 /// What a rule is called, the levels that play it, and what it does. A rule no level plays
@@ -118,7 +136,7 @@ const fn rule(rule: Rule, key: &'static str, from: u8, to: u8, about: &'static s
 }
 
 /// Every rule, in [`Rule`] order.
-pub static RULES: [RuleInfo; 62] = [
+pub static RULES: [RuleInfo; 80] = [
     rule(
         Rule::MetaCommander,
         "meta-commander",
@@ -555,11 +573,137 @@ pub static RULES: [RuleInfo; 62] = [
         20,
         "whoever spots for Anti-Tank Overwatch is smoked and chased off",
     ),
+    rule(
+        Rule::RefillInTurn,
+        "refill-in-turn",
+        5,
+        20,
+        "short of manpower, one squad at home is filled up after the other",
+    ),
+    rule(
+        Rule::GoShort,
+        "go-short",
+        5,
+        20,
+        "a squad nobody can pay a man for goes back out as it is",
+    ),
+    rule(
+        Rule::GunScreen,
+        "gun-screen",
+        5,
+        20,
+        "the infantry joins a machine gun that stands out front alone",
+    ),
+    rule(
+        Rule::FairEars,
+        "fair-ears",
+        1,
+        17,
+        "shells are dodged once the first has hit, not by the sound of the gun",
+    ),
+    rule(
+        Rule::ProbeFlares,
+        "probe-flares",
+        8,
+        20,
+        "a flare over the dark point the men are about to go to",
+    ),
+    rule(
+        Rule::AmbushSteal,
+        "ambush-steal",
+        16,
+        20,
+        "from crater to crater unseen, grenade, burst, and off with the gun",
+    ),
+    rule(
+        Rule::ArmyMix,
+        "army-mix",
+        10,
+        20,
+        "the other vehicles of the army before a second tank of a kind",
+    ),
+    rule(
+        Rule::GunAnswer,
+        "gun-answer",
+        5,
+        20,
+        "an anti-tank gun for every two enemy tanks",
+    ),
+    rule(
+        Rule::BlobRockets,
+        "blob-rockets",
+        10,
+        20,
+        "rocket artillery against a nest of crewed weapons",
+    ),
+    rule(
+        Rule::GrabWeapons,
+        "grab-weapons",
+        8,
+        20,
+        "weapons on the ground are picked up, guns without a crew manned",
+    ),
+    rule(
+        Rule::SkeletonCrew,
+        "skeleton-crew",
+        8,
+        20,
+        "captured machine guns and mortars keep two or three men until they are veterans",
+    ),
+    rule(
+        Rule::LateMerge,
+        "late-merge",
+        12,
+        20,
+        "Conscripts, seven to a squad, fill up the dear squads late in the match",
+    ),
+    rule(
+        Rule::LeadThrow,
+        "lead-throw",
+        12,
+        20,
+        "grenades for the cover the enemy is running to",
+    ),
+    rule(
+        Rule::ForwardRetreat,
+        "forward-retreat",
+        10,
+        20,
+        "the forward retreat point is off while the enemy is before its door",
+    ),
+    rule(
+        Rule::WireCut,
+        "wire-cut",
+        10,
+        20,
+        "engineers cut the wire round the points that are fought for",
+    ),
+    rule(
+        Rule::OverwatchFirst,
+        "overwatch-first",
+        10,
+        20,
+        "munitions for Anti-Tank Overwatch are kept from the other cards",
+    ),
+    rule(
+        Rule::ChainBarrage,
+        "chain-barrage",
+        12,
+        20,
+        "the second barrage comes sooner after the first, and at lesser targets",
+    ),
+    rule(
+        Rule::DecisionModel,
+        "decision-model",
+        OFF,
+        OFF,
+        "a small network leans the army toward sectors and units",
+    ),
 ];
 
 /// A set of [`Rule`]s.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct RuleSet(pub u64);
+pub struct RuleSet(pub u128);
 
 impl RuleSet {
     /// What level `level` plays.
@@ -571,17 +715,17 @@ impl RuleSet {
     }
 
     pub fn has(self, rule: Rule) -> bool {
-        self.0 & (1 << rule as u64) != 0
+        self.0 & (1 << rule as u128) != 0
     }
 
     #[must_use]
     pub fn with(self, rule: Rule) -> Self {
-        Self(self.0 | 1 << rule as u64)
+        Self(self.0 | 1 << rule as u128)
     }
 
     #[must_use]
     pub fn without(self, rule: Rule) -> Self {
-        Self(self.0 & !(1 << rule as u64))
+        Self(self.0 & !(1 << rule as u128))
     }
 
     /// The rule called `key`.
@@ -623,6 +767,9 @@ pub struct M86Observation {
     /// Walls, tubes, doors and smoke, for the tricks.
     #[serde(default)]
     pub tricks: crate::ai_unorthodox::TrickView,
+    /// Hideouts, borrowed guns, loose weapons, wire and the forward retreat point.
+    #[serde(default)]
+    pub craft: crate::ai_battle_craft::CraftView,
 }
 
 /// One of the five cards of the commander that is locked in.
@@ -717,6 +864,7 @@ impl SimWorld {
             late: self.late_view(player),
             counter: self.counter_view(player),
             tricks: self.trick_view(player),
+            craft: self.craft_view(player),
             roster: self
                 .players
                 .iter()
@@ -852,6 +1000,11 @@ pub struct AiM86 {
     pub(crate) armor: crate::ai_armor::AiArmor,
     pub(crate) late: crate::ai_late_game::AiLate,
     pub(crate) tricks: crate::ai_unorthodox::AiTricks,
+    pub(crate) yard: crate::ai_base_turnover::AiYard,
+    pub(crate) screens: crate::ai_gun_screen::AiScreens,
+    pub(crate) ears: crate::ai_fair_ears::AiEars,
+    pub(crate) raids: crate::ai_infiltration::AiRaids,
+    pub brain: crate::ai_decision_model::AiBrain,
 }
 
 /// An enemy vehicle as it was seen last.
@@ -1262,6 +1415,9 @@ mod ai_armor_tests;
 #[cfg(test)]
 #[path = "ai_firing_line_tests.rs"]
 mod ai_firing_line_tests;
+#[cfg(test)]
+#[path = "ai_honing_tests.rs"]
+mod ai_honing_tests;
 #[cfg(test)]
 #[path = "ai_okw_tests.rs"]
 mod ai_okw_tests;

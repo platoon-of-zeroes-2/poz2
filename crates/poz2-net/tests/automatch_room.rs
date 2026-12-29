@@ -189,7 +189,35 @@ fn everybody_ready_starts_early_and_the_room_shows_cards_but_no_enemy_army() {
     assert!(!room.started());
     room.send(4, NetMsg::SetReady { ready: true });
     assert!(room.started());
-    assert_eq!(room.core.rules().team_start_assignments, [(anns_seat - 1, 1)]);
+    // The others left it to the room: each gets the lowest start their team has left.
+    let starts = &room.core.rules().team_start_assignments;
+    assert!(starts.contains(&(anns_seat - 1, 1)));
+    assert_eq!(starts, &[(0, 1), (1, 0), (2, 0), (3, 1)]);
+}
+
+/// Issue #63: when the thirty seconds are over, everybody without a start is given one, and the
+/// match says which.
+#[test]
+fn issue63_the_countdown_gives_a_start_to_everybody_who_has_none() {
+    for picker in [None, Some(1), Some(4)] {
+        let mut room = Room::full();
+        if let Some(conn) = picker {
+            room.send(conn, NetMsg::ClaimStartSpot { spot_index: 1 });
+        }
+        room.wait(30_000);
+        assert!(room.started(), "{picker:?}");
+        let lobby = *room.lobbies(2).last().unwrap();
+        let mut seen: Vec<(u8, usize)> = Vec::new();
+        for &(player, spot) in &lobby.rules.team_start_assignments {
+            let seat = &lobby.seats[usize::from(player)];
+            if picker.is_some_and(|conn| seat.name == FOUR[conn as usize - 1]) {
+                assert_eq!(spot, 1, "{picker:?}: a claimed start stays claimed");
+            }
+            seen.push((seat.team, spot));
+        }
+        seen.sort_unstable();
+        assert_eq!(seen, [(0, 0), (0, 1), (1, 0), (1, 1)], "{picker:?}");
+    }
 }
 
 #[test]

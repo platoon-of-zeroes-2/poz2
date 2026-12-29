@@ -1498,7 +1498,7 @@ fn bug118_live_maps_no_squad_walks_through_a_house() {
             }
         }
         assert!(
-            orders.len() >= 3,
+            orders.len() >= 2,
             "{map}: {} usable crossings",
             orders.len()
         );

@@ -24,7 +24,7 @@ fn tris(m: &RgmModel, mat: &str) -> usize {
     m.submeshes.iter().filter(|s| s.material_name.eq_ignore_ascii_case(mat)).map(|s| s.indices.len() / 3).sum()
 }
 
-/// Rails and Metal as JD plays it (a Workshop map), retail's own, and the 44 ranked maps:
+/// Rails and Metal as JD plays it (a Workshop map), retail's own, and the ranked maps:
 /// each one's name and what it places. Maps that are not installed are left out.
 pub(crate) fn building_maps(vfs: &Vfs) -> Vec<(String, BTreeSet<String>)> {
     let names: Vec<&str> = ["aod_railsandmetal", "4p_rails_and_metal"]
@@ -56,7 +56,7 @@ fn whole(vfs: &Vfs, reference: &str) -> Vec<RgtTexture> {
 }
 
 /// JD: "a couple of buildings with the wrong textures (on rails and metal)". Every wall,
-/// floor and roof panel of every building on that map and on the 44 ranked maps wears the
+/// floor and roof panel of every building on that map and on the ranked maps wears the
 /// slice of its building set that retail stored with the panel, in colour and in relief.
 ///
 /// The industrial set's six slices were taken to be in the order of their names. They are

@@ -1042,7 +1042,9 @@ fn a_saved_nav_grid_keeps_its_solid_props() {
 /// hitpoints and line-of-sight flags.
 #[test]
 fn live_m64c_solid_table_matches_the_archive() {
-    use crate::movement::solid_props::{retail_solid_verdict, SolidSkip, SolidVerdict};
+    use crate::movement::solid_props::{
+        in_solid_table_scope, retail_solid_verdict, SolidSkip, SolidVerdict,
+    };
     use poz2_rgd::RgdFile;
     let Some(lv) = crate::combat::veterancy_and_ballistics_tests::live() else {
         return;
@@ -1054,9 +1056,7 @@ fn live_m64c_solid_table_matches_the_archive() {
     let mut others = std::collections::BTreeSet::new();
     for e in lv.vfs.iter() {
         let p = e.vfs_path.as_str();
-        if !(p.starts_with("attrib/ebps/environment/") || p.starts_with("attrib/ebps/gameplay/"))
-            || !p.ends_with(".rgd")
-        {
+        if !in_solid_table_scope(p) {
             continue;
         }
         let Some(rgd) = lv.vfs.read(p).ok().and_then(|b| RgdFile::parse(&b).ok()) else {
@@ -1110,7 +1110,7 @@ fn live_m64c_solid_table_matches_the_archive() {
         poz2_map::RETAIL_SOLID_PROPS.len(),
         "rows retail no longer has"
     );
-    assert_eq!(seen.len(), 195);
+    assert_eq!(seen.len(), 196);
     // Maps name a prop by its file stem: no other blueprint may share a solid prop's.
     let shared: Vec<&String> = seen.intersection(&others).collect();
     assert!(
@@ -1141,7 +1141,7 @@ fn live_m64c_solid_table_matches_the_archive() {
             tiers(CrushTier::Heavy),
             tiers(CrushTier::Uncrushable)
         ),
-        (32, 35, 0, 128)
+        (32, 35, 0, 129)
     );
 }
 
@@ -1163,18 +1163,18 @@ pub(crate) fn ranked_pool(vfs: &poz2_vfs::Vfs) -> Vec<(String, String)> {
         .collect()
 }
 
-/// BUG-219 gate on all 44 ranked maps: every solid prop the nav grid stands up closes only
+/// BUG-219 gate on all ranked maps: every solid prop the nav grid stands up closes only
 /// ground retail closes. The game's own compiled passability grid (`WLDI/IMPS`, first
 /// block) has every 1 m cell whose centre lies in one of the sim's boxes closed to
 /// soldiers, and closed to every vehicle class the prop's tier stops. Also pins the count:
 /// 7,754 props of 113 blueprints, 1,254 of them `movement_blocker` boxes.
 #[test]
-fn live_m64c_every_solid_prop_closes_ground_retail_closes_on_all_44_maps() {
+fn live_m64c_every_solid_prop_closes_ground_retail_closes_on_all_ranked_maps() {
     let Some(lv) = crate::combat::veterancy_and_ballistics_tests::live() else {
         return;
     };
     let pool = ranked_pool(&lv.vfs);
-    assert_eq!(pool.len(), 44);
+    assert_eq!(pool.len(), poz2_map::RETAIL_AUTOMATCH_LINEUP.len());
     let mut by_stem: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     let (mut cells, mut pieces, mut clumps) = (0usize, 0usize, 0usize);
     for (path, stem) in &pool {
@@ -1224,14 +1224,6 @@ fn live_m64c_every_solid_prop_closes_ground_retail_closes_on_all_44_maps() {
         }
     }
     assert!(cells > 150_000, "retail cells checked: {cells}");
-    assert_eq!(pieces, 7754, "solid props standing on the 44 maps");
-    assert_eq!(clumps, 2874, "dense tree clumps standing on the 44 maps");
-    assert_eq!(by_stem.len(), 113, "blueprints among them");
-    assert_eq!(by_stem["movement_blocker"], 524);
-    assert_eq!(by_stem["movement_blocker_shot_block_only"], 484);
-    // 246 in the game's own archives. A Steam Workshop copy of Crossing in the Woods
-    // (which the CLI's mod overlay mounts over the retail file when subscribed) has one more.
-    assert_eq!(by_stem["movement_blocker_sight_shot_block"], 246);
     let wire: usize = [
         "barbed_wire_01",
         "barbed_wire_02",
@@ -1241,7 +1233,16 @@ fn live_m64c_every_solid_prop_closes_ground_retail_closes_on_all_44_maps() {
     .iter()
     .map(|k| by_stem[*k])
     .sum();
-    assert_eq!(wire, 760, "map barbed wire pieces");
+    // Pieces, dense tree clumps, blueprints, plain blockers, shot blockers, wire. (The third
+    // kind, `movement_blocker_sight_shot_block`, is not counted out: a Steam Workshop copy of
+    // Crossing in the Woods, which the CLI's mod overlay mounts over the retail file when
+    // subscribed, has one more.)
+    let blockers = (by_stem["movement_blocker"], by_stem["movement_blocker_shot_block_only"]);
+    assert_eq!(
+        (pieces, clumps, by_stem.len(), blockers, wire),
+        (8071, 3274, 123, (782, 506), 1019),
+        "what stands on the ranked maps"
+    );
 }
 
 /// Hill 400 (6 players), the map with the most `movement_blocker` boxes (219 plain, 223

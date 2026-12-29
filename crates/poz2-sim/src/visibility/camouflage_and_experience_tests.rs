@@ -977,7 +977,14 @@ fn smoke_blocks_direct_fire_but_not_attack_ground() {
         0.0,
         -62.0,
     );
-    w.squads.get_mut(&foe).unwrap().hold_fire = true;
+    {
+        // Enough health to be there still after two shells.
+        let sq = w.squads.get_mut(&foe).unwrap();
+        sq.hold_fire = true;
+        sq.hp_per_model *= 10.0;
+        sq.model_hps.fill(sq.hp_per_model);
+        sq.current_model_hp = sq.hp_per_model;
+    }
     w.smoke_clouds.push(SmokeCloud {
         id: 9001,
         x: 0.0,

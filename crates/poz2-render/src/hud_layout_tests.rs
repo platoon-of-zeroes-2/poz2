@@ -238,6 +238,28 @@ fn the_blocks_of_the_hud_never_overlap_in_either_layout() {
     assert!(problems.is_empty(), "{} overlaps:\n{}", problems.len(), problems[..problems.len().min(40)].join("\n"));
 }
 
+/// Compact with the unit bar at the top right, as Classic has it: clear of everything too.
+#[test]
+fn playtest_fix_the_compact_roster_also_stands_at_the_top_right() {
+    for (w, h) in SCREENS {
+        let top = GameOptions {
+            compact_unit_bar_position: UnitBarPosition::TopRight,
+            ..options(HudLayout::Compact, HudScale::Auto, MinimapSize::Standard)
+        };
+        let mut app = hud(w, h, top);
+        pick_commander(&mut app);
+        let screen = Vec2::new(w, h) / app.world().resource::<UiScale>().0;
+        let blocks = blocks(&mut app, HudLayout::Compact);
+        let roster = &blocks.iter().find(|(name, _)| *name == "roster").unwrap().1;
+        assert!(roster.iter().all(|r| r.min.x > screen.x * 0.5 && r.max.x <= screen.x && r.max.y < screen.y * 0.6), "{w}x{h}: {roster:?}");
+        for (name, rects) in blocks.iter().filter(|(name, _)| *name != "roster") {
+            for (a, b) in roster.iter().flat_map(|a| rects.iter().map(move |b| (a, b))) {
+                assert!(!overlap(*a, *b), "{w}x{h}: {a:?} over {name} {b:?}");
+            }
+        }
+    }
+}
+
 /// Where Company of Heroes 3 has things.
 #[test]
 fn compact_has_everything_where_coh3_has_it() {
@@ -339,6 +361,9 @@ fn the_layout_changes_live_and_classic_comes_back_as_it_was() {
         choose(&mut app, size, compact());
         assert_eq!(picture(&mut app), first);
     }
+    // The unit's description has no room on the Compact card; its numbers stay.
+    let described = with::<crate::gui::SelectedUnitDescText>(&mut app);
+    assert!(!described.is_empty() && described.iter().all(|e| rect_of(app.world(), *e).is_none()));
     // Moving the Classic unit bar changes nothing here.
     choose(&mut app, size, GameOptions { unit_bar_position: UnitBarPosition::Bottom, ..compact() });
     assert_eq!(picture(&mut app), first);

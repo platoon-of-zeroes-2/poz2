@@ -262,7 +262,7 @@ pub(crate) fn arrange_compact(world: &mut World) {
     for &row in parts.get(&HudPart::WrapRow).into_iter().flatten() {
         reshape(world, row, |n| (n.flex_wrap, n.column_gap) = (FlexWrap::Wrap, Val::Px(6.0)));
     }
-    arrange_unit_card(world, &one);
+    arrange_unit_card(world, attic, &one);
     arrange_resources(world, one(HudPart::Resources));
 
     if let Some(card) = one(HudPart::CommandCard) {
@@ -324,7 +324,7 @@ pub(crate) fn arrange_compact(world: &mut World) {
 
 /// The taskbar becomes a card: portrait at the top left, the soldiers' health and the unit's
 /// numbers beside it, its upgrades along the foot.
-fn arrange_unit_card(world: &mut World, one: &impl Fn(HudPart) -> Option<Entity>) {
+fn arrange_unit_card(world: &mut World, attic: Entity, one: &impl Fn(HudPart) -> Option<Entity>) {
     if let Some(deck) = one(HudPart::Deck) {
         world.entity_mut(deck).remove::<(FollowsMinimap, StandardNode)>().insert(CompactDock::UnitCard);
         reshape(world, deck, |n| (n.left, n.right) = (Val::Auto, Val::Px(FIXED_CARD_W)));
@@ -349,8 +349,8 @@ fn arrange_unit_card(world: &mut World, one: &impl Fn(HudPart) -> Option<Entity>
             (n.min_width, n.overflow) = (Val::Px(0.0), Overflow::clip());
         });
         // The soldiers' health row is put wherever the (hidden) veterancy line stands: right
-        // under the title and the status row. The long texts go last, where running out of
-        // room costs least.
+        // under the title and the status row. The numbers go last, where running out of room
+        // costs least; the unit's description has no room here at all.
         let health = world
             .spawn(Node { flex_direction: FlexDirection::Column, flex_shrink: 0.0, ..default() })
             .id();
@@ -358,10 +358,11 @@ fn arrange_unit_card(world: &mut World, one: &impl Fn(HudPart) -> Option<Entity>
             world.entity_mut(vet).set_parent(health);
         }
         world.entity_mut(column).insert_children(2, &[health]);
-        let mut texts = all_with::<SelectedUnitStatsText>(world);
-        texts.extend(all_with::<SelectedUnitDescText>(world));
-        for text in texts {
+        for text in all_with::<SelectedUnitStatsText>(world) {
             world.entity_mut(text).remove_parent().set_parent(column);
+        }
+        for text in all_with::<SelectedUnitDescText>(world) {
+            world.entity_mut(text).set_parent(attic);
         }
     }
     let Some(bar) = one(HudPart::MainBar) else { return };
@@ -518,7 +519,10 @@ pub(crate) fn place_compact(
             want.top = Val::Px(if compact { map_h - 20.0 } else { -18.0 });
         }
         if roster && compact {
-            want = roster_node(canvas, k);
+            want = match options.as_deref().map(GameOptions::unit_bar) {
+                Some(UnitBarPosition::TopRight) => UnitBarPosition::TopRight.node(),
+                _ => roster_node(canvas, k),
+            };
         }
         if *node != want {
             *node = want;
@@ -540,8 +544,9 @@ pub(crate) fn fit_roster_lines(
 ) {
     let card = ROSTER_CARD_PX
         * if options.as_ref().is_some_and(|o| o.large_roster_cards) { crate::qol::LARGE_ROSTER_CARD } else { 1.0 };
-    let (layout, place) = options.map_or_else(Default::default, |o| (o.hud_layout, o.unit_bar_position));
+    let (layout, place) = options.map_or_else(Default::default, |o| (o.hud_layout, o.unit_bar()));
     let (wrap, justify, gap) = match layout {
+        _ if place == UnitBarPosition::TopRight => (FlexWrap::Wrap, JustifyContent::FlexEnd, 6.0),
         HudLayout::Classic => (FlexWrap::Wrap, JustifyContent::FlexEnd, 6.0),
         HudLayout::Compact => (FlexWrap::WrapReverse, JustifyContent::Center, 4.0),
     };

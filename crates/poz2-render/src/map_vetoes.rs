@@ -2,9 +2,9 @@
 //! the community maps found on this machine.
 //!
 //! **Vetoes.** Every match size has up to three of its own. [`MapVetoes`] keeps them in
-//! `map_vetoes.json` and in step with the War Room's, and has a panel of its own on the main
-//! menu. No queue ever holds more than
-//! [`poz2_net::MAX_VETOES_PER_PLAYER`]: the matchmaker refuses a ticket with more.
+//! `map_vetoes.json` and in step with the War Room's, where they are struck. No queue ever
+//! holds more than [`poz2_net::MAX_VETOES_PER_PLAYER`]: the matchmaker refuses a ticket with
+//! more.
 //!
 //! **Community maps.** At the start a background thread looks for map archives
 //! ([`poz2_map::scan_community_maps`]). The good ones appear in the lobby's map browser under
@@ -16,26 +16,17 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use bevy::prelude::*;
-use bevy::ui::FocusPolicy;
-use poz2_map::{CommunityMap, MapCatalogEntry};
+use poz2_map::CommunityMap;
 use poz2_net::{MAX_VETOES_PER_PLAYER, TeamSize, ranked_map_pool};
 use poz2_vfs::{ModKind, ModManifest, ModOrigin, ModRecord, ModRegistry, Vfs};
 use serde::{Deserialize, Serialize};
 
 use crate::VfsResource;
-use crate::asset_packer_ui::spawn_menu_corner_button;
 use crate::lobby::online::{OnlineState, handle_online_buttons, sync_online_ui};
-use crate::lobby::widgets::{button, row, text};
-use crate::lobby::{
-    BRASS, BRASS_DIM, GO_EDGE, GUNMETAL_PANEL, LobbyState, MILITARY_BRASS, MUTED, PAPER, ROW_BG, STEEL_EDGE,
-    button_hover_style, set_display,
-};
+use crate::lobby::LobbyState;
 
 /// Next to `last_lobby.json` in the config folder.
 const SAVE_FILE: &str = "map_vetoes.json";
-const STRUCK_RED: Color = Color::srgb(0.42, 0.13, 0.11);
-const PANEL_W: f32 = 900.0;
-const MAP_BUTTON_W: f32 = 280.0;
 
 // ---------------------------------------------------------------------------------------
 // The vetoes
@@ -101,35 +92,12 @@ impl MapVetoes {
         self.by_mode.get(&mode).map_or(&[], Vec::as_slice)
     }
 
-    /// The maps `mode` can still land on.
-    pub fn open_pool(&self, mode: TeamSize) -> Vec<String> {
-        let struck = self.of(mode);
-        ranked_map_pool(mode).into_iter().filter(|map| !struck.contains(map)).collect()
-    }
-
     /// Replace the vetoes of `mode`, within the rules, and save them.
     fn set(&mut self, mode: TeamSize, maps: &[String]) {
         self.by_mode.insert(mode, allowed(mode, maps));
         if let Err(e) = self.save() {
             eprintln!("Warning: map vetoes not saved: {e}");
         }
-    }
-
-    /// Strike `map` from `mode`, or take it back. Refused, with the reason, when the queue
-    /// does not play it or no veto is left.
-    fn toggle(&mut self, mode: TeamSize, map: &str) -> Result<(), String> {
-        let mut maps = self.of(mode).to_vec();
-        if let Some(at) = maps.iter().position(|m| m == map) {
-            maps.remove(at);
-        } else if !ranked_map_pool(mode).iter().any(|m| m == map) {
-            return Err(format!("The {} queue does not play that map.", mode.label()));
-        } else if maps.len() >= MAX_VETOES_PER_PLAYER {
-            return Err(format!("At most {MAX_VETOES_PER_PLAYER} vetoes: take one back first."));
-        } else {
-            maps.push(map.to_string());
-        }
-        self.set(mode, &maps);
-        Ok(())
     }
 }
 
@@ -152,41 +120,6 @@ fn sync_with_automatch(mut vetoes: ResMut<MapVetoes>, mut online: ResMut<OnlineS
     }
 }
 
-// ---------------------------------------------------------------------------------------
-// The panel
-// ---------------------------------------------------------------------------------------
-
-#[derive(Resource)]
-pub(crate) struct VetoPanel {
-    pub(crate) open: bool,
-    mode: TeamSize,
-    notice: String,
-}
-
-#[derive(Component, Debug, Clone, PartialEq, Eq)]
-enum VetoButton {
-    Open,
-    Mode(TeamSize),
-    Map(String),
-    Clear,
-    Close,
-}
-
-#[derive(Component)]
-struct VetoScreen;
-
-#[derive(Component)]
-struct VetoBody;
-
-/// Everything the panel shows. It is rebuilt when this changes.
-#[derive(Clone, PartialEq)]
-struct VetoView {
-    mode: TeamSize,
-    notice: String,
-    /// Stem, title, struck.
-    maps: Vec<(String, String, bool)>,
-}
-
 pub(crate) struct MapVetoesPlugin {
     /// Read and write the player's files. Off in capture and bench runs.
     pub live: bool,
@@ -196,16 +129,8 @@ impl Plugin for MapVetoesPlugin {
     fn build(&self, app: &mut App) {
         let path = crate::lobby::default_last_lobby_path().map(|p| p.with_file_name(SAVE_FILE));
         app.insert_resource(MapVetoes::load(path.filter(|_| self.live)))
-            .insert_resource(VetoPanel { open: false, mode: TeamSize::OneVOne, notice: String::new() })
             .init_resource::<CommunityScan>()
-            .add_systems(Startup, spawn_veto_screen)
-            .add_systems(
-                Update,
-                (sync_with_automatch, press_veto_buttons, show_veto_screen)
-                    .chain()
-                    .after(handle_online_buttons)
-                    .before(sync_online_ui),
-            )
+            .add_systems(Update, sync_with_automatch.after(handle_online_buttons).before(sync_online_ui))
             .add_systems(
                 Update,
                 add_community_maps
@@ -216,169 +141,6 @@ impl Plugin for MapVetoesPlugin {
             app.add_systems(Startup, start_community_scan);
         }
     }
-}
-
-fn spawn_veto_screen(mut commands: Commands) {
-    spawn_menu_corner_button(&mut commands, 0, VetoButton::Open, "MAP VETOES");
-    commands
-        .spawn((
-            VetoScreen,
-            Node {
-                position_type: PositionType::Absolute,
-                width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
-                display: Display::None,
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.02, 0.02, 0.025, 0.72)),
-            FocusPolicy::Block,
-            GlobalZIndex(209),
-        ))
-        .with_children(|screen| {
-            screen.spawn((
-                VetoBody,
-                Node {
-                    width: Val::Px(PANEL_W),
-                    max_width: Val::Percent(96.0),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(10.0),
-                    padding: UiRect::all(Val::Px(16.0)),
-                    border: UiRect::all(Val::Px(2.0)),
-                    ..default()
-                },
-                BackgroundColor(GUNMETAL_PANEL),
-                BorderColor(STEEL_EDGE),
-            ));
-        });
-}
-
-/// The map's name in the lobby, or its file name made readable.
-fn map_title(stem: &str, catalog: &[MapCatalogEntry]) -> String {
-    let file = format!("/{stem}.sgb");
-    if let Some(entry) = catalog.iter().find(|e| e.scenario_path.ends_with(&file)) {
-        return entry.display_name.clone();
-    }
-    let words = stem.split('_').filter(|w| !w.is_empty() && !w.starts_with(|c: char| c.is_ascii_digit()));
-    let capital = |w: &str| w[..1].to_uppercase() + &w[1..];
-    words.map(capital).collect::<Vec<_>>().join(" ")
-}
-
-fn press_veto_buttons(
-    pressed: Query<(&Interaction, &VetoButton), Changed<Interaction>>,
-    keys: Res<ButtonInput<KeyCode>>,
-    mut panel: ResMut<VetoPanel>,
-    mut vetoes: ResMut<MapVetoes>,
-    mut online: ResMut<OnlineState>,
-) {
-    if panel.open && keys.just_pressed(KeyCode::Escape) {
-        panel.open = false;
-    }
-    for (interaction, kind) in &pressed {
-        if *interaction != Interaction::Pressed {
-            continue;
-        }
-        let mode = panel.mode;
-        let edit = matches!(kind, VetoButton::Map(_) | VetoButton::Clear);
-        if edit && online.modes().contains(&mode) && online.searching() {
-            panel.notice = "Cancel the running search to change its vetoes.".into();
-            continue;
-        }
-        panel.notice.clear();
-        match kind {
-            VetoButton::Open => {
-                panel.open = true;
-                panel.mode = online.am_mode;
-            }
-            VetoButton::Close => panel.open = false,
-            VetoButton::Mode(mode) => panel.mode = *mode,
-            VetoButton::Map(map) => {
-                if let Err(why) = vetoes.toggle(mode, map) {
-                    panel.notice = why;
-                }
-            }
-            VetoButton::Clear => vetoes.set(mode, &[]),
-        }
-        if edit {
-            online.am_vetoes.insert(mode, vetoes.of(mode).to_vec());
-        }
-    }
-}
-
-fn show_veto_screen(
-    mut commands: Commands,
-    panel: Res<VetoPanel>,
-    vetoes: Res<MapVetoes>,
-    lobby: Res<LobbyState>,
-    mut screens: Query<&mut Node, With<VetoScreen>>,
-    bodies: Query<Entity, With<VetoBody>>,
-    mut buttons: Query<(&VetoButton, &Interaction, &mut BackgroundColor, &mut BorderColor)>,
-    mut shown: Local<Option<VetoView>>,
-) {
-    let open = panel.open && lobby.open;
-    for mut node in &mut screens {
-        set_display(&mut node, open);
-    }
-    for (kind, interaction, mut bg, mut edge) in &mut buttons {
-        let (fill, border) = match kind {
-            VetoButton::Mode(mode) if *mode == panel.mode => (BRASS_DIM, GO_EDGE),
-            VetoButton::Map(map) if vetoes.of(panel.mode).contains(map) => (STRUCK_RED, GO_EDGE),
-            VetoButton::Open | VetoButton::Mode(_) | VetoButton::Close => (ROW_BG, BRASS),
-            VetoButton::Map(_) | VetoButton::Clear => (ROW_BG, STEEL_EDGE),
-        };
-        let (fill, border) = button_hover_style(fill, border, *interaction);
-        bg.set_if_neq(BackgroundColor(fill));
-        edge.set_if_neq(BorderColor(border));
-    }
-    if !open {
-        return;
-    }
-    let struck = vetoes.of(panel.mode);
-    let line = |map: String| (map_title(&map, &lobby.catalog), struck.contains(&map), map);
-    let maps = ranked_map_pool(panel.mode).into_iter().map(line).map(|(title, on, map)| (map, title, on)).collect();
-    let view = VetoView { mode: panel.mode, notice: panel.notice.clone(), maps };
-    if shown.as_ref() == Some(&view) {
-        return;
-    }
-    let left = vetoes.open_pool(panel.mode).len();
-    if let Ok(body) = bodies.get_single() {
-        commands.entity(body).despawn_descendants().with_children(|p| spawn_veto_panel(p, &view, left));
-        *shown = Some(view);
-    }
-}
-
-fn spawn_veto_panel(p: &mut ChildBuilder<'_>, view: &VetoView, left: usize) {
-    text(p, "AUTOMATCH MAP VETOES", 20.0, MILITARY_BRASS, None, ());
-    text(
-        p,
-        "Strike up to three maps of each match size. Vetoes are wishes: they never keep you from a match.",
-        13.0,
-        PAPER,
-        None,
-        (),
-    );
-    p.spawn(row(8.0)).with_children(|r| {
-        for mode in TeamSize::AUTOMATCH {
-            button(r, VetoButton::Mode(mode), mode.label(), (), Val::Px(110.0), 36.0, 16.0, ROW_BG, BRASS);
-        }
-    });
-    p.spawn(Node { flex_wrap: FlexWrap::Wrap, row_gap: Val::Px(6.0), ..row(8.0) }).with_children(|grid| {
-        for (map, title, struck) in &view.maps {
-            let label = if *struck { format!("X  {title}") } else { title.clone() };
-            let fill = if *struck { STRUCK_RED } else { ROW_BG };
-            let kind = VetoButton::Map(map.clone());
-            button(grid, kind, &label, (), Val::Px(MAP_BUTTON_W), 34.0, 14.0, fill, STEEL_EDGE);
-        }
-    });
-    let used = view.maps.len() - left;
-    let count = format!("{used} of {MAX_VETOES_PER_PLAYER} vetoes used, {left} maps left in the {} pool", view.mode.label());
-    text(p, &count, 14.0, MUTED, None, ());
-    text(p, if view.notice.is_empty() { " " } else { &view.notice }, 14.0, GO_EDGE, None, ());
-    p.spawn(row(8.0)).with_children(|r| {
-        button(r, VetoButton::Clear, "CLEAR", (), Val::Px(130.0), 36.0, 14.0, ROW_BG, STEEL_EDGE);
-        button(r, VetoButton::Close, "CLOSE", (), Val::Px(130.0), 36.0, 14.0, ROW_BG, BRASS);
-    });
 }
 
 // ---------------------------------------------------------------------------------------
@@ -491,9 +253,6 @@ fn add_community_maps(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::asset_packer_ui::AssetPackerPlugin;
-    use crate::main_menu::{MainMenu, spawn_main_menu};
-    use crate::ui_chrome_tests::{cut_texts, overlap, rect_of, ui_app, with};
 
     const ONE: TeamSize = TeamSize::OneVOne;
     const FOUR: TeamSize = TeamSize::FourVFour;
@@ -515,14 +274,11 @@ mod tests {
         }
     }
 
-    fn app(w: f32, h: f32) -> App {
-        let mut app = ui_app(w, h);
+    fn app() -> App {
+        let mut app = App::new();
         app.insert_resource(LobbyState::new(Vec::new(), "maps/test.sgb", true))
-            .insert_resource(MainMenu { shown: true })
             .init_resource::<OnlineState>()
-            .add_plugins((MapVetoesPlugin { live: false }, AssetPackerPlugin { remember: false }))
-            .add_systems(Startup, spawn_main_menu)
-            .add_systems(Update, crate::lobby::fit_lobby_button_labels.after(show_veto_screen));
+            .add_plugins(MapVetoesPlugin { live: false });
         settle(&mut app);
         app
     }
@@ -533,42 +289,15 @@ mod tests {
         }
     }
 
-    fn click(app: &mut App, kind: &VetoButton) {
-        let found = with::<VetoButton>(app).into_iter().find(|e| app.world().get::<VetoButton>(*e) == Some(kind));
-        let found = found.expect("the button");
-        assert!(rect_of(app.world(), found).is_some(), "{kind:?} is on screen");
-        app.world_mut().entity_mut(found).insert(Interaction::Pressed);
-        app.world_mut().run_schedule(Update);
-        if let Ok(mut e) = app.world_mut().get_entity_mut(found) {
-            e.insert(Interaction::None);
-        }
-        settle(app);
-    }
-
     #[test]
     fn no_queue_holds_more_vetoes_than_the_matchmaker_takes() {
         let mut vetoes = MapVetoes::default();
         let pool = ranked_map_pool(ONE);
-        for map in &pool[..MAX_VETOES_PER_PLAYER] {
-            vetoes.toggle(ONE, map).unwrap();
-        }
-        assert!(vetoes.toggle(ONE, &pool[MAX_VETOES_PER_PLAYER]).unwrap_err().contains("At most"));
+        vetoes.set(ONE, &pool);
         assert_eq!(vetoes.of(ONE), &pool[..MAX_VETOES_PER_PLAYER]);
         assert!(vetoes.of(FOUR).is_empty(), "each queue has its own");
-        vetoes.toggle(ONE, &pool[0]).unwrap();
-        vetoes.toggle(ONE, &pool[MAX_VETOES_PER_PLAYER]).unwrap();
-        assert!(vetoes.toggle(ONE, "no_such_map").is_err());
-    }
-
-    #[test]
-    fn the_open_pool_is_the_ranked_pool_without_the_struck_maps() {
-        let mut vetoes = MapVetoes::default();
-        let pool = ranked_map_pool(ONE);
-        assert_eq!(vetoes.open_pool(ONE), pool);
-        vetoes.toggle(ONE, &pool[1]).unwrap();
-        let open = vetoes.open_pool(ONE);
-        assert_eq!(open.len(), pool.len() - 1);
-        assert!(!open.contains(&pool[1]) && open.iter().all(|m| pool.contains(m)));
+        vetoes.set(ONE, &["no_such_map".to_string()]);
+        assert!(vetoes.of(ONE).is_empty());
         for mode in TeamSize::AUTOMATCH {
             assert!(ranked_map_pool(mode).len() > MAX_VETOES_PER_PLAYER, "{mode:?} always keeps a map");
         }
@@ -580,7 +309,7 @@ mod tests {
         let path = dir.0.join("config").join(SAVE_FILE);
         let pool = ranked_map_pool(FOUR);
         let mut vetoes = MapVetoes::load(Some(path.clone()));
-        vetoes.toggle(FOUR, &pool[2]).unwrap();
+        vetoes.set(FOUR, &pool[2..3]);
         assert_eq!(MapVetoes::load(Some(path.clone())).of(FOUR), [pool[2].clone()]);
 
         std::fs::write(&path, b"{ not json").unwrap();
@@ -595,7 +324,7 @@ mod tests {
 
     #[test]
     fn the_war_room_keeps_three_vetoes_of_each_size() {
-        let mut app = app(1920.0, 1080.0);
+        let mut app = app();
         let (one, four) = (ranked_map_pool(ONE), ranked_map_pool(FOUR));
         let online = |app: &mut App, f: &dyn Fn(&mut OnlineState)| {
             f(&mut app.world_mut().resource_mut::<OnlineState>());
@@ -615,64 +344,11 @@ mod tests {
         assert_eq!(app.world().resource::<MapVetoes>().of(ONE), [one[0].clone()]);
     }
 
-    #[test]
-    fn the_veto_panel_strikes_maps_up_to_the_cap() {
-        let mut app = app(1920.0, 1080.0);
-        let pool = ranked_map_pool(ONE);
-        click(&mut app, &VetoButton::Open);
-        for map in &pool[..=MAX_VETOES_PER_PLAYER] {
-            click(&mut app, &VetoButton::Map(map.clone()));
-        }
-        assert_eq!(app.world().resource::<MapVetoes>().of(ONE), &pool[..MAX_VETOES_PER_PLAYER]);
-        assert_eq!(app.world().resource::<OnlineState>().vetoes_of(ONE), &pool[..MAX_VETOES_PER_PLAYER]);
-        assert!(app.world().resource::<VetoPanel>().notice.contains("At most"));
-
-        app.world_mut().resource_mut::<OnlineState>().am_since = Some(std::time::Instant::now());
-        click(&mut app, &VetoButton::Clear);
-        assert_eq!(app.world().resource::<MapVetoes>().of(ONE).len(), MAX_VETOES_PER_PLAYER, "a search is on");
-        app.world_mut().resource_mut::<OnlineState>().am_since = None;
-        click(&mut app, &VetoButton::Clear);
-        assert!(app.world().resource::<OnlineState>().vetoes_of(ONE).is_empty());
-        click(&mut app, &VetoButton::Mode(FOUR));
-        click(&mut app, &VetoButton::Map(ranked_map_pool(FOUR)[0].clone()));
-        assert_eq!(app.world().resource::<MapVetoes>().of(FOUR).len(), 1);
-        assert!(app.world().resource::<OnlineState>().vetoes_of(ONE).is_empty(), "another queue's");
-        assert_eq!(app.world().resource::<OnlineState>().vetoes_of(FOUR).len(), 1);
-        click(&mut app, &VetoButton::Close);
-        let screen = with::<VetoScreen>(&mut app)[0];
-        assert!(rect_of(app.world(), screen).is_none());
-    }
-
-    #[test]
-    fn the_veto_panel_fits_every_window() {
-        for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0), (3840.0, 2160.0)] {
-            let mut app = app(w, h);
-            click(&mut app, &VetoButton::Open);
-            for mode in TeamSize::AUTOMATCH {
-                click(&mut app, &VetoButton::Mode(mode));
-                let k = 1.0 / app.world().resource::<UiScale>().0;
-                let screen = Rect::new(0.0, 0.0, w * k, h * k);
-                let mut boxes: Vec<Rect> = Vec::new();
-                for e in with::<VetoButton>(&mut app) {
-                    if app.world().get::<VetoButton>(e) == Some(&VetoButton::Open) {
-                        continue;
-                    }
-                    let rect = rect_of(app.world(), e).expect("shown");
-                    assert!(screen.contains(rect.min) && screen.contains(rect.max), "{w}x{h}: {rect:?}");
-                    assert!(boxes.iter().all(|b| !overlap(rect, *b)), "{w}x{h}: {rect:?}");
-                    boxes.push(rect);
-                }
-                assert_eq!(boxes.len(), 4 + ranked_map_pool(mode).len() + 2);
-                assert_eq!(cut_texts(&mut app), Vec::<String>::new(), "{w}x{h}");
-            }
-        }
-    }
-
     fn found(path: &str, file: &str) -> CommunityMap {
         CommunityMap {
             file: file.into(),
             sha256: "ab".repeat(32),
-            entry: MapCatalogEntry {
+            entry: poz2_map::MapCatalogEntry {
                 scenario_path: path.into(),
                 display_name: "Somewhere".into(),
                 max_players: 2,
@@ -712,7 +388,7 @@ mod tests {
 
     #[test]
     fn found_maps_join_the_lobby_once_it_is_open() {
-        let mut app = app(1280.0, 720.0);
+        let mut app = app();
         let map = found("data/scenarios/mp/community/2p_x/2p_x.sgb", "/m/x.sga");
         let handle = std::thread::spawn(move || FoundMaps { maps: vec![map], vfs: None, mod_ids: Vec::new() });
         while !handle.is_finished() {

@@ -203,7 +203,7 @@ impl SimWorld {
         }
         for d in &self.field_defenses {
             if d.kind == FieldDefenseKind::Bunker
-                && d.bunker_upgrade == BunkerUpgrade::Medic
+                && d.bunker_upgrade.has(BunkerUpgrade::Medic)
                 && !d.destroyed
                 && d.hp > 0.0
                 && d.build_progress >= 0.999
@@ -431,19 +431,17 @@ impl SimWorld {
     /// One walking step toward the goal, steering round blocked ground and kept on the map.
     fn attendant_step(&self, ax: f32, az: f32, gx: f32, gz: f32, step: f32) -> (f32, f32) {
         let heading = (gx - ax).patan2(gz - az);
-        let half_w = self.playable_width * 0.5 - 1.0;
-        let half_h = self.playable_height * 0.5 - 1.0;
-        let clamp = |x: f32, z: f32| (x.clamp(-half_w, half_w), z.clamp(-half_h, half_h));
+        let bounds = self.playable_bounds().inset(1.0);
         let start_blocked = self.nav.is_blocked_world(ax, az);
         for turn in [0.0f32, 0.6, -0.6, 1.2, -1.2] {
             let h = heading + turn;
-            let (x, z) = clamp(ax + h.psin() * step, az + h.pcos() * step);
+            let (x, z) = bounds.clamp(ax + h.psin() * step, az + h.pcos() * step);
             // Leaving a building's own footprint is always allowed.
             if start_blocked || !self.nav.is_blocked_world(x, z) {
                 return (x, z);
             }
         }
-        clamp(ax + heading.psin() * step, az + heading.pcos() * step)
+        bounds.clamp(ax + heading.psin() * step, az + heading.pcos() * step)
     }
 
     /// Kill an attendant: it lies where it fell until it respawns at home.
@@ -459,13 +457,14 @@ impl SimWorld {
         self.last_attendant_deaths.push(id);
     }
 
-    /// Damage attendants inside a blast. `source_team` spares the firing team's own.
+    /// Damage attendants inside a blast, each at his own distance through `profile`, like the
+    /// men of a squad. `source_team` spares the firing team's own.
     pub(crate) fn blast_attendants(
         &mut self,
-        bx: f32,
-        bz: f32,
+        (bx, bz): (f32, f32),
         radius: f32,
         max_dmg: f32,
+        profile: &crate::stats::AoeProfile,
         source_team: Option<TeamId>,
     ) {
         if radius <= 0.0 || max_dmg <= 0.0 {
@@ -480,8 +479,7 @@ impl SimWorld {
             if d > radius {
                 continue;
             }
-            let falloff = (1.0 - d / radius).clamp(0.15, 1.0);
-            a.hp -= max_dmg * falloff;
+            a.hp -= max_dmg * profile.falloff(d, radius);
             if a.hp <= 0.0 {
                 self.kill_attendant(i);
             }
@@ -490,11 +488,35 @@ impl SimWorld {
 
     /// Enemy squads with nothing better to shoot fire on exposed attendants in range.
     pub(crate) fn fire_at_attendants(&mut self) {
-        if !self.attendants.iter().any(|a| a.alive) {
-            return;
+        let alive: Vec<usize> =
+            (0..self.attendants.len()).filter(|&i| self.attendants[i].alive).collect();
+        let targets: Vec<(TeamId, f32, f32)> = alive
+            .iter()
+            .map(|&i| &self.attendants[i])
+            .map(|a| (a.team, a.x, a.z))
+            .collect();
+        for hit in self.fire_at_lone_men(&targets) {
+            self.last_shots.extend(hit.shot);
+            let idx = alive[hit.target];
+            let a = &mut self.attendants[idx];
+            if !a.alive {
+                continue;
+            }
+            a.hp -= hit.damage;
+            if a.hp <= 0.0 {
+                self.kill_attendant(idx);
+            }
         }
-        let tick = self.tick;
-        let mut hits: Vec<(usize, f32, Option<ShotEvent>)> = Vec::new();
+    }
+
+    /// The fire of every squad with nothing better to shoot on `men` (team and place): lone
+    /// men who are no squad, such as medics and fleeing gun crews. Each squad fires at the
+    /// nearest enemy one it can see and hit.
+    pub(crate) fn fire_at_lone_men(&self, men: &[(TeamId, f32, f32)]) -> Vec<LoneManHit> {
+        let mut hits = Vec::new();
+        if men.is_empty() {
+            return hits;
+        }
         for sh in self.squads.values() {
             if sh.models == 0
                 || sh.boarded_in.is_some()
@@ -503,27 +525,24 @@ impl SimWorld {
                 || sh.weapon.is_mortar
                 || matches!(sh.role, SquadRole::Mortar | SquadRole::RocketArtillery)
                 || sh.weapon.damage <= 0.0
-                || sh.weapon.range_far <= 0.0
+                || !sh.weapon_online()
+                || !sh.is_deployed()
             {
                 continue;
             }
             let range = sh.weapon.range_far.min(sh.vision_radius.max(1.0));
             let r2 = range * range;
-            let mut best: Option<(f32, usize)> = None;
-            for (i, a) in self.attendants.iter().enumerate() {
-                if !a.alive || a.team == sh.team {
-                    continue;
-                }
-                // Milestone 55 (BUG-100): only a medic the squad's team can see.
-                if !self.is_point_visible_to_team(sh.team, a.x, a.z) {
-                    continue;
-                }
-                let d2 = dist_sq(sh.x, sh.z, a.x, a.z);
-                if d2 <= r2 && best.is_none_or(|(bd, _)| d2 < bd) {
-                    best = Some((d2, i));
-                }
-            }
-            let Some((_, idx)) = best else {
+            let nearest = men
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| m.0 != sh.team)
+                .map(|(i, m)| (dist_sq(sh.x, sh.z, m.1, m.2), i))
+                .filter(|&(d2, i)| {
+                    // Milestone 55 (BUG-100): only a man the squad's team can see.
+                    d2 <= r2 && self.is_point_visible_to_team(sh.team, men[i].1, men[i].2)
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            let Some((_, target)) = nearest else {
                 continue;
             };
             // A squad already fighting another squad keeps that fight.
@@ -533,13 +552,14 @@ impl SimWorld {
                     && t.boarded_in.is_none()
                     && !t.stealthed
                     && dist_sq(sh.x, sh.z, t.x, t.z) <= r2
+                    && self.is_squad_visible_to_team(t.id, sh.team)
             });
             if busy {
                 continue;
             }
-            let a = &self.attendants[idx];
-            if self.line_blocked_by_smoke(sh.x, sh.z, a.x, a.z)
-                || self.hedgerow_blocks_direct_fire(sh, a.x, a.z)
+            let (_, x, z) = men[target];
+            if self.line_blocked_by_smoke(sh.x, sh.z, x, z)
+                || self.hedgerow_blocks_direct_fire(sh, x, z)
             {
                 continue;
             }
@@ -557,30 +577,35 @@ impl SimWorld {
             let dps = sh.weapon.damage * shooters * acc.min(1.0) / cooldown;
             let period = ((cooldown * SIM_TICK_HZ as f32).round() as u64).max(1);
             // One tracer per weapon cycle; the damage itself is spread over every tick.
-            let visible = (tick + u64::from(sh.id)).is_multiple_of(period);
-            let shot = visible.then(|| ShotEvent {
-                from: (sh.x, sh.z),
-                to: (a.x, a.z),
-                team: sh.team,
-                is_cannon: sh.weapon.is_cannon,
-                hit: true,
-                penetrated: true,
-                is_sniper: sh.is_true_sniper(),
-                sniper_kill: false,
-                weapon_stem: crate::combat::weapon_stem::WeaponStem::EMPTY,
+            let visible = (self.tick + u64::from(sh.id)).is_multiple_of(period);
+            hits.push(LoneManHit {
+                target,
+                shooter: sh.id,
+                damage: dps * SIM_DT,
+                shot: visible.then(|| ShotEvent {
+                    shooter_id: Some(sh.id),
+                    hardpoint: Some(sh.main_hardpoint()),
+                    from: (sh.x, sh.z),
+                    to: (x, z),
+                    team: sh.team,
+                    is_cannon: sh.weapon.is_cannon,
+                    hit: true,
+                    penetrated: true,
+                    is_sniper: sh.is_true_sniper(),
+                    sniper_kill: false,
+                    weapon_stem: crate::combat::weapon_stem::WeaponStem::EMPTY,
+                }),
             });
-            hits.push((idx, dps * SIM_DT, shot));
         }
-        for (idx, dmg, shot) in hits {
-            self.last_shots.extend(shot);
-            let a = &mut self.attendants[idx];
-            if !a.alive {
-                continue;
-            }
-            a.hp -= dmg;
-            if a.hp <= 0.0 {
-                self.kill_attendant(idx);
-            }
-        }
+        hits
     }
+}
+
+/// One tick of a squad's fire on a lone man ([`SimWorld::fire_at_lone_men`]).
+pub(crate) struct LoneManHit {
+    /// Index into the men fired at.
+    pub target: usize,
+    pub shooter: SquadId,
+    pub damage: f32,
+    pub shot: Option<ShotEvent>,
 }

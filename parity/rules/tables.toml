@@ -1,0 +1,226 @@
+# Embedded tables that copy retail data, and how to derive each one from the archive.
+#
+# derive    function in tools/parity-engine/tables.py
+# key       position or field name of the blueprint stem in a row (default 0)
+# columns   positions or field names to compare, in the order the derivation returns them
+# coverage  full: every blueprint in scope must have a row
+#           rows: only the rows present are checked, because Rust code picks the rows
+# explain   what a missing row means, when it is not simply an error
+
+[[table]]
+name = "RETAIL_PROP_COVER"
+crate = "poz2-map"
+derive = "prop_cover"
+columns = [1]
+
+[[table]]
+name = "RETAIL_PROP_CRUSH"
+crate = "poz2-map"
+derive = "prop_crush"
+columns = [1, 2, 3]
+coverage = "rows"
+
+[[table]]
+name = "RETAIL_WALL_PROPS"
+crate = "poz2-map"
+derive = "wall_props"
+columns = [1, 2, 3, 4]
+
+[[table]]
+name = "RETAIL_VEHICLE_PROPS"
+crate = "poz2-map"
+derive = "vehicle_props"
+key = "stem"
+columns = ["hp", "cover_level", "half_len", "half_width"]
+
+[[table]]
+name = "RETAIL_LARGE_COVER_PROPS"
+crate = "poz2-map"
+derive = "boxes"
+columns = [1, 2, 3, 4, 5]
+coverage = "rows"
+
+[[table]]
+name = "RETAIL_SOLID_PROPS"
+crate = "poz2-map"
+derive = "solid_props"
+columns = [1, 2, 3, 4, 5, 6]
+coverage = "rows"
+
+[[table]]
+name = "RETAIL_SIGHT_BLOCKERS"
+crate = "poz2-map"
+derive = "sight_blockers"
+columns = [1, 2, 3, 4]
+
+[[table]]
+name = "RETAIL_HOUSES_SEEN_THROUGH"
+crate = "poz2-map"
+derive = "houses_seen_through"
+
+[[table]]
+name = "RETAIL_HOLDS"
+crate = "poz2-map"
+derive = "map_holds"
+columns = [1, 2]
+
+[[table]]
+name = "RETAIL_SCENERY_HOUSES"
+crate = "poz2-map"
+derive = "no_hold"
+coverage = "rows"
+
+[[table]]
+name = "RETAIL_BUILDING_FIRE_EXCEPTIONS"
+crate = "poz2-sim"
+derive = "building_fire"
+columns = [1, 2]
+
+[[table]]
+name = "RETAIL_BRIDGES"
+crate = "poz2-sim"
+derive = "bridges"
+columns = [1, 2, 3]
+coverage = "rows"
+
+[[table]]
+name = "RETAIL_WITHDRAW_ONLY_TEAM_WEAPONS"
+crate = "poz2-sim"
+derive = "withdraw_only"
+
+[[table]]
+name = "RETAIL_CAMO_BY_SBPS"
+crate = "poz2-sim"
+derive = "camouflage"
+columns = ["1.revert_secs", "1.revert_multiplier", "1.revert_max_secs", "1.combat_reset_secs", "1.detection_radius"]
+cluster = "camouflage"
+fix_class = "M"
+explain = "the squad's entity has a camouflage type in retail; many need a veterancy rank, an upgrade or an ability first"
+
+[[table]]
+name = "RETAIL_CAMO_DETECTION_BY_SBPS"
+crate = "poz2-sim"
+derive = "camo_detection"
+columns = [1]
+cluster = "camouflage"
+
+[[table]]
+name = "RETAIL_SQUAD_POP_BUILD"
+crate = "poz2-sim"
+derive = "pop_build"
+columns = [1, 2]
+
+[[table]]
+name = "RETAIL_HOLDS"
+crate = "poz2-sim"
+derive = "transport_holds"
+key = "squad"
+columns = ["model_slots", "squad_slots", "machine_guns", "mortars"]
+
+[[table]]
+name = "RETAIL_SUPPLY_UPGRADES"
+crate = "poz2-sim"
+derive = "supply_upgrades"
+
+[[table]]
+name = "RETAIL_TRANSPORT_REINFORCE_BY_SBPS"
+crate = "poz2-sim"
+derive = "reinforce_radius"
+columns = [1]
+
+[[table]]
+name = "RETAIL_RANGES"
+crate = "poz2-sim"
+derive = "primary_range"
+columns = [1]
+coverage = "rows"
+
+[[table]]
+name = "RETAIL_GUN_ARCS"
+crate = "poz2-sim"
+derive = "gun_arcs"
+columns = [1, 2, 3]
+coverage = "rows"
+
+[[table]]
+name = "RETAIL_DROP_RATES"
+crate = "poz2-sim"
+derive = "drop_rates"
+columns = [1]
+
+[[table]]
+name = "RETAIL_WRECKS"
+crate = "poz2-sim"
+derive = "wrecks"
+columns = [1, 2, 3, 4, 5]
+coverage = "rows"
+
+[[table]]
+name = "RETAIL_INITIAL_RECHARGE"
+crate = "poz2-sim"
+derive = "ability_recharge"
+key = 1
+columns = [2]
+coverage = "rows"
+
+[[table]]
+name = "RETAIL_SLOT_WEAPON_STEMS"
+crate = "poz2-sim"
+derive = "weapon_exists"
+coverage = "rows"
+
+[[table]]
+name = "RETAIL_GRENADE_VOLLEYS"
+crate = "poz2-sim"
+derive = "ability_exists"
+coverage = "rows"
+
+[[table]]
+name = "RETAIL_AT_SNARES"
+crate = "poz2-sim"
+derive = "at_snares"
+key = "ability"
+columns = ["range", "cost_mun", "recharge_secs"]
+coverage = "rows"
+
+[[table]]
+name = "RETAIL_ROSTER"
+crate = "poz2-sim"
+derive = "roster"
+key = "sbps"
+columns = ["sbps_path", "manpower", "fuel"]
+coverage = "rows"
+
+[[table]]
+name = "RETAIL_COMMANDERS"
+crate = "poz2-sim"
+derive = "commanders"
+columns = [1, 3]
+
+[[table]]
+name = "RETAIL_BULLETINS"
+crate = "poz2-sim"
+derive = "bulletins"
+columns = [1, 3, 4]
+
+[[table]]
+name = "RETAIL_DOCTRINE_ABILITIES"
+crate = "poz2-sim"
+derive = "doctrine_abilities"
+columns = [1, 2]
+coverage = "rows"
+
+[[table]]
+name = "RETAIL_SQUAD_ASSETS"
+crate = "poz2-render"
+derive = "squad_assets"
+columns = [2, 3, 4, 5]
+severity = "interface"
+
+[[table]]
+name = "RETAIL_UNIT_ICONS"
+crate = "poz2-render"
+derive = "squad_icons"
+columns = [1, 2, 3]
+coverage = "rows"
+severity = "interface"

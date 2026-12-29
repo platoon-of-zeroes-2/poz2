@@ -854,8 +854,7 @@ impl SimWorld {
     /// clear of every base structure (`discs`, [`Self::structure_footprints`]) and outside
     /// every standing house.
     pub(crate) fn garrison_spot_open(&self, x: f32, z: f32, discs: &[(f32, f32, f32)]) -> bool {
-        x.abs() <= self.playable_width * 0.49
-            && z.abs() <= self.playable_height * 0.49
+        self.playable_bounds_share(0.49).contains(x, z)
             // The house mask is skipped here: the exact footprints below decide.
             && !self.nav.is_blocked_world_for_ignoring_houses(x, z, NavAgent::Infantry)
             && !discs.iter().any(|&(cx, cz, r)| dist_sq(x, z, cx, cz) < (r + 0.5) * (r + 0.5))

@@ -22,6 +22,7 @@ fn shot(team: u8, from: (f32, f32), to: (f32, f32), stem: &str) -> ShotEvent {
         is_sniper: false,
         sniper_kill: false,
         weapon_stem: stem.into(),
+        ..Default::default()
     }
 }
 
@@ -637,7 +638,7 @@ fn a_small_shells_burst_has_no_flat_ball_of_fire_in_it() {
         let mut ecs = World::new();
         let mut queue = CommandQueue::default();
         let mut vfx = CombatVfxState::default();
-        spawn_cannon_impact(&mut Commands::new(&mut queue, &ecs), &shared, &mut vfx, &w, &hit, 0.0, 1.0);
+        spawn_cannon_impact(&mut Commands::new(&mut queue, &ecs), &shared, &mut vfx, &w, &hit, 0.0, 1.0, None);
         queue.apply(&mut ecs);
         let mut q = ecs.query::<(&Mesh3d, &MeshMaterial3d<StandardMaterial>)>();
         let lit_balls = q
@@ -672,4 +673,143 @@ fn the_targeting_line_follows_every_rise_and_hollow() {
             assert!((0.02..0.6).contains(&over), "{over} m over the ground at {} {}", p.x, p.z);
         }
     }
+}
+
+// ---- Issue #77: marks on the ground -----------------------------------------------------
+
+#[test]
+fn playtest_fix_only_a_selected_squad_is_marked_on_the_ground() {
+    let mut w = world();
+    let id = squad(&mut w, 0, SquadRole::LineInfantry, 0.0, 0.0);
+    let sq = w.squads.get_mut(&id).unwrap();
+    sq.cover = poz2_sim::CoverLevel::Heavy;
+    sq.suppression = 1.0;
+    let marks = squad_ground_marks(sq, true, Some(0));
+    assert!(marks.cover.is_some(), "{marks:?}");
+    assert_eq!(squad_ground_marks(sq, false, Some(0)), SquadGroundMarks::default(), "nothing under the others");
+}
+
+// ---- Issues #86 and #98: every gun of a vehicle for itself ------------------------------
+
+/// A tank with a coaxial, a hull and a pintle gun of one retail weapon, told apart by the
+/// hardpoint alone.
+fn three_guns() -> (SimWorld, SquadId) {
+    use poz2_sim::SecondaryMount as M;
+    let mut w = world();
+    let id = squad(&mut w, 0, SquadRole::LightTank, 0.0, 0.0);
+    let sq = w.squads.get_mut(&id).unwrap();
+    let weapon = sq.weapon.clone();
+    sq.secondary_weapons = [(2, M::Coaxial), (3, M::Hull), (4, M::Pintle)]
+        .map(|(hardpoint, mount)| poz2_sim::VehicleSecondaryWeapon {
+            hardpoint,
+            mount,
+            weapon_stem: "test_mg".into(),
+            weapon: weapon.clone(),
+            required_upgrade: None,
+            cooldown_secs: 0.0,
+            mag_remaining: 0,
+            parent: None,
+            laid_yaw: None,
+        })
+        .into();
+    (w, id)
+}
+
+#[test]
+fn playtest_fix_a_vehicle_gun_is_known_by_its_hardpoint() {
+    use poz2_sim::SecondaryMount as M;
+    let (w, id) = three_guns();
+    let sq = &w.squads[&id];
+    let fired = |shooter_id, hardpoint| ShotEvent { shooter_id, hardpoint, ..shot(0, (0.0, 0.0), (0.0, 30.0), "test_mg") };
+    let mounts = [2, 3, 4].map(|hp| shot_vehicle_mount(sq, &fired(Some(id), Some(hp))));
+    assert_eq!(mounts, [Some(M::Coaxial), Some(M::Hull), Some(M::Pintle)]);
+    // Without a shooter the weapon's name still finds a gun.
+    assert_eq!(shot_vehicle_mount(sq, &fired(None, Some(4))), Some(M::Coaxial));
+}
+
+#[test]
+fn playtest_fix_a_streamed_burst_draws_its_own_rounds() {
+    let look = VehicleMgLook { flash_m: 0.5, heavy: false };
+    let muzzle = Vec3::new(1.0, 2.0, 3.0);
+    let one = vehicle_mg_stream(look, Some(1), &[], muzzle, 0);
+    assert_eq!((one.len(), one[0].from), (1, muzzle));
+    assert!(vehicle_mg_stream(look, Some(40), &[], muzzle, 0).len() <= VEHICLE_MG_MAX_TRACERS);
+    assert_eq!(vehicle_mg_stream(look, None, &[], muzzle, 0).len() as u32, TRACERS_PER_BURST as u32, "an older shot's burst");
+    // The Quad .50 goes round its four barrels, each with its own flash.
+    let barrels = [0.0, 1.0, 2.0, 3.0].map(|x| Vec3::new(x, 3.0, 0.0));
+    let mut fired = std::collections::BTreeSet::new();
+    for tick in 0..4 {
+        for round in vehicle_mg_stream(look, Some(2), &barrels, muzzle, tick) {
+            assert!(barrels.contains(&round.from) && round.flash_m.is_some());
+            fired.insert(round.from.x as i32);
+        }
+    }
+    assert_eq!(fired.len(), 4, "every barrel had its turn");
+}
+
+/// The shot's barrels are on the turret in front of its ring, two left and two right, and turn
+/// with it.
+#[test]
+fn playtest_fix_live_the_quad_fifty_has_four_barrels_on_its_turret() {
+    let Some(vfs) = garrison_render_tests::live_vfs() else { return };
+    let path = "data/art/armies/soviet/vehicles/halftrack/halftrack.rgm";
+    let kind = UnitArtKind::SovietHalftrack;
+    let mut art = units::PreloadedUnitArt::load_targets(&vfs, [(kind, path)]);
+    let Some(model) = art.models.remove(&kind) else { return };
+    let tips = units::quad_muzzles_of(&model);
+    assert_eq!(tips.len(), 4);
+    let at: Vec<Vec3> = tips.iter().map(|tip| tip.local(0.0)).collect();
+    let pivot = tips[0].turret_pivot.expect("a turret to turn with");
+    for (i, tip) in at.iter().enumerate() {
+        assert!(tip.z > pivot.z && (tip.x - pivot.x).abs() < 1.5 && (1.5..4.5).contains(&tip.y), "{i}: {tip} about {pivot}");
+        let turned = tips[i].local(PI);
+        assert!(turned.z < pivot.z, "{i}: {turned} did not turn round {pivot}");
+    }
+    let sides: Vec<bool> = at.iter().map(|tip| tip.x > pivot.x).collect();
+    assert!(sides[0] != sides[1] && sides[2] != sides[3], "left and right in turn: {at:?}");
+    assert!((at[0].y - at[1].y).abs() > 0.05, "an upper and a lower pair: {at:?}");
+}
+
+// ---- Issue #82: earth, not light --------------------------------------------------------
+
+#[test]
+fn playtest_fix_a_light_shell_throws_up_earth_and_never_the_same_twice() {
+    use battle_fx::{earth_burst, explosion_fx_recipe};
+    use terrain::SurfaceMaterialKind as S;
+    use units::ExplosionFxLayer as L;
+    let class = poz2_sim::combat::ordnance_classes::OrdnanceClass::CannonShell;
+    let burst = |surface, seed| {
+        let mut recipe = explosion_fx_recipe(class, 3.0, surface == S::Snow);
+        earth_burst(&mut recipe, surface, seed);
+        recipe
+    };
+    for surface in [S::Dirt, S::Mud, S::Snow, S::Stone] {
+        let recipe = burst(surface, 0.3);
+        let plain = explosion_fx_recipe(class, 3.0, surface == S::Snow);
+        assert!(!recipe.layers.iter().any(|l| l.layer == L::Flash), "{surface:?}: no white card");
+        assert!(recipe.layers.iter().any(|l| l.layer == L::DirtBlast), "{surface:?}: earth");
+        let fire = |r: &battle_fx::ExplosionFxRecipe| {
+            r.layers.iter().filter(|l| matches!(l.layer, L::Flash | L::Fireball)).map(|l| l.size_m).fold(0.0, f32::max)
+        };
+        assert!(fire(&recipe) < fire(&plain) * 0.7, "{surface:?}: a small core");
+    }
+    let shape = |surface, seed| format!("{:?}", burst(surface, seed).layers);
+    let seen: std::collections::BTreeSet<String> = (0..12).map(|i| shape(S::Dirt, i as f32 / 12.0)).collect();
+    assert_eq!(seen.len(), 12);
+    assert_ne!(shape(S::Mud, 0.3), shape(S::Stone, 0.3));
+}
+
+// ---- Issue #68: the game's own words ----------------------------------------------------
+
+/// The ZiS-6 Supply Truck is described in the game's words, not in the M5's.
+#[test]
+fn playtest_fix_live_the_supply_truck_is_described_in_the_games_words() {
+    let Some(vfs) = garrison_render_tests::live_vfs() else { return };
+    let db = poz2_sim::stats::ArmyStatsDb::load_from_vfs(&vfs);
+    let truck = db.retail_unit_blueprint("zis_6_supply_truck_mp").expect("the truck");
+    let words = gui::unit_words(truck);
+    assert!(!words.is_empty(), "the game says something of it");
+    assert!(!words.join(" ").contains(".50"), "{words:?}");
+    assert!(words[0] == truck.help_text.trim() || words[0] == truck.brief_text.trim());
+    assert_eq!(gui::join_words([&"One.".to_string(), &" One. ".to_string(), &String::new()]), ["One."]);
 }

@@ -517,6 +517,7 @@ fn fold_modifier(m: &UpgradeModifier, dst: &mut VetRankModifiers) {
         ("range_weapon_modifier", true) => dst.range_add += v,
         ("weapon_suppression_modifier", false) => dst.suppression_mult *= v,
         ("detect_global_camouflage_radius", true) => dst.detect_camo_add += v,
+        ("detect_global_camouflage_radius", false) => dst.detect_camo_mult *= v,
         ("capture_rate_squad_modifier", false) => dst.capture_rate_mult *= v,
         ("capture_revert_rate_squad_modifier", false) => dst.capture_revert_rate_mult *= v,
         ("squad_cost_manpower_modifier", false) => dst.squad_cost_mp_mult *= v,

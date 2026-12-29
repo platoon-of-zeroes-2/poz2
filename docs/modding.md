@@ -147,7 +147,7 @@ A squad is named by its blueprint id (the **Blueprint** column of `poz2 stats --
 read from your own install) or by a short name such as `usf_riflemen`, `german_grenadier` or
 `panzer4`. A misspelt name is an error, with the closest match when there is one.
 
-**Squad fields:** `display_name`, `help_text`, `brief_text`, `cost_mp`, `cost_mun`,
+**Squad fields:** `display_name`, `help_text`, `extra_text`, `brief_text`, `cost_mp`, `cost_mun`,
 `cost_fuel`, `popcap`, `build_time_secs`, `reinforce_cost_mp`, `reinforce_time_secs`,
 `models` (1 to 12), `hp_per_model`, `sight`, `speed`, `armor` (front and rear),
 `armor_front`, `armor_rear`, `target_size`, `weapon`.

@@ -97,12 +97,15 @@ impl SimWorld {
             let dmg = s.weapon.damage.max(120.0);
             let source = DamageSource::from_squad(s);
             let (from, to, team) = ((s.x, s.z), (t.x, t.z), s.team);
+            let hardpoint = Some(s.main_hardpoint());
             if let Some(t) = self.squads.get_mut(&tid) {
                 t.crew_shocked_ticks = t
                     .crew_shocked_ticks
                     .max((TARGET_WEAK_POINT_STUN_SECS / SIM_DT).round() as u32);
             }
             self.last_shots.push(crate::ShotEvent {
+                shooter_id: Some(sid),
+                hardpoint,
                 from,
                 to,
                 team,

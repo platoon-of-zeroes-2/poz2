@@ -1,5 +1,5 @@
 //! The retail asset audit of all 163 playable multiplayer squads
-//! (`poz2_sim::offline_squad_kits`, `retail_squad_kits.json`), and since M73 the four the
+//! (`poz2_sim::offline_squad_kits`, `retail_squad_kits.json`), and since M73 the ones the
 //! sim fields from the live archive only ([`LIVE_ONLY_SQUADS`]).
 //!
 //! [`RETAIL_SQUAD_ASSETS`] is read from the live 4.0 archives, one row per `sbps`:
@@ -85,17 +85,21 @@ use Faction as F;
 use RetailMeshClass as M;
 
 /// M73: squads the sim fields that the embedded kit table lacks: the Company Post's
-/// specialization tanks (BUG-236) and the two M72 commander call-ins.
+/// specialization tanks (BUG-236), the Platoon Post's officer and medics, the OKW infrared
+/// half-track and the two M72 commander call-ins.
 #[cfg(test)]
-pub(crate) const LIVE_ONLY_SQUADS: [&str; 4] = [
+pub(crate) const LIVE_ONLY_SQUADS: [&str; 7] = [
     "pathfinder_squad_recon_mp",
     "centaur_aa_mk2_squad_mp",
     "comet_tank_squad_mp",
     "tommy_squad_assault_mp",
+    "air_support_officer_squad_mp",
+    "brit_medic_squad_mp",
+    "sdkfz_251_20_ir_searchlight_halftrack_squad_mp",
 ];
 
 /// All 163 playable squads and [`LIVE_ONLY_SQUADS`], by army then `sbps`.
-pub static RETAIL_SQUAD_ASSETS: [RetailSquadAssets; 167] = [
+pub static RETAIL_SQUAD_ASSETS: [RetailSquadAssets; 170] = [
     row("combat_engineer_squad_mp", F::Soviet, "Combat Engineer Squad", "Icons_units_unit_soviet_engineer", "Icons_portraits_unit_soviet_combat_engineer_s_portrait", "Icons_symbols_unit_soviet_engineer_symbol", "eng", "eng", M::Infantry, ""),
     row("commissar_commander_squad_mp", F::Soviet, "Commissar Command Squad", "Icons_units_unit_soviet_officer", "Icons_portraits_unit_soviet_soviet_officer_s_portrait", "Icons_symbols_unit_soviet_officer_symbol", "com", "com", M::Infantry, ""),
     row("commissar_squad_mp", F::Soviet, "Commissar Squad", "Icons_units_unit_soviet_officer", "Icons_portraits_unit_soviet_soviet_officer_s_portrait", "Icons_symbols_unit_soviet_officer_symbol", "com", "com", M::Infantry, ""),
@@ -227,6 +231,7 @@ pub static RETAIL_SQUAD_ASSETS: [RetailSquadAssets; 167] = [
     row("raketenwerfer43_88mm_puppchen_antitank_gun_squad_mp", F::Okw, "Raketenwerfer 43 Anti-Tank Rocket Launcher", "Icons_vehicles_vehicle_west_german_raketenwerfer_43_at_gun", "Icons_portraits_vehicle_west_german_raketenwerfer_43_at_gun_s_portrait", "Icons_symbols_vehicle_west_german_raketenwerfer_43_at_gun_symbol", "pup", "pup", M::TeamWeapon, "data/art/armies/west_german/weapons/raketenwerfer/raketenwerfer.rgm"),
     row("scout_car_sdkfz221_mp", F::Okw, "Sd.Kfz. 221 Scout Car", "Icons_vehicles_vehicle_west_german_scout_car_221", "Icons_portraits_vehicle_german_221_scout_car_s_portrait", "Icons_symbols_scout_221_symbol", "hgd", "gen", M::Vehicle, "data/art/armies/german/vehicles/sdkfz_222/sdkfz_222.rgm"),
     row("sdkfz_251_17_flak_halftrack_squad_mp", F::Okw, "SdKfz 251/17 Flak Half-track", "Icons_vehicles_vehicle_west_german_halftrack_251_flak", "Icons_portraits_vehicle_west_german_halftrack_251_flak_s_portrait", "Icons_symbols_vehicle_west_german_halftrack_251_flak_symbol", "hft", "flk", M::Vehicle, "data/art/armies/west_german/vehicles/halftrack_sdkfz_251_flak/halftrack_sdkfz_251_flak.rgm"),
+    row("sdkfz_251_20_ir_searchlight_halftrack_squad_mp", F::Okw, "SdKfz 251/20 Half-track w/ Infrared Searchlight", "Icons_vehicles_vehicle_west_german_halftrack_251_infrared", "Icons_portraits_vehicle_west_german_halftrack_251_infrared_s_portrait", "Icons_symbols_vehicle_west_german_halftrack_251_infrared_symbol", "uhu", "uhu", M::Vehicle, "data/art/armies/west_german/vehicles/halftrack_sdkfz_251_infrared/halftrack_sdkfz_251_infrared.rgm"),
     row("sdkfz_251_halftrack_squad_mp_2", F::Okw, "", "Icons_vehicles_vehicle_german_251_halftrack", "Icons_portraits_vehicle_german_251_halftrack_s_portrait", "Icons_symbols_vehicle_german_251_halftrack_symbol", "hft", "hft", M::Vehicle, "data/art/armies/german/vehicles/halftrack/halftrack.rgm"),
     row("sdkfz_251_wurfrahmen_40_halftrack_squad_mp", F::Okw, "SdKfz 251 \"Stuka zu Fuß\" Half-track", "Icons_vehicles_vehicle_west_german_halftrack_251_walking_stuka", "Icons_portraits_vehicle_west_german_halftrack_251_walking_stuka_s_portrait", "Icons_symbols_vehicle_west_german_halftrack_251_walking_stuka_symbol", "wsk", "wsk", M::Vehicle, "data/art/armies/west_german/vehicles/halftrack_sdkfz_251/halftrack_sdkfz_251.rgm"),
     row("sturmtiger_squad_mp", F::Okw, "Sturmtiger", "Icons_vehicles_vehicle_west_german_sturmtiger", "Icons_portraits_vehicle_west_german_sturmtiger_s_portrait", "Icons_symbols_vehicle_west_german_sturmtiger_symbol", "stg", "stg", M::Vehicle, "data/art/armies/west_german/vehicles/sturmtiger/sturmtiger.rgm"),
@@ -235,9 +240,11 @@ pub static RETAIL_SQUAD_ASSETS: [RetailSquadAssets; 167] = [
     row("volksgrenadier_squad_mp", F::Okw, "Volksgrenadiers", "Icons_units_unit_west_german_volksgrenadiers", "Icons_portraits_unit_west_german_volksgrenadier_s_portrait", "Icons_symbols_unit_west_german_volksgrenadiers_symbol", "inf", "vlk", M::Infantry, ""),
     row("west_german_tiger_squad_mp", F::Okw, "Tiger PzKpfw VI", "Icons_vehicles_vehicle_german_tiger", "Icons_portraits_okw_tiger_portrait", "Icons_symbols_tiger_okw", "tgr", "tgr", M::Vehicle, "data/art/armies/german/vehicles/tiger/tiger.rgm"),
     row("aec_armoured_car_squad_mp", F::British, "AEC Mk. III 75mm Armored Car", "Icons_vehicles_vehicle_british_mkiii_armored_car", "Icons_portraits_vehicle_british_mkiii_armored_car_s_portrait", "Icons_symbols_vehicle_british_mkiii_armored_car_symbol", "aec", "aec", M::Vehicle, "data/art/armies/british/vehicles/aec_armoured_car/aec_armoured_car.rgm"),
+    row("air_support_officer_squad_mp", F::British, "Assault Officer", "Icons_units_unit_british_officer", "Icons_portraits_unit_british_officer_s_portrait", "Icons_symbols_unit_british_officer_symbol", "ofc", "ofc", M::Infantry, ""),
     row("brit_3_inch_mortar_team_mp", F::British, "3-Inch Mortar Emplacement", "Icons_buildings_building_british_3_inch_mortar_emplacement", "Icons_portraits_building_british_3_inch_mortar_emplacement_s_portrait_", "Icons_symbols_building_unit_british_mortar_emplacement_1", "mep", "gen", M::TeamWeapon, "data/art/armies/british/structures/pit_mortar/pit_mortar.rgm"),
     row("brit_6_pounder_at_gun_squad_mp", F::British, "Ordnance QF 6-Pounder Anti-Tank Gun", "Icons_vehicles_vehicle_british_6_pounder_at_gun", "Icons_portraits_vehicle_british_6_pounder_at_gun_s_portrait", "Icons_symbols_vehicle_british_6_pounder_at_gun_symbol", "b06", "b06", M::TeamWeapon, "data/art/armies/aef/weapons/m1_57mm_antitank_gun/m1_57mm_antitank_gun.rgm"),
     row("brit_land_mattress_launcher_squad_mp", F::British, "'Land Mattress' Multiple Rocket Launcher", "Icons_vehicles_vehicle_british_land_mattress", "Icons_portraits_vehicle_british_land_mattress_s_portrait", "Icons_symbols_vehicle_british_land_mattress_symbol", "lmt", "lmt", M::TeamWeapon, "data/art/armies/british/weapons/3in_projector/3in_projector.rgm"),
+    row("brit_medic_squad_mp", F::British, "British Medic Squad", "Icons_units_unit_british_medic", "Icons_portraits_unit_british_medic_s_portrait", "Icons_symbols_unit_aef_medic_symbol", "med", "gen", M::Infantry, ""),
     row("british_machine_gun_squad_mp", F::British, "Vickers Heavy Machine Gun Team", "Icons_units_unit_british_vickers_hmg", "Icons_portraits_unit_british_tommy_s_portrait", "Icons_symbols_unit_british_hmg_symbol", "hmg", "hmg", M::TeamWeapon, "data/art/armies/british/weapons/vickers_hmg/vickers_hmg.rgm"),
     row("centaur_aa_mk2_squad_mp", F::British, "Centaur AA Mk. II Cruiser Tank", "Icons_vehicles_vehicle_british_centaur_aa", "Icons_portraits_vehicle_british_centaur_aa_s_portrait", "Icons_symbols_vehicle_british_centaur_aa_symbol", "cur", "cur", M::Vehicle, "data/art/armies/british/vehicles/centaur_aa/centaur_aa.rgm"),
     row("churchill_avre_squad_mp", F::British, "Churchill AVRE", "Icons_vehicles_vehicle_british_churchill_avre", "Icons_portraits_vehicle_british_churchill_avre_s_portrait", "Icons_symbols_vehicle_british_churchill_avre_symbol", "cav", "cav", M::Vehicle, "data/art/armies/british/vehicles/churchill/churchill.rgm"),
@@ -1001,7 +1008,7 @@ mod tests {
             return;
         };
         let meshes: BTreeSet<&str> = RETAIL_SQUAD_ASSETS.iter().map(|r| r.mesh).filter(|m| !m.is_empty()).collect();
-        assert_eq!(meshes.len(), 86, "distinct team-weapon and vehicle meshes");
+        assert_eq!(meshes.len(), 87, "distinct team-weapon and vehicle meshes");
         let leak = |n: &str| {
             let l = n.to_ascii_lowercase();
             l.contains("carried")

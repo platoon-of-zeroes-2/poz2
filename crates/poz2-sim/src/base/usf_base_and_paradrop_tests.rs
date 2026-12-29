@@ -595,7 +595,16 @@ fn drop_paras(w: &mut SimWorld, x: f32, z: f32) -> SquadId {
         .retail_unit_blueprint("paratrooper_squad_mp")
         .expect("paratroopers")
         .clone();
-    w.deploy_paradrop(0, bp, x, z).expect("dropped")
+    w.deploy_paradrop(0, bp, x, z).expect("on their way");
+    let before: Vec<SquadId> = w.squads.keys().copied().collect();
+    // The transport flies in; they are a squad once they jump.
+    loop {
+        w.step();
+        if let Some(id) = w.squads.keys().copied().find(|id| !before.contains(id)) {
+            return id;
+        }
+        assert!(!w.troop_planes().is_empty(), "nobody jumped");
+    }
 }
 
 #[test]

@@ -148,7 +148,7 @@ impl SimWorld {
     }
 
     fn check_scenario_places(&self, script: &ScenarioManifest) -> Result<(), String> {
-        let (half_w, half_h) = (self.playable_width * 0.5, self.playable_height * 0.5);
+        let bounds = self.playable_bounds();
         for (i, rule) in script.rules.iter().enumerate() {
             let at = format!("rules[{i}] '{}'", rule.id);
             if let ScenarioTrigger::OnSectorCaptured { sector, .. } = rule.when
@@ -171,11 +171,12 @@ impl SimWorld {
                     ));
                 }
                 if let ScenarioAction::SpawnSquad { x, z, .. } = action
-                    && (x.abs() > half_w || z.abs() > half_h)
+                    && !bounds.contains(*x, *z)
                 {
                     return Err(format!(
-                        "{at}.then[{k}].spawn_squad: {x}, {z} is off this map: x goes from -{half_w} to {half_w} and \
-                         z from -{half_h} to {half_h}"
+                        "{at}.then[{k}].spawn_squad: {x}, {z} is off this map: x goes from {} to {} and \
+                         z from {} to {}",
+                        bounds.min_x, bounds.max_x, bounds.min_z, bounds.max_z
                     ));
                 }
             }

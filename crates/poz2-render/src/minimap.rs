@@ -1111,7 +1111,7 @@ impl PlaneMark {
     }
 }
 
-/// Ground that planes circle over, as a map draws it.
+/// Ground that planes circle over or look down on, as a map draws it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct PatrolledGround {
     at: (f32, f32),
@@ -1119,13 +1119,23 @@ struct PatrolledGround {
     friendly: bool,
 }
 
-/// The strikes and the reconnaissance circling now, for the side that called them and for
-/// observers.
+/// The strikes and the reconnaissance in the air now, for the side that called them and for
+/// observers. A recon plane that loiters keeps the ground round its target in sight, as far out
+/// as its circle and its own eyes reach; one that only passes sees the lane under itself.
 fn patrolled_ground(world: &SimWorld, recon: &ReconWatch, viewer: Option<u8>, local_team: u8) -> Vec<PatrolledGround> {
     let strikes = world.active_loiter_strikes().into_iter().map(|s| (s.team, (s.center_x, s.center_z), s.radius));
     let looks = recon.calls().iter().filter(|c| c.kind == ReconKind::Circle).map(|c| (c.team, (c.x, c.z), c.radius));
+    let flights = world.active_aircraft.iter().filter_map(|a| {
+        let flight = world.recon_flight(a.id)?;
+        let sees = flight.reveal_radius_m;
+        Some(match flight.orbit.filter(|o| o.left > 0.0) {
+            Some(o) => (a.team, (o.x, o.z), o.radius_m + sees),
+            None => (a.team, (a.x, a.z), sees),
+        })
+    });
     strikes
         .chain(looks)
+        .chain(flights)
         .filter(|(team, ..)| viewer.is_none_or(|v| v == *team))
         .map(|(team, at, radius)| PatrolledGround { at, radius, friendly: team == local_team })
         .collect()
@@ -5371,6 +5381,40 @@ mod tests {
         assert_eq!(seen(Some(0)), [PatrolledGround { at: (20.0, -10.0), radius: 75.0, friendly: true }]);
         assert_eq!(seen(None).len(), 1, "an observer sees it");
         assert!(seen(Some(1)).is_empty(), "the enemy is not told");
+    }
+
+    /// Issue #52: the planes that the simulation flies light no lasting circle, so the maps go by
+    /// what each of them sees. A loiter rings its target all the while; a pass takes its lane along.
+    #[test]
+    fn recon_planes_ring_the_ground_they_see() {
+        let mut w = crate::m20_replay_tests::flat_world(85);
+        let rings = |w: &SimWorld, viewer| {
+            let mut recon = ReconWatch::default();
+            recon.update(w);
+            patrolled_ground(w, &recon, viewer, 0)
+        };
+        let loiter = w.launch_recon_flight(0, (20.0, -10.0), 75.0, 60.0, "Recon Loiter".into());
+        let f = *w.recon_flight(loiter).unwrap();
+        for _ in 0..80 {
+            w.step();
+            let [ring] = rings(&w, Some(0))[..] else { panic!("one ring") };
+            assert_eq!((ring.at, ring.friendly), ((20.0, -10.0), true));
+            assert_eq!(ring.radius, f.orbit.unwrap().radius_m + f.reveal_radius_m);
+        }
+        assert!((rings(&w, None)[0].radius - 75.0).abs() < 0.01, "all that was asked for, told to an observer too");
+        assert!(rings(&w, Some(1)).is_empty(), "the enemy is not told");
+
+        let mut w = crate::m20_replay_tests::flat_world(85);
+        let sees = poz2_sim::commanders::recon_flights::STUKA_RECON_LANE_M;
+        let pass = w.launch_recon_flight(0, (20.0, -10.0), sees, 12.0, "Recon Pass".into());
+        let mut nearest = f32::MAX;
+        while let Some((x, z)) = w.active_aircraft.iter().find(|a| a.id == pass).map(|a| (a.x, a.z)) {
+            assert_eq!(rings(&w, Some(0)), [PatrolledGround { at: (x, z), radius: sees, friendly: true }]);
+            nearest = nearest.min((x - 20.0).hypot(z + 10.0));
+            w.step();
+        }
+        assert!(nearest < 10.0, "it came no nearer than {nearest} m");
+        assert!(rings(&w, None).is_empty(), "and is gone with its plane");
     }
 
     /// M35: the sector blinks red while its red owner's point is decapped.

@@ -172,7 +172,55 @@ pub const KV8_FLAMETHROWER_ICON: &str = "Icons_weapons_weapon_kv_8_flamethrower"
 /// or pickup), then any weapon upgrade not yet in a slot (a minesweeper or flamethrower
 /// kit), in order, at most [`OVERHEAD_WEAPON_SLOTS`]. BUG-295: one per weapon, so an
 /// upgrade and the slot weapon it put in the squad's hands never both show.
+#[cfg(test)]
 pub fn squad_weapon_silhouettes(sq: &poz2_sim::Squad, faction: Faction) -> Vec<&'static str> {
+    squad_weapon_badges(sq, faction).into_iter().map(|badge| badge.icon).collect()
+}
+
+/// One weapon of a squad's banner, and how many of its soldiers carry it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WeaponBadge {
+    pub icon: &'static str,
+    pub carriers: u32,
+}
+
+impl WeaponBadge {
+    /// `2x` where more than one soldier has it, else nothing.
+    pub fn multiplier(self) -> String {
+        if self.carriers > 1 { format!("{}x", self.carriers) } else { String::new() }
+    }
+
+    /// `2x PTRS`, where the install has no picture of the weapon.
+    pub fn tag(self) -> String {
+        format!("{} {}", self.multiplier(), silhouette_short_tag(self.icon)).trim_start().to_string()
+    }
+}
+
+/// [`squad_weapon_silhouettes`] with the number of soldiers who carry each: two of a kind
+/// picked up one by one count together, and nobody carries what the squad has no one left for.
+pub fn squad_weapon_badges(sq: &poz2_sim::Squad, faction: Faction) -> Vec<WeaponBadge> {
+    let carriers_of = |icon: &str| {
+        let same = sq.slot_weapons.iter().filter(|sw| {
+            slot_weapon_silhouette(sw, faction).is_some_and(|i| silhouette_family(i) == silhouette_family(icon))
+        });
+        same.map(|sw| sw.carriers).sum::<u32>().min(sq.models).max(1)
+    };
+    let badge = |icon| WeaponBadge { icon, carriers: carriers_of(icon) };
+    banner_silhouettes(sq, faction).into_iter().map(badge).collect()
+}
+
+/// The silhouette of a slot weapon that was bought or picked up.
+fn slot_weapon_silhouette(sw: &poz2_sim::SlotWeapon, faction: Faction) -> Option<&'static str> {
+    // M79: built-in stock entity weapons (e.g. a stock USF Captain's Thompson) carry
+    // `fixed: true` with no upgrade or commander upgrade; overhead weapon silhouettes
+    // represent purchased upgrades and picked-up weapons only.
+    if sw.fixed && sw.upgrade.is_none() && sw.commander_upgrade.is_none() {
+        return None;
+    }
+    sw.upgrade.and_then(|u| upgrade_weapon_silhouette(faction, u)).or_else(|| weapon_name_silhouette(&sw.weapon.name))
+}
+
+fn banner_silhouettes(sq: &poz2_sim::Squad, faction: Faction) -> Vec<&'static str> {
     let mut out: Vec<&'static str> = Vec::new();
     let mut push = |icon: Option<&'static str>| {
         if let Some(i) = icon
@@ -193,17 +241,7 @@ pub fn squad_weapon_silhouettes(sq: &poz2_sim::Squad, faction: Faction) -> Vec<&
         push(upgrade_weapon_silhouette(faction, SquadUpgrade::MineSweeper));
     }
     for sw in &sq.slot_weapons {
-        // M79: built-in stock entity weapons (e.g. a stock USF Captain's Thompson) carry
-        // `fixed: true` with no upgrade or commander upgrade; overhead weapon silhouettes
-        // represent purchased upgrades and picked-up weapons only.
-        if sw.fixed && sw.upgrade.is_none() && sw.commander_upgrade.is_none() {
-            continue;
-        }
-        let icon = sw
-            .upgrade
-            .and_then(|u| upgrade_weapon_silhouette(faction, u))
-            .or_else(|| weapon_name_silhouette(&sw.weapon.name));
-        push(icon);
+        push(slot_weapon_silhouette(sw, faction));
     }
     for up in sq.installed_upgrades() {
         push(upgrade_weapon_silhouette(faction, up));
@@ -417,6 +455,41 @@ mod tests {
         sq.weapon.weapon_stem = "jaeger_light_recon_g43".into();
         sq.installed_upgrades.push("light_infantry_sniper_g43_mp".into());
         assert_eq!(squad_weapon_silhouettes(sq, Faction::Okw), ["Icons_weapons_weapon_gewehr43"]);
+    }
+
+    /// Two guns of a kind say so on the banner, bought together or picked up one by one, and
+    /// no more than there are soldiers left to hold them.
+    #[test]
+    fn playtest_fix_a_banner_counts_the_guns_of_a_kind() {
+        let mut world = crate::m20_replay_tests::flat_world(83);
+        let id = world.spawn_squad(0, poz2_sim::SquadRole::LineInfantry).expect("squad");
+        let mut sq = world.squads[&id].clone();
+        sq.slot_weapons.clear();
+        let arm = |sq: &mut poz2_sim::Squad, name: &str, carriers: u32| {
+            let mut weapon = sq.weapon.clone();
+            weapon.name = name.into();
+            sq.slot_weapons.push(poz2_sim::SlotWeapon {
+                upgrade: None,
+                commander_upgrade: None,
+                weapon,
+                carriers,
+                cooldown_secs: 0.0,
+                mag_remaining: 1,
+                fixed: false,
+                item_slots: 1,
+            });
+        };
+        let badges = |sq: &poz2_sim::Squad| squad_weapon_badges(sq, Faction::Soviet);
+        arm(&mut sq, "guard_troop_dp-28_light_machine_gun_mp", 1);
+        assert_eq!(badges(&sq)[0].multiplier(), "", "one gun needs no number");
+        arm(&mut sq, "guard_troop_dp-28_light_machine_gun_mp", 1);
+        assert_eq!(badges(&sq).len(), 1, "still one picture");
+        assert_eq!(badges(&sq)[0].multiplier(), "2x");
+        sq.slot_weapons.clear();
+        arm(&mut sq, "guard_troops_ptrs_at_rifle_mp", 2);
+        assert_eq!(badges(&sq)[0].tag(), format!("2x {}", silhouette_short_tag(badges(&sq)[0].icon)));
+        sq.models = 1;
+        assert_eq!(badges(&sq)[0].carriers, 1, "one man left");
     }
 
     /// M79: a stock USF Captain's fixed Thompson never shows an overhead weapon silhouette,

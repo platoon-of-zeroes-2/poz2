@@ -432,7 +432,7 @@ enum Commands {
         #[arg(long)]
         full_base: bool,
     },
-    /// Milestone 62: audit every map of the retail ranked pool (44 maps, 1v1 to 4v4) from
+    /// Milestone 62: audit every map of the retail ranked pool (50 maps, 1v1 to 4v4) from
     /// the installed game: spawns, base exits, capture points, cross-map routes, bridges,
     /// garrison doors and wall coverage, for infantry and light, medium and heavy tanks
     #[command(name = "ranked-map-audit")]

@@ -1610,6 +1610,7 @@ fn grenade(x: f32, z: f32, secs_left: f32) -> ObservedHazard {
         radius: 4.0,
         secs_left,
         satchel: false,
+        shell: false,
     }
 }
 

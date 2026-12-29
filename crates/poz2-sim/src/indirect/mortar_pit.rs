@@ -249,6 +249,8 @@ impl SimWorld {
                 t.fire_cd = cycle;
             }
             shots.push(crate::ShotEvent {
+                shooter_id: None,
+                hardpoint: Some(tube as u8 + 1),
                 from: (x, z),
                 to: (lx, lz),
                 team,

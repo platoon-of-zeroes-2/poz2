@@ -466,6 +466,8 @@ impl UnitBarPosition {
                 flex_direction: FlexDirection::Row,
                 flex_wrap: FlexWrap::WrapReverse,
                 align_items: AlignItems::FlexEnd,
+                // Against the command card, where the field is open: the feed is on the left.
+                justify_content: JustifyContent::FlexEnd,
                 column_gap: Val::Px(14.0),
                 row_gap: gap,
                 ..default()

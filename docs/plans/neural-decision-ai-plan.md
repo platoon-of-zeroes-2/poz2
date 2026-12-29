@@ -17,7 +17,7 @@ Resume from local branch `wip/ai-honing` (`2b5f752`) rebased on `main` (see [ai-
    - Stop counting a stationed HMG as "point already guarded" so friendly infantry stop abandoning HMG objectives.
    - Keep HMGs positioned behind screening infantry and recall isolated HMGs when enemy squads close in.
 3. **Proactive Vision & Recon:**
-   - Fire **Soviet 82mm / 120mm Vet 1 Mortar Flares** into fogged choke points and contested VPs before pushes.
+   - Fire **Soviet PM-41 82mm Vet 1 Mortar Flares** (note: HM-38 120mm Vet 1 is Delayed Fuse, not Flares) into fogged choke points and contested VPs before pushes.
    - Use **recon call-in planes**, **Wehrmacht Pioneers** (extended sight), and cheap probe squads ahead of HMGs and armor.
 4. **High-ELO Tactical Combos & v0.94–v0.95 Catch-Up:**
    - **Crater-Camo Ambush & Steal (Elite/Grandmaster):** Camouflaged squads (Commandos, Stormtroopers, Jäger Light Infantry, Partisans, Fallschirmjäger) exploit fresh craters/cover in Hold Fire → close to grenade range → throw Gammon/Bundle grenade → drop Hold Fire for ambush burst → recrew decrewed enemy MGs/AT guns → pop vet smoke on retreat.

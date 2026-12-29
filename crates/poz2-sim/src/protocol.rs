@@ -2629,6 +2629,25 @@ pub const RETAIL_ROSTER: &[RetailRosterUnit] = &[
         build_secs: 45.0,
         models: 1,
     },
+    // SdKfz 251/20 "Uhu" (`sdkfz_251_20_ir_searchlight_halftrack_squad_mp`): `spawner_ext` slot
+    // 12 of the Battlegroup Headquarters, after its mechanized package. It has no gun; it finds
+    // camouflaged enemies from 25 m and shows every enemy within 90 m on its owner's minimap
+    // ([`crate::okw_scouting`]).
+    RetailRosterUnit {
+        faction: Faction::Okw,
+        sbps: "sdkfz_251_20_ir_searchlight_halftrack_squad_mp",
+        sbps_path: "attrib/sbps/races/west_german/vehicles/halftrack_squads/sdkfz_251_20_ir_searchlight_halftrack_squad_mp.rgd",
+        name: "SdKfz 251/20 Half-track w/ Infrared Searchlight",
+        role: SquadRole::Halftrack,
+        building: BuildingKind::Barracks,
+        requires: None,
+        manpower: 200.0,
+        munitions: 0.0,
+        fuel: 10.0,
+        popcap: 3,
+        build_secs: 30.0,
+        models: 1,
+    },
     RetailRosterUnit {
         faction: Faction::Okw,
         sbps: "panzer_ii_luchs_squad_mp",
@@ -3077,6 +3096,10 @@ pub struct ObservedHazard {
     /// A satchel or demolition charge (huge damage, long fuse).
     #[serde(default)]
     pub satchel: bool,
+    /// A shell or rocket of a gun on the map: until it bursts nothing but its sound gives it
+    /// away. (Off-map guns mark their target with smoke or a flare.)
+    #[serde(default)]
+    pub shell: bool,
 }
 
 /// An intact map building a squad could garrison (Milestone 45). Houses are public map
@@ -3465,17 +3488,50 @@ impl FieldDefenseKind {
 }
 
 /// Munitions upgrade on a player-built field bunker (base bunkers always have their MG).
-/// A bunker takes one; which ones it offers is [`crate::base::bunker_upgrades::bunker_upgrade_choices`].
+/// Which ones a bunker offers is [`crate::base::bunker_upgrades::bunker_upgrade_choices`]; which
+/// go together is [`BunkerUpgrade::barred_by`]: the Medic Station and the Command Post do, the
+/// MG42 goes with neither.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum BunkerUpgrade {
     #[default]
     None,
     /// `bunker_mg42_addition_mp`: a machine gun on a fixed front arc.
     Mg,
-    /// `bunker_medic_station_mp`: medics heal nearby infantry. It does not reinforce.
+    /// `bunker_medic_station_mp`: medics heal nearby infantry. Alone it does not reinforce.
     Medic,
-    /// `bunker_command_mp`: nearby infantry can reinforce. It does not heal.
+    /// `bunker_command_mp`: nearby infantry can reinforce. Alone it does not heal.
     Command,
+    /// The Medic Station and the Command Post on one bunker. A state, never an order. Last, so
+    /// the others keep their numbers.
+    MedicCommand,
+}
+
+impl BunkerUpgrade {
+    /// Whether upgrade `up` is among what this state holds.
+    pub fn has(self, up: Self) -> bool {
+        up != Self::None
+            && (self == up || self == Self::MedicCommand && matches!(up, Self::Medic | Self::Command))
+    }
+
+    /// The upgrades that rule this one out: retail `upgrade_bag/requirements/required_not`
+    /// (`required_entity_upgrade`). `live_bunker_upgrade_trees_match` checks it.
+    pub fn barred_by(self) -> &'static [Self] {
+        match self {
+            Self::Mg => &[Self::Medic, Self::Command],
+            Self::Medic | Self::Command => &[Self::Mg],
+            Self::None | Self::MedicCommand => &[],
+        }
+    }
+
+    /// This state with `up` fitted as well. A barred pair never gets here; it keeps the first.
+    pub fn with(self, up: Self) -> Self {
+        match (self, up) {
+            (Self::None, up) => up,
+            (Self::Medic, Self::Command) | (Self::Command, Self::Medic) => Self::MedicCommand,
+            (Self::Medic | Self::Command, Self::MedicCommand) => Self::MedicCommand,
+            (have, _) => have,
+        }
+    }
 }
 
 /// A placed sandbag line, wire, mine, trap, or weapon pit.
@@ -6099,6 +6155,7 @@ pub static RETAIL_UNIT_IDENTITIES: &[RetailUnitIdentity] = &[
     u("west_german_tiger_squad_mp", "west_german_tiger_sdkfz_181_mp", Faction::Okw, UnitBody::Vehicle, false, Some(1), &[], None, &["heavy_tank", "heavy_vehicle", "heavy_vehicle_icon", "tiger", "vehicle"], &["apcr", "armour", "german_tanks", "german_vehicles", "heavy_tank", "heavy_vehicle", "hull_down", "salvageable_object", "tank_awareness_ally", "tiger", "vehicle"]),
     // Milestone 70 (BUG-290): squads fielded since Milestone 25 that never got a row.
     u("centaur_aa_mk2_squad_mp", "centaur_aa_mk2_mp", Faction::British, UnitBody::Vehicle, false, Some(1), &[], None, &["heavy_vehicle", "medium_tank", "ostwind", "vehicle"], &["armour", "brit_centaur", "brit_vehicle", "heavy_vehicle", "medium_tank", "salvageable_object", "tank_awareness", "vehicle"]),
+    u("air_support_officer_squad_mp", "air_support_officer_mp", Faction::British, UnitBody::Infantry, false, Some(1), &[], None, &["aef_captain", "aef_unit", "british_unit", "infantry"], &["brit_tommy", "brit_tommy_officer", "infantry", "infantry_vet", "mp_unit", "soldier", "tank_awareness"]),
     u("comet_tank_squad_mp", "comet_mp", Faction::British, UnitBody::Vehicle, false, Some(1), &[], None, &["british_unit", "heavy_vehicle", "heavy_vehicle_icon", "medium_tank", "vehicle"], &["armour", "brit_comet", "brit_vehicle", "heavy_vehicle", "medium_tank", "salvageable_object", "tank_awareness", "vehicle"]),
     u("armored_car_sdkfz_234_squad_mp", "puma_sdkfz_234_mp", Faction::Okw, UnitBody::Vehicle, false, Some(1), &[], None, &["222_armored_car", "light_vehicle", "vehicle", "wg_unit"], &["halftrack", "light_vehicle", "puma", "salvageable_object", "tank_awareness_ally", "vehicle", "vehicle_self_propelled", "west_german_vehicle"]),
     u("brummbar_squad_mp", "brummbar_sturmpanzer_iv_sdkfz_166_mp", Faction::Wehrmacht, UnitBody::Vehicle, false, Some(1), &[], None, &["assault_gun", "brummbar", "heavy_vehicle", "heavy_vehicle_icon", "vehicle"], &["apcr", "armour", "assualt_guns", "brummbar", "german_tanks", "german_vehicles", "hull_down", "salvageable_object", "tank_awareness_ally", "vehicle"]),
@@ -6111,6 +6168,8 @@ pub static RETAIL_UNIT_IDENTITIES: &[RetailUnitIdentity] = &[
     u("ostwind_squad_mp", "ostwind_flak_panzer_mp", Faction::Wehrmacht, UnitBody::Vehicle, false, Some(1), &[], None, &["heavy_vehicle", "medium_tank", "ostwind", "vehicle"], &["apcr", "armour", "german_tanks", "german_vehicles", "heavy_vehicle", "hull_down", "ostwind", "salvageable_object", "tank_awareness_ally", "vehicle"]),
     u("panzer_ii_luchs_squad_mp", "panzer_ii_luchs_sdkfz_123_mp", Faction::Okw, UnitBody::Vehicle, false, Some(1), &[], None, &["light_vehicle", "vehicle", "wg_panzer_ii_luchs", "wg_unit"], &["light_vehicle", "panzer_ii_luchs", "salvageable_object", "tank_awareness", "vehicle", "vehicle_self_propelled", "west_german_vehicle"]),
     u("sdkfz_251_17_flak_halftrack_squad_mp", "halftrack_sdkfz_251_17_flak_mp", Faction::Okw, UnitBody::Vehicle, false, Some(2), &[], None, &["251_halftrack", "light_vehicle", "vehicle", "wg_unit"], &["251_halftrack", "halftrack", "light_vehicle", "salvageable_object", "tank_awareness_ally", "top_gunner", "vehicle", "vehicle_self_propelled", "west_german_vehicle", "wg_flak_halftrack"]),
+    u("sdkfz_251_20_ir_searchlight_halftrack_squad_mp", "halftrack_sdkfz_251_20_ir_searchlight_mp", Faction::Okw, UnitBody::Vehicle, false, None, &[], None, &["251_halftrack", "infrared", "light_vehicle", "vehicle", "wg_unit"], &["251_halftrack", "halftrack", "infrared", "light_vehicle", "salvageable_object", "tank_awareness_ally", "top_gunner", "vehicle", "vehicle_self_propelled", "west_german_vehicle"]),
+    u("brit_medic_squad_mp", "brit_medic_with_pistol_mp", Faction::British, UnitBody::Infantry, false, Some(1), &[], None, &["aef_medics", "aef_unit", "combat_engineer", "infantry", "infantry_not_team_weapon"], &["brit_medic", "infantry", "medic", "mp_unit"]),
     u("sws_halftrack_squad_mp", "sws_halftrack_mp", Faction::Okw, UnitBody::Vehicle, false, None, &[], None, &["251_halftrack", "light_vehicle", "sws_truck", "vehicle", "wg_unit"], &["251_halftrack", "forward_base", "halftrack", "halftrack_builder", "light_vehicle", "resource_generator", "salvageable_object", "sws_truck", "tank_awareness_ally", "top_gunner", "vehicle", "vehicle_self_propelled", "west_german_vehicle"]),
 ];
 
@@ -6215,6 +6274,10 @@ pub struct PlayerObservation {
     /// Half width and half height of the playable map (m). `(0, 0)` means unknown.
     #[serde(default)]
     pub map_half_extent: (f32, f32),
+    /// The painted frame round the battlefield, on a map that has one
+    /// ([`crate::SimWorld::playable_bounds`]). Units and buildings belong inside it.
+    #[serde(default)]
+    pub map_frame: Option<poz2_map::PlayableBounds>,
     /// Faction HQ techs this player has finished ([`FactionTech`]).
     #[serde(default)]
     pub faction_techs: Vec<FactionTech>,
@@ -6329,21 +6392,39 @@ pub struct PlacementObstacle {
     pub min_dist: f32,
 }
 
+impl PlayerObservation {
+    /// The ground units and buildings belong on: the painted frame, or the whole map.
+    pub fn battlefield(&self) -> poz2_map::PlayableBounds {
+        self.map_frame.unwrap_or_else(|| self.map_half_extent.into())
+    }
+
+    /// `(x, z)` pulled `inset` metres inside the battlefield; as it is while the size of the
+    /// map is not known.
+    pub(crate) fn kept_on_map(&self, (x, z): (f32, f32), inset: f32) -> (f32, f32) {
+        let (hw, hh) = self.map_half_extent;
+        if hw <= inset * 1.5 || hh <= inset * 1.5 {
+            return (x, z);
+        }
+        self.battlefield().inset(inset).clamp(x, z)
+    }
+}
+
 /// Placement rule shared by the sim ([`crate::SimWorld::can_place_building`]) and the AI:
 /// inside the map (with a margin for the footprint) and clear of every obstacle.
 pub fn placement_is_clear(
     x: f32,
     z: f32,
     footprint_radius: f32,
-    map_half_extent: (f32, f32),
+    map_bounds: impl Into<poz2_map::PlayableBounds>,
     obstacles: &[PlacementObstacle],
 ) -> bool {
     if !x.is_finite() || !z.is_finite() {
         return false;
     }
-    let (hw, hh) = map_half_extent;
+    let b: poz2_map::PlayableBounds = map_bounds.into();
     let margin = footprint_radius + BUILDING_EDGE_MARGIN_M;
-    if hw > 0.0 && hh > 0.0 && (x.abs() > hw - margin || z.abs() > hh - margin) {
+    let known = b.max_x > b.min_x && b.max_z > b.min_z;
+    if known && b.edges_from(x, z).iter().any(|(gap, _)| *gap < margin) {
         return false;
     }
     obstacles.iter().all(|o| {
@@ -6732,7 +6813,8 @@ pub enum SimCommand {
     },
     /// A directional commander ability (smoke bombing runs: `stuka_smoke_bomb`,
     /// `stuka_smoke_bomb_okw`) aimed along the line `start -> end`. The aircraft flies that
-    /// line and drops its smoke along it ([`crate::ActiveAircraft`]).
+    /// line and drops its smoke along it ([`crate::ActiveAircraft`]). An air strike or a
+    /// recon sweep flies over `start` toward `end`.
     UseDirectionalCommanderAbility {
         slot: u8,
         start_x: f32,
@@ -6937,9 +7019,11 @@ pub enum SimCommand {
     ToggleHoldPosition {
         squad_id: SquadId,
     },
-    /// Milestone 55 (BUG-096): cast commander slot `slot` as a directional air strike on
-    /// `(x, z)`, the aircraft flying along `heading_rad` (`atan2(dx, dz)`, the squad facing
-    /// convention). Any other ability of the slot casts as a plain click on `(x, z)`.
+    /// Milestone 55 (BUG-096): cast commander slot `slot` as a directional air strike or
+    /// recon sweep ([`crate::SimWorld::ability_is_directional_recon`]) on `(x, z)`, the
+    /// aircraft flying along `heading_rad` (`atan2(dx, dz)`, the squad facing convention;
+    /// [`crate::commanders::recon_flights::bearing`] of two clicks). Any other ability of the
+    /// slot casts as a plain click on `(x, z)`.
     CallOffMapDirectional {
         slot: u8,
         x: f32,

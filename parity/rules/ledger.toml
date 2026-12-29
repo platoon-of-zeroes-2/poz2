@@ -1,0 +1,428 @@
+# How the field ledger is classified. First match wins; `*` matches any run of characters.
+#
+# `ignored` and `final = true` settle a field. Any other rule is a fallback: a field that
+# runtime code is seen to name becomes `candidate_consumed` whatever the rule says.
+# `table` names the embedded table that carries the field into POZ2 by transcription.
+
+# --- of no use to POZ2 ---------------------------------------------------------
+
+[[rule]]
+match = ["*/pbgid", "*/id", "@action/*/id", "@modifier/*/modifier_id"]
+disposition = "ignored"
+reason = "engine or database identifier"
+
+[[rule]]
+match = ["*/server_item/*", "*/store_item*", "*/server_id", "tuning/reward/*", "tuning/loadout_info/*"]
+disposition = "ignored"
+reason = "store, inventory and online service data"
+
+[[rule]]
+match = ["*campaign*", "*theater_of_war*", "*/pm/*", "tuning/cold_system/*", "*/cold_system_ext/*"]
+disposition = "ignored"
+reason = "campaign only; multiplayer has no cold system"
+
+[[rule]]
+match = ["army/army_bag/ai_production_info/*", "tuning/ai_info/*"]
+disposition = "ignored"
+reason = "hints for the retail computer player; POZ2 has its own"
+
+[[rule]]
+match = ["*editor*", "*/localization/*", "tuning/localization*"]
+disposition = "ignored"
+reason = "authoring and translation data"
+
+# --- carried by an embedded table ----------------------------------------------
+
+[[rule]]
+match = ["ebps_props/impass_ext/*_crush", "ebps_gameplay/impass_ext/*_crush", "ebps_props/health_ext/hitpoints", "ebps_props/health_ext/armor"]
+disposition = "candidate_consumed"
+table = "RETAIL_PROP_CRUSH"
+final = true
+
+[[rule]]
+match = ["ebps_props/impass_ext/land", "ebps_gameplay/impass_ext/land", "ebps_props/health_ext/is_invincible", "ebps_gameplay/health_ext/is_invincible", "ebps_props/health_ext/remove_from_pathfinding_on_death", "ebps_gameplay/health_ext/remove_from_pathfinding_on_death", "ebps_props/line_of_sight_ext/is_shot_blocking", "ebps_gameplay/line_of_sight_ext/is_shot_blocking"]
+disposition = "candidate_consumed"
+table = "RETAIL_SOLID_PROPS"
+final = true
+
+[[rule]]
+match = ["ebps_props/entity_blueprint_ext/simbox/*", "ebps_gameplay/entity_blueprint_ext/simbox/*"]
+disposition = "candidate_consumed"
+table = "RETAIL_LARGE_COVER_PROPS"
+final = true
+
+[[rule]]
+match = ["ebps_props/line_of_sight_ext/does_block_line_of_sight", "ebps_gameplay/line_of_sight_ext/does_block_line_of_sight", "ebps_props/line_of_sight_ext/blocking_box/*", "ebps_gameplay/line_of_sight_ext/blocking_box/*"]
+disposition = "candidate_consumed"
+table = "RETAIL_SIGHT_BLOCKERS"
+final = true
+
+[[rule]]
+match = "ebps_gameplay/obj_cover_ext/cover_type"
+disposition = "candidate_consumed"
+table = "RETAIL_PROP_COVER"
+final = true
+
+[[rule]]
+match = "ebps_races/health_ext/wreck_entity"
+disposition = "candidate_consumed"
+table = "RETAIL_WRECKS"
+final = true
+
+[[rule]]
+match = ["ebps_races/flight_ext/speed", "ebps_races/flight_ext/preferred_height_*"]
+disposition = "candidate_consumed"
+table = "FLIGHTS"
+final = true
+
+[[rule]]
+match = "abilities/ability_bag/toggled_recharge_time_*"
+disposition = "candidate_consumed"
+table = "TOGGLED_RECHARGES"
+final = true
+
+[[rule]]
+match = "ebps_races/camouflage_ext/detection_radius"
+disposition = "candidate_consumed"
+table = "RETAIL_CAMO_BY_SBPS"
+final = true
+
+[[rule]]
+match = "intel_bulletin/intel_bag/reward_upgrade"
+disposition = "candidate_consumed"
+table = "RETAIL_BULLETIN_EFFECTS"
+final = true
+
+[[rule]]
+match = "commander/commander_bag/commander_abilities/commander_ability"
+disposition = "candidate_consumed"
+table = "RETAIL_COMMANDERS"
+final = true
+
+# --- read in a way a text search cannot see -------------------------------------
+
+[[rule]]
+match = ["weapon/weapon_bag/damage_over_time/dots_*", "weapon/weapon_bag/damage_over_time/radius_m*", "weapon/weapon_bag/damage_over_time/duration_*", "weapon/weapon_bag/damage_over_time/damage_distance_table/*"]
+disposition = "candidate_consumed"
+reader = "crates/poz2-sim/src/indirect/retail_barrages.rs"
+final = true
+
+[[rule]]
+match = "sbps/squad_type_ext/squad_type_list/*"
+disposition = "candidate_consumed"
+reader = "crates/poz2-sim/src/squad_kits.rs"
+final = true
+
+[[rule]]
+match = "ebps_*/entity_blueprint_ext/animator"
+disposition = "candidate_consumed"
+reader = "crates/poz2-art/src/lib.rs"
+final = true
+
+[[rule]]
+match = "ebps_props/obj_cover_ext/cover_type"
+disposition = "candidate_consumed"
+table = "RETAIL_PROP_COVER"
+final = true
+
+[[rule]]
+match = ["ebps_props/vaultable_ext/*"]
+disposition = "candidate_consumed"
+table = "RETAIL_WALL_PROPS"
+final = true
+
+[[rule]]
+match = "sbps/squad_retreat_ext/withdraw_only"
+disposition = "candidate_consumed"
+table = "RETAIL_WITHDRAW_ONLY_TEAM_WEAPONS"
+final = true
+
+[[rule]]
+match = "ebps_races/sight_ext/detect_camouflage/*"
+disposition = "candidate_consumed"
+table = "RETAIL_CAMO_DETECTION_BY_SBPS"
+final = true
+
+[[rule]]
+match = ["weapon/weapon_bag/tracking/normal/max_left", "weapon/weapon_bag/tracking/normal/max_right", "weapon/weapon_bag/tracking/fire_cone_angle"]
+disposition = "candidate_consumed"
+table = "RETAIL_GUN_ARCS"
+final = true
+
+[[rule]]
+match = "ebps_races/spawner_ext/reinforce_radius"
+disposition = "candidate_consumed"
+table = "RETAIL_TRANSPORT_REINFORCE_BY_SBPS"
+final = true
+
+[[rule]]
+match = "abilities/ability_bag/initial_recharge"
+disposition = "candidate_consumed"
+table = "RETAIL_INITIAL_RECHARGE"
+final = true
+
+# --- known gaps, settled whatever the text search finds --------------------------
+
+[[rule]]
+match = "tuning/*"
+disposition = "unmodeled"
+cluster = "tuning-rgd-unread"
+final = true
+
+# --- text, interface and looks -----------------------------------------------------
+
+[[rule]]
+match = ["*/speech_code*", "*/has_speech_code", "*speech*", "*/ability_super_event_cue", "*event_cue*"]
+disposition = "presentation"
+cluster = "speech-codes"
+
+[[rule]]
+match = ["*/help_text*", "*/screen_name*", "*/brief_text*", "*/extra_text*", "*/ui_name", "*/hotkey_name", "*/description*", "*_text_override", "*_name_override", "*tooltip*", "*/ui_usage_txt", "weapon/weapon_bag/name", "*/ui_help_text/*", "*/kicker_message/*", "*/text_formatter*"]
+disposition = "presentation"
+cluster = "interface-text"
+
+[[rule]]
+match = ["*/icon_name", "*/symbol_icon_name", "*_icon", "*_icon_name", "*/ui_info/*", "*/ui_position", "*/ui_group*", "*/ui_cursor/*", "*/ui_reticule*", "*/ui_range*", "*/ui_target*", "*/ui_mini_map*", "*/ui_modal*", "*/ui_combine_type", "*/ui_map_colour/*", "*/ui_setfacing", "*/ui_preview/*", "*/cursor_ghost*", "*/badge_path", "*/icon_secondary", "*/ui_kicker*", "sbps/squad_ui_ext/*", "construction_menu/*", "commander/commander_bag/*icon*", "abilities/ability_bag/is_default_action"]
+disposition = "presentation"
+cluster = "interface-layout"
+
+[[rule]]
+match = ["ebps_*/ui_ext/*", "army/*/ui*"]
+disposition = "presentation"
+cluster = "interface-layout"
+
+[[rule]]
+match = ["weapon/weapon_bag/fx_*", "weapon/weapon_bag/anim_table/*", "weapon/weapon_bag/offhand/*"]
+disposition = "presentation"
+cluster = "weapon-presentation"
+
+[[rule]]
+match = ["ebps_*/marker_ext/*", "ebps_*/entity_blueprint_ext/*", "ebps_*/site_ext/*", "ebps_*/attention*_ext/*", "ebps_*/female_ext/*", "ebps_*/posture_ext/*", "sbps/squad_attention_ext/*", "ebps_*/sim_entity_ext/*", "ebps_*deformation*", "ebps_*decal*", "ebps_*splat*", "ebps_*/hit_object_ext/hit_material", "ebps_*/walkable_surface_ext/*", "ebps_*/casualty_ext/*", "ebps_*/building_destruction_ext/*", "ebps_*/remnant*"]
+disposition = "presentation"
+cluster = "entity-presentation"
+
+[[rule]]
+match = ["@action/animator_*", "@action/*_fx*", "@action/*fx_*", "@action/*decal*", "@action/*speech*", "@action/*sound*", "@action/*camera*", "@action/*animation*", "@action/*icon*", "@action/*kicker*", "@action/*cue*", "@action/*deform*", "@action/*splat*", "@action/play_*"]
+disposition = "presentation"
+cluster = "entity-presentation"
+
+# --- building blocks -----------------------------------------------------------------
+
+[[rule]]
+match = "@action/*"
+disposition = "unmodeled"
+cluster = "unhandled-actions"
+
+[[rule]]
+match = "@requirement/*"
+disposition = "unmodeled"
+cluster = "unhandled-requirements"
+
+[[rule]]
+match = "@modifier/*"
+disposition = "unmodeled"
+cluster = "unhandled-modifiers"
+
+# --- weapons -------------------------------------------------------------------------
+
+[[rule]]
+match = "weapon/weapon_bag/priority/*"
+disposition = "unmodeled"
+cluster = "target-priority"
+
+[[rule]]
+match = "weapon/weapon_bag/suppressed/*"
+disposition = "unmodeled"
+cluster = "weapon-suppressed-fire"
+
+[[rule]]
+match = ["weapon/weapon_bag/setup/*", "weapon/weapon_bag/teardown/*"]
+disposition = "unmodeled"
+cluster = "weapon-setup-teardown"
+
+[[rule]]
+match = ["weapon/weapon_bag/behaviour/*", "weapon/weapon_bag/weapon_type", "weapon/weapon_bag/moving/*", "weapon/weapon_bag/burst/*", "weapon/weapon_bag/aim/*", "weapon/weapon_bag/fire/*", "weapon/weapon_bag/flinch_radius", "weapon/weapon_bag/projectile/*"]
+disposition = "unmodeled"
+cluster = "weapon-behaviour"
+
+[[rule]]
+match = ["ebps_gameplay/projectile_ext/*", "weapon/weapon_bag/area_effect/*", "weapon/weapon_bag/scatter/*", "weapon/weapon_bag/deflection/*", "weapon/weapon_bag/damage_over_time/*", "weapon/weapon_bag/suppression/*", "weapon/weapon_bag/target_type_table/*"]
+disposition = "unmodeled"
+cluster = "weapon-area-and-scatter"
+
+[[rule]]
+match = "weapon/weapon_bag/tracking/*"
+disposition = "unmodeled"
+cluster = "weapon-tracking"
+
+[[rule]]
+match = "weapon/weapon_bag/cover_table/*"
+disposition = "unmodeled"
+cluster = "weapon-cover-tables"
+
+# --- abilities, upgrades, items ---------------------------------------------------------
+
+[[rule]]
+match = ["abilities/ability_bag/ui_direction_requirement", "abilities/ability_bag/target", "abilities/ability_bag/target_special_validation/*", "abilities/ability_bag/targeted_ability_option/*"]
+disposition = "unmodeled"
+cluster = "directional-ability-targeting"
+
+[[rule]]
+match = "abilities/ability_bag/shared_timer*"
+disposition = "unmodeled"
+cluster = "shared-ability-timers"
+table = "SHARED_ABILITY_TIMERS"
+
+[[rule]]
+match = "abilities/*"
+disposition = "unmodeled"
+cluster = "ability-rules"
+
+[[rule]]
+match = ["upgrade/upgrade_bag/*_max_limit", "upgrade/upgrade_bag/owner_type", "upgrade/upgrade_bag/enable_in_hold", "upgrade/upgrade_bag/validate_actions"]
+disposition = "unmodeled"
+cluster = "upgrade-limits"
+
+[[rule]]
+match = ["slot_item/*", "sbps/squad_item_slot_ext/*", "sbps/squad_upgrade_ext/*", "ebps_*/upgrade_ext/*", "ebps_*/slotitem_ext/*"]
+disposition = "unmodeled"
+cluster = "item-slots"
+
+[[rule]]
+match = ["critical/*", "ebps_*/health_ext/criticals/*"]
+disposition = "unmodeled"
+cluster = "vehicle-criticals"
+
+[[rule]]
+match = ["aura/*", "ebps_*/repair_*", "sbps/squad_mine_defuser_ext/heal*"]
+disposition = "unmodeled"
+cluster = "repair-and-healing"
+
+[[rule]]
+match = ["army/*", "racebps/*"]
+disposition = "unmodeled"
+cluster = "army-economy"
+
+# --- squads ---------------------------------------------------------------------------------
+
+[[rule]]
+match = "sbps/squad_combat_behaviour_ext/suppression/*"
+disposition = "unmodeled"
+cluster = "squad-suppression"
+
+[[rule]]
+match = "sbps/squad_capture_strategic_point_ext/*"
+disposition = "unmodeled"
+cluster = "capture-rates"
+
+[[rule]]
+match = ["sbps/squad_veterancy_ext/*", "sbps/squad_shared_veterancy_ext/*"]
+disposition = "unmodeled"
+cluster = "squad-veterancy"
+
+[[rule]]
+match = "sbps/squad_reinforce_ext/*"
+disposition = "unmodeled"
+cluster = "reinforcement"
+
+[[rule]]
+match = ["sbps/squad_*mine*", "sbps/squad_plant_demolition_ext/*", "sbps/squad_can_defuse_charges_ext/*", "ebps_*/mine_*", "ebps_*/demoli*", "ebps_*/explosion_ext/*"]
+disposition = "unmodeled"
+cluster = "mines-and-demolitions"
+
+[[rule]]
+match = ["sbps/squad_team_weapon_ext/*", "ebps_*/team_weapon*"]
+disposition = "unmodeled"
+cluster = "team-weapons"
+
+[[rule]]
+match = ["sbps/squad_engineer_ext/*", "ebps_*/construction_ext/*"]
+disposition = "unmodeled"
+cluster = "construction-rules"
+
+[[rule]]
+match = "sbps/*"
+disposition = "unmodeled"
+cluster = "squad-behaviour"
+
+# --- entities ---------------------------------------------------------------------------------
+
+[[rule]]
+match = ["ebps_*/obj_cover_ext/*"]
+disposition = "unmodeled"
+cluster = "map-prop-cover-flags"
+
+[[rule]]
+match = ["ebps_*/health_ext/weapon_priority"]
+disposition = "unmodeled"
+cluster = "target-priority"
+
+[[rule]]
+match = ["ebps_*/camouflage_ext/*", "ebps_*/sight_ext/detect_camouflage/*"]
+disposition = "unmodeled"
+cluster = "camouflage"
+
+[[rule]]
+match = ["ebps_*/combat_ext/*"]
+disposition = "unmodeled"
+cluster = "vehicle-hardpoints"
+
+[[rule]]
+match = "ebps_*/crushee_ext/*"
+disposition = "unmodeled"
+cluster = "map-prop-behaviour"
+
+[[rule]]
+match = ["ebps_*/crush_ext/*"]
+disposition = "unmodeled"
+cluster = "vehicle-crush-class"
+
+[[rule]]
+match = ["ebps_*/moving_ext/*", "ebps_*/impass_ext/*"]
+disposition = "unmodeled"
+cluster = "vehicle-movement"
+
+[[rule]]
+match = ["ebps_*/crew_ext/*", "ebps_*/recrewable_ext/*"]
+disposition = "unmodeled"
+cluster = "vehicle-crews"
+
+[[rule]]
+match = ["ebps_*/flight_ext/*", "ebps_*/paradrop_ext/*"]
+disposition = "unmodeled"
+cluster = "aircraft-flight"
+
+[[rule]]
+match = "ebps_*/cover_ext/*"
+disposition = "unmodeled"
+cluster = "entity-cover-table"
+
+[[rule]]
+match = ["ebps_*/hold_ext/*", "ebps_*/holdable_ext/*"]
+disposition = "unmodeled"
+cluster = "buildings-and-garrisons"
+
+[[rule]]
+match = ["ebps_*/sight_ext/*", "ebps_*/line_of_sight_ext/*", "ebps_*/hit_object_ext/*"]
+disposition = "unmodeled"
+cluster = "sight-and-detection"
+
+[[rule]]
+match = ["ebps_*/resource_ext/*", "ebps_*/supply_ext/*", "ebps_*/territory_ext/*", "ebps_*/strategic_point_ext/*", "ebps_*/field_support_ext/*"]
+disposition = "unmodeled"
+cluster = "economy-and-supply"
+
+[[rule]]
+match = ["ebps_*/spawner_ext/*"]
+disposition = "unmodeled"
+cluster = "reinforcement"
+
+[[rule]]
+match = ["ebps_props/*"]
+disposition = "unmodeled"
+cluster = "map-prop-behaviour"
+
+[[rule]]
+match = ["ebps_*/health_ext/*", "ebps_*/burn_ext/*"]
+disposition = "unmodeled"
+cluster = "entity-health"

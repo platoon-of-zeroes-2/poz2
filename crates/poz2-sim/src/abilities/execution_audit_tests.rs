@@ -376,6 +376,7 @@ const UNARMED: &[&str] = &[
     "goliath_mp",
     "katyusha_bm-13n_squad_mp",
     "opel_blitz_squad_mp",
+    "sdkfz_251_20_ir_searchlight_halftrack_squad_mp",
     "sexton_spg_squad_mp",
     "sws_halftrack_squad_mp",
     "zis_6_supply_truck_mp",
@@ -447,7 +448,7 @@ fn live_m72_every_weapon_fires_and_hurts() {
     let Some(l) = live() else { return };
     let mut stems: Vec<String> = l.db.squad_kits.keys().cloned().collect();
     stems.sort();
-    assert!(stems.len() >= 167);
+    assert!(stems.len() >= 170);
     let faults: Vec<String> =
         crate::commanders::commander_cards_tests::each(&stems, |s| gun_fault(&l, s).map(|f| format!("{s}: {f}")))
             .into_iter()

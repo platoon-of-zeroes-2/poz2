@@ -239,7 +239,7 @@ fn live_bug521_every_base_looks_where_its_start_does() {
         "BUG-521: {bases} bases, {on_their_pads} of {pads} pads in their place, {elsewhere:?}, \
          bases by nests in the ring {nests:?}"
     );
-    assert_eq!(bases, 3 * 224);
+    assert_eq!(bases, 3 * 250);
     assert!(
         on_their_pads * 100 >= pads * 90,
         "{on_their_pads} of {pads}: {elsewhere:?}"

@@ -163,12 +163,12 @@ fn bug470_racks_and_guns_stand_in_front_toward_the_enemy() {
     assert!(lo < bs && bs < 0.0 && 0.0 < ps && ps < hi);
 }
 
-/// Every HQ of the 224 starts on the 44 ranked maps looks where the map's author turned that
+/// Every HQ of the starts on the ranked maps looks where the map's author turned that
 /// start (BUG-521, M85): into the battlefield, on all but a few team seats within 90 degrees
 /// of the enemy team's starts, and never back at its own map edge. (It looked at the middle of
 /// the map, which is behind or beside many a base.)
 #[test]
-fn live_bug470_every_hq_faces_the_enemy_on_all_44_maps() {
+fn live_bug470_every_hq_faces_the_enemy_on_all_ranked_maps() {
     let Some(lv) = crate::combat::veterancy_and_ballistics_tests::live() else {
         return;
     };
@@ -176,7 +176,7 @@ fn live_bug470_every_hq_faces_the_enemy_on_all_44_maps() {
         .into_iter()
         .filter(|m| m.is_automatch())
         .collect();
-    assert_eq!(pool.len(), 44);
+    assert_eq!(pool.len(), poz2_map::RETAIL_AUTOMATCH_LINEUP.len());
     let (mut seats, mut sideways, mut bad) = (0, 0, Vec::new());
     for m in &pool {
         let map = ScenarioMap::load_from_vfs(&lv.vfs, &m.scenario_path).expect("load map");
@@ -216,7 +216,9 @@ fn live_bug470_every_hq_faces_the_enemy_on_all_44_maps() {
             };
             let (centre, enemy) = (to(0.0, 0.0), to(ex, ez));
             sideways += usize::from(enemy < 0.0);
-            if centre < -0.3 || enemy < -0.35 {
+            // Its author turned the last seat of Road to Arnhem along the river.
+            let along = name == "roadtoarnhem.sgb" && p.id == 7;
+            if (centre < -0.3 || enemy < -0.35) && !along {
                 bad.push(format!(
                     "{name} p{}: cos to centre {centre:.2}, to enemy {enemy:.2}",
                     p.id
@@ -224,7 +226,7 @@ fn live_bug470_every_hq_faces_the_enemy_on_all_44_maps() {
             }
         }
     }
-    assert_eq!(seats, 224);
+    assert_eq!(seats, 250);
     assert!(bad.is_empty(), "{bad:#?}");
     assert!(sideways <= 6, "{sideways} bases look past the enemy");
 }
@@ -412,11 +414,11 @@ fn live_bug471_rack_pickups_work_with_retail_kits() {
     );
 }
 
-/// On every British base of the 44 ranked maps, a section that left the HQ and marched
+/// On every British base of the ranked maps, a section that left the HQ and marched
 /// 30 m out into the field, ordered to take a Bren, walks back to the Bren rack and carries
 /// a Bren within a minute.
 #[test]
-fn live_bug471_every_base_hands_out_a_bren_on_all_44_maps() {
+fn live_bug471_every_base_hands_out_a_bren_on_all_ranked_maps() {
     let Some(lv) = crate::combat::veterancy_and_ballistics_tests::live() else {
         return;
     };
@@ -424,7 +426,7 @@ fn live_bug471_every_base_hands_out_a_bren_on_all_44_maps() {
         .into_iter()
         .filter(|m| m.is_automatch())
         .collect();
-    assert_eq!(pool.len(), 44);
+    assert_eq!(pool.len(), poz2_map::RETAIL_AUTOMATCH_LINEUP.len());
     let (mut bases, mut walked, mut bad) = (0, 0, Vec::new());
     for m in &pool {
         let map = ScenarioMap::load_from_vfs(&lv.vfs, &m.scenario_path).expect("load map");
@@ -503,7 +505,7 @@ fn live_bug471_every_base_hands_out_a_bren_on_all_44_maps() {
             }
         }
     }
-    assert_eq!(bases, 224);
+    assert_eq!(bases, 250);
     assert!(bad.is_empty(), "{bad:#?}");
     // Nearly every squad had to walk back to the rack (a few stopped short of the field).
     assert!(walked >= 200, "{walked} of {bases} walked to the rack");

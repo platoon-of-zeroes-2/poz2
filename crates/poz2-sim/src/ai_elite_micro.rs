@@ -144,11 +144,7 @@ fn unit(dx: f32, dz: f32) -> Option<(f32, f32)> {
 
 /// Keep `(x, z)` 4 m inside the playable map.
 fn on_map(obs: &PlayerObservation, x: f32, z: f32) -> (f32, f32) {
-    let (hw, hh) = obs.map_half_extent;
-    if hw <= 4.0 || hh <= 4.0 {
-        return (x, z);
-    }
-    (x.clamp(-hw + 4.0, hw - 4.0), z.clamp(-hh + 4.0, hh - 4.0))
+    obs.kept_on_map((x, z), 4.0)
 }
 
 /// Infantry that may carry an AT snare or satchel (a player cannot tell the research).
@@ -866,17 +862,17 @@ pub fn cas_lines(obs: &PlayerObservation, target: &SeenEnemy) -> ((f32, f32), f3
         target.x + from_base.1 * side * RECON_BESIDE_M,
         target.z - from_base.0 * side * RECON_BESIDE_M,
     );
-    let (hw, hh) = obs.map_half_extent;
+    let field = obs.battlefield();
     let room = |heading: f32| {
         // How far back along the heading the map ends.
         let (dx, dz) = (-heading.psin(), -heading.pcos());
         let x = if dx.abs() > 0.01 {
-            (hw * dx.signum() - target.x) / dx
+            (if dx > 0.0 { field.max_x } else { field.min_x } - target.x) / dx
         } else {
             f32::MAX
         };
         let z = if dz.abs() > 0.01 {
-            (hh * dz.signum() - target.z) / dz
+            (if dz > 0.0 { field.max_z } else { field.min_z } - target.z) / dz
         } else {
             f32::MAX
         };

@@ -271,6 +271,18 @@ pub const EFFECTS: &[(&[&str], &[Part])] = &[
         ],
     ),
     (
+        &[crate::abilities::ability_orders::HEROIC_CHARGE],
+        &[on(
+            Reach::Target,
+            15.0,
+            &[
+                (ACC, false, 1.2),
+                (RECV_ACC, false, 0.8),
+                (POSTURE, true, 1.0),
+            ],
+        )],
+    ),
+    (
         &["lt_specialization_focus"],
         &[on(
             Reach::Infantry(15.0),
@@ -469,6 +481,11 @@ pub const EFFECTS: &[(&[&str], &[Part])] = &[
             "tommy_tank_detection_mp",
         ],
         &[own(30.0, &[])],
+    ),
+    // The Uhu's lamp also finds camouflage half as far again (25 m to 37.5 m).
+    (
+        &[crate::abilities::ability_orders::UHU_DETECTION_STEM],
+        &[own(30.0, &[(DETECT, false, 1.5)])],
     ),
     (
         &["scout_car_halftrack_infantry_awareness_mp"],
@@ -1361,6 +1378,8 @@ impl SimWorld {
                 self.m72_burst(squad_id, w, end, None, &source);
             }
             self.last_shots.push(ShotEvent {
+                shooter_id: Some(squad_id),
+                hardpoint: self.hardpoint_of(squad_id, &w.weapon_stem),
                 from: (x, z),
                 to: end,
                 team,
@@ -1466,6 +1485,8 @@ impl SimWorld {
                 penetrated = crate::shot_penetrates(self.next_rand_f32(), ratio);
             }
             self.last_shots.push(ShotEvent {
+                shooter_id: Some(squad_id),
+                hardpoint: self.hardpoint_of(squad_id, &w.weapon_stem),
                 from: (x, z),
                 to,
                 team,

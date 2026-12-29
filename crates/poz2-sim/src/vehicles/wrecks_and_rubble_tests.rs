@@ -261,7 +261,7 @@ fn bug640_men_leave_the_hull_of_a_tank_wrecked_among_them() {
     }
 }
 
-/// Live: beside the wrecks of all 44 ranked maps, two in three of which block no cell of the
+/// Live: beside the wrecks of all ranked maps, two in three of which block no cell of the
 /// compiled grid, every slot the game offers and every man lies outside the turned box.
 #[test]
 fn live_bug640_every_map_wreck_keeps_men_out_of_its_turned_hull() {

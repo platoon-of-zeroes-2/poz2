@@ -516,6 +516,25 @@ impl NavGrid {
             }
         }
 
+        // #33: ground wholly past the painted frame is closed. Squads arriving over it and
+        // crews leaving over it are walked by hand (`battlefield_arrivals`, `fleeing_crew`).
+        if let Some(frame) = map.playable_frame() {
+            let (cw, ch) = (pw / width as f32, ph / height as f32);
+            for z in 0..height {
+                let north = -ph * 0.5 + z as f32 * ch;
+                for x in 0..width {
+                    let west = -pw * 0.5 + x as f32 * cw;
+                    if west >= frame.max_x
+                        || west + cw <= frame.min_x
+                        || north >= frame.max_z
+                        || north + ch <= frame.min_z
+                    {
+                        cells[z * width + x] = CELL_BLOCKED;
+                    }
+                }
+            }
+        }
+
         let n = width * height;
         let mut nav = Self {
             width,
@@ -743,7 +762,7 @@ impl NavGrid {
     ///
     /// Retail closes every 1 m passability cell whose centre lies in a prop's box, and
     /// always the cell under the box's centre (verified against the compiled grid of all
-    /// 44 ranked maps). A sim cell reads that grid the way it reads the terrain mask, at
+    /// ranked maps). A sim cell reads that grid the way it reads the terrain mask, at
     /// its own centre: it is closed to a vehicle when the retail cell there is, and the
     /// cell under the box's centre always is. Closing a sim cell for any retail cell in it
     /// would shut the 3 m lanes map makers leave between a boulder and a cliff.
@@ -3250,7 +3269,9 @@ impl NavGrid {
     /// really walks first, from where it stands to that waypoint, was never tested: beside
     /// a fence end or a hedge corner it cuts through what the planned line went round, the
     /// mover refuses every step of it, and each re-plan hands back the same route. When
-    /// that first leg is not clear the start cell's centre goes in front of the route.
+    /// that first leg is not clear the start cell's centre goes in front of the route, however
+    /// near to it he stands: 0.26 m off it was enough to clip a corner (Road to Arnhem,
+    /// Wolfheze).
     fn with_lead_in(
         &self,
         sx: f32,
@@ -3276,7 +3297,7 @@ impl NavGrid {
                 agent == NavAgent::InfantryVaulting,
                 0.05,
             );
-        if far(start, (sx, sz))
+        if start != (sx, sz)
             && far(start, first)
             && on_his_side
             && self.leg_clear_for(start, first, agent)

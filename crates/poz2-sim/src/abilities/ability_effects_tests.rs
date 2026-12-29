@@ -249,7 +249,7 @@ pub(crate) fn observe(s: &Scene) -> BTreeMap<String, String> {
             w.m44.salvage_jobs.len()
         ),
     );
-    put("world.beacons", w.retail_placed.len().to_string());
+    put("world.beacons", (w.retail_placed.len() + w.radio_beacons.len()).to_string());
     out
 }
 

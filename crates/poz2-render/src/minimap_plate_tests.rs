@@ -169,7 +169,7 @@ fn likeness(a: &[f32], b: &[f32]) -> f32 {
     dot(&a, &b) / (dot(&a, &a) * dot(&b, &b)).sqrt().max(1e-6)
 }
 
-/// All 44 maps of the lineup, on an installed game: the painted sheet is laid where it matches
+/// Every map of the lineup, on an installed game: the painted sheet is laid where it matches
 /// the map's plain render better than stretched over the rect (a few are too stylised to tell apart), and every base and
 /// flag stands inside the picture.
 #[test]

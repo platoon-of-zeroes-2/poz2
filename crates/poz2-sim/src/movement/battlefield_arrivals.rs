@@ -44,8 +44,7 @@ impl SimWorld {
         // may lie past the border, and would refuse the order that lets it out.
         squad.garrisoned_in.is_none()
             && (self.m21.walk_ons.contains_key(&squad.id)
-                || squad.x.abs() > self.playable_width * 0.5
-                || squad.z.abs() > self.playable_height * 0.5)
+                || !self.is_inside_playable(squad.x, squad.z))
     }
 
     /// Put a just-routed walk-on squad outside the playable edge nearest its entry point,
@@ -56,31 +55,26 @@ impl SimWorld {
     /// start, in whole steps. It found that out at its entry, stood there for a tick, and made
     /// what was left of the way and its first step into the map in one: 12 m/s.
     pub(crate) fn begin_walk_on(&mut self, sid: SquadId) {
-        let (hw, hh) = (self.playable_width * 0.5, self.playable_height * 0.5);
+        let bounds = self.playable_bounds();
         // Milestone 40: a retail `map_entry_point` inside the border (City 17, eastern
         // Langres) is where retail units appear: walk on from just behind it instead of
         // from beyond the border.
-        let authored = self
-            .squads
-            .get(&sid)
-            .is_some_and(|sq| self.is_authored_entry_point(sq.x, sq.z));
+        // One past the border is only the side they come from: they enter where it is crossed.
+        let authored = self.squads.get(&sid).is_some_and(|sq| {
+            bounds.contains(sq.x, sq.z) && self.is_authored_entry_point(sq.x, sq.z)
+        });
         let Some(sq) = self.squads.get(&sid) else {
             return;
         };
         let goal = sq.waypoints.last().copied().or(sq.target_pos);
-        let (ex, ez) = self.open_entry(sq, (sq.x, sq.z), goal);
+        let (ex, ez) = self.open_entry(sq, bounds.clamp(sq.x, sq.z), goal);
         let Some(sq) = self.squads.get_mut(&sid) else {
             return;
         };
         let out = crate::movement::battlefield_arrivals::walk_on_outside_m(sq.speed);
         // Nearest edge of the playable rect and its outward normal.
-        let edges = [
-            (hw - ex, (1.0, 0.0)),
-            (ex + hw, (-1.0, 0.0)),
-            (hh - ez, (0.0, 1.0)),
-            (ez + hh, (0.0, -1.0)),
-        ];
-        let (gap, (nx, nz)) = edges
+        let [west, east, north, south] = bounds.edges_from(ex, ez);
+        let (gap, (nx, nz)) = [east, west, south, north]
             .into_iter()
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .unwrap_or((0.0, (1.0, 0.0)));

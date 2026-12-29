@@ -27,6 +27,11 @@
 //!   `posture_speed_modifier` +2. No received damage, target size or blast modifier. The sim
 //!   had the accuracy but still let suppression pile onto a retreating squad, which slowed
 //!   it under fire into a pinned crawl and melted it.
+//! * **Suppression beside the target (issue #78).** `weapon_bag/suppression`
+//!   `nearby_suppression_radius` and `nearby_suppression_multiplier`: every enemy squad that
+//!   close to what a gun fires at takes that share of each round, whoever fires (a machine gun
+//!   team, a vehicle's main or secondary mount, a bunker, a flak emplacement, Attack Ground)
+//!   and whether or not the gunner sees it ([`SimWorld::nearby_suppression`]).
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
@@ -258,7 +263,71 @@ pub fn received_suppression_state_mult(sq: &Squad) -> f32 {
     }
 }
 
+/// One burst's suppression before anybody's cover or state.
+pub(crate) struct SuppressionBurst<'a> {
+    pub weapon: &'a WeaponStats,
+    /// Per round, after the shooter's veterancy, upgrades and bulletins; cover is not in it.
+    pub per_round: f32,
+    pub rounds: u32,
+    pub team: crate::TeamId,
+    /// Where it is fired from: a squad's cover counts against this side.
+    pub from: (f32, f32),
+}
+
 impl SimWorld {
+    /// `share` of burst `b` as `sq` takes it: its cover, its state, round by round.
+    pub(crate) fn suppression_share_on(
+        &self,
+        b: &SuppressionBurst<'_>,
+        sq: &Squad,
+        share: f32,
+    ) -> f32 {
+        let (cover, negative) = self.effective_cover_against(sq, b.from.0, b.from.1);
+        let (_, _, cover_mult) =
+            b.weapon
+                .received_cover_mods_on(sq.garrisoned_in.is_some(), cover, negative);
+        burst_suppression_on(sq, b.weapon, b.per_round * share * cover_mult, b.rounds)
+    }
+
+    /// What burst `b`, aimed at `at`, lays on the enemy squads beside its target (`skip`).
+    /// Fog of war does not matter (issue #78; retail's `suppression` block has no field for
+    /// it), nor does what the target is: a vehicle or a house takes none itself.
+    pub(crate) fn nearby_suppression(
+        &self,
+        b: &SuppressionBurst<'_>,
+        at: (f32, f32),
+        skip: &[crate::SquadId],
+    ) -> Vec<(crate::SquadId, f32)> {
+        let radius = b.weapon.nearby_suppression_radius;
+        let share = b.weapon.nearby_suppression_mult;
+        if b.per_round <= 0.0 || b.rounds == 0 || radius <= 0.0 || share <= 0.0 {
+            return Vec::new();
+        }
+        self.squads
+            .values()
+            .filter(|s| {
+                s.team != b.team
+                    && s.models > 0
+                    && s.boarded_in.is_none()
+                    && !skip.contains(&s.id)
+                    && received_suppression_state_mult(s) > 0.0
+                    && crate::dist_sq(at.0, at.1, s.x, s.z) <= radius * radius
+            })
+            .map(|s| (s.id, self.suppression_share_on(b, s, share)))
+            .filter(|&(_, amount)| amount > 0.0)
+            .collect()
+    }
+
+    /// Lay suppression straight onto squads (a gun outside `step_combat`'s damage list).
+    pub(crate) fn receive_suppression_hits(&mut self, hits: Vec<(crate::SquadId, f32)>) {
+        let tick = self.tick;
+        for (id, amount) in hits {
+            if let Some(s) = self.squads.get_mut(&id) {
+                s.receive_suppression(amount, tick);
+            }
+        }
+    }
+
     /// BUG-447: suppression set straight onto an immune squad (an ability, a legacy path)
     /// never sticks.
     pub(crate) fn m79_clear_immune_suppression(&mut self) {

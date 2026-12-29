@@ -372,6 +372,8 @@ impl SimWorld {
         for r in &mut self.m66.rounds {
             if let Some(from) = r.shot_from.take() {
                 self.last_shots.push(crate::ShotEvent {
+                    shooter_id: None,
+                    hardpoint: None,
                     from,
                     to: (r.x, r.z),
                     team: r.team,
@@ -395,6 +397,8 @@ impl SimWorld {
                 && let Some(&from) = guns.get(&r.defense_id)
             {
                 self.last_shots.push(crate::ShotEvent {
+                    shooter_id: None,
+                    hardpoint: None,
                     from,
                     to: (r.x, r.z),
                     team: r.team,

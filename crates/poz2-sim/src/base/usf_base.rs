@@ -116,6 +116,9 @@ pub struct UsfWeaponRackView {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct M57State {
     pub drops: Vec<ParatrooperDrop>,
+    /// Transports on their way with paratroopers.
+    #[serde(default)]
+    pub troop_planes: Vec<crate::commanders::aircraft_in_flight::TroopPlane>,
     pub loiters: Vec<LoiterStrike>,
     /// Grenade ids that are P-47 rockets (for their look).
     pub loiter_rockets: BTreeSet<u32>,
@@ -298,6 +301,7 @@ impl SimWorld {
     /// After combat: parachutes come down and loitering planes hunt.
     pub(crate) fn step_m57(&mut self) {
         self.step_m57_paradrops();
+        self.step_troop_planes();
         self.step_m57_loiters();
     }
 }
@@ -384,9 +388,9 @@ impl SimWorld {
         taken: &[(f32, f32, f32)],
         exclude: Option<u32>,
     ) -> bool {
-        let (hw, hh) = (self.playable_width * 0.5, self.playable_height * 0.5);
         let margin = r + crate::protocol::BUILDING_EDGE_MARGIN_M;
-        if !x.is_finite() || !z.is_finite() || x.abs() > hw - margin || z.abs() > hh - margin {
+        let gaps = self.playable_bounds().edges_from(x, z);
+        if !x.is_finite() || !z.is_finite() || gaps.iter().any(|(gap, _)| *gap < margin) {
             return false;
         }
         // A post stands on its pad from the start (BUG-524): the ground it is raised on was
@@ -449,6 +453,9 @@ pub const USF_INNER_PILLBOX_SITES: &[(f32, f32)] = &[
 ];
 /// BUG-455: pillboxes inside the US Forces ring.
 pub const USF_INNER_PILLBOXES: usize = 3;
+/// The first so many of [`USF_INNER_PILLBOX_SITES`] are the stamp's own nests; the map
+/// author laid his markers out round them.
+pub const USF_STAMPED_PILLBOXES: usize = 2;
 
 /// BUG-455: `(side, forward)` lies on the ring wall (not in its gate).
 pub fn on_usf_base_ring(side: f32, forward: f32) -> bool {
@@ -521,7 +528,7 @@ impl SimWorld {
             .map(|m| (m.x, m.z, crate::base::usf_base::usf_module_radius(m.kind)))
             .collect();
         let mut sites: Vec<(f32, f32, f32)> = Vec::new();
-        for &(side, fwd) in USF_INNER_PILLBOX_SITES {
+        for (i, &(side, fwd)) in USF_INNER_PILLBOX_SITES.iter().enumerate() {
             if sites.len() >= USF_INNER_PILLBOXES {
                 break;
             }
@@ -531,30 +538,23 @@ impl SimWorld {
             }
             // Facing out of the base, over the ring.
             let yaw = (x - hx).patan2(z - hz);
+            // Issue #88: one of ours never aims into an emplacement on a marker.
+            let into_a_neighbour = self.buildings.iter().any(|b| {
+                b.team == team
+                    && b.kind == crate::BuildingKind::BaseBunker
+                    && crate::base::base_bunkers::emplacements_face_each_other(
+                        (x, z, yaw),
+                        (b.x, b.z, b.yaw),
+                    )
+            });
+            if i >= USF_STAMPED_PILLBOXES && into_a_neighbour {
+                continue;
+            }
             taken.push((x, z, r));
             sites.push((x, z, yaw));
         }
-        let hp = crate::BaseDefenseKind::for_faction(faction).max_hp();
-        for (x, z, yaw) in sites {
-            let id = self.next_building_id;
-            self.next_building_id += 1;
-            self.buildings.push(crate::PlacedBuilding {
-                id,
-                owner: pid,
-                team,
-                kind: crate::BuildingKind::BaseBunker,
-                x,
-                z,
-                yaw,
-                hp,
-                max_hp: hp,
-                fire_cooldown: 0.0,
-                build_progress: 1.0,
-                build_time_secs: 0.0,
-                rally_point: None,
-                production_queue: Vec::new(),
-            });
-            self.nav.set_obstacle_disc(x, z, r, true);
+        for site in sites {
+            self.push_base_defense(pid, site);
         }
     }
 

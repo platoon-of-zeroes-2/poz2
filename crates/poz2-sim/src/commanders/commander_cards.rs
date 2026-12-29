@@ -36,6 +36,7 @@ use crate::doctrine::{
     StrikePayload,
 };
 use crate::commanders::directional_air_strikes::{AircraftKind, DirectionalCorridorSpec};
+use crate::commanders::recon_flights::{STUKA_RECON_LANE_M, TYPHOON_RECON_SIGHT_M};
 use crate::abilities::ability_effects::{
     own, ACC, ARMOR, CAPTURE, COOLDOWN, DAMAGE, PEN, POSTURE, Part, RANGE, RECV_ACC, RECV_DMG,
     RELOAD, REVERT, SIGHT, SPEED,
@@ -340,13 +341,14 @@ pub(crate) fn effect_override(row: &DoctrineAbility) -> Option<DoctrineEffect> {
             payload: StrikePayload::Blast,
             line: true,
         },
-        // `loiter_area_radius` 75 for 60 s; the Stuka's single pass sees 50 m for 15 s.
+        // `loiter_area_radius` 75 for 60 s; the Stuka's single pass looks 100 m
+        // ahead through 90 degrees.
         "recon_loiter" | "il-2_recon" | "recon_plane" => DoctrineEffect::Recon {
             radius: 75.0,
             secs: 60.0,
         },
         "aerial_superiority_recon_plane" => DoctrineEffect::Recon {
-            radius: 50.0,
+            radius: STUKA_RECON_LANE_M,
             secs: 15.0,
         },
         // `subreveal_area` of the whole sector for 60 s.
@@ -432,10 +434,11 @@ const fn army(
 const CHARGE: &[crate::abilities::ability_effects::Mod] = &[(ACC, false, 1.15), (RECV_ACC, false, 0.9)];
 const FASTER: &[crate::abilities::ability_effects::Mod] = &[(POSTURE, true, 1.0)];
 
-/// Seconds Valiant Assault lasts. The archive disagrees with itself: `duration_time` is 45,
-/// `apply_modifiers_action/duration` is 60 and the card's own words say 30. The full 60 kept a
-/// whole army sprinting for a minute, so the shorter burst players know from the game is used.
-pub(crate) const VALIANT_ASSAULT_SECS: f32 = 25.0;
+/// Seconds Valiant Assault lasts: what the card says ("Duration 30 seconds", UCS 11065286). The
+/// archive disagrees with itself and with the card: `duration_time` is 45 and
+/// `apply_modifiers_action/duration` 60. The player is told 30, so 30 it is; the full 60 kept a
+/// whole army sprinting for a minute.
+pub(crate) const VALIANT_ASSAULT_SECS: f32 = 30.0;
 
 pub const ARMY_EFFECTS: &[ArmyEffect] = &[
     ArmyEffect {
@@ -2032,7 +2035,7 @@ impl SimWorld {
         });
         if plan.key == "allied_strategic_bombing" {
             // `recon_hawker_typhoon_assault_mp` flies ahead.
-            self.launch_recon(player, (x, z), 50.0, None, name.to_string());
+            self.launch_recon(player, (x, z), TYPHOON_RECON_SIGHT_M, 0.0, None, name.to_string());
         }
         self.push_ticker(x, z, name.to_uppercase(), TickerKind::Critical);
     }
@@ -2082,7 +2085,14 @@ impl SimWorld {
         let r = plan.radius * 0.8;
         let (px, pz) = (cx + r * orbit.psin(), cz + r * orbit.pcos());
         let heading = (tx - px).patan2(tz - pz);
+        let first = self.grenades.len();
         self.m55_lay_rounds(owner, &s.pass(plan.ability), &name, (tx, tz), heading);
+        self.load_loiter_rounds(
+            li,
+            pi,
+            first,
+            crate::commanders::aircraft_in_flight::STRIKE_ROUND_FLIGHT_SECS,
+        );
     }
 
     // ---- per tick ----------------------------------------------------------------------

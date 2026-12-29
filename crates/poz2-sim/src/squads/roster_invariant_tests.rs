@@ -390,7 +390,7 @@ fn assert_pop_build(
 fn live_m58_every_playable_squad_has_its_retail_population_and_build_time() {
     let Some(l) = live() else { return };
     let stems = playable_stems(&l);
-    assert_eq!(stems.len(), 167, "playable multiplayer squads");
+    assert_eq!(stems.len(), 170, "playable multiplayer squads");
     assert_eq!(squads::retail_roster_tables::RETAIL_SQUAD_POP_BUILD.len(), stems.len());
     assert!(
         squads::retail_roster_tables::RETAIL_SQUAD_POP_BUILD

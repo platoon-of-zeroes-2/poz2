@@ -98,7 +98,7 @@ fn m58_r3_out_of_supply_upgrade_says_so() {
     assert_eq!(kit_tile_badge(&card, tile, false), (OUT_OF_SUPPLY_BADGE.to_string(), Some(HUD_CRIMSON)));
     assert_eq!(kit_tile_padlock(&card, tile).as_deref(), Some(OUT_OF_SUPPLY_LINE));
     let ctrl = PlayerControlState::default();
-    let (_, body) = kit_tile_tooltip(&ctrl, &card, tile).expect("tooltip");
+    let (_, body) = kit_tile_tooltip(&world_with_faction(Faction::Soviet).stats, &ctrl, &card, tile).expect("tooltip");
     assert!(body.contains(OUT_OF_SUPPLY_LINE), "{body}");
 
     // A real tech lock keeps its own words.

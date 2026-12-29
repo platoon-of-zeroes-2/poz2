@@ -177,8 +177,7 @@ fn walks_on(q: &str) -> Option<(u32, WalkStats)> {
     let mut sum = WalkStats::default();
     let mut walks = 0;
     for (x, z) in goals {
-        let (hw, hh) = (w.playable_width * 0.45, w.playable_height * 0.45);
-        if x.abs() > hw || z.abs() > hh || w.nav.is_blocked_world(x, z) {
+        if !w.playable_bounds_share(0.45).contains(x, z) || w.nav.is_blocked_world(x, z) {
             continue;
         }
         let s = walk(&mut w, id, x, z);

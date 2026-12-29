@@ -35,6 +35,35 @@ impl MapSides {
     }
 }
 
+/// Which team is the Allies in a new lobby, until somebody picks an army (issue #63).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ArmySides {
+    /// Team 1, and so whoever joins first.
+    #[default]
+    AlliesFirst,
+    /// Team 2.
+    AxisFirst,
+    /// The lobby's own coin decides, as for [`MapSides::Random`].
+    Random,
+}
+
+impl ArmySides {
+    /// The team (`0` or `1`) that is the Allies in a lobby with this `seed`.
+    pub fn allies_team(self, seed: u64) -> u8 {
+        match self {
+            Self::AlliesFirst => 0,
+            Self::AxisFirst => 1,
+            // Another constant than the map's coin: the two have to fall independently.
+            Self::Random => (splitmix64(seed ^ 0xA111_50FA_8155_1DE5) >> 63) as u8,
+        }
+    }
+}
+
+/// The army an open seat of `team` shows while `allies_team` is the Allies.
+pub(crate) fn stock_faction(team: u8, allies_team: u8) -> &'static str {
+    if team.min(1) == allies_team { "soviet" } else { "german" }
+}
+
 /// Why these armies, as `(team, faction code)`, may not fight each other, or `None`. Each team
 /// fights on one side, and the two teams on different ones. Codes nobody here knows (a mod's own
 /// faction) are taken on trust, and a team without an army decides nothing.
@@ -61,8 +90,12 @@ pub fn army_conflict<'a>(armies: impl IntoIterator<Item = (u8, &'a str)>) -> Opt
 }
 
 /// The side `team` fights on (`true` for the Allies): that of its own `(team, faction code)`
-/// armies, else the one the other team left, else the Allies for the first team.
-pub(crate) fn team_is_allied<'a>(armies: impl IntoIterator<Item = (u8, &'a str)>, team: u8) -> bool {
+/// armies, else the one the other team left, else the Allies for `allies_team`.
+pub(crate) fn team_is_allied<'a>(
+    armies: impl IntoIterator<Item = (u8, &'a str)>,
+    team: u8,
+    allies_team: u8,
+) -> bool {
     let mut other = None;
     for (at, code) in armies {
         match faction_is_allied(code) {
@@ -71,7 +104,7 @@ pub(crate) fn team_is_allied<'a>(armies: impl IntoIterator<Item = (u8, &'a str)>
             None => {}
         }
     }
-    other.map_or(team == 0, |allied| !allied)
+    other.map_or(team == allies_team, |allied| !allied)
 }
 
 /// The army a player of `code` leads on the Allied or Axis side: their own when it belongs
@@ -124,11 +157,12 @@ mod tests {
 
     #[test]
     fn a_team_without_an_army_takes_the_side_that_is_left() {
-        assert!(team_is_allied([], 0));
-        assert!(!team_is_allied([], 1));
-        assert!(team_is_allied([(0, "german")], 1));
-        assert!(!team_is_allied([(1, "aef")], 0));
-        assert!(team_is_allied([(0, "soviet"), (1, "british")], 1), "its own armies come first");
+        assert!(team_is_allied([], 0, 0));
+        assert!(!team_is_allied([], 1, 0));
+        assert!(!team_is_allied([], 0, 1) && team_is_allied([], 1, 1), "as the coin fell");
+        assert!(team_is_allied([(0, "german")], 1, 0));
+        assert!(!team_is_allied([(1, "aef")], 0, 0));
+        assert!(team_is_allied([(0, "soviet"), (1, "british")], 1, 0), "its own armies come first");
         assert_eq!(army_for_side("aef", true), "aef");
         assert_eq!(army_for_side("aef", false), "german");
         assert_eq!(army_for_side("okw", true), "soviet");
@@ -144,6 +178,20 @@ mod tests {
         let first: Vec<bool> = (0..8).map(map_sides_swapped).collect();
         assert_eq!(first, (0..8).map(|seed| MapSides::Random.swapped(seed)).collect::<Vec<_>>());
         assert!(!MapSides::Standard.swapped(3) && MapSides::Swapped.swapped(3));
+    }
+
+    /// Issue #63: neither side of the war comes with the first seat, nor with an end of the map.
+    #[test]
+    fn the_armies_coin_is_fair_and_has_nothing_to_do_with_the_maps() {
+        let mut seen = [[0u32; 2]; 2];
+        for seed in 0..10_000u64 {
+            let axis_first = usize::from(ArmySides::Random.allies_team(seed));
+            seen[axis_first][usize::from(map_sides_swapped(seed))] += 1;
+        }
+        assert!(seen.iter().flatten().all(|n| (2_300..2_700).contains(n)), "{seen:?}");
+        assert_eq!((ArmySides::AlliesFirst.allies_team(3), ArmySides::AxisFirst.allies_team(3)), (0, 1));
+        assert_eq!([0, 1].map(|team| stock_faction(team, 0)), ["soviet", "german"]);
+        assert_eq!([0, 1].map(|team| stock_faction(team, 1)), ["german", "soviet"]);
     }
 
     #[test]

@@ -1693,7 +1693,7 @@ pub fn march_audit_with(
     .into_iter()
     .filter_map(|r| world.spawn_squad(own, r))
     .collect();
-    let (hw, hh) = (world.playable_width * 0.45, world.playable_height * 0.45);
+    let ground = world.playable_bounds_share(0.45);
     let mut goals: Vec<(f32, f32)> = world
         .points
         .iter()
@@ -1714,8 +1714,7 @@ pub fn march_audit_with(
         .nav_grid()
         .reach_from_for(home.0, home.1, crate::pathing::NavAgent::Infantry);
     goals.retain(|&(x, z)| {
-        x.abs() < hw
-            && z.abs() < hh
+        ground.contains(x, z)
             && !world.nav_grid().is_blocked_world(x, z)
             && reach.contains(x, z)
     });
@@ -1828,7 +1827,7 @@ pub fn homecoming_audit(
     let reach = world
         .nav_grid()
         .reach_from_for(hq.0, hq.1, NavAgent::Infantry);
-    let (hw, hh) = (world.playable_width * 0.48, world.playable_height * 0.48);
+    let ground = world.playable_bounds_share(0.48);
     let discs = world.structure_footprints();
     let n = (HOME_FAR_M / HOME_LATTICE_M) as i32;
     let mut spots: Vec<(f32, f32)> = Vec::new();
@@ -1843,8 +1842,7 @@ pub fn homecoming_audit(
             let clear = discs
                 .iter()
                 .all(|d| dist_sq(x, z, d.0, d.1) > (d.2 + 0.6).powi(2));
-            if x.abs() <= hw
-                && z.abs() <= hh
+            if ground.contains(x, z)
                 && clear
                 && !world
                     .nav_grid()
@@ -2087,11 +2085,15 @@ fn await_arrivals(
     trained: &[(SquadId, (f32, f32, f32))],
     out: &mut HomecomingReport,
 ) {
+    // A base may lie so near the frame that a hull is at its building before it takes orders.
     let off = |world: &SimWorld, id: SquadId, b: (f32, f32, f32)| {
-        world
-            .squads
-            .get(&id)
-            .map(|sq| dist_sq(sq.x, sq.z, b.0, b.1).sqrt() - b.2)
+        world.squads.get(&id).map(|sq| {
+            if world.is_entering_battlefield(sq) {
+                f32::MAX
+            } else {
+                dist_sq(sq.x, sq.z, b.0, b.1).sqrt() - b.2
+            }
+        })
     };
     let mut coming: Vec<(SquadId, (f32, f32, f32))> = trained
         .iter()

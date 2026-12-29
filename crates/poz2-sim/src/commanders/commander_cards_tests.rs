@@ -588,9 +588,12 @@ fn live_m72_card_numbers_match_the_archive() {
         );
     }
     for e in card::ARMY_EFFECTS {
-        // A playtest decision, not the archive's number: see `VALIANT_ASSAULT_SECS`.
+        // What the card tells the player, not the archive's number: see `VALIANT_ASSAULT_SECS`.
         if e.key == "valiant_assault" {
             assert_eq!(e.secs, card::VALIANT_ASSAULT_SECS);
+            let ucs = poz2_rgd::UcsTable::load_from_coh2_dir(&l.vfs.root_dir, "english").unwrap();
+            let words = ucs.get(11_065_286).expect("the card's text");
+            assert!(words.contains(&format!("Duration {} seconds", e.secs)), "{words}");
             continue;
         }
         let root = bag_of(e.key, e.ability);

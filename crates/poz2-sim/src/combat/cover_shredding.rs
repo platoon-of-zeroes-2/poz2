@@ -6,7 +6,6 @@
 
 use crate::protocol::FieldDefenseKind;
 use crate::{SimWorld, Squad, SquadRole};
-use poz2_map::CrushTier;
 
 /// Vehicle shells lighter than this (autocannons, light tank guns) leave cover standing as
 /// they pass. Every retail medium tank gun fires 120 or more; towed guns all count.
@@ -145,7 +144,7 @@ impl SimWorld {
             .cover
             .objects
             .iter()
-            .filter(|o| o.destructible)
+            .filter(|o| o.destructible && o.max_hp > 0.0)
             .filter(|o| {
                 Strip {
                     x: o.x,
@@ -163,7 +162,6 @@ impl SimWorld {
         }
         let (pw, ph) = (self.playable_width, self.playable_height);
         for (id, x, z, reach) in struck {
-            // A light prop breaks; anything sturdier has to lose its hitpoints first.
             let Some(o) = self
                 .map_mut()
                 .cover
@@ -173,11 +171,9 @@ impl SimWorld {
             else {
                 continue;
             };
-            if o.crush_tier > CrushTier::Light {
-                o.hp = (o.hp - damage).max(0.0);
-                if o.hp > 0.0 {
-                    continue;
-                }
+            o.hp = (o.hp - damage).max(0.0);
+            if o.hp > 0.0 {
+                continue;
             }
             let gone = self
                 .map_mut()

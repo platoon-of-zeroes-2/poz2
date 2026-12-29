@@ -244,6 +244,8 @@ pub enum UnitArtKind {
     OkwJagdpanzer,
     /// SdKfz 251/17 Flak half-track.
     OkwFlakHalftrack,
+    /// SdKfz 251/20 "Uhu" infrared searchlight half-track.
+    OkwIrHalftrack,
     /// 7.5cm le.IG 18 infantry support gun.
     OkwLeIg18,
     /// Dodge WC54 ambulance (`dodge_wc51_ambulance_squad_mp`).
@@ -539,6 +541,10 @@ pub enum UnitArtKind {
     /// M73: Assault Infantry Section (`tommy_assault_mp`): the Tommy body in its
     /// `assault_summer` skin, Sten.
     BritishAssaultSection,
+    /// Assault Officer (`air_support_officer_mp`), Sten; his guards are [`Self::BritishOfficerGuard`].
+    BritishOfficer,
+    /// Assault Officer's guard (`tommy_officer_guard_mp`, `raid.abp`): the raid section's body, Sten.
+    BritishOfficerGuard,
     /// Boys anti-tank rifle (`boys_at_rifle_sniper_mp`), the .55 cal sniper's weapon.
     BritishBoysRifle,
     /// M66 (BUG-228): British Forward Assembly (`brit_forward_hq_mp`,
@@ -599,7 +605,7 @@ pub(crate) fn m57_retail_rgm(kind: UnitArtKind) -> Option<&'static str> {
 }
 
 /// Milestone 62 kinds, loaded beside the rest ([`m62_retail_rgm`]).
-pub(crate) const M62_RETAIL_KINDS: [UnitArtKind; 33] = [
+pub(crate) const M62_RETAIL_KINDS: [UnitArtKind; 35] = [
     UnitArtKind::SovietAirborneGuards,
     UnitArtKind::SovietAssaultGuards,
     UnitArtKind::SovietCommissarGuard,
@@ -632,6 +638,8 @@ pub(crate) const M62_RETAIL_KINDS: [UnitArtKind; 33] = [
     UnitArtKind::UsfM1911,
     UnitArtKind::BritishRaidSection,
     UnitArtKind::BritishAssaultSection,
+    UnitArtKind::BritishOfficer,
+    UnitArtKind::BritishOfficerGuard,
     UnitArtKind::BritishBoysRifle,
 ];
 
@@ -687,8 +695,9 @@ pub(crate) fn m62_retail_rgm(kind: UnitArtKind) -> Option<&'static str> {
         }
         K::UsfGreaseGun => "data/art/armies/aef/weapons/m3_grease_gun/m3_grease_gun.rgm",
         K::UsfM1911 => "data/art/armies/aef/weapons/pistol_m1911_45/pistol_m1911_45.rgm",
-        K::BritishRaidSection => "data/art/armies/british/soldiers/sniper/sniper.rgm",
+        K::BritishRaidSection | K::BritishOfficerGuard => "data/art/armies/british/soldiers/sniper/sniper.rgm",
         K::BritishAssaultSection => "data/art/armies/british/soldiers/tommy/tommy.rgm",
+        K::BritishOfficer => "data/art/armies/british/soldiers/officer/officer.rgm",
         K::BritishBoysRifle => {
             "data/art/armies/british/weapons/boys_at_rifle/boys_at_rifle.rgm"
         }
@@ -784,6 +793,8 @@ pub(crate) fn retail_foot_body(sbps: &str) -> Option<UnitArtKind> {
         "tommy_squad_mp" | "tommy_squad_tank_hunter_mp" => K::BritishInfantry,
         "tommy_squad_raid_mp" => K::BritishRaidSection,
         "tommy_squad_assault_mp" => K::BritishAssaultSection,
+        "air_support_officer_squad_mp" => K::BritishOfficer,
+        "brit_medic_squad_mp" => K::BritishMedic,
         "brit_6_pounder_at_gun_squad_mp"
         | "british_machine_gun_squad_mp"
         | "m1_81mm_mortar_british_squad_mp"
@@ -801,7 +812,9 @@ pub(crate) fn retail_foot_body(sbps: &str) -> Option<UnitArtKind> {
 /// 2 Riflemen + 2 Rear Echelons with Garands; `major_squad_mp` 1 `major_mp` + 2 Rear
 /// Echelon radiomen; `assault_officer_squad_mp` 1 `assault_officer_mp` + 4 at-gun-crew
 /// bodyguards; `assault_officer_squad_luftwaffe_variant_mp` 1 Brigadeführer + 4
-/// Fallschirmjäger bodyguards; `terror_officer_squad_mp` 1 Brigadeführer + 3 honour guards.
+/// Fallschirmjäger bodyguards; `terror_officer_squad_mp` 1 Brigadeführer + 3 honour guards;
+/// `air_support_officer_squad_mp` 1 `air_support_officer_mp` + 3 `tommy_officer_guard_mp`
+/// with the raid section's body and Stens.
 /// Partisans draw `partisan_male_01` and `_02` in turn (`partisan_male_random.abp`).
 /// `None` keeps the squad's own body.
 pub(crate) fn retail_slot_body(retail_squad: &str, native: UnitArtKind, slot: usize) -> Option<UnitArtKind> {
@@ -827,6 +840,8 @@ pub(crate) fn retail_slot_body(retail_squad: &str, native: UnitArtKind, slot: us
         ("assault_officer_squad_luftwaffe_variant_mp", _) => K::GermanLuftwaffeGuard,
         ("terror_officer_squad_mp", 0) => K::OkwSturmOffizier,
         ("terror_officer_squad_mp", _) => K::OkwOber,
+        ("air_support_officer_squad_mp", 0) => K::BritishOfficer,
+        ("air_support_officer_squad_mp", _) => K::BritishOfficerGuard,
         _ => return None,
     })
 }
@@ -1681,7 +1696,7 @@ pub(crate) fn retail_skin_pack(kind: UnitArtKind) -> Option<&'static str> {
     Some(match kind {
         UnitArtKind::GermanJaegerCommand => JAEGER_SKIN_PACK,
         UnitArtKind::BritishAssaultSection => "assault_summer",
-        UnitArtKind::BritishRaidSection => "raid_summer",
+        UnitArtKind::BritishRaidSection | UnitArtKind::BritishOfficerGuard => "raid_summer",
         UnitArtKind::UsfCavalryRifleman => "cavalry_summer",
         _ => return None,
     })
@@ -1824,6 +1839,9 @@ fn roster_retail_rgm(kind: UnitArtKind) -> Option<&'static str> {
         K::OkwFlakHalftrack => {
             "data/art/armies/west_german/vehicles/halftrack_sdkfz_251_flak/halftrack_sdkfz_251_flak.rgm"
         }
+        K::OkwIrHalftrack => {
+            "data/art/armies/west_german/vehicles/halftrack_sdkfz_251_infrared/halftrack_sdkfz_251_infrared.rgm"
+        }
         K::OkwLeIg18 => {
             "data/art/armies/west_german/weapons/le_ig_18_inf_support_gun/le_ig_18_inf_support_gun.rgm"
         }
@@ -1850,7 +1868,7 @@ fn roster_retail_rgm(kind: UnitArtKind) -> Option<&'static str> {
 }
 
 /// Every Milestone 15 roster kind, in load order.
-pub(crate) const ROSTER_RETAIL_KINDS: [UnitArtKind; 26] = [
+pub(crate) const ROSTER_RETAIL_KINDS: [UnitArtKind; 27] = [
     UnitArtKind::GermanOstwind,
     UnitArtKind::GermanBrummbar,
     UnitArtKind::GermanHmgCrew,
@@ -1862,6 +1880,7 @@ pub(crate) const ROSTER_RETAIL_KINDS: [UnitArtKind; 26] = [
     UnitArtKind::OkwWalkingStuka,
     UnitArtKind::OkwJagdpanzer,
     UnitArtKind::OkwFlakHalftrack,
+    UnitArtKind::OkwIrHalftrack,
     UnitArtKind::OkwLeIg18,
     UnitArtKind::UsfWc54Ambulance,
     UnitArtKind::UsfM20,
@@ -1904,6 +1923,7 @@ fn roster_squad_kind(faction: ArtFaction, role: SquadRole, name: &str) -> Option
             SquadRole::RocketArtillery if has(&["stuka", "wurfrahmen"]) => Some(K::OkwWalkingStuka),
             SquadRole::AssaultGun if has(&["jagdpanzer"]) => Some(K::OkwJagdpanzer),
             SquadRole::Halftrack if has(&["flak"]) => Some(K::OkwFlakHalftrack),
+            SquadRole::Halftrack if has(&["infrared", "ir_searchlight"]) => Some(K::OkwIrHalftrack),
             _ => None,
         },
         // Dismounted US crews and the Dodge ambulance's medics walk in their own retail bodies.
@@ -2694,6 +2714,8 @@ impl UnitArtKind {
                 | Self::UsfRearEchelonGarand
                 | Self::BritishRaidSection
                 | Self::BritishAssaultSection
+                | Self::BritishOfficer
+                | Self::BritishOfficerGuard
         )
     }
 
@@ -2948,7 +2970,11 @@ impl UnitArtKind {
             // `rifle_fg42_visible`, which the sim does not model.
             Self::OkwFallschirm => Self::OkwRifle,
             Self::OkwOber | Self::OkwInfantry => Self::OkwRifle,
-            Self::BritishEngineer | Self::BritishCommando | Self::BritishAssaultSection => Self::BritishSten,
+            Self::BritishEngineer
+            | Self::BritishCommando
+            | Self::BritishAssaultSection
+            | Self::BritishOfficer
+            | Self::BritishOfficerGuard => Self::BritishSten,
             Self::BritishEngineerFlame => Self::BritishFlamethrower,
             Self::BritishEngineerSweep => Self::MineDetector,
             Self::BritishSectionBren => Self::BritishBren,
@@ -3045,6 +3071,7 @@ impl UnitArtKind {
             | Self::OkwWalkingStuka
             | Self::OkwJagdpanzer
             | Self::OkwFlakHalftrack
+            | Self::OkwIrHalftrack
             | Self::OkwLeIg18
             | Self::UsfWc54Ambulance
             | Self::UsfM20
@@ -3250,6 +3277,8 @@ impl UnitArtKind {
             | Self::UsfRearEchelonGarand
             | Self::BritishRaidSection
             | Self::BritishAssaultSection
+            | Self::BritishOfficer
+            | Self::BritishOfficerGuard
             | Self::SovietNagant
             | Self::GermanLuger
             | Self::UsfGreaseGun
@@ -4542,6 +4571,8 @@ pub struct UnitRenderLibrary {
     pub pintle_muzzles: HashMap<UnitArtKind, Vec<PintleMuzzle>>,
     /// Tip of each vehicle's main gun.
     pub cannon_muzzles: HashMap<UnitArtKind, CannonMuzzle>,
+    /// The four barrel tips of a hull that can carry the Quad .50 (issue #86), in firing order.
+    pub quad_muzzles: HashMap<UnitArtKind, Vec<CannonMuzzle>>,
     /// Where each vehicle's armour is, for what a round strikes off it.
     pub(crate) plates: HashMap<UnitArtKind, crate::hull_plates::HullPlates>,
     /// The turret of each vehicle that has one, for its flight off a wreck.
@@ -4585,6 +4616,7 @@ impl UnitRenderLibrary {
         let mut stock_part_meta = HashMap::new();
         let mut pintle_muzzles = HashMap::new();
         let mut cannon_muzzles = HashMap::new();
+        let mut quad_muzzles = HashMap::new();
         let mut plates = HashMap::new();
         let mut turrets = HashMap::new();
         let mut wreck_skins = HashMap::new();
@@ -4731,6 +4763,10 @@ impl UnitRenderLibrary {
                 }
                 if let Some(tip) = cannon_muzzle_of(&model.submeshes) {
                     cannon_muzzles.insert(kind, tip);
+                }
+                let quad = quad_muzzles_of(&model);
+                if !quad.is_empty() {
+                    quad_muzzles.insert(kind, quad);
                 }
                 if retail_rgm_of(kind).is_some_and(is_ground_vehicle_rgm) {
                     plates.extend(crate::hull_plates::HullPlates::of(&model.submeshes).map(|p| (kind, p)));
@@ -4939,6 +4975,7 @@ impl UnitRenderLibrary {
             stock_part_meta,
             pintle_muzzles,
             cannon_muzzles,
+            quad_muzzles,
             plates,
             turrets,
             wreck_skins,
@@ -7522,6 +7559,7 @@ mod m15_roster_art_tests {
             ),
             ("jagdpanzer_tank_destroyer_squad_mp", K::OkwJagdpanzer),
             ("sdkfz_251_17_flak_halftrack_squad_mp", K::OkwFlakHalftrack),
+            ("sdkfz_251_20_ir_searchlight_halftrack_squad_mp", K::OkwIrHalftrack),
             ("obersoldaten_squad_mp", K::OkwOber),
             ("assault_pioneer_squad_mp", K::OkwSturmpioneer),
             ("volksgrenadier_squad_mp", K::OkwInfantry),
@@ -9359,7 +9397,9 @@ pub fn render_visual_states(sq: &poz2_sim::Squad) -> poz2_sim::SquadVisualStates
     if vs.pintle_weapon.is_none() && has_top_gunner_fifty(sq) {
         vs.pintle_weapon = Some(poz2_sim::PintleVisualKind::Cal50);
     }
-    if crate::vehicle_meshes::front_mg_removed(&vs.animator_states) {
+    // Issue #86: the Quad .50 takes the place of the M5's front .50.
+    let quad = sq.is_m5_halftrack() && sq.has_quad_fifty;
+    if quad || crate::vehicle_meshes::front_mg_removed(&vs.animator_states) {
         vs.pintle_weapon = None;
     }
     if poz2_sim::vehicles::universal_carrier::is_universal_carrier(sq) {
@@ -10146,6 +10186,28 @@ pub(crate) fn cannon_muzzle_of(subs: &[RgmSubmesh]) -> Option<CannonMuzzle> {
         model_pos: front.iter().copied().sum::<Vec3>() / front.len() as f32,
         turret_pivot: subs.iter().find(|s| s.part_kind == MeshPartKind::Turret).map(|s| Vec3::from_array(s.pivot)),
     })
+}
+
+/// The barrel tips of the Quad .50 the M5's model carries, by the markers retail's own muzzle
+/// flashes hang on: left and right in turn, upper and lower. Empty for any other model.
+pub(crate) fn quad_muzzles_of(model: &RgmModel) -> Vec<CannonMuzzle> {
+    const BARRELS: [&str; 4] = [
+        "markers_htrck_q50cal_l01",
+        "markers_htrck_q50cal_r02",
+        "markers_htrck_q50cal_l02",
+        "markers_htrck_q50cal_r01",
+    ];
+    let worlds = bone_world_mats(&model.bones);
+    let turret_pivot =
+        model.submeshes.iter().find(|s| s.part_kind == MeshPartKind::Turret).map(|s| Vec3::from_array(s.pivot));
+    BARRELS
+        .iter()
+        .filter_map(|name| {
+            let m = model.markers.iter().find(|m| m.name.eq_ignore_ascii_case(name))?;
+            let bone = bone_mat(&model.bones, &worlds, &m.parent).unwrap_or(Mat4::IDENTITY);
+            Some(CannonMuzzle { model_pos: bone.transform_point3(Vec3::from_array(m.pos)), turret_pivot })
+        })
+        .collect()
 }
 
 /// Whether a part material is a healthy tread belt.

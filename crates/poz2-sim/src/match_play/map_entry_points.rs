@@ -1,12 +1,10 @@
 //! Where the map lets units arrive.
 //!
-//! * arrival sites: `map_entry_point` entities in `MPScenarios.sga` `.sgb` files. Measured
-//!   on the four test maps (see `match_rules_and_snapshot_tests`): Minsk Pocket and Red Ball Express put
-//!   theirs on the playable border (0.0 to 2.0 m inside it); City 17 puts all eleven 23 to
-//!   35 m inside the border, 17 to 30 m closer to each HQ than the nearest border point;
-//!   Langres's eastern pair stands 40 m inside, 32 m closer to that HQ. Retail spawns
-//!   `spawn_at_map_entry_point` call-ins on these markers, so the sim uses the nearest
-//!   marker of the player's side whenever it is closer to the HQ than the border.
+//! * arrival sites: `map_entry_point` entities in `MPScenarios.sga` `.sgb` files. Most stand
+//!   on the border of the `mapsize` rect; City 17 puts all eleven 23 to 35 m inside it, and
+//!   Langres's eastern pair 40 m. Those are still past the frame painted on the minimap
+//!   ([`SimWorld::playable_bounds`], #33), so what arrives comes in over the frame. A marker
+//!   inside the frame and closer to the HQ than its line is where the player's units appear.
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
@@ -54,7 +52,7 @@ impl SimWorld {
         let discs = self.vehicle_footprints();
         markers
             .into_iter()
-            .filter(|e| e.passable && e.edge_dist >= 0.0)
+            .filter(|e| e.passable && e.edge_dist >= 0.0 && self.is_inside_playable(e.x, e.z))
             .filter(|e| {
                 reach.iter().all(|r| r.contains(e.x, e.z))
                     && !self.nav.is_blocked_world(e.x, e.z)

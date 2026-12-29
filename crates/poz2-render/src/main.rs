@@ -35,6 +35,7 @@ mod updater;
 mod lobby;
 mod main_menu;
 mod map_vetoes;
+mod menu_themes;
 mod mod_hotreload;
 mod mod_manager;
 mod mute_badge;
@@ -2233,14 +2234,52 @@ fn shot_stem_names(full: &str, shot: &str) -> bool {
     !shot.is_empty() && (full == shot || (shot.len() >= poz2_sim::combat::weapon_stem::WEAPON_STEM_MAX && full.starts_with(shot)))
 }
 
-/// Mount of the vehicle MG that fired `shot`: a secondary weapon by its stem, or the
-/// stock pintle MG when that is the vehicle's own weapon (half-tracks, scout cars).
+/// Whether `sq` may have fired `shot`: the squad the shot names (issue #98), or anyone for a
+/// shot that names nobody.
+fn may_have_fired(sq: &poz2_sim::Squad, shot: &poz2_sim::ShotEvent) -> bool {
+    shot.shooter_id.is_none_or(|id| id == sq.id)
+}
+
+/// The vehicle that fired `shot`: the squad it names (issue #98). A shot that names nobody is
+/// the vehicle's of its team within `reach_m` of where it left.
+fn shot_vehicle<'a>(world: &'a SimWorld, shot: &poz2_sim::ShotEvent, reach_m: f32) -> Option<&'a poz2_sim::Squad> {
+    if let Some(id) = shot.shooter_id {
+        return world.squads.get(&id).filter(|sq| sq.role.is_vehicle());
+    }
+    let (fx, fz) = shot.from;
+    world.squads.values().find(|sq| {
+        sq.role.is_vehicle() && sq.team == shot.team && (sq.x - fx).powi(2) + (sq.z - fz).powi(2) < reach_m * reach_m
+    })
+}
+
+/// Whether the M5's Quad .50 fired `shot`: the main gun of a half-track that has it.
+fn quad_fifty_fired(sq: &poz2_sim::Squad, shot: &poz2_sim::ShotEvent) -> bool {
+    sq.is_m5_halftrack()
+        && sq.has_quad_fifty
+        && match shot.hardpoint {
+            Some(hp) => hp == sq.main_hardpoint(),
+            None => shot_stem_names(poz2_sim::combat::situational_modifiers::QUAD_FIFTY, shot.weapon_stem.as_str()),
+        }
+}
+
+/// Mount of the vehicle MG that fired `shot`: the secondary weapon on the hardpoint the shot
+/// names (issue #98), else the one of its stem, or the stock pintle MG when that is the
+/// vehicle's own weapon (half-tracks, scout cars).
 fn shot_vehicle_mount(sq: &poz2_sim::Squad, shot: &poz2_sim::ShotEvent) -> Option<poz2_sim::SecondaryMount> {
     let stem = shot.weapon_stem.as_str();
-    if stem.is_empty() {
+    let named = |w: &&poz2_sim::VehicleSecondaryWeapon| shot_stem_names(&w.weapon_stem, stem);
+    if let Some(hp) = shot.hardpoint.filter(|_| shot.shooter_id.is_some()) {
+        // Two weapons share a hardpoint when an upgrade replaces the stock one.
+        let mut on_it = sq.secondary_weapons.iter().filter(|w| w.hardpoint == hp);
+        let first = on_it.clone().next();
+        if let Some(w) = on_it.find(named).or(first) {
+            return Some(w.mount);
+        }
+    }
+    if stem.is_empty() || quad_fifty_fired(sq, shot) {
         return None;
     }
-    if let Some(w) = sq.secondary_weapons.iter().find(|w| shot_stem_names(&w.weapon_stem, stem)) {
+    if let Some(w) = sq.secondary_weapons.iter().find(named) {
         return Some(w.mount);
     }
     let primary_is_pintle = sq.retail_visuals.stock_pintle.is_some()
@@ -12498,7 +12537,7 @@ fn sync_building_rubble(
 }
 
 /// Distance the paradrop plane flies either side of the drop point (m).
-const PARADROP_PLANE_HALF_PATH_M: f32 = 160.0;
+const PARADROP_PLANE_HALF_PATH_M: f32 = poz2_sim::commanders::aircraft_in_flight::TRANSPORT_HALF_PATH_M;
 /// Paradrop plane altitude above the drop point (m).
 const PARADROP_PLANE_ALTITUDE_M: f32 = 48.0;
 /// Height the gun leaves the plane at (m above the drop point).
@@ -12510,7 +12549,47 @@ const PARADROP_CANOPY_RADIUS_M: f32 = 3.1;
 const CHUTE_HOOK_M: f32 = 2.07;
 const CHUTE_RIM_ABOVE_HOOK_M: f32 = 6.2;
 
-/// Overhead C-47 of a `ParadropWeapon`.
+/// A transport on its way over its drop point: with a gun (`SimWorld::paradrop_weapons`) or with
+/// paratroopers (`SimWorld::troop_planes`). The ids of both come from one count.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TransportFlight {
+    id: u32,
+    owner: poz2_sim::PlayerId,
+    /// The drop point.
+    x: f32,
+    z: f32,
+    yaw: f32,
+    /// 0 as it appears, 1 as it leaves.
+    progress: f32,
+}
+
+impl TransportFlight {
+    /// The plane of a gun, `alpha` of the way into the next tick.
+    fn with_gun(pw: &poz2_sim::ParadropWeapon, alpha: f32) -> Self {
+        let progress = air_drops::plane_render_progress(pw.plane_progress, alpha);
+        Self { id: pw.id, owner: pw.owner, x: pw.x, z: pw.z, yaw: pw.plane_yaw, progress }
+    }
+
+    /// Every transport in the air, `alpha` of the way into the next tick.
+    fn all(world: &SimWorld, alpha: f32) -> Vec<Self> {
+        let guns = world.paradrop_weapons.iter().map(|pw| Self::with_gun(pw, alpha));
+        let troops = world.troop_planes().iter().map(|t| {
+            let progress = air_drops::plane_render_progress(t.plane_progress, alpha);
+            Self { id: t.id, owner: t.owner, x: t.x, z: t.z, yaw: t.yaw, progress }
+        });
+        guns.chain(troops).filter(|t| t.progress < 1.0).collect()
+    }
+}
+
+/// The transport an army drops from: the Ju 52, or the C-47 that the Soviets flew as the Li-2.
+fn transport_art(army: Faction) -> UnitArtKind {
+    match army {
+        Faction::Wehrmacht | Faction::Okw => UnitArtKind::GermanJu52Plane,
+        Faction::Soviet | Faction::UsForces | Faction::British => UnitArtKind::UsfC47Plane,
+    }
+}
+
+/// The overhead plane of a [`TransportFlight`].
 #[derive(Component)]
 struct ParadropPlaneVisual {
     drop_id: u32,
@@ -12523,11 +12602,11 @@ struct ParadropCargoVisual {
 }
 
 /// Plane position along its path: `-160 m` at progress 0 through the drop point to `+160 m`.
-fn paradrop_plane_position(pw: &poz2_sim::ParadropWeapon, ground_y: f32) -> Vec3 {
-    let dir = Vec3::new(pw.plane_yaw.sin(), 0.0, pw.plane_yaw.cos());
+fn paradrop_plane_position(plane: &TransportFlight, ground_y: f32) -> Vec3 {
+    let dir = Vec3::new(plane.yaw.sin(), 0.0, plane.yaw.cos());
     let s = -PARADROP_PLANE_HALF_PATH_M
-        + 2.0 * PARADROP_PLANE_HALF_PATH_M * pw.plane_progress.clamp(0.0, 1.0);
-    Vec3::new(pw.x, ground_y + PARADROP_PLANE_ALTITUDE_M, pw.z) + dir * s
+        + 2.0 * PARADROP_PLANE_HALF_PATH_M * plane.progress.clamp(0.0, 1.0);
+    Vec3::new(plane.x, ground_y + PARADROP_PLANE_ALTITUDE_M, plane.z) + dir * s
 }
 
 /// Where the gun hangs this frame: it leaves the plane at the release point and drifts
@@ -12632,21 +12711,23 @@ fn spawn_paradrop_plane(
     shared: &SharedAssets,
     fx: &RetailSetPieceAssets,
     unit_lib: &UnitRenderLibrary,
-    pw: &poz2_sim::ParadropWeapon,
+    plane: &TransportFlight,
 ) {
-    let ground = world.surface_at(pw.x, pw.z);
+    let ground = world.surface_at(plane.x, plane.z);
+    let (team, army) = world.players.get(plane.owner as usize).map_or((0, Faction::UsForces), |p| (p.team, p.faction));
     let root = commands
         .spawn((
-            Transform::from_translation(paradrop_plane_position(pw, ground))
-                .with_rotation(Quat::from_rotation_y(pw.plane_yaw)),
+            Transform::from_translation(paradrop_plane_position(plane, ground))
+                .with_rotation(Quat::from_rotation_y(plane.yaw)),
             Visibility::Visible,
-            ParadropPlaneVisual { drop_id: pw.id },
-            minimap::PlaneOnMap { team: world.players.get(pw.owner as usize).map_or(0, |p| p.team) },
+            ParadropPlaneVisual { drop_id: plane.id },
+            minimap::PlaneOnMap { team },
             MapScopedEntity,
         ))
         .id();
-    if let Some(parts) = unit_lib.parts.get(&UnitArtKind::UsfC47Plane) {
-        let (rot, offset) = c47_model_fit(unit_lib.bounds.get(&UnitArtKind::UsfC47Plane).copied());
+    let art = transport_art(army);
+    if let Some(parts) = unit_lib.parts.get(&art) {
+        let (rot, offset) = c47_model_fit(unit_lib.bounds.get(&art).copied());
         let body = commands
             .spawn((Transform::from_rotation(rot), Visibility::Inherited))
             .id();
@@ -12740,9 +12821,10 @@ fn spawn_paradrop_cargo(
     root
 }
 
-/// US Airborne .50 cal and 57 mm paradrops (`SimWorld::paradrop_weapons`): a C-47 crosses
-/// 48 m overhead, and after release the real gun model sways down under a white canopy, unseen
-/// by an enemy who has nobody there.
+/// Paradrops: a transport crosses 48 m overhead, with a US Airborne .50 cal or 57 mm
+/// (`SimWorld::paradrop_weapons`) or with paratroopers (`SimWorld::troop_planes`), who are drawn
+/// as they jump (`air_drops`). After release the real gun model sways down under a white
+/// canopy, unseen by an enemy who has nobody there.
 /// On landing the sim swaps it for a `DroppedWeapon`, which `sync_fire_grenades_and_drops`
 /// draws as a recrewable gun.
 fn sync_paradrop_weapons(
@@ -12764,7 +12846,7 @@ fn sync_paradrop_weapons(
     // steps: each drop is carried `lead` seconds into the next sim tick.
     let lead = interp.as_ref().map_or(0.0, |i| i.ordnance_lead);
     let sim_drop = |id: u32| sim.world.paradrop_weapons.iter().find(|p| p.id == id);
-    let drop_of = |id: u32| sim_drop(id).map(|p| air_drops::paradrop_render_state(p, lead / SIM_DT));
+    let flights = TransportFlight::all(&sim.world, lead / SIM_DT);
     let falls = |pw: &poz2_sim::ParadropWeapon| pw.released() && pw.fall_remaining > 0.0;
     let rig = unit_lib.as_deref().zip(anim_bank.as_deref()).and_then(|(lib, bank)| air_drops::Rig::of(lib, bank));
     // Where it hangs, and whether the viewer sees it there.
@@ -12783,17 +12865,17 @@ fn sync_paradrop_weapons(
     };
     let mut planes_shown = HashSet::new();
     for (ent, pv, mut tf) in &mut planes {
-        match drop_of(pv.drop_id) {
-            Some(pw) if pw.plane_progress < 1.0 => {
-                planes_shown.insert(pw.id);
-                let ground = sim.world.surface_at(pw.x, pw.z);
-                tf.translation = paradrop_plane_position(&pw, ground);
-                // A slow wing rock as the pilot holds the drop heading.
-                let roll = (t * 0.9 + pw.id as f32).sin() * 0.05;
-                tf.rotation = Quat::from_rotation_y(pw.plane_yaw) * Quat::from_rotation_z(roll);
-            }
-            _ => commands.entity(ent).despawn_recursive(),
-        }
+        // Away over the edge of the map, or shot down.
+        let Some(plane) = flights.iter().find(|p| p.id == pv.drop_id) else {
+            commands.entity(ent).despawn_recursive();
+            continue;
+        };
+        planes_shown.insert(plane.id);
+        let ground = sim.world.surface_at(plane.x, plane.z);
+        tf.translation = paradrop_plane_position(plane, ground);
+        // A slow wing rock as the pilot holds the drop heading.
+        let roll = (t * 0.9 + plane.id as f32).sin() * 0.05;
+        tf.rotation = Quat::from_rotation_y(plane.yaw) * Quat::from_rotation_z(roll);
     }
     let mut cargo_shown = HashSet::new();
     for (ent, cv, mut tf, mut visibility) in &mut cargo {
@@ -12809,10 +12891,10 @@ fn sync_paradrop_weapons(
     let (Some(shared), Some(fx), Some(unit_lib)) = (shared, fx, unit_lib.as_deref()) else {
         return;
     };
+    for plane in flights.iter().filter(|p| !planes_shown.contains(&p.id)) {
+        spawn_paradrop_plane(&mut commands, &sim.world, &shared, &fx, unit_lib, plane);
+    }
     for pw in &sim.world.paradrop_weapons {
-        if pw.plane_progress < 1.0 && !planes_shown.contains(&pw.id) {
-            spawn_paradrop_plane(&mut commands, &sim.world, &shared, &fx, unit_lib, pw);
-        }
         if falls(pw) && !cargo_shown.contains(&pw.id) {
             let at = hangs(pw);
             let gun = spawn_paradrop_cargo(&mut commands, &shared, &fx, unit_lib, pw, at);
@@ -14413,9 +14495,11 @@ fn draw_tactical_gizmos(
         let base = Vec3::new(px, y, pz);
         let is_selected = ctrl.selected.contains(&sq.id);
 
-        // M60b (JD): a squad working on a point wears a pulsing capture ring at its feet
-        // with the point's meter as an arc inside it, so the capper reads at a glance.
-        if let Some(cap) = gui::squad_capping_view(&sim.world, sq, local_team, pulse_t)
+        // Only draw the ground capture ring under a selected squad (Issue #77: keep
+        // unselected squads free of large ground circles; the point ring & overhead
+        // decorator already show capping state).
+        if is_selected
+            && let Some(cap) = gui::squad_capping_view(&sim.world, sq, local_team, pulse_t)
             && sim.capture_seen(cap.point_id)
         {
             draw_squad_capping_ring(&mut gizmos, &sim.world, px, pz, &cap);
@@ -14448,7 +14532,8 @@ fn draw_tactical_gizmos(
             draw_vehicle_pip(&mut gizmos, &sim.world, px, pz, pyaw, ring_r, ring_col);
         }
 
-        if squad_draws_translucent(sq, pov_team(sim.fog_pov)) {
+        let marks = squad_ground_marks(sq, is_selected, pov_team(sim.fog_pov));
+        if marks.camouflage {
             gizmos.circle(
                 Isometry3d::new(base + Vec3::Y * 0.18, flat_rot),
                 if sq.role.is_vehicle() { ring_r + 0.6 } else { 2.4 },
@@ -14543,12 +14628,7 @@ fn draw_tactical_gizmos(
         }
 
         // Directional Cover Shield Arc on the protected side of infantry squads (never vehicles!)
-        let shield_col = if sq.role.is_vehicle() {
-            None
-        } else {
-            squad_cover_shield_color(cover_tier(sq.cover))
-        };
-        if let Some(cov_col) = shield_col {
+        if let Some(cov_col) = marks.cover {
             if let (Some(cface), false) = (sq.cover_facing, cover_tier(sq.cover) == CoverTier::Negative) {
                 let r = ring_r + 0.6;
                 let half = 1.15f32;
@@ -14568,18 +14648,8 @@ fn draw_tactical_gizmos(
             }
         }
 
-        if sq.is_pinned() {
-            gizmos.circle(
-                Isometry3d::new(base + Vec3::Y * 0.35, flat_rot),
-                ring_r + 1.0,
-                Color::srgb(1.0, 0.15, 0.15),
-            );
-        } else if sq.is_suppressed() {
-            gizmos.circle(
-                Isometry3d::new(base + Vec3::Y * 0.35, flat_rot),
-                ring_r + 0.8,
-                Color::srgb(1.0, 0.85, 0.15),
-            );
+        if let Some((over, col)) = marks.suppression {
+            gizmos.circle(Isometry3d::new(base + Vec3::Y * 0.35, flat_rot), ring_r + over, col);
         }
 
         {
@@ -14883,6 +14953,19 @@ fn draw_tactical_gizmos(
                         let blocked = gui::placement_refusal_text(&ctrl).is_some();
                         draw_air_strike_corridor(&mut gizmos, &mut ink, &sim.world, &corridor, blocked);
                     }
+                }
+                PlacementMode::RetailCommanderAbility(slot)
+                    if sim.world.ability_is_directional_recon(sim.local_player_id, slot) =>
+                {
+                    // Issue #87: the lane the plane will see, from border to border, and the
+                    // arrow being laid.
+                    let tail = ctrl.air_strike_drag_start.unwrap_or((hit.x, hit.z));
+                    let nose = ctrl.air_strike_drag_start.map(|_| ctrl.air_strike_drag_end.unwrap_or((hit.x, hit.z)));
+                    let (half_width, _) = gui::doctrine_reticle(&sim.world, sim.local_player_id, slot);
+                    let lane = recon_lane(&sim.world, sim.local_player_id, tail, nose, half_width);
+                    let blocked = gui::placement_refusal_text(&ctrl).is_some();
+                    let tone = if blocked { ReticleTone::Refused } else { ReticleTone::Support };
+                    draw_recon_lane(&mut ink, &sim.world, &lane, nose, tone);
                 }
                 PlacementMode::RetailCommanderAbility(slot)
                     if retail_slot_is_smoke_run(&sim.world, sim.local_player_id, slot) =>
@@ -16210,7 +16293,8 @@ fn sync_combat_vfx(
             TracerPose::Done => {
                 spawn_bullet_impact(&mut commands, &shared, &mut vfx_state, tr.to, tr.impact);
                 if let Some((shot, dx, dz)) = slug.and_then(|s| s.impact) {
-                    spawn_cannon_impact(&mut commands, &shared, &mut vfx_state, &sim.world, &shot, dx, dz);
+                    let earth = m55fx.as_deref().map(|fx| (fx, surface.as_deref()));
+                    spawn_cannon_impact(&mut commands, &shared, &mut vfx_state, &sim.world, &shot, dx, dz, earth);
                 }
                 commands.entity(ent).despawn_recursive();
             }
@@ -16257,7 +16341,8 @@ fn sync_combat_vfx(
         // smaller shots per tick than the old one-shot-per-squad volleys.
         let mut small_arms_budget = SMALL_ARMS_VFX_BUDGET;
         let mut stream_budget = BURST_STREAM_VFX_BUDGET;
-        let mut vehicle_mg_budget = 6usize;
+        // A burst is one event a tick for each gun, so a fight of a few tanks is many events.
+        let mut vehicle_mg_budget = VEHICLE_MG_VFX_BUDGET;
         let mut hmg_budget = 6usize;
         let mut crew_sidearm_budget = 6usize;
         let shot_classes = sim.world.last_shot_ordnance_classes();
@@ -16353,15 +16438,7 @@ fn sync_combat_vfx(
                     continue;
                 }
                 // Find the firing tank's exact turret yaw to place muzzle flash at the cannon barrel tip!
-                let tank_muzzle = sim
-                    .world
-                    .squads
-                    .values()
-                    .find(|sq| {
-                        sq.role.is_vehicle()
-                            && sq.team == shot.team
-                            && (sq.x - fx).powi(2) + (sq.z - fz).powi(2) < 9.0
-                    })
+                let tank_muzzle = shot_vehicle(&sim.world, shot, 3.0)
                     .map(|sq| vehicle_cannon_muzzle(&sim.world, sq, unit_lib.as_deref()));
                 let muzzle_pos = mounted.map(|gun| gun.pos).or(tank_muzzle)
                     .unwrap_or_else(|| {
@@ -16391,7 +16468,8 @@ fn sync_combat_vfx(
 
                 // `armor_strike_fx` draws what it does to a tank, when the round gets there.
                 if !armor_strike_fx::strikes_armor(&sim.world, shot) {
-                    spawn_cannon_impact(&mut commands, &shared, &mut vfx_state, &sim.world, shot, dir_x, dir_z);
+                    let earth = m55fx.as_deref().map(|fx| (fx, surface.as_deref()));
+                    spawn_cannon_impact(&mut commands, &shared, &mut vfx_state, &sim.world, shot, dir_x, dir_z, earth);
                 }
             } else if let Some(crew) = crew_sidearm_shot(&sim.world, shot_idx) {
                 // A team weapon's spare crewman fires his own rifle or pistol (Milestone 35):
@@ -16403,6 +16481,7 @@ fn sync_combat_vfx(
                 spawn_crew_sidearm_shot(&mut commands, &shared, &mut vfx_state, &sim.world, shot, crew);
             } else if let Some(gun) = nests
                 .as_deref()
+                .filter(|_| shot.shooter_id.is_none() || shot_vehicle(&sim.world, shot, 0.0).is_none())
                 .and_then(|nests| nests.of(shot))
                 .or_else(|| hmg_muzzle(&sim.world, shot, house_mesh.as_deref()))
             {
@@ -16423,43 +16502,49 @@ fn sync_combat_vfx(
                 let rounds = shot_burst_round(&sim.world, shot_idx).map(|b| b.rounds);
                 spawn_hmg_burst(&mut commands, &shared, &mut vfx_state, gun, target, impact, rounds);
             } else if let Some(muzzle) = vehicle_mg_muzzle(&sim.world, shot, shot_idx, unit_lib.as_deref()) {
-                // Tank coaxial and hull MGs: flash at the gun port, not inside the hull,
-                // and a short burst of glowing tracers to the target.
+                // Tank coaxial, hull and pintle MGs and the M5's Quad .50: a flash at the gun
+                // that fired, never inside the hull, and its rounds on their way.
                 if vehicle_mg_budget == 0 {
                     continue;
                 }
                 vehicle_mg_budget -= 1;
                 let target = Vec3::new(tx, sim.world.surface_at(tx, tz) + 0.8, tz);
-                commands.spawn(muzzle_flash_bundle(
-                    &shared,
-                    muzzle,
-                    target - muzzle,
-                    MUZZLE_FLASH_MG_M,
-                    vfx_state.next_f32(),
-                ));
-                for round in 0..TRACERS_PER_BURST {
-                    let jitter = Vec3::new(
-                        (vfx_state.next_f32() - 0.5) * 1.2,
-                        (vfx_state.next_f32() - 0.5) * 0.4,
-                        (vfx_state.next_f32() - 0.5) * 1.2,
-                    );
+                let impact = if shot_hits_vehicle(&sim.world, shot) {
+                    BulletImpact::Metal
+                } else if shot.hit {
+                    BulletImpact::None
+                } else {
+                    BulletImpact::Dirt
+                };
+                let rounds = shot_burst_round(&sim.world, shot_idx).map(|b| b.rounds);
+                let barrels = quad_fifty_muzzles(&sim.world, shot, unit_lib.as_deref());
+                let class = VehicleMgLook::of(&sim.world, shot);
+                for shell in vehicle_mg_stream(class, rounds, &barrels, muzzle, sim_tick) {
+                    if let Some(size) = shell.flash_m {
+                        let roll = vfx_state.next_f32();
+                        commands.spawn((
+                            muzzle_flash_bundle_after(&shared, shell.from, target - shell.from, size, roll, shell.delay),
+                            MapScopedEntity,
+                        ));
+                    }
+                    let mut stray = || vfx_state.next_f32() - 0.5;
+                    let to = target + Vec3::new(stray() * 1.2, stray() * 0.4, stray() * 1.2);
+                    let (mesh, mat) = if class.heavy {
+                        (shared.tracer_mesh.clone(), shared.mat_tracer.clone())
+                    } else {
+                        (shared.bullet_streak_mesh.clone(), shared.mat_bullet_streak.clone())
+                    };
                     commands.spawn((
-                        Mesh3d(shared.bullet_streak_mesh.clone()),
-                        MeshMaterial3d(shared.mat_bullet_streak.clone()),
-                        Transform::from_translation(muzzle).with_scale(Vec3::ZERO),
+                        Mesh3d(mesh),
+                        MeshMaterial3d(mat),
+                        Transform::from_translation(shell.from).with_scale(Vec3::ZERO),
                         bevy::pbr::NotShadowCaster,
                         TracerRound {
-                            from: muzzle,
-                            to: target + jitter,
-                            age: -(round as f32) * TRACER_GAP_SECS,
-                            max_age: (muzzle.distance(target) / TRACER_SPEED_MPS).clamp(0.05, 0.4),
-                            impact: if round == 0 && !shot.hit {
-                                BulletImpact::Dirt
-                            } else if shot_hits_vehicle(&sim.world, shot) {
-                                BulletImpact::Metal
-                            } else {
-                                BulletImpact::None
-                            },
+                            from: shell.from,
+                            to,
+                            age: -shell.delay,
+                            max_age: (shell.from.distance(to) / TRACER_SPEED_MPS).clamp(0.05, 0.4),
+                            impact: if shell.strikes { impact } else { BulletImpact::None },
                         },
                         MapScopedEntity,
                     ));
@@ -16679,6 +16764,9 @@ fn sync_combat_vfx(
                         battle_fx::explosion_fx_recipe(class, exp.radius, snow)
                     }
                 };
+                if battle_fx::is_light_he(munition, recipe.class) {
+                    battle_fx::earth_burst(&mut recipe, plume.surface, vfx_state.next_f32());
+                }
                 let water = plume.surface == SurfaceMaterialKind::Water;
                 if water {
                     recipe.drown();
@@ -17684,6 +17772,8 @@ pub(crate) enum KitAimShape {
     },
     /// A unit ability: the fitting unit under the cursor, if any (`x`, `z`, ring radius).
     Unit { target: Option<(f32, f32, f32)> },
+    /// A recon sweep: the lane its plane sees and the arrow being laid (issue #87).
+    Recon { lane: AirStrikeCorridor, nose: Option<(f32, f32)>, in_range: bool },
 }
 
 /// The overlay of the armed kit ability: the firing squad, its range ring and the shape
@@ -17729,6 +17819,15 @@ pub(crate) fn kit_aim_preview(
     let sq = world.squads.get(&squad_id)?;
     let squad_xz = (sq.x, sq.z);
     let shape = match mode {
+        M::DirectionalLine if poz2_sim::commanders::recon_flights::is_directional_recon(&stem) => {
+            let tail = ctrl.kit_drag_start.or(hover)?;
+            let nose = ctrl.kit_drag_start.and_then(|_| ctrl.kit_drag_end.or(hover));
+            KitAimShape::Recon {
+                lane: recon_lane(world, pid, tail, nose, aoe.max(2.0)),
+                nose,
+                in_range: within_kit_range(squad_xz, tail, range_max),
+            }
+        }
         M::DirectionalLine => {
             let start = ctrl.kit_drag_start.or(hover)?;
             let drag = ctrl
@@ -17888,6 +17987,10 @@ fn draw_kit_aim(gizmos: &mut Gizmos, ink: &mut ReticleCanvas, world: &SimWorld, 
         KitAimShape::Line { start, end, half_width, in_range } => {
             let tone = if in_range { ReticleTone::Strike } else { ReticleTone::Refused };
             draw_strike_lane(ink, world, Vec2::new(start.0, start.1), Vec2::new(end.0, end.1), half_width, tone);
+        }
+        KitAimShape::Recon { lane, nose, in_range } => {
+            let tone = if in_range { ReticleTone::Support } else { ReticleTone::Refused };
+            draw_recon_lane(ink, world, &lane, nose, tone);
         }
         KitAimShape::Unit { target } => {
             if let Some((x, z, r)) = target {
@@ -20539,12 +20642,7 @@ fn flame_vehicle(world: &SimWorld, shot: &poz2_sim::ShotEvent) -> Option<SquadId
 }
 
 fn flame_vehicle_nozzle(world: &SimWorld, shot: &poz2_sim::ShotEvent) -> Option<(SquadId, Vec3, f32)> {
-    let (fx, fz) = shot.from;
-    let sq = world.squads.values().find(|sq| {
-        sq.role.is_vehicle()
-            && sq.team == shot.team
-            && (sq.x - fx).powi(2) + (sq.z - fz).powi(2) < 2.25
-    })?;
+    let sq = shot_vehicle(world, shot, VEHICLE_SHOT_MATCH_M)?;
     let kv8 = poz2_sim::vehicles::kv8_weapons::is_kv8(sq);
     if kv8 && world.kv8_gun_active(sq.id) {
         return None;
@@ -20577,6 +20675,9 @@ fn flame_vehicle_nozzle(world: &SimWorld, shot: &poz2_sim::ShotEvent) -> Option<
     Some((sq.id, Vec3::new(sq.x + yaw.sin() * fwd, gy + up, sq.z + yaw.cos() * fwd), yaw))
 }
 
+/// How far from its origin a shot that names no squad looks for the vehicle that fired it.
+const VEHICLE_SHOT_MATCH_M: f32 = 1.5;
+
 fn vehicle_mg_muzzle(
     world: &SimWorld,
     shot: &poz2_sim::ShotEvent,
@@ -20586,14 +20687,13 @@ fn vehicle_mg_muzzle(
     if shot.is_cannon {
         return None;
     }
-    let (fx, fz) = shot.from;
-    let sq = world.squads.values().find(|sq| {
-        sq.role.is_vehicle()
-            && sq.team == shot.team
-            && (sq.x - fx).powi(2) + (sq.z - fz).powi(2) < 2.25
-    })?;
+    let sq = shot_vehicle(world, shot, VEHICLE_SHOT_MATCH_M)?;
     let gy = world.surface_at(sq.x, sq.z);
     let yaw_to = (shot.to.0 - sq.x).atan2(shot.to.1 - sq.z);
+    if quad_fifty_fired(sq, shot) {
+        let (s, c) = rendered_turret_yaw(sq).sin_cos();
+        return Some(quad_fifty_muzzles(world, shot, lib).first().copied().unwrap_or(Vec3::new(sq.x + s, gy + 2.4, sq.z + c)));
+    }
     // Milestone 37: a secondary MG fires from its own mount (pintle gun, coax, bow MG,
     // rear turret DT); the stem on the shot says which weapon it was.
     match shot_vehicle_mount(sq, shot) {
@@ -20620,6 +20720,95 @@ fn vehicle_mg_muzzle(
         rendered_turret_yaw(sq),
         vehicle_mg_fires_coax(sq, yaw_to, shot_idx),
     ))
+}
+
+/// Most vehicle machine guns drawn firing in one tick.
+const VEHICLE_MG_VFX_BUDGET: usize = 16;
+/// Tracers one gun's rounds of a tick show at most.
+const VEHICLE_MG_MAX_TRACERS: usize = 3;
+/// The same for the four barrels of a Quad .50.
+const QUAD_FIFTY_MAX_TRACERS: usize = 4;
+
+/// How a vehicle machine gun looks when it fires, by where it is mounted.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct VehicleMgLook {
+    /// Tongue of its muzzle flash.
+    flash_m: f32,
+    /// A .50 or a DShK throws the thicker tracer.
+    heavy: bool,
+}
+
+impl VehicleMgLook {
+    fn of(world: &SimWorld, shot: &poz2_sim::ShotEvent) -> Self {
+        use poz2_sim::{PintleVisualKind as Gun, SecondaryMount as Mount};
+        let sq = shot_vehicle(world, shot, VEHICLE_SHOT_MATCH_M);
+        let quad = sq.is_some_and(|sq| quad_fifty_fired(sq, shot));
+        let calibre = Gun::from_weapon_stem(shot.weapon_stem.as_str());
+        let heavy = quad || matches!(calibre, Some(Gun::Cal50 | Gun::Dshk));
+        // A coaxial gun fires out of a small port in the mantlet, a bow gun out of its ball,
+        // a pintle gun in the open.
+        let bare = match sq.and_then(|sq| shot_vehicle_mount(sq, shot)) {
+            Some(Mount::Coaxial | Mount::RearTurret) => 0.75,
+            Some(Mount::Hull) => 0.9,
+            _ => 1.1,
+        };
+        Self { flash_m: MUZZLE_FLASH_MG_M * bare * if heavy { 1.3 } else { 1.0 }, heavy }
+    }
+}
+
+/// One drawn round of a vehicle machine gun.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct VehicleMgRound {
+    from: Vec3,
+    delay: f32,
+    /// The flash it leaves with, if it has one of its own.
+    flash_m: Option<f32>,
+    /// Whether it kicks something up where it lands.
+    strikes: bool,
+}
+
+/// The rounds one shot event of a vehicle machine gun draws: `rounds` of a streamed burst
+/// (issue #98) inside its tick, or a whole short burst for a shot that streams none. With
+/// `barrels` (a Quad .50) each round leaves the next barrel, and each barrel flashes.
+fn vehicle_mg_stream(
+    look: VehicleMgLook,
+    rounds: Option<u32>,
+    barrels: &[Vec3],
+    muzzle: Vec3,
+    tick: u64,
+) -> Vec<VehicleMgRound> {
+    let max = if barrels.is_empty() { VEHICLE_MG_MAX_TRACERS } else { QUAD_FIFTY_MAX_TRACERS };
+    let delays = match rounds {
+        Some(n) => burst_event_tracer_delays(n, max),
+        None => (0..TRACERS_PER_BURST).map(|r| r as f32 * TRACER_GAP_SECS).collect(),
+    };
+    delays
+        .into_iter()
+        .enumerate()
+        .map(|(k, delay)| VehicleMgRound {
+            from: match barrels.len() {
+                0 => muzzle,
+                n => barrels[(tick as usize + k) % n],
+            },
+            delay,
+            flash_m: (k == 0 || !barrels.is_empty()).then_some(look.flash_m),
+            strikes: k == 0,
+        })
+        .collect()
+}
+
+/// The four barrel tips of the Quad .50 that fired `shot`, in firing order; empty for any
+/// other gun, and while the model is not loaded.
+fn quad_fifty_muzzles(world: &SimWorld, shot: &poz2_sim::ShotEvent, lib: Option<&UnitRenderLibrary>) -> Vec<Vec3> {
+    let Some(sq) = shot_vehicle(world, shot, VEHICLE_SHOT_MATCH_M).filter(|sq| quad_fifty_fired(sq, shot)) else {
+        return Vec::new();
+    };
+    let Some(tips) = lib.and_then(|l| l.quad_muzzles.get(&squad_art_kind(world, sq))) else {
+        return Vec::new();
+    };
+    let rel = casemate_relative_yaw(sq.facing_yaw, sq.turret_yaw, poz2_sim::vehicles::vehicle_facing::vehicle_casemate_half_arc_rad(sq));
+    let hull = Vec3::new(sq.x, world.surface_at(sq.x, sq.z), sq.z);
+    tips.iter().map(|tip| hull + Quat::from_rotation_y(sq.facing_yaw) * tip.local(rel)).collect()
 }
 
 /// Which of a vehicle's MGs fires at bearing `yaw_to`: casemate vehicles only have the
@@ -20696,7 +20885,7 @@ fn at_gun_muzzle(
     }
     let (fx, fz) = shot.from;
     let sq = world.squads.values().find(|sq| {
-        sq.role == SquadRole::AtGun && sq.team == shot.team && (sq.x - fx).powi(2) + (sq.z - fz).powi(2) < 9.0
+        sq.role == SquadRole::AtGun && may_have_fired(sq, shot) && sq.team == shot.team && (sq.x - fx).powi(2) + (sq.z - fz).powi(2) < 9.0
     })?;
     let to_target = (shot.to.0 - sq.x).atan2(shot.to.1 - sq.z);
     // The gun is laid on the target; trust its facing unless it is far off.
@@ -20791,6 +20980,7 @@ pub(crate) fn hmg_muzzle(
     let (fx, fz) = shot.from;
     let sq = world.squads.values().find(|sq| {
         sq.role == SquadRole::MachineGun
+            && may_have_fired(sq, shot)
             && sq.team == shot.team
             && sq.models > 0
             && (sq.x - fx).powi(2) + (sq.z - fz).powi(2) < 9.0
@@ -20916,6 +21106,7 @@ pub(crate) fn muzzle_brake_jets(yaw: f32) -> [Vec2; 2] {
 
 /// A cannon shell's landing: a ricochet spark shower off armour it failed to
 /// penetrate, otherwise a tight detonation flash, dust on dirt and rising smoke.
+#[allow(clippy::too_many_arguments)]
 fn spawn_cannon_impact(
     commands: &mut Commands,
     shared: &SharedAssets,
@@ -20924,6 +21115,7 @@ fn spawn_cannon_impact(
     shot: &poz2_sim::ShotEvent,
     dir_x: f32,
     dir_z: f32,
+    earth: Option<(&battle_fx::ExplosionFxAssets, Option<&MapSurface>)>,
 ) {
     let (tx, tz) = shot.to;
     // Sized to the gun: a 45 mm shell bursts small, a 152 mm one heavy.
@@ -20952,6 +21144,25 @@ fn spawn_cannon_impact(
             ));
         }
     } else {
+        let hit_vehicle = shot.hit
+            && world.squads.values().any(|sq| {
+                sq.role.is_vehicle()
+                    && sq.team != shot.team
+                    && (sq.x - tx).powi(2) + (sq.z - tz).powi(2) < 9.0
+            });
+        // Issue #82: a shell that strikes the ground throws the ground up, with no bright card.
+        if let Some((fx, surface)) = earth.filter(|_| !hit_vehicle) {
+            let (plume, foot) = blast_plume_at(world, surface, tx, tz);
+            let snow = plume.surface == SurfaceMaterialKind::Snow;
+            let radius = 4.0 * k.clamp(0.5, 1.5);
+            let mut recipe = battle_fx::explosion_fx_recipe(poz2_sim::combat::ordnance_classes::OrdnanceClass::CannonShell, radius, snow);
+            battle_fx::earth_burst(&mut recipe, plume.surface, vfx.next_f32());
+            if plume.surface == SurfaceMaterialKind::Water {
+                recipe.drown();
+            }
+            battle_fx::spawn_explosion_fx(commands, fx, shared, vfx, foot, &recipe);
+            return;
+        }
         // PT-36: a short, tight flash of star cards thrown up and back off the strike. It was
         // an unlit orange ball, which from above is a flat orange disc; an Ostwind's quick
         // fire laid a row of them over its target.
@@ -20965,12 +21176,6 @@ fn spawn_cannon_impact(
             flash.4.max_age = life;
             commands.spawn((flash, MapScopedEntity));
         }
-        let hit_vehicle = shot.hit
-            && world.squads.values().any(|sq| {
-                sq.role.is_vehicle()
-                    && sq.team != shot.team
-                    && (sq.x - tx).powi(2) + (sq.z - tz).powi(2) < 9.0
-            });
         if !hit_vehicle {
             let gy = world.surface_at(tx, tz);
             spawn_ground_dust(
@@ -22787,6 +22992,36 @@ fn draw_slot_facing_chevron(gizmos: &mut Gizmos, ground: &dyn Fn(f32, f32) -> f3
 
 /// Colour of the protective shield arc over an infantry squad, `None` in the open.
 /// Negative (road) cover draws a full crimson ring: the squad is exposed on every side.
+/// What the ground under a squad is marked with besides its selection ring.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+struct SquadGroundMarks {
+    /// The cover arc or circle's colour (infantry only).
+    cover: Option<Color>,
+    /// The pinned or suppressed circle: how far outside the ring, and its colour.
+    suppression: Option<(f32, Color)>,
+    /// The cyan circle of a camouflaged squad of the viewer's own side.
+    camouflage: bool,
+}
+
+/// Issue #77: only a selected squad is marked on the ground, as in retail. The rest say it
+/// over their heads: the decorator's cover shield, its suppression bar, and the see-through
+/// models of a camouflaged squad.
+fn squad_ground_marks(sq: &poz2_sim::Squad, selected: bool, viewer: Option<u8>) -> SquadGroundMarks {
+    if !selected {
+        return SquadGroundMarks::default();
+    }
+    let suppression = if sq.is_pinned() {
+        Some((1.0, Color::srgb(1.0, 0.15, 0.15)))
+    } else {
+        sq.is_suppressed().then_some((0.8, Color::srgb(1.0, 0.85, 0.15)))
+    };
+    SquadGroundMarks {
+        cover: if sq.role.is_vehicle() { None } else { squad_cover_shield_color(cover_tier(sq.cover)) },
+        suppression,
+        camouflage: squad_draws_translucent(sq, viewer),
+    }
+}
+
 fn squad_cover_shield_color(tier: CoverTier) -> Option<Color> {
     if let Some(color) = accessibility::cover_color(tier) { return Some(color); }
     match tier {
@@ -25319,7 +25554,7 @@ fn sync_overhead_health_bars(
             if let Ok(screen) = camera.world_to_viewport(cam_tf, anchor) {
                 let screen = viewport_to_ui(screen, scale);
                 set_neq!(node.left, Val::Px(screen.x - 24.0));
-                let tray = weapon_silhouettes::weapon_tray_lift_px(weapon_silhouettes::squad_weapon_silhouettes(sq, owner_faction(&sim.world, sq)).len());
+                let tray = weapon_silhouettes::weapon_tray_lift_px(weapon_silhouettes::squad_weapon_badges(sq, owner_faction(&sim.world, sq)).len());
                 set_neq!(node.top, Val::Px(screen.y - 46.0 - tray));
                 vis.set_if_neq(Visibility::Visible);
                 let state = if sq.retreating {
@@ -25612,12 +25847,14 @@ fn sync_overhead_health_bars(
                                 ubox.spawn((
                                     Text::new(""),
                                     TextFont {
-                                        font_size: 7.0,
+                                        font_size: 9.0,
                                         ..default()
                                     },
+                                    TextLayout::new_with_no_wrap(),
                                     TextColor(Color::srgb(0.96, 0.96, 0.96)),
                                     Node {
                                         display: Display::None,
+                                        margin: UiRect::right(Val::Px(1.0)),
                                         ..default()
                                     },
                                     PickingBehavior::IGNORE,
@@ -25781,15 +26018,15 @@ fn sync_overhead_health_bars(
     // M68 BUG-258 / BUG-295: one white retail weapon silhouette per weapon in the tray
     // under each squad's shield, which fades and takes its colour with it; a short text tag
     // only where the install lacks the icon.
-    let mut silhouettes: HashMap<SquadId, Vec<&'static str>> = HashMap::new();
-    let mut silhouettes_of = |id: SquadId| -> Vec<&'static str> {
+    let mut silhouettes: HashMap<SquadId, Vec<weapon_silhouettes::WeaponBadge>> = HashMap::new();
+    let mut silhouettes_of = |id: SquadId| -> Vec<weapon_silhouettes::WeaponBadge> {
         silhouettes
             .entry(id)
             .or_insert_with(|| {
                 sim.world
                     .squads
                     .get(&id)
-                    .map(|sq| weapon_silhouettes::squad_weapon_silhouettes(sq, owner_faction(&sim.world, sq)))
+                    .map(|sq| weapon_silhouettes::squad_weapon_badges(sq, owner_faction(&sim.world, sq)))
                     .unwrap_or_default()
             })
             .clone()
@@ -25804,7 +26041,7 @@ fn sync_overhead_health_bars(
     }
     for (ic, mut img, mut node) in &mut upg.icons {
         let list = silhouettes_of(ic.squad_id);
-        match list.get(ic.slot).and_then(|name| banner_weapon_icon(&icons, name)) {
+        match list.get(ic.slot).and_then(|badge| banner_weapon_icon(&icons, badge.icon)) {
             Some(h) => {
                 let a = fade.get(&ic.squad_id).copied().unwrap_or(1.0);
                 set_neq!(img.image, h);
@@ -25816,13 +26053,17 @@ fn sync_overhead_health_bars(
     }
     for (tg, mut txt, mut node) in &mut upg.tags {
         let list = silhouettes_of(tg.squad_id);
-        match list.get(tg.slot) {
-            Some(name) if banner_weapon_icon(&icons, name).is_none() => {
-                set_neq!(txt.0, weapon_silhouettes::silhouette_short_tag(name));
-                set_neq!(node.display, Display::Flex);
-            }
-            _ => set_neq!(node.display, Display::None),
-        }
+        let Some(badge) = list.get(tg.slot) else {
+            set_neq!(node.display, Display::None);
+            continue;
+        };
+        // In the picture's place, or the number of guns alone at its left.
+        let drawn = banner_weapon_icon(&icons, badge.icon).is_some();
+        let label = if drawn { badge.multiplier() } else { badge.tag() };
+        set_neq!(node.position_type, if drawn { PositionType::Absolute } else { PositionType::Relative });
+        set_neq!(node.right, if drawn { Val::Percent(100.0) } else { Val::Auto });
+        set_neq!(node.display, if label.is_empty() { Display::None } else { Display::Flex });
+        set_neq!(txt.0, label);
     }
 }
 
@@ -30278,12 +30519,8 @@ struct AircraftVisual {
 }
 
 impl AircraftVisual {
-    pub(crate) fn team(&self) -> u8 {
-        self.last.team
-    }
-
     /// `last` as it was told first.
-    pub(crate) fn of(last: poz2_sim::ActiveAircraft) -> Self {
+    fn of(last: poz2_sim::ActiveAircraft) -> Self {
         Self { aircraft_id: last.id, drops_seen: last.drops_done, last, on: 0.0, trim: default() }
     }
 
@@ -30546,6 +30783,38 @@ impl AirStrikeCorridor {
         let side = Vec2::new(self.dir().y, -self.dir().x) * self.half_width;
         [a - side, a + side, b + side, b - side]
     }
+}
+
+/// The lane a recon plane called over `tail` toward `nose` sees (issue #87), from where it
+/// crosses the border of the map to where it leaves.
+pub(crate) fn recon_lane(
+    world: &SimWorld,
+    pid: poz2_sim::PlayerId,
+    tail: (f32, f32),
+    nose: Option<(f32, f32)>,
+    half_width: f32,
+) -> AirStrikeCorridor {
+    let heading = input::recon_heading(world, pid, tail, nose);
+    let path = world.recon_call_path(pid, tail, Some(heading));
+    let off = |(x, z): (f32, f32)| (x - tail.0).hypot(z - tail.1);
+    AirStrikeCorridor { target: tail, heading, lead_in: off(path.edge_in), lead_out: off(path.edge_out), half_width }
+}
+
+/// Draw a recon lane with the arrow that aims it.
+fn draw_recon_lane(
+    ink: &mut ReticleCanvas,
+    world: &SimWorld,
+    lane: &AirStrikeCorridor,
+    nose: Option<(f32, f32)>,
+    tone: ReticleTone,
+) {
+    let ground = |x: f32, z: f32| world.surface_at(x, z);
+    let tail = Vec2::new(lane.target.0, lane.target.1);
+    ink.lane(&ground, lane.outline(), tone);
+    let (_, out) = lane.start_end();
+    let len = nose.map_or(0.0, |(x, z)| tail.distance(Vec2::new(x, z))).max(20.0).min(tail.distance(out).max(1.0));
+    ink.chevrons(&ground, tail, tail + lane.dir() * len, 4.0, tone);
+    ink.crosshair(&ground, tail, 1.2, tone);
 }
 
 /// Draw a strike corridor: its rectangle, an arrow down the heading, the approach
@@ -36099,9 +36368,9 @@ mod m18_set_piece_tests {
 
     #[test]
     fn the_c47_crosses_overhead_and_the_gun_floats_down_onto_its_landing_spot() {
-        let start = paradrop(0.0, poz2_sim::PARADROP_FALL_SECS);
-        let p0 = paradrop_plane_position(&start, 0.0);
-        let p1 = paradrop_plane_position(&paradrop(1.0, 0.0), 0.0);
+        let plane_of = |pw: poz2_sim::ParadropWeapon| paradrop_plane_position(&TransportFlight::with_gun(&pw, 0.0), 0.0);
+        let p0 = plane_of(paradrop(0.0, poz2_sim::PARADROP_FALL_SECS));
+        let p1 = plane_of(paradrop(1.0, 0.0));
         assert!(
             (p0 - Vec3::new(20.0, 48.0, 30.0 - 160.0)).length() < 1e-3,
             "{p0}"
@@ -36113,7 +36382,7 @@ mod m18_set_piece_tests {
         // Released at the plane's position (44 m), landed on the drop point.
         let release = poz2_sim::PARADROP_RELEASE_PROGRESS;
         let jump = paradrop_cargo_position(&paradrop(release, poz2_sim::PARADROP_FALL_SECS), 0.0);
-        let plane = paradrop_plane_position(&paradrop(release, poz2_sim::PARADROP_FALL_SECS), 0.0);
+        let plane = plane_of(paradrop(release, poz2_sim::PARADROP_FALL_SECS));
         assert!((jump.y - 44.0).abs() < 1e-3);
         assert!((Vec2::new(jump.x, jump.z) - Vec2::new(plane.x, plane.z)).length() < 1e-3);
         let landed = paradrop_cargo_position(&paradrop(1.0, 0.0), 0.0);
@@ -38891,6 +39160,7 @@ mod m26_pass2a_tests {
             is_sniper: false,
             sniper_kill: false,
             weapon_stem: poz2_sim::combat::weapon_stem::WeaponStem::EMPTY,
+            ..Default::default()
         };
         let (nozzle, yaw) = vehicle_flame_nozzle(&world, &shot).expect("flame up");
         assert!(yaw.abs() < 1e-5);
@@ -40036,6 +40306,8 @@ mod m37_vehicle_visual_tests {
             required_upgrade: None,
             cooldown_secs: 0.0,
             mag_remaining: 0,
+            parent: None,
+            laid_yaw: None,
         };
         let weapon = sq.weapon.clone();
         sq.secondary_weapons = vec![
@@ -40053,6 +40325,7 @@ mod m37_vehicle_visual_tests {
             is_sniper: false,
             sniper_kill: false,
             weapon_stem: poz2_sim::WeaponStem::new(stem),
+            ..Default::default()
         };
         assert_eq!(shot_vehicle_mount(&sq, &shot("panzer_iv_pintle_mg42_mp")), Some(poz2_sim::SecondaryMount::Pintle));
         assert_eq!(shot_vehicle_mount(&sq, &shot("panzer_iv_hull_mg42_mp")), Some(poz2_sim::SecondaryMount::Hull));
@@ -45519,6 +45792,7 @@ mod m52_lane_c_fire_tests {
             is_sniper: false,
             sniper_kill: false,
             weapon_stem: poz2_sim::combat::weapon_stem::WeaponStem::EMPTY,
+            ..Default::default()
         }
     }
 
@@ -45797,6 +46071,7 @@ mod m52_lane_c_garrison_tests {
             is_sniper: false,
             sniper_kill: false,
             weapon_stem: poz2_sim::combat::weapon_stem::WeaponStem::EMPTY,
+            ..Default::default()
         });
         let mut world = World::new();
         world.insert_resource(super::m21_render_clarity_tests::sim_with(simw, FogPov::ObserverAll));
@@ -46231,6 +46506,7 @@ mod m55_lane_b2_render_tests {
             is_sniper: false,
             sniper_kill: false,
             weapon_stem: poz2_sim::combat::weapon_stem::WeaponStem::EMPTY,
+            ..Default::default()
         };
         assert!(shot_fx_seen(&w, Some(0), &shot(fogged, seen)), "a shot landing in sight");
         assert!(shot_fx_seen(&w, Some(0), &shot(seen, fogged)), "a shot fired from sight");
@@ -46458,6 +46734,7 @@ mod m56_lane_c_render_tests {
             is_sniper: false,
             sniper_kill: false,
             weapon_stem: poz2_sim::combat::weapon_stem::WeaponStem::new(stem),
+            ..Default::default()
         }
     }
 

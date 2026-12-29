@@ -1,0 +1,155 @@
+[
+  {
+    "slug": "01_eastern_front_frozen_dawn",
+    "title": "Eastern Front \u2014 Frozen Dawn",
+    "front": "east",
+    "file": "01_eastern_front_frozen_dawn.jpg",
+    "width": 1344,
+    "height": 756,
+    "bytes": 206771
+  },
+  {
+    "slug": "02_western_front_ardennes_dusk",
+    "title": "Western Front \u2014 Ardennes Dusk",
+    "front": "west",
+    "file": "02_western_front_ardennes_dusk.jpg",
+    "width": 1344,
+    "height": 756,
+    "bytes": 266848
+  },
+  {
+    "slug": "03_western_front_normandy_mist",
+    "title": "Western Front \u2014 Normandy Mist",
+    "front": "west",
+    "file": "03_western_front_normandy_mist.jpg",
+    "width": 1344,
+    "height": 756,
+    "bytes": 313860
+  },
+  {
+    "slug": "04_eastern_front_quiet_ruin_pz4",
+    "title": "Eastern Front \u2014 Quiet Ruin",
+    "front": "east",
+    "file": "04_eastern_front_quiet_ruin_pz4.jpg",
+    "width": 1344,
+    "height": 768,
+    "bytes": 149376
+  },
+  {
+    "slug": "05_arnhem_the_bridge",
+    "title": "Arnhem \u2014 The Bridge",
+    "front": "west",
+    "file": "05_arnhem_the_bridge.jpg",
+    "width": 1344,
+    "height": 756,
+    "bytes": 221699
+  },
+  {
+    "slug": "06_across_the_rhine",
+    "title": "Across the Rhine",
+    "front": "west",
+    "file": "06_across_the_rhine.jpg",
+    "width": 1344,
+    "height": 756,
+    "bytes": 237488
+  },
+  {
+    "slug": "07_stalingrad_the_watch",
+    "title": "Stalingrad \u2014 The Watch",
+    "front": "east",
+    "file": "07_stalingrad_the_watch.jpg",
+    "width": 1344,
+    "height": 768,
+    "bytes": 107124
+  },
+  {
+    "slug": "08_bastogne_foy_foxholes",
+    "title": "Bastogne \u2014 Foy Foxholes",
+    "front": "west",
+    "file": "08_bastogne_foy_foxholes.jpg",
+    "width": 1344,
+    "height": 768,
+    "bytes": 147586
+  },
+  {
+    "slug": "09_hill_400_ridge",
+    "title": "Hill 400 \u2014 Ridge",
+    "front": "west",
+    "file": "09_hill_400_ridge.jpg",
+    "width": 1344,
+    "height": 768,
+    "bytes": 153967
+  },
+  {
+    "slug": "10_langreskaya_sunken_lane",
+    "title": "Langreskaya \u2014 Sunken Lane",
+    "front": "west",
+    "file": "10_langreskaya_sunken_lane.jpg",
+    "width": 1344,
+    "height": 768,
+    "bytes": 164761
+  },
+  {
+    "slug": "11_moscow_outskirts_trenches",
+    "title": "Moscow Outskirts \u2014 Trenches",
+    "front": "east",
+    "file": "11_moscow_outskirts_trenches.jpg",
+    "width": 1344,
+    "height": 768,
+    "bytes": 142840
+  },
+  {
+    "slug": "12_kholodnaya_ferma_steppe",
+    "title": "Kholodnaya Ferma \u2014 Steppe",
+    "front": "east",
+    "file": "12_kholodnaya_ferma_steppe.jpg",
+    "width": 1344,
+    "height": 768,
+    "bytes": 133042
+  },
+  {
+    "slug": "13_seelow_heights_dusk",
+    "title": "Seelow Heights \u2014 Dusk",
+    "front": "east",
+    "file": "13_seelow_heights_dusk.jpg",
+    "width": 1344,
+    "height": 768,
+    "bytes": 148556
+  },
+  {
+    "slug": "14_berlin_ruined_plaza",
+    "title": "Berlin \u2014 Ruined Plaza",
+    "front": "east",
+    "file": "14_berlin_ruined_plaza.jpg",
+    "width": 1344,
+    "height": 768,
+    "bytes": 124898
+  },
+  {
+    "slug": "15_redball_express_convoy",
+    "title": "Redball Express \u2014 Convoy",
+    "front": "west",
+    "file": "15_redball_express_convoy.jpg",
+    "width": 1344,
+    "height": 768,
+    "bytes": 139562
+  },
+  {
+    "slug": "16_port_of_hamburg_docks",
+    "title": "Port of Hamburg \u2014 Docks",
+    "front": "west",
+    "file": "16_port_of_hamburg_docks.jpg",
+    "width": 1344,
+    "height": 768,
+    "bytes": 133559
+  },
+  {
+    "slug": "17_crossing_in_the_woods",
+    "title": "Crossing in the Woods",
+    "front": "west",
+    "file": "17_crossing_in_the_woods.jpg",
+    "width": 1344,
+    "height": 768,
+    "bytes": 152260
+  }
+]
