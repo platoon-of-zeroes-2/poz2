@@ -1,14 +1,15 @@
 //! Playing as a party, the leaderboards, and watching live matches.
 //!
-//! Four panels open from the main menu, all over the matchmaker connection and server list
-//! of [`crate::lobby::online`]:
+//! Three panels and a drawer open from the main menu, the War Room and the lobby, all over the
+//! matchmaker connection and server list of [`crate::lobby::online`]. Whatever they open over
+//! stays, and is there again once they close:
 //!
 //! - **Party.** Two to four friends share a six-character code, pick their armies, say they
 //!   are ready, and the leader queues them for 2v2, 3v3 or 4v4. The server keeps them on one
 //!   team. The party stays together after the match. The War Room has a strip with the same
 //!   party in it ([`crate::lobby::friends_ui`]).
-//! - **Friends.** Everybody on the friends list, what they are doing, and an invitation a click
-//!   away.
+//! - **Friends.** Who waits for an answer, everybody on the friends list, what they are doing,
+//!   and an invitation a click away, in a drawer at the right edge.
 //! - **Leaderboards.** The best players of a queue, a search by name, and the latest matches,
 //!   everyone's or one player's. Without a server the panel says so and the rest of the game
 //!   goes on.
@@ -22,6 +23,7 @@ use bevy::input::ButtonState;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
+use poz2_map::MapCatalogEntry;
 use poz2_net::{
     DirectoryMsg, LADDER_FACTIONS, LadderStanding, LiveMatch, MAX_PARTY, MatchRecord, PARTY_CODE_LEN, PartyMember,
     PartyView, SearchOptions, TeamSize, faction_label, normalize_party_code, position_label, session_addr_on,
@@ -32,7 +34,7 @@ use crate::lobby::online::{
     map_title, refresh_browser, request_session, search_begins, send_mm, spawn_ai_level_row, spawn_launch_now,
     check_button, spawn_link_steam, spawn_opponents,
 };
-use crate::lobby::friends_ui::{self, FriendsState};
+use crate::lobby::friends_ui::{self, Covers, DrawerTab, FriendsState, leave_other_fields};
 use crate::lobby::widgets::{button, row, set_color, set_text, text};
 use crate::lobby::{
     BRASS, BRASS_DIM, FIELD_BG, GO, GO_EDGE, LobbyState, MUTED, PANEL_BG, PAPER, ROW_BG, STEEL_EDGE,
@@ -50,6 +52,8 @@ const MATCH_ROWS: usize = 5;
 const WATCH_ROWS: usize = 8;
 /// Over the main menu and the lobby, with the other online panels.
 const SHEET_Z: i32 = 209;
+/// Among those, over the War Room and the match browser it can be opened from.
+const SHEET_OVER: i32 = SHEET_Z + 1;
 /// A search goes out once the player stops typing.
 const SEARCH_PAUSE: Duration = Duration::from_millis(300);
 /// The party queues.
@@ -86,6 +90,11 @@ pub enum Field {
 pub struct SocialState {
     pub open: Option<Sheet>,
     pub typing: Option<Field>,
+    /// The friends drawer is out, unless [`Self::drawer_under`] lies over it.
+    drawer: bool,
+    /// The panel that was opened over the drawer.
+    drawer_under: Option<Sheet>,
+    pub(crate) drawer_tab: DrawerTab,
 
     /// The party as the server last described it.
     pub party: Option<PartyView>,
@@ -120,6 +129,9 @@ impl Default for SocialState {
         Self {
             open: None,
             typing: None,
+            drawer: false,
+            drawer_under: None,
+            drawer_tab: DrawerTab::Friends,
             party: None,
             party_status: String::new(),
             new_party_mode: TeamSize::TwoVTwo,
@@ -151,15 +163,33 @@ impl SocialState {
     fn queued(&self) -> bool {
         self.party.as_ref().is_some_and(|p| p.queued)
     }
+
+    /// The friends drawer can be seen. Under a panel that was opened from it, it waits.
+    pub(crate) fn drawer_open(&self) -> bool {
+        self.drawer && (self.drawer_under.is_none() || self.drawer_under != self.open)
+    }
+
+    pub(crate) fn open_drawer(&mut self, tab: DrawerTab) {
+        (self.drawer, self.drawer_under, self.drawer_tab) = (true, None, tab);
+    }
+
+    pub(crate) fn close_drawer(&mut self) {
+        (self.drawer, self.drawer_under) = (false, None);
+        self.typing = self.typing.filter(|field| *field != Field::FriendName);
+    }
 }
 
+/// Open a panel over what is on screen, which stays: the War Room and the match browser are there
+/// again once it closes, and so is the drawer. The friends are in the drawer.
 pub(crate) fn open_sheet(online: &mut OnlineState, lobby: &mut LobbyState, sheet: Sheet) {
-    online.browser_open = false;
-    online.automatch_open = false;
-    online.editing_search = false;
-    online.social.open = Some(sheet);
+    leave_other_fields(online, lobby);
     online.social.typing = None;
-    lobby.editing_join_addr = false;
+    if sheet == Sheet::Friends {
+        online.social.open_drawer(DrawerTab::Friends);
+    } else {
+        online.social.open = Some(sheet);
+        online.social.drawer_under = Some(sheet);
+    }
     match sheet {
         Sheet::Party => ensure_matchmaker(online, lobby),
         Sheet::Friends => keep_matchmaker(online, lobby),
@@ -398,7 +428,7 @@ pub(crate) fn results_changed(online: &mut OnlineState) {
 }
 
 /// The matchmaker messages the panels ask for. An answer to an older question is dropped.
-pub(crate) fn apply_message(online: &mut OnlineState, msg: DirectoryMsg) {
+pub(crate) fn apply_message(online: &mut OnlineState, catalog: &[MapCatalogEntry], msg: DirectoryMsg) {
     match msg {
         DirectoryMsg::PartyState(view) => party_changed(online, view),
         DirectoryMsg::PartyClosed { reason } => {
@@ -425,7 +455,7 @@ pub(crate) fn apply_message(online: &mut OnlineState, msg: DirectoryMsg) {
             online.social.matches_asked = false;
         }
         // For the card of that player.
-        DirectoryMsg::MatchHistoryRows { name: Some(name), rows, .. } => online.site.server_listed(&name, &rows),
+        DirectoryMsg::MatchHistoryRows { name: Some(name), rows, .. } => online.site.server_listed(&name, &rows, catalog),
         other => friends_ui::apply_message(online, other),
     }
 }
@@ -462,13 +492,15 @@ fn watch(online: &mut OnlineState, lobby: &mut LobbyState, index: usize) {
         return;
     }
     let addr = session_addr_on(&row.matchmaker, row.listing.port);
-    request_session(lobby, addr, row.listing.team_size(), true);
+    request_session(lobby, addr, row.listing.team_size(), true, Some(row.listing.room_id.clone()));
     online.social.open = None;
+    online.automatch_open = false;
+    online.browser_open = false;
     online.host_status = match live.starts_in_secs() {
-        0 => format!("Watching {} on {}...", map_title(&row.listing.map), row.server_name),
+        0 => format!("Watching {} on {}...", map_title(&lobby.catalog, &row.listing.map), row.server_name),
         wait => format!(
             "Watching {} on {}. It begins for spectators in {}.",
-            map_title(&row.listing.map),
+            map_title(&lobby.catalog, &row.listing.map),
             row.server_name,
             min_sec(u64::from(wait))
         ),
@@ -602,10 +634,10 @@ fn board_cell(row: &LadderStanding, col: u8) -> String {
     }
 }
 
-fn watch_cell(row: &BrowserRow, live: &LiveMatch, col: u8) -> (String, Color) {
+fn watch_cell(row: &BrowserRow, catalog: &[MapCatalogEntry], live: &LiveMatch, col: u8) -> (String, Color) {
     match col {
         0 => (format!("{}\n{} ms", clip_chars(&row.server_name, 18), row.ping_ms), PAPER),
-        1 => (format!("{}\n{}", row.listing.mode, clip_chars(&map_title(&row.listing.map), 24)), BRASS),
+        1 => (format!("{}\n{}", row.listing.mode, clip_chars(&map_title(catalog, &row.listing.map), 24)), BRASS),
         2 => (live_side(live, 0), PAPER),
         3 => (live_side(live, 1), PAPER),
         4 => match live.starts_in_secs() {
@@ -699,7 +731,7 @@ fn social_text(online: &OnlineState, lobby: &LobbyState, live: &[(&BrowserRow, &
         SocialText::MatchHead(i) => record(i).map_or_else(nothing, |m| {
             let line = [
                 m.mode.label().to_string(),
-                clip_chars(&map_title(&m.map), 28),
+                clip_chars(&map_title(&lobby.catalog, &m.map), 28),
                 clock(m.duration_secs),
                 ago(m.ended_unix, unix_now()),
             ];
@@ -721,7 +753,7 @@ fn social_text(online: &OnlineState, lobby: &LobbyState, live: &[(&BrowserRow, &
             (line.into(), MUTED)
         }
         SocialText::WatchCell(i, col) => {
-            live.get(usize::from(i)).map_or_else(nothing, |(row, live)| watch_cell(row, live, col))
+            live.get(usize::from(i)).map_or_else(nothing, |(row, live)| watch_cell(row, &lobby.catalog, live, col))
         }
         SocialText::WatchStatus if !social.watch_status.is_empty() => (social.watch_status.clone(), PAPER),
         SocialText::WatchStatus if live.is_empty() => {
@@ -813,6 +845,7 @@ fn sheet(commands: &mut Commands, which: Sheet, title: &str, width: f32, body: i
             },
             BackgroundColor(SCRIM),
             GlobalZIndex(SHEET_Z),
+            ZIndex(SHEET_OVER),
             FocusPolicy::Block,
         ))
         .with_children(|scrim| {
@@ -1069,7 +1102,6 @@ fn spawn_watch_sheet(m: &mut ChildBuilder<'_>) {
 
 fn spawn_sheets(mut commands: Commands) {
     sheet(&mut commands, Sheet::Party, "PARTY", 900.0, spawn_party_sheet);
-    sheet(&mut commands, Sheet::Friends, "FRIENDS", 720.0, friends_ui::spawn_friends_sheet);
     sheet(&mut commands, Sheet::Ladder, "LEADERBOARDS & MATCH HISTORY", 1180.0, spawn_ladder_sheet);
     sheet(&mut commands, Sheet::Watch, "WATCH LIVE", 1240.0, spawn_watch_sheet);
 }
@@ -1081,6 +1113,8 @@ fn spawn_sheets(mut commands: Commands) {
 fn apply_button(online: &mut OnlineState, lobby: &mut LobbyState, button: SocialButton) {
     online.social.typing = None;
     match button {
+        // The dock and every other way to the friends put them away again, too.
+        SocialButton::Open(Sheet::Friends) if online.social.drawer_open() => online.social.close_drawer(),
         SocialButton::Open(sheet) => open_sheet(online, lobby, sheet),
         SocialButton::Close => online.social.open = None,
         SocialButton::PartyMode(i) => {
@@ -1103,7 +1137,10 @@ fn apply_button(online: &mut OnlineState, lobby: &mut LobbyState, button: Social
             let text = crate::startup::read_clipboard();
             join_party(online, lobby, text.as_deref());
         }
-        SocialButton::PartyType => online.social.typing = Some(Field::PartyCode),
+        SocialButton::PartyType => {
+            leave_other_fields(online, lobby);
+            online.social.typing = Some(Field::PartyCode);
+        }
         SocialButton::PartyJoin => {
             let typed = Some(online.social.code.clone()).filter(|code| !code.trim().is_empty());
             let code = typed.or_else(crate::startup::read_clipboard);
@@ -1139,7 +1176,10 @@ fn apply_button(online: &mut OnlineState, lobby: &mut LobbyState, button: Social
                 request_board(online, lobby);
             }
         }
-        SocialButton::BoardSearch => online.social.typing = Some(Field::PlayerName),
+        SocialButton::BoardSearch => {
+            leave_other_fields(online, lobby);
+            online.social.typing = Some(Field::PlayerName);
+        }
         SocialButton::BoardRefresh => {
             online.link_note.clear();
             request_board(online, lobby);
@@ -1170,14 +1210,16 @@ fn handle_social_buttons(
     }
 }
 
-/// Typing in the panels' fields, Escape, and the search once the typing pauses.
+/// Typing in the panels' fields, and the search once the typing pauses.
 fn type_into_sheets(
     mut online: ResMut<OnlineState>,
     mut lobby: ResMut<LobbyState>,
     keys: Res<ButtonInput<KeyCode>>,
+    covers: Covers,
     mut typed: EventReader<KeyboardInput>,
 ) {
-    if !lobby.open || (online.social.open.is_none() && !online.automatch_open) {
+    let on_screen = online.social.open.is_some() || online.social.drawer_open() || online.automatch_open;
+    if !lobby.open || !on_screen || covers.have_keys(&lobby) {
         typed.clear();
         if online.social.typing.is_some() {
             online.social.typing = None;
@@ -1185,9 +1227,10 @@ fn type_into_sheets(
         return;
     }
     let online = &mut *online;
-    // Escape leaves the field first, then the panel.
-    if keys.just_pressed(KeyCode::Escape) && online.social.typing.take().is_none() {
-        online.social.open = None;
+    // A click on a panel's field took the keyboard from every other one, so one that has it now
+    // was clicked later.
+    if online.social.typing.is_some() && (online.editing_search || lobby.text_field_focused()) {
+        online.social.typing = None;
     }
     let Some(field) = online.social.typing else {
         typed.clear();
@@ -1384,6 +1427,7 @@ impl Plugin for PartyAndLadderPlugin {
             (handle_social_buttons, type_into_sheets, sync_sheets)
                 .chain()
                 .after(handle_lobby_ui_and_network)
+                .after(crate::lobby::online::poll_online)
                 .before(crate::open_lobby_server_session),
         );
     }
@@ -1675,7 +1719,7 @@ pub(crate) mod tests {
         assert!(online(&mut app).searching());
         assert!(labels(&mut app).iter().any(|t| t.starts_with("SEARCHING \u{b7} ") && t.ends_with("4v4 \u{b7} OKW")), "{:?}", labels(&mut app));
 
-        apply_message(&mut online(&mut app), DirectoryMsg::PartyClosed { reason: "The leader closed the party.".into() });
+        apply_message(&mut online(&mut app), &[], DirectoryMsg::PartyClosed { reason: "The leader closed the party.".into() });
         settle(&mut app);
         assert!(!online(&mut app).searching() && visible(&mut app, SocialButton::PartyCreate).is_some());
         assert!(labels(&mut app).iter().any(|t| t == "The leader closed the party."));
@@ -1710,10 +1754,10 @@ pub(crate) mod tests {
             // Of the player on a card, not the list's.
             DirectoryMsg::MatchHistoryRows { name: Some("Ann".into()), mode: None, rows: vec![record(1)] },
         ] {
-            apply_message(&mut online, late);
+            apply_message(&mut online, &[], late);
         }
         assert!(online.social.board.is_empty() && online.social.matches.is_empty());
-        apply_message(&mut online, DirectoryMsg::LadderSearchRows { mode, name: "ann".into(), rows });
+        apply_message(&mut online, &[], DirectoryMsg::LadderSearchRows { mode, name: "ann".into(), rows });
         assert_eq!(online.social.board.len(), 1);
     }
 
@@ -2015,6 +2059,7 @@ pub(crate) mod tests {
         let request = lobby.take_server_session_request().expect("a session to join");
         assert!(request.spectator && !request.self_host && !lobby.ranked.spectator);
         assert_eq!(request.addr, server.local_addr().to_string());
+        assert_eq!(request.room_id, Some(poz2_net::room_id_of(server.session_id())));
         assert_eq!(online(&mut app).social.open, None);
     }
 

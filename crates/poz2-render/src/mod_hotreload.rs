@@ -221,7 +221,8 @@ fn start_scenario(
     // Nothing to attach in this match: do not read the folders again on every frame.
     mut looked: Local<bool>,
 ) {
-    if lobby.open || sim.world.tick > 0 {
+    // While a match is read the old world still stands here, maybe at tick 0 as well.
+    if lobby.hides_the_battlefield() || sim.world.tick > 0 {
         *looked = false;
         return;
     }
@@ -606,6 +607,39 @@ mod tests {
         world.step();
         world.step();
         assert_eq!(world.squads.len(), before + 1);
+    }
+
+    /// The world the program starts with stands at tick 0 while the first match is read. Its
+    /// script is not for that world, and still has to be found when the match is there.
+    #[test]
+    fn the_first_match_of_a_run_gets_its_script_after_the_loading_screen() {
+        let folder = Folder::new();
+        folder.write("mods/m/scenarios/s.toml", SCRIPT);
+        let (mut lobby, new) = folder.launch();
+        lobby.loading_held = Some(crate::match_loading::LoadStep::Ground);
+        let old = crate::observer_hud::tests::four_v_four();
+        assert_eq!((old.world.tick, old.world.players.len()), (0, 8), "the script is for 2");
+        let mut app = App::new();
+        app.insert_resource(lobby)
+            .insert_resource(old)
+            .init_resource::<ReplayRecorder>()
+            .init_resource::<ModToast>()
+            .add_systems(Update, start_scenario);
+        app.update();
+        app.update();
+        app.insert_resource(sim_resource(new));
+        app.world_mut().resource_mut::<LobbyState>().loading_held = None;
+        // A replay that another test plays at this moment holds every script back.
+        for _ in 0..400 {
+            app.update();
+            if app.world().resource::<SimResource>().world.scenario_script.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let script = app.world().resource::<SimResource>().world.scenario_script.as_ref();
+        assert_eq!(script.map(|s| s.manifest().name.as_str()), Some("Night drop"));
+        assert!(app.world().resource::<ModToast>().text.contains("Night drop"));
     }
 
     #[test]

@@ -44,7 +44,7 @@ use crate::protocol::{
 };
 use crate::reject::{self, RejectKind};
 use crate::server::GameServer;
-use crate::session::{ServerSeed, SessionConfig, SpectatorPolicy};
+use crate::session::{OPENING_HOLD_MS, ServerSeed, SessionConfig, SpectatorPolicy};
 use crate::session_proto::{NetMsg, ResumePoint, SeatStatus, SessionLobby, SessionPhase};
 
 /// How a peer joins and how it behaves if the host dies.
@@ -74,6 +74,9 @@ pub struct PeerConfig {
     /// This player's key ([`crate::PlayerIdentity::pubkey_hex`]). Whoever queued as a verified
     /// player must send it: their seat in the match is held for that key.
     pub pubkey_hex: Option<String>,
+    /// The room to ask for on a server with several ([`crate::room_id_of`]), until a
+    /// [`NetMsg::Welcome`] names the session this peer belongs to.
+    pub room_id: Option<String>,
 }
 
 impl Default for PeerConfig {
@@ -85,11 +88,13 @@ impl Default for PeerConfig {
             resume: None,
             failover_listen: None,
             failover_advertise: None,
-            failover_template: SessionConfig::default(),
+            // For the matches after the one that is taken over.
+            failover_template: SessionConfig { opening_hold_ms: OPENING_HOLD_MS, ..SessionConfig::default() },
             target_timeout: Duration::from_secs(3),
             client_version: poz2_version::wire_version(),
             stats_hash: String::new(),
             pubkey_hex: None,
+            room_id: None,
         }
     }
 }
@@ -704,6 +709,7 @@ impl GamePeer {
             client_version: self.cfg.client_version.clone(),
             stats_hash: self.cfg.stats_hash.clone(),
             pubkey_hex: self.cfg.pubkey_hex.clone(),
+            room_id: self.session_id.map(crate::room_id_of).or_else(|| self.cfg.room_id.clone()),
         };
         self.send(msg)?;
         self.greeted = Some(Instant::now());

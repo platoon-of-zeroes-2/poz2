@@ -247,16 +247,13 @@ impl SimWorld {
         player: PlayerId,
         near_prize: &dyn Fn(f32, f32, f32) -> bool,
     ) -> Vec<HouseDoor> {
-        let Some(seat) = self.players.get(player as usize) else {
-            return Vec::new();
-        };
         let wire = FieldDefenseKind::BarbedWire;
         let crews: Vec<At> = self
             .squads
             .values()
             .filter(|s| s.owner == player && s.models > 0 && !s.retreating)
             .filter(|s| s.role == SquadRole::Pioneer && Self::squad_is_idle(s))
-            .filter(|s| FieldDefenseKind::can_build(seat.faction, s.role, seat.commander, wire))
+            .filter(|s| self.squad_lists_defense(s.id, wire))
             .map(|s| (s.x, s.z))
             .collect();
         if crews.is_empty() {

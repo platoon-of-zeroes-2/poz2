@@ -646,7 +646,12 @@ pub(crate) fn box_distance(a: f32, c: f32, half_len: f32, half_width: f32) -> f3
 }
 
 /// Whether the segment `p0 -> p1` (box-local) crosses the box (slab test).
-fn segment_hits_box(p0: (f32, f32), p1: (f32, f32), half_len: f32, half_width: f32) -> bool {
+pub(crate) fn segment_hits_box(
+    p0: (f32, f32),
+    p1: (f32, f32),
+    half_len: f32,
+    half_width: f32,
+) -> bool {
     let (mut t0, mut t1) = (0.0f32, 1.0f32);
     for (o, d, h) in [
         (p0.0, p1.0 - p0.0, half_len),
@@ -889,11 +894,12 @@ impl SimWorld {
         })
     }
 
-    /// Crush class of a live vehicle against props and hulls: its retail class, and at least
-    /// medium for a tank that crushes infantry.
+    /// Crush class of a live vehicle against props and hulls: its retail class. A tank the game
+    /// does not have is at least medium when it crushes infantry.
     pub fn vehicle_crush_class(sq: &Squad) -> CrushTier {
         let tier = retail_vehicle_crush_tier(&sq.retail_squad, &sq.display_name);
-        if sq.can_crush_infantry() && tier < CrushTier::Medium {
+        let guessed = crate::vehicles::vehicle_crush_table::retail_vehicle_crush(&sq.retail_squad).is_none();
+        if guessed && sq.can_crush_infantry() && tier < CrushTier::Medium {
             CrushTier::Medium
         } else {
             tier

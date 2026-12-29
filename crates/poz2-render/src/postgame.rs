@@ -43,6 +43,8 @@ use poz2_sim::{
 use crate::SimResource;
 use crate::gui::UiIconBank;
 use crate::input::PlayerControlState;
+use crate::observer_hud::ReplayNames;
+use crate::player_names::{NameSource, PlayerName, SeatPilot};
 use crate::ui_chrome::NoChrome;
 use crate::scorecard_graphs::{Curve, GraphHover, GraphHoverArea, MatchGraphHistory, Timeline};
 
@@ -511,7 +513,7 @@ struct Dossier {
     title: String,
     title_color: Color,
     glow_color: Color,
-    local_name: String,
+    local_name: PlayerName,
     local_name_color: Color,
     local_faction: String,
     local_kills: String,
@@ -589,6 +591,7 @@ pub fn handle_postgame_ui(
     hover: Option<Res<GraphHover>>,
     wheel: Option<Res<Events<MouseWheel>>>,
     mut wheel_cursor: Local<EventCursor<MouseWheel>>,
+    names: NameSource,
     mut ui: PostgameUi,
 ) {
     state.active_tab = state.active_tab.min(TAB_COUNT - 1);
@@ -653,7 +656,7 @@ pub fn handle_postgame_ui(
 
     let graph = graph_view(&sim, history.as_deref(), state.graph_metric);
     let hover = hover.and_then(|h| plot_fraction(h.0?));
-    let snap = build_dossier(&sim, &state, &graph, hover);
+    let snap = build_dossier(&sim, &state, &graph, hover, names.replay());
     if state.build_scroll != snap.build_scroll {
         state.build_scroll = snap.build_scroll;
     }
@@ -968,6 +971,11 @@ fn local_ctx(sim: &SimResource) -> LocalCtx {
     }
 }
 
+/// A computer without a name of its own, told from the others by its seat.
+pub(crate) fn cpu_name(index: usize) -> String {
+    format!("CPU {}", index + 1)
+}
+
 pub(crate) fn seat_name(sim: &SimResource, index: usize, faction: Faction) -> String {
     match sim.slot_controllers.get(index) {
         Some(SlotController::Human { name, .. }) => {
@@ -980,7 +988,8 @@ pub(crate) fn seat_name(sim: &SimResource, index: usize, faction: Faction) -> St
         }
         // A computer that plays as a general goes by that name.
         Some(SlotController::TacticalAi) => {
-            sim.ais.get(index).and_then(|ai| ai.persona()).map_or("CPU", |p| p.name).to_string()
+            let general = sim.ais.get(index).and_then(|ai| ai.persona());
+            general.map_or_else(|| cpu_name(index), |p| p.name.to_string())
         }
         Some(SlotController::LlmAi { model }) => {
             let short = model
@@ -989,7 +998,7 @@ pub(crate) fn seat_name(sim: &SimResource, index: usize, faction: Faction) -> St
                 .unwrap_or(model.as_str())
                 .trim();
             if short.is_empty() {
-                "CPU".to_string()
+                cpu_name(index)
             } else {
                 format!("CPU {short}")
             }
@@ -1063,7 +1072,22 @@ fn ink_tone(color: Color) -> Color {
     Color::srgb(srgba.red * k, srgba.green * k, srgba.blue * k)
 }
 
-fn build_dossier(sim: &SimResource, state: &PostgameState, graph: &GraphView, hover: Option<f32>) -> Dossier {
+/// Most characters of a name with a tag: two lines of the narrowest cell.
+const TAGGED_NAME_CHARS: usize = 30;
+
+/// The scorecard's name of a player. One with a tag gives up some of the name for it.
+fn card_name(name: &PlayerName) -> String {
+    if name.pilot == SeatPilot::Own { name.name.clone() } else { name.fitted(TAGGED_NAME_CHARS) }
+}
+
+fn build_dossier(
+    sim: &SimResource,
+    state: &PostgameState,
+    graph: &GraphView,
+    hover: Option<f32>,
+    replay: Option<&ReplayNames>,
+) -> Dossier {
+    let name_of = |index: usize| PlayerName::of(sim, index, replay);
     let ctx = local_ctx(sim);
     let empty = PlayerMatchStats::default();
     let local_player = sim.world.players.get(ctx.pid);
@@ -1106,7 +1130,7 @@ fn build_dossier(sim: &SimResource, state: &PostgameState, graph: &GraphView, ho
         filled[team] = slot + 1;
         seats[team][slot] = SeatView {
             shown: true,
-            name: seat_name(sim, index, player.faction),
+            name: card_name(&name_of(index)),
             name_color: player_color(sim, index, &ctx),
             cells: overview_cells(stats),
             crest: faction_crest_symbol(player.faction, seat_is_ai(sim, index)),
@@ -1127,7 +1151,7 @@ fn build_dossier(sim: &SimResource, state: &PostgameState, graph: &GraphView, ho
             ["Your Team", "Enemy Team"].get(slot).map(|name| (name.to_string(), team_color(sim, slot, &ctx)))
         } else {
             let player = sim.world.players.get(slot);
-            player.map(|p| (clip_chars(&seat_name(sim, slot, p.faction), 14), player_color(sim, slot, &ctx)))
+            player.map(|_| (clip_chars(&name_of(slot).name, 14), player_color(sim, slot, &ctx)))
         };
         let (name, color) = line.unwrap_or((String::new(), PARCHMENT_DEEP));
         let index = if graph.per_team { team_line(slot, &ctx) } else { slot };
@@ -1150,7 +1174,7 @@ fn build_dossier(sim: &SimResource, state: &PostgameState, graph: &GraphView, ho
                 sim.world.match_stats.players.get(index).unwrap_or(&empty),
                 player.faction,
                 seat_is_ai(sim, index),
-                seat_name(sim, index, player.faction),
+                card_name(&name_of(index)),
                 player_color(sim, index, &ctx),
                 state.build_scroll[col],
             ),
@@ -1170,14 +1194,14 @@ fn build_dossier(sim: &SimResource, state: &PostgameState, graph: &GraphView, ho
         },
         title_color: if ctx.victory { GOLD } else { CRIMSON },
         glow_color: if ctx.victory { GOLD_GLOW } else { CRIMSON_GLOW },
-        local_name: seat_name(sim, ctx.pid, local_faction),
+        local_name: name_of(ctx.pid),
         local_name_color: player_color(sim, ctx.pid, &ctx),
         local_faction: local_faction.display_name().to_string(),
         local_kills: local_stats.units_killed.to_string(),
         local_captures: local_stats.captures.to_string(),
         local_crest: faction_crest_symbol(local_faction, local_ai),
         opp_name: opp_index
-            .map(|index| seat_name(sim, index, opp_faction))
+            .map(|index| card_name(&name_of(index)))
             .unwrap_or_else(|| "—".to_string()),
         opp_name_color: opp_index
             .map(|index| player_color(sim, index, &ctx))
@@ -2131,8 +2155,8 @@ fn text_for(role: PgText, snap: &Dossier, state: &PostgameState) -> (String, Col
     match role {
         PgText::BannerTitle => (snap.title.clone(), snap.title_color),
         PgText::BannerGlow => (snap.title.clone(), snap.glow_color),
-        PgText::LocalName => (snap.local_name.clone(), snap.local_name_color),
-        PgText::PersonalName => (clip_chars(&snap.local_name, 22), ink_tone(snap.local_name_color)),
+        PgText::LocalName => (card_name(&snap.local_name), snap.local_name_color),
+        PgText::PersonalName => (snap.local_name.fitted(22), ink_tone(snap.local_name_color)),
         PgText::LocalFaction => (snap.local_faction.clone(), MUTED),
         PgText::PersonalFaction => (snap.local_faction.clone(), INK),
         PgText::PersonalGrade => (snap.personal.grade.clone(), snap.personal.grade_color),

@@ -267,7 +267,8 @@ fn follow_the_camera(
         || options.as_ref().is_some_and(|o| o.is_changed());
     let sfx = options.map_or(1.0, |o| o.bus_volume(AudioBus::Sfx));
     for (mut emitter, mut place, mut settings, sink) in &mut voices {
-        let mut moved = false;
+        // A sound that swells or dies away has its gain set from outside.
+        let mut moved = emitter.is_changed();
         if let (Some(ear), Some(at)) = (ear, emitter.at) {
             let pan = ear.pan(at.x, at.y);
             if (pan - emitter.pan).abs() > 1e-3 {

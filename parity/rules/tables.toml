@@ -14,6 +14,12 @@ derive = "prop_cover"
 columns = [1]
 
 [[table]]
+name = "RETAIL_PROP_COVER_SIDES"
+crate = "poz2-map"
+derive = "prop_cover_sides"
+columns = [1, 2]
+
+[[table]]
 name = "RETAIL_PROP_CRUSH"
 crate = "poz2-map"
 derive = "prop_crush"
@@ -84,6 +90,12 @@ columns = [1, 2, 3]
 coverage = "rows"
 
 [[table]]
+name = "RETAIL_VEHICLE_CRUSH"
+crate = "poz2-sim"
+derive = "vehicle_crush"
+columns = [1, 2, 3]
+
+[[table]]
 name = "RETAIL_WITHDRAW_ONLY_TEAM_WEAPONS"
 crate = "poz2-sim"
 derive = "withdraw_only"
@@ -146,6 +158,12 @@ coverage = "rows"
 name = "RETAIL_DROP_RATES"
 crate = "poz2-sim"
 derive = "drop_rates"
+columns = [1]
+
+[[table]]
+name = "RETAIL_SLOT_SIZES"
+crate = "poz2-sim"
+derive = "slot_sizes"
 columns = [1]
 
 [[table]]

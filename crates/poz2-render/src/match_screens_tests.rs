@@ -86,6 +86,11 @@ fn assert_clean(app: &mut App, what: &str, w: f32, h: f32) {
 fn m72_scorecard_fits_at_every_resolution() {
     for (w, h) in SIZES {
         let mut sim = fought_4v4();
+        // The longest names there are: long ones of people whose army the AI had at the end.
+        for (i, connected) in [(0, true), (1, false), (2, false), (3, true)] {
+            sim.slot_controllers[i] = SlotController::Human { name: "Oberfeldwebel Longname-Player".into(), connected };
+            sim.world.apply_commands(i as u8, &[poz2_sim::SimCommand::SetAiTakeover { enabled: true }]);
+        }
         sim.world.winner_team = Some(0);
         let mut app = postgame_app(w, h, sim);
         for _ in 0..5 {
@@ -100,6 +105,11 @@ fn m72_scorecard_fits_at_every_resolution() {
                 app.update();
             }
             assert_clean(&mut app, &format!("{w}x{h} tab {tab}"), w, h);
+            if tab == 1 {
+                let shown = texts(&mut app);
+                let tagged = |tag: &str| shown.iter().filter(|(t, _)| t.starts_with("Oberfeld") && t.ends_with(tag)).count();
+                assert!(tagged(" (AI Copilot)") >= 2 && tagged(" (Dropped - AI)") >= 2, "{w}x{h}: {shown:?}");
+            }
             // Milestone 77: the Float Score chart and the two-player build order.
             let extra = match tab {
                 2 => Some("float score"),

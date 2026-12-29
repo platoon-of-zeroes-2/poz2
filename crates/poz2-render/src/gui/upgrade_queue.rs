@@ -6,15 +6,6 @@
 use super::*;
 use poz2_sim::{QueuedUpgradeView, UPGRADE_QUEUE_MAX};
 
-/// Weapon slots a package fills once it is fitted.
-fn package_slots(upgrade: SquadUpgrade) -> u8 {
-    match upgrade {
-        SquadUpgrade::Ptrs | SquadUpgrade::Dp28 => 2,
-        up if up.is_droppable_weapon() => 1,
-        _ => 0,
-    }
-}
-
 /// Whether another upgrade may join `queue`.
 pub(super) fn has_room(queue: &[QueuedUpgradeView]) -> bool {
     queue.iter().filter(|q| !q.fitting).count() < UPGRADE_QUEUE_MAX
@@ -55,7 +46,7 @@ fn with_queue_fitted(
     out.quad_fifty_install_secs = 0.0;
     for q in queue {
         if let Some(up) = q.package {
-            out.weapon_slots_max = out.weapon_slots_max.saturating_sub(package_slots(up));
+            out.weapon_slots_max = out.weapon_slots_max.saturating_sub(up.weapon_slots());
             match up {
                 SquadUpgrade::SevenMan => out.has_seven_man = true,
                 SquadUpgrade::MineSweeper => out.has_minesweeper = true,
@@ -128,7 +119,7 @@ pub(super) fn package_offers(world: &poz2_sim::SimWorld, squad_id: SquadId) -> V
     };
     let engineer_package = planned.has_minesweeper || planned.has_flamethrower;
     out.retain(|up| {
-        !(up.is_droppable_weapon() && !planned.has_free_weapon_slot()
+        !(up.weapon_slots() > planned.free_weapon_slots()
             || matches!(up, SquadUpgrade::MineSweeper | SquadUpgrade::Flamethrower) && engineer_package
             || !is_rack_pickup(*up) && queue.iter().any(|q| is_package(world, sq, q, *up))
             || *up == SquadUpgrade::SevenMan && planned.has_seven_man)

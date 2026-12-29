@@ -63,7 +63,7 @@ impl SimWorld {
         self.m55.defense_attacks.get(&squad_id).copied()
     }
 
-    fn defense_attack_range(sq: &Squad) -> f32 {
+    pub(crate) fn defense_attack_range(sq: &Squad) -> f32 {
         sq.weapon.range_far.max(6.0)
     }
 
@@ -146,6 +146,7 @@ impl SimWorld {
     }
 
     pub(crate) fn m55_step_defense_attacks(&mut self) {
+        let tick = self.tick;
         for cd in self.m55.defense_attack_cd.values_mut() {
             *cd = (*cd - SIM_DT).max(0.0);
         }
@@ -202,8 +203,13 @@ impl SimWorld {
             sq.waypoints.clear();
             sq.target_pos = None;
             sq.cur_speed = 0.0;
-            sq.turret_yaw = (dx - sx).patan2(dz - sz);
-            if !ready {
+            // The gun comes round first: a casemate turns its hull, an anti-tank gun its trails.
+            let yaw = (dx - sx).patan2(dz - sz);
+            let laid = sq.garrisoned_in.is_some()
+                || crate::vehicles::vehicle_facing::lay_main_gun_on(sq, yaw, tick);
+            // Ordering it again clears this order's own wait; the gun still has to load.
+            let loaded = ready && sq.shot_cooldown <= 0.0;
+            if !laid || !loaded || !crate::vehicles::vehicle_facing::main_gun_works(sq) {
                 continue;
             }
             let mut gunner = sq.clone();
@@ -227,6 +233,17 @@ impl SimWorld {
                 if !crate::garrison::garrison_fire_ports::man_ports(&mut gunner, None, ports) {
                     continue;
                 }
+            }
+            // A gun that lobs drops its shell on it, as a mortar does.
+            let at = (target.x, target.z);
+            if self
+                .fire_main_gun_lob(&gunner, sid, at, crate::indirect::shell_flight::LobAim::Scatter)
+                .is_some()
+            {
+                self.structure_shot_fired(sid, None, dist);
+                let cycle = self.squads.get(&sid).map_or(0.5, |s| s.shot_cooldown);
+                self.m55.defense_attack_cd.insert(sid, cycle);
+                continue;
             }
             let w = &gunner.weapon;
             // The same volley a squad puts into an enemy structure (`step_combat`).

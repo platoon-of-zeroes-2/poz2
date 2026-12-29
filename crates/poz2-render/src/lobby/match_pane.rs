@@ -1,25 +1,36 @@
 //! The right side of the Match Lobby, which never moves: the map with its start pins under its
-//! name and *Change Map*, the match rules in one line beside the way to the whole sheet
-//! ([`super::match_rules_sheet`]), and Start at the foot. What there is to tell (a room code, the
+//! name and *Change Map*, the card of the match rules with the way to the whole sheet
+//! ([`super::rules_card`]), and Start at the foot. What there is to tell (a room code, the
 //! status line, the chat) scrolls between them. Under the teams lies the utility bar.
 
-use super::match_rules_sheet::SUMMARY_PARTS;
+use super::hints::Hint;
 use super::*;
+use crate::main_menu::MenuButton;
 
 /// Border of the map preview's frame, both sides, and of the pane round it.
 const PANE_EXTRA_W: f32 = 2.0 * (MAP_FRAME_PAD + LOBBY_PANEL_PAD + LOBBY_PANEL_BORDER);
-/// Height the pane needs besides the map: its title, the rules, the footer, and what a few lines
-/// between them take.
+/// Height the pane needs besides the map: its title, the card of standard rules, the footer,
+/// and what a few lines between them take.
 const PANE_EXTRA_H: f32 = 450.0;
 const MAP_MIN_PX: f32 = 170.0;
 const MAP_MAX_PX: f32 = 400.0;
+/// The map gives way to the changed rules down to this, and to a few of them further.
+const MAP_GOOD_PX: f32 = 300.0;
 const UTILITY_H: f32 = 44.0;
 
 /// Edge of the map preview in a sidebar `sidebar_w` wide in a window `logical_h` high: as big as
-/// the pane has room for, beside the chat of a server's lobby.
-pub(super) fn map_size(sidebar_w: f32, logical_h: f32, chat: bool) -> f32 {
-    let taken = PANE_EXTRA_H + if chat { session_view::CHAT_BLOCK_H } else { 0.0 };
+/// the pane has room for, beside the chat of a server's lobby and `rules_h` of changed rules.
+pub(super) fn map_size(sidebar_w: f32, logical_h: f32, chat: bool, rules_h: f32) -> f32 {
+    let taken = PANE_EXTRA_H + rules_h + if chat { session_view::CHAT_BLOCK_H } else { 0.0 };
     (sidebar_w - PANE_EXTRA_W).min(logical_h * 0.94 - taken).clamp(MAP_MIN_PX, MAP_MAX_PX)
+}
+
+/// How many changed rules the card can list in such a pane ([`map_size`]).
+pub(super) fn rule_lines(sidebar_w: f32, logical_h: f32, chat: bool) -> usize {
+    let taken = PANE_EXTRA_H + if chat { session_view::CHAT_BLOCK_H } else { 0.0 };
+    let spare = logical_h * 0.94 - taken - MAP_GOOD_PX.min(sidebar_w - PANE_EXTRA_W);
+    // One line is for what holds for the rest.
+    ((spare / rules_card::LINE_H) as usize).saturating_sub(1).clamp(rules_card::FEWEST_LINES, rules_card::MOST_LINES)
 }
 
 /// The warning over Start; it shows while [`start_blocker`] has one.
@@ -35,29 +46,7 @@ pub(super) fn spawn_match_pane(body: &mut ChildBuilder<'_>) {
             spawn_button(line, LobbyButton::OpenMap, "CHANGE MAP", None, Val::Px(122.0), 34.0, 13.0, ROW_BG, BRASS);
         });
         spawn_minimap_with(col, false, MAP_MAX_PX, true);
-        col.spawn(Node { flex_shrink: 0.0, ..row_node(8.0) }).with_children(|line| {
-            line.spawn(Node {
-                flex_grow: 1.0,
-                flex_basis: Val::Px(0.0),
-                min_width: Val::Px(0.0),
-                flex_direction: FlexDirection::Row,
-                flex_wrap: FlexWrap::Wrap,
-                ..default()
-            })
-            .with_children(|parts| {
-                for n in 0..SUMMARY_PARTS as u8 {
-                    parts.spawn((
-                        Text::new(""),
-                        TextFont { font_size: 11.5, ..default() },
-                        TextColor(PAPER),
-                        TextLayout::new_with_no_wrap(),
-                        LobbyTextRole::RulesPart(n),
-                        FocusPolicy::Pass,
-                    ));
-                }
-            });
-            spawn_button(line, LobbyButton::OpenRules, "MATCH RULES\u{2026}", None, Val::Px(122.0), 32.0, 12.0, ROW_BG, BRASS);
-        });
+        rules_card::spawn_rules_card(col);
         // BUG-269: only this part scrolls, so no message ever pushes Start out of the window.
         col.spawn((ListScroll::Sidebar, ScrollPosition::default(), sidebar_scroll_node())).with_children(|col| {
             online::spawn_lobby_room_code(col);
@@ -114,31 +103,49 @@ fn spawn_footer(col: &mut ChildBuilder<'_>) {
 const WARNING_BG: Color = Color::srgb(0.36, 0.13, 0.04);
 const WARNING_EDGE: Color = Color::srgb(1.0, 0.62, 0.16);
 
-/// Options, Hotkeys, Mods and Swap Sides, under the teams.
+/// The way back, Options, Hotkeys, Mods and Swap Sides, under the teams.
 pub(super) fn spawn_utility_bar(left: &mut ChildBuilder<'_>) {
     left.spawn((
         LobbyUtilityBar,
         Node { flex_shrink: 0.0, height: Val::Px(UTILITY_H), align_items: AlignItems::Stretch, ..row_node(8.0) },
     ))
     .with_children(|bar| {
+        // In a server's room the way out of it stands in the place of the main menu's.
+        utility(bar, MenuButton::Home, "MAIN MENU", ());
+        utility(bar, LobbyButton::LeaveRoom, "LEAVE", ());
         utility(bar, OptionsOpenButton, "OPTIONS", ());
         utility(bar, KeybindOpenButton, "HOTKEYS", ());
         utility(bar, LobbyButton::OpenMods, "MODS", LobbyTextRole::ModsButton);
         utility(bar, LobbyButton::SwapSides, "SWAP SIDES", ());
+        // The host's, in a server's room.
+        let smaller = (LobbyButton::RoomSizeDown, Hint::line("One size smaller. Empty seats go first, then AI players."));
+        utility_of(bar, smaller, "-", (), Val::Px(SMALLER_W));
+        let larger = (LobbyButton::RoomSize, Hint::line("One size larger."));
+        utility(bar, larger, "SIZE", LobbyTextRole::RoomSize);
     });
 }
+
+/// The button beside the room's size.
+const SMALLER_W: f32 = 40.0;
 
 /// The bar under the teams.
 #[derive(Component)]
 pub struct LobbyUtilityBar;
 
 fn utility(bar: &mut ChildBuilder<'_>, kind: impl Bundle, label: &str, role: impl Bundle) {
+    utility_of(bar, kind, label, role, Val::Auto);
+}
+
+/// `width`: its own, or `Auto` for its share of the bar.
+fn utility_of(bar: &mut ChildBuilder<'_>, kind: impl Bundle, label: &str, role: impl Bundle, width: Val) {
+    let shares = width == Val::Auto;
     bar.spawn((
         Button,
         kind,
         Node {
-            flex_grow: 1.0,
-            flex_basis: Val::Px(0.0),
+            flex_grow: if shares { 1.0 } else { 0.0 },
+            flex_shrink: if shares { 1.0 } else { 0.0 },
+            flex_basis: if shares { Val::Px(0.0) } else { width },
             max_width: Val::Px(210.0),
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
@@ -171,6 +178,10 @@ fn utility(bar: &mut ChildBuilder<'_>, kind: impl Bundle, label: &str, role: imp
 
 /// Why Start would refuse, for the warning over it. A guest reads it too: the host is stuck.
 pub(super) fn start_blocker(state: &LobbyState) -> Option<String> {
+    // Not only the host's trouble: whoever lacks the map cannot come along.
+    if let Some(problem) = state.session_view.as_ref().and_then(|view| view.map_problem()) {
+        return Some(format!("CANNOT PLAY: {problem}."));
+    }
     let why = seats::line_up_problem(state)
         .or_else(|| state.build_check().is_mismatch().then(|| "the players run different versions of the game".to_string()))
         .or_else(|| state.stats_drift())?;

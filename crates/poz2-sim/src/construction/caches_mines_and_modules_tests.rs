@@ -415,6 +415,75 @@ fn mines_carry_the_retail_numbers_and_builders() {
 }
 
 #[test]
+fn live_land_mine_constants_match_their_weapon_files() {
+    let Some(vfs) = poz2_vfs::discover_coh2_install(None)
+        .ok()
+        .and_then(|dir| poz2_vfs::Vfs::mount(&dir, "english").ok())
+    else {
+        eprintln!("CoH2 not installed; skipping");
+        return;
+    };
+    let read = |stem: &str| {
+        let file = format!("/{stem}.rgd");
+        let path = vfs
+            .iter()
+            .map(|e| e.vfs_path.clone())
+            .find(|p| p.starts_with("attrib/ebps/") && p.ends_with(&file) || p.starts_with("attrib/weapon/") && p.ends_with(&file))
+            .unwrap_or_else(|| panic!("{stem}"));
+        poz2_rgd::RgdFile::parse(&vfs.read(&path).unwrap()).unwrap()
+    };
+    let hardpoint = ["combat_ext", "hardpoints", "hardpoint", "weapon_table", "weapon", "weapon"];
+    for (mine, weapon) in [
+        ("soviet_mine_mp", "tm-35_mine_mp"),
+        ("brit_mine_mp", "tm-35_mine_mp"),
+        ("aef_mine_mp", "usf_mine_mp"),
+        ("aef_mine_riflemen_mp", "usf_mine_mp"),
+        ("tommy_aef_mine_mp", "usf_mine_mp"),
+    ] {
+        assert_eq!(construction_runtime(mine), ConstructionRuntime::Field(FieldDefenseKind::LandMine));
+        let laid = format!("{:?}", read(mine).root.get_path(&hardpoint));
+        assert!(laid.contains(weapon), "{mine} fires {laid}");
+        let file = read(weapon);
+        let num = |keys: &[&str]| {
+            let path: Vec<&str> = std::iter::once("weapon_bag").chain(keys.iter().copied()).collect();
+            file.root.get_path(&path).and_then(|v| v.as_f32().or(v.as_i32().map(|i| i as f32))).unwrap_or_else(|| panic!("{weapon} {keys:?}"))
+        };
+        assert_eq!((num(&["damage", "min"]), num(&["damage", "max"])), (LAND_MINE_DAMAGE, LAND_MINE_DAMAGE));
+        assert_eq!(num(&["area_effect", "area_info", "radius"]), LAND_MINE_BLAST_RADIUS_M);
+        let blast = crate::construction::minefields::LAND_MINE_BLAST;
+        assert_eq!(num(&["area_effect", "damage_max_members_per_squad"]), blast.max_members as f32);
+        for (band, frac, mult) in [
+            ("near", blast.near_frac, blast.near_mult),
+            ("mid", blast.mid_frac, blast.mid_mult),
+            ("far", blast.far_frac, blast.far_mult),
+        ] {
+            assert!((num(&["area_effect", "distance", band]) - frac * LAND_MINE_BLAST_RADIUS_M).abs() < 1e-4, "{band}");
+            assert_eq!(num(&["area_effect", "damage", band]), mult, "{band}");
+        }
+    }
+}
+
+#[test]
+fn a_land_mine_takes_its_retail_damage_off_a_vehicle_and_two_soldiers() {
+    let mut w = duel(Faction::Soviet, Faction::Wehrmacht);
+    let tank = w.spawn_squad(1, SquadRole::LightTank).unwrap();
+    put(&mut w, tank, 0.0, -60.0);
+    let hp0 = w.squads[&tank].total_hp();
+    assert!(hp0 > LAND_MINE_DAMAGE, "it survives the mine");
+    lay(&mut w, 0, FieldDefenseKind::LandMine, 0.0, -60.0, 0.0);
+    w.step();
+    assert!((hp0 - w.squads[&tank].total_hp() - LAND_MINE_DAMAGE).abs() < 0.5);
+
+    let mut w = duel(Faction::Soviet, Faction::Wehrmacht);
+    let inf = w.spawn_squad(1, SquadRole::LineInfantry).unwrap();
+    put(&mut w, inf, 0.0, -60.0);
+    let men = w.squads[&inf].models;
+    lay(&mut w, 0, FieldDefenseKind::LandMine, 0.0, -60.0, 0.0);
+    w.step();
+    assert_eq!(w.squads[&inf].models, men - 2);
+}
+
+#[test]
 fn a_teller_mine_arms_then_wrecks_a_vehicle_engine_and_ignores_infantry() {
     let mut w = duel(Faction::Wehrmacht, Faction::Soviet);
     let mine = lay(&mut w, 0, FieldDefenseKind::TellerMine, 0.0, -60.0, 0.0);

@@ -661,8 +661,14 @@ pub fn audit_map(
             continue;
         };
         let stem = poz2_map::walls::prop_stem(&ent.ebp_name);
-        let is_wall = poz2_map::retail_wall_prop(&ent.ebp_name).is_some();
-        if (facts.wall || facts.vaultable) && facts.impass_land && !is_wall {
+        // A wall piece that is no cover (a pipe, a container) stands as a solid prop.
+        let is_wall = poz2_map::retail_wall_prop(&ent.ebp_name).is_some()
+            && (cover_ids.contains(&ent.id) || poz2_map::standing_solid_prop(&ent.ebp_name).is_none());
+        if (facts.wall || facts.vaultable)
+            && facts.impass_land
+            && !is_wall
+            && !stamped.contains_key(&ent.id)
+        {
             *missing_walls.entry(stem.clone()).or_default() += 1;
         }
         if !facts.impass_land
@@ -748,10 +754,15 @@ fn garrison_trials(
     let trace: Option<u32> = std::env::var("M62_TRACE_HOUSE")
         .ok()
         .and_then(|t| t.parse().ok());
+    let men = w
+        .stats
+        .get_for_faction(w.players[me].faction, SquadRole::LineInfantry)
+        .models;
     let houses: Vec<(u32, f32, f32, f32)> = w
         .world_buildings
         .iter()
-        .filter(|b| !b.destroyed && b.num_slots > 0)
+        // A hold smaller than the squad on trial turns it away, as it should.
+        .filter(|b| !b.destroyed && b.num_slots > 0 && b.holds_men(men))
         .map(|b| {
             let (hw, hd) = b.footprint_half_extents();
             (b.id, b.x, b.z, hw.hypot(hd))
@@ -789,7 +800,7 @@ fn garrison_trials(
         w.squads.clear();
         w.players[me].popcap_used = 0;
         for b in w.world_buildings.iter_mut() {
-            b.occupant = None;
+            b.occupants.clear();
         }
         let bp = w
             .stats
@@ -1433,6 +1444,16 @@ pub fn run(
     // `PROP_CRUSH_TABLE=1`: the same for `poz2_map::RETAIL_PROP_CRUSH`.
     if std::env::var_os("PROP_CRUSH_TABLE").is_some() {
         prop_crush_table(vfs);
+        return Ok(true);
+    }
+    // `VEHICLE_CRUSH_TABLE=1`: the same for `RETAIL_VEHICLE_CRUSH` of the simulation.
+    if std::env::var_os("VEHICLE_CRUSH_TABLE").is_some() {
+        poz2_sim::vehicles::vehicle_crush_table::print_vehicle_crush_table(vfs);
+        return Ok(true);
+    }
+    // `WALK_DECK_TABLE=1`: the same for `poz2_map::decks_table::RETAIL_WALK_DECKS`.
+    if std::env::var_os("WALK_DECK_TABLE").is_some() {
+        crate::walk_decks::print_table(vfs);
         return Ok(true);
     }
     if let Some((x, z, r)) = picture {

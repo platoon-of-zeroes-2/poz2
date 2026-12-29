@@ -83,6 +83,65 @@ impl SimWorld {
     }
 }
 
+/// How near (m) `sq` goes to the empty gun it is ordered to shoot.
+pub(crate) fn drop_attack_range(sq: &Squad) -> f32 {
+    if matches!(sq.order, OrderKind::AttackAbandonedWeapon(_)) {
+        abandoned_weapon_attack_range(sq)
+    } else {
+        sq.weapon.range_far.max(25.0)
+    }
+}
+
+impl SimWorld {
+    /// Whether `sq` stands in reach of the empty gun or field defense it was ordered to break:
+    /// [`SimWorld::step_attack_drops`] and [`SimWorld::m55_step_defense_attacks`] fire its main
+    /// gun then.
+    pub(crate) fn shoots_an_ordered_object(&self, sq: &Squad) -> bool {
+        let (at, range) = match sq.order {
+            OrderKind::AttackDrop(did) | OrderKind::AttackAbandonedWeapon(did) => (
+                self.dropped_weapons
+                    .iter()
+                    .find(|d| d.id == did)
+                    .map(|d| (d.x, d.z)),
+                drop_attack_range(sq),
+            ),
+            _ => (
+                self.m55.defense_attacks.get(&sq.id).and_then(|did| {
+                    self.field_defenses
+                        .iter()
+                        .find(|d| d.id == *did && !d.destroyed)
+                        .map(|d| (d.x, d.z))
+                }),
+                Self::defense_attack_range(sq),
+            ),
+        };
+        at.is_some_and(|(x, z)| dist_sq(sq.x, sq.z, x, z) <= range * range)
+    }
+}
+
+impl SimWorld {
+    /// `damage` to the empty gun `id`, which breaks when nothing is left of it.
+    pub(crate) fn hurt_dropped_weapon(&mut self, id: u32, damage: f32) {
+        let Some(at) = self.dropped_weapons.iter().position(|d| d.id == id) else {
+            return;
+        };
+        let gun = &mut self.dropped_weapons[at];
+        gun.hp -= damage;
+        if gun.hp > 0.0 {
+            return;
+        }
+        let (x, z) = (gun.x, gun.z);
+        self.dropped_weapons.remove(at);
+        self.explosions.push(ExplosionEvent {
+            x,
+            z,
+            radius: 2.5,
+            remaining_secs: 0.45,
+        });
+        self.push_ticker(x, z, "WEAPON DESTROYED!", TickerKind::Penetration);
+    }
+}
+
 /// Range (m) a squad shoots an abandoned team weapon from.
 pub fn abandoned_weapon_attack_range(sq: &Squad) -> f32 {
     sq.weapon.range_far.max(sq.weapon.range_mid).max(12.0)

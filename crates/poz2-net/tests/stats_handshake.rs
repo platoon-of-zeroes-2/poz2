@@ -63,6 +63,7 @@ fn lan_lobby(stats_hash: &str) -> MatchLobbyConfig {
         map_sides_randomized: false,
         swap_map_sides: false,
         launch_countdown_ms: None,
+        tuning_mods: Default::default(),
         rules: poz2_sim::MatchRules::default(),
         host_release: None,
         active_mods: Vec::new(),
@@ -197,6 +198,7 @@ impl Door {
             client_version: poz2_version::wire_version(),
             stats_hash: stats_hash.into(),
             pubkey_hex: None,
+            room_id: None,
         };
         self.core.on_message(conn, hello, 0);
         for out in self.core.drain_outbound() {

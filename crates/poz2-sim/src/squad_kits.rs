@@ -1059,9 +1059,10 @@ fn extract_kit(ctx: &mut Ctx<'_>, target: &Target) -> Option<RetailSquadKit> {
             }
         }
     }
+    let starts = starting_slot_items(ctx, &doc, fcode);
     let mut upgrades: Vec<RetailSquadUpgradeSpec> = Vec::new();
     for stem in upgrade_sources {
-        if let Some(mut spec) = upgrade_spec(ctx, &stem, fcode) {
+        if let Some(mut spec) = upgrade_spec(ctx, &stem, fcode, &starts) {
             if let Some((_, udoc)) = ctx.doc_for("upgrade", &stem, Some(fcode)) {
                 let edocs: Vec<Rc<Value>> = entities.iter().map(|e| e.3.clone()).collect();
                 let weapons_removed = std::mem::take(&mut spec.effects.weapons_removed);
@@ -1454,7 +1455,50 @@ fn target_mode_for(activation: &str, archetype: AbilityArchetype, key: &str) -> 
     }
 }
 
-fn upgrade_spec(ctx: &mut Ctx<'_>, stem: &str, fcode: &str) -> Option<RetailSquadUpgradeSpec> {
+/// The slot items a squad is fielded with: those its `squad_action_apply_ext` adds and those
+/// of each `squad_upgrade_apply_ext` upgrade it starts with. The same sources as
+/// [`crate::vehicles::vehicle_secondary_weapons::spawn_slot_items`]; items behind a
+/// `requirement_action` are not among them.
+fn starting_slot_items(ctx: &mut Ctx<'_>, squad: &Value, fcode: &str) -> Vec<String> {
+    fn unconditional(value: &Value, out: &mut Vec<String>) {
+        match value {
+            Value::Object(map) => {
+                let kind = map
+                    .get("$REF")
+                    .and_then(Value::as_str)
+                    .map(ref_stem)
+                    .unwrap_or_default();
+                match kind.as_str() {
+                    "requirement_action" => {}
+                    "slot_item_add" => slot_item_actions(value, out, &mut Vec::new()),
+                    _ => map.values().for_each(|c| unconditional(c, out)),
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|c| unconditional(c, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(actions) = at(squad, "squad_action_apply_ext/actions") {
+        unconditional(actions, &mut out);
+    }
+    for stem in list_strings(at(squad, "squad_upgrade_apply_ext/upgrades")) {
+        if let Some((_, doc)) = ctx.doc_for("upgrade", &stem, Some(fcode))
+            && let Some(actions) = at(&doc, "upgrade_bag/actions")
+        {
+            unconditional(actions, &mut out);
+        }
+    }
+    out
+}
+
+/// `starts`: the slot items the squad is fielded with ([`starting_slot_items`]).
+fn upgrade_spec(
+    ctx: &mut Ctx<'_>,
+    stem: &str,
+    fcode: &str,
+    starts: &[String],
+) -> Option<RetailSquadUpgradeSpec> {
     let (_, doc) = ctx.doc_for("upgrade", stem, Some(fcode))?;
     let bag = doc.get("upgrade_bag").cloned().unwrap_or(Value::Null);
     let ui = bag.get("ui_info").cloned().unwrap_or(Value::Null);
@@ -1499,7 +1543,20 @@ fn upgrade_spec(ctx: &mut Ctx<'_>, stem: &str, fcode: &str) -> Option<RetailSqua
     for (_, w) in removed_info.iter().filter(|i| real(&i.1)) {
         push_unique(&mut taken_back, w.clone());
     }
-    let handed_back: f64 = removed_info.iter().map(|i| i.0).sum();
+    // Only an item the squad really holds gives its slots back. Retail also names items it
+    // may not carry: the Obersoldaten's infrared StG 44s take away the MG 34 of the rival
+    // package, which an MG 34 squad cannot buy them beside.
+    let mut held_from_start = starts.to_vec();
+    let handed: Vec<&(f64, String)> = removed
+        .iter()
+        .zip(&removed_info)
+        .filter(|(item, _)| {
+            let at = held_from_start.iter().position(|s| s == *item);
+            at.map(|i| held_from_start.remove(i)).is_some()
+        })
+        .map(|(_, info)| info)
+        .collect();
+    let handed_back: f64 = handed.iter().map(|i| i.0).sum();
     let first_weapon = added_info
         .iter()
         .map(|i| i.1.clone())
@@ -1521,7 +1578,7 @@ fn upgrade_spec(ctx: &mut Ctx<'_>, stem: &str, fcode: &str) -> Option<RetailSqua
             }
         }
     }
-    armed -= removed_info
+    armed -= handed
         .iter()
         .filter(|i| real(&i.1) && i.1 == first_weapon)
         .count() as i64;

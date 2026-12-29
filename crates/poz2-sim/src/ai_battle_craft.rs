@@ -111,7 +111,7 @@ impl SimWorld {
                             | SquadUpgrade::Piat
                     ),
                     takers: own()
-                        .filter(|s| !s.retreating && crate::slot_item_fits(s, i.upgrade))
+                        .filter(|s| !s.retreating && self.slot_item_fits(s, i))
                         .map(|s| s.id)
                         .collect(),
                 })

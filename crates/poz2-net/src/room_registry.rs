@@ -6,6 +6,9 @@
 //! matchmaker carries none of the game. A code lives as long as the connection that registered
 //! it, and [`ROOM_CODE_TTL`] at most.
 //!
+//! The same works for a room on a server that its match list does not show: its ticket is a
+//! [`ServerRoomCode`] (`POZ2S-...`), and the guest dials that server.
+//!
 //! [`RoomCodeLease`] is the host's side of that, [`resolve_room_code`] the guest's.
 
 use std::collections::BTreeMap;
@@ -17,7 +20,7 @@ use anyhow::anyhow;
 use crate::automatch::{PARTY_CODE_CHARS, normalize_party_code};
 use crate::directory::DirectoryMsg;
 use crate::matchmaker::DirectoryClient;
-use crate::room_code::{ROOM_CODE_PREFIX, RoomCode};
+use crate::room_code::{ROOM_CODE_PREFIX, RoomCode, ServerRoomCode};
 
 /// Characters of a short room code: [`crate::PARTY_CODE_LEN`], from the same letters and digits
 /// (no `0`, `O`, `1`, `I` or `L`).
@@ -38,7 +41,7 @@ const WINDOW_MS: u64 = 60_000;
 /// What somebody typed or pasted to join a room.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RoomCodeInput {
-    /// A whole ticket, tidied up: dial it.
+    /// A whole ticket, tidied up: dial it. Either a [`RoomCode`] or a [`ServerRoomCode`].
     Ticket(String),
     /// A short code, normalized: have it looked up first.
     Short(String),
@@ -53,14 +56,22 @@ impl RoomCodeInput {
         }
         let text = text.trim();
         let is_ticket = text.get(..ROOM_CODE_PREFIX.len()).is_some_and(|head| head.eq_ignore_ascii_case(ROOM_CODE_PREFIX));
-        match RoomCode::decode(text) {
-            Ok(code) => Ok(Self::Ticket(code.encode())),
-            Err(why) if is_ticket || text.is_empty() => Err(why),
+        match tidy_ticket(text) {
+            Ok(ticket) => Ok(Self::Ticket(ticket)),
+            Err(why) if is_ticket || ServerRoomCode::is_meant_by(text) || text.is_empty() => Err(why),
             Err(_) => Err(format!(
                 "that is no room code: it has {SHORT_ROOM_CODE_LEN} letters and digits, or starts with {ROOM_CODE_PREFIX}"
             )),
         }
     }
+}
+
+/// `text` as its ticket is written, of whichever kind, or what is wrong with it.
+fn tidy_ticket(text: &str) -> Result<String, String> {
+    if ServerRoomCode::is_meant_by(text) {
+        return ServerRoomCode::decode(text)?.encode();
+    }
+    Ok(RoomCode::decode(text)?.encode())
 }
 
 #[derive(Debug)]
@@ -105,7 +116,7 @@ impl RoomRegistry {
         if ticket.len() > MAX_ROOM_TICKET_CHARS {
             return Err("that room ticket is too long".into());
         }
-        let ticket = RoomCode::decode(ticket).map_err(|why| format!("bad room ticket: {why}"))?.encode();
+        let ticket = tidy_ticket(ticket).map_err(|why| format!("bad room ticket: {why}"))?;
         self.expire(now_ms);
         let until_ms = now_ms.saturating_add(ROOM_CODE_TTL.as_millis() as u64);
         if let Some((code, room)) = self.rooms.iter_mut().find(|(_, room)| room.conn == conn && room.ticket == ticket) {
@@ -179,8 +190,8 @@ pub struct RoomCodeLease {
 }
 
 impl RoomCodeLease {
-    /// Register `ticket` (a P2P host's `room_code()`) with the matchmaker at `addr`. Blocks for
-    /// up to twice `timeout`, so not on the frame loop.
+    /// Register `ticket` (a P2P host's `room_code()`, or a [`ServerRoomCode`]) with the matchmaker
+    /// at `addr`. Blocks for up to twice `timeout`, so not on the frame loop.
     pub fn open(addr: &str, ticket: &str, timeout: Duration) -> anyhow::Result<Self> {
         let client = DirectoryClient::connect(addr, timeout)?;
         client.send(DirectoryMsg::RegisterRoomCode { ticket: ticket.to_string() })?;
@@ -233,7 +244,7 @@ pub fn resolve_room_code(addr: &str, text: &str, timeout: Duration) -> anyhow::R
     });
     match answer {
         // The server is not trusted to send something that can be dialed.
-        Some(DirectoryMsg::RoomCodeResolved { ticket: Some(ticket), .. }) => match RoomCode::decode(&ticket) {
+        Some(DirectoryMsg::RoomCodeResolved { ticket: Some(ticket), .. }) => match tidy_ticket(&ticket) {
             Ok(_) if ticket.len() <= MAX_ROOM_TICKET_CHARS => Ok(ticket),
             _ => Err(anyhow!("{addr} sent a broken ticket for {code}")),
         },
@@ -291,6 +302,21 @@ mod tests {
             addrs: (0..6).map(|n| format!("[2001:db8::{n}]:65535").parse().unwrap()).collect(),
         };
         assert!(book.register(1, &most.encode(), 0).is_ok(), "the longest real one fits");
+    }
+
+    #[test]
+    fn a_room_on_a_server_gets_a_code_too() {
+        let code = ServerRoomCode { addr: "game.example.invalid:7477".into(), session_id: 42 };
+        let long = code.encode().unwrap();
+        let mut book = RoomRegistry::new(7);
+        let short = book.register(1, &long, 0).unwrap();
+        assert_eq!(book.resolve(2, &short, 1).unwrap().1, Some(long.clone()));
+        assert!(book.register(1, &long[..long.len() - 3], 2).unwrap_err().contains("bad room ticket"));
+
+        let typed = format!(" {} ", long.to_lowercase());
+        assert_eq!(RoomCodeInput::parse(&typed), Ok(RoomCodeInput::Ticket(long.clone())));
+        let cut = RoomCodeInput::parse(&long[..20]).unwrap_err();
+        assert!(cut.contains("cut short"), "it says what is wrong with it: {cut}");
     }
 
     #[test]

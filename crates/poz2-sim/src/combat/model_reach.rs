@@ -49,9 +49,14 @@ pub(crate) fn blast_model_pos(sq: &Squad, i: usize) -> (f32, f32) {
 // ---------------------------------------------------------------------------------------
 
 /// Whether `sq`'s soldiers stand at their own places (infantry and teams on foot, out of
-/// houses and vehicles, with a place for every man).
+/// houses and vehicles, with a place for every man) and there is more than one.
 pub(crate) fn models_spread(sq: &Squad) -> bool {
-    sq.models > 1
+    sq.models > 1 && men_have_places(sq)
+}
+
+/// As [`models_spread`], for a lone survivor too: his place is not the squad's middle.
+fn men_have_places(sq: &Squad) -> bool {
+    sq.models > 0
         && !sq.role.is_vehicle()
         && sq.garrisoned_in.is_none()
         && sq.boarded_in.is_none()
@@ -135,11 +140,50 @@ pub(crate) fn apply_hits_to_reachable_models(
 /// without places for its men counts by its centre.
 pub(crate) fn squad_in_circle(sq: &Squad, px: f32, pz: f32, radius: f32) -> bool {
     let r2 = radius * radius;
-    if !models_spread(sq) {
+    if !men_have_places(sq) {
         return dist_sq(sq.x, sq.z, px, pz) <= r2;
     }
     (0..sq.models as usize).any(|i| {
         let (mx, mz) = crate::model_world_pos(sq, i);
         dist_sq(mx, mz, px, pz) <= r2
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The last man of a squad stands at his own place, and not where its middle was: he
+    /// counts where he stands (issue #142).
+    #[test]
+    fn a_lone_survivor_captures_from_where_he_stands() {
+        let mut w = SimWorld::from_map_with_setup(
+            gameplay_tests::test_map(false),
+            ArmyStatsDb::defaults(),
+            &MatchSetup {
+                seed: 142,
+                players: vec![(0, Faction::Soviet), (1, Faction::Wehrmacht)],
+            },
+        );
+        let id = w.spawn_squad(0, SquadRole::LineInfantry).unwrap();
+        let sq = w.squads.get_mut(&id).unwrap();
+        for left in [2, 1] {
+            sq.model_hps.truncate(left);
+            sq.models = left as u32;
+            sq.slot_offsets.iter_mut().for_each(|o| *o = (2.0, 0.0));
+            // The point at the origin; the squad's middle `x` metres east of it.
+            for (x, counts) in [(-11.0, true), (-13.0, false), (7.0, true), (9.0, false)] {
+                (sq.x, sq.z) = (x, 0.0);
+                assert_eq!(
+                    squad_in_circle(sq, 0.0, 0.0, 10.0),
+                    counts,
+                    "{left} men at {x}"
+                );
+            }
+        }
+        // In a house, or aboard, there is only the squad's place.
+        sq.garrisoned_in = Some(1);
+        (sq.x, sq.z) = (9.0, 0.0);
+        assert!(squad_in_circle(sq, 0.0, 0.0, 10.0));
+    }
 }

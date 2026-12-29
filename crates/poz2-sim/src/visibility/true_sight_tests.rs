@@ -52,7 +52,7 @@ fn add_house(w: &mut SimWorld, x: f32, z: f32) -> u32 {
         radius: 6.0,
         hp: 1000.0,
         max_hp: 1000.0,
-        occupant: None,
+        occupants: Vec::new(),
         destroyed: false,
         num_slots: 24,
         num_squad_slots: 4,

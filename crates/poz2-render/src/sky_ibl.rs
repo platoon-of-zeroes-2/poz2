@@ -114,6 +114,17 @@ pub const GRADE_MIDTONE_CONTRAST: f32 = 1.06;
 pub const GRADE_HIGHLIGHT_GAIN: f32 = 0.96;
 /// ...and lower on snow maps so a sunlit snowfield never washes to flat white.
 pub const GRADE_SNOW_HIGHLIGHT_GAIN: f32 = 0.93;
+/// #91: direct sun on flat ground (lux, weighted by the luminance of its colour) at which dry
+/// ground begins to glare, and at which the damping is whole. The camera's exposure is fixed, so
+/// a high white sun runs pale earth into the shoulder of the tone curve. A calibration of ours:
+/// retail has no field for it.
+// data-driven-ok: calibrated by us, no retail field
+pub const DRY_GLARE_SUN_LUX: (f32, f32) = (6_500.0, 11_000.0);
+/// Exposure (EV) taken off at full glare...
+pub const GRADE_GLARE_EXPOSURE_EV: f32 = -0.30;
+/// ...and what the highlights lose in gain and take on in gamma: a soft shoulder over pale ground.
+pub const GRADE_GLARE_HIGHLIGHT_GAIN: f32 = -0.05;
+pub const GRADE_GLARE_HIGHLIGHT_GAMMA: f32 = 0.10;
 /// Milestone 51b wartime grade: post-tonemap saturation as a share of the retail value.
 pub const GRADE_WARTIME_SATURATION: f32 = 0.92;
 /// Extra post saturation share on dark urban maps (soot), at full low-ambient lift or ash.
@@ -127,7 +138,7 @@ pub const GRADE_WARTIME_EXPOSURE_EV: f32 = -0.15;
 /// Share of `log2(retail exposure / reference)` the grade follows, and the reference.
 pub const GRADE_RETAIL_EXPOSURE_SHARE: f32 = 0.25;
 pub const GRADE_RETAIL_EXPOSURE_REFERENCE: f32 = 0.80;
-/// Exposure never drops below this (EV), whatever the map.
+/// Exposure never drops below this (EV), whatever the map, before the glare of a dry one.
 pub const GRADE_MIN_EXPOSURE_EV: f32 = -0.30;
 /// Share of the darkening a dark (low-ambient) map is spared, at full lift.
 pub const GRADE_LOW_AMBIENT_EXPOSURE_RELIEF: f32 = 0.7;
@@ -204,6 +215,8 @@ pub struct SkyIblConfig {
     pub ambient_rotation_radians: f32,
     pub sun_diffuse_rgb: [u8; 3],
     pub sun_diffuse_intensity: f32,
+    /// Height of the sun over the horizon.
+    pub sun_angle_degrees: f32,
     pub soldier_light: SoldierLight,
     pub desaturation: f32,
     /// Retail tone-map `exposure` (0.71-0.93 on the MP maps; Langres 0.753).
@@ -369,6 +382,7 @@ impl SkyIblConfig {
             ambient_rotation_radians: 0.0,
             sun_diffuse_rgb: [0xF5, 0xE2, 0xB4],
             sun_diffuse_intensity: 1.8,
+            sun_angle_degrees: 32.0,
             soldier_light: SoldierLight {
                 orbit_degrees: 230.0,
                 angle_degrees: 32.0,
@@ -449,6 +463,7 @@ impl SkyIblConfig {
             sun_diffuse_rgb: sun_rgb,
             sun_diffuse_intensity: finite_or(a.sun_diffuse_intensity, base.sun_diffuse_intensity)
                 .clamp(0.6, 3.2),
+            sun_angle_degrees: finite_or(a.sun_angle_degrees, base.sun_angle_degrees).clamp(8.0, 85.0),
             soldier_light: SoldierLight {
                 orbit_degrees: relative(
                     a.soldier_light_orbit_relative_to_sunlight_orbit,
@@ -586,6 +601,28 @@ impl SkyIblConfig {
             + GRADE_RETAIL_EXPOSURE_SHARE * (retail / GRADE_RETAIL_EXPOSURE_REFERENCE).log2();
         let ev = ev.clamp(GRADE_MIN_EXPOSURE_EV, 0.0);
         ev * (1.0 - GRADE_LOW_AMBIENT_EXPOSURE_RELIEF * self.low_ambient_lift())
+            + GRADE_GLARE_EXPOSURE_EV * self.dry_glare()
+    }
+
+    /// Direct sun on flat ground, in lux weighted by the luminance of its colour.
+    fn sun_on_ground_lux(&self) -> f32 {
+        let [r, g, b] = self.sun_diffuse_rgb;
+        let colour = Color::srgb_u8(r, g, b).to_linear();
+        crate::RETAIL_SUN_LUX_PER_INTENSITY
+            * self.sun_diffuse_intensity
+            * colour.luminance()
+            * self.sun_angle_degrees.to_radians().sin()
+    }
+
+    /// `0..=1`: how far a strong, high sun bleaches the dry ground of this map (#91). None on
+    /// snow (it has a grade of its own), in the rain, or on a dark, low-ambient map.
+    pub fn dry_glare(&self) -> f32 {
+        if self.snow_depth > 0.0 || matches!(self.weather.kind, WeatherKind::LightRain | WeatherKind::Snowfall) {
+            return 0.0;
+        }
+        let (from, full) = DRY_GLARE_SUN_LUX;
+        let t = ((self.sun_on_ground_lux() - from) / (full - from)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t) * (1.0 - self.low_ambient_lift())
     }
 
     /// Post-tonemap saturation of the wartime grade: the retail value, muted.
@@ -604,6 +641,7 @@ impl SkyIblConfig {
     pub fn color_grading(&self) -> ColorGrading {
         let snow = self.snow_depth > 0.0;
         let lift = self.low_ambient_lift();
+        let glare = self.dry_glare();
         ColorGrading {
             global: ColorGradingGlobal {
                 exposure: self.wartime_exposure_ev() + TONE_CURVE_EXPOSURE_EV,
@@ -622,7 +660,9 @@ impl SkyIblConfig {
                 ..default()
             },
             highlights: ColorGradingSection {
-                gain: if snow { GRADE_SNOW_HIGHLIGHT_GAIN } else { GRADE_HIGHLIGHT_GAIN },
+                gain: if snow { GRADE_SNOW_HIGHLIGHT_GAIN } else { GRADE_HIGHLIGHT_GAIN }
+                    + GRADE_GLARE_HIGHLIGHT_GAIN * glare,
+                gamma: 1.0 + GRADE_GLARE_HIGHLIGHT_GAMMA * glare,
                 saturation: GRADE_HIGHLIGHT_SATURATION,
                 ..default()
             },
@@ -944,6 +984,16 @@ pub fn player_graded(mut grade: ColorGrading, options: &GameOptions) -> ColorGra
     grade
 }
 
+/// The grade the battlefield's camera wears: the map's own under the player's sliders.
+pub(crate) fn battlefield_grade(
+    sky: &MapSkyIbl,
+    atmosphere: Option<&MapAtmosphere>,
+    options: Option<&GameOptions>,
+) -> ColorGrading {
+    let grade = sky.0.with_snow_of(atmosphere).color_grading();
+    options.map_or(grade.clone(), |options| player_graded(grade, options))
+}
+
 /// Rebuild the grade of the battlefield's camera when the player moves a picture slider.
 /// [`apply_sky_ibl`] grades a new map or a new camera itself.
 fn follow_picture_sliders(
@@ -962,7 +1012,7 @@ fn follow_picture_sliders(
     if shown.replace(want).is_none() {
         return;
     }
-    let grade = player_graded(cfg.0.with_snow_of(atmo.as_deref()).color_grading(), &options);
+    let grade = battlefield_grade(&cfg, atmo.as_deref(), Some(&options));
     for mut camera in &mut cameras {
         *camera = grade.clone();
     }
@@ -1965,6 +2015,58 @@ mod tests {
                 let (hi, lo) = (last.r.max(last.g).max(last.b), last.r.min(last.g).min(last.b));
                 assert!(hi - lo <= 0x30, "{query}: away fog {}", last.to_audit_string());
             }
+        }
+    }
+
+    /// #91: a high white sun on dry ground softens the highlights and keeps them in order; snow,
+    /// rain and dark maps keep the grade they have.
+    #[test]
+    fn a_high_white_sun_on_dry_ground_softens_the_highlights() {
+        let langres = SkyIblConfig::langres_default();
+        let steppe = SkyIblConfig {
+            sun_diffuse_rgb: [255, 236, 200],
+            sun_diffuse_intensity: 2.6,
+            sun_angle_degrees: 55.0,
+            ..langres.clone()
+        };
+        assert_eq!(langres.dry_glare(), 0.0);
+        assert!(steppe.dry_glare() > 0.9, "{}", steppe.dry_glare());
+        let (plain, soft) = (langres.color_grading(), steppe.color_grading());
+        let [earth, chalk] = [[1.1, 1.0, 0.8], [1.5, 1.4, 1.2]];
+        assert!(lum(grade_pixel(&soft, earth)) < 0.9 * lum(grade_pixel(&plain, earth)));
+        assert!(lum(grade_pixel(&soft, earth)) < lum(grade_pixel(&soft, chalk)), "chalk is still the brighter");
+        // Gentle: under half a stop, and never blacker shade than the grade's own lift.
+        assert!(lum(grade_pixel(&soft, earth)) > 0.7 * lum(grade_pixel(&plain, earth)));
+        assert_eq!(soft.shadows, plain.shadows);
+
+        let rain = WeatherHints { kind: WeatherKind::LightRain, ..WeatherHints::default() };
+        for (what, moody) in [
+            ("snow", SkyIblConfig { snow_depth: 0.4, ..steppe.clone() }),
+            ("a dark town", SkyIblConfig { ambient_scale: 0.48, ..steppe.clone() }),
+            ("rain", SkyIblConfig { weather: rain, ..steppe.clone() }),
+        ] {
+            assert_eq!(moody.dry_glare(), 0.0, "{what}");
+        }
+    }
+
+    /// #91: of the retail maps only those with a bleaching sun are damped.
+    #[test]
+    fn live_dry_glare_picks_out_the_maps_with_a_bleaching_sun() {
+        let Some(vfs) = live_vfs() else {
+            eprintln!("skipping: CoH2 install not found");
+            return;
+        };
+        for (query, band) in [
+            ("4p_road_to_kharkov/4p_road_to_kharkov.sgb", 0.9..=1.0),
+            ("8p_redball_express.sgb", 0.3..=0.9),
+            ("(2-4)_langres/langres.sgb", 0.0..=0.05),
+            ("2p_minsk_pocket_frontline.sgb", 0.0..=0.05),
+            ("8p_coh2_city_17_spring_frontline.sgb", 0.0..=0.05),
+            ("8p_nordwind.sgb", 0.0..=0.0),
+        ] {
+            let map = poz2_map::ScenarioMap::load_from_vfs(&vfs, query).unwrap_or_else(|e| panic!("{query}: {e}"));
+            let glare = SkyIblConfig::for_map(&map).dry_glare();
+            assert!(band.contains(&glare), "{query}: {glare}");
         }
     }
 }

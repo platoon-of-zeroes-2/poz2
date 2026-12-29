@@ -144,7 +144,8 @@ pub(crate) fn sync_search_bar(
         light.set_if_neq(BackgroundColor(GO_EDGE.with_alpha(0.35 + 0.65 * (beat * 8.0).round() / 8.0)));
     }
     for (kind, interaction, mut node, mut bg, mut edge) in &mut buttons {
-        let shown = online.searching() && !(*kind == BarButton::Automatch && online.automatch_open);
+        let in_war_room = online.automatch_open && online.social.open.is_none();
+        let shown = online.searching() && !(*kind == BarButton::Automatch && in_war_room);
         set_display(&mut node, shown);
         let (fill, border) = button_hover_style(ROW_BG, if shown { BRASS } else { STEEL_EDGE }, *interaction);
         bg.set_if_neq(BackgroundColor(fill));
@@ -198,6 +199,8 @@ impl OpenSheets<'_> {
         }
         if let Some(options) = self.options.as_deref_mut().filter(|options| options.open) {
             options.open = false;
+            // The sheets below drop what is being typed; the window keeps it.
+            lobby.finish_name();
         }
         if let Some(keys) = self.keys.as_deref_mut().filter(|keys| keys.modal_open) {
             keys.modal_open = false;
@@ -256,5 +259,6 @@ pub(crate) fn answer_call(
     let called = online.called_to_match && std::mem::take(&mut online.called_to_match);
     if called || entered {
         sheets.close(&mut lobby, &mut online);
+        online.social.close_drawer();
     }
 }

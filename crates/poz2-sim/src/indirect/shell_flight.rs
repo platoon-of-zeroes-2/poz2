@@ -254,7 +254,50 @@ pub fn rifle_grenade_flight_secs(dist: f32) -> f32 {
     ((v * v + 2.0 * a * d).sqrt() - v) / a
 }
 
+/// Where a lobbed shell comes down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LobAim {
+    /// In the weapon's scatter around the point.
+    Scatter,
+    /// On the point: the round hits what it was fired at, or something stands in its way.
+    Exact,
+}
+
 impl crate::SimWorld {
+    /// The main gun of `attacker` lobs a shell at `(x, z)` when it is one that lobs: the
+    /// shell's grenade id. `None`, and nothing fired, for a gun that fires flat.
+    pub(crate) fn fire_main_gun_lob(
+        &mut self,
+        attacker: &crate::Squad,
+        attacker_id: crate::SquadId,
+        (x, z): (f32, f32),
+        aim: LobAim,
+    ) -> Option<u32> {
+        if crate::vehicles::howitzer_motor_carriage::is_m8_howitzer_weapon(&attacker.weapon) {
+            return Some(self.m57_fire_howitzer_shell(attacker, attacker_id, x, z, aim));
+        }
+        let rule = crate::squads::retail_roster_tables::fire_rule(&attacker.retail_squad, &attacker.weapon)?;
+        self.m58_fire_lob_shell(attacker, attacker_id, x, z, rule, aim)
+    }
+
+    /// Where a shell `attacker` lobs at `(tx, tz)` comes down.
+    pub(crate) fn lob_landing(&mut self, attacker: &crate::Squad, tx: f32, tz: f32, aim: LobAim) -> (f32, f32) {
+        if aim == LobAim::Exact {
+            return (tx, tz);
+        }
+        let (u_lat, u_depth) = (self.next_rand_f32(), self.next_rand_f32());
+        attacker
+            .weapon
+            .scatter_point(attacker.x, attacker.z, tx, tz, u_lat, u_depth)
+            .map(|(px, pz)| {
+                (
+                    tx + (px - tx) * attacker.bulletin_mods.scatter,
+                    tz + (pz - tz) * attacker.bulletin_mods.scatter,
+                )
+            })
+            .unwrap_or((tx + (u_lat - 0.5) * 3.0, tz + (u_depth - 0.5) * 3.0))
+    }
+
     /// BUG-150: lob one shell of a `firing_angle_type 2` howitzer (Brummbär, Sherman
     /// bulldozer 105 mm, StuG III E) at a point. It lands after its retail flight time on
     /// the weapon's scatter and bursts with the weapon's damage over its area radius,
@@ -266,21 +309,10 @@ impl crate::SimWorld {
         tx: f32,
         tz: f32,
         rule: &RetailFireRule,
-    ) {
-        let Some(offline_arc) = rule.lob() else {
-            return;
-        };
-        let (u_lat, u_depth) = (self.next_rand_f32(), self.next_rand_f32());
-        let (land_x, land_z) = attacker
-            .weapon
-            .scatter_point(attacker.x, attacker.z, tx, tz, u_lat, u_depth)
-            .map(|(px, pz)| {
-                (
-                    tx + (px - tx) * attacker.bulletin_mods.scatter,
-                    tz + (pz - tz) * attacker.bulletin_mods.scatter,
-                )
-            })
-            .unwrap_or((tx + (u_lat - 0.5) * 3.0, tz + (u_depth - 0.5) * 3.0));
+        aim: LobAim,
+    ) -> Option<u32> {
+        let offline_arc = rule.lob()?;
+        let (land_x, land_z) = self.lob_landing(attacker, tx, tz, aim);
         let dist = crate::dist_sq(attacker.x, attacker.z, land_x, land_z).sqrt();
         let mut arc = self
             .retail_projectile_arc(rule.lob_projectile)
@@ -325,5 +357,6 @@ impl crate::SimWorld {
         if let Some(a) = self.squads.get_mut(&attacker_id) {
             a.last_combat_tick = Some(self.tick);
         }
+        Some(id)
     }
 }

@@ -38,7 +38,7 @@ fn select(id: u32) -> PlayerControlState {
 }
 
 /// The tile stands on the pit's card under its own key at 100 manpower; a click buys the
-/// mortar, the tile counts up to DONE, and it sells no second one.
+/// mortar, the tile counts up until only the checkmark is left, and it sells no second one.
 #[test]
 fn the_mortar_pit_card_sells_the_second_mortar() {
     let mut w = world(Faction::British);
@@ -46,12 +46,12 @@ fn the_mortar_pit_card_sells_the_second_mortar() {
     let ctrl = || select(pit);
     let tiles = hud_tiles(&w, ctrl());
     assert_eq!(badge(&tiles, TILE), Some("100"), "{tiles:?}");
-    assert_eq!(tiles.iter().find(|t| t.0 == TILE).unwrap().2, retail_grid_slot("D"));
+    assert!(tiles.iter().find(|t| t.0 == TILE).unwrap().2.is_some(), "a key: {tiles:?}");
     let keys: Vec<usize> = tiles.iter().filter_map(|t| t.2).collect();
     assert_eq!(keys.iter().collect::<BTreeSet<_>>().len(), keys.len(), "two tiles on a key: {tiles:?}");
 
     let (title, body) = build_better_info_tooltip(&w, 0, &ctrl(), TILE).unwrap();
-    assert_eq!(title, "3-Inch Mortar [D]");
+    assert_eq!(title, "3-Inch Mortar");
     for part in ["100 Manpower", "20s", "Adds an additional 3-Inch mortar", "Click to add"] {
         assert!(body.contains(part), "{part}: {body}");
     }
@@ -74,7 +74,7 @@ fn the_mortar_pit_card_sells_the_second_mortar() {
     let (_, body) = build_better_info_tooltip(&w, 0, &ctrl(), TILE).unwrap();
     assert!(body.contains("Moving in: 10 s"), "{body}");
     step_secs(&mut w, 10.5);
-    assert_eq!(badge(&hud_tiles(&w, ctrl()), TILE), Some("DONE"));
+    assert_eq!(badge(&hud_tiles(&w, ctrl()), TILE), Some(""));
     assert!(tile_done(&w, 0, &ctrl(), TILE) && m66b_tile_progress(&w, 0, &ctrl(), TILE).is_none());
     assert_eq!(w.mortar_pit_tubes(pit), 2);
 }

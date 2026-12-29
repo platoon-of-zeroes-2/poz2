@@ -68,6 +68,11 @@ pub struct SessionConfig {
     /// long counts as dropped, so a half-open connection cannot hold its army (and the hash
     /// rounds) until TCP gives up. `0` turns the check off.
     pub silence_ms: u64,
+    /// The same for every connection whenever no match runs: in the lobby, the draft, a pause and
+    /// after the end, spectators included. A machine that lost its power would else keep its seat,
+    /// and with it the whole room, for ever. Games ping while they load, so nobody who is there is
+    /// this quiet. `0` turns the check off.
+    pub idle_silence_ms: u64,
     /// How many ticks spectators are kept behind the running match, so that nobody can tell
     /// a player what the enemy is doing right now (default [`SPECTATOR_DELAY_TICKS`]). `0`
     /// shows them the match as it happens. [`SpectatorPolicy::Live`] sets it aside.
@@ -88,7 +93,17 @@ pub struct SessionConfig {
     /// How long the players have to call off a start by the lobby host
     /// ([`NetMsg::ForceStart`]), when there are two or more of them. `0` starts at once.
     pub start_countdown_ms: u32,
+    /// How long the first tick waits once every player's battlefield stands
+    /// ([`NetMsg::WorldReady`]), for the count they are shown ([`NetMsg::OpeningCount`]).
+    /// `0`, the default, waits for nobody. What people play on uses [`OPENING_HOLD_MS`].
+    pub opening_hold_ms: u32,
 }
+
+/// The [`SessionConfig::opening_hold_ms`] of the servers people play on: 3, 2, 1.
+pub const OPENING_HOLD_MS: u32 = 3_000;
+
+/// How long after its start a match waits for a player who is still reading the map.
+pub const OPENING_WAIT_MS: u64 = 15_000;
 
 /// Who may watch a match.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,12 +218,14 @@ impl Default for SessionConfig {
             host_pause_override: false,
             automatch: None,
             silence_ms: 20_000,
+            idle_silence_ms: 120_000,
             spectator_delay_ticks: SPECTATOR_DELAY_TICKS,
             spectator_policy: SpectatorPolicy::default(),
             expected_stats_hash: None,
             map_sides: MapSides::Standard,
             army_sides: ArmySides::AlliesFirst,
             start_countdown_ms: START_COUNTDOWN_MS,
+            opening_hold_ms: 0,
         }
     }
 }
@@ -275,10 +292,12 @@ pub enum ServerEvent {
     },
     /// An automatch was called off before its start because of the `dodgers`, who left or never
     /// came. The `stayers` did nothing wrong. Nobody is to blame when `dodgers` is empty (the
-    /// players run different builds).
+    /// players run different builds). `reached` is false when no player at all ever got into the
+    /// room: then the server is more likely out of reach than everybody a dodger.
     AutomatchDodged {
         dodgers: Vec<String>,
         stayers: Vec<String>,
+        reached: bool,
     },
     Log(String),
 }
@@ -341,6 +360,47 @@ impl Seat {
         self.view.status = SeatStatus::AiTakeover;
         self.view.ready = true;
     }
+
+    /// The player's game knows every message this program has.
+    fn runs_this_build(&self) -> bool {
+        poz2_version::builds_match(&self.view.client_version, &poz2_version::wire_version())
+    }
+
+    /// Somebody plays from here, as opposed to the AI.
+    fn is_a_persons(&self) -> bool {
+        !self.is_ai() && self.view.status != SeatStatus::Open
+    }
+
+    /// Nobody's seat, on `team`'s side.
+    fn open(player_id: PlayerId, team: u8, allies_team: u8) -> Self {
+        Self {
+            view: SessionSeat {
+                player_id,
+                name: String::new(),
+                team,
+                start_position: 0,
+                faction_code: stock_faction(team, allies_team).to_string(),
+                commanders: Vec::new(),
+                bulletins: Vec::new(),
+                status: SeatStatus::Open,
+                ai_takeover: false,
+                ready: false,
+                client_version: String::new(),
+                card: None,
+                ai_difficulty: None,
+                closed: false,
+            },
+            token: None,
+            digest: None,
+            conn: None,
+            failover_addr: None,
+            since_ms: 0,
+            synced_at: 0,
+            stats_hash: String::new(),
+            pubkey_hex: None,
+            reserved_build: String::new(),
+        }
+    }
 }
 
 /// An automatch before its start, see [`AutomatchPlan`].
@@ -352,7 +412,19 @@ struct Room {
     countdown_from_ms: Option<u64>,
     /// The countdown second everybody was last told.
     told_secs: Option<u64>,
+    /// One of the players has had a seat here.
+    reached: bool,
     called_off: bool,
+}
+
+/// The time between a match's start and its first tick, see [`SessionConfig::opening_hold_ms`].
+#[derive(Debug)]
+struct Opening {
+    since_ms: u64,
+    /// Whose battlefield stands.
+    ready: BTreeSet<PlayerId>,
+    /// When the count began. It is not called off again.
+    count_from_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -457,6 +529,8 @@ const HOST_STALL_MS: u64 = 2_000;
 const MAX_LOADOUT_ENTRIES: usize = 16;
 const MAX_LOADOUT_CHARS: usize = 96;
 const MAX_ADDR_CHARS: usize = 256;
+const MAX_FACTION_CHARS: usize = 32;
+const MAX_MAP_CHARS: usize = 64;
 
 /// Deterministic session state machine.
 pub struct SessionCore {
@@ -464,12 +538,20 @@ pub struct SessionCore {
     session_id: u64,
     phase: SessionPhase,
     map: Option<String>,
+    /// The map of the lobby before the draft that is running, for when it comes to nothing.
+    map_before_draft: Option<String>,
+    /// See [`SessionLobby::listed`].
+    listed: bool,
     seats: Vec<Seat>,
     conns: BTreeMap<ConnId, Role>,
+    /// The lobby host when somebody last took a seat, see [`Self::lobby_host`].
+    host: Option<PlayerId>,
     draft: Option<DraftState>,
     match_id: u64,
     seed: u64,
     sides_swapped: bool,
+    /// See [`SessionLobby::sides_randomized`].
+    sides_randomized: bool,
     /// The team that is the Allies as long as no army says otherwise.
     allies_team: u8,
     paused: bool,
@@ -495,9 +577,11 @@ pub struct SessionCore {
     pending: BTreeMap<PlayerId, Vec<SimCommand>>,
     /// Encoded size of what each player queued for the next tick.
     pending_bytes: BTreeMap<PlayerId, usize>,
-    /// When each connection that pings was last heard from this match (see
-    /// [`SessionConfig::silence_ms`]).
+    /// When each connection was last heard from.
     heard: BTreeMap<ConnId, u64>,
+    /// The players who have pinged since the match began: [`SessionConfig::silence_ms`] is for
+    /// them, and [`SessionConfig::idle_silence_ms`] for everybody else.
+    pinged: BTreeSet<ConnId>,
     last_update_ms: u64,
     history: Vec<TickBundle>,
     reports: BTreeMap<u64, BTreeMap<PlayerId, u64>>,
@@ -513,6 +597,8 @@ pub struct SessionCore {
     countdown: Option<StartCountdown>,
     /// The second of it everybody knows about.
     told_countdown_ms: Option<u32>,
+    /// The match has started and seals no tick yet.
+    opening: Option<Opening>,
     chat_limits: BTreeMap<ConnId, ChatLimiter>,
     rng: u64,
     now_ms: u64,
@@ -548,6 +634,19 @@ fn clean_label(text: &str, max: usize) -> String {
     text.trim().chars().filter(|c| !c.is_control()).take(max).collect()
 }
 
+/// What the `n`th computer of a lobby is called.
+fn cpu_name(n: usize) -> String {
+    format!("CPU {n}")
+}
+
+/// The map a custom lobby has until its host picks one: any of its size's ranked maps, the same
+/// for everybody and known from the start.
+fn default_map(size: TeamSize, session_id: u64) -> Option<String> {
+    let mut pool = crate::draft::ranked_map_pool(size);
+    let pick = (session_id % pool.len().max(1) as u64) as usize;
+    (pick < pool.len()).then(|| pool.swap_remove(pick))
+}
+
 fn clean_labels(list: Vec<String>) -> Vec<String> {
     list.iter().take(MAX_LOADOUT_ENTRIES).map(|entry| clean_label(entry, MAX_LOADOUT_CHARS)).collect()
 }
@@ -558,38 +657,9 @@ impl SessionCore {
         // Public, so it must not reveal the generator behind the draft's coin flips.
         let session_id = entropy();
         let allies_team = if cfg.automatch.is_some() { 0 } else { cfg.army_sides.allies_team(session_id) };
-        let seats = (0..cfg.team_size.seats())
-            .map(|index| {
-                let team = (index % 2) as u8;
-                Seat {
-                    view: SessionSeat {
-                        player_id: index as PlayerId + 1,
-                        name: String::new(),
-                        team,
-                        start_position: 0,
-                        faction_code: stock_faction(team, allies_team).to_string(),
-                        commanders: Vec::new(),
-                        bulletins: Vec::new(),
-                        status: SeatStatus::Open,
-                        ai_takeover: false,
-                        ready: false,
-                        client_version: String::new(),
-                        card: None,
-                        ai_difficulty: None,
-                    },
-                    token: None,
-                    digest: None,
-                    conn: None,
-                    failover_addr: None,
-                    since_ms: 0,
-                    synced_at: 0,
-                    stats_hash: String::new(),
-                    pubkey_hex: None,
-                    reserved_build: String::new(),
-                }
-            })
-            .collect();
-        let mut seats: Vec<Seat> = seats;
+        let seats = 0..cfg.team_size.seats();
+        let mut seats: Vec<Seat> =
+            seats.map(|index| Seat::open(index as PlayerId + 1, (index % 2) as u8, allies_team)).collect();
         if let Some(plan) = &cfg.automatch {
             // Team 0 holds the even seats and team 1 the odd ones, as in a fresh lobby.
             let mut next = [0usize, 1usize];
@@ -614,27 +684,35 @@ impl SessionCore {
             }
             for (n, seat) in seats.iter_mut().filter(|seat| seat.is_ai()).enumerate() {
                 if seat.view.name.is_empty() {
-                    seat.view.name = format!("CPU {}", n + 1);
+                    seat.view.name = cpu_name(n + 1);
                 }
             }
         }
-        let preset_map = cfg.automatch.as_ref().map(|plan| plan.map.clone());
+        let map = match &cfg.automatch {
+            Some(plan) => Some(plan.map.clone()),
+            None => default_map(cfg.team_size, session_id),
+        };
         let rng = entropy();
         let mut rules = cfg.rules.sanitized();
         // Start picks travel only through `ClaimStartSpot`: the lobby is public to both teams.
         rules.team_start_assignments.clear();
         let sides_swapped = cfg.map_sides.swapped(session_id);
+        let sides_randomized = cfg.map_sides == MapSides::Random;
         let mut core = Self {
             cfg,
             session_id,
             phase: SessionPhase::Lobby,
-            map: preset_map,
+            map,
+            map_before_draft: None,
+            listed: true,
             seats,
             conns: BTreeMap::new(),
+            host: None,
             draft: None,
             match_id: 0,
             seed: 0,
             sides_swapped,
+            sides_randomized,
             allies_team,
             paused: false,
             pause_votes: BTreeSet::new(),
@@ -652,6 +730,7 @@ impl SessionCore {
             pending: BTreeMap::new(),
             pending_bytes: BTreeMap::new(),
             heard: BTreeMap::new(),
+            pinged: BTreeSet::new(),
             last_update_ms: 0,
             history: Vec::new(),
             reports: BTreeMap::new(),
@@ -664,6 +743,7 @@ impl SessionCore {
             room: Room::default(),
             countdown: None,
             told_countdown_ms: None,
+            opening: None,
             chat_limits: BTreeMap::new(),
             rng,
             now_ms: 0,
@@ -695,6 +775,8 @@ impl SessionCore {
         core.match_id = lobby.match_id;
         core.seed = lobby.seed;
         core.sides_swapped = lobby.sides_swapped;
+        core.sides_randomized = lobby.sides_randomized;
+        core.listed = lobby.listed;
         core.rules = lobby.rules.clone();
         let digests: BTreeMap<PlayerId, u64> = seed.seat_digests.into_iter().collect();
         core.seats = lobby
@@ -727,7 +809,9 @@ impl SessionCore {
         for mut seat in Self::new(core.cfg.clone(), PrivateEloStore::in_memory()).seats {
             let team_is_full = core.seats.iter().filter(|s| s.view.team == seat.view.team).count()
                 >= core.cfg.team_size.per_team();
-            if core.seat_index(seat.view.player_id).is_none() {
+            // A host who changed the team size may have left ids the new lobby does not have.
+            let room_left = core.seats.len() < core.cfg.team_size.seats();
+            if room_left && core.seat_index(seat.view.player_id).is_none() {
                 if team_is_full {
                     seat.view.team = 1 - seat.view.team.min(1);
                 }
@@ -839,6 +923,7 @@ impl SessionCore {
                 .collect(),
             draft: self.draft.clone(),
             sides_swapped: self.sides_swapped,
+            sides_randomized: self.sides_randomized,
             match_id: self.match_id,
             seed: self.seed,
             paused: self.paused,
@@ -848,6 +933,8 @@ impl SessionCore {
             automatch_countdown_ms: self.countdown_left(),
             launch_countdown_ms: self.countdown.as_ref().map(|countdown| countdown.left_ms(self.now_ms)),
             is_automatch: self.is_automatch(),
+            server_build: poz2_version::wire_version(),
+            listed: self.listed,
         }
     }
 
@@ -920,6 +1007,33 @@ impl SessionCore {
         self.conns.insert(conn, Role::Pending);
     }
 
+    /// Somebody may still take a seat here: a custom lobby before its draft, with one free.
+    pub(crate) fn has_free_seat(&self) -> bool {
+        let open = self.seats.iter().any(|seat| seat.view.is_free());
+        !self.is_automatch() && self.phase == SessionPhase::Lobby && open
+    }
+
+    /// See [`SessionLobby::listed`].
+    pub(crate) fn is_listed(&self) -> bool {
+        self.listed
+    }
+
+    /// Whether somebody who cannot name their room belongs in this one: they hold the token of a
+    /// seat here, or this automatch waits for a player of that name and key.
+    pub(crate) fn holds_seat_for(&self, name: &str, token: Option<u64>, pubkey_hex: Option<&str>) -> bool {
+        if token.is_some() {
+            return self.seats.iter().any(|seat| seat.token == token);
+        }
+        let name = clean_label(name, 32);
+        let theirs = |held: &str| pubkey_hex.is_some_and(|key| key.trim().eq_ignore_ascii_case(held));
+        self.in_room()
+            && self.seats.iter().any(|seat| {
+                seat.view.status == SeatStatus::Open
+                    && seat.view.name.eq_ignore_ascii_case(&name)
+                    && seat.pubkey_hex.as_deref().is_none_or(theirs)
+            })
+    }
+
     /// Whether `conn` got past its Hello (as a player or spectator).
     pub fn has_joined(&self, conn: ConnId) -> bool {
         self.conns.get(&conn).is_some_and(|role| *role != Role::Pending)
@@ -930,12 +1044,10 @@ impl SessionCore {
         let Some(role) = self.conns.get(&conn).cloned() else {
             return;
         };
+        self.heard.insert(conn, now_ms);
         // Spectators hold no army. They may go quiet while their world catches up.
-        if self.phase == SessionPhase::InMatch
-            && !matches!(role, Role::Spectator(_))
-            && (matches!(msg, NetMsg::Ping { .. }) || self.heard.contains_key(&conn))
-        {
-            self.heard.insert(conn, now_ms);
+        if self.phase == SessionPhase::InMatch && matches!(role, Role::Player(_)) && matches!(msg, NetMsg::Ping { .. }) {
+            self.pinged.insert(conn);
         }
         if let NetMsg::Hello {
             name,
@@ -946,6 +1058,8 @@ impl SessionCore {
             client_version,
             stats_hash,
             pubkey_hex,
+            // Whoever got here is in the room they asked for.
+            room_id: _,
         } = msg
         {
             if role == Role::Pending {
@@ -998,6 +1112,7 @@ impl SessionCore {
             return;
         };
         self.heard.remove(&conn);
+        self.pinged.remove(&conn);
         self.chat_limits.remove(&conn);
         self.jobs.retain(|job| job.target != conn);
         match role {
@@ -1040,6 +1155,7 @@ impl SessionCore {
                     if self.phase == SessionPhase::Drafting {
                         self.draft = None;
                         self.phase = SessionPhase::Lobby;
+                        self.map = self.map_before_draft.take();
                         self.events.push(ServerEvent::Log(
                             "draft cancelled: a player left".to_string(),
                         ));
@@ -1080,32 +1196,34 @@ impl SessionCore {
         self.on_disconnect(conn, self.now_ms);
     }
 
-    /// Drop peers that went quiet mid-match (see [`SessionConfig::silence_ms`]).
+    /// Drop whoever went quiet (see [`SessionConfig::silence_ms`] and
+    /// [`SessionConfig::idle_silence_ms`]).
     fn drop_silent_peers(&mut self) {
         let gap = self.now_ms.saturating_sub(self.last_update_ms);
         self.last_update_ms = self.now_ms;
+        // Whoever was refused is gone already.
+        self.heard.retain(|conn, _| self.conns.contains_key(conn));
         if gap >= HOST_STALL_MS {
             // This host slept, not its peers: everybody gets a fresh window.
             for heard in self.heard.values_mut() {
                 *heard = self.now_ms;
             }
         }
-        if self.cfg.silence_ms == 0 || (self.paused && self.desync_pause_since_ms.is_none()) {
-            return;
+        let running = self.phase == SessionPhase::InMatch && (!self.paused || self.desync_pause_since_ms.is_some());
+        let mut silent = Vec::new();
+        for (&conn, &heard) in &self.heard {
+            let in_play = running && self.pinged.contains(&conn);
+            let (limit, since) = if in_play {
+                (self.cfg.silence_ms, heard.max(self.clock_base_ms))
+            } else {
+                (self.cfg.idle_silence_ms, heard)
+            };
+            if limit > 0 && self.now_ms.saturating_sub(since) >= limit {
+                silent.push((conn, limit));
+            }
         }
-        let silent: Vec<ConnId> = self
-            .heard
-            .iter()
-            .filter(|&(_, &heard)| {
-                self.now_ms.saturating_sub(heard.max(self.clock_base_ms)) >= self.cfg.silence_ms
-            })
-            .map(|(&conn, _)| conn)
-            .collect();
-        for conn in silent {
-            self.events.push(ServerEvent::Log(format!(
-                "conn {conn} sent nothing for {} ms; dropping it",
-                self.cfg.silence_ms
-            )));
+        for (conn, limit) in silent {
+            self.events.push(ServerEvent::Log(format!("conn {conn} sent nothing for {limit} ms; dropping it")));
             self.drop_conn(conn, reject::SILENT);
         }
     }
@@ -1117,11 +1235,10 @@ impl SessionCore {
         self.run_feed_clock();
         self.run_room();
         self.run_countdown();
+        self.drop_silent_peers();
         if self.phase != SessionPhase::InMatch {
-            self.last_update_ms = now_ms;
             return;
         }
-        self.drop_silent_peers();
         if !self.pause_votes.is_empty()
             && now_ms.saturating_sub(self.pause_vote_since_ms) >= PAUSE_VOTE_TIMEOUT_MS
         {
@@ -1162,7 +1279,7 @@ impl SessionCore {
         }
         let dead_before = self.current_tick.saturating_sub(DEAD_ROUND_INTERVALS * interval);
         self.reports.retain(|tick, _| *tick >= dead_before);
-        if self.cfg.tick_hz > 0 && !self.paused {
+        if self.cfg.tick_hz > 0 && !self.opening_holds() && !self.paused {
             let due =
                 now_ms.saturating_sub(self.clock_base_ms) * u64::from(self.cfg.tick_hz) / 1000;
             if due > self.clock_ticks + MAX_CATCHUP_TICKS_PER_UPDATE {
@@ -1172,6 +1289,58 @@ impl SessionCore {
                 self.clock_ticks += 1;
                 self.seal_tick();
             }
+        }
+    }
+
+    /// Whether the first tick still waits: for the battlefields of the players, then for the
+    /// count. Somebody who drops is waited for no longer, and nobody for ever.
+    fn opening_holds(&mut self) -> bool {
+        let Some(opening) = &self.opening else {
+            return false;
+        };
+        let (since_ms, counting_from) = (opening.since_ms, opening.count_from_ms);
+        if let Some(from) = counting_from {
+            if self.now_ms.saturating_sub(from) < u64::from(self.cfg.opening_hold_ms) {
+                return true;
+            }
+            self.opening = None;
+            self.reset_clock();
+            return false;
+        }
+        // Only a game on this build says that its battlefield stands, or knows the count.
+        let hears: Vec<(PlayerId, ConnId)> =
+            self.seats.iter().filter(|seat| seat.runs_this_build()).filter_map(|s| Some((s.view.player_id, s.conn?))).collect();
+        let missing = hears.iter().any(|(pid, _)| !opening.ready.contains(pid));
+        if missing && self.now_ms.saturating_sub(since_ms) < OPENING_WAIT_MS {
+            return true;
+        }
+        if hears.is_empty() {
+            self.opening = None;
+            self.reset_clock();
+            return false;
+        }
+        if let Some(opening) = &mut self.opening {
+            opening.count_from_ms = Some(self.now_ms);
+        }
+        let to = hears.into_iter().map(|(_, conn)| conn).collect();
+        self.send(to, NetMsg::OpeningCount { ms: self.cfg.opening_hold_ms });
+        true
+    }
+
+    /// [`NetMsg::WorldReady`]. One about another match, or about one under way, says nothing.
+    fn world_ready(&mut self, pid: PlayerId, match_id: u64) {
+        if let Some(opening) = self.opening.as_mut().filter(|_| match_id == self.match_id) {
+            opening.ready.insert(pid);
+        }
+    }
+
+    /// Whoever comes back while the others are counted down to the start gets what is left of it.
+    fn send_opening_count(&mut self, conn: ConnId, index: usize) {
+        let from = self.opening.as_ref().and_then(|opening| opening.count_from_ms);
+        if let Some(from) = from.filter(|_| self.seats[index].runs_this_build()) {
+            let gone = self.now_ms.saturating_sub(from);
+            let ms = u64::from(self.cfg.opening_hold_ms).saturating_sub(gone) as u32;
+            self.send(vec![conn], NetMsg::OpeningCount { ms });
         }
     }
 
@@ -1336,6 +1505,7 @@ impl SessionCore {
                 self.error(old, reject::SUPERSEDED);
                 self.conns.remove(&old);
                 self.heard.remove(&old);
+                self.pinged.remove(&old);
                 self.chat_limits.remove(&old);
                 self.jobs.retain(|job| job.target != old);
                 self.out.push(Outbound::Close(old));
@@ -1369,6 +1539,7 @@ impl SessionCore {
                 }
                 self.seats[index].view.status = SeatStatus::Resyncing;
                 self.welcome(conn, pid, token);
+                self.send_opening_count(conn, index);
                 if let Some(old) = replaced {
                     // The old connection's reports and promised snapshot died with it.
                     self.drop_reports_of(pid);
@@ -1457,7 +1628,7 @@ impl SessionCore {
             let Some(index) = self
                 .seats
                 .iter()
-                .position(|seat| seat.view.status == SeatStatus::Open)
+                .position(|seat| seat.view.is_free())
             else {
                 self.reject(conn, "lobby is full");
                 return;
@@ -1469,6 +1640,8 @@ impl SessionCore {
             self.reject(conn, &why);
             return;
         }
+        // Whoever is host now stays it, also when the newcomer gets a lower seat.
+        self.host = self.lobby_host();
         let token = entropy();
         let pid = self.seats[index].view.player_id;
         {
@@ -1491,6 +1664,7 @@ impl SessionCore {
             self.fit_army(index);
         }
         self.conns.insert(conn, Role::Player(pid));
+        self.room.reached = true;
         if self.in_room() && self.cfg.automatch.as_ref().is_some_and(|plan| plan.countdown_ms > 0) {
             self.room.countdown_from_ms.get_or_insert(self.now_ms);
         }
@@ -1590,7 +1764,7 @@ impl SessionCore {
                 self.free_seat(index);
             }
         }
-        self.events.push(ServerEvent::AutomatchDodged { dodgers, stayers });
+        self.events.push(ServerEvent::AutomatchDodged { dodgers, stayers, reached: self.room.reached });
     }
 
     /// Milestone 78: whether this session was made by the automatcher.
@@ -1622,6 +1796,7 @@ impl SessionCore {
         if !reserved {
             seat.view.name.clear();
             seat.view.faction_code = stock_faction(team, allies_team).to_string();
+            seat.view.ai_difficulty = None;
         }
         seat.view.status = SeatStatus::Open;
         seat.view.ready = false;
@@ -1671,7 +1846,7 @@ impl SessionCore {
         };
         let team = self.seats[index].view.team;
         let place = |fits: &dyn Fn(&Seat) -> bool| self.seats.iter().position(|s| s.view.team != team && fits(s));
-        let Some(other) = place(&|s| s.view.status == SeatStatus::Open).or_else(|| place(&Seat::is_ai)) else {
+        let Some(other) = place(&|s| s.view.is_free()).or_else(|| place(&Seat::is_ai)) else {
             self.error(conn, "the other team is full");
             return;
         };
@@ -1689,6 +1864,122 @@ impl SessionCore {
                 self.fit_army(i);
             }
         }
+        self.recompute_positions();
+        self.broadcast_lobby();
+        self.send_all_start_picks();
+    }
+
+    /// Whether `conn` may change how the lobby is set up; whoever may not is told why.
+    /// `during_countdown`: the change is no concern of a start that is being counted down to.
+    fn may_set_up(&mut self, conn: ConnId, is_host: bool, what: &str, during_countdown: bool) -> bool {
+        let why = if !is_host {
+            format!("only the lobby host may {what}")
+        } else if self.phase != SessionPhase::Lobby {
+            format!("it is too late to {what}: the draft or match has started")
+        } else if self.countdown.is_some() && !during_countdown {
+            format!("the match is about to start; cancel that before you {what}")
+        } else {
+            return true;
+        };
+        self.error(conn, why);
+        false
+    }
+
+    /// [`NetMsg::SetMap`], from the host.
+    fn set_map(&mut self, conn: ConnId, map: &str) {
+        let map = clean_label(map, MAX_MAP_CHARS);
+        if map.is_empty() {
+            self.error(conn, "that is not a map");
+        } else if self.map.as_deref() != Some(map.as_str()) {
+            self.map = Some(map);
+            // The claimed starts were on the old map.
+            self.start_picks.clear();
+            self.broadcast_lobby();
+            self.send_all_start_picks();
+        }
+    }
+
+    /// [`NetMsg::SetSeatAi`], from the host.
+    fn set_seat_ai(&mut self, conn: ConnId, pid: PlayerId, level: Option<u8>, faction: Option<String>, closed: bool) {
+        let Some(index) = self.seat_index(pid) else {
+            self.error(conn, "there is no such seat");
+            return;
+        };
+        if self.seats[index].is_a_persons() {
+            self.error(conn, "a player sits there");
+            return;
+        }
+        let army = faction.map(|code| clean_label(&code, MAX_FACTION_CHARS)).filter(|code| !code.is_empty());
+        if army.as_deref() == Some(HIDDEN_FACTION) {
+            self.error(conn, "that is not an army");
+            return;
+        }
+        match level {
+            Some(level) => {
+                let taken = |n: &usize| self.seats.iter().any(|seat| seat.view.name == cpu_name(*n));
+                let name = cpu_name((1..).find(|n| !taken(n)).unwrap_or_default());
+                let seat = &mut self.seats[index];
+                let new_here = !seat.is_ai();
+                seat.view.closed = false;
+                seat.give_to_ai(level);
+                if new_here {
+                    seat.view.name = name;
+                }
+                // An army the host asks for stands, as in a lobby of their own; whether the teams
+                // may fight each other is looked at before the start.
+                match army {
+                    Some(army) => seat.view.faction_code = army,
+                    None if new_here => self.fit_army(index),
+                    None => {}
+                }
+            }
+            None => {
+                self.free_seat(index);
+                self.seats[index].view.closed = closed;
+            }
+        }
+        self.broadcast_lobby();
+    }
+
+    /// [`NetMsg::SetTeamSize`], from the host. Everybody keeps seat and team; seats without a
+    /// person go, the open ones first, and new ones are open.
+    fn set_team_size(&mut self, conn: ConnId, size: TeamSize) {
+        if size == self.cfg.team_size {
+            return;
+        }
+        let per_team = size.per_team();
+        for team in 0..2u8 {
+            let people = self.seats.iter().filter(|seat| seat.view.team == team && seat.is_a_persons()).count();
+            if people > per_team {
+                self.error(conn, format!("Team {} has {people} players, too many for a {}", team + 1, size.label()));
+                return;
+            }
+        }
+        let seats_of = |seats: &[Seat], team: u8| seats.iter().filter(|seat| seat.view.team == team).count();
+        for team in 0..2u8 {
+            while seats_of(&self.seats, team) > per_team {
+                let spare = self.seats.iter().enumerate();
+                let spare = spare.filter(|(_, seat)| seat.view.team == team && !seat.is_a_persons());
+                let Some((index, _)) = spare.max_by_key(|(_, seat)| (!seat.is_ai(), seat.view.player_id)) else { break };
+                self.seats.remove(index);
+            }
+        }
+        for _ in 0..per_team {
+            for team in 0..2u8 {
+                if seats_of(&self.seats, team) < per_team
+                    && let Some(pid) = (1..PlayerId::MAX).find(|pid| self.seat_index(*pid).is_none())
+                {
+                    self.seats.push(Seat::open(pid, team, self.allies_team));
+                }
+            }
+        }
+        self.seats.sort_by_key(|seat| seat.view.player_id);
+        self.cfg.team_size = size;
+        let of_this_size = |map: &String| crate::draft::ranked_map_pool(size).contains(map);
+        if !self.map.as_ref().is_some_and(of_this_size) {
+            self.map = default_map(size, self.session_id);
+        }
+        self.start_picks.clear();
         self.recompute_positions();
         self.broadcast_lobby();
         self.send_all_start_picks();
@@ -1719,6 +2010,7 @@ impl SessionCore {
         match msg {
             NetMsg::StartDraft { .. } | NetMsg::ForceStart | NetMsg::SetMatchRules { .. }
             | NetMsg::SwitchTeam { .. } | NetMsg::SetMapSides { .. } | NetMsg::SetSpectatorPolicy(_)
+            | NetMsg::SetMap { .. } | NetMsg::SetSeatAi { .. } | NetMsg::SetTeamSize { .. } | NetMsg::SetListed { .. }
                 if self.is_automatch() => {
                 self.error(conn, "the matchmaker sets this match up");
             }
@@ -1731,7 +2023,7 @@ impl SessionCore {
                     self.error(conn, "loadouts are locked once the match starts");
                     return;
                 }
-                if faction_code.as_deref().is_some_and(|f| clean_label(f, 32) == HIDDEN_FACTION) {
+                if faction_code.as_deref().is_some_and(|f| clean_label(f, MAX_FACTION_CHARS) == HIDDEN_FACTION) {
                     self.error(conn, "that is not an army");
                     return;
                 }
@@ -1739,7 +2031,7 @@ impl SessionCore {
                 let seat = &mut self.seats[index].view;
                 // Milestone 78: an automatch army is the one the player queued with.
                 if let Some(faction) = faction_code.filter(|_| !automatch) {
-                    seat.faction_code = clean_label(&faction, 32);
+                    seat.faction_code = clean_label(&faction, MAX_FACTION_CHARS);
                 }
                 if let Some(commanders) = commanders {
                     seat.commanders = clean_labels(commanders);
@@ -1760,7 +2052,9 @@ impl SessionCore {
                     self.broadcast_lobby();
                     if self.in_room() {
                         self.run_room();
-                    } else if self.seats.iter().all(|seat| seat.is_filled() && seat.view.ready) {
+                    } else if self.both_teams_play()
+                        && self.seats.iter().all(|seat| seat.view.closed || seat.is_filled() && seat.view.ready)
+                    {
                         if let Some(why) = self.start_conflict() {
                             self.error_all(why);
                         } else {
@@ -1777,6 +2071,8 @@ impl SessionCore {
                     self.error(conn, "a draft or match is already running");
                 } else if self.countdown.is_some() {
                     self.error(conn, "the match is about to start; cancel that before you open a draft");
+                } else if self.seats.iter().any(|seat| seat.is_ai() || seat.view.closed) {
+                    self.error(conn, "a draft needs a player in every seat");
                 } else if let Some(why) = self.build_conflict() {
                     self.error_all(why);
                 } else {
@@ -1794,6 +2090,7 @@ impl SessionCore {
                     match DraftState::new(mode, self.cfg.team_size, players, seed) {
                         Ok(draft) => {
                             self.draft = Some(draft);
+                            self.map_before_draft.clone_from(&self.map);
                             self.phase = SessionPhase::Drafting;
                             for seat in &mut self.seats {
                                 seat.view.ready = false;
@@ -1814,17 +2111,11 @@ impl SessionCore {
                 }
             }
             NetMsg::ForceStart => {
-                let occupied: Vec<u8> = self
-                    .seats
-                    .iter()
-                    .filter(|seat| seat.view.status != SeatStatus::Open)
-                    .map(|seat| seat.view.team)
-                    .collect();
                 if !is_host {
                     self.error(conn, "only the lobby host may force-start");
                 } else if !matches!(self.phase, SessionPhase::Lobby | SessionPhase::Drafting) {
                     self.error(conn, "nothing to start");
-                } else if !(occupied.contains(&0) && occupied.contains(&1)) {
+                } else if !self.both_teams_play() {
                     self.error(conn, "both teams need a player");
                 } else if let Some(why) = self.start_conflict() {
                     self.error_all(why);
@@ -1864,6 +2155,7 @@ impl SessionCore {
                 ok,
             } => self.resync_ack(conn, Some(index), tick, state_hash, ok),
             NetMsg::RequestResync => self.request_resync(conn, index),
+            NetMsg::WorldReady { match_id } => self.world_ready(pid, match_id),
             NetMsg::TacticalPause { paused, .. } => {
                 if self.phase != SessionPhase::InMatch {
                     self.error(conn, "no match to pause");
@@ -1916,7 +2208,9 @@ impl SessionCore {
                 } else if self.phase != SessionPhase::Lobby {
                     self.error(conn, "map sides are locked once the draft or match starts");
                 } else {
-                    let swapped = sides.swapped(self.session_id);
+                    let (swapped, randomized) = (sides.swapped(self.session_id), sides == MapSides::Random);
+                    let same_origin = randomized == self.sides_randomized;
+                    self.sides_randomized = randomized;
                     if swapped != self.sides_swapped {
                         // The claimed starts lie on the side the team has just left.
                         self.sides_swapped = swapped;
@@ -1924,7 +2218,30 @@ impl SessionCore {
                         self.recompute_positions();
                         self.broadcast_lobby();
                         self.send_all_start_picks();
+                    } else if !same_origin {
+                        self.broadcast_lobby();
                     }
+                }
+            }
+            NetMsg::SetMap { map } => {
+                if self.may_set_up(conn, is_host, "change the map", false) {
+                    self.set_map(conn, &map);
+                }
+            }
+            NetMsg::SetSeatAi { player_id, difficulty, faction, closed } => {
+                if self.may_set_up(conn, is_host, "change the seats", false) {
+                    self.set_seat_ai(conn, player_id, difficulty, faction, closed);
+                }
+            }
+            NetMsg::SetTeamSize { size } => {
+                if self.may_set_up(conn, is_host, "change the team size", false) {
+                    self.set_team_size(conn, size);
+                }
+            }
+            NetMsg::SetListed { listed } => {
+                if self.may_set_up(conn, is_host, "decide who can find this lobby", true) && listed != self.listed {
+                    self.listed = listed;
+                    self.broadcast_lobby();
                 }
             }
             NetMsg::SetSpectatorPolicy(policy) => {
@@ -2103,6 +2420,12 @@ impl SessionCore {
         self.recompute_positions();
     }
 
+    /// Each team has somebody in it, a person or the AI.
+    fn both_teams_play(&self) -> bool {
+        let plays = |team: u8| self.seats.iter().any(|s| s.view.team == team && s.view.status != SeatStatus::Open);
+        plays(0) && plays(1)
+    }
+
     /// The lobby host's start: at once for one person, after a countdown for more.
     fn begin_start(&mut self) {
         let players = self.attendees();
@@ -2152,7 +2475,7 @@ impl SessionCore {
             .collect()
     }
 
-    /// Start with the current teams, on a random map when nobody chose one.
+    /// Start with the current teams, on a random map when a draft has not got to one yet.
     fn force_start(&mut self) {
         if self.map.is_none() {
             let pool = crate::draft::ranked_map_pool(self.cfg.team_size);
@@ -2174,7 +2497,7 @@ impl SessionCore {
         self.history.clear();
         self.pending.clear();
         self.pending_bytes.clear();
-        self.heard.clear();
+        self.pinged.clear();
         self.reports.clear();
         self.hash_log.clear();
         self.snapshot = None;
@@ -2209,6 +2532,11 @@ impl SessionCore {
         self.playing = playing.map(|seat| seat.view.player_id).collect();
         self.recompute_positions();
         self.reset_clock();
+        self.opening = (self.cfg.opening_hold_ms > 0 && self.cfg.tick_hz > 0).then(|| Opening {
+            since_ms: self.now_ms,
+            ready: BTreeSet::new(),
+            count_from_ms: None,
+        });
         // Milestone 47: the teams' secret start picks go out only now, in the match rules.
         if self.rules.is_team_pick() {
             let mut picks = self.team_start_assignments();
@@ -2481,6 +2809,7 @@ impl SessionCore {
         self.start_picks.clear();
         self.rules.team_start_assignments.clear();
         self.sides_swapped ^= swap_sides;
+        self.sides_randomized &= !swap_sides;
         self.phase = SessionPhase::Lobby;
         self.playing.clear();
         self.rematch_votes.clear();
@@ -2997,6 +3326,8 @@ impl SessionCore {
             .position(|seat| seat.view.player_id == pid)
     }
 
+    /// Who sets the lobby up: the hosting player, or else whoever has been here longest as host.
+    /// When they leave, the lowest seat takes over.
     fn lobby_host(&self) -> Option<PlayerId> {
         if let Some(host) = self.cfg.host_player
             && self
@@ -3006,11 +3337,8 @@ impl SessionCore {
         {
             return Some(host);
         }
-        self.seats
-            .iter()
-            .filter(|seat| seat.conn.is_some())
-            .map(|seat| seat.view.player_id)
-            .min()
+        let here = || self.seats.iter().filter(|seat| seat.conn.is_some()).map(|seat| seat.view.player_id);
+        self.host.filter(|host| here().any(|pid| pid == *host)).or_else(|| here().min())
     }
 
     fn spectator_count(&self) -> usize {
@@ -3119,6 +3447,12 @@ impl SessionCore {
                 }
                 NetMsg::Tick(bundle) => self.feed.ticks.push(bundle.clone()),
                 NetMsg::Lobby(lobby) => self.feed.lobby = Some(lobby.clone()),
+                NetMsg::SeatStatus { player_id, status, ai_takeover } => {
+                    let seats = self.feed.lobby.iter_mut().flat_map(|lobby| &mut lobby.seats);
+                    if let Some(seat) = seats.into_iter().find(|seat| seat.player_id == *player_id) {
+                        (seat.status, seat.ai_takeover) = (*status, *ai_takeover);
+                    }
+                }
                 NetMsg::Rematch { lobby, .. } => {
                     self.feed.lobby = Some(lobby.clone());
                     self.feed.start = None;
@@ -3153,7 +3487,8 @@ impl SessionCore {
         }
     }
 
-    /// A new spectator gets the match from its start up to where the others are.
+    /// A new spectator gets the match from its start up to where the others are, and then who is
+    /// in it by now: the lobby it started with knows nobody who has dropped since.
     fn show_match_so_far(&mut self, conn: ConnId) {
         let Some(lobby) = self.feed.start.clone() else {
             return; // the others are waiting for it to begin as well
@@ -3161,6 +3496,9 @@ impl SessionCore {
         self.send(vec![conn], NetMsg::MatchStart { lobby });
         for bundle in self.feed.ticks.clone() {
             self.send(vec![conn], NetMsg::Tick(bundle));
+        }
+        if let Some(lobby) = self.feed.lobby.clone() {
+            self.send(vec![conn], NetMsg::Lobby(lobby));
         }
     }
 
@@ -3203,8 +3541,7 @@ impl SessionCore {
     /// Tell the player on `conn` who may watch. A client on another build may not know the
     /// message, and a peer hangs up on what it cannot read, so only this build is told.
     fn tell_spectator_policy(&mut self, conn: ConnId) {
-        let build = self.seats.iter().find(|seat| seat.conn == Some(conn)).map(|seat| &seat.view.client_version);
-        if build.is_some_and(|build| poz2_version::builds_match(build, &poz2_version::wire_version())) {
+        if self.seats.iter().find(|seat| seat.conn == Some(conn)).is_some_and(Seat::runs_this_build) {
             self.send(vec![conn], NetMsg::SetSpectatorPolicy(self.cfg.spectator_policy));
         }
     }
@@ -3415,6 +3752,7 @@ mod tests {
                 client_version: String::new(),
                 stats_hash: String::new(),
                 pubkey_hex: None,
+                room_id: None,
             },
             0,
         );
@@ -3445,6 +3783,7 @@ mod tests {
                 client_version: build.into(),
                 stats_hash: String::new(),
                 pubkey_hex: None,
+                room_id: None,
             },
             0,
         );
@@ -3549,6 +3888,7 @@ mod tests {
             client_version: String::new(),
             stats_hash: String::new(),
             pubkey_hex: None,
+            room_id: None,
         };
         core.on_connect(2, 0);
         core.on_message(2, hello(false), 1);
@@ -3729,6 +4069,7 @@ mod tests {
                 client_version: String::new(),
                 stats_hash: String::new(),
                 pubkey_hex: None,
+                room_id: None,
             },
             200,
         );
@@ -4018,6 +4359,7 @@ mod m47_tests {
                 client_version: String::new(),
                 stats_hash: String::new(),
                 pubkey_hex: None,
+                room_id: None,
             },
             0,
         );

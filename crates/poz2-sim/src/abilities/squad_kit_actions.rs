@@ -58,14 +58,10 @@ pub const KIT_MARK_TARGET_SECS: f32 = 15.0;
 pub const KIT_MARK_RECEIVED_ACC_MULT: f32 = 1.25;
 /// Sight added by a self-spotting ability (binoculars, scope) (m).
 pub const KIT_SPOTTING_SIGHT_M: f32 = 15.0;
-/// Ram (T-34/76 `ram_mp`): damage dealt, the speed boost while charging and its timeout.
-pub const KIT_RAM_DAMAGE: f32 = 160.0;
-pub const KIT_RAM_SPEED_MULT: f32 = 1.6;
+/// A ram ([`crate::abilities::ramming`]) gives up after this long.
 pub const KIT_RAM_TIMEOUT_SECS: f32 = 10.0;
 /// Ram contact distance between hull centres (m).
 pub const KIT_RAM_CONTACT_M: f32 = 6.5;
-/// The rammer's crew is shaken for this long (s).
-pub const KIT_RAM_SELF_STUN_SECS: f32 = 3.0;
 /// Heal: health restored to each soldier (a full medkit heals the soldier to full).
 pub const KIT_HEAL_RADIUS_M: f32 = 10.0;
 
@@ -225,6 +221,9 @@ pub struct M23State {
     /// Squads with counter-battery armed, with the arming stem.
     pub counter_battery: BTreeMap<SquadId, String>,
     pub rams: BTreeMap<SquadId, KitRam>,
+    /// Seconds until the engine of a tank that began a ram gives, whatever became of the ram.
+    #[serde(default)]
+    pub ram_engines: BTreeMap<SquadId, f32>,
     /// Marked enemy squads: seconds left.
     pub marked: BTreeMap<SquadId, f32>,
     /// Kit barrage shells launched (squad, tick) since the match began, newest last; capped.
@@ -513,7 +512,9 @@ impl SimWorld {
         self.m23.pending_kit_barrage.remove(&squad_id);
         self.m23.barrages.retain(|b| b.squad_id != squad_id);
         self.m85.plans.remove(&squad_id);
-        self.m23.rams.remove(&squad_id);
+        if let Some(ram) = self.m23.rams.remove(&squad_id) {
+            self.end_kit_buff(squad_id, &ram.stem);
+        }
         // BUG-463 (M82): a new order calls off a walk to a British rack.
         self.m82.rack_walks.remove(&squad_id);
     }
@@ -653,6 +654,10 @@ impl SimWorld {
         if self.m55_refuse_kit_ability(squad_id, &spec, aim) {
             return false;
         }
+        // It turns from the field defence it was shooting at.
+        if spec.target_mode.replaces_order() {
+            self.m55_cancel_for_order(squad_id);
+        }
         let barrage = !crate::abilities::ability_orders::is_order_not_barrage(&spec.stem);
         if barrage && spec.archetype.is_barrage()
             || spec.archetype == AbilityArchetype::CounterBattery && !is_toggle && spec.shells > 0
@@ -664,9 +669,19 @@ impl SimWorld {
         let walks_itself =
             spec.archetype == AbilityArchetype::Repair || crate::vehicles::vehicle_crush::is_wire_cutter(&spec);
         if spec.target_mode.replaces_order() && spec.range_max > 0.0 && !walks_itself {
-            let d = dist_sq(sx, sz, aim.0, aim.1).sqrt();
-            if d > spec.range_max + 0.5 {
-                self.walk_into_range(squad_id, aim, spec.range_max);
+            let far = dist_sq(sx, sz, aim.0, aim.1).sqrt() > spec.range_max + 0.5;
+            let unlaid = self
+                .squads
+                .get(&squad_id)
+                .is_some_and(|sq| crate::abilities::laid_shots::must_lay_first(sq, &spec.stem, aim));
+            if far || unlaid {
+                if far {
+                    self.walk_into_range(squad_id, aim, spec.range_max);
+                } else if let Some(sq) = self.squads.get_mut(&squad_id) {
+                    sq.order = OrderKind::None;
+                    sq.capturing_point = None;
+                    sq.focus_target = None;
+                }
                 self.m23.pending_abilities.insert(
                     squad_id,
                     PendingKitAbility {
@@ -1416,7 +1431,7 @@ impl SimWorld {
                     return true;
                 };
                 let profile = KitBuffProfile {
-                    speed: KIT_RAM_SPEED_MULT,
+                    speed: crate::abilities::ramming::RETAIL_T34_RAM.speed_mult,
                     ..KitBuffProfile::NEUTRAL
                 };
                 self.start_kit_buff(squad_id, &spec.stem, profile, Some(KIT_RAM_TIMEOUT_SECS));
@@ -1428,6 +1443,11 @@ impl SimWorld {
                         stem: spec.stem.clone(),
                     },
                 );
+                // Ordered again, the engine is no fresher: the first charge still wears it out.
+                self.m23
+                    .ram_engines
+                    .entry(squad_id)
+                    .or_insert(crate::abilities::ramming::RETAIL_T34_RAM.self_engine_secs);
             }
             A::CounterBattery => {
                 self.m23.counter_battery.insert(squad_id, spec.stem.clone());
@@ -1725,7 +1745,7 @@ impl SimWorld {
             }
             U::Flamethrower => {
                 sq.has_flamethrower = true;
-                let mut weapon = crate::combat::flamethrowers::sapper_flamethrower(&sq.weapon, live_flame);
+                let mut weapon = crate::combat::flamethrowers::sapper_flamethrower(live_flame);
                 if !u.weapon_stem.is_empty() {
                     weapon.weapon_stem = u.weapon_stem.clone();
                 }
@@ -2059,6 +2079,9 @@ impl SimWorld {
                 .is_none_or(|t| t.team == sq.team || self.is_squad_visible_to_team(t.id, sq.team));
             let in_range = seen && dist_sq(sq.x, sq.z, target.0, target.1) <= reach * reach;
             if in_range {
+                if self.step_laid_shot(id, &p, target) {
+                    continue;
+                }
                 self.m23.pending_abilities.remove(&id);
                 if let Some(sq) = self.squads.get_mut(&id) {
                     sq.waypoints.clear();
@@ -2083,64 +2106,6 @@ impl SimWorld {
             } else {
                 self.chase_ability_target(id);
             }
-        }
-    }
-
-    fn step_kit_rams(&mut self) {
-        let rams: Vec<(SquadId, KitRam)> =
-            self.m23.rams.iter().map(|(k, v)| (*k, v.clone())).collect();
-        for (id, mut ram) in rams {
-            ram.secs_left -= SIM_DT;
-            let Some((tx, tz, alive)) = self
-                .squads
-                .get(&ram.target)
-                .map(|t| (t.x, t.z, t.models > 0))
-            else {
-                self.m23.rams.remove(&id);
-                continue;
-            };
-            let Some((sx, sz, retreating, owner, role)) = self
-                .squads
-                .get(&id)
-                .map(|s| (s.x, s.z, s.retreating, s.owner, s.role))
-            else {
-                self.m23.rams.remove(&id);
-                continue;
-            };
-            if !alive || ram.secs_left <= 0.0 || retreating {
-                self.m23.rams.remove(&id);
-                self.end_kit_buff(id, &ram.stem);
-                continue;
-            }
-            if dist_sq(sx, sz, tx, tz) <= KIT_RAM_CONTACT_M * KIT_RAM_CONTACT_M {
-                self.m23.rams.remove(&id);
-                self.end_kit_buff(id, &ram.stem);
-                let source = DamageSource::labeled(owner, "RAM", role, false);
-                let dead = self.hurt_and_record(ram.target, KIT_RAM_DAMAGE, &source);
-                if let Some(t) = self.squads.get_mut(&ram.target) {
-                    t.engine_damaged = true;
-                    t.engine_damaged_ticks = t.engine_damaged_ticks.max(ENGINE_SNARE_TICKS);
-                    t.main_gun_destroyed = true;
-                }
-                if let Some(me) = self.squads.get_mut(&id) {
-                    me.crew_shocked_ticks = me
-                        .crew_shocked_ticks
-                        .max((KIT_RAM_SELF_STUN_SECS * SIM_TICK_HZ as f32) as u32);
-                    me.waypoints.clear();
-                    me.target_pos = None;
-                    me.cur_speed = 0.0;
-                }
-                self.push_ticker(tx, tz, "RAMMED!", TickerKind::Critical);
-                if dead {
-                    self.cleanup_dead_squads(vec![ram.target]);
-                }
-                continue;
-            }
-            if let Some(me) = self.squads.get_mut(&id) {
-                me.waypoints = vec![(tx, tz)];
-                me.target_pos = Some((tx, tz));
-            }
-            self.m23.rams.insert(id, ram);
         }
     }
 
@@ -2212,6 +2177,10 @@ impl SimWorld {
             mix(u64::from(*id));
             mix(u64::from(r.target));
             mix(u64::from(r.secs_left.to_bits()));
+        }
+        for (id, secs) in &self.m23.ram_engines {
+            mix(u64::from(*id));
+            mix(u64::from(secs.to_bits()));
         }
         for imp in &self.m23.impacts {
             mix(u64::from(imp.x.to_bits()));

@@ -1043,6 +1043,24 @@ fn the_clock_guards_a_lead_and_gambles_at_the_end() {
     assert_eq!(playing(Rule::Window).clock(&obs), Clock::default());
 }
 
+/// #140: with the enemy nearly out of tickets, or far behind, the last point ends the match.
+#[test]
+fn a_nearly_won_match_is_closed_out() {
+    let mut obs = bare(Faction::Soviet);
+    for (id, owner) in [(1, Some(0)), (2, Some(0)), (3, None)] {
+        obs.points
+            .push(point(id, PointKind::Victory, 0.0, owner, 1.0));
+    }
+    let mut ai = playing(Rule::VpClock);
+    ai.rules = ai.rules.with(Rule::CloseOut);
+    for (own, enemy, close) in [(300, 120, true), (130, 120, true), (480, 300, true), (400, 300, false)] {
+        (obs.own_vp, obs.enemy_vp) = (own, enemy);
+        let clock = ai.clock(&obs);
+        assert_eq!(clock.close, close, "{own} to {enemy}");
+        assert!(clock.take <= 1.5, "no last stand: {clock:?}");
+    }
+}
+
 #[test]
 fn us_officers_count_when_the_army_wants_an_ambulance() {
     let mut obs = bare(Faction::UsForces);

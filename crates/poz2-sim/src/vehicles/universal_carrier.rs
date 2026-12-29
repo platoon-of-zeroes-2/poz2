@@ -73,36 +73,14 @@ pub fn vickers_k_weapon(base: &WeaponStats) -> WeaponStats {
     w
 }
 
-pub fn wasp_weapon(base: &WeaponStats) -> WeaponStats {
-    let mut w = base.clone();
+/// Retail weapon file of the Wasp.
+const UC_WASP_WEAPON: &str = "universal_carrier_ronson_flamethrower_system_mp";
+
+/// The Wasp as its weapon file has it. It used to be typed in over the Bren it replaces and
+/// kept the Bren's rate of fire: seventeen rounds of flame a burst where retail has two.
+pub fn wasp_weapon() -> WeaponStats {
+    let mut w = crate::stats::retail_slot_weapon(UC_WASP_WEAPON).unwrap_or_default();
     w.name = "Wasp Flamethrower".to_string();
-    w.weapon_stem = "universal_carrier_ronson_flamethrower_system_mp".to_string();
-    w.projectile_stem = "churchill_vehicle_flamethrowers_mp".to_string();
-    w.damage = 10.0;
-    w.range_near = 10.0;
-    w.range_mid = 20.0;
-    w.range_far = 30.0;
-    w.acc_near = 1.0;
-    w.acc_mid = 1.0;
-    w.acc_far = 1.0;
-    w.pen_near = 2.5;
-    w.pen_mid = 2.5;
-    w.pen_far = 2.5;
-    w.cooldown_secs = 2.5;
-    w.reload_secs = 4.5;
-    w.mag_size = 7;
-    w.rounds_per_burst = 1;
-    w.burst_duration_secs = 2.0;
-    w.aoe_radius = 2.0;
-    w.is_cannon = false;
-    w.is_mortar = false;
-    w.disable_moving_firing = false;
-    w.moving_acc_mult = 0.5;
-    // Live `tp_*` rows: only garrison cover takes extra damage (×1.25).
-    w.cover_table.garrison = CoverMods::new(1.0, 1.25, 0.0);
-    w.cover_table.heavy = CoverMods::new(1.0, 1.0, 0.1);
-    w.cover_table.light = CoverMods::new(1.0, 1.0, 0.5);
-    w.cover_table.negative = CoverMods::new(1.0, 1.0, 1.5);
     w
 }
 
@@ -167,10 +145,10 @@ pub fn apply_uc_package(sq: &mut Squad, stem: &str) {
             });
         }
         UC_WASP_STEM => {
-            if sq.weapon.weapon_stem == "universal_carrier_ronson_flamethrower_system_mp" {
+            if sq.weapon.weapon_stem == UC_WASP_WEAPON {
                 return;
             }
-            sq.weapon = wasp_weapon(&sq.weapon);
+            sq.weapon = wasp_weapon();
             sq.armor_front += 1.2;
             sq.armor_rear += 1.2;
             let state = crate::squads::squad_visual_states::AnimatorState {

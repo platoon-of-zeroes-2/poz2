@@ -588,14 +588,16 @@ fn frame_image(frame: CursorFrame) -> Image {
     )
 }
 
-/// Side of the no-entry sign (px).
-const NO_ENTRY_PX: u32 = 36;
+/// Side of the no-entry sign on the screen (px), and of its picture: twice that, so that it stays
+/// crisp on a screen that magnifies the window.
+const NO_ENTRY_SIZE_PX: u32 = 36;
+const NO_ENTRY_PX: u32 = 2 * NO_ENTRY_SIZE_PX;
 
 /// A red circle with a slash from upper left to lower right, edged in black so that it reads
 /// on snow and on the dark ground past the map.
 fn no_entry_sign() -> CursorFrame {
     const SUB: u32 = 4;
-    let (mid, outer, stroke, edge) = (NO_ENTRY_PX as f32 * 0.5, 15.5f32, 4.6f32, 1.6f32);
+    let (mid, outer, stroke, edge) = (NO_ENTRY_PX as f32 * 0.5, 31.0f32, 9.2f32, 3.2f32);
     // How far (px) a point lies inside the strokes; negative outside.
     let depth = |x: f32, y: f32| {
         let (x, y) = (x - mid, y - mid);
@@ -673,8 +675,8 @@ fn load_retail_cursor_bank(
         cursors.insert(
             CursorKind::CantMove,
             RetailCursorAnim {
-                hotspot: (sign.width / 2, sign.height / 2),
-                size: (sign.width, sign.height),
+                hotspot: (NO_ENTRY_SIZE_PX / 2, NO_ENTRY_SIZE_PX / 2),
+                size: (NO_ENTRY_SIZE_PX, NO_ENTRY_SIZE_PX),
                 duration: 0.0,
                 frames: vec![images.add(frame_image(sign))],
             },
@@ -700,7 +702,7 @@ fn select_retail_cursor_context(
     minimap: Option<Res<crate::gui::MinimapActionsState>>,
     mut state: ResMut<RetailCursorState>,
 ) {
-    let menu_open = lobby.as_deref().is_some_and(|l| l.open) || pause.as_deref().is_some_and(|p| p.open);
+    let menu_open = lobby.as_deref().is_some_and(|l| l.open) || pause.as_deref().is_some_and(|p| p.open || p.input_frozen);
     let input = match (ctrl.as_deref(), sim.as_deref()) {
         (Some(ctrl), Some(sim)) if !menu_open => cursor_context_from_world(ctrl, sim, fog.as_deref()),
         _ => CursorContextInput {
@@ -736,8 +738,10 @@ pub(crate) fn cursor_context_from_world(
         .collect();
     let has_selection = !selected.is_empty() || ctrl.selected_building.is_some();
     let selection_has_infantry = selected.iter().any(|s| !s.role.is_vehicle());
+    // The maps are pictures of the ground: past the edge of the map they say no too.
+    let past_map_edge = ctrl.minimap_off_map || (ctrl.map_cursor.is_some() && ctrl.pointer_off_map);
     let mut input = CursorContextInput {
-        over_ui: ctrl.ui_pointer_busy,
+        over_ui: ctrl.ui_pointer_busy && !past_map_edge,
         modal: modal_cursor_for(ctrl),
         has_selection,
         selection_has_infantry,
@@ -747,7 +751,10 @@ pub(crate) fn cursor_context_from_world(
         hover_cut_wire: ctrl.wire_hover == Some(crate::input::WireHover::Cut),
         ..default()
     };
-    input.off_map = ctrl.pointer_off_map;
+    input.off_map = ctrl.pointer_off_map || ctrl.minimap_off_map;
+    if input.off_map {
+        return input;
+    }
     let Some(hit) = ctrl.hover_world else {
         return input;
     };
@@ -755,6 +762,8 @@ pub(crate) fn cursor_context_from_world(
     if input.off_map {
         return input;
     }
+    // On the model of a bunker or a wall it is that one, whatever ground lies behind it.
+    let low = ctrl.hover_low.map_or((hit.x, hit.z), |low| (low.x, low.z));
     let visible = |x: f32, z: f32| fog.is_none_or(|f| f.reveals(x, z));
     let r2 = HOVER_SQUAD_RADIUS_M * HOVER_SQUAD_RADIUS_M;
     let nearest = world
@@ -769,7 +778,7 @@ pub(crate) fn cursor_context_from_world(
     // M75b (BUG-411): so does a finished friendly slit trench or fighting position.
     input.hover_garrison =
         crate::input::garrison_hover_target(world, local_pid, &ctrl.selected, hit.x, hit.z).is_some()
-            || crate::input::fighting_position_at(world, local_pid, &ctrl.selected, hit.x, hit.z).is_some();
+            || crate::input::fighting_position_at(world, local_pid, &ctrl.selected, low.0, low.1).is_some();
     if let Some(s) = nearest {
         if Some(s.team) == local_team {
             // A friendly squad sitting inside the hovered house is part of the house: the
@@ -784,7 +793,7 @@ pub(crate) fn cursor_context_from_world(
         // One that was scouted can be attacked in the fog too.
         let known = crate::scouted::Known { world, viewer: local_team };
         input.hover_enemy = known.buildings().into_iter().any(|b| {
-            Some(b.team) != local_team && b.hp > 0.0 && (b.x - hit.x).powi(2) + (b.z - hit.z).powi(2) <= 16.0
+            Some(b.team) != local_team && b.hp > 0.0 && (b.x - low.0).powi(2) + (b.z - low.1).powi(2) <= 16.0
         });
     }
     // The armed Salvage says at once whether what lies here can be taken apart.
@@ -796,7 +805,8 @@ pub(crate) fn cursor_context_from_world(
     }
     if input.modal == ModalCursor::None && !ctrl.selected.is_empty() {
         input.hover_build_site =
-            crate::input::build_assist_hover(world, local_pid, &ctrl.selected, hit.x, hit.z);
+            crate::input::build_assist_hover(world, local_pid, &ctrl.selected, low.0, low.1)
+                || crate::input::build_assist_hover(world, local_pid, &ctrl.selected, hit.x, hit.z);
         input.hover_salvage_site =
             crate::input::salvage_or_bridge_click(world, local_pid, &ctrl.selected, hit.x, hit.z).is_some();
         input.hover_repair_vehicle =
@@ -1389,10 +1399,10 @@ mod m31_lane_c_cursor_tests {
             e.z = 60.0;
             e.garrisoned_in = Some(3);
         }
-        sim.world.world_buildings[0].occupant = Some(enemy);
+        sim.world.world_buildings[0].occupants = vec![enemy];
         assert_eq!(kind(&ctrl, &sim), CursorKind::Attack);
         // Collapsed: no load either.
-        sim.world.world_buildings[0].occupant = None;
+        sim.world.world_buildings[0].occupants.clear();
         sim.world.squads.remove(&enemy);
         sim.world.world_buildings[0].destroyed = true;
         assert_ne!(kind(&ctrl, &sim), CursorKind::Garrison);
@@ -1400,9 +1410,10 @@ mod m31_lane_c_cursor_tests {
         // ally pointer.
         sim.world.world_buildings[0].destroyed = false;
         sim.world.world_buildings[0].num_squad_slots = 2;
+        sim.world.world_buildings[0].num_slots = 12;
         let friend = crate::gui::m31_lane_c_hud_tests::squad_at(&mut sim.world, 0, SquadRole::LineInfantry, -60.0, 60.0);
         sim.world.squads.get_mut(&friend).unwrap().garrisoned_in = Some(3);
-        sim.world.world_buildings[0].occupant = Some(friend);
+        sim.world.world_buildings[0].occupants = vec![friend];
         assert_eq!(kind(&ctrl, &sim), CursorKind::Garrison);
     }
 }
@@ -1607,6 +1618,12 @@ mod m60_lane_c_cursor_tests {
         }
         let sky = PlayerControlState { pointer_off_map: true, ..Default::default() };
         assert_eq!(select_cursor_kind(&cursor_context_from_world(&sky, &sim, None)), CursorKind::CantMove);
+        // The corner minimap is part of the HUD, where the plain arrow is right on the map.
+        for (minimap_off_map, sign) in [(true, CursorKind::CantMove), (false, CursorKind::Default)] {
+            let hover = Some(Vec3::ZERO);
+            let ctrl = PlayerControlState { ui_pointer_busy: true, minimap_off_map, hover_world: hover, ..Default::default() };
+            assert_eq!(select_cursor_kind(&cursor_context_from_world(&ctrl, &sim, None)), sign);
+        }
     }
 
     #[test]
@@ -1618,10 +1635,10 @@ mod m60_lane_c_cursor_tests {
         };
         let red = |c: [u8; 4]| c[0] > 200 && c[1] < 60 && c[3] == 255;
         let mid = sign.width / 2;
-        assert!(red(px(mid, 5)) && red(px(mid, sign.height - 6)) && red(px(5, mid)), "the ring");
-        assert!(red(px(mid, mid)) && red(px(mid - 6, mid - 6)) && red(px(mid + 6, mid + 6)), "the slash");
-        assert_eq!(px(mid + 6, mid - 6)[3], 0, "open beside the slash");
+        assert!(red(px(mid, 10)) && red(px(mid, sign.height - 11)) && red(px(10, mid)), "the ring");
+        assert!(red(px(mid, mid)) && red(px(mid - 12, mid - 12)) && red(px(mid + 12, mid + 12)), "the slash");
+        assert_eq!(px(mid + 12, mid - 12)[3], 0, "open beside the slash");
         assert_eq!(px(0, 0)[3], 0, "clear corners");
-        assert!(px(mid, 1)[3] > 200 && px(mid, 1)[0] < 60, "a dark edge: {:?}", px(mid, 1));
+        assert!(px(mid, 3)[3] > 200 && px(mid, 3)[0] < 60, "a dark edge: {:?}", px(mid, 3));
     }
 }

@@ -10,7 +10,7 @@ use bevy::prelude::*;
 
 use crate::SimResource;
 use crate::gui::{UiIconBank, resource_lines, spawn_resource_readouts, vp_bar_fill_percent, vp_bar_max};
-use crate::minimap::SecondMonitorTacMapImage;
+use crate::minimap::{PlaneSky, SecondMonitorTacMapImage};
 use crate::set_neq;
 use crate::ui_chrome::{Chrome, Plate};
 
@@ -32,7 +32,7 @@ pub(crate) enum SecondMonitorHud {
     Hint,
 }
 
-const HINT: &str = "LMB Select  |  RMB Order  |  MMB Look  |  Alt+Drag Draw  |  F9 Close";
+const HINT: &str = "LMB Look, on a unit Select  |  Shift+Drag Box  |  RMB Order  |  Alt+Drag Draw  |  F9 Close";
 
 /// How far a ticket bar gives way in a narrow window.
 const SHORTEST_BAR: Val = Val::Px(36.0);
@@ -119,6 +119,7 @@ pub(crate) fn spawn_second_monitor_map(root: &mut ChildBuilder, map: Handle<Imag
             Node { position_type: PositionType::Absolute, border: UiRect::all(Val::Px(2.0)), ..default() },
             BorderColor(Color::srgba(0.55, 0.64, 0.72, 0.90)),
             SecondMonitorTacMapImage,
+            PlaneSky::Tactical,
         ));
     });
 }

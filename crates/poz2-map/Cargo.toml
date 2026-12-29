@@ -3,6 +3,8 @@ name = "poz2-map"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description.workspace = true
 
 [dependencies]
 byteorder.workspace = true

@@ -90,6 +90,7 @@ pub(crate) fn pit_mortar() -> stats::WeaponStats {
         aoe_radius: PIT_SHELL_RADIUS_M,
         aoe: shell_profile(),
         is_mortar: true,
+        point_blank: false,
         scatter_angle_deg: 10.0,
         scatter_distance_ratio: 0.08,
         scatter_distance_max: 7.0,

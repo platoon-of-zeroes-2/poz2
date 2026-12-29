@@ -43,8 +43,15 @@ fn step_secs(w: &mut SimWorld, secs: u32) {
     }
 }
 
+/// Player 0's commander brings Improved Fortification, and with it the pits' white phosphorus.
+pub(crate) fn grant_improved_fortification(w: &mut SimWorld) {
+    let unlock = poz2_sim::doctrine::DoctrineUnlock::ImprovedFortification;
+    let row = unlock.rows().next().expect("a commander has it");
+    w.players[0].doctrine_unlocks.insert(row.rgd_path.to_string());
+}
+
 /// A finished British emplacement of player 0 at `(x, z)`.
-fn emplacement(w: &mut SimWorld, kind: FieldDefenseKind, x: f32, z: f32) -> u32 {
+pub(crate) fn emplacement(w: &mut SimWorld, kind: FieldDefenseKind, x: f32, z: f32) -> u32 {
     let id = 8800 + w.field_defenses.len() as u32;
     let team = w.players[0].team;
     w.field_defenses.push(FieldDefense {

@@ -22,9 +22,11 @@ pub const PLANE_CRASH_DAMAGE: f32 = 240.0;
 pub const PLANE_CRASH_RADIUS_M: f32 = 6.0;
 /// `stuka_plane_crash_mp` `damage_friendly`: the plane's own side takes this share.
 pub const PLANE_CRASH_FRIENDLY_MULT: f32 = 0.025;
-/// Impact pit: radius and depth (m). Heavy cover.
+/// Impact pit: radius and depth (m). Heavy cover. The depth is that of the plane that
+/// digs deepest, `stuka_fragementation_bomb_mp`: `terrain_hit/deformation/vertical_scale` 0.001
+/// on `crater.tga`. (Most planes have 0 and dig nothing at all.)
 pub const PLANE_CRASH_PIT_RADIUS_M: f32 = 5.5;
-pub const PLANE_CRASH_PIT_DEPTH_M: f32 = 1.6;
+pub const PLANE_CRASH_PIT_DEPTH_M: f32 = 0.12;
 /// Seconds a crash site keeps smoking.
 pub const PLANE_CRASH_SMOKE_SECS: f32 = 45.0;
 /// `flight_ext/crash_fall_rate` 40 from `preferred_height` 60: the plane glides about 1.5 s

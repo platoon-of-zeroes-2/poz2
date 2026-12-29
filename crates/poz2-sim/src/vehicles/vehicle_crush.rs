@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 use poz2_map::CrushTier;
 
+use crate::cover::tank_trap_cover::TANK_TRAP_HALF_EXTENT_M;
 use crate::match_play::queued_orders::mix_u64;
 use crate::protocol::{FieldDefense, FieldDefenseKind, defense_axis};
 use crate::squad_kits::RetailAbilitySpec;
@@ -353,7 +354,7 @@ impl SimWorld {
         let (half_len, half_width) = match d.kind {
             FieldDefenseKind::Sandbags => self.retail_sandbag_half_extents(d),
             FieldDefenseKind::BarbedWire => (2.13, 0.5),
-            _ => (1.1, 1.1),
+            _ => (TANK_TRAP_HALF_EXTENT_M, TANK_TRAP_HALF_EXTENT_M),
         };
         let (ax, az) = defense_axis(d.yaw);
         GroundBox {

@@ -28,7 +28,8 @@ use crate::input::{PlayerControlState, claim_ui_pointer, handle_player_rts_input
 use crate::lobby::{LobbyState, NetMode, ReplayPlaybackState};
 use crate::party_and_ladder::min_sec;
 use crate::player_loadouts_tab::commander_badge;
-use crate::postgame::{clip_chars, faction_crest_symbol, mmss_from_tick, seat_is_ai, seat_name};
+use crate::player_names::PlayerName;
+use crate::postgame::{clip_chars, cpu_name, faction_crest_symbol, mmss_from_tick, seat_is_ai, seat_name};
 use crate::tick_playout::CatchUp;
 use crate::{SessionPeerBridge, SimResource};
 
@@ -169,6 +170,15 @@ pub struct ReplayNames {
     pub computers: Vec<PlayerId>,
 }
 
+impl ReplayNames {
+    /// Whether a computer had seat `index`. A file from before replays listed their computers
+    /// calls them "CPU".
+    pub fn is_computer(&self, index: usize) -> bool {
+        self.computers.iter().any(|&p| usize::from(p) == index)
+            || self.names.get(index).is_some_and(|name| name.trim() == "CPU")
+    }
+}
+
 /// A seat's name as a watcher or player reads it. During a replay every seat is run by the
 /// recording, so the names come from the file.
 pub fn viewer_seat_name(sim: &SimResource, index: usize, replay: Option<&ReplayNames>) -> String {
@@ -177,8 +187,10 @@ pub fn viewer_seat_name(sim: &SimResource, index: usize, replay: Option<&ReplayN
     };
     match replay {
         Some(saved) => match saved.names.get(index).map(|n| n.trim()).filter(|n| !n.is_empty()) {
+            // What the file calls every computer without a general.
+            Some("CPU") => cpu_name(index),
             Some(name) => name.to_string(),
-            None if saved.computers.contains(&player.id) => "CPU".to_string(),
+            None if saved.is_computer(index) => cpu_name(index),
             None => format!("Player {}", index + 1),
         },
         None => seat_name(sim, index, player.faction),
@@ -188,7 +200,7 @@ pub fn viewer_seat_name(sim: &SimResource, index: usize, replay: Option<&ReplayN
 /// Whether the seat's crest is a computer's.
 pub fn viewer_seat_is_ai(sim: &SimResource, index: usize, replay: Option<&ReplayNames>) -> bool {
     match replay {
-        Some(saved) => sim.world.players.get(index).is_some_and(|p| saved.computers.contains(&p.id)),
+        Some(saved) => saved.is_computer(index),
         None => seat_is_ai(sim, index),
     }
 }
@@ -336,7 +348,7 @@ fn research_tiles(player: &PlayerState) -> Vec<ProductionTile> {
 /// One player's strip.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlayerStrip {
-    pub name: String,
+    pub name: PlayerName,
     pub color: Color,
     pub crest: &'static str,
     pub popcap: (u32, u32),
@@ -369,7 +381,7 @@ pub fn observer_snapshot(sim: &SimResource, mode: ViewerMode, names: &ReplayName
         let player = &world.players[index];
         let bank = &player.resources;
         PlayerStrip {
-            name: viewer_seat_name(sim, index, names),
+            name: PlayerName::of(sim, index, names),
             color: seat_color(sim, index),
             crest: faction_crest_symbol(player.faction, viewer_seat_is_ai(sim, index, names)),
             popcap: (player.popcap_used, player.popcap_max),
@@ -786,6 +798,11 @@ fn spawn_ticker(column: &mut ChildBuilder<'_>) {
 // Systems
 // =======================================================================================
 
+/// Whether no order is bound to `code`, so that [`bare_key`] answers to it.
+pub(crate) fn key_is_free(code: KeyCode, keybinds: Option<&crate::keybinds::KeybindConfig>) -> bool {
+    !keybinds.is_some_and(|k| k.bindings.values().any(|chord| crate::keybinds::key_to_code(&chord.key) == Some(code)))
+}
+
 /// `code` pressed alone, by somebody who is not typing, for a key no order is bound to.
 pub(crate) fn bare_key(
     keys: &ButtonInput<KeyCode>,
@@ -797,7 +814,8 @@ pub(crate) fn bare_key(
     keys.just_pressed(code)
         && !keys.any_pressed([ControlLeft, ControlRight, ShiftLeft, ShiftRight, AltLeft, AltRight])
         && !chat.is_some_and(|c| c.typing)
-        && !keybinds.is_some_and(|k| k.modal_open || k.bindings.values().any(|chord| crate::keybinds::key_to_code(&chord.key) == Some(code)))
+        && !keybinds.is_some_and(|k| k.modal_open)
+        && key_is_free(code, keybinds)
 }
 
 /// Whether the match itself is on screen, not the menu or the loading screen.
@@ -1022,7 +1040,11 @@ fn paint_observer_hud(
 
 fn strip_text(strip: &PlayerStrip, which: CasterText) -> (String, Color) {
     match which {
-        CasterText::Name(..) => (clip_chars(&strip.name, 20), strip.color),
+        // A tag is mostly narrow letters, so a name with one gets a little more room.
+        CasterText::Name(..) => {
+            let room = if strip.name.pilot.tag().is_empty() { 20 } else { 24 };
+            (strip.name.fitted(room), strip.color)
+        }
         CasterText::Popcap(..) => {
             let (used, max) = strip.popcap;
             (format!("Pop {used}/{max}"), if used >= max { RED } else { TEXT })

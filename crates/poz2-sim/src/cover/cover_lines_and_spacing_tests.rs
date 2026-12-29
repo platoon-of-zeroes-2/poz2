@@ -130,6 +130,7 @@ fn stone_wall(id: u32, x: f32, z: f32) -> CoverObject {
         hp: 600.0,
         max_hp: 600.0,
         blocks_infantry: false,
+        ..Default::default()
     }
 }
 
@@ -323,11 +324,11 @@ fn infantry_on_a_road_take_more_damage_and_suppression_than_on_grass() {
     );
 }
 
-/// Live Langres and City 17 (M75 BUG-401): retail paints no red cover on these roads
-/// (`WLDI/TCVR`), so a road centre is plain open ground in the sim, and a heavy prop beside
-/// a road stays heavy.
+/// Live Langres and City 17 (M75 BUG-401): a road is red only where retail paints it
+/// (`WLDI/TCVR`): nowhere on Langres, on about a fifth of City 17's road centres. A heavy
+/// prop beside a road stays heavy.
 #[test]
-fn live_langres_and_city_17_roads_are_open_ground_in_the_sim() {
+fn live_langres_and_city_17_roads_are_red_only_where_retail_paints_them() {
     let Some(vfs) = live_vfs() else {
         return;
     };
@@ -347,9 +348,15 @@ fn live_langres_and_city_17_roads_are_open_ground_in_the_sim() {
                     continue;
                 }
                 road += 1;
-                if w.cover_state_at(p.x, p.z).1 {
-                    red += 1;
-                }
+                let is_red = w.cover_state_at(p.x, p.z).1;
+                assert_eq!(
+                    is_red,
+                    map.cover.is_negative_cover_at_world(p.x, p.z, pw, ph),
+                    "{query}: road centre ({}, {})",
+                    p.x,
+                    p.z
+                );
+                red += usize::from(is_red);
                 if heavy_by_road.is_none() {
                     heavy_by_road = map
                         .cover
@@ -361,8 +368,9 @@ fn live_langres_and_city_17_roads_are_open_ground_in_the_sim() {
             }
         }
         assert!(road > 20, "{query}: {road} road points");
+        let city = query.contains("city_17");
         assert!(
-            red * 10 <= road,
+            if city { red > 0 && red * 3 < road } else { red == 0 },
             "{query}: {red} of {road} road centres are red cover"
         );
         let (hx, hz) = heavy_by_road.unwrap_or_else(|| panic!("{query}: no heavy prop by a road"));

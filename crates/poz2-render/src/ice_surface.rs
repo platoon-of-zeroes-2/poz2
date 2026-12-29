@@ -1,6 +1,7 @@
 //! What a frozen river looks like and how high it is: the clear dark ice with fractures in it
 //! ([`crate::terrain::ice_sheet_material`]), the snow the wind left on it, the veins and broken
-//! rims of damaged ice, and the height units, vehicles and wrecks stand at on it.
+//! rims of damaged ice, and the height units, vehicles and wrecks stand at on it and on the
+//! decks of bridges ([`SurfaceHeight`]).
 //! Everything here is made in code; no file is read.
 
 use std::f32::consts::TAU;
@@ -27,7 +28,18 @@ const BLOCKED_M: [f32; 2] = [4.0 * ICE_CELL_M, 7.0 * ICE_CELL_M];
 
 /// The ice under `(x, z)`, if it still carries anything: solid or cracked, and the thin sheet
 /// along its shore. `None` on land, over open water and on every map without ice.
+///
+/// The height is the drawn sheet's: it slopes between water levels, and it lies over basins the
+/// sim knows no ice in (those without a water mark).
 pub(crate) fn ice_surface_y(world: &SimWorld, x: f32, z: f32) -> Option<f32> {
+    let broken = world.ice.as_ref().is_some_and(|ice| ice.state_at_world(x, z) == IceCellState::OpenWater);
+    if broken {
+        return None;
+    }
+    crate::terrain::drawn_ice_y(world.map(), x, z).or_else(|| sim_ice_y(world, x, z))
+}
+
+fn sim_ice_y(world: &SimWorld, x: f32, z: f32) -> Option<f32> {
     let ice = world.ice.as_ref()?;
     let carries = |x: f32, z: f32| {
         matches!(ice.state_at_world(x, z), IceCellState::SolidIce | IceCellState::CrackedIce)
@@ -44,29 +56,43 @@ pub(crate) fn ice_surface_y(world: &SimWorld, x: f32, z: f32) -> Option<f32> {
                     })
                 })
             };
-            beside(&SHORE_M) || (beside(&BLOCKED_M) && world.map().is_underwater(x, z, ICE_CORE_DEPTH_M))
+            beside(&SHORE_M) || (beside(&BLOCKED_M) && world.map().frozen_basins().at(x, z, ICE_CORE_DEPTH_M))
         }
     };
     let plane = on_ice.then(|| world.map().water_plane_at(x, z)).flatten()?;
     Some(plane + ICE_SURFACE_LIFT_M)
 }
 
+/// The deck of the bridge or pier over `(x, z)`, while it stands (issue #118).
+fn deck_y(world: &SimWorld, x: f32, z: f32) -> Option<f32> {
+    let fallen = |id: u32| world.bridges.iter().any(|b| b.entity_id == id && b.destroyed);
+    world.map().decks().height_at(x, z, |id| !fallen(id))
+}
+
+/// Whether what is at `(x, z)` stands on a deck, clear of the ground or the water under it.
+pub(crate) fn on_deck(world: &SimWorld, x: f32, z: f32) -> bool {
+    /// A deck no higher than this lies on its bank.
+    const CLEAR_M: f32 = 0.3;
+    deck_y(world, x, z).is_some_and(|deck| deck > world.height_at(x, z) + CLEAR_M)
+}
+
 /// The height things stand at.
 pub(crate) trait SurfaceHeight {
-    /// The ground, or the ice over it: a frozen river's bed lies metres under what is seen.
+    /// The ground, the ice over it or the deck of a bridge: a frozen river's bed and a canal's
+    /// lie metres under what is seen.
     fn surface_at(&self, x: f32, z: f32) -> f32 {
         self.dug_surface_at(x, z, 0.0)
     }
 
     /// The same with the ground `dug` higher (deeper below 0) by shell holes. A hole in the
-    /// bed does not lower the ice over it.
+    /// bed does not lower the ice or the deck over it.
     fn dug_surface_at(&self, x: f32, z: f32, dug: f32) -> f32;
 }
 
 impl SurfaceHeight for SimWorld {
     fn dug_surface_at(&self, x: f32, z: f32, dug: f32) -> f32 {
         let ground = self.height_at(x, z) + if dug.is_finite() { dug } else { 0.0 };
-        ice_surface_y(self, x, z).map_or(ground, |ice| ground.max(ice))
+        [ice_surface_y(self, x, z), deck_y(self, x, z)].into_iter().flatten().fold(ground, f32::max)
     }
 }
 
@@ -549,11 +575,11 @@ pub(crate) fn build_ice_fracture_mesh(
     let size = layout.cell_m;
     for index in (0..layout.plane.len()).filter(|&i| layout.is_drawn(i)) {
         let state = look(index);
-        let Some(surface) = layout.surface_y(index).filter(|_| state == IceCellLook::Cracked) else {
+        if state != IceCellLook::Cracked {
             continue;
-        };
+        }
         let (col, row) = ((index % layout.cols) as i32, (index / layout.cols) as i32);
-        let corner = Vec3::new(layout.origin_x + col as f32 * size, surface, layout.origin_z + row as f32 * size);
+        let corner = Vec3::new(layout.origin_x + col as f32 * size, 0.0, layout.origin_z + row as f32 * size);
         // Its sides: where each starts and which way it runs.
         let sides = [(Vec3::ZERO, Vec3::X), (Vec3::Z * size, Vec3::X), (Vec3::ZERO, Vec3::Z), (Vec3::X * size, Vec3::Z)];
         // A side is numbered the same from both of its cells, so what crosses it meets.
@@ -601,9 +627,8 @@ pub(crate) fn build_ice_fracture_mesh(
     let holes = IceHoles::new(layout, |i| look(i) == IceCellLook::Hole);
     let down = Vec3::NEG_Y * ICE_HOLE_DROP_M;
     for index in (0..layout.plane.len()).filter(|&i| layout.is_drawn(i) && holes.touches(i)) {
-        let Some(surface) = layout.surface_y(index) else { continue };
         for (a, b) in holes.carve(index).rim {
-            let lifted = |p: Vec2, lift: f32| Vec3::new(p.x, surface + lift, p.y);
+            let lifted = |p: Vec2, lift: f32| Vec3::new(p.x, lift, p.y);
             // Both pieces of the rim that meet at a point ask for it, so they meet.
             let lip = |p: Vec2| {
                 let width = LIP_M[0] + (LIP_M[1] - LIP_M[0]) * grit(p * 2.3, 100);
@@ -623,6 +648,8 @@ pub(crate) fn build_ice_fracture_mesh(
             }
         }
     }
+    // Built over a sheet at height 0.
+    layout.seat(&mut out.positions);
     Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, out.positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, out.normals)
@@ -707,6 +734,8 @@ mod tests {
             rows: cells,
             plane: vec![1.0; cells * cells],
             depth: vec![2.0; cells * cells],
+            rim: Default::default(),
+            drifts: Default::default(),
             draw_half_x: 1.0e3,
             draw_half_z: 1.0e3,
         }
@@ -984,6 +1013,54 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
         world.ice.as_mut().unwrap().cells[i] = IceCellState::OpenWater;
         assert_eq!(world.surface_at(1.0, 1.0), bed, "and open water does not");
         assert_eq!(world.surface_at(60.0, 60.0), world.height_at(60.0, 60.0), "nor does land");
+    }
+
+    /// Issue #118: a squad crossed a bridge at the height of the canal's bed.
+    #[test]
+    fn units_stand_on_the_deck_until_the_bridge_falls() {
+        // Ground at 10 m, a canal 30 m wide and 5 m deep along z = -40.
+        let mut map = crate::fog::tests::flat_map();
+        map.vfs_base = "test/bridge_deck".into();
+        let n = 257usize;
+        let bank = |i: usize| ((i / n) as f32 - 128.0 + 40.0).abs() >= 15.0;
+        map.heightfield = poz2_map::Heightfield {
+            width: n,
+            height: n,
+            cell_size: 1.0,
+            heights: (0..n * n).map(|i| if bank(i) { 10.0 } else { 5.0 }).collect(),
+            min_height: 5.0,
+            max_height: 10.0,
+        };
+        map.set_water_marks(vec![poz2_map::WaterMark { x: 40.0, y: 6.0, z: -40.0 }]);
+        map.placed_entities.push(poz2_map::PlacedEntity {
+            id: 4_118,
+            ebp_name: "bridge_35_01".into(),
+            basis_x: [0.0, 0.0, 1.0],
+            basis_y: [0.0, 1.0, 0.0],
+            basis_z: [-1.0, 0.0, 0.0],
+            pos: [0.0, 6.2, -40.0],
+        });
+        let setup = poz2_sim::MatchSetup {
+            seed: 5,
+            players: vec![(0, poz2_sim::Faction::Soviet), (1, poz2_sim::Faction::Wehrmacht)],
+        };
+        let mut world = SimWorld::from_map_with_setup(map, poz2_sim::ArmyStatsDb::defaults(), &setup);
+        let deck = 6.2 + 3.8883;
+        assert!((world.surface_at(0.0, -40.0) - deck).abs() < 1e-3, "{}", world.surface_at(0.0, -40.0));
+        assert!((world.dug_surface_at(0.0, -40.0, -1.0) - deck).abs() < 1e-3, "a hole in the bed is under the deck");
+        assert!(on_deck(&world, 0.0, -40.0) && !on_deck(&world, 0.0, -22.0), "its end lies on the bank");
+        assert_eq!(world.surface_at(9.0, -40.0), 5.0, "the canal beside it");
+        assert_eq!(world.height_at(0.0, -40.0), 5.0, "the ground itself is what it was");
+        // The canal under the deck neither splashes nor makes the ground wet.
+        let surface = crate::MapSurface::build(world.map(), None);
+        assert!(surface.water_depth_at(&world, 9.0, -40.0).is_some());
+        assert_eq!(surface.water_depth_at(&world, 0.0, -40.0), None);
+        assert_eq!(surface.material_at(&world, 0.0, -40.0), crate::terrain::SurfaceMaterialKind::Stone);
+        let id = world.bridges[0].id;
+        world.collapse_bridge(id);
+        assert_eq!(world.surface_at(0.0, -40.0), 5.0, "it fell, and carries nothing");
+        assert!(!on_deck(&world, 0.0, -40.0));
+        assert!(surface.water_depth_at(&world, 0.0, -40.0).is_some());
     }
 
     /// The river's plane in [`frozen_river`].

@@ -1373,6 +1373,10 @@ impl SimWorld {
                 h,
                 u64::from(sq.prioritize_vehicles) | (u64::from(sq.commander_weapon_slots) << 1),
             );
+            for gun in &sq.laid_down {
+                mix(h, crate::fnv1a(gun.weapon.weapon_stem.as_bytes()));
+                mix(h, u64::from(gun.carriers));
+            }
             let (mp, mun, fuel) = sq.pending_upgrade_refund.unwrap_or((-1.0, -1.0, -1.0));
             mix(h, mp.to_bits() as u64 | (mun.to_bits() as u64) << 32);
             mix(h, fuel.to_bits() as u64);

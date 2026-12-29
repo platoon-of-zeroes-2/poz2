@@ -599,10 +599,18 @@ impl NavGrid {
         // Milestone 60 (BUG-165): every retail wall piece stops a soldier on foot.
         let cover_ids: std::collections::BTreeSet<u32> =
             map.cover.objects.iter().map(|o| o.entity_id).collect();
+        // Issue #133: a pipe or a container is a wall piece in name and no cover. It stands
+        // below with the solid props, which stop vehicles and break.
+        let solid_wall = |ent: &poz2_map::PlacedEntity| {
+            !cover_ids.contains(&ent.id) && poz2_map::standing_solid_prop(&ent.ebp_name).is_some()
+        };
         for ent in &map.placed_entities {
             let Some(prop) = poz2_map::retail_wall_prop(&ent.ebp_name) else {
                 continue;
             };
+            if solid_wall(ent) {
+                continue;
+            }
             let tlen = (ent.basis_x[0].powi(2) + ent.basis_x[2].powi(2)).sqrt();
             let zlen = (ent.basis_z[0].powi(2) + ent.basis_z[2].powi(2)).sqrt();
             let (tx, tz) = if tlen > 0.01 {
@@ -634,7 +642,8 @@ impl NavGrid {
             .map(|e| e.id)
             .collect();
         for ent in &map.placed_entities {
-            if bridge_ids.contains(&ent.id) || poz2_map::retail_wall_prop(&ent.ebp_name).is_some() {
+            let is_wall = poz2_map::retail_wall_prop(&ent.ebp_name).is_some() && !solid_wall(ent);
+            if bridge_ids.contains(&ent.id) || is_wall {
                 continue;
             }
             let is_cover = cover_ids.contains(&ent.id) && !clump_ids.contains(&ent.id);

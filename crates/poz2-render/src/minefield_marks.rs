@@ -33,7 +33,7 @@ pub(crate) fn placing_squares(world: &SimWorld, ctrl: &PlayerControlState) -> Op
         return Some(ctrl.defense_drag_segments.clone());
     }
     let at = input::aim_ground(world, ctrl)?;
-    let builder = input::defense_builder_id(world, &ctrl.selected).and_then(|id| world.squads.get(&id)).map(|s| (s.x, s.z));
+    let builder = input::defense_builder_id(world, &ctrl.focus_order()).and_then(|id| world.squads.get(&id)).map(|s| (s.x, s.z));
     let yaw = input::smine_field_yaw((at.x, at.z), (at.x, at.z), builder);
     Some(input::smine_field_squares((at.x, at.z), yaw))
 }

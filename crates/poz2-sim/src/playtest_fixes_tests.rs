@@ -65,14 +65,16 @@ fn every_house_lets_its_garrison_out() {
         let map = map.strip_prefix("2p_").unwrap_or(map);
         let mut w = live_world(&l, map, 3, |_| Faction::Soviet);
         w.continue_after_victory = true;
-        let houses: Vec<(u32, f32, f32, f32)> =
-            w.world_buildings.iter().map(|b| (b.id, b.x, b.z, b.radius)).collect();
+        // A hold smaller than the squad turns it away.
+        let men = w.stats.get_for_faction(Faction::Soviet, SquadRole::LineInfantry).models;
+        let holds = w.world_buildings.iter().filter(|b| b.holds_men(men));
+        let houses: Vec<(u32, f32, f32, f32)> = holds.map(|b| (b.id, b.x, b.z, b.radius)).collect();
         assert!(!houses.is_empty(), "{map}");
         for (bid, bx, bz, r) in houses {
             for order in 0..4 {
                 w.squads.clear();
                 w.players[0].popcap_used = 0;
-                w.world_buildings.iter_mut().for_each(|b| b.occupant = None);
+                w.world_buildings.iter_mut().for_each(|b| b.occupants.clear());
                 let gun = order == 3;
                 let role = if gun { SquadRole::MachineGun } else { SquadRole::LineInfantry };
                 let id = w.spawn_squad(0, role).unwrap();
@@ -97,7 +99,7 @@ fn every_house_lets_its_garrison_out() {
                     sq.x,
                     sq.z
                 );
-                assert_eq!(b.occupant, None);
+                assert!(b.occupants.is_empty());
             }
         }
     }

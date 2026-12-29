@@ -320,6 +320,7 @@ fn still_running(w: &SimWorld) -> bool {
         || !w.m72.acts.is_empty()
         || !w.m23.barrages.is_empty()
         || !w.m23.impacts.is_empty()
+        || w.emplacement_rounds_in_flight().next().is_some()
         || !w.active_paratrooper_drops().is_empty()
         || w.supply_crates.iter().any(|c| c.fall_remaining > 0.0)
         // A crew that turns, sets up or aims before it fires.
@@ -595,8 +596,75 @@ fn m85_every_indirect_weapon_is_seen_and_heard() {
         }
     }
     assert!(wrong.is_empty(), "{} faults:\n{}", wrong.len(), wrong.join("\n"));
-    // The pit's two white phosphorus barrages wait on its commander's Improved Fortification.
+    // The mortar pit's crew stands here as a squad, without its commander's Improved
+    // Fortification: the pit's own barrages are heard in
+    // `live_the_mortar_pits_barrages_are_seen_and_heard`.
     assert!(shown >= 81, "only {shown} abilities ran; refused: {refused:?}");
+}
+
+/// #54: a real mortar pit's own barrages, with one mortar and with two: heard on their way and
+/// where they land.
+#[test]
+fn live_the_mortar_pits_barrages_are_seen_and_heard() {
+    use poz2_sim::construction::emplacement_abilities::EmplacementAbility as E;
+    let (Some(live), Some(bank)) = (live_game(), live_bank()) else {
+        eprintln!("skip: no CoH2 install");
+        return;
+    };
+    let mut wrong = Vec::new();
+    for (ability, twin) in E::for_kind(poz2_sim::FieldDefenseKind::MortarPit).iter().flat_map(|a| [(*a, false), (*a, true)]) {
+        let name = format!("{ability:?}, two mortars {twin}");
+        let mut w = range_world(&live.db, Faction::British);
+        w.players[0].building_techs.insert(poz2_sim::BuildingTech::BritishAnvilSpec);
+        crate::british_emplacement_tests::grant_improved_fortification(&mut w);
+        let pit = crate::british_emplacement_tests::emplacement(&mut w, poz2_sim::FieldDefenseKind::MortarPit, -70.0, 0.0);
+        w.apply_commands(0, &[SimCommand::ToggleEmplacementHoldFire { defense_id: pit }]);
+        if twin {
+            w.apply_commands(0, &[SimCommand::UpgradeMortarPit { defense_id: pit }]);
+            while !w.mortar_pit_second_tube(pit).is_some_and(|t| t.done) {
+                w.step();
+            }
+        }
+        w.apply_commands(0, &[SimCommand::EmplacementAbility { defense_id: pit, ability, x: 0.0, z: 0.0 }]);
+        let mut sim = sim_with(w, FogPov::ObserverAll);
+        let s = sit_through(&mut sim, (0.0, 0.0), 60.0);
+        faults(&name, &s, false, &bank, &mut wrong);
+        let count = |from: &str| s.heard.iter().filter(|h| h.from == from).count();
+        if count("MortarIncoming") == 0 {
+            wrong.push(format!("{name}: no whine: {}", sheet(&s.heard)));
+        }
+        let salvo = if twin { 8 } else { 4 };
+        let (blasts, fires) = match ability {
+            E::MortarPhosphorusBarrage => (0, salvo),
+            E::MortarHeavyBarrage => (salvo, 0),
+            E::MortarBarrage => (if twin { 6 } else { 3 }, 0),
+            _ => (0, 0),
+        };
+        if (s.blasts.len(), count("Phosphorus")) != (blasts, fires) {
+            wrong.push(format!("{name}: {} blasts: {}", s.blasts.len(), sheet(&s.heard)));
+        }
+    }
+    assert!(wrong.is_empty(), "{} faults:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// Every round of an emplacement bursts as the `fx_munition_name` of its retail weapon.
+#[test]
+fn live_every_emplacement_round_bursts_as_its_retail_weapon() {
+    use poz2_sim::construction::emplacement_abilities::RoundKind as K;
+    let Some(live) = live_game() else {
+        eprintln!("skip: no CoH2 install");
+        return;
+    };
+    for kind in [K::MortarHe, K::MortarAutoHe, K::MortarHeavyHe, K::MortarPhosphorus, K::BoforsSuppressive] {
+        let stem = kind.weapon().expect("it has a weapon");
+        let path = live.vfs.iter().map(|e| e.vfs_path.clone()).find(|p| {
+            p.starts_with("attrib/weapon/") && p.strip_suffix(".rgd").and_then(|p| p.rsplit('/').next()) == Some(stem)
+        });
+        let rgd = poz2_rgd::RgdFile::parse(&live.vfs.read(&path.expect(stem)).unwrap()).unwrap();
+        let retail = rgd.root.get_path(&["weapon_bag", "fx_munition_name"]).and_then(|v| v.as_str()).expect(stem);
+        let munition = munitions::munition_of_emplacement_round(kind).expect("it bursts");
+        assert!(munition.spec().retail.eq_ignore_ascii_case(retail), "{stem}: {munition:?}, retail {retail}");
+    }
 }
 
 /// Every commander card that strikes from off the map: marked in red until its last blast,

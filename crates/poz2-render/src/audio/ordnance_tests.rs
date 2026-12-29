@@ -529,6 +529,138 @@ fn m85_propaganda_shells_are_heard_from_the_guns_to_the_leaflets() {
     }
 }
 
+/// #54: a called-in phosphorus shell is heard bursting where it lands, and a smoke shell, which
+/// flies as plain artillery, does not sound like high explosive.
+#[test]
+fn called_in_phosphorus_is_heard_landing_and_smoke_is_not() {
+    use poz2_sim::commanders::offmap_screens::{OffmapScreen, PendingScreenShell};
+    for (kind, bursts) in [(OffmapScreen::WhitePhosphorus, 1), (OffmapScreen::Smoke, 0)] {
+        let mut w = flat();
+        w.m50.pending_screens.push(PendingScreenShell {
+            x: 10.0,
+            z: 4.0,
+            secs: 4.0,
+            kind,
+            team: 0,
+            player: 0,
+            source_name: String::new(),
+        });
+        let (mut sim, mut l) = listen(w);
+        l.hear(&sim, SIM_DT);
+        l.sit_through(&mut sim, 5.0);
+        let heard = l.times_of("Phosphorus");
+        assert_eq!(heard.len(), bursts, "{kind:?}: {:?}", l.heard);
+        assert!(heard.iter().all(|t| (t - 4.0).abs() < 0.5), "{heard:?}");
+        assert!(l.heard.iter().all(|h| !h.from.contains("Explosion")), "{kind:?}: {:?}", l.heard);
+    }
+}
+
+/// #54: a mortar pit's shells are heard coming down. A phosphorus one has no blast, so its burst
+/// is played as it lands; a high-explosive one bursts with its blast alone, and what is still in
+/// the tube is not heard.
+#[test]
+fn pit_rounds_are_heard_coming_down() {
+    use crate::british_emplacement_tests::{emplacement, grant_improved_fortification};
+    use poz2_sim::construction::emplacement_abilities::EmplacementAbility as E;
+    for (ability, bursts) in [(E::MortarPhosphorusBarrage, 4), (E::MortarSmokeBarrage, 0), (E::MortarBarrage, 0)] {
+        let mut w = flat();
+        w.squads.clear();
+        w.players[0].resources.munitions = 500.0;
+        grant_improved_fortification(&mut w);
+        let pit = emplacement(&mut w, poz2_sim::FieldDefenseKind::MortarPit, -60.0, 0.0);
+        w.apply_commands(
+            0,
+            &[
+                poz2_sim::SimCommand::ToggleEmplacementHoldFire { defense_id: pit },
+                poz2_sim::SimCommand::EmplacementAbility { defense_id: pit, ability, x: 0.0, z: 0.0 },
+            ],
+        );
+        let (mut sim, mut l) = listen(w);
+        l.hear(&sim, SIM_DT);
+        // When each shell comes down, by its landing point.
+        let mut lands: std::collections::BTreeMap<(u32, u32), f32> = std::collections::BTreeMap::new();
+        for _ in 0..(40.0 / SIM_DT) as u32 {
+            sim.world.step();
+            l.hear(&sim, SIM_DT);
+            for r in sim.world.emplacement_rounds_in_flight() {
+                lands.insert((r.at.0.to_bits(), r.at.1.to_bits()), l.clock + r.secs_left);
+            }
+        }
+        let mut lands: Vec<f32> = lands.into_values().collect();
+        lands.sort_by(f32::total_cmp);
+        assert!(lands.len() >= 3, "{ability:?}: {lands:?}");
+        let whines = l.times_of("MortarIncoming");
+        assert_eq!(whines.len(), lands.len(), "{ability:?}: a whine for each shell: {:?}", l.heard);
+        for (whine, land) in whines.iter().zip(&lands) {
+            let lead = land - whine;
+            assert!(lead > 0.0 && lead <= INCOMING_WHISTLE_LEAD_SECS + 0.01, "{ability:?}: {lead} s ahead");
+        }
+        let heard = l.times_of("Phosphorus");
+        assert_eq!(heard.len(), bursts, "{ability:?}: {:?}", l.heard);
+        // A bomb's own blast, once for each of the barrage's three.
+        let bombs = if ability == E::MortarBarrage { 3 } else { 0 };
+        assert_eq!(l.times_of("MediumBlast").len(), bombs, "{ability:?}: {:?}", l.heard);
+        assert!(heard.iter().zip(&lands).all(|(h, land)| (h - land).abs() <= 2.0 * SIM_DT + 0.01), "{heard:?} {lands:?}");
+    }
+}
+
+/// Unmuting, or skipping ahead, in the middle of a pit's barrage plays nothing back.
+#[test]
+fn a_pit_barrage_missed_is_not_heard_later() {
+    use crate::british_emplacement_tests::{emplacement, grant_improved_fortification};
+    use poz2_sim::construction::emplacement_abilities::EmplacementAbility as E;
+    let mut w = flat();
+    w.squads.clear();
+    w.players[0].resources.munitions = 500.0;
+    grant_improved_fortification(&mut w);
+    let pit = emplacement(&mut w, poz2_sim::FieldDefenseKind::MortarPit, -60.0, 0.0);
+    let ability = E::MortarPhosphorusBarrage;
+    w.apply_commands(0, &[poz2_sim::SimCommand::EmplacementAbility { defense_id: pit, ability, x: 0.0, z: 0.0 }]);
+    let left = |w: &SimWorld| w.emplacement_rounds_in_flight().map(|r| r.secs_left).fold(f32::MAX, f32::min);
+    while left(&w) > LANDED_WITHIN_SECS + 1.0 {
+        w.step();
+    }
+    let (mut sim, mut l) = listen(w);
+    // Skipped over with seconds still to fly.
+    l.hear(&sim, SIM_DT);
+    let flying = sim.world.clone();
+    for _ in 0..(20.0 / SIM_DT) as u32 {
+        sim.world.step();
+    }
+    l.hear(&sim, SIM_DT);
+    assert!(l.times_of("Phosphorus").is_empty(), "{:?}", l.heard);
+    // Muted until just before it lands: its whine is over.
+    sim.world = flying;
+    while left(&sim.world) > 0.3 {
+        sim.world.step();
+    }
+    let (sim, mut l) = listen(sim.world);
+    l.learn(&sim);
+    l.hear(&sim, SIM_DT);
+    assert!(l.heard.is_empty(), "{:?}", l.heard);
+}
+
+/// Skipping over a barrage in a replay does not set all its shells off at once.
+#[test]
+fn phosphorus_skipped_over_is_not_heard_landing() {
+    use poz2_sim::commanders::offmap_screens::{OffmapScreen, PendingScreenShell};
+    let mut w = flat();
+    w.m50.pending_screens.push(PendingScreenShell {
+        x: 10.0,
+        z: 4.0,
+        secs: 9.0,
+        kind: OffmapScreen::WhitePhosphorus,
+        team: 0,
+        player: 0,
+        source_name: String::new(),
+    });
+    let (mut sim, mut l) = listen(w);
+    l.hear(&sim, SIM_DT);
+    sim.world.m50.pending_screens.clear();
+    l.hear(&sim, SIM_DT);
+    assert!(l.times_of("Phosphorus").is_empty(), "{:?}", l.heard);
+}
+
 /// A patrol is heard coming in, not from the moment it is overhead, and a bomber's stick is
 /// heard falling before it hits.
 #[test]

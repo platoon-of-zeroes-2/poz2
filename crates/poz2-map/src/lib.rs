@@ -30,12 +30,16 @@ pub mod clumps;
 pub mod community_maps;
 pub mod cover_table;
 pub mod crush;
+pub mod decks;
+pub mod decks_table;
 pub mod holds;
 pub mod sight;
 pub mod large_props;
+pub mod painted_ice;
 pub mod playable_frame;
 pub mod portable_math;
 pub mod solids;
+pub mod type_cover;
 pub mod vehicle_props;
 pub mod walls;
 pub mod water;
@@ -56,12 +60,16 @@ pub use community_maps::{
     CommunityMap, CommunityMapScan, IssueLevel, MapIssue, MapSpawn, check_map_file,
     community_map_roots, scan_community_maps, user_maps_dir,
 };
-pub use cover_table::{RETAIL_PROP_COVER, retail_cover_level};
+pub use cover_table::{
+    RETAIL_PROP_COVER, RETAIL_PROP_COVER_SIDES, retail_cover_level, retail_cover_sides,
+};
 pub use crush::{
     CrushTier, HEDGEROW_HP, HEDGEROW_SIMBOX, RETAIL_PROP_CRUSH, crush_profile_for_prop,
     PropDurability, RetailPropRow, hedgerow_footprint, is_heavy_hedgerow, retail_crush_profile,
     retail_prop_durability,
 };
+pub use decks::{MapDecks, RetailWalkDeck, retail_walk_deck};
+pub use painted_ice::{FrozenBasins, PaintedIce};
 pub use holds::{CLOSED_HOUSES, RETAIL_HOLDS, is_retail_hold, retail_hold};
 pub use sight::{
     RETAIL_HOUSES_SEEN_THROUGH, RETAIL_SIGHT_BLOCKERS, house_blocks_sight, retail_sight_blocker,
@@ -463,6 +471,22 @@ pub struct CoverObject {
     pub max_hp: f32,
     /// A hedgerow segment ([`is_heavy_hedgerow`]): infantry cannot walk through it.
     pub blocks_infantry: bool,
+    /// Retail `is_cover_directional`: it shelters a man only while it stands between him and
+    /// the shooter. Without it the cover is all round.
+    #[serde(default = "has_a_side")]
+    pub directional: bool,
+    /// Retail `is_shoot_through`: a bush or wire fence. A shot that crosses it finds its target
+    /// in this cover, wherever the target stands.
+    #[serde(default)]
+    pub shoot_through: bool,
+    /// How far past its box the cover it stamped into [`CoverGrid::cells`] can reach (m).
+    #[serde(default)]
+    pub halo_m: f32,
+}
+
+/// [`CoverObject::directional`] of a prop saved without it.
+fn has_a_side() -> bool {
+    true
 }
 
 impl Default for CoverObject {
@@ -483,6 +507,9 @@ impl Default for CoverObject {
             hp: 140.0,
             max_hp: 140.0,
             blocks_infantry: false,
+            directional: true,
+            shoot_through: false,
+            halo_m: 0.0,
         }
     }
 }
@@ -1674,6 +1701,7 @@ impl ScenarioMap {
         let map =
             Self::from_sgb_bytes_with_folders(vfs_base, info, &sgb_bytes, Some(&ebp_folders))?;
         map.set_uses_ice(uses_ice);
+        map.read_painted_ice(&sgb_bytes, vfs);
         Ok(map)
     }
 
@@ -1783,7 +1811,8 @@ impl ScenarioMap {
     /// BUG-444 (M79): stamp Negative (red) cover on every open cover cell over shallow
     /// water (deeper than [`SHALLOW_WATER_MIN_DEPTH_M`]). Deep cells are stamped too, so a
     /// unit somehow standing there is never better off. Light and Heavy cells (a wall on a
-    /// bank, sandbags in a ford) keep their cover. Returns the number of cells stamped.
+    /// bank, sandbags in a ford) keep their cover, and so does the water under a bridge: who
+    /// crosses there walks on the deck. Returns the number of cells stamped.
     pub fn stamp_shallow_water_negative_cover(&mut self) -> usize {
         let (pw, ph) = (self.info.playable_width, self.info.playable_height);
         let (gw, gh) = (self.cover.width, self.cover.height);
@@ -1794,6 +1823,7 @@ impl ScenarioMap {
         if mask.is_dry() {
             return 0;
         }
+        let decks = self.decks();
         let mut stamped = 0usize;
         for gz in 0..gh {
             for gx in 0..gw {
@@ -1802,7 +1832,11 @@ impl ScenarioMap {
                     continue;
                 }
                 let (wx, wz) = self.cover.cell_center_world(gx, gz, pw, ph);
-                if classify_water_depth(mask.depth_at(self, wx, wz)) != WaterDepthClass::Dry {
+                if classify_water_depth(mask.depth_at(self, wx, wz)) != WaterDepthClass::Dry
+                    && !decks
+                        .height_at(wx, wz, |_| true)
+                        .is_some_and(|deck| mask.plane_at(wx, wz).is_none_or(|water| deck > water))
+                {
                     self.cover.cells[i] = COVER_CELL_NEGATIVE;
                     stamped += 1;
                 }
@@ -2481,6 +2515,10 @@ pub struct CoverClass {
     pub half_depth: f32,
     /// Tanks crush it and explosions break it ([`CoverGrid::destroy_objects_near`]).
     pub destructible: bool,
+    /// Its cover has a side ([`CoverObject::directional`]).
+    pub directional: bool,
+    /// Shots go through it ([`CoverObject::shoot_through`]).
+    pub shoot_through: bool,
 }
 
 impl CoverClass {
@@ -2491,6 +2529,8 @@ impl CoverClass {
             half_len,
             half_depth,
             destructible: true,
+            directional: true,
+            shoot_through: false,
         }
     }
 }
@@ -2524,8 +2564,19 @@ const CRATES: CoverClass = CoverClass::new(1, 3.0, 1.8, 1.1);
 /// ([`cover_table::RETAIL_PROP_COVER`]): wooden fences, crates, corpses and sandbag piles
 /// are Light; haystacks, sandbag walls, stone walls, tank traps and wrecks are Heavy. The
 /// name and folder rules below keep each prop's footprint and cover the blueprints retail
-/// gives no `obj_cover_ext` (hedgerows, tall fences).
+/// gives no `obj_cover_ext` (hedgerows, tall fences). Whether the cover has a side and lets
+/// shots through is retail's too ([`cover_table::RETAIL_PROP_COVER_SIDES`]).
 pub fn classify_cover_prop(ebp_name: &str, ebp_folder: Option<&str>) -> Option<CoverClass> {
+    let (directional, shoot_through) = retail_cover_sides(ebp_name);
+    cover_class_of(ebp_name, ebp_folder).map(|class| CoverClass {
+        directional,
+        shoot_through,
+        ..class
+    })
+}
+
+/// Level and footprint of [`classify_cover_prop`].
+fn cover_class_of(ebp_name: &str, ebp_folder: Option<&str>) -> Option<CoverClass> {
     let heuristic = heuristic_cover_prop(ebp_name, ebp_folder);
     let in_buildings = ebp_folder.is_some_and(|folder| {
         let f = folder.to_ascii_lowercase().replace('\\', "/");
@@ -2818,24 +2869,19 @@ pub fn tcvr_cover_cell(v: u8) -> Option<u8> {
 
 /// Seed `cells` (`gw` x `gh`, engine rows) from the body of a retail `TCVR` chunk.
 ///
-/// BUG-401 (M75): the chunk is `u32 version, u32 width, u32 height` and then one byte per
-/// half-metre column (`2 * width` x `height` bytes over the playable area), already in
-/// engine row order: on Red Ball Express 96 % of its `tp_water` cells lie under the
-/// river's water plane read this way and 76 % with the rows reversed. The old reader took
-/// every second byte, reversed the rows and called any painted byte Light cover, so
-/// City 17's negative squares and every ford read as yellow cover. A grid cell takes the
-/// painted type that covers at least half of it.
+/// The chunk paints one byte a metre, rows from relic `-Z` ([`type_cover::read_type_cover`]).
+/// Read so, the painted `tp_water` of the installed maps lies in their flooded basins. BUG-401
+/// had read it as half-metre columns in engine row order, which laid the painted cover in the
+/// wrong places. A grid cell takes the painted type that covers at least half of it.
 pub fn seed_retail_tcvr_cover(data: &[u8], cells: &mut [u8], gw: usize, gh: usize) -> usize {
-    if data.len() < 12 || gw == 0 || gh == 0 || cells.len() < gw * gh {
+    if gw == 0 || gh == 0 || cells.len() < gw * gh {
         return 0;
     }
-    let tw = u32::from_le_bytes([data[4], data[5], data[6], data[7]]) as usize;
-    let th = u32::from_le_bytes([data[8], data[9], data[10], data[11]]) as usize;
-    let w = tw * 2;
-    if tw == 0 || th == 0 || 12 + w * th > data.len() {
+    let Some(type_cover::TypeCoverGrid { cols: w, rows: th, cells: body }) =
+        type_cover::read_type_cover(data)
+    else {
         return 0;
-    }
-    let body = &data[12..12 + w * th];
+    };
     let mut seeded = 0usize;
     for gz in 0..gh {
         let (z0, z1) = (gz * th / gh, ((gz + 1) * th / gh).max(gz * th / gh + 1).min(th));
@@ -2936,6 +2982,8 @@ fn build_cover_grid(
             half_len,
             half_depth,
             destructible,
+            directional,
+            shoot_through,
         } = class;
 
         // Extract horizontal unit tangent & normal from ENTI 3x3 rotation matrix
@@ -2988,6 +3036,9 @@ fn build_cover_grid(
                 max_hp,
                 // The nav grid's solid box stops soldiers; this flag means a hedgerow.
                 blocks_infantry: false,
+                directional,
+                shoot_through,
+                halo_m: CLUMP_COVER_SKIRT_M,
             };
             stamp_clump_cover(
                 &object,
@@ -3020,6 +3071,9 @@ fn build_cover_grid(
                 hp: max_hp,
                 max_hp,
                 blocks_infantry: false,
+                directional,
+                shoot_through,
+                halo_m: large_props::LARGE_PROP_COVER_SKIRT_M,
             };
             stamp_clump_cover(
                 &object,
@@ -3049,6 +3103,9 @@ fn build_cover_grid(
             hp: max_hp,
             max_hp,
             blocks_infantry,
+            directional,
+            shoot_through,
+            halo_m: radius_m - half_len.min(half_depth),
         });
 
         // Fractional cell coordinates of the prop; a cell joins the halo when its
@@ -5018,6 +5075,26 @@ mod m21_cover_tests {
         assert_eq!(grave.level, 2);
         let trap = classify_cover_prop("soviet_tank_trap_01", None).expect("tank trap");
         assert_eq!(trap.level, 2);
+    }
+
+    #[test]
+    fn prop_cover_sides_are_sorted_and_reach_the_class() {
+        assert!(RETAIL_PROP_COVER_SIDES.windows(2).all(|w| w[0].0 < w[1].0));
+        for &(stem, directional, shoot_through) in RETAIL_PROP_COVER_SIDES {
+            assert_ne!((directional, shoot_through), (true, false), "{stem} is the usual kind");
+            assert!(retail_cover_level(stem).is_some(), "{stem} is no cover");
+            assert_eq!(retail_cover_sides(stem), (directional, shoot_through));
+            if let Some(class) = classify_cover_prop(stem, None) {
+                let sides = (class.directional, class.shoot_through);
+                assert_eq!(sides, (directional, shoot_through), "{stem}");
+            }
+        }
+        // A stone wall and a hedgerow, which retail gives no cover of its own.
+        for stem in ["rough_m_01", "wild_hedge_01"] {
+            assert_eq!(retail_cover_sides(stem), (true, false), "{stem}");
+        }
+        let bush = classify_cover_prop("bush_row_01", None).expect("a bush");
+        assert!(!bush.directional && bush.shoot_through);
     }
 
     /// Bocage pieces take retail's simbox, thick enough that infantry cannot slip through.

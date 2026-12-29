@@ -109,3 +109,32 @@ fn m79_shallow_water_is_negative_cover_and_keeps_positive_cover() {
     assert_eq!(map.stamp_shallow_water_negative_cover(), 0);
     assert_eq!(map.cover.cells.iter().filter(|&&c| c == COVER_CELL_NEGATIVE).count(), stamped);
 }
+
+/// Issue #118: a squad on a bridge was in the open water below it. The river under the deck
+/// paints no red cover; the river beside the bridge does.
+#[test]
+fn water_under_a_bridge_deck_paints_no_red_cover() {
+    let (pw, ph) = (64.0, 32.0);
+    let red = |map: &ScenarioMap, x: f32, z: f32| map.cover.is_negative_cover_at_world(x, z, pw, ph);
+    // From the dry bank at x = 0 out over the ford, its deck level with the bank.
+    let mut map = ford_map("m79-synthetic-ford-bridge");
+    map.placed_entities.push(crate::PlacedEntity {
+        id: 5,
+        ebp_name: "bridge_15_01".into(),
+        basis_x: [1.0, 0.0, 0.0],
+        basis_y: [0.0, 1.0, 0.0],
+        basis_z: [0.0, 0.0, 1.0],
+        pos: [-8.0, 11.1 - 3.89, 0.0],
+    });
+    assert!(map.stamp_shallow_water_negative_cover() > 0);
+    for x in [-15.0, -9.0, -3.0] {
+        assert!(!red(&map, x, 1.0), "on the deck at {x}");
+        assert!(red(&map, x, 9.0), "in the ford at {x}");
+    }
+    // The same deck sunk under the water keeps nobody dry.
+    let mut sunk = ford_map("m79-synthetic-ford-sunk-bridge");
+    sunk.placed_entities = map.placed_entities.clone();
+    sunk.placed_entities[0].pos[1] = 9.8 - 3.89;
+    sunk.stamp_shallow_water_negative_cover();
+    assert!(red(&sunk, -9.0, 1.0));
+}

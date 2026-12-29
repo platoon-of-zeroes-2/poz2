@@ -15,12 +15,12 @@ use crate::ui_chrome::NoChrome;
 /// The sheet everything lies on.
 pub(super) const MATTE: Color = Color::srgba(14.0 / 255.0, 17.0 / 255.0, 20.0 / 255.0, 0.84);
 const MATTE_LIT: Color = Color::srgba(34.0 / 255.0, 37.0 / 255.0, 40.0 / 255.0, 0.92);
-pub(super) const HAIRLINE: Color = Color::srgba(0.93, 0.90, 0.82, 0.16);
+pub(crate) const HAIRLINE: Color = Color::srgba(0.93, 0.90, 0.82, 0.16);
 /// `#c9a65b`.
-pub(super) const ACCENT: Color = Color::srgb(201.0 / 255.0, 166.0 / 255.0, 91.0 / 255.0);
-pub(super) const IVORY: Color = Color::srgb(0.97, 0.94, 0.86);
-pub(super) const TEXT: Color = Color::srgb(0.76, 0.75, 0.71);
-pub(super) const FAINT: Color = Color::srgb(0.56, 0.56, 0.54);
+pub(crate) const ACCENT: Color = Color::srgb(201.0 / 255.0, 166.0 / 255.0, 91.0 / 255.0);
+pub(crate) const IVORY: Color = Color::srgb(0.97, 0.94, 0.86);
+pub(crate) const TEXT: Color = Color::srgb(0.76, 0.75, 0.71);
+pub(crate) const FAINT: Color = Color::srgb(0.56, 0.56, 0.54);
 
 /// How a flat button is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,7 +51,7 @@ pub(super) struct FlatLabel;
 pub(super) struct Mark;
 
 /// A flat button as wide as `width`; one of a set width shrinks its letters to fit.
-pub(super) fn flat_button(
+pub(crate) fn flat_button(
     parent: &mut ChildBuilder<'_>,
     kind: impl Bundle,
     label: &str,
@@ -125,7 +125,7 @@ pub(super) fn flat_card(parent: &mut ChildBuilder<'_>, marker: impl Bundle, body
     parent.spawn((node, NoChrome, BackgroundColor(MATTE), BorderColor(HAIRLINE), marker)).with_children(body);
 }
 
-pub(super) fn hairline(parent: &mut ChildBuilder<'_>) {
+pub(crate) fn hairline(parent: &mut ChildBuilder<'_>) {
     parent.spawn((
         Node { width: Val::Percent(100.0), height: Val::Px(1.0), flex_shrink: 0.0, ..default() },
         BackgroundColor(HAIRLINE),

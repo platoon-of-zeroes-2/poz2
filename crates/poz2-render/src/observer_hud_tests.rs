@@ -222,9 +222,12 @@ fn the_drain_is_what_the_trailing_team_loses() {
 #[test]
 fn replay_names_come_from_the_recording() {
     let sim = four_v_four();
-    let saved = ReplayNames { names: vec!["Anna".into(), "  ".into(), String::new()], computers: vec![1] };
+    let names = vec!["Anna".into(), "  ".into(), String::new(), "CPU".into()];
+    let saved = ReplayNames { names, computers: vec![1, 3] };
     let name = |i| viewer_seat_name(&sim, i, Some(&saved));
-    assert_eq!([name(0), name(1), name(2), name(7)], ["Anna", "CPU", "Player 3", "Player 8"].map(String::from));
+    // Computers go by their number, as they did in the match itself.
+    let want = ["Anna", "CPU 2", "Player 3", "CPU 4", "Player 8"].map(String::from);
+    assert_eq!([name(0), name(1), name(2), name(3), name(7)], want);
     assert!(viewer_seat_is_ai(&sim, 1, Some(&saved)) && !viewer_seat_is_ai(&sim, 2, Some(&saved)));
     assert_eq!(viewer_seat_name(&sim, 0, None), "Oberfeldwebel Longname-Player");
     assert_eq!(viewer_seat_name(&sim, 99, None), "");
@@ -391,6 +394,35 @@ fn the_overlay_fits_beside_the_replay_bar_at_every_size() {
         let roster = app.world_mut().query_filtered::<&Visibility, With<crate::qol::UnitBarRoot>>();
         let mut roster = roster;
         assert_eq!(*roster.single(app.world()), Visibility::Hidden, "{what}: it makes room for the second team");
+    }
+}
+
+/// Who really plays an army stands behind the name on its strip, whole, however long the name:
+/// what the network knows while a match is watched live, no more than the file does in a replay.
+#[test]
+fn a_strip_says_who_plays_for_its_player() {
+    for (w, h) in [(1280.0, 720.0), (3840.0, 2160.0)] {
+        let mut sim = four_v_four();
+        for pid in 0..8u8 {
+            sim.world.apply_commands(pid, &[SimCommand::SetAiTakeover { enabled: true }]);
+        }
+        let mut app = caster_app(w, h, sim);
+        let names = |app: &mut App| -> Vec<String> {
+            assert_eq!(cut_texts(app), Vec::<String>::new(), "{w}x{h}");
+            let mut texts = app.world_mut().query::<(&CasterText, &Text)>();
+            texts.iter(app.world()).filter(|(t, _)| matches!(t, CasterText::Name(..))).map(|(_, t)| t.0.clone()).collect()
+        };
+        let recorded = names(&mut app);
+        assert_eq!(recorded.iter().filter(|n| n.ends_with(" (AI)")).count(), 8, "{recorded:?}");
+
+        app.world_mut().resource_mut::<ObserverHud>().mode = ViewerMode::Spectator;
+        let person = |i| SlotController::Human { name: format!("Feldmarschall Name {i}"), connected: i % 2 == 0 };
+        app.world_mut().resource_mut::<SimResource>().slot_controllers = (0..8).map(person).collect();
+        app.world_mut().run_system_cached(paint_observer_hud).unwrap();
+        app.world_mut().run_schedule(PostUpdate);
+        let live = names(&mut app);
+        let tagged = |tag: &str| live.iter().filter(|n| n.starts_with("Feld") && n.ends_with(tag)).count();
+        assert_eq!((tagged(" (AI Copilot)"), tagged(" (Dropped - AI)")), (4, 4), "{live:?}");
     }
 }
 

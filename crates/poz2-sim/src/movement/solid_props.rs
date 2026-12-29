@@ -37,7 +37,9 @@ pub struct SolidRowFacts {
 /// Why a blueprint that closes the ground has no row in the solid table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SolidSkip {
-    /// `wall_ext` or `vaultable_ext`: a row of [`poz2_map::RETAIL_WALL_PROPS`].
+    /// A row of [`poz2_map::RETAIL_WALL_PROPS`] that another rule stands on the grid:
+    /// `vaultable_ext`, or `wall_ext` on a cover prop. A pipe, a container or a crane has
+    /// `wall_ext` too and gives no cover; it is a solid prop like any other (issue #133).
     Wall,
     /// `hold_ext/num_slots`: a garrisonable house.
     House,
@@ -120,7 +122,8 @@ pub fn retail_solid_verdict(
     }
     let half_x = num(root, &["entity_blueprint_ext", "simbox", "scale", "x"]);
     let half_z = num(root, &["entity_blueprint_ext", "simbox", "scale", "z"]);
-    let skip = if root.get("wall_ext").is_some() || root.get("vaultable_ext").is_some() {
+    let is_cover = poz2_map::classify_cover_prop(stem, folder).is_some();
+    let skip = if root.get("vaultable_ext").is_some() || (root.get("wall_ext").is_some() && is_cover) {
         Some(SolidSkip::Wall)
     } else if root.get_path(&["hold_ext", "num_slots"]).is_some() {
         Some(SolidSkip::House)
@@ -128,7 +131,7 @@ pub fn retail_solid_verdict(
         Some(SolidSkip::Point)
     } else if crate::construction::bridges::retail_bridge(stem).is_some() {
         Some(SolidSkip::Bridge)
-    } else if poz2_map::classify_cover_prop(stem, folder).is_some() {
+    } else if is_cover {
         Some(SolidSkip::Cover)
     } else if half_x <= 0.0 || half_z <= 0.0 {
         Some(SolidSkip::NoBox)

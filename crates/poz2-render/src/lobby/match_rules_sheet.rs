@@ -1,5 +1,5 @@
 //! The Match Rules sheet: every rule of the match, the few everybody sets over the many nobody
-//! has to touch, and the line in the lobby that sums them up.
+//! has to touch. The lobby itself lists those that differ ([`super::rules_card`]).
 //!
 //! The rules are [`poz2_sim::MatchRules`], plus the three of the lobby itself: the side of the map
 //! Team 1 starts on, who may watch a server's match, and an offline match with the fog lifted. Only who hosts may change them
@@ -11,10 +11,8 @@ use poz2_sim::{MatchRules, VictoryMode};
 use super::*;
 use crate::coop_hud::ExtraRule;
 
-/// Parts of the summary line: points, resources, starts, fog, and how many more rules differ.
-pub(super) const SUMMARY_PARTS: usize = 5;
 const SHEET_W: f32 = 900.0;
-const WATCH_LABEL: &str = "Live Spectating (Watch Live)";
+pub(super) const WATCH_LABEL: &str = "Live Spectating (Watch Live)";
 
 /// The rules a host is likely to change.
 pub const STANDARD_RULES: [MatchRuleField; 3] =
@@ -127,8 +125,7 @@ pub(super) fn reset(state: &mut LobbyState) {
     if !state.set_match_rules(MatchRules::lobby_default()) {
         return;
     }
-    let sides = if state.session_view.is_some() { MapSides::Standard } else { MapSides::Random };
-    set_map_sides(state, sides);
+    set_map_sides(state, standard_sides(state));
     set_watch_policy(state, SpectatorPolicy::default());
     state.reveal_map = false;
     state.status_text = "The match rules are the standard ones again.".into();
@@ -137,6 +134,11 @@ pub(super) fn reset(state: &mut LobbyState) {
 // ---------------------------------------------------------------------------------------
 // Map sides
 // ---------------------------------------------------------------------------------------
+
+/// What a new lobby starts with.
+pub(super) fn standard_sides(state: &LobbyState) -> MapSides {
+    if state.session_view.is_some() { MapSides::Standard } else { MapSides::Random }
+}
 
 /// Which end of the map Team 1 starts on, and its name. The server settles a coin toss at once,
 /// so a room never shows one.
@@ -236,13 +238,13 @@ fn set_watch_policy(state: &mut LobbyState, policy: SpectatorPolicy) {
 }
 
 // ---------------------------------------------------------------------------------------
-// The summary
+// In words
 // ---------------------------------------------------------------------------------------
 
 /// Who sets the rules, over the sections.
 pub(super) fn owner_line(state: &LobbyState) -> &'static str {
     if state.sets_rules() {
-        "Click a value to change it. Rules that differ from a standard match are gold in the lobby."
+        "Click a value to change it. The lobby lists the rules that differ from a standard match."
     } else {
         "The host sets the rules of this match; they are here to read."
     }
@@ -258,34 +260,6 @@ fn other_changes(rules: &MatchRules) -> usize {
         .count()
 }
 
-/// The parts of `VP 500 \u{b7} Standard Res \u{b7} Standard Start \u{b7} Fog ON \u{b7} +2`, and whether each
-/// differs from a standard match.
-pub(super) fn summary(state: &LobbyState) -> Vec<(String, bool)> {
-    let (rules, standard) = (state.shown_rules(), MatchRules::lobby_default());
-    let points = match rules.victory_mode {
-        VictoryMode::VictoryPoints(n) => format!("VP {n}"),
-        VictoryMode::Annihilation => "Annihilation".into(),
-    };
-    let resources = if rules.resource_rate == standard.resource_rate { "Standard Res" } else { "High Res" };
-    let start = match match_rule_value_text(&rules, MatchRuleField::StartPositions).as_str() {
-        picked if rules.team_start_pick => picked.to_string(),
-        order => format!("{order} Start"),
-    };
-    let moved = (rules.team_start_pick, rules.starting_positions) != (standard.team_start_pick, standard.starting_positions);
-    let fog = if state.reveal_map && state.m41_button_shown(M41LobbyButton::Fog) { ("Fog OFF", true) } else { ("Fog ON", false) };
-    let mut parts = vec![
-        (points, rules.victory_mode != standard.victory_mode),
-        (resources.to_string(), rules.resource_rate != standard.resource_rate),
-        (start, moved),
-        (fog.0.to_string(), fog.1),
-    ];
-    let more = other_changes(&rules);
-    if more > 0 {
-        parts.push((format!("+{more}"), true));
-    }
-    parts
-}
-
 /// The rules a recorded match was played by, for its card.
 pub(super) fn rules_line(rules: &MatchRules) -> String {
     let victory = match rules.victory_mode {
@@ -297,11 +271,4 @@ pub(super) fn rules_line(rules: &MatchRules) -> String {
         0 => format!("{victory}  \u{b7}  {resources} resources"),
         n => format!("{victory}  \u{b7}  {resources} resources  \u{b7}  {n} special rules"),
     }
-}
-
-pub(super) fn summary_part(state: &LobbyState, n: usize) -> (String, Color) {
-    let parts = summary(state);
-    let Some((part, changed)) = parts.get(n) else { return (String::new(), MUTED) };
-    let gap = if n + 1 < parts.len() { "  \u{b7}  " } else { "" };
-    (format!("{part}{gap}"), if *changed { GOLD } else { PAPER })
 }

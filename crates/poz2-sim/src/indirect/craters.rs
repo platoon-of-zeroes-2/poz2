@@ -24,30 +24,38 @@ pub const MAX_CRATERS: usize = 800;
 pub const CRATER_MERGE_DIST_M: f32 = 0.8;
 /// Demolition-charge crater radius (m): a deep bowl that gives Heavy (green) cover.
 pub const DEMO_CRATER_RADIUS_M: f32 = 5.0;
-/// Demolition-charge crater depth (m).
-pub const DEMO_CRATER_DEPTH_M: f32 = 1.1;
-/// Shell craters: radius and depth bounds (m).
+/// Demolition-charge crater depth (m): `explosion_ext/terrain_hit/deformation/vertical_scale`
+/// 0.005 of the commando, assault engineer and AVRE charges, times the lowest red level of
+/// `simulation/deformdata/mortar_crater.tga` under its neutral 128. (`demo_charge_mp` alone digs
+/// less, 0.0015; the sim has one depth for them all.)
+pub const DEMO_CRATER_DEPTH_M: f32 = 0.615;
+/// Shell craters: radius and depth bounds (m). The depths run from a mortar bomb's
+/// (`vertical_scale` 0.0015 on `mortar_crater.tga`) to a satchel charge's (0.004).
 pub const SHELL_CRATER_MIN_RADIUS_M: f32 = 2.0;
 pub const SHELL_CRATER_MAX_RADIUS_M: f32 = 3.2;
-pub const SHELL_CRATER_MIN_DEPTH_M: f32 = 0.25;
-pub const SHELL_CRATER_MAX_DEPTH_M: f32 = 0.55;
+pub const SHELL_CRATER_MIN_DEPTH_M: f32 = 0.18;
+pub const SHELL_CRATER_MAX_DEPTH_M: f32 = 0.45;
 
-/// Crater floor (Milestone 32): how much deeper than a crater's sim `depth` the renderer
-/// digs its terrain mesh (`poz2-render` `terrain::CRATER_DEPTH_SCALE`).
-pub const CRATER_FLOOR_DEPTH_SCALE: f32 = 1.45;
+/// How much deeper than a crater's sim `depth` the ground is dug, here and in the terrain
+/// mesh (`poz2-render` `terrain::CRATER_DEPTH_SCALE` is this one). The depths above are the
+/// game's own, so nothing is added.
+pub const CRATER_FLOOR_DEPTH_SCALE: f32 = 1.0;
 /// Height of a crater's churned-dirt lip on the rim, as a fraction of the dug depth
 /// (`terrain::CRATER_LIP_FRACTION`).
 pub const CRATER_FLOOR_LIP_FRACTION: f32 = 0.22;
 /// Half width of the lip ridge, as a fraction of the crater radius.
 pub const CRATER_FLOOR_LIP_WIDTH: f32 = 0.14;
-/// Stacked craters dig linearly to this depth (m), then level off softly...
-pub const CRATER_FLOOR_STACK_KNEE_M: f32 = 1.4;
-/// ...and never reach this one, however many shells land in one spot (no pits).
-pub const CRATER_FLOOR_MAX_DEPTH_M: f32 = 2.3;
+/// Stacked craters dig linearly to this depth (m), just past the deepest single one, then
+/// level off softly...
+pub const CRATER_FLOOR_STACK_KNEE_M: f32 = 0.64;
+/// ...and never reach this one, however many shells land in one spot (no pits). The game
+/// limits its stacking too (`terrain_hit/deformation/limited` true on every crater) but its
+/// limit is in no file: 0.9 is chosen, half as deep again as the deepest single crater.
+pub const CRATER_FLOOR_MAX_DEPTH_M: f32 = 0.9;
 /// Piled-up rim dirt rises linearly to this height (m), then softly...
-pub const CRATER_FLOOR_RAISE_KNEE_M: f32 = 0.35;
-/// ...up to this one.
-pub const CRATER_FLOOR_MAX_RAISE_M: f32 = 0.6;
+pub const CRATER_FLOOR_RAISE_KNEE_M: f32 = 0.2;
+/// ...up to this one, knee-high to a soldier. Chosen like the depth above.
+pub const CRATER_FLOOR_MAX_RAISE_M: f32 = 0.3;
 
 /// Vertical ground offset `r` metres from the centre of a crater `radius` wide dug
 /// `dug_depth` deep: a bowl `-dug_depth * (1 - (r/R)^2)^1.5` with a churned lip
@@ -102,11 +110,66 @@ pub fn crater_floor_stack(raw: f32) -> f32 {
     }
 }
 
+/// Ground a capture point's pedestal stands on: craters fade out toward it, so no bomb leaves
+/// the pedestal hanging over a hole.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlatGround {
+    pub x: f32,
+    pub z: f32,
+    pub radius: f32,
+}
+
+/// How far (m) past a pedestal the ground takes to give way to a crater in full.
+const PEDESTAL_EASE_M: f32 = 1.5;
+
+/// Half width (m) of a capture point's pedestal: `entity_blueprint_ext/simbox/scale` of
+/// `victory_point`, `territory_fuel_point_mp`, `territory_munitions_point_mp` and
+/// `territory_point_mp`.
+pub(crate) fn pedestal_radius_m(kind: PointKind) -> f32 {
+    match kind {
+        PointKind::Victory => 2.0,
+        PointKind::Fuel | PointKind::Munition => 1.4,
+        PointKind::Strategic => 1.3,
+    }
+}
+
+/// The ground under every capture point of the match.
+pub fn point_pedestals(world: &SimWorld) -> Vec<FlatGround> {
+    world.points.iter().map(FlatGround::under).collect()
+}
+
+impl FlatGround {
+    fn under(point: &CapturePoint) -> Self {
+        Self {
+            x: point.x,
+            z: point.z,
+            radius: pedestal_radius_m(point.kind),
+        }
+    }
+}
+
+/// The share of a crater's dig and rim the ground at `(x, z)` takes: none on a pedestal, all
+/// of it from [`PEDESTAL_EASE_M`] past one.
+pub fn crater_ground_share(flat: &[FlatGround], x: f32, z: f32) -> f32 {
+    flat.iter()
+        .map(|f| share_beside(f, x, z))
+        .fold(1.0, f32::min)
+}
+
+fn share_beside(f: &FlatGround, x: f32, z: f32) -> f32 {
+    let reach = f.radius + PEDESTAL_EASE_M;
+    let d2 = dist_sq(x, z, f.x, f.z);
+    if d2 >= reach * reach {
+        return 1.0;
+    }
+    let t = ((d2.sqrt() - f.radius) / PEDESTAL_EASE_M).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// Radii (m) of the shallowest and the deepest shell crater of those saves.
 const LEGACY_CRATER_RADII_M: (f32, f32) = (1.8, 3.5);
 
-/// Depth (m) of a crater saved before Milestone 26 (`depth == 0`), from its radius
-/// (`terrain::legacy_crater_depth`).
+/// Depth (m) of a crater saved before Milestone 26 (`depth == 0`), from its radius.
 pub fn legacy_crater_depth(radius: f32) -> f32 {
     let (min, max) = LEGACY_CRATER_RADII_M;
     let t = ((radius - min) / (max - min)).clamp(0.0, 1.0);
@@ -118,7 +181,7 @@ pub fn legacy_crater_depth(radius: f32) -> f32 {
 pub const CRATER_SCORCH_ONLY_FIRE_DIST_M: f32 = 0.75;
 
 /// Light crater `(radius, depth)` a blast of `blast_radius` digs: 2.0-3.2 m in radius,
-/// 0.25-0.55 m deep.
+/// [`SHELL_CRATER_MIN_DEPTH_M`] to [`SHELL_CRATER_MAX_DEPTH_M`] deep.
 pub fn shell_crater_size(blast_radius: f32) -> (f32, f32) {
     let r = (blast_radius * 0.65).clamp(SHELL_CRATER_MIN_RADIUS_M, SHELL_CRATER_MAX_RADIUS_M);
     let t =
@@ -132,9 +195,11 @@ pub fn shell_crater_size(blast_radius: f32) -> (f32, f32) {
 /// Blasts this wide or wider (B-4 203 mm 12 m, Sturmtiger 14 m, plane crashes) dig deep
 /// Heavy-cover craters whatever fired them (m).
 pub const HEAVY_CRATER_BLAST_RADIUS_M: f32 = 10.0;
-/// Radius and depth of the crater a 12 m blast (B-4) digs (m).
+/// Radius of the crater a 12 m blast (B-4) digs (m).
 pub const HEAVY_CRATER_RADIUS_M: f32 = 4.5;
-pub const HEAVY_CRATER_DEPTH_M: f32 = 1.3;
+/// Depth of a heavy air-dropped bomb's crater (m): `stuka_airstrike_bomb`, `vertical_scale`
+/// 0.004 on `offmap_artillery_crater.tga`, the full 128 levels deep.
+pub const HEAVY_CRATER_DEPTH_M: f32 = 0.51;
 /// Heavy craters: radius bounds (m).
 pub const HEAVY_CRATER_MIN_RADIUS_M: f32 = 3.5;
 pub const HEAVY_CRATER_MAX_RADIUS_M: f32 = 5.5;

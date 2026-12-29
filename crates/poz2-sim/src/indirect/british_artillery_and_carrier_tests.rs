@@ -6,7 +6,7 @@
 use poz2_map::portable_math::PortableMath;
 use crate::*;
 use crate::combat::flamethrowers::{
-    sapper_flamethrower, tommy_flamethrower, SAPPER_FLAMETHROWER_WEAPON,
+    sapper_flamethrower, SAPPER_FLAMETHROWER_WEAPON,
 };
 use crate::construction::emplacement_rows::{british_emplacement_row, BRITISH_MORTAR_PIT_RGM};
 use crate::indirect::base_artillery::{
@@ -721,11 +721,8 @@ fn bug110_sapper_flamethrower_is_the_live_assault_engineer_weapon() {
     let path = "attrib/weapon/aef/flame_throwers/assault_engineer_flamethrower.rgd";
     let mut live = WeaponStats::default();
     crate::stats::patch_weapon_from_rgd(&l.vfs, path, &mut live, false);
-    let offline = sapper_flamethrower(&WeaponStats::default(), None);
-    let from_db = sapper_flamethrower(
-        &WeaponStats::default(),
-        w.stats.slot_weapon(SAPPER_FLAMETHROWER_WEAPON),
-    );
+    let offline = sapper_flamethrower(None);
+    let from_db = sapper_flamethrower(w.stats.slot_weapon(SAPPER_FLAMETHROWER_WEAPON));
     for (name, wpn) in [("offline", &offline), ("live table", &from_db)] {
         assert_eq!(wpn.weapon_stem, SAPPER_FLAMETHROWER_WEAPON, "{name}");
         assert_eq!(wpn.damage, live.damage, "{name} damage");
@@ -760,20 +757,6 @@ fn bug110_sapper_flamethrower_is_the_live_assault_engineer_weapon() {
         live.cover_table.heavy.damage_multiplier, 1.25,
         "not the Tommy flamer's ×2.0"
     );
-    // The Tommy flamethrower profile stays the commander sections' weapon.
-    let mut tommy = WeaponStats::default();
-    crate::stats::patch_weapon_from_rgd(
-        &l.vfs,
-        "attrib/weapon/british/flame_throwers/tommy_flamethrower.rgd",
-        &mut tommy,
-        false,
-    );
-    let t = tommy_flamethrower(&WeaponStats::default());
-    assert_eq!(
-        (t.damage, t.range_far, t.mag_size),
-        (tommy.damage, tommy.range_far, tommy.mag_size)
-    );
-    assert_cover(&t.cover_table.heavy, &tommy.cover_table.heavy, "cover");
 }
 
 #[test]
@@ -1127,7 +1110,7 @@ fn bug115_live_carrier_packages_match_the_archive() {
     for (path, ours) in [
         (
             "attrib/weapon/british/flame_throwers/universal_carrier_ronson_flamethrower_system_mp.rgd",
-            wasp_weapon(&WeaponStats::default()),
+            wasp_weapon(),
         ),
         (
             "attrib/weapon/british/small_arms/machine_gun/light_machine_gun/vickers_k_universal_carrier.rgd",

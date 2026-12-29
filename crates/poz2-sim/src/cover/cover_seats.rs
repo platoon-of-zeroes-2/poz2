@@ -109,13 +109,15 @@ impl SimWorld {
             ^ (ruins << 48)
     }
 
-    /// BUG-453: forget the seats of squads that moved off, died or left the field.
+    /// BUG-453: forget the seats of squads that moved off, died or left the field. A crew told
+    /// to move that is still packing its gun up has not left: until it walks, nobody else is
+    /// given its places.
     pub(crate) fn m79_prune_seats(&mut self) {
         let squads = &self.squads;
         self.m79.seats.retain(|id, _| {
-            squads
-                .get(id)
-                .is_some_and(|s| s.target_pos.is_none() && s.models > 0)
+            squads.get(id).is_some_and(|s| {
+                s.models > 0 && (s.target_pos.is_none() || s.packup_timer_secs > 0.0)
+            })
         });
     }
 

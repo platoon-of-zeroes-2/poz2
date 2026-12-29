@@ -53,6 +53,12 @@ fn garrisoned_gun(sq: &poz2_sim::Squad) -> Option<u32> {
     sq.garrisoned_in.filter(|_| sq.role == SquadRole::AtGun && sq.models > 0)
 }
 
+/// Whether cannon `shot` came from the gun of `sq`: a house may hold two, or a launcher beside
+/// one.
+fn fired_by(shot: &poz2_sim::ShotEvent, sq: &poz2_sim::Squad) -> bool {
+    shot.is_cannon && shot.team == sq.team && shot.shooter_id.is_none_or(|id| id == sq.id)
+}
+
 /// The window the gun of `sq` in house `b` stands at, and whether its crew is on the way to
 /// another. A window it fires from this tick wins, then the one it stands `at` already as
 /// long as that looks the way the sim aims it, then the first of its crew's that does.
@@ -64,7 +70,7 @@ pub(crate) fn gun_window(
     at: Option<u8>,
 ) -> Option<(GarrisonWindow, bool)> {
     let slots = b.window_slots();
-    let fired = world.last_shots.iter().filter(|s| s.is_cannon && s.team == sq.team);
+    let fired = world.last_shots.iter().filter(|s| fired_by(s, sq));
     if let Some(w) = fired.filter_map(|s| slots.iter().find(|w| shot_from_window(s, w))).next() {
         return Some((*w, false));
     }
@@ -109,10 +115,7 @@ pub(crate) fn shot_muzzle(
     shot: &poz2_sim::ShotEvent,
     bounds: Option<&props::PropMeshBounds>,
 ) -> Option<(Vec3, f32)> {
-    if !shot.is_cannon {
-        return None;
-    }
-    world.squads.values().filter(|s| s.team == shot.team).find_map(|sq| {
+    world.squads.values().filter(|sq| fired_by(shot, sq)).find_map(|sq| {
         let bid = garrisoned_gun(sq)?;
         let b = world.world_buildings.iter().find(|b| b.id == bid)?;
         let w = b.window_slots().into_iter().find(|w| shot_from_window(shot, w))?;
@@ -157,7 +160,7 @@ pub(crate) fn sync_garrison_guns(
             (gun.slot, gun.out, gun.aim, gun.aim_target, gun.kick) = (w.slot, 0.0, 0.0, 0.0, 0.0);
         }
         let wall = garrison_wall_window(b, w, house_bounds(house_mesh.as_deref(), b));
-        let shot = world.last_shots.iter().find(|s| s.is_cannon && s.team == sq.team && shot_from_window(s, &w));
+        let shot = world.last_shots.iter().find(|s| fired_by(s, sq) && shot_from_window(s, &w));
         if let Some(shot) = shot.filter(|_| gun.shot_tick != world.tick) {
             gun.shot_tick = world.tick;
             gun.aim_target = garrison_aim_off(&wall, shot.to).clamp(-TURN_RAD, TURN_RAD);
@@ -208,7 +211,7 @@ pub(crate) fn sync_garrison_guns(
         } else {
             // No install: a plain tube and shield in the same places.
             let a = boxes.get_or_insert_with(|| GarrisonFigureAssets::build(&mut meshes, &mut materials));
-            let team = (sq.team as usize).min(1);
+            let side = GarrisonFigureAssets::side_of(world, sq);
             let along = (MUZZLE - PIVOT).normalize();
             let len = (MUZZLE - PIVOT).length();
             let barrel = Transform::from_translation(along * len * 0.5)
@@ -217,7 +220,7 @@ pub(crate) fn sync_garrison_guns(
             let shield = Transform::from_xyz(0.0, 0.6, SHIELD_Z).with_scale(Vec3::splat(2.0));
             for (on, mesh, mat, at) in [
                 (tube, &a.hmg_barrel, &a.mat_gun, barrel),
-                (root, &a.hmg_shield, &a.mat_helmet[team], shield),
+                (root, &a.hmg_shield, &a.mat_helmet[side], shield),
             ] {
                 let piece = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), at)).id();
                 commands.entity(on).add_child(piece);
@@ -291,6 +294,7 @@ mod tests {
         let to = (world.squads[&foe].x, world.squads[&foe].z);
         world.tick += 1;
         world.last_shots = vec![poz2_sim::ShotEvent {
+            shooter_id: Some(id),
             from: (w.x, w.z),
             to,
             team: 0,
@@ -343,6 +347,32 @@ mod tests {
         }
     }
 
+    /// Two guns share a house: the shot of one used to pull the other to its window and kick it.
+    #[test]
+    fn a_shot_moves_only_the_gun_that_fired_it() {
+        let (mut w, id, _) = garrison(2, 25.0);
+        let mate = w.spawn_squad(0, SquadRole::AtGun).unwrap();
+        let b = house();
+        let sq = w.squads.get_mut(&mate).unwrap();
+        (sq.x, sq.z, sq.garrisoned_in, sq.retail_squad) = (b.x, b.z, Some(b.id), RAK.into());
+        w.world_buildings[0].occupants = vec![mate, id];
+        let own = gun_window(&w, &b, &w.squads[&mate], None).unwrap().0;
+        let window = b.window_slots().into_iter().find(|w| w.slot != own.slot).unwrap();
+        fire(&mut w, id, &window);
+        assert_eq!(gun_window(&w, &b, &w.squads[&id], None).unwrap().0.slot, window.slot);
+        assert_eq!(gun_window(&w, &b, &w.squads[&mate], None).unwrap().0.slot, own.slot);
+        assert!(shot_muzzle(&w, &w.last_shots[0], None).is_some());
+        let mut ecs = app(w, FogPov::ObserverAll);
+        roll(&mut ecs, 1);
+        for g in ecs.query::<&GarrisonGun>().iter(&ecs) {
+            assert_eq!(g.slot == window.slot, g.squad_id == id);
+        }
+        // A launcher's shot from the same house is no gun's.
+        let world = &mut ecs.resource_mut::<SimResource>().world;
+        world.last_shots[0].shooter_id = Some(9999);
+        assert!(shot_muzzle(world, &world.last_shots[0], None).is_none());
+    }
+
     #[test]
     fn the_gun_goes_to_the_window_the_sim_aims_it_from_and_leaves_with_its_crew() {
         // The real sim turns it onto the tank, without a shot.
@@ -363,6 +393,26 @@ mod tests {
         ecs.resource_mut::<SimResource>().world.squads.get_mut(&id).unwrap().garrisoned_in = None;
         roll(&mut ecs, 1);
         assert_eq!(ecs.query::<&GarrisonGun>().iter(&ecs).count(), 0);
+    }
+
+    /// Without the game's art the men and the shield wear their army's colour, not that of the
+    /// team it happens to be on: the sides of a map can be swapped.
+    #[test]
+    fn a_plain_garrison_wears_its_armys_cloth_on_either_team() {
+        use poz2_sim::Faction;
+        let worn = |army: Faction| {
+            let (mut w, id, _) = garrison(0, 25.0);
+            w.players[0].faction = army;
+            assert_eq!(w.squads[&id].team, 0);
+            GarrisonFigureAssets::side_of(&w, &w.squads[&id])
+        };
+        assert_eq!([Faction::Soviet, Faction::UsForces, Faction::British].map(worn), [0; 3]);
+        assert_eq!([Faction::Wehrmacht, Faction::Okw].map(worn), [1; 2]);
+        // An owner who left the game: the army the squad was raised in.
+        let (mut w, id, _) = garrison(0, 25.0);
+        let squad = w.squads.get_mut(&id).unwrap();
+        (squad.owner, squad.origin_faction) = (99, Faction::Okw);
+        assert_eq!(GarrisonFigureAssets::side_of(&w, &w.squads[&id]), 1);
     }
 
     #[test]

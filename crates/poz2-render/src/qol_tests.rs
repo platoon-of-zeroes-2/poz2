@@ -266,7 +266,7 @@ fn garrison() -> (SimWorld, SquadId, PlayerControlState) {
         hp: 1200.0,
         max_hp: 1200.0,
         num_squad_slots: 2,
-        occupant: Some(id),
+        occupants: vec![id],
         ..Default::default()
     });
     w.squads.get_mut(&id).unwrap().garrisoned_in = Some(HOUSE);
@@ -285,7 +285,7 @@ fn an_occupied_house_hands_its_order_to_the_squad_inside() {
 
     // Nothing to take over: an empty house, or squads already selected.
     w.squads.get_mut(&id).unwrap().garrisoned_in = None;
-    w.world_buildings[0].occupant = None;
+    w.world_buildings[0].occupants.clear();
     let mut empty = PlayerControlState { selected_house: Some(HOUSE), ..Default::default() };
     assert!(!take_command_of_garrison(&w, 0, &mut empty));
     assert_eq!(empty.selected_house, Some(HOUSE), "the house stays selected");
@@ -441,7 +441,7 @@ fn a_right_click_with_the_house_selected_sends_the_garrison_out() {
 fn the_retreat_key_with_the_house_selected_brings_the_garrison_home() {
     let (w, id, ctrl) = garrison();
     let mut app = input_app(w, ctrl, (30.0, 10.0));
-    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::KeyT);
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::KeyR);
     app.update();
     let sq = &app.world().resource::<SimResource>().world.squads[&id];
     assert!(sq.retreating);

@@ -10,12 +10,18 @@ pub(crate) const SUPERSEDED: &str =
     "replaced: you joined this match again from another connection, so this one was closed";
 /// Told to everybody when a host closes its lobby.
 pub(crate) const ROOM_CLOSED: &str = "room closed: the host closed this room";
+/// Told to somebody who asks for a room this server does not have (any more).
+pub(crate) const ROOM_GONE: &str = "room closed: that match is over or was called off";
 /// Told to a player whose seat the host gave to the AI, closed or cut off with a smaller map.
 pub(crate) const SEAT_TAKEN: &str = "seat closed: the host closed your seat in this room";
 /// Told to a spectator of a match with [`crate::SpectatorPolicy::Disabled`].
 pub(crate) const SPECTATING_DISABLED: &str = "Spectating is disabled for this match.";
 /// Told to a connection beyond the host's limit.
 pub(crate) const HOST_BUSY: &str = "host busy: too many connections are open already, try again in a moment";
+/// Told to a player whose address holds its share of a server's custom rooms
+/// ([`crate::SessionHub::limit_rooms_per_address`]).
+pub(crate) const TOO_MANY_ROOMS: &str =
+    "host busy: players from your address have enough rooms on this server already; join one of them, or close one first";
 /// Told to a connection that never said hello.
 pub(crate) const NO_HELLO: &str = "connection timed out: your game never said hello";
 /// Told to a player the host heard nothing from.
@@ -148,9 +154,11 @@ mod tests {
             (crate::RANKED_STATS_REFUSAL, RejectKind::SetupMismatch, true),
             (SUPERSEDED, RejectKind::Superseded, true),
             (ROOM_CLOSED, RejectKind::Closed, true),
+            (ROOM_GONE, RejectKind::Closed, true),
             (SEAT_TAKEN, RejectKind::Closed, true),
             (SPECTATING_DISABLED, RejectKind::Closed, true),
             (HOST_BUSY, RejectKind::Busy, false),
+            (TOO_MANY_ROOMS, RejectKind::Busy, false),
             (NO_HELLO, RejectKind::TimedOut, false),
             (SILENT, RejectKind::TimedOut, false),
             (RESYNC_FAILED, RejectKind::ResyncFailed, true),

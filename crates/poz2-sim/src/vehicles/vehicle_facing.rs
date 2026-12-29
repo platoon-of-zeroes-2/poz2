@@ -167,6 +167,35 @@ pub(crate) fn aim_vehicle_gun(sq: &mut Squad, yaw: f32) -> bool {
     }
 }
 
+/// Bring the main gun of `sq` onto bearing `yaw` the way that gun turns: the turret or the
+/// hull of a vehicle, the trails of an anti-tank gun, or the men themselves. `true` once it
+/// bears. Every order that names a target on the ground goes through here before it fires.
+pub(crate) fn lay_main_gun_on(sq: &mut Squad, yaw: f32, tick: u64) -> bool {
+    if sq.role.is_vehicle() {
+        aim_vehicle_gun(sq, yaw)
+    } else if crate::combat::at_gun_handling::lays_by_carriage(sq) {
+        crate::combat::at_gun_handling::lay_gun_on(sq, yaw, tick)
+    } else {
+        if is_crewed_weapon(sq.role) {
+            sq.turret_yaw = yaw;
+        } else if sq.target_pos.is_none() {
+            sq.facing_yaw = yaw;
+            sq.turret_yaw = yaw;
+        }
+        true
+    }
+}
+
+/// Whether the crew of `sq` can fire the main gun at all: set up, not in shock, the gun
+/// neither wrecked nor switched off.
+pub(crate) fn main_gun_works(sq: &Squad) -> bool {
+    sq.is_deployed()
+        && crate::combat::at_gun_handling::at_gun_stands_to_fire(sq)
+        && sq.crew_shocked_ticks == 0
+        && !sq.is_disarmed()
+        && !(sq.main_gun_destroyed && sq.weapon.is_cannon)
+}
+
 impl SimWorld {
     /// Free Fire AT gun: an enemy base building, finished field defense (mines excluded) or
     /// base module it can see and reach.

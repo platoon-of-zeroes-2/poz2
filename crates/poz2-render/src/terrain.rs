@@ -18,10 +18,13 @@ use bevy::render::render_resource::{
     TextureViewDimension,
 };
 use poz2_art::{RgtPixelFormat, RgtTexture};
-use poz2_map::{RgbaImage, ScenarioMap, TerrainDecal, TerrainPaintLayer, TerrainSpline};
+use poz2_map::{PaintedIce, RgbaImage, ScenarioMap, TerrainDecal, TerrainPaintLayer, TerrainSpline};
 use poz2_vfs::{Vfs, normalize_vfs_path};
 
 use crate::texture_upload::TextureStore;
+
+mod scenario_paint;
+use scenario_paint::{ScenarioPaint, StripKey, strip_colour};
 
 /// Coarse biome read from a TIPA layer name. Used when a map's `.rgt` tile is missing
 /// or unusable, and to keep snow fields from being crushed by relief shading.
@@ -1073,8 +1076,12 @@ pub const SNOW_CRUST_ROUGHNESS: f32 = 0.56;
 pub const SNOW_CRUST_MIX: f32 = 0.6;
 /// M86: perceptual roughness of snow trodden to slush at the foot of things.
 pub const SNOW_TRODDEN_ROUGHNESS: f32 = 0.6;
-const RIBBON_LIFT: f32 = 0.06;
-pub(crate) const DECAL_LIFT: f32 = 0.045;
+/// Lift of roads and decals over the ground. Retail paints both into the ground itself, and
+/// its maps seat bridge aprons, rail sleepers and slabs only 5 to 6 cm over it: a road lifted
+/// that far came up through the deck of every flush bridge (#118). Where the ground is too
+/// uneven for it, [`raise_sunken_overlay`] lifts them on.
+const RIBBON_LIFT: f32 = 0.02;
+pub(crate) const DECAL_LIFT: f32 = 0.015;
 const RIBBON_MAX_SEGMENT: f32 = 3.0;
 /// M80: most a road ribbon's centreline turns between two samples. `RCST` control points
 /// sit 10-20 m apart and turn up to 112 degrees (Crossing in the Woods); drawn as straight
@@ -1097,6 +1104,13 @@ const RIBBON_DEFAULT_TEX_HEIGHT_PX: u32 = 512;
 /// ribbons and decals floating up to 15 m (Nordwind) where their 3 m (ribbons) or
 /// quarter-of-the-decal (decals) chords spanned a ditch or a crest.
 const OVERLAY_DRAPE_TOLERANCE_M: f32 = 0.07;
+/// Most such a triangle may lie under its own lift: what is left of that is made good by
+/// raising it, and has to stay under a flush deck.
+const OVERLAY_SINK_TOLERANCE_M: f32 = 0.035;
+/// Least height of a ribbon or decal over the ground under its triangles, and the most it is
+/// lifted on for it.
+const OVERLAY_CLEAR_M: f32 = 0.005;
+const OVERLAY_RAISE_MOST_M: f32 = 0.03;
 /// M58: shortest edge [`drape_refine_surface`] still bisects.
 const OVERLAY_DRAPE_MIN_EDGE_M: f32 = 0.05;
 /// M58: bisection passes [`drape_refine_surface`] runs at most.
@@ -3928,8 +3942,8 @@ pub(crate) fn ribbon_side_cover(u: f32) -> f32 {
     (u.min(1.0 - u) / RIBBON_CROSS_U[1]).clamp(0.0, 1.0)
 }
 
-/// Resolve `RCST` ribbons and `RCSP` decals. Roads lift `0.06` m and decals
-/// `0.045` m. Ribbons are sampled every 3 m or 6 degrees of turn along a smooth curve
+/// Resolve `RCST` ribbons and `RCSP` decals. Roads lift [`RIBBON_LIFT`] and decals
+/// [`DECAL_LIFT`]. Ribbons are sampled every 3 m or 6 degrees of turn along a smooth curve
 /// through their control points, so they follow the hills and never kink.
 pub fn load_terrain_overlays(map: &ScenarioMap, vfs: &Vfs) -> PreloadedTerrainOverlays {
     // M81: flooded once, for the sheets and for seating roads and decals under them.
@@ -3937,7 +3951,9 @@ pub fn load_terrain_overlays(map: &ScenarioMap, vfs: &Vfs) -> PreloadedTerrainOv
     let mut cache: HashMap<String, SplatPixels> = HashMap::new();
     let mut ribbon_order: Vec<String> = Vec::new();
     let mut ribbon_batches: HashMap<String, OverlayBatch> = HashMap::new();
-    for spline in &map.terrain_splines {
+    let paint = ScenarioPaint::of(vfs, map);
+    let ramps = paint.ramps(&map.terrain_splines);
+    for (spline, ramp) in map.terrain_splines.iter().zip(&ramps) {
         let stem = normalize_vfs_path(&spline.texture_stem);
         if stem.is_empty() {
             continue;
@@ -3949,7 +3965,7 @@ pub fn load_terrain_overlays(map: &ScenarioMap, vfs: &Vfs) -> PreloadedTerrainOv
             cache.insert(stem.clone(), loaded);
         }
         let tex_height = cache.get(&stem).map_or(0, |p| p.diffuse_height);
-        let Some(mut geom) = build_ribbon_geometry_for_strip(map, spline, tex_height) else {
+        let Some(mut geom) = build_painted_ribbon(map, spline, tex_height, ramp) else {
             continue;
         };
         submerge_overlay_geometry(map, &water_cells, &mut geom);
@@ -3975,7 +3991,9 @@ pub fn load_terrain_overlays(map: &ScenarioMap, vfs: &Vfs) -> PreloadedTerrainOv
                 diffuse_has_coverage: pixels.has_coverage,
             }
         });
+        let first = batch.colors.len();
         append_geometry(batch, &geom, [1.0, 1.0, 1.0, 1.0]);
+        tint_ribbon(&mut batch.colors[first..], &geom.uvs, ramp);
     }
 
     let (playable_w, playable_h) = (
@@ -4036,6 +4054,11 @@ pub fn load_terrain_overlays(map: &ScenarioMap, vfs: &Vfs) -> PreloadedTerrainOv
         }
     }
 
+    let mut water = build_water_sheets_from(map, &water_cells);
+    if let Some(ice) = winter_ice_layout(map, scenario_uses_ice(vfs, map), map.painted_ice().as_deref()) {
+        keep_water_under_ice(&mut water, &ice);
+    }
+
     PreloadedTerrainOverlays {
         ribbons: ribbon_order
             .into_iter()
@@ -4045,7 +4068,7 @@ pub fn load_terrain_overlays(map: &ScenarioMap, vfs: &Vfs) -> PreloadedTerrainOv
             .into_iter()
             .filter_map(|stem| decal_batches.remove(&stem))
             .collect(),
-        water: build_water_sheets_from(map, &water_cells),
+        water,
         water_params: Coh2WaterGpuParams::for_map(map),
     }
 }
@@ -4694,10 +4717,23 @@ pub(crate) fn build_ribbon_geometry_for_strip(
     spline: &TerrainSpline,
     tex_height_px: u32,
 ) -> Option<SurfaceGeom> {
-    let samples = subdivide_spline(&spline.points, RIBBON_MAX_SEGMENT);
+    build_painted_ribbon(map, spline, tex_height_px, &[])
+}
+
+/// The same with the strip's own colour ramp: its stops say how the road comes and goes along
+/// its length, and it gets a row of vertices at each of them. Only a strip without a ramp is
+/// given faded ends. The ramp's colour is laid on by [`tint_ribbon`].
+fn build_painted_ribbon(
+    map: &ScenarioMap,
+    spline: &TerrainSpline,
+    tex_height_px: u32,
+    ramp: &[StripKey],
+) -> Option<SurfaceGeom> {
+    let mut samples = subdivide_spline(&spline.points, RIBBON_MAX_SEGMENT);
     if samples.len() < 2 {
         return None;
     }
+    add_ramp_stops(&mut samples, ramp);
     let repeat_m = ribbon_repeat_metres(spline.tex_scale, tex_height_px);
     let cols = RIBBON_CROSS_U.len();
     let mut distance_at = vec![0.0f32; samples.len()];
@@ -4726,8 +4762,11 @@ pub(crate) fn build_ribbon_geometry_for_strip(
     let mut shade = Vec::with_capacity(samples.len() * cols);
     for (index, point) in samples.iter().enumerate() {
         let along = distance_at[index] / repeat_m;
-        let cap_alpha = smoother_step(0.0, cap, distance_at[index])
-            * smoother_step(0.0, cap, total - distance_at[index]);
+        let cap_alpha = if ramp.is_empty() {
+            smoother_step(0.0, cap, distance_at[index]) * smoother_step(0.0, cap, total - distance_at[index])
+        } else {
+            strip_colour(ramp, distance_at[index] / total)[3]
+        };
         let offset = offsets[index];
         for col in 0..cols {
             let side = RIBBON_CROSS_U[col] * 2.0 - 1.0;
@@ -4796,8 +4835,8 @@ pub(crate) fn overlay_gap_along_normal(map: &ScenarioMap, x: f32, z: f32, y: f32
 }
 
 /// Most a triangle `a b c` strays from `lift` over `map`'s terrain at the
-/// [`DRAPE_PROBES`], along the ground's normal (positive: floats, negative: sinks); probes
-/// within the tolerance are not weighed, so only a result past it is exact.
+/// [`DRAPE_PROBES`], along the ground's normal (positive: floats, negative: sinks), as shares
+/// of what it may; probes within that are not weighed, so only a result past 1 is exact.
 fn drape_deviation(map: &ScenarioMap, a: [f32; 3], b: [f32; 3], c: [f32; 3], lift: f32) -> f32 {
     let mut worst = 0.0f32;
     for (u, v) in DRAPE_PROBES {
@@ -4806,10 +4845,11 @@ fn drape_deviation(map: &ScenarioMap, a: [f32; 3], b: [f32; 3], c: [f32; 3], lif
         // The gap along the normal is never more than the vertical one: only a point
         // already off by more than the tolerance pays for the slope.
         let vertical = p[1] - lift - map.heightfield.sample_world(p[0], p[2]);
-        if vertical.abs() <= OVERLAY_DRAPE_TOLERANCE_M.max(worst.abs()) {
+        let may = if vertical < 0.0 { OVERLAY_SINK_TOLERANCE_M } else { OVERLAY_DRAPE_TOLERANCE_M };
+        if vertical.abs() <= may * worst.abs().max(1.0) {
             continue;
         }
-        let d = overlay_gap_along_normal(map, p[0], p[2], p[1] - lift);
+        let d = overlay_gap_along_normal(map, p[0], p[2], p[1] - lift) / may;
         if d.abs() > worst.abs() {
             worst = d;
         }
@@ -4817,9 +4857,62 @@ fn drape_deviation(map: &ScenarioMap, a: [f32; 3], b: [f32; 3], c: [f32; 3], lif
     worst
 }
 
+/// The colour ramps of the map's strips in their order, as [`poz2_art::stamp::StampTrack`] has them.
+pub(crate) fn strip_shades(vfs: &Vfs, map: &ScenarioMap) -> Vec<Vec<(f32, [u8; 4])>> {
+    let ramps = ScenarioPaint::of(vfs, map).ramps(&map.terrain_splines);
+    ramps.into_iter().map(|ramp| ramp.into_iter().map(StripKey::as_shade).collect()).collect()
+}
+
+/// Put a sample on the centreline at every stop of the ramp, so it is drawn as it is written.
+fn add_ramp_stops(samples: &mut Vec<poz2_map::TerrainSplinePoint>, ramp: &[StripKey]) {
+    /// A stop this close to a sample needs none of its own.
+    const NEAR_M: f32 = 0.05;
+    let step = |a: &poz2_map::TerrainSplinePoint, b: &poz2_map::TerrainSplinePoint| (b.x - a.x).hypot(b.z - a.z);
+    let total: f32 = samples.windows(2).map(|w| step(&w[0], &w[1])).sum();
+    let mut stops = ramp.iter().map(|key| key.at * total).peekable();
+    let mut out = Vec::with_capacity(samples.len() + ramp.len());
+    let mut walked = 0.0;
+    for pair in samples.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        let length = step(a, b);
+        out.push(a.clone());
+        let mut last = 0.0;
+        while let Some(stop) = stops.next_if(|&stop| stop < walked + length) {
+            let along = stop - walked;
+            if along - last < NEAR_M || length - along < NEAR_M {
+                continue;
+            }
+            let t = along / length;
+            out.push(poz2_map::TerrainSplinePoint {
+                x: a.x + (b.x - a.x) * t,
+                z: a.z + (b.z - a.z) * t,
+                width: a.width + (b.width - a.width) * t,
+                y_offset: a.y_offset + (b.y_offset - a.y_offset) * t,
+            });
+            last = along;
+        }
+        walked += length;
+    }
+    out.extend(samples.last().cloned());
+    *samples = out;
+}
+
+/// Multiply the ramp's colour into a ribbon's vertices; `v` of their UVs is how far along each
+/// one lies. The opacity is in the geometry already.
+fn tint_ribbon(colors: &mut [[f32; 4]], uvs: &[[f32; 2]], ramp: &[StripKey]) {
+    let end = uvs.iter().map(|uv| uv[1]).fold(0.0, f32::max);
+    if ramp.is_empty() || end <= 0.0 {
+        return;
+    }
+    for (color, uv) in colors.iter_mut().zip(uvs) {
+        let tint = strip_colour(ramp, uv[1] / end);
+        (0..3).for_each(|k| color[k] *= tint[k]);
+    }
+}
+
 /// M58 (BUG-136 class): drape a ribbon or decal on the terrain everywhere, not only at
 /// its vertices. A triangle whose surface strays more than [`OVERLAY_DRAPE_TOLERANCE_M`]
-/// from the ground (`lift` over it) has its longest edge bisected, the new vertex seated
+/// up or [`OVERLAY_SINK_TOLERANCE_M`] down from the ground (`lift` over it) has its longest edge bisected, the new vertex seated
 /// on the ground with interpolated UV, opacity and the terrain's own normal and relief;
 /// every triangle sharing a split edge is split with it, so the mesh stays watertight.
 /// Planar ground (a ramp, a flat field) adds nothing. Returns the vertices added.
@@ -4838,7 +4931,7 @@ pub(crate) fn drape_refine_surface(map: &ScenarioMap, geom: &mut SurfaceGeom, li
             if l <= min2 {
                 continue;
             }
-            if drape_deviation(map, pa, pb, pc, lift).abs() > OVERLAY_DRAPE_TOLERANCE_M {
+            if drape_deviation(map, pa, pb, pc, lift).abs() > 1.0 {
                 split.insert(key(ea, eb), u32::MAX);
             }
         }
@@ -4892,7 +4985,39 @@ pub(crate) fn drape_refine_surface(map: &ScenarioMap, geom: &mut SurfaceGeom, li
         }
         geom.indices = out;
     }
+    raise_sunken_overlay(map, geom);
     geom.positions.len() - start
+}
+
+/// Lift the corners of every ribbon or decal triangle the ground comes up through until it is
+/// [`OVERLAY_CLEAR_M`] over it, the corner nearest the bump the most. On even ground none is and the overlay keeps its own
+/// small lift, under whatever stands flush there.
+fn raise_sunken_overlay(map: &ScenarioMap, geom: &mut SurfaceGeom) {
+    /// Between two looks at the ground, well under a cell of it: a crest that slips through
+    /// shows as a patch of grass in the road.
+    const STEP_M: f32 = 0.4;
+    let mut raise = vec![0.0f32; geom.positions.len()];
+    for tri in geom.indices.as_chunks::<3>().0 {
+        let [a, b, c] = tri.map(|i| geom.positions[i as usize]);
+        let longest = [(a, b), (b, c), (c, a)].iter().fold(0.0f32, |m, (p, q)| m.max((p[0] - q[0]).hypot(p[2] - q[2])));
+        let steps = ((longest / STEP_M).ceil() as usize).clamp(3, 32);
+        for (i, j) in (0..=steps).flat_map(|i| (0..=steps - i).map(move |j| (i, j))) {
+            let (u, v) = (i as f32 / steps as f32, j as f32 / steps as f32);
+            let share = [u, v, 1.0 - u - v];
+            let p = [0, 1, 2].map(|k| a[k] * share[0] + b[k] * share[1] + c[k] * share[2]);
+            let up: f32 = tri.iter().zip(share).map(|(&i, w)| raise[i as usize] * w).sum();
+            let short = map.heightfield.sample_world(p[0], p[2]) + OVERLAY_CLEAR_M - p[1] - up;
+            if short > 0.0 {
+                let even = share.iter().map(|w| w * w).sum::<f32>();
+                for (&i, w) in tri.iter().zip(share) {
+                    raise[i as usize] = (raise[i as usize] + short * w / even).min(OVERLAY_RAISE_MOST_M);
+                }
+            }
+        }
+    }
+    for (p, up) in geom.positions.iter_mut().zip(raise) {
+        p[1] += up;
+    }
 }
 
 fn ribbon_half_width(width: f32) -> f32 {
@@ -5130,10 +5255,16 @@ pub struct IceSheetLayout {
     pub cell_m: f32,
     pub cols: usize,
     pub rows: usize,
-    /// Water plane of each frozen cell; `NaN` on dry ground.
+    /// Water plane of each frozen cell, eased where two meet ([`ease_plane_steps`]); `NaN` on
+    /// dry ground.
     pub plane: Vec<f32>,
     /// Water depth under the plane at the cell centre (0 where only a corner is wet).
     pub depth: Vec<f32>,
+    /// Corners of the grid where the sheet ends over lower ground, and the plane that brings it
+    /// down into that ground ([`run_into_banks`]).
+    pub rim: HashMap<(usize, usize), f32>,
+    /// Frozen cells under snow instead of ice ([`narrow_shallows`]).
+    pub drifts: HashSet<usize>,
     /// Cells whose centre lies farther than this from the map centre on X are frozen
     /// but not drawn: the camera stops at the playable edge, so only a margin shows.
     pub draw_half_x: f32,
@@ -5173,21 +5304,43 @@ impl IceSheetLayout {
         )
     }
 
-    /// The cell is frozen and close enough to the playable area to draw.
+    /// The cell shows ice and is close enough to the playable area to draw.
     pub fn is_drawn(&self, index: usize) -> bool {
-        if !self.is_frozen(index) {
-            return false;
-        }
+        self.is_ice(index) && self.is_near(index)
+    }
+
+    /// The cell is frozen and not just a snowed-up groove.
+    fn is_ice(&self, index: usize) -> bool {
+        self.is_frozen(index) && !self.drifts.contains(&index)
+    }
+
+    fn is_near(&self, index: usize) -> bool {
         let (x, z) = self.cell_center(index);
         x.abs() <= self.draw_half_x && z.abs() <= self.draw_half_z
     }
 
-    /// Ice surface height at a frozen cell.
-    pub fn surface_y(&self, index: usize) -> Option<f32> {
-        self.plane
-            .get(index)
-            .filter(|p| p.is_finite())
-            .map(|p| p + ICE_SURFACE_LIFT_M)
+    /// Ice surface height at a place on the sheet or on its very edge: one unbroken surface,
+    /// hung from the corners of the cells.
+    pub fn surface_at(&self, wx: f32, wz: f32) -> Option<f32> {
+        let (fx, fz) = ((wx - self.origin_x) / self.cell_m, (wz - self.origin_z) / self.cell_m);
+        if !(fx > -1.0 && fz > -1.0 && fx < (self.cols + 1) as f32 && fz < (self.rows + 1) as f32) {
+            return None;
+        }
+        let (col, row) = ((fx.max(0.0) as usize).min(self.cols), (fz.max(0.0) as usize).min(self.rows));
+        let (tx, tz) = ((fx - col as f32).clamp(0.0, 1.0), (fz - row as f32).clamp(0.0, 1.0));
+        let corners = [(0, 0, (1.0 - tx) * (1.0 - tz)), (1, 0, tx * (1.0 - tz)), (0, 1, (1.0 - tx) * tz), (1, 1, tx * tz)];
+        let hung = corners
+            .into_iter()
+            .filter(|&(_, _, weight)| weight > 1.0e-3)
+            .filter_map(|(dc, dr, weight)| Some((corner_plane(self, col + dc, row + dr)?, weight)));
+        Some(mean_height(hung)? + ICE_SURFACE_LIFT_M)
+    }
+
+    /// Stand what was built at the height of the sheet (y 0) on it.
+    pub(crate) fn seat(&self, positions: &mut [[f32; 3]]) {
+        for [x, y, z] in positions {
+            *y += self.surface_at(*x, *z).unwrap_or(ICE_SURFACE_LIFT_M);
+        }
     }
 }
 
@@ -5241,18 +5394,46 @@ pub fn nearest_water_plane(marks: &[poz2_map::WaterMark], wx: f32, wz: f32) -> O
 }
 
 /// The frozen basins of a winter map (`uses_ice`, snow layers or a winter name).
-/// `None` on other maps and on maps without water.
+/// `None` on other maps and on maps without water. What is returned is also the ice things
+/// stand on ([`drawn_ice_y`]).
 pub fn ice_sheet_layout(map: &ScenarioMap, uses_ice: bool) -> Option<IceSheetLayout> {
+    let layout = winter_ice_layout(map, uses_ice, map.painted_ice().as_deref())?;
+    show_ice(map, &layout);
+    Some(layout)
+}
+
+/// From now on, things on `map` stand on this ice.
+fn show_ice(map: &ScenarioMap, layout: &IceSheetLayout) {
+    if let Ok(mut drawn) = DRAWN_ICE.write() {
+        drawn.retain(|(base, _)| *base != map.vfs_base);
+        // The match being left is still drawn while the next one loads.
+        drawn.truncate(1);
+        drawn.insert(0, (map.vfs_base.clone(), layout.clone()));
+    }
+}
+
+fn winter_ice_layout(map: &ScenarioMap, uses_ice: bool, painted: Option<&PaintedIce>) -> Option<IceSheetLayout> {
     if !(uses_ice || map_is_winter(map)) {
         return None;
     }
-    ice_sheet_layout_from_marks(map, &map.water_marks())
+    ice_sheet_layout_from_marks(map, &map.water_marks(), painted)
 }
 
-/// [`ice_sheet_layout`] without the winter check, for given water marks.
-pub fn ice_sheet_layout_from_marks(
+/// The sheets of the last maps loaded, newest first, by `vfs_base`.
+static DRAWN_ICE: std::sync::RwLock<Vec<(String, IceSheetLayout)>> = std::sync::RwLock::new(Vec::new());
+
+/// The top of the ice sheet drawn over `(x, z)` of a loaded map.
+pub(crate) fn drawn_ice_y(map: &ScenarioMap, x: f32, z: f32) -> Option<f32> {
+    let drawn = DRAWN_ICE.read().ok()?;
+    let (_, layout) = drawn.iter().find(|(base, _)| *base == map.vfs_base)?;
+    layout.cell_at(x, z).filter(|&i| layout.is_frozen(i)).and_then(|_| layout.surface_at(x, z))
+}
+
+/// [`winter_ice_layout`] without the winter check, for given water marks and painted ice.
+pub(crate) fn ice_sheet_layout_from_marks(
     map: &ScenarioMap,
     marks: &[poz2_map::WaterMark],
+    painted: Option<&PaintedIce>,
 ) -> Option<IceSheetLayout> {
     if marks.is_empty() {
         return None;
@@ -5307,10 +5488,17 @@ pub fn ice_sheet_layout_from_marks(
             }
         }
     }
-    keep_basins_reached_from_marks(
-        &mut plane, &mut depth, cols, rows, origin_x, origin_z, marks,
-    );
-    let layout = IceSheetLayout {
+    let water = flood_water_cells_from_marks(map, marks);
+    let icy: Vec<bool> = (0..plane.len())
+        .map(|i| {
+            let at = |k: usize, origin: f32| origin + (k as f32 + 0.5) * ICE_CELL_M;
+            let (x, z) = (at(i % cols, origin_x), at(i / cols, origin_z));
+            painted.is_some_and(|p| p.at(x, z)) || water.plane_at(x, z).is_some()
+        })
+        .collect();
+    keep_frozen_basins(&mut plane, &mut depth, cols, rows, origin_x, origin_z, marks, &icy);
+    ease_plane_steps(&mut plane, &mut depth, cols, rows);
+    let mut layout = IceSheetLayout {
         origin_x,
         origin_z,
         cell_m: ICE_CELL_M,
@@ -5318,9 +5506,13 @@ pub fn ice_sheet_layout_from_marks(
         rows,
         plane,
         depth,
+        rim: HashMap::new(),
+        drifts: HashSet::new(),
         draw_half_x: map.info.playable_width.max(1.0) * 0.5 + ICE_DRAW_MARGIN_M,
         draw_half_z: map.info.playable_height.max(1.0) * 0.5 + ICE_DRAW_MARGIN_M,
     };
+    layout.drifts = narrow_shallows(&layout);
+    run_into_banks(map, &mut layout);
     (layout.frozen_count() > 0).then_some(layout)
 }
 
@@ -5331,11 +5523,14 @@ pub(crate) const ICE_CORE_DEPTH_M: f32 = 0.35;
 /// Shallow wet cells this many cells from the core still freeze, as the shoreline.
 const ICE_SHORE_RING_CELLS: usize = 2;
 
-/// Water only lies in the basins its marks sit in. A low valley far from every mark
-/// is dry ground even when it dips under the nearest plane, so the fill starts at
-/// each mark's nearest core cell, spreads through 4-connected core cells, then
-/// keeps a shallow shore ring around what it reached.
-fn keep_basins_reached_from_marks(
+/// Ice lies in the basins the water marks sit in, and on `icy` ground, where the map paints ice
+/// or water would be drawn. A road or an embankment cuts a river into pieces, and most of them
+/// hold no mark (half of both Rzhev maps' rivers were left without ice). Any other low ground is
+/// dry even when it dips under the nearest plane. The fill starts at each mark's nearest core
+/// cell and at the icy core cells, spreads through 4-connected core cells, then keeps the icy
+/// shallows and a shallow shore ring around what it reached.
+#[allow(clippy::too_many_arguments)]
+fn keep_frozen_basins(
     plane: &mut [f32],
     depth: &mut [f32],
     cols: usize,
@@ -5343,6 +5538,7 @@ fn keep_basins_reached_from_marks(
     origin_x: f32,
     origin_z: f32,
     marks: &[poz2_map::WaterMark],
+    icy: &[bool],
 ) {
     /// A mark on the bank still seeds the basin beside it, up to 12 m away.
     const SEED_SEARCH_CELLS: i64 = 6;
@@ -5373,6 +5569,12 @@ fn keep_basins_reached_from_marks(
             queue.push_back(i);
         }
     }
+    for i in (0..plane.len()).filter(|&i| icy[i] && core(i)) {
+        if !reached[i] {
+            reached[i] = true;
+            queue.push_back(i);
+        }
+    }
     while let Some(i) = queue.pop_front() {
         let (col, row) = (i % cols, i / cols);
         let mut visit = |n: usize| {
@@ -5394,7 +5596,10 @@ fn keep_basins_reached_from_marks(
             visit(i + cols);
         }
     }
-    // Shore ring: shallow wet cells next to the reached core, one 8-neighbour step a pass.
+    for (i, keep) in reached.iter_mut().enumerate() {
+        *keep |= icy[i] && plane[i].is_finite();
+    }
+    // Shore ring: shallow wet cells next to what is frozen, one 8-neighbour step a pass.
     for _ in 0..ICE_SHORE_RING_CELLS {
         let mut grown = reached.clone();
         for (i, keep) in grown.iter_mut().enumerate() {
@@ -5476,6 +5681,120 @@ fn ice_corner_depth(layout: &IceSheetLayout, col: usize, row: usize) -> f32 {
     cells_at_corner(layout, col, row).map(|i| if layout.is_frozen(i) { layout.depth[i] } else { 0.0 }).sum::<f32>() / 4.0
 }
 
+/// Frozen cells of a groove too shallow and too narrow for a river: where a road fords one, the
+/// map lowers the ground a hand's width, cell by cell, and flat ice in it shows as a staircase
+/// of white squares across the road. Snow has drifted into it instead ([`build_ice_snow_mesh`]).
+fn narrow_shallows(layout: &IceSheetLayout) -> HashSet<usize> {
+    /// Ice this many cells wide both ways is a pond, however shallow.
+    const POND_CELLS: usize = 5;
+    /// The shallows this near deeper water belong to it.
+    const REACH_CELLS: usize = 3;
+    let (cols, rows) = (layout.cols, layout.rows);
+    let mut keep = vec![false; layout.plane.len()];
+    let around = |i: usize, by: usize| {
+        let (col, row) = (i % cols, i / cols);
+        (row.saturating_sub(by)..=(row + by).min(rows - 1))
+            .flat_map(move |r| (col.saturating_sub(by)..=(col + by).min(cols - 1)).map(move |c| r * cols + c))
+    };
+    for i in (0..layout.plane.len()).filter(|&i| layout.is_frozen(i)) {
+        if layout.depth[i] >= ICE_CORE_DEPTH_M {
+            around(i, REACH_CELLS).for_each(|n| keep[n] = true);
+        } else if !keep[i] && around(i, POND_CELLS / 2).filter(|&n| layout.is_frozen(n)).count() == POND_CELLS * POND_CELLS {
+            around(i, POND_CELLS / 2).for_each(|n| keep[n] = true);
+        }
+    }
+    (0..layout.plane.len()).filter(|&i| layout.is_frozen(i) && !keep[i]).collect()
+}
+
+/// Bring the edge of the sheet down into its bank. Where the bank is all but level with the water
+/// the ice stopped a hand's width over it, in a staircase of square cells; it now goes under
+/// along the line where the two cross.
+fn run_into_banks(map: &ScenarioMap, layout: &mut IceSheetLayout) {
+    /// How far under the ground the edge ends (m): out of sight, the snow on it too.
+    const UNDER_M: f32 = 0.02;
+    let mut rim = HashMap::new();
+    for row in 0..=layout.rows {
+        for col in 0..=layout.cols {
+            if cells_at_corner(layout, col, row).all(|i| layout.is_ice(i)) {
+                continue;
+            }
+            let Some(plane) = corner_plane(layout, col, row) else { continue };
+            let (x, z) = (layout.origin_x + col as f32 * layout.cell_m, layout.origin_z + row as f32 * layout.cell_m);
+            let under = map.heightfield.sample_world(x, z) - UNDER_M - ICE_SURFACE_LIFT_M;
+            if under < plane {
+                rim.insert((col, row), under);
+            }
+        }
+    }
+    layout.rim = rim;
+}
+
+/// The plane at a corner of the grid: the mean of the frozen cells that meet there, or what
+/// [`run_into_banks`] made of it.
+fn corner_plane(layout: &IceSheetLayout, col: usize, row: usize) -> Option<f32> {
+    if let Some(&plane) = layout.rim.get(&(col, row)) {
+        return Some(plane);
+    }
+    water_plane_at_corner(layout, col, row)
+}
+
+fn water_plane_at_corner(layout: &IceSheetLayout, col: usize, row: usize) -> Option<f32> {
+    mean_height(cells_at_corner(layout, col, row).map(|i| layout.plane[i]).filter(|p| p.is_finite()).map(|p| (p, 1.0)))
+}
+
+/// The weighted mean of `(height, weight)`; of equal heights, exactly that height.
+fn mean_height(heights: impl Iterator<Item = (f32, f32)>) -> Option<f32> {
+    let mut first = None;
+    let (mut over, mut total) = (0.0, 0.0);
+    for (y, weight) in heights {
+        over += (y - *first.get_or_insert(y)) * weight;
+        total += weight;
+    }
+    Some(first? + over / total)
+}
+
+/// Every mark has its own water level, and where the ice of two meets the sheet was torn along
+/// a staircase of cells up to two metres high. Like a river over a sill, the higher ice comes
+/// down to the lower over some metres; the banks of the lower stay as they are.
+fn ease_plane_steps(plane: &mut [f32], depth: &mut [f32], cols: usize, rows: usize) {
+    /// Metres down for each metre along: too little to see as a slope.
+    const FALL: f32 = 0.06;
+    let mut queue: VecDeque<usize> = (0..plane.len()).filter(|&i| plane[i].is_finite()).collect();
+    while let Some(i) = queue.pop_front() {
+        let (col, row) = (i % cols, i / cols);
+        for r in row.saturating_sub(1)..=(row + 1).min(rows - 1) {
+            for c in col.saturating_sub(1)..=(col + 1).min(cols - 1) {
+                let n = r * cols + c;
+                let across = if r != row && c != col { std::f32::consts::SQRT_2 } else { 1.0 };
+                let most = plane[i] + FALL * ICE_CELL_M * across;
+                if n != i && plane[n] > most + 1.0e-3 {
+                    depth[n] = (depth[n] - (plane[n] - most)).max(0.0);
+                    plane[n] = most;
+                    queue.push_back(n);
+                }
+            }
+        }
+    }
+}
+
+/// The open water still lies under the ice, a finger below it: where the ice comes down to a
+/// lower reach ([`ease_plane_steps`]), the water comes down with it. Under a drift it is out of
+/// sight, below the bed.
+fn keep_water_under_ice(water: &mut [WaterSheet], ice: &IceSheetLayout) {
+    for sheet in water {
+        for [x, y, z] in &mut sheet.positions {
+            if let Some(surface) = ice.surface_at(*x, *z) {
+                let half = ice.cell_m * 0.5;
+                let drifted = [(-half, -half), (half, -half), (-half, half), (half, half)]
+                    .into_iter()
+                    .any(|(dx, dz)| ice.cell_at(*x + dx, *z + dz).is_some_and(|i| ice.drifts.contains(&i)));
+                let under = if drifted { ICE_CORE_DEPTH_M } else { 0.0 };
+                *y = y.min(surface - ICE_SURFACE_LIFT_M - under);
+            }
+        }
+    }
+}
+
 /// The cells that meet at a corner of the grid.
 fn cells_at_corner(layout: &IceSheetLayout, col: usize, row: usize) -> impl Iterator<Item = usize> + '_ {
     [(1, 1), (0, 1), (1, 0), (0, 0)].into_iter().filter_map(move |(dc, dr)| {
@@ -5486,6 +5805,7 @@ fn cells_at_corner(layout: &IceSheetLayout, col: usize, row: usize) -> impl Iter
 
 /// The snow that lies on the sheet: its unbroken cells once more, a finger over the ice, with
 /// how much snow there is in the vertex alpha. Bare cells are left out, and holes have none.
+/// The drifts of [`narrow_shallows`] thin out to nothing at their edges.
 pub fn build_ice_snow_mesh(layout: &IceSheetLayout, look: impl Fn(usize) -> IceCellLook) -> Mesh {
     /// Clear of the ice, and under the veins of a crack.
     const SNOW_LIFT_M: f32 = 0.008;
@@ -5493,11 +5813,10 @@ pub fn build_ice_snow_mesh(layout: &IceSheetLayout, look: impl Fn(usize) -> IceC
     let mut uvs: Vec<[f32; 2]> = Vec::new();
     let mut colors: Vec<[f32; 4]> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
-    let mut shared: HashMap<(usize, usize, u32), u32> = HashMap::new();
+    let mut shared: HashMap<(usize, usize), u32> = HashMap::new();
     let holes = crate::ice_surface::IceHoles::new(layout, |i| look(i) == IceCellLook::Hole);
     for index in (0..layout.plane.len()).filter(|&i| layout.is_drawn(i)) {
-        let Some(surface) = layout.surface_y(index) else { continue };
-        let y = surface + SNOW_LIFT_M;
+        let y = SNOW_LIFT_M;
         let (col, row) = (index % layout.cols, index / layout.cols);
         let corners = [(0usize, 0usize), (1, 0), (1, 1), (0, 1)].map(|(dc, dr)| {
             let (cc, cr) = (col + dc, row + dr);
@@ -5527,11 +5846,33 @@ pub fn build_ice_snow_mesh(layout: &IceSheetLayout, look: impl Fn(usize) -> IceC
             continue;
         }
         let [a, b, c, d] = corners.map(|(cc, cr, x, z, cover)| {
-            *shared.entry((cc, cr, y.to_bits())).or_insert_with(|| {
+            *shared.entry((cc, cr)).or_insert_with(|| {
                 positions.push([x, y, z]);
                 // Off the ice's own tile, so the two do not repeat together.
                 uvs.push([x / crate::ice_surface::SNOW_TILE_M, z / crate::ice_surface::SNOW_TILE_M]);
                 colors.push([1.0, 1.0, 1.0, cover]);
+                (positions.len() - 1) as u32
+            })
+        });
+        indices.extend_from_slice(&[a, c, b, a, d, c]);
+    }
+    layout.seat(&mut positions);
+    let mut drifted: HashMap<(usize, usize), u32> = HashMap::new();
+    let mut drifts: Vec<usize> = layout.drifts.iter().copied().filter(|&i| layout.is_near(i)).collect();
+    drifts.sort_unstable();
+    for index in drifts {
+        let (col, row) = (index % layout.cols, index / layout.cols);
+        let [a, b, c, d] = [(0usize, 0usize), (1, 0), (1, 1), (0, 1)].map(|(dc, dr)| {
+            let (cc, cr) = (col + dc, row + dr);
+            *drifted.entry((cc, cr)).or_insert_with(|| {
+                let x = layout.origin_x + cc as f32 * layout.cell_m;
+                let z = layout.origin_z + cr as f32 * layout.cell_m;
+                // Not the sheet's own height: that goes under the bank here.
+                let y = water_plane_at_corner(layout, cc, cr).unwrap_or(0.0) + ICE_SURFACE_LIFT_M + SNOW_LIFT_M;
+                let inside = cells_at_corner(layout, cc, cr).all(|i| layout.is_frozen(i));
+                positions.push([x, y, z]);
+                uvs.push([x / crate::ice_surface::SNOW_TILE_M, z / crate::ice_surface::SNOW_TILE_M]);
+                colors.push([1.0, 1.0, 1.0, if inside { 0.9 } else { 0.0 }]);
                 (positions.len() - 1) as u32
             })
         });
@@ -5571,17 +5912,13 @@ pub fn build_ice_sheet_mesh(layout: &IceSheetLayout, look: impl Fn(usize) -> Ice
     let mut uvs: Vec<[f32; 2]> = Vec::with_capacity(drawn * 2);
     let mut colors: Vec<[f32; 4]> = Vec::with_capacity(drawn * 2);
     let mut indices: Vec<u32> = Vec::with_capacity(drawn * 6);
-    // Shared solid corners, keyed by grid corner and the plane height's bits
-    // (two basins at different planes never weld).
-    let mut shared: HashMap<(usize, usize, u32), u32> = HashMap::with_capacity(drawn * 2);
+    // Shared solid corners, keyed by grid corner. Heights are over the sheet until it is seated.
+    let mut shared: HashMap<(usize, usize), u32> = HashMap::with_capacity(drawn * 2);
     let holes = crate::ice_surface::IceHoles::new(layout, |i| look(i) == IceCellLook::Hole);
     for index in 0..layout.plane.len() {
         if !layout.is_drawn(index) {
             continue;
         }
-        let Some(surface) = layout.surface_y(index) else {
-            continue;
-        };
         let cell_look = look(index);
         let (col, row) = (index % layout.cols, index / layout.cols);
         // Beside a hole and in it, the ice is cut along the hole's rounded edge, over water
@@ -5607,16 +5944,15 @@ pub fn build_ice_sheet_mesh(layout: &IceSheetLayout, look: impl Fn(usize) -> Ice
                 }
                 indices.extend((1..points.len() as u32 - 1).flat_map(|k| [first, first + k + 1, first + k]));
             };
-            piece(&ends, surface - ICE_HOLE_DROP_M, &|_| water);
+            piece(&ends, -ICE_HOLE_DROP_M, &|_| water);
             for ice in &carved.ice {
-                piece(ice, surface, &|p| {
+                piece(ice, 0.0, &|p| {
                     let share = (p - corner) / layout.cell_m;
                     std::array::from_fn(|k| between_corners(tints.map(|t| t[k]), share))
                 });
             }
             continue;
         }
-        let y = surface;
         let mut corner_ids = [0u32; 4];
         for (k, (dc, dr)) in [(0usize, 0usize), (1, 0), (1, 1), (0, 1)]
             .into_iter()
@@ -5626,7 +5962,7 @@ pub fn build_ice_sheet_mesh(layout: &IceSheetLayout, look: impl Fn(usize) -> Ice
             let x = layout.origin_x + cc as f32 * layout.cell_m;
             let z = layout.origin_z + cr as f32 * layout.cell_m;
             let mut push = |colors: &mut Vec<[f32; 4]>| {
-                positions.push([x, y, z]);
+                positions.push([x, 0.0, z]);
                 // The frost and crack texture repeats every 8 m.
                 uvs.push([x / 8.0, z / 8.0]);
                 let depth = ice_corner_depth(layout, cc, cr);
@@ -5643,7 +5979,7 @@ pub fn build_ice_sheet_mesh(layout: &IceSheetLayout, look: impl Fn(usize) -> Ice
             };
             corner_ids[k] = if cell_look == IceCellLook::Solid {
                 *shared
-                    .entry((cc, cr, y.to_bits()))
+                    .entry((cc, cr))
                     .or_insert_with(|| push(&mut colors))
             } else {
                 push(&mut colors)
@@ -5653,6 +5989,7 @@ pub fn build_ice_sheet_mesh(layout: &IceSheetLayout, look: impl Fn(usize) -> Ice
         // Counter-clockwise seen from above (+Y).
         indices.extend_from_slice(&[a, c, b, a, d, c]);
     }
+    layout.seat(&mut positions);
     let normals = vec![[0.0f32, 1.0, 0.0]; positions.len()];
     // The texture runs along +X and +Z, so its bumps lean that way.
     let tangents = vec![[1.0f32, 0.0, 0.0, -1.0]; positions.len()];
@@ -5831,7 +6168,7 @@ pub fn frozen_surface_height(
     wz: f32,
 ) -> f32 {
     let ground = map.heightfield.sample_world(wx, wz);
-    ice.and_then(|layout| layout.cell_at(wx, wz).and_then(|i| layout.surface_y(i)))
+    ice.and_then(|layout| layout.cell_at(wx, wz).filter(|&i| layout.is_frozen(i)).and_then(|_| layout.surface_at(wx, wz)))
         .map_or(ground, |ice_y| ice_y.max(ground))
 }
 
@@ -5839,17 +6176,20 @@ pub fn frozen_surface_height(
 // Milestone 26: permanent shell craters dug into the live terrain mesh.
 // ---------------------------------------------------------------------------
 
-/// How much deeper than the sim's crater depth the mesh digs (Milestone 31): a retail
-/// shell hole reads as a real bowl from the default camera height.
-pub const CRATER_DEPTH_SCALE: f32 = 1.45;
-/// Height of the churned-dirt lip above the surrounding ground at the rim, as a
-/// fraction of the dug depth.
-pub const CRATER_LIP_FRACTION: f32 = 0.22;
+// The hole is the simulation's: how deep, how high the churned lip on its rim, how far a stack
+// of them goes down or piles up before it levels off, and the level ground under a capture point.
+pub use poz2_sim::indirect::craters::{
+    CRATER_FLOOR_DEPTH_SCALE as CRATER_DEPTH_SCALE, CRATER_FLOOR_LIP_FRACTION as CRATER_LIP_FRACTION,
+    CRATER_FLOOR_MAX_DEPTH_M as CRATER_STACK_MAX_M, CRATER_FLOOR_MAX_RAISE_M as CRATER_RAISE_MAX_M, FlatGround,
+    legacy_crater_depth,
+};
+use poz2_sim::indirect::craters::{
+    CRATER_FLOOR_LIP_WIDTH as CRATER_LIP_WIDTH, CRATER_FLOOR_RAISE_KNEE_M as CRATER_RAISE_KNEE_M,
+    CRATER_FLOOR_STACK_KNEE_M as CRATER_STACK_KNEE_M, crater_ground_share,
+};
 /// Where the lip peaks, as a fraction of the crater radius (on the rim itself, where
 /// the bowl has climbed back to the ground, so the lip stands clear of it).
 pub const CRATER_LIP_AT: f32 = 1.0;
-/// Half width of the lip ridge, as a fraction of the crater radius.
-const CRATER_LIP_WIDTH: f32 = 0.14;
 /// The symmetric blown-dirt halo reaches this far past the rim, as a fraction of the radius.
 const CRATER_SCORCH_REACH: f32 = 1.3;
 /// The longest radiating scorch streak, as a fraction of the radius.
@@ -5859,22 +6199,14 @@ const CRATER_STREAKS: u32 = 7;
 /// How much a fully scorched vertex darkens its colour (`rgb *= 1 - this * scorch`).
 /// The terrain shader divides the same amount back out of its relief term.
 pub const CRATER_SCORCH_DARKEN: f32 = 0.55;
-/// Accumulated digging below the untouched ground passes this depth (m) only softly...
-const CRATER_STACK_KNEE_M: f32 = 1.4;
-/// ...and never exceeds this one, however many shells land in the same spot.
-pub const CRATER_STACK_MAX_M: f32 = 2.3;
-/// Raised dirt piles up linearly to this height (m), then softly...
-const CRATER_RAISE_KNEE_M: f32 = 0.35;
-/// ...up to this one.
-pub const CRATER_RAISE_MAX_M: f32 = 0.6;
 /// A dug vertex may stand at most this many grid steps (in height per step) proud
 /// of or sunk below its four neighbours' average: no single-vertex spikes or pits.
 const CRATER_SPIKE_SLOPE: f32 = 0.75;
 /// Milestone 43 deep pits: ground dug more than this (m) below its untouched height
 /// starts to darken with bowl ambient occlusion...
-pub const CRATER_PIT_AO_START_M: f32 = 0.55;
-/// ...reaching its full strength at this depth (B-4 shells, demolitions, crash pits).
-pub const CRATER_PIT_AO_FULL_M: f32 = 1.8;
+pub const CRATER_PIT_AO_START_M: f32 = 0.25;
+/// ...reaching its full strength at the floor of a deep stack.
+pub const CRATER_PIT_AO_FULL_M: f32 = CRATER_STACK_MAX_M;
 /// Share of light a fully deep pit floor loses (baked into the vertex relief shade,
 /// which the terrain shader keeps: it divides out only the burn).
 pub const CRATER_PIT_AO: f32 = 0.38;
@@ -6179,12 +6511,18 @@ pub fn dig_terrain_craters(mesh: &mut Mesh, craters: &[CraterDig]) -> usize {
 ///
 /// Overlapping craters of one batch merge smoothly (the deeper bowl wins, the higher
 /// lip wins). With `base` (the mesh's untouched heights, from
-/// [`terrain_base_heights`]) the total dig levels off below 2.3 m however many
+/// [`terrain_base_heights`]) the total dig levels off below [`CRATER_STACK_MAX_M`] however many
 /// shells stack up. A vertex left standing proud of (or sunk below) its neighbours
 /// is pulled back toward them, so nothing spikes, and the normals of every vertex
 /// that moved and its ring are recomputed from the actual dug grid. Burns only ever
 /// darken; nothing heals. Returns how many vertices moved.
 pub fn dig_terrain_craters_over(mesh: &mut Mesh, craters: &[CraterDig], base: Option<&[f32]>) -> usize {
+    dig_terrain_craters_around(mesh, craters, base, &[])
+}
+
+/// [`dig_terrain_craters_over`] but for the ground `flat`, which stays level under a capture
+/// point's pedestal (it burns like the rest).
+pub fn dig_terrain_craters_around(mesh: &mut Mesh, craters: &[CraterDig], base: Option<&[f32]>, flat: &[FlatGround]) -> usize {
     use bevy::render::mesh::VertexAttributeValues;
     let Some(VertexAttributeValues::Float32x3(positions)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)
     else {
@@ -6208,7 +6546,7 @@ pub fn dig_terrain_craters_over(mesh: &mut Mesh, craters: &[CraterDig], base: Op
         Some(VertexAttributeValues::Float32x4(c)) if c.len() == n => c,
         _ => vec![[1.0; 4]; n],
     };
-    let mut ground = DugGround { grid, positions: &mut positions, normals: &mut normals, colors: &mut colors };
+    let mut ground = DugGround { grid, flat, positions: &mut positions, normals: &mut normals, colors: &mut colors };
     let moved = ground.dig(craters, base, None);
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
@@ -6219,6 +6557,8 @@ pub fn dig_terrain_craters_over(mesh: &mut Mesh, craters: &[CraterDig], base: Op
 /// The vertices of a terrain mesh, taken out of it to be dug.
 struct DugGround<'a> {
     grid: TerrainMeshGrid,
+    /// What craters leave level.
+    flat: &'a [FlatGround],
     positions: &'a mut Vec<[f32; 3]>,
     normals: &'a mut Vec<[f32; 3]>,
     colors: &'a mut Vec<[f32; 4]>,
@@ -6228,7 +6568,7 @@ impl DugGround<'_> {
     /// [`dig_terrain_craters_over`], or with `only` in those vertices alone and without their
     /// normals.
     fn dig(&mut self, craters: &[CraterDig], base: Option<&[f32]>, only: Option<&HashSet<usize>>) -> usize {
-        let Self { grid, positions, normals, colors } = self;
+        let Self { grid, flat, positions, normals, colors } = self;
         // Vertex -> (bowl, lip) of this batch, merged across overlapping craters.
         let mut digs: HashMap<usize, (f32, f32)> = HashMap::new();
         for c in craters {
@@ -6282,11 +6622,11 @@ impl DugGround<'_> {
         // What moves, and how high it stood.
         let mut before: HashMap<usize, f32> = HashMap::with_capacity(digs.len());
         for (&i, &(b, l)) in &digs {
-            let disp = b + l;
+            let [x, was, z] = positions[i];
+            let disp = (b + l) * crater_ground_share(flat, x, z);
             if disp == 0.0 {
                 continue;
             }
-            let was = positions[i][1];
             positions[i][1] = match base {
                 Some(base) => base[i] - crater_stack(base[i] - was, -disp),
                 None => was + disp,
@@ -6409,13 +6749,14 @@ impl PristineGround {
 
 /// Fill the craters `gone` in again: the ground under them is as if only those `left` had ever
 /// been dug, batch after batch as they were. `base` are the untouched heights and `pristine`
-/// what the digs before kept.
+/// what the digs before kept; `flat` is what [`dig_terrain_craters_around`] left level.
 pub fn refill_terrain_craters(
     mesh: &mut Mesh,
     gone: &[CraterDig],
     left: &[Vec<CraterDig>],
     base: &[f32],
     pristine: &mut PristineGround,
+    flat: &[FlatGround],
 ) {
     use bevy::render::mesh::VertexAttributeValues as V;
     let (Some(V::Float32x3(positions)), Some(V::Float32x3(normals)), Some(V::Float32x4(colors))) = (
@@ -6449,7 +6790,7 @@ pub fn refill_terrain_craters(
         holes.iter().any(|[hx, hz]| x.0 <= hx.1 && hx.0 <= x.1 && z.0 <= hz.1 && hz.0 <= z.1).then_some([x, z])
     };
     let mut dug: HashSet<usize> = HashSet::new();
-    let mut ground = DugGround { grid, positions: &mut positions, normals: &mut normals, colors: &mut colors };
+    let mut ground = DugGround { grid, flat, positions: &mut positions, normals: &mut normals, colors: &mut colors };
     for batch in left {
         let near: Vec<CraterDig> = batch.iter().filter(|c| meets(c).is_some()).copied().collect();
         dug.extend(near.iter().filter_map(meets).flat_map(|rect| grid.vertices(rect)).filter(|i| here.contains(i)));
@@ -6465,12 +6806,6 @@ pub fn refill_terrain_craters(
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
-}
-
-/// Depth (m) of a crater saved before Milestone 26 (`depth == 0`), from its radius.
-pub fn legacy_crater_depth(radius: f32) -> f32 {
-    let t = ((radius - 1.8) / 1.7).clamp(0.0, 1.0);
-    0.25 + t * 0.30
 }
 
 // ---------------------------------------------------------------------------------------
@@ -7185,15 +7520,14 @@ mod crater_tests {
         let pos = attr3(&mesh, Mesh::ATTRIBUTE_POSITION);
         let nrm = attr3(&mesh, Mesh::ATTRIBUTE_NORMAL);
         let col = colors(&mesh);
-        // About 1.45x deeper than the sim's depth at the centre.
+        // As deep as the sim's own crater at the centre.
         let centre = vertex_at(&pos, 0.0, 0.0);
         let sunk = before_pos[centre][1] - pos[centre][1];
-        assert!((sunk - depth * 1.45).abs() < 0.02, "centre sinks 1.45x the depth, sank {sunk}");
+        assert!((sunk - depth).abs() < 0.02, "centre sinks the depth, sank {sunk}");
         // A clear raised lip of 0.22 x the dug depth on the rim, above the untouched ground.
         let rim = vertex_at(&pos, radius, 0.0);
         let lip = pos[rim][1] - before_pos[rim][1];
         let want = CRATER_LIP_FRACTION * depth * CRATER_DEPTH_SCALE;
-        assert!((CRATER_LIP_FRACTION - 0.22).abs() < 1e-6);
         assert!((lip - want).abs() < 0.03, "the rim stands {want} m proud, stood {lip}");
         // Inside the rim the wall faces the hole; outside it the lip faces away.
         let wall = vertex_at(&pos, 2.0, 0.0);
@@ -7273,6 +7607,35 @@ mod crater_tests {
         let avg = nb.iter().map(|&j| pos[j][1]).sum::<f32>() / 4.0;
         assert!(avg - pos[c][1] <= CRATER_SPIKE_SLOPE + 1e-3, "pit {} below its ring", avg - pos[c][1]);
     }
+
+    /// #136: the pedestal of a capture point keeps its ground while the bowl goes on beside it,
+    /// and a crater filled in again and dug anew leaves it alone too.
+    #[test]
+    fn a_bomb_beside_a_point_leaves_the_mesh_level_under_its_pedestal() {
+        let flat = [FlatGround { x: 0.0, z: 0.0, radius: 2.0 }];
+        let bomb = CraterDig { x: 2.5, z: 0.0, radius: 5.0, depth: 0.51, scorch: 1.0, heavy: true };
+        let mut mesh = build_terrain_mesh(&flat_map(41), true);
+        let base = terrain_base_heights(&mesh).unwrap();
+        let level = |mesh: &Mesh| {
+            let pos = attr3(mesh, Mesh::ATTRIBUTE_POSITION);
+            for (p, b) in pos.iter().zip(&base) {
+                if p[0].hypot(p[2]) <= 2.0 {
+                    assert_eq!(p[1], *b, "at {}, {}", p[0], p[2]);
+                }
+            }
+            assert!(pos[vertex_at(&pos, 4.0, 0.0)][1] < base[0] - 0.3, "still a bowl beside it");
+        };
+        let mut pristine = PristineGround::default();
+        pristine.keep(&mesh, &[bomb]);
+        dig_terrain_craters_around(&mut mesh, &[bomb], Some(&base), &flat);
+        level(&mesh);
+        assert!(colors(&mesh)[vertex_at(&attr3(&mesh, Mesh::ATTRIBUTE_POSITION), 0.0, 0.0)][3] < 0.9, "burnt all the same");
+        let small = CraterDig { x: 3.0, radius: 3.0, depth: 0.2, heavy: false, ..bomb };
+        dig_terrain_craters_around(&mut mesh, &[small], Some(&base), &flat);
+        refill_terrain_craters(&mut mesh, &[small], &[vec![bomb]], &base, &mut pristine, &flat);
+        level(&mesh);
+    }
+
     /// A straight road ribbon along x over `-len/2..len/2` at `z = 0`, `width` wide, laid
     /// like [`build_ribbon_geometry`] lays one: 3 m segments, four vertices across, at the
     /// flat test ground plus [`RIBBON_LIFT`].
@@ -7354,13 +7717,14 @@ mod crater_tests {
         let pos = attr3(&road, Mesh::ATTRIBUTE_POSITION);
         let idx = tri_indices(&road);
         let floor = patch.height_at(0.0, 0.0).unwrap();
-        assert!(floor < 2.0 - 0.8 * CRATER_DEPTH_SCALE + 0.05, "the crater is dug, floor {floor}");
+        let dug = crater_stack(0.0, 0.8 * CRATER_DEPTH_SCALE);
+        assert!(floor < 2.0 - dug + 0.05, "the crater is dug, floor {floor}");
         let centre = vertex_at(&pos, 0.0, 0.0);
         let (cx, cz) = (pos[centre][0], pos[centre][2]);
         assert!(cx.abs() < 0.5 && cz.abs() < 0.5, "refinement put a vertex near the centre: {cx}, {cz}");
         let want = patch.height_at(cx, cz).unwrap() + ROAD_CRATER_LIFT_M;
         assert!((pos[centre][1] - want).abs() < 1e-4, "centre vertex at {} wants {want}", pos[centre][1]);
-        assert!(pos[centre][1] < 2.0 + RIBBON_LIFT - 1.0, "no flat bridge over the hole");
+        assert!(pos[centre][1] < 2.0 + RIBBON_LIFT - 0.5, "no flat bridge over the hole");
         assert!((0.025..=0.04).contains(&ROAD_CRATER_LIFT_M) && (0.025..=0.04).contains(&DECAL_CRATER_LIFT_M));
         // Across the crater (rim included), the road surface sits on the drawn ground.
         let reach = crater_overlay_reach(crater.radius);
@@ -7378,9 +7742,9 @@ mod crater_tests {
             }
         }
         assert!(probes > 500, "{probes}");
-        // The old flat road would have hovered a metre over the floor.
+        // The old flat road would have hovered well over the floor.
         let old = overlay_height(&attr3(&before, Mesh::ATTRIBUTE_POSITION), &tri_indices(&before), 0.0, 0.0).unwrap();
-        assert!(old - floor > 1.0, "before the fix the road bridged {} m", old - floor);
+        assert!(old - floor > 0.7, "before the fix the road bridged {} m", old - floor);
     }
 
     /// BUG-107 (b): road vertices far outside the crater are never touched, the mesh stays
@@ -7613,7 +7977,7 @@ mod crater_tests {
         };
         let (flat_before, flat_after) = dig(&flat_map(41));
         let flat_rim = rim_raise(&flat_before, &flat_after);
-        assert!(flat_rim > 0.15, "a clear rim on flat ground, {flat_rim}");
+        assert!(flat_rim > depth * 0.15, "a clear rim on flat ground, {flat_rim}");
         let (hill_before, hill_after) = dig(&hillside_map(41, 0.4));
         let hill_rim = rim_raise(&hill_before, &hill_after);
         assert!(hill_rim < 0.04, "the rim lies flush on a 40% slope, stood {hill_rim} m proud");
@@ -7667,6 +8031,10 @@ mod crater_tests {
 /// M86: what water, wet ground and shadows look like, measured in drawn pictures.
 #[cfg(test)]
 mod light_tests;
+
+/// Rivers, ice and roads of the installed maps.
+#[cfg(test)]
+mod ground_audit_tests;
 
 #[cfg(test)]
 pub(crate) mod m43_tests {
@@ -8384,7 +8752,14 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
             submerge_overlay_geometry(&map, &cells, &mut geom);
             (geom.positions[0][1], ground)
         };
-        let (y, ground) = film(5.7);
+        let at = (500..620)
+            .map(|cm| cm as f32 * 0.01)
+            .find(|&z| {
+                let room = sheet_y - SUBMERGED_OVERLAY_CLEAR_M - map.heightfield.sample_world(0.0, z);
+                room > SUBMERGED_OVERLAY_MIN_LIFT_M && room < RIBBON_LIFT - 0.001
+            })
+            .expect("the bank comes up through the sheet");
+        let (y, ground) = film(at);
         assert!(ground + RIBBON_LIFT > sheet_y - SUBMERGED_OVERLAY_CLEAR_M, "the usual lift would reach the sheet");
         assert!((y - (sheet_y - SUBMERGED_OVERLAY_CLEAR_M)).abs() < 1e-5 && y > ground, "{y} over {ground}");
         // The look by depth: untouched well above the plane, soaked at it, faded below.
@@ -8491,13 +8866,13 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
             dig_terrain_craters_over(&mut m, &[c], with_base.then_some(base.as_slice()));
             m
         };
-        // A field-gun hole (0.3 m sim, ~0.44 m dug): no occlusion, the burn alone.
-        let (plain, shaded) = (dig(0.3, false), dig(0.3, true));
+        // A field-gun hole (0.24 m): no occlusion, the burn alone.
+        let (plain, shaded) = (dig(0.24, false), dig(0.24, true));
         assert_eq!(rgb_at(&plain, centre), rgb_at(&shaded, centre));
-        // A heavy shell's pit: the floor darkens by the pit occlusion of its depth.
+        // A pit as deep as a stack goes: the floor darkens by the pit occlusion of its depth.
         let (plain, shaded) = (dig(1.3, false), dig(1.3, true));
         let dug = base[centre] - height_at(&shaded, centre);
-        assert!(dug > CRATER_PIT_AO_START_M + 0.4, "dug {dug}");
+        assert!(dug > CRATER_PIT_AO_START_M + 0.4 && dug < CRATER_STACK_MAX_M, "dug {dug}");
         let ratio = rgb_at(&shaded, centre)[0] / rgb_at(&plain, centre)[0];
         assert!((ratio - crater_pit_occlusion(dug)).abs() < 1e-4, "{ratio} vs {}", crater_pit_occlusion(dug));
         assert!(ratio < 0.9);
@@ -8516,7 +8891,7 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
         );
         assert!((rgb_at(&again, centre)[0] - rgb_at(&shaded, centre)[0]).abs() < 1e-5);
         // The occlusion curve: none above the start depth, capped at the full depth.
-        assert_eq!(crater_pit_occlusion(0.3), 1.0);
+        assert_eq!(crater_pit_occlusion(CRATER_PIT_AO_START_M), 1.0);
         assert!((crater_pit_occlusion(5.0) - (1.0 - CRATER_PIT_AO)).abs() < 1e-6);
     }
 }
@@ -8527,7 +8902,7 @@ mod m20_ice_tests {
     use poz2_map::{CoverGrid, Heightfield, ScenarioInfo, WaterMark};
 
     /// 64 m flat map at y=0 with a 1.5 m deep, 16 m square basin at the centre.
-    fn basin_map(layer: &str) -> ScenarioMap {
+    pub(super) fn basin_map(layer: &str) -> ScenarioMap {
         let n = 33;
         let cell = 2.0;
         let mut heights = vec![0.0f32; n * n];
@@ -8589,17 +8964,17 @@ mod m20_ice_tests {
         let map = basin_map("snow_01");
         assert!(map_is_winter(&map));
         assert!(
-            ice_sheet_layout(&map, false).is_none(),
+            winter_ice_layout(&map, false, None).is_none(),
             "an empty vfs_base has no registered water marks"
         );
-        let layout = ice_sheet_layout_from_marks(&map, &plane(-0.3)).expect("basin freezes");
+        let layout = ice_sheet_layout_from_marks(&map, &plane(-0.3), None).expect("basin freezes");
         let (centre, shore_dry) = (
             layout.cell_at(0.0, 0.0).expect("centre cell"),
             layout.cell_at(20.0, 20.0).expect("dry cell"),
         );
         assert!(layout.is_frozen(centre));
         assert!(!layout.is_frozen(shore_dry));
-        assert!((layout.surface_y(centre).unwrap() - (-0.3 + ICE_SURFACE_LIFT_M)).abs() < 1e-5);
+        assert!((layout.surface_at(0.0, 0.0).unwrap() - (-0.3 + ICE_SURFACE_LIFT_M)).abs() < 1e-5);
         assert!(
             layout.depth[centre] > 1.0,
             "deep middle, depth {}",
@@ -8609,15 +8984,15 @@ mod m20_ice_tests {
         let n = layout.frozen_count();
         assert!((64..=100).contains(&n), "frozen cells {n}");
         // Above the lakebed nothing is wet.
-        assert!(ice_sheet_layout_from_marks(&map, &plane(-1.6)).is_none());
-        assert!(ice_sheet_layout_from_marks(&map, &[]).is_none());
+        assert!(ice_sheet_layout_from_marks(&map, &plane(-1.6), None).is_none());
+        assert!(ice_sheet_layout_from_marks(&map, &[], None).is_none());
     }
 
     #[test]
     fn summer_maps_never_get_an_ice_sheet() {
         let map = basin_map("grass_01");
         assert!(!map_is_winter(&map));
-        assert!(ice_sheet_layout(&map, false).is_none());
+        assert!(winter_ice_layout(&map, false, None).is_none());
     }
 
     #[test]
@@ -8643,20 +9018,21 @@ mod m20_ice_tests {
                 }
             }
         }
-        let layout = ice_sheet_layout_from_marks(&map, &plane(-0.3)).unwrap();
+        let layout = ice_sheet_layout_from_marks(&map, &plane(-0.3), None).unwrap();
         assert!(layout.is_frozen(layout.cell_at(0.0, 0.0).unwrap()));
         assert!(
             !layout.is_frozen(layout.cell_at(23.0, 23.0).unwrap()),
             "unmarked hollow froze"
         );
-        // A 0.2 m film of flat ground under the plane is not a lake beyond the shore ring.
+        // A 0.2 m film of flat ground under the plane, behind a bank, is a street and no lake.
         let mut film = basin_map("snow");
-        for h in film.heightfield.heights.iter_mut() {
-            if *h == 0.0 {
+        for (i, h) in film.heightfield.heights.iter_mut().enumerate() {
+            let (x, z) = ((i % n) as f32 * 2.0 - 32.0, (i / n) as f32 * 2.0 - 32.0);
+            if x.abs().max(z.abs()) > 14.0 {
                 *h = -0.5;
             }
         }
-        let filmed = ice_sheet_layout_from_marks(&film, &plane(-0.3)).unwrap();
+        let filmed = ice_sheet_layout_from_marks(&film, &plane(-0.3), None).unwrap();
         assert!(
             filmed.is_frozen(filmed.cell_at(9.0, 0.0).unwrap()),
             "shore ring"
@@ -8671,7 +9047,7 @@ mod m20_ice_tests {
             y: -0.3,
             z: 0.0,
         }];
-        let seeded = ice_sheet_layout_from_marks(&map, &bank).expect("bank mark seeds");
+        let seeded = ice_sheet_layout_from_marks(&map, &bank, None).expect("bank mark seeds");
         assert!(seeded.is_frozen(seeded.cell_at(0.0, 0.0).unwrap()));
     }
 
@@ -8719,7 +9095,7 @@ mod m20_ice_tests {
     #[test]
     fn snow_lies_on_whole_ice_and_not_over_a_hole() {
         let map = basin_map("winter_snow");
-        let layout = ice_sheet_layout_from_marks(&map, &plane(-0.3)).unwrap();
+        let layout = ice_sheet_layout_from_marks(&map, &plane(-0.3), None).unwrap();
         let quads = |look: IceCellLook| {
             let mesh = build_ice_snow_mesh(&layout, |_| look);
             mesh.indices().map_or(0, |i| i.len() / 6)
@@ -8761,7 +9137,7 @@ mod m20_ice_tests {
     #[test]
     fn ice_mesh_has_one_upward_quad_per_frozen_cell_and_holes_sit_lower() {
         let map = basin_map("winter_snow");
-        let layout = ice_sheet_layout_from_marks(&map, &plane(-0.3)).unwrap();
+        let layout = ice_sheet_layout_from_marks(&map, &plane(-0.3), None).unwrap();
         let centre = layout.cell_at(0.0, 0.0).unwrap();
         let mesh = build_ice_sheet_mesh(&layout, |i| {
             if i == centre {
@@ -8812,7 +9188,7 @@ mod m20_ice_tests {
     fn ice_mesh_rebuilds_as_sim_cells_crack_break_and_refreeze() {
         use poz2_sim::{IceCellState, IceGrid};
         let map = basin_map("winter_snow");
-        let layout = ice_sheet_layout_from_marks(&map, &plane(-0.3)).unwrap();
+        let layout = ice_sheet_layout_from_marks(&map, &plane(-0.3), None).unwrap();
         // The sim grid uses its own cell size (4 m) so lookups must go by world position.
         let mut grid = IceGrid::new(16, 16, 64.0, 64.0);
         grid.freeze_rect(-12.0, -12.0, 12.0, 12.0);
@@ -8872,7 +9248,7 @@ mod m20_ice_tests {
     #[test]
     fn ice_far_past_the_playable_edge_is_frozen_but_not_drawn() {
         let map = basin_map("snow");
-        let mut layout = ice_sheet_layout_from_marks(&map, &plane(-0.3)).unwrap();
+        let mut layout = ice_sheet_layout_from_marks(&map, &plane(-0.3), None).unwrap();
         let all = build_ice_sheet_mesh(&layout, |_| IceCellLook::Solid);
         layout.draw_half_x = 2.5;
         layout.draw_half_z = 2.5;
@@ -8888,7 +9264,7 @@ mod m20_ice_tests {
     #[test]
     fn fog_clears_the_ice_surface_over_a_basin() {
         let map = basin_map("snow");
-        let layout = ice_sheet_layout_from_marks(&map, &plane(-0.3)).unwrap();
+        let layout = ice_sheet_layout_from_marks(&map, &plane(-0.3), None).unwrap();
         let ice = Some(&layout);
         assert!(
             (frozen_surface_height(&map, ice, 0.0, 0.0) - (-0.3 + ICE_SURFACE_LIFT_M)).abs() < 1e-5
@@ -9628,8 +10004,8 @@ mod tests {
         // 2. GPU terrain material uploads sRGB diffuse + linear normal/spec/weights with full mip chains.
         let pbr = build_terrain_pbr_data(&map, &vfs).expect("Langres PBR terrain data");
         assert_eq!(pbr.layer_count, 9);
-        for i in 0..9 {
-            let flags = pbr.layer_params[i].w as u32;
+        for (i, params) in pbr.layer_params.iter().enumerate().take(9) {
+            let flags = params.w as u32;
             assert!(
                 flags & LAYER_FLAG_NRM != 0 && flags & LAYER_FLAG_SPC != 0,
                 "Langres layer[{i}] missing NRM/SPC flag bits: {flags:#x}"

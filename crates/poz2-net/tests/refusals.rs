@@ -7,8 +7,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use poz2_net::{
-    GamePeer, LobbySlot, MatchLobbyConfig, ModSet, NetClient, NetHost, PeerConfig, PeerEvent, RejectKind, ServerMsg,
-    SlotController, TickBundle, default_ai_level,
+    GamePeer, LobbySlot, MatchLobbyConfig, ModSet, NetClient, NetHost, NetMessage, PeerConfig, PeerEvent, RejectKind,
+    ServerMsg, ServerRoomCode, SlotController, TickBundle, default_ai_level,
 };
 use poz2_sim::SimCommand;
 
@@ -47,6 +47,7 @@ fn room(seats: u8) -> MatchLobbyConfig {
         map_sides_randomized: false,
         swap_map_sides: false,
         launch_countdown_ms: None,
+        tuning_mods: Default::default(),
     }
 }
 
@@ -314,4 +315,102 @@ fn a_player_whose_game_is_busy_loading_is_not_dropped() {
     assert!(back.is_connected(), "{:?}", back.close_reason());
     host.seal_and_broadcast_tick(1, None);
     assert_eq!(catch_up_live(&back), 1);
+}
+
+fn on_a_server() -> ServerRoomCode {
+    ServerRoomCode { addr: "203.0.113.9:7777".into(), session_id: 96 }
+}
+
+/// The host opens the match on a server: guests on its build are told the room, nobody else, and
+/// whoever stays behind is sent away with a reason.
+#[test]
+fn a_host_leads_its_guests_to_a_server_and_turns_the_rest_away() {
+    let host = NetHost::bind("127.0.0.1:0", room(4)).unwrap();
+    let addr = host.local_addr().unwrap().to_string();
+    assert!(host.guests().is_empty());
+    let ann = NetClient::connect(&addr, "ann", None).unwrap();
+    token_of(&ann);
+    let old = NetClient::connect_as(&addr, "old", None, "0.96.1+0000001".into()).unwrap();
+    token_of(&old);
+    let guests = host.guests();
+    let seat = |name: &str| guests.iter().find(|s| matches!(&s.controller, SlotController::Human { name: n, .. } if n == name)).unwrap().player_id;
+    assert_eq!(guests.len(), 2);
+
+    assert!(!host.lead_to_server(1, &on_a_server()), "the host's own seat has no line");
+    assert!(!host.lead_to_server(seat("old"), &on_a_server()), "an older build hangs up on the message");
+    let nowhere = ServerRoomCode { addr: "nowhere".into(), session_id: 1 };
+    assert!(!host.lead_to_server(seat("ann"), &nowhere));
+    assert!(host.lead_to_server(seat("ann"), &on_a_server()));
+    let mut said = String::new();
+    next(&ann, "the way there", |msg| match msg {
+        ServerMsg::MovedToServer { room } => {
+            said = room;
+            true
+        }
+        _ => false,
+    });
+    assert_eq!(ServerRoomCode::decode(&said).unwrap(), on_a_server());
+
+    host.turn_away(seat("old"), "the match moved to a server");
+    let words = loop {
+        if let Some((_, words)) = old.close_reason() {
+            break words;
+        }
+        thread::sleep(Duration::from_millis(2));
+    };
+    assert_eq!(words, "the match moved to a server");
+    assert!(!old.poll_messages().iter().any(|msg| matches!(msg, ServerMsg::MovedToServer { .. })));
+    assert_eq!(host.guests().len(), 1, "the seat is free at once");
+    assert!(ann.is_connected());
+
+    host.start_match().unwrap();
+    assert!(!host.lead_to_server(seat("ann"), &on_a_server()), "nobody is led out of a match");
+}
+
+/// Whoever hosts could send anything: only a room on a server, in the lobby the player was let
+/// into, is passed on to the game.
+#[test]
+fn a_client_follows_only_out_of_the_lobby_and_only_into_a_room_on_a_server() {
+    fn frame(line: &mut TcpStream, msg: ServerMsg) {
+        let payload = serde_json::to_vec(&NetMessage::Server(msg)).unwrap();
+        line.write_all(&u32::try_from(payload.len()).unwrap().to_be_bytes()).unwrap();
+        line.write_all(&payload).unwrap();
+    }
+    let moved = |room: &str| ServerMsg::MovedToServer { room: room.into() };
+    let good = on_a_server().encode().unwrap();
+    let chat = |text: &str| ServerMsg::Chat { sender: "Host".into(), text: text.into(), team_only: false };
+    let welcome = || ServerMsg::Welcome { assigned_player_id: 2, rejoin_token: "t".into(), lobby: room(2) };
+    let cases = [
+        (vec![moved(&good), welcome()], 0, "before the host let the player in"),
+        (vec![welcome(), moved("203.0.113.9:7777"), moved("POZ2S-AAAA"), moved("")], 0, "no such room"),
+        (vec![welcome(), ServerMsg::MatchStarted { lobby: room(2) }, moved(&good)], 0, "in the match"),
+        (vec![welcome(), moved(&good)], 1, "in the lobby"),
+    ];
+    for (script, passed, what) in cases {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let last = chat("done");
+        let host = thread::spawn(move || {
+            let (mut line, _) = listener.accept().unwrap();
+            let _ = line.read(&mut [0u8; 4096]);
+            script.into_iter().chain([last]).for_each(|msg| frame(&mut line, msg));
+            // The line stays open until the client is done with it.
+            while line.read(&mut [0u8; 4096]).is_ok_and(|read| read > 0) {}
+        });
+        let client = NetClient::connect(&addr, "ann", None).unwrap();
+        let mut got = 0;
+        next(&client, what, |msg| match msg {
+            ServerMsg::MovedToServer { room } => {
+                assert_eq!(room, good);
+                got += 1;
+                false
+            }
+            ServerMsg::Chat { .. } => true,
+            _ => false,
+        });
+        assert_eq!(got, passed, "{what}");
+        assert!(client.is_connected(), "{what}: the lobby goes on");
+        drop(client);
+        host.join().unwrap();
+    }
 }

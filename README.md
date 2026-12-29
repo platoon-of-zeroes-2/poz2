@@ -65,21 +65,25 @@ cargo run -p poz2-cli -- stats --unit grenadier
 cargo run -p poz2-cli -- stats --markdown
 ```
 
-## Screenshots (`v0.94.0` — ACES Lighting + SSAO)
+## Screenshots (`v0.96.2`)
 
-| Battlefield, Lighting & SSAO (Langres) | Armor & Infantry Close-Up |
+| Main Menu — Ardennes Dusk | Fractured Winter Ice & Combat |
 | --- | --- |
-| ![Battlefield, Lighting & SSAO](docs/screenshots/battlefield-houses.jpg) | ![Armor & Infantry Close-Up](docs/screenshots/units-closeup.jpg) |
+| ![Main Menu — Ardennes Dusk](docs/screenshots/main-menu.jpg) | ![Fractured Winter Ice & Combat](docs/screenshots/winter-frozen-ice.jpg) |
 
-| Winter Urban Combat — City 17 | Winter Frontline — Nordwind |
+| Dual-Side Automatch War Room & Vetoes | Interactive Unit & Loadout Encyclopedia |
 | --- | --- |
-| ![Winter Urban Combat — City 17](docs/screenshots/winter-city17-streets.jpg) | ![Winter Frontline — Nordwind](docs/screenshots/winter-nordwind.jpg) |
+| ![Dual-Side Automatch War Room](docs/screenshots/automatch-war-room.jpg) | ![Interactive CoH2 Encyclopedia](docs/screenshots/encyclopedia.jpg) |
 
-| Katyusha Rocket Salvo & HUD | Multiplayer & Skirmish Lobby |
+| Battlefield, Lighting & SSAO (Langres) | Katyusha Rocket Salvo & HUD |
 | --- | --- |
-| ![Katyusha Rocket Salvo & HUD](docs/screenshots/katyusha-salvo.jpg) | ![Multiplayer & Skirmish Lobby](docs/screenshots/lobby.jpg) |
+| ![Battlefield, Lighting & SSAO](docs/screenshots/battlefield-houses.jpg) | ![Katyusha Rocket Salvo & HUD](docs/screenshots/katyusha-salvo.jpg) |
 
-*(Captured live in `poz2-client` on Linux at 1920×1080 with High preset + SSAO using assets loaded from a local Steam copy of Company of Heroes 2.)*
+| Custom Match Lobby & Match Rules | Winter Urban Combat — City 17 |
+| --- | --- |
+| ![Custom Match Lobby & Match Rules](docs/screenshots/match-rules-lobby.jpg) | ![Winter Urban Combat — City 17](docs/screenshots/winter-city17-streets.jpg) |
+
+*(Captured live in `poz2-client` on Linux with High preset + SSAO using assets loaded from a local Steam copy of Company of Heroes 2.)*
 
 ## What's New & Standout Features
 

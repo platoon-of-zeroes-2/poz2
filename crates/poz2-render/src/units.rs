@@ -472,7 +472,6 @@ pub enum UnitArtKind {
     PickupDp28,
     PickupBren,
     PickupPiat,
-    PickupStg44,
     PickupFlamethrower,
     // Milestone 62 (Wave 1B): every infantry and crew body on the `.rgm` its live `ebps`
     // animator draws ([`m62_retail_rgm`]), and the handheld its `combat_ext` hardpoint fires.
@@ -565,7 +564,7 @@ pub enum UnitArtKind {
 }
 
 /// Milestone 57 kinds, loaded beside the rest ([`m57_retail_rgm`]).
-pub(crate) const M57_RETAIL_KINDS: [UnitArtKind; 12] = [
+pub(crate) const M57_RETAIL_KINDS: [UnitArtKind; 11] = [
     UnitArtKind::UsfHedgehogTankTrap,
     UnitArtKind::OkwReinforcedWire,
     UnitArtKind::PickupMg42,
@@ -576,15 +575,14 @@ pub(crate) const M57_RETAIL_KINDS: [UnitArtKind; 12] = [
     UnitArtKind::PickupDp28,
     UnitArtKind::PickupBren,
     UnitArtKind::PickupPiat,
-    UnitArtKind::PickupStg44,
     UnitArtKind::PickupFlamethrower,
 ];
 
 /// Retail `.rgm` of each Milestone 57 kind. The pickups are the animators of the live
 /// `attrib/ebps/gameplay/props` items: `axis_mg42_mp`, `axis_panzerschreck_item_mp`,
 /// `aef_rifle_m1918a2_browning`, `aef_bazooka_item_mp`, `soviet_guard_ptrs_mp`,
-/// `dp28_lmg_item`, `brit_bren_lmg_item`, `brit_piat_item_mp`,
-/// `german_mp44_assault_rifle` and `axis_flamethrower_item_mp`.
+/// `dp28_lmg_item`, `brit_bren_lmg_item`, `brit_piat_item_mp`
+/// and `axis_flamethrower_item_mp`.
 pub(crate) fn m57_retail_rgm(kind: UnitArtKind) -> Option<&'static str> {
     use UnitArtKind as K;
     Some(match kind {
@@ -598,7 +596,6 @@ pub(crate) fn m57_retail_rgm(kind: UnitArtKind) -> Option<&'static str> {
         K::PickupDp28 => "data/art/gameplay/props/lmg_dp28/lmg_dp28.rgm",
         K::PickupBren => "data/art/gameplay/props/lmg_bren/lmg_bren.rgm",
         K::PickupPiat => "data/art/gameplay/props/british_piat/british_piat.rgm",
-        K::PickupStg44 => "data/art/gameplay/props/axis_mp44/axis_mp44.rgm",
         K::PickupFlamethrower => "data/art/gameplay/props/flamethrower/flamethrower.rgm",
         _ => return None,
     })
@@ -897,9 +894,9 @@ pub(crate) fn pickup_art_for_upgrade(upgrade: poz2_sim::SquadUpgrade) -> Option<
         U::Dp28 => K::PickupDp28,
         U::Bren => K::PickupBren,
         U::Piat => K::PickupPiat,
-        U::Stg44 => K::PickupStg44,
         U::Flamethrower => K::PickupFlamethrower,
-        U::SevenMan | U::QuadFifty | U::MineSweeper | U::AmbushCamo => return None,
+        // The StG 44s never leave their squad (`slot_item_bag.drop_rate` 0).
+        U::Stg44 | U::SevenMan | U::QuadFifty | U::MineSweeper | U::AmbushCamo => return None,
     })
 }
 
@@ -3310,7 +3307,6 @@ impl UnitArtKind {
             | Self::PickupDp28
             | Self::PickupBren
             | Self::PickupPiat
-            | Self::PickupStg44
             | Self::PickupFlamethrower => 0.35,
         }
     }
@@ -3335,6 +3331,8 @@ pub struct PreloadedUnitArt {
     /// How the joints of a tripod are turned when it is folded, when there is one among the
     /// models.
     pub(crate) folded_tripods: crate::tripod_packing::Folded,
+    /// The material that is the coat of paint of each vehicle and gun ([`painted_hull`]).
+    hulls: HashMap<UnitArtKind, String>,
 }
 
 impl PreloadedUnitArt {
@@ -4035,6 +4033,7 @@ impl PreloadedUnitArt {
         let mut mesh_sets = HashMap::new();
         let mut looks = HashMap::new();
         let mut drills = HashMap::new();
+        let mut hulls = HashMap::new();
         // Retail soldier bodies carry no head: `completemotiontree.abp` hangs one of the
         // 13 shared `basehead.rgm` faces (plus common hands) on every infantry skeleton.
         let basehead = vfs.read(BASEHEAD_RGM).ok();
@@ -4148,6 +4147,9 @@ impl PreloadedUnitArt {
                         }
                 }
             }
+            if let Some(hull) = painted_hull(vfs, kind, path, &model) {
+                hulls.insert(kind, hull);
+            }
             models.insert(kind, model);
         }
 
@@ -4165,8 +4167,30 @@ impl PreloadedUnitArt {
             drills,
             folded,
             folded_tripods,
+            hulls,
         }
     }
+}
+
+/// The material of `model` that is its coat of paint: of the sheets retail has in winter paint as
+/// well, the one that covers the most. An aircraft has only its one. Gun metal, mines and wire
+/// have no coat.
+pub(crate) fn painted_hull(vfs: &Vfs, kind: UnitArtKind, path: &str, model: &RgmModel) -> Option<String> {
+    if !kind.is_armour() {
+        return None;
+    }
+    let covers = |name: &str| -> usize {
+        model.submeshes.iter().filter(|s| s.material_name.eq_ignore_ascii_case(name)).map(|s| s.indices.len()).sum()
+    };
+    let paint = |m: &poz2_art::RgmMaterial| {
+        let sheet = BlueprintArtIndex::resolve_rgt_path(vfs, m.diffuse_tex.as_deref()?)?;
+        crate::map_skins::skinned_path(vfs, &sheet, &[WINTER_SKIN.to_string()])
+    };
+    let most = |any: bool| {
+        let sheets = model.materials.iter().filter(|(_, m)| if any { m.diffuse_tex.is_some() } else { paint(m).is_some() });
+        sheets.map(|(name, _)| (covers(name), name)).filter(|(n, _)| *n > 0).max().map(|(_, name)| name.clone())
+    };
+    most(false).or_else(|| is_ground_vehicle_rgm(path).then(|| most(true)).flatten())
 }
 
 /// Shared soldier head library (13 faces, 3 hand sets, 32 cinematic eye poses).
@@ -4571,6 +4595,8 @@ pub struct UnitRenderLibrary {
     pub pintle_muzzles: HashMap<UnitArtKind, Vec<PintleMuzzle>>,
     /// Tip of each vehicle's main gun.
     pub cannon_muzzles: HashMap<UnitArtKind, CannonMuzzle>,
+    /// #79: where the barrel of each handheld ends, in the space of the soldier's `rifle_bone`.
+    pub held_muzzles: HashMap<UnitArtKind, Vec3>,
     /// The four barrel tips of a hull that can carry the Quad .50 (issue #86), in firing order.
     pub quad_muzzles: HashMap<UnitArtKind, Vec<CannonMuzzle>>,
     /// Where each vehicle's armour is, for what a round strikes off it.
@@ -4593,6 +4619,154 @@ pub struct UnitRenderLibrary {
     pub(crate) folded: HashMap<UnitArtKind, Vec<crate::team_weapon_rig::FoldedPart>>,
     /// Each tripod machine gun in the pieces it is taken down in.
     pub(crate) packed: HashMap<UnitArtKind, crate::tripod_packing::PackedGun>,
+    /// Each material of a ground vehicle with the name it has in the model and what it was made
+    /// from, for its winter coat.
+    coat_src: HashMap<UnitArtKind, Vec<CoatSource>>,
+    /// The material that is the coat of paint of each ([`painted_hull`]).
+    hulls: HashMap<UnitArtKind, String>,
+    /// The kinds looked over for a winter coat, with each plain material and the coat over it.
+    coats: HashMap<UnitArtKind, Vec<(Handle<StandardMaterial>, Handle<StandardMaterial>)>>,
+    /// The kinds whose coats are being made ([`sew_coat`]).
+    coming: std::collections::HashSet<UnitArtKind>,
+    /// Whether the vehicles wear their coats now.
+    winter: bool,
+}
+
+/// Whether the map that is loaded has its vehicles in winter paint.
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct WinterPaint(pub bool);
+
+impl WinterPaint {
+    /// Where the scene wears retail's winter art, or the ground is snow or ice. Its
+    /// `snow_depth` says nothing: green summer maps carry one too.
+    pub(crate) fn for_map(vfs: &Vfs, map: &poz2_map::ScenarioMap) -> Self {
+        Self(map.is_winter_climate() || crate::map_skins::of_map(vfs, map).iter().any(|skin| skin == WINTER_SKIN))
+    }
+}
+
+/// A vehicle's material, its name in the model, and what it was made from.
+pub(crate) type CoatSource = (Handle<StandardMaterial>, String, poz2_art::RgmMaterial);
+
+/// #49: the folder beside a vehicle's textures with its winter paint. Retail's `ui_ext/skin_winter`
+/// is empty on most vehicles, which means this one.
+const WINTER_SKIN: &str = "winter";
+
+/// A winter coat, made away from the frame that will show it.
+pub(crate) struct NewCoat {
+    /// The images of each material that has a coat, by its place among the [`CoatSource`]s. A
+    /// handle is the image's place in `images`.
+    sets: Vec<(usize, UnitMaterialImages)>,
+    images: Vec<Image>,
+}
+
+/// Images kept until there is somewhere to put them.
+#[derive(Default)]
+struct Bolt(Vec<Image>);
+
+impl TextureStore for Bolt {
+    fn put(&mut self, image: Image) -> Handle<Image> {
+        self.0.push(image);
+        Handle::weak_from_u128(self.0.len() as u128 - 1)
+    }
+}
+
+/// Reads and decodes the winter textures the archives have beside those of `src`: some ten
+/// megabytes, too much for one frame of a match.
+pub(crate) fn sew_coat(vfs: &Vfs, kind: UnitArtKind, src: &[CoatSource], max_px: Option<u32>) -> NewCoat {
+    let materials = src.iter().enumerate().map(|(i, (_, _, m))| (i.to_string(), m.clone())).collect();
+    let mut model = RgmModel { materials, submeshes: vec![], bones: vec![], markers: vec![] };
+    crate::map_skins::wear(vfs, &mut model, &[WINTER_SKIN.to_string()]);
+    let folder = format!("/skins/{WINTER_SKIN}/");
+    model.materials.retain(|_, m| m.diffuse_tex.as_deref().is_some_and(|d| d.contains(&folder)));
+    let mut art = PreloadedUnitArt::load_targets(vfs, []);
+    for path in model.materials.values().flat_map(material_texture_refs) {
+        if let Some(path) = BlueprintArtIndex::resolve_rgt_path(vfs, &path)
+            && let Some(tex) = vfs.read(&path).ok().and_then(|b| RgtTexture::parse(&b).ok())
+        {
+            art.textures.insert(path, tex);
+        }
+    }
+    art.models.insert(kind, model);
+    let mut bolt = crate::graphics_presets::CappedTextures { inner: Bolt::default(), max_px };
+    let gpu = UnitGpuTextures::upload(&mut art, &mut bolt);
+    let sets = art.models[&kind].materials.iter().map(|(i, m)| (i.parse().expect("its place in `src`"), gpu.material_set(m)));
+    NewCoat { sets: sets.filter(|(_, set)| set.diffuse.is_some()).collect(), images: bolt.inner.0 }
+}
+
+/// The winter coats of the vehicles: their own retail winter textures, on winter maps. A coat is
+/// new materials over the plain ones, so that what is cached by material (burnt, camouflaged,
+/// cloaked) cannot mix the two up, and it is kept for the next winter map once it is made.
+impl UnitRenderLibrary {
+    /// Whether `kind` is a ground vehicle nobody has looked for a winter coat for yet.
+    pub(crate) fn wants_coat(&self, kind: UnitArtKind) -> bool {
+        self.coat_src.contains_key(&kind) && !self.coats.contains_key(&kind) && !self.coming.contains(&kind)
+    }
+
+    /// Whether the coat of `kind` is still being made. Nothing of the kind is drawn until then.
+    pub(crate) fn awaits_coat(&self, kind: UnitArtKind) -> bool {
+        self.coming.contains(&kind)
+    }
+
+    pub(crate) fn in_winter_paint(&self) -> bool {
+        self.winter
+    }
+
+    /// Notes that the coat of `kind` is being made, and says of what.
+    pub(crate) fn order_coat(&mut self, kind: UnitArtKind) -> Vec<CoatSource> {
+        self.coming.insert(kind);
+        self.coat_src.get(&kind).cloned().unwrap_or_default()
+    }
+
+    /// Puts `kind` in its new coat.
+    pub(crate) fn put_on(
+        &mut self,
+        kind: UnitArtKind,
+        coat: NewCoat,
+        materials: &mut Assets<StandardMaterial>,
+        images: &mut dyn TextureStore,
+    ) {
+        let made: Vec<Handle<Image>> = coat.images.into_iter().map(|image| images.put(image)).collect();
+        let real = |h: Option<Handle<Image>>| {
+            let place = made.iter().enumerate().map(|(i, _)| Handle::<Image>::weak_from_u128(i as u128));
+            h.and_then(|h| Some(made[place.into_iter().position(|p| p == h)?].clone()))
+        };
+        let src = self.coat_src.get(&kind).cloned().unwrap_or_default();
+        let mut pairs = Vec::new();
+        let hull = self.hulls.get(&kind);
+        let paint = coat.sets.iter().find(|(i, _)| Some(&src[*i].1) == hull).and_then(|(_, set)| set.paint);
+        for (i, set) in coat.sets {
+            let (plain, mkey, _) = &src[i];
+            let set =
+                UnitMaterialImages { diffuse: real(set.diffuse), normal: real(set.normal), orm: real(set.orm), paint, ..set };
+            let coat = materials.add(winter_coat_material(kind, mkey, set));
+            if let Some(burnt) = self.wreck_skins.get(&plain.id()).cloned() {
+                self.wreck_skins.insert(coat.id(), burnt);
+            }
+            pairs.push((plain.clone(), coat));
+        }
+        self.coming.remove(&kind);
+        // Empty when the archives have none, so they are not searched again.
+        self.coats.insert(kind, pairs);
+        self.repaint(kind);
+    }
+
+    /// A new map: every vehicle in its winter paint, or back in its plain one.
+    pub(crate) fn change_season(&mut self, winter: bool) {
+        self.winter = winter;
+        self.coming.clear();
+        for kind in self.coats.keys().copied().collect::<Vec<_>>() {
+            self.repaint(kind);
+        }
+    }
+
+    fn repaint(&mut self, kind: UnitArtKind) {
+        let Some(pairs) = self.coats.get(&kind) else { return };
+        for (_, mat) in self.parts.get_mut(&kind).into_iter().chain(self.stock_parts.get_mut(&kind)).flatten() {
+            if let Some((plain, coat)) = pairs.iter().find(|(plain, coat)| mat == plain || mat == coat) {
+                *mat = if self.winter { coat.clone() } else { plain.clone() };
+            }
+        }
+    }
 }
 
 impl UnitRenderLibrary {
@@ -4616,10 +4790,12 @@ impl UnitRenderLibrary {
         let mut stock_part_meta = HashMap::new();
         let mut pintle_muzzles = HashMap::new();
         let mut cannon_muzzles = HashMap::new();
+        let mut held_muzzles = HashMap::new();
         let mut quad_muzzles = HashMap::new();
         let mut plates = HashMap::new();
         let mut turrets = HashMap::new();
         let mut wreck_skins = HashMap::new();
+        let mut coat_src: HashMap<UnitArtKind, Vec<_>> = HashMap::new();
         let mut skirts = HashMap::new();
         let mut looks = HashMap::new();
         let mut soles = HashMap::new();
@@ -4639,8 +4815,12 @@ impl UnitRenderLibrary {
             let mut mat_handles: HashMap<String, Handle<StandardMaterial>> = HashMap::new();
             let mut normal_mapped: std::collections::HashSet<String> = Default::default();
             let mut summer_fallback: Option<Handle<StandardMaterial>> = None;
+            // One light for the whole of a vehicle: its tracks and guns stay as dark beside its
+            // paint as retail has them.
+            let hull = preloaded.hulls.get(&kind).and_then(|name| model.materials.get(name));
+            let paint = hull.and_then(|m| gpu.material_set(m).paint);
             for (mkey, m) in &model.materials {
-                let set = gpu.material_set(m);
+                let set = UnitMaterialImages { paint, ..gpu.material_set(m) };
                 let is_winter_mat = mkey.to_ascii_lowercase().contains("winter")
                     || m.diffuse_tex
                         .as_deref()
@@ -4656,6 +4836,9 @@ impl UnitRenderLibrary {
                 }
                 if has_tex && !is_winter_mat && summer_fallback.is_none() {
                     summer_fallback = Some(mh.clone());
+                }
+                if retail_rgm_of(kind).is_some_and(is_ground_vehicle_rgm) {
+                    coat_src.entry(kind).or_default().push((mh.clone(), mkey.clone(), m.clone()));
                 }
                 mat_handles.insert(mkey.clone(), mh);
             }
@@ -4716,6 +4899,9 @@ impl UnitRenderLibrary {
             // so every submesh can bind cleanly to the soldier's single animated `rifle_bone` joint!
             let is_rifle = kind.is_rifle();
             let held_rig = is_rifle.then(|| HeldRig::of(&model.bones));
+            if let Some(tip) = held_rig.as_ref().and_then(|rig| held_muzzle_of(rig, &model.submeshes)) {
+                held_muzzles.insert(kind, tip);
+            }
             let anchor_ground = kind.anchors_to_ground();
             let ground_shift = upload_ground_shift(kind, &model.submeshes);
             // The whole, stock look of a structure first, then what only its others draw.
@@ -4793,7 +4979,7 @@ impl UnitRenderLibrary {
                 let nl = sub.name.to_ascii_lowercase();
                 // Line rifles drop optional optics and rifle-grenade cups. Sniper
                 // kinds keep the scope. Launchers stay off every handheld.
-                if is_rifle && (nl.contains("launcher") || gl.contains("launcher")) {
+                if is_rifle && is_grenade_cup(&sub) {
                     continue;
                 }
                 if is_rifle && !kind.keeps_optic() && (nl.contains("scope") || gl.contains("scope"))
@@ -4975,6 +5161,7 @@ impl UnitRenderLibrary {
             stock_part_meta,
             pintle_muzzles,
             cannon_muzzles,
+            held_muzzles,
             quad_muzzles,
             plates,
             turrets,
@@ -4985,6 +5172,11 @@ impl UnitRenderLibrary {
             drills: std::mem::take(&mut preloaded.drills),
             folded,
             packed,
+            coat_src,
+            hulls: std::mem::take(&mut preloaded.hulls),
+            coats: HashMap::new(),
+            coming: Default::default(),
+            winter: false,
         }
     }
 }
@@ -5017,7 +5209,7 @@ const ARMOUR_MIN_CAVITY_AO: f32 = 0.28;
 /// Colour an armoured vehicle's or a gun's painted diffuse is multiplied by. The 2013 `_dif`
 /// sheets were painted for a renderer that kept part of the light for the highlight; taken
 /// whole, as other units' are, they come out chalky.
-const ARMOUR_TINT: Color = Color::srgb(0.85, 0.84, 0.815);
+pub(crate) const ARMOUR_TINT: Color = Color::srgb(0.85, 0.84, 0.815);
 /// Share of the converted roughness armour keeps. Hulls ship a specular of 8 in 255, which
 /// `poz2_art::pbr` reads as almost flat paint; worn steel under it still catches the sky along
 /// its edges and the top of its plates.
@@ -5049,12 +5241,15 @@ pub(crate) struct UnitMaterialImages {
     /// Linear ORM (`R` cavity AO, `G` roughness, `B` metallic) for both
     /// `occlusion_texture` and `metallic_roughness_texture`.
     pub orm: Option<Handle<Image>>,
+    /// How bright the paint is ([`paint_luminance`]) of the vehicle or gun this is a part of.
+    pub paint: Option<f32>,
 }
 
 /// Decoded, mip-mapped unit textures keyed by canonical `.rgt` VFS path.
 struct UnitGpuTextures {
     alias: HashMap<String, String>,
-    color: HashMap<String, (Handle<Image>, bool)>,
+    /// With its cutout flag and how bright its paint is.
+    color: HashMap<String, (Handle<Image>, bool, f32)>,
     normal: HashMap<String, Handle<Image>>,
     orm: HashMap<(String, Option<String>, Option<String>), Handle<Image>>,
 }
@@ -5081,8 +5276,8 @@ impl UnitTexJob {
 }
 
 enum UnitTexOut {
-    /// Path, image, cutout flag, bytes of dropped top mips.
-    Color(String, Image, bool, usize),
+    /// Path, image, cutout flag, brightness of the paint, bytes of dropped top mips.
+    Color(String, Image, bool, f32, usize),
     NormalOrm {
         normal: String,
         image: Image,
@@ -5129,14 +5324,14 @@ impl UnitGpuTextures {
         let healthy = self.material_paths(m).0?;
         let skins: Vec<String> = model.materials.values().filter_map(|w| self.material_paths(w).0).collect();
         let skin = crate::tank_wrecks::skin_of(&healthy, skins.iter().map(String::as_str))?;
-        self.color.get(skin).map(|(image, _)| image.clone())
+        self.color.get(skin).map(|(image, ..)| image.clone())
     }
 
     fn material_set(&self, m: &poz2_art::RgmMaterial) -> UnitMaterialImages {
         let (diffuse, normal, spec, gloss) = self.material_paths(m);
-        let (diffuse, cutout) = diffuse
+        let (diffuse, cutout, paint) = diffuse
             .and_then(|d| self.color.get(&d).cloned())
-            .map_or((None, false), |(h, c)| (Some(h), c));
+            .map_or((None, false, None), |(h, c, paint)| (Some(h), c, Some(paint)));
         let orm = normal.as_ref().and_then(|n| {
             self.orm
                 .get(&(n.clone(), spec.clone(), gloss.clone()))
@@ -5147,6 +5342,7 @@ impl UnitGpuTextures {
             cutout,
             normal: normal.and_then(|n| self.normal.get(&n).cloned()),
             orm,
+            paint,
         }
     }
 
@@ -5244,10 +5440,10 @@ impl UnitGpuTextures {
         let mut freed_bytes = 0usize;
         make_each(jobs, |(job, files)| run_unit_tex_job(&job, &files), |out| {
             match out {
-                UnitTexOut::Color(path, img, cutout, freed) => {
+                UnitTexOut::Color(path, img, cutout, paint, freed) => {
                     gpu_bytes[0] += img.data.len();
                     freed_bytes += freed;
-                    lib.color.insert(path, (images.put(img), cutout));
+                    lib.color.insert(path, (images.put(img), cutout, paint));
                 }
                 UnitTexOut::NormalOrm {
                     normal,
@@ -5332,6 +5528,7 @@ fn run_unit_tex_job(job: &UnitTexJob, rgts: &HashMap<String, Arc<RgtTexture>>) -
             let cutout = rgt.format == poz2_art::RgtPixelFormat::Bc1
                 && crate::props::texture_has_cutout_alpha(rgt);
             let mut rgba = rgt.decode_rgba8();
+            let paint = paint_luminance(&rgba);
             let mode = if cutout {
                 crate::props::bleed_cutout_rgb(&mut rgba, rgt.width as usize, rgt.height as usize);
                 MipMode::Cutout(UNIT_CUTOUT_ALPHA)
@@ -5349,7 +5546,7 @@ fn run_unit_tex_job(job: &UnitTexJob, rgts: &HashMap<String, Arc<RgtTexture>>) -
                 mode,
             );
             let freed = crate::props::drop_top_mips(&mut img, *cap);
-            Some(UnitTexOut::Color(path.clone(), img, cutout, freed))
+            Some(UnitTexOut::Color(path.clone(), img, cutout, paint, freed))
         }
         UnitTexJob::NormalOrm {
             normal,
@@ -5408,6 +5605,53 @@ fn run_unit_tex_job(job: &UnitTexJob, rgts: &HashMap<String, Arc<RgtTexture>>) -
     }
 }
 
+/// Linear luminance the painted sheet `rgba` has at its middle texel by brightness: the plain
+/// coat, whatever chips, whitewash and empty corners there are.
+pub(crate) fn paint_luminance(rgba: &[u8]) -> f32 {
+    let linear: [f32; 256] = std::array::from_fn(|c| bevy::color::Srgba::gamma_function(c as f32 / 255.0));
+    let of = |p: &[u8; 4]| 0.2126 * linear[p[0] as usize] + 0.7152 * linear[p[1] as usize] + 0.0722 * linear[p[2] as usize];
+    let mut lums: Vec<f32> = rgba.as_chunks::<4>().0.iter().step_by(7).map(of).collect();
+    let middle = lums.len() / 2;
+    if lums.is_empty() { 0.0 } else { *lums.select_nth_unstable_by(middle, f32::total_cmp).1 }
+}
+
+/// Paint at least this bright ([`paint_luminance`]) is drawn as [`ARMOUR_TINT`] leaves it. That
+/// is Soviet and German paint, which the tint was matched to.
+// data-driven-ok: calibrated against our own tone curve, no retail field
+pub(crate) const ARMOUR_PAINT_BRIGHT: f32 = 0.04;
+/// How far darker paint is brought up towards it (0 not at all, 1 all the way)...
+const ARMOUR_PAINT_LIFT: f32 = 0.6;
+/// ...and the most any is.
+const ARMOUR_PAINT_LIFT_MAX: f32 = 2.6;
+
+/// How much brighter than their sheets the parts of a vehicle with this `paint` are drawn (#111).
+///
+/// British and American hulls are painted four to eight times darker than the rest, and retail's
+/// tone curve is straight down there. Ours has the toe of film ([`crate::sky_ibl::TONE_CURVE`]):
+/// it takes most of the light off whatever is that dark, and with one tint for every army those
+/// hulls came out black. It is a factor on the whole colour, so the hue is the sheet's own.
+pub(crate) fn armour_paint_lift(paint: f32) -> f32 {
+    (ARMOUR_PAINT_BRIGHT / paint.max(1.0e-4)).powf(ARMOUR_PAINT_LIFT).clamp(1.0, ARMOUR_PAINT_LIFT_MAX)
+}
+
+/// What a hull gives back of its own colour on a snow map, in units of the picture before its tone
+/// curve: snow throws the light that falls on it back up at everything that stands on it, and
+/// the sides of a hull see little else. The ambient cubemaps are of the sky alone.
+// data-driven-ok: calibrated against our own tone curve, no retail field
+const SNOW_LIGHT_ON_HULLS: f32 = 0.4;
+
+/// [`unit_standard_material`] in winter paint, and in the light of the snow around it.
+pub(crate) fn winter_coat_material(kind: UnitArtKind, mat_key: &str, set: UnitMaterialImages) -> StandardMaterial {
+    let coat = unit_standard_material(kind, mat_key, set);
+    let paint = coat.base_color.to_linear();
+    let lit = |c: f32| c * SNOW_LIGHT_ON_HULLS;
+    StandardMaterial {
+        emissive: LinearRgba::rgb(lit(paint.red), lit(paint.green), lit(paint.blue)),
+        emissive_texture: coat.base_color_texture.clone(),
+        ..coat
+    }
+}
+
 /// PBR material for one unit `.rgm` material: diffuse, DirectX-convention normal map,
 /// ORM-driven roughness/metallic/cavity AO, BC1 cutouts as alpha mask, and matte skin.
 pub(crate) fn unit_standard_material(
@@ -5428,7 +5672,8 @@ pub(crate) fn unit_standard_material(
         } else if skin {
             Color::WHITE
         } else if armour {
-            ARMOUR_TINT
+            let (tint, lift) = (ARMOUR_TINT.to_linear(), set.paint.map_or(1.0, armour_paint_lift));
+            Color::linear_rgb(tint.red * lift, tint.green * lift, tint.blue * lift)
         } else {
             Color::srgb(0.90, 0.89, 0.86)
         },
@@ -10188,6 +10433,37 @@ pub(crate) fn cannon_muzzle_of(subs: &[RgmSubmesh]) -> Option<CannonMuzzle> {
     })
 }
 
+/// Whether a part of a rifle's model is the rifle-grenade cup, which no soldier is drawn with.
+fn is_grenade_cup(sub: &RgmSubmesh) -> bool {
+    // data-driven-ok: a part of a model has no other mark than its name
+    [&sub.name, &sub.group_name].iter().any(|n| n.to_ascii_lowercase().contains("launcher"))
+}
+
+/// How deep (m) the slice at the front of a handheld is that counts as the end of its barrel.
+const HELD_MUZZLE_SLICE_M: f32 = 0.02;
+
+/// #79: the front of a handheld's barrel in the space of the soldier's `rifle_bone`, along whose
+/// +X it runs ([`HeldRig`]): the middle of its foremost vertices.
+pub(crate) fn held_muzzle_of(rig: &HeldRig, subs: &[RgmSubmesh]) -> Option<Vec3> {
+    let mut pts: Vec<Vec3> = Vec::new();
+    for s in subs.iter().filter(|s| !is_grenade_cup(s)) {
+        if s.joint_indices.len() != s.positions.len() || s.joint_weights.len() != s.positions.len() {
+            continue;
+        }
+        for i in used_vertices(s) {
+            let on = (0..4).max_by(|&a, &b| s.joint_weights[i][a].total_cmp(&s.joint_weights[i][b]));
+            let Some(bone) = on.and_then(|k| s.bone_palette.get(s.joint_indices[i][k] as usize)) else { continue };
+            if let (HeldJoint::Hands, rel) = rig.bind(&bone.name) {
+                let bind = rel * Mat4::from_cols_array_2d(&bone.inv_bind_cols);
+                pts.push(bind.transform_point3(Vec3::from_array(s.positions[i])));
+            }
+        }
+    }
+    let front = pts.iter().map(|p| p.x).reduce(f32::max)?;
+    pts.retain(|p| p.x >= front - HELD_MUZZLE_SLICE_M);
+    Some(pts.iter().copied().sum::<Vec3>() / pts.len() as f32)
+}
+
 /// The barrel tips of the Quad .50 the M5's model carries, by the markers retail's own muzzle
 /// flashes hang on: left and right in turn, upper and lower. Empty for any other model.
 pub(crate) fn quad_muzzles_of(model: &RgmModel) -> Vec<CannonMuzzle> {
@@ -12915,7 +13191,7 @@ mod m57_lane_c_units_tests {
         use poz2_sim::SquadUpgrade as U;
         assert_eq!(pickup_art_for_upgrade(U::Mg42Lmg), Some(UnitArtKind::PickupMg42));
         assert_eq!(pickup_art_for_upgrade(U::Bren), Some(UnitArtKind::PickupBren));
-        for no_weapon in [U::SevenMan, U::QuadFifty, U::MineSweeper, U::AmbushCamo] {
+        for no_weapon in [U::Stg44, U::SevenMan, U::QuadFifty, U::MineSweeper, U::AmbushCamo] {
             assert_eq!(pickup_art_for_upgrade(no_weapon), None, "{no_weapon:?}");
         }
         assert_eq!(retail_path(UnitArtKind::PickupMg42), "data/art/gameplay/props/axis_mg42/axis_mg42.rgm");
@@ -12998,4 +13274,43 @@ mod m57_lane_c_units_tests {
         let tex = RetailExplosionFxTextures::load(Some(&vfs), &mut images);
         assert!(tex.is_retail(ExplosionFxLayer::OilySmoke));
     }
+}
+
+/// #49: every ground vehicle whose folder holds winter paint puts it on, and takes it off again.
+#[cfg(test)]
+#[test]
+fn live_a_winter_coat_comes_off_again() {
+    use UnitArtKind as K;
+    let Some(vfs) = crate::building_texture_audit::modded_vfs() else {
+        eprintln!("skip the winter coats: CoH2 install missing");
+        return;
+    };
+    let kinds = [K::SovietTank, K::SovietInfantry];
+    let mut art = PreloadedUnitArt::load_targets(&vfs, kinds.map(|k| (k, retail_rgm_of(k).expect("a retail model"))));
+    let (mut meshes, mut materials) = (Assets::<Mesh>::default(), Assets::<StandardMaterial>::default());
+    let (mut images, mut ibp) = (Assets::<Image>::default(), Assets::<SkinnedMeshInverseBindposes>::default());
+    let mut lib = UnitRenderLibrary::upload(&mut art, &mut meshes, &mut materials, &mut images, &mut ibp);
+    let paint = |lib: &UnitRenderLibrary| -> Vec<_> { lib.parts[&K::SovietTank].iter().map(|(_, m)| m.clone()).collect() };
+    let plain = paint(&lib);
+    assert!(lib.wants_coat(K::SovietTank) && !lib.wants_coat(K::SovietInfantry), "vehicles only");
+
+    lib.change_season(true);
+    let src = lib.order_coat(K::SovietTank);
+    assert!(lib.awaits_coat(K::SovietTank) && !lib.wants_coat(K::SovietTank));
+    let coat = sew_coat(&vfs, K::SovietTank, &src, None);
+    lib.put_on(K::SovietTank, coat, &mut materials, &mut images);
+    assert!(!lib.awaits_coat(K::SovietTank) && !lib.wants_coat(K::SovietTank));
+    let winter = paint(&lib);
+    let coated: Vec<_> = plain.iter().zip(&winter).filter(|(a, b)| a != b).collect();
+    assert!(!coated.is_empty(), "a T-34 has retail winter paint");
+    for (plain, coat) in coated {
+        let picture = |m: &Handle<StandardMaterial>| materials.get(m).unwrap().base_color_texture.clone();
+        assert!(picture(coat).is_some() && picture(plain) != picture(coat));
+        assert_eq!(lib.wreck_skins.get(&plain.id()), lib.wreck_skins.get(&coat.id()), "it burns like the plain one");
+    }
+
+    lib.change_season(false);
+    assert_eq!(paint(&lib), plain);
+    lib.change_season(true);
+    assert_eq!(paint(&lib), winter, "and the next winter it is there");
 }

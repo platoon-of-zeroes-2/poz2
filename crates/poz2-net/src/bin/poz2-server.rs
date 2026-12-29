@@ -12,8 +12,11 @@
 //! port plus one): the match browser's list, the 1v1 to 4v4 automatch queues for players and
 //! parties, the Rank 1-20 ladder in `<data-dir>/ladder.json` and the latest results in
 //! `<data-dir>/match_history.json`. `<data-dir>/identities.json` holds the players who proved
-//! their key; `poz2-web` writes it too, and changes take effect while the server runs. Automatch sessions get their own ports
-//! (`--session-ports`, any free port by default).
+//! their key; `poz2-web` writes it too, and changes take effect while the server runs.
+//!
+//! The two ports are all a server needs: the custom lobbies ([`CustomRooms`]) and every
+//! automatch are rooms on the session port ([`SessionHub`]), unless `--session-ports` gives each
+//! automatch a port of its own.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -23,8 +26,8 @@ use std::time::Duration;
 use anyhow::Context;
 use clap::Parser;
 use poz2_net::{
-    ArmySides, AutomatchConfig, GameServer, GeoIp, MapSides, MatchmakerConfig, MatchmakerServer, PrivateEloStore, ServerEvent, SessionConfig,
-    SessionPhase, TeamSize, matchmaker_addr_for,
+    ArmySides, AutomatchConfig, CustomRooms, GeoIp, MapSides, MatchmakerConfig, MatchmakerServer, OPENING_HOLD_MS,
+    SessionConfig, SessionHub, TeamSize, matchmaker_addr_for,
 };
 use poz2_sim::stats_hash::{OFFICIAL_VANILLA_STATS_HASH, short_hash};
 
@@ -45,6 +48,24 @@ struct Args {
     /// Lobby size: 1v1, 2v2, 3v3 or 4v4.
     #[arg(long, default_value = "2v2", value_parser = parse_size)]
     mode: TeamSize,
+    /// Most custom lobbies and matches at once. One is always kept free until then.
+    #[arg(long, default_value_t = 16, value_parser = clap::value_parser!(u16).range(1..=1000))]
+    custom_rooms: u16,
+    /// Most custom rooms one address of the internet may have to itself. 0 = no limit; the default is
+    /// half of --custom-rooms. The local network is never counted. This and the other limits for
+    /// one address have to be 0 when all players come through a relay with a public address.
+    #[arg(long, value_name = "N")]
+    custom_rooms_per_address: Option<usize>,
+    /// Most matchmaker connections one address may have open (a client has one or two). 0 = no limit.
+    #[arg(long, value_name = "N", default_value_t = MatchmakerConfig::default().connections_per_address)]
+    connections_per_address: usize,
+    /// Most unfinished automatches with nobody but players of one address, such as those against
+    /// the AI. 0 = no limit.
+    #[arg(long, value_name = "N", default_value_t = MatchmakerConfig::default().matches_per_address)]
+    matches_per_address: usize,
+    /// Most new players one address may register in an hour. 0 = no limit.
+    #[arg(long, value_name = "N", default_value_t = MatchmakerConfig::default().new_players_per_address)]
+    new_players_per_address: u32,
     /// Archive every finished match to <data-dir>/replays/.
     #[arg(long)]
     save_replays: bool,
@@ -86,7 +107,8 @@ struct Args {
     /// session port plus one. `off` runs no matchmaker.
     #[arg(long)]
     matchmaker_bind: Option<String>,
-    /// Milestone 78: ports automatch sessions may use, such as `7800-7899` (default: any free).
+    /// Milestone 78: give every automatch a port of its own from a range such as `7800-7899`. By
+    /// default they all use the session port.
     #[arg(long, value_parser = parse_ports)]
     session_ports: Option<(u16, u16)>,
     /// Milestone 78: let players who waited this many seconds be matched against their own
@@ -120,6 +142,11 @@ impl Args {
     /// What automatch asks for, or `None` when it takes everybody.
     fn ranked_stats(&self) -> Option<String> {
         (!self.allow_any_stats).then(|| self.expected_stats_hash.clone())
+    }
+
+    /// See `custom_rooms_per_address`. At least one room is left for the others, if there are two.
+    fn rooms_per_address(&self) -> usize {
+        self.custom_rooms_per_address.unwrap_or(usize::from(self.custom_rooms).div_ceil(2))
     }
 }
 
@@ -190,7 +217,6 @@ fn main() -> anyhow::Result<()> {
     let data_dir = args.data_dir.clone().unwrap_or_else(default_server_data_dir);
     std::fs::create_dir_all(&data_dir)
         .with_context(|| format!("create {}", data_dir.display()))?;
-    let elo = PrivateEloStore::load(data_dir.join("elo.json"))?;
     let cfg = SessionConfig {
         team_size: args.mode,
         grace_ms: args.grace_secs * 1000,
@@ -203,79 +229,42 @@ fn main() -> anyhow::Result<()> {
         map_sides: args.map_sides,
         army_sides: args.army_sides,
         spectator_delay_ticks: args.spectator_delay_secs.saturating_mul(u64::from(args.tick_hz.max(1))),
+        opening_hold_ms: OPENING_HOLD_MS,
         ..SessionConfig::default()
     };
-    let mut server = GameServer::bind(&args.bind, cfg.clone(), elo)?;
-    let matchmaker = start_matchmaker(&args, &cfg, &data_dir)?;
-    if let Some(mm) = &matchmaker {
-        mm.set_custom_sessions(vec![server.watch()]);
-    }
+    let hub = SessionHub::bind(&args.bind)?;
+    hub.limit_rooms_per_address(args.rooms_per_address());
+    let mut rooms = CustomRooms::new(hub.clone(), cfg.clone(), usize::from(args.custom_rooms))?;
+    let matchmaker = start_matchmaker(&args, &cfg, &data_dir, &hub)?;
     println!(
         "poz2-server {} listening on {} ({} lobby, {} Hz, data in {})",
         poz2_version::build_version_label(),
-        server.local_addr(),
+        hub.local_addr(),
         args.mode.label(),
         cfg.tick_hz,
         data_dir.display()
     );
     loop {
-        thread::sleep(Duration::from_millis(250));
-        let mut finished_and_empty = false;
-        for event in server.poll_events() {
-            log(&event);
+        for line in rooms.tick() {
+            println!("{line}");
         }
         if let Some(mm) = &matchmaker {
+            mm.set_custom_sessions(rooms.watches());
             for line in mm.poll_log() {
                 println!("matchmaker: {line}");
             }
         }
-        let lobby = server.lobby();
-        if lobby.phase != SessionPhase::Lobby
-            && lobby.occupied().all(|seat| {
-                !matches!(
-                    seat.status,
-                    poz2_net::SeatStatus::Connected | poz2_net::SeatStatus::Resyncing
-                )
-            })
-            && lobby.spectators.is_empty()
-        {
-            finished_and_empty = true;
-        }
-        if finished_and_empty {
-            // Everyone left a running or finished match: archive it and open a fresh lobby
-            // after the grace window so dropped players still had their chance to return.
-            thread::sleep(Duration::from_millis(cfg.grace_ms));
-            let lobby = server.lobby();
-            let still_empty = lobby.occupied().all(|seat| {
-                !matches!(
-                    seat.status,
-                    poz2_net::SeatStatus::Connected | poz2_net::SeatStatus::Resyncing
-                )
-            }) && lobby.spectators.is_empty();
-            if still_empty && lobby.phase != SessionPhase::Lobby {
-                if args.save_replays && server.current_tick() > 0 {
-                    match server.save_replay(&data_dir) {
-                        Ok(path) => println!("replay archived: {}", path.display()),
-                        Err(err) => eprintln!("replay archive failed: {err:#}"),
-                    }
-                }
-                println!(
-                    "session {:016x} empty; opening a new lobby",
-                    lobby.session_id
-                );
-                drop(server);
-                let elo = PrivateEloStore::load(data_dir.join("elo.json"))?;
-                server = GameServer::bind(&args.bind, cfg.clone(), elo)?;
-                if let Some(mm) = &matchmaker {
-                    mm.set_custom_sessions(vec![server.watch()]);
-                }
-            }
-        }
+        thread::sleep(Duration::from_millis(250));
     }
 }
 
 /// The matchmaker beside the session port, unless `--matchmaker-bind off`.
-fn start_matchmaker(args: &Args, cfg: &SessionConfig, data_dir: &Path) -> anyhow::Result<Option<MatchmakerServer>> {
+fn start_matchmaker(
+    args: &Args,
+    cfg: &SessionConfig,
+    data_dir: &Path,
+    hub: &SessionHub,
+) -> anyhow::Result<Option<MatchmakerServer>> {
     let bind = match args.matchmaker_bind.as_deref() {
         Some(off) if off.eq_ignore_ascii_case("off") => return Ok(None),
         Some(bind) => bind.to_string(),
@@ -286,7 +275,7 @@ fn start_matchmaker(args: &Args, cfg: &SessionConfig, data_dir: &Path) -> anyhow
     if let Some(geoip) = &geoip {
         println!("player countries from {} address ranges", geoip.len());
     }
-    let mm = MatchmakerServer::bind(
+    let mm = MatchmakerServer::bind_with(
         &bind,
         MatchmakerConfig {
             server_name: args.name.clone(),
@@ -303,8 +292,12 @@ fn start_matchmaker(args: &Args, cfg: &SessionConfig, data_dir: &Path) -> anyhow
             automatch_countdown_ms: args.automatch_countdown_secs.saturating_mul(1000),
             geoip: geoip.map(Arc::new),
             expected_stats_hash: args.ranked_stats(),
+            connections_per_address: args.connections_per_address,
+            matches_per_address: args.matches_per_address,
+            new_players_per_address: args.new_players_per_address,
             ..MatchmakerConfig::default()
         },
+        Some(hub.clone()),
     )?;
     match args.ranked_stats() {
         Some(hash) => println!("automatch asks for the unit stats {}", short_hash(&hash)),
@@ -316,54 +309,6 @@ fn start_matchmaker(args: &Args, cfg: &SessionConfig, data_dir: &Path) -> anyhow
         data_dir.join(poz2_net::ladder::LADDER_FILE).display()
     );
     Ok(Some(mm))
-}
-
-fn log(event: &ServerEvent) {
-    match event {
-        ServerEvent::PlayerJoined { player_id, name } => {
-            println!("join: {name} (seat {player_id})")
-        }
-        ServerEvent::PlayerLeft { player_id, name } => println!("left: {name} (seat {player_id})"),
-        ServerEvent::PlayerReconnected { player_id, name } => {
-            println!("reconnect: {name} (seat {player_id})");
-        }
-        ServerEvent::SpectatorJoined { name } => println!("spectator: {name}"),
-        ServerEvent::AiTakeover { player_id, enabled } => {
-            let word = if *enabled { "takes over" } else { "hands back" };
-            println!("ai {word} seat {player_id}");
-        }
-        ServerEvent::DesyncDetected {
-            tick,
-            player_id,
-            expected,
-            got,
-        } => {
-            println!("desync: seat {player_id} tick {tick} got {got:016x} expected {expected:016x}")
-        }
-        ServerEvent::Resynced {
-            player_id,
-            tick,
-            reason,
-        } => println!("resynced: {player_id:?} at tick {tick} ({reason:?})"),
-        ServerEvent::DraftStarted { mode } => println!("draft started: {mode:?}"),
-        ServerEvent::MatchStarted { match_id, map } => {
-            println!(
-                "match {match_id:016x} started on {}",
-                map.as_deref().unwrap_or("?")
-            );
-        }
-        ServerEvent::Paused { paused, by } => println!("pause={paused} by seat {by}"),
-        ServerEvent::MatchFinished { winning_team } => {
-            println!("match finished: team {winning_team} won")
-        }
-        ServerEvent::EloUpdated(changes) => println!("elo updated for {} players", changes.len()),
-        ServerEvent::ReplaySaved(path) => println!("replay archived: {}", path.display()),
-        ServerEvent::Rematch { swap_sides } => println!("rematch (swap sides: {swap_sides})"),
-        ServerEvent::AutomatchDodged { dodgers, stayers } => {
-            println!("automatch called off by [{}]; still there: [{}]", dodgers.join(", "), stayers.join(", "));
-        }
-        ServerEvent::Log(line) => println!("{line}"),
-    }
 }
 
 #[cfg(test)]
@@ -413,6 +358,26 @@ mod tests {
         assert_eq!(parse(&["--allow-any-stats"]).unwrap().ranked_stats(), None);
         assert!(parse(&["--expected-stats-hash", "c9a646cd"]).is_err());
         assert!(parse(&["--expected-stats-hash", ""]).is_err());
+    }
+
+    #[test]
+    fn matches_share_the_session_port_unless_told_otherwise() {
+        let parse = |args: &[&str]| Args::try_parse_from(std::iter::once(&"poz2-server").chain(args));
+        assert_eq!(parse(&[]).unwrap().session_ports, None);
+        assert_eq!(parse(&["--session-ports", "7800-7819"]).unwrap().session_ports, Some((7800, 7819)));
+        assert_eq!(parse(&["--custom-rooms", "3"]).unwrap().custom_rooms, 3);
+        assert!(parse(&["--custom-rooms", "0"]).is_err());
+    }
+
+    #[test]
+    fn the_limits_for_one_address_are_settings() {
+        let parse = |args: &[&str]| Args::parse_from(std::iter::once(&"poz2-server").chain(args));
+        assert_eq!(parse(&[]).rooms_per_address(), 8);
+        assert_eq!(parse(&["--custom-rooms", "1"]).rooms_per_address(), 1);
+        assert_eq!(parse(&["--custom-rooms-per-address", "0"]).rooms_per_address(), 0);
+        let off = ["--connections-per-address=0", "--matches-per-address=0", "--new-players-per-address=0"];
+        let off = parse(&off);
+        assert_eq!((off.connections_per_address, off.matches_per_address, off.new_players_per_address), (0, 0, 0));
     }
 
     #[test]

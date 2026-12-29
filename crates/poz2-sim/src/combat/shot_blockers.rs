@@ -99,11 +99,6 @@ pub(crate) struct ShotBlockCache {
     fingerprint: Option<(usize, usize, usize)>,
 }
 
-/// Whether a wall piece's stem marks it shot-blocking (`1x3_sight_shot_blocking_*`).
-fn wall_stem_blocks_shots(stem: &str) -> bool {
-    stem.contains("shot_block")
-}
-
 impl SimWorld {
     fn shot_block_fingerprint(&self) -> (usize, usize, usize) {
         (
@@ -119,24 +114,7 @@ impl SimWorld {
             if self.destroyed_props.contains(&ent.id) {
                 continue;
             }
-            let prop = match poz2_map::standing_solid_prop(&ent.ebp_name) {
-                Some(p) if p.shot_blocking => Some(p),
-                Some(_) => None,
-                None => poz2_map::retail_wall_prop(&ent.ebp_name)
-                    .filter(|w| wall_stem_blocks_shots(w.stem))
-                    .map(|w| poz2_map::RetailSolidProp {
-                        stem: w.stem,
-                        half_x: w.half_len,
-                        half_z: w.half_depth,
-                        off_x: 0.0,
-                        off_z: 0.0,
-                        half_height: w.half_height,
-                        tier: poz2_map::CrushTier::Uncrushable,
-                        hp: 0.0,
-                        shot_blocking: true,
-                        sight_blocking: true,
-                    }),
-            };
+            let prop = poz2_map::standing_solid_prop(&ent.ebp_name).filter(|p| p.shot_blocking);
             let Some(prop) = prop else { continue };
             let f = prop.footprint(ent);
             out.push(ShotBlocker {

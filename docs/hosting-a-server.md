@@ -31,13 +31,11 @@ docker run -d \
   --restart unless-stopped \
   -p 7477:7477/tcp \
   -p 7478:7478/tcp \
-  -p 7800-7819:7800-7819/tcp \
   -v poz2-data:/var/lib/poz2 \
   ghcr.io/platoon-of-zeroes/poz2-server:latest \
   --bind 0.0.0.0:7477 \
   --data-dir /var/lib/poz2 \
   --mode 4v4 \
-  --session-ports 7800-7819 \
   --name "My POZ2 Community Server" \
   --save-replays
 ```
@@ -53,14 +51,12 @@ services:
     ports:
       - "7477:7477/tcp"
       - "7478:7478/tcp"
-      - "7800-7819:7800-7819/tcp"
     volumes:
       - poz2_data:/var/lib/poz2
     command:
       - --bind=0.0.0.0:7477
       - --data-dir=/var/lib/poz2
       - --mode=4v4
-      - --session-ports=7800-7819
       - --name=POZ2 Community Server
       - --save-replays
 
@@ -68,7 +64,7 @@ volumes:
   poz2_data:
 ```
 
-> **Tip:** On Linux hosts without port conflicts, you can also use `network_mode: host` instead of mapping a port range if you want unlimited ephemeral automatch session ports.
+> **Tip:** Give the ports the same number inside and outside the container (`7477:7477`, not `9000:7477`). The matchmaker tells players which port to join, and it only knows the one inside. For other ports change `--bind`: the matchmaker follows on the port after it.
 
 ---
 
@@ -76,11 +72,14 @@ volumes:
 
 | Port (TCP) | Purpose |
 | --- | --- |
-| **`7477`** | Main custom lobby / session port (the address players enter in the client) |
+| **`7477`** | Session port: every custom lobby and every Automatch (the address players enter in the client) |
 | **`7478`** | Matchmaker, room browser, Automatch queues, Friends & Ladder (`bind + 1` by default) |
-| **`7800–7819`** | Dedicated Automatch match ports (matches `--session-ports 7800-7819`; widen if hosting >20 concurrent Automatch games) |
 
-Only the server host needs inbound ports open — players dial out to it with zero port forwarding on their end.
+These two are all there is, however many matches are running. Only the server host needs inbound ports open — players dial out to it with zero port forwarding on their end.
+
+If players are matched and the match is then called off with "Nobody reached the match's room", port `7477` is not open to them. The server's log says so as well (`nobody reached the room on port 7477`). Nobody loses Elo over it.
+
+**Updating from before v0.96.2:** a server that still runs with `--session-ports 7800-7819` keeps giving each Automatch a port of its own, and needs that range open. Remove the option and the range to use the session port for everything.
 
 ---
 
@@ -89,11 +88,30 @@ Only the server host needs inbound ports open — players dial out to it with ze
 Run `docker run --rm ghcr.io/platoon-of-zeroes/poz2-server:latest --help` for the full list. Common options:
 
 - `--name "EU Central POZ2"` — server name shown in the lobby browser.
-- `--mode 4v4` — default custom lobby size (`1v1`, `2v2`, `3v3`, or `4v4`).
+- `--mode 4v4` — default custom lobby size (`1v1`, `2v2`, `3v3`, or `4v4`). The host of a lobby can change it there.
+- `--custom-rooms 16` — most custom lobbies and matches at once. One lobby is always kept free for the next players until then.
+- `--session-ports 7800-7819` — give each Automatch a port of its own from a range, which you then have to open too. Not needed otherwise.
 - `--save-replays` — archive finished `.pz2rec` replays under `/var/lib/poz2/replays/`.
 - `--spectator-delay-secs 120` — spectator delay in seconds (`0` for live).
 - `--mirror-after-secs 180` — optionally allow Allies vs. Allies / Axis vs. Axis Automatch after N seconds in queue.
 - `--allow-any-stats` — allow modded stats hashes in Automatch (only matching identical hashes together).
+
+### Limits for One Address
+
+So that one stranger cannot easily use up the whole server, one internet address (for IPv6, one `/64` network) gets no more than its share. The defaults leave room for a LAN party or a shared connection. `0` turns a limit off.
+
+| Flag | Default | What it limits |
+| --- | --- | --- |
+| `--custom-rooms-per-address` | half of `--custom-rooms` | custom rooms in which everybody is from that address |
+| `--matches-per-address` | `64` | unfinished Automatches in which every player is from that address, those against the AI included; matches against players from elsewhere never count |
+| `--connections-per-address` | `256` | connections to the matchmaker (each client holds one or two) |
+| `--new-players-per-address` | `200` | new players signing in within an hour |
+
+Private and local addresses are never counted, so a LAN server or one behind a tunnel on the same host or network has no such limits.
+
+> **Behind a relay or load balancer with a public address** (a VPS relay, a cloud TCP proxy), all players seem to come from one address. Set all four to `0` there and limit connections at the relay instead. When `--connections-per-address` turns people away, the server's log says so.
+
+Whoever leaves without a word (power cut, sleep, lost network) is let go after two minutes in a lobby or on the result screen and after 20 seconds in a running match. An abandoned room then closes by itself.
 
 ### Persistent Data (`/var/lib/poz2`)
 

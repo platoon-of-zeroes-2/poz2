@@ -49,8 +49,6 @@ pub(crate) struct MapReport {
     pub clerestory: usize,
     /// Open boats, whose soldiers stand on the deck.
     pub decks: usize,
-    /// Slots in an open fighting trench.
-    pub trenches: usize,
     pub overlays: usize,
     pub layers: usize,
     /// Blueprints with nothing to draw, why, and how many are placed.
@@ -293,9 +291,8 @@ impl Shared<'_> {
             let (min, max) = art.walls;
             let walled = (min, max) != (art.min, art.max);
             let bounds = PropBounds { min, max, walled, shell: Some(HouseShell::new(art.tris.clone())), ..full };
-            if bounds.shell.as_ref().unwrap().open_deck() {
-                r.decks += 1;
-            }
+            let on_deck = crate::stands_on_deck(b, &bounds);
+            r.decks += usize::from(on_deck);
             let m = bounds.transform.compute_matrix();
             let tris: Vec<[Vec3; 3]> = art.tris.iter().map(|t| t.map(|p| m.transform_point3(p))).collect();
             let mut open = b.clone();
@@ -315,10 +312,7 @@ impl Shared<'_> {
                 for lean in [0.0, 1.0] {
                     let chest =
                         crate::garrison_figure_pose(&wall, bounds.transform.translation.y, lean, 0.0, 0.0).translation;
-                    if lean == 0.0 && w.authored && open_above(&tris, chest) && dug_in(&tris, chest) {
-                        r.trenches += 1;
-                    }
-                    if let Some(why) = outside_reason(&tris, chest, &wall, &bounds) {
+                    if let Some(why) = outside_reason(&tris, chest, &wall, &bounds, on_deck) {
                         r.outside.push(format!(
                             "{} at {:.0},{:.0} slot {} floor {:.2} lean {lean} authored {}: {why}",
                             inst.ebp_name, inst.pos[0], inst.pos[2], w.slot, wall.y_offset, w.authored
@@ -339,30 +333,20 @@ fn open_above(tris: &[[Vec3; 3]], chest: Vec3) -> bool {
         .all(|o| ray_hit(tris, chest + *o * 0.02, Vec3::Y, 80.0).is_none())
 }
 
-/// Whether the man with his chest at `chest` stands in a fighting trench: the cover ends at his
-/// waist, and at his shins the trench has a wall on every side. On a roof or in a yard the
-/// ground is a whole chest height below him instead. The buried bunker is built like this: most
-/// of its retail slot markers lie under the dome, the others in the gun trench before it, 1.0 m
-/// below its rim.
-fn dug_in(tris: &[[Vec3; 3]], chest: Vec3) -> bool {
-    let shins = chest - Vec3::Y * (crate::units::GARRISON_SOLDIER_CHEST_M - 0.3);
-    ray_hit(tris, chest, Vec3::NEG_Y, 0.5).is_some()
-        && [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z].iter().all(|d| ray_hit(tris, shins, *d, 6.0).is_some())
-}
-
 /// Why the soldier of `wall`, with his chest at `chest`, is not inside the house.
 fn outside_reason(
     tris: &[[Vec3; 3]],
     chest: Vec3,
     wall: &poz2_sim::GarrisonWindow,
     house: &PropBounds,
+    on_deck: bool,
 ) -> Option<String> {
     let reach = 80.0;
     let (nx, nz) = wall.normal();
     let n = Vec3::new(nx, 0.0, nz);
     let t = Vec3::new(-nz, 0.0, nx);
     // An open boat has no roof: he stands on its deck, inside its sides.
-    if house.shell.as_ref().is_some_and(|s| s.open_deck()) {
+    if on_deck {
         let (x, z) = house.world_to_metric(chest.x, chest.z);
         let (x0, x1, z0, z1, _) = house.metric_box();
         let feet = ray_hit(tris, chest, Vec3::NEG_Y, reach).map(|d| crate::units::GARRISON_SOLDIER_CHEST_M - d);
@@ -370,9 +354,6 @@ fn outside_reason(
         return (!aboard).then(|| format!("off the deck: feet {feet:?} m into it"));
     }
     if open_above(tris, chest) {
-        if wall.authored && dug_in(tris, chest) {
-            return None;
-        }
         return Some("nothing above him: on a roof or in the yard".into());
     }
     // An open frame (a guard post, a windmill's gallery) has a roof and no walls.
@@ -471,10 +452,8 @@ fn m73_every_garrison_slot_on_every_map_is_inside_its_house() {
     assert!(kinds("church") >= 5, "{} churches", kinds("church"));
     assert!(kinds("corner") + kinds("3sided") >= 2, "L-shaped and three-sided houses");
     assert!(a.sum(|m| m.clerestory) > 0, "a church with a clerestory");
-    // The open boats of Road to Kharkov, Angermuende and Mill Road, and the Pantherturms of
-    // Bayeux and Bocage, which are too low for a man to stand in.
-    assert_eq!(a.sum(|m| m.decks), 5);
-    assert_eq!(a.sum(|m| m.trenches), 4, "the gun trench of the buried bunker on Road to Arnhem");
+    // The open boats of Road to Kharkov, Angermuende and Mill Road.
+    assert_eq!(a.sum(|m| m.decks), 3);
 }
 
 /// BUG-136 on all 50 maps: no road, mud ribbon or splat hovers over the terrain.

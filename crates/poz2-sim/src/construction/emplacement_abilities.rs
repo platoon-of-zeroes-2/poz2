@@ -78,6 +78,25 @@ pub enum RoundKind {
     MortarHeavyHe,
     /// A mortar pit's auto-fire shell (M74): no barrage, so no artillery zone warns of it.
     MortarAutoHe,
+    /// A white phosphorus shell of a pit's barrage (#54): it burns and smokes, with no blast.
+    MortarPhosphorus,
+}
+
+/// One emplacement round in the air, for what draws and hears it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EmplacementRoundInFlight {
+    pub defense_id: u32,
+    pub owner: crate::PlayerId,
+    pub team: crate::TeamId,
+    pub kind: RoundKind,
+    /// The emplacement it left, while that still stands.
+    pub from: Option<(f32, f32)>,
+    /// Where it lands.
+    pub at: (f32, f32),
+    /// Seconds until it lands.
+    pub secs_left: f32,
+    /// Seconds it spends in the air in all.
+    pub flight_secs: f32,
 }
 
 // ---- BUG-239 / 248: emplacement abilities ---------------------------------------------------
@@ -108,6 +127,9 @@ pub enum EmplacementAbility {
     /// 17-pounder `brit_17_pounder_piercing_shell_ability_mp`: 60 munitions; 34 s of
     /// piercing rounds, 90 s recharge.
     PiercingShot,
+    /// Mortar pit `brit_3_inch_mortar_emplacement_barrage_white_phos_{single,twin}_mp` (#54):
+    /// for the owner of the commander passive Improved Fortification.
+    MortarPhosphorusBarrage,
 }
 
 /// What render shows on an emplacement ability card.
@@ -130,12 +152,20 @@ impl EmplacementAbility {
     pub fn emplacement(self) -> crate::FieldDefenseKind {
         use crate::FieldDefenseKind as K;
         match self {
-            Self::MortarBarrage | Self::MortarHeavyBarrage | Self::MortarSmokeBarrage => {
-                K::MortarPit
-            }
+            Self::MortarBarrage
+            | Self::MortarHeavyBarrage
+            | Self::MortarSmokeBarrage
+            | Self::MortarPhosphorusBarrage => K::MortarPit,
             Self::BoforsSuppressionBarrage => K::Bofors,
             Self::PiercingShot => K::SeventeenPounder,
         }
+    }
+
+    /// The ability as the retail kits list it, for a pit with both mortars manned. One mortar
+    /// has the same text, price, reach and recharge.
+    pub fn retail_spec(self) -> Option<&'static crate::squad_kits::RetailAbilitySpec> {
+        let (_, stem) = self.retail_barrage(2)?;
+        crate::squad_kits::offline_ability_static(stem)
     }
 
     /// Retail `(munitions, range m, recharge s)`.
@@ -146,6 +176,9 @@ impl EmplacementAbility {
             Self::MortarSmokeBarrage => (0.0, 150.0, 40.0),
             Self::BoforsSuppressionBarrage => (0.0, 80.0, 80.0),
             Self::PiercingShot => (60.0, 0.0, 90.0),
+            Self::MortarPhosphorusBarrage => self
+                .retail_spec()
+                .map_or((0.0, 0.0, 0.0), |s| (s.cost_mun, s.range_max, s.recharge_secs)),
         }
     }
 
@@ -161,6 +194,7 @@ impl EmplacementAbility {
                 Self::MortarBarrage,
                 Self::MortarHeavyBarrage,
                 Self::MortarSmokeBarrage,
+                Self::MortarPhosphorusBarrage,
             ],
             K::Bofors => &[Self::BoforsSuppressionBarrage],
             K::SeventeenPounder => &[Self::PiercingShot],
@@ -210,16 +244,50 @@ impl SimWorld {
     }
 
     /// Whether `player_id` may use `ability` yet: the pit's 10 lb shells come with
-    /// `company_anvil_mp` or `company_hammer_mp` (M85, BUG-511).
+    /// `company_anvil_mp` or `company_hammer_mp` (M85, BUG-511), its white phosphorus with the
+    /// commander passive `improved_fortifcation` (retail's spelling; the player's, whether or
+    /// not this pit was hardened with it).
     fn emplacement_ability_unlocked(
         &self,
         player_id: crate::PlayerId,
         ability: EmplacementAbility,
     ) -> bool {
         use crate::BuildingTech as T;
-        ability != EmplacementAbility::MortarHeavyBarrage
-            || self.has_building_tech(player_id, T::BritishAnvilSpec)
-            || self.has_building_tech(player_id, T::BritishHammerSpec)
+        match ability {
+            EmplacementAbility::MortarHeavyBarrage => {
+                self.has_building_tech(player_id, T::BritishAnvilSpec)
+                    || self.has_building_tech(player_id, T::BritishHammerSpec)
+            }
+            EmplacementAbility::MortarPhosphorusBarrage => self.has_doctrine_unlock(
+                player_id,
+                crate::doctrine::DoctrineUnlock::ImprovedFortification,
+            ),
+            _ => true,
+        }
+    }
+
+    /// The rounds of pits and Bofors guns that have left the gun and not landed yet. What is
+    /// still waiting its turn in the tube is nobody's to know.
+    pub fn emplacement_rounds_in_flight(
+        &self,
+    ) -> impl Iterator<Item = EmplacementRoundInFlight> + '_ {
+        self.m66.rounds.iter().filter_map(|r| {
+            // A tank's smoke shell carries its squad's number, not an emplacement's.
+            if r.kind == RoundKind::TankSmoke || r.delay_secs > r.flight_secs {
+                return None;
+            }
+            let gun = self.field_defenses.iter().find(|d| d.id == r.defense_id);
+            Some(EmplacementRoundInFlight {
+                defense_id: r.defense_id,
+                owner: r.owner,
+                team: r.team,
+                kind: r.kind,
+                from: gun.map(|d| (d.x, d.z)),
+                at: (r.x, r.z),
+                secs_left: r.delay_secs,
+                flight_secs: r.flight_secs,
+            })
+        })
     }
 
     /// Whether emplacement `defense_id` is busy with a barrage.
@@ -422,6 +490,7 @@ impl SimWorld {
                 | RoundKind::MortarHeavyHe
                 | RoundKind::MortarAutoHe
                 | RoundKind::BoforsSuppressive => self.m85_land_emplacement_shell(&r),
+                RoundKind::MortarPhosphorus => self.land_pit_phosphorus(&r),
                 RoundKind::MortarSmoke | RoundKind::TankSmoke => {
                     let (radius, secs) = if r.kind == RoundKind::TankSmoke {
                         (crate::SMOKE_ZONE_RADIUS, crate::SMOKE_ZONE_SECS)
@@ -510,6 +579,7 @@ impl SimWorld {
                     ^ (u64::from(r.x.to_bits()) << 8)
                     ^ (u64::from(r.z.to_bits()) << 24)
                     ^ (u64::from(r.delay_secs.to_bits()) << 32)
+                    ^ ((r.kind as u64) << 56)
                     ^ 0x6606_0000_0000_0000,
             );
         }

@@ -2,25 +2,27 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ice_surface::SurfaceHeight;
 use bevy::prelude::*;
-use bevy::render::camera::RenderTarget;
 use bevy::render::render_asset::RenderAssetUsages;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use bevy::ui::RelativeCursorPosition;
-use bevy::window::{PrimaryWindow, WindowRef, WindowResolution};
+use bevy::ui::{FocusPolicy, RelativeCursorPosition};
+use bevy::window::PrimaryWindow;
 use poz2_map::{RgbaImage, ScenarioMap, TerritoryGrid};
-use poz2_sim::{BuildingKind, PointId, PointKind, SimCommand, SimWorld, SquadId, SquadRole};
+use poz2_sim::{BuildingKind, PlacedBuilding, PointId, PointKind, SimCommand, SimWorld, Squad, SquadId, SquadRole};
 
 use crate::accessibility;
+use crate::air_aim::{Border, CalledAim, called_aim, dashes};
 use crate::audio::GameSfx;
 use crate::camera::RtsCamera;
-use crate::hud_layout::HudPart;
+use crate::fog::CAPTURE_RADIUS_M;
+use crate::hud_layout::SolidPanel;
 use crate::gui::UiIconBank;
 use crate::hud_scale::FollowsMinimap;
 use crate::recon_planes::{ReconKind, ReconWatch};
 use crate::input::PlayerControlState;
-use crate::second_monitor_hud::{spawn_second_monitor_hint, spawn_second_monitor_hud, spawn_second_monitor_map};
+use crate::map_glyphs::{CLEAR, DARK, Glyph, GlyphSheet, UnitMark, point_reach};
+use crate::second_monitor_window::SecondMap;
 use crate::tactical_map_orders::{
-    BadgeShape, BadgeState, MapPointer, SquadBadge, begin_map_frame, drive_map_pointer, order_legs, squad_badge,
+    BadgeState, MapPointer, SquadBadge, begin_map_frame, drive_map_pointer, order_legs, squad_badge,
 };
 use crate::{FogPov, SimResource, set_neq};
 
@@ -44,8 +46,11 @@ const REDRAW_SECS: f32 = 0.14;
 
 /// While a selection box is dragged over the tactical map it redraws at this pace.
 const DRAG_REDRAW_SECS: f32 = 0.033;
-/// How far a click on the tactical map may miss an icon, in texels (about 10 screen pixels).
-const TACTICAL_PICK_TEXELS: f32 = 18.0;
+/// How far from its middle a click on the tactical map still finds a squad, in texels: about
+/// half its plate, 12 screen pixels.
+const TACTICAL_PICK_TEXELS: f32 = 22.0;
+/// The same on the bezel, in the units its icons are drawn in.
+const MINIMAP_PICK_UNITS: f32 = 9.0;
 
 /// Outside the playable rect (letterbox of a non-square map).
 const LETTERBOX_RGB: [u8; 3] = [16, 19, 24];
@@ -76,11 +81,12 @@ fn enemy_rgb() -> [u8; 3] {
 const NEUTRAL_TINT: [u8; 3] = [208, 212, 218];
 const NEUTRAL_TINT_ALPHA: f32 = 0.06;
 const NEUTRAL_BORDER: [u8; 3] = [222, 226, 232];
-/// Owned but cut off from the HQ: a faint owner wash under amber warning stripes, and a
+/// Owned but cut off from the HQ: a faint owner wash under faint amber stripes, and a
 /// dashed border that pulses amber to red.
 const CUTOFF_TINT_ALPHA: f32 = 0.14;
 const CUTOFF_HATCH: [u8; 3] = [255, 168, 28];
-const CUTOFF_HATCH_ALPHA: f32 = 0.50;
+/// A hint, not a pattern: units and icons are read on top of it.
+const CUTOFF_HATCH_ALPHA: f32 = 0.24;
 const CUTOFF_DASH_AMBER: [u8; 3] = [255, 190, 40];
 const CUTOFF_DASH_RED: [u8; 3] = [255, 52, 36];
 /// Dark halo either side of a sector line so borders read on light and dark terrain.
@@ -122,16 +128,47 @@ pub struct MinimapState {
     turn: f32,
     /// The squads the last redraw showed: all that a click on the map may aim at.
     shown_squads: HashSet<SquadId>,
+    /// A plane from above, white, for [`fly_map_planes`] to colour.
+    plane_icon: Handle<Image>,
+    /// The symbols of squads, points and buildings on both maps.
+    glyphs: GlyphSheet,
+    /// [`crate::lobby::GameOptions::minimap_icon_size`] as the maps show it.
+    icon_size: f32,
 }
 
 impl MinimapState {
     /// The tactical map under the pointer at texture `(u, v)`.
     fn tactical_pointer(&self, u: f32, v: f32) -> MapPointer<'_> {
         MapPointer {
-            at: self.tactical.layout.uv_to_world(u, v),
+            // Not pulled in from beside the picture: nothing is ordered off the map (#33).
+            at: self.tactical.layout.uv_to_ground(u, v),
             reach: TACTICAL_PICK_TEXELS / self.tactical.layout.scale.max(1e-3),
+            squad_reach: TACTICAL_PICK_TEXELS * self.icon_size / self.tactical.layout.scale.max(1e-3),
+            snap: PointSnap::on_icons(&self.tactical.layout),
             shown: &self.shown_squads,
+            left_looks: false,
         }
+    }
+
+    /// The bezel minimap at `at`, for an armed ability: every other click there moves the camera
+    /// or gives a plain order.
+    fn minimap_pointer(&self, at: (f32, f32)) -> MapPointer<'_> {
+        let reach = MINIMAP_PICK_UNITS * self.minimap.layout.icon_scale() / self.minimap.layout.scale.max(1e-3);
+        let squad_reach = reach * self.icon_size;
+        MapPointer { at, reach, squad_reach, snap: PointSnap::CORNER, shown: &self.shown_squads, left_looks: true }
+    }
+
+    /// Where `(x, z)` is on the bezel minimap or on the tactical map, from its corner in its own
+    /// sides.
+    #[cfg(test)]
+    pub(crate) fn map_uv(&self, tactical: bool, x: f32, z: f32) -> Vec2 {
+        let layout = if tactical { &self.tactical.layout } else { &self.minimap.layout };
+        Vec2::from(layout.world_to_px(x, z)) / layout.size as f32
+    }
+
+    /// The texture of the tactical map.
+    pub(crate) fn tactical_image(&self) -> Handle<Image> {
+        self.tactical_handle.clone()
     }
 }
 
@@ -165,7 +202,7 @@ struct Plate {
 pub(crate) fn playable_on_picture(vfs_base: &str, size: (usize, usize), rect: (f32, f32)) -> Option<[f32; 4]> {
     let (w, h) = (size.0 as f32, size.1 as f32);
     let on = PlateRect::of(vfs_base, size.0, size.1, rect.0, rect.1);
-    (w > 0.0 && h > 0.0).then(|| [on.x0 / w, on.y0 / h, on.w / w, on.h / h])
+    (w > 0.0 && h > 0.0).then_some([on.x0 / w, on.y0 / h, on.w / w, on.h / h])
 }
 
 /// Pixels of the plate source, and where in them the playable rect lies.
@@ -314,14 +351,35 @@ impl MapLayout {
         wx.abs() <= self.pw * 0.5 && wz.abs() <= self.ph * 0.5
     }
 
+    /// World point under texture UV `(u, v)`, off the map too.
+    fn uv_to_ground(&self, u: f32, v: f32) -> (f32, f32) {
+        self.px_to_world(u * self.size as f32, v * self.size as f32)
+    }
+
     /// World point under a click at texture UV `(u, v)`, clamped to the playable rect
-    /// so a click on the letterbox or the bezel ring aims at the nearest edge.
+    /// so a click on the letterbox or the bezel ring aims the camera at the nearest edge.
     fn uv_to_world(&self, u: f32, v: f32) -> (f32, f32) {
-        let (wx, wz) = self.px_to_world(u * self.size as f32, v * self.size as f32);
+        let (wx, wz) = self.uv_to_ground(u, v);
         (
             wx.clamp(-self.pw * 0.5, self.pw * 0.5),
             wz.clamp(-self.ph * 0.5, self.ph * 0.5),
         )
+    }
+
+    /// Where the icon at `at` is drawn that is `half` texels from its middle to its side and
+    /// `size` times as large as that: pulled in from the edge of the map by what it has grown,
+    /// so that no more of it is cut off there.
+    fn kept_on(&self, at: (f32, f32), half: f32, size: f32) -> (f32, f32) {
+        let over = (half * (size - 1.0)).max(0.0);
+        let mid = self.size as f32 * 0.5;
+        let pulled = |d: f32, rim: f32| d - d.signum() * (d.abs() + half * size - rim).clamp(0.0, over);
+        let (dx, dy) = (at.0 - mid, at.1 - mid);
+        if self.tactical {
+            return (mid + pulled(dx, mid), mid + pulled(dy, mid));
+        }
+        let r = dx.hypot(dy).max(1.0e-3);
+        let share = pulled(r, MINIMAP_CIRCLE_R * self.size as f32 / MINIMAP_UNITS as f32) / r;
+        (mid + dx * share, mid + dy * share)
     }
 
     /// Icon, line and ring size multiplier. On the bezel they are as large on screen whatever
@@ -357,6 +415,10 @@ impl SquadVitals {
     /// every hostile hit; health compared alone missed the hits a medic healed at once, and
     /// a machine gun that only suppressed left no combat date at all.
     pub(crate) fn under_fire_since(self, prev: SquadVitals, sq: &poz2_sim::Squad, tick: u64, window: u64) -> bool {
+        // #45: a squad running home is out of the player's hands: its hits are no news.
+        if sq.retreating {
+            return false;
+        }
         let fresh_hit = self.damaged.is_some_and(|t| prev.damaged.is_none_or(|p| t > p) && tick.saturating_sub(t) <= window);
         fresh_hit || (self.took_fire_since(prev) && in_recent_combat(sq, tick, window))
     }
@@ -654,7 +716,7 @@ impl MapCanvas {
     }
 
     /// Draws one frame: cached territory plate, pulsing cutoff dashes, then icons.
-    fn render(&mut self, scene: &Scene, styles: &[SectorStyle; 256]) -> Vec<u8> {
+    fn render(&mut self, scene: &Scene, styles: &[SectorStyle; 256], glyphs: &mut GlyphSheet) -> Vec<u8> {
         let n = self.layout.size;
         let any_capturing = self
             .territory
@@ -691,7 +753,7 @@ impl MapCanvas {
             buf: &mut buf,
             size: n,
         };
-        draw_scene(&mut canvas, &self.layout, scene, -self.turn);
+        draw_scene(&mut canvas, &self.layout, scene, -self.turn, glyphs);
         buf
     }
 
@@ -744,6 +806,9 @@ pub fn init_minimap_state(
         recorded_tick: None,
         turn: 0.0,
         shown_squads: HashSet::new(),
+        plane_icon: images.add(plane_icon()),
+        glyphs: GlyphSheet::default(),
+        icon_size: 1.0,
     }
 }
 
@@ -770,6 +835,8 @@ impl MinimapState {
         fresh.tactical_handle = self.tactical_handle.clone();
         fresh.minimap.handle = self.image_handle.clone();
         fresh.tactical.handle = self.tactical_handle.clone();
+        fresh.plane_icon = self.plane_icon.clone();
+        fresh.glyphs = std::mem::take(&mut self.glyphs);
         *self = fresh;
     }
 
@@ -858,6 +925,8 @@ pub fn spawn_minimap_and_tacmap(
                 ..default()
             },
             FollowsMinimap::Grows,
+            // A click that just misses a round button stays on the steel.
+            (Interaction::default(), FocusPolicy::Block, SolidPanel),
         ))
         .with_children(|root| {
             // Original CoH2 circular steel bezel backing underneath the live minimap
@@ -905,6 +974,8 @@ pub fn spawn_minimap_and_tacmap(
                     height: Val::Px(184.0),
                     ..default()
                 },
+                // A disc, as it is drawn: its square's corners are the frame's steel.
+                BorderRadius::MAX,
                 MinimapInteractive,
                 FollowsMinimap::Grows,
                 RelativeCursorPosition::default(),
@@ -912,6 +983,7 @@ pub fn spawn_minimap_and_tacmap(
             .with_child((
                 ImageNode::new(mm.image_handle.clone()),
                 MinimapPicture,
+                PlaneSky::Bezel,
                 Node {
                     width: Val::Percent(100.0),
                     height: Val::Percent(100.0),
@@ -921,9 +993,9 @@ pub fn spawn_minimap_and_tacmap(
             ));
 
             // Retail CoH2 transparent-center riveted steel bezel overlay (`COH2SeasonalStyles_HUD_Summer_MinimapOnly_Frame`)
-            if let Some(frame_h) = frame_overlay {
+            if let Some(frame_h) = &frame_overlay {
                 root.spawn((
-                    ImageNode::new(frame_h),
+                    ImageNode::new(frame_h.clone()),
                     Node {
                         position_type: PositionType::Absolute,
                         left: Val::Px(0.0),
@@ -936,62 +1008,10 @@ pub fn spawn_minimap_and_tacmap(
                     PickingBehavior::IGNORE,
                 ));
             }
+            crate::minimap_bezel::spawn_sockets(root, frame_overlay.as_ref());
 
-            // Corner Tactical Map toggle button [TAB] (matching CoH2's top-left bezel button!)
-            root.spawn((
-                Button,
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: Val::Px(4.0),
-                    top: Val::Px(4.0),
-                    width: Val::Px(32.0),
-                    height: Val::Px(24.0),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    border: UiRect::all(Val::Px(1.5)),
-                    ..default()
-                },
-                BackgroundColor(Color::srgba(0.10, 0.13, 0.16, 0.95)),
-                BorderColor(Color::srgba(0.55, 0.62, 0.68, 0.90)),
-                TacticalMapToggleBtn,
-                HudPart::MapButton,
-            ))
-            .with_child((
-                Text::new("MAP"),
-                TextFont {
-                    font_size: 10.0,
-                    ..default()
-                },
-                TextColor(Color::srgb(0.92, 0.94, 0.96)),
-            ));
-
-            // Second-Monitor Tactical Map Window toggle button [F9] (top-right corner of bezel!)
-            root.spawn((
-                Button,
-                Node {
-                    position_type: PositionType::Absolute,
-                    right: Val::Px(6.0),
-                    top: Val::Px(4.0),
-                    width: Val::Px(34.0),
-                    height: Val::Px(24.0),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    border: UiRect::all(Val::Px(1.5)),
-                    ..default()
-                },
-                BackgroundColor(Color::srgba(0.10, 0.15, 0.22, 0.95)),
-                BorderColor(Color::srgba(0.45, 0.72, 0.92, 0.90)),
-                SecondMonitorTacMapBtn,
-                HudPart::SecondMapButton,
-            ))
-            .with_child((
-                Text::new("2ND"),
-                TextFont {
-                    font_size: 10.0,
-                    ..default()
-                },
-                TextColor(Color::srgb(0.85, 0.95, 1.0)),
-            ));
+            // Tactical map [TAB] on the big pad, and the second monitor's [F9] in the corner.
+            crate::minimap_bezel::spawn_map_buttons(root);
         });
 
     // 2. Centered full tactical map (` or Numpad 0): the unmasked 1024² tactical texture.
@@ -1041,6 +1061,7 @@ pub fn spawn_minimap_and_tacmap(
             ))
             .with_child((
                 ImageNode::new(mm.tactical_handle.clone()),
+                PlaneSky::Tactical,
                 Node {
                     width: Val::Percent(100.0),
                     height: Val::Percent(100.0),
@@ -1111,6 +1132,121 @@ impl PlaneMark {
     }
 }
 
+/// A picture of the ground that planes fly over: the bezel's, or a tactical map's.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlaneSky {
+    Bezel,
+    Tactical,
+}
+
+/// One of the planes over a [`PlaneSky`], a child of it.
+#[derive(Component)]
+pub(crate) struct PlaneIcon;
+
+/// Side of the square a plane's icon fills, in units.
+const PLANE_ICON_UNITS: f32 = 16.0;
+
+/// [`PLANE_GLYPH`], flying up, white with a dark edge.
+fn plane_icon() -> Image {
+    // Drawn twice as large as it is kept, for smooth edges.
+    const SIDE: usize = 64;
+    const DRAWN: usize = 2 * SIDE;
+    let k = DRAWN as f32 / PLANE_ICON_UNITS;
+    let strokes = |half: f32| {
+        let mut buf = vec![0u8; DRAWN * DRAWN * 4];
+        let mid = (DRAWN as f32 * 0.5, DRAWN as f32 * 0.5);
+        draw_glyph(&mut Canvas { buf: &mut buf, size: DRAWN }, mid, PLANE_GLYPH, k, 0.0, (half * k) as i32, [255; 3]);
+        buf
+    };
+    let (body, edge) = (strokes(0.6), strokes(1.6));
+    let mut bytes = Vec::with_capacity(SIDE * SIDE * 4);
+    for i in 0..SIDE * SIDE {
+        let (x, y) = (2 * (i % SIDE), 2 * (i / SIDE));
+        let share = |buf: &[u8]| {
+            let on = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dy)| u32::from(buf[((y + dy) * DRAWN + x + dx) * 4]));
+            on.iter().sum::<u32>() / 4
+        };
+        let (white, cover) = (share(&body), share(&edge));
+        let shade = (white * 255 / cover.max(1)).max(12) as u8;
+        bytes.extend([shade, shade, shade, cover as u8]);
+    }
+    map_image(bytes, SIDE)
+}
+
+/// #48: moves the planes over the maps with every frame. The pictures under them are redrawn
+/// only every [`REDRAW_SECS`], and a plane painted on one went by in jerks.
+#[allow(clippy::type_complexity)]
+pub(crate) fn fly_map_planes(
+    mut commands: Commands,
+    sim: Res<SimResource>,
+    mm: Option<Res<MinimapState>>,
+    planes: Query<(&PlaneOnMap, &Transform), Without<PlaneIcon>>,
+    skies: Query<(Entity, &PlaneSky, &ComputedNode, Option<&Children>)>,
+    mut icons: Query<(&mut Node, &mut Transform, &mut ImageNode, &mut Visibility), With<PlaneIcon>>,
+) {
+    let Some(mm) = mm else { return };
+    let local_team = sim.world.players.get(sim.local_player_id as usize).map_or(0, |p| p.team);
+    for (sky, kind, node, children) in &skies {
+        let mut hung = children.into_iter().flatten().copied().filter(|&e| icons.contains(e)).collect::<Vec<_>>().into_iter();
+        // A closed map has no size, and nobody sees what is on it.
+        let up = if node.size().min_element() > 1.0 { planes.iter().collect() } else { Vec::new() };
+        let layout = match kind {
+            PlaneSky::Bezel => &mm.minimap.layout,
+            PlaneSky::Tactical => &mm.tactical.layout,
+        };
+        let plain = PLANE_ICON_UNITS * layout.icon_scale();
+        let side = 100.0 * plain * mm.icon_size / layout.size as f32;
+        let (corner, side) = (Val::Percent(50.0 - side * 0.5), Val::Percent(side));
+        for (plane, tf) in up {
+            let mark = PlaneMark::of(plane, tf, local_team);
+            let Some(icon) = hung.next() else {
+                // It takes its place with the next frame, when it has been laid out.
+                let icon = commands
+                    .spawn((
+                        ImageNode::new(mm.plane_icon.clone()),
+                        PlaneIcon,
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: corner,
+                            top: corner,
+                            width: side,
+                            height: side,
+                            ..default()
+                        },
+                        Visibility::Hidden,
+                        PickingBehavior::IGNORE,
+                    ))
+                    .id();
+                commands.entity(sky).add_child(icon);
+                continue;
+            };
+            let Ok((mut frame, mut at, mut image, mut shown)) = icons.get_mut(icon) else { continue };
+            if frame.width != side {
+                (frame.left, frame.top, frame.width, frame.height) = (corner, corner, side, side);
+            }
+            let px = layout.world_to_px(mark.at.0, mark.at.1);
+            // From the middle of the picture, in its own sides.
+            let off = |px: (f32, f32)| Vec2::from(px) / layout.size as f32 - 0.5;
+            let inside = match kind {
+                PlaneSky::Bezel => off(px).length() <= MINIMAP_CIRCLE_R / MINIMAP_UNITS as f32,
+                PlaneSky::Tactical => off(px).abs().max_element() <= 0.5,
+            };
+            let drawn = layout.kept_on(px, plain * 0.5, mm.icon_size);
+            at.translation = (off(drawn) * node.size()).extend(0.0);
+            // The glyph flies up the picture.
+            at.rotation = Quat::from_rotation_z(mark.heading.0.atan2(-mark.heading.1));
+            let [r, g, b] = patrol_rgb(mark.friendly);
+            image.color = Color::srgb_u8(r, g, b);
+            set_neq!(*shown, if inside { Visibility::Inherited } else { Visibility::Hidden });
+        }
+        for idle in hung {
+            if let Ok((.., mut shown)) = icons.get_mut(idle) {
+                set_neq!(*shown, Visibility::Hidden);
+            }
+        }
+    }
+}
+
 /// Ground that planes circle over or look down on, as a map draws it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct PatrolledGround {
@@ -1164,38 +1300,6 @@ fn draw_glyph(c: &mut Canvas, at: (f32, f32), glyph: &[((f32, f32), (f32, f32))]
     }
 }
 
-/// What stands for a base building on the maps: its icon, about 3 units either way.
-fn building_glyph(kind: BuildingKind) -> &'static [((f32, f32), (f32, f32))] {
-    match kind {
-        // A flag.
-        BuildingKind::Hq => &[
-            ((-2.0, -3.2), (-2.0, 3.2)),
-            ((-2.0, -3.2), (2.6, -1.8)),
-            ((2.6, -1.8), (-2.0, -0.2)),
-        ],
-        // Crossed rifles.
-        BuildingKind::Barracks => &[((-2.4, -2.4), (2.4, 2.4)), ((2.4, -2.4), (-2.4, 2.4))],
-        // A gun on its wheel.
-        BuildingKind::SupportDepot => &[((-2.6, 1.2), (2.8, -1.8)), ((-0.8, 0.2), (-0.8, 2.6)), ((-2.0, 2.6), (0.6, 2.6))],
-        // A truck.
-        BuildingKind::MotorPool => &[
-            ((-2.8, -1.6), (1.0, -1.6)),
-            ((1.0, -1.6), (2.8, 0.4)),
-            ((-2.8, 1.0), (2.8, 1.0)),
-            ((-1.8, 2.4), (-1.2, 2.4)),
-            ((1.4, 2.4), (2.0, 2.4)),
-        ],
-        // A tank.
-        BuildingKind::TankDepot => &[
-            ((-2.8, 1.8), (2.8, 1.8)),
-            ((-2.4, 0.2), (2.4, 0.2)),
-            ((-1.2, -1.6), (1.0, -1.6)),
-            ((1.0, -1.6), (3.2, -2.2)),
-        ],
-        BuildingKind::BaseBunker => &[],
-    }
-}
-
 /// What a redraw shows, shared by the bezel minimap and the tactical map.
 struct Scene<'a> {
     world: &'a SimWorld,
@@ -1228,9 +1332,68 @@ struct Scene<'a> {
     blips: &'a [(f32, f32)],
     /// Pulse of those blips, 0..1 from one sweep to the next.
     sweep: f32,
-    /// Planes in the sky, and the ground they circle over.
-    planes: &'a [PlaneMark],
+    /// How large squads are drawn, and what is about them, against their own size.
+    icon_size: f32,
+    /// The ground planes circle over; they themselves fly over the picture ([`fly_map_planes`]).
     patrols: &'a [PatrolledGround],
+    /// What the local player is aiming an ability at.
+    aim: Option<&'a CalledAim>,
+}
+
+/// A border in dashes, dark beside the line so that it reads on any ground. `border` is in
+/// texels, `k` the size of the icons.
+fn draw_border(c: &mut Canvas, border: &Border, k: f32, rgb: [u8; 3], alpha: f32) {
+    let mut ink = Vec::new();
+    let dashes: Vec<Vec<Vec2>> =
+        border.lines().iter().flat_map(|(line, closed)| dashes(line, *closed, 7.0 * k, 4.5 * k, 3.0 * k)).collect();
+    for (half, rgb, alpha) in [(1.6 * k, [8, 10, 16], 0.7 * alpha), (0.8 * k, rgb, alpha)] {
+        for dash in &dashes {
+            blend_stroke(c, dash, half, rgb, alpha, &mut ink);
+        }
+    }
+}
+
+/// The way over an aimed lane: a line with a head on it.
+fn draw_way(c: &mut Canvas, from: Vec2, to: Vec2, k: f32, rgb: [u8; 3]) {
+    let Some(dir) = (to - from).try_normalize() else { return };
+    let back = to - dir * 6.0 * k;
+    let head = [back + dir.perp() * 3.5 * k, to, back - dir.perp() * 3.5 * k];
+    let mut ink = Vec::new();
+    for (half, rgb, alpha) in [(1.4 * k, [8, 10, 16], 0.7), (0.6 * k, rgb, 1.0)] {
+        blend_stroke(c, &[from, to], half, rgb, alpha, &mut ink);
+        blend_stroke(c, &head, half, rgb, alpha, &mut ink);
+    }
+}
+
+/// Lay the line through `pts` on `c`, `half` texels to each side, every texel once. `ink` is
+/// scratch space.
+fn blend_stroke(c: &mut Canvas, pts: &[Vec2], half: f32, rgb: [u8; 3], alpha: f32, ink: &mut Vec<f32>) {
+    let Some(first) = pts.first() else { return };
+    let (lo, hi) = pts.iter().fold((*first, *first), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+    let last = c.size as f32 - 1.0;
+    let lo = (lo - half - 1.0).floor().clamp(Vec2::ZERO, Vec2::splat(last));
+    let hi = (hi + half + 1.0).ceil().clamp(Vec2::ZERO, Vec2::splat(last));
+    let (w, h) = ((hi.x - lo.x) as usize + 1, (hi.y - lo.y) as usize + 1);
+    ink.clear();
+    ink.resize(w * h, 0.0);
+    for leg in pts.windows(2) {
+        let (a, along) = (leg[0], leg[1] - leg[0]);
+        let from = (a.min(leg[1]) - half - 1.0).floor().max(lo);
+        let to = (a.max(leg[1]) + half + 1.0).ceil().min(hi);
+        for y in from.y as usize..=to.y.max(0.0) as usize {
+            for x in from.x as usize..=to.x.max(0.0) as usize {
+                let p = Vec2::new(x as f32, y as f32);
+                let t = ((p - a).dot(along) / along.length_squared().max(1e-6)).clamp(0.0, 1.0);
+                let cover = (half + 0.5 - p.distance(a + along * t)).clamp(0.0, 1.0);
+                if let Some(at) = ink.get_mut((y - lo.y as usize) * w + (x - lo.x as usize)) {
+                    *at = at.max(cover);
+                }
+            }
+        }
+    }
+    for (i, cover) in ink.iter().enumerate().filter(|(_, cover)| **cover > 0.0) {
+        c.blend((lo.x as usize + i % w) as i32, (lo.y as usize + i / w) as i32, rgb, cover * alpha);
+    }
 }
 
 /// Seconds between two pulses of a radar blip.
@@ -1276,11 +1439,12 @@ pub fn update_minimap_texture(
     ctrl: Res<PlayerControlState>,
     pings: Option<Res<crate::chat_ping::TacticalPingState>>,
     overlays: (Option<Res<TypedPingBeacons>>, Option<Res<TelestratorState>>),
-    (planes, mut recon): (Query<(&PlaneOnMap, &Transform)>, Local<ReconWatch>),
+    mut recon: Local<ReconWatch>,
     fog: Option<Res<crate::fog::FogShroudState>>,
     cam_q: Query<(&RtsCamera, Option<&Camera>)>,
-    sec_win_q: Query<(), With<SecondMonitorTacMapWindow>>,
+    second: Option<Res<SecondMap>>,
     options: Option<Res<crate::lobby::GameOptions>>,
+    icons: Option<Res<UiIconBank>>,
     mut mm: ResMut<MinimapState>,
     mut images: ResMut<Assets<Image>>,
 ) {
@@ -1306,8 +1470,14 @@ pub fn update_minimap_texture(
         );
     }
 
+    let icon_size = options.as_deref().map_or(1.0, |o| o.minimap_icon_size);
+    if mm.icon_size != icon_size {
+        mm.icon_size = icon_size;
+        mm.redraw_timer = 0.0;
+    }
+
     // The 1024 tactical map is drawn only while it is on screen.
-    let tactical_live = ctrl.show_tactical_map || !sec_win_q.is_empty();
+    let tactical_live = ctrl.show_tactical_map || second.is_some_and(|s| s.live);
     if tactical_live && !mm.tactical_live {
         mm.tactical.last_frame.clear();
         mm.redraw_timer = 0.0;
@@ -1315,7 +1485,8 @@ pub fn update_minimap_texture(
     mm.tactical_live = tactical_live;
 
     mm.redraw_timer -= time.delta_secs();
-    if ctrl.map_drag.is_some() {
+    // What is dragged or aimed over a map follows the pointer.
+    if ctrl.map_drag.is_some() || ctrl.map_cursor.is_some() && crate::input::click_is_armed(&ctrl) {
         mm.redraw_timer = mm.redraw_timer.min(DRAG_REDRAW_SECS);
     }
     if mm.redraw_timer > 0.0 {
@@ -1405,11 +1576,10 @@ pub fn update_minimap_texture(
         .unwrap_or_default();
     let blips = viewer.map_or_else(Vec::new, |team| radar_blips(&sim.world, obs_pid(team), &visible_ids));
     let patrols = patrolled_ground(&sim.world, &recon, viewer, local_team);
-    let mut planes: Vec<PlaneMark> = planes.iter().map(|(p, tf)| PlaneMark::of(p, tf, local_team)).collect();
-    planes.sort_by(|a, b| a.at.partial_cmp(&b.at).unwrap_or(std::cmp::Ordering::Equal));
+    let aim = called_aim(&sim.world, local_pid, &ctrl);
     let scene = Scene {
-        planes: &planes,
         patrols: &patrols,
+        aim: aim.as_ref(),
         world: &sim.world,
         visible_ids: &visible_ids,
         viewer,
@@ -1420,7 +1590,7 @@ pub fn update_minimap_texture(
         typed_pings: &typed_pings,
         telestrator: tele.as_deref(),
         selected: &ctrl.selected,
-        select_box: ctrl.map_drag.map(|d| (d.start, d.end)),
+        select_box: ctrl.map_drag.and_then(|d| d.select_box()),
         local_pid,
         local_team,
         friendly_team: local_team,
@@ -1435,6 +1605,7 @@ pub fn update_minimap_texture(
         }),
         blips: &blips,
         sweep: (elapsed / BLIP_SWEEP_SECS).fract(),
+        icon_size,
     };
 
     let mm = &mut *mm;
@@ -1443,10 +1614,15 @@ pub fn update_minimap_texture(
     let styles = sector_styles(&sim.world, &present, viewer);
 
     mm.minimap.turn = mm.turn;
-    let frame = mm.minimap.render(&scene, &styles);
+    mm.glyphs.forget_the_gone(&sim.world);
+    let frame = mm.minimap.render(&scene, &styles, &mut mm.glyphs);
     mm.minimap.upload(frame, &mut images);
     if tactical_live {
-        let frame = mm.tactical.render(&scene, &styles);
+        if let Some(icons) = icons.as_deref() {
+            let shown = visible_ids.iter().filter_map(|id| sim.world.squads.get(id));
+            mm.glyphs.learn(&sim.world, shown, icons, &images);
+        }
+        let frame = mm.tactical.render(&scene, &styles, &mut mm.glyphs);
         mm.tactical.upload(frame, &mut images);
     }
     mm.shown_squads = visible_ids;
@@ -1455,7 +1631,7 @@ pub fn update_minimap_texture(
 /// Combat flashes, capture points, crates, buildings, squads, pings and the camera
 /// frustum, sized for the canvas (`layout.icon_scale`). Icons are turned by `upright`, so
 /// that they stand upright on a picture that is turned.
-fn draw_scene(c: &mut Canvas, layout: &MapLayout, scene: &Scene, upright: f32) {
+fn draw_scene(c: &mut Canvas, layout: &MapLayout, scene: &Scene, upright: f32, glyphs: &mut GlyphSheet) {
     let k = layout.icon_scale();
     let s = |v: f32| ((v * k).round() as i32).max(1);
     let line = s(1.0);
@@ -1480,24 +1656,16 @@ fn draw_scene(c: &mut Canvas, layout: &MapLayout, scene: &Scene, upright: f32) {
     for p in scene.patrols {
         let (cx, cy) = layout.world_to_px(p.at.0, p.at.1);
         let r = p.radius * layout.scale;
-        blend_ring(c, cx, cy, r, 2.4 * k, [8, 10, 16], 0.75);
-        blend_ring(c, cx, cy, r, 1.3 * k, patrol_rgb(p.friendly), 0.7 + 0.3 * scene.select_pulse);
+        let edge = Border::Ring { at: Vec2::new(cx, cy), radius: r };
+        draw_border(c, &edge, k, patrol_rgb(p.friendly), 0.7 + 0.3 * scene.select_pulse);
     }
 
-    // 2. Capture-point icons.
+    // 2. Capture points: an icon in its holder's colour, with a ring while it is being taken.
     for pt in &world.points {
         let pt = &crate::capture_visibility::point_as_seen(world, pt, scene.viewer);
         let (cx, cy) = to_px(pt.x, pt.z);
-        // The capture circle is always drawn at its true 9.6 m radius (never smaller
-        // than the icon), dark-edged so it reads over any wash or cut-off hatch.
-        let icon_r = match pt.kind {
-            PointKind::Victory => 10.0,
-            PointKind::Strategic => 3.5,
-            _ => 6.5,
-        };
-        let ring_r = (CAPTURE_RADIUS_M * layout.scale)
-            .max((icon_r + 2.5) * k)
-            .round() as i32;
+        // At its true size, but never inside the icon.
+        let ring_r = (CAPTURE_RADIUS_M * layout.scale).max((point_reach(pt.kind) + 2.5) * k).round() as i32;
         draw_capture_circle(
             c,
             cx,
@@ -1513,48 +1681,9 @@ fn draw_scene(c: &mut Canvas, layout: &MapLayout, scene: &Scene, upright: f32) {
                 friendly_team: scene.friendly_team,
             },
         );
-        let side = pt.owner_team.and_then(|team| accessibility::side_rgb(team == scene.friendly_team));
-        match pt.kind {
-            PointKind::Victory => {
-                let col = side.unwrap_or(match pt.owner_team {
-                    Some(0) => [52, 148, 255],
-                    Some(1) => [232, 54, 48],
-                    _ => [248, 248, 252],
-                });
-                draw_star(c, cx, cy, 9.6 * k, [12, 14, 18]);
-                draw_star(c, cx, cy, 8.2 * k, [245, 216, 40]);
-                draw_star(c, cx, cy, 6.4 * k, col);
-            }
-            PointKind::Fuel => {
-                let col = side.unwrap_or(match pt.owner_team {
-                    Some(0) => [36, 148, 214],
-                    Some(1) => [196, 64, 52],
-                    _ => [32, 164, 72],
-                });
-                draw_disc(c, cx, cy, s(6.0), [10, 12, 16]);
-                draw_disc(c, cx, cy, s(5.0), col);
-                blit(c, cx, cy, &FUEL_GLYPH, line, [255, 255, 255]);
-            }
-            PointKind::Munition => {
-                let col = side.unwrap_or(match pt.owner_team {
-                    Some(0) => [48, 132, 230],
-                    Some(1) => [214, 56, 48],
-                    _ => [214, 146, 36],
-                });
-                draw_diamond(c, cx, cy, s(6.0), [10, 12, 16]);
-                draw_diamond(c, cx, cy, s(5.0), col);
-                blit(c, cx, cy, &MUNITION_GLYPH, line, [255, 255, 255]);
-            }
-            PointKind::Strategic => {
-                let col = side.unwrap_or(match pt.owner_team {
-                    Some(0) => [72, 164, 255],
-                    Some(1) => [255, 92, 82],
-                    _ => [236, 240, 244],
-                });
-                draw_diamond(c, cx, cy, s(3.0), [10, 12, 16]);
-                draw_diamond(c, cx, cy, s(2.0), col);
-            }
-        }
+        let rgb = point_rgb(pt.owner_team.map(|team| team == scene.friendly_team));
+        let at = layout.world_to_px(pt.x, pt.z);
+        glyphs.get(Glyph::Point(pt.kind), k).stamp(c.buf, c.size, at, upright, rgb);
     }
 
     // 3. Parachuting / landed supply-drop crates, as far as the viewer sees them.
@@ -1578,98 +1707,54 @@ fn draw_scene(c: &mut Canvas, layout: &MapLayout, scene: &Scene, upright: f32) {
         );
     }
 
-    // 4. Base buildings, HQ and rear MG bunkers: an enemy's once it is scouted.
+    // 4. Buildings: an enemy's once it is scouted.
     for b in world.placed_buildings_for_viewer(scene.viewer) {
-        let (cx, cy) = to_px(b.x, b.z);
-        let col = crate::player_color_rgb8(b.owner, b.team, scene.local_pid, scene.local_team);
-        let r = s(match b.kind {
-            BuildingKind::Hq => 5.0,
-            BuildingKind::BaseBunker => 2.0,
-            _ => 4.0,
-        });
-        draw_rect(
-            c,
-            cx - r - line,
-            cy - r - line,
-            cx + r + line,
-            cy + r + line,
-            [10, 12, 16],
-        );
-        draw_rect(c, cx - r, cy - r, cx + r, cy + r, col);
-        draw_glyph(c, (cx as f32, cy as f32), building_glyph(b.kind), k, upright, line / 2, [255, 255, 255]);
+        if building_on_map(world, b, layout.tactical) {
+            let rgb = crate::player_color_rgb8(b.owner, b.team, scene.local_pid, scene.local_team);
+            let at = layout.world_to_px(b.x, b.z);
+            glyphs.get(Glyph::Building(b.kind), k).stamp(c.buf, c.size, at, upright, rgb);
+        }
     }
 
-    // 5. Fog-filtered squads. Infantry dots, armor diamonds, selection rings; on the
-    // tactical map full badges over the selection's orders.
+    // 5. Fog-filtered squads, the selected ones on top; on the tactical map over the
+    // selection's orders and with their health.
     let badges = layout.tactical;
     if badges {
         draw_order_legs(c, layout, scene);
     }
-    for sq in world.squads.values() {
-        if !scene.visible_ids.contains(&sq.id) {
-            continue;
-        }
-        if badges {
-            let badge = squad_badge(world, sq, sq.owner == scene.local_pid);
-            let rgb = crate::player_color_rgb8(sq.owner, sq.team, scene.local_pid, scene.local_team);
-            draw_squad_badge(c, layout.world_to_px(sq.x, sq.z), badge, rgb, scene, sq.id);
-            continue;
-        }
-        let (cx, cy) = to_px(sq.x, sq.z);
-        let col = crate::player_color_rgb8(sq.owner, sq.team, scene.local_pid, scene.local_team);
-        let shape = squad_badge(world, sq, false).shape;
-        let armor = shape == BadgeShape::Vehicle;
-        match shape {
-            // Tanks are bigger than cars and half-tracks, and bright round the edge.
-            BadgeShape::Vehicle if sq.role.is_heavy_armor() => {
-                draw_diamond(c, cx, cy, s(5.5), [8, 10, 16]);
-                draw_diamond(c, cx, cy, s(4.5), col);
-                draw_diamond_outline(c, cx, cy, s(4.5), line, col.map(|v| v.saturating_add(95)));
-            }
-            BadgeShape::Vehicle => {
-                draw_diamond(c, cx, cy, s(4.5), [8, 10, 16]);
-                draw_diamond(c, cx, cy, s(3.5), col);
-            }
-            // A square with its barrel.
-            BadgeShape::TeamWeapon => {
-                draw_rect(c, cx - s(3.0), cy - s(3.0), cx + s(3.0), cy + s(3.0), [8, 10, 16]);
-                draw_rect(c, cx - s(2.0), cy - s(2.0), cx + s(2.0), cy + s(2.0), col);
-                draw_glyph(c, (cx as f32, cy as f32), &[((0.0, -2.0), (0.0, 1.4))], k, upright, line / 2, [240, 244, 248]);
-            }
-            BadgeShape::Infantry | BadgeShape::Builder => {
-                draw_disc(c, cx, cy, s(3.0), [8, 10, 16]);
-                draw_disc(c, cx, cy, s(2.0), col);
-                if shape == BadgeShape::Builder {
-                    let plus = &[((-1.2, 0.0), (1.2, 0.0)), ((0.0, -1.2), (0.0, 1.2))];
-                    draw_glyph(c, (cx as f32, cy as f32), plus, k, upright, 0, [240, 244, 248]);
-                }
-            }
-        }
+    let mut squads: Vec<&Squad> = world.squads.values().filter(|sq| scene.visible_ids.contains(&sq.id)).collect();
+    squads.sort_by_key(|sq| scene.selected.contains(&sq.id));
+    // The player's size is for the army: points and buildings keep theirs.
+    let size = scene.icon_size;
+    let plain_k = if badges { k * TACTICAL_SQUAD_SCALE } else { k };
+    let squad_k = plain_k * size;
+    for sq in squads {
+        let mark = glyphs.mark(world, sq);
+        let (half_w, half_h) = mark.half();
+        let at = layout.kept_on(layout.world_to_px(sq.x, sq.z), half_w.max(half_h) * plain_k, size);
+        let badge = squad_badge(world, sq, sq.owner == scene.local_pid);
+        let mut stamp = |glyph, rgb| glyphs.get(glyph, squad_k).stamp(c.buf, c.size, at, upright, rgb);
         if scene.selected.contains(&sq.id) {
-            let grow = if scene.select_pulse > 0.55 { 1.0 } else { 0.0 };
-            let ring_r = s(if armor { 7.0 } else { 5.0 } + grow);
-            let ring_col = if scene.select_pulse > 0.5 {
-                [255, 236, 168]
-            } else {
-                [255, 255, 255]
-            };
-            draw_ring(c, cx, cy, ring_r, line, ring_col);
+            let pulse = if scene.select_pulse > 0.5 { [255, 236, 168] } else { [255, 255, 255] };
+            stamp(Glyph::Halo(mark), pulse);
+        }
+        match badge.state {
+            BadgeState::Fighting => stamp(Glyph::Rim(mark), FIGHTING_RGB),
+            BadgeState::Retreating if scene.blink_on => stamp(Glyph::Rim(mark), [255, 255, 255]),
+            _ => {}
+        }
+        let rgb = crate::player_color_rgb8(sq.owner, sq.team, scene.local_pid, scene.local_team);
+        let glyph = if badges { glyphs.banner(world, sq) } else { Glyph::Unit(mark) };
+        glyphs.get(glyph, squad_k).stamp(c.buf, c.size, at, upright, rgb);
+        if badges {
+            draw_squad_status(c, at, badge, mark, squad_k, size);
         }
     }
 
     // 5a. Enemy infantry a Kubelwagen hears but nobody sees.
     for &(x, z) in scene.blips {
         let (cx, cy) = layout.world_to_px(x, z);
-        draw_radar_blip(c, cx, cy, scene.sweep, k);
-    }
-
-    // 5a'. Planes, over everything on the ground.
-    for p in scene.planes {
-        let at = layout.world_to_px(p.at.0, p.at.1);
-        // The glyph flies up the picture.
-        let angle = p.heading.0.atan2(-p.heading.1);
-        draw_glyph(c, at, PLANE_GLYPH, k, angle, line / 2 + s(1.0), [8, 10, 16]);
-        draw_glyph(c, at, PLANE_GLYPH, k, angle, line / 2, patrol_rgb(p.friendly));
+        draw_radar_blip(c, cx, cy, scene.sweep, k * size);
     }
 
     // 5b. Pulsing red "squad under attack" rings over friendly squads taking fire.
@@ -1679,7 +1764,23 @@ fn draw_scene(c: &mut Canvas, layout: &MapLayout, scene: &Scene, upright: f32) {
             continue;
         }
         let (cx, cy) = to_px(a.x, a.z);
-        draw_squad_alert(c, cx, cy, scene.now_secs - a.born, left, k);
+        draw_squad_alert(c, cx, cy, scene.now_secs - a.born, left, k * size);
+    }
+
+    // 5c. What an armed ability is aimed at, by its border.
+    if let Some(aim) = scene.aim {
+        let px = |p: Vec2| Vec2::from(layout.world_to_px(p.x, p.y));
+        let rgb = aim.tone.map_rgb();
+        for border in &aim.borders {
+            let on_map = match *border {
+                Border::Ring { at, radius } => Border::Ring { at: px(at), radius: radius * layout.scale },
+                Border::Lane(corners) => Border::Lane(corners.map(px)),
+            };
+            draw_border(c, &on_map, k, rgb, 1.0);
+        }
+        if let Some((from, to)) = aim.way {
+            draw_way(c, px(from), px(to), k, rgb);
+        }
     }
 
     // 6. Pulsing tactical pings (minimap, [TAB] tactical map and 2nd-monitor tacmap).
@@ -1773,73 +1874,72 @@ fn draw_order_legs(c: &mut Canvas, layout: &MapLayout, scene: &Scene) {
     }
 }
 
-/// One squad on the tactical map: its shape and player colour, a health bar under it and a
-/// mark for idle, fighting or running home.
-fn draw_squad_badge(
-    c: &mut Canvas,
-    at: (f32, f32),
-    badge: SquadBadge,
-    rgb: [u8; 3],
-    scene: &Scene,
-    id: SquadId,
-) {
-    const EDGE: [u8; 3] = [8, 10, 16];
-    let (cx, cy) = (at.0.round() as i32, at.1.round() as i32);
-    let r = match badge.shape {
-        BadgeShape::Vehicle => {
-            draw_diamond(c, cx, cy, 13, EDGE);
-            draw_diamond(c, cx, cy, 10, rgb);
-            draw_diamond_outline(c, cx, cy, 10, 2, rgb.map(|v| v.saturating_add(95)));
-            13
-        }
-        BadgeShape::TeamWeapon => {
-            draw_rect(c, cx - 9, cy - 9, cx + 9, cy + 9, EDGE);
-            draw_rect(c, cx - 7, cy - 7, cx + 7, cy + 7, rgb);
-            draw_rect(c, cx - 1, cy - 5, cx + 1, cy + 5, [240, 244, 248]);
-            9
-        }
-        BadgeShape::Infantry | BadgeShape::Builder => {
-            draw_disc(c, cx, cy, 9, EDGE);
-            draw_disc(c, cx, cy, 7, rgb);
-            if badge.shape == BadgeShape::Builder {
-                draw_rect(c, cx - 1, cy - 4, cx + 1, cy + 4, [240, 244, 248]);
-                draw_rect(c, cx - 4, cy - 1, cx + 4, cy + 1, [240, 244, 248]);
-            }
-            9
-        }
-    };
-    if scene.selected.contains(&id) {
-        let grow = if scene.select_pulse > 0.55 { 2 } else { 0 };
-        let ring = if scene.select_pulse > 0.5 { [255, 236, 168] } else { [255, 255, 255] };
-        draw_ring(c, cx, cy, r + 4 + grow, 2, ring);
+/// How much larger a squad is on the tactical map than an icon beside it.
+const TACTICAL_SQUAD_SCALE: f32 = 1.45;
+/// The rim of a squad in a fire fight.
+const FIGHTING_RGB: [u8; 3] = [255, 150, 30];
+
+/// Whether a base building is on the maps. The ring of machine-gun bunkers round every HQ is on
+/// neither: they are always there and nobody orders them about. The corner minimap shows a
+/// base as its HQ alone, the tactical map also what can be clicked in it.
+pub(crate) fn building_on_map(world: &SimWorld, b: &PlacedBuilding, tactical: bool) -> bool {
+    match b.kind {
+        BuildingKind::BaseBunker => false,
+        BuildingKind::Hq => true,
+        _ => tactical || !in_own_base(world, b),
     }
+}
+
+/// `b` stands in the sector of its owner's HQ.
+fn in_own_base(world: &SimWorld, b: &PlacedBuilding) -> bool {
+    /// On a map without sectors.
+    const BASE_REACH_M: f32 = 50.0;
+    let Some(p) = world.players.get(usize::from(b.owner)) else {
+        return false;
+    };
+    let sector = |x: f32, z: f32| {
+        world.territory_grid().map(|g| g.sector_at_world(x, z, world.playable_width, world.playable_height))
+    };
+    match (sector(b.x, b.z), sector(p.hq_x, p.hq_z)) {
+        (Some(here), Some(home)) if home != 0 => here == home,
+        _ => (b.x - p.hq_x).hypot(b.z - p.hq_z) <= BASE_REACH_M,
+    }
+}
+
+/// What a squad's symbol leaves open on the tactical map: a health bar under it and a mark for
+/// idle, fighting or running home. `k` is the scale of the symbol, `size` the player's part in it.
+fn draw_squad_status(c: &mut Canvas, at: (f32, f32), badge: SquadBadge, mark: UnitMark, k: f32, size: f32) {
+    let (half_w, half_h) = mark.half();
+    let (cx, cy) = (at.0.round() as i32, at.1.round() as i32);
     // Health: green, amber under half, red under a quarter.
-    let (left, top) = (cx - 13, cy + r + 4);
-    draw_rect(c, left - 1, top - 1, left + 27, top + 5, EDGE);
-    let fill = (badge.health * 26.0).round() as i32;
+    let (half_bar, thick) = ((13.0 * size).round() as i32, (4.0 * size).round() as i32);
+    let (left, top) = (cx - half_bar, cy + ((half_h + CLEAR) * k).round() as i32 + 1);
+    draw_rect(c, left - 1, top - 1, left + 2 * half_bar + 1, top + thick + 1, DARK);
+    let fill = (badge.health * 2.0 * half_bar as f32).round() as i32;
     if fill > 0 {
         let bar = match badge.health {
             h if h > 0.5 => [84, 214, 92],
             h if h > 0.25 => [244, 190, 52],
             _ => [240, 62, 44],
         };
-        draw_rect(c, left, top, left + fill, top + 4, bar);
+        draw_rect(c, left, top, left + fill, top + thick, bar);
     }
-    // The mark sits at the badge's upper right.
-    let (mx, my) = (at.0 + r as f32 + 5.0, at.1 - r as f32 - 5.0);
+    // The mark sits at the plate's upper right.
+    let (mx, my) = (at.0 + half_w * k + 5.0 * size, at.1 - half_h * k - 5.0 * size);
     let mark: (&[((f32, f32), (f32, f32))], [u8; 3]) = match badge.state {
         BadgeState::Busy => return,
         BadgeState::Idle => {
             (&[((-4.0, -4.0), (4.0, -4.0)), ((4.0, -4.0), (-4.0, 4.0)), ((-4.0, 4.0), (4.0, 4.0))], [150, 226, 255])
         }
-        BadgeState::Fighting => (&[((-5.0, -5.0), (5.0, 5.0)), ((5.0, -5.0), (-5.0, 5.0))], [255, 96, 40]),
+        BadgeState::Fighting => (&[((-5.0, -5.0), (5.0, 5.0)), ((5.0, -5.0), (-5.0, 5.0))], FIGHTING_RGB),
         BadgeState::Retreating => {
             (&[((-5.0, -2.0), (0.0, 4.0)), ((0.0, 4.0), (5.0, -2.0)), ((0.0, -5.0), (0.0, 4.0))], [255, 255, 255])
         }
     };
-    for (half, rgb) in [(2, EDGE), (1, mark.1)] {
+    let ink = (size.round() as i32).max(1);
+    for (half, rgb) in [(2 * ink, DARK), (ink, mark.1)] {
         for ((ax, ay), (bx, by)) in mark.0 {
-            stroke_wide(c, (mx + ax, my + ay), (mx + bx, my + by), half, rgb);
+            stroke_wide(c, (mx + ax * size, my + ay * size), (mx + bx * size, my + by * size), half, rgb);
         }
     }
 }
@@ -1875,6 +1975,10 @@ pub fn handle_minimap_interactions(
         && let Some(tele) = tele.as_deref_mut()
     {
         tele.finish();
+    }
+    set_neq!(ctrl.minimap_off_map, false);
+    if !mouse.pressed(MouseButton::Left) && !mouse.just_released(MouseButton::Left) || mouse.just_pressed(MouseButton::Left) {
+        set_neq!(ctrl.minimap_stroke, false);
     }
     let frozen = pause.as_deref().is_some_and(|p| p.input_frozen);
     if frozen {
@@ -1930,11 +2034,12 @@ pub fn handle_minimap_interactions(
         if !over {
             continue;
         }
-        let want_pan = !tactical && mouse.pressed(MouseButton::Left);
-        let want_order = !tactical && mouse.just_pressed(MouseButton::Right);
-        if !tactical && !want_pan && !want_order {
-            continue;
-        }
+        // An armed ability is aimed here as on the tactical map (#130). The button that sent it
+        // must not go on to move the camera, nor a drag that comes in from the battlefield.
+        let aims = !tactical && crate::input::aims_on_the_minimap(&mut ctrl, &mouse);
+        let pans = mouse.just_pressed(MouseButton::Left) || ctrl.map_pan.is_some();
+        let want_pan = !tactical && !aims && pans && mouse.pressed(MouseButton::Left);
+        let want_order = !tactical && !aims && mouse.just_pressed(MouseButton::Right);
         let Some((u, v)) = minimap_cursor_uv(
             cursor,
             scale,
@@ -1946,6 +2051,7 @@ pub fn handle_minimap_interactions(
         ) else {
             continue;
         };
+        let on_the_disc = (u - 0.5).hypot(v - 0.5) <= 0.5;
         let (u, v) = if tactical { (u, v) } else { unturned_uv((u, v), mm.turn) };
         // Same continuous mapping the texture uses, so a click on a drawn VP/HQ
         // is that point and not a neighbor texel.
@@ -1954,6 +2060,20 @@ pub fn handle_minimap_interactions(
         } else {
             &mm.minimap.layout
         };
+        if !tactical {
+            let (gx, gz) = layout.uv_to_ground(u, v);
+            ctrl.minimap_off_map = on_the_disc && !crate::input::inside_playable(&sim.world, gx, gz);
+            if aims {
+                if on_the_disc {
+                    let ptr = mm.minimap_pointer((gx, gz));
+                    drive_map_pointer(&mut sim, &mut ctrl, None, &mouse, &keys, &ptr);
+                }
+                continue;
+            }
+            if !want_pan && !want_order {
+                continue;
+            }
+        }
         let (wx, wz) = layout.uv_to_world(u, v);
         // Milestone 41: Alt + left-drag sketches a telestrator arrow instead of panning.
         let color = telestrator_color(sim.local_player_id);
@@ -1988,162 +2108,71 @@ pub fn handle_minimap_interactions(
             // turn the click into a world move.
             ctrl.ui_pointer_busy = true;
             let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
-            if let Some(cue) = issue_minimap_right_click(&mut sim, &mut ctrl, wx, wz, shift) {
+            let (gx, gz) = layout.uv_to_ground(u, v);
+            if let Some(cue) = issue_minimap_right_click(&mut sim, &mut ctrl, (gx, gz), shift, PointSnap::CORNER) {
                 sfx.send(cue);
             }
         }
     }
 }
 
-/// Whether `now` just became true; `was` remembers the last look.
-fn began(was: &mut bool, now: bool) -> bool {
-    let before = std::mem::replace(was, now);
-    now && !before
-}
-
-/// Manages a dedicated OS window for the live interactive Tactical Map so players can drag
-/// it onto a second monitor (`[F9]` or clicking `2ND` on the minimap bezel).
-/// Its mouse works like the overlay map's ([`crate::tactical_map_orders`]).
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+/// The mouse on the second monitor's map ([`crate::second_monitor_window`]). It gives orders like
+/// the overlay's ([`crate::tactical_map_orders`]), but a left drag moves the camera there: the
+/// window is a look-out beside the battlefield, not a map laid over it.
+#[allow(clippy::too_many_arguments)]
 pub fn handle_second_monitor_tacmap(
-    mut commands: Commands,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     ui_scale: Res<UiScale>,
     mm: Res<MinimapState>,
+    second: Res<SecondMap>,
     mut sim: ResMut<SimResource>,
     mut ctrl: ResMut<PlayerControlState>,
     mut cam_q: Query<&mut RtsCamera>,
-    (btn_q, lobby, options, mut was_in_match): (
-        Query<&Interaction, (Changed<Interaction>, With<SecondMonitorTacMapBtn>)>,
-        Option<Res<crate::lobby::LobbyState>>,
-        Option<Res<crate::lobby::GameOptions>>,
-        Local<bool>,
-    ),
-    sec_win_q: Query<(Entity, &Window), With<SecondMonitorTacMapWindow>>,
-    sec_cam_q: Query<Entity, With<SecondMonitorTacMapCamera>>,
-    sec_root_q: Query<Entity, With<SecondMonitorTacMapRoot>>,
-    icons: Option<Res<UiIconBank>>,
-    sec_img_q: Query<(&ComputedNode, &GlobalTransform), With<SecondMonitorTacMapImage>>,
+    windows: Query<&Window, With<SecondMonitorTacMapWindow>>,
+    image: Query<(&ComputedNode, &GlobalTransform), With<SecondMonitorTacMapImage>>,
     mut sfx: EventWriter<GameSfx>,
     mut tele: Option<ResMut<TelestratorState>>,
 ) {
-    let mut toggle = keys.just_pressed(KeyCode::F9);
-    for inter in &btn_q {
-        if *inter == Interaction::Pressed {
-            toggle = true;
-        }
-    }
-
-    let existing_win = sec_win_q.get_single().ok();
-    // Options → Auto-Open 2nd Map: up with the match, once. Closed by hand it stays closed.
-    let in_match = lobby.is_some_and(|l| !l.open && !l.loading_visible);
-    toggle |= began(&mut was_in_match, in_match) && existing_win.is_none() && options.is_some_and(|o| o.auto_second_map);
-    if toggle {
-        if let Some((win_ent, _)) = existing_win {
-            commands.entity(win_ent).despawn_recursive();
-            for c in &sec_cam_q {
-                commands.entity(c).despawn_recursive();
-            }
-            for r in &sec_root_q {
-                commands.entity(r).despawn_recursive();
-            }
-        } else {
-            let win_ent = commands
-                .spawn((
-                    Window {
-                        title: "POZ2 — Tactical Map (Move to 2nd Monitor | LMB Select | RMB Order | MMB Look | Alt+Drag Draw | F9 Close)"
-                            .to_string(),
-                        resolution: WindowResolution::new(820.0, 860.0),
-                        resizable: true,
-                        ..default()
-                    },
-                    SecondMonitorTacMapWindow,
-                ))
-                .id();
-
-            let cam_ent = commands
-                .spawn((
-                    Camera2d,
-                    Camera {
-                        target: RenderTarget::Window(WindowRef::Entity(win_ent)),
-                        order: 1,
-                        clear_color: ClearColorConfig::Custom(Color::srgb(0.04, 0.05, 0.07)),
-                        ..default()
-                    },
-                    SecondMonitorTacMapCamera,
-                ))
-                .id();
-
-            commands
-                .spawn((
-                    Node {
-                        width: Val::Percent(100.0),
-                        height: Val::Percent(100.0),
-                        flex_direction: FlexDirection::Column,
-                        align_items: AlignItems::Center,
-                        justify_content: JustifyContent::Center,
-                        row_gap: Val::Px(6.0),
-                        padding: UiRect::all(Val::Px(8.0)),
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgb(0.04, 0.05, 0.07)),
-                    TargetCamera(cam_ent),
-                    SecondMonitorTacMapRoot,
-                ))
-                .with_children(|root| {
-                    spawn_second_monitor_hud(root, icons.as_deref().unwrap_or(&UiIconBank::default()));
-                    spawn_second_monitor_map(root, mm.tactical_handle.clone());
-                    spawn_second_monitor_hint(root);
-                });
-        }
+    let Some(win) = windows.get_single().ok().filter(|_| second.live) else {
         return;
-    }
-
-    // A window closed with its title-bar button is cleaned up by
-    // `cleanup_closed_second_monitor_tacmap` (Milestone 41).
-    if existing_win.is_none() {
-        return;
-    }
-
+    };
     if mouse.just_released(MouseButton::Left)
         && let Some(tele) = tele.as_deref_mut()
     {
         tele.finish();
     }
-
-    // Handle direct LMB camera-pan and RMB move/capture orders on the 2nd monitor window!
-    if let Some((_, win)) = existing_win
-        && let Some(cursor) = win.cursor_position() {
-            // Nothing is under the cursor until the window's first layout.
-            let uv = sec_img_q
-                .get_single()
-                .ok()
-                .filter(|(computed, _)| computed.size().x > 1.0 && computed.size().y > 1.0)
-                .and_then(|(computed, gtf)| {
-                    // Physical center/size of the image node. Reject hits on the header.
-                    let physical = win.physical_cursor_position();
-                    node_cursor_uv(cursor, win.scale_factor(), ui_scale.0, physical, computed, gtf, None)
-                })
-                .filter(|(u, v)| (0.0..=1.0).contains(u) && (0.0..=1.0).contains(v));
-            if let Some((u, v)) = uv {
-                let (wx, wz) = mm.tactical.layout.uv_to_world(u, v);
-                let color = telestrator_color(sim.local_player_id);
-                let drawing = tele
-                    .as_deref_mut()
-                    .is_some_and(|tele| telestrator_drag(tele, &mouse, &keys, color, wx, wz));
-                if drawing {
-                    // The stroke owns the left button: no camera pan while sketching.
-                    ctrl.map_drag = None;
-                } else {
-                    let cam = cam_q.get_single_mut().ok().map(Mut::into_inner);
-                    let ptr = mm.tactical_pointer(u, v);
-                    if let Some(cue) = drive_map_pointer(&mut sim, &mut ctrl, cam, &mouse, &keys, &ptr) {
-                        sfx.send(cue);
-                    }
-                }
-            }
-        }
+    let Some(cursor) = win.cursor_position() else {
+        return;
+    };
+    // Nothing is under the cursor until the window's first layout.
+    let uv = image
+        .get_single()
+        .ok()
+        .filter(|(computed, _)| computed.size().x > 1.0 && computed.size().y > 1.0)
+        .and_then(|(computed, gtf)| {
+            // Physical center/size of the image node. Reject hits on the header.
+            let physical = win.physical_cursor_position();
+            node_cursor_uv(cursor, win.scale_factor(), ui_scale.0, physical, computed, gtf, None)
+        })
+        .filter(|(u, v)| (0.0..=1.0).contains(u) && (0.0..=1.0).contains(v));
+    let Some((u, v)) = uv else {
+        return;
+    };
+    let (wx, wz) = mm.tactical.layout.uv_to_world(u, v);
+    let color = telestrator_color(sim.local_player_id);
+    let drawing =
+        tele.as_deref_mut().is_some_and(|tele| telestrator_drag(tele, &mouse, &keys, color, wx, wz));
+    if drawing {
+        // The stroke owns the left button: no camera pan while sketching.
+        ctrl.map_drag = None;
+        return;
+    }
+    let cam = cam_q.get_single_mut().ok().map(Mut::into_inner);
+    let ptr = MapPointer { left_looks: true, ..mm.tactical_pointer(u, v) };
+    if let Some(cue) = drive_map_pointer(&mut sim, &mut ctrl, cam, &mouse, &keys, &ptr) {
+        sfx.send(cue);
+    }
 }
 
 fn record_combat_flashes(flashes: &mut Vec<CombatFlash>, world: &SimWorld) {
@@ -2419,19 +2448,6 @@ fn apply_circular_mask(buf: &mut [u8], size: usize) {
     }
 }
 
-/// Glyph pixels as `block`×`block` squares, so the 1024 map keeps the bezel's silhouettes.
-fn blit(c: &mut Canvas, cx: i32, cy: i32, pixels: &[(i32, i32)], block: i32, rgb: [u8; 3]) {
-    let block = block.max(1);
-    let off = block / 2;
-    for &(dx, dy) in pixels {
-        for by in 0..block {
-            for bx in 0..block {
-                c.put(cx + dx * block + bx - off, cy + dy * block + by - off, rgb);
-            }
-        }
-    }
-}
-
 fn draw_disc(c: &mut Canvas, cx: i32, cy: i32, r: i32, rgb: [u8; 3]) {
     let r2 = r * r;
     for dy in -r..=r {
@@ -2443,8 +2459,6 @@ fn draw_disc(c: &mut Canvas, cx: i32, cy: i32, r: i32, rgb: [u8; 3]) {
     }
 }
 
-/// Retail strategic-point capture radius in metres.
-const CAPTURE_RADIUS_M: f32 = 9.6;
 /// Dark edge under the capture circle.
 const CAPTURE_EDGE_RGB: [u8; 3] = [8, 8, 10];
 const CONTESTED_RGB: [u8; 3] = [255, 214, 40];
@@ -2457,49 +2471,43 @@ struct CaptureLook {
     contested: bool,
     progress: f32,
     blink_on: bool,
-    /// Whose side a colorblind palette's colours are seen from.
+    /// Whose side the colours are seen from.
     friendly_team: u8,
 }
 
-/// Near-white dash colour, lightly tinted with the owner's colour.
-fn capture_dash_rgb(owner: Option<u8>) -> [u8; 3] {
-    match owner {
-        Some(0) => [168, 214, 255],
-        Some(1) => [255, 178, 168],
-        _ => [246, 246, 250],
+/// The colour of a point's icon, its shape says what it yields: `ours` is whether the viewer's
+/// side holds it, `None` for a neutral one. Blue is always the viewer's, on either team.
+fn point_rgb(ours: Option<bool>) -> [u8; 3] {
+    match ours {
+        Some(ours) => accessibility::side_rgb(ours).unwrap_or(if ours { [56, 152, 255] } else { [240, 60, 50] }),
+        None => [240, 243, 247],
     }
 }
 
-fn capture_team_rgb(team: Option<u8>) -> [u8; 3] {
-    match team {
-        Some(0) => [70, 170, 255],
-        Some(1) => [255, 80, 70],
-        _ => CONTESTED_RGB,
+fn capture_team_rgb(ours: Option<bool>) -> [u8; 3] {
+    match ours {
+        Some(ours) => accessibility::side_rgb(ours).unwrap_or(if ours { [70, 170, 255] } else { [255, 80, 70] }),
+        None => CONTESTED_RGB,
     }
 }
 
-/// Capture circle: a dark edge band, a bright dashed ring on it, and while the point
-/// is being taken a solid arc in the capturing team's colour for the progress made
-/// (yellow when contested, blinking).
+/// The ring round a point that is being taken: a thin dark track, and on it a solid arc in the
+/// capturing team's colour for the progress made (yellow and blinking while it is fought over).
+/// A point at rest has none: its icon says it all.
 fn draw_capture_circle(c: &mut Canvas, cx: i32, cy: i32, r: i32, line: i32, look: CaptureLook) {
-    if r <= 1 {
+    if r <= 1 || (look.cap_team.is_none() && !look.contested) {
         return;
     }
-    let line = line.max(1);
-    let edge_out = (r + line + 1) as f32;
-    let edge_in = (r - 2 * line - 1).max(0) as f32;
-    let ring_out = (r as f32) + 0.5;
-    let ring_in = (r - line) as f32 - 0.5;
-    let side = |team: Option<u8>| accessibility::side_rgb(team? == look.friendly_team);
-    let dash = side(look.owner).unwrap_or(capture_dash_rgb(look.owner));
-    let capping = look.cap_team.is_some() || look.contested;
+    let ring_out = r as f32 + 0.5;
+    let ring_in = (r - line.max(1)) as f32 - 0.5;
+    let (edge_out, edge_in) = (ring_out + 1.0, (ring_in - 1.0).max(0.0));
+    let ours = |team: Option<u8>| team.map(|team| team == look.friendly_team);
     // M35: the arc is the owner's hold while the point is owned (a decap drains the
     // owner's colour toward neutral); only a neutral point's arc takes the capper's colour.
     let arc_rgb = if look.contested {
         CONTESTED_RGB
     } else {
-        let team = look.owner.or(look.cap_team);
-        side(team).unwrap_or(capture_team_rgb(team))
+        capture_team_rgb(ours(look.owner.or(look.cap_team)))
     };
     let sweep = look.progress.clamp(0.0, 1.0) * std::f32::consts::TAU;
     let span = edge_out.ceil() as i32;
@@ -2511,7 +2519,7 @@ fn draw_capture_circle(c: &mut Canvas, cx: i32, cy: i32, r: i32, line: i32, look
             }
             let (x, y) = (cx + dx, cy + dy);
             if d > ring_out || d < ring_in {
-                c.blend(x, y, CAPTURE_EDGE_RGB, 0.78);
+                c.blend(x, y, CAPTURE_EDGE_RGB, 0.6);
                 continue;
             }
             // Clockwise from north.
@@ -2519,12 +2527,14 @@ fn draw_capture_circle(c: &mut Canvas, cx: i32, cy: i32, r: i32, line: i32, look
             if ang < 0.0 {
                 ang += std::f32::consts::TAU;
             }
-            if capping && ang <= sweep && (look.blink_on || !look.contested) {
+            if ang <= sweep && (look.blink_on || !look.contested) {
                 c.put(x, y, arc_rgb);
-            } else if ((ang / std::f32::consts::TAU * 24.0) as i32) % 2 == 0 {
-                c.put(x, y, dash);
             } else {
-                c.blend(x, y, CAPTURE_EDGE_RGB, 0.78);
+                c.blend(x, y, CAPTURE_EDGE_RGB, 0.6);
+                // A fight that starts before any progress shows as well.
+                if look.contested {
+                    c.blend(x, y, arc_rgb, 0.45);
+                }
             }
         }
     }
@@ -2564,38 +2574,6 @@ fn draw_diamond(c: &mut Canvas, cx: i32, cy: i32, r: i32, rgb: [u8; 3]) {
     }
 }
 
-fn draw_diamond_outline(c: &mut Canvas, cx: i32, cy: i32, r: i32, thickness: i32, rgb: [u8; 3]) {
-    for t in 0..thickness.max(1) {
-        let rr = r - t;
-        if rr < 0 {
-            break;
-        }
-        for dy in -rr..=rr {
-            let dx = rr - dy.abs();
-            c.put(cx + dx, cy + dy, rgb);
-            c.put(cx - dx, cy + dy, rgb);
-        }
-    }
-}
-
-fn draw_star(c: &mut Canvas, cx: i32, cy: i32, outer: f32, rgb: [u8; 3]) {
-    let inner = outer * 0.40;
-    let mut poly = [(0.0f32, 0.0f32); 10];
-    for (i, p) in poly.iter_mut().enumerate() {
-        let ang = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
-        let rad = if i % 2 == 0 { outer } else { inner };
-        *p = (ang.cos() * rad, ang.sin() * rad);
-    }
-    let extent = outer.ceil() as i32 + 1;
-    for dy in -extent..=extent {
-        for dx in -extent..=extent {
-            if point_in_poly(dx as f32, dy as f32, &poly) {
-                c.put(cx + dx, cy + dy, rgb);
-            }
-        }
-    }
-}
-
 fn point_in_poly(x: f32, y: f32, poly: &[(f32, f32)]) -> bool {
     let mut inside = false;
     let mut j = poly.len() - 1;
@@ -2613,50 +2591,44 @@ fn point_in_poly(x: f32, y: f32, poly: &[(f32, f32)]) -> bool {
     inside
 }
 
-/// Jerry-can silhouette, centered on the fuel point.
-const FUEL_GLYPH: [(i32, i32); 16] = [
-    (-1, -3),
-    (0, -3),
-    (-1, -2),
-    (0, -2),
-    (-2, -1),
-    (-1, -1),
-    (0, -1),
-    (1, -1),
-    (-2, 0),
-    (-1, 0),
-    (0, 0),
-    (1, 0),
-    (-2, 1),
-    (-1, 1),
-    (0, 1),
-    (1, 1),
-];
-
-/// Shell / cartridge silhouette, centered on the munition point.
-const MUNITION_GLYPH: [(i32, i32); 9] = [
-    (0, -2),
-    (0, -1),
-    (-1, 0),
-    (0, 0),
-    (1, 0),
-    (-1, 1),
-    (0, 1),
-    (1, 1),
-    (0, 2),
-];
-
 /// World-space snap from a minimap click onto a capture point. The plate is small
 /// and the VP / fuel / munitions icons sit wider than a 20 m disc, so 26 m is what
 /// still lands on the flag the cursor was aimed at.
 const MINIMAP_POINT_SNAP_M: f32 = 26.0;
+/// The same on the tactical map and the second monitor's.
+const TACTICAL_POINT_SNAP_M: f32 = 6.0;
 /// Same spacing `input.rs` uses when several squads share one move click.
 const MINIMAP_FORMATION_SPACING_M: f32 = 5.0;
+
+/// How near a right click has to come to a capture point to mean it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PointSnap {
+    /// At least this many metres.
+    pub(crate) metres: f32,
+    /// Metres that one unit of a drawn icon covers: anywhere on the icon counts too.
+    pub(crate) icon_unit: f32,
+}
+
+impl PointSnap {
+    /// The corner minimap is too small for more than a rough aim.
+    const CORNER: Self = Self { metres: MINIMAP_POINT_SNAP_M, icon_unit: 0.0 };
+
+    /// On the tactical maps the ground beside a flag can be hit on purpose.
+    fn on_icons(layout: &MapLayout) -> Self {
+        Self { metres: TACTICAL_POINT_SNAP_M, icon_unit: layout.icon_scale() / layout.scale.max(1e-3) }
+    }
+
+    pub(crate) fn reach(self, kind: PointKind) -> f32 {
+        self.metres.max(point_reach(kind) * self.icon_unit)
+    }
+}
 
 struct MinimapPoint {
     id: PointId,
     x: f32,
     z: f32,
+    /// How near a click has to come, in metres.
+    snap: f32,
     owner_team: Option<u8>,
 }
 
@@ -2676,13 +2648,12 @@ fn local_player_team(sim: &SimResource) -> u8 {
 }
 
 fn nearest_minimap_point(points: &[MinimapPoint], wx: f32, wz: f32) -> Option<&MinimapPoint> {
-    let snap2 = MINIMAP_POINT_SNAP_M * MINIMAP_POINT_SNAP_M;
     let mut best: Option<(f32, PointId, usize)> = None;
     for (i, pt) in points.iter().enumerate() {
         let dx = pt.x - wx;
         let dz = pt.z - wz;
         let d2 = dx * dx + dz * dz;
-        if d2 > snap2 {
+        if d2 > pt.snap * pt.snap {
             continue;
         }
         let key = (d2, pt.id);
@@ -2716,7 +2687,7 @@ fn formation_move(
 
 /// Right-click on the minimap or tacmap.
 ///
-/// A click within [`MINIMAP_POINT_SNAP_M`] of a neutral or enemy point captures with
+/// A click within the snap ([`PointSnap`]) of a neutral or enemy point captures with
 /// every selected squad that can cap, and moves vehicles onto the flag. An owned
 /// point, or open ground, is a formation move with the same 5 m spread as a world click.
 /// `shift` wraps each order in [`SimCommand::Queued`], matching a world Shift+click.
@@ -2827,14 +2798,18 @@ fn minimap_rally_order(
 
 /// A minimap or tactical-map right click: orders for the selected squads, or with only a
 /// friendly production building selected (M35, JD: "base structures should allow for a
-/// rally point"), that building's rally point. Returns the feedback sound to play.
+/// rally point"), that building's rally point. Returns the feedback sound to play; past the edge
+/// of the playable map nothing is ordered (#33).
 pub(crate) fn issue_minimap_right_click(
     sim: &mut SimResource,
     ctrl: &mut PlayerControlState,
-    wx: f32,
-    wz: f32,
+    (wx, wz): (f32, f32),
     shift: bool,
+    snap: PointSnap,
 ) -> Option<GameSfx> {
+    if !crate::input::inside_playable(&sim.world, wx, wz) {
+        return None;
+    }
     if ctrl.selected.is_empty() {
         let cmd = minimap_rally_order(&sim.world, sim.local_player_id, ctrl, wx, wz)?;
         ctrl.human_playing_team0 = true;
@@ -2858,6 +2833,7 @@ pub(crate) fn issue_minimap_right_click(
             id: pt.id,
             x: pt.x,
             z: pt.z,
+            snap: snap.reach(pt.kind),
             owner_team: pt.owner_team,
         })
         .collect();
@@ -4075,6 +4051,18 @@ pub fn cleanup_closed_second_monitor_tacmap(
 mod plate_tests;
 
 #[cfg(test)]
+#[path = "minimap_side_tests.rs"]
+mod side_tests;
+
+#[cfg(test)]
+#[path = "minimap_symbol_tests.rs"]
+mod symbol_tests;
+
+#[cfg(test)]
+#[path = "minimap_icon_size_tests.rs"]
+mod icon_size_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -4148,18 +4136,21 @@ mod tests {
                 id: 7,
                 x: 40.0,
                 z: -10.0,
+                snap: MINIMAP_POINT_SNAP_M,
                 owner_team: None,
             },
             MinimapPoint {
                 id: 8,
                 x: 120.0,
                 z: 80.0,
+                snap: MINIMAP_POINT_SNAP_M,
                 owner_team: Some(1),
             },
             MinimapPoint {
                 id: 9,
                 x: -30.0,
                 z: 20.0,
+                snap: MINIMAP_POINT_SNAP_M,
                 owner_team: Some(0),
             },
         ]
@@ -5100,8 +5091,8 @@ mod tests {
         out
     }
 
-    /// Over the amber cut-off hatch the capture circle keeps a dark edge and a bright
-    /// dash, and an idle point still shows its circle (no blink needed).
+    /// Over the amber cut-off hatch the ring of a point that is being taken keeps its dark
+    /// track and a bright arc, blink or no blink.
     #[test]
     fn capture_circle_stays_crisp_over_a_cut_off_hatch() {
         let size = 64usize;
@@ -5135,18 +5126,18 @@ mod tests {
                 r,
                 1,
                 CaptureLook {
-                    owner: Some(0),
+                    cap_team: Some(0),
+                    progress: 0.5,
                     blink_on: false,
                     ..CaptureLook::default()
                 },
             );
         }
         let lum = |p: [u8; 3]| p[0] as u32 + p[1] as u32 + p[2] as u32;
-        let hatch_max = lum(stripe).max(lum(wash));
         let hatch_min = lum(stripe).min(lum(wash));
-        // Walk the ring: bright dashes exist and are brighter than any hatch texel;
-        // the dark edge just outside is darker than any hatch texel.
-        let mut bright = 0;
+        // Walk the ring: half of it is the arc, the rest and the edge just outside are
+        // darker than any hatch texel.
+        let mut arc = 0;
         let mut dark_edge = 0;
         for step in 0..96 {
             let a = step as f32 / 96.0 * std::f32::consts::TAU;
@@ -5155,14 +5146,14 @@ mod tests {
                 let y = (cy as f32 - a.cos() * rr).round() as usize;
                 rgb_at(&buf, size, x, y)
             };
-            if lum(on(r as f32 - 0.4)) > hatch_max + 120 {
-                bright += 1;
+            if on(r as f32 - 0.4) == capture_team_rgb(Some(true)) {
+                arc += 1;
             }
-            if lum(on(r as f32 + 1.6)) + 60 < hatch_min {
+            if lum(on(r as f32 + 1.0)) + 60 < hatch_min {
                 dark_edge += 1;
             }
         }
-        assert!(bright >= 30, "bright dashes on the ring: {bright}/96");
+        assert!((40..=56).contains(&arc), "the arc on the ring: {arc}/96");
         assert!(dark_edge >= 80, "dark edge around the ring: {dark_edge}/96");
         // The centre and far texels are untouched.
         assert_eq!(rgb_at(&buf, size, 32, 32), rgb_at(&before, size, 32, 32));
@@ -5194,9 +5185,9 @@ mod tests {
             );
         }
         // East (a quarter turn clockwise from north) is inside the half sweep: red.
-        assert_eq!(rgb_at(&buf, size, 24 + 12, 24), capture_team_rgb(Some(1)));
+        assert_eq!(rgb_at(&buf, size, 24 + 12, 24), capture_team_rgb(Some(false)));
         // West (three quarters) is past the sweep: dash or dark gap, never red.
-        assert_ne!(rgb_at(&buf, size, 24 - 12, 24), capture_team_rgb(Some(1)));
+        assert_ne!(rgb_at(&buf, size, 24 - 12, 24), capture_team_rgb(Some(false)));
     }
 
     /// M35 (JD's playtest): decapping an enemy point drains the arc in the owner's red;
@@ -5230,13 +5221,13 @@ mod tests {
         };
         // Red-owned, team 0 decapping, half drained: the arc that is left is red.
         let buf = draw(Some(1), Some(0), 0.5);
-        assert_eq!(rgb_at(&buf, size, 24 + 12, 24), capture_team_rgb(Some(1)));
-        assert_ne!(rgb_at(&buf, size, 24 + 12, 24), capture_team_rgb(Some(0)));
+        assert_eq!(rgb_at(&buf, size, 24 + 12, 24), capture_team_rgb(Some(false)));
+        assert_ne!(rgb_at(&buf, size, 24 + 12, 24), capture_team_rgb(Some(true)));
         // Past the remaining hold: no arc colour at all.
-        assert_ne!(rgb_at(&buf, size, 24 - 12, 24), capture_team_rgb(Some(1)));
+        assert_ne!(rgb_at(&buf, size, 24 - 12, 24), capture_team_rgb(Some(false)));
         // Neutral, team 0 capping: blue fills.
         let buf = draw(None, Some(0), 0.5);
-        assert_eq!(rgb_at(&buf, size, 24 + 12, 24), capture_team_rgb(Some(0)));
+        assert_eq!(rgb_at(&buf, size, 24 + 12, 24), capture_team_rgb(Some(true)));
     }
 
     /// M35 (JD: "base structures should allow for a rally point"): with only a friendly
@@ -5309,11 +5300,12 @@ mod tests {
                 camera: None,
                 blips: &[],
                 sweep: 0.0,
-                planes: &[],
                 patrols: &[],
+                aim: None,
+                icon_size: 1.0,
             };
             let mut buf = vec![0u8; SIZE * SIZE * 4];
-            draw_scene(&mut Canvas { buf: &mut buf, size: SIZE }, &layout, &scene, 0.0);
+            draw_scene(&mut Canvas { buf: &mut buf, size: SIZE }, &layout, &scene, 0.0, &mut GlyphSheet::default());
             let (px, py) = layout.world_to_px(x, z);
             rgb_at(&buf, SIZE, px.round() as usize, py.round() as usize) != [0, 0, 0]
         };
@@ -5331,7 +5323,7 @@ mod tests {
     }
 
     /// A turned bezel: what the camera looks at is at its top, a click lands on what is drawn
-    /// under it, and planes and what they circle over are on it.
+    /// under it, and what planes circle over is on it.
     #[test]
     fn a_turned_minimap_takes_clicks_where_it_shows_things() {
         use std::f32::consts::{FRAC_PI_2, PI};
@@ -5568,6 +5560,24 @@ mod tests {
         // ~3 s after their last hit the pings are gone.
         record_squad_alerts(&mut alerts, &mut vitals, &w, 0, 5.5);
         assert!(alerts.is_empty(), "{alerts:?}");
+    }
+
+    /// #45: a squad running home pings nobody; hits it took on the way are not news later.
+    #[test]
+    fn a_retreating_squad_never_pings() {
+        let (mut w, a, ..) = alert_world();
+        let (mut alerts, mut vitals) = (Vec::new(), HashMap::new());
+        w.squads.get_mut(&a).unwrap().retreating = true;
+        record_squad_alerts(&mut alerts, &mut vitals, &w, 0, 0.0);
+        hurt(&mut w, a);
+        record_squad_alerts(&mut alerts, &mut vitals, &w, 0, 0.1);
+        assert!(alerts.is_empty());
+        w.squads.get_mut(&a).unwrap().retreating = false;
+        record_squad_alerts(&mut alerts, &mut vitals, &w, 0, 0.2);
+        assert!(alerts.is_empty(), "an old hit");
+        hurt(&mut w, a);
+        record_squad_alerts(&mut alerts, &mut vitals, &w, 0, 0.3);
+        assert_eq!(alerts.len(), 1);
     }
 
     /// The ping draws crisp red rings that expand and pulse around the squad.
@@ -5859,15 +5869,6 @@ mod tests {
         assert!(world.get_entity(child).is_err(), "and its children");
     }
 
-    /// The second map opens by itself when a match begins, and again for the next one.
-    #[test]
-    fn a_match_begins_once_until_the_player_is_back_in_the_lobby() {
-        let mut was = false;
-        let looks = [false, true, true, true, false, false, true, true];
-        let seen: Vec<bool> = looks.iter().map(|now| began(&mut was, *now)).collect();
-        assert_eq!(seen, [false, true, false, false, false, false, true, false]);
-    }
-
     /// The new map systems build with disjoint queries.
     #[test]
     fn m41_minimap_systems_initialize_without_query_conflicts() {
@@ -5879,6 +5880,7 @@ mod tests {
             handle_second_monitor_tacmap,
             cleanup_closed_second_monitor_tacmap,
             update_m41_tactical_overlays,
+            fly_map_planes,
         ));
         schedule
             .initialize(&mut world)

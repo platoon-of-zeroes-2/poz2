@@ -736,7 +736,7 @@ impl SimWorld {
             let dist = d2.sqrt();
             let w = &sw.weapon;
             let target = &self.squads[&tid];
-            let (cover, negative) = self.effective_cover_against(target, tank.x, tank.z);
+            let (cover, negative) = self.cover_against_shot(target, tank.x, tank.z, w.point_blank);
             let row = match cover {
                 CoverLevel::Heavy => w.cover_table.heavy,
                 CoverLevel::Light => w.cover_table.light,
@@ -782,6 +782,8 @@ impl SimWorld {
             // it used to hurt only the one soldier it hit, and nothing on a miss.
             let flame = crate::combat::flamethrowers::flame_named(&sw.weapon_stem);
             let bursts = w.aoe_radius > 0.0 && !flame && garrisoned.is_none();
+            // A flame projector's jet hurts whoever stands where its rounds come down.
+            let jet = crate::combat::flamethrowers::jet_splashes(w);
             let splash_damage = w.damage
                 * if target_vehicle {
                     1.0
@@ -803,8 +805,14 @@ impl SimWorld {
             let mut hits = Vec::new();
             let mut any_hit = false;
             let mut any_pen = false;
+            let mut jet_rounds = Vec::new();
             for round in 0..rounds {
                 let hit = self.next_rand_f32() <= acc;
+                if jet {
+                    any_hit |= hit;
+                    jet_rounds.push(hit);
+                    continue;
+                }
                 let mut dealt = 0.0;
                 if hit {
                     any_hit = true;
@@ -849,6 +857,11 @@ impl SimWorld {
                     total += dealt;
                     hits.push(dealt);
                 }
+            }
+            if jet {
+                let target = self.squads[&tid].clone();
+                let secs = w.burst_secs(dist, moving);
+                self.open_flame_burst(&tank, &target, secs, &jet_rounds, false, Some(sw.hardpoint));
             }
             let shot_idx = shots.len();
             // A machine gun's burst streams its rounds over its retail duration, one shot

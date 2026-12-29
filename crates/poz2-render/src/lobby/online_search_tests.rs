@@ -28,6 +28,15 @@ fn lobby(mm: &MatchmakerServer) -> LobbyState {
     state
 }
 
+/// A server that has been dialled and never answers, so a test finds what it staged.
+pub(crate) fn still_connecting(online: &mut OnlineState, state: &mut LobbyState) {
+    state.fill_empty_server_addr();
+    online.matchmaker = matchmaker_addr_for(&state.ranked.server_addr);
+    let (never, rx) = mpsc::channel();
+    std::mem::forget(never);
+    online.pending_mm = Some(Pending::new(rx));
+}
+
 fn army(code: &str) -> u8 {
     LADDER_FACTIONS.iter().position(|f| *f == code).unwrap() as u8
 }
@@ -346,4 +355,58 @@ fn the_pulse_shows_every_queue_as_the_server_counts_it() {
     app.world_mut().resource_mut::<OnlineState>().queue_pulse.clear();
     settle(&mut app);
     assert_eq!(line_of(&mut app, M78Text::AmPulse { row: 0, col: 0 }), "-");
+}
+
+/// Every army is told by its retail crest and its name on one line, clear of each other and of the
+/// tick; without the game's pictures the name stands alone.
+#[test]
+fn every_army_wears_its_crest() {
+    use crate::gui::UiIconBank;
+    use crate::lobby::war_room::ArmyCrest;
+    let retail = crate::ui_chrome_tests::retail().is_some();
+    for (w, h) in SIZES {
+        let mut app = war_room(w, h, full_search());
+        for pictures in [true, false] {
+            if !pictures {
+                app.insert_resource(UiIconBank::default());
+                settle(&mut app);
+                check_layout(&mut app, &format!("{w}x{h}, no pictures"));
+            }
+            let crest = |app: &mut App, which: ArmyCrest| {
+                with::<ArmyCrest>(app).into_iter().find(|e| app.world().get(*e) == Some(&which)).unwrap()
+            };
+            let mut worn = Vec::new();
+            for (i, code) in LADDER_FACTIONS.into_iter().enumerate() {
+                let kind = M78Button::AmFaction(i as u8);
+                let card = button_of(&mut app, kind);
+                let card = rect_of(app.world(), card).unwrap();
+                let role = M78Text::AmFactionName(i as u8);
+                let name = with::<M78Text>(&mut app).into_iter().find(|e| app.world().get(*e) == Some(&role)).unwrap();
+                assert_eq!(app.world().get::<Text>(name).unwrap().0, faction_label(code));
+                let name = rect_of(app.world(), name).expect("the name");
+                assert!(name.height() < 30.0, "{w}x{h}: {code} on one line, {name:?}");
+                assert!(card.contains(name.min) && card.contains(name.max), "{w}x{h}: {name:?} in {card:?}");
+                let tick = with::<CheckBox>(&mut app).into_iter().find(|e| app.world().get::<CheckBox>(*e).unwrap().0 == kind).unwrap();
+                let tick = rect_of(app.world(), app.world().get::<Parent>(tick).unwrap().get()).unwrap();
+                assert!(!overlap(name, tick) && card.contains(tick.min) && card.contains(tick.max), "{w}x{h}: {code} {tick:?}");
+                let badge = crest(&mut app, ArmyCrest::Card(i as u8));
+                let place = rect_of(app.world(), badge);
+                assert_eq!(place.is_some(), retail && pictures, "{w}x{h}: {code}");
+                let Some(place) = place else { continue };
+                assert!(!overlap(place, name) && !overlap(place, tick) && card.contains(place.min), "{w}x{h}: {code} {place:?}");
+                let image = app.world().get::<ImageNode>(badge).unwrap();
+                let picked = ["aef", "west_german"].contains(&code);
+                assert_eq!(image.color.alpha() > 0.9, picked, "{code}: the others step back");
+                worn.push(image.image.clone());
+            }
+            if retail && pictures {
+                let title = crest(&mut app, ArmyCrest::Title);
+                let shown = app.world().get::<ImageNode>(title).unwrap().image.clone();
+                assert_eq!(Some(&shown), worn.get(app.world().resource::<OnlineState>().am_faction), "the kit's army");
+                worn.sort_by_key(|image| format!("{image:?}"));
+                worn.dedup();
+                assert_eq!(worn.len(), LADDER_FACTIONS.len(), "five armies, five crests");
+            }
+        }
+    }
 }

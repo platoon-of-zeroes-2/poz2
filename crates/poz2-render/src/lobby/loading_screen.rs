@@ -198,12 +198,14 @@ pub(super) fn loading_loadout(state: &LobbyState, sources: LoadoutSources, seat:
             return published;
         }
     }
-    // Before the launch builds the new world, `players` are the last match's.
+    // Before the launch builds the new world, `players` are the last match's. The match is known
+    // a while before that when it is read behind this screen.
     let seats = loading_lobby(state).sim_seats();
     let player = seats
         .iter()
         .position(|&id| id == slot.player_id)
-        .filter(|_| state.loading_match.is_some() && sources.players.len() == seats.len())
+        .filter(|_| state.loading_match.is_some() && state.loading_held.is_none())
+        .filter(|_| sources.players.len() == seats.len())
         .map(|i| &sources.players[i])
         .filter(|p| p.faction == army);
     player.map_or_else(SeatLoadout::default, |p| SeatLoadout::from_ids(army, p.retail_commanders, p.retail_bulletins))
@@ -221,7 +223,7 @@ impl LobbyState {
         self.editing_join_addr
             || self.text_edit.is_some()
             || self.tax_edit.is_some()
-            || (self.ranked.open && self.ranked.editing_server_addr)
+            || self.ranked.editing_server_addr
     }
 
     /// The WWII general the computer in seat `player_id` plays as, a random pick drawn. A

@@ -389,4 +389,4 @@ impl LanClientHealth {
 
 #[cfg(test)]
 #[path = "net_status_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -39,8 +39,9 @@ const WGSL: &str = include_str!("fog_shade.wgsl");
 /// Share of the sheet's opacity on what stands over it: the same as the ground's.
 const OBJECT_SHARE: f32 = 1.0;
 /// Metres under the sheet over which the shade comes in. It is there in full at the sheet, so
-/// no height goes without; the overlap is thin enough not to show as a darker line.
-const RISE_M: f32 = 0.05;
+/// no height goes without; the overlap is thin enough not to show as a darker line, even across
+/// a bridge deck that runs all but level with the sheet.
+const RISE_M: f32 = 0.01;
 
 pub(crate) use layout::FogShade;
 
@@ -326,6 +327,49 @@ mod tests {
             assert!((60..=110).contains(&dark[0]), "{msaa:?}: dark, not black: {dark:?}");
             assert!(wall[0].abs_diff(dark[0]) <= 2, "{msaa:?}: just over the sheet is as dark: {wall:?} {dark:?}");
             assert!(dark[0] > 2 * dark[2], "{msaa:?}: and still red: {dark:?}");
+        }
+    }
+
+    /// Issue #118: a bridge deck just under a twisted cell of the sheet has its shade from the
+    /// sheet alone. The pass took the cell for a smooth saddle, two metres lower in the middle
+    /// than the sheet's own fold, and shaded the deck a second time in a black wedge.
+    #[test]
+    fn a_deck_under_a_fold_of_the_sheet_is_not_shaded_twice() {
+        let Some(mut stage) = Stage::new(256, 128, |app| {
+            app.add_plugins(FogShadePlugin);
+        }) else {
+            return;
+        };
+        let world = stage.app.world_mut();
+        let mut images = world.resource_mut::<Assets<Image>>();
+        let size = Extent3d { width: 1, height: 1, depth_or_array_layers: 1 };
+        let mask = Image::new(size, TextureDimension::D2, vec![3, 6, 11, 224], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());
+        // One cell, folded along the edge its two triangles share: 4 m high all along it.
+        let sheet = FogShadeSheet { mask: images.add(mask), heights: images.add(height_image(&[0.0, 4.0, 4.0, 0.0], 2)) };
+        world.insert_resource(sheet);
+        let grey = world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial {
+            base_color: Color::srgb(0.8, 0.8, 0.8),
+            unlit: true,
+            ..default()
+        });
+        let deck = world.resource_mut::<Assets<Mesh>>().add(Cuboid::new(32.0, 0.2, 32.0));
+        world.spawn((Mesh3d(deck), MeshMaterial3d(grey), Transform::from_xyz(0.0, 2.9, 0.0)));
+        let camera = stage.look(Transform::from_xyz(0.0, 30.0, 0.0).looking_at(Vec3::ZERO, Vec3::NEG_Z), 32.0, 16.0);
+        let mut lens = Camera3d::default();
+        reads_depth(&mut lens);
+        stage.app.world_mut().entity_mut(camera).insert((
+            Msaa::Off,
+            lens,
+            FogShade { size: Vec2::splat(32.0), share: OBJECT_SHARE, rise: RISE_M },
+        ));
+        let p = stage.shoot();
+        // Along the fold, which runs from (+x, -z) to (-x, +z), the deck is a metre under it.
+        for (x, y) in [(128, 64), (160, 32), (96, 96)] {
+            assert!(p.at(x, y)[0] > 190, "under the fold at {x} {y}: {:?}", p.at(x, y));
+        }
+        // Towards the other two corners the sheet comes down through the deck.
+        for (x, y) in [(8, 8), (248, 120)] {
+            assert!(p.at(x, y)[0] < 130, "over the sheet at {x} {y}: {:?}", p.at(x, y));
         }
     }
 }

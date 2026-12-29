@@ -11,7 +11,9 @@
 //! the 12 m scatter of BUG-481 (`base_retreat_tests`).
 use poz2_map::portable_math::PortableMath;
 use crate::combat::veterancy_and_ballistics_tests::live;
-use crate::construction::emplacements_and_repair_tests::{drive_ai, emplacement};
+use crate::construction::emplacements_and_repair_tests::{
+    drive_ai, emplacement, grant_improved_fortification,
+};
 use crate::abilities::execution_audit_tests::{put, range_world};
 use crate::base::base_retreat_tests::{british_world, call_he};
 use crate::*;
@@ -1094,6 +1096,8 @@ fn every_emplacement_barrage_fires_as_retail_has_it() {
         (pit, 1, E::MortarHeavyBarrage, 4),
         (pit, 2, E::MortarHeavyBarrage, 8),
         (pit, 1, E::MortarSmokeBarrage, 5),
+        (pit, 1, E::MortarPhosphorusBarrage, 4),
+        (pit, 2, E::MortarPhosphorusBarrage, 8),
         (bofors, 1, E::BoforsSuppressionBarrage, 25),
     ] {
         let who = format!("{ability:?} x{tubes}");
@@ -1101,6 +1105,7 @@ fn every_emplacement_barrage_fires_as_retail_has_it() {
         w.players[0]
             .building_techs
             .insert(BuildingTech::BritishAnvilSpec);
+        grant_improved_fortification(&mut w);
         let gun = emplacement(&mut w, kind, 0.0, 0.0);
         if tubes == 2 {
             let manned = crate::indirect::mortar_pit::SecondTube {
@@ -1190,7 +1195,8 @@ fn every_emplacement_barrage_fires_as_retail_has_it() {
         }
         assert!(w.m66.rounds.is_empty(), "{who}");
         assert_eq!(shots, shells, "{who}: a shot to hear for every round");
-        if ability == E::MortarSmokeBarrage {
+        if matches!(ability, E::MortarSmokeBarrage | E::MortarPhosphorusBarrage) {
+            assert!(seen.blasts.is_empty(), "{who}: no blast");
             assert_eq!(seen.clouds.len(), shells);
             assert!(
                 seen.clouds
@@ -1208,6 +1214,69 @@ fn every_emplacement_barrage_fires_as_retail_has_it() {
             );
         }
     }
+}
+
+/// #54: price, reach, recharge, shells and blast of the pit's white phosphorus, its cell and what
+/// it asks for, straight from the ability files; and the fire its shells light is the one the
+/// simulation gives all white phosphorus.
+#[test]
+fn live_the_pits_phosphorus_is_the_archives() {
+    use crate::commanders::offmap_screens::{OFFMAP_WP_BURN_RADIUS_M, OFFMAP_WP_BURN_SECS};
+    let Some(l) = live() else { return };
+    let idx = crate::stats::RgdPathIndex::build(&l.vfs);
+    let book = offline_book();
+    let ability = EmplacementAbility::MortarPhosphorusBarrage;
+    let spec = ability.retail_spec().expect("in the kit table");
+    let (cost, range, recharge) = ability.terms();
+    let mut d = Drift(Vec::new());
+    for tubes in [1, 2] {
+        let (unit, stem) = ability.retail_barrage(tubes).unwrap();
+        let file = l.rgd(idx.ability(stem, "british").unwrap());
+        let bag = at(&file.root, "ability_bag")
+            .and_then(RgdValue::as_table)
+            .unwrap();
+        for (what, have, path) in [
+            ("munitions", cost, "cost/munition"),
+            ("reach", range, "range"),
+            ("recharge", recharge, "recharge_time"),
+        ] {
+            let want = num(bag, path).unwrap_or_else(|| panic!("{stem} has no {path}"));
+            d.num(format!("{stem} {what}"), have, want);
+        }
+        let salvos = every(bag, "num_salvo");
+        let have: Vec<f32> = (book.barrage(unit, stem).unwrap().groups.iter())
+            .map(|g| g.num_salvo)
+            .collect();
+        assert_eq!(have, salvos, "{stem}");
+        assert_eq!(salvos.len(), tubes as usize, "{stem}: a salvo for each mortar");
+        let live = (l.db.squad_kits[unit].abilities.iter())
+            .find(|a| a.stem == stem)
+            .unwrap();
+        assert!(
+            live.gates.iter().any(|g| g == "player:improved_fortifcation"),
+            "{stem} waits on the commander's passive"
+        );
+        assert_eq!(
+            (&live.display_name, &live.icon_name, live.ui_pos_raw),
+            (&spec.display_name, &spec.icon_name, spec.ui_pos_raw),
+            "{stem}: name, icon and cell"
+        );
+    }
+    let shells: Vec<_> = (book.barrage(PIT_CREW, ability.retail_barrage(2).unwrap().1))
+        .unwrap()
+        .groups
+        .iter()
+        .map(|g| &book.shells[&g.weapon])
+        .collect();
+    assert_eq!(shells.len(), 2);
+    for s in shells {
+        let burn = s.burn.expect("it burns");
+        assert!(burn.phosphorus && s.cycle.damage == 0.0 && s.suppression == 0.0);
+        d.num("burn radius", OFFMAP_WP_BURN_RADIUS_M, burn.radius);
+        d.num("burn seconds", OFFMAP_WP_BURN_SECS, burn.secs);
+        d.num("aim circle", spec.aoe_radius, s.aoe_radius);
+    }
+    d.none();
 }
 
 /// BUG-516: a gun destroyed or braced in mid-barrage fires no more; what is in the air

@@ -8,7 +8,7 @@ use crate::m21_render_clarity_tests::sim_with;
 use bevy::gizmos::config::{DefaultGizmoConfigGroup, GizmoConfig, GizmoConfigStore};
 use bevy::gizmos::gizmos::GizmoStorage;
 
-fn client(w: SimWorld) -> World {
+pub(crate) fn client(w: SimWorld) -> World {
     let mut world = World::new();
     world.insert_resource(sim_with(w, FogPov::ObserverAll));
     world.insert_resource(SharedAssets::default());
@@ -26,13 +26,13 @@ fn client(w: SimWorld) -> World {
     world
 }
 
-fn card(key: &str) -> &'static poz2_sim::DoctrineAbility {
+pub(crate) fn card(key: &str) -> &'static poz2_sim::DoctrineAbility {
     let end = format!("/{key}.rgd");
     poz2_sim::RETAIL_DOCTRINE_ABILITIES.iter().find(|r| r.rgd_path.ends_with(&end)).unwrap_or_else(|| panic!("{key}"))
 }
 
 /// Three enemy squads in the middle of the flat map, for a patrol to find.
-fn with_targets() -> SimWorld {
+pub(crate) fn with_targets() -> SimWorld {
     let mut w = flat_world(85);
     for (k, role) in [SquadRole::LineInfantry, SquadRole::LightTank, SquadRole::LineInfantry].into_iter().enumerate() {
         let id = w.spawn_squad(1, role).unwrap();
@@ -329,7 +329,7 @@ fn m85_patrols_fly_in_attack_and_leave() {
                         && f.slip > 0.99
                         && f.spin < 3.5
                         && f.low > 12.0
-                        && f.high < 81.0
+                        && f.high < 81.0 + crate::aircraft_flight::CRUISE_LIFT_M
                         && f.comes > 200.0
                         && f.leaves > 200.0
                         && nearest > 6.0);
@@ -396,7 +396,7 @@ fn bug140_loiter_planes_orbit_banked_at_altitude() {
         assert!(p.distance(there) < 1.5, "plane {k} is where the sim has it, not {} m off", p.distance(there));
         let up = tf.translation.y - ground;
         // The second, on the tail of the first, a little above it.
-        assert!((18.0..=36.0).contains(&up), "plane {k} is {up} m up");
+        assert!((21.0..=39.0).contains(&up), "plane {k} is {up} m up");
         let (nose, wing) = (tf.rotation * Vec3::Z, tf.rotation * Vec3::X);
         assert!((nose.x * p.x + nose.z * p.y).abs() / p.length() < 0.05, "plane {k}: nose along the tangent, {nose}");
         // The wing on the inside is down.
@@ -434,7 +434,7 @@ fn m85_a_recon_call_puts_a_plane_in_the_sky() {
         };
         let planes = drawn(&mut world);
         assert_eq!(planes.len(), usize::from(flies), "{key}: {planes:?}");
-        let flares = world.query::<&ParachuteFlare>().iter(&world).count();
+        let flares = world.query::<&crate::parachute_flare::ParachuteFlare>().iter(&world).count();
         assert_eq!(flares, usize::from(!flies), "{key}: parachute flares");
         // It moves with the sim's clock, uncovers the ground under it, and never comes twice.
         let mut nearest = f32::MAX;

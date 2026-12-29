@@ -42,6 +42,33 @@ fn duel_db(db: ArmyStatsDb, f0: Faction, f1: Faction) -> SimWorld {
     w
 }
 
+/// A squad with no file of its own costs what the army's squad in its role does; one with no
+/// price in its file either, half its share of the squad's, between two bounds.
+#[test]
+fn reinforce_terms_fall_back_to_the_role() {
+    let mut db = ArmyStatsDb::defaults();
+    let mut price = |cost: f32, squad: f32, models: u32| {
+        let bp = &mut db.soviet_conscript;
+        (bp.reinforce_cost_mp, bp.cost_mp, bp.models) = (cost, squad, models);
+        let terms = db.reinforce_terms(Faction::Soviet, "no_such_squad_mp", SquadRole::LineInfantry);
+        assert!(!terms.own);
+        assert_eq!(terms.drilled(0.5), terms, "veterancy cuts a squad's own price only");
+        terms.manpower
+    };
+    assert_eq!(price(26.0, 240.0, 6), 26.0);
+    assert_eq!(price(0.0, 240.0, 6), 20.0);
+    assert_eq!(price(0.0, 600.0, 4), 42.0);
+    assert_eq!(price(0.0, 20.0, 4), 18.0);
+    assert_eq!(price(0.0, 300.0, 1), 30.0);
+    // The squad's own file wins once it is read.
+    let stem = db.german_grenadier.retail_squad.clone();
+    db.live_squads.insert(stem.clone());
+    let own = db.reinforce_terms(Faction::Soviet, &stem, SquadRole::LineInfantry);
+    assert!(own.own);
+    assert_eq!(own.manpower, db.german_grenadier.reinforce_cost_mp);
+    assert_eq!(own.drilled(0.5).manpower, own.manpower * 0.5);
+}
+
 fn put(w: &mut SimWorld, id: SquadId, x: f32, z: f32) {
     gameplay_tests::place(w, id, x, z);
     let sq = w.squads.get_mut(&id).unwrap();
@@ -702,6 +729,11 @@ fn live_all_163_squads_fit_the_fixed_4x3_card() {
                 (Some(_), None) if !w.ability_displayed(&sq, &v.spec) => {
                     *census
                         .entry("hidden (usage_and_display)".into())
+                        .or_default() += 1;
+                }
+                (Some(_), None) if w.ability_waits_for_own_upgrade(&sq, &kit, &v.spec) => {
+                    *census
+                        .entry("hidden (waits for the squad's own upgrade)".into())
                         .or_default() += 1;
                 }
                 (Some(_), None) => {

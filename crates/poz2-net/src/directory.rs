@@ -32,7 +32,7 @@ use crate::draft::TeamSize;
 use crate::friends::{FriendEntry, FriendRequestView, FriendStatus};
 use crate::ladder::{LadderChange, LadderStanding, MatchRecord, PlayerCard};
 use crate::session::{BroadcastInfo, SpectatorPolicy};
-use crate::session_proto::{HIDDEN_FACTION, SessionLobby, SessionPhase};
+use crate::session_proto::{HIDDEN_FACTION, SessionLobby, SessionPhase, room_id_of};
 
 /// Schema id of a community directory file.
 pub const DIRECTORY_SCHEMA: &str = "poz2.directory.v1";
@@ -120,10 +120,10 @@ impl LiveMatch {
 }
 
 impl MatchListing {
-    /// The listing for a session lobby.
+    /// The listing for a session lobby. Seats its host closed are none that anybody can take.
     pub fn from_lobby(lobby: &SessionLobby, title: &str, server_name: &str, port: u16, kind: MatchKind) -> Self {
         let filled = lobby.occupied().count() as u32;
-        let max = lobby.seats.len() as u32;
+        let max = lobby.seats.iter().filter(|seat| !seat.closed).count() as u32;
         let status = match lobby.phase {
             SessionPhase::Lobby if filled < max => MatchStatus::Open,
             SessionPhase::Lobby => MatchStatus::Full,
@@ -137,7 +137,7 @@ impl MatchListing {
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| server_name.to_string());
         Self {
-            room_id: format!("{:016x}", lobby.session_id),
+            room_id: room_id_of(lobby.session_id),
             title: title.to_string(),
             host_name,
             map: lobby.map.clone().unwrap_or_default(),
@@ -444,6 +444,9 @@ pub enum DirectoryMsg {
         roster: [Vec<(String, String)>; 2],
         /// Each team's mean ladder Elo when matched.
         team_elo: [f64; 2],
+        /// The result moves the ladder, and leaving costs Elo. Servers before v0.96.2 do not say.
+        #[serde(default = "default_true")]
+        rated: bool,
     },
     /// S→C. A match that was found does not take place: `dodgers` left its room or never came.
     /// With `priority_requeue` the receiver is searching again, ahead of everybody else, if a
@@ -453,6 +456,10 @@ pub enum DirectoryMsg {
         reason: String,
         dodgers: Vec<String>,
         priority_requeue: bool,
+        /// The [`DirectoryMsg::MatchFound`] this is about: the news can come when the receiver has
+        /// been matched again. Empty from servers before v0.96.2.
+        #[serde(default)]
+        room_id: String,
     },
     /// S→C.
     LeaderboardRows {
@@ -493,6 +500,10 @@ impl DirectoryMsg {
     pub fn search_with(search: AutomatchSearch, options: SearchOptions) -> Self {
         if options == SearchOptions::default() { Self::search(search) } else { Self::SearchAutomatchWith { search, options } }
     }
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn roster_without_armies<S: serde::Serializer>(
@@ -641,13 +652,15 @@ mod tests {
             team: 0,
             roster: [vec![("Ann".into(), "british".into())], vec![("Bob".into(), "west_german".into())]],
             team_elo: [1000.0, 1010.0],
+            rated: false,
         };
         let wire = serde_json::to_string(&msg).unwrap();
         assert!(wire.contains("Ann") && wire.contains("Bob"));
         assert!(!wire.contains("british") && !wire.contains("west_german"), "{wire}");
-        let DirectoryMsg::MatchFound { roster, .. } = serde_json::from_str(&wire).unwrap() else {
+        let DirectoryMsg::MatchFound { roster, rated, .. } = serde_json::from_str(&wire).unwrap() else {
             panic!("another message came back");
         };
+        assert!(!rated);
         assert_eq!(roster[1], vec![("Bob".to_string(), HIDDEN_FACTION.to_string())]);
     }
 

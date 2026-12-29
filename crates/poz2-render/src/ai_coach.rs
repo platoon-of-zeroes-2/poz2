@@ -284,7 +284,8 @@ mod tests {
         let mut sim = lost_match();
         let plain = |p| TacticalAiController::new_with_level(p, 10);
         sim.ais = vec![plain(0), plain(1)];
-        assert_eq!(seat_name(&sim, 1, Faction::Wehrmacht), "CPU");
+        // Numbered as in the player list, so three of them are told apart.
+        assert_eq!(seat_name(&sim, 1, Faction::Wehrmacht), "CPU 2");
         let rommel = by_id("general:german:rommel").unwrap();
         sim.ais[1] = plain(1).with_persona(rommel, 90, 1);
         assert_eq!(seat_name(&sim, 1, Faction::Wehrmacht), "Rommel");

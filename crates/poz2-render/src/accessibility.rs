@@ -415,7 +415,7 @@ struct Saved {
 impl AccessibilitySettings {
     /// The saved choice. A missing or damaged file is the default palette, and is only
     /// written over once the player picks one.
-    fn load(path: Option<PathBuf>) -> Self {
+    pub(crate) fn load(path: Option<PathBuf>) -> Self {
         let read = |p: &Path| serde_json::from_slice::<Saved>(&std::fs::read(p).ok()?).ok();
         let palette = path.as_deref().and_then(read).map_or(ColorPalette::Default, |saved| saved.palette);
         Self { palette, path }
@@ -425,18 +425,12 @@ impl AccessibilitySettings {
         self.palette
     }
 
-    /// Use `palette` from now on, and save it.
+    /// Use `palette` from now on. Only [`Self::save`] writes it down.
     pub fn choose(&mut self, palette: ColorPalette) {
-        if self.palette == palette {
-            return;
-        }
         self.palette = palette;
-        if let Err(e) = self.save() {
-            warn!("the colorblind palette could not be saved: {e}");
-        }
     }
 
-    fn save(&self) -> std::io::Result<()> {
+    pub(crate) fn save(&self) -> std::io::Result<()> {
         let Some(path) = &self.path else { return Ok(()) };
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -674,6 +668,8 @@ mod tests {
         assert_eq!(settings.palette(), ColorPalette::Default);
         assert!(!path.exists(), "looking does not write");
         settings.choose(ColorPalette::Tritanopia);
+        assert!(!path.exists(), "trying one does not write");
+        settings.save().unwrap();
         assert_eq!(AccessibilitySettings::load(Some(path.clone())).palette(), ColorPalette::Tritanopia);
         assert!(!path.with_extension("json.tmp").exists());
         std::fs::write(&path, b"{\"version\":1,\"palette\":\"plaid\"}").unwrap();

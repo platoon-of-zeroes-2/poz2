@@ -675,6 +675,7 @@ fn intent(world: &SimWorld, player: PlayerId, command: &SimCommand) -> Intent {
         C::EmplacementAbility { ability, x, z, .. } => match ability {
             EmplacementAbility::MortarBarrage
             | EmplacementAbility::MortarHeavyBarrage
+            | EmplacementAbility::MortarPhosphorusBarrage
             | EmplacementAbility::BoforsSuppressionBarrage => Intent::Fire(K::BlindBarrage, Aim::point(*x, *z)),
             EmplacementAbility::MortarSmokeBarrage | EmplacementAbility::PiercingShot => Intent::Other,
         },

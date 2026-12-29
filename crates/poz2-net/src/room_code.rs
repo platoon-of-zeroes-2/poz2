@@ -12,6 +12,8 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
+use crate::directory::split_host_port;
+
 /// Printed before every room code.
 pub const ROOM_CODE_PREFIX: &str = "POZ2-";
 
@@ -23,6 +25,88 @@ pub const ROOM_CODE_MAX_ADDRS: usize = 6;
 
 /// RFC 4648 base32 alphabet.
 const B32: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+/// Printed before the code of a room on a server ([`ServerRoomCode`]). A build from before v0.96.2
+/// takes it for a broken [`RoomCode`].
+pub const SERVER_ROOM_CODE_PREFIX: &str = "POZ2S-";
+
+/// Format version byte inside a [`ServerRoomCode`].
+const SERVER_ROOM_CODE_VERSION: u8 = 1;
+
+/// The longest server address a [`ServerRoomCode`] holds.
+const SERVER_ADDR_MAX: usize = 128;
+
+/// A room on a server that its match list does not show ([`crate::SessionLobby::listed`]): where to
+/// dial, and which room to ask for there. Written like a [`RoomCode`], after `POZ2S-`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerRoomCode {
+    /// The server's session address, `host:port`.
+    pub addr: String,
+    /// The room's [`crate::SessionLobby::session_id`].
+    pub session_id: u64,
+}
+
+impl ServerRoomCode {
+    /// The code, or why nobody could dial `addr`.
+    pub fn encode(&self) -> Result<String, String> {
+        check_server_addr(&self.addr)?;
+        let mut bytes = vec![SERVER_ROOM_CODE_VERSION, self.addr.len() as u8];
+        bytes.extend_from_slice(self.addr.as_bytes());
+        bytes.extend_from_slice(&self.session_id.to_be_bytes());
+        Ok(format!("{SERVER_ROOM_CODE_PREFIX}{}", base32_encode(&bytes)))
+    }
+
+    /// Read a code as [`Self::encode`] writes it; case, whitespace and `-` after the prefix are
+    /// ignored.
+    pub fn decode(text: &str) -> Result<Self, String> {
+        let body = strip_prefix(text, SERVER_ROOM_CODE_PREFIX).ok_or("that is no code of a room on a server")?;
+        let bytes = base32_decode(&tidy(body))?;
+        let mut cur = Cursor { bytes: &bytes, at: 0 };
+        let version = cur.u8()?;
+        if version != SERVER_ROOM_CODE_VERSION {
+            return Err(format!("this build cannot read room codes of format {version}"));
+        }
+        let addr_len = usize::from(cur.u8()?);
+        let addr = String::from_utf8(cur.take(addr_len)?.to_vec()).map_err(|_| "the server's address is not text")?;
+        let session_id = u64::from_be_bytes(cur.take(8)?.try_into().map_err(|_| "short room id")?);
+        if cur.at != bytes.len() {
+            return Err("room code has trailing data".into());
+        }
+        check_server_addr(&addr)?;
+        Ok(Self { addr, session_id })
+    }
+
+    /// The server is the machine that made the code: to anybody else the address means their own.
+    pub fn leads_home(&self) -> bool {
+        let host = split_host_port(&self.addr, 0).0;
+        let this = |ip: IpAddr| ip.is_loopback() || ip.is_unspecified();
+        host.parse().map_or(host.eq_ignore_ascii_case("localhost"), this)
+    }
+
+    /// Whether `text` says it is such a code, a broken one included.
+    pub fn is_meant_by(text: &str) -> bool {
+        strip_prefix(text, SERVER_ROOM_CODE_PREFIX).is_some()
+    }
+}
+
+/// `host:port` with both parts there. Codes come from strangers, so nothing else gets dialed.
+fn check_server_addr(addr: &str) -> Result<(), String> {
+    let plain = addr.len() <= SERVER_ADDR_MAX && addr.bytes().all(|b| b.is_ascii_graphic());
+    let (host, port) = split_host_port(addr, 0);
+    (plain && !host.is_empty() && port != 0).then_some(()).ok_or_else(|| "the room code names no server address".into())
+}
+
+/// What follows `prefix` in `text`, in either case.
+fn strip_prefix<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let text = text.trim();
+    let head = text.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then(|| &text[prefix.len()..])
+}
+
+/// The characters of a code without what chat programs and people put between them.
+fn tidy(body: &str) -> String {
+    body.chars().filter(|c| !c.is_whitespace() && *c != '-').collect()
+}
 
 /// Where a P2P host can be reached.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,15 +149,7 @@ impl RoomCode {
     /// Read a code as [`Self::encode`] writes it. Case, whitespace and `-` separators after
     /// the prefix are ignored, and the `POZ2-` prefix itself is optional.
     pub fn decode(text: &str) -> Result<Self, String> {
-        let trimmed = text.trim();
-        let body = trimmed
-            .get(..ROOM_CODE_PREFIX.len())
-            .filter(|head| head.eq_ignore_ascii_case(ROOM_CODE_PREFIX))
-            .map_or(trimmed, |_| &trimmed[ROOM_CODE_PREFIX.len()..]);
-        let clean: String = body
-            .chars()
-            .filter(|c| !c.is_whitespace() && *c != '-')
-            .collect();
+        let clean = tidy(strip_prefix(text, ROOM_CODE_PREFIX).unwrap_or(text.trim()));
         if clean.is_empty() {
             return Err("the room code is empty".into());
         }
@@ -259,6 +335,38 @@ mod tests {
         };
         assert_eq!(RoomCode::decode(&code.encode()).unwrap(), code);
         assert_eq!(code.short_id().len(), 8);
+    }
+
+    #[test]
+    fn a_room_on_a_server_has_a_code_of_its_own_kind() {
+        for addr in ["198.51.100.7:7477", "game.example.invalid:7777", "[2001:db8::7]:7477"] {
+            let code = ServerRoomCode { addr: addr.into(), session_id: 0xFEDC_BA98_7654_3210 };
+            let text = code.encode().unwrap();
+            assert!(text.starts_with(SERVER_ROOM_CODE_PREFIX), "{text}");
+            assert_eq!(ServerRoomCode::decode(&text).unwrap(), code);
+            let typed = format!(" {}\n-{} ", text[..15].to_lowercase(), &text[15..]);
+            assert_eq!(ServerRoomCode::decode(&typed).unwrap(), code, "however it was pasted");
+            for cut in 0..text.len() {
+                assert!(ServerRoomCode::decode(&text[..cut]).is_err(), "cut at {cut}");
+            }
+            // An older build says that the ticket is broken instead of dialing something else.
+            assert!(RoomCode::decode(&text).is_err() && !RoomCode::looks_like_code(&text));
+        }
+        assert!(ServerRoomCode::decode(&sample().encode()).is_err());
+        let home = |addr: &str| ServerRoomCode { addr: addr.into(), session_id: 1 }.leads_home();
+        assert!(["127.0.0.1:7477", "0.0.0.0:7777", "[::1]:7477", "LocalHost:7477"].into_iter().all(home));
+        assert!(!["198.51.100.7:7477", "game.example.invalid:7777"].into_iter().any(home));
+        let endless = "h".repeat(SERVER_ADDR_MAX);
+        for bad in ["", ":7477", "somewhere", "host:0", "ho st:7477", "h\u{e4}:7477", &format!("{endless}:7477")] {
+            let code = ServerRoomCode { addr: bad.into(), session_id: 1 };
+            assert!(code.encode().is_err(), "{bad:?}");
+            // Nor does a guest dial it when somebody makes such a code by hand.
+            let mut bytes = vec![SERVER_ROOM_CODE_VERSION, bad.len() as u8];
+            bytes.extend_from_slice(bad.as_bytes());
+            bytes.extend_from_slice(&[0; 8]);
+            let made = format!("{SERVER_ROOM_CODE_PREFIX}{}", base32_encode(&bytes));
+            assert!(ServerRoomCode::decode(&made).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

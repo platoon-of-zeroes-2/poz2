@@ -9,12 +9,42 @@ use crate::{SimWorld, Squad};
 // BUG-253: cover behind tank traps
 // ---------------------------------------------------------------------------------------
 
-/// Nobody's slot lies closer than this to a tank trap's centre (m): the steel is there.
-pub const TANK_TRAP_STAND_OFF_M: f32 = 0.9;
+/// Half the side of a built tank trap (m), live `simbox/scale` of `tank_trap` and
+/// `aef_tank_trap_mp`. The Soviet `tanktrap` is as wide but far thinner; it takes this box too.
+pub const TANK_TRAP_HALF_EXTENT_M: f32 = 1.1;
+/// Men crouch this far from the middle of a tank trap (m), and this far aside of it: two on
+/// each side, both with the trap between them and whoever is in front.
+const TANK_TRAP_SEAT_OUT_M: f32 = 1.35;
+const TANK_TRAP_SEAT_ASIDE_M: f32 = 0.7;
 /// A squad within this of a finished tank trap (m) seats itself against the threat.
 pub const TANK_TRAP_SEAT_RADIUS_M: f32 = 10.0;
 /// Enemies this close (m) set the threat side.
 pub const TANK_TRAP_THREAT_RANGE_M: f32 = 60.0;
+
+/// The places round a tank trap at `(x, z)` a man may crouch at, two a side.
+pub(crate) fn tank_trap_seats(x: f32, z: f32, yaw: f32) -> [(f32, f32); 8] {
+    let (ax, az) = crate::protocol::defense_axis(yaw);
+    let (out, aside) = (TANK_TRAP_SEAT_OUT_M, TANK_TRAP_SEAT_ASIDE_M);
+    [
+        (-aside, out),
+        (aside, out),
+        (out, aside),
+        (out, -aside),
+        (aside, -out),
+        (-aside, -out),
+        (-out, -aside),
+        (-out, aside),
+    ]
+    .map(|(along, across)| (x + ax * along - az * across, z + az * along + ax * across))
+}
+
+/// Whether `(px, pz)` lies inside the trap at `(x, z)`: nobody's slot does, the steel is there.
+pub(crate) fn inside_tank_trap((x, z): (f32, f32), yaw: f32, px: f32, pz: f32) -> bool {
+    let (ax, az) = crate::protocol::defense_axis(yaw);
+    let (dx, dz) = (px - x, pz - z);
+    (dx * ax + dz * az).abs() < TANK_TRAP_HALF_EXTENT_M
+        && (dz * ax - dx * az).abs() < TANK_TRAP_HALF_EXTENT_M
+}
 
 impl SimWorld {
     /// BUG-253: the heading from idle squad `sq` to the nearest enemy its team sees within

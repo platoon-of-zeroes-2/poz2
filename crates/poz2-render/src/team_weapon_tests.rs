@@ -472,7 +472,9 @@ fn bug297_smoke_run_is_five_green_circles_on_an_arrow() {
     draw_smoke_run_arrow(&mut ink, &w, (-30.0, 0.0), (30.0, 0.0));
     assert!(ink.quads(ReticleSprite::ChevronGreen) > 8);
     assert!(!ink.batches.contains_key(&ReticleSprite::ChevronRed));
-    let rim = &ink.batches[&ReticleSprite::RingGreen];
+    // #130: dashes, no glow.
+    assert!(!ink.batches.contains_key(&ReticleSprite::RingGreen));
+    let rim = &ink.batches[&ReticleSprite::DotWhite];
     let reach = rim.positions.iter().map(|p| p[0].abs()).fold(0.0, f32::max);
     assert!((reach - 30.0 - poz2_sim::SMOKE_RUN_RADIUS_M).abs() < 0.2, "{reach}");
 }
@@ -495,4 +497,136 @@ fn m70_systems_have_disjoint_queries() {
         hud_panels::embolden_hud_titles,
     ));
     schedule.initialize(&mut world).expect("systems must have disjoint queries");
+}
+
+/// What one frame of the battlefield overlays draws: the colours of the ground fills on show
+/// and of the thin lines, for `ctrl` under "Selected Only" arcs or with every own arc shown.
+fn arcs_drawn(sim: SimResource, ctrl: PlayerControlState, weapon_arcs_always: bool) -> (Vec<Color>, Vec<LinearRgba>, World) {
+    use bevy::gizmos::{AppGizmoBuilder, LineGizmo, config::DefaultGizmoConfigGroup};
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<Mesh>()
+        .init_asset::<StandardMaterial>()
+        .init_asset::<LineGizmo>()
+        .init_gizmo_group::<DefaultGizmoConfigGroup>()
+        .insert_resource(sim)
+        .insert_resource(ctrl)
+        .insert_resource(GameOptions { weapon_arcs_always, ..GameOptions::default() })
+        .init_resource::<SimPoseInterpolation>()
+        .init_resource::<ReticleCanvas>()
+        .add_systems(Update, draw_tactical_gizmos);
+    app.update();
+    let mut world = std::mem::take(app.world_mut());
+    let mut fills = world.query_filtered::<(&MeshMaterial3d<StandardMaterial>, &Visibility), With<TacticalDecal>>();
+    let materials = world.resource::<Assets<StandardMaterial>>();
+    let fills = fills
+        .iter(&world)
+        .filter(|(_, v)| **v == Visibility::Visible)
+        .map(|(m, _)| materials.get(&m.0).unwrap().base_color)
+        .collect();
+    let lines = world.resource::<Assets<LineGizmo>>().iter().flat_map(|(_, g)| g.colors.clone()).collect();
+    (fills, lines, world)
+}
+
+/// A 4v4 in which seats 2 (`ALLY`), 4 and 0 hold set-up guns on one side, seat 1 on the other.
+fn guns_of_both_sides(local: u8) -> (SimResource, [SquadId; 5]) {
+    let mut sim = crate::observer_hud::tests::four_v_four();
+    sim.local_player_id = local;
+    let mut gun = |pid: u8, role, x: f32| {
+        sim.world.players[usize::from(pid)].popcap_max = 200;
+        let id = sim.world.spawn_squad(pid, role).unwrap();
+        let sq = sim.world.squads.get_mut(&id).unwrap();
+        (sq.x, sq.z, sq.setup_progress, sq.packup_timer_secs, sq.cur_speed) = (x, 0.0, 1.0, 0.0, 0.0);
+        (sq.target_pos, sq.desired_facing) = (None, None);
+        sq.waypoints.clear();
+        id
+    };
+    let guns = [
+        gun(0, SquadRole::MachineGun, -40.0),
+        gun(2, SquadRole::MachineGun, -10.0),
+        gun(4, SquadRole::AtGun, 10.0),
+        gun(6, SquadRole::Mortar, 25.0),
+        gun(1, SquadRole::MachineGun, 40.0),
+    ];
+    sim.fog_pov = FogPov::ObserverAll;
+    (sim, guns)
+}
+
+/// A teammate's gun that is clicked shows its field of fire in that teammate's colour, with
+/// "Selected Only" arcs too, and never one the player did not click.
+#[test]
+fn an_inspected_allied_gun_shows_its_arc_in_its_owners_colour() {
+    for always in [false, true] {
+        for (which, owner) in [(1, 2u8), (2, 4)] {
+            let (sim, guns) = guns_of_both_sides(0);
+            let ctrl = PlayerControlState { inspected_ally: Some(guns[which]), ..default() };
+            let color = player_color_srgb(owner, 0, 0, 0);
+            let (fills, lines, _) = arcs_drawn(sim, ctrl, always);
+            assert!(fills.contains(&color.with_alpha(ALLY_ARC_FILL_ALPHA)), "seat {owner}, always {always}: {fills:?}");
+            assert!(lines.contains(&color.with_alpha(ALLY_ARC_ALPHA).to_linear()), "seat {owner}: no outline");
+            // With every own arc on, the local player's machine gun has its own look beside it.
+            assert_eq!(fills.contains(&srgba4(CONE_FILL_FRIENDLY)), always);
+            assert_eq!(fills.len(), 1 + usize::from(always));
+        }
+        let (sim, _) = guns_of_both_sides(0);
+        let (fills, _, _) = arcs_drawn(sim, PlayerControlState::default(), always);
+        assert_eq!(fills.len(), usize::from(always), "nothing of a teammate's until it is clicked");
+    }
+}
+
+/// The other side's seats see the same for their teammates, and nothing of it for the enemy.
+#[test]
+fn allied_arcs_follow_the_viewers_side() {
+    let (sim, guns) = guns_of_both_sides(3);
+    let enemy = PlayerControlState { inspected_enemy: Some(guns[1]), ..default() };
+    let (fills, ..) = arcs_drawn(sim, enemy, false);
+    assert_eq!(fills, [srgba4(CONE_FILL_ENEMY)], "an enemy's stays red");
+    // A stale click on what is no teammate's gives nothing away.
+    let (sim, guns) = guns_of_both_sides(3);
+    let (fills, ..) = arcs_drawn(sim, PlayerControlState { inspected_ally: Some(guns[1]), ..default() }, false);
+    assert!(fills.is_empty(), "{fills:?}");
+    let (sim, guns) = guns_of_both_sides(3);
+    let (fills, ..) = arcs_drawn(sim, PlayerControlState { inspected_ally: Some(guns[4]), ..default() }, false);
+    assert_eq!(fills, [player_color_srgb(1, 1, 3, 1).with_alpha(ALLY_ARC_FILL_ALPHA)]);
+}
+
+/// An allied mortar's reach is a circle in its owner's colour, with the red dead zone inside;
+/// a gun that is packed up covers nothing.
+#[test]
+fn an_inspected_allied_mortar_shows_its_reach_and_a_packed_gun_nothing() {
+    let (sim, guns) = guns_of_both_sides(0);
+    let (fills, lines, world) = arcs_drawn(sim, PlayerControlState { inspected_ally: Some(guns[3]), ..default() }, false);
+    assert!(fills.is_empty());
+    assert!(lines.contains(&player_color_srgb(6, 0, 0, 0).with_alpha(ALLY_ARC_ALPHA).to_linear()));
+    assert!(world.resource::<ReticleCanvas>().batches.contains_key(&ReticleSprite::RingRed), "the dead zone");
+
+    let (mut sim, guns) = guns_of_both_sides(0);
+    sim.world.squads.get_mut(&guns[1]).unwrap().packup_timer_secs = 1.0;
+    let (fills, ..) = arcs_drawn(sim, PlayerControlState { inspected_ally: Some(guns[1]), ..default() }, false);
+    assert!(fills.is_empty(), "{fills:?}");
+}
+
+/// A teammate's base bunker shows its arc the same way.
+#[test]
+fn an_inspected_allied_bunker_shows_its_arc_in_its_owners_colour() {
+    let (mut sim, _) = guns_of_both_sides(0);
+    let owner = sim
+        .world
+        .buildings
+        .iter()
+        .find(|b| b.kind == BuildingKind::BaseBunker && b.team == 0 && b.owner != 0)
+        .map(|b| b.owner);
+    let id = match owner {
+        Some(owner) => sim.world.buildings.iter().find(|b| b.kind == BuildingKind::BaseBunker && b.owner == owner).unwrap().id,
+        None => {
+            let mut b = sim.world.buildings.iter().find(|b| b.team == 0).unwrap().clone();
+            (b.id, b.kind, b.owner, b.hp) = (99_001, BuildingKind::BaseBunker, 2, 500.0);
+            sim.world.buildings.push(b);
+            99_001
+        }
+    };
+    let b = sim.world.buildings.iter().find(|b| b.id == id).unwrap();
+    let color = player_color_srgb(b.owner, 0, 0, 0);
+    let (_, lines, _) = arcs_drawn(sim, PlayerControlState { inspected_allied_building: Some(id), ..default() }, false);
+    assert!(lines.contains(&color.with_alpha(ALLY_ARC_ALPHA).to_linear()));
 }

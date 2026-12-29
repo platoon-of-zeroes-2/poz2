@@ -62,6 +62,7 @@ fn room() -> NetHost {
         map_sides_randomized: false,
         swap_map_sides: false,
         launch_countdown_ms: None,
+        tuning_mods: Default::default(),
     };
     NetHost::bind("127.0.0.1:0", lobby).unwrap()
 }
@@ -304,6 +305,7 @@ impl Session {
 #[test]
 fn a_session_counts_down_five_seconds_for_everybody_and_starts() {
     let mut session = Session::new(&[ANN, BOB, EYE]);
+    let map = session.core.lobby().map;
     session.send(ANN, NetMsg::ForceStart);
     assert_eq!(session.core.phase(), SessionPhase::Lobby);
     session.wait(2_000);
@@ -321,13 +323,14 @@ fn a_session_counts_down_five_seconds_for_everybody_and_starts() {
         });
         let start = start.expect("the match start");
         assert_eq!(start.launch_countdown_ms, None);
-        assert!(start.map.is_some(), "nobody chose a map, so one was drawn");
+        assert!(start.map.is_some() && start.map == map, "it is on the map the lobby had all along");
     }
 }
 
 #[test]
 fn any_session_player_calls_the_start_off_and_a_spectator_does_not() {
     let mut session = Session::new(&[ANN, BOB, EYE]);
+    let map = session.core.lobby().map;
     session.send(ANN, NetMsg::ForceStart);
     session.wait(1_000);
     session.send(EYE, NetMsg::CancelStart);
@@ -335,7 +338,7 @@ fn any_session_player_calls_the_start_off_and_a_spectator_does_not() {
     session.inbox.clear();
     session.send(BOB, NetMsg::CancelStart);
     session.called_off(&[ANN, BOB, EYE], "Start cancelled by p2");
-    assert_eq!(session.core.lobby().map, None, "no map was drawn for a match that did not start");
+    assert_eq!(session.core.lobby().map, map, "the lobby keeps its map");
 
     // The next start counts from the top.
     session.send(ANN, NetMsg::ForceStart);

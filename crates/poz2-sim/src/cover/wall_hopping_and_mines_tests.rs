@@ -55,6 +55,9 @@ fn add_piece(map: &mut ScenarioMap, stem: &str, x: f32, z: f32) {
         hp: max_hp,
         max_hp,
         blocks_infantry: false,
+        directional: class.directional,
+        shoot_through: class.shoot_through,
+        halo_m: class.radius_m - class.half_len.min(class.half_depth),
     });
 }
 
@@ -2054,13 +2057,12 @@ fn a_flamethrower_lights_a_house_in_retail_time() {
     w.world_buildings.push(house(1, 30.0, 60.0));
     let grens = squad(&mut w, 1, SquadRole::LineInfantry, 30.0, 60.0);
     w.squads.get_mut(&grens).unwrap().garrisoned_in = Some(1);
-    w.world_buildings[0].occupant = Some(grens);
+    w.world_buildings[0].occupants = vec![grens];
     w.squads.get_mut(&grens).unwrap().hold_fire = true;
     let flamer = squad(&mut w, 0, SquadRole::Pioneer, 30.0, 50.0);
     {
         let sq = w.squads.get_mut(&flamer).unwrap();
-        sq.has_flamethrower = true;
-        sq.weapon = roks3_flamethrower(&sq.weapon);
+        crate::combat::flamethrowers::carry_flamethrower(sq, "flamethrower_roks3_mp");
     }
     w.apply_commands(
         0,

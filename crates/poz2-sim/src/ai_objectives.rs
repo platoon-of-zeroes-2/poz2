@@ -172,6 +172,8 @@ pub struct AiM85 {
 pub(crate) struct Clock {
     pub take: f32,
     pub guard: f32,
+    /// The match is nearly won: the point that ends it sooner is worth going for.
+    pub close: bool,
 }
 
 impl Default for Clock {
@@ -179,6 +181,7 @@ impl Default for Clock {
         Self {
             take: 1.0,
             guard: 1.0,
+            close: false,
         }
     }
 }
@@ -205,7 +208,10 @@ pub(crate) struct Stand {
 pub(crate) struct Want {
     pub(crate) fuel: f32,
     pub(crate) munitions: f32,
+    /// A victory point to take ...
     victory: f32,
+    /// ... and one of ours to hold on to.
+    victory_ours: f32,
 }
 
 /// What a squad is worth in a fight right now.
@@ -376,8 +382,14 @@ impl AiM85 {
                 .count() as f32
         };
         let lead = held(true) - held(false);
-        let victory = VICTORY_WORTH[(lead + 1.0).clamp(0.0, 3.0) as usize];
+        let worth = |lead: f32| VICTORY_WORTH[(lead + 1.0).clamp(0.0, 3.0) as usize];
+        let victory = if self.clock.close {
+            worth(lead).max(worth(1.0))
+        } else {
+            worth(lead)
+        };
         let behind = (obs.enemy_vp - obs.own_vp) as f32 / 500.0;
+        let score = (1.0 + (behind * VICTORY_BEHIND).clamp(-0.3, 0.9)) * self.clock.take;
         Want {
             fuel: if obs.resources.fuel > 250.0 { 0.6 } else { 1.0 },
             munitions: if obs.resources.munitions > 250.0 {
@@ -387,7 +399,8 @@ impl AiM85 {
             } else {
                 0.4
             },
-            victory: victory * (1.0 + (behind * VICTORY_BEHIND).clamp(-0.3, 0.9)) * self.clock.take,
+            victory: victory * score,
+            victory_ours: worth(lead) * score,
         }
     }
 
@@ -415,7 +428,7 @@ impl AiM85 {
         if !g.linked {
             worth *= 0.4;
         }
-        worth += victory * w.victory;
+        worth += victory * if g.ours { w.victory_ours } else { w.victory };
 
         let d = dist_sq(sq.x, sq.z, g.at.0, g.at.1).sqrt();
         let others = g.help.iter().filter(|h| h.0 != sq.id);

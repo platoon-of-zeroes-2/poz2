@@ -413,13 +413,6 @@ pub(crate) fn spawn_card_buffs(parent: &mut ChildBuilder) {
     }
 }
 
-/// The squad the unit card is about.
-fn card_squad(ctrl: &PlayerControlState) -> Option<SquadId> {
-    ctrl.subselection_focus
-        .filter(|id| ctrl.selected.contains(id))
-        .or_else(|| ctrl.selected.iter().copied().min())
-}
-
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn sync_buff_indicators(
     mut commands: Commands,
@@ -441,7 +434,7 @@ pub(crate) fn sync_buff_indicators(
     let shown = visible_squad_ids(&sim, fog.as_deref(), &interp);
     let camera = cameras.get_single().ok().map(|t| t.translation());
     let mut want: HashMap<BuffSlot, (SquadBuff, String, f32)> = HashMap::new();
-    let card = card_squad(&ctrl);
+    let card = ctrl.focused_squad();
     for sq in world.squads.values() {
         if sq.models == 0 || !crate::unit_banner::reads_orders_of(viewer, sq.team) {
             continue;

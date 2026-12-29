@@ -26,6 +26,23 @@ pub const TELLER_MINE_TRIGGER_M: f32 = 2.5;
 /// `on_penetrated_actions` vs vehicle: 100% `vehicle_damage_engine` (lasts until repaired;
 /// the sim's engine-damage timer is set this long).
 pub const TELLER_MINE_ENGINE_SNARE_SECS: f32 = 600.0;
+/// A land mine (Soviet, British and US Forces alike): `weapon_bag/damage`
+/// 200 of `weapon/soviet/explosive_weapons/mines/tm-35_mine_mp` and of `usf_mine_mp`, on
+/// infantry and vehicles alike.
+pub const LAND_MINE_DAMAGE: f32 = 200.0;
+/// `weapon_bag/area_effect/area_info/radius` 5 of the same two files.
+pub const LAND_MINE_BLAST_RADIUS_M: f32 = 5.0;
+/// `area_effect/damage_max_members_per_squad` 2 and `area_effect/distance` 1.5, 2 and 2.5 m,
+/// all at full damage: a blast hurts at most two soldiers of a squad, within 2.5 m.
+pub(crate) const LAND_MINE_BLAST: crate::stats::AoeProfile = crate::stats::AoeProfile {
+    near_frac: 0.3,
+    mid_frac: 0.4,
+    far_frac: 0.5,
+    near_mult: 1.0,
+    mid_mult: 1.0,
+    far_mult: 1.0,
+    max_members: 2,
+};
 /// Every mine: `mine_ext/initial_delay_seconds` 2.5 before it is armed.
 pub const MINE_ARM_SECS: f32 = 2.5;
 

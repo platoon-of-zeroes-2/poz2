@@ -552,7 +552,6 @@ fn live_m75_only_the_raketenwerfer_garrisons() {
             radius: 5.0,
             hp: WORLD_BUILDING_HP,
             max_hp: WORLD_BUILDING_MAX_HP,
-            occupant: None,
             destroyed: false,
             num_slots: 6,
             num_squad_slots: 4,

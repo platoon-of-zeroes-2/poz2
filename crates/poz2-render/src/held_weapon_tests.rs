@@ -7,7 +7,7 @@ use poz2_art::{RgmBone, RgmModel};
 use poz2_vfs::Vfs;
 
 use crate::anim::{SoldierAnimBank, SoldierClipId};
-use crate::units::{HeldJoint, HeldRig, UnitArtKind, retail_rgm_of};
+use crate::units::{HeldJoint, HeldRig, UnitArtKind, held_muzzle_of, retail_rgm_of};
 
 fn bone(name: &str, parent: i32, rot: Quat, pos: Vec3) -> RgmBone {
     RgmBone { name: name.into(), parent, local_pos: pos.to_array(), local_rot: rot.to_array() }
@@ -166,4 +166,44 @@ fn every_flamethrowers_tank_is_on_the_soldiers_back_and_the_wand_in_his_hands() 
             assert!(left < 0.25, "{flamer:?} {clip:?}: the left hand is {left} m off the wand");
         }
     }
+}
+
+/// #79: every rifle, SMG and light machine gun ends in a barrel ahead of the hands, and on the
+/// aiming soldier that end is in front of him, low when he lies down.
+#[test]
+fn live_every_handhelds_barrel_ends_ahead_of_the_man_who_aims_it() {
+    use UnitArtKind as K;
+    let Some(vfs) = crate::building_texture_audit::modded_vfs() else {
+        eprintln!("skipping: CoH2 install not found");
+        return;
+    };
+    let bank = SoldierAnimBank::load_from_vfs(&vfs);
+    let mut seen = 0;
+    for (body, guns) in [
+        (K::SovietInfantry, &[K::SovietRifle, K::SovietPtrs, K::SovietDp28, K::SovietSvt, K::SovietPpsh, K::SovietMosinSniper][..]),
+        (K::GermanInfantry, &[K::GermanRifle, K::GermanMp40, K::GermanMg42, K::GermanStg44, K::GermanSniperRifle]),
+        (K::UsfInfantry, &[K::UsfRifle, K::UsfCarbine, K::UsfBar, K::UsfThompson, K::UsfM1919]),
+        (K::OkwInfantry, &[K::OkwRifle, K::OkwStg44]),
+        (K::BritishInfantry, &[K::BritishBren]),
+    ] {
+        let body = model(&vfs, body);
+        for &gun in guns {
+            let weapon = model(&vfs, gun);
+            let tip = held_muzzle_of(&HeldRig::of(&weapon.bones), &weapon.submeshes).expect("a barrel");
+            println!("{gun:?}: tip {tip:.2}");
+            assert!((0.25..1.6).contains(&tip.x) && tip.y.abs() < 0.2 && tip.z.abs() < 0.12, "{gun:?}: {tip}");
+            for (clip, height) in [
+                (SoldierClipId::StandAim, 1.0..1.8),
+                // Riflemen kneel in the legs only when their set has a kneeling aim; else they stand.
+                (SoldierClipId::CrouchAim, 0.5..1.8),
+                (SoldierClipId::ProneAim, 0.02..0.7),
+            ] {
+                let muzzle = stance(&body, &bank, clip)["rifle_bone"].transform_point3(tip);
+                assert!(height.contains(&muzzle.y), "{gun:?} {clip:?}: {muzzle}");
+                assert!(muzzle.z > 0.3 && muzzle.z > muzzle.x.abs(), "{gun:?} {clip:?}: ahead of him: {muzzle}");
+                seen += 1;
+            }
+        }
+    }
+    assert!(seen >= 50, "{seen}");
 }

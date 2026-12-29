@@ -35,6 +35,7 @@ pub mod vehicle_criticals;
 #[cfg(test)]
 pub(crate) mod vehicle_criticals_and_cover_tests;
 pub mod vehicle_crush;
+pub mod vehicle_crush_table;
 pub mod vehicle_crushing;
 pub(crate) mod vehicle_drive;
 #[cfg(test)]

@@ -112,7 +112,10 @@ fn m66_garrisoned_soldiers_stand_inside_the_real_house_meshes() {
                 let chest = crate::garrison_window_chest(&wall, ground);
                 let above = chest.y - ground;
                 assert!((above - wall.y_offset - crate::units::GARRISON_SOLDIER_CHEST_M).abs() < 1.0e-4, "{label}");
-                if wall.y_offset < 0.4 {
+                if wall.y_offset < -0.05 {
+                    // A dug-in slot stands on its own floor (the check above).
+                    assert!(w.authored, "{label}: a guessed window below the ground");
+                } else if wall.y_offset < 0.4 {
                     assert!((1.25..=1.75).contains(&above), "{label}: ground-floor chest {above:.2} m");
                 } else if wall.y_offset < 1.2 {
                     // A raised floor (a warehouse's loading deck): still a man's chest above it.

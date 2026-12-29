@@ -31,6 +31,15 @@ const AXIS: [Faction; 2] = [Faction::Wehrmacht, Faction::Okw];
 /// Tickets a won match is worth on top of the lead, and the lead that counts at most.
 const WIN: f32 = 60.0;
 const LEAD: f32 = 350.0;
+/// ... and what a win at the first tick would be worth on top: less than [`WIN`], so a slow
+/// win beats every quick defeat.
+const SPEED: f32 = 40.0;
+
+/// What a match was worth to team 0: its lead, whether it won, and how soon (`played`: the
+/// share of the time allowed).
+fn fitness(lead: f32, won: i32, played: f32) -> f32 {
+    lead.clamp(-LEAD, LEAD) + won as f32 * (WIN + SPEED * (1.0 - played.clamp(0.0, 1.0)))
+}
 
 struct Field {
     name: String,
@@ -74,8 +83,8 @@ impl Dice {
 }
 
 impl Bench {
-    /// The lead of team 0 in tickets, and who won (1, 0, -1).
-    fn play(&self, job: &Job) -> (f32, i32) {
+    /// The lead of team 0 in tickets, who won (1, 0, -1), and the share of the time it took.
+    fn play(&self, job: &Job) -> (f32, i32, f32) {
         let field = &self.fields[job.field];
         let armies = (ALLIES[job.pair / 2], AXIS[job.pair % 2]);
         let setup = MatchSetup {
@@ -129,13 +138,17 @@ impl Bench {
             None if lead.abs() < 25 => 0,
             None => lead.signum(),
         };
-        (lead as f32, won)
+        (
+            lead as f32,
+            won,
+            world.tick as f32 / field.ticks.max(1) as f32,
+        )
     }
 
-    fn play_all(&self, jobs: &[Job]) -> Vec<(f32, i32)> {
+    fn play_all(&self, jobs: &[Job]) -> Vec<(f32, i32, f32)> {
         let next = AtomicUsize::new(0);
         let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(12));
-        let mut out: Vec<(usize, (f32, i32))> = std::thread::scope(|s| {
+        let mut out: Vec<(usize, (f32, i32, f32))> = std::thread::scope(|s| {
             let hands: Vec<_> = (0..workers)
                 .map(|_| {
                     s.spawn(|| {
@@ -175,7 +188,7 @@ impl Bench {
                 })
                 .collect();
             let (mut score, mut leads) = (0.0f64, Vec::new());
-            for (k, (lead, won)) in self.play_all(&jobs).into_iter().enumerate() {
+            for (k, (lead, won, _)) in self.play_all(&jobs).into_iter().enumerate() {
                 let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
                 score += 0.5 + 0.5 * sign * f64::from(won);
                 leads.push(sign * f64::from(lead));
@@ -307,7 +320,7 @@ fn main() {
             })
             .collect();
         let worth: Vec<f32> = (bench.play_all(&jobs).iter())
-            .map(|(lead, won)| lead.clamp(-LEAD, LEAD) + WIN * *won as f32)
+            .map(|&(lead, won, played)| fitness(lead, won, played))
             .collect();
         // Armies and maps are not even: only the difference to their mean counts.
         let mut mean: BTreeMap<(usize, usize), (f32, f32)> = BTreeMap::new();
@@ -359,5 +372,22 @@ fn main() {
             &best[..best.len().min(8)]
         );
         write(&format!("{out}/round{round}.txt"), &weights);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #140: of two wins the quicker one is worth more, and the slowest win more than any
+    /// defeat with the same tickets.
+    #[test]
+    fn a_quick_win_is_worth_more_and_never_a_loss() {
+        let (quick, slow) = (fitness(100.0, 1, 0.3), fitness(100.0, 1, 1.0));
+        assert!(quick > slow);
+        assert_eq!(slow, 100.0 + WIN, "a win on tickets at the end, as it was");
+        assert_eq!(fitness(-100.0, -1, 0.3), -quick, "the same for both teams");
+        assert!(slow > fitness(100.0, -1, 0.0) && SPEED < WIN);
+        assert_eq!(fitness(10.0, 0, 0.5), 10.0, "a draw has no speed");
     }
 }

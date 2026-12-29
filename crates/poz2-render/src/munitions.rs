@@ -14,6 +14,7 @@
 use crate::battle_fx::{ExplosionFxRecipe, FxLayerSpec};
 use crate::units::ExplosionFxLayer;
 use poz2_sim::combat::ordnance_classes::{ClassifiedExplosion, OrdnanceClass};
+use poz2_sim::construction::emplacement_abilities::RoundKind;
 use poz2_sim::{ActiveGrenade, GrenadePayload, SIM_DT, SimWorld, SquadRole};
 use std::collections::HashMap;
 
@@ -114,6 +115,21 @@ impl Munition {
         Munition::WhitePhosphorus,
         Munition::Propaganda,
     ];
+
+    /// Whether a round of this kind is worth "Enemy artillery!" (#90): howitzers, railway guns
+    /// and rocket salvos. Mortars, 75 mm guns and what a plane drops are not.
+    pub(crate) fn is_heavy_barrage(self) -> bool {
+        matches!(
+            self,
+            Self::Artillery
+                | Self::HeavyArtillery
+                | Self::Railway
+                | Self::Airburst
+                | Self::Rocket
+                | Self::Rocket280
+                | Self::Rocket380
+        )
+    }
 
     pub(crate) fn spec(self) -> MunitionSpec {
         // Scale follows the retail effects' own sizes (`dirt_mortar_hit` throws a 12 m
@@ -485,6 +501,24 @@ pub(crate) fn munition_in_world(world: &SimWorld, g: &ActiveGrenade) -> Option<M
     Some(world.shell_arc(g.id).and_then(|a| munition_by_projectile(&a.projectile_stem)).unwrap_or(munition))
 }
 
+/// Whether `g` is part of a heavy barrage (#90): by its munition, or fire shells and heavy bombs
+/// from beyond the map. A howitzer tank's aimed shot is no barrage, and what a plane on the map
+/// drops is called out as an air strike.
+pub(crate) fn is_heavy_barrage_round(world: &SimWorld, g: &ActiveGrenade) -> bool {
+    let from_a_plane = || {
+        g.source_squad.is_none()
+            && (world.active_directional_strikes().iter().any(|s| crate::battle_fx::is_round_of_strike(s, g))
+                || world.m57.loiters.iter().any(|l| crate::battle_fx::is_round_of_patrol(l, g)))
+    };
+    !crate::is_tank_lob_shell(g, world.shell_arc(g.id))
+        && munition_in_world(world, g).is_some_and(|m| {
+            m.is_heavy_barrage()
+                || matches!(m, Munition::Incendiary | Munition::BombHeavy)
+                    && crate::ordnance_flight::falls_from_offmap(g)
+                    && !from_a_plane()
+        })
+}
+
 /// The munition behind a lobbed tank or field-gun shell's retail projectile. A crew's name
 /// says "StuG" whether it fires the 75 mm or a Brummbaer's 150 mm.
 pub(crate) fn munition_by_projectile(stem: &str) -> Option<Munition> {
@@ -538,11 +572,30 @@ pub(crate) struct TrackedRound {
     pub landed_secs: Option<f32>,
 }
 
+/// The retail munition of a round a British emplacement or a tank fires that is no grenade of the
+/// simulation, by its weapon's `fx_munition_name`; `None` for smoke, which does not burst.
+pub(crate) fn munition_of_emplacement_round(kind: RoundKind) -> Option<Munition> {
+    match kind {
+        RoundKind::MortarHe | RoundKind::MortarAutoHe => Some(Munition::Mortar),
+        RoundKind::MortarHeavyHe => Some(Munition::MortarHeavy),
+        RoundKind::MortarPhosphorus => Some(Munition::WhitePhosphorus),
+        RoundKind::BoforsSuppressive => Some(Munition::StrafeCannon),
+        RoundKind::MortarSmoke | RoundKind::TankSmoke => None,
+    }
+}
+
+/// Which round: a grenade by its id, an emplacement's by its gun and landing point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum RoundKey {
+    Grenade(u32),
+    Emplacement(u32, u32, u32),
+}
+
 /// Every indirect round in the air, and for a moment after it lands what it was: the
 /// sim's `explosions` say where and how wide, not what burst there.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct RoundMemory {
-    rounds: HashMap<u32, TrackedRound>,
+    rounds: HashMap<RoundKey, TrackedRound>,
 }
 
 /// Seconds a landed round is remembered.
@@ -558,14 +611,22 @@ impl RoundMemory {
         }
         for g in &world.grenades {
             // Known by its id and aim (ids start over in a new match).
-            if let Some(r) = self.rounds.get_mut(&g.id)
+            if let Some(r) = self.rounds.get_mut(&RoundKey::Grenade(g.id))
                 && r.x == g.target_x
                 && r.z == g.target_z
             {
                 r.landed_secs = None;
             } else if let Some(munition) = munition_in_world(world, g) {
-                self.rounds.insert(g.id, TrackedRound { x: g.target_x, z: g.target_z, munition, landed_secs: None });
+                let round = TrackedRound { x: g.target_x, z: g.target_z, munition, landed_secs: None };
+                self.rounds.insert(RoundKey::Grenade(g.id), round);
             }
+        }
+        // The pits' shells burst as mortar bombs too (#54): they are no grenades.
+        for r in world.emplacement_rounds_in_flight() {
+            let Some(munition) = munition_of_emplacement_round(r.kind) else { continue };
+            let (x, z) = r.at;
+            let key = RoundKey::Emplacement(r.defense_id, x.to_bits(), z.to_bits());
+            self.rounds.insert(key, TrackedRound { x, z, munition, landed_secs: None });
         }
         self.rounds.retain(|_, r| r.landed_secs.is_none_or(|t| t <= ROUND_MEMORY_SECS));
     }

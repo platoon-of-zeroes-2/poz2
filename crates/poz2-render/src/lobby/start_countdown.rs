@@ -16,7 +16,8 @@ use crate::chat_ping::ChatState;
 use crate::ui_chrome::NoChrome;
 
 /// Over every sheet of the lobby and the Options window, under the loading screen.
-const BAR_Z: i32 = 238;
+const BAR_Z: i32 = 239;
+const _: () = assert!(BAR_Z > crate::asset_packer_ui::PACKER_Z);
 /// How long the bar says why the start is off.
 const NOTICE: Duration = Duration::from_secs(4);
 /// The second press of a double click on Start does not take the start back.

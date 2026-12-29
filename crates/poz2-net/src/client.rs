@@ -20,7 +20,7 @@ use crate::protocol::{
 };
 use crate::session_proto::NetMsg;
 use crate::reject::{NO_ANSWER, NO_WELCOME, RejectKind};
-use crate::stats_check::stats_conflict;
+use crate::room_code::ServerRoomCode;
 
 /// A host that has not answered the hello by now never will. A P2P tunnel may have to dial the
 /// other machine again first, which it gives up on sooner ([`crate::p2p`]).
@@ -413,7 +413,7 @@ impl TickGate {
 fn welcome_conflict((mods, stats_hash): &(ModSet, String), msg: &ServerMsg) -> Option<String> {
     match msg {
         ServerMsg::Welcome { lobby, .. } | ServerMsg::RejoinCatchup { lobby, .. } => {
-            mods.conflict_with_host(&lobby.mod_set()).or_else(|| stats_conflict(&lobby.stats_hash, stats_hash))
+            lobby.setup_conflict(mods, stats_hash)
         }
         _ => None,
     }
@@ -498,6 +498,14 @@ impl Reader {
             self.refused(message);
             return false;
         }
+        if let ServerMsg::MovedToServer { room } = &msg {
+            // Anybody may host, so nothing else leads this player away: out of the lobby they
+            // were let into, to a room on a server.
+            let in_lobby = self.line.joined.load(Ordering::SeqCst) && !gate.open;
+            if !in_lobby || ServerRoomCode::decode(room).is_err() {
+                return true;
+            }
+        }
         match &msg {
             ServerMsg::Welcome { rejoin_token, .. } | ServerMsg::RejoinCatchup { rejoin_token, .. } => {
                 self.line.joined.store(true, Ordering::SeqCst);
@@ -537,7 +545,7 @@ mod tests {
             started: true,
             rules: poz2_sim::MatchRules::default(),
             host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(), stats_hash: String::new(),
-            start_picks: Vec::new(), map_sides_randomized: false, swap_map_sides: false, launch_countdown_ms: None,
+            start_picks: Vec::new(), map_sides_randomized: false, swap_map_sides: false, launch_countdown_ms: None, tuning_mods: Default::default(),
         }
     }
 

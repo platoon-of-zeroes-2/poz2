@@ -11,7 +11,7 @@ use crate::ui_chrome_tests::{cut_texts, flat_boxes, lobby_app, overlap, rect_of,
 /// The lobby with `per_team` seats taken in each team.
 fn match_lobby(w: f32, h: f32, per_team: usize) -> App {
     let mut app = lobby_app(w, h);
-    app.add_systems(Update, (sync_lobby_sidebar_width, sync_start_warning).after(handle_lobby_ui_and_network));
+    app.add_systems(Update, (sync_rules_card, sync_lobby_sidebar_width, sync_start_warning).chain().after(handle_lobby_ui_and_network));
     {
         let mut state = app.world_mut().resource_mut::<LobbyState>();
         resize_slots(&mut state.lobby, 2 * per_team, "Player");
@@ -74,13 +74,10 @@ fn the_pane_and_the_utility_bar_stand_at_every_window_size() {
                 assert!(pane.contains(part.min) && pane.contains(part.max), "{what}: {part:?} outside {pane:?}");
             }
             assert!(change.max.y <= map.min.y && map.max.y <= rules.min.y && rules.max.y <= start.min.y, "{what}");
-            // The rules in short, on the line of the button that opens them.
-            for n in 0..4 {
-                let role = LobbyTextRole::RulesPart(n);
-                let e = with::<LobbyTextRole>(&mut app).into_iter().find(|e| app.world().get(*e) == Some(&role)).unwrap();
-                let part = rect_of(app.world(), e).expect("a part of the summary");
-                assert!(part.max.x <= rules.min.x && part.min.y >= map.max.y && part.max.y <= start.min.y, "{what}: {part:?}");
-            }
+            // The card of the rules lies right under the map.
+            let card = one::<rules_card::RulesCard>(&mut app);
+            assert!(card.contains(rules.min) && card.contains(rules.max), "{what}: {rules:?} in {card:?}");
+            assert!((0.0..12.0).contains(&(card.min.y - map.max.y)) && card.max.y <= start.min.y, "{what}: {card:?}");
             // The bar closes the left side: under the teams, never beside the pane's edge.
             assert!(bar.max.x <= pane.min.x && (bar.min.x - one::<LobbyRosterArea>(&mut app).min.x).abs() < 1.0, "{what}: {bar:?}");
             for column in with::<LobbyRosterColumn>(&mut app) {
@@ -174,25 +171,162 @@ fn the_match_rules_open_as_a_sheet_of_two_sections() {
     }
 }
 
-fn summary_line(state: &LobbyState) -> (String, usize) {
-    let parts = match_rules_sheet::summary(state);
-    let changed = parts.iter().filter(|(_, changed)| *changed).count();
-    (parts.into_iter().map(|(part, _)| part).collect::<Vec<_>>().join(" | "), changed)
+/// The words on the rules card, line by line, and its hover text.
+fn card_lines(app: &mut App) -> (Vec<String>, String) {
+    use rules_card::RulesCardText;
+    let mut lines: Vec<(usize, String)> = Vec::new();
+    let mut texts: Vec<(RulesCardText, String)> = Vec::new();
+    for e in with::<RulesCardText>(app) {
+        if rect_of(app.world(), e).is_some() {
+            texts.push((*app.world().get(e).unwrap(), app.world().get::<Text>(e).unwrap().0.clone()));
+        }
+    }
+    texts.sort_by_key(|(role, _)| match role {
+        RulesCardText::Title => (0, 0),
+        RulesCardText::Name(n) => (n + 1, 0),
+        RulesCardText::Value(n) => (n + 1, 1),
+    });
+    for (role, text) in texts {
+        let line = match role {
+            RulesCardText::Title => 0,
+            RulesCardText::Name(n) | RulesCardText::Value(n) => n + 1,
+        };
+        match lines.last_mut() {
+            Some((n, so_far)) if *n == line => *so_far = format!("{so_far} {text}"),
+            _ => lines.push((line, text)),
+        }
+    }
+    let card = with::<rules_card::RulesCard>(app)[0];
+    (lines.into_iter().map(|(_, text)| text.trim().to_string()).collect(), app.world().get::<hints::Hint>(card).unwrap().body.clone())
 }
 
+/// One line in a standard match, the changes under it otherwise, as far as they fit. Whatever
+/// it says, the map stays above it and Start below it, in the pane.
 #[test]
-fn one_line_sums_the_rules_up_and_reset_takes_them_back() {
+fn the_rules_card_lists_what_is_changed_at_every_window_size() {
+    for (w, h) in SIZES {
+        let mut app = match_lobby(w, h, 4);
+        assert_eq!(card_lines(&mut app).0, ["Match Rules: Standard (All Default)"], "{w}x{h}");
+        let small = one::<rules_card::RulesCard>(&mut app);
+        let check = |app: &mut App, what: &str| {
+            let what = format!("{w}x{h}, {what}");
+            let (pane, card) = (one::<LobbySidebar>(app), one::<rules_card::RulesCard>(app));
+            let map = with::<LobbyMapFrame>(app)
+                .into_iter()
+                .filter(|e| app.world().get::<LobbyMapFrame>(*e).unwrap().sidebar)
+                .find_map(|e| rect_of(app.world(), e))
+                .expect("the map");
+            let [rules, start] = [LobbyButton::OpenRules, LobbyButton::Start].map(|b| button(app, b).unwrap());
+            for part in [map, card, start] {
+                assert!(pane.contains(part.min) && pane.contains(part.max), "{what}: {part:?} outside {pane:?}");
+            }
+            assert!(map.max.y <= card.min.y && card.max.y <= start.min.y && map.width() >= 170.0, "{what}: {map:?} {card:?}");
+            assert!(card.contains(rules.min) && card.contains(rules.max), "{what}: {rules:?} in {card:?}");
+            let texts: Vec<Rect> = with::<rules_card::RulesCardText>(app).into_iter().filter_map(|e| rect_of(app.world(), e)).collect();
+            for (i, text) in texts.iter().enumerate() {
+                assert!(card.contains(text.min) && card.contains(text.max), "{what}: {text:?} leaves {card:?}");
+                assert!(!overlap(*text, rules) && texts[i + 1..].iter().all(|t| !overlap(*text, *t)), "{what}: {text:?}");
+            }
+            assert_eq!(cut_texts(app), Vec::<String>::new(), "{what}");
+            assert_eq!(flat_boxes(app), Vec::<String>::new(), "{what}");
+        };
+        state(&mut app).cycle_match_rule(MatchRuleField::VictoryMode);
+        settle(&mut app);
+        let (lines, _) = card_lines(&mut app);
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!((lines[0].as_str(), lines[2].as_str()), ("Match Rules: 1 changed", "All other rules default"));
+        assert!(lines[1].contains("1000"), "{lines:?}");
+        check(&mut app, "one rule");
+
+        for field in MatchRuleField::ALL {
+            state(&mut app).cycle_match_rule(field);
+        }
+        // Whoever joins a host reads these from the lobby: a stranger's words, and long.
+        state(&mut app).lobby.active_mods = vec!["a-mod-with-a-long-id@10.20.30".into(); 6];
+        settle(&mut app);
+        let (lines, all) = card_lines(&mut app);
+        let changes = rules_card::lobby_changes(&state(&mut app)).len();
+        let whole = lines.len() == changes + 2;
+        let more = &lines[lines.len() - 2];
+        assert!(whole || (more.starts_with('+') && more.ends_with(" more")), "{w}x{h}: {lines:?}");
+        assert!(lines.len() >= if h < 1000.0 { 6 } else { 10 }, "{w}x{h}: {lines:?}");
+        assert!(one::<rules_card::RulesCard>(&mut app).height() > small.height() + 60.0);
+        for change in rules_card::lobby_changes(&state(&mut app)) {
+            assert!(all.contains(&format!("{}: {}", change.name, change.value)), "{} in {all}", change.name);
+        }
+        check(&mut app, "many rules");
+
+        // The mods as the only change: their line is cut to the card.
+        apply_button(&mut state(&mut app), LobbyButton::ResetRules);
+        settle(&mut app);
+        assert!(card_lines(&mut app).0[1].starts_with("Active Mods: a-mod-with"), "{w}x{h}");
+        check(&mut app, "long mods");
+
+        // A server's room, with its chat under the map.
+        let mut rules = poz2_sim::MatchRules::lobby_default();
+        rules.allow_unit_transfer = !rules.allow_unit_transfer;
+        rules.allow_resource_transfer = !rules.allow_resource_transfer;
+        rules.walk_in_trenches = !rules.walk_in_trenches;
+        rules.qol_helpers_allowed = !rules.qol_helpers_allowed;
+        rules.allow_orders_while_paused = !rules.allow_orders_while_paused;
+        session_view::project(&mut state(&mut app), &rules_card::tests::room(rules), Some(2));
+        settle(&mut app);
+        let (lines, _) = card_lines(&mut app);
+        assert_eq!(lines[0], "Match Rules: 5 changed", "{w}x{h}");
+        assert!(lines[4] == "+2 more" || lines.len() == 7, "{w}x{h}: {lines:?}");
+        check(&mut app, "a server's room");
+    }
+}
+
+/// The filters of the map browser, with a count of three digits on both sources: each on its own
+/// ground in the window, no label cut, lit or not.
+#[test]
+fn the_filters_of_the_map_browser_stand_apart() {
+    for (w, h) in SIZES {
+        let mut app = match_lobby(w, h, 1);
+        {
+            let mut state = state(&mut app);
+            let map = |n: usize| MapCatalogEntry {
+                scenario_path: format!("data/scenarios/mp/community/2p_{n}/2p_{n}.sgb"),
+                display_name: format!("Map {n}"),
+                max_players: 2,
+                is_winter: false,
+                lobby_visible: true,
+                vp_count: 3,
+                fuel_count: 2,
+                mun_count: 2,
+                minimap_path: None,
+            };
+            state.catalog = (0..120).map(map).collect();
+            for button in [LobbyButton::OpenMap, LobbyButton::ToggleCommunityMaps, LobbyButton::Players(2)] {
+                apply_button(&mut state, button);
+            }
+        }
+        settle(&mut app);
+        let filters = [0, 2, 4, 6, 8].map(LobbyButton::Players).into_iter().chain([0, 1, 2].map(LobbyButton::Climate));
+        let filters = filters.chain([LobbyButton::ToggleCommunityMaps, LobbyButton::ToggleAutomatchMaps]);
+        let rects: Vec<Rect> = filters.map(|b| button(&mut app, b).expect("a filter")).collect();
+        let window = screen(&mut app);
+        for (i, at) in rects.iter().enumerate() {
+            assert!(window.contains(at.min) && window.contains(at.max), "{w}x{h}: {at:?}");
+            assert!(rects[i + 1..].iter().all(|other| !overlap(*at, *other)), "{w}x{h}: {at:?}");
+        }
+        assert_eq!(cut_texts(&mut app), Vec::<String>::new(), "{w}x{h}");
+        assert_eq!(flat_boxes(&mut app), Vec::<String>::new(), "{w}x{h}");
+    }
+}
+
+/// Reset puts the lobby's own settings back with the rules.
+#[test]
+fn reset_takes_every_rule_back() {
     let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
-    assert_eq!(summary_line(&state), ("VP 500 | Standard Res | Team Pick | Fog ON".into(), 0));
     state.cycle_match_rule(MatchRuleField::VictoryMode);
-    state.cycle_match_rule(MatchRuleField::Resources);
-    state.cycle_match_rule(MatchRuleField::UnitTransfers);
     state.apply_m41_button(M41LobbyButton::Fog);
     state.apply_m41_button(M41LobbyButton::MapSides);
-    assert_eq!(summary_line(&state), ("VP 1000 | High Res | Team Pick | Fog OFF | +1".into(), 4));
     assert_eq!(match_rules_sheet::map_sides(&state).0, MapSides::Standard, "after the coin toss");
+    assert_eq!(rules_card::lobby_changes(&state).len(), 3);
     apply_button(&mut state, LobbyButton::ResetRules);
-    assert_eq!(summary_line(&state), ("VP 500 | Standard Res | Team Pick | Fog ON".into(), 0));
+    assert!(rules_card::lobby_changes(&state).is_empty());
     assert_eq!(match_rules_sheet::map_sides(&state).0, MapSides::Random);
     assert_eq!(state.active_match_rules(), poz2_sim::MatchRules::lobby_default());
 }
@@ -225,7 +359,7 @@ fn the_fog_can_only_be_lifted_offline() {
 
     assert!(matches!(state.net, NetMode::Host(_)), "{}", state.status_text);
     assert!(!state.m41_button_shown(M41LobbyButton::Fog));
-    assert!(summary_line(&state).0.contains("Fog ON"));
+    assert!(rules_card::lobby_changes(&state).iter().all(|change| change.name != "Fog of War"));
 }
 
 #[test]

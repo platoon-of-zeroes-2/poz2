@@ -2,7 +2,8 @@
 //! second-monitor one, and what the map says about squads and their queued orders.
 //!
 //! Left click or drag selects, right click orders (attack, capture, move, Shift queues),
-//! the middle button moves the camera. Orders and abilities armed by hotkey or command card
+//! the middle button moves the camera. On the second monitor's map a left drag moves the camera
+//! too, and Shift with it draws the selection box. Orders and abilities armed by hotkey or command card
 //! (`A` attack-move, smoke, grenades, barrages, strikes) are aimed by handing
 //! [`PlayerControlState::map_cursor`] to [`crate::input::handle_player_rts_input`], so the
 //! map and the battlefield share one set of rules. Retreat and Reinforce need no target:
@@ -12,7 +13,7 @@ use std::collections::HashSet;
 
 use crate::ice_surface::SurfaceHeight;
 use bevy::prelude::*;
-use poz2_sim::{BuildingId, OrderKind, PlayerId, SimCommand, SimWorld, Squad, SquadId, SquadRole};
+use poz2_sim::{BuildingId, OrderKind, PlayerId, SimCommand, SimWorld, Squad, SquadId};
 
 use crate::audio::GameSfx;
 use crate::camera::RtsCamera;
@@ -21,6 +22,7 @@ use crate::input::{
     is_double_click, queue_shift_order, same_squad_type, select_building, squad_is_idle, squad_world_pickable,
 };
 use crate::keybinds::{KeyAction, KeybindConfig};
+use crate::minimap::PointSnap;
 use crate::{SimResource, set_neq};
 
 /// A left-button drag over the map, in world metres.
@@ -28,23 +30,53 @@ use crate::{SimResource, set_neq};
 pub struct MapDrag {
     pub start: (f32, f32),
     pub end: (f32, f32),
-    /// How far a click may miss a unit's icon.
+    /// How far a click may miss a building's icon.
     pub reach: f32,
+    /// How far it may miss a squad's, whose size the player sets.
+    pub squad_reach: f32,
+    pub does: DragDoes,
+}
+
+/// What a left drag is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DragDoes {
+    /// It draws a selection box; without moving, it is a click.
+    Select,
+    /// It began on something of the player's own: a click takes that, a drag looks around.
+    Pick,
+    /// The camera goes along.
+    Look,
 }
 
 impl MapDrag {
+    /// The box to draw, corner to corner.
+    pub fn select_box(&self) -> Option<((f32, f32), (f32, f32))> {
+        (self.does == DragDoes::Select).then_some((self.start, self.end))
+    }
+
     /// The pointer hardly moved: a click, not a box.
     fn is_click(&self) -> bool {
-        dist_sq(self.start, self.end) <= (self.reach * 0.6).powi(2)
+        is_click(self.start, self.end, self.reach)
     }
+}
+
+/// Whether a button that went down at `from` and is at `to` has not been dragged yet.
+fn is_click(from: (f32, f32), to: (f32, f32), reach: f32) -> bool {
+    dist_sq(from, to) <= (reach * 0.6).powi(2)
 }
 
 /// The map under the pointer this frame.
 pub struct MapPointer<'a> {
     /// World point under the cursor.
     pub at: (f32, f32),
-    /// How far a click may miss a unit's icon, in metres.
+    /// How far a click may miss a building's icon, in metres.
     pub reach: f32,
+    /// How far it may miss a squad's, whose size the player sets, in metres.
+    pub squad_reach: f32,
+    /// How near a right click has to come to a capture point to mean it.
+    pub snap: PointSnap,
+    /// A left drag moves the camera, and only with Shift draws a box.
+    pub left_looks: bool,
     /// The squads the map draws; nothing else can be aimed at.
     pub shown: &'a HashSet<SquadId>,
 }
@@ -83,18 +115,30 @@ fn drop_other_selections(ctrl: &mut PlayerControlState) {
     clear_enemy_inspection(ctrl);
 }
 
+fn own_squad_under(world: &SimWorld, pid: PlayerId, at: (f32, f32), reach: f32) -> Option<SquadId> {
+    nearest(own_squads(world, pid).map(|s| (s.id, (s.x, s.z))), at, reach).map(|(id, _)| id)
+}
+
+/// One the map shows ([`crate::minimap::building_on_map`]).
+fn own_building_under(world: &SimWorld, pid: PlayerId, at: (f32, f32), reach: f32) -> Option<BuildingId> {
+    let own = world.buildings.iter().filter(|b| b.owner == pid && building_selectable(b));
+    let own = own.filter(|b| crate::minimap::building_on_map(world, b, true));
+    nearest(own.map(|b| (b.id, (b.x, b.z))), at, reach).map(|(id, _)| id)
+}
+
 /// A left click at `at`: the nearest own squad, else an own building. Shift adds a squad to
-/// the selection or takes it out, a double click takes every squad of its type.
+/// the selection or takes it out, a double click takes every squad of its type. The reaches
+/// are how far it may miss a squad and a building.
 pub fn click_select(
     world: &SimWorld,
     pid: PlayerId,
     ctrl: &mut PlayerControlState,
     at: (f32, f32),
-    reach: f32,
+    (squad_reach, reach): (f32, f32),
     shift: bool,
     now: f64,
 ) -> MapClick {
-    if let Some((id, _)) = nearest(own_squads(world, pid).map(|s| (s.id, (s.x, s.z))), at, reach) {
+    if let Some(id) = own_squad_under(world, pid, at, squad_reach) {
         drop_other_selections(ctrl);
         ctrl.human_playing_team0 = true;
         if is_double_click(ctrl.last_select_click.take(), now, id) {
@@ -106,6 +150,7 @@ pub fn click_select(
         ctrl.last_select_click = Some((now, id));
         if !shift {
             ctrl.selected.clear();
+            ctrl.subselection_focus = None;
             ctrl.selected.insert(id);
         } else if !ctrl.selected.remove(&id) {
             ctrl.selected.insert(id);
@@ -113,8 +158,7 @@ pub fn click_select(
         return MapClick::Squads;
     }
     ctrl.last_select_click = None;
-    let own = world.buildings.iter().filter(|b| b.owner == pid && building_selectable(b));
-    if !shift && let Some((id, _)) = nearest(own.map(|b| (b.id, (b.x, b.z))), at, reach) {
+    if !shift && let Some(id) = own_building_under(world, pid, at, reach) {
         select_building(ctrl, id);
         return MapClick::Building(id);
     }
@@ -138,6 +182,7 @@ pub fn box_select(
         .collect();
     if !shift {
         ctrl.selected.clear();
+        ctrl.subselection_focus = None;
     }
     ctrl.last_select_click = None;
     if !caught.is_empty() {
@@ -155,18 +200,21 @@ enum Strike {
     Building(BuildingId),
 }
 
-/// The enemy under a right click: a squad the map shows or a base building that is scouted. A point still
-/// to be taken wins when it is closer to the click.
+/// The enemy under a right click: a squad the map shows or a base building that is scouted. A
+/// point still to be taken wins when the click means it and it is closer.
 fn strike_at(world: &SimWorld, team: u8, ptr: &MapPointer) -> Option<(Strike, (f32, f32))> {
     let squads = ptr.shown.iter().filter_map(|id| world.squads.get(id));
     let squads = squads
         .filter(|s| s.team != team && s.models > 0)
         .map(|s| ((Strike::Squad(s.id), (s.x, s.z)), (s.x, s.z)));
     let bases = world.placed_buildings_for_viewer(Some(team)).into_iter().filter(|b| b.team != team && b.hp > 0.0);
+    let bases = bases.filter(|b| crate::minimap::building_on_map(world, b, true));
     let bases = bases.map(|b| ((Strike::Building(b.id), (b.x, b.z)), (b.x, b.z)));
-    let (hit, d2) = nearest(squads.chain(bases), ptr.at, ptr.reach)?;
+    let under = [nearest(squads, ptr.at, ptr.squad_reach), nearest(bases, ptr.at, ptr.reach)];
+    let (hit, d2) = under.into_iter().flatten().min_by(|a, b| a.1.total_cmp(&b.1))?;
     let to_take = world.points.iter().filter(|p| p.owner_team != Some(team));
-    let nearer_point = to_take.map(|p| dist_sq((p.x, p.z), ptr.at)).any(|p| p < d2);
+    let to_take = to_take.map(|p| (dist_sq((p.x, p.z), ptr.at), ptr.snap.reach(p.kind)));
+    let nearer_point = to_take.into_iter().any(|(p, snap)| p < d2 && p <= snap * snap);
     (!nearer_point).then_some(hit)
 }
 
@@ -181,7 +229,7 @@ pub fn right_click(
     let mut ids: Vec<SquadId> = ctrl.selected.iter().copied().filter(|id| sim.world.squads.contains_key(id)).collect();
     ids.sort_unstable();
     let Some(lead) = ids.first().and_then(|id| sim.world.squads.get(id)) else {
-        return crate::minimap::issue_minimap_right_click(sim, ctrl, ptr.at.0, ptr.at.1, shift);
+        return crate::minimap::issue_minimap_right_click(sim, ctrl, ptr.at, shift, ptr.snap);
     };
     let said = GameSfx::UnitOrder {
         role: lead.role,
@@ -196,7 +244,10 @@ pub fn right_click(
         Strike::Squad(_) => true,
     };
     let Some((strike, at)) = strike_at(&sim.world, team, ptr).filter(|(strike, _)| stands(strike)) else {
-        crate::minimap::issue_minimap_right_click(sim, ctrl, ptr.at.0, ptr.at.1, shift);
+        if !crate::input::inside_playable(&sim.world, ptr.at.0, ptr.at.1) {
+            return None;
+        }
+        crate::minimap::issue_minimap_right_click(sim, ctrl, ptr.at, shift, ptr.snap);
         return Some(said);
     };
     let cmds: Vec<SimCommand> = ids
@@ -220,7 +271,7 @@ fn aim_point(world: &SimWorld, ctrl: &PlayerControlState, ptr: &MapPointer) -> (
         return ptr.at;
     }
     let shown = ptr.shown.iter().filter_map(|id| world.squads.get(id)).filter(|s| s.models > 0);
-    nearest(shown.map(|s| ((s.x, s.z), (s.x, s.z))), ptr.at, ptr.reach).map_or(ptr.at, |(at, _)| at)
+    nearest(shown.map(|s| ((s.x, s.z), (s.x, s.z))), ptr.at, ptr.squad_reach).map_or(ptr.at, |(at, _)| at)
 }
 
 fn shift_held(keys: &ButtonInput<KeyCode>) -> bool {
@@ -245,11 +296,14 @@ pub fn begin_map_frame(
     }
     let drag = ctrl.map_drag.take()?;
     let (pid, shift) = (sim.local_player_id, shift_held(keys));
+    if drag.does == DragDoes::Look {
+        return None;
+    }
     if !drag.is_click() {
         let caught = box_select(&sim.world, pid, ctrl, drag.start, drag.end, shift);
         return (caught > 0).then(|| selection_sound(&sim.world, ctrl)).flatten();
     }
-    match click_select(&sim.world, pid, ctrl, drag.start, drag.reach, shift, now) {
+    match click_select(&sim.world, pid, ctrl, drag.start, (drag.squad_reach, drag.reach), shift, now) {
         MapClick::Squads => selection_sound(&sim.world, ctrl),
         MapClick::Building(_) => Some(GameSfx::UiClick),
         MapClick::Ground => {
@@ -276,15 +330,19 @@ fn selection_sound(world: &SimWorld, ctrl: &PlayerControlState) -> Option<GameSf
 pub fn drive_map_pointer(
     sim: &mut SimResource,
     ctrl: &mut PlayerControlState,
-    cam: Option<&mut RtsCamera>,
+    mut cam: Option<&mut RtsCamera>,
     mouse: &ButtonInput<MouseButton>,
     keys: &ButtonInput<KeyCode>,
     ptr: &MapPointer,
 ) -> Option<GameSfx> {
-    ctrl.map_cursor = Some(aim_point(&sim.world, ctrl, ptr));
+    // A hand never holds still over a map, where a pixel is metres of ground: near where a line
+    // was begun it has no direction yet, and the click is a plain one (#130).
+    let at = aim_point(&sim.world, ctrl, ptr);
+    let began = crate::input::aim_stroke_start(ctrl).filter(|from| is_click(*from, at, ptr.reach));
+    ctrl.map_cursor = Some(began.unwrap_or(at));
     if mouse.pressed(MouseButton::Middle) {
         if ctrl.map_pan.is_none()
-            && let Some(cam) = cam
+            && let Some(cam) = cam.as_deref_mut()
         {
             crate::minimap::aim_camera_at_ground(cam, &sim.world, ptr.at.0, ptr.at.1);
         }
@@ -296,23 +354,35 @@ pub fn drive_map_pointer(
         return None;
     }
     if mouse.just_pressed(MouseButton::Left) {
-        ctrl.map_drag = Some(MapDrag { start: ptr.at, end: ptr.at, reach: ptr.reach });
+        let (world, pid) = (&sim.world, sim.local_player_id);
+        let does = if !ptr.left_looks || shift_held(keys) {
+            DragDoes::Select
+        } else if own_squad_under(world, pid, ptr.at, ptr.squad_reach).is_some()
+            || own_building_under(world, pid, ptr.at, ptr.reach).is_some()
+        {
+            DragDoes::Pick
+        } else {
+            // On open ground the button goes there at once.
+            if let Some(cam) = cam {
+                crate::minimap::aim_camera_at_ground(cam, world, ptr.at.0, ptr.at.1);
+            }
+            DragDoes::Look
+        };
+        let (reach, squad_reach) = (ptr.reach, ptr.squad_reach);
+        ctrl.map_drag = Some(MapDrag { start: ptr.at, end: ptr.at, reach, squad_reach, does });
     } else if let Some(drag) = ctrl.map_drag.as_mut() {
         drag.end = ptr.at;
+        if drag.does == DragDoes::Pick && !drag.is_click() {
+            drag.does = DragDoes::Look;
+        }
+    }
+    if ctrl.map_drag.is_some_and(|drag| drag.does == DragDoes::Look) {
+        crate::minimap::pan_on_map(ctrl, ptr.at);
     }
     if mouse.just_pressed(MouseButton::Right) {
         return right_click(sim, ctrl, ptr, shift_held(keys));
     }
     None
-}
-
-/// What a squad's map badge is shaped like.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BadgeShape {
-    Infantry,
-    Builder,
-    TeamWeapon,
-    Vehicle,
 }
 
 /// What a squad's map badge says it is doing.
@@ -324,10 +394,9 @@ pub enum BadgeState {
     Retreating,
 }
 
-/// A squad's badge on the tactical map.
+/// What a squad's symbol on the maps says beside what the squad is ([`crate::map_glyphs`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SquadBadge {
-    pub shape: BadgeShape,
     pub state: BadgeState,
     /// `0..=1` of full strength, lost soldiers counted.
     pub health: f32,
@@ -338,12 +407,6 @@ const FIGHTING_TICKS: u64 = 2 * poz2_sim::SIM_TICK_HZ as u64;
 
 /// The badge of `sq`. Only its own player (`mine`) learns that a squad has nothing to do.
 pub fn squad_badge(world: &SimWorld, sq: &Squad, mine: bool) -> SquadBadge {
-    let shape = match sq.role {
-        SquadRole::Pioneer => BadgeShape::Builder,
-        r if r.is_vehicle() => BadgeShape::Vehicle,
-        r if r.is_team_weapon() => BadgeShape::TeamWeapon,
-        _ => BadgeShape::Infantry,
-    };
     let state = if sq.retreating {
         BadgeState::Retreating
     } else if crate::minimap::in_recent_combat(sq, world.tick, FIGHTING_TICKS) {
@@ -354,7 +417,7 @@ pub fn squad_badge(world: &SimWorld, sq: &Squad, mine: bool) -> SquadBadge {
         BadgeState::Busy
     };
     let full = sq.max_models.max(1) as f32 * sq.hp_per_model.max(1.0);
-    SquadBadge { shape, state, health: (sq.total_hp() / full).clamp(0.0, 1.0) }
+    SquadBadge { state, health: (sq.total_hp() / full).clamp(0.0, 1.0) }
 }
 
 /// What a squad does on one leg of its orders.
@@ -469,16 +532,18 @@ pub fn draw_queued_attack_stops(mut gizmos: Gizmos, sim: Res<SimResource>, ctrl:
 #[derive(Component)]
 pub struct TacticalMapHint;
 
-/// Keys as the player has them bound.
+/// Keys as the player has them bound. An order whose key moves with its command-card tile is
+/// left out.
 pub fn map_hint(keybinds: &KeybindConfig) -> String {
-    let key = |action| keybinds.label(action);
-    format!(
-        "LMB Select | RMB Order | {} Attack-Move | {} Retreat | {} Reinforce | MMB Look | {} Close",
-        key(KeyAction::AttackMove),
-        key(KeyAction::Retreat),
-        key(KeyAction::Reinforce),
-        key(KeyAction::ToggleTacticalMap),
-    )
+    let orders: String = [
+        (KeyAction::AttackMove, "Attack-Move"),
+        (KeyAction::Retreat, "Retreat"),
+        (KeyAction::Reinforce, "Reinforce"),
+    ]
+    .into_iter()
+    .filter_map(|(action, name)| Some(format!("{} {name} | ", keybinds.order_chord(action)?.label())))
+    .collect();
+    format!("LMB Select | RMB Order | {orders}MMB Look | {} Close", keybinds.label(KeyAction::ToggleTacticalMap))
 }
 
 pub fn sync_tactical_map_hint(
@@ -496,7 +561,7 @@ pub fn sync_tactical_map_hint(
 #[cfg(test)]
 mod tests {
     use bevy::window::{PrimaryWindow, WindowResolution};
-    use poz2_sim::{CapturePoint, PointKind};
+    use poz2_sim::{CapturePoint, PointKind, SquadRole};
 
     use super::*;
     use crate::input::PlacementMode;
@@ -504,6 +569,8 @@ mod tests {
 
     /// Texel reach of the real map on a 200 m field, near enough.
     const REACH: f32 = 4.0;
+    /// 6 m, or a third of a metre for each unit of an icon.
+    const SNAP: PointSnap = PointSnap { metres: 6.0, icon_unit: 0.33 };
 
     /// A match with no squads on the field.
     fn world() -> SimWorld {
@@ -549,9 +616,14 @@ mod tests {
     #[derive(Resource)]
     struct Pointer(Option<(f32, f32)>, HashSet<SquadId>);
 
+    /// The map is the second monitor's.
+    #[derive(Resource)]
+    struct SecondMonitor;
+
     /// The map half of `handle_minimap_interactions`, without the pixels.
     fn map_mouse(
         ptr: Res<Pointer>,
+        second: Option<Res<SecondMonitor>>,
         mouse: Res<ButtonInput<MouseButton>>,
         keys: Res<ButtonInput<KeyCode>>,
         time: Res<Time>,
@@ -561,9 +633,13 @@ mod tests {
     ) {
         ctrl.ui_pointer_busy = ptr.0.is_some();
         let mut cam = cam.single_mut();
+        if ctrl.map_pan.is_some() && !mouse.any_pressed([MouseButton::Left, MouseButton::Middle]) {
+            ctrl.map_pan = None;
+        }
         begin_map_frame(&sim, &mut ctrl, Some(&mut cam), &mouse, &keys, time.elapsed_secs_f64());
         if let Some(at) = ptr.0 {
-            let ptr = MapPointer { at, reach: REACH, shown: &ptr.1 };
+            let left_looks = second.is_some();
+            let ptr = MapPointer { at, reach: REACH, squad_reach: REACH, snap: SNAP, left_looks, shown: &ptr.1 };
             drive_map_pointer(&mut sim, &mut ctrl, Some(&mut cam), &mouse, &keys, &ptr);
         }
     }
@@ -744,6 +820,36 @@ mod tests {
         assert_eq!(m.squad(a).order, OrderKind::AttackSquad(enemy));
     }
 
+    /// The bunkers round a base are not on the map, so a click there means the ground.
+    #[test]
+    fn a_click_never_means_a_bunker_the_map_does_not_show() {
+        use poz2_sim::{BuildingKind, PlacedBuilding};
+        let mut w = world();
+        let a = squad_at(&mut w, 0, SquadRole::LineInfantry, -30.0, 0.0);
+        let mut put = |owner: u8, id: u32, kind: BuildingKind, x: f32, z: f32| {
+            let hq = w.buildings.iter().find(|b| b.owner == owner && b.kind == BuildingKind::Hq).expect("an HQ").clone();
+            w.buildings.push(PlacedBuilding { id, kind, x, z, hp: 500.0, ..hq });
+        };
+        put(1, 9001, BuildingKind::BaseBunker, 20.0, 30.0);
+        put(1, 9002, BuildingKind::Barracks, 20.0, -30.0);
+        put(0, 9003, BuildingKind::BaseBunker, -20.0, 30.0);
+        put(0, 9004, BuildingKind::Barracks, -20.0, -30.0);
+        // Both of the enemy's have been scouted.
+        for z in [30.0, -30.0] {
+            squad_at(&mut w, 0, SquadRole::LineInfantry, 12.0, z);
+        }
+        w.step();
+        let mut m = Match::new(w, &[a]);
+        m.at(20.0, 30.0).click(MouseButton::Right);
+        assert!(!matches!(m.squad(a).order, OrderKind::AttackBuilding(_)), "{:?}", m.squad(a).order);
+        m.at(20.0, -30.0).click(MouseButton::Right);
+        assert_eq!(m.squad(a).order, OrderKind::AttackBuilding(9002));
+        m.at(-20.0, 30.0).click(MouseButton::Left);
+        assert_eq!(m.ctrl().selected_building, None);
+        m.at(-20.0, -30.0).click(MouseButton::Left);
+        assert_eq!(m.ctrl().selected_building, Some(9004));
+    }
+
     #[test]
     fn attack_move_retreat_and_reinforce_work_from_the_map() {
         let mut w = world();
@@ -754,6 +860,9 @@ mod tests {
         *sq.model_hps.last_mut().unwrap() = 0.0;
         w.players[0].resources.manpower = 1000.0;
         let mut m = Match::new(w, &[a]);
+        // Classic, where each order has a key of its own. In the other layouts these three are on
+        // the command card's tiles, which stays on screen under the map (`gui::card_key_tests`).
+        m.0.world_mut().resource_mut::<KeybindConfig>().set_preset(crate::keybinds::HotkeyPreset::Classic);
         m.at(0.0, 20.0);
         m.tap(&[KeyCode::KeyR]);
         assert!(m.squad(a).reinforce_queue > 0 || m.squad(a).reinforce_timer_secs > 0.0, "reinforcing");
@@ -835,7 +944,7 @@ mod tests {
         w.tick = 1000;
         let a = squad_at(&mut w, 0, SquadRole::Pioneer, 0.0, 0.0);
         let whole = squad_badge(&w, &w.squads[&a], true);
-        assert_eq!((whole.shape, whole.state), (BadgeShape::Builder, BadgeState::Idle));
+        assert_eq!(whole.state, BadgeState::Idle);
         assert!(whole.health > 0.99);
         assert_eq!(squad_badge(&w, &w.squads[&a], false).state, BadgeState::Busy, "an enemy's idling is his secret");
         w.squads.get_mut(&a).unwrap().last_combat_tick = Some(999);
@@ -865,6 +974,83 @@ mod tests {
         m.tap(&[KeyCode::Digit3]);
         assert_eq!((m.camera().x, m.camera().z), (-30.0, 20.0));
         assert_eq!(m.selected(), vec![a, b]);
+    }
+
+    /// The squad picked with Tab goes with its group: a new group that has it too starts without
+    /// a pick, or an upgrade would be bought for that squad alone. Shift only adds to the group.
+    #[test]
+    fn a_new_group_forgets_the_squad_picked_out_of_the_old_one() {
+        let mut w = world();
+        let a = squad_at(&mut w, 0, SquadRole::LineInfantry, -30.0, 0.0);
+        let b = squad_at(&mut w, 0, SquadRole::LineInfantry, -20.0, 8.0);
+        let c = squad_at(&mut w, 0, SquadRole::LineInfantry, 20.0, 8.0);
+        let tanks = [40.0, 50.0].map(|x| squad_at(&mut w, 0, SquadRole::LightTank, x, 0.0));
+        let ways: [(&str, SquadId, Vec<SquadId>, fn(&mut Match)); 4] = [
+            ("control group", b, vec![b, c], |m| m.tap(&[KeyCode::Digit3])),
+            ("all infantry", b, vec![a, b, c], |m| m.tap(&[KeyCode::ControlLeft, KeyCode::Period])),
+            ("all vehicles", tanks[1], tanks.to_vec(), |m| m.tap(&[KeyCode::ControlLeft, KeyCode::Slash])),
+            ("a box", b, vec![a, b], |m| m.drag((-35.0, -5.0), (-10.0, 12.0))),
+        ];
+        for (what, picked, group, select) in ways {
+            let mut m = Match::new(w.clone(), &[b, c]);
+            m.tap(&[KeyCode::ControlLeft, KeyCode::Digit3]);
+            let other = if picked == b { a } else { tanks[0] };
+            m.0.world_mut().resource_mut::<PlayerControlState>().selected = [other, picked].into();
+            m.tap(&[KeyCode::Tab]);
+            assert_eq!(m.ctrl().picked_squad(), Some(picked), "{what}");
+            select(&mut m);
+            assert_eq!(m.selected(), group, "{what}");
+            assert_eq!(m.ctrl().picked_squad(), None, "{what}");
+        }
+
+        let mut m = Match::new(w, &[a, b]);
+        m.tap(&[KeyCode::Tab]);
+        m.hold(KeyCode::ShiftLeft);
+        m.at(20.0, 8.0).click(MouseButton::Left);
+        assert_eq!((m.selected(), m.ctrl().picked_squad()), (vec![a, b, c], Some(b)), "a group that grew keeps it");
+    }
+
+    /// #33: between the edge of the playable map and the end of the picture a click orders
+    /// nothing, what is armed stays armed, and the cursor says no.
+    #[test]
+    fn past_the_edge_of_the_map_nothing_is_ordered() {
+        use crate::gui::cursor::{CursorKind, cursor_context_from_world, select_cursor_kind};
+        let mut w = world();
+        w.playable_frame =
+            Some(poz2_map::PlayableBounds { min_x: -60.0, max_x: 60.0, min_z: -60.0, max_z: 60.0 });
+        let id = squad_at(&mut w, 0, SquadRole::LineInfantry, 0.0, 0.0);
+        let mut m = Match::new(w, &[id]);
+        let mut window = m.0.world_mut().query::<&mut Window>();
+        window.single_mut(m.0.world_mut()).set_cursor_position(Some(Vec2::new(640.0, 360.0)));
+        let sign = |m: &Match| {
+            select_cursor_kind(&cursor_context_from_world(m.ctrl(), m.0.world().resource::<SimResource>(), None))
+        };
+        m.at(75.0, 0.0).click(MouseButton::Right);
+        assert_eq!(m.sim().world.squads[&id].target_pos, None, "not to the nearest edge either");
+        assert_eq!(sign(&m), CursorKind::CantMove);
+
+        m.0.world_mut().resource_mut::<PlayerControlState>().mode = PlacementMode::AttackMove;
+        m.at(75.0, 0.0).click(MouseButton::Left);
+        assert_eq!(m.sim().world.squads[&id].target_pos, None);
+        assert_eq!(m.ctrl().mode, PlacementMode::AttackMove, "still armed");
+        assert_eq!(sign(&m), CursorKind::CantMove);
+
+        m.at(50.0, 0.0).click(MouseButton::Left);
+        assert!(m.sim().world.squads[&id].target_pos.is_some(), "on the map it goes");
+        assert_ne!(sign(&m), CursorKind::CantMove);
+
+        // A line drawn over the edge is called off, and what it was for stays armed.
+        let armed = PlacementMode::RetailCommanderAbility(0);
+        m.0.world_mut().resource_mut::<PlayerControlState>().mode = armed;
+        m.0.world_mut().resource_mut::<PlayerControlState>().smoke_run_drag_start = Some((40.0, 0.0));
+        m.0.world_mut().resource_mut::<PlayerControlState>().kit_drag_start = Some((40.0, 0.0));
+        m.at(75.0, 0.0);
+        m.0.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+        m.0.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
+        m.0.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+        m.frame();
+        assert_eq!((m.ctrl().smoke_run_drag_start, m.ctrl().kit_drag_start), (None, None));
+        assert_eq!(m.ctrl().mode, armed);
     }
 
     #[test]
@@ -932,6 +1118,106 @@ mod tests {
         }
         assert!((m.camera().z - 40.0).abs() < 1.0, "it arrives: {}", m.camera().z);
         assert!(m.ctrl().camera_glide.is_none());
+    }
+
+    /// The left button on the second monitor's map: open ground takes the camera there at once
+    /// and along with a drag, a unit's badge is picked by a click and never by a drag, and Shift
+    /// still draws a box.
+    #[test]
+    fn a_left_drag_on_the_second_monitor_moves_the_camera() {
+        use bevy::input::mouse::{MouseMotion, MouseWheel};
+        let mut w = world();
+        let a = squad_at(&mut w, 0, SquadRole::LineInfantry, -30.0, 0.0);
+        let b = squad_at(&mut w, 0, SquadRole::LineInfantry, -20.0, 8.0);
+        let mut m = Match::new(w, &[b]);
+        m.0.insert_resource(SecondMonitor);
+        m.0.add_event::<MouseMotion>().add_event::<MouseWheel>().add_systems(
+            Update,
+            crate::camera::update_rts_camera.after(crate::input::handle_player_rts_input),
+        );
+        let hold = |m: &mut Match, at: (f32, f32), frames: usize| {
+            for _ in 0..frames {
+                std::thread::sleep(std::time::Duration::from_millis(4));
+                m.at(at.0, at.1).frame();
+            }
+        };
+        let press = |m: &mut Match| m.0.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+        let let_go = |m: &mut Match| {
+            m.0.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+            m.frame();
+        };
+        press(&mut m);
+        hold(&mut m, (20.0, -40.0), 1);
+        assert_eq!((m.camera().x, m.camera().z), (20.0, -40.0), "at once, with the button still down");
+        assert!(m.ctrl().map_drag.unwrap().select_box().is_none(), "no box is drawn");
+        let mut last = m.camera().x;
+        for step in 1..=30 {
+            hold(&mut m, (20.0 + step as f32, -40.0), 1);
+            let now = m.camera().x;
+            assert!(now >= last && now <= 20.0 + step as f32 + 0.01, "it follows the pointer: {last} then {now}");
+            last = now;
+        }
+        assert!(last > 30.0, "{last}");
+        let_go(&mut m);
+        assert!((m.camera().x - last).abs() < 5.0, "letting go does not throw it back to the start: {}", m.camera().x);
+        assert_eq!(m.selected(), vec![b], "and nothing was selected or let go");
+
+        // A click on a badge picks the unit and leaves the camera.
+        let before = m.camera();
+        m.at(-30.0, 0.5).click(MouseButton::Left);
+        assert_eq!((m.selected(), m.camera()), (vec![a], before));
+        // A drag that begins on one looks around instead.
+        press(&mut m);
+        hold(&mut m, (-20.0, 8.0), 1);
+        assert_eq!(m.camera(), before, "still a click");
+        hold(&mut m, (-60.0, 30.0), 30);
+        let_go(&mut m);
+        assert_eq!(m.selected(), vec![a]);
+        assert!(m.camera().x < before.x - 10.0, "{:?} from {before:?}", m.camera());
+        // Shift draws the box.
+        m.hold(KeyCode::ShiftLeft);
+        press(&mut m);
+        hold(&mut m, (-35.0, -5.0), 1);
+        hold(&mut m, (-10.0, 12.0), 1);
+        assert!(m.ctrl().map_drag.unwrap().select_box().is_some());
+        let_go(&mut m);
+        assert_eq!(m.selected(), vec![a, b]);
+    }
+
+    /// An armed order keeps the left button on either map.
+    #[test]
+    fn an_armed_order_is_aimed_on_the_second_monitor_too() {
+        let mut w = world();
+        let a = squad_at(&mut w, 0, SquadRole::LineInfantry, -30.0, 0.0);
+        let mut m = Match::new(w, &[a]);
+        m.0.insert_resource(SecondMonitor);
+        let before = m.camera();
+        m.0.world_mut().resource_mut::<PlayerControlState>().mode = PlacementMode::AttackMove;
+        m.at(0.0, 20.0).click(MouseButton::Left);
+        assert!(matches!(m.squad(a).order, OrderKind::AttackMove { .. }), "{:?}", m.squad(a).order);
+        assert_eq!(m.camera(), before);
+    }
+
+    /// A right click beside a flag is a move to that spot; on the flag, or on its icon where that
+    /// is drawn larger, it takes the point.
+    #[test]
+    fn a_right_click_takes_a_point_only_when_it_is_on_it() {
+        for (dx, captures) in [(0.0, true), (5.5, true), (7.0, false), (12.0, false), (25.0, false)] {
+            let mut w = world();
+            let a = squad_at(&mut w, 0, SquadRole::LineInfantry, -30.0, 0.0);
+            // An enemy out of the click's reach has no part in it.
+            squad_at(&mut w, 1, SquadRole::LineInfantry, 80.0, 80.0);
+            w.points.push(point(700, PointKind::Fuel, 30.0, -30.0));
+            let mut m = Match::new(w, &[a]);
+            m.at(30.0 + dx, -30.0).click(MouseButton::Right);
+            assert_eq!(m.squad(a).capturing_point, captures.then_some(700), "{dx} m off");
+            if !captures {
+                assert!(near(m.squad(a).target_pos, (30.0 + dx, -30.0), 1.0), "{dx}: {:?}", m.squad(a).target_pos);
+            }
+        }
+        let wide = PointSnap { metres: 6.0, icon_unit: 1.5 };
+        assert!(wide.reach(PointKind::Victory) > 11.0, "all of a star that is drawn 11 m wide");
+        assert!(wide.reach(PointKind::Strategic) < wide.reach(PointKind::Victory));
     }
 
     /// A drag over many frames, on the tactical map (middle button) and on the minimap (left):

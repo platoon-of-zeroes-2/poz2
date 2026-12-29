@@ -12,6 +12,7 @@ use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
+use poz2_map::MapCatalogEntry;
 use poz2_net::{LadderStanding, MatchRecord, TeamSize, normalize_faction};
 use serde::{Deserialize, Deserializer};
 use serde::de::DeserializeOwned;
@@ -141,7 +142,7 @@ impl SiteMatch {
     }
 
     /// The same match as `poz2-server` tells of it.
-    fn from_record(record: &MatchRecord) -> Self {
+    fn from_record(record: &MatchRecord, catalog: &[MapCatalogEntry]) -> Self {
         let player = |p: &poz2_net::MatchPlayer| SiteMatchPlayer {
             name: p.name.clone(),
             faction: p.faction.clone(),
@@ -151,7 +152,7 @@ impl SiteMatch {
         };
         Self {
             mode: record.mode.label().into(),
-            map: crate::lobby::online::map_title(&record.map),
+            map: crate::lobby::online::map_title(catalog, &record.map),
             duration_secs: record.duration_secs,
             winning_team: record.winning_team,
             ended_unix: record.ended_unix,
@@ -406,8 +407,9 @@ impl SiteLadder {
     }
 
     /// `poz2-server` listed the matches of the player called `name`.
-    pub fn server_listed(&mut self, name: &str, rows: &[MatchRecord]) {
-        self.server_matches = Some((name.trim().to_lowercase(), rows.iter().map(SiteMatch::from_record).collect()));
+    pub fn server_listed(&mut self, name: &str, rows: &[MatchRecord], catalog: &[MapCatalogEntry]) {
+        let rows = rows.iter().map(|record| SiteMatch::from_record(record, catalog)).collect();
+        self.server_matches = Some((name.trim().to_lowercase(), rows));
         self.news += 1;
     }
 

@@ -65,6 +65,7 @@ fn room(seed: u64) -> MatchLobbyConfig {
         map_sides_randomized: false,
         swap_map_sides: false,
         launch_countdown_ms: None,
+        tuning_mods: Default::default(),
     }
 }
 

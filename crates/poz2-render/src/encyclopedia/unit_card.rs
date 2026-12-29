@@ -5,7 +5,7 @@ use poz2_sim::penetration_ratio;
 use poz2_sim::stats::{ArmyStatsDb, UnitBlueprintStats, WeaponStats};
 
 use super::catalog::army_units;
-use super::loadout::Fielded;
+use super::loadout::{Fielded, executes_below, health_line, weapon_name};
 use super::{ARMIES, ArmorClass, number, one_line};
 
 pub(super) const BANDS: [&str; 3] = ["Near", "Mid", "Far"];
@@ -74,6 +74,8 @@ pub(crate) struct UnitCard {
     pub(super) name: String,
     pub(super) brief: String,
     pub(super) facts: Vec<(&'static str, String)>,
+    /// The weapons that kill a wounded soldier outright, and below what health.
+    pub(super) executes: Vec<String>,
     pub(super) distances: [f32; 3],
     pub(super) dps: Vec<DpsGroup>,
     /// Said in place of the bars by a weapon that has no aimed fire.
@@ -92,6 +94,55 @@ pub(super) fn cost_line(mp: f32, mun: f32, fuel: f32) -> String {
 
 pub(super) fn armor_line((front, rear): (f32, f32)) -> String {
     if (front - rear).abs() < 0.05 { number(front) } else { format!("{} / {}", number(front), number(rear)) }
+}
+
+pub(super) fn speed_line(unit: &Fielded) -> String {
+    if unit.immobile { "Immobile".into() } else { format!("{} m/s", number(unit.speed)) }
+}
+
+/// What the unit sees, and what once it stands still where an upgrade makes that more.
+pub(super) fn sight_line(unit: &Fielded) -> String {
+    let halted = unit.sight_halted.map(|far| format!(" ({} m halted)", number(far)));
+    format!("{} m{}", number(unit.sight), halted.unwrap_or_default())
+}
+
+/// `v` to a hundredth, without the zeros at its end.
+fn hundredths(v: f32) -> String {
+    format!("{v:.2}").trim_end_matches('0').trim_end_matches('.').into()
+}
+
+pub(super) fn seconds_line(secs: f32) -> String {
+    format!("{} s", hundredths(secs))
+}
+
+/// The weapons the squad fires now that execute: how many of each, and below what share of a
+/// soldier's health.
+fn executioners(unit: &Fielded) -> Vec<(u32, String, f32)> {
+    let mut out: Vec<(u32, String, f32)> = Vec::new();
+    for (count, w) in &unit.arms {
+        let Some(share) = executes_below(w) else { continue };
+        let name = weapon_name(w);
+        match out.iter_mut().find(|(_, n, s)| *n == name && *s == share) {
+            Some((all, ..)) => *all += count,
+            None => out.push((*count, name, share)),
+        }
+    }
+    out.sort_by(|a, b| b.2.total_cmp(&a.2));
+    out
+}
+
+/// The most health at which one of the squad's weapons executes.
+pub(super) fn best_execute(unit: &Fielded) -> Option<f32> {
+    executioners(unit).first().map(|(_, _, share)| *share)
+}
+
+fn execute_lines(unit: &Fielded) -> Vec<String> {
+    let line = |(count, name, share): (u32, String, f32)| {
+        let several = if count > 1 { format!("{count} x ") } else { String::new() };
+        // data-driven-ok: POZ2's own words
+        format!("{several}{name}: executes infantry at {}", health_line(share))
+    };
+    executioners(unit).into_iter().map(line).collect()
 }
 
 /// Penetration at the three bands of the main weapon.
@@ -130,7 +181,7 @@ pub(crate) fn unit_card(bp: &UnitBlueprintStats, unit: &Fielded, targets: &Targe
         format!("{} / {}", unit.models, unit.max_models)
     };
     let accuracy = distances.map(|dist| format!("{:.0}", w.interp_accuracy(dist) * 100.0)).join(" / ");
-    let facts = vec![
+    let mut facts = vec![
         ("HP PER MODEL", number(unit.hp_per_model)),
         ("SQUAD HP", number(unit.squad_hp)),
         ("MODELS", models),
@@ -139,8 +190,8 @@ pub(crate) fn unit_card(bp: &UnitBlueprintStats, unit: &Fielded, targets: &Targe
         ("ARMOR FRONT / REAR", armor_line(unit.armor)),
         ("TARGET SIZE", format!("{:.2}", unit.size)),
         ("DAMAGE TAKEN", format!("{:.0}%", unit.damage_taken * 100.0)),
-        ("SPEED", format!("{} m/s", number(unit.speed))),
-        ("SIGHT", format!("{} m", number(unit.sight))),
+        ("SPEED", speed_line(unit)),
+        ("SIGHT", sight_line(unit)),
         ("WEAPON RANGE", format!("{} m", number(w.range_far))),
         ("DAMAGE A HIT", number(w.damage)),
         ("ACCURACY %", accuracy),
@@ -148,10 +199,15 @@ pub(crate) fn unit_card(bp: &UnitBlueprintStats, unit: &Fielded, targets: &Targe
         ("RELOAD", format!("{:.2} s", w.reload_secs)),
         ("PENETRATION", penetration.map(number).join(" / ")),
     ];
+    if let Some(one) = unit.reinforce {
+        facts.push(("REINFORCE", format!("{} MP / man", number(one.manpower))));
+        facts.push(("REINFORCE TIME", format!("{} / man", seconds_line(one.secs))));
+    }
     UnitCard {
         name: bp.display_name.clone(),
         brief: one_line(&crate::gui::unit_words(bp).join(" ")),
         facts,
+        executes: execute_lines(unit),
         distances,
         dps,
         area,

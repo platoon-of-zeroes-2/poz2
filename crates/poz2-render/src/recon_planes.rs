@@ -19,7 +19,7 @@ use crate::battle_fx::{self, ExplosionFxAssets};
 use crate::aircraft_flight::{self, ANSWER_SECS, Flight, Flown, Skyline, Trim, dir, smooth};
 use crate::soldier_pose::damp;
 use crate::{
-    CombatVfxState, MapScopedEntity, SharedAssets, SimPoseInterpolation, SimResource, UnitRenderLibrary, spawn_kit_flare,
+    MapScopedEntity, SharedAssets, SimPoseInterpolation, SimResource, UnitRenderLibrary, parachute_flare,
 };
 
 /// What a call that only lifts the fog sends.
@@ -296,7 +296,6 @@ pub(crate) fn sync_recon_calls(
     fx: Option<Res<ExplosionFxAssets>>,
     interp: Option<Res<SimPoseInterpolation>>,
     sky: Option<Res<Skyline>>,
-    mut vfx: ResMut<CombatVfxState>,
     (mut watch, mut flown, mut flares): (Local<ReconWatch>, Local<HashSet<ReconKey>>, Local<HashMap<ReconKey, u32>>),
     mut planes: Query<(Entity, &mut ReconPlaneVisual, &mut Transform)>,
 ) {
@@ -334,7 +333,7 @@ pub(crate) fn sync_recon_calls(
             if *opened < due {
                 let (x, z) = warning_flare_spot(c, *opened);
                 *opened = due;
-                spawn_kit_flare(&mut commands, &shared, &mut vfx, world, x, z);
+                parachute_flare::open_called_flare(&mut commands, world, x, z);
             }
             continue;
         }

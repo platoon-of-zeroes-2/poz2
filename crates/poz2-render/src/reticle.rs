@@ -27,6 +27,8 @@ use bevy::render::render_asset::RenderAssetUsages;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::render::view::NoFrustumCulling;
 
+use crate::air_aim::{self, Border, DASH_GAP_M, DASH_M, DASH_WIDTH_M};
+
 /// Height over the ground (m): above the fog sheet, so a strike into the fog still shows.
 pub(crate) const RETICLE_LIFT: f32 = 0.58;
 /// Retail's territory border lines.
@@ -244,6 +246,18 @@ impl ReticleTone {
 
     fn rim(self) -> ReticleSprite {
         if self == Self::Support { ReticleSprite::RingGreen } else { ReticleSprite::RingRed }
+    }
+
+    /// The colour of its dashed borders (linear).
+    pub(crate) fn rgb(self) -> [f32; 3] {
+        // data-driven-ok: the hues of retail's red and green targeting sprites, for POZ2's dashes
+        if self == Self::Support { [0.22, 0.85, 0.12] } else { [1.0, 0.09, 0.03] }
+    }
+
+    /// The same on a map.
+    pub(crate) fn map_rgb(self) -> [u8; 3] {
+        // data-driven-ok: as above
+        if self == Self::Support { [120, 240, 96] } else { [255, 84, 60] }
     }
 
     fn chevron(self) -> ReticleSprite {
@@ -475,6 +489,39 @@ impl ReticleCanvas {
         self.fill(ground, c, radius, rgb, 0.5);
         self.barrage_ring(ground, c, radius, tone, 1.0);
         self.inner_ring(ground, c, radius * 0.5, tone);
+        self.centre_mark(ground, c, radius, tone);
+    }
+
+    /// A border in crisp dashes of one colour (linear). Nothing beside the line itself is
+    /// touched: no glow, no fill (#130).
+    pub(crate) fn dashed(&mut self, ground: Ground<'_>, border: &Border, rgb: [f32; 3], alpha: f32) {
+        let rgba = [rgb[0], rgb[1], rgb[2], alpha];
+        for (line, closed) in border.lines() {
+            for dash in air_aim::dashes(&line, closed, DASH_M, DASH_GAP_M, 0.8) {
+                let mut verts = Vec::with_capacity(dash.len() * 2);
+                for (i, p) in dash.iter().enumerate() {
+                    let (before, after) = (dash[i.saturating_sub(1)], dash[(i + 1).min(dash.len() - 1)]);
+                    let side = (after - before).normalize_or_zero().perp() * DASH_WIDTH_M * 0.5;
+                    // The middle of the white dot: solid, so the edges of the dash are the mesh's.
+                    verts.push((*p + side, [0.5, 0.5]));
+                    verts.push((*p - side, [0.5, 0.5]));
+                }
+                let idx: Vec<u32> = (0..dash.len() as u32 - 1)
+                    .flat_map(|i| [2 * i, 2 * i + 1, 2 * i + 3, 2 * i, 2 * i + 3, 2 * i + 2])
+                    .collect();
+                self.push(ReticleSprite::DotWhite, ground, &verts, rgba, &idx);
+            }
+        }
+    }
+
+    /// The circle something is called on: its dashed border and the mark in the middle.
+    pub(crate) fn called(&mut self, ground: Ground<'_>, c: Vec2, radius: f32, tone: ReticleTone) {
+        self.dashed(ground, &Border::Ring { at: c, radius }, tone.rgb(), 1.0);
+        self.centre_mark(ground, c, radius, tone);
+    }
+
+    /// The mark in the middle of a circle.
+    pub(crate) fn centre_mark(&mut self, ground: Ground<'_>, c: Vec2, radius: f32, tone: ReticleTone) {
         self.crosshair(ground, c, (radius * 0.09).clamp(0.35, 0.9), tone);
     }
 

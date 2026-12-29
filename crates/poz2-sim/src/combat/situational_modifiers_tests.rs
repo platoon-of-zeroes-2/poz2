@@ -622,7 +622,7 @@ fn bug630_nobody_leaves_by_a_wired_door() {
         assert_eq!(sq.garrisoned_in, Some(house), "{order:?}");
         assert!(!sq.retreating, "{order:?}");
         assert!(gap((sq.x, sq.z), (0.0, 0.0)) < 0.1, "{order:?}");
-        assert_eq!(w.world_buildings.last().unwrap().occupant, Some(id));
+        assert_eq!(w.world_buildings.last().unwrap().occupants, [id]);
     }
     w.field_defenses.last_mut().unwrap().destroyed = true;
     w.apply_commands(1, &[SimCommand::Ungarrison { squad_id: id }]);

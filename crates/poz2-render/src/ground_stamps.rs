@@ -433,7 +433,7 @@ fn lay_stamps(
             fineness: grounds.fineness,
             terrain: Some(ground),
             shelf: Some(Arc::new(Shelf::new(vfs.vfs.clone()))),
-            map: Arc::new(Piece::of_map(world.map())),
+            map: Arc::new(Piece::of_map(&vfs.vfs, world.map())),
             changed: true,
             ..default()
         };

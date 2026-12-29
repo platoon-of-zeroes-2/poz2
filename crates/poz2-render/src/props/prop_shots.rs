@@ -73,7 +73,7 @@ fn skins(vfs: &Vfs, ebp: &str, model: &RgmModel) -> HashMap<String, Skin> {
         let Some(rgt) = resolve_prop_rgt(vfs, tex_ref).and_then(|p| read_prop_rgt(vfs, &p)) else {
             continue;
         };
-        let punched = texture_has_cutout_alpha(&rgt);
+        let punched = cutout::alpha_is_coverage(m) && texture_has_cutout_alpha(&rgt);
         let is_foliage_shader = material_is_foliage_shader(&ebp_lc, mat_key);
         let shares_atlas = shares_leaf_atlas(mat_key, tex_ref, is_foliage_shader, &leaf_atlases);
         let alpha = foliage_material_alpha(foliage, is_foliage_shader, mat_key, tex_ref, punched, shares_atlas);

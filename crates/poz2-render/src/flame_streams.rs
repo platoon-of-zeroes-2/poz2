@@ -1,36 +1,44 @@
 //! The jet of a flamethrower, for as long as it burns.
 //!
-//! The sim opens a burst with one shot and lands its damage over the seconds that follow. The
-//! jet used to be drawn for that one shot, a third of a second of pale cards, and then the
-//! target burned under nothing. Here a shot opens a stream that pours out of the nozzle, from
-//! wherever the shooter is drawn, until the burst is over: burning fuel on its arc, white-hot
-//! where it leaves the nozzle, billowing into fire where it lands, with its light on the ground.
+//! The sim opens a burst with one shot and lands its damage over the seconds that follow, so a
+//! shot opens a stream that pours out of the nozzle, from wherever the shooter is drawn, until
+//! the burst is over. The jet itself is one unbroken band along the arc of the fuel: a white-hot
+//! heart inside a ragged skin. Off it peel billows and licks of fire, sparks and soot, and where
+//! it lands the ground burns, glows and cools. It all goes on the [`FxCanvas`] frame by frame.
 
 use bevy::prelude::*;
 use poz2_sim::combat::soldier_fire_cycles::ShotShooter;
 use poz2_sim::{ShotEvent, SimWorld, SquadId};
 
+use crate::fx_canvas::{FxCanvas, FxLight, Sheet, SpinePoint, Sprite};
 use crate::graphics_presets::GraphicsQuality;
 use crate::ice_surface::SurfaceHeight as _;
 use crate::{
-    CombatVfxParticle, CombatVfxState, DrawnSoldierSpots, GameOptions, MapScopedEntity, MuzzleLightPool, PuffSpec, SharedAssets,
-    SimPoseInterpolation, SimResource, SmokeTone, battle_fx, soldier_shot_muzzle, spawn_volumetric_puff, vehicle_flame_nozzle,
+    CombatVfxState, DrawnSoldierSpots, GameOptions, MapScopedEntity, PuffSpec, SharedAssets, SimPoseInterpolation, SimResource,
+    SmokeTone, battle_fx, soldier_shot_muzzle, spawn_burn_mark, spawn_volumetric_puff, vehicle_flame_nozzle,
 };
 
-/// Glow of the burning fuel, and of its white-hot core: past what the screen shows as full
-/// white or orange, so they stand out by day too.
-pub(crate) const FLAME_GLOW: [f32; 3] = [6.5, 2.5, 0.45];
-pub(crate) const FLAME_CORE_GLOW: [f32; 3] = [11.0, 7.0, 2.6];
-/// Gouts of fuel a second on the best graphics.
-const GOUTS_PER_SEC: f32 = 64.0;
 /// Speed of the fuel (m/s).
 const FUEL_SPEED: f32 = 34.0;
 /// Fall of the fuel (m/s²): a stream, not a shell.
 const FUEL_FALL: f32 = 7.0;
 /// Shortest and longest a stream lasts (s).
 const STREAM_SECS: std::ops::RangeInclusive<f32> = 0.9..=6.0;
-/// How long the ground keeps burning where the jet lands (s).
-pub(crate) const FLAME_GROUND_FIRE_SECS: f32 = 3.2;
+/// How long the nozzle flares up as it lights (s).
+const IGNITION_SECS: f32 = 0.28;
+/// How fast the jet swings round to a new target (share of the way a second).
+const SWING_PER_SEC: f32 = 9.0;
+/// Seconds burning ground takes to come to full glow, and to cool again.
+const GROUND_HEATS_SECS: f32 = 0.7;
+const GROUND_COOLS_SECS: f32 = 4.5;
+/// Burning spots kept, the oldest given up first.
+const MAX_HOT_SPOTS: usize = 14;
+
+const TURN: f32 = std::f32::consts::TAU;
+
+/// Glow of a lick of burning fuel: past what the screen shows as full orange, so it stands out
+/// by day too.
+pub(crate) const FLAME_GLOW: [f32; 3] = [6.5, 2.5, 0.45];
 
 /// Burning fuel with `glow`. Unlit, so the glow is its colour.
 pub(crate) fn flame_material(texture: Option<Handle<Image>>, glow: [f32; 3]) -> StandardMaterial {
@@ -52,14 +60,37 @@ pub(crate) struct FlameStream {
     /// The soldier with the flamethrower; `None` for a vehicle's.
     who: Option<ShotShooter>,
     shot: ShotEvent,
-    left: f32,
-    /// Fractions of a gout, of a ground fire and of a light still owed.
-    owed: [f32; 3],
+    /// When it lit and when its burst is over, on the match's clock (s).
+    lit: f64,
+    until: f64,
+    /// Nozzle and landing place as last drawn.
+    drawn: Option<(Vec3, Vec3)>,
+    /// When the nozzle closed: what fuel is in the air still lands.
+    shut: Option<f64>,
+    /// Fractions of a billow, lick, spark, ground fire and puff of soot still owed.
+    owed: [f32; 5],
 }
 
 /// Size of the stream: a man's, or a vehicle's.
 fn stream_size(portable: bool) -> f32 {
-    if portable { 0.95 } else { 1.4 }
+    if portable { 1.0 } else { 1.55 }
+}
+
+/// The clock of the match, between its ticks (s). It stands still in a pause, runs with the speed
+/// of a replay and jumps with it.
+pub(crate) fn match_secs(world: &SimWorld, interp: Option<&SimPoseInterpolation>) -> f64 {
+    world.tick as f64 * f64::from(poz2_sim::SIM_DT) + f64::from(interp.map_or(0.0, |i| i.ordnance_lead))
+}
+
+/// How long the burst that `shot` opens keeps burning (s).
+pub(crate) fn burst_secs(world: &SimWorld, squad: SquadId, who: Option<&ShotShooter>, shot: &ShotEvent) -> Option<f32> {
+    let sq = world.squads.get(&squad)?;
+    let weapon = match who {
+        Some(who) => who.slot.and_then(|i| sq.slot_weapons.get(i as usize)).map_or(&sq.weapon, |s| &s.weapon),
+        None => &sq.weapon,
+    };
+    let dist = Vec2::new(shot.to.0 - shot.from.0, shot.to.1 - shot.from.1).length();
+    Some(weapon.burst_secs(dist, false).clamp(*STREAM_SECS.start(), *STREAM_SECS.end()))
 }
 
 /// Opens (or keeps open) the stream of a flamethrower that just fired `shot`.
@@ -71,28 +102,308 @@ pub(crate) fn open_stream(
     who: Option<&ShotShooter>,
     shot: &ShotEvent,
 ) {
-    let Some(sq) = world.squads.get(&squad) else { return };
-    let weapon = match who {
-        Some(who) => who.slot.and_then(|i| sq.slot_weapons.get(i as usize)).map_or(&sq.weapon, |s| &s.weapon),
-        None => &sq.weapon,
-    };
-    let dist = Vec2::new(shot.to.0 - shot.from.0, shot.to.1 - shot.from.1).length();
-    let secs = weapon.burst_secs(dist, false).clamp(*STREAM_SECS.start(), *STREAM_SECS.end());
+    let Some(secs) = burst_secs(world, squad, who, shot) else { return };
+    let now = match_secs(world, None);
+    let until = now + f64::from(secs);
     let model = |w: Option<&ShotShooter>| w.map(|w| w.model_index);
-    if let Some(mut open) = streams.iter_mut().find(|s| s.squad == squad && model(s.who.as_ref()) == model(who)) {
+    if let Some(mut open) =
+        streams.iter_mut().find(|s| s.squad == squad && s.shut.is_none() && model(s.who.as_ref()) == model(who))
+    {
         open.shot = *shot;
-        open.left = open.left.max(secs);
+        open.until = open.until.max(until);
         return;
     }
     let who = who.cloned();
-    commands.spawn((FlameStream { squad, who, shot: *shot, left: secs, owed: [1.0; 3] }, MapScopedEntity));
+    commands.spawn((
+        FlameStream { squad, who, shot: *shot, lit: now, until, drawn: None, shut: None, owed: [1.0; 5] },
+        MapScopedEntity,
+    ));
 }
 
 /// Where fuel that leaves `nozzle` for `land` flies: its first velocity and its seconds in the
-/// air. [`CombatVfxParticle`] pulls it down with [`FUEL_FALL`].
+/// air, falling at [`FUEL_FALL`].
 pub(crate) fn fuel_flight(nozzle: Vec3, land: Vec3) -> (Vec3, f32) {
     let secs = (nozzle.distance(land) / FUEL_SPEED).clamp(0.16, 0.9);
     ((land - nozzle) / secs + Vec3::Y * 0.5 * FUEL_FALL * secs, secs)
+}
+
+fn fuel_at(nozzle: Vec3, vel: Vec3, t: f32) -> Vec3 {
+    nozzle + vel * t - Vec3::Y * 0.5 * FUEL_FALL * t * t
+}
+
+// ---------------------------------------------------------------------------------------
+// Fire that has left the jet
+// ---------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BitKind {
+    /// Rolling fire peeling off the jet and bursting up where it lands.
+    Billow,
+    /// A tongue torn off along the jet.
+    Lick,
+    /// A burning drop: bright, drifting, long-lived.
+    Spark,
+    /// A flame standing on the ground.
+    Tongue,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Bit {
+    kind: BitKind,
+    at: Vec3,
+    vel: Vec3,
+    age: f32,
+    life: f32,
+    size: (f32, f32),
+    roll: f32,
+    spin: f32,
+    seed: f32,
+}
+
+/// Ground a jet has played on.
+#[derive(Debug, Clone, Copy)]
+struct HotSpot {
+    at: Vec3,
+    radius: f32,
+    turn: f32,
+    /// How hot (0..1).
+    heat: f32,
+    fed: bool,
+}
+
+/// Loose fire in the air and burning ground.
+#[derive(Resource, Default)]
+pub(crate) struct LooseFire {
+    bits: Vec<Bit>,
+    spots: Vec<HotSpot>,
+    /// Match clock of the last frame.
+    clock: f64,
+}
+
+/// What a graphics quality spends on fire: share of the sprites, the most of them at once, and
+/// pieces along a jet.
+fn fire_budget(quality: GraphicsQuality) -> (f32, usize, usize) {
+    match quality {
+        GraphicsQuality::Low => (0.4, 140, 10),
+        GraphicsQuality::Medium => (0.7, 300, 14),
+        GraphicsQuality::High => (1.0, 520, 20),
+    }
+}
+
+/// Cooling from white through orange to a dull red as `u` runs to 1.
+fn fire_tint(u: f32) -> [f32; 3] {
+    const RAMP: [(f32, [f32; 3]); 4] =
+        [(0.0, [3.4, 2.5, 1.5]), (0.25, [2.5, 1.25, 0.5]), (0.6, [1.65, 0.6, 0.18]), (1.0, [0.55, 0.16, 0.06])];
+    let u = u.clamp(0.0, 1.0);
+    let k = RAMP.windows(2).position(|w| u <= w[1].0).unwrap_or(RAMP.len() - 2);
+    let ((ua, a), (ub, b)) = (RAMP[k], RAMP[k + 1]);
+    let f = (u - ua) / (ub - ua);
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * f)
+}
+
+fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+impl Bit {
+    /// Moves it on by `dt`; `false` once it has burnt out.
+    fn step(&mut self, dt: f32) -> bool {
+        self.age += dt;
+        let (drag, lift) = match self.kind {
+            BitKind::Billow => (2.6, 3.2),
+            BitKind::Lick => (1.4, 0.6),
+            BitKind::Spark => (0.9, -2.2),
+            BitKind::Tongue => (0.0, 0.0),
+        };
+        self.vel *= (-drag * dt).exp();
+        self.vel.y += lift * dt;
+        if self.kind == BitKind::Spark {
+            // The updraught tosses them about.
+            let t = self.age * 5.0 + self.seed * TURN;
+            self.vel += Vec3::new((t * 1.3).sin(), 0.5 * (t * 0.9).cos(), (t * 1.1 + 1.7).cos()) * 7.0 * dt;
+        }
+        self.at += self.vel * dt;
+        self.roll += self.spin * dt;
+        self.age < self.life
+    }
+
+    fn draw(&self, canvas: &mut FxCanvas) {
+        let u = self.age / self.life;
+        let grown = 1.0 - (1.0 - u) * (1.0 - u);
+        let size = self.size.0 + (self.size.1 - self.size.0) * grown;
+        let base = Sprite { at: self.at, u, seed: self.seed, roll: self.roll, ..default() };
+        match self.kind {
+            BitKind::Billow => canvas.sprite(
+                Sheet::Billow,
+                Sprite {
+                    size: Vec2::splat(size),
+                    tint: fire_tint(0.12 + 0.8 * u),
+                    fade: smooth(0.0, 0.10, u) * (1.0 - smooth(0.55, 1.0, u)) * 0.85,
+                    cover: 0.55,
+                    ..base
+                },
+            ),
+            BitKind::Lick => canvas.sprite(
+                Sheet::Lick,
+                Sprite {
+                    size: Vec2::new(size * 1.9, size),
+                    axis: Some(self.vel),
+                    tint: fire_tint(0.15 + 0.6 * u),
+                    fade: smooth(0.0, 0.12, u) * (1.0 - smooth(0.6, 1.0, u)) * 0.8,
+                    cover: 0.45,
+                    ..base
+                },
+            ),
+            BitKind::Spark => {
+                let speed = self.vel.length();
+                let glow = (1.0 - u).powf(0.7) * (0.65 + 0.35 * (self.age * 31.0 + self.seed * 40.0).sin());
+                canvas.sprite(
+                    Sheet::Glow,
+                    Sprite {
+                        size: Vec2::new(size * (1.0 + speed * 0.16).min(3.4), size),
+                        axis: Some(self.vel),
+                        tint: [7.0, 3.0 - 1.6 * u, 0.9 - 0.7 * u],
+                        fade: glow,
+                        cover: 0.5,
+                        ..base
+                    },
+                );
+            }
+            BitKind::Tongue => {
+                let lean = Vec3::new((self.roll).sin() * 0.25, 1.0, self.roll.cos() * 0.25);
+                canvas.sprite(
+                    Sheet::Lick,
+                    Sprite {
+                        at: self.at + Vec3::Y * size * 0.42,
+                        size: Vec2::new(size * 1.15, size * 0.8),
+                        axis: Some(lean),
+                        tint: fire_tint(0.18 + 0.5 * u),
+                        fade: smooth(0.0, 0.15, u) * (1.0 - smooth(0.6, 1.0, u)) * 0.9,
+                        cover: 0.4,
+                        ..base
+                    },
+                );
+            }
+        }
+    }
+}
+
+impl LooseFire {
+    /// Lets the oldest go first, so a new jet is never short of fire.
+    fn hold_to(&mut self, most: usize) {
+        if self.bits.len() > most {
+            let extra = self.bits.len() - most;
+            self.bits.sort_by(|a, b| (b.age / b.life).total_cmp(&(a.age / a.life)));
+            self.bits.drain(..extra);
+        }
+    }
+
+    /// Heats the ground at `land`; `true` where nothing burnt before.
+    fn heat(&mut self, land: Vec3, size: f32, turn: f32, dt: f32) -> bool {
+        let radius = 1.9 * size;
+        if let Some(spot) = self.spots.iter_mut().find(|s| s.at.distance(land) < radius * 0.6) {
+            spot.heat = (spot.heat + dt / GROUND_HEATS_SECS).min(1.0);
+            spot.radius = (spot.radius + dt * 0.5).min(radius);
+            spot.fed = true;
+            return false;
+        }
+        if self.spots.len() >= MAX_HOT_SPOTS {
+            self.spots.remove(0);
+        }
+        self.spots.push(HotSpot { at: land, radius: radius * 0.6, turn, heat: dt / GROUND_HEATS_SECS, fed: true });
+        true
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// The jet
+// ---------------------------------------------------------------------------------------
+
+/// What a jet looks like this frame.
+struct Jet {
+    nozzle: Vec3,
+    land: Vec3,
+    size: f32,
+    /// Seconds since it lit, and the stretch of its flight (0..1) that has fuel in it.
+    age: f32,
+    from: f32,
+    to: f32,
+    seed: f32,
+}
+
+impl Jet {
+    /// How far the fire has strayed from the arc by `s` of the way: more and more, and rolling
+    /// along with the fuel.
+    fn stray(&self, s: f32) -> Vec3 {
+        let k = s * s * 0.42 * self.size;
+        let t = self.age * 13.0 - s * 9.0 + self.seed * 40.0;
+        Vec3::new((t * 1.0).sin() + 0.5 * (t * 2.3).sin(), 0.7 * (t * 1.4 + 1.0).sin(), (t * 1.2 + 2.0).cos()) * k
+    }
+
+    fn draw(&self, canvas: &mut FxCanvas, pieces: usize) {
+        if self.to - self.from < 0.01 {
+            return;
+        }
+        let (vel, secs) = fuel_flight(self.nozzle, self.land);
+        let length = self.nozzle.distance(self.land).max(1.0);
+        let band = |wide: fn(f32) -> f32, picture_m: f32, look: &dyn Fn(f32) -> ([f32; 3], f32, f32)| -> Vec<SpinePoint> {
+            (0..=pieces)
+                .map(|i| {
+                    let s = self.from + (self.to - self.from) * i as f32 / pieces as f32;
+                    let (tint, fade, cover) = look(s);
+                    // The front and the cut-off tail are ragged, not sliced.
+                    let ends = smooth(-0.01, 0.10, s - self.from + if self.from > 0.0 { 0.0 } else { 0.1 })
+                        * smooth(-0.01, 0.16, self.to - s + if self.to < 1.0 { 0.0 } else { 0.1 });
+                    SpinePoint {
+                        at: fuel_at(self.nozzle, vel, s * secs) + self.stray(s),
+                        width: wide(s) * self.size,
+                        u: (s * length - self.age * FUEL_SPEED * 0.8) / picture_m + self.seed,
+                        tint,
+                        fade: fade * ends,
+                        cover,
+                    }
+                })
+                .collect()
+        };
+        let pulse = 0.92 + 0.08 * (self.age * 37.0 + self.seed * 9.0).sin();
+        // Skin first: wide, ragged, orange going to red.
+        let skin = band(|s| 0.34 + 2.3 * s.powf(1.15), 7.0 * self.size, &|s| {
+            (fire_tint(0.18 + 0.52 * s), smooth(0.0, 0.10, s) * pulse, 0.7)
+        });
+        canvas.ribbon(Sheet::Sheath, &skin);
+        // A second, slower one, turned over, breaks up the repeat.
+        let mut veil = band(|s| 0.2 + 1.7 * s, 4.6 * self.size, &|s| (fire_tint(0.1 + 0.45 * s), 0.6 * smooth(0.05, 0.3, s), 0.4));
+        for (i, p) in veil.iter_mut().enumerate() {
+            p.u = -p.u * 0.83 + 0.37;
+            p.at.y += 0.12 * (i as f32 * 1.7 + self.age * 9.0).sin() * self.size;
+        }
+        canvas.ribbon(Sheet::Sheath, &veil);
+        // The heart: narrow, white-hot, burnt out before it lands.
+        let heart = band(|s| 0.24 + 0.85 * s, 3.4 * self.size, &|s| {
+            let cool = smooth(0.35, 1.0, s);
+            ([5.5 - 2.8 * cool, 4.2 - 2.9 * cool, 2.4 - 2.0 * cool], (1.0 - 0.55 * cool) * pulse, 0.8)
+        });
+        canvas.ribbon(Sheet::Core, &heart);
+    }
+}
+
+/// The nozzle of `stream` now, from where its shooter is drawn; `None` when he can fire no more.
+fn nozzle_of(
+    stream: &FlameStream,
+    world: &SimWorld,
+    interp: &SimPoseInterpolation,
+    drawn: Option<&DrawnSoldierSpots>,
+) -> Option<Vec3> {
+    let sq = world.squads.get(&stream.squad).filter(|sq| sq.models > 0 && !sq.retreating)?;
+    match &stream.who {
+        Some(who) => (who.model_index < sq.models).then(|| soldier_shot_muzzle(drawn, world, &stream.shot, who)),
+        None => {
+            let (x, z, ..) = interp.squad_pose(sq);
+            let here = ShotEvent { from: (sq.x, sq.z), ..stream.shot };
+            vehicle_flame_nozzle(world, &here).map(|(nozzle, _)| nozzle + Vec3::new(x - sq.x, 0.0, z - sq.z))
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -104,214 +415,193 @@ pub(crate) fn pour_flame_streams(
     shared: Res<SharedAssets>,
     drawn: Option<Res<DrawnSoldierSpots>>,
     options: Option<Res<GameOptions>>,
-    mut pool: Option<ResMut<MuzzleLightPool>>,
+    mut canvas: ResMut<FxCanvas>,
+    mut fire: ResMut<LooseFire>,
     mut vfx: ResMut<CombatVfxState>,
     mut streams: Query<(Entity, &mut FlameStream)>,
 ) {
-    let dt = time.delta_secs().clamp(0.0, 0.1);
     let world = &sim.world;
+    let now = match_secs(world, Some(&interp));
+    let dt = if sim.paused { 0.0 } else { time.delta_secs().clamp(0.0, 0.1) };
+    // Another match, or a replay that jumped: what burnt then is not burning now.
+    if now < fire.clock - 0.5 || now > fire.clock + 2.0 {
+        fire.bits.clear();
+        fire.spots.clear();
+    }
+    fire.clock = now;
     let quality = battle_fx::quality_of(options.as_deref());
-    let share = match quality {
-        GraphicsQuality::Low => 0.5,
-        GraphicsQuality::Medium => 0.75,
-        GraphicsQuality::High => 1.0,
-    };
+    let (share, most, pieces) = fire_budget(quality);
+    // Many jets at once share the sprites instead of cutting each other's short.
+    let share = share * (4.0 / streams.iter().len().max(1) as f32).min(1.0).sqrt();
+    fire.spots.iter_mut().for_each(|s| s.fed = false);
+
     for (entity, mut stream) in &mut streams {
-        stream.left -= dt;
-        let shooter = world.squads.get(&stream.squad).filter(|sq| sq.models > 0 && !sq.retreating);
-        let Some(sq) = shooter.filter(|_| stream.left > 0.0) else {
+        let stale = now < stream.lit - 0.5 || now > stream.until + 2.0;
+        let nozzle = nozzle_of(&stream, world, &interp, drawn.as_deref());
+        if stale || (nozzle.is_none() && stream.drawn.is_none()) {
             commands.entity(entity).despawn();
             continue;
-        };
-        // From where the shooter is drawn now, not from where he opened fire.
-        let (x, z, ..) = interp.squad_pose(sq);
-        let nozzle = match &stream.who {
-            Some(who) if who.model_index < sq.models => soldier_shot_muzzle(drawn.as_deref(), world, &stream.shot, who),
-            Some(_) => {
-                commands.entity(entity).despawn();
-                continue;
-            }
-            None => {
-                let here = ShotEvent { from: (sq.x, sq.z), ..stream.shot };
-                let Some((nozzle, _)) = vehicle_flame_nozzle(world, &here) else {
-                    commands.entity(entity).despawn();
-                    continue;
-                };
-                nozzle + Vec3::new(x - sq.x, 0.0, z - sq.z)
-            }
-        };
-        let size = stream_size(stream.who.is_some());
+        }
+        if stream.shut.is_none() && (nozzle.is_none() || now >= stream.until) {
+            stream.shut = Some(now);
+        }
         let (tx, tz) = stream.shot.to;
-        let land = Vec3::new(tx, world.surface_at(tx, tz) + 0.4, tz);
-        let [gouts, fires, lights] = &mut stream.owed;
-        *gouts += dt * GOUTS_PER_SEC * share;
-        *fires += dt * 5.0 * share;
-        *lights += dt * 12.0;
-        while *gouts >= 1.0 {
-            *gouts -= 1.0;
-            pour_gout(&mut commands, &shared, &mut vfx, nozzle, land, size);
+        let aim = Vec3::new(tx, world.surface_at(tx, tz) + 0.35, tz);
+        // Once shut, the last of the fuel flies where it was sent.
+        let (nozzle, land) = match (stream.shut, nozzle, stream.drawn) {
+            (None, Some(nozzle), Some((_, was))) => (nozzle, was.lerp(aim, 1.0 - (-SWING_PER_SEC * dt).exp())),
+            (None, Some(nozzle), None) => (nozzle, aim),
+            (_, _, Some(last)) => last,
+            _ => continue,
+        };
+        stream.drawn = Some((nozzle, land));
+        let (vel, secs) = fuel_flight(nozzle, land);
+        let age = (now - stream.lit) as f32;
+        let through = |since: f64| ((now - since) as f32 / secs).clamp(0.0, 1.0);
+        let (to, from) = (through(stream.lit), stream.shut.map_or(0.0, through));
+        if from >= 1.0 {
+            commands.entity(entity).despawn();
+            continue;
         }
-        while *fires >= 1.0 {
-            *fires -= 1.0;
-            light_ground(&mut commands, &shared, &mut vfx, land, size);
-        }
-        if *lights >= 1.0 {
-            *lights = 0.0;
-            if quality != GraphicsQuality::Low
-                && let Some(pool) = pool.as_deref_mut()
-            {
-                let flicker = 0.75 + 0.5 * vfx.next_f32();
-                pool.flash(nozzle.lerp(land, 0.55) + Vec3::Y * 0.8, 420_000.0 * size * flicker, 16.0, 0.16);
+        let size = stream_size(stream.who.is_some());
+        let seed = entity.index() as f32 * 0.618_034 % 1.0;
+        Jet { nozzle, land, size, age, from, to, seed }.draw(&mut canvas, pieces);
+
+        let pouring = stream.shut.is_none();
+        let landing = to >= 1.0;
+        let dir = vel.normalize_or(Vec3::Z);
+        let mut roll = || vfx.next_f32();
+        // Billow, lick, spark, ground fire, soot: how many a second.
+        let rates = [
+            if landing { 46.0 } else { 26.0 },
+            if pouring { 16.0 } else { 0.0 },
+            52.0,
+            if landing { 9.0 } else { 0.0 },
+            if landing && quality != GraphicsQuality::Low { 2.4 } else { 0.0 },
+        ];
+        for (kind, rate) in rates.into_iter().enumerate() {
+            stream.owed[kind] += dt * rate * share;
+            while stream.owed[kind] >= 1.0 {
+                stream.owed[kind] -= 1.0;
+                let any = Vec3::new(roll() - 0.5, roll() - 0.5, roll() - 0.5) * 2.0;
+                let s = from + (to - from) * roll();
+                let on_jet = fuel_at(nozzle, vel, s * secs);
+                let new = |kind, at, vel, life, size: (f32, f32), roll: f32, seed| Bit {
+                    kind,
+                    at,
+                    vel,
+                    age: 0.0,
+                    life,
+                    size,
+                    roll: roll * TURN,
+                    spin: (roll - 0.5) * 2.4,
+                    seed,
+                };
+                match kind {
+                    // Two in five burst up where it lands, the others roll off the jet.
+                    0 if landing && roll() < 0.42 => {
+                        let at = land + Vec3::new(any.x, 0.25 + 0.3 * any.y.abs(), any.z) * 0.9 * size;
+                        let vel = (dir * Vec3::new(3.6, 0.0, 3.6) + any * 1.6 + Vec3::Y * (1.2 + 1.6 * roll())) * size.sqrt();
+                        fire.bits.push(new(BitKind::Billow, at, vel, 0.65 + 0.45 * roll(), (0.9 * size, 2.7 * size), roll(), roll()));
+                    }
+                    0 => {
+                        let s = s.max(0.22);
+                        let at = fuel_at(nozzle, vel, s.min(to) * secs) + any * 0.25 * s * size;
+                        let v = vel * 0.42 + any * 1.4 * s + Vec3::Y * 0.8;
+                        let wide = (0.35 + 1.0 * s) * size;
+                        fire.bits.push(new(BitKind::Billow, at, v, 0.38 + 0.3 * roll(), (wide, wide * 1.9), roll(), roll()));
+                    }
+                    1 => {
+                        let v = vel * 0.75 + any * 2.6 * (0.3 + s);
+                        let wide = (0.45 + 0.9 * s) * size;
+                        fire.bits.push(new(BitKind::Lick, on_jet, v, 0.24 + 0.2 * roll(), (wide, wide * 1.7), roll(), roll()));
+                    }
+                    2 => {
+                        let (at, v) = if landing && roll() < 0.6 {
+                            (land + any * 0.5 * size, dir * 3.0 + any * 3.2 + Vec3::Y * (3.0 + 4.5 * roll()))
+                        } else {
+                            (on_jet, vel * (0.35 + 0.3 * roll()) + any * 2.6 + Vec3::Y * 1.6)
+                        };
+                        let wide = 0.11 + 0.09 * roll();
+                        fire.bits.push(new(BitKind::Spark, at, v, 0.8 + 1.1 * roll(), (wide, wide * 0.55), roll(), roll()));
+                    }
+                    3 => {
+                        let (a, r) = (roll() * TURN, 1.7 * roll().sqrt() * size);
+                        let (x, z) = (land.x + a.cos() * r, land.z + a.sin() * r);
+                        let at = Vec3::new(x, world.surface_at(x, z), z);
+                        let tall = (0.9 + 0.9 * roll()) * size;
+                        fire.bits.push(new(BitKind::Tongue, at, Vec3::ZERO, 0.8 + 1.4 * roll(), (tall, tall * 0.6), roll(), roll()));
+                    }
+                    _ => {
+                        let spec = PuffSpec::new(SmokeTone::DarkSoot, 2.0 + 1.2 * roll(), 0.8 * size, 3.0 * size)
+                            .vel(Vec3::new(0.5 * dir.x, 2.0 + roll(), 0.5 * dir.z))
+                            .buoyancy(0.5)
+                            .drag(0.25)
+                            .fade_in(0.25)
+                            .opacity(0.2)
+                            .turbulence(0.6)
+                            .spin((roll() - 0.5) * 0.6);
+                        spawn_volumetric_puff(&mut commands, &shared, land + Vec3::Y * 1.9 * size, spec, roll());
+                    }
+                }
             }
         }
+
+        // The burst it lights with.
+        let flare = if pouring { 1.0 - smooth(0.0, IGNITION_SECS, age) } else { 0.0 };
+        let flicker = 0.86 + 0.09 * (age * 41.0 + seed * 7.0).sin() + 0.05 * (age * 67.0).cos();
+        let halo = |at: Vec3, wide: f32, fade: f32| Sprite {
+            at,
+            size: Vec2::splat(wide * size),
+            tint: [1.0, 0.46, 0.14],
+            fade: fade * flicker,
+            ..default()
+        };
+        if pouring {
+            canvas.sprite(Sheet::Glow, halo(nozzle, 1.3 + 2.6 * flare, 0.9 + 1.6 * flare));
+            canvas.sprite(Sheet::Glow, Sprite { tint: [5.0, 4.0, 2.4], ..halo(nozzle, 0.35 + 0.9 * flare, 0.8) });
+        }
+        canvas.sprite(Sheet::Glow, halo(fuel_at(nozzle, vel, 0.5 * (from + to) * secs), 5.5, 0.16));
+        if landing {
+            canvas.sprite(Sheet::Glow, halo(land + Vec3::Y * 0.6 * size, 7.0, 0.30));
+            if fire.heat(land, size, seed * TURN, dt) && !sim.paused {
+                spawn_burn_mark(&mut commands, &shared, &mut vfx, land - Vec3::Y * 0.35, 1.7 * size);
+            }
+        }
+        let key = entity.to_bits();
+        let lights = 0.5 * (from + to) + 0.22 * (to - from);
+        canvas.light(FxLight {
+            key,
+            at: fuel_at(nozzle, vel, lights * secs) + Vec3::Y * 2.0 * size,
+            color: [1.0, 0.45, 0.13],
+            lumens: 3_000_000.0 * size * size * flicker * (0.45 + 0.55 * (to - from)) * (1.0 + 0.8 * flare),
+            range: 20.0 * size.sqrt(),
+            needed: false,
+        });
     }
-}
 
-/// One gout of burning fuel on its way from `nozzle` to `land`.
-fn pour_gout(commands: &mut Commands, shared: &SharedAssets, vfx: &mut CombatVfxState, nozzle: Vec3, land: Vec3, size: f32) {
-    let mut wide = |m: f32| (vfx.next_f32() - 0.5) * m;
-    let stray = Vec3::new(wide(1.5), wide(0.5), wide(1.5)) * size;
-    let (turn, spin, core) = (wide(TURN), wide(3.0), wide(1.0) > 0.05);
-    let (vel, secs) = fuel_flight(nozzle, land + stray);
-    let along = Quat::from_rotation_arc(Vec3::Y, vel.normalize_or(Vec3::Y)) * Quat::from_rotation_y(turn);
-    let mut card = |mat: &Handle<StandardMaterial>, life: f32, from: f32, to: f32| {
-        commands.spawn((
-            Mesh3d(shared.flame_card_mesh.clone()),
-            MeshMaterial3d(mat.clone()),
-            Transform::from_translation(nozzle).with_rotation(along).with_scale(Vec3::splat(from)),
-            bevy::pbr::NotShadowCaster,
-            bevy::pbr::NotShadowReceiver,
-            CombatVfxParticle {
-                vel,
-                age: 0.0,
-                max_age: life,
-                start_scale: from,
-                end_scale: to,
-                gravity: FUEL_FALL,
-                spin,
-            },
-            MapScopedEntity,
-        ));
-    };
-    card(&shared.mat_flame_jet, secs * 1.1, 0.16 * size, 0.95 * size);
-    if core {
-        card(&shared.mat_flame_core, secs * 0.6, 0.10 * size, 0.34 * size);
+    let LooseFire { bits, spots, .. } = &mut *fire;
+    bits.retain_mut(|b| b.step(dt));
+    for spot in spots.iter_mut().filter(|s| !s.fed) {
+        spot.heat -= dt / GROUND_COOLS_SECS;
     }
-}
-
-const TURN: f32 = std::f32::consts::TAU;
-
-/// Fire and soot where the fuel comes down.
-fn light_ground(commands: &mut Commands, shared: &SharedAssets, vfx: &mut CombatVfxState, land: Vec3, size: f32) {
-    let a = vfx.next_f32() * TURN;
-    let r = (0.3 + 1.3 * vfx.next_f32()) * size;
-    let h = (0.9 + 0.6 * vfx.next_f32()) * size;
-    commands.spawn((
-        Mesh3d(shared.flame_card_mesh.clone()),
-        MeshMaterial3d(shared.mat_flame_jet.clone()),
-        Transform::from_translation(land + Vec3::new(a.cos() * r, h * 0.45 - 0.3, a.sin() * r))
-            .with_rotation(Quat::from_rotation_y(a))
-            .with_scale(Vec3::splat(h * 0.6)),
-        bevy::pbr::NotShadowCaster,
-        CombatVfxParticle {
-            vel: Vec3::Y * 0.25,
-            age: 0.0,
-            max_age: FLAME_GROUND_FIRE_SECS * (0.5 + 0.5 * vfx.next_f32()),
-            start_scale: h * 0.65,
-            end_scale: h * 0.2,
-            gravity: 0.0,
-            spin: 0.6,
-        },
-        MapScopedEntity,
-    ));
-    if vfx.next_f32() < 0.35 {
-        let spec = PuffSpec::new(SmokeTone::DarkSoot, 2.2 + vfx.next_f32(), 0.8, 3.2)
-            .vel(Vec3::new(0.3, 1.8 + vfx.next_f32(), 0.2))
-            .buoyancy(0.4)
-            .drag(0.25)
-            .opacity(0.5)
-            .turbulence(0.5)
-            .spin((vfx.next_f32() - 0.5) * 0.6);
-        let seed = vfx.next_f32();
-        spawn_volumetric_puff(commands, shared, land + Vec3::Y * 1.2, spec, seed);
+    spots.retain(|s| s.heat > 0.0);
+    fire.hold_to(most);
+    for bit in &fire.bits {
+        bit.draw(&mut canvas);
+    }
+    let ground = |x: f32, z: f32| world.surface_at(x, z);
+    for (i, s) in fire.spots.iter().enumerate() {
+        let at = Vec2::new(s.at.x, s.at.z);
+        let glow = s.heat * s.heat * (0.85 + 0.15 * (now as f32 * 7.0 + i as f32 * 2.1).sin());
+        let hue = fire_tint(0.95 - 0.7 * s.heat);
+        canvas.patch(Sheet::Crust, at, s.radius, s.turn, ground, hue, (s.heat * 1.4).min(1.0), 0.25);
+        // Light on the ground round about: all there is of it where the quality has no lamps.
+        let spill = if quality == GraphicsQuality::Low { 0.34 } else { 0.13 };
+        canvas.patch(Sheet::Glow, at, s.radius * 2.9, 0.0, ground, [1.0, 0.36, 0.09], glow * spill, 0.0);
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::FogPov;
-    use crate::m21_render_clarity_tests::sim_with;
-    use std::time::Duration;
-
-    /// Fuel leaves the nozzle, rises over the straight line and comes down where it was aimed.
-    #[test]
-    fn fuel_flies_a_shallow_arc_to_its_target() {
-        for reach in [4.0, 12.0, 25.0] {
-            let (from, to) = (Vec3::Y * 1.4, Vec3::new(0.0, 0.2, reach));
-            let (vel, secs) = fuel_flight(from, to);
-            let at = |t: f32| from + vel * t - Vec3::Y * 0.5 * FUEL_FALL * t * t;
-            assert!(at(secs).distance(to) < 1e-3, "{reach} m");
-            assert!(at(secs * 0.5).y > from.lerp(to, 0.5).y, "{reach} m: it arcs");
-            assert!(at(secs * 0.5).y < from.y + 1.5, "{reach} m: but shallow");
-        }
-        assert!(stream_size(true) < stream_size(false), "a man's jet is smaller than a tank's");
-    }
-
-    /// One shot of a KV-8: the jet pours for the whole burst, a second shot keeps it going
-    /// without a second jet beside it, and it stops with the tank.
-    #[test]
-    fn one_shot_pours_for_the_whole_burst() {
-        let mut world = SimWorld::from_map(crate::fog::tests::flat_map(), 7);
-        let id = world.spawn_squad(0, poz2_sim::SquadRole::LightTank).expect("a tank");
-        let sq = world.squads.get_mut(&id).unwrap();
-        sq.retail_squad = "kv-8_mp".into();
-        sq.weapon.name = poz2_sim::vehicles::kv8_weapons::KV8_FLAME_WEAPON_NAME.into();
-        sq.weapon.burst_duration_secs = 3.0;
-        let from = (sq.x, sq.z);
-        let shot = ShotEvent {
-            from,
-            to: (from.0, from.1 + 18.0),
-            team: 0,
-            is_cannon: false,
-            hit: true,
-            penetrated: false,
-            is_sniper: false,
-            sniper_kill: false,
-            weapon_stem: poz2_sim::combat::weapon_stem::WeaponStem::EMPTY,
-            ..Default::default()
-        };
-        let mut ecs = World::new();
-        ecs.insert_resource(sim_with(world, FogPov::ObserverAll));
-        ecs.init_resource::<SimPoseInterpolation>();
-        ecs.init_resource::<SharedAssets>();
-        ecs.init_resource::<CombatVfxState>();
-        ecs.init_resource::<Time>();
-        let open = move |mut commands: Commands, sim: Res<SimResource>, mut streams: Query<&mut FlameStream>| {
-            open_stream(&mut commands, &mut streams, &sim.world, id, None, &shot);
-        };
-        let open = ecs.register_system(open);
-        ecs.run_system(open).unwrap();
-        let mut frame = Schedule::default();
-        frame.add_systems(pour_flame_streams);
-        let mut poured = |ecs: &mut World, frames: usize| {
-            let count = |ecs: &mut World| ecs.query::<&CombatVfxParticle>().iter(ecs).count();
-            let before = count(ecs);
-            for _ in 0..frames {
-                ecs.resource_mut::<Time>().advance_by(Duration::from_millis(16));
-                frame.run(ecs);
-            }
-            count(ecs) - before
-        };
-        for tenth in 0..12 {
-            assert!(poured(&mut ecs, 6) >= 5, "no gap in the jet at {tenth}");
-        }
-        ecs.run_system(open).unwrap();
-        assert_eq!(ecs.query::<&FlameStream>().iter(&ecs).count(), 1, "one jet a nozzle");
-        poured(&mut ecs, 60 * 4);
-        assert_eq!(poured(&mut ecs, 30), 0, "the burst is over");
-        ecs.run_system(open).unwrap();
-        ecs.resource_mut::<SimResource>().world.squads.remove(&id);
-        assert_eq!(poured(&mut ecs, 10), 0, "nor does a dead tank burn on");
-    }
-}
+#[path = "flame_streams_tests.rs"]
+mod tests;

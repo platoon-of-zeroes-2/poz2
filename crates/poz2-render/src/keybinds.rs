@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::input::PlayerControlState;
 use crate::ui_chrome::{Chrome, Plate};
+use crate::unsaved_prompt::{UnsavedChoice, UnsavedIn, UnsavedPrompt, UnsavedPromptRoot, spawn_unsaved_prompt};
 
 /// Second tap within this window counts as a double-tap.
 pub const DOUBLE_TAP_SECS: f64 = 0.4;
@@ -43,7 +44,7 @@ const SCRIM: Color = Color::srgba(0.01, 0.012, 0.014, 0.72);
 const AMBER: Color = Color::srgb(0.95, 0.74, 0.28);
 const AMBER_BG: Color = Color::srgba(0.46, 0.32, 0.08, 0.98);
 const AMBER_INK: Color = Color::srgb(0.16, 0.1, 0.02);
-const WARN: Color = Color::srgb(0.86, 0.42, 0.36);
+pub(crate) const WARN: Color = Color::srgb(0.86, 0.42, 0.36);
 
 /// One mappable order. Declaration order is the JSON object order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -494,25 +495,46 @@ impl KeyAction {
     pub fn is_grid_slot(self) -> bool {
         COMMAND_GRID.contains(&self)
     }
+
+    /// Its tile answers to the order's own key in every layout, not to the key of its place on
+    /// the grid. Reverse Move stands where Attack Ground does, and that place's key turns the
+    /// camera; retail's own key for it is `reverseMove` of `data/game/keydefaults.lua` (#145).
+    pub fn keeps_own_key(self) -> bool {
+        self == KeyAction::ReverseDrive
+    }
+
+    fn is_camera_rotate(self) -> bool {
+        matches!(self, KeyAction::CameraRotateLeft | KeyAction::CameraRotateRight)
+    }
+
+    /// The command-card position this order always has on a squad's card, for the orders
+    /// that have one ([`poz2_sim::abilities::command_card`]'s top row).
+    pub fn home_slot(self) -> Option<usize> {
+        use poz2_sim::abilities::command_card as card;
+        match self {
+            KeyAction::AttackMove => Some(card::SLOT_ATTACK_MOVE),
+            KeyAction::Stop => Some(card::SLOT_STOP),
+            KeyAction::AttackGround | KeyAction::ReverseDrive => Some(card::SLOT_GROUND_OR_REVERSE),
+            KeyAction::Retreat => Some(card::SLOT_RETREAT),
+            _ => None,
+        }
+    }
 }
 
 /// Whether `a` and `b` may not share one chord.
 ///
-/// Grid positions are the command card itself, so a grid key may also be a unit order
-/// or a camera-rotate tap (retail does the same). Grid keys must still differ from one
-/// another, and nothing may share a camera-pan key.
+/// A grid key presses the tile at its place on the command card, so nothing else may answer
+/// to it. The one exception is turning the camera: a held key turns it, a tap presses the
+/// tile (`camera_rotate_delta`), as in retail.
+///
+/// Reverse Move is the one order whose tile goes by the order's own key ([`KeyAction::keeps_own_key`]),
+/// so it may have a key that presses other tiles on other cards: the open card decides
+/// (`tile_keys::sync_tile_keys`).
 pub fn actions_conflict(a: KeyAction, b: KeyAction) -> bool {
-    if a == b {
-        return false;
-    }
-    if a.is_camera_pan() || b.is_camera_pan() {
-        return true;
-    }
-    match (a.is_grid_slot(), b.is_grid_slot()) {
-        (true, true) => true,
-        (true, false) | (false, true) => false,
-        (false, false) => true,
-    }
+    let on_a_tile = |k: KeyAction| k.is_grid_slot() || k.keeps_own_key();
+    let tap_or_hold = (on_a_tile(a) && b.is_camera_rotate()) || (on_a_tile(b) && a.is_camera_rotate());
+    let card_decides = (a.is_grid_slot() && b.keeps_own_key()) || (b.is_grid_slot() && a.keeps_own_key());
+    a != b && !tap_or_hold && !card_decides
 }
 
 /// Every pair of actions in `bindings` that [`actions_conflict`] and share a bound chord.
@@ -620,7 +642,7 @@ pub enum HotkeyPreset {
     /// Arrow keys pan, `Q` / `E` rotate, retail `QWER / ASDF / ZXCV` command grid.
     #[default]
     GridDefault,
-    /// `W` / `A` / `S` / `D` pan the camera; every order that used those keys moves.
+    /// `W` / `A` / `S` / `D` pan the camera; the command grid slides clear of those keys.
     WasdCamera,
     /// Arrow keys pan, retail mnemonic unit hotkeys, no grid-position keys.
     Classic,
@@ -651,8 +673,30 @@ fn bare(key: &str) -> KeyChord {
     }
 }
 
-/// Every action's chord in `preset`.
+/// Every action's chord in `preset`. An order whose letter is also a grid key — or whose
+/// fixed command-card tile already has a grid key (like Retreat `R` and Attack Ground `E`
+/// in retail Grid Keys) — has no separate Classic key of its own there. Not so an order that
+/// [`KeyAction::keeps_own_key`].
 pub fn preset_bindings(preset: HotkeyPreset) -> BTreeMap<KeyAction, KeyChord> {
+    let mut map = letter_layout(preset);
+    let grid: Vec<KeyChord> = COMMAND_GRID.iter().filter_map(|slot| map.get(slot).cloned()).collect();
+    for order in UNIT_ORDERS.iter().filter(|order| !order.keeps_own_key()) {
+        let on_bound_grid_home = order
+            .home_slot()
+            .is_some_and(|slot| map.get(&COMMAND_GRID[slot]).is_some_and(KeyChord::is_bound));
+        if let Some(chord) = map
+            .get_mut(order)
+            .filter(|c| c.is_bound() && (on_bound_grid_home || grid.iter().any(|g| g.same_chord(c))))
+        {
+            *chord = KeyChord::unbound();
+        }
+    }
+    map
+}
+
+/// `preset` with every order on its own letter, grid key or not. The presets were saved like
+/// this up to 0.96.1, so it is also what tells a default in an old file from a choice.
+fn letter_layout(preset: HotkeyPreset) -> BTreeMap<KeyAction, KeyChord> {
     let mut map: BTreeMap<KeyAction, KeyChord> = KeyAction::ALL
         .into_iter()
         .map(|action| (action, action.default_chord()))
@@ -707,15 +751,79 @@ pub fn preset_bindings(preset: HotkeyPreset) -> BTreeMap<KeyAction, KeyChord> {
     map
 }
 
+/// `loaded` with the actions it does not mention on their `preset` chords, and no chord left
+/// that does two things. The list names the actions that lost their key to that.
 fn merge_with_defaults(
     mut loaded: BTreeMap<KeyAction, KeyChord>,
     preset: HotkeyPreset,
-) -> BTreeMap<KeyAction, KeyChord> {
-    for (action, chord) in preset_bindings(preset) {
-        loaded.entry(action).or_insert(chord);
+) -> (BTreeMap<KeyAction, KeyChord>, Vec<KeyAction>) {
+    for (action, chord) in letter_layout(preset) {
+        // An action newer than the file does not take a key the player gave to another. Between
+        // a grid key and another action, `give_shared_chords_to_one` decides.
+        let taken = !action.is_grid_slot()
+            && loaded
+                .iter()
+                .any(|(other, c)| !other.is_grid_slot() && actions_conflict(action, *other) && c.same_chord(&chord));
+        loaded.entry(action).or_insert(if taken { KeyChord::unbound() } else { chord });
     }
     reach_the_tactical_map(&mut loaded);
-    loaded
+    give_back_own_keys(&mut loaded, preset);
+    unbind_grid_home_letters(&mut loaded, preset);
+    let lost = give_shared_chords_to_one(&mut loaded, preset);
+    (loaded, lost)
+}
+
+/// Drop leftover Classic letters (e.g. `T` for Retreat, `G` for Attack Ground) when loading
+/// a grid preset whose home tile is already bound, unless the player picked a custom key.
+fn unbind_grid_home_letters(loaded: &mut BTreeMap<KeyAction, KeyChord>, preset: HotkeyPreset) {
+    let legacy = letter_layout(preset);
+    for order in UNIT_ORDERS.iter().filter(|order| !order.keeps_own_key()) {
+        let on_bound_grid_home = order
+            .home_slot()
+            .is_some_and(|slot| loaded.get(&COMMAND_GRID[slot]).is_some_and(KeyChord::is_bound));
+        if on_bound_grid_home && loaded.get(order) == legacy.get(order) {
+            loaded.insert(*order, KeyChord::unbound());
+        }
+    }
+}
+
+/// Up to 0.96.1 a grid key could also be another action's key. One of the two gives way: the
+/// one still on its preset key when the player chose the other, else the order, since the
+/// press went to the tile. Returns the actions that lost a key they keep in `preset` or that
+/// the player had chosen.
+fn give_shared_chords_to_one(loaded: &mut BTreeMap<KeyAction, KeyChord>, preset: HotkeyPreset) -> Vec<KeyAction> {
+    let (was, is) = (letter_layout(preset), preset_bindings(preset));
+    let mut lost = Vec::new();
+    for slot in COMMAND_GRID {
+        for other in KeyAction::ALL {
+            let Some(chord) = loaded.get(slot).filter(|c| c.is_bound()).cloned() else {
+                break;
+            };
+            if !actions_conflict(*slot, other) || !loaded.get(&other).is_some_and(|c| c.same_chord(&chord)) {
+                continue;
+            }
+            let chosen = |action: &KeyAction| was.get(action) != Some(&chord);
+            let loser = if chosen(&other) && !chosen(slot) { *slot } else { other };
+            if chosen(&loser) || is.get(&loser) == Some(&chord) {
+                lost.push(loser);
+            }
+            loaded.insert(loser, KeyChord::unbound());
+        }
+    }
+    lost
+}
+
+/// The first 0.96.2 builds left Reverse Move without a key in the layouts whose grid uses its
+/// letter. It gets the key back unless something else has it now.
+fn give_back_own_keys(loaded: &mut BTreeMap<KeyAction, KeyChord>, preset: HotkeyPreset) {
+    let layout = letter_layout(preset);
+    for order in UNIT_ORDERS.iter().filter(|order| order.keeps_own_key()) {
+        let Some(chord) = layout.get(order) else { continue };
+        let taken = loaded.iter().any(|(other, c)| actions_conflict(*order, *other) && c.same_chord(chord));
+        if !taken && loaded.get(order).is_none_or(|c| !c.is_bound()) {
+            loaded.insert(*order, chord.clone());
+        }
+    }
 }
 
 /// A file from when the tactical map had only Numpad 0 gets the key beside the 1 as well,
@@ -740,16 +848,23 @@ struct KeybindFile {
     bindings: BTreeMap<KeyAction, KeyChord>,
 }
 
-fn keybind_file_from_json(
-    text: &str,
-) -> Result<(HotkeyPreset, BTreeMap<KeyAction, KeyChord>), serde_json::Error> {
-    let file: KeybindFile = serde_json::from_str(text)?;
-    Ok((file.preset, merge_with_defaults(file.bindings, file.preset)))
+/// A keybind file as the client uses it.
+struct LoadedKeybinds {
+    preset: HotkeyPreset,
+    bindings: BTreeMap<KeyAction, KeyChord>,
+    /// Actions whose key now belongs to another ([`give_shared_chords_to_one`]).
+    lost: Vec<KeyAction>,
+}
+
+fn keybind_file_from_json(text: &str) -> Result<LoadedKeybinds, serde_json::Error> {
+    let KeybindFile { preset, bindings } = serde_json::from_str(text)?;
+    let (bindings, lost) = merge_with_defaults(bindings, preset);
+    Ok(LoadedKeybinds { preset, bindings, lost })
 }
 
 #[cfg(test)]
 fn bindings_from_json(text: &str) -> Result<BTreeMap<KeyAction, KeyChord>, serde_json::Error> {
-    keybind_file_from_json(text).map(|(_, bindings)| bindings)
+    keybind_file_from_json(text).map(|file| file.bindings)
 }
 
 /// Environment override for the keybind file (tests and portable installs).
@@ -808,11 +923,10 @@ pub struct KeybindConfig {
     /// File [`Self::save`] writes. `None` means [`resolve_keybind_path`]'s answer
     /// (in unit tests, `None` writes nothing so no test touches the real file).
     pub save_path: Option<PathBuf>,
-    /// Milestone 39: the fixed 4x3 squad card is showing (`gui::sync_fixed_command_card`
-    /// sets it every frame), so each grid key presses the tile printed with it, even
-    /// where the key is also a unit order (`A` Attack Move, `S` Stop, `R` Reinforce ...).
-    /// The order stays on the card at its grid position. Runtime-only, never saved.
-    pub grid_owns_unit_keys: bool,
+    /// The layout as it was when the window opened, which the file still has. Runtime-only.
+    pub(crate) before: Option<(HotkeyPreset, BTreeMap<KeyAction, KeyChord>)>,
+    /// The window asks what to do with unsaved changes ([`crate::unsaved_prompt`]).
+    pub(crate) asking: bool,
 }
 
 /// The name the Milestone 21 brief uses for the hotkey resource.
@@ -830,7 +944,8 @@ impl Default for KeybindConfig {
             last_backspace_time: f64::NEG_INFINITY,
             last_group_press: None,
             save_path: None,
-            grid_owns_unit_keys: false,
+            before: None,
+            asking: false,
         }
     }
 }
@@ -869,9 +984,13 @@ impl KeybindConfig {
         };
         match std::fs::read_to_string(path) {
             Ok(text) => match keybind_file_from_json(&text) {
-                Ok((preset, bindings)) => {
+                Ok(LoadedKeybinds { preset, bindings, lost }) => {
                     cfg.preset = preset;
                     cfg.bindings = bindings;
+                    if !lost.is_empty() {
+                        let names: Vec<&str> = lost.iter().map(|a| a.title()).collect();
+                        cfg.status_msg = format!("One key did two things. Now without a key: {}.", names.join(", "));
+                    }
                 }
                 Err(err) => {
                     cfg.status_msg = format!("Could not read keybinds ({err}). Using defaults.");
@@ -914,13 +1033,56 @@ impl KeybindConfig {
         self.listening_for = None;
     }
 
-    /// Switch to `preset` and write the file at once.
+    /// Switch to `preset`. The window writes the file when the player saves.
     pub fn apply_preset(&mut self, preset: HotkeyPreset) {
         self.set_preset(preset);
         self.status_msg = format!("{} preset applied.", preset.title());
-        if let Err(err) = self.save() {
-            self.status_msg = format!("{} preset applied. Save failed: {err}", preset.title());
+    }
+
+    /// A hotkey was changed in the open window and is not saved.
+    pub(crate) fn is_edited(&self) -> bool {
+        self.before.as_ref().is_some_and(|(preset, bindings)| *preset != self.preset || *bindings != self.bindings)
+    }
+
+    /// One press of Escape: out of the capture of a key, out of the question about unsaved
+    /// changes, or out of the window, which asks that question when there are any.
+    pub(crate) fn step_back(&mut self) {
+        if self.listening_for.take().is_some() {
+            self.status_msg = "Remap cancelled.".to_string();
+        } else if self.asking {
+            self.asking = false;
+        } else {
+            self.ask_or_close();
         }
+    }
+
+    /// Close the window, or ask about unsaved changes.
+    fn ask_or_close(&mut self) {
+        self.listening_for = None;
+        self.asking = self.is_edited();
+        self.modal_open = self.asking;
+    }
+
+    /// Write the file. `false`, with the reason in [`Self::status_msg`], when it cannot be: the
+    /// changes are in use and still count as unsaved.
+    pub(crate) fn keep_edits(&mut self) -> bool {
+        self.asking = false;
+        if let Err(err) = self.save() {
+            self.status_msg = format!("Save failed: {err}");
+            return false;
+        }
+        self.before = None;
+        self.status_msg = "Keybinds saved.".to_string();
+        true
+    }
+
+    /// The layout the window opened on is back.
+    fn drop_edits(&mut self) {
+        if let Some((preset, bindings)) = self.before.take() {
+            (self.preset, self.bindings) = (preset, bindings);
+        }
+        self.asking = false;
+        self.status_msg = "Changes discarded.".to_string();
     }
 
     /// `true` while every chord still matches [`Self::preset`].
@@ -928,40 +1090,35 @@ impl KeybindConfig {
         self.bindings == preset_bindings(self.preset)
     }
 
-    /// Put every action back on the Grid Default chord and write the file.
+    /// Put every action back on the Grid Default chord.
     pub fn reset_defaults(&mut self) {
         self.set_preset(HotkeyPreset::GridDefault);
         self.status_msg = "Restored Company of Heroes 2 defaults.".to_string();
-        if let Err(err) = self.save() {
-            self.status_msg = format!("Restored defaults. Save failed: {err}");
-        }
     }
 
     /// Bind `action` to `chord`. Another action that would fire on the same chord
     /// takes `action`'s old chord (a swap); when that old chord would clash too, the
-    /// other action is left unbound. Returns the action that moved, if any.
-    pub fn rebind(&mut self, action: KeyAction, chord: KeyChord) -> Option<(KeyAction, KeyChord)> {
-        let old = self
-            .bindings
-            .get(&action)
-            .cloned()
-            .unwrap_or_else(KeyChord::unbound);
-        let clash = KeyAction::ALL.into_iter().find(|other| {
-            *other != action
-                && actions_conflict(action, *other)
-                && self.bindings.get(other).is_some_and(|c| c.same_chord(&chord))
-        });
+    /// other action is left unbound. Returns the actions that moved: two, when the key was
+    /// a grid key that also turned the camera.
+    pub fn rebind(&mut self, action: KeyAction, chord: KeyChord) -> Vec<(KeyAction, KeyChord)> {
+        let users = |bindings: &BTreeMap<KeyAction, KeyChord>, of: KeyAction, chord: &KeyChord| -> Vec<KeyAction> {
+            let clash = |other: &KeyAction| {
+                actions_conflict(of, *other) && bindings.get(other).is_some_and(|c| c.is_bound() && c.same_chord(chord))
+            };
+            KeyAction::ALL.into_iter().filter(clash).collect()
+        };
+        let old = self.bindings.get(&action).cloned().unwrap_or_else(KeyChord::unbound);
+        let clashes = users(&self.bindings, action, &chord);
         self.bindings.insert(action, chord);
-        let other = clash?;
-        let old_free = old.is_bound()
-            && !KeyAction::ALL.into_iter().any(|third| {
-                third != other
-                    && actions_conflict(other, third)
-                    && self.bindings.get(&third).is_some_and(|c| c.same_chord(&old))
-            });
-        let moved = if old_free { old } else { KeyChord::unbound() };
-        self.bindings.insert(other, moved.clone());
-        Some((other, moved))
+        clashes
+            .into_iter()
+            .map(|other| {
+                let free = old.is_bound() && users(&self.bindings, other, &old).is_empty();
+                let moved = if free { old.clone() } else { KeyChord::unbound() };
+                self.bindings.insert(other, moved.clone());
+                (other, moved)
+            })
+            .collect()
     }
 
     /// Chord bound to a camera-pan action that equals `chord`.
@@ -988,42 +1145,35 @@ impl KeybindConfig {
         action.is_camera_pan() && self.held(action, keys)
     }
 
-    /// Command-grid position (`0..12`) whose key was just pressed, or `None`.
-    ///
-    /// A grid key that is also a camera-pan key never fires a tile. While squads are
-    /// selected (`squads_selected`), a grid key that is also bound to a unit order
-    /// belongs to that order, so one press never runs both.
-    pub fn grid_slot_just_pressed(
-        &self,
-        keys: &ButtonInput<KeyCode>,
-        squads_selected: bool,
-    ) -> Option<usize> {
-        COMMAND_GRID.iter().enumerate().find_map(|(slot, action)| {
-            let chord = self.bindings.get(action)?;
-            if !chord.just_pressed(keys) || self.camera_pan_owns(chord) {
-                return None;
-            }
-            let order_owns = squads_selected
-                && !self.grid_owns_unit_keys
-                && UNIT_ORDERS.iter().any(|order| {
-                    self.bindings
-                        .get(order)
-                        .is_some_and(|c| c.is_bound() && c.same_chord(chord))
-                });
-            (!order_owns).then_some(slot)
-        })
+    /// The chord that fires `action`, if it has one that does not pan the camera instead.
+    pub fn live_chord(&self, action: KeyAction) -> Option<&KeyChord> {
+        self.bindings.get(&action).filter(|c| c.is_bound() && (action.is_camera_pan() || !self.camera_pan_owns(c)))
     }
 
-    /// Label for a tile printed with the retail grid letter `retail`: the key the
-    /// player bound to that grid position, or `retail` itself when the letter is not
-    /// a grid position or the position is unbound (Classic keeps mnemonic letters).
-    pub fn grid_label_for(&self, retail: &str) -> String {
-        let Some(slot) = GRID_RETAIL_LETTERS.iter().position(|l| *l == retail) else {
-            return retail.to_string();
-        };
-        match self.bindings.get(&COMMAND_GRID[slot]) {
-            Some(chord) if chord.is_bound() => chord.label(),
-            _ => retail.to_string(),
+    /// The one answer to "which key presses this tile": the letter drawn on it, the key in its
+    /// tooltip and the press itself all come from here (#126). The key of the grid position the
+    /// tile sits on, else, in a layout without that grid key (Classic), the own key of the
+    /// order the tile gives.
+    pub fn tile_chord(&self, slot: Option<usize>, order: Option<KeyAction>) -> Option<&KeyChord> {
+        slot.and_then(|slot| self.live_chord(*COMMAND_GRID.get(slot)?)).or_else(|| self.live_chord(order?))
+    }
+
+    /// The key that gives order `action` whatever the card shows: its own, else that of the
+    /// command-card position it always has. `None` for an order whose tile moves about.
+    pub fn order_chord(&self, action: KeyAction) -> Option<&KeyChord> {
+        self.live_chord(action).or_else(|| self.tile_chord(Some(action.home_slot()?), None))
+    }
+
+    /// The key of `action` in a row of the Hotkeys window. An order without a key of its own
+    /// still answers to its command-card tile, so the row says that instead of `Unbound`.
+    pub fn row_label(&self, action: KeyAction) -> String {
+        if self.live_chord(action).is_some() || !UNIT_ORDERS.contains(&action) {
+            return self.label(action);
+        }
+        match self.order_chord(action) {
+            Some(chord) => format!("{} (tile)", chord.label()),
+            None if COMMAND_GRID.iter().any(|slot| self.live_chord(*slot).is_some()) => "On its tile".to_string(),
+            None => self.label(action),
         }
     }
 
@@ -1035,7 +1185,7 @@ impl KeybindConfig {
             .flat_map(|(section, actions)| {
                 actions
                     .iter()
-                    .map(move |action| (*section, *action, action.title(), self.label(*action)))
+                    .map(move |action| (*section, *action, action.title(), self.row_label(*action)))
             })
             .collect()
     }
@@ -1043,24 +1193,22 @@ impl KeybindConfig {
     /// `true` on the frame `action`'s chord goes down. A chord that is also a
     /// camera-pan key only ever pans, so no unit order double-fires with the camera.
     pub fn just_pressed(&self, action: KeyAction, keys: &ButtonInput<KeyCode>) -> bool {
-        self.bindings.get(&action).is_some_and(|chord| {
-            chord.just_pressed(keys)
-                && (action.is_camera_pan() || !self.camera_pan_owns(chord))
-                && !self.grid_takes_order_chord(action, chord)
+        self.live_chord(action).is_some_and(|chord| {
+            // Shared with a place on the card, the key is that of whichever tile shows it.
+            let on_the_card = action.keeps_own_key()
+                && COMMAND_GRID.iter().any(|slot| self.live_chord(*slot).is_some_and(|key| key.same_chord(chord)));
+            !on_the_card && chord.just_pressed(keys)
         })
     }
 
-    /// `true` when the fixed squad card owns the grid keys ([`Self::grid_owns_unit_keys`])
-    /// and `action` is a unit order bound to the same chord as a grid position: the press
-    /// belongs to the tile at that position, not to the order.
-    pub fn grid_takes_order_chord(&self, action: KeyAction, chord: &KeyChord) -> bool {
-        self.grid_owns_unit_keys
-            && UNIT_ORDERS.contains(&action)
-            && COMMAND_GRID.iter().any(|slot| {
-                self.bindings
-                    .get(slot)
-                    .is_some_and(|c| c.is_bound() && c.same_chord(chord))
-            })
+    /// The Cycle Sub-Selection key was pressed with Shift, which steps through the group the
+    /// other way round. Not when the player gave that chord to something else.
+    pub fn cycles_focus_back(&self, keys: &ButtonInput<KeyCode>) -> bool {
+        let Some(chord) = self.live_chord(KeyAction::CycleSubSelection).filter(|chord| !chord.shift) else {
+            return false;
+        };
+        let back = KeyChord { shift: true, ..chord.clone() };
+        back.just_pressed(keys) && !self.bindings.values().any(|taken| taken.is_bound() && taken.same_chord(&back))
     }
 
     /// `true` while the key bound to `action` is held down.
@@ -1100,6 +1248,17 @@ impl KeybindConfig {
         (0..10u8).find_map(|group| {
             let assign = self.pressed_or_assigned(KeyAction::control_group(group)?, keys)?;
             Some((group, assign))
+        })
+    }
+
+    /// The group whose key was just pressed with Shift, which adds the selection to it. Not when
+    /// the player gave that chord to something else.
+    pub fn control_group_added_to(&self, keys: &ButtonInput<KeyCode>) -> Option<u8> {
+        (0..10u8).find(|group| {
+            let chord = KeyAction::control_group(*group).and_then(|action| self.live_chord(action));
+            let Some(chord) = chord.filter(|chord| !chord.shift) else { return false };
+            let adds = KeyChord { shift: true, ..chord.clone() };
+            adds.just_pressed(keys) && !self.bindings.values().any(|taken| taken.is_bound() && taken.same_chord(&adds))
         })
     }
 
@@ -1257,7 +1416,7 @@ pub struct KeybindRowButton(pub KeyAction);
 #[derive(Component, Debug, Clone, Copy)]
 pub struct KeybindRowLabel(pub KeyAction);
 
-/// `Reset Defaults` and `Save & Close`.
+/// `Reset Defaults`, `Cancel` and `Save & Close`.
 #[derive(Component, Debug, Clone, Copy)]
 pub struct KeybindFooterBtn(pub KeybindFooterAction);
 
@@ -1276,7 +1435,9 @@ pub struct KeybindStatusText;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeybindFooterAction {
     ResetDefaults,
-    Close,
+    /// Close without saving; unsaved changes are asked about.
+    Cancel,
+    SaveAndClose,
 }
 
 /// Height of one hotkey-list row in logical pixels.
@@ -1346,7 +1507,7 @@ pub fn spawn_keybind_modal(commands: &mut Commands, cfg: &KeybindConfig) {
                     spawn_text(panel, "HOTKEYS", 22.0, BRASS);
                     spawn_text(
                         panel,
-                        "Pick a preset, or click any row and press a key. Changes save at once.",
+                        "Pick a preset, or click any row and press a key. Save & Close keeps the changes.",
                         12.0,
                         MUTED,
                     );
@@ -1421,7 +1582,15 @@ pub fn spawn_keybind_modal(commands: &mut Commands, cfg: &KeybindConfig) {
                         .with_children(|footer| {
                             spawn_footer_button(
                                 footer,
-                                KeybindFooterAction::Close,
+                                KeybindFooterAction::Cancel,
+                                "Cancel",
+                                ROW_BG,
+                                STEEL_EDGE,
+                                PAPER,
+                            );
+                            spawn_footer_button(
+                                footer,
+                                KeybindFooterAction::SaveAndClose,
                                 "Save & Close",
                                 BRASS_DIM,
                                 BRASS,
@@ -1429,6 +1598,7 @@ pub fn spawn_keybind_modal(commands: &mut Commands, cfg: &KeybindConfig) {
                             );
                         });
                 });
+            spawn_unsaved_prompt(scrim, UnsavedIn::Hotkeys);
         });
 }
 
@@ -1511,7 +1681,7 @@ fn spawn_binding_row(parent: &mut ChildBuilder<'_>, action: KeyAction, cfg: &Key
     let (row_bg, row_edge, label, label_color) = if listening {
         (AMBER_BG, AMBER, "Press a key... (Esc cancels)".to_string(), AMBER_INK)
     } else {
-        (ROW_BG, Color::NONE, cfg.label(action), PAPER)
+        (ROW_BG, Color::NONE, cfg.row_label(action), PAPER)
     };
     parent
         .spawn((
@@ -1620,7 +1790,7 @@ fn spawn_footer_button(
 }
 
 /// Apply one captured key to `cfg`: Escape cancels, anything else binds `action`
-/// (swapping any clash) and writes the file. Returns `true` when capture ended.
+/// (swapping any clash). Returns `true` when capture ended.
 pub fn apply_captured_key(
     cfg: &mut KeybindConfig,
     action: KeyAction,
@@ -1648,12 +1818,10 @@ pub fn apply_captured_key(
     );
     cfg.listening_for = None;
     let shown = cfg.label(action);
-    cfg.status_msg = match moved {
-        Some((other, chord)) => format!("Bound {action} -> {shown} ({other} -> {})", chord.label()),
-        None => format!("Bound {action} -> {shown}"),
-    };
-    if let Err(err) = cfg.save() {
-        cfg.status_msg = format!("{}. Save failed: {err}", cfg.status_msg);
+    cfg.status_msg = format!("Bound {action} -> {shown}");
+    if !moved.is_empty() {
+        let moved: Vec<String> = moved.iter().map(|(other, chord)| format!("{other} -> {}", chord.label())).collect();
+        cfg.status_msg.push_str(&format!(" ({})", moved.join(", ")));
     }
     true
 }
@@ -1664,7 +1832,7 @@ pub fn apply_captured_key(
 #[allow(clippy::type_complexity)]
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct KeybindModalUi<'w, 's> {
-    root_q: Query<'w, 's, &'static mut Node, With<KeybindModalRoot>>,
+    root_q: Query<'w, 's, &'static mut Node, (With<KeybindModalRoot>, Without<UnsavedPromptRoot>)>,
     open_q: Query<'w, 's, &'static Interaction, (Changed<Interaction>, With<KeybindOpenButton>)>,
     row_click_q:
         Query<'w, 's, (&'static KeybindRowButton, &'static Interaction), Changed<Interaction>>,
@@ -1691,7 +1859,7 @@ pub struct KeybindModalUi<'w, 's> {
             &'static mut BackgroundColor,
             &'static mut BorderColor,
         ),
-        Without<KeybindPresetBtn>,
+        (Without<KeybindPresetBtn>, Without<UnsavedIn>),
     >,
     preset_style_q: Query<
         'w,
@@ -1702,7 +1870,7 @@ pub struct KeybindModalUi<'w, 's> {
             &'static mut BorderColor,
             Option<&'static Children>,
         ),
-        Without<KeybindRowButton>,
+        (Without<KeybindRowButton>, Without<UnsavedIn>),
     >,
     preset_text_q: Query<
         'w,
@@ -1736,30 +1904,59 @@ pub struct KeybindModalUi<'w, 's> {
     >,
     node_size_q: Query<'w, 's, &'static ComputedNode, Without<KeybindListScroll>>,
     wheel: EventReader<'w, 's, bevy::input::mouse::MouseWheel>,
+    prompt: UnsavedPrompt<'w, 's>,
+    lobby: Option<Res<'w, crate::lobby::LobbyState>>,
 }
 
 /// Clicks, capture, Escape, scrolling and the overlay's labels.
 ///
 /// While `modal_open` is set, `ctrl.ui_pointer_busy` is forced on. Clicking a
 /// row arms capture. The next non-modifier key stores that chord (swapping any
-/// clash) and writes JSON. Escape cancels capture, or closes the overlay when
-/// nothing is armed. A preset button switches every chord at once.
+/// clash). A preset button switches every chord at once. Every change is in use at once,
+/// and is written when the player saves; Escape is [`KeybindConfig::step_back`]. When
+/// something else closes the overlay, or a match begins under it, the changes are kept and
+/// saved.
 pub fn handle_keybind_modal(
     keys: Res<ButtonInput<KeyCode>>,
     mut cfg: ResMut<KeybindConfig>,
     mut ctrl: ResMut<PlayerControlState>,
     mut ui: KeybindModalUi,
+    mut was_in_menu: Local<bool>,
 ) {
+    let in_menu = ui.lobby.as_ref().is_some_and(|lobby| lobby.open);
+    if std::mem::replace(&mut *was_in_menu, in_menu) && !in_menu && cfg.before.is_some() {
+        cfg.modal_open = false;
+        cfg.listening_for = None;
+    }
     if ui
         .open_q
         .iter()
         .any(|interaction| *interaction == Interaction::Pressed)
     {
-        cfg.modal_open = !cfg.modal_open;
-        cfg.listening_for = None;
+        if cfg.modal_open {
+            cfg.ask_or_close();
+        } else {
+            cfg.modal_open = true;
+            cfg.listening_for = None;
+        }
     }
 
-    if cfg.modal_open {
+    if cfg.modal_open && cfg.before.is_none() {
+        cfg.before = Some((cfg.preset, cfg.bindings.clone()));
+    }
+    if cfg.modal_open && cfg.asking {
+        match ui.prompt.answer(UnsavedIn::Hotkeys) {
+            // A failure keeps the window open, to be read.
+            Some(UnsavedChoice::Save) => cfg.modal_open = !cfg.keep_edits(),
+            Some(UnsavedChoice::Discard) => {
+                cfg.drop_edits();
+                cfg.modal_open = false;
+            }
+            Some(UnsavedChoice::KeepEditing) => cfg.asking = false,
+            None => {}
+        }
+        ui.wheel.clear();
+    } else if cfg.modal_open {
         for (button, interaction) in &ui.row_click_q {
             if *interaction == Interaction::Pressed {
                 cfg.listening_for = Some(button.0);
@@ -1777,32 +1974,25 @@ pub fn handle_keybind_modal(
             }
             match button.0 {
                 KeybindFooterAction::ResetDefaults => cfg.reset_defaults(),
-                KeybindFooterAction::Close => {
+                KeybindFooterAction::Cancel => cfg.ask_or_close(),
+                KeybindFooterAction::SaveAndClose => {
                     cfg.listening_for = None;
-                    cfg.modal_open = false;
-                    if let Err(err) = cfg.save() {
-                        cfg.status_msg = format!("Save failed: {err}");
-                    } else {
-                        cfg.status_msg = "Keybinds saved.".to_string();
-                    }
+                    cfg.modal_open = !cfg.keep_edits();
                 }
             }
         }
 
-        if let Some(action) = cfg.listening_for {
-            if let Some(code) = capture_key(&keys) {
-                apply_captured_key(
-                    &mut cfg,
-                    action,
-                    code,
-                    ctrl_held(&keys),
-                    shift_held(&keys),
-                    alt_held(&keys),
-                );
-            }
-        } else if keys.just_pressed(KeyCode::Escape) {
-            cfg.modal_open = false;
-            cfg.listening_for = None;
+        if let Some(action) = cfg.listening_for
+            && let Some(code) = capture_key(&keys)
+        {
+            apply_captured_key(
+                &mut cfg,
+                action,
+                code,
+                ctrl_held(&keys),
+                shift_held(&keys),
+                alt_held(&keys),
+            );
         }
 
         // Mouse wheel scrolls the list. Content height is the sum of the rows.
@@ -1832,6 +2022,15 @@ pub fn handle_keybind_modal(
     } else {
         ui.wheel.clear();
     }
+    if !cfg.modal_open && cfg.before.is_some() {
+        if cfg.is_edited() {
+            cfg.keep_edits();
+        }
+        cfg.before = None;
+        cfg.asking = false;
+    }
+    let asking = cfg.modal_open && cfg.asking;
+    ui.prompt.show(UnsavedIn::Hotkeys, asking);
 
     if let Ok(mut root) = ui.root_q.get_single_mut() {
         root.display = if cfg.modal_open {
@@ -1846,7 +2045,7 @@ pub fn handle_keybind_modal(
         let value = if listening {
             "Press a key... (Esc cancels)".to_string()
         } else {
-            cfg.label(label.0)
+            cfg.row_label(label.0)
         };
         if text.0 != value {
             text.0 = value;
@@ -1966,13 +2165,13 @@ mod tests {
         let bindings = default_bindings();
         assert_eq!(bindings.len(), KeyAction::ALL.len());
         let expected = [
-            (KeyAction::AttackMove, "KeyA", false, false, false),
-            (KeyAction::AttackGround, "KeyG", false, false, false),
-            (KeyAction::Stop, "KeyS", false, false, false),
-            (KeyAction::Retreat, "KeyT", false, false, false),
-            (KeyAction::Reinforce, "KeyR", false, false, false),
+            (KeyAction::AttackMove, "None", false, false, false),
+            (KeyAction::AttackGround, "None", false, false, false),
+            (KeyAction::Stop, "None", false, false, false),
+            (KeyAction::Retreat, "None", false, false, false),
+            (KeyAction::Reinforce, "None", false, false, false),
             (KeyAction::ReverseDrive, "KeyU", false, false, false),
-            (KeyAction::PrimaryBuildMenu, "KeyV", false, false, false),
+            (KeyAction::PrimaryBuildMenu, "None", false, false, false),
             (KeyAction::SecondaryBuildMenu, "KeyB", false, false, false),
             (KeyAction::SelectHq, "F1", false, false, false),
             (KeyAction::SelectTier1, "F2", false, false, false),
@@ -2017,10 +2216,10 @@ mod tests {
             (KeyAction::CameraPanDown, "ArrowDown", false, false, false),
             (KeyAction::CameraPanLeft, "ArrowLeft", false, false, false),
             (KeyAction::CameraPanRight, "ArrowRight", false, false, false),
-            (KeyAction::ThrowGrenade, "KeyZ", false, false, false),
-            (KeyAction::ThrowAtGrenade, "KeyX", false, false, false),
-            (KeyAction::Oorah, "KeyC", false, false, false),
-            (KeyAction::UnloadTransport, "KeyD", false, false, false),
+            (KeyAction::ThrowGrenade, "None", false, false, false),
+            (KeyAction::ThrowAtGrenade, "None", false, false, false),
+            (KeyAction::Oorah, "None", false, false, false),
+            (KeyAction::UnloadTransport, "None", false, false, false),
             (KeyAction::GridSlot1, "KeyQ", false, false, false),
             (KeyAction::GridSlot2, "KeyW", false, false, false),
             (KeyAction::GridSlot3, "KeyE", false, false, false),
@@ -2083,7 +2282,7 @@ mod tests {
         let tab = keys_down(&[KeyCode::Tab]);
         assert!(!cfg.just_pressed(KeyAction::ToggleTacticalMapAlt, &tab));
         let moved = cfg.rebind(KeyAction::ToggleTacticalMapAlt, bare("Tab"));
-        assert_eq!(moved, Some((KeyAction::CycleSubSelection, bare("Numpad0"))), "the two trade keys");
+        assert_eq!(moved, vec![(KeyAction::CycleSubSelection, bare("Numpad0"))], "the two trade keys");
         assert!(cfg.just_pressed(KeyAction::ToggleTacticalMapAlt, &tab));
         assert!(!cfg.held(KeyAction::CycleSubSelection, &tab), "the Team Status overlay lets go of Tab");
         assert!(cfg.just_pressed(KeyAction::ToggleTacticalMap, &keys_down(&[KeyCode::Backquote])));
@@ -2102,7 +2301,9 @@ mod tests {
 
     #[test]
     fn modifier_chords_do_not_fire_the_bare_key() {
-        let cfg = KeybindConfig::default();
+        // Classic: the layout where Attack Move has a letter of its own.
+        let mut cfg = KeybindConfig::default();
+        cfg.set_preset(HotkeyPreset::Classic);
 
         let bare_a = keys_down(&[KeyCode::KeyA]);
         assert!(cfg.just_pressed(KeyAction::AttackMove, &bare_a));
@@ -2163,7 +2364,11 @@ mod tests {
         let cfg = KeybindConfig::default();
         for action in KeyAction::ALL {
             let chord = chord(&cfg.bindings, action);
-            let code = key_to_code(&chord.key).expect("every action has a key");
+            // An order whose letter is a grid key is given from its tile.
+            let Some(code) = key_to_code(&chord.key) else {
+                assert!(UNIT_ORDERS.contains(&action), "{action} has no key");
+                continue;
+            };
             let mut held = vec![code];
             if chord.ctrl {
                 held.push(KeyCode::ControlLeft);
@@ -2191,7 +2396,8 @@ mod tests {
     #[test]
     fn labels_match_the_retail_words() {
         let cfg = KeybindConfig::default();
-        assert_eq!(cfg.label(KeyAction::AttackMove), "A");
+        assert_eq!(cfg.label(KeyAction::Retreat), "Unbound");
+        assert_eq!(cfg.row_label(KeyAction::Retreat), "R (tile)");
         assert_eq!(cfg.label(KeyAction::PingAttack), "Ctrl+A");
         assert_eq!(cfg.label(KeyAction::PingCapture), "Ctrl+C");
         assert_eq!(cfg.label(KeyAction::NextIdleInfantry), "Alt+.");
@@ -2278,7 +2484,8 @@ mod tests {
         assert_eq!(merged.len(), KeyAction::ALL.len());
         assert_eq!(chord(&merged, KeyAction::AttackMove).key, "KeyQ");
         assert!(chord(&merged, KeyAction::AttackMove).shift);
-        assert_eq!(chord(&merged, KeyAction::Stop).key, "KeyS");
+        assert!(!chord(&merged, KeyAction::Retreat).is_bound(), "R presses the Retreat tile in Grid Default");
+        assert!(!chord(&merged, KeyAction::Stop).is_bound(), "S presses the tile of its grid position");
         assert_eq!(chord(&merged, KeyAction::PauseGame).key, "Pause");
         assert_eq!(chord(&merged, KeyAction::ToggleTacticalMap).key, "Backquote");
         // A file from before the second key: Numpad 0 stays, and the new key joins it.
@@ -2457,31 +2664,186 @@ mod tests {
         let w = keys_down(&[KeyCode::KeyW]);
         assert!(cfg.pan_held(KeyAction::CameraPanUp, &w));
         assert!(!cfg.pan_held(KeyAction::AttackMove, &w));
-        assert_eq!(cfg.grid_slot_just_pressed(&w, false), None);
+        for slot in 0..COMMAND_GRID.len() {
+            assert!(!cfg.tile_chord(slot.into(), None).is_some_and(|c| c.just_pressed(&w)), "slot {slot}");
+        }
         assert!(cfg.key_is_camera_pan(KeyCode::KeyA));
-        assert!(!cfg.just_pressed(KeyAction::AttackMove, &keys_down(&[KeyCode::KeyA])));
-        assert!(cfg.just_pressed(KeyAction::AttackMove, &keys_down(&[KeyCode::KeyF])));
-        assert_eq!(cfg.grid_label_for("Q"), "R");
-        assert_eq!(cfg.grid_label_for("A"), "F");
+        for order in UNIT_ORDERS {
+            assert!(!cfg.just_pressed(*order, &w) && !cfg.just_pressed(*order, &keys_down(&[KeyCode::KeyA])));
+        }
+        assert_eq!(tile_key(&cfg, 0, KeyAction::AttackMove), "R");
+        assert_eq!(tile_key(&cfg, 4, KeyAction::Reinforce), "F");
+    }
+
+    /// The key of the tile at grid position `slot` that gives `order`.
+    fn tile_key(cfg: &KeybindConfig, slot: usize, order: KeyAction) -> String {
+        cfg.tile_chord(Some(slot), Some(order)).map(KeyChord::label).unwrap_or_default()
+    }
+
+    /// #126: a tile answers to the key of its grid position; in Classic, which has no grid
+    /// keys, to the letter of its order; and a tile without either shows no key at all.
+    #[test]
+    fn a_tile_takes_the_key_of_its_place_else_of_its_order() {
+        let mut cfg = KeybindConfig::default();
+        assert_eq!(tile_key(&cfg, 3, KeyAction::Retreat), "R");
+        assert_eq!(tile_key(&cfg, 0, KeyAction::AttackMove), "Q");
+        assert_eq!(tile_key(&cfg, 1, KeyAction::Stop), "W");
+        cfg.set_preset(HotkeyPreset::Classic);
+        assert_eq!(tile_key(&cfg, 3, KeyAction::Retreat), "T");
+        assert_eq!(tile_key(&cfg, 0, KeyAction::AttackMove), "A");
+        assert_eq!(cfg.tile_chord(Some(3), None), None, "no lying letter");
+        // A camera-pan key never presses a tile.
+        cfg.bindings.insert(KeyAction::GridSlot1, bare_chord("ArrowUp"));
+        assert_eq!(cfg.tile_chord(Some(0), None), None);
+    }
+
+    /// The orders with a fixed place on the squad card sit where the simulation's card has them.
+    #[test]
+    fn home_slots_are_the_simulations_top_row() {
+        let slots = UNIT_ORDERS.iter().filter_map(|o| Some((o.home_slot()?, *o)));
+        let mut slots: Vec<usize> = slots.map(|(slot, _)| slot).collect();
+        slots.sort_unstable();
+        assert_eq!(slots, [0, 1, 2, 2, 3]);
+        let mut cfg = KeybindConfig::default();
+        assert_eq!(cfg.order_chord(KeyAction::Retreat).map(KeyChord::label).as_deref(), Some("R"));
+        assert_eq!(cfg.order_chord(KeyAction::Stop).map(KeyChord::label).as_deref(), Some("W"));
+        assert_eq!(cfg.order_chord(KeyAction::Reinforce), None, "its tile moves about");
+        assert_eq!(cfg.row_label(KeyAction::Stop), "W (tile)");
+        assert_eq!(cfg.row_label(KeyAction::Reinforce), "On its tile");
+        assert_eq!(cfg.row_label(KeyAction::Retreat), "R (tile)");
+        cfg.set_preset(HotkeyPreset::Classic);
+        assert_eq!(cfg.row_label(KeyAction::Retreat), "T");
+        assert_eq!(cfg.row_label(KeyAction::Reinforce), "R");
+        assert_eq!(cfg.row_label(KeyAction::GridSlot1), "Unbound");
+    }
+
+    /// #126: in every preset, no chord answers to two actions that can be live together. The
+    /// only shared keys are the ones that turn the camera while held and press a tile when
+    /// tapped.
+    #[test]
+    fn no_chord_does_two_things_in_any_preset() {
+        for preset in HotkeyPreset::ALL {
+            let bindings = preset_bindings(preset);
+            for (i, a) in KeyAction::ALL.iter().enumerate() {
+                for b in &KeyAction::ALL[i + 1..] {
+                    let (ca, cb) = (chord(&bindings, *a), chord(&bindings, *b));
+                    if ca.is_bound() && ca.same_chord(cb) {
+                        let camera = [a, b].iter().any(|x| x.is_camera_rotate());
+                        let tile = [a, b].iter().any(|x| x.is_grid_slot());
+                        // The open card gives that key to one tile (`card_key_tests`).
+                        let own = [a, b].iter().any(|x| x.keeps_own_key());
+                        assert!((camera || own) && tile, "{preset:?}: {} is both {a} and {b}", ca.label());
+                    }
+                }
+            }
+        }
+    }
+
+    /// #145: Reverse Move is on `U` in every layout, whatever key its place on the grid has.
+    #[test]
+    fn reverse_move_is_on_u_in_every_preset() {
+        for preset in HotkeyPreset::ALL {
+            let cfg = KeybindConfig { bindings: preset_bindings(preset), preset, ..Default::default() };
+            assert_eq!(cfg.order_chord(KeyAction::ReverseDrive), Some(&bare_chord("KeyU")), "{preset:?}");
+            assert_eq!(cfg.row_label(KeyAction::ReverseDrive), "U", "{preset:?}");
+            let pans: Vec<_> = CAMERA_PAN.iter().map(|pan| chord(&cfg.bindings, *pan).key.clone()).collect();
+            assert!(!pans.contains(&"KeyU".to_string()), "{preset:?}");
+        }
+    }
+
+    /// The letters retail itself has for the orders of its card (`data/game/keydefaults.lua`,
+    /// `hud_dynamic_classic`) and for the places of the grid (`hud_dynamic_modern`).
+    #[test]
+    fn live_the_orders_have_retails_own_letters() {
+        let Some(vfs) = crate::garrison_render_tests::live_vfs() else {
+            eprintln!("skipped: the game is not installed");
+            return;
+        };
+        let bytes = vfs.read("data/game/keydefaults.lua").expect("retail's key defaults");
+        let text = String::from_utf8_lossy(&bytes);
+        let key = |table: &str, name: &str| -> String {
+            let body = text.split_once(&format!("\n\t{table} ")).or_else(|| text.split_once(&format!("\n\t{table}\r"))).unwrap().1;
+            let line = body.lines().find(|l| l.trim_start().split(['=', '\t', ' ']).next() == Some(name)).unwrap();
+            line.split('"').nth(1).unwrap().to_string()
+        };
+        let classic = preset_bindings(HotkeyPreset::Classic);
+        for (order, name) in [
+            (KeyAction::AttackMove, "attackMove"),
+            (KeyAction::AttackGround, "attackGround"),
+            (KeyAction::Stop, "stop"),
+            (KeyAction::Retreat, "retreat"),
+            (KeyAction::Reinforce, "reinforce"),
+            (KeyAction::ReverseDrive, "reverseMove"),
+            (KeyAction::PrimaryBuildMenu, "buildadv"),
+            (KeyAction::SecondaryBuildMenu, "build"),
+            (KeyAction::UnloadTransport, "unload"),
+        ] {
+            assert_eq!(chord(&classic, order).label(), key("hud_dynamic_classic", name), "{order}");
+        }
+        for (slot, letter) in GRID_RETAIL_LETTERS.iter().enumerate() {
+            assert_eq!(*letter, key("hud_dynamic_modern", &format!("command_card_{slot:02}")), "position {slot}");
+        }
+    }
+
+    /// #145: a saved layout nobody changed ends up with Reverse Move on `U`, also one the first
+    /// 0.96.2 builds had left without; a key the player chose stays, `E` as well.
+    #[test]
+    fn a_saved_layout_reverses_on_u_unless_the_player_chose_a_key() {
+        let reverse = |text: &str| keybind_file_from_json(text).unwrap();
+        for preset in HotkeyPreset::ALL {
+            for untouched in [vec![], vec![(KeyAction::ReverseDrive, KeyChord::unbound())]] {
+                let file = reverse(&old_file(preset, &untouched));
+                assert_eq!(file.bindings, preset_bindings(preset), "{preset:?} {untouched:?}");
+            }
+            for key in ["KeyE", "KeyK"] {
+                let file = reverse(&old_file(preset, &[(KeyAction::ReverseDrive, bare_chord(key))]));
+                assert_eq!(chord(&file.bindings, KeyAction::ReverseDrive).key, key, "{preset:?}");
+                let slot = chord(&file.bindings, KeyAction::GridSlot3);
+                assert_eq!(slot, chord(&preset_bindings(preset), KeyAction::GridSlot3), "{preset:?}: other cards keep theirs");
+                assert_eq!(file.lost, vec![], "{preset:?}");
+            }
+        }
+        // `U` went to something else: it is not taken back.
+        let stop = [(KeyAction::Stop, bare_chord("KeyU")), (KeyAction::ReverseDrive, KeyChord::unbound())];
+        let file = reverse(&old_file(HotkeyPreset::Classic, &stop));
+        assert!(!chord(&file.bindings, KeyAction::ReverseDrive).is_bound());
+    }
+
+    /// `preset` as 0.96.1 wrote it to disk, with `changes` the player made.
+    fn old_file(preset: HotkeyPreset, changes: &[(KeyAction, KeyChord)]) -> String {
+        let mut bindings = letter_layout(preset);
+        bindings.extend(changes.iter().cloned());
+        serde_json::to_string(&KeybindFile { preset, bindings }).unwrap()
     }
 
     #[test]
-    fn grid_keys_yield_to_camera_pan_and_to_orders_while_squads_are_selected() {
-        let cfg = KeybindConfig::default();
-        let q = keys_down(&[KeyCode::KeyQ]);
-        assert_eq!(cfg.grid_slot_just_pressed(&q, true), Some(0));
-        // A is attack-move while squads are selected, a grid key otherwise.
-        let a = keys_down(&[KeyCode::KeyA]);
-        assert_eq!(cfg.grid_slot_just_pressed(&a, true), None);
-        assert_eq!(cfg.grid_slot_just_pressed(&a, false), Some(4));
-        assert_eq!(cfg.grid_label_for("V"), "V");
-        assert_eq!(cfg.grid_label_for("Esc"), "Esc");
-
-        let mut classic = KeybindConfig::default();
-        classic.set_preset(HotkeyPreset::Classic);
-        assert_eq!(classic.grid_slot_just_pressed(&q, false), None);
-        assert_eq!(classic.grid_label_for("Q"), "Q", "Classic keeps the retail letter");
-        assert_eq!(classic.label(KeyAction::GridSlot1), "Unbound");
+    fn a_file_of_an_older_version_moves_to_the_new_presets_and_keeps_what_the_player_chose() {
+        for preset in HotkeyPreset::ALL {
+            let file = keybind_file_from_json(&old_file(preset, &[])).unwrap();
+            assert_eq!(file.bindings, preset_bindings(preset), "{preset:?}: nothing was changed by hand");
+            assert_eq!(file.lost, vec![], "{preset:?}");
+        }
+        // Chosen keys stay: Stop on J, and Attack Move on F, which takes F from the grid.
+        let chosen = [(KeyAction::Stop, bare_chord("KeyJ")), (KeyAction::AttackMove, bare_chord("KeyF"))];
+        let file = keybind_file_from_json(&old_file(HotkeyPreset::GridDefault, &chosen)).unwrap();
+        assert_eq!(chord(&file.bindings, KeyAction::Stop).key, "KeyJ");
+        assert_eq!(chord(&file.bindings, KeyAction::AttackMove).key, "KeyF");
+        assert_eq!(file.lost, vec![KeyAction::GridSlot8]);
+        assert!(binding_conflicts(&file.bindings).is_empty());
+        // Both chosen: the press went to the tile, so the tile keeps the key.
+        let both = [(KeyAction::Stop, bare_chord("KeyJ")), (KeyAction::GridSlot2, bare_chord("KeyJ"))];
+        let file = keybind_file_from_json(&old_file(HotkeyPreset::GridDefault, &both)).unwrap();
+        assert_eq!(chord(&file.bindings, KeyAction::GridSlot2).key, "KeyJ");
+        assert_eq!(file.lost, vec![KeyAction::Stop]);
+        // A second load changes nothing more.
+        let again = serde_json::to_string(&KeybindFile { preset: file.preset, bindings: file.bindings.clone() });
+        let again = keybind_file_from_json(&again.unwrap()).unwrap();
+        assert_eq!((again.bindings, again.lost), (file.bindings, vec![]));
+        // A key the player gave away is not taken back by an action the file does not know.
+        let text = r#"{"bindings":{"SelectHq":{"key":"Numpad1","ctrl":false,"shift":false,"alt":false}}}"#;
+        let bindings = bindings_from_json(text).unwrap();
+        assert_eq!(chord(&bindings, KeyAction::SelectHq).key, "Numpad1");
+        assert!(!chord(&bindings, KeyAction::CameraSpot1).is_bound());
     }
 
     #[test]
@@ -2506,32 +2868,41 @@ mod tests {
     #[test]
     fn rebinding_swaps_a_clash_or_clears_it() {
         let mut cfg = KeybindConfig::default();
+        cfg.set_preset(HotkeyPreset::Classic);
         // Stop (S) onto Retreat's T: Retreat takes S.
         let moved = cfg.rebind(KeyAction::Stop, bare_chord("KeyT"));
-        assert_eq!(moved, Some((KeyAction::Retreat, bare_chord("KeyS"))));
+        assert_eq!(moved, vec![(KeyAction::Retreat, bare_chord("KeyS"))]);
         assert_eq!(chord(&cfg.bindings, KeyAction::Stop).key, "KeyT");
         assert_eq!(chord(&cfg.bindings, KeyAction::Retreat).key, "KeyS");
         assert!(binding_conflicts(&cfg.bindings).is_empty());
 
-        // A grid slot may share a key with an order: no swap.
-        assert_eq!(cfg.rebind(KeyAction::GridSlot1, bare_chord("KeyT")), None);
+        // A grid key is a tile's key, so an order gives it up.
+        let moved = cfg.rebind(KeyAction::GridSlot1, bare_chord("KeyG"));
+        assert_eq!(moved, vec![(KeyAction::AttackGround, KeyChord::unbound())]);
+        assert!(binding_conflicts(&cfg.bindings).is_empty());
 
         // A camera pan conflicts with everything: the order it lands on moves.
         let moved = cfg.rebind(KeyAction::CameraPanUp, bare_chord("KeyU"));
-        assert_eq!(moved.map(|(a, _)| a), Some(KeyAction::ReverseDrive));
+        assert_eq!(moved.iter().map(|m| m.0).collect::<Vec<_>>(), [KeyAction::ReverseDrive]);
         assert_eq!(chord(&cfg.bindings, KeyAction::ReverseDrive).key, "ArrowUp");
         assert!(binding_conflicts(&cfg.bindings).is_empty());
 
         // An unbound old chord leaves the clashing action unbound.
         cfg.bindings.insert(KeyAction::Oorah, KeyChord::unbound());
         let moved = cfg.rebind(KeyAction::Oorah, bare_chord("KeyB"));
-        assert_eq!(moved, Some((KeyAction::SecondaryBuildMenu, KeyChord::unbound())));
+        assert_eq!(moved, vec![(KeyAction::SecondaryBuildMenu, KeyChord::unbound())]);
         assert_eq!(cfg.label(KeyAction::SecondaryBuildMenu), "Unbound");
+        assert!(binding_conflicts(&cfg.bindings).is_empty());
+
+        // Q is a grid key that also turns the camera: both make room.
+        let mut cfg = KeybindConfig::default();
+        let moved = cfg.rebind(KeyAction::Retreat, bare_chord("KeyQ"));
+        assert_eq!(moved.iter().map(|m| m.0).collect::<Vec<_>>(), [KeyAction::CameraRotateLeft, KeyAction::GridSlot1]);
         assert!(binding_conflicts(&cfg.bindings).is_empty());
     }
 
     #[test]
-    fn captured_key_binds_escape_cancels_and_both_save() {
+    fn captured_key_binds_escape_cancels_and_neither_saves() {
         let dir = scratch_dir("capture");
         let path = dir.join("keybinds.json");
         let mut cfg = KeybindConfig::load_from(&path);
@@ -2544,14 +2915,15 @@ mod tests {
 
         assert!(apply_captured_key(&mut cfg, KeyAction::AttackMove, KeyCode::Escape, false, false, false));
         assert_eq!(cfg.listening_for, None);
-        assert_eq!(chord(&cfg.bindings, KeyAction::AttackMove).key, "KeyA");
+        assert_eq!(cfg.bindings, default_bindings());
         assert!(!path.exists(), "a cancel writes nothing");
 
         cfg.listening_for = Some(KeyAction::AttackMove);
         assert!(apply_captured_key(&mut cfg, KeyAction::AttackMove, KeyCode::KeyK, false, true, false));
         assert_eq!(cfg.listening_for, None);
         assert_eq!(cfg.label(KeyAction::AttackMove), "Shift+K");
-        assert!(path.exists(), "a capture auto-saves");
+        assert!(!path.exists(), "the window writes the file, when the player saves");
+        cfg.save().unwrap();
         let reloaded = KeybindConfig::load_from(&path);
         assert_eq!(reloaded.bindings, cfg.bindings);
         let _ = std::fs::remove_dir_all(&dir);
@@ -2707,33 +3079,27 @@ mod m39_lane_b1_keybind_tests {
         assert!(!cfg.just_pressed(KeyAction::PingAttack, &keys), "Ctrl+A ping needs no Shift");
     }
 
+    /// #126: a grid key never gives an order by itself, whatever is on the card: only the tile
+    /// it presses does. Orders off the grid keep their key, and so do all of Classic's.
     #[test]
-    fn the_fixed_squad_card_owns_the_grid_keys_only_while_it_shows() {
-        let mut cfg = KeybindConfig::default();
-        let a = keys_down(&[KeyCode::KeyA]);
-        // Off (base card, Classic menus): `A` is Attack Move, never grid slot 5.
-        assert!(cfg.just_pressed(KeyAction::AttackMove, &a));
-        assert_eq!(cfg.grid_slot_just_pressed(&a, true), None);
-        // On: `A` presses grid position 5 (row 2, column 1) and the order steps aside.
-        cfg.grid_owns_unit_keys = true;
-        assert!(!cfg.just_pressed(KeyAction::AttackMove, &a));
-        assert_eq!(cfg.grid_slot_just_pressed(&a, true), Some(4));
-        let r = keys_down(&[KeyCode::KeyR]);
-        assert!(!cfg.just_pressed(KeyAction::Reinforce, &r));
-        assert_eq!(cfg.grid_slot_just_pressed(&r, true), Some(3));
-        // Orders off the grid (`T` Retreat, `G` Attack Ground) still fire.
-        assert!(cfg.just_pressed(KeyAction::Retreat, &keys_down(&[KeyCode::KeyT])));
-        assert!(cfg.just_pressed(KeyAction::AttackGround, &keys_down(&[KeyCode::KeyG])));
-        // Non-order actions are untouched.
+    fn grid_keys_give_no_order_of_their_own() {
+        for preset in [HotkeyPreset::GridDefault, HotkeyPreset::WasdCamera] {
+            let mut cfg = KeybindConfig::default();
+            cfg.set_preset(preset);
+            for slot in COMMAND_GRID {
+                let keys = keys_down(&[key_to_code(&cfg.bindings[slot].key).unwrap()]);
+                assert_eq!(UNIT_ORDERS.iter().find(|o| cfg.just_pressed(**o, &keys)), None, "{preset:?} {slot}");
+            }
+        }
+        let cfg = KeybindConfig::default();
+        assert!(!cfg.just_pressed(KeyAction::Retreat, &keys_down(&[KeyCode::KeyT])));
+        assert!(!cfg.just_pressed(KeyAction::AttackGround, &keys_down(&[KeyCode::KeyG])));
         assert!(cfg.just_pressed(KeyAction::ToggleAiTakeover, &keys_down(&[KeyCode::F11])));
-        // Classic has no grid keys, so nothing changes there.
-        let classic = KeybindConfig {
-            bindings: preset_bindings(HotkeyPreset::Classic),
-            preset: HotkeyPreset::Classic,
-            grid_owns_unit_keys: true,
-            ..KeybindConfig::default()
-        };
-        assert!(classic.just_pressed(KeyAction::AttackMove, &a));
-        assert_eq!(classic.grid_slot_just_pressed(&a, true), None);
+        let mut classic = KeybindConfig::default();
+        classic.set_preset(HotkeyPreset::Classic);
+        for order in UNIT_ORDERS {
+            let keys = keys_down(&[key_to_code(&classic.bindings[order].key).unwrap()]);
+            assert!(classic.just_pressed(*order, &keys), "{order}");
+        }
     }
 }

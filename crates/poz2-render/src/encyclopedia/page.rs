@@ -9,14 +9,13 @@ use crate::accessibility::Health;
 use crate::gui::{KIT_FALLBACK_ICON, UiIconBank, VET_STAR_ICON};
 use crate::lobby::widgets::{button, row, text};
 use crate::lobby::{BRASS, BRASS_DIM, FIELD_BG, GO_EDGE, MILITARY_BRASS, MUTED, PANEL_BG, PAPER, ROW_BG, STEEL_EDGE};
-use crate::postgame::clip_chars;
 
 use super::catalog::{Article, Catalog, CommanderEntry, EntryId, UnitEntry};
 use super::compare::stat_rows;
-use super::loadout::{AbilityState, Fielded, LoadChange, Loadout, PICKUPS, ability_state, field, takes_pickups, vet_steps};
+use super::loadout::{AbilityState, Fielded, LoadChange, Loadout, PICKUPS, ability_state, field, takes_over, takes_pickups, vet_steps};
 use super::unit_card::{BANDS, UnitCard, cost_line, unit_card};
 use super::{
-    ARMIES, BookButton, CardButton, Category, DetailCard, DpsBar, Encyclopedia, Look, Nations, RoleFilter, Scope, Side, badge, column, number,
+    ARMIES, BookButton, CARD_FOOT, CardButton, Category, DetailCard, DpsBar, Encyclopedia, Look, Nations, RoleFilter, Scope, SearchCaret, SearchField, Side, badge, column, number,
 };
 
 /// Text of a choice that cannot be made now.
@@ -70,6 +69,16 @@ fn heading(p: &mut ChildBuilder, label: &str) {
 /// Lines that wrap within the width their row leaves them.
 fn wrapping() -> Node {
     Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), ..column(2.0) }
+}
+
+/// `words` in `most` letters, cut after a whole word where there are more.
+fn clip_words(words: &str, most: usize) -> String {
+    let Some((end, _)) = words.char_indices().nth(most) else { return words.into() };
+    let head = &words[..end];
+    // The cut can fall right behind a word. One that is longer than the room is cut itself.
+    let whole = if words[end..].starts_with(' ') { Some(end) } else { head.rfind(' ') };
+    let head = whole.map_or(head, |at| &head[..at]);
+    format!("{}…", head.trim_end_matches(|c: char| !c.is_alphanumeric() && c != ')'))
 }
 
 /// Boxes one after another, on as many lines as it takes.
@@ -150,7 +159,7 @@ impl Page<'_> {
 
     fn entry_icon(&self, p: &mut ChildBuilder, id: EntryId, size: f32) {
         match id {
-            EntryId::Ability(_) | EntryId::Upgrade(_) => self.icon(p, self.catalog.icon(id), size),
+            EntryId::Ability(_) | EntryId::Upgrade(_) | EntryId::Construction(_) => self.icon(p, self.catalog.icon(id), size),
             _ => self.picture(p, self.catalog.icon(id), size, size),
         }
     }
@@ -174,7 +183,6 @@ impl Page<'_> {
             });
             r.spawn((
                 DetailCard,
-                Interaction::default(),
                 ScrollPosition { offset_y: offset, ..default() },
                 Node {
                     flex_grow: 1.0,
@@ -188,7 +196,10 @@ impl Page<'_> {
                 BackgroundColor(PANEL_BG),
                 BorderColor(STEEL_EDGE),
             ))
-            .with_children(|card| self.card(card));
+            .with_children(|card| {
+                self.card(card);
+                card.spawn(Node { height: Val::Px(CARD_FOOT), flex_shrink: 0.0, ..default() });
+            });
         });
     }
 
@@ -199,27 +210,58 @@ impl Page<'_> {
                 self.choice(r, BookButton::Back, "BACK", Val::Px(90.0), 34.0, 15.0);
             }
             r.spawn(Node { flex_grow: 1.0, ..default() });
-            let look = self.book.view.search.as_str();
+            let typed = self.book.view.search.as_str();
+            // Its colours are `paint_search`'s.
             r.spawn((
+                Button,
+                BookButton::Search,
+                SearchField,
+                crate::ui_chrome::NoChrome,
                 Node {
                     width: Val::Px(400.0),
                     height: Val::Px(34.0),
                     align_items: AlignItems::Center,
+                    // Words longer than the box run out at its left, away from the caret.
+                    justify_content: JustifyContent::FlexEnd,
                     padding: UiRect::horizontal(Val::Px(8.0)),
-                    border: UiRect::all(Val::Px(1.0)),
+                    border: UiRect::all(Val::Px(2.0)),
                     flex_shrink: 0.0,
                     overflow: Overflow::clip(),
                     ..default()
                 },
                 BackgroundColor(FIELD_BG),
-                BorderColor(if look.is_empty() { STEEL_EDGE } else { GO_EDGE }),
+                BorderColor(STEEL_EDGE),
+                BoxShadow {
+                    color: Color::NONE,
+                    x_offset: Val::Px(0.0),
+                    y_offset: Val::Px(0.0),
+                    spread_radius: Val::Px(1.0),
+                    blur_radius: Val::Px(7.0),
+                },
+                FocusPolicy::Block,
             ))
             .with_children(|field| {
-                if look.is_empty() {
-                    line(field, "Search all units, commanders, abilities, upgrades...", 13.0, MUTED);
-                } else {
-                    line(field, &format!("{look}_"), 14.0, PAPER);
-                }
+                let content = Node {
+                    min_width: Val::Percent(100.0),
+                    flex_shrink: 0.0,
+                    align_items: AlignItems::Center,
+                    column_gap: Val::Px(1.0),
+                    ..default()
+                };
+                field.spawn((content, PickingBehavior::IGNORE)).with_children(|content| {
+                    if !typed.is_empty() {
+                        line(content, typed, 14.0, PAPER);
+                    }
+                    content.spawn((
+                        SearchCaret,
+                        Node { width: Val::Px(2.0), height: Val::Px(18.0), flex_shrink: 0.0, ..default() },
+                        BackgroundColor(Color::NONE),
+                        PickingBehavior::IGNORE,
+                    ));
+                    if typed.is_empty() {
+                        line(content, "Search units, commanders, abilities, upgrades, mines...", 13.0, MUTED);
+                    }
+                });
             });
             self.choice(r, BookButton::ClearSearch, "CLEAR", Val::Px(70.0), 34.0, 13.0);
             self.choice(r, BookButton::Close, "CLOSE", Val::Px(90.0), 34.0, 15.0);
@@ -229,7 +271,11 @@ impl Page<'_> {
     fn categories(&self, p: &mut ChildBuilder) {
         p.spawn(row(8.0)).with_children(|r| {
             for category in Category::ALL {
-                let width = if category == Category::Units { 100.0 } else { 178.0 };
+                let width = match category {
+                    Category::Units => 90.0,
+                    Category::Abilities => 178.0,
+                    _ => 150.0,
+                };
                 self.choice(r, BookButton::Category(category), category.label(), Val::Px(width), 32.0, 14.0);
             }
             r.spawn(Node { flex_grow: 1.0, ..default() });
@@ -271,7 +317,7 @@ impl Page<'_> {
                     });
                 }
             }
-            Category::Commanders => {}
+            Category::Commanders | Category::Constructions => {}
             category => {
                 list.spawn(row(6.0)).with_children(|r| {
                     for scope in Scope::ALL {
@@ -292,7 +338,7 @@ impl Page<'_> {
                 press_box(rows, BookButton::Entry(*id), look, node, |r| {
                     self.entry_icon(r, *id, 20.0);
                     let room = if view.searches() { 25 } else { 32 };
-                    line(r, &clip_chars(self.catalog.name(*id), room), 12.5, PAPER);
+                    line(r, &clip_words(self.catalog.name(*id), room), 12.5, PAPER);
                     r.spawn(Node { flex_grow: 1.0, ..default() });
                     if view.searches() {
                         line(r, id.category().badge(), 10.0, MUTED);
@@ -303,12 +349,15 @@ impl Page<'_> {
                 });
             }
         });
-        list.spawn(row(8.0)).with_children(|r| {
+        // As high with the buttons as without them, so that the list stays where it is.
+        list.spawn(Node { height: Val::Px(26.0), ..row(8.0) }).with_children(|r| {
             let count = self.list.len();
             let last = (view.scroll + self.book.rows()).min(count);
             let first = if count == 0 { 0 } else { view.scroll + 1 };
-            for (kind, label) in [(BookButton::Up, "UP"), (BookButton::Down, "DOWN")] {
-                self.choice(r, kind, label, Val::Px(70.0), 26.0, 12.0);
+            if count > self.book.rows() {
+                for (kind, label) in [(BookButton::Up, "UP"), (BookButton::Down, "DOWN")] {
+                    self.choice(r, kind, label, Val::Px(70.0), 26.0, 12.0);
+                }
             }
             line(r, &format!("{first}-{last} of {count}"), 13.0, MUTED);
         });
@@ -329,7 +378,7 @@ impl Page<'_> {
         } else if let Some(commander) = self.catalog.commander(id) {
             self.commander(card, commander);
         } else if let Some(article) = self.catalog.article(id) {
-            self.article(card, article);
+            self.article(card, id.category(), article);
         }
     }
 
@@ -344,7 +393,7 @@ impl Page<'_> {
         let node = Node { height: Val::Px(30.0), ..default() };
         press_box(p, CardButton(BookButton::Jump(id)), PLAIN, node, |r| {
             self.entry_icon(r, id, 24.0);
-            line(r, &clip_chars(self.catalog.name(id), 40), 12.5, PAPER);
+            line(r, &clip_words(self.catalog.name(id), 40), 12.5, PAPER);
             if let Some(army) = self.catalog.army(id) {
                 line(r, badge(army), 10.0, MILITARY_BRASS);
             }
@@ -363,8 +412,9 @@ impl Page<'_> {
 
     fn unit(&self, card: &mut ChildBuilder, pane: &Pane) {
         let words = unit_card(&pane.unit.unit, &pane.fielded, &self.catalog.targets);
-        self.unit_head(card, pane, &words, 190);
-        spawn_facts(card, &words.facts);
+        self.unit_head(card, pane, &words);
+        spawn_facts(card, &in_grid(&UNIT_GRID, &words.facts));
+        spawn_executes(card, &words);
         self.loadout(card, pane, false);
         card.spawn(Node { align_items: AlignItems::FlexStart, ..row(20.0) }).with_children(|r| {
             r.spawn(wrapping()).with_children(|c| spawn_dps_chart(c, &words));
@@ -375,13 +425,14 @@ impl Page<'_> {
         }
         self.veterancy(card, pane);
         self.abilities(card, pane);
+        self.builds(card, pane);
         let mut entries: Vec<EntryId> = pane.unit.option_ids.iter().flatten().copied().collect();
         entries.dedup();
         self.links(card, "READ MORE ON ITS UPGRADES", &entries);
         self.links(card, "CALLED IN BY", &pane.unit.called_by);
     }
 
-    fn unit_head(&self, p: &mut ChildBuilder, pane: &Pane, words: &UnitCard, brief: usize) {
+    fn unit_head(&self, p: &mut ChildBuilder, pane: &Pane, words: &UnitCard) {
         p.spawn(Node { align_items: AlignItems::FlexStart, ..row(12.0) }).with_children(|r| {
             // The portraits are three wide to four high.
             self.picture(r, pane.unit.portrait, 78.0, 104.0);
@@ -393,7 +444,7 @@ impl Page<'_> {
                     line(r, &format!("{}  |  {role}", pane.unit.army.display_name()), 12.0, BRASS);
                 });
                 if !words.brief.is_empty() {
-                    text(c, &clip_chars(&words.brief, brief), 13.0, MUTED, None, ());
+                    text(c, &words.brief, 13.0, MUTED, None, ());
                 }
                 let (kind, label) = match (pane.side, self.book.pinned) {
                     (Side::Shown, None) => (BookButton::Pin, "COMPARE WITH..."),
@@ -415,7 +466,8 @@ impl Page<'_> {
         };
         halves(card, &|c, pane| {
             let words = unit_card(&pane.unit.unit, &pane.fielded, &self.catalog.targets);
-            self.unit_head(c, pane, &words, 90);
+            self.unit_head(c, pane, &words);
+            spawn_executes(c, &words);
         });
         if held.id == shown.id && held.load == shown.load {
             text(card, "Pick the other unit from the list or the search, or fit this one out differently.", 13.0, MILITARY_BRASS, None, ());
@@ -444,6 +496,7 @@ impl Page<'_> {
             }
             self.veterancy(c, pane);
             self.abilities(c, pane);
+            self.builds(c, pane);
         });
     }
 
@@ -469,7 +522,7 @@ impl Page<'_> {
 
     /// A box to tick: its picture, its name, and what it costs or why it is barred.
     #[allow(clippy::too_many_arguments)]
-    fn tick(&self, p: &mut ChildBuilder, kind: CardButton, mark: &str, icon: &str, name: &str, under: &str, barred: bool, width: Val) {
+    fn tick(&self, p: &mut ChildBuilder, kind: CardButton, mark: &str, icon: (&str, f32), name: &str, under: &str, barred: bool, width: Val) {
         let look = match (mark.is_empty(), barred) {
             (false, _) => LIT,
             (true, true) => BARRED,
@@ -492,7 +545,7 @@ impl Page<'_> {
                 FocusPolicy::Pass,
             ))
             .with_children(|b| line(b, mark, 12.0, FIELD_BG));
-            self.icon(r, icon, 28.0);
+            self.icon(r, icon.0, icon.1);
             r.spawn((column(1.0), FocusPolicy::Pass)).with_children(|c| {
                 line(c, name, 12.5, if barred { DIM } else { PAPER });
                 line(c, under, 10.5, if barred { DIM } else { BRASS });
@@ -528,7 +581,7 @@ impl Page<'_> {
             self.stepper(card, pane, "MERGED CONSCRIPTS", load.merged.to_string(), ends, (LoadChange::MoreMerged, room));
         }
         let (held, slots) = load.slots(unit);
-        if takes_pickups(&unit.unit) {
+        if takes_pickups(unit) {
             card.spawn(row(8.0)).with_children(|r| {
                 line_in(r, "WEAPON SLOTS", 12.0, MUTED, 130.0);
                 line(r, &format!("{held}/{slots}"), 14.0, PAPER);
@@ -550,12 +603,12 @@ impl Page<'_> {
                     }
                     let kind = self.load(pane, LoadChange::Upgrade(at as u8));
                     let mark = if on { "X" } else { "" };
-                    let (name, under) = (clip_chars(&option.name, clip), clip_chars(&under, clip + 6));
-                    self.tick(r, kind, mark, &option.icon, &name, &under, why.is_some(), width);
+                    let (name, under) = (clip_words(&option.name, clip), clip_words(&under, clip + 6));
+                    self.tick(r, kind, mark, (&option.icon, 28.0), &name, &under, why.is_some(), width);
                 }
             });
         }
-        if takes_pickups(&unit.unit) {
+        if takes_pickups(unit) {
             text(card, "PICKED UP (click again for a second one)", 11.0, MUTED, None, ());
             card.spawn(tiles()).with_children(|r| {
                 for (at, pickup) in PICKUPS.iter().enumerate() {
@@ -565,8 +618,9 @@ impl Page<'_> {
                     let mark = if n > 0 { n.to_string() } else { String::new() };
                     let under = why.unwrap_or("1 slot");
                     let kind = self.load(pane, LoadChange::Pickup(at as u8));
-                    let width = if narrow { Val::Percent(48.5) } else { Val::Percent(32.0) };
-                    self.tick(r, kind, &mark, icon, pickup.label, &clip_chars(under, 22), why.is_some(), width);
+                    // Two to a row in half a comparison, where a small window has little room for words.
+                    let (width, px, clip) = if narrow { (Val::Percent(48.5), 20.0, 17) } else { (Val::Percent(32.0), 28.0, 24) };
+                    self.tick(r, kind, &mark, (icon, px), pickup.label, &clip_words(under, clip), why.is_some(), width);
                 }
             });
         }
@@ -593,11 +647,11 @@ impl Page<'_> {
             }
         });
         let Some(army) = load.crew_army else { return };
-        let squads = self.catalog.units.iter().enumerate().filter(|(_, u)| u.army == army && takes_pickups(&u.unit));
+        let squads = self.catalog.units.iter().enumerate().filter(|(_, u)| u.army == army && takes_over(&u.unit));
         card.spawn(tiles()).with_children(|r| {
             for (at, squad) in squads {
                 let on = load.crew == Some(at as u16);
-                let name = format!("{} ({})", clip_chars(&squad.unit.display_name, 30), squad.unit.models);
+                let name = format!("{} ({})", clip_words(&squad.unit.display_name, 30), squad.unit.models);
                 chip(r, LoadChange::Crew(at as u16), &name, squad.symbol, on);
             }
         });
@@ -652,8 +706,34 @@ impl Page<'_> {
                 press_box(r, CardButton(BookButton::Jump(id)), look, Node { height: Val::Px(38.0), ..default() }, |b| {
                     self.icon(b, &a.icon_name, 28.0);
                     b.spawn((column(1.0), FocusPolicy::Pass)).with_children(|c| {
-                        line(c, &clip_chars(a.display_name.trim(), 34), 12.5, if lit { PAPER } else { DIM });
-                        line(c, &clip_chars(&under, 40), 10.5, if lit { BRASS } else { DIM });
+                        line(c, &clip_words(a.display_name.trim(), 40), 12.5, if lit { PAPER } else { DIM });
+                        line(c, &clip_words(&under, 48), 10.5, if lit { BRASS } else { DIM });
+                    });
+                });
+            }
+        });
+    }
+
+    /// The build menu of a squad, each thing a link to its own page.
+    fn builds(&self, card: &mut ChildBuilder, pane: &Pane) {
+        let unit = pane.unit;
+        if unit.builds.is_empty() {
+            return;
+        }
+        heading(card, "CAN BUILD");
+        card.spawn(tiles()).with_children(|r| {
+            for (build, id) in unit.builds.iter().zip(&unit.build_ids) {
+                let Some(id) = *id else { continue };
+                let spec = &build.spec;
+                let mut under = cost_line(spec.cost_mp, spec.cost_mun, spec.cost_fuel);
+                if !spec.req_upgrades.is_empty() {
+                    under.push_str("  |  to be unlocked");
+                }
+                press_box(r, CardButton(BookButton::Jump(id)), PLAIN, Node { height: Val::Px(38.0), ..default() }, |b| {
+                    self.icon(b, &spec.icon_name, 28.0);
+                    b.spawn((column(1.0), FocusPolicy::Pass)).with_children(|c| {
+                        line(c, &clip_words(spec.display_name.trim(), 40), 12.5, PAPER);
+                        line(c, &under, 10.5, BRASS);
                     });
                 });
             }
@@ -703,7 +783,7 @@ impl Page<'_> {
                         text(c, &terms.join("  |  "), 12.0, BRASS, None, ());
                     }
                     if !ability.brief.is_empty() {
-                        text(c, &clip_chars(&ability.brief, 260), 12.0, MUTED, None, ());
+                        text(c, &ability.brief, 12.0, MUTED, None, ());
                     }
                     let fielded = ability.links.iter().filter(|(title, _)| *title == "UNITS IT FIELDS");
                     for (_, units) in fielded {
@@ -714,20 +794,22 @@ impl Page<'_> {
         }
     }
 
-    fn article(&self, card: &mut ChildBuilder, article: &Article) {
+    fn article(&self, card: &mut ChildBuilder, category: Category, article: &Article) {
+        let vet = article.facts.iter().find(|(label, _)| *label == VETERANCY).map(|(_, rank)| format!("  |  {rank}"));
         card.spawn(row(12.0)).with_children(|r| {
             self.icon(r, &article.icon, 64.0);
             r.spawn(wrapping()).with_children(|c| {
                 text(c, &article.name, 22.0, PAPER, None, ());
-                text(c, &format!("{}  |  {}", article.army.display_name(), article.sort), 12.0, BRASS, None, ());
+                let kind = format!("{}  |  {}{}", article.army.display_name(), article.sort, vet.unwrap_or_default());
+                text(c, &kind, 12.0, BRASS, None, ());
             });
         });
         if !article.brief.is_empty() {
             text(card, &article.brief, 13.0, MUTED, None, ());
         }
-        spawn_facts(card, &article.facts);
+        spawn_facts(card, &article_tiles(category, &article.facts));
         if !article.lines.is_empty() {
-            heading(card, "WHAT IT CHANGES");
+            heading(card, if category == Category::Constructions { "WHAT IT DOES" } else { "WHAT IT CHANGES" });
             for change in &article.lines {
                 text(card, change, 13.0, PAPER, None, ());
             }
@@ -743,10 +825,68 @@ fn line_in(p: &mut ChildBuilder, words: &str, size: f32, color: Color, width: f3
     text(p, words, size, color, Some(width), ());
 }
 
-fn spawn_facts(card: &mut ChildBuilder, facts: &[(&'static str, String)]) {
-    for facts in facts.chunks(4) {
+type Fact = (&'static str, String);
+/// Tiles beside each other on a card.
+const TILES: usize = 4;
+/// Said beside the kind of an ability and not on a tile: the page of a veteran ability has the
+/// same tiles as that of the plain one.
+const VETERANCY: &str = "VETERANCY";
+/// The place of every figure of a unit. The second row is what it costs, and a vehicle, which
+/// nobody reinforces, leaves the end of it empty.
+const UNIT_GRID: [&str; 18] = [
+    "HP PER MODEL",
+    "SQUAD HP",
+    "MODELS",
+    "ARMOR FRONT / REAR",
+    "COST",
+    "POPULATION",
+    "REINFORCE",
+    "REINFORCE TIME",
+    "TARGET SIZE",
+    "DAMAGE TAKEN",
+    "SPEED",
+    "SIGHT",
+    "WEAPON RANGE",
+    "DAMAGE A HIT",
+    "ACCURACY %",
+    "COOLDOWN",
+    "RELOAD",
+    "PENETRATION",
+];
+/// The place of every figure of an ability, so that two pages compare at a glance.
+const ABILITY_GRID: [&str; 2 * TILES] =
+    ["COST", "COOLDOWN", "RANGE", "BLAST RADIUS", "DAMAGE", "SHELLS", "BLAST PENETRATION", "SCATTER"];
+
+/// The tiles of the page of an ability, an upgrade or a construction in their order.
+fn article_tiles(category: Category, facts: &[Fact]) -> Vec<Option<&Fact>> {
+    in_grid(if category == Category::Abilities { &ABILITY_GRID } else { &[] }, facts)
+}
+
+/// `facts` in the places `grid` gives them, the others behind it. `None` is a figure of the grid
+/// that is not among them; a row of nothing else is left out.
+fn in_grid<'a>(grid: &[&str], facts: &'a [Fact]) -> Vec<Option<&'a Fact>> {
+    let of = |label: &&str| facts.iter().find(|(l, _)| l == label);
+    let rows = grid.chunks(TILES).map(|row| row.iter().map(of).collect::<Vec<_>>());
+    let mut out: Vec<Option<&Fact>> = rows.filter(|row| row.iter().any(Option::is_some)).flatten().collect();
+    out.extend(facts.iter().filter(|(l, _)| !grid.contains(l) && *l != VETERANCY).map(Some));
+    out
+}
+
+fn spawn_facts(card: &mut ChildBuilder, facts: &[Option<&Fact>]) {
+    for facts in facts.chunks(TILES) {
         card.spawn(row(8.0)).with_children(|r| {
-            for (label, value) in facts {
+            for at in 0..TILES {
+                let Some(Some((label, value))) = facts.get(at) else {
+                    // Nothing to see, but its width stays taken.
+                    r.spawn(Node {
+                        flex_grow: 1.0,
+                        flex_basis: Val::Px(0.0),
+                        padding: UiRect::horizontal(Val::Px(8.0)),
+                        border: UiRect::left(Val::Px(3.0)),
+                        ..column(0.0)
+                    });
+                    continue;
+                };
                 r.spawn((
                     Node {
                         flex_grow: 1.0,
@@ -766,6 +906,24 @@ fn spawn_facts(card: &mut ChildBuilder, facts: &[(&'static str, String)]) {
             }
         });
     }
+}
+
+/// What decides a fight and no damage figure shows: the weapons that finish off a wounded man.
+fn spawn_executes(card: &mut ChildBuilder, unit: &UnitCard) {
+    if unit.executes.is_empty() {
+        return;
+    }
+    card.spawn((
+        Node { padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)), border: UiRect::left(Val::Px(3.0)), flex_shrink: 0.0, ..column(1.0) },
+        BackgroundColor(BRASS_DIM),
+        BorderColor(GO_EDGE),
+        crate::ui_chrome::NoChrome,
+    ))
+    .with_children(|badge| {
+        for line in &unit.executes {
+            text(badge, line, 14.0, PAPER, None, ());
+        }
+    });
 }
 
 /// Longest bar, px.

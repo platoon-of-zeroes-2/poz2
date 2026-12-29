@@ -206,7 +206,7 @@ mod tests {
     #[test]
     fn a_call_ins_tooltip_opens_over_the_call_in_bar() {
         for (w, h) in SCREENS {
-            let mut app = hud(w, h, HudScale::Auto, MinimapSize::Standard);
+            let mut app = hud(w, h, HudScale::Auto, MinimapSize::ExtraLarge);
             for size in MinimapSize::ALL {
                 reset(&mut app, (w, h), HudScale::Auto, size);
                 let screen = Vec2::new(w, h) / app.world().resource::<UiScale>().0;
@@ -253,7 +253,7 @@ mod tests {
     #[test]
     fn the_stance_chip_is_on_the_units_card_and_never_under_the_command_tooltip() {
         for (w, h) in SCREENS {
-            let mut app = hud(w, h, HudScale::Auto, MinimapSize::Standard);
+            let mut app = hud(w, h, HudScale::Auto, MinimapSize::ExtraLarge);
             for scale in HudScale::ALL {
                 for size in MinimapSize::ALL {
                     reset(&mut app, (w, h), scale, size);
@@ -273,7 +273,7 @@ mod tests {
             }
         }
         // Should they ever meet, the tooltip is the one on top.
-        let mut app = hud(1920.0, 1080.0, HudScale::Auto, MinimapSize::Standard);
+        let mut app = hud(1920.0, 1080.0, HudScale::Auto, MinimapSize::ExtraLarge);
         let z = |app: &App, e: Entity| app.world().get::<ZIndex>(e).map_or(0, |z| z.0);
         let tip = with::<TooltipBox>(&mut app)[0];
         let mut chip = Some(with::<AttackStanceChip>(&mut app)[0]);

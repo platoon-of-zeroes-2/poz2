@@ -3,6 +3,7 @@
 //! upgrades (R3, BUG-115 / BUG-151), the passenger line (R4, BUG-148), retail training
 //! times (R13, BUG-145) and the white-phosphorus weapons-off badge (R12, BUG-070).
 
+use super::bunker_card_tests::{hud_app, world};
 use super::m9_w3_lane_b_hud_tests::world_with_faction;
 use super::*;
 use poz2_sim::{BaseArtilleryMode, UpgradeLockReason};
@@ -43,7 +44,7 @@ fn m58_r2_british_hq_card_follows_the_sim_in_retail_order() {
         assert!(hq.contains(&role), "{role:?} trains at the HQ since M58");
     }
     assert!(!hq.contains(&SquadRole::Sniper), "the Sniper left the HQ card");
-    // In retail order: Section, Vickers, Carrier.
+    // In the order of their retail cells: Section, Vickers, Carrier.
     let pos = |r| hq.iter().position(|x| *x == r).unwrap();
     assert!(pos(SquadRole::LineInfantry) < pos(SquadRole::MachineGun));
     assert!(pos(SquadRole::MachineGun) < pos(SquadRole::ScoutVehicle));
@@ -57,16 +58,18 @@ fn m58_r2_british_hq_card_follows_the_sim_in_retail_order() {
     }
 }
 
+/// The armies that train by role spawn one tile for every role. Their order does not matter any
+/// more: each stands on its retail cell (#95), so no army spawns its roster in an order of its
+/// own.
 #[test]
-fn m58_r2_spawn_order_puts_the_british_hq_roster_first_and_keeps_every_role() {
-    let order = production_spawn_order(Faction::British);
-    assert_eq!(&order[..BRITISH_HQ_CARD_ROSTER.len()], &BRITISH_HQ_CARD_ROSTER);
-    assert_eq!(order.len(), PRODUCTION_ROLE_ORDER.len(), "no role twice, none dropped");
-    for role in PRODUCTION_ROLE_ORDER {
-        assert!(order.contains(&role), "{role:?}");
-    }
-    for faction in [Faction::Soviet, Faction::Wehrmacht, Faction::UsForces, Faction::Okw] {
-        assert_eq!(production_spawn_order(faction), PRODUCTION_ROLE_ORDER.to_vec(), "{faction:?}");
+fn m58_r2_every_role_has_one_production_tile() {
+    for faction in Faction::all().into_iter().filter(|f| !uses_retail_roster(*f)) {
+        let mut app = hud_app(&world(faction), PlayerControlState::default());
+        let mut tiles = app.world_mut().query_filtered::<&GuiAction, With<Button>>();
+        for role in PRODUCTION_ROLE_ORDER {
+            let n = tiles.iter(app.world()).filter(|a| **a == GuiAction::Produce(role)).count();
+            assert_eq!(n, 1, "{faction:?} {role:?}");
+        }
     }
 }
 
@@ -130,7 +133,7 @@ fn m58_r3_a_map_without_territory_is_supplied_everywhere() {
 fn m58_r4_passenger_line_lists_every_rider() {
     assert_eq!(
         transport_passengers_label(&[("Grenadiers", 4, 4), ("MG 42 Team", 3, 3)], 2),
-        "Passengers 2/2: Grenadiers (4/4 models), MG 42 Team (3/3 models) - Press [D] or click Unload to disembark."
+        "Passengers 2/2: Grenadiers (4/4 models), MG 42 Team (3/3 models) - Click Unload to disembark."
     );
     // Never fewer seats than riders.
     assert!(transport_passengers_label(&[("A", 1, 1), ("B", 2, 2)], 1).starts_with("Passengers 2/2:"));

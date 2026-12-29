@@ -120,6 +120,7 @@ pub fn ability_lock_text(r: AbilityLockReason) -> &'static str {
         AbilityLockReason::Resources => "Not enough resources",
         AbilityLockReason::Cooldown => "Recharging",
         AbilityLockReason::AlreadyUsed => "Already used",
+        AbilityLockReason::Damaged => "Engine or tracks damaged",
     }
 }
 
@@ -131,7 +132,8 @@ fn lock_rank(r: Option<AbilityLockReason>) -> u8 {
         Some(
             AbilityLockReason::Cooldown
             | AbilityLockReason::Resources
-            | AbilityLockReason::AlreadyUsed,
+            | AbilityLockReason::AlreadyUsed
+            | AbilityLockReason::Damaged,
         ) => 1,
         Some(AbilityLockReason::Vet(_)) => 2,
         Some(AbilityLockReason::Tech) => 3,
@@ -176,7 +178,7 @@ impl SimWorld {
     /// * rows 1-2 (`A S D F`, `Z X C V`): the retail kit's ability buttons at their
     ///   `ability_bag.ui_position` (row 2 / row 3, columns 1-4). Two retail buttons that
     ///   share a position are alternatives gated by different requirements: the usable one
-    ///   keeps the slot and a second usable one moves to a free slot;
+    ///   has the slot and the other is not shown;
     /// * context actions in the free ability slots (`A` and `F` first): Reinforce,
     ///   Merge (Conscripts), Unload (transports), the build menu (engineers, line
     ///   infantry), Repair (vehicle repairers without a retail repair button), a vehicle's
@@ -252,9 +254,10 @@ impl SimWorld {
         }
 
         // Rows 1-2: the retail kit at its retail positions. A button behind an unmet
-        // `usage_and_display` requirement is not on the card; of the buttons that share one
-        // retail position (alternatives gated by different requirements) one shows: the
-        // usable one, else the least locked, else the most specific (most gates met).
+        // `usage_and_display` requirement, or one that waits for an upgrade of the squad's own
+        // (it would hold a cell the build menu needs), is not on the card. Of the buttons that
+        // share one retail position (alternatives gated by different requirements) one shows:
+        // the usable one, else the least locked, else the most specific (most gates met).
         let mut by_slot: BTreeMap<usize, Vec<(u8, usize, usize, CommandCardAction)>> =
             BTreeMap::new();
         let mut unplaced = Vec::new();
@@ -268,7 +271,11 @@ impl SimWorld {
                     .buttons()
                     .into_iter()
                     .find(|b| b.iter().any(|a| a.stem == v.spec.stem))
-                    .is_none_or(|b| b.iter().any(|a| self.ability_displayed(sq, a)));
+                    .is_none_or(|b| {
+                        b.iter().any(|a| {
+                            self.ability_displayed(sq, a) && !self.ability_waits_for_own_upgrade(sq, kit, a)
+                        })
+                    });
                 if !shown {
                     continue;
                 }

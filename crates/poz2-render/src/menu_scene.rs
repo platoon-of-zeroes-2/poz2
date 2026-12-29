@@ -45,7 +45,7 @@ pub(crate) struct MenuScene {
 
 /// True while the battlefield is on screen: its models, effects and bars have work to do.
 pub(crate) fn battlefield_is_shown(lobby: Option<Res<LobbyState>>) -> bool {
-    lobby.is_none_or(|l| !l.open)
+    lobby.is_none_or(|l| !l.hides_the_battlefield())
 }
 
 /// The pause menu's Quit Match and the scorecard's exit both end here:
@@ -130,7 +130,7 @@ pub(crate) fn sync_menu_scene(
         Or<(With<RtsCamera>, With<MenuCamera>)>,
     >,
 ) {
-    let menu = lobby.open;
+    let menu = lobby.hides_the_battlefield();
     let before = scene.shown.replace(menu);
     if menu && before == Some(false) {
         stop_the_clock(&mut sim, &mut scene);

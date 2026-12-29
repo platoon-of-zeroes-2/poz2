@@ -562,6 +562,7 @@ fn main_pass_post_lighting_processing(pbr_input: PbrInput, input_color: vec4<f32
             &mut Assets::default(),
             &mut walls,
             &mut images,
+            false,
         );
         queue.apply(&mut world);
         let mut parts: HashMap<u32, usize> = HashMap::new();

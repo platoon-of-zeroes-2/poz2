@@ -178,10 +178,13 @@ pub(crate) fn house_entry_survey(
         }
         w
     };
+    let men = base.stats.get_for_faction(Faction::Soviet, SquadRole::LineInfantry).models;
     let houses: Vec<(u32, f32, f32, f32)> = base
         .world_buildings
         .iter()
         .filter(|b| !b.destroyed && b.num_squad_slots > 0 && base.is_inside_playable(b.x, b.z))
+        // A hold smaller than the squad turns it away.
+        .filter(|b| b.holds_men(men))
         .map(|b| (b.id, b.x, b.z, b.radius))
         .take(max_houses)
         .collect();

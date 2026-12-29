@@ -860,8 +860,8 @@ async fn the_homepage_presents_the_project() {
     for part in [
         "<h1 id=\"hero-title\">Platoon of Zeroes 2</h1>",
         "Requires your own Steam copy of Company of Heroes 2.",
-        "href=\"https://github.com/platoon-of-zeroes-2/poz2\"",
-        "href=\"https://github.com/platoon-of-zeroes-2/poz2/releases/latest\"",
+        "href=\"https://github.com/platoon-of-zeroes/poz2\"",
+        "href=\"https://github.com/platoon-of-zeroes/poz2/releases/latest\"",
         "href=\"/download/windows\"",
         "href=\"/download/linux\"",
         "href=\"https://fluxer.gg/FIZtK81A\"",
@@ -1059,7 +1059,7 @@ async fn every_page_has_the_same_navigation() {
         for link in ["/", "/ladder", "/link", "/bugs"] {
             assert!(html.contains(&format!("<a href=\"{link}\"")), "{uri} has no link to {link}");
         }
-        let github = "<a href=\"https://github.com/platoon-of-zeroes-2/poz2\" rel=\"noopener noreferrer\">GitHub</a>";
+        let github = "<a href=\"https://github.com/platoon-of-zeroes/poz2\" rel=\"noopener noreferrer\">GitHub</a>";
         assert!(html.contains(github), "{uri}");
     }
     std::fs::remove_dir_all(root).unwrap();

@@ -1255,6 +1255,13 @@ fn inventory_unit(inv: &mut Inventory, l: &Live, stem: &str) {
                 actions_named(actions, "action\\slot_item_add.lua", &mut added);
                 actions_named(actions, "action\\slot_item_remove.lua", &mut removed);
             }
+            // An item the squad was never fielded with gives nothing back (issue #109: the
+            // Obersoldaten's infrared StG 44s name the MG 34 of the rival package).
+            let mut starts = spawn_items.clone();
+            removed.retain(|it| {
+                let at = starts.iter().position(|s| s.rsplit(['\\', '/']).next() == Some(it));
+                at.map(|i| starts.remove(i)).is_some()
+            });
             let added: Vec<(f32, String)> = added.iter().map(info).collect();
             let removed: Vec<(f32, String)> = removed.iter().map(info).collect();
             let back: f32 = removed.iter().map(|i| i.0).sum();
@@ -2009,6 +2016,8 @@ fn live_m63_upgrades_hold_the_slots_of_what_they_hand_out() {
             3,
             3,
         ),
+        ("obersoldaten_squad_mp", "waffen_infrared_stg44", 0, 2, 2),
+        ("volksgrenadier_squad_mp", "volks_stg44_upgrade", 2, 2, 2),
         ("guards_troops_mp", "guard_dp-28_lmg_package_mp", 2, 2, 2),
         (
             "guards_troops_assault_mp",
@@ -2054,6 +2063,66 @@ fn live_m63_upgrades_hold_the_slots_of_what_they_hand_out() {
             .map(|u| (u.slots_taken, u.weapons_granted)),
         Some((3, 3))
     );
+}
+
+/// Issue #109: the older weapon packages ask for and fill the slots of the retail items they
+/// hand out, and only a weapon with a retail `drop_rate` counts as one that can fall.
+#[test]
+fn live_squad_upgrade_slots_match_their_files() {
+    let Some(l) = live() else { return };
+    let upgrade_idx = index(&l, "attrib/upgrade/");
+    let bags: BTreeMap<String, RgdTable> = index(&l, "attrib/slot_item/")
+        .into_iter()
+        .filter_map(|(stem, p)| {
+            let bag = l.rgd(&p).root.get("slot_item_bag")?.as_table()?.clone();
+            Some((stem, bag))
+        })
+        .collect();
+    let gun = |bag: &RgdTable| {
+        bag.get_path(&["weapon", "weapon"])
+            .and_then(RgdValue::as_str)
+            .map(|w| w.rsplit(['\\', '/']).next().unwrap_or(w).to_ascii_lowercase())
+            .unwrap_or_default()
+    };
+    let size = |bag: &RgdTable| f(bag, &["slot_size"]).unwrap_or(0.0);
+    let mut own_files = 0;
+    for up in [
+        SquadUpgrade::Dp28,
+        SquadUpgrade::Mg42Lmg,
+        SquadUpgrade::Stg44,
+        SquadUpgrade::Bar,
+        SquadUpgrade::Bazooka,
+        SquadUpgrade::Bren,
+        SquadUpgrade::Piat,
+        SquadUpgrade::Ptrs,
+        SquadUpgrade::Panzerschreck,
+    ] {
+        let (stem, carriers) = retail_slot_loadout(up).unwrap();
+        let file = crate::squads::squad_visual_states::legacy_upgrade_stem(up)
+            .and_then(|s| upgrade_idx.get(s))
+            .map(|p| l.rgd(p).root);
+        let mut added = Vec::new();
+        if let Some(root) = &file {
+            actions_named(root, "action\\slot_item_add.lua", &mut added);
+        }
+        if added.is_empty() {
+            // Taken from a rack: any item that hands out the gun.
+            let one: Vec<f32> = bags.values().filter(|b| gun(b) == stem).map(size).collect();
+            assert!(
+                one.iter().any(|s| s * carriers as f32 == f32::from(up.weapon_slots())),
+                "{up:?}: {one:?} a gun"
+            );
+        } else {
+            own_files += 1;
+            let filled: f32 = added.iter().map(|it| size(&bags[it])).sum();
+            assert_eq!(f32::from(up.weapon_slots()), filled, "{up:?} {added:?}");
+        }
+        let falls = bags
+            .values()
+            .any(|b| gun(b) == stem && f(b, &["drop_rate"]).unwrap_or(0.0) > 0.0);
+        assert_eq!(up.is_droppable_weapon(), falls, "{up:?} {stem}");
+    }
+    assert!(own_files >= 3, "{own_files} packages with a file of their own");
 }
 
 /// BUG-215 in play: bought through the kit button, the Airborne Guards' DP-28 package arms

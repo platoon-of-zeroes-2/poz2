@@ -2132,7 +2132,6 @@ fn await_arrivals(
 pub fn way_out_audit(world: &mut SimWorld) -> HomecomingReport {
     let mut out = HomecomingReport::default();
     world.continue_after_victory = true;
-    let players = world.players.len();
     // The officers who came with the posts are the first wave.
     for wave in 0..=TRAINED.len() {
         let mut ids: Vec<SquadId> = Vec::new();
@@ -2140,8 +2139,8 @@ pub fn way_out_audit(world: &mut SimWorld) -> HomecomingReport {
             ids.extend(world.squads.keys().copied());
         } else {
             world.squads.clear();
-            for p in 0..players {
-                world.players[p].popcap_used = 0;
+            for player in &mut world.players {
+                player.popcap_used = 0;
             }
             let trained = train_one_each(world, TRAINED[wave - 1]);
             ids.extend(trained.iter().map(|t| t.0));

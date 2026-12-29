@@ -49,6 +49,15 @@ fn live_bug289_every_fielded_gun_matches_its_weapon_file() {
             .get("weapon_bag")
             .and_then(RgdValue::as_table)
             .unwrap_or(&root);
+        let point_blank = wb
+            .get_path(&["behaviour", "point_blank"])
+            .and_then(RgdValue::as_bool);
+        if point_blank != Some(w.point_blank) {
+            bad.push(format!(
+                "{stem} ({squad}): point blank sim {} live {point_blank:?}",
+                w.point_blank
+            ));
+        }
         let mut same = |what: &str, sim: f32, path: &str| {
             if let Some(live) = num(wb, path)
                 && (live - sim).abs() > 0.002 * live.abs().max(1.0)

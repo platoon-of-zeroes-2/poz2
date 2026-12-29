@@ -245,6 +245,45 @@ fn live_m85_men_walk_smoothly_in_a_fight() {
     assert_smooth("Langres under fire", &probe.counts, 2.0);
 }
 
+/// A gun crew told to move holds its places while it packs up, and gives them away once it
+/// walks: another squad sent to the same cover is not seated on men who are still there.
+#[test]
+fn a_crew_packing_up_keeps_its_places_until_it_walks() {
+    let mut w = world(Faction::Wehrmacht, Faction::Soviet);
+    let id = stand(&mut w, 0, SquadRole::MachineGun, (0.0, -20.0), 0.0);
+    steps(&mut w, 60);
+    assert!(
+        w.m79.seats.contains_key(&id),
+        "a crew that stands has places"
+    );
+    go(&mut w, id, 0.0, 20.0, None);
+    let (mut packing, mut walking) = (0, 0);
+    for _ in 0..200 {
+        w.step();
+        let sq = &w.squads[&id];
+        if sq.packup_timer_secs > 0.0 {
+            packing += 1;
+            assert!(
+                w.m79.seats.contains_key(&id),
+                "its places are given away early"
+            );
+        } else if packing > 0 && sq.cur_speed > 0.0 {
+            walking += 1;
+            if walking > 2 {
+                break;
+            }
+        }
+    }
+    assert!(
+        packing > 2 && walking > 2,
+        "{packing} ticks packing, {walking} walking"
+    );
+    assert!(
+        !w.m79.seats.contains_key(&id),
+        "a crew that left holds no places"
+    );
+}
+
 // ---- BUG-483 ---------------------------------------------------------------------------------
 
 /// A gun crew walks to its places round the gun; it is not put there.
@@ -640,6 +679,7 @@ fn bug487_a_gun_told_to_stay_stays() {
             hp: 600.0,
             max_hp: 600.0,
             blocks_infantry: false,
+            ..Default::default()
         });
         let id = stand(&mut w, 0, SquadRole::MachineGun, (0.0, 0.0), 0.4);
         go(&mut w, id, 0.0, 0.0, Some(0.4));

@@ -167,6 +167,81 @@ fn a_dodger_pays_with_elo_and_nobody_waits() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The server's port is shut, or its room is gone: neither player is a dodger. They are told why
+/// nothing came of it, and nobody is put back into a queue that would only do the same again.
+#[test]
+fn a_room_nobody_reaches_costs_no_elo() {
+    let dir = temp_dir("unreached");
+    let cfg = MatchmakerConfig { data_dir: Some(dir.clone()), join_timeout_ms: 1_000, ..config() };
+    let mm = MatchmakerServer::bind("127.0.0.1:0", cfg).unwrap();
+    let mut players = ["Ann", "Bob"].map(|name| Player::new(&mm, name));
+    let armies = ["soviet", "okw"];
+    let mut ports = [0; 2];
+    for (player, army) in players.iter().zip(armies) {
+        player.queue(TeamSize::OneVOne, army);
+    }
+    for (player, port) in players.iter_mut().zip(&mut ports) {
+        *port = player.found().0;
+        let (reason, dodgers, requeue) = player.wait("end of the match", |m| match m {
+            DirectoryMsg::MatchAborted { reason, dodgers, priority_requeue, .. } => {
+                Some((reason.clone(), dodgers.clone(), *priority_requeue))
+            }
+            _ => None,
+        });
+        assert_eq!((dodgers, requeue), (Vec::new(), false));
+        assert!(reason.contains("Nobody reached") && reason.contains("No Elo was lost"), "{reason}");
+    }
+    assert_eq!(mm.queued(), 0);
+    let log = mm.poll_log();
+    assert!(log.iter().any(|line| line.contains(&format!("nobody reached the room on port {}", ports[0]))), "{log:?}");
+    let ladder = mm.ladder();
+    for name in ["Ann", "Bob"] {
+        assert!(!ladder.knows(name), "{name} has no row, so nothing was taken");
+    }
+    // Their next search comes before that of somebody who waits already.
+    let mut early = Player::new(&mm, "Early");
+    early.queue(TeamSize::TwoVTwo, "soviet");
+    assert_eq!(early.queued().position, 1);
+    players[0].rest.clear();
+    players[0].queue(TeamSize::TwoVTwo, "soviet");
+    assert_eq!(players[0].queued().position, 1);
+
+    // One of them comes to the next one: the other could have, and pays.
+    let mut pair = ["Cid", "Dan"].map(|name| Player::new(&mm, name));
+    for (player, army) in pair.iter().zip(armies) {
+        player.queue(TeamSize::OneVOne, army);
+    }
+    let port = pair.each_mut().map(|player| player.found().0)[0];
+    let _cid = pair[0].play(port, None);
+    assert_eq!(pair[1].aborted(), (vec!["Dan".to_string()], false));
+    assert_eq!(mm.ladder().elo(&LadderKey::new("Dan", "okw", TeamSize::OneVOne)), 985.0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_match_found_says_whether_it_is_rated() {
+    let mm = MatchmakerServer::bind("127.0.0.1:0", config()).unwrap();
+    let rated = |player: &mut Player| {
+        player.wait("match", |m| match m {
+            DirectoryMsg::MatchFound { rated, room_id, .. } => Some((*rated, room_id.clone())),
+            _ => None,
+        })
+    };
+    let (mut ann, mut bob) = (Player::new(&mm, "Ann"), Player::new(&mm, "Bob"));
+    ann.queue(TeamSize::OneVOne, "soviet");
+    bob.queue(TeamSize::OneVOne, "okw");
+    let (found, room) = rated(&mut ann);
+    assert!(found);
+    assert_eq!(rated(&mut bob), (true, room));
+    // A search for players that also takes the AI, and gets it.
+    let mut cid = Player::new(&mm, "Cid");
+    let search = poz2_net::AutomatchSearch { also_vs_ai: Some(4), ..cid.request(TeamSize::OneVOne, "aef").into() };
+    cid.send(DirectoryMsg::SearchAutomatch(search));
+    cid.queued();
+    cid.send(DirectoryMsg::LaunchVsAi);
+    assert!(!rated(&mut cid).0);
+}
+
 #[test]
 fn a_party_goes_back_whole_and_a_broken_one_keeps_its_priority() {
     let cfg = MatchmakerConfig { join_timeout_ms: 2_500, ..config() };

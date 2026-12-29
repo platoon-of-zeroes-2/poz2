@@ -454,7 +454,7 @@ impl SimWorld {
             supp.push((tid, self.suppression_share_on(&burst, &target, 1.0)));
         }
         self.receive_suppression_hits(supp);
-        let (cover, negative) = self.effective_cover_against(&target, x, z);
+        let (cover, negative) = self.cover_against_shot(&target, x, z, gun.point_blank);
         let (cov_acc, cov_dmg, _) =
             gun.received_cover_mods_on(target.garrisoned_in.is_some(), cover, negative);
         let (recv_acc, recv_dmg) = received_fire_mods(&target, &gun);

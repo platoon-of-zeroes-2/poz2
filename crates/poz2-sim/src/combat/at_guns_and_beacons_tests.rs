@@ -772,7 +772,8 @@ fn infantry_take_cover_on_the_far_side_of_a_tank_trap() {
         );
         for &&(x, z) in &by_trap {
             assert!(
-                dist_sq(x, z, 0.0, 0.0) >= crate::cover::tank_trap_cover::TANK_TRAP_STAND_OFF_M.powi(2) - 1e-3,
+                x.abs().max(z.abs())
+                    >= crate::cover::tank_trap_cover::TANK_TRAP_HALF_EXTENT_M - 1e-3,
                 "threat {threat_z}: a man inside the trap at ({x:.2}, {z:.2})"
             );
             assert!(
@@ -780,6 +781,10 @@ fn infantry_take_cover_on_the_far_side_of_a_tank_trap() {
                 "threat {threat_z}: a man on the enemy's side at ({x:.2}, {z:.2})"
             );
         }
+        // The trap has a side (retail `is_cover_directional`), and it is the right one.
+        let from = |z: f32| w.effective_cover_against(&w.squads[&rifles], 0.0, z).0;
+        assert_eq!(from(threat_z), CoverLevel::Heavy, "threat {threat_z}: {men:?}");
+        assert_eq!(from(-threat_z), CoverLevel::Open, "threat {threat_z}: {men:?}");
     }
 }
 

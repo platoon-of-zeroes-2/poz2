@@ -111,13 +111,19 @@ const DIVE_FROM_M: f32 = 225.0;
 const CLIMB_FROM_M: f32 = 10.0;
 const CLIMB_DONE_M: f32 = 140.0;
 
+/// #48: metres a plane comes in and circles over what its retail entity asks for (`flight_ext/
+/// preferred_height_approach`), so that it stands clear of the ground it flies over. On purpose
+/// not retail's. The run keeps retail's own height, which its guns and bombs are timed
+/// by, and much more than this puts a plane over the camera, which never looks up.
+pub(crate) const CRUISE_LIFT_M: f32 = 3.0;
+
 impl Flight {
     /// Height (m) over the ground `along` m past the target (negative on the way in), climbing
     /// to `after` once it is by.
     pub(crate) fn height(&self, along: f32, after: f32) -> f32 {
         if along <= 0.0 {
             let up = smooth((-along - DIVE_DONE_M) / (DIVE_FROM_M - DIVE_DONE_M));
-            self.dive + (self.approach - self.dive) * up
+            self.dive + (self.approach + CRUISE_LIFT_M - self.dive) * up
         } else {
             self.dive + (after - self.dive) * smooth((along - CLIMB_FROM_M) / (CLIMB_DONE_M - CLIMB_FROM_M))
         }
@@ -125,7 +131,7 @@ impl Flight {
 
     /// Height (m) of its circle: as it approaches, below the camera and clear of the trees.
     pub(crate) fn circling(&self) -> f32 {
-        self.approach.clamp(18.0, 32.0)
+        self.approach.clamp(18.0, 32.0) + CRUISE_LIFT_M
     }
 }
 
@@ -773,8 +779,9 @@ impl Pilot {
             }
             Errand::Circle => self.flight.circling(),
             Errand::Home { since } => {
-                let from = self.flight.circling().min(self.flight.exit);
-                from + (self.flight.exit - from) * smooth((t - since) / 4.0)
+                // Some leave lower than they circle: they stay up.
+                let from = self.flight.circling();
+                from + (self.flight.exit - from).max(0.0) * smooth((t - since) / 4.0)
             }
         }
     }
@@ -871,6 +878,33 @@ mod tests {
             }
         }
         out
+    }
+
+    /// #48: every plane cruises a little over what retail asks for, and runs in as low as retail.
+    #[test]
+    fn planes_cruise_higher_and_still_run_in_low() {
+        for (squad, f) in FLIGHTS {
+            assert_eq!(f.circling(), f.approach.clamp(18.0, 32.0) + CRUISE_LIFT_M, "{squad}");
+            assert!((f.height(-DIVE_FROM_M, f.exit) - f.approach - CRUISE_LIFT_M).abs() < 1.0e-3, "{squad}");
+            assert_eq!(f.height(0.0, f.exit), f.dive, "{squad}: the run is retail's");
+            // Sent home, it never sinks under its circle.
+            let orders = Orders {
+                centre: Vec2::ZERO,
+                ring: 40.0,
+                now: 30.0,
+                arrive: 5.0,
+                leave: 60.0,
+                next: None,
+                orbit: 0.0,
+                prey: None,
+            };
+            let mut plane = Pilot::new(&orders, *f, 30.0).expect("in sight");
+            plane.go_home(30.0);
+            for tenth in 0..80 {
+                assert!(plane.height(30.0 + tenth as f32 * 0.1) >= f.circling() - 1.0e-3, "{squad}");
+            }
+            assert!((plane.height(40.0) - f.exit.max(f.circling())).abs() < 1.0e-3, "{squad}");
+        }
     }
 
     /// A way ends where and how it should, is all of one piece, and turns no tighter than asked.

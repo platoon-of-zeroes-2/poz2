@@ -11,6 +11,8 @@ pub(crate) mod directional_cover;
 mod directional_cover_tests;
 #[cfg(test)]
 pub(crate) mod hedgerows_and_at_guns_tests;
+#[cfg(test)]
+mod prop_cover_sides_tests;
 pub mod tank_trap_cover;
 pub mod wall_hopping;
 #[cfg(test)]

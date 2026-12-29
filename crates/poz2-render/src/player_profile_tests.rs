@@ -69,7 +69,7 @@ fn profile_app(w: f32, h: f32, answer: &'static str) -> App {
     app.init_resource::<crate::input::PlayerControlState>()
         .insert_resource(online)
         .insert_resource(lobby)
-        .add_plugins(PlayerCardsPlugin)
+        .add_plugins((PlayerCardsPlugin, crate::lobby::escape_stack::EscapeStackPlugin))
         .add_systems(PreUpdate, |mut online: ResMut<OnlineState>| poll_site(&mut online));
     spawn_screen(&mut app, |_, _| {});
     app

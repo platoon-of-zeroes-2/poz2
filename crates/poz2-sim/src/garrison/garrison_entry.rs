@@ -1,5 +1,8 @@
-//! Reaching a house's door when the way to it is blocked.
+//! Who may go into a house, and reaching its door when the way to it is blocked.
 //!
+//! - **Several squads share a house (#123).** Retail `hold_ext/num_squad_slots` limits the
+//!   squads and `hold_ext/num_slots` the men; the house belongs to one team at a time.
+//!   Both are asked when a squad goes in, so reinforcing inside may exceed the men.
 //! - **House entry (BUG-467).** A Garrison order whose door point could not be planned to
 //!   got a straight line through the wall, stalled, re-walked once and was dropped. The
 //!   squad now walks to the reachable ground beside the door, boards when it stands as
@@ -7,7 +10,66 @@
 
 use crate::*;
 
+/// Most squads a map house holds: the largest `hold_ext/num_squad_slots` in
+/// `ebps/environment` (checked by `live_no_map_house_holds_more_squads`).
+pub const MOST_HOUSE_SQUADS: u32 = 4;
+
+impl WorldBuilding {
+    /// Whether a squad of `men` fits into the empty house (`hold_ext/num_slots`; 0 in a
+    /// hand-built house means no limit).
+    pub fn holds_men(&self, men: u32) -> bool {
+        self.num_slots == 0 || men <= self.num_slots
+    }
+}
+
 impl SimWorld {
+    /// Living squads inside `b`, in the order they went in.
+    pub fn house_garrison<'a>(
+        &'a self,
+        b: &'a WorldBuilding,
+    ) -> impl Iterator<Item = &'a Squad> + 'a {
+        b.occupants
+            .iter()
+            .filter_map(|id| self.squads.get(id))
+            .filter(|s| s.models > 0 && s.garrisoned_in == Some(b.id))
+    }
+
+    /// The team that holds `b`.
+    pub fn house_team(&self, b: &WorldBuilding) -> Option<TeamId> {
+        self.house_garrison(b).next().map(|s| s.team)
+    }
+
+    /// Whether the whole of `sq` finds a place in `b` now (or is inside already).
+    pub fn house_has_room_for(&self, b: &WorldBuilding, sq: &Squad) -> bool {
+        self.house_has_room_beside(b, sq, &[])
+    }
+
+    /// [`Self::house_has_room_for`] once the squads `coming` have gone in as well.
+    pub fn house_has_room_beside(&self, b: &WorldBuilding, sq: &Squad, coming: &[&Squad]) -> bool {
+        if b.destroyed {
+            return false;
+        }
+        let (mut squads, mut men) = (0, sq.models);
+        for other in self.house_garrison(b).chain(coming.iter().copied()) {
+            if other.id == sq.id {
+                return true;
+            }
+            if other.team != sq.team {
+                return false;
+            }
+            squads += 1;
+            men += other.models;
+        }
+        squads < b.num_squad_slots.max(1) && b.holds_men(men)
+    }
+
+    /// Take `id` off the list of the house it was in.
+    pub(crate) fn forget_garrison(&mut self, id: SquadId) {
+        for b in &mut self.world_buildings {
+            b.occupants.retain(|&o| o != id);
+        }
+    }
+
     // -----------------------------------------------------------------------------------
     // BUG-467: house entry
     // -----------------------------------------------------------------------------------

@@ -1,7 +1,8 @@
 //! Milestone 20: breakable winter ice.
 //!
 //! On a winter map (retail `.options` `uses_ice`, or a winter scenario) the water basins
-//! the `H2OE/MARK` planes cover, where the impassability map lets units walk, are frozen:
+//! the `H2OE/MARK` planes cover and the rivers the map paints as ice (`WLDI/TCVR`
+//! `tp_z_ice`), where the impassability map lets units walk, are frozen:
 //! [`IceCellState::SolidIce`] that infantry and vehicles cross. Explosions crack it (below
 //! [`ICE_CRACK_FRACTION`] of [`ICE_CELL_HP`]) and shatter it into open water, which sinks
 //! whatever stands on it and blocks pathing until it refreezes. A heavy tank (retail
@@ -135,6 +136,9 @@ impl IceGrid {
 
     /// The frozen basins of `map` on the nav grid's cells: terrain under a water plane
     /// that the map lets units cross. `None` unless the map is a winter map with water.
+    /// Under a bridge or a pier ([`ScenarioMap::decks`]) the cells stay
+    /// [`IceCellState::Land`], those its edge only touches too: what crosses there is on the
+    /// deck, and ice breaking below must not drown it.
     pub fn from_map(map: &ScenarioMap, nav: &NavGrid) -> Option<Self> {
         if !map.is_winter_climate() || map.water_marks().is_empty() {
             return None;
@@ -146,11 +150,37 @@ impl IceGrid {
             map.info.playable_width.max(32.0),
             map.info.playable_height.max(32.0),
         );
+        // The basin is the flooded mask (BUG-388) and the painted ice, not every cell under the
+        // nearest plane.
+        let basins = map.frozen_basins();
+        let bridges = construction::bridges::gather_map_bridges(&map.placed_entities);
+        let decks = map.decks();
+        let half = [
+            grid.playable_width / w as f32,
+            grid.playable_height / h as f32,
+        ]
+        .map(|m| m * 0.5);
+        // A deck below the surface is a sunken prop, and the ice lies over it.
+        let deck_over_water = |x: f32, z: f32| {
+            decks
+                .height_at(x, z, |_| true)
+                .is_some_and(|deck| map.water_plane_at(x, z).is_none_or(|plane| deck > plane))
+        };
+        let under_deck = |x: f32, z: f32| {
+            [-half[0], 0.0, half[0]].iter().any(|dx| {
+                [-half[1], 0.0, half[1]]
+                    .iter()
+                    .any(|dz| deck_over_water(x + dx, z + dz))
+            })
+        };
         for cz in 0..h {
             for cx in 0..w {
                 let (x, z) = nav.cell_center(cx, cz);
-                // The basin is the flooded mask (BUG-388), not every cell under the nearest plane.
-                if map.is_underwater(x, z, ICE_BASIN_DEPTH_M) && !nav.is_blocked_world(x, z) {
+                if basins.at(x, z, ICE_BASIN_DEPTH_M)
+                    && !nav.is_blocked_world(x, z)
+                    && !bridges.iter().any(|b| b.contains(x, z))
+                    && !under_deck(x, z)
+                {
                     let i = cz * w + cx;
                     grid.cells[i] = IceCellState::SolidIce;
                     grid.hp[i] = ICE_CELL_HP;

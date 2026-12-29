@@ -104,6 +104,12 @@ const FIELD_DEFENSE_KINDS: [FieldDefenseKind; 14] = [
     FieldDefenseKind::MunitionsCache,
 ];
 
+/// Line infantry whose retail menu holds only a camp fire, which this build does not simulate.
+/// The construction table has no row for them, so they are named here
+/// (`live_squads_without_rows_have_nothing_we_simulate` checks them against their files).
+pub(crate) const MENUS_WITH_NOTHING_SIMULATED: [&str; 2] =
+    ["panzerfusilier_squad_mp", "tommy_squad_raid_mp"];
+
 /// The base buildings an army's engineers can put up by hand, in tier order.
 const TIER_BUILDINGS: [BuildingKind; 4] = [
     BuildingKind::Barracks,
@@ -144,9 +150,32 @@ impl SimWorld {
         // Wehrmacht Defensive Fortifications: tank traps, slit trench), not a keyword
         // match's bunker, tank traps and sandbags for every fortification-like upgrade.
         // M69 (BUG-276): infantry menus count as the engineers' do.
-        FieldDefenseKind::can_build(player.faction, sq.role, player.commander, kind)
-            || self.m53_retail_row_unlocks(squad_id, kind)
-            || self.commander_field_defense(sq.owner, squad_id, kind)
+        let by_role = FieldDefenseKind::can_build(player.faction, sq.role, player.commander, kind)
+            || self.commander_field_defense(sq.owner, squad_id, kind);
+        by_role && self.retail_menu_allows(sq, kind) || self.m53_retail_row_unlocks(squad_id, kind)
+    }
+
+    /// Whether the squad's own retail menu has a `kind` at all, open or still locked. A role
+    /// stands for a whole army's line infantry or engineers, and some of its squads build less:
+    /// partisans and airborne guards have no sandbags, storm troopers neither those nor wire.
+    /// A squad without rows in the table goes by its role.
+    fn retail_menu_allows(&self, sq: &Squad, kind: FieldDefenseKind) -> bool {
+        // The caches are not in the table for every army, and the British ones moved to the
+        // Infantry Sections on purpose (BUG-232).
+        if kind.is_resource_cache() {
+            return true;
+        }
+        if MENUS_WITH_NOTHING_SIMULATED.contains(&sq.retail_squad.as_str()) {
+            return false;
+        }
+        let mut own = self
+            .stats
+            .retail_constructions
+            .iter()
+            .filter(|r| r.builder_sbps == sq.retail_squad)
+            .peekable();
+        own.peek().is_none()
+            || own.any(|r| construction_runtime(&r.spec.ebp) == ConstructionRuntime::Field(kind))
     }
 
     /// The field defenses `squad_id`'s menu lists now. Those that still wait on research (the

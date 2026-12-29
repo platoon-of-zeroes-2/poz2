@@ -8,7 +8,7 @@
 use bevy::prelude::*;
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::gui::{MINIMAP_BOX_PX, MinimapAction, minimap_button_rect_sized};
+use crate::gui::MINIMAP_BOX_PX;
 use crate::hud_layout::{self, HudLayout};
 use crate::lobby::{GameOptions, LobbyState};
 
@@ -89,24 +89,20 @@ impl<'de> Deserialize<'de> for HudScale {
 }
 
 /// Options → Minimap Size, on top of the HUD's own scale.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 pub enum MinimapSize {
+    /// What v0.96.1 and older called Large.
     Compact,
     #[default]
-    Standard,
-    Large,
     ExtraLarge,
 }
 
 impl MinimapSize {
-    pub const ALL: [MinimapSize; 4] =
-        [MinimapSize::Compact, MinimapSize::Standard, MinimapSize::Large, MinimapSize::ExtraLarge];
+    pub const ALL: [MinimapSize; 2] = [MinimapSize::Compact, MinimapSize::ExtraLarge];
 
     pub fn label(self) -> &'static str {
         match self {
             MinimapSize::Compact => "Compact",
-            MinimapSize::Standard => "Standard",
-            MinimapSize::Large => "Large",
             MinimapSize::ExtraLarge => "Extra Large",
         }
     }
@@ -114,12 +110,29 @@ impl MinimapSize {
     /// Times the 232x220 box the minimap is spawned at ([`MINIMAP_BOX_PX`]).
     pub fn factor(self) -> f32 {
         match self {
-            MinimapSize::Compact => 0.8,
-            MinimapSize::Standard => 1.15,
-            MinimapSize::Large => 1.5,
+            MinimapSize::Compact => 1.5,
             MinimapSize::ExtraLarge => 2.0,
         }
     }
+}
+
+/// Files up to v0.96.1 had four sizes. A chosen `Large`, and the smaller size of the old
+/// `Compact`, are today's Compact; `Standard` was the default nobody had touched, and follows
+/// the default. So does anything odd, at no cost to the rest of the file.
+impl<'de> Deserialize<'de> for MinimapSize {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = serde_json::Value::deserialize(d)?;
+        Ok(match v.as_str() {
+            Some(s) if ["compact", "large"].iter().any(|c| c.eq_ignore_ascii_case(s)) => Self::Compact,
+            _ => Self::default(),
+        })
+    }
+}
+
+/// The size of the maps' icons in a file: a number, or the default. Anything odd costs the
+/// player this one choice and not the file.
+pub(crate) fn icon_size_on_file<'de, D: Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?.as_f64().map_or(1.0, |v| v as f32))
 }
 
 // ---------------------------------------------------------------------------------------
@@ -190,6 +203,8 @@ const UNIT_MINIMAP_CANVAS_PX: f32 = 1106.0;
 /// The share of the screen's height the minimap takes at most: the callout log, the warnings
 /// and the sandbox panel stand above it.
 const MOST_MINIMAP_HEIGHT: f32 = 0.42;
+/// The minimap gives way to its neighbours down to this factor and no further.
+const LEAST_MINIMAP_FACTOR: f32 = 0.8;
 
 /// How big `size` draws the minimap on this `canvas` (UI px): the biggest HUD on a 16:9 screen
 /// leaves no room for a large minimap, and there the minimap gives way to its neighbours.
@@ -199,7 +214,7 @@ pub(crate) fn minimap_factor(size: MinimapSize, canvas: Vec2) -> f32 {
     }
     let beside = 1.0 + (canvas.x - UNIT_MINIMAP_CANVAS_PX) / MINIMAP_BOX_PX.0;
     let above = canvas.y * MOST_MINIMAP_HEIGHT / MINIMAP_BOX_PX.1;
-    size.factor().min(beside.min(above).max(MinimapSize::Compact.factor()))
+    size.factor().min(beside.min(above).max(LEAST_MINIMAP_FACTOR))
 }
 
 /// [`minimap_factor`] in `layout`: Compact has its own neighbours beside and above the map.
@@ -209,7 +224,43 @@ pub(crate) fn minimap_factor_in(layout: HudLayout, size: MinimapSize, canvas: Ve
     }
     let beside = (canvas.x - hud_layout::console_width(canvas) - hud_layout::ROSTER_MIN_W) / MINIMAP_BOX_PX.0;
     let above = (canvas.y * MOST_MINIMAP_HEIGHT - hud_layout::ABOVE_MINIMAP_LIFT) / MINIMAP_BOX_PX.1;
-    size.factor().min(beside.min(above).max(MinimapSize::Compact.factor()))
+    size.factor().min(beside.min(above).max(LEAST_MINIMAP_FACTOR))
+}
+
+/// How much further (UI px) than over a minimap of 1 everything stands that stands on it.
+pub(crate) fn stands_on_lift(layout: HudLayout, k: f32) -> f32 {
+    let lift = if layout == HudLayout::Compact { hud_layout::ABOVE_MINIMAP_LIFT } else { 0.0 };
+    MINIMAP_BOX_PX.1 * (k - 1.0) + lift
+}
+
+/// The minimap's place on the HUD now, for what is placed anew every frame and so cannot be a
+/// [`FollowsMinimap`].
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct MinimapPlace<'w, 's> {
+    windows: Query<'w, 's, &'static Window, With<bevy::window::PrimaryWindow>>,
+    ui_scale: Option<Res<'w, UiScale>>,
+    options: Option<Res<'w, GameOptions>>,
+}
+
+impl MinimapPlace<'_, '_> {
+    /// The layout that is on, and how many times its size the minimap is drawn.
+    pub fn layout_and_factor(&self) -> (HudLayout, f32) {
+        let canvas = hud_canvas(&self.windows, self.ui_scale.as_deref());
+        self.options.as_deref().map_or((HudLayout::default(), 1.0), |o| {
+            (o.hud_layout, minimap_factor_in(o.hud_layout, o.minimap_size, canvas))
+        })
+    }
+
+    /// The right edge of its box (UI px).
+    pub fn right(&self) -> f32 {
+        MINIMAP_BOX_PX.0 * self.layout_and_factor().1
+    }
+
+    /// See [`stands_on_lift`].
+    pub fn lift(&self) -> f32 {
+        let (layout, k) = self.layout_and_factor();
+        stands_on_lift(layout, k)
+    }
 }
 
 /// The HUD's canvas (UI px): the window at the HUD's scale, boundless without a window.
@@ -270,17 +321,14 @@ impl FollowsMinimap {
     /// being the node at 1. Only the fields that follow are touched. Compact raises the map
     /// over its row of buttons, and what stands on the map over the base's row as well.
     fn place(self, node: &mut Node, at: &Node, k: f32, canvas_width: f32, layout: HudLayout) {
-        let (foot, lift) = match layout {
-            HudLayout::Classic => (0.0, 0.0),
-            HudLayout::Compact => (hud_layout::CONTROLS_H, hud_layout::ABOVE_MINIMAP_LIFT),
-        };
+        let foot = if layout == HudLayout::Compact { hud_layout::CONTROLS_H } else { 0.0 };
         match self {
             FollowsMinimap::Grows => {
                 (node.left, node.right) = (times(at.left, k), times(at.right, k));
                 (node.top, node.bottom) = (times(at.top, k), plus(times(at.bottom, k), foot));
                 (node.width, node.height) = (times(at.width, k), times(at.height, k));
             }
-            FollowsMinimap::StandsOn => node.bottom = plus(at.bottom, MINIMAP_BOX_PX.1 * (k - 1.0) + lift),
+            FollowsMinimap::StandsOn => node.bottom = plus(at.bottom, stands_on_lift(layout, k)),
             FollowsMinimap::StartsAt => {
                 (node.left, node.right) = (plus(at.left, MINIMAP_BOX_PX.0 * (k - 1.0)), at.right);
                 if let (Val::Px(left), Val::Px(right)) = (node.left, node.right) {
@@ -301,8 +349,7 @@ pub(crate) fn sync_minimap_size(
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     ui_scale: Option<Res<UiScale>>,
     mut shown: Local<Option<(f32, Vec2, HudLayout)>>,
-    mut nodes: Query<(Entity, &FollowsMinimap, &mut Node, Option<&StandardNode>), Without<MinimapAction>>,
-    mut buttons: Query<(&MinimapAction, &mut Node)>,
+    mut nodes: Query<(Entity, &FollowsMinimap, &mut Node, Option<&StandardNode>)>,
 ) {
     let canvas = hud_canvas(&windows, ui_scale.as_deref());
     let layout = options.as_deref().map_or(HudLayout::default(), |o| o.hud_layout);
@@ -318,18 +365,6 @@ pub(crate) fn sync_minimap_size(
                 follows.place(&mut node, &at, k, canvas.x, layout);
                 commands.entity(entity).insert(StandardNode(at));
             }
-        }
-    }
-    for (action, mut node) in &mut buttons {
-        let (left, top) = match layout {
-            HudLayout::Classic => {
-                let (left, top, ..) = minimap_button_rect_sized(*action, k);
-                (left, top)
-            }
-            HudLayout::Compact => hud_layout::map_button_place(*action, k),
-        };
-        if (node.left, node.top) != (Val::Px(left), Val::Px(top)) {
-            (node.left, node.top) = (Val::Px(left), Val::Px(top));
         }
     }
 }
@@ -387,23 +422,26 @@ mod tests {
     fn a_large_minimap_gives_way_to_the_taskbar_only_on_the_biggest_hud() {
         let at = |size, choice| minimap_factor(size, canvas(3840.0, 2160.0, choice));
         for choice in &HudScale::ALL[..4] {
-            assert_eq!(at(MinimapSize::Large, *choice), 1.5, "{}", choice.label());
+            assert_eq!(at(MinimapSize::Compact, *choice), 1.5, "{}", choice.label());
         }
-        let biggest = at(MinimapSize::Large, HudScale::P175);
-        assert!((0.9..1.0).contains(&biggest), "{biggest}");
-        assert_eq!(at(MinimapSize::Compact, HudScale::P175), 0.8);
+        for size in MinimapSize::ALL {
+            let biggest = at(size, HudScale::P175);
+            assert!((0.9..1.0).contains(&biggest), "{biggest}");
+        }
+        // And however small the window, there is still a map to read.
+        assert_eq!(minimap_factor(MinimapSize::ExtraLarge, Vec2::new(900.0, 400.0)), LEAST_MINIMAP_FACTOR);
     }
 
     #[test]
-    fn every_minimap_size_is_a_real_step_up_and_extra_large_is_the_biggest() {
+    fn compact_is_never_cut_down_and_extra_large_is_a_real_step_up() {
+        assert_eq!(MinimapSize::default(), MinimapSize::ExtraLarge);
         for (w, h) in SCREENS {
             let canvas = canvas(w, h, HudScale::Auto);
             let k = MinimapSize::ALL.map(|size| minimap_factor(size, canvas));
-            assert!(k.windows(2).all(|k| k[1] >= k[0] * 1.05), "{w}x{h}: {k:?}");
-            assert_eq!(k[..3], [0.8, 1.15, 1.5], "{w}x{h}: nothing gives way at the automatic HUD size");
-            assert!(k[3] > 1.6, "{w}x{h}: {k:?}");
+            assert_eq!(k[0], 1.5, "{w}x{h}: nothing gives way at the automatic HUD size");
+            assert!(k[1] > 1.6, "{w}x{h}: {k:?}");
         }
-        // On JD's 4K monitor the extra large one is twice the old standard.
+        // On a 4K monitor the extra large one is all of its size.
         assert_eq!(minimap_factor(MinimapSize::ExtraLarge, canvas(3840.0, 2160.0, HudScale::Auto)), 2.0);
         // Whatever the HUD Scale, there is room above it.
         for (w, h) in SCREENS {
@@ -413,8 +451,10 @@ mod tests {
                 assert!(tall <= canvas.y * MOST_MINIMAP_HEIGHT + 0.01, "{w}x{h} {}: {tall}", choice.label());
             }
         }
-        let json = serde_json::to_string(&MinimapSize::ExtraLarge).unwrap();
-        assert_eq!(serde_json::from_str::<MinimapSize>(&json).unwrap(), MinimapSize::ExtraLarge);
+        for size in MinimapSize::ALL {
+            let json = serde_json::to_string(&size).unwrap();
+            assert_eq!(serde_json::from_str::<MinimapSize>(&json).unwrap(), size);
+        }
     }
 
     #[test]
@@ -452,29 +492,26 @@ mod tests {
         let map = app.world_mut().spawn((px(20.0, 18.0, 184.0, 184.0), FollowsMinimap::Grows)).id();
         let feed = app.world_mut().spawn((px(4.0, 232.0, 248.0, 0.0), FollowsMinimap::StandsOn)).id();
         let bar = app.world_mut().spawn((px(226.0, 0.0, 0.0, 130.0), FollowsMinimap::StartsAt)).id();
-        let menu = app.world_mut().spawn((Node::default(), MinimapAction::Menu)).id();
         let of = |app: &App, e: Entity| {
             let n = app.world().get::<Node>(e).unwrap();
             [n.left, n.bottom, n.width].map(|v| if let Val::Px(p) = v { p } else { f32::NAN })
         };
         app.update();
         let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01);
-        let standard = [map, feed, bar].map(|e| of(&app, e));
-        assert!(near(standard[0], [23.0, 20.7, 211.6]), "{standard:?}");
-        let menu_was = app.world().get::<Node>(menu).unwrap().left;
-        app.world_mut().resource_mut::<GameOptions>().minimap_size = MinimapSize::Large;
+        let default = [map, feed, bar].map(|e| of(&app, e));
+        assert!(near(default[0], [40.0, 36.0, 368.0]), "{default:?}");
+        app.world_mut().resource_mut::<GameOptions>().minimap_size = MinimapSize::Compact;
         app.update();
         assert!(near(of(&app, map), [30.0, 27.0, 276.0]), "{:?}", of(&app, map));
         assert!(near(of(&app, feed), [4.0, 232.0 + 110.0, 248.0]), "{:?}", of(&app, feed));
         assert!(near(of(&app, bar), [226.0 + 116.0, 0.0, 0.0]), "{:?}", of(&app, bar));
-        assert_ne!(app.world().get::<Node>(menu).unwrap().left, menu_was, "the rim buttons move out with the rim");
-        // A piece spawned while it is large comes up large.
+        // A piece spawned in the meantime comes up at that size.
         let late = app.world_mut().spawn((px(0.0, 0.0, 232.0, 220.0), FollowsMinimap::Grows)).id();
         app.update();
         assert!(near(of(&app, late), [0.0, 0.0, 348.0]));
-        app.world_mut().resource_mut::<GameOptions>().minimap_size = MinimapSize::Standard;
+        app.world_mut().resource_mut::<GameOptions>().minimap_size = MinimapSize::ExtraLarge;
         app.update();
-        assert_eq!([map, feed, bar].map(|e| of(&app, e)), standard, "nothing drifts");
+        assert_eq!([map, feed, bar].map(|e| of(&app, e)), default, "nothing drifts");
     }
 
     /// Every resolution the HUD is laid out for, the ultrawides included.
@@ -548,7 +585,7 @@ mod tests {
             let n = app.world().get::<Node>(bar).unwrap();
             (n.left, n.right)
         };
-        let left = CORNERS.0 + MINIMAP_BOX_PX.0 * (MinimapSize::Standard.factor() - 1.0);
+        let left = CORNERS.0 + MINIMAP_BOX_PX.0 * (MinimapSize::default().factor() - 1.0);
         let normal = (Val::Px(left), Val::Px(CORNERS.1));
         assert_eq!(insets(1920.0), normal);
         assert_eq!(insets(3840.0), (Val::Px(1200.0), Val::Px(1200.0)));

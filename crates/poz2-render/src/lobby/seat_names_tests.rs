@@ -92,6 +92,94 @@ fn people_have_a_rank_beside_their_name_and_a_card_behind_it() {
     }
 }
 
+/// The texts of a seat, from its star to what the seat is doing, and where they are.
+fn seat_texts(app: &mut App, slot: u8) -> Vec<(String, Rect)> {
+    let mut texts: Vec<Entity> = with::<SeatRank>(app)
+        .into_iter()
+        .filter(|e| matches!(app.world().get(*e), Some(SeatRank::Star(s) | SeatRank::Rank(s) | SeatRank::Dot(s)) if *s == slot))
+        .collect();
+    texts.extend(with::<LobbyTextRole>(app).into_iter().filter(|e| {
+        let role = app.world().get::<LobbyTextRole>(*e);
+        role == Some(&LobbyTextRole::PlayerName(slot)) || role == Some(&LobbyTextRole::SeatLine(slot))
+    }));
+    let said = |e: &Entity| app.world().get::<Text>(*e).unwrap().0.clone();
+    let shown = texts.iter().filter(|e| !said(e).is_empty());
+    shown.filter_map(|e| rect_of(app.world(), *e).map(|rect| (said(e), rect))).collect()
+}
+
+/// Every text of every seat has a place of its own on the seat's card.
+#[track_caller]
+fn check_seats(app: &mut App, at: &str) {
+    assert_eq!(cut_texts(app), Vec::<String>::new(), "{at}");
+    for card in with::<LobbySlotRow>(app) {
+        let slot = app.world().get::<LobbySlotRow>(card).unwrap().0;
+        let Some(card) = rect_of(app.world(), card) else { continue };
+        let texts = seat_texts(app, slot);
+        assert!(!texts.is_empty(), "{at}: seat {slot} says nothing");
+        for (i, (text, rect)) in texts.iter().enumerate() {
+            assert!(card.contains(rect.min) && card.contains(rect.max), "{at}: {text:?} at {rect:?} leaves {card:?}");
+            for (other, its) in &texts[i + 1..] {
+                assert!(!overlap(*rect, *its), "{at}, seat {slot}: {text:?} at {rect:?} lies on {other:?} at {its:?}");
+            }
+        }
+    }
+}
+
+/// The place, the level and what the seat is doing stand beside each other or under each other,
+/// never in each other's place: in every state a seat of a hosted match or of a server's room
+/// can be in, with long and short names.
+#[test]
+fn rank_and_state_of_a_seat_never_lie_on_each_other() {
+    let names = [LONG, "Anna", "Boris Longername", "Cleo"];
+    let rank_of = |i: usize| [(Some(1234), 17), (None, 5), (None, 0), (Some(1), 20)][i % 4];
+    for (w, h) in SIZES {
+        let mut app = friends_lobby(w, h, 8);
+        for turn in 0..4 {
+            let mut cards = PlayerCardRegistry::default();
+            let mut state = app.world_mut().resource_mut::<LobbyState>();
+            for (i, slot) in state.lobby.slots.iter_mut().enumerate() {
+                let name = format!("{} {i}", names[(i / 2 + turn) % 4]);
+                let (position, rank) = rank_of(i / 2 + i % 2);
+                cards.set_card(i as u8, PlayerCardView { position, rank, verified: i % 3 == 0, ..PlayerCardView::new(&name, "", 0) });
+                (slot.player_id, slot.team) = (i as u8, i as u8 % 2);
+                slot.controller = SlotController::Human { name, connected: (i + turn) % 3 != 0 };
+                slot.ready = (i + turn) % 3 == 1;
+            }
+            // The host's own list is what the cards show.
+            state.net = NetMode::Host(NetHost::bind("127.0.0.1:0", state.lobby.clone()).unwrap());
+            app.insert_resource(cards);
+            settle(&mut app);
+            check_seats(&mut app, &format!("{w}x{h}, hosted {turn}"));
+            let line = |slot| seat_texts(&mut app, slot).into_iter().map(|(text, _)| text).collect::<Vec<_>>();
+            let all: Vec<String> = (0..8).flat_map(line).collect();
+            for word in ["READY", "ONLINE", "OFFLINE", "#1 \u{b7} Lv 20", "Lv 5"] {
+                assert!(all.iter().any(|text| text == word), "{word} in {all:?}");
+            }
+        }
+
+        let people: Vec<String> = (0..8).map(|i| format!("{} {i}", names[i / 2])).collect();
+        let people: Vec<&str> = people.iter().map(String::as_str).collect();
+        let mut session = session_room::tests::automatch(poz2_net::TeamSize::FourVFour, &people).lobby();
+        for turn in 0..4 {
+            for (i, seat) in session.seats.iter_mut().enumerate() {
+                use poz2_net::SeatStatus::{Connected, Disconnected, Open};
+                (seat.status, seat.ready) =
+                    [(Connected, true), (Connected, false), (Open, false), (Disconnected, false)][(i / 2 + turn) % 4];
+                let (position, rank) = rank_of(i / 2 + i % 2);
+                let card = seat.card.as_mut().unwrap();
+                (card.position, card.rank) = (position, rank);
+            }
+            let world = app.world_mut();
+            session_view::project(&mut world.resource_mut::<LobbyState>(), &session, Some(session.seats[0].player_id));
+            let mut cards = PlayerCardRegistry::default();
+            cards.show_session(&session);
+            app.insert_resource(cards);
+            settle(&mut app);
+            check_seats(&mut app, &format!("{w}x{h}, room {turn}"));
+        }
+    }
+}
+
 /// A computer has neither a rank nor a card.
 #[test]
 fn a_computer_has_no_rank() {

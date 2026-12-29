@@ -32,6 +32,7 @@ use crate::hud_scale::{FollowsMinimap, StandardNode, hud_canvas, minimap_factor_
 use crate::input::PlayerControlState;
 use crate::lobby::GameOptions;
 use crate::minimap::TacticalMapToggleBtn;
+use crate::minimap_bezel::BezelButton;
 use crate::qol::{UnitBarPosition, UnitBarRoot};
 use crate::ui_chrome::{Chrome, Plate};
 
@@ -73,8 +74,6 @@ pub(crate) enum HudPart {
     CommandCard,
     BaseTabs,
     InfantryLine,
-    MapButton,
-    SecondMapButton,
     VpTicker,
     VpBar,
     VpCap,
@@ -103,13 +102,10 @@ pub(crate) struct ClearOfCallIns(pub f32);
 #[derive(Component)]
 pub(crate) struct CameraResetButton;
 
-/// A solid part of the Compact HUD: a click on it is not one on the battlefield.
+/// A solid part of the HUD (Compact's panels, the minimap's frame): a click on it is not one on
+/// the battlefield.
 #[derive(Component)]
 pub(crate) struct SolidPanel;
-
-/// The number of the control group a roster card's squad is in.
-#[derive(Component)]
-pub(crate) struct GroupBadge(poz2_sim::SquadId);
 
 // ---------------------------------------------------------------------------------------
 // Geometry (UI px)
@@ -167,17 +163,25 @@ pub(crate) fn console_width(canvas: Vec2) -> f32 {
 const CONTROL_LEFT: [f32; 3] = [6.0, 42.0, 80.0];
 const CONTROL_PX: Vec2 = Vec2::new(32.0, 24.0);
 
-/// Left and top of a minimap button in Compact, in the box of the minimap that is `k` times
-/// its size: in the row of buttons under it.
-pub(crate) fn map_button_place(action: MinimapAction, k: f32) -> (f32, f32) {
-    let left = match action {
-        MinimapAction::NextInfantry => 120.0,
-        MinimapAction::NextVehicle => 144.0,
-        MinimapAction::PingAttack => 168.0,
-        MinimapAction::PlayerList => 198.0,
-        MinimapAction::Menu => 228.0,
+/// Where a minimap button is in Compact, in the box of the minimap that is `k` times its size:
+/// in the row of buttons under it. With it the width of the button's border.
+pub(crate) fn control_place(button: BezelButton, k: f32) -> (Rect, f32) {
+    let (left, size, border) = match button {
+        BezelButton::TacticalMap => (CONTROL_LEFT[0], CONTROL_PX, 1.5),
+        BezelButton::SecondMonitor => (CONTROL_LEFT[1], CONTROL_PX + Vec2::X * 2.0, 1.5),
+        BezelButton::Rim(action) => {
+            let left = match action {
+                MinimapAction::NextInfantry => 120.0,
+                MinimapAction::NextVehicle => 144.0,
+                MinimapAction::PingAttack => 168.0,
+                MinimapAction::PlayerList => 198.0,
+                MinimapAction::Menu => 228.0,
+            };
+            (left, action.retail_size().into(), 1.0)
+        }
     };
-    (left, (MINIMAP_BOX_PX.1 * k + (CONTROLS_H - action.retail_size().1) * 0.5).round())
+    let top = (MINIMAP_BOX_PX.1 * k + (CONTROLS_H - size.y) * 0.5).round();
+    (Rect::from_corners(Vec2::new(left, top), Vec2::new(left, top) + size), border)
 }
 
 /// Between the corners: the vehicles over the infantry, both centred and growing upwards.
@@ -386,7 +390,7 @@ fn arrange_unit_card(world: &mut World, attic: Entity, one: &impl Fn(HudPart) ->
     for slot in slots {
         reshape(world, slot, |n| {
             (n.flex_direction, n.flex_wrap) = (FlexDirection::Row, FlexWrap::NoWrap);
-            (n.margin, n.max_height) = (UiRect::ZERO, Val::Auto);
+            (n.margin, n.height) = (UiRect::ZERO, Val::Auto);
             n.column_gap = Val::Px(4.0);
         });
         world.entity_mut(slot).set_parent(upgrades);
@@ -446,21 +450,18 @@ type Placed = Or<(
 /// rebuild touches the look of the layout that is on. Runs right after a rebuild.
 #[allow(clippy::type_complexity)]
 pub(crate) fn place_compact(
-    mut commands: Commands,
     options: Option<Res<GameOptions>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     ui_scale: Option<Res<UiScale>>,
     computed: Query<(&CompactDock, &ComputedNode)>,
     mut nodes: Query<
         (
-            Entity,
             &mut Node,
             Option<&CompactDock>,
             Option<&HudPart>,
             Option<&ClearOfCallIns>,
             Has<UnitBarRoot>,
             Has<MinimapButtonTooltip>,
-            Option<&GlobalZIndex>,
         ),
         Placed,
     >,
@@ -477,7 +478,7 @@ pub(crate) fn place_compact(
         .map_or(0.0, |(_, node)| node.size().x * node.inverse_scale_factor());
     let text_foot = if upgrades > PORTRAIT_PX.x { UPGRADE_TILE_PX + 8.0 } else { 0.0 };
 
-    for (entity, mut node, dock, part, clear, roster, tooltip, z) in &mut nodes {
+    for (mut node, dock, part, clear, roster, tooltip) in &mut nodes {
         let mut want = node.clone();
         match dock {
             Some(CompactDock::UnitCard) => want.width = Val::Px(unit_card_width(canvas)),
@@ -487,22 +488,6 @@ pub(crate) fn place_compact(
             Some(CompactDock::CallIns | CompactDock::Upgrades) | None => {}
         }
         match part {
-            Some(button @ (HudPart::MapButton | HudPart::SecondMapButton)) => {
-                let second = *button == HudPart::SecondMapButton;
-                (want.left, want.right, want.top) = match (compact, second) {
-                    (true, _) => {
-                        let left = CONTROL_LEFT[usize::from(second)];
-                        (Val::Px(left), Val::Auto, Val::Px((map_h + (CONTROLS_H - CONTROL_PX.y) * 0.5).round()))
-                    }
-                    (false, false) => (Val::Px(4.0), Val::Auto, Val::Px(4.0)),
-                    (false, true) => (Val::Auto, Val::Px(6.0), Val::Px(4.0)),
-                };
-                // Over the row's plate, which is built after the minimap.
-                let layer = GlobalZIndex(i32::from(compact));
-                if z.map_or(0, |z| z.0) != layer.0 {
-                    commands.entity(entity).insert(layer);
-                }
-            }
             Some(HudPart::VpTicker) => {
                 let width = VP_TICKER_W - if compact { 2.0 * VP_BAR_CUT } else { 0.0 };
                 (want.width, want.margin.left) = (Val::Px(width), Val::Px(-width * 0.5));
@@ -581,76 +566,19 @@ pub(crate) fn hold_console_clicks(
     crate::input::claim_ui_pointer(&mut ctrl, over);
 }
 
-/// The lowest number a squad is grouped under, `0` counting as ten.
-fn group_of(ctrl: &PlayerControlState, squad: poz2_sim::SquadId) -> Option<u8> {
-    ctrl.control_groups
-        .iter()
-        .filter(|(_, squads)| squads.contains(&squad))
-        .map(|(number, _)| *number)
-        .min_by_key(|number| (*number + 9) % 10)
-}
-
-/// Where a squad stands in its row of the roster: control group 1 on the left, then 2 to 9 and
-/// 0, then the squads in no group, each in the order they were built.
-fn roster_place(ctrl: &PlayerControlState, squad: poz2_sim::SquadId) -> (u8, poz2_sim::SquadId) {
-    (group_of(ctrl, squad).map_or(10, |number| (number + 9) % 10), squad)
-}
-
-/// Puts the cards of both roster rows, in either layout, in the order of [`roster_place`].
+/// Puts the cards of both roster rows, in either layout, in the order of
+/// [`crate::control_groups::roster_place`].
 #[allow(clippy::type_complexity)]
 pub(crate) fn sort_roster_cards(
     ctrl: Res<PlayerControlState>,
     mut rows: Query<&mut Children, Or<(With<TopRightInfantryRoster>, With<TopRightVehicleRoster>)>>,
     cards: Query<&RosterEntryUi>,
 ) {
-    let place = |card: &Entity| cards.get(*card).map_or((u8::MAX, 0), |entry| roster_place(&ctrl, entry.squad_id));
+    let place = |card: &Entity| cards.get(*card).map_or((u8::MAX, 0), |entry| crate::control_groups::roster_place(&ctrl, entry.squad_id));
     for mut row in &mut rows {
         // Only a row out of order is written to: that lays the HUD out again.
         if !row.is_sorted_by_key(place) {
             row.sort_by_key(place);
-        }
-    }
-}
-
-/// Compact's roster cards carry the number of their control group.
-pub(crate) fn sync_group_badges(
-    mut commands: Commands,
-    options: Option<Res<GameOptions>>,
-    ctrl: Res<PlayerControlState>,
-    cards: Query<(Entity, &RosterEntryUi), Added<RosterEntryUi>>,
-    mut badges: Query<(&GroupBadge, &mut Text, &mut Node)>,
-) {
-    if options.is_none_or(|o| o.hud_layout != HudLayout::Compact) {
-        return;
-    }
-    for (card, entry) in &cards {
-        commands.entity(card).with_child((
-            Text::new(""),
-            TextFont { font_size: 11.0, ..default() },
-            TextLayout::new_with_justify(JustifyText::Center),
-            TextColor(Color::srgb(0.08, 0.07, 0.04)),
-            BackgroundColor(Color::srgb(0.94, 0.80, 0.42)),
-            Node {
-                position_type: PositionType::Absolute,
-                right: Val::Px(-1.0),
-                top: Val::Px(38.0),
-                width: Val::Px(12.0),
-                display: Display::None,
-                ..default()
-            },
-            PickingBehavior::IGNORE,
-            GroupBadge(entry.squad_id),
-        ));
-    }
-    for (badge, mut text, mut node) in &mut badges {
-        let group = group_of(&ctrl, badge.0);
-        let display = if group.is_some() { Display::Flex } else { Display::None };
-        if node.display != display {
-            node.display = display;
-        }
-        let label = group.map_or_else(String::new, |g| g.to_string());
-        if text.0 != label {
-            text.0 = label;
         }
     }
 }

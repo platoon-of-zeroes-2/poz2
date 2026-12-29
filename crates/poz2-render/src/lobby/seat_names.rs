@@ -14,24 +14,28 @@ use super::widgets::{set_color, set_text, text};
 use super::*;
 use crate::player_cards::{PlayerCardRegistry, PlayerCardView, PlayerNameLink};
 
-/// Beside the name of a seat.
+/// Around the name of a seat.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SeatRank {
     /// Before the name of a verified player.
     Star(u8),
     /// `#1 · Lv 15`.
     Rank(u8),
+    /// Between the rank and what the seat is doing, while both are there.
+    Dot(u8),
 }
 
-/// A player's name, and their rank beside it where there is room, else under it.
+/// A player's name, and under it their rank and what the seat is doing. Each line is as wide as
+/// the card allows: a line sized by its own text comes out too low where the text has to wrap,
+/// and the next one is drawn over it.
 pub(super) fn spawn_seat_name(info: &mut ChildBuilder<'_>, slot: u8) {
-    let line = Node {
-        flex_wrap: FlexWrap::Wrap,
+    let line = || Node {
+        width: Val::Percent(100.0),
         align_items: AlignItems::Baseline,
         column_gap: Val::Px(7.0),
         ..default()
     };
-    info.spawn(line).with_children(|line| {
+    info.spawn(line()).with_children(|line| {
         text(line, "\u{2605}", 14.0, GO_EDGE, None, SeatRank::Star(slot));
         line.spawn((
             Text::new(""),
@@ -41,7 +45,11 @@ pub(super) fn spawn_seat_name(info: &mut ChildBuilder<'_>, slot: u8) {
             PlayerNameLink::default(),
             Interaction::default(),
         ));
+    });
+    info.spawn(line()).with_children(|line| {
         text(line, "", 13.0, GOLD, None, SeatRank::Rank(slot));
+        text(line, "\u{b7}", 13.0, MUTED, None, SeatRank::Dot(slot));
+        plain_text(line, "", 11.0, MUTED, LobbyTextRole::SeatLine(slot));
     });
 }
 
@@ -111,7 +119,7 @@ pub(crate) fn sync_seat_names(
         online.site.ask_own(&lobby);
     }
     for (part, mut label, mut node) in &mut ranks {
-        let (SeatRank::Star(slot) | SeatRank::Rank(slot)) = *part;
+        let (SeatRank::Star(slot) | SeatRank::Rank(slot) | SeatRank::Dot(slot)) = *part;
         let idx = usize::from(slot);
         let card = person(&lobby, idx)
             .and_then(|name| card_of(name, is_local_human(&lobby, idx), &lobby, online, &cards));
@@ -120,6 +128,10 @@ pub(crate) fn sync_seat_names(
             continue;
         }
         let line = card.as_ref().map(rank_line).unwrap_or_default();
+        if let SeatRank::Dot(_) = part {
+            set_display(&mut node, !line.is_empty() && !seat_line(&lobby, idx).0.is_empty());
+            continue;
+        }
         set_display(&mut node, !line.is_empty());
         set_text(&mut label, line);
     }

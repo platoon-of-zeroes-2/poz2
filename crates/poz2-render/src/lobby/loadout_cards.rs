@@ -111,7 +111,7 @@ pub(super) fn card_badge(state: &LobbyState, index: u8) -> (String, Color, Color
     }
 }
 
-/// The picker's cards and the tiles on the seats wear the side of their army, and each badge
+/// The picker's cards and slots and the tiles on the seats wear the side of their army, and each badge
 /// its plate. Nothing is touched that already looks right.
 pub(crate) fn dress_loadout_cards(
     state: Res<LobbyState>,
@@ -124,7 +124,7 @@ pub(crate) fn dress_loadout_cards(
     let own = Side::of(local_faction(&state).code());
     for (button, mut chrome) in &mut cards {
         let side = match *button {
-            LobbyButton::LoadoutCard(_) => own,
+            LobbyButton::LoadoutCard(_) | LobbyButton::EquippedSlot(_) => own,
             LobbyButton::LoadoutChip { slot, .. } => Side::of(slot_code(&state, slot)),
             _ => continue,
         };

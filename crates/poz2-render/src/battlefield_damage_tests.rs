@@ -96,13 +96,15 @@ fn bug293_viewer_reads_enemy_building_xp_and_his_own_refusals_but_not_enemy_comp
     };
     let xp = ticker("+210 XP", TickerKind::Xp, true);
     let done = ticker("KAMPFGRUPPE HQ COMPLETE!", TickerKind::Critical, false);
+    let engine = ticker("ENGINE DAMAGED!", TickerKind::Critical, false);
     let reads = |t, pov, pid| battle_ticker::ticker_readable(&w, t, pov, pid);
     assert!(reads(&xp, FogPov::Team0Blue, 0), "enemy construction experience shows in the fog");
-    assert!(!reads(&done, FogPov::Team0Blue, 0), "what he built does not");
+    assert!(!reads(&engine, FogPov::Team0Blue, 0), "what happens there does not");
     assert!(reads(&refusal, FogPov::Team0Blue, 0), "my own refusal: {}", refusal.text);
-    // His own base: the enemy sees the completion, and a refusal there at a seen spot.
-    assert!(reads(&done, FogPov::Team1Red, 1));
-    assert!(reads(&done, FogPov::ObserverAll, 0), "an observer reads everything");
+    // His own base: the enemy sees it. Nobody needs words over a finished building (#92).
+    assert!(reads(&engine, FogPov::Team1Red, 1));
+    assert!(reads(&engine, FogPov::ObserverAll, 0), "an observer reads both sides");
+    assert!(!reads(&done, FogPov::Team1Red, 1) && !reads(&done, FogPov::ObserverAll, 0));
     // Watching the other side, the local player's own orders are no longer "his" answer.
     let mut far = refusal.clone();
     (far.x, far.z) = (-80.0, 0.0);

@@ -93,6 +93,7 @@ fn structure_gun(
         aoe_radius,
         suppression_per_shot: suppression,
         is_cannon: true,
+        point_blank: false,
         scatter_angle_deg: 7.5,
         scatter_distance_ratio: 1.0,
         scatter_distance_max: scatter_max,
@@ -193,7 +194,7 @@ impl SimWorld {
         };
         let dist = dist_sq(from.0, from.1, target.x, target.z).sqrt();
         let garrisoned = target.garrisoned_in.is_some();
-        let (cover, negative) = self.effective_cover_against(&target, from.0, from.1);
+        let (cover, negative) = self.cover_against_shot(&target, from.0, from.1, gun.point_blank);
         let (cov_acc, cov_dmg, cov_supp) = gun.received_cover_mods_on(garrisoned, cover, negative);
         let (recv_acc, recv_dmg) = received_fire_mods(&target, gun);
         let hit_chance =

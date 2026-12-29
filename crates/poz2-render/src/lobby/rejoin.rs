@@ -10,7 +10,7 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
-use poz2_net::{GamePeer, NetMsg, PeerConfig, PeerEvent, SessionLobby, SessionPhase};
+use poz2_net::{GamePeer, NetMsg, PeerConfig, PeerEvent, RejectKind, SessionLobby, SessionPhase};
 
 use super::online::{OnlineState, Pending, join_p2p};
 use super::*;
@@ -166,12 +166,12 @@ impl RejoinState {
         let (what, seen) = match kind {
             OfferKind::Session => {
                 let seat = self.session.as_ref()?;
-                (format!("{} on {}", seat.mode, map_stem_title(&seat.map)), seat.saved_unix)
+                (format!("{} on {}", seat.mode, map_name(&lobby.catalog, &seat.map)), seat.saved_unix)
             }
             OfferKind::Lan => {
                 let saved = lobby.saved_rejoin.as_ref()?;
                 let stem = saved.map_path.rsplit(['/', '\\']).next().unwrap_or_default();
-                (map_stem_title(stem.trim_end_matches(".sgb")), self.lan_seen?)
+                (map_name(&lobby.catalog, stem.trim_end_matches(".sgb")), self.lan_seen?)
             }
         };
         let minutes = now.saturating_sub(seen) / 60;
@@ -202,7 +202,7 @@ impl RejoinState {
         match self.offered(lobby, now) {
             Some(OfferKind::Session) => {
                 let Some(seat) = self.session.clone() else { return };
-                self.status = format!("Rejoining {} on {}...", seat.mode, map_stem_title(&seat.map));
+                self.status = format!("Rejoining {} on {}...", seat.mode, map_name(&lobby.catalog, &seat.map));
                 let (tx, rx) = std::sync::mpsc::channel();
                 let (stats_hash, pubkey_hex) = (lobby.stats_hash.clone(), lobby.pubkey_hex());
                 let spawned = std::thread::Builder::new().name("poz2-rejoin".into()).spawn(move || {
@@ -212,6 +212,7 @@ impl RejoinState {
                         failover_listen: Some("0.0.0.0:0".to_string()),
                         stats_hash,
                         pubkey_hex,
+                        room_id: Some(poz2_net::room_id_of(seat.session_id)),
                         ..PeerConfig::default()
                     };
                     let _ = tx.send(GamePeer::connect(&seat.addr, cfg).map_err(|err| format!("{err:#}")));
@@ -379,8 +380,8 @@ pub(crate) fn drive_rejoin(
                 rejoin.status = format!("Could not rejoin: {message}");
                 rejoin.peer = None;
                 rejoin.held.clear();
-                // The seat is gone; a build mismatch, say, can still be put right.
-                if message.contains("unknown reconnect token") {
+                // The seat or the whole room is gone; a build mismatch, say, can still be put right.
+                if message.contains("unknown reconnect token") || RejectKind::of(&message) == RejectKind::Closed {
                     rejoin.forget_session();
                     rejoin.status = "That match is over.".into();
                 }
@@ -421,10 +422,19 @@ pub(crate) fn drive_rejoin(
     if session.phase == SessionPhase::InMatch {
         // What `MatchStart` does for a fresh match; the server's snapshot then brings the
         // new world to the present.
-        bridge.awaiting_launch = true;
-        bridge.net_paused = session.paused;
-        lobby.net = NetMode::Offline;
-        lobby.pending_launch = Some(crate::session_launch_request(&session, seat, &lobby));
+        match crate::session_launch_request(&session, seat, &lobby) {
+            Ok(request) => {
+                bridge.awaiting_launch = true;
+                bridge.net_paused = session.paused;
+                lobby.net = NetMode::Offline;
+                lobby.pending_launch = Some(LaunchMatchRequest { rejoined: true, ..request });
+            }
+            Err(why) => {
+                bridge.detach();
+                rejoin.held.clear();
+                rejoin.status = format!("Could not rejoin: {why}");
+            }
+        }
     }
 }
 
@@ -483,7 +493,7 @@ pub(crate) mod tests_support {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use poz2_net::{GameServer, PrivateEloStore, SessionConfig, TeamSize};
+    use poz2_net::{PrivateEloStore, SessionConfig, SessionHub, TeamSize};
 
     const NOW: u64 = 1_800_000_000;
 
@@ -576,13 +586,16 @@ mod tests {
     }
 
     /// A player whose program died mid-match gets the seat, army and launch back from the
-    /// saved token alone; a token the server does not know is thrown away.
+    /// saved token alone, from a server with other rooms on the same port; a token the server does
+    /// not know is thrown away, and so is the seat in a room that is gone.
     #[test]
     fn one_click_reclaims_the_seat_of_a_running_match() {
         let cfg =
             SessionConfig { team_size: TeamSize::OneVOne, tick_hz: 0, start_countdown_ms: 0, ..SessionConfig::default() };
-        let server = GameServer::bind("127.0.0.1:0", cfg, PrivateEloStore::in_memory()).unwrap();
+        let hub = SessionHub::bind("127.0.0.1:0").unwrap();
+        let server = hub.open(cfg.clone(), PrivateEloStore::in_memory()).unwrap();
         let addr = server.local_addr().to_string();
+        let seat = |token| SavedSessionSeat { session_id: server.session_id(), ..seat(&addr, token, unix_now()) };
         let join = |name: &str| {
             let mut peer = GamePeer::connect(&addr, PeerConfig { name: name.into(), ..PeerConfig::default() }).unwrap();
             poll_until(&mut peer, |p| p.player_id().is_some());
@@ -594,8 +607,9 @@ mod tests {
         poll_until(&mut bob, |p| p.lobby().is_some_and(|l| l.phase == SessionPhase::InMatch));
         let (me, token) = (bob.player_id(), bob.reconnect_token().unwrap());
         drop(bob);
+        let _next = hub.open(cfg, PrivateEloStore::in_memory()).unwrap();
 
-        let (mut world, mut schedule) = rejoin_world(seat(&addr, token, unix_now()));
+        let (mut world, mut schedule) = rejoin_world(seat(token));
         click_rejoin(&mut world);
         let start = Instant::now();
         while world.resource::<LobbyState>().pending_launch.is_none() {
@@ -610,15 +624,18 @@ mod tests {
         assert_eq!(launch.lobby.slots.len(), 2);
         assert!(!world.resource::<RejoinState>().busy());
 
-        let (mut world, mut schedule) = rejoin_world(seat(&addr, token ^ 1, unix_now()));
-        click_rejoin(&mut world);
-        let start = Instant::now();
-        while world.resource::<RejoinState>().session.is_some() {
-            assert!(start.elapsed() < Duration::from_secs(20), "{}", world.resource::<RejoinState>().status);
-            schedule.run(&mut world);
-            std::thread::sleep(Duration::from_millis(5));
+        let lost = SavedSessionSeat { session_id: server.session_id() ^ 1, ..seat(token) };
+        for over in [seat(token ^ 1), lost] {
+            let (mut world, mut schedule) = rejoin_world(over);
+            click_rejoin(&mut world);
+            let start = Instant::now();
+            while world.resource::<RejoinState>().session.is_some() {
+                assert!(start.elapsed() < Duration::from_secs(20), "{}", world.resource::<RejoinState>().status);
+                schedule.run(&mut world);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(world.resource::<RejoinState>().status, "That match is over.");
+            assert!(world.resource::<LobbyState>().pending_launch.is_none());
         }
-        assert_eq!(world.resource::<RejoinState>().status, "That match is over.");
-        assert!(world.resource::<LobbyState>().pending_launch.is_none());
     }
 }

@@ -40,6 +40,8 @@ pub enum AbilityLockReason {
     Cooldown,
     /// A one-shot ability already spent.
     AlreadyUsed,
+    /// The engine or the tracks are hurt (the ram).
+    Damaged,
 }
 
 /// Why an upgrade button is greyed out.
@@ -418,6 +420,33 @@ impl SimWorld {
         })
     }
 
+    /// #94: whether ability `a` needs an upgrade `sq` can carry but does not, like the Wire
+    /// Cutters that come with an engineer's minesweeper. Its button is off the card until the
+    /// squad has it: the upgrade's own tile is what the player acts on. An ability behind
+    /// research or a commander stays as it is.
+    pub fn ability_waits_for_own_upgrade(&self, sq: &Squad, kit: &RetailSquadKit, a: &RetailAbilitySpec) -> bool {
+        let state = self.m23.squads.get(&sq.id);
+        let fitted = |up: &str| state.is_some_and(|s| s.installed_kit_upgrades.contains(up));
+        let waits = |gate: &str| {
+            if let Some(up) = gate.strip_prefix("squad:") {
+                return kit.upgrade(up).is_some() && !fitted(up);
+            }
+            let Some(item) = gate.strip_prefix("slot:") else {
+                return false;
+            };
+            let mut givers = kit
+                .upgrades
+                .iter()
+                .filter(|u| u.grants_slot_items.iter().any(|s| s == item))
+                .peekable();
+            givers.peek().is_some() && !givers.any(|u| fitted(&u.stem))
+        };
+        a.gates.iter().chain(&a.display_gates).any(|gate| match gate.strip_prefix("any:") {
+            Some(list) => list.split('|').all(waits),
+            None => waits(gate),
+        })
+    }
+
     /// Whether kit upgrade `u` is on `sq`'s card (Milestone 57, BUG-121): its retail
     /// `usage_and_display` gates are met, the same rule as [`Self::ability_displayed`].
     /// Stock Riflemen do not see the M1 carbine package until the commander's
@@ -516,6 +545,11 @@ impl SimWorld {
             && state.is_some_and(|s| s.active_buffs.contains_key(&a.stem));
         if cd > 0.0 || reloading {
             return Some(AbilityLockReason::Cooldown);
+        }
+        if a.archetype == crate::squad_kits::AbilityArchetype::Ram
+            && crate::abilities::ramming::too_damaged_to_ram(sq)
+        {
+            return Some(AbilityLockReason::Damaged);
         }
         let r = &self.players.get(sq.owner as usize)?.resources;
         // Priced as this squad pays it (veterancy and bulletins), whichever copy came in.

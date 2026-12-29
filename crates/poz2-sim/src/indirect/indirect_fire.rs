@@ -274,7 +274,7 @@ pub(crate) fn live_book(
 /// crew's squad, [`PIT_CREW`].
 pub const BARRAGE_EMPLACEMENTS: [&str; 1] = [BOFORS_GUN];
 const BOFORS_GUN: &str = "brit_bofors_40mm_autocannon_mp";
-const PIT_CREW: &str = "brit_3_inch_mortar_team_mp";
+pub(crate) const PIT_CREW: &str = "brit_3_inch_mortar_team_mp";
 
 /// Every barrage of `kits` and [`BARRAGE_EMPLACEMENTS`] and the shells they fire, plus the
 /// ordinary shells of guns that only lob.
@@ -494,7 +494,11 @@ impl CreepLane {
         let toward = |a: (f32, f32), b: (f32, f32)| {
             let (dx, dz) = (b.0 - a.0, b.1 - a.1);
             let len = (dx * dx + dz * dz).sqrt();
-            (len > 0.05).then(|| (dx / len, dz / len))
+            if len > 0.05 {
+                Some((dx / len, dz / len))
+            } else {
+                None
+            }
         };
         Self {
             start,
@@ -1177,6 +1181,14 @@ impl EmplacementAbility {
                 (PIT_CREW, "brit_3_inch_mortar_emplacement_smoke_barrage_mp")
             }
             Self::BoforsSuppressionBarrage => (BOFORS_GUN, "bofors_suppressive_barrage_ability_mp"),
+            Self::MortarPhosphorusBarrage if twin => (
+                PIT_CREW,
+                "brit_3_inch_mortar_emplacement_barrage_white_phos_twin_mp",
+            ),
+            Self::MortarPhosphorusBarrage => (
+                PIT_CREW,
+                "brit_3_inch_mortar_emplacement_barrage_white_phos_single_mp",
+            ),
             Self::PiercingShot => return None,
         })
     }
@@ -1192,6 +1204,8 @@ impl RoundKind {
             // The first tube's own, but for how long it aims.
             Self::MortarAutoHe => "brit_3_inch_mortar_2_auto_light_he_mp",
             Self::BoforsSuppressive => "bofor_emplacement_40mm_autocannon_barrage",
+            // The second tube's differs in its stem alone.
+            Self::MortarPhosphorus => "brit_3_inch_mortar_1_barrage_white_phos_smoke_mp",
             Self::TankSmoke => return None,
         })
     }
@@ -1233,6 +1247,7 @@ impl SimWorld {
             EmplacementAbility::MortarHeavyBarrage => RoundKind::MortarHeavyHe,
             EmplacementAbility::MortarSmokeBarrage => RoundKind::MortarSmoke,
             EmplacementAbility::BoforsSuppressionBarrage => RoundKind::BoforsSuppressive,
+            EmplacementAbility::MortarPhosphorusBarrage => RoundKind::MortarPhosphorus,
             EmplacementAbility::PiercingShot => return,
         };
         let dist = dist_sq(gun.0, gun.1, target.0, target.1).sqrt();
@@ -1286,6 +1301,17 @@ impl SimWorld {
         let Some(weapon) = round.kind.weapon() else {
             return;
         };
+        let source = self.emplacement_shell_source(round);
+        let bofors = round.kind == RoundKind::BoforsSuppressive;
+        self.m70.shelling = (!bofors).then_some(
+            crate::indirect::shelling_reveal::ShellPiece::Emplacement(round.defense_id),
+        );
+        self.m85_burst(weapon, (round.x, round.z), &source);
+        self.m70.shelling = None;
+    }
+
+    /// Who gets the kills of `round`.
+    fn emplacement_shell_source(&self, round: &EmplacementRound) -> DamageSource {
         let faction = self
             .players
             .get(round.owner as usize)
@@ -1296,12 +1322,22 @@ impl SimWorld {
         } else {
             (FieldDefenseKind::MortarPit, SquadRole::LineInfantry)
         };
-        let source = DamageSource::labeled(round.owner, gun.display_name(faction), role, !bofors);
-        self.m70.shelling = (!bofors).then_some(
-            crate::indirect::shelling_reveal::ShellPiece::Emplacement(round.defense_id),
-        );
-        self.m85_burst(weapon, (round.x, round.z), &source);
-        self.m70.shelling = None;
+        DamageSource::labeled(round.owner, gun.display_name(faction), role, !bofors)
+    }
+
+    /// A pit's white phosphorus shell bursts (#54): its smoke and its burning ground. Retail
+    /// gives it no blast damage and no suppression of its own.
+    pub(crate) fn land_pit_phosphorus(&mut self, round: &EmplacementRound) {
+        let Some(shell) = round.kind.weapon().and_then(|w| self.indirect_shell(w)) else {
+            return;
+        };
+        let (smoke_secs, burn) = (shell.smoke_secs, shell.burn);
+        let source = self.emplacement_shell_source(round);
+        let radius = crate::commanders::offmap_screens::SMOKE_ROUND_RADIUS_M;
+        self.push_kit_smoke(round.x, round.z, radius, smoke_secs);
+        if let Some(burn) = burn {
+            self.m50_light_phosphorus(round.x, round.z, round.team, burn.dps, &source);
+        }
     }
 }
 
@@ -1329,7 +1365,7 @@ pub(crate) fn shell_payload(shell: &RetailShell) -> GrenadePayload {
 ///
 /// A turret (`facing_angle` 360) turns alone. A hull turns at its retail rate, a crew swings
 /// its gun round as `step_movement` does ([`crate::team_weapon_pivot_rad`]).
-fn lay_gun(sq: &mut Squad, target: (f32, f32), facing_deg: f32) -> bool {
+pub(crate) fn lay_gun(sq: &mut Squad, target: (f32, f32), facing_deg: f32) -> bool {
     let yaw = (target.0 - sq.x).patan2(target.1 - sq.z);
     if sq.role.is_vehicle() {
         if facing_deg >= TURRET_ONLY_FACING_DEG && sq.turret_traverse_rad_per_sec() > 0.0 {

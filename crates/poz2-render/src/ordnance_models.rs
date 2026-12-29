@@ -315,9 +315,11 @@ pub(crate) fn ordnance_mesh_from_rgm(model: &poz2_art::RgmModel, scale: f32, nos
             .map(|p| Vec2::new(p.x, p.y).length())
             .fold(0.0f32, f32::max)
     };
-    // The nose goes to -Z: turn 180 deg about Y when the +Z end is the nose.
-    let plus_z_narrow = end_radius(true) <= end_radius(false);
-    let flip = plus_z_narrow == nose_narrow;
+    // The nose goes to -Z: turn 180 deg about Y when the +Z end is the nose. Retail lays its
+    // rockets and bombs along Z, noses on +Z; by width alone a slim motor passed for the nose
+    // of a fat rocket and it flew tail first.
+    let lies_along_z = size.z > size.x && size.z > size.y;
+    let flip = (nose_narrow && lies_along_z) || (end_radius(true) <= end_radius(false)) == nose_narrow;
     let turn = |v: Vec3| if flip { Vec3::new(-v.x, v.y, -v.z) } else { v };
     let positions: Vec<[f32; 3]> = local.iter().map(|p| (turn(*p) * scale).to_array()).collect();
     let normals: Vec<[f32; 3]> = nrm
@@ -671,6 +673,35 @@ mod tests {
         let (mesh, _) = ordnance_mesh_from_rgm(&model, 1.0, true).unwrap();
         let (_, _, r_front) = z_extent(&mesh);
         assert!(r_front < 0.02, "nose forward: {r_front}");
+    }
+
+    /// A Panzerwerfer's, a Walking Stuka's and a Land Mattress' rocket flew tail first, their
+    /// exhaust at the nose: a nose comes to a point, a motor ends in a flat disc.
+    #[test]
+    fn issue132_live_every_rocket_flies_its_nose_first() {
+        let Some(vfs) = crate::ui_font::tests::retail_vfs() else {
+            eprintln!("skip: no CoH2 install");
+            return;
+        };
+        for model in OrdnanceModel::ALL.into_iter().filter(|m| m.is_rocket()) {
+            let rgm = poz2_art::RgmModel::parse(&vfs.read(model.rgm()).unwrap()).unwrap();
+            let raw = rgm.submeshes.iter().flat_map(|s| s.positions.iter().map(|p| p[2])).fold(f32::MIN, f32::max);
+            let (mesh, _) = ordnance_mesh_from_rgm(&rgm, 1.0, model.nose_narrow()).unwrap();
+            let Some(bevy::render::mesh::VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
+                panic!("positions");
+            };
+            let first = (0..p.len()).min_by(|&a, &b| p[a][2].total_cmp(&p[b][2])).unwrap();
+            let was: Vec<[f32; 3]> = rgm.submeshes.iter().flat_map(|s| s.positions.iter().copied()).collect();
+            assert!((was[first][2] - raw).abs() < 1.0e-3, "{model:?}: its nose leads");
+        }
+        // The Walking Stuka's warhead is the fat half, and it is in front.
+        let rgm = poz2_art::RgmModel::parse(&vfs.read(OrdnanceModel::StukaRocket.rgm()).unwrap()).unwrap();
+        let (mesh, _) = ordnance_mesh_from_rgm(&rgm, 1.0, true).unwrap();
+        let Some(bevy::render::mesh::VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
+            panic!("positions");
+        };
+        let widest = |front: bool| p.iter().filter(|v| (v[2] < 0.0) == front).map(|v| v[0].hypot(v[1])).fold(0.0, f32::max);
+        assert!(widest(true) > widest(false) * 1.2, "{} before, {} behind", widest(true), widest(false));
     }
 
     #[test]

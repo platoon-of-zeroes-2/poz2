@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use poz2_net::{
     DirectoryClient, DirectoryMsg, MatchmakerConfig, MatchmakerServer, RoomCode, RoomCodeLease, SHORT_ROOM_CODE_LEN,
-    resolve_room_code,
+    ServerRoomCode, resolve_room_code,
 };
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -84,6 +84,11 @@ fn a_guest_may_type_the_short_code_or_paste_the_whole_ticket() {
     assert_eq!(resolve_room_code(&addr, &code.to_lowercase(), WAIT).unwrap(), ticket(2));
     // A ticket needs no server at all.
     assert_eq!(resolve_room_code("127.0.0.1:1", &ticket(3), WAIT).unwrap(), ticket(3));
+    // An unlisted room on a server has a ticket of its own kind, with a short code just the same.
+    let room = ServerRoomCode { addr: "game.example.invalid:7477".into(), session_id: 42 };
+    let private = RoomCodeLease::open(&addr, &room.encode().unwrap(), WAIT).unwrap();
+    let found = resolve_room_code(&addr, &private.poll().unwrap(), WAIT).unwrap();
+    assert_eq!(ServerRoomCode::decode(&found), Ok(room));
     let err = resolve_room_code(&addr, "ZZZZZZ", WAIT).unwrap_err().to_string();
     assert!(err.contains("no open room"), "{err}");
     assert!(resolve_room_code(&addr, "hello there", WAIT).is_err());

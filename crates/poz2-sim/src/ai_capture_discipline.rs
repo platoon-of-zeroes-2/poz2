@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 use crate::ai::TacticalAiController;
 use crate::ai_snares_and_mines::{clear_orders, retreats};
 use crate::{
-    CoverLevel, ObservedEnemy, ObservedPoint, ObservedSquad, OrderKind, PlayerObservation,
+    CoverLevel, ObservedEnemy, ObservedPoint, ObservedSquad, OrderKind, PlayerObservation, PointKind,
     SIM_TICK_HZ, SimCommand, SquadRole, dist_sq,
 };
 
@@ -644,7 +644,7 @@ fn rouse_idlers(
 }
 
 /// What an idle squad does, best first, and where.
-fn something_to_do(
+pub(crate) fn something_to_do(
     ai: &TacticalAiController,
     obs: &PlayerObservation,
     sq: &ObservedSquad,
@@ -705,7 +705,8 @@ fn something_to_do(
         };
         return Some((cmd, (p.x, p.z)));
     }
-    // Everything is taken: guard the nearest point from cover, facing the enemy.
+    // Everything is taken: guard the nearest point from cover, facing the enemy; the nearest
+    // victory point if the army closes out its matches, for a quiet flag at home wins nothing.
     let foe = obs
         .m71
         .seats
@@ -714,9 +715,12 @@ fn something_to_do(
         .map(|s| (s.x, s.z))
         .next()
         .unwrap_or((-obs.hq.0, -obs.hq.1));
+    let wins = |p: &ObservedPoint| p.kind == PointKind::Victory && p.owner_team == Some(obs.team);
+    let first = ai.m86.has(crate::ai_ladder::Rule::CloseOut);
     let guard = obs.points.iter().min_by(|a, b| {
-        dist_sq(sq.x, sq.z, a.x, a.z)
-            .total_cmp(&dist_sq(sq.x, sq.z, b.x, b.z))
+        let later = |p: &ObservedPoint| first && !wins(p);
+        (later(a).cmp(&later(b)))
+            .then(dist_sq(sq.x, sq.z, a.x, a.z).total_cmp(&dist_sq(sq.x, sq.z, b.x, b.z)))
             .then(a.id.cmp(&b.id))
     });
     let (cx, cz) = guard.map_or((sq.x, sq.z), |p| (p.x, p.z));

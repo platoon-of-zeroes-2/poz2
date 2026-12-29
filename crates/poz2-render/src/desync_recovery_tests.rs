@@ -50,6 +50,7 @@ fn room() -> NetHost {
         map_sides_randomized: false,
         swap_map_sides: false,
         launch_countdown_ms: None,
+        tuning_mods: Default::default(),
     };
     NetHost::bind("127.0.0.1:0", lobby).unwrap()
 }
@@ -216,4 +217,29 @@ fn the_window_names_everybody_and_shows_the_way_back() {
     sync.way_back = WayBack::Failed { why: "nobody answered".into(), line: false };
     let view = sync.view().unwrap();
     assert!(view.progress.contains("nobody answered") && view.actions.contains(&SyncAction::Rejoin));
+}
+
+/// Leave Match in this window costs what Quit Match does, and says so first. A match whose server
+/// is gone is left at once.
+#[test]
+fn a_ranked_match_warns_here_too() {
+    use crate::lobby::session_room::tests::{automatch, join};
+    let server = automatch(poz2_net::TeamSize::OneVOne, &["Ann", "Bob"]);
+    let mut app = game(crate::m20_replay_tests::flat_world(96), 0, NetMode::Offline);
+    let mut bridge = crate::SessionPeerBridge::default();
+    bridge.attach(join(&server, "Ann"));
+    bridge.lobby = Some(server.lobby());
+    bridge.world_ready = true;
+    app.insert_resource(bridge);
+    let leave = |app: &mut App| {
+        let mut sync = app.world_mut().resource_mut::<MatchSync>();
+        sync.fell_apart(7, vec!["Ann".into()], true, Part::Session);
+        sync.asked = Some(SyncAction::Leave);
+        app.world_mut().run_system_cached(drive_way_back).unwrap();
+        let asks = app.world_mut().resource_mut::<LobbyState>().leave_prompt.take().is_some();
+        (asks, app.world().resource::<PauseMenuState>().quit_to_lobby_requested, view(app).is_some())
+    };
+    assert_eq!(leave(&mut app), (true, false, true), "it asks, and the window stays");
+    app.insert_resource(crate::SessionPeerBridge::default());
+    assert_eq!(leave(&mut app), (false, true, false));
 }

@@ -11,7 +11,7 @@
 //! the match browser, Mods, Replays, Options) are the lobby's and open over it, so each
 //! exists once and works from both.
 
-mod flat;
+pub(crate) mod flat;
 pub(crate) mod steel;
 mod whats_new;
 
@@ -26,6 +26,10 @@ use self::steel::light_steel_buttons;
 use self::whats_new::{LinkOpener, handle_community_links, spawn_whats_new};
 use crate::encyclopedia::BookButton;
 use crate::keybinds::KeybindOpenButton;
+use crate::lobby::escape_stack::go_home;
+use crate::lobby::host_mode::{HostMode, drive_host_switch, press_host_switch, show_host_switch};
+use crate::lobby::leave_prompt::{LeaveVia, ask_before_leaving, leave_risk};
+use crate::lobby::friends_ui::DOCK_H;
 use crate::lobby::online::{M78Button, M78Text, OnlineState, cancel_match, reveal_online_room, spawn_room_code};
 use crate::lobby::profile_setup::{ProfileSetup, drive_profile_setup, spawn_profile_setup, sync_profile_ui};
 use crate::lobby::rejoin::{RejoinState, drive_rejoin, feed_held_events, remember_live_match};
@@ -35,10 +39,10 @@ use crate::replay_takeover::{press_takeover_buttons, show_replay_details};
 use crate::lobby::session_room::{SessionRoom, publish_session_loadout};
 use crate::lobby::session_view::{sync_session_panels, sync_session_view};
 use crate::lobby::start_countdown::{handle_countdown_button, spawn_countdown_bar, sync_countdown_bar};
-use crate::lobby::widgets::{button, row, set_text, text, thousands};
+use crate::lobby::widgets::{row, set_text, text, thousands};
 use crate::lobby::{
     BRASS, GameOptions, LobbyBackdrop, LobbyButton, LobbyState, NetMode, OptionsOpenButton, ROW_BG, STEEL_BG,
-    button_hover_style, close_lobby_sheets, handle_lobby_ui_and_network, open_loadout, set_display, unix_now,
+    button_hover_style, handle_lobby_ui_and_network, open_loadout, set_display, unix_now,
 };
 use crate::menu_themes::{MenuThemes, MenuThemesPlugin, is_auto};
 use crate::party_and_ladder::{Sheet, SocialButton};
@@ -93,7 +97,6 @@ pub(crate) enum MenuButton {
 pub(crate) enum MenuText {
     Player,
     Rank,
-    Friends,
     ThemeFront,
     ThemeName,
     RejoinTitle,
@@ -134,14 +137,14 @@ impl Plugin for MainMenuPlugin {
                     handle_countdown_button,
                     crate::lobby::online::list_self_hosted_match,
                     drive_rejoin,
-                    sync_session_view,
+                    (press_host_switch, sync_session_view, drive_host_switch).chain(),
                     answer_call,
                     publish_session_loadout,
                     (sync_session_panels, sync_seat_names).chain(),
                     (press_takeover_buttons, show_replay_details).chain(),
                     sync_countdown_bar,
                     sync_main_menu,
-                    sync_search_bar,
+                    (show_host_switch, sync_search_bar).chain(),
                     drive_profile_setup,
                     sync_profile_ui,
                 )
@@ -167,11 +170,6 @@ impl Plugin for MainMenuPlugin {
 
 fn column(gap: f32) -> Node {
     Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(gap), ..default() }
-}
-
-/// The lobby banner's way back to the menu.
-pub(crate) fn spawn_home_button(banner: &mut ChildBuilder<'_>) {
-    button(banner, MenuButton::Home, "MAIN MENU", (), Val::Px(130.0), 36.0, 14.0, ROW_BG, BRASS);
 }
 
 pub(crate) fn spawn_main_menu(mut commands: Commands, menu: Res<MainMenu>, mut images: ResMut<Assets<Image>>) {
@@ -217,10 +215,8 @@ pub(crate) fn spawn_main_menu(mut commands: Commands, menu: Res<MainMenu>, mut i
             .with_children(|open| {
                 spawn_corner_chips(open);
                 spawn_cards(open);
-                open.spawn(Node { justify_content: JustifyContent::FlexEnd, ..row(0.0) }).with_children(|r| {
-                    let friends = SocialButton::Open(Sheet::Friends);
-                    flat_button(r, friends, "FRIENDS", Look::Chip, Val::Auto, 38.0, 14.0, MenuText::Friends);
-                });
+                // The friends' dock lies in this corner (`crate::lobby::friends_ui`).
+                open.spawn(Node { height: Val::Px(DOCK_H), flex_shrink: 0.0, ..default() });
             });
         });
 }
@@ -337,8 +333,8 @@ fn spawn_custom_game(p: &mut ChildBuilder<'_>) {
     text(p, "Host a match and send your friends the room code. No port forwarding needed.", 13.0, TEXT, None, ());
     p.spawn(row(8.0)).with_children(|r| {
         flat_button(r, M78Button::HostMatch, "HOST MATCH", Look::Primary, Val::Px(200.0), 38.0, 15.0, ());
-        for (kind, label) in [(M78Button::HostPublic, "Host Public"), (M78Button::HostPrivate, "Host Private")] {
-            flat_button(r, kind, label, Look::Chip, Val::Px(120.0), 38.0, 13.0, ());
+        for mode in HostMode::ALL {
+            flat_button(r, M78Button::HostAs(mode), mode.label(), Look::Chip, Val::Px(88.0), 38.0, 13.0, ());
         }
     });
     p.spawn(row(8.0)).with_children(|r| {
@@ -375,6 +371,7 @@ pub(crate) fn handle_menu_buttons(
     mut lobby: ResMut<LobbyState>,
     mut online: ResMut<OnlineState>,
     mut rejoin: ResMut<RejoinState>,
+    bridge: Option<Res<crate::SessionPeerBridge>>,
     mut exit: EventWriter<AppExit>,
 ) {
     if !lobby.open {
@@ -396,10 +393,7 @@ pub(crate) fn handle_menu_buttons(
                 themes.toggle_auto(&mut options);
                 options.save();
             }
-            MenuButton::Home => {
-                close_lobby_sheets(&mut lobby);
-                menu.shown = true;
-            }
+            MenuButton::Home => go_home(&mut menu, &mut lobby, &mut online),
             MenuButton::Rejoin => {
                 if online.searching() {
                     cancel_match(&mut online);
@@ -408,16 +402,24 @@ pub(crate) fn handle_menu_buttons(
             }
             MenuButton::Dismiss => rejoin.dismiss(&mut lobby, unix_now()),
             MenuButton::Quit => {
-                exit.send(AppExit::Success);
+                let risk = leave_risk(Some(&lobby), Some(&online), bridge.as_deref());
+                if ask_before_leaving(&mut lobby, risk, LeaveVia::Desktop) {
+                    exit.send(AppExit::Success);
+                }
             }
         }
     }
 }
 
-/// `2 of 4 seats have a player`, for the host of a LAN or room-code match.
+/// `2 of 4 seats have a player`, for the host of a LAN or room-code match. Whoever joined one
+/// and came back to the menu still has their seat in it.
 fn hosted_line(lobby: &LobbyState) -> Option<String> {
-    if !matches!(lobby.net, NetMode::Host(_)) {
-        return None;
+    match &lobby.net {
+        NetMode::Host(_) => {}
+        NetMode::Client { client, .. } if client.has_joined() => {
+            return Some("You still have your seat in the lobby you joined.".into());
+        }
+        _ => return None,
     }
     let slots = &lobby.lobby.slots;
     let humans = slots.iter().filter(|s| matches!(s.controller, SlotController::Human { .. })).count();
@@ -501,11 +503,7 @@ pub(crate) fn sync_main_menu(
         }
     }
     for (kind, mut flat) in &mut hosts {
-        let lit = match kind {
-            M78Button::HostPublic => online.host_public,
-            M78Button::HostPrivate => !online.host_public,
-            _ => false,
-        };
+        let lit = matches!(kind, M78Button::HostAs(mode) if online.host_mode == *mode);
         if flat.lit != lit {
             flat.lit = lit;
         }
@@ -527,7 +525,6 @@ pub(crate) fn sync_main_menu(
                 format!("{}{mark}", lobby.player_name.trim())
             }
             MenuText::Rank => rank_chip(&online),
-            MenuText::Friends => format!("FRIENDS ({} ONLINE)", online.social.friends.online_count()),
             MenuText::ThemeFront => theme.front.label().to_string(),
             MenuText::ThemeName => theme.name().to_string(),
             MenuText::RejoinTitle if offer.is_some() => "YOUR MATCH IS STILL RUNNING".to_string(),
@@ -572,7 +569,7 @@ mod tests {
             .init_resource::<SessionPeerBridge>()
             .insert_resource(LinkOpener(Box::new(|_| Ok(()))))
             .add_event::<AppExit>()
-            .add_systems(Startup, (spawn_main_menu, spawn_search_bar))
+            .add_systems(Startup, (spawn_main_menu, spawn_search_bar, crate::lobby::friends_ui::spawn_dock))
             .add_systems(
                 Update,
                 (
@@ -581,6 +578,7 @@ mod tests {
                     handle_menu_buttons,
                     press_bar_buttons,
                     sync_main_menu,
+                    crate::lobby::friends_ui::sync_drawer,
                     sync_search_bar,
                     make_room,
                     handle_community_links,
@@ -668,7 +666,7 @@ mod tests {
             assert_eq!(check_layout(&mut app, w, h, "news"), bare + CommunityLink::ALL.len());
             open_card(&mut app, MenuCard::Custom);
             let custom = check_layout(&mut app, w, h, "custom game");
-            assert_eq!(custom, bare + 7, "{w}x{h}: skirmish, the list, watching, hosting's three and joining");
+            assert_eq!(custom, bare + 8, "{w}x{h}: skirmish, the list, watching, hosting with its three options and joining");
 
             app.insert_resource(offered("4v4", "8p_general_mud"));
             app.world_mut().resource_mut::<LobbyState>().player_name = "Oberstleutnant Longname".into();
@@ -705,10 +703,19 @@ mod tests {
         let books = with::<BookButton>(&mut app);
         assert!(books.len() == 1 && app.world().get::<BookButton>(books[0]) == Some(&BookButton::Open));
         assert!(rect_of(app.world(), books[0]).is_some(), "the encyclopedia");
-        click(&mut app, M78Button::HostPublic);
-        assert!(app.world().resource::<OnlineState>().host_public);
-        click(&mut app, M78Button::HostPrivate);
-        assert!(!app.world().resource::<OnlineState>().host_public);
+        for mode in [HostMode::VsAi, HostMode::Public, HostMode::Private] {
+            click(&mut app, M78Button::HostAs(mode));
+            assert_eq!(app.world().resource::<OnlineState>().host_mode, mode);
+            let lit: Vec<HostMode> = with::<FlatButton>(&mut app)
+                .into_iter()
+                .filter(|e| app.world().get::<FlatButton>(*e).unwrap().lit)
+                .filter_map(|e| match app.world().get(e) {
+                    Some(M78Button::HostAs(mode)) => Some(*mode),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(lit, [mode], "the one that was chosen is lit");
+        }
         for sheet in [with::<OptionsOpenButton>(&mut app), with::<KeybindOpenButton>(&mut app)] {
             assert!(sheet.iter().any(|e| rect_of(app.world(), *e).is_some()));
         }
@@ -723,7 +730,10 @@ mod tests {
         assert!(!menu_shown(&mut app), "Skirmish uncovers the lobby");
         app.world_mut().resource_mut::<MainMenu>().shown = true;
         settle(&mut app);
-        click(&mut app, MenuButton::Quit);
+        // Read at once: a slow machine drops the event within the frames `click` waits.
+        let quit = with::<MenuButton>(&mut app).into_iter().find(|e| app.world().get(*e) == Some(&MenuButton::Quit)).unwrap();
+        app.world_mut().entity_mut(quit).insert(Interaction::Pressed);
+        app.world_mut().run_schedule(Update);
         assert_eq!(app.world().resource::<Events<AppExit>>().len(), 1);
     }
 
@@ -980,6 +990,7 @@ mod tests {
                 team: 0,
                 roster: [vec![("Anna".into(), "hidden".into())], vec![("Boris".into(), "hidden".into())]],
                 team_elo: [1000.0; 2],
+                rated: true,
             };
             app.world_mut().resource_scope(|world, mut online: Mut<OnlineState>| {
                 apply_mm_message(&mut online, &mut world.resource_mut::<LobbyState>(), found);

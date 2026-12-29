@@ -11,6 +11,7 @@ use crate::garrison::house_footprints::HouseBox;
 use crate::*;
 use crate::abilities::ability_orders::BlastArmor;
 use crate::combat::structure_armor::band;
+use crate::vehicles::vehicle_crush_table::retail_vehicle_crush;
 use poz2_map::CrushTier;
 
 /// A shell as the map's cover props take it: its damage before falloff, its area effect, and
@@ -41,18 +42,24 @@ pub const BUILDING_SCRAPE_MARGIN_M: f32 = 0.6;
 /// against the wall (about 5 degrees off the line of the wall or steeper).
 const BUILDING_SCRAPE_MIN_PRESS: f32 = 0.08;
 
-/// Retail `crush_ext/default_crush_mode` of a vehicle, by `attrib/sbps` stem or display
-/// name (`AttribArchive.sga` 4.0.24336.0, `attrib/ebps/races/**/vehicles/*_mp`).
+/// Retail `crush_ext/default_crush_mode` of a vehicle ([`RETAIL_VEHICLE_CRUSH`]).
 ///
-/// - `crush_heavy`: Panther (all), Tiger, Tiger Ace, King Tiger, Jagdtiger, Sturmtiger,
-///   Elefant, Brummbar, IS-2, ISU-152, KV-1, KV-2, KV-8, Churchill (all), Comet, Pershing,
-///   M4A3 Sherman Bulldozer.
-/// - `crush_medium`: Panzer III, Panzer IV (all), StuG III, Jagdpanzer IV, Hetzer, Ostwind,
-///   T-34/76, T-34/85, T-34 Calliope, SU-76M, SU-85, Sherman (all others), Firefly,
-///   M10, M36, Priest, Sexton, Cromwell, Centaur, Valentine.
-/// - `crush_light`: every car, truck, half-track, carrier, and the light tanks (Stuart,
-///   T-70, Luchs, Puma, Greyhound, AEC, M8 HMC, Panzerwerfer, Katyusha).
+/// The Goliath is `crush_off` in retail and flattens nothing. Here it keeps the lightest class:
+/// path planning knows no vehicle that a garden fence stops, so it would plan through what it
+/// cannot drive over.
+///
+/// [`RETAIL_VEHICLE_CRUSH`]: crate::vehicles::vehicle_crush_table::RETAIL_VEHICLE_CRUSH
 pub fn retail_vehicle_crush_tier(retail_squad: &str, display_name: &str) -> CrushTier {
+    match retail_vehicle_crush(retail_squad) {
+        Some(row) => row.tier.unwrap_or(CrushTier::Light),
+        None => guessed_crush_tier(retail_squad, display_name),
+    }
+}
+
+/// The class of a vehicle the game does not have (a mod's, or one named by hand in a test), by
+/// parts of its name.
+fn guessed_crush_tier(retail_squad: &str, display_name: &str) -> CrushTier {
+    // data-driven-ok: squads without a retail blueprint.
     let key = format!("{retail_squad} {display_name}")
         .to_ascii_lowercase()
         .replace(['-', ' ', '.'], "_");
@@ -108,15 +115,13 @@ pub fn retail_vehicle_crush_tier(retail_squad: &str, display_name: &str) -> Crus
     }
 }
 
-/// Retail `crush_ext/ice_damage` a vehicle's weight deals to ice it stands on:
-/// 55 light, 110 medium, 170 heavy, 225 for the heaviest (Tiger, King Tiger, IS-2,
-/// Elefant, Jagdtiger).
+/// Retail `crush_ext/ice_damage`: what a vehicle's weight deals to ice it stands on. For a
+/// vehicle the game does not have, the usual value of its crush class.
 pub fn retail_vehicle_ice_damage(retail_squad: &str, display_name: &str) -> f32 {
-    let key = format!("{retail_squad} {display_name}")
-        .to_ascii_lowercase()
-        .replace(['-', ' ', '.'], "_");
-    match retail_vehicle_crush_tier(retail_squad, display_name) {
-        CrushTier::Heavy if ["tiger", "is_2", "elefant"].iter().any(|k| key.contains(k)) => 225.0,
+    if let Some(row) = retail_vehicle_crush(retail_squad) {
+        return row.ice_damage;
+    }
+    match guessed_crush_tier(retail_squad, display_name) {
         CrushTier::Heavy | CrushTier::Uncrushable => 170.0,
         CrushTier::Medium => 110.0,
         CrushTier::Light => 55.0,

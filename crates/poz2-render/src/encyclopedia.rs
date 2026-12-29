@@ -1,5 +1,5 @@
-//! The encyclopedia: every army's units, commanders, abilities and upgrades, opened from the
-//! main menu.
+//! The encyclopedia: every army's units, commanders, abilities, upgrades and constructions,
+//! opened from the main menu.
 //!
 //! Every number is read from the [`ArmyStatsDb`](poz2_sim::stats::ArmyStatsDb) the client plays
 //! with, which comes from the player's own `AttribArchive.sga` (and any mounted mod). Nothing is
@@ -11,34 +11,45 @@
 //! firing cycle), against infantry and against a typical medium tank, and the chance to
 //! penetrate each class of armor. "Typical" is the median of the vehicles in the same data.
 //!
-//! * [`catalog`]: the entries of the four categories, the links between them and the search.
+//! * [`catalog`]: the entries of the five categories and the links between them.
+//! * [`search`]: how a typed name finds an entry. * [`unlocks`]: what an army can ever own.
+//! * [`builds`]: what a squad can put up in the field.
 //! * [`loadout`]: what a unit is worth with the veterancy, upgrades, picked-up weapons, losses,
 //!   crew and merged Conscripts the reader sets.
+//! * [`reinforce`]: what a soldier for a depleted squad costs.
 //! * [`unit_card`]: the numbers and words of a unit card. * [`compare`]: two units side by side.
 //! * [`page`]: how all of it is drawn.
 //!
 //! Opened from the Automatch War Room or during a search it is a smaller window that leaves the
 //! screen behind it lit and in use ([`Encyclopedia::floats`]).
 
+mod builds;
 mod catalog;
 mod compare;
 mod loadout;
 mod page;
+mod reinforce;
+mod search;
 #[cfg(test)]
 mod tests;
 mod unit_card;
+mod unlocks;
 
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::input::mouse::MouseWheel;
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
+use bevy::window::PrimaryWindow;
 use poz2_sim::stats::UnitBlueprintStats;
 use poz2_sim::{Faction, SquadRole};
 
-use crate::SimResource;
-use crate::gui::UiIconBank;
+use crate::{SimResource, set_neq};
+use crate::chat_ping::ChatState;
+use crate::gui::{OptionsModalState, UiIconBank};
+use crate::keybinds::KeybindConfig;
 use crate::lobby::online::OnlineState;
-use crate::lobby::{BRASS, GUNMETAL_PANEL, LobbyState, ROW_BG, STEEL_EDGE, button_hover_style, set_display};
+use crate::lobby::{BRASS, FIELD_BG, GUNMETAL_PANEL, LobbyState, ROW_BG, STEEL_EDGE, button_hover_style, set_display};
 
 use catalog::{Catalog, EntryId};
 use loadout::{LoadChange, Loadout};
@@ -58,6 +69,9 @@ const BOOK_SIZE: (f32, f32) = (1264.0, 816.0);
 const FLOATING_SIZE: (f32, f32) = (1060.0, 650.0);
 /// How far a notch of the wheel moves a card that is longer than its window, px.
 const CARD_NOTCH: f32 = 60.0;
+/// Empty space under the last line of a card, px: the end of the wheel stops short of the
+/// card's own padding, and the last buttons are not to be cut by its edge.
+const CARD_FOOT: f32 = 24.0;
 const SEARCH_CHARS: usize = 40;
 /// Steps the Back button remembers.
 const HISTORY: usize = 64;
@@ -156,7 +170,7 @@ impl ArmorClass {
     }
 }
 
-/// The four parts of the book.
+/// The five parts of the book.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Category {
     #[default]
@@ -164,10 +178,11 @@ pub(crate) enum Category {
     Commanders,
     Abilities,
     Upgrades,
+    Constructions,
 }
 
 impl Category {
-    const ALL: [Self; 4] = [Self::Units, Self::Commanders, Self::Abilities, Self::Upgrades];
+    const ALL: [Self; 5] = [Self::Units, Self::Commanders, Self::Abilities, Self::Upgrades, Self::Constructions];
 
     fn label(self) -> &'static str {
         match self {
@@ -175,6 +190,7 @@ impl Category {
             Self::Commanders => "COMMANDERS",
             Self::Abilities => "ABILITIES & CALL-INS",
             Self::Upgrades => "UPGRADES & TECH",
+            Self::Constructions => "CONSTRUCTIONS",
         }
     }
 
@@ -185,6 +201,7 @@ impl Category {
             Self::Commanders => "CMDR",
             Self::Abilities => "ABILITY",
             Self::Upgrades => "UPGRADE",
+            Self::Constructions => "BUILD",
         }
     }
 }
@@ -309,10 +326,13 @@ impl View {
     }
 }
 
-/// What the reader is looking at. The page is rebuilt when this changes.
-#[derive(Resource, Debug, Clone, Default, PartialEq)]
+/// What the reader is looking at. The page is rebuilt when this changes, but for the caret.
+#[derive(Resource, Debug, Clone, Default)]
 pub(crate) struct Encyclopedia {
     open: bool,
+    /// The search field has the caret. What is typed goes there while no other field or window
+    /// has the keys ([`KeysElsewhere`]).
+    typing: bool,
     /// The small window over a War Room or a search that goes on.
     floats: bool,
     view: View,
@@ -333,10 +353,23 @@ impl Encyclopedia {
 
     /// Open it, `floating` over what the player is doing.
     pub(crate) fn open(&mut self, floating: bool) {
-        (self.open, self.floats) = (true, floating);
+        (self.open, self.floats, self.typing) = (true, floating, true);
     }
 
-    #[cfg(test)]
+    /// Escape: out of the search field, and out of the window once no field has the caret.
+    pub(crate) fn step_back(&mut self) {
+        if !std::mem::take(&mut self.typing) {
+            self.open = false;
+        }
+    }
+
+    /// Whether `other` shows the same page.
+    fn same_page(&self, other: &Self) -> bool {
+        (self.open, self.floats, self.pinned) == (other.open, other.floats, other.pinned)
+            && self.view == other.view
+            && self.history == other.history
+    }
+
     pub(crate) fn floats(&self) -> bool {
         self.open && self.floats
     }
@@ -370,10 +403,13 @@ impl Encyclopedia {
     }
 
     fn press(&mut self, button: BookButton, catalog: &Catalog) {
+        // Any other click is one beside the field.
+        self.typing = matches!(button, BookButton::Search | BookButton::ClearSearch);
         let view = &mut self.view;
         match button {
-            BookButton::Open => self.open = true,
-            BookButton::Close => self.open = false,
+            BookButton::Search => {}
+            // The menu's line shows beside the floating window: a second click closes it.
+            BookButton::Open | BookButton::Close => self.open = false,
             BookButton::Category(category) => {
                 (view.category, view.search) = (category, String::new());
                 view.relist();
@@ -438,7 +474,7 @@ impl Encyclopedia {
         }
     }
 
-    fn type_key(&mut self, key: &Key) {
+    pub(crate) fn type_key(&mut self, key: &Key) {
         let search = &mut self.view.search;
         match key {
             Key::Character(typed) => {
@@ -497,6 +533,8 @@ pub(crate) enum BookButton {
     /// A link on a card.
     Jump(EntryId),
     Back,
+    /// The search field.
+    Search,
     ClearSearch,
     Up,
     Down,
@@ -519,6 +557,19 @@ struct Look(Color, Color);
 /// The entries of the open window. Read anew when it opens: a mod may have changed the numbers.
 #[derive(Resource, Default)]
 struct Shelf(Option<Catalog>);
+
+/// The box of the search field.
+#[derive(Component)]
+struct SearchField;
+
+/// The bar where the next letter goes.
+#[derive(Component)]
+struct SearchCaret;
+
+/// The field while it has the caret: its edge, its fill and the glow round it.
+const TYPING_EDGE: Color = Color::srgb(1.0, 0.76, 0.24);
+const TYPING_BG: Color = Color::srgb(0.17, 0.13, 0.055);
+const TYPING_GLOW: Color = Color::srgba(1.0, 0.70, 0.18, 0.45);
 
 #[derive(Component)]
 struct BookScreen;
@@ -555,7 +606,7 @@ impl Plugin for EncyclopediaPlugin {
             .add_systems(Startup, spawn_book)
             .add_systems(
                 Update,
-                (close_book_on_escape, press_book_buttons, type_search, stock_shelf, show_book)
+                (press_book_buttons, type_search, stock_shelf, show_book, paint_search)
                     .chain()
                     .before(crate::lobby::online::poll_online),
             );
@@ -630,26 +681,24 @@ fn spawn_book(mut commands: Commands) {
         });
 }
 
-/// Escape closes the book and not the War Room under it. A player's card over both goes first.
-fn close_book_on_escape(
-    mut keys: ResMut<ButtonInput<KeyCode>>,
-    cards: Option<Res<crate::player_cards::PlayerCardRegistry>>,
-    mut book: ResMut<Encyclopedia>,
-) {
-    let covered = cards.is_some_and(|cards| cards.inspected_player.is_some());
-    if book.open && !covered && keys.just_pressed(KeyCode::Escape) {
-        book.open = false;
-        keys.clear_just_pressed(KeyCode::Escape);
-    }
+/// Whether the pointer is on the part of a node that is on screen, whatever lies on top of it:
+/// only the topmost button knows of the pointer by its `Interaction`. All in physical pixels, as
+/// the layout has them, so that neither the scale of the interface nor of the screen counts.
+fn pointer_on(pointer: Vec2, node: &ComputedNode, at: &GlobalTransform, clip: Option<&CalculatedClip>) -> bool {
+    let rect = Rect::from_center_size(at.translation().truncate(), node.size());
+    !node.is_empty() && clip.map_or(rect, |clip| rect.intersect(clip.clip)).contains(pointer)
 }
 
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn press_book_buttons(
     pressed: Query<(&Interaction, AnyOf<(&BookButton, &CardButton)>), Changed<Interaction>>,
     mut wheel: EventReader<MouseWheel>,
     lobby: Option<Res<LobbyState>>,
     online: Option<Res<OnlineState>>,
     shelf: Res<Shelf>,
-    mut cards: Query<(&Interaction, &mut ScrollPosition), With<DetailCard>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mouse: Option<Res<ButtonInput<MouseButton>>>,
+    mut cards: Query<(&ComputedNode, &GlobalTransform, Option<&CalculatedClip>, &mut ScrollPosition), With<DetailCard>>,
     mut book: ResMut<Encyclopedia>,
 ) {
     let turned: f32 = wheel.read().map(|e| e.y).sum();
@@ -670,11 +719,15 @@ fn press_book_buttons(
     let Some(catalog) = &shelf.0 else { return };
     if let Some(button) = clicked {
         book.press(button, catalog);
+    } else if book.typing && mouse.is_some_and(|mouse| mouse.just_pressed(MouseButton::Left)) {
+        book.typing = false;
     }
     if turned == 0.0 {
         return;
     }
-    if let Some((_, mut card)) = cards.iter_mut().find(|(over, _)| **over != Interaction::None) {
+    let pointer = windows.get_single().ok().and_then(Window::physical_cursor_position);
+    let over = pointer.and_then(|at| cards.iter_mut().find(|(node, place, clip, _)| pointer_on(at, node, place, *clip)));
+    if let Some((_, _, _, mut card)) = over {
         // The layout stops it at the last line.
         card.offset_y = (card.offset_y - turned.signum() * CARD_NOTCH).max(0.0);
     } else {
@@ -683,19 +736,79 @@ fn press_book_buttons(
     }
 }
 
+/// Whether a text field beside the floating window has the keys.
+pub(crate) fn keys_are_taken(lobby: Option<&LobbyState>, online: Option<&OnlineState>, chat: Option<&ChatState>) -> bool {
+    lobby.is_some_and(LobbyState::text_field_focused)
+        || online.is_some_and(|online| online.social.typing.is_some() || (online.browser_open && online.editing_search))
+        || chat.is_some_and(|chat| chat.typing)
+}
+
+/// What can have the keyboard while the window is open.
+#[derive(SystemParam)]
+struct KeysElsewhere<'w> {
+    lobby: Option<Res<'w, LobbyState>>,
+    online: Option<Res<'w, OnlineState>>,
+    chat: Option<Res<'w, ChatState>>,
+    options: Option<Res<'w, OptionsModalState>>,
+    keybinds: Option<Res<'w, KeybindConfig>>,
+}
+
+impl KeysElsewhere<'_> {
+    /// Whether the next letter goes into the search field. The one answer to both what the
+    /// keyboard does and how the field looks.
+    fn left_to(&self, book: &Encyclopedia) -> bool {
+        // Options and Hotkeys lie over it.
+        let taken = keys_are_taken(self.lobby.as_deref(), self.online.as_deref(), self.chat.as_deref())
+            || self.options.as_ref().is_some_and(|options| options.open)
+            || self.keybinds.as_ref().is_some_and(|keybinds| keybinds.modal_open);
+        book.open && book.typing && !taken
+    }
+}
+
 fn type_search(
     mut typed: EventReader<KeyboardInput>,
     keys: Res<ButtonInput<KeyCode>>,
-    online: Option<Res<OnlineState>>,
+    elsewhere: KeysElsewhere,
     mut book: ResMut<Encyclopedia>,
 ) {
     let shortcut = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::AltLeft]);
-    // A field of the War Room under the floating window has the keys.
-    let taken = online.is_some_and(|online| online.social.typing.is_some());
+    let ours = elsewhere.left_to(&book);
     for event in typed.read() {
-        if book.open && !taken && event.state.is_pressed() && !shortcut {
+        if ours && event.state.is_pressed() && !shortcut {
             book.type_key(&event.logical_key);
         }
+    }
+}
+
+/// The look of the search field: lit, with a blinking caret, exactly while it has the keyboard.
+#[allow(clippy::type_complexity)]
+fn paint_search(
+    time: Res<Time>,
+    elsewhere: KeysElsewhere,
+    book: Res<Encyclopedia>,
+    mut fields: Query<(&Interaction, &mut BackgroundColor, &mut BorderColor, &mut BoxShadow), (With<SearchField>, Without<SearchCaret>)>,
+    mut carets: Query<&mut BackgroundColor, With<SearchCaret>>,
+    // What was typed last, and since when.
+    mut since: Local<(String, bool, f32)>,
+) {
+    let ours = elsewhere.left_to(&book);
+    if since.1 != ours || since.0 != book.view.search {
+        *since = (book.view.search.clone(), ours, time.elapsed_secs());
+    }
+    for (interaction, mut bg, mut edge, mut glow) in &mut fields {
+        let (fill, border, light) = match interaction {
+            _ if ours => (TYPING_BG, TYPING_EDGE, TYPING_GLOW),
+            Interaction::None => (FIELD_BG, STEEL_EDGE, Color::NONE),
+            _ => (FIELD_BG, BRASS, Color::NONE),
+        };
+        bg.set_if_neq(BackgroundColor(fill));
+        edge.set_if_neq(BorderColor(border));
+        set_neq!(glow.color, light);
+    }
+    // It stands still under the letter just typed, and goes on blinking when the hand rests.
+    let lit = ours && (time.elapsed_secs() - since.2).rem_euclid(1.0) < 0.6;
+    for mut caret in &mut carets {
+        caret.set_if_neq(BackgroundColor(if lit { TYPING_EDGE } else { Color::NONE }));
     }
 }
 
@@ -718,7 +831,7 @@ fn show_book(
     mut bodies: Query<&mut Node, (With<BookBody>, Without<BookScreen>)>,
     slates: Query<Entity, With<BookSlate>>,
     cards: Query<&ScrollPosition, With<DetailCard>>,
-    mut buttons: Query<(Option<&Look>, &Interaction, &mut BackgroundColor, &mut BorderColor), (Or<(With<BookButton>, With<CardButton>)>, Without<BookScreen>)>,
+    mut buttons: Query<(Option<&Look>, &Interaction, &mut BackgroundColor, &mut BorderColor), (Or<(With<BookButton>, With<CardButton>)>, Without<BookScreen>, Without<SearchField>)>,
     mut shown: Local<Option<Encyclopedia>>,
 ) {
     for (mut node, mut shade, mut focus) in &mut screens {
@@ -743,7 +856,7 @@ fn show_book(
         *shown = None;
         return;
     };
-    if shown.as_ref() == Some(&*book) {
+    if shown.as_ref().is_some_and(|last| last.same_page(&book)) {
         return;
     }
     let Ok(slate) = slates.get_single() else { return };

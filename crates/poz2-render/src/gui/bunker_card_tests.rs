@@ -37,7 +37,7 @@ pub(crate) fn commander(w: &mut SimWorld, key: &str) {
 }
 
 /// A finished building of player 0 of `kind`, unless one stands.
-pub(super) fn stand(w: &mut SimWorld, kind: BuildingKind) -> u32 {
+pub(crate) fn stand(w: &mut SimWorld, kind: BuildingKind) -> u32 {
     if let Some(b) = w.buildings.iter().find(|b| b.owner == 0 && b.kind == kind) {
         return b.id;
     }
@@ -53,7 +53,7 @@ pub(super) fn stand(w: &mut SimWorld, kind: BuildingKind) -> u32 {
 }
 
 /// A finished bunker of player 0.
-fn bunker(w: &mut SimWorld) -> u32 {
+pub(crate) fn bunker(w: &mut SimWorld) -> u32 {
     let id = 8900 + w.field_defenses.len() as u32;
     let (team, faction) = (w.players[0].team, w.players[0].faction);
     let (x, z) = (w.players[0].hq_x + 20.0, 20.0);
@@ -81,9 +81,28 @@ fn bunker(w: &mut SimWorld) -> u32 {
     id
 }
 
-fn laid_out(world: &World, mut e: Entity) -> bool {
+/// A US fighting position of player 0 and the squad of theirs that holds it.
+pub(super) fn held_fighting_position(w: &mut SimWorld) -> (u32, SquadId) {
+    let (x, z) = (w.players[0].hq_x + 20.0, 20.0);
+    let builder = w.spawn_squad(0, SquadRole::Pioneer).unwrap();
+    let ebp = "fighting_position_mp".to_string();
+    w.apply_commands(0, &[SimCommand::BuildRetailConstruction { squad_id: builder, ebp, x, z, yaw: 0.0 }]);
+    let position = w.field_defenses.last_mut().expect("the position is laid out");
+    position.build_progress = 1.0;
+    let id = position.id;
+    let squad = w.spawn_squad(0, SquadRole::LineInfantry).unwrap();
+    let sq = w.squads.get_mut(&squad).unwrap();
+    (sq.x, sq.z) = (x, z);
+    w.apply_commands(0, &[SimCommand::GarrisonFightingPosition { squad_id: squad, defense_id: id }]);
+    step_secs(w, 2.0);
+    assert!(w.in_fighting_position(squad));
+    (id, squad)
+}
+
+pub(super) fn laid_out(world: &World, mut e: Entity) -> bool {
     loop {
-        if world.get::<Node>(e).is_some_and(|n| n.display == Display::None) {
+        // A tile the open card has no place for shrinks to nothing (`put_tile_on_slot`).
+        if world.get::<Node>(e).is_some_and(|n| n.display == Display::None || n.width == Val::Px(0.0)) {
             return false;
         }
         match world.get::<Parent>(e) {
@@ -95,6 +114,11 @@ fn laid_out(world: &World, mut e: Entity) -> bool {
 
 /// The bottom HUD over a copy of `w`, synced once for `ctrl`.
 pub(crate) fn hud_app(w: &SimWorld, ctrl: PlayerControlState) -> App {
+    hud_app_with(w, ctrl, UiIconBank::default)
+}
+
+/// [`hud_app`] with the pictures of `icons` on its tiles.
+pub(super) fn hud_app_with(w: &SimWorld, ctrl: PlayerControlState, icons: fn() -> UiIconBank) -> App {
     let faction = w.players[0].faction;
     let mut app = App::new();
     app.insert_resource(SimResource {
@@ -113,15 +137,26 @@ pub(crate) fn hud_app(w: &SimWorld, ctrl: PlayerControlState) -> App {
         pending_net_cmds: Vec::new(),
     });
     app.insert_resource(ctrl);
-    app.insert_resource(UiIconBank::default());
+    app.insert_resource(icons());
     app.init_resource::<CommanderModalState>();
+    app.init_resource::<crate::keybinds::KeybindConfig>();
     app.world_mut().commands().queue(move |world: &mut World| {
-        let icons = UiIconBank::default();
+        let icons = icons();
         let mut cmds = world.commands();
         spawn_coh2_bottom_and_commander_hud(&mut cmds, &icons, faction);
     });
     app.update();
-    app.add_systems(Update, sync_command_card_context);
+    app.add_systems(
+        Update,
+        (
+            sync_command_card_context,
+            sync_fixed_command_card,
+            card_cells::sync_cell_panels,
+            tile_keys::sync_upgrade_column_keys,
+            tile_keys::sync_tile_keys,
+        )
+            .chain(),
+    );
     app.update();
     app
 }
@@ -179,7 +214,7 @@ fn grenadiers_see_and_build_the_bunker() {
     w.players[0].resources.manpower = 1000.0;
 
     // The placement click picks the Grenadiers and the sim builds it.
-    let builder = crate::input::defense_builder_for(&w, &ctrl().selected, FieldDefenseKind::Bunker);
+    let builder = crate::input::defense_builder_for(&w, &ctrl().focus_order(), FieldDefenseKind::Bunker);
     assert_eq!(builder, Some(gren));
     let (x, z) = (w.players[0].hq_x + 30.0, 10.0);
     let sq = w.squads.get_mut(&gren).unwrap();
@@ -199,7 +234,7 @@ fn grenadiers_see_and_build_the_bunker() {
 // ---- BUG-277 -------------------------------------------------------------------------
 
 /// A Wehrmacht bunker shows its three upgrades at 60 munitions, the progress of the one
-/// bought, then DONE. A machine gun locks the other two; a Medic Station and a Command Post
+/// bought, then only its checkmark. A machine gun locks the other two; a Medic Station and a Command Post
 /// lock only the machine gun, and the second of them can still be bought (issue #96).
 #[test]
 fn bunker_card_shows_all_three_upgrades_through_every_state() {
@@ -235,7 +270,7 @@ fn bunker_card_shows_all_three_upgrades_through_every_state() {
         assert_eq!(badge(&tiles, GuiAction::UpgradeBunker(bought)), Some("50%"), "{bought:?} under way");
         step_secs(&mut w, 10.5);
         let tiles = hud_tiles(&w, ctrl());
-        assert_eq!(badge(&tiles, GuiAction::UpgradeBunker(bought)), Some("DONE"), "{bought:?}");
+        assert_eq!(badge(&tiles, GuiAction::UpgradeBunker(bought)), Some(""), "{bought:?}");
         for up in others {
             let tile = GuiAction::UpgradeBunker(up);
             let barred = up == BunkerUpgrade::Mg || bought == BunkerUpgrade::Mg;
@@ -252,8 +287,8 @@ fn bunker_card_shows_all_three_upgrades_through_every_state() {
                 w.apply_commands(0, &[SimCommand::UpgradeBunker { defense_id: id, upgrade: up }]);
                 step_secs(&mut w, 20.5);
                 let tiles = hud_tiles(&w, ctrl());
-                assert_eq!(badge(&tiles, GuiAction::UpgradeBunker(up)), Some("DONE"), "both stand");
-                assert_eq!(badge(&tiles, GuiAction::UpgradeBunker(bought)), Some("DONE"), "both stand");
+                assert_eq!(badge(&tiles, GuiAction::UpgradeBunker(up)), Some(""), "both stand");
+                assert_eq!(badge(&tiles, GuiAction::UpgradeBunker(bought)), Some(""), "both stand");
             }
         }
         let d = w.field_defenses.iter().find(|d| d.id == id).unwrap();
@@ -272,6 +307,56 @@ fn other_armies_bunkers_show_only_their_machine_gun() {
         let shown: Vec<GuiAction> =
             tiles.iter().map(|t| t.0).filter(|a| matches!(a, GuiAction::UpgradeBunker(_))).collect();
         assert_eq!(shown, [GuiAction::UpgradeBunker(BunkerUpgrade::Mg)], "{faction:?}");
+    }
+}
+
+/// #96: what a bunker is fitted with is bought in the column beside the grid, as a squad's
+/// weapons are, for every army that has bunkers; the grid is left to the bunker's own orders and
+/// to those of the squad inside. A fitted upgrade keeps its place, so the Medic Station and the
+/// Command Post stand there side by side.
+#[test]
+fn bunker_upgrades_sit_in_the_column_and_the_garrisons_orders_in_the_grid() {
+    use super::card_cells_tests::{Place, show};
+    let offered = [
+        (Faction::Wehrmacht, vec![BunkerUpgrade::Mg, BunkerUpgrade::Medic, BunkerUpgrade::Command]),
+        (Faction::UsForces, vec![BunkerUpgrade::Mg]),
+        (Faction::Okw, vec![BunkerUpgrade::Mg]),
+    ];
+    for (faction, upgrades) in offered {
+        let mut w = world(faction);
+        let id = bunker(&mut w);
+        let ctrl = || PlayerControlState { selected_defense: Some(id), ..Default::default() };
+        let mut app = hud_app(&w, ctrl());
+        let want: Vec<(GuiAction, Place)> =
+            upgrades.iter().map(|up| (GuiAction::UpgradeBunker(*up), Place::Column)).collect();
+        let tiles = show(&mut app, ctrl());
+        assert_eq!(tiles.iter().map(|t| (t.action, t.place)).collect::<Vec<_>>(), want, "{faction:?} empty");
+        assert!(tiles.iter().all(|t| !t.key.is_empty()), "each has a key: {tiles:?}");
+    }
+
+    // A squad inside: its orders are on the grid, on the places its own card has them.
+    let mut w = world(Faction::UsForces);
+    let (id, _) = held_fighting_position(&mut w);
+    let mut app = hud_app(&w, PlayerControlState::default());
+    let tiles = show(&mut app, PlayerControlState { selected_defense: Some(id), ..Default::default() });
+    let place = |action| tiles.iter().find(|t| t.action == action).map(|t| t.place);
+    assert_eq!(place(GuiAction::Stop), Some(Place::Grid(1)), "{tiles:?}");
+    assert_eq!(place(GuiAction::Retreat), Some(Place::Grid(3)), "{tiles:?}");
+    assert!(matches!(place(GuiAction::Ungarrison), Some(Place::Grid(_))), "{tiles:?}");
+    assert_eq!(place(GuiAction::UpgradeBunker(BunkerUpgrade::Mg)), Some(Place::Column), "{tiles:?}");
+
+    let mut w = world(Faction::Wehrmacht);
+    let id = bunker(&mut w);
+    for upgrade in [BunkerUpgrade::Medic, BunkerUpgrade::Command] {
+        w.apply_commands(0, &[SimCommand::UpgradeBunker { defense_id: id, upgrade }]);
+        step_secs(&mut w, 20.5);
+    }
+    let ctrl = || PlayerControlState { selected_defense: Some(id), ..Default::default() };
+    let mut app = hud_app(&w, PlayerControlState::default());
+    let column: Vec<GuiAction> = show(&mut app, ctrl()).iter().map(|t| t.action).collect();
+    for fitted in [BunkerUpgrade::Medic, BunkerUpgrade::Command] {
+        assert!(column.contains(&GuiAction::UpgradeBunker(fitted)), "{column:?}");
+        assert!(tile_done(&w, 0, &ctrl(), GuiAction::UpgradeBunker(fitted)));
     }
 }
 

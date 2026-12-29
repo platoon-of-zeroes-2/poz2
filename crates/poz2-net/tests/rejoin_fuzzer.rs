@@ -1176,6 +1176,7 @@ fn hello(name: &str, token: Option<u64>, resume: Option<ResumePoint>) -> NetMsg 
         client_version: poz2_version::wire_version(),
         stats_hash: String::new(),
         pubkey_hex: None,
+        room_id: None,
     }
 }
 

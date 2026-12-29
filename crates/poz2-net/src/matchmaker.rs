@@ -6,8 +6,8 @@
 //! - **Match list.** Every custom session the server runs ([`Self::set_custom_sessions`]) and
 //!   every automatch it made, as [`MatchListing`]s.
 //! - **Automatch.** Players queue with a mode, an army and up to three map vetoes. A clock
-//!   thread runs [`AutomatchQueue::try_match`]; each pairing gets its own [`GameServer`] on a
-//!   fresh port with an [`AutomatchPlan`] (preset map, reserved seats, auto start), and each
+//!   thread runs [`AutomatchQueue::try_match`]; each pairing gets its own [`GameServer`], a room
+//!   on the server's session port ([`SessionHub`]) or one on a port of its own, with an [`AutomatchPlan`] (preset map, reserved seats, auto start), and each
 //!   matched player is told [`DirectoryMsg::MatchFound`]. The players then join that session
 //!   with the ordinary [`crate::GamePeer`].
 //!   One search may cover several queues and both sides ([`AutomatchSearch`]). Clients that ask
@@ -16,7 +16,7 @@
 //!   Matched players first meet in the session's room
 //!   ([`MatchmakerConfig::automatch_countdown_ms`]). Whoever leaves it calls the match off and
 //!   pays with Elo, never with waiting time; the others go back to the front of the queue
-//!   ([`DirectoryMsg::MatchAborted`]).
+//!   ([`DirectoryMsg::MatchAborted`]). A room that nobody at all reached costs nobody anything.
 //! - **Against the AI.** The same queue also puts players of one side together against the AI.
 //!   These matches are not rated, and leaving one costs nothing.
 //! - **Identity.** Every connection is sent a challenge. Who signs it with their key holds their
@@ -43,7 +43,7 @@
 //! the Bevy frame loop without blocking. [`query_matches`] is the one-shot browser query.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
@@ -58,6 +58,7 @@ use crate::automatch::{
     AutomatchConfig, AutomatchPairing, AutomatchQueue, AutomatchRequest, AutomatchSearch, MAX_PARTY, ModeQueueCount,
     PartyBook, PartyProfile, QueuedPlayer, SearchOptions, normalize_party_code, player_name,
 };
+use crate::crowd::{Allowance, Crowd, Place, Throttle, counted_address, hold_back};
 use crate::directory::{DirectoryMsg, MatchKind, MatchListing, ServerInfo};
 use crate::elo::PrivateEloStore;
 use crate::draft::TeamSize;
@@ -77,7 +78,8 @@ use crate::protocol::{
 use crate::room_registry::RoomRegistry;
 use crate::server::{GameServer, SessionWatch};
 use crate::session::{AUTOMATCH_COUNTDOWN_MS, AutomatchPlan, ReservedSeat, ServerEvent, SessionConfig, SpectatorPolicy};
-use crate::session_proto::{SeatStatus, SessionPhase};
+use crate::session_hub::SessionHub;
+use crate::session_proto::{SeatStatus, SessionPhase, room_id_of};
 use crate::stats_check::{clean_hash, ranked_stats_refusal};
 
 /// Most rows one leaderboard request returns.
@@ -95,6 +97,9 @@ const CALLED_OFF_MS: u64 = 1_000;
 /// How long somebody let down by a dodger may take to search again and still come first.
 const PRIORITY_KEPT_MS: u64 = 600_000;
 
+/// Told to the players of a match nobody of them reached.
+const UNREACHED: &str = "Nobody reached the match's room: the server's port may be shut. No Elo was lost.";
+
 /// Proofs one connection may send.
 const MAX_AUTH_ATTEMPTS: u8 = 20;
 
@@ -110,7 +115,8 @@ pub struct MatchmakerConfig {
     pub data_dir: Option<PathBuf>,
     /// Address automatch sessions bind (`"0.0.0.0"` on a server, `"127.0.0.1"` in tests).
     pub session_host: String,
-    /// Ports automatch sessions may use (inclusive). `None` takes any free port.
+    /// Ports automatch sessions may use (inclusive), one each. `None` puts them all on the hub of
+    /// [`MatchmakerServer::bind_with`], or each on any free port when there is none.
     pub session_ports: Option<(u16, u16)>,
     /// Settings every automatch session starts from (its team size and plan are filled in).
     pub session_template: SessionConfig,
@@ -130,6 +136,15 @@ pub struct MatchmakerConfig {
     pub expected_stats_hash: Option<String>,
     /// A finished automatch stays listed this long.
     pub finished_linger_ms: u64,
+    /// Most connections one address of the internet may have open, one or two for each client.
+    /// `0` sets no limit, here and below: right behind a relay with a public address, from which
+    /// all players seem to come. The local network is never counted.
+    pub connections_per_address: usize,
+    /// Most unfinished automatches with nobody but players of one address, as every match a
+    /// player has against the AI.
+    pub matches_per_address: usize,
+    /// New player keys one address may register in an hour. Each is kept for good.
+    pub new_players_per_address: u32,
 }
 
 impl Default for MatchmakerConfig {
@@ -147,6 +162,9 @@ impl Default for MatchmakerConfig {
             geoip: None,
             expected_stats_hash: None,
             finished_linger_ms: 120_000,
+            connections_per_address: 256,
+            matches_per_address: 64,
+            new_players_per_address: 200,
         }
     }
 }
@@ -154,8 +172,25 @@ impl Default for MatchmakerConfig {
 /// Most connections at once.
 const MAX_CONNS: usize = 1024;
 
+/// Most automatches at once. Whoever is matched beyond it waits in the queue until one is over.
+const MAX_MATCHES: usize = 256;
+
+/// What one connection may ask for in a second, in the units of [`price`], and at once.
+const UNITS_PER_SEC: u32 = 200;
+const UNITS_AT_ONCE: u32 = 2_000;
+
+/// A client that only waits says nothing, so one that is gone without a word shows only when it is
+/// written to. Every client takes an answer it did not ask for.
+const PROBE_EVERY_MS: u64 = 60_000;
+
+/// The log names the limit for one address no more often, or a flood would fill it.
+const TELL_CROWDED_EVERY_MS: u64 = 60_000;
+
 /// One connected client.
 struct Visitor {
+    /// Where it calls from, if that counts ([`counted_address`]).
+    ip: Option<IpAddr>,
+    _place: Place,
     outbox: Outbox,
     country: Option<String>,
     /// The challenge that is open, good for one answer.
@@ -174,6 +209,8 @@ struct LiveAutomatch {
     pairing: AutomatchPairing,
     /// `(name, matchmaker connection)` of every matched player.
     players: Vec<(String, u64)>,
+    /// The address every one of them called from, if it is the same and counts.
+    all_from: Option<IpAddr>,
     created_ms: u64,
     started: bool,
     called_off_ms: Option<u64>,
@@ -183,6 +220,8 @@ struct LiveAutomatch {
 }
 
 struct State {
+    /// The port automatch sessions share, see [`MatchmakerConfig::session_ports`].
+    hub: Option<SessionHub>,
     queue: AutomatchQueue,
     parties: PartyBook,
     rooms: RoomRegistry,
@@ -203,9 +242,14 @@ struct State {
     matches: Vec<LiveAutomatch>,
     log: Vec<String>,
     last_status_ms: u64,
+    last_probe_ms: u64,
+    /// When the log last said that an address has too many connections.
+    told_crowded_ms: Option<u64>,
+    new_keys: Allowance,
 }
 
 struct Shared {
+    crowd: Crowd,
     cfg: MatchmakerConfig,
     state: Mutex<State>,
     stop: AtomicBool,
@@ -394,6 +438,18 @@ impl State {
         self.identities.check_name(&player_name(name)?, self.pubkey_of(conn).as_deref())
     }
 
+    /// Whether the address of `conn` may have one more match made for it. Matches with somebody from
+    /// elsewhere do not count: of those, nobody can have more than there are others to play.
+    fn check_matches(&self, cfg: &MatchmakerConfig, conn: u64) -> Result<(), String> {
+        let ip = self.conns.get(&conn).and_then(|visitor| visitor.ip);
+        let running = self.matches.iter().filter(|m| m.finished_ms.is_none() && m.called_off_ms.is_none());
+        let open = ip.map_or(0, |ip| running.filter(|m| m.all_from == Some(ip)).count());
+        if cfg.matches_per_address > 0 && open >= cfg.matches_per_address {
+            return Err("Too many matches of players from your address alone are still open. Search again when one of them is over.".into());
+        }
+        Ok(())
+    }
+
     /// The book's record of the player who queues as `name` with the key they proved.
     fn identity(&self, name: &str, pubkey: Option<&str>) -> Option<&IdentityRecord> {
         let owner = self.identities.owner_of(name)?;
@@ -489,6 +545,11 @@ pub struct MatchmakerServer {
 impl MatchmakerServer {
     /// Bind `addr` and load the ladder from `cfg.data_dir`.
     pub fn bind(addr: &str, cfg: MatchmakerConfig) -> anyhow::Result<Self> {
+        Self::bind_with(addr, cfg, None)
+    }
+
+    /// [`Self::bind`], with the matches it makes as rooms of `hub`.
+    pub fn bind_with(addr: &str, cfg: MatchmakerConfig, hub: Option<SessionHub>) -> anyhow::Result<Self> {
         let listener = TcpListener::bind(addr).with_context(|| format!("bind matchmaker {addr}"))?;
         listener.set_nonblocking(true).context("matchmaker nonblocking")?;
         let local_addr = listener.local_addr().context("matchmaker address")?;
@@ -500,6 +561,7 @@ impl MatchmakerServer {
         let seed = crate::session::entropy();
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
+                hub,
                 queue: AutomatchQueue::new(cfg.automatch.clone(), seed),
                 parties: PartyBook::new(crate::session::entropy()),
                 rooms: RoomRegistry::new(crate::session::entropy()),
@@ -516,7 +578,11 @@ impl MatchmakerServer {
                 matches: Vec::new(),
                 log: Vec::new(),
                 last_status_ms: 0,
+                last_probe_ms: 0,
+                told_crowded_ms: None,
+                new_keys: Allowance::new(cfg.new_players_per_address, Duration::from_secs(60 * 60)),
             }),
+            crowd: Crowd::default(),
             cfg,
             stop: AtomicBool::new(false),
             epoch: Instant::now(),
@@ -533,7 +599,7 @@ impl MatchmakerServer {
         self.local_addr
     }
 
-    /// The custom sessions to list (the server's own lobby; replace after a rebind).
+    /// The custom sessions to list (the server's own lobbies; replace them as they open and close).
     pub fn set_custom_sessions(&self, sessions: Vec<SessionWatch>) {
         self.shared.lock().custom = sessions;
     }
@@ -603,8 +669,10 @@ fn listings(cfg: &MatchmakerConfig, state: &State) -> Vec<MatchListing> {
         .custom
         .iter()
         .filter(|w| !w.is_closed())
-        .map(|w| {
-            let lobby = w.lobby();
+        .map(|w| (w, w.lobby()))
+        // A lobby its host took off the list is for those who know its code.
+        .filter(|(_, lobby)| lobby.listed)
+        .map(|(w, lobby)| {
             MatchListing::from_lobby(&lobby, &cfg.custom_title, &cfg.server_name, w.port(), MatchKind::Custom)
                 .with_broadcast(&lobby, &w.broadcast_info())
         })
@@ -626,7 +694,7 @@ fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
         match listener.accept() {
             Ok((stream, peer)) => {
                 let country = shared.cfg.geoip.as_ref().and_then(|geoip| geoip.country(peer.ip()));
-                if let Err(err) = attach(&shared, stream, country) {
+                if let Err(err) = attach(&shared, stream, peer.ip(), country) {
                     shared.lock().log.push(format!("matchmaker accept failed: {err:#}"));
                 }
             }
@@ -635,7 +703,21 @@ fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
     }
 }
 
-fn attach(shared: &Arc<Shared>, stream: TcpStream, country: Option<String>) -> anyhow::Result<()> {
+fn attach(shared: &Arc<Shared>, stream: TcpStream, ip: IpAddr, country: Option<String>) -> anyhow::Result<()> {
+    // Not a word to them: it would take a moment that everybody behind them waits for as well.
+    let most = shared.cfg.connections_per_address;
+    let Some(place) = shared.crowd.enter(ip, most) else {
+        let now = shared.now_ms();
+        let mut state = shared.lock();
+        if state.told_crowded_ms.is_none_or(|told| now.saturating_sub(told) >= TELL_CROWDED_EVERY_MS) {
+            state.told_crowded_ms = Some(now);
+            state.log.push(format!(
+                "one address has {most} connections open and gets no more (--connections-per-address; 0 = no limit)"
+            ));
+        }
+        return Ok(());
+    };
+    let ip = counted_address(ip);
     stream.set_nonblocking(false)?;
     stream.set_nodelay(true)?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
@@ -653,7 +735,9 @@ fn attach(shared: &Arc<Shared>, stream: TcpStream, country: Option<String>) -> a
         state.next_conn += 1;
         let conn = state.next_conn;
         let invites = BTreeSet::new();
-        state.conns.insert(conn, Visitor { outbox, country, nonce: None, attempts: 0, pubkey: None, pulse: None, invites });
+        let visitor =
+            Visitor { ip, _place: place, outbox, country, nonce: None, attempts: 0, pubkey: None, pulse: None, invites };
+        state.conns.insert(conn, visitor);
         state.challenge(conn);
         conn
     };
@@ -671,6 +755,8 @@ fn attach(shared: &Arc<Shared>, stream: TcpStream, country: Option<String>) -> a
 
 fn read_loop(shared: Arc<Shared>, conn: u64, mut reader: TcpStream) {
     let mut dec = FrameBuf::with_limit(MAX_STRANGER_FRAME_BYTES);
+    let mut throttle = Throttle::new(UNITS_PER_SEC, UNITS_AT_ONCE, Instant::now());
+    let gone = || shared.stop.load(Ordering::SeqCst) || !shared.lock().conns.contains_key(&conn);
     'read: while !shared.stop.load(Ordering::SeqCst) {
         match pump(&mut reader, &mut dec) {
             Ok(None) | Err(_) => break,
@@ -689,6 +775,7 @@ fn read_loop(shared: Arc<Shared>, conn: u64, mut reader: TcpStream) {
                         );
                         break 'read;
                     };
+                    hold_back(throttle.spend(price(&msg, frame.len()), Instant::now()), gone);
                     let now = shared.now_ms();
                     let mut state = shared.lock();
                     if !state.conns.contains_key(&conn) {
@@ -706,6 +793,15 @@ fn read_loop(shared: Arc<Shared>, conn: u64, mut reader: TcpStream) {
     if let Some(c) = state.conns.remove(&conn) {
         // The reason for closing, if any, is still on its way.
         c.outbox.finish(CLOSE_GRACE);
+    }
+}
+
+/// What `msg` of `bytes` costs a connection of its [`UNITS_PER_SEC`]. Most answers are far longer
+/// than the question.
+fn price(msg: &DirectoryMsg, bytes: usize) -> u32 {
+    match msg {
+        DirectoryMsg::Ping { .. } => 1,
+        _ => 10 + u32::try_from(bytes / 64).unwrap_or(u32::MAX - 10),
     }
 }
 
@@ -750,7 +846,7 @@ fn handle(cfg: &MatchmakerConfig, state: &mut State, conn: u64, msg: DirectoryMs
             }
         }
         DirectoryMsg::AuthProof { pubkey_hex, signature_hex, display_name } => {
-            authenticate(state, conn, &pubkey_hex, &signature_hex, &display_name);
+            authenticate(state, conn, &pubkey_hex, &signature_hex, &display_name, now);
         }
         DirectoryMsg::GetPlayerCard { name, mode, faction } => {
             state.refresh_identities();
@@ -855,6 +951,7 @@ fn search(
     let name = wanted.request.name.clone();
     let queued = check_stats(cfg, state, &name, &wanted.request.stats_hash)
         .and_then(|()| state.check_name(conn, &name))
+        .and_then(|()| state.check_matches(cfg, conn))
         .and_then(|()| wanted.options_with(extra))
         .and_then(|options| {
             let rated = options.into_iter().map(|req| state.rate(conn, req)).collect();
@@ -874,17 +971,26 @@ fn search(
 
 /// Check the answer to a challenge and register the name with the key. The client gets a new
 /// challenge with every answer, in case it wants to try another name.
-fn authenticate(state: &mut State, conn: u64, pubkey_hex: &str, signature_hex: &str, display_name: &str) {
+fn authenticate(state: &mut State, conn: u64, pubkey_hex: &str, signature_hex: &str, display_name: &str, now: u64) {
     let Some(visitor) = state.conns.get_mut(&conn) else {
         return;
     };
-    let country = visitor.country.clone();
+    let (country, ip) = (visitor.country.clone(), visitor.ip);
     let nonce = visitor.nonce.take();
     visitor.attempts = visitor.attempts.saturating_add(1);
     let signed = nonce.is_some_and(|nonce| verify_challenge(pubkey_hex, &nonce, display_name, signature_hex));
-    let claimed = if signed {
+    let newcomer = signed && normalize_pubkey(pubkey_hex).is_some_and(|key| state.identities.get(&key).is_none());
+    let claimed = if newcomer && !state.new_keys.allows(ip, now) {
+        Err("Too many new players from your address. Try again in an hour.".to_string())
+    } else if signed {
         match player_name(display_name).map(|name| state.identities.claim(pubkey_hex, &name, country.as_deref())) {
-            Ok(Ok(claimed)) => claimed,
+            Ok(Ok(claimed)) => {
+                // A refused name put nobody into the book.
+                if newcomer && claimed.is_ok() {
+                    state.new_keys.spend(ip, now);
+                }
+                claimed
+            }
             Ok(Err(err)) => {
                 state.log.push(format!("player identity not saved: {err:#}"));
                 Err("The server could not save your player key. Try again later.".to_string())
@@ -991,11 +1097,11 @@ fn handle_party(
             state.parties.set_ready(conn, ready)?;
         }
         DirectoryMsg::PartyQueue { vetoes } => {
-            queue_party(state, conn, &vetoes, &SearchOptions::default(), AutomatchSearch::from, now)?;
+            queue_party(cfg, state, conn, &vetoes, &SearchOptions::default(), AutomatchSearch::from, now)?;
         }
         DirectoryMsg::PartyQueueAi { vetoes, ai_difficulty } => {
             let wanted = |req| AutomatchRequest { vs_ai: true, ai_difficulty, ..req }.into();
-            queue_party(state, conn, &vetoes, &SearchOptions::default(), wanted, now)?;
+            queue_party(cfg, state, conn, &vetoes, &SearchOptions::default(), wanted, now)?;
         }
         DirectoryMsg::PartySearch { vetoes, extra_modes, also_vs_ai } => {
             let options = SearchOptions::default();
@@ -1012,7 +1118,7 @@ fn handle_party(
                 also_vs_ai,
                 ..Default::default()
             };
-            queue_party(state, conn, &vetoes, &options, wanted, now)?;
+            queue_party(cfg, state, conn, &vetoes, &options, wanted, now)?;
         }
         _ => {}
     }
@@ -1190,6 +1296,7 @@ fn unix_now() -> u64 {
 /// request for the party's own queue; the armies are the party's
 /// ([`AutomatchSearch::side_factions`]). `extra` is the leader's choice.
 fn queue_party(
+    cfg: &MatchmakerConfig,
     state: &mut State,
     conn: u64,
     vetoes: &[String],
@@ -1197,6 +1304,7 @@ fn queue_party(
     wanted: impl Fn(AutomatchRequest) -> AutomatchSearch,
     now: u64,
 ) -> Result<(), String> {
+    state.check_matches(cfg, conn)?;
     let (code, tickets) = state.parties.tickets(conn, vetoes)?;
     let mut rated = Vec::new();
     let mut names = Vec::new();
@@ -1246,7 +1354,8 @@ fn clock_loop(shared: Arc<Shared>) {
 }
 
 fn tick(cfg: &MatchmakerConfig, state: &mut State, now: u64) {
-    for pairing in state.queue.try_match(now) {
+    let pairings = if state.matches.len() < MAX_MATCHES { state.queue.try_match(now) } else { Vec::new() };
+    for pairing in pairings {
         let parties: Vec<String> = pairing.party_tags().into_keys().collect();
         open_automatch(cfg, state, pairing, now);
         for code in parties {
@@ -1256,6 +1365,12 @@ fn tick(cfg: &MatchmakerConfig, state: &mut State, now: u64) {
     }
     if now.saturating_sub(state.last_status_ms) >= 1_000 {
         state.last_status_ms = now;
+        if now.saturating_sub(state.last_probe_ms) >= PROBE_EVERY_MS {
+            state.last_probe_ms = now;
+            for conn in state.conns.keys() {
+                state.send(*conn, DirectoryMsg::Pong { seq: 0 });
+            }
+        }
         state.refresh_identities();
         state.rooms.expire(now);
         state.let_down.retain(|_, until| now < *until);
@@ -1275,21 +1390,22 @@ fn tick(cfg: &MatchmakerConfig, state: &mut State, now: u64) {
                     live.finished_ms = Some(now);
                     results.push((i, winning_team, live.server.current_tick()));
                 }
-                ServerEvent::AutomatchDodged { dodgers, .. } if live.called_off_ms.is_none() => {
+                ServerEvent::AutomatchDodged { dodgers, reached, .. } if live.called_off_ms.is_none() => {
                     live.called_off_ms = Some(now);
-                    called_off.push((live.pairing.clone(), dodgers));
+                    let (room_id, port) = (room_id_of(live.server.session_id()), live.server.local_addr().port());
+                    called_off.push(CalledOff { pairing: live.pairing.clone(), dodgers, reached, room_id, port });
                 }
                 _ => {}
             }
         }
     }
-    for (pairing, dodgers) in called_off {
-        call_off(state, &pairing, &dodgers, now);
+    for news in called_off {
+        call_off(state, &news, now);
     }
     for (i, winning_team, ticks) in results {
         let live = &state.matches[i];
         let (mode, players) = (live.pairing.mode, live.players.clone());
-        let (pairing, id) = (live.pairing.clone(), format!("{:016x}", live.server.session_id()));
+        let (pairing, id) = (live.pairing.clone(), room_id_of(live.server.session_id()));
         if let Some(level) = pairing.ai_difficulty {
             let won = if winning_team == 0 { "won" } else { "lost" };
             state.log.push(format!("automatch {} against AI level {level} finished: the players {won}", mode.label()));
@@ -1367,11 +1483,11 @@ fn tick(cfg: &MatchmakerConfig, state: &mut State, now: u64) {
             live.empty_since_ms.is_none_or(|since| now.saturating_sub(since) < empty_grace)
         };
         if !keep && !live.started && live.called_off_ms.is_none() {
-            retired.push(live.players.clone());
+            retired.push((live.players.clone(), room_id_of(live.server.session_id())));
         }
         keep
     });
-    for players in retired {
+    for (players, room_id) in retired {
         for (_, conn) in players {
             state.send(
                 conn,
@@ -1379,18 +1495,48 @@ fn tick(cfg: &MatchmakerConfig, state: &mut State, now: u64) {
                     reason: "The match was called off: not every player joined in time.".into(),
                     dodgers: Vec::new(),
                     priority_requeue: false,
+                    room_id: room_id.clone(),
                 },
             );
         }
     }
 }
 
-/// `pairing` does not take place because `dodgers` left the room or never came. They pay with
-/// Elo; everybody else goes back to the front of the queue.
-fn call_off(state: &mut State, pairing: &AutomatchPairing, dodgers: &[String], now: u64) {
+/// A match that was made and does not take place.
+struct CalledOff {
+    pairing: AutomatchPairing,
+    /// Who left the room or never came.
+    dodgers: Vec<String>,
+    /// Somebody got into the room.
+    reached: bool,
+    room_id: String,
+    port: u16,
+}
+
+/// Tell the players of a match that it does not take place. The dodgers pay with Elo; everybody
+/// else goes back to the front of the queue. When nobody reached the room at all, it was the
+/// server's port that kept them out and nobody is a dodger.
+fn call_off(state: &mut State, news: &CalledOff, now: u64) {
+    let CalledOff { pairing, dodgers, reached, room_id, port } = news;
+    if !reached && !dodgers.is_empty() {
+        let mode = pairing.mode.label();
+        state.log.push(format!("automatch {mode} called off: nobody reached the room on port {port}; is it open?"));
+        for p in pairing.players() {
+            // Searching on by itself would go round in circles for as long as the port is shut.
+            state.let_down.insert(p.name.to_lowercase(), now + PRIORITY_KEPT_MS);
+            let msg = DirectoryMsg::MatchAborted {
+                reason: UNREACHED.into(),
+                dodgers: Vec::new(),
+                priority_requeue: false,
+                room_id: room_id.clone(),
+            };
+            state.send(p.conn, msg);
+        }
+        return;
+    }
     let dodged = |p: &QueuedPlayer| dodgers.iter().any(|name| name.eq_ignore_ascii_case(&p.name));
     let who = dodgers.join(", ");
-    state.log.push(match dodgers {
+    state.log.push(match dodgers[..] {
         [] => format!("automatch {} called off", pairing.mode.label()),
         _ => format!("automatch {} called off: {who} left or did not join", pairing.mode.label()),
     });
@@ -1407,7 +1553,8 @@ fn call_off(state: &mut State, pairing: &AutomatchPairing, dodgers: &[String], n
                 Err(err) => state.log.push(format!("ladder save failed: {err:#}")),
             }
         }
-        state.send(p.conn, DirectoryMsg::MatchAborted { reason, dodgers: dodgers.to_vec(), priority_requeue: false });
+        let (dodgers, room_id) = (dodgers.clone(), room_id.clone());
+        state.send(p.conn, DirectoryMsg::MatchAborted { reason, dodgers, priority_requeue: false, room_id });
     }
     let stayers: Vec<&QueuedPlayer> = pairing.players().filter(|p| !dodged(p)).collect();
     // Nobody left: the players' builds differ, and searching again would end the same way.
@@ -1418,8 +1565,8 @@ fn call_off(state: &mut State, pairing: &AutomatchPairing, dodgers: &[String], n
         "The match was called off: the players run different POZ2 builds.".to_string()
     };
     for p in &stayers {
-        let msg = DirectoryMsg::MatchAborted { reason: reason.clone(), dodgers: dodgers.to_vec(), priority_requeue };
-        state.send(p.conn, msg);
+        let (reason, dodgers, room_id) = (reason.clone(), dodgers.clone(), room_id.clone());
+        state.send(p.conn, DirectoryMsg::MatchAborted { reason, dodgers, priority_requeue, room_id });
     }
     if !priority_requeue {
         return;
@@ -1557,7 +1704,7 @@ fn open_automatch(cfg: &MatchmakerConfig, state: &mut State, pairing: AutomatchP
         expected_stats_hash: cfg.expected_stats_hash.clone(),
         ..cfg.session_template.clone()
     };
-    let server = match bind_session(cfg, session) {
+    let server = match bind_session(cfg, state.hub.as_ref(), session) {
         Ok(server) => server,
         Err(err) => {
             state.log.push(format!("automatch session failed to open: {err:#}"));
@@ -1573,7 +1720,7 @@ fn open_automatch(cfg: &MatchmakerConfig, state: &mut State, pairing: AutomatchP
         }
     };
     let port = server.local_addr().port();
-    let room_id = format!("{:016x}", server.session_id());
+    let room_id = room_id_of(server.session_id());
     let team_elo = [pairing.mean_elo(0), pairing.mean_elo(1)];
     let mut players = Vec::new();
     for (team, side) in pairing.teams.iter().enumerate() {
@@ -1589,6 +1736,7 @@ fn open_automatch(cfg: &MatchmakerConfig, state: &mut State, pairing: AutomatchP
                     team: team as u8,
                     roster: roster.clone(),
                     team_elo,
+                    rated: pairing.ai_difficulty.is_none(),
                 },
             );
         }
@@ -1600,10 +1748,14 @@ fn open_automatch(cfg: &MatchmakerConfig, state: &mut State, pairing: AutomatchP
         names(&roster[0]),
         names(&roster[1])
     ));
+    let mut from = players.iter().map(|(_, conn)| state.conns.get(conn)?.ip);
+    let first = from.next().flatten();
+    let all_from = first.filter(|_| from.all(|ip| ip == first));
     state.matches.push(LiveAutomatch {
         server,
         pairing,
         players,
+        all_from,
         created_ms: now,
         started: false,
         called_off_ms: None,
@@ -1633,11 +1785,12 @@ fn names(side: &[(String, String)]) -> String {
     side.iter().map(|(n, f)| format!("{n} ({})", crate::ladder::faction_label(f))).collect::<Vec<_>>().join(", ")
 }
 
-fn bind_session(cfg: &MatchmakerConfig, session: SessionConfig) -> anyhow::Result<GameServer> {
+fn bind_session(cfg: &MatchmakerConfig, hub: Option<&SessionHub>, session: SessionConfig) -> anyhow::Result<GameServer> {
     let elo = PrivateEloStore::in_memory();
-    match cfg.session_ports {
-        None => GameServer::bind(&format!("{}:0", cfg.session_host), session, elo),
-        Some((lo, hi)) => {
+    match (cfg.session_ports, hub) {
+        (None, Some(hub)) => hub.open(session, elo),
+        (None, None) => GameServer::bind(&format!("{}:0", cfg.session_host), session, elo),
+        (Some((lo, hi)), _) => {
             let mut last = anyhow!("no session port free in {lo}-{hi}");
             for port in lo..=hi {
                 match TcpListener::bind(format!("{}:{port}", cfg.session_host)) {
@@ -1813,3 +1966,225 @@ pub fn query_matches(addr: &str, timeout: Duration) -> anyhow::Result<(ServerInf
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WAIT: Duration = Duration::from_secs(20);
+
+    fn matchmaker() -> MatchmakerServer {
+        matchmaker_with(MatchmakerConfig::default())
+    }
+
+    /// A matchmaker for tests with the limits of `limits`.
+    fn matchmaker_with(limits: MatchmakerConfig) -> MatchmakerServer {
+        let automatch = AutomatchConfig { vs_ai_fill_ms: 0, ..AutomatchConfig::default() };
+        let session_template = SessionConfig { tick_hz: 0, ..SessionConfig::default() };
+        let cfg = MatchmakerConfig {
+            automatch,
+            session_template,
+            session_host: "127.0.0.1".into(),
+            data_dir: None,
+            ..limits
+        };
+        MatchmakerServer::bind("127.0.0.1:0", cfg).unwrap()
+    }
+
+    fn ip(last: u8) -> IpAddr {
+        IpAddr::from([203, 0, 113, last])
+    }
+
+    /// A client that seems to call from `ip`.
+    fn client_from(mm: &MatchmakerServer, ip: IpAddr) -> DirectoryClient {
+        let door = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = DirectoryClient::connect(&door.local_addr().unwrap().to_string(), WAIT).unwrap();
+        attach(&mm.shared, door.accept().unwrap().0, ip, None).unwrap();
+        client
+    }
+
+    #[track_caller]
+    fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < WAIT, "timed out waiting for {what}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[track_caller]
+    fn answer(client: &DirectoryClient, pred: impl Fn(&DirectoryMsg) -> bool) -> DirectoryMsg {
+        client.wait_for(WAIT, &mut Vec::new(), pred).expect("an answer")
+    }
+
+    /// A stranger who opened every connection the server has used to lock everybody else out.
+    #[test]
+    fn one_address_cannot_take_every_connection() {
+        const MOST: usize = 4;
+        let mm = matchmaker_with(MatchmakerConfig { connections_per_address: MOST, ..Default::default() });
+        let mut crowd: Vec<DirectoryClient> = (0..MOST).map(|_| client_from(&mm, ip(1))).collect();
+        let one_more = client_from(&mm, ip(1));
+        until("the one too many to be hung up on", || !one_more.is_connected());
+        assert!(crowd.iter().all(DirectoryClient::is_connected));
+        // Whoever runs the server can find out why nobody more gets in.
+        assert!(mm.poll_log().iter().any(|line| line.contains("--connections-per-address")));
+        let other = client_from(&mm, ip(2));
+        other.send(DirectoryMsg::Ping { seq: 7 }).unwrap();
+        answer(&other, |msg| *msg == DirectoryMsg::Pong { seq: 7 });
+        crowd.pop();
+        until("the free place", || mm.shared.lock().conns.len() == MOST);
+        let again = client_from(&mm, ip(1));
+        answer(&again, |msg| matches!(msg, DirectoryMsg::AuthChallenge { .. }));
+    }
+
+    /// Every match against the AI is a room with threads of its own, and one player can ask for
+    /// any number of them.
+    #[test]
+    fn one_address_cannot_have_matches_made_without_end() {
+        const MOST: usize = 3;
+        let mm = matchmaker_with(MatchmakerConfig { matches_per_address: MOST, ..Default::default() });
+        let client = client_from(&mm, ip(1));
+        let search = |name: &str| search(name, "soviet", true);
+        for n in 0..MOST {
+            client.send(search(&format!("Ann {n}"))).unwrap();
+            client.send(DirectoryMsg::LaunchVsAi).unwrap();
+            answer(&client, |msg| matches!(msg, DirectoryMsg::MatchFound { .. }));
+        }
+        client.send(search("Ann")).unwrap();
+        let refused = answer(&client, |msg| matches!(msg, DirectoryMsg::Error { .. } | DirectoryMsg::MatchFound { .. }));
+        assert!(matches!(&refused, DirectoryMsg::Error { message } if message.contains("still open")), "{refused:?}");
+        let other = client_from(&mm, ip(2));
+        other.send(search("Bob")).unwrap();
+        other.send(DirectoryMsg::LaunchVsAi).unwrap();
+        answer(&other, |msg| matches!(msg, DirectoryMsg::MatchFound { .. }));
+    }
+
+    /// Players behind one address who play against the rest of the world use nothing up: every such
+    /// match has somebody from elsewhere in it.
+    #[test]
+    fn matches_against_others_do_not_count_for_an_address() {
+        let mm = matchmaker_with(MatchmakerConfig { matches_per_address: 1, ..Default::default() });
+        let (home, away) = (client_from(&mm, ip(1)), client_from(&mm, ip(2)));
+        for n in 0..3 {
+            home.send(search(&format!("Ann {n}"), "soviet", false)).unwrap();
+            away.send(search(&format!("Bob {n}"), "okw", false)).unwrap();
+            for client in [&home, &away] {
+                let got = answer(client, |msg| matches!(msg, DirectoryMsg::Error { .. } | DirectoryMsg::MatchFound { .. }));
+                assert!(matches!(got, DirectoryMsg::MatchFound { .. }), "match {n}: {got:?}");
+            }
+        }
+        // Two who meet each other from one address could go on for ever.
+        let neighbour = client_from(&mm, ip(1));
+        home.send(search("Ann", "soviet", false)).unwrap();
+        neighbour.send(search("Cid", "okw", false)).unwrap();
+        answer(&home, |msg| matches!(msg, DirectoryMsg::MatchFound { .. }));
+        home.send(search("Ann", "soviet", false)).unwrap();
+        answer(&home, |msg| matches!(msg, DirectoryMsg::Error { message } if message.contains("still open")));
+    }
+
+    /// Behind a relay everybody has the relay's address.
+    #[test]
+    fn a_server_can_do_without_limits_per_address() {
+        let mm = matchmaker_with(MatchmakerConfig {
+            connections_per_address: 0,
+            matches_per_address: 0,
+            new_players_per_address: 0,
+            ..Default::default()
+        });
+        for n in 0..3 {
+            let client = client_from(&mm, ip(1));
+            assert!(sign_in(&client, &PlayerIdentity::generate().unwrap(), &format!("Ann {n}")).0);
+            client.send(search(&format!("Ann {n}"), "soviet", true)).unwrap();
+            client.send(DirectoryMsg::LaunchVsAi).unwrap();
+            answer(&client, |msg| matches!(msg, DirectoryMsg::MatchFound { .. }));
+        }
+    }
+
+    fn search(name: &str, army: &str, vs_ai: bool) -> DirectoryMsg {
+        DirectoryMsg::QueueAutomatch(AutomatchRequest {
+            name: name.into(),
+            mode: TeamSize::OneVOne,
+            faction: army.into(),
+            vetoes: Vec::new(),
+            client_version: poz2_version::wire_version(),
+            stats_hash: String::new(),
+            pubkey_hex: None,
+            vs_ai,
+            ai_difficulty: 1,
+        })
+    }
+
+    /// Answer the open challenge: whether the server signed `client` in, and what it said.
+    fn sign_in(client: &DirectoryClient, key: &PlayerIdentity, name: &str) -> (bool, String) {
+        let DirectoryMsg::AuthChallenge { nonce_hex } =
+            answer(client, |msg| matches!(msg, DirectoryMsg::AuthChallenge { .. }))
+        else {
+            unreachable!()
+        };
+        client.answer_challenge(key, &nonce_hex, name).unwrap();
+        match answer(client, |msg| matches!(msg, DirectoryMsg::AuthResult { .. })) {
+            DirectoryMsg::AuthResult { ok, message, .. } => (ok, message),
+            _ => unreachable!(),
+        }
+    }
+
+    /// Only a key that is kept counts. Everybody's first try is under the default name.
+    #[test]
+    fn a_refused_name_costs_an_address_nothing() {
+        let mm = matchmaker_with(MatchmakerConfig { new_players_per_address: 1, ..Default::default() });
+        let key = PlayerIdentity::generate().unwrap();
+        for _ in 0..3 {
+            let (ok, message) = sign_in(&client_from(&mm, ip(1)), &key, "Commander");
+            assert!(!ok && message.contains("everybody starts with"), "{message}");
+        }
+        let (ok, message) = sign_in(&client_from(&mm, ip(1)), &key, "Ann");
+        assert!(ok, "{message}");
+        let (ok, message) = sign_in(&client_from(&mm, ip(1)), &PlayerIdentity::generate().unwrap(), "Bob");
+        assert!(!ok && message.contains("new players from your address"), "{message}");
+    }
+
+    #[test]
+    fn one_address_cannot_fill_the_book_of_players() {
+        const MOST: usize = 5;
+        let mm = matchmaker_with(MatchmakerConfig { new_players_per_address: MOST as u32, ..Default::default() });
+        let keys: Vec<PlayerIdentity> = (0..=MOST).map(|_| PlayerIdentity::generate().unwrap()).collect();
+        for (n, key) in keys.iter().enumerate() {
+            let (ok, message) = sign_in(&client_from(&mm, ip(1)), key, &format!("Ann {n}"));
+            assert_eq!(ok, n < MOST, "player {n}: {message}");
+        }
+        // A known player is no new one, and other addresses are not affected.
+        assert!(sign_in(&client_from(&mm, ip(1)), &keys[0], "Ann 0").0);
+        assert!(sign_in(&client_from(&mm, ip(2)), keys.last().unwrap(), "Bob").0);
+    }
+
+    /// Answers are up to a hundred times longer than the question.
+    #[test]
+    fn a_flood_of_questions_is_answered_at_a_walk() {
+        const ASKED: usize = 2_000;
+        let mm = matchmaker();
+        let pest = client_from(&mm, ip(1));
+        let start = Instant::now();
+        for _ in 0..ASKED {
+            pest.send(DirectoryMsg::ListMatches).unwrap();
+        }
+        thread::sleep(Duration::from_millis(500));
+        let answers = pest.poll().iter().filter(|msg| matches!(msg, DirectoryMsg::MatchList { .. })).count();
+        let earned = UNITS_AT_ONCE + (start.elapsed().as_secs_f64() * f64::from(UNITS_PER_SEC)).ceil() as u32;
+        assert!(answers > 0 && answers <= earned as usize / 10 + 1, "{answers} answers");
+        // Nobody else waits, and neither does a server that closes.
+        query_matches(&mm.local_addr().to_string(), WAIT).unwrap();
+        let closing = Instant::now();
+        drop(mm);
+        assert!(closing.elapsed() < Duration::from_secs(5));
+    }
+
+    /// A client that vanished without a word would keep its place, and be online to its friends,
+    /// for as long as the server runs.
+    #[test]
+    fn whoever_only_waits_is_written_to_now_and_then() {
+        let mm = matchmaker();
+        let client = client_from(&mm, ip(1));
+        tick(&mm.shared.cfg, &mut mm.shared.lock(), PROBE_EVERY_MS);
+        answer(&client, |msg| *msg == DirectoryMsg::Pong { seq: 0 });
+    }
+}

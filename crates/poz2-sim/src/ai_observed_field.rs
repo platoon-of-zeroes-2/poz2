@@ -135,7 +135,7 @@ impl SimWorld {
                 .map(|d| (d.x, d.z))
                 .collect(),
             wire_builders: own()
-                .filter(|s| FieldDefenseKind::can_build(faction, s.role, player.commander, wire))
+                .filter(|s| self.squad_lists_defense(s.id, wire))
                 .map(|s| s.id)
                 .collect(),
             snares: own()

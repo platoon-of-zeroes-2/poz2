@@ -296,6 +296,14 @@ fn retail_vehicle_crush_tiers() {
     assert_eq!(retail_vehicle_ice_damage("king_tiger_squad_mp", ""), 225.0);
     assert_eq!(retail_vehicle_ice_damage("panther_squad_mp", ""), 170.0);
     assert_eq!(retail_vehicle_ice_damage("panzer_iv_squad_mp", ""), 110.0);
+    // Issue #133: weight on ice is its own number, not a matter of the crush class.
+    assert!(retail_vehicle_ice_damage("m4a3_76mm_sherman_bulldozer_squad_mp", "") < ICE_HEAVY_WEIGHT);
+    assert!(retail_vehicle_ice_damage("comet_tank_squad_mp", "") < ICE_HEAVY_WEIGHT);
+    assert_eq!(retail_vehicle_crush_tier("hetzer_squad_mp", ""), Medium);
+    assert!(retail_vehicle_ice_damage("hetzer_squad_mp", "") >= ICE_HEAVY_WEIGHT);
+    // A mod's vehicle goes by its name.
+    assert_eq!(retail_vehicle_crush_tier("my_mod_squad", "Tiger II"), Heavy);
+    assert_eq!(retail_vehicle_crush_tier("my_mod_squad", "Jeep"), Light);
     assert_eq!(NavAgent::tracked_for(Heavy), NavAgent::HeavyTracked);
     assert_eq!(NavAgent::from(true), NavAgent::Tracked);
 }
@@ -666,7 +674,6 @@ fn house(id: u32, x: f32, z: f32) -> WorldBuilding {
         radius: 5.0,
         hp: WORLD_BUILDING_HP,
         max_hp: WORLD_BUILDING_MAX_HP,
-        occupant: None,
         destroyed: false,
         num_slots: 6,
         num_squad_slots: 1,
@@ -744,7 +751,7 @@ fn flame_heat_smokes_then_burns_then_cools() {
     let grens = w.spawn_squad(1, SquadRole::LineInfantry).unwrap();
     put(&mut w, grens, 30.0, 60.0);
     w.squads.get_mut(&grens).unwrap().garrisoned_in = Some(7003);
-    w.world_buildings[0].occupant = Some(grens);
+    w.world_buildings[0].occupants = vec![grens];
     hold_all(&mut w);
     assert_eq!(w.building_fire_stage(7003), BuildingFireStage::None);
     let to_smoke = BUILDING_SMOKE_HEAT / BUILDING_HEAT_PER_FLAME_DAMAGE;
@@ -841,7 +848,7 @@ fn flamethrowers_set_garrisoned_houses_alight() {
     let grens = w.spawn_squad(1, SquadRole::LineInfantry).unwrap();
     put(&mut w, grens, 30.0, 60.0);
     w.squads.get_mut(&grens).unwrap().garrisoned_in = Some(7006);
-    w.world_buildings[0].occupant = Some(grens);
+    w.world_buildings[0].occupants = vec![grens];
     let flamer = w.spawn_squad(0, SquadRole::Pioneer).unwrap();
     put(&mut w, flamer, 30.0, 48.0);
     {
@@ -1133,6 +1140,224 @@ fn winter_maps_get_ice_and_summer_maps_do_not() {
         }
     }
     assert!(frozen >= 1, "at least one winter river map freezes");
+}
+
+/// The synthetic map as a frozen valley: a river 40 m wide along `z = 60`, 1.5 m under a water
+/// plane whose mark lies in another basin, so only its paint (`paint(x, z)`) says it is ice.
+/// The painted ice is kept by name, so every test takes its own.
+fn painted_river(name: &str, paint: impl Fn(f32, f32) -> bool) -> ScenarioMap {
+    let mut map = gameplay_tests::test_map(false);
+    map.vfs_base = format!("test/{name}_winter");
+    let n = 129usize;
+    let heights = (0..n * n)
+        .map(|i| {
+            let (x, z) = ((i % n) as f32 * 2.0 - 128.0, (i / n) as f32 * 2.0 - 128.0);
+            let pond = (x - 100.0).abs() < 10.0 && (z - 110.0).abs() < 10.0;
+            if on_river(z) { -1.5 } else if pond { -3.0 } else { 1.0 }
+        })
+        .collect();
+    map.heightfield = poz2_map::Heightfield {
+        width: n,
+        height: n,
+        cell_size: 2.0,
+        heights,
+        min_height: -3.0,
+        max_height: 1.0,
+    };
+    map.set_water_marks(vec![poz2_map::WaterMark { x: 100.0, y: 0.0, z: 110.0 }]);
+    let (w, h) = (map.info.playable_width as usize, map.info.playable_height as usize);
+    let cells = (0..w * h)
+        .map(|i| paint((i % w) as f32 + 0.5 - w as f32 * 0.5, (i / w) as f32 + 0.5 - h as f32 * 0.5))
+        .collect();
+    map.set_painted_ice(Some(poz2_map::PaintedIce::new(w, h, [w as f32, h as f32], cells)));
+    map
+}
+
+fn on_river(z: f32) -> bool {
+    (z - 60.0).abs() < 20.0
+}
+
+fn river_world(map: ScenarioMap) -> SimWorld {
+    world_with(map, ArmyStatsDb::defaults(), Faction::Soviet, Faction::Wehrmacht)
+}
+
+#[test]
+fn painted_river_ice_cracks_and_breaks_under_shells() {
+    let map = painted_river("painted_river_shells", |_, z| on_river(z));
+    assert!(!map.is_underwater(0.0, 60.0, ICE_BASIN_DEPTH_M), "no mark floods the river");
+    let mut w = river_world(map);
+    assert_eq!(w.ice_state_at(0.0, 60.0), IceCellState::SolidIce);
+    assert_eq!(w.ice_state_at(100.0, 110.0), IceCellState::SolidIce, "the pond of the mark");
+    let squad = w.spawn_squad(1, SquadRole::LineInfantry).unwrap();
+    put(&mut w, squad, 0.0, 60.0);
+    hold_all(&mut w);
+    w.damage_ice_near(0.0, 60.0, 6.0, ICE_CELL_HP * 0.5, None);
+    assert_eq!(w.ice_state_at(0.0, 60.0), IceCellState::CrackedIce);
+    w.damage_ice_near(0.0, 60.0, 6.0, 1000.0, None);
+    assert_eq!(w.ice_state_at(0.0, 60.0), IceCellState::OpenWater);
+    steps(&mut w, 0.5);
+    assert!(w.squads.get(&squad).is_none_or(|s| s.models == 0), "the squad went through");
+}
+
+#[test]
+fn painted_ground_above_the_water_plane_is_no_ice() {
+    let w = river_world(painted_river("painted_dry_bank", |_, _| true));
+    assert_eq!(w.ice_state_at(0.0, 60.0), IceCellState::SolidIce);
+    assert_eq!(w.ice_state_at(0.0, 10.0), IceCellState::Land, "a painted dry bank");
+    let bare = river_world(painted_river("painted_nothing", |_, _| false));
+    assert_eq!(bare.ice_state_at(0.0, 60.0), IceCellState::Land, "nothing says it is ice");
+}
+
+#[test]
+fn a_heavy_tank_goes_through_painted_ice() {
+    let mut w = river_world(painted_river("painted_river_panther", |_, z| on_river(z)));
+    let panther = spawn_roster(&mut w, 1, "panther_squad_mp");
+    put(&mut w, panther, 0.0, 60.0);
+    hold_all(&mut w);
+    w.damage_ice_near(0.0, 60.0, 3.0, ICE_CELL_HP * 0.7, None);
+    assert_eq!(w.ice_state_at(0.0, 60.0), IceCellState::CrackedIce);
+    steps(&mut w, 4.0);
+    assert!(!w.squads.contains_key(&panther), "the Panther broke through");
+}
+
+#[test]
+fn ice_under_a_bridge_deck_carries_no_one_away() {
+    let mut map = painted_river("painted_river_bridge", |_, z| on_river(z));
+    // The span lies along local x: laid across the river, which runs along world x.
+    map.placed_entities.push(poz2_map::PlacedEntity {
+        id: 7_700,
+        ebp_name: "bridge_25_01".into(),
+        pos: [0.0, 1.0, 60.0],
+        basis_x: [0.0, 0.0, 1.0],
+        basis_y: [0.0, 1.0, 0.0],
+        basis_z: [-1.0, 0.0, 0.0],
+    });
+    let mut w = river_world(map);
+    assert!(w.bridges[0].contains(0.0, 60.0));
+    assert_eq!(w.ice_state_at(0.0, 60.0), IceCellState::Land, "under the deck");
+    assert_eq!(w.ice_state_at(20.0, 60.0), IceCellState::SolidIce, "beside it");
+    let squad = w.spawn_squad(1, SquadRole::LineInfantry).unwrap();
+    put(&mut w, squad, 0.0, 60.0);
+    hold_all(&mut w);
+    let men = w.squads[&squad].models;
+    w.damage_ice_near(0.0, 60.0, 12.0, 1000.0, None);
+    steps(&mut w, 0.5);
+    assert_eq!(w.squads.get(&squad).map(|s| s.models), Some(men), "the deck still carries them");
+}
+
+/// A pier is no bridge the simulation can blow up, but men walk on it all the same: the ice
+/// beneath may break, and they stay dry, at its edges too.
+#[test]
+fn ice_under_a_pier_carries_no_one_away() {
+    for stem in ["wooden_pier", "wooden_pier_rural_small"] {
+        let mut map = painted_river(&format!("painted_river_{stem}"), |_, z| on_river(z));
+        let deck = poz2_map::retail_walk_deck(stem).unwrap();
+        let edge = |k: usize| deck.vertices.iter().map(|v| v[k]).fold(0.0, f32::max);
+        // Its long side runs across the river, one end over the bank at z = 40, and its middle
+        // lies off the middle of the cells below.
+        map.placed_entities.push(poz2_map::PlacedEntity {
+            id: 7_701,
+            ebp_name: stem.into(),
+            pos: [0.4, 1.0 - deck.vertices[0][1], 39.5 + edge(0)],
+            basis_x: [0.0, 0.0, 1.0],
+            basis_y: [0.0, 1.0, 0.0],
+            basis_z: [-1.0, 0.0, 0.0],
+        });
+        let standing = |x: f32, z: f32| map.decks().height_at(x, z, |_| true).is_some();
+        let end = 39.5 + 2.0 * edge(0);
+        let places: Vec<(f32, f32)> = [-0.95, 0.0, 0.95]
+            .into_iter()
+            .flat_map(|side| [end - 2.0, end - 0.6].map(|z| (0.4 + side * edge(2), z)))
+            .filter(|&(x, z)| standing(x, z))
+            .collect();
+        assert!(places.len() >= 4, "{stem}: {places:?}");
+        let mut w = river_world(map);
+        assert!(w.bridges.is_empty());
+        assert_eq!(w.ice_state_at(12.0, 60.0), IceCellState::SolidIce, "beside it");
+        for (x, z) in places {
+            let squad = w.spawn_squad(1, SquadRole::LineInfantry).unwrap();
+            put(&mut w, squad, x, z);
+            hold_all(&mut w);
+            let sq = w.squads.get_mut(&squad).unwrap();
+            sq.slot_offsets.iter_mut().for_each(|o| *o = (0.0, 0.0));
+            let men = sq.models;
+            w.damage_ice_near(x, z, 12.0, 1000.0, None);
+            w.sink_units_on_open_water();
+            let left = w.squads.get(&squad).map(|s| s.models);
+            assert_eq!(left, Some(men), "{stem}: the deck still carries them at ({x}, {z})");
+            assert!(!w.nav.is_blocked_world(x, z), "{stem}: closed at ({x}, {z})");
+        }
+        let holes = w.ice.as_ref().unwrap().count(IceCellState::OpenWater);
+        assert!(holes > 20, "{stem}: {holes} cells of ice broke beside the deck");
+    }
+}
+
+/// The rivers the installed winter maps paint are ice to the simulation, and nowhere does the
+/// paint cost a map ice it had.
+#[test]
+fn live_painted_rivers_are_ice_to_the_simulation() {
+    let Some(vfs) = live_vfs() else {
+        return;
+    };
+    let mut bases: Vec<String> = vfs
+        .iter()
+        .filter_map(|e| e.vfs_path.strip_suffix(".sgb"))
+        .filter(|b| b.contains("/mp/") || b.contains("/pvp/"))
+        .map(str::to_string)
+        .collect();
+    bases.sort_unstable();
+    let mut gained = BTreeMap::new();
+    let mut spared = 0;
+    for base in bases {
+        let Some(map) = live_map(&vfs, &format!("{base}.sgb")) else {
+            continue;
+        };
+        if !map.is_winter_climate() || map.water_marks().is_empty() {
+            continue;
+        }
+        let nav = NavGrid::from_map(&map);
+        let bridges = construction::bridges::gather_map_bridges(&map.placed_entities);
+        let decks = map.decks();
+        let on_deck = |x: f32, z: f32| {
+            decks
+                .height_at(x, z, |_| true)
+                .is_some_and(|deck| map.water_plane_at(x, z).is_none_or(|plane| deck > plane))
+        };
+        let ice = IceGrid::from_map(&map, &nav);
+        let (w, h) = nav.dims();
+        let mut gain = 0;
+        for i in 0..w * h {
+            let (x, z) = nav.cell_center(i % w, i / w);
+            let frozen = ice.as_ref().is_some_and(|g| g.cells[i] != IceCellState::Land);
+            let flooded = map.is_underwater(x, z, ICE_BASIN_DEPTH_M) && !nav.is_blocked_world(x, z);
+            if frozen {
+                assert!(!on_deck(x, z), "{base}: ice under the deck at ({x}, {z})");
+                let plane = map.water_plane_at(x, z).unwrap();
+                assert!(
+                    flooded || plane - map.heightfield.sample_world(x, z) >= ICE_BASIN_DEPTH_M,
+                    "{base}: ice on dry ground at ({x}, {z})"
+                );
+                gain += usize::from(!flooded);
+            } else if flooded {
+                let half = 1.0;
+                let decked = [-half, 0.0, half]
+                    .iter()
+                    .any(|dx| [-half, 0.0, half].iter().any(|dz| on_deck(x + dx, z + dz)));
+                spared += usize::from(decked);
+                assert!(
+                    decked || bridges.iter().any(|b| b.contains(x, z)),
+                    "{base}: ({x}, {z}) lost its ice"
+                );
+            }
+        }
+        gained.insert(base.rsplit('/').next().unwrap_or("").to_string(), gain);
+    }
+    for stem in ["4p_rzhev_frontline", "6p_rzhev_frontline", "2p_semois_winter", "4p_semois_winter"] {
+        if let Some(&n) = gained.get(stem) {
+            assert!(n > 100, "{stem}: {n} painted ice cells; {gained:?}");
+        }
+    }
+    assert!(spared > 0, "piers and bridges stand in frozen water on some of these maps");
 }
 
 // ---- 5. Kübelwagen -----------------------------------------------------------------

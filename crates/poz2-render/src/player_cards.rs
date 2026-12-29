@@ -24,8 +24,8 @@ use poz2_sim::Faction;
 use serde::Serialize;
 
 use crate::audio::{AudioBank, AudioDirector, play_match_found_chime};
-use crate::SessionPeerBridge;
-use crate::chat_ping::{ChatModeration, ChatState, mute_key, write_json_atomically};
+use crate::{SessionPeerBridge, SimResource};
+use crate::chat_ping::{ChatModeration, mute_key, write_json_atomically};
 use crate::input::{PlayerControlState, claim_ui_pointer};
 use crate::lobby::friends_ui::add_friend;
 use crate::lobby::online::{OnlineState, ask_about};
@@ -34,6 +34,7 @@ use crate::lobby::{
     BRASS, FIELD_BG, GO_EDGE, GUNMETAL_PANEL, LobbyState, MILITARY_BRASS, MUTED, PANEL_BG, PAPER, ROW_BG, STEEL_EDGE,
     button_hover_style, set_display,
 };
+use crate::player_names::{NameSource, SeatPilot, pilot_of_person};
 use crate::player_profile::{MatchPlayerName, ProfileView, press_profile_buttons, scroll_profile, show_profile};
 use crate::postgame::clip_chars;
 use crate::site_ladder::{Career, coh2_match_title};
@@ -184,6 +185,12 @@ impl PlayerCardView {
 
     fn party_label(&self) -> Option<String> {
         self.party_tag.map(|tag| format!("[P{tag}]"))
+    }
+
+    /// `[P1] [US]`, where the rank is said elsewhere.
+    pub(crate) fn party_and_country(&self) -> String {
+        let parts: Vec<String> = [self.party_label(), self.country_tag()].into_iter().flatten().collect();
+        parts.join(" ")
     }
 }
 
@@ -633,6 +640,8 @@ impl Coh2Shown {
 #[derive(Clone, PartialEq)]
 struct CardShown {
     card: PlayerCardView,
+    /// Who commands their army in the match that runs, if they play in it.
+    pilot: SeatPilot,
     coh2: Coh2Shown,
     team_avg_elo: [Option<f64>; 2],
     win_prob_pct: Option<f64>,
@@ -642,7 +651,8 @@ impl CardShown {
     /// Whether `part` says the same of `other`.
     fn same(&self, other: &Self, part: CardPart) -> bool {
         match part {
-            CardPart::Who | CardPart::Standing => self.card == other.card,
+            CardPart::Who => self.card == other.card && self.pilot == other.pilot,
+            CardPart::Standing => self.card == other.card,
             CardPart::Coh2 => self.coh2 == other.coh2,
             CardPart::Odds => {
                 let odds = |s: &Self| (s.team_avg_elo, s.win_prob_pct, s.card.team);
@@ -654,7 +664,7 @@ impl CardShown {
 
 fn spawn_part(part: CardPart, body: &mut ChildBuilder, shown: &CardShown) {
     match part {
-        CardPart::Who => spawn_who(body, &shown.card),
+        CardPart::Who => spawn_who(body, &shown.card, shown.pilot),
         CardPart::Standing => spawn_standing(body, &shown.card),
         CardPart::Coh2 => spawn_coh2_record(body, &shown.coh2),
         CardPart::Odds => {
@@ -668,8 +678,11 @@ fn spawn_part(part: CardPart, body: &mut ChildBuilder, shown: &CardShown) {
     }
 }
 
-fn spawn_who(body: &mut ChildBuilder, card: &PlayerCardView) {
+fn spawn_who(body: &mut ChildBuilder, card: &PlayerCardView, pilot: SeatPilot) {
     text(body, &clip_chars(&card.name, 24), 22.0, BRASS, None, ());
+    if pilot != SeatPilot::Own {
+        text(body, pilot.tag(), 13.0, pilot.color(), None, ());
+    }
     body.spawn(row(10.0)).with_children(|tags| {
         let (mark, tint) = if card.verified { ("\u{2605} Verified", GO_EDGE) } else { ("Not verified", MUTED) };
         text(tags, mark, 13.0, tint, None, ());
@@ -754,21 +767,10 @@ fn coh2_list() -> Node {
     Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(2.0), ..default() }
 }
 
-/// Escape closes the card and nothing behind it, so this takes the key before the menus read
-/// it: first the longer read, back to the card, then the card. A chat line being typed is
-/// cancelled first.
-fn close_card_on_escape(
-    mut registry: ResMut<PlayerCardRegistry>,
-    mut profile: ResMut<ProfileView>,
-    chat: Option<Res<ChatState>>,
-    mut keys: ResMut<ButtonInput<KeyCode>>,
-) {
-    let typing = chat.is_some_and(|c| c.typing);
-    if keys.just_pressed(KeyCode::Escape) && !typing && registry.inspected_card().is_some() {
-        if !std::mem::take(&mut profile.open) {
-            registry.inspected_player = None;
-        }
-        keys.clear_just_pressed(KeyCode::Escape);
+/// One step back: out of the longer read to the card, then out of the card.
+pub(crate) fn close_top_card(registry: &mut PlayerCardRegistry, profile: Option<&mut ProfileView>) {
+    if !profile.is_some_and(|profile| std::mem::take(&mut profile.open)) {
+        registry.inspected_player = None;
     }
 }
 
@@ -818,6 +820,8 @@ fn show_card(
     mut buttons: Query<(&CardButton, &Interaction, &mut Node, &mut BorderColor, &mut BackgroundColor)>,
     mut labels: Query<(&CardLabel, &mut Text)>,
     mut shown: Local<Option<CardShown>>,
+    sim: Option<Res<SimResource>>,
+    names: NameSource,
 ) {
     let inspected = registry.inspected_card();
     for mut node in &mut popups {
@@ -830,10 +834,13 @@ fn show_card(
         *shown = None;
         return;
     };
+    let playing = lobby.as_deref().is_some_and(|l| !l.open) && names.replay().is_none();
+    let pilot = sim.filter(|_| playing).map_or(SeatPilot::Own, |sim| pilot_of_person(&sim, &card.name));
     // The community site fills in what the server does not know.
     let site = online.as_mut().map(|online| &mut online.bypass_change_detection().site).zip(lobby.as_deref());
     let want = |career: Option<&Career>, asking| CardShown {
         card: registry.inspected_with(career).unwrap_or_default(),
+        pilot,
         coh2: Coh2Shown::new(career, asking),
         team_avg_elo: registry.team_avg_elo,
         win_prob_pct: registry.win_prob_pct,
@@ -1040,7 +1047,6 @@ impl Plugin for PlayerCardsPlugin {
             .init_resource::<ProfileView>()
             .add_event::<bevy::input::mouse::MouseWheel>()
             .add_systems(Startup, spawn_card_popup)
-            .add_systems(PreUpdate, close_card_on_escape.after(bevy::input::InputSystem))
             .add_systems(
                 Update,
                 (
@@ -1061,6 +1067,7 @@ impl Plugin for PlayerCardsPlugin {
 mod tests {
     use super::*;
     use crate::lobby::LoadingMatch;
+    use crate::observer_hud::{ObserverHud, ReplayNames, ViewerMode};
     use crate::ui_chrome_tests::{cut_texts, flat_boxes, rect_of, spawn_screen, ui_app, with};
 
     fn anna() -> PlayerCardView {
@@ -1159,7 +1166,7 @@ mod tests {
 
     fn card_app(w: f32, h: f32) -> App {
         let mut app = ui_app(w, h);
-        app.init_resource::<PlayerControlState>().add_plugins(PlayerCardsPlugin);
+        app.init_resource::<PlayerControlState>().add_plugins((PlayerCardsPlugin, crate::lobby::escape_stack::EscapeStackPlugin));
         app.world_mut().resource_mut::<PlayerCardRegistry>().set_card(1, anna());
         app.world_mut().resource_mut::<PlayerCardRegistry>().set_card(2, rated("Boris", 1, 1500.0));
         spawn_screen(&mut app, |_, _| {});
@@ -1207,6 +1214,40 @@ mod tests {
             assert_eq!(cut_texts(&mut app), Vec::<String>::new(), "{w}x{h}");
             assert_eq!(flat_boxes(&mut app), Vec::<String>::new(), "{w}x{h}");
         }
+    }
+
+    /// In a match the card says under the name who commands that army. In the menu, where a room's
+    /// cards open too, and in a replay there is nothing to say.
+    #[test]
+    fn the_card_says_who_plays_for_its_player() {
+        let mut app = card_app(1280.0, 720.0);
+        let mut sim = crate::observer_hud::tests::four_v_four();
+        sim.slot_controllers[3] = poz2_net::SlotController::Human { name: "Anna".into(), connected: false };
+        sim.world.apply_commands(3, &[poz2_sim::SimCommand::SetAiTakeover { enabled: true }]);
+        let mut lobby = LobbyState::new(Vec::new(), "maps/test.sgb", true);
+        lobby.open = false;
+        app.insert_resource(sim).insert_resource(lobby);
+        open(&mut app);
+        let says = |app: &mut App, tag: &str| app.world_mut().query::<&Text>().iter(app.world()).any(|t| t.0 == tag);
+        let has = |app: &mut App, tag: &str| {
+            for _ in 0..3 {
+                app.update();
+            }
+            says(app, tag)
+        };
+        assert!(has(&mut app, "(Dropped - AI)"));
+        assert_eq!(cut_texts(&mut app), Vec::<String>::new());
+        let mut sim = app.world_mut().resource_mut::<SimResource>();
+        sim.slot_controllers[3] = poz2_net::SlotController::Human { name: "Anna".into(), connected: true };
+        assert!(has(&mut app, "(AI Copilot)") && !has(&mut app, "(Dropped - AI)"), "she is back");
+        app.insert_resource(ObserverHud { mode: ViewerMode::Replay, ..default() }).init_resource::<ReplayNames>();
+        assert!(!has(&mut app, "(AI Copilot)"), "nothing in a replay");
+        app.insert_resource(ObserverHud::default());
+        assert!(has(&mut app, "(AI Copilot)"));
+        // Only the card itself is drawn here: the menu forgets the cards of a match by itself.
+        app.world_mut().resource_mut::<LobbyState>().open = true;
+        app.world_mut().run_system_cached(show_card).unwrap();
+        assert!(says(&mut app, "Anna") && !says(&mut app, "(AI Copilot)"), "no match, no pilot");
     }
 
     /// The cards follow the session's seats, a click on a name opens one, and the menu forgets

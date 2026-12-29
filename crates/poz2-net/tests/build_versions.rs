@@ -176,7 +176,7 @@ fn lan_lobby(host_name: &str) -> MatchLobbyConfig {
         started: false,
         rules: poz2_sim::MatchRules::default(),
         host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(), stats_hash: String::new(),
-        start_picks: Vec::new(), map_sides_randomized: false, swap_map_sides: false, launch_countdown_ms: None,
+        start_picks: Vec::new(), map_sides_randomized: false, swap_map_sides: false, launch_countdown_ms: None, tuning_mods: Default::default(),
     }
 }
 

@@ -65,14 +65,14 @@ fn a_second_upgrade_is_open_while_the_first_is_fitted() {
     w.apply_commands(0, &[SimCommand::UpgradeSquadCommander { squad_id: id, upgrade: G43S }]);
     assert!(w.is_fitting_upgrade(id));
     assert_eq!(gui_action_affordability(&w, 0, &ctrl, camo), ActionAffordability::Ready);
-    assert_eq!(squad_upgrade_targets(&w, 0, Faction::Wehrmacht, &ctrl.selected, CAMO), vec![id]);
+    assert_eq!(squad_upgrade_targets(&w, 0, &ctrl, CAMO), vec![id]);
     assert!(profile_from_squad_in_world(&w, Faction::Wehrmacht, &w.squads[&id]).special_upgrades[squad_upgrade_index(CAMO)]);
 
     w.apply_commands(0, &[SimCommand::UpgradeSquad { squad_id: id, upgrade: CAMO }]);
     let place = tile_shows_queue(&w, 0, &ctrl, camo).expect("it waits");
     assert_eq!((place.index, place.turn, place.badge().as_str()), (1, 1, "Queue 1"));
     assert_eq!(gui_action_affordability(&w, 0, &ctrl, camo), ActionAffordability::Ready, "lit, not greyed");
-    assert!(squad_upgrade_targets(&w, 0, Faction::Wehrmacht, &ctrl.selected, CAMO).is_empty(), "not sold twice");
+    assert!(squad_upgrade_targets(&w, 0, &ctrl, CAMO).is_empty(), "not sold twice");
     assert!(
         profile_from_squad_in_world(&w, Faction::Wehrmacht, &w.squads[&id]).special_upgrades[squad_upgrade_index(CAMO)],
         "the tile stays on the card"
@@ -127,14 +127,14 @@ fn clicks_spread_over_the_selected_squads() {
     let ctrl = select(&[a, b]);
     let camo = GuiAction::SquadUpgrade(CAMO);
     w.apply_commands(0, &[SimCommand::UpgradeSquadCommander { squad_id: a, upgrade: G43S }]);
-    assert_eq!(squad_upgrade_targets(&w, 0, Faction::Wehrmacht, &ctrl.selected, CAMO), vec![b]);
+    assert_eq!(squad_upgrade_targets(&w, 0, &ctrl, CAMO), vec![b]);
     w.apply_commands(0, &[SimCommand::UpgradeSquad { squad_id: b, upgrade: CAMO }]);
-    assert_eq!(squad_upgrade_targets(&w, 0, Faction::Wehrmacht, &ctrl.selected, CAMO), vec![a]);
+    assert_eq!(squad_upgrade_targets(&w, 0, &ctrl, CAMO), vec![a]);
     assert_eq!(gui_action_affordability(&w, 0, &ctrl, camo), ActionAffordability::Ready);
 }
 
 /// Every upgrade the card leaves open on a busy squad is one the sim takes into its queue,
-/// for every squad of the five armies.
+/// for every squad of the five armies and whichever upgrade it buys first.
 #[test]
 fn what_the_card_offers_a_busy_squad_the_sim_queues() {
     let mut queued = 0;
@@ -153,29 +153,36 @@ fn what_the_card_offers_a_busy_squad_the_sim_queues() {
         if poz2_sim::roster_unit(&kit.sbps).is_none() {
             continue;
         }
-        let mut w = rich_world(faction);
-        let id = spawn(&mut w, &kit.sbps);
-        let ctrl = select(&[id]);
-        for _ in 0..=UPGRADE_QUEUE_MAX + 1 {
-            let before = w.squad_upgrade_queue(id).len();
-            let card = KitCard::of(&w, 0, &ctrl);
-            let next = (0..card.upgrades.len())
-                .find_map(|i| kit_upgrade_click(&card, i))
-                .or_else(|| {
-                    let up = *package_offers(&w, id).first()?;
-                    Some(SimCommand::UpgradeSquad { squad_id: id, upgrade: up })
-                });
-            let Some(cmd) = next else { break };
-            w.apply_commands(0, std::slice::from_ref(&cmd));
-            let after = w.squad_upgrade_queue(id).len();
-            if before > 0 {
-                assert_eq!(after, before + 1, "{}: {cmd:?} was refused", kit.sbps);
-                queued += 1;
-            } else if after == 0 {
-                break; // Fitted at once, or a walk to the racks.
+        let offers = {
+            let mut w = rich_world(faction);
+            let id = spawn(&mut w, &kit.sbps);
+            KitCard::of(&w, 0, &select(&[id])).upgrades.len()
+        };
+        for first in 0..offers.max(1) {
+            let mut w = rich_world(faction);
+            let id = spawn(&mut w, &kit.sbps);
+            let ctrl = select(&[id]);
+            for step in 0..=UPGRADE_QUEUE_MAX + 1 {
+                let before = w.squad_upgrade_queue(id).len();
+                let card = KitCard::of(&w, 0, &ctrl);
+                let next = (if step == 0 { first } else { 0 }..card.upgrades.len())
+                    .find_map(|i| kit_upgrade_click(&card, i))
+                    .or_else(|| {
+                        let up = *package_offers(&w, id).first()?;
+                        Some(SimCommand::UpgradeSquad { squad_id: id, upgrade: up })
+                    });
+                let Some(cmd) = next else { break };
+                w.apply_commands(0, std::slice::from_ref(&cmd));
+                let after = w.squad_upgrade_queue(id).len();
+                if before > 0 {
+                    assert_eq!(after, before + 1, "{}: {cmd:?} was refused", kit.sbps);
+                    queued += 1;
+                } else if after == 0 {
+                    break; // Fitted at once, or a walk to the racks.
+                }
             }
+            assert!(w.squad_upgrade_queue(id).len() <= UPGRADE_QUEUE_MAX + 1);
         }
-        assert!(w.squad_upgrade_queue(id).len() <= UPGRADE_QUEUE_MAX + 1);
     }
     assert!(queued >= 3, "{queued}");
 }

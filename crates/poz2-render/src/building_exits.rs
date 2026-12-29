@@ -57,7 +57,7 @@ mod tests {
             radius: br,
             hp: WORLD_BUILDING_HP,
             max_hp: WORLD_BUILDING_HP,
-            occupant: None,
+            occupants: Vec::new(),
             destroyed: false,
             num_slots: 6,
             num_squad_slots: 1,

@@ -12,7 +12,10 @@ use std::collections::HashMap;
 use bevy::prelude::*;
 use poz2_sim::{SimWorld, Squad, SquadId};
 
-use crate::{UnitArtKind, anim::SoldierClipId, air_drops::Jump, soldier_pose::BodyEase, walk_motion::{feet, same_men}, wrap_pi};
+use crate::{
+    BattlefieldCorpse, SharedAssets, UnitArtKind, air_drops::Jump, anim::SoldierClipId, soldier_pose::BodyEase,
+    walk_motion::{feet, same_men}, wrap_pi,
+};
 
 /// Blood on the ground: what its texture is multiplied by, how much it hides of what is under it
 /// and how rough it is.
@@ -30,6 +33,76 @@ pub(crate) const BLOOD: Blood = Blood { tint: LinearRgba::new(6.0, 0.30, 0.72, 0
 
 /// Under a man an explosion killed: thinner, darker and soaked in.
 pub(crate) const BLAST_BLOOD: Blood = Blood { tint: LinearRgba::new(4.6, 0.30, 0.72, 0.90), roughness: 0.78 };
+
+/// #46: the same blood gone brown: dried into the ground, darker and dull.
+const DRIED_BLOOD: Blood = Blood { tint: LinearRgba::new(1.5, 0.85, 1.3, 0.92), roughness: 0.92 };
+const DRIED_BLAST_BLOOD: Blood = Blood { tint: LinearRgba::new(1.25, 0.80, 1.25, 0.86), roughness: 0.95 };
+
+/// Blood dries from crimson to a brownish maroon in this time and fades out after it. On purpose
+/// longer than retail leaves it (`casualty_ext/splat_seconds_after_death_or_rescue`): it stays
+/// when the body has gone, and tells where men died.
+const BLOOD_DRY_SECS: f32 = 105.0;
+const BLOOD_FADE_SECS: f32 = 12.0;
+pub(crate) const BLOOD_LIFE_SECS: f32 = BLOOD_DRY_SECS + BLOOD_FADE_SECS;
+const DRY_STEPS: usize = 12;
+const FADE_STEPS: usize = 6;
+/// The materials of one kind of blood, by its age: every pool of an age wears the same one.
+pub(crate) const BLOOD_STEPS: usize = DRY_STEPS + FADE_STEPS;
+
+/// Which of the [`BLOOD_STEPS`] blood this many seconds old wears.
+pub(crate) fn blood_step(age: f32) -> usize {
+    let at = if age < BLOOD_DRY_SECS {
+        (age.max(0.0) / BLOOD_DRY_SECS * DRY_STEPS as f32) as usize
+    } else {
+        DRY_STEPS + ((age - BLOOD_DRY_SECS) / BLOOD_FADE_SECS * FADE_STEPS as f32) as usize
+    };
+    at.min(BLOOD_STEPS - 1)
+}
+
+/// The blood of a man who was shot, or of one a `blast` killed, at one of its steps.
+pub(crate) fn aged_blood(blast: bool, step: usize) -> Blood {
+    let (fresh, dried) = if blast { (BLAST_BLOOD, DRIED_BLAST_BLOOD) } else { (BLOOD, DRIED_BLOOD) };
+    let dry = (step as f32 / (DRY_STEPS - 1) as f32).min(1.0);
+    let left = 1.0 - (step + 1).saturating_sub(DRY_STEPS) as f32 / (FADE_STEPS + 1) as f32;
+    let mut tint = fresh.tint.mix(&dried.tint, dry);
+    tint.alpha *= left;
+    Blood { tint, roughness: fresh.roughness.lerp(dried.roughness, dry) }
+}
+
+/// Every step of one kind of blood.
+pub(crate) fn blood_materials(
+    blast: bool,
+    splatter: &Handle<Image>,
+    materials: &mut Assets<StandardMaterial>,
+) -> [Handle<StandardMaterial>; BLOOD_STEPS] {
+    std::array::from_fn(|step| materials.add(blood_material(aged_blood(blast, step), splatter.clone())))
+}
+
+/// A pool or a spatter of blood under a dead man, a child of his [`BattlefieldCorpse`].
+#[derive(Component)]
+pub(crate) struct BloodPool {
+    pub blast: bool,
+    pub step: usize,
+}
+
+/// The blood on the ground dries: a pool takes the next shared material when its time comes.
+pub(crate) fn dry_blood(
+    shared: Res<SharedAssets>,
+    dead: Query<(&BattlefieldCorpse, &Children)>,
+    mut pools: Query<(&mut BloodPool, &mut MeshMaterial3d<StandardMaterial>)>,
+) {
+    for (corpse, children) in &dead {
+        let step = blood_step(corpse.age_secs);
+        for &child in children {
+            let Ok((mut pool, mut worn)) = pools.get_mut(child) else { continue };
+            if pool.step != step {
+                pool.step = step;
+                let kind = if pool.blast { &shared.mat_blood_dark } else { &shared.mat_blood };
+                worn.0 = kind[step].clone();
+            }
+        }
+    }
+}
 
 pub(crate) fn blood_material(blood: Blood, splatter: Handle<Image>) -> StandardMaterial {
     StandardMaterial {
@@ -245,6 +318,84 @@ mod tests {
             assert!(r >= 30 && r as f32 > times * g.max(b) as f32, "{name}: red and not black: {r} {g} {b}");
         }
         assert!(blast[0] <= shot[0], "an explosion's is no brighter: {blast:?}, {shot:?}");
+    }
+
+    /// #46: crimson goes brown first and only then fades, and never turns back.
+    #[test]
+    fn blood_dries_from_crimson_to_maroon_and_then_fades() {
+        // The mean of retail's splatter, which the tint is multiplied by.
+        let splatter = Color::srgb_u8(59, 32, 18).to_linear();
+        for (blast, fresh) in [(false, BLOOD), (true, BLAST_BLOOD)] {
+            let first = aged_blood(blast, 0);
+            assert_eq!((first.tint, first.roughness), (fresh.tint, fresh.roughness));
+            let looks: Vec<LinearRgba> = (0..BLOOD_STEPS)
+                .map(|step| {
+                    let t = aged_blood(blast, step).tint;
+                    LinearRgba::new(t.red * splatter.red, t.green * splatter.green, t.blue * splatter.blue, t.alpha)
+                })
+                .collect();
+            for (a, b) in looks[..DRY_STEPS].iter().zip(&looks[1..DRY_STEPS]) {
+                assert!(b.red < a.red && b.red / b.green < a.red / a.green, "browner: {a:?} {b:?}");
+            }
+            for (a, b) in looks[DRY_STEPS - 1..].iter().zip(&looks[DRY_STEPS..]) {
+                assert!(b.alpha < a.alpha && b.red == a.red, "it only thins: {a:?} {b:?}");
+            }
+            let dried = looks[DRY_STEPS - 1];
+            assert!(dried.red > 2.0 * dried.green && dried.red > 2.0 * dried.blue, "still maroon: {dried:?}");
+            assert!(dried.red < 0.4 * looks[0].red, "and dark: {dried:?}");
+            assert!(dried.alpha > 0.8 && looks[BLOOD_STEPS - 1].alpha > 0.0);
+        }
+        let steps: Vec<usize> = (0..=BLOOD_LIFE_SECS as usize).map(|s| blood_step(s as f32)).collect();
+        assert!(steps.windows(2).all(|w| w[0] <= w[1]));
+        assert_eq!((steps[0], *steps.last().unwrap()), (0, BLOOD_STEPS - 1));
+        assert!((90.0..=120.0).contains(&BLOOD_DRY_SECS) && blood_step(89.0) < DRY_STEPS);
+    }
+
+    /// #46: a man is shot. His body sinks away and is gone, his blood stays where it is, takes the
+    /// colour of its age and goes last.
+    #[test]
+    fn blood_outlives_the_body_and_dries() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut w = crate::m20_replay_tests::flat_world(46);
+        let id = w.spawn_squad(0, poz2_sim::SquadRole::LineInfantry).unwrap();
+        let mut film = crate::soldier_film_tests::Stage::new(w, id);
+        let mut shared = SharedAssets::default();
+        shared.mat_blood = std::array::from_fn(|step| Handle::weak_from_u128(0x46_00 + step as u128));
+        film.world.insert_resource(shared);
+        film.roll(0.2, 30.0);
+        film.kill(0);
+        film.roll(0.2, 30.0);
+        let world = &mut film.world;
+        let mut dead = world.query::<(Entity, &BattlefieldCorpse, &Transform, &Children)>();
+        let (root, lay_at, men) = {
+            let (root, _, at, men) = dead.single(world);
+            (root, *at, men.iter().copied().collect::<Vec<_>>())
+        };
+        let (blood, body) = (men[0], *men.last().unwrap());
+        assert!(world.get::<BloodPool>(blood).is_some() && world.get::<BloodPool>(body).is_none());
+
+        let mut worn = Vec::new();
+        let mut body_gone = None;
+        for tenth in 0..1400 {
+            world.resource_mut::<Time>().advance_by(std::time::Duration::from_millis(100));
+            world.run_system_once(crate::sync_corpses_and_gore).unwrap();
+            world.run_system_once(dry_blood).unwrap();
+            if world.get_entity(body).is_err() {
+                body_gone.get_or_insert(tenth);
+            }
+            if world.get_entity(root).is_err() {
+                break;
+            }
+            assert_eq!(*world.get::<Transform>(root).unwrap(), lay_at, "the ground under him does not sink");
+            let mat = world.get::<MeshMaterial3d<StandardMaterial>>(blood).expect("his blood is there").0.clone();
+            if worn.last() != Some(&mat) {
+                worn.push(mat);
+            }
+        }
+        assert!(world.get_entity(root).is_err() && world.get_entity(blood).is_err(), "nothing is left for good");
+        assert!(body_gone.is_some_and(|t| t < 800), "{body_gone:?}");
+        let every: Vec<_> = (0..BLOOD_STEPS).map(|step| Handle::weak_from_u128(0x46_00 + step as u128)).collect();
+        assert_eq!(worn, every, "every colour in turn");
     }
 
     /// A blow from any side throws a man away from it, whichever way he faces.

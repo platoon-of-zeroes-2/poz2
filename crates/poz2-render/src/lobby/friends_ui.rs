@@ -2,15 +2,18 @@
 //!
 //! The matchmaker keeps the friends list of every verified player; [`FriendsState`] is what this
 //! client knows of it. It shows as the Party & Friends strip of the War Room
-//! ([`spawn_party_strip`]), as a panel of its own ([`Sheet::Friends`]), and as a notice in the
-//! corner ([`FriendToast`]) that lies over every menu: an invitation, a friend request, or how the
-//! last click went.
+//! ([`spawn_party_strip`]), as a drawer at the right edge of every menu with its dock ([`drawer`]),
+//! and as a notice in the corner ([`FriendToast`]) that lies over every menu: an invitation, a
+//! friend request, or how the last click went. While the drawer is out it tells all of that itself.
+//!
+//! What waits for the player's answer ([`Line::Party`], [`Line::Request`]) always stands above the
+//! friends, under a header that counts it.
 //!
 //! A refusal of the server's (the friend went offline, the name is unknown) is told in the notice
 //! and never ends a running search ([`FriendsState::is_answer`]). A server of before the friends
 //! lists hangs up when it is asked for one; it is not asked twice.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
@@ -25,11 +28,16 @@ use super::{
     handle_lobby_ui_and_network, set_display,
 };
 use crate::audio::GameSfx;
+use crate::main_menu::flat::FlatButton;
 use crate::net_status::LobbyChime;
 use crate::party_and_ladder::{Field, Sheet, SocialButton, SocialText, text_field};
 use crate::player_cards::{CARD_Z, PlayerNameLink};
 use crate::postgame::clip_chars;
 use crate::ui_chrome::{Chrome, NoChrome, Plate};
+
+mod drawer;
+
+pub(crate) use drawer::{Covers, DOCK_H, DOCK_ROOM, DrawerTab, leave_other_fields, spawn_dock, sync_drawer};
 
 /// Over the player cards, so an invitation is seen wherever the player is.
 const TOAST_Z: i32 = CARD_Z + 1;
@@ -47,10 +55,12 @@ const SURE_FOR: Duration = Duration::from_secs(4);
 /// While the menu is up without a connection, one is tried this often.
 const RECONNECT_EVERY: Duration = Duration::from_secs(60);
 
-/// Lines of the strip, in two columns, and of the panel.
+/// Lines of the strip, in two columns: friends, and those who wait for an answer.
 const STRIP_LINES: usize = 12;
-const SHEET_LINES: usize = 10;
+const STRIP_PENDING: usize = 4;
 const LINE_H: f32 = 34.0;
+/// A button that is suddenly about somebody else answers no click for so long.
+const READ_WITHIN: Duration = Duration::from_millis(400);
 
 const ONLINE: Color = Color::srgb(0.36, 0.85, 0.40);
 const QUEUED: Color = Color::srgb(0.98, 0.78, 0.30);
@@ -72,8 +82,33 @@ enum Question {
 /// One line of the friends list.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Line<'a> {
+    /// An invitation into a party.
+    Party { code: &'a str, from: &'a str, members: u8, max: u8 },
     Request(&'a FriendRequestView),
     Friend(&'a FriendEntry),
+}
+
+impl<'a> Line<'a> {
+    /// What tells it from every other line: a party's code or a player's key.
+    fn key(&self) -> &'a str {
+        match self {
+            Line::Party { code, .. } => code,
+            Line::Request(request) => &request.from_pubkey_hex,
+            Line::Friend(friend) => &friend.pubkey_hex,
+        }
+    }
+
+    fn name(&self) -> &str {
+        match self {
+            Line::Party { from, .. } => from,
+            Line::Request(request) => &request.from_name,
+            Line::Friend(friend) => &friend.name,
+        }
+    }
+
+    fn waits(&self) -> bool {
+        !matches!(self, Line::Friend(_))
+    }
 }
 
 /// The player's friends as the matchmaker last described them. Part of
@@ -84,8 +119,9 @@ pub(crate) struct FriendsState {
     requests: Vec<FriendRequestView>,
     /// The server has sent a list on this connection.
     listed: bool,
-    /// The name typed in to add.
+    /// The name typed in to add, and which of the two fields for it was clicked last.
     pub(crate) typed: String,
+    typed_in: Option<FriendList>,
     questions: VecDeque<Question>,
     /// The last thing to tell, whether it is good news, and since when.
     note: Option<(String, bool, Instant)>,
@@ -93,8 +129,12 @@ pub(crate) struct FriendsState {
     invited: BTreeMap<String, Instant>,
     /// The friend whose removal has been clicked once.
     removing: Option<(String, Instant)>,
-    /// First line the panel shows.
+    /// First friend the drawer shows.
     first: usize,
+    /// How much of its lists the drawer has room for.
+    room: drawer::Room,
+    /// The requests and invitations ([`Line::key`]) the player has looked at in the drawer.
+    seen: BTreeSet<String>,
     /// When the last friends message went out, until it is answered.
     asked: Option<Instant>,
     /// The list has been asked for and nothing has come back.
@@ -106,6 +146,17 @@ pub(crate) struct FriendsState {
     /// Since when an accepted invitation waits for its party, which lives on this connection.
     joining: Option<Instant>,
     chime: bool,
+    /// Whom the buttons on screen are about.
+    drawn: Vec<Drawn>,
+}
+
+/// Whom a button was last drawn for. The lists move under the pointer when a message comes in.
+#[derive(Debug)]
+struct Drawn {
+    button: FriendsButton,
+    key: String,
+    /// Since when, if it was somebody else before.
+    changed: Option<Instant>,
 }
 
 impl FriendsState {
@@ -192,8 +243,9 @@ impl FriendsState {
         self.note = Some((line.into(), good, Instant::now()));
     }
 
-    fn online(&self) -> usize {
-        self.friends.iter().filter(|f| f.status != FriendStatus::Offline).count()
+    #[cfg(test)]
+    pub(super) fn said(&self) -> Option<&str> {
+        self.note.as_ref().map(|(line, ..)| line.as_str())
     }
 
     pub(crate) fn is_friend(&self, name: &str) -> bool {
@@ -204,18 +256,101 @@ impl FriendsState {
     fn sort(&mut self) {
         let by = |f: &FriendEntry| (f.status == FriendStatus::Offline, f.name.to_lowercase());
         self.friends.sort_by_key(by);
-        self.first = self.first.min(self.lines_len().saturating_sub(1));
+        self.first = self.first.min(self.friends.len().saturating_sub(1));
     }
 
-    fn lines_len(&self) -> usize {
-        self.requests.len() + self.friends.len()
+    /// Whoever waits for an answer: into a party first, whose offer runs out.
+    fn pending(&self) -> impl Iterator<Item = Line<'_>> {
+        let parties = self.questions.iter().filter_map(|question| match question {
+            Question::Party { code, from, members, max, .. } => {
+                Some(Line::Party { code, from, members: *members, max: *max })
+            }
+            Question::Friend(..) => None,
+        });
+        parties.chain(self.requests.iter().map(Line::Request))
     }
 
-    fn line(&self, i: usize) -> Option<Line<'_>> {
-        match self.requests.get(i) {
-            Some(request) => Some(Line::Request(request)),
-            None => self.friends.get(i - self.requests.len()).map(Line::Friend),
+    pub(crate) fn pending_len(&self) -> usize {
+        self.pending().count()
+    }
+
+    /// How many of them the player has not seen in the drawer yet.
+    pub(crate) fn unread(&self) -> usize {
+        self.pending().filter(|line| !self.seen.contains(line.key())).count()
+    }
+
+    /// Whether [`Self::look`] would change anything.
+    fn has_news(&self, first: usize) -> bool {
+        self.pending().take(first).any(|line| !self.seen.contains(line.key()))
+    }
+
+    /// The first `first` that wait are on screen.
+    fn look(&mut self, first: usize) {
+        let keys: Vec<String> = self.pending().take(first).map(|line| line.key().to_string()).collect();
+        self.seen.extend(keys);
+    }
+
+    /// Line `i` of `list`, whether there is room for it or not.
+    fn line(&self, list: FriendList, i: u8) -> Option<Line<'_>> {
+        let i = usize::from(i);
+        match list {
+            FriendList::Strip => self.friends.get(i).map(Line::Friend),
+            FriendList::Drawer => self.friends.get(self.first + i).map(Line::Friend),
+            FriendList::StripPending | FriendList::Top | FriendList::Invites => self.pending().nth(i),
         }
+    }
+
+    /// Whom a click on `button` says yes or no to.
+    fn asked_by(&self, button: FriendsButton) -> Option<Line<'_>> {
+        match button {
+            FriendsButton::ToastAccept | FriendsButton::ToastDecline => match self.questions.front()? {
+                Question::Party { code, from, members, max, .. } => {
+                    Some(Line::Party { code, from, members: *members, max: *max })
+                }
+                Question::Friend(request, _) => Some(Line::Request(request)),
+            },
+            FriendsButton::Accept(list, i) | FriendsButton::Decline(list, i) => {
+                self.line(list, i).filter(Line::waits)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whom `button` is about ([`Line::key`]).
+    fn key_of(&self, button: FriendsButton) -> Option<&str> {
+        match button {
+            FriendsButton::Invite(list, i) => self.line(list, i),
+            _ => self.asked_by(button),
+        }
+        .map(|line| line.key())
+    }
+
+    /// Whether a click on `button` is meant for the one it is about now: for the one the player
+    /// saw there, and long enough to have been read.
+    fn is_meant(&self, button: FriendsButton) -> bool {
+        self.drawn.iter().find(|drawn| drawn.button == button).is_none_or(|drawn| {
+            self.key_of(button) == Some(drawn.key.as_str()) && drawn.changed.is_none_or(|at| at.elapsed() >= READ_WITHIN)
+        })
+    }
+
+    fn draws(&self, on_screen: &[FriendsButton]) -> bool {
+        self.drawn.len() == on_screen.len()
+            && self.drawn.iter().zip(on_screen).all(|(drawn, b)| drawn.button == *b && self.key_of(*b) == Some(&drawn.key))
+    }
+
+    /// The buttons `on_screen` have just been drawn.
+    fn redraw(&mut self, on_screen: &[FriendsButton]) {
+        let mut now = Vec::with_capacity(on_screen.len());
+        for button in on_screen {
+            let Some(key) = self.key_of(*button) else { continue };
+            let changed = match self.drawn.iter().find(|drawn| drawn.button == *button) {
+                Some(old) if old.key == key => old.changed,
+                Some(_) => Some(Instant::now()),
+                None => None,
+            };
+            now.push(Drawn { button: *button, key: key.to_string(), changed });
+        }
+        self.drawn = now;
     }
 
     fn was_invited(&self, key: &str) -> bool {
@@ -231,10 +366,19 @@ impl FriendsState {
             let (Question::Party { at, .. } | Question::Friend(_, at)) = q;
             at.elapsed() < INVITE_FOR
         });
+        // Whoever asks again is news again. Without a connection nobody seems to wait.
+        if self.listed {
+            let waiting: Vec<String> = self.pending().map(|line| line.key().to_string()).collect();
+            self.seen.retain(|key| waiting.contains(key));
+        }
     }
 
     fn is_untidy(&self) -> bool {
-        !self.invited.is_empty() || self.removing.is_some() || self.note.is_some() || !self.questions.is_empty()
+        !self.invited.is_empty()
+            || self.removing.is_some()
+            || self.note.is_some()
+            || !self.questions.is_empty()
+            || (self.listed && self.seen.len() > self.pending_len())
     }
 }
 
@@ -357,36 +501,43 @@ fn invite(online: &mut OnlineState, lobby: &LobbyState, key: String, name: &str)
     let profile = profile(online, lobby);
     send_mm(online, DirectoryMsg::InviteToParty { target_pubkey: key.clone(), profile });
     online.social.friends.invited.insert(key, Instant::now());
-    online.social.friends.say(format!("{name} has been invited."), true);
+    // The server opens a party for whoever has none, and a party searches together.
+    let alone = online.searching() && online.social.party.is_none();
+    let and = if alone { " Your own search ends: a party searches together." } else { "" };
+    online.social.friends.say(format!("{name} has been invited.{and}"), true);
 }
 
-/// The answer to what the corner asks.
-fn answer(online: &mut OnlineState, lobby: &mut LobbyState, accept: bool) {
-    let Some(question) = online.social.friends.questions.front().cloned() else { return };
-    match question {
-        Question::Friend(request, _) => answer_request(online, request.from_pubkey_hex, accept),
-        Question::Party { code, from, .. } => {
-            if let Some(why) = lobby.stats_hash_pending().filter(|_| accept) {
-                online.social.friends.say(why, false);
-                return;
-            }
-            // One party at a time.
-            if accept && online.social.party.as_ref().is_some_and(|p| p.code != code) {
-                send_mm(online, DirectoryMsg::PartyLeave);
-            }
-            let profile = profile(online, lobby);
-            send_mm(online, DirectoryMsg::RespondPartyInvite { party_code: code, accept, profile });
-            if accept {
-                online.social.friends.joining = Some(Instant::now());
-                online.social.party_status = format!("Joining {from}'s party...");
-                // A match being set up in a server's room keeps the screen.
-                if lobby.session_view.is_none() {
-                    super::online::apply_online_button(online, lobby, super::online::M78Button::OpenAutomatch);
-                }
-            }
+/// The answer to whoever asks behind `button`.
+fn answer(online: &mut OnlineState, lobby: &mut LobbyState, button: FriendsButton, accept: bool) {
+    let (code, from) = match online.social.friends.asked_by(button) {
+        Some(Line::Party { code, from, .. }) => (code.to_string(), from.to_string()),
+        Some(Line::Request(request)) => {
+            let key = request.from_pubkey_hex.clone();
+            return answer_request(online, key, accept);
         }
+        _ => return,
+    };
+    if let Some(why) = lobby.stats_hash_pending().filter(|_| accept) {
+        online.social.friends.say(why, false);
+        return;
     }
-    online.social.friends.questions.pop_front();
+    // One party at a time.
+    if accept && online.social.party.as_ref().is_some_and(|p| p.code != code) {
+        send_mm(online, DirectoryMsg::PartyLeave);
+    }
+    let profile = profile(online, lobby);
+    send_mm(online, DirectoryMsg::RespondPartyInvite { party_code: code.clone(), accept, profile });
+    if accept {
+        online.social.friends.joining = Some(Instant::now());
+        online.social.party_status = format!("Joining {from}'s party...");
+        // A match being set up in a server's room keeps the screen, and an open War Room stays as
+        // it is.
+        if lobby.session_view.is_none() && !online.automatch_open {
+            super::online::apply_online_button(online, lobby, super::online::M78Button::OpenAutomatch);
+        }
+        online.social.open = None;
+    }
+    online.social.friends.questions.retain(|q| !matches!(q, Question::Party { code: asked, .. } if *asked == code));
 }
 
 fn answer_request(online: &mut OnlineState, key: String, accept: bool) {
@@ -403,8 +554,13 @@ fn answer_request(online: &mut OnlineState, key: String, accept: bool) {
 /// Which list a line belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FriendList {
+    /// The War Room's strip: who waits for an answer, and the friends.
+    StripPending,
     Strip,
-    Sheet,
+    /// The drawer: who waits, above the friends and on a tab of their own.
+    Top,
+    Invites,
+    Drawer,
 }
 
 /// One line of a list, by its place on screen.
@@ -420,9 +576,16 @@ pub(crate) enum FriendText {
     Doing(FriendList, u8),
     InviteLabel(FriendList, u8),
     RemoveLabel(u8),
+    /// `PENDING REQUESTS (2)`; gone while nobody waits.
+    PendingTitle(FriendList),
+    /// How many wait whom the list has no room for.
+    PendingRest(FriendList),
     /// `FRIENDS  2 / 5 online`.
     Title,
-    Typed,
+    Typed(FriendList),
+    Tab(DrawerTab),
+    /// The drawer's place for what the corner tells elsewhere.
+    Note,
     /// Why there is no list to show.
     Empty,
     ToastTitle,
@@ -435,11 +598,15 @@ pub(crate) enum FriendsButton {
     Accept(FriendList, u8),
     Decline(FriendList, u8),
     Remove(u8),
-    /// The field a friend's name is typed in.
-    Type,
+    /// The field a friend's name is typed in, in the strip or in the drawer.
+    Type(FriendList),
     Add,
-    /// The next lines of the panel.
+    /// The next friends of the drawer.
     More,
+    Tab(DrawerTab),
+    CloseDrawer,
+    /// The dock's way to what waits for an answer.
+    DockInvites,
     /// The corner's yes and no.
     ToastAccept,
     ToastDecline,
@@ -482,7 +649,7 @@ fn friend_line(parent: &mut ChildBuilder<'_>, list: FriendList, i: u8, width: Va
         button(line, FriendsButton::Invite(list, i), "Invite", label, Val::Px(62.0), h, size, GO, GO_EDGE);
         button(line, FriendsButton::Accept(list, i), "Accept", (), Val::Px(60.0), h, size, GO, GO_EDGE);
         button(line, FriendsButton::Decline(list, i), "Decline", (), Val::Px(60.0), h, size, ROW_BG, STEEL_EDGE);
-        if list == FriendList::Sheet {
+        if list == FriendList::Drawer {
             let label = FriendText::RemoveLabel(i);
             button(line, FriendsButton::Remove(i), "Remove", label, Val::Px(76.0), h, size, ROW_BG, STEEL_EDGE);
         }
@@ -517,28 +684,34 @@ pub(super) fn spawn_party_strip(s: &mut ChildBuilder<'_>) {
         button(r, SocialButton::PartyLeave, "Leave", (), Val::Px(64.0), h, size, ROW_BG, STEEL_EDGE);
     });
     text(s, "", 13.0, PAPER, None, SocialText::PartyMembers);
+    let grid = || Node { flex_wrap: FlexWrap::Wrap, row_gap: Val::Px(4.0), justify_content: JustifyContent::SpaceBetween, ..row(4.0) };
+    text(s, "", 14.0, BRASS, None, FriendText::PendingTitle(FriendList::StripPending));
+    s.spawn(grid()).with_children(|grid| {
+        for i in 0..STRIP_PENDING as u8 {
+            friend_line(grid, FriendList::StripPending, i, Val::Percent(49.4));
+        }
+    });
     s.spawn(row(6.0)).with_children(|r| {
         text(r, "", 14.0, BRASS, Some(148.0), FriendText::Title);
         r.spawn(Node { flex_grow: 1.0, ..default() });
-        add_field(r, 142.0, h);
+        add_field(r, FriendList::Strip, Val::Px(142.0), h);
         button(r, FriendsButton::Add, "+ Add Friend", (), Val::Px(104.0), h, size, ROW_BG, GO_EDGE);
         button(r, SocialButton::Open(Sheet::Friends), "All Friends", (), Val::Px(92.0), h, size, ROW_BG, STEEL_EDGE);
     });
     text(s, "", 12.0, MUTED, None, FriendText::Empty);
-    let grid = Node { flex_wrap: FlexWrap::Wrap, row_gap: Val::Px(4.0), justify_content: JustifyContent::SpaceBetween, ..row(4.0) };
-    s.spawn(grid).with_children(|grid| {
+    s.spawn(grid()).with_children(|grid| {
         for i in 0..STRIP_LINES as u8 {
             friend_line(grid, FriendList::Strip, i, Val::Percent(49.4));
         }
     });
 }
 
-fn add_field(r: &mut ChildBuilder<'_>, width: f32, height: f32) {
+fn add_field(r: &mut ChildBuilder<'_>, list: FriendList, width: Val, height: f32) {
     r.spawn((
         Button,
-        FriendsButton::Type,
+        FriendsButton::Type(list),
         Node {
-            width: Val::Px(width),
+            width,
             height: Val::Px(height),
             flex_shrink: 0.0,
             align_items: AlignItems::Center,
@@ -550,30 +723,7 @@ fn add_field(r: &mut ChildBuilder<'_>, width: f32, height: f32) {
         BackgroundColor(FIELD_BG),
         BorderColor(STEEL_EDGE),
     ))
-    .with_children(|field| text(field, "", 13.0, MUTED, None, FriendText::Typed));
-}
-
-/// The panel with everybody on the list.
-pub(crate) fn spawn_friends_sheet(m: &mut ChildBuilder<'_>) {
-    m.spawn(row(8.0)).with_children(|r| {
-        text(r, "", 15.0, BRASS, Some(190.0), FriendText::Title);
-        r.spawn(Node { flex_grow: 1.0, ..default() });
-        add_field(r, 210.0, 34.0);
-        button(r, FriendsButton::Add, "+ Add Friend", (), Val::Px(130.0), 34.0, 14.0, GO, GO_EDGE);
-    });
-    text(m, "", 14.0, MUTED, None, FriendText::Empty);
-    m.spawn(column(4.0)).with_children(|list| {
-        for i in 0..SHEET_LINES as u8 {
-            friend_line(list, FriendList::Sheet, i, Val::Percent(100.0));
-        }
-    });
-    text(m, "Invite asks a friend into your party and opens one if you have none.", 12.0, MUTED, None, ());
-    m.spawn(row(8.0)).with_children(|r| {
-        button(r, FriendsButton::More, "More", (), Val::Px(110.0), 36.0, 14.0, ROW_BG, STEEL_EDGE);
-        r.spawn(Node { flex_grow: 1.0, ..default() });
-        button(r, SocialButton::Open(Sheet::Party), "Party", (), Val::Px(120.0), 36.0, 14.0, ROW_BG, BRASS);
-        button(r, SocialButton::Close, "Close", (), Val::Px(120.0), 36.0, 14.0, ROW_BG, STEEL_EDGE);
-    });
+    .with_children(|field| text(field, "", 13.0, MUTED, None, FriendText::Typed(list)));
 }
 
 fn spawn_toast(mut commands: Commands) {
@@ -613,29 +763,28 @@ fn spawn_toast(mut commands: Commands) {
 fn apply_button(online: &mut OnlineState, lobby: &mut LobbyState, button: FriendsButton) {
     online.social.typing = None;
     let friends = &online.social.friends;
-    let place = |list: FriendList, i: u8| if list == FriendList::Sheet { friends.first } else { 0 } + usize::from(i);
     match button {
-        FriendsButton::Type => online.social.typing = Some(Field::FriendName),
+        FriendsButton::Type(list) => {
+            leave_other_fields(online, lobby);
+            online.social.friends.typed_in = Some(list);
+            online.social.typing = Some(Field::FriendName);
+        }
         FriendsButton::Add => {
             let name = online.social.friends.typed.clone();
             add_friend(online, lobby, &name);
         }
         FriendsButton::Invite(list, i) => {
-            if let Some(Line::Friend(friend)) = friends.line(place(list, i)) {
+            if let Some(Line::Friend(friend)) = friends.line(list, i) {
                 let (key, name) = (friend.pubkey_hex.clone(), friend.name.clone());
                 if !friends.was_invited(&key) {
                     invite(online, lobby, key, &name);
                 }
             }
         }
-        FriendsButton::Accept(list, i) | FriendsButton::Decline(list, i) => {
-            if let Some(Line::Request(request)) = friends.line(place(list, i)) {
-                let key = request.from_pubkey_hex.clone();
-                answer_request(online, key, matches!(button, FriendsButton::Accept(..)));
-            }
-        }
+        FriendsButton::Accept(..) | FriendsButton::ToastAccept => answer(online, lobby, button, true),
+        FriendsButton::Decline(..) | FriendsButton::ToastDecline => answer(online, lobby, button, false),
         FriendsButton::Remove(i) => {
-            let Some(Line::Friend(friend)) = friends.line(place(FriendList::Sheet, i)) else { return };
+            let Some(Line::Friend(friend)) = friends.line(FriendList::Drawer, i) else { return };
             let key = friend.pubkey_hex.clone();
             if friends.removing.as_ref().is_some_and(|(sure, _)| *sure == key) {
                 online.social.friends.removing = None;
@@ -645,11 +794,12 @@ fn apply_button(online: &mut OnlineState, lobby: &mut LobbyState, button: Friend
             }
         }
         FriendsButton::More => {
-            let next = friends.first + SHEET_LINES;
-            online.social.friends.first = if next < friends.lines_len() { next } else { 0 };
+            let next = friends.first + friends.room.friends.max(1);
+            online.social.friends.first = if next < friends.friends.len() { next } else { 0 };
         }
-        FriendsButton::ToastAccept => answer(online, lobby, true),
-        FriendsButton::ToastDecline => answer(online, lobby, false),
+        FriendsButton::Tab(tab) => drawer::press_tab(online, lobby, tab, false),
+        FriendsButton::DockInvites => drawer::press_tab(online, lobby, DrawerTab::Invites, true),
+        FriendsButton::CloseDrawer => online.social.close_drawer(),
     }
 }
 
@@ -663,11 +813,16 @@ pub(crate) fn handle_friend_buttons(
         return;
     }
     for (button, _) in clicks.iter().filter(|(_, i)| **i == Interaction::Pressed) {
+        if !online.social.friends.is_meant(*button) {
+            continue;
+        }
         // Whatever lies over the War Room makes way for it.
-        let to_a_party = matches!(online.social.friends.questions.front(), Some(Question::Party { .. }));
-        let joins = *button == FriendsButton::ToastAccept && to_a_party && lobby.stats_hash_pending().is_none();
-        if joins && lobby.session_view.is_none() {
+        let yes = matches!(button, FriendsButton::ToastAccept | FriendsButton::Accept(..));
+        let to_a_party = matches!(online.social.friends.asked_by(*button), Some(Line::Party { .. }));
+        if yes && to_a_party && lobby.stats_hash_pending().is_none() && lobby.session_view.is_none() {
+            let war_room = online.automatch_open;
             sheets.close(&mut lobby, &mut online);
+            online.automatch_open = war_room;
         }
         apply_button(&mut online, &mut lobby, *button);
     }
@@ -687,12 +842,15 @@ fn stay_reachable(
     }
 }
 
-/// How many lines of the strip there is room for: two in the smallest window, more in a taller
-/// one, less what the search bar takes.
-fn strip_lines(height: f32, searching: bool) -> usize {
-    let spare = height - 800.0 - if searching { SEARCH_BAR_H } else { 0.0 };
+/// How many requests and how many friends the strip has room for: two in the smallest window,
+/// where a request takes the friends' place, more in a taller one, less what the search bar takes.
+fn strip_lines(height: f32, searching: bool, waiting: usize) -> (usize, usize) {
+    let spare = height - DOCK_H - 800.0 - if searching { SEARCH_BAR_H } else { 0.0 };
     let rows = 1 + (spare.max(0.0) / (LINE_H + 4.0)) as usize;
-    (rows * 2).min(STRIP_LINES)
+    let first = waiting.div_ceil(2).min(STRIP_PENDING / 2).min(if rows > 2 { 2 } else { 1 });
+    // The header of the requests is about as high as a line.
+    let header = usize::from(first > 0 && rows > 1);
+    (first * 2, (rows.saturating_sub(first + header) * 2).min(STRIP_LINES))
 }
 
 fn toast_text(friends: &FriendsState) -> Option<(String, String, Color)> {
@@ -713,7 +871,7 @@ fn toast_text(friends: &FriendsState) -> Option<(String, String, Color)> {
 
 fn empty_text(online: &OnlineState, lobby: &LobbyState) -> String {
     let friends = &online.social.friends;
-    if friends.lines_len() > 0 {
+    if !friends.friends.is_empty() {
         return String::new();
     }
     match () {
@@ -734,12 +892,13 @@ pub(crate) fn sync_friends(
     lobby: Res<LobbyState>,
     windows: Query<&Window>,
     scale: Option<Res<UiScale>>,
+    covers: drawer::Covers,
     mut sfx: Option<ResMut<Events<GameSfx>>>,
     mut toasts: Query<&mut Node, With<FriendToast>>,
     mut lines: Query<(&FriendLine, &mut Node), Without<FriendToast>>,
     mut dots: Query<(&FriendDot, &mut BackgroundColor), Without<FriendsButton>>,
     mut buttons: Query<
-        (&FriendsButton, &Interaction, &mut Node, &mut BackgroundColor, &mut BorderColor),
+        (&FriendsButton, &Interaction, &mut Node, &mut BackgroundColor, &mut BorderColor, Option<&mut FlatButton>),
         (Without<FriendToast>, Without<FriendLine>),
     >,
     mut texts: Query<
@@ -757,22 +916,26 @@ pub(crate) fn sync_friends(
         }
     }
     let friends = &online.social.friends;
-    let toast = toast_text(friends).filter(|_| lobby.open);
+    // The drawer has a place for all of it.
+    let drawn = online.social.drawer_open() && !covers.any(&lobby);
+    let toast = toast_text(friends).filter(|_| lobby.open && !drawn);
     let asks = !friends.questions.is_empty();
     for mut node in &mut toasts {
         set_display(&mut node, toast.is_some());
     }
-    let listing = online.automatch_open || online.social.open == Some(Sheet::Friends);
+    let listing = online.automatch_open || online.social.drawer_open();
     if toast.is_none() && !listing {
         return;
     }
     let height = windows.iter().next().map_or(1080.0, Window::height) / scale.map_or(1.0, |s| s.0);
-    let strip = strip_lines(height, online.searching());
-    let line = |list: FriendList, i: u8| match list {
-        FriendList::Strip if usize::from(i) >= strip => None,
-        FriendList::Strip => friends.line(usize::from(i)),
-        FriendList::Sheet => friends.line(friends.first + usize::from(i)),
+    let (strip_pending, strip) = strip_lines(height, online.searching(), friends.pending_len());
+    let room = |list: FriendList| match list {
+        FriendList::StripPending => strip_pending,
+        FriendList::Strip => strip,
+        FriendList::Drawer => friends.room.friends,
+        FriendList::Top | FriendList::Invites => drawer::cards_shown(friends, list),
     };
+    let line = |list: FriendList, i: u8| friends.line(list, i).filter(|_| usize::from(i) < room(list));
     for (FriendLine(list, i), mut node) in &mut lines {
         set_display(&mut node, line(*list, *i).is_some());
     }
@@ -785,8 +948,11 @@ pub(crate) fn sync_friends(
     let in_party = |name: &str| {
         online.social.party.as_ref().is_some_and(|p| p.members.iter().any(|m| m.name.eq_ignore_ascii_case(name)))
     };
+    let typing_in =
+        |list: FriendList| online.social.typing == Some(Field::FriendName) && friends.typed_in == Some(list);
     let full = online.social.party.as_ref().is_some_and(|p| p.members.len() >= MAX_PARTY || p.queued);
-    for (kind, interaction, mut node, mut bg, mut edge) in &mut buttons {
+    let mut on_screen = Vec::new();
+    for (kind, interaction, mut node, mut bg, mut edge, flat) in &mut buttons {
         let (fill, border, shown) = match *kind {
             FriendsButton::Invite(list, i) => match line(list, i) {
                 Some(Line::Friend(friend)) => {
@@ -796,37 +962,57 @@ pub(crate) fn sync_friends(
                 }
                 _ => (GO, GO_EDGE, false),
             },
-            FriendsButton::Accept(list, i) => (GO, GO_EDGE, matches!(line(list, i), Some(Line::Request(_)))),
-            FriendsButton::Decline(list, i) => (ROW_BG, STEEL_EDGE, matches!(line(list, i), Some(Line::Request(_)))),
-            FriendsButton::Remove(i) => (ROW_BG, STEEL_EDGE, matches!(line(FriendList::Sheet, i), Some(Line::Friend(_)))),
-            FriendsButton::Type => {
-                (FIELD_BG, if online.social.typing == Some(Field::FriendName) { BRASS } else { STEEL_EDGE }, true)
-            }
+            FriendsButton::Accept(list, i) => (GO, GO_EDGE, line(list, i).is_some_and(|line| line.waits())),
+            FriendsButton::Decline(list, i) => (ROW_BG, STEEL_EDGE, line(list, i).is_some_and(|line| line.waits())),
+            FriendsButton::Remove(i) => (ROW_BG, STEEL_EDGE, line(FriendList::Drawer, i).is_some()),
+            FriendsButton::Type(list) => (FIELD_BG, if typing_in(list) { BRASS } else { STEEL_EDGE }, true),
             FriendsButton::Add => (ROW_BG, GO_EDGE, true),
-            FriendsButton::More => (ROW_BG, STEEL_EDGE, friends.lines_len() > SHEET_LINES),
+            FriendsButton::More => {
+                let more = friends.friends.len() > friends.room.friends;
+                (ROW_BG, STEEL_EDGE, more && online.social.drawer_tab == DrawerTab::Friends)
+            }
+            FriendsButton::Tab(_) | FriendsButton::CloseDrawer => (ROW_BG, STEEL_EDGE, true),
+            // The dock's comes and goes with the dock ([`sync_drawer`]).
+            FriendsButton::DockInvites => continue,
             FriendsButton::ToastAccept => (GO, GO_EDGE, asks),
             FriendsButton::ToastDecline => (ROW_BG, STEEL_EDGE, asks),
         };
+        set_display(&mut node, shown);
+        let about_somebody = matches!(
+            kind,
+            FriendsButton::Invite(..)
+                | FriendsButton::Accept(..)
+                | FriendsButton::Decline(..)
+                | FriendsButton::ToastAccept
+                | FriendsButton::ToastDecline
+        );
+        if shown && about_somebody {
+            on_screen.push(*kind);
+        }
+        // A flat one is painted with the main menu's.
+        if let Some(mut flat) = flat {
+            let lit = *kind == FriendsButton::Tab(online.social.drawer_tab);
+            if flat.lit != lit {
+                flat.lit = lit;
+            }
+            continue;
+        }
         let (fill, border) = button_hover_style(fill, border, *interaction);
         bg.set_if_neq(BackgroundColor(fill));
         edge.set_if_neq(BorderColor(border));
-        set_display(&mut node, shown);
     }
     for (role, mut label, mut color, mut node, link) in &mut texts {
         let (value, tint) = match *role {
             FriendText::Name(list, i) => {
-                let name = match line(list, i) {
-                    Some(Line::Friend(friend)) => friend.name.clone(),
-                    Some(Line::Request(request)) => request.from_name.clone(),
-                    None => String::new(),
-                };
+                let name = line(list, i).map_or_else(String::new, |line| line.name().to_string());
                 if let Some(mut link) = link.filter(|link| link.0 != name) {
                     link.0.clone_from(&name);
                 }
-                let most = match (list, line(list, i)) {
-                    (FriendList::Sheet, _) => 32,
-                    (_, Some(Line::Request(_))) => 11,
-                    _ => 15,
+                let most = match list {
+                    FriendList::StripPending => 11,
+                    FriendList::Strip => 15,
+                    FriendList::Drawer => 18,
+                    FriendList::Top | FriendList::Invites => 30,
                 };
                 (clip_chars(&name, most), PAPER)
             }
@@ -836,7 +1022,10 @@ pub(crate) fn sync_friends(
                     let (doing, tint) = status_text(friend.status);
                     (doing.into(), if friend.status == FriendStatus::Offline { MUTED } else { tint })
                 }
-                Some(Line::Request(_)) => ("Friend request".into(), BRASS),
+                Some(Line::Party { .. }) if list == FriendList::StripPending => ("Party invite".into(), BRASS),
+                Some(Line::Party { members, max, .. }) => (format!("asks you into their party ({members}/{max})"), BRASS),
+                Some(Line::Request(_)) if list == FriendList::StripPending => ("Friend request".into(), BRASS),
+                Some(Line::Request(_)) => ("wants to be your friend".into(), BRASS),
                 None => (String::new(), MUTED),
             },
             FriendText::InviteLabel(list, i) => {
@@ -845,29 +1034,51 @@ pub(crate) fn sync_friends(
             }
             FriendText::RemoveLabel(i) => {
                 let sure = friends.removing.as_ref().is_some_and(|(key, _)| {
-                    matches!(line(FriendList::Sheet, i), Some(Line::Friend(f)) if f.pubkey_hex == *key)
+                    matches!(line(FriendList::Drawer, i), Some(Line::Friend(f)) if f.pubkey_hex == *key)
                 });
                 (if sure { "Sure?" } else { "Remove" }.into(), super::BUTTON_TEXT)
             }
+            FriendText::PendingTitle(_) => match friends.pending_len() {
+                0 if *role == FriendText::PendingTitle(FriendList::Invites) => ("NOTHING WAITS FOR YOUR ANSWER".into(), MUTED),
+                0 => (String::new(), BRASS),
+                all => (format!("PENDING REQUESTS ({all})"), BRASS),
+            },
+            FriendText::PendingRest(list) => match friends.pending_len().saturating_sub(room(list)) {
+                0 => (String::new(), MUTED),
+                rest if list == FriendList::Top => (format!("{rest} more under INVITES."), MUTED),
+                rest => (format!("{rest} more after these."), MUTED),
+            },
+            FriendText::Tab(tab) => (drawer::tab_label(friends, tab), PAPER),
+            FriendText::Note => match &friends.note {
+                Some((line, good, _)) => (line.clone(), if *good { PAPER } else { BAD }),
+                None => (String::new(), PAPER),
+            },
             FriendText::Title => match friends.friends.len() {
                 0 => ("FRIENDS".into(), BRASS),
-                all => (format!("FRIENDS  {}/{all} online", friends.online()), BRASS),
+                all => (format!("FRIENDS  {}/{all} online", friends.online_count()), BRASS),
             },
-            FriendText::Typed => match (online.social.typing == Some(Field::FriendName), friends.typed.is_empty()) {
+            FriendText::Typed(list) => match (typing_in(list), friends.typed_in == Some(list) && !friends.typed.is_empty()) {
                 (true, _) => (format!("{}_", friends.typed), BRASS),
-                (false, true) => ("Player name...".into(), MUTED),
-                (false, false) => (friends.typed.clone(), PAPER),
+                (false, true) => (friends.typed.clone(), PAPER),
+                (false, false) => ("Player name...".into(), MUTED),
             },
             FriendText::Empty => (empty_text(&online, &lobby), MUTED),
             FriendText::ToastTitle => toast.as_ref().map_or_else(Default::default, |(title, _, tint)| (title.clone(), *tint)),
             FriendText::ToastLine => toast.as_ref().map_or_else(Default::default, |(_, line, _)| (line.clone(), MUTED)),
         };
         // An empty line takes no room.
-        if matches!(role, FriendText::Empty | FriendText::ToastLine) {
+        let may_go = matches!(role, FriendText::Empty | FriendText::ToastLine | FriendText::Note);
+        if may_go || matches!(role, FriendText::PendingTitle(_) | FriendText::PendingRest(_)) {
             set_display(&mut node, !value.is_empty());
         }
         set_text(&mut label, value);
-        set_color(&mut color, tint);
+        // The letters of a flat button are painted with it.
+        if !matches!(role, FriendText::Tab(_)) {
+            set_color(&mut color, tint);
+        }
+    }
+    if !online.social.friends.draws(&on_screen) {
+        online.social.friends.redraw(&on_screen);
     }
 }
 
@@ -878,9 +1089,9 @@ pub(crate) struct FriendsPlugin {
 
 impl Plugin for FriendsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, spawn_toast).add_systems(
+        app.add_systems(Startup, (spawn_toast, drawer::spawn_drawer, spawn_dock)).add_systems(
             Update,
-            (handle_friend_buttons, sync_friends)
+            (handle_friend_buttons, sync_drawer, sync_friends)
                 .chain()
                 .after(handle_lobby_ui_and_network)
                 .before(crate::open_lobby_server_session),

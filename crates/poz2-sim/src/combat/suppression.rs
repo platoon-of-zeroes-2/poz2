@@ -282,7 +282,7 @@ impl SimWorld {
         sq: &Squad,
         share: f32,
     ) -> f32 {
-        let (cover, negative) = self.effective_cover_against(sq, b.from.0, b.from.1);
+        let (cover, negative) = self.cover_against_shot(sq, b.from.0, b.from.1, b.weapon.point_blank);
         let (_, _, cover_mult) =
             b.weapon
                 .received_cover_mods_on(sq.garrisoned_in.is_some(), cover, negative);

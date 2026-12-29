@@ -1440,8 +1440,13 @@ impl SimWorld {
             });
         let to = target.filter(|_| s.line == 0).map_or(aim, |t| (t.1, t.2));
         if let Some(sq) = self.squads.get_mut(&squad_id) {
-            crate::vehicles::vehicle_facing::face_or_turn(sq, (to.0 - x).patan2(to.1 - z));
-            sq.turret_yaw = (to.0 - x).patan2(to.1 - z);
+            let yaw = (to.0 - x).patan2(to.1 - z);
+            crate::vehicles::vehicle_facing::face_or_turn(sq, yaw);
+            // A barrel in a casemate swings no farther than its mount lets it.
+            let half = crate::vehicles::vehicle_facing::vehicle_casemate_half_arc_rad(sq)
+                .unwrap_or(std::f32::consts::PI);
+            let rel = crate::wrap_angle(yaw - sq.facing_yaw).clamp(-half, half);
+            sq.turret_yaw = crate::wrap_angle(sq.facing_yaw + rel);
             // The round fired was the one in the breech: `force_reload_action`.
             sq.shot_cooldown = sq.shot_cooldown.max(reload);
             sq.firing_reveal_ticks = crate::FIRING_REVEAL_TICKS;

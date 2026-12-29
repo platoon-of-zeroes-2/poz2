@@ -197,7 +197,7 @@ fn automatch_status(session: &SessionLobby) -> String {
 
 /// What happens next, told to the player who can make it happen.
 pub(super) fn room_status(session: &SessionLobby, me: Option<PlayerId>) -> String {
-    let open = session.seats.iter().filter(|s| s.status == SeatStatus::Open).count();
+    let open = session.seats.iter().filter(|s| s.is_free()).count();
     let host = session.lobby_host.and_then(|id| session.seat(id)).map(|s| sanitize_display_name(&s.name));
     let hosting = me.is_some() && session.lobby_host == me;
     if session.is_automatch {
@@ -210,19 +210,26 @@ pub(super) fn room_status(session: &SessionLobby, me: Option<PlayerId>) -> Strin
         return "The draft is running: ready up on the draft board.".into();
     }
     match (hosting, open) {
-        (true, 0) => "Every seat is taken: draft teams and the map, or start now.".into(),
+        (true, 0) if may_draft(session) => "Every seat is taken: draft teams and the map, or start now.".into(),
+        (true, 0) => "Every seat is taken: start when you like.".into(),
         (true, n) => format!("Waiting for {n} more player(s). You can start once both teams have one."),
         (false, _) => format!("{} starts the match.", host.unwrap_or_else(|| "The host".into())),
     }
 }
 
-/// Enabled for the lobby host only, and only when the server would accept it.
+/// A draft gives out seats to people, so there has to be one in every seat.
+fn may_draft(session: &SessionLobby) -> bool {
+    let person = |s: &SessionSeat| s.ai_difficulty.is_none() && s.status != SeatStatus::Open;
+    session.team_size != poz2_net::TeamSize::OneVOne && session.seats.iter().all(person)
+}
+
+/// Whether the draft and the start are enabled: for the lobby host only, and only when the server
+/// would accept it.
 pub(super) fn can_start(session: &SessionLobby, me: Option<PlayerId>) -> (bool, bool) {
     let host = me.is_some() && session.lobby_host == me && teams_open(session) && session.launch_countdown_ms.is_none();
-    let full = session.seats.iter().all(|s| s.status != SeatStatus::Open);
     let both = (0..2).all(|team| session.occupied().any(|s| s.team == team));
     let legal = session.army_conflict().is_none();
-    (host && full && session.team_size != poz2_net::TeamSize::OneVOne, host && both && legal)
+    (host && may_draft(session), host && both && legal)
 }
 
 /// Whether players still change teams: before the draft and the match, and not in an automatch.
@@ -244,7 +251,7 @@ pub(super) fn recent_notes(chat: &ChatState) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use super::session_view::{SessionLine, leave, project, sync_session_panels, sync_session_view};
     use crate::main_menu::MainMenu;
@@ -258,7 +265,7 @@ mod tests {
         GameServer::bind("127.0.0.1:0", cfg, PrivateEloStore::in_memory()).unwrap()
     }
 
-    fn join(server: &GameServer, name: &str) -> GamePeer {
+    pub(crate) fn join(server: &GameServer, name: &str) -> GamePeer {
         let cfg = PeerConfig { name: name.into(), ..PeerConfig::default() };
         let mut peer = GamePeer::connect(&server.local_addr().to_string(), cfg).unwrap();
         wait(|| {
@@ -313,7 +320,7 @@ mod tests {
     }
 
     /// The part of `drive_session_peer` the room needs.
-    fn pump(mut bridge: ResMut<SessionPeerBridge>, mut state: ResMut<LobbyState>, mut chat: ResMut<ChatState>) {
+    pub(crate) fn pump(mut bridge: ResMut<SessionPeerBridge>, mut state: ResMut<LobbyState>, mut chat: ResMut<ChatState>) {
         let claim = state.take_start_claim();
         let news = bridge.peer.as_ref().map(|peer| {
             let mut peer = peer.lock().unwrap();
@@ -361,7 +368,7 @@ mod tests {
     const LONG: &str = "Oberstleutnant Wolfgang Longname";
 
     /// A room of a matchmaker's match; each player has a rating.
-    fn automatch(size: TeamSize, names: &[&str]) -> GameServer {
+    pub(crate) fn automatch(size: TeamSize, names: &[&str]) -> GameServer {
         let seat = |(i, name): (usize, &&str)| poz2_net::ReservedSeat {
             name: (*name).into(),
             team: (i % 2) as u8,
@@ -438,7 +445,8 @@ mod tests {
         assert!(line.starts_with("MATCH STARTS IN 00:"), "{line}");
         assert!(line.ends_with("PICK YOUR SPAWN & CLICK READY"), "{line}");
         // Team 1 has the even places, Team 2 the odd ones.
-        assert_eq!(text_of(&mut app, LobbyTextRole::SeatLine(0)), "[P1] R14 \u{2605} [US]  \u{b7}  in the lobby");
+        // The rank stands in front of it, with the place on the ladder.
+        assert_eq!(text_of(&mut app, LobbyTextRole::SeatLine(0)), "[P1] [US]  \u{b7}  in the lobby");
         assert_eq!(text_of(&mut app, LobbyTextRole::SeatLine(2)), "AI level 16");
         assert!(text_of(&mut app, LobbyTextRole::Status).contains("0 of 2 ready"));
         // The matchmaker settled all of this.
@@ -485,8 +493,12 @@ mod tests {
             assert_eq!(text_of(&mut app, LobbyTextRole::Start), if want { "NOT READY" } else { "READY" });
         }
 
+        // The others are let down, so it is asked first.
         let button = find(&mut app, LobbyButton::LeaveRoom);
         press(&mut app, button);
+        app.update();
+        assert!(state(&app).leave_prompt.is_some() && app.world().resource::<SessionPeerBridge>().is_attached());
+        session_view::leave(&mut app.world_mut().resource_mut::<LobbyState>());
         app.update();
         assert!(!app.world().resource::<ChatState>().allow_in_lobby, "the menu has its Enter back");
         assert!(!app.world().resource::<SessionPeerBridge>().is_attached());
@@ -545,8 +557,7 @@ mod tests {
     }
 
     /// Who may watch: what the host chose before there was a room goes to the server with them,
-    /// and the row of the rules changes it from then on. A guest reads it, and a server that is
-    /// not known to understand the message never gets one.
+    /// and the row of the rules changes it from then on. A guest reads it.
     #[test]
     fn the_host_decides_who_may_watch() {
         use poz2_net::SpectatorPolicy::{self, Delayed2m, Disabled, Live};
@@ -561,24 +572,6 @@ mod tests {
         press_row(&mut host);
         assert_eq!(row(&host), "Live (0s Delay)", "set before the room is there");
         update_until(&mut host, |app| state(app).session_view.as_ref().is_some_and(|view| view.sets_rules()));
-        assert_eq!(row(&host), "Set by the Server");
-        press_row(&mut host);
-        (0..5).for_each(|_| host.update());
-        assert!(state(&host).status_text.contains("has not said"), "{}", state(&host).status_text);
-        assert!(host.world().resource::<SessionPeerBridge>().is_attached());
-
-        // The host's game has asked for the server's list by itself, and the list names the room,
-        // with the build of its server.
-        assert!(host.world().resource::<online::OnlineState>().is_browsing());
-        let listing = poz2_net::MatchListing::from_lobby(&server.lobby(), "", "", 7777, poz2_net::MatchKind::Custom);
-        for app in [&mut host, &mut guest] {
-            app.world_mut().resource_mut::<online::OnlineState>().rows = vec![online::BrowserRow {
-                server_name: String::new(),
-                matchmaker: String::new(),
-                ping_ms: 0,
-                listing: listing.clone(),
-            }];
-        }
         let told = |app: &App, want: SpectatorPolicy| {
             let bridge = app.world().resource::<SessionPeerBridge>();
             bridge.peer.as_ref().unwrap().lock().unwrap().spectator_policy() == want
@@ -608,6 +601,332 @@ mod tests {
         });
         assert!(told(&guest, Disabled));
         assert_eq!(row(&guest), "Disabled (Private)");
+    }
+
+    /// The host's room is set up with the controls of their own lobby, and everybody in it sees
+    /// the same.
+    #[test]
+    fn the_host_changes_map_ai_and_size_and_the_guest_sees_it() {
+        let server = server(TeamSize::ThreeVThree);
+        let mut host = room_app(&server, "Ann", 1920.0, 1080.0);
+        let mut guest = room_app(&server, "Bob", 1280.0, 720.0);
+        for app in [&mut host, &mut guest] {
+            let maps = [("mp/2p_duel.sgb", 2), ("mp/4p_field.sgb", 4), ("mp/8p_steppe.sgb", 8)];
+            let mut state = app.world_mut().resource_mut::<LobbyState>();
+            state.catalog = maps.map(|(path, players)| host_mode::tests::installed(path, players)).to_vec();
+        }
+        let both = |host: &mut App, guest: &mut App, done: &dyn Fn(&LobbyState) -> bool| {
+            for app in [host, guest] {
+                update_until(app, |app| state(app).session_view.is_some() && done(state(app)));
+                app.update();
+            }
+        };
+        both(&mut host, &mut guest, &|state| state.session_view.as_ref().unwrap().session.occupied().count() == 2);
+
+        // The drawn map is one neither of them has: it is named, and nobody sees one of their own.
+        let drawn = server.lobby().map.unwrap();
+        for app in [&mut host, &mut guest] {
+            assert_eq!((state(app).selected_map_path.as_str(), state(app).lobby.map_path.as_str()), (drawn.as_str(), drawn.as_str()));
+            assert_eq!(text_of(app, LobbyTextRole::MapTitle), drawn);
+            assert!(find_warning(app) && text_of(app, LobbyTextRole::Blocker).contains("You do not have this server's map"));
+            assert!(text_of(app, LobbyTextRole::Status).contains(&drawn));
+        }
+        apply_button(&mut host.world_mut().resource_mut::<LobbyState>(), LobbyButton::Start);
+        (0..5).for_each(|_| host.update());
+        assert_eq!(server.lobby().launch_countdown_ms, None, "it cannot be played here, so it is not started");
+
+        // A map for four people makes the room one for four.
+        let pick = |app: &mut App, path: &str| {
+            let mut state = app.world_mut().resource_mut::<LobbyState>();
+            assert!(may_change_map(&state));
+            state.draft_map_path = path.into();
+            select_draft_map(&mut state);
+        };
+        assert!(visible(&mut host, LobbyButton::OpenMap));
+        pick(&mut host, "mp/4p_field.sgb");
+        both(&mut host, &mut guest, &|state| state.selected_map_path == "mp/4p_field.sgb" && state.lobby.slots.len() == 4);
+        assert_eq!((server.lobby().team_size, find_warning(&mut host)), (TeamSize::TwoVTwo, false));
+        // A larger one does not make it larger.
+        pick(&mut host, "mp/8p_steppe.sgb");
+        both(&mut host, &mut guest, &|state| state.selected_map_path == "mp/8p_steppe.sgb");
+        assert_eq!(server.lobby().team_size, TeamSize::TwoVTwo);
+
+        // A computer in Team 2, its army and its level.
+        let add = find(&mut host, LobbyButton::AddCpu(1));
+        press(&mut host, add);
+        let ai = |state: &LobbyState| state.lobby.slots.iter().position(|s| s.controller == SlotController::TacticalAi);
+        both(&mut host, &mut guest, &|state| ai(state).is_some());
+        let at = ai(state(&host)).unwrap();
+        assert_eq!(at % 2, 1, "in Team 2");
+        assert!(!hidden_armies::army_hidden(state(&host), at), "the host picks it, so the host sees it");
+        for button in [LobbyButton::Controller(at as u8), LobbyButton::AiLevelUp(at as u8), LobbyButton::Remove(at as u8)] {
+            assert!(visible(&mut host, button), "{button:?}");
+        }
+        let level = state(&host).lobby.slots[at].ai_level;
+        let up = find(&mut host, LobbyButton::AiLevelUp(at as u8));
+        press(&mut host, up);
+        both(&mut host, &mut guest, &|state| state.lobby.slots[at].ai_level == level + 1);
+        {
+            let mut lobby = host.world_mut().resource_mut::<LobbyState>();
+            apply_button(&mut lobby, LobbyButton::Faction(at as u8));
+            assert_eq!(lobby.faction_picker_slot, Some(at as u8), "{}", lobby.status_text);
+            let okw = Faction::all().iter().position(|army| *army == Faction::Okw).unwrap();
+            apply_button(&mut lobby, LobbyButton::FactionPick(okw as u8));
+        }
+        both(&mut host, &mut guest, &|state| state.lobby.slots[at].faction_code == Faction::Okw.code());
+        assert_eq!(state(&host).lobby.slots[at].ai_level, level + 1, "the level stays");
+
+        // Open, closed, and the computer again.
+        let controller = find(&mut host, LobbyButton::Controller(at as u8));
+        for (label, line) in [("Open", "waiting for a player"), ("Closed", "nobody can sit here"), ("CPU - Tactical AI", "AI level")] {
+            press(&mut host, controller);
+            for app in [&mut host, &mut guest] {
+                for _ in 0..400 {
+                    app.update();
+                    if text_of(app, LobbyTextRole::SeatLine(at as u8)).contains(line) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                app.update();
+                assert_eq!(text_of(app, LobbyTextRole::PlayerName(at as u8)), label);
+                assert!(text_of(app, LobbyTextRole::SeatLine(at as u8)).contains(line), "{line}");
+                assert_eq!(cut_texts(app), Vec::<String>::new());
+            }
+            assert_eq!(text_of(&mut host, LobbyTextRole::Controller(at as u8)), label);
+        }
+
+        // Two people do not fit into one team of a 1v1. The size goes up and down by one, and what
+        // still has a seat stays.
+        host.world_mut().resource_mut::<LobbyState>().status_text.clear();
+        let bobs = state(&host).lobby.slots.iter().position(|s| Some(s.player_id) != state(&host).session_view.as_ref().unwrap().me
+            && matches!(s.controller, SlotController::Human { .. })).unwrap();
+        apply_button(&mut host.world_mut().resource_mut::<LobbyState>(), LobbyButton::Team(bobs as u8));
+        both(&mut host, &mut guest, &|state| {
+            state.lobby.slots.iter().filter(|s| s.team == 0 && matches!(s.controller, SlotController::Human { .. })).count() == 2
+        });
+        pick(&mut host, "mp/2p_duel.sgb");
+        let refused = &state(&host).status_text;
+        assert!(refused.contains("1v1 map") && refused.contains("Team 1 has 2 players"), "{refused}");
+        let steps = [
+            (LobbyButton::RoomSize, TeamSize::ThreeVThree),
+            (LobbyButton::RoomSize, TeamSize::FourVFour),
+            (LobbyButton::RoomSize, TeamSize::FourVFour),
+            (LobbyButton::RoomSizeDown, TeamSize::ThreeVThree),
+            (LobbyButton::RoomSizeDown, TeamSize::TwoVTwo),
+            (LobbyButton::RoomSizeDown, TeamSize::TwoVTwo),
+        ];
+        for (button, want) in steps {
+            assert!(visible(&mut host, button));
+            let size = find(&mut host, button);
+            press(&mut host, size);
+            both(&mut host, &mut guest, &|state| state.session_view.as_ref().unwrap().session.team_size == want);
+            assert_eq!(text_of(&mut host, LobbyTextRole::RoomSize), format!("SIZE: {}", want.label()));
+            assert_eq!(state(&guest).lobby.slots.len(), want.seats());
+            both(&mut host, &mut guest, &|state| state.selected_map_path == "mp/8p_steppe.sgb");
+            assert_eq!(server.lobby().map.as_deref(), Some("8p_steppe"), "it has the seats, so it stays");
+            assert!(ai(state(&host)).is_some() && cut_texts(&mut host).is_empty());
+        }
+        assert!(state(&host).status_text.contains("Team 1 has 2 players"), "{}", state(&host).status_text);
+        // A map that is too small gives way to one the server has for that size.
+        pick(&mut host, "mp/4p_field.sgb");
+        both(&mut host, &mut guest, &|state| state.selected_map_path == "mp/4p_field.sgb");
+        apply_button(&mut host.world_mut().resource_mut::<LobbyState>(), LobbyButton::RoomSize);
+        both(&mut host, &mut guest, &|state| state.session_view.as_ref().unwrap().session.team_size == TeamSize::ThreeVThree);
+        assert_ne!(server.lobby().map.as_deref(), Some("4p_field"));
+    }
+
+    /// The map has to be the very one: a file whose name only holds the other's is another match.
+    #[test]
+    fn a_map_with_a_similar_name_is_not_the_servers_map() {
+        let server = server(TeamSize::TwoVTwo);
+        let mut session = server.lobby();
+        session.map = Some("4p_foo".into());
+        let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
+        state.catalog = ["mp/4p_foo_v2/4p_foo_v2.sgb", "mp/4p_foo/other.sgb"].map(|path| host_mode::tests::installed(path, 4)).to_vec();
+        project(&mut state, &session, Some(1));
+        let why = "You do not have this server's map: 4p_foo";
+        assert_eq!(state.session_view.as_ref().unwrap().map_problem(), Some(why));
+        assert_eq!((state.selected_map_path.as_str(), state.lobby.map_path.as_str()), ("4p_foo", "4p_foo"));
+        assert_eq!(crate::session_launch_request(&session, Some(1), &state).unwrap_err(), why);
+
+        state.catalog.push(host_mode::tests::installed("mp/4P_Foo.sgb", 4));
+        session.match_id += 1;
+        project(&mut state, &session, Some(1));
+        assert_eq!(state.selected_map_path, "mp/4P_Foo.sgb");
+        assert_eq!(crate::session_launch_request(&session, Some(1), &state).unwrap().map_path, "mp/4P_Foo.sgb");
+    }
+
+    /// A match that starts on a map the player does not have goes on without them, and the menu
+    /// they are back in says why. Any other end of a room is not put down to the map.
+    #[test]
+    fn a_match_on_a_missing_map_sends_the_player_home_with_the_reason() {
+        for started in [true, false] {
+            let cfg = SessionConfig { team_size: TeamSize::OneVOne, tick_hz: 0, start_countdown_ms: 0, ..SessionConfig::default() };
+            let server = GameServer::bind("127.0.0.1:0", cfg, PrivateEloStore::in_memory()).unwrap();
+            // Bob hosts the room and has the map; Ann's game is the real one.
+            let mut bob = join(&server, "Bob");
+            let mut app = host_mode::tests::live_app("Ann");
+            let addr = server.local_addr().to_string();
+            online::request_session(&mut app.world_mut().resource_mut::<LobbyState>(), addr, None, false, None);
+            update_until(&mut app, |app| state(app).session_view.is_some());
+            assert!(!app.world().resource::<MainMenu>().shown);
+            let why = format!("You do not have this server's map: {}", server.lobby().map.unwrap());
+            assert_eq!(state(&app).session_view.as_ref().unwrap().map_problem(), Some(why.as_str()));
+            if started {
+                bob.send(NetMsg::ForceStart).unwrap();
+            } else {
+                drop(server);
+            }
+            update_until(&mut app, |app| {
+                bob.poll();
+                !app.world().resource::<SessionPeerBridge>().is_attached()
+            });
+            (0..3).for_each(|_| app.update());
+            assert!(app.world().resource::<MainMenu>().shown);
+            assert!(state(&app).pending_launch.is_none() && state(&app).session_view.is_none());
+            assert_eq!(state(&app).selected_map_path, "maps/test.sgb", "their own setup is back");
+            let said = &app.world().resource::<online::OnlineState>().host_status;
+            assert_eq!(said.contains(&why), started, "{said}");
+            assert!(!said.is_empty(), "the menu never leaves them guessing");
+        }
+    }
+
+    /// The same in a match the queue found, whose room the War Room has the word about: it knows
+    /// nothing of the map, so the reason is given here.
+    #[test]
+    fn a_found_match_on_a_missing_map_says_so_as_well() {
+        let seat = |(team, name): (usize, &str)| poz2_net::ReservedSeat {
+            name: name.into(),
+            team: team as u8,
+            faction_code: ["soviet", "german"][team].into(),
+            ..Default::default()
+        };
+        // It starts as soon as both are there.
+        let plan = poz2_net::AutomatchPlan {
+            map: "2p_somewhere".into(),
+            seats: ["Anna", "Boris"].into_iter().enumerate().map(seat).collect(),
+            countdown_ms: 0,
+            ..Default::default()
+        };
+        let cfg = SessionConfig {
+            team_size: TeamSize::OneVOne,
+            tick_hz: 0,
+            start_countdown_ms: 0,
+            automatch: Some(plan),
+            ..SessionConfig::default()
+        };
+        let server = GameServer::bind("127.0.0.1:0", cfg, PrivateEloStore::in_memory()).unwrap();
+        let mut app = host_mode::tests::live_app("Anna");
+        let port = server.local_addr().port();
+        app.world_mut().resource_scope(|world, mut online: Mut<online::OnlineState>| {
+            online.matchmaker = format!("127.0.0.1:{}", port + 1);
+            let call = poz2_net::DirectoryMsg::MatchFound {
+                mode: TeamSize::OneVOne,
+                map: "2p_somewhere".into(),
+                port,
+                team: 0,
+                roster: [vec![("Anna".into(), "soviet".into())], vec![("Boris".into(), "german".into())]],
+                room_id: poz2_net::room_id_of(server.session_id()),
+                team_elo: [1200.0; 2],
+                rated: true,
+            };
+            online::apply_mm_message(&mut online, &mut world.resource_mut::<LobbyState>(), call);
+        });
+        update_until(&mut app, |app| state(app).session_view.as_ref().is_some_and(|view| view.map_problem().is_some()));
+        let mut boris = join(&server, "Boris");
+        update_until(&mut app, |app| {
+            boris.poll();
+            !app.world().resource::<SessionPeerBridge>().is_attached()
+        });
+        (0..3).for_each(|_| app.update());
+        assert!(app.world().resource::<MainMenu>().shown && state(&app).session_view.is_none());
+        let said = &app.world().resource::<online::OnlineState>().host_status;
+        assert!(said.contains("You do not have this server's map: 2p_somewhere"), "{said}");
+    }
+
+    /// Whoever does not host reads all of it and changes none of it.
+    #[test]
+    fn a_guest_has_none_of_the_hosts_controls() {
+        let server = server(TeamSize::TwoVTwo);
+        let mut ann = join(&server, "Ann");
+        ann.send(NetMsg::SetSeatAi { player_id: 4, difficulty: Some(5), faction: None, closed: false }).unwrap();
+        let mut guest = room_app(&server, "Bob", 1920.0, 1080.0);
+        let ai = |app: &App| state(app).lobby.slots.iter().position(|s| s.controller == SlotController::TacticalAi);
+        update_until(&mut guest, |app| state(app).session_view.is_some() && ai(app).is_some());
+        guest.update();
+        let ai = ai(&guest).unwrap() as u8;
+        let seats = [LobbyButton::Controller, LobbyButton::Remove, LobbyButton::AiLevel, LobbyButton::AiLevelUp, LobbyButton::AiLevelDown];
+        let room = [LobbyButton::OpenMap, LobbyButton::RoomSize, LobbyButton::RoomSizeDown, LobbyButton::AddCpu(0), LobbyButton::AddCpu(1)];
+        for button in (0..4).flat_map(|seat| seats.map(|button| button(seat))).chain(room) {
+            assert!(!visible(&mut guest, button), "{button:?}");
+        }
+        let before = server.lobby();
+        let mut lobby = guest.world_mut().resource_mut::<LobbyState>();
+        for button in seats.map(|button| button(ai)).into_iter().chain(room) {
+            apply_button(&mut lobby, button);
+        }
+        apply_button(&mut lobby, LobbyButton::Faction(ai));
+        assert_eq!((lobby.faction_picker_slot, lobby.status_text.as_str()), (None, "The host picks the armies of the AI."));
+        assert!(!lobby.map_modal_open);
+        (0..10).for_each(|_| guest.update());
+        assert_eq!(server.lobby(), before);
+    }
+
+    /// A server that does not say it runs this build would hang up on a message it does not know,
+    /// so its host is offered none of them.
+    #[test]
+    fn a_server_on_another_build_offers_none_of_it() {
+        let server = server(TeamSize::TwoVTwo);
+        let ann = join(&server, "Ann");
+        let mut session = server.lobby();
+        let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
+        let offered = |state: &LobbyState| {
+            [LobbyButton::OpenMap, LobbyButton::RoomSize, LobbyButton::AddCpu(1), LobbyButton::Controller(1)]
+                .map(|button| button_style(state, &[], button).2)
+        };
+        project(&mut state, &session, ann.player_id());
+        assert_eq!(offered(&state), [true; 4]);
+        for build in ["", "0.96.1+0000001"] {
+            session.server_build = build.into();
+            project(&mut state, &session, ann.player_id());
+            assert!(state.sets_rules(), "what every server knows stays");
+            assert_eq!(offered(&state), [false; 4], "{build:?}");
+            state.apply_m41_button(M41LobbyButton::Spectating);
+            assert!(state.status_text.contains("has not said"), "{}", state.status_text);
+            assert_eq!(state.m41_text(M41LobbyText::Spectating), "Set by the Server");
+        }
+        // Nor while the start is counted down to.
+        session.server_build = poz2_version::wire_version();
+        session.launch_countdown_ms = Some(3000);
+        project(&mut state, &session, ann.player_id());
+        assert_eq!(offered(&state), [false; 4]);
+    }
+
+    /// A draft hands out seats to people. While one is under way there is no map, and the player's
+    /// own is not shown in its place.
+    #[test]
+    fn a_room_with_a_computer_or_without_a_map_says_so() {
+        let server = server(TeamSize::TwoVTwo);
+        let peers = ["Ann", "Bob", "Cid"].map(|name| join(&server, name));
+        let mut session = server.lobby();
+        let me = peers[0].player_id();
+        session.seats[3].status = SeatStatus::AiTakeover;
+        session.seats[3].ai_difficulty = Some(5);
+        assert_eq!(can_start(&session, me), (false, true));
+        assert_eq!(room_status(&session, me), "Every seat is taken: start when you like.");
+        (session.seats[3].status, session.seats[3].ai_difficulty) = (SeatStatus::Open, None);
+        assert!(room_status(&session, me).contains("1 more player"));
+        session.seats[3].closed = true;
+        assert_eq!(can_start(&session, me), (false, true), "the match is played without that seat");
+        assert_eq!(room_status(&session, me), "Every seat is taken: start when you like.");
+
+        let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
+        session.map = None;
+        project(&mut state, &session, me);
+        assert_eq!((state.selected_map_path.as_str(), state.lobby.map_path.as_str()), ("", ""));
+        assert_eq!(role_text(&state, &[], LobbyTextRole::MapTitle).0, "Map to be drawn");
+        assert!(match_pane::start_blocker(&state).is_none(), "nothing is missing");
     }
 
     /// The host's Start counts down in everybody's room, everybody has the button that calls it

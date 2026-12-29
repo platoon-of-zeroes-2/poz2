@@ -26,6 +26,7 @@ use crate::observer_hud::{
     HudChip, ObserverHud, ReplayNames, STRIPS, ViewerMode, bare_key, in_match, seat_color, seats_by_side, set_picture,
     set_text, spawn_line, spawn_picture, viewer_seat_is_ai, viewer_seat_name,
 };
+use crate::player_names::SeatPilot;
 use crate::postgame::{clip_chars, faction_crest_symbol};
 
 /// Shows or hides the tab.
@@ -85,6 +86,8 @@ pub fn commander_badge(player: &PlayerState) -> Option<CommanderBadge> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoadoutCard {
     pub name: String,
+    /// Whether the AI plays for them, and whether they are still there.
+    pub pilot: SeatPilot,
     /// The name a person plays under, `None` for a computer and in a replay.
     pub player: Option<String>,
     pub color: Color,
@@ -119,6 +122,7 @@ impl LoadoutCard {
         }
         Self {
             name: viewer_seat_name(sim, index, replay),
+            pilot: SeatPilot::of(sim, index, replay),
             player: match sim.slot_controllers.get(index) {
                 Some(SlotController::Human { name, .. }) if replay.is_none() => Some(name.clone()),
                 _ => None,
@@ -186,6 +190,10 @@ enum CardText {
     Bulletin(u8, u8, u8),
     Effect(u8, u8, u8),
 }
+
+/// The small line under a name that says who plays for them; gone while they play themselves.
+#[derive(Component, Clone, Copy)]
+struct PilotTag(u8, u8);
 
 #[derive(Component, Clone, Copy)]
 enum CardIcon {
@@ -315,7 +323,10 @@ fn spawn_card(column: &mut ChildBuilder<'_>, side: u8, slot: u8) {
                 |head| {
                     spawn_picture(head, CardIcon::Crest(side, slot), 24.0);
                     let link = (CardText::Name(side, slot), PlayerNameLink::default(), Interaction::default());
-                    spawn_line(head, link, 14.0, TEXT, Some(200.0));
+                    head.spawn(Node { flex_direction: FlexDirection::Column, ..default() }).with_children(|name| {
+                        spawn_line(name, link, 14.0, TEXT, Some(200.0));
+                        spawn_line(name, PilotTag(side, slot), 10.0, TEXT, None);
+                    });
                     spawn_line(head, CardText::Badge(side, slot), 12.0, GOLD, Some(104.0));
                     spawn_line(head, CardText::Faction(side, slot), 11.0, DIM, Some(104.0));
                     spawn_line(head, CardText::Status(side, slot), 11.0, DIM, Some(230.0));
@@ -409,6 +420,7 @@ fn paint_loadouts_tab(
     mut icon_q: Query<(&CardIcon, &mut ImageNode)>,
     registry: Option<Res<PlayerCardRegistry>>,
     mut odds_q: Query<&mut OddsBar>,
+    mut tag_q: Query<(&PilotTag, &mut Text, &mut TextColor, &mut Node), (Without<CardText>, Without<CardBox>)>,
 ) {
     if !tab.open {
         return;
@@ -428,6 +440,14 @@ fn paint_loadouts_tab(
             node.display = want;
         }
         border.set_if_neq(BorderColor(card.map_or(DIM, |c| c.color)));
+    }
+    for (at, mut text, mut color, mut node) in &mut tag_q {
+        let pilot = card(at.0, at.1).map_or(SeatPilot::Own, |c| c.pilot);
+        let want = if pilot == SeatPilot::Own { Display::None } else { Display::Flex };
+        if node.display != want {
+            node.display = want;
+        }
+        set_text(&mut text, &mut color, pilot.tag().to_string(), pilot.color());
     }
     for (at, mut fill) in &mut cell_q {
         let active = card(at.0, at.1).is_some_and(|c| c.is_active(usize::from(at.2)));

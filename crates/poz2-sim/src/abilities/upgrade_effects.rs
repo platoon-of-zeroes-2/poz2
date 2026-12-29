@@ -580,6 +580,8 @@ pub(crate) fn take_back_weapons(sq: &mut Squad, removed: &[String]) {
     let before = held(sq);
     sq.slot_weapons
         .retain(|s| !removed.contains(&s.weapon.weapon_stem));
+    sq.laid_down
+        .retain(|s| !removed.contains(&s.weapon.weapon_stem));
     sq.weapon_slots_used = sq.weapon_slots_used.saturating_sub(before - held(sq));
 }
 

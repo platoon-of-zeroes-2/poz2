@@ -134,8 +134,19 @@ pub fn gun_shell_profile(len: f32) -> Vec<(f32, f32)> {
 
 /// Facets around the heavy artillery shell (BUG-481, M84b): round at any zoom.
 pub const ARTILLERY_SHELL_SEGMENTS: u32 = 64;
-/// Length of the heavy artillery shell in calibres (a 25-pounder HE shell is 4.4).
-const ARTILLERY_SHELL_CALIBRES: f32 = 4.4;
+/// The outline of a heavy shell: its length in calibres, how much of that is fuze, how wide the
+/// ogive starts and how full it is (1 a plain arc, less is blunter).
+#[derive(Clone, Copy)]
+struct ShellNose {
+    calibres: f32,
+    fuze: f32,
+    lip: f32,
+    round: f32,
+}
+/// A field howitzer's (a 25-pounder HE shell is 4.4 calibres).
+const LONG_NOSE: ShellNose = ShellNose { calibres: 4.4, fuze: 0.12, lip: 0.36, round: 1.0 };
+/// #132: an assault gun's high explosive: stubby, round-shouldered, with a short fuze.
+const BLUNT_NOSE: ShellNose = ShellNose { calibres: 3.3, fuze: 0.07, lip: 0.5, round: 0.6 };
 
 /// A finish of the heavy artillery shell, as `[r, g, b]` in sRGB.
 type ShellFinish = [f32; 3];
@@ -148,20 +159,21 @@ const FINISH_BARE_STEEL: ShellFinish = [0.55, 0.55, 0.53];
 /// olive-steel ogive and body, a bare-steel bourrelet, the copper driving band and a
 /// boat-tailed base. `(z, radius, finish)`; a repeated point is a hard edge between two
 /// finishes.
-fn artillery_shell_profile(len: f32) -> Vec<(f32, f32, ShellFinish)> {
-    let r = len / ARTILLERY_SHELL_CALIBRES * 0.5;
+fn artillery_shell_profile(len: f32, nose: ShellNose) -> Vec<(f32, f32, ShellFinish)> {
+    let r = len / nose.calibres * 0.5;
     let z = |t: f32| (t - 0.5) * len;
     let mut p = Vec::new();
     // The fuze: a rounded tip and a short cone with a flat lip.
+    let fuze = nose.fuze / 0.12;
     for (t, k) in [(0.0, 0.0), (0.004, 0.07), (0.012, 0.115), (0.024, 0.15), (0.09, 0.30), (0.115, 0.34), (0.12, 0.34)] {
-        p.push((z(t), r * k, FINISH_BRASS));
+        p.push((z(t * fuze), r * k * nose.lip / 0.36, FINISH_BRASS));
     }
     // The ogive: a circular arc from the fuze's lip to the bourrelet, tangent to the body.
-    let (nose, shoulder, lip) = (0.12, 0.47, 0.36);
+    let shoulder = 0.47;
     for i in 0..=16 {
         let u = i as f32 / 16.0;
-        let k = lip + (1.0 - lip) * (1.0 - (1.0 - u) * (1.0 - u));
-        p.push((z(nose + (shoulder - nose) * u), r * k, FINISH_OLIVE_STEEL));
+        let k = nose.lip + (1.0 - nose.lip) * (1.0 - (1.0 - u) * (1.0 - u)).powf(nose.round);
+        p.push((z(nose.fuze + (shoulder - nose.fuze) * u), r * k, FINISH_OLIVE_STEEL));
     }
     let mut band = |from: f32, to: f32, k: f32, finish: ShellFinish| {
         p.push((z(from), r * k, finish));
@@ -180,7 +192,15 @@ fn artillery_shell_profile(len: f32) -> Vec<(f32, f32, ShellFinish)> {
 /// BUG-481 (M84b): the heavy artillery shell (25-pounder, 105 mm, off-map howitzers),
 /// smooth, with its finishes in the vertex colours ([`artillery_shell_material`]).
 pub fn artillery_shell_mesh(len: f32) -> Mesh {
-    let profile = artillery_shell_profile(len);
+    finished_shell_mesh(&artillery_shell_profile(len, LONG_NOSE))
+}
+
+/// #132: the blunt high-explosive shell a tank or an assault gun fires.
+pub fn blunt_shell_mesh(len: f32) -> Mesh {
+    finished_shell_mesh(&artillery_shell_profile(len, BLUNT_NOSE))
+}
+
+fn finished_shell_mesh(profile: &[(f32, f32, ShellFinish)]) -> Mesh {
     let outline: Vec<(f32, f32)> = profile.iter().map(|&(z, r, _)| (z, r)).collect();
     let mut mesh = lathe_mesh(&outline, ARTILLERY_SHELL_SEGMENTS);
     let linear = |c: ShellFinish| Color::srgb(c[0], c[1], c[2]).to_linear().to_f32_array();

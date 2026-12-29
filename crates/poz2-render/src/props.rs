@@ -15,8 +15,14 @@ use crate::map_skins;
 use crate::texture_upload::{TextureStore, make_each};
 
 /// M86: the props that never change are drawn together.
+mod cutout;
 pub(crate) mod static_batches;
 use static_batches::PlacedPart;
+
+#[cfg(test)]
+mod cutout_tests;
+#[cfg(test)]
+mod flush_deck_tests;
 
 /// Unique environment blueprints kept on a large 4v4 / 8-player map.
 pub(crate) const MAX_UNIQUE_BLUEPRINTS: usize = 384;
@@ -249,6 +255,25 @@ fn material_is_foliage_shader(ebp_lc: &str, mat_key: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// #49: what frost does to a prop retail has no snow version of: a little lighter and colder.
+/// Presentation only, with no retail counterpart: retail leaves such a prop plain.
+const FROST: [f32; 3] = [1.10, 1.14, 1.20];
+
+/// Whether a winter map frosts material `mat_key` of prop `ebp_lc`, drawn with the texture `tex`.
+/// Most props wear a `skins/winter/` texture with its own snow ([`crate::map_skins`]) and are
+/// left as they are; so are leaves, rooms, glass, water and whatever is snow or fire already.
+fn takes_frost(tex: &str, mat_key: &str, ebp_lc: &str, foliage: bool) -> bool {
+    let named = format!("{ebp_lc} {mat_key} {tex}").to_ascii_lowercase();
+    !tex.is_empty()
+        && !tex.contains("/skins/")
+        && !foliage
+        && !mat_key.starts_with(INTERIOR_MATERIAL)
+        && !contains_any(&named, &["snow", "winter", "frost", "glass", "window", "water", "puddle", "fire", "lamp"])
+        && !contains_token(&named, &["ice"])
+}
+
+/// Spawns the placed props of a map; on a winter map, `frost`, those without a snow version of
+/// their own take a breath of frost.
 pub fn spawn_map_props(
     commands: &mut Commands,
     vfs_textures: &mut HashMap<String, RgtTexture>,
@@ -258,6 +283,7 @@ pub fn spawn_map_props(
     materials: &mut Assets<StandardMaterial>,
     walls: &mut Assets<HouseWallMaterial>,
     images: &mut dyn TextureStore,
+    frost: bool,
 ) -> (usize, usize) {
     let mut gpu_images: HashMap<String, Handle<Image>> = HashMap::new();
     let mut orm_images: HashMap<String, Handle<Image>> = HashMap::new();
@@ -293,6 +319,7 @@ pub fn spawn_map_props(
         flip_back: bool,
         rough_milli: u16,
         metal_milli: u16,
+        frosted: bool,
     }
 
     let mut shared_mats: HashMap<(MatKey, Option<(poz2_art::RgmDecalSheet, bool)>), PartMaterial> = HashMap::new();
@@ -331,11 +358,12 @@ pub fn spawn_map_props(
                         .and_then(|tex_ref| lookup_image(&gpu_images, tex_ref))
                 });
             let tex_name = m.diffuse_tex.as_deref().unwrap_or("");
-            let diffuse_punched = looked_up
-                .as_ref()
-                .and_then(|(path, _)| cutout_tex.get(path).copied())
-                .unwrap_or(false)
-                || tex_name_is_cutout_alias(&cutout_tex, tex_name);
+            let diffuse_punched = cutout::alpha_is_coverage(m)
+                && (looked_up
+                    .as_ref()
+                    .and_then(|(path, _)| cutout_tex.get(path).copied())
+                    .unwrap_or(false)
+                    || tex_name_is_cutout_alias(&cutout_tex, tex_name));
             let is_foliage_shader = material_is_foliage_shader(&ebp_lc, mat_key);
             let shares_atlas =
                 shares_leaf_atlas(mat_key, tex_name, is_foliage_shader, &leaf_atlases);
@@ -350,6 +378,10 @@ pub fn spawn_map_props(
             let cutout = alpha != PropAlpha::Opaque;
             let (rough, metal) = surface_finish(&ebp_lc, mat_key);
             let tint = prop_base_tint(looked_up.is_some(), foliage, &ebp_lc);
+            let frosted = frost
+                && looked_up
+                    .as_ref()
+                    .is_some_and(|(path, _)| takes_frost(path, mat_key, &ebp_lc, foliage || is_foliage_shader));
             let foliage_cutout = foliage && cutout;
             let double_sided = foliage_cutout
                 || is_thin_prop(&ebp_lc)
@@ -393,6 +425,7 @@ pub fn spawn_map_props(
                 flip_back,
                 rough_milli: (rough * 1000.0).round() as u16,
                 metal_milli: (metal * 1000.0).round() as u16,
+                frosted,
             };
             let inside = mat_key.starts_with(INTERIOR_MATERIAL);
             let sheet = m.decals.as_deref().and_then(|d| Some((d, sheets.get(d)?)));
@@ -400,12 +433,12 @@ pub fn spawn_map_props(
             let handle = if let Some(existing) = shared_mats.get(&key) {
                 existing.clone()
             } else {
+                let mut base = Color::srgb_u8(tint[0], tint[1], tint[2]).to_linear();
+                if frosted {
+                    (base.red, base.green, base.blue) = (base.red * FROST[0], base.green * FROST[1], base.blue * FROST[2]);
+                }
                 let std_mat = StandardMaterial {
-                    base_color: Color::srgb(
-                        tint[0] as f32 / 255.0,
-                        tint[1] as f32 / 255.0,
-                        tint[2] as f32 / 255.0,
-                    ),
+                    base_color: base.into(),
                     base_color_texture: looked_up.map(|(_, handle)| handle),
                     normal_map_texture: looked_up_nrm.map(|(_, handle)| handle),
                     // Retail CoH2 prop `_nrm.rgt` maps (both BC3 DXT5nm and BC1 RGB) are
@@ -657,6 +690,8 @@ struct PropTextureUsage {
     sampled: HashSet<String>,
     /// Files referenced only as `speculartex` / `glosstex` (folded into ORMs, never uploaded).
     scalar: HashSet<String>,
+    /// Diffuse files whose alpha some material cuts holes with ([`cutout::alpha_is_coverage`]).
+    holed: HashSet<String>,
     /// Per normal-map file: explicit spec/gloss files and whether a non-foliage model uses it.
     normals: HashMap<String, (Option<String>, Option<String>, bool)>,
 }
@@ -669,6 +704,9 @@ impl PropTextureUsage {
             for m in model.materials.values() {
                 if let Some(d) = m.diffuse_tex.as_deref() {
                     u.sampled.insert(tex_file_key(d));
+                    if cutout::alpha_is_coverage(m) {
+                        u.holed.insert(tex_file_key(d));
+                    }
                 }
                 for s in [&m.specular_tex, &m.gloss_tex].into_iter().flatten() {
                     u.scalar.insert(tex_file_key(s));
@@ -808,7 +846,7 @@ fn prepare_prop_texture(
     // exists for trees, hedges or bushes; their `alphatex` refs point at missing
     // files). Punched texels decode to black, so the atlas is expanded to RGBA8,
     // the black is bled away, and the material masks on the real alpha.
-    let punched = texture_has_cutout_alpha(&rgt);
+    let punched = usage.holed.contains(&tex_file_key(&path)) && texture_has_cutout_alpha(&rgt);
     let image = if punched {
         image_from_cutout_rgba(&rgt).unwrap_or_else(|| image_from_rgt(&path, rgt))
     } else {
@@ -852,7 +890,7 @@ impl HouseShell {
         Arc::new(Self { tris, ..Self::default() })
     }
 
-    /// M73: whether this is an open boat and not a house: seen from above, little of it stands
+    /// M73: whether this is as low as an open boat ([`crate::stands_on_deck`]): seen from above, little of it stands
     /// higher over its origin than a man, and none as high as a roof (a fishing boat's canopy
     /// tops out at 3.7 m), so there is no inside to stand in.
     pub(crate) fn open_deck(&self) -> bool {
@@ -2278,6 +2316,8 @@ enum PropAlpha {
     /// branch and hedge cards built from them punch out. Drawn opaque, these parts
     /// were the black square cards on Langres hedges and broadleaf trees.
     AlphaTestedWood,
+    /// Any other prop with a punched diffuse: wrought iron, railings, wire, torn roofs.
+    Holed,
 }
 
 /// Whether the back of a two-sided prop material is lit with the mirrored normal.
@@ -2302,6 +2342,10 @@ fn foliage_material_alpha(
     diffuse_punched: bool,
     shares_atlas: bool,
 ) -> PropAlpha {
+    // Names only tell wood from leaves. On anything else the texture says it all.
+    if !foliage && !is_foliage_shader && diffuse_punched {
+        return PropAlpha::Holed;
+    }
     if prop_material_cutout_with_shader(
         foliage,
         is_foliage_shader,
@@ -4676,13 +4720,18 @@ mod mip_tests {
             foliage_material_alpha(true, true, "foliage", "tex_hedge_dif", true, false),
             PropAlpha::LeafCard
         );
-        // Bark on an unpunched atlas and masonry on non-foliage props stay opaque.
+        // Bark on an unpunched atlas stays opaque. Away from foliage the texture decides, not
+        // the name (issue #122: an iron fence between brick posts).
         assert_eq!(
             foliage_material_alpha(true, false, "bark", "oak_bark_dif", false, false),
             PropAlpha::Opaque
         );
         assert_eq!(
             foliage_material_alpha(false, false, "brick_wall", "brick_dif", true, false),
+            PropAlpha::Holed
+        );
+        assert_eq!(
+            foliage_material_alpha(false, false, "brick_wall", "brick_dif", false, false),
             PropAlpha::Opaque
         );
     }
@@ -5032,7 +5081,7 @@ mod mip_tests {
                         ("missing".into(), 0.0, false)
                     };
                     let tex_name = mat.diffuse_tex.as_deref().unwrap_or("");
-                    let cutout = prop_material_cutout(false, mk, tex_name, punched, false);
+                    let cutout = foliage_material_alpha(false, false, mk, tex_name, punched, false) != PropAlpha::Opaque;
                     if punched
                         || transp_pct > 0.1
                         || mat
@@ -5400,6 +5449,7 @@ mod langres_foliage_cutout_tests {
                 &mut materials,
                 &mut Assets::default(),
                 &mut images,
+                false,
             );
         }
         queue.apply(&mut world);
@@ -5549,6 +5599,7 @@ mod langres_foliage_cutout_tests {
                 &mut materials,
                 &mut walls,
                 &mut images,
+                false,
             );
         }
         queue.apply(&mut world);
@@ -5896,3 +5947,24 @@ mod scatter_card_tests {
     }
 }
 
+/// #49: a winter map frosts plain props, and nothing that has its snow already or could not.
+#[cfg(test)]
+#[test]
+fn frost_spares_snow_glass_leaves_and_water() {
+    let fence = "data/art/environment/objects/fences/wood_fence_dif.rgt";
+    let service = "data/art/environment/objects/service_crate/service_crate_dif.rgt";
+    assert!(takes_frost(fence, "wood", "wood_fence_01", false));
+    assert!(takes_frost(service, "crate", "service_crate", false), "`ice` is a word, not letters");
+    for (tex, mat, ebp, foliage) in [
+        ("data/art/environment/objects/fences/skins/winter/wood_fence_dif.rgt", "wood", "wood_fence_01", false),
+        (fence, "window", "farmhouse", false),
+        (fence, "leaves", "oak_tree", true),
+        (fence, "interior", "farmhouse", false),
+        (fence, "water", "well", false),
+        (fence, "wood", "ice_block", false),
+        ("", "wood", "wood_fence_01", false),
+    ] {
+        assert!(!takes_frost(tex, mat, ebp, foliage), "{ebp} {mat} {tex}");
+    }
+    assert!(FROST.iter().all(|c| (1.0..=1.25).contains(c)), "a breath of frost, not a coat of paint");
+}

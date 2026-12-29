@@ -337,3 +337,152 @@ fn a_shell_hole_does_not_hide_a_car() {
     w.stamp_heavy_cover_strip(AT.0, AT.1, 0.0, 2.46, 1.8);
     assert!(parked(&mut w), "a wall hides it");
 }
+
+/// #136: a barrage on one spot digs a hole, never a pit with walls of dirt around it.
+#[test]
+fn ten_bombs_in_one_spot_dig_no_pit() {
+    let mut w = field_world();
+    for i in 0..10 {
+        let a = i as f32 * std::f32::consts::TAU / 10.0;
+        let at = (AT.0 + a.pcos() * 2.0, AT.1 + a.psin() * 2.0);
+        blast(&mut w, "Stuka Dive Bomb", 12.0, 400.0, at);
+    }
+    assert!(w.craters.len() > 5, "{} craters", w.craters.len());
+    let one = indirect::craters::HEAVY_CRATER_DEPTH_M;
+    let middle = w.crater_depth_offset_at(AT.0, AT.1);
+    assert!(middle < -one, "deeper than one bomb digs: {middle}");
+    for i in -40..=40 {
+        for k in -40..=40 {
+            let o = w.crater_depth_offset_at(AT.0 + i as f32 * 0.25, AT.1 + k as f32 * 0.25);
+            assert!((-0.9..=0.3).contains(&o), "{o} at {i}, {k}");
+        }
+    }
+}
+
+/// #136: the pedestal of a capture point keeps its ground.
+#[test]
+fn a_bomb_on_a_victory_point_leaves_its_pedestal_level() {
+    let mut w = field_world();
+    let point = CapturePoint {
+        id: 77,
+        kind: PointKind::Victory,
+        x: AT.0,
+        z: AT.1,
+        sector_id: 0,
+        owner_team: None,
+        capture_progress: 0.0,
+        capturing_team: None,
+        contested: false,
+    };
+    w.dig_crater(AT.0 + 2.5, AT.1, 5.0, 0.51, true);
+    let open = w.crater_depth_offset_at(AT.0 + 1.0, AT.1);
+    assert!(open < -0.3, "bare ground sinks there: {open}");
+    let beside = w.crater_depth_offset_at(AT.0 + 4.0, AT.1);
+    w.points.push(point);
+    let radius = indirect::craters::pedestal_radius_m(PointKind::Victory);
+    for k in 0..16 {
+        let (s, c) = (k as f32 * std::f32::consts::TAU / 16.0).psin_cos();
+        for r in [0.0, radius * 0.5, radius * 0.99] {
+            assert_eq!(w.crater_depth_offset_at(AT.0 + s * r, AT.1 + c * r), 0.0);
+        }
+    }
+    let eased = w.crater_depth_offset_at(AT.0 + radius + 0.7, AT.1);
+    assert!(eased < 0.0 && eased > beside, "no step at the edge: {eased}");
+    assert_eq!(w.crater_depth_offset_at(AT.0 + 4.0, AT.1), beside, "a bowl past it");
+}
+
+/// Levels a deform map's lowest red texel lies under its neutral 128: an uncompressed TGA.
+fn deform_levels(vfs: &poz2_vfs::Vfs, name: &str) -> f32 {
+    let tga = vfs
+        .read(&format!("data/simulation/deformdata/{name}.tga"))
+        .unwrap_or_else(|e| panic!("{name}: {e}"));
+    assert_eq!(tga[2], 2, "{name}: an uncompressed true-colour TGA");
+    let size = |i: usize| usize::from(u16::from_le_bytes([tga[i], tga[i + 1]]));
+    let texel = usize::from(tga[16] / 8);
+    let first = 18 + usize::from(tga[0]);
+    let lowest = tga[first..first + size(12) * size(14) * texel]
+        .chunks_exact(texel)
+        .map(|bgr| bgr[2])
+        .min();
+    128.0 - f32::from(lowest.expect("texels"))
+}
+
+/// The depths the sim digs by class, against `terrain_hit/deformation` of the blueprints they
+/// stand for.
+#[test]
+fn live_crater_depths_match_the_retail_deform_maps() {
+    use crate::commanders::anti_aircraft::PLANE_CRASH_PIT_DEPTH_M;
+    use crate::indirect::craters::*;
+    let Some(lv) = crate::combat::veterancy_and_ballistics_tests::live() else {
+        return;
+    };
+    let depth = |blueprint: &str| {
+        let bytes = lv.vfs.read(&format!("attrib/ebps/{blueprint}.rgd"));
+        let bytes = bytes.unwrap_or_else(|e| panic!("{blueprint}: {e}"));
+        let root = poz2_rgd::RgdFile::parse(&bytes).expect("an RGD file").root;
+        let dig = |field: &str| {
+            root.get_path(&["explosion_ext", "terrain_hit", "deformation", field])
+                .unwrap_or_else(|| panic!("{blueprint}: no {field}"))
+        };
+        assert_eq!(dig("limited").as_bool(), Some(true), "{blueprint}");
+        let scale = dig("vertical_scale").as_f32().expect("a scale");
+        scale * deform_levels(&lv.vfs, dig("deform_decal_file").as_str().expect("a map"))
+    };
+    let near = |ours: f32, blueprint: &str| {
+        let theirs = depth(blueprint);
+        assert!((ours - theirs).abs() < 0.01, "{blueprint} digs {theirs}, we {ours}");
+    };
+    near(HEAVY_CRATER_DEPTH_M, "projectile/stuka_airstrike_bomb");
+    near(DEMO_CRATER_DEPTH_M, "props/commando_demo_charge");
+    near(DEMO_CRATER_DEPTH_M, "props/demo_charge_usf_assault_engineers");
+    near(DEMO_CRATER_DEPTH_M, "props/avre_crew_demo_charge");
+    near(
+        PLANE_CRASH_PIT_DEPTH_M,
+        "races/german/vehicles/stuka_aircraft/stuka_fragementation_bomb_mp",
+    );
+    near(
+        SHELL_CRATER_MIN_DEPTH_M,
+        "projectile/aef_m43a1_light_he_81mm_mortar_round_mp",
+    );
+    let shells = SHELL_CRATER_MIN_DEPTH_M..=SHELL_CRATER_MAX_DEPTH_M;
+    for blueprint in [
+        "projectile/m7b1_priest_he_105mm_shell_mp",
+        "projectile/203mm_b-4_projectile_mp",
+        "projectile/offmap_rocket_280mm_mp",
+        "projectile/sturmtiger_rw_61_380mm_rocket",
+    ] {
+        let d = depth(blueprint);
+        assert!(shells.contains(&d), "{blueprint} digs {d}");
+    }
+    // Stacks level off past the deepest single crater, not before it.
+    const {
+        assert!(CRATER_FLOOR_STACK_KNEE_M > DEMO_CRATER_DEPTH_M);
+        assert!(CRATER_FLOOR_STACK_KNEE_M < CRATER_FLOOR_MAX_DEPTH_M);
+    }
+}
+
+/// A pedestal is as wide as the blueprint's own box.
+#[test]
+fn live_pedestals_are_as_wide_as_the_points_boxes() {
+    use crate::indirect::craters::pedestal_radius_m;
+    let Some(lv) = crate::combat::veterancy_and_ballistics_tests::live() else {
+        return;
+    };
+    for (kind, blueprint) in [
+        (PointKind::Victory, "victory_point"),
+        (PointKind::Fuel, "territory_fuel_point_mp"),
+        (PointKind::Munition, "territory_munitions_point_mp"),
+        (PointKind::Strategic, "territory_point_mp"),
+    ] {
+        let path = format!("attrib/ebps/gameplay/{blueprint}.rgd");
+        let bytes = lv.vfs.read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let root = poz2_rgd::RgdFile::parse(&bytes).expect("an RGD file").root;
+        for axis in ["x", "z"] {
+            let half = root
+                .get_path(&["entity_blueprint_ext", "simbox", "scale", axis])
+                .and_then(poz2_rgd::RgdValue::as_f32)
+                .unwrap_or_else(|| panic!("{path}: no simbox"));
+            assert!((half - pedestal_radius_m(kind)).abs() < 1e-4, "{path} {axis}: {half}");
+        }
+    }
+}

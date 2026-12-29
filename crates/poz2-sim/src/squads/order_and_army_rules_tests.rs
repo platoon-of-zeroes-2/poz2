@@ -1,7 +1,7 @@
 //! Milestone 21 lane A: HQ wreck and repair, reinforce cancel, Soviet six-man crews, the
 //! Molotov flame splash, fog-of-war fire rules, Conscript tripwire flares, sandbags and
 //! 7-man rules, vaulting, AT guns, the Katyusha, commander tanks at the Tank Depot,
-//! walk-on call-ins, order clamping, one squad per building and the retail HMG arcs.
+//! walk-on call-ins, order clamping, full buildings and the retail HMG arcs.
 use poz2_map::portable_math::PortableMath;
 use crate::*;
 use crate::abilities::tripwire_flares::TRIPWIRE_FLARE_REVEAL_SECS;
@@ -451,7 +451,6 @@ fn garrisoned_squads_see_twelve_metres_further() {
         radius: 5.0,
         hp: WORLD_BUILDING_HP,
         max_hp: WORLD_BUILDING_MAX_HP,
-        occupant: None,
         destroyed: false,
         num_slots: 6,
         num_squad_slots: 4,
@@ -475,10 +474,10 @@ fn garrisoned_squads_see_twelve_metres_further() {
     assert!(w.is_squad_visible_to_team(foe, 0), "seen from the building");
 }
 
-/// JD: "AI has like 4 stuck squads in a building". One squad holds a building; the rest are
-/// turned away and stop instead of crowding the door.
+/// JD: "AI has like 4 stuck squads in a building". Six men fill this building, though it has
+/// places for four squads; the rest are turned away and stop instead of crowding the door.
 #[test]
-fn one_squad_per_building_and_late_squads_stop_at_once() {
+fn a_full_house_turns_late_squads_away_at_once() {
     let mut w = duel(Faction::Soviet, Faction::Wehrmacht);
     w.world_buildings.push(WorldBuilding {
         id: 7002,
@@ -488,7 +487,6 @@ fn one_squad_per_building_and_late_squads_stop_at_once() {
         radius: 5.0,
         hp: WORLD_BUILDING_HP,
         max_hp: WORLD_BUILDING_MAX_HP,
-        occupant: None,
         destroyed: false,
         num_slots: 6,
         num_squad_slots: 4,
@@ -517,7 +515,7 @@ fn one_squad_per_building_and_late_squads_stop_at_once() {
         .into_iter()
         .filter(|id| w.squads[id].garrisoned_in == Some(7002))
         .collect();
-    assert_eq!(inside.len(), 1, "one squad per building: {inside:?}");
+    assert_eq!(inside.len(), 1, "room for six men: {inside:?}");
     for id in [a, b, c] {
         if !inside.contains(&id) {
             let sq = &w.squads[&id];
@@ -527,7 +525,7 @@ fn one_squad_per_building_and_late_squads_stop_at_once() {
             );
         }
     }
-    // A fresh order to the held building is turned away outright.
+    // A fresh order to the full building is turned away outright.
     let late = [a, b, c]
         .into_iter()
         .find(|id| !inside.contains(id))
@@ -552,8 +550,8 @@ fn one_squad_per_building_and_late_squads_stop_at_once() {
             .iter()
             .find(|b| b.id == 7002)
             .unwrap()
-            .occupant
-            .is_none()
+            .occupants
+            .is_empty()
     );
 }
 
@@ -751,6 +749,7 @@ fn vault_cover_takes_a_squad_over_a_fence_at_its_own_pace() {
         hp: 140.0,
         max_hp: 140.0,
         blocks_infantry: false,
+        ..Default::default()
     });
     let con = w.spawn_squad(0, SquadRole::LineInfantry).unwrap();
     put(&mut w, con, 0.0, -62.0);

@@ -27,6 +27,8 @@ def leaf(value):
 
 
 def same(a, b, tolerance=0.006):
+    if isinstance(a, Call) and a.name == "Some":
+        a = a[0]
     if isinstance(a, bool) or isinstance(b, bool):
         return bool(a) == bool(b)
     if isinstance(a, (int, float)) and isinstance(b, (int, float)):
@@ -109,6 +111,19 @@ class Deriver:
             if level:
                 pairs.append((stem_of(path), (level,), path))
         return Derived(("cover level",), *self._rows(pairs))
+
+    def prop_cover_sides(self):
+        """Props whose cover is not the usual kind, a side that stops shots."""
+        pairs = []
+        for path in self._props("ebps/environment/"):
+            cover = get(self.retail.table(path), "obj_cover_ext")
+            if "/buildings/" in path or get(cover, "cover_type") not in self.COVER_LEVEL:
+                continue
+            flags = (get(cover, "is_cover_directional") is True, get(cover, "is_shoot_through") is True)
+            pairs.append((stem_of(path), flags, path))
+        rows, origin = self._rows(pairs)
+        rows = {stem: flags for stem, flags in rows.items() if flags != (True, False)}
+        return Derived(("has a side", "lets shots through"), rows, {stem: origin[stem] for stem in rows})
 
     def prop_crush(self):
         pairs = []
@@ -310,12 +325,19 @@ class Deriver:
                             out.append(target)
         return out
 
-    def crush_class(self):
+    CRUSH_MODE = {"crush_light": "Light", "crush_medium": "Medium", "crush_heavy": "Heavy"}
+
+    def vehicle_crush(self):
+        """What the first entity of a squad with a `crush_ext` does by driving."""
         def read(path, _table):
-            hull = self.hull(path)
-            mode = hull and self.is_vehicle(path) and get(self.retail.table(hull), "crush_ext", "default_crush_mode")
-            return (mode,) if mode else None
-        return self._per_squad(("default_crush_mode",), read)
+            for entity, _ in self.loadout(path):
+                table = self.retail.table(entity)
+                crush = get(table, "crush_ext")
+                if crush is not None and get(table, "flight_ext") is None and entity.startswith("ebps/races/"):
+                    mode = self.CRUSH_MODE.get(get(crush, "default_crush_mode"), "None")
+                    return mode, get(crush, "ice_damage") or 0.0, get(crush, "crushes_humans") is True
+            return None
+        return self._per_squad(("default_crush_mode", "ice_damage", "crushes_humans"), read)
 
     # -- weapons, items, upgrades ------------------------------------------------------
 
@@ -353,6 +375,19 @@ class Deriver:
                 rates.setdefault(weapon, []).append(rate)
                 origin.setdefault(weapon, path)
         return Derived(("drop_rate",), {k: (AnyOf(v),) for k, v in rates.items()}, origin)
+
+    def slot_sizes(self):
+        """The weapon slots of each gun that can fall, from the items that let it."""
+        sizes, origin = {}, {}
+        for path in self.retail.paths("slot_item/"):
+            if "/sp/" in path:
+                continue
+            bag = get(self.retail.table(path), "slot_item_bag")
+            weapon = stem_of(get(bag, "weapon", "weapon"))
+            if weapon and (get(bag, "drop_rate") or 0.0) > 0:
+                sizes.setdefault(weapon, []).append(get(bag, "slot_size") or 0.0)
+                origin.setdefault(weapon, path)
+        return Derived(("slot_size",), {k: (AnyOf(v),) for k, v in sizes.items()}, origin)
 
     def supply_upgrades(self):
         pairs = []

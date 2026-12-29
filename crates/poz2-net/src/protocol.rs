@@ -62,8 +62,51 @@ pub fn default_ai_level() -> u8 {
     poz2_sim::AiLevel::DEFAULT
 }
 
+/// The tuning of the host's own mod list, for its guests to read. It decides nothing:
+/// [`MatchLobbyConfig::stats_hash`] covers what it changes.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TuningMods {
+    /// The mods that change how the match plays, by name and version, the strongest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
+    /// What they change for the whole match. What they change for single units is left out: it
+    /// can be thousands of values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<poz2_vfs::ModTuningPatch>,
+}
+
+impl TuningMods {
+    const MAX_NAMES: usize = 16;
+    const MAX_NAME_CHARS: usize = 64;
+
+    pub fn new(names: impl IntoIterator<Item = String>, mut patch: poz2_vfs::ModTuningPatch) -> Self {
+        patch.units.clear();
+        // JSON has no infinity: guests could not read a lobby with one in it.
+        let readable = serde_json::to_vec(&patch).ok().and_then(|sent| serde_json::from_slice(&sent).ok());
+        let patch = readable.filter(|back| *back == patch).unwrap_or_default();
+        Self {
+            names: names.into_iter().take(Self::MAX_NAMES).map(|name| Self::plain(&name)).collect(),
+            patch: (patch != poz2_vfs::ModTuningPatch::default()).then_some(patch),
+        }
+    }
+
+    fn plain(name: &str) -> String {
+        name.trim().chars().filter(|c| !c.is_control()).take(Self::MAX_NAME_CHARS).collect()
+    }
+
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// `Fast Frontline 1.0.0, Big Pop 2.1.0`. The names may come from another machine.
+    fn describe(&self) -> Option<String> {
+        let names: Vec<String> = self.names.iter().take(Self::MAX_NAMES).map(|name| Self::plain(name)).collect();
+        (!names.is_empty()).then(|| names.join(", "))
+    }
+}
+
 /// Authoritative lobby shared with every connected client.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MatchLobbyConfig {
     pub match_id: u64,
     pub map_path: String,
@@ -92,6 +135,9 @@ pub struct MatchLobbyConfig {
     /// v0.92.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub stats_hash: String,
+    /// The mods behind that hash, if there are any. Older peers send and read none.
+    #[serde(default, skip_serializing_if = "TuningMods::is_empty")]
+    pub tuning_mods: TuningMods,
     /// Team Pick: the starts claimed so far, as `(player_id, start on their team's side)`, one
     /// owner each. A client is sent its own team's only. When the match starts they become
     /// [`MatchRules::team_start_assignments`](poz2_sim::MatchRules::team_start_assignments),
@@ -199,6 +245,18 @@ impl MatchLobbyConfig {
     pub fn set_mods(&mut self, mods: ModSet) {
         self.active_mods = mods.active_mods;
         self.mod_set_hash = mods.mod_set_hash;
+    }
+
+    /// Why a player with these mods and stats may not play in this match, or `None`.
+    pub(crate) fn setup_conflict(&self, mods: &ModSet, stats_hash: &str) -> Option<String> {
+        // What both sides chose comes before what nobody may have noticed.
+        mods.conflict_with_host(&self.mod_set()).or_else(|| {
+            let why = crate::stats_conflict(&self.stats_hash, stats_hash)?;
+            Some(match self.tuning_mods.describe() {
+                Some(theirs) => format!("{why} The host plays with these mods: {theirs}."),
+                None => why,
+            })
+        })
     }
 
     /// Whether the stats of this match are neither the retail ones nor explained by a mod.
@@ -384,6 +442,13 @@ pub enum ServerMsg {
     /// host closes the connection after it; [`crate::RejectKind`] sorts the reasons.
     Error {
         message: String,
+    },
+    /// The host has opened this match as a room on a server and closes this lobby: `room` is the
+    /// [`ServerRoomCode`](crate::ServerRoomCode) the player goes on to. Sent by
+    /// [`NetHost::lead_to_server`](crate::NetHost::lead_to_server), in the lobby and to a guest on
+    /// the host's own build only; an older one hangs up on it.
+    MovedToServer {
+        room: String,
     },
 }
 
@@ -632,6 +697,7 @@ mod tests {
             map_sides_randomized: false,
             swap_map_sides: false,
             launch_countdown_ms: None,
+            tuning_mods: Default::default(),
         };
         lobby.set_mods(mods);
         lobby
@@ -726,6 +792,81 @@ mod tests {
         assert!(host.set_mods(ModSet::default()).unwrap_err().contains("have joined"));
         assert_eq!(host.lobby().mod_set(), set);
         host.set_mods(set).unwrap();
+    }
+
+    fn big_pop() -> TuningMods {
+        let patch = poz2_vfs::ModTuningPatch { popcap_override: Some(150.0), ..Default::default() };
+        TuningMods::new(["Big Pop 2.1.0".to_string()], patch)
+    }
+
+    /// Mods of the host's own list change its stats. A guest without them was told of a mismatch
+    /// and not what it came from.
+    #[test]
+    fn a_refusal_over_stats_names_the_mods_behind_them() {
+        let host = NetHost::bind("127.0.0.1:0", lobby(ModSet::default())).unwrap();
+        host.set_stats_hash("b".repeat(64)).unwrap();
+        host.set_tuning_mods(big_pop()).unwrap();
+        let addr = host.local_addr().unwrap().to_string();
+        let dial = |hash: &str| NetClient::connect_with_setup(&addr, "Bob", None, ModSet::default(), hash.repeat(64)).unwrap();
+        let why = refusal(&dial("a"));
+        assert!(why.contains("stats mismatch") && why.contains("The host plays with these mods: Big Pop 2.1.0."), "{why}");
+        assert_eq!(crate::RejectKind::of(&why), crate::RejectKind::SetupMismatch);
+        let guest = dial("b");
+        let ServerMsg::Welcome { lobby, .. } = first_answer(&guest) else { panic!("expected a welcome") };
+        assert_eq!(lobby.tuning_mods, big_pop());
+        assert!(host.set_tuning_mods(TuningMods::default()).unwrap_err().contains("have joined"));
+        host.set_tuning_mods(big_pop()).unwrap();
+        assert_eq!(host.lobby().tuning_mods, big_pop());
+    }
+
+    #[test]
+    fn the_hosts_mods_are_told_briefly_and_older_peers_send_none() {
+        let mut patch = poz2_vfs::ModTuningPatch { popcap_override: Some(150.0), ..Default::default() };
+        patch.units.insert("riflemen".into(), Default::default());
+        let long = "x\n".repeat(500);
+        let told = TuningMods::new(std::iter::repeat_n(long, 40), patch.clone());
+        assert_eq!(told.names.len(), TuningMods::MAX_NAMES);
+        assert_eq!(told.names[0], "x".repeat(TuningMods::MAX_NAME_CHARS));
+        assert_eq!(told.patch, Some(poz2_vfs::ModTuningPatch { units: Default::default(), ..patch }));
+        // Nothing that applies to the whole match, or that JSON cannot carry.
+        let endless = poz2_vfs::ModTuningPatch { damage_mult: Some(f64::INFINITY), ..Default::default() };
+        for patch in [Default::default(), endless] {
+            assert_eq!(TuningMods::new([], patch), TuningMods::default());
+        }
+
+        let mut modded = lobby(ModSet::default());
+        let older = serde_json::to_value(&modded).unwrap();
+        assert!(older.get("tuning_mods").is_none());
+        assert_eq!(serde_json::from_value::<MatchLobbyConfig>(older).unwrap(), modded);
+        modded.tuning_mods = told;
+        let sent = serde_json::to_vec(&modded).unwrap();
+        assert_eq!(serde_json::from_slice::<MatchLobbyConfig>(&sent).unwrap(), modded);
+    }
+
+    /// Every change of a seat goes out to everybody, and a guest could make thousands a second.
+    #[test]
+    fn one_guest_cannot_flood_the_others() {
+        use crate::server::{UNITS_AT_ONCE, UNITS_PER_SEC};
+        let host = NetHost::bind("127.0.0.1:0", lobby(ModSet::default())).unwrap();
+        let victim = join(&host, ModSet::default(), None);
+        first_answer(&victim);
+        let pest = join(&host, ModSet::default(), None);
+        let ServerMsg::Welcome { assigned_player_id: player_id, .. } = first_answer(&pest) else { panic!("no seat") };
+        let start = Instant::now();
+        let flood = std::thread::spawn(move || {
+            let ready = |n: u32| ClientMsg::UpdateSlot { player_id, faction_code: None, team: None, ready: Some(n.is_multiple_of(2)) };
+            let _ = (0..3_000).try_for_each(|n| pest.send(ready(n)));
+            pest
+        });
+        std::thread::sleep(Duration::from_secs(1));
+        let heard = victim.poll_messages();
+        let lobbies = heard.iter().filter(|msg| matches!(msg, ServerMsg::LobbyUpdated { .. })).count();
+        let earned = UNITS_AT_ONCE + (start.elapsed().as_secs_f64() * f64::from(UNITS_PER_SEC)).ceil() as u32;
+        assert!(lobbies > 0 && lobbies <= earned as usize / 100 + 3, "{lobbies} lobbies");
+        let closing = Instant::now();
+        drop(host);
+        assert!(closing.elapsed() < Duration::from_secs(5), "a closing host waits for no pest");
+        drop(flood.join().unwrap());
     }
 
     /// A vanilla peer puts nothing new on the wire, and reads messages without the fields.

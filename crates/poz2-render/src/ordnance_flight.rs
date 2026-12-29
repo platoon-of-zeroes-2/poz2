@@ -18,6 +18,7 @@ use bevy::prelude::Vec3;
 
 use crate::ShellPose;
 use crate::munitions::{Munition, munition_of_round};
+use poz2_sim::indirect::indirect_fire::ARC_MIN_GRAVITY;
 use poz2_sim::indirect::shell_flight::{ArtilleryArc, MORTAR_FLIGHT_MAX_SECS};
 use poz2_sim::indirect::shell_arcs::arc_apex_m;
 use poz2_sim::{ActiveGrenade, SimWorld, SquadRole};
@@ -71,12 +72,20 @@ pub(crate) struct RoundPlan {
     /// PT-30 / PT-35: `start` and `muzzle_m` are the end of the drawn tube, not the middle of
     /// the crew.
     from_tube: bool,
+    /// #132: a tank's or an assault gun's aimed shot, not a barrage: a blunt shell with the spot
+    /// of a tracer.
+    pub from_gun: bool,
 }
 
-/// Free fall (m/s^2): no round flies flatter than this over the time it is in the air.
+/// Free fall (m/s^2): no round flies flatter than this over the time it is in the air, unless
+/// its own projectile says how it flies.
 const FREE_FALL_MPS2: f32 = 9.81;
-/// Highest a round is drawn over its line of fire (m).
+/// Highest a round whose projectile is not known is drawn over its line of fire (m).
 const MAX_APEX_M: f32 = 60.0;
+/// #47: a mortar bomb is drawn as if it left the tube at least this steeply (degrees). Retail's
+/// projectiles leave at 47 to 58, lower the farther they go. On purpose higher, and only to the
+/// eye: the flight takes as long and lands as retail's does. See [`mortar_apex_m`].
+const MORTAR_LAUNCH_MIN_DEG: f32 = 60.0;
 /// The sim's kit-barrage flight: 25 m/s between these limits (s).
 const KIT_FLIGHT_MIN_SECS: f32 = 1.6;
 const KIT_FLIGHT_MAX_SECS: f32 = 4.0;
@@ -122,7 +131,8 @@ const ARC_LAND_MATTRESS: ArtilleryArc = arc(25.0, 30.0, 0.2, 3.0, false);
 /// own thrust, `acceleration` 1).
 const ARC_STURMTIGER: ArtilleryArc = arc(25.0, 12.0, 0.1, 0.5, false);
 
-/// The retail ballistics of a round fired by `name`.
+/// The retail ballistics of a round fired by `name`, for one the world cannot tell the weapon of
+/// (`arc_of_shell`): a kit barrage of the simulation's own, or a picture of one.
 pub(crate) fn retail_arc(name: &str, munition: Munition) -> ArtilleryArc {
     let n = name.to_lowercase();
     let has = |k: &str| n.contains(k);
@@ -162,6 +172,20 @@ pub(crate) fn retail_arc(name: &str, munition: Munition) -> ArtilleryArc {
             _ => ARC_MORTAR,
         }
     }
+}
+
+/// The arc of the projectile round `g` is (`projectile_ext/speed`, `/acceleration`,
+/// `/artillery/*`), when the world knows the weapon that fired it. A flare or a smoke pot that
+/// hardly falls has none.
+fn arc_of_shell(world: &SimWorld, g: &ActiveGrenade) -> Option<ArtilleryArc> {
+    let weapon = world.shell_weapon(g.id)?;
+    world.indirect_shell(weapon)?.arc.filter(|a| a.gravity >= ARC_MIN_GRAVITY)
+}
+
+/// The least a mortar bomb climbs over `dist` metres: a parabola's peak is a quarter of its
+/// range times the tangent of its launch.
+fn mortar_apex_m(dist: f32) -> f32 {
+    dist * MORTAR_LAUNCH_MIN_DEG.to_radians().tan() / 4.0
 }
 
 /// Height (m) of the muzzle, tube or launch rail a round leaves.
@@ -208,6 +232,15 @@ pub(crate) fn round_body(g: &ActiveGrenade, munition: Munition) -> RoundBody {
     }
 }
 
+/// The shell a gun's projectile is, by the bore in its retail name; `None` when it has none.
+pub(crate) fn shell_of_bore(projectile: &str) -> Option<RoundBody> {
+    Some(match crate::weapon_caliber_mm(projectile)? {
+        mm if mm >= 200.0 => RoundBody::SuperHeavyShell,
+        mm if mm >= crate::gun_shells::HEAVY_BORE_MM => RoundBody::HeavyShell,
+        _ => RoundBody::LightShell,
+    })
+}
+
 /// Whether a round comes from beyond the map: a commander card's, or one a squad on the
 /// ground called for but did not fire (the Major's 105 mm guns, the Artillery Officer's
 /// mortars, the Command Valentine's Sextons).
@@ -242,16 +275,22 @@ impl RoundPlan {
     /// [`Self::of`] for a round known to lie on the ground for `rest` seconds before it bursts;
     /// `None` when nobody knows, and its fuse has to tell.
     pub(crate) fn resting(g: &ActiveGrenade, rest: Option<f32>) -> Option<Self> {
+        Self::flown(g, rest, None)
+    }
+
+    /// [`Self::resting`] on the arc its retail projectile flies, when that is known.
+    fn flown(g: &ActiveGrenade, rest: Option<f32>, arc: Option<ArtilleryArc>) -> Option<Self> {
         let munition = munition_of_round(g)?;
         let body = round_body(g, munition);
         Some(Self {
-            flight: round_flight(g, munition, body, rest),
+            flight: round_flight(g, munition, body, rest, arc),
             body,
             munition,
             start: (g.start_x, g.start_z),
             target: (g.target_x, g.target_z),
             fuse_total: g.fuse_total.max(0.05),
             from_tube: false,
+            from_gun: false,
         })
     }
 
@@ -260,7 +299,13 @@ impl RoundPlan {
     /// and how long the retail weapon's delayed fuse leaves the round on the ground
     /// ([`SimWorld::shell_ground_secs`]): 3 s for the HM-38's, 2 s for the M1 81 mm's.
     pub(crate) fn in_world(world: &SimWorld, g: &ActiveGrenade) -> Option<Self> {
-        let mut plan = Self::resting(g, world.shell_weapon(g.id).map(|_| world.shell_ground_secs(g.id)))?;
+        let rest = world.shell_weapon(g.id).map(|_| world.shell_ground_secs(g.id));
+        let mut plan = Self::flown(g, rest, arc_of_shell(world, g))?;
+        if let Some(arc) = world.shell_arc(g.id).filter(|a| crate::is_tank_lob_shell(g, Some(a))) {
+            // #132: by the projectile the gun fires, not by what its crew is called.
+            plan.from_gun = true;
+            plan.body = shell_of_bore(&arc.projectile_stem).unwrap_or(plan.body);
+        }
         if is_anvil_airburst(world, g) {
             plan.munition = Munition::Airburst;
             plan.body = RoundBody::HeavyShell;
@@ -311,6 +356,7 @@ impl RoundPlan {
             target,
             fuse_total: air,
             from_tube: false,
+            from_gun: false,
         }
     }
 
@@ -326,6 +372,7 @@ impl RoundPlan {
             target,
             fuse_total,
             from_tube: false,
+            from_gun: false,
         }
     }
 
@@ -390,14 +437,21 @@ impl RoundPlan {
     }
 }
 
-/// How `g` spends its fuse, `rest` seconds of it on the ground if that is known.
-fn round_flight(g: &ActiveGrenade, munition: Munition, body: RoundBody, rest: Option<f32>) -> RoundFlight {
+/// How `g` spends its fuse, `rest` seconds of it on the ground if that is known, and how high it
+/// goes: as its projectile's own `arc` does, or that of the like of it.
+fn round_flight(
+    g: &ActiveGrenade,
+    munition: Munition,
+    body: RoundBody,
+    rest: Option<f32>,
+    arc: Option<ArtilleryArc>,
+) -> RoundFlight {
     let fuse = g.fuse_total.max(0.05);
     if falls_from_offmap(g) {
         return offmap_flight(fuse, munition);
     }
     let dist = (g.target_x - g.start_x).hypot(g.target_z - g.start_z);
-    let ballistics = retail_arc(&g.source_name, munition);
+    let ballistics = arc.unwrap_or_else(|| retail_arc(&g.source_name, munition));
     let kit = (dist / KIT_FLIGHT_MPS).clamp(KIT_FLIGHT_MIN_SECS, KIT_FLIGHT_MAX_SECS);
     // A delayed-fuse bomb lands on time and goes off later. Without its weapon's word for it, a
     // heavy bomb whose fuse is a second longer than its flight is taken for one.
@@ -417,13 +471,15 @@ fn round_flight(g: &ActiveGrenade, munition: Munition, body: RoundBody, rest: Op
         let natural = kit.max(ballistics.flight_secs(dist).min(MORTAR_FLIGHT_MAX_SECS));
         if fuse <= natural + 0.35 { (0.0, fuse, 0.0) } else { (fuse - natural, natural, 0.0) }
     };
-    let level = FREE_FALL_MPS2 * air * air / 8.0;
+    let peak = arc_apex_m(&ballistics, dist);
+    let peak = if arc.is_some() { peak } else { peak.max(FREE_FALL_MPS2 * air * air / 8.0).min(MAX_APEX_M) };
+    let peak = if body == RoundBody::MortarBomb { peak.max(mortar_apex_m(dist)) } else { peak };
     RoundFlight {
         wait_secs: wait,
         air_secs: air.max(0.05),
         buried_secs: buried,
         muzzle_m: muzzle_height_m(body, g),
-        apex_m: arc_apex_m(&ballistics, dist).max(level).clamp(1.0, MAX_APEX_M),
+        apex_m: peak.max(1.0),
         burst_m: 0.0,
         offmap: false,
     }
@@ -616,8 +672,6 @@ mod tests {
             let p = peak(name);
             assert!((p - want).abs() < want * 0.12, "{name}: {p} m, retail {want} m at 58 m");
         };
-        near("GrW 34", 17.4);
-        near("HM-38", 16.7);
         near("le.IG 18", 43.9);
         near("Pack Howitzer", 38.7);
         near("leFH 18", 13.3);
@@ -625,6 +679,25 @@ mod tests {
         near("Panzerwerfer", 21.6);
         near("Land Mattress", 11.4);
         assert!(peak("Panzerwerfer") > 1.4 * peak("Katyusha"), "the Panzerwerfer lobs, the Katyusha skims");
+    }
+
+    /// #47: every mortar bomb goes up steeply at any range, and never lower than retail's does.
+    #[test]
+    fn issue47_squad_mortars_lob_high() {
+        let mut seen = 0;
+        for g in squad_rounds() {
+            let plan = RoundPlan::of(&g).unwrap();
+            if plan.body != RoundBody::MortarBomb {
+                continue;
+            }
+            seen += 1;
+            let dist = g.target_x.hypot(g.target_z);
+            let climbs = (4.0 * plan.flight.apex_m / dist).atan().to_degrees();
+            assert!((59.9..85.0).contains(&climbs), "{} at {dist} m leaves at {climbs} degrees", g.source_name);
+            let retail = arc_apex_m(&retail_arc(&g.source_name, plan.munition), dist);
+            assert!(plan.flight.apex_m >= retail - 1.0e-3, "{}: {} m, retail {retail}", g.source_name, plan.flight.apex_m);
+        }
+        assert!(seen >= 9, "{seen}");
     }
 
     /// A round queued with a long fuse waits in its tube, unseen, then flies.

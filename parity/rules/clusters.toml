@@ -51,12 +51,6 @@ severity = "combat"
 fix_class = "M"
 note = "Read ability_bag/shared_timer instead of listing squads by hand."
 
-[cluster.vehicle-crush-class]
-title = "Vehicle crush class decided by name"
-severity = "combat"
-fix_class = "S"
-note = "Read crush_ext/default_crush_mode instead of matching parts of a name."
-
 # --- props -------------------------------------------------------------------
 
 [cluster.map-prop-durability]
@@ -66,10 +60,10 @@ fix_class = "M"
 note = "Light and medium props break outright in a blast. Retail gives each one hit points and armor."
 
 [cluster.map-prop-cover-flags]
-title = "Cover objects without direction, shoot-through or special cover types"
+title = "Special cover types, and the cover flags of built defences"
 severity = "combat"
 fix_class = "M"
-note = "The cover table stores a level only. Retail also says whether the cover has a side, lets shots through, or is a trench, bunker or garrison type."
+note = "Map props have retail's level, side and shoot-through flag. Built defences are still classed by kind in code, and trench, bunker and garrison types are not in the table."
 
 [cluster.map-prop-behaviour]
 title = "Other map prop behaviour nothing reads"

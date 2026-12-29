@@ -103,6 +103,7 @@ pub enum Rule {
     OverwatchFirst,
     ChainBarrage,
     DecisionModel,
+    CloseOut,
 }
 
 /// What a rule is called, the levels that play it, and what it does. A rule no level plays
@@ -136,7 +137,7 @@ const fn rule(rule: Rule, key: &'static str, from: u8, to: u8, about: &'static s
 }
 
 /// Every rule, in [`Rule`] order.
-pub static RULES: [RuleInfo; 80] = [
+pub static RULES: [RuleInfo; 81] = [
     rule(
         Rule::MetaCommander,
         "meta-commander",
@@ -699,7 +700,21 @@ pub static RULES: [RuleInfo; 80] = [
         OFF,
         "a small network leans the army toward sectors and units",
     ),
+    rule(
+        Rule::CloseOut,
+        "close-out",
+        // 50.4 +-0.6 of the rubric at level 18 and 51.1 +-0.5 at level 12 one against one,
+        // 49.7 +-0.4 two against two: it costs nothing and gains little.
+        10,
+        20,
+        "a nearly won match is finished with the last victory point, and idle squads guard one",
+    ),
 ];
+
+/// A match is nearly won when the enemy has this few tickets left ...
+const CLOSE_OUT_TICKETS: i32 = 150;
+/// ... or this many fewer than the army.
+const CLOSE_OUT_LEAD: i32 = 150;
 
 /// A set of [`Rule`]s.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1205,7 +1220,10 @@ impl AiM86 {
     }
 
     /// What the score says: with two victory points in hand and the lead, time works for the
-    /// army and the points are guarded; with the tickets running out nothing else counts.
+    /// army and the points are guarded; with the tickets running out nothing else counts. With
+    /// [`Rule::CloseOut`] an army that has nearly won goes for the last point: the tickets run
+    /// out faster. Guarding the points harder while behind on tickets (49.2 +-0.8 of the
+    /// rubric), and pricing one of ours by what is lost with it (48.7 +-1.4), won nothing.
     pub(crate) fn clock(&self, obs: &PlayerObservation) -> Clock {
         if !self.has(Rule::VpClock) {
             return Clock::default();
@@ -1219,19 +1237,25 @@ impl AiM86 {
         };
         let lead = held(true) - held(false);
         let losing = obs.own_vp < obs.enemy_vp && lead <= 0;
-        if losing && obs.own_vp <= 150 {
+        let mut clock = if losing && obs.own_vp <= 150 {
             Clock {
                 take: 1.8,
                 guard: 2.0,
+                ..Clock::default()
             }
         } else if lead > 0 && obs.own_vp >= obs.enemy_vp {
             Clock {
-                take: 1.0,
                 guard: 2.5,
+                ..Clock::default()
             }
         } else {
             Clock::default()
+        };
+        if self.has(Rule::CloseOut) && lead > 0 {
+            clock.close =
+                obs.enemy_vp <= CLOSE_OUT_TICKETS || obs.own_vp - obs.enemy_vp >= CLOSE_OUT_LEAD;
         }
+        clock
     }
 
     /// Points whose flag moves although nobody is to be seen there.

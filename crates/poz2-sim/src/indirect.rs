@@ -9,6 +9,9 @@ pub mod craters;
 pub mod indirect_fire;
 #[cfg(test)]
 pub(crate) mod indirect_fire_tests;
+pub mod lob_hulls;
+#[cfg(test)]
+mod lob_hulls_tests;
 pub mod mortar_pit;
 pub mod retail_barrages;
 #[cfg(test)]

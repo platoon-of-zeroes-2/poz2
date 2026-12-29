@@ -353,3 +353,47 @@ fn the_options_window_edits_the_name_and_shows_the_link() {
         assert_eq!((lobby.player_name.as_str(), lobby.text_edit), ("Anna", None), "closing keeps the name");
     }
 }
+
+/// The name typed on the Profile tab is worn at once; the file gets it when the player saves.
+#[test]
+fn a_name_typed_in_options_is_saved_or_discarded_with_the_rest() {
+    use crate::gui::OptionsModalBtn;
+    use crate::options_draft::tests::Player;
+    use crate::unsaved_prompt::{UnsavedChoice, UnsavedIn};
+    let mut p = Player::new("name", 1920.0, 1080.0);
+    p.app
+        .insert_resource(MainMenu { shown: false })
+        .init_resource::<OnlineState>()
+        .init_resource::<ProfileSetup>()
+        .add_systems(Update, drive_profile_setup.after(crate::gui::handle_options_modal));
+    p.app.world_mut().resource_mut::<LobbyState>().set_player_name("Anna");
+    assert_eq!(p.saved_name().as_deref(), Some("Anna"));
+    let worn = |p: &Player| {
+        let lobby = p.app.world().resource::<LobbyState>();
+        assert_eq!(lobby.player_name, seat_name(lobby));
+        (lobby.player_name.clone(), p.saved_name().unwrap())
+    };
+    let type_boris = |p: &mut Player| {
+        p.open_options();
+        p.press(OptionsModalBtn::Tab(OptionsTab::Profile));
+        click(&mut p.app, ProfileButton::Name);
+        p.app.world_mut().resource_mut::<LobbyState>().text_buffer = "Boris".into();
+    };
+    // Other things of the profile are written meanwhile.
+    type_boris(&mut p);
+    click(&mut p.app, ProfileButton::Name);
+    p.app.world_mut().resource_mut::<LobbyState>().dismiss_profile_setup();
+    assert_eq!(worn(&p), ("Boris".into(), "Anna".into()));
+    p.press(OptionsModalBtn::Cancel);
+    assert_eq!(p.options_window(), (true, true));
+    p.answer(UnsavedIn::Options, UnsavedChoice::Discard);
+    assert_eq!((p.options_window(), worn(&p)), ((false, false), ("Anna".into(), "Anna".into())));
+
+    // Still in the field: Cancel asks about it, and Save & Close takes it.
+    type_boris(&mut p);
+    p.press(OptionsModalBtn::Cancel);
+    assert_eq!(p.options_window(), (true, true));
+    p.answer(UnsavedIn::Options, UnsavedChoice::KeepEditing);
+    p.press(OptionsModalBtn::SaveAndClose);
+    assert_eq!((p.options_window(), worn(&p)), ((false, false), ("Boris".into(), "Boris".into())));
+}

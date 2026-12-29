@@ -44,18 +44,9 @@ impl SimWorld {
         attacker_id: SquadId,
         tx: f32,
         tz: f32,
-    ) {
-        let (u_lat, u_depth) = (self.next_rand_f32(), self.next_rand_f32());
-        let (land_x, land_z) = attacker
-            .weapon
-            .scatter_point(attacker.x, attacker.z, tx, tz, u_lat, u_depth)
-            .map(|(px, pz)| {
-                (
-                    tx + (px - tx) * attacker.bulletin_mods.scatter,
-                    tz + (pz - tz) * attacker.bulletin_mods.scatter,
-                )
-            })
-            .unwrap_or((tx + (u_lat - 0.5) * 3.0, tz + (u_depth - 0.5) * 3.0));
+        aim: crate::indirect::shell_flight::LobAim,
+    ) -> u32 {
+        let (land_x, land_z) = self.lob_landing(attacker, tx, tz, aim);
         let dist = dist_sq(attacker.x, attacker.z, land_x, land_z).sqrt();
         let mut arc = self
             .retail_projectile_arc(M8_SHELL_PROJECTILE)
@@ -101,5 +92,6 @@ impl SimWorld {
         if let Some(a) = self.squads.get_mut(&attacker_id) {
             a.last_combat_tick = Some(self.tick);
         }
+        id
     }
 }

@@ -187,7 +187,7 @@ pub fn enemy_hq_centroid(world: &SimWorld, player: PlayerId) -> Option<(f32, f32
         sz += b.z;
         n += 1;
     }
-    (n > 0).then(|| (sx / n as f32, sz / n as f32))
+    (n > 0).then_some((sx / n as f32, sz / n as f32))
 }
 
 /// Opening yaw of a match for the local `player`, from this client's own camera
@@ -421,7 +421,7 @@ pub fn update_rts_camera(
             let yaw = opening_camera_yaw(&sim.world, sim.local_player_id, face);
             cam.yaw = yaw;
             cam.pitch = DEFAULT_CAMERA_PITCH;
-            cam.distance = DEFAULT_CAMERA_DISTANCE;
+            cam.distance = crate::opening_camera_distance(options.as_deref());
             runtime.home_yaw = yaw;
             runtime.match_key = Some(key);
         }
@@ -432,7 +432,7 @@ pub fn update_rts_camera(
     if reset_button.iter().any(|i| *i == Interaction::Pressed) {
         cam.yaw = runtime.home_yaw;
         cam.pitch = DEFAULT_CAMERA_PITCH;
-        cam.distance = DEFAULT_CAMERA_DISTANCE;
+        cam.distance = crate::opening_camera_distance(options.as_deref());
     }
 
     // Reset camera tilt (Backspace) or rotation (Backspace x2) per retail CoH2 defaults!
@@ -489,7 +489,7 @@ pub fn update_rts_camera(
             .as_deref()
             .map(|sim| sim.world.map().heightfield.sample_world(0.0, 0.0));
         cam.focus = Vec3::new(0.0, home_focus_y(cam.base_elevation, origin), 0.0);
-        cam.distance = DEFAULT_CAMERA_DISTANCE;
+        cam.distance = crate::opening_camera_distance(options.as_deref());
         cam.yaw = runtime.home_yaw;
         cam.pitch = DEFAULT_CAMERA_PITCH;
     }

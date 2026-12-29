@@ -932,8 +932,19 @@ impl SquadUpgrade {
         crate::squad_upgrade_install_secs(self)
     }
 
-    /// Handheld weapons a soldier carries: they take one of the squad's two weapon slots,
-    /// drop on the battlefield when the carrier falls, and any infantry squad can pick them up.
+    /// Weapon slots the package needs free and fills
+    /// (`required_slot_item_size.required_free_slot_size`).
+    pub fn weapon_slots(self) -> u8 {
+        match self {
+            Self::Ptrs | Self::Dp28 | Self::Stg44 | Self::Panzerschreck => 2,
+            up if up.is_droppable_weapon() => 1,
+            _ => 0,
+        }
+    }
+
+    /// Handheld weapons that can lie on the battlefield: one may fall with its carrier, and
+    /// any infantry squad with a free slot can pick it up. The Volksgrenadiers' StG 44s
+    /// (`slot_item_bag.drop_rate` 0) fill slots as well but never leave the squad.
     pub fn is_droppable_weapon(self) -> bool {
         matches!(
             self,
@@ -944,7 +955,6 @@ impl SquadUpgrade {
                 | Self::Panzerschreck
                 | Self::Bar
                 | Self::Bazooka
-                | Self::Stg44
                 | Self::Bren
                 | Self::Piat
         )
@@ -1962,7 +1972,7 @@ impl CommanderSquadUpgrade {
     /// out of slot accounting.
     pub fn weapon_slots(self) -> u8 {
         match self {
-            Self::CaptainBar | Self::LieutenantBazooka => 1,
+            Self::CaptainBar | Self::LieutenantBazooka | Self::ConscriptPtrs => 1,
             Self::ParatrooperM1919 | Self::ParatrooperThompson | Self::ParatrooperBazooka => 2,
             _ => 0,
         }
@@ -3330,13 +3340,16 @@ impl FieldDefenseKind {
         matches!(self, Self::LandMine | Self::TellerMine | Self::SMineField)
     }
 
-    /// Authentic CoH2 build rules per faction, squad role, and selected commander.
+    /// Authentic CoH2 build rules per faction and squad role: what is open from the start.
     /// Soviet Combat Engineers start with TM-35 Mines and Barbed Wire only; Tank Traps,
-    /// Bunkers/MG Nests, Mortar Pits, and PaK 43s are faction- or commander-specific.
+    /// Bunkers/MG Nests, Mortar Pits, and PaK 43s are faction- or commander-specific. A
+    /// commander opens nothing here: his items are retail rows of the squad's own menu. What
+    /// one squad may build, its own menu included, is
+    /// [`crate::SimWorld::squad_buildable_defenses`].
     pub fn can_build(
         faction: Faction,
         role: SquadRole,
-        commander: Option<CommanderId>,
+        _commander: Option<CommanderId>,
         kind: FieldDefenseKind,
     ) -> bool {
         // Milestone 53 (BUG-091): only the items each retail builder menu lists with no
@@ -3345,7 +3358,6 @@ impl FieldDefenseKind {
         // rows once their commander upgrade is bought
         // ([`crate::SimWorld::squad_retail_constructions`]); before, any commander at all
         // opened Wehrmacht tank traps and the PaK 43.
-        let has_cmdr = commander.is_some();
         if kind.is_resource_cache() {
             return Self::builds_resource_caches(faction, role);
         }
@@ -3402,8 +3414,11 @@ impl FieldDefenseKind {
                 },
                 Faction::UsForces => match kind {
                     Self::BarbedWire | Self::TankTrap | Self::Bunker => true,
-                    Self::LandMine => has_cmdr,
-                    Self::Sandbags
+                    // Retail `rear_echelon_squad_mp` lays the M7 (`m7_mines_mp`), a retail row
+                    // of its own, and no M6 under any commander. Assault Engineers have the M6
+                    // (`aef_mine_mp`) from their own rows.
+                    Self::LandMine
+                    | Self::Sandbags
                     | Self::MortarPit
                     | Self::Pak43
                     | Self::SlitTrench

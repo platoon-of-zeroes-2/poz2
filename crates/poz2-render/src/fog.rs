@@ -10,7 +10,7 @@
 //!   under the border lines only, [`TERRITORY_LINE_LIFT_M`] over the ground (and over the
 //!   water where the ground is flooded). Sector borders only, the way retail draws them on the
 //!   battlefield (M31, JD: "sectors should be shaded on minimap, but not on map, just
-//!   the borders"). Thin dashed neutral and owned borders, the solid frontline between
+//!   the borders"). Thin dashed neutral and owned borders, the twin stripes of the front between
 //!   the two teams and a solid cut-off border that pulses; the ground inside a sector
 //!   carries no tint. The shaded sectors live on the minimap and tactical map
 //!   (`minimap.rs`). The 2 m `TRTY` cells are smoothed into rounded shapes
@@ -71,18 +71,25 @@ use crate::{FogPov, SimResource, accessibility};
 /// filtering plus [`soften_patch`] keep circles round at any zoom.
 const TEX_WIDTH: usize = 512;
 const TEX_HEIGHT: usize = 512;
+/// Texel of the territory lines, fine enough for the 0.44 m line and its dashes. On the
+/// shroud's own grid a texel of a large map is a metre, and the dashes of the neutral borders
+/// smeared into white blobs that read as mist on the ground.
+const TERRITORY_TEXEL_M: f32 = 0.4;
+/// Most texels along the longer side of that layer: a cut-off border pulses in it 15 times a
+/// second, and each step uploads the whole of it.
+const TERRITORY_TEX_MOST: f32 = 1024.0;
 /// Quads across the playable area. 96×96 follows the heightfield without a huge mesh.
 const MESH_SEGMENTS: usize = 96;
-/// Lift of the fog sheet above the visible surface. Road ribbons sit at +0.06 m and
-/// decals at +0.045 m; 0.48 m also keeps grass, rubble and other low clutter under the
+/// Lift of the fog sheet above the visible surface. Road ribbons sit at +0.02 m and
+/// decals at +0.015 m; 0.48 m also keeps grass, rubble and other low clutter under the
 /// shroud. M82: each vertex takes the highest surface within one sheet step
 /// ([`SurfaceGrid::max_in`]), so the lift is a floor, never eaten by a bank or a pool.
 const SHROUD_LIFT: f32 = 0.48;
 /// M82: lift of the territory border lines above the ground they are draped on. The
 /// line mesh uses the terrain's own vertices and triangles, so this only has to beat
-/// depth precision; the lines then lie on the ground like the decals (+0.045 m) and run
+/// depth precision; the lines then lie on the ground like the decals (+0.015 m) and run
 /// under walls and props instead of floating at knee height.
-pub(crate) const TERRITORY_LINE_LIFT_M: f32 = 0.05;
+pub(crate) const TERRITORY_LINE_LIFT_M: f32 = 0.03;
 /// Blend order of the territory lines: after the water sheets (3), before the fog (8),
 /// which therefore still darkens them.
 const TERRITORY_DEPTH_BIAS: f32 = 5.0;
@@ -147,7 +154,6 @@ const HEDGE_CELL_M: f32 = 16.0;
 /// Cap on buckets per axis, so a stray far-off prop cannot blow up the grid.
 const HEDGE_MAX_CELLS: usize = 256;
 
-const FRONTLINE_RGB: [u8; 3] = [255, 214, 90];
 const CUTOFF_RGB: [u8; 3] = [255, 142, 30];
 /// Sector border strokes (M30): crisp retail line colours, a clean light grey for
 /// neutral ground; M71: the steel blue and dark red of `attrib/ui_territory`, blue for the
@@ -165,8 +171,13 @@ const BORDER_NEUTRAL_ALPHA: f32 = 0.42;
 /// line is one texel of box-filtered coverage, so it stays continuous but thin.
 const BORDER_HALF_M: f32 = 0.22;
 const BORDER_MIN_HALF_PX: f32 = 0.5;
+/// #84: a front is two solid stripes, one on each owner's ground: how far the middle of each
+/// lies from the shared edge. No retail field sets it (`ui_territory` has one line per owner).
+/// Never under [`BORDER_TWIN_MIN_OFFSET_PX`], so the two colours keep texels of their own.
+const BORDER_TWIN_OFFSET_M: f32 = 0.40;
+const BORDER_TWIN_MIN_OFFSET_PX: f32 = 0.75;
 /// World-space dash of the neutral and owned sector borders: 2.2 m drawn, 1.4 m gap,
-/// measured along the border. Frontline and cut-off borders stay solid warnings.
+/// measured along the border. Fronts and cut-off borders stay solid warnings.
 pub(crate) const BORDER_DASH_ON_M: f32 = 2.2;
 pub(crate) const BORDER_DASH_GAP_M: f32 = 1.4;
 /// Cut-off border pulse (M31): the solid orange warning line breathes between
@@ -176,8 +187,8 @@ const CUTOFF_PULSE_MIN: f32 = 0.35;
 /// The pulse re-uploads the sheet at most this often (15 Hz), and only while a
 /// cut-off border is on the map.
 const CUTOFF_PULSE_INTERVAL: f32 = 1.0 / 15.0;
-/// Retail capture radius of a strategic point, in metres (`capture_radius` 9.6 m).
-pub(crate) const CAPTURE_RADIUS_M: f32 = 9.6;
+/// Radius of the capture circle that is drawn: the one the simulation counts in (#142).
+pub(crate) use poz2_sim::POINT_CAPTURE_RADIUS_M as CAPTURE_RADIUS_M;
 /// Half-width of the dark backing band painted under every capture circle, so the
 /// 3D ring always has contrast over any ground.
 const CAPTURE_HALO_HALF_M: f32 = 0.7;
@@ -494,14 +505,15 @@ pub fn spawn_fog_shroud_over_ice(
 
     // M82: the territory lines lie on the ground, on a mesh of their own that is filled
     // in once the capture points are known ([`sync_territory_mesh`]).
+    let (line_w, line_h) = territory_texels(playable_width, playable_height);
     let mut territory_image = Image::new(
         Extent3d {
-            width: width as u32,
-            height: height as u32,
+            width: line_w as u32,
+            height: line_h as u32,
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
-        vec![0u8; width * height * 4],
+        vec![0u8; line_w * line_h * 4],
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
     );
@@ -551,13 +563,20 @@ pub fn spawn_fog_shroud_over_ice(
     state.territory_mesh = territory_mesh;
     state.surface = surface;
     if let Some(grid) = map.territory.as_ref() {
-        state.sectors = sheet_sectors(grid, playable_width, playable_height, width, height);
+        state.sectors = sheet_sectors(grid, playable_width, playable_height, line_w, line_h);
         state.sector_ids = state.sectors.present();
     }
     state
 }
 
-/// Smoothed sectors for the shroud sheet: texel centres span the playable rect.
+/// Width and height of the territory line texture on a map of `pw` by `ph` metres. Its texels
+/// are square: the lines are measured in them.
+fn territory_texels(pw: f32, ph: f32) -> (usize, usize) {
+    let texel = TERRITORY_TEXEL_M.max(pw.max(ph) / TERRITORY_TEX_MOST);
+    ((pw / texel).round() as usize, (ph / texel).round() as usize)
+}
+
+/// Smoothed sectors for the territory lines: texel centres span the playable rect.
 fn sheet_sectors(
     grid: &TerritoryGrid,
     pw: f32,
@@ -565,12 +584,76 @@ fn sheet_sectors(
     width: usize,
     height: usize,
 ) -> SmoothSectors {
-    smooth_sectors(grid, pw, ph, width, height, SECTOR_BOX_M, |px, py| {
+    let mut sectors = smooth_sectors(grid, pw, ph, width, height, SECTOR_BOX_M, |px, py| {
         Some((
             -pw * 0.5 + (px as f32 + 0.5) / width as f32 * pw,
             -ph * 0.5 + (py as f32 + 0.5) / height as f32 * ph,
         ))
-    })
+    });
+    measure_borders(&mut sectors, pw / width.max(1) as f32);
+    sectors
+}
+
+/// Work out how far along its border each texel of a line lies, from one end of the border to
+/// the other. The dashes are laid out by it. Measured along a compass direction instead, they
+/// fell apart into beads wherever a border ran between two of those.
+fn measure_borders(s: &mut SmoothSectors, texel_m: f32) {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    /// Steps to the texels round about, and their lengths in thousandths of a texel. With the
+    /// knight's moves a slanting border comes out no more than three hundredths too long.
+    const STEPS: [(isize, isize, u32); 16] = {
+        const D: u32 = 1414;
+        const K: u32 = 2236;
+        [
+            (1, 0, 1000), (-1, 0, 1000), (0, 1, 1000), (0, -1, 1000),
+            (1, 1, D), (1, -1, D), (-1, 1, D), (-1, -1, D),
+            (1, 2, K), (1, -2, K), (-1, 2, K), (-1, -2, K),
+            (2, 1, K), (2, -1, K), (-2, 1, K), (-2, -1, K),
+        ]
+    };
+    let (w, h) = (s.width, s.height);
+    // The stroke and its soft rim, and half a texel more to hold it together.
+    let reach_m = (BORDER_HALF_M / texel_m).max(BORDER_MIN_HALF_PX) * texel_m + texel_m;
+    let pair = |i: usize| (s.near[i].min(s.far[i]), s.near[i].max(s.far[i]));
+    let on_line = |i: usize| s.near[i] != s.far[i] && s.edge_m[i] <= reach_m;
+    // The texels of the same border a step from `i`, and how far off.
+    let beside = |i: usize| {
+        STEPS.into_iter().filter_map(move |(dx, dy, length)| {
+            let x = (i % w).checked_add_signed(dx).filter(|&x| x < w)?;
+            let y = (i / w).checked_add_signed(dy).filter(|&y| y < h)?;
+            let n = y * w + x;
+            (on_line(n) && pair(n) == pair(i)).then_some((n, length))
+        })
+    };
+    // From `start` through its whole border; the texel reached last is the farthest.
+    let sweep = |start: usize, from: &mut [u32]| {
+        let mut heap = BinaryHeap::from([Reverse((0u32, start))]);
+        from[start] = 0;
+        let mut last = start;
+        while let Some(Reverse((far, i))) = heap.pop() {
+            if far > from[i] {
+                continue;
+            }
+            last = i;
+            for (n, length) in beside(i) {
+                if far + length < from[n] {
+                    from[n] = far + length;
+                    heap.push(Reverse((far + length, n)));
+                }
+            }
+        }
+        last
+    };
+    let mut anywhere = vec![u32::MAX; w * h];
+    let mut along = vec![u32::MAX; w * h];
+    for i in 0..w * h {
+        if on_line(i) && anywhere[i] == u32::MAX {
+            let end = sweep(i, &mut anywhere);
+            sweep(end, &mut along);
+        }
+    }
+    s.along_m = along.into_iter().map(|far| if far == u32::MAX { 0.0 } else { far as f32 * 1.0e-3 * texel_m }).collect();
 }
 
 /// Bilinear, clamped sampling for the shroud sheet. Nearest filtering would put the
@@ -2113,6 +2196,9 @@ pub(crate) struct SmoothSectors {
     /// Metres from the texel centre to the contour between `near` and `far`, `>= 0`;
     /// `f32::INFINITY` where the smoothing kernel sees one sector only.
     pub(crate) edge_m: Vec<f32>,
+    /// Metres along its border of each texel on or beside a line ([`measure_borders`]); only the
+    /// lines on the ground are measured, elsewhere it is empty.
+    along_m: Vec<f32>,
 }
 
 impl SmoothSectors {
@@ -2237,6 +2323,7 @@ pub(crate) fn smooth_sectors(
         near: vec![0; n],
         far: vec![0; n],
         edge_m: vec![f32::INFINITY; n],
+        along_m: Vec::new(),
     };
     let box_m = box_m.max(1.0e-3);
     let reach = 1.5 * box_m;
@@ -2342,7 +2429,8 @@ struct SectorLook {
 /// colorblind palette change.
 /// Returns whether any texel changed.
 fn rebuild_territory(fog: &mut FogShroudState, world: &SimWorld, local_team: u8) -> bool {
-    if fog.sectors.near.len() != fog.width * fog.height || fog.width == 0 {
+    let (width, height) = (fog.sectors.width, fog.sectors.height);
+    if width == 0 || height == 0 {
         return false;
     }
     let mut looks = [SectorLook::default(); 256];
@@ -2367,7 +2455,7 @@ fn rebuild_territory(fog: &mut FogShroudState, world: &SimWorld, local_team: u8)
         return false;
     }
     fog.territory_key = key;
-    let texel_m = fog.playable_width / fog.width as f32;
+    let texel_m = fog.playable_width / width as f32;
     let (mut fresh, cutoff) = paint_territory_borders(&fog.sectors, &looks, texel_m);
     let points: Vec<(f32, f32)> = world.points.iter().map(|p| (p.x, p.z)).collect();
     paint_capture_halos(
@@ -2375,8 +2463,8 @@ fn rebuild_territory(fog: &mut FogShroudState, world: &SimWorld, local_team: u8)
         &points,
         fog.playable_width,
         fog.playable_height,
-        fog.width,
-        fog.height,
+        width,
+        height,
     );
     // The pulse scales each cut-off texel from what the halos left there.
     fog.cutoff_texels = cutoff
@@ -2451,11 +2539,23 @@ fn rgba(rgb: [u8; 3], alpha: f32) -> [u8; 4] {
     [rgb[0], rgb[1], rgb[2], quantize(alpha)]
 }
 
-/// Border colour where sector `here` meets sector `there`.
+/// Do the grounds of two teams meet here?
+fn is_front(here: SectorLook, there: SectorLook) -> bool {
+    matches!((here.owner, there.owner), (Some(a), Some(b)) if a != b)
+}
+
+/// Coverage of the stripe on this side of a front, `edge_px` texels from the shared edge.
+fn twin_cover(edge_px: f32, texel_m: f32) -> f32 {
+    let half_px = (BORDER_HALF_M / texel_m).max(BORDER_MIN_HALF_PX);
+    let mid_px = (BORDER_TWIN_OFFSET_M / texel_m).max(BORDER_TWIN_MIN_OFFSET_PX);
+    line_cover((edge_px - mid_px).abs(), half_px)
+}
+
+/// Border colour on the ground of sector `here` where it meets sector `there`. Each side of a
+/// front wears the colour of its own owner.
 fn border_texel(here: SectorLook, there: SectorLook) -> [u8; 4] {
-    match (here.owner, there.owner) {
-        (Some(a), Some(b)) if a != b => return rgba(FRONTLINE_RGB, BORDER_FRONT_ALPHA),
-        _ => {}
+    if is_front(here, there) {
+        return here.owner.and_then(team_border_rgb).map_or([0; 4], |rgb| rgba(rgb, BORDER_FRONT_ALPHA));
     }
     if (here.owner.is_some() && here.cut_off) || (there.owner.is_some() && there.cut_off) {
         return rgba(CUTOFF_RGB, BORDER_CUTOFF_ALPHA);
@@ -2466,69 +2566,10 @@ fn border_texel(here: SectorLook, there: SectorLook) -> [u8; 4] {
     }
 }
 
-/// Neutral and owned borders are dashed; the frontline between the two teams and a
-/// cut-off border stay solid so they read as warnings.
+/// Neutral and owned borders are dashed; the two stripes of a front and a cut-off border stay
+/// solid so they read as warnings.
 fn border_dashed(here: SectorLook, there: SectorLook) -> bool {
-    if let (Some(a), Some(b)) = (here.owner, there.owner)
-        && a != b
-    {
-        return false;
-    }
-    !((here.owner.is_some() && here.cut_off) || (there.owner.is_some() && there.cut_off))
-}
-
-/// Unit tangent of the sector border through texel `i`, from the gradient of the signed
-/// contour distance over the neighbours that straddle the same pair of sectors. Falls
-/// back to `(1, 0)` where the border cannot be resolved.
-fn border_tangent(s: &SmoothSectors, i: usize) -> (f32, f32) {
-    let (w, h) = (s.width, s.height);
-    if w == 0 || i >= s.near.len() {
-        return (1.0, 0.0);
-    }
-    let (a, b) = (s.near[i], s.far[i]);
-    let (lo, hi) = (a.min(b), a.max(b));
-    let signed = |j: usize| -> Option<f32> {
-        let (n, f) = (s.near[j], s.far[j]);
-        let e = s.edge_m[j];
-        if n.min(f) != lo || n.max(f) != hi || n == f || !e.is_finite() {
-            return None;
-        }
-        Some(if n == lo { e } else { -e })
-    };
-    let Some(c) = signed(i) else {
-        return (1.0, 0.0);
-    };
-    let (x, y) = (i % w, i / w);
-    let at = |dx: isize, dy: isize| -> Option<f32> {
-        let nx = x.checked_add_signed(dx).filter(|&v| v < w)?;
-        let ny = y.checked_add_signed(dy).filter(|&v| v < h)?;
-        signed(ny * w + nx)
-    };
-    let diff = |plus: Option<f32>, minus: Option<f32>| match (plus, minus) {
-        (Some(p), Some(m)) => (p - m) * 0.5,
-        (Some(p), None) => p - c,
-        (None, Some(m)) => c - m,
-        (None, None) => 0.0,
-    };
-    let gx = diff(at(1, 0), at(-1, 0));
-    let gz = diff(at(0, 1), at(0, -1));
-    let len = gx.hypot(gz);
-    // NaN takes the fallback too.
-    if len.is_nan() || len <= 1.0e-6 {
-        return (1.0, 0.0);
-    }
-    (-gz / len, gx / len)
-}
-
-/// Metres along a border with unit tangent `(tx, tz)` at world `(wx, wz)`: the position
-/// projected on the tangent's major axis, so it advances one metre per metre of border
-/// and never depends on the distance from the map origin.
-fn border_dash_coord(wx: f32, wz: f32, tx: f32, tz: f32) -> f32 {
-    if tx.abs() >= tz.abs() {
-        wx / tx.abs().max(1.0e-3)
-    } else {
-        wz / tz.abs().max(1.0e-3)
-    }
+    !is_front(here, there) && !border_is_cutoff(here, there)
 }
 
 /// Coverage of the border dash at `s` metres along the border: [`BORDER_DASH_ON_M`]
@@ -2568,9 +2609,7 @@ fn unpremul(p: Premul) -> [u8; 4] {
 
 /// Is the border between `here` and `there` the cut-off warning line?
 fn border_is_cutoff(here: SectorLook, there: SectorLook) -> bool {
-    if let (Some(a), Some(b)) = (here.owner, there.owner)
-        && a != b
-    {
+    if is_front(here, there) {
         return false;
     }
     (here.owner.is_some() && here.cut_off) || (there.owner.is_some() && there.cut_off)
@@ -2579,7 +2618,9 @@ fn border_is_cutoff(here: SectorLook, there: SectorLook) -> bool {
 /// The battlefield territory layer: border lines only, never an interior tint (M31).
 /// Borders are a thin 0.44 m line ([`BORDER_HALF_M`]) with an anti-aliased rim on the
 /// rounded sector shapes, dashed along the border for neutral and owned sectors
-/// ([`border_dash_cover`]). Every texel away from a border is fully transparent.
+/// ([`border_dash_cover`]). Where two teams meet, a solid stripe of each one's colour runs on
+/// its own side of the edge ([`twin_cover`]). Every texel away from a border is fully
+/// transparent.
 #[cfg(test)]
 fn paint_territory_layer(
     sectors: &SmoothSectors,
@@ -2619,15 +2660,17 @@ fn paint_territory_borders(
         let edge_px = sectors.edge_m[i] / texel_m;
         // The stroke with a one-texel anti-aliased rim; neutral and owned borders are
         // dashed in world space.
-        let mut cover = line_cover(edge_px, half_px);
+        let mut cover = if is_front(here, there) {
+            twin_cover(edge_px, texel_m)
+        } else {
+            line_cover(edge_px, half_px)
+        };
         if cover <= 0.0 {
             continue;
         }
         if border_dashed(here, there) {
-            let (x, y) = (i % width, i / width);
-            let (tx, tz) = border_tangent(sectors, i);
-            let (wx, wz) = ((x as f32 + 0.5) * texel_m, (y as f32 + 0.5) * texel_m);
-            cover *= border_dash_cover(border_dash_coord(wx, wz, tx, tz), texel_m);
+            let along = sectors.along_m.get(i).copied().unwrap_or(BORDER_DASH_ON_M * 0.5);
+            cover *= border_dash_cover(along, texel_m);
         }
         if cover <= 0.0 {
             continue;
@@ -2724,7 +2767,7 @@ fn upload_territory(
         return;
     }
     if fog.territory_repaint {
-        territory_bytes_into(&mut image.data, &fog.territory, fog.width, fog.height);
+        territory_bytes_into(&mut image.data, &fog.territory, fog.sectors.width, fog.sectors.height);
         fog.territory_repaint = false;
     } else {
         for &(i, _) in &fog.cutoff_texels {
@@ -2750,6 +2793,14 @@ pub(crate) fn territory_bytes_into(data: &mut [u8], territory: &[[u8; 4]], width
             continue;
         }
         let (x, y) = (i % width, i / width);
+        // Nearly all of the layer is far from any line.
+        let (x0, x1) = (x.saturating_sub(1), (x + 1).min(width - 1));
+        let lined = (y.saturating_sub(1)..=(y + 1).min(height - 1))
+            .any(|ny| territory[ny * width + x0..=ny * width + x1].iter().any(|n| n[3] != 0));
+        if !lined {
+            data[dst..dst + 4].copy_from_slice(&[0; 4]);
+            continue;
+        }
         let (mut sum, mut weight) = ([0u32; 3], 0u32);
         for ny in y.saturating_sub(1)..=(y + 1).min(height - 1) {
             for nx in x.saturating_sub(1)..=(x + 1).min(width - 1) {
@@ -3134,7 +3185,8 @@ fn build_shroud_mesh_over(
             let b = a + 1;
             let c = ((iz + 1) * verts_x + ix) as u32;
             let d = c + 1;
-            // Counter-clockwise winding facing +Y, matching the terrain mesh.
+            // Counter-clockwise winding facing +Y, matching the terrain mesh. `fog_shade.wgsl`
+            // works out the sheet's height from the same split.
             indices.extend_from_slice(&[a, c, b, b, c, d]);
         }
     }
@@ -3166,7 +3218,8 @@ fn territory_placeholder_mesh() -> Mesh {
 }
 
 /// Texels of the territory layer a border line or a capture halo can ever paint,
-/// whoever owns the sectors: the whole stroke under the dashes, and every halo band.
+/// whoever owns the sectors: the whole stroke under the dashes, both stripes of a front, and
+/// every halo band.
 pub(crate) fn territory_line_mask(
     sectors: &SmoothSectors,
     points: &[(f32, f32)],
@@ -3182,7 +3235,9 @@ pub(crate) fn territory_line_mask(
     if sectors.near.len() == width * height {
         let half_px = (BORDER_HALF_M / texel_m).max(BORDER_MIN_HALF_PX);
         for (i, m) in mask.iter_mut().enumerate() {
-            *m = sectors.near[i] != sectors.far[i] && line_cover(sectors.edge_m[i] / texel_m, half_px) > 0.0;
+            let edge_px = sectors.edge_m[i] / texel_m;
+            *m = sectors.near[i] != sectors.far[i]
+                && (line_cover(edge_px, half_px) > 0.0 || twin_cover(edge_px, texel_m) > 0.0);
         }
     }
     let outer = CAPTURE_RADIUS_M + CAPTURE_HALO_HALF_M + texel_m;
@@ -3404,13 +3459,16 @@ pub(crate) mod tests {
         let row = h / 2;
         // M31: the interior of an owned sector carries no tint on the battlefield.
         assert_eq!(layer[row * w + 12], [0; 4]);
-        // The contour sits exactly on the cell edge at x = 32: the thin (one-texel) solid
-        // frontline straddles it, half of the stroke in each of the two texels.
-        let front = rgba(FRONTLINE_RGB, BORDER_FRONT_ALPHA);
+        // The contour sits exactly on the cell edge at x = 32: a solid stripe of each owner's
+        // colour runs on its own side of it.
+        let front = rgba(BORDER_TEAM0_RGB, BORDER_FRONT_ALPHA);
         let dist = |a: [u8; 4], rgb: [u8; 3]| -> i32 {
             (0..3).map(|c| (a[c] as i32 - rgb[c] as i32).abs()).sum()
         };
-        for x in [31, 32] {
+        for (x, own, other) in [
+            (31, BORDER_TEAM0_RGB, BORDER_TEAM1_RGB),
+            (32, BORDER_TEAM1_RGB, BORDER_TEAM0_RGB),
+        ] {
             let t = layer[row * w + x];
             assert!(t[3] as i32 >= front[3] as i32 / 2, "x={x}: {t:?}");
             assert!(
@@ -3418,7 +3476,7 @@ pub(crate) mod tests {
                 "x={x}: a thin stroke, not a two-texel band"
             );
             assert!(
-                dist(t, FRONTLINE_RGB) < dist(t, BORDER_TEAM0_RGB),
+                dist(t, own) < dist(t, other),
                 "x={x}: {t:?}"
             );
         }
@@ -3429,9 +3487,9 @@ pub(crate) mod tests {
             "{cut:?}"
         );
         assert!(cut[3] as i32 >= rgba(CUTOFF_RGB, BORDER_CUTOFF_ALPHA)[3] as i32 / 2);
-        // One texel off the contour the stroke is already gone: crisp, no wide band,
-        // and no wash behind it.
-        for x in [29, 30, 33, 34] {
+        // Two texels off the contour the stripes are already gone: crisp, no wide band,
+        // and no wash behind them.
+        for x in [28, 29, 34, 35] {
             assert_eq!(layer[row * w + x], [0; 4], "x={x}");
         }
         // The cut-off sector has no hatch or tint inside: only its border warns.
@@ -3458,7 +3516,7 @@ pub(crate) mod tests {
         owned[1].owner = Some(0);
         let mut front = owned;
         front[2].owner = Some(1);
-        for (tex, texel_m) in [(256usize, 0.25f32), (64, 1.0)] {
+        for (tex, texel_m) in [(256usize, 0.25f32), (128, 0.5)] {
             let sectors = sheet_sectors(&grid, 64.0, 64.0, tex, tex);
             let layer = paint_territory_layer(&sectors, &neutral, texel_m);
             // Across the line: only the stroke paints neutral ground, so its footprint is
@@ -3518,52 +3576,88 @@ pub(crate) mod tests {
                     .max()
                     .unwrap();
                 assert!(
-                    peak as i32 >= rgba(FRONTLINE_RGB, BORDER_FRONT_ALPHA)[3] as i32 / 2,
+                    peak as i32 >= rgba(BORDER_TEAM0_RGB, BORDER_FRONT_ALPHA)[3] as i32 / 2,
                     "texel {texel_m}: frontline row {row} has a gap"
                 );
             }
         }
     }
 
-    /// The dash runs along the border whatever its direction: the tangent follows a
-    /// diagonal contour and the dash coordinate advances one metre per metre of border.
+    /// Two sectors side by side, split at the middle of a 64 m map, held by these teams.
+    fn front_of(left: u8, right: u8) -> (TerritoryGrid, [SectorLook; 256]) {
+        let grid = TerritoryGrid { width: 2, height: 1, sectors: vec![1, 2] };
+        let mut looks = [SectorLook::default(); 256];
+        looks[1].owner = Some(left);
+        looks[2].owner = Some(right);
+        (grid, looks)
+    }
+
+    /// #84: where the grounds of two teams meet, a stripe of each one's colour runs on its own
+    /// side of the edge, along its whole length.
     #[test]
-    fn border_dash_follows_the_border_direction() {
+    fn a_front_is_two_stripes_each_in_the_colour_of_its_own_ground() {
+        for (left, right) in [(0u8, 1u8), (1, 0)] {
+            let (grid, looks) = front_of(left, right);
+            for (tex, texel_m) in [(256usize, 0.25f32), (64, 1.0)] {
+                let sectors = sheet_sectors(&grid, 64.0, 64.0, tex, tex);
+                let layer = paint_territory_layer(&sectors, &looks, texel_m);
+                for row in 0..tex {
+                    let mut lit = [0; 2];
+                    for x in 0..tex {
+                        let t = layer[row * tex + x];
+                        if t[3] == 0 {
+                            continue;
+                        }
+                        let side = usize::from(x >= tex / 2);
+                        let own = team_border_rgb([left, right][side]).unwrap();
+                        assert!((0..3).all(|c| t[c].abs_diff(own[c]) <= 2), "{texel_m} ({x}, {row}): {t:?}");
+                        lit[side] += 1;
+                    }
+                    assert!(lit[0] > 0 && lit[1] > 0, "{texel_m} row {row}: {lit:?}");
+                }
+                if texel_m < 0.5 {
+                    // Fine enough to see the ground between them.
+                    let row = &layer[tex * (tex / 2)..][..tex];
+                    let core = row.iter().map(|t| t[3]).max().unwrap();
+                    assert!(row[tex / 2][3] < core && row[tex / 2 - 1][3] < core, "a gap at the edge");
+                }
+            }
+        }
+    }
+
+    /// The sheet is cut once, before anybody owns anything: it has room for every front.
+    #[test]
+    fn every_front_texel_lies_on_the_line_sheet() {
+        let (grid, looks) = front_of(0, 1);
+        for (tex, texel_m) in [(256usize, 0.25f32), (64, 1.0)] {
+            let sectors = sheet_sectors(&grid, 64.0, 64.0, tex, tex);
+            let layer = paint_territory_layer(&sectors, &looks, texel_m);
+            let sheet = territory_line_mask(&sectors, &[], 64.0, 64.0);
+            assert!(layer.iter().any(|t| t[3] > 0));
+            assert!(layer.iter().zip(&sheet).all(|(t, &on)| t[3] == 0 || on), "{texel_m}");
+        }
+    }
+
+    /// A border is measured from one end to the other, a metre for each metre of it.
+    #[test]
+    fn a_border_is_measured_from_end_to_end() {
         let n = 32usize;
-        let sectors: Vec<u8> = (0..n * n)
-            .map(|i| if i % n >= i / n { 1 } else { 2 })
-            .collect();
-        let grid = TerritoryGrid {
-            width: n,
-            height: n,
-            sectors,
-        };
+        let sectors = (0..n * n).map(|i| if i % n >= i / n { 1 } else { 2 }).collect();
+        let grid = TerritoryGrid { width: n, height: n, sectors };
         let tex = 256usize;
         let smooth = sheet_sectors(&grid, 64.0, 64.0, tex, tex);
-        let mut checked = 0;
-        for i in (0..tex * tex).step_by(37) {
-            let (x, y) = (i % tex, i / tex);
-            if !(40..216).contains(&x) || !(40..216).contains(&y) {
-                continue;
-            }
-            if smooth.near[i] == smooth.far[i] || smooth.edge_m[i] > 0.5 {
-                continue;
-            }
-            let (tx, tz) = border_tangent(&smooth, i);
-            assert!((tx.hypot(tz) - 1.0).abs() < 1.0e-3);
-            // The border runs along x == z.
-            assert!(
-                (tx.abs() - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.12 && tx * tz > 0.0,
-                "({x}, {y}) tangent ({tx}, {tz})"
-            );
-            checked += 1;
+        // It runs beside x == z, 90.5 m from corner to corner.
+        let at = |y: usize| {
+            let row = y * tex..(y + 1) * tex;
+            let i = row.min_by(|&a, &b| smooth.edge_m[a].total_cmp(&smooth.edge_m[b])).unwrap();
+            smooth.along_m[i]
+        };
+        let turned = at(240) < at(15);
+        for k in (15..240).step_by(7) {
+            let along = k as f32 * 0.25 * std::f32::consts::SQRT_2;
+            let want = if turned { 90.51 - along } else { along };
+            assert!((at(k) - want).abs() < 1.5, "{k}: {} m, not {want}", at(k));
         }
-        assert!(checked > 10, "{checked}");
-        // One metre along a 45° border moves the coordinate by one metre.
-        let t = std::f32::consts::FRAC_1_SQRT_2;
-        let a = border_dash_coord(10.0, 10.0, t, t);
-        let b = border_dash_coord(10.0 + t, 10.0 + t, t, t);
-        assert!(((b - a) - 1.0).abs() < 1.0e-4);
         // The dash: full on its centre, empty mid-gap, anti-aliased at its ends.
         assert_eq!(border_dash_cover(BORDER_DASH_ON_M * 0.5, 0.25), 1.0);
         assert_eq!(
@@ -3609,7 +3703,9 @@ pub(crate) mod tests {
         for (tex, texel_m) in [(256usize, 0.25f32), (64, 1.0)] {
             let sectors = sheet_sectors(&grid, 64.0, 64.0, tex, tex);
             let (layer, cutoff) = paint_territory_borders(&sectors, &looks, texel_m);
-            let rim_m = BORDER_HALF_M.max(BORDER_MIN_HALF_PX * texel_m) + texel_m;
+            let rim_m = BORDER_TWIN_OFFSET_M.max(BORDER_TWIN_MIN_OFFSET_PX * texel_m)
+                + BORDER_HALF_M.max(BORDER_MIN_HALF_PX * texel_m)
+                + texel_m;
             let mut interior = 0usize;
             let mut lit = 0usize;
             for i in 0..tex * tex {
@@ -3751,7 +3847,7 @@ pub(crate) mod tests {
         looks[1].owner = Some(0);
         looks[2].owner = Some(1);
         let layer = paint_territory_layer(&smooth, &looks, texel_m);
-        let line_a = rgba(FRONTLINE_RGB, BORDER_FRONT_ALPHA)[3] as i32;
+        let line_a = rgba(BORDER_TEAM0_RGB, BORDER_FRONT_ALPHA)[3] as i32;
         for row in [64usize, 100, 128, 171, 200] {
             let alphas: Vec<i32> = (0..tex).map(|x| layer[row * tex + x][3] as i32).collect();
             let rims = alphas.iter().filter(|&&a| a > 5 && a < line_a - 5).count();
@@ -3769,6 +3865,63 @@ pub(crate) mod tests {
                 alphas.contains(&line_a),
                 "row {row}: a solid line core"
             );
+        }
+    }
+
+    /// The dashes of a neutral border are thin and apart on a map of any official size. On the
+    /// shroud's 512 texels they were a metre wide on Hamburg and ran together into white mist.
+    #[test]
+    fn neutral_borders_stay_thin_dashes_on_large_maps() {
+        for (pw, ph) in [(256.0, 256.0), (448.0, 448.0), (512.0, 384.0)] {
+            let (w, h) = territory_texels(pw, ph);
+            let texel = pw / w as f32;
+            assert!(texel <= 0.51 && (ph / h as f32 - texel).abs() < 0.01, "{pw}x{ph}: {w}x{h}");
+            assert!(w.max(h) <= TERRITORY_TEX_MOST as usize);
+            let grid = TerritoryGrid { width: 2, height: 1, sectors: vec![1, 2] };
+            let sectors = sheet_sectors(&grid, pw, ph, w, h);
+            let layer = paint_territory_layer(&sectors, &[SectorLook::default(); 256], texel);
+            let across = |y: usize| layer[y * w..(y + 1) * w].iter().map(|t| f32::from(t[3]) / 255.0 / BORDER_NEUTRAL_ALPHA).sum::<f32>() * texel;
+            let widths: Vec<f32> = (h / 4..h * 3 / 4).map(across).collect();
+            let widest = widths.iter().copied().fold(0.0, f32::max);
+            assert!((0.35..0.6).contains(&widest), "{pw}x{ph}: a line {widest:.2} m wide");
+            let gaps = widths.iter().filter(|&&m| m < 0.05).count() as f32 / widths.len() as f32;
+            let gap = BORDER_DASH_GAP_M / (BORDER_DASH_ON_M + BORDER_DASH_GAP_M);
+            assert!(gaps > gap * 0.6, "{pw}x{ph}: only {gaps:.2} of the border is gap");
+        }
+    }
+
+    /// A slanting border has dashes as long as a straight one, however far from the middle of
+    /// the map it runs: each used to fall apart into beads.
+    #[test]
+    fn slanting_borders_have_whole_dashes() {
+        let cells = 200usize;
+        for (run, rise) in [(1, 1), (3, 1), (1, 4), (5, 2), (2, 5), (7, 3)] {
+            let sectors = (0..cells * cells).map(|i| if (i % cells) * rise >= (i / cells) * run { 1 } else { 2 }).collect();
+            let grid = TerritoryGrid { width: cells, height: cells, sectors };
+            let (size, tex) = (400.0, 1000);
+            let smooth = sheet_sectors(&grid, size, size, tex, tex);
+            let layer = paint_territory_layer(&smooth, &[SectorLook::default(); 256], 0.4);
+            // Along the border, a texel at a time: how often a dash begins.
+            let len = (run as f32).hypot(rise as f32);
+            let (dx, dz) = (run as f32 / len, rise as f32 / len);
+            let steps = 0.95 * tex as f32 / dx.max(dz);
+            let lit = |along: f32| {
+                (-8..=8).map(|k| k as f32 * 0.5).any(|side| {
+                    let (x, y) = (along * dx - side * dz, along * dz + side * dx);
+                    x >= 0.0 && y >= 0.0 && layer[(y as usize).min(tex - 1) * tex + (x as usize).min(tex - 1)][3] > 50
+                })
+            };
+            let on: Vec<bool> = (20..steps as usize).map(|i| lit(i as f32)).collect();
+            let begun = on.windows(2).filter(|w| !w[0] && w[1]).count() as f32;
+            let want = on.len() as f32 * 0.4 / (BORDER_DASH_ON_M + BORDER_DASH_GAP_M);
+            assert!((begun / want - 1.0).abs() < 0.2, "{run}:{rise}: {begun} dashes where {want:.0} fit");
+            // And each is as long as the next: no beads, no double ones.
+            let runs: Vec<(bool, usize)> = on.chunk_by(|a, b| a == b).map(|run| (run[0], run.len())).collect();
+            for &(lit, texels) in &runs[1..runs.len() - 1] {
+                let metres = texels as f32 * 0.4;
+                let usual = if lit { BORDER_DASH_ON_M } else { BORDER_DASH_GAP_M };
+                assert!((metres - usual).abs() < 1.0, "{run}:{rise}: {metres:.1} m of {usual} (drawn: {lit})");
+            }
         }
     }
 
@@ -3829,8 +3982,10 @@ pub(crate) mod tests {
                     assert_eq!(border_texel(none, owned(team)), want, "{palette:?}");
                     assert_eq!(border_texel(owned(team), owned(team)), want, "{palette:?}");
                 }
+                // On a front each side of the edge wears its own.
+                assert_eq!(border_texel(owned(0), owned(1)), rgba(ours, BORDER_FRONT_ALPHA), "{palette:?}");
+                assert_eq!(border_texel(owned(1), owned(0)), rgba(theirs, BORDER_FRONT_ALPHA), "{palette:?}");
                 // Lines that belong to no side keep their colours.
-                assert_eq!(border_texel(owned(0), owned(1)), rgba([255, 214, 90], BORDER_FRONT_ALPHA));
                 assert_eq!(border_texel(none, none), rgba([218, 222, 226], BORDER_NEUTRAL_ALPHA));
                 let cut = SectorLook { cut_off: true, ..owned(0) };
                 assert_eq!(border_texel(cut, none), rgba([255, 142, 30], BORDER_CUTOFF_ALPHA));
@@ -4603,7 +4758,7 @@ pub(crate) mod tests {
                 radius: 5.0,
                 hp: 800.0,
                 max_hp: 800.0,
-                occupant: None,
+                occupants: Vec::new(),
                 destroyed: false,
                 num_slots: 6,
                 num_squad_slots: 1,
@@ -4911,7 +5066,7 @@ pub(crate) mod tests {
             radius: 6.0,
             hp: 800.0,
             max_hp: 800.0,
-            occupant: None,
+            occupants: Vec::new(),
             destroyed: false,
             num_slots: 6,
             num_squad_slots: 1,
@@ -4986,6 +5141,7 @@ pub(crate) mod tests {
             hp: 400.0,
             max_hp: 400.0,
             blocks_infantry: true,
+            ..Default::default()
         }
     }
 
@@ -5860,7 +6016,7 @@ pub(crate) mod tests {
         let near: Vec<u8> = (0..n).map(|i| if wx(i % texels) < border_x { 1 } else { 2 }).collect();
         let edge_m: Vec<f32> = (0..n).map(|i| (wx(i % texels) - border_x).abs()).collect();
         let far: Vec<u8> = (0..n).map(|i| if edge_m[i] < 3.0 { 3 - near[i] } else { near[i] }).collect();
-        SmoothSectors { width: texels, height: texels, near, far, edge_m }
+        SmoothSectors { width: texels, height: texels, near, far, edge_m, along_m: Vec::new() }
     }
 
     /// M82: territory lines lie on the ground. They were painted on the fog sheet, a
@@ -5945,7 +6101,7 @@ pub(crate) mod tests {
         assert!((at(0.0, 20.0) - (6.0 + TERRITORY_LINE_LIFT_M)).abs() < 1e-4, "on the bank: {}", at(0.0, 20.0));
 
         // No lines, nothing to draw.
-        let none = SmoothSectors { width: 128, height: 128, near: vec![1; 128 * 128], far: vec![1; 128 * 128], edge_m: vec![f32::INFINITY; 128 * 128] };
+        let none = SmoothSectors { width: 128, height: 128, near: vec![1; 128 * 128], far: vec![1; 128 * 128], edge_m: vec![f32::INFINITY; 128 * 128], along_m: Vec::new() };
         assert_eq!(m82_indices(&build_territory_mesh(&surface, &none, &[], 64.0, 64.0)).len(), 3, "the placeholder");
     }
 
@@ -6065,6 +6221,7 @@ pub(crate) mod tests {
         assert!(fog_material.depth_bias > line_material.depth_bias);
         let line_image = images.get(&state.territory_image).expect("line image");
         assert!(line_image.data.iter().all(|b| *b == 0), "clear until the first territory paint");
-        assert_eq!(line_image.data.len(), images.get(&state.image_handle).unwrap().data.len());
+        let (w, h) = territory_texels(256.0, 256.0);
+        assert_eq!(line_image.data.len(), w * h * 4);
     }
 }

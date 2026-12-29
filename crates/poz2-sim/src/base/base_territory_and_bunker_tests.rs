@@ -1716,6 +1716,11 @@ fn live_structure_guns_nearby_suppression_matches() {
             (got.0 - want.0).abs() < 1e-4 && (got.1 - want.1).abs() < 1e-4,
             "{stem}: {got:?}, live {want:?}"
         );
+        let point_blank = rgd
+            .root
+            .get_path(&["weapon_bag", "behaviour", "point_blank"])
+            .and_then(poz2_rgd::RgdValue::as_bool);
+        assert_eq!(Some(gun.point_blank), point_blank, "{stem}");
     }
 }
 

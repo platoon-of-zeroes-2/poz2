@@ -9,17 +9,20 @@
 //! The local seat alone is not a copy: its army is the player's choice ([`SessionView::army`]),
 //! published by [`super::session_room`] and changed by the server only when the player changes
 //! teams or the matchmaker settled it.
+//!
+//! The host sets the room up with the controls of their own lobby ([`may_set_up`]): the map, the
+//! AI, the seats and how many there are, and who can find it. A server on another build gets none
+//! of that, since it would hang up on a message it does not know.
 
-use poz2_net::{NetMsg, SeatStatus, SessionLobby, SessionPhase, SessionSeat, SpectatorPolicy};
+use poz2_net::{NetMsg, SeatStatus, SessionLobby, SessionPhase, SessionSeat, SpectatorPolicy, TeamSize};
 
-use super::online::OnlineState;
 use super::session_room::{can_start, is_ready, recent_notes, countdown_line, teams_open};
 use super::widgets::{set_text, text};
 use super::*;
 use crate::SessionPeerBridge;
 use crate::chat_ping::ChatState;
 use crate::main_menu::MainMenu;
-use crate::player_cards::{PlayerCardView, compact_badge_text, spawn_odds_bar};
+use crate::player_cards::{PlayerCardView, spawn_odds_bar};
 
 /// Ids for the places of a team that has fewer seats than the other; no session seat has them.
 const NO_SEAT_ID: u8 = 0xE0;
@@ -50,21 +53,45 @@ pub struct SessionView {
     pub(super) watch: Option<SpectatorPolicy>,
     /// The host's own setting ([`LobbyState::watch_policy`]) went to the server.
     watch_offered: bool,
-    /// The match browser was asked which build this room's server runs.
-    build_asked: bool,
+    /// Why the session's map cannot be played here.
+    map_problem: Option<String>,
     /// Messages for the server, sent by [`sync_session_view`].
     outbox: Vec<NetMsg>,
-    leaving: bool,
+    pub(super) leaving: bool,
+    /// The player leaves for a lobby of their own ([`super::host_mode`]) and not for the menu.
+    pub(super) to_own_lobby: bool,
+    /// The players of a lobby hosted on a player's own machine are on their way here
+    /// ([`super::host_mode`]): nobody starts the match, and a lost room leads back to that lobby.
+    pub(super) moving: bool,
+    /// The host changed the room by hand, so it is not their own lobby's setup any more.
+    pub(super) set_up_here: bool,
 }
 
 impl SessionView {
-    fn hosting(&self) -> bool {
+    pub(super) fn hosting(&self) -> bool {
         self.me.is_some() && self.session.lobby_host == self.me
     }
 
     /// The host may set the match up: before the draft, the countdown and the match.
     pub(super) fn sets_rules(&self) -> bool {
         self.hosting() && !self.session.is_automatch && teams_open(&self.session)
+    }
+
+    /// The server takes the messages of [`may_set_up`].
+    pub(super) fn takes_setup(&self) -> bool {
+        self.sets_rules()
+            && self.session.launch_countdown_ms.is_none()
+            && self.session.same_build(&poz2_version::wire_version())
+    }
+
+    /// Why the session's map cannot be played here.
+    pub(super) fn map_problem(&self) -> Option<&str> {
+        self.map_problem.as_deref()
+    }
+
+    /// The army the player fields here.
+    pub(super) fn army(&self) -> &str {
+        &self.army
     }
 
     /// The map of the match is not settled yet.
@@ -74,13 +101,22 @@ impl SessionView {
 
     /// What the room waits for.
     pub(super) fn status(&self) -> String {
-        session_room::room_status(&self.session, self.me)
+        if self.moving {
+            return "The players of the old lobby are on their way here.".into();
+        }
+        let status = session_room::room_status(&self.session, self.me);
+        self.map_problem().map_or(status.clone(), |problem| format!("{problem}\n{status}"))
     }
 }
 
 /// Send `msg` to the session's server.
 fn ask(state: &mut LobbyState, msg: NetMsg) {
     if let Some(view) = state.session_view.as_mut() {
+        view.set_up_here |= matches!(
+            msg,
+            NetMsg::SetMap { .. } | NetMsg::SetTeamSize { .. } | NetMsg::SetSeatAi { .. } | NetMsg::SetMapSides { .. }
+                | NetMsg::SwitchTeam { .. }
+        );
         view.outbox.push(msg);
     }
 }
@@ -89,12 +125,24 @@ fn ask(state: &mut LobbyState, msg: NetMsg) {
 // The session's seats as the lobby's
 // ---------------------------------------------------------------------------------------
 
-/// The catalog path of the session's map.
+/// The catalog path of the session's map: the file of that very name, and no other.
 pub(crate) fn map_path(session: &SessionLobby, catalog: &[MapCatalogEntry]) -> Option<String> {
     let stem = session.map.as_deref().filter(|m| !m.is_empty())?.to_ascii_lowercase();
-    let named = |entry: &&MapCatalogEntry| scenario_stem(&entry.scenario_path) == stem;
-    let like = |entry: &&MapCatalogEntry| entry.scenario_path.to_ascii_lowercase().contains(&stem);
-    catalog.iter().find(named).or_else(|| catalog.iter().find(like)).map(|entry| entry.scenario_path.clone())
+    catalog.iter().find(|entry| scenario_stem(&entry.scenario_path) == stem).map(|entry| entry.scenario_path.clone())
+}
+
+/// The session's map as the game here loads it, or why it cannot. It is never a map of the
+/// player's own. Without a catalog (no game files were read) there is nothing to miss it in, so
+/// the server's name for it stands.
+pub(crate) fn playable_map(session: &SessionLobby, catalog: &[MapCatalogEntry]) -> Result<String, String> {
+    let Some(stem) = session.map.as_deref().filter(|m| !m.is_empty()) else {
+        return Err("The server has not said which map is played.".into());
+    };
+    match map_path(session, catalog) {
+        Some(path) => Ok(path),
+        None if catalog.is_empty() => Ok(stem.to_string()),
+        None => Err(format!("You do not have this server's map: {stem}")),
+    }
 }
 
 fn slot_of(seat: &SessionSeat, team: u8) -> LobbySlot {
@@ -193,9 +241,12 @@ pub(super) fn project(state: &mut LobbyState, session: &SessionLobby, me: Option
                 start_pressed_at: None,
                 watch: None,
                 watch_offered: false,
-                build_asked: false,
+                map_problem: None,
                 outbox: Vec::new(),
                 leaving: false,
+                to_own_lobby: false,
+                moving: false,
+                set_up_here: false,
             });
         }
     }
@@ -209,7 +260,11 @@ fn seat_all(state: &mut LobbyState) {
     if let Some(own) = slots.iter_mut().find(|slot| Some(slot.player_id) == view.me) {
         own.faction_code.clone_from(&view.army);
     }
-    let map = map_path(&view.session, &state.catalog).unwrap_or_else(|| view.stash.map.clone());
+    // Before a draft has settled on one there is no map; one that is not installed is named.
+    let (map, map_problem) = match playable_map(&view.session, &state.catalog) {
+        Ok(path) => (path, None),
+        Err(why) => (view.session.map.clone().unwrap_or_default(), (!view.map_open()).then_some(why)),
+    };
     let (rules, swapped) = (view.session.rules.clone(), view.session.sides_swapped);
     if state.selected_map_path != map {
         state.selected_map_path.clone_from(&map);
@@ -224,6 +279,9 @@ fn seat_all(state: &mut LobbyState) {
     lobby.started = false;
     lobby.active_mods.clear();
     lobby.mod_set_hash.clear();
+    if let Some(view) = state.session_view.as_mut() {
+        view.map_problem = map_problem;
+    }
     reconcile_loadout(state);
 }
 
@@ -235,7 +293,22 @@ pub(super) fn restore(state: &mut LobbyState) {
     state.draft_map_path.clone_from(&state.selected_map_path);
     state.faction_picker_slot = None;
     state.loadout_open = false;
+    // Who came and went in a lobby hosted here meanwhile.
+    pull_host_lobby(state);
     reconcile_loadout(state);
+}
+
+/// The player's own lobby, while the session's is shown.
+pub(super) fn kept_aside(state: &LobbyState) -> Option<MatchLobbyConfig> {
+    state.session_view.as_ref().map(|view| view.stash.lobby.clone())
+}
+
+/// Go back to `lobby` after the session, instead of the one kept aside so far.
+pub(super) fn keep_aside(state: &mut LobbyState, lobby: MatchLobbyConfig) {
+    if let Some(view) = state.session_view.as_mut() {
+        view.stash.map.clone_from(&lobby.map_path);
+        view.stash.lobby = lobby;
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -250,7 +323,182 @@ pub(super) fn army_is_settled(state: &LobbyState, idx: usize) -> Option<&'static
     if view.session.is_automatch {
         return Some(QUEUED_ARMY);
     }
-    (!is_local_human(state, idx)).then_some("Everybody picks their own army here.")
+    if is_local_human(state, idx) {
+        return None;
+    }
+    if !seat_is_tactical_cpu(state, idx as u8) {
+        return Some("Everybody picks their own army here.");
+    }
+    (!may_set_up(state)).then_some("The host picks the armies of the AI.")
+}
+
+// ---------------------------------------------------------------------------------------
+// What the host does
+// ---------------------------------------------------------------------------------------
+
+/// The player here sets this session's room up: map, AI, seats and size, as in a lobby of their
+/// own. Not while a start is counted down to, and not on a server of another build.
+pub(super) fn may_set_up(state: &LobbyState) -> bool {
+    state.session_view.as_ref().is_some_and(SessionView::takes_setup)
+}
+
+/// The seats are the player's to fill: in their own lobby (a LAN host's included), or in the
+/// session they set up.
+pub(super) fn may_fill_seats(state: &LobbyState) -> bool {
+    may_set_up(state) || !state.hosted_elsewhere()
+}
+
+/// A seat of a session that nobody plays from, or the AI does: the host's to change.
+pub(super) fn seat_without_person(state: &LobbyState, idx: usize) -> bool {
+    seat_at(state, idx).is_some_and(|seat| seat.ai_difficulty.is_some() || seat.status == SeatStatus::Open)
+}
+
+/// The host closed the seat.
+pub(super) fn is_closed(state: &LobbyState, idx: usize) -> bool {
+    seat_at(state, idx).is_some_and(|seat| seat.closed)
+}
+
+/// Seat `idx` of a session is there for whoever comes.
+pub(super) fn is_free(state: &LobbyState, idx: usize) -> bool {
+    seat_at(state, idx).is_some_and(SessionSeat::is_free)
+}
+
+/// The sizes a room can have, smallest first.
+const SIZES: [TeamSize; 4] = TeamSize::AUTOMATCH;
+
+/// Why the people in the room do not fit into a `size`.
+fn does_not_fit(view: &SessionView, size: TeamSize) -> Option<String> {
+    let people = |team: u8| {
+        let seats = view.session.seats.iter().filter(|seat| seat.team.min(1) == team);
+        seats.filter(|seat| seat.ai_difficulty.is_none() && seat.status != SeatStatus::Open).count()
+    };
+    let team = (0..2u8).find(|team| people(*team) > size.per_team())?;
+    Some(format!("Team {} has {} players, too many for a {}.", team + 1, people(team), size.label()))
+}
+
+/// Ask the server for `entry`'s map, and for no more seats than it has.
+pub(super) fn set_map(state: &mut LobbyState, path: &str) {
+    let Some(view) = state.session_view.as_ref().filter(|view| view.takes_setup()) else {
+        state.status_text = NOT_YOURS.into();
+        return;
+    };
+    let Some(entry) = catalog_entry(state, path) else {
+        state.status_text = "A server's match needs a map from the list.".into();
+        return;
+    };
+    let holds = SIZES.into_iter().rev().find(|size| size.seats() <= entry.max_players as usize).unwrap_or(SIZES[0]);
+    let shrink = holds.seats() < view.session.team_size.seats();
+    if let Some(why) = does_not_fit(view, holds).filter(|_| shrink) {
+        state.status_text = format!("{} is a {} map. {why}", entry.display_name, holds.label());
+        return;
+    }
+    let (map, name) = (scenario_stem(path), entry.display_name.clone());
+    if shrink {
+        ask(state, NetMsg::SetTeamSize { size: holds });
+    }
+    ask(state, NetMsg::SetMap { map });
+    state.status_text = format!("Setting the map to {name}...");
+}
+
+/// Make a room the player has just come into one of `size` on the map at `path`, if the server's
+/// players can know it.
+pub(super) fn bring_map(state: &mut LobbyState, size: TeamSize, path: &str) {
+    let Some(view) = &state.session_view else { return };
+    let map = catalog_entry(state, path).map(|entry| scenario_stem(&entry.scenario_path));
+    if view.session.team_size != size {
+        ask(state, NetMsg::SetTeamSize { size });
+    }
+    if let Some(map) = map {
+        ask(state, NetMsg::SetMap { map });
+    }
+}
+
+/// How many seats the room has, for its button.
+pub(super) fn size_label(state: &LobbyState) -> String {
+    state.session_view.as_ref().map_or_else(String::new, |view| format!("SIZE: {}", view.session.team_size.label()))
+}
+
+/// The next `larger` or smaller size of the room, if the people in it fit. The host's map stays as
+/// long as it has the seats; the server would replace one it does not know for that size.
+pub(super) fn step_size(state: &mut LobbyState, larger: bool) {
+    let Some(view) = state.session_view.as_ref().filter(|view| view.takes_setup()) else {
+        state.status_text = NOT_YOURS.into();
+        return;
+    };
+    let now = view.session.team_size;
+    let at = SIZES.iter().position(|size| *size == now).unwrap_or_default();
+    let next = if larger { at.checked_add(1) } else { at.checked_sub(1) };
+    let Some(size) = next.and_then(|at| SIZES.get(at)).copied() else {
+        let end = if larger { "larger" } else { "smaller" };
+        state.status_text = format!("There is no {end} match than a {}.", now.label());
+        return;
+    };
+    if let Some(why) = does_not_fit(view, size) {
+        state.status_text = why;
+        return;
+    }
+    let map = map_path(&view.session, &state.catalog);
+    let seats = map.as_ref().and_then(|path| catalog_entry(state, path)).map(|entry| entry.max_players as usize);
+    let kept = view.session.map.clone().filter(|_| seats.is_some_and(|seats| seats >= size.seats()));
+    ask(state, NetMsg::SetTeamSize { size });
+    state.status_text = match kept {
+        Some(_) => format!("Making the room a {}...", size.label()),
+        None => format!("Making the room a {}. The server picks a map for it...", size.label()),
+    };
+    if let Some(map) = kept {
+        ask(state, NetMsg::SetMap { map });
+    }
+}
+
+const NOT_YOURS: &str = "Only the host sets the room up, before the match starts.";
+
+/// Give seat `idx` to the AI at `level`, playing `army` or whatever it plays already.
+pub(super) fn seat_ai(state: &mut LobbyState, idx: usize, level: u8, army: Option<String>) -> bool {
+    set_seat(state, idx, Some(level), army, false)
+}
+
+/// Take the AI from seat `idx`, which is open to people then, or `closed`.
+pub(super) fn empty_seat(state: &mut LobbyState, idx: usize, closed: bool) -> bool {
+    set_seat(state, idx, None, None, closed)
+}
+
+fn set_seat(state: &mut LobbyState, idx: usize, difficulty: Option<u8>, faction: Option<String>, closed: bool) -> bool {
+    if !may_set_up(state) || !seat_without_person(state, idx) {
+        state.status_text = NOT_YOURS.into();
+        return false;
+    }
+    let player_id = state.lobby.slots[idx].player_id;
+    ask(state, NetMsg::SetSeatAi { player_id, difficulty, faction, closed });
+    true
+}
+
+/// The Controller button of a seat without a person: the AI, open, closed.
+pub(super) fn cycle_seat(state: &mut LobbyState, idx: usize) {
+    if seat_is_tactical_cpu(state, idx as u8) {
+        if empty_seat(state, idx, false) {
+            state.status_text = "Opening the seat...".into();
+        }
+    } else if is_closed(state, idx) {
+        add_ai(state, idx);
+    } else if empty_seat(state, idx, true) {
+        state.status_text = "Closing the seat...".into();
+    }
+}
+
+/// Seat a computer at the level the player gives the one in that place.
+pub(super) fn add_ai(state: &mut LobbyState, idx: usize) -> bool {
+    let Some(id) = state.lobby.slots.get(idx).map(|seat| seat.player_id) else { return false };
+    let level = state.profiles.seat_ai_level(id);
+    let asked = seat_ai(state, idx, level, None);
+    if asked {
+        state.status_text = "Adding a computer player...".into();
+    }
+    asked
+}
+
+/// Show the room in the match list, or take it off.
+pub(super) fn set_listed(state: &mut LobbyState, listed: bool) {
+    ask(state, NetMsg::SetListed { listed });
 }
 
 /// Field `code`'s army in this session, whatever side the others are on.
@@ -308,16 +556,6 @@ pub(super) fn offer_watch_policy(state: &mut LobbyState) {
     }
 }
 
-/// Whether the session of `peer` is run by this very build: hosted right here, listed so in the
-/// match browser, or telling of a setting only this build has.
-fn same_build(peer: &poz2_net::GamePeer, session: &SessionLobby, online: Option<&OnlineState>) -> bool {
-    let room = format!("{:016x}", session.session_id);
-    peer.hosted().is_some()
-        || peer.spectator_policy() != SpectatorPolicy::default()
-        || online.is_some_and(|online| {
-            online.rows.iter().any(|row| row.listing.room_id == room && row.compatible())
-        })
-}
 
 /// Whether the player here may send seat `idx` to the other team.
 pub(super) fn may_switch_team(view: &SessionView, seat: &LobbySlot) -> bool {
@@ -366,9 +604,9 @@ pub(super) fn main_button(view: &SessionView) -> MainButton {
     if session.launch_countdown_ms.is_some() {
         return MainButton::Cancel;
     }
-    match (view.hosting(), can_start(session, view.me).1) {
-        (true, true) => MainButton::Start,
-        (true, false) => MainButton::Blocked,
+    match (view.hosting(), can_start(session, view.me).1 && view.map_problem.is_none()) {
+        (true, true) if !view.moving => MainButton::Start,
+        (true, _) => MainButton::Blocked,
         (false, _) => MainButton::Wait,
     }
 }
@@ -410,7 +648,7 @@ pub(super) fn press_main_button(state: &mut LobbyState) {
         MainButton::Cancel if start_countdown::is_double_click(view.start_pressed_at) => {}
         MainButton::Cancel => ask(state, NetMsg::CancelStart),
         MainButton::DraftBoard => state.ranked.open = true,
-        MainButton::Blocked | MainButton::Wait => state.status_text = session_room::room_status(&view.session, view.me),
+        MainButton::Blocked | MainButton::Wait => state.status_text = view.status(),
     }
 }
 
@@ -465,19 +703,21 @@ pub(super) fn name_suffix(state: &LobbyState, idx: usize) -> &'static str {
     }
 }
 
-/// The line under a player's name: rank, party and country, and whether they are ready.
+/// The line under a player's name: party and country, and whether they are ready. Their rank and
+/// the star of a verified player stand around the name already ([`super::seat_names`]).
 pub(super) fn seat_line(state: &LobbyState, idx: usize) -> (String, Color) {
     let Some(seat) = seat_at(state, idx) else { return (String::new(), MUTED) };
     let (word, tint) = match (seat.ai_difficulty, seat.status) {
         (Some(level), _) => (format!("AI level {level}"), MUTED),
+        _ if seat.closed => ("nobody can sit here".to_string(), MUTED),
         (None, SeatStatus::Open) if seat.name.is_empty() => ("waiting for a player".to_string(), MUTED),
         (None, SeatStatus::Open) => ("joining...".to_string(), MUTED),
         (None, SeatStatus::Connected) if seat.ready => ("READY".to_string(), ONLINE),
         (None, SeatStatus::Connected) => ("in the lobby".to_string(), MUTED),
         _ => ("connection lost".to_string(), VERSION_RED_EDGE),
     };
-    let rank = seat.card.as_ref().map(|_| compact_badge_text(&PlayerCardView::from_net(seat))).filter(|r| !r.is_empty());
-    (rank.map_or(word.clone(), |rank| format!("{rank}  \u{b7}  {word}")), tint)
+    let from = seat.card.as_ref().map(|_| PlayerCardView::from_net(seat).party_and_country()).filter(|from| !from.is_empty());
+    (from.map_or(word.clone(), |from| format!("{from}  \u{b7}  {word}")), tint)
 }
 
 /// Blocks of the lobby that belong to a session.
@@ -576,23 +816,44 @@ pub(crate) fn sync_session_view(
     mut bridge: ResMut<SessionPeerBridge>,
     mut menu: ResMut<MainMenu>,
     mut chat: ResMut<ChatState>,
-    mut online: Option<ResMut<OnlineState>>,
+    online: Option<ResMut<online::OnlineState>>,
 ) {
     if lobby.session_view.as_ref().is_some_and(|view| view.leaving) {
         bridge.detach();
         lobby.status_text = "Left the match.".into();
     }
     if !bridge.is_attached() {
+        // The room was shown, and the map it began on is missing.
+        let mut was_here: Option<Option<String>> = None;
         // A match that has begun without its server goes on with what it was launched with.
         if lobby.session_view.is_some() && lobby.open && lobby.pending_launch.is_none() {
+            let stays = lobby.session_view.as_ref().is_some_and(|view| view.to_own_lobby || view.moving);
+            // The match began on a map this player does not have.
+            let lacked_map = lobby.session_view.as_ref().and_then(|view| view.map_problem.clone()).filter(|why| *why == bridge.status);
             restore(&mut lobby);
-            menu.shown = true;
+            was_here = Some(lacked_map);
+            menu.shown = !stays;
+        }
+        if !lobby.open || lobby.pending_launch.is_some() {
+            // The screen of the match says what became of it.
+            bridge.lost = None;
+        } else if let Some(Some(problem)) = &was_here {
+            // Nobody else knows of this one, not even the War Room of a match the queue found.
+            bridge.lost = None;
+            if let Some(mut online) = online {
+                online.session_lost(format!("{problem}. The match goes on without you."));
+            }
+        } else if let Some(mut online) = online.filter(|online| bridge.lost.is_some() && !online.says_what_became_of_it()) {
+            // The menu shows it, where the player is now.
+            let why = bridge.take_lost();
+            let what = if was_here.is_some() { "Out of the room" } else { "Could not join" };
+            online.session_lost(format!("{what}: {why}"));
         }
     } else if !bridge.world_ready && !bridge.awaiting_launch && lobby.pending_launch.is_none() {
         let session = bridge.lobby.as_ref().filter(|session| session.phase.hides_enemy_loadouts());
         let (me, watch) = bridge.peer.as_ref().map_or((None, None), |peer| {
             let peer = peer.lock().unwrap_or_else(|poison| poison.into_inner());
-            let known = session.is_some_and(|session| same_build(&peer, session, online.as_deref()));
+            let known = session.is_some_and(|session| session.same_build(&poz2_version::wire_version()));
             (peer.player_id(), known.then(|| peer.spectator_policy()))
         });
         if let Some(session) = session {
@@ -600,22 +861,16 @@ pub(crate) fn sync_session_view(
             project(&mut lobby, session, me);
             if fresh {
                 menu.shown = false;
+                if let Some(mut online) = online {
+                    online.let_into_session();
+                }
             }
             if let Some(view) = lobby.session_view.as_mut() {
-                // Once known the build stays known: the browser's list comes and goes.
-                view.watch = watch.or(view.watch);
+                view.watch = watch;
                 // In somebody else's room their setting stands, also when they leave the room
                 // to this player.
                 let guest = view.me.is_some() && view.session.lobby_host.is_some_and(|host| view.me != Some(host));
                 view.watch_offered |= guest;
-            }
-            // A server joined by its address has not said which build it runs. Its list does.
-            let ask = lobby.session_view.as_ref().is_some_and(|v| v.sets_rules() && v.watch.is_none() && !v.build_asked);
-            if let Some(online) = online.as_mut().filter(|online| ask && !online.is_browsing()) {
-                online::refresh_browser(online, &lobby);
-                if let Some(view) = lobby.session_view.as_mut() {
-                    view.build_asked = true;
-                }
             }
             if lobby.session_view.as_ref().is_some_and(|view| !view.watch_offered) {
                 offer_watch_policy(&mut lobby);

@@ -104,7 +104,9 @@ pub(crate) fn wreck_material(base: &StandardMaterial, mut params: WreckParams, s
     if skin.is_none() {
         params.look.z = 0.0;
     }
-    WreckMaterial { base: base.clone(), extension: WreckExt { params, skin } }
+    // The light of the snow on a winter coat is of the whole paint, which is gone.
+    let base = StandardMaterial { emissive: LinearRgba::BLACK, ..base.clone() };
+    WreckMaterial { base, extension: WreckExt { params, skin } }
 }
 
 /// Retail wreck skins that are not laid out like the healthy skin: they belong to wreck models

@@ -627,14 +627,13 @@ def props(ctx):
         if stem_of(path) not in listed and kind and kind not in ctx.derive.COVER_LEVEL and kind != "tp_open":
             odd.append(path)
             kinds[kind] += 1
-    unread = [name for name in ("is_cover_directional", "is_shoot_through") if not ctx.source.mentions(name)]
-    if unread and covers:
+    # The table rule compares its rows; this only notices that it is gone.
+    if covers and not isinstance(ctx.source.const("RETAIL_PROP_COVER_SIDES", crate="poz2-map"), list):
         ctx.add("structure", "cover-flags", "map-prop-cover-flags",
                 f"{len(covers)} cover props say whether their cover has a side and whether shots pass through. "
                 f"{flags[(True, False)]} have a side and stop shots, {flags[(True, True)]} have a side and let them through, "
                 f"{flags[(False, True)]} only let them through, {flags[(False, False)]} do neither. "
-                f"POZ2 reads {'neither flag' if len(unread) == 2 else 'one of the flags'} and treats all of them like the first kind, "
-                f"which is wrong for {len(unusual)}.",
+                f"POZ2 has no table of the flags and treats all of them like the first kind, which is wrong for {len(unusual)}.",
                 {"file": covers[0], "path": "obj_cover_ext", "value": {
                     f"directional={d}, shoot_through={t}": n for (d, t), n in flags.items()}},
                 {"site": ctx.source.const_site("RETAIL_PROP_COVER", "poz2-map"), "value": "(stem, level)"}, paths=unusual)
@@ -721,48 +720,6 @@ def capture(ctx):
                 {"file": next(iter(rows)), "path": "squad_capture_strategic_point_ext/capture_rate_multiplier",
                  "value": {stem_of(p): {"capture": number(take), "revert": number(revert)} for p, (take, revert) in rows.items()}},
                 {"site": site, "value": "rates typed in per squad"}, paths=rows)
-
-
-def crush(ctx):
-    rule = ctx.structure["crush"]
-    site, body = ctx.source.function(rule["function"], rule["crate"])
-    if not body:
-        ctx.missing_symbol("vehicle crush class", rule["function"])
-        return
-    lists = {name: re.findall(r'"([^"]+)"', items)
-             for name, items in re.findall(r"const\s+(\w+)\s*:[^=]*=\s*&?\[(.*?)\]\s*;", body, re.S)}
-    if not lists:
-        ctx.missing_symbol("vehicle crush class lists", rule["function"])
-        return
-
-    def tier(key):
-        return (decide(body, lambda part: any(word in key for word in lists.get(part.split(".")[0].strip(), ())))
-                or "").rsplit("::", 1)[-1]
-
-    wrong = {}
-    for path in ctx.graph.reachable("sbps", playable=True):
-        hull = ctx.derive.hull(path)
-        if not hull or not ctx.derive.is_vehicle(path) or get(ctx.retail.table(hull), "flight_ext") is not None:
-            continue
-        mode = get(ctx.retail.table(hull), "crush_ext", "default_crush_mode")
-        if not mode:
-            continue
-        names = {" ".join((ctx.retail.text(get(get(block, "info"), "screen_name")) or "").split())
-                 for block in children(get(ctx.retail.table(path), "squad_ui_ext", "race_list"))} or {""}
-        want = mode.removeprefix("crush_").title()
-        got = set()
-        for name in names:
-            key = re.sub(r"[- .]", "_", f"{stem_of(path)} {name}".lower())
-            got.add(tier(key))
-        if want not in got:
-            wrong[path] = {"retail": mode, "poz2": sorted(got)}
-    if wrong:
-        ctx.add("structure", "vehicle-crush-class", "vehicle-crush-class",
-                f"{plural(len(wrong), 'vehicle')} {verb(len(wrong), 'crushes', 'crush')} in another class than retail's `default_crush_mode`, "
-                "because the class is picked by parts of the name.",
-                {"file": next(iter(wrong)), "path": "crush_ext/default_crush_mode",
-                 "value": {stem_of(p): row for p, row in wrong.items()}},
-                {"site": site, "value": f"{sum(map(len, lists.values()))} name parts"}, paths=wrong, confidence="unread")
 
 
 def suppression(ctx):
@@ -1030,7 +987,7 @@ def prose_census(ctx):
 
 def structure(ctx):
     for check in (exclusivity, flattened_trees, directional, hardpoints, weapon_swaps, props, shared_timers,
-                  capture, crush, suppression, priority, tuning, text):
+                  capture, suppression, priority, tuning, text):
         check(ctx)
 
 

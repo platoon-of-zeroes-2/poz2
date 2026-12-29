@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use poz2_map::{CoverGrid, Heightfield, MapPoint, ScenarioInfo, ScenarioMap};
 use poz2_net::{
     ConnId, GamePeer, GameServer, NetMsg, Outbound, PeerConfig, PeerEvent, PrivateEloStore, SPECTATOR_DELAY_TICKS,
-    ServerSeed, SessionConfig, SessionCore, SessionLobby, SessionPhase, TeamSize,
+    SeatStatus, ServerSeed, SessionConfig, SessionCore, SessionLobby, SessionPhase, TeamSize,
 };
 use poz2_sim::{ArmyStatsDb, Faction, MatchSetup, SimCommand, SimWorld, SquadRole};
 
@@ -65,6 +65,7 @@ impl Relay {
             client_version: client_version.into(),
             stats_hash: String::new(),
             pubkey_hex: None,
+            room_id: None,
         });
     }
 
@@ -208,6 +209,46 @@ fn everything_else_the_players_hear_reaches_spectators_late_as_well() {
     relay.send(EYE, NetMsg::Chat { text: "well played".into(), team_only: false });
     assert!(relay.has(ANN, |m| matches!(m, NetMsg::ChatFrom { sender, .. } if sender == "Eye")));
     assert!(relay.has(EYE, |m| matches!(m, NetMsg::ChatFrom { sender, .. } if sender == "Eye")));
+}
+
+/// Who tunes in sees who has dropped and whom the AI plays for, as late as everybody else.
+#[test]
+fn one_who_tunes_in_late_sees_who_has_dropped() {
+    let mut relay = Relay::new(SessionConfig { grace_ms: 1_000, ..config(DELAY) });
+    relay.join(ANN, "Ann", false);
+    relay.join(BOB, "Bob", false);
+    relay.join(EYE, "Eye", true);
+    relay.start();
+    for _ in 0..DELAY + 5 {
+        relay.tick();
+    }
+    relay.core.on_disconnect(BOB, relay.now);
+    relay.now += 2_000;
+    relay.core.update(relay.now);
+    relay.collect();
+    // What a client believes of Bob after everything it was sent.
+    let bob = |relay: &Relay, conn| {
+        relay.got(conn).iter().fold(None, |known, msg| match msg {
+            NetMsg::Welcome { lobby, .. } | NetMsg::MatchStart { lobby } | NetMsg::Lobby(lobby) => {
+                lobby.seat(2).map(|seat| (seat.status, seat.ai_takeover))
+            }
+            NetMsg::SeatStatus { player_id: 2, status, ai_takeover } => Some((*status, *ai_takeover)),
+            _ => known,
+        })
+    };
+    let (there, gone) = (Some((SeatStatus::Connected, false)), Some((SeatStatus::AiTakeover, true)));
+    let mut seen_late = false;
+    for (conn, t) in (LATE..).zip(0..DELAY + 5) {
+        relay.join(conn, "Late", true);
+        let known = bob(&relay, conn);
+        assert_eq!(known, bob(&relay, EYE), "{t} ticks after he left");
+        assert_eq!(known, if t < DELAY { there } else { gone }, "{t} ticks after he left");
+        seen_late |= known == gone;
+        assert_nothing_newer(&relay, conn, Some(relay.core.current_tick() - DELAY));
+        relay.core.on_disconnect(conn, relay.now);
+        relay.tick();
+    }
+    assert!(seen_late);
 }
 
 #[test]

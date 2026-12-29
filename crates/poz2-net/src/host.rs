@@ -20,16 +20,19 @@ use anyhow::Context;
 use poz2_sim::SimCommand;
 
 use crate::chat::{CHAT_TOO_FAST, ChatLimiter, clean_chat};
+use crate::crowd::{Throttle, hold_back};
 use crate::outbox::{CLOSE_GRACE, Outbox, turn_away};
 use crate::protocol::{
     ClientMsg, FIRST_FRAME_TIMEOUT, FrameBuf, LobbySlot, MAX_FRAME_BYTES, MAX_PLAYER_TICK_BYTES,
-    MAX_STRANGER_FRAME_BYTES, MatchLobbyConfig, ModSet, NetMessage, ServerMsg, SlotController, TickBundle, from_payload,
+    MAX_STRANGER_FRAME_BYTES, MatchLobbyConfig, ModSet, NetMessage, ServerMsg, SlotController, TickBundle, TuningMods, from_payload,
     json_len, pump, to_payload, wire_size,
 };
 use crate::reject;
+use crate::room_code::ServerRoomCode;
+use crate::server::{UNITS_AT_ONCE, UNITS_PER_SEC};
 use crate::sides::{MapSides, army_for_side, clean_picks, team_is_allied};
 use crate::start_countdown::{Attendee, MIN_PLAYERS, START_COUNTDOWN_MS, StartCountdown, cancelled_by};
-use crate::stats_check::{clean_hash, stats_conflict};
+use crate::stats_check::clean_hash;
 
 #[path = "host_desync.rs"]
 mod desync;
@@ -336,6 +339,21 @@ impl NetHost {
         Ok(())
     }
 
+    /// Tell the players which mods are behind those stats ([`MatchLobbyConfig::tuning_mods`]).
+    /// Refused like [`Self::set_stats_hash`], so that the two stay together.
+    pub fn set_tuning_mods(&self, mods: TuningMods) -> Result<(), String> {
+        let mut inner = self.shared.lock();
+        if inner.lobby.tuning_mods == mods {
+            return Ok(());
+        }
+        if inner.lobby.started || inner.conns.iter().any(|conn| conn.player_id.is_some()) {
+            return Err("other players have joined with these unit stats; change them before anyone joins".to_string());
+        }
+        inner.lobby.tuning_mods = mods;
+        let _ = self.shared.events.send(HostEvent::LobbyUpdated);
+        Ok(())
+    }
+
     /// Change the lobby under the lock; when `change` says so, tell the game and every client.
     fn change_lobby(&self, change: impl FnOnce(&mut Inner) -> bool) {
         let mut inner = self.shared.lock();
@@ -555,6 +573,40 @@ impl NetHost {
         true
     }
 
+    /// The seats of the players who came in over the network and are here now.
+    pub fn guests(&self) -> Vec<LobbySlot> {
+        let inner = self.shared.lock();
+        let here = |slot: &&LobbySlot| inner.conns.iter().any(|conn| conn.player_id == Some(slot.player_id));
+        inner.lobby.slots.iter().filter(here).cloned().collect()
+    }
+
+    /// Tell the guest in seat `player_id` that this match goes on in `room`, where their game
+    /// follows by itself ([`ServerMsg::MovedToServer`]); the seat is free once they have left.
+    /// Returns whether they were told: not once a match was started here, and nobody on another
+    /// build, whose game could not read it.
+    pub fn lead_to_server(&self, player_id: u8, room: &ServerRoomCode) -> bool {
+        let Ok(room) = room.encode() else { return false };
+        let inner = self.shared.lock();
+        let seat = inner.lobby.slots.iter().find(|slot| slot.player_id == player_id);
+        let reads_it = seat.is_some_and(|seat| poz2_version::builds_match(&seat.client_version, &poz2_version::wire_version()));
+        let guest = inner.conns.iter().find(|conn| conn.player_id == Some(player_id));
+        let told = guest.filter(|_| reads_it && !inner.lobby.started && inner.countdown.is_none());
+        if let Some(conn) = told {
+            deliver(&conn.outbox, ServerMsg::MovedToServer { room });
+        }
+        told.is_some()
+    }
+
+    /// Send the guest in seat `player_id` out of the lobby, who reads `why`.
+    pub fn turn_away(&self, player_id: u8, why: &str) {
+        let mut inner = self.shared.lock();
+        let guest = inner.conns.iter().find(|conn| conn.player_id == Some(player_id)).map(|conn| conn.id);
+        if let Some(conn_id) = guest {
+            inner.send_to(conn_id, ServerMsg::Error { message: why.to_string() });
+            hang_up(&self.shared, &mut inner, conn_id);
+        }
+    }
+
     /// Non-blocking drain of join, leave, chat, lobby, and command events.
     #[must_use]
     pub fn poll_events(&self) -> Vec<HostEvent> {
@@ -725,6 +777,10 @@ fn spawn_joined(shared: &Shared, name: String, body: impl FnOnce() + Send + 'sta
 fn conn_loop(shared: Arc<Shared>, conn_id: u64, mut reader: TcpStream) {
     let mut dec = FrameBuf::with_limit(MAX_STRANGER_FRAME_BYTES);
     let opened = Instant::now();
+    let mut throttle = Throttle::new(UNITS_PER_SEC, UNITS_AT_ONCE, opened);
+    let gone = || {
+        shared.stop.load(Ordering::SeqCst) || shared.lock().outbox(conn_id).is_none_or(|outbox| outbox.is_dead())
+    };
     let mut spoke = false;
     let mut joined = false;
     // Milestone 86: the silence check runs once this client has pinged during the match.
@@ -759,6 +815,7 @@ fn conn_loop(shared: Arc<Shared>, conn_id: u64, mut reader: TcpStream) {
                     spoke = true;
                     match from_payload(&frame) {
                         Ok(NetMessage::Client(msg)) => {
+                            hold_back(throttle.spend(price(&msg, frame.len()), Instant::now()), gone);
                             if heard.is_some()
                                 || (matches!(msg, ClientMsg::Ping { .. }) && shared.lock().lobby.started)
                             {
@@ -801,6 +858,20 @@ fn conn_loop(shared: Arc<Shared>, conn_id: u64, mut reader: TcpStream) {
         }
     }
     on_disconnect(&shared, conn_id);
+}
+
+/// What `msg` of `bytes` costs a guest of its [`UNITS_PER_SEC`]: by what the host has to do for
+/// it, and by what it keeps or passes on to everybody.
+fn price(msg: &ClientMsg, bytes: usize) -> u32 {
+    let size = u32::try_from(bytes / 16).unwrap_or(u32::MAX);
+    let units = match msg {
+        ClientMsg::Ping { .. } | ClientMsg::StateHash { .. } | ClientMsg::ResyncAck { .. } => size,
+        ClientMsg::SubmitCommands { .. } => size.saturating_add(10),
+        // The host has to make a copy of its whole world.
+        ClientMsg::RequestResync => UNITS_PER_SEC,
+        _ => size.saturating_add(100),
+    };
+    units.clamp(1, UNITS_AT_ONCE / 2)
 }
 
 fn handle_client(shared: &Shared, conn_id: u64, msg: ClientMsg) {
@@ -904,10 +975,7 @@ fn handle_hello(
         return;
     };
     let player_name = clean_label(&player_name, 32);
-    // What both sides chose comes before what nobody may have noticed.
-    let setup_conflict = mods
-        .conflict_with_host(&inner.lobby.mod_set())
-        .or_else(|| stats_conflict(&inner.lobby.stats_hash, stats_hash));
+    let setup_conflict = inner.lobby.setup_conflict(&mods, stats_hash);
     if already.is_some() {
         inner.send_to(conn_id, ServerMsg::Error { message: "already joined this match".into() });
         return;

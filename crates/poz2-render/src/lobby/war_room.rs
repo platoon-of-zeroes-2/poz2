@@ -9,19 +9,21 @@
 //!
 //! The buttons and texts are [`super::online`]'s ([`M78Button`], [`M78Text`]), which also holds
 //! what they are set to. A search goes on when the room is closed ([`super::search_bar`]).
+//! Every army wears its retail crest ([`ArmyCrest`]).
 
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 use poz2_net::{LADDER_FACTIONS, TeamSize, faction_label};
 use poz2_sim::{RetailBulletin, RetailCommander};
 
+use super::friends_ui::DOCK_H;
 use super::hints::Hint;
 use super::online::{
-    LEADER_ROWS, M78Button, M78Layer, M78Text, OnlineState, STOP_BG, VETO_BUTTONS, check_button, spawn_ai_level_row, spawn_check_box,
+    LEADER_ROWS, M78Button, M78Layer, M78Text, OnlineState, STOP_BG, VETO_BUTTONS, check_button, chosen, spawn_ai_level_row, spawn_check_box,
     spawn_launch_now, spawn_link_steam, spawn_opponents,
 };
 use super::widgets::{button, button_as_high, row, text};
-use super::{LobbyState, apply_icon_symbol, commander_portrait_symbol, roster_text, session_room, spawn_framed_picture};
+use super::{LobbyState, OptionsOpenButton, apply_icon_symbol, commander_portrait_symbol, faction_crest_symbol, roster_text, session_room, spawn_framed_picture};
 use super::{BRASS, FIELD_BG, GO, GO_EDGE, MILITARY_BRASS, MUTED, PANEL_BG, PAPER, ROW_BG, STEEL_BG, STEEL_EDGE, spawn_atmosphere};
 use crate::encyclopedia::BookButton;
 use crate::gui::UiIconBank;
@@ -50,6 +52,14 @@ pub(crate) struct WarCard(pub u8);
 /// The picture on a [`WarCard`].
 #[derive(Component)]
 pub(crate) struct WarPicture(u8);
+
+/// An army's crest: on the card of army `0..5` of the ladder's, or beside the title of the kit,
+/// where it is the army's that is looked at. Without the game's pictures it takes no room.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ArmyCrest {
+    Card(u8),
+    Title,
+}
 
 /// The name badge of a player with nothing left to link.
 #[derive(Component)]
@@ -84,6 +94,8 @@ pub(super) fn spawn_war_room(root: &mut ChildBuilder<'_>) {
             display: Display::None,
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
+            // The friends' dock lies along the bottom edge.
+            padding: UiRect::bottom(Val::Px(DOCK_H)),
             ..default()
         },
         BackgroundColor(STEEL_BG),
@@ -187,16 +199,29 @@ fn spawn_army_card(r: &mut ChildBuilder<'_>, i: u8, code: &str, side: Side) {
         min_width: Val::Px(0.0),
         height: Val::Px(74.0),
         align_items: AlignItems::Center,
-        justify_content: JustifyContent::SpaceBetween,
-        padding: UiRect { left: Val::Px(14.0), right: Val::Px(10.0), top: Val::Px(6.0), bottom: Val::Px(2.0) },
+        column_gap: Val::Px(8.0),
+        padding: UiRect { left: Val::Px(12.0), right: Val::Px(6.0), top: Val::Px(6.0), bottom: Val::Px(2.0) },
         ..default()
     };
     let kind = M78Button::AmFaction(i);
     r.spawn((Button, kind, node, Chrome::Slot(side), BackgroundColor(ROW_BG), BorderColor(STEEL_EDGE), FocusPolicy::Block))
         .with_children(|card| {
-            text(card, faction_label(code), 18.0, PAPER, None, M78Text::AmFactionName(i));
-            spawn_check_box(card, kind);
+            spawn_crest(card, ArmyCrest::Card(i), 48.0);
+            text(card, faction_label(code), 17.0, PAPER, None, M78Text::AmFactionName(i));
+            // In the corner, clear of the name, which has the width of the card to itself.
+            let corner = Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(7.0),
+                top: Val::Px(7.0),
+                ..default()
+            };
+            card.spawn((corner, PickingBehavior::IGNORE)).with_children(|corner| spawn_check_box(corner, kind));
         });
+}
+
+fn spawn_crest(parent: &mut ChildBuilder<'_>, crest: ArmyCrest, size: f32) {
+    let node = Node { width: Val::Px(size), height: Val::Px(size), flex_shrink: 0.0, display: Display::None, ..default() };
+    parent.spawn((crest, ImageNode::default(), node, FocusPolicy::Pass, PickingBehavior::IGNORE));
 }
 
 // ---------------------------------------------------------------------------------------
@@ -205,13 +230,14 @@ fn spawn_army_card(r: &mut ChildBuilder<'_>, i: u8, code: &str, side: Side) {
 
 fn spawn_kit(col: &mut ChildBuilder<'_>) {
     sheet(col, column(10.0), |s| {
-        s.spawn(row(10.0)).with_children(|r| {
+        s.spawn(row(8.0)).with_children(|r| {
+            spawn_crest(r, ArmyCrest::Title, 30.0);
             text(r, "", 17.0, BRASS, None, M78Text::AmArmyTitle);
             r.spawn(Node { flex_grow: 1.0, ..default() });
             for (side, label) in [(Side::Allies, "Allies"), (Side::Axis, "Axis")] {
-                button(r, M78Button::AmTab(side), label, (), Val::Px(84.0), 30.0, 14.0, ROW_BG, STEEL_EDGE);
+                button(r, M78Button::AmTab(side), label, (), Val::Px(68.0), 30.0, 14.0, ROW_BG, STEEL_EDGE);
             }
-            button(r, M78Button::AmLoadout, "Edit Loadout", (), Val::Px(126.0), 30.0, 14.0, ROW_BG, BRASS);
+            button(r, M78Button::AmLoadout, "Edit Loadout", (), Val::Px(116.0), 30.0, 14.0, ROW_BG, BRASS);
         });
         cards(s, 0, 56.0, |card, i| text(card, "", 14.0, PAPER, None, M78Text::AmCommander(i)));
         cards(s, 3, 44.0, |card, i| text(card, "", 13.0, PAPER, None, M78Text::AmBulletin(i)));
@@ -325,7 +351,11 @@ fn spawn_launch(col: &mut ChildBuilder<'_>) {
     let full = Val::Percent(100.0);
     let book = (BookButton::Open, Hint::line(BOOK_HINT));
     button(col, book, "Browse Encyclopedia", (), full, 42.0, 16.0, ROW_BG, BRASS);
-    button(col, M78Button::CloseAutomatch, "Back to Main Menu", (), full, 42.0, 16.0, ROW_BG, STEEL_EDGE);
+    col.spawn(row(8.0)).with_children(|ways| {
+        let half = Val::Percent(50.0);
+        button(ways, M78Button::CloseAutomatch, "Main Menu", (), half, 42.0, 16.0, ROW_BG, STEEL_EDGE);
+        button(ways, OptionsOpenButton, "Options", (), half, 42.0, 16.0, ROW_BG, STEEL_EDGE);
+    });
 }
 
 /// The commander on a [`WarCard`] of the army looked at.
@@ -342,7 +372,8 @@ fn bulletin_hint(row: &RetailBulletin) -> Hint {
     Hint::new(roster_text(row.name), format!("{}\n\n{about}\nEdit Loadout changes it.", roster_text(row.effect)))
 }
 
-/// The loadout's cards show the army looked at in its colour, and a linked player their badge.
+/// The loadout's cards show the army looked at in its colour, the armies wear their crests, dimmed
+/// where they are not picked, and a linked player their badge.
 #[allow(clippy::type_complexity)]
 pub(crate) fn dress_war_room(
     online: Res<OnlineState>,
@@ -351,7 +382,8 @@ pub(crate) fn dress_war_room(
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     scale: Option<Res<UiScale>>,
     mut cards: Query<(&WarCard, &mut Chrome, &mut Hint)>,
-    mut pictures: Query<(&WarPicture, &mut ImageNode)>,
+    mut pictures: Query<(&WarPicture, &mut ImageNode), Without<ArmyCrest>>,
+    mut crests: Query<(&ArmyCrest, &mut ImageNode, &mut Node), (Without<M78Text>, Without<LinkedBadge>)>,
     mut effects: Query<(&M78Text, &mut Node), Without<LinkedBadge>>,
     mut badges: Query<&mut Node, With<LinkedBadge>>,
 ) {
@@ -364,6 +396,21 @@ pub(crate) fn dress_war_room(
         chrome.set_if_neq(Chrome::Slot(online.am_side()));
         // A commander has a card of their own (`commander_card`).
         hint.set_if_neq(bulletin(card.0).map_or_else(Hint::default, bulletin_hint));
+    }
+    for (crest, mut image, mut node) in &mut crests {
+        let (army, picked) = match *crest {
+            ArmyCrest::Card(i) => (LADDER_FACTIONS[usize::from(i)], chosen(&online, M78Button::AmFaction(i))),
+            ArmyCrest::Title => (online.faction(), true),
+        };
+        let symbol = faction_crest_symbol(army, false);
+        super::set_display(&mut node, icons.as_deref().is_some_and(|icons| icons.get(symbol).is_some()));
+        if let Some(icons) = icons.as_deref() {
+            apply_icon_symbol(&mut image, icons, Some(symbol));
+        }
+        let tint = Color::WHITE.with_alpha(if picked { 1.0 } else { 0.45 });
+        if image.color != tint {
+            image.color = tint;
+        }
     }
     if let (Some(icons), Some(lobby)) = (icons, lobby) {
         for (picture, mut image) in &mut pictures {

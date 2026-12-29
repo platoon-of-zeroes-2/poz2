@@ -16,7 +16,7 @@ use crate::ai_infantry_contact::{
     burn_them_out, contact_distance, contact_order, crawl_on, engineers_step_back, keep_dodging,
     keep_off_fires, let_them_throw, no_chase, WALK_ON_TICKS,
 };
-use crate::ai_objectives::{AiM85, LightPlan, SEC, Wishes};
+use crate::ai_objectives::{AiM85, Clock, LightPlan, SEC, Wishes};
 use crate::ai_observed_match::{
     AID_HOME_M, ArmsOffer, BaseGuns, BurningGround, GrenadeThrow, GunPose, HullPose, M85Observation,
 };
@@ -338,6 +338,60 @@ fn bug527_a_lead_in_victory_points_sends_the_next_squad_for_fuel() {
         behind.is_some_and(|p| p != 4),
         "he holds two of three: {behind:?}"
     );
+}
+
+/// #140: with two of three victory points and the match nearly won, the third one comes before
+/// more fuel.
+#[test]
+fn a_won_match_sends_a_squad_for_the_third_point() {
+    let mut obs = bare(Faction::Soviet);
+    obs.own_squads = vec![riflemen(10, -100.0, 0.0)];
+    obs.points = vec![
+        point(1, PointKind::Victory, 0.0, -60.0, Some(0)),
+        point(2, PointKind::Victory, 0.0, 60.0, Some(0)),
+        point(3, PointKind::Victory, 10.0, 0.0, None),
+        point(4, PointKind::Strategic, -50.0, 40.0, None),
+    ];
+    let first = |clock: Clock| {
+        let mut m85 = AiM85::default();
+        m85.clock = clock;
+        m85.survey(&obs);
+        errands(&m85, &obs)[0]
+    };
+    assert_eq!(first(Clock::default()), Some(4), "as it was");
+    let close = Clock {
+        close: true,
+        ..Clock::default()
+    };
+    assert_eq!(first(close), Some(3));
+}
+
+/// #140: with everything taken, an idle squad guards a victory point, not the flag at home that
+/// happens to be nearest.
+#[test]
+fn an_idle_squad_guards_a_victory_point_not_the_nearest_flag() {
+    use crate::ai_capture_discipline::something_to_do;
+    use crate::ai_ladder::Rule;
+    let mut obs = bare(Faction::Soviet);
+    obs.points = vec![
+        point(1, PointKind::Strategic, -80.0, 0.0, Some(0)),
+        point(2, PointKind::Victory, 0.0, 0.0, Some(0)),
+        point(3, PointKind::Victory, 0.0, 70.0, Some(0)),
+    ];
+    obs.own_squads = vec![riflemen(10, -90.0, 0.0)];
+    let post = |rule: bool| {
+        let cover = [(-76.0, 4.0, 2), (4.0, 4.0, 2), (4.0, 74.0, 2)];
+        let mut ai = with_cover(level(10), &cover);
+        ai.m86.rules = if rule {
+            ai.m86.rules.with(Rule::CloseOut)
+        } else {
+            ai.m86.rules.without(Rule::CloseOut)
+        };
+        something_to_do(&ai, &obs, &obs.own_squads[0], &[]).map(|(_, at)| at)
+    };
+    let near = |at: Option<(f32, f32)>, p: (f32, f32)| at.is_some_and(|at| gap(at, p) <= 18.0);
+    assert!(near(post(false), (-80.0, 0.0)), "{:?}", post(false));
+    assert!(near(post(true), (0.0, 0.0)), "the nearest victory point: {:?}", post(true));
 }
 
 /// The flag's only cover lies on the far side of it, outside the circle. The squad stood in

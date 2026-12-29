@@ -583,9 +583,7 @@ impl SimWorld {
             self.m53_forget_passenger(transport, id);
         }
         self.m53.transport_extra.remove(&id);
-        for house in self.world_buildings.iter_mut().filter(|b| b.occupant == Some(id)) {
-            house.occupant = None;
-        }
+        self.forget_garrison(id);
         if let Some(p) = self.players.get_mut(usize::from(sq.owner)) {
             p.popcap_used = p.popcap_used.saturating_sub(sq.popcap);
         }
@@ -723,8 +721,8 @@ fn rank_xp(sq: &Squad, rank: u8) -> f32 {
     if rank == 0 {
         return 0.0;
     }
-    sq.vet_ranks.iter().find(|r| r.rank == rank).map_or_else(
-        || match rank {
+    sq.vet_ranks.iter().find(|r| r.rank == rank).map_or(
+        match rank {
             1 => 800.0,
             2 => 1800.0,
             3 => 3600.0,
@@ -854,7 +852,11 @@ impl Matchup {
     /// Seconds until the target is gone at this rate.
     pub fn time_to_kill(&self) -> Option<f32> {
         let dps = self.dps();
-        (dps > 0.01).then(|| self.target_hp / dps)
+        if dps > 0.01 {
+            Some(self.target_hp / dps)
+        } else {
+            None
+        }
     }
 
     pub fn hit_chance(&self) -> f32 {
@@ -887,7 +889,7 @@ impl SimWorld {
         let distance = dist_sq(a.x, a.z, t.x, t.z).sqrt();
         let guns = self.guns_of(a, t);
         let main = guns.first()?;
-        let (cover, negative_cover) = self.effective_cover_against(t, a.x, a.z);
+        let (cover, negative_cover) = self.cover_against_shot(t, a.x, a.z, main.weapon.point_blank);
         let garrisoned = t.garrisoned_in.is_some();
         let rear = t.role.is_vehicle() && is_rear_armor_hit(a.x, a.z, t.x, t.z, t.facing_yaw);
         let (cover_accuracy, cover_damage) = self.cover_against(&main.weapon, t, cover, negative_cover);

@@ -745,7 +745,8 @@ impl AiM86 {
 
     // ------------------------------------------------------------------ vehicles
 
-    /// A T-34 that will not live, or one with guns behind it, rams the tank they shoot at.
+    /// A T-34 that will not live rams the tank the guns behind it shoot at. A healthy one does
+    /// not: the ram costs it its gun and its tracks.
     fn ram(&mut self, obs: &PlayerObservation, d: &mut Desk) {
         let rams: Vec<(Card, ObservedSquad)> = self
             .cards(obs, &[A::Ram])
@@ -778,11 +779,10 @@ impl AiM86 {
                                 && dist((o.x, o.z), (e.x, e.z)) <= 50.0
                         })
                         .count();
-                    let heavy = e.role == SquadRole::TankDestroyer;
                     match guns {
                         0 => false,
                         1 => sq.hp_ratio < 0.35,
-                        _ => sq.hp_ratio < 0.5 || heavy,
+                        _ => sq.hp_ratio < 0.5,
                     }
                 })
                 .min_by_key(|e| (e.role != SquadRole::TankDestroyer, e.squad_id));
@@ -1356,10 +1356,14 @@ impl AiM86 {
                         && !s.in_combat
                         && !s.ambulance
                         // A machine gun covers its arc: it is no tool for breaking a gun that
-                        // nobody mans (PT-20: a .50 cal kept firing at a dropped MG42).
+                        // nobody mans (PT-20: a .50 cal kept firing at a dropped MG42). Nor is
+                        // an anti-tank gun, whose shells are for the tanks that come next.
                         && !matches!(
                             s.role,
-                            SquadRole::MachineGun | SquadRole::Mortar | SquadRole::Sniper
+                            SquadRole::MachineGun
+                                | SquadRole::Mortar
+                                | SquadRole::Sniper
+                                | SquadRole::AtGun
                         )
                         && s.suppression < 0.3
                         && dist((s.x, s.z), at) <= obs.m68b.kit(s.id).map_or(30.0, |k| k.range)

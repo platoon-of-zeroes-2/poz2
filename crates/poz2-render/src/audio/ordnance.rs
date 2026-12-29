@@ -31,6 +31,7 @@ use crate::munitions::{BlastWatch, Munition, RoundMemory};
 use crate::recon_planes::{COMES_SECS, ReconKey, ReconKind, ReconWatch, WARNING_FLARE_GAP_SECS, warning_flare_spot};
 use crate::rounds_in_flight::{STAND_IN_ROUND, loose_shells};
 use poz2_sim::commanders::directional_air_strikes::{ActiveDirectionalStrike, AircraftKind};
+use poz2_sim::construction::emplacement_abilities::{EmplacementRoundInFlight, RoundKind};
 use poz2_sim::{ActiveGrenade, ExplosionEvent, KitImpact};
 
 // ---------------------------------------------------------------------------------------
@@ -506,6 +507,8 @@ pub(super) struct OrdnanceEar {
     kit: HashMap<(u32, u32, u32), KitHeard>,
     /// Propaganda shells and called-in screens on their way, by landing point.
     loose: HashMap<(u32, u32), LooseHeard>,
+    /// Mortar pits' shells in the air, by pit and landing point.
+    pit: HashMap<(u32, u32, u32), PitHeard>,
     /// Strikes in the air: which of [`strike_cues`] have been played.
     strikes: HashMap<u32, u8>,
     /// Patrolling planes: whether each has been heard coming (the first of them is), and
@@ -558,7 +561,31 @@ struct LooseHeard {
     /// The report of the guns, and the shriek, have been heard.
     report: bool,
     shriek: bool,
+    /// Seconds it had left when last seen.
+    due: f32,
 }
+
+/// A mortar pit's shell coming down ([`SimWorld::emplacement_rounds_in_flight`]).
+struct PitHeard {
+    kind: RoundKind,
+    /// The whine it still has to make.
+    whine: Option<IncomingVoice>,
+    /// Seconds it had left when last seen.
+    due: f32,
+}
+
+/// What a pit's round is heard as on its way down; a Bofors round is too fast to be heard.
+fn pit_voice(kind: RoundKind) -> Option<IncomingVoice> {
+    match kind {
+        RoundKind::MortarHe | RoundKind::MortarHeavyHe | RoundKind::MortarAutoHe => Some(IncomingVoice::Mortar),
+        RoundKind::MortarSmoke | RoundKind::MortarPhosphorus => Some(IncomingVoice::Smoke),
+        RoundKind::BoforsSuppressive | RoundKind::TankSmoke => None,
+    }
+}
+
+/// A shell gone from the sky with more than this to fly (seconds) was skipped over in a replay,
+/// not heard to land. Two seconds pass in one frame at the highest speed.
+const LANDED_WITHIN_SECS: f32 = 2.0;
 
 impl OrdnanceEar {
     /// Learn the world without a sound (a muted game), so unmuting does not replay it.
@@ -576,7 +603,11 @@ impl OrdnanceEar {
             .collect();
         self.loose = loose_shells(world)
             .iter()
-            .map(|s| (s.key(), LooseHeard { munition: s.munition, report: true, shriek: true }))
+            .map(|s| (s.key(), LooseHeard { munition: s.munition, report: true, shriek: true, due: s.secs }))
+            .collect();
+        self.pit = world
+            .emplacement_rounds_in_flight()
+            .map(|r| (pit_key(&r), PitHeard { kind: r.kind, whine: None, due: r.secs_left }))
             .collect();
         self.strikes = world.active_directional_strikes().iter().map(|s| (s.id, u8::MAX)).collect();
         self.sticks = world.active_paratrooper_drops().iter().map(|d| (d.squad_id, usize::MAX)).collect();
@@ -649,7 +680,7 @@ pub(super) fn voice_blasts(
     let mut begun = 0usize;
     for (_, ex, munition) in fresh {
         let Spot { gain: atten, pan } = ear.locate(blast_range(ex.radius), ex.x, ex.z);
-        if atten >= 0.15 || team0_explosion(sim, ex.x, ex.z) {
+        if atten >= 0.15 || explosion_near_us(sim, ex.x, ex.z) {
             let punch = munition.map_or(if ex.radius >= 5.5 { 0.30 } else { 0.18 }, burst_punch);
             bump_combat(director, punch);
         }
@@ -878,6 +909,7 @@ pub(super) fn voice_launches(
     }
     director.ordnance.kit = kit;
     voice_loose_shells(commands, director, bank, sim, ear);
+    voice_pit_rounds(commands, director, bank, sim, ear);
 }
 
 /// An illumination round going up: the guns beyond the map for a tank's
@@ -902,8 +934,9 @@ fn voice_flare(
     }
 }
 
-/// Propaganda shells and called-in screens: the guns' report, the shriek, and the leaflet
-/// shell opening. All of it was silent.
+/// Propaganda shells and called-in screens: the guns' report, the shriek, and what the sim
+/// leaves no explosion for, a leaflet shell opening and a phosphorus one bursting (#54). A
+/// smoke shell is heard by its cloud.
 fn voice_loose_shells(
     commands: &mut Commands,
     director: &mut AudioDirector,
@@ -915,16 +948,20 @@ fn voice_loose_shells(
     let mut heard = std::mem::take(&mut director.ordnance.loose);
     heard.retain(|key, h| {
         let flying = shells.iter().any(|s| s.key() == *key);
-        if !flying && h.munition == Munition::Propaganda {
+        if !flying
+            && h.due <= LANDED_WITHIN_SECS
+            && matches!(h.munition, Munition::Propaganda | Munition::WhitePhosphorus)
+        {
             let at = (f32::from_bits(key.0), f32::from_bits(key.1));
-            play_burst(commands, director, bank, ear, Munition::Propaganda, at);
+            play_burst(commands, director, bank, ear, h.munition, at);
         }
         flying
     });
     for s in &shells {
         let h = heard
             .entry(s.key())
-            .or_insert(LooseHeard { munition: s.munition, report: false, shriek: false });
+            .or_insert(LooseHeard { munition: s.munition, report: false, shriek: false, due: s.secs });
+        h.due = s.secs;
         if !h.report && s.secs <= OFFMAP_REPORT_LEAD_SECS {
             h.report = true;
             offmap_report(commands, director, bank, ear, false, (s.x, s.z));
@@ -938,6 +975,46 @@ fn voice_loose_shells(
         }
     }
     director.ordnance.loose = heard;
+}
+
+/// The shells of the British mortar pits (#54): each one's whine as it comes down, and the burst
+/// of a phosphorus shell, which has no blast. A high-explosive shell bursts with its explosion
+/// ([`voice_blasts`], which knows it by [`RoundMemory`]), and each one's report is the shot the
+/// simulation shows.
+fn voice_pit_rounds(
+    commands: &mut Commands,
+    director: &mut AudioDirector,
+    bank: &AudioBank,
+    sim: &SimResource,
+    ear: CameraEar,
+) {
+    let mut heard = std::mem::take(&mut director.ordnance.pit);
+    let flying: HashSet<_> = sim.world.emplacement_rounds_in_flight().map(|r| pit_key(&r)).collect();
+    heard.retain(|key, h| {
+        let up = flying.contains(key);
+        if !up && h.kind == RoundKind::MortarPhosphorus && h.due <= LANDED_WITHIN_SECS {
+            let at = (f32::from_bits(key.1), f32::from_bits(key.2));
+            play_burst(commands, director, bank, ear, Munition::WhitePhosphorus, at);
+        }
+        up
+    });
+    for r in sim.world.emplacement_rounds_in_flight() {
+        let new = PitHeard { kind: r.kind, whine: pit_voice(r.kind), due: r.secs_left };
+        let h = heard.entry(pit_key(&r)).or_insert(new);
+        h.due = r.secs_left;
+        if let Some(voice) = h.whine
+            && r.secs_left <= voice.lead_secs()
+        {
+            h.whine = None;
+            play_incoming(commands, director, bank, ear, voice, r.at, r.secs_left);
+        }
+    }
+    director.ordnance.pit = heard;
+}
+
+/// Two shells of one pit land on two spots.
+fn pit_key(r: &EmplacementRoundInFlight) -> (u32, u32, u32) {
+    (r.defense_id, r.at.0.to_bits(), r.at.1.to_bits())
 }
 
 /// ZiS-3, AT-gun and howitzer-tank barrage shells: a loud gun report the moment each one
@@ -1084,7 +1161,7 @@ fn play_rocket_launch(
     let h = director.pick(pool);
     play_at(commands, h, (at.gain.max(0.16) * gain).min(1.0), at.pan);
     director.rocket_cd = 0.07;
-    if g.owner_team == 0 || at.gain >= 0.2 {
+    if g.owner_team == local_team(&sim.world, sim.local_player_id) || at.gain >= 0.2 {
         bump_combat(director, 0.10);
     }
 }

@@ -66,14 +66,6 @@ struct CountedAsFitted {
     slots: u8,
 }
 
-fn package_slots(up: SquadUpgrade) -> u8 {
-    match up {
-        SquadUpgrade::Ptrs | SquadUpgrade::Dp28 => 2,
-        up if up.is_droppable_weapon() => 1,
-        _ => 0,
-    }
-}
-
 impl SimWorld {
     /// Whether `squad_id` is fitting an upgrade of any kind.
     pub fn is_fitting_upgrade(&self, squad_id: SquadId) -> bool {
@@ -262,7 +254,7 @@ impl SimWorld {
                     sq.squad_upgrades.push(up);
                     c.packages.push(up);
                 }
-                c.slots = c.slots.saturating_add(package_slots(up));
+                c.slots = c.slots.saturating_add(up.weapon_slots());
             }
             if let Some((up, _)) = u.commander {
                 stems.push(doctrine_key(up.retail_path()).to_string());

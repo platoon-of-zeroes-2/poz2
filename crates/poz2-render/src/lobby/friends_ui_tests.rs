@@ -10,7 +10,7 @@ use crate::lobby::online::{M78Button, apply_mm_message, apply_online_button, pol
 use crate::party_and_ladder::tests::{SIZES, check_layout, settle};
 use crate::ui_chrome_tests::{plate_of, rect_of, ui_app, with};
 
-const LONG: &str = "Oberstleutnant Wolfgang Longname";
+pub(crate) const LONG: &str = "Oberstleutnant Wolfgang Longname";
 
 /// `n` friends and two requests of players with long names.
 pub(crate) fn stage_friends(online: &mut OnlineState, n: usize) {
@@ -46,7 +46,7 @@ pub(crate) fn stage_party(online: &mut OnlineState, n: usize) {
     apply_mm_message(online, &mut LobbyState::new(Vec::new(), "maps/test.sgb", true), DirectoryMsg::PartyState(party));
 }
 
-fn invitation(from: &str) -> DirectoryMsg {
+pub(crate) fn invitation(from: &str) -> DirectoryMsg {
     DirectoryMsg::PartyInviteReceived {
         party_code: "WMQ8KW".into(),
         from_name: from.into(),
@@ -57,13 +57,13 @@ fn invitation(from: &str) -> DirectoryMsg {
 }
 
 /// Somebody at a computer of their own.
-struct Player {
-    online: OnlineState,
-    lobby: LobbyState,
+pub(crate) struct Player {
+    pub(crate) online: OnlineState,
+    pub(crate) lobby: LobbyState,
 }
 
 impl Player {
-    fn new(mm: &MatchmakerServer, name: &str) -> Self {
+    pub(crate) fn new(mm: &MatchmakerServer, name: &str) -> Self {
         let mut lobby = LobbyState::new(Vec::new(), "maps/test.sgb", true);
         lobby.player_name = name.into();
         lobby.identity = Some(Arc::new(PlayerIdentity::generate().unwrap()));
@@ -75,7 +75,7 @@ impl Player {
     }
 
     #[track_caller]
-    fn until(&mut self, what: &str, done: impl Fn(&OnlineState) -> bool) {
+    pub(crate) fn until(&mut self, what: &str, done: impl Fn(&OnlineState) -> bool) {
         let start = Instant::now();
         while !done(&self.online) {
             poll_automatch(&mut self.online, &mut self.lobby);
@@ -84,7 +84,7 @@ impl Player {
         }
     }
 
-    fn press(&mut self, button: FriendsButton) {
+    pub(crate) fn press(&mut self, button: FriendsButton) {
         apply_button(&mut self.online, &mut self.lobby, button);
     }
 
@@ -93,7 +93,7 @@ impl Player {
     }
 }
 
-fn matchmaker() -> MatchmakerServer {
+pub(crate) fn matchmaker() -> MatchmakerServer {
     let cfg = MatchmakerConfig {
         session_host: "127.0.0.1".into(),
         session_template: SessionConfig { tick_hz: 0, ..SessionConfig::default() },
@@ -119,7 +119,7 @@ fn a_friend_is_added_invited_and_joins_the_party() {
     assert!(toast_text(boris.friends()).unwrap().0.contains("Anna wants to be your friend"));
     boris.press(FriendsButton::ToastAccept);
     for player in [&mut anna, &mut boris] {
-        player.until("friend", |online| online.social.friends.online() == 1);
+        player.until("friend", |online| online.social.friends.online_count() == 1);
     }
 
     // One click opens a party and sends the invitation.
@@ -175,7 +175,7 @@ fn a_search_survives_a_refused_friend() {
     assert!(!anna.online.searching());
 }
 
-fn sheet_app(w: f32, h: f32) -> App {
+pub(crate) fn sheet_app(w: f32, h: f32) -> App {
     let mut app = ui_app(w, h);
     app.insert_resource(LobbyState::new(Vec::new(), "maps/test.sgb", true)).init_resource::<OnlineState>();
     app.add_plugins((crate::party_and_ladder::PartyAndLadderPlugin, FriendsPlugin { live: false }));
@@ -185,22 +185,12 @@ fn sheet_app(w: f32, h: f32) -> App {
     app
 }
 
-/// The panel and the notice over it, at every size and with the longest names.
+/// The notice in the corner, at every size and with the longest names. ([`super::drawer`]'s tests
+/// have the drawer.)
 #[test]
-fn the_panel_and_the_notice_fit_every_window() {
+fn the_notice_fits_every_window() {
     for (w, h) in SIZES {
         let mut app = sheet_app(w, h);
-        for n in [0, 3, 40] {
-            {
-                let mut online = app.world_mut().resource_mut::<OnlineState>();
-                online.social.open = Some(Sheet::Friends);
-                stage_friends(&mut online, n);
-                online.social.friends.questions.clear();
-                online.social.friends.note = None;
-            }
-            check_layout(&mut app, &format!("{w}x{h}, {n} friends"));
-        }
-        app.world_mut().resource_mut::<OnlineState>().social.open = None;
         let toast = with::<FriendToast>(&mut app)[0];
         settle(&mut app);
         assert!(rect_of(app.world(), toast).is_none(), "nothing to say");
@@ -220,9 +210,12 @@ fn the_panel_and_the_notice_fit_every_window() {
 
 #[test]
 fn the_strip_shows_as_many_friends_as_there_is_room_for() {
-    assert_eq!(strip_lines(847.0, true), 2);
-    assert!(strip_lines(1080.0, false) > 4 && strip_lines(1080.0, true) <= strip_lines(1080.0, false));
-    assert_eq!(strip_lines(4000.0, false), STRIP_LINES);
+    assert_eq!(strip_lines(847.0, true, 0), (0, 2));
+    assert_eq!(strip_lines(847.0, true, 1), (2, 0), "somebody waits for an answer: that comes first");
+    let (alone, asked) = (strip_lines(1080.0, false, 0), strip_lines(1080.0, false, 3));
+    assert!(alone.0 == 0 && alone.1 > 4 && strip_lines(1080.0, true, 0).1 <= alone.1);
+    assert!(asked.0 == 4 && asked.1 > 0 && asked.0 + asked.1 < alone.1 + 2, "{asked:?} of {alone:?}");
+    assert_eq!(strip_lines(4000.0, false, 0), (0, STRIP_LINES));
 }
 
 /// The address box may point at another server by the time a friend calls. The party is on the
@@ -236,7 +229,7 @@ fn accepting_keeps_the_connection_the_party_is_on() {
     assert!(boris.friends().has_asked("anna"));
     anna.until("request", |online| !online.social.friends.questions.is_empty());
     anna.press(FriendsButton::ToastAccept);
-    anna.until("friend", |online| online.social.friends.online() == 1);
+    anna.until("friend", |online| online.social.friends.online_count() == 1);
     crate::party_and_ladder::open_sheet(&mut boris.online, &mut boris.lobby, Sheet::Friends);
     anna.press(FriendsButton::Invite(FriendList::Strip, 0));
     boris.until("invitation", |online| !online.social.friends.questions.is_empty());
@@ -257,7 +250,7 @@ fn another_server_starts_without_friends() {
     apply_message(&mut online, invitation("Anna"));
     crate::lobby::online::ensure_matchmaker(&mut online, &mut lobby);
     let friends = &online.social.friends;
-    assert!(friends.lines_len() == 0 && friends.questions.is_empty() && !friends.listed);
+    assert!(friends.friends.is_empty() && friends.pending_len() == 0 && !friends.listed);
 }
 
 /// What the server refuses is told once, in the corner, and no button claims it was done.

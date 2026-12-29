@@ -501,7 +501,7 @@ fn m58_every_droppable_weapon_has_a_retail_pickup_and_live_mesh() {
             pickups.push((u, a));
         }
     }
-    assert_eq!(pickups.len(), 10);
+    assert_eq!(pickups.len(), 9);
     let paths: std::collections::HashMap<UnitArtKind, &str> = PreloadedUnitArt::retail_targets().into_iter().collect();
     let Some(vfs) = live_vfs() else {
         eprintln!("skipping: CoH2 install not found");

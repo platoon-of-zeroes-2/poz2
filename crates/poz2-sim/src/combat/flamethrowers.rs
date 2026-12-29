@@ -1,10 +1,13 @@
 //! Flamethrowers close to their own range and burn houses.
 //!
-//! A KV-8's burst washes over everyone near the man it is aimed at and leaves the ground
-//! burning ([`FlameRound`]). A soldier's flamethrower burns everyone within 2 m of him the same
-//! way (`area_effect` radius 2, full damage in every band), but leaves no fire behind.
+//! A flame tank's burst washes over everyone near the man it is aimed at and leaves the ground
+//! burning ([`FlameRound`]): the KV-8, the Crocodile, the flame Hetzer, the Wasp and the
+//! Flammpanzerwagen, whose two projectors hang on its sides. A soldier's flamethrower burns
+//! everyone within 2 m of him the same way (`area_effect` radius 2, full damage in every
+//! band), but leaves no fire behind.
 //!
-//! The Royal Engineer flamethrower closes to its own range and fires the retail Tommy weapon.
+//! One man of the squad carries it, whether it was bought or picked up; the others keep their
+//! rifles.
 //!
 //! Retail numbers come from `AttribArchive.sga`, patch 4.0.24336.0.
 
@@ -12,7 +15,8 @@ use poz2_map::portable_math::PortableMath;
 use serde::{Deserialize, Serialize};
 
 use crate::combat::burst_fire::{burst_round_tick, burst_ticks};
-use crate::stats::{CoverMods, WeaponStats};
+use crate::indirect::retail_barrages::RetailBurn;
+use crate::stats::WeaponStats;
 use crate::{DamageSource, SimWorld, Squad, SquadId, det_roll, dist_sq};
 
 pub(crate) fn flame_named(name: &str) -> bool {
@@ -42,48 +46,10 @@ pub fn flame_closing_range(sq: &Squad) -> Option<f32> {
         }
     }
     if sq.has_flamethrower && best.is_none() {
-        best = Some(15.0);
+        best = crate::stats::retail_slot_weapon(army_flamethrower(sq.origin_faction))
+            .map(|w| w.range_far);
     }
     best
-}
-
-/// Tommy flamethrower (`attrib/weapon/british/flame_throwers/tommy_flamethrower.rgd`):
-/// 16 damage, range 20, heavy cover damage ×2.0, light ×1.25. The commander flame sections
-/// carry it; Royal Engineers fire [`sapper_flamethrower`].
-pub fn tommy_flamethrower(base: &WeaponStats) -> WeaponStats {
-    let mut w = base.clone();
-    w.name = "Tommy Flamethrower".to_string();
-    w.weapon_stem = "tommy_flamethrower".to_string();
-    w.projectile_stem = "portable_flamethrowers_mp".to_string();
-    w.damage = 16.0;
-    w.range_near = 7.0;
-    w.range_mid = 12.0;
-    w.range_far = 20.0;
-    w.acc_near = 1.0;
-    w.acc_mid = 1.0;
-    w.acc_far = 1.0;
-    w.pen_near = 2.5;
-    w.pen_mid = 2.5;
-    w.pen_far = 2.5;
-    w.cooldown_secs = 1.5;
-    w.reload_secs = 2.5;
-    w.mag_size = 7;
-    w.rounds_per_burst = 1;
-    w.burst_duration_secs = 1.0;
-    w.burst_rate_of_fire = 1.0;
-    w.aim_time_secs = 0.125;
-    w.moving_acc_mult = 0.5;
-    w.moving_cooldown_mult = 1.0;
-    w.disable_moving_firing = true;
-    w.aoe_radius = 2.0;
-    w.is_cannon = false;
-    w.is_mortar = false;
-    w.suppression_per_shot = 0.02;
-    w.cover_table.heavy = CoverMods::new(1.0, 2.0, 0.1);
-    w.cover_table.light = CoverMods::new(1.0, 1.25, 0.5);
-    w.cover_table.garrison = CoverMods::new(1.0, 1.25, 0.0);
-    w.cover_table.negative = CoverMods::new(1.0, 1.0, 1.0);
-    w
 }
 
 /// Stem of the weapon British sappers fire once `sapper_flamethrower` is fitted. The
@@ -94,47 +60,76 @@ pub fn tommy_flamethrower(base: &WeaponStats) -> WeaponStats {
 pub const SAPPER_FLAMETHROWER_WEAPON: &str = "assault_engineer_flamethrower";
 
 /// The Royal Engineer flamethrower: the live `assault_engineer_flamethrower` slot weapon
-/// when the archive was read (`live`), else its retail numbers (16 damage, range 20,
-/// cooldown 1.25-1.75, reload 2-3 every 5-6 bursts, heavy cover damage ×1.25, garrison
-/// ×1.25, light ×1.0, no firing on the move).
-pub fn sapper_flamethrower(base: &WeaponStats, live: Option<WeaponStats>) -> WeaponStats {
-    if let Some(mut w) = live.filter(|w| w.range_far > 1.0 && w.damage > 0.0) {
-        w.name = "Flamethrower".to_string();
-        w.weapon_stem = SAPPER_FLAMETHROWER_WEAPON.to_string();
-        return w;
-    }
-    let mut w = tommy_flamethrower(base);
+/// when the archive was read (`live`), else the snapshot of it
+/// ([`crate::stats::retail_slot_weapon`]).
+pub fn sapper_flamethrower(live: Option<WeaponStats>) -> WeaponStats {
+    let mut w = live
+        .filter(|w| w.range_far > 1.0 && w.damage > 0.0)
+        .or_else(|| crate::stats::retail_slot_weapon(SAPPER_FLAMETHROWER_WEAPON))
+        .unwrap_or_default();
     w.name = "Flamethrower".to_string();
     w.weapon_stem = SAPPER_FLAMETHROWER_WEAPON.to_string();
-    w.cover_table.heavy = CoverMods::new(1.0, 1.25, 0.1);
-    w.cover_table.light = CoverMods::new(1.0, 1.0, 0.5);
-    w.cover_table.garrison = CoverMods::new(1.0, 1.25, 0.0);
-    w.cover_table.negative = CoverMods::new(1.0, 1.0, 1.5);
     w
 }
 
-/// Patches of burning ground each round of the KV-8's flamethrower leaves
-/// (`kv8_ato-41_flamethrower_mp` `damage_over_time.dots_min` / `dots_max`).
-pub const KV8_FIRE_PATCHES: u32 = 2;
-/// `damage_over_time.radius_min` / `radius_max` (m).
-pub const KV8_FIRE_PATCH_RADIUS_M: f32 = 3.0;
-/// `damage_over_time.radius_scatter`: how far from the round a patch lies (m).
-pub const KV8_FIRE_PATCH_SCATTER_M: f32 = 2.0;
-/// `damage_over_time.duration_min` / `duration_max` (s).
-pub const KV8_FIRE_PATCH_SECS: u32 = 20;
-/// `molotov_cocktail_dotdamage_mp`: 2 damage every `damage_frequency` 1.25 s.
-pub const KV8_FIRE_PATCH_DPS: f32 = 2.0 / 1.25;
+/// The flamethrower the engineers of `army` carry (retail `slot_item/<army>/flame_weapon`;
+/// British sappers and US engineers share theirs).
+pub(crate) fn army_flamethrower(army: crate::Faction) -> &'static str {
+    match army {
+        crate::Faction::Soviet => "flamethrower_roks3_mp",
+        crate::Faction::Wehrmacht | crate::Faction::Okw => "pioneer_flamethrower_mp",
+        crate::Faction::UsForces | crate::Faction::British => SAPPER_FLAMETHROWER_WEAPON,
+    }
+}
+
+/// Hand one man of `sq` the retail flamethrower `stem`, or his army's when the tables have no
+/// such weapon. The others keep their own guns; a squad that carries one gets no second.
+pub(crate) fn carry_flamethrower(sq: &mut Squad, stem: &str) {
+    sq.has_flamethrower = true;
+    if portable_flamethrower(sq).is_none() {
+        let stem = match crate::stats::retail_slot_weapon(stem) {
+            Some(_) => stem,
+            None => army_flamethrower(sq.origin_faction),
+        };
+        let slot = Some(crate::SquadUpgrade::Flamethrower);
+        crate::push_slot_weapon(sq, stem, 1, slot, None);
+    }
+    sq.refresh_weapon_slots();
+}
+
+/// The ground each round of a vehicle's flamethrower sets alight (`weapon_bag/damage_over_time`
+/// of its weapon file, [`RetailBurn::read`]), by weapon stem. Generated from the installed game:
+/// `cargo test -p poz2-sim --lib print_vehicle_flame_burns -- --ignored --nocapture`.
+pub const VEHICLE_FLAME_BURNS: &[(&str, RetailBurn)] = &[
+    ("churchill_flamethrower_mp", RetailBurn { dots: 1, scatter: 2.0, radius: 4.0, secs: 20.0, dps: 1.6, phosphorus: false }),
+    ("churchill_flamethrower_sweep_mp", RetailBurn { dots: 1, scatter: 2.0, radius: 2.0, secs: 4.0, dps: 1.0625, phosphorus: false }),
+    ("halftrack_flammenwerfer_mp", RetailBurn { dots: 1, scatter: 2.0, radius: 3.0, secs: 20.0, dps: 1.6, phosphorus: false }),
+    ("halftrack_flammenwerfer_right_mp", RetailBurn { dots: 1, scatter: 2.0, radius: 3.0, secs: 20.0, dps: 1.6, phosphorus: false }),
+    ("hetzer_keobe_flamethrower__mp", RetailBurn { dots: 1, scatter: 2.0, radius: 4.0, secs: 20.0, dps: 1.6, phosphorus: false }),
+    ("kv8_ato-41_flamethrower_mp", RetailBurn { dots: 2, scatter: 2.0, radius: 3.0, secs: 20.0, dps: 1.6, phosphorus: false }),
+    ("universal_carrier_ronson_flamethrower_system_mp", RetailBurn { dots: 1, scatter: 2.0, radius: 3.0, secs: 20.0, dps: 1.6, phosphorus: false }),
+];
+
+/// The burning ground of the vehicle flamethrower `stem`.
+pub fn vehicle_flame_burn(stem: &str) -> Option<RetailBurn> {
+    VEHICLE_FLAME_BURNS
+        .iter()
+        .find(|(s, _)| *s == stem)
+        .map(|(_, burn)| *burn)
+}
+
 /// Two patches of one tank closer than this burn as one: the newer keeps it alight. (Sim
 /// estimate: the flame plays on one spot for a whole burst.)
 const FIRE_PATCH_MERGE_M: f32 = 1.0;
-/// `area_effect.damage_friendly` of the KV-8's flamethrower and of every portable one.
+/// `area_effect.damage_friendly` of every flamethrower, a vehicle's or a soldier's.
 const FLAME_FRIENDLY_SHARE: f32 = 0.25;
 /// How far a round that misses its man lands from him, at most (m). (Sim estimate: retail
 /// still burns whatever stands within the 3 m of where the jet comes down.)
 const FLAME_MISS_M: f32 = 4.0;
 
-/// One round (one second) of a tank flamethrower's burst still to land. Retail fires the
-/// KV-8's jet for 4 to 6 s at one round a second, each 10 damage to every man within 3 m.
+/// One round (one second) of a tank flamethrower's burst still to land. Retail fires these
+/// jets at one round a second, the KV-8's for 4 to 6 s, each its full damage to every man
+/// within the weapon's radius.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FlameRound {
     /// Tick it lands on.
@@ -146,17 +141,32 @@ pub struct FlameRound {
     /// It came from a soldier's flamethrower, not from a tank's.
     #[serde(default)]
     pub portable: bool,
+    /// It came from the projector on this hardpoint of a vehicle, not from its main weapon.
+    #[serde(default)]
+    pub hardpoint: Option<u8>,
+}
+
+/// Whether `w` is a flamethrower whose jet burns everyone round where it comes down.
+pub(crate) fn jet_splashes(w: &WeaponStats) -> bool {
+    !w.is_cannon && w.aoe_radius > 0.0 && (flame_named(&w.name) || flame_named(&w.weapon_stem))
 }
 
 /// Whether `w` is a flamethrower a soldier carries on his back.
 pub fn is_portable_flamethrower(sq: &Squad, w: &WeaponStats) -> bool {
-    !sq.role.is_vehicle() && w.aoe_radius > 0.0 && (flame_named(&w.name) || flame_named(&w.weapon_stem))
+    !sq.role.is_vehicle() && jet_splashes(w)
 }
 
 /// The flamethrower of `sq` that round `r` came from.
 fn round_weapon<'a>(sq: &'a Squad, r: &FlameRound) -> Option<&'a WeaponStats> {
+    if let Some(hardpoint) = r.hardpoint {
+        let mut mounts = sq.secondary_weapons.iter();
+        return mounts
+            .find(|g| g.hardpoint == hardpoint && jet_splashes(&g.weapon))
+            .map(|g| &g.weapon)
+            .filter(|_| !sq.secondaries_disarmed());
+    }
     if !r.portable {
-        return Some(&sq.weapon);
+        return fires_tank_flame(sq).then_some(&sq.weapon);
     }
     portable_flamethrower(sq)
         .or_else(|| is_portable_flamethrower(sq, &sq.weapon).then_some(&sq.weapon))
@@ -170,17 +180,16 @@ pub fn portable_flamethrower(sq: &Squad) -> Option<&WeaponStats> {
         .map(|s| &s.weapon)
 }
 
-/// Whether `sq` fires a tank flamethrower whose rounds burn everyone near the target.
+/// Whether the main weapon of `sq` is a tank flamethrower, whose rounds burn everyone near the
+/// target.
 pub fn fires_tank_flame(sq: &Squad) -> bool {
-    crate::vehicles::kv8_weapons::is_kv8(sq)
-        && crate::squad_fires_flame(sq)
-        && !sq.weapon.is_cannon
-        && sq.weapon.aoe_radius > 0.0
+    sq.role.is_vehicle() && jet_splashes(&sq.weapon)
 }
 
 impl SimWorld {
     /// Queue a flame burst of `attacker` at `target`: round `i` lands `i` seconds in, on the
-    /// man it is aimed at when `on_target[i]`. `portable`: a soldier's burst, not a tank's.
+    /// man it is aimed at when `on_target[i]`. `portable`: a soldier's burst, not a tank's;
+    /// `hardpoint`: the projector of a vehicle that is not its main weapon.
     pub(crate) fn open_flame_burst(
         &mut self,
         attacker: &Squad,
@@ -188,6 +197,7 @@ impl SimWorld {
         burst_secs: f32,
         on_target: &[bool],
         portable: bool,
+        hardpoint: Option<u8>,
     ) {
         let ticks = burst_ticks(burst_secs);
         let rounds = on_target.len() as u32;
@@ -198,6 +208,7 @@ impl SimWorld {
                 target_id: target.id,
                 on_target: hit,
                 portable,
+                hardpoint,
             });
         }
     }
@@ -216,7 +227,7 @@ impl SimWorld {
                     && !s.abandoned_vehicle
                     && !s.hold_fire
                     && !s.is_disarmed()
-                    && if r.portable { !s.retreating } else { fires_tank_flame(s) }
+                    && !(r.portable && s.retreating)
             });
             let target = squads.get(&r.target_id).filter(|t| t.models > 0);
             let (Some(tank), Some(target)) = (tank, target) else {
@@ -270,14 +281,15 @@ impl SimWorld {
             return;
         }
         self.flame_bursts_at((x, z), w, damage, &source);
-        if r.portable {
+        let Some(burn) = vehicle_flame_burn(&w.weapon_stem).filter(|_| !r.portable) else {
             return;
-        }
-        for i in 0..KV8_FIRE_PATCHES {
-            let a = det_roll(self.tick, r.squad_id, 0x0F1A_0010 + i) * std::f32::consts::TAU;
-            let d = det_roll(self.tick, r.squad_id, 0x0F1A_0020 + i).sqrt()
-                * KV8_FIRE_PATCH_SCATTER_M;
-            self.light_flame_patch(x + a.psin() * d, z + a.pcos() * d, tank.team, &source);
+        };
+        // Two projectors that play at once scatter their fires apart.
+        let mount = u32::from(r.hardpoint.unwrap_or(0)) << 8;
+        for i in 0..burn.dots {
+            let a = det_roll(self.tick, r.squad_id, 0x0F1A_0010 + mount + i) * std::f32::consts::TAU;
+            let d = det_roll(self.tick, r.squad_id, 0x0F1A_0020 + mount + i).sqrt() * burn.scatter;
+            self.light_flame_patch((x + a.psin() * d, z + a.pcos() * d), &burn, tank.team, &source);
         }
     }
 
@@ -304,11 +316,17 @@ impl SimWorld {
     }
 
     /// Burning ground of a tank's flame, or a fresh life for the patch already there.
-    fn light_flame_patch(&mut self, x: f32, z: f32, team: crate::TeamId, source: &DamageSource) {
-        let ttl = KV8_FIRE_PATCH_SECS * crate::SIM_TICK_HZ;
+    fn light_flame_patch(
+        &mut self,
+        (x, z): (f32, f32),
+        burn: &RetailBurn,
+        team: crate::TeamId,
+        source: &DamageSource,
+    ) {
+        let ttl = (burn.secs * crate::SIM_TICK_HZ as f32).round() as u32;
         if let Some(zone) = self.fire_zones.iter_mut().find(|f| {
             f.source_squad == source.squad_id
-                && (f.radius - KV8_FIRE_PATCH_RADIUS_M).abs() < 1e-3
+                && (f.radius - burn.radius).abs() < 1e-3
                 && dist_sq(f.x, f.z, x, z) < FIRE_PATCH_MERGE_M * FIRE_PATCH_MERGE_M
         }) {
             zone.ttl_ticks = ttl;
@@ -317,10 +335,10 @@ impl SimWorld {
         self.spawn_fire_zone(
             x,
             z,
-            KV8_FIRE_PATCH_RADIUS_M,
+            burn.radius,
             team,
             ttl,
-            KV8_FIRE_PATCH_DPS,
+            burn.dps,
             source,
         );
     }

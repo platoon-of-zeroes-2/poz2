@@ -11,15 +11,15 @@ use super::flat::{ACCENT, FAINT, IVORY, Look, TEXT, flat_button, hairline};
 use crate::lobby::widgets::{row, set_text, text};
 
 /// The release [`HIGHLIGHTS`] are about.
-const RELEASE: &str = "v0.96.1";
+const RELEASE: &str = "v0.96.2";
 
 /// What a player notices, the best first: a headline and one plain sentence.
 const HIGHLIGHTS: [(&str, &str); 5] = [
-    ("A New Main Menu", "Seventeen wallpapers of both fronts, a slim menu, and your loadouts one click away."),
-    ("The Game's Own Words", "Units, abilities and upgrades are described in the original texts everywhere."),
-    ("Quad .50 & Vehicle Guns", "Every machine gun of a vehicle flashes, fires tracers and sounds for itself."),
-    ("Aimed Recon Sweeps", "Drag or click twice to choose the way a reconnaissance plane flies."),
-    ("Cleaner Battlefield", "Fewer circles on the ground, even fog on buildings and earthier explosions."),
+    ("Single-Port Multiplayer", "Automatch and custom rooms share port 7477 with live host controls and room switching."),
+    ("Minimap & 2nd-Monitor Map", "Team-colored icons, adjustable icon scale, crisp glyphs, and persistent second-monitor TacMap."),
+    ("Winter & Map Visual Fixes", "Frozen Rzhev rivers, fixed Hamburg bridges, crisp rain, iron fences, and brighter armor."),
+    ("Combat, Cover & Garrisons", "Multi-squad buildings, directional cover, arcing 150mm shells, and layered flamethrowers."),
+    ("HUD, Keys & Encyclopedia", "Group badges, allied kill cards, retail R retreat and U reverse, and richer unit stats."),
 ];
 
 /// One button of the link strip.
@@ -52,7 +52,7 @@ impl CommunityLink {
             Self::Ladder => format!("{origin}/ladder"),
             Self::Fluxer => "https://fluxer.gg/FIZtK81A".to_string(),
             Self::Discord => "https://discord.gg/UrXw6WAsKr".to_string(),
-            Self::ReleaseNotes => "https://github.com/platoon-of-zeroes-2/poz2/releases/latest".to_string(),
+            Self::ReleaseNotes => "https://github.com/platoon-of-zeroes/poz2/releases/latest".to_string(),
         }
     }
 }

@@ -152,3 +152,24 @@ fn a_sniper_hit_kills_an_enemy_sniper_and_a_miss_does_nothing() {
     }
     assert!(hits > 5 && misses > 0, "{hits} hits, {misses} misses");
 }
+
+/// The built-in stats give each army's sniper the share of health the files do
+/// (`on_penetrated_actions` `soldier_sniped`): any health for the three sniper squads, nothing
+/// for the main rifles of the recon squads other armies have in the role. It was 0 for all.
+#[test]
+fn live_offline_snipe_fractions_match_the_files() {
+    let offline = ArmyStatsDb::defaults();
+    let share = |db: &ArmyStatsDb, army| db.get_for_faction(army, SquadRole::Sniper).weapon.snipe_health_frac;
+    let all = [
+        Faction::Soviet,
+        Faction::Wehrmacht,
+        Faction::UsForces,
+        Faction::Okw,
+        Faction::British,
+    ];
+    assert_eq!(all.map(|a| share(&offline, a)), [1.0, 1.0, 0.0, 0.0, 1.0]);
+    let Some(l) = live() else { return };
+    for army in all {
+        assert_eq!(share(&offline, army), share(&l.db, army), "{army:?}");
+    }
+}

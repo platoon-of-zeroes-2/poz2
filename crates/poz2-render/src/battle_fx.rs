@@ -13,6 +13,7 @@
 
 use crate::ice_surface::SurfaceHeight;
 use super::*;
+use crate::air_aim::Border;
 use crate::aircraft_flight::{Flight, Orders, Pilot, Skyline, Trim};
 use crate::units::{ExplosionFxLayer, FxSheetLayout, RetailAircraftArt, RetailExplosionFxTextures};
 use crate::debris_fx::LUMPS;
@@ -842,8 +843,14 @@ pub(crate) const ROCKET_TRAIL_GAP_M: f32 = 1.7;
 /// Most trail sprites one rocket leaves in a frame.
 pub(crate) const ROCKET_TRAIL_PER_FRAME: usize = 6;
 
-/// Hang a retail exhaust-flame sprite and a smoke-trail emitter on rocket `root`
-/// (`local_scale` undoes the root's scale so the flame is `flame_m` across).
+/// From a rocket's tail to the middle of its flame, against `flame_m`: the retail sheet burns
+/// along `U`, hottest a tenth of the way in.
+const ROCKET_FLAME_CENTRE: f32 = 0.47;
+
+/// Hang a retail exhaust flame and a smoke-trail emitter on rocket `root`
+/// (`local_scale` undoes the root's scale so the flame is `flame_m` across). The flame is
+/// long and streams back from `tail_local`: on a card turning to the camera it swung round
+/// the rocket like a clock hand. Two cards cross, so it shows from the side and from above.
 pub(crate) fn attach_rocket_flame(
     commands: &mut Commands,
     fx: &ExplosionFxAssets,
@@ -855,18 +862,24 @@ pub(crate) fn attach_rocket_flame(
     let Some(mat) = fx.material(ExplosionFxLayer::RocketFlame, 1.0) else {
         return;
     };
-    let inv = Vec3::new(1.0 / local_scale.x.max(1e-3), 1.0 / local_scale.y.max(1e-3), 1.0 / local_scale.z.max(1e-3));
-    let flame = commands
-        .spawn((
-            Mesh3d(fx.frame_mesh(ExplosionFxLayer::RocketFlame, 0)),
-            MeshMaterial3d(mat),
-            Transform::from_translation(tail_local).with_scale(inv * flame_m),
-            bevy::pbr::NotShadowCaster,
-            bevy::pbr::NotShadowReceiver,
-            BillboardParticle::new(0.31, 7.0),
-        ))
-        .id();
-    commands.entity(root).add_child(flame);
+    let back = tail_local.normalize_or(Vec3::Z);
+    let inv = local_scale.max(Vec3::splat(1e-3)).recip();
+    for roll in [0.0, FRAC_PI_2] {
+        let turn = Quat::from_rotation_arc(Vec3::X, back) * Quat::from_rotation_x(roll);
+        let across = |axis: Vec3| (turn * axis).abs().dot(inv) * flame_m;
+        let card = commands
+            .spawn((
+                Mesh3d(fx.frame_mesh(ExplosionFxLayer::RocketFlame, 0)),
+                MeshMaterial3d(mat.clone()),
+                Transform::from_translation(tail_local + back * inv * (flame_m * ROCKET_FLAME_CENTRE))
+                    .with_rotation(turn)
+                    .with_scale(Vec3::new(across(Vec3::X), across(Vec3::Y), across(Vec3::Z))),
+                bevy::pbr::NotShadowCaster,
+                bevy::pbr::NotShadowReceiver,
+            ))
+            .id();
+        commands.entity(root).add_child(card);
+    }
     commands.entity(root).insert(RocketTrailEmitter { carry_m: 0.0, last: None, wide: (flame_m / 1.9).max(1.0) });
 }
 
@@ -1220,7 +1233,7 @@ impl StrikeSnapshot {
 
     /// Height (m) over the ground at strike time `t`: in, down for the run, and away.
     pub(crate) fn height(&self, t: f32) -> f32 {
-        self.flight.height(self.along(t), self.flight.exit)
+        self.flight.height(self.along(t), self.flight.exit + aircraft_flight::CRUISE_LIFT_M)
     }
 
     /// How far (rad) it leans at `t`: level on its run, then a wing down as it breaks away.
@@ -1747,7 +1760,6 @@ pub(crate) fn sync_loiter_strikes(
     unit_lib: Option<Res<UnitRenderLibrary>>,
     fx: Option<Res<ExplosionFxAssets>>,
     mut vfx: ResMut<CombatVfxState>,
-    mut gizmos: Gizmos,
     mut ink: ResMut<ReticleCanvas>,
     interp: Option<Res<SimPoseInterpolation>>,
     sky: Option<Res<Skyline>>,
@@ -1774,17 +1786,11 @@ pub(crate) fn sync_loiter_strikes(
         }
         let [r, g, b] = player_color_rgb8(s.owner, s.team, sim.local_player_id, viewer.unwrap_or(s.team));
         let pulse = 0.55 + 0.35 * (t * 3.0).sin().abs();
-        let col = Color::srgba(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, pulse);
-        // BUG-297: the base game's pulsing `ability_target_il2_sturmovik_pulse` circle. Its
-        // edge alone: a fill lay over the fight like fog.
+        let col = Color::srgb_u8(r, g, b).to_linear();
+        // Its edge alone, in dashes: anything inside it lay over the fight (#130).
         let ground = |x: f32, z: f32| world.surface_at(x, z);
-        ink.barrage_ring(&ground, Vec2::new(s.center_x, s.center_z), s.radius, ReticleTone::Strike, pulse);
-        draw_terrain_circle(&mut gizmos, world, s.center_x, s.center_z, s.radius, 0.35, 96, col.with_alpha(0.9));
-        let sweep = loiter_sweep_radius(s.radius, t);
-        if sweep > 2.0 {
-            let fade = 1.0 - sweep / s.radius;
-            draw_dashed_terrain_ring(&mut gizmos, world, s.center_x, s.center_z, sweep, 0.35, 32, 0.4, col.with_alpha(0.45 * fade));
-        }
+        let edge = Border::Ring { at: Vec2::new(s.center_x, s.center_z), radius: s.radius };
+        ink.dashed(&ground, &edge, [col.red, col.green, col.blue], pulse);
     }
 
     // Whose pass each round is, and where the rounds of this pass fall.
@@ -2878,9 +2884,9 @@ pub(crate) mod m55_lane_b2_fx_tests {
         // Heading pi/2 is +X: the plane comes from -X and leaves toward +X.
         assert!(early.x < firing.x && firing.x < gone.x);
         assert!(early.z.abs() < 1e-3 && gone.z.abs() < 1e-3);
-        assert!((early.y - STRIKE_CRUISE_M).abs() < 1e-3, "arrives at cruise height");
+        assert!((early.y - STRIKE_CRUISE_M - aircraft_flight::CRUISE_LIFT_M).abs() < 1e-3, "arrives at cruise height");
         assert!((firing.y - 20.0).abs() < 1.0, "dives to its dive height for the run");
-        assert!((gone.y - STRIKE_CRUISE_M).abs() < 1e-3, "climbs out");
+        assert!((gone.y - STRIKE_CRUISE_M - aircraft_flight::CRUISE_LIFT_M).abs() < 1e-3, "climbs out");
         // The nose follows the heading.
         let nose = rot_firing * Vec3::Z;
         assert!(nose.x > 0.9);
@@ -3058,10 +3064,15 @@ pub(crate) mod m55_lane_b2_fx_tests {
         queue.apply(&mut world);
         assert!(world.get::<RocketTrailEmitter>(root).is_some());
         let kids = world.get::<Children>(root).expect("a flame child");
-        let flame = kids[0];
-        assert!(world.get::<BillboardParticle>(flame).is_some(), "the flame faces the camera");
-        let s = world.get::<Transform>(flame).unwrap().scale;
-        assert!((s.x * 6.0 - 1.3).abs() < 1e-3 && (s.z * 4.4 - 1.3).abs() < 1e-3, "1.3 m across after the body scale");
+        assert_eq!(kids.len(), 2, "one card on edge, one flat");
+        for &card in kids {
+            assert!(world.get::<BillboardParticle>(card).is_none(), "nothing turns the flame off the rocket's line");
+            let tf = world.get::<Transform>(card).unwrap();
+            // The sheet's hot end is at low `U` (local -X): its length runs back off the tail.
+            assert!((tf.rotation * Vec3::X).distance(Vec3::Z) < 1e-4, "{:?}", tf.rotation);
+            assert!((tf.scale.x * 4.4 - 1.3).abs() < 1e-3 && (tf.scale.y * 6.0 - 1.3).abs() < 1e-3, "1.3 m after the body scale");
+            assert!(tf.translation.z > 0.55, "behind the tail, not over the body");
+        }
         // Flying the rocket east leaves trail puffs drifting back west.
         world.insert_resource(fx.clone());
         world.insert_resource(CombatVfxState::default());
@@ -3352,7 +3363,11 @@ pub(crate) struct BattleFxPlugin;
 impl Plugin for BattleFxPlugin {
     fn build(&self, app: &mut App) {
         let hot = armor_strike_fx::HotFxAssets::of(app.world_mut());
-        app.insert_resource(hot).init_resource::<crate::rounds_in_flight::ShellTracerMats>().add_systems(
+        app.insert_resource(hot)
+            .init_resource::<crate::rounds_in_flight::ShellTracerMats>()
+            .init_resource::<crate::gun_shells::GunShells>()
+            .add_systems(PreUpdate, crate::gun_shells::read_gun_shells)
+            .add_systems(
             Update,
             (
                 tune_flash_lights.after(crate::emit_m43_shot_fx).before(crate::sync_muzzle_flash_lights),

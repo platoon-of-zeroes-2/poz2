@@ -42,7 +42,11 @@ fn way_of(obs: &PlayerObservation, sq: &ObservedSquad, cmd: &SimCommand) -> Opti
     };
     let (dx, dz) = (x - sq.x, z - sq.z);
     let d = dx.phypot(dz);
-    (d >= HEADING_MIN_M).then(|| (dx / d, dz / d))
+    if d >= HEADING_MIN_M {
+        Some((dx / d, dz / d))
+    } else {
+        None
+    }
 }
 
 pub(crate) fn turns_round(was: (f32, f32), now: (f32, f32)) -> bool {

@@ -33,20 +33,22 @@ use std::time::{Duration, Instant};
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
+use poz2_map::MapCatalogEntry;
 use poz2_net::{
     AutomatchRequest, AutomatchSearch, BrowserFilter, CommunityDirectory, DirectoryClient, DirectoryMsg, LADDER_FACTIONS, LadderChange,
     LadderStanding, MatchListing, MatchStatus, MatchmakerConfig, MatchmakerServer, ModeQueueCount, P2P_CONNECT_TIMEOUT, P2pNetwork,
-    P2pTunnelGuest, P2pTunnelHost, PlayerCard, QueueStatus, RoomCode, RoomCodeLease, SearchOptions, SearchStatus, TeamSize, faction_label, matchmaker_addr_for,
+    P2pTunnelGuest, P2pTunnelHost, PlayerCard, QueueStatus, RoomCode, RoomCodeLease, SearchOptions, SearchStatus, ServerRoomCode, TeamSize, faction_label, matchmaker_addr_for,
     normalize_matchmaker_addr, rank_title, ranked_map_pool, session_addr_on,
 };
 use poz2_sim::AiLevel;
 
 use super::friends_ui;
+use super::host_mode::{self, HostMode, HostSwitch};
 use super::player_auth::{AuthState, PlayerAuth, is_social, starts_search};
 use super::{
     BRASS, BRASS_DIM, BUTTON_TEXT, FIELD_BG, GO, GO_EDGE, INK, LobbyState, MODAL_SCRIM, MUTED,
     NetMode, PANEL_BG, PAPER, PARCHMENT, PLATE_BG, ROW_BG, STEEL_EDGE, ai_level_tier, button_hover_style, host_match,
-    join_match, map_stem_title, set_display, spawn_paper_header, widgets,
+    join_match, map_names::map_name, set_display, spawn_paper_header, widgets,
 };
 use crate::party_and_ladder::{self, Sheet, SocialState};
 use crate::player_cards::{MatchFoundAlert, PlayerCardRegistry, PlayerCardView};
@@ -138,6 +140,14 @@ enum CardAsked {
     Of { faction: String },
 }
 
+/// Where a room code leads.
+enum FoundRoom {
+    /// To a friend's game: the dialled tunnel, with the ticket it was dialled by.
+    Tunnel(String, P2pTunnelGuest),
+    /// To a room on a server, which is joined like a listed one.
+    OnServer(ServerRoomCode),
+}
+
 /// Milestone 78's online state (P2P room, browser, automatch).
 #[derive(Resource)]
 pub struct OnlineState {
@@ -159,14 +169,16 @@ pub struct OnlineState {
     joining: bool,
     /// The line in [`Self::p2p_status`] that says why a join failed.
     refused: Option<String>,
+    /// A room code led to the server's room that is being joined.
+    joining_by_code: bool,
     /// Scroll the lobby sidebar down to the room code on the next frame.
     pub reveal_room: bool,
     pub p2p_status: String,
     /// The seat to reclaim once the tunnel to a left room is up again.
     pub(super) p2p_rejoin_token: Option<String>,
     pending_host: Option<Pending<Result<P2pTunnelHost, String>>>,
-    /// The dialled tunnel, with the ticket it was dialled by.
-    pending_guest: Option<Pending<Result<(String, P2pTunnelGuest), String>>>,
+    /// The room a code led to.
+    pending_guest: Option<Pending<Result<FoundRoom, String>>>,
 
     pub browser_open: bool,
     pub filter: BrowserFilter,
@@ -181,8 +193,10 @@ pub struct OnlineState {
     browsed_at: Option<Instant>,
     pub servers: Vec<KnownServer>,
 
-    /// *Host Match* lists the match for everyone instead of opening a room-code room.
-    pub host_public: bool,
+    /// What *Host Match* opens the lobby as.
+    pub host_mode: HostMode,
+    /// The lobby on its way from one [`HostMode`] to another.
+    pub(super) switch: HostSwitch,
     /// *Host Match* (public) waits for the server list.
     public_host_wanted: bool,
     /// This machine hosts the public match itself, so it also has to list it.
@@ -244,8 +258,13 @@ pub struct OnlineState {
     match_found: bool,
     /// The same news for the windows lying over the lobby ([`super::search_bar::answer_call`]).
     pub(super) called_to_match: bool,
-    /// The match the queue found is being joined.
-    joining_found: bool,
+    /// The match the queue found, from the call until its room is left or the match begins
+    /// ([`track_found_match`]).
+    found_session: Option<FoundMatch>,
+    /// The last found match could not be joined: its room, and what the player reads about it.
+    unreachable: Option<(String, String)>,
+    /// When that room closed under the player: the news why comes a moment later.
+    found_lost_at: Option<Instant>,
     /// Who this player is to the matchmaker.
     pub auth: PlayerAuth,
     /// The local player's card, with their CoH2 rank.
@@ -288,6 +307,7 @@ impl Default for OnlineState {
             lease_tried: None,
             joining: false,
             refused: None,
+            joining_by_code: false,
             reveal_room: false,
             p2p_status: String::new(),
             p2p_rejoin_token: None,
@@ -302,7 +322,8 @@ impl Default for OnlineState {
             pending_browse: None,
             browsed_at: None,
             servers: Vec::new(),
-            host_public: false,
+            host_mode: HostMode::default(),
+            switch: HostSwitch::default(),
             public_host_wanted: false,
             list_self_host: false,
             self_listing: None,
@@ -336,7 +357,9 @@ impl Default for OnlineState {
             room_called_off: false,
             match_found: false,
             called_to_match: false,
-            joining_found: false,
+            found_session: None,
+            unreachable: None,
+            found_lost_at: None,
             auth: PlayerAuth::default(),
             my_card: None,
             cards_asked: VecDeque::new(),
@@ -521,6 +544,92 @@ impl OnlineState {
         self.pending_host.is_some() || self.pending_guest.is_some()
     }
 
+    /// The room of the match hosted here stands.
+    pub(super) fn has_room(&self) -> bool {
+        self.p2p_host.is_some()
+    }
+
+    /// This machine runs the public match itself, and lists it.
+    pub(crate) fn lists_self_host(&self) -> bool {
+        self.list_self_host
+    }
+
+    /// The server's room the player is in is reached by a code, or by none any more (`None`): its
+    /// code takes the place of the one of a P2P room this player still hosts behind it.
+    pub(super) fn share_server_room(&mut self, room: Option<&ServerRoomCode>) {
+        let ticket = room.and_then(|room| room.encode().ok());
+        let shared = self.room_ticket.as_ref().filter(|ticket| ServerRoomCode::is_meant_by(ticket));
+        if shared == ticket.as_ref() {
+            return;
+        }
+        self.reveal_room = ticket.is_some();
+        self.room_ticket = ticket.or_else(|| self.p2p_host.as_ref().map(P2pTunnelHost::room_code));
+        self.room_code.clone_from(&self.room_ticket);
+        (self.lease, self.pending_lease, self.lease_tried) = (None, None, None);
+    }
+
+    /// The code shown leads to a server's room.
+    pub(super) fn shares_server_room(&self) -> bool {
+        self.room_ticket.as_ref().is_some_and(|ticket| ServerRoomCode::is_meant_by(ticket))
+    }
+
+    /// The server list is asked for a place to host a public match.
+    pub(super) fn wants_public_host(&self) -> bool {
+        self.public_host_wanted
+    }
+
+    /// Look for a listed lobby to host in, else host a listed one on this machine.
+    pub(super) fn want_public_host(&mut self, lobby: &LobbyState) {
+        self.public_host_wanted = true;
+        self.host_status = "Looking for a server to host on...".into();
+        refresh_browser(self, lobby);
+    }
+
+    pub(super) fn stop_looking_for_a_host(&mut self) {
+        self.public_host_wanted = false;
+    }
+
+    /// Host nowhere and look for no place to: the lobby is the player's own again.
+    pub(super) fn stop_hosting(&mut self) {
+        self.stop_looking_for_a_host();
+        self.pending_host = None;
+        self.close_rooms();
+        self.host_status.clear();
+    }
+
+    /// The room being dialled is not wanted any more: a tunnel that still comes is dropped.
+    pub(super) fn stop_dialing_room(&mut self) {
+        if self.pending_guest.take().is_some() {
+            self.p2p_status.clear();
+        }
+        self.p2p_rejoin_token = None;
+    }
+
+    /// The end of the session's connection is somebody else's to tell the player: the lobby on its
+    /// way from one mode to another, or the match the queue found.
+    pub(super) fn says_what_became_of_it(&self) -> bool {
+        self.switch.has_the_line() || self.joining_found_match()
+    }
+
+    /// The server let the player in: how they came there, and what became of the room before, is
+    /// old news. Where they host is not.
+    pub(super) fn let_into_session(&mut self) {
+        self.joining_by_code = false;
+        if !self.host_status.starts_with("Hosting ") {
+            self.host_status.clear();
+        }
+    }
+
+    /// The session is over or never began, and `line` says why, where the player joined it.
+    pub(super) fn session_lost(&mut self, line: String) {
+        if std::mem::take(&mut self.joining_by_code) {
+            self.host_status.clear();
+            self.refuse(line);
+        } else {
+            self.host_status = line;
+        }
+    }
+
     /// Take the room down, and leave the one that was joined: the match behind it is over.
     pub(crate) fn close_rooms(&mut self) {
         self.close_room();
@@ -547,7 +656,14 @@ impl OnlineState {
         self.p2p_rejoin_token = None;
     }
 
+    /// A join came to nothing, and the menu says so in red.
+    #[cfg(test)]
+    pub(super) fn is_refused(&self) -> bool {
+        self.refused.as_ref() == Some(&self.p2p_status)
+    }
+
     /// The match browser's questions are out.
+    #[cfg(test)]
     pub(super) fn is_browsing(&self) -> bool {
         self.pending_browse.is_some()
     }
@@ -558,8 +674,13 @@ impl OnlineState {
 
     /// The queue found a match and its session is being joined; whether that still goes on, the
     /// session's connection knows.
-    pub(super) fn joining_found_match(&self) -> bool {
-        self.joining_found
+    pub(crate) fn joining_found_match(&self) -> bool {
+        self.found_session.is_some()
+    }
+
+    /// The match that was found counts for the ladder.
+    pub(super) fn found_is_rated(&self) -> bool {
+        self.found_session.as_ref().is_some_and(|found| found.rated)
     }
 
     /// How long the running search has taken.
@@ -699,9 +820,15 @@ impl OnlineState {
         self.am_since = None;
     }
 
-    /// The browser rows that pass the filters: open and compatible first, then by ping.
-    pub fn visible_rows(&self) -> Vec<&BrowserRow> {
-        let mut rows: Vec<&BrowserRow> = self.rows.iter().filter(|r| self.filter.accepts(&r.listing)).collect();
+    /// The browser rows that pass the filters: open and compatible first, then by ping. The
+    /// search finds a map by its file, as the server names it, and by the name `catalog` gives it.
+    pub fn visible_rows(&self, catalog: &[MapCatalogEntry]) -> Vec<&BrowserRow> {
+        let found = |listing: &MatchListing| {
+            self.filter.accepts(listing)
+                || !(self.filter.search.trim().is_empty() || listing.map.is_empty())
+                    && self.filter.accepts(&MatchListing { map: map_name(catalog, &listing.map), ..listing.clone() })
+        };
+        let mut rows: Vec<&BrowserRow> = self.rows.iter().filter(|r| found(&r.listing)).collect();
         rows.sort_by_key(|r| (r.listing.status != MatchStatus::Open, !r.compatible(), r.ping_ms));
         rows
     }
@@ -820,7 +947,7 @@ fn drive_lease(online: &mut OnlineState, lobby: &LobbyState) {
 /// `text` is meant as a room code, broken ones included: a bad code is told apart from an
 /// address, and why it is bad is said.
 fn meant_as_code(text: &str) -> bool {
-    RoomCode::looks_like_code(text) || super::is_room_code(text)
+    RoomCode::looks_like_code(text) || ServerRoomCode::is_meant_by(text) || super::is_room_code(text)
 }
 
 /// A private *Host Match*: host the LAN match (if not already) and open a room in front of it.
@@ -902,13 +1029,16 @@ pub fn join_p2p(online: &mut OnlineState, lobby: &mut LobbyState, clipboard: imp
         // Only a short code is looked up; a whole ticket needs no server.
         let ticket = match (poz2_net::RoomCodeInput::parse(&typed)?, server) {
             (poz2_net::RoomCodeInput::Ticket(ticket), _) => ticket,
-            (_, None) => return Err("no server to look the short code up; ask for the long one (POZ2-...)".to_string()),
+            (_, None) => return Err("no server to look the short code up; ask for the long one".to_string()),
             (_, Some(server)) => {
                 poz2_net::resolve_room_code(&server, &typed, ROOM_CODE_TIMEOUT).map_err(|e| format!("{e:#}"))?
             }
         };
+        if ServerRoomCode::is_meant_by(&ticket) {
+            return ServerRoomCode::decode(&ticket).map(FoundRoom::OnServer);
+        }
         let tunnel = P2pTunnelGuest::connect(&ticket, network, P2P_CONNECT_TIMEOUT).map_err(|e| format!("{e:#}"))?;
-        Ok((ticket, tunnel))
+        Ok(FoundRoom::Tunnel(ticket, tunnel))
     };
     let spawned = std::thread::Builder::new().name("poz2-p2p-dial".into()).spawn(move || {
         let _ = tx.send(dial());
@@ -943,22 +1073,6 @@ pub fn paste_and_join(online: &mut OnlineState, lobby: &mut LobbyState, clipboar
     }
 }
 
-/// *Host Match*, public or private.
-pub fn host_online(online: &mut OnlineState, lobby: &mut LobbyState) {
-    if !online.host_public {
-        if online.p2p_host.is_none() {
-            host_p2p(online, lobby);
-        }
-        return;
-    }
-    if !matches!(lobby.net, NetMode::Offline) {
-        online.host_status = "You are in a room already; leave it before hosting a public match.".into();
-        return;
-    }
-    online.public_host_wanted = true;
-    online.host_status = "Looking for a server to host on...".into();
-    refresh_browser(online, lobby);
-}
 
 /// The listed lobby a public host takes: open, on this build and still empty, so its first
 /// player is its host. The wanted size and the nearest server win.
@@ -977,7 +1091,15 @@ fn host_public_match(online: &mut OnlineState, lobby: &mut LobbyState) {
             lobby.ranked.size = size;
         }
         lobby.request_server_connect();
+        // The first seat of the room makes its host; from the stands nobody hosts.
+        if let Some(request) = &mut lobby.pending_server_session {
+            request.spectator = false;
+            request.room_id = Some(row.listing.room_id.clone());
+        }
         online.host_status = format!("Hosting {} on {}, listed for everyone.", row.listing.mode, row.server_name);
+    } else if matches!(lobby.net, NetMode::Host(_)) {
+        // The guests of the lobby hosted here could not come along to a room on this machine.
+        lobby.ranked.status = format!("Could not find a free room on a server. {}", online.browser_status);
     } else {
         lobby.request_self_host_server();
         online.list_self_host = true;
@@ -1061,9 +1183,22 @@ pub fn poll_p2p(online: &mut OnlineState, lobby: &mut LobbyState) {
             Err(TryRecvError::Empty) => {}
         }
     }
+    // In a match or in a room by now: what is found too late pulls the player out of neither.
+    let settled = online.joining_found_match() || lobby.session_view.is_some() || lobby.pending_launch.is_some() || !lobby.open;
     if let Some(rx) = &online.pending_guest {
         match rx.try_recv() {
-            Ok(Ok((ticket, tunnel))) => {
+            Ok(_) if settled => online.stop_dialing_room(),
+            Ok(Ok(FoundRoom::OnServer(room))) => {
+                online.pending_guest = None;
+                online.p2p_rejoin_token = None;
+                online.stop_looking_for_a_host();
+                online.switch.joined_elsewhere();
+                online.p2p_status.clear();
+                online.host_status = "Joining your friend's room on its server...".into();
+                online.joining_by_code = true;
+                request_session(lobby, room.addr, None, false, Some(poz2_net::room_id_of(room.session_id)));
+            }
+            Ok(Ok(FoundRoom::Tunnel(ticket, tunnel))) => {
                 online.pending_guest = None;
                 let code = lobby.join_addr.clone();
                 lobby.join_addr = tunnel.local_addr().to_string();
@@ -1274,7 +1409,7 @@ fn poll_browser(online: &mut OnlineState, lobby: &mut LobbyState) {
 
 /// Join the `index`th visible browser row through the lobby's dedicated-server path.
 pub fn join_listing(online: &mut OnlineState, lobby: &mut LobbyState, index: usize) -> bool {
-    let Some(row) = online.visible_rows().get(index).map(|r| (*r).clone()) else {
+    let Some(row) = online.visible_rows(&lobby.catalog).get(index).map(|r| (*r).clone()) else {
         return false;
     };
     if !row.compatible() {
@@ -1297,7 +1432,14 @@ pub fn join_listing(online: &mut OnlineState, lobby: &mut LobbyState, index: usi
         lobby.ranked.size = size;
     }
     let ok = lobby.request_server_connect();
+    if let Some(request) = lobby.pending_server_session.as_mut().filter(|_| ok) {
+        request.room_id = Some(row.listing.room_id.clone());
+    }
     if ok {
+        online.stop_looking_for_a_host();
+        online.stop_dialing_room();
+        online.switch.joined_elsewhere();
+        online.joining_by_code = false;
         online.browser_open = false;
         online.browser_status = format!("Joining {} on {}...", row.listing.title, row.server_name);
         online.host_status.clone_from(&online.browser_status);
@@ -1508,6 +1650,7 @@ pub(crate) fn search_begins(online: &mut OnlineState) {
     };
     online.am_notice = None;
     online.requeue_expected = false;
+    online.found_lost_at = None;
 }
 
 /// *Cancel Search*.
@@ -1578,16 +1721,17 @@ pub fn apply_mm_message(online: &mut OnlineState, lobby: &mut LobbyState, msg: D
             friends_ui::signed_in(online, verified);
         }
         DirectoryMsg::PlayerCard(card) => card_arrived(online, card),
-        DirectoryMsg::MatchAborted { reason, dodgers, priority_requeue } => {
-            match_called_off(online, lobby, &reason, &dodgers, priority_requeue);
+        DirectoryMsg::MatchAborted { reason, dodgers, priority_requeue, room_id } => {
+            match_called_off(online, lobby, &reason, &dodgers, priority_requeue, &room_id);
         }
-        DirectoryMsg::MatchFound { mode, map, port, team, roster, .. } => {
+        DirectoryMsg::MatchFound { mode, map, port, team, roster, room_id, rated, .. } => {
             online.stop_search();
+            online.stop_dialing_room();
+            online.joining_by_code = false;
             online.am_notice = None;
             online.requeue_expected = false;
             online.match_found = true;
             online.called_to_match = true;
-            online.joining_found = true;
             // The match's room is part of the menu.
             lobby.open = true;
             // The session keeps the army this seat was matched with, so the loadout is that army's.
@@ -1601,12 +1745,16 @@ pub fn apply_mm_message(online: &mut OnlineState, lobby: &mut LobbyState, msg: D
             // Names only: the enemy's armies show on the loading screen.
             let foes: Vec<&str> = roster[usize::from(1 - team.min(1))].iter().map(|(name, _)| name.as_str()).collect();
             // The address box keeps the server: its next matchmaker is not beside this session.
-            request_session(lobby, session_addr_on(&online.matchmaker, port), Some(mode), false);
+            let addr = session_addr_on(&online.matchmaker, port);
+            let found = FoundMatch { addr: addr.clone(), room_id: room_id.clone(), rated, seated: false };
+            online.found_session = Some(found);
+            online.found_lost_at = None;
+            request_session(lobby, addr, Some(mode), false, Some(room_id));
             online.social.open = None;
             online.am_status = format!(
                 "Match found! {} on {} against {}. Joining...",
                 mode.label(),
-                map_stem_title(&map),
+                map_name(&lobby.catalog, &map),
                 if foes.is_empty() { "the AI".into() } else { foes.join(", ") }
             );
             lobby.status_text.clone_from(&online.am_status);
@@ -1654,34 +1802,153 @@ pub fn apply_mm_message(online: &mut OnlineState, lobby: &mut LobbyState, msg: D
             online.am_status = format!("Matchmaker: {message}");
             online.social.party_status = message;
         }
-        other => party_and_ladder::apply_message(online, other),
+        other => party_and_ladder::apply_message(online, &lobby.catalog, other),
     }
 }
 
-/// Somebody left the room of the found match or never came: leave it too, say what happened,
-/// and show the panel the search goes on in.
-fn match_called_off(online: &mut OnlineState, lobby: &mut LobbyState, reason: &str, dodgers: &[String], requeue: bool) {
-    online.stop_search();
-    online.joining_found = false;
-    lobby.pending_server_session = None;
-    online.room_called_off = true;
-    online.requeue_expected = requeue;
+/// The match the queue found for the player.
+#[derive(Debug, Clone, PartialEq)]
+struct FoundMatch {
+    addr: String,
+    /// Every room of a server can have the same address.
+    room_id: String,
+    rated: bool,
+    /// The room has let the player in.
+    seated: bool,
+}
+
+impl FoundMatch {
+    fn is_meant_by(&self, request: &super::ServerSessionRequest) -> bool {
+        request.addr == self.addr && request.room_id.as_ref() == Some(&self.room_id)
+    }
+}
+
+/// Forget the match the queue found once it is neither on the way nor in its room: the player
+/// left it, could not get in, went somewhere else, or it has begun.
+fn track_found_match(online: &mut OnlineState, lobby: &mut LobbyState, bridge: Option<&crate::SessionPeerBridge>) {
+    let Some(found) = &mut online.found_session else { return };
+    let going_there = lobby.pending_server_session.as_ref().map(|request| found.is_meant_by(request));
+    if going_there.unwrap_or_else(|| bridge.is_some_and(crate::SessionPeerBridge::in_automatch_room)) {
+        found.seated |= going_there.is_none() && bridge.is_some_and(crate::SessionPeerBridge::has_seat);
+        return;
+    }
+    let Some(found) = online.found_session.take() else { return };
+    if going_there.is_some() {
+        return;
+    }
+    // Without a line of the match's own, the one attached is to the room the player was in before.
+    let closed = bridge.is_none_or(|bridge| !bridge.is_attached());
+    if closed {
+        online.found_lost_at = Some(Instant::now());
+    }
+    // A line that failed says why; a player who gave up on it themselves needs no telling.
+    let failed = Some(&lobby.ranked.status).filter(|status| status.starts_with("Could not")).cloned();
+    let refused = || bridge.filter(|_| closed)?.status.strip_prefix("Disconnected: ").map(str::to_string);
+    if !found.seated && let Some(why) = failed.or_else(refused) {
+        found_match_unreachable(online, lobby, found.room_id, &why);
+    }
+}
+
+/// The room of the found match could not be reached or did not let the player in. They are back in
+/// the War Room with the reason in front of them, unless they have opened something else meanwhile;
+/// what the server makes of it follows ([`match_called_off`]).
+fn found_match_unreachable(online: &mut OnlineState, lobby: &mut LobbyState, room_id: String, why: &str) {
+    let notice = format!("Could not join your match. {why}");
+    online.am_notice = Some((notice.clone(), false));
+    online.am_status = "Find a match when you are ready.".into();
+    online.host_status.clone_from(&notice);
+    if just_lost_found_match(online, lobby) {
+        lobby.status_text.clone_from(&notice);
+        online.automatch_open = true;
+    } else {
+        online.social.friends.say(notice.clone(), false);
+    }
+    online.unreachable = Some((room_id, notice));
+    online.found_lost_at = None;
+}
+
+/// How long after its room closed the news of a called-off match may take. The session hangs up
+/// first, and the matchmaker hears of it from the session.
+const NEWS_OF_A_LOST_ROOM: Duration = Duration::from_secs(3);
+
+/// The room of the found match closed under the player just now, and they have gone nowhere else.
+fn just_lost_found_match(online: &OnlineState, lobby: &LobbyState) -> bool {
+    let in_menu = lobby.open && lobby.pending_launch.is_none() && !online.browser_open && online.social.open.is_none();
+    let in_no_room =
+        lobby.session_view.is_none() && lobby.pending_server_session.is_none() && matches!(lobby.net, NetMode::Offline);
+    in_menu && in_no_room && online.found_lost_at.is_some_and(|at| at.elapsed() < NEWS_OF_A_LOST_ROOM)
+}
+
+/// The player sits in the room of the match the queue found, or is on the way into it.
+fn in_found_match(online: &OnlineState, lobby: &LobbyState) -> bool {
+    // The lobby keeps the room's view while the match is played.
+    let seated = |view: &super::session_view::SessionView| view.session.is_automatch && view.me.is_some();
+    lobby.session_view.as_ref().map_or(online.found_session.is_some(), |view| lobby.open && seated(view))
+}
+
+/// The match the player is in, or on the way into, is not the one in room `room_id`: they have been
+/// matched again since. A server that does not name the room leaves it open.
+fn in_another_match(online: &OnlineState, lobby: &LobbyState, room_id: &str) -> bool {
+    let view = lobby.session_view.as_ref().map(|view| poz2_net::room_id_of(view.session.session_id));
+    let here = view.or_else(|| Some(online.found_session.as_ref()?.room_id.clone()));
+    !room_id.is_empty() && here.is_some_and(|here| here != room_id)
+}
+
+/// Somebody left the room of the found match or never came. Whoever waits there leaves it too and
+/// gets the panel the search goes on in. The news can also come late, as the leaver's own bill
+/// does: a player who is somewhere else by then reads it and keeps the screen, the room and the
+/// search they have.
+fn match_called_off(
+    online: &mut OnlineState,
+    lobby: &mut LobbyState,
+    reason: &str,
+    dodgers: &[String],
+    requeue: bool,
+    room_id: &str,
+) {
     let notice = if requeue {
         format!("Match aborted ({} left) \u{2014} returned to priority queue, 0 Elo lost", dodgers.join(", "))
     } else {
         format!("Match aborted: {reason}")
     };
+    // Whoever walked out of the room is no longer there; they are named among the leavers.
+    let left = dodgers.iter().any(|name| name.eq_ignore_ascii_case(&lobby.player_name));
+    let was_there = !in_another_match(online, lobby, room_id)
+        && (in_found_match(online, lobby) || !left && just_lost_found_match(online, lobby));
+    online.found_lost_at = None;
+    online.requeue_expected = requeue && (was_there || !online.searching());
+    // The server waits a minute for its players. One who could not get in has read why at once, and
+    // this must not take the reason away.
+    let could_not_join = online.unreachable.take_if(|(room, _)| room == room_id);
+    let still_read = could_not_join.filter(|(_, why)| online.am_notice.as_ref().is_some_and(|(shown, _)| shown == why));
+    online.am_notice = Some((still_read.map_or(notice.clone(), |(_, why)| format!("{why}\n{reason}")), requeue));
+    if was_there || !online.searching() {
+        online.am_status = if requeue { "Searching again..." } else { "Find a match when you are ready." }.into();
+    }
+    if !was_there {
+        online.social.friends.say(notice, requeue);
+        return;
+    }
     lobby.status_text.clone_from(&notice);
-    online.host_status.clone_from(&notice);
-    online.am_status = if requeue { "Searching again..." } else { "Find a match when you are ready." }.into();
-    online.am_notice = Some((notice, requeue));
+    online.host_status = notice;
+    online.stop_search();
+    online.found_session = None;
+    lobby.pending_server_session = None;
+    online.room_called_off = true;
     online.browser_open = false;
     online.social.open = None;
     online.automatch_open = true;
 }
 
-/// Ask for the session at `addr`, whatever the address box says.
-pub(crate) fn request_session(lobby: &mut LobbyState, addr: String, size: Option<TeamSize>, spectator: bool) {
+/// Ask for the session at `addr`, whatever the address box says: the room `room_id` of that server,
+/// or its open lobby.
+pub(crate) fn request_session(
+    lobby: &mut LobbyState,
+    addr: String,
+    size: Option<TeamSize>,
+    spectator: bool,
+    room_id: Option<String>,
+) {
     lobby.ranked.status = format!("Connecting to poz2-server at {addr}...");
     lobby.pending_server_session = Some(super::ServerSessionRequest {
         addr,
@@ -1692,12 +1959,13 @@ pub(crate) fn request_session(lobby: &mut LobbyState, addr: String, size: Option
         mode: lobby.ranked.mode,
         data_dir: None,
         pubkey_hex: lobby.pubkey_hex(),
+        room_id,
     });
 }
 
-/// `4p_semois` as `Semois`.
-pub(crate) fn map_title(stem: &str) -> String {
-    if stem.is_empty() { "Map not drafted".into() } else { map_stem_title(stem) }
+/// The map a server speaks of as `stem`, which is empty until the draft has settled on one.
+pub(crate) fn map_title(catalog: &[MapCatalogEntry], stem: &str) -> String {
+    if stem.is_empty() { "Map not drafted".into() } else { map_name(catalog, stem) }
 }
 
 /// Measure the round trip to the matchmaker every few seconds while the panel is of use.
@@ -1808,9 +2076,9 @@ pub enum M78Button {
     /// Join the room code or address on the clipboard.
     PasteJoin,
     CopyCode,
-    HostPublic,
-    HostPrivate,
-    /// Host as [`Self::HostPublic`] or [`Self::HostPrivate`] says.
+    /// How *Host Match* opens the lobby.
+    HostAs(HostMode),
+    /// Open the lobby as [`Self::HostAs`] says.
     HostMatch,
     OpenBrowser,
     OpenAutomatch,
@@ -2014,10 +2282,11 @@ fn spawn_direct_rows(m: &mut ChildBuilder<'_>) {
     plain_text(m, "", 12.0, PAPER, LobbyTextRole::Status);
 }
 
-/// Whether *Host Match* lists the match for everyone or keeps it to its room code.
+/// Whether *Host Match* keeps the lobby to the AI, lists it for everyone or gives it a room code.
 fn spawn_host_toggle(r: &mut ChildBuilder<'_>) {
-    button(r, M78Button::HostPublic, "Host Public", None, Val::Px(110.0), 36.0, 13.0, ROW_BG, STEEL_EDGE);
-    button(r, M78Button::HostPrivate, "Host Private", None, Val::Px(110.0), 36.0, 13.0, ROW_BG, STEEL_EDGE);
+    for mode in HostMode::ALL {
+        button(r, M78Button::HostAs(mode), mode.label(), None, Val::Px(78.0), 36.0, 13.0, ROW_BG, STEEL_EDGE);
+    }
 }
 
 /// *vs. Players* and *vs. AI*: either or both.
@@ -2301,9 +2570,8 @@ pub fn apply_online_button(online: &mut OnlineState, lobby: &mut LobbyState, but
     match button {
         M78Button::HostP2p => host_p2p(online, lobby),
         M78Button::PasteJoin => paste_and_join(online, lobby, crate::startup::read_clipboard),
-        M78Button::HostPublic => online.host_public = true,
-        M78Button::HostPrivate => online.host_public = false,
-        M78Button::HostMatch => host_online(online, lobby),
+        M78Button::HostAs(mode) => online.host_mode = mode,
+        M78Button::HostMatch => host_mode::host_match_as_chosen(online, lobby),
         M78Button::CopyCode => {
             online.p2p_status = match &online.room_code {
                 Some(code) if crate::startup::write_clipboard(code) => "Room code copied. Paste it to your friends.".into(),
@@ -2335,6 +2603,7 @@ pub fn apply_online_button(online: &mut OnlineState, lobby: &mut LobbyState, but
         }
         M78Button::CloseAutomatch => {
             online.automatch_open = false;
+            online.social.close_drawer();
             online.social.typing = None;
         }
         M78Button::BrowserMode(i) => {
@@ -2473,13 +2742,22 @@ pub fn handle_online_buttons(
     }
 }
 
-/// Background results, matchmaker messages, typing in the search box, Escape and paste.
+/// The match browser's fields let go of the keyboard when it closes, whoever closed it.
+pub(super) fn leave_hidden_fields(online: &mut OnlineState, lobby: &mut LobbyState) {
+    if !online.browser_open {
+        online.editing_search = false;
+        lobby.editing_join_addr = false;
+        lobby.ranked.editing_server_addr &= lobby.ranked.open;
+    }
+}
+
+/// Background results, matchmaker messages, typing in the search box and paste.
 pub fn poll_online(
     mut online: ResMut<OnlineState>,
     mut lobby: ResMut<LobbyState>,
     keys: Res<ButtonInput<KeyCode>>,
     mut typed: EventReader<KeyboardInput>,
-    bridge: Option<ResMut<crate::SessionPeerBridge>>,
+    mut bridge: Option<ResMut<crate::SessionPeerBridge>>,
     alert: Option<ResMut<MatchFoundAlert>>,
     cards: Option<ResMut<PlayerCardRegistry>>,
     options: Option<Res<super::GameOptions>>,
@@ -2488,8 +2766,15 @@ pub fn poll_online(
         online.allow_spectators = allowed;
     }
     let (online, lobby) = (&mut *online, &mut *lobby);
+    leave_hidden_fields(online, lobby);
     poll_p2p(online, lobby);
     poll_browser(online, lobby);
+    let found = online.joining_found_match();
+    track_found_match(online, lobby, bridge.as_deref());
+    if let Some(bridge) = bridge.as_mut().filter(|bridge| found && !online.joining_found_match() && bridge.lost.is_some()) {
+        // The War Room says it.
+        bridge.lost = None;
+    }
     poll_automatch(online, lobby);
     crate::site_ladder::poll_site(online);
     if std::mem::take(&mut online.match_found)
@@ -2503,7 +2788,6 @@ pub fn poll_online(
     {
         bridge.detach();
     }
-    let card_open = cards.as_ref().is_some_and(|cards| cards.inspected_player.is_some());
     if let Some(mut cards) = cards {
         if let Some(card) = online.found_card.take() {
             cards.show_looked_up(card);
@@ -2525,20 +2809,13 @@ pub fn poll_online(
     {
         lobby.join_addr = text.trim().chars().filter(|c| !c.is_whitespace()).take(240).collect();
     }
-    // Escape leaves a field of the War Room before the War Room, and a player's card before both.
-    let busy = online.social.typing.is_some() || card_open;
-    if keys.just_pressed(KeyCode::Escape) && !busy {
-        online.browser_open = false;
-        online.automatch_open = false;
-        online.editing_search = false;
-    }
     if online.browser_open && online.editing_search {
         for ev in typed.read() {
             if !ev.state.is_pressed() {
                 continue;
             }
             match &ev.logical_key {
-                Key::Enter | Key::Escape => online.editing_search = false,
+                Key::Enter => online.editing_search = false,
                 Key::Backspace => {
                     online.filter.search.pop();
                 }
@@ -2568,13 +2845,13 @@ pub fn reveal_online_room(mut online: ResMut<OnlineState>, mut lists: Query<(&su
     }
 }
 
-fn browser_cell(row: &BrowserRow, col: u8) -> (String, Color) {
+fn browser_cell(row: &BrowserRow, catalog: &[MapCatalogEntry], col: u8) -> (String, Color) {
     let l = &row.listing;
     match col {
         0 => (row.server_name.clone(), PAPER),
         1 => (l.title.clone(), PAPER),
         2 => (l.host_name.clone(), PAPER),
-        3 => (if l.map.is_empty() { "To be drafted".into() } else { map_stem_title(&l.map) }, PAPER),
+        3 => (if l.map.is_empty() { "To be drafted".into() } else { map_name(catalog, &l.map) }, PAPER),
         4 => (l.mode.clone(), BRASS),
         5 => (format!("{}/{}", l.filled, l.max), PAPER),
         6 => (
@@ -2592,11 +2869,11 @@ fn browser_cell(row: &BrowserRow, col: u8) -> (String, Color) {
     }
 }
 
-fn veto_label(online: &OnlineState, i: usize) -> Option<(String, bool)> {
+fn veto_label(online: &OnlineState, catalog: &[MapCatalogEntry], i: usize) -> Option<(String, bool)> {
     let pool = online.veto_pool();
     let map = pool.get(i)?;
     let vetoed = online.vetoes_of(online.veto_tab).contains(map);
-    let title = map_stem_title(map);
+    let title = map_name(catalog, map);
     Some((if vetoed { format!("X  {title}") } else { title }, vetoed))
 }
 
@@ -2648,7 +2925,7 @@ pub fn sync_online_ui(
             };
         set_display(&mut node, shown);
     }
-    let visible = online.visible_rows();
+    let visible = online.visible_rows(&lobby.catalog);
     for (r, mut node) in &mut rows {
         set_display(&mut node, usize::from(r.0) < visible.len());
     }
@@ -2699,8 +2976,7 @@ fn online_button_style(
             let busy = online.pending_guest.is_some();
             (if busy { BRASS_DIM } else { GO }, GO_EDGE, true)
         }
-        M78Button::HostPublic => selected(online.host_public, ROW_BG),
-        M78Button::HostPrivate => selected(!online.host_public, ROW_BG),
+        M78Button::HostAs(mode) => selected(online.host_mode == mode, ROW_BG),
         M78Button::HostMatch => {
             let busy = online.public_host_wanted || online.pending_host.is_some();
             (if busy { BRASS_DIM } else { GO }, GO_EDGE, true)
@@ -2745,7 +3021,8 @@ fn online_button_style(
         M78Button::AmFaction(_) => (ROW_BG.with_alpha(0.5), STEEL_EDGE.with_alpha(0.5), true),
         M78Button::AmVeto(i) => {
             let shown = usize::from(i) < pool;
-            let vetoed = veto_label(online, usize::from(i)).is_some_and(|(_, v)| v);
+            let struck = online.vetoes_of(online.veto_tab);
+            let vetoed = online.veto_pool().get(usize::from(i)).is_some_and(|map| struck.contains(map));
             if vetoed { (Color::srgb(0.36, 0.12, 0.10), BAD, shown) } else { (ROW_BG, STEEL_EDGE, shown) }
         }
         // The party's leader starts its search, once everybody is ready.
@@ -2801,7 +3078,7 @@ fn online_text(online: &OnlineState, lobby: &LobbyState, role: M78Text, visible:
             BUTTON_TEXT,
         ),
         M78Text::BrowserCell { row, col } => match visible.get(usize::from(row)) {
-            Some(r) => browser_cell(r, col),
+            Some(r) => browser_cell(r, &lobby.catalog, col),
             None => (String::new(), PAPER),
         },
         // In a party the leader waits for the others, and they for the leader.
@@ -2882,7 +3159,7 @@ fn online_text(online: &OnlineState, lobby: &LobbyState, role: M78Text, visible:
             ),
             BRASS,
         ),
-        M78Text::AmVeto(i) => match veto_label(online, usize::from(i)) {
+        M78Text::AmVeto(i) => match veto_label(online, &lobby.catalog, usize::from(i)) {
             Some((label, vetoed)) => (label, if vetoed { BAD } else { BUTTON_TEXT }),
             None => (String::new(), BUTTON_TEXT),
         },
@@ -3031,6 +3308,7 @@ pub fn stage_ladder_result_demo(online: &mut OnlineState) {
 /// Put every M78 sheet away (between capture shots).
 pub fn close_online_sheets(online: &mut OnlineState) {
     online.social.open = None;
+    online.social.close_drawer();
     online.stop_search();
     online.browser_open = false;
     online.automatch_open = false;
@@ -3043,7 +3321,7 @@ mod automatch_tests;
 
 #[cfg(test)]
 #[path = "online_search_tests.rs"]
-mod search_tests;
+pub(crate) mod search_tests;
 
 #[cfg(test)]
 mod tests {
@@ -3250,10 +3528,10 @@ mod tests {
         assert!(!online.searching());
     }
 
-    /// Host Public takes the host seat of an empty listed lobby and hosts here without one;
-    /// Host Private opens a room code.
+    /// Public takes the host seat of an empty listed lobby and hosts here without one; Private
+    /// opens a room code, and vs AI hosts nothing.
     #[test]
-    fn host_match_follows_the_public_private_toggle() {
+    fn host_match_follows_the_three_options() {
         let mut online = OnlineState::default();
         stage_browser_demo(&mut online);
         let mut row = online.rows.iter().find(|r| r.compatible() && r.listing.joinable()).expect("an open row").clone();
@@ -3274,14 +3552,20 @@ mod tests {
         let req = state.take_server_session_request().expect("a connect request");
         assert!(!req.self_host);
         assert_eq!(req.size, TeamSize::TwoVTwo);
+        assert_eq!(req.room_id.as_ref(), Some(&online.rows[0].listing.room_id));
 
         online.rows = vec![busy];
         host_public_match(&mut online, &mut state);
         assert!(state.take_server_session_request().expect("a host request").self_host);
         assert!(online.list_self_host);
 
-        let mut online = OnlineState { p2p_network: P2pNetwork::Loopback, host_public: false, ..OnlineState::default() };
-        host_online(&mut online, &mut state);
+        let mut online = OnlineState { p2p_network: P2pNetwork::Loopback, ..OnlineState::default() };
+        assert_eq!(online.host_mode, HostMode::Private, "nothing is listed for everyone unasked");
+        apply_online_button(&mut online, &mut state, M78Button::HostAs(HostMode::VsAi));
+        apply_online_button(&mut online, &mut state, M78Button::HostMatch);
+        assert!(matches!(state.net, NetMode::Offline) && !online.p2p_busy());
+        apply_online_button(&mut online, &mut state, M78Button::HostAs(HostMode::Private));
+        apply_online_button(&mut online, &mut state, M78Button::HostMatch);
         assert!(matches!(state.net, NetMode::Host(_)) && online.p2p_busy());
     }
 
@@ -3309,21 +3593,22 @@ mod tests {
 
         let mut online = OnlineState { rows: result.rows, ..OnlineState::default() };
         let mut state = lobby();
-        assert_eq!(online.visible_rows().len(), 1);
+        assert_eq!(online.visible_rows(&state.catalog).len(), 1);
         online.filter.mode = Some(TeamSize::FourVFour);
-        assert!(online.visible_rows().is_empty());
+        assert!(online.visible_rows(&state.catalog).is_empty());
         online.filter.mode = Some(TeamSize::TwoVTwo);
         online.filter.search = "test".into();
-        assert_eq!(online.visible_rows().len(), 1);
+        assert_eq!(online.visible_rows(&state.catalog).len(), 1);
         online.filter.open_only = true;
-        assert_eq!(online.visible_rows().len(), 1);
-        let (cell, _) = browser_cell(online.visible_rows()[0], 1);
+        assert_eq!(online.visible_rows(&state.catalog).len(), 1);
+        let (cell, _) = browser_cell(online.visible_rows(&state.catalog)[0], &state.catalog, 1);
         assert_eq!(cell, "Test lobby");
 
         online.browser_open = true;
         assert!(join_listing(&mut online, &mut state, 0));
         let req = state.take_server_session_request().expect("connect request");
         assert_eq!(req.addr, format!("127.0.0.1:{}", session.local_addr().port()));
+        assert_eq!(req.room_id, Some(poz2_net::room_id_of(session.session_id())));
         assert!(!online.browser_open);
 
         // An incompatible build is refused with a reason.
@@ -3436,5 +3721,42 @@ mod tests {
         }
         let online = search(official);
         assert!(online.queue.is_some(), "{}", online.am_status);
+    }
+
+    /// The match list and the vetoes speak of a map as the lobby's map list does, and typing
+    /// that name finds its matches as well as typing the file's.
+    #[test]
+    fn the_match_list_and_the_vetoes_use_the_maps_own_names() {
+        let stem = "8p_coh2_thesteppes_frontline";
+        let own = MapCatalogEntry {
+            scenario_path: format!("data/scenarios/mp/8p_primary/{stem}.sgb"),
+            display_name: "Kornfelder".into(),
+            max_players: 8,
+            is_winter: false,
+            lobby_visible: true,
+            vp_count: 3,
+            fuel_count: 2,
+            mun_count: 2,
+            minimap_path: None,
+        };
+        let mut online = OnlineState::default();
+        stage_browser_demo(&mut online);
+        online.rows.truncate(3);
+        for (row, map) in online.rows.iter_mut().zip([stem, "8p_nordwind", ""]) {
+            row.listing.map = map.into();
+        }
+        let catalog = [own];
+        let cells: Vec<String> = online.rows.iter().map(|r| browser_cell(r, &catalog, 3).0).collect();
+        assert_eq!(cells, ["Kornfelder", "Nordwind", "To be drafted"]);
+        assert_eq!(browser_cell(&online.rows[0], &[], 3).0, "The Steppes Frontline");
+        for (search, found) in [("kornf", 1), ("steppes", 1), ("nordwind", 1), ("8p_", 2), ("", 3), ("langres", 0)] {
+            online.filter.search = search.into();
+            assert_eq!(online.visible_rows(&catalog).len(), found, "{search:?}");
+        }
+        online.veto_tab = TeamSize::FourVFour;
+        let at = online.veto_pool().iter().position(|m| m == stem).expect("a ranked map");
+        assert_eq!(veto_label(&online, &catalog, at), Some(("Kornfelder".into(), false)));
+        assert_eq!(map_title(&catalog, stem), "Kornfelder");
+        assert_eq!(map_title(&catalog, ""), "Map not drafted");
     }
 }

@@ -68,7 +68,7 @@ pub fn sync_lobby_commander_card(
     mut shown: Local<Option<(u32, String)>>,
 ) {
     let Ok(mut card) = card_q.get_single_mut() else { return };
-    let hovered = (lobby.open && lobby.loadout_context.is_none())
+    let hovered = (lobby.open && lobby.loadout_context.is_none() && !loadout_drag::drag_open(&lobby))
         .then(|| {
             hover_q
                 .iter()

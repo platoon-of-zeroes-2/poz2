@@ -375,7 +375,7 @@ mod tests {
         app.update();
         check(&mut app, ground);
         let drop = app.world().resource::<TerrainCraterDeform>().crater_ground_offset(12.0, 14.0);
-        assert!(drop < -1.5, "it is a deep hole: {drop}");
+        assert!(drop < -0.8, "it is a deep hole: {drop}");
 
         // The next map's ground takes the tiles of this one with it.
         app.world_mut().entity_mut(ground).despawn_recursive();

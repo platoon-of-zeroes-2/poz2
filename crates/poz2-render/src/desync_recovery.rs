@@ -23,6 +23,7 @@ use poz2_net::{DesyncEvent, NetClient, NetHost, ResyncMsg, TickBundle};
 use poz2_sim::SimWorld;
 
 use crate::input::PlayerControlState;
+use crate::lobby::leave_prompt::{LeaveVia, ask_before_leaving, leave_risk};
 use crate::lobby::online::OnlineState;
 use crate::lobby::rejoin::RejoinState;
 use crate::lobby::widgets::{button, text};
@@ -389,11 +390,17 @@ pub(crate) fn drive_way_back(
     mut pause_menu: ResMut<PauseMenuState>,
     online: Option<ResMut<OnlineState>>,
     rejoin: Option<ResMut<RejoinState>>,
+    bridge: Option<Res<crate::SessionPeerBridge>>,
 ) {
     if !sync.is_open() {
         return;
     }
     if sync.take(SyncAction::Leave) {
+        // The window stays under the question until the player has really left.
+        let risk = leave_risk(Some(&lobby), online.as_deref(), bridge.as_deref());
+        if !ask_before_leaving(&mut lobby, risk, LeaveVia::Match) {
+            return;
+        }
         lobby.net = NetMode::Offline;
         pause_menu.quit_to_lobby_requested = true;
         *sync = MatchSync::default();

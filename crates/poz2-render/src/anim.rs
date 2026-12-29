@@ -1851,29 +1851,68 @@ pub(crate) fn squad_wide_shooter_slots(sq: &poz2_sim::Squad) -> Vec<usize> {
     if any_per_soldier { out } else { (0..models).collect() }
 }
 
-/// Whether soldier `slot` of `sq` fired a small-arms shot this tick (BUG-075). A shot
+/// The small-arms shot soldier `slot` of `sq` fired this tick, if any (BUG-075). A shot
 /// the sim names a soldier for (`SimWorld::last_shot_shooters`) is his alone; a
 /// squad-wide shot from beside the squad belongs to its [`squad_wide_shooter_slots`].
 /// Team-weapon crew sidearm shots are left to the crewman who fired them.
-pub(crate) fn soldier_fired_small_arms(
-    world: &poz2_sim::SimWorld,
+pub(crate) fn soldier_small_arms_shot<'a>(
+    world: &'a poz2_sim::SimWorld,
     sq: &poz2_sim::Squad,
     slot: usize,
-) -> bool {
+) -> Option<&'a poz2_sim::ShotEvent> {
     let mut wide: Option<Vec<usize>> = None;
-    world.last_shots.iter().enumerate().any(|(i, sh)| {
+    let mine = |&(i, sh): &(usize, &poz2_sim::ShotEvent)| {
         if sh.is_cannon || world.last_crew_shots.iter().any(|c| c.shot_index == i) {
             return false;
         }
         if let Some(who) = world.last_shot_shooters.iter().find(|s| s.shot_index == i) {
             return who.squad_id == sq.id && who.model_index as usize == slot;
         }
-        let near = sh.team == sq.team
+        // The machine gun of the tank beside him is not his.
+        let near = sh.shooter_id.is_none_or(|id| id == sq.id)
+            && sh.team == sq.team
             && (sh.from.0 - sq.x).powi(2) + (sh.from.1 - sq.z).powi(2) < 25.0;
         near && wide
             .get_or_insert_with(|| squad_wide_shooter_slots(sq))
             .contains(&slot)
-    })
+    };
+    world.last_shots.iter().enumerate().find(mine).map(|(_, sh)| sh)
+}
+
+/// Whether soldier `slot` of `sq` fired a small-arms shot this tick.
+pub(crate) fn soldier_fired_small_arms(world: &poz2_sim::SimWorld, sq: &poz2_sim::Squad, slot: usize) -> bool {
+    soldier_small_arms_shot(world, sq, slot).is_some()
+}
+
+/// Seconds a soldier's rifle kicks after his shot.
+pub(crate) const FIRE_KICK_SECS: f32 = 0.40;
+
+/// #79: note where the barrel of every soldier with his weapon up ends, as he is drawn this
+/// frame, so his muzzle flash starts there ([`crate::soldier_shot_muzzle`]).
+pub(crate) fn mark_drawn_muzzles(
+    lib: Res<UnitRenderLibrary>,
+    drawn: Option<ResMut<crate::DrawnSoldierSpots>>,
+    men: Query<(&SoldierSkeletonRoot, &HeldWeapon, &Transform, &Visibility), Without<SkeletonJoint>>,
+    joints: Query<&Transform, With<SkeletonJoint>>,
+) {
+    let Some(mut drawn) = drawn else { return };
+    drawn.1.clear();
+    for (root, held, stands, vis) in &men {
+        if root.aim_timer <= 0.0 || root.dying || *vis == Visibility::Hidden {
+            continue;
+        }
+        let Some(tip) = held.kind.and_then(|k| lib.held_muzzles.get(&k)) else { continue };
+        let Some(grip) = lib
+            .skeletons
+            .get(&root.art_kind)
+            .and_then(|skel| joint_in_body(skel, &root.joint_entities, |j| joints.get(j).ok(), "rifle_bone"))
+        else {
+            continue;
+        };
+        let (yaw, ..) = stands.rotation.to_euler(EulerRot::YXZ);
+        let at = Quat::from_rotation_y(-yaw) * (stands.rotation * grip.transform_point(*tip));
+        drawn.1.insert((root.squad_id, root.slot_index), (at, yaw));
+    }
 }
 
 /// Drive every visible infantry soldier's real CoH2 `.rga` skeletal animation at 60+ FPS!
@@ -2001,7 +2040,7 @@ pub fn animate_soldier_skeletons(
             if fired {
                 // BUG-075: only the soldier the sim names fires (muzzle kick, recoil).
                 root.aim_timer = 2.4;
-                root.fire_timer = 0.40;
+                root.fire_timer = FIRE_KICK_SECS;
             }
         }
         root.fire_timer = (root.fire_timer - dt).max(0.0);
@@ -2141,7 +2180,8 @@ pub fn animate_soldier_skeletons(
             }
             None => None,
         };
-        let quick = legs.map_or(sq.cur_speed > SQUAD_SPRINT_MIN_SPEED, |l| l.quick);
+        // #79: he who shoots on the run has his rifle at the shoulder, not across his chest.
+        let quick = legs.map_or(sq.cur_speed > SQUAD_SPRINT_MIN_SPEED, |l| l.quick) && root.aim_timer <= 0.0;
         let sprinting = moving && !dirt && (sq.oorah_ticks > 0 || sq.retreating || quick);
         // A spare crewman with an enemy in his sights keeps his sidearm up between shots;
         // a squad in a fight keeps its weapons shouldered between bursts (BUG-077).
@@ -2340,7 +2380,7 @@ pub fn animate_soldier_skeletons(
                 // A crouch shot over a prone body would stand the pelvis back up.
                 .filter(|(got, _)| got.is_prone() == base_id.is_prone())
                 .map(|(id, c)| {
-                    let u_ov = ((0.40 - root.fire_timer) / 0.40).clamp(0.0, 1.0);
+                    let u_ov = ((FIRE_KICK_SECS - root.fire_timer) / FIRE_KICK_SECS).clamp(0.0, 1.0);
                     (id, c, u_ov)
                 })
         } else {

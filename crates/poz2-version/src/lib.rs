@@ -70,7 +70,7 @@ or endorsed by Relic Entertainment or SEGA.";
 /// GitHub repository (`owner/name`) used when the build baked none (`POZ2_GITHUB_REPO`)
 /// and `update.json` names none. The updater never installs anything from it without a
 /// valid Ed25519 signature.
-pub const DEFAULT_GITHUB_REPO: &str = "platoon-of-zeroes-2/poz2";
+pub const DEFAULT_GITHUB_REPO: &str = "platoon-of-zeroes/poz2";
 
 /// The repository baked at build time (`POZ2_GITHUB_REPO`), else [`DEFAULT_GITHUB_REPO`].
 pub fn github_repo() -> &'static str {

@@ -3,6 +3,7 @@ name = "poz2-version"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Platoon of Zeroes 2 build stamp, lobby build comparison and Ed25519 release signing"
 build = "build.rs"
 

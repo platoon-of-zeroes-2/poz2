@@ -139,7 +139,11 @@ fn dist(ax: f32, az: f32, bx: f32, bz: f32) -> f32 {
 
 fn unit(dx: f32, dz: f32) -> Option<(f32, f32)> {
     let l = (dx * dx + dz * dz).sqrt();
-    (l > 0.01).then(|| (dx / l, dz / l))
+    if l > 0.01 {
+        Some((dx / l, dz / l))
+    } else {
+        None
+    }
 }
 
 /// Keep `(x, z)` 4 m inside the playable map.

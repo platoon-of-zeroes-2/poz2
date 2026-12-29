@@ -1395,7 +1395,7 @@ fn deformed_height_sits_lower_inside_a_shell_crater() {
 }
 
 #[test]
-fn stacked_craters_level_off_above_two_point_three_metres() {
+fn stacked_craters_level_off_above_the_deepest_they_may_be() {
     let mut w = crater_world();
     // Twelve demolition charges around one spot, each far enough apart not to merge.
     for i in 0..12 {
@@ -1407,7 +1407,7 @@ fn stacked_craters_level_off_above_two_point_three_metres() {
     assert!(off < -indirect::craters::CRATER_FLOOR_STACK_KNEE_M, "deep: {off}");
     assert!(
         off > -indirect::craters::CRATER_FLOOR_MAX_DEPTH_M,
-        "never a pit past 2.3 m: {off}"
+        "never a pit: {off}"
     );
     for (dx, dz) in [(0.0, 0.0), (3.0, 0.0), (5.5, 0.0), (0.0, 6.2)] {
         let o = w.crater_depth_offset_at(30.0 + dx, 30.0 + dz);

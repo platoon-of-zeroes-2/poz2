@@ -28,7 +28,7 @@ so a folder inside the repository is refused.
    nothing in POZ2 reads.
 2. **Structure.** Shapes POZ2 flattens or decides by name: upgrade requirement trees, abilities aimed
    with a direction, vehicle hardpoints and weapon swaps, map props, shared recharge, capture speed,
-   crush class, suppression, target choice, the global tuning file, and unit text.
+   suppression, target choice, the global tuning file, and unit text.
 3. **Tables.** Each embedded `RETAIL_*` table derived again from the archive: stale, missing and
    extra rows.
 4. **Building blocks.** The action, requirement and modifier types that no code names, by use.

@@ -221,6 +221,9 @@ impl SimWorld {
         for r in &self.m60.flame_rounds {
             out.push(u64::from(r.squad_id) << 32 | u64::from(r.target_id));
             out.push(r.tick << 1 | u64::from(r.on_target));
+            if let Some(hardpoint) = r.hardpoint {
+                out.push(u64::from(hardpoint) ^ 0x6100_0000_0000_0000);
+            }
         }
         for (team, mines) in &self.m60.remembered_enemy_mines {
             for (id, m) in mines {

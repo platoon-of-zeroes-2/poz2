@@ -488,9 +488,14 @@ fn sandbags_cover_only_against_fire_across_them() {
         CoverLevel::Open
     );
     assert_eq!(w.effective_cover_against(&d, 0.0, 45.0).0, CoverLevel::Open);
-    // Past 75 degrees off the bags' normal the flank is turned.
+    // Retail knows no angle, only whether the bags lie on the shot line: from far aside they
+    // still do, from beside their end no man has them between.
     assert_eq!(
         w.effective_cover_against(&d, 80.0, 32.0).0,
+        CoverLevel::Heavy
+    );
+    assert_eq!(
+        w.effective_cover_against(&d, 80.0, 39.0).0,
         CoverLevel::Open
     );
 }
@@ -601,6 +606,7 @@ fn map_walls_are_directional_and_broad_area_cover_is_not() {
         hp: 600.0,
         max_hp: 600.0,
         blocks_infantry: false,
+        ..Default::default()
     });
     let behind = line_squad(&mut w, -40.0, 41.2);
     let d = w.squads[&behind].clone();

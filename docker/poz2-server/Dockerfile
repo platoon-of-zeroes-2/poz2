@@ -21,16 +21,15 @@ RUN adduser -D -H -u 10001 poz2 \
 
 VOLUME ["/var/lib/poz2"]
 
-# 7477: main custom lobby / session port
-# 7478: matchmaker, room directory, automatch, friends & ladder (bind + 1)
-# 7800-7819: dedicated automatch session ports
-EXPOSE 7477/tcp 7478/tcp 7800-7819/tcp
+# 7477: session port: every custom lobby and automatch
+# 7478: matchmaker, room directory, automatch queues, friends & ladder (bind + 1)
+EXPOSE 7477/tcp 7478/tcp
 
 USER poz2
 WORKDIR /var/lib/poz2
 
 ENTRYPOINT ["/usr/local/bin/poz2-server"]
-CMD ["--bind", "0.0.0.0:7477", "--data-dir", "/var/lib/poz2", "--mode", "4v4", "--session-ports", "7800-7819", "--save-replays"]
+CMD ["--bind", "0.0.0.0:7477", "--data-dir", "/var/lib/poz2", "--mode", "4v4", "--save-replays"]
 
 # Fast target used by GitHub Actions after building the cached static musl binary.
 FROM base AS prebuilt

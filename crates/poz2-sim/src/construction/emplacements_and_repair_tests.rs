@@ -671,6 +671,146 @@ fn mortar_pit_barrages_land_and_recharge() {
     assert!(w.smoke_clouds.len() >= clouds + 5, "five smoke rounds");
 }
 
+/// Player 0's commander brings Improved Fortification.
+pub(crate) fn grant_improved_fortification(w: &mut SimWorld) {
+    let unlock = crate::doctrine::DoctrineUnlock::ImprovedFortification;
+    let row = unlock.rows().next().expect("a commander has it");
+    w.players[0]
+        .doctrine_unlocks
+        .insert(row.rgd_path.to_string());
+    assert!(w.has_doctrine_unlock(0, unlock));
+}
+
+fn phosphorus_at(pit: u32, x: f32) -> SimCommand {
+    SimCommand::EmplacementAbility {
+        defense_id: pit,
+        ability: EmplacementAbility::MortarPhosphorusBarrage,
+        x,
+        z: 0.0,
+    }
+}
+
+/// #54: the pit's white phosphorus is for the owner of the commander passive, costs munitions,
+/// and a braced pit does not fire it.
+#[test]
+fn the_pits_phosphorus_waits_on_improved_fortification() {
+    use EmplacementAbility as E;
+    let mut w = world(Faction::British, Faction::Wehrmacht);
+    let pit = emplacement(&mut w, FieldDefenseKind::MortarPit, -60.0, 0.0);
+    w.m66.hold_fire.insert(pit);
+    let offered = |w: &SimWorld| w.emplacement_abilities(pit);
+    assert!(offered(&w).iter().all(|v| v.ability != E::MortarPhosphorusBarrage));
+    w.apply_commands(0, &[phosphorus_at(pit, 0.0)]);
+    assert!(w.m66.rounds.is_empty(), "not without the passive");
+
+    grant_improved_fortification(&mut w);
+    let card = *offered(&w).last().unwrap();
+    assert_eq!(card.ability, E::MortarPhosphorusBarrage, "last on the card");
+    assert!(card.cost_mun > 0.0 && card.targeted);
+    w.players[0].resources.munitions = card.cost_mun - 1.0;
+    w.apply_commands(0, &[phosphorus_at(pit, 0.0)]);
+    assert!(w.m66.rounds.is_empty(), "too poor");
+
+    w.players[0].resources.munitions = card.cost_mun;
+    let braced = emplacement(&mut w, FieldDefenseKind::MortarPit, -60.0, 30.0);
+    w.apply_commands(
+        0,
+        &[
+            SimCommand::BraceEmplacement { defense_id: braced },
+            phosphorus_at(braced, 0.0),
+        ],
+    );
+    assert!(w.defense_braced(braced) && w.m66.rounds.is_empty());
+    w.apply_commands(0, &[phosphorus_at(pit, 0.0)]);
+    assert!(!w.m66.rounds.is_empty());
+    assert_eq!(w.players[0].resources.munitions, 0.0);
+    assert_eq!(offered(&w).last().unwrap().cooldown_secs, card.recharge_secs);
+}
+
+/// #54: every shell leaves smoke and burning phosphorus where it lands, with no blast. The
+/// infantry in it is worn down, but white phosphorus alone kills nobody.
+#[test]
+fn pit_phosphorus_burns_and_smokes_where_it_lands() {
+    let mut w = world(Faction::British, Faction::Wehrmacht);
+    let pit = emplacement(&mut w, FieldDefenseKind::MortarPit, -60.0, 0.0);
+    w.m66.hold_fire.insert(pit);
+    grant_improved_fortification(&mut w);
+    let foe = w.spawn_squad(1, SquadRole::LineInfantry).unwrap();
+    let hold = |w: &mut SimWorld| {
+        put(w, foe, 0.0, 0.0);
+        w.squads.get_mut(&foe).unwrap().hold_fire = true;
+    };
+    hold(&mut w);
+    let (men, hp) = (w.squads[&foe].models, w.squads[&foe].total_hp());
+    w.apply_commands(0, &[phosphorus_at(pit, 0.0)]);
+    let mut due: Vec<(f32, f32)> = w.m66.rounds.iter().map(|r| (r.x, r.z)).collect();
+    due.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(due.len(), 4, "one mortar's salvo");
+    let mut clouds = BTreeMap::new();
+    let mut burns = BTreeMap::new();
+    while !w.m66.rounds.is_empty() {
+        w.step();
+        hold(&mut w);
+        assert!(w.last_explosion_classes().is_empty(), "no blast");
+        clouds.extend(w.smoke_clouds.iter().map(|c| (c.id, (c.x, c.z))));
+        burns.extend(w.m50.wp_burns.iter().map(|b| (b.0, (b.1, b.2))));
+    }
+    for (what, at) in [("smoke", clouds), ("fire", burns)] {
+        let mut at: Vec<(f32, f32)> = at.into_values().collect();
+        at.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(at, due, "{what} where each shell lands");
+    }
+    for _ in 0..30 * SIM_TICK_HZ {
+        w.step();
+        hold(&mut w);
+    }
+    let sq = &w.squads[&foe];
+    assert_eq!(sq.models, men, "nobody dies of it");
+    assert!(sq.total_hp() < hp, "it burns");
+    assert!(w.m50.wp_burns.is_empty(), "it has burned out");
+}
+
+/// #54: what draws and hears a pit's rounds is told of each once it has left the gun, never of
+/// those still to be fired.
+#[test]
+fn rounds_in_flight_are_told_only_once_they_have_left_the_gun() {
+    let mut w = world(Faction::British, Faction::Wehrmacht);
+    let pit = emplacement(&mut w, FieldDefenseKind::MortarPit, -60.0, 0.0);
+    w.m66.hold_fire.insert(pit);
+    grant_improved_fortification(&mut w);
+    w.apply_commands(0, &[phosphorus_at(pit, 0.0)]);
+    assert_eq!(w.emplacement_rounds_in_flight().count(), 0, "still in the gun");
+    let mut seen: BTreeMap<(u32, u32), f32> = BTreeMap::new();
+    while !w.m66.rounds.is_empty() {
+        for r in w.emplacement_rounds_in_flight() {
+            assert_eq!((r.defense_id, r.owner), (pit, 0));
+            assert_eq!((r.kind, r.from), (crate::construction::emplacement_abilities::RoundKind::MortarPhosphorus, Some((-60.0, 0.0))));
+            assert!(r.secs_left > 0.0 && r.secs_left <= r.flight_secs);
+            let before = seen.insert((r.at.0.to_bits(), r.at.1.to_bits()), r.secs_left);
+            match before {
+                Some(b) => assert!((b - r.secs_left - SIM_DT).abs() < 1.0e-3, "it comes down"),
+                None => assert!(r.flight_secs - r.secs_left <= SIM_DT + 1.0e-3, "it just left"),
+            }
+        }
+        w.step();
+    }
+    assert_eq!(seen.len(), 4);
+    assert!(seen.values().all(|left| *left <= SIM_DT + 1.0e-3), "told of to the end: {seen:?}");
+}
+
+/// The state hash tells one shell from another: a phosphorus round is no smoke round.
+#[test]
+fn the_state_hash_knows_what_is_in_the_air() {
+    let mut w = world(Faction::British, Faction::Wehrmacht);
+    let pit = emplacement(&mut w, FieldDefenseKind::MortarPit, -60.0, 0.0);
+    grant_improved_fortification(&mut w);
+    w.apply_commands(0, &[phosphorus_at(pit, 0.0)]);
+    let mut other = w.clone();
+    other.m66.rounds[0].kind =
+        crate::construction::emplacement_abilities::RoundKind::MortarSmoke;
+    assert_ne!(w.state_hash(), other.state_hash());
+}
+
 /// BUG-248: the Bofors suppression barrage pins infantry; hold fire silences the gun.
 #[test]
 fn bofors_suppression_barrage_and_hold_fire() {

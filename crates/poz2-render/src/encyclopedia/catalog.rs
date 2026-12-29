@@ -1,5 +1,5 @@
-//! What the encyclopedia holds: every unit, commander, ability and upgrade of the loaded
-//! database, with the links between them (issues #64, #65 and #66).
+//! What the encyclopedia holds: every unit, commander, ability, upgrade and construction of the
+//! loaded database, with the links between them (issues #64, #65 and #66).
 //!
 //! The catalog is built when the window opens and dropped when it closes, so that a mod that
 //! changed the numbers in between is read anew. An entry's place in it ([`EntryId`]) is what
@@ -14,12 +14,17 @@ use poz2_sim::commanders::directional_air_strikes::doctrine_directional_air_stri
 use poz2_sim::commanders::loiter_strikes::loiter_strike;
 use poz2_sim::doctrine::{DoctrineAbility, DoctrineEffect, DoctrineKind, StrikePayload, sbps_stem};
 use poz2_sim::indirect::retail_barrages::RetailBarrage;
+use poz2_sim::protocol::RetailUnitIdentity;
 use poz2_sim::squad_kits::{AbilityArchetype, RetailAbilitySpec, RetailSquadKit};
-use poz2_sim::stats::{ArmyStatsDb, UnitBlueprintStats, WeaponStats};
-use poz2_sim::{BuildingTech, Faction, RetailCommander, SquadRole, UnitVariant, retail_roster};
+use poz2_sim::stats::{ArmyStatsDb, ReinforceTerms, UnitBlueprintStats, WeaponStats};
+use poz2_sim::{BuildingTech, Faction, RetailCommander, RetailConstructionRow, SquadRole, UnitVariant, retail_roster};
 
+use super::builds::{builds_of, construction};
 use super::loadout::{UpgradeOption, options_of, pickup_weapons, slots_of};
+use super::reinforce::{crew_terms, terms_of};
+use super::search::{Name, Search};
 use super::unit_card::{Targets, cost_line};
+use super::unlocks::{Unlocks, granted_by};
 use super::{ARMIES, Category, Scope, View, number, one_line};
 
 /// Where an entry stands in the [`Catalog`].
@@ -29,6 +34,7 @@ pub(crate) enum EntryId {
     Commander(u16),
     Ability(u16),
     Upgrade(u16),
+    Construction(u16),
 }
 
 impl EntryId {
@@ -38,6 +44,7 @@ impl EntryId {
             Self::Commander(_) => Category::Commanders,
             Self::Ability(_) => Category::Abilities,
             Self::Upgrade(_) => Category::Upgrades,
+            Self::Construction(_) => Category::Constructions,
         }
     }
 }
@@ -53,8 +60,13 @@ pub(super) struct UnitEntry {
     pub(super) ability_ids: Vec<Option<EntryId>>,
     pub(super) options: Vec<UpgradeOption>,
     pub(super) option_ids: Vec<Option<EntryId>>,
+    /// What it can put up in the field, in the order of its build menu.
+    pub(super) builds: Vec<RetailConstructionRow>,
+    pub(super) build_ids: Vec<Option<EntryId>>,
     pub(super) slots: u8,
     pub(super) max_vet: u8,
+    /// One soldier for it before veterancy and upgrades, when it can be reinforced.
+    pub(super) reinforce: Option<ReinforceTerms>,
     /// The commander abilities that field it.
     pub(super) called_by: Vec<EntryId>,
 }
@@ -73,7 +85,7 @@ pub(super) enum ArticleKind {
     Army,
 }
 
-/// An ability or an upgrade.
+/// An ability, an upgrade or a construction.
 #[derive(Debug, Clone)]
 pub(super) struct Article {
     pub(super) kind: ArticleKind,
@@ -90,16 +102,16 @@ pub(super) struct Article {
     /// Links under their headings.
     pub(super) links: Vec<(&'static str, Vec<EntryId>)>,
     /// The archive files it stands for.
-    stems: Vec<String>,
+    pub(super) stems: Vec<String>,
     /// The `player:` upgrades that owning it grants.
     opens: Vec<String>,
-    gates: Vec<String>,
+    pub(super) gates: Vec<String>,
     /// Units that have it, by place.
     users: Vec<u16>,
 }
 
 impl Article {
-    fn new(kind: ArticleKind, army: Faction, name: &str, icon: &str, sort: &'static str) -> Self {
+    pub(super) fn new(kind: ArticleKind, army: Faction, name: &str, icon: &str, sort: &'static str) -> Self {
         Self {
             kind,
             army,
@@ -118,25 +130,25 @@ impl Article {
         }
     }
 
-    fn fact(&mut self, label: &'static str, value: String) {
+    pub(super) fn fact(&mut self, label: &'static str, value: String) {
         if !value.is_empty() && self.facts.iter().all(|(l, _)| *l != label) {
             self.facts.push((label, value));
         }
     }
 
-    fn metres(&mut self, label: &'static str, v: f32) {
+    pub(super) fn metres(&mut self, label: &'static str, v: f32) {
         if v > 0.05 {
             self.fact(label, format!("{} m", number(v)));
         }
     }
 
-    fn seconds(&mut self, label: &'static str, v: f32) {
+    pub(super) fn seconds(&mut self, label: &'static str, v: f32) {
         if v > 0.05 {
             self.fact(label, format!("{} s", number(v)));
         }
     }
 
-    fn count(&mut self, label: &'static str, v: f32) {
+    pub(super) fn count(&mut self, label: &'static str, v: f32) {
         if v > 0.05 {
             self.fact(label, number(v));
         }
@@ -148,10 +160,15 @@ pub(crate) struct Catalog {
     pub(super) commanders: Vec<CommanderEntry>,
     pub(super) abilities: Vec<Article>,
     pub(super) upgrades: Vec<Article>,
+    pub(super) constructions: Vec<Article>,
+    /// Every entry with its name as the search reads it.
+    names: Vec<(EntryId, Name)>,
     pub(super) targets: Targets,
     /// The weapons of `loadout::PICKUPS`, with their icons.
     pub(super) pickups: Vec<Option<(WeaponStats, String)>>,
     pub(super) conscript_hp: f32,
+    /// One soldier for a team weapon that an army took from another.
+    pub(super) crews: HashMap<(Faction, SquadRole), ReinforceTerms>,
     /// Read from an installed game, not the offline estimates.
     pub(super) live: bool,
 }
@@ -195,22 +212,19 @@ pub(crate) fn army_units(stats: &ArmyStatsDb, army: Faction) -> Vec<UnitBlueprin
     units
 }
 
-/// Whether every word of `search` is in `name`, in any order and case. "mg42" finds "MG 42".
-pub(super) fn matches_search(name: &str, search: &str) -> bool {
-    let name = name.to_lowercase();
-    let solid: String = name.chars().filter(|c| c.is_alphanumeric()).collect();
-    search.to_lowercase().split_whitespace().all(|word| {
-        let bare: String = word.chars().filter(|c| c.is_alphanumeric()).collect();
-        name.contains(word) || (!bare.is_empty() && solid.contains(&bare))
-    })
-}
-
 /// Orders and fire discipline, not abilities worth an entry.
-fn is_order(a: &RetailAbilitySpec) -> bool {
+pub(super) fn is_order(a: &RetailAbilitySpec) -> bool {
     matches!(a.archetype, AbilityArchetype::HoldFire | AbilityArchetype::Prioritize)
         || ["force_reload", "handbrake", "german_hulldown_disable", "garrisoned_squad_facing", "vehicle_free_fire", "minesweeper_put"]
             .iter()
             .any(|stem| a.stem.starts_with(stem))
+}
+
+/// The abilities of a squad's card that have a page, but for those that nobody can ever unlock.
+fn abilities_of<'a>(unlocks: &Unlocks, kit: &'a RetailSquadKit) -> Vec<&'a RetailAbilitySpec> {
+    let never = unlocks.never(kit);
+    let told = |a: &&RetailAbilitySpec| !a.display_name.trim().is_empty() && !is_order(a);
+    kit.abilities.iter().filter(told).filter(|a| unlocks.offers(&a.gates, &a.display_gates, &never)).collect()
 }
 
 fn sort_of(archetype: AbilityArchetype) -> &'static str {
@@ -408,7 +422,7 @@ fn tech_upgrade(tech: BuildingTech) -> Article {
         article.fact("RULES OUT", other.label().into());
     }
     article.stems.push(tech.retail_blueprint().into());
-    article.opens.push(tech.retail_blueprint().into());
+    article.opens = granted_by(tech);
     article
 }
 
@@ -492,17 +506,15 @@ fn push_link(article: &mut Article, title: &'static str, to: EntryId) {
 impl Catalog {
     pub(crate) fn of(stats: &ArmyStatsDb) -> Self {
         let mut units: Vec<UnitEntry> = Vec::new();
-        for (army, _) in ARMIES {
+        let unlocks = ARMIES.map(|(army, _)| (army, Unlocks::of(army)));
+        for (army, unlocks) in &unlocks {
+            let army = *army;
             for unit in army_units(stats, army) {
                 let art = crate::gui::squad_retail_icons(army, &unit.retail_squad, &unit.display_name);
                 let kit = kit_of(stats, army, &unit);
-                let abilities: Vec<RetailAbilitySpec> = kit
-                    .into_iter()
-                    .flat_map(|k| &k.abilities)
-                    .filter(|a| !a.display_name.trim().is_empty() && !is_order(a))
-                    .cloned()
-                    .collect();
-                let options = options_of(stats, army, &unit, kit);
+                let abilities: Vec<RetailAbilitySpec> = kit.into_iter().flat_map(|k| abilities_of(unlocks, k)).cloned().collect();
+                let options = options_of(stats, unlocks, army, &unit, kit);
+                let builds = builds_of(stats, unlocks, army, &unit);
                 let ranks = unit.vet_ranks.iter().map(|r| r.rank).filter(|r| (1..=5).contains(r)).max();
                 let of_army = if army == Faction::Okw { 5 } else { 3 };
                 units.push(UnitEntry {
@@ -513,9 +525,12 @@ impl Catalog {
                     abilities,
                     option_ids: vec![None; options.len()],
                     options,
+                    build_ids: vec![None; builds.len()],
+                    builds,
                     slots: slots_of(&unit, kit),
                     // Offline the ranks are known, but not what they give.
                     max_vet: if ranks.is_some() || (stats.rgds_loaded == 0 && kit.is_some()) { of_army } else { 0 },
+                    reinforce: terms_of(stats, army, &unit),
                     called_by: Vec::new(),
                     unit,
                 });
@@ -530,7 +545,8 @@ impl Catalog {
             let Some(army) = Faction::from_code(&kit.faction) else { continue };
             // A squad that no list has is a variant nobody can look up.
             let Some(user) = unit_of(stats, &units, army, &kit.sbps) else { continue };
-            for a in kit.abilities.iter().filter(|a| !a.display_name.trim().is_empty() && !is_order(a)) {
+            let Some((_, unlocks)) = unlocks.iter().find(|(a, _)| *a == army) else { continue };
+            for a in abilities_of(unlocks, kit) {
                 let mut article = squad_ability(stats, army, kit, a);
                 article.users.push(user);
                 raw.push(article);
@@ -558,6 +574,16 @@ impl Catalog {
         raw.extend(BuildingTech::ALL.into_iter().map(tech_upgrade));
         let mut upgrades = consolidate(raw, &units);
 
+        let mut raw = Vec::new();
+        for (at, unit) in units.iter().enumerate() {
+            for row in &unit.builds {
+                let mut article = construction(stats, unit.army, row);
+                article.users.push(at as u16);
+                raw.push(article);
+            }
+        }
+        let mut constructions = consolidate(raw, &units);
+
         // From a unit to its entries.
         for (at, unit) in units.iter_mut().enumerate() {
             let (army, user) = (unit.army, at as u16);
@@ -576,6 +602,9 @@ impl Catalog {
             }
             for (id, o) in unit.option_ids.iter_mut().zip(&unit.options) {
                 *id = find(&mut upgrades, &o.stem).map(EntryId::Upgrade);
+            }
+            for (id, row) in unit.build_ids.iter_mut().zip(&unit.builds) {
+                *id = find(&mut constructions, &row.spec.ebp).map(EntryId::Construction);
             }
         }
 
@@ -619,7 +648,9 @@ impl Catalog {
             }
         }
         let mut found: Vec<(EntryId, EntryId, Vec<u16>)> = Vec::new();
-        for (articles, id) in [(&abilities, EntryId::Ability as fn(u16) -> EntryId), (&upgrades, EntryId::Upgrade)] {
+        for (articles, id) in
+            [(&abilities, EntryId::Ability as fn(u16) -> EntryId), (&upgrades, EntryId::Upgrade), (&constructions, EntryId::Construction)]
+        {
             for (at, article) in articles.iter().enumerate() {
                 for gate in article.gates.iter().filter_map(|g| g.strip_prefix("player:")) {
                     for opener in openers.get(&(article.army.code(), gate.to_string())).into_iter().flatten() {
@@ -628,14 +659,11 @@ impl Catalog {
                 }
             }
         }
-        let both = |id: EntryId| match id {
-            EntryId::Upgrade(at) => (false, at as usize),
-            EntryId::Ability(at) | EntryId::Unit(at) | EntryId::Commander(at) => (true, at as usize),
-        };
         for (opener, opened, users) in found {
-            let mut link = |on: EntryId, title: &'static str, to: EntryId| {
-                let (ability, at) = both(on);
-                push_link(if ability { &mut abilities[at] } else { &mut upgrades[at] }, title, to);
+            let mut link = |on: EntryId, title: &'static str, to: EntryId| match on {
+                EntryId::Upgrade(at) => push_link(&mut upgrades[at as usize], title, to),
+                EntryId::Construction(at) => push_link(&mut constructions[at as usize], title, to),
+                EntryId::Ability(at) | EntryId::Unit(at) | EntryId::Commander(at) => push_link(&mut abilities[at as usize], title, to),
             };
             link(opener, "OPENS", opened);
             link(opened, "OPENED BY", opener);
@@ -651,7 +679,18 @@ impl Catalog {
                 }
             }
         }
-        for (articles, title) in [(&mut abilities, "UNITS THAT HAVE IT"), (&mut upgrades, "UNITS THAT CAN BE FITTED WITH IT")] {
+        // A gun that is built in the field has a page of its own among the units.
+        for (at, unit) in units.iter().enumerate() {
+            let Some(gun) = RetailUnitIdentity::by_sbps(sbps_stem(&unit.unit.retail_squad)) else { continue };
+            for article in constructions.iter_mut().filter(|a| a.army == unit.army && a.stems.iter().any(|ebp| ebp == gun.ebps)) {
+                push_link(article, "THE GUN AND ITS CREW", EntryId::Unit(at as u16)); // data-driven-ok: POZ2's own words
+            }
+        }
+        for (articles, title) in [
+            (&mut abilities, "UNITS THAT HAVE IT"),
+            (&mut upgrades, "UNITS THAT CAN BE FITTED WITH IT"),
+            (&mut constructions, "UNITS THAT BUILD IT"),
+        ] {
             for article in articles.iter_mut().filter(|a| a.kind == ArticleKind::Squad) {
                 for user in article.users.clone() {
                     push_link(article, title, EntryId::Unit(user));
@@ -661,16 +700,22 @@ impl Catalog {
             }
         }
 
-        Self {
+        let mut catalog = Self {
             targets: Targets::of(stats),
             pickups: pickup_weapons(stats),
             conscript_hp: stats.get_for_faction(Faction::Soviet, SquadRole::LineInfantry).hp_per_model,
+            crews: crew_terms(stats),
             live: stats.rgds_loaded > 0,
             units,
             commanders,
             abilities,
             upgrades,
-        }
+            constructions,
+            names: Vec::new(),
+        };
+        catalog.names =
+            Category::ALL.into_iter().flat_map(|c| catalog.all(c)).map(|id| (id, Name::of(catalog.name(id)))).collect();
+        catalog
     }
 
     pub(super) fn unit(&self, id: EntryId) -> Option<&UnitEntry> {
@@ -682,6 +727,7 @@ impl Catalog {
         match id {
             EntryId::Ability(at) => self.abilities.get(at as usize),
             EntryId::Upgrade(at) => self.upgrades.get(at as usize),
+            EntryId::Construction(at) => self.constructions.get(at as usize),
             _ => None,
         }
     }
@@ -723,6 +769,7 @@ impl Catalog {
             Category::Commanders => (self.commanders.len(), EntryId::Commander),
             Category::Abilities => (self.abilities.len(), EntryId::Ability),
             Category::Upgrades => (self.upgrades.len(), EntryId::Upgrade),
+            Category::Constructions => (self.constructions.len(), EntryId::Construction),
         };
         (0..count as u16).map(id)
     }
@@ -730,22 +777,14 @@ impl Catalog {
     /// The list of `view`: its category under its filters, or, with something to search for,
     /// every entry of every army and category that goes by that name.
     pub(super) fn list(&self, view: &View) -> Vec<EntryId> {
-        let wanted = view.search.trim().to_lowercase();
-        if !wanted.is_empty() {
-            let hit = |id: &EntryId| matches_search(self.name(*id), &wanted);
-            let mut hits: Vec<EntryId> = Category::ALL.into_iter().flat_map(|c| self.all(c)).filter(hit).collect();
-            // A name that is, or begins with, what was typed comes first.
-            hits.sort_by_key(|id| {
-                let name = self.name(*id).to_lowercase();
-                if name == wanted { 0 } else if name.starts_with(&wanted) { 1 } else { 2 }
-            });
-            return hits;
+        if !view.search.trim().is_empty() {
+            return Search::of(&view.search).find(&self.names);
         }
         let shown = |id: &EntryId| {
             self.army(*id).is_some_and(|army| view.nations.has(army))
                 && match view.category {
                     Category::Units => self.unit(*id).is_some_and(|u| view.filter.holds(&u.unit)),
-                    Category::Commanders => true,
+                    Category::Commanders | Category::Constructions => true,
                     _ => self.article(*id).is_some_and(|a| match view.scope {
                         Scope::All => true,
                         Scope::Squad => a.kind == ArticleKind::Squad,

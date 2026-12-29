@@ -174,7 +174,7 @@ fn a_match_against_the_ai_launches_with_computers_at_the_chosen_level() {
 
     let peer = take_seat(&mut state);
     let (room, me) = (peer.lobby().unwrap(), peer.player_id());
-    let launch = crate::session_launch_request(room, me, &state);
+    let launch = crate::session_launch_request(room, me, &state).unwrap();
     assert_eq!(launch.lobby.slots.len(), 4);
     for slot in &launch.lobby.slots {
         if Some(slot.player_id) == me {
@@ -255,6 +255,329 @@ fn a_called_off_match_goes_back_to_the_queue() {
     assert!(!good && !foe.searching() && notice.contains("Elo"), "{notice}");
 }
 
+/// Whoever walks out of the room and goes on to something else gets the bill as a notice; the
+/// screen they are on by then stays.
+#[test]
+fn the_bill_for_a_match_left_does_not_pull_the_player_off_their_screen() {
+    let mm = matchmaker();
+    let mut players = Vec::new();
+    for (name, am_faction) in [("Anna", 0), ("Boris", 1)] {
+        let (mut online, mut state) = (OnlineState { am_faction, ..OnlineState::default() }, player(&mm, name));
+        find_match(&mut online, &mut state);
+        poll_until(&mut online, &mut state, |online, state| online.queue.is_some() || state.pending_server_session.is_some());
+        players.push((online, state));
+    }
+    let (mut foe, mut foe_state) = players.pop().unwrap();
+    let (online, state) = players.pop().unwrap();
+    let mut app = online_app(online, state);
+    update_until(&mut app, |app| app.world().resource::<LobbyState>().pending_server_session.is_some());
+    poll_until(&mut foe, &mut foe_state, |_, state| state.pending_server_session.is_some());
+    let _foe_seat = take_seat(&mut foe_state);
+    let peer = take_seat(&mut app.world_mut().resource_mut::<LobbyState>());
+    app.world_mut().resource_mut::<SessionPeerBridge>().attach(peer);
+    app.update();
+    assert!(app.world().resource::<OnlineState>().joining_found_match(), "in its room");
+
+    app.world_mut().resource_mut::<SessionPeerBridge>().detach();
+    app.world_mut().resource_mut::<OnlineState>().browser_open = true;
+    app.update();
+    assert!(!app.world().resource::<OnlineState>().joining_found_match(), "the match is behind them");
+    update_until(&mut app, |app| app.world().resource::<OnlineState>().am_notice.is_some());
+    let online = app.world().resource::<OnlineState>();
+    assert!(online.browser_open && !online.automatch_open && !online.searching());
+    assert!(online.social.friends.said().is_some_and(|line| line.contains("Elo")), "{:?}", online.social.friends.said());
+}
+
+/// The room's own line closes a moment before the queue says why. Whoever sat in the room is
+/// still taken back to the War Room; whoever walked out of it is not.
+#[test]
+fn a_room_that_closed_before_the_news_still_leads_back_to_the_war_room() {
+    use crate::lobby::session_view::{leave, sync_session_view};
+    use crate::main_menu::MainMenu;
+    for walks_out in [false, true] {
+        let mm = matchmaker();
+        let mut players = Vec::new();
+        for (name, am_faction) in [("Anna", 0), ("Boris", 1)] {
+            let (mut online, mut state) = (OnlineState { am_faction, ..OnlineState::default() }, player(&mm, name));
+            find_match(&mut online, &mut state);
+            poll_until(&mut online, &mut state, |online, state| online.queue.is_some() || state.pending_server_session.is_some());
+            players.push((online, state));
+        }
+        let (mut foe, mut foe_state) = players.pop().unwrap();
+        let (online, state) = players.pop().unwrap();
+        let mut app = online_app(online, state);
+        app.insert_resource(MainMenu { shown: true })
+            .insert_resource(crate::gui::m31_lane_c_hud_tests::sim_resource(crate::m20_replay_tests::flat_world(41)))
+            .init_resource::<Time>()
+            .init_resource::<crate::chat_ping::ChatState>()
+            .init_resource::<crate::SimPoseInterpolation>()
+            .init_resource::<crate::CorpseTracker>()
+            .add_systems(
+                Update,
+                (sync_session_view, crate::open_lobby_server_session, crate::drive_session_peer).chain().after(poll_online),
+            );
+        poll_until(&mut foe, &mut foe_state, |_, state| state.pending_server_session.is_some());
+        let mut boris = take_seat(&mut foe_state);
+        update_until(&mut app, |app| app.world().resource::<LobbyState>().session_view.as_ref().is_some_and(|view| view.me.is_some()));
+
+        // The queue's news waits on its line until the room is gone from the screen.
+        let line = app.world_mut().resource_mut::<OnlineState>().am_client.take();
+        if walks_out {
+            leave(&mut app.world_mut().resource_mut::<LobbyState>());
+        } else {
+            boris.close();
+        }
+        update_until(&mut app, |app| app.world().resource::<LobbyState>().session_view.is_none());
+        app.update();
+        app.update();
+        let online = app.world().resource::<OnlineState>();
+        assert!(!online.joining_found_match() && !online.automatch_open && online.am_notice.is_none());
+        assert!(app.world().resource::<MainMenu>().shown);
+
+        app.world_mut().resource_mut::<OnlineState>().am_client = line;
+        update_until(&mut app, |app| app.world().resource::<OnlineState>().am_notice.is_some());
+        let online = app.world().resource::<OnlineState>();
+        assert_eq!(online.automatch_open, !walks_out, "walks out: {walks_out}");
+        assert_eq!(online.social.friends.said().is_some(), walks_out, "said where the player is");
+        if !walks_out {
+            update_until(&mut app, |app| app.world().resource::<OnlineState>().queue.is_some());
+        }
+    }
+}
+
+/// The queue's news reaches a player who is busy elsewhere: it is said in a notice, and no
+/// window, room or request of theirs is touched. One who still waits for the match is taken back
+/// to the War Room.
+#[test]
+fn a_called_off_match_reopens_the_war_room_only_for_whoever_waits_in_it() {
+    let aborted = |requeue| DirectoryMsg::MatchAborted {
+        reason: "Boris left.".into(),
+        dodgers: vec!["Boris".into()],
+        priority_requeue: requeue,
+        room_id: String::new(),
+    };
+    let cfg = SessionConfig { tick_hz: 0, ..SessionConfig::default() };
+    let custom = poz2_net::GameServer::bind("127.0.0.1:0", cfg, poz2_net::PrivateEloStore::in_memory()).unwrap().lobby();
+    let seat = custom.seats[0].player_id;
+    let found =
+        FoundMatch { addr: "127.0.0.1:9".into(), room_id: "00aa".into(), rated: true, seated: false };
+    type Place<'a> = Box<dyn Fn(&mut OnlineState, &mut LobbyState) + 'a>;
+    let elsewhere: Vec<(&str, Place)> = vec![
+        ("custom lobby", Box::new(|_, _| ())),
+        ("match browser", Box::new(|online, _| online.browser_open = true)),
+        ("ladder", Box::new(|online, _| online.social.open = Some(crate::party_and_ladder::Sheet::Ladder))),
+        ("custom room", Box::new(|_, lobby| super::super::session_view::project(lobby, &custom, Some(seat)))),
+        ("hosting", Box::new(|_, lobby| {
+            lobby.host_bind_addr = "127.0.0.1:0".into();
+            super::super::host_match(lobby);
+        })),
+        ("joining a friend", Box::new(|online, lobby| {
+            online.found_session = Some(found.clone());
+            // On the same server, whose rooms all have its address.
+            request_session(lobby, found.addr.clone(), None, false, Some("00bb".into()));
+        })),
+        ("in a match", Box::new(|_, lobby| {
+            // The lobby keeps the room's view while the match is played.
+            let session = poz2_net::SessionLobby { is_automatch: true, ..custom.clone() };
+            super::super::session_view::project(lobby, &session, Some(seat));
+            lobby.open = false;
+        })),
+    ];
+    for requeue in [false, true] {
+        for (place, go) in &elsewhere {
+            let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
+            state.open = true;
+            let mut online = OnlineState::default();
+            go(&mut online, &mut state);
+            let mut app = online_app(online, state);
+            app.update();
+            let screen = |app: &App| {
+                let (online, state) = (app.world().resource::<OnlineState>(), app.world().resource::<LobbyState>());
+                let sheets = (online.automatch_open, online.browser_open, online.social.open);
+                let request = state.pending_server_session.clone();
+                let hosting = matches!(state.net, super::super::NetMode::Host(_));
+                (sheets, state.open, request, hosting, state.session_view.is_some(), state.status_text.clone())
+            };
+            let before = screen(&app);
+            app.world_mut().resource_scope(|world, mut online: Mut<OnlineState>| {
+                apply_mm_message(&mut online, &mut world.resource_mut::<LobbyState>(), aborted(requeue));
+            });
+            assert!(!app.world().resource::<OnlineState>().room_called_off, "{place}: the room is somebody else's");
+            app.update();
+            assert_eq!(screen(&app), before, "{place}, back in the queue: {requeue}");
+            let online = app.world().resource::<OnlineState>();
+            assert!(online.social.friends.said().is_some_and(|line| line.contains("Match aborted")), "{place}");
+            assert_eq!(online.am_notice.as_ref().map(|(_, good)| *good), Some(requeue), "{place}");
+        }
+    }
+
+    let waiting: [(&str, Place); 2] = [
+        ("on the way", Box::new(|online, lobby| {
+            online.found_session = Some(found.clone());
+            request_session(lobby, found.addr.clone(), None, false, Some(found.room_id.clone()));
+        })),
+        ("in the room", Box::new(|_, lobby| {
+            let session = poz2_net::SessionLobby { is_automatch: true, ..custom.clone() };
+            super::super::session_view::project(lobby, &session, Some(seat));
+        })),
+    ];
+    for (place, go) in &waiting {
+        let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
+        state.open = true;
+        let mut online = OnlineState::default();
+        go(&mut online, &mut state);
+        apply_mm_message(&mut online, &mut state, aborted(true));
+        assert!(online.automatch_open && online.room_called_off && !online.joining_found_match(), "{place}");
+        assert!(state.pending_server_session.is_none() && online.social.friends.said().is_none(), "{place}");
+    }
+}
+
+/// A search begun since goes on when the bill for the last match comes in.
+#[test]
+fn late_news_of_an_older_match_does_not_end_a_new_search() {
+    let (mut online, mut state) = (OnlineState::default(), LobbyState::new(Vec::new(), "maps/test.sgb", true));
+    online.am_since = Some(Instant::now());
+    let bill = DirectoryMsg::MatchAborted {
+        reason: "You left.".into(),
+        dodgers: Vec::new(),
+        priority_requeue: false,
+        room_id: String::new(),
+    };
+    apply_mm_message(&mut online, &mut state, bill);
+    assert!(online.searching() && online.am_notice.is_some());
+}
+
+/// The queue's call into room `room_id` of the server at `port`.
+fn match_found(port: u16, room_id: &str, rated: bool) -> DirectoryMsg {
+    DirectoryMsg::MatchFound {
+        room_id: room_id.into(),
+        mode: TeamSize::OneVOne,
+        map: "2p_test".into(),
+        port,
+        team: 0,
+        roster: [vec![("Anna".into(), "soviet".into())], vec![("Boris".into(), "okw".into())]],
+        team_elo: [1000.0; 2],
+        rated,
+    }
+}
+
+/// The player has been matched again when the news of a match before comes in: they stay in the
+/// new one, or the news would make a dodger of them.
+#[test]
+fn news_of_an_older_match_does_not_pull_the_player_out_of_the_new_one() {
+    let news = |room_id: &str| DirectoryMsg::MatchAborted {
+        reason: "Nobody reached the match's room.".into(),
+        dodgers: Vec::new(),
+        priority_requeue: false,
+        room_id: room_id.into(),
+    };
+    let cfg = SessionConfig { tick_hz: 0, ..SessionConfig::default() };
+    let room = poz2_net::GameServer::bind("127.0.0.1:0", cfg, poz2_net::PrivateEloStore::in_memory()).unwrap().lobby();
+    let id = poz2_net::room_id_of(room.session_id);
+    for inside in [false, true] {
+        let (mut online, mut state) = (OnlineState::default(), LobbyState::new(Vec::new(), "maps/test.sgb", true));
+        apply_mm_message(&mut online, &mut state, match_found(9, &id, true));
+        if inside {
+            state.pending_server_session = None;
+            let session = poz2_net::SessionLobby { is_automatch: true, ..room.clone() };
+            super::super::session_view::project(&mut state, &session, Some(session.seats[0].player_id));
+        }
+        apply_mm_message(&mut online, &mut state, news("00aa"));
+        assert!(online.joining_found_match() && !online.room_called_off && !online.automatch_open, "inside: {inside}");
+        assert_eq!(state.pending_server_session.is_some(), !inside);
+        assert!(online.social.friends.said().is_some(), "it is said all the same");
+        apply_mm_message(&mut online, &mut state, news(&id));
+        assert!(!online.joining_found_match() && online.room_called_off && online.automatch_open, "inside: {inside}");
+    }
+}
+
+/// Only the server knows what a search for players and the AI has found.
+#[test]
+fn the_warning_about_elo_follows_the_server() {
+    use crate::lobby::leave_prompt::{LeaveRisk, leave_risk};
+    let (mut online, mut state) = (OnlineState::default(), LobbyState::new(Vec::new(), "maps/test.sgb", true));
+    for rated in [true, false] {
+        // A search for players that takes the AI if nobody comes.
+        (online.am_also_ai, online.searching_vs_ai) = (true, false);
+        apply_mm_message(&mut online, &mut state, match_found(9, "00aa", rated));
+        assert_eq!(leave_risk(Some(&state), Some(&online), None), Some(LeaveRisk::Room { rated }));
+    }
+}
+
+/// The port of the match is shut, or its room does not let the player in. They are back in the
+/// War Room at once and read why, also when the server gives the match up a minute later.
+#[test]
+fn a_match_that_cannot_be_reached_reopens_the_war_room_with_the_reason() {
+    use crate::lobby::session_view::sync_session_view;
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum At {
+        Menu,
+        Browser,
+        CustomRoom,
+    }
+    let shut = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let hub = poz2_net::SessionHub::bind("127.0.0.1:0").unwrap();
+    let cfg = SessionConfig { tick_hz: 0, ..SessionConfig::default() };
+    let custom = hub.open(cfg, poz2_net::PrivateEloStore::in_memory()).unwrap();
+    let open = hub.local_addr().port();
+    for (port, why, at) in [
+        (shut, "Could not connect to", At::Menu),
+        (open, "room closed", At::Menu),
+        (open, "room closed", At::Browser),
+        (shut, "Could not connect to", At::CustomRoom),
+    ] {
+        let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
+        state.open = true;
+        let online = OnlineState { matchmaker: "127.0.0.1:9".into(), ..OnlineState::default() };
+        let mut app = online_app(online, state);
+        app.insert_resource(crate::main_menu::MainMenu { shown: false })
+            .insert_resource(crate::gui::m31_lane_c_hud_tests::sim_resource(crate::m20_replay_tests::flat_world(41)))
+            .init_resource::<Time>()
+            .init_resource::<crate::chat_ping::ChatState>()
+            .init_resource::<crate::SimPoseInterpolation>()
+            .init_resource::<crate::CorpseTracker>()
+            .add_systems(
+                Update,
+                (sync_session_view, crate::open_lobby_server_session, crate::drive_session_peer).chain().after(poll_online),
+            );
+        if at == At::CustomRoom {
+            let peer = GamePeer::connect(&custom.local_addr().to_string(), PeerConfig::default()).unwrap();
+            app.world_mut().resource_mut::<SessionPeerBridge>().attach(peer);
+            update_until(&mut app, |app| app.world().resource::<LobbyState>().session_view.is_some());
+        }
+        let tell = |app: &mut App, msg| {
+            app.world_mut().resource_scope(|world, mut online: Mut<OnlineState>| {
+                apply_mm_message(&mut online, &mut world.resource_mut::<LobbyState>(), msg);
+            });
+        };
+        tell(&mut app, match_found(port, "00aa", true));
+        let mut online = app.world_mut().resource_mut::<OnlineState>();
+        assert!(!online.automatch_open && online.joining_found_match());
+        online.browser_open = at == At::Browser;
+        update_until(&mut app, |app| app.world().resource::<OnlineState>().am_notice.is_some());
+        app.update();
+        let online = app.world().resource::<OnlineState>();
+        assert!(!online.joining_found_match() && !online.searching());
+        assert_eq!(online.automatch_open, at == At::Menu, "a player who is elsewhere is not pulled away: {at:?}");
+        assert_eq!(online.social.friends.said().is_some(), at != At::Menu);
+        assert_eq!(app.world().resource::<LobbyState>().session_view.is_some(), at == At::CustomRoom);
+        let (notice, good) = online.am_notice.clone().unwrap();
+        assert!(!good && notice.starts_with("Could not join your match.") && notice.contains(why), "{notice}");
+
+        let given_up = DirectoryMsg::MatchAborted {
+            reason: "Nobody reached the match's room. No Elo was lost.".into(),
+            dodgers: Vec::new(),
+            priority_requeue: false,
+            room_id: "00aa".into(),
+        };
+        tell(&mut app, given_up);
+        let online = app.world().resource::<OnlineState>();
+        let (both, _) = online.am_notice.clone().unwrap();
+        assert!(both.starts_with(&notice) && both.contains("No Elo was lost"), "{both}");
+        assert_eq!(online.automatch_open, at == At::Menu);
+    }
+}
+
 /// The server sends a queue status every second, also one that crosses a Cancel.
 #[test]
 fn a_cancel_after_an_aborted_match_ends_the_search() {
@@ -271,7 +594,12 @@ fn a_cancel_after_an_aborted_match_ends_the_search() {
         })
     };
     let aborted =
-        || DirectoryMsg::MatchAborted { reason: String::new(), dodgers: vec!["Boris".into()], priority_requeue: true };
+        || DirectoryMsg::MatchAborted {
+            reason: String::new(),
+            dodgers: vec!["Boris".into()],
+            priority_requeue: true,
+            room_id: String::new(),
+        };
     apply_mm_message(&mut online, &mut state, aborted());
     apply_mm_message(&mut online, &mut state, queued());
     assert!(online.searching() && online.am_notice.is_some());
@@ -377,13 +705,18 @@ fn the_automatch_panel_fits_every_window() {
                 .chain(),
         );
         settle(&mut app);
-        for (vs_ai, notice) in [(false, false), (true, false), (true, true)] {
+        let who = "Oberstleutnant Wolfgang Longname, Oberstleutnant Wolfgang Longname";
+        let called_off = format!("Match aborted ({who} left) \u{2014} returned to priority queue, 0 Elo lost");
+        let addr = "a-long-server-name.example.org:7477";
+        let unreachable = format!(
+            "Could not join your match. Could not connect to {addr}: connection timed out\n\
+             Nobody reached the match's room: the server's port may be shut. No Elo was lost."
+        );
+        for (vs_ai, notice) in [(false, None), (true, None), (true, Some(&called_off)), (true, Some(&unreachable))] {
             let mut online = app.world_mut().resource_mut::<OnlineState>();
             (online.am_vs_ai, online.searching_vs_ai) = (vs_ai, vs_ai);
-            online.am_notice = notice.then(|| {
-                let who = "Oberstleutnant Wolfgang Longname, Oberstleutnant Wolfgang Longname";
-                (format!("Match aborted ({who} left) \u{2014} returned to priority queue, 0 Elo lost"), true)
-            });
+            online.am_notice = notice.map(|line| (line.clone(), true));
+            let notice = notice.is_some();
             online.link_note =
                 if notice { "No community site is set up: update.json beside the game names it.".into() } else { String::new() };
             check_layout(&mut app, &format!("{w}x{h} automatch, AI {vs_ai}, notice {notice}"));
@@ -440,4 +773,20 @@ fn no_steel_plate_lies_behind_the_custom_matches() {
         }
         assert!(written > 20, "{written}");
     }
+}
+
+/// A room code still being looked up when the queue finds a match is not wanted any more: what it
+/// leads to would take the player out of the match, and the match would count them as its dodger.
+#[test]
+fn a_found_match_calls_off_the_room_code_being_looked_up() {
+    let (mut online, mut state) = (OnlineState::default(), LobbyState::new(Vec::new(), "maps/test.sgb", true));
+    online.p2p_network = P2pNetwork::Loopback;
+    state.join_addr = ServerRoomCode { addr: "127.0.0.1:1".into(), session_id: 7 }.encode().unwrap();
+    join_p2p(&mut online, &mut state, || None);
+    assert!(online.p2p_busy());
+    apply_mm_message(&mut online, &mut state, match_found(9, "00aa", true));
+    assert!(!online.p2p_busy() && online.p2p_status.is_empty(), "{}", online.p2p_status);
+    std::thread::sleep(Duration::from_millis(100));
+    poll_p2p(&mut online, &mut state);
+    assert_eq!(state.pending_server_session.unwrap().room_id.as_deref(), Some("00aa"));
 }

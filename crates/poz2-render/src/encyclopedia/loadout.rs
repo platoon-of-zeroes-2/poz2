@@ -10,15 +10,19 @@ use poz2_sim::abilities::kit_upgrade_visibility::is_replacement_stem;
 use poz2_sim::abilities::upgrade_effects::{FLAME_HALFTRACK_UPGRADE, UpgradeCondition, UpgradeEffects};
 use poz2_sim::combat::flamethrowers::sapper_flamethrower;
 use poz2_sim::combat::weapon_pickups::DEFAULT_PICKUP_SLOT_CAP;
+use poz2_sim::construction::engineer_constructions::howitzer_emplacement_squad;
+use poz2_sim::doctrine::sbps_stem;
+use poz2_sim::protocol::RetailUnitIdentity;
 use poz2_sim::squad_kits::{RetailAbilitySpec, RetailSquadKit, RetailSquadUpgradeSpec, UpgradeArchetype};
 use poz2_sim::squads::squad_merge::{CONSCRIPT_ARMOR, CONSCRIPT_TARGET_SIZE};
-use poz2_sim::stats::{self, ArmyStatsDb, UnitBlueprintStats, VetRankModifiers, WeaponStats};
+use poz2_sim::stats::{self, ArmyStatsDb, ReinforceTerms, UnitBlueprintStats, VetRankModifiers, WeaponStats};
 use poz2_sim::vehicles::quad_halftrack as quad;
 use poz2_sim::vehicles::universal_carrier as carrier;
-use poz2_sim::{Faction, SquadRole, SquadUpgrade, retail_slot_loadout};
+use poz2_sim::{ConstructionRuntime, Faction, SquadRole, SquadUpgrade, construction_runtime, retail_slot_loadout};
 
 use super::catalog::{Catalog, UnitEntry};
 use super::number;
+use super::unlocks::Unlocks;
 
 /// A weapon that lies on the battlefield for any squad with a free slot.
 pub(super) struct Pickup {
@@ -26,13 +30,20 @@ pub(super) struct Pickup {
     pub(super) stem: &'static str,
 }
 
+/// The place of the flamethrower among [`PICKUPS`].
+fn flamethrower() -> usize {
+    PICKUPS.iter().position(|p| p.stem == FLAMETHROWER).unwrap_or_default()
+}
+
 const fn pickup(label: &'static str, stem: &'static str) -> Pickup {
     Pickup { label, stem }
 }
 
 const FLAMETHROWER: &str = "assault_engineer_flamethrower";
+/// Why a squad with one of the two takes no other (`can_pick_up_slot_item`).
+const ONE_SPECIALIST: &str = "one flamethrower or sweeper";
 
-pub(super) const PICKUPS: [Pickup; 9] = [
+pub(super) const PICKUPS: [Pickup; 11] = [
     pickup("Bren", "tommy_bren_light_machine_gun_mp"),
     pickup("Bazooka", "m9_bazooka_mp"),
     pickup("Panzerschreck", "panzerschreck_54_atw_mp"),
@@ -42,6 +53,9 @@ pub(super) const PICKUPS: [Pickup; 9] = [
     pickup("BAR", "riflemen_bar_30_06_light_machine_gun_mp"),
     pickup("DP-28", "guard_troop_dp-28_light_machine_gun_mp"),
     pickup("PTRS-41", "guard_troop_ptrs_41_mp"),
+    // The Obersoldaten's and the Paratroopers' packages hand these out, and both guns fall.
+    pickup("LMG 34", "obersoldaten_mg34_lmg_moving_no_prone_mp"),
+    pickup("M1919A6", "paratrooper_m1919a6_lmg_moving_mp"),
 ];
 
 /// Retail `tommy_increased_squad_size_mp` (Bolster Squads) grows these by one soldier.
@@ -76,6 +90,8 @@ pub(super) struct UpgradeOption {
     pub(super) speed_add: f32,
     /// What holds only in cover, at a halt and so on, in words; not part of the numbers.
     pub(super) sometimes: Vec<String>,
+    /// What it does to the sight of a unit that has come to a halt.
+    halted: VetRankModifiers,
     /// The gun every soldier (or the vehicle) fires instead of its own.
     pub(super) main: Option<WeaponStats>,
     /// Further weapons: how many of each.
@@ -107,6 +123,7 @@ impl UpgradeOption {
             mods: VetRankModifiers::default(),
             speed_add: 0.0,
             sometimes: Vec::new(),
+            halted: VetRankModifiers::default(),
             main: None,
             arms: Vec::new(),
             removes: Vec::new(),
@@ -132,6 +149,11 @@ impl UpgradeOption {
         self.stem != other.stem && (bars(self, other) || bars(other, self))
     }
 
+    /// Whether a soldier carries a flamethrower or a mine sweeper for it.
+    fn specialist(&self) -> bool {
+        self.sweeper || self.arms.iter().any(|(_, w)| w.weapon_stem == FLAMETHROWER)
+    }
+
     /// What it changes, in words.
     pub(super) fn changes(&self) -> Vec<String> {
         let mut out = Vec::new();
@@ -140,7 +162,10 @@ impl UpgradeOption {
         }
         let gun = |w: &WeaponStats| {
             let dps: Vec<String> = super::unit_card::weapon_dps(w).map(number).into();
-            format!("{} damage a hit, {} m, {} damage a second near / mid / far", number(w.damage), number(w.range_far), dps.join(" / "))
+            // data-driven-ok: POZ2's own words
+            let kills = executes_below(w).map(|share| format!(", executes infantry at {}", health_line(share)));
+            let fire = format!("{} damage a hit, {} m, {} damage a second near / mid / far", number(w.damage), number(w.range_far), dps.join(" / "));
+            fire + &kills.unwrap_or_default()
         };
         if let Some(w) = &self.main {
             out.push(format!("Main weapon becomes {}: {}", weapon_name(w), gun(w)));
@@ -176,9 +201,24 @@ pub(super) fn weapon_name(w: &WeaponStats) -> String {
     stem.trim_end_matches("_mp").split('_').filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
-/// The numbers of `effects` that always hold, what it adds to the speed, and the rest in words.
-fn fold(effects: &UpgradeEffects, kit: Option<&RetailSquadKit>) -> (VetRankModifiers, f32, Vec<String>) {
+/// The share of his full health at or below which a hit of `w` kills a soldier outright (the
+/// retail `soldier_sniped` critical, `snipe_kills`).
+pub(super) fn executes_below(w: &WeaponStats) -> Option<f32> {
+    Some(w.snipe_health_frac).filter(|share| *share > 0.0)
+}
+
+/// `share` of a soldier's health in words; a sniper asks for none in particular.
+pub(super) fn health_line(share: f32) -> String {
+    if share >= 1.0 { "any HP".into() } else { format!("{}% HP or less", number(share * 100.0)) }
+}
+
+const AT_A_HALT: &str = "at a halt";
+
+/// The numbers of `effects` that always hold, what it adds to the speed, the rest in words, and
+/// of that what the sight gains at a halt.
+fn fold(effects: &UpgradeEffects, kit: Option<&RetailSquadKit>) -> (VetRankModifiers, f32, Vec<String>, VetRankModifiers) {
     let (mut mods, mut speed, mut sometimes) = (VetRankModifiers::default(), 0.0, Vec::new());
+    let mut halted = VetRankModifiers::default();
     for m in &effects.modifiers {
         if !m.ability.is_empty() {
             let named = kit.and_then(|k| k.ability(&m.ability)).map(|a| a.display_name.as_str());
@@ -203,13 +243,17 @@ fn fold(effects: &UpgradeEffects, kit: Option<&RetailSquadKit>) -> (VetRankModif
             }
             UpgradeCondition::InCover => "in cover",
             UpgradeCondition::OutOfCover => "out of cover",
-            UpgradeCondition::Stationary => "at a halt",
+            UpgradeCondition::Stationary => {
+                halted.sight_mult *= one.sight_mult;
+                halted.sight_add += one.sight_add;
+                AT_A_HALT
+            }
             UpgradeCondition::OutOfCombat => "out of combat",
         };
         sometimes.extend(gains_of(&one).into_iter().map(|(_, words)| format!("{words} ({when})")));
     }
     sometimes.dedup();
-    (mods, speed, sometimes)
+    (mods, speed, sometimes, halted)
 }
 
 /// The retail modifier `name` on the field it changes.
@@ -339,14 +383,28 @@ pub(super) fn is_foot(unit: &UnitBlueprintStats) -> bool {
     !unit.role.is_vehicle() && !unit.role.is_team_weapon()
 }
 
-/// A squad on foot that can hold weapons it was not issued with.
-pub(super) fn takes_pickups(unit: &UnitBlueprintStats) -> bool {
+/// A squad on foot that can hold weapons it was not issued with: one the game gives slots.
+pub(super) fn takes_pickups(unit: &UnitEntry) -> bool {
+    is_foot(&unit.unit) && unit.slots > 0
+}
+
+/// A squad on foot that can take over a team weapon.
+pub(super) fn takes_over(unit: &UnitBlueprintStats) -> bool {
     is_foot(unit) && unit.role != SquadRole::Sniper
+}
+
+/// Whether the unit is an emplacement: its gun is on an engineer's menu, and the simulation
+/// keeps what is built from there on its site.
+fn stays_put(unit: &UnitBlueprintStats) -> bool {
+    RetailUnitIdentity::by_sbps(sbps_stem(&unit.retail_squad)).is_some_and(|gun| {
+        howitzer_emplacement_squad(gun.ebps).is_some()
+            || matches!(construction_runtime(gun.ebps), ConstructionRuntime::Field(kind) if kind.is_weapon_emplacement())
+    })
 }
 
 /// Weapon slots of a squad: its kit's, else its blueprint's, else what the simulation gives.
 pub(super) fn slots_of(unit: &UnitBlueprintStats, kit: Option<&RetailSquadKit>) -> u8 {
-    if !takes_pickups(unit) {
+    if !is_foot(unit) {
         return 0;
     }
     kit.map(|k| k.max_weapon_slots).or(unit.weapon_slots).unwrap_or(DEFAULT_PICKUP_SLOT_CAP as u8)
@@ -368,31 +426,32 @@ fn slot_weapon(stats: &ArmyStatsDb, stem: &str) -> Option<WeaponStats> {
 
 /// The weapons of [`PICKUPS`] in the same order, each with its icon.
 pub(super) fn pickup_weapons(stats: &ArmyStatsDb) -> Vec<Option<(WeaponStats, String)>> {
-    let own = &stats.get_for_faction(Faction::Soviet, SquadRole::Pioneer).weapon;
     PICKUPS
         .iter()
         .map(|p| {
             let live = slot_weapon(stats, p.stem);
-            let mut w = if p.stem == FLAMETHROWER { sapper_flamethrower(own, live) } else { live? };
+            let mut w = if p.stem == FLAMETHROWER { sapper_flamethrower(live) } else { live? };
             w.name = p.label.into();
             Some((w, weapon_icon(stats, p.stem)))
         })
         .collect()
 }
 
-/// Every upgrade `unit` can be fitted with.
+/// Every upgrade `unit` can be fitted with, but for those that nobody can ever unlock.
 pub(super) fn options_of(
     stats: &ArmyStatsDb,
+    unlocks: &Unlocks,
     army: Faction,
     unit: &UnitBlueprintStats,
     kit: Option<&RetailSquadKit>,
 ) -> Vec<UpgradeOption> {
     let mut options: Vec<UpgradeOption> = Vec::new();
+    let never = kit.map(|k| unlocks.never(k)).unwrap_or_default();
     for spec in kit.into_iter().flat_map(|k| &k.upgrades) {
         // One lost gun bought again: the whole package stands beside it.
         let whole = |o: &RetailSquadUpgradeSpec| !is_replacement_stem(&o.stem) && o.archetype == spec.archetype;
         let again = is_replacement_stem(&spec.stem) && kit.is_some_and(|k| k.upgrades.iter().any(whole));
-        if !again && !spec.display_name.trim().is_empty() {
+        if !again && !spec.display_name.trim().is_empty() && !never.contains(&spec.stem.as_str()) {
             options.push(kit_option(stats, unit, spec, kit));
         }
     }
@@ -413,7 +472,7 @@ pub(super) fn options_of(
             let Some(spec) = carrier::uc_upgrade_spec(stem) else { continue };
             let mut fit = UpgradeOption::bare(stem, &spec.display_name, &spec.icon_name, [0.0, spec.cost_mun, 0.0], spec.time_secs);
             if stem == carrier::UC_WASP_STEM {
-                fit.main = Some(carrier::wasp_weapon(&unit.weapon));
+                fit.main = Some(carrier::wasp_weapon());
                 fit.mods.armor_add = 1.2;
             } else {
                 fit.arms.push((1, carrier::vickers_k_weapon(&unit.weapon)));
@@ -422,7 +481,7 @@ pub(super) fn options_of(
             options.push(fit);
         }
     }
-    if takes_pickups(unit) && slots_of(unit, kit) > 0 {
+    if slots_of(unit, kit) > 0 {
         let racks: &[(SquadUpgrade, &str)] = match army {
             Faction::UsForces => &[(SquadUpgrade::Bar, "Weapon rack: BAR"), (SquadUpgrade::Bazooka, "Weapon rack: Bazooka")],
             Faction::British => &[(SquadUpgrade::Bren, "Weapon rack: Bren"), (SquadUpgrade::Piat, "Weapon rack: PIAT")],
@@ -473,7 +532,7 @@ fn kit_option(
     let cost = [spec.cost_mp, spec.cost_mun, spec.cost_fuel];
     let mut fit = UpgradeOption::bare(&spec.stem, &spec.display_name, &spec.icon_name, cost, spec.time_secs);
     let vehicle = unit.role.is_vehicle();
-    (fit.mods, fit.speed_add, fit.sometimes) = fold(&spec.effects, kit);
+    (fit.mods, fit.speed_add, fit.sometimes, fit.halted) = fold(&spec.effects, kit);
     fit.soldiers = u32::from(spec.effects.soldiers_added);
     fit.vet = spec.vet_required;
     (fit.gates, fit.forbids) = (spec.gates.clone(), spec.forbidden.clone());
@@ -509,7 +568,7 @@ fn kit_option(
         _ => 0,
     };
     let live = slot_weapon(stats, &spec.weapon_stem);
-    let weapon = if spec.archetype == U::Flamethrower { Some(sapper_flamethrower(&unit.weapon, live)) } else { live };
+    let weapon = if spec.archetype == U::Flamethrower { Some(sapper_flamethrower(live)) } else { live };
     if let Some(mut weapon) = weapon.filter(|_| carriers > 0) {
         if spec.archetype != U::Flamethrower {
             weapon.name = spec.display_name.trim_start_matches(|c: char| c.is_ascii_digit() || c == 'x' || c == ' ').into();
@@ -617,20 +676,20 @@ impl Loadout {
             return Some(format!("needs {}", unit.options[asked[0]].name));
         }
         let to = self.making_way(unit, at);
+        if is_foot(&unit.unit) && option.specialist() && (to.pickups[flamethrower()] > 0 || to.fitted(unit).any(UpgradeOption::specialist)) {
+            return Some(ONE_SPECIALIST.into());
+        }
         let armed = option.needs > 0 && !unit.unit.role.is_vehicle();
         (armed && to.free_slots(unit) < option.needs).then(|| "no free weapon slot".into())
     }
 
     /// Why no more of pickup `at` can be taken.
     pub(super) fn pickup_barred(&self, unit: &UnitEntry, at: usize, catalog: &Catalog) -> Option<&'static str> {
-        if !takes_pickups(&unit.unit) {
+        if !takes_pickups(unit) {
             return Some("no weapon slots");
         }
-        if PICKUPS[at].stem == FLAMETHROWER {
-            let flame = |o: &UpgradeOption| o.arms.iter().any(|(_, w)| w.weapon_stem.contains("flame"));
-            if self.pickups[at] > 0 || self.fitted(unit).any(|o| o.sweeper || flame(o)) {
-                return Some("one flamethrower or sweeper");
-            }
+        if at == flamethrower() && (self.pickups[at] > 0 || self.fitted(unit).any(UpgradeOption::specialist)) {
+            return Some(ONE_SPECIALIST);
         }
         if self.free_slots(unit) == 0 {
             return Some("no free weapon slot");
@@ -638,10 +697,11 @@ impl Loadout {
         (self.carriers(unit) >= self.models(unit, catalog)).then_some("every soldier carries one")
     }
 
-    /// Soldiers whose own weapon gave way to another.
+    /// Soldiers whose hands a slot weapon fills. One that takes no slot (the G43s a Jaeger
+    /// Command Squad comes with) is laid down for a weapon that does.
     fn carriers(&self, unit: &UnitEntry) -> u32 {
         let gone = |stem: &str| self.fitted(unit).any(|o| o.removes.iter().any(|r| r == stem));
-        let issued: u32 = unit.unit.spawn_weapons.iter().filter(|w| !gone(&w.weapon.weapon_stem)).map(|w| w.carriers).sum();
+        let issued: u32 = unit.unit.spawn_weapons.iter().filter(|w| w.slots > 0 && !gone(&w.weapon.weapon_stem)).map(|w| w.carriers).sum();
         let fitted: u32 = self.fitted(unit).flat_map(|o| &o.arms).map(|(count, _)| *count).sum();
         issued + fitted + self.pickups.iter().map(|n| u32::from(*n)).sum::<u32>()
     }
@@ -675,7 +735,7 @@ impl Loadout {
                     self.crew = None;
                 }
             }
-            LoadChange::Crew(at) => self.crew = catalog.units.get(at as usize).is_some_and(|u| takes_pickups(&u.unit)).then_some(at),
+            LoadChange::Crew(at) => self.crew = catalog.units.get(at as usize).is_some_and(|u| takes_over(&u.unit)).then_some(at),
             LoadChange::MoreMerged => self.merged = self.merged.saturating_add(1),
             LoadChange::FewerMerged => self.merged = self.merged.saturating_sub(1),
         }
@@ -687,11 +747,15 @@ impl Loadout {
         if !unit.unit.role.is_team_weapon() {
             (self.crew, self.crew_army) = (None, None);
         }
+        // One flamethrower or sweeper: what was fitted stays, what lies on the ground can wait.
+        let most = u8::from(takes_pickups(unit) && !self.fitted(unit).any(UpgradeOption::specialist));
+        self.pickups[flamethrower()] = self.pickups[flamethrower()].min(most);
         for at in 0..unit.options.len() {
             if self.has(at) {
                 let mut rest = *self;
                 rest.upgrades &= !(1 << at);
-                if unit.options[at].vet > self.vet || rest.upgrade_barred(unit, at).as_deref().is_some_and(|why| why.starts_with("needs")) {
+                let why = rest.upgrade_barred(unit, at);
+                if why.is_some_and(|why| why.starts_with("needs") || why == ONE_SPECIALIST) {
                     *self = rest;
                 }
             }
@@ -862,8 +926,14 @@ pub(super) struct Fielded {
     /// What veterancy and upgrades leave of the damage of a hit.
     pub(super) damage_taken: f32,
     pub(super) speed: f32,
+    /// An emplacement: it never leaves the place it was built on.
+    pub(super) immobile: bool,
     pub(super) sight: f32,
+    /// What it sees once it has come to a halt, where that is another figure.
+    pub(super) sight_halted: Option<f32>,
     pub(super) cost: [f32; 3],
+    /// One soldier who fills a gap in it, when it can be reinforced.
+    pub(super) reinforce: Option<ReinforceTerms>,
     pub(super) popcap: u32,
     pub(super) main: WeaponStats,
     /// Every weapon that fires, and how many of it.
@@ -904,7 +974,7 @@ pub(super) fn field(catalog: &Catalog, unit: &UnitEntry, load: &Loadout) -> Fiel
     let (mut hp, mut armor) = (body.hp_per_model, (body.armor_front, body.armor_rear));
     let (mut size, mut speed, mut sight) = (body.target_size, bp.speed, bp.vision_radius);
     let mut cost = [bp.cost_mp, bp.cost_mun, bp.cost_fuel];
-    let mut fits = VetRankModifiers::default();
+    let (mut fits, mut halted) = (VetRankModifiers::default(), VetRankModifiers::default());
     for option in load.fitted(unit) {
         let m = &option.mods;
         hp = hp * m.max_hp_mult + m.bonus_hp;
@@ -916,7 +986,9 @@ pub(super) fn field(catalog: &Catalog, unit: &UnitEntry, load: &Loadout) -> Fiel
             *sum += part;
         }
         fits.combine(m);
-        notes.extend(option.sometimes.iter().map(|line| format!("{}: {line}. Not counted here.", option.name)));
+        halted.combine(&option.halted);
+        let shown: Vec<String> = gains_of(&option.halted).into_iter().map(|(_, words)| format!("{words} ({AT_A_HALT})")).collect();
+        notes.extend(option.sometimes.iter().filter(|line| !shown.contains(line)).map(|line| format!("{}: {line}. Not counted here.", option.name)));
     }
     let (lost, _) = load.lost(unit);
     let mut vet = VetRankModifiers::default();
@@ -946,6 +1018,11 @@ pub(super) fn field(catalog: &Catalog, unit: &UnitEntry, load: &Loadout) -> Fiel
     if let Some(crew) = crew {
         notes.push(format!("Manned by {}: their health, armor and target size, the weapon's own fire.", crew.unit.display_name));
     }
+
+    // A gun taken from another army is served by its new army's own gunners from then on.
+    let taken = crew.filter(|crew| crew.army != unit.army).and_then(|crew| catalog.crews.get(&(crew.army, bp.role)));
+    let price_mult = vet.squad_cost_mp_mult * fits.squad_cost_mp_mult;
+    let reinforce = unit.reinforce.map(|own| taken.copied().unwrap_or(own).drilled(price_mult));
 
     let drill = {
         let mut all = vet.clone();
@@ -990,8 +1067,11 @@ pub(super) fn field(catalog: &Catalog, unit: &UnitEntry, load: &Loadout) -> Fiel
         size,
         damage_taken: vet.received_damage_mult * fits.received_damage_mult,
         speed,
+        immobile: stays_put(bp),
         sight,
+        sight_halted: Some(halted.sight_radius(sight)).filter(|far| (far - sight).abs() > 0.05),
         cost,
+        reinforce: reinforce.filter(|_| max_models > 1),
         popcap: bp.popcap,
         main,
         arms: fire,

@@ -168,6 +168,34 @@ fn the_tab_fits_and_highlights_the_pick_at_every_size() {
     }
 }
 
+/// The AI Copilot and a lost connection are told apart under the name, for a teammate and for an
+/// enemy, and there is no empty line under anybody else's.
+#[test]
+fn a_card_says_who_plays_for_its_player() {
+    for (w, h) in [(1280.0, 720.0), (3840.0, 2160.0)] {
+        let mut sim = four_v_four();
+        for (i, connected) in [(1, true), (2, false), (3, false), (4, true)] {
+            sim.slot_controllers[i] = SlotController::Human { name: format!("Oberfeldwebel Longname {i}"), connected };
+        }
+        for pid in [1, 2, 3, 4, 5] {
+            sim.world.apply_commands(pid, &[SimCommand::SetAiTakeover { enabled: true }]);
+        }
+        let mut app = loadouts_app(w, h, sim);
+        press_key(&mut app);
+        let mut tags = app.world_mut().query::<(Entity, &PilotTag, &Text, &TextColor)>();
+        let tags: Vec<_> = tags.iter(app.world()).map(|(e, at, t, c)| (e, at.0, at.1, t.0.clone(), c.0)).collect();
+        let mut shown: Vec<_> = tags.into_iter().filter(|t| rect_of(app.world(), t.0).is_some()).collect();
+        shown.sort_by_key(|t| (t.1, t.2));
+        let (copilot, dropped) = (SeatPilot::Copilot, SeatPilot::DroppedAi);
+        // Seats 2 and 4 are the second and third card on the left, 1 and 3 the first two on the right.
+        let want = [(0, 1, dropped), (0, 2, copilot), (1, 0, copilot), (1, 1, dropped)];
+        let got: Vec<_> = shown.iter().map(|t| (t.1, t.2, t.3.as_str(), t.4)).collect();
+        assert_eq!(got, want.map(|(side, slot, pilot)| (side, slot, pilot.tag(), pilot.color())), "{w}x{h}");
+        assert_ne!(copilot.color(), dropped.color());
+        assert_eq!(cut_texts(&mut app), Vec::<String>::new(), "{w}x{h}");
+    }
+}
+
 #[test]
 fn the_key_opens_and_closes_it_in_any_match() {
     let mut app = loadouts_app(1920.0, 1080.0, four_v_four());

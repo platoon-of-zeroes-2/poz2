@@ -107,6 +107,9 @@ Both lobbies follow the same rules. The left column is `ClientMsg` (LAN, P2P), t
 | Claim or free a start | `ClaimStartSpot { spot_index }`, `NetHost::claim_start_spot` | `ClaimStartSpot { spot_index }` |
 | Commanders and bulletins, three each | `SetLoadout`, `NetHost::set_loadout` | `SetLoadout` |
 | Side of the map | `NetHost::set_map_sides` | `SetMapSides { sides }` (lobby host) |
+| Map | `NetHost::set_map` | `SetMap { map }` (lobby host) |
+| AI, open and closed seats | `NetHost::update_slot` | `SetSeatAi { player_id, difficulty, faction, closed }` (lobby host) |
+| Number of seats | with the map | `SetTeamSize { size }` (lobby host) |
 
 * **Switching** goes into an open seat of the other team, or in exchange with a CPU player. The
   player keeps id and token, loses the claimed start, and gets an army of the new side if theirs
@@ -115,6 +118,16 @@ Both lobbies follow the same rules. The left column is `ClientMsg` (LAN, P2P), t
   start, and everybody is told why. Automatch checks its own pairs.
 * **Ready** is for the others to see. The host starts without waiting for it (`ForceStart`,
   `NetHost::begin_start`).
+* **The lobby host** of a session is the first player in it, and stays it for as long as they are
+  seated, whoever takes a seat later. When they leave, the lowest seat takes over. A host whose line
+  breaks in a match is host again when they come back.
+* **A session's lobby has a map from the start**, one of the ranked maps of its size, until its
+  host names another by its scenario stem. The server knows no maps: a client that does not have
+  the one named says so and never plays another. A draft picks its own map; called off, it gives
+  the old one back.
+* **Only for the same build.** `SetMap`, `SetSeatAi`, `SetTeamSize` and `SetListed` are new in
+  v0.96.2, and an older server hangs up on a message it does not know. Send them only if
+  `SessionLobby::same_build` says yes.
 * **Starts** have one owner each. A team mate's claim stands; claiming one's own again frees it.
   Leaving, switching teams, another map and other map sides free it too. A LAN host shows the
   claims in `MatchLobbyConfig::start_picks` and turns them into
@@ -191,12 +204,48 @@ Change `--mode` in the unit for 3v3 or 4v4 lobbies. Other flags: `--grace-secs`
 `replays/<session>-<match>.json` per finished match.
 
 Every player dials out to the server, so players need no port forwarding. The server has
-to be reachable on TCP 7777: on a shared VPN such as Tailscale or WireGuard that is
-automatic; otherwise forward that one port to the container. Host failover dials peers
+to be reachable on TCP 7777 and 7778: on a shared VPN such as Tailscale or WireGuard that is
+automatic; otherwise forward those two ports to the container. Host failover dials peers
 directly, so it works where peers can reach each other (same LAN or the same VPN).
 
-When every player has left a running or finished match, the server waits for the grace
-window, archives the replay (with `--save-replays`) and opens a fresh lobby.
+Every match of the server is a room on the session port (`SessionHub`). The first frame of a
+connection says which one it is for: `Hello { room_id }`, the id the match list and `MatchFound`
+give. Somebody who names none gets the first custom lobby with a free seat, or the custom match
+that is being played if they come to watch. A room that is over answers "room closed".
+
+The custom lobbies look after themselves (`CustomRooms`): one is always free, and as soon as
+somebody sits in it the next one opens, up to `--custom-rooms` (16). When every player has left a
+running or finished match, its room waits for the grace window, archives the replay (with
+`--save-replays`) and closes; a lobby closes as soon as it is empty.
+
+The host of a custom lobby takes it off the match list, and puts it back, with `SetListed`;
+everybody inside stays. An unlisted room is reached by its id only: `ServerRoomCode` (`POZ2S-...`)
+holds the server's address and that id.
+
+A match opens for everybody at once. No tick is sealed until every player on the server's build has
+said `WorldReady` (after 15 seconds the server stops waiting), and then `OpeningCount { ms }` counts
+three seconds down. Older clients neither send nor get these; a match of older clients only starts
+at once, as before.
+
+Whoever has sent nothing for two minutes outside a running match (`SessionConfig::idle_silence_ms`)
+is let go, spectators included, so a machine that lost its power does not hold a room for ever. The
+client pings every second, also while it loads. In a running match the limit is 20 seconds.
+
+There are limits for one address of the internet, so that one stranger finds it hard to use the
+server up (several addresses together still can):
+
+| What | Flag (`0` = no limit) | Default |
+| --- | --- | --- |
+| Custom rooms with nobody else in them | `--custom-rooms-per-address` | half of `--custom-rooms` |
+| Matchmaker connections | `--connections-per-address` | 256 |
+| Unfinished automatches with nobody else in them, those against the AI included | `--matches-per-address` | 64 |
+| New player keys an hour (a refused name costs nothing) | `--new-players-per-address` | 200 |
+| Session connections that have not said hello | none | 32 |
+
+Addresses of the local network are not counted, as behind a tunnel on the same host or network
+everybody has the same one. A relay with a public address in front of the server is counted: set the
+four flags to 0 there. A connection that asks for too much is read more slowly (`src/crowd.rs`);
+nothing it sends is lost.
 
 ## Matchmaker, match browser and automatch (Milestone 78)
 
@@ -206,17 +255,17 @@ Forward or expose that port too. It speaks the same length-prefixed JSON frames
 (`NetMessage::Directory`):
 
 * **Match list** (`ListMatches`): room id, title (`--title`), host, map, mode, seats
-  filled/max, build version, and Open / Full / In-Game status for the server's custom
-  lobby and every live automatch. The client's *Browse Matches* modal asks the server in its
+  filled/max, build version, and Open / Full / In-Game status for the custom
+  lobbies and every live automatch. The client's *Browse Matches* modal asks the server in its
   address box and every server of an optional community directory, measures ping, greys out
   other builds and joins with one click.
 * **Automatch** (`QueueAutomatch { name, mode, faction, vetoes, client_version }`): 1v1 to
   4v4, one army (Soviet, Wehrmacht, USF, OKW, British) and up to three map vetoes. The queue
   pairs by Elo (a window of 150 that widens 10 a second up to 800), Allies against Axis,
   same build only, and picks a ranked map nobody vetoed. `--mirror-after-secs N` lets a
-  player who waited N seconds face their own side. A match opens its own session (ports
-  from `--session-ports LOW-HIGH`, any free port by default) with the seats reserved for the
-  matched players.
+  player who waited N seconds face their own side. A match opens its own session with the seats
+  reserved for the matched players: a room on the session port, or on a port of its own with
+  `--session-ports LOW-HIGH`.
 * **More to say about a search** (`SearchAutomatchWith`, `PartySearchWith`): `SearchOptions` adds
   `mode_vetoes`, up to three maps for each queue (a queue without an entry goes by the older
   `vetoes`), and `allow_spectators`. Vetoes are soft: when they cover the whole pool, one of the
@@ -232,7 +281,9 @@ Forward or expose that port too. It speaks the same length-prefixed JSON frames
   minute, calls the match off and loses 15 Elo (never below 100). There is no other penalty
   and no waiting time for anybody. The others get `MatchAborted { priority_requeue: true }`
   and are back at the front of the queue, a party only as a whole; those who cannot be put
-  back at once come first when they next search within ten minutes.
+  back at once come first when they next search within ten minutes. When nobody at all reached the
+  room, the port was most likely shut: nobody pays, nobody is searching again by themselves, and the
+  server's log names the port.
 * **Against the AI** (`QueueAutomatch { vs_ai: true, ai_difficulty, .. }`, or `PartyQueueAi`
   for a party): players of one side who want the same level form team 0, the AI is team 1. It
   starts when the team is full, after `--vs-ai-fill-secs` (20), or on `LaunchVsAi`; the AI
@@ -311,8 +362,8 @@ poz2-server` (also for `x86_64-unknown-linux-musl`).
 
 ### Short room codes
 
-The matchmaker also swaps a ticket for a code of six characters that can be read out
-(`RegisterRoomCode`, `ResolveRoomCode`). It carries none of the game. The host keeps a
+The matchmaker also swaps a ticket, or a `ServerRoomCode`, for a code of six characters that can
+be read out (`RegisterRoomCode`, `ResolveRoomCode`). It carries none of the game. The host keeps a
 `RoomCodeLease` open while the room is; the code dies with that connection, and after two hours
 if nobody renews it. A guest hands whatever was typed to `resolve_room_code(matchmaker, text,
 timeout)`, which returns a pasted `POZ2-...` ticket as it is and looks a short code up. Codes
@@ -338,6 +389,7 @@ Call `poll()` every frame and act on what it returns:
 | Event | The game does |
 | --- | --- |
 | `Net(MatchStart { lobby })` | build `SimWorld` from `lobby.seed`, `lobby.map`, `lobby.seats` |
+| first world of a match launched (`SessionLobby::same_build` only) | send `WorldReady { match_id }`, show the `OpeningCount` that follows |
 | `Net(Tick(bundle))` | apply each `(player_id, commands)`, step once, then `report_hash(tick, hash)` |
 | `Net(SnapshotRequest { .. })` | `provide_snapshot(tick, hash, bytes)` of the current world |
 | `Net(ResyncSnapshot { .. })` | load per `base` (`Snapshot`, `KeepWorld`, `FromStart`), apply `catch_up`, then `ack_resync(tick, hash, ok)` |

@@ -12,6 +12,12 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      # Major/0.x breaking engine upgrades are scheduled deliberately (see #102).
+      - dependency-name: "bevy"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "naga"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
 
   - package-ecosystem: "github-actions"
     directory: "/"

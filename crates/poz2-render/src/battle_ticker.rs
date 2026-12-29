@@ -1,75 +1,124 @@
 //! Which battle tickers the viewer reads.
 
 use crate::{FogPov, pov_team};
-use poz2_sim::{BattleTicker, PlayerId, SimWorld, TeamId};
+use poz2_sim::abilities::radio_beacons::BEACON_LIMIT_MESSAGE;
+use poz2_sim::construction::retail_constructions::MINE_TREADS_DESTROYED_TICKER;
+use poz2_sim::construction::resource_caches::CacheSiteBlock;
+use poz2_sim::{BattleTicker, DoctrineTargetBlock, PlayerId, SimWorld, TerritoryBlock, TickerKind, VehicleCritical};
 
-/// "TO THE BREN RACK" and its like: the squad walking off says as much, and the words hung over
-/// it for nothing.
-fn walks_to_a_rack(t: &BattleTicker) -> bool {
-    t.text.starts_with("TO THE ") && t.text.ends_with(" RACK")
+/// #92: what a ticker is for. The simulation's [`TickerKind`] is only its colour, so this is
+/// the one place that reads the words. Four classes are drawn over the battlefield; whatever is
+/// not known here is chatter ("LMG 42 EQUIPPED", "CAMOUFLAGE ON"), which the picture, the card
+/// or the event feed already tells, and is not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TickerClass {
+    /// A broken engine, gun or crew: nothing on the hull shows it.
+    VehicleCritical,
+    /// "+40 XP".
+    Experience,
+    /// Why the player's order was not carried out.
+    Refusal,
+    /// What a wreck paid out.
+    Salvage,
+    Chatter,
 }
 
-/// Words that shout what the picture already shows: a shell glancing off, a hedge going over, a
-/// house on fire. They made the battlefield read like a comic, so none of them is drawn. What
-/// stays is what cannot be seen: a broken engine, a weapon left behind, experience, a refusal.
-const NARRATION: &[&str] = &[
-    "SCRAPE", "DEFLECTED", "REAR PEN", "SIDE PEN", "CRITICAL HIT", "CRUSHED", "RAMMED", "DIRECT HIT",
-    "HEDGEROW CRUSHED", "HEDGEROW BREACHED", "S-MINE", "TELLER MINE", "DEMOLITION", "SQUAD WIPED",
-    "DESTROYED", "WEAPON DESTROYED", "DEFENSE DESTROYED", "BRIDGE DESTROYED", "ICE SHATTERED", "ICE GAVE WAY",
-    "SUNK", "SMOKING", "BUILDING ON FIRE", "FIRE BURNT OUT", "PASSENGERS EJECTED", "SMOKE DISCHARGERS",
-    "STUNNED", "EMBARKED", "PIERCING SHOT",
+const VEHICLE_CRITICALS: [VehicleCritical; 6] = [
+    VehicleCritical::EngineDamaged,
+    VehicleCritical::EngineDestroyed,
+    VehicleCritical::MainGunDestroyed,
+    VehicleCritical::OpticsDamaged,
+    VehicleCritical::CrewShocked,
+    VehicleCritical::Abandoned,
 ];
 
-fn narrates(text: &str) -> bool {
-    let words = text.trim_end_matches('!');
-    NARRATION.contains(&words) || words.ends_with(" DETONATED") || words.ends_with(" SHOT DOWN")
+/// A mine's lighter engine critical, worded in place by the simulation.
+const ENGINE_DEBUFFED: &str = "ENGINE DEBUFFED";
+const SALVAGED: &str = "SALVAGED ";
+
+/// Refusals the simulation words in place; the rest come from its own block enums.
+const REFUSALS: [&str; 22] = [
+    "TARGET OUT OF RANGE",
+    "TOO CLOSE: MINIMUM RANGE",
+    "CANNOT BUILD HERE",
+    "CANNOT ATTACK GROUND",
+    "MUST BE IN SUPPLIED TERRITORY",
+    "VEHICLE MUST BE STOPPED",
+    "REQUIRES COMMANDER UPGRADE",
+    "ONLY ONE SUPER-HEAVY TANK",
+    "ALL THREE HEADQUARTERS NEEDED",
+    "RECHARGING",
+    "POPULATION CAP REACHED",
+    "NOT ENOUGH MANPOWER",
+    "FIGHTING POSITION FULL",
+    "DOORS WIRED SHUT",
+    "NOBODY IS RETREATING",
+    "NO SPOTTER IN RANGE",
+    "NO ENEMY ARTILLERY",
+    "NO ENEMY VEHICLE",
+    "NO DAMAGE TO REPAIR",
+    "sWS TRUCK STILL AT WORK",
+    "CAN'T REACH THE RACK",
+    BEACON_LIMIT_MESSAGE,
+];
+
+fn is_vehicle_critical(words: &str) -> bool {
+    VEHICLE_CRITICALS.iter().any(|c| plain_words(c.ticker_text()) == words)
+        || words == plain_words(MINE_TREADS_DESTROYED_TICKER)
+        || words == ENGINE_DEBUFFED
 }
 
-/// The words as drawn: no exclamation marks.
-pub(crate) fn plain_words(text: &str) -> &str {
+fn is_refusal(words: &str) -> bool {
+    use {CacheSiteBlock as C, DoctrineTargetBlock as D, TerritoryBlock as T};
+    let is = |text: &str| plain_words(text) == words;
+    // "NEEDS A TANK", "NEEDS INFANTRY WITH A FREE WEAPON SLOT".
+    words.starts_with("NEEDS ")
+        || REFUSALS.contains(&words)
+        || [D::FogOfWar, D::BaseSector].iter().any(|b| is(b.ticker_text()))
+        || [C::NoPoint, C::VictoryPoint, C::ResourcePoint, C::NotOwned, C::NotSupplied, C::Occupied]
+            .iter()
+            .any(|b| is(b.ticker_text()))
+        || [T::NotInBase, T::NotFriendly, T::InsideBase, T::OnIce].iter().any(|b| is(b.text()))
+}
+
+fn is_experience(words: &str) -> bool {
+    words.strip_prefix('+').and_then(|w| w.strip_suffix(" XP")).is_some_and(|n| n.parse::<u32>().is_ok())
+}
+
+pub(crate) fn classify(t: &BattleTicker) -> TickerClass {
+    let words = plain_words(&t.text);
+    match t.kind {
+        TickerKind::Critical if is_vehicle_critical(words) => TickerClass::VehicleCritical,
+        TickerKind::Xp if is_experience(words) => TickerClass::Experience,
+        TickerKind::Xp if words.starts_with(SALVAGED) => TickerClass::Salvage,
+        _ if is_refusal(words) => TickerClass::Refusal,
+        _ => TickerClass::Chatter,
+    }
+}
+
+/// The words without their exclamation marks.
+fn plain_words(text: &str) -> &str {
     text.trim_end_matches('!')
 }
 
-/// Words over a mine or a trap being laid. Only the side that lays it may read them, however
-/// well the other side sees the ground: they would mark the spot for it.
-fn lays_a_trap(t: &BattleTicker) -> bool {
+/// The words as drawn: no exclamation marks, and a salvaged wreck as what it paid ("+20 FUEL").
+pub(crate) fn drawn_words(t: &BattleTicker) -> String {
     let words = plain_words(&t.text);
-    let mine = words.strip_suffix(" COMPLETE").is_some_and(|what| {
-        let what = what.to_ascii_uppercase();
-        what.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| matches!(w, "MINE" | "MINES" | "MINEFIELD" | "TRAP"))
-            && !what.contains("TANK TRAP")
+    let paid = words.strip_prefix(SALVAGED).map(|sums| {
+        let sums = sums.split('+').map(str::trim).filter(|s| !s.is_empty() && !s.starts_with("0 "));
+        sums.map(|s| format!("+{s}")).collect::<Vec<_>>().join(" ")
     });
-    mine || matches!(words, "TRAP SET" | "BOOBY TRAP" | "FLARE TRAP" | "TRIPWIRE FLARE SET")
-}
-
-/// The side whose trap ticker `t` stands over: who ordered it, else who owns the mine there,
-/// else the nearest squad's.
-fn trap_side(world: &SimWorld, t: &BattleTicker) -> Option<TeamId> {
-    let d2 = |x: f32, z: f32| (x - t.x).powi(2) + (z - t.z).powi(2);
-    t.issued_by
-        .and_then(|p| world.players.get(usize::from(p)))
-        .map(|p| p.team)
-        .or_else(|| {
-            let mine = world.field_defenses.iter().find(|d| d.kind.is_mine() && d2(d.x, d.z) < 1.0);
-            mine.map(|d| d.team)
-        })
-        .or_else(|| {
-            let near = world.squads.values().filter(|s| s.models > 0);
-            near.min_by(|a, b| d2(a.x, a.z).total_cmp(&d2(b.x, b.z))).map(|s| s.team)
-        })
+    paid.filter(|p| !p.is_empty()).unwrap_or_else(|| words.to_string())
 }
 
 /// Whether the viewer reads ticker `t` (BUG-293): what the viewed team sees, the
 /// construction experience of any base building, and the answer to the local player's own
 /// order wherever it was aimed.
 pub(crate) fn ticker_readable(world: &SimWorld, t: &BattleTicker, pov: FogPov, pid: PlayerId) -> bool {
-    if walks_to_a_rack(t) || narrates(&t.text) {
+    if classify(t) == TickerClass::Chatter {
         return false;
     }
     let Some(team) = pov_team(pov) else { return true };
-    if lays_a_trap(t) && trap_side(world, t) != Some(team) {
-        return false;
-    }
     if world.players.get(pid as usize).is_some_and(|p| p.team == team) {
         world.ticker_visible_to_player(t, pid)
     } else {
@@ -80,56 +129,87 @@ pub(crate) fn ticker_readable(world: &SimWorld, t: &BattleTicker, pov: FogPov, p
 #[cfg(test)]
 mod tests {
     use super::*;
-    use poz2_sim::{Faction, FieldDefenseKind, SquadRole, TickerKind};
 
-    fn said(world: &mut SimWorld, text: &str, x: f32, z: f32) -> BattleTicker {
-        let t = BattleTicker {
+    fn said(text: &str, kind: TickerKind) -> BattleTicker {
+        BattleTicker {
             id: 7,
-            x,
-            z,
+            x: 0.0,
+            z: 0.0,
             text: text.into(),
-            kind: TickerKind::Bounce,
+            kind,
             remaining_secs: 1.0,
             always_visible_through_fow: false,
             issued_by: None,
+        }
+    }
+
+    /// #92: criticals, experience, refusals and salvage are drawn; the rest is not.
+    #[test]
+    fn only_criticals_experience_refusals_and_salvage_are_drawn() {
+        use {TickerClass as C, TickerKind as K};
+        let w = crate::m20_replay_tests::flat_world(5);
+        let class = |text: &str, kind| {
+            let t = said(text, kind);
+            let class = classify(&t);
+            assert_eq!(ticker_readable(&w, &t, FogPov::ObserverAll, 0), class != C::Chatter, "{text}");
+            class
         };
-        world.tickers.push(t.clone());
-        t
+        for c in VEHICLE_CRITICALS {
+            assert_eq!(class(c.ticker_text(), K::Critical), C::VehicleCritical, "{c:?}");
+        }
+        assert_eq!(class(MINE_TREADS_DESTROYED_TICKER, K::Critical), C::VehicleCritical);
+        assert_eq!(class("+40 XP", K::Xp), C::Experience);
+        assert_eq!(class("SALVAGED +20 FUEL +5 MUN", K::Xp), C::Salvage);
+        for text in REFUSALS.into_iter().chain(["NEEDS A TANK", "TARGET MUST BE VISIBLE!", "POINT MUST BE YOURS!"]) {
+            assert_eq!(class(text, K::Bounce), C::Refusal, "{text}");
+        }
+        for (text, kind) in [
+            ("LMG 42 EQUIPPED", K::Xp),
+            ("VETERANCY 2!", K::Xp),
+            ("Model 24 Stielhandgranate", K::Bounce),
+            ("CAMOUFLAGE ON", K::Bounce),
+            ("CANCELLED +50 MP", K::Bounce),
+            ("ABANDONED", K::Bounce),
+            ("TO THE BREN RACK", K::Bounce),
+            ("KAMPFGRUPPE HQ COMPLETE!", K::Critical),
+            // An enemy who reads this over a spot of ground knows where the mine lies.
+            ("Tellermine COMPLETE!", K::Bounce),
+            ("TRAP SET", K::Bounce),
+            ("SCRAPE!", K::Bounce),
+            ("REAR PEN!", K::Penetration),
+            ("RAMMED!", K::Critical),
+            ("JU 87 SHOT DOWN!", K::Critical),
+        ] {
+            assert_eq!(class(text, kind), C::Chatter, "{text}");
+        }
     }
 
     #[test]
-    fn the_battlefield_does_not_shout_what_the_eye_sees() {
-        let mut w = crate::m20_replay_tests::flat_world(5);
-        for text in ["SCRAPE!", "DEFLECTED!", "DEFLECTED", "REAR PEN!", "RAMMED!", "M20 MINE DETONATED!", "JU 87 SHOT DOWN!"] {
-            let t = said(&mut w, text, 0.0, 0.0);
-            assert!(!ticker_readable(&w, &t, FogPov::ObserverAll, 0), "{text}");
-        }
-        for text in ["ENGINE DAMAGED!", "+40 XP", "WEAPON ABANDONED!", "TARGET OUT OF RANGE"] {
-            let t = said(&mut w, text, 0.0, 0.0);
-            assert!(ticker_readable(&w, &t, FogPov::ObserverAll, 0), "{text}");
-        }
-        assert_eq!(plain_words("ENGINE DAMAGED!"), "ENGINE DAMAGED");
+    fn the_words_are_drawn_plain() {
+        let drawn = |text: &str| drawn_words(&said(text, TickerKind::Xp));
+        assert_eq!(drawn("ENGINE DAMAGED!"), "ENGINE DAMAGED");
+        assert_eq!(drawn("SALVAGED +20 FUEL +0 MUN"), "+20 FUEL");
+        assert_eq!(drawn("SALVAGED +20 FUEL +5 MUN"), "+20 FUEL +5 MUN");
     }
 
+    /// A refusal the simulation words anew would silently stop being drawn: every text of the
+    /// list must still be one of its strings.
     #[test]
-    fn an_enemy_reads_nothing_over_a_mine_being_laid() {
-        let mut w = crate::m20_replay_tests::flat_world(5);
-        // Both sides stand by the spot, so both see the ground.
-        for (pid, x) in [(0, 2.0), (1, 9.0)] {
-            let id = w.spawn_squad(pid, SquadRole::Pioneer).unwrap();
-            let s = w.squads.get_mut(&id).unwrap();
-            (s.x, s.z) = (x, 0.0);
-        }
-        w.step();
-        for kind in [FieldDefenseKind::LandMine, FieldDefenseKind::TellerMine, FieldDefenseKind::SMineField] {
-            for faction in [Faction::Soviet, Faction::Wehrmacht, Faction::UsForces, Faction::Okw, Faction::British] {
-                let words = format!("{} COMPLETE!", kind.display_name(faction));
-                let t = said(&mut w, &words, 0.0, 0.0);
-                assert!(ticker_readable(&w, &t, FogPov::Team0Blue, 0), "{words}: his own");
-                assert!(!ticker_readable(&w, &t, FogPov::Team1Red, 1), "{words}: the enemy's");
+    fn every_refusal_is_still_worded_so_by_the_simulation() {
+        fn read(dir: &std::path::Path, out: &mut String) {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    read(&path, out);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    out.push_str(&std::fs::read_to_string(&path).unwrap());
+                }
             }
         }
-        let wall = said(&mut w, "SANDBAGS COMPLETE!", 0.0, 0.0);
-        assert!(ticker_readable(&w, &wall, FogPov::Team1Red, 1), "a wall is no secret");
+        let mut source = String::new();
+        read(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../poz2-sim/src"), &mut source);
+        for text in REFUSALS.into_iter().chain([ENGINE_DEBUFFED, SALVAGED]) {
+            assert!(source.contains(&format!("\"{text}")), "{text}");
+        }
     }
 }

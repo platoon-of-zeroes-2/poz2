@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::ice_surface::SurfaceHeight;
+use bevy::input::keyboard::Key;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::text::TextLayoutInfo;
@@ -21,7 +22,7 @@ use serde::Serialize;
 use crate::gui::{GuiAction, OptionsModalState, PauseMenuState};
 use crate::input::{BuildSubmenu, PlayerControlState};
 use crate::keybinds::KeybindConfig;
-use crate::lobby::LobbyState;
+use crate::lobby::{LobbyState, OptionsTab};
 use crate::ui_chrome::{Chrome, ChromePaint, Plate};
 use crate::postgame::PostgameState;
 use crate::{FogPov, RtsCamera, SimResource};
@@ -57,10 +58,14 @@ pub enum UiShot {
     LobbyOnlineRoom,
     BrowseMatches,
     Automatch,
+    /// The Encyclopedia with its search in use.
+    EncyclopediaSearch,
+    /// The tab of the Options with the most rows on it.
+    OptionsGraphics,
 }
 
 impl UiShot {
-    pub const ALL: [UiShot; 26] = [
+    pub const ALL: [UiShot; 28] = [
         UiShot::Lobby,
         UiShot::MatchHud,
         UiShot::PauseMenu,
@@ -87,6 +92,8 @@ impl UiShot {
         UiShot::LobbyOnlineRoom,
         UiShot::BrowseMatches,
         UiShot::Automatch,
+        UiShot::EncyclopediaSearch,
+        UiShot::OptionsGraphics,
     ];
 
     /// Whether the pointer should rest on `action`'s tile in this shot.
@@ -127,6 +134,8 @@ impl UiShot {
             UiShot::LobbyOnlineRoom => "24_lobby_online_room",
             UiShot::BrowseMatches => "25_browse_matches",
             UiShot::Automatch => "26_automatch",
+            UiShot::EncyclopediaSearch => "27_encyclopedia_search",
+            UiShot::OptionsGraphics => "28_options_graphics",
         }
     }
 }
@@ -192,6 +201,7 @@ pub struct UiStates<'w, 's> {
     ctrl: ResMut<'w, PlayerControlState>,
     camera: Query<'w, 's, (&'static mut RtsCamera, &'static mut Transform)>,
     online: ResMut<'w, crate::lobby::online::OnlineState>,
+    book: ResMut<'w, crate::encyclopedia::Encyclopedia>,
 }
 
 type BoxItems = (
@@ -222,6 +232,8 @@ fn stage_shot(shot: UiShot, ui: &mut UiStates, squad: &mut Option<u32>) {
     lobby.ranked.open = false;
     ui.pause.open = false;
     ui.options.open = false;
+    ui.options.tab = OptionsTab::default();
+    ui.book.set_open(false);
     ui.keybinds.modal_open = false;
     ui.postgame.stats_open = false;
     ui.ctrl.selected.clear();
@@ -276,9 +288,16 @@ fn stage_shot(shot: UiShot, ui: &mut UiStates, squad: &mut Option<u32>) {
             select_hq(ui);
             ui.pause.open = true;
         }
-        UiShot::Options => {
+        UiShot::Options | UiShot::OptionsGraphics => {
             ui.pause.open = true;
             ui.options.open = true;
+            if shot == UiShot::OptionsGraphics {
+                ui.options.tab = OptionsTab::Graphics;
+            }
+        }
+        UiShot::EncyclopediaSearch => {
+            lobby.open = true;
+            ui.book.open(false);
         }
         UiShot::Hotkeys => ui.keybinds.modal_open = true,
         UiShot::SquadCard | UiShot::BuildMenu => {
@@ -441,6 +460,10 @@ pub fn run_ui_capture(
         ui.lobby.loading_timer = 0.5;
     }
     capture.frames += 1;
+    // The caret stands lit for a moment after a letter.
+    if shot == UiShot::EncyclopediaSearch && capture.saving.is_none() && capture.frames == SETTLE_FRAMES - 6 {
+        "tank".chars().for_each(|c| ui.book.type_key(&Key::Character(c.to_string().into())));
+    }
 
     if let Some(state) = capture.saving.clone() {
         let state = state.load(Ordering::Acquire);

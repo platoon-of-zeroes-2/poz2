@@ -767,7 +767,6 @@ fn house(w: &mut SimWorld, id: u32, x: f32, z: f32, r: f32) {
         radius: r,
         hp: WORLD_BUILDING_HP,
         max_hp: WORLD_BUILDING_MAX_HP,
-        occupant: None,
         destroyed: false,
         num_slots: 6,
         num_squad_slots: 1,

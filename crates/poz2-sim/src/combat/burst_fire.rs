@@ -376,7 +376,7 @@ impl SimWorld {
 /// BUG-412: rounds a vehicle cannon's burst streams over its retail burst duration, or
 /// `None` for a single-shot gun (or an MG, whose shot event already stands for a burst). The
 /// M5's Quad .50 streams its 35 rounds too: four barrels firing for two seconds. So does the
-/// KV-8's jet, a round a second for as long as it plays.
+/// jet of a flame tank, a round a second for as long as it plays.
 pub fn vehicle_burst(attacker: &Squad, rounds: u32) -> Option<u32> {
     (attacker.role.is_vehicle()
         && (attacker.weapon.is_cannon

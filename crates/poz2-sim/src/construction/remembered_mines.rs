@@ -193,12 +193,12 @@ impl SimWorld {
             .filter(|d| d.build_progress >= 0.999)
             .filter_map(|d| {
                 let dist = dist_sq(d.x, d.z, x, z).sqrt();
-                (dist <= radius).then(|| {
-                    (
-                        d.id,
-                        max_dmg * (1.0 - (1.0 - MINE_BLAST_EDGE_FRAC) * dist / radius),
-                    )
-                })
+                if dist <= radius {
+                    let dmg = max_dmg * (1.0 - (1.0 - MINE_BLAST_EDGE_FRAC) * dist / radius);
+                    Some((d.id, dmg))
+                } else {
+                    None
+                }
             })
             .collect();
         for (id, dmg) in hits {

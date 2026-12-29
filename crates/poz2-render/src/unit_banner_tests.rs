@@ -182,9 +182,10 @@ fn a_teammates_squad_is_inspected_read_only() {
     assert_eq!(gui::command_grid_mode_for(&ctrl, false, None, None), gui::CommandGridMode::EnemyInspect, "no buttons");
     let shown = gui::inspected_squad(&w, 0, &ctrl).expect("inspected");
     assert_eq!(shown.id, other);
-    let card = gui::allied_inspect_card(&w, shown);
-    assert!(card.title.starts_with("Allied "), "{}", card.title);
-    assert!(card.desc.contains("Player 2") && card.desc.contains("Weapons:"), "{}", card.desc);
+    // The owner by name, instead of "Allied" in the title and a player number (#112).
+    let card = gui::allied_inspect_card(&w, shown, "Boris");
+    assert_eq!(card.title, shown.display_name);
+    assert!(card.desc.contains("unit of Boris.") && card.desc.contains("Weapons:"), "{}", card.desc);
     let men = gui::soldier_hp_breakdown(shown).expect("a pip for each man");
     assert_eq!(men.len(), shown.max_models as usize);
     assert!(men[0].fraction > 0.9 && men[1].fraction < 0.25);

@@ -16,30 +16,42 @@
 //! **Hot reload.** [`ModManager::reload_active`] reads the active packs from disk again for a
 //! match that is running; [`crate::mod_hotreload`] decides whether it may.
 //!
-//! **Screen.** The lobby's Mods button opens this panel. Its "Workshop & tuning packs" button
-//! switches to the lobby's older list of `mod.json` and `.sga` mods.
+//! **Screen.** The lobby's Mods button opens this panel. It lists the packs together with the
+//! older `mod.json` folders and `.sga` archives of [`LobbyState::mod_registry`], by kind and
+//! name behind a few tabs. Buttons name a mod by its id, never by its line, so whatever the tab
+//! or the page shows, a click is about the card under it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
+use bevy::text::LineBreak;
 use bevy::ui::FocusPolicy;
 use poz2_net::ModSet;
 use poz2_sim::ArmyStatsDb;
-use poz2_vfs::{AppliedMod, ModPackDiscovery, NativeModPack};
+use poz2_vfs::{AppliedMod, ModKind, ModManifestError, ModOrigin, ModPackDiscovery, ModPackKind, ModRecord, NativeModPack};
 use serde::{Deserialize, Serialize};
 
 use crate::lobby::{
-    self, GUNMETAL_DEEP, GUNMETAL_PANEL, LaunchMatchRequest, LobbyState, MILITARY_BRASS, MODS_HEADER_GOLD, MODS_IVORY,
-    NetMode, WEATHERED_STEEL,
+    self, ALLIED_STEEL_BLUE, AXIS_CRIMSON_RUST, GUNMETAL_DEEP, GUNMETAL_PANEL, LaunchMatchRequest, LobbyState, MILITARY_BRASS,
+    MODS_HEADER_GOLD, MODS_IVORY, NetMode, WEATHERED_STEEL,
 };
+use crate::ui_chrome::NoChrome;
 
 /// Holds the enabled packs, next to `last_lobby.json` in the config folder.
 const SAVE_FILE: &str = "mods_enabled.json";
-const ROWS_PER_PAGE: usize = 4;
+const ROWS_PER_PAGE: usize = 6;
+/// Pixels for one notch of the wheel.
+const NOTCH: f32 = 36.0;
 
-const ON_GREEN: Color = Color::srgb(0.19, 0.61, 0.07);
-const OFF_GREY: Color = Color::srgb(0.42, 0.45, 0.48);
+const ON_GREEN: Color = Color::srgb(0.16, 0.42, 0.12);
+/// A card, and one that is on.
+const SLATE: Color = Color::srgb(0.085, 0.102, 0.125);
+const SLATE_ON: Color = Color::srgb(0.115, 0.135, 0.16);
+const SLATE_EDGE: Color = Color::srgb(0.21, 0.245, 0.29);
+/// Behind gold or ivory letters.
+const BRASS_DEEP: Color = Color::srgb(0.33, 0.25, 0.10);
 const ERROR_RED: Color = Color::srgb(0.62, 0.16, 0.13);
 const ERROR_TEXT: Color = Color::srgb(1.0, 0.56, 0.48);
 const DIM_TEXT: Color = Color::srgb(0.68, 0.71, 0.74);
@@ -69,9 +81,9 @@ pub struct ModManager {
     problems: BTreeMap<String, String>,
     /// Result of the last edit, for the player.
     notice: String,
+    filter: ModFilter,
+    /// Page of the list as `filter` leaves it.
     page: usize,
-    /// The Mods screen shows the lobby's older `mod.json` / `.sga` list instead.
-    pub show_legacy: bool,
     /// The Hot-Reload button was pressed; [`crate::mod_hotreload`] takes it.
     pub hot_reload_requested: bool,
 }
@@ -80,13 +92,15 @@ pub struct ModManager {
 #[derive(Component, Debug, Clone, PartialEq, Eq)]
 pub enum ModAction {
     Toggle(String),
+    /// The same for a `mod.json` folder or an `.sga` archive.
+    ToggleArchive(String),
     Up(String),
     Down(String),
     Rescan,
     HotReload,
     PreviousPage,
     NextPage,
-    ShowLegacy(bool),
+    Show(ModFilter),
     Close,
 }
 
@@ -346,21 +360,34 @@ fn guest_lock(lobby: &LobbyState) -> Option<&'static str> {
 
 /// Do what a button says.
 fn act(lobby: &mut LobbyState, action: &ModAction) {
-    let pages = page_count(lobby.native_mods.rows_len());
     match action {
-        ModAction::PreviousPage => lobby.native_mods.page = lobby.native_mods.page.saturating_sub(1),
-        ModAction::NextPage => lobby.native_mods.page = (lobby.native_mods.page + 1).min(pages - 1),
-        ModAction::ShowLegacy(show) => lobby.native_mods.show_legacy = *show,
+        // From the page on screen: a rescan may have left the list shorter than it was.
+        ModAction::PreviousPage => lobby.native_mods.page = panel_view(lobby).page.saturating_sub(1),
+        ModAction::NextPage => {
+            let view = panel_view(lobby);
+            lobby.native_mods.page = (view.page + 1).min(view.pages - 1);
+        }
+        ModAction::Show(filter) => (lobby.native_mods.filter, lobby.native_mods.page) = (*filter, 0),
         ModAction::Close => lobby.mods_modal_open = false,
         ModAction::HotReload => lobby.native_mods.hot_reload_requested = true,
-        ModAction::Toggle(_) | ModAction::Up(_) | ModAction::Down(_) | ModAction::Rescan => {
+        ModAction::Toggle(_) | ModAction::ToggleArchive(_) | ModAction::Up(_) | ModAction::Down(_) | ModAction::Rescan => {
             if let Some(why) = guest_lock(lobby) {
                 lobby.native_mods.notice = why.to_string();
                 return;
             }
-            edit(lobby, action);
+            match action {
+                ModAction::ToggleArchive(id) => toggle_archive(lobby, id),
+                _ => edit(lobby, action),
+            }
         }
     }
+}
+
+fn toggle_archive(lobby: &mut LobbyState, id: &str) {
+    let on = lobby.toggle_mod(id);
+    let record = lobby.mod_registry.mods.iter().find(|record| record.manifest.id == id);
+    let name = record.map_or(id, |record| &record.manifest.name);
+    lobby.native_mods.notice = format!("{} is {}.", plain(name, 48), if on { "on" } else { "off" });
 }
 
 fn edit(lobby: &mut LobbyState, action: &ModAction) {
@@ -424,29 +451,209 @@ pub fn lobby_note(lobby: &poz2_net::MatchLobbyConfig) -> String {
 }
 
 // ---------------------------------------------------------------------------------------
+// The list
+// ---------------------------------------------------------------------------------------
+
+/// What a mod changes, the most common first: the list is in this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Kind {
+    Map,
+    Tuning,
+    Balance,
+    GameMode,
+    Assets,
+    Faction,
+    Mixed,
+    /// A folder whose manifest could not be read.
+    Broken,
+}
+
+impl Kind {
+    fn of_pack(pack: &NativeModPack) -> Self {
+        match pack.manifest.kind {
+            ModPackKind::MapPack => Self::Map,
+            ModPackKind::Tuning => Self::Tuning,
+            ModPackKind::Balance => Self::Balance,
+            ModPackKind::Faction => Self::Faction,
+        }
+    }
+
+    fn of_archive(record: &ModRecord) -> Self {
+        match record.manifest.mod_type {
+            ModKind::MapPack => Self::Map,
+            ModKind::TuningPack => Self::Tuning,
+            ModKind::WinCondition => Self::GameMode,
+            ModKind::AssetOverride => Self::Assets,
+            ModKind::Mixed => Self::Mixed,
+        }
+    }
+
+    /// The word on its pill, and the pill's fill.
+    fn badge(self) -> (&'static str, Color) {
+        match self {
+            Self::Map => ("MAP", ALLIED_STEEL_BLUE),
+            Self::Tuning => ("TUNING", BRASS_DEEP),
+            Self::Balance => ("BALANCE", BRASS_DEEP),
+            Self::GameMode => ("GAME MODE", BRASS_DEEP),
+            Self::Assets => ("LOOKS", WEATHERED_STEEL),
+            Self::Faction => ("FACTION", AXIS_CRIMSON_RUST),
+            Self::Mixed => ("MIXED", WEATHERED_STEEL),
+            Self::Broken => ("UNREADABLE", ERROR_RED),
+        }
+    }
+}
+
+/// The tabs over the list.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ModFilter {
+    #[default]
+    All,
+    Maps,
+    Light,
+    Packs,
+}
+
+impl ModFilter {
+    const ALL: [Self; 4] = [Self::All, Self::Maps, Self::Light, Self::Packs];
+
+    fn holds(self, kind: Kind) -> bool {
+        self == match kind {
+            Kind::Map => Self::Maps,
+            Kind::Tuning | Kind::Balance | Kind::GameMode | Kind::Assets => Self::Light,
+            Kind::Faction | Kind::Mixed | Kind::Broken => Self::Packs,
+        } || self == Self::All
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Maps => "Maps",
+            Self::Light => "Tuning / Light Mods",
+            Self::Packs => "Mod Packs & Factions",
+        }
+    }
+
+    /// What stands in the list when the tab has nothing.
+    fn empty_line(self) -> &'static str {
+        match self {
+            Self::All => "No mods found. Put a pack into your mods folder and rescan.",
+            Self::Maps => "No map mods are installed.",
+            Self::Light => "No tuning or other light mods are installed.",
+            Self::Packs => "No mod packs or custom factions are installed.",
+        }
+    }
+}
+
+/// One installed mod, from whichever of the two systems found it.
+enum Installed<'a> {
+    /// A `poz2-mod.toml` pack and its place in the load order from 1, when on.
+    Pack(&'a NativeModPack, Option<usize>),
+    /// A `mod.json` folder or an `.sga` archive.
+    Archive(&'a ModRecord),
+    Broken(&'a ModManifestError),
+}
+
+impl Installed<'_> {
+    fn kind(&self) -> Kind {
+        match self {
+            Self::Pack(pack, _) => Kind::of_pack(pack),
+            Self::Archive(record) => Kind::of_archive(record),
+            Self::Broken(_) => Kind::Broken,
+        }
+    }
+
+    fn is_on(&self) -> bool {
+        match self {
+            Self::Pack(_, place) => place.is_some(),
+            Self::Archive(record) => record.manifest.enabled,
+            Self::Broken(_) => false,
+        }
+    }
+
+    fn sort_key(&self) -> (Kind, String, &str) {
+        let (name, id) = match self {
+            Self::Pack(pack, _) => (pack.manifest.name.trim(), pack.manifest.id.as_str()),
+            Self::Archive(record) => (record.manifest.name.trim(), record.manifest.id.as_str()),
+            Self::Broken(_) => ("", ""),
+        };
+        (self.kind(), name.to_lowercase(), id)
+    }
+}
+
+/// Every installed mod by kind, then name.
+fn installed(lobby: &LobbyState) -> Vec<Installed<'_>> {
+    let mods = &lobby.native_mods;
+    let on = |pack: &NativeModPack| mods.active.iter().any(|a| a.manifest.id == pack.manifest.id);
+    let mut all: Vec<Installed> = mods.active.iter().enumerate().map(|(i, pack)| Installed::Pack(pack, Some(i + 1))).collect();
+    all.extend(mods.found.packs.iter().filter(|pack| !on(pack)).map(|pack| Installed::Pack(pack, None)));
+    all.extend(lobby.mod_registry.mods.iter().map(Installed::Archive));
+    all.extend(mods.found.errors.iter().map(Installed::Broken));
+    all.sort_by_cached_key(|entry| {
+        let (kind, name, id) = entry.sort_key();
+        (kind, name, id.to_string())
+    });
+    all
+}
+
+/// Where a `mod.json` or `.sga` mod came from.
+fn origin_label(record: &ModRecord) -> &'static str {
+    let from_workshop = |path: &Path| {
+        path.components().any(|part| {
+            let part = part.as_os_str();
+            part.eq_ignore_ascii_case("workshop") || part.eq_ignore_ascii_case("subscriptions")
+        })
+    };
+    let workshop = record.manifest.author.eq_ignore_ascii_case("Steam Workshop")
+        || record.sga_paths.iter().any(|path| from_workshop(path))
+        || from_workshop(&record.root);
+    match record.origin {
+        ModOrigin::Native => "LOCAL",
+        ModOrigin::RetailSga if workshop => "WORKSHOP",
+        ModOrigin::RetailSga => "RETAIL",
+    }
+}
+
+// ---------------------------------------------------------------------------------------
 // Screen
 // ---------------------------------------------------------------------------------------
 
-/// One pack as the panel shows it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct RowView {
-    /// `None`: a folder whose manifest could not be read.
-    id: Option<String>,
-    /// Place in the load order from 1, when on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CardState {
+    On,
+    Off,
+    /// It cannot be turned on; the card says why.
+    Error,
+}
+
+/// One mod as the panel shows it.
+#[derive(Debug, Clone, PartialEq)]
+struct CardView {
+    kind: Kind,
+    state: CardState,
+    /// What a click on the card does.
+    press: Option<ModAction>,
+    /// The id of a pack that is on: it can move in the load order.
+    moves: Option<String>,
+    /// Place in the load order from 1, when it has one.
     place: Option<usize>,
-    title: String,
+    name: String,
+    author: String,
+    /// Version, id, hash and the like, one pill each.
+    facts: Vec<String>,
     detail: String,
-    hash: String,
     error: Option<String>,
 }
 
 /// Everything the panel shows. The panel is rebuilt when it changes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 struct PanelView {
     set: String,
     host: Option<String>,
     notice: String,
-    rows: Vec<RowView>,
+    filter: ModFilter,
+    /// Mods behind each tab.
+    counts: [usize; 4],
+    cards: Vec<CardView>,
     page: usize,
     pages: usize,
     folder: String,
@@ -466,81 +673,122 @@ pub fn plain(text: &str, max: usize) -> String {
     clean.take(max.saturating_sub(3)).chain("...".chars()).collect()
 }
 
-impl ModManager {
-    fn rows_len(&self) -> usize {
-        self.found.packs.len() + self.found.errors.len()
-    }
-
-    /// Active packs in load order, then the others, then what could not be read.
-    fn rows(&self) -> Vec<RowView> {
-        let on = |pack: &NativeModPack| self.active.iter().any(|a| a.manifest.id == pack.manifest.id);
-        let row = |pack: &NativeModPack, place: Option<usize>| {
+fn card(mods: &ModManager, entry: &Installed) -> CardView {
+    let kind = entry.kind();
+    let on_off = if entry.is_on() { CardState::On } else { CardState::Off };
+    match entry {
+        Installed::Pack(pack, place) => {
             let m = &pack.manifest;
-            let author = if m.author.trim().is_empty() { "unknown author" } else { &m.author };
-            RowView {
-                id: Some(m.id.clone()),
-                place,
-                title: format!("{}  v{}  by {}", plain(&m.name, 48), m.version, plain(author, 32)),
+            let error = mods.problems.get(&m.id).map(|why| plain(why, 260));
+            // A pack that is on can always be turned off, even when it stopped working.
+            let usable = place.is_some() || error.is_none();
+            CardView {
+                kind,
+                state: if usable { on_off } else { CardState::Error },
+                press: usable.then(|| ModAction::Toggle(m.id.clone())),
+                moves: place.map(|_| m.id.clone()),
+                place: *place,
+                name: plain(&m.name, 48),
+                author: author_text(&m.author),
+                facts: vec![format!("v{}", m.version), plain(&m.id, 32), pack.content_hash[..12].to_string()],
                 detail: plain(&m.description, 180),
-                hash: format!("{}  |  {}  |  {}", m.id, m.kind.as_str(), &pack.content_hash[..12]),
-                error: self.problems.get(&m.id).map(|why| plain(why, 260)),
+                error,
             }
-        };
-        let active = self.active.iter().enumerate().map(|(i, pack)| row(pack, Some(i + 1)));
-        let off = self.found.packs.iter().filter(|pack| !on(pack)).map(|pack| row(pack, None));
-        let broken = self.found.errors.iter().map(|error| RowView {
-            id: None,
+        }
+        Installed::Archive(record) => {
+            let m = &record.manifest;
+            CardView {
+                kind,
+                state: on_off,
+                press: Some(ModAction::ToggleArchive(m.id.clone())),
+                moves: None,
+                place: None,
+                name: plain(&m.name, 48),
+                author: author_text(&m.author),
+                facts: vec![
+                    format!("v{}", plain(&m.version, 16)),
+                    plain(&m.id, 32),
+                    origin_label(record).to_string(),
+                    format!("Priority {}", m.priority),
+                ],
+                detail: plain(&m.description, 180),
+                error: None,
+            }
+        }
+        Installed::Broken(error) => CardView {
+            kind,
+            state: CardState::Error,
+            press: None,
+            moves: None,
             place: None,
-            title: "Unreadable mod pack".to_string(),
+            name: "Unreadable mod pack".to_string(),
+            author: String::new(),
+            facts: Vec::new(),
             detail: String::new(),
-            hash: String::new(),
             error: Some(plain(&error.to_string(), 260)),
-        });
-        active.chain(off).chain(broken).collect()
+        },
     }
+}
+
+fn author_text(author: &str) -> String {
+    if author.trim().is_empty() { "by an unknown author".to_string() } else { format!("by {}", plain(author, 32)) }
 }
 
 fn panel_view(lobby: &LobbyState) -> PanelView {
     let mods = &lobby.native_mods;
-    let rows = mods.rows();
-    let pages = page_count(rows.len());
+    let all = installed(lobby);
+    let counts = ModFilter::ALL.map(|tab| all.iter().filter(|entry| tab.holds(entry.kind())).count());
+    let listed: Vec<&Installed> = all.iter().filter(|entry| mods.filter.holds(entry.kind())).collect();
+    let pages = page_count(listed.len());
     let page = mods.page.min(pages - 1);
     let set = mods.mod_set();
+    let on = all.iter().filter(|entry| entry.is_on()).count();
+    let set = if set.is_vanilla() {
+        "Mod set: Vanilla".to_string()
+    } else {
+        let order = plain(&mods.active_ids().join("  >  "), 90);
+        format!("Mod set {}, load order: {order}", set.mod_set_hash)
+    };
     PanelView {
-        set: if set.is_vanilla() {
-            "Mod set: Vanilla".to_string()
-        } else {
-            format!("Mod set: {} mod(s), {}", set.active_mods.len(), set.mod_set_hash)
-        },
+        set: format!("{on} of {} on.  {set}", all.len()),
         host: guest_lock(lobby).map(|_| format!("The host runs {}", lobby.lobby.mod_set().describe())),
         notice: plain(&mods.notice, 320),
-        rows: rows.into_iter().skip(page * ROWS_PER_PAGE).take(ROWS_PER_PAGE).collect(),
+        filter: mods.filter,
+        counts,
+        cards: listed.iter().skip(page * ROWS_PER_PAGE).take(ROWS_PER_PAGE).map(|entry| card(mods, entry)).collect(),
         page,
         pages,
         folder: poz2_vfs::native_mods_dir().display().to_string(),
     }
 }
 
-#[derive(Component, Clone, Copy, PartialEq, Eq)]
-enum ModScreen {
-    /// The full-screen wash with the panel on it.
-    Panel,
-    /// The way back from the older list.
-    BackButton,
-}
+/// The full-screen wash with the panel on it.
+#[derive(Component)]
+struct ModScreen;
 
 /// The box whose contents follow [`PanelView`].
 #[derive(Component)]
 struct PanelBody;
+
+/// The cards; scrolls when long texts make them higher than a small window.
+#[derive(Component)]
+struct CardList;
+
+/// Colours at rest of a flat control, which [`light_flat_controls`] changes under the pointer.
+#[derive(Component, Clone, Copy)]
+struct FlatLook {
+    fill: Color,
+    edge: Color,
+}
 
 /// The manager's screen. The packs themselves are in [`LobbyState::native_mods`].
 pub struct ModManagerPlugin;
 
 impl Plugin for ModManagerPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, spawn_screen).add_systems(
+        app.add_event::<MouseWheel>().add_systems(Startup, spawn_screen).add_systems(
             Update,
-            (press_buttons, announce_mods, show_screen)
+            (press_buttons, light_flat_controls, scroll_cards, announce_mods, show_screen)
                 .chain()
                 .after(lobby::handle_lobby_ui_and_network),
         );
@@ -558,8 +806,32 @@ fn press_buttons(mut lobby: ResMut<LobbyState>, pressed: Query<(&Interaction, &M
     }
 }
 
-/// The lobby this machine would host or play announces its own mods; a guest's lobby holds
-/// the host's.
+#[allow(clippy::type_complexity)]
+fn light_flat_controls(
+    mut controls: Query<(&Interaction, &FlatLook, &mut BackgroundColor, &mut BorderColor), Changed<Interaction>>,
+) {
+    for (interaction, look, mut fill, mut edge) in &mut controls {
+        (fill.0, edge.0) = lobby::button_hover_style(look.fill, look.edge, *interaction);
+    }
+}
+
+/// The wheel moves the cards. The layout keeps the offset within them.
+fn scroll_cards(
+    lobby: Res<LobbyState>,
+    mut wheel: EventReader<MouseWheel>,
+    mut lists: Query<&mut ScrollPosition, With<CardList>>,
+) {
+    let turned: f32 = wheel.read().map(|e| if e.unit == MouseScrollUnit::Line { e.y * NOTCH } else { e.y }).sum();
+    if turned == 0.0 || !(lobby.open && lobby.mods_modal_open) {
+        return;
+    }
+    for mut list in &mut lists {
+        list.offset_y = (list.offset_y - turned).max(0.0);
+    }
+}
+
+/// The lobby this machine would host or play announces its own mods, the native ones and the
+/// tuning of its mod list; a guest's lobby holds the host's.
 fn announce_mods(mut lobby: ResMut<LobbyState>) {
     if matches!(lobby.net, NetMode::Client { assigned_player_id: Some(_), .. }) {
         return;
@@ -568,28 +840,33 @@ fn announce_mods(mut lobby: ResMut<LobbyState>) {
     if lobby.lobby.mod_set() != set {
         lobby.lobby.set_mods(set);
     }
+    // Putting the patches together is no work for every frame.
+    if !lobby.open || !lobby.is_changed() {
+        return;
+    }
+    let tuning = lobby::rules_card::announced_tuning(&lobby);
+    if lobby.lobby.tuning_mods != tuning {
+        // With guests in, the lobby keeps the mods they were let in for.
+        let stays = matches!(&lobby.net, NetMode::Host(host) if host.set_tuning_mods(tuning.clone()).is_err());
+        if !stays {
+            lobby.lobby.tuning_mods = tuning;
+        }
+    }
 }
 
 fn show_screen(
     mut commands: Commands,
-    mut lobby: ResMut<LobbyState>,
-    mut screens: Query<(&ModScreen, &mut Node)>,
+    lobby: Res<LobbyState>,
+    mut screens: Query<&mut Node, With<ModScreen>>,
     body: Query<Entity, With<PanelBody>>,
+    lists: Query<&ScrollPosition, With<CardList>>,
     mut shown: Local<Option<PanelView>>,
 ) {
     let open = lobby.open && lobby.mods_modal_open;
-    if !open && lobby.native_mods.show_legacy {
-        lobby.native_mods.show_legacy = false;
+    for mut node in &mut screens {
+        lobby::set_display(&mut node, open);
     }
-    let legacy = lobby.native_mods.show_legacy;
-    for (screen, mut node) in &mut screens {
-        let visible = open && (legacy == (*screen == ModScreen::BackButton));
-        let display = if visible { Display::Flex } else { Display::None };
-        if node.display != display {
-            node.display = display;
-        }
-    }
-    if !open || legacy {
+    if !open {
         return;
     }
     let view = panel_view(&lobby);
@@ -597,19 +874,21 @@ fn show_screen(
         return;
     }
     if let Ok(body) = body.get_single() {
+        // A switch or a move leaves the list where the player scrolled it.
+        let same_list = shown.as_ref().is_some_and(|old| (old.filter, old.page) == (view.filter, view.page));
+        let scroll = lists.get_single().ok().filter(|_| same_list).cloned().unwrap_or_default();
         commands
             .entity(body)
             .despawn_descendants()
-            .with_children(|parent| spawn_panel(parent, &view));
+            .with_children(|parent| spawn_panel(parent, &view, scroll));
         *shown = Some(view);
     }
 }
 
 fn spawn_screen(mut commands: Commands) {
-    let layer = |z: i32| (ZIndex(z), GlobalZIndex(z), FocusPolicy::Block);
     commands
         .spawn((
-            ModScreen::Panel,
+            ModScreen,
             Node {
                 position_type: PositionType::Absolute,
                 width: Val::Percent(100.0),
@@ -621,7 +900,7 @@ fn spawn_screen(mut commands: Commands) {
             },
             BackgroundColor(Color::srgba(0.02, 0.02, 0.025, 0.72)),
             // Over the lobby and its sheets.
-            layer(209),
+            (ZIndex(209), GlobalZIndex(209), FocusPolicy::Block),
         ))
         .with_children(|screen| {
             screen.spawn((
@@ -640,29 +919,14 @@ fn spawn_screen(mut commands: Commands) {
                 BorderColor(WEATHERED_STEEL),
             ));
         });
-    commands
-        .spawn((
-            ModScreen::BackButton,
-            Node {
-                position_type: PositionType::Absolute,
-                top: Val::Px(8.0),
-                width: Val::Percent(100.0),
-                display: Display::None,
-                justify_content: JustifyContent::Center,
-                ..default()
-            },
-            ZIndex(210),
-            GlobalZIndex(210),
-        ))
-        .with_children(|bar| button(bar, ModAction::ShowLegacy(false), "< POZ2 mod packs", 220.0));
 }
 
-fn row_node() -> Node {
+fn row_node(gap: f32) -> Node {
     Node {
         width: Val::Percent(100.0),
         flex_shrink: 0.0,
         align_items: AlignItems::Center,
-        column_gap: Val::Px(8.0),
+        column_gap: Val::Px(gap),
         ..default()
     }
 }
@@ -673,17 +937,14 @@ fn text(parent: &mut ChildBuilder<'_>, value: &str, size: f32, color: Color) {
             Text::new(value),
             TextFont { font_size: size, ..default() },
             TextColor(color),
+            // Paths and ids come without a space to break at.
+            TextLayout::new_with_linebreak(LineBreak::WordOrCharacter),
             FocusPolicy::Pass,
         ));
     }
 }
 
 fn button(parent: &mut ChildBuilder<'_>, action: ModAction, caption: &str, width: f32) {
-    let color = match (&action, caption) {
-        (ModAction::Toggle(_), "ON") => ON_GREEN,
-        (ModAction::Toggle(_), _) => OFF_GREY,
-        _ => GUNMETAL_DEEP,
-    };
     parent
         .spawn((
             Button,
@@ -698,44 +959,95 @@ fn button(parent: &mut ChildBuilder<'_>, action: ModAction, caption: &str, width
                 overflow: Overflow::clip(),
                 ..default()
             },
-            BackgroundColor(color),
+            BackgroundColor(GUNMETAL_DEEP),
             BorderColor(MILITARY_BRASS),
             FocusPolicy::Block,
         ))
         .with_children(|inner| text(inner, caption, 13.0, MODS_IVORY));
 }
 
-fn spawn_panel(panel: &mut ChildBuilder<'_>, view: &PanelView) {
-    text(panel, "MOD PACKS", 18.0, MODS_HEADER_GOLD);
+/// A button without the retail plate: a matte fill in a thin line.
+fn flat_button(parent: &mut ChildBuilder<'_>, action: ModAction, caption: &str, height: f32, on: bool) {
+    let look = if on { FlatLook { fill: BRASS_DEEP, edge: MILITARY_BRASS } } else { FlatLook { fill: SLATE, edge: SLATE_EDGE } };
+    parent
+        .spawn((
+            Button,
+            NoChrome,
+            action,
+            look,
+            Node {
+                height: Val::Px(height),
+                flex_shrink: 0.0,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                padding: UiRect::axes(Val::Px(12.0), Val::Px(0.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                ..default()
+            },
+            BackgroundColor(look.fill),
+            BorderColor(look.edge),
+            FocusPolicy::Block,
+        ))
+        .with_children(|inner| text(inner, caption, 13.0, if on { MODS_HEADER_GOLD } else { MODS_IVORY }));
+}
+
+/// A small word in a rounded box, `width` wide at least.
+fn pill(parent: &mut ChildBuilder<'_>, caption: &str, fill: Color, edge: Color, ink: Color, width: f32) {
+    parent
+        .spawn((
+            NoChrome,
+            Node {
+                flex_shrink: 0.0,
+                min_width: Val::Px(width),
+                justify_content: JustifyContent::Center,
+                padding: UiRect::axes(Val::Px(6.0), Val::Px(1.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                ..default()
+            },
+            BackgroundColor(fill),
+            BorderColor(edge),
+            BorderRadius::all(Val::Px(3.0)),
+            FocusPolicy::Pass,
+        ))
+        .with_children(|inner| text(inner, caption, 11.0, ink));
+}
+
+fn spawn_panel(panel: &mut ChildBuilder<'_>, view: &PanelView, scroll: ScrollPosition) {
+    text(panel, "MODS", 18.0, MODS_HEADER_GOLD);
     text(panel, &view.set, 12.0, MODS_IVORY);
     if let Some(host) = &view.host {
         text(panel, host, 13.0, MODS_HEADER_GOLD);
     }
     text(
         panel,
-        "Packs apply from top to bottom. LAN players need the same set; online sessions are always vanilla.",
+        "Click a mod to turn it on or off. Packs apply in their load order, and LAN players need the same ones; \
+         online sessions play without packs.",
         12.0,
         DIM_TEXT,
     );
     text(panel, &view.notice, 13.0, MODS_HEADER_GOLD);
-    if view.rows.is_empty() {
-        text(panel, "No mod packs found.", 14.0, MODS_IVORY);
+    panel.spawn(Node { flex_wrap: FlexWrap::Wrap, row_gap: Val::Px(4.0), ..row_node(6.0) }).with_children(|tabs| {
+        for (tab, count) in ModFilter::ALL.into_iter().zip(view.counts) {
+            flat_button(tabs, ModAction::Show(tab), &format!("{} ({count})", tab.label()), 28.0, tab == view.filter);
+        }
+    });
+    if view.cards.is_empty() {
+        text(panel, view.filter.empty_line(), 14.0, MODS_IVORY);
     }
-    // Long error texts are cut off here before they push the buttons off a small screen.
     let list = Node {
         flex_direction: FlexDirection::Column,
         flex_shrink: 1.0,
         min_height: Val::Px(0.0),
-        row_gap: Val::Px(6.0),
-        overflow: Overflow::clip(),
+        row_gap: Val::Px(5.0),
+        overflow: Overflow::scroll_y(),
         ..default()
     };
-    panel.spawn(list).with_children(|list| {
-        for row in &view.rows {
-            spawn_row(list, row);
+    panel.spawn((CardList, scroll, list)).with_children(|list| {
+        for card in &view.cards {
+            spawn_card(list, card);
         }
     });
-    panel.spawn(row_node()).with_children(|bar| {
+    panel.spawn(row_node(8.0)).with_children(|bar| {
         if view.pages > 1 {
             button(bar, ModAction::PreviousPage, "< Prev", 80.0);
             text(bar, &format!("{} / {}", view.page + 1, view.pages), 13.0, MODS_IVORY);
@@ -743,51 +1055,85 @@ fn spawn_panel(panel: &mut ChildBuilder<'_>, view: &PanelView) {
         }
         button(bar, ModAction::Rescan, "Rescan folders", 130.0);
         button(bar, ModAction::HotReload, "Hot-Reload Mods", 140.0);
-        button(bar, ModAction::ShowLegacy(true), "Workshop & tuning packs", 200.0);
         bar.spawn(Node { flex_grow: 1.0, ..default() });
         button(bar, ModAction::Close, "Close", 130.0);
     });
     text(panel, &format!("Your mods folder: {}", view.folder), 11.0, DIM_TEXT);
 }
 
-fn spawn_row(panel: &mut ChildBuilder<'_>, row: &RowView) {
-    let edge = if row.error.is_some() { ERROR_RED } else { WEATHERED_STEEL };
-    let node = Node {
-        padding: UiRect::all(Val::Px(6.0)),
-        border: UiRect::all(Val::Px(1.0)),
-        ..row_node()
+fn spawn_card(list: &mut ChildBuilder<'_>, view: &CardView) {
+    let on = view.state == CardState::On;
+    let look = FlatLook {
+        fill: if on { SLATE_ON } else { SLATE },
+        edge: if view.error.is_some() { ERROR_RED } else { SLATE_EDGE },
     };
-    panel
-        .spawn((node, BackgroundColor(GUNMETAL_DEEP), BorderColor(edge)))
-        .with_children(|line| {
-            match (&row.id, row.place, &row.error) {
-                // An active pack can always be turned off, even when it stopped working.
-                (Some(id), Some(_), _) => button(line, ModAction::Toggle(id.clone()), "ON", 56.0),
-                (Some(id), None, None) => button(line, ModAction::Toggle(id.clone()), "OFF", 56.0),
-                _ => text(line, "ERROR", 13.0, ERROR_TEXT),
-            }
-            if let Some(place) = row.place {
-                text(line, &format!("{place}."), 15.0, MODS_HEADER_GOLD);
-            }
-            line.spawn(Node {
-                flex_direction: FlexDirection::Column,
-                flex_grow: 1.0,
-                flex_basis: Val::Px(0.0),
-                min_width: Val::Px(0.0),
-                row_gap: Val::Px(2.0),
-                ..default()
-            })
-            .with_children(|words| {
-                text(words, &row.title, 14.0, MODS_IVORY);
-                text(words, &row.detail, 12.0, DIM_TEXT);
-                text(words, &row.hash, 11.0, DIM_TEXT);
-                text(words, row.error.as_deref().unwrap_or_default(), 12.0, ERROR_TEXT);
+    let mut body = list.spawn((
+        NoChrome,
+        Node {
+            padding: UiRect::new(Val::Px(12.0), Val::Px(8.0), Val::Px(6.0), Val::Px(6.0)),
+            border: UiRect::all(Val::Px(1.0)),
+            ..row_node(10.0)
+        },
+        BackgroundColor(look.fill),
+        BorderColor(look.edge),
+    ));
+    if let Some(action) = &view.press {
+        body.insert((Button, action.clone(), look, FocusPolicy::Block));
+    }
+    body.with_children(|line| {
+        if on {
+            // The bar down the left edge of what is on.
+            line.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(0.0),
+                    top: Val::Px(0.0),
+                    bottom: Val::Px(0.0),
+                    width: Val::Px(3.0),
+                    ..default()
+                },
+                BackgroundColor(MILITARY_BRASS),
+                FocusPolicy::Pass,
+            ));
+        }
+        let (word, fill, edge, ink) = match view.state {
+            CardState::On => ("ON", ON_GREEN, MILITARY_BRASS, MODS_IVORY),
+            CardState::Off => ("OFF", GUNMETAL_DEEP, SLATE_EDGE, DIM_TEXT),
+            CardState::Error => ("ERROR", GUNMETAL_DEEP, ERROR_RED, ERROR_TEXT),
+        };
+        pill(line, word, fill, edge, ink, 52.0);
+        let words = Node {
+            flex_direction: FlexDirection::Column,
+            flex_grow: 1.0,
+            flex_basis: Val::Px(0.0),
+            min_width: Val::Px(0.0),
+            row_gap: Val::Px(3.0),
+            ..default()
+        };
+        line.spawn(words).with_children(|words| {
+            let wrap = || Node { flex_wrap: FlexWrap::Wrap, row_gap: Val::Px(3.0), ..row_node(8.0) };
+            words.spawn(wrap()).with_children(|head| {
+                text(head, &view.name, 15.0, MODS_IVORY);
+                text(head, &view.author, 12.0, DIM_TEXT);
             });
-            if let (Some(id), Some(_)) = (&row.id, row.place) {
-                button(line, ModAction::Up(id.clone()), "Up", 48.0);
-                button(line, ModAction::Down(id.clone()), "Down", 56.0);
-            }
+            words.spawn(Node { column_gap: Val::Px(5.0), ..wrap() }).with_children(|pills| {
+                let (kind, fill) = view.kind.badge();
+                pill(pills, kind, fill, fill, MODS_IVORY, 0.0);
+                if let Some(place) = view.place {
+                    pill(pills, &format!("LOAD {place}"), GUNMETAL_DEEP, MILITARY_BRASS, MODS_HEADER_GOLD, 0.0);
+                }
+                for fact in &view.facts {
+                    pill(pills, fact, GUNMETAL_DEEP, SLATE_EDGE, DIM_TEXT, 0.0);
+                }
+            });
+            text(words, &view.detail, 12.0, DIM_TEXT);
+            text(words, view.error.as_deref().unwrap_or_default(), 12.0, ERROR_TEXT);
         });
+        if let Some(id) = &view.moves {
+            flat_button(line, ModAction::Up(id.clone()), "Up", 26.0, false);
+            flat_button(line, ModAction::Down(id.clone()), "Down", 26.0, false);
+        }
+    });
 }
 
 #[cfg(test)]
@@ -795,9 +1141,12 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};
 
+    use bevy::input::ButtonState;
+    use bevy::input::mouse::MouseButtonInput;
     use poz2_net::{NetClient, NetHost};
 
     use super::*;
+    use crate::ui_chrome_tests::{cut_texts, flat_boxes, overlap, rect_of, with};
 
     /// A mods folder and a config folder of their own, removed afterwards.
     struct Folder(PathBuf);
@@ -968,12 +1317,14 @@ mod tests {
         folder.pack("garbage", &[], PRICIER);
         std::fs::write(folder.0.join("mods/garbage/poz2-mod.toml"), "format = [").unwrap();
         let mut lobby = folder.lobby();
-        let rows = lobby.native_mods.rows();
+        let rows = panel_view(&lobby).cards;
         let error = |i: usize| rows[i].error.clone().unwrap_or_default();
         assert_eq!((rows.len(), rows[0].error.clone()), (3, None));
-        assert!(rows[0].title.contains("Pack good  v1.0.0  by Ann") && rows[0].detail == "About good.");
+        assert_eq!((rows[0].name.as_str(), rows[0].author.as_str(), rows[0].detail.as_str()), ("Pack good", "by Ann", "About good."));
+        assert_eq!(rows[0].facts[..2], ["v1.0.0", "good"]);
+        assert_eq!([0, 1, 2].map(|i| rows[i].press.is_some()), [true, false, false]);
         assert!(error(1).contains("squads.riflmen"), "{}", error(1));
-        assert!(rows[2].id.is_none() && error(2).contains("poz2-mod.toml"), "{}", error(2));
+        assert!(rows[2].kind == Kind::Broken && error(2).contains("poz2-mod.toml"), "{}", error(2));
 
         toggle(&mut lobby, "typo");
         assert!(lobby.native_mods.active.is_empty());
@@ -1013,9 +1364,47 @@ mod tests {
         let req = request(&lobby);
         assert!(!prepare_launch(&mut lobby, &req, false, &mut stats));
         assert!(lobby.open && lobby.status_text.contains("squads.riflemen.models"), "{}", lobby.status_text);
-        assert!(lobby.native_mods.rows()[0].error.is_some());
+        assert!(panel_view(&lobby).cards[0].error.is_some());
         toggle(&mut lobby, "a");
         assert!(prepare_launch(&mut lobby, &req, false, &mut stats));
+    }
+
+    /// Tuning mods of the list decide the stats just as the native ones do, and guests were told of
+    /// the latter only.
+    #[test]
+    fn a_hosts_tuning_list_reaches_the_lobby_as_well() {
+        use bevy::ecs::system::RunSystemOnce;
+        let patch = poz2_vfs::ModTuningPatch { popcap_override: Some(150.0), ..Default::default() };
+        let record = poz2_vfs::ModRecord {
+            manifest: poz2_vfs::ModManifest {
+                id: "big".into(),
+                name: "Big Pop".into(),
+                version: "2.1.0".into(),
+                author: String::new(),
+                description: String::new(),
+                priority: 100,
+                enabled: true,
+                mod_type: poz2_vfs::ModKind::TuningPack,
+            },
+            origin: poz2_vfs::ModOrigin::Native,
+            root: PathBuf::from("big"),
+            tuning: Some(patch.clone()),
+            sga_paths: Vec::new(),
+            loose_overlay: false,
+        };
+        let folder = Folder::new();
+        let mut lobby = folder.lobby().with_mod_registry(poz2_vfs::ModRegistry { mods: vec![record] });
+        lobby.open = true;
+        let host = NetHost::bind("127.0.0.1:0", lobby.lobby.clone()).unwrap();
+        lobby.net = NetMode::Host(host);
+        let mut world = World::new();
+        world.insert_resource(lobby);
+        world.run_system_once(announce_mods).unwrap();
+        let lobby = world.resource::<LobbyState>();
+        let NetMode::Host(host) = &lobby.net else { unreachable!() };
+        let told = host.lobby().tuning_mods;
+        assert_eq!((told.names.as_slice(), &told.patch), (["Big Pop 2.1.0".to_string()].as_slice(), &Some(patch)));
+        assert_eq!(lobby.lobby.tuning_mods, told);
     }
 
     #[test]
@@ -1065,14 +1454,13 @@ mod tests {
     #[test]
     fn the_panel_opens_from_the_mods_button_and_its_buttons_work() {
         let folder = Folder::new();
-        for id in ["a", "b", "c", "d", "e"] {
+        for id in ["a", "b", "c", "d", "e", "f", "g"] {
             folder.pack(id, &[], PRICIER);
         }
         let mut app = App::new();
         app.insert_resource(folder.lobby()).add_plugins(ModManagerPlugin);
-        let shown = |app: &mut App, which: ModScreen| {
-            let mut q = app.world_mut().query::<(&ModScreen, &Node)>();
-            q.iter(app.world()).find(|(s, _)| **s == which).unwrap().1.display != Display::None
+        let shown = |app: &mut App| {
+            app.world_mut().query_filtered::<&Node, With<ModScreen>>().single(app.world()).display != Display::None
         };
         let press = |app: &mut App, action: ModAction| {
             let mut q = app.world_mut().query::<(Entity, &ModAction)>();
@@ -1086,11 +1474,11 @@ mod tests {
             q.iter(app.world()).map(|t| format!("{}\n", t.0)).collect()
         };
         app.update();
-        assert!(!shown(&mut app, ModScreen::Panel));
+        assert!(!shown(&mut app));
 
         app.world_mut().resource_mut::<LobbyState>().mods_modal_open = true;
         app.update();
-        assert!(shown(&mut app, ModScreen::Panel) && !shown(&mut app, ModScreen::BackButton));
+        assert!(shown(&mut app));
         let before = texts(&mut app);
         assert!(before.contains("Mod set: Vanilla") && before.contains("1 / 2"), "{before}");
 
@@ -1103,100 +1491,297 @@ mod tests {
         assert!(after.contains(&set.mod_set_hash) && after.contains("ON"), "{after}");
 
         press(&mut app, ModAction::NextPage);
-        assert!(texts(&mut app).contains("Pack e"));
+        assert!(texts(&mut app).contains("Pack g"));
 
-        press(&mut app, ModAction::ShowLegacy(true));
-        assert!(!shown(&mut app, ModScreen::Panel) && shown(&mut app, ModScreen::BackButton));
-        press(&mut app, ModAction::ShowLegacy(false));
-        assert!(shown(&mut app, ModScreen::Panel));
         press(&mut app, ModAction::Close);
         assert!(!app.world().resource::<LobbyState>().mods_modal_open);
-        assert!(!shown(&mut app, ModScreen::Panel));
+        assert!(!shown(&mut app));
     }
 
-    /// In Bevy's own layout, with long names and errors in every row: each button is on the
-    /// panel, the panel is in the window, and no two parts of a row overlap.
+    fn archive(id: &str, name: &str, kind: ModKind, enabled: bool) -> ModRecord {
+        ModRecord {
+            manifest: poz2_vfs::ModManifest {
+                id: id.into(),
+                name: name.into(),
+                version: "2.1".into(),
+                author: "Steam Workshop".into(),
+                description: String::new(),
+                priority: 100,
+                enabled,
+                mod_type: kind,
+            },
+            origin: ModOrigin::RetailSga,
+            root: PathBuf::from(id),
+            tuning: None,
+            sga_paths: Vec::new(),
+            loose_overlay: false,
+        }
+    }
+
+    /// Packs and archives of every kind, eight of them maps.
+    fn mixed(folder: &Folder) -> LobbyState {
+        for (id, kind) in [("rifles", "tuning"), ("army", "faction"), ("bocage", "map_pack"), ("light", "balance")] {
+            folder.pack(id, &[], PRICIER);
+            let file = folder.0.join("mods").join(id).join("poz2-mod.toml");
+            let manifest = std::fs::read_to_string(&file).unwrap().replace("kind = \"tuning\"", &format!("kind = \"{kind}\""));
+            std::fs::write(file, manifest).unwrap();
+        }
+        std::fs::create_dir_all(folder.0.join("mods/torn")).unwrap();
+        std::fs::write(folder.0.join("mods/torn/poz2-mod.toml"), "format = [").unwrap();
+        let mut lobby = folder.lobby();
+        let maps = (1..=7).map(|n| archive(&format!("m{n}"), &format!("Isle {n}"), ModKind::MapPack, true));
+        lobby.mod_registry.mods = [
+            archive("all", "Everything", ModKind::Mixed, false),
+            archive("rush", "Annihilate", ModKind::WinCondition, false),
+            archive("paint", "Winter coats", ModKind::AssetOverride, false),
+            archive("cheap", "abc tuning", ModKind::TuningPack, false),
+        ]
+        .into_iter()
+        .chain(maps)
+        .collect();
+        (lobby.open, lobby.mods_modal_open) = (true, true);
+        lobby
+    }
+
+    fn names(lobby: &LobbyState) -> Vec<String> {
+        panel_view(lobby).cards.into_iter().map(|card| card.name).collect()
+    }
+
+    #[test]
+    fn the_tabs_hold_every_mod_once_the_most_common_kinds_first() {
+        let folder = Folder::new();
+        let mut lobby = mixed(&folder);
+        assert_eq!(panel_view(&lobby).counts, [16, 8, 5, 3]);
+        let isles = |range: std::ops::RangeInclusive<usize>| range.map(|n| format!("Isle {n}")).collect::<Vec<_>>();
+        assert_eq!(names(&lobby), isles(1..=6), "maps first, by name");
+        let mut all = names(&lobby);
+        for _ in 0..2 {
+            act(&mut lobby, &ModAction::NextPage);
+            all.extend(names(&lobby));
+        }
+        let rest = [
+            "Isle 7", "Pack bocage", "abc tuning", "Pack rifles", "Pack light", "Annihilate", "Winter coats", "Pack army",
+            "Everything", "Unreadable mod pack",
+        ];
+        assert_eq!(all[6..], rest);
+
+        // A tab starts at its first page, and Next stops at its last.
+        act(&mut lobby, &ModAction::Show(ModFilter::Maps));
+        assert_eq!((panel_view(&lobby).page, names(&lobby)), (0, isles(1..=6)));
+        for _ in 0..3 {
+            act(&mut lobby, &ModAction::NextPage);
+        }
+        assert_eq!(names(&lobby), ["Isle 7", "Pack bocage"]);
+        // The list got shorter behind the page: Prev still goes one back.
+        lobby.mod_registry.mods.retain(|record| record.manifest.id != "all");
+        lobby.native_mods.page = 9;
+        act(&mut lobby, &ModAction::PreviousPage);
+        assert_eq!(panel_view(&lobby).page, 0);
+        act(&mut lobby, &ModAction::Show(ModFilter::Light));
+        assert_eq!(names(&lobby), rest[2..7]);
+        act(&mut lobby, &ModAction::Show(ModFilter::Packs));
+        assert_eq!(names(&lobby), ["Pack army", "Unreadable mod pack"]);
+    }
+
+    /// A guest's archives change the numbers of the match as much as their packs.
+    #[test]
+    fn a_guest_cannot_switch_archives_either() {
+        let folder = Folder::new();
+        let mut lobby = mixed(&folder);
+        let host = NetHost::bind("127.0.0.1:0", lobby.lobby.clone()).unwrap();
+        let client = NetClient::connect(&host.local_addr().unwrap().to_string(), "Bob", None).unwrap();
+        lobby.net = NetMode::Client { client, assigned_player_id: Some(2), rejoin_token: None };
+        act(&mut lobby, &ModAction::ToggleArchive("cheap".into()));
+        assert!(!lobby.enabled_mod_ids().contains(&"cheap".to_string()));
+        assert!(lobby.native_mods.notice.contains("the mods are fixed"));
+    }
+
+    fn laid_out(lobby: LobbyState, w: f32, h: f32) -> App {
+        let mut app = crate::ui_chrome_tests::ui_app(w, h);
+        app.insert_resource(lobby).add_plugins(ModManagerPlugin);
+        settle(&mut app);
+        app
+    }
+
+    fn settle(app: &mut App) {
+        for _ in 0..5 {
+            app.update();
+        }
+    }
+
+    fn control(app: &mut App, action: &ModAction) -> Entity {
+        let found = with::<ModAction>(app).into_iter().find(|e| app.world().get::<ModAction>(*e) == Some(action));
+        found.unwrap_or_else(|| panic!("no control for {action:?}"))
+    }
+
+    /// The pointer on `at`, with the left button going to `state`, for a frame.
+    fn point(app: &mut App, at: Vec2, state: Option<ButtonState>) {
+        let k = app.world().resource::<UiScale>().0;
+        let mut windows = app.world_mut().query::<(Entity, &mut Window)>();
+        let (window, mut shape) = windows.single_mut(app.world_mut());
+        shape.set_cursor_position(Some(at * k));
+        // The windowless app has no visibility pass, and the pointer only finds what is seen.
+        for mut seen in app.world_mut().query::<&mut ViewVisibility>().iter_mut(app.world_mut()) {
+            seen.set();
+        }
+        if let Some(state) = state {
+            app.world_mut().send_event(MouseButtonInput { button: MouseButton::Left, state, window });
+        }
+        app.update();
+    }
+
+    fn click(app: &mut App, action: &ModAction) {
+        let entity = control(app, action);
+        let rect = rect_of(app.world(), entity).expect("on screen");
+        // The left end: a card has other buttons at its right.
+        let at = Vec2::new(rect.min.x + 10.0, rect.center().y);
+        point(app, at, Some(ButtonState::Pressed));
+        point(app, at, Some(ButtonState::Released));
+        settle(app);
+    }
+
+    /// With the real pointer: on a tab and its second page a click is about the card under it,
+    /// whichever system the mod belongs to, and it is one click however long it is held.
+    #[test]
+    fn a_click_is_about_the_card_under_the_pointer() {
+        let folder = Folder::new();
+        let mut app = laid_out(mixed(&folder), 1280.0, 720.0);
+        let state = |app: &App| {
+            let lobby = app.world().resource::<LobbyState>();
+            (lobby.native_mods.active_ids(), lobby.enabled_mod_ids().len())
+        };
+        assert_eq!(state(&app), (vec![], 7));
+        click(&mut app, &ModAction::Show(ModFilter::Maps));
+        click(&mut app, &ModAction::NextPage);
+        click(&mut app, &ModAction::ToggleArchive("m7".into()));
+        let lobby = app.world().resource::<LobbyState>();
+        assert!(!lobby.enabled_mod_ids().contains(&"m7".to_string()) && lobby.enabled_mod_ids().len() == 6);
+        assert_eq!(lobby.native_mods.notice, "Isle 7 is off.");
+        click(&mut app, &ModAction::Toggle("bocage".into()));
+        assert_eq!(state(&app), (vec!["bocage".to_string()], 6));
+        assert_eq!(names(app.world().resource()), ["Isle 7", "Pack bocage"], "still on that tab and page");
+
+        // The load order moves from another tab as well.
+        click(&mut app, &ModAction::Show(ModFilter::Light));
+        click(&mut app, &ModAction::Toggle("rifles".into()));
+        click(&mut app, &ModAction::Toggle("light".into()));
+        click(&mut app, &ModAction::Up("light".into()));
+        assert_eq!(state(&app).0, ["bocage", "light", "rifles"]);
+        let places: Vec<_> = panel_view(app.world().resource()).cards.iter().map(|card| card.place).collect();
+        assert_eq!(places, [None, Some(3), Some(2), None, None]);
+
+        // Under the pointer a card lights up; held down it switches once.
+        let action = ModAction::ToggleArchive("cheap".into());
+        let card = control(&mut app, &action);
+        let at = rect_of(app.world(), card).unwrap().center();
+        let fill = |app: &App, e: Entity| app.world().get::<BackgroundColor>(e).unwrap().0;
+        let rest = fill(&app, card);
+        point(&mut app, at, None);
+        assert_ne!(fill(&app, card), rest);
+        point(&mut app, at, Some(ButtonState::Pressed));
+        for _ in 0..5 {
+            point(&mut app, at, None);
+        }
+        assert_eq!(state(&app).1, 7, "on, and not off again");
+        point(&mut app, at, Some(ButtonState::Released));
+    }
+
+    #[test]
+    fn an_empty_tab_says_so() {
+        let folder = Folder::new();
+        folder.pack("rifles", &[], PRICIER);
+        let mut lobby = folder.lobby();
+        (lobby.open, lobby.mods_modal_open) = (true, true);
+        let mut app = laid_out(lobby, 1280.0, 720.0);
+        for tab in [ModFilter::Maps, ModFilter::Packs] {
+            click(&mut app, &ModAction::Show(tab));
+            let said = with::<Text>(&mut app).into_iter().any(|e| app.world().get::<Text>(e).unwrap().0 == tab.empty_line());
+            assert!(said && panel_view(app.world().resource()).cards.is_empty(), "{tab:?}");
+        }
+    }
+
+    /// Everything that can be on the panel at once, with the longest texts: it stays in the
+    /// window, every control in the panel or in the part of the list that scrolls, nothing cut
+    /// and nothing over anything. The wheel brings the last card up.
     #[test]
     fn the_fullest_panel_fits_every_window() {
-        let folder = Folder::new();
-        for id in ["a", "b"] {
-            folder.pack(id, &[], PRICIER);
-        }
-        folder.pack("typo", &[], &format!("[squads.{}]\ncost_mp = 1\n", "very_long_name_".repeat(12)));
-        for id in ["x", "y"] {
-            folder.pack(id, &[], PRICIER);
-            std::fs::write(folder.0.join("mods").join(id).join("poz2-mod.toml"), "nonsense ".repeat(60)).unwrap();
-        }
-        for (w, h) in [(1920.0, 1080.0), (1280.0, 720.0), (1024.0, 768.0), (3840.0, 2160.0)] {
-            let mut lobby = folder.lobby();
-            for id in ["a", "b"] {
-                if !lobby.native_mods.active_ids().contains(&id.to_string()) {
+        for (w, h) in [(1024.0, 768.0), (1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0)] {
+            // Ordinary mods have to fit without scrolling in the lowest window.
+            for long in if h == 720.0 { vec![false, true] } else { vec![true] } {
+                let what = format!("{w}x{h}, long texts: {long}");
+                let folder = Folder::new();
+                let mut lobby = mixed(&folder);
+                for id in ["rifles", "light", "army"] {
                     toggle(&mut lobby, id);
                 }
-            }
-            for pack in &mut lobby.native_mods.active {
-                pack.manifest.name = "A very long mod name ".repeat(9);
-                pack.manifest.description = "A long description of a mod. ".repeat(20);
-            }
-            lobby.native_mods.notice = "Something went wrong with a mod. ".repeat(20);
-            lobby.mods_modal_open = true;
-            let mut app = App::new();
-            app.add_plugins((
-                MinimalPlugins,
-                AssetPlugin::default(),
-                bevy::window::WindowPlugin {
-                    primary_window: Some(Window {
-                        resolution: bevy::window::WindowResolution::new(w, h).with_scale_factor_override(1.0),
-                        ..default()
-                    }),
-                    ..default()
-                },
-                TransformPlugin,
-                bevy::input::InputPlugin,
-                bevy::render::camera::CameraPlugin,
-                ImagePlugin::default(),
-                bevy::text::TextPlugin,
-                bevy::ui::UiPlugin { enable_rendering: false, add_picking: false },
-            ));
-            app.init_asset::<TextureAtlasLayout>();
-            let scale = crate::hud_scale::ui_scale_for(Vec2::new(w, h), crate::hud_scale::HudScale::Auto, false);
-            app.insert_resource(UiScale(scale)).insert_resource(lobby).add_plugins(ModManagerPlugin);
-            app.world_mut().spawn(Camera2d);
-            for _ in 0..4 {
-                app.update();
-            }
-            let rect = |app: &App, e: Entity| {
-                let at = app.world().get::<GlobalTransform>(e).unwrap().translation().truncate();
-                Rect::from_center_size(at, app.world().get::<ComputedNode>(e).unwrap().size())
-            };
-            let inside = |a: Rect, b: Rect| {
-                a.min.x >= b.min.x - 1.0 && a.max.x <= b.max.x + 1.0 && a.min.y >= b.min.y - 1.0 && a.max.y <= b.max.y + 1.0
-            };
-            let body = app.world_mut().query_filtered::<Entity, With<PanelBody>>().single(app.world());
-            let panel = rect(&app, body);
-            assert!(panel.width() > 300.0 && inside(panel, Rect::new(0.0, 0.0, w, h)), "{w}x{h}: panel {panel:?}");
-            let mut buttons = 0;
-            let all: Vec<(Entity, ModAction)> =
-                app.world_mut().query::<(Entity, &ModAction)>().iter(app.world()).map(|(e, a)| (e, a.clone())).collect();
-            for (button, action) in all {
-                if action == ModAction::ShowLegacy(false) {
-                    continue; // on the other screen
+                lobby.native_mods.filter = ModFilter::Light;
+                if long {
+                    folder.pack("typo", &[], &format!("[squads.{}]\ncost_mp = 1\n", "very_long_name_".repeat(12)));
+                    act(&mut lobby, &ModAction::Rescan);
+                    for pack in &mut lobby.native_mods.active {
+                        pack.manifest.name = "A very long mod name ".repeat(9);
+                        pack.manifest.author = "A very long author's name ".repeat(9);
+                        pack.manifest.description = "A long description of a mod. ".repeat(20);
+                    }
+                    for record in &mut lobby.mod_registry.mods {
+                        record.manifest.id = "a_very_long_id_without_a_break_".repeat(4) + &record.manifest.id;
+                        record.manifest.description = "A long description of a mod. ".repeat(20);
+                    }
+                    lobby.native_mods.notice = "Something went wrong with a mod. ".repeat(20);
                 }
-                let at = rect(&app, button);
-                assert!(at.height() > 10.0 && inside(at, panel), "{w}x{h}: {action:?} at {at:?}, panel {panel:?}");
-                let label = app.world().get::<Children>(button).unwrap()[0];
-                assert!(inside(rect(&app, label), at), "{w}x{h}: the label of {action:?} leaves its button");
-                // Neighbours on the same line keep apart.
-                let line = app.world().get::<Parent>(button).unwrap().get();
-                let parts: Vec<Rect> =
-                    app.world().get::<Children>(line).unwrap().iter().map(|kid| rect(&app, *kid)).collect();
-                for pair in parts.windows(2) {
-                    assert!(pair[0].max.x <= pair[1].min.x + 1.0, "{w}x{h}: {pair:?} overlap beside {action:?}");
+                let mut app = laid_out(lobby, w, h);
+                let window = Vec2::new(w, h) / app.world().resource::<UiScale>().0;
+                let panel = one::<PanelBody>(&mut app);
+                let list = one::<CardList>(&mut app);
+                assert!(panel.width() > 300.0 && Rect::from_corners(Vec2::ZERO, window).contains(panel.min), "{what}: {panel:?}");
+                assert!(panel.max.y <= window.y && panel.contains(list.min) && panel.contains(list.max), "{what}: {list:?} in {panel:?}");
+                assert!(list.height() > 150.0, "{what}: room for the list, {list:?}");
+
+                let controls: Vec<(ModAction, Rect)> = with::<ModAction>(&mut app)
+                    .into_iter()
+                    .filter_map(|e| Some((app.world().get::<ModAction>(e)?.clone(), rect_of(app.world(), e)?)))
+                    .collect();
+                assert!(controls.len() >= 4 + 5 + 4 + 3, "{what}: {}", controls.len());
+                let is_card = |action: &ModAction| matches!(action, ModAction::Toggle(_) | ModAction::ToggleArchive(_));
+                for (i, (action, at)) in controls.iter().enumerate() {
+                    assert!(at.min.x >= panel.min.x && at.max.x <= panel.max.x, "{what}: {action:?} {at:?} in {panel:?}");
+                    let in_a_card = is_card(action) || matches!(action, ModAction::Up(_) | ModAction::Down(_));
+                    assert!(in_a_card || panel.contains(at.min) && panel.contains(at.max), "{what}: {action:?}");
+                    assert!(in_a_card || !overlap(*at, list), "{what}: {action:?} over the list");
+                    for (other, that) in &controls[i + 1..] {
+                        // The load order's buttons lie on their card; what is scrolled away is clipped.
+                        let nested = is_card(action) != is_card(other);
+                        let clipped = |r: &Rect| r.intersect(list).is_empty();
+                        assert!(nested || clipped(at) || clipped(that) || !overlap(*at, *that), "{what}: {action:?} and {other:?}");
+                    }
                 }
-                buttons += 1;
+                assert_eq!(cut_texts(&mut app), Vec::<String>::new(), "{what}");
+                assert_eq!(flat_boxes(&mut app), Vec::<String>::new(), "{what}");
+
+                let cards = |app: &mut App| -> Vec<Rect> {
+                    let list = with::<CardList>(app)[0];
+                    app.world().get::<Children>(list).unwrap().iter().filter_map(|e| rect_of(app.world(), *e)).collect()
+                };
+                let end = |app: &mut App| cards(app).last().unwrap().max.y;
+                let last = end(&mut app);
+                assert!(long || last <= list.max.y + 1.5, "{what}: a page of ordinary mods ends at {last}, the list at {list:?} in {panel:?}");
+                let window = Entity::PLACEHOLDER;
+                app.world_mut().send_event(MouseWheel { unit: MouseScrollUnit::Line, x: 0.0, y: -40.0, window });
+                settle(&mut app);
+                assert!(end(&mut app) <= list.max.y + 1.5, "{what}: the last card comes up");
+                // Switching a mod down there does not throw the list back to its top.
+                let first = cards(&mut app)[0].min.y;
+                app.world_mut().resource_mut::<LobbyState>().native_mods.active.pop();
+                settle(&mut app);
+                assert!((cards(&mut app)[0].min.y - first).abs() < 40.0, "{what}");
             }
-            assert!(buttons >= 12, "{w}x{h}: {buttons} buttons");
         }
+    }
+
+    fn one<T: Component>(app: &mut App) -> Rect {
+        let all = with::<T>(app);
+        assert_eq!(all.len(), 1);
+        rect_of(app.world(), all[0]).expect("on screen")
     }
 
     #[test]

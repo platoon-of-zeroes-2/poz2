@@ -107,7 +107,7 @@ fn slot(player_id: u8, team: u8, faction: &str, controller: SlotController) -> L
 }
 
 /// The real `step_simulation` with everything it reads, around `net`.
-fn match_app(world: SimWorld, local: u8, net: NetMode) -> App {
+pub(crate) fn match_app(world: SimWorld, local: u8, net: NetMode) -> App {
     let mut app = App::new();
     let mut sim = crate::gui::m31_lane_c_hud_tests::sim_resource(world);
     sim.local_player_id = local;
@@ -146,6 +146,7 @@ fn m72_a_lan_guests_orders_reach_the_host_and_both_worlds() {
         map_sides_randomized: false,
         swap_map_sides: false,
         launch_countdown_ms: None,
+        tuning_mods: Default::default(),
     };
     let host = NetHost::bind("127.0.0.1:0", lobby).unwrap();
     let addr = host.local_addr().unwrap().to_string();
@@ -273,6 +274,7 @@ fn a_server_session_refuses_a_player_with_other_stats() {
         mode: poz2_net::DraftMode::RollUntilReady,
         data_dir: None,
         pubkey_hex: None,
+        room_id: None,
     };
     let mut ann = crate::connect_server_session(&request("Ann"), "aa").unwrap();
     wait_for("Ann's seat", || {

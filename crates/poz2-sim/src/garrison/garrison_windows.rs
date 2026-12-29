@@ -160,6 +160,13 @@ fn num(v: &RgdValue) -> Option<f32> {
     v.as_f32().or_else(|| v.as_i32().map(|n| n as f32))
 }
 
+/// The floor a `combat slot` marker of `subtype` at authored height `y` stands on. Dug-in
+/// holds (Pantherturm, trenches) have theirs below the ground; a breach marker may lie metres
+/// under the model, where no floor is.
+pub(crate) fn slot_floor(subtype: &str, y: f32) -> f32 {
+    if subtype == "destroyed panel" { y.max(0.0) } else { y }
+}
+
 /// A house blueprint's door and window markers (empty when it has none).
 pub fn decode_garrison_markers(root: &RgdTable) -> GarrisonMarkers {
     let mut doors: Vec<(String, (f32, f32))> = Vec::new();
@@ -205,7 +212,7 @@ pub fn decode_garrison_markers(root: &RgdTable) -> GarrisonMarkers {
             .unwrap_or(0.0);
         let len = nx.phypot(nz);
         let slot = (len > 0.5).then(|| GarrisonSlotMarker {
-            pos: [-x, y.max(0.0), z],
+            pos: [-x, slot_floor(subtype, y), z],
             out: (nx / len, nz / len),
         });
         match (subtype, slot) {
@@ -656,8 +663,7 @@ impl SimWorld {
             .iter()
             .filter(|b| !b.destroyed)
             .filter_map(|b| {
-                let occ = b.occupant.and_then(|id| self.squads.get(&id))?;
-                Some((b.id, b.x, b.z, occ.team))
+                Some((b.id, b.x, b.z, self.house_team(b)?))
             })
             .collect();
         if houses.is_empty() {
@@ -697,6 +703,7 @@ impl SimWorld {
     /// [`GARRISON_WINDOW_FIRING_SECS`]. One entry per soldier (the gunner first for an HMG),
     /// at most one soldier per window: windows that fired most recently come first, then the
     /// windows facing the squad's current enemy, then the rest spread around the walls.
+    /// Squads that share a house take the windows in turn; the list stays grouped by squad.
     pub fn garrison_window_occupants(
         &self,
         building_id: u32,
@@ -708,15 +715,10 @@ impl SimWorld {
         else {
             return Vec::new();
         };
-        let mut squads: Vec<&Squad> = self
-            .squads
-            .values()
-            .filter(|s| s.garrisoned_in == Some(building_id) && s.models > 0)
-            .collect();
+        let squads = self.garrison_by_window_choice(b);
         if squads.is_empty() {
             return Vec::new();
         }
-        squads.sort_by_key(|s| s.id);
         let windows = b.window_slots();
         if windows.is_empty() {
             return Vec::new();
@@ -800,18 +802,16 @@ impl SimWorld {
                 break;
             }
         }
-        let mut out = Vec::new();
-        let mut next = 0usize;
-        for sq in squads {
-            for _ in 0..sq.models {
-                let Some(w) = order.get(next) else {
-                    return out;
-                };
-                next += 1;
-                out.push((sq.id, *w, is_firing(w)));
-            }
-        }
-        out
+        // One soldier of each squad in turn, so that every squad shows at the windows.
+        let mut posts: Vec<(usize, GarrisonWindow)> = Vec::new();
+        let most = squads.iter().map(|s| s.models).max().unwrap_or(0);
+        let men = (0..most).flat_map(|man| {
+            let squads = squads.iter().enumerate();
+            squads.filter_map(move |(i, sq)| (man < sq.models).then_some(i))
+        });
+        posts.extend(men.zip(order));
+        posts.sort_by_key(|(i, _)| *i);
+        posts.into_iter().map(|(i, w)| (squads[i].id, w, is_firing(&w))).collect()
     }
 
     /// Tick on which squad `id` last took hostile damage or suppression (not its own

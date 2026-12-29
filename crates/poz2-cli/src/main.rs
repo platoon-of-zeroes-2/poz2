@@ -30,6 +30,7 @@ mod tournament;
 mod truth_extract;
 mod unit_stats;
 mod upgrades_audit;
+mod walk_decks;
 
 #[derive(Parser)]
 #[command(

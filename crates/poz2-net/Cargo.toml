@@ -3,6 +3,8 @@ name = "poz2-net"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description.workspace = true
 
 [[bin]]
 name = "poz2-server"

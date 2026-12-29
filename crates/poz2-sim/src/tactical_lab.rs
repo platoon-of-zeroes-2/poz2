@@ -624,6 +624,9 @@ pub fn arena() -> ScenarioMap {
                 hp: 200.0,
                 max_hp: 200.0,
                 blocks_infantry: false,
+                // To the far edge of the cells laid below.
+                halo_m: 2.2,
+                ..Default::default()
             });
             // The ground that shelters: one cell on both sides along the whole line.
             for step in -2..=2 {
@@ -1489,7 +1492,11 @@ pub struct Share {
 impl Share {
     /// `None` when there was nothing to take a share of.
     pub fn value(self) -> Option<f64> {
-        (self.whole > 0.0).then(|| self.part / self.whole)
+        if self.whole > 0.0 {
+            Some(self.part / self.whole)
+        } else {
+            None
+        }
     }
 
     fn add(&mut self, part: f64, whole: f64) {

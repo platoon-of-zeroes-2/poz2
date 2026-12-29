@@ -99,6 +99,7 @@ fn hello(name: &str, token: Option<u64>, resume: Option<ResumePoint>) -> NetMsg 
         client_version: String::new(),
         stats_hash: String::new(),
         pubkey_hex: None,
+        room_id: None,
     }
 }
 
@@ -617,6 +618,7 @@ fn start_picks_stay_secret_through_leaving_joining_and_faction_changes() {
         client_version,
         stats_hash: String::new(),
         pubkey_hex: None,
+        room_id: None,
     });
     bench.send(1, NetMsg::ClaimStartSpot { spot_index: 1 });
     assert_eq!(bench.picks_seen(50), None);
@@ -686,7 +688,7 @@ fn lan_lobby(seats: u8) -> MatchLobbyConfig {
         started: false,
         rules: poz2_sim::MatchRules::default(),
         host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(), stats_hash: String::new(),
-        start_picks: Vec::new(), map_sides_randomized: false, swap_map_sides: false, launch_countdown_ms: None,
+        start_picks: Vec::new(), map_sides_randomized: false, swap_map_sides: false, launch_countdown_ms: None, tuning_mods: Default::default(),
     }
 }
 
@@ -1000,6 +1002,80 @@ fn a_peer_that_goes_silent_is_replaced_by_the_ai() {
     // A host that slept itself blames nobody.
     core.update(now + 60_000);
     assert_eq!(core.lobby().seat(1).unwrap().status, SeatStatus::Connected);
+}
+
+/// A machine that loses its power says no goodbye, and outside a match nothing is written that
+/// would show that the line is dead.
+#[test]
+fn whoever_goes_silent_outside_a_match_loses_their_place() {
+    const IDLE: u64 = 3_000;
+    /// Lets `ms` pass while only `alive` pings, and returns who was hung up on.
+    fn quiet_for(core: &mut SessionCore, now: &mut u64, ms: u64, alive: &[ConnId]) -> Vec<ConnId> {
+        let until = *now + ms;
+        while *now < until {
+            *now += 100;
+            alive.iter().for_each(|conn| core.on_message(*conn, NetMsg::Ping { seq: 2 }, *now));
+            core.update(*now);
+        }
+        let closed = core.drain_outbound().into_iter().filter_map(|out| match out {
+            Outbound::Close(conn) => Some(conn),
+            Outbound::Send { .. } => None,
+        });
+        closed.collect()
+    }
+    let watch = |name: &str| {
+        let mut msg = hello(name, None, None);
+        if let NetMsg::Hello { spectator, .. } = &mut msg {
+            *spectator = true;
+        }
+        msg
+    };
+    let silence = SessionConfig { silence_ms: 1_000, idle_silence_ms: IDLE, ..cfg(TeamSize::TwoVTwo) };
+    let mut core = SessionCore::new(silence.clone(), PrivateEloStore::in_memory());
+    let mut now = 0;
+    for conn in 1..=6 {
+        core.on_connect(conn, now);
+        core.on_message(conn, if conn < 5 { hello(&format!("p{conn}"), None, None) } else { watch("eye") }, now);
+    }
+
+    // One who is refused is gone at once, and not heard of again.
+    core.on_connect(7, now);
+    core.on_message(7, hello("p7", None, None), now);
+    assert_eq!(quiet_for(&mut core, &mut now, 100, &[1, 2, 3, 4, 5, 6]), [7]);
+
+    // The lobby: a player and a spectator go. The limit of a match is not that of a lobby.
+    assert!(quiet_for(&mut core, &mut now, IDLE - 500, &[1, 2, 3, 5]).is_empty());
+    assert_eq!(quiet_for(&mut core, &mut now, 1_000, &[1, 2, 3, 5]), [4, 6]);
+    assert_eq!((core.lobby().occupied().count(), core.lobby().spectators.len()), (3, 1));
+
+    // A match that is paused: nobody plays, and still nobody is there for ever.
+    core.on_message(1, NetMsg::ForceStart, now);
+    assert_eq!(core.phase(), SessionPhase::InMatch);
+    assert!(quiet_for(&mut core, &mut now, 200, &[1, 2, 3, 5]).is_empty());
+    for conn in 1..=3 {
+        core.on_message(conn, NetMsg::TacticalPause { paused: true, by: 0 }, now);
+    }
+    assert!(!core.pause_vote().0, "a vote now would end the pause");
+    assert!(quiet_for(&mut core, &mut now, IDLE - 500, &[1, 2, 5]).is_empty());
+    assert_eq!(quiet_for(&mut core, &mut now, 1_000, &[1, 2, 5]), [3]);
+
+    // The result screen, down to the last one.
+    for conn in 1..=2 {
+        core.on_message(conn, NetMsg::ReportResult { winning_team: 0 }, now);
+    }
+    assert_eq!(core.phase(), SessionPhase::Finished);
+    assert_eq!(quiet_for(&mut core, &mut now, IDLE + 500, &[2]), [1, 5]);
+    // A host that slept itself blames nobody.
+    core.update(now + 60_000);
+    now += 60_000;
+    assert_eq!(quiet_for(&mut core, &mut now, IDLE + 500, &[]), [2]);
+    assert_eq!(core.lobby().spectators.len(), 0);
+
+    // `0` waits for ever.
+    let mut patient = SessionCore::new(SessionConfig { idle_silence_ms: 0, ..silence }, PrivateEloStore::in_memory());
+    patient.on_connect(1, 0);
+    patient.on_message(1, hello("p1", None, None), 0);
+    assert!(quiet_for(&mut patient, &mut 0, 10 * IDLE, &[]).is_empty());
 }
 
 fn frame(payload: &[u8]) -> Vec<u8> {

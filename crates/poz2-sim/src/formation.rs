@@ -175,7 +175,7 @@ impl HugLine {
     fn level_at(&self, a: f32) -> CoverLevel {
         let mut best = CoverLevel::Open;
         for &(lo, hi, level) in &self.spans {
-            if a >= lo - 0.2 && a <= hi + 0.2 {
+            if a >= lo - LINE_END_SLACK_M && a <= hi + LINE_END_SLACK_M {
                 best = cover_max(best, level);
             }
         }
@@ -193,7 +193,10 @@ impl HugLine {
 }
 
 /// Join gap (m) along a wall up to which two collinear pieces count as one line.
-const MERGE_GAP_M: f32 = 0.8;
+pub(crate) const MERGE_GAP_M: f32 = 0.8;
+/// A man this far past the end of a line of cover (m) still counts as behind it. He is seated
+/// up to 0.15 m past it.
+pub(crate) const LINE_END_SLACK_M: f32 = 0.2;
 
 /// Merge lines that lie on one straight wall: parallel, facing the same way, on the same
 /// standing line, and touching or overlapping along it. Deterministic: lines merge into the

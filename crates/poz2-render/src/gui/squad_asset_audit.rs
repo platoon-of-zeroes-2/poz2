@@ -7,10 +7,12 @@
 //! - `icon`, `portrait`, `symbol`: `squad_ui_ext/race_list/*/info` `icon_name` (card, GUC
 //!   and production tile), `portrait_name_summer` (selection portrait) and
 //!   `symbol_icon_name` (the overhead unit decorator), every one present in `coh2ui.gfx`.
-//!   Retail shares some art across armies and the table keeps it exactly: every HMG
-//!   team's portrait is `unit_german_mg42_crew`, the USF and British 81mm mortars wear
-//!   the Granatwerfer symbol, the 57mm the 6-pounder symbol, the M2HB the DShK symbol,
-//!   the lend-lease Sherman, M5 and M3 half-tracks their American or Soviet art.
+//!   `race_list` has an entry for each race that may own the squad (`ext_key`): the row is
+//!   its own army's, and [`RETAIL_CAPTURED_ART`] has what the others see of it (#35), so a
+//!   Maxim shows its Soviet crew and, recrewed by the Wehrmacht, a German one.
+//!   Retail shares some art across armies and the tables keep it exactly: the USF and
+//!   British 81mm mortars wear the Granatwerfer symbol, the 57mm the 6-pounder symbol, the
+//!   M2HB the DShK symbol.
 //! - `speech_code`: `squad_ui_ext` `speech_code_3`, the squad's own speech code.
 //! - `announcer`: the intelligence officer's "unit ready" line
 //!   (`<race>_int_unc_<code>gen` / `xb_gan_unc_<code>gen`). It is `speech_code` whenever
@@ -104,7 +106,7 @@ pub static RETAIL_SQUAD_ASSETS: [RetailSquadAssets; 170] = [
     row("commissar_commander_squad_mp", F::Soviet, "Commissar Command Squad", "Icons_units_unit_soviet_officer", "Icons_portraits_unit_soviet_soviet_officer_s_portrait", "Icons_symbols_unit_soviet_officer_symbol", "com", "com", M::Infantry, ""),
     row("commissar_squad_mp", F::Soviet, "Commissar Squad", "Icons_units_unit_soviet_officer", "Icons_portraits_unit_soviet_soviet_officer_s_portrait", "Icons_symbols_unit_soviet_officer_symbol", "com", "com", M::Infantry, ""),
     row("conscript_squad_mp", F::Soviet, "Conscript Infantry Squad", "Icons_units_unit_soviet_conscript_03", "Icons_portraits_unit_soviet_conscript_s_portrait", "Icons_symbols_unit_soviet_conscript_03_symbol", "cn2", "cns", M::Infantry, ""),
-    row("dshk_38_hmg_squad_mp", F::Soviet, "DShK 38 Heavy Machine Gun", "Icons_commander_dshk_icon", "Icons_portraits_unit_german_mg42_crew_s_portrait", "Icons_symbols_vehicle_soviet_dshk_38_50_cal_hmg_symbol", "hmg", "max", M::TeamWeapon, "data/art/armies/soviet/weapons/hmg_dshk38/hmg_dshk38.rgm"),
+    row("dshk_38_hmg_squad_mp", F::Soviet, "DShK 38 Heavy Machine Gun", "Icons_commander_dshk_icon", "Icons_portraits_unit_soviet_maxim_hmg_s_portrait", "Icons_symbols_vehicle_soviet_dshk_38_50_cal_hmg_symbol", "hmg", "max", M::TeamWeapon, "data/art/armies/soviet/weapons/hmg_dshk38/hmg_dshk38.rgm"),
     row("guards_airbourne_mp", F::Soviet, "Guards Airbourne", "Icons_commander_airborne_guards_icon_new", "Icons_portraits_unit_soviet_airbourne_s", "Icons_symbols_guardspara_elite_symbol", "grd", "grd", M::Infantry, ""),
     row("guards_troops_assault_mp", F::Soviet, "Assault Guards Infantry Squad", "Icons_units_unit_soviet_assault_infantry", "Icons_portraits_icons_portraits_unit_soviet_assault_guard_s", "Icons_symbols_assault_guards_symbol", "grd", "grd", M::Infantry, ""),
     row("guards_troops_mp", F::Soviet, "Guards Rifle Infantry", "Icons_units_unit_soviet_guards", "Icons_portraits_unit_soviet_guard_troops_s_portrait", "Icons_symbols_unit_soviet_guards_symbol", "grd", "grd", M::Infantry, ""),
@@ -114,8 +116,8 @@ pub static RETAIL_SQUAD_ASSETS: [RetailSquadAssets; 170] = [
     row("katyusha_bm-13n_squad_mp", F::Soviet, "BM-13 Katyusha Rocket Truck", "Icons_vehicles_vehicle_soviet_katyush_rocket_truck", "Icons_portraits_vehicle_soviet_katyush_rocket_truck_s_portrait", "Icons_symbols_vehicle_soviet_katyush_rocket_truck_symbol", "kat", "kat", M::Vehicle, "data/art/armies/soviet/vehicles/us6_truck/us6_truck.rgm"),
     row("kv-1_commander_mp", F::Soviet, "KV-1 Heavy Tank", "Icons_vehicles_vehicle_soviet_kv1_heavy_tank", "Icons_portraits_vehicle_soviet_kv1_heavy_tank_s_portrait", "Icons_symbols_vehicle_soviet_kv1_heavy_tank_symbol", "kv1", "kv1", M::Vehicle, "data/art/armies/soviet/vehicles/kv1_heavy_tank/kv1_heavy_tank.rgm"),
     row("kv-2_mp", F::Soviet, "KV-2 Heavy Assault Tank", "Icons_vehicles_vehicle_soviet_kv2_heavy_tank", "Icons_portraits_vehicle_soviet_kv2_heavy_tank_s_portrait", "Icons_symbols_vehicle_soviet_kv2_heavy_tank_symbol", "kv2", "gen", M::Vehicle, "data/art/armies/soviet/vehicles/kv2_heavy_tank/kv2_heavy_tank.rgm"),
-    row("kv-8_mp", F::Soviet, "KV-8 Heavy Flamethrower Tank", "Icons_vehicles_vehicle_soviet_kv8_flame", "Icons_portraits_vehicle_soviet_kv8_flamethrower_tank_s_portrait", "Icons_symbols_vehicle_soviet_kv8_symbol", "kv8", "gen", M::Vehicle, "data/art/armies/soviet/vehicles/kv1_heavy_tank/kv1_heavy_tank.rgm"),
-    row("m1910_maxim_heavy_machine_gun_squad_mp", F::Soviet, "M1910 Maxim Heavy Machine Gun", "Icons_units_unit_soviet_mg", "Icons_portraits_unit_german_mg42_crew_s_portrait", "Icons_symbols_unit_soviet_mg_symbol", "max", "max", M::TeamWeapon, "data/art/armies/soviet/weapons/hmg_maxim/hmg_maxim.rgm"),
+    row("kv-8_mp", F::Soviet, "KV-8 Heavy Flamethrower Tank", "Icons_vehicles_vehicle_soviet_kv8", "Icons_portraits_vehicle_soviet_kv8_flamethrower_tank_s_portrait", "Icons_symbols_vehicle_soviet_kv8_symbol", "kv8", "gen", M::Vehicle, "data/art/armies/soviet/vehicles/kv1_heavy_tank/kv1_heavy_tank.rgm"),
+    row("m1910_maxim_heavy_machine_gun_squad_mp", F::Soviet, "M1910 Maxim Heavy Machine Gun", "Icons_units_unit_soviet_mg", "Icons_portraits_unit_soviet_maxim_hmg_s_portrait", "Icons_symbols_unit_soviet_mg_symbol", "max", "max", M::TeamWeapon, "data/art/armies/soviet/weapons/hmg_maxim/hmg_maxim.rgm"),
     row("m1931_203mm_b-4_howitzer_artillery_commander_mp", F::Soviet, "B-4 203mm Howitzer", "Icons_vehicles_vehicle_soviet_b4_artillery_gun", "Icons_portraits_vehicle_soviet_m1931_203mm_artillery_s_portrait", "Icons_symbols_vehicle_soviet_b4_artillery_gun_symbol", "art", "gen", M::TeamWeapon, "data/art/armies/soviet/weapons/artillery_203mm_b4/artillery_203mm_b4.rgm"),
     row("m1937_152mm_ml_20_artillery_mp", F::Soviet, "ML-20 152mm Gun-Howitzer", "Icons_vehicles_vehicle_soviet_ml20_artillery_gun", "Icons_portraits_vehicle_soviet_ml20_152mm_artillery_s_portrait", "Icons_symbols_vehicle_soviet_ml20_artillery_gun_symbol", "art", "gen", M::TeamWeapon, "data/art/armies/soviet/weapons/artillery_152mm_ml20/artillery_152mm_ml20.rgm"),
     row("m1937_53-k_45mm_at_gun_squad_mp", F::Soviet, "M-42 45mm Anti-tank Gun", "Icons_vehicles_vehicle_soviet_m1942_at_gun", "Icons_portraits_vehicle_soviet_m1937_45mm_at_gun_s_portrait", "Icons_symbols_vehicle_soviet_m1942_at_gun_symbol", "ant", "ant", M::TeamWeapon, "data/art/armies/soviet/weapons/antitank_45mm_m1942/antitank_45mm_m1942.rgm"),
@@ -218,10 +220,10 @@ pub static RETAIL_SQUAD_ASSETS: [RetailSquadAssets; 170] = [
     row("king_tiger_squad_mp", F::Okw, "Tiger B 'Königstiger'", "Icons_vehicles_vehicle_west_german_king_tiger", "Icons_portraits_vehicle_west_german_king_tiger_s_portrait", "Icons_symbols_vehicle_west_german_king_tiger_symbol", "arm", "ktg", M::Vehicle, "data/art/armies/west_german/vehicles/king_tiger_sdkfz_182/king_tiger_sdkfz_182.rgm"),
     row("kubelwagen_squad_mp", F::Okw, "Kübelwagen", "Icons_vehicles_vehicle_west_german_kubelwagen", "Icons_portraits_vehicle_west_german_kubelwagon_s_portrait", "Icons_symbols_vehicle_west_german_kubelwagen_symbol", "arc", "kub", M::Vehicle, "data/art/armies/west_german/vehicles/kubelwagen/kubelwagen.rgm"),
     row("le_ig_18_inf_support_gun_squad_mp", F::Okw, "7.5cm le.IG 18 Infantry Support Gun", "Icons_vehicles_vehicle_west_german_ig18_infantry_support_gun", "Icons_portraits_vehicle_west_german_ig18_infantry_support_gun_s_portrait", "Icons_symbols_vehicle_west_german_ig18_infantry_support_gun_symbol", "art", "i18", M::TeamWeapon, "data/art/armies/west_german/weapons/le_ig_18_inf_support_gun/le_ig_18_inf_support_gun.rgm"),
-    row("mg34_heavy_machine_gun_squad_mp", F::Okw, "MG34 Heavy Machine Gun Team", "Icons_units_unit_west_german_mg34_hmg", "Icons_portraits_unit_german_mg42_crew_s_portrait", "Icons_symbols_unit_german_m1910_hmg_symbol", "m34", "m34", M::TeamWeapon, "data/art/armies/west_german/weapons/mg34_heavy_tripod/mg34_heavy_tripod.rgm"),
+    row("mg34_heavy_machine_gun_squad_mp", F::Okw, "MG34 Heavy Machine Gun Team", "Icons_units_unit_west_german_hmg_crew", "Icons_portraits_unit_west_german_hmg_crew_s", "Icons_symbols_unit_german_m1910_hmg_symbol", "hmg", "m34", M::TeamWeapon, "data/art/armies/west_german/weapons/mg34_heavy_tripod/mg34_heavy_tripod.rgm"),
     row("obersoldaten_squad_mp", F::Okw, "Obersoldaten", "Icons_units_unit_west_german_waffen_honor_guard", "Icons_portraits_unit_west_german_honor_guard_s_portrait", "Icons_symbols_unit_west_german_waffen_honor_guard_symbol", "hgd", "hgd", M::Infantry, ""),
     row("okw_howitzer_105mm_le_fh18_artillery_mp", F::Okw, "10.5cm leFH 18 Artillery", "Icons_vehicles_vehicle_german_howitzer", "Icons_portraits_vehicle_german_howitzer_105mm_s_portrait", "Icons_symbols_vehicle_german_howitzer_symbol", "art", "gen", M::TeamWeapon, "data/art/armies/german/weapons/artillery_105mm_lefh18/artillery_105mm_lefh18.rgm"),
-    row("opel_blitz_squad_mp", F::Okw, "Opel Blitz Cargo Truck", "Icons_vehicles_opel_blitz_okw", "Icons_portraits_vehicle_german_opal_blitz_s_portrait", "Icons_symbols_west_german_opel_blitz", "veh", "gen", M::Vehicle, "data/art/armies/german/vehicles/opel_blitz/opel_blitz.rgm"),
+    row("opel_blitz_squad_mp", F::Okw, "Opel Blitz Cargo Truck", "Icons_vehicles_opel_blitz_okw", "Icons_portraits_vehicle_west_german_opel_s_portrait", "Icons_symbols_west_german_opel_blitz", "veh", "gen", M::Vehicle, "data/art/armies/german/vehicles/opel_blitz/opel_blitz.rgm"),
     row("ostwind_squad_westgerman_mp", F::Okw, "Flakpanzer IV Ostwind", "Icons_vehicles_vehicle_west_german_ostwind_flak_panzer", "Icons_portraits_vehicle_west_german_ostwind_s_portrait", "Icons_symbols_vehicle_german_ostwind_flak_panzer_symbol", "ost", "gen", M::Vehicle, "data/art/armies/german/vehicles/ostwind_flak_panzer/ostwind_flak_panzer.rgm"),
     row("panther_ausf_g_squad_mp", F::Okw, "Panther PzKpfw V 'Medium' Tank", "Icons_vehicles_vehicle_west_german_panther", "Icons_portraits_vehicle_west_german_panther_s_portrait", "Icons_symbols_vehicle_west_german_panther_symbol", "pnt", "pnt", M::Vehicle, "data/art/armies/west_german/vehicles/panther_ausf_g/panther_ausf_g.rgm"),
     row("panther_commander_squad_mp", F::Okw, "Panther PzKpfw V Command Tank", "Icons_vehicles_vehicle_west_german_panther_command_tank", "Icons_portraits_vehicle_west_german_command_panther_s_portrait", "Icons_symbols_vehicle_west_german_panther_command_tank_symbol", "pnt", "pnt", M::Vehicle, "data/art/armies/west_german/vehicles/panther_ausf_g/panther_ausf_g.rgm"),
@@ -309,6 +311,140 @@ pub fn retail_squad_named(faction: Faction, display_name: &str) -> Option<&'stat
     found.all(same_art).then_some(first)
 }
 
+/// The art of a squad in the hands of an army that is not its own.
+#[derive(Clone, Copy, Debug)]
+pub struct CapturedArt {
+    pub sbps: &'static str,
+    pub owner: Faction,
+    pub icon: &'static str,
+    pub portrait: &'static str,
+    pub symbol: &'static str,
+}
+
+const fn captured(
+    sbps: &'static str,
+    owner: Faction,
+    icon: &'static str,
+    portrait: &'static str,
+    symbol: &'static str,
+) -> CapturedArt {
+    CapturedArt { sbps, owner, icon, portrait, symbol }
+}
+
+/// What `squad_ui_ext/race_list` shows of a squad another army owns (a recrewed gun, a captured
+/// vehicle), where it is not as its own army's row. A field that retail leaves empty there has
+/// the row's. Printed by `print_captured_art` and checked against the installed game.
+pub static RETAIL_CAPTURED_ART: &[CapturedArt] = &[
+    captured("dshk_38_hmg_squad_mp", F::Wehrmacht, "Icons_commander_dshk_icon", "Icons_portraits_unit_german_mg42_crew_s_portrait", "Icons_symbols_vehicle_soviet_dshk_38_50_cal_hmg_symbol"),
+    captured("dshk_38_hmg_squad_mp", F::UsForces, "Icons_commander_dshk_icon", "Icons_portraits_unit_aef_mg_crew_s_portrait", "Icons_symbols_vehicle_soviet_dshk_38_50_cal_hmg_symbol"),
+    captured("dshk_38_hmg_squad_mp", F::Okw, "Icons_commander_dshk_icon", "Icons_portraits_unit_west_german_hmg_crew_s", "Icons_symbols_vehicle_soviet_dshk_38_50_cal_hmg_symbol"),
+    captured("dshk_38_hmg_squad_mp", F::British, "Icons_commander_dshk_icon", "Icons_portraits_unit_british_tommy_s_portrait", "Icons_symbols_vehicle_soviet_dshk_38_50_cal_hmg_symbol"),
+    captured("hm-120_38_mortar_squad_mp", F::Wehrmacht, "Icons_units_unit_german_granatwerfer_34_mortar", "Icons_portraits_unit_german_mortar_crew_s_portrait", "Icons_symbols_unit_german_m1938_120mm_mortar_symbol"),
+    captured("hm-120_38_mortar_squad_mp", F::UsForces, "Icons_units_unit_soviet_mortar", "Icons_portraits_unit_aef_mortar_crew_s_portrait", "Icons_symbols_unit_german_m1938_120mm_mortar_symbol"),
+    captured("hm-120_38_mortar_squad_mp", F::Okw, "Icons_units_unit_german_granatwerfer_34_mortar", "Icons_portraits_unit_german_mortar_crew_s_portrait", "Icons_symbols_unit_german_m1938_120mm_mortar_symbol"),
+    captured("hm-120_38_mortar_squad_mp", F::British, "Icons_units_unit_soviet_mortar", "Icons_portraits_unit_british_tommy_s_portrait", "Icons_symbols_unit_german_m1938_120mm_mortar_symbol"),
+    captured("kv-8_mp", F::UsForces, "Icons_vehicles_vehicle_soviet_kv8_flame", "Icons_portraits_vehicle_soviet_kv8_flamethrower_tank_s_portrait", "Icons_symbols_vehicle_soviet_kv8_symbol"),
+    captured("m1910_maxim_heavy_machine_gun_squad_mp", F::Wehrmacht, "Icons_units_unit_soviet_mg", "Icons_portraits_unit_german_mg42_crew_s_portrait", "Icons_symbols_unit_soviet_mg_symbol"),
+    captured("m1910_maxim_heavy_machine_gun_squad_mp", F::UsForces, "Icons_units_unit_soviet_mg", "Icons_portraits_unit_aef_mg_crew_s_portrait", "Icons_symbols_unit_soviet_mg_symbol"),
+    captured("m1910_maxim_heavy_machine_gun_squad_mp", F::Okw, "Icons_units_unit_soviet_mg", "Icons_portraits_unit_west_german_hmg_crew_s", "Icons_symbols_unit_soviet_mg_symbol"),
+    captured("m1910_maxim_heavy_machine_gun_squad_mp", F::British, "Icons_units_unit_soviet_mg", "Icons_portraits_unit_british_tommy_s_portrait", "Icons_symbols_unit_soviet_mg_symbol"),
+    captured("m1937_53-k_45mm_at_gun_squad_mp", F::Wehrmacht, "Icons_vehicles_vehicle_german_pak_40_75mm_at_gun", "Icons_portraits_vehicle_soviet_m1937_45mm_at_gun_s_portrait", "Icons_symbols_vehicle_german_pak_40_75mm_at_gun_symbol"),
+    captured("m1937_53-k_45mm_at_gun_squad_mp", F::Okw, "Icons_vehicles_vehicle_german_pak_40_75mm_at_gun", "Icons_portraits_vehicle_soviet_m1937_45mm_at_gun_s_portrait", "Icons_symbols_vehicle_german_pak_40_75mm_at_gun_symbol"),
+    captured("pm-82_41_mortar_squad_mp", F::Wehrmacht, "Icons_units_unit_german_granatwerfer_34_mortar", "Icons_portraits_unit_german_mortar_crew_s_portrait", "Icons_symbols_unit_german_granatwerfer_34_mortar_symbol"),
+    captured("pm-82_41_mortar_squad_mp", F::UsForces, "Icons_units_unit_soviet_mortar", "Icons_portraits_unit_aef_mortar_crew_s_portrait", "Icons_symbols_unit_soviet_mortar_symbol"),
+    captured("pm-82_41_mortar_squad_mp", F::Okw, "Icons_units_unit_german_granatwerfer_34_mortar", "Icons_portraits_unit_german_mortar_crew_s_portrait", "Icons_symbols_unit_german_granatwerfer_34_mortar_symbol"),
+    captured("pm-82_41_mortar_squad_mp", F::British, "Icons_units_unit_soviet_mortar", "Icons_portraits_unit_british_tommy_s_portrait", "Icons_symbols_unit_soviet_mortar_symbol"),
+    captured("zis_6_supply_truck_mp", F::Wehrmacht, "Icons_vehicles_vehicle_soviet_su6_truck", "Icons_portraits_vehicle_soviet_us6_truck_s_portrait", "Icons_symbols_vehicle_german_opel_blitz_symbol"),
+    captured("zis_6_supply_truck_mp", F::UsForces, "Icons_vehicles_vehicle_soviet_su6_truck", "Icons_portraits_vehicle_soviet_us6_truck_s_portrait", "Icons_symbols_vehicle_german_opel_blitz_symbol"),
+    captured("zis_6_supply_truck_mp", F::Okw, "Icons_vehicles_vehicle_soviet_su6_truck", "Icons_portraits_vehicle_soviet_us6_truck_s_portrait", "Icons_symbols_vehicle_german_opel_blitz_symbol"),
+    captured("zis_6_supply_truck_mp", F::British, "Icons_vehicles_vehicle_soviet_su6_truck", "Icons_portraits_vehicle_soviet_us6_truck_s_portrait", "Icons_symbols_vehicle_german_opel_blitz_symbol"),
+    captured("mg42_heavy_machine_gun_squad_mp", F::Soviet, "Icons_units_unit_german_m1910_hmg", "Icons_portraits_unit_soviet_maxim_hmg_s_portrait", "Icons_symbols_unit_german_m1910_hmg_symbol"),
+    captured("mg42_heavy_machine_gun_squad_mp", F::UsForces, "Icons_units_unit_german_m1910_hmg", "Icons_portraits_unit_aef_mg_crew_s_portrait", "Icons_symbols_unit_german_m1910_hmg_symbol"),
+    captured("mg42_heavy_machine_gun_squad_mp", F::Okw, "Icons_units_unit_german_m1910_hmg", "Icons_portraits_unit_west_german_hmg_crew_s", "Icons_symbols_unit_german_m1910_hmg_symbol"),
+    captured("mg42_heavy_machine_gun_squad_mp", F::British, "Icons_units_unit_german_m1910_hmg", "Icons_portraits_unit_british_tommy_s_portrait", "Icons_symbols_unit_german_m1910_hmg_symbol"),
+    captured("mortar_team_81mm_mp", F::Soviet, "Icons_units_unit_soviet_mortar", "Icons_portraits_unit_soviet_mortar_crew_s_portrait", "Icons_symbols_unit_soviet_mortar_symbol"),
+    captured("mortar_team_81mm_mp", F::UsForces, "Icons_units_unit_soviet_mortar", "Icons_portraits_unit_aef_mortar_crew_s_portrait", "Icons_symbols_unit_soviet_mortar_symbol"),
+    captured("mortar_team_81mm_mp", F::British, "Icons_units_unit_soviet_mortar", "Icons_portraits_unit_british_tommy_s_portrait", "Icons_symbols_unit_soviet_mortar_symbol"),
+    captured("panzer_iv_ausf_j_ostheer_mp", F::UsForces, "Icons_symbols_vehicle_west_german_panzer_iv_j", "Icons_portraits_panzer_iv_j_portrait", "Icons_symbols_vehicle_german_panzer_iv_symbol"),
+    captured("panzer_iv_ausf_j_ostheer_mp", F::British, "Icons_vehicles_vehicle_west_german_panzer_iv", "Icons_portraits_panzer_iv_j_portrait", "Icons_symbols_vehicle_west_german_panzer_iv_j"),
+    captured("puma_east_german_mp", F::Soviet, "Icons_vehicles_vehicle_german_puma_east", "Icons_portraits_vehicle_west_german_234_puma_armored_car_s_portrait", "Icons_symbols_vehicle_west_german_234_puma_armored_car_symbol"),
+    captured("puma_east_german_mp", F::UsForces, "Icons_vehicles_vehicle_west_german_234_puma_armored_car", "Icons_portraits_vehicle_west_german_234_puma_armored_car_s_portrait", "Icons_symbols_vehicle_west_german_234_puma_armored_car_symbol"),
+    captured("puma_east_german_mp", F::Okw, "Icons_vehicles_vehicle_west_german_234_puma_armored_car", "Icons_portraits_vehicle_west_german_234_puma_armored_car_s_portrait", "Icons_symbols_vehicle_west_german_234_puma_armored_car_symbol"),
+    captured("puma_east_german_mp", F::British, "Icons_vehicles_vehicle_west_german_234_puma_armored_car", "Icons_portraits_vehicle_west_german_234_puma_armored_car_s_portrait", "Icons_symbols_vehicle_west_german_234_puma_armored_car_symbol"),
+    captured("tiger_ace_squad_mp", F::Soviet, "Icons_vehicles_vehicle_german_tiger_ace", "Icons_portraits_vehicle_german_tiger_ace_s_portrait", "Icons_symbols_vehicle_german_tiger_ace_symbol"),
+    captured("tiger_ace_squad_mp", F::UsForces, "Icons_vehicles_vehicle_german_tiger_ace", "Icons_portraits_vehicle_german_tiger_ace_s_portrait", "Icons_symbols_vehicle_german_tiger_ace_symbol"),
+    captured("tiger_ace_squad_mp", F::Okw, "Icons_vehicles_vehicle_german_tiger_ace", "Icons_portraits_vehicle_german_tiger_ace_s_portrait", "Icons_symbols_vehicle_german_tiger_ace_symbol"),
+    captured("tiger_ace_squad_mp", F::British, "Icons_vehicles_vehicle_german_tiger_ace", "Icons_portraits_vehicle_german_tiger_ace_s_portrait", "Icons_symbols_vehicle_german_tiger_ace_symbol"),
+    captured("m1_81mm_mortar_squad_mp", F::Soviet, "Icons_units_unit_german_granatwerfer_34_mortar", "Icons_portraits_unit_soviet_mortar_crew_s_portrait", "Icons_symbols_unit_german_granatwerfer_34_mortar_symbol"),
+    captured("m1_81mm_mortar_squad_mp", F::Wehrmacht, "Icons_units_unit_german_granatwerfer_34_mortar", "Icons_portraits_unit_german_mortar_crew_s_portrait", "Icons_symbols_unit_german_granatwerfer_34_mortar_symbol"),
+    captured("m1_81mm_mortar_squad_mp", F::Okw, "Icons_units_unit_german_granatwerfer_34_mortar", "Icons_portraits_unit_german_mortar_crew_s_portrait", "Icons_symbols_unit_german_granatwerfer_34_mortar_symbol"),
+    captured("m1_81mm_mortar_squad_mp", F::British, "Icons_units_unit_aef_mortar_crew", "Icons_portraits_unit_british_tommy_s_portrait", "Icons_symbols_unit_german_granatwerfer_34_mortar_symbol"),
+    captured("m2hb_50cal_hmg_squad_mp", F::Soviet, "Icons_units_unit_aef_hmg_m2hb", "Icons_portraits_unit_soviet_maxim_hmg_s_portrait", "Icons_symbols_vehicle_soviet_dshk_38_50_cal_hmg_symbol"),
+    captured("m2hb_50cal_hmg_squad_mp", F::Wehrmacht, "Icons_units_unit_aef_hmg_m2hb", "Icons_portraits_unit_german_mg42_crew_s_portrait", "Icons_symbols_vehicle_soviet_dshk_38_50_cal_hmg_symbol"),
+    captured("m2hb_50cal_hmg_squad_mp", F::Okw, "Icons_units_unit_aef_hmg_m2hb", "Icons_portraits_unit_west_german_volksgrenadier_s_portrait", "Icons_symbols_vehicle_soviet_dshk_38_50_cal_hmg_symbol"),
+    captured("m2hb_50cal_hmg_squad_mp", F::British, "Icons_units_unit_aef_mg_crew", "Icons_portraits_unit_british_tommy_s_portrait", "Icons_symbols_vehicle_soviet_dshk_38_50_cal_hmg_symbol"),
+    captured("m4a3_76mm_sherman_squad_commander_mp", F::Soviet, "Icons_vehicles_vehicle_aef_m4a3_sherman", "Icons_portraits_vehicle_soviet_t34_76_s_portrait", "Icons_symbols_vehicle_aef_m4a3_sherman_symbol"),
+    captured("m4a3_76mm_sherman_squad_commander_mp", F::Wehrmacht, "Icons_vehicles_vehicle_aef_m4a3_sherman", "Icons_portraits_vehicle_soviet_t34_76_s_portrait", "Icons_symbols_vehicle_aef_m4a3_sherman_symbol"),
+    captured("m4a3_76mm_sherman_squad_commander_mp", F::Okw, "Icons_vehicles_vehicle_aef_m4a3_sherman", "Icons_portraits_vehicle_soviet_t34_76_s_portrait", "Icons_symbols_vehicle_aef_m4a3_sherman_symbol"),
+    captured("m4a3_76mm_sherman_squad_commander_mp", F::British, "Icons_vehicles_vehicle_aef_m4a3_sherman", "Icons_portraits_vehicle_soviet_t34_76_s_portrait", "Icons_symbols_vehicle_aef_m4a3_sherman_symbol"),
+    captured("assault_pioneer_squad_mp", F::Soviet, "Icons_units_unit_west_german_sturmpioneers", "Icons_portraits_unit_german_pioneer_s_portrait", "Icons_symbols_unit_west_german_sturmpioneers_symbol"),
+    captured("assault_pioneer_squad_mp", F::Wehrmacht, "Icons_units_unit_west_german_sturmpioneers", "Icons_portraits_unit_german_pioneer_s_portrait", "Icons_symbols_unit_west_german_sturmpioneers_symbol"),
+    captured("assault_pioneer_squad_mp", F::UsForces, "Icons_units_unit_west_german_sturmpioneers", "Icons_portraits_unit_german_pioneer_s_portrait", "Icons_symbols_unit_west_german_sturmpioneers_symbol"),
+    captured("mg34_heavy_machine_gun_squad_mp", F::Soviet, "Icons_units_unit_west_german_mg34_hmg", "Icons_portraits_unit_soviet_maxim_hmg_s_portrait", "Icons_symbols_unit_german_m1910_hmg_symbol"),
+    captured("mg34_heavy_machine_gun_squad_mp", F::Wehrmacht, "Icons_units_unit_west_german_mg34_hmg", "Icons_portraits_unit_german_mg42_crew_s_portrait", "Icons_symbols_unit_german_m1910_hmg_symbol"),
+    captured("mg34_heavy_machine_gun_squad_mp", F::UsForces, "Icons_units_unit_west_german_mg34_hmg", "Icons_portraits_unit_aef_mg_crew_s_portrait", "Icons_symbols_unit_german_m1910_hmg_symbol"),
+    captured("mg34_heavy_machine_gun_squad_mp", F::British, "Icons_units_unit_west_german_mg34_hmg", "Icons_portraits_unit_british_tommy_s_portrait", "Icons_symbols_unit_german_m1910_hmg_symbol"),
+    captured("obersoldaten_squad_mp", F::Soviet, "Icons_units_unit_west_german_waffen_honor_guard", "Icons_portraits_unit_german_grenadiers_s_portrait", "Icons_symbols_unit_west_german_waffen_honor_guard_symbol"),
+    captured("obersoldaten_squad_mp", F::Wehrmacht, "Icons_units_unit_west_german_waffen_honor_guard", "Icons_portraits_unit_german_grenadiers_s_portrait", "Icons_symbols_unit_west_german_waffen_honor_guard_symbol"),
+    captured("obersoldaten_squad_mp", F::UsForces, "Icons_units_unit_west_german_waffen_honor_guard", "Icons_portraits_unit_german_grenadiers_s_portrait", "Icons_symbols_unit_west_german_waffen_honor_guard_symbol"),
+    captured("opel_blitz_squad_mp", F::Soviet, "Icons_vehicles_vehicle_german_opel_blitz", "Icons_portraits_vehicle_german_opal_blitz_s_portrait", "Icons_symbols_west_german_opel_blitz"),
+    captured("opel_blitz_squad_mp", F::Wehrmacht, "Icons_vehicles_opel_blitz_okw", "Icons_portraits_vehicle_german_opal_blitz_s_portrait", "Icons_symbols_west_german_opel_blitz"),
+    captured("opel_blitz_squad_mp", F::British, "Icons_vehicles_opel_blitz_okw", "Icons_portraits_vehicle_german_opal_blitz_s_portrait", "Icons_symbols_west_german_opel_blitz"),
+    captured("ostwind_squad_westgerman_mp", F::Soviet, "Icons_vehicles_vehicle_german_ostwind_flak_panzer", "Icons_portraits_vehicle_german_ostwind_s_portrait", "Icons_symbols_vehicle_german_ostwind_flak_panzer_symbol"),
+    captured("ostwind_squad_westgerman_mp", F::Wehrmacht, "Icons_vehicles_vehicle_german_ostwind_flak_panzer", "Icons_portraits_vehicle_german_ostwind_s_portrait", "Icons_symbols_vehicle_german_ostwind_flak_panzer_symbol"),
+    captured("ostwind_squad_westgerman_mp", F::UsForces, "Icons_vehicles_vehicle_german_ostwind_flak_panzer", "Icons_portraits_vehicle_german_ostwind_s_portrait", "Icons_symbols_vehicle_german_ostwind_flak_panzer_symbol"),
+    captured("ostwind_squad_westgerman_mp", F::British, "Icons_vehicles_vehicle_german_ostwind_flak_panzer", "Icons_portraits_vehicle_german_ostwind_s_portrait", "Icons_symbols_vehicle_german_ostwind_flak_panzer_symbol"),
+    captured("panzer_ii_luchs_squad_mp", F::Soviet, "Icons_portraits_vehicle_west_german_panzer_ii_luchs_s_portrait", "Icons_portraits_vehicle_west_german_panzer_ii_luchs_s_portrait", "Icons_symbols_vehicle_west_german_panzer_ii_luchs_symbol"),
+    captured("panzer_ii_luchs_squad_mp", F::Wehrmacht, "Icons_portraits_vehicle_west_german_panzer_ii_luchs_s_portrait", "Icons_portraits_vehicle_west_german_panzer_ii_luchs_s_portrait", "Icons_symbols_vehicle_west_german_panzer_ii_luchs_symbol"),
+    captured("panzer_ii_luchs_squad_mp", F::UsForces, "Icons_portraits_vehicle_west_german_panzer_ii_luchs_s_portrait", "Icons_portraits_vehicle_west_german_panzer_ii_luchs_s_portrait", "Icons_symbols_vehicle_west_german_panzer_ii_luchs_symbol"),
+    captured("panzerfusilier_squad_mp", F::Soviet, "Icons_units_unit_west_german_panzerfusilier", "Icons_portraits_unit_german_grenadiers_s_portrait", "Icons_symbols_unit_west_german_panzerfusilier_symbol"),
+    captured("panzerfusilier_squad_mp", F::Wehrmacht, "Icons_units_unit_west_german_panzerfusilier", "Icons_portraits_unit_german_grenadiers_s_portrait", "Icons_symbols_unit_west_german_panzerfusilier_symbol"),
+    captured("panzerfusilier_squad_mp", F::UsForces, "Icons_units_unit_west_german_panzerfusilier", "Icons_portraits_unit_german_grenadiers_s_portrait", "Icons_symbols_unit_west_german_panzerfusilier_symbol"),
+    captured("scout_car_sdkfz221_mp", F::Soviet, "Icons_vehicles_vehicle_german_222_armored_car", "Icons_portraits_vehicle_german_221_scout_car_s_portrait", "Icons_symbols_vehicle_german_222_armored_car_symbol"),
+    captured("scout_car_sdkfz221_mp", F::Wehrmacht, "Icons_vehicles_vehicle_german_222_armored_car", "Icons_portraits_vehicle_german_221_scout_car_s_portrait", "Icons_symbols_vehicle_german_222_armored_car_symbol"),
+    captured("scout_car_sdkfz221_mp", F::UsForces, "Icons_vehicles_vehicle_german_222_armored_car", "Icons_portraits_vehicle_german_221_scout_car_s_portrait", "Icons_symbols_vehicle_german_222_armored_car_symbol"),
+    captured("scout_car_sdkfz221_mp", F::British, "Icons_vehicles_vehicle_german_222_armored_car", "Icons_portraits_vehicle_german_221_scout_car_s_portrait", "Icons_symbols_vehicle_german_222_armored_car_symbol"),
+    captured("terror_officer_squad_mp", F::Soviet, "Icons_units_unit_west_german_terror_officer", "Icons_portraits_unit_german_grenadiers_s_portrait", "Icons_symbols_unit_west_german_terror_officer_symbol"),
+    captured("terror_officer_squad_mp", F::Wehrmacht, "Icons_units_unit_west_german_terror_officer", "Icons_portraits_unit_german_grenadiers_s_portrait", "Icons_symbols_unit_west_german_terror_officer_symbol"),
+    captured("terror_officer_squad_mp", F::UsForces, "Icons_units_unit_west_german_terror_officer", "Icons_portraits_unit_german_grenadiers_s_portrait", "Icons_symbols_unit_west_german_terror_officer_symbol"),
+    captured("volksgrenadier_squad_mp", F::Soviet, "Icons_units_unit_west_german_volksgrenadiers", "Icons_portraits_unit_german_ostruppen_s_portrait", "Icons_symbols_unit_west_german_volksgrenadiers_symbol"),
+    captured("volksgrenadier_squad_mp", F::Wehrmacht, "Icons_units_unit_west_german_volksgrenadiers", "Icons_portraits_unit_german_ostruppen_s_portrait", "Icons_symbols_unit_west_german_volksgrenadiers_symbol"),
+    captured("volksgrenadier_squad_mp", F::UsForces, "Icons_units_unit_west_german_volksgrenadiers", "Icons_portraits_unit_german_ostruppen_s_portrait", "Icons_symbols_unit_west_german_volksgrenadiers_symbol"),
+    captured("west_german_tiger_squad_mp", F::Soviet, "Icons_vehicles_vehicle_german_tiger", "Icons_portraits_okw_tiger_portrait", "Icons_symbols_vehicle_german_tiger_symbol"),
+    captured("west_german_tiger_squad_mp", F::UsForces, "Icons_vehicles_vehicle_german_tiger", "Icons_portraits_okw_tiger_portrait", "Icons_symbols_vehicle_german_tiger_symbol"),
+    captured("west_german_tiger_squad_mp", F::British, "Icons_vehicles_vehicle_german_tiger", "Icons_portraits_vehicle_german_tiger_s_portrait", "Icons_symbols_vehicle_german_tiger_symbol"),
+    captured("british_machine_gun_squad_mp", F::Soviet, "Icons_units_unit_soviet_mg", "Icons_portraits_unit_soviet_maxim_hmg_s_portrait", "Icons_symbols_unit_british_hmg_symbol"),
+    captured("british_machine_gun_squad_mp", F::Wehrmacht, "Icons_units_unit_german_m1910_hmg", "Icons_portraits_unit_german_mg42_crew_s_portrait", "Icons_symbols_unit_british_hmg_symbol"),
+    captured("british_machine_gun_squad_mp", F::UsForces, "Icons_units_unit_aef_mg_crew", "Icons_portraits_unit_aef_mg_crew_s_portrait", "Icons_symbols_unit_british_hmg_symbol"),
+    captured("british_machine_gun_squad_mp", F::Okw, "Icons_units_unit_west_german_mg34_hmg", "Icons_portraits_unit_west_german_hmg_crew_s", "Icons_symbols_unit_british_hmg_symbol"),
+    captured("m1_81mm_mortar_british_squad_mp", F::Soviet, "Icons_units_unit_aef_mortar_crew", "Icons_portraits_unit_aef_mortar_crew_s_portrait", "Icons_symbols_unit_german_granatwerfer_34_mortar_symbol"),
+    captured("m1_81mm_mortar_british_squad_mp", F::Wehrmacht, "Icons_units_unit_aef_mortar_crew", "Icons_portraits_unit_aef_mortar_crew_s_portrait", "Icons_symbols_unit_german_granatwerfer_34_mortar_symbol"),
+    captured("m1_81mm_mortar_british_squad_mp", F::UsForces, "Icons_units_unit_aef_mortar_crew", "Icons_portraits_unit_aef_mortar_crew_s_portrait", "Icons_symbols_unit_german_granatwerfer_34_mortar_symbol"),
+    captured("m1_81mm_mortar_british_squad_mp", F::Okw, "Icons_units_unit_aef_mortar_crew", "Icons_portraits_unit_aef_mortar_crew_s_portrait", "Icons_symbols_unit_german_granatwerfer_34_mortar_symbol"),
+    captured("m5_halftrack_squad_brits_mp", F::Okw, "Icons_vehicles_vehicle_soviet_m5_halftrack", "Icons_portraits_vehicle_soviet_m5_halftrack_s_portrait", "Icons_symbols_vehicle_soviet_m5_halftrack_symbol"),
+];
+
+/// `(card icon, portrait, overhead symbol)` of a squad in the hands of `owner`.
+pub fn retail_squad_art(
+    owner: Faction,
+    retail_squad: &str,
+    display_name: &str,
+) -> Option<(&'static str, &'static str, &'static str)> {
+    let row = retail_squad_for(owner, retail_squad, display_name)?;
+    let captured = RETAIL_CAPTURED_ART.iter().find(|c| c.owner == owner && c.sbps == row.sbps);
+    Some(captured.map_or((row.icon, row.portrait, row.symbol), |c| (c.icon, c.portrait, c.symbol)))
+}
+
 /// The row for a fielded squad: its recorded `sbps`, else its unique screen name.
 pub fn retail_squad_for(
     faction: Faction,
@@ -324,6 +460,7 @@ pub fn retail_squad_icon_symbols() -> Vec<&'static str> {
     let mut out: Vec<&'static str> = RETAIL_SQUAD_ASSETS
         .iter()
         .flat_map(|row| [row.icon, row.portrait, row.symbol])
+        .chain(RETAIL_CAPTURED_ART.iter().flat_map(|c| [c.icon, c.portrait, c.symbol]))
         .filter(|s| !s.is_empty())
         .collect();
     out.sort_unstable();
@@ -437,15 +574,18 @@ mod tests {
     fn hud_card_portrait_and_overhead_art_come_from_the_sbps_first() {
         let mut checks = 0usize;
         for row in &RETAIL_SQUAD_ASSETS {
-            let want = (row.icon, row.portrait, row.symbol);
             for f in [row.faction, Faction::Soviet, Faction::British] {
+                let want = retail_squad_art(f, row.sbps, "").unwrap();
+                if f == row.faction {
+                    assert_eq!(want, (row.icon, row.portrait, row.symbol), "{}", row.sbps);
+                }
                 assert_eq!(squad_retail_icons(f, row.sbps, ""), Some(want), "{}", row.sbps);
                 assert_eq!(squad_retail_icons(f, row.sbps, "Riflemen"), Some(want), "{}", row.sbps);
                 for role in ALL_SQUAD_ROLES {
                     for mortar in [false, true] {
                         assert_eq!(
                             roster_icon_for_squad(f, row.sbps, role, "", mortar),
-                            row.icon,
+                            want.0,
                             "{} {role:?}",
                             row.sbps
                         );
@@ -512,8 +652,47 @@ mod tests {
         assert_eq!(art("sexton_spg_squad_mp").2, "Icons_symbols_vehicle_british_sexton_symbol");
         assert_eq!(art("glider_commandos_only_mp").2, "Icons_symbols_vehicle_british_airspeed_horsa_glider_symbol");
         assert_eq!(art("m10_tank_destroyer_squad_british_mp").1, "Icons_portraits_m10_achillies_brit");
-        // Retail shares the MG42 crew portrait across HMG teams; the table keeps it.
-        assert_eq!(art("m1910_maxim_heavy_machine_gun_squad_mp").1, "Icons_portraits_unit_german_mg42_crew_s_portrait");
+        assert_eq!(art("m1910_maxim_heavy_machine_gun_squad_mp").1, "Icons_portraits_unit_soviet_maxim_hmg_s_portrait");
+    }
+
+    /// #35: a team weapon shows the crew of the army that has it, whichever that is.
+    #[test]
+    fn every_team_weapon_shows_its_owners_crew() {
+        let preloaded = retail_squad_icon_symbols();
+        for row in RETAIL_SQUAD_ASSETS.iter().filter(|r| r.mesh_class == RetailMeshClass::TeamWeapon) {
+            for owner in Faction::all() {
+                let (icon, portrait, symbol) = squad_retail_icons(owner, row.sbps, row.screen_name).unwrap();
+                for name in [icon, portrait, symbol] {
+                    assert!(preloaded.binary_search(&name).is_ok(), "{} of {owner:?}: {name}", row.sbps);
+                }
+            }
+        }
+        let maxim = |owner| squad_retail_icons(owner, "m1910_maxim_heavy_machine_gun_squad_mp", "").unwrap().1;
+        for (owner, crew) in [
+            (Faction::Soviet, "Icons_portraits_unit_soviet_maxim_hmg_s_portrait"),
+            (Faction::Wehrmacht, "Icons_portraits_unit_german_mg42_crew_s_portrait"),
+            (Faction::Okw, "Icons_portraits_unit_west_german_hmg_crew_s"),
+            (Faction::UsForces, "Icons_portraits_unit_aef_mg_crew_s_portrait"),
+            (Faction::British, "Icons_portraits_unit_british_tommy_s_portrait"),
+        ] {
+            assert_eq!(maxim(owner), crew);
+        }
+        for c in RETAIL_CAPTURED_ART {
+            assert_ne!(retail_squad_assets(c.sbps).expect("a row").faction, c.owner, "{}", c.sbps);
+        }
+    }
+
+    #[test]
+    fn live_captured_art_matches_the_archives() {
+        let Some(vfs) = live_vfs() else {
+            eprintln!("skipping: CoH2 install not found");
+            return;
+        };
+        let ours: Vec<_> = RETAIL_CAPTURED_ART
+            .iter()
+            .map(|c| (c.sbps, c.owner, [c.icon, c.portrait, c.symbol].map(str::to_string)))
+            .collect();
+        assert_eq!(ours, live_captured_art(&vfs), "print_captured_art prints the rows anew");
     }
 
     #[test]
@@ -600,10 +779,13 @@ mod tests {
         for root in [g_root, p_root] {
             assert!(app.world().get::<crate::gui::M28OverheadSymbolChecked>(root).is_some());
         }
-        // Checked once: a later frame leaves the decorator alone.
+        // Checked once: a later frame leaves the decorator alone, until the squad changes hands.
         app.world_mut().get_mut::<ImageNode>(g_sym).unwrap().image = penal.clone();
         app.update();
         assert_eq!(app.world().get::<ImageNode>(g_sym).unwrap().image, penal);
+        app.world_mut().resource_mut::<crate::SimResource>().world.squads.get_mut(&guards).unwrap().owner = 1;
+        app.update();
+        assert_eq!(app.world().get::<ImageNode>(g_sym).unwrap().image, guards_sym);
     }
 
     #[test]
@@ -856,14 +1038,80 @@ mod tests {
     // Live archives: the zero-drift gate
     // -------------------------------------------------------------------------------
 
-    fn first_info(t: &RgdTable) -> Option<&RgdTable> {
-        if t.get("icon_name").is_some() || t.get("screen_name").is_some() {
-            return Some(t);
+    /// Every `info` under `race_list`, with the race its entry is for (`ext_key`; empty: any).
+    fn race_infos<'a>(t: &'a RgdTable, out: &mut Vec<(String, &'a RgdTable)>) {
+        if let Some(info) = t.get("info").and_then(RgdValue::as_table) {
+            out.push((text(t, "ext_key").to_ascii_lowercase(), info));
+            return;
         }
-        t.entries.iter().find_map(|e| match &e.value {
-            RgdValue::Table(c) | RgdValue::List(c) => first_info(c),
-            _ => None,
-        })
+        for e in &t.entries {
+            if let RgdValue::Table(c) | RgdValue::List(c) = &e.value {
+                race_infos(c, out);
+            }
+        }
+    }
+
+    /// What `squad_ui_ext` shows of the squad in `rgd` when `owner` has it.
+    fn info_for(rgd: &RgdFile, owner: Faction) -> Option<&RgdTable> {
+        let mut infos = Vec::new();
+        race_infos(rgd.root.get("squad_ui_ext").and_then(RgdValue::as_table)?, &mut infos);
+        let of = |key: &str| infos.iter().find(|(race, _)| race == key).map(|(_, info)| *info);
+        of(owner.code()).or_else(|| of(""))
+    }
+
+    /// `(icon, portrait, symbol)` of an `info`.
+    fn art_of(info: &RgdTable) -> [String; 3] {
+        let portrait = ["portrait_name_summer", "portrait_name", "portrait_name_winter"]
+            .map(|k| text(info, k))
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .unwrap_or_default();
+        [text(info, "icon_name"), portrait, text(info, "symbol_icon_name")]
+    }
+
+    /// The `sbps` records of the installed game, by stem.
+    fn live_sbps(vfs: &poz2_vfs::Vfs) -> HashMap<String, RgdFile> {
+        vfs.iter()
+            .filter(|e| e.vfs_path.starts_with("attrib/") && e.vfs_path.contains("/sbps/") && e.vfs_path.ends_with(".rgd"))
+            .filter_map(|e| {
+                let stem = e.vfs_path.rsplit('/').next()?.trim_end_matches(".rgd").to_string();
+                retail_squad_assets(&stem)?;
+                Some((stem, RgdFile::parse(&vfs.read(&e.vfs_path).ok()?).ok()?))
+            })
+            .collect()
+    }
+
+    /// What [`RETAIL_CAPTURED_ART`] has to hold: the art of every squad under every other army,
+    /// where retail draws it unlike its own army's. A field retail leaves empty keeps its own.
+    fn live_captured_art(vfs: &poz2_vfs::Vfs) -> Vec<(&'static str, Faction, [String; 3])> {
+        let records = live_sbps(vfs);
+        let mut out = Vec::new();
+        for row in &RETAIL_SQUAD_ASSETS {
+            let rgd = records.get(row.sbps).unwrap_or_else(|| panic!("{} not in the archives", row.sbps));
+            let own = [row.icon, row.portrait, row.symbol];
+            for owner in Faction::all() {
+                let Some(info) = info_for(rgd, owner).filter(|_| owner != row.faction) else { continue };
+                let mut art = art_of(info);
+                for (field, own) in art.iter_mut().zip(own) {
+                    if field.is_empty() {
+                        *field = own.to_string();
+                    }
+                }
+                if art != own {
+                    out.push((row.sbps, owner, art));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    #[ignore = "prints the rows of RETAIL_CAPTURED_ART"]
+    fn print_captured_art() {
+        let vfs = live_vfs().expect("the game");
+        for (sbps, owner, [icon, portrait, symbol]) in live_captured_art(&vfs) {
+            println!("    captured(\"{sbps}\", F::{owner:?}, \"{icon}\", \"{portrait}\", \"{symbol}\"),");
+        }
     }
 
     fn text(t: &RgdTable, k: &str) -> String {
@@ -878,37 +1126,21 @@ mod tests {
             eprintln!("skipping: CoH2 install not found");
             return;
         };
-        let by_stem: HashMap<String, String> = vfs
-            .iter()
-            .filter(|e| e.vfs_path.starts_with("attrib/") && e.vfs_path.contains("/sbps/") && e.vfs_path.ends_with(".rgd"))
-            .map(|e| {
-                let stem = e.vfs_path.rsplit('/').next().unwrap_or("").trim_end_matches(".rgd").to_string();
-                (stem, e.vfs_path.clone())
-            })
-            .collect();
+        let records = live_sbps(&vfs);
         let mut mismatched = Vec::new();
         for row in &RETAIL_SQUAD_ASSETS {
-            let path = by_stem.get(row.sbps).unwrap_or_else(|| panic!("{} not in AttribArchive", row.sbps));
-            let rgd = RgdFile::parse(&vfs.read(path).unwrap()).unwrap();
-            let info = rgd
-                .root
-                .get("squad_ui_ext")
-                .and_then(RgdValue::as_table)
-                .and_then(first_info)
-                .unwrap_or_else(|| panic!("{} has no squad_ui_ext", row.sbps));
-            let portrait = [text(info, "portrait_name_summer"), text(info, "portrait_name"), text(info, "portrait_name_winter")]
-                .into_iter()
-                .find(|s| !s.is_empty())
-                .unwrap_or_default();
+            let rgd = records.get(row.sbps).unwrap_or_else(|| panic!("{} not in AttribArchive", row.sbps));
+            let info = info_for(rgd, row.faction).unwrap_or_else(|| panic!("{} has no squad_ui_ext", row.sbps));
+            let [icon, portrait, symbol] = art_of(info);
             let speech = info
                 .get("speech_code_3")
                 .and_then(RgdValue::as_table)
                 .map(|c| text(c, "code_1").to_ascii_lowercase())
                 .unwrap_or_default();
             for (what, live, ours) in [
-                ("icon_name", text(info, "icon_name"), row.icon),
+                ("icon_name", icon, row.icon),
                 ("portrait", portrait, row.portrait),
-                ("symbol_icon_name", text(info, "symbol_icon_name"), row.symbol),
+                ("symbol_icon_name", symbol, row.symbol),
                 ("speech_code_3", speech, row.speech_code),
             ] {
                 if live != ours {
@@ -966,6 +1198,9 @@ mod tests {
             "sdkfz_251_17_flak_halftrack_squad_mp",
             "sherman_firefly_squad_mp",
             "scout_car_sdkfz221_mp",
+            // Not by subtitle: its code is the one any machine gun has, and this army has a line
+            // under the gun's own name.
+            "mg34_heavy_machine_gun_squad_mp",
         ];
         for row in &RETAIL_SQUAD_ASSETS {
             assert!(row.announcer == "gen" || has_line(row.faction, row.announcer), "{}: no `{}` line", row.sbps, row.announcer);

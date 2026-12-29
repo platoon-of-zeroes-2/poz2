@@ -118,7 +118,7 @@ impl Room {
 
     fn dodge(&self) -> Option<(Vec<String>, Vec<String>)> {
         self.events.iter().find_map(|e| match e {
-            ServerEvent::AutomatchDodged { dodgers, stayers } => Some((dodgers.clone(), stayers.clone())),
+            ServerEvent::AutomatchDodged { dodgers, stayers, .. } => Some((dodgers.clone(), stayers.clone())),
             _ => None,
         })
     }

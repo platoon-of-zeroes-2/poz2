@@ -839,6 +839,47 @@ fn the_crush_flags_decide_which_hull_a_solid_prop_stops() {
     );
 }
 
+/// Issue #133: vehicles drove through the pipes of the ports and nothing ever broke one. A
+/// scout car goes round a `large_pipe`, a medium tank goes over it and flattens it, and
+/// soldiers still walk round what is left.
+#[test]
+fn a_medium_tank_crushes_a_large_pipe_and_a_car_goes_round_it() {
+    let (map, ids, half) = row_map("large_pipe", 21.0, 1);
+    let mut w = world_on(map);
+    let solid = w.nav.solids()[0];
+    assert_eq!((solid.entity_id, solid.tier), (ids[0], CrushTier::Medium));
+    assert_eq!(w.nav.foot_walls().len(), 1, "one box, not a wall piece and a solid prop");
+    let car = squad(&mut w, 0, SquadRole::ScoutVehicle, 7.0, 0.0);
+    w.squads.get_mut(&car).unwrap().facing_yaw = std::f32::consts::FRAC_PI_2;
+    let (_, strayed) = travel_checked(&mut w, car, (35.0, 0.0), 60 * SIM_TICK_HZ as usize);
+    assert!(strayed > half - 1.0, "the car drove through the pipe: strayed {strayed:.1} m");
+    assert!(w.destroyed_props.is_empty());
+
+    w.squads.remove(&car);
+    let tank = squad(&mut w, 0, SquadRole::LightTank, 7.0, 0.0);
+    assert_eq!(w.squads[&tank].crush_tier(), Some(CrushTier::Medium), "the test needs one");
+    w.squads.get_mut(&tank).unwrap().facing_yaw = std::f32::consts::FRAC_PI_2;
+    let (_, strayed) = travel_checked(&mut w, tank, (35.0, 0.0), 60 * SIM_TICK_HZ as usize);
+    assert!(strayed < 3.0, "the tank went round: {strayed:.1} m");
+    assert!(w.nav.solids().is_empty() && w.nav.foot_walls().is_empty());
+    assert!(w.destroyed_props.contains(&ids[0]), "the renderer is told the pipe is gone");
+}
+
+/// A pipe has retail hitpoints: shells wear it down and the ground under it opens.
+#[test]
+fn a_blast_breaks_a_large_pipe() {
+    let (map, ids, _) = row_map("large_pipe", 21.0, 1);
+    let mut w = world_on(map);
+    let hp = poz2_map::retail_solid_prop("large_pipe").unwrap().hp;
+    assert!(hp > 0.0);
+    w.terrain_blast(21.0, 0.0, 4.0, hp * 0.6, TerrainBlastKind::Explosive, None);
+    assert_eq!(w.nav.solids().len(), 1, "damaged, and standing");
+    w.terrain_blast(21.0, 0.0, 4.0, hp * 0.6, TerrainBlastKind::Explosive, None);
+    assert!(w.nav.solids().is_empty());
+    assert!(w.destroyed_props.contains(&ids[0]));
+    assert!(!w.nav.is_blocked_world_for(21.0, 0.0, NavAgent::Infantry));
+}
+
 /// The box sits where retail stamps it: at the blueprint's simbox offset from the
 /// placement, turned with the placement's heading, upright even when the prop is tilted.
 #[test]
@@ -959,10 +1000,10 @@ fn capture_points_cover_props_and_props_off_the_map_are_left_alone() {
     assert!(!nav.is_blocked_world_for(20.0, 20.0, NavAgent::Infantry));
     // A blocker on the map's edge closes its cells on the map and none beyond.
     assert!(nav.is_blocked_world_for(126.0, 0.5, NavAgent::Tracked));
-    // No stem is both a wall piece and a solid prop, and no cover prop is a solid prop.
+    // No wall piece men climb over is a solid prop, and no cover prop is one.
     for row in poz2_map::RETAIL_SOLID_PROPS {
         assert!(
-            poz2_map::retail_wall_prop(row.0).is_none(),
+            poz2_map::retail_wall_prop(row.0).is_none_or(|w| !w.vaultable),
             "{} is in both tables",
             row.0
         );
@@ -991,6 +1032,7 @@ fn capture_points_cover_props_and_props_off_the_map_are_left_alone() {
         hp: 10.0,
         max_hp: 10.0,
         blocks_infantry: false,
+        ..Default::default()
     });
     assert!(NavGrid::from_map(&map).solids().is_empty());
 }
@@ -1037,8 +1079,8 @@ fn a_saved_nav_grid_keeps_its_solid_props() {
 
 /// BUG-219 gate on the installed game: [`poz2_map::RETAIL_SOLID_PROPS`] is exactly what
 /// [`crate::movement::solid_props::retail_solid_verdict`] reads from `AttribArchive.sga`: every environment
-/// and gameplay blueprint with `impass_ext/land` that is not a wall piece, a house, a
-/// capture point, a bridge or a cover prop, with its simbox, offset, crush tier,
+/// and gameplay blueprint with `impass_ext/land` that is not a wall piece with cover, a house,
+/// a capture point, a bridge or a cover prop, with its simbox, offset, crush tier,
 /// hitpoints and line-of-sight flags.
 #[test]
 fn live_m64c_solid_table_matches_the_archive() {
@@ -1110,7 +1152,7 @@ fn live_m64c_solid_table_matches_the_archive() {
         poz2_map::RETAIL_SOLID_PROPS.len(),
         "rows retail no longer has"
     );
-    assert_eq!(seen.len(), 196);
+    assert_eq!(seen.len(), 237);
     // Maps name a prop by its file stem: no other blueprint may share a solid prop's.
     let shared: Vec<&String> = seen.intersection(&others).collect();
     assert!(
@@ -1141,8 +1183,77 @@ fn live_m64c_solid_table_matches_the_archive() {
             tiers(CrushTier::Heavy),
             tiers(CrushTier::Uncrushable)
         ),
-        (32, 35, 0, 129)
+        (40, 47, 1, 149)
     );
+}
+
+/// Issue #133: every blueprint with `wall_ext` that closes the ground is cover, can be climbed
+/// or stands as a solid prop. The pipes and containers were none of these.
+#[test]
+fn live_every_wall_prop_is_cover_or_solid() {
+    let Some(lv) = crate::combat::veterancy_and_ballistics_tests::live() else {
+        return;
+    };
+    let folders = poz2_map::EbpFolderIndex::build(&lv.vfs);
+    let mut solid = 0;
+    for e in lv.vfs.iter() {
+        let p = e.vfs_path.as_str();
+        if !crate::movement::solid_props::in_solid_table_scope(p) {
+            continue;
+        }
+        let Some(rgd) = lv.vfs.read(p).ok().and_then(|b| poz2_rgd::RgdFile::parse(&b).ok()) else {
+            continue;
+        };
+        let closes = rgd.root.get_path(&["impass_ext", "land"]).and_then(poz2_rgd::RgdValue::as_bool);
+        if rgd.root.get("wall_ext").is_none() || closes != Some(true) {
+            continue;
+        }
+        let stem = poz2_map::walls::prop_stem(p);
+        let is_cover = poz2_map::classify_cover_prop(&stem, folders.folder_of(&stem)).is_some();
+        let is_solid = poz2_map::standing_solid_prop(&stem).is_some();
+        solid += usize::from(is_solid && !is_cover);
+        assert!(
+            is_cover
+                || is_solid
+                || rgd.root.get("vaultable_ext").is_some()
+                || rgd.root.get_path(&["hold_ext", "num_slots"]).is_some(),
+            "{p}: vehicles drive through it"
+        );
+    }
+    assert!(solid > 30, "{solid}");
+}
+
+/// The pipes of the port as reported in issue #133: each stands on the grid, stops a car and
+/// falls to a medium tank.
+#[test]
+fn live_hamburg_pipes_stop_cars_and_fall_to_tanks() {
+    let Some(lv) = crate::combat::veterancy_and_ballistics_tests::live() else {
+        return;
+    };
+    for name in ["6p_port_of_hamburg", "8p_port_of_hamburg"] {
+        let Ok(map) = ScenarioMap::load_from_vfs(&lv.vfs, &format!("{name}.sgb")) else {
+            continue;
+        };
+        let (hw, hh) = (map.info.playable_width * 0.5, map.info.playable_height * 0.5);
+        let nav = NavGrid::from_map(&map);
+        let pipes: Vec<&PlacedEntity> = map
+            .placed_entities
+            .iter()
+            .filter(|e| poz2_map::walls::prop_stem(&e.ebp_name) == "large_pipe")
+            .filter(|e| e.pos[0].abs() < hw && e.pos[2].abs() < hh)
+            .collect();
+        assert!(pipes.len() > 10, "{name}: {} pipes", pipes.len());
+        for pipe in pipes {
+            let solid = nav.solids().iter().find(|s| s.entity_id == pipe.id).copied();
+            let solid = solid.unwrap_or_else(|| panic!("{name}: the pipe at {:?} is thin air", pipe.pos));
+            assert_eq!(solid.tier, CrushTier::Medium);
+            assert!(nav.is_blocked_world_for(solid.x, solid.z, NavAgent::Wheeled), "{name}: {solid:?}");
+            // On a copy: the pipes lie end to end, and a hull takes its neighbours too.
+            let mut rolled = nav.clone();
+            assert!(!rolled.crush_solids_near(solid.x, solid.z, CrushTier::Light).contains(&pipe.id));
+            assert!(rolled.crush_solids_near(solid.x, solid.z, CrushTier::Medium).contains(&pipe.id));
+        }
+    }
 }
 
 /// The ranked pool as `(scenario path, file stem)`.
@@ -1163,11 +1274,23 @@ pub(crate) fn ranked_pool(vfs: &poz2_vfs::Vfs) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Three props that stand on cells the map's own compiled grid closes to fewer hulls than the
+/// blueprint the game ships today, as `(map, stem)`. Thirteen of the fourteen cells still stop
+/// soldiers and light hulls and lie among lighter props (hangar door sections, a brick wall,
+/// concrete slabs); the last is the one cell of a small wired block, open in the grid. The sim
+/// goes by the blueprint.
+const LIGHTER_IN_THE_COMPILED_GRID: [(&str, &str); 3] = [
+    ("6p_angermuende", "concrete_wired_01"),
+    ("8p_west_wall", "hangar_frame_01"),
+    ("highwaybaku", "fuel_container_l_01"),
+];
+
 /// BUG-219 gate on all ranked maps: every solid prop the nav grid stands up closes only
 /// ground retail closes. The game's own compiled passability grid (`WLDI/IMPS`, first
 /// block) has every 1 m cell whose centre lies in one of the sim's boxes closed to
 /// soldiers, and closed to every vehicle class the prop's tier stops. Also pins the count:
-/// 7,754 props of 113 blueprints, 1,254 of them `movement_blocker` boxes.
+/// 9,249 props of 157 blueprints, 1,288 of them plain and shot-only `movement_blocker` boxes.
+/// Fourteen cells of three props ([`LIGHTER_IN_THE_COMPILED_GRID`]) are laxer.
 #[test]
 fn live_m64c_every_solid_prop_closes_ground_retail_closes_on_all_ranked_maps() {
     let Some(lv) = crate::combat::veterancy_and_ballistics_tests::live() else {
@@ -1176,7 +1299,7 @@ fn live_m64c_every_solid_prop_closes_ground_retail_closes_on_all_ranked_maps() {
     let pool = ranked_pool(&lv.vfs);
     assert_eq!(pool.len(), poz2_map::RETAIL_AUTOMATCH_LINEUP.len());
     let mut by_stem: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
-    let (mut cells, mut pieces, mut clumps) = (0usize, 0usize, 0usize);
+    let (mut cells, mut pieces, mut clumps, mut lighter) = (0usize, 0usize, 0usize, 0usize);
     for (path, stem) in &pool {
         let map = ScenarioMap::load_from_vfs(&lv.vfs, path).expect("load map");
         let (retail, _) = poz2_map::load_compiled_impass(&lv.vfs, &map)
@@ -1213,6 +1336,12 @@ fn live_m64c_every_solid_prop_closes_ground_retail_closes_on_all_ranked_maps() {
                     };
                     cells += 1;
                     let closed = poz2_map::compiled_cell_blocks(cell);
+                    if closed < Some(s.tier)
+                        && LIGHTER_IN_THE_COMPILED_GRID.contains(&(stem.as_str(), name.as_str()))
+                    {
+                        lighter += 1;
+                        continue;
+                    }
                     assert!(
                         closed >= Some(s.tier),
                         "{stem}: {name} {} closes ({x}, {z}) for {:?}, retail has {cell:#04x} there",
@@ -1224,6 +1353,10 @@ fn live_m64c_every_solid_prop_closes_ground_retail_closes_on_all_ranked_maps() {
         }
     }
     assert!(cells > 150_000, "retail cells checked: {cells}");
+    assert_eq!(
+        lighter, 14,
+        "cells of the three named props the maps close to fewer hulls"
+    );
     let wire: usize = [
         "barbed_wire_01",
         "barbed_wire_02",
@@ -1240,7 +1373,7 @@ fn live_m64c_every_solid_prop_closes_ground_retail_closes_on_all_ranked_maps() {
     let blockers = (by_stem["movement_blocker"], by_stem["movement_blocker_shot_block_only"]);
     assert_eq!(
         (pieces, clumps, by_stem.len(), blockers, wire),
-        (8071, 3274, 123, (782, 506), 1019),
+        (9249, 3274, 157, (782, 506), 1019),
         "what stands on the ranked maps"
     );
 }

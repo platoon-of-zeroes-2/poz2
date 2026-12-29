@@ -43,7 +43,8 @@ impl Pose {
 pub(crate) enum Piece {
     Splat(StampSplat),
     Strip(StampTrack),
-    /// A road of the map: its sides and ends are soft the way all roads are drawn here.
+    /// A road of the map: its sides are soft the way all roads are drawn here, and so are its
+    /// ends when it has no shades of its own.
     Road(StampTrack),
 }
 
@@ -59,7 +60,7 @@ impl Piece {
 
     /// The map's own decals and roads, in the order they are drawn: one texture after the
     /// other, as they first come up.
-    pub fn of_map(map: &ScenarioMap) -> Vec<Self> {
+    pub fn of_map(vfs: &Vfs, map: &ScenarioMap) -> Vec<Self> {
         fn by_texture<T>(all: impl Iterator<Item = T>, texture: impl Fn(&T) -> &str) -> Vec<T> {
             let mut groups: Vec<(String, Vec<T>)> = Vec::new();
             for one in all {
@@ -85,12 +86,13 @@ impl Piece {
                 order: 0,
             })
         });
-        let roads = by_texture(map.terrain_splines.iter(), |s| &s.texture_stem).into_iter().map(|s| {
+        let shaded = map.terrain_splines.iter().zip(terrain::strip_shades(vfs, map));
+        let roads = by_texture(shaded, |s| &s.0.texture_stem).into_iter().map(|(s, shades)| {
             Self::Road(StampTrack {
                 texture: s.texture_stem.clone(),
                 texels_per_m: s.tex_scale,
                 points: s.points.iter().map(|p| [p.x, p.z, p.width]).collect(),
-                shades: Vec::new(),
+                shades,
                 order: 0,
             })
         });
@@ -447,10 +449,10 @@ impl Ready {
                 let geom = terrain::build_ribbon_geometry_for_strip(&level_ground(), &line, height)?;
                 let is_road = matches!(piece, Piece::Road(_));
                 let cover = |i: usize| match (is_road, tile.has_edge) {
-                    (true, _) => geom.alpha.get(i).copied().unwrap_or(1.0),
+                    (true, _) if t.shades.is_empty() => geom.alpha.get(i).copied().unwrap_or(1.0),
                     (false, true) => 1.0,
-                    // The sides of a road, without the ends: a strip has its own.
-                    (false, false) => terrain::ribbon_side_cover(geom.uvs[i][0]),
+                    // The sides of a road, without the ends: its shades say how those fade.
+                    _ => terrain::ribbon_side_cover(geom.uvs[i][0]),
                 };
                 let triangle = |t: &[u32; 3]| {
                     let i = [t[0], t[1], t[2]].map(|i| i as usize);
@@ -824,6 +826,12 @@ pub(crate) mod tests {
             soft += usize::from(want < 230.0);
         }
         assert!(soft >= 8, "{soft} of its triangles are at its sides or ends");
+        // One with shades of its own comes and goes by them alone.
+        let mut shaded = strip("road", &points, 0);
+        shaded.shades = vec![(0.0, [255; 4]), (0.5, [255, 255, 255, 128]), (1.0, [255, 255, 255, 0])];
+        let (image, _) = picture(canvas, &[Piece::Road(shaded)], &shelf, Finish::Sheet);
+        let cover = |x: f32, z: f32| texel(&canvas, &image, Vec2::new(x, z))[3];
+        assert!(cover(-8.7, 0.0) > 240 && (120..137).contains(&cover(0.0, 1.0)) && cover(8.8, 0.0) < 12);
         // A duckboard with an edge of its own keeps its sides, and fades by its shades alone.
         let mut boards = strip("boards", &points, 0);
         boards.shades = vec![(0.0, [255, 255, 255, 0]), (0.5, [255; 4]), (1.0, [255, 255, 255, 0])];

@@ -3,6 +3,7 @@ name = "poz2-web"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "POZ2 bug-report website (poz2-web): open form, report board, CLI triage"
 
 [[bin]]

@@ -25,6 +25,8 @@ struct FogShade {
 // What little light an unseen thing throws back: neutral, so no flag changes its colour.
 const DARK: vec3<f32> = vec3<f32>(0.0035, 0.0037, 0.0040);
 
+// The height of the sheet's own two triangles, not a bilinear one: where the two differed a
+// bridge deck that ran just over the sheet was shaded twice, in black wedges.
 fn sheet_height(at: vec2<f32>) -> f32 {
     let last = vec2<f32>(textureDimensions(heights)) - 1.0;
     let p = clamp(at, vec2<f32>(0.0), vec2<f32>(1.0)) * last;
@@ -35,7 +37,10 @@ fn sheet_height(at: vec2<f32>) -> f32 {
     let b = textureLoad(heights, vec2<i32>(j.x, i.y), 0).r;
     let c = textureLoad(heights, vec2<i32>(i.x, j.y), 0).r;
     let d = textureLoad(heights, vec2<i32>(j.x, j.y), 0).r;
-    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+    if f.x + f.y <= 1.0 {
+        return a + (b - a) * f.x + (c - a) * f.y;
+    }
+    return d + (c - d) * (1.0 - f.x) + (b - d) * (1.0 - f.y);
 }
 
 @fragment

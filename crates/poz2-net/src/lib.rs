@@ -16,7 +16,9 @@
 pub mod automatch;
 mod chat;
 mod client;
+mod crowd;
 pub mod coh2_import;
+mod custom_rooms;
 pub mod default_server;
 pub mod directory;
 pub mod draft;
@@ -39,6 +41,7 @@ pub mod room_code;
 pub mod room_registry;
 mod server;
 mod session;
+mod session_hub;
 mod session_proto;
 mod sides;
 mod start_countdown;
@@ -52,6 +55,7 @@ pub use automatch::{
 pub use chat::{CHAT_BURST, CHAT_WINDOW_MS, MAX_CHAT_CHARS};
 pub use client::NetClient;
 pub use coh2_import::{Coh2Standings, parse_relic_personal_stat, rank_to_seed_elo};
+pub use custom_rooms::CustomRooms;
 pub use default_server::{DEFAULT_SERVER, default_server_addr};
 pub use directory::{
     BrowserFilter, CommunityDirectory, CommunityServer, DirectoryMsg, LiveMatch, MatchKind, MatchListing, MatchStatus,
@@ -76,12 +80,12 @@ pub use elo::{ELO_K, ELO_START, EloChange, EloEntry, PrivateEloStore, default_da
 pub use host::{DesyncEvent, HostEvent, NetHost};
 pub use peer::{GamePeer, PeerConfig, PeerEvent};
 pub use protocol::{
-    ClientMsg, LobbySlot, MAX_FRAME_BYTES, MAX_PLAYER_TICK_BYTES, MatchLobbyConfig, ModSet, NetMessage, ResyncMsg,
+    ClientMsg, LobbySlot, MAX_FRAME_BYTES, MAX_PLAYER_TICK_BYTES, MatchLobbyConfig, ModSet, NetMessage, ResyncMsg, TuningMods,
     ServerMsg, SlotController, TickBundle, default_ai_level,
 };
 #[cfg(feature = "p2p")]
 pub use p2p::{P2P_ALPN, P2P_CONNECT_TIMEOUT, P2pNetwork, P2pStats, P2pTunnelGuest, P2pTunnelHost};
-pub use room_code::{ROOM_CODE_PREFIX, RoomCode};
+pub use room_code::{ROOM_CODE_PREFIX, RoomCode, SERVER_ROOM_CODE_PREFIX, ServerRoomCode};
 pub use reject::RejectKind;
 pub use room_registry::{
     MAX_ROOM_TICKET_CHARS, ROOM_CODE_TTL, RoomCodeInput, RoomCodeLease, SHORT_ROOM_CODE_LEN, resolve_room_code,
@@ -89,12 +93,13 @@ pub use room_registry::{
 pub use release_sync::{HostReleaseOffer, OfferTrust, local_release_offer};
 pub use server::{GameServer, SessionWatch};
 pub use session::{
-    AutomatchPlan, BroadcastInfo, ConnId, Outbound, ReplayArchive, ReservedSeat, SPECTATOR_DELAY_TICKS, ServerEvent,
-    ServerSeed, SessionConfig, SessionCore, SpectatorPolicy,
+    AutomatchPlan, BroadcastInfo, ConnId, OPENING_HOLD_MS, OPENING_WAIT_MS, Outbound, ReplayArchive, ReservedSeat,
+    SPECTATOR_DELAY_TICKS, ServerEvent, ServerSeed, SessionConfig, SessionCore, SpectatorPolicy,
 };
+pub use session_hub::SessionHub;
 pub use session_proto::{
     NetMsg, PauseVoteTally, ResumePoint, ResyncBase, ResyncReason, SeatStatus, SessionLobby,
-    SessionPhase, SessionSeat, TELESTRATOR_MAX_POINTS, token_digest,
+    SessionPhase, SessionSeat, TELESTRATOR_MAX_POINTS, room_id_of, token_digest,
 };
 pub use sides::{ArmySides, MAX_LOADOUT_PICKS, MapSides, army_conflict, map_sides_swapped};
 pub use start_countdown::START_COUNTDOWN_MS;
@@ -144,7 +149,7 @@ mod tests {
             started: false,
             rules: poz2_sim::MatchRules::default(),
             host_release: None, active_mods: Vec::new(), mod_set_hash: String::new(), stats_hash: String::new(),
-            start_picks: Vec::new(), map_sides_randomized: false, swap_map_sides: false, launch_countdown_ms: None,
+            start_picks: Vec::new(), map_sides_randomized: false, swap_map_sides: false, launch_countdown_ms: None, tuning_mods: Default::default(),
         }
     }
 

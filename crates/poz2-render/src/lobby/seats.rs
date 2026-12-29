@@ -317,8 +317,8 @@ mod tests {
     #[test]
     fn offline_the_player_trades_places_and_takes_an_army_of_the_new_side() {
         let mut state = lobby_of(4);
-        for idx in 1..4 {
-            state.lobby.slots[idx].controller = SlotController::TacticalAi;
+        for slot in &mut state.lobby.slots[1..4] {
+            slot.controller = SlotController::TacticalAi;
         }
         assert_eq!(team_of(&state, "Ann"), Some(0));
         let was = own_place(&state);

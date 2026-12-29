@@ -72,6 +72,10 @@ pub struct SessionSeat {
     /// like a dropped player's by [`SessionLobby::ai_driver`].
     #[serde(default)]
     pub ai_difficulty: Option<u8>,
+    /// The lobby host closed the seat ([`NetMsg::SetSeatAi`]): it is [`SeatStatus::Open`], and
+    /// nobody may sit in it.
+    #[serde(default)]
+    pub closed: bool,
 }
 
 /// Reserved [`SessionSeat::faction_code`] of a seat whose army the receiver may not know
@@ -93,6 +97,11 @@ impl SessionSeat {
     /// [`Self::bulletins`] as retail server ids, like [`Self::commander_ids`].
     pub fn bulletin_ids(&self) -> Vec<u32> {
         Self::ids(&self.bulletins)
+    }
+
+    /// Somebody may still sit down here.
+    pub fn is_free(&self) -> bool {
+        self.status == SeatStatus::Open && !self.closed
     }
 
     fn ids(picks: &[String]) -> Vec<u32> {
@@ -122,7 +131,9 @@ pub struct SessionLobby {
     pub session_id: u64,
     pub team_size: TeamSize,
     pub phase: SessionPhase,
-    /// Ranked scenario stem, such as `"4p_vaux_farmlands"`.
+    /// Scenario stem, such as `"4p_vaux_farmlands"`. A lobby has a map from the start, which its
+    /// host changes with [`NetMsg::SetMap`]; `None` while a draft has yet to settle on one, and
+    /// from servers before v0.96.2 until the match starts.
     #[serde(default)]
     pub map: Option<String>,
     pub seats: Vec<SessionSeat>,
@@ -138,6 +149,9 @@ pub struct SessionLobby {
     /// [`NetMsg::SetMapSides`], and `Rematch { swap_sides: true }` turns it round.
     #[serde(default)]
     pub sides_swapped: bool,
+    /// [`Self::sides_swapped`] is how the server's coin fell, and nobody's choice.
+    #[serde(default)]
+    pub sides_randomized: bool,
     pub match_id: u64,
     pub seed: u64,
     #[serde(default)]
@@ -164,6 +178,18 @@ pub struct SessionLobby {
     /// against the AI.
     #[serde(default)]
     pub is_automatch: bool,
+    /// The build the server runs ([`poz2_version::wire_version`]); empty from one that does not
+    /// say, which is one from before v0.96.2.
+    #[serde(default)]
+    pub server_build: String,
+    /// The match list shows this lobby. One that is not listed is found by its id only
+    /// ([`NetMsg::SetListed`]).
+    #[serde(default = "default_true")]
+    pub listed: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl SessionPhase {
@@ -178,13 +204,21 @@ impl SessionLobby {
     /// This lobby as a player of `team` may see it: until the match locks, every seat of
     /// the other team (open and reserved ones too) has its loadout withheld. The server
     /// applies this before the frame leaves, so a modified client has nothing to read.
+    /// The AI's armies in a custom lobby are its host's to pick and nobody's secret.
     pub fn viewed_from_team(mut self, team: u8) -> Self {
         if self.phase.hides_enemy_loadouts() {
-            for seat in self.seats.iter_mut().filter(|seat| seat.team != team) {
+            let set_up_by_host = |seat: &SessionSeat| !self.is_automatch && seat.ai_difficulty.is_some();
+            for seat in self.seats.iter_mut().filter(|seat| seat.team != team && !set_up_by_host(seat)) {
                 seat.hide_loadout();
             }
         }
         self
+    }
+
+    /// Whether the server is known to run the build `local_wire`, so that it understands every
+    /// message this build has. An older one hangs up on a message it does not know.
+    pub fn same_build(&self, local_wire: &str) -> bool {
+        !self.server_build.is_empty() && poz2_version::builds_match(&self.server_build, local_wire)
     }
 
     pub fn seat(&self, player_id: PlayerId) -> Option<&SessionSeat> {
@@ -339,6 +373,11 @@ pub enum NetMsg {
         /// matchmaker holds for a verified player is given only to their key.
         #[serde(default)]
         pubkey_hex: Option<String>,
+        /// The room meant, as [`crate::room_id_of`] writes it, where one port serves several
+        /// ([`crate::SessionHub`]). `None` takes the server's open custom lobby. A server with one
+        /// room does not look at it, and clients from before v0.96.2 send none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        room_id: Option<String>,
     },
     /// C→S. Faction, commanders and bulletins; kept across rematches. Until the match starts
     /// the server shows them to the sender's own team and to spectators only.
@@ -405,6 +444,27 @@ pub enum NetMsg {
     /// ([`SessionLobby::sides_swapped`]); [`MapSides::Random`] leaves it to the coin of
     /// this lobby's `session_id`. Claimed starts are void when the sides change.
     SetMapSides { sides: MapSides },
+    /// C→S. Lobby host picks the map, by its scenario stem. The server knows no maps, so the
+    /// clients have to say whether they have it. Claimed starts are void. Like the three messages
+    /// after it, only for a server on the same build ([`SessionLobby::same_build`]).
+    SetMap { map: String },
+    /// C→S. Lobby host gives a seat without a person to the AI at level `difficulty` (1..=20),
+    /// with the army `faction` if one is named; or, without a level, opens the seat to people or
+    /// closes it ([`SessionSeat::closed`]).
+    SetSeatAi {
+        player_id: PlayerId,
+        difficulty: Option<u8>,
+        #[serde(default)]
+        faction: Option<String>,
+        #[serde(default)]
+        closed: bool,
+    },
+    /// C→S. Lobby host changes how many seats there are, as far as the people in them fit. If the
+    /// map is not one for that size, another takes its place.
+    SetTeamSize { size: TeamSize },
+    /// C→S. Lobby host shows the lobby in the match list or takes it off
+    /// ([`SessionLobby::listed`]). Whoever is in it stays.
+    SetListed { listed: bool },
     /// C→S, in the lobby: the lobby host decides whether anybody may watch, and how closely.
     /// Turning it off sends the spectators away. S→C, to the players: what applies, on every change
     /// and after a [`NetMsg::Welcome`] unless it is the default. A server older than the message
@@ -503,6 +563,14 @@ pub enum NetMsg {
     /// S→C. Everybody plays the same match again, or is gone; a pause that was only for this ends
     /// with the [`NetMsg::TacticalPause`] that follows.
     DesyncResolved { tick: u64 },
+    /// C→S. This player has read the map of match `match_id` ([`SessionLobby::match_id`]) and sees
+    /// the battlefield. The first tick waits for it ([`crate::SessionConfig::opening_hold_ms`]).
+    /// Only for a server on the same build.
+    WorldReady { match_id: u64 },
+    /// S→C, to the players: every battlefield stands, or has been waited for long enough, and the
+    /// first tick comes in `ms`. A player who returns meanwhile is told what is left. Only for a
+    /// client on the server's build.
+    OpeningCount { ms: u32 },
     /// C→S. This player's world is wrong, or looks it: send the match's
     /// ([`NetMsg::ResyncSnapshot`]). Ignored while one is on its way.
     RequestResync,
@@ -560,6 +628,12 @@ pub enum NetMsg {
     Pong { seq: u32 },
     /// S→C.
     Error { message: String },
+}
+
+/// How a session goes by in match lists, in [`crate::DirectoryMsg::MatchFound`] and in a
+/// [`NetMsg::Hello`].
+pub fn room_id_of(session_id: u64) -> String {
+    format!("{session_id:016x}")
 }
 
 /// Token check value a failover host can verify without ever seeing the token.
@@ -672,6 +746,11 @@ mod tests {
         .unwrap();
         assert!(!lobby.is_automatch && lobby.automatch_countdown_ms.is_none());
         assert!(lobby.seats[0].card.is_none() && lobby.seats[0].ai_difficulty.is_none());
+        // From before v0.96.2: every lobby was listed, and no build is known.
+        assert!(lobby.listed && !lobby.sides_randomized && lobby.seats[0].is_free());
+        assert!(!lobby.same_build("") && !lobby.same_build(&poz2_version::wire_version()));
+        let ai = read(r#"{"SetSeatAi":{"player_id":2,"difficulty":null}}"#);
+        assert_eq!(ai, NetMsg::SetSeatAi { player_id: 2, difficulty: None, faction: None, closed: false });
     }
 
     #[test]

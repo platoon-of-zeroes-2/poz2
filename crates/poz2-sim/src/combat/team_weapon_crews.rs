@@ -237,7 +237,7 @@ impl SimWorld {
                 s.last_combat_tick = Some(self.tick);
                 s.firing_reveal_ticks = crate::FIRING_REVEAL_TICKS;
             }
-            let (cover, negative) = self.effective_cover_against(&target, sq.x, sq.z);
+            let (cover, negative) = self.cover_against_shot(&target, sq.x, sq.z, weapon.point_blank);
             let (cov_acc, cov_dmg, _) =
                 weapon.received_cover_mods_on(target.garrisoned_in.is_some(), cover, negative);
             let (supp_acc, supp_dmg) = target_suppression_mods(&weapon, target.suppression_state());

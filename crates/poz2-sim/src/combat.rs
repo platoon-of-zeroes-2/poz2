@@ -75,6 +75,8 @@ pub mod team_weapon_crews;
 pub mod team_weapon_pack_up;
 #[cfg(test)]
 pub(crate) mod veterancy_and_ballistics_tests;
+#[cfg(test)]
+mod vehicle_flame_tests;
 pub mod veterancy_progress;
 pub mod weapon_cycle;
 #[cfg(test)]

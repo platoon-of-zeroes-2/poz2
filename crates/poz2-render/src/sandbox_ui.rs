@@ -230,9 +230,7 @@ fn chosen_squads(ctrl: &PlayerControlState) -> Vec<SquadId> {
 /// The squad whose fire the inspector reads.
 fn reading_attacker(world: &SimWorld, ctrl: &PlayerControlState) -> Option<SquadId> {
     let alive = |id: &SquadId| world.squads.get(id).is_some_and(|s| s.models > 0);
-    ctrl.subselection_focus
-        .filter(|id| ctrl.selected.contains(id) && alive(id))
-        .or_else(|| ctrl.selected.iter().copied().filter(alive).min())
+    ctrl.focus_order().into_iter().find(alive)
 }
 
 /// The enemy under the cursor, else the one the squad was told to attack.
@@ -265,7 +263,7 @@ fn reading_target(sim: &SimResource, ctrl: &PlayerControlState, attacker: SquadI
 
 /// Typing in the search field. It runs before anything reads the keyboard and leaves no key
 /// behind, so a name typed here is never a hotkey.
-fn type_search(mut ui: ResMut<SandboxUi>, mut keys: ResMut<ButtonInput<KeyCode>>, mut typed: EventReader<KeyboardInput>) {
+pub(crate) fn type_search(mut ui: ResMut<SandboxUi>, mut keys: ResMut<ButtonInput<KeyCode>>, mut typed: EventReader<KeyboardInput>) {
     if !ui.typing {
         typed.clear();
         // Escape puts the armed unit down before it means anything else.
@@ -1293,7 +1291,7 @@ mod tests {
     #[test]
     fn the_panel_and_the_inspector_fit_at_every_resolution() {
         for (w, h) in SCREENS {
-            let (rows, short) = check_fit(w, h, HudScale::Auto, MinimapSize::Large);
+            let (rows, short) = check_fit(w, h, HudScale::Auto, MinimapSize::Compact);
             assert!(rows >= if h > 1000.0 { ROWS } else { FEWEST_ROWS }, "{w}x{h}: {rows} rows");
             assert!(!short, "{w}x{h}: all of it at once");
             // The largest minimap may cost it some rows, never the room it needs.

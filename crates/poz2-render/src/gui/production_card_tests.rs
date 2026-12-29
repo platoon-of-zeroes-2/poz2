@@ -85,33 +85,35 @@ fn every_production_card_gives_each_tile_its_own_key() {
     assert!(wrong.is_empty(), "{} shared keys on {cards} cards:\n{}", wrong.len(), wrong.join("\n"));
 }
 
-/// The Company Command Post: Centaur on `E`, Comet (Hammer) and Churchill (Anvil) on `R`.
+/// The Company Command Post on its retail cells (#95): Centaur first in the top row, Comet
+/// (Hammer) and Churchill (Anvil) side by side in the bottom one. They were packed after each
+/// other on `E` and `R`.
 #[test]
 fn centaur_comet_and_churchill_have_their_own_keys() {
-    for (spec, tank) in [
-        (BuildingTech::BritishHammerSpec, "comet_tank_squad_mp"),
-        (BuildingTech::BritishAnvilSpec, "churchill_default_squad_mp"),
+    for (spec, tank, letter) in [
+        (BuildingTech::BritishHammerSpec, "comet_tank_squad_mp", "Z"),
+        (BuildingTech::BritishAnvilSpec, "churchill_default_squad_mp", "X"),
     ] {
         let mut w = world(Faction::British);
         let post = stand(&mut w, BuildingKind::MotorPool);
         w.players[0].building_techs.insert(spec);
         let tiles = hud_tiles(&w, building_selected(post));
         let key = |sbps| tiles.iter().find(|t| t.0 == GuiAction::ProduceRetail(sbps)).and_then(|t| t.2);
-        assert_eq!(key("centaur_aa_mk2_squad_mp"), retail_grid_slot("E"), "{tiles:?}");
-        assert_eq!(key(tank), retail_grid_slot("R"), "{tiles:?}");
+        assert_eq!(key("centaur_aa_mk2_squad_mp"), retail_grid_slot("Q"), "{tiles:?}");
+        assert_eq!(key(tank), retail_grid_slot(letter), "{tiles:?}");
     }
 }
 
-/// The Platoon Command Post: the medics on `R`, the Assault Officer on row 2 behind the base
-/// guns. They shared `R`, so the keyboard could only ever train one of the two.
+/// The Platoon Command Post: the medics on the first retail cell, the Assault Officer on the
+/// third (#95). They once shared `R`, so the keyboard could only ever train one of the two.
 #[test]
 fn the_medics_and_the_assault_officer_have_their_own_keys() {
     let mut w = world(Faction::British);
     let post = stand(&mut w, BuildingKind::Barracks);
     let tiles = hud_tiles(&w, building_selected(post));
     let key = |sbps| tiles.iter().find(|t| t.0 == GuiAction::ProduceRetail(sbps)).and_then(|t| t.2);
-    assert_eq!(key("brit_medic_squad_mp"), retail_grid_slot("R"), "{tiles:?}");
-    assert_eq!(key("air_support_officer_squad_mp"), retail_grid_slot("S"), "{tiles:?}");
+    assert_eq!(key("brit_medic_squad_mp"), retail_grid_slot("Q"), "{tiles:?}");
+    assert_eq!(key("air_support_officer_squad_mp"), retail_grid_slot("E"), "{tiles:?}");
     assert!(key_clashes(&w, post).is_empty(), "{:?}", key_clashes(&w, post));
 }
 
@@ -184,8 +186,7 @@ fn forward_assembly(w: &mut SimWorld) -> u32 {
     id
 }
 
-/// Advanced Assembly: the Repair Station tile (E, 100 MP and 45 munitions) appears with the
-/// card, a click buys it, it counts up to DONE, and the three upgrades exclude each other.
+/// Advanced Assembly: the Repair Station tile (100 MP and 45 munitions) appears with the card, a click buys it, it counts up until only the checkmark is left, and the three upgrades exclude each other.
 #[test]
 fn advanced_assembly_sells_the_repair_station() {
     let tile = GuiAction::UpgradeAssemblyRepair;
@@ -200,10 +201,10 @@ fn advanced_assembly_sells_the_repair_station() {
     w.players[0].doctrine_unlocks.insert(card.rgd_path.into());
     let tiles = hud_tiles(&w, ctrl());
     assert_eq!(badge(&tiles, tile), Some("45M"), "{tiles:?}");
-    assert_eq!(tiles.iter().find(|t| t.0 == tile).unwrap().2, retail_grid_slot("E"));
+    assert!(tiles.iter().find(|t| t.0 == tile).unwrap().2.is_some(), "a key: {tiles:?}");
     assert!(badge(&tiles, medic).is_some(), "beside the other two");
     let (title, body) = build_better_info_tooltip(&w, 0, &ctrl(), tile).unwrap();
-    assert_eq!(title, "Repair Station [E]");
+    assert_eq!(title, "Repair Station");
     assert!(body.contains("100 Manpower, 45 Munitions") && body.contains("25s"), "{body}");
 
     w.players[0].resources.munitions = 40.0;
@@ -228,7 +229,7 @@ fn advanced_assembly_sells_the_repair_station() {
     assert_eq!(badge(&hud_tiles(&w, ctrl()), tile), Some("50%"));
     assert!(m66b_tile_progress(&w, 0, &ctrl(), tile).is_some());
     step_secs(&mut w, 13.0);
-    assert_eq!(badge(&hud_tiles(&w, ctrl()), tile), Some("DONE"));
+    assert_eq!(badge(&hud_tiles(&w, ctrl()), tile), Some(""));
     assert!(tile_done(&w, 0, &ctrl(), tile));
 
     // The other way round: medics first lock the repair station.
@@ -271,7 +272,6 @@ fn information_icons_do_not_pose_as_keys() {
         let id = wear(&mut w, &kit.sbps);
         let ctrl = selected(&[id]);
         let card = KitCard::of(&w, 0, &ctrl);
-        let letters = kit_ability_letters(&card.abilities);
         for (i, t) in card.abilities.iter().enumerate() {
             let stem = &t.view.spec.stem;
             let informs = tile_only_informs(&w, 0, &card, GuiAction::ActivateKitAbility(i));
@@ -282,7 +282,7 @@ fn information_icons_do_not_pose_as_keys() {
             }
             icons.insert(stem.clone());
             assert_eq!(kit_ability_click(&w, 0, &ctrl, &card, i), KitAbilityClick::Refused, "{stem}");
-            assert!(!kit_ability_enabled(&card, i) && letters[i].is_none(), "{stem}");
+            assert!(!kit_ability_enabled(&card, i), "{stem}");
             let (_, body) = kit_tile_tooltip(&w.stats, &ctrl, &card, GuiAction::ActivateKitAbility(i)).unwrap();
             assert!(body.contains("nothing to click") && !body.contains("Click to"), "{stem}: {body}");
         }
@@ -304,6 +304,14 @@ fn information_icons_do_not_pose_as_keys() {
         };
         let want: Vec<usize> = (0..card.abilities.len()).filter(|&i| card.abilities[i].is_info()).collect();
         assert_eq!(infos(&mut app), want, "{}", kit.sbps);
+        // An icon has no key, not even the letter of the cell it stands on.
+        let world = app.world_mut();
+        let mut texts = world.query::<(&TileHotkeyText, &tile_keys::TileKey, &Text)>();
+        for (tag, key, text) in texts.iter(world) {
+            if matches!(tag.0, GuiAction::ActivateKitAbility(i) if want.contains(&i)) {
+                assert!(key.0.is_none() && text.0.is_empty(), "{} {:?}: {}", kit.sbps, tag.0, text.0);
+            }
+        }
         app.world_mut().resource_mut::<PlayerControlState>().selected.clear();
         app.update();
         assert!(infos(&mut app).is_empty(), "{}: the pool goes back to keys", kit.sbps);

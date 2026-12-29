@@ -141,7 +141,6 @@ fn house(id: u32, x: f32, z: f32, half_w: f32, half_d: f32) -> WorldBuilding {
         radius: half_w.max(half_d),
         hp: 1000.0,
         max_hp: 1000.0,
-        occupant: None,
         destroyed: false,
         num_slots: 6,
         num_squad_slots: 1,
@@ -996,6 +995,236 @@ fn squads_can_be_ordered_to_destroy_an_abandoned_team_weapon() {
         !w.dropped_weapons.iter().any(|d| d.id == 5151),
         "the gun was destroyed"
     );
+}
+
+/// An empty gun of the Wehrmacht at `(x, z)`.
+fn empty_gun(w: &mut SimWorld, id: u32, x: f32, z: f32) {
+    w.dropped_weapons.push(DroppedWeapon {
+        id,
+        role: SquadRole::MachineGun,
+        faction: Faction::Wehrmacht,
+        x,
+        z,
+        hp: 350.0,
+        max_hp: 350.0,
+        yaw: 0.0,
+        display_name: "MG42".into(),
+        weapon: None,
+        retail_squad: String::new(),
+    });
+}
+
+fn drop_hp(w: &SimWorld, id: u32) -> f32 {
+    w.dropped_weapons
+        .iter()
+        .find(|d| d.id == id)
+        .map_or(0.0, |d| d.hp)
+}
+
+/// An anti-tank gun down and ready, looking along +z.
+fn at_gun_down(w: &mut SimWorld, pid: PlayerId, x: f32, z: f32) -> SquadId {
+    let id = unit(w, pid, SquadRole::AtGun, x, z);
+    let sq = w.squads.get_mut(&id).unwrap();
+    sq.setup_progress = 1.0;
+    sq.packup_timer_secs = 0.0;
+    id
+}
+
+/// Issue #141: on an attack-move the gun used to fire at the empty gun until it broke, with a
+/// tank in front of it.
+#[test]
+fn an_at_gun_on_attack_move_shoots_the_tank_not_the_empty_gun() {
+    let mut w = world(Faction::Soviet, Faction::Wehrmacht);
+    let gun = at_gun_down(&mut w, 0, 0.0, 0.0);
+    empty_gun(&mut w, 5151, 3.0, 15.0);
+    let tank = unit(&mut w, 1, SquadRole::LightTank, 0.0, 30.0);
+    w.squads.get_mut(&tank).unwrap().hold_fire = true;
+    let before = hp(&w, tank);
+    w.apply_commands(
+        0,
+        &[SimCommand::AttackMove {
+            squad_id: gun,
+            x: 0.0,
+            z: 60.0,
+        }],
+    );
+    for _ in 0..(30 * SIM_TICK_HZ) {
+        w.step();
+        assert_eq!(drop_hp(&w, 5151), 350.0, "the empty gun is left alone");
+        if hp(&w, tank) < before {
+            return;
+        }
+    }
+    panic!("the tank was never hit");
+}
+
+#[test]
+fn attack_move_passes_an_empty_gun() {
+    for role in [SquadRole::AtGun, SquadRole::LightTank] {
+        let mut w = world(Faction::Soviet, Faction::Wehrmacht);
+        let id = unit(&mut w, 0, role, 0.0, 0.0);
+        empty_gun(&mut w, 5151, 6.0, 15.0);
+        w.apply_commands(
+            0,
+            &[SimCommand::AttackMove {
+                squad_id: id,
+                x: 0.0,
+                z: 30.0,
+            }],
+        );
+        for _ in 0..(90 * SIM_TICK_HZ) {
+            w.step();
+            assert!(
+                !w.last_shots.iter().any(|s| s.shooter_id == Some(id)),
+                "{role:?} shoots at nothing"
+            );
+        }
+        assert_eq!(drop_hp(&w, 5151), 350.0, "{role:?}");
+        let z = w.squads[&id].z;
+        assert!((z - 30.0).abs() < 4.0, "{role:?} got to {z}");
+    }
+}
+
+/// Told to break an empty gun beside it, an anti-tank gun turns its trails first and a
+/// casemate its hull: they used to fire at once, sideways.
+#[test]
+fn an_ordered_gun_turns_before_it_shoots_an_empty_gun() {
+    for casemate in [false, true] {
+        let mut w = world(Faction::Wehrmacht, Faction::Soviet);
+        let id = if casemate {
+            stug(&mut w, 0.0, 0.0)
+        } else {
+            at_gun_down(&mut w, 0, 0.0, 0.0)
+        };
+        empty_gun(&mut w, 5151, 20.0, 0.0);
+        w.apply_commands(
+            0,
+            &[SimCommand::AttackDrop {
+                squad_id: id,
+                drop_id: 5151,
+            }],
+        );
+        w.step();
+        assert_eq!(drop_hp(&w, 5151), 350.0, "no shot on the first tick");
+        let mut shots = 0;
+        for _ in 0..(90 * SIM_TICK_HZ) {
+            w.step();
+            let sq = &w.squads[&id];
+            let off = |yaw: f32| wrap_angle(std::f32::consts::FRAC_PI_2 - yaw).abs();
+            for _ in w.last_shots.iter().filter(|s| s.shooter_id == Some(id)) {
+                shots += 1;
+                assert!(off(sq.turret_yaw) < 0.13, "barrel {} off", off(sq.turret_yaw));
+                let arc = vehicle_casemate_half_arc_rad(sq)
+                    .unwrap_or_else(|| crate::crewed_weapon_half_arc(sq));
+                assert!(off(sq.facing_yaw) <= arc + 0.13, "carriage {} off", off(sq.facing_yaw));
+            }
+        }
+        assert!(shots > 0);
+        assert_eq!(drop_hp(&w, 5151), 0.0, "casemate {casemate}: it broke");
+    }
+}
+
+/// A StuG III of player 0 at `(x, z)`, looking along +z.
+fn stug(w: &mut SimWorld, x: f32, z: f32) -> SquadId {
+    let id = unit(w, 0, SquadRole::LightTank, x, z);
+    let sq = w.squads.get_mut(&id).unwrap();
+    sq.retail_squad = "stug_iii_squad_mp".into();
+    assert!(vehicle_casemate_half_arc_rad(sq).is_some(), "a casemate");
+    id
+}
+
+/// A new target calls off the sandbags: the hull used to swing between the two and the gun
+/// fired at neither.
+#[test]
+fn an_order_onto_an_empty_gun_ends_the_attack_on_a_defence() {
+    for abandoned in [false, true] {
+        let mut w = world(Faction::Wehrmacht, Faction::Soviet);
+        let id = stug(&mut w, 0.0, 0.0);
+        w.field_defenses.push(defense(
+            77,
+            1,
+            Faction::Soviet,
+            FieldDefenseKind::TankTrap,
+            20.0,
+            0.0,
+            1.0,
+        ));
+        w.field_defenses.last_mut().unwrap().hp = 1.0e6;
+        empty_gun(&mut w, 5151, 0.0, 20.0);
+        assert!(w.order_attack_field_defense(0, id, 77));
+        steps(&mut w, 5.0);
+        let order = if abandoned {
+            SimCommand::AttackAbandonedWeapon {
+                squad_id: id,
+                weapon_id: 5151,
+            }
+        } else {
+            SimCommand::AttackDrop {
+                squad_id: id,
+                drop_id: 5151,
+            }
+        };
+        w.apply_commands(0, &[order]);
+        steps(&mut w, 60.0);
+        assert_eq!(drop_hp(&w, 5151), 0.0, "abandoned {abandoned}: it stands");
+    }
+}
+
+/// So does a casemate told to break sandbags beside it.
+#[test]
+fn a_casemate_turns_before_an_ordered_shot_at_a_defence() {
+    let mut w = world(Faction::Wehrmacht, Faction::Soviet);
+    let id = stug(&mut w, 0.0, 0.0);
+    w.field_defenses.push(defense(
+        77,
+        1,
+        Faction::Soviet,
+        FieldDefenseKind::Sandbags,
+        20.0,
+        0.0,
+        1.0,
+    ));
+    let arc = vehicle_casemate_half_arc_rad(&w.squads[&id]).unwrap();
+    assert!(w.order_attack_field_defense(0, id, 77));
+    let mut turned_first = false;
+    for _ in 0..(60 * SIM_TICK_HZ) {
+        w.step();
+        let off = wrap_angle(std::f32::consts::FRAC_PI_2 - w.squads[&id].facing_yaw).abs();
+        if w.last_shots.iter().any(|s| s.shooter_id == Some(id)) {
+            assert!(turned_first && off <= arc + 0.13, "fired {off} off its bow");
+            return;
+        }
+        turned_first |= off > arc;
+    }
+    panic!("it never fired");
+}
+
+/// Retail lets no unit pick an empty team weapon as a target of its own.
+#[test]
+fn live_every_team_weapon_is_shot_by_order_only() {
+    let Some(l) = crate::combat::veterancy_and_ballistics_tests::live() else {
+        return;
+    };
+    let mut seen = 0;
+    for e in l.vfs.iter() {
+        let path = e.vfs_path.as_str();
+        if !path.starts_with("attrib/ebps/races/")
+            || !path.contains("/team_weapons/")
+            || !path.ends_with("_mp.rgd")
+        {
+            continue;
+        }
+        let root = l.rgd(path).root;
+        let Some(how) = root
+            .get_path(&["type_ext", "weapon_targeting"])
+            .and_then(poz2_rgd::RgdValue::as_str)
+        else {
+            continue;
+        };
+        assert_eq!(how, "manual_only", "{path}");
+        seen += 1;
+    }
+    assert!(seen >= 20, "only {seen} team weapons read");
 }
 
 // ---- 12. Breached houses --------------------------------------------------------------

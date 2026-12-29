@@ -4,12 +4,12 @@ use std::collections::BTreeSet;
 use crate::garrison::house_breaches::BREACH_NORTH;
 use crate::*;
 
-const HOUSE: u32 = 9300;
-const HOUSE_Z: f32 = -60.0;
+pub(super) const HOUSE: u32 = 9300;
+pub(super) const HOUSE_Z: f32 = -60.0;
 /// The house looks at its enemy across this much open ground (m).
-const GAP_M: f32 = 18.0;
+pub(super) const GAP_M: f32 = 18.0;
 
-fn world() -> SimWorld {
+pub(super) fn world() -> SimWorld {
     SimWorld::from_map_with_setup(
         gameplay_tests::test_map(false),
         ArmyStatsDb::defaults(),
@@ -18,7 +18,7 @@ fn world() -> SimWorld {
 }
 
 /// A 12 x 6 m house whose only openings are `north` windows in its north wall.
-fn hut(w: &mut SimWorld, north: usize) {
+pub(super) fn hut(w: &mut SimWorld, north: usize) {
     let slot = |x: f32, z: f32, out| GarrisonSlotMarker { pos: [x, 0.25, z], out };
     let mut window_markers: Vec<_> = (0..north)
         .map(|i| slot((i as f32 + 0.5) / north as f32 * 10.0 - 5.0, 3.0, (0.0, 1.0)))
@@ -44,7 +44,7 @@ fn hut(w: &mut SimWorld, north: usize) {
     });
 }
 
-fn put(w: &mut SimWorld, id: SquadId, x: f32, z: f32) {
+pub(super) fn put(w: &mut SimWorld, id: SquadId, x: f32, z: f32) {
     gameplay_tests::place(w, id, x, z);
     w.squads.get_mut(&id).unwrap().order = OrderKind::None;
 }
@@ -61,7 +61,7 @@ fn shooter(w: &mut SimWorld, role: SquadRole) -> SquadId {
 }
 
 /// An enemy squad that cannot die and never shoots.
-fn dummy(w: &mut SimWorld, role: SquadRole, x: f32, z: f32) -> SquadId {
+pub(super) fn dummy(w: &mut SimWorld, role: SquadRole, x: f32, z: f32) -> SquadId {
     let id = w.spawn_squad(1, role).unwrap();
     put(w, id, x, z);
     let sq = w.squads.get_mut(&id).unwrap();
@@ -229,7 +229,7 @@ fn a_flamethrower_holds_the_window_only_within_its_range() {
         hut(&mut w, 1);
         let con = six_conscripts(&mut w);
         let sq = w.squads.get_mut(&con).unwrap();
-        let weapon = roks3_flamethrower(&sq.weapon);
+        let weapon = crate::stats::retail_slot_weapon("flamethrower_roks3_mp").unwrap();
         let range = weapon.range_far;
         assert_eq!(gap < range, flame);
         sq.slot_weapons.push(SlotWeapon {

@@ -19,10 +19,10 @@ use crate::ordnance_flight::{RoundBody, RoundPlan, trail_points};
 use crate::munitions::Munition;
 use crate::units::ExplosionFxLayer;
 use crate::{
-    AtRoundSlug, CombatVfxParticle, CombatVfxState, KIT_FLARE_POP_M, MapScopedEntity, MuzzleLightPool, PuffSpec, SharedAssets,
+    AtRoundSlug, CombatVfxParticle, CombatVfxState, MapScopedEntity, MuzzleLightPool, PuffSpec, SharedAssets,
     SimPoseInterpolation,
     SimResource, SmokeTone, TracerRound, TANK_LOB_MUZZLE_HEIGHT_M, TANK_LOB_MUZZLE_REACH_M, flight_height, gun_shell_pose_at,
-    munition_meshes, ordnance_models, pov_team, projectile_seen, spawn_ground_dust, spawn_volumetric_puff, tank_lob_shell_timing,
+    gun_shells, munition_meshes, ordnance_models, pov_team, projectile_seen, spawn_ground_dust, spawn_volumetric_puff, tank_lob_shell_timing,
 };
 
 /// The kinds of flying round that wear a drawn shell and a smoke trail.
@@ -69,16 +69,17 @@ const TRAIL_PUFFS_PER_FRAME: usize = 8;
 
 /// A mortar bomb leaves a faint thread, a howitzer shell a ribbon, a super-heavy a rope. A
 /// 75 mm shell is a small, quick, clean round and leaves next to nothing (issue #81).
-pub(crate) fn trail_smoke(body: RoundBody, offmap: bool) -> TrailSmoke {
+pub(crate) fn trail_smoke(plan: &RoundPlan) -> TrailSmoke {
     let s = |gap_m, life_secs, start_m, end_m, opacity| TrailSmoke { gap_m, life_secs, start_m, end_m, opacity };
-    let mut t = match body {
+    let mut t = match plan.body {
+        RoundBody::HeavyShell if plan.from_gun => s(1.6, 0.8, 0.1, 0.5, 0.26),
         RoundBody::MortarBomb => s(1.1, 1.1, 0.14, 0.62, 0.42),
         RoundBody::LightShell => s(2.4, 0.5, 0.06, 0.26, 0.2),
         RoundBody::HeavyShell | RoundBody::Rocket => s(1.5, 1.2, 0.24, 1.15, 0.42),
         RoundBody::SuperHeavyShell => s(1.9, 1.7, 0.42, 2.1, 0.5),
         RoundBody::Bomb => s(2.6, 0.7, 0.16, 0.6, 0.2),
     };
-    if offmap {
+    if plan.flight.offmap {
         // Three times as fast as a round lobbed across the map.
         t.gap_m *= 1.5;
     }
@@ -86,21 +87,23 @@ pub(crate) fn trail_smoke(body: RoundBody, offmap: bool) -> TrailSmoke {
 }
 
 /// Length (m) of the thin retail shell-trail streak behind a round.
-fn streak_len_m(body: RoundBody, offmap: bool) -> f32 {
-    let len = match body {
+fn streak_len_m(plan: &RoundPlan) -> f32 {
+    let len = match plan.body {
+        RoundBody::HeavyShell if plan.from_gun => GUN_SHELL_WISP_M,
         RoundBody::MortarBomb => 2.4,
         RoundBody::LightShell => 1.3,
         RoundBody::HeavyShell | RoundBody::Rocket => 4.5,
         RoundBody::SuperHeavyShell => 6.0,
         RoundBody::Bomb => 1.4,
     };
-    if offmap { len * 1.4 } else { len }
+    if plan.flight.offmap { len * 1.4 } else { len }
 }
 
 /// Size of the glowing base behind a round; a bomb and a finned mortar bomb barely glow, and
 /// a light shell shows only the spot of its tracer.
-fn base_glow(body: RoundBody) -> Option<Vec3> {
-    match body {
+fn base_glow(plan: &RoundPlan) -> Option<Vec3> {
+    match plan.body {
+        RoundBody::HeavyShell if plan.from_gun => Some(GUN_SHELL_TRACER),
         RoundBody::MortarBomb => Some(Vec3::new(0.05, 0.05, 0.34)),
         RoundBody::LightShell => Some(Vec3::new(0.03, 0.03, 0.2)),
         RoundBody::HeavyShell | RoundBody::Rocket => Some(Vec3::new(0.06, 0.06, 1.0)),
@@ -112,8 +115,10 @@ fn base_glow(body: RoundBody) -> Option<Vec3> {
 /// Width and length (m) of the glowing streak that marks a lobbed round's arc from the
 /// tactical camera; an aircraft's bomb falls dark, a rocket has its flame, and a light shell
 /// only its tracer: the streak read as a fireball crossing the map (issue #81).
-fn arc_glow_m(body: RoundBody) -> Option<Vec2> {
-    match body {
+fn arc_glow_m(plan: &RoundPlan) -> Option<Vec2> {
+    match plan.body {
+        // #132: with the streak and a metre of fire at its base it read as a rocket.
+        RoundBody::HeavyShell if plan.from_gun => None,
         RoundBody::MortarBomb => Some(Vec2::new(0.18, 2.2)),
         RoundBody::HeavyShell => Some(Vec2::new(0.24, 3.2)),
         RoundBody::SuperHeavyShell => Some(Vec2::new(0.36, 4.6)),
@@ -125,10 +130,10 @@ fn arc_glow_m(body: RoundBody) -> Option<Vec2> {
 fn round_mesh(
     shared: &SharedAssets,
     ordnance: Option<&ordnance_models::OrdnanceArt>,
-    body: RoundBody,
+    plan: &RoundPlan,
 ) -> (Handle<Mesh>, Handle<StandardMaterial>, f32) {
     let steel = || shared.mat_munition_steel.clone();
-    match body {
+    match plan.body {
         RoundBody::MortarBomb => (
             shared.munition_mortar_mesh.clone(),
             ordnance.and_then(|o| o.mortar_shell_material.clone()).unwrap_or_else(steel),
@@ -138,6 +143,11 @@ fn round_mesh(
             shared.munition_gun_shell_mesh.clone(),
             ordnance.and_then(|o| o.gun_shell_material.clone()).unwrap_or_else(steel),
             munition_meshes::DRAWN_GUN_SHELL_LEN_M,
+        ),
+        RoundBody::HeavyShell if plan.from_gun => (
+            shared.munition_blunt_shell_mesh.clone(),
+            shared.mat_artillery_shell.clone(),
+            munition_meshes::DRAWN_HEAVY_SHELL_LEN_M,
         ),
         RoundBody::HeavyShell | RoundBody::SuperHeavyShell | RoundBody::Rocket => (
             shared.munition_heavy_shell_mesh.clone(),
@@ -183,30 +193,35 @@ fn spawn_round_body(
     let mut tf = Transform::from_translation(pos).with_scale(Vec3::splat(scale));
     point_nose(&mut tf, dir);
     let root = commands.spawn((tf, if visible { Visibility::Inherited } else { Visibility::Hidden })).id();
-    let (mesh, mat, len) = round_mesh(shared, ordnance, plan.body);
+    let (mesh, mat, len) = round_mesh(shared, ordnance, plan);
     let head =
         commands.spawn((Mesh3d(mesh), MeshMaterial3d(mat), Transform::IDENTITY, bevy::pbr::NotShadowCaster)).id();
     commands.entity(root).add_child(head);
-    if let Some(size) = base_glow(plan.body) {
-        let glow = commands
-            .spawn((
-                Mesh3d(shared.vfx_sphere_mesh.clone()),
-                MeshMaterial3d(shared.mat_round_glow.clone()),
-                // `vfx_sphere_mesh` is a metre across: half of it hides in the base.
-                Transform::from_xyz(0.0, 0.0, len * 0.5 + size.z * 0.25).with_scale(size),
-                bevy::pbr::NotShadowCaster,
-                bevy::pbr::NotShadowReceiver,
-            ))
-            .id();
-        commands.entity(root).add_child(glow);
+    if let Some(size) = base_glow(plan) {
+        spawn_base_glow(commands, shared, root, size, len);
     }
     if let Some(fx) = fx {
-        battle_fx::attach_shell_trail(commands, fx, root, streak_len_m(plan.body, plan.flight.offmap) / scale);
-        if let Some(size) = arc_glow_m(plan.body) {
+        battle_fx::attach_shell_trail(commands, fx, root, streak_len_m(plan) / scale);
+        if let Some(size) = arc_glow_m(plan) {
             battle_fx::attach_round_glow(commands, fx, root, size / scale);
         }
     }
     root
+}
+
+/// The hot base of a round `len` m long, a child of its body.
+fn spawn_base_glow(commands: &mut Commands, shared: &SharedAssets, root: Entity, size: Vec3, len: f32) {
+    let glow = commands
+        .spawn((
+            Mesh3d(shared.vfx_sphere_mesh.clone()),
+            MeshMaterial3d(shared.mat_round_glow.clone()),
+            // `vfx_sphere_mesh` is a metre across: half of it hides in the base.
+            Transform::from_xyz(0.0, 0.0, len * 0.5 + size.z * 0.25).with_scale(size),
+            bevy::pbr::NotShadowCaster,
+            bevy::pbr::NotShadowReceiver,
+        ))
+        .id();
+    commands.entity(root).add_child(glow);
 }
 
 fn point_nose(tf: &mut Transform, dir: Vec3) {
@@ -242,7 +257,7 @@ fn fly_body(
     let Some(from) = trail.last_pos.replace(pos).filter(|p| p.distance(pos) < 25.0) else {
         return;
     };
-    let smoke = trail_smoke(plan.body, plan.flight.offmap);
+    let smoke = trail_smoke(plan);
     for (k, at) in trail_points(from, pos, smoke.gap_m, &mut trail.carry_m, TRAIL_PUFFS_PER_FRAME).into_iter().enumerate() {
         let spec = PuffSpec::new(SmokeTone::CoolGray, smoke.life_secs, smoke.start_m, smoke.end_m)
             .vel(-dir * 0.5 + Vec3::Y * 0.12)
@@ -444,9 +459,9 @@ pub(crate) fn kit_round(world: &SimWorld, imp: &KitImpact) -> (ActiveGrenade, Ro
         source_squad: Some(imp.squad_id),
     };
     let plan = if called {
-        RoundPlan::called(start, target, secs, Munition::Artillery, KIT_FLARE_POP_M)
+        RoundPlan::called(start, target, secs, Munition::Artillery, crate::parachute_flare::KIT_FLARE_POP_M)
     } else if flare {
-        RoundPlan::flare(start, target, secs, KIT_FLARE_POP_M)
+        RoundPlan::flare(start, target, secs, crate::parachute_flare::KIT_FLARE_POP_M)
     } else {
         RoundPlan::of(&round).unwrap_or_else(|| RoundPlan::flare(start, target, secs, 0.0))
     };
@@ -778,12 +793,16 @@ pub(crate) enum ShellClass {
     LightGun,
     /// 75 to 90 mm armour-piercing: long, white-hot.
     TankGun,
-    /// 105 mm and up, mostly high explosive: thick, dull orange.
+    /// High explosive, and every shell of 105 mm and up of no known kind: a body of steel with
+    /// the spot of a tracer, no dart (#132).
     Howitzer,
+    /// 100 mm and up, armour-piercing: the thickest dart.
+    HeavyShot,
 }
 
 impl ShellClass {
-    pub(crate) const ALL: [Self; 4] = [Self::Autocannon, Self::LightGun, Self::TankGun, Self::Howitzer];
+    pub(crate) const ALL: [Self; 5] =
+        [Self::Autocannon, Self::LightGun, Self::TankGun, Self::Howitzer, Self::HeavyShot];
 
     pub(crate) fn of_bore(mm: f32) -> Self {
         match mm {
@@ -794,13 +813,14 @@ impl ShellClass {
         }
     }
 
-    /// Scale of the tracer box: 7 cm thick and 1 m long at 1.
+    /// Scale of the tracer box: 7 cm thick and 1 m long at 1; a howitzer's is that of its shell.
     pub(crate) fn scale(self) -> Vec3 {
         match self {
             Self::Autocannon => Vec3::new(1.1, 1.1, 1.3),
             Self::LightGun => Vec3::new(1.2, 1.2, 2.4),
             Self::TankGun => Vec3::new(1.5, 1.5, 3.8),
-            Self::Howitzer => Vec3::new(2.3, 2.3, 1.9),
+            Self::Howitzer => Vec3::ONE,
+            Self::HeavyShot => Vec3::new(2.0, 2.0, 3.4),
         }
     }
 
@@ -810,7 +830,9 @@ impl ShellClass {
             Self::Autocannon => Vec2::new(0.45, 0.4),
             Self::LightGun => Vec2::new(0.7, 0.75),
             Self::TankGun => Vec2::ONE,
-            Self::Howitzer => Vec2::new(1.25, 0.7),
+            // Its own tracer burns in its base.
+            Self::Howitzer => Vec2::ZERO,
+            Self::HeavyShot => Vec2::new(1.25, 0.9),
         }
     }
 
@@ -821,6 +843,7 @@ impl ShellClass {
             Self::LightGun => (Color::srgb(1.0, 0.76, 0.32), 3.6),
             Self::TankGun => (Color::srgb(1.0, 0.92, 0.68), 4.4),
             Self::Howitzer => (Color::srgb(1.0, 0.55, 0.22), 3.0),
+            Self::HeavyShot => (Color::srgb(1.0, 0.84, 0.5), 4.4),
         }
     }
 }
@@ -851,7 +874,7 @@ const TRACER_WAKE_END: f32 = 1.7;
 ///
 /// The glow is in the base colour: an unlit material draws no emissive.
 #[derive(Resource)]
-pub(crate) struct ShellTracerMats([Handle<StandardMaterial>; 4], TracerLook);
+pub(crate) struct ShellTracerMats([Handle<StandardMaterial>; ShellClass::ALL.len()], TracerLook);
 
 /// The mesh every shell in flight wears, and an AT gun's material for it.
 struct TracerLook {
@@ -870,9 +893,16 @@ impl FromWorld for ShellTracerMats {
     }
 }
 
-/// The class of a tank shell in flight.
-#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ShellTracer(ShellClass);
+/// The class of a tank shell in flight, and how large it is drawn.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ShellTracer(ShellClass, Vec3);
+
+/// The tracer in the base of a gun's high-explosive shell (m): a spot, no flame.
+const GUN_SHELL_TRACER: Vec3 = Vec3::new(0.09, 0.09, 0.3);
+/// Length (m) of the thin smoke that shell draws behind it.
+const GUN_SHELL_WISP_M: f32 = 1.8;
+/// Width of the smoke behind that shell, against a tank gun's.
+const GUN_SHELL_SMOKE: f32 = 0.45;
 
 /// Give each tank shell just fired the colour and ribbon of its bore. An AT gun's slug and
 /// bullets keep their own look.
@@ -880,7 +910,7 @@ pub(crate) fn colour_shell_tracers(
     mut commands: Commands,
     sim: Res<SimResource>,
     shared: Res<SharedAssets>,
-    mats: Res<ShellTracerMats>,
+    (mats, guns, fx): (Res<ShellTracerMats>, Option<Res<gun_shells::GunShells>>, Option<Res<ExplosionFxAssets>>),
     mut fresh: Query<
         (
             Entity,
@@ -906,7 +936,7 @@ pub(crate) fn colour_shell_tracers(
         if let Some(crate::AutocannonRound(class)) = burst {
             wear(mesh);
             mat.0 = mats.0[*class as usize].clone();
-            commands.entity(entity).insert(ShellTracer(*class));
+            commands.entity(entity).insert(ShellTracer(*class, class.scale()));
             continue;
         }
         let gap = |s: &poz2_sim::ShotEvent| (s.from.0 - round.from.x).hypot(s.from.1 - round.from.z);
@@ -919,18 +949,45 @@ pub(crate) fn colour_shell_tracers(
         let Some(shot) = shot else {
             continue;
         };
-        let class = ShellClass::of_bore(battle_fx::shot_bore_mm(&sim.world, shot));
-        wear(mesh);
-        mat.0 = mats.0[class as usize].clone();
-        commands.entity(entity).insert(ShellTracer(class));
+        let bore = battle_fx::shot_bore_mm(&sim.world, shot);
+        let class = guns.as_deref().map_or_else(|| ShellClass::of_bore(bore), |g| g.class_of(&shot.weapon_stem, bore));
+        if class == ShellClass::Howitzer {
+            // #132: the shell itself, with a tracer's spot in its base.
+            if let Some(mut mesh) = mesh {
+                mesh.0 = shared.munition_blunt_shell_mesh.clone();
+            }
+            mat.0 = shared.mat_artillery_shell.clone();
+            commands.entity(entity).insert(ShellTracer(class, Vec3::splat(gun_shells::shell_scale(bore))));
+            spawn_base_glow(&mut commands, &shared, entity, GUN_SHELL_TRACER, munition_meshes::DRAWN_HEAVY_SHELL_LEN_M);
+            if let Some(fx) = fx.as_deref() {
+                battle_fx::attach_shell_trail(&mut commands, fx, entity, GUN_SHELL_WISP_M);
+            }
+        } else {
+            wear(mesh);
+            mat.0 = mats.0[class as usize].clone();
+            commands.entity(entity).insert(ShellTracer(class, class.scale()));
+        }
         for (mut ribbon, tf) in &mut ribbons {
-            let Some(axis) = ribbon.axis.filter(|_| ribbon.layer == ExplosionFxLayer::Tracer) else {
+            let Some(axis) = ribbon.axis else {
                 continue;
             };
-            let tail = tf.translation - axis * ribbon.start_size.y * 0.5;
-            if tail.distance_squared(round.from) < 0.01 {
-                ribbon.start_size *= class.ribbon();
-                ribbon.end_size *= class.ribbon();
+            match ribbon.layer {
+                ExplosionFxLayer::Tracer => {
+                    let tail = tf.translation - axis * ribbon.start_size.y * 0.5;
+                    if tail.distance_squared(round.from) < 0.01 {
+                        ribbon.start_size *= class.ribbon();
+                        ribbon.end_size *= class.ribbon();
+                    }
+                }
+                // A thread of smoke behind the shell, not a rocket's exhaust.
+                ExplosionFxLayer::ShellTrail if class == ShellClass::Howitzer => {
+                    let muzzle = tf.translation + axis * ribbon.start_size.y * 0.5;
+                    if muzzle.distance_squared(round.from) < 0.01 {
+                        ribbon.start_size.x *= GUN_SHELL_SMOKE;
+                        ribbon.end_size.x *= GUN_SHELL_SMOKE;
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -953,7 +1010,7 @@ pub(crate) fn dress_at_slugs(
 pub(crate) fn shape_shell_tracers(mut shells: Query<(&ShellTracer, &mut Transform)>) {
     for (shell, mut tf) in &mut shells {
         if tf.scale != Vec3::ZERO {
-            tf.scale = shell.0.scale();
+            tf.scale = shell.1;
         }
     }
 }
@@ -1094,23 +1151,45 @@ mod tests {
             assert!(b.flash_m > a.flash_m && b.puff_m > a.puff_m && b.puffs >= a.puffs && b.lumens > a.lumens, "{w:?}");
         }
         for w in [RoundBody::MortarBomb, RoundBody::HeavyShell, RoundBody::SuperHeavyShell].windows(2) {
-            let (s, t) = (trail_smoke(w[0], false), trail_smoke(w[1], false));
+            let (s, t) = (trail_smoke(&plan_of(w[0], false)), trail_smoke(&plan_of(w[1], false)));
             assert!(t.end_m > s.end_m && t.opacity >= s.opacity, "{w:?}");
         }
         assert!(tube_report(RoundBody::MortarBomb).dust == 0.0 && tube_report(RoundBody::HeavyShell).dust > 0.0);
-        assert!(trail_smoke(RoundBody::HeavyShell, true).gap_m > trail_smoke(RoundBody::HeavyShell, false).gap_m);
+        assert!(trail_smoke(&plan_of(RoundBody::HeavyShell, true)).gap_m > trail_smoke(&plan_of(RoundBody::HeavyShell, false)).gap_m);
+    }
+
+    fn plan_of(body: RoundBody, offmap: bool) -> RoundPlan {
+        let mut plan = RoundPlan::called((0.0, 0.0), (60.0, 0.0), 2.0, Munition::Artillery, 0.0);
+        plan.body = body;
+        plan.flight.offmap = offmap;
+        plan
+    }
+
+    /// #132: what a tank's gun lobs is a blunt shell with the spot of a tracer and a wisp of
+    /// smoke; with the metre of fire and the glowing streak of a barrage it was a rocket.
+    #[test]
+    fn issue132_a_gun_s_heavy_shell_has_no_exhaust() {
+        let barrage = plan_of(RoundBody::HeavyShell, false);
+        let mut gun = barrage;
+        gun.from_gun = true;
+        assert!(arc_glow_m(&barrage).is_some() && arc_glow_m(&gun).is_none());
+        let core = base_glow(&gun).expect("a tracer");
+        assert!(core.z <= 0.3 && core.z < 0.5 * base_glow(&barrage).unwrap().z, "{core}");
+        assert!(streak_len_m(&gun) < 0.5 * streak_len_m(&barrage));
+        let (wisp, ribbon) = (trail_smoke(&gun), trail_smoke(&barrage));
+        assert!(wisp.opacity > 0.1 && wisp.opacity < ribbon.opacity && wisp.end_m < 0.5 * ribbon.end_m, "{wisp:?}");
     }
 
     /// Issue #81: an SU-76's shell is a crisp dark round with the spot of a tracer, not a
     /// ball of fire with a tail.
     #[test]
     fn a_light_shell_flies_clean() {
-        let (light, heavy) = (RoundBody::LightShell, RoundBody::HeavyShell);
+        let (light, heavy) = (&plan_of(RoundBody::LightShell, false), &plan_of(RoundBody::HeavyShell, false));
         assert_eq!(arc_glow_m(light), None, "no glowing arc");
         assert!(base_glow(light).is_some_and(|g| g.z <= 0.3), "a short tracer core");
-        let (thin, thick) = (trail_smoke(light, false), trail_smoke(heavy, false));
+        let (thin, thick) = (trail_smoke(light), trail_smoke(heavy));
         assert!(thin.end_m * 3.0 < thick.end_m && thin.opacity * 2.0 <= thick.opacity && thin.life_secs < 0.6, "{thin:?}");
-        assert!(streak_len_m(light, false) * 2.0 < streak_len_m(heavy, false));
+        assert!(streak_len_m(light) * 2.0 < streak_len_m(heavy));
     }
 
     #[test]
@@ -1170,7 +1249,7 @@ mod tests {
         let stray = world.spawn(round(Vec3::new(-9.0, 1.0, 6.0))).id();
         world.run_system_once(colour_shell_tracers).unwrap();
         world.run_system_once(shape_shell_tracers).unwrap();
-        assert_eq!(world.get::<ShellTracer>(shell), Some(&ShellTracer(ShellClass::Autocannon)));
+        assert_eq!(world.get::<ShellTracer>(shell), Some(&ShellTracer(ShellClass::Autocannon, ShellClass::Autocannon.scale())));
         assert_eq!(world.get::<Transform>(shell).unwrap().scale, ShellClass::Autocannon.scale());
         let red = &world.resource::<ShellTracerMats>().0[0];
         assert_eq!(&world.get::<MeshMaterial3d<StandardMaterial>>(shell).unwrap().0, red);

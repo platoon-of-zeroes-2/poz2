@@ -333,7 +333,7 @@ fn the_loading_screen_reveals_every_loadout() {
         seat.bulletins = default_retail_bulletins(faction).iter().flatten().map(u32::to_string).collect();
     }
     let mut state = lobby(8);
-    let launch = crate::session_launch_request(&session, Some(session.seats[0].player_id), &state);
+    let launch = crate::session_launch_request(&session, Some(session.seats[0].player_id), &state).unwrap();
     state.loading_match = Some(LoadingMatch { lobby: launch.lobby.clone(), local: None, session: false });
     state.loading_visible = true;
     state.loading_progress = Some(("Langres".into(), 0.5));

@@ -780,7 +780,7 @@ impl StudioButton {
 
 /// What may be in front of the match and takes the keys for itself.
 #[derive(SystemParam)]
-struct InFront<'w> {
+pub(crate) struct InFront<'w> {
     lobby: Option<Res<'w, LobbyState>>,
     keybinds: Option<Res<'w, KeybindConfig>>,
     chat: Option<Res<'w, ChatState>>,
@@ -806,7 +806,7 @@ impl InFront<'_> {
 
 /// Read the studio's keys before anyone else and take them out of the frame: `Ctrl+H` asks for
 /// help, `Esc` opens the pause menu and `[` winds back five seconds everywhere else.
-fn read_studio_keys(
+pub(crate) fn read_studio_keys(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     hud: Res<ObserverHud>,
     front: InFront,

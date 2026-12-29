@@ -22,6 +22,7 @@ use poz2_sim::{SimCommand, TacticalPingKind};
 
 use crate::SimResource;
 use crate::audio::GameSfx;
+use crate::hud_scale::MinimapPlace;
 use crate::input::{PingKeyPresses, PlacementMode, PlayerControlState};
 
 const VISIBLE_MESSAGES: usize = 8;
@@ -30,6 +31,9 @@ const MESSAGE_FADE_SECS: f32 = 8.0;
 const MAX_CHAT_CHARS: usize = 140;
 const PING_SECS: f32 = 6.0;
 const HISTORY_LINES: u8 = 8;
+/// The chat bar's foot in a match, over the event feed of a minimap of 1, and its height.
+const CHAT_BAR_BOTTOM_PX: f32 = 356.0;
+const CHAT_BAR_H: f32 = 28.0;
 
 /// The file [`ChatModeration`] is kept in, next to `options.json`.
 const SETTINGS_FILE: &str = "chat_settings.json";
@@ -132,21 +136,31 @@ pub(crate) fn write_json_atomically(path: &Path, value: &impl Serialize) -> std:
     std::fs::rename(&tmp, path)
 }
 
-/// Save [`ChatModeration`] whenever it differs from what the file holds.
-fn persist_chat_settings(moderation: Res<ChatModeration>, mut saved: Local<Option<ChatModeration>>) {
+/// Save [`ChatModeration`] whenever it differs from what the file holds. The switches being
+/// changed in the Options window wait until it saves them; the mute list does not.
+pub(crate) fn persist_chat_settings(
+    moderation: Res<ChatModeration>,
+    options_window: Option<Res<crate::gui::OptionsModalState>>,
+    mut saved: Local<Option<ChatModeration>>,
+) {
     let Some(on_disk) = saved.as_ref() else {
         *saved = Some(moderation.clone());
         return;
     };
-    if !moderation.is_changed() || on_disk == &*moderation {
+    if !moderation.is_changed() && !options_window.as_ref().is_some_and(|w| w.is_changed()) {
+        return;
+    }
+    let before = options_window.and_then(|w| w.before);
+    let keep = before.map_or_else(|| moderation.clone(), |before| before.chat_on_file(&moderation));
+    if on_disk == &keep {
         return;
     }
     if let Some(path) = settings_path()
-        && let Err(e) = write_json_atomically(&path, &*moderation)
+        && let Err(e) = write_json_atomically(&path, &keep)
     {
         warn!("the chat settings could not be saved: {e}");
     }
-    *saved = Some(moderation.clone());
+    *saved = Some(keep);
 }
 
 /// Words the filter hides, besides every word with "fuck" in it (no other English word has).
@@ -261,11 +275,12 @@ impl ChatContext {
     pub fn of(
         lobby: Option<&crate::lobby::LobbyState>,
         keybinds: Option<&crate::keybinds::KeybindConfig>,
+        options: Option<&crate::gui::OptionsModalState>,
         allow_in_lobby: bool,
     ) -> Self {
         if lobby.is_some_and(|l| l.loading_visible) {
             Self::LoadingScreen
-        } else if keybinds.is_some_and(|k| k.modal_open) {
+        } else if keybinds.is_some_and(|k| k.modal_open) || options.is_some_and(|o| o.open) {
             Self::Closed
         } else if lobby.is_some_and(|l| l.open) {
             if allow_in_lobby { Self::Lobby } else { Self::Closed }
@@ -314,7 +329,7 @@ pub struct ChatState {
 
 impl ChatState {
     /// Stop typing and drop the unsent text.
-    fn stop_typing(&mut self) {
+    pub(crate) fn stop_typing(&mut self) {
         self.typing = false;
         self.input_buf.clear();
     }
@@ -538,12 +553,16 @@ pub fn ingest_sim_pings(
 }
 
 /// More inputs of [`handle_chat_and_pings`]: the sim (to send and receive pings), the options
-/// (classic or typed pings) and the mute list the slash commands change.
+/// (classic or typed pings), the mute list the slash commands change, and the minimap the chat
+/// stands on.
 #[derive(bevy::ecs::system::SystemParam)]
-pub struct PingContext<'w> {
+pub struct PingContext<'w, 's> {
     sim: Option<ResMut<'w, SimResource>>,
     options: Option<Res<'w, crate::lobby::GameOptions>>,
     moderation: Option<ResMut<'w, ChatModeration>>,
+    options_window: Option<Res<'w, crate::gui::OptionsModalState>>,
+    minimap: MinimapPlace<'w, 's>,
+    names: crate::player_names::NameSource<'w>,
 }
 
 #[derive(Component)]
@@ -569,18 +588,19 @@ impl Plugin for ChatPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(ChatModeration::load_or_default())
             .add_systems(PreUpdate, shield_chat_keys.after(bevy::input::InputSystem))
-            .add_systems(Update, persist_chat_settings);
+            .add_systems(Last, persist_chat_settings);
     }
 }
 
 /// Before anything reads the frame's keys: note whether a text field of the menus has the
 /// keyboard, and while the player types chat over a menu or the loading screen keep the keys
 /// from the hotkeys behind it. The chat bar itself reads key events, which stay.
-fn shield_chat_keys(
+pub(crate) fn shield_chat_keys(
     chat: Option<ResMut<ChatState>>,
     lobby: Option<Res<crate::lobby::LobbyState>>,
     online: Option<Res<crate::lobby::online::OnlineState>>,
     keybinds: Option<Res<crate::keybinds::KeybindConfig>>,
+    options: Option<Res<crate::gui::OptionsModalState>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
 ) {
     let Some(mut chat) = chat else { return };
@@ -589,7 +609,7 @@ fn shield_chat_keys(
     if chat.field_focused != focused {
         chat.field_focused = focused;
     }
-    let context = ChatContext::of(lobby.as_deref(), keybinds.as_deref(), chat.allow_in_lobby);
+    let context = ChatContext::of(lobby.as_deref(), keybinds.as_deref(), options.as_deref(), chat.allow_in_lobby);
     if chat.typing && matches!(context, ChatContext::Lobby | ChatContext::LoadingScreen) {
         let fresh: Vec<KeyCode> = keys.get_just_pressed().copied().collect();
         for key in fresh {
@@ -598,7 +618,7 @@ fn shield_chat_keys(
     }
 }
 
-/// Translucent log on the mid-left, and the dark-steel entry bar above the event feed.
+/// The dark-steel entry bar above the event feed, and over it the translucent log.
 ///
 /// The bar stays `Display::None` until Enter opens it. Safe to call once at startup.
 pub fn spawn_chat_ui(commands: &mut Commands) {
@@ -611,7 +631,7 @@ pub fn spawn_chat_ui(commands: &mut Commands) {
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Px(10.0),
-                top: Val::Px(320.0),
+                bottom: Val::Px(CHAT_BAR_BOTTOM_PX + CHAT_BAR_H + 4.0),
                 width: Val::Px(420.0),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(3.0),
@@ -649,9 +669,9 @@ pub fn spawn_chat_ui(commands: &mut Commands) {
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Px(10.0),
-                bottom: Val::Px(356.0),
+                bottom: Val::Px(CHAT_BAR_BOTTOM_PX),
                 width: Val::Px(420.0),
-                height: Val::Px(28.0),
+                height: Val::Px(CHAT_BAR_H),
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
                 padding: UiRect::horizontal(Val::Px(8.0)),
@@ -746,18 +766,13 @@ pub fn handle_chat_and_pings(
         .as_deref()
         .is_some_and(|o| o.distinct_tactical_pings);
     if let Some(sim) = ping_ctx.sim.as_deref() {
-        let names = |pid: poz2_sim::PlayerId| {
-            lobby
-                .as_deref()
-                .and_then(|l| crate::gui::seat_display_name(l, pid))
-                .unwrap_or_else(|| format!("Player {}", u32::from(pid) + 1))
-        };
+        let names = |pid: poz2_sim::PlayerId| ping_ctx.names.of(sim, pid).text();
         if ingest_sim_pings(&mut chat, &mut pings, &sim.world, sim.local_player_id, names) > 0 {
             sfx.send(GameSfx::MapPing);
         }
     }
 
-    let context = ChatContext::of(lobby.as_deref(), keybinds.as_deref(), chat.allow_in_lobby);
+    let context = ChatContext::of(lobby.as_deref(), keybinds.as_deref(), ping_ctx.options_window.as_deref(), chat.allow_in_lobby);
     // The match takes the keyboard back when the loading screen or the room gives way to it.
     if context == ChatContext::Closed || (context == ChatContext::InMatch && chat.context != context) {
         chat.stop_typing();
@@ -828,8 +843,12 @@ pub fn handle_chat_and_pings(
                 danger: crate::input::ctrl_chord_just_pressed(&keys, KeyCode::KeyX),
                 alt_click,
             };
+            let at = match ping_ctx.sim.as_deref() {
+                Some(sim) => crate::input::aim_ground(&sim.world, &ctrl),
+                None => ctrl.hover_world,
+            };
             if let (Some(hit), Some((kind, label))) = (
-                ctrl.hover_world,
+                at,
                 crate::input::resolve_ping_press(distinct, presses, ctrl.ping_selector),
             ) {
                 place_local_ping(
@@ -866,7 +885,7 @@ pub fn handle_chat_and_pings(
         ctrl.ui_pointer_busy = true;
     }
 
-    place_chat_widgets(context, chat.typing, &mut root_q);
+    place_chat_widgets(context, chat.typing, ping_ctx.minimap.lift(), &mut root_q);
     sync_chat_widgets(
         &chat,
         time.elapsed_secs(),
@@ -1048,11 +1067,13 @@ fn line_alpha(age_secs: f32, typing: bool) -> f32 {
 
 /// The log and the bar beside the match's HUD, or the bar alone in the lobby's bottom left
 /// corner over its panels: the room shows the newest lines itself. The loading screen covers
-/// both and draws its own.
+/// both and draws its own. In a match both stand on the minimap, over the event feed: `lift` is
+/// how much higher the minimap reaches than at its spawned size.
 #[allow(clippy::type_complexity)]
 fn place_chat_widgets(
     context: ChatContext,
     typing: bool,
+    lift: f32,
     root_q: &mut Query<
         (&mut Node, &mut GlobalZIndex, Has<ChatInputRoot>),
         (Or<(With<ChatInputRoot>, With<ChatHistoryRoot>)>, Without<ChatLineSlot>),
@@ -1060,15 +1081,15 @@ fn place_chat_widgets(
 ) {
     let in_lobby = context == ChatContext::Lobby;
     for (mut node, mut z, is_bar) in root_q.iter_mut() {
-        let (top, bottom) = match (is_bar, in_lobby) {
-            (true, true) => (Val::Auto, Val::Px(12.0)),
-            (true, false) => (Val::Auto, Val::Px(356.0)),
-            (false, _) => (Val::Px(320.0), Val::Auto),
-        };
+        let bottom = Val::Px(match (is_bar, in_lobby) {
+            (true, true) => 12.0,
+            (true, false) => CHAT_BAR_BOTTOM_PX + lift,
+            (false, _) => CHAT_BAR_BOTTOM_PX + lift + CHAT_BAR_H + 4.0,
+        });
         let shown = if is_bar { typing } else { !in_lobby };
         let display = if shown { Display::Flex } else { Display::None };
-        if (node.top, node.bottom, node.display) != (top, bottom, display) {
-            (node.top, node.bottom, node.display) = (top, bottom, display);
+        if (node.bottom, node.display) != (bottom, display) {
+            (node.bottom, node.display) = (bottom, display);
         }
         z.set_if_neq(GlobalZIndex(if in_lobby { LOBBY_CHAT_Z } else { 0 }));
     }

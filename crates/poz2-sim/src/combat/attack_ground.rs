@@ -191,6 +191,7 @@ impl SimWorld {
         }
         // BUG-631 (M86): and its shell bursts on the first hedgerow in its way, which opens it
         // after a few, instead of flying through it.
+        let ordered = (x, z);
         let (x, z) = if !squad_fires_flame(attacker) && attack_ground_is_explosive(attacker) {
             let (x, z) = self.hedgerow_burst(attacker, x, z).unwrap_or((x, z));
             // BUG-676: ... or on the first standing house.
@@ -258,6 +259,18 @@ impl SimWorld {
             }
         }
         self.ground_launcher_fired(aid, reload);
+        // A Brummbär, bulldozer, StuG III E or M8 lobs at the ground as it does at a squad: the
+        // shell flies, scatters, and bursts where it lands (or on what stood in its way).
+        if slot.is_none() && !flame {
+            let aim = if (x, z) == ordered {
+                crate::indirect::shell_flight::LobAim::Scatter
+            } else {
+                crate::indirect::shell_flight::LobAim::Exact
+            };
+            if self.fire_main_gun_lob(attacker, aid, (x, z), aim).is_some() {
+                return;
+            }
+        }
         self.shred_cover_on_the_way(
             attacker,
             (x, z),

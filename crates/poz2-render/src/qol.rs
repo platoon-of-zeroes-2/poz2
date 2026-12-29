@@ -311,7 +311,8 @@ pub(crate) fn spawn_helper_tags(
         }
     }
     for (card, entry) in &cards {
-        let node = Node { top: Val::Px(34.0), right: Val::Px(-3.0), ..tag_node() };
+        // Close under the warning sign: the number of the control group comes next.
+        let node = Node { top: Val::Px(29.0), right: Val::Px(-3.0), ..tag_node() };
         commands.queue(tag_command(card, node, 9.0, RosterHelperBadge(entry.squad_id)));
     }
 }
@@ -484,15 +485,21 @@ const BOTTOM_BAR_LEFT_PX: f32 = 258.0;
 pub struct UnitBarRoot;
 
 /// Stand the unit roster where Options puts it, also after the HUD is rebuilt. The Compact
-/// layout has its own place for it ([`crate::hud_layout::place_compact`]).
+/// layout has its own place for it ([`crate::hud_layout::place_compact`]). The bottom bar stays
+/// clear of the minimap too, which reaches higher than the deck it stands on.
 pub(crate) fn place_unit_bar(
     options: Option<Res<GameOptions>>,
+    minimap: crate::hud_scale::MinimapPlace,
     mut bars: Query<&mut Node, With<UnitBarRoot>>,
 ) {
     if options.as_ref().is_some_and(|o| o.hud_layout == crate::hud_layout::HudLayout::Compact) {
         return;
     }
-    let want = options.map_or(UnitBarPosition::default(), |o| o.unit_bar_position).node();
+    let position = options.map_or(UnitBarPosition::default(), |o| o.unit_bar_position);
+    let mut want = position.node();
+    if position == UnitBarPosition::Bottom {
+        want.left = Val::Px(BOTTOM_BAR_LEFT_PX.max(minimap.right() + crate::hud_layout::GAP));
+    }
     for mut node in &mut bars {
         if *node != want {
             *node = want.clone();

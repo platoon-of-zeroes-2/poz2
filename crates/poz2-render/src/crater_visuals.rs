@@ -477,6 +477,7 @@ mod tests {
     use crate::{FogPov, TerrainSurface, dig_shell_craters_into_terrain, formation_slot_cover_level};
     use bevy::render::mesh::VertexAttributeValues as V;
     use bevy::time::TimeUpdateStrategy;
+    use poz2_sim::commanders::anti_aircraft::PLANE_CRASH_PIT_DEPTH_M;
     use poz2_sim::indirect::craters::{MAX_CRATERS, heavy_crater_size, shell_crater_size};
     use poz2_sim::{SIM_TICK_HZ, SquadRole};
     use std::time::Duration;
@@ -623,7 +624,7 @@ mod tests {
         let id = heavy(&mut app, 10.0, 10.0);
         app.update();
         assert_eq!(drawn(&mut app), [(id, CraterLook::Clods)]);
-        assert!(drop_at(&app, 10.0, 10.0) < 2.0 * drop_at(&app, -30.0, 10.0));
+        assert!(drop_at(&app, 10.0, 10.0) < 1.5 * drop_at(&app, -30.0, 10.0));
         let (small, big) = (rim_and_burn(&mut app, -30.0, 10.0, 2.6), rim_and_burn(&mut app, 10.0, 10.0, 4.5));
         assert!(big.0 > 2.0 * small.0, "a prominent rim: {big:?} {small:?}");
         assert!(big.1 > small.1 + 0.25, "a charred core: {big:?} {small:?}");
@@ -696,7 +697,7 @@ mod tests {
         light(&mut app, 4.0, 1.0);
         light(&mut app, -40.0, 1.0);
         app.update();
-        assert!(lowest(&mut app) < -0.8, "the road drops into the hole");
+        assert!(lowest(&mut app) < -0.4, "the road drops into the hole");
         assert_eq!(drawn(&mut app).len(), 1);
 
         // A replay jumps back to before the first shell.
@@ -784,7 +785,7 @@ mod tests {
         let [(entity, plane, y)] = there[..] else { panic!("one wreck: {there:?}") };
         assert_eq!((plane.site, plane.crater, plane.yaw), (Some(site.id), Some(pit.id), site.yaw));
         let above = sim(&mut app).height_at(pit.x, pit.z);
-        assert!(y < above - 0.6, "down in the pit: {y} under {above}");
+        assert!(y < above - 0.8 * PLANE_CRASH_PIT_DEPTH_M, "down in the pit: {y} under {above}");
         assert_eq!(drawn(&mut app), [(pit.id, CraterLook::Clods)], "with clods round it");
         // Ten parts, and no black disc over the hole.
         let parts = app.world().get::<Children>(entity).unwrap().to_vec();

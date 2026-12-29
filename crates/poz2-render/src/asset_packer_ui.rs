@@ -32,7 +32,7 @@ pub(crate) const PACK_BUTTON_LABEL: &str = "Compact CoH2 Assets (34 GB -> ~9.5 G
 /// The pack's folder when the picked one has something in it, and in the data folder.
 const PACK_FOLDER: &str = "compact-assets";
 /// Over the Options window (236), which opens it.
-const PACKER_Z: i32 = 239;
+pub(crate) const PACKER_Z: i32 = 238;
 const ERROR_TEXT: Color = Color::srgb(1.0, 0.56, 0.48);
 
 // ---------------------------------------------------------------------------------------
@@ -166,6 +166,8 @@ pub(crate) struct AssetPacker {
     browsing: Option<PickedFolder>,
     /// The pack just made; the setup screen starts the game from it.
     made: Option<PathBuf>,
+    /// The bytes of the install and of its pack, once a job has counted them.
+    counted: Option<(u64, u64)>,
 }
 
 impl AssetPacker {
@@ -180,6 +182,15 @@ impl AssetPacker {
             profiles: poz2_vfs::steam::profiles_json_path().filter(|_| live),
             browsing: None,
             made: None,
+            counted: None,
+        }
+    }
+
+    /// One press of Escape: the window closes, except on a running pack, which has a button to
+    /// cancel it.
+    pub(crate) fn step_back(&mut self) {
+        if !matches!(self.step, Step::Running(_)) {
+            self.step = Step::Closed;
         }
     }
 
@@ -244,6 +255,10 @@ impl AssetPacker {
     /// Move on when the thread is done. Returns the files that now name the pack.
     fn poll(&mut self) -> Vec<PathBuf> {
         let Step::Running(job) = &mut self.step else { return Vec::new() };
+        let progress = job.progress();
+        if progress.bytes_total > 0 {
+            self.counted = Some((progress.bytes_total + progress.saved, progress.bytes_total));
+        }
         let Some(result) = job.result() else { return Vec::new() };
         let (report, out) = match (result, &self.out) {
             (Ok(report), Some(out)) => (report, out.clone()),
@@ -257,6 +272,7 @@ impl AssetPacker {
             }
             (Ok(_), None) => return Vec::new(),
         };
+        self.counted = Some((report.install_bytes, report.packed_bytes));
         let done = format!(
             "{} files copied and checked: {} instead of {}, {} smaller.\n",
             report.files_checked,
@@ -342,10 +358,9 @@ impl Plugin for AssetPackerPlugin {
             .add_systems(Startup, spawn_packer_screen)
             .add_systems(
                 Update,
-                (press_packer_buttons, take_picked_folder, follow_pack, show_packer_screen)
+                (press_packer_buttons, take_picked_folder, follow_pack, show_packer_screen, show_pack_tip)
                     .chain()
-                    // Escape closes this window, and leaves the Options under it open: they look
-                    // whether it is there first.
+                    // The tip belongs to Options, and shows what that did in the same frame.
                     .after(crate::gui::handle_options_modal),
             );
     }
@@ -388,14 +403,9 @@ fn spawn_packer_screen(mut commands: Commands) {
 
 fn press_packer_buttons(
     pressed: Query<(&Interaction, &PackerButton), Changed<Interaction>>,
-    keys: Res<ButtonInput<KeyCode>>,
     game: Option<Res<VfsResource>>,
     mut packer: ResMut<AssetPacker>,
 ) {
-    let running = matches!(packer.step, Step::Running(_));
-    if keys.just_pressed(KeyCode::Escape) && packer.is_open() && !running {
-        packer.step = Step::Closed;
-    }
     for (interaction, kind) in &pressed {
         if *interaction != Interaction::Pressed {
             continue;
@@ -421,6 +431,76 @@ fn press_packer_buttons(
             PackerButton::Cancel => packer.cancel(),
             PackerButton::Close => packer.step = Step::Closed,
         }
+    }
+}
+
+/// What Compact CoH2 Assets does, over its button in Options while the pointer is on it.
+#[derive(Component)]
+pub(crate) struct PackTip;
+
+#[derive(Component)]
+struct PackTipText;
+
+/// The hidden tip, in the option's own row: as wide as the row and above it, so it stays in
+/// the window.
+pub(crate) fn spawn_pack_tip(row: &mut ChildBuilder<'_>) {
+    row.spawn((
+        PackTip,
+        crate::ui_chrome::NoChrome,
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(0.0),
+            right: Val::Px(0.0),
+            bottom: Val::Px(34.0),
+            display: Display::None,
+            padding: UiRect::axes(Val::Px(12.0), Val::Px(10.0)),
+            border: UiRect::all(Val::Px(1.0)),
+            ..default()
+        },
+        BackgroundColor(crate::gui::OPTIONS_SLATE.with_alpha(1.0)),
+        BorderColor(STEEL_EDGE),
+    ))
+    .with_child((
+        PackTipText,
+        Text::new(pack_tip(None, false)),
+        TextFont { font_size: 13.0, ..default() },
+        TextColor(PAPER),
+        PickingBehavior::IGNORE,
+    ));
+}
+
+/// The words of the tip. `counted` are the bytes of the install and of its pack, when a job has
+/// counted them; `packed` is a game that already plays from a pack.
+fn pack_tip(counted: Option<(u64, u64)>, packed: bool) -> String {
+    if packed {
+        return "The game already plays from a compact folder. There is nothing left to do.".into();
+    }
+    let (from, to) = counted.map_or(("about 34 GB".into(), "about 9.5 GB".into()), |(from, to)| (gb(from), gb(to)));
+    format!(
+        "Packs the game's archives ({from}) into a local cache ({to}) that loads faster and takes less disk space. \
+         Your Steam install stays untouched. Optional, and only needed once."
+    )
+}
+
+fn show_pack_tip(
+    packer: Res<AssetPacker>,
+    game: Option<Res<VfsResource>>,
+    hovered: Query<(&PackerButton, &Interaction), Changed<Interaction>>,
+    mut tips: Query<&mut Node, With<PackTip>>,
+    mut texts: Query<&mut Text, With<PackTipText>>,
+    mut over: Local<bool>,
+) {
+    for (_, interaction) in hovered.iter().filter(|(kind, _)| **kind == PackerButton::Open) {
+        *over = *interaction != Interaction::None;
+        if *over {
+            let packed = game.as_ref().is_some_and(|game| is_packed_folder(&game.install_dir));
+            for mut label in &mut texts {
+                set_text(&mut label, pack_tip(packer.counted, packed));
+            }
+        }
+    }
+    for mut node in &mut tips {
+        set_display(&mut node, *over && !packer.is_open());
     }
 }
 
@@ -869,6 +949,90 @@ mod tests {
         wait_for_pack(&mut app);
         assert!(lines(&mut app).contains("Not packed."));
         assert!(!is_packed_folder(&folder.out()));
+    }
+
+    /// The tip over the Options button: there while the pointer is on it, all to be read, and in
+    /// the window.
+    #[test]
+    fn the_tip_says_what_compact_assets_are_and_stays_in_the_window() {
+        use crate::gui::{OptionsModalRoot, OptionsPage, OptionsSlate, spawn_options_modal};
+        use crate::lobby::{GameOptions, OptionsTab};
+        use crate::ui_chrome_tests::spawn_screen;
+        let folder = Folder::new("tip");
+        for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0)] {
+            let mut app = app(&folder, w, h);
+            spawn_screen(&mut app, |commands, _| spawn_options_modal(commands, &GameOptions::default()));
+            let root = with::<OptionsModalRoot>(&mut app)[0];
+            app.world_mut().get_mut::<Node>(root).unwrap().display = Display::Flex;
+            for page in with::<OptionsPage>(&mut app) {
+                let on = app.world().get::<OptionsPage>(page).unwrap().0 == OptionsTab::Graphics;
+                set_display(&mut app.world_mut().get_mut::<Node>(page).unwrap(), on);
+            }
+            settle(&mut app);
+            let tip = with::<PackTip>(&mut app)[0];
+            assert_eq!(rect_of(app.world(), tip), None, "{w}x{h}: only while the pointer is there");
+            let button = with::<PackerButton>(&mut app)
+                .into_iter()
+                .find(|e| app.world().get::<PackerButton>(*e) == Some(&PackerButton::Open))
+                .unwrap();
+            let point = |app: &mut App, to| {
+                app.world_mut().entity_mut(button).insert(to);
+                app.world_mut().run_schedule(Update);
+                for _ in 0..4 {
+                    app.world_mut().run_schedule(PostUpdate);
+                }
+            };
+            for counted in [None, Some((34_123_456_789, 9_512_345_678))] {
+                app.world_mut().resource_mut::<AssetPacker>().counted = counted;
+                point(&mut app, Interaction::Hovered);
+                let text = lines(&mut app);
+                for part in ["Steam install stays untouched", "Optional", "loads faster"] {
+                    assert!(text.contains(part), "{text}");
+                }
+                assert_eq!(text.contains("34.12 GB") && text.contains("9.51 GB"), counted.is_some(), "{text}");
+                let slate = with::<OptionsSlate>(&mut app)[0];
+                let slate = rect_of(app.world(), slate).unwrap();
+                let place = rect_of(app.world(), tip).expect("the tip shows");
+                assert!(slate.contains(place.min) && slate.contains(place.max), "{w}x{h}: {place:?} in {slate:?}");
+                assert!(!crate::ui_chrome_tests::overlap(place, rect_of(app.world(), button).unwrap()));
+                let words = with::<PackTipText>(&mut app)[0];
+                let words = rect_of(app.world(), words).unwrap();
+                assert!(place.contains(words.min) && place.contains(words.max), "{w}x{h}: {words:?} in {place:?}");
+                assert!(words.height() > 30.0, "{w}x{h}: it wraps");
+                assert_eq!(cut_texts(&mut app), Vec::<String>::new(), "{w}x{h}");
+                // Drawn over the rows it covers.
+                let rows = with::<crate::gui::OptionsModalBtn>(&mut app);
+                let stack = &app.world().resource::<bevy::ui::UiStack>().uinodes;
+                let depth = |e: Entity| stack.iter().position(|s| *s == e).unwrap();
+                let covered: Vec<Entity> = rows
+                    .into_iter()
+                    .filter(|e| rect_of(app.world(), *e).is_some_and(|r| crate::ui_chrome_tests::overlap(r, place)))
+                    .collect();
+                assert!(!covered.is_empty() && covered.iter().all(|e| depth(*e) < depth(tip)), "{w}x{h}");
+                point(&mut app, Interaction::None);
+                assert_eq!(rect_of(app.world(), tip), None, "{w}x{h}");
+            }
+        }
+    }
+
+    /// The sizes in the tip are the real ones as soon as a pack was made.
+    #[test]
+    fn a_finished_pack_gives_the_tip_its_sizes() {
+        let folder = Folder::new("sizes");
+        let mut packer = folder.packer();
+        packer.open(&folder.install(), "english");
+        packer.start();
+        // Escape does not stop a running pack.
+        packer.step_back();
+        assert!(packer.is_open());
+        while matches!(packer.step, Step::Running(_)) {
+            packer.poll();
+        }
+        let (install, pack) = packer.counted.unwrap();
+        assert!(pack > 0 && install > pack + 4000, "the movie stays behind: {install} and {pack}");
+        packer.step_back();
+        assert!(!packer.is_open());
+        assert!(pack_tip(packer.counted, true).contains("already plays from a compact folder"));
     }
 
     #[test]

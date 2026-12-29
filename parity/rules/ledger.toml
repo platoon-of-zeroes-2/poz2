@@ -40,6 +40,18 @@ table = "RETAIL_PROP_CRUSH"
 final = true
 
 [[rule]]
+match = ["ebps_races/crush_ext/default_crush_mode", "ebps_races/crush_ext/ice_damage", "ebps_races/crush_ext/crushes_humans"]
+disposition = "candidate_consumed"
+table = "RETAIL_VEHICLE_CRUSH"
+final = true
+
+[[rule]]
+match = "ebps_*/walkable_surface_ext/animator_dgm_name"
+disposition = "candidate_consumed"
+table = "RETAIL_WALK_DECKS"
+final = true
+
+[[rule]]
 match = ["ebps_props/impass_ext/land", "ebps_gameplay/impass_ext/land", "ebps_props/health_ext/is_invincible", "ebps_gameplay/health_ext/is_invincible", "ebps_props/health_ext/remove_from_pathfinding_on_death", "ebps_gameplay/health_ext/remove_from_pathfinding_on_death", "ebps_props/line_of_sight_ext/is_shot_blocking", "ebps_gameplay/line_of_sight_ext/is_shot_blocking"]
 disposition = "candidate_consumed"
 table = "RETAIL_SOLID_PROPS"
@@ -126,6 +138,24 @@ table = "RETAIL_PROP_COVER"
 final = true
 
 [[rule]]
+match = ["ebps_props/obj_cover_ext/is_cover_directional", "ebps_props/obj_cover_ext/is_shoot_through", "ebps_gameplay/obj_cover_ext/is_cover_directional", "ebps_gameplay/obj_cover_ext/is_shoot_through"]
+disposition = "candidate_consumed"
+table = "RETAIL_PROP_COVER_SIDES"
+final = true
+
+[[rule]]
+match = "weapon/weapon_bag/behaviour/point_blank"
+disposition = "candidate_consumed"
+reader = "crates/poz2-sim/src/stats.rs"
+final = true
+
+[[rule]]
+match = "tuning/combat/point_blank_range"
+disposition = "candidate_consumed"
+reader = "crates/poz2-sim/src/cover/directional_cover.rs"
+final = true
+
+[[rule]]
 match = ["ebps_props/vaultable_ext/*"]
 disposition = "candidate_consumed"
 table = "RETAIL_WALL_PROPS"
@@ -197,7 +227,7 @@ disposition = "presentation"
 cluster = "weapon-presentation"
 
 [[rule]]
-match = ["ebps_*/marker_ext/*", "ebps_*/entity_blueprint_ext/*", "ebps_*/site_ext/*", "ebps_*/attention*_ext/*", "ebps_*/female_ext/*", "ebps_*/posture_ext/*", "sbps/squad_attention_ext/*", "ebps_*/sim_entity_ext/*", "ebps_*deformation*", "ebps_*decal*", "ebps_*splat*", "ebps_*/hit_object_ext/hit_material", "ebps_*/walkable_surface_ext/*", "ebps_*/casualty_ext/*", "ebps_*/building_destruction_ext/*", "ebps_*/remnant*"]
+match = ["ebps_*/marker_ext/*", "ebps_*/entity_blueprint_ext/*", "ebps_*/site_ext/*", "ebps_*/attention*_ext/*", "ebps_*/female_ext/*", "ebps_*/posture_ext/*", "sbps/squad_attention_ext/*", "ebps_*/sim_entity_ext/*", "ebps_*deformation*", "ebps_*decal*", "ebps_*splat*", "ebps_*/hit_object_ext/hit_material", "ebps_*/casualty_ext/*", "ebps_*/building_destruction_ext/*", "ebps_*/remnant*"]
 disposition = "presentation"
 cluster = "entity-presentation"
 
@@ -368,14 +398,14 @@ disposition = "unmodeled"
 cluster = "vehicle-hardpoints"
 
 [[rule]]
-match = "ebps_*/crushee_ext/*"
+match = ["ebps_*/crushee_ext/*", "ebps_*/walkable_surface_ext/*"]
 disposition = "unmodeled"
 cluster = "map-prop-behaviour"
 
 [[rule]]
 match = ["ebps_*/crush_ext/*"]
 disposition = "unmodeled"
-cluster = "vehicle-crush-class"
+cluster = "vehicle-movement"
 
 [[rule]]
 match = ["ebps_*/moving_ext/*", "ebps_*/impass_ext/*"]

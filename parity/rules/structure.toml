@@ -75,12 +75,6 @@ keeps = { parent_hardpoint = ["parent"], origin = ["origin", "muzzle", "offset"]
 # Mounts the sim turns with the turret.
 turret_mounts = ["Coaxial"]
 
-# --- vehicle crush class ------------------------------------------------------------------
-
-[crush]
-function = "retail_vehicle_crush_tier"
-crate = "poz2-sim"
-
 # --- shared recharge --------------------------------------------------------------------------
 
 [shared_timers]

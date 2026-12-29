@@ -2,6 +2,7 @@
 //! of every kit archetype and the walk-on distance.
 use crate::*;
 use crate::squad_kits::*;
+use crate::abilities::ramming::RETAIL_T34_RAM;
 
 fn live_vfs() -> Option<poz2_vfs::Vfs> {
     let dir = poz2_vfs::discover_coh2_install(None).ok()?;
@@ -768,6 +769,9 @@ fn m21_white_phosphorus_leaves_smoke_and_fire() {
         -30.0,
         0.0,
     );
+    // Its mortar looks over the bonnet: it pays once it points there.
+    let sq = w.squads.get_mut(&m).unwrap();
+    (sq.facing_yaw, sq.turret_yaw) = (std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
     let mun = w.players[0].resources.munitions;
     activate(
         &mut w,
@@ -1017,54 +1021,206 @@ fn paratrooper_timed_charge_keeps_its_fuse() {
 }
 
 #[test]
-fn t34_ram_wrecks_the_target_engine_and_gun() {
-    let mut w = duel(Faction::Soviet, Faction::Wehrmacht);
-    let t34 = kit_squad(
-        &mut w,
-        0,
-        SquadRole::LightTank,
-        "t_34_76_squad_mp",
-        -20.0,
-        0.0,
-    );
-    let pz = kit_squad(
-        &mut w,
-        1,
-        SquadRole::LightTank,
-        "panzer_iv_squad_mp",
-        0.0,
-        0.0,
-    );
-    for id in [t34, pz] {
-        w.squads.get_mut(&id).unwrap().hold_fire = true;
-    }
-    let hp = w.squads[&pz].total_hp();
-    activate(
-        &mut w,
-        0,
-        t34,
-        "t-34_ramming_ability_mp",
-        (0.0, 0.0),
-        Some(pz),
-    );
-    let mut hit = false;
-    for _ in 0..(12 * SIM_TICK_HZ) {
-        w.step();
-        if w.squads[&pz].main_gun_destroyed {
-            hit = true;
-            break;
-        }
-    }
-    assert!(hit, "rammed");
+fn t34_ram_costs_the_rammer_its_gun_and_tracks() {
+    let (mut w, t34, pz) = ram_duel();
+    let (mine, his) = (w.squads[&t34].total_hp(), w.squads[&pz].total_hp());
+    order_ram(&mut w, t34, pz);
+    assert!(rammed(&mut w), "rammed");
     let p = &w.squads[&pz];
-    assert!(p.engine_damaged && hp - p.total_hp() >= KIT_RAM_DAMAGE_TEST - 1.0);
-    assert!(
-        w.squads[&t34].crew_shocked_ticks > 0,
-        "the rammer is shaken too"
+    assert!((his - p.total_hp() - RETAIL_T34_RAM.target_damage).abs() < 1.0);
+    assert!(p.engine_damaged && p.crew_shocked_ticks > 0);
+    assert!(!p.main_gun_destroyed, "the rammed tank can still shoot");
+    let t = &w.squads[&t34];
+    assert!((mine - t.total_hp() - RETAIL_T34_RAM.self_damage).abs() < 1.0);
+    assert!(t.main_gun_destroyed && t.engine_destroyed);
+    assert_eq!(t.crew_shocked_ticks, 0, "its crew knew what was coming");
+    let at = (t.x, t.z);
+    w.apply_commands(
+        0,
+        &[SimCommand::Move {
+            squad_id: t34,
+            x: -40.0,
+            z: 0.0,
+            facing: None,
+        }],
     );
+    steps(&mut w, 5.0);
+    let t = &w.squads[&t34];
+    assert!(dist_sq(t.x, t.z, at.0, at.1) < 1.0, "it stays where it struck");
 }
 
-const KIT_RAM_DAMAGE_TEST: f32 = crate::abilities::squad_kit_actions::KIT_RAM_DAMAGE;
+/// A T-34 and the Panzer IV 20 m in front of it, both holding their fire, the Panzer IV with
+/// its thinnest plate to the blow.
+fn ram_duel() -> (SimWorld, SquadId, SquadId) {
+    let mut w = duel(Faction::Soviet, Faction::Wehrmacht);
+    let tank = SquadRole::LightTank;
+    let t34 = kit_squad(&mut w, 0, tank, "t_34_76_squad_mp", -20.0, 0.0);
+    let pz = kit_squad(&mut w, 1, tank, "panzer_iv_squad_mp", 0.0, 0.0);
+    for id in [t34, pz] {
+        let sq = w.squads.get_mut(&id).unwrap();
+        sq.hold_fire = true;
+        sq.facing_yaw = std::f32::consts::FRAC_PI_2;
+    }
+    (w, t34, pz)
+}
+
+fn order_ram(w: &mut SimWorld, t34: SquadId, target: SquadId) {
+    let at = (w.squads[&target].x, w.squads[&target].z);
+    activate(w, 0, t34, RETAIL_T34_RAM.ability, at, Some(target));
+    assert!(w.m23.rams.contains_key(&t34), "it charges");
+}
+
+/// Step until the charge ends in a crash.
+fn rammed(w: &mut SimWorld) -> bool {
+    for _ in 0..(12 * SIM_TICK_HZ) {
+        w.step();
+        if w.tickers.iter().any(|t| t.text == "RAMMED!") {
+            return true;
+        }
+    }
+    false
+}
+
+#[test]
+fn a_ram_that_does_not_penetrate_only_shocks() {
+    let (mut w, t34, pz) = ram_duel();
+    let p = w.squads.get_mut(&pz).unwrap();
+    (p.armor_front, p.armor_rear) = (1.0e6, 1.0e6);
+    let hp = p.total_hp();
+    order_ram(&mut w, t34, pz);
+    assert!(rammed(&mut w));
+    let p = &w.squads[&pz];
+    let half = RETAIL_T34_RAM.target_damage * RETAIL_T34_RAM.deflection_mult;
+    assert!((hp - p.total_hp() - half).abs() < 1.0);
+    assert!(p.crew_shocked_ticks > 0 && !p.engine_damaged && !p.main_gun_destroyed);
+    assert!(w.squads[&t34].main_gun_destroyed, "the rammer pays all the same");
+}
+
+#[test]
+fn a_ram_kills_a_t34_too_weak_to_survive_it() {
+    let (mut w, t34, pz) = ram_duel();
+    let t = w.squads.get_mut(&t34).unwrap();
+    let weak = RETAIL_T34_RAM.self_damage * 0.5;
+    t.current_model_hp = weak;
+    t.model_hps = vec![weak];
+    let hp = w.squads[&pz].total_hp();
+    order_ram(&mut w, t34, pz);
+    assert!(rammed(&mut w));
+    assert!(!w.squads.contains_key(&t34), "wrecked by its own ram");
+    assert!(w.squads[&pz].total_hp() < hp);
+    steps(&mut w, 2.0);
+}
+
+#[test]
+fn a_ram_that_misses_still_costs_the_engine() {
+    let (mut w, t34, pz) = ram_duel();
+    gameplay_tests::place(&mut w, t34, -30.0, 0.0);
+    order_ram(&mut w, t34, pz);
+    let ticks = (RETAIL_T34_RAM.self_engine_secs / SIM_DT).round() as u32;
+    for i in 0..ticks + 1 {
+        // The mark is driven off as fast as the T-34 comes.
+        let x = w.squads[&t34].x + 30.0;
+        gameplay_tests::place(&mut w, pz, x, 0.0);
+        w.step();
+        if i + 2 < ticks {
+            assert!(!w.squads[&t34].engine_damaged, "tick {i}");
+        }
+    }
+    let t = &w.squads[&t34];
+    assert!(t.engine_damaged, "the charge alone breaks the engine");
+    assert!(!t.main_gun_destroyed && !t.engine_destroyed);
+}
+
+/// An order that calls the ram off ends the charge, but not what it does to the engine: the
+/// tank used to drive off at double speed for the rest of the ten seconds, unhurt.
+#[test]
+fn a_ram_called_off_still_costs_the_engine_and_the_speed() {
+    for secs in [SIM_DT, 1.0] {
+        let (mut w, t34, pz) = ram_duel();
+        gameplay_tests::place(&mut w, t34, -35.0, 0.0);
+        let speed = |w: &SimWorld| w.squads[&t34].speed;
+        let before = speed(&w);
+        order_ram(&mut w, t34, pz);
+        steps(&mut w, secs);
+        assert!(speed(&w) > before, "it charges");
+        w.apply_commands(
+            0,
+            &[SimCommand::Move {
+                squad_id: t34,
+                x: -60.0,
+                z: 40.0,
+                facing: None,
+            }],
+        );
+        assert!(w.m23.rams.is_empty());
+        assert_eq!(speed(&w), before, "called off after {secs} s");
+        let left = ((RETAIL_T34_RAM.self_engine_secs - secs) / SIM_DT).round() as u32;
+        for i in 0..left + 1 {
+            w.step();
+            if i + 2 < left {
+                assert!(!w.squads[&t34].engine_damaged, "tick {i}");
+            }
+        }
+        assert!(w.squads[&t34].engine_damaged, "called off after {secs} s");
+    }
+}
+
+/// Nor does ordering it again before the engine gives: the ram is ready again sooner than that.
+#[test]
+fn a_ram_ordered_again_does_not_spare_the_engine() {
+    let (mut w, t34, pz) = ram_duel();
+    let far = |w: &mut SimWorld| {
+        let x = w.squads[&t34].x + 30.0;
+        gameplay_tests::place(w, pz, x, 0.0);
+    };
+    gameplay_tests::place(&mut w, t34, -30.0, 0.0);
+    order_ram(&mut w, t34, pz);
+    let engine = (RETAIL_T34_RAM.self_engine_secs / SIM_DT).round() as u32;
+    let again = engine - 2;
+    for tick in 0..engine + 1 {
+        if tick == again {
+            w.m23.rams.clear();
+            order_ram(&mut w, t34, pz);
+        }
+        far(&mut w);
+        w.step();
+    }
+    assert!(w.squads[&t34].engine_damaged);
+}
+
+/// Nor does a mark that dies first spare the engine.
+#[test]
+fn a_ram_whose_mark_dies_still_costs_the_engine() {
+    let (mut w, t34, pz) = ram_duel();
+    gameplay_tests::place(&mut w, t34, -35.0, 0.0);
+    order_ram(&mut w, t34, pz);
+    steps(&mut w, 1.0);
+    w.squads.remove(&pz);
+    w.step();
+    assert!(w.m23.rams.is_empty());
+    assert!(!w.squads[&t34].engine_damaged);
+    let mut saved = SimWorld::from_snapshot_bytes(&w.snapshot_bytes().unwrap()).unwrap();
+    assert_eq!(saved.state_hash(), w.state_hash());
+    for w in [&mut w, &mut saved] {
+        steps(w, RETAIL_T34_RAM.self_engine_secs - 1.0);
+        assert!(w.squads[&t34].engine_damaged);
+    }
+}
+
+#[test]
+fn a_t34_with_a_damaged_engine_cannot_ram() {
+    let (mut w, t34, pz) = ram_duel();
+    let lock = |w: &SimWorld| {
+        let kit = kit(w, "t_34_76_squad_mp");
+        w.ability_lock(&w.squads[&t34], kit.ability(RETAIL_T34_RAM.ability).unwrap())
+    };
+    assert_eq!(lock(&w), None);
+    w.squads.get_mut(&t34).unwrap().engine_damaged = true;
+    assert_eq!(lock(&w), Some(AbilityLockReason::Damaged));
+    activate(&mut w, 0, t34, RETAIL_T34_RAM.ability, (0.0, 0.0), Some(pz));
+    w.step();
+    assert!(w.m23.rams.is_empty());
+}
 
 #[test]
 fn pintle_optics_and_vehicle_commander_upgrades_apply() {
@@ -1423,4 +1579,22 @@ fn a_second_click_off_the_map_does_not_bend_the_bearing() {
     w.apply_commands(0, &[recon_sweep(id, (edge, 0.0), Some((edge + 60.0, 60.0)))]);
     let yaw = w.active_aircraft[0].yaw;
     assert!((yaw - std::f32::consts::FRAC_PI_4).abs() < 1e-3, "{yaw}");
+}
+
+/// Issue #109: the infrared StG 44s take both slots. The package also takes away the MG 34 of
+/// the rival package, which a squad that can buy it does not have, and that gave one back.
+#[test]
+fn obersoldaten_ir_stg44_holds_two_slots() {
+    let mut w = duel(Faction::Okw, Faction::Soviet);
+    let id = kit_squad(&mut w, 0, SquadRole::EliteInfantry, "obersoldaten_squad_mp", 0.0, 0.0);
+    let u = offline_kit_static("obersoldaten_squad_mp")
+        .and_then(|k| k.upgrade("waffen_infrared_stg44"))
+        .expect("the package")
+        .clone();
+    w.install_kit_upgrade(id, &u);
+    w.recount_weapon_slots(id);
+    let sq = &w.squads[&id];
+    assert_eq!(sq.weapon_slots_used, 2);
+    let guns = sq.slot_weapons.iter().filter(|s| s.weapon.weapon_stem == u.weapon_stem);
+    assert_eq!(guns.map(|s| s.carriers).sum::<u32>(), 2);
 }

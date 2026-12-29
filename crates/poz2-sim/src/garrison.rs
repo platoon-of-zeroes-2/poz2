@@ -18,4 +18,6 @@ pub mod house_durability;
 #[cfg(test)]
 pub(crate) mod house_durability_tests;
 pub mod house_footprints;
+#[cfg(test)]
+mod shared_garrison_tests;
 pub mod walk_in_trenches;

@@ -48,7 +48,7 @@ const NAV: [(&str, &str); 5] = [
     ("/ladder", "Ladder"),
     ("/link", "Link Steam"),
     ("/bugs", "Report a Bug"),
-    ("https://github.com/platoon-of-zeroes-2/poz2", "GitHub"),
+    ("https://github.com/platoon-of-zeroes/poz2", "GitHub"),
 ];
 
 const FOOTER: &str = r#"<footer class="foot">
@@ -648,11 +648,11 @@ fn render_downloads(release: Option<&update::LiveRelease>) -> String {
         }
     } else {
         out.push_str(
-            "      <a class=\"btn btn-brass\" href=\"https://github.com/platoon-of-zeroes-2/poz2/releases/latest\" rel=\"noopener noreferrer\">Download Latest Release</a>\n",
+            "      <a class=\"btn btn-brass\" href=\"https://github.com/platoon-of-zeroes/poz2/releases/latest\" rel=\"noopener noreferrer\">Download Latest Release</a>\n",
         );
     }
     out.push_str("      <a class=\"btn btn-steel\" href=\"/ladder\">Live Ladder</a>\n");
-    out.push_str("      <a class=\"btn btn-steel\" href=\"https://github.com/platoon-of-zeroes-2/poz2\" rel=\"noopener noreferrer\">View Source on GitHub</a>");
+    out.push_str("      <a class=\"btn btn-steel\" href=\"https://github.com/platoon-of-zeroes/poz2\" rel=\"noopener noreferrer\">View Source on GitHub</a>");
     out
 }
 

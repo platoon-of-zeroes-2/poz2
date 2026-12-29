@@ -448,23 +448,23 @@ impl SimWorld {
         }
         let tick = self.tick;
         let cool_delay = (BUILDING_COOL_DELAY_SECS * SIM_TICK_HZ as f32).round() as u64;
-        let mut burn: Vec<(u32, Option<SquadId>)> = Vec::new();
+        let mut burn: Vec<u32> = Vec::new();
         let mut burnt_out: Vec<(f32, f32)> = Vec::new();
-        let live: BTreeMap<u32, (f32, f32, Option<SquadId>)> = self
+        let live: BTreeMap<u32, (f32, f32)> = self
             .world_buildings
             .iter()
             .filter(|b| !b.destroyed)
-            .map(|b| (b.id, (b.x, b.z, b.occupant)))
+            .map(|b| (b.id, (b.x, b.z)))
             .collect();
         self.building_fires.retain(|bid, _| live.contains_key(bid));
         for (&bid, fire) in self.building_fires.iter_mut() {
             if fire.fire_ticks_remaining > 0 {
                 fire.fire_ticks_remaining -= 1;
                 fire.fire_heat = fire.fire_heat.max(BUILDING_IGNITE_HEAT);
-                burn.push((bid, live.get(&bid).and_then(|b| b.2)));
+                burn.push(bid);
                 if fire.fire_ticks_remaining == 0 {
                     fire.fire_heat = BUILDING_BURNT_OUT_HEAT;
-                    if let Some(&(x, z, _)) = live.get(&bid) {
+                    if let Some(&(x, z)) = live.get(&bid) {
                         burnt_out.push((x, z));
                     }
                 }
@@ -479,21 +479,26 @@ impl SimWorld {
             self.push_ticker(x, z, "FIRE BURNT OUT", TickerKind::Bounce);
         }
         let mut dead = Vec::new();
-        for (bid, occupant) in burn {
+        for bid in burn {
+            let house = self.world_buildings.iter().find(|b| b.id == bid);
+            let inside: Vec<SquadId> = house
+                .map(|b| self.house_garrison(b).map(|sq| sq.id).collect())
+                .unwrap_or_default();
             let source = self.building_fire_sources.get(&bid).cloned();
             let worn = self.flame_on_house(bid, BUILDING_FIRE_DPS * SIM_DT);
             self.wear_house(bid, worn, source.as_ref());
-            let Some(sid) = occupant else { continue };
             let dmg = BUILDING_FIRE_OCCUPANT_DPS * SIM_DT;
-            let wiped = match source.as_ref() {
-                Some(src) => self.hurt_and_record(sid, dmg, src),
-                None => self.squads.get_mut(&sid).is_some_and(|sq| {
-                    apply_damage_to_squad(sq, dmg);
-                    sq.models == 0
-                }),
-            };
-            if wiped {
-                dead.push(sid);
+            for sid in inside {
+                let wiped = match source.as_ref() {
+                    Some(src) => self.hurt_and_record(sid, dmg, src),
+                    None => self.squads.get_mut(&sid).is_some_and(|sq| {
+                        apply_damage_to_squad(sq, dmg);
+                        sq.models == 0
+                    }),
+                };
+                if wiped {
+                    dead.push(sid);
+                }
             }
         }
         if !dead.is_empty() {

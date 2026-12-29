@@ -3,7 +3,8 @@
 //! Squads lost, vehicles destroyed, sectors won and lost, off-map shells and planes on their way
 //! to a friendly squad, and units and upgrades that are ready, each with the match time. A click on
 //! an entry moves the camera there. It takes the place of the event feed, which shows its last
-//! four entries for a few seconds only; `J` or the LOG button swaps the two.
+//! four entries for a few seconds only; `J` or the LOG button swaps the two. Which of them a match
+//! begins with is the Battle Log option.
 //!
 //! The log knows no more than the viewer. An enemy squad's end is listed only if the viewer
 //! saw that squad on the tick before, a sector the enemy takes only if it is in sight, and a
@@ -26,8 +27,8 @@ use crate::camera::RtsCamera;
 use crate::gui::{EventFeedContainer, MinimapActionsState};
 use crate::hud_scale::FollowsMinimap;
 use crate::input::{PlayerControlState, claim_ui_pointer};
-use crate::lobby::{LobbyState, set_display};
-use crate::observer_hud::{ObserverHud, ViewerMode, bare_key, in_match};
+use crate::lobby::{GameOptions, LobbyState, set_display};
+use crate::observer_hud::{ObserverHud, ViewerMode, bare_key, in_match, key_is_free};
 use crate::ordnance_flight::falls_from_offmap;
 use crate::postgame::{clip_chars, mmss_from_tick};
 use crate::{SimResource, handle_player_rts_input, pov_team};
@@ -169,8 +170,10 @@ struct Warned {
     tick: u64,
 }
 
-#[derive(Resource, Debug)]
+#[derive(Resource, Debug, Default)]
 pub struct CalloutLog {
+    /// The list shows, and not the event feed's popups. [`follow_log_option`] sets it when a
+    /// match begins, the player's own key and buttons from there on.
     pub open: bool,
     entries: VecDeque<Callout>,
     /// How many entries lie below the lowest one on screen.
@@ -178,12 +181,6 @@ pub struct CalloutLog {
     look: Option<Look>,
     last_event: u32,
     warned: Vec<Warned>,
-}
-
-impl Default for CalloutLog {
-    fn default() -> Self {
-        Self { open: true, entries: VecDeque::new(), scroll: 0, look: None, last_event: 0, warned: Vec::new() }
-    }
 }
 
 impl CalloutLog {
@@ -344,6 +341,8 @@ impl CalloutLog {
             .grenades
             .iter()
             .filter(|g| g.fuse_total >= SHELL_MIN_FLIGHT_SECS && falls_from_offmap(g))
+            // #90: a mortar is not "artillery".
+            .filter(|g| crate::munitions::is_heavy_barrage_round(world, g))
             .map(|g| (CalloutKind::Artillery, g.owner_team, g.target_x, g.target_z, SHELL_DANGER_M));
         let strikes = world
             .active_directional_strikes()
@@ -463,6 +462,10 @@ fn spawn_small_button(parent: &mut ChildBuilder, button: LogButton, label: &str,
         .with_children(|b| spawn_label(b, label, 10.5, GOLD, None, ()));
 }
 
+/// The caption of [`LogButton::Open`].
+#[derive(Component)]
+struct OpenLabel;
+
 fn spawn_callout_log(mut commands: Commands) {
     commands
         .spawn((
@@ -557,7 +560,7 @@ fn spawn_callout_log(mut commands: Commands) {
             BorderColor(EDGE),
             FollowsMinimap::StandsOn,
         ))
-        .with_children(|b| spawn_label(b, "LOG [J]", 10.5, GOLD, None, ()));
+        .with_children(|b| spawn_label(b, "LOG", 10.5, GOLD, None, OpenLabel));
 }
 
 fn collect_callouts(
@@ -572,6 +575,27 @@ fn collect_callouts(
     let mode = hud.map_or(ViewerMode::Player, |hud| hud.mode);
     let viewer = Viewer::of(&sim, mode);
     log.bypass_change_detection().update(&sim.world, viewer);
+}
+
+/// Start every match with the list or the popups, whichever the Options say, and follow the
+/// option when it is changed during one.
+fn follow_log_option(
+    sim: Res<SimResource>,
+    lobby: Option<Res<LobbyState>>,
+    options: Option<Res<GameOptions>>,
+    mut log: ResMut<CalloutLog>,
+    mut followed: Local<Option<(u64, bool)>>,
+) {
+    if !in_match(lobby.as_deref()) {
+        *followed = None;
+        return;
+    }
+    let opens = options.is_some_and(|o| o.battle_log_open);
+    let now = Some((sim.world.seed, opens));
+    if *followed != now {
+        *followed = now;
+        log.open = opens;
+    }
 }
 
 /// The keys, the wheel and the buttons.
@@ -628,6 +652,8 @@ fn paint_callout_log(
     log: Res<CalloutLog>,
     lobby: Option<Res<LobbyState>>,
     minimap: Option<Res<MinimapActionsState>>,
+    keybinds: Option<Res<crate::keybinds::KeybindConfig>>,
+    mut label: Query<&mut Text, (With<OpenLabel>, Without<LogText>)>,
     mut panel: Query<&mut Node, (With<LogPanel>, Without<LogButton>, Without<EventFeedContainer>)>,
     mut feed: Query<&mut Node, (With<EventFeedContainer>, Without<LogButton>, Without<LogPanel>)>,
     mut buttons: Query<(&LogButton, &Interaction, &mut Node, &mut BackgroundColor, Option<&mut BorderColor>)>,
@@ -658,6 +684,11 @@ fn paint_callout_log(
         }
     }
     if !open {
+        // The key opens the log only while no order has it.
+        let caption = if key_is_free(LOG_KEY, keybinds.as_deref()) { "LOG [J]" } else { "LOG" };
+        for mut text in label.iter_mut().filter(|text| text.0 != caption) {
+            text.0 = caption.to_string();
+        }
         return;
     }
     for (role, mut text, mut color) in &mut texts {
@@ -677,7 +708,7 @@ impl Plugin for CalloutLogPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<CalloutLog>().add_systems(Startup, spawn_callout_log).add_systems(
             Update,
-            (collect_callouts, drive_callout_log, paint_callout_log)
+            (collect_callouts, follow_log_option, drive_callout_log, paint_callout_log)
                 .chain()
                 .after(crate::gui::handle_command_gui_clicks)
                 .before(handle_player_rts_input)
@@ -1024,7 +1055,7 @@ mod tests {
         log.open = false;
         world.seed += 1;
         next(&mut log, &mut world, EVERYTHING);
-        assert!(log.entries.is_empty() && !log.open, "a new match; the choice to close it stays");
+        assert!(log.entries.is_empty() && !log.open, "a new match empties the list and leaves it as it was");
     }
 
     /// F7 lifts the fog in a live match. A player's log does not follow.
@@ -1074,6 +1105,7 @@ mod tests {
             .insert_resource(crate::lobby::ReplayPlaybackState { active: watching_a_replay, ..default() })
             .init_resource::<PlayerControlState>()
             .init_resource::<MinimapActionsState>()
+            .insert_resource(GameOptions { battle_log_open: true, ..GameOptions::default() })
             .add_event::<GameSfx>()
             .add_plugins((CalloutLogPlugin, crate::observer_hud::ObserverHudPlugin));
         app.world_mut().spawn(RtsCamera {
@@ -1168,6 +1200,81 @@ mod tests {
         app.world_mut().resource_mut::<LobbyState>().open = true;
         frames(&mut app);
         assert!(panel(&mut app).is_none(), "not over the menu");
+    }
+
+    /// #126: the button names J only where J opens the log. In WASD Camera it is a grid key.
+    #[test]
+    fn the_button_names_its_key_only_while_the_key_opens_the_log() {
+        use crate::keybinds::{HotkeyPreset, KeyAction, KeyChord, KeybindConfig, preset_bindings};
+        let mut app = hud(1920.0, 1080.0, false);
+        let caption = |app: &mut App| {
+            frames(app);
+            let label = with::<OpenLabel>(app)[0];
+            assert!(rect_of(app.world(), label).is_some(), "the button shows");
+            app.world().get::<Text>(label).unwrap().0.clone()
+        };
+        let config = |preset| KeybindConfig { bindings: preset_bindings(preset), preset, ..Default::default() };
+        let mut taken = config(HotkeyPreset::Classic);
+        let j = KeyChord { key: "KeyJ".into(), ctrl: false, shift: false, alt: false };
+        taken.bindings.insert(KeyAction::Stop, j);
+        for (config, opens) in [
+            (config(HotkeyPreset::GridDefault), true),
+            (config(HotkeyPreset::Classic), true),
+            (config(HotkeyPreset::WasdCamera), false),
+            (taken, false),
+        ] {
+            let preset = config.preset;
+            app.insert_resource(config);
+            app.world_mut().resource_mut::<CalloutLog>().open = false;
+            assert_eq!(caption(&mut app), if opens { "LOG [J]" } else { "LOG" }, "{preset:?}");
+            crate::observer_hud::tests::press(&mut app, &[LOG_KEY]);
+            frames(&mut app);
+            assert_eq!(panel(&mut app).is_some(), opens, "{preset:?}");
+        }
+    }
+
+    /// Nor does the row in the Options, which holds for every layout.
+    #[test]
+    fn the_options_row_of_the_log_names_no_key() {
+        let mut app = ui_app(1920.0, 1080.0);
+        spawn_screen(&mut app, |commands, _| crate::gui::spawn_options_modal(commands, &GameOptions::default()));
+        let rows = with::<Text>(&mut app).into_iter().map(|e| app.world().get::<Text>(e).unwrap().0.clone());
+        let rows: Vec<String> = rows.filter(|t| t.starts_with("Battle Log")).collect();
+        assert_eq!(rows, ["Battle Log"]);
+    }
+
+    /// The Battle Log option says what a match begins with. The key swaps the two either way,
+    /// and what it did lasts until the next match or the next change of the option.
+    #[test]
+    fn the_option_says_what_a_match_begins_with() {
+        assert!(!GameOptions::default().battle_log_open, "popups, until the player asks for the list");
+        let feed = |app: &mut App| {
+            app.world_mut().query_filtered::<&Node, With<EventFeedContainer>>().single(app.world()).display != Display::None
+        };
+        // The list, and not the popups.
+        let shown = |app: &mut App| {
+            frames(app);
+            let log = panel(app).is_some();
+            assert_ne!(log, feed(app), "one of the two, never both or neither");
+            log
+        };
+        for listed in [false, true] {
+            let mut app = hud(1920.0, 1080.0, false);
+            app.insert_resource(GameOptions { battle_log_open: listed, ..GameOptions::default() });
+            assert_eq!(shown(&mut app), listed);
+            crate::observer_hud::tests::press(&mut app, &[LOG_KEY]);
+            assert_eq!(shown(&mut app), !listed, "J swaps them");
+            assert_eq!(shown(&mut app), !listed, "and they stay swapped");
+            crate::observer_hud::tests::press(&mut app, &[LOG_KEY]);
+            assert_eq!(shown(&mut app), listed);
+
+            app.world_mut().resource_mut::<GameOptions>().battle_log_open = !listed;
+            assert_eq!(shown(&mut app), !listed, "changed in the pause menu");
+            crate::observer_hud::tests::press(&mut app, &[LOG_KEY]);
+            assert_eq!(shown(&mut app), listed);
+            app.world_mut().resource_mut::<SimResource>().world.seed += 1;
+            assert_eq!(shown(&mut app), !listed, "the next match begins as the option says");
+        }
     }
 
     /// Clear of the minimap, the command card, the caster's columns and every other caption

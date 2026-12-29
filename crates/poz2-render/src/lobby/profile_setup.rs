@@ -7,6 +7,7 @@
 //! on the website, or while no `poz2-server` answered, shows too. A player who has not picked a
 //! name goes by the one found there; a name typed in the Options window always wins.
 
+use std::borrow::Cow;
 use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -21,7 +22,7 @@ use super::widgets::{button, row, set_color, set_text, text};
 use super::{
     OptionsTab,
     BRASS, BUTTON_TEXT, GO, GO_EDGE, LobbyState, MUTED, NetMode, PANEL_BG, PAPER, ROW_BG, STEEL_EDGE, TextEditTarget,
-    button_hover_style, clean_name, local_slot_index, persist_profiles, sanitize_display_name, set_display,
+    UserProfileStore, button_hover_style, clean_name, local_slot_index, persist_profiles, sanitize_display_name, set_display,
     spawn_paper_header,
 };
 use crate::gui::OptionsModalState;
@@ -43,6 +44,15 @@ const AGAIN_FAILED: Duration = Duration::from_secs(20);
 
 pub(crate) fn is_default_name(name: &str) -> bool {
     name.trim().is_empty() || name.trim().eq_ignore_ascii_case(DEFAULT_PLAYER_NAME)
+}
+
+/// What the Options window changes in the profile, as it was when the window opened.
+#[derive(Debug, Clone)]
+pub(super) struct ProfileBefore {
+    player_name: Option<String>,
+    camera_face_battlefield: bool,
+    /// The name others saw: the player's own, the Steam account's or the default one.
+    worn: String,
 }
 
 impl LobbyState {
@@ -123,8 +133,67 @@ impl LobbyState {
         persist_profiles(self);
     }
 
-    fn typing_name(&self) -> bool {
+    pub(crate) fn typing_name(&self) -> bool {
         self.text_edit == Some(TextEditTarget::Player)
+    }
+
+    /// The name being typed counts as entered.
+    pub(crate) fn finish_name(&mut self) {
+        if self.typing_name() {
+            super::commit_text_edit(self);
+        }
+    }
+
+    /// The Options window is open: until it saves, the file keeps the name and the camera
+    /// facing as they are now.
+    pub(crate) fn hold_profile(&mut self) {
+        self.profile_before = Some(ProfileBefore {
+            player_name: self.profiles.player_name.clone(),
+            camera_face_battlefield: self.profiles.camera_face_battlefield,
+            worn: self.player_name.clone(),
+        });
+    }
+
+    /// What belongs in the file.
+    pub(super) fn profile_on_file(&self) -> Cow<'_, UserProfileStore> {
+        self.profile_before.as_ref().map_or(Cow::Borrowed(&self.profiles), |before| {
+            Cow::Owned(UserProfileStore {
+                player_name: before.player_name.clone(),
+                camera_face_battlefield: before.camera_face_battlefield,
+                ..self.profiles.clone()
+            })
+        })
+    }
+
+    /// The name was changed in the open Options window. The camera facing is an option there.
+    pub(crate) fn profile_edited(&self) -> bool {
+        self.profile_before.as_ref().is_some_and(|before| before.player_name != self.profiles.player_name)
+    }
+
+    /// The Options window saves.
+    pub(crate) fn keep_profile(&mut self) {
+        let changed = *self.profile_on_file() != self.profiles;
+        self.profile_before = None;
+        if changed {
+            persist_profiles(self);
+        }
+    }
+
+    /// The Options window puts the name and the camera facing back.
+    pub(crate) fn drop_profile_edits(&mut self) {
+        if self.typing_name() {
+            self.text_edit = None;
+            self.text_buffer.clear();
+        }
+        let edited = self.profile_edited();
+        let Some(before) = self.profile_before.take() else { return };
+        self.profiles.camera_face_battlefield = before.camera_face_battlefield;
+        if edited {
+            self.profiles.player_name = before.player_name;
+            // The Steam name may have come while the window was open.
+            let steam = self.profiles.steam_name.clone().filter(|_| !self.has_own_name());
+            self.wear_name(&steam.unwrap_or(before.worn));
+        }
     }
 
     fn type_name(&mut self) {
@@ -316,6 +385,24 @@ pub(crate) struct ProfileSetup {
     ask_again: Option<Instant>,
 }
 
+impl ProfileSetup {
+    /// *Later*: close the popup without a name.
+    fn put_off(&mut self, lobby: &mut LobbyState) {
+        super::escape_stack::cancel_text_edit(lobby);
+        lobby.dismiss_profile_setup();
+        self.open = false;
+    }
+
+    /// Escape: out of the name field, then out of the popup.
+    pub(super) fn step_back(&mut self, lobby: &mut LobbyState) {
+        if lobby.typing_name() {
+            super::escape_stack::cancel_text_edit(lobby);
+        } else {
+            self.put_off(lobby);
+        }
+    }
+}
+
 pub(crate) fn spawn_profile_setup(mut commands: Commands) {
     commands
         .spawn((
@@ -450,12 +537,7 @@ pub(crate) fn drive_profile_setup(
                 lobby.dismiss_profile_setup();
                 setup.open = false;
             }
-            ProfileButton::Later => {
-                lobby.text_edit = None;
-                lobby.text_buffer.clear();
-                lobby.dismiss_profile_setup();
-                setup.open = false;
-            }
+            ProfileButton::Later => setup.put_off(lobby),
         }
     }
     if !lobby.text_buffer.is_empty() {

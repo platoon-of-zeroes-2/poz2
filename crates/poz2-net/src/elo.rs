@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
@@ -115,13 +116,33 @@ impl PrivateEloStore {
 
     /// Set a rating by hand (seeding a ladder or an admin fix) and persist it.
     pub fn set_rating(&mut self, name: &str, rating: f64) -> anyhow::Result<()> {
-        self.players.entry(name.to_string()).or_default().rating = rating;
-        self.save()
+        self.change(|store| store.players.entry(name.to_string()).or_default().rating = rating)
     }
 
     pub fn set_public(&mut self, name: &str, public: bool) -> anyhow::Result<()> {
-        self.players.entry(name.to_string()).or_default().public = public;
-        self.save()
+        self.change(|store| match store.players.get_mut(name) {
+            Some(entry) => entry.public = public,
+            // Nobody is on the board who did not ask for it.
+            None if !public => {}
+            None => store.players.entry(name.to_string()).or_default().public = true,
+        })
+    }
+
+    /// Make one change to the table and persist it. Every room of a server has a store of its
+    /// own on the same file, so the change starts from what the others wrote meanwhile, and only
+    /// one store of this process does this at a time.
+    fn change<T>(&mut self, edit: impl FnOnce(&mut Self) -> T) -> anyhow::Result<T> {
+        static WRITING: Mutex<()> = Mutex::new(());
+        let _turn = WRITING.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(path) = &self.path {
+            self.players = Self::load(path)?.players;
+        }
+        let before = self.players.clone();
+        let made = edit(self);
+        if self.players != before {
+            self.save()?;
+        }
+        Ok(made)
     }
 
     /// Opted-in players, best first.
@@ -142,6 +163,10 @@ impl PrivateEloStore {
         teams: [&[String]; 2],
         winning_team: u8,
     ) -> anyhow::Result<Vec<EloChange>> {
+        self.change(|store| store.rate(teams, winning_team))
+    }
+
+    fn rate(&mut self, teams: [&[String]; 2], winning_team: u8) -> Vec<EloChange> {
         let mean = |team: &[String]| -> f64 {
             if team.is_empty() {
                 return ELO_START;
@@ -175,8 +200,7 @@ impl PrivateEloStore {
                 });
             }
         }
-        self.save()?;
-        Ok(changes)
+        changes
     }
 
     /// Write the table (atomically through a temp file) when the store has a path.
@@ -216,6 +240,59 @@ mod tests {
         let again = PrivateEloStore::load(&path).unwrap();
         assert_eq!(again.entry("ann").unwrap().wins, 1);
         assert_eq!(again.public_board(), vec![("ann".to_string(), 1012.0)]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The rooms of one server rate into the same file, each through a store loaded when the
+    /// room opened.
+    #[test]
+    fn two_stores_on_one_file_keep_both_results() {
+        let dir = std::env::temp_dir().join(format!("poz2-net-elo-two-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut rooms = [PrivateEloStore::load_in(&dir).unwrap(), PrivateEloStore::load_in(&dir).unwrap()];
+        let side = |name: &str| [name.to_string()];
+        rooms[0].apply_match([&side("ann"), &side("bo")], 0).unwrap();
+        rooms[1].apply_match([&side("cy"), &side("di")], 0).unwrap();
+        // Ann goes on from what she won in the other room.
+        let changes = rooms[1].apply_match([&side("ann"), &side("cy")], 1).unwrap();
+        assert_eq!((changes[0].old, changes[1].old), (1012.0, 1012.0));
+        rooms[0].set_public("cy", true).unwrap();
+        let file = PrivateEloStore::load_in(&dir).unwrap();
+        assert_eq!(["ann", "bo", "cy", "di"].map(|name| file.entry(name).unwrap().games), [2, 1, 2, 1]);
+        assert_eq!(file.public_board(), vec![("cy".to_string(), 1024.0)]);
+
+        let threads: Vec<_> = (0..4)
+            .map(|room: u8| {
+                let mut store = PrivateEloStore::load_in(&dir).unwrap();
+                std::thread::spawn(move || {
+                    for game in 0..10 {
+                        store.apply_match([&[format!("a{room}")], &[format!("b{room}")]], game % 2).unwrap();
+                    }
+                })
+            })
+            .collect();
+        threads.into_iter().for_each(|thread| thread.join().unwrap());
+        let file = PrivateEloStore::load_in(&dir).unwrap();
+        assert!((0..4).all(|room| file.entry(&format!("a{room}")).unwrap().games == 10));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A player may ask for it any number of times, and every write is the whole file.
+    #[test]
+    fn a_wish_that_changes_nothing_is_not_written_down() {
+        let dir = std::env::temp_dir().join(format!("poz2-net-elo-same-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut store = PrivateEloStore::load_in(&dir).unwrap();
+        store.set_public("ann", false).unwrap();
+        assert!(store.entry("ann").is_none() && !dir.join("elo.json").exists(), "nobody new to remember");
+        store.set_public("ann", true).unwrap();
+        assert_eq!(PrivateEloStore::load_in(&dir).unwrap().public_board().len(), 1);
+        fs::write(dir.join("elo.json"), br#"{"players":{"ann":{"rating":1000.0,"games":0,"wins":0,"public":true}}}"#).unwrap();
+        let by_hand = fs::read(dir.join("elo.json")).unwrap();
+        store.set_public("ann", true).unwrap();
+        assert_eq!(fs::read(dir.join("elo.json")).unwrap(), by_hand);
+        store.set_public("ann", false).unwrap();
+        assert!(PrivateEloStore::load_in(&dir).unwrap().public_board().is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -356,7 +356,7 @@ impl TeamSpread {
     /// one clump)`, averaged; `None` for a small team.
     pub fn mean(&self) -> Option<(f32, f32, f32)> {
         let n = self.samples as f32;
-        (self.samples > 0).then(|| (self.lanes / n, self.clump / n, self.dogpiles as f32 / n))
+        (self.samples > 0).then_some((self.lanes / n, self.clump / n, self.dogpiles as f32 / n))
     }
 }
 

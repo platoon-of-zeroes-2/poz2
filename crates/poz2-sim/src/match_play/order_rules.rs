@@ -71,47 +71,23 @@ impl SimWorld {
         }
     }
 
-    /// Manpower one queued reinforcement costs `squad_id` and the seconds it takes.
-    pub(crate) fn reinforce_cost_and_time(
-        &self,
-        faction: Faction,
-        squad_id: SquadId,
-    ) -> (f32, f32) {
-        self.squads
-            .get(&squad_id)
-            .map(|s| {
-                // Milestone 36: the squad's own retail blueprint (body ebps
-                // `cost_ext.time_cost` scaled by sbps `squad_reinforce_ext.time_cost_percentage`),
-                // not the generic blueprint of its role.
-                // M75 (BUG-408): a captured gun reinforces at its capturer crew's price.
-                let stem = s.crew_stem();
-                if self.stats.live_squads.contains(stem)
-                    && let Some(bp) = self.stats.retail_unit_blueprint(stem)
-                    && bp.reinforce_cost_mp > 0.0
-                    && bp.reinforce_time_per_model_secs > 0.0
-                {
-                    // Milestone 63 (BUG-214): retail `squad_cost_manpower_modifier` of a
-                    // rank cuts the price of each soldier (Royal Engineers Vet 3: 26 -> 23).
-                    let vet = if s.vet_level > 0 || s.upgrade_mods.is_some() {
-                        s.vet_mods().squad_cost_mp_mult
-                    } else {
-                        1.0
-                    };
-                    return (bp.reinforce_cost_mp * vet, bp.reinforce_time_per_model_secs);
-                }
-                let bp = self
-                    .stats
-                    .get_for_faction(s.crew_faction.unwrap_or(faction), s.role);
-                let cost = if bp.reinforce_cost_mp > 0.1 {
-                    bp.reinforce_cost_mp
-                } else if bp.models <= 1 {
-                    30.0
-                } else {
-                    (0.5 * bp.cost_mp / bp.models as f32).clamp(18.0, 42.0)
-                };
-                (cost, bp.reinforce_time_per_model_secs.max(4.0))
-            })
-            .unwrap_or((25.0, 5.0))
+    /// Manpower one queued reinforcement costs `squad_id` of `faction`'s player and the
+    /// seconds it takes.
+    pub fn reinforce_cost_and_time(&self, faction: Faction, squad_id: SquadId) -> (f32, f32) {
+        let Some(s) = self.squads.get(&squad_id) else {
+            return (25.0, 5.0);
+        };
+        // M75 (BUG-408): a captured gun reinforces at its capturer crew's price.
+        let crew = s.crew_faction.unwrap_or(faction);
+        // Milestone 63 (BUG-214): retail `squad_cost_manpower_modifier` of a rank cuts the
+        // price of each soldier (Royal Engineers Vet 3: 26 -> 23).
+        let vet = if s.vet_level > 0 || s.upgrade_mods.is_some() {
+            s.vet_mods().squad_cost_mp_mult
+        } else {
+            1.0
+        };
+        let terms = self.stats.reinforce_terms(crew, s.crew_stem(), s.role).drilled(vet);
+        (terms.manpower, terms.secs)
     }
 
     pub(crate) fn note_reinforce_paid(&mut self, squad_id: SquadId, cost: f32) {

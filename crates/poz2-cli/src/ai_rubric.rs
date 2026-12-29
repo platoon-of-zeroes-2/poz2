@@ -316,16 +316,23 @@ const SHARES: [(&str, f64); 9] = [
     ("low float", 5.0),
 ];
 
+/// Munitions kept for a call-in or a barrage are a plan, not waste: what is above this lies idle.
+const MUNITIONS_KEPT: f64 = 300.0;
+
+/// What lies idle in the bank on average, in manpower, from the sums of manpower, munitions and
+/// fuel over `ticks`.
+fn unspent(sums: [f64; 3], ticks: u64) -> f64 {
+    let mean = sums.map(|s| s / ticks.max(1) as f64);
+    mean[0] + (mean[1] - MUNITIONS_KEPT).max(0.0) + 3.0 * mean[2]
+}
+
 impl Played {
     /// Side A's share in each of [`SHARES`].
     fn shares(&self) -> [f64; SHARES.len()] {
         let (a, b) = (&self.logs[self.a_team], &self.logs[1 - self.a_team]);
         let bleed = |l: &SideLog| l.battle.spent[1][0] + l.lost_value;
         let survival = |l: &SideLog| f64::from(l.battle.vehicle_survival_pct()) / 100.0;
-        let bank = |l: &SideLog| {
-            let f = l.battle.float_ticks.max(1) as f64;
-            (l.battle.float_sum[0] + l.battle.float_sum[1] + 3.0 * l.battle.float_sum[2]) / f
-        };
+        let bank = |l: &SideLog| unspent(l.battle.float_sum, l.battle.float_ticks);
         [
             match self.won {
                 Some(t) if t == self.a_team => 1.0,
@@ -597,6 +604,16 @@ fn play_all(vfs: &Vfs, opts: &RubricOpts) -> Result<Vec<Played>> {
     }))
 }
 
+/// The mean length of the matches a side won, and how many there were.
+fn minutes_to_win(minutes: impl Iterator<Item = f64>) -> String {
+    let all: Vec<f64> = minutes.collect();
+    if all.is_empty() {
+        return "none won".into();
+    }
+    let mean = all.iter().sum::<f64>() / all.len() as f64;
+    format!("{mean:.1} ({} won)", all.len())
+}
+
 /// Mean of a figure, and its standard error over the pairs of matches with the seats changed
 /// (`None` with a single pair). With `--as` most matches have no such partner and stand alone.
 fn paired(played: &[Played], f: impl Fn(&Played) -> f64) -> (f64, Option<f64>) {
@@ -660,6 +677,14 @@ pub fn run(vfs: &Vfs, opts: &RubricOpts) -> Result<()> {
             println!();
         }
     }
+    let won = |by_a: bool| {
+        minutes_to_win(played.iter().filter_map(|p| {
+            p.won
+                .filter(|t| (*t == p.a_team) == by_a)
+                .map(|_| p.minutes)
+        }))
+    };
+    println!("  minutes to a win: A {}, B {}", won(true), won(false));
 
     let side = |of_a: bool| {
         let mut sum = SideLog::default();
@@ -938,6 +963,15 @@ mod tests {
         let (mean, _) = spread(&[vec![40.0, 60.0], vec![80.0]]);
         assert_eq!(mean, 60.0);
         assert_eq!(spread(&[vec![50.0], vec![50.0]]), (50.0, Some(0.0)));
+    }
+
+    /// #140: a bank for a call-in is a plan, not waste; what lies on top of it is.
+    #[test]
+    fn a_bank_for_one_call_in_is_not_idle() {
+        assert_eq!(unspent([0.0, 2500.0, 0.0], 10), 0.0);
+        assert_eq!(unspent([0.0, 5000.0, 0.0], 10), 500.0 - MUNITIONS_KEPT);
+        assert_eq!(unspent([1000.0, 0.0, 100.0], 10), 130.0);
+        assert_eq!(unspent([0.0; 3], 0), 0.0);
     }
 
     #[test]

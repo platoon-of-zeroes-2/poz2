@@ -61,6 +61,55 @@ pub fn retail_drop_rate(stem: &str) -> f32 {
         .map_or(0.0, |(_, rate)| *rate)
 }
 
+/// `(weapon stem, slot_item_bag.slot_size)`: the weapon slots each gun of
+/// [`RETAIL_DROP_RATES`] fills in the squad that holds it, from the items that can fall.
+/// Generated: `cargo test -p poz2-sim --lib print_retail_slot_sizes -- --ignored --nocapture`.
+pub const RETAIL_SLOT_SIZES: &[(&str, u8)] = &[
+    ("assault_engineer_flamethrower", 1),
+    ("commando_bren_lmg_moving_mp", 1),
+    ("flamethrower_roks3_mp", 1),
+    ("grenadier_mg42lmg_moving_mp", 1),
+    ("grenadier_mg42lmg_moving_no_prone_mp", 1),
+    ("grenadier_mg42lmg_mp", 1),
+    ("guard_troop_dp-28_light_machine_gun_moving_mp", 1),
+    ("guard_troop_dp-28_light_machine_gun_moving_no_prone_mp", 1),
+    ("guard_troop_dp-28_light_machine_gun_mp", 1),
+    ("guard_troop_ptrs_41_mp", 1),
+    ("infantry_vickers_k_machine_gun_mp", 1),
+    ("m9_bazooka_mp", 1),
+    ("m9_bazooka_paratrooper_mp", 1),
+    ("obersoldaten_mg34_lmg_generic_mp", 1),
+    ("obersoldaten_mg34_lmg_moving_mp", 1),
+    ("obersoldaten_mg34_lmg_moving_no_prone_mp", 1),
+    ("panzerbusche_39_mp", 2),
+    ("panzerschreck_54_atw_mp", 2),
+    ("panzerschreck_atw_mp", 1),
+    ("paratrooper_m1919a6_lmg_moving_mp", 1),
+    ("paratrooper_m1919a6_lmg_moving_no_prone_mp", 1),
+    ("partisan_dp-28_light_machine_gun_mp", 1),
+    ("partisan_mg42lmg_mp", 1),
+    ("penal_ptrs_41_mp", 1),
+    ("piat_launcher_mp", 1),
+    ("pioneer_flamethrower_mp", 1),
+    ("ranger_panzerschreck_atw_mp", 1),
+    ("riflemen_30cal_lmg_mp", 1),
+    ("riflemen_bar_30_06_light_machine_gun_mp", 1),
+    ("roks2_backpack_flamethrower_mp", 1),
+    ("sapper_bren_light_machine_gun_mp", 1),
+    ("tommy_bren_light_machine_gun_mp", 1),
+    ("tommy_flamethrower", 0),
+    ("urban_assault_flamethrower_mp", 1),
+];
+
+/// The weapon slots one gun `stem` fills. One for a gun that never lies on the ground: what a
+/// package of those fills is the package's to say ([`crate::SlotWeapon::item_slots`]).
+pub fn retail_slot_size(stem: &str) -> u8 {
+    RETAIL_SLOT_SIZES
+        .iter()
+        .find(|(s, _)| *s == stem)
+        .map_or(1, |(_, size)| *size)
+}
+
 /// What the weapon `stem` lies on the ground as: the handheld class whose picture and name
 /// it shows. `None`: it never lies there.
 pub fn ground_class(stem: &str) -> Option<SquadUpgrade> {
@@ -91,21 +140,38 @@ pub fn ground_class(stem: &str) -> Option<SquadUpgrade> {
 }
 
 impl Squad {
+    /// The slots the weapons of class `up` fill, one gun after another
+    /// ([`retail_slot_size`]); its package's when they are not handed out as slot weapons.
+    pub(crate) fn class_weapon_slots(&self, up: SquadUpgrade) -> usize {
+        self.slot_weapons
+            .iter()
+            .find(|s| {
+                s.upgrade == Some(up) || up == SquadUpgrade::Flamethrower && is_flamethrower(s)
+            })
+            .map_or(usize::from(up.weapon_slots()), |s| {
+                s.carriers as usize * usize::from(retail_slot_size(&s.weapon.weapon_stem))
+            })
+    }
+
     /// The stem `up` was handed out as, from the squad's own slot weapons when it has them.
     fn carried_stem(&self, up: SquadUpgrade) -> &str {
         self.slot_weapons
             .iter()
-            .find(|s| s.upgrade == Some(up))
+            .find(|s| {
+                s.upgrade == Some(up) || up == SquadUpgrade::Flamethrower && is_flamethrower(s)
+            })
             .map(|s| s.weapon.weapon_stem.as_str())
             .or_else(|| crate::retail_slot_loadout(up).map(|(stem, _)| stem))
             .unwrap_or(match up {
-                SquadUpgrade::Flamethrower => "flamethrower_roks3_mp",
+                SquadUpgrade::Flamethrower => {
+                    crate::combat::flamethrowers::army_flamethrower(self.origin_faction)
+                }
                 _ => "",
             })
     }
 
-    /// Handheld weapons with no slot weapon of their own (the engineers' flamethrower
-    /// package, which replaces the squad's gun).
+    /// Handheld weapons with no slot weapon of their own (a flamethrower package from before
+    /// v0.96.2, which replaced the squad's gun).
     pub(crate) fn unslotted_droppable_weapons(&self) -> Vec<SquadUpgrade> {
         let flame_slot = self.slot_weapons.iter().any(is_flamethrower);
         self.droppable_weapons()
@@ -129,16 +195,14 @@ fn is_flamethrower(sw: &crate::SlotWeapon) -> bool {
 
 impl crate::SimWorld {
     /// Lay the weapon `stem` where its carrier fell.
-    fn drop_weapon_stem(&mut self, stem: &str, x: f32, z: f32) {
+    pub(crate) fn drop_weapon_stem(&mut self, stem: &str, x: f32, z: f32) {
         let Some(up) = ground_class(stem) else {
             return;
         };
         let id = self.drop_slot_item(up, x, z);
         // The ground item only knows its class: a weapon the class's package does not hand
-        // out (an MG 34, a .30 cal) keeps its own stem beside it.
-        if up != SquadUpgrade::Flamethrower
-            && crate::retail_slot_loadout(up).is_none_or(|(s, _)| s != stem)
-        {
+        // out (an MG 34, a .30 cal, any army's flamethrower) keeps its own stem beside it.
+        if crate::retail_slot_loadout(up).is_none_or(|(s, _)| s != stem) {
             self.dropped_item_stems.insert(id, stem.to_string());
         }
     }
@@ -156,7 +220,7 @@ impl crate::SimWorld {
     /// A squad's last soldiers fell: each weapon they carried falls at its retail rate.
     pub(crate) fn drop_weapons_of_wiped_squad(&mut self, sq: &Squad) {
         let mut stems: Vec<String> = Vec::new();
-        for sw in &sq.slot_weapons {
+        for sw in sq.slot_weapons.iter().filter(|sw| !sw.fixed) {
             for _ in 0..sw.carriers {
                 stems.push(sw.weapon.weapon_stem.clone());
             }
@@ -191,6 +255,10 @@ impl crate::SimWorld {
             if sq.models >= seen || sq.slot_weapons.is_empty() || sq.role.is_vehicle() || walked_off
             {
                 sq.slot_weapon_models_seen = sq.models;
+                // Reinforced: there may be hands for the guns laid down.
+                if !sq.laid_down.is_empty() {
+                    crate::combat::weapon_pickups::lay_down_issued_weapons(sq);
+                }
                 continue;
             }
             // Weapons that never leave the squad stay out of the roll; their holders only
@@ -203,7 +271,6 @@ impl crate::SimWorld {
                 .filter(|w| stays(w))
                 .map(|w| w.carriers)
                 .sum();
-            let slots_before = sq.weapon_slots_used;
             let mut alive = seen;
             let mut lost = 0u32;
             let mut fallen: Vec<String> = Vec::new();
@@ -251,7 +318,9 @@ impl crate::SimWorld {
                     continue;
                 }
                 w.carriers = w.carriers.saturating_sub(1);
-                w.item_slots = w.item_slots.min(w.carriers.min(255) as u8);
+                w.item_slots = w
+                    .item_slots
+                    .saturating_sub(retail_slot_size(&w.weapon.weapon_stem));
                 lost += 1;
                 if falls {
                     fallen.push(w.weapon.weapon_stem.clone());
@@ -272,11 +341,12 @@ impl crate::SimWorld {
                 sq.has_flamethrower = false;
             }
             sq.slot_weapon_models_seen = sq.models;
+            crate::combat::weapon_pickups::lay_down_issued_weapons(sq);
             if lost == 0 {
                 continue;
             }
-            sq.weapon_slots_used = slots_before.saturating_sub(lost.min(255) as u8);
             let (x, z) = (sq.x, sq.z);
+            self.recount_weapon_slots(id);
             self.weapon_package_for_sale_again(id);
             if fallen.is_empty() {
                 self.push_ticker(x, z, "WEAPON LOST", TickerKind::Critical);
@@ -317,6 +387,10 @@ impl crate::SimWorld {
 
 /// Fit a weapon off the ground that is not the one its class's package hands out.
 pub(crate) fn equip_dropped_stem(sq: &mut Squad, stem: &str) -> &'static str {
+    if ground_class(stem) == Some(SquadUpgrade::Flamethrower) {
+        crate::combat::flamethrowers::carry_flamethrower(sq, stem);
+        return "FLAMETHROWER FITTED";
+    }
     let models = sq.models.max(1);
     let had = sq
         .slot_weapons
@@ -324,11 +398,11 @@ pub(crate) fn equip_dropped_stem(sq: &mut Squad, stem: &str) -> &'static str {
         .find(|s| s.weapon.weapon_stem == stem);
     if let Some(sw) = had {
         sw.carriers = (sw.carriers + 1).min(models);
-        sw.item_slots = sw.item_slots.saturating_add(1);
+        sw.item_slots = sw.item_slots.saturating_add(retail_slot_size(stem));
     } else if stats::retail_slot_weapon(stem).is_some() {
         crate::push_slot_weapon(sq, stem, 1, None, None);
         if let Some(sw) = sq.slot_weapons.last_mut() {
-            sw.item_slots = 1;
+            sw.item_slots = retail_slot_size(stem);
         }
     }
     sq.refresh_weapon_slots();

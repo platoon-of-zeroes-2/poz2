@@ -1,0 +1,460 @@
+//! The active loadout along the top of the picker: three commander and three bulletin slots that
+//! look like the tiles on a seat, what empties one of them, and the flat frame and scroll rail
+//! of the window round it all. [`super::loadout_drag`] carries cards between them.
+
+use super::hints::Hint;
+use super::*;
+
+/// The dark over the whole screen: no line of the main menu is read beside the window.
+pub(super) const SCRIM: Color = Color::srgba(0.02, 0.02, 0.025, 0.95);
+/// Room between the window and the edges of the screen, the same on every side.
+const OUTER: f32 = 32.0;
+/// Room between the window's border and what is in it.
+const INNER: f32 = 24.0;
+const HAIRLINE: Color = Color::srgba(0.93, 0.90, 0.82, 0.16);
+
+/// Height of a slot: a portrait in its bezel, or a slot number over four lines of a name.
+const SLOT_H: f32 = 86.0;
+const PORTRAIT: f32 = 60.0;
+const ICON: f32 = 48.0;
+
+/// Width of the rail beside the cards. The room is kept while the rail is hidden, so the cards
+/// never move because of it.
+const RAIL_W: f32 = 40.0;
+/// How fast the list follows the wheel: nine tenths of the way in an eighth of a second.
+const GLIDE: f32 = 18.0;
+
+/// What the open picker remembers between frames.
+#[derive(Default)]
+pub(crate) struct LoadoutPicker {
+    pub(super) grab: Option<loadout_drag::Grab>,
+    pub(super) last_click: Option<loadout_drag::CardClick>,
+    /// The focused slot was clicked, so the next bulletin goes there even past an empty one.
+    pub(super) slot_chosen: bool,
+    /// What the last pick, drop or refusal did, in the window's own bottom line.
+    pub(super) note: String,
+    /// Where the list is still gliding to.
+    scroll_to: Option<f32>,
+    view: ScrollView,
+}
+
+/// How much of the card list is in view.
+#[derive(Default, Clone, Copy)]
+struct ScrollView {
+    offset: f32,
+    /// How far the list scrolls. Nothing while every card fits.
+    limit: f32,
+    height: f32,
+}
+
+impl LoadoutPicker {
+    /// Whether there are cards to scroll to.
+    pub(super) fn overflows(&self) -> bool {
+        // Layout rounds each section to whole pixels of the screen.
+        self.view.limit > 1.0
+    }
+}
+
+/// Say what happened: in the window, and on the lobby's status line behind it.
+pub(super) fn say(state: &mut LobbyState, line: String) {
+    state.loadout_picker.note.clone_from(&line);
+    state.status_text = line;
+}
+
+/// The bottom line of the window: what just happened, else how to use it.
+pub(super) fn note_line(state: &LobbyState) -> (String, Color) {
+    match state.loadout_picker.note.as_str() {
+        "" => (LOADOUT_HINT.to_string(), MUTED),
+        note => (note.to_string(), PAPER),
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// The window
+// ---------------------------------------------------------------------------------------
+
+/// The full-screen dark the window floats on. Its padding is the window's outer margin.
+pub(super) fn scrim_node() -> Node {
+    Node {
+        position_type: PositionType::Absolute,
+        left: Val::Px(0.0),
+        top: Val::Px(0.0),
+        width: Val::Percent(100.0),
+        height: Val::Percent(100.0),
+        display: Display::None,
+        justify_content: JustifyContent::Center,
+        align_items: AlignItems::Center,
+        padding: UiRect::all(Val::Px(OUTER)),
+        ..default()
+    }
+}
+
+/// Matte slate in a one-pixel line. [`NoChrome`]: the retail window plate has a second frame
+/// baked into it, which ran through the first and last words of every row.
+pub(super) fn frame() -> impl Bundle {
+    (loadout_modal_frame_node(), NoChrome, BackgroundColor(crate::gui::OPTIONS_SLATE), BorderColor(WEATHERED_STEEL))
+}
+
+/// Modal column. The percent height is the bound; `min_height: 0` lets the
+/// picker row shrink instead of growing with the card list.
+pub(super) fn loadout_modal_frame_node() -> Node {
+    Node {
+        width: Val::Percent(100.0),
+        // An ultra-wide screen gets no wider lines than a 16:9 one.
+        max_width: Val::Px(1880.0),
+        height: Val::Percent(100.0),
+        min_height: Val::Px(0.0),
+        flex_direction: FlexDirection::Column,
+        flex_shrink: 1.0,
+        overflow: Overflow::clip_y(),
+        padding: UiRect::all(Val::Px(INNER)),
+        border: UiRect::all(Val::Px(1.0)),
+        row_gap: Val::Px(12.0),
+        ..default()
+    }
+}
+
+/// The title, what the open list holds, and the way out.
+pub(super) fn spawn_header(modal: &mut ChildBuilder<'_>) {
+    modal.spawn(Node { flex_shrink: 0.0, ..row_node(20.0) }).with_children(|line| {
+        heading(line, "COMMANDER & INTEL BULLETINS");
+        line.spawn(Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), ..default() })
+            .with_children(|count| plain_text(count, "", 12.0, MUTED, LobbyTextRole::LoadoutCount));
+        spawn_button(line, LobbyButton::CloseLoadout, "Close", None, Val::Px(120.0), 36.0, 14.0, ROW_BG, BRASS);
+    });
+}
+
+/// The card under the pointer in words, over the last thing that happened. As high with one line
+/// as with two: the cards above stay where they are.
+pub(super) fn spawn_footer(modal: &mut ChildBuilder<'_>) {
+    modal
+        .spawn(Node {
+            width: Val::Percent(100.0),
+            height: Val::Px(46.0),
+            flex_shrink: 0.0,
+            flex_direction: FlexDirection::Column,
+            justify_content: JustifyContent::SpaceBetween,
+            overflow: Overflow::clip(),
+            ..default()
+        })
+        .with_children(|foot| {
+            spawn_loadout_detail(foot, LobbyTextRole::LoadoutDetail);
+            plain_text(foot, LOADOUT_HINT, 12.0, MUTED, LobbyTextRole::LoadoutHint);
+        });
+}
+
+// ---------------------------------------------------------------------------------------
+// The slots
+// ---------------------------------------------------------------------------------------
+
+/// The row of slots. An item let go between two of them stays where it was.
+#[derive(Component)]
+pub(crate) struct SlotBar;
+
+/// Laid over a slot while something that fits it is carried.
+#[derive(Component)]
+pub(crate) struct DropMark(pub u8);
+
+pub(super) fn spawn_slot_bar(modal: &mut ChildBuilder<'_>) {
+    modal
+        .spawn((SlotBar, Node { flex_shrink: 0.0, align_items: AlignItems::Stretch, ..row_node(20.0) }))
+        .with_children(|bar| {
+            spawn_slot_group(bar, "ACTIVE COMMANDERS", 0);
+            bar.spawn((
+                Node { width: Val::Px(1.0), flex_shrink: 0.0, ..default() },
+                BackgroundColor(HAIRLINE),
+            ));
+            spawn_slot_group(bar, "ACTIVE BULLETINS", 3);
+        });
+}
+
+fn spawn_slot_group(bar: &mut ChildBuilder<'_>, title: &str, first: u8) {
+    bar.spawn(Node {
+        flex_grow: 1.0,
+        flex_basis: Val::Px(0.0),
+        min_width: Val::Px(0.0),
+        flex_direction: FlexDirection::Column,
+        row_gap: Val::Px(6.0),
+        ..default()
+    })
+    .with_children(|group| {
+        label(group, title, 12.0, BRASS);
+        group.spawn(row_node(8.0)).with_children(|row| {
+            for which in first..first + 3 {
+                spawn_slot(row, which);
+            }
+        });
+    });
+}
+
+fn spawn_slot(row: &mut ChildBuilder<'_>, which: u8) {
+    let picture = if which < 3 { PORTRAIT } else { ICON };
+    row.spawn((
+        Button,
+        LobbyButton::EquippedSlot(which),
+        Hint::default(),
+        Chrome::Slot(Side::Neutral),
+        Node {
+            flex_grow: 1.0,
+            flex_shrink: 1.0,
+            flex_basis: Val::Px(0.0),
+            min_width: Val::Px(0.0),
+            height: Val::Px(SLOT_H),
+            align_items: AlignItems::Center,
+            border: UiRect::all(Val::Px(1.0)),
+            padding: UiRect::all(Val::Px(6.0)),
+            column_gap: Val::Px(8.0),
+            ..default()
+        },
+        BackgroundColor(FIELD_BG),
+        BorderColor(BRASS_DIM),
+        FocusPolicy::Block,
+    ))
+    .with_children(|tile| {
+        spawn_framed_picture(tile, LoadoutArt::Slot(which), picture);
+        tile.spawn((
+            Node {
+                flex_grow: 1.0,
+                flex_basis: Val::Px(0.0),
+                min_width: Val::Px(0.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(2.0),
+                ..default()
+            },
+            FocusPolicy::Pass,
+        ))
+        .with_children(|lines| {
+            label(lines, &format!("SLOT {}", which % 3 + 1), 10.0, MUTED);
+            lines.spawn((
+                Text::new(""),
+                TextFont { font_size: 12.0, ..default() },
+                TextLayout::new(JustifyText::Left, LineBreak::WordBoundary),
+                TextColor(PAPER),
+                LobbyTextRole::EquippedSlotText(which),
+                BodyText,
+                Node { width: Val::Percent(100.0), flex_shrink: 0.0, ..default() },
+                FocusPolicy::Pass,
+                PickingBehavior::IGNORE,
+            ));
+        });
+        tile.spawn((
+            DropMark(which),
+            NoChrome,
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                top: Val::Px(0.0),
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                display: Display::None,
+                border: UiRect::all(Val::Px(2.0)),
+                ..default()
+            },
+            BackgroundColor(Color::NONE),
+            BorderColor(GO_EDGE),
+            FocusPolicy::Pass,
+            PickingBehavior::IGNORE,
+        ));
+    });
+}
+
+/// What lies in slot `which`.
+pub(super) fn slot_entry(state: &LobbyState, which: u8) -> Option<LoadoutEntry> {
+    if which < 3 {
+        return slot_retail_commander(state, usize::from(which)).map(LoadoutEntry::Commander);
+    }
+    let row = slot_retail_bulletin(state, usize::from(which - 3))?;
+    Some(LoadoutEntry::RetailBulletin(row, row.support(local_faction(state))))
+}
+
+pub(super) fn entry_name(entry: LoadoutEntry) -> String {
+    match entry {
+        LoadoutEntry::Commander(row) => roster_text(row.name),
+        LoadoutEntry::RetailBulletin(row, _) => roster_text(row.name),
+    }
+}
+
+/// The next card goes into slot `which`, if cards of its kind are the ones listed.
+fn choose(state: &mut LobbyState, which: u8) {
+    if (which < 3) == (state.loadout_tab == 0) {
+        state.loadout_focus = which;
+    }
+}
+
+/// Take the item out of slot `which`. A bulletin slot is empty afterwards. A commander slot never
+/// is: the profile, the launch and the match all carry three commanders. It goes back to the one
+/// the army brings there, or to another of its three that is free, and a slot that holds that one
+/// already is left alone.
+pub(super) fn clear_slot(state: &mut LobbyState, which: u8) {
+    let Some(name) = slot_entry(state, which).map(entry_name) else { return };
+    if which >= 3 {
+        let slot = usize::from(which - 3);
+        state.local_retail_bulletins[slot] = None;
+        state.local_bulletins[slot] = None;
+        choose(state, which);
+        say(state, format!("{name} unequipped."));
+        return;
+    }
+    let slot = usize::from(which);
+    let defaults = local_faction(state).default_retail_commanders();
+    let mut standard = std::iter::once(defaults[slot]).chain(defaults);
+    let standard = standard.find(|id| !commander_taken(state, *id, slot)).unwrap_or(defaults[slot]);
+    if standard == state.local_retail_commanders[slot] {
+        say(state, format!("{name} stays: a match needs three commanders. Pick or drag another one here instead."));
+        return;
+    }
+    state.local_retail_commanders[slot] = standard;
+    choose(state, which);
+    sync_legacy_commanders(state);
+    let back = slot_entry(state, which).map(entry_name).unwrap_or_default();
+    say(state, format!("{name} unequipped. Slot {} has {back} again: a match needs three commanders.", which + 1));
+}
+
+/// Trade what is in two slots of one kind. Either bulletin slot may be empty.
+pub(super) fn swap_slots(state: &mut LobbyState, from: u8, to: u8) {
+    let Some(name) = slot_entry(state, from).map(entry_name) else { return };
+    let (a, b) = (usize::from(from % 3), usize::from(to % 3));
+    if from < 3 {
+        state.local_retail_commanders.swap(a, b);
+        sync_legacy_commanders(state);
+    } else {
+        state.local_retail_bulletins.swap(a, b);
+        state.local_bulletins.swap(a, b);
+        state.loadout_picker.slot_chosen = false;
+    }
+    choose(state, to);
+    say(state, format!("{name} moved to Slot {}.", b + 1));
+}
+
+/// What a slot says under the pointer. The five abilities of a commander are on the big card.
+fn slot_hint(state: &LobbyState, which: u8) -> Hint {
+    match slot_entry(state, which) {
+        Some(LoadoutEntry::Commander(row)) => Hint::new(
+            roster_text(row.name),
+            "Click, then pick a commander, or drag one here. Drag this one to another slot to swap them. \
+             Right-click brings the army's own commander back.",
+        ),
+        Some(LoadoutEntry::RetailBulletin(row, support)) => {
+            let inert = support.inert_reason().map(|why| format!("\n{why}")).unwrap_or_default();
+            Hint::new(
+                roster_text(row.name),
+                format!("{}{inert}\nDrag it to another slot to swap them. Right-click empties the slot.", roster_text(row.effect)),
+            )
+        }
+        None => Hint::new("Empty slot", "Drag a bulletin here, or click the slot and then a bulletin."),
+    }
+}
+
+/// Keep the slots' hints true, and quiet while something is carried over them.
+pub(crate) fn tell_slot_hints(state: Res<LobbyState>, mut slots: Query<(&LobbyButton, &mut Hint)>) {
+    if !state.loadout_open {
+        return;
+    }
+    for (button, mut hint) in &mut slots {
+        let LobbyButton::EquippedSlot(which) = *button else { continue };
+        let carrying = loadout_drag::drag_open(&state);
+        hint.set_if_neq(if carrying { Hint::default() } else { slot_hint(&state, which) });
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Scrolling
+// ---------------------------------------------------------------------------------------
+
+#[derive(Component)]
+pub(crate) struct RailTrack;
+
+#[derive(Component)]
+pub(crate) struct RailThumb;
+
+/// The way up and down beside the cards, for a mouse without a wheel. All of it is hidden while
+/// every card is in view.
+pub(super) fn spawn_rail(parent: &mut ChildBuilder<'_>) {
+    parent
+        .spawn(Node {
+            width: Val::Px(RAIL_W),
+            height: Val::Percent(100.0),
+            min_height: Val::Px(0.0),
+            flex_shrink: 0.0,
+            flex_direction: FlexDirection::Column,
+            align_items: AlignItems::Center,
+            row_gap: Val::Px(6.0),
+            ..default()
+        })
+        .with_children(|rail| {
+            let width = Val::Px(RAIL_W);
+            spawn_button(rail, LobbyButton::LoadoutScrollUp, "Up", None, width, 26.0, 11.0, ROW_BG, BRASS);
+            rail.spawn((
+                RailTrack,
+                Node {
+                    width: Val::Px(6.0),
+                    flex_grow: 1.0,
+                    flex_basis: Val::Px(0.0),
+                    min_height: Val::Px(0.0),
+                    display: Display::None,
+                    ..default()
+                },
+                BackgroundColor(HAIRLINE),
+            ))
+            .with_children(|track| {
+                track.spawn((
+                    RailThumb,
+                    Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), ..default() },
+                    BackgroundColor(BRASS),
+                ));
+            });
+            spawn_button(rail, LobbyButton::LoadoutScrollDown, "Down", None, width, 26.0, 11.0, ROW_BG, BRASS);
+        });
+}
+
+/// Send the cards `by` px further and carry them towards where they are sent. The end is looked
+/// up every frame: another tab, army or window size moves it.
+pub(super) fn scroll_cards(state: &mut LobbyState, panes: &mut LobbyPaneUi, by: f32, dt: f32) {
+    if !state.loadout_open {
+        state.loadout_picker.scroll_to = None;
+        return;
+    }
+    let LobbyPaneUi { loadout_scroll, scroll_nodes, .. } = panes;
+    let picker = &mut state.loadout_picker;
+    for (mut scroll, computed, children) in loadout_scroll.iter_mut() {
+        let sections = children.into_iter().flatten().filter_map(|&section| scroll_nodes.get(section).ok());
+        let height = computed.map_or(0.0, logical_height);
+        let limit = measured_scroll_limit(height, sections.map(logical_height));
+        // The layout holds the list to an end of its own, a rounding away from this one.
+        if scroll.offset_y < picker.view.offset {
+            picker.scroll_to = None;
+        }
+        let goal = clamp_scroll_offset(picker.scroll_to.unwrap_or(scroll.offset_y) + by, limit);
+        let left = goal - scroll.offset_y;
+        let step = left * (1.0 - (-GLIDE * dt).exp());
+        let offset = if (left - step).abs() < 0.5 { goal } else { scroll.offset_y + step };
+        if scroll.offset_y != offset {
+            scroll.offset_y = offset;
+        }
+        picker.scroll_to = (offset != goal).then_some(goal);
+        picker.view = ScrollView { offset, limit: limit.unwrap_or(0.0), height };
+    }
+}
+
+/// Show the rail while there is something to scroll to, and on it the part in view.
+pub(crate) fn sync_loadout_rail(
+    state: Res<LobbyState>,
+    mut tracks: Query<&mut Node, (With<RailTrack>, Without<RailThumb>)>,
+    mut thumbs: Query<&mut Node, With<RailThumb>>,
+) {
+    let ScrollView { offset, limit, height } = state.loadout_picker.view;
+    for mut track in &mut tracks {
+        set_display(&mut track, state.loadout_picker.overflows());
+    }
+    let whole = (height + limit).max(1.0);
+    let (top, size) = (Val::Percent(100.0 * offset / whole), Val::Percent(100.0 * height / whole));
+    for mut thumb in &mut thumbs {
+        if (thumb.top, thumb.height) != (top, size) {
+            (thumb.top, thumb.height) = (top, size);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "loadout_slots_tests.rs"]
+mod tests;

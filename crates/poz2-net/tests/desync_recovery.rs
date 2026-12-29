@@ -96,6 +96,7 @@ impl HostGame {
             map_sides_randomized: false,
             swap_map_sides: false,
             launch_countdown_ms: None,
+            tuning_mods: Default::default(),
         };
         Self { net: NetHost::bind("127.0.0.1:0", lobby).unwrap(), world: Toy::NEW, events: Vec::new() }
     }
@@ -361,6 +362,7 @@ fn session() -> SessionCore {
             client_version: String::new(),
             stats_hash: String::new(),
             pubkey_hex: None,
+            room_id: None,
         };
         core.on_message(conn, hello, 0);
     }
