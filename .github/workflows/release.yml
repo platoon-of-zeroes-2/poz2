@@ -250,11 +250,12 @@ jobs:
           bash scripts/package-friends.sh --skip-build --no-update \
             --linux-bin-dir linux-bin --windows-exe windows-bin/poz2-client.exe --release-dir release
           bash scripts/package-windows.sh --bin-dir windows-bin
-          # The game's zip for Windows, with the project's README and licence beside the program.
+          # The game's zip for Windows, with the project's README and the licences of the game and
+          # of its fonts beside the program.
           bundle=PlatoonOfZeroes2-Windows-x64
-          cp README.md LICENSE "dist/${bundle}/"
-          (cd dist && zip -q -X "${bundle}-v${VERSION}.zip" "${bundle}/README.md" "${bundle}/LICENSE")
-          for file in poz2-client.exe README.md LICENSE; do
+          cp README.md LICENSE crates/poz2-render/assets/fonts/OFL-Barlow.txt "dist/${bundle}/"
+          (cd dist && zip -q -X "${bundle}-v${VERSION}.zip" "${bundle}/README.md" "${bundle}/LICENSE" "${bundle}/OFL-Barlow.txt")
+          for file in poz2-client.exe README.md LICENSE OFL-Barlow.txt; do
             unzip -tq "dist/${bundle}-v${VERSION}.zip" "${bundle}/${file}"
           done
           mkdir -p server-linux server-windows

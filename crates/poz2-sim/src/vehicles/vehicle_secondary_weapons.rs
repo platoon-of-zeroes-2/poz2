@@ -710,7 +710,7 @@ impl SimWorld {
                 }
                 if !self.is_squad_visible_to_team(t.id, tank.team)
                     || self.line_blocked_by_smoke(tank.x, tank.z, t.x, t.z)
-                    || self.hedgerow_blocks_los(tank.x, tank.z, t.x, t.z)
+                    || self.direct_fire_line_blocked(tank.x, tank.z, t)
                     || !small_arms && self.house_wall_before(&tank, t).is_some()
                 {
                     continue;

@@ -602,10 +602,29 @@ impl SimWorld {
     /// shot-blocking prop or wall piece on the line to `(x1, z1)`: direct fire only (mortars
     /// lob over), and never the PaK 43, whose retail weapon ignores shot blocking.
     pub fn hedgerow_blocks_direct_fire(&self, shooter: &Squad, x1: f32, z1: f32) -> bool {
+        self.flat_shot_blocked(shooter, (x1, z1), || (x1, z1))
+    }
+
+    /// [`Self::hedgerow_blocks_direct_fire`] at a squad: a target that leans on a wall is on
+    /// the side its men are on ([`Self::side_of_wall`]).
+    pub fn direct_fire_blocked_at(&self, shooter: &Squad, target: &Squad) -> bool {
+        self.flat_shot_blocked(shooter, (target.x, target.z), || self.side_of_wall(target))
+    }
+
+    /// `stand`: where what is at `at` stands against the shot-blocking props.
+    fn flat_shot_blocked(
+        &self,
+        shooter: &Squad,
+        at: (f32, f32),
+        stand: impl Fn() -> (f32, f32),
+    ) -> bool {
         !shooter.weapon.is_mortar
             && !crate::combat::shot_blockers::ignores_shot_blocking(shooter)
-            && (self.hedgerow_blocks_los(shooter.x, shooter.z, x1, z1)
-                || self.rubble_blocks_direct_fire(shooter.x, shooter.z, x1, z1)
-                || self.shot_blocker_between(shooter.x, shooter.z, x1, z1))
+            && (self.hedgerow_blocks_los(shooter.x, shooter.z, at.0, at.1)
+                || self.rubble_blocks_direct_fire(shooter.x, shooter.z, at.0, at.1)
+                || {
+                    let (from, to) = (self.side_of_wall(shooter), stand());
+                    self.shot_blocker_between(from.0, from.1, to.0, to.1)
+                })
     }
 }

@@ -6,6 +6,7 @@
 //! the lists, the links and the history of the window remember.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::OnceLock;
 
 use poz2_sim::abilities::kit_upgrade_visibility::is_replacement_stem;
 use poz2_sim::base::british_company_tanks::BRITISH_SPEC_ROSTER;
@@ -20,10 +21,10 @@ use poz2_sim::stats::{ArmyStatsDb, ReinforceTerms, UnitBlueprintStats, WeaponSta
 use poz2_sim::{BuildingTech, Faction, RetailCommander, RetailConstructionRow, SquadRole, UnitVariant, retail_roster};
 
 use super::builds::{builds_of, construction};
-use super::loadout::{UpgradeOption, options_of, pickup_weapons, slots_of};
+use super::loadout::{Fielded, Loadout, UpgradeOption, field, options_of, pickup_weapons, slots_of};
 use super::reinforce::{crew_terms, terms_of};
 use super::search::{Name, Search};
-use super::unit_card::{Targets, cost_line};
+use super::unit_card::{MEASURED, Targets, cost_line, measure};
 use super::unlocks::{Unlocks, granted_by};
 use super::{ARMIES, Category, Scope, View, number, one_line};
 
@@ -171,6 +172,26 @@ pub(crate) struct Catalog {
     pub(super) crews: HashMap<(Faction, SquadRole), ReinforceTerms>,
     /// Read from an installed game, not the offline estimates.
     pub(super) live: bool,
+    /// The most of every figure among the units of each [`Kind`], worked out for the first page.
+    peaks: OnceLock<[HashMap<&'static str, f32>; 3]>,
+}
+
+/// Units whose figures a bar can compare: a tank's plate says nothing about a rifleman's coat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Infantry,
+    Guns,
+    Vehicles,
+}
+
+impl Kind {
+    fn of(role: SquadRole) -> Self {
+        match role {
+            role if role.is_vehicle() => Self::Vehicles,
+            role if role.is_team_weapon() => Self::Guns,
+            _ => Self::Infantry,
+        }
+    }
 }
 
 /// Every unit `army` can field, by name: what its buildings train and what its commanders
@@ -712,10 +733,29 @@ impl Catalog {
             upgrades,
             constructions,
             names: Vec::new(),
+            peaks: OnceLock::new(),
         };
         catalog.names =
             Category::ALL.into_iter().flat_map(|c| catalog.all(c)).map(|id| (id, Name::of(catalog.name(id)))).collect();
         catalog
+    }
+
+    /// How long the bar of `label` is for `fielded`, a unit of `role`: 1 is the most any unit of its
+    /// kind has as it comes. `None` for what is no amount.
+    pub(super) fn share(&self, label: &str, role: SquadRole, fielded: &Fielded) -> Option<f32> {
+        let peaks = self.peaks.get_or_init(|| {
+            let mut peaks: [HashMap<&'static str, f32>; 3] = Default::default();
+            for unit in &self.units {
+                let plain = field(self, unit, &Loadout::default());
+                for label in MEASURED {
+                    let most = peaks[Kind::of(unit.unit.role) as usize].entry(label).or_default();
+                    *most = most.max(measure(label, &plain).filter(|v| v.is_finite()).unwrap_or_default());
+                }
+            }
+            peaks
+        });
+        let most = *peaks[Kind::of(role) as usize].get(label)?;
+        (most > 0.0).then_some((measure(label, fielded)? / most).clamp(0.0, 1.0))
     }
 
     pub(super) fn unit(&self, id: EntryId) -> Option<&UnitEntry> {

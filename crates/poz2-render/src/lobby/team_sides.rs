@@ -33,6 +33,14 @@ impl TeamSide {
         }
     }
 
+    pub(super) fn plate_side(self) -> Side {
+        match self {
+            Self::Allies => Side::Allies,
+            Self::Axis => Side::Axis,
+            Self::Mixed => Side::Neutral,
+        }
+    }
+
     /// The army a new seat on this side starts with.
     fn default_code(self, team: u8) -> &'static str {
         match self {
@@ -156,9 +164,20 @@ pub(super) fn fit_side(code: &str, side: TeamSide, team: u8) -> String {
     }
 }
 
+/// The line under a team's name, in a theme without banners.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct LobbyTeamLine(pub u8);
+
 /// Team headers take the colour of the side seated under them.
-pub fn sync_team_header_colors(lobby: Res<LobbyState>, mut header_q: Query<(&LobbyTeamHeader, &mut BackgroundColor)>) {
+pub(crate) fn sync_team_header_colors(
+    lobby: Res<LobbyState>,
+    mut header_q: Query<(&LobbyTeamHeader, &mut BackgroundColor)>,
+    mut lines: Query<(&LobbyTeamLine, &mut Skin)>,
+) {
     for (header, mut bg) in &mut header_q {
         bg.set_if_neq(BackgroundColor(hidden_armies::shown_team_side(&lobby, header.0).color().with_alpha(0.88)));
+    }
+    for (line, mut skin) in &mut lines {
+        skin.set_if_neq(Skin::SideLine(hidden_armies::shown_team_side(&lobby, line.0).plate_side()));
     }
 }

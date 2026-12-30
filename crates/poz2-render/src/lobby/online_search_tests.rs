@@ -8,8 +8,11 @@ use poz2_net::{ModeQueueCount, SessionConfig};
 use super::*;
 use crate::lobby::friends_ui::tests::{stage_friends, stage_party};
 use crate::party_and_ladder::tests::{SIZES, check_layout, settle};
+use crate::lobby::war_room::Rail;
+use crate::hud_scale::{HudScale, ui_scale_for};
 use crate::ui_chrome::Plate;
 use crate::ui_chrome_tests::{overlap, plate_of, rect_of, ui_app, with};
+use crate::ui_theme::{Paper, UiTheme, UiThemeId, UiThemePlugin};
 
 fn matchmaker() -> MatchmakerServer {
     let cfg = MatchmakerConfig {
@@ -121,22 +124,29 @@ fn a_wide_search_says_everything_and_a_plain_one_stays_plain() {
 }
 
 /// The War Room as the game runs it, with the wordiest maps of all four queues.
-fn war_room(w: f32, h: f32, online: OnlineState) -> App {
+pub(crate) fn war_room(w: f32, h: f32, online: OnlineState) -> App {
     let mm = matchmaker();
     let mut app = ui_app(w, h);
     let mut state = lobby(&mm);
     state.player_name = "Oberstleutnant Wolfgang Longname".into();
     state.identity = Some(Arc::new(poz2_net::PlayerIdentity::generate().unwrap()));
     app.insert_resource(state).insert_resource(online);
+    app.insert_resource(crate::lobby::GameOptions::default()).init_resource::<crate::lobby::veto_modal::VetoThumbCache>();
+    app.add_plugins(UiThemePlugin);
     app.add_systems(Startup, |mut commands: Commands| {
         let node = Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
         commands.spawn(node).with_children(spawn_online_modals);
     });
+    app.add_systems(Startup, crate::lobby::search_bar::spawn_search_bar);
     app.add_systems(
         Update,
         (
+            crate::lobby::search_bar::sync_search_bar,
+            crate::lobby::search_bar::make_room,
             sync_online_ui,
             crate::lobby::war_room::dress_war_room,
+            crate::lobby::veto_modal::load_veto_thumbs,
+            crate::lobby::veto_modal::dress_veto_modal,
             crate::party_and_ladder::sync_sheets,
             crate::lobby::friends_ui::sync_friends,
             crate::lobby::fit_lobby_button_labels,
@@ -148,7 +158,7 @@ fn war_room(w: f32, h: f32, online: OnlineState) -> App {
 }
 
 /// Four sizes, both sides, and every queue counted.
-fn full_search() -> OnlineState {
+pub(crate) fn full_search() -> OnlineState {
     let mut online = OnlineState::default();
     stage_automatch_demo(&mut online);
     online.queue = None;
@@ -171,57 +181,156 @@ fn link(online: &mut OnlineState) {
     online.my_card = Some(PlayerCard { verified: true, steam_linked: true, global_elo: 1642.0, ..PlayerCard::default() });
 }
 
-fn button_of(app: &mut App, kind: M78Button) -> Entity {
+pub(crate) fn button_of(app: &mut App, kind: M78Button) -> Entity {
     let all = with::<M78Button>(app);
     let here = |e: &Entity| app.world().get::<M78Button>(*e) == Some(&kind) && rect_of(app.world(), *e).is_some();
     all.into_iter().find(here).unwrap_or_else(|| panic!("{kind:?} is not on screen"))
 }
 
-fn line_of(app: &mut App, role: M78Text) -> String {
+pub(crate) fn line_of(app: &mut App, role: M78Text) -> String {
     let e = with::<M78Text>(app).into_iter().find(|e| app.world().get::<M78Text>(*e) == Some(&role)).expect("the line");
     app.world().get::<Text>(e).unwrap().0.clone()
 }
 
-/// Three columns beside each other, everything inside the window and nothing over anything,
-/// before, during and after a search, linked or not.
-#[test]
-fn the_war_room_fits_every_window() {
-    for (w, h) in SIZES {
-        for (linked, friends, party) in [(false, 0, 0), (true, 30, 0), (true, 30, 4)] {
-            let mut online = full_search();
-            if linked {
-                link(&mut online);
-            }
-            stage_friends(&mut online, friends);
-            if party > 0 {
-                stage_party(&mut online, party);
-            }
-            let mut app = war_room(w, h, online);
-            let what = format!("{w}x{h}, linked {linked}, {friends} friends, party of {party}");
-            check_layout(&mut app, &what);
-            let columns = [M78Button::AmMode(0), M78Button::AmVeto(0), M78Button::AmFind].map(|b| {
-                let e = button_of(&mut app, b);
-                rect_of(app.world(), e).unwrap()
-            });
-            assert!(columns[0].max.x < columns[1].min.x && columns[1].max.x < columns[2].min.x, "{what}: {columns:?}");
-            for i in 0..3 {
-                for role in [M78Text::AmCommander(i), M78Text::AmBulletin(i)] {
-                    let line = line_of(&mut app, role);
-                    assert!(!line.is_empty() && !line.contains('\u{2026}') && !line.ends_with("..."), "{what}: {line:?}");
-                }
-            }
-            {
-                let mut online = app.world_mut().resource_mut::<OnlineState>();
-                online.am_since = Some(Instant::now());
-                search_begins(&mut online);
-                online.am_notice = Some(("Match aborted (Boris left) \u{2014} returned to priority queue, 0 Elo lost".into(), true));
-            }
-            check_layout(&mut app, &format!("{what}, searching"));
+/// In the theme `id`, as the Options would set it.
+pub(crate) fn wear(app: &mut App, id: UiThemeId) {
+    app.world_mut().resource_mut::<crate::lobby::GameOptions>().ui_theme = id;
+    settle(app);
+    assert_eq!(app.world().resource::<UiTheme>().id, id);
+}
+
+fn rail_of(app: &mut App, which: Rail) -> Rect {
+    let rail = with::<Rail>(app).into_iter().find(|e| app.world().get(*e) == Some(&which)).unwrap();
+    rect_of(app.world(), rail).expect("the rail")
+}
+
+/// Every caption and button of a rail stands inside it, whatever has to fit.
+fn rails_hold_what_is_in_them(app: &mut App, what: &str) {
+    for which in [Rail::Search, Rail::Launch] {
+        let rail = rail_of(app, which);
+        let root = with::<Rail>(app).into_iter().find(|e| app.world().get(*e) == Some(&which)).unwrap();
+        let mut inside: Vec<Entity> = app.world().get::<Children>(root).unwrap().to_vec();
+        while let Some(e) = inside.pop() {
+            inside.extend(app.world().get::<Children>(e).into_iter().flatten());
+            let Some(rect) = rect_of(app.world(), e) else { continue };
+            // Paper lies under all of the rail; the rest keeps off its foot.
+            let foot = if app.world().get::<Paper>(e).is_some() { 0.0 } else { 8.0 };
+            assert!(rect.max.y <= rail.max.y - foot && rect.min.y >= rail.min.y, "{what}: {rect:?} out of {which:?} {rail:?}");
+            assert!(rect.max.x <= rail.max.x && rect.min.x >= rail.min.x, "{what}: {rect:?} out of {which:?} {rail:?}");
         }
     }
 }
 
-/// What is chosen cannot be mistaken: a gold card with a tick, named beside the side's box.
+/// A rail at either edge and the wallpaper between them, everything inside the window and nothing
+/// over anything, before, during and after a search, linked or not.
+fn the_war_room_fits((w, h): (f32, f32), scale: HudScale) {
+    for (linked, friends, party) in [(false, 0, 0), (true, 30, 0), (true, 30, 4)] {
+        let mut online = full_search();
+        if linked {
+            link(&mut online);
+        }
+        stage_friends(&mut online, friends);
+        if party > 0 {
+            stage_party(&mut online, party);
+        }
+        let mut app = war_room(w, h, online);
+        app.world_mut().resource_mut::<UiScale>().0 = ui_scale_for(Vec2::new(w, h), scale, false);
+        settle(&mut app);
+        let what = format!("{w}x{h} {scale:?}, linked {linked}, {friends} friends, party of {party}");
+        check_layout(&mut app, &what);
+        rails_hold_what_is_in_them(&mut app, &what);
+        let (left, right) = (rail_of(&mut app, Rail::Search), rail_of(&mut app, Rail::Launch));
+        let screen = w / app.world().resource::<UiScale>().0;
+        assert!(left.min.x < 24.0 && screen - right.max.x < 24.0, "{what}: at the edges");
+        let clear = if scale == HudScale::Auto { 0.35 } else { 0.25 };
+        assert!(right.min.x - left.max.x > screen * clear, "{what}: the wallpaper between {left:?} and {right:?}");
+        for i in 0..3 {
+            for role in [M78Text::AmCommander(i), M78Text::AmBulletin(i)] {
+                let line = line_of(&mut app, role);
+                assert!(!line.is_empty() && !line.contains('\u{2026}') && !line.ends_with("..."), "{what}: {line:?}");
+            }
+        }
+        {
+            let mut online = app.world_mut().resource_mut::<OnlineState>();
+            online.am_since = Some(Instant::now());
+            search_begins(&mut online);
+            online.queue = Some(QueueStatus {
+                mode: TeamSize::FourVFour,
+                faction: "aef".into(),
+                position: 3,
+                queued: 12,
+                waited_ms: 95_000,
+                search_range: 250.0,
+            });
+            online.am_notice = Some(("Match aborted (Boris left) \u{2014} returned to priority queue, 0 Elo lost".into(), true));
+        }
+        check_layout(&mut app, &format!("{what}, searching"));
+        rails_hold_what_is_in_them(&mut app, &format!("{what}, searching"));
+        // The most there can be on either rail.
+        {
+            let mut online = app.world_mut().resource_mut::<OnlineState>();
+            online.am_also_ai = true;
+            online.searching_for.vs_ai = Some(online.am_ai_level);
+            assert!(online.can_launch_with_ai() && online.am_notice.is_some());
+        }
+        settle(&mut app);
+        if party == 0 {
+            button_of(&mut app, M78Button::AmLaunchNow);
+        }
+        for id in UiThemeId::ALL {
+            wear(&mut app, id);
+            check_layout(&mut app, &format!("{what}, searching for the AI too, {id:?}"));
+            rails_hold_what_is_in_them(&mut app, &format!("{what}, searching for the AI too, {id:?}"));
+        }
+    }
+}
+
+#[test]
+fn the_war_room_fits_1280x720() {
+    the_war_room_fits(SIZES[0], HudScale::Auto);
+}
+
+#[test]
+fn the_war_room_fits_1920x1080() {
+    the_war_room_fits(SIZES[1], HudScale::Auto);
+}
+
+#[test]
+fn the_war_room_fits_2560x1440() {
+    the_war_room_fits(SIZES[2], HudScale::Auto);
+}
+
+#[test]
+fn the_war_room_fits_3840x2160() {
+    the_war_room_fits(SIZES[3], HudScale::Auto);
+}
+
+/// The lowest canvas a menu gets in the smallest window.
+#[test]
+fn the_war_room_fits_1280x720_at_the_largest_scale() {
+    the_war_room_fits(SIZES[0], HudScale::P175);
+}
+
+/// Just high enough for the large portraits and the whole ladder.
+#[test]
+fn the_war_room_fits_where_it_gets_roomy() {
+    the_war_room_fits((1600.0, 881.0), HudScale::Auto);
+}
+
+/// The longest name of an army leaves room for what stands beside it.
+#[test]
+fn the_loadout_of_every_army_stays_in_its_rail() {
+    for (i, code) in LADDER_FACTIONS.into_iter().enumerate() {
+        for both in [true, false] {
+            let mut online = full_search();
+            (online.am_both_sides, online.am_faction, online.am_other_faction) = (both, i, usize::from(army("aef")));
+            let mut app = war_room(1920.0, 1080.0, online);
+            rails_hold_what_is_in_them(&mut app, &format!("{code}, both sides {both}"));
+        }
+    }
+}
+
+/// What is chosen cannot be mistaken: a bright crest over a brass line, named beside the side.
 #[test]
 fn the_chosen_armies_are_marked_and_named() {
     let mut app = war_room(1920.0, 1080.0, full_search());
@@ -231,16 +340,16 @@ fn the_chosen_armies_are_marked_and_named() {
         let kind = M78Button::AmFaction(i as u8);
         let on = ["aef", "west_german"].contains(&code);
         let card = button_of(&mut app, kind);
-        let want = match (Side::of(code), on) {
-            (Side::Allies, true) => Plate::DossierAlliesOn,
-            (Side::Allies, false) => Plate::DossierAllies,
-            (_, true) => Plate::DossierAxisOn,
-            (_, false) => Plate::DossierAxis,
-        };
-        assert_eq!(plate_of(&app, card), Some(want), "{code}");
-        let tick = with::<CheckBox>(&mut app).into_iter().find(|e| app.world().get::<CheckBox>(*e).unwrap().0 == kind).unwrap();
-        assert_eq!(app.world().get::<Visibility>(tick) != Some(&Visibility::Hidden), on, "{code}");
+        assert_eq!(plate_of(&app, card), None, "{code}: no plate, only the line");
+        let line = app.world().get::<BorderColor>(card).unwrap().0;
+        assert_eq!(line.alpha() > 0.9, on, "{code}: {line:?}");
     }
+    // The riveted theme gives the steel its plates back, and another takes them off again.
+    let find = button_of(&mut app, M78Button::AmFind);
+    wear(&mut app, UiThemeId::ClassicGunmetal);
+    assert_eq!(plate_of(&app, find), Some(Plate::SteelBrass));
+    wear(&mut app, UiThemeId::SmokedMinimal);
+    assert_eq!(plate_of(&app, find), None);
     // One side off: its label says so, and the loadout needs no tabs.
     let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
     let mut online = app.world_mut().resource_mut::<OnlineState>();
@@ -252,32 +361,6 @@ fn the_chosen_armies_are_marked_and_named() {
             assert_eq!(rect_of(app.world(), e), None);
         }
     }
-}
-
-/// Each size has its own ranked maps and its own three vetoes, one tab beside the other.
-#[test]
-fn every_size_has_a_tab_with_its_own_maps() {
-    let mut app = war_room(1920.0, 1080.0, OnlineState { automatch_open: true, ..OnlineState::default() });
-    let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
-    for (i, mode) in TeamSize::AUTOMATCH.into_iter().enumerate() {
-        let mut press = |app: &mut App, b| {
-            apply_online_button(&mut app.world_mut().resource_mut::<OnlineState>(), &mut state, b);
-            settle(app);
-        };
-        press(&mut app, M78Button::AmVetoTab(i as u8));
-        let maps = with::<M78Button>(&mut app)
-            .into_iter()
-            .filter(|e| matches!(app.world().get(*e), Some(M78Button::AmVeto(_))) && rect_of(app.world(), *e).is_some())
-            .count();
-        assert_eq!(maps, poz2_net::ranked_map_pool(mode).len(), "{mode:?}: exactly its pool");
-        for map in 0..=i as u8 {
-            press(&mut app, M78Button::AmVeto(map));
-        }
-        let title = line_of(&mut app, M78Text::AmVetoTitle);
-        assert_eq!(title, format!("{} MAP VETOES  {}/3", mode.label(), (i + 1).min(3)));
-    }
-    let online = app.world().resource::<OnlineState>();
-    assert_eq!(TeamSize::AUTOMATCH.map(|mode| online.vetoes_of(mode).len()), [1, 2, 3, 3], "each size keeps its own");
 }
 
 /// A card of the loadout says everything about what is on it while the pointer rests there.
@@ -329,9 +412,9 @@ fn a_linked_player_sees_a_badge_and_no_link_button() {
     online.my_card.as_mut().unwrap().best_position = Some(1);
     let mut app = war_room(1920.0, 1080.0, online);
     assert!(!there(&mut app, M78Button::LinkSteam) && !there(&mut app, M78Button::AmRefresh));
-    let badge = line_of(&mut app, M78Text::AmBadge);
-    assert!(badge.starts_with("\u{2605} Oberstleutnant Wolfgang Longname \u{b7} Verified"), "{badge}");
-    assert!(badge.contains(" \u{b7} #") && badge.ends_with(" ELO"), "{badge}");
+    assert_eq!(line_of(&mut app, M78Text::AmBadge), "\u{2605} Oberstleutnant Wolfgang Longname \u{b7} Verified");
+    // The standing beside it says the rest.
+    assert!(line_of(&mut app, M78Text::AmPosition).starts_with('#') && line_of(&mut app, M78Text::AmStanding).contains(" ELO"));
 }
 
 #[test]
@@ -357,8 +440,8 @@ fn the_pulse_shows_every_queue_as_the_server_counts_it() {
     assert_eq!(line_of(&mut app, M78Text::AmPulse { row: 0, col: 0 }), "-");
 }
 
-/// Every army is told by its retail crest and its name on one line, clear of each other and of the
-/// tick; without the game's pictures the name stands alone.
+/// Every army is told by its retail crest over its name on one line, clear of each other; without
+/// the game's pictures the name stands alone.
 #[test]
 fn every_army_wears_its_crest() {
     use crate::gui::UiIconBank;
@@ -386,14 +469,11 @@ fn every_army_wears_its_crest() {
                 let name = rect_of(app.world(), name).expect("the name");
                 assert!(name.height() < 30.0, "{w}x{h}: {code} on one line, {name:?}");
                 assert!(card.contains(name.min) && card.contains(name.max), "{w}x{h}: {name:?} in {card:?}");
-                let tick = with::<CheckBox>(&mut app).into_iter().find(|e| app.world().get::<CheckBox>(*e).unwrap().0 == kind).unwrap();
-                let tick = rect_of(app.world(), app.world().get::<Parent>(tick).unwrap().get()).unwrap();
-                assert!(!overlap(name, tick) && card.contains(tick.min) && card.contains(tick.max), "{w}x{h}: {code} {tick:?}");
                 let badge = crest(&mut app, ArmyCrest::Card(i as u8));
                 let place = rect_of(app.world(), badge);
                 assert_eq!(place.is_some(), retail && pictures, "{w}x{h}: {code}");
                 let Some(place) = place else { continue };
-                assert!(!overlap(place, name) && !overlap(place, tick) && card.contains(place.min), "{w}x{h}: {code} {place:?}");
+                assert!(!overlap(place, name) && card.contains(place.min) && card.contains(place.max), "{w}x{h}: {code} {place:?}");
                 let image = app.world().get::<ImageNode>(badge).unwrap();
                 let picked = ["aef", "west_german"].contains(&code);
                 assert_eq!(image.color.alpha() > 0.9, picked, "{code}: the others step back");

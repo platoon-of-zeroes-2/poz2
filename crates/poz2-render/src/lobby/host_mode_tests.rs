@@ -750,7 +750,7 @@ fn the_switch_fits_the_title_bar_of_every_window() {
             let banner = rect_of(app.world(), app.world().get::<Parent>(cell).unwrap().get()).unwrap();
             let title = with::<Text>(&mut app)
                 .into_iter()
-                .find(|e| app.world().get::<Text>(*e).unwrap().0 == poz2_version::PRODUCT_BANNER && rect_of(app.world(), *e).is_some());
+                .find(|e| app.world().get::<Text>(*e).unwrap().0 == TITLE && rect_of(app.world(), *e).is_some());
             let mut boxes = vec![rect_of(app.world(), title.expect("the title")).unwrap(), rect_of(app.world(), chip).unwrap()];
             boxes.extend(rect_of(app.world(), words));
             for button in with::<HostModeButton>(&mut app) {

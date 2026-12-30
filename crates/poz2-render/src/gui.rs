@@ -25,14 +25,16 @@ use crate::hud_scale::FollowsMinimap;
 use crate::lobby::OptionsTab;
 use crate::minimap_bezel::{BezelButton, button_node};
 use crate::lobby::leave_prompt::{LeaveVia, ask_before_leaving, leave_risk};
-use crate::main_menu::steel::{steel_button, steel_button_in};
 use crate::ice_surface::SurfaceHeight;
 use crate::set_neq;
 use crate::hud_panels::HudTitle;
 use crate::ui_chrome::{nine_slice, Chrome, NoChrome, Plate, PortraitCrop};
-use crate::lobby::FIELD_BG;
-use crate::observer_hud::ReplayNames;
+use crate::lobby::widgets::button;
+use crate::lobby::{BRASS, BRASS_DIM, FIELD_BG, GO, GO_EDGE, MUTED, PAPER, ROW_BG, STEEL_EDGE, button_hover_style};
+use crate::menu_themes::MenuThemes;
+use crate::ui_theme::{Face, Skin, ThemeRoot, ThemedButton, hairline, sheet};
 use crate::options_draft::{OptionsEdits, OtherSettings};
+use crate::player_loadouts_tab::LoadoutsTab;
 use crate::player_names::{NameSource, PlayerName};
 use crate::unsaved_prompt::{UnsavedChoice, UnsavedIn, UnsavedPrompt, UnsavedPromptRoot, spawn_unsaved_prompt};
 use crate::SimResource;
@@ -1577,6 +1579,8 @@ pub struct CommanderPreviewIcon(pub usize);
 pub enum CommanderCardHost {
     Match,
     Lobby,
+    /// Beside the grid of the loadout picker.
+    Dossier,
 }
 
 /// Text fields of the commander preview card.
@@ -22225,6 +22229,13 @@ pub enum OptionsModalBtn {
     /// The colorblind palette before or after the one in use.
     PrevPalette,
     NextPalette,
+    /// The wallpaper before or after the one behind the menus ([`crate::menu_themes`]).
+    PrevWallpaper,
+    NextWallpaper,
+    /// Another wallpaper at every launch, or this one from now on.
+    ShuffleWallpaper,
+    /// The Hotkeys window, over this one until it is closed.
+    Hotkeys,
     /// Hide profanity in chat ([`ChatModeration`]).
     ProfanityFilter,
     /// Write `current_match.json` for stream overlays ([`crate::player_cards`]).
@@ -22250,9 +22261,6 @@ pub struct OptionsValueText(pub crate::lobby::OptionsRow);
 
 /// Options modal z-order: above the pause menu (215), hotkeys (220) and lobby sheets.
 const OPTIONS_MODAL_Z: i32 = 236;
-const OPTIONS_BTN_BG: Color = Color::srgba(0.14, 0.17, 0.21, 0.96);
-const OPTIONS_BTN_HOVER: Color = Color::srgba(0.22, 0.27, 0.34, 0.98);
-const OPTIONS_BTN_PRESS: Color = Color::srgba(0.28, 0.36, 0.46, 0.98);
 
 /// What one Options button does to `options`.
 pub fn apply_options_button(options: &mut crate::lobby::GameOptions, btn: OptionsModalBtn) {
@@ -22264,6 +22272,10 @@ pub fn apply_options_button(options: &mut crate::lobby::GameOptions, btn: Option
         OptionsModalBtn::Tab(_) => {}
         // Kept in `AccessibilitySettings`; see `apply_palette_button`.
         OptionsModalBtn::PrevPalette | OptionsModalBtn::NextPalette => {}
+        // They know which wallpaper is up; see `press_options_button`.
+        OptionsModalBtn::PrevWallpaper | OptionsModalBtn::NextWallpaper | OptionsModalBtn::ShuffleWallpaper => {}
+        // A window of its own; see `handle_options_modal`.
+        OptionsModalBtn::Hotkeys => {}
         // Kept in `ChatModeration`; see `apply_chat_option_button`.
         OptionsModalBtn::ProfanityFilter | OptionsModalBtn::ExportMatchStats => {}
         // Kept in `OptionsModalState`.
@@ -22313,39 +22325,7 @@ fn chat_option_text(settings: &ChatModeration, btn: OptionsModalBtn) -> &'static
     if on { "On" } else { "Off" }
 }
 
-fn spawn_options_small_button(
-    parent: &mut ChildBuilder<'_>,
-    btn: OptionsModalBtn,
-    label: &str,
-    width: f32,
-) {
-    parent
-        .spawn((
-            Button,
-            btn,
-            Node {
-                width: Val::Px(width),
-                height: Val::Px(OPTIONS_ROW_PX.0),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                border: UiRect::all(Val::Px(1.0)),
-                ..default()
-            },
-            BackgroundColor(OPTIONS_BTN_BG),
-            BorderColor(Color::srgba(0.58, 0.64, 0.70, 0.85)),
-        ))
-        .with_child((
-            Text::new(label),
-            TextFont {
-                font_size: 13.0,
-                ..default()
-            },
-            TextColor(Color::srgb(0.95, 0.95, 0.93)),
-            PickingBehavior::IGNORE,
-        ));
-}
-
-/// The metal frame's visible width round the Options slate, px.
+/// The room round the Options slate, px: the frame's visible width where it is of metal.
 pub const OPTIONS_FRAME_PX: f32 = 16.0;
 /// The Options slate: dark blue-grey, nearly opaque, never brighter than the frame.
 pub const OPTIONS_SLATE: Color = Color::srgba(0.055, 0.066, 0.078, 0.985);
@@ -22356,15 +22336,19 @@ const OPTIONS_COLUMN_GAP_PX: f32 = 36.0;
 /// Height (px) of an Options row and the space under it.
 const OPTIONS_ROW_PX: (f32, f32) = (28.0, 4.0);
 /// Rows in a column of the longest tab. Every tab is this high, so the window stays put when
-/// the player changes tabs; it fits the smallest window at the largest HUD Scale.
-const OPTIONS_COLUMN_ROWS: usize = 12;
+/// the player changes tabs; it fits the smallest window at the largest UI Scale.
+const OPTIONS_COLUMN_ROWS: usize = 13;
 const OPTIONS_PAGE_H_PX: f32 =
     OPTIONS_COLUMN_ROWS as f32 * (OPTIONS_ROW_PX.0 + OPTIONS_ROW_PX.1) - OPTIONS_ROW_PX.1;
-const OPTIONS_TAB_H_PX: f32 = 46.0;
-const OPTIONS_TOGGLE_W_PX: f32 = 160.0;
-/// The plate of the tab on top, and of the others.
-const OPTIONS_TAB_ON: Color = Color::srgba(0.42, 0.32, 0.12, 0.98);
-const OPTIONS_EDGE: Color = Color::srgba(0.58, 0.64, 0.70, 0.85);
+const OPTIONS_TAB_H_PX: f32 = 42.0;
+/// What sets an option: all of one width and with air between them, so they make a column.
+const OPTIONS_CONTROL_W_PX: f32 = 210.0;
+const OPTIONS_CONTROL_H_PX: f32 = 26.0;
+const OPTIONS_STEP_W_PX: f32 = 24.0;
+/// "Moscow Outskirts — Trenches" is the longest.
+pub(crate) const OPTIONS_VALUE_W_PX: f32 = OPTIONS_CONTROL_W_PX - 2.0 * OPTIONS_STEP_W_PX;
+/// "Off (5m Ranked)".
+const AFK_FIELD_W_PX: f32 = 112.0;
 
 /// One of the columns of Options rows.
 #[derive(Component)]
@@ -22381,70 +22365,73 @@ pub struct OptionsSlate;
 /// A line of an Options tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OptionsLine {
+    /// What the rows under it are about.
+    Heading(&'static str),
     Row(crate::lobby::OptionsRow),
     /// The colorblind palette, kept in its own file.
     Palette,
+    /// The picture behind the menus, and whether each launch draws another.
+    Wallpaper,
+    WallpaperShuffle,
     /// A chat setting, kept in its own file.
     Chat(&'static str, OptionsModalBtn),
     /// Where `current_match.json` is written.
     ExportPath,
-    ResetStances,
-    /// What the four attack stances do; it takes the rest of its column.
+    /// The heading of the stances, with the button that makes all of them Classic.
+    Stances,
+    /// What the four attack stances do; it takes the room of several rows.
     StanceGuide,
     /// The asset packer's window ([`crate::asset_packer_ui`]).
     CompactAssets,
 }
 
-/// The lines of `tab` in its columns: few get one with room beside them, more are split
-/// evenly, and Gameplay's stances stand together in the second.
+/// The lines of `tab` in its columns.
 fn options_columns(tab: OptionsTab) -> Vec<Vec<OptionsLine>> {
-    let mut lines = options_lines(tab);
-    let split = match tab {
-        OptionsTab::Gameplay => lines
-            .iter()
-            .position(|l| matches!(l, OptionsLine::Row(crate::lobby::OptionsRow::ClassAttackStance(_))))
-            .unwrap_or(lines.len()),
-        _ if lines.len() > 6 => lines.len().div_ceil(2),
-        _ => return vec![lines],
-    };
-    let second = lines.split_off(split);
-    vec![lines, second]
-}
-
-/// The lines of `tab`, top to bottom and then the next column.
-fn options_lines(tab: OptionsTab) -> Vec<OptionsLine> {
-    use crate::lobby::OptionsRow;
-    let rows = OptionsRow::ALL.into_iter().filter(|row| row.tab() == tab);
-    let mut lines: Vec<OptionsLine> = rows.map(OptionsLine::Row).collect();
+    use crate::lobby::OptionsRow::*;
+    use OptionsLine::{Chat, CompactAssets, ExportPath, Heading, Palette, Row, StanceGuide, Stances, Wallpaper, WallpaperShuffle};
+    let rows = |rows: &[crate::lobby::OptionsRow]| rows.iter().copied().map(Row).collect::<Vec<_>>();
     match tab {
-        // With the other colours, under the saturation.
-        OptionsTab::Graphics => {
-            let at = lines.iter().position(|l| *l == OptionsLine::Row(OptionsRow::Saturation));
-            lines.insert(at.map_or(0, |at| at + 1), OptionsLine::Palette);
-            lines.push(OptionsLine::CompactAssets);
-        }
-        OptionsTab::Gameplay => {
-            let export = OptionsLine::Chat("Export Match Stats JSON", OptionsModalBtn::ExportMatchStats);
-            lines.extend([OptionsLine::ResetStances, OptionsLine::StanceGuide, export, OptionsLine::ExportPath]);
-        }
+        OptionsTab::Ui => vec![
+            [
+                vec![Heading("MENUS"), Row(UiTheme), Wallpaper, WallpaperShuffle, Heading("HUD")],
+                rows(&[HudLayout, HudScale, UnitBarPosition, RosterCardSize, ExpandedTooltips, BattleLog]),
+            ]
+            .concat(),
+            [
+                vec![Heading("MAPS")],
+                rows(&[MinimapSize, MinimapIconSize, MinimapRotation, AutoSecondMap]),
+                vec![Heading("ON THE BATTLEFIELD"), Palette],
+                rows(&[UniquePlayerColors, TargetingLine, WeaponArcs, ResourceWarnings, XpKickers]),
+            ]
+            .concat(),
+        ],
+        OptionsTab::Graphics => vec![
+            [
+                vec![Heading("DISPLAY"), Row(DisplayMode), Row(FpsCap), Heading("QUALITY")],
+                vec![Row(GraphicsQuality), Row(AmbientOcclusion), CompactAssets],
+            ]
+            .concat(),
+            [vec![Heading("PICTURE")], rows(&[Brightness, Contrast, Saturation, ScreenShake])].concat(),
+        ],
+        OptionsTab::Gameplay => vec![
+            [
+                vec![Heading("CAMERA")],
+                rows(&[CameraFacing, ExtendedCameraZoom, MouseScrollSpeed, KeyScrollSpeed]),
+                vec![Heading("IN A MATCH")],
+                rows(&[AutoVault, AutoReinforce, AutoRepair, SmartReverse, DistinctTacticalPings, AfkAiTakeover, OfflineTacticalPause]),
+            ]
+            .concat(),
+            [
+                vec![Stances],
+                poz2_sim::StanceUnitClass::ALL.into_iter().map(|class| Row(ClassAttackStance(class))).collect(),
+                vec![StanceGuide, Chat("Export Match Stats JSON", OptionsModalBtn::ExportMatchStats), ExportPath],
+            ]
+            .concat(),
+        ],
+        OptionsTab::Audio => vec![rows(&[MasterVolume, MusicVolume, VoiceVolume, SfxVolume, InMatchMusic])],
         OptionsTab::Profile => {
-            lines.push(OptionsLine::Chat("Profanity Filter (Chat)", OptionsModalBtn::ProfanityFilter));
+            vec![vec![Row(AllowLiveSpectating), Chat("Profanity Filter (Chat)", OptionsModalBtn::ProfanityFilter)]]
         }
-        OptionsTab::Audio => {}
-    }
-    lines
-}
-
-/// Width of a stepped row's value box: Display Mode's choices are long words.
-pub fn options_value_width(row: crate::lobby::OptionsRow) -> f32 {
-    match row {
-        crate::lobby::OptionsRow::DisplayMode => 168.0,
-        // "Smart close-in" / "Stand ground".
-        crate::lobby::OptionsRow::ClassAttackStance(_) => 120.0,
-        // "Low / Performance"; "Unlimited" and "Extra Large".
-        crate::lobby::OptionsRow::GraphicsQuality => 136.0,
-        crate::lobby::OptionsRow::FpsCap | crate::lobby::OptionsRow::MinimapSize => 90.0,
-        _ => 54.0,
     }
 }
 
@@ -22455,6 +22442,7 @@ pub fn spawn_options_modal(commands: &mut Commands, options: &crate::lobby::Game
     commands
         .spawn((
             OptionsModalRoot,
+            ThemeRoot,
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Px(0.0),
@@ -22466,123 +22454,94 @@ pub fn spawn_options_modal(commands: &mut Commands, options: &crate::lobby::Game
                 display: Display::None,
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.02, 0.03, 0.04, 0.70)),
+            BackgroundColor(Color::srgba(0.02, 0.022, 0.025, 0.70)),
             bevy::ui::FocusPolicy::Block,
             ZIndex(OPTIONS_MODAL_Z),
             GlobalZIndex(OPTIONS_MODAL_Z),
         ))
         .with_children(|root| {
-            root.spawn((
-                Node {
-                    width: Val::Px(OPTIONS_WINDOW_W_PX),
-                    max_width: Val::Percent(98.0),
+            let node = Node {
+                width: Val::Px(OPTIONS_WINDOW_W_PX),
+                max_width: Val::Percent(98.0),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Stretch,
+                // Where there is a metal frame it shows only round the slate.
+                padding: UiRect::all(Val::Px(OPTIONS_FRAME_PX)),
+                ..default()
+            };
+            sheet(root, Skin::Window, node, (), |frame| {
+                let node = Node {
                     flex_direction: FlexDirection::Column,
                     align_items: AlignItems::Stretch,
-                    // The retail metal frame shows only round the slate.
-                    padding: UiRect::all(Val::Px(OPTIONS_FRAME_PX)),
-                    border: UiRect::all(Val::Px(2.0)),
+                    row_gap: Val::Px(8.0),
+                    padding: UiRect::axes(Val::Px(18.0), Val::Px(10.0)),
                     ..default()
-                },
-                Chrome::Plate(Plate::Window),
-                BackgroundColor(Color::srgba(0.06, 0.08, 0.10, 0.97)),
-                BorderColor(Color::srgba(0.56, 0.62, 0.68, 0.92)),
-            ))
-            .with_children(|frame| {
-            // M75 (BUG-419): a dark recessed slate inside the frame. The 904x868 retail
-            // Options sprite squeezed into this box drew its bright inner column dividers
-            // as silver pillars behind the text.
-            frame.spawn((
-                OptionsSlate,
-                crate::ui_chrome::NoChrome,
-                Node {
-                    flex_direction: FlexDirection::Column,
-                    align_items: AlignItems::Stretch,
-                    row_gap: Val::Px(6.0),
-                    padding: UiRect::axes(Val::Px(18.0), Val::Px(14.0)),
-                    border: UiRect { left: Val::Px(2.0), top: Val::Px(2.0), right: Val::Px(1.0), bottom: Val::Px(1.0) },
-                    ..default()
-                },
-                BackgroundColor(OPTIONS_SLATE),
-                // Shadowed top-left lip, faint lit bottom-right: the slate sits below the frame.
-                BorderColor(Color::srgba(0.01, 0.012, 0.016, 0.95)),
-                BoxShadow {
-                    color: Color::srgba(0.0, 0.0, 0.0, 0.75),
-                    x_offset: Val::Px(0.0),
-                    y_offset: Val::Px(0.0),
-                    spread_radius: Val::Px(-2.0),
-                    blur_radius: Val::Px(6.0),
-                },
-            ))
-            .with_children(|panel| {
-                panel
-                    .spawn(Node {
-                        flex_direction: FlexDirection::Row,
-                        align_items: AlignItems::Center,
-                        column_gap: Val::Px(8.0),
-                        margin: UiRect::bottom(Val::Px(8.0)),
-                        ..default()
-                    })
-                    .with_children(|head| {
-                        head.spawn((
-                            Text::new("Options"),
-                            TextFont { font_size: 26.0, ..default() },
-                            TextColor(HUD_GOLD),
-                            Node { margin: UiRect::right(Val::Px(18.0)), ..default() },
-                        ));
-                        for tab in OptionsTab::ALL {
-                            let share = Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), ..default() };
-                            let (btn, label) = (OptionsModalBtn::Tab(tab), tab.label());
-                            let fill = if tab == OptionsTab::default() { OPTIONS_TAB_ON } else { OPTIONS_BTN_BG };
-                            steel_button_in(head, btn, label, share, OPTIONS_TAB_H_PX, 18.0, fill, OPTIONS_EDGE);
-                        }
-                    });
-                panel
-                    .spawn(Node {
+                };
+                frame.spawn((OptionsSlate, Skin::Slate, node, BackgroundColor(Color::NONE))).with_children(|panel| {
+                    spawn_options_head(panel);
+                    hairline(panel);
+                    let node = Node {
                         flex_direction: FlexDirection::Column,
                         height: Val::Px(OPTIONS_PAGE_H_PX),
                         flex_shrink: 0.0,
                         ..default()
-                    })
-                    .with_children(|pages| {
+                    };
+                    panel.spawn(node).with_children(|pages| {
                         for tab in OptionsTab::ALL {
                             spawn_options_page(pages, options, tab);
                         }
                     });
-                panel
-                    .spawn(Node {
-                        flex_direction: FlexDirection::Row,
-                        column_gap: Val::Px(10.0),
-                        margin: UiRect::top(Val::Px(10.0)),
-                        ..default()
-                    })
-                    .with_children(|foot| {
-                        for (btn, label, w, edge) in [
-                            (OptionsModalBtn::ResetDefaults, "Reset Defaults", 190.0, OPTIONS_EDGE),
-                            (OptionsModalBtn::Cancel, "Cancel", 130.0, OPTIONS_EDGE),
-                            (OptionsModalBtn::SaveAndClose, "Save & Close", 180.0, HUD_GOLD),
-                        ] {
-                            steel_button(foot, btn, label, Val::Px(w), 36.0, 15.0, OPTIONS_BTN_BG, edge);
-                            if btn == OptionsModalBtn::ResetDefaults {
-                                let room = Node {
-                                    flex_grow: 1.0,
-                                    flex_basis: Val::Px(0.0),
-                                    min_width: Val::Px(0.0),
-                                    align_items: AlignItems::Center,
-                                    ..default()
-                                };
-                                foot.spawn(room).with_child((
-                                    OptionsSaveNote,
-                                    Text::new(""),
-                                    TextFont { font_size: 13.0, ..default() },
-                                    TextColor(crate::keybinds::WARN),
-                                ));
-                            }
-                        }
-                    });
-            });
+                    hairline(panel);
+                    spawn_options_foot(panel);
+                });
             });
             spawn_unsaved_prompt(root, UnsavedIn::Options);
         });
+}
+
+/// The title, the tabs beside each other, and the way to the player's own page.
+fn spawn_options_head(panel: &mut ChildBuilder<'_>) {
+    let row = Node { align_items: AlignItems::Center, column_gap: Val::Px(4.0), flex_shrink: 0.0, ..default() };
+    panel.spawn(row).with_children(|head| {
+        head.spawn((
+            Text::new("OPTIONS"),
+            TextFont { font_size: 30.0, ..default() },
+            TextColor(PAPER),
+            Node { margin: UiRect::right(Val::Px(18.0)), flex_shrink: 0.0, ..default() },
+        ));
+        for (label, btn) in [
+            (OptionsTab::Ui.label(), OptionsModalBtn::Tab(OptionsTab::Ui)),
+            (OptionsTab::Graphics.label(), OptionsModalBtn::Tab(OptionsTab::Graphics)),
+            (OptionsTab::Gameplay.label(), OptionsModalBtn::Tab(OptionsTab::Gameplay)),
+            (OptionsTab::Audio.label(), OptionsModalBtn::Tab(OptionsTab::Audio)),
+            ("Hotkeys", OptionsModalBtn::Hotkeys),
+        ] {
+            crate::lobby::war_room::segment(head, btn, &label.to_uppercase(), Val::Px(120.0), OPTIONS_TAB_H_PX, 21.0);
+        }
+        head.spawn(Node { flex_grow: 1.0, ..default() });
+        let profile = (OptionsModalBtn::Tab(OptionsTab::Profile), ThemedButton::Tool);
+        button(head, profile, "PROFILE", (), Val::Px(92.0), 34.0, 17.0, ROW_BG, STEEL_EDGE);
+    });
+}
+
+/// What undoes everything, why the last Save did not work, and the two ways out.
+fn spawn_options_foot(panel: &mut ChildBuilder<'_>) {
+    let row = Node { align_items: AlignItems::Center, column_gap: Val::Px(10.0), flex_shrink: 0.0, ..default() };
+    panel.spawn(row).with_children(|foot| {
+        let reset = (OptionsModalBtn::ResetDefaults, ThemedButton::Tool);
+        button(foot, reset, "RESET DEFAULTS", (), Val::Px(146.0), 36.0, 17.0, ROW_BG, STEEL_EDGE);
+        let room =
+            Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), align_items: AlignItems::Center, ..default() };
+        foot.spawn(room).with_child((
+            OptionsSaveNote,
+            Text::new(""),
+            TextFont { font_size: 13.0, ..default() },
+            TextColor(crate::lobby::online::BAD),
+        ));
+        button(foot, (OptionsModalBtn::Cancel, ThemedButton::Tool), "CANCEL", (), Val::Px(100.0), 36.0, 17.0, ROW_BG, STEEL_EDGE);
+        let save = (OptionsModalBtn::SaveAndClose, ThemedButton::Cta);
+        button(foot, save, "SAVE & CLOSE", (), Val::Px(200.0), 44.0, 22.0, GO, GO_EDGE);
+    });
 }
 
 /// One tab's page: its lines in one or two columns, or the player's profile.
@@ -22637,8 +22596,8 @@ fn spawn_options_page(pages: &mut ChildBuilder, options: &crate::lobby::GameOpti
                         {
                             column.spawn((
                                 Text::new(note),
-                                TextFont { font_size: 13.0, ..default() },
-                                TextColor(Color::srgb(0.72, 0.74, 0.74)),
+                                TextFont { font_size: 14.0, ..default() },
+                                TextColor(MUTED),
                                 Node { margin: UiRect::top(Val::Px(if i == 0 { 14.0 } else { 0.0 })), ..default() },
                             ));
                         }
@@ -22650,70 +22609,86 @@ fn spawn_options_page(pages: &mut ChildBuilder, options: &crate::lobby::GameOpti
 
 fn spawn_options_line(column: &mut ChildBuilder, options: &crate::lobby::GameOptions, line: OptionsLine) {
     match line {
+        OptionsLine::Heading(words) => spawn_options_heading(column, words, |_| {}),
         OptionsLine::Row(row) => spawn_options_row(column, options, row),
-        OptionsLine::Palette => spawn_palette_row(column),
-        OptionsLine::Chat(label, btn) => spawn_chat_option_row(column, label, btn),
+        OptionsLine::Palette => {
+            let value = (Text::new(accessibility::palette().label()), PaletteValueText);
+            let steps = [OptionsModalBtn::PrevPalette, OptionsModalBtn::NextPalette];
+            options_row(column, "Colorblind Palette", |line| options_stepper(line, steps, value));
+        }
+        OptionsLine::Wallpaper => {
+            let value = (Text::new(""), WallpaperText::Name);
+            let steps = [OptionsModalBtn::PrevWallpaper, OptionsModalBtn::NextWallpaper];
+            options_row(column, "Menu Wallpaper", |line| options_stepper(line, steps, value));
+        }
+        OptionsLine::WallpaperShuffle => {
+            let value = (Text::new(""), WallpaperText::Shuffle);
+            options_row(column, "Another Wallpaper Each Launch", |line| options_field(line, OptionsModalBtn::ShuffleWallpaper, value));
+        }
+        OptionsLine::Chat(label, btn) => {
+            let value = (Text::new(chat_option_text(ChatModeration::untouched(), btn)), ChatOptionText(btn));
+            options_row(column, label, |line| options_field(line, btn, value));
+        }
         OptionsLine::ExportPath => {
             let path = crate::player_cards::export_path().map(|path| path.display().to_string());
             options_row_node(column).with_children(|line| {
                 line.spawn((
                     Text::new(path.unwrap_or_else(|| "No folder for POZ2's files was found.".into())),
-                    TextFont { font_size: 10.0, ..default() },
+                    TextFont { font_size: 11.0, ..default() },
                     // A path has no spaces to break at.
                     TextLayout::new_with_linebreak(bevy::text::LineBreak::AnyCharacter),
-                    TextColor(OPTIONS_NOTE),
+                    TextColor(MUTED),
                     Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), ..default() },
                 ));
                 spawn_options_small_button(line, OptionsModalBtn::CopyExportPath, COPY_PATH, 92.0);
             });
         }
-        OptionsLine::ResetStances => {
-            options_row_node(column).with_children(|line| {
-                line.spawn(Node { flex_grow: 1.0, ..default() });
-                spawn_options_small_button(line, OptionsModalBtn::ResetStances, "Reset All to Classic", 184.0);
-            });
-        }
+        OptionsLine::Stances => spawn_options_heading(column, "DEFAULT STANCES", |line| {
+            spawn_options_small_button(line, OptionsModalBtn::ResetStances, "Reset All to Classic", 150.0);
+        }),
         OptionsLine::StanceGuide => {
-            column
-                .spawn(Node {
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(3.0),
-                    margin: UiRect::top(Val::Px(4.0)),
-                    ..default()
-                })
-                .with_children(crate::attack_stance::spawn_stance_guide);
+            let node = Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(2.0), margin: UiRect::vertical(Val::Px(4.0)), ..default() };
+            column.spawn(node).with_children(|guide| {
+                for (stance, what) in crate::attack_stance::STANCE_GUIDE {
+                    let font = TextFont { font_size: 12.0, ..default() };
+                    guide.spawn(Node { column_gap: Val::Px(8.0), ..default() }).with_children(|line| {
+                        let name = Node { width: Val::Px(92.0), flex_shrink: 0.0, ..default() };
+                        line.spawn((Text::new(stance.label()), font.clone(), TextColor(PAPER), Face::Strong, name));
+                        let words = Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), ..default() };
+                        line.spawn((Text::new(what), font, TextColor(MUTED), words));
+                    });
+                }
+            });
         }
         OptionsLine::CompactAssets => {
             options_row_node(column).with_children(|line| {
                 options_label(line, "Compact CoH2 Assets");
                 crate::asset_packer_ui::spawn_pack_tip(line);
-                line.spawn((
-                    Button,
-                    crate::asset_packer_ui::PackerButton::Open,
-                    Node {
-                        width: Val::Px(OPTIONS_TOGGLE_W_PX),
-                        height: Val::Px(OPTIONS_ROW_PX.0),
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        border: UiRect::all(Val::Px(1.0)),
-                        ..default()
-                    },
-                    BackgroundColor(OPTIONS_BTN_BG),
-                    BorderColor(OPTIONS_EDGE),
-                ))
-                .with_child((
-                    Text::new("Compact Assets..."),
-                    TextFont { font_size: 14.0, ..default() },
-                    TextColor(HUD_GOLD),
-                    PickingBehavior::IGNORE,
-                ));
+                options_field(line, crate::asset_packer_ui::PackerButton::Open, Text::new("Compact Assets..."));
             });
         }
     }
 }
 
-const OPTIONS_NOTE: Color = Color::srgb(0.72, 0.74, 0.74);
 const COPY_PATH: &str = "Copy Path";
+
+/// What a run of rows is about, over a thin line, and at its end what does something to all of them.
+fn spawn_options_heading(column: &mut ChildBuilder<'_>, words: &str, end: impl FnOnce(&mut ChildBuilder<'_>)) {
+    let node = Node { flex_direction: FlexDirection::Column, justify_content: JustifyContent::FlexEnd, height: Val::Px(OPTIONS_ROW_PX.0), ..default() };
+    column.spawn(node).with_children(|heading| {
+        heading.spawn(Node { align_items: AlignItems::Center, flex_grow: 1.0, ..default() }).with_children(|line| {
+            line.spawn((
+                Text::new(words),
+                TextFont { font_size: 15.0, ..default() },
+                TextColor(BRASS),
+                Face::Display,
+                Node { flex_grow: 1.0, ..default() },
+            ));
+            end(line);
+        });
+        hairline(heading);
+    });
+}
 
 /// The box of one line of an Options page.
 fn options_row_node<'a>(column: &'a mut ChildBuilder<'_>) -> bevy::ecs::system::EntityCommands<'a> {
@@ -22722,6 +22697,7 @@ fn options_row_node<'a>(column: &'a mut ChildBuilder<'_>) -> bevy::ecs::system::
         align_items: AlignItems::Center,
         column_gap: Val::Px(6.0),
         height: Val::Px(OPTIONS_ROW_PX.0),
+        flex_shrink: 0.0,
         ..default()
     })
 }
@@ -22729,10 +22705,90 @@ fn options_row_node<'a>(column: &'a mut ChildBuilder<'_>) -> bevy::ecs::system::
 fn options_label(line: &mut ChildBuilder<'_>, label: &str) {
     line.spawn((
         Text::new(label),
-        TextFont { font_size: 14.0, ..default() },
-        TextColor(Color::srgb(0.92, 0.92, 0.90)),
+        TextFont { font_size: 15.0, ..default() },
+        TextColor(PAPER),
         Node { flex_grow: 1.0, ..default() },
     ));
+}
+
+/// One option: its name, and at the end of the line what sets it.
+fn options_row(column: &mut ChildBuilder<'_>, label: &str, set: impl FnOnce(&mut ChildBuilder<'_>)) {
+    options_row_node(column).with_children(|line| {
+        options_label(line, label);
+        set(line);
+    });
+}
+
+/// The letters of a value.
+fn options_value(value: impl Bundle) -> impl Bundle {
+    (value, TextFont { font_size: 15.0, ..default() }, TextColor(PAPER), Face::Strong, PickingBehavior::IGNORE)
+}
+
+/// A value that a click changes.
+fn options_field(line: &mut ChildBuilder<'_>, btn: impl Bundle, value: impl Bundle) {
+    let node = Node {
+        width: Val::Px(OPTIONS_CONTROL_W_PX),
+        height: Val::Px(OPTIONS_CONTROL_H_PX),
+        flex_shrink: 0.0,
+        justify_content: JustifyContent::Center,
+        align_items: AlignItems::Center,
+        border: UiRect::bottom(Val::Px(1.0)),
+        ..default()
+    };
+    line.spawn((Button, btn, ThemedButton::Pick, node, BackgroundColor(ROW_BG), BorderColor(STEEL_EDGE)))
+        .with_child(options_value(value));
+}
+
+/// `<` value `>`, on one ruled line as wide as a field.
+fn options_stepper(line: &mut ChildBuilder<'_>, [back, on]: [OptionsModalBtn; 2], value: impl Bundle) {
+    let border = UiRect::bottom(Val::Px(1.0));
+    let node = Node { height: Val::Px(OPTIONS_CONTROL_H_PX), align_items: AlignItems::Center, flex_shrink: 0.0, border, ..default() };
+    line.spawn((Skin::Well, node, BackgroundColor(Color::NONE), BorderColor(Color::NONE))).with_children(|well| {
+        spawn_options_small_button(well, back, "<", OPTIONS_STEP_W_PX);
+        well.spawn(Node { width: Val::Px(OPTIONS_VALUE_W_PX), justify_content: JustifyContent::Center, ..default() })
+            .with_child(options_value(value));
+        spawn_options_small_button(well, on, ">", OPTIONS_STEP_W_PX);
+    });
+}
+
+fn spawn_options_small_button(parent: &mut ChildBuilder<'_>, btn: OptionsModalBtn, label: &str, width: f32) {
+    let node = Node {
+        width: Val::Px(width),
+        height: Val::Px(OPTIONS_CONTROL_H_PX),
+        flex_shrink: 0.0,
+        justify_content: JustifyContent::Center,
+        align_items: AlignItems::Center,
+        border: UiRect::all(Val::Px(1.0)),
+        ..default()
+    };
+    parent
+        .spawn((Button, btn, ThemedButton::Tool, node, BackgroundColor(ROW_BG), BorderColor(STEEL_EDGE)))
+        .with_child(options_value(Text::new(label)));
+}
+
+/// The name of the wallpaper behind the menus, or whether each launch draws another one.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WallpaperText {
+    Name,
+    Shuffle,
+}
+
+/// Say which wallpaper is up while the Options window is open.
+pub(crate) fn sync_wallpaper_row(
+    modal: Res<OptionsModalState>,
+    options: Res<crate::lobby::GameOptions>,
+    themes: Option<Res<MenuThemes>>,
+    mut texts: Query<(&WallpaperText, &mut Text)>,
+) {
+    let Some(themes) = themes.filter(|_| modal.open) else { return };
+    for (what, mut text) in &mut texts {
+        let words = match what {
+            WallpaperText::Name => themes.shown(&options).name(),
+            WallpaperText::Shuffle if crate::menu_themes::is_auto(&options) => "On",
+            WallpaperText::Shuffle => "Off",
+        };
+        crate::lobby::widgets::set_text(&mut text, words.to_string());
+    }
 }
 
 /// The box the AFK time is typed into.
@@ -22743,86 +22799,32 @@ pub struct AfkField;
 #[derive(Component)]
 pub struct AfkCaret;
 
-const AFK_FIELD_EDGE: Color = Color::srgba(0.40, 0.44, 0.48, 0.85);
 /// Behind the old time, which the first digit replaces.
-const AFK_SELECTED: Color = Color::srgb(0.36, 0.28, 0.12);
+const AFK_SELECTED: Color = Color::srgba(0.79, 0.65, 0.36, 0.35);
 
 /// One row of the Options modal: its label, then a toggle button or `<` value `>`. The AFK
 /// time's value is a button too: a click on it takes a typed number.
-fn spawn_options_row(
-    panel: &mut ChildBuilder,
-    options: &crate::lobby::GameOptions,
-    row: crate::lobby::OptionsRow,
-) {
-    panel
-        .spawn(Node {
-            flex_direction: FlexDirection::Row,
-            align_items: AlignItems::Center,
-            column_gap: Val::Px(6.0),
-            height: Val::Px(OPTIONS_ROW_PX.0),
-            ..default()
-        })
-        .with_children(|line| {
-            line.spawn((
-                Text::new(row.label()),
-                TextFont {
-                    font_size: 14.0,
-                    ..default()
-                },
-                TextColor(Color::srgb(0.92, 0.92, 0.90)),
-                Node {
-                    flex_grow: 1.0,
-                    ..default()
-                },
-            ));
-            let value = (
-                Text::new(options.value_text(row)),
-                TextFont {
-                    font_size: 14.0,
-                    ..default()
-                },
-                TextColor(HUD_GOLD),
-                OptionsValueText(row),
-                PickingBehavior::IGNORE,
-            );
-            if row.is_toggle() {
-                line.spawn((
-                    Button,
-                    OptionsModalBtn::Toggle(row),
-                    Node {
-                        // Fits "Classic layout only" and "Compact (Classic)".
-                        width: Val::Px(OPTIONS_TOGGLE_W_PX),
-                        height: Val::Px(OPTIONS_ROW_PX.0),
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        border: UiRect::all(Val::Px(1.0)),
-                        ..default()
-                    },
-                    BackgroundColor(OPTIONS_BTN_BG),
-                    BorderColor(Color::srgba(0.58, 0.64, 0.70, 0.85)),
-                ))
-                .with_child(value);
-            } else if row == crate::lobby::OptionsRow::AfkAiTakeover {
-                let notch = crate::lobby::GameOptions::AFK_AI_TAKEOVER_STEP_SECS;
-                spawn_options_small_button(line, OptionsModalBtn::Dec(row), &format!("-{notch} s"), 48.0);
-                line.spawn((
-                    Button,
-                    OptionsModalBtn::TypeAfk,
-                    AfkField,
-                    NoChrome,
-                    Node {
-                        width: Val::Px(72.0),
-                        height: Val::Px(OPTIONS_ROW_PX.0),
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        border: UiRect::all(Val::Px(1.0)),
-                        ..default()
-                    },
-                    BackgroundColor(FIELD_BG),
-                    BorderColor(AFK_FIELD_EDGE),
-                ))
+fn spawn_options_row(panel: &mut ChildBuilder, options: &crate::lobby::GameOptions, row: crate::lobby::OptionsRow) {
+    let value = (Text::new(options.value_text(row)), OptionsValueText(row));
+    let steps = [OptionsModalBtn::Dec(row), OptionsModalBtn::Inc(row)];
+    options_row(panel, row.label(), |line| {
+        if row.is_toggle() {
+            options_field(line, OptionsModalBtn::Toggle(row), value);
+        } else if row == crate::lobby::OptionsRow::AfkAiTakeover {
+            let notch = crate::lobby::GameOptions::AFK_AI_TAKEOVER_STEP_SECS;
+            spawn_options_small_button(line, steps[0], &format!("-{notch} s"), 42.0);
+            let node = Node {
+                width: Val::Px(AFK_FIELD_W_PX),
+                height: Val::Px(OPTIONS_CONTROL_H_PX),
+                flex_shrink: 0.0,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                border: UiRect::all(Val::Px(1.0)),
+                ..default()
+            };
+            line.spawn((Button, OptionsModalBtn::TypeAfk, AfkField, NoChrome, node, BackgroundColor(FIELD_BG), BorderColor(STEEL_EDGE)))
                 .with_children(|field| {
-                    field.spawn(value);
+                    field.spawn(options_value(value));
                     field.spawn((
                         AfkCaret,
                         Node { width: Val::Px(2.0), height: Val::Px(16.0), ..default() },
@@ -22830,92 +22832,12 @@ fn spawn_options_row(
                         PickingBehavior::IGNORE,
                     ));
                 });
-                spawn_options_small_button(line, OptionsModalBtn::Inc(row), &format!("+{notch} s"), 48.0);
-                spawn_options_small_button(line, OptionsModalBtn::AfkOff, "Off", 44.0);
-            } else {
-                let dec = OptionsModalBtn::Dec(row);
-                spawn_options_small_button(line, dec, "<", 26.0);
-                line.spawn(Node {
-                    // M75: room for "Borderless Fullscreen".
-                    width: Val::Px(options_value_width(row)),
-                    justify_content: JustifyContent::Center,
-                    ..default()
-                })
-                .with_child(value);
-                let inc = OptionsModalBtn::Inc(row);
-                spawn_options_small_button(line, inc, ">", 26.0);
-            }
-        });
-}
-
-/// The colorblind palette's row: its label, then `<` value `>`.
-fn spawn_palette_row(panel: &mut ChildBuilder) {
-    panel
-        .spawn(Node {
-            flex_direction: FlexDirection::Row,
-            align_items: AlignItems::Center,
-            column_gap: Val::Px(6.0),
-            height: Val::Px(OPTIONS_ROW_PX.0),
-            ..default()
-        })
-        .with_children(|line| {
-            line.spawn((
-                Text::new("Colorblind Palette"),
-                TextFont { font_size: 14.0, ..default() },
-                TextColor(Color::srgb(0.92, 0.92, 0.90)),
-                Node { flex_grow: 1.0, ..default() },
-            ));
-            spawn_options_small_button(line, OptionsModalBtn::PrevPalette, "<", 26.0);
-            line.spawn(Node { width: Val::Px(120.0), justify_content: JustifyContent::Center, ..default() }).with_child((
-                Text::new(accessibility::palette().label()),
-                TextFont { font_size: 14.0, ..default() },
-                TextColor(HUD_GOLD),
-                PaletteValueText,
-                PickingBehavior::IGNORE,
-            ));
-            spawn_options_small_button(line, OptionsModalBtn::NextPalette, ">", 26.0);
-        });
-}
-
-/// A chat setting's row: its label, then the button that flips it.
-fn spawn_chat_option_row(panel: &mut ChildBuilder, label: &str, btn: OptionsModalBtn) {
-    panel
-        .spawn(Node {
-            flex_direction: FlexDirection::Row,
-            align_items: AlignItems::Center,
-            column_gap: Val::Px(6.0),
-            height: Val::Px(OPTIONS_ROW_PX.0),
-            ..default()
-        })
-        .with_children(|line| {
-            line.spawn((
-                Text::new(label),
-                TextFont { font_size: 14.0, ..default() },
-                TextColor(Color::srgb(0.92, 0.92, 0.90)),
-                Node { flex_grow: 1.0, ..default() },
-            ));
-            line.spawn((
-                Button,
-                btn,
-                Node {
-                    width: Val::Px(OPTIONS_TOGGLE_W_PX),
-                    height: Val::Px(OPTIONS_ROW_PX.0),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    border: UiRect::all(Val::Px(1.0)),
-                    ..default()
-                },
-                BackgroundColor(OPTIONS_BTN_BG),
-                BorderColor(Color::srgba(0.58, 0.64, 0.70, 0.85)),
-            ))
-            .with_child((
-                Text::new(chat_option_text(ChatModeration::untouched(), btn)),
-                TextFont { font_size: 14.0, ..default() },
-                TextColor(HUD_GOLD),
-                ChatOptionText(btn),
-                PickingBehavior::IGNORE,
-            ));
-        });
+            spawn_options_small_button(line, steps[1], &format!("+{notch} s"), 42.0);
+            spawn_options_small_button(line, OptionsModalBtn::AfkOff, "Off", 36.0);
+        } else {
+            options_stepper(line, steps, value);
+        }
+    });
 }
 
 /// The digit a key types.
@@ -23059,6 +22981,10 @@ pub fn handle_options_modal(
             if let Some(btn) = pressed {
                 sfx.send(GameSfx::UiClick);
                 press_options_button(btn, &mut modal, &mut edits);
+                if let Some(kb) = keybinds.as_deref_mut().filter(|_| btn == OptionsModalBtn::Hotkeys) {
+                    kb.modal_open = true;
+                    kb.listening_for = None;
+                }
             }
         }
         if modal.before.is_some() {
@@ -23071,7 +22997,9 @@ pub fn handle_options_modal(
     let asking = modal.asking;
     prompt.show(UnsavedIn::Options, asking);
     if let Ok(mut node) = root_q.get_single_mut() {
-        let display = if modal.open { Display::Flex } else { Display::None };
+        // The Hotkeys window opened from here takes its place until it is closed.
+        let covered = keybinds.as_deref().is_some_and(|kb| kb.modal_open);
+        let display = if modal.open && !covered { Display::Flex } else { Display::None };
         if node.display != display {
             node.display = display;
         }
@@ -23088,14 +23016,17 @@ pub fn handle_options_modal(
     }
     let afk_off = options.afk_takeover_timeout_secs().is_none();
     for (inter, btn, mut bg) in &mut btn_q {
-        bg.set_if_neq(BackgroundColor(match *inter {
-            _ if *btn == OptionsModalBtn::TypeAfk => FIELD_BG,
-            Interaction::Pressed => OPTIONS_BTN_PRESS,
-            _ if *btn == OptionsModalBtn::Tab(modal.tab) => OPTIONS_TAB_ON,
-            _ if *btn == OptionsModalBtn::AfkOff && afk_off => OPTIONS_TAB_ON,
-            Interaction::Hovered => OPTIONS_BTN_HOVER,
-            Interaction::None => OPTIONS_BTN_BG,
-        }));
+        let on = *btn == OptionsModalBtn::Tab(modal.tab) || *btn == OptionsModalBtn::AfkOff && afk_off;
+        let fill = match *btn {
+            OptionsModalBtn::TypeAfk => {
+                bg.set_if_neq(BackgroundColor(FIELD_BG));
+                continue;
+            }
+            OptionsModalBtn::SaveAndClose => GO,
+            _ if on => BRASS_DIM,
+            _ => ROW_BG,
+        };
+        bg.set_if_neq(BackgroundColor(button_hover_style(fill, STEEL_EDGE, *inter).0));
     }
     let caption = match modal.copied {
         None => COPY_PATH,
@@ -23126,13 +23057,13 @@ pub fn handle_options_modal(
     }
     for (interaction, mut edge) in &mut field_q {
         edge.set_if_neq(BorderColor(match *interaction {
-            _ if typed.is_some() => HUD_GOLD,
-            Interaction::None => AFK_FIELD_EDGE,
-            _ => OPTIONS_EDGE,
+            _ if typed.is_some() => BRASS,
+            Interaction::None => STEEL_EDGE,
+            _ => BRASS_DIM,
         }));
     }
     let blink = time.elapsed_secs_wrapped().fract() < 0.6;
-    let caret = if blink && typed.is_some_and(|typed| !typed.selected) { HUD_GOLD } else { Color::NONE };
+    let caret = if blink && typed.is_some_and(|typed| !typed.selected) { BRASS } else { Color::NONE };
     for mut bar in &mut caret_q {
         bar.set_if_neq(BackgroundColor(caret));
     }
@@ -23178,6 +23109,14 @@ fn press_options_button(btn: OptionsModalBtn, modal: &mut OptionsModalState, edi
     }
     if let Some(settings) = &mut edits.palette {
         apply_palette_button(settings, btn);
+    }
+    if let Some(wallpapers) = &mut edits.wallpapers {
+        match btn {
+            OptionsModalBtn::PrevWallpaper => wallpapers.step(&mut edits.options, -1),
+            OptionsModalBtn::NextWallpaper => wallpapers.step(&mut edits.options, 1),
+            OptionsModalBtn::ShuffleWallpaper => wallpapers.toggle_auto(&mut edits.options),
+            _ => {}
+        }
     }
     if let Some(settings) = &mut edits.chat {
         apply_chat_option_button(settings, btn);
@@ -34005,10 +33944,9 @@ mod m25_hud_tests {
         assert!((o.master_volume - 0.28).abs() < 1e-6);
         apply_options_button(&mut o, OptionsModalBtn::ResetDefaults);
         assert_eq!(o, GameOptions::default());
-        // The wallpaper is the main menu's to choose.
         o.menu_theme = crate::menu_themes::THEMES[0].slug.to_string();
         apply_options_button(&mut o, OptionsModalBtn::ResetDefaults);
-        assert_eq!(o.menu_theme, crate::menu_themes::THEMES[0].slug);
+        assert_eq!(o.menu_theme, crate::menu_themes::AUTO);
     }
 
     /// With a CoH2 install present, every summer and winter chrome piece loads from the
@@ -34468,10 +34406,9 @@ const RESOURCE_PILL_FOOT_PX: f32 = 3.0;
 pub const MINIMAP_VIEWPORT_CIRCLE: (f32, f32, f32) = (112.0, 110.0, 92.0);
 /// Global UI layers of the minimap chrome. The bezel, the map and the `MAP` / `2ND`
 /// buttons (`minimap.rs`) are a plain root at 0; the glass reflection sits over the
-/// map, the rim buttons over the glass and the bezel, the player list over everything.
+/// map, the rim buttons over the glass and the bezel.
 pub const MINIMAP_GLASS_Z: i32 = 1;
 pub const MINIMAP_BUTTONS_Z: i32 = 6;
-pub const MINIMAP_PLAYER_LIST_Z: i32 = 7;
 
 /// Uniform scale from the retail 380×360 minimap frame to POZ2's 232×220 box.
 pub fn minimap_chrome_scale() -> f32 {
@@ -34561,20 +34498,13 @@ impl MinimapAction {
     }
 }
 
-/// Toggles and armed orders of the minimap rim buttons.
+/// Armed orders of the minimap rim buttons.
 #[derive(Resource, Debug, Default, Clone, PartialEq)]
 pub struct MinimapActionsState {
-    pub player_list_open: bool,
     pub attack_ping_armed: bool,
     pub hovered: Option<MinimapAction>,
 }
 
-/// Root of the player list overlay.
-#[derive(Component)]
-pub struct PlayerListOverlay;
-/// The rows container inside the player list (rebuilt while open).
-#[derive(Component)]
-pub struct PlayerListRows;
 /// Tooltip label of the minimap rim buttons.
 #[derive(Component)]
 pub struct MinimapButtonTooltip;
@@ -34898,48 +34828,6 @@ fn spawn_minimap_chrome_and_buttons(commands: &mut Commands, icons: &UiIconBank)
                 MinimapButtonTooltip,
             ));
         });
-    commands
-        .spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(6.0),
-                bottom: Val::Px(box_h + 30.0),
-                min_width: Val::Px(260.0),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(3.0),
-                padding: UiRect::all(Val::Px(6.0)),
-                border: UiRect::all(Val::Px(1.5)),
-                display: Display::None,
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.05, 0.06, 0.08, 0.92)),
-            BorderColor(Color::srgba(0.55, 0.58, 0.50, 0.90)),
-            GlobalZIndex(MINIMAP_PLAYER_LIST_Z),
-            PickingBehavior::IGNORE,
-            FollowsMinimap::StandsOn,
-            PlayerListOverlay,
-            FactionHudRoot,
-        ))
-        .with_children(|panel| {
-            panel.spawn((
-                Text::new("PLAYERS"),
-                TextFont {
-                    font_size: 12.0,
-                    ..default()
-                },
-                TextColor(HUD_GOLD_BRIGHT),
-                PickingBehavior::IGNORE,
-            ));
-            panel.spawn((
-                Node {
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(2.0),
-                    ..default()
-                },
-                PickingBehavior::IGNORE,
-                PlayerListRows,
-            ));
-        });
 }
 
 /// The next friendly infantry squad (`vehicles == false`) or vehicle to select: idle ones
@@ -35017,10 +34905,8 @@ pub fn apply_minimap_action(
             state.attack_ping_armed = !state.attack_ping_armed;
             None
         }
-        MinimapAction::PlayerList => {
-            state.player_list_open = !state.player_list_open;
-            None
-        }
+        // The tab is of [`crate::player_loadouts_tab`], and so is its key.
+        MinimapAction::PlayerList => None,
         MinimapAction::Menu => {
             pause.open = true;
             state.attack_ping_armed = false;
@@ -35046,6 +34932,7 @@ pub fn handle_minimap_action_buttons(
     pings: Option<ResMut<crate::chat_ping::TacticalPingState>>,
     chat: Option<ResMut<crate::chat_ping::ChatState>>,
     options: Option<Res<crate::lobby::GameOptions>>,
+    mut players_tab: Option<ResMut<LoadoutsTab>>,
 ) {
     let mut hovered = None;
     for (interaction, action) in &buttons {
@@ -35064,6 +34951,9 @@ pub fn handle_minimap_action_buttons(
             continue;
         }
         sfx.send(GameSfx::UiClick);
+        if let (MinimapAction::PlayerList, Some(tab)) = (action, players_tab.as_mut()) {
+            tab.open = !tab.open;
+        }
         let pid = sim.local_player_id;
         if let Some(pick) = apply_minimap_action(*action, &sim.world, pid, &mut ctrl, &mut state, &mut pause) {
             select_and_jump(&mut ctrl, &mut cam_q, pick);
@@ -35115,6 +35005,7 @@ pub const ATTACK_PING_SECS: f32 = 6.0;
 pub fn sync_minimap_button_art(
     icons: Option<Res<UiIconBank>>,
     state: Res<MinimapActionsState>,
+    players_tab: Option<Res<LoadoutsTab>>,
     ctrl: Res<PlayerControlState>,
     buttons: Query<(&MinimapAction, &Children)>,
     mut images: Query<&mut ImageNode, Without<ReadyGlow>>,
@@ -35147,7 +35038,7 @@ pub fn sync_minimap_button_art(
     for (action, children) in &buttons {
         let (normal, over, active) = action.art();
         let toggled = match action {
-            MinimapAction::PlayerList => state.player_list_open,
+            MinimapAction::PlayerList => players_tab.as_ref().is_some_and(|tab| tab.open),
             MinimapAction::PingAttack => state.attack_ping_armed,
             _ => false,
         };
@@ -35168,136 +35059,6 @@ pub fn sync_minimap_button_art(
             }
         }
     }
-}
-
-/// One row of the in-game player list.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PlayerListRow {
-    pub player_id: poz2_sim::PlayerId,
-    pub name: PlayerName,
-    pub faction: &'static str,
-    pub team: poz2_sim::TeamId,
-    pub color: [u8; 3],
-    /// "Human", "CPU (Tactical AI)", "LLM AI (<model>)".
-    pub controller: String,
-}
-
-/// Rows of the player list: every player with their name, colour swatch, army, team and
-/// controller (human or AI type). `replay` names the seats of a watched recording.
-pub fn player_list_rows(sim: &SimResource, replay: Option<&ReplayNames>) -> Vec<PlayerListRow> {
-    use poz2_net::SlotController;
-    let local_pid = sim.local_player_id;
-    let local_team = sim.world.players.get(local_pid as usize).map_or(0, |p| p.team);
-    sim.world
-        .players
-        .iter()
-        .map(|p| {
-            let index = usize::from(p.id);
-            let controller = match (replay, sim.slot_controllers.get(index)) {
-                // Who sat where in a recording is in the file, not on this machine.
-                (Some(saved), _) if !saved.is_computer(index) => "Human".to_string(),
-                (Some(_), _) | (None, Some(SlotController::TacticalAi) | None) => "CPU (Tactical AI)".to_string(),
-                (None, Some(SlotController::Human { .. })) => "Human".to_string(),
-                (None, Some(SlotController::LlmAi { model })) => format!("LLM AI ({model})"),
-                (None, Some(SlotController::Empty)) => "Empty".to_string(),
-            };
-            PlayerListRow {
-                player_id: p.id,
-                name: PlayerName::of(sim, index, replay),
-                faction: p.faction.display_name(),
-                team: p.team,
-                color: crate::player_color_rgb8(p.id, p.team, local_pid, local_team),
-                controller,
-            }
-        })
-        .collect()
-}
-
-/// Show or hide the player list and rebuild its rows when it opens (and every second
-/// while open, so a dropped player or a team change shows).
-pub fn sync_player_list_overlay(
-    mut commands: Commands,
-    time: Res<Time>,
-    sim: Res<SimResource>,
-    state: Res<MinimapActionsState>,
-    names: NameSource,
-    mut overlay: Query<&mut Node, With<PlayerListOverlay>>,
-    rows: Query<(Entity, Option<&Children>), With<PlayerListRows>>,
-    mut last_build: Local<Option<f32>>,
-) {
-    let Ok(mut node) = overlay.get_single_mut() else {
-        return;
-    };
-    let want = if state.player_list_open {
-        Display::Flex
-    } else {
-        Display::None
-    };
-    if node.display != want {
-        node.display = want;
-    }
-    if !state.player_list_open {
-        *last_build = None;
-        return;
-    }
-    let now = time.elapsed_secs();
-    if last_build.is_some_and(|t| now - t < 1.0) {
-        return;
-    }
-    *last_build = Some(now);
-    let Ok((rows_ent, children)) = rows.get_single() else {
-        return;
-    };
-    if let Some(children) = children {
-        for &c in children {
-            commands.entity(c).despawn_recursive();
-        }
-    }
-    let data = player_list_rows(&sim, names.replay());
-    commands.entity(rows_ent).with_children(|list| {
-        for row in data {
-            list.spawn((
-                Node {
-                    flex_direction: FlexDirection::Row,
-                    align_items: AlignItems::Center,
-                    column_gap: Val::Px(6.0),
-                    ..default()
-                },
-                PickingBehavior::IGNORE,
-            ))
-            .with_children(|r| {
-                let [cr, cg, cb] = row.color;
-                r.spawn((
-                    Node {
-                        width: Val::Px(10.0),
-                        height: Val::Px(10.0),
-                        border: UiRect::all(Val::Px(1.0)),
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgb_u8(cr, cg, cb)),
-                    BorderColor(Color::srgba(0.0, 0.0, 0.0, 0.8)),
-                    PickingBehavior::IGNORE,
-                ));
-                let ink = if row.player_id == sim.local_player_id {
-                    HUD_GOLD_BRIGHT
-                } else {
-                    Color::srgb(0.90, 0.90, 0.86)
-                };
-                let font = TextFont { font_size: 11.0, ..default() };
-                r.spawn((Text::new(row.name.name), font.clone(), TextColor(ink), PickingBehavior::IGNORE)).with_children(
-                    |line| {
-                        let tag = row.name.pilot.tag();
-                        if !tag.is_empty() {
-                            let color = TextColor(row.name.pilot.color());
-                            line.spawn((TextSpan::new(format!(" {tag}")), font.clone(), color));
-                        }
-                        let rest = format!("  ·  {}  ·  Team {}  ·  {}", row.faction, row.team + 1, row.controller);
-                        line.spawn((TextSpan::new(rest), font.clone(), TextColor(ink)));
-                    },
-                );
-            });
-        }
-    });
 }
 
 /// Seconds a team's bar keeps flashing after its last ticket loss (retail drains tick
@@ -40086,7 +39847,6 @@ impl Plugin for M26HudPlugin {
                 Update,
                 (
                     sync_minimap_button_art,
-                    sync_player_list_overlay,
                     sync_vp_bar_polish,
                     sync_ready_glows_and_tab_highlight,
                     sync_demo_charge_decorators,
@@ -40394,40 +40154,11 @@ mod m26_lane_b_hud_tests {
         let pick = apply_minimap_action(MinimapAction::NextInfantry, &w, 0, &mut ctrl, &mut state, &mut pause);
         assert_eq!(pick, Some((inf, 3.0, 4.0)));
         assert_eq!(ctrl.idle_infantry_cursor, 1, "shares the Next Idle hotkey cursor");
-        assert!(apply_minimap_action(MinimapAction::PlayerList, &w, 0, &mut ctrl, &mut state, &mut pause).is_none());
-        assert!(state.player_list_open);
-        apply_minimap_action(MinimapAction::PlayerList, &w, 0, &mut ctrl, &mut state, &mut pause);
-        assert!(!state.player_list_open, "Player List toggles");
         apply_minimap_action(MinimapAction::PingAttack, &w, 0, &mut ctrl, &mut state, &mut pause);
         assert!(state.attack_ping_armed);
         apply_minimap_action(MinimapAction::Menu, &w, 0, &mut ctrl, &mut state, &mut pause);
         assert!(pause.open, "Menu opens the pause menu");
         assert!(!state.attack_ping_armed, "opening the menu disarms the ping");
-    }
-
-    #[test]
-    fn player_list_rows_carry_name_colour_army_team_and_controller() {
-        let mut sim = super::m31_lane_c_hud_tests::sim_resource(world());
-        sim.slot_controllers = vec![
-            poz2_net::SlotController::Human {
-                name: "Commander".into(),
-                connected: true,
-            },
-            poz2_net::SlotController::TacticalAi,
-        ];
-        let rows = player_list_rows(&sim, None);
-        assert_eq!(rows.len(), sim.world.players.len());
-        assert_eq!(rows[0].name.text(), "Commander");
-        assert_eq!(rows[0].controller, "Human");
-        assert_eq!(rows[0].faction, sim.world.players[0].faction.display_name());
-        assert_eq!(rows[1].controller, "CPU (Tactical AI)");
-        assert_ne!(rows[0].team, rows[1].team);
-        assert_ne!(rows[0].color, rows[1].color, "own and enemy colours differ");
-        // Retail "Player Color off" palette: the local player is #508CC8 or the M25 blue.
-        assert_eq!(
-            rows[0].color,
-            crate::player_color_rgb8(0, rows[0].team, 0, rows[0].team)
-        );
     }
 
     #[test]
@@ -40703,6 +40434,7 @@ mod m26_lane_b_hud_tests {
         app.insert_resource(sim_resource(w))
             .insert_resource(PlayerControlState::default())
             .init_resource::<MinimapActionsState>()
+            .init_resource::<LoadoutsTab>()
             .init_resource::<PauseMenuState>()
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<ButtonInput<KeyCode>>()
@@ -40729,12 +40461,12 @@ mod m26_lane_b_hud_tests {
         assert_eq!((focus.x, focus.z), (12.0, -6.0), "camera jumps to the squad");
         *app.world_mut().get_mut::<Interaction>(list).unwrap() = Interaction::Pressed;
         app.update();
-        assert!(app.world().resource::<MinimapActionsState>().player_list_open);
+        assert!(app.world().resource::<LoadoutsTab>().open, "the Players tab opens");
         *app.world_mut().get_mut::<Interaction>(list).unwrap() = Interaction::Hovered;
         app.update();
         *app.world_mut().get_mut::<Interaction>(list).unwrap() = Interaction::Pressed;
         app.update();
-        assert!(!app.world().resource::<MinimapActionsState>().player_list_open);
+        assert!(!app.world().resource::<LoadoutsTab>().open, "and closes");
     }
 
     #[test]
@@ -40800,7 +40532,6 @@ mod m26_lane_b_hud_tests {
         app.update();
         let world = app.world_mut();
         assert_eq!(count::<MinimapAction>(world), MinimapAction::ALL.len());
-        assert_eq!(count::<PlayerListOverlay>(world), 1);
         assert!(count::<TabHighlight>(world) >= 5, "one per F1-F5 tab");
         assert!(count::<ReadyGlow>(world) >= 5, "five commander call-ins at least");
         let images: Vec<Handle<Image>> = world.query::<&ImageNode>().iter(world).map(|i| i.image.clone()).collect();
@@ -40841,11 +40572,6 @@ mod m26_lane_b_hud_tests {
         assert!(root_z > glass_z && root_z > 0, "buttons z {root_z} vs glass {glass_z}");
         assert_eq!(root_overflow, Overflow::visible());
         assert_ne!(root_vis, Visibility::Hidden);
-        let player_list_z = world
-            .query_filtered::<&GlobalZIndex, With<PlayerListOverlay>>()
-            .single(world)
-            .0;
-        assert!(player_list_z > root_z, "the open player list covers the buttons");
         let arts: Vec<Handle<Image>> =
             MinimapAction::ALL.iter().map(|a| bank.get(a.art().0).unwrap()).collect();
         let mut buttons = world.query::<(&MinimapAction, &Node, &Children)>();
@@ -40926,7 +40652,6 @@ mod m26_lane_b_hud_tests {
             handle_minimap_action_buttons,
             handle_detonate_demo_charge_clicks,
             sync_minimap_button_art,
-            sync_player_list_overlay,
             sync_vp_bar_polish,
             sync_vp_bar_fill,
             sync_ready_glows_and_tab_highlight,
@@ -46274,11 +45999,13 @@ mod colorblind_palette_tests {
         app.init_resource::<crate::lobby::GameOptions>()
             .init_resource::<AccessibilitySettings>()
             .init_resource::<ChatModeration>()
+            .insert_resource(MenuThemes::new(7))
+            .add_plugins(crate::ui_theme::UiFacesPlugin)
             .init_resource::<PlayerControlState>()
             .insert_resource(OptionsModalState { open: true, ..default() })
             .add_event::<GameSfx>()
             .add_plugins(crate::lobby::escape_stack::EscapeStackPlugin)
-            .add_systems(Update, handle_options_modal);
+            .add_systems(Update, (handle_options_modal, sync_wallpaper_row).chain());
         spawn_screen(&mut app, |commands, _| spawn_options_modal(commands, &crate::lobby::GameOptions::default()));
         app
     }
@@ -46335,7 +46062,11 @@ mod colorblind_palette_tests {
     fn on_tab(btn: OptionsModalBtn) -> Option<OptionsTab> {
         match btn {
             OptionsModalBtn::Dec(row) | OptionsModalBtn::Inc(row) | OptionsModalBtn::Toggle(row) => Some(row.tab()),
-            OptionsModalBtn::PrevPalette | OptionsModalBtn::NextPalette => Some(OptionsTab::Graphics),
+            OptionsModalBtn::PrevPalette
+            | OptionsModalBtn::NextPalette
+            | OptionsModalBtn::PrevWallpaper
+            | OptionsModalBtn::NextWallpaper
+            | OptionsModalBtn::ShuffleWallpaper => Some(OptionsTab::Ui),
             OptionsModalBtn::ExportMatchStats
             | OptionsModalBtn::CopyExportPath
             | OptionsModalBtn::TypeAfk
@@ -46343,6 +46074,7 @@ mod colorblind_palette_tests {
             | OptionsModalBtn::ResetStances => Some(OptionsTab::Gameplay),
             OptionsModalBtn::ProfanityFilter => Some(OptionsTab::Profile),
             OptionsModalBtn::Tab(_)
+            | OptionsModalBtn::Hotkeys
             | OptionsModalBtn::ResetDefaults
             | OptionsModalBtn::Cancel
             | OptionsModalBtn::SaveAndClose => None,
@@ -46404,14 +46136,16 @@ mod colorblind_palette_tests {
     /// Every option has one home, and no tab is longer than the window.
     #[test]
     fn every_option_is_on_one_tab() {
-        let lines: Vec<OptionsLine> = OptionsTab::ALL.into_iter().flat_map(options_lines).collect();
+        let lines: Vec<OptionsLine> = OptionsTab::ALL.into_iter().flat_map(options_columns).flatten().collect();
         for row in crate::lobby::OptionsRow::ALL {
             assert_eq!(lines.iter().filter(|l| **l == OptionsLine::Row(row)).count(), 1, "{row:?}");
         }
         assert_eq!(lines.iter().filter(|l| **l == OptionsLine::Palette).count(), 1);
         for tab in OptionsTab::ALL {
             let columns = options_columns(tab);
-            assert_eq!(columns.concat(), options_lines(tab));
+            for line in columns.iter().flatten() {
+                assert!(!matches!(line, OptionsLine::Row(row) if row.tab() != tab), "{line:?} on {tab:?}");
+            }
             assert!(columns.iter().all(|c| c.len() <= OPTIONS_COLUMN_ROWS), "{tab:?}: {columns:?}");
         }
         assert!(lines.contains(&OptionsLine::CompactAssets), "the asset packer opens from here");
@@ -46573,15 +46307,14 @@ mod colorblind_palette_tests {
         }
     }
 
-    /// Player list, Tab overlay and badges take their colours from one place.
+    /// Players tab, Tab overlay and badges take their colours from one place.
     #[test]
     fn team_badges_are_coloured_by_side() {
         let sim = super::m31_lane_c_hud_tests::sim_resource(super::m31_lane_c_hud_tests::world());
         with_palette(ColorPalette::Protanopia, || {
-            let rows = player_list_rows(&sim, None);
-            let (mine, theirs) = (rows[0].team, rows[1].team);
+            let [mine, theirs] = [0, 1].map(|i| sim.world.players[i].team);
             assert_ne!(mine, theirs);
-            assert_eq!(rows[1].color, accessibility::side_rgb(false).unwrap());
+            assert_eq!(crate::player_color_rgb8(1, theirs, 0, mine), accessibility::side_rgb(false).unwrap());
             assert_eq!(capture_team_color(Some(theirs), mine), accessibility::side_color(false).unwrap());
             assert_eq!(capture_team_color(Some(mine), mine), accessibility::side_color(true).unwrap());
         });
@@ -46623,10 +46356,9 @@ mod general_name_tests {
     #[test]
     fn the_player_list_names_the_generals() {
         let sim = sim();
-        let rows = player_list_rows(&sim, None);
-        let names: Vec<&str> = rows.iter().map(|r| r.name.name.as_str()).collect();
+        let names: Vec<String> = (0..4).map(|i| crate::observer_hud::viewer_seat_name(&sim, i, None)).collect();
         assert_eq!(names, ["Anna", general(Faction::Wehrmacht), general(Faction::UsForces), "CPU 4"]);
-        assert_eq!(rows[1].controller, "CPU (Tactical AI)", "still marked as a computer");
+        assert!(crate::observer_hud::viewer_seat_is_ai(&sim, 1, None), "still marked as a computer");
     }
 
     #[test]

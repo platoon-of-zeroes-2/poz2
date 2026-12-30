@@ -172,10 +172,22 @@ pub(crate) fn spawn_screen(app: &mut App, spawn: impl FnOnce(&mut Commands, &UiI
     }
 }
 
+/// The riveted theme, set in the faces it has.
+pub(crate) fn set_in_steel(app: &mut App) {
+    app.insert_resource(crate::ui_theme::UiTheme { id: crate::ui_theme::UiThemeId::ClassicGunmetal });
+    if !app.is_plugin_added::<crate::ui_theme::UiFacesPlugin>() {
+        app.add_plugins(crate::ui_theme::UiFacesPlugin);
+    }
+    if retail().is_some_and(|retail| retail.faces.body.is_some()) {
+        app.insert_resource(crate::ui_font::RetailBody);
+    }
+}
+
 /// The Custom Match lobby, driven by its real sync system.
 pub(crate) fn lobby_app(w: f32, h: f32) -> App {
     let mut app = ui_app(w, h);
     app.init_resource::<PlayerControlState>();
+    set_in_steel(&mut app);
     app.add_systems(
         Update,
         (
@@ -354,8 +366,8 @@ fn m71_lobby_is_chromed_and_nothing_overlaps() {
             .collect();
         expect(&mut app, maps, Plate::MapFrame, "map frame");
 
-        // Each tile: the framed picture and the caption band side by side or stacked.
-        let mut tiles = 0;
+        // Each tile: the framed picture, and a commander's name in a band side by side or stacked.
+        let (mut tiles, mut named) = (0, 0);
         for art in with::<LoadoutArt>(&mut app) {
             let world = app.world();
             let Some(picture) = rect_of(world, art) else { continue };
@@ -365,10 +377,11 @@ fn m71_lobby_is_chromed_and_nothing_overlaps() {
             let framed = rect_of(world, frame).expect("laid out");
             let outer = rect_of(world, tile).expect("laid out");
             assert!(outer.contains(framed.min) && outer.contains(framed.max), "{name}: picture leaves its tile");
+            tiles += 1;
             for &band in world.get::<Children>(tile).expect("tile").iter().filter(|c| **c != frame) {
                 let Some(band) = rect_of(world, band) else { continue };
                 assert!(!overlap(framed, band), "{name}: caption {band:?} on picture {picture:?}");
-                tiles += 1;
+                named += 1;
             }
             let image = world.get::<ImageNode>(art).expect("image");
             if let Some(sprite) = world.resource::<Assets<Image>>().get(&image.image) {
@@ -376,7 +389,7 @@ fn m71_lobby_is_chromed_and_nothing_overlaps() {
                 assert!((shown / native - 1.0).abs() < 0.05, "{name}: {shown:.2} shown, {native:.2} native");
             }
         }
-        assert!(tiles >= 6, "{name}: {tiles} loadout tiles");
+        assert!(tiles >= 6 && named >= 3, "{name}: {tiles} loadout tiles, {named} with a name");
 
         assert_eq!(flat_boxes(&mut app), Vec::<String>::new(), "{name}");
         assert_eq!(cut_texts(&mut app), Vec::<String>::new(), "{name}");
@@ -389,6 +402,9 @@ fn m71_lobby_is_chromed_and_nothing_overlaps() {
 fn m71_match_screens_are_chromed() {
     for (w, h) in [(1920.0, 1080.0), (3840.0, 2160.0)] {
         let mut app = ui_app(w, h);
+        // The options get their frame from the theme.
+        app.add_plugins(crate::ui_theme::UiThemePlugin);
+        set_in_steel(&mut app);
         spawn_screen(&mut app, |commands, icons| {
             crate::spawn_hud(commands, icons);
             crate::gui::spawn_coh2_bottom_and_commander_hud(commands, icons, Faction::Soviet);
@@ -411,7 +427,7 @@ fn m71_match_screens_are_chromed() {
         for root in roots {
             let panel = app.world().get::<Children>(root).expect("window")[0];
             let plate = plate_of(&app, panel);
-            assert!(matches!(plate, Some(Plate::Window | Plate::Dialog)), "{}: {plate:?}", describe(app.world(), panel));
+            assert!(matches!(plate, Some(Plate::Window | Plate::Dialog | Plate::RivetedFrame)), "{}: {plate:?}", describe(app.world(), panel));
         }
         assert_eq!(flat_boxes(&mut app), Vec::<String>::new(), "{w}x{h}");
         // Every command tile carries a key plate.

@@ -8,104 +8,19 @@
 //! flares and revealed areas look from above and ignore all of this.
 
 use poz2_map::portable_math::PortableMath;
-use crate::{SimWorld, TeamId, combat::shot_blockers::ShotBlocker};
+use crate::combat::shot_blockers::{BlockerGrid, ShotBlocker};
+use crate::{SimWorld, TeamId};
 
 /// One thing that hides what is behind it: an oriented box.
 pub type SightBlocker = ShotBlocker;
 
-/// Side (m) of a cell of the lookup grid.
-const CELL_M: f32 = 16.0;
-
 /// Cached blockers with a lookup grid, rebuilt when the map or its destroyed props change.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SightBlockCache {
-    blockers: Vec<SightBlocker>,
-    /// Blocker indices per cell, row by row from `origin`.
-    cells: Vec<Vec<u32>>,
-    origin: (i32, i32),
-    size: (i32, i32),
+    grid: BlockerGrid,
     fingerprint: Option<(usize, usize, usize, usize)>,
     /// [`SimWorld::house_shapes`] the boxes were built from.
     houses: u64,
-}
-
-fn cell(v: f32) -> i32 {
-    (v / CELL_M).floor() as i32
-}
-
-impl SightBlockCache {
-    fn new(blockers: Vec<SightBlocker>, fingerprint: (usize, usize, usize, usize)) -> Self {
-        let bounds = |b: &SightBlocker| {
-            // The box's own reach along each world axis.
-            let rx = b.half_len * b.tangent_x.abs() + b.half_depth * b.tangent_z.abs();
-            let rz = b.half_len * b.tangent_z.abs() + b.half_depth * b.tangent_x.abs();
-            (
-                cell(b.x - rx),
-                cell(b.z - rz),
-                cell(b.x + rx),
-                cell(b.z + rz),
-            )
-        };
-        let mut lo = (i32::MAX, i32::MAX);
-        let mut hi = (i32::MIN, i32::MIN);
-        for b in &blockers {
-            let (x0, z0, x1, z1) = bounds(b);
-            lo = (lo.0.min(x0), lo.1.min(z0));
-            hi = (hi.0.max(x1), hi.1.max(z1));
-        }
-        if blockers.is_empty() {
-            return Self {
-                fingerprint: Some(fingerprint),
-                ..Self::default()
-            };
-        }
-        let size = (hi.0 - lo.0 + 1, hi.1 - lo.1 + 1);
-        let mut cells = vec![Vec::new(); (size.0 * size.1) as usize];
-        for (i, b) in blockers.iter().enumerate() {
-            let (x0, z0, x1, z1) = bounds(b);
-            for cz in z0..=z1 {
-                for cx in x0..=x1 {
-                    cells[((cz - lo.1) * size.0 + cx - lo.0) as usize].push(i as u32);
-                }
-            }
-        }
-        Self {
-            blockers,
-            cells,
-            origin: lo,
-            size,
-            fingerprint: Some(fingerprint),
-            houses: 0,
-        }
-    }
-
-    /// Whether a blocker `alive` accepts crosses the segment.
-    fn blocks(
-        &self,
-        x0: f32,
-        z0: f32,
-        x1: f32,
-        z1: f32,
-        alive: impl Fn(&SightBlocker) -> bool,
-    ) -> bool {
-        if self.cells.is_empty() {
-            return false;
-        }
-        let cols = (cell(x0.min(x1)) - self.origin.0).max(0)
-            ..=(cell(x0.max(x1)) - self.origin.0).min(self.size.0 - 1);
-        let rows = (cell(z0.min(z1)) - self.origin.1).max(0)
-            ..=(cell(z0.max(z1)) - self.origin.1).min(self.size.1 - 1);
-        rows.into_iter().any(|cz| {
-            cols.clone().any(|cx| {
-                self.cells[(cz * self.size.0 + cx) as usize]
-                    .iter()
-                    .any(|&i| {
-                        let b = &self.blockers[i as usize];
-                        b.crosses(x0, z0, x1, z1) && alive(b)
-                    })
-            })
-        })
-    }
 }
 
 impl SimWorld {
@@ -137,6 +52,7 @@ impl SimWorld {
                     tangent_z: f.tangent_z,
                     half_len: f.half_len,
                     half_depth: f.half_depth,
+                    closed: false,
                 });
             }
         }
@@ -154,6 +70,7 @@ impl SimWorld {
                 tangent_z: b.footprint_yaw.psin(),
                 half_len,
                 half_depth,
+                closed: false,
             });
         }
         out
@@ -186,8 +103,9 @@ impl SimWorld {
         let houses = self.house_shapes();
         if self.m70_sight.fingerprint != Some(fp) || self.m70_sight.houses != houses {
             self.m70_sight = SightBlockCache {
+                grid: BlockerGrid::new(self.build_sight_blockers()),
+                fingerprint: Some(fp),
                 houses,
-                ..SightBlockCache::new(self.build_sight_blockers(), fp)
             };
         }
     }
@@ -196,7 +114,7 @@ impl SimWorld {
     /// hedgerows are in it too.
     pub fn sight_blockers(&self) -> Vec<SightBlocker> {
         if self.m70_sight.fingerprint == Some(self.sight_block_fingerprint()) {
-            return self.m70_sight.blockers.clone();
+            return self.m70_sight.grid.blockers().to_vec();
         }
         self.build_sight_blockers()
     }
@@ -212,10 +130,10 @@ impl SimWorld {
         let cache = &self.m70_sight;
         match cache.fingerprint {
             Some(fp) if fp == self.sight_block_fingerprint() => {
-                cache.blocks(x0, z0, x1, z1, |_| true)
+                cache.grid.blocks(x0, z0, x1, z1, |_| true)
             }
             // Something fell since the last refresh, this very tick.
-            Some(_) => cache.blocks(x0, z0, x1, z1, |b| {
+            Some(_) => cache.grid.blocks(x0, z0, x1, z1, |b| {
                 !self.destroyed_props.contains(&b.entity_id)
                     && !self.world_buildings.iter().any(|h| {
                         h.destroyed && h.entity_id == b.entity_id && (h.x, h.z) == (b.x, b.z)

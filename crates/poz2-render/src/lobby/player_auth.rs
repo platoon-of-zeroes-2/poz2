@@ -57,6 +57,9 @@ fn needs_proof(msg: &DirectoryMsg) -> bool {
             | DirectoryMsg::SearchAutomatchWith { .. }
             | DirectoryMsg::InviteToParty { .. }
             | DirectoryMsg::RespondPartyInvite { .. }
+            | DirectoryMsg::SendDirectMessage { .. }
+            | DirectoryMsg::QueryDirectMessages { .. }
+            | DirectoryMsg::MarkDirectMessagesRead { .. }
     ) || about_friends(msg)
 }
 
@@ -164,6 +167,12 @@ mod tests {
             DirectoryMsg::InviteToParty { target_pubkey: "a".into(), profile: PartyProfile::default() },
             DirectoryMsg::RespondPartyInvite { party_code: "A".into(), accept: true, profile: PartyProfile::default() },
         ];
+        // A refusal of these has a message of its own.
+        let mail = [
+            DirectoryMsg::SendDirectMessage { friend_pubkey: "a".into(), text: "Hello".into(), tag: 1 },
+            DirectoryMsg::QueryDirectMessages { friend_pubkey: None },
+            DirectoryMsg::MarkDirectMessagesRead { friend_pubkey: "a".into(), up_to_id: 1 },
+        ];
         let options = SearchOptions { allow_spectators: false, ..SearchOptions::default() };
         let searches = [
             DirectoryMsg::SearchAutomatchWith { search: AutomatchSearch::default(), options: options.clone() },
@@ -177,14 +186,14 @@ mod tests {
         ];
         let mut auth = PlayerAuth::default();
         auth.connected(true);
-        for msg in social.iter().chain(&searches) {
+        for msg in social.iter().chain(&mail).chain(&searches) {
             assert_eq!(auth.hold(msg.clone()), None, "{msg:?} waits");
             assert_eq!(starts_search(msg), searches.contains(msg), "{msg:?}");
             assert_eq!(is_social(msg), social.contains(msg), "{msg:?}");
         }
         auth.drop_search();
         auth.finished(AuthState::Verified { steam_linked: false, global_elo: 0.0 });
-        assert_eq!(auth.release(), social);
+        assert_eq!(auth.release(), [&social[..], &mail].concat());
         assert!(auth.hold(DirectoryMsg::QueryFriends).is_some(), "nothing waits any more");
     }
 }

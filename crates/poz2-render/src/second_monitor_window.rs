@@ -2,7 +2,7 @@
 //! and what it shows while no match runs.
 //!
 //! - It opens and closes with `[F9]`, the `2ND` button of the minimap and its own title bar.
-//!   With Options → Auto-Open 2nd Monitor Map it also opens by itself, once for each outing:
+//!   With Options → Auto-Open 2nd-Monitor TacMap it also opens by itself, once for each outing:
 //!   when a search for a match starts, or a match that nobody searched for loads. The game
 //!   never closes it; between matches it says what is going on. Closed by hand it stays closed
 //!   until the next outing.

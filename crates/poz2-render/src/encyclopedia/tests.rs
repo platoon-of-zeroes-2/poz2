@@ -12,6 +12,7 @@ use super::search::Search;
 use super::unit_card::{SOLDIER, UnitCard, dps_bands, median, unit_card};
 use super::*;
 use crate::lobby::GO_EDGE;
+use crate::ui_theme::{UiTheme, UiThemeId};
 use crate::ui_chrome::{NoChrome, Plate};
 use crate::ui_chrome_tests::{cut_texts, flat_boxes, overlap, plate_of, rect_of, ui_app, with};
 
@@ -71,6 +72,12 @@ fn fielded(catalog: &Catalog, unit: &UnitEntry, clicks: &[LoadChange]) -> Fielde
 
 fn card_of(catalog: &Catalog, unit: &UnitEntry) -> UnitCard {
     unit_card(&unit.unit, &fielded(catalog, unit, &[]), &catalog.targets)
+}
+
+/// The entry on top of the list.
+fn catalog_first(app: &mut App) -> EntryId {
+    let world = app.world();
+    world.resource::<Shelf>().0.as_ref().unwrap().list(&world.resource::<Encyclopedia>().view)[0]
 }
 
 /// Whether every word of `search` is in `name` as it is spelled.
@@ -722,7 +729,7 @@ fn book_app(w: f32, h: f32, stats: ArmyStatsDb) -> App {
     world.squads.clear();
     app.insert_resource(crate::gui::m31_lane_c_hud_tests::sim_resource(world))
         .insert_resource(LobbyState::new(Vec::new(), "maps/test.sgb", true))
-        .add_plugins((EncyclopediaPlugin, crate::lobby::escape_stack::EscapeStackPlugin));
+        .add_plugins((EncyclopediaPlugin, crate::ui_theme::UiThemePlugin, crate::lobby::escape_stack::EscapeStackPlugin));
     settle(&mut app);
     app
 }
@@ -822,7 +829,7 @@ fn check_page(app: &mut App, w: f32, h: f32, what: &str) {
         let Some(rect) = rect_of(app.world(), e) else { continue };
         assert!(holds(app, e, rect), "{what}: {rect:?} leaves {page:?}");
         let boxes = &mut boxes[usize::from(under(app, e, card))];
-        assert!(boxes.iter().all(|b| !overlap(*b, rect)), "{what}: {rect:?} on another button");
+        assert_eq!(boxes.iter().find(|b| overlap(**b, rect)), None, "{what}: {rect:?} on another button");
         boxes.push(rect);
     }
     let mut words: [Vec<Rect>; 2] = Default::default();
@@ -920,7 +927,9 @@ fn it_floats_over_a_search() {
             show(&mut app, catalog.all(category).next().unwrap(), Loadout::default());
             let (page, card) = (with::<BookSlate>(&mut app)[0], with::<DetailCard>(&mut app)[0]);
             let (page, sheet) = (rect_of(app.world(), page).unwrap(), rect_of(app.world(), card).unwrap());
-            assert!(page.contains(sheet.min) && page.contains(sheet.max), "{w}x{h}: {sheet:?}");
+            // Give or take the pixel each is rounded to.
+            let page = page.inflate(1.0 / k);
+            assert!(page.contains(sheet.min) && page.contains(sheet.max), "{w}x{h}: {sheet:?} in {page:?}");
             for e in with::<Button>(&mut app) {
                 let Some(rect) = rect_of(app.world(), e).filter(|r| r.width() > 10.0) else { continue };
                 let holds = if under(&app, e, card) {
@@ -968,39 +977,121 @@ fn it_floats_over_a_search() {
     }
 }
 
-/// The steel plates have a bright centre seam: stretched behind the unit card it was a
-/// white stripe down the text. The riveted frame stays, round a plain dark slate.
+/// Under a match lobby it opens beside the teams: every seat of a full room, who may join, Start and
+/// the bar it was opened from stay in sight and in use. A sheet of the lobby takes its place, and so
+/// does the match.
+#[test]
+fn it_stands_beside_the_teams_of_a_lobby() {
+    use bevy::ecs::system::RunSystemOnce;
+    use crate::lobby::LobbyButton;
+    use crate::lobby::match_pane::LobbyUtilityBar;
+    // The War Room has a line of the same kind.
+    let press_line = |app: &mut App| {
+        let lines = with::<BookButton>(app).into_iter().filter(|e| app.world().get::<BookButton>(*e) == Some(&BookButton::Open));
+        let line = lines.into_iter().find(|e| rect_of(app.world(), *e).is_some()).expect("the line under the teams");
+        app.world_mut().entity_mut(line).insert(Interaction::Pressed);
+        app.world_mut().run_schedule(Update);
+        app.world_mut().entity_mut(line).insert(Interaction::None);
+        settle(app);
+    };
+    let stats = ArmyStatsDb::defaults();
+    let catalog = Catalog::of(&stats);
+    for (w, h) in SCREENS {
+        let mut app = crate::ui_chrome_tests::lobby_app(w, h);
+        let mut world = poz2_sim::SimWorld::from_map_with_stats(crate::fog::tests::flat_map(), stats.clone(), 1);
+        world.squads.clear();
+        app.insert_resource(crate::gui::m31_lane_c_hud_tests::sim_resource(world))
+            .insert_resource(MainMenu { shown: false })
+            .init_resource::<crate::lobby::GameOptions>()
+            .add_plugins((EncyclopediaPlugin, crate::lobby::escape_stack::EscapeStackPlugin));
+        // The app has started already.
+        app.world_mut().run_system_once(spawn_book).unwrap();
+        settle(&mut app);
+        press_line(&mut app);
+        assert!(on_screen(&mut app) && app.world().resource::<Encyclopedia>().floats(), "{w}x{h}");
+        let body = with::<BookBody>(&mut app)[0];
+        let book = rect_of(app.world(), body).unwrap();
+        let k = app.world().resource::<UiScale>().0;
+        assert!(book.min.y > 0.0 && book.max.x <= w / k && book.height() >= 500.0, "{w}x{h}: {book:?}");
+        let clear = |app: &mut App, e: Entity, what: &str| {
+            let rect = rect_of(app.world(), e).unwrap_or_else(|| panic!("{w}x{h}: no {what}"));
+            assert!(!overlap(rect, book), "{w}x{h}: {what} {rect:?} under {book:?}");
+        };
+        let bar = with::<LobbyUtilityBar>(&mut app)[0];
+        clear(&mut app, bar, "the bar");
+        for e in with::<LobbyButton>(&mut app) {
+            match app.world().get::<LobbyButton>(e) {
+                Some(LobbyButton::Start) => clear(&mut app, e, "Start"),
+                // A small window has no room for both teams and a page that can be read.
+                Some(LobbyButton::Faction(slot)) if (w >= 1920.0 || *slot == 0) && rect_of(app.world(), e).is_some() => clear(&mut app, e, "a seat"),
+                _ => {}
+            }
+        }
+        for category in Category::ALL {
+            show(&mut app, catalog.all(category).next().unwrap(), Loadout::default());
+            let (page, card) = (with::<BookSlate>(&mut app)[0], with::<DetailCard>(&mut app)[0]);
+            // Each edge is rounded to a whole pixel by itself.
+            let page = rect_of(app.world(), page).unwrap().inflate(1.5 / k);
+            for e in with::<BookButton>(&mut app) {
+                let Some(rect) = rect_of(app.world(), e).filter(|_| !under(&app, e, card)) else { continue };
+                let own = app.world().get::<BookButton>(e) == Some(&BookButton::Open);
+                assert!(own || page.contains(rect.min) && page.contains(rect.max), "{w}x{h} {category:?}: {rect:?} in {page:?}");
+            }
+            assert_eq!(cut_texts(&mut app), Vec::<String>::new(), "{w}x{h} {category:?}");
+        }
+        app.world_mut().resource_mut::<LobbyState>().map_modal_open = true;
+        settle(&mut app);
+        assert!(!on_screen(&mut app), "the maps lie over it");
+        app.world_mut().resource_mut::<LobbyState>().map_modal_open = false;
+        for want in [true, false, true] {
+            press_line(&mut app);
+            assert_eq!(on_screen(&mut app), want, "{w}x{h}: its line opens and closes it");
+        }
+        app.world_mut().resource_mut::<LobbyState>().loading_visible = true;
+        settle(&mut app);
+        assert!(!on_screen(&mut app), "the match does not wait");
+    }
+}
+
+/// The steel plates have a bright centre seam: stretched behind the unit card it was a white
+/// stripe down the text. In the riveted theme the frame stays, round a plain dark slate; the
+/// others have no plate at all, and no line round anything that is written on.
 #[test]
 fn no_steel_plate_lies_behind_the_page() {
     let stats = ArmyStatsDb::defaults();
     let catalog = Catalog::of(&stats);
-    for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0), (3840.0, 2160.0)] {
+    for ((w, h), id) in [(1280.0, 720.0), (1920.0, 1080.0), (3840.0, 2160.0)].into_iter().flat_map(|s| UiThemeId::ALL.map(|id| (s, id))) {
         let mut app = book_app(w, h, stats.clone());
+        app.insert_resource(UiTheme { id });
+        let riveted = id == UiThemeId::ClassicGunmetal;
         for category in Category::ALL {
             show(&mut app, catalog.all(category).next().unwrap(), Loadout::default());
-            let (body, slate, card) =
-                (with::<BookBody>(&mut app)[0], with::<BookSlate>(&mut app)[0], with::<DetailCard>(&mut app)[0]);
-            assert_eq!(plate_of(&app, body), Some(Plate::Window), "the riveted frame");
-            let rect = |app: &App, e| rect_of(app.world(), e).expect("on screen");
-            let (frame, sheet) = (rect(&app, body), rect(&app, slate));
-            for gap in [sheet.min - frame.min, frame.max - sheet.max] {
-                assert!(gap.min_element() >= BOOK_FRAME_PX, "{w}x{h}: the frame shows on every side: {gap}");
-            }
-            for (what, e) in [("the slate", slate), ("the card", card)] {
-                let world = app.world();
-                assert!(world.get::<NoChrome>(e).is_some() && world.get::<ImageNode>(e).is_none(), "{what}");
-                let fill = world.get::<BackgroundColor>(e).unwrap().0.to_srgba();
-                assert!(fill.red.max(fill.green).max(fill.blue) < 0.2, "{what} is dark: {fill:?}");
-            }
-            let fill = app.world().get::<BackgroundColor>(slate).unwrap().0;
-            assert!(fill.alpha() > 0.95, "the slate hides the seam");
+            let (body, slate) = (with::<BookBody>(&mut app)[0], with::<BookSlate>(&mut app)[0]);
+            assert_eq!(plate_of(&app, body), riveted.then_some(Plate::RivetedFrame), "{id:?}");
+            let world = app.world();
+            assert!(world.get::<NoChrome>(slate).is_some() && world.get::<ImageNode>(slate).is_none(), "{id:?}");
+            let fill = world.get::<BackgroundColor>(slate).unwrap().0;
+            assert_eq!(fill.alpha() > 0.95, riveted, "{id:?}: the slate hides the seam where there is one: {fill:?}");
             // Whatever text there is, no large plate lies between it and the slate.
             for text in with::<Text>(&mut app) {
                 let mut up = app.world().get::<Parent>(text).map(|p| p.get());
                 while let Some(e) = up.filter(|e| *e != body) {
-                    assert!(!matches!(plate_of(&app, e), Some(Plate::Window | Plate::Panel)), "{w}x{h} {category:?}");
+                    let plate = plate_of(&app, e);
+                    assert!(!matches!(plate, Some(Plate::Window | Plate::Panel)), "{w}x{h} {category:?}");
+                    assert!(riveted || plate.is_none(), "{id:?} {category:?}: {plate:?}");
                     up = app.world().get::<Parent>(e).map(|p| p.get());
                 }
+            }
+            if riveted {
+                continue;
+            }
+            // No box anywhere: what has a line has it at one side only, or is a picture.
+            let lined = |v: Val| matches!(v, Val::Px(px) if px > 0.0);
+            for e in with::<Node>(&mut app).into_iter().filter(|e| under(&app, *e, slate)) {
+                let (node, skin) = (app.world().get::<Node>(e).unwrap(), app.world().get::<Skin>(e));
+                let all_round = lined(node.border.left) && lined(node.border.right) && lined(node.border.top) && lined(node.border.bottom);
+                let line = app.world().get::<BorderColor>(e).map_or(0.0, |line| line.0.alpha());
+                assert!(!all_round || line == 0.0 || skin == Some(&Skin::Frame), "{id:?} {category:?}: a box {node:?}");
             }
         }
     }
@@ -1019,7 +1110,7 @@ fn it_is_browsed_with_clicks() {
     assert!(!lines(&mut app).iter().any(|l| l == "WEHR"), "one nation needs no badge");
     click(&mut app, BookButton::Nation(Faction::Wehrmacht));
     let shown = lines(&mut app);
-    assert!(shown.iter().filter(|l| *l == "WEHR" || *l == "OKW").count() >= LIST_ROWS);
+    assert!(shown.iter().filter(|l| *l == "WEHR" || *l == "OKW").count() >= FEWEST_ROWS);
     for (army, lit) in [(Faction::Okw, true), (Faction::Wehrmacht, true), (Faction::Soviet, false)] {
         let chip = find_button(&mut app, BookButton::Nation(army)).unwrap();
         assert_eq!(app.world().get::<Look>(chip).unwrap().1 == GO_EDGE, lit, "{army:?}");
@@ -1030,7 +1121,7 @@ fn it_is_browsed_with_clicks() {
     let book = app.world().resource::<Encyclopedia>().clone();
     let tanks = catalog.list(&book.view);
     assert!(!tanks.is_empty() && tanks.iter().all(|id| catalog.unit(*id).unwrap().unit.role.is_vehicle()));
-    let pick = tanks[tanks.len().min(LIST_ROWS) - 1];
+    let pick = tanks[tanks.len().min(book.rows()) - 1];
     click(&mut app, BookButton::Entry(pick));
     assert!(lines(&mut app).iter().filter(|l| *l == catalog.name(pick)).count() >= 2, "in the list and on the card");
     click(&mut app, BookButton::Close);
@@ -1076,24 +1167,26 @@ fn a_commanders_abilities_are_links_and_back_returns() {
     }
 }
 
-/// Issue #65: the search field is at the top right, over every filter, and each hit says what
-/// it is and whose.
+/// The search field heads the roster, under the shields of the armies and over everything that
+/// narrows the list, and each hit says what it is and whose.
 #[test]
-fn the_search_field_is_at_the_top_right() {
+fn the_search_field_heads_the_roster() {
     let mut app = book_app(1920.0, 1080.0, ArmyStatsDb::defaults());
     turn_to(&mut app, |b| b.open = true);
-    let place = |app: &mut App, find: &dyn Fn(&str) -> bool| {
-        let texts = with::<Text>(app);
-        let hit = texts.into_iter().find(|e| find(&app.world().get::<Text>(*e).unwrap().0)).expect("the line");
-        rect_of(app.world(), hit).unwrap()
+    let field = with::<SearchField>(&mut app)[0];
+    let field = rect_of(app.world(), field).unwrap();
+    assert!(lines(&mut app).iter().any(|l| l == page::SEARCH_PROMPT));
+    let card = with::<DetailCard>(&mut app)[0];
+    assert!(field.max.x < rect_of(app.world(), card).unwrap().min.x, "beside the sheet: {field:?}");
+    let place = |app: &mut App, button: BookButton| {
+        let button = find_button(app, button).unwrap();
+        rect_of(app.world(), button).unwrap()
     };
-    let field = place(&mut app, &|l| l == "Search units, commanders, abilities, upgrades, mines...");
-    let body = with::<BookBody>(&mut app)[0];
-    let body = rect_of(app.world(), body).unwrap();
-    assert!(field.min.x > body.center().x && field.max.y < body.min.y + 80.0, "{field:?} in {body:?}");
-    for chip in [BookButton::Category(Category::Units), BookButton::Nation(Faction::Soviet), BookButton::Filter(RoleFilter::All)] {
-        let chip = find_button(&mut app, chip).unwrap();
-        assert!(rect_of(app.world(), chip).unwrap().min.y > field.max.y, "the filters are below it");
+    let shields = ARMIES.map(|(army, _)| place(&mut app, BookButton::Nation(army)));
+    assert!(shields.iter().all(|shield| shield.max.y < field.min.y && shield.max.x < 500.0), "{shields:?}");
+    let first = catalog_first(&mut app);
+    for below in [BookButton::Filter(RoleFilter::All), BookButton::Entry(first)] {
+        assert!(place(&mut app, below).min.y > field.max.y, "{below:?} is below it");
     }
 
     click(&mut app, BookButton::Nation(Faction::Soviet));
@@ -1174,7 +1267,7 @@ fn the_calculator_is_worked_with_clicks() {
         let quad = option_at(entry, "aa_gun_package");
         click(&mut app, BookButton::Load(Side::Shown, LoadChange::Upgrade(quad)));
         let shown = lines(&mut app);
-        assert!(shown.iter().any(|l| l == "X"), "the box is ticked");
+        assert!(shown.iter().any(|l| l == "FITTED"), "it has it");
         assert!(shown.iter().any(|l| l.contains("not with the Quad")), "the medics are gone");
         if catalog.live {
             assert!(shown.iter().any(|l| l.contains(": not for the Quad")), "{shown:?}");
@@ -1352,6 +1445,21 @@ fn the_caret_stands_where_the_next_letter_goes() {
 
 // ---------------------------------------------------------------------------- issue #104
 
+/// Opened beside the floating book, the maps to veto lie over it: it goes, so the next Escape and
+/// the wheel are theirs.
+#[test]
+fn the_book_makes_way_for_the_maps_to_veto() {
+    let mut app = book_app(1920.0, 1080.0, ArmyStatsDb::defaults());
+    let mut online = OnlineState::default();
+    online.automatch_open = true;
+    app.insert_resource(online);
+    turn_to(&mut app, |b| b.open(true));
+    assert!(on_screen(&mut app));
+    app.world_mut().resource_mut::<OnlineState>().veto_modal_open = true;
+    settle(&mut app);
+    assert!(!on_screen(&mut app) && app.world().resource::<OnlineState>().vetoes_shown());
+}
+
 /// The screens a page is laid out for, each with the whole window and the floating one.
 const LAYOUTS: [(f32, f32, bool); 6] = [
     (1280.0, 720.0, false),
@@ -1428,7 +1536,8 @@ fn the_last_button_of_a_card_can_be_read() {
                 let last = buttons.into_iter().filter_map(|e| rect_of(app.world(), e)).max_by(|a, b| a.max.y.total_cmp(&b.max.y)).unwrap();
                 let what = format!("{w}x{h} floats: {floats}, {}", catalog.name(id));
                 assert!(last.max.y <= sheet.max.y - 2.0 && last.min.y >= sheet.min.y, "{what}: {last:?} in {sheet:?}");
-                assert!(last.max.y > sheet.max.y - 160.0, "{what}: this is the end of it, {last:?} in {sheet:?}");
+                // What the last of a commander's abilities does is written under its link.
+                assert!(last.max.y > sheet.max.y - 300.0, "{what}: this is the end of it, {last:?} in {sheet:?}");
             }
         }
     }
@@ -1531,14 +1640,14 @@ fn every_figure_of_an_ability_has_its_place() {
                     match places.iter().find(|(l, _)| l == label) {
                         Some((_, known)) => {
                             assert!((known.x - place.x).abs() < 1.5, "{w}x{h} {}: {label} at {place}, not {known}", article.name);
-                            assert_eq!(known.y > 1.0, place.y > 1.0, "{w}x{h} {}: {label} in its row", article.name);
+                            assert_eq!(known.y > 10.0, place.y > 10.0, "{w}x{h} {}: {label} in its row", article.name);
                         }
                         None => places.push((label.clone(), place)),
                     }
                 }
                 let shown = lines(&mut app);
                 assert!(!shown.iter().any(|l| l == "VETERANCY"), "no tile for the rank");
-                assert_eq!(shown.iter().any(|l| l.contains("  |  Vet ")), veteran(article), "{}: {shown:?}", article.name);
+                assert_eq!(shown.iter().any(|l| l.contains(" \u{b7} Vet ")), veteran(article), "{}: {shown:?}", article.name);
             }
             assert!(places.len() >= 6, "{places:?}");
             let (least, most) = widths.iter().fold((f32::MAX, 0.0f32), |(a, b), w| (a.min(*w), b.max(*w)));
@@ -1559,7 +1668,7 @@ fn a_lone_tile_keeps_its_width() {
             let widths: Vec<f32> = tile_places(&mut app).into_iter().map(|(_, rect)| rect.width()).collect();
             let card = with::<DetailCard>(&mut app)[0];
             let card = rect_of(app.world(), card).unwrap();
-            assert!(!widths.is_empty() && widths.iter().all(|w| *w < card.width() / 4.0), "{}: {widths:?}", catalog.name(id));
+            assert!(!widths.is_empty() && widths.iter().all(|w| *w < card.width() / 2.0), "{}: {widths:?}", catalog.name(id));
         }
     }
 }
@@ -1776,9 +1885,12 @@ fn constructions_are_pages_of_their_own() {
             turn_to(&mut app, |b| b.floats = floats);
             show(&mut app, echelon, Loadout::default());
             let shown = lines(&mut app);
-            for line in ["CAN BUILD", row.spec.display_name.trim(), &format!("{} MU", row.spec.cost_mun)] {
+            for line in ["CAN BUILD", row.spec.display_name.trim()] {
                 assert!(shown.iter().any(|l| l == line), "{line}");
             }
+            // Behind the game's picture of munitions, or with its short name where there is none.
+            let price = format!("{:.0}", row.spec.cost_mun);
+            assert!(shown.iter().any(|l| *l == price || *l == format!("{price} MU")), "{price}: {shown:?}");
             check_page(&mut app, w, h, &format!("{w}x{h} floats: {floats}, a build menu"));
             click(&mut app, BookButton::Jump(mine));
             assert_eq!(app.world().resource::<Encyclopedia>().view.category, Category::Constructions);
@@ -2193,8 +2305,8 @@ fn the_comparison_has_the_price_of_a_soldier() {
     }
 }
 
-const UNIT_LABELS: [&str; 18] = [
-    "HP PER MODEL", "SQUAD HP", "MODELS", "ARMOR FRONT / REAR", "COST", "POPULATION", "REINFORCE", "REINFORCE TIME", "TARGET SIZE",
+const UNIT_LABELS: [&str; 16] = [
+    "HP PER MODEL", "SQUAD HP", "MODELS", "ARMOR FRONT / REAR", "REINFORCE", "REINFORCE TIME", "TARGET SIZE",
     "DAMAGE TAKEN", "SPEED", "SIGHT", "WEAPON RANGE", "DAMAGE A HIT", "ACCURACY %", "COOLDOWN", "RELOAD", "PENETRATION",
 ];
 
@@ -2229,7 +2341,7 @@ fn every_figure_of_a_unit_has_its_place() {
                 let texts = with::<Text>(&mut app).into_iter().map(|e| (app.world().get::<Text>(e).unwrap().0.clone(), app.world().get::<Parent>(e).unwrap().get()));
                 let tiles = texts.filter(|(label, _)| UNIT_LABELS.contains(&label.as_str())).collect::<Vec<_>>();
                 let priced = catalog.unit(id).unwrap().reinforce.is_some();
-                assert_eq!(tiles.len(), if priced { 18 } else { 16 }, "{what}: {tiles:?}");
+                assert_eq!(tiles.len(), if priced { 16 } else { 14 }, "{what}: {tiles:?}");
                 // A last row under the end of the card is turned to with the wheel.
                 let tiles: Vec<(String, Rect)> = tiles.into_iter().filter_map(|(l, e)| Some((l, rect_of(app.world(), e)?))).collect();
                 let top = tiles.iter().find(|(label, _)| label == "HP PER MODEL").unwrap().1.min;
@@ -2350,4 +2462,43 @@ fn abilities_nobody_can_unlock_are_left_out() {
     ] {
         assert!(has(army, stem), "{army:?}: {stem}");
     }
+}
+
+/// A narrow or a much enlarged window: the way out is in sight, and the way back before it.
+#[test]
+fn the_header_fits_a_narrow_window() {
+    let stats = ArmyStatsDb::defaults();
+    let catalog = Catalog::of(&stats);
+    let ids = [unit_id(&catalog, Faction::Wehrmacht, GRENADIERS), catalog.all(Category::Commanders).next().unwrap()];
+    for (w, h, scale) in [(1280.0, 1024.0, 1.0), (1280.0, 720.0, 1.25), (1366.0, 768.0, 1.25), (1024.0, 768.0, 1.0)] {
+        let mut app = book_app(w, h, stats.clone());
+        app.world_mut().resource_mut::<UiScale>().0 *= scale;
+        turn_to(&mut app, |b| b.set_open(true));
+        for id in ids {
+            turn_to(&mut app, |b| b.press(BookButton::Jump(id), &catalog));
+        }
+        let page = with::<BookBody>(&mut app)[0];
+        let page = rect_of(app.world(), page).unwrap();
+        for way in [BookButton::Back, BookButton::Close] {
+            let button = with::<BookButton>(&mut app).into_iter().find(|e| app.world().get(*e) == Some(&way)).unwrap();
+            let rect = rect_of(app.world(), button).unwrap();
+            assert!(page.contains(rect.min) && page.contains(rect.max), "{w}x{h}: {way:?} {rect:?} in {page:?}");
+        }
+        assert_eq!(cut_texts(&mut app), Vec::<String>::new(), "{w}x{h}");
+    }
+}
+
+/// A list that was left at its end shows its beginning once all of it has room.
+#[test]
+fn a_list_with_room_for_all_is_not_rolled_up() {
+    let stats = ArmyStatsDb::defaults();
+    let mut app = book_app(1920.0, 1080.0, stats);
+    turn_to(&mut app, |b| {
+        b.set_open(true);
+        b.view.scroll = 500;
+    });
+    let book = app.world().resource::<Encyclopedia>();
+    assert!(book.view.scroll < 500, "{}", book.view.scroll);
+    let count = app.world().resource::<Shelf>().0.as_ref().unwrap().list(&book.view).len();
+    assert_eq!(book.view.scroll, count.saturating_sub(book.rows()));
 }

@@ -21,6 +21,8 @@ pub(super) struct StatRow {
     pub(super) values: [String; 2],
     /// The side that is better off; `None` when they are level.
     pub(super) better: Option<Side>,
+    /// The figures behind the words, to draw the bars by.
+    pub(super) raw: [f32; 2],
     /// What the shown unit has over the pinned one.
     pub(super) delta: String,
 }
@@ -42,7 +44,7 @@ fn worded(label: &'static str, values: [String; 2], [left, right]: [f32; 2], wan
     } else {
         format!("{}{}", if gap > 0.0 { "+" } else { "" }, number(gap))
     };
-    StatRow { label, values, better, delta }
+    StatRow { label, values, raw: [left, right], better, delta }
 }
 
 /// What stands on the side that has no such figure.
@@ -56,7 +58,7 @@ fn partial(label: &'static str, [left, right]: [Option<f32>; 2], says: impl Fn(f
         (Some(l), Some(r)) => Some(worded(label, [says(l), says(r)], [l, r], wants)),
         _ => {
             let values = [left, right].map(|v| v.map_or_else(|| NONE.into(), &says));
-            Some(StatRow { label, values, better: None, delta: String::new() })
+            Some(StatRow { label, values, raw: [left, right].map(Option::unwrap_or_default), better: None, delta: String::new() })
         }
     }
 }

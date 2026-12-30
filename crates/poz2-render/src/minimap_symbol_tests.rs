@@ -147,3 +147,89 @@ fn the_cut_off_stripes_stay_under_the_icons() {
         assert!(icon > 60.0 && icon > step, "{ground:?}: {icon} over {step}");
     }
 }
+
+/// Both maps of `w`, turned by `turn`, as the match's own system draws them. With `art`, the game's
+/// symbol of every squad there is a white block; with `tactical`, the tactical map is open.
+fn drawn_with(w: &SimWorld, art: bool, tactical: bool, turn: f32) -> [Drawn; 2] {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut images = Assets::<Image>::default();
+    let mut state = init_minimap_state(w.map(), None, 512, &mut images);
+    state.turn = turn;
+    let mut icons = UiIconBank::default();
+    if art {
+        let rgba = (0..36 * 36).flat_map(|i| if (4..32).contains(&(i % 36)) { [255; 4] } else { [0; 4] }).collect();
+        let block = images.add(crate::ui_chrome::ui_texture(36, 36, rgba, true));
+        for sq in w.squads.values() {
+            let symbol = crate::unit_banner::banner_symbol(sq, w.players[usize::from(sq.owner)].faction);
+            icons.handles.insert(symbol.to_string(), block.clone());
+        }
+    }
+    let mut ecs = World::new();
+    ecs.insert_resource(Time::<()>::default());
+    ecs.insert_resource(crate::m21_render_clarity_tests::sim_with(w.clone(), crate::FogPov::ObserverAll));
+    ecs.insert_resource(PlayerControlState { show_tactical_map: tactical, ..default() });
+    ecs.insert_resource(state);
+    ecs.insert_resource(images);
+    ecs.insert_resource(icons);
+    ecs.run_system_once(update_minimap_texture).unwrap();
+    let state = ecs.resource::<MinimapState>();
+    [&state.minimap, &state.tactical].map(|map| Drawn { rgba: map.last_frame.clone(), layout: map.layout })
+}
+
+/// The corner minimap wears the retail symbol of a squad's banner like the tactical map, whether
+/// that one is open or not, and the symbol of its class where the game's art is missing.
+#[test]
+fn both_maps_wear_the_retail_symbol() {
+    let mut w = empty_world();
+    w.buildings.clear();
+    squad_at(&mut w, 0, SquadRole::MachineGun, 0.0, 0.0);
+    // The middle of the plate, all of it under the block.
+    let white = |map: &Drawn| {
+        let spots = around(map, (0.0, 0.0), 1.5);
+        spots.iter().filter(|rgb| rgb.iter().all(|c| *c >= 245)).count() as f32 / spots.len() as f32
+    };
+    for tactical in [false, true] {
+        let [retail, class] = [true, false].map(|art| drawn_with(&w, art, tactical, 0.0));
+        for map in 0..=usize::from(tactical) {
+            let (retail, class) = (white(&retail[map]), white(&class[map]));
+            assert!(retail > 0.95 && class < 0.9, "map {map}, tactical open: {tactical}: {retail} and {class}");
+        }
+    }
+}
+
+/// On a map that turns with the camera a squad stands upright with all that is about it, its
+/// health bar under it and what it does at its upper right: turned back, the picture round it is
+/// the one of the map that does not turn.
+#[test]
+fn a_squad_stands_upright_on_a_turned_map() {
+    let mut w = empty_world();
+    w.buildings.clear();
+    let id = squad_at(&mut w, 0, SquadRole::Mortar, 0.0, 0.0);
+    for hp in &mut w.squads.get_mut(&id).unwrap().model_hps {
+        *hp *= 0.6;
+    }
+    let level = drawn_with(&w, true, true, 0.0);
+    for turn in [std::f32::consts::FRAC_PI_2, std::f32::consts::PI, 0.7] {
+        for (which, (level, tilted)) in level.iter().zip(drawn_with(&w, true, true, turn)).enumerate() {
+            let k = level.layout.icon_scale();
+            let mid = level.layout.size as f32 * 0.5;
+            let at = |map: &Drawn, (x, y): (f32, f32)| -> [u8; 3] {
+                let (x, y) = ((mid + x).round() as usize, (mid + y).round() as usize);
+                map.rgba[(y * map.layout.size + x) * 4..][..3].try_into().unwrap()
+            };
+            let reach = (18.0 * k) as i32;
+            let (mut all, mut wrong, mut upside_down) = (0, 0, 0);
+            for (x, y) in (-reach..=reach).flat_map(|y| (-reach..=reach).map(move |x| (x as f32, y as f32))) {
+                let want = at(level, (x, y));
+                let far = |got: [u8; 3]| usize::from((0..3).any(|c| want[c].abs_diff(got[c]) > 90));
+                all += usize::from(want != level.at((60.0, 60.0)));
+                // The screen turns the picture by `turn`, so a spot on it is this one of the picture.
+                wrong += far(at(&tilted, turned((x, y), -turn)));
+                upside_down += far(at(&tilted, (x, y)));
+            }
+            let share = |n: usize| n as f32 / all as f32;
+            assert!(share(wrong) < 0.12, "map {which} turned by {turn}: {} is out of place", share(wrong));
+            assert!(share(upside_down) > 2.0 * share(wrong), "map {which}, {turn}: it does turn");
+        }
+    }
+}

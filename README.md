@@ -65,23 +65,23 @@ cargo run -p poz2-cli -- stats --unit grenadier
 cargo run -p poz2-cli -- stats --markdown
 ```
 
-## Screenshots (`v0.96.2`)
+## Screenshots (`v0.97.0`)
 
-| Main Menu — Ardennes Dusk | Fractured Winter Ice & Combat |
+| Borderless Automatch War Room | Aerial Map Veto Modal |
 | --- | --- |
-| ![Main Menu — Ardennes Dusk](docs/screenshots/main-menu.jpg) | ![Fractured Winter Ice & Combat](docs/screenshots/winter-frozen-ice.jpg) |
+| ![Borderless Automatch War Room](docs/screenshots/automatch-war-room.jpg) | ![Aerial Map Veto Modal](docs/screenshots/map-vetoes.jpg) |
 
-| Dual-Side Automatch War Room & Vetoes | Interactive Unit & Loadout Encyclopedia |
+| Interactive Encyclopedia (Field Manual Parchment) | Commander Loadouts & Ability Dossier |
 | --- | --- |
-| ![Dual-Side Automatch War Room](docs/screenshots/automatch-war-room.jpg) | ![Interactive CoH2 Encyclopedia](docs/screenshots/encyclopedia.jpg) |
+| ![Interactive CoH2 Encyclopedia](docs/screenshots/encyclopedia.jpg) | ![Commander Loadouts & Ability Dossier](docs/screenshots/loadouts.jpg) |
+
+| Custom Match Lobby & Match Rules | Fractured Winter Ice & Combat |
+| --- | --- |
+| ![Custom Match Lobby & Match Rules](docs/screenshots/match-rules-lobby.jpg) | ![Fractured Winter Ice & Combat](docs/screenshots/winter-frozen-ice.jpg) |
 
 | Battlefield, Lighting & SSAO (Langres) | Katyusha Rocket Salvo & HUD |
 | --- | --- |
 | ![Battlefield, Lighting & SSAO](docs/screenshots/battlefield-houses.jpg) | ![Katyusha Rocket Salvo & HUD](docs/screenshots/katyusha-salvo.jpg) |
-
-| Custom Match Lobby & Match Rules | Winter Urban Combat — City 17 |
-| --- | --- |
-| ![Custom Match Lobby & Match Rules](docs/screenshots/match-rules-lobby.jpg) | ![Winter Urban Combat — City 17](docs/screenshots/winter-city17-streets.jpg) |
 
 *(Captured live in `poz2-client` on Linux with High preset + SSAO using assets loaded from a local Steam copy of Company of Heroes 2.)*
 
@@ -138,10 +138,13 @@ bundles so the main menu's **Connect to Server** button joins that server in one
 click. The script refuses to package anything but POZ2's own files: no Company of
 Heroes 2 data ever ships.
 
-**Auto-update (Milestones 67 and 76).** The game looks for a newer build at launch
-(4 s budget, silent when offline), downloads it with a progress bar and a **Skip**
-button, refuses it unless its SHA-256 matches, swaps it in and restarts with the same
-arguments; `--no-update` turns the check off. It asks, in order:
+**Auto-update.** The game looks for a newer build at launch (4 s budget, silent when
+offline) and downloads it in the background while you use the menus. A banner in the corner
+shows the version, the progress and the speed, with **SKIP** to leave it for now. The
+download is refused unless its size and SHA-256 match the manifest. Nothing restarts by
+itself: once the new build is in place the banner offers **RESTART TO APPLY**, which starts
+the game again with the same arguments, and **LATER**, which keeps it for the next start.
+`--no-update` turns the check off. It asks, in order:
 
 1. a self-hosted update server, when `update.json` names one (`url` and `token`; the
    bundle script writes it from `~/.config/poz2/update-token` and `--update-url`);

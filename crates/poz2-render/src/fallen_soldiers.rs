@@ -13,7 +13,8 @@ use bevy::prelude::*;
 use poz2_sim::{SimWorld, Squad, SquadId};
 
 use crate::{
-    BattlefieldCorpse, SharedAssets, UnitArtKind, air_drops::Jump, anim::SoldierClipId, soldier_pose::BodyEase,
+    BattlefieldCorpse, SharedAssets, UnitArtKind, air_drops::Jump, anim::SoldierClipId, ground_sheets::LiesOnGround,
+    soldier_pose::BodyEase,
     walk_motion::{feet, same_men}, wrap_pi,
 };
 
@@ -21,7 +22,8 @@ use crate::{
 /// and how rough it is.
 ///
 /// Retail's splatter is a dull brown (sRGB 59, 32, 18) that its own shader colours. Multiplied by
-/// a dark red it was all but black on snow, so the tint makes up for it: red well over one.
+/// a dark red it was all but black on snow, so the tint makes up for it: red well over one. At
+/// six times it shone on mud and snow alike; at four or so it is wet and red and lies on the ground.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Blood {
     pub tint: LinearRgba,
@@ -29,10 +31,10 @@ pub(crate) struct Blood {
 }
 
 /// Under a man who was shot.
-pub(crate) const BLOOD: Blood = Blood { tint: LinearRgba::new(6.0, 0.30, 0.72, 0.96), roughness: 0.42 };
+pub(crate) const BLOOD: Blood = Blood { tint: LinearRgba::new(4.2, 0.20, 0.48, 0.97), roughness: 0.42 };
 
 /// Under a man an explosion killed: thinner, darker and soaked in.
-pub(crate) const BLAST_BLOOD: Blood = Blood { tint: LinearRgba::new(4.6, 0.30, 0.72, 0.90), roughness: 0.78 };
+pub(crate) const BLAST_BLOOD: Blood = Blood { tint: LinearRgba::new(3.3, 0.22, 0.52, 0.95), roughness: 0.78 };
 
 /// #46: the same blood gone brown: dried into the ground, darker and dull.
 const DRIED_BLOOD: Blood = Blood { tint: LinearRgba::new(1.5, 0.85, 1.3, 0.92), roughness: 0.92 };
@@ -78,8 +80,24 @@ pub(crate) fn blood_materials(
     std::array::from_fn(|step| materials.add(blood_material(aged_blood(blast, step), splatter.clone())))
 }
 
+/// Where blood comes among the sheets on the ground ([`LiesOnGround`]), in metres of depth bias.
+/// Those lie about the middle of the map and blood where a man died, so it takes more than half a
+/// map to have it after every road, stamp and border, however far off he fell. The fog sheet
+/// comes after all of them and darkens blood with the ground. Blood used to be sorted by where it
+/// lay: nearer to the camera than the middle of the map it was painted over the fog, bright red.
+const BLOOD_DEPTH_BIAS: f32 = 1024.0;
+/// The burnt ground under a man an explosion killed comes just before his blood.
+const SCORCH_DEPTH_BIAS: f32 = BLOOD_DEPTH_BIAS - 8.0;
+
+/// What an explosion burns on the ground under those it kills: `burn`, laid under their blood.
+/// Spawn it with [`LiesOnGround`].
+pub(crate) fn scorch_under_blood(burn: StandardMaterial) -> StandardMaterial {
+    StandardMaterial { depth_bias: SCORCH_DEPTH_BIAS, ..burn }
+}
+
 /// A pool or a spatter of blood under a dead man, a child of his [`BattlefieldCorpse`].
 #[derive(Component)]
+#[require(LiesOnGround)]
 pub(crate) struct BloodPool {
     pub blast: bool,
     pub step: usize,
@@ -110,6 +128,7 @@ pub(crate) fn blood_material(blood: Blood, splatter: Handle<Image>) -> StandardM
         base_color_texture: Some(splatter),
         alpha_mode: AlphaMode::Blend,
         perceptual_roughness: blood.roughness,
+        depth_bias: BLOOD_DEPTH_BIAS,
         ..default()
     }
 }
@@ -311,13 +330,70 @@ mod tests {
         };
         println!("shot [sun, shade], blast [sun, shade]: {seen:?}");
         let [[shot, shot_shade], [blast, blast_shade]] = seen;
-        assert!((95..=140).contains(&shot[0]), "deep, not bright: {shot:?}");
+        assert!((75..=105).contains(&shot[0]), "deep, not bright: {shot:?}");
         for (name, [r, g, b], times) in
             [("shot", shot, 2.5), ("in the shade", shot_shade, 2.5), ("blast", blast, 1.6), ("blast in the shade", blast_shade, 1.6)]
         {
-            assert!(r >= 30 && r as f32 > times * g.max(b) as f32, "{name}: red and not black: {r} {g} {b}");
+            assert!(r >= 26 && r as f32 > times * g.max(b) as f32, "{name}: red and not black: {r} {g} {b}");
         }
         assert!(blast[0] <= shot[0], "an explosion's is no brighter: {blast:?}, {shot:?}");
+    }
+
+    /// Blood in the fog of war is as dark as the ground it lies on, nearer to the camera than the
+    /// middle of the map and beyond it, on a road and on the burnt ground of a blast.
+    #[test]
+    fn blood_goes_dark_under_the_fog_wherever_it_lies() {
+        const PX: u32 = 192;
+        const VIEW_M: f32 = 48.0;
+        let Some(mut stage) = crate::test_pictures::Stage::new(PX, PX, |app| {
+            app.add_plugins(crate::ground_sheets::GroundSheetsPlugin);
+        }) else {
+            return;
+        };
+        let camera = stage.look(Transform::from_xyz(0.0, 60.0, 60.0).looking_at(Vec3::ZERO, Vec3::Y), VIEW_M, VIEW_M);
+        let world = stage.app.world_mut();
+        let sheet = world.resource_mut::<Assets<Mesh>>().add(Plane3d::default().mesh().size(90.0, 90.0));
+        let disc = world.resource_mut::<Assets<Mesh>>().add(Plane3d::default().mesh().size(2.4, 2.4));
+        let white = world.resource_mut::<Assets<Image>>().add(Image::default());
+        let mut mats = world.resource_mut::<Assets<StandardMaterial>>();
+        let flat = |color: Color, depth_bias: f32| StandardMaterial {
+            base_color: color,
+            unlit: true,
+            alpha_mode: AlphaMode::Blend,
+            depth_bias,
+            ..default()
+        };
+        let road = mats.add(flat(Color::srgb(0.3, 0.6, 0.3), crate::terrain::ROAD_RIBBON_DEPTH_BIAS));
+        let fog = mats.add(flat(Color::srgba_u8(3, 6, 11, 224), 8.0));
+        let burnt = mats.add(scorch_under_blood(flat(Color::srgb(0.02, 0.02, 0.02), 0.0)));
+        // Red alone, as bright as a screen shows it.
+        let blood = Blood { tint: LinearRgba::new(1.0, 0.0, 0.0, 1.0), ..BLOOD };
+        let blood = mats.add(StandardMaterial { unlit: true, ..blood_material(blood, white) });
+        world.spawn((Mesh3d(sheet.clone()), MeshMaterial3d(road), Transform::default(), LiesOnGround));
+        let spots = [(0.0, 16.0), (-10.0, 4.0), (10.0, -4.0), (0.0, -16.0)];
+        for (x, z) in spots {
+            let at = |y: f32, size: f32| Transform::from_xyz(x, y, z).with_scale(Vec3::new(size, 1.0, size));
+            world.spawn((Mesh3d(disc.clone()), MeshMaterial3d(burnt.clone()), at(0.03, 2.1), LiesOnGround));
+            let pool = BloodPool { blast: true, step: 0 };
+            world.spawn((Mesh3d(disc.clone()), MeshMaterial3d(blood.clone()), at(0.05, 1.2), pool));
+        }
+        let pixel = |stage: &mut crate::test_pictures::Stage, (x, z): (f32, f32)| {
+            let world = stage.app.world();
+            let up = world.get::<Transform>(camera).unwrap().rotation * Vec3::Y;
+            let (right, up) = (x, Vec3::new(x, 0.05, z).dot(up));
+            [right, -up].map(|m| ((m / VIEW_M + 0.5) * PX as f32) as u32)
+        };
+        let look = |stage: &mut crate::test_pictures::Stage| {
+            let at = spots.map(|spot| pixel(stage, spot));
+            let picture = stage.shoot();
+            at.map(|[x, y]| picture.at(x, y))
+        };
+        let clear = look(&mut stage);
+        assert!(clear.iter().all(|p| p[0] > 240 && p[1] < 12), "on top of the road and the burn: {clear:?}");
+        stage.app.world_mut().spawn((Mesh3d(sheet), MeshMaterial3d(fog), Transform::from_xyz(0.0, 0.48, 0.0)));
+        let dark = look(&mut stage);
+        assert!(dark.iter().all(|p| p[0] < 110 && p[0] > 2 * p[1]), "dark, and still red: {dark:?}");
+        assert!(dark.iter().all(|p| p[0].abs_diff(dark[0][0]) <= 2), "the same everywhere: {dark:?}");
     }
 
     /// #46: crimson goes brown first and only then fades, and never turns back.

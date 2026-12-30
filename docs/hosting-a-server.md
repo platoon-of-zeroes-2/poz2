@@ -115,7 +115,7 @@ Whoever leaves without a word (power cut, sleep, lost network) is let go after t
 
 ### Persistent Data (`/var/lib/poz2`)
 
-The `/var/lib/poz2` volume stores `elo.json`, `ladder.json`, `match_history.json`, `identities.json`, `friends.json`, and `replays/`. Updating the server is simply pulling the new image and restarting the container.
+The `/var/lib/poz2` volume stores `elo.json`, `ladder.json`, `match_history.json`, `identities.json`, `friends.json`, `direct_messages.json`, and `replays/`. Updating the server is simply pulling the new image and restarting the container.
 
 ---
 

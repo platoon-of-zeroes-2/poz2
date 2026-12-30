@@ -693,7 +693,8 @@ pub(crate) mod tests {
                 assert!(text_of(app, LobbyTextRole::SeatLine(at as u8)).contains(line), "{line}");
                 assert_eq!(cut_texts(app), Vec::<String>::new());
             }
-            assert_eq!(text_of(&mut host, LobbyTextRole::Controller(at as u8)), label);
+            let kind = if line == "AI level" { "Computer" } else { label };
+            assert_eq!(text_of(&mut host, LobbyTextRole::Controller(at as u8)), kind);
         }
 
         // Two people do not fit into one team of a 1v1. The size goes up and down by one, and what

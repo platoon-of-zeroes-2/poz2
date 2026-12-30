@@ -28,6 +28,9 @@
 //!   They can also ask each other in directly ([`DirectoryMsg::InviteToParty`]).
 //! - **Friends.** Verified players keep a list of friends ([`FriendStore`]) and are told when one
 //!   of them comes, goes, searches or plays, within a second.
+//! - **Direct messages.** Friends write to each other ([`DirectoryMsg::SendDirectMessage`]). Whoever
+//!   is here gets a message at once, whoever is not finds it when they sign in. The book of them
+//!   ([`DirectMessageStore`]) is saved about a second after it changed.
 //! - **Room codes.** A P2P host gets a six-character code for its room's ticket
 //!   ([`crate::room_registry`]). No game goes through here.
 //! - **Ladder.** When an automatch session reports its result, the [`LadderStore`] in the
@@ -58,7 +61,12 @@ use crate::automatch::{
     AutomatchConfig, AutomatchPairing, AutomatchQueue, AutomatchRequest, AutomatchSearch, MAX_PARTY, ModeQueueCount,
     PartyBook, PartyProfile, QueuedPlayer, SearchOptions, normalize_party_code, player_name,
 };
+use crate::chat::{CHAT_TOO_FAST, ChatLimiter};
 use crate::crowd::{Allowance, Crowd, Place, Throttle, counted_address, hold_back};
+use crate::direct_messages::{
+    DIRECT_MESSAGE_BURST, DIRECT_MESSAGE_WINDOW_MS, DIRECT_MESSAGES_KEPT, DirectMessage, DirectMessageRefusal,
+    DirectMessageStore, clean_direct_message,
+};
 use crate::directory::{DirectoryMsg, MatchKind, MatchListing, ServerInfo};
 use crate::elo::PrivateEloStore;
 use crate::draft::TeamSize;
@@ -71,6 +79,7 @@ use crate::ladder::{
     LADDER_FACTIONS, LadderChange, LadderKey, LadderStore, MatchHistory, MatchPlayer, MatchRecord, RatedPlayer,
     faction_is_allied,
 };
+use crate::metrics::{AUTOMATCH, AUTOMATCH_VS_AI, Presence, ServerMetrics};
 use crate::outbox::{CLOSE_GRACE, Outbox, turn_away};
 use crate::protocol::{
     FrameBuf, MAX_STRANGER_FRAME_BYTES, NetMessage, from_payload, pump, to_payload, write_frame,
@@ -103,6 +112,10 @@ const UNREACHED: &str = "Nobody reached the match's room: the server's port may 
 /// Proofs one connection may send.
 const MAX_AUTH_ATTEMPTS: u8 = 20;
 
+/// The book of direct messages is written no more often: friends who chat would keep the disk busy.
+/// A server that is killed, as by a restart of its service, loses what came since.
+const SAVE_MESSAGES_EVERY: Duration = Duration::from_secs(1);
+
 /// Matchmaker knobs.
 #[derive(Debug, Clone)]
 pub struct MatchmakerConfig {
@@ -110,8 +123,8 @@ pub struct MatchmakerConfig {
     pub server_name: String,
     /// Title of the server's custom lobby.
     pub custom_title: String,
-    /// Where `ladder.json`, `match_history.json`, `identities.json` and `friends.json` live;
-    /// `None` keeps them in memory (tests).
+    /// Where `ladder.json`, `match_history.json`, `identities.json`, `friends.json` and
+    /// `direct_messages.json` live; `None` keeps them in memory (tests).
     pub data_dir: Option<PathBuf>,
     /// Address automatch sessions bind (`"0.0.0.0"` on a server, `"127.0.0.1"` in tests).
     pub session_host: String,
@@ -202,6 +215,10 @@ struct Visitor {
     pulse: Option<Vec<ModeQueueCount>>,
     /// Codes of the parties this client was asked into and has not answered.
     invites: BTreeSet<String>,
+    /// The key whose direct messages this client was sent when it signed in.
+    messages_of: Option<String>,
+    /// Counts them as here, once it is clear that they are a player and no server browser.
+    presence: Option<Presence>,
 }
 
 struct LiveAutomatch {
@@ -229,6 +246,11 @@ struct State {
     history: MatchHistory,
     identities: IdentityStore,
     friends: FriendStore,
+    messages: DirectMessageStore,
+    /// The latest trouble with `direct_messages.json`, so that it is logged once.
+    message_trouble: Option<String>,
+    /// How much every key has written lately, on whatever connection.
+    message_limits: BTreeMap<String, ChatLimiter>,
     /// What every verified player was doing when their friends were last told. Whoever is not in it
     /// is offline.
     presence: BTreeMap<String, FriendStatus>,
@@ -246,6 +268,7 @@ struct State {
     /// When the log last said that an address has too many connections.
     told_crowded_ms: Option<u64>,
     new_keys: Allowance,
+    metrics: Option<ServerMetrics>,
 }
 
 struct Shared {
@@ -281,6 +304,13 @@ impl State {
             && let Ok(payload) = to_payload(&NetMessage::Directory(msg))
         {
             c.outbox.push(Arc::new(payload));
+        }
+    }
+
+    /// Whoever is on `conn` is a player, and announced `client_version` if that is not empty.
+    fn count_in(&mut self, conn: u64, client_version: &str) {
+        if let (Some(metrics), Some(visitor)) = (&self.metrics, self.conns.get_mut(&conn)) {
+            metrics.welcome(&mut visitor.presence, visitor.pubkey.as_deref(), client_version);
         }
     }
 
@@ -407,6 +437,24 @@ impl State {
             self.log.push(format!("friends not saved: {err:#}"));
             "The server could not save your friends list. Try again later.".to_string()
         })
+    }
+
+    /// `conn` has just proved a key: send the latest messages of all friends, once for each key. That
+    /// they come at all tells the client that this server passes messages on.
+    fn greet_with_messages(&mut self, conn: u64) {
+        let Ok((me, _)) = self.verified_player(conn, "Messaging friends") else {
+            return;
+        };
+        if let Some(visitor) = self.conns.get_mut(&conn).filter(|v| v.messages_of.as_ref() != Some(&me)) {
+            visitor.messages_of = Some(me.clone());
+            self.send(conn, self.latest_messages(&me));
+        }
+    }
+
+    /// The latest messages of `key` with every friend, whoever wrote last first.
+    fn latest_messages(&self, key: &str) -> DirectoryMsg {
+        let friends = self.friends.friends_of(key).map(|friend| (friend, self.name_of(friend)));
+        DirectoryMsg::DirectMessages { conversations: self.messages.latest(key, friends) }
     }
 
     /// Send `conn` a new challenge, unless it has used up its attempts.
@@ -558,6 +606,10 @@ impl MatchmakerServer {
             None => (LadderStore::in_memory(), MatchHistory::in_memory(), IdentityStore::in_memory()),
         };
         let friends = cfg.data_dir.as_deref().map_or_else(|| Ok(FriendStore::in_memory()), FriendStore::load_in)?;
+        let messages = match &cfg.data_dir {
+            Some(dir) => DirectMessageStore::load_in(dir, |a, b| friends.are_friends(a, b))?,
+            None => DirectMessageStore::in_memory(),
+        };
         let seed = crate::session::entropy();
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
@@ -569,6 +621,9 @@ impl MatchmakerServer {
                 history,
                 identities,
                 friends,
+                messages,
+                message_trouble: None,
+                message_limits: BTreeMap::new(),
                 presence: BTreeMap::new(),
                 identity_trouble: None,
                 let_down: BTreeMap::new(),
@@ -581,6 +636,7 @@ impl MatchmakerServer {
                 last_probe_ms: 0,
                 told_crowded_ms: None,
                 new_keys: Allowance::new(cfg.new_players_per_address, Duration::from_secs(60 * 60)),
+                metrics: cfg.session_template.metrics.clone(),
             }),
             crowd: Crowd::default(),
             cfg,
@@ -592,6 +648,8 @@ impl MatchmakerServer {
         shared.spawn("poz2-mm-accept".into(), move || accept_loop(listener, accept_shared))?;
         let clock_shared = Arc::clone(&shared);
         shared.spawn("poz2-mm-clock".into(), move || clock_loop(clock_shared))?;
+        let save_shared = Arc::clone(&shared);
+        shared.spawn("poz2-mm-save".into(), move || save_loop(save_shared))?;
         Ok(Self { shared, local_addr })
     }
 
@@ -661,6 +719,8 @@ impl Drop for MatchmakerServer {
         for handle in threads {
             let _ = handle.join();
         }
+        // Nobody is left who could change it.
+        save_messages(&self.shared);
     }
 }
 
@@ -735,8 +795,19 @@ fn attach(shared: &Arc<Shared>, stream: TcpStream, ip: IpAddr, country: Option<S
         state.next_conn += 1;
         let conn = state.next_conn;
         let invites = BTreeSet::new();
-        let visitor =
-            Visitor { ip, _place: place, outbox, country, nonce: None, attempts: 0, pubkey: None, pulse: None, invites };
+        let visitor = Visitor {
+            ip,
+            _place: place,
+            outbox,
+            country,
+            nonce: None,
+            attempts: 0,
+            pubkey: None,
+            pulse: None,
+            invites,
+            messages_of: None,
+            presence: None,
+        };
         state.conns.insert(conn, visitor);
         state.challenge(conn);
         conn
@@ -801,6 +872,8 @@ fn read_loop(shared: Arc<Shared>, conn: u64, mut reader: TcpStream) {
 fn price(msg: &DirectoryMsg, bytes: usize) -> u32 {
     match msg {
         DirectoryMsg::Ping { .. } => 1,
+        DirectoryMsg::QueryDirectMessages { friend_pubkey: Some(_) } => 40,
+        DirectoryMsg::QueryDirectMessages { friend_pubkey: None } => UNITS_PER_SEC,
         _ => 10 + u32::try_from(bytes / 64).unwrap_or(u32::MAX - 10),
     }
 }
@@ -845,8 +918,11 @@ fn handle(cfg: &MatchmakerConfig, state: &mut State, conn: u64, msg: DirectoryMs
                 state.send(conn, DirectoryMsg::Error { message });
             }
         }
-        DirectoryMsg::AuthProof { pubkey_hex, signature_hex, display_name } => {
+        DirectoryMsg::AuthProof { pubkey_hex, signature_hex, display_name, client_version } => {
             authenticate(state, conn, &pubkey_hex, &signature_hex, &display_name, now);
+            if state.pubkey_of(conn).is_some() {
+                state.count_in(conn, &client_version);
+            }
         }
         DirectoryMsg::GetPlayerCard { name, mode, faction } => {
             state.refresh_identities();
@@ -895,6 +971,22 @@ fn handle(cfg: &MatchmakerConfig, state: &mut State, conn: u64, msg: DirectoryMs
         | DirectoryMsg::QueryFriends => {
             if let Err(message) = handle_friends(state, conn, msg) {
                 state.send(conn, DirectoryMsg::Error { message });
+            }
+        }
+        DirectoryMsg::SendDirectMessage { friend_pubkey, text, tag } => {
+            if let Err((reason, message)) = send_direct_message(state, conn, &friend_pubkey, &text, tag, now) {
+                state.send(conn, DirectoryMsg::DirectMessageRefused { friend_pubkey, tag, reason, message });
+            }
+        }
+        DirectoryMsg::QueryDirectMessages { friend_pubkey } => {
+            if let Err((reason, message)) = query_direct_messages(state, conn, friend_pubkey.as_deref()) {
+                let friend_pubkey = friend_pubkey.unwrap_or_default();
+                state.send(conn, DirectoryMsg::DirectMessageRefused { friend_pubkey, tag: 0, reason, message });
+            }
+        }
+        DirectoryMsg::MarkDirectMessagesRead { friend_pubkey, up_to_id } => {
+            if let Err((reason, message)) = mark_direct_messages_read(state, conn, &friend_pubkey, up_to_id) {
+                state.send(conn, DirectoryMsg::DirectMessageRefused { friend_pubkey, tag: 0, reason, message });
             }
         }
         DirectoryMsg::Leaderboard { mode, faction, limit } => {
@@ -962,6 +1054,7 @@ fn search(
             if !extra.allow_spectators {
                 state.queue.forbid_spectators(conn);
             }
+            state.count_in(conn, &wanted.request.client_version);
             state.use_priority(conn, &name, now);
             state.tell_queue_status(conn, now);
         }
@@ -1022,6 +1115,7 @@ fn authenticate(state: &mut State, conn: u64, pubkey_hex: &str, signature_hex: &
         message,
     };
     state.send(conn, reply);
+    state.greet_with_messages(conn);
     state.challenge(conn);
 }
 
@@ -1133,6 +1227,7 @@ fn open_party(cfg: &MatchmakerConfig, state: &mut State, conn: u64, who: &PartyP
     check_stats(cfg, state, &who.name, &who.stats_hash)?;
     state.check_name(conn, &who.name)?;
     let code = state.parties.create(conn, &who.name, who.mode, &who.faction, &who.client_version, &who.stats_hash)?;
+    state.count_in(conn, &who.client_version);
     stop_solo_search(state, conn);
     Ok(code)
 }
@@ -1148,6 +1243,7 @@ fn join_party(
     check_stats(cfg, state, &who.name, &who.stats_hash)?;
     state.check_name(conn, &who.name)?;
     state.parties.join(conn, code, &who.name, &who.faction, &who.client_version, &who.stats_hash)?;
+    state.count_in(conn, &who.client_version);
     stop_solo_search(state, conn);
     Ok(())
 }
@@ -1280,10 +1376,86 @@ fn handle_friends(state: &mut State, conn: u64, msg: DirectoryMsg) -> Result<(),
             let friend = normalize_pubkey(&pubkey_hex).ok_or("That is not a player key.")?;
             let removed = state.friends.remove(&me, &friend);
             let removed = state.friends_saved(removed)?;
+            if removed {
+                state.messages.forget(&me, &friend);
+            }
             let both = [me.as_str(), &friend];
             state.tell_friends(if removed { &both } else { &both[..1] });
         }
         _ => state.send(conn, state.friends_list(&me, &state.presence_now())),
+    }
+    Ok(())
+}
+
+/// Why a direct message goes nowhere, and what to tell the sender.
+type Refused = (DirectMessageRefusal, String);
+
+/// The keys of the verified player on `conn` and of the friend they mean, and the player's name.
+fn with_friend(state: &mut State, conn: u64, friend: &str) -> Result<(String, String, String), Refused> {
+    let signed_in = state.verified_player(conn, "Messaging friends");
+    let (me, name) = signed_in.map_err(|why| (DirectMessageRefusal::NotVerified, why))?;
+    let stranger = |why: &str| (DirectMessageRefusal::NotFriends, why.to_string());
+    let friend = normalize_pubkey(friend).ok_or_else(|| stranger("That is not a player key."))?;
+    if friend == me {
+        return Err(stranger("You cannot send messages to yourself."));
+    }
+    if !state.friends.are_friends(&me, &friend) {
+        return Err(stranger("You can only send messages to your friends. Add this player first."));
+    }
+    Ok((me, friend, name))
+}
+
+/// `conn` writes to a friend. Both see it at once, wherever they are signed in.
+fn send_direct_message(state: &mut State, conn: u64, friend: &str, text: &str, tag: u64, now: u64) -> Result<(), Refused> {
+    let (me, friend, name) = with_friend(state, conn, friend)?;
+    let text = clean_direct_message(text)?;
+    let friend_name = state.name_of(&friend);
+    if state.identities.get(&friend).is_none_or(|record| record.revoked) {
+        let why = format!("{friend_name} has a new player key and cannot read this. Add them as a friend again.");
+        return Err((DirectMessageRefusal::Unreachable, why));
+    }
+    // By key: more connections do not make anybody faster. What is refused does not count.
+    let limiter = state.message_limits.entry(me.clone()).or_default();
+    if !limiter.allow_within(now, DIRECT_MESSAGE_BURST, DIRECT_MESSAGE_WINDOW_MS) {
+        return Err((DirectMessageRefusal::TooFast, CHAT_TOO_FAST.into()));
+    }
+    let message = state.messages.push(&me, &friend, text, unix_now());
+    let theirs = DirectoryMsg::DirectMessage {
+        friend_pubkey: me.clone(),
+        friend_name: name,
+        message: DirectMessage { outgoing: false, ..message.clone() },
+        unread: state.messages.unread(&friend, &me),
+        tag: 0,
+    };
+    state.send_to_key(&friend, &theirs);
+    let unread = state.messages.unread(&me, &friend);
+    for own in state.conns_of(&me) {
+        let (friend_pubkey, friend_name, message) = (friend.clone(), friend_name.clone(), message.clone());
+        let tag = if own == conn { tag } else { 0 };
+        state.send(own, DirectoryMsg::DirectMessage { friend_pubkey, friend_name, message, unread, tag });
+    }
+    Ok(())
+}
+
+fn query_direct_messages(state: &mut State, conn: u64, friend: Option<&str>) -> Result<(), Refused> {
+    let answer = if let Some(friend) = friend {
+        let (me, friend, _) = with_friend(state, conn, friend)?;
+        let conversation = state.messages.conversation(&me, &friend, state.name_of(&friend), DIRECT_MESSAGES_KEPT);
+        DirectoryMsg::DirectMessages { conversations: vec![conversation] }
+    } else {
+        let signed_in = state.verified_player(conn, "Messaging friends");
+        let (me, _) = signed_in.map_err(|why| (DirectMessageRefusal::NotVerified, why))?;
+        state.latest_messages(&me)
+    };
+    state.send(conn, answer);
+    Ok(())
+}
+
+fn mark_direct_messages_read(state: &mut State, conn: u64, friend: &str, up_to_id: u64) -> Result<(), Refused> {
+    let (me, friend, _) = with_friend(state, conn, friend)?;
+    if let Some(up_to_id) = state.messages.mark_read(&me, &friend, up_to_id) {
+        let unread = state.messages.unread(&me, &friend);
+        state.send_to_key(&me, &DirectoryMsg::DirectMessagesRead { friend_pubkey: friend, up_to_id, unread });
     }
     Ok(())
 }
@@ -1353,6 +1525,35 @@ fn clock_loop(shared: Arc<Shared>) {
     }
 }
 
+/// Write out the book of direct messages whenever it has changed. This has a thread of its own, so
+/// that nobody waits for the disk.
+fn save_loop(shared: Arc<Shared>) {
+    let mut next = Instant::now();
+    while !shared.stop.load(Ordering::SeqCst) {
+        if Instant::now() >= next && save_messages(&shared) {
+            next = Instant::now() + SAVE_MESSAGES_EVERY;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// `false` when there was nothing to write.
+fn save_messages(shared: &Shared) -> bool {
+    let Some(unsaved) = shared.lock().messages.take_unsaved() else {
+        return false;
+    };
+    let trouble = unsaved.write().err().map(|err| format!("{err:#}"));
+    let mut state = shared.lock();
+    if let Some(why) = &trouble {
+        state.messages.not_saved();
+        if trouble != state.message_trouble {
+            state.log.push(format!("direct messages not saved: {why}"));
+        }
+    }
+    state.message_trouble = trouble;
+    true
+}
+
 fn tick(cfg: &MatchmakerConfig, state: &mut State, now: u64) {
     let pairings = if state.matches.len() < MAX_MATCHES { state.queue.try_match(now) } else { Vec::new() };
     for pairing in pairings {
@@ -1374,6 +1575,7 @@ fn tick(cfg: &MatchmakerConfig, state: &mut State, now: u64) {
         state.refresh_identities();
         state.rooms.expire(now);
         state.let_down.retain(|_, until| now < *until);
+        state.message_limits.retain(|_, sent| sent.count_within(now, DIRECT_MESSAGE_WINDOW_MS) > 0);
         for conn in state.queue.conns() {
             state.tell_queue_status(conn, now);
         }
@@ -1406,6 +1608,9 @@ fn tick(cfg: &MatchmakerConfig, state: &mut State, now: u64) {
         let live = &state.matches[i];
         let (mode, players) = (live.pairing.mode, live.players.clone());
         let (pairing, id) = (live.pairing.clone(), room_id_of(live.server.session_id()));
+        if let Some(metrics) = &state.metrics {
+            metrics.match_completed(if pairing.ai_difficulty.is_some() { AUTOMATCH_VS_AI } else { AUTOMATCH }, mode);
+        }
         if let Some(level) = pairing.ai_difficulty {
             let won = if winning_team == 0 { "won" } else { "lost" };
             state.log.push(format!("automatch {} against AI level {level} finished: the players {won}", mode.label()));
@@ -1896,7 +2101,24 @@ impl DirectoryClient {
             pubkey_hex: identity.pubkey_hex(),
             signature_hex: identity.sign_challenge(nonce_hex, display_name),
             display_name: display_name.to_string(),
+            client_version: poz2_version::wire_version(),
         })
+    }
+
+    /// Write `text` to a friend ([`DirectoryMsg::SendDirectMessage`]). [`Self::poll`] has the
+    /// answer, with the same `tag`.
+    pub fn send_direct_message(&self, friend_pubkey: &str, text: &str, tag: u64) -> anyhow::Result<()> {
+        self.send(DirectoryMsg::SendDirectMessage { friend_pubkey: friend_pubkey.into(), text: text.into(), tag })
+    }
+
+    /// Ask for the messages with one friend, or for the latest of all of them.
+    pub fn query_direct_messages(&self, friend_pubkey: Option<&str>) -> anyhow::Result<()> {
+        self.send(DirectoryMsg::QueryDirectMessages { friend_pubkey: friend_pubkey.map(str::to_string) })
+    }
+
+    /// The player has seen the friend's messages up to the one with this id.
+    pub fn mark_direct_messages_read(&self, friend_pubkey: &str, up_to_id: u64) -> anyhow::Result<()> {
+        self.send(DirectoryMsg::MarkDirectMessagesRead { friend_pubkey: friend_pubkey.into(), up_to_id })
     }
 
     /// Everything received since the last call (never blocks).

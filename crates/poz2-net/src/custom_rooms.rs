@@ -8,6 +8,7 @@
 use std::time::{Duration, Instant};
 
 use crate::elo::PrivateEloStore;
+use crate::metrics::CUSTOM;
 use crate::server::{GameServer, SessionWatch};
 use crate::session::{ServerEvent, SessionConfig};
 use crate::session_hub::SessionHub;
@@ -62,6 +63,9 @@ impl CustomRooms {
             let id = room_id_of(room.server.session_id());
             for event in room.server.poll_events() {
                 room.used |= matches!(event, ServerEvent::PlayerJoined { .. } | ServerEvent::SpectatorJoined { .. });
+                if let (ServerEvent::MatchFinished { .. }, Some(metrics)) = (&event, &cfg.metrics) {
+                    metrics.match_completed(CUSTOM, room.server.lobby().team_size);
+                }
                 log.push(format!("room {id}: {}", describe(&event)));
             }
             let lobby = room.server.lobby();

@@ -21,7 +21,7 @@ use super::online::OnlineState;
 use super::widgets::{button, row, set_color, set_text, text};
 use super::{
     OptionsTab,
-    BRASS, BUTTON_TEXT, GO, GO_EDGE, LobbyState, MUTED, NetMode, PANEL_BG, PAPER, ROW_BG, STEEL_EDGE, TextEditTarget,
+    BRASS, BRASS_DIM, BUTTON_TEXT, FIELD_BG, GO, GO_EDGE, LobbyState, MUTED, NetMode, PANEL_BG, PAPER, ROW_BG, STEEL_EDGE, TextEditTarget,
     UserProfileStore, button_hover_style, clean_name, local_slot_index, persist_profiles, sanitize_display_name, set_display,
     spawn_paper_header,
 };
@@ -573,8 +573,8 @@ pub(crate) fn sync_profile_ui(
         let (fill, border) = match kind {
             ProfileButton::Save => (GO, GO_EDGE),
             ProfileButton::Later => (ROW_BG, STEEL_EDGE),
-            ProfileButton::Name if typing => (ROW_BG, GO_EDGE),
-            ProfileButton::Name | ProfileButton::LinkSteam => (ROW_BG, BRASS),
+            ProfileButton::Name => (FIELD_BG, if typing { BRASS } else { BRASS_DIM }),
+            ProfileButton::LinkSteam => (ROW_BG, BRASS),
         };
         let (fill, border) = button_hover_style(fill, border, *interaction);
         bg.set_if_neq(BackgroundColor(fill));

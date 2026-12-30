@@ -39,8 +39,9 @@
 //!
 //! Either way, a manifest naming another build than this one downloads the platform's
 //! file into `poz2-client[.exe].new` beside the program, hashing it on the way; only a
-//! file whose size and SHA-256 match the manifest is swapped in, and the game restarts
-//! itself with the same arguments. `server.json`, `update.json` and the data folder's
+//! file whose size and SHA-256 match the manifest is swapped in. A banner in the menu tells
+//! how far it is; with its `RESTART TO APPLY` the game starts again with the same arguments.
+//! `server.json`, `update.json` and the data folder's
 //! `options.json`, `keybinds.json` and `profiles.json` are never touched. After a signed
 //! install the manifest and its signature are kept in the data folder's `release/`, so
 //! this player can offer the same signed release when hosting a LAN lobby.
@@ -60,12 +61,18 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use bevy::ecs::query::QueryFilter;
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+
+use crate::lobby::widgets::{button, row, text};
+use crate::lobby::{GO, GO_EDGE, MUTED, PAPER, ROW_BG, STEEL_EDGE, set_display};
+use crate::ui_theme::{DarkGround, Face, Ink, Skin, ThemeRoot, ThemedButton};
 
 /// The config file's name, beside the program or in the data folder.
 pub const UPDATE_JSON: &str = "update.json";
@@ -721,6 +728,15 @@ pub fn swap_in(exe: &Path, new: &Path) -> io::Result<()> {
     swapped
 }
 
+/// Another copy of the game started from the same folder clears away the staged file, or writes its
+/// own there. That one is not ours to install, nor to delete.
+fn unchanged(staged: &Path, sha256: &str) -> io::Result<()> {
+    if sha256_file(staged)?.eq_ignore_ascii_case(sha256) {
+        return Ok(());
+    }
+    Err(io::Error::other("the download was replaced on the disk"))
+}
+
 /// Start `exe` again with this process's own arguments (`--menu`, `--server`, ...).
 pub fn relaunch(exe: &Path) -> io::Result<()> {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
@@ -744,10 +760,12 @@ pub enum Phase {
     Unreachable { detail: String },
     Downloading { label: String },
     /// Verified and staged at `staged`; the main thread swaps and restarts. `keep` is the
-    /// signed manifest to save once the swap succeeded.
+    /// signed manifest to save once the swap succeeded. The build may lie there for hours, so its
+    /// `sha256` is compared again before the swap.
     Ready {
         label: String,
         staged: PathBuf,
+        sha256: String,
         keep: Option<InstalledRelease>,
     },
     Failed { detail: String },
@@ -828,6 +846,11 @@ fn tls_cpu_supported() -> bool {
     }
 }
 
+/// What the server counts versions by: `poz2-client/0.97.0+abc1234 (linux)`.
+fn user_agent() -> String {
+    format!("poz2-client/{} ({})", poz2_version::wire_version(), std::env::consts::OS)
+}
+
 fn agent(global: Option<Duration>) -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::Rustls)
@@ -840,7 +863,7 @@ fn agent(global: Option<Duration>) -> ureq::Agent {
         .timeout_resolve(Some(CHECK_TIMEOUT))
         .timeout_recv_response(Some(CHECK_TIMEOUT))
         .timeout_global(global)
-        .user_agent(format!("poz2-client/{}", poz2_version::wire_version()))
+        .user_agent(user_agent())
         .build()
         .new_agent()
 }
@@ -868,7 +891,7 @@ fn log_phase(phase: &Phase) {
     let line = match phase {
         Phase::NoUpdate { detail } => format!("Updater: no update ({detail})"),
         Phase::Unreachable { detail } => format!("Updater: skipped ({detail})"),
-        Phase::Ready { label, staged, keep } => format!(
+        Phase::Ready { label, staged, keep, .. } => format!(
             "Updater: {label} verified at {}{}",
             staged.display(),
             if keep.is_some() { " (Ed25519 signature verified)" } else { "" }
@@ -1018,7 +1041,7 @@ fn download_and_stage(
         .limit(release.size + 1)
         .reader();
     match download_verified(&mut reader, &staged, release.size, &release.sha256, &job.progress) {
-        Ok(()) => Phase::Ready { label, staged, keep },
+        Ok(()) => Phase::Ready { label, staged, sha256: release.sha256.clone(), keep },
         Err(DownloadError::Cancelled) => Phase::Cancelled,
         Err(e) => Phase::Failed {
             detail: e.to_string(),
@@ -1315,6 +1338,40 @@ pub struct Updater {
     pub message: Option<String>,
     /// Milestone 76: the release key and the unsigned-build opt-in.
     pub policy: TrustPolicy,
+    /// The player has said yes to a restart: with the banner's button, or with the lobby's
+    /// `[Update & Restart]` before the download.
+    pub restart: bool,
+    /// How fast the download comes in.
+    speed: Speed,
+}
+
+/// The speed of a download over the last few seconds.
+#[derive(Debug, Default)]
+struct Speed {
+    /// When the bytes were counted last, and how many there were.
+    counted: Option<(Instant, u64)>,
+    /// Bytes a second.
+    rate: f64,
+}
+
+impl Speed {
+    /// Counted this often, or the number on screen cannot be read.
+    const EVERY: Duration = Duration::from_millis(500);
+
+    fn is_due(&self, now: Instant) -> bool {
+        self.counted.is_none_or(|(at, _)| now.duration_since(at) >= Self::EVERY)
+    }
+
+    fn count(&mut self, now: Instant, done: u64) {
+        if let Some((at, before)) = self.counted.filter(|(_, before)| *before <= done) {
+            let new = (done - before) as f64 / now.duration_since(at).as_secs_f64().max(0.001);
+            // One slow half second is no slow connection.
+            self.rate = if self.rate > 0.0 { self.rate * 0.6 + new * 0.4 } else { new };
+        } else {
+            self.rate = 0.0;
+        }
+        self.counted = Some((now, done));
+    }
 }
 
 impl Updater {
@@ -1340,6 +1397,12 @@ impl Updater {
         {
             self.dismissed = false;
             self.manual |= manual;
+            self.restart |= manual;
+            return;
+        }
+        // It is here already and only waits for the restart.
+        if self.is_ready() {
+            (self.dismissed, self.restart) = (false, manual);
             return;
         }
         let Some(exe) = self.exe.clone() else {
@@ -1363,8 +1426,21 @@ impl Updater {
         crate::startup::log_line(&format!("Updater: checking {}", names.join(", then ")));
         self.job = Some(spawn_job(sources, self.policy.clone(), exe));
         self.manual = manual;
+        self.restart = manual;
+        self.speed = Speed::default();
         self.dismissed = false;
         self.message = None;
+    }
+
+    fn is_ready(&self) -> bool {
+        self.message.is_none() && self.job.as_ref().is_some_and(|job| matches!(job.phase(), Phase::Ready { .. }))
+    }
+
+    fn ready_label(&self) -> Option<String> {
+        match self.job.as_ref()?.phase() {
+            Phase::Ready { label, .. } => Some(label),
+            _ => None,
+        }
     }
 
     /// Milestone 76: install the LAN host's newer release (signed lobby-host version sync).
@@ -1372,7 +1448,13 @@ impl Updater {
         if let Some(job) = &self.job
             && matches!(job.phase(), Phase::Checking | Phase::Downloading { .. })
         {
-            self.dismissed = false;
+            (self.dismissed, self.manual, self.restart) = (false, true, true);
+            return;
+        }
+        // The very build is here already.
+        let offered = Manifest::parse(offer.manifest.as_bytes()).map(|manifest| manifest.label());
+        if self.is_ready() && offered.is_ok_and(|offered| self.ready_label().as_ref() == Some(&offered)) {
+            (self.dismissed, self.restart) = (false, true);
             return;
         }
         let Some(exe) = self.exe.clone() else {
@@ -1384,6 +1466,8 @@ impl Updater {
         ));
         self.job = Some(spawn_job(vec![Source::HostOffer(offer)], self.policy.clone(), exe));
         self.manual = true;
+        self.restart = true;
+        self.speed = Speed::default();
         self.dismissed = false;
         self.message = None;
     }
@@ -1399,28 +1483,49 @@ impl Updater {
         let job = self.job.as_ref()?;
         let p = &job.progress;
         Some(match job.phase() {
-            Phase::Checking => OverlayView {
-                title: "Checking for updates...".to_string(),
-                detail: String::new(),
+            // The check at every launch is over before anybody could read about it.
+            Phase::Checking if self.manual => OverlayView {
+                title: "CHECKING FOR UPDATES".to_string(),
+                detail: "This takes a moment.".to_string(),
                 progress: None,
-                button: Some("Skip"),
+                go: None,
+                button: Some("SKIP"),
             },
+            Phase::Checking => return None,
             Phase::Downloading { label } => {
                 let (done, total) = (p.done.load(Ordering::Relaxed), p.total.load(Ordering::Relaxed));
+                let share = if total == 0 { 0.0 } else { (done as f32 / total as f32).clamp(0.0, 1.0) };
                 OverlayView {
-                    title: format!("Updating Platoon of Zeroes 2 to {}", short_label(&label)),
-                    detail: format!("{} / {} MB", mb(done), mb(total)),
-                    progress: Some(if total == 0 { 0.0 } else { (done as f32 / total as f32).clamp(0.0, 1.0) }),
-                    button: Some("Skip"),
+                    title: format!("UPDATE AVAILABLE \u{b7} {}", short_label(&label)),
+                    detail: match total {
+                        0 => "Starting the download...".to_string(),
+                        _ if done >= total => "Downloaded. Checking its signature...".to_string(),
+                        _ => {
+                            let speed = if self.speed.rate > 0.0 { format!("  \u{b7}  {} MB/s", mb(self.speed.rate as u64)) } else { String::new() };
+                            // Full only when it is.
+                            format!("{}%  \u{b7}  {} of {} MB{speed}", (share * 100.0) as u32, mb(done), mb(total))
+                        }
+                    },
+                    progress: Some(share),
+                    go: None,
+                    button: Some("SKIP"),
                 }
             }
-            Phase::Ready { label, .. } => OverlayView {
-                title: format!("Updating Platoon of Zeroes 2 to {}", short_label(&label)),
+            Phase::Ready { label, .. } if self.restart => OverlayView {
+                title: format!("UPDATE READY \u{b7} {}", short_label(&label)),
                 detail: "Restarting...".to_string(),
                 progress: Some(1.0),
+                go: None,
                 button: None,
             },
-            Phase::Failed { detail } => OverlayView::message(format!("Update failed: {detail}")),
+            Phase::Ready { label, .. } => OverlayView {
+                title: format!("UPDATE READY \u{b7} {}", short_label(&label)),
+                detail: "Downloaded and verified.".to_string(),
+                progress: Some(1.0),
+                go: Some("RESTART TO APPLY"),
+                button: Some("LATER"),
+            },
+            Phase::Failed { detail } => OverlayView { title: "UPDATE FAILED".to_string(), ..OverlayView::message(detail) },
             Phase::NoUpdate { detail } | Phase::Unreachable { detail } if self.manual => {
                 OverlayView::message(detail)
             }
@@ -1445,17 +1550,20 @@ pub struct OverlayView {
     pub detail: String,
     /// Bar fill `0..=1`, or no bar.
     pub progress: Option<f32>,
-    /// The one button's label (`Skip` / `Continue`), or none.
+    /// The button that applies the update.
+    pub go: Option<&'static str>,
+    /// The one that puts the banner away.
     pub button: Option<&'static str>,
 }
 
 impl OverlayView {
     fn message(detail: String) -> OverlayView {
         OverlayView {
-            title: "Platoon of Zeroes 2 update".to_string(),
+            title: "PLATOON OF ZEROES 2 UPDATE".to_string(),
             detail,
             progress: None,
-            button: Some("Continue"),
+            go: None,
+            button: Some("CLOSE"),
         }
     }
 }
@@ -1508,11 +1616,9 @@ pub fn launch_updater(skip: bool) -> Updater {
 }
 
 const OVERLAY_Z: i32 = 9_000;
-const PANEL_BG: Color = Color::srgba(0.10, 0.11, 0.09, 0.97);
-const BRASS: Color = Color::srgb(0.78, 0.64, 0.36);
-const INK: Color = Color::srgb(0.93, 0.91, 0.85);
-const BAR_TRACK: Color = Color::srgb(0.20, 0.21, 0.18);
-const BAR_FILL: Color = Color::srgb(0.70, 0.56, 0.28);
+/// In the open middle of the War Room, between its rails and under its header.
+const BANNER_TOP: f32 = 66.0;
+const BANNER_W: f32 = 540.0;
 
 #[derive(Component)]
 pub struct UpdateOverlayRoot;
@@ -1528,162 +1634,142 @@ pub struct UpdateOverlayBarFill;
 pub struct UpdateOverlayButton;
 #[derive(Component)]
 pub struct UpdateOverlayButtonText;
+/// `RESTART TO APPLY`, and its letters.
+#[derive(Component)]
+pub struct UpdateOverlayGo;
+#[derive(Component)]
+pub struct UpdateOverlayGoText;
 
 /// Milestone 67: the lobby banner's `[Update & Restart]` button.
 #[derive(Component)]
 pub struct LobbyUpdateRestartButton;
 
-/// Spawn the (hidden) update overlay: a dimmed screen with one compact panel.
+/// Spawn the (hidden) banner of the updater. What lies around it can be clicked all the while.
 pub fn spawn_update_overlay(mut commands: Commands) {
+    let whole = Node {
+        position_type: PositionType::Absolute,
+        left: Val::Px(0.0),
+        top: Val::Px(BANNER_TOP),
+        width: Val::Percent(100.0),
+        justify_content: JustifyContent::Center,
+        display: Display::None,
+        ..default()
+    };
     commands
-        .spawn((
-            UpdateOverlayRoot,
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(0.0),
-                top: Val::Px(0.0),
-                width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                display: Display::None,
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.55)),
-            FocusPolicy::Block,
-            GlobalZIndex(OVERLAY_Z),
-        ))
+        .spawn((UpdateOverlayRoot, ThemeRoot, DarkGround, whole, FocusPolicy::Pass, PickingBehavior::IGNORE, GlobalZIndex(OVERLAY_Z)))
         .with_children(|root| {
-            root.spawn((
-                Node {
-                    width: Val::Px(440.0),
-                    max_width: Val::Percent(92.0),
-                    flex_direction: FlexDirection::Column,
-                    align_items: AlignItems::Stretch,
-                    row_gap: Val::Px(10.0),
-                    padding: UiRect::all(Val::Px(16.0)),
-                    border: UiRect::all(Val::Px(2.0)),
-                    ..default()
-                },
-                BackgroundColor(PANEL_BG),
-                BorderColor(BRASS),
-                FocusPolicy::Block,
-            ))
-            .with_children(|panel| {
-                panel.spawn((
-                    UpdateOverlayTitle,
-                    Text::new(""),
-                    TextFont {
-                        font_size: 18.0,
+            let plate = Node {
+                width: Val::Px(BANNER_W),
+                max_width: Val::Percent(92.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(9.0),
+                padding: UiRect::axes(Val::Px(18.0), Val::Px(12.0)),
+                ..default()
+            };
+            root.spawn((Skin::Room, plate, BackgroundColor(Color::NONE), BorderColor(Color::NONE), FocusPolicy::Block)).with_children(|plate| {
+                plate.spawn(row(8.0)).with_children(|line| {
+                    let words = Node {
+                        flex_direction: FlexDirection::Column,
+                        row_gap: Val::Px(3.0),
+                        flex_grow: 1.0,
+                        flex_basis: Val::Px(0.0),
+                        min_width: Val::Px(0.0),
                         ..default()
-                    },
-                    TextColor(BRASS),
-                ));
-                panel.spawn((
-                    UpdateOverlayDetail,
-                    Text::new(""),
-                    TextFont {
-                        font_size: 14.0,
-                        ..default()
-                    },
-                    TextColor(INK),
-                ));
-                panel
-                    .spawn((
-                        UpdateOverlayBar,
-                        Node {
-                            height: Val::Px(10.0),
-                            border: UiRect::all(Val::Px(1.0)),
-                            ..default()
-                        },
-                        BackgroundColor(BAR_TRACK),
-                        BorderColor(BRASS),
-                    ))
-                    .with_child((
-                        UpdateOverlayBarFill,
-                        Node {
-                            width: Val::Percent(0.0),
-                            height: Val::Percent(100.0),
-                            ..default()
-                        },
-                        BackgroundColor(BAR_FILL),
-                    ));
-                panel
-                    .spawn((
-                        Node {
-                            justify_content: JustifyContent::FlexEnd,
-                            ..default()
-                        },
-                    ))
-                    .with_children(|row| {
-                        row.spawn((
-                            Button,
-                            UpdateOverlayButton,
-                            Node {
-                                height: Val::Px(26.0),
-                                padding: UiRect::axes(Val::Px(16.0), Val::Px(0.0)),
-                                justify_content: JustifyContent::Center,
-                                align_items: AlignItems::Center,
-                                border: UiRect::all(Val::Px(1.0)),
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgba(0.16, 0.17, 0.14, 1.0)),
-                            BorderColor(BRASS),
-                            FocusPolicy::Block,
-                        ))
-                        .with_child((
-                            UpdateOverlayButtonText,
-                            Text::new("Skip"),
-                            TextFont {
-                                font_size: 13.0,
-                                ..default()
-                            },
-                            TextColor(INK),
-                        ));
+                    };
+                    line.spawn(words).with_children(|words| {
+                        text(words, "", 20.0, PAPER, None, (UpdateOverlayTitle, Face::Display));
+                        text(words, "", 15.0, MUTED, None, (UpdateOverlayDetail, Face::Strong));
                     });
+                    let go = (UpdateOverlayGo, ThemedButton::Chip);
+                    button(line, go, "", UpdateOverlayGoText, Val::Px(170.0), 38.0, 19.0, GO, GO_EDGE);
+                    let away = (UpdateOverlayButton, ThemedButton::Link);
+                    button(line, away, "", UpdateOverlayButtonText, Val::Px(64.0), 38.0, 17.0, ROW_BG, STEEL_EDGE);
+                });
+                let track = Node { width: Val::Percent(100.0), height: Val::Px(5.0), flex_shrink: 0.0, ..default() };
+                plate.spawn((UpdateOverlayBar, Skin::Track, track, BackgroundColor(Color::NONE))).with_child((
+                    UpdateOverlayBarFill,
+                    Skin::Bar(Ink::Accent),
+                    Node { width: Val::Percent(0.0), height: Val::Percent(100.0), ..default() },
+                    BackgroundColor(Color::NONE),
+                ));
             });
         });
 }
 
-/// Fill the overlay from [`Updater::view`]; swap and restart once a build is verified.
+/// What the banner is made of, and what each part shows or hides with.
+#[derive(SystemParam)]
+pub struct Banner<'w, 's> {
+    nodes: ParamSet<
+        'w,
+        's,
+        (
+            Query<'w, 's, &'static mut Node, With<UpdateOverlayRoot>>,
+            Query<'w, 's, &'static mut Node, With<UpdateOverlayBar>>,
+            Query<'w, 's, &'static mut Node, With<UpdateOverlayBarFill>>,
+            Query<'w, 's, &'static mut Node, With<UpdateOverlayGo>>,
+            Query<'w, 's, &'static mut Node, With<UpdateOverlayButton>>,
+        ),
+    >,
+    texts: ParamSet<
+        'w,
+        's,
+        (
+            Query<'w, 's, &'static mut Text, With<UpdateOverlayTitle>>,
+            Query<'w, 's, &'static mut Text, With<UpdateOverlayDetail>>,
+            Query<'w, 's, &'static mut Text, With<UpdateOverlayGoText>>,
+            Query<'w, 's, &'static mut Text, With<UpdateOverlayButtonText>>,
+        ),
+    >,
+}
+
+impl Banner<'_, '_> {
+    fn show(&mut self, view: Option<&OverlayView>) {
+        fn turn(nodes: &mut Query<&mut Node, impl QueryFilter>, on: bool) {
+            nodes.iter_mut().for_each(|mut node| set_display(&mut node, on));
+        }
+        turn(&mut self.nodes.p0(), view.is_some());
+        let Some(view) = view else { return };
+        turn(&mut self.nodes.p1(), view.progress.is_some());
+        turn(&mut self.nodes.p3(), view.go.is_some());
+        turn(&mut self.nodes.p4(), view.button.is_some());
+        let fill = Val::Percent(view.progress.unwrap_or(0.0) * 100.0);
+        for mut node in &mut self.nodes.p2() {
+            if node.width != fill {
+                node.width = fill;
+            }
+        }
+        set_text(&mut self.texts.p0(), &view.title);
+        set_text(&mut self.texts.p1(), &view.detail);
+        set_text(&mut self.texts.p2(), view.go.unwrap_or(""));
+        set_text(&mut self.texts.p3(), view.button.unwrap_or(""));
+    }
+}
+
+/// Fill the banner from [`Updater::view`]. A verified build is swapped in, and the game started
+/// again, once the player has said so. A running match is not disturbed: the banner is there again
+/// when the menu is.
 pub fn update_overlay(
     mut updater: ResMut<Updater>,
     mut exit: EventWriter<AppExit>,
-    mut root_q: Query<&mut Node, With<UpdateOverlayRoot>>,
-    mut bar_q: Query<&mut Node, (With<UpdateOverlayBar>, Without<UpdateOverlayRoot>)>,
-    mut fill_q: Query<
-        &mut Node,
-        (
-            With<UpdateOverlayBarFill>,
-            Without<UpdateOverlayRoot>,
-            Without<UpdateOverlayBar>,
-        ),
-    >,
-    mut button_q: Query<
-        &mut Node,
-        (
-            With<UpdateOverlayButton>,
-            Without<UpdateOverlayRoot>,
-            Without<UpdateOverlayBar>,
-            Without<UpdateOverlayBarFill>,
-        ),
-    >,
-    mut text_q: ParamSet<(
-        Query<&mut Text, With<UpdateOverlayTitle>>,
-        Query<&mut Text, With<UpdateOverlayDetail>>,
-        Query<&mut Text, With<UpdateOverlayButtonText>>,
-    )>,
+    lobby: Option<Res<crate::lobby::LobbyState>>,
+    mut banner: Banner,
     mut applied: Local<bool>,
 ) {
+    let on_menu = lobby.is_none_or(|lobby| lobby.open && !lobby.loading_visible);
+    // Whoever goes into a match while it downloads is asked again afterwards.
+    if !on_menu && updater.restart {
+        updater.restart = false;
+    }
     // A verified build: swap it in and restart, once.
     if !*applied
+        && updater.restart
         && updater.message.is_none()
-        && let Some(job) = &updater.job
-        && let Phase::Ready { label, staged, keep } = job.phase()
+        && let Some(job) = updater.job.clone()
+        && let Phase::Ready { label, staged, sha256, keep } = job.phase()
         && let Some(exe) = updater.exe.clone()
     {
         *applied = true;
-        match swap_in(&exe, &staged).and_then(|()| relaunch(&exe)) {
+        match unchanged(&staged, &sha256).and_then(|()| swap_in(&exe, &staged)).and_then(|()| relaunch(&exe)) {
             Ok(()) => {
                 // Milestone 76: remember the signed release, so hosting can offer it.
                 if let (Some(keep), Some(dir)) = (keep, poz2_vfs::poz2_data_dir())
@@ -1699,43 +1785,25 @@ pub fn update_overlay(
                 updater.message = Some(format!(
                     "Could not install {label} beside the game ({e}). Nothing was changed."
                 ));
-                updater.dismissed = false;
+                (updater.dismissed, updater.restart) = (false, false);
+                // The next try begins with a download of its own.
+                job.set(Phase::Failed { detail: e.to_string() });
+                *applied = false;
             }
         }
     }
 
-    let view = updater.view();
-    let display = if view.is_some() { Display::Flex } else { Display::None };
-    for mut node in &mut root_q {
-        if node.display != display {
-            node.display = display;
-        }
+    let now = Instant::now();
+    if let Some(done) = updater.job.as_ref().map(|job| job.progress.done.load(Ordering::Relaxed))
+        && done > 0
+        && updater.speed.is_due(now)
+    {
+        updater.speed.count(now, done);
     }
-    let Some(view) = view else { return };
-    set_text(&mut text_q.p0(), &view.title);
-    set_text(&mut text_q.p1(), &view.detail);
-    set_text(&mut text_q.p2(), view.button.unwrap_or(""));
-    let bar = if view.progress.is_some() { Display::Flex } else { Display::None };
-    for mut node in &mut bar_q {
-        if node.display != bar {
-            node.display = bar;
-        }
-    }
-    let fill = Val::Percent(view.progress.unwrap_or(0.0) * 100.0);
-    for mut node in &mut fill_q {
-        if node.width != fill {
-            node.width = fill;
-        }
-    }
-    let button = if view.button.is_some() { Display::Flex } else { Display::None };
-    for mut node in &mut button_q {
-        if node.display != button {
-            node.display = button;
-        }
-    }
+    banner.show(updater.view().filter(|_| on_menu).as_ref());
 }
 
-fn set_text(q: &mut Query<&mut Text, impl bevy::ecs::query::QueryFilter>, value: &str) {
+fn set_text(q: &mut Query<&mut Text, impl QueryFilter>, value: &str) {
     for mut t in q.iter_mut() {
         if t.0 != value {
             t.0 = value.to_string();
@@ -1743,18 +1811,23 @@ fn set_text(q: &mut Query<&mut Text, impl bevy::ecs::query::QueryFilter>, value:
     }
 }
 
-/// Skip (cancel a check or download) and Continue (close a message).
+/// Restart into the new build; or put the banner away, which ends a check or a download.
 pub fn handle_overlay_button(
     press_q: Query<&Interaction, (Changed<Interaction>, With<UpdateOverlayButton>)>,
+    go_q: Query<&Interaction, (Changed<Interaction>, With<UpdateOverlayGo>)>,
     mut updater: ResMut<Updater>,
 ) {
+    if go_q.iter().any(|i| *i == Interaction::Pressed) && updater.is_ready() {
+        updater.restart = true;
+        return;
+    }
     if !press_q.iter().any(|i| *i == Interaction::Pressed) {
         return;
     }
     if let Some(job) = &updater.job {
         job.progress.cancel.store(true, Ordering::Relaxed);
     }
-    updater.dismissed = true;
+    (updater.dismissed, updater.restart) = (true, false);
     updater.message = None;
 }
 
@@ -1808,6 +1881,19 @@ pub fn handle_lobby_update_button(
     }
 }
 
+/// A download half way, or done, for the tour. There is no program to swap.
+pub fn stage_update_demo(updater: &mut Updater, ready: bool) {
+    const MB: u64 = 1_048_576;
+    let label = "v0.97.0 (abc1234)".to_string();
+    let job = UpdateJob::new();
+    job.progress.total.store(118 * MB, Ordering::Relaxed);
+    job.progress.done.store(if ready { 118 * MB } else { 73 * MB }, Ordering::Relaxed);
+    job.set(if ready { Phase::Ready { label, staged: PathBuf::new(), sha256: String::new(), keep: None } } else { Phase::Downloading { label } });
+    // Nothing is counted while the picture is taken.
+    let counted = Some((Instant::now() + Duration::from_secs(3_600), 73 * MB));
+    *updater = Updater { job: Some(Arc::new(job)), speed: Speed { counted, rate: 6.4 * MB as f64 }, ..Updater::default() };
+}
+
 /// Register the overlay and lobby-button systems.
 pub fn add_updater_systems(app: &mut App) {
     app.add_systems(Startup, spawn_update_overlay).add_systems(
@@ -1838,6 +1924,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
         p
+    }
+
+    /// The server reads the version up to the space and the system between the brackets.
+    #[test]
+    fn the_server_is_told_the_version_and_the_system() {
+        let agent = user_agent();
+        let (client, system) = agent.split_once(' ').expect("two words");
+        assert_eq!(client, format!("poz2-client/{}", poz2_version::wire_version()));
+        assert_eq!(system, if cfg!(windows) { "(windows)" } else { "(linux)" });
     }
 
     fn sha_hex(bytes: &[u8]) -> String {
@@ -2225,7 +2320,7 @@ mod tests {
         let (origin, asked) = site(published(&manifest, &test_key().sign_bytes(&manifest), &build));
         let sources = [Source::Web { origin }];
         let phase = run_job(&sources, &signed_policy(), &exe, &UpdateJob::new());
-        let Phase::Ready { label, staged, keep } = phase else { panic!("{phase:?}") };
+        let Phase::Ready { label, staged, keep, .. } = phase else { panic!("{phase:?}") };
         assert_eq!(label, "v99.0.0 (abc1234)");
         assert_eq!(std::fs::read(&staged).unwrap(), build);
         assert_eq!(keep.unwrap().manifest.as_bytes(), manifest, "a host can offer it on");
@@ -2394,32 +2489,150 @@ mod tests {
             job: Some(job.clone()),
             ..Updater::default()
         };
-        assert_eq!(updater.view().unwrap().title, "Checking for updates...");
+        assert!(updater.view().is_none(), "the check at a launch is quiet");
+        updater.manual = true;
+        assert_eq!(updater.view().unwrap().title, "CHECKING FOR UPDATES");
+        updater.manual = false;
         job.set(Phase::Downloading {
             label: "v0.67.0 (abc1234)".to_string(),
         });
+        assert_eq!(updater.view().unwrap().detail, "Starting the download...");
         job.progress.total.store(25_270_682, Ordering::Relaxed);
         job.progress.done.store(13_002_342, Ordering::Relaxed);
         let v = updater.view().unwrap();
-        assert_eq!(v.title, "Updating Platoon of Zeroes 2 to v0.67.0");
-        assert_eq!(v.detail, "12.4 / 24.1 MB");
+        assert_eq!(v.title, "UPDATE AVAILABLE \u{b7} v0.67.0");
+        assert_eq!(v.detail, "51%  \u{b7}  12.4 of 24.1 MB");
         assert!((v.progress.unwrap() - 0.5145).abs() < 0.01);
-        assert_eq!(v.button, Some("Skip"));
+        assert_eq!((v.go, v.button), (None, Some("SKIP")));
+        // Nothing restarts before the player says so.
+        job.set(Phase::Ready { label: "v0.67.0 (abc1234)".into(), staged: PathBuf::new(), sha256: String::new(), keep: None });
+        let v = updater.view().unwrap();
+        assert_eq!((v.title.as_str(), v.go, v.button), ("UPDATE READY \u{b7} v0.67.0", Some("RESTART TO APPLY"), Some("LATER")));
+        updater.dismissed = true;
+        assert!(updater.view().is_none());
+        updater.start(true);
+        let v = updater.view().unwrap();
+        assert_eq!((v.detail.as_str(), v.go), ("Restarting...", None), "the lobby's Update & Restart needs no second download");
+        updater.restart = false;
         // A launch check that finds nothing stays silent; a lobby check says so.
         job.set(Phase::NoUpdate {
             detail: "newest".to_string(),
         });
         assert!(updater.view().is_none());
         updater.manual = true;
-        assert_eq!(updater.view().unwrap().button, Some("Continue"));
+        assert_eq!(updater.view().unwrap().button, Some("CLOSE"));
         job.set(Phase::Failed {
             detail: "the download is damaged".to_string(),
         });
         updater.manual = false;
         let v = updater.view().unwrap();
-        assert!(v.detail.contains("damaged"), "{v:?}");
-        assert_eq!(v.button, Some("Continue"));
+        assert!(v.title.contains("FAILED") && v.detail.contains("damaged"), "{v:?}");
+        assert_eq!(v.button, Some("CLOSE"));
         updater.dismissed = true;
         assert!(updater.view().is_none());
+    }
+
+    /// A build that waits is installed on the menu only, only while it is the one that was
+    /// verified, and a try that failed does not stand in the way of the next.
+    #[test]
+    fn a_waiting_build_is_looked_at_again_before_it_goes_in() {
+        let dir = temp_dir();
+        let exe = dir.join("poz2-client");
+        std::fs::write(&exe, b"current build").unwrap();
+        let staged = staged_path(&exe);
+        let mut app = crate::ui_chrome_tests::ui_app(1280.0, 720.0);
+        app.insert_resource(crate::lobby::LobbyState::new(Vec::new(), "maps/test.sgb", true)).init_resource::<Updater>();
+        app.add_event::<AppExit>();
+        add_updater_systems(&mut app);
+        app.update();
+        let ready = |app: &mut App| {
+            let job = UpdateJob::new();
+            job.set(Phase::Ready { label: "v9".into(), staged: staged.clone(), sha256: sha_hex(b"the next build"), keep: None });
+            let mut updater = app.world_mut().resource_mut::<Updater>();
+            *updater = Updater { exe: Some(exe.clone()), job: Some(Arc::new(job)), restart: true, ..Updater::default() };
+        };
+        // In a match nothing happens, and the player is asked again afterwards.
+        std::fs::write(&staged, b"the next build").unwrap();
+        ready(&mut app);
+        app.world_mut().resource_mut::<crate::lobby::LobbyState>().open = false;
+        app.update();
+        app.world_mut().resource_mut::<crate::lobby::LobbyState>().open = true;
+        app.update();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"current build");
+        assert_eq!(app.world().resource::<Updater>().view().unwrap().go, Some("RESTART TO APPLY"));
+        // Half of what another copy of the game downloads there.
+        for _ in 0..2 {
+            std::fs::write(&staged, b"the ne").unwrap();
+            ready(&mut app);
+            app.update();
+            assert_eq!(std::fs::read(&exe).unwrap(), b"current build");
+            assert!(staged.exists(), "it is not ours");
+            let updater = app.world().resource::<Updater>();
+            let view = updater.view().unwrap();
+            assert!(view.detail.contains("Nothing was changed") && view.button == Some("CLOSE"), "{view:?}");
+            assert!(!updater.restart && !updater.is_ready(), "the next try downloads again");
+        }
+        assert!(app.world().resource::<Events<AppExit>>().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_speed_follows_the_download() {
+        let start = Instant::now();
+        let at = |half_seconds: u32| start + Speed::EVERY * half_seconds;
+        let mut speed = Speed::default();
+        assert!(speed.is_due(start));
+        speed.count(start, 1_000);
+        assert_eq!(speed.rate, 0.0, "one count is no speed");
+        assert!(!speed.is_due(start + Speed::EVERY / 2) && speed.is_due(at(1)));
+        for i in 1..=20 {
+            speed.count(at(i), 1_000 + u64::from(i) * 1_048_576);
+        }
+        assert!((speed.rate / 1_048_576.0 - 2.0).abs() < 0.01, "{speed:?}");
+        for i in 21..=40 {
+            speed.count(at(i), 1_000 + 20 * 1_048_576);
+        }
+        assert!(speed.rate < 1_000.0, "it stands: {speed:?}");
+        // The next source starts from nothing.
+        speed.count(at(41), 10);
+        assert_eq!(speed.rate, 0.0);
+    }
+
+    /// The banner in every window and theme: in the middle, all of it readable, and nothing
+    /// around it is covered. A match has it out of its way.
+    #[test]
+    fn the_banner_leaves_the_menu_alone() {
+        use crate::ui_chrome_tests::{cut_texts, rect_of, ui_app, with};
+        for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0)] {
+            let mut app = ui_app(w, h);
+            app.insert_resource(crate::lobby::LobbyState::new(Vec::new(), "maps/test.sgb", true)).init_resource::<Updater>();
+            app.add_event::<AppExit>().add_plugins(crate::ui_theme::UiThemePlugin);
+            add_updater_systems(&mut app);
+            for ready in [false, true] {
+                stage_update_demo(&mut app.world_mut().resource_mut::<Updater>(), ready);
+                for _ in 0..4 {
+                    app.update();
+                }
+                assert_eq!(cut_texts(&mut app), Vec::<String>::new(), "{w}x{h}");
+                let root = with::<UpdateOverlayRoot>(&mut app)[0];
+                assert_eq!(app.world().get::<FocusPolicy>(root), Some(&FocusPolicy::Pass));
+                let plate = app.world().get::<Children>(root).unwrap()[0];
+                let plate = rect_of(app.world(), plate).expect("the banner");
+                assert!((plate.center().x - rect_of(app.world(), root).unwrap().center().x).abs() < 1.0, "{w}x{h}: {plate:?}");
+                assert!(plate.height() < 100.0, "{w}x{h}: {plate:?}");
+                let texts = with::<Text>(&mut app).into_iter().filter_map(|e| rect_of(app.world(), e)).collect::<Vec<_>>();
+                assert!(texts.iter().all(|t| plate.contains(t.min) && plate.contains(t.max)), "{w}x{h}: {texts:?} in {plate:?}");
+                let go = with::<UpdateOverlayGo>(&mut app)[0];
+                assert_eq!(rect_of(app.world(), go).is_some(), ready);
+            }
+            let go = with::<UpdateOverlayGo>(&mut app)[0];
+            app.world_mut().entity_mut(go).insert(Interaction::Pressed);
+            app.world_mut().run_schedule(Update);
+            assert!(app.world().resource::<Updater>().restart, "the player has said so");
+            app.world_mut().resource_mut::<crate::lobby::LobbyState>().open = false;
+            app.world_mut().run_schedule(Update);
+            let root = with::<UpdateOverlayRoot>(&mut app)[0];
+            assert_eq!(app.world().get::<Node>(root).unwrap().display, Display::None);
+        }
     }
 }

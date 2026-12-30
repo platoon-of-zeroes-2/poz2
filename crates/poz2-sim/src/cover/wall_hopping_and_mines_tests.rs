@@ -63,7 +63,7 @@ fn add_piece(map: &mut ScenarioMap, stem: &str, x: f32, z: f32) {
 
 /// A test map with a straight wall of `pieces` `stem` pieces along z at `x`, centred on
 /// z = 0. Returns the map and the wall's half length.
-fn wall_map(stem: &str, x: f32, pieces: usize) -> (ScenarioMap, f32) {
+pub(crate) fn wall_map(stem: &str, x: f32, pieces: usize) -> (ScenarioMap, f32) {
     let prop = poz2_map::retail_wall_prop(stem).expect("a retail wall piece");
     let mut map = gameplay_tests::test_map(false);
     let step = prop.half_len * 2.0;
@@ -78,7 +78,7 @@ fn wall_map(stem: &str, x: f32, pieces: usize) -> (ScenarioMap, f32) {
     (map, step * pieces as f32 * 0.5)
 }
 
-fn world_on(map: ScenarioMap, f0: Faction, f1: Faction) -> SimWorld {
+pub(crate) fn world_on(map: ScenarioMap, f0: Faction, f1: Faction) -> SimWorld {
     SimWorld::from_map_with_setup(
         map,
         ArmyStatsDb::defaults(),
@@ -89,7 +89,7 @@ fn world_on(map: ScenarioMap, f0: Faction, f1: Faction) -> SimWorld {
     )
 }
 
-fn men(w: &SimWorld, id: SquadId) -> Vec<(f32, f32)> {
+pub(crate) fn men(w: &SimWorld, id: SquadId) -> Vec<(f32, f32)> {
     let sq = &w.squads[&id];
     sq.slot_offsets
         .iter()

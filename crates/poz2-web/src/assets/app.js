@@ -1,5 +1,5 @@
-// POZ2 Field Reports. Plain DOM, no libraries. Every user-supplied string reaches the
-// page through textContent or attribute setters, never innerHTML.
+// POZ2 bug desk: the private report form, and the project's GitHub issues. Plain DOM, no
+// libraries. Whatever somebody else wrote reaches the page through textContent only.
 (function () {
   "use strict";
 
@@ -36,7 +36,7 @@
     if (push) {
       try { history.replaceState(null, "", name === "report" ? location.pathname + location.search : "#" + name); } catch (e) { /* ignore */ }
     }
-    if (name === "board") loadReports();
+    if (name === "board") loadIssues();
   }
   tabs.forEach(function (t) {
     t.addEventListener("click", function () { showTab(t.getAttribute("data-tab"), true); });
@@ -125,8 +125,13 @@
       if (entry.url) {
         var img = el("img");
         img.src = entry.url;
-        img.alt = entry.name;
-        li.appendChild(img);
+        img.alt = "";
+        var thumb = el("button", "thumb");
+        thumb.type = "button";
+        thumb.setAttribute("aria-label", "Look at " + entry.name);
+        thumb.appendChild(img);
+        thumb.addEventListener("click", function () { openLightbox(entry.url, entry.name, thumb); });
+        li.appendChild(thumb);
       } else {
         var ext = (entry.name.split(".").pop() || "file").toUpperCase();
         li.appendChild(el("div", "doc", ext));
@@ -212,7 +217,6 @@
           form.hidden = true;
           $("success").hidden = false;
           window.scrollTo(0, 0);
-          refreshBadge();
         } else if (r.res.status === 413) {
           showError("That upload is too big (20 MB total). Try fewer or smaller files.");
         } else {
@@ -237,173 +241,149 @@
   });
   $("view-board").addEventListener("click", function () { showTab("board", true); });
 
-  // ---- Board ---------------------------------------------------------------------
-  var reports = [];
+  // ---- Known issues -----------------------------------------------------------------
+  var ISSUES_URL = "https://github.com/platoon-of-zeroes/poz2/issues/";
+  var REFRESH_MS = 5 * 60 * 1000; // the server asks GitHub as often
+  var issues = [];
+  var board = null; // the last answer
   var filter = "all";
-  var STATUS_LABEL = { new: "New", triaged: "Triaged", in_progress: "In Progress", fixed: "Fixed", wontfix: "Won't Fix" };
+  var FIRST_ROWS = 25;
+  var showAll = false;
 
   function relTime(iso) {
     var t = Date.parse(iso);
-    if (isNaN(t)) return iso;
+    if (isNaN(t)) return "at an unknown time";
     var s = Math.round((Date.now() - t) / 1000);
     if (s < 60) return "just now";
     if (s < 3600) return Math.floor(s / 60) + " min ago";
     if (s < 86400) return Math.floor(s / 3600) + " h ago";
     if (s < 86400 * 30) return Math.floor(s / 86400) + " d ago";
-    return iso.slice(0, 10);
+    return "on " + String(iso).slice(0, 10);
   }
 
-  function attachmentUrl(r, a) {
-    return "/attachments/" + encodeURIComponent(r.id) + "/" + encodeURIComponent(a.filename);
+  // Text and class of the status tag.
+  function outcome(issue) {
+    if (issue.state === "open") return ["Open", "st-open"];
+    if (issue.state_reason === "completed") return ["Fixed", "st-fixed"];
+    if (issue.state_reason === "not_planned") return ["Not planned", "st-closed"];
+    if (issue.state_reason === "duplicate") return ["Duplicate", "st-closed"];
+    return ["Closed", "st-closed"];
   }
 
-  function card(r) {
-    var li = el("li", "card s-" + r.status);
+  function issueRow(issue) {
+    var number = Number(issue.number);
+    var li = el("li", "card issue");
     var head = el("div", "card-head");
-    head.appendChild(el("span", "card-id", r.id));
-    head.appendChild(el("h3", "card-title", r.title));
-    head.appendChild(el("span", "tag st-" + r.status, STATUS_LABEL[r.status] || r.status));
-    head.appendChild(el("span", "tag sv-" + String(r.severity).split(" ")[0], r.severity));
+    head.appendChild(el("span", "card-id", "#" + number));
+    var title = el("h3", "card-title");
+    var link = el("a", null, issue.title);
+    link.href = ISSUES_URL + number;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    title.appendChild(link);
+    head.appendChild(title);
+    var status = outcome(issue);
+    head.appendChild(el("span", "tag " + status[1], status[0]));
     li.appendChild(head);
+    if (issue.excerpt) li.appendChild(el("p", "card-text", issue.excerpt));
 
     var meta = el("p", "card-meta");
-    var bits = [r.category, "by " + r.reporter];
-    if (r.army) bits.push(r.army);
-    if (r.map) bits.push(r.map);
-    if (r.build) bits.push("build " + r.build);
-    bits.forEach(function (b, i) {
-      if (i) meta.appendChild(el("span", "sep", "·"));
-      meta.appendChild(document.createTextNode(b));
+    var when = el("time", null, "Updated " + relTime(issue.updated_at));
+    when.dateTime = issue.updated_at;
+    when.title = String(issue.updated_at).replace("T", " ").replace("Z", " UTC");
+    meta.appendChild(when);
+    if (issue.comments) meta.appendChild(el("span", null, issue.comments + (issue.comments === 1 ? " comment" : " comments")));
+    issue.labels.forEach(function (label) {
+      var chip = el("span", "gh-label", label.name);
+      if (/^[0-9a-f]{6}$/.test(label.color)) chip.style.setProperty("--label", "#" + label.color);
+      meta.appendChild(chip);
     });
-    meta.appendChild(el("span", "sep", "·"));
-    var time = el("time", null, relTime(r.created_at));
-    time.dateTime = r.created_at;
-    time.title = r.created_at.replace("T", " ").replace("Z", " UTC");
-    meta.appendChild(time);
     li.appendChild(meta);
-
-    if (r.bug_id || r.fixed_in || r.triage_note) {
-      var fix = [];
-      if (r.bug_id) fix.push("Tracked as " + r.bug_id);
-      if (r.fixed_in) fix.push("fixed in " + String(r.fixed_in).slice(0, 12));
-      if (r.triage_note) fix.push(r.triage_note);
-      li.appendChild(el("p", "card-fix", fix.join(" · ")));
-    }
-
-    var det = el("details");
-    var atts = r.attachments || [];
-    det.appendChild(el("summary", null, "Details" + (atts.length ? " · " + atts.length + " attachment" + (atts.length > 1 ? "s" : "") : "")));
-    var body = el("div", "body");
-    body.appendChild(el("h4", null, "What happened"));
-    body.appendChild(el("p", null, r.description));
-    if (r.expected) {
-      body.appendChild(el("h4", null, "Expected"));
-      body.appendChild(el("p", null, r.expected));
-    }
-    var images = atts.filter(function (a) { return a.is_image; });
-    var docs = atts.filter(function (a) { return !a.is_image; });
-    if (images.length) {
-      var thumbs = el("div", "thumbs");
-      images.forEach(function (a) {
-        var b = el("button", "thumb");
-        b.type = "button";
-        b.setAttribute("aria-label", "Open " + a.filename);
-        var img = el("img");
-        img.loading = "lazy";
-        img.alt = a.filename;
-        img.src = attachmentUrl(r, a);
-        b.appendChild(img);
-        b.addEventListener("click", function () { openLightbox(attachmentUrl(r, a), r.id + " · " + a.filename); });
-        thumbs.appendChild(b);
-      });
-      body.appendChild(thumbs);
-    }
-    if (docs.length) {
-      var ul = el("ul", "files");
-      docs.forEach(function (a) {
-        var item = el("li");
-        var link = el("a", null, a.filename);
-        link.href = attachmentUrl(r, a);
-        link.setAttribute("download", a.filename);
-        link.rel = "noopener";
-        item.appendChild(link);
-        item.appendChild(document.createTextNode(" (" + formatSize(a.size_bytes) + ")"));
-        ul.appendChild(item);
-      });
-      body.appendChild(ul);
-    }
-    det.appendChild(body);
-    li.appendChild(det);
     return li;
   }
 
-  function matches(r) {
-    if (filter === "new" && r.status !== "new") return false;
-    if (filter === "progress" && r.status !== "triaged" && r.status !== "in_progress") return false;
-    if (filter === "fixed" && r.status !== "fixed") return false;
+  function isOpen(issue) { return issue.state === "open"; }
+
+  function matches(issue) {
+    if (filter !== "all" && isOpen(issue) !== (filter === "open")) return false;
     var q = $("search").value.trim().toLowerCase();
     if (!q) return true;
-    return [r.id, r.title, r.description, r.expected, r.reporter, r.category, r.map, r.army, r.bug_id || "", r.triage_note || ""]
-      .join(" ").toLowerCase().indexOf(q) >= 0;
+    var labels = issue.labels.map(function (l) { return l.name; });
+    return ["#" + issue.number, issue.title, issue.excerpt].concat(labels).join(" ").toLowerCase().indexOf(q) >= 0;
+  }
+
+  function boardStatus(shown) {
+    if (!board.updated_at) return "The list has not arrived from GitHub yet. Use the link above, or try again in a few minutes.";
+    var count = shown === issues.length ? issues.length + (issues.length === 1 ? " issue" : " issues") : shown + " of " + issues.length + " issues";
+    return board.stale
+      ? count + ". GitHub cannot be reached right now: this is the list as checked " + relTime(board.updated_at) + "."
+      : count + ", checked " + relTime(board.updated_at) + ".";
   }
 
   function renderBoard() {
+    if (!board) return; // still loading, and the status line says so
     var list = $("cards");
     list.textContent = "";
-    var shown = reports.filter(matches);
-    shown.forEach(function (r) { list.appendChild(card(r)); });
-    $("board-status").textContent = reports.length === 0
-      ? "No reports yet. Be the first!"
-      : shown.length === 0 ? "No reports match." : shown.length + " of " + reports.length + " reports";
+    var shown = issues.filter(matches);
+    var rows = showAll ? shown : shown.slice(0, FIRST_ROWS);
+    rows.forEach(function (issue) { list.appendChild(issueRow(issue)); });
+    $("more").hidden = rows.length === shown.length;
+    $("more").textContent = "Show all " + shown.length;
+    $("board-status").textContent = boardStatus(shown.length);
   }
 
-  function setBadge(n) { $("badge").textContent = String(n); }
-
-  function fetchReports() {
-    return fetch("/api/reports", { credentials: "same-origin", cache: "no-store" })
-      .then(function (res) { if (!res.ok) throw new Error(res.status); return res.json(); });
+  function loadIssues() {
+    fetch("/api/issues", { credentials: "same-origin" })
+      .then(function (res) { if (!res.ok) throw new Error(res.status); return res.json(); })
+      .then(function (answer) {
+        board = answer;
+        issues = answer.issues;
+        $("badge").textContent = answer.updated_at ? String(issues.filter(isOpen).length) : "";
+        renderBoard();
+      })
+      .catch(function () {
+        if (!board) $("board-status").textContent = "Could not load the issues. Try again in a moment.";
+      });
   }
 
-  function loadReports() {
-    fetchReports()
-      .then(function (list) { reports = Array.isArray(list) ? list : []; setBadge(reports.length); renderBoard(); })
-      .catch(function () { $("board-status").textContent = "Could not load reports. Try again in a moment."; });
-  }
-
-  function refreshBadge() {
-    fetchReports().then(function (list) { if (Array.isArray(list)) setBadge(list.length); }).catch(function () {});
-  }
-
-  Array.prototype.forEach.call(document.querySelectorAll(".pill"), function (p) {
+  var pills = Array.prototype.slice.call(document.querySelectorAll(".pill"));
+  pills.forEach(function (p) {
     p.addEventListener("click", function () {
       filter = p.getAttribute("data-filter");
-      Array.prototype.forEach.call(document.querySelectorAll(".pill"), function (o) {
-        o.setAttribute("aria-pressed", o === p ? "true" : "false");
-      });
+      pills.forEach(function (o) { o.setAttribute("aria-pressed", o === p ? "true" : "false"); });
       renderBoard();
     });
   });
   $("search").addEventListener("input", renderBoard);
+  $("more").addEventListener("click", function () {
+    showAll = true;
+    renderBoard();
+    // The button is gone: the keyboard goes on with the first new row.
+    $("cards").children[FIRST_ROWS].querySelector("a").focus({ preventScroll: true });
+  });
 
   // ---- Lightbox ---------------------------------------------------------------------
   var lightbox = $("lightbox");
-  function openLightbox(src, caption) {
+  var lightboxOpener = null;
+  function openLightbox(src, caption, opener) {
+    lightboxOpener = opener;
     $("lightbox-img").src = src;
     $("lightbox-img").alt = caption;
     $("lightbox-cap").textContent = caption;
     lightbox.hidden = false;
     $("lightbox-close").focus();
   }
-  function closeLightbox() { lightbox.hidden = true; $("lightbox-img").removeAttribute("src"); }
+  function closeLightbox() {
+    lightbox.hidden = true;
+    $("lightbox-img").removeAttribute("src");
+    if (lightboxOpener) lightboxOpener.focus();
+  }
   $("lightbox-close").addEventListener("click", closeLightbox);
   lightbox.addEventListener("click", function (e) { if (e.target === lightbox) closeLightbox(); });
   document.addEventListener("keydown", function (e) { if (e.key === "Escape" && !lightbox.hidden) closeLightbox(); });
 
   // ---- Start -------------------------------------------------------------------------
   showTab(location.hash === "#board" ? "board" : "report", false);
-  refreshBadge();
-  setInterval(function () {
-    if (document.hidden) return;
-    if (!$("tab-board").hidden) loadReports(); else refreshBadge();
-  }, 60000);
+  if (location.hash !== "#board") loadIssues(); // for the number on the tab
+  setInterval(function () { if (!document.hidden) loadIssues(); }, REFRESH_MS);
 })();

@@ -31,14 +31,24 @@ impl ChatLimiter {
     /// Whether another line may go out at `now_ms`. A refused one does not count, so whoever
     /// waits the window out can always talk again.
     pub(crate) fn allow(&mut self, now_ms: u64) -> bool {
-        while self.sent.front().is_some_and(|&at| now_ms.saturating_sub(at) >= CHAT_WINDOW_MS) {
-            self.sent.pop_front();
-        }
-        let ok = self.sent.len() < CHAT_BURST;
+        self.allow_within(now_ms, CHAT_BURST, CHAT_WINDOW_MS)
+    }
+
+    /// [`Self::allow`] with limits of its own: at most `burst` lines within `window_ms`.
+    pub(crate) fn allow_within(&mut self, now_ms: u64, burst: usize, window_ms: u64) -> bool {
+        let ok = self.count_within(now_ms, window_ms) < burst;
         if ok {
             self.sent.push_back(now_ms);
         }
         ok
+    }
+
+    /// How many lines went out within the last `window_ms`.
+    pub(crate) fn count_within(&mut self, now_ms: u64, window_ms: u64) -> usize {
+        while self.sent.front().is_some_and(|&at| now_ms.saturating_sub(at) >= window_ms) {
+            self.sent.pop_front();
+        }
+        self.sent.len()
     }
 }
 

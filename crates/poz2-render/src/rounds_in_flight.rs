@@ -67,13 +67,14 @@ pub(crate) struct TrailSmoke {
 /// Most smoke puffs one round leaves in a frame.
 const TRAIL_PUFFS_PER_FRAME: usize = 8;
 
-/// A mortar bomb leaves a faint thread, a howitzer shell a ribbon, a super-heavy a rope. A
+/// A mortar bomb has no motor: it stirs a pale wisp of air here and there, and a thread of smoke
+/// made a small rocket of it. A howitzer shell leaves a ribbon, a super-heavy a rope. A
 /// 75 mm shell is a small, quick, clean round and leaves next to nothing (issue #81).
 pub(crate) fn trail_smoke(plan: &RoundPlan) -> TrailSmoke {
     let s = |gap_m, life_secs, start_m, end_m, opacity| TrailSmoke { gap_m, life_secs, start_m, end_m, opacity };
     let mut t = match plan.body {
         RoundBody::HeavyShell if plan.from_gun => s(1.6, 0.8, 0.1, 0.5, 0.26),
-        RoundBody::MortarBomb => s(1.1, 1.1, 0.14, 0.62, 0.42),
+        RoundBody::MortarBomb => s(1.8, 0.7, 0.08, 0.30, 0.18),
         RoundBody::LightShell => s(2.4, 0.5, 0.06, 0.26, 0.2),
         RoundBody::HeavyShell | RoundBody::Rocket => s(1.5, 1.2, 0.24, 1.15, 0.42),
         RoundBody::SuperHeavyShell => s(1.9, 1.7, 0.42, 2.1, 0.5),
@@ -90,7 +91,7 @@ pub(crate) fn trail_smoke(plan: &RoundPlan) -> TrailSmoke {
 fn streak_len_m(plan: &RoundPlan) -> f32 {
     let len = match plan.body {
         RoundBody::HeavyShell if plan.from_gun => GUN_SHELL_WISP_M,
-        RoundBody::MortarBomb => 2.4,
+        RoundBody::MortarBomb => 0.75,
         RoundBody::LightShell => 1.3,
         RoundBody::HeavyShell | RoundBody::Rocket => 4.5,
         RoundBody::SuperHeavyShell => 6.0,
@@ -113,16 +114,15 @@ fn base_glow(plan: &RoundPlan) -> Option<Vec3> {
 }
 
 /// Width and length (m) of the glowing streak that marks a lobbed round's arc from the
-/// tactical camera; an aircraft's bomb falls dark, a rocket has its flame, and a light shell
-/// only its tracer: the streak read as a fireball crossing the map (issue #81).
+/// tactical camera; a mortar's and an aircraft's bomb fly dark, a rocket has its flame, and a light
+/// shell only its tracer: the streak read as a fireball crossing the map (issue #81).
 fn arc_glow_m(plan: &RoundPlan) -> Option<Vec2> {
     match plan.body {
         // #132: with the streak and a metre of fire at its base it read as a rocket.
         RoundBody::HeavyShell if plan.from_gun => None,
-        RoundBody::MortarBomb => Some(Vec2::new(0.18, 2.2)),
         RoundBody::HeavyShell => Some(Vec2::new(0.24, 3.2)),
         RoundBody::SuperHeavyShell => Some(Vec2::new(0.36, 4.6)),
-        RoundBody::LightShell | RoundBody::Bomb | RoundBody::Rocket => None,
+        RoundBody::MortarBomb | RoundBody::LightShell | RoundBody::Bomb | RoundBody::Rocket => None,
     }
 }
 
@@ -1190,6 +1190,22 @@ mod tests {
         let (thin, thick) = (trail_smoke(light), trail_smoke(heavy));
         assert!(thin.end_m * 3.0 < thick.end_m && thin.opacity * 2.0 <= thick.opacity && thin.life_secs < 0.6, "{thin:?}");
         assert!(streak_len_m(light) * 2.0 < streak_len_m(heavy));
+    }
+
+    /// A mortar bomb coasts: a short pale wisp and thin, sparse smoke follow it and no streak of
+    /// fire, on the map or from beyond it.
+    #[test]
+    fn a_mortar_bomb_is_no_rocket() {
+        for offmap in [false, true] {
+            let (bomb, shell) = (&plan_of(RoundBody::MortarBomb, offmap), &plan_of(RoundBody::HeavyShell, offmap));
+            assert_eq!(arc_glow_m(bomb), None, "no motor");
+            assert!(base_glow(bomb).is_some_and(|g| g.z < 0.4), "a spot at its fins");
+            assert!((0.6..=1.1).contains(&streak_len_m(bomb)), "{}", streak_len_m(bomb));
+            let (wisp, ribbon) = (trail_smoke(bomb), trail_smoke(shell));
+            assert!(wisp.opacity > 0.1 && wisp.opacity < 0.5 * ribbon.opacity, "seen, but faint: {wisp:?}");
+            assert!(wisp.end_m < 0.3 * ribbon.end_m && wisp.gap_m > ribbon.gap_m, "{wisp:?}");
+            assert!(wisp.gap_m > 4.0 * wisp.end_m, "puffs with air between them, no thread: {wisp:?}");
+        }
     }
 
     #[test]

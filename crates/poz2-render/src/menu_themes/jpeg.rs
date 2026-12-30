@@ -1,12 +1,12 @@
 //! A small JPEG decoder for the menu's own wallpapers: baseline and progressive Huffman
 //! files of 8 bits with one or three components.
 //!
-//! The client is built without a JPEG crate, and these pictures are the only JPEGs it reads.
-//! They ship inside the program, so a broken file is a build mistake: [`decode`] answers
+//! The client is built without a JPEG crate, and these pictures and the paper of
+//! [`crate::ui_theme`] are the only JPEGs it reads. They ship inside the program, so a broken file is a build mistake: [`decode`] answers
 //! `None` to it and nothing is recovered.
 
 /// `(width, height, RGBA pixels)`.
-pub(super) type Picture = (u32, u32, Vec<u8>);
+pub(crate) type Picture = (u32, u32, Vec<u8>);
 
 const ZIGZAG: [u8; 64] = [
     0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21,
@@ -296,7 +296,7 @@ impl Plane {
     }
 }
 
-pub(super) fn decode(data: &[u8]) -> Option<Picture> {
+pub(crate) fn decode(data: &[u8]) -> Option<Picture> {
     let mut quants = [[1u16; 64]; 4];
     let mut tables: [[Huffman; 4]; 2] = Default::default();
     let (mut width, mut height, mut progressive) = (0usize, 0usize, false);

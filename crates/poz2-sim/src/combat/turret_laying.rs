@@ -81,7 +81,7 @@ impl SimWorld {
                     && dist_sq(sq.x, sq.z, t.x, t.z) <= reach * reach
                     && self.is_squad_visible_to_team(t.id, sq.team)
                     && !self.line_blocked_by_smoke(sq.x, sq.z, t.x, t.z)
-                    && !self.hedgerow_blocks_direct_fire(sq, t.x, t.z)
+                    && !self.direct_fire_blocked_at(sq, t)
                     && self.house_wall_before(sq, t).is_none()
             })
             .min_by(|a, b| {

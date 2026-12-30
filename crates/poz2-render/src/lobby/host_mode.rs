@@ -30,7 +30,7 @@ use server_move::Convoy;
 use super::hints::Hint;
 use super::online::{OnlineState, host_p2p, request_session};
 use super::session_view;
-use super::widgets::{button, set_color, set_text};
+use super::widgets::{set_color, set_text};
 use super::*;
 use crate::SessionPeerBridge;
 use crate::main_menu::MainMenu;
@@ -59,7 +59,7 @@ pub enum HostMode {
 }
 
 impl HostMode {
-    pub const ALL: [Self; 3] = [Self::VsAi, Self::Public, Self::Private];
+    pub const ALL: [Self; 3] = [Self::VsAi, Self::Private, Self::Public];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -787,7 +787,7 @@ pub(super) fn spawn_host_switch(banner: &mut ChildBuilder<'_>) {
         cell.spawn((
             HostSwitchLine,
             Text::new(""),
-            TextFont { font_size: 12.0, ..default() },
+            TextFont { font_size: 14.0, ..default() },
             TextColor(MUTED),
             TextLayout::new_with_justify(JustifyText::Right),
             FocusPolicy::Pass,
@@ -798,7 +798,7 @@ pub(super) fn spawn_host_switch(banner: &mut ChildBuilder<'_>) {
     banner.spawn((HostSwitchRow, modes)).with_children(|row| {
         for mode in HostMode::ALL {
             let kind = (HostModeButton(mode), Hint::line(mode.hint()));
-            button(row, kind, mode.label(), (), Val::Px(82.0), 34.0, 14.0, ROW_BG, STEEL_EDGE);
+            war_room::segment(row, (kind, Chrome::Auto), &mode.label().to_uppercase(), Val::Px(92.0), 38.0, 20.0);
         }
     });
 }

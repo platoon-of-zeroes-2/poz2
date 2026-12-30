@@ -5,7 +5,7 @@
 //! launch draws another one ([`AUTO`]); the arrows of the menu pin one by its slug
 //! ([`GameOptions::menu_theme`]). Only the picture on screen is ever decoded and uploaded.
 
-mod jpeg;
+pub(crate) mod jpeg;
 
 use std::sync::LazyLock;
 
@@ -151,7 +151,7 @@ pub(crate) fn is_auto(options: &GameOptions) -> bool {
 
 /// The part of a `picture` that covers a `screen` of another shape without being stretched:
 /// all of its width or all of its height, from the middle.
-fn cover(picture: Vec2, screen: Vec2) -> Rect {
+pub(crate) fn cover(picture: Vec2, screen: Vec2) -> Rect {
     let scale = (screen / picture).max_element();
     Rect::from_center_size(picture / 2.0, screen / scale)
 }

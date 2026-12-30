@@ -124,7 +124,7 @@ pub struct MinimapState {
     tactical_live: bool,
     /// M86: the sim tick whose shots and hits are in the lists above.
     recorded_tick: Option<u64>,
-    /// How far (rad, clockwise) the bezel's picture is turned.
+    /// How far (rad, clockwise) the pictures of both maps are turned ([`turn_minimap`]).
     turn: f32,
     /// The squads the last redraw showed: all that a click on the map may aim at.
     shown_squads: HashSet<SquadId>,
@@ -137,6 +137,13 @@ pub struct MinimapState {
 }
 
 impl MinimapState {
+    /// The spot of the tactical texture under `(u, v)` of the square it is shown in, outside of
+    /// `0..=1` where a turned map leaves a corner of that square open.
+    fn tactical_uv(&self, (u, v): (f32, f32)) -> (f32, f32) {
+        let fit = turned_fit(self.turn);
+        unturned_uv((0.5 + (u - 0.5) / fit, 0.5 + (v - 0.5) / fit), self.turn)
+    }
+
     /// The tactical map under the pointer at texture `(u, v)`.
     fn tactical_pointer(&self, u: f32, v: f32) -> MapPointer<'_> {
         MapPointer {
@@ -147,6 +154,7 @@ impl MinimapState {
             snap: PointSnap::on_icons(&self.tactical.layout),
             shown: &self.shown_squads,
             left_looks: false,
+            turn: self.turn,
         }
     }
 
@@ -155,15 +163,18 @@ impl MinimapState {
     fn minimap_pointer(&self, at: (f32, f32)) -> MapPointer<'_> {
         let reach = MINIMAP_PICK_UNITS * self.minimap.layout.icon_scale() / self.minimap.layout.scale.max(1e-3);
         let squad_reach = reach * self.icon_size;
-        MapPointer { at, reach, squad_reach, snap: PointSnap::CORNER, shown: &self.shown_squads, left_looks: true }
+        let (snap, shown) = (PointSnap::CORNER, &self.shown_squads);
+        MapPointer { at, reach, squad_reach, snap, shown, left_looks: true, turn: self.turn }
     }
 
-    /// Where `(x, z)` is on the bezel minimap or on the tactical map, from its corner in its own
-    /// sides.
+    /// Where `(x, z)` is seen on the bezel minimap or on the tactical map, from the corner of
+    /// the square the map is shown in, in that square's sides.
     #[cfg(test)]
     pub(crate) fn map_uv(&self, tactical: bool, x: f32, z: f32) -> Vec2 {
         let layout = if tactical { &self.tactical.layout } else { &self.minimap.layout };
-        Vec2::from(layout.world_to_px(x, z)) / layout.size as f32
+        let from_middle = Vec2::from(layout.world_to_px(x, z)) / layout.size as f32 - 0.5;
+        let fit = if tactical { turned_fit(self.turn) } else { 1.0 };
+        Vec2::from(turned(from_middle.into(), self.turn)) * fit + 0.5
     }
 
     /// The texture of the tactical map.
@@ -1076,30 +1087,39 @@ pub fn spawn_minimap_and_tacmap(
 #[derive(Component)]
 pub(crate) struct MinimapPicture;
 
-/// Turns the bezel's picture so that what the camera looks at is at its top (Options >
-/// Minimap Rotation), or back so that north is.
+/// Turns the pictures of all maps, the bezel's, the overlay's and the second monitor's, so that
+/// what the camera looks at is at their top (Options > Map Rotation), or back so that north
+/// is. The bezel's is round. A tactical map is square and keeps inside its frame by shrinking
+/// ([`turned_fit`]): the interface cannot cut off a node that is turned.
 pub(crate) fn turn_minimap(
     options: Option<Res<crate::lobby::GameOptions>>,
     cam_q: Query<&RtsCamera>,
     mut mm: ResMut<MinimapState>,
-    mut pictures: Query<&mut Transform, With<MinimapPicture>>,
+    mut pictures: Query<(&mut Transform, Has<MinimapPicture>), Or<(With<MinimapPicture>, With<PlaneSky>)>>,
 ) {
     let turns = options.is_some_and(|o| o.minimap_turns);
     let turn = cam_q.get_single().ok().filter(|_| turns).map_or(0.0, |cam| cam.yaw);
     if mm.turn != turn {
         mm.turn = turn;
     }
-    // The layout only ever moves a node, so its turn stays.
+    // The layout only ever moves a node, so its turn and its scale stay.
     let rotation = Quat::from_rotation_z(turn);
-    for mut tf in &mut pictures {
-        if tf.rotation != rotation {
-            tf.rotation = rotation;
+    for (mut tf, bezel) in &mut pictures {
+        let scale = Vec3::splat(if bezel { 1.0 } else { turned_fit(turn) });
+        if tf.rotation != rotation || tf.scale != scale {
+            (tf.rotation, tf.scale) = (rotation, scale);
         }
     }
 }
 
+/// The size at which a square that is turned by `turn` fits into the same square unturned.
+fn turned_fit(turn: f32) -> f32 {
+    let (s, c) = turn.sin_cos();
+    1.0 / (s.abs() + c.abs())
+}
+
 /// `p` turned by `angle` (rad), clockwise where y runs down.
-fn turned(p: (f32, f32), angle: f32) -> (f32, f32) {
+pub(crate) fn turned(p: (f32, f32), angle: f32) -> (f32, f32) {
     let (s, c) = angle.sin_cos();
     (p.0 * c - p.1 * s, p.0 * s + p.1 * c)
 }
@@ -1314,8 +1334,9 @@ struct Scene<'a> {
     typed_pings: &'a [TypedPingBeacon],
     telestrator: Option<&'a TelestratorState>,
     selected: &'a HashSet<SquadId>,
-    /// Selection box being dragged over the tactical map, corner to corner in metres.
-    select_box: Option<((f32, f32), (f32, f32))>,
+    /// The corners in metres, one after the other, of the selection box being dragged over the
+    /// tactical map.
+    select_box: Option<[(f32, f32); 4]>,
     local_pid: u8,
     local_team: u8,
     /// Team whose territory reads as friendly (steel blue); everyone else's is enemy.
@@ -1613,15 +1634,15 @@ pub fn update_minimap_texture(
     present.extend_from_slice(&mm.tactical.territory.present);
     let styles = sector_styles(&sim.world, &present, viewer);
 
-    mm.minimap.turn = mm.turn;
+    (mm.minimap.turn, mm.tactical.turn) = (mm.turn, mm.turn);
     mm.glyphs.forget_the_gone(&sim.world);
+    if let Some(icons) = icons.as_deref() {
+        let shown = visible_ids.iter().filter_map(|id| sim.world.squads.get(id));
+        mm.glyphs.learn(&sim.world, shown, icons, &images);
+    }
     let frame = mm.minimap.render(&scene, &styles, &mut mm.glyphs);
     mm.minimap.upload(frame, &mut images);
     if tactical_live {
-        if let Some(icons) = icons.as_deref() {
-            let shown = visible_ids.iter().filter_map(|id| sim.world.squads.get(id));
-            mm.glyphs.learn(&sim.world, shown, icons, &images);
-        }
         let frame = mm.tactical.render(&scene, &styles, &mut mm.glyphs);
         mm.tactical.upload(frame, &mut images);
     }
@@ -1629,8 +1650,8 @@ pub fn update_minimap_texture(
 }
 
 /// Combat flashes, capture points, crates, buildings, squads, pings and the camera
-/// frustum, sized for the canvas (`layout.icon_scale`). Icons are turned by `upright`, so
-/// that they stand upright on a picture that is turned.
+/// frustum, sized for the canvas (`layout.icon_scale`). Icons, and what is written beside them,
+/// are turned by `upright`, so that they stand upright on a picture that is turned.
 fn draw_scene(c: &mut Canvas, layout: &MapLayout, scene: &Scene, upright: f32, glyphs: &mut GlyphSheet) {
     let k = layout.icon_scale();
     let s = |v: f32| ((v * k).round() as i32).max(1);
@@ -1679,6 +1700,7 @@ fn draw_scene(c: &mut Canvas, layout: &MapLayout, scene: &Scene, upright: f32, g
                 progress: pt.capture_progress,
                 blink_on: scene.blink_on,
                 friendly_team: scene.friendly_team,
+                upright,
             },
         );
         let rgb = point_rgb(pt.owner_team.map(|team| team == scene.friendly_team));
@@ -1720,7 +1742,7 @@ fn draw_scene(c: &mut Canvas, layout: &MapLayout, scene: &Scene, upright: f32, g
     // selection's orders and with their health.
     let badges = layout.tactical;
     if badges {
-        draw_order_legs(c, layout, scene);
+        draw_order_legs(c, layout, scene, upright);
     }
     let mut squads: Vec<&Squad> = world.squads.values().filter(|sq| scene.visible_ids.contains(&sq.id)).collect();
     squads.sort_by_key(|sq| scene.selected.contains(&sq.id));
@@ -1744,10 +1766,10 @@ fn draw_scene(c: &mut Canvas, layout: &MapLayout, scene: &Scene, upright: f32, g
             _ => {}
         }
         let rgb = crate::player_color_rgb8(sq.owner, sq.team, scene.local_pid, scene.local_team);
-        let glyph = if badges { glyphs.banner(world, sq) } else { Glyph::Unit(mark) };
+        let glyph = glyphs.banner(world, sq);
         glyphs.get(glyph, squad_k).stamp(c.buf, c.size, at, upright, rgb);
         if badges {
-            draw_squad_status(c, at, badge, mark, squad_k, size);
+            draw_squad_status(c, at, badge, mark, (squad_k, size), upright);
         }
     }
 
@@ -1805,7 +1827,7 @@ fn draw_scene(c: &mut Canvas, layout: &MapLayout, scene: &Scene, upright: f32, g
     // 6b. Milestone 41 typed tactical pings (attack, defend, need help, danger).
     for b in scene.typed_pings {
         let (cx, cy) = layout.world_to_px(b.x, b.z);
-        draw_typed_ping(c, cx, cy, b, k);
+        draw_typed_ping(c, cx, cy, b, k, upright);
     }
 
     // 6c. Telestrator strokes, faded over their last 1.5 s.
@@ -1815,11 +1837,10 @@ fn draw_scene(c: &mut Canvas, layout: &MapLayout, scene: &Scene, upright: f32, g
         }
     }
 
-    if badges && let Some((a, b)) = scene.select_box {
-        let (ax, ay) = to_px(a.0, a.1);
-        let (bx, by) = to_px(b.0, b.1);
-        for (p, q) in [((ax, ay), (bx, ay)), ((bx, ay), (bx, by)), ((bx, by), (ax, by)), ((ax, by), (ax, ay))] {
-            stroke_wide(c, (p.0 as f32, p.1 as f32), (q.0 as f32, q.1 as f32), 1, [255, 236, 168]);
+    if badges && let Some(corners) = scene.select_box {
+        let corners = corners.map(|(x, z)| to_px(x, z)).map(|(x, y)| (x as f32, y as f32));
+        for (i, from) in corners.into_iter().enumerate() {
+            stroke_wide(c, from, corners[(i + 1) % 4], 1, [255, 236, 168]);
         }
     }
 
@@ -1845,7 +1866,7 @@ fn stroke_wide(c: &mut Canvas, a: (f32, f32), b: (f32, f32), half: i32, rgb: [u8
 
 /// The selection's running and Shift-queued orders: a dashed line per leg in the colour of
 /// what the squad does there, and each stop's number once there is a chain.
-fn draw_order_legs(c: &mut Canvas, layout: &MapLayout, scene: &Scene) {
+fn draw_order_legs(c: &mut Canvas, layout: &MapLayout, scene: &Scene, upright: f32) {
     let mut stops: Vec<(i32, i32, u32)> = Vec::new();
     for legs in order_legs(scene.world, scene.selected) {
         let chain = legs.len() > 1;
@@ -1865,7 +1886,10 @@ fn draw_order_legs(c: &mut Canvas, layout: &MapLayout, scene: &Scene) {
             draw_disc(c, x, y, 4, leg.kind.rgb());
             if chain {
                 for (a, b) in crate::seven_segment_strokes(leg.number) {
-                    let px = |p: Vec2| (to.0 + 15.0 + p.x * 13.0, to.1 - 13.0 - p.y * 13.0);
+                    let px = |p: Vec2| {
+                        let (x, y) = turned((15.0 + p.x * 13.0, -13.0 - p.y * 13.0), upright);
+                        (to.0 + x, to.1 + y)
+                    };
                     stroke_wide(c, px(a), px(b), 2, [8, 10, 16]);
                     stroke_wide(c, px(a), px(b), 0, [240, 255, 255]);
                 }
@@ -1907,14 +1931,22 @@ fn in_own_base(world: &SimWorld, b: &PlacedBuilding) -> bool {
 }
 
 /// What a squad's symbol leaves open on the tactical map: a health bar under it and a mark for
-/// idle, fighting or running home. `k` is the scale of the symbol, `size` the player's part in it.
-fn draw_squad_status(c: &mut Canvas, at: (f32, f32), badge: SquadBadge, mark: UnitMark, k: f32, size: f32) {
+/// idle, fighting or running home. `k` is the scale of the symbol, `size` the player's part in
+/// it, and both stand about the symbol as it does itself, turned by `upright`.
+fn draw_squad_status(
+    c: &mut Canvas,
+    at: (f32, f32),
+    badge: SquadBadge,
+    mark: UnitMark,
+    (k, size): (f32, f32),
+    upright: f32,
+) {
     let (half_w, half_h) = mark.half();
-    let (cx, cy) = (at.0.round() as i32, at.1.round() as i32);
+    let middle = (at.0.round() as i32, at.1.round() as i32);
     // Health: green, amber under half, red under a quarter.
     let (half_bar, thick) = ((13.0 * size).round() as i32, (4.0 * size).round() as i32);
-    let (left, top) = (cx - half_bar, cy + ((half_h + CLEAR) * k).round() as i32 + 1);
-    draw_rect(c, left - 1, top - 1, left + 2 * half_bar + 1, top + thick + 1, DARK);
+    let (left, top) = (-half_bar, ((half_h + CLEAR) * k).round() as i32 + 1);
+    draw_rect_about(c, middle, (left - 1, top - 1), (left + 2 * half_bar + 1, top + thick + 1), upright, DARK);
     let fill = (badge.health * 2.0 * half_bar as f32).round() as i32;
     if fill > 0 {
         let bar = match badge.health {
@@ -1922,10 +1954,14 @@ fn draw_squad_status(c: &mut Canvas, at: (f32, f32), badge: SquadBadge, mark: Un
             h if h > 0.25 => [244, 190, 52],
             _ => [240, 62, 44],
         };
-        draw_rect(c, left, top, left + fill, top + thick, bar);
+        draw_rect_about(c, middle, (left, top), (left + fill, top + thick), upright, bar);
     }
     // The mark sits at the plate's upper right.
-    let (mx, my) = (at.0 + half_w * k + 5.0 * size, at.1 - half_h * k - 5.0 * size);
+    let (mx, my) = (half_w * k + 5.0 * size, -half_h * k - 5.0 * size);
+    let on = |(x, y): (f32, f32)| {
+        let (x, y) = turned((mx + x * size, my + y * size), upright);
+        (at.0 + x, at.1 + y)
+    };
     let mark: (&[((f32, f32), (f32, f32))], [u8; 3]) = match badge.state {
         BadgeState::Busy => return,
         BadgeState::Idle => {
@@ -1938,8 +1974,8 @@ fn draw_squad_status(c: &mut Canvas, at: (f32, f32), badge: SquadBadge, mark: Un
     };
     let ink = (size.round() as i32).max(1);
     for (half, rgb) in [(2 * ink, DARK), (ink, mark.1)] {
-        for ((ax, ay), (bx, by)) in mark.0 {
-            stroke_wide(c, (mx + ax * size, my + ay * size), (mx + bx * size, my + by * size), half, rgb);
+        for &(a, b) in mark.0 {
+            stroke_wide(c, on(a), on(b), half, rgb);
         }
     }
 }
@@ -2052,7 +2088,7 @@ pub fn handle_minimap_interactions(
             continue;
         };
         let on_the_disc = (u - 0.5).hypot(v - 0.5) <= 0.5;
-        let (u, v) = if tactical { (u, v) } else { unturned_uv((u, v), mm.turn) };
+        let (u, v) = if tactical { mm.tactical_uv((u, v)) } else { unturned_uv((u, v), mm.turn) };
         // Same continuous mapping the texture uses, so a click on a drawn VP/HQ
         // is that point and not a neighbor texel.
         let layout = if tactical {
@@ -2155,6 +2191,7 @@ pub fn handle_second_monitor_tacmap(
             let physical = win.physical_cursor_position();
             node_cursor_uv(cursor, win.scale_factor(), ui_scale.0, physical, computed, gtf, None)
         })
+        .map(|uv| mm.tactical_uv(uv))
         .filter(|(u, v)| (0.0..=1.0).contains(u) && (0.0..=1.0).contains(v));
     let Some((u, v)) = uv else {
         return;
@@ -2473,6 +2510,8 @@ struct CaptureLook {
     blink_on: bool,
     /// Whose side the colours are seen from.
     friendly_team: u8,
+    /// Where up is on the picture: there the arc begins.
+    upright: f32,
 }
 
 /// The colour of a point's icon, its shape says what it yields: `ours` is whether the viewer's
@@ -2522,9 +2561,11 @@ fn draw_capture_circle(c: &mut Canvas, cx: i32, cy: i32, r: i32, line: i32, look
                 c.blend(x, y, CAPTURE_EDGE_RGB, 0.6);
                 continue;
             }
-            // Clockwise from north.
+            // Clockwise from the top.
             let mut ang = (dx as f32).atan2(-(dy as f32));
-            if ang < 0.0 {
+            if look.upright != 0.0 {
+                ang = (ang - look.upright).rem_euclid(std::f32::consts::TAU);
+            } else if ang < 0.0 {
                 ang += std::f32::consts::TAU;
             }
             if ang <= sweep && (look.blink_on || !look.contested) {
@@ -2561,6 +2602,28 @@ fn draw_rect(c: &mut Canvas, x0: i32, y0: i32, x1: i32, y1: i32, rgb: [u8; 3]) {
     for y in y0..=y1 {
         for x in x0..=x1 {
             c.put(x, y, rgb);
+        }
+    }
+}
+
+/// A rectangle from `lo` to `hi`, both of them included and counted from the texel `at`, turned
+/// about it by `turn` (rad, clockwise).
+fn draw_rect_about(c: &mut Canvas, at: (i32, i32), lo: (i32, i32), hi: (i32, i32), turn: f32, rgb: [u8; 3]) {
+    if turn == 0.0 {
+        return draw_rect(c, at.0 + lo.0, at.1 + lo.1, at.0 + hi.0, at.1 + hi.1, rgb);
+    }
+    let middle = ((lo.0 + hi.0) as f32 * 0.5, (lo.1 + hi.1) as f32 * 0.5);
+    let half = ((hi.0 - lo.0 + 1) as f32 * 0.5, (hi.1 - lo.1 + 1) as f32 * 0.5);
+    let (mx, my) = turned(middle, turn);
+    let reach = half.0.hypot(half.1).ceil() as i32 + 1;
+    let (ox, oy) = (mx.round() as i32, my.round() as i32);
+    for y in oy - reach..=oy + reach {
+        for x in ox - reach..=ox + reach {
+            let (dx, dy) = turned((x as f32 - mx, y as f32 - my), -turn);
+            let cover = (half.0 + 0.5 - dx.abs()).clamp(0.0, 1.0) * (half.1 + 0.5 - dy.abs()).clamp(0.0, 1.0);
+            if cover > 0.0 {
+                c.blend(at.0 + x, at.1 + y, rgb, cover);
+            }
         }
     }
 }
@@ -3867,8 +3930,12 @@ fn blend_ring(c: &mut Canvas, cx: f32, cy: f32, r: f32, w: f32, rgb: [u8; 3], al
 }
 
 /// One typed ping on a canvas at pixel `(cx, cy)`: expanding rings in the kind's colour
-/// and its glyph, `k` the canvas icon scale.
-fn draw_typed_ping(c: &mut Canvas, cx: f32, cy: f32, b: &TypedPingBeacon, k: f32) {
+/// and its glyph, `k` the canvas icon scale. The glyph is turned by `upright`.
+fn draw_typed_ping(c: &mut Canvas, cx: f32, cy: f32, b: &TypedPingBeacon, k: f32, upright: f32) {
+    let on = |dx: f32, dy: f32| {
+        let (x, y) = turned((dx, dy), upright);
+        (cx + x, cy + y)
+    };
     let style = typed_ping_style(b.kind);
     let alpha = b.alpha();
     if alpha <= 0.0 {
@@ -3921,15 +3988,11 @@ fn draw_typed_ping(c: &mut Canvas, cx: f32, cy: f32, b: &TypedPingBeacon, k: f32
         }
         TypedPingGlyph::Shield => {
             let (w, h) = (5.0 * k, 6.5 * k);
-            let shield = [
-                (cx - w, cy - h * 0.7),
-                (cx + w, cy - h * 0.7),
-                (cx + w, cy + h * 0.05),
-                (cx, cy + h),
-                (cx - w, cy + h * 0.05),
-            ];
-            let (lx, ly) = (cx - w - 2.0 * k, cy - h - 2.0 * k);
-            let (hx, hy) = (cx + w + 2.0 * k, cy + h + 2.0 * k);
+            let shield = [on(-w, -h * 0.7), on(w, -h * 0.7), on(w, h * 0.05), on(0.0, h), on(-w, h * 0.05)];
+            let lowest = |of: fn(&(f32, f32)) -> f32| shield.iter().map(of).fold(f32::MAX, f32::min) - 2.0 * k;
+            let highest = |of: fn(&(f32, f32)) -> f32| shield.iter().map(of).fold(f32::MIN, f32::max) + 2.0 * k;
+            let (lx, ly) = (lowest(|p| p.0), lowest(|p| p.1));
+            let (hx, hy) = (highest(|p| p.0), highest(|p| p.1));
             for y in ly.floor() as i32..=hy.ceil() as i32 {
                 for x in lx.floor() as i32..=hx.ceil() as i32 {
                     let p = (x as f32, y as f32);
@@ -3953,11 +4016,7 @@ fn draw_typed_ping(c: &mut Canvas, cx: f32, cy: f32, b: &TypedPingBeacon, k: f32
         }
         TypedPingGlyph::Triangle => {
             let r = 7.0 * k;
-            let tri = [
-                (cx, cy - r),
-                (cx + r * 0.87, cy + r * 0.5),
-                (cx - r * 0.87, cy + r * 0.5),
-            ];
+            let tri = [on(0.0, -r), on(r * 0.87, r * 0.5), on(-r * 0.87, r * 0.5)];
             if let Some(mut halo) = CoverageMask::around(&tri, 3.0 * k, c.size) {
                 halo.add_triangle(tri, 1.2 * k);
                 halo.blend_into(c, [10, 12, 16], alpha * 0.8);
@@ -3967,10 +4026,10 @@ fn draw_typed_ping(c: &mut Canvas, cx: f32, cy: f32, b: &TypedPingBeacon, k: f32
                 fill.blend_into(c, style.rgb, alpha);
             }
             // The "!" inside.
-            let bar = [(cx, cy - r * 0.45), (cx, cy + r * 0.05)];
-            if let Some(mut mark) = CoverageMask::around(&bar, 3.0 * k, c.size) {
+            let (bar, dot) = ([on(0.0, -r * 0.45), on(0.0, r * 0.05)], [on(0.0, r * 0.25), on(0.0, r * 0.27)]);
+            if let Some(mut mark) = CoverageMask::around(&[bar[0], bar[1], dot[1]], 3.0 * k, c.size) {
                 mark.add_segment(bar[0], bar[1], 0.7 * k);
-                mark.add_segment((cx, cy + r * 0.25), (cx, cy + r * 0.27), 0.8 * k);
+                mark.add_segment(dot[0], dot[1], 0.8 * k);
                 mark.blend_into(c, style.accent, alpha);
             }
         }
@@ -5357,6 +5416,54 @@ mod tests {
         assert_eq!(turn(false).0, 0.0);
     }
 
+    /// The overlay's and the second monitor's picture turn with the bezel's and stay in their
+    /// frame, and what is under the pointer is what the turned picture shows there.
+    #[test]
+    fn the_tactical_maps_turn_with_the_minimap_and_stay_in_their_frame() {
+        let mut world = World::new();
+        let bezel = world.spawn((MinimapPicture, PlaneSky::Bezel, Transform::default())).id();
+        let maps = [0; 2].map(|_| world.spawn((PlaneSky::Tactical, Transform::from_xyz(300.0, 200.0, 0.0))).id());
+        world.insert_resource(init_minimap_state(&crate::fog::tests::flat_map(), None, 256, &mut Assets::default()));
+        let cam = RtsCamera {
+            focus: Vec3::ZERO,
+            distance: 50.0,
+            yaw: 0.0,
+            pitch: 1.0,
+            bounds_half_x: 200.0,
+            bounds_half_z: 200.0,
+            base_elevation: 0.0,
+        };
+        let cam = world.spawn(cam).id();
+        for (turns, yaw) in [(true, 0.0f32), (true, 0.6), (true, std::f32::consts::FRAC_PI_4), (true, -2.5), (false, 0.6)] {
+            world.get_mut::<RtsCamera>(cam).unwrap().yaw = yaw;
+            world.insert_resource(crate::lobby::GameOptions { minimap_turns: turns, ..default() });
+            bevy::ecs::system::RunSystemOnce::run_system_once(&mut world, turn_minimap).unwrap();
+            assert_eq!(world.get::<Transform>(bezel).unwrap().scale, Vec3::ONE, "the round one fits as it is");
+            let mm = world.resource::<MinimapState>();
+            for map in maps {
+                let tf = *world.get::<Transform>(map).unwrap();
+                assert_eq!(tf.translation, Vec3::new(300.0, 200.0, 0.0));
+                let shown = |x: f32, y: f32| (tf.rotation * (Vec3::new(x, y, 0.0) * tf.scale)).truncate();
+                let corners = [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)].map(|(x, y)| shown(x, y));
+                let out = corners.iter().map(|c| c.abs().max_element()).fold(0.0, f32::max);
+                assert!((out - 0.5).abs() < 1e-5, "{yaw}: all of it and no smaller than it must be: {out}");
+                for (x, z) in [(0.0, 0.0), (70.0, -20.0), (-110.0, 95.0)] {
+                    let px = mm.tactical.layout.world_to_px(x, z);
+                    let on_picture = Vec2::from(px) / mm.tactical.layout.size as f32 - 0.5;
+                    let seen = shown(on_picture.x, on_picture.y) + 0.5;
+                    assert!(seen.distance(mm.map_uv(true, x, z)) < 1e-5, "{yaw}");
+                    let (u, v) = mm.tactical_uv(seen.into());
+                    let (gx, gz) = mm.tactical.layout.uv_to_ground(u, v);
+                    assert!((gx - x).hypot(gz - z) < 0.01, "{yaw}: ({x}, {z}) is shown, ({gx}, {gz}) is clicked");
+                }
+                // What lies before the camera is above its focus.
+                let (mid, ahead) = (mm.map_uv(true, 0.0, 0.0), mm.map_uv(true, -yaw.sin() * 40.0, -yaw.cos() * 40.0));
+                let up = ahead - mid;
+                assert_eq!(up.x.abs() < 1e-5 && up.y < -0.05, turns, "{yaw}: {up}");
+            }
+        }
+    }
+
     #[test]
     fn planes_and_what_they_circle_over_are_on_the_map() {
         let plane = PlaneOnMap { team: 1 };
@@ -5830,7 +5937,7 @@ mod tests {
                 z: 0.0,
                 age_secs: 0.2,
             };
-            draw_typed_ping(&mut c, 48.0, 48.0, &beacon, 2.5);
+            draw_typed_ping(&mut c, 48.0, 48.0, &beacon, 2.5, 0.0);
             let hits = (0..n * n)
                 .filter(|i| close(rgb_at(&buf, n, i % n, i / n), style.rgb))
                 .count();
@@ -5843,6 +5950,7 @@ mod tests {
                 48.0,
                 &TypedPingBeacon { age_secs: TYPED_PING_SECS, ..beacon },
                 2.5,
+                0.0,
             );
             assert!(faded.iter().all(|&b| b == 40), "{kind:?} expired draws nothing");
         }

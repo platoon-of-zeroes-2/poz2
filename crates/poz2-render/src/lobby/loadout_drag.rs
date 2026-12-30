@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use bevy::window::PrimaryWindow;
 
-use super::loadout_slots::{DropMark, SlotBar, clear_slot, entry_name, slot_entry, swap_slots, sync_loadout_rail, tell_slot_hints};
+use super::loadout_slots::{DropMark, SlotBar, clear_slot, drag_loadout_rail, entry_name, slot_entry, swap_slots, sync_loadout_rail};
 use super::*;
 
 /// How far the pointer moves before a press is a drag.
@@ -62,7 +62,7 @@ impl Plugin for LoadoutPickerPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Update, drive_loadout_drag.before(handle_lobby_ui_and_network)).add_systems(
             Update,
-            (show_loadout_drag, tell_slot_hints, sync_loadout_rail).after(handle_lobby_ui_and_network),
+            (show_loadout_drag, super::seats::tell_bulletin_hints, super::loadout_slots::dress_army_badges, drag_loadout_rail, sync_loadout_rail, loadout_dossier::sync_loadout_dossier).after(handle_lobby_ui_and_network),
         );
     }
 }

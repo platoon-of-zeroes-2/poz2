@@ -8,6 +8,8 @@
 <meta name="description" content="Platoon of Zeroes 2 (POZ2): a from-scratch open-source Company of Heroes 2 engine reimplementation in Rust for Linux and Windows. Requires your own Steam copy of the game.">
 <title>Platoon of Zeroes 2 (POZ2)</title>
 <link rel="icon" href="data:,">
+<link rel="preload" href="/fonts/BarlowCondensed-Bold.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/Barlow-Regular.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
@@ -15,6 +17,7 @@
 
 <main class="home">
   <section class="hero" aria-labelledby="hero-title">
+<!--hero-image-->
     <h1 id="hero-title">Platoon of Zeroes 2</h1>
     <p class="hero-sub">A from-scratch open-source Company of Heroes 2 engine reimplementation in Rust (GPL-3.0).</p>
     <p class="hero-note"><strong>Requires your own Steam copy of Company of Heroes 2.</strong> Zero Relic source code and zero copyrighted assets are shipped. POZ2 reads your local CoH2 installation directly.</p>
@@ -28,7 +31,7 @@
     <h2 class="plate-title" id="why-title"><span>Why POZ2</span></h2>
     <div class="features">
       <article class="feature">
-        <h3>Pure-Rust 8 Hz Deterministic Engine</h3>
+        <h3>Pure-Rust 8 <span class="keep-case">Hz</span> Deterministic Engine</h3>
         <p>Bit-identical lockstep simulation across Linux and Windows. Native 64-bit performance, with zero 32-bit memory crashes.</p>
       </article>
       <article class="feature">
@@ -98,7 +101,7 @@
       </div>
       <div>
         <h3>Report a bug</h3>
-        <p>Use the built-in <a href="/bugs">Bug Report Form</a> (screenshots and logs welcome, no account required) or open an issue on <a href="https://github.com/platoon-of-zeroes/poz2/issues" rel="noopener noreferrer">GitHub Issues</a>.</p>
+        <p>Use the built-in <a href="/bugs">Bug Report Form</a> (private, screenshots and logs welcome, no account required) or open an issue on <a href="https://github.com/platoon-of-zeroes/poz2/issues" rel="noopener noreferrer">GitHub Issues</a>. See <a href="/bugs#board">Known Issues &amp; Fixes</a> first.</p>
       </div>
       <div>
         <h3>Contribute or reach out</h3>

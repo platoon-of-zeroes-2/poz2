@@ -71,20 +71,6 @@ impl FileKind {
             MAX_DOC_BYTES
         }
     }
-
-    /// The kind a stored file name implies (used when serving).
-    pub fn from_stored_name(name: &str) -> Option<FileKind> {
-        let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
-        Some(match ext.as_str() {
-            "png" => FileKind::Png,
-            "jpg" => FileKind::Jpeg,
-            "webp" => FileKind::Webp,
-            "log" => FileKind::Log,
-            "txt" => FileKind::Text,
-            "coh2rep" => FileKind::Replay,
-            _ => return None,
-        })
-    }
 }
 
 /// Image kind from magic bytes alone.

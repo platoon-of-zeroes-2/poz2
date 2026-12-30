@@ -25,7 +25,7 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 /// What a call-off starts with, from the host and from a session server.
 const CALLED_OFF: &str = "Start cancelled";
 pub(super) const CANCEL_LABEL: &str = "CANCEL START";
-pub(super) const CANCEL_BG: Color = Color::srgb(0.46, 0.13, 0.10);
+pub(crate) const CANCEL_BG: Color = Color::srgb(0.46, 0.13, 0.10);
 
 #[derive(Component)]
 pub(crate) struct CountdownBar;

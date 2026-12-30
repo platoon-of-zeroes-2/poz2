@@ -121,6 +121,20 @@ impl UpdateConfig {
         };
         constant_time_eq(val.as_bytes(), self.token.as_bytes())
     }
+
+    /// Whether the request carries the token in one of the usual headers or as
+    /// `Authorization: Bearer <token>`, for the maintainers' statistics.
+    pub fn authorized_or_bearer(&self, headers: &HeaderMap) -> bool {
+        let mut bearer = headers.get_all(header::AUTHORIZATION).iter();
+        match (bearer.next(), bearer.next()) {
+            (None, _) => self.authorized(headers),
+            (Some(value), None) => value
+                .as_bytes()
+                .strip_prefix(b"Bearer ")
+                .is_some_and(|token| constant_time_eq(token, self.token.as_bytes())),
+            _ => false,
+        }
+    }
 }
 
 /// Byte comparison whose time depends only on the longer input's length, never on where
@@ -277,18 +291,27 @@ pub fn public_filename(version: Option<&str>, platform: Platform) -> String {
     }
 }
 
-/// Open the release file for `platform` for a public browser download, returning
-/// `(file, exact_len, clean_download_filename)`.
+/// A build for a public browser download.
+pub struct PublicRelease {
+    pub file: File,
+    /// Its exact length.
+    pub len: u64,
+    /// A clean name to save it under.
+    pub filename: String,
+    pub version: Option<String>,
+}
+
+/// Open the release file for `platform` for a public browser download.
 pub fn open_public_release(
     cfg: &UpdateConfig,
     platform: Platform,
-) -> std::io::Result<Option<(File, u64, String)>> {
+) -> std::io::Result<Option<PublicRelease>> {
     let Some((file, len)) = open_release(cfg, platform)? else {
         return Ok(None);
     };
-    let ver = live_version(cfg);
-    let filename = public_filename(ver.as_deref(), platform);
-    Ok(Some((file, len, filename)))
+    let version = live_version(cfg);
+    let filename = public_filename(version.as_deref(), platform);
+    Ok(Some(PublicRelease { file, len, filename, version }))
 }
 
 /// Milestone 76: `<releases-dir>/manifest.json.sig` when it holds a well-formed Ed25519
@@ -355,6 +378,12 @@ pub(crate) fn open_regular(path: &Path) -> std::io::Result<Option<File>> {
 
 /// A response body that streams `len` bytes of `file` from a blocking reader thread.
 pub fn stream_file(file: File, len: u64) -> Body {
+    stream_file_then(file, len, || {})
+}
+
+/// [`stream_file`], with a call to `done` once the last byte is on its way. Whoever gives up
+/// before that, or asked with `HEAD`, never gets there.
+pub fn stream_file_then(file: File, len: u64, done: impl FnOnce() + Send + 'static) -> Body {
     let (tx, rx) = mpsc::channel::<std::io::Result<Bytes>>(4);
     tokio::task::spawn_blocking(move || {
         let mut file = file.take(len);
@@ -383,12 +412,15 @@ pub fn stream_file(file: File, len: u64) -> Body {
             )));
         }
     });
-    Body::new(FileBody { rx, len })
+    Body::new(FileBody { rx, len, left: len, done: Some(Box::new(done)) })
 }
 
 struct FileBody {
     rx: mpsc::Receiver<std::io::Result<Bytes>>,
     len: u64,
+    /// Bytes still to come.
+    left: u64,
+    done: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl http_body::Body for FileBody {
@@ -399,9 +431,17 @@ impl http_body::Body for FileBody {
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, std::io::Error>>> {
-        self.rx
-            .poll_recv(cx)
-            .map(|opt| opt.map(|res| res.map(Frame::data)))
+        let next = self.rx.poll_recv(cx);
+        if let Poll::Ready(Some(Ok(bytes))) = &next {
+            self.left = self.left.saturating_sub(bytes.len() as u64);
+            // Not at the end of the stream: with a known length nobody asks for more.
+            if self.left == 0
+                && let Some(done) = self.done.take()
+            {
+                done();
+            }
+        }
+        next.map(|opt| opt.map(|res| res.map(Frame::data)))
     }
 
     fn size_hint(&self) -> SizeHint {

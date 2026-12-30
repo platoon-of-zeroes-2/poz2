@@ -12,7 +12,6 @@
 //! exists once and works from both.
 
 pub(crate) mod flat;
-pub(crate) mod steel;
 mod whats_new;
 
 use bevy::app::AppExit;
@@ -22,7 +21,6 @@ use bevy::ui::widget::NodeImageMode;
 use poz2_net::SlotController;
 
 use self::flat::{FAINT, FlatButton, HAIRLINE, IVORY, Look, MATTE, TEXT, flat_button, flat_card, hairline, left_shade, paint_flat_buttons};
-use self::steel::light_steel_buttons;
 use self::whats_new::{LinkOpener, handle_community_links, spawn_whats_new};
 use crate::encyclopedia::BookButton;
 use crate::keybinds::KeybindOpenButton;
@@ -155,7 +153,7 @@ impl Plugin for MainMenuPlugin {
             )
             .add_systems(
                 Update,
-                (handle_community_links, light_steel_buttons, make_room.after(sync_search_bar))
+                (handle_community_links, make_room.after(sync_search_bar))
                     .after(handle_menu_buttons),
             )
             .add_systems(

@@ -13,6 +13,9 @@
 //! parties, the Rank 1-20 ladder in `<data-dir>/ladder.json` and the latest results in
 //! `<data-dir>/match_history.json`. `<data-dir>/identities.json` holds the players who proved
 //! their key; `poz2-web` writes it too, and changes take effect while the server runs.
+//! `<data-dir>/friends.json` holds who is friends with whom, and `<data-dir>/direct_messages.json`
+//! the latest messages between friends. `<data-dir>/server_metrics.json` counts players, versions
+//! and matches by day ([`ServerMetrics`]); it names nobody.
 //!
 //! The two ports are all a server needs: the custom lobbies ([`CustomRooms`]) and every
 //! automatch are rooms on the session port ([`SessionHub`]), unless `--session-ports` gives each
@@ -27,7 +30,7 @@ use anyhow::Context;
 use clap::Parser;
 use poz2_net::{
     ArmySides, AutomatchConfig, CustomRooms, GeoIp, MapSides, MatchmakerConfig, MatchmakerServer, OPENING_HOLD_MS,
-    SessionConfig, SessionHub, TeamSize, matchmaker_addr_for,
+    ServerMetrics, SessionConfig, SessionHub, TeamSize, matchmaker_addr_for,
 };
 use poz2_sim::stats_hash::{OFFICIAL_VANILLA_STATS_HASH, short_hash};
 
@@ -217,6 +220,10 @@ fn main() -> anyhow::Result<()> {
     let data_dir = args.data_dir.clone().unwrap_or_else(default_server_data_dir);
     std::fs::create_dir_all(&data_dir)
         .with_context(|| format!("create {}", data_dir.display()))?;
+    let (metrics, trouble) = ServerMetrics::load_in(&data_dir);
+    for line in trouble {
+        println!("{line}");
+    }
     let cfg = SessionConfig {
         team_size: args.mode,
         grace_ms: args.grace_secs * 1000,
@@ -230,6 +237,7 @@ fn main() -> anyhow::Result<()> {
         army_sides: args.army_sides,
         spectator_delay_ticks: args.spectator_delay_secs.saturating_mul(u64::from(args.tick_hz.max(1))),
         opening_hold_ms: OPENING_HOLD_MS,
+        metrics: Some(metrics.clone()),
         ..SessionConfig::default()
     };
     let hub = SessionHub::bind(&args.bind)?;
@@ -253,6 +261,9 @@ fn main() -> anyhow::Result<()> {
             for line in mm.poll_log() {
                 println!("matchmaker: {line}");
             }
+        }
+        for line in metrics.save_due() {
+            println!("{line}");
         }
         thread::sleep(Duration::from_millis(250));
     }

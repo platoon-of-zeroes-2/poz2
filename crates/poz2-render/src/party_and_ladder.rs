@@ -6,8 +6,8 @@
 //!
 //! - **Party.** Two to four friends share a six-character code, pick their armies, say they
 //!   are ready, and the leader queues them for 2v2, 3v3 or 4v4. The server keeps them on one
-//!   team. The party stays together after the match. The War Room has a strip with the same
-//!   party in it ([`crate::lobby::friends_ui`]).
+//!   team. The party stays together after the match. The War Room has a line with the same
+//!   party on it ([`crate::lobby::friends_ui`]).
 //! - **Friends.** Who waits for an answer, everybody on the friends list, what they are doing,
 //!   and an invitation a click away, in a drawer at the right edge.
 //! - **Leaderboards.** The best players of a queue, a search by name, and the latest matches,
@@ -25,7 +25,7 @@ use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 use poz2_map::MapCatalogEntry;
 use poz2_net::{
-    DirectoryMsg, LADDER_FACTIONS, LadderStanding, LiveMatch, MAX_PARTY, MatchRecord, PARTY_CODE_LEN, PartyMember,
+    DirectoryMsg, LADDER_FACTIONS, LadderStanding, LiveMatch, MAX_DIRECT_MESSAGE_CHARS, MAX_PARTY, MatchRecord, PARTY_CODE_LEN, PartyMember,
     PartyView, SearchOptions, TeamSize, faction_label, normalize_party_code, position_label, session_addr_on,
 };
 
@@ -83,6 +83,8 @@ pub enum Field {
     PartyCode,
     PlayerName,
     FriendName,
+    /// The next message to a friend.
+    Message,
 }
 
 /// What the three panels know. Part of [`OnlineState`].
@@ -175,7 +177,7 @@ impl SocialState {
 
     pub(crate) fn close_drawer(&mut self) {
         (self.drawer, self.drawer_under) = (false, None);
-        self.typing = self.typing.filter(|field| *field != Field::FriendName);
+        self.typing = self.typing.filter(|field| !matches!(field, Field::FriendName | Field::Message));
     }
 }
 
@@ -185,7 +187,12 @@ pub(crate) fn open_sheet(online: &mut OnlineState, lobby: &mut LobbyState, sheet
     leave_other_fields(online, lobby);
     online.social.typing = None;
     if sheet == Sheet::Friends {
-        online.social.open_drawer(DrawerTab::Friends);
+        // Straight to what a friend has written.
+        let news = online.social.friends.mail.unread() > 0;
+        if news {
+            online.social.friends.mail.turn_to_news();
+        }
+        online.social.open_drawer(if news { DrawerTab::Messages } else { DrawerTab::Friends });
     } else {
         online.social.open = Some(sheet);
         online.social.drawer_under = Some(sheet);
@@ -495,6 +502,7 @@ fn watch(online: &mut OnlineState, lobby: &mut LobbyState, index: usize) {
     request_session(lobby, addr, row.listing.team_size(), true, Some(row.listing.room_id.clone()));
     online.social.open = None;
     online.automatch_open = false;
+    online.veto_modal_open = false;
     online.browser_open = false;
     online.host_status = match live.starts_in_secs() {
         0 => format!("Watching {} on {}...", map_title(&lobby.catalog, &row.listing.map), row.server_name),
@@ -554,9 +562,11 @@ fn live_side(live: &LiveMatch, team: usize) -> String {
 /// Texts the panels fill in.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SocialText {
-    /// `PARTY  2/4`.
-    PartyCount,
-    /// Everybody in the party on one line, or how to get into one.
+    /// `SQUAD \u{b7} 2/4`.
+    SquadCount,
+    /// The way into a party by its code, or to the one there is.
+    SquadDoor,
+    /// The party's code and everybody in it on one line, or how the last try to get into one went.
     PartyMembers,
     PartyCode,
     TypedCode,
@@ -585,17 +595,10 @@ fn field_text(value: &str, typing: bool, hint: &str) -> (String, Color) {
     }
 }
 
-/// `Ann leads \u{b7} Ben is ready \u{b7} Cid is not ready`.
+/// `Code WMQ8KW \u{b7} Ann leads \u{b7} Ben is ready \u{b7} Cid is not ready`.
 fn members_line(online: &OnlineState) -> (String, Color) {
     let social = &online.social;
-    let Some(party) = &social.party else {
-        let line = if social.party_status.is_empty() {
-            "Invite a friend below, or open a party and send its code."
-        } else {
-            &social.party_status
-        };
-        return (line.to_string(), PAPER);
-    };
+    let Some(party) = &social.party else { return (social.party_status.clone(), PAPER) };
     let most = if party.members.len() > 2 { 12 } else { 20 };
     let of = |(i, m): (usize, &PartyMember)| {
         let name = clip_chars(&m.name, most);
@@ -605,7 +608,8 @@ fn members_line(online: &OnlineState) -> (String, Color) {
             (_, false) => format!("{name} not ready"),
         }
     };
-    (party.members.iter().enumerate().map(of).collect::<Vec<_>>().join(" \u{b7} "), PAPER)
+    let everybody = party.members.iter().enumerate().map(of);
+    (std::iter::once(format!("Code {}", party.code)).chain(everybody).collect::<Vec<_>>().join(" \u{b7} "), PAPER)
 }
 
 pub(crate) fn party_line(online: &OnlineState) -> (String, Color) {
@@ -658,8 +662,11 @@ fn social_text(online: &OnlineState, lobby: &LobbyState, live: &[(&BrowserRow, &
     let record = |i: u8| social.matches.get(usize::from(i));
     let coh2 = |i: u8| coh2_matches(online).get(usize::from(i).checked_sub(social.matches.len())?);
     match role {
-        SocialText::PartyCount => {
-            (format!("PARTY  {}/{MAX_PARTY}", social.party.as_ref().map_or(1, |p| p.members.len())), BRASS)
+        SocialText::SquadCount => {
+            (format!("SQUAD \u{b7} {}/{MAX_PARTY}", social.party.as_ref().map_or(1, |p| p.members.len())), PAPER)
+        }
+        SocialText::SquadDoor => {
+            (if social.party.is_some() { "PARTY" } else { "JOIN CODE" }.into(), PAPER)
         }
         SocialText::PartyMembers => members_line(online),
         SocialText::PartyCode => (social.party.as_ref().map(|p| p.code.clone()).unwrap_or_default(), GO_EDGE),
@@ -871,7 +878,7 @@ fn sheet(commands: &mut Commands, which: Sheet, title: &str, width: f32, body: i
 }
 
 /// A field to click and type in.
-pub(crate) fn text_field(p: &mut ChildBuilder<'_>, kind: SocialButton, role: SocialText, width: f32, height: f32) {
+fn text_field(p: &mut ChildBuilder<'_>, kind: SocialButton, role: SocialText, width: f32, height: f32) {
     p.spawn((
         Button,
         kind,
@@ -937,6 +944,7 @@ fn spawn_party_sheet(m: &mut ChildBuilder<'_>) {
         p.spawn(row(6.0)).with_children(|r| {
             button(r, SocialButton::PartyPaste, "PASTE CODE & JOIN", (), Val::Px(282.0), 44.0, 17.0, GO, GO_EDGE);
             text_field(r, SocialButton::PartyType, SocialText::TypedCode, 220.0, 44.0);
+            button(r, SocialButton::PartyJoin, "JOIN", (), Val::Px(120.0), 44.0, 17.0, ROW_BG, BRASS);
         });
     });
     m.spawn((column(8.0), SocialBlock::InParty)).with_children(|p| {
@@ -975,7 +983,8 @@ fn spawn_party_sheet(m: &mut ChildBuilder<'_>) {
                 }
             });
             v.spawn(row(4.0)).with_children(|r| {
-                text(r, "", 13.0, BRASS, Some(190.0), M78Text::AmVetoTitle);
+                text(r, "MAP VETOES", 13.0, BRASS, Some(90.0), ());
+                text(r, "", 13.0, BRASS, Some(96.0), M78Text::AmVetoTitle);
                 for (i, mode) in TeamSize::AUTOMATCH.into_iter().enumerate() {
                     let tab = M78Button::AmVetoTab(i as u8);
                     button(r, tab, mode.label(), (), Val::Px(70.0), 26.0, 13.0, ROW_BG, STEEL_EDGE);
@@ -984,7 +993,7 @@ fn spawn_party_sheet(m: &mut ChildBuilder<'_>) {
             v.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: Val::Px(4.0), row_gap: Val::Px(4.0), ..default() })
                 .with_children(|grid| {
                     for i in 0..VETO_BUTTONS as u8 {
-                        let label = M78Text::AmVeto(i);
+                        let label = M78Text::PartyVeto(i);
                         button(grid, M78Button::AmVeto(i), "", label, Val::Px(213.0), 26.0, 11.0, ROW_BG, STEEL_EDGE);
                     }
                 });
@@ -1243,6 +1252,7 @@ fn type_into_sheets(
         Field::PartyCode => (&mut online.social.code, PARTY_CODE_LEN + 1),
         Field::PlayerName => (&mut online.social.search, 32),
         Field::FriendName => (&mut online.social.friends.typed, 32),
+        Field::Message => (&mut online.social.friends.mail.typed, MAX_DIRECT_MESSAGE_CHARS),
     };
     let before = value.clone();
     for event in typed.read().filter(|e| e.state == ButtonState::Pressed) {
@@ -1260,15 +1270,20 @@ fn type_into_sheets(
         }
     }
     if *value != before {
-        *value = value.chars().filter(|c| !c.is_control()).take(most).collect();
+        // A pasted message may have had several lines.
+        let line = value.replace(['\n', '\t'], " ");
+        // Messages that came back together may be longer; nothing of them is cut off.
+        let most = most.max(before.chars().count());
+        *value = line.chars().filter(|c| !c.is_control()).take(most).collect();
         match field {
             Field::PartyCode => value.make_ascii_uppercase(),
             Field::PlayerName => online.social.search_typed = Some(Instant::now()),
-            Field::FriendName => {}
+            Field::FriendName | Field::Message => {}
         }
     }
     if enter {
-        online.social.typing = None;
+        // The next message can be written at once.
+        online.social.typing = online.social.typing.filter(|field| *field == Field::Message);
         match field {
             Field::PartyCode => {
                 let code = online.social.code.clone();
@@ -1279,6 +1294,7 @@ fn type_into_sheets(
                 let name = online.social.friends.typed.clone();
                 friends_ui::add_friend(online, &mut lobby, &name);
             }
+            Field::Message => friends_ui::send_message(online),
         }
     }
     send_paused_search(online);
@@ -1336,6 +1352,7 @@ fn button_look(online: &OnlineState, live: &[(&BrowserRow, &LiveMatch)], b: Soci
     let go = |can: bool, shown: bool| if can { (GO, GO_EDGE, shown) } else { (OFF_BG, STEEL_EDGE, shown) };
     let waiting = online.dialing();
     match b {
+        SocialButton::Open(Sheet::Friends) if social.drawer_open() => (BRASS_DIM, BRASS, true),
         SocialButton::Open(_) => (ROW_BG, BRASS, true),
         SocialButton::PartyMode(i) => {
             let current = social.party.as_ref().map_or(social.new_party_mode, |p| p.mode);
@@ -1509,6 +1526,14 @@ pub(crate) mod tests {
         seen.map(|e| app.world().get::<Text>(e).unwrap().0.clone()).filter(|t| !t.is_empty()).collect()
     }
 
+    /// What shows of a text in a list that has been rolled up.
+    fn below_the_top(world: &World, e: Entity, rect: Rect) -> Option<Rect> {
+        let k = world.get::<ComputedNode>(e)?.inverse_scale_factor();
+        let clip = world.get::<bevy::ui::CalculatedClip>(e).filter(|c| c.clip.height() > 0.0);
+        let top = clip.map_or(rect.min.y, |c| rect.min.y.max(c.clip.min.y * k));
+        (rect.max.y > top + 0.5).then_some(Rect { min: Vec2::new(rect.min.x, top), max: rect.max })
+    }
+
     pub(crate) fn check_layout(app: &mut App, what: &str) {
         settle(app);
         let size = app.world_mut().query::<&Window>().single(app.world()).size();
@@ -1526,7 +1551,7 @@ pub(crate) mod tests {
         let texts: Vec<(Entity, Rect)> = with::<Text>(app)
             .into_iter()
             .filter(|e| shown(app.world(), *e) && !app.world().get::<Text>(*e).unwrap().0.is_empty())
-            .filter_map(|e| Some((e, rect_of(app.world(), e)?)))
+            .filter_map(|e| Some((e, below_the_top(app.world(), e, rect_of(app.world(), e)?)?)))
             .collect();
         for (i, (e, rect)) in texts.iter().enumerate() {
             let line = &app.world().get::<Text>(*e).unwrap().0;
@@ -1536,8 +1561,9 @@ pub(crate) mod tests {
                 let k = app.world().get::<ComputedNode>(*e).unwrap().inverse_scale_factor();
                 assert!(rect.max.y <= clip.clip.max.y * k + 1.5, "{what}: '{line}' cut off below");
             }
-            for (_, other) in &texts[i + 1..] {
-                assert!(!overlap(*rect, *other), "{what}: '{line}' overlaps {other:?}");
+            for (e, other) in &texts[i + 1..] {
+                let under = &app.world().get::<Text>(*e).unwrap().0;
+                assert!(!overlap(*rect, *other), "{what}: '{line}' {rect:?} overlaps '{under}' {other:?}");
             }
         }
         assert_eq!(cut_texts(app), Vec::<String>::new(), "{what}");

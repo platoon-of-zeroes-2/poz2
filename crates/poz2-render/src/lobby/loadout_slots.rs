@@ -2,8 +2,8 @@
 //! look like the tiles on a seat, what empties one of them, and the flat frame and scroll rail
 //! of the window round it all. [`super::loadout_drag`] carries cards between them.
 
-use super::hints::Hint;
 use super::*;
+use bevy::ui::RelativeCursorPosition;
 
 /// The dark over the whole screen: no line of the main menu is read beside the window.
 pub(super) const SCRIM: Color = Color::srgba(0.02, 0.02, 0.025, 0.95);
@@ -17,6 +17,8 @@ const HAIRLINE: Color = Color::srgba(0.93, 0.90, 0.82, 0.16);
 const SLOT_H: f32 = 86.0;
 const PORTRAIT: f32 = 60.0;
 const ICON: f32 = 48.0;
+/// An army's badge in the bar over them.
+const BADGE: f32 = 40.0;
 
 /// Width of the rail beside the cards. The room is kept while the rail is hidden, so the cards
 /// never move because of it.
@@ -89,10 +91,10 @@ pub(super) fn scrim_node() -> Node {
     }
 }
 
-/// Matte slate in a one-pixel line. [`NoChrome`]: the retail window plate has a second frame
-/// baked into it, which ran through the first and last words of every row.
+/// Matte slate in a one-pixel line. No plate: the retail one has a second frame baked into it,
+/// which ran through the first and last words of every row. A flat theme has no box here at all.
 pub(super) fn frame() -> impl Bundle {
-    (loadout_modal_frame_node(), NoChrome, BackgroundColor(crate::gui::OPTIONS_SLATE), BorderColor(WEATHERED_STEEL))
+    (loadout_modal_frame_node(), SteelBox::plain(), ThemeRoot, DarkGround, BackgroundColor(crate::gui::OPTIONS_SLATE), BorderColor(WEATHERED_STEEL))
 }
 
 /// Modal column. The percent height is the bound; `min_height: 0` lets the
@@ -114,33 +116,106 @@ pub(super) fn loadout_modal_frame_node() -> Node {
     }
 }
 
-/// The title, what the open list holds, and the way out.
+/// The title, the two lists, what the open one holds, and the way out.
 pub(super) fn spawn_header(modal: &mut ChildBuilder<'_>) {
     modal.spawn(Node { flex_shrink: 0.0, ..row_node(20.0) }).with_children(|line| {
-        heading(line, "COMMANDER & INTEL BULLETINS");
+        label(line, "LOADOUTS", 30.0, PAPER);
+        line.spawn(Node { column_gap: Val::Px(4.0), flex_shrink: 0.0, ..default() }).with_children(|tabs| {
+            war_room::segment(tabs, (LobbyButton::LoadoutTab(0), Chrome::Auto), "COMMANDERS", Val::Px(150.0), 40.0, 21.0);
+            war_room::segment(tabs, (LobbyButton::LoadoutTab(1), Chrome::Auto), "INTEL BULLETINS", Val::Px(172.0), 40.0, 21.0);
+        });
         line.spawn(Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), ..default() })
-            .with_children(|count| plain_text(count, "", 12.0, MUTED, LobbyTextRole::LoadoutCount));
-        spawn_button(line, LobbyButton::CloseLoadout, "Close", None, Val::Px(120.0), 36.0, 14.0, ROW_BG, BRASS);
+            .with_children(|count| plain_text(count, "", 14.0, MUTED, LobbyTextRole::LoadoutCount));
+        spawn_button(line, (LobbyButton::CloseLoadout, ThemedButton::Tool), "CLOSE", None, Val::Px(84.0), 36.0, 18.0, ROW_BG, BRASS);
     });
 }
 
-/// The card under the pointer in words, over the last thing that happened. As high with one line
-/// as with two: the cards above stay where they are.
-pub(super) fn spawn_footer(modal: &mut ChildBuilder<'_>) {
-    modal
-        .spawn(Node {
-            width: Val::Percent(100.0),
-            height: Val::Px(46.0),
-            flex_shrink: 0.0,
-            flex_direction: FlexDirection::Column,
-            justify_content: JustifyContent::SpaceBetween,
-            overflow: Overflow::clip(),
-            ..default()
-        })
-        .with_children(|foot| {
-            spawn_loadout_detail(foot, LobbyTextRole::LoadoutDetail);
-            plain_text(foot, LOADOUT_HINT, 12.0, MUTED, LobbyTextRole::LoadoutHint);
+/// Whose loadout it is, and the profile it is kept in.
+pub(super) fn spawn_army_bar(modal: &mut ChildBuilder<'_>) {
+    modal.spawn(Node { flex_shrink: 0.0, ..row_node(8.0) }).with_children(|line| {
+        line.spawn(Node { column_gap: Val::Px(4.0), flex_shrink: 0.0, ..default() }).with_children(|armies| {
+            for (index, faction) in Faction::all().into_iter().enumerate() {
+                spawn_army_badge(armies, index as u8, poz2_net::ladder::faction_label(faction.code()));
+            }
         });
+        let rest = Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), justify_content: JustifyContent::FlexEnd, ..default() };
+        line.spawn(rest).with_children(|cell| label(cell, "Every army's picks save automatically.", 13.0, MUTED));
+        let (cycle, named) = (LobbyTextRole::ProfileName, LobbyTextRole::ProfileSaveAs);
+        spawn_profile_pick(line, LobbyButton::ProfileCycle, "Profile: Default", cycle, 200.0);
+        spawn_profile_pick(line, LobbyButton::ProfileSaveAs, "Save Profile As...", named, 220.0);
+    });
+}
+
+fn spawn_profile_pick(line: &mut ChildBuilder<'_>, button: LobbyButton, label: &str, role: LobbyTextRole, width: f32) {
+    let node = Node { overflow: Overflow::clip(), ..pick_node(Val::Px(width), 4.0) };
+    line.spawn((Button, button, ThemedButton::Pick, node, BackgroundColor(ROW_BG), BorderColor(STEEL_EDGE), FocusPolicy::Block))
+        .with_children(|b| pick_label(b, label, PICK_FONT, role));
+}
+
+/// What an army of the bar is told by: its badge, or its name where the game's pictures are missing.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ArmyBadge {
+    Picture(u8),
+    Name,
+}
+
+fn spawn_army_badge(armies: &mut ChildBuilder<'_>, index: u8, name: &str) {
+    let node = Node {
+        min_width: Val::Px(64.0),
+        height: Val::Px(50.0),
+        justify_content: JustifyContent::Center,
+        align_items: AlignItems::Center,
+        padding: UiRect::horizontal(Val::Px(8.0)),
+        border: UiRect::bottom(Val::Px(3.0)),
+        flex_shrink: 0.0,
+        ..default()
+    };
+    let flat = (BackgroundColor(ROW_BG), BorderColor(STEEL_EDGE), FocusPolicy::Block);
+    armies.spawn((Button, LobbyButton::LoadoutArmy(index), ThemedButton::Crest, Hint::line(name), node, flat)).with_children(|army| {
+        let picture = Node { width: Val::Px(BADGE), height: Val::Px(BADGE), flex_shrink: 0.0, display: Display::None, ..default() };
+        army.spawn((ArmyBadge::Picture(index), ImageNode::default(), picture, FocusPolicy::Pass, PickingBehavior::IGNORE));
+        army.spawn((
+            ArmyBadge::Name,
+            Text::new(name),
+            TextFont { font_size: 17.0, ..default() },
+            TextColor(PAPER),
+            Face::Strong,
+            Node::default(),
+            FocusPolicy::Pass,
+            PickingBehavior::IGNORE,
+        ));
+    });
+}
+
+/// Put the retail badges on the army bar, dimmed but for the army that is looked at.
+pub(crate) fn dress_army_badges(
+    state: Res<LobbyState>,
+    icons: Option<Res<UiIconBank>>,
+    armies: Query<&Interaction, With<LobbyButton>>,
+    mut badges: Query<(&ArmyBadge, &Parent, &mut Node, Option<&mut ImageNode>)>,
+) {
+    if !state.loadout_open {
+        return;
+    }
+    let badge = |army: Faction| faction_crest_symbol(army.code(), false);
+    let icons = icons.as_deref().filter(|icons| Faction::all().into_iter().all(|army| icons.get(badge(army)).is_some()));
+    for (part, army, mut node, image) in &mut badges {
+        set_display(&mut node, matches!(part, ArmyBadge::Picture(_)) == icons.is_some());
+        let (&ArmyBadge::Picture(index), Some(icons), Some(mut image)) = (part, icons, image) else { continue };
+        let Some(&faction) = Faction::all().get(usize::from(index)) else { continue };
+        apply_icon_symbol(&mut image, icons, Some(badge(faction)));
+        let over = armies.get(army.get()).is_ok_and(|pointer| *pointer != Interaction::None);
+        let tint = Color::WHITE.with_alpha(if faction == local_faction(&state) { 1.0 } else if over { 0.8 } else { 0.42 });
+        if image.color != tint {
+            image.color = tint;
+        }
+    }
+}
+
+/// The last thing that happened, or how it is done.
+pub(super) fn spawn_footer(modal: &mut ChildBuilder<'_>) {
+    let node = Node { width: Val::Percent(100.0), height: Val::Px(20.0), flex_shrink: 0.0, overflow: Overflow::clip(), ..default() };
+    modal.spawn(node).with_children(|foot| plain_text(foot, LOADOUT_HINT, 14.0, MUTED, LobbyTextRole::LoadoutHint));
 }
 
 // ---------------------------------------------------------------------------------------
@@ -178,7 +253,7 @@ fn spawn_slot_group(bar: &mut ChildBuilder<'_>, title: &str, first: u8) {
         ..default()
     })
     .with_children(|group| {
-        label(group, title, 12.0, BRASS);
+        label(group, title, 16.0, BRASS);
         group.spawn(row_node(8.0)).with_children(|row| {
             for which in first..first + 3 {
                 spawn_slot(row, which);
@@ -192,7 +267,7 @@ fn spawn_slot(row: &mut ChildBuilder<'_>, which: u8) {
     row.spawn((
         Button,
         LobbyButton::EquippedSlot(which),
-        Hint::default(),
+        ThemedButton::Card(Side::Neutral),
         Chrome::Slot(Side::Neutral),
         Node {
             flex_grow: 1.0,
@@ -224,12 +299,13 @@ fn spawn_slot(row: &mut ChildBuilder<'_>, which: u8) {
             FocusPolicy::Pass,
         ))
         .with_children(|lines| {
-            label(lines, &format!("SLOT {}", which % 3 + 1), 10.0, MUTED);
+            label(lines, &format!("SLOT {}", which % 3 + 1), 12.0, MUTED);
             lines.spawn((
                 Text::new(""),
-                TextFont { font_size: 12.0, ..default() },
+                TextFont { font_size: 15.0, ..default() },
                 TextLayout::new(JustifyText::Left, LineBreak::WordBoundary),
                 TextColor(PAPER),
+                Face::Strong,
                 LobbyTextRole::EquippedSlotText(which),
                 BodyText,
                 Node { width: Val::Percent(100.0), flex_shrink: 0.0, ..default() },
@@ -326,37 +402,6 @@ pub(super) fn swap_slots(state: &mut LobbyState, from: u8, to: u8) {
     say(state, format!("{name} moved to Slot {}.", b + 1));
 }
 
-/// What a slot says under the pointer. The five abilities of a commander are on the big card.
-fn slot_hint(state: &LobbyState, which: u8) -> Hint {
-    match slot_entry(state, which) {
-        Some(LoadoutEntry::Commander(row)) => Hint::new(
-            roster_text(row.name),
-            "Click, then pick a commander, or drag one here. Drag this one to another slot to swap them. \
-             Right-click brings the army's own commander back.",
-        ),
-        Some(LoadoutEntry::RetailBulletin(row, support)) => {
-            let inert = support.inert_reason().map(|why| format!("\n{why}")).unwrap_or_default();
-            Hint::new(
-                roster_text(row.name),
-                format!("{}{inert}\nDrag it to another slot to swap them. Right-click empties the slot.", roster_text(row.effect)),
-            )
-        }
-        None => Hint::new("Empty slot", "Drag a bulletin here, or click the slot and then a bulletin."),
-    }
-}
-
-/// Keep the slots' hints true, and quiet while something is carried over them.
-pub(crate) fn tell_slot_hints(state: Res<LobbyState>, mut slots: Query<(&LobbyButton, &mut Hint)>) {
-    if !state.loadout_open {
-        return;
-    }
-    for (button, mut hint) in &mut slots {
-        let LobbyButton::EquippedSlot(which) = *button else { continue };
-        let carrying = loadout_drag::drag_open(&state);
-        hint.set_if_neq(if carrying { Hint::default() } else { slot_hint(&state, which) });
-    }
-}
-
 // ---------------------------------------------------------------------------------------
 // Scrolling
 // ---------------------------------------------------------------------------------------
@@ -367,44 +412,44 @@ pub(crate) struct RailTrack;
 #[derive(Component)]
 pub(crate) struct RailThumb;
 
-/// The way up and down beside the cards, for a mouse without a wheel. All of it is hidden while
-/// every card is in view.
+/// Where in the list the cards on show are, for a mouse without a wheel too: a press or a drag on
+/// it goes there. Hidden while every card is in view.
 pub(super) fn spawn_rail(parent: &mut ChildBuilder<'_>) {
-    parent
-        .spawn(Node {
-            width: Val::Px(RAIL_W),
+    let place = Node { width: Val::Px(RAIL_W), height: Val::Percent(100.0), flex_shrink: 0.0, ..default() };
+    parent.spawn(place).with_children(|place| {
+        // The line is thin; what answers the pointer is as wide as the rail's place.
+        let node = Node {
+            width: Val::Percent(100.0),
             height: Val::Percent(100.0),
-            min_height: Val::Px(0.0),
-            flex_shrink: 0.0,
-            flex_direction: FlexDirection::Column,
-            align_items: AlignItems::Center,
-            row_gap: Val::Px(6.0),
+            justify_content: JustifyContent::Center,
+            display: Display::None,
             ..default()
-        })
-        .with_children(|rail| {
-            let width = Val::Px(RAIL_W);
-            spawn_button(rail, LobbyButton::LoadoutScrollUp, "Up", None, width, 26.0, 11.0, ROW_BG, BRASS);
-            rail.spawn((
-                RailTrack,
-                Node {
-                    width: Val::Px(6.0),
-                    flex_grow: 1.0,
-                    flex_basis: Val::Px(0.0),
-                    min_height: Val::Px(0.0),
-                    display: Display::None,
-                    ..default()
-                },
-                BackgroundColor(HAIRLINE),
-            ))
-            .with_children(|track| {
-                track.spawn((
-                    RailThumb,
-                    Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), ..default() },
-                    BackgroundColor(BRASS),
-                ));
+        };
+        let flat = (BackgroundColor(Color::NONE), BorderColor(Color::NONE), FocusPolicy::Block);
+        place
+            .spawn((Button, LobbyButton::LoadoutRail, ThemedButton::Bare, RelativeCursorPosition::default(), node, flat))
+            .with_children(|rail| {
+                let node = Node { width: Val::Px(4.0), height: Val::Percent(100.0), ..default() };
+                rail.spawn((RailTrack, node, BackgroundColor(HAIRLINE), FocusPolicy::Pass)).with_children(|track| {
+                    let node = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), ..default() };
+                    track.spawn((RailThumb, node, BackgroundColor(BRASS), FocusPolicy::Pass));
+                });
             });
-            spawn_button(rail, LobbyButton::LoadoutScrollDown, "Down", None, width, 26.0, 11.0, ROW_BG, BRASS);
-        });
+    });
+}
+
+/// While the rail is held, bring the part of the list the pointer is at into the middle.
+pub(crate) fn drag_loadout_rail(mut state: ResMut<LobbyState>, rails: Query<(&LobbyButton, &Interaction, &RelativeCursorPosition)>) {
+    let held = |(button, pointer, _): &(&LobbyButton, &Interaction, &RelativeCursorPosition)| {
+        **button == LobbyButton::LoadoutRail && **pointer == Interaction::Pressed
+    };
+    let Some(at) = rails.iter().find(held).and_then(|(.., at)| at.normalized).filter(|at| at.y.is_finite()) else { return };
+    if !state.loadout_open {
+        return;
+    }
+    let ScrollView { limit, height, .. } = state.loadout_picker.view;
+    let goal = (at.y * (height + limit) - height / 2.0).clamp(0.0, limit);
+    state.loadout_picker.scroll_to = Some(goal);
 }
 
 /// Send the cards `by` px further and carry them towards where they are sent. The end is looked
@@ -436,16 +481,12 @@ pub(super) fn scroll_cards(state: &mut LobbyState, panes: &mut LobbyPaneUi, by: 
     }
 }
 
-/// Show the rail while there is something to scroll to, and on it the part in view.
+/// Show the part in view on the rail.
 pub(crate) fn sync_loadout_rail(
     state: Res<LobbyState>,
-    mut tracks: Query<&mut Node, (With<RailTrack>, Without<RailThumb>)>,
     mut thumbs: Query<&mut Node, With<RailThumb>>,
 ) {
     let ScrollView { offset, limit, height } = state.loadout_picker.view;
-    for mut track in &mut tracks {
-        set_display(&mut track, state.loadout_picker.overflows());
-    }
     let whole = (height + limit).max(1.0);
     let (top, size) = (Val::Percent(100.0 * offset / whole), Val::Percent(100.0 * height / whole));
     for mut thumb in &mut thumbs {

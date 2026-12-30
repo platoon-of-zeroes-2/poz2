@@ -214,6 +214,7 @@ impl OpenSheets<'_> {
         }
         online.browser_open = false;
         online.automatch_open = false;
+        online.veto_modal_open = false;
         online.social.open = None;
         close_lobby_sheets(lobby);
     }

@@ -10,6 +10,7 @@
 #   Create-Desktop-Shortcut.ps1       makes desktop and Start menu shortcuts
 #   poz2.iss                          Inno Setup script for a one-click installer
 #   README-WINDOWS.txt, LICENSE.txt
+#   OFL-Barlow.txt                    licence of the fonts inside poz2-client.exe
 #
 #   --skip-build   package the binaries that are already built
 #   --bin-dir dir  take poz2-client.exe and poz2.exe from dir; builds nothing
@@ -32,7 +33,7 @@ while [[ $# -gt 0 ]]; do
         --bin-dir) BIN_DIR="${2:?--bin-dir needs a folder}"; shift 2 ;;
         --out-dir) OUT_DIR="${2:?--out-dir needs a folder}"; shift 2 ;;
         --dry-run) DRY_RUN=1; shift ;;
-        -h|--help) sed -n '2,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "package-windows: unknown option $1" >&2; exit 2 ;;
     esac
 done
@@ -40,7 +41,7 @@ done
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -n1)"
 [[ -n "$VERSION" ]] || { echo "package-windows: no version in Cargo.toml" >&2; exit 1; }
 NAME="poz2-$VERSION-windows-x86_64"
-ALLOWED=(poz2-client.exe poz2.exe Create-Desktop-Shortcut.ps1 poz2.iss README-WINDOWS.txt LICENSE.txt)
+ALLOWED=(poz2-client.exe poz2.exe Create-Desktop-Shortcut.ps1 poz2.iss README-WINDOWS.txt LICENSE.txt OFL-Barlow.txt)
 FORBIDDEN_RE='\.(sga|rgd|sgb|rgt|rgm|rga|rgo|rec|dds|tga|wav|ogg|mp3|wem|smf|ucs|module|bnk|fda|gfx|lua|scar|bik|usm|ttf|png|jpg|dll)$'
 
 if [[ -z "$BIN_DIR" ]]; then
@@ -78,6 +79,7 @@ done
 # Notepad and old PowerShell want CRLF line ends.
 crlf() { sed 's/\r$//; s/$/\r/'; }
 crlf < "$ROOT/LICENSE" > "$STAGE/LICENSE.txt"
+crlf < "$ROOT/crates/poz2-render/assets/fonts/OFL-Barlow.txt" > "$STAGE/OFL-Barlow.txt"
 sed "s/#define AppVersion \"0\.0\.0\"/#define AppVersion \"$VERSION\"/" "$ROOT/packaging/windows/poz2.iss" | crlf > "$STAGE/poz2.iss"
 grep -qF "#define AppVersion \"$VERSION\"" "$STAGE/poz2.iss" || { echo "package-windows: poz2.iss has no AppVersion line to fill" >&2; exit 1; }
 
@@ -158,6 +160,7 @@ SOURCE
 ------
 Free software under the GNU GPL, version 3 (LICENSE.txt). The source code is at
 https://github.com/platoon-of-zeroes-2/poz2 under the tag v$VERSION.
+The Barlow fonts in the menus are under the SIL Open Font License (OFL-Barlow.txt).
 poz2.iss builds an installer from this folder with Inno Setup:  iscc poz2.iss
 EOF
 

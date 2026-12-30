@@ -103,7 +103,7 @@ case "$cmd" in
     count=${#ids[@]}
     printf '# POZ2 bug inbox: %s report(s), status %s\n\n' "$count" "$status"
     printf 'Pulled %s into `%s` (one folder per report, plus `reports.json`).%s\n' \
-      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$INBOX" "${SITE:+ Board: $SITE/#board}"
+      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$INBOX" "${SITE:+ Board: $SITE/bugs#board}"
     ((count)) || { printf '\nNothing to triage.\n'; exit 0; }
     for id in "${ids[@]}"; do
       r=$(jq --arg id "$id" '.[] | select(.id == $id)' <<<"$json")

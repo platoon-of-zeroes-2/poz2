@@ -63,6 +63,7 @@ impl Player {
             .init_resource::<OptionsModalState>()
             .init_resource::<PauseMenuState>()
             .init_resource::<GlobalVolume>()
+            .insert_resource(MenuThemes::new(7))
             .insert_resource(KeybindConfig::load_from(&dir.join("keybinds.json")))
             .insert_resource(crate::qol_tests::sim_resource(crate::qol_tests::world()))
             .add_event::<GameSfx>()
@@ -72,6 +73,7 @@ impl Player {
                 (
                     handle_pause_menu,
                     handle_options_modal,
+                    crate::gui::sync_wallpaper_row,
                     crate::apply_game_options,
                     sync_responsive_ui_scale,
                     handle_keybind_modal,
@@ -278,6 +280,70 @@ fn discard_puts_back_what_the_window_changed_and_only_that() {
     assert_eq!(p.get::<LobbyState>().camera_face_battlefield(), want.faces_battlefield);
     assert_eq!((p.get::<UiScale>().0, p.get::<GlobalVolume>().volume.get()), (scale, volume), "live effects too");
     assert_eq!(p.files(), want);
+}
+
+/// The words on the button of the wallpaper lines.
+fn wallpaper_says(p: &mut Player, what: crate::gui::WallpaperText) -> String {
+    let world = p.app.world_mut();
+    let mut texts = world.query::<(&crate::gui::WallpaperText, &Text)>();
+    texts.iter(world).find(|(is, _)| **is == what).unwrap().1.0.clone()
+}
+
+#[test]
+fn the_wallpaper_is_chosen_like_any_other_option() {
+    use crate::gui::WallpaperText::{Name, Shuffle};
+    let mut p = Player::new("wallpaper", 1920.0, 1080.0);
+    let before = p.files();
+    p.open_options();
+    let drawn = p.get::<MenuThemes>().shown(p.get::<GameOptions>()).slug.clone();
+    assert_eq!(wallpaper_says(&mut p, Shuffle), "On");
+
+    p.press(OptionsModalBtn::NextWallpaper);
+    let next = p.get::<GameOptions>().menu_theme.clone();
+    assert_ne!(next, drawn);
+    let name = p.get::<MenuThemes>().shown(p.get::<GameOptions>()).name();
+    assert_eq!(wallpaper_says(&mut p, Name), name);
+    assert_eq!(wallpaper_says(&mut p, Shuffle), "Off", "one that was picked stays");
+    assert_eq!(p.files(), before, "nothing is written yet");
+
+    p.press(OptionsModalBtn::Cancel);
+    assert_eq!(p.options_window(), (true, true), "it counts as a change");
+    p.answer(UnsavedIn::Options, UnsavedChoice::Discard);
+    assert_eq!(p.get::<GameOptions>().menu_theme, before.options.menu_theme);
+
+    p.open_options();
+    p.press(OptionsModalBtn::PrevWallpaper);
+    p.press(OptionsModalBtn::ShuffleWallpaper);
+    assert_eq!(p.get::<GameOptions>().menu_theme, crate::menu_themes::AUTO);
+    p.press(OptionsModalBtn::ShuffleWallpaper);
+    let kept = p.get::<GameOptions>().menu_theme.clone();
+    p.press(OptionsModalBtn::SaveAndClose);
+    assert_eq!(p.files().options.menu_theme, kept);
+}
+
+/// The Hotkeys tab opens the window of the hotkeys over Options, which waits as it was.
+#[test]
+fn hotkeys_come_back_to_the_options_they_were_opened_from() {
+    let mut p = Player::new("hotkeys-tab", 1920.0, 1080.0);
+    let volume = p.get::<GameOptions>().master_volume;
+    p.open_options();
+    p.press(OptionsModalBtn::Tab(OptionsTab::Audio));
+    p.press(OptionsModalBtn::Dec(OptionsRow::MasterVolume));
+    let lower = p.get::<GameOptions>().master_volume;
+    assert_ne!(lower, volume);
+
+    p.press(OptionsModalBtn::Hotkeys);
+    assert_eq!(p.hotkey_window(), (true, false));
+    assert_eq!(p.look::<OptionsModalRoot>(UnsavedIn::Options), (false, false), "one window at a time");
+    p.key(KeyCode::Escape);
+    assert_eq!(p.hotkey_window(), (false, false));
+    assert_eq!(p.options_window(), (true, false), "Escape closed the upper one alone");
+    let state = p.get::<OptionsModalState>();
+    assert_eq!((state.tab, state.dirty), (OptionsTab::Audio, true));
+    assert_eq!(p.get::<GameOptions>().master_volume, lower);
+
+    p.key(KeyCode::Escape);
+    assert_eq!(p.options_window(), (true, true), "and it still asks about its own changes");
 }
 
 #[test]

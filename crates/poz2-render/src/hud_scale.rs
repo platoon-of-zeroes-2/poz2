@@ -19,7 +19,7 @@ pub(crate) fn step_choice<T: Copy + PartialEq>(all: &[T], now: T, steps: i32, wr
     all[if wrap { (cur + steps).rem_euclid(n) } else { (cur + steps).clamp(0, n - 1) } as usize]
 }
 
-/// Options → HUD Scale. Percentages are of the automatic size, so 125% is a quarter bigger than
+/// Options → UI Scale. Percentages are of the automatic size, so 125% is a quarter bigger than
 /// `Auto` on every monitor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 pub enum HudScale {

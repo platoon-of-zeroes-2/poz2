@@ -51,6 +51,8 @@ pub mod pinned_infantry;
 #[cfg(test)]
 mod planted_guns_tests;
 pub mod shot_blockers;
+#[cfg(test)]
+mod shot_blockers_tests;
 pub mod situational_modifiers;
 #[cfg(test)]
 mod pickup_reaction_tests;

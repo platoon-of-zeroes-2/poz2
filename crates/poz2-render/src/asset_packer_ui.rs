@@ -447,6 +447,7 @@ pub(crate) fn spawn_pack_tip(row: &mut ChildBuilder<'_>) {
     row.spawn((
         PackTip,
         crate::ui_chrome::NoChrome,
+        crate::ui_theme::DarkGround,
         Node {
             position_type: PositionType::Absolute,
             left: Val::Px(0.0),
@@ -961,6 +962,7 @@ mod tests {
         let folder = Folder::new("tip");
         for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0)] {
             let mut app = app(&folder, w, h);
+            crate::ui_chrome_tests::set_in_steel(&mut app);
             spawn_screen(&mut app, |commands, _| spawn_options_modal(commands, &GameOptions::default()));
             let root = with::<OptionsModalRoot>(&mut app)[0];
             app.world_mut().get_mut::<Node>(root).unwrap().display = Display::Flex;

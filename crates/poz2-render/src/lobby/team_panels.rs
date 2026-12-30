@@ -20,6 +20,7 @@ use bevy::ui::widget::NodeImageMode;
 use super::hidden_armies::shown_team_side;
 use super::team_sides::TeamSide;
 use super::{LobbyRosterColumn, LobbyState};
+use crate::ui_theme::{UiTheme, riveted};
 
 /// Side of the grain tile, pixels (drawn 1:1).
 pub(crate) const TEAM_PANEL_TILE_PX: u32 = 64;
@@ -163,8 +164,9 @@ pub(crate) fn panel_vignette_node() -> Node {
 /// Keep each roster column's fill and grain on its team's current side, and its vignette
 /// (M81) drawn and over the part of the column in view.
 #[allow(clippy::type_complexity)]
-pub fn sync_team_panel_look(
+pub(crate) fn sync_team_panel_look(
     mut commands: Commands,
+    theme: Option<Res<UiTheme>>,
     lobby: Option<Res<LobbyState>>,
     mut images: ResMut<Assets<Image>>,
     mut tile: Local<Option<Handle<Image>>>,
@@ -173,17 +175,19 @@ pub fn sync_team_panel_look(
         (Entity, &LobbyRosterColumn, &mut BackgroundColor, Option<&mut ImageNode>, Option<&ScrollPosition>),
         Without<LobbyPanelVignette>,
     >,
-    mut vignettes: Query<(Entity, &Parent, &mut Node, Option<&ImageNode>), With<LobbyPanelVignette>>,
+    mut vignettes: Query<(Entity, &Parent, &mut Node, Option<&mut ImageNode>), With<LobbyPanelVignette>>,
 ) {
     let Some(lobby) = lobby else { return };
     if columns.is_empty() {
         return;
     }
+    let steel = riveted(theme.as_deref());
     let tile = tile.get_or_insert_with(|| images.add(team_panel_tile_image())).clone();
     for (entity, column, mut bg, image, _) in &mut columns {
         let side = shown_team_side(&lobby, column.0);
-        bg.set_if_neq(BackgroundColor(team_panel_base(side)));
-        let tint = team_panel_tint(side);
+        // A flat theme has no panel: the seats stand on the painting.
+        let (base, tint) = if steel { (team_panel_base(side), team_panel_tint(side)) } else { (Color::NONE, Color::NONE) };
+        bg.set_if_neq(BackgroundColor(base));
         match image {
             Some(mut image) => {
                 if image.color != tint {
@@ -201,9 +205,17 @@ pub fn sync_team_panel_look(
         }
     }
     for (entity, parent, mut node, image) in &mut vignettes {
-        if image.is_none() {
-            let shade = shade.get_or_insert_with(|| images.add(panel_vignette_image())).clone();
-            commands.entity(entity).insert(ImageNode { image: shade, ..default() });
+        let tint = if steel { Color::WHITE } else { Color::NONE };
+        match image {
+            Some(mut image) => {
+                if image.color != tint {
+                    image.color = tint;
+                }
+            }
+            None => {
+                let shade = shade.get_or_insert_with(|| images.add(panel_vignette_image())).clone();
+                commands.entity(entity).insert(ImageNode { image: shade, color: tint, ..default() });
+            }
         }
         // A scrolled column moves its children; the shade stays over the visible box.
         let scrolled = columns.get(parent.get()).ok().and_then(|c| c.4).map_or(0.0, |s| s.offset_y);

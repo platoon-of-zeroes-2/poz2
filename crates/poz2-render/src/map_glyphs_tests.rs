@@ -59,8 +59,8 @@ fn no_two_symbols_look_alike_at_any_size_they_are_shown_in() {
     }
 }
 
-/// The reason the corner minimap does not use the retail art: at its size a symbol has to stay
-/// solid, not fade into its plate.
+/// A stand-in for missing art stays solid at the size of the corner minimap and does not fade
+/// into its plate.
 #[test]
 fn a_symbol_is_solid_on_the_smallest_minimap() {
     for mark in UnitMark::ALL {
@@ -174,10 +174,10 @@ fn art(thin: bool) -> Image {
     crate::ui_chrome::ui_texture(36, 36, rgba, true)
 }
 
-/// On the tactical map a squad wears the symbol its blueprint names, once the game's art is
-/// there, and its class's until then.
+/// A squad wears the symbol its blueprint names, once the game's art is there, and its class's
+/// until then.
 #[test]
-fn a_squad_wears_its_own_retail_symbol_on_the_tactical_map() {
+fn a_squad_wears_its_own_retail_symbol() {
     let mut w = match_world();
     let id = squad_at(&mut w, 0, SquadRole::MachineGun, 0.0, 0.0);
     let sq = &w.squads[&id];
@@ -211,25 +211,29 @@ fn thin_art_is_drawn_bolder_and_solid_art_as_it_is() {
 }
 
 /// With the game installed: every squad's symbol is there and bright enough to read at the
-/// size the tactical map draws it in.
+/// size the tactical map draws it in, and on the corner minimap at every graphics quality.
 #[test]
-fn every_retail_symbol_reads_on_the_tactical_map() {
+fn every_retail_symbol_reads_on_both_maps() {
     let Some(retail) = crate::ui_chrome_tests::retail() else {
         return;
     };
-    let mut faint = Vec::new();
-    for unit in RETAIL_UNIT_IDENTITIES {
-        let Some((_, _, symbol)) = crate::gui::squad_retail_icons(unit.faction, unit.sbps, "") else {
-            continue;
-        };
-        let icon = retail.icons.get(symbol).unwrap_or_else(|| panic!("{}: no {symbol}", unit.sbps));
-        let art = SymbolArt::of(icon.width as usize, icon.height as usize, &icon.rgba).expect(symbol);
-        let mark = UnitMark::of_blueprint(unit);
-        let sprite = Sprite::draw(Glyph::Symbol(mark, symbol), 3.625, &HashMap::from([(symbol, art)]));
-        let white = sprite.texels.iter().filter(|t| t[3] >= 200).count();
-        if white < 40 {
-            faint.push(format!("{} ({symbol}): {white}", unit.sbps));
+    // Texels of a unit, and how many white ones the thinnest gun has to keep: the same share of
+    // its plate at every size.
+    for (k, least) in [(2.0, 12), (3.625, 40), (4.0, 48)] {
+        let mut faint = Vec::new();
+        for unit in RETAIL_UNIT_IDENTITIES {
+            let Some((_, _, symbol)) = crate::gui::squad_retail_icons(unit.faction, unit.sbps, "") else {
+                continue;
+            };
+            let icon = retail.icons.get(symbol).unwrap_or_else(|| panic!("{}: no {symbol}", unit.sbps));
+            let art = SymbolArt::of(icon.width as usize, icon.height as usize, &icon.rgba).expect(symbol);
+            let mark = UnitMark::of_blueprint(unit);
+            let sprite = Sprite::draw(Glyph::Symbol(mark, symbol), k, &HashMap::from([(symbol, art)]));
+            let white = sprite.texels.iter().filter(|t| t[3] >= 200).count();
+            if white < least {
+                faint.push(format!("{} ({symbol}): {white}", unit.sbps));
+            }
         }
+        assert!(faint.is_empty(), "at {k}: {faint:#?}");
     }
-    assert!(faint.is_empty(), "{faint:#?}");
 }

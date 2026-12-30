@@ -19,6 +19,7 @@ mod client;
 mod crowd;
 pub mod coh2_import;
 mod custom_rooms;
+mod direct_messages;
 pub mod default_server;
 pub mod directory;
 pub mod draft;
@@ -29,6 +30,7 @@ mod host;
 pub mod identity;
 pub mod ladder;
 pub mod matchmaker;
+pub mod metrics;
 mod outbox;
 #[cfg(feature = "p2p")]
 pub mod p2p;
@@ -57,6 +59,11 @@ pub use client::NetClient;
 pub use coh2_import::{Coh2Standings, parse_relic_personal_stat, rank_to_seed_elo};
 pub use custom_rooms::CustomRooms;
 pub use default_server::{DEFAULT_SERVER, default_server_addr};
+pub use direct_messages::{
+    DIRECT_MESSAGE_BURST, DIRECT_MESSAGE_WINDOW_MS, DIRECT_MESSAGES_FILE, DIRECT_MESSAGES_KEPT, DIRECT_MESSAGES_LISTED,
+    DIRECT_MESSAGES_PREVIEW, DIRECT_MESSAGES_SCHEMA, DirectConversation, DirectMessage, DirectMessageRefusal,
+    MAX_DIRECT_MESSAGE_CHARS,
+};
 pub use directory::{
     BrowserFilter, CommunityDirectory, CommunityServer, DirectoryMsg, LiveMatch, MatchKind, MatchListing, MatchStatus,
     ServerInfo, matchmaker_addr_for, normalize_matchmaker_addr, session_addr_on,
@@ -72,6 +79,7 @@ pub use ladder::{
     faction_label, normalize_faction, position_label, rank_from_elo, rank_title, team_win_probability,
 };
 pub use matchmaker::{DirectoryClient, MatchmakerConfig, MatchmakerServer, query_matches};
+pub use metrics::ServerMetrics;
 pub use draft::{
     DraftAction, DraftError, DraftMode, DraftOutcome, DraftPhase, DraftPlayer, DraftState,
     MAX_VETOES_PER_PLAYER, TeamSize, ranked_map_pool,

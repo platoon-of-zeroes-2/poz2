@@ -64,6 +64,7 @@ fn open(app: &mut App, layer: EscapeLayer) {
         Replays => res::<LobbyState>(app).replays_modal_open = true,
         MatchBrowser => res::<OnlineState>(app).browser_open = true,
         WarRoom => res::<OnlineState>(app).automatch_open = true,
+        MapVetoes => res::<OnlineState>(app).veto_modal_open = true,
         SocialSheet => res::<OnlineState>(app).social.open = Some(Sheet::Ladder),
         FriendsDrawer => res::<OnlineState>(app).social.open_drawer(crate::lobby::friends_ui::DrawerTab::Friends),
         SocialField => res::<OnlineState>(app).social.typing = Some(crate::party_and_ladder::Field::PlayerName),
@@ -94,14 +95,14 @@ fn open(app: &mut App, layer: EscapeLayer) {
 #[test]
 fn one_press_closes_one_window() {
     use EscapeLayer::*;
-    let over: [(&[EscapeLayer], &[EscapeLayer]); 6] = [
+    let over: [(&[EscapeLayer], &[EscapeLayer]); 7] = [
         // Straight from the main menu.
         (
             &[MenuCard],
             &[Mods, Replays, MatchBrowser, WarRoom, SocialSheet, FriendsDrawer, Loadout, Encyclopedia, ProfileSetup, PlayerCard],
         ),
         // From the War Room.
-        (&[WarRoom], &[Loadout, Encyclopedia, SocialSheet, FriendsDrawer, SocialField, PlayerCard]),
+        (&[WarRoom], &[MapVetoes, Loadout, Encyclopedia, SocialSheet, FriendsDrawer, SocialField, PlayerCard]),
         // In the lobby.
         (
             &[MatchLobby],
@@ -112,6 +113,7 @@ fn one_press_closes_one_window() {
         ),
         (&[MatchLobby, Loadout], &[LoadoutMenu, PlayerCard]),
         (&[WarRoom, Loadout], &[LoadoutMenu, Encyclopedia]),
+        (&[WarRoom, MapVetoes], &[FriendsDrawer, PlayerCard]),
         (&[WarRoom, SocialSheet, FriendsDrawer], &[SocialField, Loadout, Encyclopedia]),
     ];
     let mut app = menu();
@@ -148,6 +150,40 @@ fn the_war_room_is_left_last() {
         assert!(res::<MainMenu>(&mut app).shown && res::<LobbyState>(&mut app).open);
     }
     assert_eq!(app.world().resource::<Events<AppExit>>().len(), 0, "the menu's last Escape does not quit");
+}
+
+/// The maps to veto are put away before the War Room, and nothing leaves them open behind it.
+#[test]
+fn the_maps_to_veto_close_before_the_war_room() {
+    use EscapeLayer::*;
+    assert!(WarRoom < MapVetoes && MapVetoes < SocialSheet);
+    let mut app = menu();
+    let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
+    let mut press = |app: &mut App, b| crate::lobby::online::apply_online_button(&mut res::<OnlineState>(app), &mut state, b);
+    press(&mut app, M78Button::AmOpenVetoes);
+    assert_eq!(top(&mut app), None, "without the War Room there are no maps");
+    res::<OnlineState>(&mut app).automatch_open = true;
+    assert_eq!(top(&mut app), Some(MapVetoes));
+    escape(&mut app);
+    assert_eq!(top(&mut app), Some(WarRoom));
+    assert!(res::<OnlineState>(&mut app).automatch_open && !res::<OnlineState>(&mut app).veto_modal_open);
+    escape(&mut app);
+    assert_eq!(top(&mut app), None);
+    // However the War Room is left, it opens without them.
+    open(&mut app, WarRoom);
+    for leave in [M78Button::CloseAutomatch, M78Button::OpenAutomatch] {
+        press(&mut app, M78Button::AmOpenVetoes);
+        press(&mut app, leave);
+        assert!(!res::<OnlineState>(&mut app).veto_modal_open, "{leave:?}");
+    }
+    press(&mut app, M78Button::AmOpenVetoes);
+    go_home_now(&mut app);
+    assert!(!res::<OnlineState>(&mut app).veto_modal_open);
+}
+
+fn go_home_now(app: &mut App) {
+    let mut state = bevy::ecs::system::SystemState::<Windows>::new(app.world_mut());
+    state.get_mut(app.world_mut()).home();
 }
 
 /// The lobby goes back to the main menu, as its button does, and what is hosted stays up.
@@ -288,7 +324,8 @@ fn a_second_click_on_the_rail_closes_what_the_first_opened() {
 }
 
 /// Options and Hotkeys ask about changes that are not saved: the first Escape asks, the second
-/// goes on with the editing. The packer lies over Options and closes alone.
+/// goes on with the editing. The packer lies over Options and closes alone. Hotkeys, opened from
+/// Options, are the first to go.
 #[test]
 fn the_settings_windows_ask_and_close_one_at_a_time() {
     use EscapeLayer::*;
@@ -301,8 +338,10 @@ fn the_settings_windows_ask_and_close_one_at_a_time() {
     res::<OptionsModalState>(&mut app).open = true;
     res::<super::AssetPacker>(&mut app).open(std::path::Path::new("nowhere"), "english");
     assert_eq!(top(&mut app), Some(AssetPacker));
-    escape(&mut app);
-    assert_eq!(top(&mut app), Some(Options));
+    for want in [Hotkeys, Options] {
+        escape(&mut app);
+        assert_eq!(top(&mut app), Some(want));
+    }
 
     // `handle_options_modal` keeps this up to date; it does not run here.
     res::<OptionsModalState>(&mut app).dirty = true;
@@ -313,7 +352,7 @@ fn the_settings_windows_ask_and_close_one_at_a_time() {
     }
     escape(&mut app);
     res::<OptionsModalState>(&mut app).dirty = false;
-    for want in [Some(Hotkeys), Some(MatchRules), Some(MatchLobby), None] {
+    for want in [Some(MatchRules), Some(MatchLobby), None] {
         escape(&mut app);
         assert_eq!(top(&mut app), want);
     }

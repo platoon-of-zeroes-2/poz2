@@ -21,8 +21,9 @@ scripts/package-linux.sh              # build and write the archive
 ```
 
 The archive holds `poz2-client`, `poz2`, `platoon-of-zeroes-2.desktop`, an icon drawn for this
-project (`platoon-of-zeroes-2.svg`), `install.sh`, `README-LINUX.txt` and `LICENSE`. All but
-the binaries and the license are written by the script itself; edit them there.
+project (`platoon-of-zeroes-2.svg`), `install.sh`, `README-LINUX.txt`, `LICENSE` and
+`OFL-Barlow.txt`, the license of the fonts in the menus. All but the binaries and the licenses
+are written by the script itself; edit them there.
 
 `install.sh` needs no root. It copies the programs to `~/.local/share/platoon-of-zeroes-2`,
 links them into `~/.local/bin` and adds the menu entry in `~/.local/share/applications`. The
@@ -52,7 +53,8 @@ scripts/package-windows.sh
 ```
 
 The zip holds `poz2-client.exe`, `poz2.exe`, `Create-Desktop-Shortcut.ps1` (desktop and Start
-menu shortcuts), `poz2.iss`, `README-WINDOWS.txt` and `LICENSE.txt`.
+menu shortcuts), `poz2.iss`, `README-WINDOWS.txt`, `LICENSE.txt` and
+`OFL-Barlow.txt`.
 
 ### The one-click installer
 

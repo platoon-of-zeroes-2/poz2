@@ -11,15 +11,15 @@ use super::flat::{ACCENT, FAINT, IVORY, Look, TEXT, flat_button, hairline};
 use crate::lobby::widgets::{row, set_text, text};
 
 /// The release [`HIGHLIGHTS`] are about.
-const RELEASE: &str = "v0.96.2";
+const RELEASE: &str = "v0.97.0";
 
 /// What a player notices, the best first: a headline and one plain sentence.
 const HIGHLIGHTS: [(&str, &str); 5] = [
-    ("Single-Port Multiplayer", "Automatch and custom rooms share port 7477 with live host controls and room switching."),
-    ("Minimap & 2nd-Monitor Map", "Team-colored icons, adjustable icon scale, crisp glyphs, and persistent second-monitor TacMap."),
-    ("Winter & Map Visual Fixes", "Frozen Rzhev rivers, fixed Hamburg bridges, crisp rain, iron fences, and brighter armor."),
-    ("Combat, Cover & Garrisons", "Multi-squad buildings, directional cover, arcing 150mm shells, and layered flamethrowers."),
-    ("HUD, Keys & Encyclopedia", "Group badges, allied kill cards, retail R retreat and U reverse, and richer unit stats."),
+    ("Game-Native UI & Themes", "Borderless War Room, Custom Lobby, Loadouts, Encyclopedia, and three live UI themes."),
+    ("Aerial Map Veto Modal", "Strike maps from a visual grid of aerial previews with crimson cross-out stamps."),
+    ("Friend Direct Messages", "Message accepted friends directly in the Friends drawer with unread counts and history."),
+    ("In-App Update Banner", "See live download progress, speed, and a clean Restart to Apply prompt on launch."),
+    ("Map Icons, Rotation & Walls", "Unified CoH2 minimap/TacMap symbols and camera rotation, plus tall walls block shots."),
 ];
 
 /// One button of the link strip.

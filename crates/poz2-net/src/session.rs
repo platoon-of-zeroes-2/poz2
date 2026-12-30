@@ -22,6 +22,7 @@ use crate::chat::{CHAT_TOO_FAST, ChatLimiter, clean_chat};
 use crate::draft::{DraftAction, DraftMode, DraftPlayer, DraftState, TeamSize, splitmix64};
 use crate::elo::{EloChange, PrivateEloStore};
 use crate::ladder::PlayerCard;
+use crate::metrics::ServerMetrics;
 use crate::protocol::{MAX_FRAME_BYTES, MAX_PLAYER_TICK_BYTES, TickBundle, json_len, wire_size};
 use crate::session_proto::{
     HIDDEN_FACTION,
@@ -97,6 +98,9 @@ pub struct SessionConfig {
     /// ([`NetMsg::WorldReady`]), for the count they are shown ([`NetMsg::OpeningCount`]).
     /// `0`, the default, waits for nobody. What people play on uses [`OPENING_HOLD_MS`].
     pub opening_hold_ms: u32,
+    /// Counts who joins and what is played, on a dedicated server. The session itself does not
+    /// look at it: whoever runs it does.
+    pub metrics: Option<ServerMetrics>,
 }
 
 /// The [`SessionConfig::opening_hold_ms`] of the servers people play on: 3, 2, 1.
@@ -226,6 +230,7 @@ impl Default for SessionConfig {
             army_sides: ArmySides::AlliesFirst,
             start_countdown_ms: START_COUNTDOWN_MS,
             opening_hold_ms: 0,
+            metrics: None,
         }
     }
 }

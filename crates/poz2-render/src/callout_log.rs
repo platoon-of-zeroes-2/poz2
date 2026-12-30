@@ -24,7 +24,7 @@ use poz2_sim::{
 use crate::accessibility::{self, Health};
 use crate::audio::GameSfx;
 use crate::camera::RtsCamera;
-use crate::gui::{EventFeedContainer, MinimapActionsState};
+use crate::gui::EventFeedContainer;
 use crate::hud_scale::FollowsMinimap;
 use crate::input::{PlayerControlState, claim_ui_pointer};
 use crate::lobby::{GameOptions, LobbyState, set_display};
@@ -651,7 +651,6 @@ fn jump_to(camera: &mut RtsCamera, entry: &Callout) {
 fn paint_callout_log(
     log: Res<CalloutLog>,
     lobby: Option<Res<LobbyState>>,
-    minimap: Option<Res<MinimapActionsState>>,
     keybinds: Option<Res<crate::keybinds::KeybindConfig>>,
     mut label: Query<&mut Text, (With<OpenLabel>, Without<LogText>)>,
     mut panel: Query<&mut Node, (With<LogPanel>, Without<LogButton>, Without<EventFeedContainer>)>,
@@ -659,9 +658,7 @@ fn paint_callout_log(
     mut buttons: Query<(&LogButton, &Interaction, &mut Node, &mut BackgroundColor, Option<&mut BorderColor>)>,
     mut texts: Query<(&LogText, &mut Text, &mut TextColor)>,
 ) {
-    // The player list opens in the same place.
-    let covered = minimap.is_some_and(|m| m.player_list_open);
-    let shown = in_match(lobby.as_deref()) && !covered;
+    let shown = in_match(lobby.as_deref());
     let open = shown && log.open;
     for mut node in &mut panel {
         set_display(&mut node, open);
@@ -1104,7 +1101,6 @@ mod tests {
             .insert_resource(lobby)
             .insert_resource(crate::lobby::ReplayPlaybackState { active: watching_a_replay, ..default() })
             .init_resource::<PlayerControlState>()
-            .init_resource::<MinimapActionsState>()
             .insert_resource(GameOptions { battle_log_open: true, ..GameOptions::default() })
             .add_event::<GameSfx>()
             .add_plugins((CalloutLogPlugin, crate::observer_hud::ObserverHudPlugin));
@@ -1193,10 +1189,6 @@ mod tests {
         assert!(panel(&mut app).is_none());
 
         click(&mut app, LogButton::Open);
-        app.world_mut().resource_mut::<MinimapActionsState>().player_list_open = true;
-        frames(&mut app);
-        assert!(panel(&mut app).is_none(), "the player list has the place");
-        app.world_mut().resource_mut::<MinimapActionsState>().player_list_open = false;
         app.world_mut().resource_mut::<LobbyState>().open = true;
         frames(&mut app);
         assert!(panel(&mut app).is_none(), "not over the menu");
@@ -1240,7 +1232,7 @@ mod tests {
         spawn_screen(&mut app, |commands, _| crate::gui::spawn_options_modal(commands, &GameOptions::default()));
         let rows = with::<Text>(&mut app).into_iter().map(|e| app.world().get::<Text>(e).unwrap().0.clone());
         let rows: Vec<String> = rows.filter(|t| t.starts_with("Battle Log")).collect();
-        assert_eq!(rows, ["Battle Log"]);
+        assert_eq!(rows, ["Battle Log Mode"]);
     }
 
     /// The Battle Log option says what a match begins with. The key swaps the two either way,

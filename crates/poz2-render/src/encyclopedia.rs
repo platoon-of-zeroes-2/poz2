@@ -18,16 +18,20 @@
 //!   crew and merged Conscripts the reader sets.
 //! * [`reinforce`]: what a soldier for a depleted squad costs.
 //! * [`unit_card`]: the numbers and words of a unit card. * [`compare`]: two units side by side.
-//! * [`page`]: how all of it is drawn.
+//! * [`page`]: how the window is drawn. * [`dossier`]: the sheet of a unit, and of two.
+//! * [`pieces`]: the rows, bars, prices and curves they are made of.
 //!
 //! Opened from the Automatch War Room or during a search it is a smaller window that leaves the
-//! screen behind it lit and in use ([`Encyclopedia::floats`]).
+//! screen behind it lit and in use ([`Encyclopedia::floats`]). Over a match lobby it stands at the
+//! right, beside the teams, so that a player who reads sees who joins and when it starts.
 
 mod builds;
 mod catalog;
 mod compare;
+mod dossier;
 mod loadout;
 mod page;
+mod pieces;
 mod reinforce;
 mod search;
 #[cfg(test)]
@@ -40,16 +44,19 @@ use bevy::input::mouse::MouseWheel;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
+use bevy::ui::widget::NodeImageMode;
 use bevy::window::PrimaryWindow;
 use poz2_sim::stats::UnitBlueprintStats;
 use poz2_sim::{Faction, SquadRole};
 
-use crate::{SimResource, set_neq};
+use crate::SimResource;
 use crate::chat_ping::ChatState;
 use crate::gui::{OptionsModalState, UiIconBank};
 use crate::keybinds::KeybindConfig;
 use crate::lobby::online::OnlineState;
-use crate::lobby::{BRASS, FIELD_BG, GUNMETAL_PANEL, LobbyState, ROW_BG, STEEL_EDGE, button_hover_style, set_display};
+use crate::lobby::{BRASS, LobbyBackdrop, LobbyState, STEEL_BG, button_hover_style, set_display};
+use crate::main_menu::MainMenu;
+use crate::ui_theme::{DarkGround, Skin, ThemeRoot, Veil};
 
 use catalog::{Catalog, EntryId};
 use loadout::{LoadChange, Loadout};
@@ -61,12 +68,32 @@ const ARMIES: [(Faction, &str); 5] = [
     (Faction::Okw, "OBERKOMMANDO"),
     (Faction::British, "BRITISH"),
 ];
-/// Rows of the list on screen at once: in the whole window, and in the floating one.
-const LIST_ROWS: usize = 15;
+/// Rows of the list on screen at once: the most and the fewest in the whole window, which has as
+/// many as its height holds, and those of the floating one.
+const LIST_ROWS: usize = 26;
+/// How wide everything in the header of the whole window is at its full size, and what lies beside
+/// it, px.
+const HEADER_W: f32 = 1400.0;
+const HEADER_REST: f32 = 80.0;
+const FEWEST_ROWS: usize = 6;
 const FLOATING_ROWS: usize = 10;
-/// Width and height of the window, whole and floating, px.
-const BOOK_SIZE: (f32, f32) = (1264.0, 816.0);
+/// What the whole window's height has to hold besides those rows, px.
+const ROSTER_REST: f32 = 412.0;
+/// Width and height of the floating window, px.
 const FLOATING_SIZE: (f32, f32) = (1060.0, 650.0);
+/// Its width beside the teams of a match lobby, px, and the room it leaves there: the row of who may
+/// join over it, Start under it, and the edge of the screen at the right.
+const ASIDE_W: f32 = 940.0;
+const ASIDE_ROOM: UiRect = UiRect { left: Val::Px(0.0), right: Val::Px(ASIDE_EDGE), top: Val::Px(ASIDE_TOP), bottom: Val::Px(ASIDE_FOOT) };
+const ASIDE_EDGE: f32 = 24.0;
+const ASIDE_TOP: f32 = 78.0;
+const ASIDE_FOOT: f32 = 132.0;
+/// What the floating window's height holds besides the rows of the list, px.
+const FLOATING_REST: f32 = FLOATING_SIZE.1 - FLOATING_ROWS as f32 * page::LIST_LINE;
+/// Room between the page and the edge of the window, whole and floating, px.
+const PAGE_EDGE: [(f32, f32); 2] = [(40.0, 26.0), (18.0, 14.0)];
+/// How far the dark reaches in from the left and the top.
+const BOOK_VEILS: (f32, f32) = (1500.0, 520.0);
 /// How far a notch of the wheel moves a card that is longer than its window, px.
 const CARD_NOTCH: f32 = 60.0;
 /// Empty space under the last line of a card, px: the end of the wheel stops short of the
@@ -84,6 +111,17 @@ fn badge(army: Faction) -> &'static str {
         Faction::UsForces => "USF",
         Faction::Okw => "OKW",
         Faction::British => "UKF",
+    }
+}
+
+/// An army's shield in the game's own art.
+fn crest(army: Faction) -> &'static str {
+    match army {
+        Faction::Soviet => "Icons_factions_faction_soviet_128",
+        Faction::Wehrmacht => "Icons_factions_faction_german_128",
+        Faction::UsForces => "Icons_factions_faction_aef_128",
+        Faction::Okw => "Icons_factions_faction_west_german_128",
+        Faction::British => "Icons_factions_faction_british_128",
     }
 }
 
@@ -335,11 +373,17 @@ pub(crate) struct Encyclopedia {
     typing: bool,
     /// The small window over a War Room or a search that goes on.
     floats: bool,
+    /// How high the floating window is beside the teams of a match lobby, px; `None` elsewhere.
+    aside: Option<u16>,
     view: View,
     /// The views that were left by a link, the last one last.
     history: Vec<View>,
     /// The unit held on the left while another is looked up, as it was fitted out.
     pinned: Option<(EntryId, Loadout)>,
+    /// How many rows of the list the window has room for, once it has been measured.
+    room: Option<usize>,
+    /// The size of the header's letters in a window too narrow for them, in percent.
+    squeeze: Option<u8>,
 }
 
 impl Encyclopedia {
@@ -356,6 +400,22 @@ impl Encyclopedia {
         (self.open, self.floats, self.typing) = (true, floating, true);
     }
 
+    /// A page for the tour: the first unit of `army` in `role` with its stars, beside another one
+    /// if there is one `against` it.
+    pub(crate) fn stage(&mut self, shelf: &Shelf, (army, role, stars): (Faction, SquadRole, u8), against: Option<(Faction, SquadRole)>) {
+        let Some(catalog) = &shelf.0 else { return };
+        let find = |army, role| {
+            let at = catalog.units.iter().position(|entry| entry.army == army && entry.unit.role == role)?;
+            Some(EntryId::Unit(at as u16))
+        };
+        self.typing = false;
+        self.pinned = against.and_then(|(army, role)| find(army, role)).map(|id| (id, Loadout::default()));
+        self.view = View { nations: Nations::only(army), ..View::default() };
+        let Some(id) = find(army, role) else { return };
+        self.press(BookButton::Entry(id), catalog);
+        self.press(BookButton::Load(Side::Shown, LoadChange::Vet(stars)), catalog);
+    }
+
     /// Escape: out of the search field, and out of the window once no field has the caret.
     pub(crate) fn step_back(&mut self) {
         if !std::mem::take(&mut self.typing) {
@@ -365,7 +425,8 @@ impl Encyclopedia {
 
     /// Whether `other` shows the same page.
     fn same_page(&self, other: &Self) -> bool {
-        (self.open, self.floats, self.pinned) == (other.open, other.floats, other.pinned)
+        (self.open, self.floats, self.aside, self.pinned, self.room, self.squeeze)
+            == (other.open, other.floats, other.aside, other.pinned, other.room, other.squeeze)
             && self.view == other.view
             && self.history == other.history
     }
@@ -375,7 +436,11 @@ impl Encyclopedia {
     }
 
     fn rows(&self) -> usize {
-        if self.floats { FLOATING_ROWS } else { LIST_ROWS }
+        match self.aside {
+            Some(height) if self.floats => (((f32::from(height) - FLOATING_REST) / page::LIST_LINE).max(0.0) as usize).clamp(FEWEST_ROWS, LIST_ROWS),
+            _ if self.floats => FLOATING_ROWS,
+            _ => self.room.unwrap_or(LIST_ROWS),
+        }
     }
 
     /// The entry on the card: the one picked, else the first of the list.
@@ -445,6 +510,8 @@ impl Encyclopedia {
                 let rows = self.rows() as i32;
                 self.scroll_by(if button == BookButton::Up { -rows } else { rows }, catalog.list(&self.view).len());
             }
+            // Its tab is lit already.
+            BookButton::Pin if self.pinned.is_some() => {}
             BookButton::Pin => {
                 let shown = self.shown(&catalog.list(&self.view));
                 self.pinned = shown.filter(|id| catalog.unit(*id).is_some()).map(|id| (id, self.view.load));
@@ -520,7 +587,7 @@ pub(crate) enum Side {
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BookButton {
-    /// On the main menu.
+    /// On the main menu and under a match lobby.
     Open,
     Close,
     Category(Category),
@@ -556,7 +623,7 @@ struct Look(Color, Color);
 
 /// The entries of the open window. Read anew when it opens: a mod may have changed the numbers.
 #[derive(Resource, Default)]
-struct Shelf(Option<Catalog>);
+pub(crate) struct Shelf(Option<Catalog>);
 
 /// The box of the search field.
 #[derive(Component)]
@@ -566,32 +633,31 @@ struct SearchField;
 #[derive(Component)]
 struct SearchCaret;
 
-/// The field while it has the caret: its edge, its fill and the glow round it.
+/// The field while it has the caret: its edge and its fill.
 const TYPING_EDGE: Color = Color::srgb(1.0, 0.76, 0.24);
 const TYPING_BG: Color = Color::srgb(0.17, 0.13, 0.055);
-const TYPING_GLOW: Color = Color::srgba(1.0, 0.70, 0.18, 0.45);
+/// The field without it, fill and edge: the roster is dark in every theme.
+const FIELD_REST: (Color, Color) = (Color::srgba(0.93, 0.90, 0.82, 0.07), Color::srgba(0.93, 0.90, 0.82, 0.30));
 
 #[derive(Component)]
 struct BookScreen;
 
-/// The window's riveted-steel frame.
+/// The wallpaper behind the whole window. The floating one lies over a screen instead.
+#[derive(Component)]
+struct BookRoom;
+
+/// All of the window, or the smaller one that floats.
 #[derive(Component)]
 struct BookBody;
 
-/// The dark sheet inside the frame that holds the page. The steel plate has a bright
-/// centre seam, which must not run behind text.
+/// What the page is spawned into. In the riveted theme it is a plain dark sheet: the steel plate
+/// under it has a bright centre seam, which must not run behind text.
 #[derive(Component)]
 struct BookSlate;
 
-/// The card on the right: one unit, or one commander.
+/// The sheet on the right: one unit, or one commander.
 #[derive(Component)]
 struct DetailCard;
-
-/// Over the screen behind the whole window.
-const SHADE: Color = Color::srgba(0.02, 0.02, 0.025, 0.90);
-
-/// Width of the steel frame that shows round [`BookSlate`], px.
-const BOOK_FRAME_PX: f32 = 12.0;
 
 /// A bar of the damage chart.
 #[derive(Component)]
@@ -617,66 +683,56 @@ fn column(gap: f32) -> Node {
     Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(gap), min_width: Val::Px(0.0), ..default() }
 }
 
+/// All of the parent, under whatever comes after it.
+fn whole() -> Node {
+    Node {
+        position_type: PositionType::Absolute,
+        left: Val::Px(0.0),
+        top: Val::Px(0.0),
+        width: Val::Percent(100.0),
+        height: Val::Percent(100.0),
+        ..default()
+    }
+}
+
 fn spawn_book(mut commands: Commands) {
     commands
         .spawn((
             BookScreen,
-            Node {
-                position_type: PositionType::Absolute,
-                width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
-                display: Display::None,
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                ..default()
-            },
-            BackgroundColor(SHADE),
+            ThemeRoot,
+            Node { display: Display::None, justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..whole() },
+            BackgroundColor(Color::NONE),
             FocusPolicy::Block,
             GlobalZIndex(210),
         ))
         .with_children(|screen| {
+            // Dark until a wallpaper is there. The menu behind has one too, and its lines on it.
+            screen.spawn((BookRoom, DarkGround, whole(), BackgroundColor(STEEL_BG), PickingBehavior::IGNORE)).with_children(|room| {
+                let wall = ImageNode { image_mode: NodeImageMode::Stretch, ..default() };
+                room.spawn((LobbyBackdrop, wall, whole(), FocusPolicy::Pass, PickingBehavior::IGNORE));
+                room.spawn((Skin::Scrim, whole(), BackgroundColor(Color::NONE), FocusPolicy::Pass, PickingBehavior::IGNORE));
+                Veil::Left.spawn(room, Val::Px(BOOK_VEILS.0));
+                Veil::Top.spawn(room, Val::Px(BOOK_VEILS.1));
+            });
             screen
                 .spawn((
                     BookBody,
+                    Skin::Rail,
                     FocusPolicy::Block,
-                    Node {
-                        width: Val::Px(BOOK_SIZE.0),
-                        max_width: Val::Percent(98.5),
-                        height: Val::Px(BOOK_SIZE.1),
-                        max_height: Val::Percent(98.5),
-                        padding: UiRect::all(Val::Px(BOOK_FRAME_PX)),
-                        border: UiRect::all(Val::Px(2.0)),
+                    Node { overflow: Overflow::clip(), ..column(0.0) },
+                    BackgroundColor(Color::NONE),
+                    BorderColor(Color::NONE),
+                ))
+                .with_children(|body| {
+                    let node = Node {
+                        width: Val::Percent(100.0),
+                        flex_grow: 1.0,
+                        flex_basis: Val::Px(0.0),
+                        min_height: Val::Px(0.0),
                         overflow: Overflow::clip(),
                         ..column(0.0)
-                    },
-                    crate::ui_chrome::Chrome::Plate(crate::ui_chrome::Plate::Window),
-                    BackgroundColor(GUNMETAL_PANEL),
-                    BorderColor(STEEL_EDGE),
-                ))
-                .with_children(|frame| {
-                    frame.spawn((
-                        BookSlate,
-                        Node {
-                            width: Val::Percent(100.0),
-                            flex_grow: 1.0,
-                            flex_basis: Val::Px(0.0),
-                            min_height: Val::Px(0.0),
-                            padding: UiRect::all(Val::Px(10.0)),
-                            border: UiRect::all(Val::Px(1.0)),
-                            overflow: Overflow::clip(),
-                            ..column(10.0)
-                        },
-                        crate::ui_chrome::NoChrome,
-                        BackgroundColor(crate::gui::OPTIONS_SLATE),
-                        BorderColor(Color::srgba(0.01, 0.012, 0.016, 0.95)),
-                        BoxShadow {
-                            color: Color::srgba(0.0, 0.0, 0.0, 0.75),
-                            x_offset: Val::Px(0.0),
-                            y_offset: Val::Px(0.0),
-                            spread_radius: Val::Px(-2.0),
-                            blur_radius: Val::Px(6.0),
-                        },
-                    ));
+                    };
+                    body.spawn((BookSlate, Skin::Slate, node, BackgroundColor(Color::NONE)));
                 });
         });
 }
@@ -695,6 +751,7 @@ fn press_book_buttons(
     mut wheel: EventReader<MouseWheel>,
     lobby: Option<Res<LobbyState>>,
     online: Option<Res<OnlineState>>,
+    menu: Option<Res<MainMenu>>,
     shelf: Res<Shelf>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mouse: Option<Res<ButtonInput<MouseButton>>>,
@@ -702,17 +759,19 @@ fn press_book_buttons(
     mut book: ResMut<Encyclopedia>,
 ) {
     let turned: f32 = wheel.read().map(|e| e.y).sum();
-    let on_menu = lobby.is_none_or(|l| l.open && !l.loading_visible);
+    let on_menu = lobby.as_ref().is_none_or(|l| l.open && !l.loading_visible);
+    let sheet = lobby.is_some_and(|lobby| crate::lobby::escape_stack::sheet_open(&lobby));
     let clicked = pressed.iter().find(|(i, _)| **i == Interaction::Pressed);
     let clicked = clicked.and_then(|(_, (button, on_card))| button.copied().or(on_card.map(|b| b.0)));
     if !book.open {
         if on_menu && clicked == Some(BookButton::Open) {
-            book.open(online.is_some_and(|online| online.automatch_open || online.searching()));
+            book.open(in_match_lobby(menu.as_deref()) || online.is_some_and(|online| online.automatch_open || online.searching()));
         }
         return;
     }
-    // A match that starts by itself (an invitation, the queue) is not kept waiting behind it.
-    if !on_menu {
+    // A match that starts by itself (an invitation, the queue) is not kept waiting behind it, and
+    // the maps to veto or a sheet of the lobby, opened beside it, lie over it.
+    if !on_menu || book.floats && sheet || online.is_some_and(|online| online.vetoes_shown()) {
         book.open = false;
         return;
     }
@@ -734,6 +793,11 @@ fn press_book_buttons(
         let count = catalog.list(&book.view).len();
         book.scroll_by(-(turned.signum() as i32) * 3, count);
     }
+}
+
+/// Whether a match lobby is on screen and not the menu.
+fn in_match_lobby(menu: Option<&MainMenu>) -> bool {
+    menu.is_some_and(|menu| !menu.shown)
 }
 
 /// Whether a text field beside the floating window has the keys.
@@ -786,7 +850,7 @@ fn paint_search(
     time: Res<Time>,
     elsewhere: KeysElsewhere,
     book: Res<Encyclopedia>,
-    mut fields: Query<(&Interaction, &mut BackgroundColor, &mut BorderColor, &mut BoxShadow), (With<SearchField>, Without<SearchCaret>)>,
+    mut fields: Query<(&Interaction, &mut BackgroundColor, &mut BorderColor), (With<SearchField>, Without<SearchCaret>)>,
     mut carets: Query<&mut BackgroundColor, With<SearchCaret>>,
     // What was typed last, and since when.
     mut since: Local<(String, bool, f32)>,
@@ -795,15 +859,14 @@ fn paint_search(
     if since.1 != ours || since.0 != book.view.search {
         *since = (book.view.search.clone(), ours, time.elapsed_secs());
     }
-    for (interaction, mut bg, mut edge, mut glow) in &mut fields {
-        let (fill, border, light) = match interaction {
-            _ if ours => (TYPING_BG, TYPING_EDGE, TYPING_GLOW),
-            Interaction::None => (FIELD_BG, STEEL_EDGE, Color::NONE),
-            _ => (FIELD_BG, BRASS, Color::NONE),
+    for (interaction, mut bg, mut edge) in &mut fields {
+        let (fill, border) = match interaction {
+            _ if ours => (TYPING_BG, TYPING_EDGE),
+            Interaction::None => FIELD_REST,
+            _ => (FIELD_REST.0, BRASS),
         };
         bg.set_if_neq(BackgroundColor(fill));
         edge.set_if_neq(BorderColor(border));
-        set_neq!(glow.color, light);
     }
     // It stands still under the letter just typed, and goes on blinking when the hand rests.
     let lit = ours && (time.elapsed_secs() - since.2).rem_euclid(1.0) < 0.6;
@@ -824,30 +887,80 @@ fn stock_shelf(book: Res<Encyclopedia>, sim: Option<Res<SimResource>>, mut shelf
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn show_book(
     mut commands: Commands,
-    book: Res<Encyclopedia>,
+    mut book: ResMut<Encyclopedia>,
     shelf: Res<Shelf>,
     icons: Option<Res<UiIconBank>>,
-    mut screens: Query<(&mut Node, &mut BackgroundColor, &mut FocusPolicy), (With<BookScreen>, Without<BookButton>)>,
-    mut bodies: Query<&mut Node, (With<BookBody>, Without<BookScreen>)>,
+    mut images: Option<ResMut<Assets<Image>>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    scale: Option<Res<UiScale>>,
+    (menu, online): (Option<Res<MainMenu>>, Option<Res<OnlineState>>),
+    mut screens: Query<(&mut Node, &mut FocusPolicy), With<BookScreen>>,
+    mut rooms: Query<&mut Node, (With<BookRoom>, Without<BookScreen>)>,
+    mut bodies: Query<(&mut Node, &mut Skin), (With<BookBody>, Without<BookScreen>, Without<BookRoom>)>,
     slates: Query<Entity, With<BookSlate>>,
     cards: Query<&ScrollPosition, With<DetailCard>>,
-    mut buttons: Query<(Option<&Look>, &Interaction, &mut BackgroundColor, &mut BorderColor), (Or<(With<BookButton>, With<CardButton>)>, Without<BookScreen>, Without<SearchField>)>,
+    mut buttons: Query<(Option<&Look>, &Interaction, &mut BackgroundColor, &mut BorderColor), (Or<(With<BookButton>, With<CardButton>)>, Without<SearchField>)>,
     mut shown: Local<Option<Encyclopedia>>,
 ) {
-    for (mut node, mut shade, mut focus) in &mut screens {
-        set_display(&mut node, book.open);
-        // What lies behind the floating window stays lit and can be clicked.
-        shade.set_if_neq(BackgroundColor(if book.floats { Color::NONE } else { SHADE }));
-        focus.set_if_neq(if book.floats { FocusPolicy::Pass } else { FocusPolicy::Block });
-    }
-    let (width, height) = if book.floats { FLOATING_SIZE } else { BOOK_SIZE };
-    for mut node in &mut bodies {
-        if (node.width, node.height) != (Val::Px(width), Val::Px(height)) {
-            (node.width, node.height) = (Val::Px(width), Val::Px(height));
+    if let Ok(window) = windows.get_single() {
+        let height = window.height() / scale.as_ref().map_or(1.0, |scale| scale.0).max(0.01);
+        let rows = ((height - ROSTER_REST) / page::LIST_LINE).max(0.0) as usize;
+        let room = Some(rows.clamp(FEWEST_ROWS, LIST_ROWS));
+        if book.room != room {
+            book.room = room;
+        }
+        let width = window.width() / scale.as_ref().map_or(1.0, |scale| scale.0).max(0.01);
+        let squeeze = ((width - HEADER_REST) / HEADER_W * 100.0).clamp(50.0, 100.0) as u8;
+        let squeeze = Some(squeeze);
+        if book.squeeze != squeeze {
+            book.squeeze = squeeze;
+        }
+        let beside_teams = in_match_lobby(menu.as_deref()) && !online.is_some_and(|online| online.automatch_open);
+        let aside = beside_teams.then(|| (height - ASIDE_TOP - ASIDE_FOOT).max(0.0) as u16);
+        if book.aside != aside {
+            book.aside = aside;
         }
     }
+    // More rows than before may show all there is, and take the way back up away.
+    if let Some(catalog) = shelf.0.as_ref().filter(|_| book.open && book.view.scroll > 0) {
+        let last = catalog.list(&book.view).len().saturating_sub(book.rows());
+        if book.view.scroll > last {
+            book.view.scroll = last;
+        }
+    }
+    let book = &*book;
+    let aside = book.aside.filter(|_| book.floats);
+    for (mut node, mut focus) in &mut screens {
+        set_display(&mut node, book.open);
+        // What lies behind the floating window stays lit and can be clicked.
+        focus.set_if_neq(if book.floats { FocusPolicy::Pass } else { FocusPolicy::Block });
+        let (across, down, room) = match aside {
+            Some(_) => (JustifyContent::FlexEnd, AlignItems::FlexStart, ASIDE_ROOM),
+            None => (JustifyContent::Center, AlignItems::Center, UiRect::ZERO),
+        };
+        if (node.justify_content, node.align_items, node.padding) != (across, down, room) {
+            (node.justify_content, node.align_items, node.padding) = (across, down, room);
+        }
+    }
+    for mut node in &mut rooms {
+        set_display(&mut node, !book.floats);
+    }
+    let (width, height) = match aside {
+        Some(height) => (Val::Px(ASIDE_W), Val::Px(f32::from(height))),
+        None if book.floats => (Val::Px(FLOATING_SIZE.0), Val::Px(FLOATING_SIZE.1)),
+        None => (Val::Percent(100.0), Val::Percent(100.0)),
+    };
+    let edge = PAGE_EDGE[usize::from(book.floats)];
+    for (mut node, mut skin) in &mut bodies {
+        if (node.width, node.height) != (width, height) {
+            (node.width, node.height) = (width, height);
+            (node.max_width, node.max_height) = (Val::Percent(if book.floats { 98.5 } else { 100.0 }), Val::Percent(if book.floats { 98.5 } else { 100.0 }));
+            node.padding = UiRect::axes(Val::Px(edge.0), Val::Px(edge.1));
+        }
+        skin.set_if_neq(if book.floats { Skin::Room } else { Skin::Rail });
+    }
     for (look, interaction, mut bg, mut edge) in &mut buttons {
-        let Look(fill, border) = look.copied().unwrap_or(Look(ROW_BG, BRASS));
+        let Look(fill, border) = look.copied().unwrap_or(pieces::PLAIN);
         let (fill, border) = button_hover_style(fill, border, *interaction);
         bg.set_if_neq(BackgroundColor(fill));
         edge.set_if_neq(BorderColor(border));
@@ -856,7 +969,7 @@ fn show_book(
         *shown = None;
         return;
     };
-    if shown.as_ref().is_some_and(|last| last.same_page(&book)) {
+    if shown.as_ref().is_some_and(|last| last.same_page(book)) {
         return;
     }
     let Ok(slate) = slates.get_single() else { return };
@@ -869,7 +982,8 @@ fn show_book(
             && last.pinned.map(|p| p.0) == book.pinned.map(|p| p.0)
     });
     let offset = cards.iter().next().map_or(0.0, |s| s.offset_y);
-    let page = page::Page { book: &book, catalog, icons: icons.as_deref(), list: &list, entry };
+    let images = images.as_deref_mut().map(std::cell::RefCell::new);
+    let page = page::Page { book, catalog, icons: icons.as_deref(), list: &list, entry, images };
     commands
         .entity(slate)
         .despawn_descendants()

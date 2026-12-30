@@ -3,10 +3,13 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
+use poz2_web::github::Online;
 use poz2_web::http::parse_public_url;
+use poz2_web::metrics::{read_numbers, unix_now};
 use poz2_web::{AppConfig, Ladder, LinkConfig, Report, Status, Store, UpdateConfig};
 
 const DEFAULT_DATA_DIR: &str = "/var/lib/poz2/bugs";
@@ -26,7 +29,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Serve the website and the public report API.
+    /// Serve the website.
     Serve {
         #[arg(long, default_value = "0.0.0.0:8080")]
         bind: SocketAddr,
@@ -50,6 +53,10 @@ enum Cmd {
         /// after they sign in at `/link`. Without it, the `Host` of each request is used.
         #[arg(long, value_parser = parse_public_url)]
         public_url: Option<String>,
+        /// Optional file holding a GitHub token (one line, mode 0640), for a higher request
+        /// limit when fetching the project's public issues. Never printed.
+        #[arg(long)]
+        github_token_file: Option<PathBuf>,
     },
     /// List reports, newest first.
     List {
@@ -81,9 +88,18 @@ enum Cmd {
         /// Commit that fixed it ("" clears it).
         #[arg(long)]
         fixed_in: Option<String>,
-        /// Triage note shown on the board ("" clears it).
+        /// Triage note ("" clears it).
         #[arg(long)]
         note: Option<String>,
+    },
+    /// Print the statistics as JSON: downloads, update checks, players, versions and matches.
+    /// `scripts/poz2-stats` makes tables of them.
+    Stats {
+        #[arg(long, default_value = DEFAULT_DATA_DIR)]
+        data_dir: PathBuf,
+        /// The data folder of the `poz2-server`.
+        #[arg(long, default_value = DEFAULT_LADDER_DIR)]
+        ladder_dir: PathBuf,
     },
     /// Delete a report and its attachments (spam, test reports).
     Delete {
@@ -172,6 +188,18 @@ fn update_config(
     }
 }
 
+/// GitHub, with the token if there is a usable one. The issues are public, so without it they
+/// still come. Messages never contain the token.
+fn github(token_file: Option<PathBuf>) -> Online {
+    let Some(file) = token_file else { return Online::default() };
+    warn_if_token_file_is_open(&file);
+    let token = std::fs::read_to_string(&file).map_err(|e| e.to_string());
+    token.and_then(|t| Online::with_token(&t)).unwrap_or_else(|e| {
+        eprintln!("poz2-web: asking GitHub without a token: {}: {e}", file.display());
+        Online::default()
+    })
+}
+
 #[cfg(unix)]
 fn warn_if_token_file_is_open(path: &std::path::Path) {
     use std::os::unix::fs::PermissionsExt;
@@ -198,6 +226,7 @@ fn run(cli: Cli) -> Result<()> {
             ladder_dir,
             media_dir,
             public_url,
+            github_token_file,
         } => {
             let store = open(&data_dir)?;
             let updates = update_config(releases_dir, update_token_file);
@@ -214,6 +243,7 @@ fn run(cli: Cli) -> Result<()> {
                 ladder,
                 media_dir,
                 LinkConfig { public_url, ..LinkConfig::default() },
+                Arc::new(github(github_token_file)),
             ))
         }
         Cmd::List {
@@ -271,6 +301,12 @@ fn run(cli: Cli) -> Result<()> {
                 }
                 None => bail!("no report {id}"),
             }
+        }
+        Cmd::Stats { data_dir, ladder_dir } => {
+            let web = read_numbers(&data_dir).map_err(|e| anyhow::anyhow!("{}: {e}", data_dir.display()))?;
+            let report = poz2_web::stats::Report::new(&web, Some(&ladder_dir), unix_now());
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            Ok(())
         }
         Cmd::Delete { id, data_dir } => {
             if open(&data_dir)?.delete(&id)? {

@@ -430,8 +430,7 @@ impl SimWorld {
                     && in_arc(s)
                     && self.is_squad_visible_to_team(s.id, team)
                     && !self.line_blocked_by_smoke(x, z, s.x, s.z)
-                    && !self.hedgerow_blocks_los(x, z, s.x, s.z)
-                    && !self.shot_blocker_between(x, z, s.x, s.z)
+                    && !self.direct_fire_line_blocked(x, z, s)
             })
             .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.id.cmp(&b.0.id)))
             .map(|(s, d2)| (s.id, d2))?;

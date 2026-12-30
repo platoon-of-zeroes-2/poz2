@@ -1,11 +1,11 @@
-//! HTTP side: the pages, the public report API, attachment serving, the leaderboards and the
-//! Steam sign-in that links a player key.
+//! HTTP side: the pages, the report form's intake, the project's GitHub issues, the
+//! leaderboards and the Steam sign-in that links a player key.
 //!
-//! Public endpoints only read reports or add one. There is deliberately no endpoint that
-//! changes or deletes a report: triage happens through the CLI on the host.
+//! A report can only be added. There is deliberately no endpoint that shows, changes or deletes
+//! one: anybody can write a report, nobody has looked at it yet, and its screenshots and logs
+//! may hold private things. Triage happens through the CLI on the host.
 
 use std::collections::HashMap;
-use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -18,18 +18,22 @@ use axum::extract::{
 };
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::{any, get};
+use axum::routing::{any, get, post};
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::github::{self, IssueBoard, IssueSource};
+use crate::https;
 use crate::identity::{self, KeyTaken, Linked, SignIn, clean_name};
 use crate::ladder::{self, Ladder, Mode};
+use crate::metrics::{self, ReleaseSource, WebMetrics};
 use crate::ratelimit::{Limits, RateLimiter, Refusal};
+use crate::stats::Report;
 use crate::steam::{self, Coh2Match, Pairs, Pending, PendingSignIns, RelicClient, STATE_TTL, SteamVerifier};
-use crate::store::{NewFile, NewReport, Status, Store};
+use crate::store::{NewFile, NewReport, Store};
 use crate::update::{self, Platform, UpdateConfig};
 use crate::validate::{
-    self, ARMIES, CATEGORIES, FileKind, MAX_FILES, MAX_IMAGE_BYTES, SEVERITIES, clean_text,
+    self, ARMIES, CATEGORIES, MAX_FILES, MAX_IMAGE_BYTES, SEVERITIES, clean_text,
 };
 
 const HOME_HTML: &str = include_str!("assets/home.html");
@@ -40,7 +44,22 @@ const APP_JS: &str = include_str!("assets/app.js");
 const LADDER_HTML: &str = include_str!("assets/ladder.html");
 const LADDER_JS: &str = include_str!("assets/ladder.js");
 const LINK_HTML: &str = include_str!("assets/link.html");
+const ADMIN_HTML: &str = include_str!("assets/admin.html");
 const LINK_ABOUT: &str = include_str!("assets/link_about.html");
+
+/// The site's typefaces (SIL Open Font License, which goes with them), served from here so no
+/// visitor's browser asks a font service. Browsers keep them for a year without asking again:
+/// a changed file needs a new name.
+const FONTS: [(&str, &str, &[u8]); 5] = [
+    ("BarlowCondensed-Bold.woff2", "font/woff2", include_bytes!("assets/fonts/BarlowCondensed-Bold.woff2")),
+    ("BarlowCondensed-SemiBold.woff2", "font/woff2", include_bytes!("assets/fonts/BarlowCondensed-SemiBold.woff2")),
+    ("Barlow-Medium.woff2", "font/woff2", include_bytes!("assets/fonts/Barlow-Medium.woff2")),
+    ("Barlow-Regular.woff2", "font/woff2", include_bytes!("assets/fonts/Barlow-Regular.woff2")),
+    ("OFL-Barlow.txt", "text/plain; charset=utf-8", include_bytes!("assets/fonts/OFL-Barlow.txt")),
+];
+
+/// The gallery picture behind the homepage's headline, when the media folder has it.
+const HERO_IMAGE: &str = "main-menu.jpg";
 
 /// The navigation bar's links: path, text.
 const NAV: [(&str, &str); 5] = [
@@ -61,7 +80,7 @@ const REPORT_KEYS: [&str; 4] = ["build", "map", "army", "report"];
 
 /// Content-Security-Policy of the pages: everything from this origin, nothing inline.
 const PAGE_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
-img-src 'self' blob: data:; connect-src 'self'; form-action 'self'; base-uri 'none'; \
+img-src 'self' blob: data:; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; \
 frame-ancestors 'none'";
 
 /// The site's address when neither `--public-url` nor the request names one.
@@ -119,6 +138,8 @@ impl Default for LinkConfig {
 
 struct AppState {
     store: Arc<Store>,
+    issues: Arc<IssueBoard>,
+    metrics: Arc<WebMetrics>,
     limiter: Mutex<RateLimiter>,
     cfg: AppConfig,
     /// Client releases (Milestone 67), token-gated and public; `None` answers 404 everywhere.
@@ -180,8 +201,42 @@ pub fn site_with_links(
     media_dir: Option<PathBuf>,
     links: LinkConfig,
 ) -> Router {
+    let issues = Arc::new(IssueBoard::open(store.root()));
+    site_with_issues(store, cfg, updates, ladder, media_dir, links, issues)
+}
+
+/// The whole site, showing the GitHub issues of `issues`. No router asks GitHub: only
+/// [`serve`] starts what keeps them up to date.
+pub fn site_with_issues(
+    store: Store,
+    cfg: AppConfig,
+    updates: Option<UpdateConfig>,
+    ladder: Option<Ladder>,
+    media_dir: Option<PathBuf>,
+    links: LinkConfig,
+    issues: Arc<IssueBoard>,
+) -> Router {
+    let metrics = Arc::new(WebMetrics::open(store.root()));
+    site_with_metrics(store, cfg, updates, ladder, media_dir, links, issues, metrics)
+}
+
+/// The whole site, counting in `metrics`. No router writes them to disk or asks GitHub for its
+/// downloads: only [`serve`] starts what does.
+#[expect(clippy::too_many_arguments, reason = "one per part of the site")]
+pub fn site_with_metrics(
+    store: Store,
+    cfg: AppConfig,
+    updates: Option<UpdateConfig>,
+    ladder: Option<Ladder>,
+    media_dir: Option<PathBuf>,
+    links: LinkConfig,
+    issues: Arc<IssueBoard>,
+    metrics: Arc<WebMetrics>,
+) -> Router {
     let state = Arc::new(AppState {
         store: Arc::new(store),
+        issues,
+        metrics,
         limiter: Mutex::new(RateLimiter::new(cfg.limits)),
         cfg,
         updates,
@@ -204,10 +259,11 @@ pub fn site_with_links(
             "/app.js",
             get(|| async { asset(APP_JS, "text/javascript; charset=utf-8") }),
         )
+        .route("/fonts/{name}", get(font))
         .route("/healthz", get(healthz))
-        .route("/api/reports", get(list_reports).post(submit))
-        .route("/api/reports/{id}", get(get_report))
-        .route("/attachments/{id}/{filename}", get(attachment))
+        // Reading answers the 404 of an unknown path, not 405: there is nothing to see here.
+        .route("/api/reports", post(submit).fallback(|| async { not_found() }))
+        .route("/api/issues", get(github_issues))
         .route("/ladder", get(ladder_page))
         .route(
             "/ladder.js",
@@ -228,13 +284,16 @@ pub fn site_with_links(
         .route("/api/update/manifest", any(update_manifest))
         .route("/api/update/signature", any(update_signature))
         .route("/api/update/download/{platform}", any(update_download))
+        .route("/admin/stats", any(stats_page))
+        .route("/api/admin/stats", any(stats_json))
         .fallback(|| async { not_found() })
         .layer(DefaultBodyLimit::max(cfg.max_body_bytes))
         .layer(axum::middleware::map_response(security_headers))
         .with_state(state)
 }
 
-/// Serve until SIGINT or SIGTERM.
+/// Serve until SIGINT or SIGTERM, with the issues and the download counts `github` has.
+#[expect(clippy::too_many_arguments, reason = "one per part of the site, from one caller")]
 pub async fn serve(
     bind: SocketAddr,
     store: Store,
@@ -243,6 +302,7 @@ pub async fn serve(
     ladder: Option<Ladder>,
     media_dir: Option<PathBuf>,
     links: LinkConfig,
+    github: Arc<impl IssueSource + ReleaseSource + 'static>,
 ) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(bind).await?;
     eprintln!(
@@ -259,16 +319,24 @@ pub async fn serve(
     if let Some(m) = &media_dir {
         eprintln!("poz2-web: gallery media enabled from {}", m.display());
     }
-    if ladder.is_some() && !steam::tls_cpu_supported() {
-        eprintln!("poz2-web: warning: this CPU lacks the AES/AVX2 features HTTPS needs; Steam sign-ins will fail");
+    if !https::tls_cpu_supported() {
+        eprintln!("poz2-web: warning: this CPU lacks the AES/AVX2 features HTTPS needs; Steam sign-ins and the GitHub issues will fail");
     }
+    let issues = Arc::new(IssueBoard::open(store.root()));
+    github::watch(issues.clone(), github.clone())?;
+    let metrics = Arc::new(WebMetrics::open(store.root()));
+    metrics::watch(metrics.clone(), github)?;
+    metrics::keep_saved(metrics.clone())?;
     axum::serve(
         listener,
-        site_with_links(store, cfg, updates, ladder, media_dir, links)
+        site_with_metrics(store, cfg, updates, ladder, media_dir, links, issues, metrics.clone())
             .into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown_signal())
     .await?;
+    if let Err(e) = metrics.save() {
+        eprintln!("poz2-web: metrics not saved: {e}");
+    }
     Ok(())
 }
 
@@ -330,6 +398,41 @@ fn not_found() -> Response {
 fn update_gate<'a>(st: &'a AppState, method: &Method, headers: &HeaderMap) -> Option<&'a UpdateConfig> {
     let cfg = st.updates.as_ref()?;
     (update::readable_method(method) && cfg.authorized(headers)).then_some(cfg)
+}
+
+/// The maintainers' statistics, behind the same token and the same 404 as the releases.
+async fn stats_report(st: Shared, method: &Method, headers: &HeaderMap) -> Result<Report, Response> {
+    let allowed = |cfg: &UpdateConfig| update::readable_method(method) && cfg.authorized_or_bearer(headers);
+    if !st.updates.as_ref().is_some_and(allowed) {
+        return Err(not_found());
+    }
+    blocking(move || {
+        let server = st.ladder.as_ref().map(|ladder| ladder.dir());
+        Ok(Report::new(&st.metrics.numbers(), server, metrics::unix_now()))
+    })
+    .await
+}
+
+async fn stats_json(State(st): State<Shared>, method: Method, headers: HeaderMap) -> Response {
+    match stats_report(st, &method, &headers).await {
+        Ok(report) => {
+            let mut res = axum::Json(report).into_response();
+            update::no_store(&mut res);
+            res
+        }
+        Err(res) => res,
+    }
+}
+
+async fn stats_page(State(st): State<Shared>, method: Method, headers: HeaderMap) -> Response {
+    match stats_report(st, &method, &headers).await {
+        Ok(report) => {
+            let mut res = page(with_frame(ADMIN_HTML, "").replace("<!--stats-->", &report.html()));
+            update::no_store(&mut res);
+            res
+        }
+        Err(res) => res,
+    }
 }
 
 async fn update_manifest(State(st): State<Shared>, method: Method, headers: HeaderMap) -> Response {
@@ -419,12 +522,14 @@ async fn public_download(State(st): State<Shared>, uri: Uri) -> Response {
     else {
         return not_found();
     };
-    let (file, len, filename) = match blocking(move || update::open_public_release(&cfg, platform)).await {
+    let release = match blocking(move || update::open_public_release(&cfg, platform)).await {
         Ok(Some(v)) => v,
         Ok(None) => return not_found(),
         Err(res) => return res,
     };
-    let mut res = Response::new(update::stream_file(file, len));
+    let update::PublicRelease { file, len, filename, version } = release;
+    let count = move || st.metrics.downloaded(version.as_deref(), platform);
+    let mut res = Response::new(update::stream_file_then(file, len, count));
     let h = res.headers_mut();
     h.insert(
         header::CONTENT_TYPE,
@@ -447,8 +552,12 @@ async fn public_download(State(st): State<Shared>, uri: Uri) -> Response {
 
 /// PT-10: the live release's `manifest.json`, for the updater of a client that came from
 /// `/download/*` and so has no token. The bytes are the file's own: the signature covers them.
-async fn public_manifest(State(st): State<Shared>) -> Response {
-    public_release_file(&st, "application/json", update::read_manifest).await
+async fn public_manifest(State(st): State<Shared>, method: Method, headers: HeaderMap) -> Response {
+    let res = public_release_file(&st, "application/json", update::read_manifest).await;
+    if method == Method::GET && res.status() == StatusCode::OK {
+        st.metrics.checked_for_update(headers.get(header::USER_AGENT).and_then(|agent| agent.to_str().ok()));
+    }
+    res
 }
 
 /// PT-10: `manifest.json.sig`, the Ed25519 signature of [`public_manifest`]'s bytes.
@@ -498,13 +607,27 @@ fn asset(body: impl Into<Body>, content_type: &'static str) -> Response {
         .into_response()
 }
 
+async fn font(Path(name): Path<String>) -> Response {
+    let Some((_, content_type, bytes)) = FONTS.iter().find(|(n, ..)| *n == name) else {
+        return not_found();
+    };
+    (
+        [
+            (header::CONTENT_TYPE, *content_type),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+        ],
+        *bytes,
+    )
+        .into_response()
+}
+
 /// `html` with the navigation bar (the page at `current` marked) and the footer in place.
 fn with_frame(html: &str, current: &str) -> String {
     let mut nav = String::from(
         r#"<header class="site">
   <div class="site-inner">
     <a class="brand" href="/">
-      <span class="brand-star" aria-hidden="true">&#9733;</span>
+      <svg class="brand-star" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 1l2.6 8.2h8.6l-7 5 2.7 8.3-6.9-5.1-6.9 5.1 2.7-8.3-7-5h8.6z"/></svg>
       <span><span class="brand-name">Platoon of Zeroes 2</span> <span class="brand-sub">POZ2</span></span>
     </a>
     <nav class="site-nav" aria-label="Site">
@@ -524,7 +647,7 @@ fn with_frame(html: &str, current: &str) -> String {
     html.replace("<!--nav-->", &nav).replace("<!--footer-->", FOOTER)
 }
 
-fn escape_html(text: &str) -> String {
+pub(crate) fn escape_html(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -567,6 +690,14 @@ fn media_content_type(name: &str) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// The picture behind the headline; without one the hero keeps its plain background.
+fn render_hero(dir: &FsPath) -> String {
+    if !dir.join(HERO_IMAGE).is_file() {
+        return String::new();
+    }
+    format!("<img class=\"hero-image\" src=\"/media/{HERO_IMAGE}\" alt=\"\" fetchpriority=\"high\">")
 }
 
 fn render_gallery(dir: &FsPath) -> String {
@@ -636,13 +767,13 @@ fn render_downloads(release: Option<&update::LiveRelease>) -> String {
     if let Some(rel) = release.filter(|_| has_direct) {
         if let Some(win) = &rel.windows {
             out.push_str(&format!(
-                "      <a class=\"btn btn-brass\" href=\"/download/windows\">Download for Windows (.exe &middot; {})</a>\n",
+                "      <a class=\"btn btn-brass\" href=\"/download/windows\">Download for Windows <span class=\"btn-meta\">.exe &middot; {}</span></a>\n",
                 format_mb(win.size)
             ));
         }
         if let Some(lin) = &rel.linux {
             out.push_str(&format!(
-                "      <a class=\"btn btn-brass-alt\" href=\"/download/linux\">Download for Linux ({})</a>\n",
+                "      <a class=\"btn btn-steel\" href=\"/download/linux\">Download for Linux <span class=\"btn-meta\">{}</span></a>\n",
                 format_mb(lin.size)
             ));
         }
@@ -651,8 +782,8 @@ fn render_downloads(release: Option<&update::LiveRelease>) -> String {
             "      <a class=\"btn btn-brass\" href=\"https://github.com/platoon-of-zeroes/poz2/releases/latest\" rel=\"noopener noreferrer\">Download Latest Release</a>\n",
         );
     }
-    out.push_str("      <a class=\"btn btn-steel\" href=\"/ladder\">Live Ladder</a>\n");
-    out.push_str("      <a class=\"btn btn-steel\" href=\"https://github.com/platoon-of-zeroes/poz2\" rel=\"noopener noreferrer\">View Source on GitHub</a>");
+    out.push_str("      <a class=\"btn btn-text\" href=\"/ladder\">Live Ladder</a>\n");
+    out.push_str("      <a class=\"btn btn-text\" href=\"https://github.com/platoon-of-zeroes/poz2\" rel=\"noopener noreferrer\">View Source on GitHub</a>");
     out
 }
 
@@ -692,12 +823,11 @@ async fn home(State(st): State<Shared>, uri: Uri) -> Response {
         Some(cfg) => tokio::task::spawn_blocking(move || update::live_release(&cfg)).await.ok().flatten(),
         None => None,
     };
-    let gallery = match st.media_dir.clone() {
-        Some(dir) => tokio::task::spawn_blocking(move || render_gallery(&dir))
+    let (hero, gallery) = match st.media_dir.clone() {
+        Some(dir) => tokio::task::spawn_blocking(move || (render_hero(&dir), render_gallery(&dir)))
             .await
-            .ok()
             .unwrap_or_default(),
-        None => String::new(),
+        None => Default::default(),
     };
     let badge = release
         .as_ref()
@@ -706,7 +836,8 @@ async fn home(State(st): State<Shared>, uri: Uri) -> Response {
     let downloads = render_downloads(release.as_ref());
     let checksums = render_checksums(release.as_ref());
     page(
-        HOME.replace("<!--version-->", &badge)
+        HOME.replace("<!--hero-image-->", &hero)
+            .replace("<!--version-->", &badge)
             .replace("<!--downloads-->", &downloads)
             .replace("<!--checksums-->", &checksums)
             .replace("<!--gallery-->", &gallery),
@@ -1262,6 +1393,15 @@ async fn identity_status(State(st): State<Shared>, headers: HeaderMap, peer: Pee
     answer.await.unwrap_or_else(|res: Response| res)
 }
 
+/// The project's GitHub issues, as last fetched: public already, so caches may hold them.
+async fn github_issues(State(st): State<Shared>) -> Response {
+    (
+        [(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "public, max-age=60")],
+        st.issues.json(),
+    )
+        .into_response()
+}
+
 async fn healthz() -> Response {
     json_no_store(json!({ "ok": true, "service": "poz2-web" }))
 }
@@ -1279,94 +1419,6 @@ async fn blocking<T: Send + 'static>(
         Ok(Err(e)) => Err(internal(e)),
         Err(e) => Err(internal(e)),
     }
-}
-
-#[derive(Deserialize)]
-struct ListQuery {
-    status: Option<String>,
-}
-
-async fn list_reports(State(st): State<Shared>, Query(q): Query<ListQuery>) -> Response {
-    let status = match q.status.as_deref() {
-        None | Some("") | Some("all") => None,
-        Some(s) => match s.parse::<Status>() {
-            Ok(s) => Some(s),
-            Err(e) => return error(StatusCode::BAD_REQUEST, e),
-        },
-    };
-    let store = st.store.clone();
-    match blocking(move || store.list(status)).await {
-        Ok(list) => json_no_store(serde_json::to_value(list).unwrap_or_default()),
-        Err(res) => res,
-    }
-}
-
-async fn get_report(State(st): State<Shared>, Path(id): Path<String>) -> Response {
-    let store = st.store.clone();
-    match blocking(move || store.get(&id)).await {
-        Ok(Some(r)) => json_no_store(serde_json::to_value(r).unwrap_or_default()),
-        Ok(None) => error(StatusCode::NOT_FOUND, "no such report"),
-        Err(res) => res,
-    }
-}
-
-async fn attachment(
-    State(st): State<Shared>,
-    Path((id, filename)): Path<(String, String)>,
-) -> Response {
-    let store = st.store.clone();
-    let found = blocking(move || {
-        let Some((path, att)) = store.attachment(&id, &filename)? else {
-            return Ok(None);
-        };
-        // The record can outlive its file: that is a 404, not a server fault.
-        let Some(mut file) = update::open_regular(&path)? else {
-            return Ok(None);
-        };
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
-        Ok(Some((att, bytes)))
-    })
-    .await;
-    let (att, bytes) = match found {
-        Ok(Some(v)) => v,
-        Ok(None) => return error(StatusCode::NOT_FOUND, "no such attachment"),
-        Err(res) => return res,
-    };
-    let Some(kind) = FileKind::from_stored_name(&att.filename) else {
-        return error(StatusCode::NOT_FOUND, "no such attachment");
-    };
-    // Images display inline only if they still sniff as the image they were stored as.
-    let inline = kind.is_image() && validate::sniff_image(&bytes) == Some(kind);
-    let content_type = if kind.is_image() && !inline {
-        "application/octet-stream"
-    } else {
-        kind.content_type()
-    };
-    let disposition = format!(
-        "{}; filename=\"{}\"",
-        if inline { "inline" } else { "attachment" },
-        att.filename
-    );
-    let mut res = bytes.into_response();
-    let h = res.headers_mut();
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
-    h.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    h.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("default-src 'none'; sandbox"),
-    );
-    h.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, max-age=300"),
-    );
-    if let Ok(v) = HeaderValue::from_str(&disposition) {
-        h.insert(header::CONTENT_DISPOSITION, v);
-    }
-    res
 }
 
 fn is_internal(ip: IpAddr) -> bool {

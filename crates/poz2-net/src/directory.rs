@@ -10,6 +10,8 @@
 //! - form a party of two to four, by code or by invitation, and queue together, always on one
 //!   team;
 //! - keep a list of friends and see what they are doing ([`crate::friends`]);
+//! - write to a friend, who gets it at once or when they are back
+//!   ([`DirectoryMsg::SendDirectMessage`]);
 //! - wait in the automatch queues, several at once if they like, and receive
 //!   [`DirectoryMsg::MatchFound`];
 //! - see how many players wait in each queue ([`DirectoryMsg::QueryQueuePulse`]);
@@ -28,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use crate::automatch::{
     AutomatchRequest, AutomatchSearch, ModeQueueCount, PartyProfile, PartyView, QueueStatus, SearchOptions, SearchStatus,
 };
+use crate::direct_messages::{DirectConversation, DirectMessage, DirectMessageRefusal};
 use crate::draft::TeamSize;
 use crate::friends::{FriendEntry, FriendRequestView, FriendStatus};
 use crate::ladder::{LadderChange, LadderStanding, MatchRecord, PlayerCard};
@@ -367,6 +370,56 @@ pub enum DirectoryMsg {
     FriendRequestReceived(FriendRequestView),
     /// S→C. What a friend is doing now, whenever that changes.
     FriendPresence { pubkey_hex: String, name: String, status: FriendStatus },
+    /// C→S. Write `text` to a friend. Answered with a [`DirectoryMsg::DirectMessage`] once the
+    /// server has it, or a [`DirectoryMsg::DirectMessageRefused`]. Servers before v0.97 hang up on
+    /// this message and the next two: send them only after a [`DirectoryMsg::DirectMessages`] has
+    /// come on this connection.
+    SendDirectMessage {
+        friend_pubkey: String,
+        text: String,
+        /// Anything; the answer repeats it, so that the sender knows which message it is about.
+        #[serde(default)]
+        tag: u64,
+    },
+    /// C→S. All the server has of the messages with this friend, or with `None` the latest few of
+    /// every friend. Answered with [`DirectoryMsg::DirectMessages`].
+    QueryDirectMessages {
+        #[serde(default)]
+        friend_pubkey: Option<String>,
+    },
+    /// C→S. The sender has seen the friend's messages up to and with the one with this id. Nothing
+    /// else makes them read, not even an answer.
+    MarkDirectMessagesRead { friend_pubkey: String, up_to_id: u64 },
+    /// S→C. A new message with a friend, theirs or the receiver's own ([`DirectMessage::outgoing`]).
+    /// It goes to every connection of both players.
+    DirectMessage {
+        friend_pubkey: String,
+        friend_name: String,
+        message: DirectMessage,
+        /// How many of the friend's messages the receiver has not read, with this one.
+        #[serde(default)]
+        unread: u32,
+        /// That of [`DirectoryMsg::SendDirectMessage`] on the connection that sent it, else 0.
+        #[serde(default)]
+        tag: u64,
+    },
+    /// S→C. The answer to [`DirectoryMsg::QueryDirectMessages`], whoever wrote last first. The
+    /// latest of all friends also come by themselves after the [`DirectoryMsg::AuthResult`] that
+    /// verifies the player, even when there are none.
+    DirectMessages { conversations: Vec<DirectConversation> },
+    /// S→C, to every connection of the player who has read something.
+    DirectMessagesRead { friend_pubkey: String, up_to_id: u64, unread: u32 },
+    /// S→C. The server did not take a message (`tag` is its), or a question about messages. No other
+    /// refusal of direct messages comes as an [`DirectoryMsg::Error`].
+    DirectMessageRefused {
+        /// As the sender wrote it; empty for a question about all friends.
+        friend_pubkey: String,
+        #[serde(default)]
+        tag: u64,
+        reason: DirectMessageRefusal,
+        /// The reason in words for the player.
+        message: String,
+    },
     /// C→S. The sender, or the party they lead, searches against the AI: start now, the AI takes
     /// the empty places.
     LaunchVsAi,
@@ -380,6 +433,10 @@ pub enum DirectoryMsg {
         pubkey_hex: String,
         signature_hex: String,
         display_name: String,
+        /// The client's build ([`poz2_version::wire_version`]), for the server's count of the
+        /// versions in use. Clients before v0.97 do not say, and older servers do not look at it.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        client_version: String,
     },
     /// S→C. `ok` when the name is the player's now; `message` says why not. `verified` when this
     /// connection has proved a key, now or before.
@@ -731,6 +788,25 @@ mod tests {
                 profile: PartyProfile::default(),
             }
         );
+    }
+
+    /// What only makes an answer better may be missing, in both directions.
+    #[test]
+    fn direct_messages_can_do_without_the_extras() {
+        let read = |text: &str| serde_json::from_str::<DirectoryMsg>(text).unwrap();
+        assert_eq!(
+            read(r#"{"SendDirectMessage":{"friend_pubkey":"aa","text":"hi"}}"#),
+            DirectoryMsg::SendDirectMessage { friend_pubkey: "aa".into(), text: "hi".into(), tag: 0 }
+        );
+        assert_eq!(read(r#"{"QueryDirectMessages":{}}"#), DirectoryMsg::QueryDirectMessages { friend_pubkey: None });
+        let message = r#"{"id":7,"outgoing":false,"text":"hi","sent_unix":9}"#;
+        let bare = format!(r#"{{"DirectMessage":{{"friend_pubkey":"aa","friend_name":"Ann","message":{message}}}}}"#);
+        assert!(matches!(read(&bare), DirectoryMsg::DirectMessage { unread: 0, tag: 0, .. }));
+        let bare = r#"{"DirectMessages":{"conversations":[{"friend_pubkey":"aa","friend_name":"Ann"}]}}"#;
+        let DirectoryMsg::DirectMessages { conversations } = read(bare) else { panic!("another message came back") };
+        assert!(!conversations[0].complete && conversations[0].messages.is_empty());
+        let refused = r#"{"DirectMessageRefused":{"friend_pubkey":"aa","reason":"Muted","message":"No."}}"#;
+        assert!(matches!(read(refused), DirectoryMsg::DirectMessageRefused { reason: DirectMessageRefusal::Other, .. }));
     }
 
     fn listing(title: &str, map: &str, mode: &str, status: MatchStatus) -> MatchListing {

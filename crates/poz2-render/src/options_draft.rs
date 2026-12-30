@@ -19,6 +19,7 @@ use crate::chat_ping::ChatModeration;
 use crate::gui::OptionsModalState;
 use crate::keybinds::KeybindConfig;
 use crate::lobby::{GameOptions, LobbyState};
+use crate::menu_themes::MenuThemes;
 
 /// The options without the edits of an open Options window. It is no option itself: two
 /// [`GameOptions`] with the same values are equal whatever this holds.
@@ -95,12 +96,12 @@ impl GameOptions {
         *self = self.on_file().into_owned();
     }
 
-    /// Retail "Reset to defaults". The wallpaper and the place of the second-monitor map are not
-    /// in the Options window and stay.
+    /// Retail "Reset to defaults". The place of the second-monitor map is not in the Options window
+    /// and stays.
     pub(crate) fn reset(&mut self) {
-        let (draft, menu_theme) = (std::mem::take(&mut self.draft), std::mem::take(&mut self.menu_theme));
+        let draft = std::mem::take(&mut self.draft);
         let second_map_place = self.second_map_place.take();
-        *self = Self { draft, menu_theme, second_map_place, ..Self::default() };
+        *self = Self { draft, second_map_place, ..Self::default() };
     }
 }
 
@@ -129,6 +130,7 @@ pub struct OptionsEdits<'w> {
     pub(crate) options: ResMut<'w, GameOptions>,
     pub(crate) palette: Option<ResMut<'w, AccessibilitySettings>>,
     pub(crate) chat: Option<ResMut<'w, ChatModeration>>,
+    pub(crate) wallpapers: Option<ResMut<'w, MenuThemes>>,
     lobby: Option<ResMut<'w, LobbyState>>,
 }
 

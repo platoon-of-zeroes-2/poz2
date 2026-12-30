@@ -6,13 +6,17 @@ use poz2_map::MapCatalogEntry;
 /// The name of the map with the file `stem`: the map's own, in the player's language, as every
 /// list of the lobby shows it. A map that is not installed here is called by its file.
 pub(crate) fn map_name(catalog: &[MapCatalogEntry], stem: &str) -> String {
-    let named = |entry: &&MapCatalogEntry| {
+    let own = entry_of(catalog, stem).map(|entry| entry.display_name.trim()).filter(|name| !name.is_empty());
+    own.map_or_else(|| map_stem_title(stem), str::to_string)
+}
+
+/// The installed map with the file `stem`.
+pub(crate) fn entry_of<'a>(catalog: &'a [MapCatalogEntry], stem: &str) -> Option<&'a MapCatalogEntry> {
+    catalog.iter().find(|entry| {
         let path = &entry.scenario_path;
         let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
         file.strip_suffix(".sgb").unwrap_or(file).eq_ignore_ascii_case(stem)
-    };
-    let own = catalog.iter().find(named).map(|entry| entry.display_name.trim()).filter(|name| !name.is_empty());
-    own.map_or_else(|| map_stem_title(stem), str::to_string)
+    })
 }
 
 /// `2p_langres` / `langres` -> `Langres`.

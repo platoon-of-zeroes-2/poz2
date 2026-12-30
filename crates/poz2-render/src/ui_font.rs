@@ -256,6 +256,56 @@ fn cmap_format12(d: &[u8], off: usize) -> Option<Vec<(u32, u32)>> {
     Some(out)
 }
 
+/// The offset of the table `tag` in the font `data`.
+fn table(data: &[u8], tag: &[u8; 4]) -> Option<usize> {
+    let tables = be_u16(data, 4)? as usize;
+    let record = (0..tables).map(|i| 12 + i * 16).find(|at| data.get(*at..at + 4) == Some(tag.as_slice()))?;
+    Some(be_u32(data, record + 8)? as usize)
+}
+
+/// How many glyphs past its plain digits a Barlow keeps the ones that share a width.
+const TABULAR_DIGITS: u16 = 10;
+/// The width class of a face that is neither condensed nor wide.
+const NORMAL_WIDTH: u16 = 5;
+
+/// A Barlow as the menus set it. Its digits share one width, or a column of figures would not line
+/// up and a clock would twitch; the text engine cannot ask the font for them itself. And it calls
+/// itself of normal width, because the engine looks for a letter that a face lacks, an arrow or a
+/// star, only among faces of the same width.
+pub(crate) fn menu_face(face: &[u8]) -> Vec<u8> {
+    let mut font = face.to_vec();
+    for (at, value) in tabular_digit_patches(face).unwrap_or_default() {
+        font[at..at + 2].copy_from_slice(&value.to_be_bytes());
+    }
+    if let Some(class) = table(face, b"OS/2").and_then(|os2| font.get_mut(os2 + 6..os2 + 8)) {
+        class.copy_from_slice(&NORMAL_WIDTH.to_be_bytes());
+    }
+    font
+}
+
+/// Where the character maps of `face` say which glyphs `0` to `9` are, and what they are to say.
+fn tabular_digit_patches(face: &[u8]) -> Option<Vec<(usize, u16)>> {
+    let cmap = table(face, b"cmap")?;
+    let mut patches = Vec::new();
+    for i in 0..be_u16(face, cmap + 2)? as usize {
+        let map = cmap + be_u32(face, cmap + 4 + i * 8 + 4)? as usize;
+        if be_u16(face, map)? != 4 {
+            continue;
+        }
+        let size = be_u16(face, map + 6)? as usize;
+        let (ends, starts) = (map + 14, map + 16 + size);
+        for segment in (0..size).step_by(2) {
+            let (first, last) = (be_u16(face, starts + segment)?, be_u16(face, ends + segment)?);
+            let delta = starts + size + segment;
+            // Two maps may be one and the same table.
+            if (first, last) == (0x30, 0x39) && be_u16(face, delta + size)? == 0 && !patches.iter().any(|(at, _)| *at == delta) {
+                patches.push((delta, be_u16(face, delta)?.wrapping_add(TABULAR_DIGITS)));
+            }
+        }
+    }
+    Some(patches)
+}
+
 /// The ASCII spelling of a character the UI font cannot draw: German letters lose their
 /// umlaut (`ü` -> `u`, `ß` -> `ss`, as the hub already spells `Kubelwagen`), dashes and
 /// separators become `-`, curly quotes straight ones, arrows `->`. Anything else unknown
@@ -335,6 +385,10 @@ pub fn sanitize_unsupported_glyphs(
     }
 }
 
+/// The default font is the game's own, from the player's install.
+#[derive(Resource, Debug, Clone, Copy)]
+pub(crate) struct RetailBody;
+
 /// Installs the chosen UI font as Bevy's default font (every `TextFont::default()` in the
 /// client, the lobby included, draws with it) and the glyph sanitizer. Add it after
 /// `DefaultPlugins`, so it overrides the built-in FiraMono subset before any text is laid
@@ -352,6 +406,9 @@ impl Plugin for UiFontPlugin {
         {
             coverage = GlyphCoverage::from_font(bytes);
             fonts.insert(AssetId::<Font>::default(), font);
+            if self.choice.source == UiFontSource::Retail {
+                app.insert_resource(RetailBody);
+            }
         }
         // Built-in (or unreadable) font: measure what it really carries.
         if coverage.is_none() {
@@ -376,6 +433,25 @@ pub(crate) mod tests {
     pub(crate) fn retail_vfs() -> Option<Vfs> {
         let dir = std::path::Path::new("/mnt/games/SteamLibrary/steamapps/common/Company of Heroes 2");
         dir.exists().then(|| Vfs::mount(dir, "english").ok()).flatten()
+    }
+
+    /// How wide `0` to `9` run in `face`.
+    pub(crate) fn digit_widths(face: &[u8]) -> Vec<u16> {
+        let last = be_u16(face, table(face, b"hhea").unwrap() + 34).unwrap() - 1;
+        let hmtx = table(face, b"hmtx").unwrap();
+        let cmap = table(face, b"cmap").unwrap();
+        let map = (0..be_u16(face, cmap + 2).unwrap() as usize)
+            .map(|i| cmap + be_u32(face, cmap + 8 + i * 8).unwrap() as usize)
+            .find(|map| be_u16(face, *map) == Some(4))
+            .unwrap();
+        let size = be_u16(face, map + 6).unwrap() as usize;
+        let segment = (0..size).step_by(2).find(|s| be_u16(face, map + 16 + size + s) == Some(0x30)).unwrap();
+        let delta = be_u16(face, map + 16 + 2 * size + segment).unwrap();
+        (0x30..=0x39u16).map(|c| be_u16(face, hmtx + usize::from(c.wrapping_add(delta).min(last)) * 4).unwrap()).collect()
+    }
+
+    pub(crate) fn width_class(face: &[u8]) -> u16 {
+        be_u16(face, table(face, b"OS/2").unwrap() + 6).unwrap()
     }
 
     #[test]

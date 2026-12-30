@@ -65,11 +65,9 @@ fn a_replay_makes_no_claim_about_the_connection() {
     let text = |i| PlayerName::of(&sim, i, Some(&saved)).text();
     assert_eq!([text(0), text(1), text(2), text(3)], ["Greta (AI)", "CPU 2", "General Winter", "Hanne (AI)"]);
 
-    // Nor does the player list take the seats of this machine for the recording's.
-    let rows = crate::gui::player_list_rows(&sim, Some(&saved));
-    let (person, computer) = ("Human", "CPU (Tactical AI)");
-    assert_eq!(rows[..4].iter().map(|r| r.controller.as_str()).collect::<Vec<_>>(), [person, computer, computer, person]);
-    assert_eq!(rows[0].name.text(), "Greta (AI)");
+    // Nor does the Players tab take the seats of this machine for the recording's.
+    let computer = |i| crate::observer_hud::viewer_seat_is_ai(&sim, i, Some(&saved));
+    assert_eq!([computer(0), computer(1), computer(2), computer(3)], [false, true, true, false]);
 
     // The system parameter reads the recording's names in a replay only.
     let mut app = App::new();
@@ -109,47 +107,6 @@ fn a_computers_level_stands_behind_its_name() {
     assert_eq!(line(&mut app, 2), "Clara");
     app.world_mut().resource_mut::<ObserverHud>().mode = ViewerMode::Replay;
     assert!(!line(&mut app, 4).contains("level"), "a recording does not say");
-}
-
-/// The player list over the minimap has everybody's tag behind their name, in its own colour, for
-/// a teammate and for an enemy.
-#[test]
-fn the_open_player_list_shows_the_tags_of_both_sides() {
-    use crate::gui::{MinimapActionsState, spawn_coh2_bottom_and_commander_hud, sync_player_list_overlay};
-    use crate::ui_chrome_tests::{cut_texts, rect_of, spawn_screen, ui_app};
-    for (w, h) in [(1280.0, 720.0), (3840.0, 2160.0)] {
-        for local in [0, 1] {
-            let mut sim = match_of_people();
-            sim.local_player_id = local;
-            copilot(&mut sim.world, &[1, 2], true);
-            note_connection(&mut sim.slot_controllers, 2, false);
-            let mut app = ui_app(w, h);
-            app.insert_resource(sim)
-                .insert_resource(MinimapActionsState { player_list_open: true, ..default() })
-                .add_systems(Update, sync_player_list_overlay);
-            spawn_screen(&mut app, |commands, icons| spawn_coh2_bottom_and_commander_hud(commands, icons, poz2_sim::Faction::Soviet));
-            for _ in 0..3 {
-                app.update();
-            }
-            let mut spans = app.world_mut().query::<(&TextSpan, &TextColor, &Parent)>();
-            let tagged: Vec<_> = spans.iter(app.world()).filter(|(t, ..)| t.0.starts_with(" (")).collect();
-            let mut shown: Vec<_> = tagged
-                .into_iter()
-                .map(|(tag, color, line)| {
-                    let line = line.get();
-                    let at = rect_of(app.world(), line).expect("the line shows");
-                    let k = app.world().resource::<UiScale>().0;
-                    assert!(at.min.x >= 0.0 && at.max.x <= w / k && at.min.y >= 0.0, "{w}x{h}: {at:?}");
-                    (app.world().get::<Text>(line).unwrap().0.clone(), tag.0.clone(), color.0)
-                })
-                .collect();
-            shown.sort_by(|a, b| a.0.cmp(&b.0));
-            let want = [("Boris", SeatPilot::Copilot), ("Clara", SeatPilot::DroppedAi)]
-                .map(|(name, pilot)| (name.to_string(), format!(" {}", pilot.tag()), pilot.color()));
-            assert_eq!(shown, want, "{w}x{h}, seen by seat {local}");
-            assert_eq!(cut_texts(&mut app), Vec::<String>::new(), "{w}x{h}");
-        }
-    }
 }
 
 // ---- who is on the line -----------------------------------------------------------------

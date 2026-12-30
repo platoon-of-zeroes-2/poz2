@@ -155,73 +155,17 @@ async fn valid_report_with_png_round_trips() {
     );
     assert!(dir.join("attachments/2-warnings.log").is_file());
 
-    // Listed newest first, with no reporter address anywhere.
-    let (status, _, bytes) = get(&app, "/api/reports").await;
-    assert_eq!(status, StatusCode::OK);
-    let list: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(list.as_array().unwrap().len(), 1);
+    // What triage reads on the host, with no reporter address anywhere.
+    let list = Store::open(&root).unwrap().list(None).unwrap();
+    assert_eq!(list.len(), 1);
     let r = &list[0];
-    assert_eq!(r["id"], "RPT-0001");
-    assert_eq!(r["status"], "new");
-    assert_eq!(r["reporter"], "Sgt. Tester");
-    assert_eq!(r["title"], "Sniper shoots through the church wall");
-    assert_eq!(r["attachments"][0]["filename"], "1-my_shot__1_.png");
-    assert_eq!(r["attachments"][0]["is_image"], true);
-    assert_eq!(r["attachments"][1]["is_image"], false);
-    assert!(
-        !String::from_utf8_lossy(&bytes).contains("203.0.113.10"),
-        "the reporter's address leaked"
-    );
-
-    let (status, _, bytes) = get(&app, "/api/reports?status=fixed").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        serde_json::from_slice::<Value>(&bytes)
-            .unwrap()
-            .as_array()
-            .unwrap()
-            .len(),
-        0
-    );
-    let (status, _, _) = get(&app, "/api/reports?status=bogus").await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-
-    let (status, _, bytes) = get(&app, "/api/reports/RPT-0001").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        serde_json::from_slice::<Value>(&bytes).unwrap()["map"],
-        "Langres"
-    );
-
-    // The image is served inline with nosniff and a locked-down CSP.
-    let (status, h, bytes) = get(&app, "/attachments/RPT-0001/1-my_shot__1_.png").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(bytes, PNG_1X1);
-    assert_eq!(h[header::CONTENT_TYPE], "image/png");
-    assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
-    assert!(
-        h[header::CONTENT_SECURITY_POLICY]
-            .to_str()
-            .unwrap()
-            .starts_with("default-src 'none'")
-    );
-    assert!(
-        h[header::CONTENT_DISPOSITION]
-            .to_str()
-            .unwrap()
-            .starts_with("inline")
-    );
-
-    // Logs download as attachments.
-    let (status, h, _) = get(&app, "/attachments/RPT-0001/2-warnings.log").await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(
-        h[header::CONTENT_DISPOSITION]
-            .to_str()
-            .unwrap()
-            .starts_with("attachment")
-    );
-    assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    assert_eq!((r.id.as_str(), r.status), ("RPT-0001", Status::New));
+    assert_eq!((r.reporter.as_str(), r.map.as_str()), ("Sgt. Tester", "Langres"));
+    assert_eq!(r.title, "Sniper shoots through the church wall");
+    assert_eq!(r.attachments[0].filename, "1-my_shot__1_.png");
+    assert_eq!((r.attachments[0].is_image, r.attachments[1].is_image), (true, false));
+    let raw = std::fs::read_to_string(dir.join("report.json")).unwrap();
+    assert!(!raw.contains("203.0.113.10"), "the reporter's address was kept");
 
     // Page and health.
     let (status, h, bytes) = get(&app, "/bugs").await;
@@ -279,35 +223,49 @@ async fn disguised_image_is_rejected() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// #158: anybody can send a report, nobody has looked at it yet, and its files may hold private
+/// things. Over HTTP it only goes in.
 #[tokio::test]
-async fn path_traversal_is_refused() {
+async fn reports_and_their_files_are_never_public() {
     let root = temp_root();
     let app = app(&root, Limits::default());
     let mut parts = base_fields();
     parts.push(Part::File("files", "shot.png", "image/png", PNG_1X1));
-    let (status, _) = post(&app, "203.0.113.12", &parts).await;
-    assert_eq!(status, StatusCode::OK);
-    std::fs::write(root.join("secret.txt"), "top secret").unwrap();
+    parts.push(Part::File("files", "warnings.log", "text/plain", b"private log line\n"));
+    let (status, body) = post(&app, "203.0.113.12", &parts).await;
+    assert_eq!((status, &body), (StatusCode::OK, &serde_json::json!({"ok": true, "id": "RPT-0001"})));
+    assert!(root.join("RPT-0001/attachments/1-shot.png").is_file(), "there is something to hide");
+    std::fs::write(root.join("secret.txt"), "private file").unwrap();
 
+    let (_, _, unknown) = get(&app, "/api/nothing-here").await;
     for uri in [
+        "/api/reports",
+        "/api/reports?status=new",
+        "/api/reports/",
+        "/api/reports/RPT-0001",
+        "/api/reports/RPT-9999",
+        "/api/reports/..%2Fsecret.txt",
+        "/attachments/RPT-0001/1-shot.png",
+        "/attachments/RPT-0001/2-warnings.log",
+        "/attachments/RPT-0001/report.json",
         "/attachments/RPT-0001/..%2Freport.json",
         "/attachments/RPT-0001/..%2F..%2Fsecret.txt",
-        "/attachments/RPT-0001/../report.json",
-        "/attachments/..%2FRPT-0001/1-shot.png",
         "/attachments/RPT-0001/%2E%2E",
-        "/attachments/RPT-0001/report.json",
-        "/attachments/RPT-0001/1-shot.png%00.html",
-        "/api/reports/..%2Fsecret.txt",
+        "/media/1-shot.png",
+        "/fonts/..%2F..%2FRPT-0001%2Freport.json",
+        "/github_issues_cache.json",
     ] {
         let (status, _, bytes) = get(&app, uri).await;
-        assert_ne!(status, StatusCode::OK, "{uri}");
-        assert!(
-            !String::from_utf8_lossy(&bytes).contains("top secret"),
-            "{uri}"
-        );
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(bytes, unknown, "{uri} tells itself from an unknown path");
     }
-    let (status, _, _) = get(&app, "/attachments/RPT-0001/1-shot.png").await;
-    assert_eq!(status, StatusCode::OK);
+    for method in ["HEAD", "PUT", "PATCH", "DELETE"] {
+        let (status, _, _) = send(&app, method, "/api/reports", None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method}");
+    }
+    // The public issue list has nothing to do with them.
+    let (_, _, issues) = get(&app, "/api/issues").await;
+    assert!(!String::from_utf8_lossy(&issues).contains("Sniper"));
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -414,30 +372,6 @@ async fn missing_fields_and_bad_choices_are_400() {
     parts.push(Part::Text("category", "<b>Hacks</b>"));
     let (status, _) = post(&app, "203.0.113.15", &parts).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    std::fs::remove_dir_all(root).unwrap();
-}
-
-#[tokio::test]
-async fn cli_style_update_is_visible_over_http() {
-    let root = temp_root();
-    let app = app(&root, Limits::default());
-    let (status, _) = post(&app, "203.0.113.16", &base_fields()).await;
-    assert_eq!(status, StatusCode::OK);
-    let store = Store::open(&root).unwrap();
-    store
-        .update("RPT-0001", |r| {
-            r.status = Status::Fixed;
-            r.bug_id = Some("BUG-179".into());
-            r.fixed_in = Some("0f25430".into());
-            r.triage_note = Some("Walls now block sniper rounds".into());
-        })
-        .unwrap()
-        .unwrap();
-    let (_, _, bytes) = get(&app, "/api/reports?status=fixed").await;
-    let list: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(list[0]["bug_id"], "BUG-179");
-    assert_eq!(list[0]["fixed_in"], "0f25430");
-    assert_eq!(list[0]["triage_note"], "Walls now block sniper rounds");
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -733,15 +667,10 @@ async fn m86_a_damaged_release_folder_answers_the_plain_404() {
 async fn m86_symlinks_never_lead_out_of_the_served_folders() {
     use std::os::unix::fs::symlink;
     let (app, root, releases) = release_app(true);
-    let mut parts = base_fields();
-    parts.push(Part::File("files", "shot.png", "image/png", PNG_1X1));
-    assert_eq!(post(&app, "203.0.113.40", &parts).await.0, StatusCode::OK);
     let outside = temp_root();
     std::fs::write(&outside, "{\"top\":\"secret\"}").unwrap();
 
-    let shot = root.join("RPT-0001/attachments/1-shot.png");
     for (path, uri) in [
-        (shot, "/attachments/RPT-0001/1-shot.png"),
         (releases.join("poz2-client-linux"), "/api/update/download/linux"),
         (releases.join("manifest.json"), "/api/update/manifest"),
     ] {
@@ -753,19 +682,6 @@ async fn m86_symlinks_never_lead_out_of_the_served_folders() {
     }
     std::fs::remove_file(outside).unwrap();
     cleanup(root, releases);
-}
-
-#[tokio::test]
-async fn m86_an_attachment_whose_file_is_gone_is_404() {
-    let root = temp_root();
-    let app = app(&root, Limits::default());
-    let mut parts = base_fields();
-    parts.push(Part::File("files", "shot.png", "image/png", PNG_1X1));
-    assert_eq!(post(&app, "203.0.113.41", &parts).await.0, StatusCode::OK);
-    std::fs::remove_file(root.join("RPT-0001/attachments/1-shot.png")).unwrap();
-    let (status, _, _) = get(&app, "/attachments/RPT-0001/1-shot.png").await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
@@ -838,7 +754,7 @@ async fn m86_malformed_forms_are_400_and_names_are_not_echoed_at_length() {
 // ---- Homepage, and the bug form's move to /bugs ----
 
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; \
-connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
 /// A page: 200, HTML, the strict policy and nothing that policy would block.
 async fn page(app: &Router, uri: &str) -> String {
@@ -847,7 +763,7 @@ async fn page(app: &Router, uri: &str) -> String {
     assert_eq!(h[header::CONTENT_TYPE], "text/html; charset=utf-8", "{uri}");
     assert_eq!(h[header::CONTENT_SECURITY_POLICY], CSP, "{uri}");
     let html = String::from_utf8(bytes).unwrap();
-    for blocked in ["<script>", "<style", "style=", "onclick", "src=\"http", "<!--nav-->", "<!--footer-->", "<!--version-->", "<!--downloads-->", "<!--checksums-->", "<!--gallery-->"] {
+    for blocked in ["<script>", "<style", "style=", "onclick", "src=\"http", "<!--nav-->", "<!--footer-->", "<!--version-->", "<!--downloads-->", "<!--checksums-->", "<!--gallery-->", "<!--hero-image-->"] {
         assert!(!html.contains(blocked), "{uri} has {blocked}");
     }
     html
@@ -1094,6 +1010,9 @@ async fn media_gallery_renders_valid_images_and_rejects_traversal() {
     assert!(html.contains("Tank &lt;Duel&gt;"));
     assert!(!html.contains("secret.jpg"));
     assert!(!html.contains("missing.png"));
+    assert!(html.contains("<section class=\"hero\"") && !html.contains("hero-image"), "no picture, no broken link to it");
+    std::fs::write(media.join("main-menu.jpg"), b"\xff\xd8\xff\xd9").unwrap();
+    assert!(page(&app, "/").await.contains("<img class=\"hero-image\" src=\"/media/main-menu.jpg\" alt=\"\""));
 
     let (status, h, bytes) = get(&app, "/media/tank.jpg").await;
     assert_eq!(status, StatusCode::OK);
@@ -1106,6 +1025,286 @@ async fn media_gallery_renders_valid_images_and_rejects_traversal() {
     }
     std::fs::remove_dir_all(root).unwrap();
     std::fs::remove_dir_all(media).unwrap();
+}
+
+// ---- v0.97: typefaces ----
+
+#[tokio::test]
+async fn typefaces_come_from_this_site_only() {
+    let root = temp_root();
+    let app = site(Store::open(&root).unwrap(), AppConfig::default(), None, Some(Ladder::new(&root)));
+    let (_, _, css) = get(&app, "/app.css").await;
+    let css = String::from_utf8(css).unwrap();
+    assert!(!css.contains("//") && !css.contains("@import"), "the style sheet asks another site");
+    let named: Vec<&str> = css.split("url(\"").skip(1).map(|rest| rest.split('"').next().unwrap()).collect();
+    assert_eq!(named.len(), 4, "{named:?}");
+    for uri in named {
+        let (status, h, bytes) = get(&app, uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert_eq!(h[header::CONTENT_TYPE], "font/woff2", "{uri}");
+        assert_eq!(h[header::CACHE_CONTROL], "public, max-age=31536000, immutable", "{uri}");
+        assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff", "{uri}");
+        assert!(bytes.starts_with(b"wOF2"), "{uri}");
+    }
+    let (status, _, license) = get(&app, "/fonts/OFL-Barlow.txt").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(String::from_utf8(license).unwrap().contains("SIL OPEN FONT LICENSE"));
+    for uri in ["/fonts/", "/fonts/Nope.woff2", "/fonts/barlow-regular.woff2", "/fonts/..%2Fapp.css"] {
+        assert_eq!(get(&app, uri).await.0, StatusCode::NOT_FOUND, "{uri}");
+    }
+    for uri in ["/", "/ladder", "/link", "/bugs"] {
+        let html = page(&app, uri).await;
+        let preloads: Vec<&str> = html.split("rel=\"preload\" href=\"").skip(1).map(|rest| rest.split('"').next().unwrap()).collect();
+        assert_eq!(preloads.len(), 2, "{uri}");
+        assert!(preloads.iter().all(|font| css.contains(font)), "{uri} preloads what the style sheet does not use");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+// ---- #158: known issues from GitHub ----
+
+mod issues {
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+
+    use poz2_web::LinkConfig;
+    use poz2_web::github::{Answer, CACHE_FILE, IssueBoard, IssueSource};
+    use poz2_web::http::site_with_issues;
+
+    use super::*;
+
+    /// GitHub without the internet: its pages, or nothing while it is down.
+    #[derive(Default)]
+    struct Fake {
+        pages: Mutex<Option<Vec<Vec<Value>>>>,
+        etag: Mutex<String>,
+        /// Page and `If-None-Match` of every request.
+        asked: Mutex<Vec<(u32, Option<String>)>>,
+    }
+
+    impl Fake {
+        fn has(&self, etag: &str, pages: Vec<Vec<Value>>) {
+            *self.etag.lock().unwrap() = etag.into();
+            *self.pages.lock().unwrap() = Some(pages);
+        }
+
+        fn goes_down(&self) {
+            *self.pages.lock().unwrap() = None;
+        }
+
+        fn asked(&self) -> Vec<(u32, Option<String>)> {
+            std::mem::take(&mut *self.asked.lock().unwrap())
+        }
+    }
+
+    impl IssueSource for Fake {
+        fn page(&self, page: u32, etag: Option<&str>) -> Result<Answer, String> {
+            self.asked.lock().unwrap().push((page, etag.map(str::to_string)));
+            let pages = self.pages.lock().unwrap();
+            let pages = pages.as_ref().ok_or("timed out")?;
+            let current = self.etag.lock().unwrap().clone();
+            if etag == Some(&current) {
+                return Ok(Answer::NotModified);
+            }
+            let body = pages.get(page as usize - 1).cloned().unwrap_or_default();
+            Ok(Answer::Page { etag: Some(current), body: serde_json::to_vec(&body).unwrap() })
+        }
+    }
+
+    /// An issue in GitHub's shape, with fields the site has no use for.
+    fn issue(number: u64, title: &str, state: &str, reason: Option<&str>) -> Value {
+        serde_json::json!({
+            "number": number, "title": title, "state": state, "state_reason": reason,
+            "html_url": "https://evil.example/", "user": { "login": "somebody" },
+            "labels": [{ "name": "bug", "color": "D73A4A", "url": "https://evil.example/" }],
+            "body": "## What happened?\nTanks **stop**.", "comments": 2,
+            "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-29T03:25:55Z"
+        })
+    }
+
+    fn app(root: &Path, board: &Arc<IssueBoard>) -> Router {
+        let store = Store::open(root).unwrap();
+        site_with_issues(store, AppConfig::default(), None, None, None, LinkConfig::default(), board.clone())
+    }
+
+    async fn listed(app: &Router) -> Value {
+        let (status, h, bytes) = get(app, "/api/issues").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(h[header::CONTENT_TYPE], "application/json");
+        assert_eq!(h[header::CACHE_CONTROL], "public, max-age=60");
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    fn numbers(answer: &Value) -> Vec<u64> {
+        answer["issues"].as_array().unwrap().iter().map(|i| i["number"].as_u64().unwrap()).collect()
+    }
+
+    #[tokio::test]
+    async fn a_new_site_answers_before_github_does() {
+        let root = temp_root();
+        let app = super::app(&root, Limits::default());
+        let nothing = serde_json::json!({ "issues": [], "updated_at": null, "stale": true });
+        assert_eq!(listed(&app).await, nothing);
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0, "a router alone asks nobody and writes nothing");
+        assert_eq!(send(&app, "POST", "/api/issues", None).await.0, StatusCode::METHOD_NOT_ALLOWED);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn issues_come_cleaned_and_without_pull_requests() {
+        let root = temp_root();
+        std::fs::create_dir_all(&root).unwrap();
+        let fake = Fake::default();
+        let mut pull = issue(7, "A pull request", "open", None);
+        pull["pull_request"] = serde_json::json!({ "url": "https://api.github.com/x" });
+        let mut odd = issue(5, "<script>alert(1)</script>\u{202e}\nname", "closed", Some("something new"));
+        odd["labels"] = serde_json::json!([{ "name": "x", "color": "red;}" }, { "name": "y", "color": null }]);
+        odd["body"] = Value::Null;
+        fake.has("one", vec![vec![issue(9, "Tanks stop", "closed", Some("not_planned")), pull, odd]]);
+        let board = Arc::new(IssueBoard::open(&root));
+        board.refresh(&fake).unwrap();
+
+        let answer = listed(&app(&root, &board)).await;
+        assert_eq!(answer["stale"], false);
+        assert!(answer["updated_at"].as_str().unwrap().ends_with('Z'));
+        assert_eq!(
+            answer["issues"],
+            serde_json::json!([
+                {
+                    "number": 9, "title": "Tanks stop", "state": "closed", "state_reason": "not_planned",
+                    "labels": [{ "name": "bug", "color": "d73a4a" }],
+                    "html_url": "https://github.com/platoon-of-zeroes/poz2/issues/9",
+                    "updated_at": "2026-12-29T03:25:55Z", "comments": 2, "excerpt": "Tanks stop."
+                },
+                {
+                    "number": 5, "title": "<script>alert(1)</script> name", "state": "closed", "state_reason": null,
+                    "labels": [{ "name": "x", "color": null }, { "name": "y", "color": null }],
+                    "html_url": "https://github.com/platoon-of-zeroes/poz2/issues/5",
+                    "updated_at": "2026-12-29T03:25:55Z", "comments": 2, "excerpt": ""
+                }
+            ])
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn every_page_is_read_and_an_unchanged_list_costs_one_question() {
+        let root = temp_root();
+        std::fs::create_dir_all(&root).unwrap();
+        let fake = Fake::default();
+        let full = (101..=200).rev().map(|n| issue(n, "x", "open", None)).collect();
+        // 101 slipped onto the second page while it was being asked for.
+        fake.has("one", vec![full, vec![issue(101, "x", "open", None), issue(3, "x", "open", None)]]);
+        let board = Arc::new(IssueBoard::open(&root));
+        let app = app(&root, &board);
+        board.refresh(&fake).unwrap();
+        assert_eq!(fake.asked(), [(1, None), (2, None)]);
+        let shown = numbers(&listed(&app).await);
+        assert_eq!((shown.len(), shown[0], shown[100]), (101, 200, 3));
+
+        board.refresh(&fake).unwrap();
+        assert_eq!(fake.asked(), [(1, Some("one".to_string()))]);
+        assert_eq!(numbers(&listed(&app).await), shown);
+
+        // An issue GitHub no longer has goes from here as well.
+        fake.has("two", vec![vec![issue(3, "x", "closed", Some("completed"))]]);
+        board.refresh(&fake).unwrap();
+        assert_eq!(numbers(&listed(&app).await), [3]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_outage_shows_the_last_list_marked_stale_even_after_a_restart() {
+        let root = temp_root();
+        std::fs::create_dir_all(&root).unwrap();
+        let fake = Fake::default();
+        fake.has("one", vec![vec![issue(1, "x", "open", None)]]);
+        let board = Arc::new(IssueBoard::open(&root));
+        let site = app(&root, &board);
+        board.refresh(&fake).unwrap();
+        let checked = listed(&site).await["updated_at"].clone();
+        fake.goes_down();
+        assert!(board.refresh(&fake).is_err());
+        let answer = listed(&site).await;
+        assert_eq!((&answer["stale"], &answer["updated_at"], numbers(&answer)), (&true.into(), &checked, vec![1]));
+
+        let board = Arc::new(IssueBoard::open(&root));
+        let site = app(&root, &board);
+        assert_eq!(listed(&site).await, answer, "straight from the disk");
+        assert!(board.refresh(&fake).is_err());
+        assert_eq!(listed(&site).await, answer);
+        fake.asked();
+        fake.has("one", vec![]);
+        board.refresh(&fake).unwrap();
+        assert_eq!(fake.asked(), [(1, Some("one".to_string()))], "the kept ETag still counts");
+        let answer = listed(&site).await;
+        assert_eq!((&answer["stale"], numbers(&answer)), (&false.into(), vec![1]));
+
+        // Not a report, so triage never trips over it.
+        assert!(root.join(CACHE_FILE).is_file());
+        assert!(Store::open(&root).unwrap().list(None).unwrap().is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn half_an_answer_or_a_damaged_file_does_no_harm() {
+        let root = temp_root();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join(CACHE_FILE), "{ half a fi").unwrap();
+        let board = Arc::new(IssueBoard::open(&root));
+        let app = app(&root, &board);
+        assert!(numbers(&listed(&app).await).is_empty());
+        let fake = Fake::default();
+        fake.has("one", vec![vec![issue(1, "x", "open", None)]]);
+        board.refresh(&fake).unwrap();
+
+        // The second page makes no sense: keep the old list, and ask for all of it again.
+        let full = (101..=200).map(|n| issue(n, "x", "open", None)).collect();
+        fake.has("two", vec![full, vec![serde_json::json!({ "message": "odd" })]]);
+        assert!(board.refresh(&fake).is_err());
+        let answer = listed(&app).await;
+        assert_eq!((&answer["stale"], numbers(&answer)), (&true.into(), vec![1]));
+        fake.asked();
+        assert!(board.refresh(&fake).is_err());
+        assert_eq!(fake.asked()[0], (1, Some("one".to_string())));
+
+        // The cache of another build is shown, but not trusted to be complete.
+        let kept = std::fs::read_to_string(root.join(CACHE_FILE)).unwrap();
+        let mut kept: Value = serde_json::from_str(&kept).unwrap();
+        kept["written_by"] = "0.0.1".into();
+        std::fs::write(root.join(CACHE_FILE), kept.to_string()).unwrap();
+        fake.has("one", vec![vec![issue(2, "x", "open", None)]]);
+        let board = IssueBoard::open(&root);
+        board.refresh(&fake).unwrap();
+        assert_eq!(fake.asked().last().unwrap(), &(1, None));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_bug_desk_shows_them_as_text_and_says_reports_are_private() {
+        let root = temp_root();
+        let app = super::app(&root, Limits::default());
+        let html = page(&app, "/bugs").await;
+        for part in [
+            "Known Issues &amp; Fixes",
+            "data-filter=\"all\" aria-pressed=\"true\">All<",
+            "data-filter=\"open\" aria-pressed=\"false\">Open<",
+            "data-filter=\"closed\" aria-pressed=\"false\">Fixed / Closed<",
+            "privately to the maintainers",
+        ] {
+            assert!(html.contains(part), "{part}");
+        }
+        assert!(!html.contains("Recent Reports") && !html.contains("Reports are public"));
+        let (_, _, script) = get(&app, "/app.js").await;
+        let script = String::from_utf8(script).unwrap();
+        for way_in in ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "/attachments/"] {
+            assert!(!script.contains(way_in), "{way_in}");
+        }
+        for part in ["fetch(\"/api/issues\"", "link.rel = \"noopener noreferrer\"", "link.target = \"_blank\""] {
+            assert!(script.contains(part), "{part}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
 
 // ---- v0.93: linking a Steam account ----

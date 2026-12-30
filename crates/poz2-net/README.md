@@ -305,6 +305,18 @@ Forward or expose that port too. It speaks the same length-prefixed JSON frames
   are friends. `FriendsList` answers every change; `FriendRequestReceived` and `FriendPresence`
   (`Offline`, `InMenu`, `InQueue`, `InMatch`) come by themselves, the latter within about a second.
   `InMatch` covers this server's automatches and its custom room.
+* **Direct messages** (`SendDirectMessage`, `QueryDirectMessages`, `MarkDirectMessagesRead`): between
+  friends only, one line of at most 400 characters, five messages in ten seconds for each player.
+  Control characters go, line breaks become spaces, and what is empty or too long is refused. A
+  `DirectMessage` reaches every connection of both players at once, the sender's as the
+  confirmation; a refusal is a `DirectMessageRefused` with a reason and the message's `tag`. When a
+  player signs in, a `DirectMessages` with the latest ten of every friend (200 in all) and the unread count comes
+  by itself, which also tells a client that the server knows direct messages: older ones hang up.
+  `<data-dir>/direct_messages.json` (`poz2.direct-messages.v1`, readable by the server's user only)
+  keeps the last 50 of two friends and 10,000 in all, where whoever wrote most loses their oldest
+  first. It is saved about a second after a change, so a restart of the service can lose that second.
+  The messages are not encrypted: whoever runs the server can read them. Removing a friend deletes
+  them.
 * **Party invitations** (`InviteToParty`): to any verified player who is online, friend or not.
   Whoever has no party gets one. The other side sees `PartyInviteReceived` and answers with
   `RespondPartyInvite`; accepting is the same as `PartyJoin` with the code, and refusing sends the
@@ -321,6 +333,18 @@ Forward or expose that port too. It speaks the same length-prefixed JSON frames
   A player's global Elo is the average of their rows by games; until ten games it leans on
   their CoH2 standing, or 1000. A new army, queue or premade team starts from it, between 700
   and 1850. Premade teams have records of their own (`teams` in the file).
+* **Metrics** (`src/metrics.rs`): how many play, never who. `<data-dir>/server_metrics.json`
+  (`poz2.server-metrics.v1`, readable by the server's user only) has for each of the last 90 days
+  (UTC) the number of different players, the players of each client version, the most online at once
+  and the matches played to the end, by kind (`automatch`, `automatch_vs_ai`, `custom`) and mode; also
+  who is online now by version, players of the last 1, 7 and 30 days, and totals. It is written at
+  most every 15 seconds, and every minute while nothing happens; a restart can lose the last seconds.
+  To count nobody twice, `server_metrics_seen.json` keeps for 30 days a SHA-256 of each day's players
+  with that day's own random salt. It has no keys, names or addresses, but whoever holds the file and
+  a player's public key could check whether that player was there. Players without a key count
+  once per connection. At most 20,000 players a day and 64 versions are told apart. A client
+  names its version in the session `Hello` and, optionally, in `AuthProof` (`client_version`); older
+  clients in the menu are `unknown`. `poz2-web` shows these numbers to the maintainers.
 
 ### Default server
 
@@ -404,7 +428,7 @@ ladder surviving a restart, the browser list), `tests/automatch_room.rs` and
 `tests/matched_players.rs` (countdown, dodges, names, cards, the AI), `tests/team_chat.rs`,
 `tests/rejoin_loops.rs` and `tests/refusals.rs` (coming back, and being told why not),
 `tests/lobby_seats.rs` (armies, teams, starts, loadouts, map sides), `tests/friends.rs` (friends,
-presence, party invitations), `tests/spectator_policy.rs` (who may watch), `tests/room_codes.rs`,
+presence, party invitations), `tests/direct_messages.rs`, `tests/spectator_policy.rs` (who may watch), `tests/room_codes.rs`,
 and `tests/loopback.rs`, which drives real TCP peers on 127.0.0.1 through 2v2 and 4v4 relay, spectator catch-up, disconnect / AI
 takeover / handback, desync recovery, dedicated and client-host failover, both draft modes,
 Elo, pause and rematch.

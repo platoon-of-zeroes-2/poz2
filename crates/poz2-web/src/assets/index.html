@@ -7,6 +7,8 @@
 <meta name="referrer" content="no-referrer">
 <title>POZ2 Field Reports</title>
 <link rel="icon" href="data:,">
+<link rel="preload" href="/fonts/BarlowCondensed-Bold.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/Barlow-Regular.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/app.css">
 <script src="/app.js" defer></script>
 </head>
@@ -19,14 +21,14 @@
     <div class="tabs" role="tablist" aria-label="Sections">
       <!-- Add a tab: one button with data-tab="name" and one section id="tab-name". -->
       <button class="tab" role="tab" type="button" data-tab="report" aria-selected="true">Report a Bug</button>
-      <button class="tab" role="tab" type="button" data-tab="board" aria-selected="false">Recent Reports <span id="badge" class="badge" aria-label="reports">&ndash;</span></button>
+      <button class="tab" role="tab" type="button" data-tab="board" aria-selected="false">Known Issues &amp; Fixes <span id="badge" class="badge" title="Open issues"></span></button>
     </div>
   </div>
 
   <section id="tab-report" class="panel" role="tabpanel">
     <div class="plate">
       <h2 class="plate-title"><span>Submit a field report</span></h2>
-      <p class="lede">Found something broken in POZ2? Tell us what happened. Screenshots help a lot: paste one straight from the clipboard with <kbd>Ctrl</kbd>+<kbd>V</kbd>.</p>
+      <p class="lede">Found something broken in POZ2? Tell us what happened. Your report goes privately to the maintainers, who sort it out from there; nothing you send here is published. Screenshots help a lot: paste one straight from the clipboard with <kbd>Ctrl</kbd>+<kbd>V</kbd>.</p>
 
       <form id="report-form" novalidate autocomplete="on">
         <div class="grid">
@@ -125,16 +127,16 @@
         <p class="form-error" id="form-error" role="alert" hidden></p>
         <div class="actions">
           <button type="submit" class="btn btn-brass" id="submit-btn">Send report</button>
-          <span class="hint">No sign-in. Reports are public on the board, so leave out anything private.</span>
+          <span class="hint">No sign-in. Only the maintainers see your report and its files.</span>
         </div>
       </form>
 
       <div class="success" id="success" hidden>
         <p class="success-stamp">Report received</p>
         <p class="success-id" id="success-id"></p>
-        <p>Thanks, soldier. The team will triage it and post the outcome on the board.</p>
+        <p>Thanks, soldier. Your report went privately to the maintainers for triage. Bugs they confirm turn up under Known Issues &amp; Fixes.</p>
         <div class="actions">
-          <button type="button" class="btn btn-brass" id="view-board">View on the board</button>
+          <button type="button" class="btn btn-brass" id="view-board">See known issues</button>
           <button type="button" class="btn btn-steel" id="another">Report another bug</button>
         </div>
       </div>
@@ -143,18 +145,19 @@
 
   <section id="tab-board" class="panel" role="tabpanel" hidden>
     <div class="plate">
-      <h2 class="plate-title"><span>Recent reports</span></h2>
+      <h2 class="plate-title"><span>Known issues &amp; fixes</span></h2>
+      <p class="lede">What we are working on and what is already fixed, straight from the project's <a href="https://github.com/platoon-of-zeroes/poz2/issues" target="_blank" rel="noopener noreferrer">GitHub issues</a>.</p>
       <div class="board-tools">
         <div class="pills" role="group" aria-label="Filter by status">
           <button type="button" class="pill" data-filter="all" aria-pressed="true">All</button>
-          <button type="button" class="pill" data-filter="new" aria-pressed="false">New</button>
-          <button type="button" class="pill" data-filter="progress" aria-pressed="false">In Progress</button>
-          <button type="button" class="pill" data-filter="fixed" aria-pressed="false">Fixed</button>
+          <button type="button" class="pill" data-filter="open" aria-pressed="false">Open</button>
+          <button type="button" class="pill" data-filter="closed" aria-pressed="false">Fixed / Closed</button>
         </div>
-        <input type="search" id="search" placeholder="Search reports" aria-label="Search reports">
+        <input type="search" id="search" placeholder="Search issues" aria-label="Search issues">
       </div>
-      <p class="board-status" id="board-status">Loading&hellip;</p>
+      <p class="board-status" id="board-status" role="status">Loading&hellip;</p>
       <ol class="cards" id="cards"></ol>
+      <button type="button" class="btn btn-steel more" id="more" hidden>Show all</button>
     </div>
   </section>
 </main>

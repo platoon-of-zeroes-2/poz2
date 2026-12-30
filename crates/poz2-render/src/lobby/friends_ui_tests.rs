@@ -1,4 +1,4 @@
-//! The friends list, the strip in the War Room and the notice in the corner, against a real
+//! The friends list and the notice in the corner, against a real
 //! matchmaker and on every window.
 
 use std::sync::Arc;
@@ -123,7 +123,7 @@ fn a_friend_is_added_invited_and_joins_the_party() {
     }
 
     // One click opens a party and sends the invitation.
-    anna.press(FriendsButton::Invite(FriendList::Strip, 0));
+    anna.press(FriendsButton::Invite(FriendList::Drawer, 0));
     anna.until("party", |online| online.social.party.is_some());
     boris.until("invitation", |online| !online.social.friends.questions.is_empty());
     let (title, ..) = toast_text(boris.friends()).unwrap();
@@ -142,7 +142,7 @@ fn a_friend_is_added_invited_and_joins_the_party() {
     anna.until("a place", |online| online.social.party.as_ref().is_some_and(|p| p.members.len() == 1));
     anna.online.social.friends.invited.clear();
     boris.until("no party", |online| online.social.party.is_none());
-    anna.press(FriendsButton::Invite(FriendList::Strip, 0));
+    anna.press(FriendsButton::Invite(FriendList::Drawer, 0));
     boris.until("invitation", |online| !online.social.friends.questions.is_empty());
     boris.press(FriendsButton::ToastDecline);
     assert!(!boris.online.automatch_open);
@@ -208,16 +208,6 @@ fn the_notice_fits_every_window() {
     }
 }
 
-#[test]
-fn the_strip_shows_as_many_friends_as_there_is_room_for() {
-    assert_eq!(strip_lines(847.0, true, 0), (0, 2));
-    assert_eq!(strip_lines(847.0, true, 1), (2, 0), "somebody waits for an answer: that comes first");
-    let (alone, asked) = (strip_lines(1080.0, false, 0), strip_lines(1080.0, false, 3));
-    assert!(alone.0 == 0 && alone.1 > 4 && strip_lines(1080.0, true, 0).1 <= alone.1);
-    assert!(asked.0 == 4 && asked.1 > 0 && asked.0 + asked.1 < alone.1 + 2, "{asked:?} of {alone:?}");
-    assert_eq!(strip_lines(4000.0, false, 0), (0, STRIP_LINES));
-}
-
 /// The address box may point at another server by the time a friend calls. The party is on the
 /// connection the invitation came over, and so are the friends.
 #[test]
@@ -231,7 +221,7 @@ fn accepting_keeps_the_connection_the_party_is_on() {
     anna.press(FriendsButton::ToastAccept);
     anna.until("friend", |online| online.social.friends.online_count() == 1);
     crate::party_and_ladder::open_sheet(&mut boris.online, &mut boris.lobby, Sheet::Friends);
-    anna.press(FriendsButton::Invite(FriendList::Strip, 0));
+    anna.press(FriendsButton::Invite(FriendList::Drawer, 0));
     boris.until("invitation", |online| !online.social.friends.questions.is_empty());
     boris.press(FriendsButton::ToastAccept);
     assert!(boris.online.automatch_open);

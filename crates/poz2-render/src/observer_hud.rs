@@ -530,7 +530,9 @@ pub(crate) struct LiveBadge;
 #[derive(Component)]
 pub(crate) struct LiveBadgeText;
 
-/// A button in the top left corner, under the status line.
+/// A button in the top left corner, under the status line, for whoever watches a match. A player
+/// has no chips there, as in retail: `L` opens the players' loadouts, and the pad on the minimap's
+/// rim the player list.
 #[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum HudChip {
     Loadouts,
@@ -842,7 +844,7 @@ pub(crate) fn control_observer_hud(
     keys: Res<ButtonInput<KeyCode>>,
     keybinds: Option<Res<crate::keybinds::KeybindConfig>>,
     chat: Option<Res<crate::chat_ping::ChatState>>,
-    mut chip_q: Query<(&HudChip, &Interaction, &mut Node, &mut BackgroundColor)>,
+    mut chip_q: Query<(&Interaction, &mut Node, &mut BackgroundColor), With<HudChip>>,
     pressed_q: Query<(&HudChip, &Interaction), Changed<Interaction>>,
     mut badge_q: Query<&mut Node, (With<LiveBadge>, Without<HudChip>)>,
     mut badge_text_q: Query<&mut Text, With<LiveBadgeText>>,
@@ -872,13 +874,9 @@ pub(crate) fn control_observer_hud(
     if offered && (clicked || bare_key(&keys, CASTER_KEY, keybinds.as_deref(), chat.as_deref())) {
         hud.open = !hud.open;
     }
-    for (chip, interaction, mut node, mut fill) in &mut chip_q {
-        let shown = match chip {
-            HudChip::Caster => offered,
-            HudChip::Loadouts => in_match,
-        };
-        show(&mut node, shown);
-        let hovered = shown && *interaction != Interaction::None;
+    for (interaction, mut node, mut fill) in &mut chip_q {
+        show(&mut node, offered);
+        let hovered = offered && *interaction != Interaction::None;
         claim_ui_pointer(&mut ctrl, hovered);
         fill.set_if_neq(BackgroundColor(if hovered { CHIP_BG_HOVER } else { CHIP_BG }));
     }

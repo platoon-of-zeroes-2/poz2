@@ -22,7 +22,7 @@ use crate::input::{
     is_double_click, queue_shift_order, same_squad_type, select_building, squad_is_idle, squad_world_pickable,
 };
 use crate::keybinds::{KeyAction, KeybindConfig};
-use crate::minimap::PointSnap;
+use crate::minimap::{PointSnap, turned};
 use crate::{SimResource, set_neq};
 
 /// A left-button drag over the map, in world metres.
@@ -35,6 +35,8 @@ pub struct MapDrag {
     /// How far it may miss a squad's, whose size the player sets.
     pub squad_reach: f32,
     pub does: DragDoes,
+    /// How far (rad, clockwise) the map is turned: a box lies along the screen, not the ground.
+    pub turn: f32,
 }
 
 /// What a left drag is for.
@@ -49,9 +51,11 @@ pub enum DragDoes {
 }
 
 impl MapDrag {
-    /// The box to draw, corner to corner.
-    pub fn select_box(&self) -> Option<((f32, f32), (f32, f32))> {
-        (self.does == DragDoes::Select).then_some((self.start, self.end))
+    /// The box to draw, its corners one after the other.
+    pub fn select_box(&self) -> Option<[(f32, f32); 4]> {
+        let (a, b) = (turned(self.start, self.turn), turned(self.end, self.turn));
+        let corners = [a, (b.0, a.1), b, (a.0, b.1)].map(|at| turned(at, -self.turn));
+        (self.does == DragDoes::Select).then_some(corners)
     }
 
     /// The pointer hardly moved: a click, not a box.
@@ -79,6 +83,8 @@ pub struct MapPointer<'a> {
     pub left_looks: bool,
     /// The squads the map draws; nothing else can be aimed at.
     pub shown: &'a HashSet<SquadId>,
+    /// How far (rad, clockwise) the map is turned on the screen.
+    pub turn: f32,
 }
 
 /// What a left click on the map did.
@@ -165,21 +171,23 @@ pub fn click_select(
     MapClick::Ground
 }
 
-/// A box dragged from `a` to `b`: every own squad in it. Shift adds them; without Shift an
-/// empty box clears the selection, as on the battlefield.
+/// A box dragged from `a` to `b` over a map that is turned by `turn`: every own squad in it.
+/// Shift adds them; without Shift an empty box clears the selection, as on the battlefield.
 pub fn box_select(
     world: &SimWorld,
     pid: PlayerId,
     ctrl: &mut PlayerControlState,
-    a: (f32, f32),
-    b: (f32, f32),
+    (a, b): ((f32, f32), (f32, f32)),
+    turn: f32,
     shift: bool,
 ) -> usize {
     let within = |v: f32, p: f32, q: f32| v >= p.min(q) && v <= p.max(q);
-    let caught: Vec<SquadId> = own_squads(world, pid)
-        .filter(|s| within(s.x, a.0, b.0) && within(s.z, a.1, b.1))
-        .map(|s| s.id)
-        .collect();
+    let (a, b) = (turned(a, turn), turned(b, turn));
+    let inside = |s: &Squad| {
+        let (x, y) = turned((s.x, s.z), turn);
+        within(x, a.0, b.0) && within(y, a.1, b.1)
+    };
+    let caught: Vec<SquadId> = own_squads(world, pid).filter(|s| inside(s)).map(|s| s.id).collect();
     if !shift {
         ctrl.selected.clear();
         ctrl.subselection_focus = None;
@@ -300,7 +308,7 @@ pub fn begin_map_frame(
         return None;
     }
     if !drag.is_click() {
-        let caught = box_select(&sim.world, pid, ctrl, drag.start, drag.end, shift);
+        let caught = box_select(&sim.world, pid, ctrl, (drag.start, drag.end), drag.turn, shift);
         return (caught > 0).then(|| selection_sound(&sim.world, ctrl)).flatten();
     }
     match click_select(&sim.world, pid, ctrl, drag.start, (drag.squad_reach, drag.reach), shift, now) {
@@ -369,9 +377,9 @@ pub fn drive_map_pointer(
             DragDoes::Look
         };
         let (reach, squad_reach) = (ptr.reach, ptr.squad_reach);
-        ctrl.map_drag = Some(MapDrag { start: ptr.at, end: ptr.at, reach, squad_reach, does });
+        ctrl.map_drag = Some(MapDrag { start: ptr.at, end: ptr.at, reach, squad_reach, does, turn: ptr.turn });
     } else if let Some(drag) = ctrl.map_drag.as_mut() {
-        drag.end = ptr.at;
+        (drag.end, drag.turn) = (ptr.at, ptr.turn);
         if drag.does == DragDoes::Pick && !drag.is_click() {
             drag.does = DragDoes::Look;
         }
@@ -639,7 +647,8 @@ mod tests {
         begin_map_frame(&sim, &mut ctrl, Some(&mut cam), &mouse, &keys, time.elapsed_secs_f64());
         if let Some(at) = ptr.0 {
             let left_looks = second.is_some();
-            let ptr = MapPointer { at, reach: REACH, squad_reach: REACH, snap: SNAP, left_looks, shown: &ptr.1 };
+            let shown = &ptr.1;
+            let ptr = MapPointer { at, reach: REACH, squad_reach: REACH, snap: SNAP, left_looks, shown, turn: 0.0 };
             drive_map_pointer(&mut sim, &mut ctrl, Some(&mut cam), &mouse, &keys, &ptr);
         }
     }
@@ -892,6 +901,9 @@ mod tests {
         let mut w = world();
         let mortar = squad_at(&mut w, 0, SquadRole::Mortar, -30.0, 0.0);
         let mut m = Match::new(w, &[mortar]);
+        // Classic, where Attack Ground has a key of its own: in the Grid layout it is on the
+        // command card's tile.
+        m.0.world_mut().resource_mut::<KeybindConfig>().set_preset(crate::keybinds::HotkeyPreset::Classic);
         m.at(20.0, 5.0);
         m.tap(&[KeyCode::KeyG]);
         assert_eq!(m.ctrl().mode, PlacementMode::AttackGround);
@@ -1196,6 +1208,146 @@ mod tests {
         m.at(0.0, 20.0).click(MouseButton::Left);
         assert!(matches!(m.squad(a).order, OrderKind::AttackMove { .. }), "{:?}", m.squad(a).order);
         assert_eq!(m.camera(), before);
+    }
+
+    /// The real mouse on a real tactical map that turns with a camera at `yaw`: the overlay's, or
+    /// with `second` the other monitor's.
+    struct TurnedMap {
+        app: App,
+        second: bool,
+    }
+
+    impl TurnedMap {
+        const MIDDLE: Vec2 = Vec2::new(420.0, 380.0);
+        const SIDE: f32 = 600.0;
+
+        fn new(w: SimWorld, yaw: f32, second: bool) -> Self {
+            use crate::minimap::*;
+            let mut m = Match::new(w.clone(), &[]);
+            let app = &mut m.0;
+            let world = app.world_mut();
+            world.query::<&mut RtsCamera>().single_mut(world).yaw = yaw;
+            let state = init_minimap_state(w.map(), None, 512, &mut Assets::<Image>::default());
+            let mut other = crate::second_monitor_window::SecondMap::default();
+            other.live = second;
+            let options = crate::lobby::GameOptions { minimap_turns: true, ..default() };
+            app.insert_resource(state).insert_resource(other).insert_resource(options).init_resource::<UiScale>();
+            // One mouse a frame: the test's own stays off the map.
+            let mouse = (turn_minimap, handle_minimap_interactions, handle_second_monitor_tacmap).chain();
+            app.add_systems(Update, mouse.after(map_mouse).before(crate::input::handle_player_rts_input));
+            let world = app.world_mut();
+            let place = GlobalTransform::from_translation(Self::MIDDLE.extend(0.0));
+            let mut size = ComputedNode::default();
+            let bevy::reflect::ReflectMut::Struct(node) = size.reflect_mut() else { unreachable!() };
+            // The size of a node is the layout's to give.
+            *node.field_mut("size").and_then(|f| f.try_downcast_mut::<Vec2>()).expect("its size") = Vec2::splat(Self::SIDE);
+            if second {
+                let resolution = WindowResolution::new(900.0, 900.0);
+                world.spawn((Window { resolution, ..default() }, SecondMonitorTacMapWindow));
+                world.spawn((size, place, Transform::default(), PlaneSky::Tactical, SecondMonitorTacMapImage));
+            } else {
+                world.spawn((size, place, Interaction::Hovered, MinimapInteractive, TacticalMapSurface));
+            }
+            m.frame();
+            Self { app: m.0, second }
+        }
+
+        /// The pointer to where the turned map shows `(x, z)`.
+        fn at(&mut self, (x, z): (f32, f32)) {
+            let uv = self.app.world().resource::<crate::minimap::MinimapState>().map_uv(true, x, z);
+            assert!(uv.cmpge(Vec2::ZERO).all() && uv.cmple(Vec2::ONE).all(), "({x}, {z}) is shown: {uv}");
+            let at = Self::MIDDLE + (uv - 0.5) * Self::SIDE;
+            let mut windows = self.app.world_mut().query::<(&mut Window, Has<PrimaryWindow>)>();
+            for (mut window, primary) in windows.iter_mut(self.app.world_mut()) {
+                window.set_cursor_position((primary != self.second).then_some(at));
+            }
+        }
+
+        fn stroke(&mut self, button: MouseButton, from: (f32, f32), to: (f32, f32)) {
+            self.at(from);
+            for (down, at) in [(true, from), (true, to), (false, to)] {
+                self.at(at);
+                let mut mouse = self.app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+                if down { mouse.press(button) } else { mouse.release(button) }
+                self.app.update();
+                self.app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
+            }
+            self.app.update();
+        }
+
+        fn selected(&self) -> Vec<SquadId> {
+            let mut ids: Vec<_> = self.app.world().resource::<PlayerControlState>().selected.iter().copied().collect();
+            ids.sort_unstable();
+            ids
+        }
+
+        fn camera(&mut self) -> (f32, f32) {
+            let focus = self.app.world_mut().query::<&RtsCamera>().single(self.app.world()).focus;
+            (focus.x, focus.z)
+        }
+    }
+
+    /// Every way a map can be turned, on both tactical maps: a click takes the squad it is on, an
+    /// order goes to the ground under it, and the camera jumps to where the map was clicked.
+    #[test]
+    fn a_turned_map_takes_clicks_and_orders_where_it_shows_things() {
+        for (second, yaw) in [false, true].into_iter().flat_map(|s| [0.0f32, 0.7, 1.571, -2.4, 3.1].map(|yaw| (s, yaw))) {
+            let what = format!("second monitor {second}, turned by {yaw}");
+            let mut w = world();
+            let a = squad_at(&mut w, 0, SquadRole::LineInfantry, -30.0, 12.0);
+            squad_at(&mut w, 0, SquadRole::LineInfantry, 30.0, -12.0);
+            squad_at(&mut w, 1, SquadRole::LineInfantry, 44.0, 38.0);
+            w.step();
+            let mut m = TurnedMap::new(w, yaw, second);
+            let home = (-30.0, 12.0);
+            m.stroke(MouseButton::Left, home, home);
+            assert_eq!(m.selected(), [a], "{what}");
+            for to in [(8.0, -46.0), (-52.0, 31.0)] {
+                m.stroke(MouseButton::Right, to, to);
+                let sq = &m.app.world().resource::<SimResource>().world.squads[&a];
+                assert!(near(sq.target_pos, to, 1.5), "{what}: {to:?}, not {:?}", sq.target_pos);
+            }
+            let ground = (12.0, 55.0);
+            m.stroke(MouseButton::Left, ground, ground);
+            assert!(near(Some(m.camera()), ground, 1.0), "{what}: the camera is at {:?}", m.camera());
+            assert_eq!(m.selected(), [a], "{what}: and nothing is let go");
+            // An armed order is aimed there too.
+            m.app.world_mut().resource_mut::<PlayerControlState>().mode = PlacementMode::AttackMove;
+            m.stroke(MouseButton::Left, (-6.0, -33.0), (-6.0, -33.0));
+            let order = m.app.world().resource::<SimResource>().world.squads[&a].order;
+            assert!(matches!(order, OrderKind::AttackMove { x, z } if near(Some((x, z)), (-6.0, -33.0), 1.5)), "{what}: {order:?}");
+        }
+    }
+
+    /// A selection box lies along the screen: on a turned map it takes the squads that are drawn
+    /// in it, and not those in the box of the same corners along the map's own sides.
+    #[test]
+    fn a_box_on_a_turned_map_takes_what_is_drawn_in_it() {
+        let yaw = std::f32::consts::FRAC_PI_4;
+        // In the screen's directions, to the right and down.
+        let on_screen = |x: f32, y: f32| turned((x, y), -yaw);
+        let mut w = world();
+        let mut foot = |at: (f32, f32)| squad_at(&mut w, 0, SquadRole::LineInfantry, at.0, at.1);
+        let inside = [foot(on_screen(-25.0, 8.0)), foot(on_screen(25.0, -8.0))];
+        let outside = foot(on_screen(0.0, 24.0));
+        let mut m = TurnedMap::new(w, yaw, false);
+        m.stroke(MouseButton::Left, on_screen(-35.0, -14.0), on_screen(35.0, 14.0));
+        assert_eq!(m.selected(), inside, "not {outside}");
+        let drag = |turn: f32| MapDrag {
+            start: on_screen(-35.0, -14.0),
+            end: on_screen(35.0, 14.0),
+            reach: 1.0,
+            squad_reach: 1.0,
+            does: DragDoes::Select,
+            turn,
+        };
+        let drawn = drag(yaw).select_box().unwrap();
+        for (corner, want) in drawn.into_iter().zip([(-35.0, -14.0), (35.0, -14.0), (35.0, 14.0), (-35.0, 14.0)]) {
+            assert!(near(Some(turned(corner, yaw)), want, 0.01), "{corner:?} for {want:?}");
+        }
+        let level = drag(0.0).select_box().unwrap();
+        assert_eq!((level[0], level[2]), (drag(0.0).start, drag(0.0).end));
+        assert_eq!(level[1], (level[2].0, level[0].1));
     }
 
     /// A right click beside a flag is a move to that spot; on the flag, or on its icon where that

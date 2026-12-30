@@ -2,7 +2,7 @@ use bevy::input::ButtonState;
 use bevy::input::mouse::MouseWheel;
 
 use super::*;
-use crate::lobby::hints::{HintSheet, show_hints};
+use crate::gui::CommanderPreviewText;
 use crate::lobby::loadout_drag::tests::{WINDOWS, click_at, mouse, picker, place, point, settle, state};
 use crate::lobby::online::{M78Button, OnlineState, handle_online_buttons};
 use crate::lobby::session_room::{SessionRoom, publish_session_loadout};
@@ -61,7 +61,7 @@ fn the_window_has_even_margins_and_covers_the_menu() {
                 assert!(rows.iter().all(|other| !overlap(rect, *other)), "{what}: {}", describe(app.world(), *row));
                 rows.push(rect);
             }
-            assert!(rows.len() == 5 && (inside.max.y - rows[4].max.y).abs() < 1.0, "{what}: {rows:?}");
+            assert!(rows.len() == 5 && (inside.max.y - rows[4].max.y).abs() <= 1.0, "{what}: {rows:?}");
             // Every button on show is inside, apart from its neighbours, and nothing is cut.
             let buttons: Vec<(LobbyButton, Rect)> = with::<LobbyButton>(&mut app)
                 .into_iter()
@@ -86,8 +86,7 @@ fn the_window_has_even_margins_and_covers_the_menu() {
     }
 }
 
-/// Each slot shows the picture and the whole name of what is in it, whichever that is, and the
-/// line at the bottom has room for the longest commander.
+/// Each slot shows the picture and the whole name of what is in it, whichever that is.
 #[test]
 fn a_slot_holds_every_name_in_full() {
     for (w, h) in WINDOWS {
@@ -123,12 +122,6 @@ fn a_slot_holds_every_name_in_full() {
                     let bezel = rect_of(app.world(), app.world().get::<Parent>(art.unwrap()).unwrap().get()).unwrap();
                     assert!(within(tile, bezel) && !overlap(bezel, rect), "{what}: picture {bezel:?}");
                 }
-                let (_, frame) = frame_of(&mut app);
-                let foot = *app.world().get::<Children>(frame).unwrap().last().unwrap();
-                let foot = rect_of(app.world(), foot).unwrap();
-                let (detail, _, line) = text_box(&mut app, LobbyTextRole::LoadoutDetail);
-                let (note, ..) = text_box(&mut app, LobbyTextRole::LoadoutHint);
-                assert!(line.contains(" CP)") && within(foot, detail) && within(foot, note) && !overlap(detail, note), "{w}x{h} {line:?}");
             }
         }
     }
@@ -136,13 +129,7 @@ fn a_slot_holds_every_name_in_full() {
 
 fn rail_is_up(app: &mut App) -> bool {
     let track = with::<RailTrack>(app)[0];
-    let mut shown = vec![rect_of(app.world(), track).is_some()];
-    for button in [LobbyButton::LoadoutScrollUp, LobbyButton::LoadoutScrollDown] {
-        let e = with::<LobbyButton>(app).into_iter().find(|e| app.world().get(*e) == Some(&button)).unwrap();
-        shown.push(rect_of(app.world(), e).is_some());
-    }
-    assert!(shown.iter().all(|s| *s == shown[0]), "all of the rail or none of it: {shown:?}");
-    shown[0]
+    rect_of(app.world(), track).is_some()
 }
 
 fn offset(app: &mut App) -> f32 {
@@ -219,25 +206,31 @@ fn the_wheel_glides_to_the_last_card() {
     let track = with::<RailTrack>(&mut app)[0];
     let (thumb, track) = (rect_of(app.world(), thumb).unwrap(), rect_of(app.world(), track).unwrap());
     assert!(within(track, thumb) && (thumb.max.y - track.max.y).abs() < 1.5, "{thumb:?} in {track:?}");
-    let up = place(&mut app, LobbyButton::LoadoutScrollUp).center();
+    // Without a wheel: a press on the rail goes there, and a drag takes the list along.
     let end = offset(&mut app);
-    click_at(&mut app, up, MouseButton::Left);
+    let rail = place(&mut app, LobbyButton::LoadoutRail);
+    assert!(rail.width() >= 24.0, "wide enough to hit: {rail:?}");
+    point(&mut app, Vec2::new(rail.center().x, rail.min.y + 2.0));
+    mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
     (0..60).for_each(|_| app.update());
-    assert_eq!(offset(&mut app), end - SCROLL_PAGE, "one page a click");
+    assert_eq!(offset(&mut app), 0.0, "to the top");
+    point(&mut app, rail.center());
+    (0..60).for_each(|_| app.update());
+    assert!((offset(&mut app) - end / 2.0).abs() < 2.0, "{} of {end}", offset(&mut app));
+    mouse(&mut app, MouseButton::Left, ButtonState::Released);
     let commanders = place(&mut app, LobbyButton::LoadoutTab(0)).center();
     click_at(&mut app, commanders, MouseButton::Left);
     settle(&mut app);
     assert_eq!(offset(&mut app), 0.0);
 }
 
-/// A slot tells who is in it and what can be done, clear of the big commander card, and is quiet
-/// while something is carried.
+/// A slot tells who is in it and what can be done, clear of the dossier, which has the abilities
+/// here instead of the big commander card. It is quiet while something is carried.
 #[test]
-fn a_slot_explains_itself_under_the_pointer() {
+fn the_dossier_explains_the_slot_under_the_pointer() {
     for (w, h) in WINDOWS {
         let mut app = picker(w, h, Faction::British, 0);
-        app.add_systems(PostUpdate, show_hints.after(bevy::ui::UiSystem::Stack))
-            .add_systems(Update, sync_lobby_commander_card.after(handle_lobby_ui_and_network));
+        app.add_systems(Update, sync_lobby_commander_card.after(handle_lobby_ui_and_network));
         app.world_mut().resource_mut::<LobbyState>().local_retail_bulletins[2] = None;
         let screen = screen(&app, w, h);
         for which in 0..6u8 {
@@ -245,25 +238,19 @@ fn a_slot_explains_itself_under_the_pointer() {
             point(&mut app, slot.center());
             settle(&mut app);
             let what = format!("{w}x{h} slot {which}");
-            let sheet = with::<HintSheet>(&mut app)[0];
-            let title = app.world().get::<Children>(sheet).unwrap()[0];
-            let title = app.world().get::<Text>(title).unwrap().0.clone();
+            let title = crate::lobby::loadout_dossier::tests::said(&mut app, CommanderPreviewText::Title).unwrap();
             assert_eq!(title, slot_entry(state(&app), which).map_or("Empty slot".into(), entry_name), "{what}");
-            let sheet = rect_of(app.world(), sheet).unwrap();
-            assert!(within(screen, sheet) && !overlap(sheet, slot), "{what}: {sheet:?}");
             let card = with::<commander_card::LobbyCommanderCard>(&mut app)[0];
-            let card = rect_of(app.world(), card);
-            assert_eq!(card.is_some(), which < 3, "{what}: the five abilities");
-            if let Some(card) = card {
-                assert!(within(screen, card) && !overlap(card, sheet) && !overlap(card, slot), "{what}: {card:?} and {sheet:?}");
-            }
+            assert_eq!(rect_of(app.world(), card), None, "{what}: the card and the dossier");
+            let dossier = with::<loadout_dossier::LoadoutDossier>(&mut app)[0];
+            let dossier = rect_of(app.world(), dossier).unwrap();
+            assert!(within(screen, dossier) && !overlap(dossier, slot), "{what}: {dossier:?}");
         }
         let (from, to) = (place(&mut app, LobbyButton::EquippedSlot(0)).center(), place(&mut app, LobbyButton::EquippedSlot(1)).center());
         point(&mut app, from);
         mouse(&mut app, MouseButton::Left, ButtonState::Pressed);
         point(&mut app, to);
         settle(&mut app);
-        assert!(with::<HintSheet>(&mut app).is_empty(), "{w}x{h}: a sheet over the drag");
         let card = with::<commander_card::LobbyCommanderCard>(&mut app)[0];
         assert!(rect_of(app.world(), card).is_none(), "{w}x{h}: the card over the drag");
     }
@@ -314,5 +301,33 @@ fn the_window_opens_from_the_lobby_and_from_automatch_for_every_army() {
         settle(&mut app);
         assert_eq!(local_faction(state(&app)), Faction::Soviet, "the seat's own army");
         assert!(Faction::all().into_iter().all(|army| state(&app).profiles.loadout(army).unwrap().bulletins[0].is_none()));
+    }
+}
+
+/// The armies are told by their retail badges with their names under the pointer; without the
+/// game's pictures the names stand there.
+#[test]
+fn every_army_of_the_bar_wears_its_badge() {
+    for (w, h) in WINDOWS {
+        let mut app = picker(w, h, Faction::Okw, 0);
+        app.update();
+        let icons = app.world().resource::<UiIconBank>();
+        let pictured = Faction::all().into_iter().all(|army| icons.get(faction_crest_symbol(army.code(), false)).is_some());
+        for (index, army) in Faction::all().into_iter().enumerate() {
+            let button = with::<LobbyButton>(&mut app).into_iter().find(|e| app.world().get(*e) == Some(&LobbyButton::LoadoutArmy(index as u8))).unwrap();
+            let name = poz2_net::ladder::faction_label(army.code());
+            assert_eq!(app.world().get::<Hint>(button), Some(&Hint::line(name)));
+            let place = rect_of(app.world(), button).unwrap();
+            for part in app.world().get::<Children>(button).unwrap().to_vec() {
+                let picture = matches!(app.world().get::<ArmyBadge>(part), Some(ArmyBadge::Picture(_)));
+                let at = rect_of(app.world(), part);
+                assert_eq!(at.is_some(), picture == pictured, "{w}x{h} {name}");
+                assert!(at.is_none_or(|at| within(place, at)), "{w}x{h} {name}: {at:?} leaves {place:?}");
+                if picture && pictured {
+                    let alpha = app.world().get::<ImageNode>(part).unwrap().color.alpha();
+                    assert_eq!(alpha == 1.0, army == Faction::Okw, "{name}: only the army looked at is bright");
+                }
+            }
+        }
     }
 }

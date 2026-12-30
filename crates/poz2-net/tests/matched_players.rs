@@ -347,6 +347,7 @@ fn a_name_belongs_to_whoever_proved_their_key() {
         pubkey_hex: other.pubkey_hex(),
         signature_hex: other.sign_challenge(&nonce, "Eve"),
         display_name: display_name.into(),
+        client_version: String::new(),
     };
     thief.send(proof("Eva"));
     assert!(!thief.auth_result().0);

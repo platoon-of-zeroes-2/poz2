@@ -10,6 +10,7 @@
 #   platoon-of-zeroes-2.svg           icon, drawn for this project
 #   install.sh                        installs for the current user
 #   README-LINUX.txt, LICENSE
+#   OFL-Barlow.txt                    licence of the fonts inside poz2-client
 #
 #   --skip-build   package the binaries that are already built
 #   --bin-dir dir  take poz2-client and poz2 from dir; builds nothing
@@ -33,7 +34,7 @@ while [[ $# -gt 0 ]]; do
         --bin-dir) BIN_DIR="${2:?--bin-dir needs a folder}"; shift 2 ;;
         --out-dir) OUT_DIR="${2:?--out-dir needs a folder}"; shift 2 ;;
         --dry-run) DRY_RUN=1; shift ;;
-        -h|--help) sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "package-linux: unknown option $1" >&2; exit 2 ;;
     esac
 done
@@ -42,7 +43,7 @@ VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -n1)"
 [[ -n "$VERSION" ]] || { echo "package-linux: no version in Cargo.toml" >&2; exit 1; }
 NAME="poz2-$VERSION-linux-x86_64"
 APP=platoon-of-zeroes-2
-ALLOWED=(poz2-client poz2 "$APP.desktop" "$APP.svg" install.sh README-LINUX.txt LICENSE)
+ALLOWED=(poz2-client poz2 "$APP.desktop" "$APP.svg" install.sh README-LINUX.txt LICENSE OFL-Barlow.txt)
 FORBIDDEN_RE='\.(sga|rgd|sgb|rgt|rgm|rga|rgo|rec|dds|tga|wav|ogg|mp3|wem|smf|ucs|module|bnk|fda|gfx|lua|scar|bik|usm|ttf|png|jpg|dll)$'
 
 if [[ -z "$BIN_DIR" ]]; then
@@ -76,6 +77,7 @@ for bin in poz2-client poz2; do
     fi
 done
 install -m 0644 "$ROOT/LICENSE" "$STAGE/LICENSE"
+install -m 0644 "$ROOT/crates/poz2-render/assets/fonts/OFL-Barlow.txt" "$STAGE/OFL-Barlow.txt"
 
 cat > "$STAGE/$APP.desktop" <<EOF
 [Desktop Entry]
@@ -160,7 +162,7 @@ for name in poz2-client poz2; do
     mv -f "$PROGRAMS/$name.new" "$PROGRAMS/$name"
     ln -sfn "$PROGRAMS/$name" "$BIN/$name"
 done
-install -m 0644 "$HERE/LICENSE" "$HERE/README-LINUX.txt" "$PROGRAMS/"
+install -m 0644 "$HERE/LICENSE" "$HERE/OFL-Barlow.txt" "$HERE/README-LINUX.txt" "$PROGRAMS/"
 install -m 0644 "$HERE/$APP.svg" "$ICON"
 # A desktop session often starts without ~/.local/bin in its PATH.
 while IFS= read -r line; do
@@ -228,6 +230,7 @@ SOURCE
 ------
 Free software under the GNU GPL, version 3 (LICENSE). The source code is at
 https://github.com/platoon-of-zeroes-2/poz2 under the tag v$VERSION.
+The Barlow fonts in the menus are under the SIL Open Font License (OFL-Barlow.txt).
 EOF
 
 echo "== Checking the bundle"

@@ -5,9 +5,10 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
 use super::widgets::text;
-use super::{BRASS, MILITARY_BRASS, PANEL_BG, PAPER};
+use super::{BRASS, PANEL_BG, PAPER};
 use crate::player_cards::CARD_Z;
 use crate::ui_chrome::{Chrome, Plate};
+use crate::ui_theme::{DarkGround, Skin, ThemeRoot};
 
 /// Over the sheets and the Options window, under a player's card.
 const HINT_Z: i32 = CARD_Z - 1;
@@ -91,7 +92,7 @@ pub(crate) fn show_hints(
         .spawn((
             HintSheet,
             place(control, screen),
-            Chrome::Plate(Plate::Tooltip),
+            (ThemeRoot, DarkGround, Skin::Tip, Chrome::Plate(Plate::Tooltip)),
             BackgroundColor(PANEL_BG),
             BorderColor(BRASS),
             GlobalZIndex(HINT_Z),
@@ -99,7 +100,7 @@ pub(crate) fn show_hints(
         ))
         .with_children(|p| {
             if !hint.title.is_empty() {
-                text(p, &hint.title, 15.0, MILITARY_BRASS, None, ());
+                text(p, &hint.title, 15.0, BRASS, None, ());
             }
             if !hint.body.is_empty() {
                 text(p, &hint.body, 13.0, PAPER, None, ());

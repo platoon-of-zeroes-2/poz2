@@ -14935,7 +14935,7 @@ impl SimWorld {
                 let d2 = dist_sq(bx, bz, target.x, target.z);
                 if d2 <= range * range
                     && !self.line_blocked_by_smoke(bx, bz, target.x, target.z)
-                    && !self.hedgerow_blocks_los(bx, bz, target.x, target.z)
+                    && !self.direct_fire_line_blocked(bx, bz, target)
                 {
                     let to_t = (target.x - bx).patan2(target.z - bz);
                     if wrap_angle(to_t - byaw).abs() <= half_arc
@@ -15134,7 +15134,7 @@ impl SimWorld {
                 let d2 = dist_sq(bx, bz, target.x, target.z);
                 if d2 <= OKW_HQ_FLAK_RANGE_M * OKW_HQ_FLAK_RANGE_M
                     && !self.line_blocked_by_smoke(bx, bz, target.x, target.z)
-                    && !self.hedgerow_blocks_los(bx, bz, target.x, target.z)
+                    && !self.direct_fire_line_blocked(bx, bz, target)
                     && best.map(|(_, bd)| d2 < bd).unwrap_or(true)
                 {
                     best = Some((tid, d2));
@@ -15231,7 +15231,7 @@ impl SimWorld {
                             && dist_sq(tank.x, tank.z, t.x, t.z) <= 34.0 * 34.0
                             && self.is_squad_visible_to_team(t.id, tank.team)
                             && !self.line_blocked_by_smoke(tank.x, tank.z, t.x, t.z)
-                            && !self.hedgerow_blocks_los(tank.x, tank.z, t.x, t.z)
+                            && !self.direct_fire_line_blocked(tank.x, tank.z, t)
                     })
                     .map(|t| (t.id, dist_sq(tank.x, tank.z, t.x, t.z)))
                     .collect();
@@ -15619,7 +15619,7 @@ impl SimWorld {
                         && (attacker.weapon.is_mortar
                             || !self
                                 .line_blocked_by_smoke(attacker.x, attacker.z, target.x, target.z))
-                        && !self.hedgerow_blocks_direct_fire(&attacker, target.x, target.z)
+                        && !self.direct_fire_blocked_at(&attacker, target)
                         && in_hull_arc(target.x, target.z)
                         && ports_toward(target.x, target.z, target.role.is_vehicle()) > 0
                     {
@@ -15684,7 +15684,7 @@ impl SimWorld {
                             continue;
                         }
                         // Direct fire never goes through an intact heavy hedgerow.
-                        if self.hedgerow_blocks_direct_fire(&attacker, target.x, target.z) {
+                        if self.direct_fire_blocked_at(&attacker, target) {
                             continue;
                         }
                         // MGs only pick targets inside their retail tracking arc; AT guns
@@ -18590,7 +18590,7 @@ impl SimWorld {
                     // No firing into the fog: a hidden target is chased until it is seen.
                     // Nor through an intact heavy hedgerow: walk round it to a gap.
                     let seen = self.is_squad_visible_to_team(tid, sq.team);
-                    let engage = if seen && !self.hedgerow_blocks_direct_fire(sq, t.x, t.z) {
+                    let engage = if seen && !self.direct_fire_blocked_at(sq, t) {
                         // BUG-170: submachine guns and flamethrowers close on infantry.
                         if close_in {
                             self.m60_standoff_against(sq, t)
@@ -18709,7 +18709,7 @@ impl SimWorld {
                             && !self.hedgerow_blocks_los(sq.x, sq.z, enemy.x, enemy.z))
                     && (sq.weapon.is_mortar
                         || !self.line_blocked_by_smoke(sq.x, sq.z, enemy.x, enemy.z))
-                    && !self.hedgerow_blocks_direct_fire(sq, enemy.x, enemy.z)
+                    && !self.direct_fire_blocked_at(sq, enemy)
                     && self.is_squad_visible_to_team(enemy.id, sq.team)
             });
             if spotted {
@@ -19884,8 +19884,7 @@ impl SimWorld {
             }
             // BUG-267: shot-blocking props and walls stop direct fire as hedgerows do.
             if direct_fire
-                && (self.hedgerow_blocks_los(x, z, sq.x, sq.z)
-                    || self.shot_blocker_between(x, z, sq.x, sq.z)
+                && (self.direct_fire_line_blocked(x, z, sq)
                     || self
                         .wall_between(
                             (x, z),

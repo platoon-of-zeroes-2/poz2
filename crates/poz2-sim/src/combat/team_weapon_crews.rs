@@ -211,7 +211,7 @@ impl SimWorld {
                 }
                 if !self.is_squad_visible_to_team(tid, sq.team)
                     || self.line_blocked_by_smoke(sq.x, sq.z, t.x, t.z)
-                    || self.hedgerow_blocks_direct_fire(&sq, t.x, t.z)
+                    || self.direct_fire_blocked_at(&sq, t)
                 {
                     continue;
                 }

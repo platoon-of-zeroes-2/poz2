@@ -5,11 +5,12 @@
 //! outside services sit behind [`SteamVerifier`] and [`RelicClient`], so tests stay offline.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::https;
 use crate::ladder::shown_map;
 
 /// Where visitors sign in, and where assertions are checked. Never taken from a request.
@@ -396,62 +397,14 @@ pub fn parse_recent_matches(bytes: &[u8], profile_id: u64) -> Result<Vec<Coh2Mat
     Ok(played)
 }
 
-/// Whether this CPU has what graviola, the TLS crypto, needs; it panics otherwise.
-pub fn tls_cpu_supported() -> bool {
-    #[cfg(target_arch = "x86_64")]
-    {
-        std::arch::is_x86_feature_detected!("aes")
-            && std::arch::is_x86_feature_detected!("ssse3")
-            && std::arch::is_x86_feature_detected!("avx")
-            && std::arch::is_x86_feature_detected!("avx2")
-            && std::arch::is_x86_feature_detected!("adx")
-            && std::arch::is_x86_feature_detected!("bmi2")
-            && std::arch::is_x86_feature_detected!("pclmulqdq")
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-        std::arch::is_aarch64_feature_detected!("aes")
-            && std::arch::is_aarch64_feature_detected!("sha2")
-            && std::arch::is_aarch64_feature_detected!("pmull")
-            && std::arch::is_aarch64_feature_detected!("neon")
-    }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    {
-        false
-    }
-}
-
-fn agent(timeout: Duration) -> Result<ureq::Agent, String> {
-    if !tls_cpu_supported() {
-        return Err("this CPU lacks the AES/AVX2 features HTTPS needs".into());
-    }
-    let tls = ureq::tls::TlsConfig::builder()
-        .provider(ureq::tls::TlsProvider::Rustls)
-        .root_certs(ureq::tls::RootCerts::WebPki)
-        .unversioned_rustls_crypto_provider(Arc::new(rustls_graviola::default_provider()))
-        .build();
-    Ok(ureq::Agent::config_builder()
-        .tls_config(tls)
-        .https_only(true)
-        .max_redirects(0)
-        .timeout_global(Some(timeout))
-        .user_agent(format!("poz2-web/{}", poz2_version::wire_version()))
-        .build()
-        .new_agent())
-}
-
-fn body(mut res: ureq::http::Response<ureq::Body>, most: u64) -> Result<Vec<u8>, String> {
-    res.body_mut().with_config().limit(most).read_to_vec().map_err(|e| e.to_string())
-}
-
 /// The real Steam and Relic services.
 pub struct Online;
 
 impl SteamVerifier for Online {
     fn check_authentication(&self, params: &[(String, String)]) -> Result<bool, String> {
         let form = params.iter().map(|(k, v)| (k.as_str(), v.as_str()));
-        let res = agent(STEAM_TIMEOUT)?.post(OPENID_ENDPOINT).send_form(form).map_err(|e| e.to_string())?;
-        Ok(says_valid(&String::from_utf8_lossy(&body(res, MAX_ANSWER_BYTES)?)))
+        let res = https::agent(STEAM_TIMEOUT)?.post(OPENID_ENDPOINT).send_form(form).map_err(|e| e.to_string())?;
+        Ok(says_valid(&String::from_utf8_lossy(&https::body(res, MAX_ANSWER_BYTES)?)))
     }
 }
 
@@ -459,15 +412,15 @@ impl RelicClient for Online {
     fn standings(&self, steam_id: &str) -> Result<Option<Standings>, String> {
         let names = encode(&format!("[\"/steam/{steam_id}\"]"));
         let url = format!("{RELIC_API}/GetPersonalStat?title=coh2&profile_names={names}");
-        let res = agent(RELIC_TIMEOUT)?.get(url).call().map_err(|e| e.to_string())?;
-        parse_standings(&body(res, MAX_ANSWER_BYTES)?, steam_id)
+        let res = https::agent(RELIC_TIMEOUT)?.get(url).call().map_err(|e| e.to_string())?;
+        parse_standings(&https::body(res, MAX_ANSWER_BYTES)?, steam_id)
     }
 
     fn recent_matches(&self, profile_id: u64) -> Result<Vec<Coh2Match>, String> {
         // Relic has switched off plain `getRecentMatchHistory` ("ENDPOINT_IS_DEPRECATED").
         let url = format!("{RELIC_API}/getRecentMatchHistoryByProfileId?title=coh2&profile_id={profile_id}");
-        let res = agent(RELIC_TIMEOUT)?.get(url).call().map_err(|e| e.to_string())?;
-        parse_recent_matches(&body(res, MAX_HISTORY_BYTES)?, profile_id)
+        let res = https::agent(RELIC_TIMEOUT)?.get(url).call().map_err(|e| e.to_string())?;
+        parse_recent_matches(&https::body(res, MAX_HISTORY_BYTES)?, profile_id)
     }
 }
 

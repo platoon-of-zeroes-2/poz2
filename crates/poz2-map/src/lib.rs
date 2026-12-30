@@ -33,6 +33,7 @@ pub mod crush;
 pub mod decks;
 pub mod decks_table;
 pub mod holds;
+pub mod shots;
 pub mod sight;
 pub mod large_props;
 pub mod painted_ice;
@@ -71,6 +72,7 @@ pub use crush::{
 pub use decks::{MapDecks, RetailWalkDeck, retail_walk_deck};
 pub use painted_ice::{FrozenBasins, PaintedIce};
 pub use holds::{CLOSED_HOUSES, RETAIL_HOLDS, is_retail_hold, retail_hold};
+pub use shots::{RETAIL_SHOT_BLOCKERS, ShotBlockerBox, retail_shot_blocker};
 pub use sight::{
     RETAIL_HOUSES_SEEN_THROUGH, RETAIL_SIGHT_BLOCKERS, house_blocks_sight, retail_sight_blocker,
 };

@@ -24,6 +24,7 @@ pub(super) const MOST_LINES: usize = 12;
 pub(super) const LINE_H: f32 = 16.0;
 const LINE_FONT: f32 = 12.0;
 const PAD_X: f32 = 10.0;
+const PAD_Y: f32 = 3.0;
 const BORDER: f32 = 1.0;
 const TITLE: &str = "Match Rules:";
 const REST: &str = "All other rules default";
@@ -330,11 +331,11 @@ pub(super) fn spawn_rules_card(col: &mut ChildBuilder<'_>) {
             width: Val::Percent(100.0),
             flex_shrink: 0.0,
             flex_direction: FlexDirection::Column,
-            padding: UiRect::axes(Val::Px(PAD_X), Val::Px(3.0)),
+            padding: UiRect::axes(Val::Px(PAD_X), Val::Px(PAD_Y)),
             border: UiRect::all(Val::Px(BORDER)),
             ..default()
         },
-        NoChrome,
+        SteelBox::plain(),
         BackgroundColor(crate::gui::OPTIONS_SLATE),
         BorderColor(STEEL_EDGE),
         FocusPolicy::Pass,
@@ -342,8 +343,9 @@ pub(super) fn spawn_rules_card(col: &mut ChildBuilder<'_>) {
     .with_children(|card| {
         card.spawn(Node { flex_shrink: 0.0, ..row_node(8.0) }).with_children(|head| {
             let room = Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), ..default() };
-            head.spawn(room).with_children(|cell| card_text(cell, RulesCardText::Title, 13.0, LineBreak::WordBoundary));
-            spawn_button(head, LobbyButton::OpenRules, "RULES\u{2026}", None, Val::Px(84.0), 26.0, 12.0, ROW_BG, BRASS);
+            head.spawn(room).with_children(|cell| card_text(cell, RulesCardText::Title, 15.0, LineBreak::WordBoundary));
+            let rules = (LobbyButton::OpenRules, ThemedButton::Tool);
+            spawn_button_at(head, rules, "RULES\u{2026}", None, Val::Px(88.0), 28.0, 16.0, ROW_BG, BRASS, JustifyContent::FlexEnd);
         });
         for n in 0..=MOST_LINES {
             let line = Node { height: Val::Px(LINE_H), flex_shrink: 0.0, display: Display::None, overflow: Overflow::clip(), ..row_node(GAP) };
@@ -388,13 +390,20 @@ pub fn sync_rules_card(
     lobby: Res<LobbyState>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     ui_scale: Option<Res<UiScale>>,
-    mut cards: Query<(&mut RulesCard, &mut Hint, &ComputedNode, &mut BorderColor)>,
-    mut rows: Query<(&RulesCardLine, &mut Node)>,
+    theme: Option<Res<UiTheme>>,
+    mut cards: Query<(&mut RulesCard, &mut Hint, &ComputedNode, &mut BorderColor, &mut Node)>,
+    mut rows: Query<(&RulesCardLine, &mut Node), Without<RulesCard>>,
     mut texts: Query<(&RulesCardText, &mut Text, &mut TextColor)>,
 ) {
-    let Ok((mut card, mut tip, node, mut edge)) = cards.get_single_mut() else { return };
+    let Ok((mut card, mut tip, node, mut edge, mut layout)) = cards.get_single_mut() else { return };
     if !lobby.open {
         return;
+    }
+    // Without a box round it the card begins where the map over it does.
+    let pad = if riveted(theme.as_deref()) { PAD_X } else { 0.0 };
+    let padding = UiRect::axes(Val::Px(pad), Val::Px(PAD_Y));
+    if layout.padding != padding {
+        layout.padding = padding;
     }
     let changes = lobby_changes(&lobby);
     let size = windows.iter().next().map_or(Vec2::ZERO, Window::size) / ui_scale.map_or(1.0, |scale| scale.0).max(0.01);
@@ -405,7 +414,7 @@ pub fn sync_rules_card(
     }
     tip.set_if_neq(hint(&lobby, &changes));
     edge.set_if_neq(BorderColor(if changes.is_empty() { STEEL_EDGE } else { BRASS_DIM }));
-    let inner = node.size().x * node.inverse_scale_factor() - 2.0 * (PAD_X + BORDER);
+    let inner = node.size().x * node.inverse_scale_factor() - 2.0 * (pad + BORDER);
     for (row, mut node) in &mut rows {
         set_display(&mut node, row.0 < shown.len());
     }

@@ -167,7 +167,7 @@ pub(super) fn mate_tile_filled(state: &LobbyState, slot: u8, which: u8) -> bool 
 pub(super) fn mate_tile_text(state: &LobbyState, slot: u8, which: u8) -> (String, Color) {
     let name = mate_commander(state, slot, which)
         .map(|row| (row.name, PAPER))
-        .or_else(|| mate_bulletin(state, slot, which).map(|row| (row.name, GOLD)));
+        .or_else(|| mate_bulletin(state, slot, which).map(|row| (row.name, PAPER)));
     name.map_or_else(|| ("Empty".to_string(), MUTED), |(name, color)| (chip_label(&roster_text(name)), color))
 }
 
@@ -177,10 +177,28 @@ pub(super) fn mate_tile_icon(state: &LobbyState, slot: u8, which: u8) -> Option<
         .or_else(|| mate_bulletin(state, slot, which).map(|row| row.icon))
 }
 
-pub(super) fn mate_tile_detail(state: &LobbyState, slot: u8, which: u8) -> Option<String> {
-    mate_commander(state, slot, which).map(commander_detail).or_else(|| {
-        mate_bulletin(state, slot, which).map(|row| format!("{}: {}", roster_text(row.name), roster_text(row.effect)))
-    })
+/// What the picture of bulletin `which` (`3..6`) on a seat's card says under the pointer.
+pub(super) fn bulletin_hint(state: &LobbyState, slot: u8, which: u8) -> Hint {
+    if !is_local_human(state, usize::from(slot)) {
+        let told = mate_bulletin(state, slot, which);
+        return told.map_or_else(Hint::default, |row| Hint::new(roster_text(row.name), roster_text(row.effect)));
+    }
+    if let Some(entry) = loadout_slots::slot_entry(state, which) {
+        return Hint::new(loadout_slots::entry_name(entry), loadout_dossier::entry_summary(entry));
+    }
+    let own = state.local_bulletins.get(usize::from(which - 3)).copied().flatten();
+    own.map_or_else(|| Hint::new("Empty slot", "Click to pick an intel bulletin."), |id| Hint::new(id.title(), id.summary()))
+}
+
+pub(crate) fn tell_bulletin_hints(state: Res<LobbyState>, mut tiles: Query<(&LobbyButton, &mut Hint)>) {
+    if !state.is_changed() {
+        return;
+    }
+    for (button, mut hint) in &mut tiles {
+        if let LobbyButton::LoadoutChip { slot, which: which @ 3.. } = *button {
+            hint.set_if_neq(bulletin_hint(&state, slot, which));
+        }
+    }
 }
 
 /// What was last told to the lobby: the seat, its army, its commanders and bulletins.
@@ -470,7 +488,9 @@ mod tests {
         });
         let row = RetailCommander::by_server_id(host.local_retail_commanders[1]).unwrap();
         let anns = seat_of(&guest, ann) as u8;
-        assert!(mate_tile_detail(&guest, anns, 1).unwrap().contains(&roster_text(row.name)));
+        assert!(mate_commander(&guest, anns, 1).is_some_and(|told| told.server_id == row.server_id));
+        let told = host.local_retail_bulletins[0].and_then(RetailBulletin::by_server_id).unwrap();
+        assert_eq!(bulletin_hint(&guest, anns, 3), Hint::new(roster_text(told.name), roster_text(told.effect)));
         assert!(mate_tile_filled(&guest, anns, 1) && mate_tile_icon(&guest, anns, 1).is_some());
         assert!(!mate_tile_filled(&guest, anns, 9));
     }

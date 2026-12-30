@@ -49,6 +49,7 @@ Source: "{#StageDir}\poz2-client.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\poz2.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\README-WINDOWS.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\OFL-Barlow.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\poz2-client.exe"; Parameters: "--menu"; WorkingDir: "{app}"

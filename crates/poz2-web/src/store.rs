@@ -129,6 +129,15 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Write `bytes` to `path` by temp file, fsync and rename.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_atomic_with(path, bytes, false)
+}
+
+/// [`write_atomic`], and only the user the site runs as can read the file.
+pub(crate) fn write_atomic_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_atomic_with(path, bytes, true)
+}
+
+fn write_atomic_with(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
     let dir = path
         .parent()
         .ok_or_else(|| io::Error::other("path has no parent"))?;
@@ -139,7 +148,15 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         TMP_SEQ.fetch_add(1, Ordering::Relaxed)
     ));
     let result = (|| {
-        let mut f = fs::File::create(&tmp)?;
+        let mut open = fs::OpenOptions::new();
+        open.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        if private {
+            std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+        }
+        #[cfg(not(unix))]
+        let _ = private;
+        let mut f = open.open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         fs::rename(&tmp, path)?;
@@ -320,31 +337,6 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(e),
         }
-    }
-
-    /// The path of an attachment the report lists by exactly this name.
-    pub fn attachment(
-        &self,
-        id: &str,
-        filename: &str,
-    ) -> io::Result<Option<(PathBuf, Attachment)>> {
-        if !is_safe_stored_name(filename) {
-            return Ok(None);
-        }
-        let Some(report) = self.get(id)? else {
-            return Ok(None);
-        };
-        let Some(att) = report
-            .attachments
-            .into_iter()
-            .find(|a| a.filename == filename)
-        else {
-            return Ok(None);
-        };
-        Ok(Some((
-            self.root.join(id).join("attachments").join(filename),
-            att,
-        )))
     }
 }
 

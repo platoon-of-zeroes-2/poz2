@@ -38,6 +38,7 @@ mod lobby;
 mod main_menu;
 mod map_vetoes;
 mod menu_themes;
+mod ui_theme;
 mod mod_hotreload;
 mod mod_manager;
 mod mute_badge;
@@ -408,6 +409,8 @@ struct Args {
     /// layout JSON each) and exit
     #[arg(long, conflicts_with = "capture_suite")]
     capture_ui: Option<PathBuf>,
+    #[arg(long, requires = "capture_ui", help = "With --capture-ui: only the screens with this in their name")]
+    capture_only: Option<String>,
     #[arg(long, conflicts_with = "capture_ui", help = "Play a match and photograph its best moments into this directory")]
     capture_showcase: Option<PathBuf>,
 
@@ -773,6 +776,8 @@ struct SharedAssets {
     /// Darker, thinner blood for explosive casualties (Milestone 46).
     mat_blood_dark: [Handle<StandardMaterial>; fallen_soldiers::BLOOD_STEPS],
     mat_scorch: Handle<StandardMaterial>,
+    /// The same under blood ([`fallen_soldiers::scorch_under_blood`]).
+    mat_blood_scorch: Handle<StandardMaterial>,
     mat_debris_wood: Handle<StandardMaterial>,
     /// Leaves shaken out of a tree that is knocked over.
     mat_leaf: Handle<StandardMaterial>,
@@ -2970,6 +2975,9 @@ fn locate_install(args: &Args) -> Result<Option<PathBuf>> {
 }
 
 fn run_client(args: Args, started_without_args: bool) -> Result<()> {
+    if let Some((only, names)) = args.capture_only.as_deref().and_then(|only| Some((only, ui_capture::UiCapture::unknown(only)?))) {
+        anyhow::bail!("--capture-only {only}: no screen has that in its name. There are: {names}");
+    }
     let Some(install_dir) = locate_install(&args)? else {
         return Ok(());
     };
@@ -3336,7 +3344,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     // retail cursors.
     .add_plugins((gui::M26HudPlugin, gui::cursor::RetailCursorPlugin))
     .add_plugins(ui_font::UiFontPlugin { choice: ui_font })
-    .add_plugins((hud_style, typography, chrome))
+    .add_plugins((hud_style, typography, chrome, ui_theme::UiThemePlugin))
     // M83: hidden UI screens (lobby, post-game, option sheets) leave the per-frame UI passes.
     .add_plugins(ui_park::UiParkPlugin)
     .add_plugins(mod_manager::ModManagerPlugin)
@@ -3467,7 +3475,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
                 handle_sim_controls,
                 handle_command_gui_clicks,
                 handle_pause_menu,
-                handle_options_modal,
+                (handle_options_modal, gui::sync_wallpaper_row).chain(),
                 apply_game_options,
                 sync_auto_vault_option,
                 handle_keybind_modal,
@@ -3663,14 +3671,14 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
             .before(sync_lobby_launch_and_chat),
     );
     // Milestone 78: P2P room codes, Browse Matches, Automatch and rank badges.
-    app.init_resource::<lobby::online::OnlineState>();
+    app.init_resource::<lobby::online::OnlineState>().init_resource::<lobby::veto_modal::VetoThumbCache>();
     app.add_systems(
         Update,
         (
             lobby::online::handle_online_buttons,
             lobby::online::poll_online,
             lobby::online::sync_online_ui,
-            lobby::war_room::dress_war_room,
+            (lobby::war_room::dress_war_room, lobby::veto_modal::load_veto_thumbs, lobby::veto_modal::dress_veto_modal).chain(),
             lobby::hints::show_hints,
             lobby::loadout_cards::dress_loadout_cards,
             lobby::online::reveal_online_room,
@@ -3937,7 +3945,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     updater::add_updater_systems(&mut app);
     showcase_capture::install(&mut app, args.capture_showcase.clone());
     if let Some(out_dir) = args.capture_ui {
-        app.insert_resource(ui_capture::UiCapture::new(out_dir));
+        app.insert_resource(ui_capture::UiCapture::new(out_dir, args.capture_only.as_deref()));
     }
     if let Some(out_dir) = capture_out_dir {
         slog!(
@@ -4511,7 +4519,13 @@ fn setup_scene(
         &mut images,
     )
     .unwrap_or_else(|| images.add(build_feathered_splatter_image(true)));
-    let scorch_tex = images.add(build_feathered_splatter_image(false));
+    let scorch = StandardMaterial {
+        base_color: Color::srgba(0.14, 0.12, 0.10, 0.82),
+        base_color_texture: Some(images.add(build_feathered_splatter_image(false))),
+        alpha_mode: AlphaMode::Blend,
+        perceptual_roughness: 0.98,
+        ..default()
+    };
     let fire_ground_tex = load_vfs_rgt_handle(
         &vfs_res.vfs,
         "data/art/fx/textures/fire/grnd_fire_circle.rgt",
@@ -4716,13 +4730,8 @@ fn setup_scene(
         // Satchel and grenade casualties (Milestone 46, JD: "blood from satcheling an enemy
         // squad is too cartoony"): soaked-in dark crimson, half see-through, matte.
         mat_blood_dark: fallen_soldiers::blood_materials(true, &blood_tex, &mut materials),
-        mat_scorch: materials.add(StandardMaterial {
-            base_color: Color::srgba(0.14, 0.12, 0.10, 0.82),
-            base_color_texture: Some(scorch_tex),
-            alpha_mode: AlphaMode::Blend,
-            perceptual_roughness: 0.98,
-            ..default()
-        }),
+        mat_blood_scorch: materials.add(fallen_soldiers::scorch_under_blood(scorch.clone())),
+        mat_scorch: materials.add(scorch),
         mat_debris_wood: materials.add(StandardMaterial {
             base_color: Color::srgb(0.28, 0.22, 0.15),
             perceptual_roughness: 0.92,
@@ -15650,11 +15659,12 @@ fn sync_corpses_and_gore(
             let scorch = commands
                 .spawn((
                     Mesh3d(shared.decal_disc_mesh.clone()),
-                    MeshMaterial3d(shared.mat_scorch.clone()),
+                    MeshMaterial3d(shared.mat_blood_scorch.clone()),
                     Transform::from_xyz(0.0, 0.03, 0.0)
                         .with_rotation(Quat::from_rotation_y(r0 * std::f32::consts::TAU))
                         .with_scale(Vec3::new(2.1, 1.0, 2.1)),
                     bevy::pbr::NotShadowCaster,
+                    ground_sheets::LiesOnGround,
                 ))
                 .id();
             commands.entity(root).add_child(scorch);

@@ -315,7 +315,7 @@ fn bug419_options_display_mode_and_classic_zoom_label() {
     assert_eq!(zoom.value_text(OptionsRow::ExtendedCameraZoom), "Competitive");
 
     // The longest value fits its box; the slate is opaque and inset from the frame.
-    assert!(crate::gui::options_value_width(OptionsRow::DisplayMode) >= 21.0 * 7.0);
+    assert!(crate::gui::OPTIONS_VALUE_W_PX >= 21.0 * 7.0);
     assert!(crate::gui::OPTIONS_SLATE.alpha() > 0.95);
     assert!(crate::gui::OPTIONS_FRAME_PX >= 12.0);
 }

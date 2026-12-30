@@ -5,18 +5,22 @@
 
 use super::hints::Hint;
 use super::*;
+use crate::encyclopedia::BookButton;
 use crate::main_menu::MenuButton;
 
 /// Border of the map preview's frame, both sides, and of the pane round it.
 const PANE_EXTRA_W: f32 = 2.0 * (MAP_FRAME_PAD + LOBBY_PANEL_PAD + LOBBY_PANEL_BORDER);
 /// Height the pane needs besides the map: its title, the card of standard rules, the footer,
 /// and what a few lines between them take.
-const PANE_EXTRA_H: f32 = 450.0;
+const PANE_EXTRA_H: f32 = 464.0;
 const MAP_MIN_PX: f32 = 170.0;
 const MAP_MAX_PX: f32 = 400.0;
 /// The map gives way to the changed rules down to this, and to a few of them further.
 const MAP_GOOD_PX: f32 = 300.0;
 const UTILITY_H: f32 = 44.0;
+/// The one thing to press here.
+pub(super) const START_H: f32 = 62.0;
+const START_FONT: f32 = 32.0;
 
 /// Edge of the map preview in a sidebar `sidebar_w` wide in a window `logical_h` high: as big as
 /// the pane has room for, beside the chat of a server's lobby and `rules_h` of changed rules.
@@ -38,19 +42,28 @@ pub(super) fn rule_lines(sidebar_w: f32, logical_h: f32, chat: bool) -> usize {
 pub struct LobbyStartWarning;
 
 pub(super) fn spawn_match_pane(body: &mut ChildBuilder<'_>) {
-    let frame = Chrome::Plate(Plate::RivetedFrame);
+    let frame = SteelBox::plated(Chrome::Plate(Plate::RivetedFrame));
     body.spawn((LobbySidebar, center_column_node(), frame, BackgroundColor(PANEL_BG), BorderColor(STEEL_EDGE))).with_children(|col| {
         col.spawn(Node { flex_shrink: 0.0, ..row_node(6.0) }).with_children(|line| {
             line.spawn(Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), overflow: Overflow::clip(), ..default() })
-                .with_children(|title| spawn_parchment_block(title, LobbyTextRole::MapTitle, 15.0));
-            spawn_button(line, LobbyButton::OpenMap, "CHANGE MAP", None, Val::Px(122.0), 34.0, 13.0, ROW_BG, BRASS);
+                .with_children(|title| {
+                    // Steel has a strip of paper for it.
+                    title
+                        .spawn((OnlyIn::Steel, Node { width: Val::Percent(100.0), ..default() }))
+                        .with_children(|strip| spawn_parchment_block(strip, LobbyTextRole::MapTitle, 15.0));
+                    title
+                        .spawn((OnlyIn::Flat, Node { display: Display::None, ..default() }))
+                        .with_children(|name| plain_text(name, "", 26.0, PAPER, LobbyTextRole::MapTitle));
+                });
+            let change = (LobbyButton::OpenMap, ThemedButton::Tool);
+            spawn_button_at(line, change, "CHANGE MAP", None, Val::Px(134.0), 34.0, 16.0, ROW_BG, BRASS, JustifyContent::FlexEnd);
         });
         spawn_minimap_with(col, false, MAP_MAX_PX, true);
         rules_card::spawn_rules_card(col);
         // BUG-269: only this part scrolls, so no message ever pushes Start out of the window.
         col.spawn((ListScroll::Sidebar, ScrollPosition::default(), sidebar_scroll_node())).with_children(|col| {
             online::spawn_lobby_room_code(col);
-            plain_text(col, "", 13.0, PAPER, LobbyTextRole::Status);
+            plain_text(col, "", 14.0, PAPER, LobbyTextRole::Status);
             session_view::spawn_session_chat(col);
             spawn_panel_scroll_tail(col);
         });
@@ -76,14 +89,15 @@ fn spawn_footer(col: &mut ChildBuilder<'_>) {
     ))
     .with_children(|plate| plain_text(plate, "", 13.0, PAPER, LobbyTextRole::Blocker));
     for (button, label) in [(LobbyButton::Resume, "Resume Match"), (LobbyButton::StartDraft, "Draft Teams & Map")] {
-        spawn_button(col, button, label, None, Val::Percent(100.0), 36.0, 13.0, ROW_BG, BRASS);
+        spawn_button(col, button, label, None, Val::Percent(100.0), 36.0, 17.0, ROW_BG, BRASS);
     }
     col.spawn((
         Button,
         LobbyButton::Start,
+        ThemedButton::Cta,
         Node {
             width: Val::Percent(100.0),
-            height: Val::Px(54.0),
+            height: Val::Px(START_H),
             flex_shrink: 0.0,
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
@@ -96,14 +110,25 @@ fn spawn_footer(col: &mut ChildBuilder<'_>) {
         BorderColor(GO_EDGE),
         FocusPolicy::Block,
     ))
-    .with_children(|btn| spawn_centered_caption(btn, "START MATCH", 20.0, Color::WHITE, Some(LobbyTextRole::Start)));
+    .with_children(|btn| {
+        btn.spawn((
+            Text::new("START MATCH"),
+            TextFont { font_size: START_FONT, ..default() },
+            TextColor(Color::WHITE),
+            TextLayout::new_with_linebreak(LineBreak::NoWrap),
+            LobbyLabelFit { base: START_FONT },
+            LobbyTextRole::Start,
+            FocusPolicy::Pass,
+            PickingBehavior::IGNORE,
+        ));
+    });
 }
 
 /// Amber, for a match that cannot start as it stands.
 const WARNING_BG: Color = Color::srgb(0.36, 0.13, 0.04);
 const WARNING_EDGE: Color = Color::srgb(1.0, 0.62, 0.16);
 
-/// The way back, Options, Hotkeys, Mods and Swap Sides, under the teams.
+/// The way back, Options, Hotkeys, Mods and the Encyclopedia, under the teams.
 pub(super) fn spawn_utility_bar(left: &mut ChildBuilder<'_>) {
     left.spawn((
         LobbyUtilityBar,
@@ -111,17 +136,17 @@ pub(super) fn spawn_utility_bar(left: &mut ChildBuilder<'_>) {
     ))
     .with_children(|bar| {
         // In a server's room the way out of it stands in the place of the main menu's.
-        utility(bar, MenuButton::Home, "MAIN MENU", ());
-        utility(bar, LobbyButton::LeaveRoom, "LEAVE", ());
-        utility(bar, OptionsOpenButton, "OPTIONS", ());
-        utility(bar, KeybindOpenButton, "HOTKEYS", ());
-        utility(bar, LobbyButton::OpenMods, "MODS", LobbyTextRole::ModsButton);
-        utility(bar, LobbyButton::SwapSides, "SWAP SIDES", ());
+        utility(bar, MenuButton::Home, "MAIN MENU", (), 120.0);
+        utility(bar, LobbyButton::LeaveRoom, "LEAVE", (), 90.0);
+        utility(bar, OptionsOpenButton, "OPTIONS", (), 104.0);
+        utility(bar, KeybindOpenButton, "HOTKEYS", (), 104.0);
+        utility(bar, LobbyButton::OpenMods, "MODS", LobbyTextRole::ModsButton, 116.0);
+        utility(bar, BookButton::Open, "ENCYCLOPEDIA", (), 136.0);
         // The host's, in a server's room.
         let smaller = (LobbyButton::RoomSizeDown, Hint::line("One size smaller. Empty seats go first, then AI players."));
-        utility_of(bar, smaller, "-", (), Val::Px(SMALLER_W));
+        utility(bar, smaller, "-", (), SMALLER_W);
         let larger = (LobbyButton::RoomSize, Hint::line("One size larger."));
-        utility(bar, larger, "SIZE", LobbyTextRole::RoomSize);
+        utility(bar, larger, "SIZE", LobbyTextRole::RoomSize, 110.0);
     });
 }
 
@@ -132,27 +157,21 @@ const SMALLER_W: f32 = 40.0;
 #[derive(Component)]
 pub struct LobbyUtilityBar;
 
-fn utility(bar: &mut ChildBuilder<'_>, kind: impl Bundle, label: &str, role: impl Bundle) {
-    utility_of(bar, kind, label, role, Val::Auto);
-}
-
-/// `width`: its own, or `Auto` for its share of the bar.
-fn utility_of(bar: &mut ChildBuilder<'_>, kind: impl Bundle, label: &str, role: impl Bundle, width: Val) {
-    let shares = width == Val::Auto;
+/// `width`: what it has where the bar has room for all of them.
+fn utility(bar: &mut ChildBuilder<'_>, kind: impl Bundle, label: &str, role: impl Bundle, width: f32) {
     bar.spawn((
         Button,
         kind,
         Node {
-            flex_grow: if shares { 1.0 } else { 0.0 },
-            flex_shrink: if shares { 1.0 } else { 0.0 },
-            flex_basis: if shares { Val::Px(0.0) } else { width },
-            max_width: Val::Px(210.0),
+            width: Val::Px(width),
+            min_width: Val::Px(0.0),
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
             padding: UiRect::horizontal(Val::Px(LOBBY_BUTTON_PAD_X)),
             overflow: Overflow::clip(),
             ..default()
         },
+        ThemedButton::Tool,
         Chrome::Steel,
         BackgroundColor(ROW_BG),
         BorderColor(STEEL_EDGE),
@@ -161,10 +180,10 @@ fn utility_of(bar: &mut ChildBuilder<'_>, kind: impl Bundle, label: &str, role: 
     .with_children(|b| {
         b.spawn((
             Text::new(label),
-            TextFont { font_size: 15.0, ..default() },
+            TextFont { font_size: 18.0, ..default() },
             TextColor(BUTTON_TEXT),
             TextLayout::new_with_linebreak(LineBreak::NoWrap),
-            LobbyLabelFit { base: 15.0 },
+            LobbyLabelFit { base: 18.0 },
             FocusPolicy::Pass,
             PickingBehavior::IGNORE,
             role,
@@ -215,10 +234,12 @@ pub(super) fn hosts_mods(state: &LobbyState) -> String {
     }
 }
 
-/// `MODS (2)`.
+/// `MODS (2)`: the mods somebody switched on. A custom map archive is on by itself and changes nothing,
+/// so it does not count.
 pub(super) fn mods_label(state: &LobbyState) -> String {
-    let own = if state.hosted_elsewhere() { 0 } else { state.enabled_mod_ids().len() };
-    let on = own + state.lobby.active_mods.len();
+    let own = !state.hosted_elsewhere();
+    let chosen = state.mod_registry.enabled().filter(|record| own && record.manifest.mod_type != poz2_vfs::ModKind::MapPack);
+    let on = chosen.count() + state.lobby.active_mods.len();
     if on == 0 { "MODS".into() } else { format!("MODS ({on})") }
 }
 

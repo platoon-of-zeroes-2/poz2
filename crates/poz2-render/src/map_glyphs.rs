@@ -1,11 +1,12 @@
 //! The symbols of the maps: what stands for a squad, a capture point and a base building on
 //! the corner minimap, the tactical map and the second monitor's.
 //!
-//! - **On the tactical maps** a squad wears the symbol its own blueprint names, the one on its
-//!   banner over the battlefield, on a plate in its player's colour.
-//! - **On the corner minimap** that art would be 10 to 20 pixels across, where the guns and the
-//!   insignia of retail fade to grey, so a squad wears the symbol of its class there: a
-//!   soldier, a machine gun, a mortar, a tank. The same symbols stand in for missing art.
+//! - On all three a squad wears the symbol its own blueprint names, the one on its banner over
+//!   the battlefield, on a plate in its player's colour. On the corner minimap it is 10 to 20
+//!   pixels across, where the thin lines of retail's art would fade to grey: there its white is
+//!   drawn stronger ([`fitted`]).
+//! - Where the game's art is missing, a symbol of its class stands in: a soldier, a machine gun,
+//!   a mortar, a tank.
 //! - The plate says the class once more: round for men on foot, square for a crew and its
 //!   weapon, long for a vehicle, and larger the heavier it is.
 //!
@@ -627,8 +628,14 @@ impl Sprite {
     }
 }
 
+/// How many times stronger the white of retail's art is drawn at most where it is made smaller. A
+/// line at half its width covers half of a texel and would be half as white; much more than this
+/// and the gaps in an insignia fill up.
+const MOST_STRONGER: f32 = 1.6;
+
 /// `(dark, ink)` of `art` at `(px, py)` texels from the middle of the plate of `mark`. What is
-/// drawn on the art sits in the middle, texel for texel where the plate has room for it.
+/// drawn on the art sits in the middle, texel for texel where the plate has room for it. Made
+/// smaller, a line that is thinner than a texel keeps its white ([`MOST_STRONGER`]).
 fn fitted(art: &SymbolArt, mark: UnitMark, k: f32, (px, py): (f32, f32)) -> (f32, f32) {
     let [left, top, right, bottom] = art.content.map(|v| v as f32);
     let (w, h) = mark.half();
@@ -647,7 +654,8 @@ fn fitted(art: &SymbolArt, mark: UnitMark, k: f32, (px, py): (f32, f32)) -> (f32
     let steps = [-1.0 / 3.0, 0.0, 1.0 / 3.0];
     let all = steps.iter().flat_map(|dy| steps.iter().map(move |dx| (dx, dy)));
     let sum = all.map(|(dx, dy)| on(px + dx, py + dy)).fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
-    (sum.0 / 9.0, sum.1 / 9.0)
+    let ink = (sum.1 / 9.0 * (1.0 / scale).min(MOST_STRONGER)).min(1.0);
+    ((sum.0 / 9.0).min(1.0 - ink), ink)
 }
 
 /// What a squad wears, and what it was looked up by.

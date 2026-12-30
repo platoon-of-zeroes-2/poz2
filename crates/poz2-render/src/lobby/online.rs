@@ -68,12 +68,14 @@ const QUERY_TIMEOUT: Duration = Duration::from_secs(3);
 pub const DIRECTORY_ENV: &str = "POZ2_SERVER_DIRECTORY";
 
 /// The AI levels with a name of their own; the stepper beside them reaches the rest.
-const AI_PRESETS: [(&str, u8); 5] = [("Easy", 4), ("Standard", 8), ("Hard", 12), ("Expert", 16), ("Brutal", 20)];
+pub(super) const AI_PRESETS: [(&str, u8); 5] = [("Easy", 4), ("Standard", 8), ("Hard", 12), ("Expert", 16), ("Brutal", 20)];
 
-const GOOD: Color = Color::srgb(0.45, 0.86, 0.40);
-const BAD: Color = Color::srgb(0.97, 0.34, 0.27);
-const OFF_BG: Color = Color::srgb(0.10, 0.10, 0.10);
-pub(super) const STOP_BG: Color = Color::srgb(0.42, 0.12, 0.10);
+pub(crate) const GOOD: Color = Color::srgb(0.45, 0.86, 0.40);
+pub(crate) const BAD: Color = Color::srgb(0.97, 0.34, 0.27);
+pub(crate) const OFF_BG: Color = Color::srgb(0.10, 0.10, 0.10);
+/// A map that is struck out.
+pub(crate) const VETO_BG: Color = Color::srgb(0.36, 0.12, 0.10);
+pub(crate) const STOP_BG: Color = Color::srgb(0.42, 0.12, 0.10);
 
 // ---------------------------------------------------------------------------------------
 // State
@@ -206,6 +208,9 @@ pub struct OnlineState {
     pub host_status: String,
 
     pub automatch_open: bool,
+    /// The maps lie over the War Room ([`super::veto_modal`]). They go when it does
+    /// ([`Self::vetoes_shown`]).
+    pub veto_modal_open: bool,
     /// The match size searched for, or the first of several: the one whose ladder is shown.
     pub am_mode: TeamSize,
     /// The sizes searched for beside [`Self::am_mode`].
@@ -228,7 +233,7 @@ pub struct OnlineState {
     /// The connection is being made without the player having asked for it.
     quiet_dial: bool,
     /// Sent once the matchmaker connection is up.
-    outbox: Vec<DirectoryMsg>,
+    pub(super) outbox: Vec<DirectoryMsg>,
     pub queue: Option<QueueStatus>,
     /// When the running search started, on this machine's clock.
     pub am_since: Option<Instant>,
@@ -329,6 +334,7 @@ impl Default for OnlineState {
             self_listing: None,
             host_status: String::new(),
             automatch_open: false,
+            veto_modal_open: false,
             am_mode: TeamSize::OneVOne,
             am_extra_modes: Vec::new(),
             am_faction: 0,
@@ -417,6 +423,11 @@ impl OnlineState {
     }
 
     /// The maps the queue looked at can land on.
+    /// The maps to strike from are on screen.
+    pub fn vetoes_shown(&self) -> bool {
+        self.automatch_open && self.veto_modal_open
+    }
+
     pub fn veto_pool(&self) -> Vec<String> {
         ranked_map_pool(self.veto_tab)
     }
@@ -841,7 +852,7 @@ impl OnlineState {
     }
 
     /// Row `i` of the panel's board: the server's players, then those with a CoH2 rank only.
-    fn army_row(&self, i: usize) -> Option<LadderStanding> {
+    pub(super) fn army_row(&self, i: usize) -> Option<LadderStanding> {
         if !self.automatch_open {
             return None;
         }
@@ -1741,6 +1752,7 @@ pub fn apply_mm_message(online: &mut OnlineState, lobby: &mut LobbyState, msg: D
             super::session_room::field_army(lobby, &army);
             // The match's lobby stands where the player was browsing.
             online.automatch_open = false;
+            online.veto_modal_open = false;
             online.browser_open = false;
             // Names only: the enemy's armies show on the loading screen.
             let foes: Vec<&str> = roster[usize::from(1 - team.min(1))].iter().map(|(name, _)| name.as_str()).collect();
@@ -1937,6 +1949,7 @@ fn match_called_off(
     online.room_called_off = true;
     online.browser_open = false;
     online.social.open = None;
+    online.veto_modal_open = false;
     online.automatch_open = true;
 }
 
@@ -2097,6 +2110,11 @@ pub enum M78Button {
     /// Show the maps of this size's queue.
     AmVetoTab(u8),
     AmVeto(u8),
+    /// Lay the maps over the War Room, and put them away.
+    AmOpenVetoes,
+    AmCloseVetoes,
+    /// Take back every veto of the size looked at.
+    AmClearVetoes,
     AmFind,
     AmCancel,
     AmRefresh,
@@ -2143,13 +2161,19 @@ pub enum M78Text {
     /// The big `#1` and the line under it.
     AmPosition,
     AmStanding,
-    /// `★ Name · Verified · #1 · 1,642 ELO`.
+    /// `★ Name · Verified`. The standing beside it says the rest.
     AmBadge,
     /// Row by match size, column 0 Allies, 1 Axis, 2 Flex.
     AmPulse { row: u8, col: u8 },
     HostStatus,
+    /// `2 / 3 VETOED`, of the size looked at.
     AmVetoTitle,
+    /// The same for every size searched for, on the War Room's way to the maps.
+    AmVetoSummary,
+    AmVetoNote,
     AmVeto(u8),
+    /// A map in the list of the party's panel.
+    PartyVeto(u8),
     AmRank,
     AmLeader(u8),
     AmAiLevel,
@@ -2158,11 +2182,12 @@ pub enum M78Text {
     PostgameRank,
 }
 
-/// The two modals.
+/// The two modals, and the maps over the second.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum M78Layer {
     Browser,
     Automatch,
+    MapVetoes,
 }
 
 /// The row to pick the AI's level in, there while the search is to be against the AI.
@@ -2543,6 +2568,7 @@ pub fn spawn_online_modals(root: &mut ChildBuilder<'_>) {
     });
 
     super::war_room::spawn_war_room(root);
+    super::veto_modal::spawn_veto_modal(root);
 }
 
 /// The post-match rank badge (a child of the victory banner and the stats dossier).
@@ -2589,6 +2615,7 @@ pub fn apply_online_button(online: &mut OnlineState, lobby: &mut LobbyState, but
         M78Button::OpenAutomatch => {
             online.social.open = None;
             online.automatch_open = true;
+            online.veto_modal_open = false;
             online.browser_open = false;
             online.veto_tab = online.am_mode;
             lobby.editing_join_addr = false;
@@ -2603,6 +2630,7 @@ pub fn apply_online_button(online: &mut OnlineState, lobby: &mut LobbyState, but
         }
         M78Button::CloseAutomatch => {
             online.automatch_open = false;
+            online.veto_modal_open = false;
             online.social.close_drawer();
             online.social.typing = None;
         }
@@ -2667,6 +2695,21 @@ pub fn apply_online_button(online: &mut OnlineState, lobby: &mut LobbyState, but
                 && let Some(map) = online.veto_pool().get(usize::from(i)).cloned()
             {
                 toggle_veto(online, &map);
+            }
+        }
+        M78Button::AmOpenVetoes => {
+            // The drawer would lie under them, and take Escape first.
+            online.social.close_drawer();
+            online.social.typing = None;
+            if !online.modes().contains(&online.veto_tab) {
+                online.veto_tab = online.modes().first().copied().unwrap_or(online.am_mode);
+            }
+            online.veto_modal_open = true;
+        }
+        M78Button::AmCloseVetoes => online.veto_modal_open = false,
+        M78Button::AmClearVetoes => {
+            if !online.searching() {
+                online.am_vetoes.remove(&online.veto_tab);
             }
         }
         M78Button::AmFind if online.social.party.is_some() => party_and_ladder::find_party_match(online),
@@ -2798,6 +2841,10 @@ pub fn poll_online(
     }
     if !lobby.open {
         typed.clear();
+        // The War Room may be there after the match, not what lay over it.
+        if online.veto_modal_open {
+            online.veto_modal_open = false;
+        }
         return;
     }
     let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::SuperLeft, KeyCode::SuperRight]);
@@ -2874,7 +2921,7 @@ fn veto_label(online: &OnlineState, catalog: &[MapCatalogEntry], i: usize) -> Op
     let map = pool.get(i)?;
     let vetoed = online.vetoes_of(online.veto_tab).contains(map);
     let title = map_name(catalog, map);
-    Some((if vetoed { format!("X  {title}") } else { title }, vetoed))
+    Some((title, vetoed))
 }
 
 /// Everything the M78 controls show.
@@ -2922,6 +2969,7 @@ pub fn sync_online_ui(
             && match layer {
                 M78Layer::Browser => online.browser_open,
                 M78Layer::Automatch => online.automatch_open,
+                M78Layer::MapVetoes => online.vetoes_shown(),
             };
         set_display(&mut node, shown);
     }
@@ -3023,7 +3071,12 @@ fn online_button_style(
             let shown = usize::from(i) < pool;
             let struck = online.vetoes_of(online.veto_tab);
             let vetoed = online.veto_pool().get(usize::from(i)).is_some_and(|map| struck.contains(map));
-            if vetoed { (Color::srgb(0.36, 0.12, 0.10), BAD, shown) } else { (ROW_BG, STEEL_EDGE, shown) }
+            if vetoed { (VETO_BG, BAD, shown) } else { (ROW_BG, STEEL_EDGE, shown) }
+        }
+        M78Button::AmOpenVetoes | M78Button::AmCloseVetoes => (ROW_BG, STEEL_EDGE, true),
+        M78Button::AmClearVetoes => {
+            let can = !online.searching() && !online.vetoes_of(online.veto_tab).is_empty();
+            (if can { ROW_BG } else { OFF_BG }, STEEL_EDGE, true)
         }
         // The party's leader starts its search, once everybody is ready.
         M78Button::AmFind if online.social.party.is_some() => {
@@ -3110,7 +3163,11 @@ fn online_text(online: &OnlineState, lobby: &LobbyState, role: M78Text, visible:
                 (_, row) => (row.map(|row| row.effect.to_string()).unwrap_or_default(), MUTED),
             }
         }
-        M78Text::AmArmyTitle => (format!("{} LOADOUT", faction_label(online.faction()).to_uppercase()), BRASS),
+        M78Text::AmArmyTitle => {
+            let army = faction_label(online.faction()).to_uppercase();
+            // Beside the tabs of both sides there is no room for more.
+            (if online.am_both_sides { army } else { format!("{army} LOADOUT") }, BRASS)
+        }
         M78Text::AmSelected(side) => {
             let army = faction_label(LADDER_FACTIONS[online.army_of(side)]);
             if online.side_on(side) { (format!("Selected: {army}"), GO_EDGE) } else { ("Not searching".into(), MUTED) }
@@ -3131,11 +3188,7 @@ fn online_text(online: &OnlineState, lobby: &LobbyState, role: M78Text, visible:
             if !online.steam_linked() {
                 return (String::new(), GOOD);
             }
-            let (place, elo, _) = online.headline_standing();
-            let mut parts = vec![format!("\u{2605} {}", lobby.player_name.trim()), "Verified".into()];
-            parts.extend(place.map(poz2_net::position_label));
-            parts.extend(elo.map(|elo| format!("{} ELO", widgets::thousands(elo))));
-            (parts.join(" \u{b7} "), GOOD)
+            (format!("\u{2605} {} \u{b7} Verified", lobby.player_name.trim()), GOOD)
         }
         M78Text::AmPulse { row, col } => {
             let mode = TeamSize::AUTOMATCH.get(usize::from(row)).copied().unwrap_or_default();
@@ -3150,15 +3203,38 @@ fn online_text(online: &OnlineState, lobby: &LobbyState, role: M78Text, visible:
         // A server that did not answer is the lobby's news.
         M78Text::HostStatus if lobby.ranked.status.starts_with("Could not") => (lobby.ranked.status.clone(), BAD),
         M78Text::HostStatus => (online.host_status.clone(), PAPER),
-        M78Text::AmVetoTitle => (
-            format!(
-                "{} MAP VETOES  {}/{}",
-                online.veto_tab.label(),
-                online.vetoes_of(online.veto_tab).len(),
-                poz2_net::MAX_VETOES_PER_PLAYER,
-            ),
-            BRASS,
-        ),
+        M78Text::AmVetoTitle => {
+            let struck = online.vetoes_of(online.veto_tab).len();
+            let line = format!("{struck} / {} VETOED", poz2_net::MAX_VETOES_PER_PLAYER);
+            (line, if struck > 0 { GO_EDGE } else { MUTED })
+        }
+        M78Text::AmVetoSummary => {
+            let most = poz2_net::MAX_VETOES_PER_PLAYER;
+            let count = |mode: &TeamSize| online.vetoes_of(*mode).len();
+            let line = match online.modes().as_slice() {
+                [mode] => format!("{} \u{b7} {}/{most} vetoed", mode.label(), count(mode)),
+                modes => {
+                    let each = modes.iter().map(|mode| format!("{} {}/{most}", mode.label(), count(mode)));
+                    each.collect::<Vec<_>>().join(" \u{b7} ")
+                }
+            };
+            (line, PAPER)
+        }
+        M78Text::AmVetoNote => {
+            let spent = online.vetoes_of(online.veto_tab).len() >= poz2_net::MAX_VETOES_PER_PLAYER;
+            let line = match () {
+                () if online.searching() => "Your vetoes stand while you search. Cancel the search to change them.",
+                () if spent => "All of this size's vetoes are spent. Click a struck map to take one back.",
+                () => super::veto_modal::VETO_NOTE,
+            };
+            (line.into(), MUTED)
+        }
+        // The party's list has no pictures to cross out.
+        M78Text::PartyVeto(i) => match veto_label(online, &lobby.catalog, usize::from(i)) {
+            Some((label, true)) => (format!("X  {label}"), BAD),
+            Some((label, false)) => (label, BUTTON_TEXT),
+            None => (String::new(), BUTTON_TEXT),
+        },
         M78Text::AmVeto(i) => match veto_label(online, &lobby.catalog, usize::from(i)) {
             Some((label, vetoed)) => (label, if vetoed { BAD } else { BUTTON_TEXT }),
             None => (String::new(), BUTTON_TEXT),
@@ -3277,6 +3353,26 @@ pub fn stage_automatch_demo(online: &mut OnlineState) {
     online.am_status = "3 in queue  |  within 290 Elo of yours".into();
 }
 
+/// The War Room of a linked player before a search, with every queue counted and friends about.
+pub fn stage_war_room_demo(online: &mut OnlineState) {
+    stage_automatch_demo(online);
+    online.stop_search();
+    online.queue = None;
+    online.am_status = "Find a match when you are ready.".into();
+    online.am_both_sides = true;
+    online.am_other_faction = LADDER_FACTIONS.iter().position(|code| *code == "west_german").unwrap_or_default();
+    online.am_extra_modes = vec![TeamSize::TwoVTwo];
+    online.auth.finished(AuthState::Verified { steam_linked: true, global_elo: 1183.0 });
+    let count = |mode, allied, axis, flex| ModeQueueCount { mode, allied, axis, flex };
+    online.queue_pulse = vec![
+        count(TeamSize::OneVOne, 6, 4, 2),
+        count(TeamSize::TwoVTwo, 9, 11, 3),
+        count(TeamSize::ThreeVThree, 5, 7, 0),
+        count(TeamSize::FourVFour, 12, 15, 4),
+    ];
+    super::friends_ui::stage_friends_demo(online);
+}
+
 /// A sample open room for the lobby shot.
 pub fn stage_room_demo(online: &mut OnlineState) {
     let code = RoomCode {
@@ -3309,9 +3405,11 @@ pub fn stage_ladder_result_demo(online: &mut OnlineState) {
 pub fn close_online_sheets(online: &mut OnlineState) {
     online.social.open = None;
     online.social.close_drawer();
+    online.social.friends.mail = Default::default();
     online.stop_search();
     online.browser_open = false;
     online.automatch_open = false;
+    online.veto_modal_open = false;
     online.editing_search = false;
 }
 

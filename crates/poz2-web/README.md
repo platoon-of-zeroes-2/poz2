@@ -1,7 +1,7 @@
 # poz2-web: the POZ2 website
 
-`poz2-web` is one static binary (musl) that serves the project homepage and
-the bug-report form at the address you host it on, shows the ladder of the `poz2-server` beside it,
+`poz2-web` is one static binary (musl) that serves the project homepage, a private
+bug-report form and the project's known issues at the address you host it on, shows the ladder of the `poz2-server` beside it,
 lets players link their key to a Steam account, and doubles as the triage CLI agents run on the server. No login: an open form with rate limits, a honeypot field and strict upload
 checks.
 
@@ -10,11 +10,10 @@ checks.
 | Route | What |
 | --- | --- |
 | `GET /` | the project homepage (`src/assets/home.html`, `app.css`; everything is embedded in the binary, no CDN). With `build`, `map`, `army` or `report` in the query it answers 303 to `/bugs` with the same query: the game's Report Bug button opens `/?build=...` |
-| `GET /bugs` | the bug-report form and the board (`index.html`, `app.js`) |
-| `POST /api/reports` | new report, `multipart/form-data` |
-| `GET /api/reports[?status=new]` | reports, newest first, as JSON |
-| `GET /api/reports/{id}` | one report |
-| `GET /attachments/{id}/{file}` | an attachment: `nosniff`, `CSP: default-src 'none'; sandbox`, images `inline`, logs and replays `attachment` |
+| `GET /bugs` | the bug-report form, and Known Issues & Fixes under `#board` (`index.html`, `app.js`) |
+| `GET /fonts/{file}` | the typefaces (WOFF2) and their license, kept by browsers for a year |
+| `POST /api/reports` | new report, `multipart/form-data`; every other method answers 404 |
+| `GET /api/issues` | the project's GitHub issues, as JSON (see [Known issues](#known-issues)) |
 | `GET /ladder` | the leaderboards and recent matches (`ladder.html`, `ladder.js`, embedded as well) |
 | `GET /api/ladder` | one leaderboard, as JSON |
 | `GET /api/ladder/player?name=...` | one player's ratings and last matches, as JSON |
@@ -23,19 +22,48 @@ checks.
 | `GET /auth/steam?pubkey=...[&name=...&ts=...&sig=...]`, also as `/link/start` | 303 to Steam's sign-in page |
 | `GET /auth/steam/callback` | where Steam sends the player back to; links the key and confirms it |
 | `GET /api/identity/status?pubkey=...` | what is known about a key, as JSON |
+| `GET /admin/stats`, `GET /api/admin/stats` | the maintainers' [statistics](#statistics), with the update token only; else the 404 of an unknown path |
 | `GET /healthz` | `{"ok":true,"service":"poz2-web"}` |
 
-There is no HTTP endpoint that changes or deletes a report. Triage happens only through the
-CLI on the host.
+Reports are private. No HTTP endpoint shows, changes or deletes one or its files: anybody can
+send a report, and its screenshots and logs may hold private things. Triage happens only through
+the CLI on the host; a confirmed bug gets a GitHub issue, and that is public.
 
 The navigation bar and the footer are written once, in `src/http.rs`, and take the place of
 `<!--nav-->` and `<!--footer-->` in each page. With client releases on, the homepage also
 shows the version `manifest.json` names; without one the badge is left out.
 
+Headings are set in Barlow Condensed and text in Barlow, both under the SIL Open Font License
+(`src/assets/fonts/`, compressed with `woff2_compress`) and both served by this binary: no page
+asks another host for anything. Browsers never ask for a font again, so a changed one needs a new
+file name. With a `main-menu.jpg` in `--media-dir` the homepage's headline stands in front of it.
+`.hero-image` in `app.css` crops away the menu on its left quarter and the buttons along its
+edges: look at it again when that picture changes.
+
 The pages keep CSS and JS in separate embedded files so its Content-Security-Policy can be
 `script-src 'self'` with nothing inline. Every user string reaches the page through
 `textContent`. A new tab on the bug desk needs one `<button class="tab" data-tab="x">` and
 one `<section id="tab-x">`.
+
+## Known issues
+
+A thread of `serve` asks GitHub every 5 minutes for all issues of `platoon-of-zeroes/poz2`,
+without pull requests. Visitors read the server's copy, so they never cost a GitHub request.
+
+`GET /api/issues` answers `{"issues", "updated_at", "stale"}`, the latest change first, and may be
+cached for a minute. An issue has `number`, `title`, `state` (`open`, `closed`), `state_reason`
+(`completed`, `not_planned`, `duplicate`, `reopened` or `null`), `labels` (`name`, and `color` as
+six hex digits or `null`), `html_url`, `updated_at`, `comments` and `excerpt` (the start of the
+text, without Markdown). Authors are left out. All of it is text strangers may have written: put
+it in a page as text only.
+
+- **Requests.** An unchanged list costs one conditional request (`If-None-Match`), a changed one a
+  request per 100 issues and pull requests, at most 5; what was updated longest ago falls off
+  after that. GitHub allows 60 an hour without a token. `--github-token-file` names a file with
+  one (one line, mode 0640) for more; it needs no permissions, because the issues are public.
+- **Outages.** The last good list is kept in `<data-dir>/github_issues_cache.json`. It shows at once
+  after a restart. While GitHub does not answer it stays, with `"stale": true` and the time of the
+  last good check in `updated_at` (`null` before the first one).
 
 ## Ladder
 
@@ -125,7 +153,7 @@ redirect names like `www.` to it. With `--ladder-dir ""` all four routes answer 
 the Steam ID. A replaced key has `"revoked": true` and nothing else about its owner. A `pubkey`
 that is not 64 lower-case hex digits answers 400. It shares the ladder's rate limit.
 
-HTTPS to Steam and Relic needs a CPU with AES and AVX2 (virtual machines: CPU type `host`);
+HTTPS to Steam, Relic and GitHub needs a CPU with AES and AVX2 (virtual machines: CPU type `host`);
 the site logs a warning at start without them.
 
 ## Submission rules
@@ -157,11 +185,12 @@ never see half a report. `update` rewrites `report.json` the same way. Report fi
 ## CLI
 
 ```sh
-poz2-web serve  --bind 0.0.0.0:8080 --data-dir /var/lib/poz2/bugs [--ladder-dir /var/lib/poz2] [--public-url https://poz2.org]
+poz2-web serve  --bind 0.0.0.0:8080 --data-dir /var/lib/poz2/bugs [--ladder-dir /var/lib/poz2] [--public-url https://poz2.org] [--github-token-file <file>]
 poz2-web list   [--status new] [--json]
 poz2-web show   RPT-0001
 poz2-web update RPT-0001 [--status fixed] [--bug-id BUG-179] [--fixed-in <sha>] [--note "..."]
 poz2-web delete RPT-0001
+poz2-web stats  [--ladder-dir /var/lib/poz2]      # the statistics, as JSON
 ```
 
 `--data-dir` defaults to `/var/lib/poz2/bugs`. An empty value (`--note ""`) clears a
@@ -214,6 +243,33 @@ Publishing a build: `scripts/publish-release.sh` (hashes, writes `manifest.json`
 binaries then manifest with atomic renames, prunes old builds, checks the live manifest).
 Friend bundles get the matching `update.json` from `scripts/package-friends.sh` when
 `~/.config/poz2/update-token` exists (or `--update-token-file`).
+
+## Statistics
+
+The site counts, `poz2-server` counts ([its README](../poz2-net/README.md)), and one report
+(`src/stats.rs`) puts both together:
+
+* **Downloads** from `/download/{windows,linux}` by release and platform. A download counts when its
+  last byte has gone out; `HEAD` and broken-off ones do not. The game's own updates come from here
+  too and are in the number. Friend bundles use `/api/update/*`, which counts nothing.
+* **Update checks**: requests for `/download/manifest.json`. Those whose `User-Agent` starts with
+  `poz2-client/` also by version and, if the client names one, system.
+* **GitHub's download counts** of the client builds in the latest 20 releases, asked for once an hour
+  with the same client and token as the issues. A failure keeps the last known counts. Tests never ask.
+* **Players, versions, peaks and matches** from the server's `server_metrics.json` in `--ladder-dir`.
+  When the server has not written for five minutes it counts as down, and nobody as online.
+
+The site's part is `<data-dir>/web_metrics.json` (`poz2.web-metrics.v1`, mode 0600, replaced in one
+step at most every ten seconds and at a normal stop): 90 days, and totals since the first. It holds
+numbers only. No address and no `User-Agent` is stored. A damaged file is renamed to
+`web_metrics.json.damaged` and the counts start over. A cache in front of the site answers some
+requests itself (`max-age` 300 and 60 seconds), and those are not counted.
+
+`GET /api/admin/stats` answers JSON and `GET /admin/stats` the same as a page. Both want the update
+token, as `X-POZ2-Update-Token` or as `Authorization: Bearer`; without it, without
+`--update-token-file`, or with another method they answer the 404 of an unknown path. Friend bundles
+hold the same token, so whoever has one can read these numbers. `poz2-web stats` prints the same
+JSON on the server, and `scripts/poz2-stats` makes a summary of it over SSH.
 
 ## Build and test
 

@@ -678,7 +678,7 @@ impl Default for ChromePaint {
 
 /// Written over the colours of a chromed node: invisible, and distinct from every colour
 /// the UI uses, so the painter can tell its own write from a new one.
-const HIDDEN: Color = Color::srgba(0.123, 0.456, 0.789, 0.0);
+pub(crate) const HIDDEN: Color = Color::srgba(0.123, 0.456, 0.789, 0.0);
 
 /// Boxes thinner than this are bars, pips and rules, not panels.
 const MIN_CHROME_PX: f32 = 13.0;

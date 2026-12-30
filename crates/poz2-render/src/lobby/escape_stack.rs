@@ -48,6 +48,8 @@ pub(crate) enum EscapeLayer {
     Replays,
     MatchBrowser,
     WarRoom,
+    /// The maps to veto, over the War Room.
+    MapVetoes,
     /// Party, Ladder or Watch.
     SocialSheet,
     /// The friends at the right edge.
@@ -115,6 +117,11 @@ fn lobby_layers(lobby: &LobbyState) -> impl Iterator<Item = EscapeLayer> {
     .filter_map(|(open, layer)| open.then_some(layer))
 }
 
+/// Whether a sheet of the lobby lies over it. The generals of a CPU seat are a list on its card.
+pub(crate) fn sheet_open(lobby: &LobbyState) -> bool {
+    lobby_layers(lobby).any(|layer| layer != EscapeLayer::GeneralList)
+}
+
 /// One step back in a sheet of the lobby: out of the field being typed in, else out of the sheet.
 fn step_lobby(lobby: &mut LobbyState, layer: EscapeLayer) {
     use EscapeLayer::*;
@@ -165,6 +172,7 @@ fn close_windows(lobby: &mut LobbyState, online: &mut OnlineState) {
     online.browser_open = false;
     online.editing_search = false;
     online.automatch_open = false;
+    online.veto_modal_open = false;
     online.social.open = None;
     online.social.close_drawer();
     online.social.typing = None;
@@ -194,8 +202,10 @@ impl Windows<'_> {
         if !self.is_loading() {
             add(self.players.as_deref().is_some_and(|p| p.inspected_card().is_some()), PlayerCard);
             add(self.packer.as_deref().is_some_and(|p| p.is_open()), AssetPacker);
-            add(self.options.as_deref().is_some_and(|o| o.open), Options);
-            add(self.keybinds.as_deref().is_some_and(|k| k.modal_open), Hotkeys);
+            let hotkeys = self.keybinds.as_deref().is_some_and(|k| k.modal_open);
+            // Options waits under the Hotkeys window that was opened from it.
+            add(self.options.as_deref().is_some_and(|o| o.open) && !hotkeys, Options);
+            add(hotkeys, Hotkeys);
             if self.in_match() {
                 add(self.minimap.as_deref().is_some_and(|m| m.attack_ping_armed), AttackPing);
                 add(self.players_tab.as_deref().is_some_and(|t| t.open), PlayersTab);
@@ -214,6 +224,7 @@ impl Windows<'_> {
         if let Some(online) = self.online.as_deref() {
             open.extend(online.browser_open.then_some(MatchBrowser));
             open.extend(online.automatch_open.then_some(WarRoom));
+            open.extend(online.vetoes_shown().then_some(MapVetoes));
             open.extend(online.social.open.is_some().then_some(SocialSheet));
             open.extend(online.social.drawer_open().then_some(FriendsDrawer));
             open.extend(online.social.typing.is_some().then_some(SocialField));
@@ -287,7 +298,7 @@ impl Windows<'_> {
                 }
             }
             MatchBrowser => self.step_browser(),
-            SocialSheet | FriendsDrawer | SocialField => {
+            MapVetoes | SocialSheet | FriendsDrawer | SocialField => {
                 if let Some(online) = self.online.as_deref_mut() {
                     step_online(online, layer);
                 }
@@ -367,6 +378,7 @@ fn step_online(online: &mut OnlineState, layer: EscapeLayer) {
     match layer {
         EscapeLayer::SocialField => online.social.typing = None,
         EscapeLayer::SocialSheet => online.social.open = None,
+        EscapeLayer::MapVetoes => online.veto_modal_open = false,
         _ => online.social.close_drawer(),
     }
 }

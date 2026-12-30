@@ -39,7 +39,7 @@ pub(super) fn spawn_seat_name(info: &mut ChildBuilder<'_>, slot: u8) {
         text(line, "\u{2605}", 14.0, GO_EDGE, None, SeatRank::Star(slot));
         line.spawn((
             Text::new(""),
-            TextFont { font_size: 16.0, ..default() },
+            TextFont { font_size: 20.0, ..default() },
             TextColor(PAPER),
             LobbyTextRole::PlayerName(slot),
             PlayerNameLink::default(),

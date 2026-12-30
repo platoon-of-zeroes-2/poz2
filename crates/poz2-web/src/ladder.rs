@@ -323,6 +323,7 @@ impl<T: DeserializeOwned> Cached<T> {
 
 /// The ladder of the `poz2-server` whose data folder this is.
 pub struct Ladder {
+    dir: PathBuf,
     ratings: Cached<LadderFile>,
     history: Cached<HistoryFile>,
     identities: IdentityStore,
@@ -331,10 +332,16 @@ pub struct Ladder {
 impl Ladder {
     pub fn new(server_data_dir: &Path) -> Self {
         Self {
+            dir: server_data_dir.to_path_buf(),
             ratings: Cached::new(server_data_dir.join("ladder.json")),
             history: Cached::new(server_data_dir.join("match_history.json")),
             identities: IdentityStore::new(server_data_dir),
         }
+    }
+
+    /// The data folder of the `poz2-server`.
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
     }
 
     pub fn identities(&self) -> &IdentityStore {
@@ -831,7 +838,7 @@ mod tests {
         assert!(headers.contains_key(header::RETRY_AFTER));
         let other = Request::get("/api/matches").header("x-real-ip", "203.0.113.8").body(Body::empty()).unwrap();
         assert_eq!(app.clone().oneshot(other).await.unwrap().status(), StatusCode::OK);
-        assert_eq!(get(&app, "/api/reports").await.0, StatusCode::OK, "the bug desk has its own limits");
+        assert_eq!(get(&app, "/api/issues").await.0, StatusCode::OK, "the bug desk is not behind these limits");
         let _ = std::fs::remove_dir_all(root);
     }
 

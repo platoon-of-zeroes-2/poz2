@@ -133,8 +133,8 @@ esac
 say() { printf '\n== %s\n' "$*"; }
 
 # Files a bundle may contain (anything else fails the build).
-LINUX_ALLOWED=(poz2-client poz2-server Play-PlatoonOfZeroes2.sh PlatoonOfZeroes2.desktop Install-Menu-Shortcut.sh server.example.json server.json update.json manifest.json manifest.json.sig README-FIRST.txt)
-WINDOWS_ALLOWED=(poz2-client.exe poz2-server.exe Play-PlatoonOfZeroes2.bat server.example.json server.json update.json manifest.json manifest.json.sig README-FIRST.txt)
+LINUX_ALLOWED=(poz2-client poz2-server Play-PlatoonOfZeroes2.sh PlatoonOfZeroes2.desktop Install-Menu-Shortcut.sh server.example.json server.json update.json manifest.json manifest.json.sig README-FIRST.txt OFL-Barlow.txt)
+WINDOWS_ALLOWED=(poz2-client.exe poz2-server.exe Play-PlatoonOfZeroes2.bat server.example.json server.json update.json manifest.json manifest.json.sig README-FIRST.txt OFL-Barlow.txt)
 # Company of Heroes 2 / Relic data that must never ship.
 FORBIDDEN_RE='\.(sga|rgd|sgb|rgt|rgm|rga|rgo|rec|dds|tga|wav|ogg|mp3|wem|smf|ucs|module|bnk|fda|gfx|lua|scar|bik|ttf|png|jpg|dll)$'
 
@@ -163,6 +163,8 @@ check_bundle() {
 write_server_files() {
     local dir="$1"
     cp "$ROOT/server.example.json" "$dir/server.example.json"
+    # The licence of the fonts inside the client goes wherever the client goes.
+    cp "$ROOT/crates/poz2-render/assets/fonts/OFL-Barlow.txt" "$dir/OFL-Barlow.txt"
     if [[ -n "$RELEASE_DIR" ]]; then
         cp "$RELEASE_DIR/manifest.json" "$dir/manifest.json"
         [[ -f "$RELEASE_DIR/manifest.json.sig" ]] && cp "$RELEASE_DIR/manifest.json.sig" "$dir/manifest.json.sig"

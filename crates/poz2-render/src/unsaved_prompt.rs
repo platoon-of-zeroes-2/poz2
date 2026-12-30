@@ -9,7 +9,8 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 
-use crate::lobby::{BRASS, MUTED, PAPER, STEEL_EDGE};
+use crate::lobby::{BRASS, GO, GO_EDGE, MUTED, PAPER, ROW_BG, STEEL_EDGE, button_hover_style};
+use crate::ui_theme::{DarkGround, ThemedButton};
 use crate::ui_chrome::NoChrome;
 
 /// The window a prompt belongs to.
@@ -35,12 +36,12 @@ pub(crate) struct UnsavedPromptRoot;
 pub(crate) struct UnsavedPromptCard;
 
 const SLATE: Color = crate::gui::OPTIONS_SLATE;
-const SLATE_LIT: Color = Color::srgb(0.13, 0.145, 0.157);
 
 pub(crate) fn spawn_unsaved_prompt(root: &mut ChildBuilder<'_>, window: UnsavedIn) {
     root.spawn((
         UnsavedPromptRoot,
         window,
+        DarkGround,
         Node {
             position_type: PositionType::Absolute,
             width: Val::Percent(100.0),
@@ -68,7 +69,7 @@ pub(crate) fn spawn_unsaved_prompt(root: &mut ChildBuilder<'_>, window: UnsavedI
                     ..default()
                 },
                 BackgroundColor(SLATE),
-                BorderColor(STEEL_EDGE),
+                BorderColor(BRASS.with_alpha(0.45)),
             ))
             .with_children(|card| {
                 let mut line = |words: &str, size: f32, color: Color| {
@@ -96,9 +97,9 @@ fn spawn_choice(parent: &mut ChildBuilder<'_>, window: UnsavedIn, choice: Unsave
             Button,
             window,
             choice,
-            NoChrome,
+            if choice == UnsavedChoice::Save { ThemedButton::Cta } else { ThemedButton::Tool },
             Node {
-                height: Val::Px(34.0),
+                height: Val::Px(36.0),
                 flex_grow: 1.0,
                 flex_basis: Val::Px(0.0),
                 justify_content: JustifyContent::Center,
@@ -106,7 +107,7 @@ fn spawn_choice(parent: &mut ChildBuilder<'_>, window: UnsavedIn, choice: Unsave
                 border: UiRect::all(Val::Px(1.0)),
                 ..default()
             },
-            BackgroundColor(SLATE),
+            BackgroundColor(ROW_BG),
             BorderColor(STEEL_EDGE),
             FocusPolicy::Block,
         ))
@@ -155,10 +156,10 @@ impl UnsavedPrompt<'_, '_> {
             }
         }
         for (_, choice, interaction, mut fill, mut edge) in self.buttons.iter_mut().filter(|(of, ..)| **of == window) {
-            let over = *interaction != Interaction::None;
-            fill.set_if_neq(BackgroundColor(if over { SLATE_LIT } else { SLATE }));
-            let brass = over || *choice == UnsavedChoice::Save;
-            edge.set_if_neq(BorderColor(if brass { BRASS } else { STEEL_EDGE }));
+            let (body, line) = if *choice == UnsavedChoice::Save { (GO, GO_EDGE) } else { (ROW_BG, STEEL_EDGE) };
+            let (body, line) = button_hover_style(body, line, *interaction);
+            fill.set_if_neq(BackgroundColor(body));
+            edge.set_if_neq(BorderColor(line));
         }
     }
 }

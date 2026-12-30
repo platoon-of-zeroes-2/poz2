@@ -18,6 +18,7 @@ use anyhow::Context;
 
 use crate::crowd::{Throttle, counted_address, hold_back};
 use crate::elo::PrivateEloStore;
+use crate::metrics::{Presence, ServerMetrics};
 use crate::outbox::{CLOSE_GRACE, Outbox, turn_away};
 use crate::protocol::{
     FIRST_FRAME_TIMEOUT, FrameBuf, MAX_FRAME_BYTES, MAX_STRANGER_FRAME_BYTES, NetMessage, TickBundle, from_payload,
@@ -56,10 +57,13 @@ struct Line {
     outbox: Outbox,
     /// Where it calls from, if that counts ([`counted_address`]).
     from: Option<IpAddr>,
+    /// Counts them as here, once they have joined.
+    presence: Option<Presence>,
 }
 
 pub(crate) struct Shared {
     state: Mutex<State>,
+    metrics: Option<ServerMetrics>,
     stop: AtomicBool,
     epoch: Instant,
     accept: Mutex<Option<JoinHandle<()>>>,
@@ -197,6 +201,7 @@ impl GameServer {
         local_addr: SocketAddr,
     ) -> anyhow::Result<Self> {
         let epoch = Instant::now();
+        let metrics = cfg.metrics.clone();
         let core = match seed {
             Some(seed) => SessionCore::from_seed(cfg, elo, seed, 0),
             None => SessionCore::new(cfg, elo),
@@ -209,6 +214,7 @@ impl GameServer {
                 events: Vec::new(),
                 closing: false,
             }),
+            metrics,
             stop: AtomicBool::new(false),
             epoch,
             accept: Mutex::new(None),
@@ -506,7 +512,7 @@ pub(crate) fn adopt(shared: &Arc<Shared>, caller: Caller) -> anyhow::Result<()> 
         let writer = outbox.clone();
         state.next_conn += 1;
         let conn = state.next_conn;
-        state.conns.insert(conn, Line { outbox, from });
+        state.conns.insert(conn, Line { outbox, from, presence: None });
         let now = shared.now_ms();
         state.core.on_connect(conn, now);
         state.flush();
@@ -555,10 +561,19 @@ fn read_loop(shared: Arc<Shared>, conn: ConnId, mut reader: TcpStream, mut dec: 
             if !state.conns.contains_key(&conn) {
                 break 'read;
             }
+            let hello = shared.metrics.as_ref().filter(|_| !joined).zip(match &msg {
+                NetMsg::Hello { pubkey_hex, client_version, .. } => Some((pubkey_hex.clone(), client_version.clone())),
+                _ => None,
+            });
             state.core.on_message(conn, msg, now);
             state.flush();
             if !joined && state.core.has_joined(conn) {
                 joined = true;
+                if let Some((metrics, (key, version))) = hello
+                    && let Some(line) = state.conns.get_mut(&conn)
+                {
+                    metrics.welcome(&mut line.presence, key.as_deref(), &version);
+                }
                 dec.set_limit(MAX_FRAME_BYTES);
             }
         }

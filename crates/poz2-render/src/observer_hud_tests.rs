@@ -329,6 +329,13 @@ fn caster_shown(app: &mut App) -> bool {
     app.world_mut().query_filtered::<&Node, With<CasterRoot>>().single(app.world()).display != Display::None
 }
 
+fn chips(app: &mut App) -> Vec<(HudChip, Display)> {
+    let mut chips = app.world_mut().query::<(&HudChip, &Node)>();
+    let mut chips: Vec<_> = chips.iter(app.world()).map(|(c, n)| (*c, n.display)).collect();
+    chips.sort_by_key(|(c, _)| *c == HudChip::Caster);
+    chips
+}
+
 /// Tap `keys` together, as the window reports them.
 pub(crate) fn press(app: &mut App, keys: &[KeyCode]) {
     use bevy::input::ButtonState;
@@ -446,11 +453,36 @@ fn it_opens_by_itself_in_a_replay_and_never_for_a_player() {
         press(&mut app, &[CASTER_KEY]);
         assert!(!caster_shown(&mut app), "a live match, whatever the fog");
     }
-    let chips: Vec<(HudChip, Display)> =
-        app.world_mut().query::<(&HudChip, &Node)>().iter(app.world()).map(|(c, n)| (*c, n.display)).collect();
-    assert!(chips.contains(&(HudChip::Caster, Display::None)) && chips.contains(&(HudChip::Loadouts, Display::Flex)));
+    assert_eq!(chips(&mut app), [(HudChip::Loadouts, Display::None), (HudChip::Caster, Display::None)]);
     let mut roster = app.world_mut().query_filtered::<&Visibility, With<crate::qol::UnitBarRoot>>();
     assert_eq!(*roster.single(app.world()), Visibility::Inherited, "the unit cards are back");
+}
+
+/// Whoever plays has no chip in the corner, and opens and closes the loadouts with `L` all the
+/// same. Whoever watches a replay has both.
+#[test]
+fn a_live_match_has_no_players_chip_and_the_key_still_works() {
+    use crate::player_loadouts_tab::{LOADOUTS_KEY, LoadoutsTab, PlayerLoadoutsPlugin};
+    for watching in [false, true] {
+        let mut app = ui_app(1920.0, 1080.0);
+        let mut lobby = LobbyState::new(Vec::new(), "maps/test.sgb", true);
+        (lobby.open, lobby.loading_visible) = (false, false);
+        app.insert_resource(lobby)
+            .insert_resource(four_v_four())
+            .insert_resource(ReplayPlaybackState { active: watching, ..default() })
+            .init_resource::<PlayerControlState>()
+            .init_resource::<crate::postgame::PostgameState>()
+            .add_plugins((ObserverHudPlugin, PlayerLoadoutsPlugin));
+        for _ in 0..4 {
+            app.update();
+        }
+        let want = if watching { Display::Flex } else { Display::None };
+        assert_eq!(chips(&mut app), [(HudChip::Loadouts, want), (HudChip::Caster, want)], "watching: {watching}");
+        for open in [true, false, true, false] {
+            press(&mut app, &[LOADOUTS_KEY]);
+            assert_eq!(app.world().resource::<LoadoutsTab>().open, open, "watching: {watching}");
+        }
+    }
 }
 
 /// Drawing the overlay reads the match and leaves it alone.

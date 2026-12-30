@@ -114,7 +114,7 @@ impl SimWorld {
             .filter(|(_, e)| {
                 self.is_squad_visible_to_team(e.id, sq.team)
                     && !self.line_blocked_by_smoke(sq.x, sq.z, e.x, e.z)
-                    && !self.hedgerow_blocks_direct_fire(sq, e.x, e.z)
+                    && !self.direct_fire_blocked_at(sq, e)
             })
             .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.id.cmp(&b.1.id)))?;
         Some(if d2 <= standoff * standoff {

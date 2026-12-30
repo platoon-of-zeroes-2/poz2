@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# How many people play Platoon of Zeroes 2, on which versions, and how often it is downloaded.
+#
+# `poz2-server` and `poz2-web` keep daily counts on the game server (no names, no addresses).
+# This asks `poz2-web stats` there for them over SSH, as the service user, and prints tables.
+#
+#   scripts/poz2-stats                 a summary
+#   scripts/poz2-stats --json          everything, as JSON
+#   scripts/poz2-stats --api [URL]     ask the site's /api/admin/stats instead of SSH
+#                                      (default: POZ2_BUG_SITE, else the line in update-url)
+#   scripts/poz2-stats --file FILE     show JSON saved earlier ("-" for standard input)
+#
+# Environment / local config (never in git; ~/.config/poz2/<name>, else the pre-rebrand
+# ~/.config/opencoh2/<name>):
+#   POZ2_BUGS_SSH    SSH target (or one line in bugs-ssh, as for scripts/poz2-bugs)
+#   POZ2_BUG_SITE    the site for --api (or update-url)
+#   POZ2_UPDATE_TOKEN_FILE   the update token for --api (default: update-token); never printed
+#   POZ2_BUGS_DIR    data folder of poz2-web on the server (default /var/lib/opencoh2/bugs)
+#   POZ2_SERVER_DIR  data folder of poz2-server there (default /var/lib/opencoh2)
+set -euo pipefail
+
+CONFIG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
+config_file() {
+  if [[ -e "$CONFIG_BASE/poz2/$1" ]]; then echo "$CONFIG_BASE/poz2/$1"; else echo "$CONFIG_BASE/opencoh2/$1"; fi
+}
+die() { printf 'poz2-stats: %s\n' "$*" >&2; exit 1; }
+usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+
+over_ssh() {
+  local config target cmd
+  config="$(config_file bugs-ssh)"
+  target="${POZ2_BUGS_SSH:-${OPENCOH2_BUGS_SSH:-}}"
+  if [[ -z "$target" && -r "$config" ]]; then
+    IFS= read -r target < "$config" || true
+  fi
+  [[ -n "$target" ]] || die "set POZ2_BUGS_SSH or write user@host to $config"
+  # The service user and binary: poz2 / poz2-web, else the pre-rebrand opencoh2 names.
+  local pick='u=poz2; id -u poz2 >/dev/null 2>&1 || u=opencoh2; b=/usr/local/bin/poz2-web; [ -x "$b" ] || b=/usr/local/bin/opencoh2-web;'
+  cmd="$pick runuser -u \"\$u\" -- \"\$b\" $(printf '%q ' stats \
+    --data-dir "${POZ2_BUGS_DIR:-/var/lib/opencoh2/bugs}" --ladder-dir "${POZ2_SERVER_DIR:-/var/lib/opencoh2}")"
+  ssh -o BatchMode=yes -o ConnectTimeout=10 "$target" "$cmd" \
+    || die "no statistics from the server (its poz2-web needs to be v0.97.0 or newer)"
+}
+
+over_https() {
+  local site="$1" file token=""
+  if [[ -z "$site" && -r "$(config_file update-url)" ]]; then
+    IFS= read -r site < "$(config_file update-url)" || true
+  fi
+  site="${site%/}"
+  # The token goes nowhere in the clear except to this very computer.
+  [[ "$site" =~ ^(https://[^/]+|http://(localhost|127\.0\.0\.1)(:[0-9]+)?)$ ]] \
+    || die "--api needs the site's https:// address (or http://localhost)"
+  file="${POZ2_UPDATE_TOKEN_FILE:-$(config_file update-token)}"
+  [[ -r "$file" ]] || die "no update token in $file"
+  IFS= read -r token < "$file" || true
+  [[ "$token" =~ ^[A-Za-z0-9._~+/=-]+$ ]] || die "$file does not hold an update token"
+  # On curl's standard input, so the token is in no process list.
+  printf 'header = "X-POZ2-Update-Token: %s"\n' "$token" \
+    | curl -q -fsS --max-time 20 --config - "$site/api/admin/stats" \
+    || die "$site did not answer with statistics (404 means a wrong token or an old version)"
+}
+
+summary() {
+  jq -r '
+    def pad($n): if $n > 0 then " " * $n else "" end;
+    # Rows of cells as lines: the first column to the left, numbers to the right.
+    def table:
+      map(map(tostring)) as $rows
+      | ($rows | map(map(length)) | transpose | map(max)) as $width
+      | $rows[]
+      | [to_entries[] | ($width[.key] - (.value | length)) as $n
+         | if .key == 0 then .value + pad($n) else pad($n) + .value end]
+      | "  " + join("  ");
+    def played: [.[]?[]?] | add // 0;
+    def modes: . as $m | ["1v1", "2v2", "3v3", "4v4"] | map(. as $mode | [$m[]?[$mode] // 0] | add // 0);
+    def kind($k): [.[$k][]?] | add // 0;
+    def on($v): map(select(.version == $v).players) | add // 0;
+
+    "Platoon of Zeroes 2 statistics, \(.generated_at) (days are UTC)",
+
+    "\nDOWNLOADS",
+    (.downloads
+      | ([["Release", "Site Win", "Site Linux", "GitHub Win", "GitHub Linux", "All"]]
+         + (.by_release[:12] | map([.version, .site.windows, .site.linux, .github.windows, .github.linux, .total]))
+         + [["All releases", .site.windows, .site.linux, .github.windows, .github.linux, .total]] | table),
+        (if (.by_release | length) > 12 then "  (\((.by_release | length) - 12) older releases only in the sum)" else empty end),
+        "  From the site: \(.daily[0].total // 0) today, \([.daily[:7][].total] | add // 0) in 7 days; it counts since \(if .since == "" then "now" else .since end).",
+        "  GitHub as of \(.github_updated_at // "never").") ,
+    (.update_checks | "  Update checks: \(.today) today, \(.last_7_days) in 7 days, \(.total) in all."),
+
+    (if .server == null then "\nPLAYERS AND MATCHES\n  \(.server_note)" else .server
+      | "\nACTIVE PLAYERS",
+        (if .stale then "  The game server has not written since \(.updated_at): it is not running." else empty end),
+        ([["Online now", .online_now // "unknown"],
+          ["Today (DAU)", .active.dau], ["7 days (WAU)", .active.wau], ["30 days (MAU)", .active.mau],
+          ["Peak today", .peak_today],
+          ["Peak ever" + (if .peak_all_time.day == "" then "" else " (\(.peak_all_time.day))" end), .peak_all_time.players]] | table),
+
+        "\nVERSIONS",
+        (.online_by_version as $online | .versions_today as $today
+          | ([$today[], $online[]] | map(.version) | reduce .[] as $v ([]; if index($v) then . else . + [$v] end)) as $names
+          | if $names == [] then "  Nobody yet today."
+            else [["Version", "Online now", "Today"]] + ($names | map(. as $v | [$v, ($online | on($v)), ($today | on($v))])) | table end),
+
+        "\nMATCHES PLAYED TO THE END",
+        (.matches
+          | [["", "1v1", "2v2", "3v3", "4v4", "All", "Automatch", "Against AI", "Custom"]]
+            + ([["Today", .today], ["7 days", .last_7_days], ["Ever", .total]]
+               | map(.[1] as $m | [.[0]] + ($m | modes) + [($m | played), ($m | kind("automatch")), ($m | kind("automatch_vs_ai")), ($m | kind("custom"))]))
+          | table)
+      end)
+  '
+}
+
+json=0 from=ssh where=""
+while (($#)); do
+  case "$1" in
+    -h|--help|help) usage 0 ;;
+    --json) json=1 ;;
+    --api) from=api
+      if [[ $# -ge 2 && "$2" != -* ]]; then where="$2"; shift; else where="${POZ2_BUG_SITE:-}"; fi ;;
+    --file) [[ $# -ge 2 ]] || die "--file needs a file"; from=file; where="$2"; shift ;;
+    *) die "unknown option: $1 (try --help)" ;;
+  esac
+  shift
+done
+command -v jq >/dev/null || die "jq is not installed"
+
+case "$from" in
+  ssh) stats="$(over_ssh)" ;;
+  api) stats="$(over_https "$where")" ;;
+  file) stats="$(cat -- "$where")" ;;
+esac
+if ((json)); then jq . <<<"$stats"; else summary <<<"$stats"; fi

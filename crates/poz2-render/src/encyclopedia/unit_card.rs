@@ -40,12 +40,22 @@ impl Targets {
 /// Infantry in the open: target size 1, armor 1.
 pub(super) const SOLDIER: (f32, f32) = (1.0, 1.0);
 
-/// What a unit does to `(size, armor)` at each band of its main weapon, everything firing.
-pub(super) fn dps_bands(unit: &Fielded, (size, armor): (f32, f32)) -> [f32; 3] {
-    std::array::from_fn(|band| {
-        let dist = fielded_band_distance(&unit.main, band);
-        unit.arms.iter().map(|(count, w)| *count as f32 * fielded_dps_against(w, dist, size, armor)).sum()
-    })
+/// What a unit does to `(size, armor)` at `dist` m, everything firing.
+fn dps_at(unit: &Fielded, (size, armor): (f32, f32), dist: f32) -> f32 {
+    unit.arms.iter().map(|(count, w)| *count as f32 * fielded_dps_against(w, dist, size, armor)).sum()
+}
+
+/// [`dps_at`] each band of its main weapon.
+pub(super) fn dps_bands(unit: &Fielded, target: (f32, f32)) -> [f32; 3] {
+    std::array::from_fn(|band| dps_at(unit, target, fielded_band_distance(&unit.main, band)))
+}
+
+/// Points of a [`DpsGroup::curve`].
+pub(super) const CURVE_STEPS: usize = 64;
+
+/// How far the longest weapon of the squad that hurts anybody fires, in metres.
+fn reach_of(unit: &Fielded) -> f32 {
+    unit.arms.iter().map(|(_, w)| w).filter(|w| w.damage > 0.0).map(|w| w.range_far).fold(unit.main.range_far, f32::max)
 }
 
 /// One weapon against infantry at its own three bands.
@@ -58,6 +68,8 @@ pub(crate) struct DpsGroup {
     pub(super) title: &'static str,
     /// Near, mid, far.
     pub(super) dps: [f32; 3],
+    /// From the muzzle to [`UnitCard::reach`], in even steps.
+    pub(super) curve: Vec<f32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -77,6 +89,8 @@ pub(crate) struct UnitCard {
     /// The weapons that kill a wounded soldier outright, and below what health.
     pub(super) executes: Vec<String>,
     pub(super) distances: [f32; 3],
+    /// Where the curves end, in metres.
+    pub(super) reach: f32,
     pub(super) dps: Vec<DpsGroup>,
     /// Said in place of the bars by a weapon that has no aimed fire.
     pub(super) area: Option<String>,
@@ -150,13 +164,62 @@ pub(super) fn penetration(unit: &Fielded) -> [f32; 3] {
     std::array::from_fn(|band| unit.main.interp_penetration(fielded_band_distance(&unit.main, band)))
 }
 
+/// Every label that [`measure`] has a figure for.
+pub(super) const MEASURED: [&str; 16] = [
+    "SQUAD HP",
+    "HP PER MODEL",
+    "MODELS",
+    "ARMOR FRONT / REAR",
+    "TARGET SIZE",
+    "DAMAGE TAKEN",
+    "SPEED",
+    "SIGHT",
+    "WEAPON RANGE",
+    "DAMAGE A HIT",
+    "ACCURACY %",
+    "COOLDOWN",
+    "RELOAD",
+    "PENETRATION",
+    "REINFORCE",
+    "REINFORCE TIME",
+];
+
+/// The figure behind the word a card has for `label`, to draw its bar by. `None` has no length.
+pub(super) fn measure(label: &str, unit: &Fielded) -> Option<f32> {
+    let w = &unit.main;
+    let near = fielded_band_distance(w, 0);
+    Some(match label {
+        "HP PER MODEL" => unit.hp_per_model,
+        "SQUAD HP" => unit.squad_hp,
+        "MODELS" => unit.models as f32,
+        "ARMOR FRONT / REAR" => unit.armor.0,
+        "TARGET SIZE" => unit.size,
+        "DAMAGE TAKEN" => unit.damage_taken,
+        "SPEED" if !unit.immobile => unit.speed,
+        "SIGHT" => unit.sight,
+        "WEAPON RANGE" => w.range_far,
+        "DAMAGE A HIT" => w.damage,
+        "ACCURACY %" => w.interp_accuracy(near),
+        "COOLDOWN" => w.cooldown_secs,
+        "RELOAD" => w.reload_secs,
+        "PENETRATION" => w.interp_penetration(near),
+        "REINFORCE" => unit.reinforce?.manpower,
+        "REINFORCE TIME" => unit.reinforce?.secs,
+        _ => return None,
+    })
+}
+
 pub(crate) fn unit_card(bp: &UnitBlueprintStats, unit: &Fielded, targets: &Targets) -> UnitCard {
     let w = &unit.main;
     let distances: [f32; 3] = std::array::from_fn(|band| fielded_band_distance(w, band));
-    let mut dps = vec![DpsGroup { title: "AGAINST INFANTRY", dps: dps_bands(unit, SOLDIER) }];
-    if let Some(tank) = targets.tank {
-        dps.push(DpsGroup { title: "AGAINST A MEDIUM TANK", dps: dps_bands(unit, tank) });
-    }
+    let reach = reach_of(unit);
+    let group = |title, target| {
+        // The last step stands a hair inside the range, where the weapon still fires.
+        let step = |i: usize| dps_at(unit, target, reach * 0.999 * i as f32 / (CURVE_STEPS - 1) as f32);
+        DpsGroup { title, dps: dps_bands(unit, target), curve: (0..CURVE_STEPS).map(step).collect() }
+    };
+    let mut dps = vec![group("AGAINST INFANTRY", SOLDIER)];
+    dps.extend(targets.tank.map(|tank| group("AGAINST A MEDIUM TANK", tank)));
     let aimed = dps.iter().any(|group| group.dps.iter().any(|d| *d >= 0.05));
     let area = (!aimed).then(|| {
         if w.damage > 0.0 && w.aoe_radius > 0.0 {
@@ -209,6 +272,7 @@ pub(crate) fn unit_card(bp: &UnitBlueprintStats, unit: &Fielded, targets: &Targe
         facts,
         executes: execute_lines(unit),
         distances,
+        reach,
         dps,
         area,
         pens,

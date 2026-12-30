@@ -63,6 +63,7 @@ pub fn sync_lobby_commander_card(
     hover_q: Query<(&Interaction, &LobbyButton)>,
     online: Option<Res<online::OnlineState>>,
     war_q: Query<(&Interaction, &war_room::WarCard)>,
+    dossiers: Query<(), With<loadout_dossier::LoadoutDossier>>,
     mut card_q: Query<&mut Node, With<LobbyCommanderCard>>,
     mut parts: CommanderCardParts,
     mut shown: Local<Option<(u32, String)>>,
@@ -73,6 +74,10 @@ pub fn sync_lobby_commander_card(
             hover_q
                 .iter()
                 .filter(|(i, _)| matches!(**i, Interaction::Hovered | Interaction::Pressed))
+                // The picker has a dossier for its own.
+                .filter(|(_, button)| {
+                    dossiers.is_empty() || !matches!(button, LobbyButton::LoadoutCard(_) | LobbyButton::EquippedSlot(_))
+                })
                 .find_map(|(_, button)| commander_of_button(&lobby, *button))
         })
         .flatten()
